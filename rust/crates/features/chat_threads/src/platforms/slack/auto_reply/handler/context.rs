@@ -10,6 +10,7 @@ use serde_json::Value;
 use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
+use super::super::author::Authors;
 use super::super::pipeline::Pipeline;
 use super::super::ts::SlackTs;
 
@@ -25,6 +26,8 @@ pub(super) struct Run<'a> {
   /// The bot's own user id, taken at the first trigger that can be its post; a failed read is kept, so a run asks
   /// Slack at most once (`bot::user_id`).
   pub(super) bot_user: OnceCell<Result<String, String>>,
+  /// The user objects of the triggers' authors, each read at most once (`Authors::user_object`).
+  pub(super) authors: Authors,
   /// The channels of the automatic replies this run posted (`posts::note_posted`).
   pub(super) posted: Mutex<Vec<String>>,
   /// The links of the interim sentences this run posted (`posts::note_interim`).

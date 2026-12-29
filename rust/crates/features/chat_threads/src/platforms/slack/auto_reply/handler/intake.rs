@@ -43,7 +43,8 @@ pub async fn decide_trigger(
   news: &mut Vec<String>,
 ) -> Result<Option<String>> {
   let trigger_ts = message::ts(trigger)?;
-  // A bot's post is no question. The search hit names its author, so the trigger costs no read.
+  // A bot's post is no question. A hit with bot fields says so itself; the live search's hit has none, so the checks
+  // below ask who the author is.
   if run.now.secs_since(trigger_ts) < WAIT_SECS
     || run.age_now(trigger_ts)? > IGNORE_AFTER_SECS
     || message::is_bot(trigger)
@@ -59,8 +60,11 @@ pub async fn decide_trigger(
     return covered_retry(run, known, record).await;
   }
   // The bot's own posts reach the trigger search without bot fields: the hit's `user` is the bot's user id.
-  if message::user(trigger) == Some(bot::user_id(run).await?) {
-    return Ok(None);
+  if let Some(user) = message::user(trigger) {
+    // Another app's bot is known only by its user object. Either way the post costs no conversation read.
+    if user == bot::user_id(run).await? || run.authors.is_bot(run.pipeline.slack(), user).await {
+      return Ok(None);
+    }
   }
   let reference = message::search_reference(channel, trigger)?;
   let direct = trigger.get("channel").is_some_and(message::is_direct);
@@ -246,6 +250,7 @@ async fn decide_with_interim(
     Timing::Live,
     place::direct(place),
     Some(&reply_due),
+    &run.authors,
   );
   tokio::pin!(pending);
   let age = run.age_now(burst.last.ts)?;

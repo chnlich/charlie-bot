@@ -98,6 +98,8 @@ struct Slack {
   /// The next post is accepted by Slack but answered with an error: a stop between the post and the log write.
   fail_next_post_response: AtomicBool,
   fail_material_search: AtomicBool,
+  /// The next `users.info` read is answered with an error.
+  fail_next_user_read: AtomicBool,
   slow_audience: AtomicBool,
   /// The text the next post is stored and returned with, where Slack's form of it differs from what was sent.
   stored_as: Mutex<Option<String>>,
@@ -290,6 +292,9 @@ async fn handle(
     tokio::time::advance(Duration::from_millis(10)).await;
     tokio::task::yield_now().await;
     tokio::time::resume();
+  }
+  if method == "users.info" && slack.fail_next_user_read.swap(false, Ordering::SeqCst) {
+    return Json(json!({"ok": false, "error": "internal_error"})).into_response();
   }
   if method == "search.messages" {
     let text = query.get("query").map(String::as_str).unwrap_or_default();
@@ -663,6 +668,7 @@ async fn post_interim_in_one_run(harness: &Harness, agos: &[i64]) {
     pipeline: &pipeline,
     searched: OnceCell::new(),
     bot_user: OnceCell::new(),
+    authors: Default::default(),
     posted: Mutex::new(Vec::new()),
     triggers: &[],
     interims: Default::default(),
@@ -1479,23 +1485,70 @@ async fn a_bot_post_that_mentions_the_operator_is_never_read() {
   assert_eq!(harness.events(), before, "a bot's post gets no draft and no row");
 }
 
+/// The user object of another app's bot.
+fn bot_user_object() -> Value {
+  json!({"team_id": "T_TEST_HOME", "is_restricted": false, "is_ultra_restricted": false, "is_bot": true, "profile": {"display_name": "Bot"}})
+}
+
+/// The `users.info` requests the runs have made.
+fn user_reads(harness: &Harness) -> usize {
+  harness.requests().iter().filter(|method| *method == "users.info").count()
+}
+
 #[tokio::test]
-async fn a_bots_unread_post_in_the_live_search_form_gets_no_row() {
-  // The bot's own post is never read. The post of another app's bot is read, and the row is refused.
-  for (user, bot_id, read) in [(BOT_USER, BOT_ID, false), (OTHER_BOT, "B0OTHERBOT", true)] {
-    let notice = bot_post(user, bot_id, DM_CHANNEL, 3720, "a notice from a bot");
-    let slack = Slack::with_asks(vec![notice]);
-    // The user object resolves a name, so nothing but the bot check refuses the row.
-    slack.world().users.insert(
-      user.to_string(),
-      json!({"team_id": "T_TEST_HOME", "is_restricted": false, "is_ultra_restricted": false, "is_bot": true, "profile": {"display_name": "Bot"}}),
-    );
-    slack.fail_conversation_reads.store(true, Ordering::SeqCst);
-    let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
-    assert_eq!(harness.reads_in_runs(2).await > 0, read, "{user}");
-    assert_eq!(harness.count(DRAFT_REGISTERED), 0, "{user}");
-    assert_eq!(harness.count(AUTO_REPLY_SKIPPED), 0, "{user}");
+async fn another_apps_bot_posts_cost_one_user_read_a_run_and_no_conversation_read() {
+  let root = ts_ago(9000);
+  let bot = |channel, ago| bot_post(OTHER_BOT, "B0OTHERBOT", channel, ago, "a notice from a bot");
+  let (mut reply, _) = bot(PUBLIC_CHANNEL, 3600);
+  reply["thread_ts"] = json!(root);
+  let reply_hit = search_reply(
+    &conversation(PUBLIC_CHANNEL),
+    &ts_ago(3600),
+    &root,
+    OTHER_BOT,
+    "a notice from a bot",
+  );
+  let asks = vec![bot(PUBLIC_CHANNEL, 7200), (reply, reply_hit), bot(DM_CHANNEL, 3720)];
+  let slack = Slack::with_thread(&root, asks);
+  slack.world().users.insert(OTHER_BOT.to_string(), bot_user_object());
+  let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
+  for run in 1..=2 {
+    assert_eq!(harness.reads_in_runs(1).await, 0);
+    assert_eq!(user_reads(&harness), run);
   }
+  assert_eq!(harness.count(DRAFT_REGISTERED), 0);
+  assert_eq!(harness.count(AUTO_REPLY_SKIPPED), 0);
+}
+
+#[tokio::test]
+async fn a_persons_question_beside_another_apps_bot_posts_still_gets_its_reply() {
+  let notice = bot_post(OTHER_BOT, "B0OTHERBOT", PUBLIC_CHANNEL, 1950, "a notice from a bot");
+  let slack = Slack::with_asks(vec![notice, mention(1900)]);
+  slack.world().users.insert(OTHER_BOT.to_string(), bot_user_object());
+  let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
+  harness.run().await;
+  assert_eq!(harness.posted().len(), 1);
+  assert!(harness.record_sent(PUBLIC_CHANNEL, &ts_ago(1900)));
+  assert_eq!(user_reads(&harness), 2);
+}
+
+#[tokio::test]
+async fn a_persons_question_whose_user_read_fails_still_gets_its_decision() {
+  let slack = Slack::with_asks(vec![mention(1860)]);
+  slack.fail_next_user_read.store(true, Ordering::SeqCst);
+  let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
+  harness.run().await;
+  assert!(!harness.slack.fail_next_user_read.load(Ordering::SeqCst), "the failed read happened");
+  assert!(harness.record_sent(PUBLIC_CHANNEL, &ts_ago(1860)));
+}
+
+#[tokio::test]
+async fn the_bots_own_unread_post_in_the_live_search_form_costs_no_read() {
+  let notice = bot_post(BOT_USER, BOT_ID, DM_CHANNEL, 3720, "a notice from the bot");
+  let harness = Harness::start(DEFAULT_PLACES, true, Slack::with_asks(vec![notice])).await;
+  assert_eq!(harness.reads_in_runs(2).await, 0);
+  assert_eq!(user_reads(&harness), 0);
+  assert_eq!(harness.count(AUTO_REPLY_SKIPPED), 0);
 }
 
 #[tokio::test]

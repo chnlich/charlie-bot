@@ -10,6 +10,7 @@ use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::{Client, Response, StatusCode, Url};
 use serde_json::Value;
 
+use super::read_counts;
 use super::ts::SlackTs;
 use crate::platforms::slack::slack_client::{
   AUTH_TEST, CHAT_GET_PERMALINK, CONVERSATIONS_HISTORY, CONVERSATIONS_INFO, CONVERSATIONS_REPLIES,
@@ -172,14 +173,14 @@ impl SlackReader {
   }
 
   async fn get(&self, method: &str, query: &[(&str, String)]) -> Result<Value> {
-    if !READ_METHODS.contains(&method) {
+    let Some(method) = READ_METHODS.into_iter().find(|read| *read == method) else {
       bail!("{method} is not an auto-reply read method");
-    }
+    };
     let url = Url::parse_with_params(
       &format!("{}{method}", self.api_base),
       query.iter().map(|(name, value)| (*name, value.as_str())),
     )?;
-    let mut response = self.send_get(url.clone()).await?;
+    let mut response = self.send_get(method, url.clone()).await?;
     if response.status() == StatusCode::TOO_MANY_REQUESTS {
       // Slack names the wait in Retry-After. The read waits it out once; a second 429 fails the read, and so does a wait
       // longer than MAX_RETRY_AFTER: the run ends, and the next run reads the burst again.
@@ -191,12 +192,14 @@ impl SlackReader {
         "Slack answered 429; the read waits and runs again"
       );
       tokio::time::sleep(wait).await;
-      response = self.send_get(url).await?;
+      read_counts::rate_limit_waited();
+      response = self.send_get(method, url).await?;
     }
     checked_payload(response, method).await
   }
 
-  async fn send_get(&self, url: Url) -> Result<Response> {
+  async fn send_get(&self, method: &'static str, url: Url) -> Result<Response> {
+    read_counts::request(method);
     Ok(self.http.get(url).bearer_auth(&self.token).timeout(READ_TIMEOUT).send().await?)
   }
 }
@@ -235,12 +238,22 @@ fn retry_after(headers: &HeaderMap, method: &str) -> Result<Duration> {
 
 #[cfg(test)]
 mod tests {
+  use std::collections::BTreeMap;
+  use std::sync::Arc;
+  use std::sync::atomic::{AtomicUsize, Ordering};
   use std::time::Duration;
 
+  use axum::response::IntoResponse;
+  use axum::{Json, Router};
+  use reqwest::StatusCode;
   use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+  use serde_json::json;
+  use tokio::net::TcpListener;
 
-  use super::{READ_METHODS, SlackReader, retry_after};
-  use crate::platforms::slack::slack_client::{CHAT_POST_MESSAGE, REACTIONS_ADD};
+  use super::{READ_METHODS, SlackReader, read_counts, retry_after};
+  use crate::platforms::slack::slack_client::{
+    CHAT_POST_MESSAGE, CONVERSATIONS_REPLIES, REACTIONS_ADD,
+  };
 
   #[test]
   fn retry_after_is_the_seconds_a_429_names_up_to_a_minute_and_nothing_else() {
@@ -254,6 +267,37 @@ mod tests {
     assert!(format!("{error:#}").contains("600"), "{error:#}");
     assert!(wait("Wed, 21 Oct 2026 07:28:00 GMT").is_err());
     assert!(retry_after(&HeaderMap::new(), "conversations.replies").is_err());
+  }
+
+  #[tokio::test]
+  async fn a_run_counts_each_page_and_the_second_try_after_a_429() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let fake = Router::new().fallback(move || {
+      let calls = Arc::clone(&calls);
+      async move {
+        let page = |cursor: &str| {
+          Json(json!({"ok": true, "messages": [], "response_metadata": {"next_cursor": cursor}}))
+        };
+        match calls.fetch_add(1, Ordering::SeqCst) {
+          0 => (StatusCode::TOO_MANY_REQUESTS, [(RETRY_AFTER, "0")]).into_response(),
+          1 => page("second-page").into_response(),
+          _ => page("").into_response(),
+        }
+      }
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/api/", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+    let reader = SlackReader::new(base, "xoxp-test".to_string()).unwrap();
+
+    let counts = read_counts::counted(async {
+      reader.thread("C0TEST", "1765800000.000100".parse().unwrap()).await.unwrap();
+      read_counts::current()
+    })
+    .await;
+
+    assert_eq!(counts.requests, BTreeMap::from([(CONVERSATIONS_REPLIES, 3)]));
+    assert_eq!(counts.rate_limits_waited, 1);
   }
 
   #[tokio::test]

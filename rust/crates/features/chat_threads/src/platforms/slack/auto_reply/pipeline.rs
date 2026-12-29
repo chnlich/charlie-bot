@@ -23,6 +23,7 @@ use serde_json::Value;
 use tokio::sync::Notify;
 
 use super::audience::{self, Audience};
+use super::author::Authors;
 use super::burst_read::{self, Burst};
 use super::calls::{self, Choice, Classification, ModelKind, OperatorName, Refused, Verdict};
 use super::citations::{self, Names};
@@ -200,7 +201,7 @@ impl<'a> Pipeline<'a> {
     timing: Timing,
     direct: bool,
   ) -> Result<Option<Decided>> {
-    self.decide_with_notice(reference, as_of, timing, direct, None).await
+    self.decide_with_notice(reference, as_of, timing, direct, None, &Authors::default()).await
   }
 
   pub(super) async fn decide_with_notice(
@@ -210,11 +211,12 @@ impl<'a> Pipeline<'a> {
     timing: Timing,
     direct: bool,
     reply_due: Option<&Notify>,
+    authors: &Authors,
   ) -> Result<Option<Decided>> {
     let Some(burst) = burst_read::read(&self.slack, reference, as_of, direct).await? else {
       return Ok(None);
     };
-    let decision = self.decide_burst(&burst, as_of, timing, reply_due).await?;
+    let decision = self.decide_burst(&burst, as_of, timing, reply_due, authors).await?;
     Ok(Some(Decided { burst, decision }))
   }
 
@@ -226,9 +228,10 @@ impl<'a> Pipeline<'a> {
     as_of: SlackTs,
     timing: Timing,
     reply_due: Option<&Notify>,
+    authors: &Authors,
   ) -> Result<Decision> {
     let channel = self.slack.channel(&burst.channel).await?;
-    match self.audience(&burst.asker, &channel).await? {
+    match self.audience(&burst.asker, &channel, authors).await? {
       Audience::Internal => {}
       Audience::External => return Ok(Decision::silent(Kind::External, SkipReason::External)),
       Audience::Unknown => {
@@ -425,12 +428,12 @@ impl<'a> Pipeline<'a> {
   /// Who can read the burst. A conversation shared outside the company is external without a user
   /// read. Otherwise the asker decides: a guest or a user of another team is external. Only then
   /// does the conversation's own audience stand.
-  async fn audience(&self, asker: &str, channel: &Value) -> Result<Audience> {
+  async fn audience(&self, asker: &str, channel: &Value, authors: &Authors) -> Result<Audience> {
     let conversation = audience::of_conversation(channel);
     if conversation == Audience::External {
       return Ok(conversation);
     }
-    let user = self.slack.user(asker).await?;
+    let user = authors.required(&self.slack, asker).await?;
     if audience::asker_outside(&user, &self.operator.team_id)? {
       return Ok(Audience::External);
     }

@@ -10,7 +10,7 @@
     sessionRowLines, sessionRowNotes, renderSessionRowShell, sessionRowTitleBadges, SEARCH_MATCH_LIMIT,
     registerGroupPreviewLimitExemption, registerSessionRowBadge, registerSessionRowTitleBadge,
     registerSessionRowLine, registerSessionRowNote, registerSessionMenuItems,
-    resetGroupLimitState, toggleSessionGroup, rowsChangeMembership, sessionMenuItemSources,
+    anyGroupExpanded, resetGroupLimitState, toggleSessionGroup, rowsChangeMembership, sessionMenuItemSources,
     filterPillClass, starButtonOnclick, expandSessionGroup
   } = Sidebar.groupsParts;
 function renderGroupLimitToggle(key, expanded) {
@@ -34,7 +34,8 @@ function toggleSessionGroupLimit(key) {
 }
 
 // The page carries only the rows the first screen paints, so a group's hidden rows arrive with the full listing. The
-// reader's "Show all" fetches it and repaints the list with the group expanded.
+// reader's "Show all" fetches it and repaints the list with the group expanded. A stored copy that answers, for want
+// of the server, paints and starts the list refresh like any stored list.
 function loadFullListing(key) {
   const button = Array.from(document.querySelectorAll('.session-group-limit-toggle'))
     .find(btn => btn.dataset.sgroupLimitToggleKey === key);
@@ -42,23 +43,9 @@ function loadFullListing(key) {
     button.textContent = 'Loading…';
     button.disabled = true;
   }
-  const requestSeq = factSeqAtRequest();
-  let stored = false;
-  fetch('/api/sessions/?compact=1')
-    .then(res => {
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      stored = isStoredResponse(res);
-      return res.json();
-    })
-    .then(payload => {
-      // A view the reader left while the fetch was in flight takes no rows: its own load paints it.
-      if (currentFilter !== 'all' || groupsState.searchListPainted) return;
-      const sessions = Sidebar.expandSessionColumns(payload);
-      applyListingFacts(sessions, requestSeq, {stored});
-      Sidebar.noteQuietListingRefresh?.();
-      renderSessionList(sessions, 'all',
-        {workspaceBadges: groupsState.lastGroupedRenderArgs ? groupsState.lastGroupedRenderArgs.workspaceBadges : ''});
-    })
+  // A view the reader left while the fetch was in flight takes no rows: its own load paints it.
+  sidebarControl('showFullListing', () => currentFilter === 'all' && !groupsState.searchListPainted,
+    () => ({workspaceBadges: groupsState.lastGroupedRenderArgs ? groupsState.lastGroupedRenderArgs.workspaceBadges : ''}))
     .catch(err => {
       console.error('Listing fetch failed:', err);
       showToast(`Show all failed: ${err.message}`, true, {aboveComposer: true});
@@ -774,6 +761,7 @@ const GLOBALS = {
   sidebarLoadErrorHtml,
   listingFailureText,
   resetGroupLimitState,
+  anyGroupExpanded,
   toggleSessionGroupLimit,
   toggleSessionGroup,
   renderSessionItem,

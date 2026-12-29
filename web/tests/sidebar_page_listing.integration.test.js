@@ -169,3 +169,25 @@ test('a listing the page carries whole paints every row and no toggle', () => {
   assert.deepEqual(rowIds(html), ['row-1', 'row-2', 'row-3', 'row-4', 'row-5']);
   assert.doesNotMatch(html, /session-group-limit-toggle/);
 });
+
+test('a stored list keeps the marks a status answer set', async () => {
+  const answer = {rows: {'row-1': {has_unread: true, has_waiting_items: true}}};
+  const {context} = buildContext({initial: null, full: answer});
+  context.SESSION_ID = 'row-1';
+  await context.pollSessionStatus();
+
+  context.Sidebar.applyListingFacts([recent('row-1')], context.Sidebar.factSeqAtRequest(), {stored: true});
+
+  assert.equal(context.Sidebar.ownUnread('row-1'), true);
+  assert.equal(context.Sidebar.ownWaiting('row-1'), true);
+});
+
+test('a stored list paints its own marks on a page that holds no facts', () => {
+  const {context} = buildContext({initial: null, full: null});
+
+  context.Sidebar.applyListingFacts(
+      [recent('row-1', {has_unread: true, has_waiting_items: true})], 0, {stored: true});
+
+  assert.equal(context.Sidebar.ownUnread('row-1'), true);
+  assert.equal(context.Sidebar.ownWaiting('row-1'), true);
+});

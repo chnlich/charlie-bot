@@ -323,23 +323,34 @@ function seedMarkFacts(row) {
   sessionPlan[row.id] ??= !!row.has_pending_plan_approval;
 }
 
+// A stored list's row gives each fact the page holds none for. A seed takes no stamp, so any reply replaces it.
+function seedListingFacts(row) {
+  if (!(row.id in sessionUnread)) {
+    sessionUnread[row.id] = !!row.has_unread;
+    if (row.has_unread && row.id === SESSION_ID) oweDisplayedRead(row.id, null);
+  }
+  sessionWaiting[row.id] ??= row.status !== 'archived' && !!row.has_waiting_items;
+  ownIndicatorState[row.id] ??= getSessionIndicatorState(row);
+  if (!row.context_only) seedMarkFacts(row);
+}
+
 // The facts of one fetched row list, captured at requestSeq (factSeqAtRequest
 // before the fetch). Call it before the list paints. Each row carries the
 // server's has_waiting_items flag. An archived row stores no waiting fact,
-// whatever its flag holds. A stored copy (`stored`) is older than its request, so it only seeds the trigger and
-// plan facts. A context row carries neither.
+// whatever its flag holds. A stored copy (`stored`) is older than its request, so it only seeds the facts the page
+// does not hold. A context row carries no trigger or plan fact.
 function applyListingFacts(rows, requestSeq, {stored = false} = {}) {
   rows.forEach(row => {
+    if (stored) {
+      seedListingFacts(row);
+      return;
+    }
     if (replyIsCurrent('unread', row.id, requestSeq)) recordUnreadFact(row.id, row.has_unread);
     if (replyIsCurrent('waiting', row.id, requestSeq)) {
       recordWaitingFact(row.id, row.status !== 'archived' && row.has_waiting_items);
     }
     if (replyIsCurrent('indicator', row.id, requestSeq)) recordActivityFact(row.id, getSessionIndicatorState(row));
     if (row.context_only) return;
-    if (stored) {
-      seedMarkFacts(row);
-      return;
-    }
     if (replyIsCurrent('trigger', row.id, requestSeq)) recordTriggerFact(row.id, row);
     if (replyIsCurrent('plan', row.id, requestSeq)) recordPlanFact(row.id, row);
   });

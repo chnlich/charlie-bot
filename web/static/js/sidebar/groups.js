@@ -47,6 +47,10 @@ function setGroupLimitExpanded(storageKey, key, expanded) {
   state[key] = expanded;
 }
 
+function anyGroupExpanded() {
+  return Object.values(groupLimitState[SESSION_GROUP_LIMIT_STORAGE_KEY]).includes(true);
+}
+
 function resetGroupLimitState() {
   groupLimitState[SESSION_GROUP_LIMIT_STORAGE_KEY] = {};
 }
@@ -443,7 +447,7 @@ function renderBackendLabel(label, extraClass = '') {
     sessionRowLines, sessionRowNotes, renderSessionRowShell, sessionRowTitleBadges, SEARCH_MATCH_LIMIT,
     registerGroupPreviewLimitExemption, registerSessionRowBadge, registerSessionRowTitleBadge,
     registerSessionRowLine, registerSessionRowNote, registerSessionMenuItems,
-    resetGroupLimitState, toggleSessionGroup, rowsChangeMembership, sessionMenuItemSources,
+    anyGroupExpanded, resetGroupLimitState, toggleSessionGroup, rowsChangeMembership, sessionMenuItemSources,
     filterPillClass, starButtonOnclick, expandSessionGroup
   };
 })();

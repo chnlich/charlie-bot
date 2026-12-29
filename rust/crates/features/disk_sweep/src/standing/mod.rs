@@ -382,18 +382,10 @@ fn children_candidates(
       let Scan::Tree(scan) = TreeScan::of(&own)? else {
         continue;
       };
-      if scan.has_ipc_entry()
-        || !age::unchanged_longer_than(inputs.now, idle_hours, scan.newest_nanos)
-      {
+      if !age::is_idle_tree(&scan, inputs.now, idle_hours) {
         continue;
       }
-      candidates.push(Candidate {
-        path: own,
-        bytes: scan.bytes,
-        root: real_root.clone(),
-        uv_cache: None,
-        devin_session: None,
-      });
+      candidates.push(Candidate::of_tree(own, &scan, &real_root));
     }
   }
   Ok(ClassScan { candidates, kept: Vec::new(), skipped: Vec::new(), expired: false })

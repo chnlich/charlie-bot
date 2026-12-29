@@ -3,14 +3,12 @@
 //! `## Expected Outputs`. Every other write target is refused before the tool runs. A run without a token, a non-review
 //! run, and a review run without a worktree pass untouched; a token that does not verify is an error, never a pass.
 
-use std::env::VarError;
 use std::path::{Path, PathBuf};
 
 use charliebot_core::config::sessions_dir_in;
-use charliebot_core::home::{CHARLIEBOT_HOME_ENV, explicit_charliebot_home};
 use charliebot_core::paths::{self, realpath};
 use charliebot_core::run_kind::RunKind;
-use charliebot_core::run_token::{RUN_TOKEN_ENV, RunTokenClaims};
+use charliebot_core::run_token::RunTokenClaims;
 use charliebot_store::layout;
 use charliebot_store::metadata::TaskSpec;
 use charliebot_store::run_records::{self, RunRecord};
@@ -39,20 +37,7 @@ struct Boundary {
 
 /// The refusal for a hook event under the review write boundary, or `None` when the call writes nothing refused.
 pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
-  // The unit tests call the dispatch in-process, where a managed run's token would bound every synthetic event; the
-  // boundary's own tests call `check` directly. The shipped hook and integration tests always take the env path.
-  if cfg!(test) {
-    return Ok(None);
-  }
-  let token = match std::env::var(RUN_TOKEN_ENV) {
-    Ok(token) => token,
-    Err(VarError::NotPresent) => return Ok(None),
-    Err(error) => return Err(format!("{RUN_TOKEN_ENV} is not valid text: {error}")),
-  };
-  let home = explicit_charliebot_home().map_err(|error| error.to_string())?.ok_or_else(|| {
-    format!("{CHARLIEBOT_HOME_ENV} is not set, so the review write boundary cannot find its run")
-  })?;
-  check(event, &home, &token)
+  super::run_boundary::refusal(event, "review write", check)
 }
 
 /// `refusal` with the caller named directly: the token's home is `home`, its text is `token`.

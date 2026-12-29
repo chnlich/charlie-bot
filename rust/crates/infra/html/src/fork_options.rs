@@ -4,33 +4,12 @@
 
 use charliebot_core::str_methods;
 
-use crate::dom::{Child, Element, find, folded_ancestor, parse_dom};
+use crate::dom::{Child, Element, find, folded_ancestor, has_ancestor, parse_dom};
 
 /// The class of the block that draws an example on a page, such as what an option changes.
 pub const DEMO_CLASS: &str = "demo";
 /// The class of the line that says why an option carries no demo.
 pub const NO_DEMO_CLASS: &str = "no-demo";
-
-/// Whether an element carrying `class` lies between `element` and its ancestor `up_to`, or among all of its ancestors
-/// when `up_to` is `None`.
-fn ancestor_with_class(
-  nodes: &[Element],
-  element: usize,
-  up_to: Option<usize>,
-  class: &str,
-) -> bool {
-  let mut ancestor = nodes[element].parent;
-  while let Some(index) = ancestor {
-    if Some(index) == up_to {
-      return false;
-    }
-    if nodes[index].classes.contains(class) {
-      return true;
-    }
-    ancestor = nodes[index].parent;
-  }
-  false
-}
 
 /// The `li` lines of one fork that no folded `details` holds and no `div.demo` holds. These are the options the page
 /// shows at open, with the lists and menus a demo draws left out of the option count.
@@ -39,7 +18,7 @@ pub fn visible_option_lines(nodes: &[Element], fork: usize) -> Vec<usize> {
     .into_iter()
     .filter(|&line| {
       !folded_ancestor(nodes, line, Some(fork))
-        && !ancestor_with_class(nodes, line, Some(fork), DEMO_CLASS)
+        && !has_ancestor(nodes, line, Some(fork), |node| node.classes.contains(DEMO_CLASS))
     })
     .collect()
 }

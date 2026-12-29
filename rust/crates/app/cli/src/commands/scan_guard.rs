@@ -50,6 +50,7 @@ mod plan_write;
 mod remote_credentials;
 mod review_write;
 mod root_words;
+mod run_boundary;
 mod search_paths;
 mod shallow_fetch;
 mod shared_venv;

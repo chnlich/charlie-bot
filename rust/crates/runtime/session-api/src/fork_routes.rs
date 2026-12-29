@@ -51,6 +51,40 @@ struct EloneFields {
   backend: Option<String>,
 }
 
+/// What fork and elone read before their body's fields: the body, the source session and the caller, each refused in
+/// that order.
+async fn successor_request(
+  features: &FeatureContext,
+  session_id: &str,
+  headers: &HeaderMap,
+  body: Body,
+) -> Result<(Option<Value>, SessionMetadata, CallerIdentity), Box<Response>> {
+  let json = extract::read_json(headers, body).await?;
+  let parent = features
+    .store
+    .require_session(session_id)
+    .await
+    .map_err(|error| Box::new(store_error(error)))?;
+  let caller = caller::resolve_caller(headers, features)?;
+  Ok((json, parent, caller))
+}
+
+/// The successor's backend: the one the request names, or the one it inherits from `parent`.
+fn successor_backend(
+  features: &FeatureContext,
+  requested: Option<&str>,
+  parent: &SessionMetadata,
+) -> Result<String, Box<Response>> {
+  let cfg = config(features).map_err(Box::new)?;
+  resolve_requested_backend(
+    requested,
+    &cfg,
+    &features.hooks,
+    parent_backend_or_default(parent, &cfg).as_deref(),
+  )
+  .map_err(|error| Box::new(task_http_error(error)))
+}
+
 /// `POST /api/sessions/{session_id}/fork`: a clone of the session's history, opened by the fork bootstrap.
 async fn fork_session(
   State(features): State<Arc<FeatureContext>>,
@@ -59,35 +93,19 @@ async fn fork_session(
   headers: HeaderMap,
   body: Body,
 ) -> Response {
-  let json = match extract::read_json(&headers, body).await {
-    Ok(json) => json,
+  let (json, parent, caller) = match successor_request(&features, &session_id, &headers, body).await
+  {
+    Ok(request) => request,
     Err(response) => return *response,
-  };
-  let parent = match features.store.require_session(&session_id).await {
-    Ok(parent) => parent,
-    Err(error) => return store_error(error),
-  };
-  let caller = match caller::resolve_caller(&headers, &features) {
-    Ok(caller) => caller,
-    Err(response) => return response,
   };
   let dispatch = Arc::clone(&handles.0.tasks.dispatch);
   let fields: ForkFields = match fork_fields(json) {
     Ok(fields) => fields,
     Err(response) => return *response,
   };
-  let cfg = match config(&features) {
-    Ok(cfg) => cfg,
-    Err(response) => return response,
-  };
-  let backend = match resolve_requested_backend(
-    fields.backend.as_deref(),
-    &cfg,
-    &features.hooks,
-    parent_backend_or_default(&parent, &cfg).as_deref(),
-  ) {
+  let backend = match successor_backend(&features, fields.backend.as_deref(), &parent) {
     Ok(backend) => backend,
-    Err(error) => return task_http_error(error),
+    Err(response) => return *response,
   };
   let successor = {
     let features = Arc::clone(&features);
@@ -127,17 +145,10 @@ async fn elone_session(
   headers: HeaderMap,
   body: Body,
 ) -> Response {
-  let json = match extract::read_json(&headers, body).await {
-    Ok(json) => json,
+  let (json, parent, caller) = match successor_request(&features, &session_id, &headers, body).await
+  {
+    Ok(request) => request,
     Err(response) => return *response,
-  };
-  let parent = match features.store.require_session(&session_id).await {
-    Ok(parent) => parent,
-    Err(error) => return store_error(error),
-  };
-  let caller = match caller::resolve_caller(&headers, &features) {
-    Ok(caller) => caller,
-    Err(response) => return response,
   };
   let dispatch = Arc::clone(&handles.0.tasks.dispatch);
   let completion = Arc::clone(&handles.0.tasks.completion);
@@ -145,18 +156,9 @@ async fn elone_session(
     Ok(fields) => fields,
     Err(response) => return *response,
   };
-  let cfg = match config(&features) {
-    Ok(cfg) => cfg,
-    Err(response) => return response,
-  };
-  let backend = match resolve_requested_backend(
-    fields.backend.as_deref(),
-    &cfg,
-    &features.hooks,
-    parent_backend_or_default(&parent, &cfg).as_deref(),
-  ) {
+  let backend = match successor_backend(&features, fields.backend.as_deref(), &parent) {
     Ok(backend) => backend,
-    Err(error) => return task_http_error(error),
+    Err(response) => return *response,
   };
   let successor = {
     let features = Arc::clone(&features);

@@ -65,6 +65,7 @@ mod output_limit;
 use super::hook_io;
 use super::remaining_reminder;
 use super::secret_mask;
+use super::shell_lexer::is_assignment;
 use output_limit::{OUTPUT_LIMIT_CHARS, withhold_notice};
 
 /// The state file under the run directory, and the lock that serializes its read-modify-write.
@@ -610,13 +611,6 @@ fn charliebot_args(words: &[String]) -> Option<&[String]> {
   let start = words.iter().position(|word| !is_assignment(word))?;
   let program = Path::new(&words[start]).file_name()?;
   (program == "charliebot").then(|| &words[start + 1..])
-}
-
-fn is_assignment(word: &str) -> bool {
-  word.split_once('=').is_some_and(|(name, _)| {
-    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-      && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-  })
 }
 
 /// Whether a CharlieBot call's arguments are a write verb. `--help` is not a write, whatever verb it follows.

@@ -2,7 +2,8 @@
 //! selections it returns. This module is a leaf, so each class names these types without importing the module that
 //! dispatches to it.
 
-use std::path::PathBuf;
+use super::age::TreeScan;
+use std::path::{Path, PathBuf};
 
 use charliebot_services::session_path_removal::SessionPathRemovalFn;
 use chrono::{DateTime, Utc};
@@ -68,6 +69,13 @@ pub struct Candidate {
   /// The exact id of the Devin conversation the candidate is. `path` is then `<root>/<id>`, which is not a file: the
   /// delete stage hands the id to `devin rm` and frees no bytes. `None` for every other entry.
   pub devin_session: Option<String>,
+}
+
+impl Candidate {
+  /// The candidate that is a tree on disk: `path` with the bytes of its `scan`, admitted under `root`.
+  pub(super) fn of_tree(path: PathBuf, scan: &TreeScan, root: &Path) -> Self {
+    Self { path, bytes: scan.bytes, root: root.to_path_buf(), uv_cache: None, devin_session: None }
+  }
 }
 
 /// A root whose units a class could not read, with the reason. Nothing of it is selected.

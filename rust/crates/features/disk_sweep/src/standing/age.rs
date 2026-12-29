@@ -139,6 +139,11 @@ pub(super) fn unchanged_longer_than(now: DateTime<Utc>, hours: u64, newest_nanos
   now_nanos(now) - newest_nanos > i128::from(hours) * 3_600 * NANOS_PER_SECOND
 }
 
+/// Whether a tree passes the age line: it holds no socket or pipe, and nothing in it changed for `hours` at `now`.
+pub(super) fn is_idle_tree(scan: &TreeScan, now: DateTime<Utc>, hours: u64) -> bool {
+  !scan.has_ipc_entry() && unchanged_longer_than(now, hours, scan.newest_nanos)
+}
+
 /// Whether a read error says the entry no longer exists.
 pub(super) fn is_gone(error: &io::Error) -> bool {
   error.kind() == ErrorKind::NotFound

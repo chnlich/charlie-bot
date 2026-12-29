@@ -13,7 +13,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::{Context, bail};
 use charliebot_agents::acp::codec::{AcpCodec, SharedSession};
-use charliebot_agents::acp::handshake::{self, HandshakeSpec, SessionSetup, SessionStart};
+use charliebot_agents::acp::handshake::SessionSetup;
 use charliebot_agents::cli_base::{CapturedEvents, finished, framed_prompt};
 use charliebot_agents::event_builders::make_error_event;
 use charliebot_agents::foreground::devin_config::{
@@ -27,7 +27,6 @@ use charliebot_services::backend::{
 };
 use charliebot_services::midturn_delivery::{DeliveryState, ExitedProbe, RUN_ID_KWARG};
 use charliebot_store::devin_store;
-use charliebot_store::run_records::RAW_LOG_NAME;
 use futures_util::future::BoxFuture;
 use regex::Regex;
 use serde_json::{Value, json};
@@ -39,6 +38,7 @@ use super::export;
 use super::options::login_env;
 use super::preamble;
 use crate::shared::cli_driver::CliDriver;
+use crate::shared::gated_run_lifecycle::open_acp_turn;
 
 /// The prompt file of a print-mode turn, in the run's log directory. Only a capture keeps it: an ACP turn's prompt is
 /// a `session/prompt` request on stdin.
@@ -290,7 +290,7 @@ impl CliDriver for DevinBackend {
   /// a new one.
   fn write_stdin_prompt(
     &self,
-    mut stdin: Box<dyn AsyncWrite + Send + Unpin>,
+    stdin: Box<dyn AsyncWrite + Send + Unpin>,
     exited: ExitedProbe,
     prompt: &str,
     cwd: &Path,
@@ -299,29 +299,22 @@ impl CliDriver for DevinBackend {
     if self.capture {
       return None;
     }
-    let log_dir = transport_dir.expect("the run's log directory is set before the first write");
-    let raw_path = log_dir.join(RAW_LOG_NAME);
-    let start = match &self.resume_session_id {
-      Some(id) => SessionStart::Load(id.clone()),
-      None => SessionStart::New,
+    let setup = SessionSetup::SetConfigOption {
+      config_id: BYPASS_CONFIG_ID.to_string(),
+      value: json!(BYPASS_CONFIG_VALUE),
     };
-    let spec = HandshakeSpec {
-      start,
-      cwd: cwd.to_path_buf(),
-      setup: SessionSetup::SetConfigOption {
-        config_id: BYPASS_CONFIG_ID.to_string(),
-        value: json!(BYPASS_CONFIG_VALUE),
-      },
-    };
-    let session = Arc::clone(&self.session);
-    let state = Arc::clone(&self.midturn);
-    let prompt = prompt.to_string();
-    Some(Box::pin(async move {
-      handshake::run(stdin.as_mut(), &raw_path, &exited, &session, &spec)
-        .await
-        .context("the devin ACP handshake")?;
-      state.write_prompt(stdin, exited, &prompt).await
-    }))
+    Some(open_acp_turn(
+      stdin,
+      exited,
+      prompt,
+      cwd,
+      transport_dir,
+      self.resume_session_id.as_deref(),
+      setup,
+      &self.session,
+      &self.midturn,
+      "devin",
+    ))
   }
 
   /// Each answered prompt may end the turn; the delivery state settles the candidate end the codec signaled.

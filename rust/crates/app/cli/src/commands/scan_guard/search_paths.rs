@@ -14,6 +14,7 @@ use regex::Regex;
 
 use super::substitution::quoted_substitutions;
 use super::words::{WRAPPERS, is_option_or_count, strip_quotes};
+use crate::commands::shell_lexer::is_assignment;
 
 /// The words that open a command without naming it.
 const KEYWORDS: &[&str] = &["if", "then", "else", "elif", "do", "while", "until", "!", "{"];
@@ -366,13 +367,6 @@ fn is_prefix_word(text: &str) -> bool {
     || WRAPPERS.contains(&bare.as_str())
     || is_assignment(&bare)
     || is_option_or_count(&bare)
-}
-
-fn is_assignment(word: &str) -> bool {
-  word.split_once('=').is_some_and(|(name, _)| {
-    name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-      && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-  })
 }
 
 /// The file name of a command word, so `/usr/bin/grep` is `grep`.

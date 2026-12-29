@@ -5,13 +5,10 @@
 
 mod git;
 
-use std::env::VarError;
 use std::path::Path;
 
 use charliebot_core::git::GIT_PROGRAM;
-use charliebot_core::home::{CHARLIEBOT_HOME_ENV, explicit_charliebot_home};
 use charliebot_core::paths::{self, realpath};
-use charliebot_core::run_token::RUN_TOKEN_ENV;
 use charliebot_store::metadata::TaskType;
 use charliebot_tasks::caller_identity;
 use serde_json::Value;
@@ -30,20 +27,7 @@ const MAX_SHELL_DEPTH: usize = 8;
 
 /// The refusal for a hook event under the verify boundary, or `None` when the call writes nothing refused.
 pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
-  // The unit tests call the dispatch in-process, where a managed run's token would bound every synthetic event; the
-  // boundary's own tests call `check` directly. The shipped hook and integration tests always take the env path.
-  if cfg!(test) {
-    return Ok(None);
-  }
-  let token = match std::env::var(RUN_TOKEN_ENV) {
-    Ok(token) => token,
-    Err(VarError::NotPresent) => return Ok(None),
-    Err(error) => return Err(format!("{RUN_TOKEN_ENV} is not valid text: {error}")),
-  };
-  let home = explicit_charliebot_home().map_err(|error| error.to_string())?.ok_or_else(|| {
-    format!("{CHARLIEBOT_HOME_ENV} is not set, so the verify boundary cannot find its run")
-  })?;
-  check(event, &home, &token)
+  super::run_boundary::refusal(event, "verify", check)
 }
 
 /// `refusal` with the caller named directly: the token's home is `home`, its text is `token`.

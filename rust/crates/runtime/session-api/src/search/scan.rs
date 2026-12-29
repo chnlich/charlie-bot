@@ -263,22 +263,37 @@ pub(super) fn index_and_search_files(
     |slot| run.share_weight(signatures[jobs[slot]].map_or(0, |signature| signature.size)),
     workers,
   );
-  let mut answers = Vec::with_capacity(jobs.len());
+  run_bins(
+    bins,
+    "an index worker finishes without panic",
+    || (),
+    |(), slot| (jobs[slot], index_and_search_file(&paths[jobs[slot]].path, needle, run)),
+  )
+}
+
+/// `job` run for every slot of `bins`, one thread per non-empty bin. Each thread builds one `state` and lends it to
+/// each of its jobs. The answers come bin by bin.
+fn run_bins<S, T: Send>(
+  bins: Vec<Vec<usize>>,
+  panic_message: &str,
+  state: impl Fn() -> S + Sync,
+  job: impl Fn(&mut S, usize) -> T + Sync,
+) -> Vec<T> {
+  let (state, job) = (&state, &job);
+  let mut answers = Vec::new();
   std::thread::scope(|scope| {
     let handles: Vec<_> = bins
       .into_iter()
       .filter(|bin| !bin.is_empty())
       .map(|bin| {
         scope.spawn(move || {
-          bin
-            .into_iter()
-            .map(|slot| (jobs[slot], index_and_search_file(&paths[jobs[slot]].path, needle, run)))
-            .collect::<Vec<_>>()
+          let mut held = state();
+          bin.into_iter().map(|slot| job(&mut held, slot)).collect::<Vec<_>>()
         })
       })
       .collect();
     for handle in handles {
-      answers.extend(handle.join().expect("an index worker finishes without panic"));
+      answers.extend(handle.join().expect(panic_message));
     }
   });
   answers
@@ -473,30 +488,19 @@ pub(super) fn scan_contents(
     |slot| run.share_weight(signatures[scans[slot].0].map_or(0, |signature| signature.size)),
     workers,
   );
+  let scanned = run_bins(
+    bins,
+    "a scan worker finishes without panic",
+    || ScanBuffer::new(needle.len().saturating_sub(1)),
+    |buffer, slot| {
+      let (index, start) = scans[slot];
+      (slot, scan_content(&paths[index].path, needle, start, buffer, run))
+    },
+  );
   let mut answers: Vec<Option<io::Result<bool>>> = scans.iter().map(|_| None).collect();
-  std::thread::scope(|scope| {
-    let handles: Vec<_> = bins
-      .into_iter()
-      .filter(|bin| !bin.is_empty())
-      .map(|bin| {
-        scope.spawn(move || {
-          let mut buffer = ScanBuffer::new(needle.len().saturating_sub(1));
-          bin
-            .into_iter()
-            .map(|slot| {
-              let (index, start) = scans[slot];
-              (slot, scan_content(&paths[index].path, needle, start, &mut buffer, run))
-            })
-            .collect::<Vec<_>>()
-        })
-      })
-      .collect();
-    for handle in handles {
-      for (slot, answer) in handle.join().expect("a scan worker finishes without panic") {
-        answers[slot] = Some(answer);
-      }
-    }
-  });
+  for (slot, answer) in scanned {
+    answers[slot] = Some(answer);
+  }
   answers.into_iter().map(|answer| answer.expect("every scan job answers")).collect()
 }
 

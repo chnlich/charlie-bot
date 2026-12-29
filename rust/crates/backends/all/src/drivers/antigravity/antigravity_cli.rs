@@ -8,19 +8,19 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, bail};
 use charliebot_agents::acp::codec::{AcpCodec, SharedSession};
-use charliebot_agents::acp::handshake::{self, HandshakeSpec, SessionSetup, SessionStart};
+use charliebot_agents::acp::handshake::SessionSetup;
 use charliebot_agents::cli_base::{
   SKIP_PERMISSIONS_FLAG, framed_prompt, prepend_path_dir, strip_google_api_keys,
 };
 use charliebot_agents::foreground::agy_hooks::{agy_hooks_path, ensure_cap_hook};
 use charliebot_services::backend::{Env, LaunchArgs, MidturnTranslate, Translate, TransportKind};
 use charliebot_services::midturn_delivery::{DeliveryState, ExitedProbe, RUN_ID_KWARG};
-use charliebot_store::run_records::RAW_LOG_NAME;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 use tokio::io::AsyncWrite;
 
 use crate::shared::cli_driver::CliDriver;
+use crate::shared::gated_run_lifecycle::open_acp_turn;
 
 /// The `agy acp` backend of one launch.
 pub struct AntigravityBackend {
@@ -120,32 +120,25 @@ impl CliDriver for AntigravityBackend {
   /// resumes, or a new one.
   fn write_stdin_prompt(
     &self,
-    mut stdin: Box<dyn AsyncWrite + Send + Unpin>,
+    stdin: Box<dyn AsyncWrite + Send + Unpin>,
     exited: ExitedProbe,
     prompt: &str,
     cwd: &Path,
     transport_dir: Option<&Path>,
   ) -> Option<BoxFuture<'static, anyhow::Result<()>>> {
-    let log_dir = transport_dir.expect("the run's log directory is set before the first write");
-    let raw_path = log_dir.join(RAW_LOG_NAME);
-    let start = match &self.resume_session_id {
-      Some(id) => SessionStart::Load(id.clone()),
-      None => SessionStart::New,
-    };
-    let spec = HandshakeSpec {
-      start,
-      cwd: cwd.to_path_buf(),
-      setup: SessionSetup::SetModel { model: self.model.clone() },
-    };
-    let session = Arc::clone(&self.session);
-    let state = Arc::clone(&self.midturn);
-    let prompt = prompt.to_string();
-    Some(Box::pin(async move {
-      handshake::run(stdin.as_mut(), &raw_path, &exited, &session, &spec)
-        .await
-        .context("the agy ACP handshake")?;
-      state.write_prompt(stdin, exited, &prompt).await
-    }))
+    let setup = SessionSetup::SetModel { model: self.model.clone() };
+    Some(open_acp_turn(
+      stdin,
+      exited,
+      prompt,
+      cwd,
+      transport_dir,
+      self.resume_session_id.as_deref(),
+      setup,
+      &self.session,
+      &self.midturn,
+      "agy",
+    ))
   }
 
   fn on_event<'a>(&'a self, _event: &'a Value) -> Option<BoxFuture<'a, anyhow::Result<()>>> {

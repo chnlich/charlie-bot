@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the build host's toolchain state: uv, Rust, sccache, Node, the build slots, and
+# Install the build host's toolchain state: uv, Rust, cargo-nextest, sccache, Node, the build slots, and
 # remote-exec.pl with its modules.
 #
 #   setup.sh [host...]
@@ -20,6 +20,8 @@ sccache_release=0.18.0
 # The node runner of the unit-test time gate (dev/check-unit-test-time.mjs) reruns each test from the JUnit
 # testcase's file attribute, which this release's reporter writes and Node 20's omits.
 node_release=24.22.2
+# cargo-nextest's release and checksums live in this installer, which CI runs too.
+nextest_installer=$(<"$SCRIPT_DIR/../install-cargo-nextest.sh")
 
 # The release artifacts of one build host architecture: the uv and sccache target triples, the Node arch name, and each
 # artifact's sha256 as its release publishes it. An architecture without a row stops the setup.
@@ -179,6 +181,9 @@ fi
 
 "$rustup" toolchain install 1.99.0 --profile minimal --component clippy --component rustfmt
 "$rustup" default 1.99.0
+bash <<'NEXTEST_INSTALLER'
+__NEXTEST_INSTALLER__
+NEXTEST_INSTALLER
 "$CARGO_HOME/bin/rustc" --version
 "$CARGO_HOME/bin/cargo" --version
 "$uv" --version
@@ -218,6 +223,8 @@ for host in "${targets[@]}"; do
   remote_setup=${remote_setup//__NODE_RELEASE__/$node_release}
   remote_setup=${remote_setup//__NODE_CHECKSUM__/$node_checksum}
   remote_setup=${remote_setup//__LOCAL_PYTHON_VERSION__/$python_version}
+  # Quoted, so bash 5.2 keeps each & of the installer instead of putting the matched text there.
+  remote_setup=${remote_setup//__NEXTEST_INSTALLER__/"$nextest_installer"}
 
   if remote_run_stream "$remote_setup"; then
     :
@@ -228,6 +235,6 @@ for host in "${targets[@]}"; do
   fi
 
   remote_run_refresh_remote_exec || remote_run_exit_step "$?"
-  printf 'setup complete on build host %s (%s): Node %s with npm, Rust 1.99.0%s, sccache, clippy, rustfmt, and four Cargo slots are ready\n' \
+  printf 'setup complete on build host %s (%s): Node %s with npm, Rust 1.99.0%s, sccache, clippy, rustfmt, cargo-nextest, and four Cargo slots are ready\n' \
     "$host" "$arch" "$node_release" "$python_note" >&2
 done

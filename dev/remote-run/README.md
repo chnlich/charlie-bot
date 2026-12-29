@@ -12,7 +12,7 @@ CLI-less build host: the script refuses a direct run on a host with the charlieb
 
 ## Invoke
 
-`setup.sh` installs each build host's state once: uv, Rust 1.99.0 with clippy and rustfmt, sccache, Node 24 with npm, four build slots, and `remote-exec.pl` with its modules. Each host gets the release artifacts of its own architecture, x86_64 or aarch64. With no argument it sets up every host of `remote_run.hosts` in order; a host that does not answer stops it, so setup never skips a host. With host names, it sets up only those, and each must be listed. It runs from a project directory; a project with `pyproject.toml` needs its `.venv` present, because setup installs the CPython patch release it pins. A directory without a Python project gets none.
+`setup.sh` installs each build host's state once: uv, Rust 1.99.0 with clippy and rustfmt, cargo-nextest, sccache, Node 24 with npm, four build slots, and `remote-exec.pl` with its modules. Each host gets the release artifacts of its own architecture, x86_64 or aarch64. With no argument it sets up every host of `remote_run.hosts` in order; a host that does not answer stops it, so setup never skips a host. With host names, it sets up only those, and each must be listed. It runs from a project directory; a project with `pyproject.toml` needs its `.venv` present, because setup installs the CPython patch release it pins. A directory without a Python project gets none.
 
 ```sh
 cd <project directory>

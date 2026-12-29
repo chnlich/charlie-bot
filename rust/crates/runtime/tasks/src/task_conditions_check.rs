@@ -13,18 +13,11 @@ use charliebot_core::repo_root::RepoRoot;
 use crate::cold_read;
 use crate::cold_read_answer;
 use crate::cold_read_checks::{PICTURE_NEED_QUESTIONS_SECTION, TASK_CONDITIONS_SYSTEM_SECTION};
-use crate::cold_read_probe::{no_verdict_reason, read_probe};
+use crate::cold_read_probe::{FindingsRead, read_findings};
 
 /// The route that answers whether a spec file's submission is read, or posts with the findings of its held reads
 /// recorded. The CLI and the server share this path.
 pub const ROUND_PATH: &str = "/api/internal/task-conditions/round";
-
-/// One model read of a task spec: the backend that answered, its verbatim answer, and the findings of that answer.
-pub struct SpecReading {
-  pub backend: String,
-  pub answer: String,
-  pub findings: Vec<String>,
-}
 
 /// What one dispatch read asks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -79,30 +72,13 @@ fn prompt_pair(repo: &RepoRoot, asked: Questions) -> anyhow::Result<(String, Str
 
 /// One read of `spec` through the `backends.calls.cold_read` call class. `Err` carries the read's true reason, for a
 /// read that gives no answer.
-pub fn read_spec(host: &CliHost, spec: &str, asked: Questions) -> Result<SpecReading, String> {
+pub fn read_spec(host: &CliHost, spec: &str, asked: Questions) -> Result<FindingsRead, String> {
   let (system_prompt, questions) =
     prompt_pair(&host.repo_root, asked).map_err(|error| format!("{error:#}"))?;
   let prompt = format!("{spec}\n\n{questions}");
-  let probe = read_probe(host, CallClass::ColdRead, &prompt, &system_prompt, |answer| {
+  read_findings(host, CallClass::ColdRead, &prompt, &system_prompt, |answer| {
     findings_of_answer(answer, asked)
   })
-  .map_err(|error| no_verdict_reason(&error))?;
-  let (Some(backend), Some(answer)) = (probe.backend_id, probe.answer) else {
-    return Err(format!(
-      "no cold-read backend answered; attempts: [{}]",
-      attempts_text(&probe.attempts)
-    ));
-  };
-  let findings = findings_of_answer(&answer, asked).map_err(|error| format!("{error:#}"))?;
-  Ok(SpecReading { backend, answer, findings })
-}
-
-fn attempts_text(attempts: &[(String, String)]) -> String {
-  attempts
-    .iter()
-    .map(|(backend, error)| format!("{backend}: {error}"))
-    .collect::<Vec<_>>()
-    .join("; ")
 }
 
 #[cfg(test)]

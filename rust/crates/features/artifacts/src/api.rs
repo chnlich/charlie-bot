@@ -18,10 +18,10 @@ use serde_json::{Value, json};
 
 use crate::page_answers::{self, PAGE_ANSWERS_PATH, PageAnswers};
 use crate::page_search::{self, PAGE_SEARCH_PATH, PageSearch};
-use crate::plan_verbs::{self, Amendment, SessionLocks, VerbError};
+use crate::plan_verbs::{self, Amendment, SessionLocks};
 use crate::plans::{
   self, PLAN_AMEND_TRIGGER_DEFAULT, PLAN_AMEND_TRIGGERS, PLAN_CLOSE_MODES, PLANS_FILE,
-  PlanCloseMode,
+  PlanCloseMode, VerbError,
 };
 
 /// The state of the plan routes: the feature context, and the session locks that the verbs share.

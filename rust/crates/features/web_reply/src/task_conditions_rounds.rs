@@ -6,13 +6,12 @@
 
 use std::sync::Arc;
 
-use axum::http::StatusCode;
 use charliebot_core::event_types::{
   AGENT_MESSAGE, COLD_READ_CHECK, MASTER_DONE, RUN_FINISHED, RUN_ID,
 };
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_services::FeatureContext;
-use charliebot_store::{ChatEvent, CompactValue, SESSION_NOT_FOUND_DETAIL, StoreError};
+use charliebot_store::{ChatEvent, CompactValue, StoreError};
 use charliebot_tasks::cold_read;
 use serde_json::{Value, json};
 use time::Duration;
@@ -20,7 +19,7 @@ use time::Duration;
 use crate::cold_read_record::cold_read_record_name;
 use crate::reply_history;
 use crate::reply_rounds::{self, CheckRecord, Round};
-use crate::reply_shared::WebReplyError;
+use crate::reply_shared::{WebReplyError, require_session};
 
 /// The event types the walk back reads: the holds, and the frequent facts whose age ends the walk.
 const WALK_TYPES: [&str; 4] = [COLD_READ_CHECK, RUN_FINISHED, MASTER_DONE, AGENT_MESSAGE];
@@ -133,15 +132,6 @@ fn is_held_read_of(event: &CompactValue, target: &str, run_id: Option<&str>) -> 
   cold_read_record_name(event) == Some(cold_read::TASK_CONDITIONS)
     && event.get("target").and_then(CompactValue::as_str) == Some(target)
     && event.get(RUN_ID).and_then(CompactValue::as_str) == run_id
-}
-
-async fn require_session(features: &FeatureContext, session_id: &str) -> Result<(), WebReplyError> {
-  features
-    .store
-    .get_session(session_id)
-    .await?
-    .map(|_| ())
-    .ok_or_else(|| WebReplyError::refused(StatusCode::NOT_FOUND, SESSION_NOT_FOUND_DETAIL))
 }
 
 #[cfg(test)]

@@ -9,14 +9,14 @@ use axum::http::StatusCode;
 use charliebot_core::event_types::COLD_READ_CHECK;
 use charliebot_core::text_repr::sha256_hex;
 use charliebot_services::FeatureContext;
-use charliebot_store::{CompactValue, SESSION_NOT_FOUND_DETAIL};
+use charliebot_store::CompactValue;
 use charliebot_tasks::cold_read;
 use serde_json::{Value, json};
 
 use crate::cold_read_record;
 use crate::reply_history;
 use crate::reply_rounds::{self, Round};
-use crate::reply_shared::{DRAFT_SHA256, WebReplyError};
+use crate::reply_shared::{DRAFT_SHA256, WebReplyError, require_session};
 
 /// Whether a draft whose body is `text` still needs a cold read before it registers: `{"unread": bool}`. The third
 /// submission after two held reads answers `false`. An unknown session is refused with 404.
@@ -75,15 +75,6 @@ fn is_draft_model_read(event: &CompactValue, digest: &str) -> bool {
   cold_read_record::cold_read_record_name(event) == Some(cold_read::DRAFT)
     && event.get(DRAFT_SHA256).and_then(CompactValue::as_str) == Some(digest)
     && event.get("answer").and_then(CompactValue::as_str).is_some()
-}
-
-async fn require_session(features: &FeatureContext, session_id: &str) -> Result<(), WebReplyError> {
-  features
-    .store
-    .get_session(session_id)
-    .await?
-    .map(|_| ())
-    .ok_or_else(|| WebReplyError::refused(StatusCode::NOT_FOUND, SESSION_NOT_FOUND_DETAIL))
 }
 
 #[cfg(test)]

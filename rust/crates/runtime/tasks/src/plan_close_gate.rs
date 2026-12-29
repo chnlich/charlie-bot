@@ -4,10 +4,13 @@
 //! is still open. A plan that is not approved, or is closed, is never covered. Every refusal names the plan and the
 //! command that settles it, so the reader knows how the hold lifts.
 
+use charliebot_core::text_repr::value_str;
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_services::FeatureContext;
-use charliebot_store::{StoreError, StoreResult};
+use charliebot_store::{CompactValue, StoreError, StoreResult};
 use serde_json::Value;
+
+use crate::cold_read;
 
 /// The takeoff instant from which a plan's `completed` close compares the delivery with the approved texts: the day
 /// the rule merged. An earlier plan, and every plan approved before it, closes exactly as before the rule existed.
@@ -21,21 +24,10 @@ pub fn approved_open(plan: &Value) -> bool {
 /// Whether `plan` is an approved, still-open plan whose approval lands on or after [`COVERED_SINCE`]. A takeoff stamp
 /// that is missing or does not parse cannot prove an older approval, so it reads as covered.
 pub fn covered_open(plan: &Value) -> bool {
-  if !approved_open(plan) {
-    return false;
-  }
-  let Some(at) = plan.pointer("/takeoff/at").and_then(Value::as_str) else {
-    return true;
-  };
-  match UtcDateTime::parse(at) {
-    Ok(at) => at >= covered_since(),
-    Err(_) => true,
-  }
-}
-
-/// The covered open plans of a registry's `plans` list, in registry order.
-pub fn covered_open_plans(plans: &[Value]) -> Vec<&Value> {
-  plans.iter().filter(|plan| covered_open(plan)).collect()
+  let since = UtcDateTime::parse(COVERED_SINCE).expect("the coverage constant parses");
+  let approved_at = plan.pointer("/takeoff/at").and_then(Value::as_str);
+  approved_open(plan)
+    && approved_at.and_then(|at| UtcDateTime::parse(at).ok()).is_none_or(|at| at >= since)
 }
 
 /// The plans of the session's registry, read through the plan-registry hook; none when it has no registry.
@@ -49,7 +41,7 @@ pub fn session_plans(features: &FeatureContext, session_id: &str) -> StoreResult
 /// One refusal line per covered plan still open in the session `session_id`.
 pub fn session_blockers(features: &FeatureContext, session_id: &str) -> StoreResult<Vec<String>> {
   let plans = session_plans(features, session_id)?;
-  Ok(covered_open_plans(&plans).into_iter().map(settle_blocker).collect())
+  Ok(plans.iter().filter(|plan| covered_open(plan)).map(settle_blocker).collect())
 }
 
 /// The plan blockers of an agent archive: [`session_blockers`] of each session the archive would close, each line
@@ -73,29 +65,25 @@ pub fn approved_version(plan: &Value) -> &Value {
 /// The `target` a `plan_close` record carries: the plan id and the approved version, so submissions of one approved
 /// version count together whatever report file each read.
 pub fn close_target(plan: &Value) -> String {
-  let id = scalar_text(plan.get("id").unwrap_or(&Value::Null));
-  let v = scalar_text(approved_version(plan));
-  format!("plan {id} v{v}")
+  format!("plan {} v{}", value_str(&plan["id"]), value_str(approved_version(plan)))
+}
+
+/// Whether a cold-read event is a recorded read of the plan close `target`. The third one closes the plan whatever
+/// it found.
+pub fn is_close_read(event: &CompactValue, target: &str) -> bool {
+  event.get("name").and_then(CompactValue::as_str) == Some(cold_read::PLAN_CLOSE)
+    && event.get("target").and_then(CompactValue::as_str) == Some(target)
 }
 
 /// One refusal line for a covered open plan: its id and title, and the command that settles it in any of the three
 /// close modes.
 pub fn settle_blocker(plan: &Value) -> String {
-  let id = scalar_text(plan.get("id").unwrap_or(&Value::Null));
+  let id = value_str(&plan["id"]);
   let title = plan.get("title").and_then(Value::as_str).unwrap_or("");
   format!(
     "open approved plan {id} \"{title}\"; settle it with `charliebot plan close --plan {id} \
      --as completed --report <delivery file>`, `--as superseded`, or `--as abandoned`"
   )
-}
-
-fn covered_since() -> UtcDateTime {
-  UtcDateTime::parse(COVERED_SINCE).expect("the coverage constant parses")
-}
-
-/// The display text of a registry scalar: a string as itself, anything else as its JSON form.
-fn scalar_text(value: &Value) -> String {
-  value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string())
 }
 
 #[cfg(test)]
@@ -104,54 +92,36 @@ mod tests {
 
   use super::*;
 
-  fn plan(takeoff_at: Option<&str>, closed: bool) -> Value {
-    json!({
-      "id": 3,
-      "title": "Replace the valves",
-      "versions": [{"v": 1, "file": "artifacts/plan_01.html"}],
-      "takeoff": takeoff_at.map(|at| json!({"v": 1, "at": at})),
-      "closed": closed.then(|| json!({"as": "completed", "at": "2026-12-26T00:00:00Z"})),
-    })
+  #[test]
+  fn a_plan_approved_since_the_constant_is_covered_while_open() {
+    for (takeoff, closed, covered) in [
+      (json!({"v": 1, "at": COVERED_SINCE}), Value::Null, true),
+      (json!({"v": 1, "at": "2026-12-26T10:00:00+00:00"}), Value::Null, true),
+      (json!({"v": 1, "at": "2026-12-23T23:59:59Z"}), Value::Null, false),
+      (json!({"v": 1, "at": COVERED_SINCE}), json!({"as": "completed"}), false),
+      (Value::Null, Value::Null, false),
+      // A stamp that cannot prove an older approval.
+      (json!({"v": 1, "at": "not a time"}), Value::Null, true),
+      (json!({"v": 1}), Value::Null, true),
+    ] {
+      let plan = json!({"id": 3, "takeoff": takeoff, "closed": closed});
+      assert_eq!(covered_open(&plan), covered, "{plan}");
+    }
   }
 
   #[test]
-  fn a_plan_approved_on_the_constant_is_covered() {
-    assert!(covered_open(&plan(Some("2026-12-24T00:00:00Z"), false)));
-    assert!(covered_open(&plan(Some("2026-12-26T10:00:00+00:00"), false)));
-  }
-
-  #[test]
-  fn a_plan_approved_before_the_constant_is_not_covered() {
-    assert!(!covered_open(&plan(Some("2026-12-23T23:59:59Z"), false)));
-    assert!(!covered_open(&plan(Some("2026-07-20T01:00:00+00:00"), false)));
-  }
-
-  #[test]
-  fn an_unapproved_or_closed_plan_is_never_covered() {
-    assert!(!covered_open(&plan(None, false)));
-    assert!(!covered_open(&plan(Some("2026-12-26T00:00:00Z"), true)));
-  }
-
-  #[test]
-  fn a_takeoff_stamp_that_cannot_prove_an_older_approval_reads_as_covered() {
-    assert!(covered_open(&plan(Some("not a time"), false)));
-    let mut bare = plan(Some("2026-07-20T01:00:00Z"), false);
-    bare["takeoff"] = json!({"v": 1});
-    assert!(covered_open(&bare));
-  }
-
-  #[test]
-  fn the_target_names_the_plan_and_its_approved_version() {
-    assert_eq!(close_target(&plan(Some("2026-12-26T00:00:00Z"), false)), "plan 3 v1");
-  }
-
-  #[test]
-  fn the_blocker_names_the_plan_and_every_settling_mode() {
-    let blocker = settle_blocker(&plan(Some("2026-12-26T00:00:00Z"), false));
-    assert!(blocker.contains("plan 3"), "{blocker}");
-    assert!(blocker.contains("Replace the valves"), "{blocker}");
-    assert!(blocker.contains("--as completed --report"), "{blocker}");
-    assert!(blocker.contains("--as superseded"), "{blocker}");
-    assert!(blocker.contains("--as abandoned"), "{blocker}");
+  fn the_target_and_the_blocker_name_the_plan() {
+    let plan = json!({"id": 3, "title": "Replace the valves", "takeoff": {"v": 2}});
+    assert_eq!(close_target(&plan), "plan 3 v2");
+    let blocker = settle_blocker(&plan);
+    for part in [
+      "plan 3",
+      "Replace the valves",
+      "--as completed --report",
+      "--as superseded",
+      "--as abandoned",
+    ] {
+      assert!(blocker.contains(part), "{blocker}");
+    }
   }
 }

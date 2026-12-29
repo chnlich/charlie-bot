@@ -9,7 +9,7 @@ use charliebot_services::sequence::{
 };
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, UtcDateTime};
 use charliebot_store::run_records::{RunKind, RunRecord};
-use charliebot_store::{CreateTask, HistoryWork, TaskCaller};
+use charliebot_store::{CreateTask, HistoryWork, StoreError, TaskCaller};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
@@ -840,25 +840,6 @@ async fn an_agent_archive_holds_a_waiting_message_and_the_users_does_not() {
     .expect("the user's archive stays immediate");
 }
 
-/// Plan 1 approved after the coverage constant, `closed` its close mark or null.
-fn covered_plan(closed: Value) -> Value {
-  json!({"id": 1, "title": "Replace the valves",
-    "versions": [{"v": 1, "file": "artifacts/plan_01.html"}],
-    "takeoff": {"v": 1, "at": "2026-12-26T00:00:00Z"}, "closed": closed})
-}
-
-fn write_session_plans(
-  features: &charliebot_services::hooks::FeatureContext,
-  session_id: &str,
-  plan: Value,
-) {
-  fs::write(
-    features.store.session_dir(session_id).join("plans.json"),
-    json!({"plans": [plan]}).to_string(),
-  )
-  .expect("the plan registry writes");
-}
-
 #[tokio::test]
 #[ignore = "integration"]
 async fn an_agent_archive_holds_a_covered_open_plan_until_it_settles() {
@@ -869,84 +850,39 @@ async fn an_agent_archive_holds_a_covered_open_plan_until_it_settles() {
   ));
   let features = &tasks.features;
   let completion = Arc::clone(&tasks.completion);
-  let node =
-    test_fixtures::manager_session(features, "archive-plan-node", "fable", None, "claude-archive")
-      .await;
-  write_session_plans(features, &node.id, covered_plan(Value::Null));
   let agent = ArchiveAuthority::Agent { caller_task_id: "caller".to_string() };
+  // A session whose plan 1 is approved after the coverage constant, with `closed` as its close mark.
+  let session = async |name: &str, closed: Value| {
+    let id = test_fixtures::manager_session(features, name, "fable", None, name).await.id;
+    let plan = json!({"id": 1, "title": "Replace the valves",
+      "takeoff": {"v": 1, "at": "2026-12-26T00:00:00Z"}, "closed": closed});
+    let registry = features.store.session_dir(&id).join("plans.json");
+    fs::write(registry, json!({"plans": [plan]}).to_string()).expect("the plan registry writes");
+    id
+  };
+  let archive = async |id: &str, authority: &ArchiveAuthority| {
+    let request = format!("archive-{authority:?}");
+    completion.archive_subtree(id, Some(&request), "archived", &[], &[], authority).await
+  };
+  let assert_held = |error: StoreError, id: &str| {
+    let blockers = error.blockers().expect("a close conflict").join("\n");
+    let plan = format!("{id}: open approved plan 1 \"Replace the valves\"; settle it with");
+    assert!(blockers.contains(&plan), "{blockers}");
+    assert!(blockers.contains("--as completed --report"), "{blockers}");
+  };
 
-  // An agent's archive of the session is refused while the covered plan stays open.
-  let error = completion
-    .archive_subtree(&node.id, Some("archive-agent"), "archived", &[], &[], &agent)
-    .await
-    .unwrap_err();
-  match error {
-    charliebot_store::StoreError::Conflict(blockers) => {
-      let joined = blockers.join("\n");
-      assert!(joined.contains(&node.id), "{joined}");
-      assert!(joined.contains("plan 1"), "{joined}");
-      assert!(joined.contains("Replace the valves"), "{joined}");
-      assert!(joined.contains("--as completed --report"), "{joined}");
-    }
-    error => panic!("expected a close conflict, got {error:?}"),
-  }
+  let open = session("archive-plan-open", Value::Null).await;
+  assert_held(archive(&open, &agent).await.unwrap_err(), &open);
+  let archived = archive(&open, &ArchiveAuthority::Operator).await;
+  assert_eq!(archived.expect("the operator archive passes"), [open]);
 
-  // The operator's archive of the same session passes with the plan still open.
-  let archived = completion
-    .archive_subtree(
-      &node.id,
-      Some("archive-operator"),
-      "archived",
-      &[],
-      &[],
-      &ArchiveAuthority::Operator,
-    )
-    .await
-    .expect("the operator archive passes");
-  assert_eq!(archived, vec![node.id.clone()]);
+  let settled = session("archive-plan-settled", json!({"as": "superseded"})).await;
+  let archived = archive(&settled, &agent).await;
+  assert_eq!(archived.expect("a settled plan holds nothing"), [settled]);
 
-  // A plan closed in any mode does not hold an agent archive.
-  let settled = test_fixtures::manager_session(
-    features,
-    "archive-plan-settled",
-    "fable",
-    None,
-    "claude-settled",
-  )
-  .await;
-  write_session_plans(
-    features,
-    &settled.id,
-    covered_plan(json!({"as": "superseded", "at": "2026-12-27T00:00:00Z"})),
-  );
-  let archived = completion
-    .archive_subtree(&settled.id, Some("archive-settled"), "archived", &[], &[], &agent)
-    .await
-    .expect("a settled plan does not block the agent archive");
-  assert_eq!(archived, vec![settled.id.clone()]);
-
-  // An own-task archive of a session with an open covered plan is refused the same way.
-  let own = test_fixtures::manager_session(
-    features,
-    "archive-plan-own",
-    "fable",
-    None,
-    "claude-own-archive",
-  )
-  .await;
-  write_session_plans(features, &own.id, covered_plan(Value::Null));
-  let run = live_manager_turn(features, &own.id, "own-archive-run").await;
-  let error = completion
-    .archive_own_task(&own.id, "own-archive", &self_archive_evidence(&run.id), &run.id)
-    .await
-    .unwrap_err();
-  match error {
-    charliebot_store::StoreError::Conflict(blockers) => {
-      let joined = blockers.join("\n");
-      assert!(joined.contains(&own.id), "{joined}");
-      assert!(joined.contains("plan 1"), "{joined}");
-      assert!(joined.contains("--as completed --report"), "{joined}");
-    }
-    error => panic!("expected a close conflict, got {error:?}"),
-  }
+  let own = session("archive-plan-own", Value::Null).await;
+  let run = live_manager_turn(features, &own, "own-archive-run").await;
+  let evidence = self_archive_evidence(&run.id);
+  let refused = completion.archive_own_task(&own, "own-archive", &evidence, &run.id).await;
+  assert_held(refused.unwrap_err(), &own);
 }

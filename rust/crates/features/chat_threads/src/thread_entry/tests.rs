@@ -5,7 +5,6 @@
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -507,11 +506,6 @@ fn register_fakechat(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   Ok(())
 }
 
-/// The plan-registry reader the archive's plan blockers read: this stack holds no plan registry.
-fn no_plans(_session_dir: &Path) -> anyhow::Result<Option<Vec<Value>>> {
-  Ok(None)
-}
-
 /// A store, trigger manager and dispatcher over a temporary home, with the fakechat slot registered.
 struct Home {
   _dir: TempDir,
@@ -590,7 +584,8 @@ impl Home {
     registry
       .install_package("features.chat_threads", |hooks| crate::register(hooks, &late_handles))
       .expect("the thread archive config registers");
-    registry.plan_registry(no_plans).expect("the plan registry reader registers");
+    charliebot_tasks::test_support::plan_registry::register(&mut registry)
+      .expect("the plan registry reader registers");
     charliebot_tasks::test_support::status_holds::register(&mut registry)
       .expect("the waiting list reader registers");
     let registry = Arc::new(registry);

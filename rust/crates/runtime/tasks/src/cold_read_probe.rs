@@ -248,6 +248,35 @@ pub fn read_probe<T>(
   )
 }
 
+/// One read whose answer lists findings: the backend that answered, its verbatim answer, and the findings of that answer.
+pub struct FindingsRead {
+  pub backend: String,
+  pub answer: String,
+  pub findings: Vec<String>,
+}
+
+/// `read_probe` for a check whose `parse` answers its findings. `Err` carries the read's true reason, for a read that
+/// gives no answer.
+pub fn read_findings(
+  host: &CliHost,
+  call_class: CallClass,
+  prompt: &str,
+  system_prompt: &str,
+  parse: impl Fn(&str) -> anyhow::Result<Vec<String>>,
+) -> Result<FindingsRead, String> {
+  let probe = read_probe(host, call_class, prompt, system_prompt, &parse)
+    .map_err(|error| no_verdict_reason(&error))?;
+  let (Some(backend), Some(answer)) = (probe.backend_id, probe.answer) else {
+    return Err(format!(
+      "no {} backend answered; attempts: [{}]",
+      call_class.key().replace('_', "-"),
+      attempts_text(&probe.attempts)
+    ));
+  };
+  let findings = parse(&answer).map_err(|error| format!("{error:#}"))?;
+  Ok(FindingsRead { backend, answer, findings })
+}
+
 /// The reason of a read that gave no verdict, from the error that ended it. A read that ran out of its limit did not
 /// answer in time; a read whose answers all broke the format gave off-form answers; any other error is a reader or
 /// configuration fault that stopped the reader from starting.

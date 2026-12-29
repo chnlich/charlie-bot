@@ -30,6 +30,7 @@ use http::StatusCode;
 use serde_json::{Value, json};
 
 use crate::platforms::slack::colleague::notify_handler_failure;
+use crate::platforms::slack::dm_label;
 use crate::platforms::slack::metadata::STORED_THREAD_TS;
 use crate::platforms::slack::slack_client::{
   CHANNEL, SlackClient, TEXT, THREAD_TS, USER, bot_name,
@@ -254,6 +255,7 @@ pub async fn backfill_on_connect(
   let features = &handles.features;
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(&handles.features), Arc::clone(&client)));
+  dm_label::repair(handles, &client).await?;
   let mut places = backfill::thread_places(&adapter, handles)?;
   let shared = Arc::clone(handles);
   places.extend(catch_up_retry::channel_places(

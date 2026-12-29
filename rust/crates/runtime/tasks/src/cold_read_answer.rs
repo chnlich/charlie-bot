@@ -7,13 +7,17 @@
 //! them. Markup around a label, such as bold marks, code ticks or a block-quote mark, does not change the label. The
 //! reply check, the draft check, the Now check, the optional-item check and the kind line of the ask check all read
 //! their labels here, so the format has one owner.
+//!
+//! A reading passes its question when it says none, or when its last sentence is the verdict `PASS` alone, on a line of
+//! its own or after the end of a sentence.
 
 /// The findings of each numbered question of an answer with `question_count` questions, in question order.
 ///
 /// Each numbered line is a reading of its question. A question may repeat its numbered line: every reading that gives a
-/// finding is reported as its own finding, and readings that all say none or close with `PASS` report nothing. A none reading beside a
-/// finding reading for the same question conflicts, so the answer is refused. An answer that leaves a question without
-/// a reading is refused too, except that a one-question answer's unnumbered lines are its reading.
+/// finding is reported as its own finding, and readings that all say none or close with `PASS` report nothing. A none
+/// reading beside a
+/// finding reading for the same question conflicts, so the answer is refused. An answer that leaves a question without a
+/// reading is refused too, except that a one-question answer's unnumbered lines are its reading.
 pub fn parse_questions(answer: &str, question_count: usize) -> anyhow::Result<Vec<Vec<String>>> {
   findings_of(&parse_readings(answer, question_count)?, answer)
 }
@@ -76,7 +80,7 @@ pub fn findings_of(readings: &[Vec<String>], answer: &str) -> anyhow::Result<Vec
       let without_trailing = reading.trim().trim_end_matches('.').trim();
       if without_trailing.is_empty()
         || is_none_verdict(without_trailing)
-        || before_pass_line(without_trailing).is_some()
+        || before_pass_line(reading).is_some()
       {
         none_count += 1;
       } else {
@@ -94,12 +98,24 @@ pub fn findings_of(readings: &[Vec<String>], answer: &str) -> anyhow::Result<Vec
   Ok(questions)
 }
 
-/// The lines above a reading's closing `PASS` line, or `None` when the reading does not close with one. `PASS` is the
-/// reader's verdict that the text passes the question, written after the reasoning that led there.
+/// The text above a reading's closing `PASS`, or `None` when the reading does not end with one. `PASS` is the reader's
+/// verdict that the text passes the question, written after the reasoning that led there. It counts when the last
+/// sentence is that word alone, in capitals, with or without a final full stop: nothing stands before it, a line break
+/// stands directly before it, or the last visible character before it ends a sentence. A word before it in the same
+/// sentence, as in `no PASS`, keeps the reading from passing. A verdict on its own line also
+/// accepts the trailing spaces and periods that the original line format allowed.
 pub fn before_pass_line(reading: &str) -> Option<&str> {
-  let reading = reading.trim().trim_end_matches('.').trim_end();
-  let (above, last) = reading.rsplit_once('\n').unwrap_or(("", reading));
-  (last == "PASS").then_some(above)
+  let reading = reading.trim();
+  let lines = reading.trim_end_matches('.').trim_end();
+  let (above, last) = lines.rsplit_once('\n').unwrap_or(("", lines));
+  if last == "PASS" {
+    return Some(above.trim_end());
+  }
+  let above = reading.strip_suffix(['.', '。']).unwrap_or(reading).strip_suffix("PASS")?;
+  let before = above.trim_end_matches(|c: char| c.is_whitespace() && c != '\n');
+  let stands_alone =
+    before.chars().next_back().is_none_or(|c| c == '\n' || SENTENCE_END.contains(&c));
+  stands_alone.then(|| above.trim_end())
 }
 
 /// The text of a kind line after the number label of any question and the markup around it, as in `8. KIND: takeoff`,
@@ -138,6 +154,9 @@ fn reading_labels(number: usize, multi_question: bool) -> Vec<String> {
   }
   labels
 }
+
+/// The characters that end a sentence, which the closing `PASS` may follow on its line.
+const SENTENCE_END: [char; 8] = ['.', '!', '?', ';', '。', '！', '？', '；'];
 
 /// The characters that end a verdict clause: a line break and the clause delimiters.
 const VERDICT_END: [char; 11] = ['\n', '.', '!', '?', '。', '！', '？', ';', '；', ':', '：'];
@@ -244,6 +263,36 @@ mod tests {
     assert!(findings(passing, 2).unwrap().is_empty());
     let real = "(1) 「线」 is a rule term; the other words pass.\n(2) none";
     assert_eq!(findings(real, 2).unwrap(), ["「线」 is a rule term; the other words pass"]);
+  }
+
+  #[test]
+  fn pass_counts_only_as_a_last_sentence_of_its_own() {
+    for (reading, above) in [
+      ("PASS", ""),
+      ("Reason\nPASS...", "Reason"),
+      ("Each sentence is agent-side work\nPASS", "Each sentence is agent-side work"),
+      ("Each sentence is agent-side work. PASS", "Each sentence is agent-side work."),
+      ("每句都是本线的工作。PASS。", "每句都是本线的工作。"),
+    ] {
+      assert_eq!(before_pass_line(reading), Some(above), "{reading}");
+      assert!(findings(reading, 1).unwrap().is_empty(), "{reading}");
+    }
+    for reading in [
+      "The user only asked for a draft, so I write no PASS",
+      "The answer is not PASS.",
+      "Verdict: PASS",
+      "Reason. PASS...",
+      "Reason. PASS .",
+      "这句不能 PASS",
+      "The PASS mark stands bare.",
+      "\"Reply HEADTEST PASS or HEADTEST FAIL.\"",
+      "The check prints BYPASS",
+      "Each sentence is agent-side work. pass",
+      "The card says \"PASS\"",
+    ] {
+      assert_eq!(before_pass_line(reading), None, "{reading}");
+      assert_eq!(findings(reading, 1).unwrap().len(), 1, "{reading}");
+    }
   }
 
   #[test]

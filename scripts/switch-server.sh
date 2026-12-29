@@ -27,9 +27,11 @@
 # fetch, the cron prompt check, the backend check, the live-run scan, the launcher and weight controller checks, and
 # the two config checks, which run side by side. The gate's verdict ends the preflight. The switch
 # waits for the prewarm and takes the last disk sample before it stops anything. A prewarm that reports a cut read
-# group runs again while the old server serves, for up to 300 s of repeated passes; a group still cut then refuses the
-# switch with `disk check failed before the stop` (a back run never repeats). Any other timeout or failure of the
-# prewarm is logged and the switch goes on. A switch logs `preflight passed` only after the last live-run check.
+# group runs again while the old server serves. So does the prewarm after a disk wait of the gate or of a pre-stop
+# reading (below), followed by a new sample, so that its last pass ends shortly before the stop. All repeated passes
+# together get 300 s; a switch that uses them up refuses with `disk check failed before the stop` (a back run never
+# repeats). Any other timeout or failure of the prewarm is logged and the switch goes on. A switch logs
+# `preflight passed` only after the last live-run check.
 # The switch then stops the old server, moves the clone with `git reset --keep <commit>` (forward or back), installs the
 # target commit's slice units with scripts/install-slice-units.sh and reloads the user manager, starts the release,
 # reads it back, probes a turn, checks a delegation, opens the common pages and performs five ready actions. A
@@ -178,7 +180,9 @@
 # above the threshold or the pressure reaches DISK_PRESSURE_LIMIT (scripts/switch/disk.sh). The MB/s limit alone once
 # let a switch through while `some avg60` read 56 and the page was away 39 s. The second read of the live runs can
 # itself take long on a busy disk, so the pressure is read once more right before the stop; at the limit the switch
-# waits again and then reads the runs again. All waits of one switch share the bound, counted from the gate's start.
+# waits again, runs the read groups again, takes a new sample and then reads the runs again. A pre-stop sample that had
+# to wait is likewise followed by the read groups and a new sample. All waits of one switch share the bound, counted
+# from the gate's start.
 # On timeout the switch refuses with the old server untouched and the heaviest readers named, as the gate's timeout
 # does.
 # A switch back skips the gate and the pre-stop readings: the previous release starts from a page cache the new
@@ -1193,6 +1197,7 @@ stop_old() {
     # A switch back does not wait, and neither does the stop of an unready replacement.
     [ "$OLD_STOPPED" = 0 ] && [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ] || break
     wait_again_before_stop || break
+    read_again_after_waits
   done
   # A restart cuts a running backup, and the next start runs it again beside the first one's restic.
   if [ "$OLD_STOPPED" = 0 ] && [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ] && backup_alive "$HOME_DIR"; then
@@ -1512,6 +1517,7 @@ switch_forward() {
   prewarm_checkpoints
   if [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ]; then
     wait_for_quiet_disk before-stop || fail "disk check failed before the stop"
+    read_again_after_waits
   fi
   switch_move
   serving "$WANT" || die "the new server failed its readback"

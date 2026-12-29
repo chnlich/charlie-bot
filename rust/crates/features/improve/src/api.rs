@@ -417,7 +417,7 @@ mod tests {
     }
   }
 
-  /// The config of the acceptance item: one model, the rotate pool over it, and the `calls.improve` target the
+  /// The config of the acceptance item: one model, the pool over it, and the `calls.improve` target the
   /// caller names (an empty string leaves the key out).
   fn pool_config(home: &Path, improve_call: &str) -> CharlieBotConfig {
     std::fs::write(home.join(CREDENTIALS_FILENAME), "charliebot: {}\n").expect("credentials file");
@@ -427,8 +427,8 @@ mod tests {
       format!("  calls:\n    improve: {improve_call}\n")
     };
     let config = format!(
-      "backends:\n  options:\n    - {{id: synthetic-a, label: A, type: synthetic, model: model-a}}\n  pools:\n    \
-       - {{id: auto, label: Auto, rule: rotate, members: [synthetic-a]}}\n{calls}"
+      "backends:\n  options:\n    - {{id: synthetic-a, label: A, type: synthetic, billing: payg, model: model-a}}\n  pools:\n    \
+       - {{id: auto, label: Auto, members: [synthetic-a]}}\n{calls}"
     );
     std::fs::write(home.join("config.yaml"), config).expect("backend config file");
     let mut registry = RuntimeHooks::new();

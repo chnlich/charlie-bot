@@ -25,7 +25,6 @@ backends:
   pools:
     - id: auto
       label: Auto
-      rule: priority
       members: [opus, opus-ext, swe, swe-ext]
 ";
 

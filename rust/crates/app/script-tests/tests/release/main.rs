@@ -3888,8 +3888,7 @@ fn test_trial_serve_configures_the_mock_home_backend_under_a_live_length_label()
 
   assert_eq!(run.code, 0, "{}", run.describe());
   let config = fs::read_to_string(&copied).expect("the trial config");
-  let entry =
-    format!("\n    - id: mock-backend\n      label: {MOCK_BACKEND_LABEL}\n      rule: rotate\n");
+  let entry = format!("\n    - id: mock-backend\n      label: {MOCK_BACKEND_LABEL}\n");
   assert!(config.contains(&entry), "the trial config configures mock-backend as a pool: {config}");
   let pool = config_entry(&config, "mock-backend");
   assert!(
@@ -3919,6 +3918,7 @@ fn test_trial_serve_configures_the_mock_home_backend_under_a_live_length_label()
       "      prompt_overlay: none\n",
       "      api_base: http://127.0.0.1:9/v1\n",
       "      credential: serve-test\n",
+      "      billing: payg\n",
     ),
     "the probe option stays unchanged"
   );

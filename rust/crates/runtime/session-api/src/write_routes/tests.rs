@@ -973,7 +973,6 @@ backends:
   pools:
     - id: auto
       label: Auto
-      rule: priority
       members:
         - synthetic-a
         - synthetic-b
@@ -1035,7 +1034,7 @@ async fn create_takes_the_new_session_target_when_the_request_names_no_backend()
 #[tokio::test]
 async fn create_without_a_new_session_target_is_refused_with_missing_backend_option() {
   let (_home, handles) = feature_context_with_config(
-    "backends:\n  options:\n    - {id: synthetic-a, label: Synthetic A, type: synthetic, model: model-a}\n",
+    "backends:\n  options:\n    - {id: synthetic-a, label: Synthetic A, type: synthetic, billing: payg, model: model-a}\n",
   );
   let features = Arc::clone(&handles.features);
   let (headers, body) = json_request(json!({"name": "Synthetic root"}));

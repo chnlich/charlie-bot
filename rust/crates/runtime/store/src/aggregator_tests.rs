@@ -802,10 +802,8 @@ fn task_delegated_message_exposes_metadata_without_full_description_body() {
   let backends = BackendsConfig {
     entries: Default::default(),
     pools: vec![charliebot_core::config::PoolConfig {
-      fallback: Vec::new(),
       id: "human-communication".to_string(),
       label: "Human communication".to_string(),
-      rule: charliebot_core::config::PoolRule::Priority,
       members: vec![charliebot_core::config::PoolMember { backend: "codex-o3".to_string() }],
       visible: true,
     }],
@@ -930,7 +928,7 @@ fn a_switch_recorded_for_a_refusal_or_a_timeout_names_its_own_reason() {
 
 #[test]
 fn a_pooled_quota_failover_names_the_pool_members_and_keeps_each_raw_id() {
-  use charliebot_core::config::{BackendOption, CallsConfig, PoolConfig, PoolMember, PoolRule};
+  use charliebot_core::config::{BackendOption, CallsConfig, PoolConfig, PoolMember};
   let option = |id: &str, label: &str| BackendOption {
     id: id.to_string(),
     label: label.to_string(),
@@ -946,10 +944,8 @@ fn a_pooled_quota_failover_names_the_pool_members_and_keeps_each_raw_id() {
     routing: None,
     options: vec![option("member-a", "CC · Member A"), option("member-b", "CC · Member B")],
     pools: vec![PoolConfig {
-      fallback: Vec::new(),
       id: "pool-a".to_string(),
       label: "Pool A".to_string(),
-      rule: PoolRule::Rotate,
       members: vec![
         PoolMember { backend: "member-a".to_string() },
         PoolMember { backend: "member-b".to_string() },

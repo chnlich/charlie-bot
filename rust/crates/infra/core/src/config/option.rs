@@ -26,14 +26,13 @@ pub const OPTION_TYPE_KEY: &str = "type";
 /// The `prompt_overlay` key of a `backends.options[]` entry: the overlay text a run composes its prompt with.
 pub const OPTION_PROMPT_OVERLAY_KEY: &str = "prompt_overlay";
 
-/// Priority and ordered pools require `billing` on each member option.
+/// Every pool member's option needs `billing`.
 pub const OPTION_BILLING_KEY: &str = "billing";
 
 /// The `visible` key of a `backends.options[]` entry: whether the web pickers list the entry, true by default.
 pub const OPTION_VISIBLE_KEY: &str = "visible";
 
-/// The `rule` and `members` keys of a `backends.pools[]` entry.
-pub const POOL_RULE_KEY: &str = "rule";
+/// The `members` key of a `backends.pools[]` entry.
 pub const POOL_MEMBERS_KEY: &str = "members";
 
 /// The keys of the `backends:` mapping: `routing`, `options`, `pools`, `calls`.
@@ -57,7 +56,7 @@ pub struct BackendOption {
   /// The name of the prompt overlay that this entry's runs compose their prompt with. `none` composes the prompt with
   /// no overlay.
   pub prompt_overlay: Option<String>,
-  /// How this option is paid for, required in priority and ordered pools.
+  /// How this option is paid for, required on every pool member.
   pub billing: Option<PoolBilling>,
   /// The registered backend type, one of [`ConfigSchema::backend_types`].
   pub backend_type: String,

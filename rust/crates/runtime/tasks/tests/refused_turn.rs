@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use charliebot_core::config::{BackendOption, PoolBilling, PoolConfig, PoolMember, PoolRule};
+use charliebot_core::config::{BackendOption, PoolBilling, PoolConfig, PoolMember};
 use charliebot_core::event_types;
 use charliebot_core::test_support::{RecordedEvents, install_events};
 use charliebot_services::backend::{
@@ -365,10 +365,8 @@ async fn e4_a_launched_turn_that_ends_on_a_spent_quota_waits_and_notifies_no_one
 /// The Auto pool of the pool tests: both members run `script`.
 async fn pool_stack(script: &str) -> anyhow::Result<Stack> {
   let auto = PoolConfig {
-    fallback: Vec::new(),
     id: AUTO_POOL_ID.to_string(),
     label: "Auto".to_string(),
-    rule: PoolRule::Priority,
     members: vec![
       PoolMember { backend: MEMBER_A.to_string() },
       PoolMember { backend: MEMBER_B.to_string() },

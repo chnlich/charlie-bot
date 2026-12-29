@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::quota_ledger::{DEFAULT_COOLDOWN, LedgerEntry};
 use charliebot_core::config::{
-  BackendOption, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember, PoolRule,
+  BackendOption, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember,
 };
 use charliebot_core::event_types;
 use charliebot_core::slot::QuotaBucketKey;
@@ -40,7 +40,7 @@ const MEMBER_B: &str = "member-b";
 /// The error text aigw returns when the key's budget is spent.
 const QUOTA_ERROR: &str = "API Error: 402 Insufficient Balance";
 
-/// The id of the priority pool that the Auto sessions of these tests run on.
+/// The id of the pool that the Auto sessions of these tests run on.
 const AUTO_POOL_ID: &str = "auto";
 
 /// The bound every wait in this file uses. The integration runner shares its CPUs with the build and the other
@@ -55,10 +55,8 @@ fn subscription(id: &str, script: &str) -> BackendOption {
 
 fn auto_set() -> PoolConfig {
   PoolConfig {
-    fallback: Vec::new(),
     id: AUTO_POOL_ID.to_string(),
     label: "Auto".to_string(),
-    rule: PoolRule::Priority,
     members: vec![
       PoolMember { backend: MEMBER_A.to_string() },
       PoolMember { backend: MEMBER_B.to_string() },
@@ -555,7 +553,7 @@ async fn a_priority_pool_read_from_the_config_file_runs_on_its_subscription_memb
       {"id": MEMBER_B, "label": "Subscription", "type": BACKEND_TYPE, "model": "subscription-model",
        "billing": "subscription", "script": success_script()},
     ],
-    "pools": [{"id": AUTO_POOL_ID, "label": "Auto", "rule": "priority", "members": [MEMBER_A, MEMBER_B]}],
+    "pools": [{"id": AUTO_POOL_ID, "label": "Auto", "members": [MEMBER_A, MEMBER_B]}],
   });
   let stack = Stack::start_with_backends_file(&backends).await?;
   stack.write_access_key()?;
@@ -730,7 +728,7 @@ async fn wait_for_run(stack: &Stack, session_id: &str) -> anyhow::Result<RunReco
   }
 }
 
-/// A scripted option billed as pay-as-you-go, the billing the Auto pool's fallback member has.
+/// A scripted option billed as pay-as-you-go, for a pool's pay-as-you-go member.
 fn payg(id: &str, script: &str) -> BackendOption {
   BackendOption { billing: Some(PoolBilling::Payg), ..script_option(id, script) }
 }

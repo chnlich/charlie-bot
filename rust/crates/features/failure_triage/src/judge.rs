@@ -3,7 +3,7 @@
 //!
 //! The judge runs only through a backend's native one-shot path, which starts no tools. A backend without that path
 //! is not a judge candidate, and the judge never falls back to the tool-capable one-shot. It takes its candidates from
-//! the pool's shared rotation, as the autonamer does, so it holds no order or cooldown of its own. Each call
+//! the shared selector, as the autonamer does, so it holds no order or cooldown of its own. Each call
 //! has a thirty-second cap, a failed call rotates to the next light backend, and an answer that breaks the contract
 //! fails only its own signature. The same function serves this CLI and the server-side handler the later task adds.
 
@@ -174,7 +174,7 @@ fn headings(candidates: &[LessonCandidate]) -> String {
   format!("[{}]", listed.join(", "))
 }
 
-/// The judge's dependencies: the config and pool that rotate, the registry that builds each backend, the environment
+/// The judge's dependencies: the config and pool, the registry that builds each backend, the environment
 /// its child inherits, and the judge contract that each call sends as its system prompt.
 pub struct JudgeBackends<'a> {
   pub cfg: &'a CharlieBotConfig,
@@ -394,7 +394,6 @@ mod tests {
     CooldownReason, DEFAULT_COOLDOWN, LedgerEntry, QuotaLedger,
   };
   use charliebot_agents::slot_reservation::ReservationTable;
-  use charliebot_agents::slot_selector::RotationPositions;
   use charliebot_core::config::BackendOption;
   use charliebot_core::slot::QuotaBucketKey;
   use charliebot_services::HookError;
@@ -509,7 +508,6 @@ mod tests {
       Arc::new(RuntimeHooks::new()),
       Arc::new(QuotaLedger::open(home)),
       Arc::new(ReservationTable::new(true)),
-      Arc::new(RotationPositions::default()),
     ))
   }
 
@@ -533,8 +531,8 @@ mod tests {
   fn config_with_pool(ids: &[&str]) -> CharlieBotConfig {
     use charliebot_core::accounts::AccountsConfig;
     use charliebot_core::config::{
-      BackendsConfig, PathsConfig, PoolConfig, PoolMember, PoolRule, RemoteRunConfig, Sections,
-      ServerConfig, TelegramConfig, UiConfig,
+      BackendsConfig, PathsConfig, PoolConfig, PoolMember, RemoteRunConfig, Sections, ServerConfig,
+      TelegramConfig, UiConfig,
     };
 
     let options = ids
@@ -578,10 +576,8 @@ mod tests {
       backends: BackendsConfig {
         entries: Default::default(),
         pools: vec![PoolConfig {
-          fallback: Vec::new(),
           id: "light".to_string(),
           label: "Light".to_string(),
-          rule: PoolRule::Rotate,
           members: ids.iter().map(|id| PoolMember { backend: (*id).to_string() }).collect(),
           visible: true,
         }],
@@ -608,29 +604,6 @@ mod tests {
       error_text: "synthetic cause".to_string(),
       candidates: Vec::new(),
     }
-  }
-
-  #[tokio::test]
-  async fn a_judge_call_tries_the_shared_pool_rotation_order() {
-    let config = config_with_pool(&["alpha", "beta"]);
-    let env = env();
-    let home = tempfile::tempdir().unwrap();
-    let pool = test_pool(home.path());
-    let backends = JudgeBackends {
-      cfg: &config,
-      registry: Arc::new(RuntimeHooks::new()),
-      base_env: &env,
-      pool: Arc::clone(&pool),
-      timeout: JUDGE_TIMEOUT,
-      system_prompt: "judge contract",
-      grouping_prompt: "",
-    };
-    // Another shared caller takes the first slot, so the judge must try beta before alpha. No "synthetic" type is
-    // registered, so each build fails and the last error names the last member tried. That member is alpha under the
-    // shared rotation order, and beta under the pool's own declaration order.
-    assert_eq!(chosen(&pool, &config, "light", &[]).as_deref(), Some("alpha"));
-    let error = judge_signature(&backends, &judge_input()).await.unwrap_err().to_string();
-    assert!(error.contains("backend alpha"), "{error}");
   }
 
   #[tokio::test]

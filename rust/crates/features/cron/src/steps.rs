@@ -32,7 +32,7 @@ pub(crate) fn step_backend_id(step_backend: Option<&str>, session_backend: &str)
 }
 
 /// The member a step's run is registered on. A model id selects itself through the same filters as a one-member pool.
-/// A selected pool moves its rotation past the member, and `exclude` names the members the selection leaves out. `keyed`
+/// `exclude` names the members the selection leaves out. `keyed`
 /// is set only for a bound improve round, whose launch takes only the logins that clear the round's token-life floor
 /// and only members whose backend type has a member kind the launcher accepts; a steps leaf names no improve host, so
 /// its launch is unkeyed and so is its selection. A pool's choice logs its skipped members, as every pool member's
@@ -220,6 +220,6 @@ mod tests {
       StepMember::Selected(option) => panic!("expected an exhausted selection, got {}", option.id),
     };
     assert!(exhaustion(model).contains("- synthetic: quota_error"));
-    assert!(exhaustion(pool).contains("- synthetic: quota_error"));
+    assert!(exhaustion(pool).contains("- synthetic (subscription): quota_error"));
   }
 }

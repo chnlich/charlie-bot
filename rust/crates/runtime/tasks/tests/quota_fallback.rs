@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use charliebot_agents::quota_ledger::CooldownReason;
-use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolConfig, PoolMember, PoolRule};
+use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolConfig, PoolMember};
 use charliebot_core::event_types;
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_services::account_usage::{
@@ -66,16 +66,14 @@ fn options(own_script: &str) -> Vec<charliebot_core::config::BackendOption> {
 
 fn own_pool() -> PoolConfig {
   PoolConfig {
-    fallback: Vec::new(),
     id: OWN_POOL.to_string(),
     label: "Own pool".to_string(),
-    rule: PoolRule::Priority,
     members: vec![PoolMember { backend: OWN.to_string() }],
     visible: true,
   }
 }
 
-/// The default manager pool is the rotate list's first member, `DEFAULT`.
+/// The default manager pool is the pool's first member, `DEFAULT`.
 async fn stack(own_script: &str) -> anyhow::Result<Stack> {
   stack_with(&answer("default answered"), own_script).await
 }
@@ -543,7 +541,7 @@ async fn alert_stack(home: Arc<tempfile::TempDir>) -> anyhow::Result<Stack> {
   Ok(stack)
 }
 
-/// The alert stack whose backends also carry the priority pool `auto`.
+/// The alert stack whose backends also carry the pool `auto`.
 async fn alert_stack_with_pool(
   home: Arc<tempfile::TempDir>,
   auto: PoolConfig,
@@ -739,10 +737,8 @@ async fn a_quota_move_to_a_pool_member_sends_no_owner_message() -> anyhow::Resul
   let stack = alert_stack_with_pool(
     dir.clone(),
     PoolConfig {
-      fallback: Vec::new(),
       id: OWN_POOL.to_string(),
       label: "Own pool".to_string(),
-      rule: PoolRule::Priority,
       members: vec![
         PoolMember { backend: OWN.to_string() },
         PoolMember { backend: DEFAULT.to_string() },
@@ -758,33 +754,6 @@ async fn a_quota_move_to_a_pool_member_sends_no_owner_message() -> anyhow::Resul
   assert_eq!(backends(&runs), [DEFAULT]);
   assert!(!home.join("messages").exists());
   assert!(!home.join("attempts").exists());
-  Ok(())
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn an_unchecked_fallback_does_not_reset_the_login_alert() -> anyhow::Result<()> {
-  let dir = Arc::new(tempfile::tempdir()?);
-  let home = dir.path();
-  let stack = alert_stack_with_pool(
-    dir.clone(),
-    PoolConfig {
-      fallback: vec![PoolMember { backend: OWN.to_string() }],
-      id: OWN_POOL.to_string(),
-      label: "Own pool".to_string(),
-      rule: PoolRule::Priority,
-      members: vec![PoolMember { backend: DEFAULT.to_string() }],
-      visible: true,
-    },
-  )
-  .await?;
-  std::fs::write(home.join("fail-send"), "")?;
-  for backend in [OWN, OWN_POOL, OWN] {
-    let session = manager(&stack, backend).await?;
-    admit(&stack, &session.id, event_types::USER, "answer").await?;
-    settle(&stack, &session.id, 1).await?;
-  }
-  assert_eq!(lines_of(&home.join("attempts"))?, 1);
   Ok(())
 }
 

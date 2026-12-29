@@ -13,7 +13,6 @@ use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::cli_base::CliHost;
 use charliebot_agents::quota_ledger::QuotaLedger;
 use charliebot_agents::slot_reservation::ReservationTable;
-use charliebot_agents::slot_selector::RotationPositions;
 use charliebot_agents::test_final_stdout;
 use charliebot_backends::drivers::claude_code::fallback_notice::ClaudeFallbackDetector;
 use charliebot_core::accounts::AccountsConfig;
@@ -21,8 +20,8 @@ use charliebot_core::config::CREDENTIALS_FILENAME;
 use charliebot_core::config::CallClass;
 use charliebot_core::config::RemoteRunConfig;
 use charliebot_core::config::{
-  BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, PoolConfig, PoolMember, PoolRule,
-  Sections, ServerConfig, TelegramConfig, UiConfig,
+  BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, PoolConfig, PoolMember, Sections,
+  ServerConfig, TelegramConfig, UiConfig,
 };
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::event_types;
@@ -564,8 +563,8 @@ fn config(home: &Path, option: Option<BackendOption>) -> CharlieBotConfig {
       entries: Default::default(),
       routing: None,
       options,
-      pools: charliebot_tasks::test_support::recovery_support::rotation_pools(pool.clone()).0,
-      calls: charliebot_tasks::test_support::recovery_support::rotation_pools(pool).1,
+      pools: charliebot_tasks::test_support::recovery_support::declared_pools(pool.clone()).0,
+      calls: charliebot_tasks::test_support::recovery_support::declared_pools(pool).1,
     },
     ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
     telegram: TelegramConfig { chat_id: None },
@@ -1716,7 +1715,7 @@ async fn an_unmarked_web_turn_still_gets_the_web_follow_ups() -> anyhow::Result<
   Ok(())
 }
 
-/// The id of the priority pool that the pool tests name, and of its one member.
+/// The id of the pool that the pool tests name, and of its one member.
 const PRIORITY_POOL_ID: &str = "human-communication";
 const POOL_MEMBER_ID: &str = "pool-member";
 
@@ -1764,21 +1763,19 @@ fn checks_checkout(temp: &Path, names: &[&str]) -> anyhow::Result<PathBuf> {
   Ok(checkout)
 }
 
-/// The config of the pool tests: one option, the member, and a priority pool that names it.
+/// The config of the pool tests: one option, the member, and a pool that names it.
 fn priority_pool_config(home: &Path, member: BackendOption) -> CharlieBotConfig {
   let mut cfg = config(home, Some(member));
   cfg.backends.pools = vec![PoolConfig {
-    fallback: Vec::new(),
     id: PRIORITY_POOL_ID.to_string(),
     label: "Human communication".to_string(),
-    rule: PoolRule::Priority,
     members: vec![PoolMember { backend: POOL_MEMBER_ID.to_string() }],
     visible: true,
   }];
   cfg
 }
 
-/// A web session on the priority pool, with its member recorded and one user message, `hook-block`, in a registered
+/// A web session on the pool, with its member recorded and one user message, `hook-block`, in a registered
 /// run.
 async fn pool_block_session(
   features: &Arc<FeatureContext>,
@@ -1858,7 +1855,7 @@ fn confirm_status_on_continuation(
   })
 }
 
-/// A turn-end block on a priority pool session whose run is re-attached: its item names no option. The continuation
+/// A turn-end block on a pool session whose run is re-attached: its item names no option. The continuation
 /// reads the session's recorded member, launches on it, and stores the status, so the status check passes.
 #[tokio::test]
 #[ignore = "integration"]
@@ -3567,7 +3564,7 @@ fn autonamer_iterates_a_synthetic_pool_with_the_shared_backend_pool() -> anyhow:
   let second = backend_option_for("light-b", "codex", String::new(), None);
   let mut cfg = config(Path::new("/synthetic/home"), Some(first));
   cfg.backends.options.push(second);
-  let (pools, calls) = charliebot_tasks::test_support::recovery_support::rotation_pools(vec![
+  let (pools, calls) = charliebot_tasks::test_support::recovery_support::declared_pools(vec![
     "light-a".to_string(),
     "light-b".to_string(),
   ]);
@@ -3578,7 +3575,6 @@ fn autonamer_iterates_a_synthetic_pool_with_the_shared_backend_pool() -> anyhow:
     Arc::new(RuntimeHooks::new()),
     Arc::new(QuotaLedger::open(home.path())),
     Arc::new(ReservationTable::new(true)),
-    Arc::new(RotationPositions::default()),
   ));
   let selected = charliebot_agents::backend_pool::one_shot_members(
     &cfg,

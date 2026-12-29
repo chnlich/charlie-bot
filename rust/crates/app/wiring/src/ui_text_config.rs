@@ -52,10 +52,10 @@ mod tests {
       type: cc-claude
       model: model
       account: "primary"
+      billing: subscription
   pools:
     - id: auto
       label: "Automatic"
-      rule: rotate
       members: [fable]
 host_auth:
   browser_logins:

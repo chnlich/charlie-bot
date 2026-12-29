@@ -12,10 +12,7 @@ use super::support::{CHECKOUT, Sandbox, run};
 /// Write a config whose pool `pool_id` holds `members`, each a `cc-claude` option, with every call routed through it.
 fn configure_pool(sandbox: &Sandbox, port: u16, pool_id: &str, members: &[&str]) {
   let mut extra = String::from("backends:\n  pools:\n");
-  extra += &format!(
-    "    - {{id: {pool_id}, label: Pool, rule: rotate, members: [{}]}}\n",
-    members.join(", ")
-  );
+  extra += &format!("    - {{id: {pool_id}, label: Pool, members: [{}]}}\n", members.join(", "));
   extra += "  calls:\n";
   for call in ["worker", "improve", "verify", "review", "cold_read", "probe", "autoname", "triage"]
   {
@@ -24,7 +21,7 @@ fn configure_pool(sandbox: &Sandbox, port: u16, pool_id: &str, members: &[&str])
   extra += "  options:\n";
   for member in members {
     extra += &format!(
-      "    - id: {member}\n      label: {member}\n      type: cc-claude\n      model: {member}-test\n"
+      "    - id: {member}\n      label: {member}\n      type: cc-claude\n      billing: payg\n      model: {member}-test\n"
     );
   }
   sandbox.configure(port, &extra);
@@ -325,8 +322,8 @@ fn test_each_one_shot_check_runs_on_the_model_of_its_call_class() {
     stub.port,
     concat!(
       "backends:\n  calls:\n    probe: status-option\n    cold_read: text-option\n  options:\n",
-      "    - {id: status-option, label: S, type: cc-claude, model: status-model}\n",
-      "    - {id: text-option, label: T, type: cc-claude, model: text-model}\n",
+      "    - {id: status-option, label: S, type: cc-claude, billing: payg, model: status-model}\n",
+      "    - {id: text-option, label: T, type: cc-claude, billing: payg, model: text-model}\n",
     ),
   );
   let log = sandbox.root().join("models.log");

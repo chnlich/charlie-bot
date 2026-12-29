@@ -497,13 +497,13 @@ fn pooled_config(root: &Root, labels: &[&str], token: &str) -> anyhow::Result<St
     .zip(&members)
     .map(|(label, member)| {
       format!(
-        "    - id: {member}\n      label: {member}\n      type: cc-claude\n      model: test-model\n      account: {label}\n      {TOKEN_FIELD}: {token}\n"
+        "    - id: {member}\n      label: {member}\n      type: cc-claude\n      model: test-model\n      billing: subscription\n      account: {label}\n      {TOKEN_FIELD}: {token}\n"
       )
     })
     .collect();
   let mut text = config_text(root, labels, &options)?;
   text.push_str(&format!(
-    "  pools:\n    - {{id: {POOLED}, label: {POOLED}, rule: rotate, members: [{}]}}\n",
+    "  pools:\n    - {{id: {POOLED}, label: {POOLED}, members: [{}]}}\n",
     members.join(", ")
   ));
   Ok(text)
@@ -1132,7 +1132,7 @@ async fn test_a_restart_reattaches_a_live_pool_run_to_its_recorded_member() -> a
   let scripts = Scripts::new(Vec::new());
   let config = pooled_config(&root, &["main", "ext-1"], &scripts.token)?;
   let setup = Setup::new(&root, scripted_registry(&state)?, &config)?;
-  // A peek reads the pool's present pick without moving its rotation, which the re-attach below then reads.
+  // A peek reads the pool's present pick, which the re-attach below then reads.
   let present = setup
     .tasks
     .pool
@@ -2055,11 +2055,10 @@ async fn a_devin_run_with_used_up_waits_fails_over_to_the_next_member() -> anyho
     option_yaml("devin2", "devin", None),
     root.path().join("devin2-login").display()
   );
-  let options = [option_yaml("devin", "devin", None), other];
+  let first = format!("{}      billing: payg\n", option_yaml("devin", "devin", None));
+  let options = [first, format!("{other}      billing: payg\n")];
   let mut config = config_text(&root, &[], &options)?;
-  config.push_str(
-    "  pools:\n    - {id: devins, label: devins, rule: rotate, members: [devin, devin2]}\n",
-  );
+  config.push_str("  pools:\n    - {id: devins, label: devins, members: [devin, devin2]}\n");
   let setup = Setup::new(&root, registry, &config)?;
   let store = &setup.features.store;
   let session_id = store

@@ -83,7 +83,7 @@ remote_home() { ssh "$HOST" 'printf %s "$HOME"'; }
 
 # The credentials.yaml sections that the probe's backends read, one per line: the `credential` rows (section.field) of
 # every option behind backends.calls.cold_read and backends.calls.probe, pool members included. The config is read
-# whole because `charliebot backend resolve` picks one member of a pool, and the probe rotates through them all.
+# whole because `charliebot backend resolve` picks one member of a pool, and the probe can reach any of them.
 probe_credential_sections() {
   local backends
   backends=$(charliebot config get backends) || return

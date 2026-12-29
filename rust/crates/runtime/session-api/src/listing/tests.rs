@@ -67,7 +67,6 @@ backends:
   pools:
     - id: auto
       label: Auto
-      rule: priority
       members: [synthetic-a, synthetic-b]
 ";
 

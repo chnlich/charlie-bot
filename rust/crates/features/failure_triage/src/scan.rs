@@ -590,12 +590,12 @@ mod tests {
     preflight(&config, &fixture.log_dir).unwrap();
   }
 
-  /// A config whose `light` rotate pool holds `members` and whose `backends.calls.triage` names it.
+  /// A config whose `light` pool holds `members` and whose `backends.calls.triage` names it.
   fn synthetic_config(members: Vec<String>) -> CharlieBotConfig {
     use charliebot_core::accounts::AccountsConfig;
     use charliebot_core::config::{
-      BackendsConfig, CallTarget, PathsConfig, PoolConfig, PoolMember, PoolRule, RemoteRunConfig,
-      Sections, ServerConfig, TelegramConfig, UiConfig,
+      BackendsConfig, CallTarget, PathsConfig, PoolConfig, PoolMember, RemoteRunConfig, Sections,
+      ServerConfig, TelegramConfig, UiConfig,
     };
     CharlieBotConfig {
       charliebot_home: PathBuf::from("/synthetic/home"),
@@ -625,10 +625,8 @@ mod tests {
       backends: BackendsConfig {
         entries: Default::default(),
         pools: vec![PoolConfig {
-          fallback: Vec::new(),
           id: "light".to_string(),
           label: "Light".to_string(),
-          rule: PoolRule::Rotate,
           members: members.into_iter().map(|backend| PoolMember { backend }).collect(),
           visible: true,
         }],

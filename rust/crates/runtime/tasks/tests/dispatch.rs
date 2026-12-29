@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex};
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::quota_ledger::QuotaLedger;
 use charliebot_agents::slot_reservation::ReservationTable;
-use charliebot_agents::slot_selector::RotationPositions;
 use charliebot_services::RuntimeHooks;
 
 /// A pool on a fresh home; these tests never record a member out, so the home needs no state file.
@@ -17,7 +16,6 @@ fn test_pool() -> Arc<BackendPool> {
     Arc::new(RuntimeHooks::new()),
     Arc::new(QuotaLedger::open(home.path())),
     Arc::new(ReservationTable::new(true)),
-    Arc::new(RotationPositions::default()),
   ))
 }
 use charliebot_agents::event_builders::make_master_done_event;

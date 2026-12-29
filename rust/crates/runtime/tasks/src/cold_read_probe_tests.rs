@@ -4,7 +4,6 @@
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::quota_ledger::QuotaLedger;
 use charliebot_agents::slot_reservation::ReservationTable;
-use charliebot_agents::slot_selector::RotationPositions;
 use charliebot_core::accounts::AccountsConfig;
 use charliebot_core::config::RemoteRunConfig;
 use charliebot_services::StartupStop;
@@ -276,11 +275,11 @@ fn probe_cfg(ids: [&str; 2]) -> CharlieBotConfig {
       entries: Default::default(),
       routing: None,
       options,
-      pools: crate::test_support::recovery_support::rotation_pools(
+      pools: crate::test_support::recovery_support::declared_pools(
         ids.map(str::to_string).to_vec(),
       )
       .0,
-      calls: crate::test_support::recovery_support::rotation_pools(
+      calls: crate::test_support::recovery_support::declared_pools(
         ids.map(str::to_string).to_vec(),
       )
       .1,
@@ -317,7 +316,6 @@ fn probe_host(ids: [&str; 2]) -> (TempDir, CliHost) {
       Arc::clone(&registry),
       Arc::new(QuotaLedger::open(home.path())),
       Arc::new(ReservationTable::new(true)),
-      Arc::new(RotationPositions::default()),
     )),
     startup_stop: StartupStop::default(),
   };
@@ -348,7 +346,6 @@ async fn test_probe_records_each_failed_attempt_with_its_exception_type() {
       Arc::clone(&registry),
       Arc::new(QuotaLedger::open(home.path())),
       Arc::new(ReservationTable::new(true)),
-      Arc::new(RotationPositions::default()),
     )),
     startup_stop: StartupStop::default(),
   };
@@ -380,7 +377,6 @@ async fn test_probe_records_a_refused_member_with_the_refusal_reason() {
     Arc::clone(&registry),
     Arc::new(QuotaLedger::open(home.path())),
     Arc::new(ReservationTable::new(true)),
-    Arc::new(RotationPositions::default()),
   ));
   let host = CliHost {
     cfg,
@@ -514,7 +510,6 @@ fn hanging_host(home: &Path) -> CliHost {
       Arc::clone(&registry),
       Arc::new(QuotaLedger::open(home)),
       Arc::new(ReservationTable::new(true)),
-      Arc::new(RotationPositions::default()),
     )),
     startup_stop: StartupStop::default(),
   }

@@ -512,11 +512,11 @@ fn config_yaml(places: Option<&[&str]>) -> String {
 timezone: UTC
 {places}backends:
   options:
-    - {{id: writer-model, label: Writer, type: {TOOL_LESS_TYPE}, model: scripted}}
-    - {{id: probe-model, label: Probe, type: {TOOL_LESS_TYPE}, model: scripted}}
+    - {{id: writer-model, label: Writer, type: {TOOL_LESS_TYPE}, billing: payg, model: scripted}}
+    - {{id: probe-model, label: Probe, type: {TOOL_LESS_TYPE}, billing: payg, model: scripted}}
   pools:
-    - {{id: thread, label: Thread, rule: rotate, members: [writer-model]}}
-    - {{id: cold_read, label: Cold read, rule: rotate, members: [probe-model]}}
+    - {{id: thread, label: Thread, members: [writer-model]}}
+    - {{id: cold_read, label: Cold read, members: [probe-model]}}
   calls:
     thread: thread
     cold_read: cold_read

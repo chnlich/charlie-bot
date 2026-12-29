@@ -21,7 +21,7 @@ re-reads `config.yaml` for each run, so an edit reaches the next run without a r
 
 Each `cc-claude` option runs only on the login its `account: <label>` names, one of the labels in `accounts.claude`; a
 pool of such options chooses between logins. An entry without `account`, while logins are listed, loads as one hidden
-option per login (`<id>-<label>`) plus a priority pool under the entry's id (`charliebot_core::config`,
+option per login (`<id>-<label>`) plus a pool under the entry's id (`charliebot_core::config`,
 `account_expansion`). The config check refuses an unknown label (naming the option id and the label) and an `account`
 while no login is listed.
 

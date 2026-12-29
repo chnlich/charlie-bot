@@ -38,8 +38,8 @@ use charliebot_core::accounts::AccountsConfig;
 use charliebot_core::config::RemoteRunConfig;
 use charliebot_core::config::{
   BackendOption, BackendsConfig, CONFIG_FILENAME, CallClass, CallTarget, CallsConfig,
-  CharlieBotConfig, PathsConfig, PoolConfig, PoolMember, PoolRule, Sections, ServerConfig,
-  TelegramConfig, UiConfig,
+  CharlieBotConfig, PathsConfig, PoolConfig, PoolMember, Sections, ServerConfig, TelegramConfig,
+  UiConfig,
 };
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::event_types;
@@ -502,22 +502,20 @@ pub fn script_option(id: &str, script: &str) -> BackendOption {
   }
 }
 
-/// The id of the fixture's declared rotate pool. The call classes a rotation pool serves read it.
-pub const ROTATION_POOL_ID: &str = "pool";
+/// The id of the fixture's declared pool. The call classes the pool serves read it.
+pub const DECLARED_POOL_ID: &str = "pool";
 
-/// The rotate pool named `pool` that `members` make up, and the call classes that read it. Without members the fixture
+/// The pool named `pool` that `members` make up, and the call classes that read it. Without members the fixture
 /// has no pool, and no call class reads one.
-pub fn rotation_pools(members: Vec<String>) -> (Vec<PoolConfig>, CallsConfig) {
+pub fn declared_pools(members: Vec<String>) -> (Vec<PoolConfig>, CallsConfig) {
   if members.is_empty() {
     return (Vec::new(), CallsConfig::default());
   }
   // A new session takes the first member, which `backends.calls.new_session` names here.
   let first = members[0].clone();
   let pools = vec![PoolConfig {
-    fallback: Vec::new(),
-    id: ROTATION_POOL_ID.to_string(),
+    id: DECLARED_POOL_ID.to_string(),
     label: "Pool".to_string(),
-    rule: PoolRule::Rotate,
     members: members.into_iter().map(|backend| PoolMember { backend }).collect(),
     visible: true,
   }];
@@ -531,7 +529,7 @@ pub fn rotation_pools(members: Vec<String>) -> (Vec<PoolConfig>, CallsConfig) {
     CallClass::Autoname,
     CallClass::Triage,
   ]
-  .map(|class| (class, CallTarget::Backend(ROTATION_POOL_ID.to_string())))
+  .map(|class| (class, CallTarget::Backend(DECLARED_POOL_ID.to_string())))
   .into_iter()
   .collect();
   calls.push((CallClass::NewSession, CallTarget::Backend(first)));
@@ -544,7 +542,7 @@ fn config(
   pool: Vec<String>,
   min_free_disk_gib: i64,
 ) -> CharlieBotConfig {
-  let (pools, calls) = rotation_pools(pool);
+  let (pools, calls) = declared_pools(pool);
   CharlieBotConfig {
     charliebot_home: home.to_path_buf(),
     headless_chrome_bin: "/bin/false".to_string(),
@@ -801,7 +799,7 @@ impl Stack {
     .await
   }
 
-  /// A stack whose backends carry the priority pool `auto`.
+  /// A stack whose backends carry the pool `auto`.
   pub async fn start_with_auto(
     options: Vec<BackendOption>,
     pool: Vec<String>,
@@ -826,7 +824,7 @@ impl Stack {
     Stack::assemble(Arc::new(home), cfg, registry).await
   }
 
-  /// The stack of the next boot on an earlier home, whose backends carry the priority pool `auto`.
+  /// The stack of the next boot on an earlier home, whose backends carry the pool `auto`.
   pub async fn start_on_home_with_auto(
     home: Arc<TempDir>,
     options: Vec<BackendOption>,
@@ -838,7 +836,7 @@ impl Stack {
     Stack::assemble(home, cfg, registry(None)?).await
   }
 
-  /// The stack of the next boot on an earlier home, whose backends carry the priority pool `auto`, with one
+  /// The stack of the next boot on an earlier home, whose backends carry the pool `auto`, with one
   /// additional package registration.
   pub async fn start_on_home_with_auto_and_package(
     home: Arc<TempDir>,

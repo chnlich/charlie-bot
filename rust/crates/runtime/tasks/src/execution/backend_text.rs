@@ -11,7 +11,7 @@ pub(super) fn is_own(cfg: &CharlieBotConfig, own: &str, backend_id: &str) -> boo
     || cfg
       .backends
       .pool(own)
-      .is_some_and(|pool| pool.all_members().any(|member| member.backend == backend_id))
+      .is_some_and(|pool| pool.members.iter().any(|member| member.backend == backend_id))
 }
 
 /// The label of a backend as the page shows it: a pool's label, or one option's.

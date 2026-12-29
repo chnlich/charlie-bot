@@ -342,7 +342,6 @@ mod tests {
   use crate::test_support::StubTasteHooks;
   use charliebot_agents::quota_ledger::QuotaLedger;
   use charliebot_agents::slot_reservation::ReservationTable;
-  use charliebot_agents::slot_selector::RotationPositions;
   use charliebot_services::{HookError, StartupStop};
   use charliebot_store::Store;
   use serde_yaml::Mapping;
@@ -471,7 +470,6 @@ mod tests {
         Arc::clone(&registry),
         Arc::new(QuotaLedger::open(home)),
         Arc::new(ReservationTable::new(true)),
-        Arc::new(RotationPositions::default()),
       )),
       startup_stop: StartupStop::default(),
     }

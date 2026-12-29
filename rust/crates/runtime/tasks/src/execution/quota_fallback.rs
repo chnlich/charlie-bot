@@ -121,7 +121,7 @@ pub(super) struct FallbackPrompt {
 fn members(cfg: &CharlieBotConfig, backend_id: &str) -> Vec<String> {
   cfg.backends.pool(backend_id).map_or_else(
     || vec![backend_id.to_string()],
-    |pool| pool.all_members().map(|member| member.backend.clone()).collect(),
+    |pool| pool.members.iter().map(|member| member.backend.clone()).collect(),
   )
 }
 

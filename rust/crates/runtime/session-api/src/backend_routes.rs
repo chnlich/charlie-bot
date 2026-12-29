@@ -141,16 +141,16 @@ mod tests {
   use super::*;
   use crate::test_support::{GatedHome, answer, feature_context_with_auto};
 
-  /// Two options, one with an endpoint and a credential, a rotate pool of both, and `judge` on the gateway option. The
+  /// Two options, one with an endpoint and a credential, a pool of both, and `judge` on the gateway option. The
   /// pool members carry a type with an improve member kind, which the `improve_review` resolution requires.
   const CONFIG: &str = "\
 backends:
   options:
-    - {id: synthetic-a, label: Synthetic A, type: cc-claude, model: model-a, api_base: 'https://gateway.test', \
-credential: gw}
-    - {id: synthetic-b, label: Synthetic B, type: cc-claude, model: model-b}
+    - {id: synthetic-a, label: Synthetic A, type: cc-claude, model: model-a, billing: payg, \
+api_base: 'https://gateway.test', credential: gw}
+    - {id: synthetic-b, label: Synthetic B, type: cc-claude, billing: payg, model: model-b}
   pools:
-    - {id: pool, label: Pool, rule: rotate, members: [synthetic-a, synthetic-b]}
+    - {id: pool, label: Pool, members: [synthetic-a, synthetic-b]}
   calls:
     judge: synthetic-a
     improve_review: pool
@@ -160,7 +160,7 @@ credential: gw}
   const ACCOUNT_CONFIG: &str = "\
 backends:
   options:
-    - {id: accounted, label: Accounted, type: synthetic, model: model-a}
+    - {id: accounted, label: Accounted, type: synthetic, billing: payg, model: model-a}
 ";
 
   fn context_with(config: &str) -> (GatedHome, Arc<Handles>) {

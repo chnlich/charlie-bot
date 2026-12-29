@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use charliebot_core::config::{
-  BackendOption, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember, PoolRule,
+  BackendOption, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember,
 };
 use charliebot_core::event_types;
 use charliebot_core::slot::QuotaBucketKey;
@@ -24,7 +24,7 @@ type PackageRegistration = (&'static str, fn(&mut RuntimeHooks) -> Result<(), Ho
 
 const MEMBER_A: &str = "member-a";
 const MEMBER_B: &str = "member-b";
-/// The id of the priority pool these tests' sessions run on.
+/// The id of the pool these tests' sessions run on.
 const AUTO_POOL_ID: &str = "auto";
 
 /// The bound every wait in this file uses, as the failover tests' bound.
@@ -39,12 +39,10 @@ fn auto_set() -> PoolConfig {
   PoolConfig {
     id: AUTO_POOL_ID.to_string(),
     label: "Auto".to_string(),
-    rule: PoolRule::Priority,
     members: vec![
       PoolMember { backend: MEMBER_A.to_string() },
       PoolMember { backend: MEMBER_B.to_string() },
     ],
-    fallback: Vec::new(),
     visible: true,
   }
 }

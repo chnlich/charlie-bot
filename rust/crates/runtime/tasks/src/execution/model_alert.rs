@@ -344,19 +344,15 @@ fn recovered(cfg: &CharlieBotConfig, alert: &Alert, ask: &Ask) -> bool {
         }
         None => {
           !refused
-            && backend.selected.as_ref().is_some_and(|chosen| {
-              // An option-wide skip leaves its individual logins untested.
-              if backend.skipped.iter().any(|skip| {
-                skip.slot.option_id == slot.option_id && skip.slot.account_label.is_none()
-              }) {
-                return false;
-              }
-              // A primary choice stops selection before the fallback members are screened.
-              cfg.backends.pool(&backend.backend).is_none_or(|pool| {
-                pool.members.iter().any(|member| member.backend == slot.option_id)
-                  || pool.fallback.iter().any(|member| member.backend == chosen.option_id)
-              })
+            && backend.selected.is_some()
+            // An option-wide skip leaves its individual logins untested.
+            && !backend.skipped.iter().any(|skip| {
+              skip.slot.option_id == slot.option_id && skip.slot.account_label.is_none()
             })
+            && cfg
+              .backends
+              .pool(&backend.backend)
+              .is_none_or(|pool| pool.members.iter().any(|member| member.backend == slot.option_id))
         }
       }
     }),

@@ -1,4 +1,4 @@
-//! Process-local backend rotation for unpinned work. Each call selects a slot through the shared quota ledger.
+//! Process-local backend selection for unpinned work. Each call selects a slot through the shared quota ledger.
 
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::fmt::{Display, Formatter};
@@ -27,7 +27,7 @@ use tokio::process::{Child, Command};
 use crate::provider_refusal;
 use crate::quota_ledger::{CooldownReason, LedgerEntry, QuotaLedger};
 use crate::slot_reservation::ReservationTable;
-use crate::slot_selector::{Choice, RotationPositions, SelectionContext, SlotSelector};
+use crate::slot_selector::{Choice, SelectionContext, SlotSelector};
 use crate::temporary_unavailable::is_temporary_unavailable_error;
 use crate::usage_refresh::UsageRefresher;
 use charliebot_store::metadata::UtcDateTime;
@@ -108,13 +108,12 @@ impl Display for RouterError {
 
 impl std::error::Error for RouterError {}
 
-/// The state every unpinned backend caller shares: the quota ledger, the reservations of the runs in flight, the rotation
-/// positions of the rotate pools, and the registry whose account providers expand each option into its slots.
+/// The state every unpinned backend caller shares: the quota ledger, the reservations of the runs in flight, and the
+/// registry whose account providers expand each option into its slots.
 pub struct BackendPool {
   registry: Arc<RuntimeHooks>,
   ledger: Arc<QuotaLedger>,
   reservations: Arc<ReservationTable>,
-  positions: Arc<RotationPositions>,
   usage_reads: UsageRefresher,
 }
 
@@ -124,9 +123,8 @@ impl BackendPool {
     registry: Arc<RuntimeHooks>,
     ledger: Arc<QuotaLedger>,
     reservations: Arc<ReservationTable>,
-    positions: Arc<RotationPositions>,
   ) -> Self {
-    Self { registry, ledger, reservations, positions, usage_reads: UsageRefresher::default() }
+    Self { registry, ledger, reservations, usage_reads: UsageRefresher::default() }
   }
 
   /// The on-demand usage reads of this pool's turn starts.
@@ -156,7 +154,6 @@ impl BackendPool {
       Arc::clone(&self.registry),
       Arc::clone(&self.ledger),
       Arc::clone(&self.reservations),
-      Arc::clone(&self.positions),
     )
   }
 
@@ -422,8 +419,7 @@ pub fn register(hooks: &mut RuntimeHooks) -> Result<(), HookError> {
   )
 }
 
-/// The process-wide pool: the quota ledger under `home`, the reservation table, the rotation positions, and the pool over
-/// them. The ledger reads its file on first use, so building the pool does not touch the disk.
+/// The process-wide pool: the quota ledger under `home`, the reservation table, and the pool over them. The ledger reads its file on first use, so building the pool does not touch the disk.
 pub fn build_pool(
   home: &Path,
   hooks: Arc<RuntimeHooks>,
@@ -433,7 +429,6 @@ pub fn build_pool(
     hooks,
     Arc::new(QuotaLedger::open(home)),
     Arc::new(ReservationTable::new(reservations_enabled)),
-    Arc::new(RotationPositions::default()),
   ))
 }
 
@@ -567,8 +562,8 @@ mod tests {
   use crate::slot_reservation::ReservationTable;
   use crate::slot_selector::SelectionContext;
   use charliebot_core::config::{
-    BackendOption, BackendsConfig, CallsConfig, PathsConfig, PoolConfig, PoolMember, PoolRule,
-    Sections, ServerConfig, TelegramConfig, UiConfig,
+    BackendOption, BackendsConfig, CallsConfig, PathsConfig, PoolConfig, PoolMember, Sections,
+    ServerConfig, TelegramConfig, UiConfig,
   };
   use charliebot_core::event_types::{QUOTA_REASON_ACCESS_REFUSED, QUOTA_REASON_QUOTA_ERROR};
   use charliebot_core::slot::QuotaBucketKey;
@@ -578,10 +573,10 @@ mod tests {
   use std::time::Duration as StdDuration;
   use time::Duration;
 
-  /// The rotate pool that every selection test names.
+  /// The pool that every selection test names.
   const POOL: &str = "light";
 
-  /// Options `a`, `b` and `c`, and the rotate pool [`POOL`] over `members` in order.
+  /// Pay-as-you-go options `a`, `b` and `c`, and the pool [`POOL`] over `members` in order.
   fn config(members: &[&str]) -> CharlieBotConfig {
     let options = ["a", "b", "c"]
       .into_iter()
@@ -590,17 +585,15 @@ mod tests {
         label: id.to_string(),
         model: "synthetic-model".to_string(),
         prompt_overlay: None,
-        billing: None,
+        billing: Some(charliebot_core::config::PoolBilling::Payg),
         backend_type: "codex".to_string(),
         type_fields: Mapping::new(),
         visible: true,
       })
       .collect();
     let pools = vec![PoolConfig {
-      fallback: Vec::new(),
       id: POOL.to_string(),
       label: "Light".to_string(),
-      rule: PoolRule::Rotate,
       members: members.iter().map(|member| PoolMember { backend: (*member).to_string() }).collect(),
       visible: true,
     }];
@@ -693,7 +686,6 @@ mod tests {
       Arc::new(RuntimeHooks::new()),
       Arc::new(QuotaLedger::open(home)),
       Arc::new(ReservationTable::new(true)),
-      Arc::new(RotationPositions::default()),
     )
   }
 
@@ -736,16 +728,6 @@ mod tests {
 
   fn configured_router(cfg: &mut CharlieBotConfig, command: Vec<String>) {
     cfg.backends.routing = Some(charliebot_core::config::RoutingConfig { command });
-  }
-
-  #[test]
-  fn rotation_follows_the_pool_order() {
-    let cfg = config(&["a", "b", "c"]);
-    let pool = pool();
-    assert_eq!(
-      (0..4).map(|_| select_id(&pool, &cfg, "test", &[]).unwrap()).collect::<Vec<_>>(),
-      ["a", "b", "c", "a"]
-    );
   }
 
   #[test]
@@ -810,8 +792,8 @@ mod tests {
 
     record_reason(&pool, "b", None, CooldownReason::AccessRefused, "Failed to authenticate");
     let message = exhausted(&pool, &cfg, POOL);
-    assert!(message.contains("- a: access_refused, recovers at "), "{message}");
-    assert!(message.contains("- b: access_refused, recovers at "), "{message}");
+    assert!(message.contains("- a (pay-as-you-go): access_refused, recovers at "), "{message}");
+    assert!(message.contains("- b (pay-as-you-go): access_refused, recovers at "), "{message}");
   }
 
   #[test]
@@ -823,33 +805,22 @@ mod tests {
     let message = exhausted(&pool, &cfg, POOL);
     assert!(message.starts_with("pool 'light' has no selectable member:\n"), "{message}");
     assert!(
-      message.contains("\n- a: ") && message.contains("recovers at 2030-01-02T03:04"),
+      message.contains("\n- a (pay-as-you-go): ")
+        && message.contains("recovers at 2030-01-02T03:04"),
       "{message}"
     );
     assert!(message.contains("(synthetic quota error)"), "{message}");
-    assert!(message.ends_with("\n- b: not selectable"), "{message}");
+    assert!(message.ends_with("\n- b (pay-as-you-go): not selectable"), "{message}");
   }
 
   #[test]
-  fn callers_share_the_out_records_and_rotation_position() {
+  fn callers_share_the_out_records() {
     let home = tempfile::tempdir().unwrap();
-    let cfg = config(&["a", "b", "c"]);
+    let cfg = config(&["a", "b"]);
     let pool = pool_at(home.path());
     assert_eq!(select_id(&pool, &cfg, "caller-a", &[]), Some("a".to_string()));
-    assert_eq!(select_id(&pool, &cfg, "caller-b", &[]), Some("b".to_string()));
     record(&pool, &cfg, "a", Some(UtcDateTime::parse("2030-01-02T03:04:00Z").unwrap()));
-    assert_eq!(select_id(&pool, &cfg, "caller-b", &[]), Some("c".to_string()));
-    assert_eq!(select_id(&pool, &cfg, "caller-a", &[]), Some("b".to_string()));
-  }
-
-  #[test]
-  fn peek_names_the_member_select_would_pick_without_moving_the_rotation() {
-    let cfg = config(&["a", "b", "c"]);
-    let pool = pool();
-    assert_eq!(peek_id(&pool, &cfg), Some("a".to_string()));
-    assert_eq!(peek_id(&pool, &cfg), Some("a".to_string()));
-    assert_eq!(select_id(&pool, &cfg, "test", &[]), Some("a".to_string()));
-    assert_eq!(peek_id(&pool, &cfg), Some("b".to_string()));
+    assert_eq!(select_id(&pool, &cfg, "caller-b", &[]), Some("b".to_string()));
   }
 
   #[test]
@@ -1088,44 +1059,17 @@ mod tests {
     }
 
     record(&pool, &cfg, "a", Some(UtcDateTime::parse("2030-01-02T03:04:00Z").unwrap()));
-    for backend_id in ["a", POOL] {
+    for (backend_id, line) in
+      [("a", "- a: quota_error"), (POOL, "- a (pay-as-you-go): quota_error")]
+    {
       let target = CallTarget::Backend(backend_id.to_string());
       let mut attempts = one_shot_members(&cfg, Arc::clone(&pool), "probe", Some(&target));
       let error = attempts.next().unwrap().unwrap_err().to_string();
       assert!(
-        error.contains("no selectable member") && error.contains("- a: quota_error"),
+        error.contains("no selectable member") && error.contains(line),
         "{backend_id}: {error}"
       );
     }
-  }
-
-  #[test]
-  fn three_workers_routed_to_a_rotate_pool_take_its_three_members_in_turn() {
-    let home = tempfile::tempdir().unwrap();
-    let cfg = config(&["a", "b", "c"]);
-    let pool = pool_at(home.path());
-    let picked = (0..3)
-      .map(|_| {
-        let routed = pool
-          .decide(
-            &cfg,
-            "implement",
-            RouterAnswer {
-              routed: true,
-              backends: vec![POOL.to_string()],
-              reason: "routine".to_string(),
-            },
-          )
-          .unwrap();
-        assert!(
-          matches!(routed.target, RouteTarget::Backend(ref id) if id == POOL),
-          "{:?}",
-          routed.target
-        );
-        select_id(&pool, &cfg, "worker", &[]).unwrap()
-      })
-      .collect::<Vec<_>>();
-    assert_eq!(picked, ["a", "b", "c"]);
   }
 
   #[tokio::test]

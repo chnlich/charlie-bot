@@ -22,7 +22,7 @@ use crate::slot_environment;
 use crate::slot_failure;
 use crate::slot_selector::Choice;
 
-/// What one tool-less call on a call class needs: the config and pool that rotate, the registry that builds each
+/// What one tool-less call on a call class needs: the config and pool, the registry that builds each
 /// backend, the environment its child inherits, and the cap on each call.
 pub struct ToolLessCall<'a> {
   pub cfg: &'a CharlieBotConfig,
@@ -216,7 +216,7 @@ mod tests {
     let key = QuotaBucketKey::Option { option_id: "alpha".to_string() };
     let entry: Option<LedgerEntry> =
       fixture.pool.ledger().active(&key, UtcDateTime::now()).unwrap();
-    assert!(entry.is_some(), "the refused member is held out of the shared rotation");
+    assert!(entry.is_some(), "the refused member is held out of the shared selection");
   }
 
   #[tokio::test]

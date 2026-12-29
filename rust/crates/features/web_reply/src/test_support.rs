@@ -14,7 +14,7 @@ use charliebot_compat::file_urls;
 use charliebot_core::RepoRoot;
 use charliebot_core::config::{
   BackendOption, CREDENTIALS_FILENAME, CallClass, CallTarget, CharlieBotConfig, PoolConfig,
-  PoolMember, PoolRule,
+  PoolMember,
 };
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_services::held_run_hooks::{HeldRunReason, HeldRunsReader};
@@ -580,10 +580,8 @@ impl Home {
         visible: true,
       });
       loaded.backends.pools.push(PoolConfig {
-        fallback: Vec::new(),
         id: pool_id.to_string(),
         label: pool_label.to_string(),
-        rule: PoolRule::Rotate,
         members: vec![PoolMember { backend: member_id.to_string() }],
         visible: true,
       });

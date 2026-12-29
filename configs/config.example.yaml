@@ -89,23 +89,18 @@ paths:
 
 # Backends: the model-switch options, the named pools of members, and the call classes that name them.
 backends:
-  # Pools: each entry has an id, label, rule and members, and no other key beside the optional `visible` flag.
+  # Pools: each entry has an id, label and members, and no other key beside the optional `visible` flag.
   # Ids are unique across the options ids, the pool ids and the word `session`. One option may be a member of
   # several pools: its out record belongs to the option, so a member that runs out is skipped by every pool that
   # names it. Empty = no pool. visible: false (optional, default true) keeps the pool out of the web pickers; a
   # session it runs stays shown on it, and it still serves as a calls target and switch target.
   #
-  # rule: rotate. Members are option ids in order, and a repeated id takes a larger share of calls. Each call takes
-  # the first selectable member after the pool's rotation position, which then moves past the member it took. The
-  # position lives in server memory, so a restart starts each rotation again at its first member.
-  #
-  # Both priority and ordered require distinct members with billing set to subscription or payg.
-  # Both try healthy subscriptions, then near-full subscriptions, then the first selectable pay-as-you-go
+  # Members are distinct option ids, each with billing set to subscription or payg.
+  # A call tries healthy subscriptions, then near-full subscriptions, then the first selectable pay-as-you-go
   # slot in list order. Overflow subscriptions are the last resort.
   # A login is near full when at most 10% remains after reservations and the limiting window resets more
   # than 45 minutes from now. A login with quota left but none free after reservations counts as overflow.
-  # rule: priority ranks logins by weekly score across all members in the best available subscription tier.
-  # rule: ordered takes the first member in that tier and ranks only its logins in that tier by weekly score.
+  # Logins rank by weekly score across all members in the best available subscription tier.
   #
   # A member is selectable unless the call excludes it, it is out, or its usage reading says it has no capacity
   # left. A member whose quota runs out is out until its reset (30 minutes when the error gives none), and the
@@ -114,20 +109,17 @@ backends:
   pools: []
   # Example pools, grouped by capability: each pool serves the calls that need its kind of model, and the calls table
   # below names it. Each pool's purpose:
-  #   human-communication (rule: priority): the strongest models, for replies a person reads.
-  #   cheap (rule: rotate): low-cost models, for long agent tasks.
-  #   fast (rule: rotate): low-cost models that answer quickly, for short calls a command or a session waits on.
+  #   human-communication: the strongest models, for replies a person reads.
+  #   cheap: low-cost models, for long agent tasks.
+  #   fast: low-cost models that answer quickly, for short calls a command or a session waits on.
   #  - id: human-communication
   #    label: Human communication
-  #    rule: priority
   #    members: [claude-opus, claude-fable]
   #  - id: cheap
   #    label: Cheap
-  #    rule: rotate
   #    members: [claude-haiku, claude-sonnet, codex-luna]
   #  - id: fast
   #    label: Fast
-  #    rule: rotate
   #    members: [claude-haiku, claude-sonnet]
   # Calls: each key names an option id, a pool id, or `session`. A key left out keeps the call's default, given
   # below. [session] marks the keys that accept `session`, the backend of the session that starts the call; for those,
@@ -183,7 +175,7 @@ backends:
   #     type: devin
   #     model: <id from devin models list>
   #     data_home: <absolute directory holding devin/credentials.toml>
-  # billing: subscription | payg is required in priority and ordered pools and optional elsewhere.
+  # billing: subscription | payg is required on every pool member and optional elsewhere.
   # visible: false (optional, default true) keeps the entry out of the web pickers. Its label still renders
   # wherever a session row or pool member shows it, and it still serves as a pool member, a calls target and a
   # switch target.

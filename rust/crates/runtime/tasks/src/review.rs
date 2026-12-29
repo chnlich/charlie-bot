@@ -199,13 +199,8 @@ fn other_model_reviewer(
     .or_else(|| cfg.get_backend_option(worker_backend).map(|option| option.model.as_str()))
     .and_then(model_key);
   let Some(author_model) = author_model else { return Ok(None) };
-  // Model diversity is a preference. Only the usual selection can exhaust the primary members.
+  // Model diversity is a preference. Only the usual selection can exhaust the members.
   let mut excluded = tried_backends.to_vec();
-  for id in target.ids() {
-    if let Some(pool) = cfg.backends.pool(id) {
-      excluded.extend(pool.fallback.iter().map(|member| member.backend.clone()));
-    }
-  }
   if earlier_review_models.is_empty() {
     if !target.ids().iter().any(|id| cfg.backends.pool(id).is_some()) {
       return Ok(None);
@@ -306,7 +301,7 @@ impl<'a> ReviewTarget<'a> {
     let mut seen = HashSet::new();
     for target in self.ids() {
       if let Some(pool) = cfg.backends.pool(target) {
-        for member in pool.all_members() {
+        for member in &pool.members {
           if seen.insert(member.backend.as_str()) {
             members.push(member.backend.clone());
           }
@@ -545,7 +540,7 @@ mod tests {
       format!("    - {{id: {id}, label: {id}, type: fake, model: '{model}', billing: {billing}}}\n")
     };
     let config = format!(
-      "backends:\n  options:\n{}{}{}{}{}  pools:\n    - id: p\n      label: P\n      rule: priority\n      members: \
+      "backends:\n  options:\n{}{}{}{}{}  pools:\n    - id: p\n      label: P\n      members: \
        [a1, a2, a3, b, c]\n  calls:\n    review: p\n",
       option("a1", "m-a", "subscription"),
       option("a2", "m-a", "subscription"),
@@ -588,7 +583,6 @@ mod tests {
       Arc::clone(&registry),
       Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home.path())),
       Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
-      Arc::default(),
     );
     let tried = tried.iter().map(ToString::to_string).collect::<Vec<_>>();
     let earlier = earlier.iter().map(ToString::to_string).collect::<Vec<_>>();
@@ -617,7 +611,7 @@ mod tests {
     - {id: b, label: B, type: fake, model: beta-one, billing: subscription}
     - {id: c, label: C, type: fake, model: alpha-two, billing: subscription}
   pools:
-    - {id: p, label: P, rule: priority, members: [a, c, b]}
+    - {id: p, label: P, members: [a, c, b]}
   calls:
     review: p
 ";
@@ -628,44 +622,6 @@ mod tests {
     // With the only other-family member already used by the writer session, the usual selection decides.
     let after_use = review_decision_after_use::<0>(config.into(), "a", &["b"], &[], &[])?;
     assert!(matches!(after_use, ReviewerBackendDecision::Selected((id, _, _)) if id == "c"));
-    // A cross-family pool fallback member waits until the primary members are exhausted.
-    let primary_first = config.replace("[a, c, b]}", "[a, c], fallback: [b]}");
-    let kept = review_decision::<0>(primary_first, "a", &[], &[])?;
-    assert!(matches!(kept, ReviewerBackendDecision::Selected((id, _, _)) if id == "c"));
-    Ok(())
-  }
-
-  #[test]
-  fn review_exhausts_primary_options_before_fallback() -> anyhow::Result<()> {
-    let config = "backends:
-  options:
-    - {id: a, label: A, type: fake, model: m-a}
-    - {id: b, label: B, type: fake, model: m-b, billing: subscription}
-    - {id: c, label: C, type: fake, model: m-c, billing: subscription}
-    - {id: x, label: X, type: fake, model: m-x}
-  pools:
-    - {id: p, label: P, rule: rotate, members: [a, b], fallback: [c]}
-  calls:
-    review: p
-";
-    for (writer, tried, expected) in
-      [("x", vec![], "a"), ("a", vec![], "b"), ("a", vec!["b"], "c"), ("x", vec!["a", "b"], "c")]
-    {
-      let decision = review_decision::<0>(config.into(), writer, &tried, &[])?;
-      assert!(matches!(decision, ReviewerBackendDecision::Selected((id, _, _)) if id == expected));
-    }
-    let repeat = review_decision::<0>(config.into(), "a", &[], &["m-b"])?;
-    assert!(matches!(repeat, ReviewerBackendDecision::Selected((id, _, _)) if id == "b"));
-    let depleted = review_decision::<100>(config.into(), "a", &[], &[])?;
-    assert!(matches!(depleted, ReviewerBackendDecision::Selected((id, _, _)) if id == "c"));
-    let ReviewerBackendDecision::Unavailable { reason } =
-      review_decision::<0>(config.into(), "a", &["a", "b", "c"], &[])?
-    else {
-      anyhow::bail!("unexpected reviewer")
-    };
-    for id in ["a", "b", "c"] {
-      assert!(reason.contains(&format!("- {id}:")));
-    }
     Ok(())
   }
 

@@ -59,7 +59,7 @@ Approval rules live in [prompts/master.md](prompts/master.md) (Action Boundaries
 
 - Leads at any level plan and delegate to workers in isolated git worktrees. `charliebot land` writes each reviewed change to the base branch.
 - Pluggable backends: Claude Code, Anthropic-compatible, OpenAI-compatible, Codex, Gemini CLI, OpenCode, Charlie Code, Antigravity CLI, and Devin.
-- Backend routing: `backends.calls` maps each class of work to an option or a pool. A pool rotates among its members, or takes the best one by its priority rule, and a member whose quota runs out cools down until it resets.
+- Backend routing: `backends.calls` maps each class of work to an option or a pool. A pool takes the best of its members by billing and quota, and a member whose quota runs out cools down until it resets.
 - `charliebot improve start` runs an autonomous change, run and verify loop on a task. `charliebot improve stop` ends it after the current iteration.
 - Plan registry (`charliebot plan`): HTML plan artifacts with versions, anchored comments, and a present, amend, approve and close lifecycle.
 - Delayed triggers (`charliebot session trigger`) watch local and remote PIDs and SLURM jobs. One trigger can watch several targets, and `--cmd` starts a detached command whose wake carries its exit code and log path.

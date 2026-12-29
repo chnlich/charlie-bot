@@ -1121,7 +1121,7 @@ mod tests {
   use std::time::{Duration, Instant};
 
   use charliebot_agents::slot_selector::SelectionContext;
-  use charliebot_core::config::{PoolConfig, PoolMember, PoolRule};
+  use charliebot_core::config::{PoolConfig, PoolMember};
   use charliebot_core::event_types;
   use charliebot_core::test_support::RecordedEvents;
   use charliebot_services::sequence::{
@@ -1315,10 +1315,8 @@ mod tests {
     assert!(refusal.contains("'proxy' (type 'cc-openai-compatible')"), "{refusal}");
     assert!(refusal.contains("proxy route"), "{refusal}");
     cfg.backends.pools.push(PoolConfig {
-      fallback: Vec::new(),
       id: "keyed-and-proxy".to_string(),
       label: "Keyed and proxy".to_string(),
-      rule: PoolRule::Rotate,
       members: vec![
         PoolMember { backend: crate::test_support::KEYED_BACKEND_ID.to_string() },
         PoolMember { backend: proxy.to_string() },
@@ -1326,10 +1324,8 @@ mod tests {
       visible: true,
     });
     cfg.backends.pools.push(PoolConfig {
-      fallback: Vec::new(),
       id: "proxy-and-gem".to_string(),
       label: "Proxy and gemini".to_string(),
-      rule: PoolRule::Rotate,
       members: vec![
         PoolMember { backend: proxy.to_string() },
         PoolMember { backend: crate::test_support::NON_KEYED_BACKEND_ID.to_string() },

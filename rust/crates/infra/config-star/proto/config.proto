@@ -125,19 +125,15 @@ message Pool {
   string id = 1 [(buf.validate.field).required = true];
   // The name the pickers show.
   string label = 2 [(buf.validate.field).required = true];
-  // How a call picks a member; a pool without it is a priority pool.
-  string rule = 3 [(buf.validate.field).string = {in: ["priority", "ordered", "rotate"]}];
   // The option ids, in order.
-  repeated string members = 4 [(buf.validate.field) = {required: true, repeated: {min_items: 1}}];
-  // The option ids used after every member.
-  repeated string fallback = 5;
+  repeated string members = 3 [(buf.validate.field) = {required: true, repeated: {min_items: 1}}];
   // Whether the web pickers list the pool.
-  bool visible = 6;
+  bool visible = 4;
 }
 
 message Option {
   // The id that pools, calls and sessions name. On a cc-claude entry without account, on a host whose accounts.claude
-  // lists logins, it names a priority pool of one option per login, each with the id <id>-<login label>.
+  // lists logins, it names a pool of one option per login, each with the id <id>-<login label>.
   string id = 1 [(buf.validate.field).required = true];
   // The name the pickers show.
   string label = 2 [(buf.validate.field).required = true];

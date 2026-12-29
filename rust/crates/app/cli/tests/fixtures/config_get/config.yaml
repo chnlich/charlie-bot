@@ -6,7 +6,6 @@ backends:
   pools:
     - id: synthetic-pool
       label: Synthetic Pool
-      rule: rotate
       members:
         - synthetic-claude
         - synthetic-openai
@@ -20,11 +19,13 @@ backends:
       type: cc-claude
       model: synthetic-claude-1
       effort: high
+      billing: payg
     - id: synthetic-openai
       label: Synthetic OpenAI
       type: cc-openai-compatible
       model: synthetic-openai-1
       api_base: https://api.synthetic.example/v1
+      billing: payg
     - id: synthetic-codex
       label: Synthetic Codex
       type: codex

@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use charliebot_core::config::{
   BackendOption, BackendsConfig, CallClass, CallTarget, CharlieBotConfig, PoolConfig, PoolMember,
-  PoolRule,
 };
 use charliebot_services::HookError;
 use charliebot_services::RuntimeHooks;
@@ -25,7 +24,6 @@ use serde_json::Value;
 use crate::backend_pool::BackendPool;
 use crate::quota_ledger::QuotaLedger;
 use crate::slot_reservation::ReservationTable;
-use crate::slot_selector::RotationPositions;
 
 /// The backend type whose one-shot runs without tools and answers from the script.
 pub const TOOL_LESS_TYPE: &str = "scripted";
@@ -104,10 +102,8 @@ pub fn scripted_config(
     pools: pools
       .iter()
       .map(|(id, members)| PoolConfig {
-        fallback: Vec::new(),
         id: (*id).to_string(),
         label: (*id).to_string(),
-        rule: PoolRule::Rotate,
         members: members
           .iter()
           .map(|member| PoolMember { backend: (*member).to_string() })
@@ -151,7 +147,6 @@ pub fn scripted_host(
     Arc::clone(&registry),
     Arc::new(QuotaLedger::open(home)),
     Arc::new(ReservationTable::new(true)),
-    Arc::new(RotationPositions::default()),
   ));
   let env = Env::from([("PATH".to_string(), "/bin:/usr/bin".to_string())]);
   ScriptedHost { cfg, registry, pool, record, env }

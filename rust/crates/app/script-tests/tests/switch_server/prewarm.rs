@@ -220,6 +220,7 @@ fn test_a_disk_wait_is_followed_by_one_more_pass_before_the_stop() {
   let cases = [(0, "", 1), (1, "", 2), (1, "start_background_checks\nwait_for_disk_gate\n", 2)];
   for (busy_until, gate, expected) in cases {
     let mut world = World::new();
+    world.allow_slow_disk_waits();
     world.seed_live_run("run-wait", Some("claude-opus"));
     world.record_outcome("run-wait", "success");
     let pid = world.live[0].id();

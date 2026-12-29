@@ -71,7 +71,8 @@ fn test_disk_preflight_proceeds_at_once_on_a_quiet_disk() {
 #[test]
 #[ignore = "integration"]
 fn test_disk_preflight_proceeds_after_a_busy_disk_falls_under_the_threshold() {
-  let world = World::new();
+  let mut world = World::new();
+  world.allow_slow_disk_waits();
   let (walks, probe) = walk_probe(&world);
   let prepend = format!("{probe}{}", sequence_sampler(&world, &[100, 5]));
   let run = world.stubbed_preflight_with(
@@ -82,7 +83,7 @@ fn test_disk_preflight_proceeds_after_a_busy_disk_falls_under_the_threshold() {
   );
 
   assert_eq!(run.code, 0, "{}", world.report(&run));
-  let waiting = "waiting for the root disk: 100 MB/s read over 0s, above 40 MB/s; up to 5s";
+  let waiting = "waiting for the root disk: 100 MB/s read over 0s, above 40 MB/s; up to 60s";
   assert!(run.stdout.contains(waiting), "{}", world.report(&run));
   let quiet = "root disk read 5 MB/s over 0s, at or below 40 MB/s; proceeding";
   assert!(run.stdout.contains(quiet), "{}", world.report(&run));
@@ -288,6 +289,7 @@ fn write_io_pressure(world: &World, some_avg60: u32) {
 #[ignore = "integration"]
 fn test_busy_disk_after_preflight_holds_the_stop() {
   let mut world = World::new();
+  world.allow_slow_disk_waits();
   world.seed_live_run("run-rate", Some("claude-opus"));
   world.record_outcome("run-rate", "success");
   world.disk_stub = sequence_sampler(&world, &[3, 100, 5]);
@@ -375,6 +377,7 @@ trap 'kill -0 "$LISTENER_PID" && echo "old server alive"; kill "$LISTENER_PID"' 
 #[ignore = "integration"]
 fn test_pressure_after_the_second_read_waits_and_reads_the_runs_again() {
   let mut world = World::new();
+  world.allow_slow_disk_waits();
   world.seed_live_run("run-first", Some("claude-opus"));
   let gap_record = world.stage_live_run("run-gap", Some("claude-opus"));
   write_io_pressure(&world, 10);

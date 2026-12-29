@@ -64,6 +64,7 @@ mod expected_outputs_roots;
 mod expected_outputs_section;
 pub mod expected_outputs_turn;
 mod expected_outputs_worktree;
+mod fetch_retry;
 pub mod force_push_grant;
 pub mod git;
 pub mod github_api;

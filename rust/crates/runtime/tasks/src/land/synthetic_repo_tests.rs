@@ -4412,7 +4412,7 @@ async fn queued_landing_child() {
 /// Runs the queued landing of `sha` in a child process whose origin is GitHub, under `home`. `checkout` is the CharlieBot
 /// checkout that the child's status route names through `CHARLIEBOT_REPO_ROOT`, or None for a host that names none, and
 /// `status_api` is the GitHub API base that its status write posts to. Returns how the landing ended and what the child
-/// printed on stderr. `gh_dir` is searched ahead of PATH, so the child reads its stand-in `gh`.
+/// printed on stderr. `stub_dir` is searched ahead of PATH, so the child reads its stand-ins.
 fn github_landing_child(
   home: &Path,
   sha: &str,
@@ -4420,7 +4420,7 @@ fn github_landing_child(
   result: &Path,
   checkout: Option<&Path>,
   status_api: &str,
-  gh_dir: Option<&Path>,
+  stub_dir: Option<&Path>,
 ) -> (String, String) {
   let mut command = Command::new(std::env::current_exe().expect("the test binary path reads"));
   command
@@ -4440,7 +4440,7 @@ fn github_landing_child(
     Some(checkout) => command.env(REPO_ROOT_ENV, checkout),
     None => command.env_remove(REPO_ROOT_ENV),
   };
-  if let Some(dir) = gh_dir {
+  if let Some(dir) = stub_dir {
     let path = std::env::var("PATH").expect("the test has a PATH");
     command.env("PATH", format!("{}:{path}", dir.display()));
   }
@@ -4548,6 +4548,54 @@ fn read_request(stream: &mut std::net::TcpStream) -> String {
     buf.extend_from_slice(&chunk[..read]);
   }
   raw
+}
+
+/// Another process's fetch can move `origin/main` while the landing fetches it. The landing fetches again and records
+/// the landing.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_landing_whose_fetch_meets_a_moved_tracking_ref_is_recorded_landed() {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, _, sha) = queued_task(root.path(), SESSION_SIGNAL).await;
+  let remote = task_clone(root.path(), "outside");
+  let checkout =
+    checkout_with_origin(root.path(), "https://github.com/synthetic-owner/charlie-bot.git");
+  let stubs = root.path().join("stubs");
+  fs::create_dir(&stubs).expect("the stub directory is created");
+  let armed = stubs.join("armed");
+  fs::write(&armed, "").expect("the stand-in is armed");
+  // Fails the first base fetch with git's report, then hands every call to the real git.
+  write_executable(
+    &stubs.join("git"),
+    format!(
+      r#"#!/bin/sh
+case " $* " in
+  *" fetch origin main "*)
+    if rm '{}' 2>/dev/null; then
+      echo "error: cannot lock ref 'refs/remotes/origin/main': is at {sha} but expected {sha}" >&2
+      exit 1
+    fi
+    ;;
+esac
+PATH=${{PATH#*:}}
+exec git "$@"
+"#,
+      armed.display()
+    ),
+  );
+
+  let (outcome, stderr) = github_landing_child(
+    &home,
+    &sha,
+    &remote,
+    &root.path().join("result.txt"),
+    Some(&checkout),
+    "http://127.0.0.1:9/",
+    Some(&stubs),
+  );
+
+  assert!(!armed.exists(), "the landing met the failing fetch: {stderr}");
+  assert_eq!(outcome, format!("record {STATE_LANDED}"), "stderr: {stderr}");
 }
 
 /// A landing on a repository that the gh gate does not read writes no status, even though the host sets the App token

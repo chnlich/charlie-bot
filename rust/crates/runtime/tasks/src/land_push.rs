@@ -1,44 +1,16 @@
-//! Task-branch push diagnostics, including a dry run with the same lease, and the retry of a base-branch fetch whose
-//! connection to origin died. The retry of the task-branch push is `land::task_branch`.
+//! Task-branch push diagnostics, including a dry run with the same lease, and the passing causes of a failed
+//! base-branch fetch. The retry of the task-branch push is `land::task_branch`.
 
-use std::future::Future;
 use std::path::Path;
 use std::time::Duration;
 
+use crate::fetch_retry::is_contended_tracking_ref;
 use crate::git;
 
-/// How many times one base-branch fetch runs when each try ends on a dead connection.
-const TRANSPORT_ATTEMPTS: usize = 3;
-/// The pause between two tries of a fetch whose connection died.
-pub(crate) const TRANSPORT_RETRY_PAUSE: Duration = Duration::from_secs(5);
-
-/// Run a base-branch fetch again while it fails on a dead connection (`PushRejection::Transport`), up to
-/// `TRANSPORT_ATTEMPTS` tries. A fetch writes nothing on origin, so repeating it is safe. Every other failure, a
-/// timeout included, returns at once. The task-branch push never runs through here.
-pub(crate) async fn retry_dead_transport<Call, Run>(
-  pause: Duration,
-  mut call: Call,
-) -> (bool, String, String)
-where
-  Call: FnMut() -> Run,
-  Run: Future<Output = (bool, String, String)>,
-{
-  let mut attempt = 1;
-  loop {
-    let (ok, stdout, stderr) = call().await;
-    if ok
-      || attempt == TRANSPORT_ATTEMPTS
-      || push_rejection_kind(&stderr) != PushRejection::Transport
-    {
-      return (ok, stdout, stderr);
-    }
-    eprintln!(
-      "the connection to origin died (try {attempt} of {TRANSPORT_ATTEMPTS}): {}",
-      stderr.trim()
-    );
-    attempt += 1;
-    tokio::time::sleep(pause).await;
-  }
+/// The passing causes of a base-branch fetch: a dead connection (`PushRejection::Transport`, so no timeout) and a
+/// contended remote-tracking ref.
+pub(crate) fn is_passing_base_fetch_failure(stderr: &str) -> bool {
+  push_rejection_kind(stderr) == PushRejection::Transport || is_contended_tracking_ref(stderr)
 }
 
 /// One push of the worktree's HEAD to `branch` under `lease`. A push that timed out or lost its connection returns at
@@ -162,8 +134,9 @@ mod tests {
   use charliebot_shell_harness::write_executable;
 
   use super::{
-    PushRejection, TRANSPORT_ATTEMPTS, push_rejection_kind, push_task_branch, retry_dead_transport,
+    PushRejection, is_passing_base_fetch_failure, push_rejection_kind, push_task_branch,
   };
+  use crate::fetch_retry::{FETCH_ATTEMPTS, retry_fetch};
 
   #[test]
   fn a_ruleset_and_a_branch_protection_refusal_are_both_repository_rules() {
@@ -180,7 +153,7 @@ mod tests {
   /// the number of tries.
   async fn tries(failures: usize, stderr: &str) -> ((bool, String, String), usize) {
     let calls = std::cell::Cell::new(0);
-    let result = retry_dead_transport(Duration::ZERO, || {
+    let result = retry_fetch(Duration::ZERO, is_passing_base_fetch_failure, || {
       calls.set(calls.get() + 1);
       let failed = calls.get() <= failures;
       async move {
@@ -208,7 +181,7 @@ mod tests {
     let ((ok, _, stderr), calls) =
       tries(usize::MAX, "fatal: the remote end hung up unexpectedly").await;
     assert!(!ok);
-    assert_eq!(calls, TRANSPORT_ATTEMPTS);
+    assert_eq!(calls, FETCH_ATTEMPTS);
     assert_eq!(stderr, "fatal: the remote end hung up unexpectedly");
   }
 
@@ -223,6 +196,34 @@ mod tests {
       let ((ok, _, kept), calls) = tries(usize::MAX, stderr).await;
       assert!(!ok);
       assert_eq!((calls, kept.as_str()), (1, stderr), "one try for: {stderr}");
+    }
+  }
+
+  /// git's stderr when another fetch in the same repository moved the ref first.
+  const MOVED_REF: &str = "error: cannot lock ref 'refs/remotes/origin/main': is at c898cb8206 but expected 47c4acbfdb\n\
+    ! 47c4acbfdb..c898cb8206  main -> origin/main  (unable to update local ref)";
+  const LOCKED_REF: &str = "error: cannot lock ref 'refs/remotes/origin/main': Unable to create \
+    '/repo/.git/refs/remotes/origin/main.lock': File exists.";
+
+  #[tokio::test]
+  async fn a_contended_tracking_ref_is_tried_again_within_the_bound() {
+    for stderr in [MOVED_REF, LOCKED_REF] {
+      let ((ok, _, _), calls) = tries(1, stderr).await;
+      assert!(ok && calls == 2, "a second try succeeds after: {stderr}");
+      let ((ok, _, kept), calls) = tries(usize::MAX, stderr).await;
+      assert_eq!((ok, calls, kept.as_str()), (false, FETCH_ATTEMPTS, stderr));
+    }
+  }
+
+  #[tokio::test]
+  async fn a_ref_failure_that_no_other_local_process_caused_is_not_tried_again() {
+    for stderr in [
+      "remote: error: cannot lock ref 'refs/remotes/origin/main': is at c898cb8206 but expected 47c4acbfdb",
+      "error: cannot lock ref 'refs/heads/main': is at c898cb8206 but expected 47c4acbfdb",
+      "error: cannot lock ref 'refs/remotes/origin/main': Permission denied",
+    ] {
+      let (_, calls) = tries(usize::MAX, stderr).await;
+      assert_eq!(calls, 1, "one try for: {stderr}");
     }
   }
 

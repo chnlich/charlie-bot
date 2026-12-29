@@ -594,13 +594,17 @@ pub(crate) async fn head_sha(worktree: &Path) -> anyhow::Result<String> {
     .ok_or_else(|| anyhow::anyhow!("HEAD does not resolve in {}", worktree.display()))
 }
 
-/// Fetches `published` from origin into `worktree`, retrying a dead transport. A failed fetch names the worktree and the
+/// Fetches `published` from origin into `worktree`, retrying a passing failure. A failed fetch names the worktree and the
 /// branch.
 pub(crate) async fn fetch_base(worktree: &Path, published: &str) -> anyhow::Result<()> {
   let args = ["fetch", REMOTE_NAME, published];
   let fetch = || git::git_stdout(worktree, &args, GIT_WRITE_TIMEOUT, "git fetch");
-  let (ok, _, err) =
-    crate::land_push::retry_dead_transport(crate::land_push::TRANSPORT_RETRY_PAUSE, fetch).await;
+  let (ok, _, err) = crate::fetch_retry::retry_fetch(
+    crate::fetch_retry::FETCH_RETRY_PAUSE,
+    crate::land_push::is_passing_base_fetch_failure,
+    fetch,
+  )
+  .await;
   if !ok {
     anyhow::bail!("git fetch origin {published} failed in {}: {err}", worktree.display());
   }

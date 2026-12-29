@@ -33,6 +33,8 @@ pub use entry::register;
 #[cfg(test)]
 mod asked_tests;
 #[cfg(test)]
+mod elone_intake_tests;
+#[cfg(test)]
 mod follow_reply_tests;
 #[cfg(test)]
 mod link_audience_tests;

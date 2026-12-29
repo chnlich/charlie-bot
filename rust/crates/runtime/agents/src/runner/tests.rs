@@ -1,4 +1,5 @@
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 
 use charliebot_services::backend::{FinalStdoutOutcome, RemoteLaunch};
 use charliebot_shell_harness::write_executable;
@@ -151,11 +152,42 @@ async fn gated_child_waits_for_a_command_that_an_upgrade_restores() {
   fs::create_dir_all(target.parent().unwrap()).unwrap();
   fs::create_dir_all(link.parent().unwrap()).unwrap();
   std::os::unix::fs::symlink(&target, &link).unwrap();
-  let marker = root.path().join("backend-started");
-  let logs = root.path().join("logs");
+
+  assert_gated_child_waits_for(root.path(), link, move || write_executable(&target, UPGRADED_CLI))
+    .await;
+}
+
+/// An upgrade that writes the new CLI before it sets the file's mode leaves a file that exists and cannot be executed.
+/// The gate polls until the mode arrives.
+#[tokio::test]
+#[ignore = "integration"]
+async fn gated_child_waits_for_a_command_that_is_not_executable_yet() {
+  let root = tempfile::tempdir().unwrap();
+  let target = root.path().join("claude");
+  write_executable(&target, UPGRADED_CLI);
+  fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+
+  assert_gated_child_waits_for(root.path(), target.clone(), move || {
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+  })
+  .await;
+}
+
+/// The CLI an upgrade installs: it touches `$MARKER` and reports a result.
+const UPGRADED_CLI: &str = "#!/bin/sh\ntouch \"$MARKER\"\nprintf '%s\\n' '{\"type\":\"result\"}'\n";
+
+/// Runs `program` behind the gate, calls `restore` shortly after the gate opens, and asserts that the restored CLI
+/// ran to exit code 0.
+async fn assert_gated_child_waits_for(
+  root: &Path,
+  program: PathBuf,
+  restore: impl Fn() + Clone + Send + Sync + 'static,
+) {
+  let marker = root.join("backend-started");
+  let logs = root.join("logs");
   let runner = AgentRunner::new(
     "shell",
-    Box::new(ShellBackend::starting(link)),
+    Box::new(ShellBackend::starting(program)),
     LaunchArgs {
       log_dir: Some(logs.clone()),
       extra_flags: Vec::new(),
@@ -171,24 +203,21 @@ async fn gated_child_waits_for_a_command_that_an_upgrade_restores() {
   );
   let mut request = test_request(
     "prompt".to_string(),
-    root.path().to_path_buf(),
+    root.to_path_buf(),
     Env::from([
       ("PATH".to_string(), "/bin".to_string()),
       ("MARKER".to_string(), marker.to_string_lossy().into_owned()),
     ]),
-    root.path().join("cgroups"),
+    root.join("cgroups"),
   );
   request.gate_child_until_on_spawn();
   request.on_spawn = Some(Arc::new(move |_| {
-    let target = target.clone();
+    let restore = restore.clone();
     Box::pin(async move {
       // The gate opens once this returns, so the restore lands inside the gate's poll window.
       tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(275)).await;
-        write_executable(
-          &target,
-          "#!/bin/sh\ntouch \"$MARKER\"\nprintf '%s\\n' '{\"type\":\"result\"}'\n",
-        );
+        restore();
       });
       Ok(())
     })

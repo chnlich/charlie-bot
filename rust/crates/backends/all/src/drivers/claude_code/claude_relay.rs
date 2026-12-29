@@ -119,6 +119,10 @@ impl RelayWatch {
 }
 
 impl LaunchWatchTrait for RelayWatch {
+  fn spawn_lock(&self) -> Option<Arc<tokio::sync::RwLock<()>>> {
+    Some(self.state.renewal_locks.of(&self.label))
+  }
+
   fn observe(&mut self, event: &Value) -> bool {
     let event_type = event.get("type").and_then(Value::as_str);
     if matches!(event_type, Some(ASSISTANT | USER)) {

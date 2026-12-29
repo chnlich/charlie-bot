@@ -45,6 +45,7 @@ use crate::drivers::claude_code::claude_pool::{self, Placement};
 use crate::drivers::claude_code::login_windows::account_bucket;
 use crate::drivers::claude_code::test_support::default_backend;
 use crate::drivers::claude_code::test_support::{PoolFixture, pool_fixture};
+use crate::drivers::claude_code::token_renewal::CliRenewal;
 use crate::drivers::claude_code::{event_types, turn_contribution};
 
 /// The owners of a Claude home whose logins are `accounts`, over the `fable` option.

@@ -710,6 +710,10 @@ pub trait SideFork: Send + Sync {
 
 /// Folds one process's events and exit into the decision to start a next process.
 pub trait LaunchWatch: Send {
+  /// Starts share this lock through spawn. A backend can take it exclusively to update login state.
+  fn spawn_lock(&self) -> Option<Arc<tokio::sync::RwLock<()>>> {
+    None
+  }
   /// The record of one event. `true` stops the process now, at a safe relay point.
   fn observe(&mut self, event: &Value) -> bool;
   /// Whether the run continues in a next process, which `next_launch` plans; `true` continues.

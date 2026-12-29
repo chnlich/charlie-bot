@@ -25,6 +25,13 @@ impl Display for StartRefusedByStop {
 impl std::error::Error for StartRefusedByStop {}
 
 impl RunRequest {
+  pub(crate) async fn enter_spawn(&self) -> Option<tokio::sync::OwnedRwLockReadGuard<()>> {
+    match self.spawn_lock.clone() {
+      Some(lock) => Some(lock.read_owned().await),
+      None => None,
+    }
+  }
+
   /// Refuse to start the agent process once `stop` has begun.
   pub fn refuse_start_after(&mut self, stop: StartupStop) {
     self.start_stop = Some(stop);

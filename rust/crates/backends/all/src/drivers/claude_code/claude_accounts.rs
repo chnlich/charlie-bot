@@ -40,6 +40,7 @@ use serde_json::Value;
 use time::OffsetDateTime;
 
 use super::login_dirs;
+use super::renewal_locks::RenewalLocks;
 use super::time_stamps::{to_utc_datetime, unix_seconds};
 use crate::shared::usage_io;
 
@@ -94,11 +95,20 @@ pub(super) struct Warned {
 
 /// The Claude logins' observed usage: the panel's windows and the live rate-limit events. Rejections and cooldowns are
 /// held by the quota ledger, and reservations by the reservation table. A placement takes `pool_choice` before it
-/// reads either.
+/// reads either to choose a login.
 #[derive(Default)]
 pub struct ClaudeAccountState {
   readings: std::sync::Mutex<Readings>,
+  /// Makes one placement's choice of a login and its reservation a single step against every other placement's. No login
+  /// renewal runs under it, so a start that renews nothing never waits for one.
   pub(super) pool_choice: tokio::sync::Mutex<()>,
+  /// Taken by keyed placements only, and always before `pool_choice`. A keyed placement holds it from its reading of the
+  /// logins that live keyed rounds use, through its renewals, to its own reservation. So no keyed round reserves a login
+  /// that another placement's renewal can still revoke. The renewal thread owns it while it renews, so a cancelled
+  /// placement releases it only once its renewals have ended.
+  pub(super) keyed_placement: Arc<tokio::sync::Mutex<()>>,
+  /// The logins that a keyed placement is renewing now.
+  pub(super) renewal_locks: Arc<RenewalLocks>,
   pub quota: QuotaState,
   /// Woken after each change to a login's live usage, rejection or refused authentication, so the usage panel can
   /// broadcast the change without waiting for its next poll.

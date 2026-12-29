@@ -268,6 +268,8 @@ pub async fn place_turn(
     )
     .map_err(|error| refusal(error, MemberFailure::Other, None))?
   {
+    // The compaction is a process on this login too.
+    state.renewal_locks.wait(&chosen.label).await;
     compact_session_transcript(
       ctx,
       resume_id.expect("resume id was checked"),

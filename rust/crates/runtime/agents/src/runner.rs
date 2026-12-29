@@ -75,6 +75,8 @@ pub struct RunRequest {
   pub session_id: Option<String>,
   pub cgroup_config: SessionCgroupConfig,
   pub on_spawn: Option<OnSpawnFn>,
+  /// Shared from the final start check through the opening of the child gate.
+  pub spawn_lock: Option<Arc<tokio::sync::RwLock<()>>>,
   /// Executable that implements the capture supervisor entry point. None uses the running server executable.
   pub final_stdout_supervisor: Option<PathBuf>,
   child_waits_for_spawn_callback: bool,
@@ -105,6 +107,7 @@ impl RunRequest {
       session_id: None,
       cgroup_config,
       on_spawn: None,
+      spawn_lock: None,
       final_stdout_supervisor: test_final_stdout_supervisor(),
       child_waits_for_spawn_callback: false,
       start_stop: None,
@@ -300,6 +303,7 @@ impl AgentRunner {
       drop(backend);
       return self.run_final_stdout(request, &spec, &log_dir, stdin_prompt).await;
     }
+    let starting = request.enter_spawn().await;
     request.check_start()?;
     let gated = request.child_waits_for_spawn_callback;
     let has_prompt = stdin_prompt.is_some();
@@ -350,6 +354,7 @@ impl AgentRunner {
       request.check_start()?;
       gate.open()?;
     }
+    drop(starting);
 
     let cgroup = spawned.cgroup.take();
     let child = spawned.child;
@@ -589,6 +594,7 @@ impl AgentRunner {
       self.launch.cgroup_session_id.clone(),
       request.cgroup_config.clone(),
     );
+    let starting = request.enter_spawn().await;
     request.check_start()?;
     let mut spawned = spawn::spawn_detached_files(
       &spec,
@@ -614,6 +620,7 @@ impl AgentRunner {
       request.check_start()?;
       gate.open()?;
     }
+    drop(starting);
 
     let cgroup = spawned.cgroup.take();
     let (sender, receiver) = watch::channel(None);
@@ -705,6 +712,7 @@ impl AgentRunner {
     if request.child_waits_for_spawn_callback {
       (spec.program, spec.args) = run_gate::gated_argv(spec.program, spec.args);
     }
+    let starting = request.enter_spawn().await;
     request.check_start()?;
     let gated = request.child_waits_for_spawn_callback;
     let stdin_mode = if stdin_prompt.is_some() { RawStdin::Piped } else { RawStdin::Null };
@@ -732,6 +740,7 @@ impl AgentRunner {
       request.check_start()?;
       gate.open()?;
     }
+    drop(starting);
     let stdin = stdin_prompt
       .map(|prompt| {
         let stdin = spawned.child.stdin.take().context("final-stdout agent stdin was not piped")?;

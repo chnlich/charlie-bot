@@ -130,7 +130,10 @@ fn refusal_line(detail: &str) -> String {
 fn run_scoped_audience(home_dir: &Path, token: &str) -> Result<String, CliExit> {
   let credentials =
     credentials::load_credentials(home_dir).map_err(|error| CliExit::error(error.to_string()))?;
-  let key = credentials.access_key().unwrap_or_default();
+  let key = credentials
+    .access_key()
+    .map_err(|error| CliExit::error(error.to_string()))?
+    .unwrap_or_default();
   let claims = match run_token::verify_run_token(token, &key) {
     Ok(claims) => claims,
     Err(error) => exit_error(&format!("error: invalid run token: {error}")),

@@ -30,6 +30,10 @@ use reqwest::Method;
 use serde_json::{Map, Value, json};
 use serde_yaml::{Mapping, Value as Yaml};
 
+mod references;
+
+use references::{Unreadables, referenced_values, refuse_written_references, resolve_section};
+
 const GOOGLE_SECTION: &str = "google";
 const ACCOUNT_PREFIX: &str = "google_account_";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
@@ -259,6 +263,7 @@ struct AccountTable {
   accounts: Vec<Account>,
   by_name: HashMap<String, Account>,
   google: Mapping,
+  unreadable: Unreadables,
 }
 
 fn load_table() -> Result<AccountTable, CliExit> {
@@ -296,7 +301,10 @@ fn table_from_bytes(path: PathBuf, raw_bytes: &[u8]) -> Result<AccountTable, Cli
   if !document.contains_key(GOOGLE_SECTION) {
     return Err(CliExit::usage("credentials.google is missing"));
   }
-  let google = google_values(&document, GOOGLE_SECTION)?;
+  let resolved = referenced_values(&path, &raw_text)?;
+  let mut missing = Vec::new();
+  let mut google = google_values(&document, GOOGLE_SECTION)?;
+  resolve_section(resolved.as_ref(), GOOGLE_SECTION, &mut google, &mut missing)?;
   validate_client_pair(GOOGLE_SECTION, &google)?;
   let google_description = validate_description(GOOGLE_SECTION, &google)?;
   let host_owner = validate_owner(GOOGLE_SECTION, &google)?;
@@ -322,7 +330,8 @@ fn table_from_bytes(path: PathBuf, raw_bytes: &[u8]) -> Result<AccountTable, Cli
     if !is_account_name(name) {
       return Err(CliExit::usage(format!("credentials.{section} has an invalid account name")));
     }
-    let values = google_values(&document, section)?;
+    let mut values = google_values(&document, section)?;
+    resolve_section(resolved.as_ref(), section, &mut values, &mut missing)?;
     validate_client_pair(section, &values)?;
     let description = validate_description(section, &values)?;
     match values.get(REFRESH_TOKEN_FIELD) {
@@ -369,6 +378,7 @@ fn table_from_bytes(path: PathBuf, raw_bytes: &[u8]) -> Result<AccountTable, Cli
     accounts,
     by_name,
     google,
+    unreadable: Unreadables(missing),
   })
 }
 
@@ -580,9 +590,13 @@ fn client_for(
   account: Option<&Account>,
 ) -> Result<(String, String), CliExit> {
   let mut values = account.map(|account| &account.values).unwrap_or(&table.google);
+  let mut section = account.map(account_section).unwrap_or_else(|| GOOGLE_SECTION.to_string());
   if !values.contains_key(CLIENT_ID_FIELD) {
     values = &table.google;
+    section = GOOGLE_SECTION.to_string();
   }
+  table.unreadable.readable(&section, CLIENT_ID_FIELD)?;
+  table.unreadable.readable(&section, "client_secret")?;
   let client_id = values.get(CLIENT_ID_FIELD).and_then(Yaml::as_str);
   let client_secret = values.get("client_secret").and_then(Yaml::as_str);
   match (client_id, client_secret) {
@@ -764,6 +778,7 @@ fn updated_content(
     write_values.push(("owner", owner));
   }
   let section = account_section(account);
+  refuse_written_references(&table.document, &section, &write_values)?;
   let mut expected = table.document.clone();
   if expected.contains_key(Yaml::String(section.clone())) {
     let plan = section_edit_plan(
@@ -1062,6 +1077,7 @@ fn mint_access_token(
   account: &Account,
   token_url: &str,
 ) -> Result<String, CliExit> {
+  table.unreadable.readable(&account_section(account), REFRESH_TOKEN_FIELD)?;
   let refresh_token = match account.values.get(REFRESH_TOKEN_FIELD) {
     Some(Yaml::String(refresh_token)) if !refresh_token.trim().is_empty() => refresh_token.clone(),
     _ => return Err(CliExit::error(format!("account {} is pending authorization", account.name))),
@@ -1127,6 +1143,8 @@ fn required_response_string(
 
 #[cfg(test)]
 mod tests {
+  mod references;
+
   use std::fs::Permissions;
   use std::ops::Deref;
 

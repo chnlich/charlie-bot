@@ -11,6 +11,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::fs::symlink;
 use std::os::unix::net::{SocketAddr, UnixListener};
 use std::os::unix::process::CommandExt;
@@ -493,6 +494,23 @@ exit 0
 
   pub fn root(&self) -> &Path {
     self.sandbox.root()
+  }
+
+  /// Write the access key as a 1Password reference, with a fake `op` on PATH that answers `ACCESS_KEY`, and make the
+  /// on-disk temporary directory unwritable: a switch that writes the key, or any temporary file, there fails.
+  pub fn reference_the_access_key(&mut self) -> PathBuf {
+    let op = self.sandbox.bin().join("op");
+    write_executable(&op, format!("#!/bin/sh\nprintf '%s' '{ACCESS_KEY}'\n"));
+    fs::write(self.home.join("referenced-access-key"), ACCESS_KEY).expect("the referenced key");
+    fs::write(
+      self.home.join("credentials.yaml"),
+      "onepassword:\n  service_account_token: synthetic\ncharliebot:\n  access_key: op://Vault/Item/key\n",
+    )
+    .expect("the credentials");
+    let unwritable = self.sandbox.dir("unwritable-tmp");
+    fs::set_permissions(&unwritable, fs::Permissions::from_mode(0o500)).expect("its mode");
+    self.env.insert("TMPDIR".to_string(), unwritable.display().to_string());
+    op
   }
 
   pub fn switch_script(&self) -> PathBuf {

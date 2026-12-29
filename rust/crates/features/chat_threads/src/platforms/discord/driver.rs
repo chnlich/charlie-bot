@@ -7,7 +7,7 @@ use charliebot_session_api::Handles;
 use serde_json::Value;
 
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_core::credentials::{CredentialValue, Credentials};
+use charliebot_core::credentials::{BOT_TOKEN_FIELD, Credentials};
 use charliebot_services::listener::ResolvedPlace;
 use charliebot_services::{FeatureContext, service_names};
 use charliebot_store::metadata::SessionMetadata;
@@ -38,6 +38,7 @@ pub struct DiscordDriver;
 impl ChannelDriver for DiscordDriver {
   const NAME: &'static str = DISCORD.name;
   const SERVICE_NAME: &'static str = service_names::DISCORD;
+  const LISTENER_CREDENTIALS: &'static [&'static str] = &[BOT_TOKEN_FIELD];
 
   fn platform() -> &'static ThreadPlatform {
     &DISCORD
@@ -112,8 +113,7 @@ impl ChannelDriver for DiscordDriver {
 }
 
 fn configured_settings(config: &DiscordConfig, credentials: &Credentials) -> bool {
-  crate::platforms::discord::config::bot_token(credentials).is_some_and(CredentialValue::is_truthy)
-    && !config.allowed_users.is_empty()
+  credentials.is_configured(NAME, BOT_TOKEN_FIELD) && !config.allowed_users.is_empty()
 }
 
 #[cfg(test)]

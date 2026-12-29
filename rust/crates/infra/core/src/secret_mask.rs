@@ -9,7 +9,7 @@ use std::path::Path;
 use aho_corasick::{AhoCorasick, MatchKind};
 
 use crate::config::{CREDENTIALS_FILENAME, ConfigError};
-use crate::credentials::load_credentials;
+use crate::credentials::{Unreadable, load_credentials};
 
 /// A shorter value is left readable: it is a setting or a placeholder, and masking it would hit ordinary text.
 const MIN_SECRET_CHARS: usize = 16;
@@ -31,6 +31,8 @@ pub struct SecretMask {
   secrets: Vec<Secret>,
   /// `None` when there is no value to match.
   matcher: Option<AhoCorasick>,
+  /// The secret entries that are references without a value, so their values are not covered.
+  uncovered: Vec<Unreadable>,
 }
 
 impl SecretMask {
@@ -43,18 +45,21 @@ impl SecretMask {
         home.join(CREDENTIALS_FILENAME).display()
       ))
     })?;
+    let is_secret_name = |key: &str| {
+      let name = key.to_ascii_lowercase();
+      SECRET_KEY_ENDINGS.iter().any(|ending| name.ends_with(ending))
+    };
+    let uncovered =
+      credentials.unreadable().filter(|entry| is_secret_name(&entry.key)).cloned().collect();
     let secrets: Vec<Secret> = credentials
       .text_entries()
       .filter_map(|(section, key, text)| {
-        let name = key.to_ascii_lowercase();
         // A YAML block scalar ends in a line end that the printed value need not carry.
         let value = text.trim_end_matches('\n');
-        (SECRET_KEY_ENDINGS.iter().any(|ending| name.ends_with(ending))
-          && value.chars().count() >= MIN_SECRET_CHARS)
-          .then(|| Secret {
-            value: value.as_bytes().to_vec(),
-            mask: format!("{MASK_PREFIX}{section}.{key}>"),
-          })
+        (is_secret_name(key) && value.chars().count() >= MIN_SECRET_CHARS).then(|| Secret {
+          value: value.as_bytes().to_vec(),
+          mask: format!("{MASK_PREFIX}{section}.{key}>"),
+        })
       })
       .collect();
     // Leftmost-longest, so a value that holds another one wins.
@@ -66,7 +71,12 @@ impl SecretMask {
       })
       .transpose()
       .map_err(|_| ConfigError("secret mask: cannot build the matcher".to_string()))?;
-    Ok(Self { secrets, matcher })
+    Ok(Self { secrets, matcher, uncovered })
+  }
+
+  /// The secret entries this mask cannot cover, each with its reason.
+  pub fn uncovered(&self) -> &[Unreadable] {
+    &self.uncovered
   }
 
   /// Whether no value can be masked.

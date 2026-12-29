@@ -249,7 +249,8 @@ finish() {
 one_line() { tail -n 3 "$1" | tr '\n' ' '; }
 
 WORK=""
-trap '[ -z "$WORK" ] || rm -rf -- "$WORK"' EXIT
+KEY_HOLD=""
+trap '[ -z "$WORK" ] || rm -rf -- "$WORK"; [ -z "$KEY_HOLD" ] || rm -rf -- "$KEY_HOLD"' EXIT
 
 # guarded ARGS...: runs the command in its own session and waits for it to end.
 guarded() {
@@ -293,7 +294,7 @@ live_helper() { "$RELEASES_DIR/current/charliebot" switch-helper home-helper "$@
 # backgrounded call's pid curl's own.
 api() {
   ${API_EXEC:-} curl -sS -m "$3" -o "$2" -w '%{http_code}' \
-    -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$WORK/key")") "http://127.0.0.1:$PORT$1" 2> /dev/null
+    -H @<(printf 'Authorization: Bearer %s\n' "$(cat "$KEY_HOLD/key")") "http://127.0.0.1:$PORT$1" 2> /dev/null
 }
 
 server_answers() {
@@ -782,7 +783,9 @@ until flock -n 9; do
   pause "$POLL_S"
 done
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/charliebot-release-follow.XXXXXXXX")" || exit 2
-live_helper access-key "$HOME_DIR" "$WORK/key" || finish 2 "cannot read the access key of $HOME_DIR"
+# The key's file is in memory, apart from the work directory and its checkouts.
+KEY_HOLD=$(mktemp -d /dev/shm/charliebot-key.XXXXXXXX) || exit 2
+live_helper access-key "$HOME_DIR" "$KEY_HOLD/key" || finish 2 "cannot read the access key of $HOME_DIR"
 say "started: min-gap $MIN_GAP_MIN min, runtime clone $RUNTIME, live $(live_sha)"
 
 SWITCH_LOG=""

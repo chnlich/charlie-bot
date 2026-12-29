@@ -25,7 +25,7 @@ use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::channel_verb::ReplyArgs;
 use charliebot_cli_common::client;
-use charliebot_cli_common::credentials::unavailable;
+use charliebot_cli_common::credentials::{unavailable, unreadable};
 use charliebot_cli_common::draft::DraftAction;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::fields::SESSION_ID;
@@ -34,7 +34,7 @@ use charliebot_cli_common::json_out;
 use charliebot_cli_common::listen::{self, ListenArgs};
 use charliebot_cli_common::request::{self, RequestArgs};
 use charliebot_cli_common::{headers, resolve};
-use charliebot_core::{config, home, paths};
+use charliebot_core::{config, credentials, home, paths};
 use charliebot_tasks::cold_read_draft_card::{self, DraftRefs};
 use clap::{Args, Parser, Subcommand};
 use reqwest::Url;
@@ -244,12 +244,7 @@ pub(super) fn run_request_at(
   from_session: bool,
 ) -> Result<(), CliExit> {
   let kind = token_kind(&args.token);
-  let path = home_dir.join(config::CREDENTIALS_FILENAME);
-  let token = token::token(home_dir, kind)
-    .map_err(|_| unavailable(slack_config::NAME, kind.key(), Some(&path)))?;
-  if token.trim().is_empty() {
-    return Err(unavailable(slack_config::NAME, kind.key(), Some(&path)));
-  }
+  let token = cli_token(home_dir, kind)?;
   let body = execute_request(home_dir, &args.request, kind, &token, from_session)?;
   request::write_stdout(&label_thread_replies(home_dir, &args.request.url, body)?)
 }
@@ -313,12 +308,7 @@ fn run_download(args: &DownloadCommand) -> Result<(), CliExit> {
 
 fn run_download_at(home_dir: &Path, args: &DownloadCommand) -> Result<(), CliExit> {
   let kind = token_kind(&args.token);
-  let path = home_dir.join(config::CREDENTIALS_FILENAME);
-  let token = token::token(home_dir, kind)
-    .map_err(|_| unavailable(slack_config::NAME, kind.key(), Some(&path)))?;
-  if token.trim().is_empty() {
-    return Err(unavailable(slack_config::NAME, kind.key(), Some(&path)));
-  }
+  let token = cli_token(home_dir, kind)?;
   token::admit_download(kind, &args.url)?;
   let bytes = download::download(&args.url, &args.output, kind, &token)?;
   print!(
@@ -326,6 +316,19 @@ fn run_download_at(home_dir: &Path, args: &DownloadCommand) -> Result<(), CliExi
     json_out::render(&json!({"path": paths::display(&args.output), "bytes": bytes}), None)
   );
   Ok(())
+}
+
+/// The token of `kind`, or the refusal that says why the verb cannot use it.
+fn cli_token(home_dir: &Path, kind: TokenKind) -> Result<String, CliExit> {
+  let path = home_dir.join(config::CREDENTIALS_FILENAME);
+  let failure = || unavailable(slack_config::NAME, kind.key(), Some(&path));
+  let loaded = credentials::load_credentials(home_dir).map_err(|_| failure())?;
+  loaded.get(slack_config::NAME, kind.key()).map_err(|error| unreadable(&error))?;
+  let token = slack_config::require_credential(&loaded, kind.key()).map_err(|_| failure())?;
+  if token.trim().is_empty() {
+    return Err(failure());
+  }
+  Ok(token)
 }
 
 fn token_kind(name: &str) -> TokenKind {

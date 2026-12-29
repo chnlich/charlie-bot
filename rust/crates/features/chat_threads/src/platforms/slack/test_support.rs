@@ -60,6 +60,8 @@ fn register_for_test(
   crate::platforms::slack::entry::register_with_owner_dm(registry, handles, record_owner_dm)
 }
 
+const CREDENTIALS: &str = "slack:\n  bot_token: synthetic-bot\n  app_token: synthetic-app\n";
+
 /// The Slack test home: the channel harness with the Slack package registered, and the thread listener helpers.
 pub(crate) struct Home(ChannelHome);
 
@@ -74,19 +76,24 @@ impl Deref for Home {
 impl Home {
   /// A home with the Slack config (one allowed user and one colleague), the Slack credentials, and task dispatch.
   pub(crate) fn new() -> Self {
-    Self::build(None)
+    Self::build(None, CREDENTIALS)
   }
 
   /// The same home, with its Slack clients calling the fake's Web API: the production wake gate reads the fake too.
   pub(crate) fn with_api(api: &FakeApi) -> Self {
-    Self::build(Some(api.endpoint.clone()))
+    Self::build(Some(api.endpoint.clone()), CREDENTIALS)
   }
 
-  fn build(api_base: Option<String>) -> Self {
+  /// [`Self::with_api`] with another `credentials.yaml`.
+  pub(crate) fn with_credentials(api: &FakeApi, credentials: &str) -> Self {
+    Self::build(Some(api.endpoint.clone()), credentials)
+  }
+
+  fn build(api_base: Option<String>, credentials: &str) -> Self {
     Self(ChannelHome::new(HomeSpec {
       config: "server:\n  public_url: https://charlie.synthetic.test\nslack:\n  allowed_user_ids:\n    - U_ALLOWED\n"
         .to_string(),
-      credentials: Some("slack:\n  bot_token: synthetic-bot\n  app_token: synthetic-app\n".to_string()),
+      credentials: Some(credentials.to_string()),
       package: "features.slack",
       register: register_for_test,
       backend: "synthetic-slack",

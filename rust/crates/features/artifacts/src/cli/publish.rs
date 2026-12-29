@@ -661,6 +661,9 @@ mod tests {
     fs::write(&page, [b"\xff\0".as_slice(), SECRET.as_bytes(), b"\xfe"].concat()).unwrap();
     refused(&page, "service.api_key");
     fs::write(&page, "<p>clean</p>").unwrap();
+    // A referenced value that cannot be read here could be anywhere in the page, so the page is not published.
+    fs::write(&file, "service:\n  api_key: op://Vault/Item/field\n").unwrap();
+    refused(&page, "needs the CharlieBot server");
     fs::write(&file, format!("{SECRET}: [")).unwrap();
     refused(&page, "malformed");
     fs::remove_file(&file).unwrap();

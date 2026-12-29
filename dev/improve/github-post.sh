@@ -136,6 +136,8 @@ source "$repo_root/dev/improve/git-remote.sh"
 git_limits_export
 
 tmp_dir=$(mktemp -d)
+# The credential values, those fetched from 1Password included, stay in memory.
+values_dir=$(mktemp -d /dev/shm/charliebot-post.XXXXXXXX)
 # The one exit trap, on every exit path: it removes the temp directory, which holds the credential values, deletes the
 # origin/main ref that pr-merge fetches for its screenshot check (served_base_ref), and then releases pr-merge's
 # landing-queue entry and turn when the call holds them (holds_queue_refs, set in pr-merge). A holder job writes its
@@ -144,7 +146,7 @@ holds_queue_refs=0
 served_base_ref=
 on_exit() {
   local exit_status=$?
-  rm -rf "$tmp_dir"
+  rm -rf "$tmp_dir" "$values_dir"
   if [[ -n $served_base_ref ]]; then
     git update-ref -d "$served_base_ref" || printf 'cannot remove the ref %s\n' "$served_base_ref" >&2
   fi
@@ -168,7 +170,7 @@ load_host_patterns --require
 export EXTRA_PATTERNS_FILE="$extra_patterns_file"
 
 # The credential values of this process, read once: a setup refusal (exit 2) sends nothing.
-credential_values="$tmp_dir/credential-values"
+credential_values="$values_dir/credential-values"
 "$scanner" --credential-values > "$credential_values" || exit 2
 
 # check_text <field> <file>: scan the file as one text, first for the credential values, then with the leak rules.

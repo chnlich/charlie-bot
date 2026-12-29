@@ -184,8 +184,8 @@ if ! command -v claude >/dev/null 2>&1; then
   exit 0
 fi
 
-discovery_config=$(mktemp -d)
-discovery_log=$(mktemp)
+discovery_config=$(mktemp -d /dev/shm/charliebot-skills.XXXXXXXX)
+discovery_log=$(mktemp /dev/shm/charliebot-skills-log.XXXXXXXX)
 trap 'rm -rf "$discovery_config" "$discovery_log"' EXIT
 
 # The probe cwd is the master session root; setup.sh runs this sync before

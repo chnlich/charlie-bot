@@ -35,7 +35,7 @@ ACTIONS_KEY_DIR=""
 # the stop, and the voice record reads it before the stop.
 prepare_actions_key() {
   [ -z "$ACTIONS_KEY_DIR" ] || return 0
-  ACTIONS_KEY_DIR="$(mktemp -d)" || return 1
+  ACTIONS_KEY_DIR="$(mktemp -d /dev/shm/charliebot-key.XXXXXXXX)" || return 1
   (umask 077; printf '%s\n' "$KEY" > "$ACTIONS_KEY_DIR/access-key")
 }
 

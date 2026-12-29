@@ -6,7 +6,7 @@ use std::sync::Arc;
 use charliebot_core::config::{
   ConfigError, ConfigSection, SectionError, SectionValue, parse_section_value,
 };
-use charliebot_core::credentials::{BOT_TOKEN_FIELD, CredentialValue, Credentials};
+use charliebot_core::credentials::{BOT_TOKEN_FIELD, Credentials};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -24,11 +24,6 @@ pub struct DiscordConfig {
 
 pub fn section() -> ConfigSection {
   ConfigSection { key: NAME, parse: parse_section, dump: dump_section }
-}
-
-/// The bot token in the `discord` section of `credentials.yaml`, or `None` when the file leaves it unset.
-pub(crate) fn bot_token(credentials: &Credentials) -> Option<&CredentialValue> {
-  credentials.get(NAME, BOT_TOKEN_FIELD)
 }
 
 /// The bot token in the `discord` section of `credentials.yaml`, which must be set.

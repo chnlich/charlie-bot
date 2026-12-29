@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::process::exit;
 use std::time::Duration;
 
+use crate::commands::secret_mask::report_uncovered;
 use charliebot_agents::foreground::call::{
   CallSpec, GUARD_SUBCOMMAND, call_id_from_cgroup, is_guard_start_failure, run_call,
 };
@@ -117,6 +118,7 @@ pub fn call_main(args: &[OsString]) {
       eprintln!("foreground-call: {error}");
       SecretMask::default()
     });
+  report_uncovered("foreground-call", &mask);
   let spec = CallSpec {
     mask,
     parent: call_parent_dir(session_cgroup),

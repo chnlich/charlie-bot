@@ -52,5 +52,5 @@ fn access_key() -> Result<Option<String>, CliExit> {
   let home = charliebot_home_or_exit()?;
   let credentials =
     credentials::load_credentials(&home).map_err(|error| CliExit::error(error.0))?;
-  Ok(credentials.access_key())
+  credentials.access_key().map_err(|error| crate::credentials::unreadable(&error))
 }

@@ -31,6 +31,9 @@ pub trait ChannelDriver: Send + Sync + 'static {
   /// Whether the platform's stored settings and credentials start its entrypoint service.
   fn configured(features: &FeatureContext) -> anyhow::Result<bool>;
 
+  /// The keys of the channel's `credentials.yaml` section that its listener reads at its start.
+  const LISTENER_CREDENTIALS: &'static [&'static str];
+
   /// The platform's connection loop. It runs until the service cancels its task.
   fn run_listener(handles: Arc<Handles>) -> BoxFuture<'static, anyhow::Result<()>>;
 

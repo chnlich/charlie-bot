@@ -19,8 +19,8 @@ pub(crate) use crate::transcription_session::{
   AUDIO_BYTES_PER_SECOND, AudioPacer, AudioPacerConfig, BACKENDS, Backend, BackendEntry,
   BackendKind, Clock, CredentialRef, TranscriptEvent, TranscriptKind, TranscriptionError,
   VoiceSocket, WS_CLIENT_CLOSE_TIMEOUT, abort_sender_task, close_error, close_sender,
-  dumps_default, emit, known_ids, language_spec, message_text, missing_credential, parse_json,
-  protocol_spec, receive_result, send_json, unavailable_reason, wait_cancelled,
+  dumps_default, emit, known_ids, language_spec, message_text, parse_json, protocol_spec,
+  receive_result, refused_credential, send_json, unavailable_reason, wait_cancelled,
 };
 
 mod gemini_session;
@@ -39,8 +39,10 @@ impl Backend {
       BackendKind::Gemini => {
         let token = self
           .token
-          .as_deref()
-          .ok_or_else(|| TranscriptionError::Rejected(missing_credential(&self.credential)))?;
+          .as_ref()
+          .ok()
+          .and_then(Option::as_deref)
+          .ok_or_else(|| TranscriptionError::Rejected(refused_credential(self)))?;
         let headers = [(X_GOOG_API_KEY, token)];
         let options = Options {
           open_timeout: Some(GEMINI_OPEN_TIMEOUT),
@@ -77,8 +79,10 @@ impl Backend {
       BackendKind::Muse => {
         let token = self
           .token
-          .as_deref()
-          .ok_or_else(|| TranscriptionError::Rejected(missing_credential(&self.credential)))?;
+          .as_ref()
+          .ok()
+          .and_then(Option::as_deref)
+          .ok_or_else(|| TranscriptionError::Rejected(refused_credential(self)))?;
         let options = Options {
           open_timeout: WEBSOCKETS_16_DEFAULTS.open_timeout,
           close_timeout: Some(WS_CLIENT_CLOSE_TIMEOUT),

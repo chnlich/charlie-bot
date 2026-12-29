@@ -550,6 +550,11 @@ fn report_early_end(launch: &Launch, output: &mut Map<String, Value>) {
   let mask = charliebot_core::home::charliebot_home_dir()
     .map_err(|error| error.to_string())
     .and_then(|home| SecretMask::load(&home).map_err(|error| error.to_string()));
+  // A value the mask cannot cover may be in the log, so an incomplete mask shows nothing either.
+  let mask = mask.and_then(|mask| match mask.uncovered() {
+    [] => Ok(mask),
+    uncovered => Err(uncovered.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")),
+  });
   match mask {
     Ok(mask) => {
       let masked = mask.mask_str(&ended.log_end).unwrap_or(ended.log_end);

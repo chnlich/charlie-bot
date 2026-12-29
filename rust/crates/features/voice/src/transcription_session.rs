@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use charliebot_compat::ws_client::{self, CloseFrame, Message, Sender};
-use charliebot_core::credentials::Credentials;
+use charliebot_core::credentials::{Credentials, Unreadable};
 use charliebot_core::logging::VOICE_LOG_TARGET;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::{self, DEFAULT_JSON};
@@ -172,11 +172,24 @@ pub(crate) fn missing_credential(credential: &CredentialRef) -> String {
 }
 
 /// The credential's value when it is set: a numeric zero or boolean false counts as unset.
-fn credential_token(credentials: &Credentials, credential: &CredentialRef) -> Option<String> {
-  credentials
-    .get(&credential.section, &credential.field)
-    .filter(|value| value.is_truthy())
-    .map(|value| value.value_str())
+fn credential_token(
+  credentials: &Credentials,
+  credential: &CredentialRef,
+) -> Result<Option<String>, Unreadable> {
+  Ok(
+    credentials
+      .get(&credential.section, &credential.field)?
+      .filter(|value| value.is_truthy())
+      .map(|value| value.value_str()),
+  )
+}
+
+/// The refusal of a session start whose credential is unset or cannot be read.
+pub(crate) fn refused_credential(backend: &Backend) -> String {
+  match &backend.token {
+    Err(unreadable) => unreadable.to_string(),
+    Ok(_) => missing_credential(&backend.credential),
+  }
 }
 
 /// Why an entry cannot run yet, or `None` when its credential is set.
@@ -184,9 +197,11 @@ pub(crate) fn unavailable_reason(
   entry: &BackendEntry,
   credentials: &Credentials,
 ) -> Option<String> {
-  credential_token(credentials, &entry.credential)
-    .is_none()
-    .then(|| needed_credential(&entry.credential))
+  match credential_token(credentials, &entry.credential) {
+    Ok(Some(_)) => None,
+    Ok(None) => Some(needed_credential(&entry.credential)),
+    Err(unreadable) => Some(unreadable.to_string()),
+  }
 }
 
 #[cfg(test)]
@@ -199,7 +214,7 @@ pub(crate) struct Backend {
   pub(crate) model: String,
   pub(crate) endpoint: String,
   pub(crate) credential: CredentialRef,
-  pub(crate) token: Option<String>,
+  pub(crate) token: Result<Option<String>, Unreadable>,
   pub(crate) clock: Arc<dyn Clock>,
   #[cfg(test)]
   muse_audio_bytes_per_second: f64,
@@ -262,7 +277,7 @@ impl Backend {
       model: model.to_string(),
       endpoint: endpoint_url.to_string(),
       credential: CredentialRef { section: "synthetic".to_string(), field: "api_key".to_string() },
-      token: Some(token.to_string()),
+      token: Ok(Some(token.to_string())),
       clock,
       muse_audio_bytes_per_second,
     }
@@ -273,7 +288,11 @@ impl Backend {
   }
 
   pub(crate) fn unavailable_reason(&self) -> Option<String> {
-    self.token.is_none().then(|| needed_credential(&self.credential))
+    match &self.token {
+      Ok(Some(_)) => None,
+      Ok(None) => Some(needed_credential(&self.credential)),
+      Err(unreadable) => Some(unreadable.to_string()),
+    }
   }
 
   #[cfg(test)]

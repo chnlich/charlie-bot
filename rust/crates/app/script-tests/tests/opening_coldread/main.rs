@@ -146,6 +146,10 @@ fn fixture() -> Fixture {
   let opening = sandbox.dir("repo/dev/opening-coldread");
   let remote = sandbox.dir("repo/dev/remote-run");
   harness::copy_file(
+    &harness::repo_root().join("scripts/release/credential-ref.sh"),
+    &sandbox.dir("repo/scripts/release").join("credential-ref.sh"),
+  );
+  harness::copy_file(
     &harness::repo_root().join("dev/opening-coldread/run.sh"),
     &opening.join("run.sh"),
   );
@@ -425,6 +429,23 @@ fn a_failed_stage_removes_the_gateway_key_copy_it_made() {
     log.contains(&format!("rm -f '{SCRATCH}/credentials.yaml'")),
     "the failed stage did not remove the key copy it made: {log}"
   );
+  assert!(!scratch_of(&fx, "build-b").join("credentials.yaml").exists(), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_referenced_probe_key_stops_the_stage_before_anything_goes_out() {
+  let fx = fixture();
+  let text = CREDENTIALS.replace("fake-gateway-key", "op://Vault/Item/key");
+  fs::write(fx.charliebot_home.join("credentials.yaml"), text).expect("write the credentials");
+  let mut env = run_env(&fx, "build-a build-b", "");
+  env.insert("REMOTE_RUN_BUILD_HOST".to_string(), "build-b".to_string());
+
+  let run = run_script(&fx, &env, "stage");
+
+  assert_ne!(run.code, 0, "{}", run.describe());
+  assert!(run.stderr.contains("credentials.probe_gateway.api_key"), "{}", run.describe());
+  assert!(!ssh_log(&fx).contains("credentials.yaml"), "{}", run.describe());
   assert!(!scratch_of(&fx, "build-b").join("credentials.yaml").exists(), "{}", run.describe());
 }
 

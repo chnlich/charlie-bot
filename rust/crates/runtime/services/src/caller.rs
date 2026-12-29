@@ -31,7 +31,8 @@ pub fn resolve_caller(
     .credentials
     .get()
     .map_err(|error| responses::internal_error("ValueError", error.to_string()))?
-    .access_key();
+    .access_key()
+    .map_err(|error| responses::internal_error("ValueError", error.to_string()))?;
   let authorization = header_text(headers, &header::AUTHORIZATION);
   let bearer = run_token::bearer_from_authorization(Some(&authorization));
   if bearer.is_empty() || key.as_deref() == Some(bearer) {

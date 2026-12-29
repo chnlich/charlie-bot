@@ -6,11 +6,14 @@
 use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use charliebot_cli_common::channel_verb::ReplyBody;
 use charliebot_compat::responses;
+use charliebot_core::credentials::Credentials;
+use charliebot_core::hot_reload::HotReload;
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
 use charliebot_services::service_task::cancel_and_wait;
 use charliebot_services::{FeatureContext, Late, caller};
@@ -80,12 +83,19 @@ impl<D: ChannelDriver> ChannelService<D> {
       tracing::info!(event = %format!("{}_entrypoint_off", self.channel));
       return;
     }
-    let listener_task =
-      spawn_logged(format!("{}-listener", self.channel), D::run_listener(self.handles.get()));
+    let listener_handles = self.handles.get();
+    let listener_task = spawn_logged(format!("{}-listener", self.channel), async move {
+      readable(&listener_handles.features.credentials, D::NAME, D::LISTENER_CREDENTIALS).await;
+      D::run_listener(listener_handles).await
+    });
     let backfill_handles = self.handles.get();
     let backfill = run_backfill(
       ctx.recovery_done,
-      move || D::backfill_lost_summons(backfill_handles),
+      move || async move {
+        let features = &backfill_handles.features;
+        readable(&features.credentials, D::NAME, D::LISTENER_CREDENTIALS).await;
+        D::backfill_lost_summons(backfill_handles).await
+      },
       self.channel,
     );
     let backfill_task = spawn_logged(format!("{}-backfill", self.channel), backfill);
@@ -109,6 +119,27 @@ impl<D: ChannelDriver> ChannelService<D> {
       cancel_and_wait(task).await?;
     }
     Ok(())
+  }
+}
+
+/// How often a waiting listener looks at its credentials again.
+const CREDENTIAL_WAIT: Duration = Duration::from_secs(1);
+
+/// Return once each of `section`'s `keys` can be read. A referenced token that 1Password cannot give yet holds its
+/// listener here, so it connects without a restart once the server has it.
+async fn readable(credentials: &HotReload<Credentials>, section: &str, keys: &[&str]) {
+  let mut reported = false;
+  loop {
+    // A file that does not load is the listener's own error to report.
+    let Ok(loaded) = credentials.get() else { return };
+    let Some(unreadable) = keys.iter().find_map(|key| loaded.get(section, key).err()) else {
+      return;
+    };
+    if !reported {
+      tracing::error!(event = %format!("{section}_entrypoint_waits_for_credential"), error = %unreadable);
+      reported = true;
+    }
+    tokio::time::sleep(CREDENTIAL_WAIT).await;
   }
 }
 
@@ -190,3 +221,59 @@ where
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckBody {}
+
+#[cfg(test)]
+mod tests {
+  use std::sync::Arc;
+
+  use charliebot_core::config::CREDENTIALS_FILENAME;
+  use charliebot_core::credentials::{generation, load_credentials, serve_with};
+  use charliebot_shell_harness::write_executable;
+
+  use super::*;
+  use crate::platforms::discord::driver::DiscordDriver;
+  use crate::platforms::feishu::driver::FeishuDriver;
+  use crate::platforms::slack::driver::SlackDriver;
+
+  /// A listener whose tokens cannot be read at its start goes on once the server has them, without a restart, for each
+  /// channel's credential keys.
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn a_listener_waits_for_its_referenced_tokens_and_then_goes_on() {
+    for (section, keys) in [
+      (SlackDriver::NAME, SlackDriver::LISTENER_CREDENTIALS),
+      (DiscordDriver::NAME, DiscordDriver::LISTENER_CREDENTIALS),
+      (FeishuDriver::NAME, FeishuDriver::LISTENER_CREDENTIALS),
+    ] {
+      let home = tempfile::tempdir().unwrap();
+      let op = home.path().join("op");
+      let value = home.path().join("value");
+      write_executable(&op, format!("#!/bin/sh\nexec cat {}\n", value.display()));
+      let entries: String =
+        keys.iter().map(|key| format!("  {key}: op://Vault/{section}/{key}\n")).collect();
+      std::fs::write(
+        home.path().join(CREDENTIALS_FILENAME),
+        format!("onepassword:\n  service_account_token: synthetic\n{section}:\n{entries}"),
+      )
+      .unwrap();
+      serve_with(home.path(), &op, Duration::from_millis(200)).unwrap();
+      let path = home.path().to_path_buf();
+      let version = path.clone();
+      let credentials = Arc::new(HotReload::with_version(
+        path.join(CREDENTIALS_FILENAME),
+        "credentials_reload_failed",
+        Box::new(move || generation(&version)),
+        Box::new(move || load_credentials(&path)),
+      ));
+
+      let waiting = tokio::spawn({
+        let credentials = Arc::clone(&credentials);
+        async move { readable(&credentials, section, keys).await }
+      });
+      tokio::time::sleep(Duration::from_millis(100)).await;
+      assert!(!waiting.is_finished(), "{section}: the listener waits while op fails");
+      std::fs::write(&value, "synthetic-token").unwrap();
+      tokio::time::timeout(Duration::from_secs(20), waiting).await.unwrap().unwrap();
+    }
+  }
+}

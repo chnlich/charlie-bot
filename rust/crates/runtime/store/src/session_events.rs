@@ -69,6 +69,9 @@ impl Store {
     if !aggregator_hold::builds_held() {
       self.get_or_init_aggregator(session_id).await?;
     }
+    // The caller takes the control lock next, where a first fold of the log would stall every session. A history that
+    // does not fold reports its error there.
+    let _ = self.node_state(session_id);
     Ok(self.epoch(session_id))
   }
 
@@ -420,10 +423,15 @@ impl Store {
       .unwrap_or(&0)
   }
 
-  /// The session's event lock. Each append-and-broadcast, subscription and recycle holds it, so they run in order.
+  /// The session's event lock. Each append-and-broadcast, subscription and recycle publish holds it, so they run in order.
   pub(crate) async fn event_lock(&self, session_id: &str) -> OwnedMutexGuard<()> {
     let lock = async_lock_for(&self.session_events.event_locks, session_id);
     lock.lock_owned().await
+  }
+
+  /// The session's recycle lock. Only a recycle takes it.
+  pub(crate) async fn recycle_lock(&self, session_id: &str) -> OwnedMutexGuard<()> {
+    async_lock_for(&self.recycle_locks, session_id).lock_owned().await
   }
 
   /// Clear the unread flag and advance the session's seen position, without changing activity time. The sidebar is

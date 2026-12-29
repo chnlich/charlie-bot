@@ -26,6 +26,33 @@ pub use crate::replace::{
   is_sibling_name, read_json_replaced, sibling_target_name, stop_background_syncs,
 };
 
+/// A sibling of `target` that a caller fills ahead of the swap. [`StagedFile::publish`] renames it over the target;
+/// dropped unpublished, it is removed. It serves a writer that prepares a large file before it takes its locks.
+pub struct StagedFile {
+  pub file: File,
+  temporary: PathBuf,
+  target: PathBuf,
+}
+
+impl StagedFile {
+  pub fn create(target: &Path) -> std::io::Result<Self> {
+    let temporary = sibling_of(target);
+    let file = File::create(&temporary)?;
+    Ok(Self { file, temporary, target: target.to_path_buf() })
+  }
+
+  pub fn publish(&mut self) -> std::io::Result<()> {
+    std::fs::rename(&self.temporary, &self.target)
+  }
+}
+
+impl Drop for StagedFile {
+  fn drop(&mut self) {
+    // A published sibling is gone, which this takes as done.
+    remove_sibling(&self.temporary);
+  }
+}
+
 /// `path` written with `text` through a uniquely named sibling `.<name>.<uuid hex>.tmp`, swapped in by one rename
 /// step. A reader then sees the old content or the new, never a partial write. The sibling is removed when any step
 /// before the swap fails.

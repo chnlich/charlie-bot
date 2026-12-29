@@ -7,7 +7,7 @@
 # under it. The review is a stub `charliebot` that the test puts first on PATH: it records its arguments, working
 # directory, cgroup and git transport, then does what FAKE_MODE names. A stub `gh` answers the head sha and body
 # that start reads, from the files GH_HEAD_FILE and GH_BODY_FILE name. The cases cover each review end, a
-# second review in one evidence directory, the wait limit, an ended record, a
+# second review in one evidence directory, the repeat after a renewed login, the wait limit, an ended record, a
 # keeper group kill, a start-call group kill, and starts outside a round cgroup.
 # Test files stay under mktemp, and the round cgroup is removed on exit.
 set -euo pipefail
@@ -90,6 +90,24 @@ case $FAKE_MODE in
     exit 1
     ;;
   empty) ;;
+  revoked*)
+    # One line for each run of this case. The first run ends on a revoked token, as a recorded review did; the mode's
+    # suffix says what happens to the login meanwhile and how a repeat ends.
+    printf 'run\n' >>"$FAKE_RUNS"
+    runs=$(wc -l <"$FAKE_RUNS")
+    if [[ $runs == 1 && $FAKE_MODE != revoked_kept && $FAKE_MODE != revoked_late ]]; then
+      printf 'CLAUDE_CODE_OAUTH_TOKEN=synthetic-new\n' >"$IMPROVE_LAUNCH_DIR/review/login"
+    fi
+    if [[ $runs == 2 && $FAKE_MODE == revoked ]]; then
+      printf 'Code review: no issues found.\n'
+      exit 0
+    fi
+    if [[ $FAKE_MODE != revoked_other ]]; then
+      printf '%s\n' '{"type":"assistant","parent_tool_use_id":null,"error":"authentication_failed","is_api_error_message":true,"api_error_status":401,"api_error":"token_revoked"}' >>events.ndjson
+    fi
+    printf '%s\n' '{"error": "Warning: could not save the transcript"}' >&2
+    exit 1
+    ;;
   slow)
     sleep 3
     printf 'Code review: no issues found.\n'
@@ -225,7 +243,7 @@ new_case() {
   printf '%s\n' "$GH_DEFAULT_BODY" >"$GH_BODY_FILE"
   printf '%s\n' "$PR_BRANCH" >"$GH_BRANCH_FILE"
   export FAKE_MODE=$2 FAKE_ARGV=$case_dir/argv FAKE_CWD=$case_dir/cwd FAKE_CGROUP=$case_dir/cgroup \
-    FAKE_GIT_SSH=$case_dir/git-ssh FAKE_STUB_PID=$case_dir/stub.pid FAKE_GRANDCHILD=$case_dir/grandchild.pid \
+    FAKE_GIT_SSH=$case_dir/git-ssh FAKE_RUNS=$case_dir/runs FAKE_STUB_PID=$case_dir/stub.pid FAKE_GRANDCHILD=$case_dir/grandchild.pid \
     GH_COUNT_FILE=$case_dir/gh.count GIT_COUNT_FILE=$case_dir/git.count \
     GH_HEAD_SEQ= GH_BODY_SEQ= GIT_BRANCH_SEQ= GIT_PULL_SEQ= GIT_BRANCH_FILE= GIT_PULL_FILE=
   unset FAKE_REMOTE_ERROR FAKE_REMOTE_ERROR_CALLS
@@ -398,6 +416,85 @@ want_cause='cause={"error": "the run ended with no final text\nresume handle: sy
 grep -qxF "$want_cause" "$evidence/review.status" \
   || die "review.status does not carry the error line: $(<"$evidence/review.status")"
 grep -q 'no verdict or a non-zero status' "$case_dir/wait.err" || die 'wait does not name the failure'
+
+# revoked_case <name> <mode>: a case whose review holds a login; the mode drives the stub's runs.
+revoked_case() {
+  new_case "$1" "$2"
+  printf 'CLAUDE_CODE_OAUTH_TOKEN=synthetic-old\n' >"$IMPROVE_LAUNCH_DIR/review/login"
+}
+
+# runs_are <count>: the review ran that many times.
+runs_are() {
+  [[ $(wc -l <"$case_dir/runs") == "$1" ]] || die "the review ran $(wc -l <"$case_dir/runs") times, want $1"
+}
+
+# no_token_kept: no record or log of the case holds a token.
+no_token_kept() {
+  ! grep -rqE 'synthetic-(old|new)' "$evidence" "$scratch/review.log" "$case_dir/wait.out" "$case_dir/wait.err" \
+    || die 'a token reached a record or a log'
+}
+
+AUTH_CAUSE='cause=authentication failure: token_revoked (HTTP 401)'
+
+case_name='a review cut off by a renewed login runs again and keeps its order'
+revoked_case revoked revoked
+start_review
+wait_review 0
+runs_are 2
+[[ $(<"$evidence/review-1-verdict.txt") == 'Code review: no issues found.' ]] \
+  || die "the verdict is $(<"$evidence/review-1-verdict.txt")"
+record_has "$evidence/review-1.status" 'exit_status=0'
+! grep -q authentication_failed "$evidence/review-1-events.ndjson" || die 'the events hold the first run'
+[[ $(grep -c 'review 1 runs again' "$scratch/review.log") == 1 ]] || die "review.log reads $(<"$scratch/review.log")"
+no_token_kept
+scratch=$case_dir/scratch-2
+mkdir -p -- "$scratch"
+export FAKE_MODE=verdict
+start_review
+wait_review 0
+record_has "$evidence/review-2.status" 'review=2'
+
+case_name='the repeat fails the same way: two runs, failed'
+revoked_case revoked-twice revoked_twice
+start_review
+wait_review 1
+runs_are 2
+record_has "$evidence/review-1.status" "$AUTH_CAUSE"
+no_token_kept
+
+case_name='another failure while the login changes: one run'
+revoked_case revoked-other revoked_other
+start_review
+wait_review 1
+runs_are 1
+record_has "$evidence/review-1.status" 'cause={"error": "Warning: could not save the transcript"}'
+
+case_name='the login never changes: one run, failed, the cause names the authentication failure'
+revoked_case revoked-kept revoked_kept
+cp -r -- "$SCRIPT_DIR" "$case_dir/kit"
+sed -i 's/^readonly REVIEW_LOGIN_WAIT_SECONDS=60$/readonly REVIEW_LOGIN_WAIT_SECONDS=3/' "$case_dir/kit/review-run.sh"
+grep -qx 'readonly REVIEW_LOGIN_WAIT_SECONDS=3' "$case_dir/kit/review-run.sh" || die 'the login wait was not shortened'
+LAUNCHER=$case_dir/kit/review-run.sh start_review
+wait_review 1
+runs_are 1
+record_has "$evidence/review-1.status" "$AUTH_CAUSE"
+no_token_kept
+
+for signal in TERM INT; do
+  case_name="a stop by $signal during the wait for a new login"
+  revoked_case "revoked-stop-$signal" revoked_late
+  start_review
+  wait_for_file "$case_dir/runs" || die 'the review did not run'
+  wait_gone "$(<"$FAKE_STUB_PID")" || die 'the first run did not end'
+  status=0
+  REVIEW_RUN_WAIT_SECONDS=2 "$LAUNCHER" wait "$scratch" "$evidence" >"$case_dir/still.out" 2>&1 || status=$?
+  (( status == 3 )) || die "wait exited $status while the run waits for the login, want 3"
+  kill -s "$signal" "$(<"$scratch/review.pid")"
+  REVIEW_RUN_WAIT_SECONDS=10 wait_review 1
+  [[ $(status_line cause) == "stopped by SIG$signal "* ]] || die "cause is $(status_line cause)"
+  runs_are 1
+done
+rm -f -- "$IMPROVE_LAUNCH_DIR/review/login"
 
 case_name='an empty verdict'
 new_case empty empty

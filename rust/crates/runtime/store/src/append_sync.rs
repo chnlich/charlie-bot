@@ -17,6 +17,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::thread::Builder;
 
+use charliebot_core::control_hold::check_disk_wait;
 use charliebot_core::fsutil;
 use charliebot_core::logging::STORE_LOG_TARGET;
 use charliebot_core::off_worker::off_worker;
@@ -281,6 +282,7 @@ impl SyncTicket {
   /// Wait until an fsync covering this ticket completes. Blocks the calling thread; async callers run it inside
   /// `off_worker`.
   pub(crate) fn wait(&self) -> io::Result<()> {
+    check_disk_wait();
     match self.receiver.recv() {
       Ok(Ok(())) => Ok(()),
       Ok(Err(error)) => Err(io::Error::new(error.kind(), error.to_string())),

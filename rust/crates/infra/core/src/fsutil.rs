@@ -15,6 +15,7 @@ use nix::fcntl::{Flock, FlockArg};
 use nix::unistd::SysconfVar;
 use uuid::Uuid;
 
+use crate::control_hold::{self, check_disk_wait};
 use crate::replace::{self, remove_sibling, write_step};
 #[cfg(feature = "test-support")]
 pub use crate::replace::{
@@ -42,7 +43,7 @@ impl StagedFile {
   }
 
   pub fn publish(&mut self) -> std::io::Result<()> {
-    std::fs::rename(&self.temporary, &self.target)
+    control_hold::rename(&self.temporary, &self.target)
   }
 }
 
@@ -101,13 +102,17 @@ fn write_sibling_then_rename(path: &Path, text: &str, sync: bool) -> std::io::Re
     let mut file = File::create(&temporary)?;
     file.write_all(text.as_bytes())?;
     if sync {
+      check_disk_wait();
       file.sync_all()?;
       write_step("sync");
     }
     drop(file);
-    std::fs::rename(&temporary, path)?;
     if sync {
+      // The sync has reported a holder of the control lock already.
+      std::fs::rename(&temporary, path)?;
       write_step("rename");
+    } else {
+      control_hold::rename(&temporary, path)?;
     }
     Ok(())
   })();
@@ -130,7 +135,29 @@ pub fn atomic_write_stream<E: From<std::io::Error>>(
     write(&mut stream)?;
     stream.flush()?;
     drop(stream);
-    std::fs::rename(&temporary, path)?;
+    control_hold::rename(&temporary, path)?;
+    Ok(())
+  })();
+  if result.is_err() {
+    remove_sibling(&temporary);
+  }
+  result
+}
+
+/// [`atomic_write_stream`] swapped in as [`atomic_write_text`] does, so the call waits for no disk and a holder of the
+/// control lock can make it. It takes that function's rule for readers: the file's loss after a power loss costs
+/// nothing.
+pub fn atomic_write_stream_exchanged<E: From<std::io::Error>>(
+  path: &Path,
+  write: impl FnOnce(&mut BufWriter<File>) -> Result<(), E>,
+) -> Result<(), E> {
+  let temporary = sibling_of(path);
+  let result: Result<(), E> = (|| {
+    let mut stream = BufWriter::new(File::create(&temporary)?);
+    write(&mut stream)?;
+    let file = stream.into_inner().map_err(io::IntoInnerError::into_error)?;
+    write_step("written");
+    replace::swap_in(&temporary, path, file)?;
     Ok(())
   })();
   if result.is_err() {
@@ -152,6 +179,7 @@ pub fn atomic_write_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Resul
     file.write_all(bytes)?;
     // The creating umask can clear bits that `mode` sets, so the mode is applied to the open file.
     file.set_permissions(Permissions::from_mode(mode))?;
+    check_disk_wait();
     file.sync_all()?;
     drop(file);
     std::fs::rename(&temporary, path)?;
@@ -179,7 +207,7 @@ pub fn atomic_build_mode<E: From<std::io::Error>>(
     file.set_permissions(Permissions::from_mode(mode))?;
     drop(file);
     build(&temporary)?;
-    std::fs::rename(&temporary, path)?;
+    control_hold::rename(&temporary, path)?;
     Ok(())
   })();
   if result.is_err() {
@@ -216,6 +244,7 @@ pub fn append_line_unsynced(path: &Path, line: &[u8], mode: u32) -> std::io::Res
 /// including writes other processes made, so a caller that deferred its appends' syncs can confirm them all with one
 /// call. The error names the file.
 pub fn sync_data(path: &Path) -> std::io::Result<()> {
+  check_disk_wait();
   File::open(path)
     .and_then(|file| file.sync_data())
     .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
@@ -235,6 +264,7 @@ pub fn truncate_locked(path: &Path, len: u64) -> std::io::Result<()> {
     ));
   }
   file.set_len(len)?;
+  check_disk_wait();
   file.sync_data()
 }
 
@@ -261,6 +291,9 @@ fn append_line_inner(path: &Path, line: &[u8], mode: u32, sync: bool) -> std::io
     line
   };
   let written = file.write_all(bytes);
+  if sync {
+    check_disk_wait();
+  }
   let synced = if sync { written.and_then(|()| file.sync_data()) } else { written };
   if let Err(error) = synced {
     return Err(roll_back_append(&file, before, error));

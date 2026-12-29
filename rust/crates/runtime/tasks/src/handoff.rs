@@ -265,18 +265,19 @@ pub enum HandoffNote {
 }
 
 /// Persist a turn-start switch's pending intent in its run's directory, before the switch's note is assembled.
+///
+/// The caller holds the control lock, so the write waits for no disk. A power loss before the background sync can leave
+/// the file empty or cut short. [`read_note`] rejects that, and the run then launches with the plain context-reset note.
 pub fn write_pending_switch(run_dir: &Path, intent: &Value) -> anyhow::Result<()> {
-  write_note_file(run_dir, &intent.to_string())
+  let path = run_dir.join(HANDOFF_NOTE_FILENAME);
+  fsutil::atomic_write_text(&path, &intent.to_string())
+    .with_context(|| format!("writing {}", path.display()))
 }
 
 /// Persist a turn-start switch's finished note in its run's directory, before the switch's summary is recorded.
 pub fn write_finished_note(run_dir: &Path, note: &str) -> anyhow::Result<()> {
-  write_note_file(run_dir, note)
-}
-
-fn write_note_file(run_dir: &Path, text: &str) -> anyhow::Result<()> {
   let path = run_dir.join(HANDOFF_NOTE_FILENAME);
-  fsutil::atomic_write_text_synced(&path, text)
+  fsutil::atomic_write_text_synced(&path, note)
     .with_context(|| format!("writing {}", path.display()))
 }
 
@@ -284,17 +285,26 @@ fn write_note_file(run_dir: &Path, text: &str) -> anyhow::Result<()> {
 /// object, and a finished note opens with its context-reset line, so the first character tells them apart.
 pub fn read_note(run_dir: &Path) -> anyhow::Result<Option<HandoffNote>> {
   let path = run_dir.join(HANDOFF_NOTE_FILENAME);
-  let text = match std::fs::read_to_string(&path) {
-    Ok(text) => text,
-    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-    Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
-  };
-  if text.starts_with('{') {
-    let intent = serde_json::from_str(&text)
-      .with_context(|| format!("parsing the pending switch intent in {}", path.display()))?;
-    return Ok(Some(HandoffNote::Pending(intent)));
+  let note = fsutil::read_json_replaced(&path, |text| {
+    if text.starts_with('{') {
+      let intent = serde_json::from_str(text)
+        .with_context(|| format!("parsing the pending switch intent in {}", path.display()))?;
+      return Ok(HandoffNote::Pending(intent));
+    }
+    anyhow::ensure!(!text.trim().is_empty(), "the handoff note {} is empty", path.display());
+    Ok(HandoffNote::Finished(text.to_string()))
+  });
+  match note {
+    Ok(note) => Ok(Some(note)),
+    Err(error)
+      if error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|io| io.kind() == ErrorKind::NotFound) =>
+    {
+      Ok(None)
+    }
+    Err(error) => Err(error.context(format!("reading {}", path.display()))),
   }
-  Ok(Some(HandoffNote::Finished(text)))
 }
 
 /// Assemble the four summary parts, or fail with the reason the previous run's events could not be read.

@@ -13,6 +13,7 @@ pub mod cli_output;
 pub mod config;
 pub mod config_section;
 pub mod continued_text;
+pub mod control_hold;
 pub mod credentials;
 pub mod cron_handler;
 pub mod env_switch;

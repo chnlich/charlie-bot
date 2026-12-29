@@ -33,6 +33,8 @@ use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
 #[cfg(feature = "test-support")]
 use nix::sys::signal::Signal;
 
+use crate::control_hold::check_disk_wait;
+
 /// How long the sync thread lets replacements collect before it syncs, so that the writes of one step of a turn share
 /// one sync for each file.
 const MERGE_WAIT: Duration = Duration::from_secs(1);
@@ -89,6 +91,7 @@ pub(crate) fn swap_in(sibling: &Path, path: &Path, newest: File) -> io::Result<(
         return Ok(());
       }
       Err(errno) if unsupported(errno) => {
+        check_disk_wait();
         fs::rename(sibling, path)?;
         write_step("rename-over");
         return Ok(());
@@ -98,7 +101,8 @@ pub(crate) fn swap_in(sibling: &Path, path: &Path, newest: File) -> io::Result<(
       Err(errno) => return Err(errno.into()),
     }
   }
-  fs::rename(sibling, path)?;
+  // Another writer can create the target after the metadata lookup or a failed exchange.
+  crate::control_hold::rename(sibling, path)?;
   enqueue(path, None, newest);
   Ok(())
 }

@@ -197,11 +197,13 @@ Follow `dev/improve/rewrite-goals.md` for the open-goal check, the scan records 
 ### Metric
 
 Production use: the GET requests per page, in the `http_request` lines of the server's request log over the last seven
-days that the retained log holds. A page is one normalized route path: the request path without its query string, with
+days that the retained log holds. A request counts only when its status is 2xx or 304 and it came through the tailnet
+proxy from another machine: `forwarded_for` is neither `-` nor a tailnet address of the server's own host
+(`tailscale ip`). A page is one normalized route path: the request path without its query string, with
 `/sessions/<id>/events` counted as one route and each `/absolute_filepath/` path counted as `<dir>/` or `<file>`. Only
 these routes count as pages: `/`, `/home`, `/sessions/<id>/events`, `/diff`, `/token-usage`, `/host-auth`,
 `/host-auth/logins`, `/voice-recordings`, `/absolute_filepath/<dir>/`, `/absolute_filepath/<file>`, `/perfetto`,
-`/login`, `/api/sessions/`, `/api/sessions/chat-threads`, `/approval`, `/perfetto/merged`.
+`/login`, `/api/sessions/chat-threads`, `/approval`, `/perfetto/merged`.
 
 ### Scan
 

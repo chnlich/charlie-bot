@@ -19,14 +19,14 @@ use charliebot_store::metadata::{
 };
 use charliebot_store::request_probe::{self, Lap, timed};
 use charliebot_store::sidebar_state::{
-  HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, LISTENER_FIELD,
+  HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, KEEP_IMPROVING, LISTENER_FIELD,
 };
 use charliebot_store::{Store, StoreResult};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::page_phases::PagePhases;
-use crate::sidebar::DerivedSidebarMap;
+use crate::sidebar::{DerivedSidebarMap, insert_keep_improving};
 
 /// The fields one sidebar row renders: which derived facts it carries and whether it names the run's backend.
 #[derive(Clone, Copy)]
@@ -164,8 +164,8 @@ impl RowSchema {
 }
 
 /// The fields the session-move picker reads. It labels a choice by name, keeps the manager rows, walks the task
-/// parents to drop the moved session's descendants, and names the chosen parent by id. The waiting flag rides along
-/// because every listing shape carries it.
+/// parents to drop the moved session's descendants, and names the chosen parent by id. The status flags ride along
+/// because every listing shape carries them.
 pub(super) const MOVE_FIELDS: [&str; 5] =
   [ID_FIELD, "name", "profile", TASK_PARENT_ID_FIELD, HAS_WAITING_ITEMS];
 
@@ -792,11 +792,8 @@ fn page_row_value(
         .insert(HAS_UNREAD.to_string(), Value::Bool(false));
     }
   } else {
-    // The picker's form carries the waiting flag beside its fields, so every listing shape answers it.
-    insert_waiting_field(
-      value.as_object_mut().expect("a session metadata value is an object"),
-      row,
-    );
+    // The picker's form carries the status flags beside its fields, so every listing shape answers them.
+    insert_status_flags(value.as_object_mut().expect("a session metadata value is an object"), row);
   }
   Ok(value)
 }
@@ -1023,7 +1020,7 @@ pub(super) fn apply_sidebar_fields(
       .unwrap_or(Value::Bool(false)),
   );
   if projection.include_waiting {
-    insert_waiting_field(object, row);
+    insert_status_flags(object, row);
   }
   object.insert(THINKING_SINCE.to_string(), row.thinking_since.clone());
   if projection.include_run_backend {
@@ -1047,9 +1044,9 @@ pub(super) fn apply_sidebar_fields(
   }
 }
 
-/// The row's `has_waiting_items` boolean: whether the session stores a Waiting on you item that no click answered. A
-/// row whose overlay has no entry for it reads false.
-fn insert_waiting_field(object: &mut Map<String, Value>, row: &RowInputs) {
+/// The row's status flags. `has_waiting_items` is a boolean on every row: whether the session stores a Waiting on you
+/// item that no click answered, false for a row whose overlay has no entry. `keep_improving` is on a marked row alone.
+fn insert_status_flags(object: &mut Map<String, Value>, row: &RowInputs) {
   let waiting = row
     .derived
     .as_ref()
@@ -1057,4 +1054,6 @@ fn insert_waiting_field(object: &mut Map<String, Value>, row: &RowInputs) {
     .cloned()
     .unwrap_or(Value::Bool(false));
   object.insert(HAS_WAITING_ITEMS.to_string(), waiting);
+  let marked = row.derived.as_ref().and_then(|entry| entry.get(KEEP_IMPROVING));
+  insert_keep_improving(object, marked == Some(&Value::Bool(true)));
 }

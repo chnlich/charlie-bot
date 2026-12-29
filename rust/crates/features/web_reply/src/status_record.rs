@@ -8,12 +8,11 @@
 use charliebot_core::event_types;
 use charliebot_services::hooks::StatusHolds;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
+pub(crate) use charliebot_store::sidebar_state::KEEP_IMPROVING;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::metadata::WaitingItem;
-
-pub(crate) const KEEP_IMPROVING: &str = "keep_improving";
 
 /// The key of the Goal text in the stored record and in the status payload.
 pub(crate) const GOAL_FIELD: &str = "goal";

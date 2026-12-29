@@ -31,7 +31,7 @@ use crate::probe_flight;
 use crate::sidebar_probe;
 
 pub use charliebot_store::sidebar_state::{
-  DerivedSidebarMap, HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, LISTENER_FIELD,
+  DerivedSidebarMap, HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, KEEP_IMPROVING, LISTENER_FIELD,
   TASK_TREE_ACTIVITY,
 };
 
@@ -137,8 +137,12 @@ pub(crate) fn resolve_sidebar_state(
   let mut active = Vec::new();
   for meta in sessions {
     if meta.status == SessionStatus::Archived {
-      let waiting = include_waiting && archived_waiting(store, registry, &meta.id);
-      let entry = archived_row_fields(store, meta, fields, &listeners, waiting);
+      let flags = if include_waiting {
+        archived_status_flags(store, registry, &meta.id)
+      } else {
+        StatusFlags::default()
+      };
+      let entry = archived_row_fields(store, meta, fields, &listeners, flags);
       derived.insert(meta.id.clone(), Arc::new(entry));
     } else {
       active.push(Arc::clone(meta));
@@ -232,7 +236,7 @@ pub(crate) const SEARCH_ROW_FIELDS: SidebarFields =
 
 /// The derived fields of `sessions` from the stored probe snapshots and the trigger files, with no probe and no sweep,
 /// so a caller loads no session's history; an archived worker's row reads only its history's tail. A row that no probe
-/// has stored gets no active fields, and an archived row gets no waiting flag. The title phase answers with this state alone, and the full answer takes its title rows from
+/// has stored gets no active fields, and an archived row gets no status flag. The title phase answers with this state alone, and the full answer takes its title rows from
 /// the state the title phase answered, so a title row carries the same marks in both answers.
 pub(crate) fn snapshot_sidebar_state(
   store: &Store,
@@ -246,7 +250,7 @@ pub(crate) fn snapshot_sidebar_state(
     .iter()
     .map(|meta| {
       let entry = if meta.status == SessionStatus::Archived {
-        archived_row_fields(store, meta, fields, &listeners, false)
+        archived_row_fields(store, meta, fields, &listeners, StatusFlags::default())
       } else {
         active_row_fields(&meta.id, fields, &listeners)
       };
@@ -311,6 +315,7 @@ fn active_row_fields(
       HAS_WAITING_ITEMS.to_string(),
       snapshot.get(HAS_WAITING_ITEMS).cloned().unwrap_or(Value::Bool(false)),
     );
+    insert_keep_improving(&mut entry, snapshot.get(KEEP_IMPROVING) == Some(&Value::Bool(true)));
   }
   if let Some(work_state) = activity.and_then(|value| value.get(1)) {
     entry.insert(WORK_STATE.to_string(), work_state.clone());
@@ -319,13 +324,28 @@ fn active_row_fields(
   entry
 }
 
-/// The fields of an archived row. Its waiting flag is the caller's, because reading it reads the session's history.
+/// The flags the sidebar contributions read from a session's stored status.
+#[derive(Clone, Copy, Default)]
+struct StatusFlags {
+  waiting: bool,
+  keep_improving: bool,
+}
+
+/// Puts the improvement mark in a row's derived fields or its payload. Only a marked row carries the field, so a
+/// listing grows with the marked sessions alone.
+pub(crate) fn insert_keep_improving(entry: &mut Map<String, Value>, marked: bool) {
+  if marked {
+    entry.insert(KEEP_IMPROVING.to_string(), Value::Bool(true));
+  }
+}
+
+/// The fields of an archived row. Its status flags are the caller's, because reading them reads the session's history.
 fn archived_row_fields(
   store: &Store,
   meta: &SessionMetadata,
   fields: SidebarFields,
   listeners: &HashMap<String, Value>,
-  waiting: bool,
+  flags: StatusFlags,
 ) -> Map<String, Value> {
   let session_id = meta.id.as_str();
   let mut entry = Map::new();
@@ -353,7 +373,8 @@ fn archived_row_fields(
     entry.insert(HAS_PENDING_PLAN_APPROVAL.to_string(), Value::Bool(false));
   }
   if fields.waiting {
-    entry.insert(HAS_WAITING_ITEMS.to_string(), Value::Bool(waiting));
+    entry.insert(HAS_WAITING_ITEMS.to_string(), Value::Bool(flags.waiting));
+    insert_keep_improving(&mut entry, flags.keep_improving);
   }
   insert_listener(&mut entry, listeners, session_id);
   entry
@@ -371,12 +392,19 @@ fn cancelled_task_state(store: &Store, session_id: &str) -> Option<String> {
   }
 }
 
-/// Whether any sidebar contribution reports a waiting item for the session. Reading one may read the session's history.
-fn archived_waiting(store: &Store, registry: &RuntimeHooks, session_id: &str) -> bool {
-  registry
-    .sidebar_contributions()
-    .flat_map(|contribution| contribution.row_flags(store, session_id))
-    .any(|(name, value)| name == HAS_WAITING_ITEMS && value)
+/// The status flags any sidebar contribution reports for the session. Reading them may read the session's history.
+fn archived_status_flags(store: &Store, registry: &RuntimeHooks, session_id: &str) -> StatusFlags {
+  let mut flags = StatusFlags::default();
+  for contribution in registry.sidebar_contributions() {
+    for (name, value) in contribution.row_flags(store, session_id) {
+      match name {
+        HAS_WAITING_ITEMS => flags.waiting |= value,
+        KEEP_IMPROVING => flags.keep_improving |= value,
+        _ => {}
+      }
+    }
+  }
+  flags
 }
 
 fn insert_listener(

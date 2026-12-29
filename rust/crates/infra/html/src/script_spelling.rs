@@ -4,6 +4,8 @@
 //! This is no JavaScript parser. It reads enough to compare a page's script with a short set-up of a template, and
 //! whatever it cannot read is a different script. A match only chooses which text the server sends, the template's.
 
+use std::vec::IntoIter;
+
 /// The bracket depth past which a script is not read, so a page cannot exhaust the stack.
 const MAX_DEPTH: usize = 16;
 
@@ -37,7 +39,7 @@ impl Spelling {
 
 /// The comma-separated items up to the `close` bracket, or up to the end for `None`.
 fn items(
-  tokens: &mut std::vec::IntoIter<Token>,
+  tokens: &mut IntoIter<Token>,
   close: Option<char>,
   depth: usize,
 ) -> Option<Vec<Vec<Node>>> {

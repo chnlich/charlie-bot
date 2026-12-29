@@ -13,6 +13,7 @@ use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::config::sessions_dir_in;
 use charliebot_core::event_types;
 use charliebot_core::paging;
+use charliebot_core::turn_labels;
 use charliebot_cron::TASKS_PATH as CRON_TASKS_PATH;
 use charliebot_session_api::api as session_routes;
 use charliebot_store::layout;
@@ -195,7 +196,7 @@ impl Server {
     };
     let input = match session {
       CRON_SESSION => format!("This is the switch's scheduled-task check {cron_name}."),
-      WAKE_SESSION => format!("[Scheduled trigger fired] {wake_message}"),
+      WAKE_SESSION => format!("{}] {wake_message}", turn_labels::TRIGGER_FIRED),
       _ => "switch check".to_string(),
     };
     json!({

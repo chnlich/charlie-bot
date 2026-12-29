@@ -17,6 +17,7 @@ use charliebot_core::event_types::{
 };
 use charliebot_core::list_price::TokenCounts;
 use charliebot_core::model_id::SYNTHETIC_MODEL;
+use charliebot_core::turn_labels;
 use charliebot_core::web_search;
 use charliebot_store::run_logs::{self, COMPRESSED_SUFFIX, RAW_LOG_NAME};
 use charliebot_store::run_records::{CHAR_COUNT_FIELD, LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
@@ -172,7 +173,7 @@ fn scan_run(run: &RunMeta) -> anyhow::Result<RunLogSummary<'_>> {
     result_error,
     launch_prompt_chars: launch.as_ref().map(|text| text.chars().count()),
     prompt_snapshot_chars: snapshot.and_then(|value| value[CHAR_COUNT_FIELD].as_f64()),
-    user_wake: text.lines().any(|line| line.starts_with("[User message]")),
+    user_wake: text.lines().any(|line| line.starts_with(turn_labels::USER_MESSAGE)),
     schedule: only_triggers(text, run.input_count).then(|| Kind::from_launch(text)),
   })
 }
@@ -440,7 +441,8 @@ fn optional_read(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
 // User input can be unlabelled, and a context reset can precede the first event.
 fn only_triggers(launch: &str, input_count: usize) -> bool {
   input_count > 0
-    && launch.lines().filter(|line| line.starts_with("[Scheduled trigger] ")).count() == input_count
+    && launch.lines().filter(|line| line.starts_with(turn_labels::SCHEDULED_TRIGGER)).count()
+      == input_count
 }
 
 fn pattern(expression: &str) -> Regex {

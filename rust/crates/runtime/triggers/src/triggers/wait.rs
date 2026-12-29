@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::Context;
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
 use charliebot_core::proc_identity::is_process_gone;
+use charliebot_core::turn_labels;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::{PendingTrigger, WatchTarget};
 use futures_util::future::join_all;
@@ -131,10 +132,11 @@ impl TriggerManager {
     let fired_at = UtcDateTime::now();
     let Some(mut fresh) = self.reload_pending(&trigger).await? else { return Ok(()) };
     let mut message = if fresh.watch_targets.is_empty() {
-      format!("[Scheduled trigger fired] {}", fresh.message)
+      format!("{}] {}", turn_labels::TRIGGER_FIRED, fresh.message)
     } else {
       format!(
-        "[Scheduled trigger fired | {}] {}{}",
+        "{} | {}] {}{}",
+        turn_labels::TRIGGER_FIRED,
         outcome.reason,
         fresh.message,
         format_suffix(outcome.reason, &outcome.finished, &outcome.held, &outcome.still_alive)

@@ -13,6 +13,7 @@ use charliebot_core::event_types::{
 };
 use charliebot_core::run_kind::RunKind;
 use charliebot_core::str_methods;
+use charliebot_core::turn_labels;
 use charliebot_services::FeatureContext;
 use charliebot_services::turn::{
   CheckResult, DELIVERY_FULL, EventRenderer, PromptSource, RuleSegment, SCOPE_BASE,
@@ -72,7 +73,7 @@ impl TurnContribution for WebReplyTurnContribution {
   /// with blank lines, so this line alone marks where one user message ends and the next begins.
   fn input_preamble(&self, meta: &SessionMetadata, input_event: &Value) -> Option<String> {
     (input_event["type"] == USER && reply::is_manager_session(meta))
-      .then(|| "[User message]".to_string())
+      .then(|| turn_labels::USER_MESSAGE.to_string())
   }
 
   /// The status Goal of a manager session, web or thread. A worker stores no status.

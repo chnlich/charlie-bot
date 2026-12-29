@@ -1,3 +1,4 @@
+use std::any::{Any, TypeId};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs::{self, File};
 use std::future::Future;
@@ -431,6 +432,8 @@ impl Store {
   }
 }
 
+pub(crate) type SessionSlots = HashMap<(String, TypeId), Arc<dyn Any + Send + Sync>>;
+
 /// Session metadata and event-log persistence for one configured CharlieBot home.
 pub struct Store {
   pub(crate) cfg: CharlieBotConfig,
@@ -503,6 +506,10 @@ pub struct Store {
   pub(crate) history_fact_walk_live_bytes: AtomicU64,
   pub(crate) run_record_reads: AtomicU64,
   pub(crate) held_run_lists: HeldRunLists,
+  /// The log bytes [`Store::load_window_facts_sync`] has walked.
+  pub(crate) window_read_bytes: AtomicU64,
+  /// What features keep per session in memory ([`Store::session_slot`]).
+  pub(crate) session_slots: StdMutex<SessionSlots>,
   pub(crate) unsettled_runs: UnsettledRuns,
   pub(crate) foreign_sessions: StdMutex<BTreeSet<String>>,
   /// The foreign runs this process has skipped, as (session, run) pairs, so each is logged once (`skip_foreign_run`).
@@ -671,6 +678,8 @@ impl Store {
       history_fact_walk_live_bytes: AtomicU64::new(0),
       run_record_reads: AtomicU64::new(0),
       held_run_lists: Default::default(),
+      window_read_bytes: AtomicU64::new(0),
+      session_slots: Default::default(),
       unsettled_runs: Default::default(),
       foreign_sessions: Default::default(),
       foreign_runs: Default::default(),
@@ -1513,7 +1522,7 @@ impl Store {
     session_id: &str,
     updated_at: UtcDateTime,
   ) -> StoreResult<Option<SessionMetadata>> {
-    self
+    let archived = self
       .update_field(
         session_id,
         |meta| {
@@ -1522,7 +1531,9 @@ impl Store {
         },
         updated_at,
       )
-      .await
+      .await?;
+    self.drop_session_slots(session_id);
+    Ok(archived)
   }
 
   /// Restore an archived session.

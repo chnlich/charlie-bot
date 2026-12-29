@@ -72,25 +72,47 @@ pub fn tool_uses(event: &Value) -> Vec<ToolUse> {
     .collect()
 }
 
-/// The reads of one chat event that the engine matches. A `Read` of a path that does not exist is not a read, because
-/// the tool itself failed; a relative path names no file without a working directory, so it is not a read either.
-pub fn reads(event: &Value) -> Vec<ToolRead> {
+/// One read as the tool use names it, before the file check of [`resolve`].
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Candidate {
+  /// A `Skill` call that named the skill.
+  Skill(String),
+  /// A path that a `Read` call or a `Bash` file read named.
+  File(PathBuf),
+  /// A memory query's topic or `<topic>/<slug>`.
+  MemoryTopic(String),
+}
+
+/// The reads one chat event names, whether or not their files exist.
+pub fn candidates(event: &Value) -> Vec<Candidate> {
   let mut found = Vec::new();
   for tool_use in tool_uses(event) {
     match tool_use {
-      ToolUse::Skill(name) => found.push(ToolRead::Skill(name)),
-      ToolUse::Read(path) => {
-        if let Some(file) = existing_file(Path::new(&path)) {
-          found.push(ToolRead::File(file));
-        }
-      }
+      ToolUse::Skill(name) => found.push(Candidate::Skill(name)),
+      ToolUse::Read(path) => found.push(Candidate::File(PathBuf::from(path))),
       ToolUse::Shell(command) => {
-        found.extend(shell_file_reads(&command).into_iter().map(ToolRead::File));
-        found.extend(shell_memory_topics(&command).into_iter().map(ToolRead::MemoryTopic));
+        found.extend(shell_file_reads(&command).into_iter().map(Candidate::File));
+        found.extend(shell_memory_topics(&command).into_iter().map(Candidate::MemoryTopic));
       }
     }
   }
   found
+}
+
+/// The read a candidate performed. A path that does not exist is not a read, because the tool itself failed; a relative
+/// path names no file without a working directory, so it is not a read either.
+pub fn resolve(candidate: &Candidate) -> Option<ToolRead> {
+  match candidate {
+    Candidate::Skill(name) => Some(ToolRead::Skill(name.clone())),
+    Candidate::File(path) => existing_file(path).map(ToolRead::File),
+    Candidate::MemoryTopic(value) => Some(ToolRead::MemoryTopic(value.clone())),
+  }
+}
+
+/// The reads of one chat event that the engine matches.
+#[cfg(test)]
+pub fn reads(event: &Value) -> Vec<ToolRead> {
+  candidates(event).iter().filter_map(resolve).collect()
 }
 
 /// The canonical path of `path` when it is an absolute path to an existing regular file. A relative path names no file,
@@ -102,7 +124,7 @@ fn existing_file(path: &Path) -> Option<PathBuf> {
   fs::canonicalize(path).ok().filter(|canonical| canonical.is_file())
 }
 
-/// The files that a `Bash` command reads through one of the reading commands. The working directory starts unknown and
+/// The paths that a `Bash` command reads through one of the reading commands. The working directory starts unknown and
 /// follows each `cd <dir>`; a relative operand is a file read only once an absolute `cd` has set the directory, so an
 /// operand after a relative `cd` alone names no file. A segment whose words do not split (unbalanced quotes) names no
 /// file.
@@ -133,9 +155,7 @@ fn shell_file_reads(command: &str) -> Vec<PathBuf> {
       let path = PathBuf::from(expanded);
       let resolved =
         if path.is_absolute() { Some(path) } else { cwd.as_ref().map(|base| base.join(&path)) };
-      if let Some(file) = resolved.as_deref().and_then(existing_file) {
-        files.push(file);
-      }
+      files.extend(resolved);
     }
   }
   files

@@ -3,9 +3,10 @@
 //! memory entries and skills. The matched sources the session has not received yet are rendered into the turn's prompt
 //! or into a mid-turn input.
 //!
-//! The engine keeps no state of its own. The launch prompts of the session's manager runs record every delivery, at the
+//! The engine stores no record of its own. The launch prompts of the session's manager runs record every delivery, at the
 //! turn start and mid-turn alike, as the marker line of the block that was delivered, and the tool reads come from the
-//! session's assistant events. All of these reset at a compaction or reset boundary.
+//! session's assistant events. All of these reset at a compaction or reset boundary. [`window_memo`] keeps what a turn
+//! read in memory, so the next turn reads only what the history gained.
 
 mod catalog;
 mod matcher;
@@ -18,6 +19,9 @@ mod store_tests;
 #[cfg(test)]
 mod tests;
 mod triggers;
+mod window_memo;
+#[cfg(test)]
+mod window_memo_tests;
 #[cfg(test)]
 mod window_read_tests;
 
@@ -26,8 +30,8 @@ use std::path::PathBuf;
 
 use charliebot_core::event_types::WEB_STATUS;
 use charliebot_services::FeatureContext;
+use charliebot_store::Store;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile};
-use charliebot_store::{ChatEvent, Store};
 use serde_json::Value;
 
 use catalog::{Catalog, Item, Roots};
@@ -105,15 +109,14 @@ fn signals_text(
     signals.push(goal);
   }
   push_session_signals(&mut signals, meta);
-  for child in features.store.child_ids(&meta.id)? {
+  for child in features.store.open_child_ids(&meta.id)? {
     let child_meta = features
       .store
       .get_session_cached_or_read_sync(&child)?
       .ok_or_else(|| anyhow::anyhow!("child session {child} has no metadata"))?;
     let open_worker = matches!(child_meta.profile, TaskProfile::Worker)
       && child_meta.task.is_some()
-      && child_meta.status != SessionStatus::Archived
-      && !features.store.archived_of_fresh(&child)?;
+      && child_meta.status != SessionStatus::Archived;
     if open_worker {
       push_session_signals(&mut signals, &child_meta);
     }
@@ -147,34 +150,12 @@ fn recorded(
   meta: &SessionMetadata,
   catalog: &Catalog,
 ) -> anyhow::Result<Recorded> {
-  let store = &*features.store;
-  let native_started = meta.cc_session_started_at;
-  let native_id = meta.cc_session_id.as_deref();
-  // A run of the window ended at or after the native start, or records no end. So the runs that ended before it, which
-  // a long-lived session has by the thousand, stay unread.
-  let runs = match native_started {
-    Some(started) => {
-      let facts = store.node_state(&meta.id)?;
-      store.run_records_written_since(&meta.id, started, |run_id| {
-        !facts.runs.has_terminal_fact(run_id)
-      })?
-    }
-    None => store.list_run_records_sync(&meta.id)?,
-  };
-  let (history, from_window_start) = store.load_window_facts_sync(
-    &meta.id,
-    &state::WINDOW_TYPES,
-    state::first_window_input(native_started, native_id, &runs).as_deref(),
-    state::is_boundary,
-  )?;
-  let history: Vec<&ChatEvent> = history.iter().collect();
-  let window = state::window(&history, from_window_start, native_started, native_id, runs)?;
+  let window = window_memo::read(&features.store, meta)?;
   let mut forms = BTreeMap::new();
-  for (key, form) in state::launch_deliveries(store, &meta.id, &window.runs)? {
+  for (key, form) in window.deliveries {
     record(&mut forms, key, form);
   }
-  let read = read_indices(catalog, &state::window_reads(&window));
-  Ok(Recorded { forms, read })
+  Ok(Recorded { forms, read: read_indices(catalog, &window.reads) })
 }
 
 /// Record one delivery. A full delivery outranks a pointer for the same source, because the model received the body.

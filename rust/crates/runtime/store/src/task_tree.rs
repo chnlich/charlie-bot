@@ -1202,6 +1202,23 @@ impl Store {
     Ok(index.children.get(&Some(session_id.to_string())).cloned().unwrap_or_default())
   }
 
+  /// [`Store::child_ids`] without the closed ones: a child that is archived, or sits under an archived ancestor, as the
+  /// index holds it. A closed child costs no file read.
+  pub fn open_child_ids(&self, session_id: &str) -> StoreResult<Vec<String>> {
+    let index = self.tree_index()?;
+    if !index.metas.contains_key(session_id) {
+      return Err(StoreError::not_found(format!("task {session_id} not found")));
+    }
+    let mut memo = HashMap::new();
+    let mut open = Vec::new();
+    for child in index.children.get(&Some(session_id.to_string())).into_iter().flatten() {
+      if !archived_of(self, &index, child, &mut memo)? {
+        open.push(child.clone());
+      }
+    }
+    Ok(open)
+  }
+
   /// Return every descendant in the task index’s depth-first order.
   pub fn descendant_ids(&self, session_id: &str) -> StoreResult<Vec<String>> {
     let mut never_stop = || false;

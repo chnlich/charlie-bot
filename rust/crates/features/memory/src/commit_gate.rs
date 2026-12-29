@@ -10,6 +10,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, bail};
+use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::shell_word;
 use charliebot_core::{fsutil, git};
 
@@ -34,8 +35,13 @@ pub(crate) fn install_pre_commit_hook(memory_dir: &Path) -> anyhow::Result<()> {
 }
 
 /// The directory git reads hooks from for `memory_dir`: the common git directory of its repository. That is `.git` in a
-/// store, and the main repository's `.git` in a linked worktree, where `.git` is a file that names it.
+/// store, and the main repository's `.git` in a linked worktree, where `.git` is a file that names it. Every read of the
+/// store passes here, so only the worktree, whose answer git holds, starts a process.
 fn hooks_dir(memory_dir: &Path) -> anyhow::Result<PathBuf> {
+  let dot_git = memory_dir.join(GIT_DIR_NAME);
+  if dot_git.is_dir() {
+    return Ok(dot_git.join("hooks"));
+  }
   let args = git::common_dir_args();
   let command = args.join(" ");
   let output = git::output(memory_dir, &args, &[])

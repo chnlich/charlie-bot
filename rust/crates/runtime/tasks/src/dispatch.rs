@@ -494,6 +494,7 @@ impl Dispatcher {
     // warm caches.
     let _ = self.store.node_state(session_id)?;
     let _ = self.store.list_run_records_sync(session_id)?;
+    let _run_lock = self.store.run_lock(session_id, run_id).await;
     let guard = self.store.control_lock().await;
     let run = self
       .store
@@ -696,12 +697,7 @@ impl Dispatcher {
         return Err(StoreError::conflict(vec![inputs_not_pending_conflict(session_id, &foreign)]));
       }
     }
-    let run = {
-      let guard = self.store.control_lock().await;
-      let run = self.store.record_finish_locked(&guard, session_id, run_id, outcome).await?;
-      guard.release().await?;
-      run
-    };
+    let run = self.store.record_finish(session_id, run_id, outcome).await?;
     let terminal = self.store.node_state(session_id)?.runs.terminal_outcome(run_id)?;
     if terminal == Some(RunOutcomeKind::Success) {
       if let Some(executor) =

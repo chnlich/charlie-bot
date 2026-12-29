@@ -152,16 +152,9 @@ pub(super) async fn replay_followups_with_records(
           // registered-but-unlaunched run would sit queued forever, so it lands an interrupted
           // finish.
           if outcome.is_none() && run.pid.is_none() {
-            let guard = store.control_lock().await;
             store
-              .record_finish_locked(
-                &guard,
-                session_id,
-                &run.id,
-                RunOutcome::new(RunOutcomeKind::Interrupted),
-              )
+              .record_finish(session_id, &run.id, RunOutcome::new(RunOutcomeKind::Interrupted))
               .await?;
-            guard.release().await?;
           }
           if outcome.is_some() || run.pid.is_none() {
             tracing::warn!(
@@ -792,9 +785,7 @@ async fn restore_lost_finish(
   outcome.exit_code = run.exit_code;
   outcome.ended_at = run.ended_at;
   outcome.error = run.error.clone();
-  let guard = store.control_lock().await;
-  store.record_finish_locked(&guard, session_id, &run.id, outcome).await?;
-  guard.release().await?;
+  store.record_finish(session_id, &run.id, outcome).await?;
   Ok(store.node_state(session_id)?.runs.terminal_outcome(&run.id)?)
 }
 

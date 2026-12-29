@@ -22,6 +22,7 @@ mod process_identity;
 mod prompt_retry;
 mod quota_fallback;
 mod reopen;
+mod reservation;
 mod review_spawn;
 mod run_end;
 mod run_turns;
@@ -64,13 +65,11 @@ use charliebot_core::event_types;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::run_token::{RUN_TOKEN_ENV, RunTokenClaims, sign_run_token};
 use charliebot_core::step_laps::{lap, lap_with};
-use charliebot_core::text_repr;
 use charliebot_services::backend::Env;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::sequence::{SequenceExecutor, SequenceLaunchSettlement};
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
-use charliebot_store::control_events::{self};
 use charliebot_store::live_append;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{
@@ -95,7 +94,6 @@ use crate::master_state::TaskFinishCallback;
 use crate::push_guard_env;
 use crate::run_error;
 use crate::spawner_backends;
-use crate::turn_merge;
 use crate::worker_idle_compaction::DrivesFn;
 
 impl TaskExecutionAdapter {
@@ -267,8 +265,15 @@ impl TaskExecutionAdapter {
       }
       lap("usage_read");
     }
+    // A changed batch names a different run. Release both locks before reserving that run, before
+    // changing the pool member, registering a record or claiming any input.
+    let run_lists = self.features.store.hold_session_run_lists(session_id);
     let run_id;
-    {
+    loop {
+      let Some(predicted) = self.predicted_run_id(session_id, launch_run_id)? else {
+        return Ok(None);
+      };
+      let _run_lock = self.features.store.run_lock(session_id, &predicted).await;
       let lock_holder = self.features.store.control_lock_holder();
       let guard = self.features.store.control_lock_after_tree_index()?.await?;
       lap_with("lock", lock_holder);
@@ -397,6 +402,10 @@ impl TaskExecutionAdapter {
         if pending_now.is_empty() {
           return Ok(None);
         }
+        if reservation::dispatch_run_id(session_id, &pending_now) != predicted {
+          guard.release().await?;
+          continue;
+        }
         let cfg = self.features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
         // Turn start runs before the run is built, so the run records the member this turn runs on. A turn on the
         // default pool leaves the session's own member as it is.
@@ -424,10 +433,7 @@ impl TaskExecutionAdapter {
           (None, None) => spawner_backends::resolve_session_default_backend_model(&cfg, &meta)
             .map_err(|error| StoreError::invalid(error.to_string()))?,
         };
-        let mut input_ids = turn_merge::claimed_at_start(&pending_now);
-        input_ids.sort();
-        let request_id = format!("dispatch:{}", text_repr::sha256_hex(&input_ids.join("\0")));
-        run_id = control_events::stable_run_id(session_id, &request_id);
+        run_id = predicted;
         if self.features.store.read_run_sync(session_id, &run_id)?.is_none() {
           let run = if meta.profile == TaskProfile::Manager {
             let mut run = manager_run_record(session_id, &run_id, &backend, model.as_deref());
@@ -496,7 +502,9 @@ impl TaskExecutionAdapter {
         }
       }
       guard.release().await?;
+      break;
     }
+    drop(run_lists);
     lap("reserve");
     if let Some((meta, intent)) = switch_intent {
       match self.record_turn_start_switch(&meta, &run_id, &intent).await {
@@ -739,16 +747,21 @@ impl TaskExecutionAdapter {
           )
           .map_err(|error| anyhow::anyhow!("keeping the turn's done event: {error}"))?;
 
-          // Fold the run facts outside the lock; the in-lock reads fold only what landed since.
+          // Fold the run facts and read the run's turn end outside the control lock. The in-lock reads fold only what
+          // landed since, and the turn end is read again when the history moved.
           let _ = features.store.node_state(&session_id);
+          let run_lock = features.store.run_lock(&session_id, &run_id).await;
+          let turn_end = || {
+            features.store.run_turn_facts_sync(&session_id, &run_id, &[event_types::MASTER_DONE])
+          };
+          let seen = features.store.history_identity(&session_id)?;
+          let mut recorded = turn_end()?;
           let guard = features.store.control_lock().await;
           // A `master_done` this run already has — durable or still syncing — is not written twice: a
           // retried finish after a rolled-back sync finds the fact gone and persists it again.
-          let recorded = features.store.run_turn_facts_sync(
-            &session_id,
-            &run_id,
-            &[event_types::MASTER_DONE],
-          )?;
+          if features.store.history_identity(&session_id)? != seen {
+            recorded = turn_end()?;
+          }
           if features.store.run_has_terminal_outcome(&session_id, &run_id)? {
             if recorded.is_empty() {
               features
@@ -788,6 +801,7 @@ impl TaskExecutionAdapter {
             .record_finish_locked(&guard, &session_id, &run_id, outcome.clone())
             .await?;
           guard.release().await?;
+          drop(run_lock);
 
           dispatch.finish_run(&session_id, &run_id, outcome).await?;
           // The failed run's terminal fact is durable, so the retry this switch registers points at a finished run.

@@ -1502,7 +1502,7 @@ impl Store {
   /// Every task-state and activity memo keys on this value, so the read is the one place a test can pause between
   /// a memo's key and its history read. The stat resolves from the open sessions directory: a page reads a hundred
   /// of these, and the home's prefix would otherwise be walked a hundred times.
-  pub(crate) fn history_identity(&self, session_id: &str) -> StoreResult<Option<FileIdentity>> {
+  pub fn history_identity(&self, session_id: &str) -> StoreResult<Option<FileIdentity>> {
     #[cfg(test)]
     self.run_identity_hook(session_id, IdentityStage::BeforeStat);
     let identity = match self.sessions_dir_handle()? {
@@ -1693,16 +1693,18 @@ impl Store {
     model: Option<&str>,
     reset_anchor: bool,
   ) -> StoreResult<()> {
-    let _guard = self.control_lock().await;
-    self.persist_native_anchor_provenance(session_id, prompt_hash, backend, model).await?;
+    // The session's metadata lock spans both writes, so no metadata write lands between them.
+    let guard = self.lock_for(session_id).await;
+    self.persist_native_anchor_provenance_locked(session_id, prompt_hash, backend, model)?;
     if reset_anchor {
       let fresh = self
         .read_metadata_fresh(session_id)?
         .ok_or_else(|| StoreError::new(format!("session {session_id} not found")))?;
       if fresh.cc_session_id.is_some() {
-        self.clear_cc_session_anchor(session_id).await?;
+        self.clear_cc_session_anchor_locked(session_id)?;
       }
     }
+    drop(guard);
     self.refresh_tree_index_input(session_id)?;
     Ok(())
   }

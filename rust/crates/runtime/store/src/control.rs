@@ -14,6 +14,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::append_sync::{AppendSyncs, SyncTicket};
+use crate::lock_order::{Held, LockOrder, Rank};
 use crate::{StoreError, StoreResult};
 
 /// A wait for the lock or a hold of it above this writes one `slow_control_lock` line.
@@ -25,6 +26,8 @@ const SLOW_CONTROL_LOCK: Duration = Duration::from_secs(1);
 /// acquire the lock again, so control-event writes cannot recurse through the lock.
 pub struct ControlGuard {
   pub(crate) store_id: Uuid,
+  /// A creation may learn its run id only under control. Reserve its lock before entering control.
+  pub(crate) registration: OwnedMutexGuard<()>,
   holder: Holder,
   taken_at: &'static Location<'static>,
   wait: Duration,
@@ -34,6 +37,8 @@ pub struct ControlGuard {
   failures_at_take: u64,
   /// Set by `release`, which then owns the durability wait in `drop`'s place.
   released: bool,
+  /// The entry that lock order checks read.
+  held: Option<Held>,
   /// `None` only while `drop` runs.
   guard: Option<OwnedMutexGuard<()>>,
 }
@@ -133,6 +138,7 @@ impl Drop for ControlGuard {
     let hold = self.locked.elapsed();
     let barrier = if self.released { Vec::new() } else { self.syncs.barrier() };
     self.holder.store(None);
+    drop(self.held.take());
     drop(self.guard.take());
     if !self.released
       && let Err(error) = off_worker(|| wait_durable(&self.syncs, self.failures_at_take, &barrier))
@@ -156,6 +162,7 @@ impl Drop for ControlGuard {
 }
 
 pub(crate) struct ControlLock {
+  order: Arc<LockOrder>,
   syncs: Arc<AppendSyncs>,
   store_id: Uuid,
   mutex: Arc<Mutex<()>>,
@@ -191,8 +198,14 @@ impl ControlLock {
       holder: Holder::default(),
       turn: Arc::default(),
       users_waiting: Arc::default(),
+      order: Arc::default(),
       syncs,
     }
+  }
+
+  /// The record of the locks held, which the control, run and metadata locks share.
+  pub(crate) fn order(&self) -> &Arc<LockOrder> {
+    &self.order
   }
 
   #[track_caller]
@@ -224,8 +237,11 @@ impl ControlLock {
     let (store_id, mutex, holder) =
       (self.store_id, Arc::clone(&self.mutex), Arc::clone(&self.holder));
     let syncs = Arc::clone(&self.syncs);
+    let order = Arc::clone(&self.order);
     let (turn, users_waiting) = (Arc::clone(&self.turn), Arc::clone(&self.users_waiting));
     async move {
+      order.check(Rank::Control);
+      let registration = Arc::new(Mutex::new(())).try_lock_owned().expect("private mutex");
       let queued = Instant::now();
       let ahead = LOCK_WAITS.try_with(|_| holder.load()).ok();
       let guard = if for_user {
@@ -250,6 +266,7 @@ impl ControlLock {
         LOCK_WAITS.with(|cell| LockWaits::add(cell, wait, ahead));
       }
       ControlGuard {
+        registration,
         store_id,
         holder,
         taken_at: caller,
@@ -258,6 +275,7 @@ impl ControlLock {
         failures_at_take: syncs.failures(),
         syncs,
         released: false,
+        held: Some(order.hold(Rank::Control)),
         guard: Some(guard),
       }
     }

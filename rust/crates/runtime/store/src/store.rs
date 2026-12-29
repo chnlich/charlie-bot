@@ -15,7 +15,7 @@ use charliebot_core::fsutil;
 use charliebot_core::metadata_slot::{METADATA_FILE_NAME, MetadataFile, MetadataSlot};
 use lru::LruCache;
 use serde_json::{Map, Value};
-use tokio::sync::{Mutex, OwnedMutexGuard};
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::aggregator::MessageAggregator;
@@ -33,6 +33,7 @@ use crate::listing_corpus_state::{
   CachedMetadata, ListingCorpus, METADATA_CACHE_TTL, settled_signature, stat_signature,
 };
 use crate::lock::lock;
+use crate::lock_order::RunLocks;
 use crate::mention_names_memo::MentionNamesMemo;
 use crate::metadata::{
   HAS_UNREAD, MetadataReadError, RoundRating, SESSION_DECLARED_FIELDS, SessionMetadata,
@@ -463,6 +464,7 @@ pub struct Store {
   pub(crate) directory_scans: AtomicU64,
   pub(crate) subtree_roots_cache: StdMutex<Option<CachedSubtreeRoots>>,
   pub(crate) metadata_locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
+  pub(crate) run_locks: RunLocks,
   pub(crate) mention_names_memo: StdMutex<MentionNamesMemo>,
   /// The kept typed history scans ([`crate::scan_memo`]).
   pub(crate) scan_memo: ScanMemo,
@@ -651,6 +653,7 @@ impl Store {
       directory_scans: AtomicU64::new(0),
       subtree_roots_cache: StdMutex::new(None),
       metadata_locks: StdMutex::new(HashMap::new()),
+      run_locks: RunLocks::default(),
       mention_names_memo: StdMutex::default(),
       events_cache: StdMutex::new(HashMap::new()),
       scan_memo: Default::default(),
@@ -892,16 +895,8 @@ impl Store {
     self.write_listing_entry(session_id, true, |cache| {
       cache.remove(session_id);
     });
-    self.held_run_lists.write(session_id, || self.session_records_gen.bump(session_id));
+    self.held_run_lists.drop_list(session_id, || self.session_records_gen.bump(session_id));
     self.activity_cache.lock().expect("activity cache mutex is not poisoned").remove(session_id);
-  }
-
-  pub(crate) async fn lock_for(&self, session_id: &str) -> OwnedMutexGuard<()> {
-    let lock = {
-      let mut locks = self.metadata_locks.lock().expect("metadata lock map mutex is not poisoned");
-      Arc::clone(locks.entry(session_id.to_string()).or_insert_with(|| Arc::new(Mutex::new(()))))
-    };
-    lock.lock_owned().await
   }
 
   pub(crate) fn fresh_cached_meta(
@@ -1104,26 +1099,40 @@ impl Store {
     native_backend: &str,
     model: Option<&str>,
   ) -> StoreResult<()> {
-    self
-      .mutate_fresh(session_id, true, true, |meta| {
-        meta.native_prompt_hash = Some(prompt_hash.to_string());
-        meta.native_backend = Some(native_backend.to_string());
-        meta.native_model = model.map(str::to_string);
-        Ok(true)
-      })
-      .await?;
+    let _guard = self.lock_for(session_id).await;
+    self.persist_native_anchor_provenance_locked(session_id, prompt_hash, native_backend, model)
+  }
+
+  /// [`Store::persist_native_anchor_provenance`] for a caller that holds the session's metadata lock.
+  pub(crate) fn persist_native_anchor_provenance_locked(
+    &self,
+    session_id: &str,
+    prompt_hash: &str,
+    native_backend: &str,
+    model: Option<&str>,
+  ) -> StoreResult<()> {
+    self.mutate_fresh_locked(session_id, true, true, |meta| {
+      meta.native_prompt_hash = Some(prompt_hash.to_string());
+      meta.native_backend = Some(native_backend.to_string());
+      meta.native_model = model.map(str::to_string);
+      Ok(true)
+    })?;
     Ok(())
   }
 
   /// Clear the held conversation id and its start timestamp.
   pub async fn clear_cc_session_anchor(&self, session_id: &str) -> StoreResult<()> {
-    self
-      .mutate_fresh(session_id, true, true, |meta| {
-        meta.cc_session_id = None;
-        meta.cc_session_started_at = None;
-        Ok(true)
-      })
-      .await?;
+    let _guard = self.lock_for(session_id).await;
+    self.clear_cc_session_anchor_locked(session_id)
+  }
+
+  /// [`Store::clear_cc_session_anchor`] for a caller that holds the session's metadata lock.
+  pub(crate) fn clear_cc_session_anchor_locked(&self, session_id: &str) -> StoreResult<()> {
+    self.mutate_fresh_locked(session_id, true, true, |meta| {
+      meta.cc_session_id = None;
+      meta.cc_session_started_at = None;
+      Ok(true)
+    })?;
     Ok(())
   }
 
@@ -1467,7 +1476,7 @@ impl Store {
     })
     .await;
     // A removal that stops partway has still changed the run records, so the barrier runs before its error returns.
-    self.held_run_lists.write(session_id, || self.session_records_gen.bump(session_id));
+    self.held_run_lists.drop_list(session_id, || self.session_records_gen.bump(session_id));
     removal
       .map_err(|error| crate::path_error(&session_dir, error))?
       .map_err(|error| crate::path_error(&session_dir, error))?;

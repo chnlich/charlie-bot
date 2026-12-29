@@ -3460,3 +3460,27 @@ async fn a_record_without_passed_gives_no_pass() {
     "{reply}"
   );
 }
+
+/// A set checks the stored status before the control lock. A status stored in between is what the set merges onto.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_set_merges_onto_a_status_stored_while_it_waited_for_the_control_lock() {
+  let home = Home::new();
+  let sid = home.manager("session", None).await;
+  set_status(&home.features, &sid, r#"{"goal": "Ship the panel"}"#).await.unwrap();
+
+  let guard = home.features.store.control_lock().await;
+  let features = Arc::clone(&home.features);
+  let session = sid.clone();
+  let set = tokio::spawn(async move { set_status(&features, &session, VALID_SET).await });
+  tokio::time::sleep(Duration::from_millis(200)).await;
+  assert!(!set.is_finished(), "the set waits for the control lock");
+  let mut status = stored(&home, &sid).await;
+  status["goal"] = json!("Ship the drawer");
+  let values = Map::from_iter([(STATUS_FIELD.to_string(), status)]);
+  home.features.store.update_task_slot_fields_locked(&guard, &sid, OWNER, values).await.unwrap();
+  guard.release().await.unwrap();
+  set.await.unwrap().unwrap();
+
+  assert_eq!(stored(&home, &sid).await["goal"], "Ship the drawer");
+}

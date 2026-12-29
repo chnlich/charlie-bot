@@ -33,7 +33,7 @@ pub(crate) fn stored_form(event: &ChatEvent) -> ChatEvent {
 /// The identity of a live event log on disk: its inode, size and modification time.
 /// An append moves the size, and a rewrite publishes a new inode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct FileIdentity {
+pub struct FileIdentity {
   pub(crate) inode: u64,
   pub(crate) size: u64,
   pub(crate) mtime_ns: i128,

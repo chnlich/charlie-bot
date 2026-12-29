@@ -102,3 +102,11 @@ pub struct RunRecord {
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub charliebot_home: Option<String>,
 }
+
+/// The canonical run order, `(started_at, id)`. A run without a start time sorts as the earliest.
+pub fn run_sort_key(run: &RunRecord) -> (UtcDateTime, String) {
+  let started_at = run.started_at.unwrap_or_else(|| {
+    UtcDateTime::parse("0001-01-01T00:00:00Z").expect("the minimum datetime is valid")
+  });
+  (started_at, run.id.clone())
+}

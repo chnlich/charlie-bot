@@ -1064,12 +1064,10 @@ async fn the_backend_id_auto_is_refused_when_no_pool_names_it() {
   );
 }
 
-/// A user's move through `PATCH /api/sessions/{id}` stays quick while other sessions' record writes are slow and queued
-/// on the control lock.
+/// A user's move through `PATCH /api/sessions/{id}` stays quick while another session's observation write is slow.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "integration"]
-async fn a_move_is_answered_within_two_seconds_behind_slow_record_writes() {
-  const WRITERS: usize = 10;
+async fn a_move_is_answered_within_a_second_during_a_slow_observation_write() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
   let parent = create_node(&features.store, "parent", None, TaskProfile::Manager).await;
@@ -1082,22 +1080,15 @@ async fn a_move_is_answered_within_two_seconds_behind_slow_record_writes() {
   features.store.register_run_locked(&guard, &writer.id, run, None).await.unwrap();
   guard.release().await.unwrap();
 
-  charliebot_store::write_faults::slow_run_record_writes(
-    &features.store,
-    Duration::from_millis(400),
-  );
-  let writers: Vec<_> = (0..WRITERS)
-    .map(|_| {
-      let store = Arc::clone(&features.store);
-      let writer_id = writer.id.clone();
-      tokio::spawn(async move {
-        loop {
-          let fields = Map::from_iter([("model".to_string(), json!("synthetic"))]);
-          store.record_observation(&writer_id, "synthetic-run", fields).await.unwrap();
-        }
-      })
-    })
-    .collect();
+  charliebot_store::write_faults::slow_run_record_writes(&features.store, Duration::from_secs(3));
+  let writer_task = tokio::spawn({
+    let store = Arc::clone(&features.store);
+    let writer_id = writer.id.clone();
+    async move {
+      let fields = Map::from_iter([("model".to_string(), json!("synthetic"))]);
+      store.record_observation(&writer_id, "synthetic-run", fields).await.unwrap();
+    }
+  });
   tokio::time::sleep(Duration::from_millis(200)).await;
 
   let (headers, body) = json_request(json!({"task_parent_id": parent.id}));
@@ -1114,9 +1105,10 @@ async fn a_move_is_answered_within_two_seconds_behind_slow_record_writes() {
   )
   .await;
   let elapsed = started.elapsed();
-  writers.iter().for_each(tokio::task::JoinHandle::abort);
+  assert!(!writer_task.is_finished(), "the slow write was still under way");
+  writer_task.await.unwrap();
   println!("move answered in {} ms", elapsed.as_millis());
   assert_eq!(status, StatusCode::OK, "body: {detail}");
   assert_eq!(detail["task_parent_id"], json!(parent.id));
-  assert!(elapsed < Duration::from_secs(2), "the move took {elapsed:?}");
+  assert!(elapsed < Duration::from_secs(1), "the move took {elapsed:?}");
 }

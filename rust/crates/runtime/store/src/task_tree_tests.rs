@@ -3853,3 +3853,39 @@ async fn a_stop_request_interrupts_the_parallel_state_walk() {
   assert!(built.is_none());
   assert!(stats.load(Ordering::Relaxed) < parallel_walk::MIN_ITEMS);
 }
+
+/// A create stages its node and warms the parent's state before the control lock. A close that lands in between refuses
+/// the create, which publishes no node.
+#[tokio::test]
+async fn a_parent_closed_after_the_create_was_prepared_gets_no_child() {
+  let home = tempfile::tempdir().unwrap();
+  let store = make_store(home.path());
+  let parent = create_node(&store, "parent", None, TaskProfile::Manager).await;
+  let request = CreateTask {
+    request_id: "child".to_string(),
+    task_parent_id: Some(parent.id.clone()),
+    profile: TaskProfile::Manager,
+    task: None,
+    name: Some("Child".to_string()),
+    backend: Some("fable".to_string()),
+    group: None,
+    session_id: Some("child".to_string()),
+  };
+  let prepared = store.prepare_task_create(&request, &TaskCaller::Operator).unwrap();
+  let guard = store.control_lock().await;
+  store
+    .append_chat_event_locked(
+      &guard,
+      &parent.id,
+      json!({"type": "task_closed", "outcome": "completed"}),
+    )
+    .unwrap();
+
+  let refused = store
+    .create_prepared_task_locked(&guard, request, TaskCaller::Operator, Map::new(), prepared)
+    .await
+    .unwrap_err();
+
+  assert!(matches!(refused, StoreError::Conflict(_)), "{refused}");
+  assert!(store.read_metadata_fresh("child").unwrap().is_none());
+}

@@ -92,6 +92,9 @@
          a word it breaks only when no such point fits the line. */
       .diff-file-name { grid-column: 3; grid-row: 1; white-space: normal; overflow-wrap: break-word; }
       .diff-file-stat { grid-column: 4; grid-row: 1; flex-direction: column; align-items: flex-end; gap: 0.125rem; }
+      /* The colored parts stand under the figures: centered, and inset so that the bar's center is the gap
+         between the + and - figures. */
+      .diff-file-bar { justify-content: center; margin-right: 0.1875rem; }
       .diff-file-rename { grid-column: 3 / span 2; grid-row: 2; margin-left: 0; }
       .diff-file-row:has(.diff-file-rename) .diff-file-chevron,
       .diff-file-row:has(.diff-file-rename) .diff-file-badge { grid-row: span 2; }

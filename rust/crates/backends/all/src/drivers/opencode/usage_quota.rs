@@ -207,6 +207,7 @@ fn parse_usage(data: &Value, fetched_at: UtcDateTime) -> anyhow::Result<Map<Stri
 mod tests {
   use serde_json::json;
 
+  use charliebot_core::test_support::RecordedEvents;
   use charliebot_services::usage::QuotaAccount;
 
   use super::*;
@@ -239,9 +240,9 @@ mod tests {
     let db = root.path().join("opencode/data/opencode/opencode.db");
     let account =
       PanelAccount(OpenCodeQuotaAccount::new(db.clone(), Arc::new(OpenCodeQuotaState::default())));
-    let events = charliebot_core::test_support::RecordedEvents::default();
+    let events = RecordedEvents::default();
     let _capture = charliebot_core::test_support::install_events(Arc::new(events.clone()));
-    let reports = |events: &charliebot_core::test_support::RecordedEvents| {
+    let reports = |events: &RecordedEvents| {
       events
         .events()
         .iter()

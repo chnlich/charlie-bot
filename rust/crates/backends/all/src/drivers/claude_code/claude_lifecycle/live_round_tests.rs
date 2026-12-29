@@ -1,7 +1,9 @@
 // A keyed placement leaves out the short logins that live keyed rounds use, and its refusal names
 // them. While it renews, other starts are placed, except on the login being renewed.
 
+use std::fs::{File, OpenOptions};
 use std::io::Write;
+use std::process::Command;
 use std::time::Duration;
 
 use super::*;
@@ -114,7 +116,7 @@ struct HeldCli {
   started: PathBuf,
   /// The release pipe, open for reading and writing, so a release never blocks, also when the
   /// stub has ended.
-  release: fs::File,
+  release: File,
   renewal: Arc<CliRenewal>,
 }
 
@@ -127,7 +129,7 @@ impl HeldCli {
     let [runs, started, release, program] =
       ["runs", "started", "release", "stub-claude"].map(|name| root.join(name));
     assert!(
-      std::process::Command::new("mkfifo").args([&started, &release]).status().unwrap().success()
+      Command::new("mkfifo").args([&started, &release]).status().unwrap().success()
     );
     let expires_at = (UtcDateTime::now().into_inner().unix_timestamp() + 28_800) * 1000;
     let script = format!(
@@ -145,7 +147,7 @@ impl HeldCli {
     );
     charliebot_shell_harness::write_executable(&program, script);
     let renewal = Arc::new(CliRenewal::with_program(program.into_os_string()));
-    let release = fs::OpenOptions::new().read(true).write(true).open(release).unwrap();
+    let release = OpenOptions::new().read(true).write(true).open(release).unwrap();
     Self { runs, started, release, renewal }
   }
 

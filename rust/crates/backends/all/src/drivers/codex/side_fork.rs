@@ -16,6 +16,7 @@ use charliebot_core::accounts::DEFAULT_ACCOUNT_LABEL;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
+use charliebot_core::list_price::PriceError;
 use charliebot_core::run_token::RUN_TOKEN_ENV;
 use charliebot_services::backend::{
   Env, LaunchArgs, RecordedRequest, SideAnswer, SideCommand, SideFork, SideForkRequest,
@@ -237,7 +238,7 @@ impl SideFork for CodexSideFork {
     let cost_usd =
       match pricing::cost_usd(model, own.input as f64, own.cached as f64, own.output as f64) {
         Ok(cost) => Some(cost),
-        Err(charliebot_core::list_price::PriceError::NoRow { .. }) => None,
+        Err(PriceError::NoRow { .. }) => None,
         Err(error) => return Err(error.into()),
       };
     Ok(SideAnswer { answer, usage: Some(usage), cost_usd })
@@ -398,6 +399,7 @@ pub fn side_fork(host: &CodexHost) -> Arc<dyn SideFork> {
 #[cfg(test)]
 mod tests {
   use serde_json::json;
+  use tempfile::TempDir;
 
   use super::*;
 
@@ -426,7 +428,7 @@ mod tests {
     .join("\n")
   }
 
-  fn started(rollout: &str, later: &str) -> (tempfile::TempDir, CodexSideFork) {
+  fn started(rollout: &str, later: &str) -> (TempDir, CodexSideFork) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rollout.jsonl");
     fs::write(&path, format!("{rollout}{later}")).unwrap();

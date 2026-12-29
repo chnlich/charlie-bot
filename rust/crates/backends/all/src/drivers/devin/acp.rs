@@ -278,8 +278,11 @@ mod tests {
   use charliebot_services::midturn_delivery::{MidturnCodec, MidturnSignal};
   use charliebot_store::run_records::RAW_LOG_NAME;
   use serde_json::json;
+  use std::pin::Pin;
   use std::sync::atomic::{AtomicBool, Ordering};
   use std::sync::{Arc, Mutex};
+  use std::task::{Context, Poll};
+  use tokio::io::AsyncWrite;
 
   use super::*;
 
@@ -789,28 +792,22 @@ mod tests {
   #[derive(Clone, Default)]
   struct Lines(Arc<Mutex<Vec<u8>>>);
 
-  impl tokio::io::AsyncWrite for Lines {
+  impl AsyncWrite for Lines {
     fn poll_write(
-      self: std::pin::Pin<&mut Self>,
-      _cx: &mut std::task::Context<'_>,
+      self: Pin<&mut Self>,
+      _cx: &mut Context<'_>,
       buf: &[u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
+    ) -> Poll<std::io::Result<usize>> {
       self.0.lock().unwrap().extend_from_slice(buf);
-      std::task::Poll::Ready(Ok(buf.len()))
+      Poll::Ready(Ok(buf.len()))
     }
 
-    fn poll_flush(
-      self: std::pin::Pin<&mut Self>,
-      _cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-      std::task::Poll::Ready(Ok(()))
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+      Poll::Ready(Ok(()))
     }
 
-    fn poll_shutdown(
-      self: std::pin::Pin<&mut Self>,
-      _cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-      std::task::Poll::Ready(Ok(()))
+    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+      Poll::Ready(Ok(()))
     }
   }
 

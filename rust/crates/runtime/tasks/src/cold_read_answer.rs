@@ -7,6 +7,9 @@
 //! them. Markup around a label, such as bold marks, code ticks or a block-quote mark, does not change the label. The
 //! reply check, the draft check, the Now check, the optional-item check and the kind line of the ask check all read
 //! their labels here, so the format has one owner.
+//!
+//! A reading passes its question when it says none, or when it ends with the verdict `PASS`, on a line of its own or at
+//! the end of its last line.
 
 /// The findings of each numbered question of an answer with `question_count` questions, in question order.
 ///
@@ -94,12 +97,14 @@ pub fn findings_of(readings: &[Vec<String>], answer: &str) -> anyhow::Result<Vec
   Ok(questions)
 }
 
-/// The lines above a reading's closing `PASS` line, or `None` when the reading does not close with one. `PASS` is the
-/// reader's verdict that the text passes the question, written after the reasoning that led there.
+/// The text above a reading's closing `PASS`, or `None` when the reading does not end with one. `PASS` is the reader's
+/// verdict that the text passes the question, written after the reasoning that led there. It is the word in capitals as
+/// the reading's last word, with or without a final full stop, after a space, a line break or a sentence mark.
 pub fn before_pass_line(reading: &str) -> Option<&str> {
-  let reading = reading.trim().trim_end_matches('.').trim_end();
-  let (above, last) = reading.rsplit_once('\n').unwrap_or(("", reading));
-  (last == "PASS").then_some(above)
+  let above = reading.trim().trim_end_matches(['.', '。']).trim_end().strip_suffix("PASS")?;
+  let stands_alone =
+    above.chars().next_back().is_none_or(|c| c.is_whitespace() || VERDICT_END.contains(&c));
+  stands_alone.then(|| above.trim_end())
 }
 
 /// The text of a kind line after the number label of any question and the markup around it, as in `8. KIND: takeoff`,
@@ -244,6 +249,28 @@ mod tests {
     assert!(findings(passing, 2).unwrap().is_empty());
     let real = "(1) 「线」 is a rule term; the other words pass.\n(2) none";
     assert_eq!(findings(real, 2).unwrap(), ["「线」 is a rule term; the other words pass"]);
+  }
+
+  #[test]
+  fn pass_counts_as_the_last_word_of_a_reading_and_nowhere_else() {
+    for (reading, above) in [
+      ("Each sentence is agent-side work.\nPASS", "Each sentence is agent-side work."),
+      ("Each sentence is agent-side work. PASS", "Each sentence is agent-side work."),
+      ("每句都是本线的工作。PASS。", "每句都是本线的工作。"),
+    ] {
+      assert_eq!(before_pass_line(reading), Some(above), "{reading}");
+      assert!(findings(reading, 1).unwrap().is_empty(), "{reading}");
+    }
+    for reading in [
+      "The PASS mark stands bare.",
+      "\"Reply HEADTEST PASS or HEADTEST FAIL.\"",
+      "The check prints BYPASS",
+      "This sentence does not pass",
+      "The card says \"PASS\"",
+    ] {
+      assert_eq!(before_pass_line(reading), None, "{reading}");
+      assert_eq!(findings(reading, 1).unwrap().len(), 1, "{reading}");
+    }
   }
 
   #[test]

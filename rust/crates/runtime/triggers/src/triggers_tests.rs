@@ -45,6 +45,9 @@ mod login_watch_tests;
 #[path = "triggers/tests/watch_renewal_tests.rs"]
 mod watch_renewal_tests;
 
+use self::queueing_dispatch as install_dispatcher;
+use crate::held_session::tests::end_sleeper;
+use charliebot_tasks::test_support::{assert_validation, response_json, utf16le_json};
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -53,7 +56,7 @@ use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::{Duration, SystemTime};
 
 use axum::Router;
-use axum::body::{Body, to_bytes};
+use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
 use charliebot_core::config::CREDENTIALS_FILENAME;
@@ -416,26 +419,6 @@ async fn send_body(
     .oneshot(request.body(Body::from(body)).expect("request builds"))
     .await
     .expect("router handles request")
-}
-
-async fn response_json(response: Response) -> Value {
-  serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.expect("response body"))
-    .expect("JSON body")
-}
-
-async fn assert_validation(response: Response, error_type: &str, location: Value) {
-  assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-  let body = response_json(response).await;
-  assert_eq!(body["detail"][0]["type"], error_type);
-  assert_eq!(body["detail"][0]["loc"], location);
-}
-
-fn utf16le_json(value: &str) -> Vec<u8> {
-  let mut bytes = vec![0xFF, 0xFE];
-  for unit in value.encode_utf16() {
-    bytes.extend_from_slice(&unit.to_le_bytes());
-  }
-  bytes
 }
 
 fn near_future(seconds: i64) -> UtcDateTime {
@@ -1807,13 +1790,6 @@ fn spawn_sleeper() -> std::process::Child {
   std::process::Command::new("sleep").arg("600").spawn().expect("spawn a live sleeper")
 }
 
-/// The kill and reap of a sleeper. A reaped pid stops answering `kill -0`, as a finished remote job
-/// does.
-fn end_sleeper(mut child: std::process::Child) {
-  child.kill().expect("kill the sleeper");
-  child.wait().expect("reap the sleeper");
-}
-
 #[test]
 fn held_session_argv_opens_its_own_connection() {
   let argv = held_ssh_argv("fake-ssh".to_string())("synthetic-host", "sh -c 'true'")
@@ -2548,20 +2524,12 @@ fn fire_suffix_matches_outcomes() {
   );
 }
 
-fn install_dispatcher(
-  features: &Arc<FeatureContext>,
-) -> Arc<charliebot_tasks::dispatch::Dispatcher> {
-  let dispatch = Arc::clone(&tasks_over(features).dispatch);
-  dispatch.set_executor(None);
-  dispatch
-}
-
 #[tokio::test]
 #[ignore = "integration"]
 async fn fire_admits_one_durable_scheduled_input_before_stamping_fired() {
   let (_home, features) = feature_context();
   add_task_node(&features, SESSION_ID).await;
-  install_dispatcher(&features);
+  queueing_dispatch(&features);
   let manager = manager_over(&features);
   let trigger =
     pending_trigger("synthetic-durable-trigger", SESSION_ID, near_future(-1), Vec::new());
@@ -2648,7 +2616,7 @@ async fn schedule_trigger_admits_a_colleague_run_that_holds_a_launched_run_recor
 async fn master_wake_reuses_an_existing_stable_input() {
   let (_home, features) = feature_context();
   add_task_node(&features, SESSION_ID).await;
-  let dispatcher = install_dispatcher(&features);
+  let dispatcher = queueing_dispatch(&features);
   dispatcher
     .admit_input(
       SESSION_ID,
@@ -2664,7 +2632,7 @@ async fn master_wake_reuses_an_existing_stable_input() {
   request.input_id = Some("synthetic-existing-wake");
   request.from_session = Some(SESSION_ID);
   request.from_session_name = Some("Synthetic");
-  let dispatch = install_dispatcher(&features);
+  let dispatch = queueing_dispatch(&features);
   charliebot_tasks::master_trigger::trigger_master(&features, &dispatch, request)
     .await
     .expect("dispatch existing wake");
@@ -2794,7 +2762,7 @@ async fn dormancy_watchdog_carries_its_reason_to_the_cancel_record() {
 async fn cancelling_a_worker_cancels_its_pending_triggers_and_a_fire_resumes_nothing() {
   let (_home, features) = feature_context();
   add_task_node(&features, SESSION_ID).await;
-  install_dispatcher(&features);
+  queueing_dispatch(&features);
   let late = Arc::new(LateCancel(std::sync::OnceLock::new()));
   let tasks =
     charliebot_tasks::test_support::task_runtime_with_triggers(Arc::clone(&features), late.clone());
@@ -2904,7 +2872,7 @@ async fn schedule_route_maps_the_pending_limit_to_422() {
 async fn fire_cmd_watch(exit_code: &str, trigger_id: &str) -> (PendingTrigger, String) {
   let (home, features) = feature_context();
   add_task_node(&features, SESSION_ID).await;
-  install_dispatcher(&features);
+  queueing_dispatch(&features);
   let manager = manager_over(&features);
   let exit_file = home.path().join("cmd-exit");
   std::fs::write(&exit_file, format!("{exit_code}\n")).expect("exit code");
@@ -3874,7 +3842,7 @@ async fn wait_for_fire_line(log: &LogCapture, trigger_id: &str) {
 async fn scripted_remote_pid_wake_wakes_and_logs_the_recorded_end() {
   let (home, features) = feature_context();
   add_task_node(&features, SESSION_ID).await;
-  install_dispatcher(&features);
+  queueing_dispatch(&features);
   let end_line = scripted_end_line();
   let ssh_sequence = json!([
     { "stdout": "ALIVE\n", "stderr": "", "exit": 0 },
@@ -3988,7 +3956,7 @@ async fn scripted_remote_pid_wake_wakes_and_logs_the_recorded_end() {
 async fn a_recovered_remote_wake_logs_recovered_true() {
   let (home, features) = feature_context();
   add_task_node(&features, SESSION_ID).await;
-  install_dispatcher(&features);
+  queueing_dispatch(&features);
   let ssh_sequence = json!([
     { "stdout": "$NOW_NS\nALIVE\n", "stderr": "", "exit": 0 },
     { "stdout": format!("$NOW_NS\n{}\nDEAD\n", scripted_end_line()), "stderr": "", "exit": 0 },
@@ -4122,7 +4090,7 @@ async fn scripted_remote_cmd_wake_reads_the_exit_file_mtime() {
 async fn a_dead_probe_without_an_end_file_warns_and_fires_without_end_fields() {
   let (home, features) = feature_context();
   add_task_node(&features, SESSION_ID).await;
-  install_dispatcher(&features);
+  queueing_dispatch(&features);
   let ssh_sequence = json!([
     { "stdout": "ALIVE\n", "stderr": "", "exit": 0 },
     { "stdout": "$NOW_NS\nALIVE\n", "stderr": "", "exit": 0 },

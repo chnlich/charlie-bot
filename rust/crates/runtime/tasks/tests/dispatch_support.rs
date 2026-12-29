@@ -1,6 +1,7 @@
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+pub use charliebot_store::test_doubles::blank_run_record as new_run;
+use charliebot_store::test_doubles::{CopySessionAnchor, InertHooks};
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -17,11 +18,10 @@ use charliebot_services::sequence::{RestoreOutcome, SequenceCompletion};
 use charliebot_services::templating::Templating;
 use charliebot_services::{FeatureContext, HookError, RuntimeHooks, RuntimeServices, StartupStop};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
-use charliebot_store::run_records::{RunKind, RunOutcome, RunOutcomeKind, RunRecord};
+use charliebot_store::run_records::{RunOutcome, RunOutcomeKind};
 use charliebot_store::{
-  AccountLabelKeeper, AnchorFieldReconciler, ChatEvent, ControlGuard, CreateTask,
-  EmptyRuntimeEventHooks, SequenceArchiveHook, SequenceBindingMover, SequenceListingFields, Store,
-  StoreError, StoreHookFuture, StoreHooks, StoreResult, TaskCaller,
+  AnchorFieldReconciler, ChatEvent, ControlGuard, CreateTask, EmptyRuntimeEventHooks, Store,
+  StoreError, StoreHooks, StoreResult, TaskCaller,
 };
 use charliebot_tasks::dispatch::{DispatchExecutor, Dispatcher, RunFinishedCompletion};
 use futures_util::future::BoxFuture;
@@ -46,75 +46,15 @@ impl TestHooks {
   }
 }
 
-impl AccountLabelKeeper for TestHooks {
-  fn record_account_label(
-    &self,
-    _meta: &mut SessionMetadata,
-    _label: Option<&str>,
-  ) -> StoreResult<bool> {
-    Ok(false)
-  }
-
-  fn account_label(&self, _meta: &SessionMetadata) -> Option<String> {
-    None
-  }
-}
-
 impl AnchorFieldReconciler for TestHooks {
   fn reconcile(&self, disk: &SessionMetadata, attempted: &mut SessionMetadata) -> StoreResult<()> {
-    attempted.cc_session_id = disk.cc_session_id.clone();
-    attempted.cc_session_started_at = disk.cc_session_started_at;
-    attempted.native_backend = disk.native_backend.clone();
+    CopySessionAnchor.reconcile(disk, attempted)?;
     if let Some(observer) =
       self.on_session_save.lock().expect("session-save observer lock is not poisoned").as_ref()
     {
       observer(attempted);
     }
     Ok(())
-  }
-}
-
-impl SequenceArchiveHook for TestHooks {
-  fn on_archive<'a>(&'a self, _session_id: &'a str) -> StoreHookFuture<'a, ()> {
-    Box::pin(async { Ok(()) })
-  }
-}
-
-impl SequenceBindingMover for TestHooks {
-  fn move_bindings<'a>(
-    &'a self,
-    _source_session_id: &'a str,
-    _new_session_id: &'a str,
-  ) -> StoreHookFuture<'a, bool> {
-    Box::pin(async { Ok(false) })
-  }
-}
-
-impl SequenceListingFields for TestHooks {
-  fn owns_session(&self, _meta: &SessionMetadata) -> bool {
-    false
-  }
-
-  fn listing_fields(
-    &self,
-    _session_ids: &[String],
-    _now: UtcDateTime,
-  ) -> StoreResult<HashMap<String, Map<String, Value>>> {
-    Ok(HashMap::new())
-  }
-
-  fn sequence_subtree_roots(
-    &self,
-    _metas: &[Arc<SessionMetadata>],
-  ) -> StoreResult<HashMap<String, String>> {
-    Ok(HashMap::new())
-  }
-
-  fn view_subtree_roots(
-    &self,
-    _metas: &[Arc<SessionMetadata>],
-  ) -> StoreResult<HashMap<String, HashMap<String, String>>> {
-    Ok(HashMap::new())
   }
 }
 
@@ -407,11 +347,11 @@ impl Harness {
         (*cfg).clone(),
         registry.metadata_slots(),
         StoreHooks {
-          account_labels: Some(hooks.clone()),
+          account_labels: Some(Arc::new(InertHooks)),
           anchor_reconciler: Some(hooks.clone()),
-          sequence_listing: Some(hooks.clone()),
-          sequence_archive: Some(hooks.clone()),
-          sequence_binding_mover: Some(hooks.clone()),
+          sequence_listing: Some(Arc::new(InertHooks)),
+          sequence_archive: Some(Arc::new(InertHooks)),
+          sequence_binding_mover: Some(Arc::new(InertHooks)),
           runtime_events: Some(Arc::new(EmptyRuntimeEventHooks)),
         },
       )
@@ -652,43 +592,6 @@ pub fn config(home: &Path) -> CharlieBotConfig {
     linear: Default::default(),
     accounts: charliebot_core::accounts::AccountsConfig::default(),
     sections: Sections::default(),
-  }
-}
-
-pub fn new_run(session_id: &str, run_id: &str) -> RunRecord {
-  RunRecord {
-    charliebot_home: None,
-    id: run_id.to_string(),
-    session_id: session_id.to_string(),
-    kind: RunKind::Work,
-    input_event_ids: Vec::new(),
-    task_spec_hash: None,
-    task_spec_ref: None,
-    prompt_snapshot_ref: None,
-    retry_of_run_id: None,
-    review_of_run_id: None,
-    backend: None,
-    model: None,
-    native_session_id: None,
-    pid: None,
-    pid_start: None,
-    started_at: None,
-    ended_at: None,
-    exit_code: None,
-    error: None,
-    repo_path: None,
-    base_branch: None,
-    branch_name: None,
-    worktree_path: None,
-    work_commits: None,
-    review_start_sha: None,
-    force_push_start_sha: None,
-    sequence_ref: None,
-    raw_log_ref: None,
-    events_ref: None,
-    result_ref: None,
-    claimed_at: None,
-    held_since: None,
   }
 }
 

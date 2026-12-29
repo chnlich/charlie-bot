@@ -1,3 +1,5 @@
+use crate::store::test_support::frames_of;
+use crate::test_doubles::extend_streamed;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -145,23 +147,6 @@ fn without_repeated_snapshots(frames: &[Value]) -> Vec<Value> {
   kept
 }
 
-/// The draft text after one append frame, the way the page accumulates it. The fixture's texts are ASCII, so
-/// a UTF-16 length is its byte length.
-fn extend_streamed(held: &str, append: &str, end: Option<u64>) -> String {
-  let Some(end) = end.map(|end| end as usize) else { return format!("{held}{append}") };
-  let start = end.saturating_sub(append.len());
-  if end <= held.len() {
-    return if &held[start..end] == append { held.to_string() } else { append.to_string() };
-  }
-  if start >= held.len() {
-    return format!("{held}{append}");
-  }
-  if held[start..] != append[..held.len() - start] {
-    return append.to_string();
-  }
-  format!("{held}{}", &append[held.len() - start..])
-}
-
 #[test]
 fn parity_fixture_matches_frames_for_chat_logs_and_synthetic_sequences() {
   // Every delegation card in the parity fixture includes the nullable route.
@@ -200,17 +185,6 @@ const NESTED_STREAM: &str = include_str!("../tests/fixtures/subagents/s_nest.str
 /// The chat events of a recorded probe stream. Each line wraps one event in its `e` field.
 fn probe_events(stream: &str) -> Vec<Value> {
   stream.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()["e"].clone()).collect()
-}
-
-/// Every frame of the events, through a fresh aggregator and its final flush.
-fn frames_of(events: &[Value]) -> Vec<Value> {
-  let mut aggregator = MessageAggregator::new(0, false, BackendsConfig::default());
-  let mut frames = Vec::new();
-  for event in events {
-    frames.extend(aggregator.feed(event).unwrap());
-  }
-  frames.extend(aggregator.flush_pending());
-  frames
 }
 
 /// The tool rows of the last message frame that carries rows.

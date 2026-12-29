@@ -156,24 +156,13 @@ pub(crate) fn reparented_event(
 
 #[cfg(test)]
 mod tests {
+  use crate::test_doubles::InertHooks;
   use serde_json::{Value, json};
 
   use super::*;
   use crate::metadata::{SessionMetadata, TaskProfile, TaskSpec};
   use crate::task_tree::tests::{archive_node, create_node, make_store, queued_run};
-  use crate::{PatchTask, StructuralBlockers, TaskCaller};
-
-  struct NoGuards;
-
-  impl StructuralBlockers for NoGuards {
-    fn pending_input_blockers(&self, _session_id: &str) -> StoreResult<Vec<String>> {
-      Ok(Vec::new())
-    }
-
-    fn undelivered_report_blockers(&self, _session_id: &str) -> StoreResult<Vec<String>> {
-      Ok(Vec::new())
-    }
-  }
+  use crate::{PatchTask, TaskCaller};
 
   /// The caller's subtree `caller -> {a -> g -> gw, b -> bw}` and one root `outside` beyond it.
   struct Tree {
@@ -224,7 +213,7 @@ mod tests {
       approver: None,
     };
     store
-      .patch_task(&task.id, edit, TaskCaller::Operator, &NoGuards)
+      .patch_task(&task.id, edit, TaskCaller::Operator, &InertHooks)
       .await
       .unwrap()
       .subtree_prompt_ref
@@ -260,7 +249,7 @@ mod tests {
     let tree = tree(&store).await;
 
     let moved = store
-      .patch_task(&tree.g.id, move_under(Some(&tree.b)), agent(&tree.caller), &NoGuards)
+      .patch_task(&tree.g.id, move_under(Some(&tree.b)), agent(&tree.caller), &InertHooks)
       .await
       .unwrap();
     assert_eq!(moved.task_parent_id.as_deref(), Some(tree.b.id.as_str()));
@@ -274,7 +263,7 @@ mod tests {
 
     // A child's child moves under the caller's own task.
     let moved = store
-      .patch_task(&tree.bw.id, move_under(Some(&tree.caller)), agent(&tree.caller), &NoGuards)
+      .patch_task(&tree.bw.id, move_under(Some(&tree.caller)), agent(&tree.caller), &InertHooks)
       .await;
     assert_eq!(moved.unwrap().task_parent_id.as_deref(), Some(tree.caller.id.as_str()));
   }
@@ -286,7 +275,7 @@ mod tests {
     let tree = tree(&store).await;
 
     store
-      .patch_task(&tree.g.id, move_under(Some(&tree.outside)), TaskCaller::Operator, &NoGuards)
+      .patch_task(&tree.g.id, move_under(Some(&tree.outside)), TaskCaller::Operator, &InertHooks)
       .await
       .unwrap();
     let fact = facts(&store, &tree.g.id, event_types::TASK_REPARENTED).pop().unwrap();
@@ -296,7 +285,7 @@ mod tests {
     assert_eq!(fact["task_parent_id"], json!(tree.outside.id));
 
     store
-      .patch_task(&tree.bw.id, move_under(Some(&tree.b)), agent(&tree.caller), &NoGuards)
+      .patch_task(&tree.bw.id, move_under(Some(&tree.b)), agent(&tree.caller), &InertHooks)
       .await
       .unwrap();
     assert!(facts(&store, &tree.bw.id, event_types::TASK_REPARENTED).is_empty());
@@ -317,7 +306,7 @@ mod tests {
     ];
     for (task, patch, caller) in refusals {
       let before = moved_state(&store, &task.id);
-      let error = store.patch_task(&task.id, patch, caller, &NoGuards).await.unwrap_err();
+      let error = store.patch_task(&task.id, patch, caller, &InertHooks).await.unwrap_err();
       assert_eq!(error.status_code(), Some(403));
       assert_eq!(error.to_string(), AGENT_REPARENT_SCOPE_REFUSAL);
       assert_eq!(moved_state(&store, &task.id), before);
@@ -333,7 +322,7 @@ mod tests {
       approver: None,
     };
     let error =
-      store.patch_task(&tree.g.id, ghost, agent(&tree.caller), &NoGuards).await.unwrap_err();
+      store.patch_task(&tree.g.id, ghost, agent(&tree.caller), &InertHooks).await.unwrap_err();
     assert_eq!(error.status_code(), Some(404));
   }
 
@@ -356,7 +345,7 @@ mod tests {
     bind_cron_task(home.path(), "paused", &paused.id, false);
 
     let moved = store
-      .patch_task(&tree.outside.id, move_under(Some(&tree.b)), agent(&tree.caller), &NoGuards)
+      .patch_task(&tree.outside.id, move_under(Some(&tree.b)), agent(&tree.caller), &InertHooks)
       .await
       .unwrap();
     assert_eq!(moved.task_parent_id.as_deref(), Some(tree.b.id.as_str()));
@@ -368,7 +357,7 @@ mod tests {
 
     // A disabled task keeps its binding, so the caller moves its root session too.
     let moved = store
-      .patch_task(&paused.id, move_under(Some(&tree.caller)), agent(&tree.caller), &NoGuards)
+      .patch_task(&paused.id, move_under(Some(&tree.caller)), agent(&tree.caller), &InertHooks)
       .await
       .unwrap();
     assert_eq!(moved.task_parent_id.as_deref(), Some(tree.caller.id.as_str()));
@@ -397,7 +386,7 @@ mod tests {
     for (task, patch) in refusals {
       let before = moved_state(&store, &task.id);
       let error =
-        store.patch_task(&task.id, patch, agent(&tree.caller), &NoGuards).await.unwrap_err();
+        store.patch_task(&task.id, patch, agent(&tree.caller), &InertHooks).await.unwrap_err();
       assert_eq!(error.status_code(), Some(403));
       assert_eq!(error.to_string(), AGENT_REPARENT_SCOPE_REFUSAL);
       assert_eq!(moved_state(&store, &task.id), before);
@@ -416,7 +405,7 @@ mod tests {
     let added = format!("reparent of {outside} under {b} would add the subtree rule of task {b}");
     let before = moved_state(&store, outside);
     let error = store
-      .patch_task(outside, move_under(Some(&tree.b)), agent(&tree.caller), &NoGuards)
+      .patch_task(outside, move_under(Some(&tree.b)), agent(&tree.caller), &InertHooks)
       .await
       .unwrap_err();
     assert_eq!(error.status_code(), Some(409));
@@ -480,7 +469,7 @@ mod tests {
     ];
     for patch in bodies {
       let error =
-        store.patch_task(&tree.g.id, patch, agent(&tree.caller), &NoGuards).await.unwrap_err();
+        store.patch_task(&tree.g.id, patch, agent(&tree.caller), &InertHooks).await.unwrap_err();
       assert_eq!(error.status_code(), Some(403));
     }
     assert_eq!(moved_state(&store, &tree.g.id).0.as_deref(), Some(tree.a.id.as_str()));
@@ -503,10 +492,12 @@ mod tests {
     let moves = [(&tree.g, &tree.b), (&tree.a, &tree.g), (&tree.b, &tree.gw), (&tree.b, &closed)];
     for (task, parent) in moves {
       let before = moved_state(&store, &task.id);
-      let operator =
-        store.patch_task(&task.id, move_under(Some(parent)), TaskCaller::Operator, &NoGuards).await;
-      let refused =
-        store.patch_task(&task.id, move_under(Some(parent)), agent(&tree.caller), &NoGuards).await;
+      let operator = store
+        .patch_task(&task.id, move_under(Some(parent)), TaskCaller::Operator, &InertHooks)
+        .await;
+      let refused = store
+        .patch_task(&task.id, move_under(Some(parent)), agent(&tree.caller), &InertHooks)
+        .await;
       let (operator, refused) = (operator.unwrap_err(), refused.unwrap_err());
       assert_eq!(refused.status_code(), Some(409));
       assert!(!refused.blockers().unwrap().is_empty());
@@ -526,7 +517,7 @@ mod tests {
     let rule = set_subtree_rule(&store, &old_parent, "rule of a\n").await;
 
     let moved = store
-      .patch_task(&moved_task.id, move_under(Some(&new_parent)), agent(&caller), &NoGuards)
+      .patch_task(&moved_task.id, move_under(Some(&new_parent)), agent(&caller), &InertHooks)
       .await
       .unwrap();
 
@@ -557,7 +548,7 @@ mod tests {
     let added = format!("reparent of {g} under {b} would add the subtree rule of task {b}");
     let before = moved_state(&store, g);
     let error = store
-      .patch_task(g, move_under(Some(&tree.b)), agent(&tree.caller), &NoGuards)
+      .patch_task(g, move_under(Some(&tree.b)), agent(&tree.caller), &InertHooks)
       .await
       .unwrap_err();
     assert_eq!(error.status_code(), Some(409));
@@ -574,7 +565,7 @@ mod tests {
     );
     let before = moved_state(&store, gw);
     let error = store
-      .patch_task(gw, move_under(Some(&tree.caller)), agent(&tree.caller), &NoGuards)
+      .patch_task(gw, move_under(Some(&tree.caller)), agent(&tree.caller), &InertHooks)
       .await
       .unwrap_err();
     assert_eq!(error.blockers(), Some(std::slice::from_ref(&two)));
@@ -585,7 +576,7 @@ mod tests {
       format!("reparent of {g} under {caller} would drop the subtree rules of tasks {a}; {tail}");
     let before = moved_state(&store, g);
     let error = store
-      .patch_task(g, move_under(Some(&tree.caller)), agent(&tree.caller), &NoGuards)
+      .patch_task(g, move_under(Some(&tree.caller)), agent(&tree.caller), &InertHooks)
       .await
       .unwrap_err();
     assert_eq!(error.blockers(), Some(std::slice::from_ref(&own)));

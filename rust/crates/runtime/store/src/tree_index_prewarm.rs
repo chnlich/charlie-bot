@@ -61,24 +61,13 @@ pub(crate) fn wait_test_index_build_delay(
 
 #[cfg(test)]
 mod tests {
+  use crate::store::test_support::wait_until;
   use std::sync::Arc;
   use std::sync::atomic::{AtomicBool, Ordering};
-  use std::time::{Duration, Instant};
 
   use crate::StoreError;
   use crate::metadata::TaskProfile;
   use crate::task_tree::tests::{create_node, make_store};
-
-  /// The longest a test waits for another thread to reach a point.
-  const PATIENCE: Duration = Duration::from_secs(10);
-
-  fn wait_until(what: &str, condition: impl Fn() -> bool) {
-    let deadline = Instant::now() + PATIENCE;
-    while !condition() {
-      assert!(Instant::now() < deadline, "timed out waiting for {what}");
-      std::thread::sleep(Duration::from_millis(1));
-    }
-  }
 
   #[tokio::test]
   async fn the_prewarm_build_runs_beside_startup_and_a_reader_joins_it() {

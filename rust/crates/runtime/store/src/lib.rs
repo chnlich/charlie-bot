@@ -151,6 +151,8 @@ mod task_tree_create;
 mod task_tree_state;
 mod task_tree_wake;
 pub mod test_conditions;
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod test_doubles;
 mod thinking;
 mod tool_rows;
 mod tree_index_control;

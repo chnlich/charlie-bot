@@ -1,12 +1,15 @@
 //! The Auto session's mid-turn failover: a member that runs out of quota during a manager turn continues the turn
 //! on the next member, as a retry run that carries the switch note.
 
+use charliebot_tasks::test_support::recovery_support::{
+  option_bucket as bucket, scripted_process, settle, subscription,
+};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use charliebot_agents::backend_pool::BackendPool;
-use charliebot_agents::quota_ledger::{DEFAULT_COOLDOWN, LedgerEntry};
+use charliebot_agents::quota_ledger::DEFAULT_COOLDOWN;
 use charliebot_core::config::{
   BackendOption, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember,
 };
@@ -48,11 +51,6 @@ const AUTO_POOL_ID: &str = "auto";
 /// when the state never arrives, and a wait that reaches it names the state it awaited.
 const TEST_DEADLINE: Duration = Duration::from_secs(120);
 
-/// A scripted option billed as a subscription, the billing the Auto pool's members have.
-fn subscription(id: &str, script: &str) -> BackendOption {
-  BackendOption { billing: Some(PoolBilling::Subscription), ..script_option(id, script) }
-}
-
 fn auto_set() -> PoolConfig {
   PoolConfig {
     id: AUTO_POOL_ID.to_string(),
@@ -63,12 +61,6 @@ fn auto_set() -> PoolConfig {
     ],
     visible: true,
   }
-}
-
-/// One scripted process that prints `events` and exits with `exit_code`.
-fn scripted_process(events: &[Value], exit_code: i32) -> String {
-  let lines = events.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
-  format!("cat <<'CB_EVENTS'\n{lines}\nCB_EVENTS\nexit {exit_code}\n")
 }
 
 /// The tool calls a member makes before its quota runs out.
@@ -157,28 +149,6 @@ fn quota_failovers(stack: &Stack, session_id: &str) -> anyhow::Result<Vec<Value>
       .filter(|event| event["type"] == event_types::QUOTA_FAILOVER)
       .collect(),
   )
-}
-
-/// Wait until every registered run has a terminal fact.
-async fn settle(stack: &Stack, session_id: &str) -> anyhow::Result<Vec<RunRecord>> {
-  let deadline = Instant::now() + TEST_DEADLINE;
-  loop {
-    let events = stack.run_events(session_id)?;
-    let runs = stack.run_records(session_id)?;
-    let open = runs
-      .iter()
-      .map(|run| run_records::terminal_outcome(&events, &run.id))
-      .collect::<charliebot_store::StoreResult<Vec<_>>>()?
-      .into_iter()
-      .any(|outcome| outcome.is_none());
-    if !open && !runs.is_empty() {
-      return Ok(runs);
-    }
-    anyhow::ensure!(Instant::now() < deadline, "the session's runs did not settle");
-    // A run settles in tens of milliseconds, and the 0.15 s unit-test budget counts this sleep's
-    // full length.
-    tokio::time::sleep(Duration::from_millis(2)).await;
-  }
 }
 
 /// Wait until the turn's retry run has launched: both runs are registered and the retry's launch text is on disk.
@@ -984,13 +954,6 @@ async fn register_pending_switch(
     intent.to_string(),
   )?;
   Ok(run.id)
-}
-
-/// The option's own quota bucket as the pool's ledger holds it at this instant, if it is out.
-fn bucket(pool: &BackendPool, option: &str) -> anyhow::Result<Option<LedgerEntry>> {
-  pool
-    .ledger()
-    .active(&QuotaBucketKey::Option { option_id: option.to_string() }, UtcDateTime::now())
 }
 
 /// The instant the option's own quota bucket is out until, or `None` when the option is selectable now.

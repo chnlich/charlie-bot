@@ -202,7 +202,7 @@ fn reap_adopted_zombies(groups: &BTreeMap<i32, Vec<TrackedProcess>>) {
   }
 }
 
-fn report_cleanup_error(message: String) {
+pub(super) fn report_cleanup_error(message: String) {
   if std::thread::panicking() {
     eprintln!("{message}");
   } else {

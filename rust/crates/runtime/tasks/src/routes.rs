@@ -1673,6 +1673,7 @@ async fn unarchive_task(
 }
 #[cfg(test)]
 mod tests {
+  use crate::test_support::{assert_validation, response_json, utf16le_json};
   use std::sync::Arc;
 
   use axum::body::{Body, to_bytes};
@@ -1846,26 +1847,6 @@ mod tests {
     assert!(body["input_event_id"].as_str().is_some_and(|id| !id.is_empty()), "body: {body}");
     assert_eq!(body["launch"], false);
     assert_eq!(body["reason"], "execution adapters register in the next stage");
-  }
-
-  async fn response_json(response: Response) -> Value {
-    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    serde_json::from_slice(&bytes).unwrap()
-  }
-
-  async fn assert_validation(response: Response, error_type: &str, location: Value) {
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let body = response_json(response).await;
-    assert_eq!(body["detail"][0]["type"], error_type);
-    assert_eq!(body["detail"][0]["loc"], location);
-  }
-
-  fn utf16le_json(value: &str) -> Vec<u8> {
-    let mut bytes = vec![0xFF, 0xFE];
-    for unit in value.encode_utf16() {
-      bytes.extend_from_slice(&unit.to_le_bytes());
-    }
-    bytes
   }
 
   async fn create_upload_session(features: &FeatureContext, session_id: &str) {

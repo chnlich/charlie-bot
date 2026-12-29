@@ -1,22 +1,7 @@
+use crate::test_fixtures::git;
 use std::fs;
-use std::path::Path;
-use std::process::Command;
 
 use super::missing_from_main;
-
-fn git(dir: &Path, args: &[&str]) -> String {
-  let output = Command::new("git")
-    .arg("-C")
-    .arg(dir)
-    .args(["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test"])
-    .args(args)
-    .env("GIT_CONFIG_GLOBAL", "/dev/null")
-    .env("GIT_CONFIG_NOSYSTEM", "1")
-    .output()
-    .expect("git runs");
-  assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
-  String::from_utf8(output.stdout).expect("git prints UTF-8").trim().to_string()
-}
 
 /// The probe tells the three answers apart: a commit that the target holds, a commit the repository lacks, and a target
 /// that does not resolve. Only the last is a probe that cannot answer, so it is an error and not a reason that main

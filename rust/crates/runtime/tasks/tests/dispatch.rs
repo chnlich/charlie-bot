@@ -1,23 +1,10 @@
 mod dispatch_support;
 
-use std::collections::HashSet;
+use charliebot_store::test_doubles::InertHooks;
+use charliebot_tasks::test_support::test_pool;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use charliebot_agents::backend_pool::BackendPool;
-use charliebot_agents::quota_ledger::QuotaLedger;
-use charliebot_agents::slot_reservation::ReservationTable;
-use charliebot_services::RuntimeHooks;
-
-/// A pool on a fresh home; these tests never record a member out, so the home needs no state file.
-fn test_pool() -> Arc<BackendPool> {
-  let home = tempfile::tempdir().unwrap();
-  Arc::new(BackendPool::new(
-    Arc::new(RuntimeHooks::new()),
-    Arc::new(QuotaLedger::open(home.path())),
-    Arc::new(ReservationTable::new(true)),
-  ))
-}
 use charliebot_agents::event_builders::make_master_done_event;
 use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
@@ -28,10 +15,7 @@ use charliebot_store::metadata::{
 use charliebot_store::run_records::{
   self, RunKind, RunOutcome, RunOutcomeKind, RunRecord, SequenceRef,
 };
-use charliebot_store::session_fork::ElonePlaces;
-use charliebot_store::{
-  ChatEvent, ControlGuard, CreateTask, StoreError, StoreHookFuture, StoreResult, TaskCaller,
-};
+use charliebot_store::{ChatEvent, CreateTask, StoreError, StoreResult, TaskCaller};
 use charliebot_tasks::completion::ArchiveAuthority;
 use charliebot_tasks::completion::TaskCompletion;
 use charliebot_tasks::dispatch::{
@@ -474,24 +458,6 @@ async fn reports_are_stable_recovered_and_wake_the_parent_dispatcher() {
   );
 }
 
-/// A source that listens to no chat place.
-struct NoPlaces;
-
-impl ElonePlaces for NoPlaces {
-  fn waiting_place_inputs(&self, _source_id: &str) -> StoreResult<HashSet<String>> {
-    Ok(HashSet::new())
-  }
-
-  fn move_places_locked<'a>(
-    &'a self,
-    _guard: &'a ControlGuard,
-    _source_id: &'a str,
-    _successor_id: &'a str,
-  ) -> StoreHookFuture<'a, ()> {
-    Box::pin(async { Ok(()) })
-  }
-}
-
 #[tokio::test]
 async fn elone_redelivers_a_subtree_close_report_before_the_source_closes() {
   let harness = Harness::new();
@@ -506,7 +472,7 @@ async fn elone_redelivers_a_subtree_close_report_before_the_source_closes() {
   completion.set_dispatcher(Arc::clone(&harness.dispatcher));
   harness
     .store
-    .elone_session(&source.id, 0, None, &NoPlaces, &*harness.dispatcher, &completion)
+    .elone_session(&source.id, 0, None, &InertHooks, &*harness.dispatcher, &completion)
     .await
     .unwrap();
 

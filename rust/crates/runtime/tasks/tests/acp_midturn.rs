@@ -10,8 +10,8 @@
 
 mod process_guard;
 
+use charliebot_store::test_doubles::{CopySessionAnchor, InertHooks};
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -38,13 +38,9 @@ use charliebot_services::templating::Templating;
 use charliebot_services::{Late, RuntimeHooks, RuntimeServices, StartupStop};
 use charliebot_shell_harness::write_executable;
 use charliebot_store::compact::CompactValue;
-use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, TaskType, UtcDateTime};
+use charliebot_store::metadata::{TaskProfile, TaskSpec, TaskType};
 use charliebot_store::run_records::{MIDTURN_INPUT_FIFO_NAME, MIDTURN_INPUT_LOG_NAME};
-use charliebot_store::{
-  AccountLabelKeeper, AnchorFieldReconciler, CreateTask, EmptyRuntimeEventHooks,
-  SequenceArchiveHook, SequenceBindingMover, SequenceListingFields, Store, StoreHookFuture,
-  StoreHooks, StoreResult, TaskCaller,
-};
+use charliebot_store::{CreateTask, EmptyRuntimeEventHooks, Store, StoreHooks, TaskCaller};
 use charliebot_tasks::dispatch::Dispatcher;
 use charliebot_tasks::execution::TaskExecutionAdapter;
 use charliebot_tasks::master_queue::MasterQueue;
@@ -66,76 +62,6 @@ thread_local! {
 fn register_test_antigravity(reg: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
   let host = TEST_HOST.with(|slot| slot.borrow().clone().expect("TEST_HOST set before register"));
   charliebot_backends::drivers::antigravity::register_with_host(reg, host)
-}
-
-#[derive(Default)]
-struct TestHooks;
-
-impl AccountLabelKeeper for TestHooks {
-  fn record_account_label(
-    &self,
-    _meta: &mut SessionMetadata,
-    _label: Option<&str>,
-  ) -> StoreResult<bool> {
-    Ok(false)
-  }
-
-  fn account_label(&self, _meta: &SessionMetadata) -> Option<String> {
-    None
-  }
-}
-
-impl AnchorFieldReconciler for TestHooks {
-  fn reconcile(&self, disk: &SessionMetadata, attempted: &mut SessionMetadata) -> StoreResult<()> {
-    attempted.cc_session_id = disk.cc_session_id.clone();
-    attempted.cc_session_started_at = disk.cc_session_started_at;
-    attempted.native_backend = disk.native_backend.clone();
-    Ok(())
-  }
-}
-
-impl SequenceArchiveHook for TestHooks {
-  fn on_archive<'a>(&'a self, _session_id: &'a str) -> StoreHookFuture<'a, ()> {
-    Box::pin(async { Ok(()) })
-  }
-}
-
-impl SequenceBindingMover for TestHooks {
-  fn move_bindings<'a>(
-    &'a self,
-    _source_session_id: &'a str,
-    _new_session_id: &'a str,
-  ) -> StoreHookFuture<'a, bool> {
-    Box::pin(async { Ok(false) })
-  }
-}
-
-impl SequenceListingFields for TestHooks {
-  fn owns_session(&self, _meta: &SessionMetadata) -> bool {
-    false
-  }
-
-  fn listing_fields(
-    &self,
-    _session_ids: &[String],
-    _now: UtcDateTime,
-  ) -> StoreResult<HashMap<String, Map<String, Value>>> {
-    Ok(HashMap::new())
-  }
-
-  fn sequence_subtree_roots(
-    &self,
-    _metas: &[Arc<SessionMetadata>],
-  ) -> StoreResult<HashMap<String, String>> {
-    Ok(HashMap::new())
-  }
-
-  fn view_subtree_roots(
-    &self,
-    _metas: &[Arc<SessionMetadata>],
-  ) -> StoreResult<HashMap<String, HashMap<String, String>>> {
-    Ok(HashMap::new())
-  }
 }
 
 fn agy_option(model: &str) -> BackendOption {
@@ -276,13 +202,13 @@ impl AcpStack {
     charliebot_tasks::register(&mut registry, &late_tasks)?;
     registry.add_page_package("runtime.tasks")?;
     let registry = Arc::new(registry);
-    let hooks = Arc::new(TestHooks);
+    let hooks = Arc::new(InertHooks);
     let store = Arc::new(Store::new(
       (*cfg).clone(),
       registry.metadata_slots(),
       StoreHooks {
         account_labels: Some(hooks.clone()),
-        anchor_reconciler: Some(hooks.clone()),
+        anchor_reconciler: Some(Arc::new(CopySessionAnchor)),
         sequence_listing: Some(hooks.clone()),
         sequence_archive: Some(hooks.clone()),
         sequence_binding_mover: Some(hooks),

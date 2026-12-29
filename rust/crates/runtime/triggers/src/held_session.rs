@@ -556,7 +556,7 @@ fn dispatch(shared: &StdMutex<State>, host: &str, end: HeldEnd) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
   use std::sync::atomic::{AtomicUsize, Ordering};
 
   use super::*;
@@ -580,7 +580,7 @@ mod tests {
     std::process::Command::new("sleep").arg("600").spawn().expect("spawn a sleeper")
   }
 
-  fn end_sleeper(mut child: std::process::Child) {
+  pub(crate) fn end_sleeper(mut child: std::process::Child) {
     child.kill().expect("kill the sleeper");
     child.wait().expect("reap the sleeper");
   }

@@ -16,7 +16,7 @@ test-interleave = []
 # The task-execution stack that this crate's integration tests and `charliebot-improve` run against. Off by default;
 # only test dev-dependencies turn it on, so a production build compiles none of the fake backends, scripts or
 # temporary homes.
-test-fixtures = ["charliebot-core/test-support", "dep:charliebot-shell-harness", "dep:tempfile", "dep:tower"]
+test-fixtures = ["charliebot-core/test-support", "charliebot-store/test-hooks", "dep:charliebot-shell-harness", "dep:tempfile", "dep:tower"]
 
 [dependencies]
 anyhow.workspace = true

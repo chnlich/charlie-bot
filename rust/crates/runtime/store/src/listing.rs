@@ -561,7 +561,8 @@ mod tests {
   use super::*;
   use crate::StoreHooks;
   use crate::metadata::TaskProfile;
-  use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
+  use crate::store::test_support::probe_slots as slots;
+  use crate::test_doubles::InertHooks;
   use serde_json::json;
   use std::sync::Arc;
   use std::sync::atomic::{AtomicUsize, Ordering};
@@ -654,18 +655,6 @@ mod tests {
     }
   }
 
-  fn slots() -> Vec<MetadataSlot> {
-    vec![MetadataSlot {
-      owner: "probe",
-      on: MetadataFile::Session,
-      after: Some("group"),
-      fields: vec![
-        SlotField { name: "probe_note", default: Value::Null },
-        SlotField { name: "probe_count", default: json!(0) },
-      ],
-    }]
-  }
-
   fn test_store(home: &std::path::Path) -> Store {
     let cfg =
       charliebot_core::config::load_config(home, &charliebot_core::config::ConfigSchema::default())
@@ -678,8 +667,8 @@ mod tests {
         anchor_reconciler: Some(Arc::new(Anchors)),
         sequence_listing: Some(Arc::new(Sequence)),
         runtime_events: Some(Arc::new(crate::hooks::EmptyRuntimeEventHooks)),
-        sequence_archive: Some(Arc::new(crate::store::test_support::SequenceArchive)),
-        sequence_binding_mover: Some(Arc::new(crate::store::test_support::BindingMover)),
+        sequence_archive: Some(Arc::new(InertHooks)),
+        sequence_binding_mover: Some(Arc::new(InertHooks)),
       },
     )
     .unwrap()
@@ -698,8 +687,8 @@ mod tests {
         anchor_reconciler: Some(Arc::new(Anchors)),
         sequence_listing: Some(Arc::new(CountingSequence(Arc::clone(&builds)))),
         runtime_events: Some(Arc::new(crate::hooks::EmptyRuntimeEventHooks)),
-        sequence_archive: Some(Arc::new(crate::store::test_support::SequenceArchive)),
-        sequence_binding_mover: Some(Arc::new(crate::store::test_support::BindingMover)),
+        sequence_archive: Some(Arc::new(InertHooks)),
+        sequence_binding_mover: Some(Arc::new(InertHooks)),
       },
     )
     .unwrap();

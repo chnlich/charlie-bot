@@ -15,6 +15,8 @@
 #[allow(dead_code)]
 mod process_guard;
 
+mod fakes;
+use fakes::{DEVIN_HOST, register_test_devin};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
@@ -1895,19 +1897,6 @@ const FAKE_DEVIN: &str = include_str!("../../../backends/all/tests/fixtures/fake
 /// The recorded incident: devin's `cognition.ai/retryable` rate-limit rejection with a 22-second reset, as the ACP
 /// session/prompt error object carries it.
 const DEVIN_INCIDENT: &str = r#"{"code":-32000,"message":"Reached free model rate limit. Upgrade to Max for higher limits, or switch to a different model. Your limit will reset in 22 seconds.","data":{"cognition.ai/errorKind":"unavailable","cognition.ai/retryable":true}}"#;
-
-thread_local! {
-  /// The fake Devin host of the next `test.devin` registration. The test sets it just before registering, on the
-  /// thread that registers.
-  static DEVIN_HOST: RefCell<Option<CliHost>> = const { RefCell::new(None) };
-}
-
-fn register_test_devin(registry: &mut RuntimeHooks) -> Result<(), HookError> {
-  let host = DEVIN_HOST
-    .with(|cell| cell.borrow_mut().take())
-    .expect("the test sets the fake Devin host before registering");
-  charliebot_backends::drivers::devin::register_with_host(registry, host)
-}
 
 /// The JSON-RPC error object of a devin turn that hit a temporary gateway outage, as the incident's session recorded it.
 const DEVIN_TEMPORARY: &str = r#"{"code":-32000,"message":"API Error: litellm.ServiceUnavailableError: Vertex_ai_betaException - UNAVAILABLE - The service is currently unavailable."}"#;

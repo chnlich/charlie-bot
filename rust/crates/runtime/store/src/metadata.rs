@@ -1078,20 +1078,9 @@ fn place_slot(output: &mut Map<String, Value>, extras: &Map<String, Value>, slot
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::store::test_support::probe_slots as sample_slots;
   use charliebot_core::metadata_slot::SlotField;
   use serde_json::json;
-
-  fn sample_slots() -> Vec<MetadataSlot> {
-    vec![MetadataSlot {
-      owner: "probe",
-      on: MetadataFile::Session,
-      after: Some("group"),
-      fields: vec![
-        SlotField { name: "probe_note", default: Value::Null },
-        SlotField { name: "probe_count", default: json!(0) },
-      ],
-    }]
-  }
 
   #[test]
   fn round_ratings_preserve_order_when_set_and_readded() {

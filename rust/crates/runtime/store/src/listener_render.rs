@@ -72,20 +72,8 @@ pub(crate) fn render_listener<E: EventFields>(event: &E, departure: bool) -> Sto
 
 #[cfg(test)]
 mod tests {
-  use charliebot_core::config::BackendsConfig;
+  use crate::store::test_support::frames_of;
   use serde_json::{Value, json};
-
-  use crate::aggregator::MessageAggregator;
-
-  fn frames_of(events: &[Value]) -> Vec<Value> {
-    let mut aggregator = MessageAggregator::new(0, false, BackendsConfig::default());
-    let mut frames = Vec::new();
-    for event in events {
-      frames.extend(aggregator.feed(event).unwrap());
-    }
-    frames.extend(aggregator.flush_pending());
-    frames
-  }
 
   #[test]
   fn a_listener_event_renders_the_fields_the_page_draws_from() {

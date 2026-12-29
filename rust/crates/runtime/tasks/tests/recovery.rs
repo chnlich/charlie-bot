@@ -12,6 +12,9 @@ mod recovery_support;
 #[path = "recovery/stop_begun.rs"]
 mod stop_begun;
 
+use charliebot_tasks::test_support::recovery_support::{
+  events_script, result_script, script_run_spec,
+};
 use std::any::Any;
 use std::collections::HashSet;
 use std::os::unix::process::CommandExt;
@@ -72,14 +75,6 @@ const TEST_DEADLINE: Duration = Duration::from_secs(120);
 /// The stop request a node that closed before its queued run settles it with (`closed_task_stop_request_id`).
 fn closed_task_stop(run_id: &str) -> String {
   format!("closed-task:{run_id}")
-}
-
-fn script_run_spec() -> TaskSpec {
-  TaskSpec {
-    goal: task_spec_markdown("synthetic worker task"),
-    task_type: Some(TaskType::ScriptRun),
-    ..TaskSpec::default()
-  }
 }
 
 #[test]
@@ -2284,16 +2279,6 @@ fn result_429() -> Value {
   json!({"type": event_types::RESULT, "is_error": true, "api_error_status": 429, "result": RESULT_429})
 }
 
-/// A process script that prints each event as one JSON line and exits with `code`.
-fn events_script(events: &[Value], code: i32) -> String {
-  let mut lines: Vec<String> = events
-    .iter()
-    .map(|event| format!("printf '%s\\n' '{}'", event.to_string().replace('\'', r"'\''")))
-    .collect();
-  lines.push(format!("exit {code}"));
-  lines.join("\n")
-}
-
 /// The pool a pool-chosen ending case runs its worker on.
 const AUTO_POOL_ID: &str = "auto";
 
@@ -3229,12 +3214,6 @@ fn closes_of(stack: &Stack, session_id: &str) -> anyhow::Result<usize> {
       .filter(|event| event["type"].as_str() == Some("task_closed"))
       .count(),
   )
-}
-
-/// A result event the scripted test backend translates as a successful terminal event.
-fn result_script(summary: &str) -> String {
-  let event = json!({"type": "result", "subtype": "success", "result": summary});
-  format!("printf '%s\\n' '{}'", serde_json::to_string(&event).expect("JSON event serializes"))
 }
 
 #[tokio::test]

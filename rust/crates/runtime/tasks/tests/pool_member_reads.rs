@@ -2,12 +2,10 @@
 //! member whose state reads, and a pool whose every member is unreadable ends the turn with the no-selectable-member
 //! message that names each member and its cause.
 
+use charliebot_tasks::test_support::recovery_support::{scripted_process, settle, subscription};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
-use charliebot_core::config::{
-  BackendOption, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember,
-};
+use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolConfig, PoolMember};
 use charliebot_core::event_types;
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_services::account_usage::{
@@ -16,9 +14,9 @@ use charliebot_services::account_usage::{
 use charliebot_services::backend::Env;
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
-use charliebot_store::run_records::{self, RunOutcomeKind, RunRecord};
-use charliebot_tasks::test_support::recovery_support::{BACKEND_TYPE, Stack, script_option};
-use serde_json::{Value, json};
+use charliebot_store::run_records::RunOutcomeKind;
+use charliebot_tasks::test_support::recovery_support::{BACKEND_TYPE, Stack};
+use serde_json::json;
 
 type PackageRegistration = (&'static str, fn(&mut RuntimeHooks) -> Result<(), HookError>);
 
@@ -26,14 +24,6 @@ const MEMBER_A: &str = "member-a";
 const MEMBER_B: &str = "member-b";
 /// The id of the pool these tests' sessions run on.
 const AUTO_POOL_ID: &str = "auto";
-
-/// The bound every wait in this file uses, as the failover tests' bound.
-const TEST_DEADLINE: Duration = Duration::from_secs(120);
-
-/// A scripted option billed as a subscription, the billing the pool's members have.
-fn subscription(id: &str, script: &str) -> BackendOption {
-  BackendOption { billing: Some(PoolBilling::Subscription), ..script_option(id, script) }
-}
 
 fn auto_set() -> PoolConfig {
   PoolConfig {
@@ -45,12 +35,6 @@ fn auto_set() -> PoolConfig {
     ],
     visible: true,
   }
-}
-
-/// One scripted process that prints `events` and exits with `exit_code`.
-fn scripted_process(events: &[Value], exit_code: i32) -> String {
-  let lines = events.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
-  format!("cat <<'CB_EVENTS'\n{lines}\nCB_EVENTS\nexit {exit_code}\n")
 }
 
 /// A script whose one run prints a successful result.
@@ -202,26 +186,6 @@ async fn dispatch_turn(stack: &Stack, session_id: &str) -> anyhow::Result<()> {
     .await?;
   stack.dispatch.dispatch_pending(session_id).await?;
   Ok(())
-}
-
-/// Wait until every registered run has a terminal fact.
-async fn settle(stack: &Stack, session_id: &str) -> anyhow::Result<Vec<RunRecord>> {
-  let deadline = Instant::now() + TEST_DEADLINE;
-  loop {
-    let events = stack.run_events(session_id)?;
-    let runs = stack.run_records(session_id)?;
-    let open = runs
-      .iter()
-      .map(|run| run_records::terminal_outcome(&events, &run.id))
-      .collect::<charliebot_store::StoreResult<Vec<_>>>()?
-      .into_iter()
-      .any(|outcome| outcome.is_none());
-    if !open && !runs.is_empty() {
-      return Ok(runs);
-    }
-    anyhow::ensure!(Instant::now() < deadline, "the session's runs did not settle");
-    tokio::time::sleep(Duration::from_millis(2)).await;
-  }
 }
 
 /// A pool whose first member's usage cannot be read still answers: the turn runs on the second member.

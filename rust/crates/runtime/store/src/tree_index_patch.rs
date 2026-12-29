@@ -498,6 +498,7 @@ fn indexed_task_state<'a>(index: &'a TreeIndex, session_id: &str) -> Option<&'a 
 
 #[cfg(test)]
 pub(crate) mod tests {
+  use crate::test_doubles::InertHooks;
   use std::fs;
   use std::sync::Barrier;
   use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
@@ -511,21 +512,8 @@ pub(crate) mod tests {
   use crate::control_events::{self, ACTOR_USER, archived_close_event};
   use crate::metadata::{TaskProfile, UtcDateTime};
   use crate::task_tree::tests::{append, create_node, make_store};
-  use crate::task_tree::{PatchTask, StructuralBlockers, TaskCaller};
+  use crate::task_tree::{PatchTask, TaskCaller};
   use crate::tree_index_flight_state::TreeIndexFlight;
-
-  /// Structural guards that never block: the reparent and archive checks have nothing pending to report.
-  struct NoBlockers;
-
-  impl StructuralBlockers for NoBlockers {
-    fn pending_input_blockers(&self, _session_id: &str) -> StoreResult<Vec<String>> {
-      Ok(Vec::new())
-    }
-
-    fn undelivered_report_blockers(&self, _session_id: &str) -> StoreResult<Vec<String>> {
-      Ok(Vec::new())
-    }
-  }
 
   /// The index the store serves now, read through the same path a reader takes.
   pub(crate) fn served_index(store: &Store) -> Arc<TreeIndex> {
@@ -617,7 +605,7 @@ pub(crate) mod tests {
     served_index(&store);
     let warm = store.task_tree_index_build_count();
 
-    store.patch_task(&b.id, reparent(&c.id), TaskCaller::Operator, &NoBlockers).await.unwrap();
+    store.patch_task(&b.id, reparent(&c.id), TaskCaller::Operator, &InertHooks).await.unwrap();
     let patched = served_index(&store);
     assert_eq!(store.task_tree_index_build_count(), warm, "the reparent patches the cached index");
     assert!(!patched.children.get(&Some(a.id.clone())).is_some_and(|ids| ids.contains(&b.id)));
@@ -674,7 +662,7 @@ pub(crate) mod tests {
       node_prompt: Some(Some("a node-level prompt".to_string())),
       approver: None,
     };
-    store.patch_task(&a.id, node_prompt, TaskCaller::Operator, &NoBlockers).await.unwrap();
+    store.patch_task(&a.id, node_prompt, TaskCaller::Operator, &InertHooks).await.unwrap();
     store.update_thinking_state(&a.id, UtcDateTime::now()).await.unwrap();
     store.refresh_tree_index_input(&a.id).unwrap();
     let generation = store.task_tree_generation.load(AtomicOrdering::Acquire);

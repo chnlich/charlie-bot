@@ -93,49 +93,13 @@ mod tests {
   use super::*;
   use crate::event_types::stored_form;
   use crate::store::test_support::make_test_store;
-  use crate::{RunKind, RunOutcome, RunOutcomeKind};
+  use crate::test_doubles::blank_run_record as run_record;
+  use crate::{RunOutcome, RunOutcomeKind};
   use nix::errno::Errno;
   use serde_json::json;
 
   fn os_error_text(errno: i32) -> String {
     io::Error::from_raw_os_error(errno).to_string()
-  }
-
-  fn run_record(session_id: &str, run_id: &str) -> RunRecord {
-    RunRecord {
-      charliebot_home: None,
-      id: run_id.to_string(),
-      session_id: session_id.to_string(),
-      kind: RunKind::Work,
-      input_event_ids: Vec::new(),
-      task_spec_hash: None,
-      task_spec_ref: None,
-      prompt_snapshot_ref: None,
-      retry_of_run_id: None,
-      review_of_run_id: None,
-      backend: None,
-      model: None,
-      native_session_id: None,
-      pid: None,
-      pid_start: None,
-      started_at: None,
-      ended_at: None,
-      exit_code: None,
-      error: None,
-      repo_path: None,
-      base_branch: None,
-      branch_name: None,
-      worktree_path: None,
-      work_commits: None,
-      review_start_sha: None,
-      force_push_start_sha: None,
-      sequence_ref: None,
-      raw_log_ref: None,
-      events_ref: None,
-      result_ref: None,
-      claimed_at: None,
-      held_since: None,
-    }
   }
 
   #[tokio::test]

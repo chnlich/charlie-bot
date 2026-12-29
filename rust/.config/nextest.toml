@@ -108,9 +108,11 @@ path = "junit.xml"
 # runner creates the round cgroup before it starts the round's scope (remote-runner.sh), and the boundary refuses that
 # mkdir (dev/improve/round-cgroup.sh). A round's end then reads the round cgroup's cgroup.procs, which only a real cgroup
 # has. The review test that outlives its agent makes a real cgroup itself, and the real-boundary test runs the real
-# sandbox on its fixed /tmp paths and reads a real cgroup. The charliebot-agents tests below make a session cgroup. A
-# round never starts an excluded test, and no test checks its environment to pass. The integration profile does not
-# inherit this filter, so Integration runs every ignored test.
+# sandbox on its fixed /tmp paths and reads a real cgroup. The charliebot-agents tests below make a session cgroup.
+# So do the listed tests of the other crates: a foreground call makes a session or call cgroup, a landing places its
+# wake in the task session's cgroup, and the completion test makes a worker's cgroup. A round never starts an excluded
+# test, and no test checks its environment to pass. The integration profile does not inherit this filter, so
+# Integration runs every ignored test.
 [profile.improve-round]
 inherits = "integration"
 # Improve rounds can use every CPU on the build host.
@@ -124,6 +126,45 @@ not (package(=charliebot-agents) and (
   test(=transport::spawn::tests::claude_one_shot_applies_nice_and_session_cgroup_before_exec) or
   test(=spawn_lands_in_the_agents_slice_with_its_oom_priority)
 )) and
+not (binary_id(=charliebot-cli::foreground_call) and not test(=a_guard_start_failure_is_reported_to_the_server)) and
+not (binary_id(=charliebot-cli::land) and (
+  test(=a_change_to_web_tests_lands_without_demo_view_or_screenshots) or
+  test(=a_commit_message_events_view_naming_a_session_the_live_server_knows_lands_with_its_trailer) or
+  test(=a_commit_message_marked_events_view_naming_a_session_the_live_server_does_not_know_lands_with_its_marker) or
+  test(=a_commit_message_marked_view_naming_a_session_the_live_server_does_not_know_lands_with_its_marker) or
+  test(=a_gated_landing_that_main_overtakes_ends_with_its_pr_closed) or
+  test(=a_hook_refused_base_push_fails_on_the_first_round_with_the_hooks_message) or
+  test(=a_landing_in_a_repo_with_a_workflow_and_no_required_list_reads_no_check_run) or
+  test(=a_landing_leaves_another_branchs_pr_alone_when_the_list_ignores_the_head_filter) or
+  test(=a_landing_on_a_non_github_origin_lands_and_calls_no_gh) or
+  test(=a_main_push_whose_answer_was_lost_is_not_written_again) or
+  test(=a_merge_branch_whose_base_moved_lands_as_one_commit_on_the_base) or
+  test(=a_moved_head_on_a_retired_review_record_lands_as_usual) or
+  test(=a_multi_commit_merge_lands_without_rewriting_history) or
+  test(=a_pr_that_turns_draft_while_queued_is_refused_by_its_wake) or
+  test(=a_queued_landing_run_for_a_sha_the_record_does_not_name_is_refused) or
+  test(=a_queued_merge_run_that_outlives_a_switch_re_executes_on_the_release_that_current_names) or
+  test(=a_rebased_landing_closes_the_pr_whose_head_it_never_pushed) or
+  test(=a_repair_past_the_last_fix_round_lands_as_usual) or
+  test(=a_review_run_whose_work_run_delivered_a_commit_lands) or
+  test(=a_server_error_on_listing_the_task_prs_is_tried_again_and_the_change_lands_once) or
+  test(=a_server_error_on_marking_the_pr_ready_is_tried_again_and_the_change_lands_once) or
+  test(=a_single_merge_lands_with_both_parents) or
+  test(=a_squashed_web_change_with_supplementary_sizes_keeps_the_view_trailer_of_its_first_commit_once) or
+  test(=a_stale_open_pr_is_updated_to_the_resolved_title_and_body) or
+  test(=a_timed_out_fetch_of_the_task_branch_is_tried_again_and_the_change_lands) or
+  test(=a_timed_out_task_branch_push_that_reached_origin_is_not_pushed_again) or
+  test(=a_web_page_change_lands_with_demo_view_and_each_window_size_and_carries_the_view_trailer) or
+  test(=a_web_page_change_with_an_events_view_lands_and_carries_the_view_trailer) or
+  test(=explicit_title_and_body_file_override_the_commit_defaults) or
+  test(=landing_marks_its_draft_pr_ready_before_main_merges_it) or
+  test(=several_commits_land_as_one_commit_whose_tree_is_the_branch_head) or
+  test(=several_commits_land_with_explicit_title_and_body_file) or
+  test(=the_queued_landing_of_an_implement_review_run_lands_through_its_wake) or
+  test(=the_review_run_of_an_implement_task_lands_its_work_commit) or
+  test(=ungated_landing_accepts_but_does_not_use_explicit_pr_text)
+)) and
+not (binary_id(=charliebot-tasks::completion) and test(=worker_cancel_ends_a_detached_process_in_its_real_session_cgroup)) and
 not (binary_id(=charliebot-script-tests::improve_remote) and (
   test(=a_branch_force_pushed_on_origin_reads_local_only_when_the_clones_tracking_ref_still_names_its_tip) or
   test(=a_cached_member_cli_is_reused_without_a_download) or

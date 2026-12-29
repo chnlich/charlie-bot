@@ -595,7 +595,7 @@ async fn run_loop(
     crash_point::reach("reported", iteration).await;
 
     if judgment.validity.is_valid()
-      && target_check::reports_met(&judgment.report_path)
+      && target_check::round_reports_met(&judgment.report_path)
       && !launcher.stopped()?
     {
       let end =

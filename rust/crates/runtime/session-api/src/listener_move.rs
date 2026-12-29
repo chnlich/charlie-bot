@@ -6,8 +6,9 @@
 //! [`settle`] records `listener_moved` in the old session, and once that record is on disk it changes the session the
 //! listener file names (the label and read points stay) and records the new session's side. No step waits for the disk
 //! under the control lock, and between the copies and the record an [`InputHold`] keeps every round from claiming a moved
-//! message. An event is announced only once it is on disk. The wakes are cancelled and armed after the locks are free,
-//! since the trigger manager takes its own locks.
+//! message. An event is announced only once it is on disk. The wakes are cancelled and armed with the control lock free,
+//! since the trigger manager takes its own locks. The wake of the session that takes a place is armed while the caller
+//! still holds that session's lock, so no elone or archive closes the session before it has the wake.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Display;

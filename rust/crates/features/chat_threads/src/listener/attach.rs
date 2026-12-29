@@ -200,6 +200,17 @@ pub async fn attach(
       (None, 0)
     }
   };
+  // The target's wake is armed under the locks: an elone or an archive of the target takes its lock, and an archived
+  // session refuses a wake.
+  // The place has already moved, so finish the source's cleanup even if the target wake fails.
+  let wake_result = async {
+    if moved_count > 0 {
+      listener_move::cancel_wakes(handles, session_id, platform.wake_prefix()).await?;
+      return listener_move::arm_wake(handles, session_id, &platform.wake_label()).await;
+    }
+    Ok(())
+  }
+  .await;
   drop(locks);
 
   if let Some(from) = &moved_from {
@@ -212,10 +223,7 @@ pub async fn attach(
   if let Some(from) = &moved_from {
     mark_sidebar_dirty(from);
   }
-  if moved_count > 0 {
-    listener_move::cancel_wakes(handles, session_id, platform.wake_prefix()).await?;
-    listener_move::arm_wake(handles, session_id, &platform.wake_label()).await?;
-  }
+  wake_result?;
   Ok(json!({
     "listener": AttachedListener { platform: name, place: &place.key, label: &place.label },
     "moved_from": moved_from,

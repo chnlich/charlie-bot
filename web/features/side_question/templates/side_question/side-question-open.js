@@ -45,7 +45,7 @@
     // A phone row has its own shorter wording of the disabled label; CSS shows one of the two.
     rowButton.querySelector('span').innerHTML = rowButton.disabled
       ? '<span class="ask-aside-long">Ask aside · not on this model</span>'
-        + '<span class="ask-aside-short">No aside on this model</span>'
+        + '<span class="ask-aside-short">No aside here</span>'
       : 'Ask aside';
     if (!usable) selectionButton.classList.add('hidden');
     else if (!was) placeSelectionButton();

@@ -98,15 +98,21 @@ struct Rates {
 }
 
 impl Rates {
-  /// The USD of `tokens` at these rates. A category the request uses with no rate is an error naming `model`.
-  fn usd(self, model: &str, tokens: &TokenCounts) -> Result<f64, PriceError> {
+  /// `tokens` at these rates, in millionths of a USD: input, cache read, output, five-minute and one-hour cache write.
+  /// A category the request uses with no rate is an error naming `model`.
+  fn charges(self, model: &str, tokens: &TokenCounts) -> Result<[f64; 5], PriceError> {
     let write_5m = tokens.cache_write - tokens.cache_write_1h;
-    let dollars = tokens.input * self.input
-      + tokens.cache_read * self.cache_read
-      + tokens.output * self.output
-      + charge(model, "cache write", write_5m, self.cache_write)?
-      + charge(model, "one-hour cache write", tokens.cache_write_1h, self.cache_write_1h)?;
-    Ok(dollars / 1_000_000.0)
+    Ok([
+      tokens.input * self.input,
+      tokens.cache_read * self.cache_read,
+      tokens.output * self.output,
+      charge(model, "cache write", write_5m, self.cache_write)?,
+      charge(model, "one-hour cache write", tokens.cache_write_1h, self.cache_write_1h)?,
+    ])
+  }
+
+  fn usd(self, model: &str, tokens: &TokenCounts) -> Result<f64, PriceError> {
+    Ok(self.charges(model, tokens)?.iter().sum::<f64>() / 1_000_000.0)
   }
 }
 
@@ -144,8 +150,20 @@ impl ListPrice {
   /// The USD of one request's `tokens` at this row's rates. The request's prompt picks the long-prompt tier when the row
   /// has one and the prompt is over its threshold. A category the request uses with no rate is an error.
   pub fn usd(&self, tokens: TokenCounts) -> Result<f64, PriceError> {
+    self.request_rates(&tokens).usd(self.model, &tokens)
+  }
+
+  /// The USD of `tokens` by kind: input, cache read, cache write and output. A `whole` run row takes the rates of
+  /// [`Self::base_usd`], and one request those of [`Self::usd`].
+  pub fn usd_by_kind(&self, tokens: TokenCounts, whole: bool) -> Result<[f64; 4], PriceError> {
+    let rates = if whole { self.base() } else { self.request_rates(&tokens) };
+    let [input, cache_read, output, write_5m, write_1h] = rates.charges(self.model, &tokens)?;
+    Ok([input, cache_read, write_5m + write_1h, output].map(|charge| charge / 1_000_000.0))
+  }
+
+  fn request_rates(&self, tokens: &TokenCounts) -> Rates {
     let prompt = tokens.input + tokens.cache_read + tokens.cache_write;
-    let rates = match &self.long_prompt {
+    match &self.long_prompt {
       Some(tier) if prompt > tier.above_tokens => Rates {
         input: tier.input,
         cache_read: tier.cache_read,
@@ -154,8 +172,7 @@ impl ListPrice {
         output: tier.output,
       },
       _ => self.base(),
-    };
-    rates.usd(self.model, &tokens)
+    }
   }
 }
 

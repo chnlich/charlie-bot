@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
-use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, anyhow, bail};
+use anyhow::{Context, bail};
+use charliebot_core::event_types::INPUT_EVENT_IDS;
 use charliebot_core::list_price::TokenCounts;
 use charliebot_core::run_kind::RunKind;
 use charliebot_store::layout;
@@ -21,6 +21,7 @@ use serde_json::Value;
 
 use crate::UsageLedger;
 use crate::calendar::Week;
+use crate::capture::subdirs;
 use crate::record_id;
 
 use super::attribution::{Attributor, call_id_of};
@@ -35,39 +36,29 @@ pub(crate) fn extract(home: &Path, window: &Window) -> anyhow::Result<ExtractedD
 
 fn read_sessions(home: &Path) -> anyhow::Result<BTreeMap<String, SessionMeta>> {
   let root = charliebot_core::config::sessions_dir_in(home);
+  let directories =
+    subdirs(&root)?.with_context(|| format!("no sessions directory {}", root.display()))?;
   let mut sessions = BTreeMap::new();
-  for entry in
-    fs::read_dir(&root).with_context(|| format!("listing sessions in {}", root.display()))?
-  {
-    let entry = entry.with_context(|| format!("reading an entry in {}", root.display()))?;
-    if !entry.file_type()?.is_dir() {
+  for directory in directories {
+    let path = layout::metadata_path(&directory);
+    if !path.is_file() {
       continue;
     }
-    let directory = entry.path();
-    let metadata_path = directory.join(charliebot_core::metadata_slot::METADATA_FILE_NAME);
-    if !metadata_path.is_file() {
-      continue;
-    }
-    let value = read_metadata_value(&metadata_path)
-      .with_context(|| format!("reading {}", metadata_path.display()))?;
-    let folder_id = entry
-      .file_name()
-      .into_string()
-      .map_err(|_| anyhow!("session directory name is not UTF-8"))?;
-    let id = string_field(&value, "id").unwrap_or(folder_id.as_str()).to_string();
-    let profile = string_field(&value, "profile").unwrap_or("").to_string();
-    let task_type =
-      value.get("task").and_then(|task| string_field(task, TASK_TYPE_FIELD)).map(str::to_string);
-    let scheduled_task = string_field(&value, SCHEDULED_TASK);
-    let created_at = timestamp_field(&value, CREATED_AT_FIELD, &metadata_path)?;
-    let scheduled =
-      scheduled_task.is_some() || value.get(SCHEDULE_CRON).and_then(Value::as_str).is_some();
-    let job_name = job_name_of(&value, scheduled_task);
-    let parent_id = string_field(&value, TASK_PARENT_ID_FIELD).map(str::to_string);
-    sessions.insert(
-      id.clone(),
-      SessionMeta { id, parent_id, profile, task_type, scheduled, job_name, created_at },
-    );
+    let value =
+      read_metadata_value(&path).with_context(|| format!("reading {}", path.display()))?;
+    let scheduled_task = value[SCHEDULED_TASK].as_str();
+    let folder = directory.file_name().unwrap_or_default().to_string_lossy();
+    let id = value["id"].as_str().unwrap_or(&folder).to_string();
+    let session = SessionMeta {
+      id: id.clone(),
+      parent_id: text(&value, TASK_PARENT_ID_FIELD),
+      profile: text(&value, "profile").unwrap_or_default(),
+      task_type: text(&value["task"], TASK_TYPE_FIELD),
+      scheduled: scheduled_task.is_some() || value[SCHEDULE_CRON].is_string(),
+      job_name: job_name_of(&value, scheduled_task),
+      created_at: timestamp_field(&value, CREATED_AT_FIELD, &path)?,
+    };
+    sessions.insert(id, session);
   }
   Ok(sessions)
 }
@@ -99,24 +90,13 @@ fn read_runs(
   let mut runs = BTreeMap::new();
   for session in sessions.values() {
     let run_root = layout::runs_dir(&root.join(&session.id));
-    let entries = match fs::read_dir(&run_root) {
-      Ok(entries) => entries,
-      Err(error) if error.kind() == ErrorKind::NotFound => continue,
-      Err(error) => return Err(error).with_context(|| format!("listing {}", run_root.display())),
-    };
-    for entry in entries {
-      let entry = entry.with_context(|| format!("reading an entry in {}", run_root.display()))?;
-      if !entry.file_type()?.is_dir() {
-        continue;
-      }
-      let directory = entry.path();
-      let metadata_path = directory.join(RUN_METADATA_NAME);
-      if !metadata_present(&metadata_path)? {
-        continue;
-      }
-      let value = read_run_metadata(&metadata_path)
-        .with_context(|| format!("reading {}", metadata_path.display()))?;
-      let run = parse_run(&value, &metadata_path, directory)?;
+    for directory in subdirs(&run_root)?.unwrap_or_default() {
+      let path = directory.join(RUN_METADATA_NAME);
+      let value = match read_run_metadata(&path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => continue,
+        read => read.with_context(|| format!("reading {}", path.display()))?,
+      };
+      let run = parse_run(&value, &path, directory)?;
       if runs.insert(run.id.clone(), run).is_some() {
         bail!("run metadata contains a duplicate run id in {}", run_root.display());
       }
@@ -126,25 +106,21 @@ fn read_runs(
 }
 
 fn parse_run(value: &Value, path: &Path, directory: PathBuf) -> anyhow::Result<RunMeta> {
-  let id = required_string(value, "id", path)?;
-  let session_id = required_string(value, "session_id", path)?;
-  let kind_name = string_field(value, "kind").unwrap_or("work");
-  let kind = RunKind::parse(kind_name)
-    .ok_or_else(|| anyhow!("{} has unknown run kind {kind_name:?}", path.display()))?;
+  let required =
+    |key| text(value, key).with_context(|| format!("{} has no string {key}", path.display()));
+  let kind_name = value["kind"].as_str().unwrap_or("work");
   Ok(RunMeta {
-    id,
-    session_id,
-    kind,
-    input_count: value
-      .get(charliebot_core::event_types::INPUT_EVENT_IDS)
-      .and_then(Value::as_array)
-      .map_or(0, Vec::len),
+    id: required("id")?,
+    session_id: required("session_id")?,
+    kind: RunKind::parse(kind_name)
+      .with_context(|| format!("{} has unknown run kind {kind_name:?}", path.display()))?,
+    input_count: value[INPUT_EVENT_IDS].as_array().map_or(0, Vec::len),
     started_at: timestamp_field(value, STARTED_AT_FIELD, path)?,
     ended_at: timestamp_field(value, ENDED_AT_FIELD, path)?,
-    exit_code: value.get(EXIT_CODE_FIELD).and_then(Value::as_i64).map(|code| code as i32),
-    retry_of: string_field(value, RETRY_OF_RUN_ID_FIELD).map(str::to_string),
-    review_of: string_field(value, REVIEW_OF_RUN_ID_FIELD).map(str::to_string),
-    native_session_id: string_field(value, NATIVE_SESSION_ID_FIELD).map(str::to_string),
+    exit_code: value[EXIT_CODE_FIELD].as_i64().map(|code| code as i32),
+    retry_of: text(value, RETRY_OF_RUN_ID_FIELD),
+    review_of: text(value, REVIEW_OF_RUN_ID_FIELD),
+    native_session_id: text(value, NATIVE_SESSION_ID_FIELD),
     directory,
   })
 }
@@ -166,128 +142,68 @@ fn read_usage(
   if agg_ready.as_deref() != Some("1") {
     bail!("usage ledger aggregates are not ready; capture usage before scanning");
   }
-  let first_utc_day = Week::utc_day(window.lookback_start);
-  let last_utc_day = Week::utc_day(window.end);
-  let mut groups_statement = conn.prepare(
-    "SELECT DISTINCT source, model, account, kind FROM usage_agg WHERE day >= ?1 AND day <= ?2 ORDER BY kind, source, model, account",
-  )?;
-  let groups = groups_statement
-    .query_map(params![first_utc_day, last_utc_day], |row| {
-      Ok((
-        row.get::<_, String>(0)?,
-        row.get::<_, String>(1)?,
-        row.get::<_, String>(2)?,
-        row.get::<_, String>(3)?,
-      ))
-    })?
-    .collect::<rusqlite::Result<Vec<_>>>()?;
-  drop(groups_statement);
-  let query = format!(
-    "SELECT u.record_id, u.ts, u.in_fresh, u.cache_write, u.cache_write_1h, u.cache_read, u.in_unsplit, u.output, u.origin \
-     FROM usage u WHERE u.kind = ?1 AND u.source = ?2 AND u.model = ?3 AND u.account = ?4 \
-     AND u.ts >= ?5 AND u.ts < ?6 AND {} ORDER BY u.ts, u.record_id",
+  // The outer CROSS JOIN side names each group, so each group reads its own range of `usage_group_cover`.
+  let mut statement = conn.prepare(&format!(
+    "SELECT u.record_id, u.model, u.ts, u.origin, u.in_unsplit, \
+     u.in_fresh, u.cache_read, u.cache_write, u.cache_write_1h, u.output \
+     FROM (SELECT DISTINCT kind, source, model, account FROM usage_agg WHERE day >= ?1 AND day <= ?2) g \
+     CROSS JOIN usage u ON u.kind = g.kind AND u.source = g.source AND u.model = g.model AND u.account = g.account \
+     WHERE u.ts >= ?3 AND u.ts < ?4 AND {}",
     crate::sql::COUNTED_ROW
-  );
+  ))?;
+  let mut rows = statement.query(params![
+    Week::utc_day(window.lookback_start),
+    Week::utc_day(window.end),
+    Week::utc_text(window.lookback_start),
+    Week::utc_text(window.end)
+  ])?;
   let attributor = Attributor::new(runs, sessions);
   let mut calls = Vec::new();
-  for (source, model, account, kind) in groups {
-    let mut statement = conn.prepare(&query)?;
-    let rows = statement.query_map(
-      params![kind, source, model, account, window.lookback_utc(), window.end_utc()],
-      |row| {
-        Ok((
-          row.get::<_, String>(0)?,
-          row.get::<_, String>(1)?,
-          row.get::<_, f64>(2)?,
-          row.get::<_, f64>(3)?,
-          row.get::<_, Option<f64>>(4)?,
-          row.get::<_, f64>(5)?,
-          row.get::<_, f64>(6)?,
-          row.get::<_, f64>(7)?,
-          row.get::<_, String>(8)?,
-        ))
-      },
-    )?;
-    for row in rows {
-      let (
-        record_id,
-        stamp,
-        fresh,
-        cache_write,
-        cache_write_1h,
-        cache_read,
-        in_unsplit,
-        output,
-        origin,
-      ) = row?;
-      let timestamp: Timestamp =
-        stamp.parse().with_context(|| format!("parsing usage timestamp {stamp:?}"))?;
-      let (parts, priced) = price_parts(
-        &model,
-        TokenCounts {
-          input: fresh,
-          cache_read,
-          cache_write,
-          cache_write_1h: cache_write_1h.unwrap_or(0.0),
-          output,
-        },
-        in_unsplit,
-        record_id::is_whole(&record_id),
-      )
+  while let Some(row) = rows.next()? {
+    let record_id: String = row.get(0)?;
+    let model: String = row.get(1)?;
+    let stamp: String = row.get(2)?;
+    let timestamp: Timestamp =
+      stamp.parse().with_context(|| format!("parsing usage timestamp {stamp:?}"))?;
+    let counts = TokenCounts {
+      input: row.get(5)?,
+      cache_read: row.get(6)?,
+      cache_write: row.get(7)?,
+      cache_write_1h: row.get::<_, Option<f64>>(8)?.unwrap_or(0.0),
+      output: row.get(9)?,
+    };
+    let in_unsplit = row.get(4)?;
+    let (parts, priced) = price_parts(&model, counts, in_unsplit, record_id::is_whole(&record_id))
       .with_context(|| format!("pricing usage record {record_id}"))?;
-      let attribution = attributor.attribute(&record_id, &origin, timestamp);
-      let call_id = call_id_of(&record_id);
-      calls.push(UsageCall {
-        record_id,
-        call_id,
-        model: model.clone(),
-        timestamp,
-        day: crate::calendar::day_of_ts(&stamp)?,
-        counts: TokenCounts {
-          input: fresh,
-          cache_read,
-          cache_write,
-          cache_write_1h: cache_write_1h.unwrap_or(0.0),
-          output,
-        },
-        in_unsplit,
-        parts,
-        priced,
-        run_id: attribution.run_id,
-        session_id: attribution.session_id,
-        role: attribution.role,
-      });
-    }
+    let attribution = attributor.attribute(&record_id, &row.get::<_, String>(3)?, timestamp);
+    calls.push(UsageCall {
+      call_id: call_id_of(&record_id),
+      record_id,
+      model,
+      timestamp,
+      day: crate::calendar::day_of_ts(&stamp)?,
+      counts,
+      in_unsplit,
+      parts,
+      priced,
+      run_id: attribution.run_id,
+      session_id: attribution.session_id,
+      role: attribution.role,
+    });
   }
-  ledger.close()?;
   calls.sort_by(|left, right| {
     left.timestamp.cmp(&right.timestamp).then(left.record_id.cmp(&right.record_id))
   });
   Ok(calls)
 }
 
-fn metadata_present(path: &Path) -> anyhow::Result<bool> {
-  match fs::metadata(path) {
-    Ok(_) => Ok(true),
-    Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-    Err(error) => Err(error).with_context(|| format!("stating {}", path.display())),
-  }
-}
-
-fn string_field<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
-  value.get(key).and_then(Value::as_str)
-}
-
-fn required_string(value: &Value, key: &str, path: &Path) -> anyhow::Result<String> {
-  string_field(value, key)
-    .map(str::to_string)
-    .ok_or_else(|| anyhow!("{} has no string {key}", path.display()))
+fn text(value: &Value, key: &str) -> Option<String> {
+  value[key].as_str().map(str::to_string)
 }
 
 fn timestamp_field(value: &Value, key: &str, path: &Path) -> anyhow::Result<Option<Timestamp>> {
-  value
-    .get(key)
-    .and_then(Value::as_str)
+  value[key]
+    .as_str()
     .map(|text| text.parse().with_context(|| format!("parsing {key} in {}", path.display())))
     .transpose()
 }

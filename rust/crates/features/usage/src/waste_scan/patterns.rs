@@ -1,274 +1,230 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use anyhow::Context;
-use charliebot_core::list_price::TokenCounts;
+use charliebot_core::instance_zone;
+use charliebot_core::list_price::{self, TokenCounts};
 use charliebot_core::run_kind::RunKind;
-use charliebot_store::metadata::{TaskProfile, TaskType};
+use charliebot_store::metadata::{SCHEMA_VERSION_FIELD, TaskProfile, TaskType};
 use jiff::Timestamp;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::report::totals_json;
-use super::run_logs::{RunLogSummary, ToolClass, ToolResult, ToolUse};
+use super::run_logs::{RunLogSummary, ToolClass, ToolUse};
 use super::scheduled::Table;
 use super::types::{
-  Analysis, ExtractedData, RunMeta, UsageCall, Window, median, percentage, price_parts, ratio,
-  ratio_value, run_in_window,
+  ExtractedData, RunMeta, Window, costs_by, median, percentage, price_parts, ratio, run_in_window,
 };
+use crate::calendar::Week;
 
 const TOKENS_PER_TOOL_CHARACTER: f64 = 0.541;
 const TOKENS_PER_LAUNCH_CHARACTER: f64 = 0.4;
 const CONTINUING_PROMPT_TOKENS: f64 = 49_000.0;
 const MAX_NEW_PROMPT_TOKENS: f64 = 80_000.0;
 
+/// One model call of a run log, with its usage from the ledger when the ledger holds the call.
 #[derive(Clone)]
-struct ObservedCall {
-  id: String,
-  run_id: String,
-  session_id: String,
-  model: String,
-  kind: RunKind,
+struct ObservedCall<'a> {
+  log: &'a RunLogSummary<'a>,
+  id: &'a str,
+  model: &'a str,
   timestamp: Timestamp,
   day: String,
   counts: TokenCounts,
   usd: f64,
   prompt_tokens: f64,
-  native_key: String,
   subagent: bool,
-  tools: Vec<ToolUse>,
-  launch_prompt_chars: Option<usize>,
-  prompt_snapshot_chars: Option<f64>,
+  tools: &'a [ToolUse],
+  /// The context of its native session: a compaction or a sharply shorter prompt starts the next.
   segment: usize,
 }
 
-#[derive(Clone)]
-struct Example {
-  session: String,
-  run: String,
+struct Event<'a> {
+  run: &'a RunMeta,
   usd: f64,
   detail: String,
 }
 
-#[derive(Default)]
-struct PatternEvents {
-  values: Vec<Example>,
+/// Folds from +0.0: `Sum` over an empty f64 iterator yields -0.0, which the JSON snapshot keeps.
+fn sum(values: impl Iterator<Item = f64>) -> f64 {
+  values.fold(0.0, |total, value| total + value)
 }
 
-impl PatternEvents {
-  fn push(&mut self, session: &str, run: &str, usd: f64, detail: impl Into<String>) {
-    self.values.push(Example {
-      session: session.to_string(),
-      run: run.to_string(),
-      usd,
-      detail: detail.into(),
-    });
+fn events_json(events: &[Event], total_usd: f64) -> Value {
+  let cost = sum(events.iter().map(|event| event.usd));
+  let mut top = events.iter().collect::<Vec<_>>();
+  top.sort_by(|left, right| right.usd.total_cmp(&left.usd));
+  let mut sessions = BTreeMap::<&str, (f64, usize)>::new();
+  for event in events {
+    let (usd, count) = sessions.entry(&event.run.session_id).or_default();
+    *usd += event.usd;
+    *count += 1;
   }
-
-  /// Folds from +0.0: `Sum` over an empty f64 iterator yields -0.0, which the JSON snapshot keeps.
-  fn cost(&self) -> f64 {
-    self.values.iter().fold(0.0, |total, event| total + event.usd)
-  }
-
-  fn count(&self) -> usize {
-    self.values.len()
-  }
-
-  fn to_json(&self, total_usd: f64) -> Value {
-    let cost = self.cost();
-    let mut top = self.values.clone();
-    top.sort_by(|left, right| right.usd.total_cmp(&left.usd));
-    let top = top
-      .into_iter()
-      .take(5)
-      .map(|event| {
-        json!({
-          "session": event.session,
-          "run": event.run,
-          "usd": event.usd,
-          "count": 1,
-          "detail": event.detail,
-        })
+  let mut sessions = sessions.into_iter().collect::<Vec<_>>();
+  sessions.sort_by(|left, right| right.1.0.total_cmp(&left.1.0));
+  let sessions = sessions
+    .iter()
+    .take(5)
+    .map(|(session, (usd, count))| json!({"session": session, "usd": usd, "count": count}))
+    .collect::<Vec<_>>();
+  let top = top
+    .iter()
+    .take(5)
+    .map(|event| {
+      json!({
+        "session": event.run.session_id,
+        "run": event.run.id,
+        "usd": event.usd,
+        "count": 1,
+        "detail": event.detail,
       })
-      .collect::<Vec<_>>();
-    let mut sessions = BTreeMap::<String, (f64, usize)>::new();
-    for event in &self.values {
-      let entry = sessions.entry(event.session.clone()).or_default();
-      entry.0 += event.usd;
-      entry.1 += 1;
-    }
-    let mut sessions = sessions.into_iter().collect::<Vec<_>>();
-    sessions.sort_by(|left, right| right.1.0.total_cmp(&left.1.0));
-    let sessions = sessions
-      .into_iter()
-      .take(5)
-      .map(|(session, (usd, count))| json!({"session": session, "usd": usd, "count": count}))
-      .collect::<Vec<_>>();
-    json!({
-      "count": self.count(),
-      "list_usd": cost,
-      "share_pct": percentage(cost, total_usd),
-      "sessions": sessions,
-      "top": top,
     })
-  }
+    .collect::<Vec<_>>();
+  json!({
+    "count": events.len(),
+    "list_usd": cost,
+    "share_pct": percentage(cost, total_usd),
+    "sessions": sessions,
+    "top": top,
+  })
 }
 
-#[derive(Clone, Copy, Default)]
-struct DailyRate {
-  numerator: f64,
-  denominator: f64,
-}
-
-#[derive(Default)]
+/// One rate's events as `(day, numerator, denominator)`. A `median` metric takes the median of the numerators, and
+/// any other metric divides their sum by the sum of the denominators.
 struct RateEvents {
   metric: &'static str,
-  numerator: f64,
-  denominator: f64,
-  daily: BTreeMap<String, DailyRate>,
-  samples: BTreeMap<String, Vec<f64>>,
+  events: Vec<(String, f64, f64)>,
 }
 
 impl RateEvents {
   fn ratio(metric: &'static str) -> Self {
-    Self { metric, ..Self::default() }
+    Self { metric, events: Vec::new() }
   }
 
   fn add_ratio(&mut self, day: &str, numerator: f64, denominator: f64) {
-    self.numerator += numerator;
-    self.denominator += denominator;
-    let daily = self.daily.entry(day.to_string()).or_default();
-    daily.numerator += numerator;
-    daily.denominator += denominator;
+    self.events.push((day.to_string(), numerator, denominator));
   }
 
-  fn add_sample(&mut self, day: &str, value: f64) {
-    self.numerator += value;
-    self.denominator += 1.0;
-    self.samples.entry(day.to_string()).or_default().push(value);
-  }
-
-  fn value(&self) -> Option<f64> {
-    if !self.samples.is_empty() {
-      return Some(median(
-        &self.samples.values().flat_map(|values| values.iter().copied()).collect::<Vec<_>>(),
-      ));
+  /// The value, numerator and denominator over one day's events, or over all of them.
+  fn totals(&self, day: Option<&str>) -> (Option<f64>, f64, Value) {
+    let (numerators, denominators): (Vec<f64>, Vec<f64>) = self
+      .events
+      .iter()
+      .filter(|event| day.is_none_or(|day| event.0 == day))
+      .map(|event| (event.1, event.2))
+      .unzip();
+    let numerator = sum(numerators.iter().copied());
+    let denominator = sum(denominators.into_iter());
+    if self.metric.starts_with("median") && !numerators.is_empty() {
+      // A day of samples stores its denominator as an integer count.
+      let count = day.map_or(json!(denominator), |_| json!(numerators.len()));
+      return (Some(median(&numerators)), numerator, count);
     }
-    ratio_value(self.numerator, self.denominator, self.metric)
+    let scale = if self.metric.contains("per 100") { 100.0 } else { 1.0 };
+    (ratio(numerator * scale, denominator), numerator, json!(denominator))
   }
 
   fn to_json(&self, dates: &[String]) -> Value {
     let daily = dates
       .iter()
       .map(|date| {
-        if let Some(samples) = self.samples.get(date) {
-          return json!({
-            "date": date,
-            "value": median(samples),
-            "numerator": samples.iter().sum::<f64>(),
-            "denominator": samples.len(),
-          });
-        }
-        let values = self.daily.get(date).copied().unwrap_or_default();
-        json!({
-          "date": date,
-          "value": ratio_value(values.numerator, values.denominator, self.metric),
-          "numerator": values.numerator,
-          "denominator": values.denominator,
-        })
+        let (value, numerator, denominator) = self.totals(Some(date));
+        json!({"date": date, "value": value, "numerator": numerator, "denominator": denominator})
       })
       .collect::<Vec<_>>();
+    let (value, numerator, denominator) = self.totals(None);
     json!({
       "metric": self.metric,
-      "value": self.value(),
-      "numerator": self.numerator,
-      "denominator": self.denominator,
+      "value": value,
+      "numerator": numerator,
+      "denominator": denominator,
       "daily": daily,
     })
   }
 }
 
-#[derive(Clone, Copy, Default)]
-struct ToolCarry {
-  usd: f64,
-  carried_calls: usize,
+/// The events of every waste pattern and per-event rate, by id.
+struct Findings<'a> {
+  patterns: BTreeMap<&'static str, Vec<Event<'a>>>,
+  rates: BTreeMap<&'static str, RateEvents>,
 }
 
+impl<'a> Findings<'a> {
+  fn new() -> Self {
+    let patterns = ["E", "D", "D1", "H", "G", "F", "P", "Q", "C", "K", "L", "M"];
+    let rates = [
+      ("E", "extra USD per >=1h resume"),
+      ("C", "median new manager start-prompt tokens"),
+      ("D1", "memo cost share in >50K-character contexts"),
+      ("D", ">=10K tool outputs per 100 calls"),
+      ("F", "no-action manager turns per manager turn"),
+      ("G", "held status/reply retries per manager turn"),
+      ("H", "polling calls per 100 calls"),
+    ];
+    Self {
+      patterns: patterns.into_iter().map(|id| (id, Vec::new())).collect(),
+      rates: rates.into_iter().map(|(id, metric)| (id, RateEvents::ratio(metric))).collect(),
+    }
+  }
+
+  fn waste(&mut self, id: &str, run: &'a RunMeta, usd: f64, detail: impl Into<String>) {
+    let events = self.patterns.get_mut(id).expect("the pattern id is listed");
+    events.push(Event { run, usd, detail: detail.into() });
+  }
+
+  fn rate(&mut self, id: &str, day: &str, numerator: f64, denominator: f64) {
+    let rate = self.rates.get_mut(id).expect("the rate id is listed");
+    rate.add_ratio(day, numerator, denominator);
+  }
+}
+
+/// The scan's snapshot, which `report` renders and compares.
 pub(crate) fn analyze(
   data: &ExtractedData,
   logs: &[RunLogSummary],
   window: &Window,
   caller_session_id: Option<&str>,
   gemini_daily_alert_usd: Option<f64>,
-) -> anyhow::Result<Analysis> {
-  let ledger_calls = data.calls.as_slice();
-  let observed = observed_calls(data, logs, ledger_calls, window)?;
-  let log_by_id = logs.iter().map(|log| (log.run_id.as_str(), log)).collect::<HashMap<_, _>>();
+) -> anyhow::Result<Value> {
+  let calls = data.calls.iter().filter(|call| call.is_in_window(window)).collect::<Vec<_>>();
+  let observed = observed_calls(data, logs, window)?;
+  let log_by_id = logs.iter().map(|log| (log.run.id.as_str(), log)).collect::<HashMap<_, _>>();
   let window_runs = data.runs.values().filter(|run| run_in_window(run, window)).collect::<Vec<_>>();
-  let run_costs = costs_by_run(ledger_calls, window);
-  let mut patterns = BTreeMap::<String, PatternEvents>::new();
-  for id in ["E", "D", "D1", "H", "G", "F", "P", "Q", "C", "K", "L", "M"] {
-    patterns.insert(id.to_string(), PatternEvents::default());
-  }
-  let mut rates = BTreeMap::<String, RateEvents>::from([
-    ("E".to_string(), RateEvents::ratio("extra USD per >=1h resume")),
-    ("C".to_string(), RateEvents::ratio("median new manager start-prompt tokens")),
-    ("D1".to_string(), RateEvents::ratio("memo cost share in >50K-character contexts")),
-    ("D".to_string(), RateEvents::ratio(">=10K tool outputs per 100 calls")),
-    ("F".to_string(), RateEvents::ratio("no-action manager turns per manager turn")),
-    ("G".to_string(), RateEvents::ratio("held status/reply retries per manager turn")),
-    ("H".to_string(), RateEvents::ratio("polling calls per 100 calls")),
-  ]);
-  let mut e_cost_by_run = BTreeMap::<String, f64>::new();
-  let mut compactions_by_native = HashMap::<String, Vec<Timestamp>>::new();
-  let mut compaction_count = 0usize;
+  let run_costs = costs_by(&calls, |call| call.run_id.as_deref());
+  let mut found = Findings::new();
+  let mut compactions = HashMap::<&str, Vec<Timestamp>>::new();
   for log in logs {
-    let run = data.runs.get(&log.run_id).context("run-log summary has no run metadata")?;
-    let times = compactions_by_native.entry(native_key_of(run)).or_default();
-    for timestamp in &log.compactions {
-      match timestamp.or(run.started_at) {
-        Some(timestamp) => {
-          if timestamp >= window.start && timestamp < window.end {
-            compaction_count += 1;
-          }
-          times.push(timestamp);
-        }
-        None if run_in_window(run, window) => compaction_count += 1,
-        None => {}
-      }
+    compactions.entry(native_key_of(log.run)).or_default().extend(&log.compactions);
+  }
+  let mut sequences = BTreeMap::<&str, Vec<ObservedCall>>::new();
+  let mut by_run = HashMap::<&str, Vec<&ObservedCall>>::new();
+  for call in &observed {
+    by_run.entry(&call.log.run.id).or_default().push(call);
+    if !call.subagent {
+      sequences.entry(native_key_of(call.log.run)).or_default().push(call.clone());
     }
   }
-  for times in compactions_by_native.values_mut() {
-    times.sort();
+  for (native_key, sequence) in &mut sequences {
+    assign_segments(sequence, &compactions[native_key]);
+    scan_sequence(sequence, window, &mut found);
   }
-  let mut sequences = HashMap::<String, Vec<ObservedCall>>::new();
-  for call in observed.iter().filter(|call| !call.subagent) {
-    sequences.entry(call.native_key.clone()).or_default().push(call.clone());
-  }
-  for sequence in sequences.values_mut() {
-    sequence
-      .sort_by(|left, right| left.timestamp.cmp(&right.timestamp).then(left.id.cmp(&right.id)));
-    if let Some(first) = sequence.first() {
-      let compactions =
-        compactions_by_native.get(&first.native_key).map(Vec::as_slice).unwrap_or(&[]);
-      assign_segments(sequence, compactions);
-      scan_sequence(sequence, window, &mut patterns, &mut rates, &mut e_cost_by_run);
-    }
-  }
-  let by_run =
-    observed.iter().fold(BTreeMap::<String, Vec<&ObservedCall>>::new(), |mut grouped, call| {
-      grouped.entry(call.run_id.clone()).or_default().push(call);
-      grouped
-    });
   let mut scheduled = Table::default();
-  for run in &window_runs {
-    if run.kind != RunKind::ManagerTurn {
-      continue;
+  for run in window_runs.iter().copied() {
+    let log = log_by_id.get(run.id.as_str());
+    let run_usd = run_costs.get(run.id.as_str()).copied().unwrap_or(0.0);
+    if run.exit_code.is_some_and(|code| code != 0) || log.is_some_and(|log| log.result_error) {
+      found.waste("K", run, run_usd, "error-ended run");
     }
-    let day = run_day(run, window)?;
-    let run_calls = by_run.get(&run.id).map(Vec::as_slice).unwrap_or(&[]);
+    if run.retry_of.is_some() {
+      found.waste("L", run, run_usd, "retry run");
+    }
+    let (RunKind::ManagerTurn, Some(at)) = (run.kind, run.started_at.or(run.ended_at)) else {
+      continue;
+    };
+    let day = window.date_of(at)?;
+    let run_calls = by_run.get(run.id.as_str()).map_or(&[][..], Vec::as_slice);
     let mut failed_submissions = HashSet::<ToolClass>::new();
-    let mut retries = 0usize;
-    for call in run_calls.iter().filter(|call| call.in_window(window)) {
-      for tool in &call.tools {
+    let mut retries = 0.0;
+    for call in run_calls.iter().filter(|call| window.contains(call.timestamp)) {
+      for tool in call.tools {
         for family in &tool.classes {
           let label = match family {
             ToolClass::StatusSet => "status submission after a held or failed status result",
@@ -276,253 +232,165 @@ pub(crate) fn analyze(
             _ => continue,
           };
           if failed_submissions.contains(family) {
-            retries += 1;
-            patterns.get_mut("G").expect("G pattern exists").push(
-              &call.session_id,
-              &call.run_id,
-              call.usd,
-              label,
-            );
+            retries += 1.0;
+            found.waste("G", run, call.usd, label);
           }
-          let held_or_failed = tool.result.as_ref().is_some_and(is_held_or_failed);
-          if held_or_failed {
-            failed_submissions.insert(*family);
-          } else if tool.result.is_some() {
-            failed_submissions.remove(family);
-          }
+          match &tool.result {
+            Some(result) if result.is_error || result.held => failed_submissions.insert(*family),
+            Some(_) => failed_submissions.remove(family),
+            None => continue,
+          };
         }
       }
     }
-    rates.get_mut("G").expect("G rate exists").add_ratio(&day, retries as f64, 1.0);
-    let log = log_by_id.get(run.id.as_str());
+    found.rate("G", &day, retries, 1.0);
     let schedule = log.and_then(|log| log.schedule);
-    let outward_action = run_calls
+    let acted = run_calls
       .iter()
-      .flat_map(|call| &call.tools)
+      .flat_map(|call| call.tools)
       .any(|tool| tool.action.is_outward(schedule.is_some()));
-    let user_wake = log.is_some_and(|log| log.user_wake);
-    let no_action = no_action_turn(user_wake, outward_action);
-    rates.get_mut("F").expect("F rate exists").add_ratio(
-      &day,
-      if no_action { 1.0 } else { 0.0 },
-      1.0,
-    );
-    let run_usd = run_costs.get(&run.id).copied().unwrap_or(0.0);
-    let quiet_usd =
-      no_action.then(|| (run_usd - e_cost_by_run.get(&run.id).copied().unwrap_or(0.0)).max(0.0));
+    let quiet = !acted && !log.is_some_and(|log| log.user_wake);
+    found.rate("F", &day, f64::from(u8::from(quiet)), 1.0);
+    let quiet_usd = quiet.then(|| {
+      let rewrites = found.patterns["E"].iter().filter(|event| event.run.id == run.id);
+      (run_usd - sum(rewrites.map(|event| event.usd))).max(0.0)
+    });
     if let Some(kind) = schedule {
       scheduled.add(run, kind, run_usd, quiet_usd);
     }
-    if let Some(adjusted_usd) = quiet_usd {
-      patterns.get_mut("F").expect("F pattern exists").push(
-        &run.session_id,
-        &run.id,
-        adjusted_usd,
-        "manager wake without an outward action, excluding E",
-      );
+    if let Some(usd) = quiet_usd {
+      found.waste("F", run, usd, "manager wake without an outward action, excluding E");
     }
   }
-  for run in &window_runs {
-    let cost = run_costs.get(&run.id).copied().unwrap_or(0.0);
-    let errored = error_ended(
-      run.exit_code,
-      log_by_id.get(run.id.as_str()).is_some_and(|log| log.result_error),
-    );
-    if errored {
-      patterns.get_mut("K").expect("K pattern exists").push(
-        &run.session_id,
-        &run.id,
-        cost,
-        "error-ended run",
-      );
-    }
-    if retry_run(run.retry_of.as_deref()) {
-      patterns.get_mut("L").expect("L pattern exists").push(
-        &run.session_id,
-        &run.id,
-        cost,
-        "retry run",
-      );
+  for call in observed.iter().filter(|call| window.contains(call.timestamp)) {
+    let failed = |tool: &ToolUse| tool.result.as_ref().is_some_and(|result| result.is_error);
+    if !call.tools.is_empty() && call.tools.iter().all(failed) {
+      let detail = "every tool result in the call ended in an error";
+      found.waste("M", call.log.run, call.usd, detail);
     }
   }
-  for call in observed.iter().filter(|call| call.in_window(window)) {
-    if all_tool_results_error(&call.tools) {
-      patterns.get_mut("M").expect("M pattern exists").push(
-        &call.session_id,
-        &call.run_id,
-        call.usd,
-        "every tool result in the call ended in an error",
-      );
-    }
+  for day in &window.dates {
+    let count = calls.iter().filter(|call| call.day == *day).count() as f64;
+    found.rate("D", day, 0.0, count);
+    found.rate("H", day, 0.0, count);
   }
-  set_call_denominators(&mut rates, ledger_calls, &window.dates);
-  let error_runs = patterns.get("K").expect("K pattern exists").count();
-  let retry_runs = patterns.get("L").expect("L pattern exists").count();
-  let implementation_runs = window_runs
-    .iter()
-    .filter(|run| {
-      run.kind == RunKind::Work
-        && data.sessions.get(&run.session_id).and_then(|session| session.task_type.as_deref())
-          == Some(TaskType::Implement.as_str())
-    })
+  let runs_of = |kind: RunKind| window_runs.iter().filter(move |run| run.kind == kind);
+  let implementation_runs = runs_of(RunKind::Work)
+    .filter_map(|run| data.sessions.get(&run.session_id)?.task_type.as_deref())
+    .filter(|task_type| *task_type == TaskType::Implement.as_str())
     .count();
-  let review_runs =
-    window_runs.iter().filter(|run| run.kind == RunKind::Review && run.review_of.is_some()).count();
-  let guardrails = json!({
-    "error_runs": error_runs,
-    "error_run_pct": percentage(error_runs as f64, window_runs.len() as f64),
-    "retry_runs": retry_runs,
-    "retry_run_pct": percentage(retry_runs as f64, window_runs.len() as f64),
-    "review_rounds_per_impl": ratio(review_runs as f64, implementation_runs as f64),
-    "compactions": compaction_count,
-  });
-  let totals = totals_json(ledger_calls, data, window, caller_session_id, gemini_daily_alert_usd)?;
+  let review_runs = runs_of(RunKind::Review).filter(|run| run.review_of.is_some()).count();
+  let error_runs = found.patterns["K"].len();
+  let retry_runs = found.patterns["L"].len();
+  let compaction_count =
+    logs.iter().flat_map(|log| &log.compactions).filter(|at| window.contains(**at)).count();
+  let totals = totals_json(&calls, data, window, caller_session_id, gemini_daily_alert_usd)?;
   let total_usd = totals["list_usd"].as_f64().unwrap_or(0.0);
-  let pattern_json = patterns
-    .iter()
-    .map(|(id, events)| (id.clone(), events.to_json(total_usd)))
-    .collect::<Map<_, _>>();
-  let rate_json = rates
-    .iter()
-    .map(|(id, events)| (id.clone(), events.to_json(&window.dates)))
-    .collect::<Map<_, _>>();
-  Ok(Analysis {
-    scheduled: serde_json::to_value(scheduled.rows(data, window))?,
-    totals,
-    patterns: Value::Object(pattern_json),
-    rates: Value::Object(rate_json),
-    guardrails,
-  })
+  let patterns = found.patterns.iter().map(|(id, events)| (*id, events_json(events, total_usd)));
+  let rates = found.rates.iter().map(|(id, rate)| (*id, rate.to_json(&window.dates)));
+  Ok(json!({
+    "window": {
+      "days": window.dates.len(),
+      "timezone": instance_zone::current(),
+      "start_date": window.dates.first(),
+      "end_date_exclusive": window.end_date.to_string(),
+      "last_date": window.dates.last(),
+      "start_utc": Week::utc_text(window.start),
+      "end_utc": Week::utc_text(window.end),
+      "lookback_start_utc": Week::utc_text(window.lookback_start),
+    },
+    "totals": totals,
+    "scheduled": scheduled.rows(data, window),
+    "patterns": patterns.collect::<BTreeMap<_, _>>(),
+    "rates": rates.collect::<BTreeMap<_, _>>(),
+    "guardrails": {
+      "error_runs": error_runs,
+      "error_run_pct": percentage(error_runs as f64, window_runs.len() as f64),
+      "retry_runs": retry_runs,
+      "retry_run_pct": percentage(retry_runs as f64, window_runs.len() as f64),
+      "review_rounds_per_impl": ratio(review_runs as f64, implementation_runs as f64),
+      "compactions": compaction_count,
+    },
+    (SCHEMA_VERSION_FIELD): 1,
+  }))
 }
 
-impl ObservedCall {
-  fn in_window(&self, window: &Window) -> bool {
-    self.timestamp >= window.start && self.timestamp < window.end
-  }
-}
-
-fn set_call_denominators(
-  rates: &mut BTreeMap<String, RateEvents>,
-  calls: &[UsageCall],
-  dates: &[String],
-) {
-  let daily_calls = daily_call_counts(calls, dates);
-  for id in ["D", "H"] {
-    let events = rates.get_mut(id).expect("call rate exists");
-    let numerators = events
-      .daily
-      .iter()
-      .map(|(day, value)| (day.clone(), value.numerator))
-      .collect::<BTreeMap<_, _>>();
-    events.daily.clear();
-    events.numerator = 0.0;
-    events.denominator = 0.0;
-    for date in dates {
-      let numerator = numerators.get(date).copied().unwrap_or(0.0);
-      let denominator = daily_calls.get(date).copied().unwrap_or(0) as f64;
-      events.daily.insert(date.clone(), DailyRate { numerator, denominator });
-      events.numerator += numerator;
-      events.denominator += denominator;
-    }
-  }
-}
-
-fn observed_calls(
-  data: &ExtractedData,
-  logs: &[RunLogSummary],
-  ledger_calls: &[UsageCall],
+/// The run logs' calls from the lookback start to the window's end, in time order.
+fn observed_calls<'a>(
+  data: &'a ExtractedData,
+  logs: &'a [RunLogSummary],
   window: &Window,
-) -> anyhow::Result<Vec<ObservedCall>> {
-  let mut ledger_by_call = HashMap::<String, &UsageCall>::new();
-  for call in ledger_calls {
-    if let Some(id) = call.call_id.as_ref() {
-      ledger_by_call.insert(id.clone(), call);
-    }
-  }
+) -> anyhow::Result<Vec<ObservedCall<'a>>> {
+  let ledger_by_call = data
+    .calls
+    .iter()
+    .filter_map(|call| Some((call.call_id.as_deref()?, call)))
+    .collect::<HashMap<_, _>>();
   let mut observed = Vec::new();
   for log in logs {
-    let run = data.runs.get(&log.run_id).context("run-log summary has no run metadata")?;
-    let session = data.sessions.get(&run.session_id);
-    let native_key = native_key_of(run);
+    let session = data.sessions.get(&log.run.session_id);
+    let is_worker = session.is_some_and(|item| item.profile == TaskProfile::Worker.as_str());
     for logged in &log.calls {
-      let ledger = ledger_by_call.get(&logged.id).copied();
-      let timestamp =
-        logged.timestamp.or_else(|| ledger.map(|call| call.timestamp)).or(run.started_at);
-      let Some(timestamp) = timestamp else { continue };
-      if timestamp < window.lookback_start || timestamp >= window.end {
+      let ledger = ledger_by_call.get(logged.id.as_str());
+      let timestamp = logged.timestamp.or(ledger.map(|call| call.timestamp)).or(log.run.started_at);
+      let Some(timestamp) = timestamp.filter(|at| window.lookback_start <= *at && *at < window.end)
+      else {
         continue;
-      }
-      let counts = ledger.map_or(logged.counts, |call| call.counts);
-      let parts = ledger.map_or(logged.parts, |call| call.parts);
-      let model = ledger.map_or(logged.model.as_str(), |call| call.model.as_str()).to_string();
-      let id = ledger.map_or_else(|| logged.id.clone(), |call| call.record_id.clone());
+      };
+      let (id, model, counts, parts) = match ledger {
+        Some(call) => (&call.record_id, &call.model, call.counts, call.parts),
+        None => {
+          let (parts, _) = price_parts(&logged.model, logged.counts, 0.0, false)?;
+          (&logged.id, &logged.model, logged.counts, parts)
+        }
+      };
       observed.push(ObservedCall {
+        log,
         id,
-        run_id: run.id.clone(),
-        session_id: run.session_id.clone(),
         model,
-        kind: run.kind,
         timestamp,
         day: window.date_of(timestamp)?,
         counts,
         usd: parts.total(),
         prompt_tokens: counts.input + counts.cache_read + counts.cache_write,
-        native_key: native_key.clone(),
-        subagent: logged.subagent
-          || session.is_some_and(|item| item.profile == TaskProfile::Worker.as_str()),
-        tools: logged.tools.clone(),
-        launch_prompt_chars: log.launch_prompt_chars,
-        prompt_snapshot_chars: log.prompt_snapshot_chars,
+        subagent: logged.subagent || is_worker,
+        tools: &logged.tools,
         segment: 0,
       });
     }
   }
-  observed.sort_by(|left, right| left.timestamp.cmp(&right.timestamp).then(left.id.cmp(&right.id)));
+  observed.sort_by(|left, right| left.timestamp.cmp(&right.timestamp).then(left.id.cmp(right.id)));
   Ok(observed)
 }
 
-fn native_key_of(run: &RunMeta) -> String {
-  run.native_session_id.clone().unwrap_or_else(|| run.session_id.clone())
+fn native_key_of(run: &RunMeta) -> &str {
+  run.native_session_id.as_deref().unwrap_or(&run.session_id)
 }
 
 fn assign_segments(sequence: &mut [ObservedCall], compactions: &[Timestamp]) {
-  let mut segment = 0usize;
-  let mut compaction_index = 0usize;
-  for index in 0..sequence.len() {
-    if index > 0 {
-      let previous = &sequence[index - 1];
-      let current = &sequence[index];
-      while compaction_index < compactions.len()
-        && compactions[compaction_index] <= current.timestamp
-      {
-        if compactions[compaction_index] > previous.timestamp {
-          segment += 1;
-        }
-        compaction_index += 1;
-      }
-      if previous.prompt_tokens > 30_000.0 && current.prompt_tokens < previous.prompt_tokens * 0.6 {
-        segment += 1;
-      }
-    }
-    sequence[index].segment = segment;
+  for index in 1..sequence.len() {
+    let (previous, current) = (&sequence[index - 1], &sequence[index]);
+    let compacted = compactions
+      .iter()
+      .filter(|at| previous.timestamp < **at && **at <= current.timestamp)
+      .count();
+    let shrunk =
+      previous.prompt_tokens > 30_000.0 && current.prompt_tokens < previous.prompt_tokens * 0.6;
+    sequence[index].segment = previous.segment + compacted + usize::from(shrunk);
   }
 }
 
-fn scan_sequence(
-  sequence: &[ObservedCall],
-  window: &Window,
-  patterns: &mut BTreeMap<String, PatternEvents>,
-  rates: &mut BTreeMap<String, RateEvents>,
-  e_cost_by_run: &mut BTreeMap<String, f64>,
-) {
-  let mut memo_cost = BTreeMap::<(String, usize, String), f64>::new();
-  let mut large_memo_cost = BTreeMap::<(String, usize, String), f64>::new();
+fn scan_sequence<'a>(sequence: &[ObservedCall<'a>], window: &Window, found: &mut Findings<'a>) {
+  // The memo cost of each context and day: in outputs above 50,000 characters, and in all.
+  let mut memo_costs = BTreeMap::<(usize, &str), (f64, f64)>::new();
   let mut seen_reads = HashMap::<u64, usize>::new();
   for (index, call) in sequence.iter().enumerate() {
-    if !call.in_window(window) {
+    if !window.contains(call.timestamp) {
       continue;
     }
-    if let Some(previous) = index.checked_sub(1).and_then(|previous| sequence.get(previous))
+    let run = call.log.run;
+    let previous = index.checked_sub(1).map(|previous| &sequence[previous]);
+    if let Some(previous) = previous
       && let Some(rewritten) = idle_rewrite_tokens(
         call.timestamp.as_second() - previous.timestamp.as_second(),
         previous.prompt_tokens,
@@ -530,117 +398,75 @@ fn scan_sequence(
         previous.segment == call.segment,
       )
     {
-      let write_cost = token_cost(&call.model, rewritten, true);
-      let read_cost = token_cost(&call.model, rewritten, false);
-      let extra_usd = (write_cost - read_cost).max(0.0);
-      patterns.get_mut("E").expect("E pattern exists").push(
-        &call.session_id,
-        &call.run_id,
-        extra_usd,
-        "cache rewrite after at least one idle hour",
-      );
-      *e_cost_by_run.entry(call.run_id.clone()).or_default() += extra_usd;
-      rates.get_mut("E").expect("E rate exists").add_ratio(&call.day, extra_usd, 1.0);
+      let extra_usd = (token_cost(call.model, rewritten, true)
+        - token_cost(call.model, rewritten, false))
+      .max(0.0);
+      found.waste("E", run, extra_usd, "cache rewrite after at least one idle hour");
+      found.rate("E", &call.day, extra_usd, 1.0);
     }
-    let first_run_call = index == 0 || sequence[index - 1].run_id != call.run_id;
+    let first_run_call = previous.is_none_or(|previous| previous.log.run.id != run.id);
     // A call without recorded usage (a Codex run-log item) has no start prompt to measure.
-    if call.kind == RunKind::ManagerTurn && first_run_call && call.prompt_tokens > 0.0 {
+    if run.kind == RunKind::ManagerTurn && first_run_call && call.prompt_tokens > 0.0 {
       let prompt_tokens = fixed_start_prompt_tokens(
         call.prompt_tokens,
         call.counts.cache_read,
-        call.prompt_snapshot_chars,
-        call.launch_prompt_chars,
+        call.log.prompt_snapshot_chars,
+        call.log.launch_prompt_chars,
       );
-      let prompt_usd = start_prompt_usd(&call.model, prompt_tokens, call.counts);
-      patterns.get_mut("C").expect("C pattern exists").push(
-        &call.session_id,
-        &call.run_id,
-        prompt_usd,
-        format!("estimated {prompt_tokens:.0} fixed start-prompt tokens"),
-      );
-      rates.get_mut("C").expect("C rate exists").add_sample(&call.day, prompt_tokens);
+      let detail = format!("estimated {prompt_tokens:.0} fixed start-prompt tokens");
+      found.waste("C", run, start_prompt_usd(call.model, prompt_tokens, call.counts), detail);
+      found.rate("C", &call.day, prompt_tokens, 1.0);
     }
-    if is_polling_call(&call.tools) {
-      patterns.get_mut("H").expect("H pattern exists").push(
-        &call.session_id,
-        &call.run_id,
-        call.usd,
-        "sleep, CI, or queue polling call",
-      );
-      rates.get_mut("H").expect("H rate exists").add_ratio(&call.day, 1.0, 0.0);
+    if call.tools.iter().flat_map(|tool| &tool.classes).any(|class| {
+      matches!(class, ToolClass::Sleep | ToolClass::CiPolling | ToolClass::QueuePolling)
+    }) {
+      found.waste("H", run, call.usd, "sleep, CI, or queue polling call");
+      found.rate("H", &call.day, 1.0, 0.0);
     }
-    for tool in &call.tools {
-      let Some(result) = tool.result.as_ref() else { continue };
-      if result.chars == 0 {
-        continue;
+    for tool in call.tools {
+      let Some(result) = tool.result.as_ref().filter(|result| result.chars > 0) else { continue };
+      let chars = result.chars;
+      let (carry_usd, carried_calls) = tool_carry(sequence, index, chars);
+      if chars >= 10_000 && carried_calls > 0 {
+        let detail =
+          format!("{chars}-character tool output carried through {carried_calls} later calls");
+        found.waste("D", run, carry_usd, detail);
+        found.rate("D", &call.day, 1.0, 0.0);
       }
-      let carry = tool_carry(sequence, index, result.chars);
-      if is_large_carried_output(result.chars, carry.carried_calls) {
-        patterns.get_mut("D").expect("D pattern exists").push(
-          &call.session_id,
-          &call.run_id,
-          carry.usd,
-          format!(
-            "{}-character tool output carried through {} later calls",
-            result.chars, carry.carried_calls
-          ),
-        );
-        rates.get_mut("D").expect("D rate exists").add_ratio(&call.day, 1.0, 0.0);
+      let memo_read = tool.classes.contains(&ToolClass::MemoRead);
+      if memo_read {
+        found.waste("D1", run, carry_usd, format!("memo.md read with {chars} output characters"));
+        let (large, all) = memo_costs.entry((call.segment, &call.day)).or_default();
+        *large += if chars > 50_000 { carry_usd } else { 0.0 };
+        *all += carry_usd;
       }
-      if tool.classes.iter().any(|class| matches!(class, ToolClass::MemoRead)) {
-        let key = (call.native_key.clone(), call.segment, call.day.clone());
-        *memo_cost.entry(key.clone()).or_default() += carry.usd;
-        patterns.get_mut("D1").expect("D1 pattern exists").push(
-          &call.session_id,
-          &call.run_id,
-          carry.usd,
-          format!("memo.md read with {} output characters", result.chars),
-        );
-        if is_large_memo(result.chars) {
-          *large_memo_cost.entry(key).or_default() += carry.usd;
+      if (memo_read || tool.classes.contains(&ToolClass::Read)) && chars >= 1_500 {
+        match seen_reads.insert(result.hash, call.segment) {
+          Some(segment) if segment == call.segment => {
+            found.waste("P", run, carry_usd, "duplicate read in the same context");
+          }
+          Some(_) => found.waste("Q", run, carry_usd, "duplicate read after compaction"),
+          None => {}
         }
-      }
-      if tool.classes.iter().any(|class| matches!(class, ToolClass::Read | ToolClass::MemoRead))
-        && result.chars >= 1_500
-      {
-        if let Some(pattern) =
-          duplicate_read_pattern(seen_reads.get(&result.hash).copied(), call.segment)
-        {
-          patterns.get_mut(pattern).expect("duplicate-read pattern exists").push(
-            &call.session_id,
-            &call.run_id,
-            carry.usd,
-            if pattern == "P" {
-              "duplicate read in the same context"
-            } else {
-              "duplicate read after compaction"
-            },
-          );
-        }
-        seen_reads.insert(result.hash, call.segment);
       }
     }
   }
-  for (key, denominator) in memo_cost {
-    let numerator = large_memo_cost.get(&key).copied().unwrap_or(0.0);
-    rates.get_mut("D1").expect("D1 rate exists").add_ratio(&key.2, numerator, denominator);
+  for ((_, day), (large, all)) in memo_costs {
+    found.rate("D1", day, large, all);
   }
 }
 
-fn tool_carry(sequence: &[ObservedCall], index: usize, chars: usize) -> ToolCarry {
-  let source = &sequence[index];
+/// What the later calls of the context paid to carry a tool output of `chars`, and how many paid.
+fn tool_carry(sequence: &[ObservedCall], index: usize, chars: usize) -> (f64, usize) {
   let tokens = chars as f64 * TOKENS_PER_TOOL_CHARACTER;
-  let mut carry = ToolCarry::default();
-  for later in sequence.iter().skip(index + 1).take_while(|call| call.segment == source.segment) {
-    let cached = later.counts.cache_read.min(tokens);
-    let written = (tokens - cached).min(later.counts.cache_write);
-    let cost = token_cost(&later.model, cached, false) + token_cost(&later.model, written, true);
-    if cost > 0.0 {
-      carry.usd += cost;
-      carry.carried_calls += 1;
-    }
-  }
-  carry
+  let segment = sequence[index].segment;
+  let costs =
+    sequence[index + 1..].iter().take_while(|later| later.segment == segment).map(|later| {
+      let cached = later.counts.cache_read.min(tokens);
+      let written = (tokens - cached).min(later.counts.cache_write);
+      token_cost(later.model, cached, false) + token_cost(later.model, written, true)
+    });
+  costs.filter(|cost| *cost > 0.0).fold((0.0, 0), |(usd, calls), cost| (usd + cost, calls + 1))
 }
 
 /// The start prompt priced as the call paid it: the part its cache read served at the
@@ -653,17 +479,16 @@ fn start_prompt_usd(model: &str, prompt_tokens: f64, counts: TokenCounts) -> f64
   let input = TokenCounts { input: uncached, ..Default::default() };
   token_cost(model, cached, false)
     + token_cost(model, written, true)
-    + price_parts(model, input, 0.0, false).map_or(0.0, |(parts, _)| parts.total())
+    + list_price::usd_of(model, input).unwrap_or(0.0)
 }
 
 fn token_cost(model: &str, tokens: f64, cache_write: bool) -> f64 {
-  let mut counts = TokenCounts::default();
-  if cache_write {
-    counts.cache_write = tokens;
+  let counts = if cache_write {
+    TokenCounts { cache_write: tokens, ..Default::default() }
   } else {
-    counts.cache_read = tokens;
-  }
-  price_parts(model, counts, 0.0, false).map_or(0.0, |(parts, _)| parts.total())
+    TokenCounts { cache_read: tokens, ..Default::default() }
+  };
+  list_price::usd_of(model, counts).unwrap_or(0.0)
 }
 
 fn idle_rewrite_tokens(
@@ -674,37 +499,6 @@ fn idle_rewrite_tokens(
 ) -> Option<f64> {
   (same_context && gap_seconds >= 3_600 && previous_prompt >= 20_000.0 && cache_write > 0.0)
     .then_some(cache_write.min(previous_prompt))
-}
-
-fn is_large_carried_output(chars: usize, carried_calls: usize) -> bool {
-  chars >= 10_000 && carried_calls > 0
-}
-
-fn is_large_memo(chars: usize) -> bool {
-  chars > 50_000
-}
-
-fn is_polling_call(tools: &[ToolUse]) -> bool {
-  tools.iter().any(|tool| {
-    tool.classes.iter().any(|class| {
-      matches!(class, ToolClass::Sleep | ToolClass::CiPolling | ToolClass::QueuePolling)
-    })
-  })
-}
-
-fn is_held_or_failed(result: &ToolResult) -> bool {
-  result.is_error || (result.held && !result.done)
-}
-
-fn no_action_turn(user_wake: bool, outward_action: bool) -> bool {
-  !user_wake && !outward_action
-}
-
-fn duplicate_read_pattern(
-  previous_segment: Option<usize>,
-  current_segment: usize,
-) -> Option<&'static str> {
-  previous_segment.map(|previous| if previous == current_segment { "P" } else { "Q" })
 }
 
 fn fixed_start_prompt_tokens(
@@ -723,173 +517,122 @@ fn fixed_start_prompt_tokens(
   }
 }
 
-fn error_ended(exit_code: Option<i32>, result_error: bool) -> bool {
-  exit_code.is_some_and(|code| code != 0) || result_error
-}
-
-fn retry_run(retry_of: Option<&str>) -> bool {
-  retry_of.is_some()
-}
-
-fn all_tool_results_error(tools: &[ToolUse]) -> bool {
-  !tools.is_empty()
-    && tools.iter().all(|tool| tool.result.as_ref().is_some_and(|result| result.is_error))
-}
-
-fn costs_by_run(calls: &[UsageCall], window: &Window) -> BTreeMap<String, f64> {
-  let mut costs = BTreeMap::new();
-  for call in calls.iter().filter(|call| call.is_in_window(window)) {
-    if let Some(run_id) = &call.run_id {
-      *costs.entry(run_id.clone()).or_default() += call.usd();
-    }
-  }
-  costs
-}
-
-fn run_day(run: &RunMeta, window: &Window) -> anyhow::Result<String> {
-  let timestamp = run.started_at.or(run.ended_at).context("run has no timestamp")?;
-  window.date_of(timestamp)
-}
-
-fn daily_call_counts(calls: &[UsageCall], dates: &[String]) -> BTreeMap<String, usize> {
-  let allowed = dates.iter().map(String::as_str).collect::<HashSet<_>>();
-  let mut counts = BTreeMap::new();
-  for call in calls {
-    if allowed.contains(call.day.as_str()) {
-      *counts.entry(call.day.clone()).or_default() += 1;
-    }
-  }
-  counts
-}
-
 #[cfg(test)]
 mod tests {
-  use super::super::run_logs::Action;
+  use std::path::Path;
+
+  use super::super::run_logs::{Action, LoggedCall, ToolResult};
   use super::*;
 
-  #[test]
-  fn e_counts_only_idle_rewrites_of_large_contexts() {
-    assert_eq!(idle_rewrite_tokens(3_600, 40_000.0, 50_000.0, true), Some(40_000.0));
-    assert_eq!(idle_rewrite_tokens(3_599, 40_000.0, 50_000.0, true), None);
-    assert_eq!(idle_rewrite_tokens(3_600, 19_999.0, 50_000.0, true), None);
-    assert_eq!(idle_rewrite_tokens(3_600, 40_000.0, 50_000.0, false), None);
+  /// A call: its minute, cache-write and cache-read tokens, and its tool use as (class, result characters, outcome).
+  type Call = (i64, f64, f64, Option<(ToolClass, usize, &'static str)>);
+
+  fn logged((minute, cache_write, cache_read, tool): &Call, start: Timestamp) -> LoggedCall {
+    let subagent = tool.is_some_and(|(_, _, outcome)| outcome == "subagent");
+    let tool = tool.map(|(class, chars, outcome)| ToolUse {
+      classes: vec![class],
+      action: if outcome == "act" { Action::Outward } else { Action::None },
+      result: Some(ToolResult {
+        chars,
+        hash: chars as u64,
+        is_error: outcome == "error",
+        held: outcome == "held",
+      }),
+    });
+    LoggedCall {
+      id: format!("call-{minute}"),
+      model: "claude-sonnet-5-6".to_string(),
+      timestamp: Some(start + jiff::Span::new().minutes(*minute)),
+      counts: TokenCounts {
+        cache_write: *cache_write,
+        cache_read: *cache_read,
+        ..Default::default()
+      },
+      subagent,
+      tools: tool.into_iter().collect(),
+    }
   }
 
   #[test]
-  fn d_and_d1_apply_their_output_size_boundaries() {
-    assert!(!is_large_carried_output(9_999, 1));
-    assert!(!is_large_carried_output(10_000, 0));
-    assert!(is_large_carried_output(10_000, 1));
-    assert!(!is_large_memo(50_000));
-    assert!(is_large_memo(50_001));
-  }
-
-  #[test]
-  fn h_detects_polling_tools_and_ignores_reads() {
-    let polling =
-      ToolUse { classes: vec![ToolClass::QueuePolling], action: Action::None, result: None };
-    let reading = ToolUse { classes: vec![ToolClass::Read], action: Action::None, result: None };
-    assert!(is_polling_call(&[polling]));
-    assert!(!is_polling_call(&[reading]));
-  }
-
-  #[test]
-  fn g_requires_a_held_or_failed_result_and_f_excludes_wakes_with_actions() {
-    assert!(is_held_or_failed(&ToolResult {
-      chars: 1,
-      hash: 0,
-      is_error: false,
-      held: true,
-      done: false
-    }));
-    assert!(!is_held_or_failed(&ToolResult {
-      chars: 1,
-      hash: 0,
-      is_error: false,
-      held: true,
-      done: true
-    }));
-    assert!(is_held_or_failed(&ToolResult {
-      chars: 1,
-      hash: 0,
-      is_error: true,
-      held: false,
-      done: false
-    }));
-    assert!(no_action_turn(false, false));
-    assert!(!no_action_turn(true, false));
-    assert!(!no_action_turn(false, true));
-  }
-
-  #[test]
-  fn p_and_q_separate_same_context_and_post_compaction_duplicates() {
-    assert_eq!(duplicate_read_pattern(None, 0), None);
-    assert_eq!(duplicate_read_pattern(Some(0), 0), Some("P"));
-    assert_eq!(duplicate_read_pattern(Some(0), 1), Some("Q"));
-  }
-
-  #[test]
-  fn c_uses_fixed_prompt_estimates_for_new_and_continuing_turns() {
-    assert_eq!(fixed_start_prompt_tokens(50_000.0, 0.0, Some(20_000.0), None), 10_820.0);
-    assert_eq!(
-      fixed_start_prompt_tokens(50_000.0, 30_000.0, Some(20_000.0), None),
-      CONTINUING_PROMPT_TOKENS
-    );
-    assert_eq!(fixed_start_prompt_tokens(100_000.0, 0.0, None, None), CONTINUING_PROMPT_TOKENS);
-  }
-
-  #[test]
-  fn c_prices_the_start_prompt_by_what_the_call_paid() {
-    let model = "claude-sonnet-5-6";
-    // A continuing turn whose cache read covers the estimate pays the cache-read rate.
-    let continuing = TokenCounts {
-      input: 300.0,
-      cache_read: 180_000.0,
-      cache_write: 2_000.0,
-      cache_write_1h: 0.0,
-      output: 400.0,
+  fn each_pattern_counts_only_past_its_boundary() {
+    instance_zone::install("America/Los_Angeles");
+    let now = "2026-12-16T12:00:00Z".parse().expect("the instant parses");
+    let window = Window::ending_today(1, now).expect("the window is built");
+    let run = RunMeta { started_at: Some(window.start), ..RunMeta::for_test(Path::new("")) };
+    let data = ExtractedData {
+      calls: Vec::new(),
+      runs: BTreeMap::from([(run.id.clone(), run.clone())]),
+      sessions: BTreeMap::new(),
     };
-    let prompt_tokens = fixed_start_prompt_tokens(
-      continuing.input + continuing.cache_read + continuing.cache_write,
-      continuing.cache_read,
-      None,
-      None,
-    );
-    assert_eq!(prompt_tokens, CONTINUING_PROMPT_TOKENS);
-    assert_eq!(
-      start_prompt_usd(model, prompt_tokens, continuing),
-      token_cost(model, CONTINUING_PROMPT_TOKENS, false)
-    );
-    // A new context pays the cache-write rate.
-    let fresh = TokenCounts { cache_write: 70_000.0, ..Default::default() };
-    let prompt_tokens = fixed_start_prompt_tokens(
-      fresh.input + fresh.cache_read + fresh.cache_write,
-      fresh.cache_read,
-      None,
-      None,
-    );
-    assert_eq!(prompt_tokens, 70_000.0);
-    assert_eq!(start_prompt_usd(model, prompt_tokens, fresh), token_cost(model, 70_000.0, true));
-    // A provider that records no cache writes pays the input rate for a new context.
-    let uncached = TokenCounts { input: 70_000.0, ..Default::default() };
-    let usd = start_prompt_usd("gpt-6.2-sol", 70_000.0, uncached);
-    assert!((usd - 0.14).abs() < 1e-9, "{usd}");
+    let read = |chars| Some((ToolClass::Read, chars, ""));
+    let memo = |chars| Some((ToolClass::MemoRead, chars, ""));
+    let queue = |outcome| Some((ToolClass::QueuePolling, 1, outcome));
+    let status = |outcome| Some((ToolClass::StatusSet, 9, outcome));
+    let cases: &[(&str, f64, &[Call])] = &[
+      ("/patterns/E/count", 1.0, &[(0, 2e4, 0.0, None), (60, 5e4, 0.0, None)]),
+      ("/patterns/E/count", 0.0, &[(0, 2e4, 0.0, None), (59, 5e4, 0.0, None)]),
+      ("/patterns/E/count", 0.0, &[(0, 19_999.0, 0.0, None), (60, 5e4, 0.0, None)]),
+      ("/patterns/E/count", 0.0, &[(0, 1e5, 0.0, None), (60, 5e4, 0.0, None)]),
+      // The first call is before the window, in its lookback.
+      ("/patterns/E/count", 1.0, &[(-1_440, 2e4, 0.0, None), (0, 5e4, 0.0, None)]),
+      ("/patterns/D/count", 1.0, &[(0, 4e4, 0.0, read(10_000)), (1, 0.0, 4e4, None)]),
+      ("/patterns/D/count", 0.0, &[(0, 4e4, 0.0, read(9_999)), (1, 0.0, 4e4, None)]),
+      ("/patterns/D/count", 0.0, &[(0, 4e4, 0.0, read(10_000))]),
+      ("/rates/D1/value", 1.0, &[(0, 4e4, 0.0, memo(50_001)), (1, 0.0, 4e4, None)]),
+      ("/rates/D1/value", 0.0, &[(0, 4e4, 0.0, memo(50_000)), (1, 0.0, 4e4, None)]),
+      ("/patterns/H/count", 1.0, &[(0, 1.0, 0.0, queue(""))]),
+      ("/patterns/H/count", 0.0, &[(0, 1.0, 0.0, queue("subagent"))]),
+      ("/patterns/H/count", 0.0, &[(0, 1.0, 0.0, read(1))]),
+      ("/patterns/G/count", 1.0, &[(0, 1.0, 0.0, status("held")), (1, 1.0, 0.0, status(""))]),
+      ("/patterns/G/count", 1.0, &[(0, 1.0, 0.0, status("error")), (1, 1.0, 0.0, status(""))]),
+      ("/patterns/G/count", 0.0, &[(0, 1.0, 0.0, status("")), (1, 1.0, 0.0, status("held"))]),
+      (
+        "/patterns/G/count",
+        1.0,
+        &[(0, 1.0, 0.0, status("held")), (1, 1.0, 0.0, status("")), (2, 1.0, 0.0, status(""))],
+      ),
+      ("/patterns/F/count", 1.0, &[(0, 1.0, 0.0, read(1))]),
+      ("/patterns/F/count", 0.0, &[(0, 1.0, 0.0, read(1)), (1, 1.0, 0.0, status("act"))]),
+      ("/patterns/P/count", 1.0, &[(0, 4e4, 0.0, read(1_500)), (1, 0.0, 4e4, read(1_500))]),
+      ("/patterns/P/count", 0.0, &[(0, 4e4, 0.0, read(1_499)), (1, 0.0, 4e4, read(1_499))]),
+      ("/patterns/Q/count", 1.0, &[(0, 4e4, 0.0, read(1_500)), (1, 1e4, 0.0, read(1_500))]),
+      ("/patterns/M/count", 1.0, &[(0, 1.0, 0.0, status("error")), (1, 1.0, 0.0, None)]),
+    ];
+    for (path, expected, calls) in cases {
+      let log = RunLogSummary {
+        run: &run,
+        calls: calls.iter().map(|call| logged(call, window.start)).collect(),
+        compactions: Vec::new(),
+        result_error: false,
+        launch_prompt_chars: None,
+        prompt_snapshot_chars: None,
+        user_wake: false,
+        schedule: None,
+      };
+      let snapshot = analyze(&data, &[log], &window, None, None).expect("the log is analyzed");
+      assert_eq!(snapshot.pointer(path).and_then(Value::as_f64), Some(*expected), "{calls:?}");
+    }
   }
 
   #[test]
-  fn k_l_and_m_classify_run_and_call_failures() {
-    assert!(error_ended(Some(1), false));
-    assert!(error_ended(Some(0), true));
-    assert!(!error_ended(Some(0), false));
-    assert!(retry_run(Some("prior")));
-    assert!(!retry_run(None));
-    let failed = ToolUse {
-      classes: Vec::new(),
-      action: Action::None,
-      result: Some(ToolResult { chars: 1, hash: 0, is_error: true, held: false, done: false }),
-    };
-    assert!(all_tool_results_error(&[failed]));
-    assert!(!all_tool_results_error(&[]));
+  fn c_estimates_the_start_prompt_and_prices_it_as_the_call_paid_it() {
+    let sonnet = "claude-sonnet-5-6";
+    // The model, its input, cache-write and cache-read tokens, the snapshot and launch characters, then the result.
+    for (model, [input, cache_write, cache_read], snapshot, launch, tokens, usd) in [
+      (sonnet, [300.0, 2_000.0, 60_000.0], None, None, 49_000.0, 0.0049),
+      (sonnet, [0.0, 100_000.0, 0.0], None, None, 49_000.0, 0.1225),
+      (sonnet, [0.0, 70_000.0, 0.0], None, None, 70_000.0, 0.175),
+      (sonnet, [0.0, 70_000.0, 0.0], None, Some(50_000), 50_000.0, 0.125),
+      (sonnet, [0.0, 50_000.0, 0.0], Some(20_000.0), None, 10_820.0, 0.027_05),
+      // A provider that records no cache writes pays the input rate for a new context.
+      ("gpt-6.2-sol", [70_000.0, 0.0, 0.0], None, None, 70_000.0, 0.14),
+    ] {
+      let counts = TokenCounts { input, cache_write, cache_read, ..Default::default() };
+      let prompt = input + cache_write + cache_read;
+      assert_eq!(fixed_start_prompt_tokens(prompt, cache_read, snapshot, launch), tokens);
+      let paid = start_prompt_usd(model, tokens, counts);
+      assert!((paid - usd).abs() < 1e-9, "{paid} is not {usd}");
+    }
   }
 
   #[test]
@@ -900,5 +643,10 @@ mod tests {
     assert_eq!(series["value"], 50.0);
     assert_eq!(series["daily"][0]["value"], 50.0);
     assert!(series["daily"][1]["value"].is_null());
+    let mut samples = RateEvents::ratio("median tokens");
+    for tokens in [1.0, 10.0, 3.0] {
+      samples.add_ratio("day-a", tokens, 1.0);
+    }
+    assert_eq!(samples.to_json(&[])["value"], 3.0);
   }
 }

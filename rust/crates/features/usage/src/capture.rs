@@ -384,7 +384,7 @@ fn run_logs(
   Ok(logs)
 }
 
-fn subdirs(path: &Path) -> anyhow::Result<Option<Vec<PathBuf>>> {
+pub(crate) fn subdirs(path: &Path) -> anyhow::Result<Option<Vec<PathBuf>>> {
   let entries = match fs::read_dir(path) {
     Ok(entries) => entries,
     Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),

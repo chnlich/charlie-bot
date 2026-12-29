@@ -31,24 +31,21 @@ pub fn scan_window(home: &Path, options: &ScanOptions) -> anyhow::Result<ScanOut
     data.runs.values().filter(|run| types::run_overlaps_window(run, &window)).collect::<Vec<_>>();
   let logs = run_logs::scan_runs(&overlapping)?;
   let caller_session = std::env::var(SESSION_ID_ENV).ok();
-  let analysis = patterns::analyze(
+  let mut snapshot = patterns::analyze(
     &data,
     &logs,
     &window,
     caller_session.as_deref(),
     options.gemini_daily_alert_usd,
   )?;
-  let baseline = options
-    .baseline
-    .as_ref()
-    .map(|path| {
-      let bytes =
-        std::fs::read(path).with_context(|| format!("reading baseline {}", path.display()))?;
-      serde_json::from_slice::<Value>(&bytes)
-        .with_context(|| format!("parsing baseline {}", path.display()))
-    })
-    .transpose()?;
-  let snapshot = report::to_json(&window, analysis, baseline.as_ref())?;
+  if let Some(path) = &options.baseline {
+    let bytes =
+      std::fs::read(path).with_context(|| format!("reading baseline {}", path.display()))?;
+    let baseline = serde_json::from_slice::<Value>(&bytes)
+      .with_context(|| format!("parsing baseline {}", path.display()))?;
+    snapshot["baseline_diff"] =
+      report::compare(&baseline, &snapshot["rates"], &snapshot["guardrails"])?;
+  }
   let markdown = report::markdown(&snapshot)?;
   match &options.out {
     Some(directory) => {
@@ -63,7 +60,7 @@ pub fn scan_window(home: &Path, options: &ScanOptions) -> anyhow::Result<ScanOut
       std::fs::write(&markdown_path, &markdown)
         .with_context(|| format!("writing {}", markdown_path.display()))?;
       Ok(ScanOutput::Pointer(serde_json::json!({
-        "window": { "start": window.start_date.to_string(), "end_exclusive": date },
+        "window": { "start": window.dates.first(), "end_exclusive": date },
         "json": json_path,
         "markdown": markdown_path,
         "list_usd": snapshot["totals"]["list_usd"],
@@ -83,7 +80,7 @@ mod tests {
     charliebot_core::instance_zone::install("America/Los_Angeles");
     let now: Timestamp = "2026-03-10T12:00:00Z".parse().expect("the instant parses");
     let window = Window::ending_today(7, now).expect("the window is built");
-    assert_eq!(window.start_date.to_string(), "2026-03-03");
+    assert_eq!(window.dates[0], "2026-03-03");
     assert_eq!(window.end_date.to_string(), "2026-03-10");
     assert_eq!(window.dates.len(), 7);
     assert_eq!(window.end.as_second() - window.start.as_second(), 601_200);

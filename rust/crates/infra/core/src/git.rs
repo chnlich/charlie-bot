@@ -470,6 +470,12 @@ pub fn common_dir_args() -> [&'static str; 3] {
   ["rev-parse", "--path-format=absolute", "--git-common-dir"]
 }
 
+/// The query for the root of the work tree that holds the directory git runs in. Git fails where no work tree holds
+/// that directory, as in a bare repository.
+pub fn top_level_args() -> [&'static str; 2] {
+  ["rev-parse", "--show-toplevel"]
+}
+
 /// The arguments that add a worktree at `path` on a new branch `branch` started at `start`:
 /// `git worktree add --no-track -b <branch> <path> <start>`. The branch gets no upstream: each one adds a section to the
 /// repository's shared config, which every git command there parses.

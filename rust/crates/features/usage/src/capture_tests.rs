@@ -15,13 +15,17 @@ use crate::ledger::{LedgerRow, UsageLedger};
 use crate::rebuild::rebuild_run_records;
 use crate::run_fields::{backend_verdict, thread_row_model};
 use crate::run_split::mark_keep_whole;
+use crate::run_stamp::{RunStamp, archived};
 use charliebot_core::config::{self, CharlieBotConfig, ConfigSchema};
+use charliebot_core::test_support::{RecordedEvents, install_events};
 use charliebot_services::log_vanished::LogVanished;
 use charliebot_services::usage::{
   NativeCacheRead, RecordKind, UsageOps, UsageRecord, UsageSource, UsageSourceImpl, file_signature,
 };
 use charliebot_services::usage::{NativeInput, NativeScope};
 use charliebot_services::{HookError, RuntimeHooks};
+use charliebot_store::layout;
+use charliebot_store::run_records::RAW_LOG_NAME;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Map, Value, json};
@@ -3028,7 +3032,11 @@ fn a_compressed_run_log_keeps_the_same_usage_totals() {
   assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "charlie-bot"), 0);
   let captured = ledger.captured_sigs(HOST).unwrap();
   assert_eq!(captured[key], current);
-  assert!(super::run_logs(&config.sessions_dir(), &captured).unwrap().is_empty());
+  assert!(
+    super::run_logs(&config.sessions_dir(), &captured, &mut CapturePhases::start())
+      .unwrap()
+      .is_empty()
+  );
   fs::remove_dir_all(raw.parent().unwrap()).unwrap();
   assert_eq!(count_of(&capture_round(&mut ledger, &config, &registry), "charlie-bot"), 0);
   assert_eq!(page_rows(&mut ledger), before);
@@ -3627,4 +3635,102 @@ fn old_devin_response_is_backed_up_and_replaced_once() {
   let restored: i64 =
     ledger.connection().query_row("SELECT output FROM usage", [], |row| row.get(0)).unwrap();
   assert_eq!(restored, 2);
+}
+
+/// The listing as one thread walks it, the reference for the threaded one.
+fn one_thread_listing(
+  sessions_dir: &Path,
+  captured: &BTreeMap<String, String>,
+) -> anyhow::Result<Vec<(PathBuf, String)>> {
+  let mut logs = Vec::new();
+  for session in super::subdirs(sessions_dir)?.unwrap_or_default() {
+    for run in super::subdirs(&layout::runs_dir(&session))?.unwrap_or_default() {
+      let path = run.join(RAW_LOG_NAME);
+      if path.to_str().and_then(|key| captured.get(key)).is_some_and(|sig| archived(sig)) {
+        continue;
+      }
+      if let Some(stamp) =
+        RunStamp::read(&path).with_context(|| format!("statting {}", path.display()))?
+      {
+        logs.push((path, stamp.signature()));
+      }
+    }
+  }
+  Ok(logs)
+}
+
+fn assert_listing_matches_one_thread(sessions_dir: &Path, captured: &BTreeMap<String, String>) {
+  let listed = super::run_logs(sessions_dir, captured, &mut CapturePhases::start()).map(|logs| {
+    logs.into_iter().map(|(path, stamp)| (path, stamp.signature())).collect::<Vec<_>>()
+  });
+  match (listed, one_thread_listing(sessions_dir, captured)) {
+    (Ok(listed), Ok(expected)) => assert_eq!(listed, expected),
+    (Err(listed), Err(expected)) => assert_eq!(format!("{listed:#}"), format!("{expected:#}")),
+    (listed, expected) => panic!("listed {listed:?}, one thread gives {expected:?}"),
+  }
+}
+
+/// A tree past the size at which the walk splits across threads, with each kind of run log.
+#[test]
+fn threaded_run_listing_keeps_the_one_thread_order_and_first_error() {
+  let dir = tempfile::tempdir().unwrap();
+  let sessions = dir.path().join("sessions");
+  let mut captured = BTreeMap::new();
+  for session in 0..80 {
+    let runs = layout::runs_dir(&sessions.join(format!("s{session}")));
+    for kind in ["plain", "compressed", "missing", "compacted"] {
+      let run = runs.join(kind);
+      fs::create_dir_all(&run).unwrap();
+      let raw = run.join(RAW_LOG_NAME);
+      match kind {
+        "plain" => fs::write(&raw, "{}").unwrap(),
+        "missing" => {}
+        _ => fs::write(charliebot_store::run_logs::compressed_path(&raw), "z").unwrap(),
+      }
+      if kind == "compacted" {
+        captured.insert(raw.to_str().unwrap().to_string(), "p3:zst:seen".to_string());
+      }
+    }
+  }
+  assert_listing_matches_one_thread(&sessions, &captured);
+  assert_eq!(one_thread_listing(&sessions, &captured).unwrap().len(), 160);
+
+  let walked = super::subdirs(&sessions).unwrap().unwrap();
+  // A raw log that links to itself fails its stat; a runs directory that is a file fails its listing.
+  let break_stat = |session: &Path| {
+    let raw = layout::runs_dir(session).join("missing").join(RAW_LOG_NAME);
+    std::os::unix::fs::symlink(&raw, &raw).unwrap();
+  };
+  let break_listing = |session: &Path| {
+    fs::remove_dir_all(layout::runs_dir(session)).unwrap();
+    fs::write(layout::runs_dir(session), "").unwrap();
+  };
+  break_listing(&walked[70]);
+  break_stat(&walked[75]);
+  assert_listing_matches_one_thread(&sessions, &captured);
+  break_stat(&walked[60]);
+  break_stat(&walked[20]);
+  assert_listing_matches_one_thread(&sessions, &captured);
+  break_listing(&walked[5]);
+  assert_listing_matches_one_thread(&sessions, &captured);
+}
+
+#[test]
+fn the_phase_record_counts_the_listing_stats_and_disk_bytes() {
+  let dir = tempfile::tempdir().unwrap();
+  let runs = layout::runs_dir(&dir.path().join("sessions/s"));
+  for run in ["plain", "missing"] {
+    fs::create_dir_all(runs.join(run)).unwrap();
+  }
+  fs::write(runs.join("plain").join(RAW_LOG_NAME), "{}").unwrap();
+  let recorded = RecordedEvents::default();
+  let _guard = install_events(Arc::new(recorded.clone()));
+  let mut phases = CapturePhases::start();
+  super::run_logs(&dir.path().join("sessions"), &BTreeMap::new(), &mut phases).unwrap();
+  drop(phases);
+  let events = recorded.events();
+  let record = events.iter().find(|event| event["message"] == "usage_capture_phases").unwrap();
+  // One stat finds the plain log; the missing one is looked for in both its forms.
+  assert_eq!(record["run_listing_stat_calls"], "3");
+  assert!(record["run_listing_read_bytes"].parse::<u64>().is_ok());
 }

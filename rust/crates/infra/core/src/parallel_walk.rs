@@ -65,6 +65,17 @@ pub fn map_repeated<T: Sync, R: Send>(items: &[T], job: impl Fn(&T) -> R + Sync)
     .expect("a walk without a stop request maps every item")
 }
 
+/// [`map_until_around`] on a thread count the caller fixes, for a walk whose limit is its disk, with no stop request.
+pub fn map_on<T: Sync, R: Send>(
+  workers: usize,
+  items: &[T],
+  around: &(dyn Fn(&mut dyn FnMut()) + Sync),
+  job: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+  claim_until(workers, items, (0..items.len()).collect(), &|| false, around, job)
+    .expect("a walk without a stop request maps every item")
+}
+
 /// The threads a parallel walk splits across: the available cores, at most [`WORKERS`].
 fn workers() -> usize {
   std::thread::available_parallelism().map_or(1, |count| count.get()).min(WORKERS)

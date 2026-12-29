@@ -3,6 +3,7 @@ use std::fs;
 use std::fs::Metadata;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use anyhow::{Context, anyhow, bail};
 use charliebot_core::config::CharlieBotConfig;
@@ -11,8 +12,8 @@ use charliebot_core::event_types::{
   USAGE_OUTPUT_TOKENS,
 };
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
-use charliebot_core::paths;
 use charliebot_core::text_repr::is_truthy;
+use charliebot_core::{io_ledger, parallel_walk, paths};
 use charliebot_services::RuntimeHooks;
 use charliebot_services::log_vanished::LogVanished;
 use charliebot_services::usage::{
@@ -180,7 +181,7 @@ pub(crate) fn capture_runs(
   let mut conversations = ConversationRuns::new(sessions_dir);
   let mut origins = None;
   let mut failed = Vec::new();
-  let logs = run_logs(sessions_dir, captured);
+  let logs = run_logs(sessions_dir, captured, phases);
   phases.run_listing_ms = phases.lap();
   for (path, stamp) in logs? {
     let path_text =
@@ -395,31 +396,68 @@ fn master_log(master_run: &Path) -> PathBuf {
   master_run.join(RAW_LOG_NAME)
 }
 
+/// The threads that list the run directories and stat their raw logs. The disk that serves them also serves user
+/// messages under one request limit, so more threads would delay those.
+const LISTING_THREADS: usize = 8;
+
+/// The raw logs that may hold uncaptured usage, in the order of one thread walking the sessions and their runs. The
+/// first error in that order fails the listing.
 fn run_logs(
   sessions_dir: &Path,
   captured: &BTreeMap<String, String>,
+  phases: &mut CapturePhases,
 ) -> anyhow::Result<Vec<(PathBuf, RunStamp)>> {
   let Some(sessions) = subdirs(sessions_dir)? else {
     return Ok(Vec::new());
   };
-  let mut logs = Vec::new();
-  for session in sessions {
-    let Some(runs) = subdirs(&layout::runs_dir(&session))? else {
-      continue;
-    };
-    for run in runs {
-      let path = run.join(RAW_LOG_NAME);
-      if paths::utf8(&path).and_then(|key| captured.get(key)).is_some_and(|sig| archived(sig)) {
-        continue;
+  let stat_calls = AtomicU64::new(0);
+  let read_bytes = AtomicU64::new(0);
+  let unreadable = AtomicBool::new(false);
+  let count_reads = |work: &mut dyn FnMut()| {
+    let before = io_ledger::thread_reads();
+    work();
+    match before.zip(io_ledger::thread_reads()) {
+      Some((before, after)) => {
+        read_bytes.fetch_add(after.0 - before.0, Ordering::Relaxed);
       }
-      match RunStamp::read(&path) {
-        Ok(Some(stamp)) => logs.push((path, stamp)),
-        Ok(None) => {}
-        Err(error) => return Err(error).with_context(|| format!("statting {}", path.display())),
+      None => unreadable.store(true, Ordering::Relaxed),
+    }
+  };
+
+  let listings = parallel_walk::map_on(LISTING_THREADS, &sessions, &count_reads, |session| {
+    subdirs(&layout::runs_dir(session))
+  });
+  let mut paths = Vec::new();
+  // Held until the runs listed before it are statted: an error among those comes first.
+  let mut listing_error = None;
+  for listing in listings {
+    match listing {
+      Ok(runs) => {
+        paths.extend(runs.into_iter().flatten().map(|run| run.join(RAW_LOG_NAME)).filter(|path| {
+          !paths::utf8(path).and_then(|key| captured.get(key)).is_some_and(|sig| archived(sig))
+        }))
+      }
+      Err(error) => {
+        listing_error = Some(error);
+        break;
       }
     }
   }
-  Ok(logs)
+  let stamps = parallel_walk::map_on(LISTING_THREADS, &paths, &count_reads, |path| {
+    RunStamp::read_counted(path, &stat_calls)
+  });
+  phases.run_listing_stat_calls = stat_calls.into_inner();
+  phases.run_listing_read_bytes = (!unreadable.into_inner()).then(|| read_bytes.into_inner());
+
+  let mut logs = Vec::new();
+  for (path, stamp) in paths.into_iter().zip(stamps) {
+    match stamp {
+      Ok(Some(stamp)) => logs.push((path, stamp)),
+      Ok(None) => {}
+      Err(error) => return Err(error).with_context(|| format!("statting {}", path.display())),
+    }
+  }
+  listing_error.map_or(Ok(logs), Err)
 }
 
 pub(crate) fn subdirs(path: &Path) -> anyhow::Result<Option<Vec<PathBuf>>> {

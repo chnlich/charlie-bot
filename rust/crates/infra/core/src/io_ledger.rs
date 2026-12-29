@@ -44,7 +44,7 @@ thread_local! {
 }
 
 /// The calling thread's storage bytes read and read syscalls.
-fn thread_reads() -> Option<(u64, u64)> {
+pub fn thread_reads() -> Option<(u64, u64)> {
   let text = fs::read_to_string("/proc/thread-self/io").ok()?;
   let field =
     |name: &str| text.lines().find_map(|line| line.strip_prefix(name)?.trim().parse::<u64>().ok());

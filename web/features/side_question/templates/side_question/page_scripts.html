@@ -10,10 +10,10 @@
   #ask-aside:disabled { border-color: #334155; color: #64748b; cursor: default; }
   #ask-aside.hidden, #ask-aside-selection.hidden { display: none; }
   /* A phone row has no room for the whole disabled label, which would take a row of its own: the icon and the
-     reason stay. */
+     reason stay. While the model switch line shows, the label stays whole and wraps, which leaves the line its width. */
   @media (max-width: 440px) {
-    #ask-aside:disabled { padding-inline: 3px; gap: 4px; }
-    #ask-aside .ask-aside-name { display: none; }
+    #model-switch.hidden ~ #ask-aside:disabled { padding-inline: 3px; gap: 4px; }
+    #model-switch.hidden ~ #ask-aside:disabled .ask-aside-name { display: none; }
   }
 </style>
 <script>const SIDE_QUESTION_OPTIONS = {{ side_question_options()|tojson }};</script>

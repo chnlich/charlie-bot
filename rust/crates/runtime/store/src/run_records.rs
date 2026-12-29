@@ -1000,6 +1000,7 @@ impl Store {
     run.pid = Some(pid);
     run.pid_start = Some(pid_start.to_string());
     self.write_run_record(session_id, &run)?;
+    self.note_live_run(session_id, &run);
     self.mark_sidebar_dirty(session_id);
     guard.release().await?;
     if first_launch {

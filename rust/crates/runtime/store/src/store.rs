@@ -40,6 +40,7 @@ use crate::metadata::{
 };
 use crate::projection::MessageProjection;
 use crate::run_facts::RunFactsMemo;
+use crate::run_record::RunRecord;
 use crate::scan_flight::ScanFlights;
 use crate::scan_memo::ScanMemo;
 use crate::session_records_gen::SessionRecordsGen;
@@ -299,6 +300,7 @@ struct ThinkingMaps {
   busy_since: HashMap<String, UtcDateTime>,
   run_busy: HashMap<String, String>,
   run_backends: HashMap<String, String>,
+  live_runs: HashMap<String, RunRecord>,
 }
 
 /// In-memory busy intervals and worker display backends.
@@ -385,6 +387,17 @@ impl Store {
     if cleared {
       self.runtime_hooks.mark_sidebar_dirty(session_id);
     }
+  }
+
+  /// Keep the session's newest launched or re-attached run, whose inputs no log row names until it ends.
+  pub fn note_live_run(&self, session_id: &str, run: &RunRecord) {
+    let mut maps = self.thinking_state.maps.lock().expect("thinking state mutex is not poisoned");
+    maps.live_runs.insert(session_id.to_string(), run.clone());
+  }
+
+  pub(crate) fn live_run(&self, session_id: &str) -> Option<RunRecord> {
+    let maps = self.thinking_state.maps.lock().expect("thinking state mutex is not poisoned");
+    maps.live_runs.get(session_id).cloned()
   }
 
   /// Record the newest worker run backend for display.

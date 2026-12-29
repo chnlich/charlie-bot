@@ -10,7 +10,7 @@ use axum::response::Response;
 use charliebot_compat::{extract, responses};
 use charliebot_core::event_types::is_user_or_summon_message;
 use charliebot_services::FeatureContext;
-use charliebot_store::{Store, StoreResult};
+use charliebot_store::{PICKED_UP_AT, Store, StoreResult};
 use serde_json::{Value, json};
 
 use crate::api;
@@ -64,7 +64,7 @@ fn selected_answer(
   before: usize,
   limit: usize,
 ) -> StoreResult<Bytes> {
-  let answer = if worker {
+  let mut answer = if worker {
     let transcript = worker_transcript::load_worker_transcript(store, session_id)?;
     walk_selected(before, FROM_USER_ANSWER_MAX_BYTES, |cursor| {
       let (messages, next_before, has_more) = transcript.projection.slice_before(cursor, limit);
@@ -74,10 +74,31 @@ fn selected_answer(
   } else {
     let live_events = store.dialog_live_event_count(session_id)?;
     walk_selected(before, FROM_USER_ANSWER_MAX_BYTES, |cursor| {
-      dialog_page(store, session_id, archive_offset, live_events, cursor, limit)
+      let (messages, next_before, has_more) =
+        dialog_page(store, session_id, archive_offset, live_events, cursor, limit)?;
+      Ok((messages, next_before, has_more))
     })?
   };
+  mark_pickups(store, session_id, &mut answer.messages)?;
   Ok(answer.into_body())
+}
+
+/// Add the pick-up times ([`Store::insert_pickups`]) to the walked messages, all at once, so the log's turn ends are
+/// read once however many pages the walk took. Only a message that gains a time is serialized again.
+fn mark_pickups(store: &Store, session_id: &str, messages: &mut [Vec<u8>]) -> StoreResult<()> {
+  let parsed: Vec<Value> = messages
+    .iter()
+    .map(|bytes| serde_json::from_slice(bytes).expect("a kept message is the JSON the walk wrote"))
+    .collect();
+  let mut page = json!({"messages": parsed});
+  store.insert_pickups(session_id, &mut page, &["messages"])?;
+  for (bytes, message) in messages.iter_mut().zip(page["messages"].as_array().into_iter().flatten())
+  {
+    if message.get(PICKED_UP_AT).is_some() {
+      *bytes = charliebot_compat::json::fast_json_bytes(message);
+    }
+  }
+  Ok(())
 }
 
 /// The dialog's messages of the page that ends at or before `before`, with the page's first index and whether older

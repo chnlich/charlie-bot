@@ -194,7 +194,7 @@ pub use events::{ChatEvent, ChatEventHistory, SharedChatEvent, SharedChatEventRa
 pub use events_indexed::thread_history_read_bytes;
 pub use held_run_lists::RunListHold;
 pub use hooks::{EmptyRuntimeEventHooks, EventRenderer, EventRenderers, RuntimeEventHooks};
-pub use input_receipts::RECEIVED_INDEX;
+pub use input_receipts::{PICKED_UP_AT, RECEIVED_INDEX};
 pub use listing::{ArchivedPage, MetadataListing, RawMetadata, SharedSubtreeRoots};
 pub use log_growth::{LiveLogMark, LiveLogRead};
 pub use message_utils::{

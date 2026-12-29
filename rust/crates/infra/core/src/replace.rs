@@ -382,6 +382,7 @@ mod tests {
   use std::process::Command;
 
   use serde_json::Value;
+  use tempfile::TempDir;
 
   use super::*;
   use crate::fsutil::atomic_write_text;
@@ -413,7 +414,7 @@ mod tests {
 
   /// A damaged `state.json` beside an older good sibling, a newer good one, and a newest one that is valid JSON but no
   /// record.
-  fn damaged_beside_siblings(damaged: &str) -> (tempfile::TempDir, PathBuf) {
+  fn damaged_beside_siblings(damaged: &str) -> (TempDir, PathBuf) {
     let directory = tempfile::tempdir().expect("the test directory is created");
     let path = directory.path().join("state.json");
     fs::write(&path, damaged).expect("the damaged target is written");

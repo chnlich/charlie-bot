@@ -6,8 +6,8 @@
 
 use crate::{io_ledger, read_pace};
 use std::cmp::Reverse;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex};
 
 /// The most threads one walk splits across. On the 7,160-session mock home sixteen threads left the absence-proof scan
 /// at about the walk's fixed per-session cost, so more threads gained nothing.
@@ -60,7 +60,7 @@ pub fn map_until_costliest_first<T: Sync, R: Send>(
 /// Like [`map`] for repeated requests that can reuse the process's initial worker count.
 /// On Linux, querying available parallelism can read every ancestor cgroup's CPU limit.
 pub fn map_repeated<T: Sync, R: Send>(items: &[T], job: impl Fn(&T) -> R + Sync) -> Vec<R> {
-  static COUNT: std::sync::LazyLock<usize> = std::sync::LazyLock::new(workers);
+  static COUNT: LazyLock<usize> = LazyLock::new(workers);
   claim_until(*COUNT, items, (0..items.len()).collect(), &|| false, &|work| work(), job)
     .expect("a walk without a stop request maps every item")
 }

@@ -604,6 +604,18 @@ mod tests {
   }
 
   #[test]
+  fn a_refused_read_lists_the_user_token_methods_and_the_bot_token() {
+    let refusal =
+      token::admit(TokenKind::User, "https://slack.com/api/users.info?user=U1").unwrap_err();
+    let text = error_text(&refusal);
+
+    assert!(text.contains("users.info") && text.contains("--token bot"), "{text}");
+    for method in token::USER_READ_METHODS {
+      assert!(text.contains(method), "{text}");
+    }
+  }
+
+  #[test]
   fn a_user_token_url_without_a_method_is_refused() {
     let home = credentials_home(TABLE);
     let (url, address, receiver, server) = no_call_stub();

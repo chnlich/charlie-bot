@@ -91,13 +91,14 @@ pub fn admit(kind: TokenKind, url: &str) -> Result<(), CliExit> {
   }
   let refused = |subject: String| {
     CliExit::error(format!(
-      "{subject}: the user token is read-only in this CLI. For a message in the user's own name use `charliebot slack draft`; for a bot post use `--token bot`."
+      "{subject}: the user token is read-only in this CLI and calls only {}. Another read goes through `--token bot`. For a message in the user's own name use `charliebot slack draft`; for a bot post use `--token bot`.",
+      USER_READ_METHODS.join(", ")
     ))
   };
   let method = slack_api_method(url)
     .ok_or_else(|| refused(format!("{url} is not a Slack Web API method URL")))?;
   if !USER_READ_METHODS.contains(&method.as_str()) {
-    return Err(refused(format!("{method} is not a Slack read method")));
+    return Err(refused(format!("the user token may not call {method}")));
   }
   Ok(())
 }

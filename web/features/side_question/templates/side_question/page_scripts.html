@@ -9,6 +9,12 @@
     border-color: #64748b; background: #1e293b; color: #f1f5f9; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5); }
   #ask-aside:disabled { border-color: #334155; color: #64748b; cursor: default; }
   #ask-aside.hidden, #ask-aside-selection.hidden { display: none; }
+  /* A phone row has no room for the whole disabled label, which would take a row of its own: the icon and the
+     reason stay. */
+  @media (max-width: 440px) {
+    #ask-aside:disabled { padding-inline: 3px; gap: 4px; }
+    #ask-aside .ask-aside-name { display: none; }
+  }
 </style>
 <script>const SIDE_QUESTION_OPTIONS = {{ side_question_options()|tojson }};</script>
 <script>{% include 'side_question/side-question-open.js' %}</script>

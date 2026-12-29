@@ -42,7 +42,12 @@
     const was = !rowButton.classList.contains('hidden') && !rowButton.disabled;
     rowButton.classList.toggle('hidden', !shown);
     rowButton.disabled = shown && !usable;
-    rowButton.querySelector('span').textContent = rowButton.disabled ? 'Ask aside · not on this model' : 'Ask aside';
+    // The name has its own span so that a phone row can leave it out; the accessible name keeps it.
+    rowButton.querySelector('span').innerHTML = rowButton.disabled
+      ? '<span class="ask-aside-name">Ask aside · </span>not on this model'
+      : 'Ask aside';
+    if (rowButton.disabled) rowButton.setAttribute('aria-label', 'Ask aside · not on this model');
+    else rowButton.removeAttribute('aria-label');
     if (!usable) selectionButton.classList.add('hidden');
     else if (!was) placeSelectionButton();
   }

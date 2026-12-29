@@ -138,18 +138,19 @@ A Feishu bot is one app in the Feishu Open Platform console. Whichever way the a
 
 - The bot capability (机器人) turned on.
 - Events delivered by long connection (使用长连接接收事件), with the event `im.message.receive_v1` subscribed under app identity. The console calls this event 接收消息 v2.0.
-- Six API scopes:
+- Seven API scopes:
   - `im:message.group_msg` (a sensitive scope): every message that users post in the groups the bot is in. The mention summons and the follow of threads both depend on it, and reading a thread in a group requires it.
   - `im:message:readonly`: read thread messages, get one message, and download images and files.
   - `im:message:send_as_bot`: reply as the bot inside a thread, and post a new message in a group the bot is in.
   - `im:message.reactions:write_only`: add and delete the `OnIt` acknowledgement reaction.
   - `im:chat.members:read`: read a group's member list, which the reply gate, the `@`-mention rewrite and the sender labels read fresh.
+  - `im:chat:readonly`: read a group's name and tenant key, which `charliebot feishu reply --chat` and `charliebot feishu listen` need.
   - `im:message.p2p_msg:readonly`: receive the messages people send the bot in a one-to-one chat (The operator's direct-message place). Without it the operator's answers never arrive.
 
 Two ways create the app:
 
-- **Custom app (自建应用).** In the console, create a custom app. Turn on the bot capability, set the event subscription to long connection, subscribe to `im.message.receive_v1`, and request the six scopes. Feishu accepts the long-connection setting only while a client holds a connection to the app, so start CharlieBot with the app's credentials before saving that setting.
-- **One-click agent app.** Feishu's agent-integration guide (https://open.larkoffice.com/document/mcp_open_tools/integrating-agents-with-feishu/overview.md) creates the app from a link or a QR code. The link expires after ten minutes and works for one user. The preset covers the bot capability, long-connection delivery, `im.message.receive_v1`, and these messaging scopes: `im:message:readonly`, `im:message:send_as_bot`, `im:message.group_at_msg:readonly`, `im:message.p2p_msg:readonly`, and `im:resource`. The preset does not include `im:message.group_msg`, `im:message.reactions:write_only`, or `im:chat.members:read`, so add those three in the console. The guide does not describe the version approval step.
+- **Custom app (自建应用).** In the console, create a custom app. Turn on the bot capability, set the event subscription to long connection, subscribe to `im.message.receive_v1`, and request the seven scopes. Feishu accepts the long-connection setting only while a client holds a connection to the app, so start CharlieBot with the app's credentials before saving that setting.
+- **One-click agent app.** Feishu's agent-integration guide (https://open.larkoffice.com/document/mcp_open_tools/integrating-agents-with-feishu/overview.md) creates the app from a link or a QR code. The link expires after ten minutes and works for one user. The preset covers the bot capability, long-connection delivery, `im.message.receive_v1`, and these messaging scopes: `im:message:readonly`, `im:message:send_as_bot`, `im:message.group_at_msg:readonly`, `im:message.p2p_msg:readonly`, and `im:resource`. The preset does not include `im:message.group_msg`, `im:message.reactions:write_only`, `im:chat.members:read`, or `im:chat:readonly`, so add those four in the console. The guide does not describe the version approval step.
 
 Every change to the bot capability, the event subscription, or the scopes is a new app version. The version takes effect only after an enterprise admin approves it. If you are not an admin of the organization, ask its admin to approve the version.
 

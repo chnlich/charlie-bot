@@ -335,6 +335,7 @@ and a restarted server does not start until it is repaired. A file that stops lo
 the session it names (else to `CharlieBot Manager`), which turns unread and is woken with it. Read the directory again before you edit it,
 since other sessions change it.
 
+- A new or rescheduled task takes a start minute that the other cron files leave free, so scheduled runs stay staggered.
 - Manage tasks with your run token through `/api/cron/tasks` (`POST`, `PUT /{name}`, `DELETE /{name}`, `POST
   /{name}/run`). The access key is the user's credential. `handler`, `steps` and `improve_host` are edited in the file.
   An error answer names its reason.

@@ -7,8 +7,9 @@ The repository guide wins over this section where the two differ.
   only where an outside contract requires one, which the change names. Name an on/off switch for the feature it turns on
   (`enable_x`, `use_x`), give it a default, and let `0` or `false` turn it off.
 - **One owner**: each responsibility has one owning module, and new code that can stand alone gets its own.
-- **Optimizations**: each lives in its own module, with its switch inside the component it targets; the model file keeps
-  its original form and reaches it through one-line calls.
+- **Optimizations**: each lives in its own module, and the model file keeps its original form and reaches it through
+  one-line calls. A verified, always-safe one stays on. One with a trade-off (such as extra memory use) or an
+  experimental leg gets a switch inside the component it targets.
 - **Leave it clean**: delete superseded code and outputs (numbered artifacts keep distinct experiment legs), and fix a
   known defect or stale doc in the code you touch, in the same change.
 - **Compatibility**: before a product's first release, or in a repository whose only user is the instance's user, ship

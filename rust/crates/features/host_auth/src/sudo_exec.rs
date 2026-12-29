@@ -9,8 +9,6 @@
 //! as an ordinary user and could not signal root children itself. An outer timer covers the local `sudo` or `ssh` child.
 
 use std::collections::VecDeque;
-use std::ffi::CStr;
-use std::os::raw::c_char;
 use std::process::Stdio;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -152,13 +150,9 @@ pub fn invocation(
   (SSH.to_string(), args.iter().map(|arg| arg.to_string()).collect())
 }
 
-/// The name of this host, as `gethostname` reports it.
+/// The name of this host as a sudo request names it.
 pub fn local_hostname() -> anyhow::Result<String> {
-  let mut buffer = [0u8; 256];
-  // SAFETY: the buffer is valid for `buffer.len()` bytes, and `gethostname` writes a NUL-terminated name into it.
-  let status = unsafe { libc::gethostname(buffer.as_mut_ptr() as *mut c_char, buffer.len()) };
-  anyhow::ensure!(status == 0, "gethostname failed");
-  let name = CStr::from_bytes_until_nul(&buffer).context("the host name has no terminator")?;
+  let name = charliebot_core::hostname::os_name().context("reading the host name")?;
   Ok(name.to_string_lossy().into_owned())
 }
 

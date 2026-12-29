@@ -210,3 +210,49 @@ fn a_line_still_being_written_is_read_once_it_is_complete() {
   home.append(&home.log("a"), &format!("{}\n", &line[line.len() / 2..]));
   assert_eq!(answers_of(&index, &home, &page), pairs(&[("Q1", "whole"), ("Q2", "partial")]));
 }
+
+#[test]
+fn a_log_that_vanishes_between_the_listing_and_its_read_is_skipped() {
+  let home = Home::new();
+  let page = home.page("plan_a.html");
+  home.send("a", AFTER, &page, &[("Q1", "kept")]);
+  let changed = Timestamp::from_second(1_767_312_000).expect("the page time");
+  let gone = home.sessions().join(".task-x.tmp/data/chat_events.jsonl");
+  let mut slots = [(gone, Arc::new(Slot::default()), 1)];
+
+  PageAnswers::default().read_behind(&mut slots, changed).expect("a vanished log fails nothing");
+  assert_eq!(answers_of(&PageAnswers::default(), &home, &page), pairs(&[("Q1", "kept")]));
+}
+
+#[test]
+fn the_first_open_after_a_start_gives_the_answers_of_the_running_server() {
+  let home = Home::new();
+  let page = home.page("plan_a.html");
+  let running = PageAnswers::default();
+  home.send("a", AFTER, &page, &[("Q1", "first")]);
+  answers_of(&running, &home, &page);
+  home.send("b", "2026-01-04T00:00:00+00:00", &page, &[("Q1", "later"), ("Q2", "other")]);
+
+  let expected = pairs(&[("Q1", "later"), ("Q2", "other")]);
+  assert_eq!(answers_of(&running, &home, &page), expected);
+  assert_eq!(answers_of(&PageAnswers::default(), &home, &page), expected);
+}
+
+#[test]
+fn a_vanished_log_does_not_contribute_cached_answers_during_a_refresh() {
+  let home = Home::new();
+  let page = home.page("plan_a.html");
+  let index = PageAnswers::default();
+  home.send("a", AFTER, &page, &[("Q1", "old")]);
+  assert_eq!(answers_of(&index, &home, &page), pairs(&[("Q1", "old")]));
+  home.send("a", AFTER, &page, &[("Q1", "new")]);
+  let path = home.log("a");
+  let len = fs::metadata(&path).unwrap().len();
+  let cached = index.logs.lock().unwrap()[&path].clone();
+  let mut slots = [(path.clone(), cached.clone(), len)];
+  fs::remove_file(path).unwrap();
+  let changed = Timestamp::from_second(1_767_312_000).unwrap();
+  index.read_behind(&mut slots, changed).unwrap();
+  assert!(slots[0].1.log().is_none());
+  assert!(cached.log().is_some());
+}

@@ -177,7 +177,7 @@ impl CountedRow {
     let cost = match placed {
       Placed::Total(Ok(usd)) => Cost::Usd(*usd),
       Placed::Total(Err(_)) | Placed::Unpriced => Cost::NoPrice,
-      Placed::Listed(..) => Cost::Listed,
+      Placed::Listed(_, usd) => Cost::Listed(*usd),
     };
     let row = CurveRow {
       record_id: &self.record_id,

@@ -27,6 +27,10 @@
     border-radius:8px; box-shadow:0 6px 22px rgba(0,0,0,.16); padding:5px 9px; font-size:12px; white-space:nowrap }
   .curveTip b { display:block; font-size:14px }
   .curveNote { color:var(--mut); font-size:12px; margin:6px 0 0 }
+  .curveKey { display:flex; flex-wrap:wrap; gap:2px 16px }
+  .curveKey i { display:inline-block; width:11px; height:11px; margin-right:5px; border-radius:2px; vertical-align:-1px;
+    background:var(--series-1) }
+  .curveKey span + span i { opacity:.28 }
   .curveTable > summary { cursor:pointer; color:var(--acc); font-size:13px; padding:8px 0 }
   .curveTable > div { max-height:320px; overflow:auto }
   .curveTable table.data th, .curveTable table.data td { padding:4px 6px }
@@ -108,6 +112,9 @@ document.addEventListener('DOMContentLoaded', () => {
   function draw(card) {
     const key = card.dataset.curve;
     const values = range[key];
+    // The part of each cost at the lowest price that fits, or nothing where the range has no such row.
+    const floor = key === 'usd' ? range.floor : undefined;
+    const atLeast = i => floor && range.at_least[i] ? '\u2265' : '';
     const count = values.length;
     const bars = range.bars;
     const plot = card.querySelector('.curvePlot');
@@ -152,6 +159,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const cursor = el('line', {y1: T, y2: H - B, stroke: 'var(--mut)', visibility: 'hidden'});
     const dot = el('circle', {r: 4.5, fill: ink, stroke: 'var(--panel)', 'stroke-width': 2, visibility: 'hidden'});
 
+    // The bars that show a lighter segment.
+    const split = new Set();
     function drawBars() {
       const hatch = `curve-hatch-${key}`;
       const pattern = el('pattern', {id: hatch, width: 7, height: 7, patternUnits: 'userSpaceOnUse',
@@ -159,20 +168,63 @@ document.addEventListener('DOMContentLoaded', () => {
       pattern.append(el('rect', {width: 7, height: 7, fill: 'var(--panel)'}),
         el('rect', {width: 4, height: 7, fill: ink}));
       svg.append(pattern, lit);
+      // A bar from `base` up to `head`, rounded at the head.
+      const drawn = [];
+      const bar = (i, base, head, attrs) => {
+        const height = base - head, radius = Math.min(4, height, barWidth / 2);
+        const path = el('path', {
+          d: `M${x(i) - barWidth / 2},${base}v${radius - height}q0,${-radius} ${radius},${-radius}` +
+            `h${barWidth - 2 * radius}q${radius},0 ${radius},${radius}v${height - radius}z`, ...attrs});
+        svg.append(path);
+        drawn.push(path);
+      };
       values.forEach((v, i) => {
-        const height = y(0) - y(v), radius = Math.min(4, height, barWidth / 2);
         const part = range.marks[i] !== null;
-        svg.append(el('path', {
-          d: `M${x(i) - barWidth / 2},${y(0)}v${radius - height}q0,${-radius} ${radius},${-radius}` +
-            `h${barWidth - 2 * radius}q${radius},0 ${radius},${radius}v${height - radius}z`,
-          fill: part ? `url(#${hatch})` : ink, ...(part ? {stroke: ink} : {})}));
+        const exact = floor && v !== null ? v - floor[i] : v;
+        // A part period with no exact cost has no exact bar, so its lighter segment takes the hatch.
+        const onlyFloor = floor && floor[i] > 0 && exact === 0;
+        if (!onlyFloor) bar(i, y(0), y(exact), {fill: part ? `url(#${hatch})` : ink, ...(part ? {stroke: ink} : {})});
+        // The lighter segment stands on the exact one, past a small gap.
+        if (floor && floor[i] > 0) {
+          const base = exact > 0 ? y(exact) - 2 : y(0);
+          if (base - y(v) >= 1) {
+            bar(i, base, y(v), onlyFloor && part
+              ? {fill: `url(#${hatch})`, stroke: ink, opacity: .4}
+              : {fill: ink, 'fill-opacity': .28});
+            split.add(i);
+          }
+        }
         if (part) centred(x(i), H - 5, range.marks[i]);
       });
       // Every bar's figure, or none when two of them would touch.
-      const figures = values.map((v, i) => centred(x(i), y(v) - 4, barFigure[key](v), {class: 'barFigure'}));
-      const boxes = figures.map(node => node.getBBox());
-      if (boxes.some((box, i) => i && box.x < boxes[i - 1].x + boxes[i - 1].width + 2))
+      const figures = values.map((v, i) => centred(x(i), y(v) - 4, atLeast(i) + barFigure[key](v), {class: 'barFigure'}));
+      // With "at least" marks a figure can be a little wider than its slot; far wider ones have no place to move to.
+      const fits = floor && figures.every(node => node.getComputedTextLength() <= slot * 1.5);
+      if (!(fits ? lift(figures, drawn) : apart(figures)))
         figures.forEach(node => node.remove());
+    }
+
+    const apart = figures => {
+      const boxes = figures.map(node => node.getBBox());
+      return boxes.every((box, i) => !i || box.x >= boxes[i - 1].x + boxes[i - 1].width + 2);
+    };
+
+    // The "at least" figures are wider than their slots, so each moves up until it is clear of the bars and of the
+    // figures before it. False when one has no room left below the plot's top edge.
+    function lift(figures, bars) {
+      const taken = bars.map(node => node.getBBox());
+      return figures.every(node => {
+        for (;;) {
+          const box = node.getBBox();
+          const hit = taken.find(other => box.x < other.x + other.width + 2 && other.x < box.x + box.width + 2 &&
+            box.y < other.y + other.height && other.y < box.y + box.height + 1);
+          if (!hit) {
+            taken.push(box);
+            return box.y >= 0;
+          }
+          node.setAttribute('y', +node.getAttribute('y') - (box.y + box.height + 2 - hit.y));
+        }
+      });
     }
 
     function drawLines() {
@@ -195,6 +247,16 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     if (bars) drawBars(); else drawLines();
+    if (split.size) {
+      const names = html('p');
+      names.className = 'curveNote curveKey';
+      for (const words of ['priced call by call', 'at least: lowest price that fits']) {
+        const name = html('span');
+        name.append(html('i'), words);
+        names.append(name);
+      }
+      plot.append(names);
+    }
     const tip = html('div');
     tip.className = 'curveTip';
     tip.hidden = true;
@@ -210,9 +272,15 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!count) return;
       at = i;
       const v = values[i];
-      const figure = v === null ? 'No records' : key === 'usd' ? money(v) : compact(v) + ' tokens';
+      const figure = v === null ? 'No records' : key === 'usd' ? atLeast(i) + money(v) : compact(v) + ' tokens';
       tip.replaceChildren(html('b', figure), html('span', range.labels[i]));
       if (key === 'tokens' && v !== null) tip.append(html('br'), html('span', compact(range.output[i]) + ' output'));
+      if (split.has(i)) {
+        tip.append(html('br'), html('span', `${money(v - floor[i])} priced call by call`),
+          html('br'), html('span', `at least ${money(floor[i])} more`));
+      } else if (!bars && atLeast(i)) {
+        tip.append(html('br'), html('span', `At least ${money(floor[i])} at the lowest rate`));
+      }
       tip.hidden = false;
       if (bars) {
         lit.setAttribute('x', x(i) - slot / 2);
@@ -256,7 +324,8 @@ document.addEventListener('DOMContentLoaded', () => {
       const row = html('tr');
       const known = range.tokens[i] !== null;
       row.append(html('td', label), ...(known
-        ? [html('td', fmt(range.tokens[i])), html('td', fmt(range.output[i])), html('td', money(range.usd[i]))]
+        ? [html('td', fmt(range.tokens[i])), html('td', fmt(range.output[i])),
+          html('td', (range.floor && range.at_least[i] ? '\u2265' : '') + money(range.usd[i]))]
         : [html('td', 'No records'), html('td'), html('td')]));
       return row;
     }));

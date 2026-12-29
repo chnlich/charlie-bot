@@ -66,9 +66,6 @@ struct GatewayScript {
   close_after_identify: Option<u16>,
   acknowledge_heartbeats: bool,
   close_after_heartbeats: Option<(usize, u16)>,
-  /// The close code for the first heartbeat that carries a sequence number, which the client sends only after it
-  /// has read a sequenced dispatch.
-  close_after_sequenced_heartbeat: Option<u16>,
 }
 
 struct GatewayState {
@@ -158,12 +155,6 @@ async fn serve_gateway(mut socket: WebSocket, state: Arc<GatewayState>, script: 
             }
             if let Some((target, code)) = script.close_after_heartbeats
               && heartbeats >= target
-            {
-              close_gateway(&mut socket, code).await;
-              return;
-            }
-            if let Some(code) = script.close_after_sequenced_heartbeat
-              && !value["d"].is_null()
             {
               close_gateway(&mut socket, code).await;
               return;
@@ -295,7 +286,6 @@ async fn test_identify_carries_token_and_intents() {
     close_after_identify: Some(4004),
     acknowledge_heartbeats: false,
     close_after_heartbeats: None,
-    close_after_sequenced_heartbeat: None,
   }])
   .await;
   configure_gateway(&home, &gateway, 1 << 18);
@@ -311,32 +301,53 @@ async fn test_identify_carries_token_and_intents() {
   assert_eq!(identify["d"]["properties"]["device"], "charlie-bot");
 }
 
+/// The heartbeat timer runs on the paused clock and fires when the test advances it, after the client's answer to a
+/// server heartbeat request has shown that it read the sequenced dispatch before. No beat then waits for an ack that
+/// has a time limit.
 #[tokio::test]
 async fn test_heartbeat_carries_the_last_seq() {
   let home = Home::new(true).await;
-  let mut script = GatewayScript {
-    interval_ms: 60_000,
-    after_identify: vec![ready(7)],
+  let interval = Duration::from_secs(3600);
+  let gateway = Gateway::start(vec![GatewayScript {
+    interval_ms: interval.as_millis() as u64,
+    after_identify: vec![ready(7), json!({"op": 1})],
     close_after_identify: None,
     acknowledge_heartbeats: false,
-    close_after_heartbeats: None,
-    close_after_sequenced_heartbeat: None,
-  };
-  script.interval_ms = 15;
-  script.acknowledge_heartbeats = true;
-  // The heartbeat timer starts at HELLO, so an early heartbeat can carry null before READY is read.
-  script.close_after_sequenced_heartbeat = Some(4004);
-  let gateway = Gateway::start(vec![script]).await;
+    close_after_heartbeats: Some((2, 4004)),
+  }])
+  .await;
   configure_gateway(&home, &gateway, 1 << 18);
-  let exit = tokio::time::timeout(Duration::from_secs(4), run_one_connection(&home, &gateway))
-    .await
-    .unwrap()
-    .unwrap();
-  assert!(matches!(exit, ConnectionExit::Stopped { code: 4004 }));
-  let received = gateway.received();
-  let heartbeat =
-    received[0].iter().find(|payload| payload["op"] == 1 && !payload["d"].is_null()).unwrap();
-  assert_eq!(heartbeat, &json!({"op": 1, "d": 7}));
+  let heartbeats = || -> Vec<Value> {
+    let received = gateway.received();
+    received.first().into_iter().flatten().filter(|payload| payload["op"] == 1).cloned().collect()
+  };
+  let (sender, receiver) =
+    ws_client::connect(&gateway.url, &socket_options(), &settings()).await.unwrap();
+  tokio::time::pause();
+  // A running blocking task keeps the paused clock from advancing by itself while the sockets are idle.
+  let (release, held) = std::sync::mpsc::channel::<()>();
+  let clock_hold = tokio::task::spawn_blocking(move || held.recv_timeout(Duration::from_secs(4)));
+  let mut retry = Default::default();
+  let connection =
+    run_connection(&sender, receiver, TEST_TOKEN, &home.handles, discord_client(&home), &mut retry);
+  let advance = async {
+    let started = std::time::Instant::now();
+    while heartbeats().is_empty() {
+      assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "the client answers the server heartbeat"
+      );
+      tokio::task::yield_now().await;
+    }
+    tokio::time::advance(interval).await;
+  };
+
+  let (exit, ()) = tokio::join!(connection, advance);
+
+  drop(release);
+  let _ = clock_hold.await.unwrap();
+  assert!(matches!(exit.unwrap(), ConnectionExit::Stopped { code: 4004 }));
+  assert_eq!(heartbeats(), vec![json!({"op": 1, "d": 7}); 2]);
 }
 
 #[test]
@@ -367,7 +378,6 @@ async fn test_server_op1_is_answered_at_once() {
     close_after_identify: None,
     acknowledge_heartbeats: false,
     close_after_heartbeats: None,
-    close_after_sequenced_heartbeat: None,
   };
   script.interval_ms = 3_600_000;
   script.acknowledge_heartbeats = true;
@@ -391,7 +401,6 @@ async fn test_missing_ack_closes_and_reconnects() {
     close_after_identify: None,
     acknowledge_heartbeats: false,
     close_after_heartbeats: None,
-    close_after_sequenced_heartbeat: None,
   };
   missed.interval_ms = 10;
   let stop = GatewayScript {
@@ -400,7 +409,6 @@ async fn test_missing_ack_closes_and_reconnects() {
     close_after_identify: Some(4004),
     acknowledge_heartbeats: false,
     close_after_heartbeats: None,
-    close_after_sequenced_heartbeat: None,
   };
   let gateway = Gateway::start(vec![missed, stop]).await;
   configure_gateway(&home, &gateway, 1 << 18);
@@ -440,7 +448,6 @@ async fn assert_gateway_op_ends_connection_and_reconnects(op: u64) {
     close_after_identify: None,
     acknowledge_heartbeats: false,
     close_after_heartbeats: None,
-    close_after_sequenced_heartbeat: None,
   };
   let second = GatewayScript {
     interval_ms: 60_000,
@@ -448,7 +455,6 @@ async fn assert_gateway_op_ends_connection_and_reconnects(op: u64) {
     close_after_identify: Some(4004),
     acknowledge_heartbeats: false,
     close_after_heartbeats: None,
-    close_after_sequenced_heartbeat: None,
   };
   let gateway = Gateway::start(vec![first, second]).await;
   configure_gateway(&home, &gateway, 1 << 18);
@@ -490,7 +496,6 @@ async fn test_stop_close_code_stops_without_reconnecting() {
     close_after_identify: Some(code),
     acknowledge_heartbeats: false,
     close_after_heartbeats: None,
-    close_after_sequenced_heartbeat: None,
   }])
   .await;
   configure_gateway(&home, &gateway, 1 << 18);
@@ -531,7 +536,6 @@ async fn test_ready_runs_the_backfill_per_connection() {
     close_after_identify: None,
     acknowledge_heartbeats: false,
     close_after_heartbeats: None,
-    close_after_sequenced_heartbeat: None,
   };
   script.close_after_identify = Some(4004);
   let gateway = Gateway::start(vec![script]).await;
@@ -583,7 +587,6 @@ async fn test_message_create_reaches_the_handler_and_survives_its_errors() {
     close_after_identify: None,
     acknowledge_heartbeats: false,
     close_after_heartbeats: None,
-    close_after_sequenced_heartbeat: None,
   };
   script.close_after_identify = Some(4004);
   let gateway = Gateway::start(vec![script]).await;
@@ -618,7 +621,6 @@ async fn test_preflight_intent_off_returns_before_connecting() {
     close_after_identify: None,
     acknowledge_heartbeats: false,
     close_after_heartbeats: None,
-    close_after_sequenced_heartbeat: None,
   }])
   .await;
   configure_gateway(&home, &gateway, 0);
@@ -647,7 +649,6 @@ async fn test_preflight_logs_missing_permission_names_and_keeps_running() {
     close_after_identify: Some(4004),
     acknowledge_heartbeats: false,
     close_after_heartbeats: None,
-    close_after_sequenced_heartbeat: None,
   }])
   .await;
   configure_gateway(&home, &gateway, 1 << 18);

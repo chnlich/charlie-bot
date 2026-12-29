@@ -400,11 +400,12 @@ async fn an_at_in_its_own_thread_reopens_an_archived_channel_listener_and_its_mi
 /// and the reopening `@` at `mention_ts`.
 async fn archived_thread_with_reopening_mention(api: &FakeApi, home: &Home) -> (String, String) {
   home.archived_under_archived_parent("s-thread").await;
-  let (root, mention_ts) = (recent_ts(1), recent_ts(3));
+  // Taken in thread order: each call reads the clock, so a later call can fall in a later second.
+  let (root, missed_ts, mention_ts) = (recent_ts(1), recent_ts(2), recent_ts(3));
   listen_thread(home, "s-thread", &root, Some(&root)).await;
   api.set_thread_messages(vec![
     reply_in("U_OTHER", &root, "root words"),
-    reply_in("U_OTHER", &recent_ts(2), "missed while archived"),
+    reply_in("U_OTHER", &missed_ts, "missed while archived"),
     reply_in("U_ALLOWED", &mention_ts, "<@U_BOT> please answer"),
   ]);
   (root, mention_ts)
@@ -1327,10 +1328,16 @@ fn decision_lines(capture: &LogCapture) -> Vec<String> {
 }
 
 /// Feed one edit in `channel` to a session listening there, and return the one decision line it logs.
-async fn logged_edit(home: &Home, api: &FakeApi, channel: &str, thread_ts: Option<&str>) -> String {
+async fn logged_edit(
+  home: &Home,
+  api: &FakeApi,
+  channel: &str,
+  ts: &str,
+  thread_ts: Option<&str>,
+) -> String {
   let capture = LogCapture::default();
   let _guard = capture.install();
-  let edit = edit_event(channel, &recent_ts(1), thread_ts);
+  let edit = edit_event(channel, ts, thread_ts);
   assert_eq!(
     handle_message(&edit, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap(),
     None
@@ -1346,8 +1353,9 @@ async fn an_edit_in_a_listened_channel_logs_its_session_and_the_channel_place() 
   let api = FakeApi::start(&[]).await;
   home.plain_session("s-channel").await;
   listen_channel(&home, "s-channel", None).await;
+  let ts = recent_ts(1);
 
-  let line = logged_edit(&home, &api, CHANNEL, None).await;
+  let line = logged_edit(&home, &api, CHANNEL, &ts, None).await;
 
   assert!(line.contains("INFO"), "{line}");
   assert!(line.contains("session=s-channel"), "{line}");
@@ -1355,7 +1363,7 @@ async fn an_edit_in_a_listened_channel_logs_its_session_and_the_channel_place() 
     line.contains("place=C_TEST "),
     "a top-level edit names the channel id as its place: {line}"
   );
-  assert!(line.contains(&format!("message_id={}", recent_ts(1))), "{line}");
+  assert!(line.contains(&format!("message_id={ts}")), "{line}");
   assert!(line.contains("result=not_new_message"), "{line}");
 }
 
@@ -1366,7 +1374,7 @@ async fn an_edit_of_a_thread_reply_logs_the_thread_place() {
   home.plain_session("s-thread").await;
   listen_thread(&home, "s-thread", OLD_ROOT, None).await;
 
-  let line = logged_edit(&home, &api, CHANNEL, Some(OLD_ROOT)).await;
+  let line = logged_edit(&home, &api, CHANNEL, &recent_ts(1), Some(OLD_ROOT)).await;
 
   assert!(line.contains("session=s-thread"), "{line}");
   assert!(
@@ -1392,7 +1400,7 @@ async fn an_edit_in_a_listened_private_group_logs_its_group_place() {
   home.plain_session("s-group").await;
   home.listen(&SLACK, "T_TEST-G_GROUP", "s-group", "Slack group", read_points("", None)).await;
 
-  let line = logged_edit(&home, &api, "G_GROUP", None).await;
+  let line = logged_edit(&home, &api, "G_GROUP", &recent_ts(1), None).await;
 
   assert!(line.contains("session=s-group") && line.contains("place=G_GROUP "), "{line}");
 }
@@ -1404,7 +1412,7 @@ async fn an_edit_in_a_listened_direct_message_logs_its_dm_place() {
   home.plain_session("s-dm").await;
   home.listen(&SLACK, "T_TEST-D_DM", "s-dm", "Slack DM", read_points("", None)).await;
 
-  let line = logged_edit(&home, &api, "D_DM", None).await;
+  let line = logged_edit(&home, &api, "D_DM", &recent_ts(1), None).await;
 
   assert!(line.contains("session=s-dm") && line.contains("place=D_DM "), "{line}");
 }

@@ -15,7 +15,7 @@
 use std::fmt::{self, Display, Formatter};
 use std::future::{Future, pending, poll_fn};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -168,6 +168,8 @@ impl Display for CloseFrame {
 /// The sending half of a WebSocket connection.
 pub struct Sender {
   commands: UnboundedSender<Command>,
+  /// How the connection ended, set before the driver stops taking commands.
+  ended: Arc<OnceLock<Error>>,
   abort: AbortHandle,
 }
 
@@ -178,11 +180,8 @@ impl Sender {
       Message::Close(frame) => self.close_with(frame).await,
       message => {
         let (response, result) = oneshot::channel();
-        self
-          .commands
-          .send(Command::Send(message, response))
-          .map_err(|_| connection_closed(None, None, None))?;
-        result.await.map_err(|_| connection_closed(None, None, None))?
+        self.commands.send(Command::Send(message, response)).map_err(|_| self.ended())?;
+        result.await.map_err(|_| self.ended())?
       }
     }
   }
@@ -194,11 +193,14 @@ impl Sender {
 
   async fn close_with(&self, frame: Option<CloseFrame>) -> Result<(), Error> {
     let (response, result) = oneshot::channel();
-    self
-      .commands
-      .send(Command::Close(frame, response))
-      .map_err(|_| connection_closed(None, None, None))?;
-    result.await.map_err(|_| connection_closed(None, None, None))?
+    self.commands.send(Command::Close(frame, response)).map_err(|_| self.ended())?;
+    result.await.map_err(|_| self.ended())?
+  }
+
+  /// The error of a call that found the connection over. It carries the close frames, so a caller that learns of the
+  /// close from a send reads the same close code as one that learns of it from the receiver.
+  fn ended(&self) -> Error {
+    self.ended.get().cloned().unwrap_or_else(|| connection_closed(None, None, None))
   }
 
   /// Drop the transport immediately without a closing handshake.
@@ -306,10 +308,12 @@ pub async fn connect_with_headers(
   };
   let (commands, command_receiver) = mpsc::unbounded_channel();
   let (message_sender, messages) = mpsc::channel(16);
-  let driver = tokio::spawn(drive(socket, *options, command_receiver, message_sender));
+  let ended = Arc::new(OnceLock::new());
+  let driver =
+    tokio::spawn(drive(socket, *options, command_receiver, message_sender, Arc::clone(&ended)));
   let abort = driver.abort_handle();
   drop(driver);
-  Ok((Sender { commands, abort }, Receiver { messages }))
+  Ok((Sender { commands, ended, abort }, Receiver { messages }))
 }
 
 type WebSocket = WebSocketStream<Box<dyn AsyncIo>>;
@@ -530,6 +534,7 @@ async fn drive(
   options: Options,
   mut commands: UnboundedReceiver<Command>,
   messages: mpsc::Sender<Result<Message, Error>>,
+  ended: Arc<OnceLock<Error>>,
 ) {
   let mut close = CloseState::default();
   let mut keepalive = KeepaliveState {
@@ -662,6 +667,7 @@ async fn drive(
           let _ = waiter.send(Ok(()));
         }
         let error = connection_closed(close.received.clone(), close.sent.clone(), close.received_then_sent);
+        let _ = ended.set(error.clone());
         let _ = messages.try_send(Err(error));
         return;
       }
@@ -690,6 +696,9 @@ async fn drive(
   };
 
   // No command is served from here, so a send waiting for its answer fails instead of waiting on the receiver.
+  if let Some(Err(error)) = last.last() {
+    let _ = ended.set(error.clone());
+  }
   drop(commands);
   drop(writer);
   for message in undelivered.map(Ok).into_iter().chain(last) {

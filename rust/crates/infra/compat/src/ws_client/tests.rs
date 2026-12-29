@@ -498,6 +498,34 @@ async fn close_timeout_drops_a_connection_when_the_peer_does_not_reply() {
   assert_eq!(server.await.expect("raw peer finishes"), 1000);
 }
 
+/// A caller can learn that the peer closed from a send, ahead of the close frame that waits in the receiver.
+#[tokio::test]
+async fn a_send_after_the_peer_closed_names_the_peers_close_code() {
+  let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind the peer");
+  let address = listener.local_addr().expect("read the peer address");
+  let server = tokio::spawn(async move {
+    let (stream, _) = listener.accept().await.expect("accept the client");
+    let mut socket = accept_async(stream).await.expect("accept the WebSocket");
+    let frame = TungsteniteCloseFrame { code: CloseCode::from(4004), reason: "refused".into() };
+    socket.close(Some(frame)).await.expect("close the connection");
+    // The client's reply: its driver has read the close.
+    while let Some(Ok(_)) = socket.next().await {}
+  });
+  let (sender, _receiver) = connect(
+    &format!("ws://{address}/"),
+    &options(None, Duration::from_secs(2), None, None),
+    &Settings::from_lookup(|_| None),
+  )
+  .await
+  .expect("connect to the peer");
+  server.await.expect("the peer finishes");
+
+  let error = sender.send(Message::Text("late".to_string())).await.expect_err("the peer closed");
+
+  let Error::ConnectionClosed { received, .. } = &error else { panic!("{error}") };
+  assert_eq!(received.as_ref().map(|frame| frame.code), Some(4004), "{error}");
+}
+
 #[tokio::test]
 async fn opening_timeout_covers_a_server_that_never_answers() {
   let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind the stalled peer");

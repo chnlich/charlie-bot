@@ -221,10 +221,14 @@ async fn a_failed_bot_identity_lookup_posts_nothing() {
 
 #[tokio::test]
 async fn an_answer_during_a_withdrawal_registers_no_place_for_the_deleted_message() {
-  let dm = unplaced::<SlackDm>().await;
-  let root = dm.open("the root", "s-dm").await.root_id;
+  let dm = SlackDm::start().await;
+  // The lock's holders are counted below, and `cargo test` runs every test in one process, so the session id is this
+  // test's alone.
+  let session_id = "s-withdrawing";
+  dm.home.plain_session(session_id).await;
+  let root = dm.open("the root", session_id).await.root_id;
   // The start holds the session lock while it takes its root back.
-  let lock = session_lock_for("s-dm");
+  let lock = session_lock_for(session_id);
   let start = Arc::clone(&lock).lock_owned().await;
   let holders = Arc::strong_count(&lock);
   let id = dm.message_id(1);

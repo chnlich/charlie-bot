@@ -160,11 +160,22 @@ pub async fn serve(handler: impl Fn(&Recorded) -> Answer + Send + Sync + 'static
       answer.into_response()
     }
   });
-  let listener = TcpListener::bind("127.0.0.1:0").await.expect("the loopback port binds");
+  let listener = bind_for_the_process();
   let address = listener.local_addr().expect("the listener has an address");
   let task =
     tokio::spawn(async move { axum::serve(listener, app).await.expect("the Feishu stub serves") });
   Stub { base_url: format!("http://{address}"), requests, task }
+}
+
+/// A loopback listener whose port no later stub of this process gets, so no later stub has this one's base URL.
+/// The process keeps bot identities by base URL and app id, and `cargo test` runs every test in one process.
+fn bind_for_the_process() -> TcpListener {
+  static HELD: Mutex<Vec<std::net::TcpListener>> = Mutex::new(Vec::new());
+  let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("the loopback port binds");
+  listener.set_nonblocking(true).expect("the listener turns nonblocking");
+  let held = listener.try_clone().expect("the listener clones");
+  HELD.lock().expect("the held listeners are never poisoned").push(held);
+  TcpListener::from_std(listener).expect("the runtime takes the listener")
 }
 
 impl Recorded {

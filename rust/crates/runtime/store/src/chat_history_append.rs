@@ -16,6 +16,7 @@ use crate::control::ControlGuard;
 use crate::event_types::ChatEvent;
 use crate::history_change::HistoryChangeCheck;
 use crate::history_version::ChatHistoryVersion;
+use crate::hold_timing::Step;
 use crate::lock::lock;
 use crate::metadata::UtcDateTime;
 use crate::read_memos::{FileSignature, ends_with_newline, file_signature, stamped_file_signature};
@@ -144,6 +145,7 @@ impl Store {
     admit: impl FnOnce(&Self) -> StoreResult<bool>,
   ) -> StoreResult<Option<(ChatEvent, SyncTicket)>> {
     off_worker(|| -> StoreResult<Option<(ChatEvent, SyncTicket)>> {
+      let _step = self.hold_step(Step::EventAppend);
       let object =
         event.as_object_mut().ok_or_else(|| StoreError::new("chat event must be a JSON object"))?;
       if !object.contains_key("id") {
@@ -182,7 +184,9 @@ impl Store {
         cached.next_event_index += 1;
         Arc::make_mut(&mut cached.events).push(Arc::new(compact.clone()));
         Arc::make_mut(&mut cached.indices).push(index);
-        lock(&self.run_facts_memo, "run facts memo mutex")
+        self
+          .run_facts_memo
+          .lock_off_worker("run facts memo mutex")
           .refresh_events(&cached.identity, Arc::clone(&cached.events));
         cached_events = Some(cached.events.len());
         // The returned event carries the stamp the announce paths read; only the cached copy stays unstamped.

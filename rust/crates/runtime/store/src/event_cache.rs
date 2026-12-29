@@ -71,7 +71,7 @@ impl Store {
       }
     });
     if let Some(cached) = &released {
-      lock(&self.run_facts_memo, "run facts memo mutex").release_events(&cached.identity);
+      self.run_facts_memo.lock_off_worker("run facts memo mutex").release_events(&cached.identity);
     }
     self.seal_node_state(session_id, evicted.clone());
     self.seal_node_facts(

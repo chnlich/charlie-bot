@@ -2218,6 +2218,16 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "features/chat_threads",
     hint: "Use `MESSAGE_TYPE` in `features/chat_threads/src/platforms/feishu/fields.rs`.",
   },
+  OwnerRow {
+    name: "cache_read_input_tokens",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::event_types::USAGE_CACHE_READ_INPUT_TOKENS`.",
+  },
+  OwnerRow {
+    name: "cache_creation_input_tokens",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::event_types::USAGE_CACHE_CREATION_INPUT_TOKENS`.",
+  },
 ];
 
 /// Plain path part names that other literals also spell, as a feature id or an asset path segment. Only the whole

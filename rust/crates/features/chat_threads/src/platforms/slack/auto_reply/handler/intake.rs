@@ -212,13 +212,13 @@ async fn decide_and_write(
   }
 }
 
-/// Whether the operator has answered `burst`, by a post after it or by an emoji on a message of `read`, the newest read
-/// of the burst. `direct` says the burst's channel is a direct message or a group direct message.
+/// Whether `burst` is answered in the operator's name, by a post after it (`operator_answer::is_answer`) or by an emoji
+/// of the operator's on a message of `read`, the newest read of the burst. `direct` says the burst's channel is a direct message or a group direct message.
 async fn answered(run: &Run<'_>, burst: &Burst, read: &Burst, direct: bool) -> Result<bool> {
   let operator = run.pipeline.operator_id();
   Ok(
     operator_answer::reacted(operator, read)?
-      || operator_answer::first_answer(run.pipeline.slack(), operator, burst, read, direct)
+      || operator_answer::first_answer(run.pipeline.slack(), operator, burst, read, direct, true)
         .await?
         .is_some(),
   )

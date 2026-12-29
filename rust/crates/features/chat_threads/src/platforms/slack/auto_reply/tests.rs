@@ -703,6 +703,10 @@ impl Script {
   }
 
   /// A message the classifier marks sensitive: the classifier alone decides it, with no reply.
+  pub(super) fn needs_operator() -> Script {
+    Script { kind: "needs_operator", ..Self::PUBLIC_ANSWER }
+  }
+
   pub(super) fn sensitive() -> Script {
     Script { kind: "sensitive", ..Self::PUBLIC_ANSWER }
   }

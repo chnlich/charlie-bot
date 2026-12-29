@@ -1,5 +1,6 @@
 //! The fixed sentences a reply can carry without a model's words, each in the language of the message it answers, and
-//! the one place that marks a reply as an AI reply and recognises the mark.
+//! the one place that marks a reply as an AI reply and recognises the marks. The automatic reply's own post opens with
+//! the line [`marked`] writes; an agent session's reply opens with `[AI auto reply]`.
 
 use charliebot_core::event_types::AI_AUTO_REPLY_PREFIX;
 
@@ -60,7 +61,13 @@ pub fn marked(text: &str, operator: &str) -> String {
 /// Whether a post is an AI reply, by its opening mark: the line [`marked`] writes, or the `[AI auto reply]` prefix
 /// that an agent session's own reply and the posts of earlier builds carry.
 pub fn is_ai_reply(text: &str) -> bool {
-  text.starts_with(AI_AUTO_REPLY_PREFIX) || text.starts_with(MARK)
+  is_agent_reply(text) || text.starts_with(MARK)
+}
+
+/// Whether a post is an agent session's own reply, by the `[AI auto reply]` prefix. The automatic reply's posts open
+/// with the line [`marked`] writes, so they are not.
+pub fn is_agent_reply(text: &str) -> bool {
+  text.starts_with(AI_AUTO_REPLY_PREFIX)
 }
 
 fn is_han(c: char) -> bool {

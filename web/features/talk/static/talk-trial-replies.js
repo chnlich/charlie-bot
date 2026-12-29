@@ -11,15 +11,29 @@
 // An answer to a line of his is told before every other waiting text: the server's news and other sessions' messages
 // wait until his answers are told.
 //
-// Waiting texts are handed to the front together, oldest first, so that a text and its correction are told as one.
+// Waiting texts are handed to the front oldest first, a few at a time, the next few once the front has told those. A
+// correction keeps its place in that order, so one past the handover of the text it corrects is told after that text.
 // His answers and the news never share a handover. News is held while the back has a line of his and has not finished
 // its turn for it, for TALK_TRIAL_NEWS_HOLD_MS at most.
 const TALK_REPLY_LIMIT = 60;
-// The most one handover holds, which the front tells whole (dev/talk-score/handover.mjs). A single longer text goes
-// alone.
-const TALK_TRIAL_HANDOVER_TEXTS = 8;
+// The most texts one handover holds. The front merges more into one sentence and drops their figures
+// (dev/talk-score/handover.mjs).
+const TALK_TRIAL_HANDOVER_TEXTS = 2;
+// A single longer text goes alone.
 const TALK_TRIAL_HANDOVER_CHARS = 750;
 const TALK_TRIAL_NEWS_HOLD_MS = 40000;
+
+// The oldest of `queue` that go in one handover: all his answers or all news.
+function talkTrialHandover(queue, maxTexts = TALK_TRIAL_HANDOVER_TEXTS) {
+  const items = [queue[0]];
+  let chars = queue[0].text.length;
+  for (const item of queue.slice(1, maxTexts)) {
+    chars += item.text.length;
+    if (item.him !== queue[0].him || chars > TALK_TRIAL_HANDOVER_CHARS) break;
+    items.push(item);
+  }
+  return items;
+}
 
 function talkToldIds(storage, key) {
   try {
@@ -154,13 +168,7 @@ function createTalkReplies(deps, sessionId) {
         heldSince ??= deps.now();
         if (deps.now() - heldSince < TALK_TRIAL_NEWS_HOLD_MS) return null;
       }
-      const items = [queue[0]];
-      let chars = queue[0].text.length;
-      for (const item of queue.slice(1, TALK_TRIAL_HANDOVER_TEXTS)) {
-        chars += item.text.length;
-        if (item.him !== him || chars > TALK_TRIAL_HANDOVER_CHARS) break;
-        items.push(item);
-      }
+      const items = talkTrialHandover(queue);
       return {items, again: handed.has(queue[0].index)};
     },
     handed(index) {

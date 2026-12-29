@@ -34,9 +34,16 @@ none of them.
   for a noise burst and a car's rumble (`noisePcm`, `rumblePcm`, `mixPcm`, `silencePcm`). The front's model,
   endpoint and key all come from `voice.talk.trial` of the host configuration, so the set follows the configured voice.
 - `scenarios.mjs` — the voice scripts `v1` to `v21`, the transcription hints and the invented open-session status they run against.
-- `handover.mjs` — how many of the back's texts, handed over together, the front tells whole. Its conversations are
-  voice conversations. With `prompts/talk_front.md` as of 2026-12-25 it told 8 texts, 745 characters, whole in every
-  run, the largest handover tried; the page's limit is that.
+- `handover.mjs` — how many of the back's texts the front tells with their own figure, handed over as the page hands
+  them over. Its conversations are voice conversations, each with groups of 2, 4, 6 and 8 texts. On 2026-12-28, one
+  handover of up to 8 copies of one sentence of about 93 characters came out merged, a range in place of the figures, in
+  2 of 4 conversations (2 of 6 and 2 of 8 told). At 2 and at 3 texts a handover no group was merged (3 conversations
+  each). Texts that differ in kind and length were not merged, and the front left out single figures, times or
+  conditions: with figure, time and condition it told 63 of 80 in handovers of up to 8, 52 of 60 at 3 and 56 of 60
+  at 2. The page's limit is 2, also when one of the texts corrects another: a correction past that handover is told in
+  the next. With it, four conversations of each kind told 80 of 80 copies and 75 of 80 varied texts whole, and the 8
+  texts of a group took 69 to 90 s from the first handover to the last word. In a review's four conversations with one
+  text a handover, the front still left out one figure and told one wrong (924,000 as 4,000).
 - `front.mjs` — runs the voice scripts against the real voice service, direct on its websocket: no server, no
   relay, no CharlieBot session. This is the only runner that spends voice conversations.
 - `pause.mjs` — the page's pause cut against the voice service: clips in microphone blocks, as recorded and cut, at

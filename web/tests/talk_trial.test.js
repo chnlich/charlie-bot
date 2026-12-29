@@ -1609,23 +1609,43 @@ async function handoverRig(messages = [separator(1)]) {
     }};
 }
 
-test('a text and its correction are handed over together, and a cut handover is told again with nothing lost', async () => {
-  const {rig, handed, pass, add, answer, say} = await handoverRig();
-  add(news(), answered('call volume'), answered('no, the media volume'), answered('the run finished'), separator());
+test('a correction past the limit is handed over next, before news and before a later text', async () => {
+  const {handed, pass, add, say} = await handoverRig();
+  add(news(), answered('old news'), separator(), said(0, 'User: which volume'), answered('call volume'), separator(),
+    said(0, 'User: and the run'), answered('the run finished'), separator(), said(0, 'User: are you sure'),
+    answered('更正：media volume'), separator());
   await pass(1500);
-  const all = ['call volume', 'no, the media volume', 'the run finished'];
-  assert.deepEqual(handed, [all]);
-  // Cut after most of its telling: the later texts may not have been reached.
+  add(said(0, 'User: and the fern'), answered('fern'), separator());
+  await pass(1500);
+  for (let i = 0; i < 3; i++) await say();
+  assert.deepEqual(handed, [['call volume', 'the run finished'], ['更正：media volume', 'fern'], ['old news']]);
+});
+
+test('ordinary results that hold the words of a correction go two at a time', async () => {
+  const {handed, pass, add, say} = await handoverRig();
+  const texts = ['之前说的报告发了', '依赖更正完了', '上一条讲的那个没写错', '勘误表归档了'];
+  add(news(), ...texts.map((text) => answered(text)), separator());
+  await pass(1500);
+  await say();
+  await say();
+  assert.deepEqual(handed, [texts.slice(0, 2), texts.slice(2)]);
+});
+
+test('a first handover he breaks into is told again, and the waiting correction after it', async () => {
+  const {rig, handed, pass, add, say} = await handoverRig();
+  add(news(), answered('call volume'), answered('the run finished'), answered('更正：media volume'), separator());
+  await pass(1500);
   rig.serve(rig.audio(rig.pcm(0.1)));
   rig.serve({outputTranscription: {text: 'first, '}});
-  answer('a later answer');
-  await pass(1500);
+  await pass(500);
   rig.serve({interrupted: true});
+  rig.serve({turnComplete: true});
   await pass(1500);
-  assert.deepEqual(handed[1], [...all, 'a later answer']);
+  await say();
   await say();
   await pass(5000);
-  assert.equal(handed.length, 2, 'nothing is told again after it was heard');
+  const first = ['call volume', 'the run finished'];
+  assert.deepEqual(handed, [first, first, ['更正：media volume']]);
 });
 
 test('a handover that fails twice gives up its oldest text only', async () => {
@@ -1636,8 +1656,7 @@ test('a handover that fails twice gives up its oldest text only', async () => {
     frontTurn(rig, ['略过']);
     await pass(2000);
   }
-  const all = ['one', 'two', 'three'];
-  assert.deepEqual(handed, [all, all, ['two', 'three'], ['two', 'three']]);
+  assert.deepEqual(handed, [['one', 'two'], ['one', 'two'], ['two', 'three'], ['two', 'three']]);
 });
 
 test('a handover that is cut again and again gives up one text for two cuts of it as the oldest', async () => {
@@ -1651,19 +1670,28 @@ test('a handover that is cut again and again gives up one text for two cuts of i
     rig.serve({turnComplete: true});
     await pass(2000);
   }
-  const all = ['one', 'two', 'three'];
-  assert.deepEqual(handed, [all, all, ['two', 'three'], ['two', 'three']]);
+  assert.deepEqual(handed, [['one', 'two'], ['one', 'two'], ['two', 'three'], ['two', 'three']]);
 });
 
-test('answers and news go in separate handovers, and a long queue in several', async () => {
+test('answers and news go in separate handovers, and a long queue in order, each after the last is told', async () => {
   const {handed, pass, add, say} = await handoverRig();
-  add(news(), ...['n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7', 'n8', 'n9'].map((text) => answered(text)), separator(),
+  add(news(), ...['n1', 'n2', 'n3', 'n4', 'n5'].map((text) => answered(text)), separator(),
     said(0, 'User: water the fern'), answered('fern'), separator());
+  await pass(1500);
+  await pass(5000);
+  assert.deepEqual(handed, [['fern']], 'the rest waits for the front to finish');
+  for (let i = 0; i < 4; i++) await say();
+  assert.deepEqual(handed, [['fern'], ['n1', 'n2'], ['n3', 'n4'], ['n5']]);
+});
+
+test('a text past the size of a handover goes alone', async () => {
+  const {handed, pass, add, say} = await handoverRig();
+  const long = 'long '.repeat(200).trim();
+  add(news(), answered('one'), answered(long), answered('two'), separator());
   await pass(1500);
   await say();
   await say();
-  await say();
-  assert.deepEqual(handed, [['fern'], ['n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7', 'n8'], ['n9']]);
+  assert.deepEqual(handed, [['one'], [long], ['two']]);
 });
 
 for (const [name, end, waits] of [

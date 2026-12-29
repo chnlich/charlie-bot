@@ -838,12 +838,37 @@ async fn expected_refs_on_a_stalled_origin_fail_at_the_remote_limit() -> anyhow:
   .await
   .expect("the check returns at the remote limit");
 
-  assert_eq!(checked.unwrap_err().to_string(), "git fetch origin timed out after 2.0s");
+  assert_eq!(
+    checked.unwrap_err().to_string(),
+    "git ls-remote --exit-code --refs origin refs/heads/main timed out after 2.0s"
+  );
   // The read ends only when every process that holds the connection has ended.
   listener.set_nonblocking(true)?;
   let mut connection = listener.accept()?.0;
   connection.set_read_timeout(Some(Duration::from_secs(10)))?;
   connection.read_to_end(&mut Vec::new())?;
+  Ok(())
+}
+
+/// A `ref:` output is read from origin itself, so a fetch that loses a ref race in the repository cannot block it.
+#[tokio::test]
+async fn an_expected_ref_on_origin_is_met_while_every_fetch_fails() -> anyhow::Result<()> {
+  let _guard = GIT_TEST_LOCK.lock().await;
+  let dir = tempfile::tempdir()?;
+  let script = format!(
+    r#"case "$*" in
+  'fetch '*) echo "error: cannot lock ref 'refs/remotes/origin/main': is at 1 but expected 2" >&2; exit 1 ;;
+  'ls-remote '*) printf '{}\trefs/heads/main\n' ;;
+  *) exit 1 ;;
+esac
+"#,
+    "1".repeat(40)
+  );
+  charliebot_core::git::set_git_program_override("/bin/sh", &["-c", &script, "git"]);
+  let entries = ["ref:refs/heads/main".to_string()];
+  let checked = charliebot_tasks::expected_outputs::missing(&entries, Some(dir.path())).await;
+  charliebot_core::git::clear_git_program_override();
+  assert_eq!(checked?, Vec::new());
   Ok(())
 }
 

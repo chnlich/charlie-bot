@@ -1,6 +1,7 @@
 use super::local_copy::{
   SourceCheckError, git, git_objects, git_remote, local_source, output_text,
 };
+use crate::fetch_retry::{FETCH_RETRY_PAUSE, retry_contended_fetch};
 use crate::task_spec_headings::{SOURCE_FILES, is_heading};
 use charliebot_core::git::{REMOTE_NAME, heads_ref, remote_url_key, strip_remote_ref};
 use charliebot_core::paths;
@@ -88,7 +89,7 @@ impl Refs {
     if let Some(tip) = self.held.get(branch) {
       return Ok(tip.clone());
     }
-    let tip = fetch_branch(repo, branch, self.remote_limit)?;
+    let tip = fetch_branch(repo, branch, self.remote_limit, FETCH_RETRY_PAUSE)?;
     self.held.insert(branch.to_owned(), tip.clone());
     Ok(tip)
   }
@@ -97,7 +98,8 @@ impl Refs {
 /// `git ls-remote origin refs/heads/<branch>` then, when the tracking ref is not at the listed tip,
 /// `git fetch origin +refs/heads/<branch>:refs/remotes/origin/<branch>`: the tracking ref reads
 /// origin's tip, not a possibly stale cache. Each remote call ends within `limit`, its process
-/// group killed at the bound. `Ok(Some(tip))` says origin holds the branch at `tip`;
+/// group killed at the bound. A fetch that finds the tracking ref contended is tried again after
+/// `pause`. `Ok(Some(tip))` says origin holds the branch at `tip`;
 /// `Ok(None)` says no origin is configured or origin lists no such branch, and the tracking
 /// ref keeps what the repository already had. A git failure is the command's error, never a
 /// refusal of the entry.
@@ -105,6 +107,7 @@ pub(super) fn fetch_branch(
   repo: &Path,
   branch: &str,
   limit: Duration,
+  pause: Duration,
 ) -> Result<Option<String>, SourceCheckError> {
   let configured = git(repo, &["config", "--get", &remote_url_key()])?;
   match configured.status.code() {
@@ -132,7 +135,8 @@ pub(super) fn fetch_branch(
     return Ok(Some(tip));
   }
   let refspec = format!("+{head}:{tracking}");
-  let fetched = git_remote(repo, &["fetch", REMOTE_NAME, &refspec], limit)?;
+  let fetched =
+    retry_contended_fetch(pause, || git_remote(repo, &["fetch", REMOTE_NAME, &refspec], limit))?;
   if !fetched.status.success() {
     return Err(SourceCheckError::Failed(output_text(&fetched.stderr)?.to_owned()));
   }

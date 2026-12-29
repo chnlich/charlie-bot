@@ -298,21 +298,14 @@ async fn origin_output(repo: &Path, args: &[&str]) -> anyhow::Result<Output> {
     .with_context(|| format!("git {} timed out after {:.1}s", args.join(" "), limit.as_secs_f64()))
 }
 
-/// Check each output against the filesystem and, for references, the fetched task repository. The close runs after the
+/// Check each output against the filesystem and, for references, the task repository's origin. The close runs after the
 /// run's exit is recorded, so every file the run wrote is on disk. An absolute entry that names an existing file passes
 /// as written, even when its name holds glob characters; any other entry is matched as a glob.
 pub async fn missing(entries: &[String], repo: Option<&Path>) -> anyhow::Result<Vec<Unmet>> {
-  if entries.iter().any(|entry| entry.starts_with("ref:")) {
-    let repo = repo.context("expected git references require a task repository")?;
-    let fetch = origin_output(repo, &["fetch", charliebot_core::git::REMOTE_NAME]).await?;
-    if !fetch.status.success() {
-      bail!("git fetch failed: {}", String::from_utf8_lossy(&fetch.stderr));
-    }
-  }
   let mut unmet = Vec::new();
   for entry in entries {
     if let Some(reference) = entry.strip_prefix("ref:") {
-      let repo = repo.expect("reference repository was checked");
+      let repo = repo.context("expected git references require a task repository")?;
       let output = origin_output(
         repo,
         &["ls-remote", "--exit-code", "--refs", charliebot_core::git::REMOTE_NAME, reference],

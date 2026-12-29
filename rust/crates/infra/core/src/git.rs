@@ -187,6 +187,19 @@ pub fn command_in(repo: &Path) -> Command {
   command
 }
 
+/// `command_in` through this module's git program, for a caller whose tests put a stand-in there.
+pub fn program_command_in(repo: &Path) -> Command {
+  let (program, prefix_args) = git_program();
+  let mut command = Command::new(program);
+  command
+    .args(prefix_args)
+    .arg("-C")
+    .arg(repo)
+    .env_remove(GIT_DIR_ENV)
+    .env_remove(GIT_WORK_TREE_ENV);
+  command
+}
+
 /// The stripped stdout of `git <args>` run in `repo_root`, or `None` when git is missing, exits
 /// non-zero, prints nothing, or outlives `timeout`. Each caller picks its own sentinel for `None`.
 pub fn run(repo_root: &Path, args: &[&str], timeout: Duration) -> Option<String> {

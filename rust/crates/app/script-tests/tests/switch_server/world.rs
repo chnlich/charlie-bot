@@ -210,9 +210,10 @@ impl World {
     copy_repo_file("scripts/action-deadline.mjs", &scripts.join("action-deadline.mjs"));
     // The switch's skill sync runs the clone's copy once a release stays serving.
     copy_repo_file("scripts/sync-skills.sh", &scripts.join("sync-skills.sh"));
-    // The page capture imports the request guard, the page facts and the input profile from the checkout's dev/improve,
-    // one directory above its scripts.
+    // The page capture imports the Chrome driver, the request guard, the page facts and the input profile from the
+    // checkout's dev/improve, one directory above its scripts.
     let improve = sandbox.dir("clone/dev/improve");
+    copy_repo_file("dev/improve/chrome-pipe.mjs", &improve.join("chrome-pipe.mjs"));
     copy_repo_file("dev/improve/live-read-guard.mjs", &improve.join("live-read-guard.mjs"));
     copy_repo_file("dev/improve/live-page-facts.mjs", &improve.join("live-page-facts.mjs"));
     copy_repo_file("dev/improve/ux-input-profile.mjs", &improve.join("ux-input-profile.mjs"));

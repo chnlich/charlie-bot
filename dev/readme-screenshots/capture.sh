@@ -311,52 +311,14 @@ jq -n --arg created "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg approved "$(date -u +
   }]}' > "$SESSIONS_DIR/$MAIN/plans.json"
 
 cat > "$SCRATCH/shoot.mjs" <<DRIVER
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+
+import { launchThrowawayChrome } from '$REPO_ROOT/dev/improve/chrome-pipe.mjs';
 
 const [baseUrl, accessKey, outDir, mainSession, chrome] = process.argv.slice(2);
 const DESKTOP = { width: $DESKTOP_WIDTH, height: $DESKTOP_HEIGHT, mobile: false };
 const PHONE = { width: $PHONE_WIDTH, height: $PHONE_HEIGHT, mobile: true };
-
-// The DevTools-over-pipe connection, duplicated from dev/poor-network/chrome.mjs without the proxy
-// coupling: one JSON message per NUL-terminated frame on fds 3 and 4.
-class Cdp {
-  constructor(writable, readable) {
-    this.nextId = 1;
-    this.pending = new Map();
-    this.buffer = '';
-    this.writable = writable;
-    readable.setEncoding('utf8');
-    readable.on('data', (chunk) => {
-      this.buffer += chunk;
-      for (;;) {
-        const end = this.buffer.indexOf('\0');
-        if (end < 0) return;
-        const message = JSON.parse(this.buffer.slice(0, end));
-        this.buffer = this.buffer.slice(end + 1);
-        if (message.id === undefined) continue;
-        const waiter = this.pending.get(message.id);
-        this.pending.delete(message.id);
-        if (message.error) waiter.reject(new Error(\`\${waiter.method}: \${message.error.message}\`));
-        else waiter.resolve(message.result ?? {});
-      }
-    });
-  }
-  send(method, params = {}, sessionId = undefined) {
-    const id = this.nextId++;
-    const message = sessionId ? { id, method, params, sessionId } : { id, method, params };
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject, method });
-      this.writable.write(\`\${JSON.stringify(message)}\0\`);
-    });
-  }
-  close() {
-    for (const waiter of this.pending.values()) waiter.reject(new Error(\`\${waiter.method}: the browser closed\`));
-    this.pending.clear();
-    this.writable.destroy();
-  }
-}
 
 async function launchBrowser(binary) {
   // Chrome places its process-singleton socket under TMPDIR, and the trial points TMPDIR into its own
@@ -364,42 +326,18 @@ async function launchBrowser(binary) {
   // README_CAPTURE_TMPDIR — /tmp, because the snap-confined browser refuses the runner's /dev/shm
   // TMPDIR — so the profile goes there and the browser takes it as its TMPDIR.
   const shortTmp = process.env.README_CAPTURE_TMPDIR || '/tmp';
-  const userDataDir = fs.mkdtempSync(path.join(shortTmp, 'shoot-profile.'));
   const logPath = path.join(process.env.SHOOT_LOG || shortTmp, 'chrome.log');
   const log = fs.openSync(logPath, 'a');
-  const child = spawn(binary, [
-    '--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-    '--disable-background-networking', '--disable-component-update', '--disable-sync',
-    '--metrics-recording-only', '--password-store=basic', '--use-mock-keychain',
-    \`--user-data-dir=\${userDataDir}\`, '--remote-debugging-pipe', 'about:blank',
-  ], {
-    detached: true,
-    stdio: ['ignore', log, log, 'pipe', 'pipe'],
-    env: { ...process.env, TMPDIR: shortTmp, TMP: shortTmp, TEMP: shortTmp },
-  });
-  // A browser that closes the pipe still has to reach the exit race below, which reports its log; the
-  // socket's own error would otherwise throw before that message is printed.
-  child.stdio[4].on('error', () => {});
-  const exited = new Promise((resolve) => { child.once('exit', resolve); child.once('error', resolve); });
-  const cdp = new Cdp(child.stdio[3], child.stdio[4]);
-  const failed = new Promise((_, reject) => {
-    child.once('exit', (code, signal) => {
-      let tail = '';
-      try { tail = fs.readFileSync(logPath, 'utf8').slice(-3000); } catch (error) { tail = \`(no browser log: \${error.message})\`; }
-      reject(new Error(\`the browser exited (\${code ?? signal}) before its DevTools pipe answered\n\${tail}\`));
+  try {
+    return await launchThrowawayChrome(binary, {
+      profilePrefix: path.join(shortTmp, 'shoot-profile.'), extraArgs: [], output: log,
+      env: { ...process.env, TMPDIR: shortTmp, TMP: shortTmp, TEMP: shortTmp }, track: () => {},
     });
-  });
-  failed.catch(() => {});
-  await Promise.race([cdp.send('Browser.getVersion'), failed]);
-  return {
-    cdp, child, exited,
-    async close() {
-      try { process.kill(-child.pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; }
-      await exited;
-      cdp.close();
-      fs.rmSync(userDataDir, { recursive: true, force: true });
-    },
-  };
+  } catch (error) {
+    let tail = '';
+    try { tail = fs.readFileSync(logPath, 'utf8').slice(-3000); } catch (readError) { tail = \`(no browser log: \${readError.message})\`; }
+    throw new Error(\`\${error.message}\n\${tail}\`);
+  }
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

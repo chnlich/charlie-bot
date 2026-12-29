@@ -8,11 +8,12 @@
 // document, the page's GET API responses and its static files, in the order the browser asked for them, with one entry
 // per URL. pageloads.mjs counts that list's requests in Chromium behind the shaping link. The desktop input profile's
 // launch arguments come from the kit's dev/improve/ux-input-profile.mjs, as the screenshot driver uses them.
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { launchThrowawayChrome } from '../chrome-pipe.mjs';
 
 // The window of a load: the requests sent up to this many seconds after the load event.
 const WINDOW_AFTER_LOAD_S = 4.0;
@@ -33,85 +34,7 @@ export function windowRequests(entries, loadAt) {
     });
 }
 
-// The DevTools protocol over the pipe: one JSON message per NUL-terminated frame in each direction.
-class Cdp {
-  constructor(writable, readable) {
-    this.nextId = 1;
-    this.pending = new Map();
-    this.listeners = new Map();
-    this.buffer = '';
-    this.writable = writable;
-    readable.setEncoding('utf8');
-    readable.on('data', (chunk) => {
-      this.buffer += chunk;
-      for (;;) {
-        const end = this.buffer.indexOf('\0');
-        if (end < 0) return;
-        const message = JSON.parse(this.buffer.slice(0, end));
-        this.buffer = this.buffer.slice(end + 1);
-        if (message.id === undefined) {
-          this.listeners.get(message.method)?.(message);
-          continue;
-        }
-        const waiter = this.pending.get(message.id);
-        this.pending.delete(message.id);
-        if (message.error) waiter.reject(new Error(`${waiter.method}: ${message.error.message}`));
-        else waiter.resolve(message.result ?? {});
-      }
-    });
-  }
-  send(method, params = {}, sessionId = undefined) {
-    const id = this.nextId++;
-    const message = sessionId ? { id, method, params, sessionId } : { id, method, params };
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject, method });
-      this.writable.write(`${JSON.stringify(message)}\0`);
-    });
-  }
-  on(method, listener) {
-    this.listeners.set(method, listener);
-  }
-}
-
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-async function launch(chrome, inputArgs) {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'capture-requests-'));
-  const child = spawn(chrome, [
-    '--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run',
-    '--no-default-browser-check', '--disable-background-networking', '--disable-component-update', '--disable-sync',
-    '--metrics-recording-only', '--password-store=basic', '--use-mock-keychain',
-    ...inputArgs,
-    `--user-data-dir=${profile}`, '--remote-debugging-pipe', 'about:blank',
-  ], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
-  child.stdio[3].on('error', () => {});
-  child.stdio[4].on('error', () => {});
-  const exited = new Promise((resolve) => {
-    child.once('exit', resolve);
-    child.once('error', resolve);
-  });
-  const cdp = new Cdp(child.stdio[3], child.stdio[4]);
-  const failed = new Promise((_, reject) => {
-    child.once('exit', (code, signal) => {
-      reject(new Error(`the browser exited (${code ?? signal}) before its pipe answered`));
-    });
-  });
-  failed.catch(() => {});
-  await Promise.race([cdp.send('Browser.getVersion'), failed]);
-  return {
-    cdp,
-    async close() {
-      try {
-        process.kill(-child.pid, 'SIGKILL');
-      } catch (error) {
-        if (error.code !== 'ESRCH') throw error;
-      }
-      await exited;
-      cdp.writable.destroy();
-      fs.rmSync(profile, { recursive: true, force: true });
-    },
-  };
-}
 
 async function main() {
   const [serveUrl, view, outFile] = process.argv.slice(2);
@@ -132,7 +55,10 @@ async function main() {
   const origin = new URL(serveUrl).origin;
   const url = new URL(view, serveUrl).href;
 
-  const browser = await launch(chrome, INPUT_BROWSER_ARGS);
+  const browser = await launchThrowawayChrome(chrome, {
+    profilePrefix: path.join(os.tmpdir(), 'capture-requests-'), extraArgs: INPUT_BROWSER_ARGS, output: 'ignore',
+    env: process.env, track: () => {},
+  });
   try {
     const requests = [];
     let loadAt = null;

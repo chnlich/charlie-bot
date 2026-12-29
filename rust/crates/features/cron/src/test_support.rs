@@ -827,8 +827,12 @@ case "$*" in
     printf 'ref: refs/heads/main\tHEAD\n{tip}\tHEAD\n{tip}\trefs/heads/main\n' ;;
   "rev-parse --verify --quiet refs/remotes/origin/main")
     echo '{tip}' ;;
-  "worktree add --no-track -b "*)
-    mkdir -p "$6" ;;
+  "worktree add --no-checkout --no-track -b "*)
+    mkdir -p "$7/.record" && echo "gitdir: .record" > "$7/.git" && echo ../.git > "$7/.record/gitdir" ;;
+  *" reset --hard "* | *" charliebot-post-checkout "*)
+    : ;;
+  "rev-parse --verify HEAD^{{commit}}")
+    echo '{tip}' ;;
   "ls-files -z --others --exclude-standard" | "ls-files -z --others --ignored --exclude-standard" | \
   "ls-files -z --stage" | "diff --binary HEAD")
     : ;;

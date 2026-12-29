@@ -10,11 +10,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Context as _;
-use charliebot_core::git::{
-  worktree_add_detached_args, worktree_prune_args, worktree_remove_forced_args,
-};
+use charliebot_core::git::{worktree_prune_args, worktree_remove_forced_args};
 use charliebot_core::home::state_dir;
-use charliebot_core::repo_worktree_lock;
+use charliebot_core::repo_worktree_lock::{self, SetAside};
 use uuid::Uuid;
 
 use crate::git;
@@ -45,21 +43,8 @@ impl LandingWorktree {
     std::fs::create_dir_all(root)
       .with_context(|| format!("could not create {}", root.display()))?;
     let path = root.join(Uuid::new_v4().to_string());
-    let path_text = path.display().to_string();
-    let _lock = repo_worktree_lock::lock(repo).await?;
-    let (ok, _, err) = git::git_stdout(
-      repo,
-      &worktree_add_detached_args(&path_text, commit),
-      WRITE_TIMEOUT,
-      "git worktree add",
-    )
-    .await;
-    if !ok {
-      anyhow::bail!(
-        "git worktree add --detach {path_text} {commit} failed in {}: {err}",
-        repo.display()
-      );
-    }
+    let lock = repo_worktree_lock::lock(repo).await?;
+    git::git_add_detached_releasing(lock, repo, &path, commit).await?;
     Ok(Self { repo: repo.to_path_buf(), path })
   }
 
@@ -71,23 +56,28 @@ impl LandingWorktree {
   /// the removal to the drop.
   pub async fn remove(self) {
     match repo_worktree_lock::lock(&self.repo).await {
-      Ok(_lock) => self.remove_registered(),
+      Ok(lock) => {
+        let aside = self.unregister();
+        drop(lock);
+        self.delete_files(aside);
+      }
       Err(error) => {
         tracing::error!(target: "charliebot_tasks", path = %self.path.display(), %error, "landing_worktree_lock_failed");
       }
     }
   }
 
-  /// The git commands of the removal, for a caller that holds the worktree lock.
-  fn remove_registered(&self) {
+  /// Moves the files away and drops git's record, for a caller that holds the worktree lock.
+  fn unregister(&self) -> Option<SetAside> {
     let path = self.path.display().to_string();
-    if let Err(error) = git_sync(&self.repo, &worktree_remove_forced_args(&path)) {
-      tracing::error!(target: "charliebot_tasks", path = %path, error = %error, "landing_worktree_remove_failed");
-    }
-    if self.path.exists()
-      && let Err(error) = std::fs::remove_dir_all(&self.path)
+    let aside = SetAside::take(&self.path).unwrap_or_else(|error| {
+      tracing::error!(target: "charliebot_tasks", path = %path, %error, "landing_worktree_remove_failed");
+      None
+    });
+    if aside.is_some()
+      && let Err(error) = git_sync(&self.repo, &worktree_remove_forced_args(&path))
     {
-      tracing::error!(target: "charliebot_tasks", path = %path, error = %error, "landing_worktree_dir_remove_failed");
+      tracing::error!(target: "charliebot_tasks", path = %path, error = %error, "landing_worktree_remove_failed");
     }
     if let Err(error) = git_sync(&self.repo, &worktree_prune_args()) {
       tracing::error!(
@@ -97,6 +87,22 @@ impl LandingWorktree {
         "landing_worktree_prune_failed"
       );
     }
+    aside
+  }
+
+  /// Deletes the files, with the worktree lock released. The path is this guard's own, so a directory that could not
+  /// be moved away goes where it is.
+  fn delete_files(&self, aside: Option<SetAside>) {
+    if let Some(aside) = aside
+      && let Err(error) = aside.delete()
+    {
+      tracing::error!(target: "charliebot_tasks", path = %self.path.display(), %error, "landing_worktree_dir_remove_failed");
+    }
+    if self.path.exists()
+      && let Err(error) = std::fs::remove_dir_all(&self.path)
+    {
+      tracing::error!(target: "charliebot_tasks", path = %self.path.display(), %error, "landing_worktree_dir_remove_failed");
+    }
   }
 }
 
@@ -105,16 +111,15 @@ impl Drop for LandingWorktree {
     if !self.path.exists() {
       return;
     }
-    match repo_worktree_lock::lock_blocking(&self.repo, DROP_LOCK_WAIT) {
-      Ok(_lock) => self.remove_registered(),
+    let aside = match repo_worktree_lock::lock_blocking(&self.repo, DROP_LOCK_WAIT) {
+      Ok(_lock) => self.unregister(),
       Err(error) => {
         // The files go without git. The next prune of the repository drops the record that stays.
         tracing::error!(target: "charliebot_tasks", path = %self.path.display(), %error, "landing_worktree_lock_failed");
-        if let Err(error) = std::fs::remove_dir_all(&self.path) {
-          tracing::error!(target: "charliebot_tasks", path = %self.path.display(), %error, "landing_worktree_dir_remove_failed");
-        }
+        None
       }
-    }
+    };
+    self.delete_files(aside);
   }
 }
 

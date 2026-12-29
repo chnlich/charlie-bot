@@ -12,13 +12,15 @@ use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use anyhow::Context as _;
+
 use charliebot_core::git::{GIT_DIR_NAME, REMOTE_NAME, heads_ref, remote_ref, strip_remote_ref};
 use charliebot_core::git::{
   ancestry_args, object_exists_args, worktree_add_detached_args, worktree_add_existing_branch_args,
   worktree_add_new_branch_args, worktree_prune_args, worktree_remove_forced_args,
 };
 use charliebot_core::paths;
-use charliebot_core::repo_worktree_lock;
+use charliebot_core::repo_worktree_lock::{self, RepoWorktreeLock, SetAside};
 use charliebot_core::text_repr;
 use charliebot_services::worktree_removal::WorktreeRemoval;
 use futures_util::future::BoxFuture;
@@ -35,7 +37,10 @@ mod process;
 pub(crate) use process::{
   GitProcError, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, git_proc_bytes, git_proc_bytes_with_env,
 };
+mod checkout;
+pub(crate) use checkout::git_add_detached_releasing;
 mod worktree_add;
+pub use checkout::checkout_is_unfinished;
 pub use worktree_add::{
   git_add_detached_worktree, git_add_worktree, git_attach_worktree, git_create_worktree,
   git_remove_detached_worktree, git_worktree_unchanged,
@@ -44,8 +49,10 @@ pub use worktree_add::{
 mod test_hooks;
 #[cfg(feature = "test-hooks")]
 pub use test_hooks::{
-  GitRemoteTimeoutOverride, GitWriteTimeoutOverride, override_git_remote_attempt_timeouts,
-  override_git_write_timeout, subprocess_git_remote_attempt_timeout, subprocess_git_write_timeout,
+  GitCheckoutTimeoutOverride, GitRemoteTimeoutOverride, GitWriteTimeoutOverride,
+  override_git_checkout_timeout, override_git_remote_attempt_timeouts, override_git_write_timeout,
+  subprocess_git_checkout_timeout, subprocess_git_remote_attempt_timeout,
+  subprocess_git_write_timeout,
 };
 pub(crate) mod worktree_archive;
 mod worktree_lock;
@@ -53,6 +60,10 @@ mod worktree_lock;
 /// Timeout for worktree creation and other write-class git subprocesses.
 #[cfg(not(feature = "test-hooks"))]
 const SUBPROCESS_GIT_WRITE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Timeout for the checkout of a new worktree's files, and then for its `post-checkout` hook. Neither holds the
+/// repository's lock. A loaded disk takes minutes to write a large tree.
+#[cfg(not(feature = "test-hooks"))]
+const SUBPROCESS_GIT_CHECKOUT_TIMEOUT: Duration = Duration::from_secs(600);
 /// Timeout for one attempt of a remote git operation.
 #[cfg(not(feature = "test-hooks"))]
 const SUBPROCESS_GIT_REMOTE_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(120);
@@ -82,6 +93,11 @@ const SYMREF_PREFIX: &str = "ref: refs/heads/";
 #[cfg(not(feature = "test-hooks"))]
 fn subprocess_git_write_timeout() -> Duration {
   SUBPROCESS_GIT_WRITE_TIMEOUT
+}
+
+#[cfg(not(feature = "test-hooks"))]
+fn subprocess_git_checkout_timeout() -> Duration {
+  SUBPROCESS_GIT_CHECKOUT_TIMEOUT
 }
 
 #[cfg(not(feature = "test-hooks"))]
@@ -728,12 +744,6 @@ fn assert_safe_worktree_cleanup_target(
   Ok(resolved_wt)
 }
 
-/// True when *path* contains any `.git` marker without following symlinks. An entry that
-/// cannot be read is not a marker.
-fn contains_git_marker(path: &Path) -> bool {
-  worktree_walk(path).build().flatten().any(|entry| entry.file_name() == GIT_DIR_NAME)
-}
-
 /// Whether `name` is one of the cache, env and build directories a worktree sheds before removal.
 fn is_local_artifact_name(name: &OsStr) -> bool {
   WORKTREE_LOCAL_ARTIFACT_NAMES.contains(&name.to_string_lossy().as_ref())
@@ -818,33 +828,7 @@ async fn remove_local_worktree_artifacts(wt_path: &Path, thread_id: &str) {
   }
 }
 
-/// Delete a git-detached residual worktree directory after explicit safety checks.
-async fn remove_worktree_residue(
-  wt_path: &Path,
-  thread_id: &str,
-  repo_path: &str,
-  allowed_parent: &Path,
-  expected_residue_name: &str,
-) -> anyhow::Result<()> {
-  assert_safe_worktree_cleanup_target(repo_path, wt_path, allowed_parent, expected_residue_name)?;
-  if !wt_path.is_dir() {
-    anyhow::bail!("refusing to remove non-directory worktree residue: {}", wt_path.display());
-  }
-  if contains_git_marker(wt_path) {
-    anyhow::bail!("refusing to remove worktree residue with .git marker: {}", wt_path.display());
-  }
-  let target = wt_path.to_path_buf();
-  tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&target))
-    .await
-    .expect("residue removal task completes")?;
-  if lexists(wt_path) {
-    anyhow::bail!("failed to remove worktree residue: {}", wt_path.display());
-  }
-  tracing::info!(target: "charliebot_tasks", thread_id, path = %wt_path.display(), "worktree_residue_removed");
-  Ok(())
-}
-
-/// Remove a git worktree and any safe git-detached residual directory.
+/// Remove a git worktree with everything in it.
 /// Returns whether git reported the remove as done.
 pub async fn git_worktree_remove(
   repo_path: &str,
@@ -865,9 +849,8 @@ pub async fn git_worktree_remove(
     worktree_archive::archive_worktree_files(wt_path, run_dir, thread_id).await?;
     remove_local_worktree_artifacts(wt_path, thread_id).await;
   }
-  // Held until git has dropped the registration. Git deletes the directory first, and an add in between registers under
-  // the same name, which this removal then deletes.
-  let _lock = match repo_worktree_lock::lock(Path::new(repo_path)).await {
+  // The lock covers the move and git's drop of the record, so no add registers under the same name in between.
+  let lock = match repo_worktree_lock::lock(Path::new(repo_path)).await {
     Ok(lock) => lock,
     Err(error) if error.kind() == ErrorKind::TimedOut => return Err(error.into()),
     // Git would refuse a repository that the lock cannot be found in, so the removal reports failure as for git's own.
@@ -876,37 +859,56 @@ pub async fn git_worktree_remove(
       return Ok(false);
     }
   };
-  let proc = match git_proc_bytes(
+  let aside = match SetAside::take(wt_path) {
+    Ok(aside) => aside,
+    Err(error) => {
+      tracing::warn!(target: "charliebot_tasks", thread_id, %error, "worktree_remove_failed");
+      return Ok(false);
+    }
+  };
+  let outcome = git_proc_bytes(
     Path::new(repo_path),
     &worktree_remove_forced_args(&wt_path.display().to_string()),
     SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
   )
-  .await
-  {
-    Ok(proc) => proc,
+  .await;
+  let removed = match outcome {
+    Ok(proc) if proc.returncode == 0 => true,
+    Ok(proc) => {
+      tracing::warn!(target: "charliebot_tasks", thread_id, stderr = %trimmed(&proc.stderr), "worktree_remove_failed");
+      false
+    }
     Err(GitProcError::TimedOut) => {
       tracing::warn!(target: "charliebot_tasks", thread_id, path = %wt_path.display(), "worktree_remove_timeout");
-      return Ok(false);
+      false
     }
     Err(GitProcError::Spawn(error)) => {
+      if let Some(aside) = aside {
+        aside.restore().with_context(|| format!("cannot put {} back", wt_path.display()))?;
+      }
       anyhow::bail!("git worktree remove failed to spawn: {error}")
     }
   };
-  if proc.returncode != 0 {
-    tracing::warn!(
-      target: "charliebot_tasks",
-      thread_id,
-      stderr = %trimmed(&proc.stderr),
-      "worktree_remove_failed"
-    );
+  if !removed {
+    if let Some(aside) = aside {
+      aside.restore().with_context(|| format!("cannot put {} back", wt_path.display()))?;
+    }
     return Ok(false);
   }
-  if lexists(wt_path) {
-    remove_worktree_residue(wt_path, thread_id, repo_path, allowed_parent, expected_residue_name)
-      .await?;
+  drop(lock);
+  if let Some(aside) = aside {
+    delete_set_aside(aside).await?;
   }
   tracing::info!(target: "charliebot_tasks", thread_id, path = %wt_path.display(), "worktree_removed");
   Ok(true)
+}
+
+/// Delete the files of a removed worktree. The caller holds no repository lock.
+async fn delete_set_aside(aside: SetAside) -> anyhow::Result<()> {
+  tokio::task::spawn_blocking(move || aside.delete())
+    .await
+    .expect("worktree deletion task completes")?;
+  Ok(())
 }
 
 /// Remove a finished flow's worktree, reporting failure as a message.
@@ -1146,27 +1148,12 @@ mod tests {
   use std::process::{Command, Output};
 
   use super::{
-    collect_local_worktree_artifacts, contains_git_marker, git_branch_creation_point,
-    git_rev_list_count_checked, git_verify_commit_landed, run_git,
+    collect_local_worktree_artifacts, git_branch_creation_point, git_rev_list_count_checked,
+    git_verify_commit_landed, run_git,
   };
 
   fn git(repo: &Path, args: &[&str]) -> Output {
     run_git(repo, args)
-  }
-
-  #[test]
-  fn git_marker_search_finds_a_dot_git_entry_and_does_not_follow_links() {
-    let tree = tempfile::tempdir().unwrap();
-    fs::create_dir_all(tree.path().join("a").join("b")).unwrap();
-    fs::write(tree.path().join("a").join("b").join(".git"), "gitdir: synthetic").unwrap();
-    assert!(contains_git_marker(tree.path()));
-
-    let outside = tempfile::tempdir().unwrap();
-    fs::write(outside.path().join(".git"), "").unwrap();
-    let inside = tempfile::tempdir().unwrap();
-    std::os::unix::fs::symlink(outside.path(), inside.path().join("linked")).unwrap();
-    assert!(!contains_git_marker(inside.path()));
-    assert!(!contains_git_marker(&inside.path().join("missing")));
   }
 
   #[test]

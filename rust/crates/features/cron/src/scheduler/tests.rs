@@ -1462,7 +1462,8 @@ async fn assert_repo_fire_prepares_a_worktree() {
       &requested_worktree.display().to_string(),
       "origin/main",
     )
-    .join(" "),
+    .join(" ")
+    .replacen("add ", "add --no-checkout ", 1),
   ];
   // Delivery archives the worktree's files, then removes it after the terminal fact, so the snapshot may stop at any
   // call of that cleanup. The archive's reads are left out of the comparison; every other call is a write.
@@ -1472,6 +1473,8 @@ async fn assert_repo_fire_prepares_a_worktree() {
   assert!(calls.starts_with(&launch_calls), "{calls:?}");
   let writes: Vec<String> = calls[launch_calls.len()..]
     .iter()
+    // The checkout and the hook follow the add, at the worktree's own path.
+    .filter(|call| !call.starts_with("-C ") && !call.starts_with("rev-parse --verify HEAD"))
     .filter(|call| !call.starts_with("ls-files ") && !call.starts_with("diff "))
     .cloned()
     .collect();

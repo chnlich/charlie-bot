@@ -7,6 +7,10 @@
 //! spawned process keeps it. The lock's path is read from the files git keeps, so finding it starts no git process: one
 //! takes tens of milliseconds in a repository with a large config. A caller holds the guard around its git commands alone, and takes no second one while it
 //! holds one: that second wait would last to its bound.
+//!
+//! No holder writes or deletes a worktree's files: that takes minutes on a loaded disk, and every other holder waits.
+//! An add runs `git worktree add --no-checkout` under the lock and checks out after it. A removal moves the directory
+//! away ([`SetAside`]) and drops git's record under the lock, and deletes the files after it.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind};
@@ -14,7 +18,10 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::git_dirs::{common_dir_of, git_dir_at};
+use uuid::Uuid;
+
+use crate::git::{GIT_DIR_NAME, TRASH_DIR_NAME};
+use crate::git_dirs::{common_dir_of, git_dir_at, linked_git_dir};
 
 /// The lock file's name in the common git directory.
 pub const LOCK_FILE_NAME: &str = "charliebot-worktree.lock";
@@ -68,6 +75,71 @@ pub fn lock_blocking(repo: &Path, wait: Duration) -> io::Result<RepoWorktreeLock
     poll = (poll * 2).min(POLL_MAX);
   }
   Ok(RepoWorktreeLock { _file: file })
+}
+
+/// A worktree's directory, moved into `.trash` beside it, where `charliebot gc-trash` finds one that a stopped process
+/// left. The caller holds the repository's lock for the move and for the git command that drops the record, then
+/// releases it and calls [`SetAside::delete`].
+#[derive(Debug)]
+pub struct SetAside {
+  from: PathBuf,
+  to: PathBuf,
+}
+
+impl SetAside {
+  /// Moves the worktree at `worktree` away, or `None` when nothing is there. A directory whose `.git` file and git
+  /// record do not name each other is refused and stays: git's own removal refuses it, but cannot check a directory
+  /// that is gone.
+  pub fn take(worktree: &Path) -> io::Result<Option<Self>> {
+    if worktree.symlink_metadata().is_err() {
+      return Ok(None);
+    }
+    let dot_git = worktree.join(GIT_DIR_NAME);
+    let refused = |why: String| {
+      io::Error::other(format!("validation failed, cannot remove {}: {why}", worktree.display()))
+    };
+    let record =
+      linked_git_dir(&dot_git).map_err(|error| refused(format!("{GIT_DIR_NAME}: {error}")))?;
+    let back = std::fs::read_to_string(record.join("gitdir"))
+      .map_err(|error| refused(format!("its record {}: {error}", record.display())))?;
+    let back = record.join(back.trim_end_matches(['\n', '\r']));
+    if back.canonicalize().ok() != dot_git.canonicalize().ok() {
+      return Err(refused(format!("its record names {}", back.display())));
+    }
+    let (Some(parent), Some(name)) = (worktree.parent(), worktree.file_name()) else {
+      return Err(refused("the path has no parent directory".to_string()));
+    };
+    let trash = parent.join(TRASH_DIR_NAME);
+    let to = trash.join(format!("{}-{}", name.to_string_lossy(), Uuid::new_v4()));
+    let mut attempt = 1;
+    loop {
+      std::fs::create_dir_all(&trash)?;
+      match std::fs::rename(worktree, &to) {
+        Ok(()) => break,
+        // Another removal's [`SetAside::delete`] took the empty `.trash` between the two calls.
+        Err(error) if error.kind() == ErrorKind::NotFound && attempt < 3 => attempt += 1,
+        Err(error) => return Err(error),
+      }
+    }
+    Ok(Some(Self { from: worktree.to_path_buf(), to }))
+  }
+
+  /// Puts the directory back, for a removal that git refused.
+  pub fn restore(self) -> io::Result<()> {
+    std::fs::rename(&self.to, &self.from)
+  }
+
+  /// Deletes the files, and `.trash` once it is empty. The error names the directory that stays.
+  pub fn delete(self) -> io::Result<()> {
+    std::fs::remove_dir_all(&self.to).map_err(|error| {
+      io::Error::new(error.kind(), format!("cannot delete {}: {error}", self.to.display()))
+    })?;
+    if let Some(trash) = self.to.parent() {
+      // It stays while another removal's directory is in it, which is no failure of this one.
+      let _ = std::fs::remove_dir(trash);
+    }
+    Ok(())
+  }
 }
 
 /// The lock file's path in the common git directory of the repository that holds `repo`: the `.git` directory of a main

@@ -25,6 +25,33 @@ pub fn override_git_write_timeout(limit: Duration) -> GitWriteTimeoutOverride {
   GitWriteTimeoutOverride
 }
 
+/// The checkout limit a test set; `None` keeps the hook value.
+static GIT_CHECKOUT_TIMEOUT_OVERRIDE: Mutex<Option<Duration>> = Mutex::new(None);
+
+/// Holds a checkout-limit override; dropping it restores the hook value, even when the test panics.
+pub struct GitCheckoutTimeoutOverride;
+
+impl Drop for GitCheckoutTimeoutOverride {
+  fn drop(&mut self) {
+    *GIT_CHECKOUT_TIMEOUT_OVERRIDE.lock().expect("git checkout timeout override is not poisoned") =
+      None;
+  }
+}
+
+/// Replaces the limit of a new worktree's checkout until the returned guard drops.
+pub fn override_git_checkout_timeout(limit: Duration) -> GitCheckoutTimeoutOverride {
+  *GIT_CHECKOUT_TIMEOUT_OVERRIDE.lock().expect("git checkout timeout override is not poisoned") =
+    Some(limit);
+  GitCheckoutTimeoutOverride
+}
+
+/// The test-build checkout limit, or the one a test set.
+pub fn subprocess_git_checkout_timeout() -> Duration {
+  let limit =
+    *GIT_CHECKOUT_TIMEOUT_OVERRIDE.lock().expect("git checkout timeout override is not poisoned");
+  limit.unwrap_or(TEST_HOOK_GIT_WRITE_TIMEOUT)
+}
+
 /// The remote-attempt limits a test set, one per call; the last one stays. Empty keeps the hook value.
 static GIT_REMOTE_TIMEOUT_OVERRIDE: Mutex<Vec<Duration>> = Mutex::new(Vec::new());
 

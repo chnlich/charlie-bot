@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use time::format_description::well_known::Rfc3339;
 
 use crate::calendar::Week;
+use crate::capture_phases::CapturePhases;
 use crate::count::Count;
 use crate::curves::Curves;
 use crate::ledger::{LedgerRow, PageSnapshot, UsageLedger, parse_capture_time};
@@ -85,13 +86,16 @@ pub(crate) fn for_page(
 pub(crate) fn batch_storing_snapshot<T>(
   ledger: &mut UsageLedger,
   host: &str,
-  capture: impl FnOnce(&mut UsageLedger) -> anyhow::Result<T>,
+  phases: &mut CapturePhases,
+  capture: impl FnOnce(&mut UsageLedger, &mut CapturePhases) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
-  ledger.batch(|ledger| {
+  let result = ledger.batch(|ledger| {
     let earlier = stored_text(ledger)?;
-    let result = capture(ledger);
+    let result = capture(ledger, phases);
     let stored = Week::containing(Timestamp::now()).and_then(|this_week| {
-      price_chunks::fill(ledger.connection())?;
+      let fill = price_chunks::fill(ledger.connection());
+      phases.price_fill_ms = phases.lap();
+      fill?;
       let snapshot = compute(ledger, this_week, host, "capture")?;
       store(ledger, host, &snapshot)
     });
@@ -99,11 +103,16 @@ pub(crate) fn batch_storing_snapshot<T>(
       tracing::error!(error = %format!("{error:#}"), "usage_page_snapshot_failed");
       // The rows' triggers dropped the earlier snapshot, so it goes back.
       if let Some(earlier) = earlier {
-        put(ledger, &earlier)?;
+        let restored = put(ledger, &earlier);
+        phases.snapshot_ms += phases.lap();
+        restored?;
       }
     }
+    phases.snapshot_ms += phases.lap();
     result
-  })
+  });
+  phases.finish_batch();
+  result
 }
 
 /// Stores the snapshot of the ledger at `path` when it holds none that decodes, or one priced by another list-price

@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use anyhow::{Context, bail};
 
 use super::{capture_charliebot, capture_runs, capture_usage};
+use crate::capture_phases::CapturePhases;
 use crate::count::Count;
 use crate::ledger::{LedgerRow, UsageLedger};
 use crate::rebuild::rebuild_run_records;
@@ -1737,14 +1738,28 @@ fn cumulative_conversation_rejects_decrease_and_missing_predecessor() {
   let first = write_conversation_run(&home, 0, [10, 20, 30]);
   write_conversation_run(&home, 1, [9, 21, 31]);
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
-  let error =
-    capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &BTreeMap::new())
-      .unwrap_err();
+  let error = capture_runs(
+    &mut ledger,
+    HOST,
+    &config.sessions_dir(),
+    &config,
+    &registry,
+    &BTreeMap::new(),
+    &mut CapturePhases::start(),
+  )
+  .unwrap_err();
   assert!(format!("{error:#}").contains("run-01"), "{error:#}");
   fs::remove_file(first).unwrap();
-  let error =
-    capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &BTreeMap::new())
-      .unwrap_err();
+  let error = capture_runs(
+    &mut ledger,
+    HOST,
+    &config.sessions_dir(),
+    &config,
+    &registry,
+    &BTreeMap::new(),
+    &mut CapturePhases::start(),
+  )
+  .unwrap_err();
   assert!(format!("{error:#}").contains("run-00"), "{error:#}");
 }
 
@@ -2970,8 +2985,16 @@ fn a_compressed_run_log_keeps_the_same_usage_totals() {
     &events(&[&session_line("claude-run"), &result_line(TS_A, 13, 3, 2, 6)]),
   );
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
-  capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &BTreeMap::new())
-    .unwrap();
+  capture_runs(
+    &mut ledger,
+    HOST,
+    &config.sessions_dir(),
+    &config,
+    &registry,
+    &BTreeMap::new(),
+    &mut CapturePhases::start(),
+  )
+  .unwrap();
   let before = page_rows(&mut ledger);
   assert!(!before.is_empty(), "the run log recorded usage");
 
@@ -2982,7 +3005,16 @@ fn a_compressed_run_log_keeps_the_same_usage_totals() {
   assert!(compressed.is_file() && !raw.exists(), "the run log is stored compressed");
 
   let captured = ledger.captured_sigs(HOST).unwrap();
-  capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap();
+  capture_runs(
+    &mut ledger,
+    HOST,
+    &config.sessions_dir(),
+    &config,
+    &registry,
+    &captured,
+    &mut CapturePhases::start(),
+  )
+  .unwrap();
   assert_eq!(
     page_rows(&mut ledger),
     before,
@@ -3025,7 +3057,16 @@ fn acp_response_usage_is_captured_once_after_an_empty_capture() {
     .unwrap();
   let captured = ledger.captured_sigs(HOST).unwrap();
   assert_eq!(
-    capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(),
+    capture_runs(
+      &mut ledger,
+      HOST,
+      &config.sessions_dir(),
+      &config,
+      &registry,
+      &captured,
+      &mut CapturePhases::start()
+    )
+    .unwrap(),
     1
   );
   let conn = Connection::open(&ledger_path).unwrap();
@@ -3039,7 +3080,16 @@ fn acp_response_usage_is_captured_once_after_an_empty_capture() {
   assert_eq!(counts, (498781, 6931, 1956197, 0));
   let captured = ledger.captured_sigs(HOST).unwrap();
   assert_eq!(
-    capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(),
+    capture_runs(
+      &mut ledger,
+      HOST,
+      &config.sessions_dir(),
+      &config,
+      &registry,
+      &captured,
+      &mut CapturePhases::start()
+    )
+    .unwrap(),
     0
   );
 }
@@ -3083,7 +3133,16 @@ fn acp_response_usage_sums_rotated_segments_with_restarted_response_ids() {
     .unwrap();
   let captured = ledger.captured_sigs(HOST).unwrap();
   assert_eq!(
-    capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(),
+    capture_runs(
+      &mut ledger,
+      HOST,
+      &config.sessions_dir(),
+      &config,
+      &registry,
+      &captured,
+      &mut CapturePhases::start()
+    )
+    .unwrap(),
     1
   );
   let conn = Connection::open(&ledger_path).unwrap();
@@ -3097,7 +3156,16 @@ fn acp_response_usage_sums_rotated_segments_with_restarted_response_ids() {
   assert_eq!(counts, (110, 8, 55, 5));
   let captured = ledger.captured_sigs(HOST).unwrap();
   assert_eq!(
-    capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(),
+    capture_runs(
+      &mut ledger,
+      HOST,
+      &config.sessions_dir(),
+      &config,
+      &registry,
+      &captured,
+      &mut CapturePhases::start()
+    )
+    .unwrap(),
     0
   );
 }
@@ -3122,12 +3190,30 @@ fn revisiting_empty_captures_does_not_admit_unchanged_legacy_runs() {
     .unwrap();
   let captured = ledger.captured_sigs(HOST).unwrap();
   assert_eq!(
-    capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(),
+    capture_runs(
+      &mut ledger,
+      HOST,
+      &config.sessions_dir(),
+      &config,
+      &registry,
+      &captured,
+      &mut CapturePhases::start()
+    )
+    .unwrap(),
     0
   );
   let captured = ledger.captured_sigs(HOST).unwrap();
   assert_eq!(
-    capture_runs(&mut ledger, HOST, &config.sessions_dir(), &config, &registry, &captured).unwrap(),
+    capture_runs(
+      &mut ledger,
+      HOST,
+      &config.sessions_dir(),
+      &config,
+      &registry,
+      &captured,
+      &mut CapturePhases::start()
+    )
+    .unwrap(),
     0
   );
 }
@@ -3487,6 +3573,22 @@ fn cut_run_is_revisited_after_only_its_metadata_changes() {
   let mut ledger = UsageLedger::open(&ledger_path).unwrap();
   let old = format!("p2:{}", file_signature(&fs::metadata(&raw).unwrap()));
   ledger.record_file(HOST, raw.to_str().unwrap(), &old, &[]).unwrap();
+  // While the run has not ended, no capture queries the usage table for run origins: with the table away, a query
+  // would fail the call.
+  let captured = ledger.captured_sigs(HOST).unwrap();
+  let rename = |from: &str, to: &str| format!("ALTER TABLE {from} RENAME TO {to}");
+  ledger.connection().execute_batch(&rename("usage", "usage_away")).unwrap();
+  capture_runs(
+    &mut ledger,
+    HOST,
+    &config.sessions_dir(),
+    &config,
+    &registry,
+    &captured,
+    &mut CapturePhases::start(),
+  )
+  .unwrap();
+  ledger.connection().execute_batch(&rename("usage_away", "usage")).unwrap();
   capture_round(&mut ledger, &config, &registry);
   assert!(record_ids(&ledger_path).is_empty());
   fs::write(

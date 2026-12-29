@@ -29,6 +29,7 @@ use rusqlite::types::Value as SqlValue;
 use serde_json::{Map, Value};
 
 use crate::capture_cache::split_captured;
+use crate::capture_phases::CapturePhases;
 use crate::count::Count;
 use crate::ledger::{StoredRecord, UsageLedger, clock_stamp, default_ledger_path};
 use crate::ndjson;
@@ -57,12 +58,24 @@ pub fn capture_usage(
   config: &CharlieBotConfig,
   registry: &RuntimeHooks,
 ) -> anyhow::Result<Vec<(String, usize)>> {
+  capture_timed(ledger, host, sessions_dir, config, registry, &mut CapturePhases::start())
+}
+
+fn capture_timed(
+  ledger: &mut UsageLedger,
+  host: &str,
+  sessions_dir: &Path,
+  config: &CharlieBotConfig,
+  registry: &RuntimeHooks,
+  phases: &mut CapturePhases,
+) -> anyhow::Result<Vec<(String, usize)>> {
   let sources = registry.usage_sources().collect::<Vec<_>>();
   if sources.is_empty() {
     bail!("no usage source is registered: the entry point must call registrations.register_all()");
   }
   let captured = ledger.captured_sigs(host)?;
-  page_snapshot::batch_storing_snapshot(ledger, host, |ledger| {
+  page_snapshot::batch_storing_snapshot(ledger, host, phases, |ledger, phases| {
+    phases.open_ms = phases.lap();
     let mut written = Vec::new();
     for source in sources {
       let Some(implementation) = source.implementation.as_ref() else {
@@ -71,13 +84,19 @@ pub fn capture_usage(
       let ops = implementation.ops();
       if ops.logs && ops.read {
         let count =
-          capture_source(ledger, host, config, source, implementation.as_ref(), &captured)?;
-        written.push((source.name.to_string(), count));
+          capture_source(ledger, host, config, source, implementation.as_ref(), &captured);
+        let elapsed = phases.lap();
+        phases.transcripts_ms.push((source.name, elapsed));
+        written.push((source.name.to_string(), count?));
       }
     }
     let charliebot_count =
-      capture_charliebot(ledger, host, sessions_dir, config, registry, &captured)?;
-    let run_count = capture_runs(ledger, host, sessions_dir, config, registry, &captured)?;
+      capture_charliebot(ledger, host, sessions_dir, config, registry, &captured);
+    phases.charliebot_logs_ms = phases.lap();
+    let charliebot_count = charliebot_count?;
+    let run_count = capture_runs(ledger, host, sessions_dir, config, registry, &captured, phases);
+    phases.run_loop_ms += phases.lap();
+    let run_count = run_count?;
     let count = charliebot_count + run_count;
     written.push((CHARLIE_BOT_SOURCE.to_string(), count));
     ledger.mark_capture_finished(host)?;
@@ -98,9 +117,19 @@ pub(crate) fn capture_into_default_ledger(
   config: &CharlieBotConfig,
   registry: &RuntimeHooks,
 ) -> anyhow::Result<Vec<(String, usize)>> {
+  let mut phases = CapturePhases::start();
   let mut ledger = UsageLedger::open(default_ledger_path(&config.charliebot_home))?;
-  let written = capture_local(&mut ledger, config, registry)?;
-  ledger.close()?;
+  let written = capture_timed(
+    &mut ledger,
+    &host_name()?,
+    &config.sessions_dir(),
+    config,
+    registry,
+    &mut phases,
+  )?;
+  let closed = ledger.close();
+  phases.commit_ms += phases.lap();
+  closed?;
   Ok(written)
 }
 
@@ -137,20 +166,23 @@ pub fn capture_charliebot(
   Ok(written)
 }
 
-pub fn capture_runs(
+pub(crate) fn capture_runs(
   ledger: &mut UsageLedger,
   host: &str,
   sessions_dir: &Path,
   config: &CharlieBotConfig,
   registry: &RuntimeHooks,
   captured: &BTreeMap<String, String>,
+  phases: &mut CapturePhases,
 ) -> anyhow::Result<usize> {
   let mut live = LiveSessions::default();
   let mut written = 0;
   let mut conversations = ConversationRuns::new(sessions_dir);
   let mut origins = None;
   let mut failed = Vec::new();
-  for (path, stamp) in run_logs(sessions_dir, captured)? {
+  let logs = run_logs(sessions_dir, captured);
+  phases.run_listing_ms = phases.lap();
+  for (path, stamp) in logs? {
     let path_text =
       paths::utf8(&path).ok_or_else(|| anyhow!("path is not valid UTF-8: {}", path.display()))?;
     let signature = stamp.signature();
@@ -166,16 +198,22 @@ pub fn capture_runs(
     }
     let stat = stamp.stat;
     let legacy = prior.is_some_and(|sig| sig.strip_prefix("p2:").unwrap_or(sig) == stat);
-    if legacy && origins.is_none() {
-      origins = Some(ledger.run_origins(host)?);
-    }
     // A run whose record has no end time is still writing its log: the capture leaves it uncaptured without an
     // error, and a later fire records it once the record carries ended_at. A run that cannot be read stays
     // uncaptured the same way, but the capture fails at the end, naming each run that it could not read.
-    let read = run_metadata(&path).and_then(|metadata| {
-      if truthy_string(&metadata, ENDED_AT_FIELD)?.is_none() {
+    let ended = run_metadata(&path)
+      .and_then(|metadata| Ok(truthy_string(&metadata, ENDED_AT_FIELD)?.map(|_| metadata)));
+    // Only an ended run reads the origins: the query scans the usage table.
+    if legacy && origins.is_none() && matches!(ended, Ok(Some(_))) {
+      phases.run_loop_ms += phases.lap();
+      let lookup = ledger.run_origins(host);
+      phases.run_origins_ms = phases.lap();
+      origins = Some(lookup?);
+    }
+    let read = ended.and_then(|ended| {
+      let Some(metadata) = ended else {
         return Ok(None);
-      }
+      };
       if legacy {
         let backend = truthy_string(&metadata, "backend")?;
         let source =

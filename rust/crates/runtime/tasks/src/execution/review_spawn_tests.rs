@@ -224,6 +224,7 @@ impl Fixture {
       queue_ref: None,
       base_before: None,
       fix_rounds: 0,
+      conflict_rounds: 0,
       prior_write: None,
       new_failures: None,
       screenshot_check: None,

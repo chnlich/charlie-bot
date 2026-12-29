@@ -12,7 +12,8 @@
 //! a fix round left: the check returns a `review-needed` record that names the head, and the caller writes it. The
 //! server then queues a new independent review of that head (`execution::review_spawn`). A moved head that would open
 //! a round past `MAX_FIX_ROUNDS` lands as usual instead: the limit bounds the reviews a chain queues, not the commit
-//! the last review leaves, and the landing says that it was not reviewed (`notice`).
+//! the last review leaves, and the landing says that it was not reviewed (`notice`). A head that resolved a rebase
+//! conflict always gets its review: it answers the conflict round, so it opens no fix round.
 //!
 //! A review that ends without a landing call can leave such a head too. The end of its run applies the same check
 //! (`record_head_left_by_review`) and records `review-needed`; past `MAX_FIX_ROUNDS` it records nothing.
@@ -25,8 +26,8 @@ use charliebot_store::run_records::RunRecord;
 
 use super::merge_check;
 use super::record::{
-  LandingRecord, MAX_FIX_ROUNDS, STATE_REVIEW_NEEDED, STATE_WAITING, chain_after,
-  names_landed_commit, opens_round, read_landing_record, write_landing_record,
+  Chain, LandingRecord, MAX_FIX_ROUNDS, STATE_REBASE_CONFLICT, STATE_REVIEW_NEEDED, STATE_WAITING,
+  chain_after, names_landed_commit, opens_round, read_landing_record, write_landing_record,
 };
 use super::shared::{GIT_READ_TIMEOUT, TaskLanding};
 use crate::git;
@@ -67,7 +68,7 @@ pub(crate) async fn check_review_head(
   {
     return Ok(ReviewCheck::Lands { approval: None, unreviewed: None });
   }
-  let Some(moved) = moved_head(prev, head)? else {
+  let Some(moved) = moved_head(prev, head, &review.sha)? else {
     let reviewed = [Some(review.sha.as_str()), approved].into_iter().flatten();
     let unreviewed = unreviewed_notice(&ctx.worktree, reviewed, head, base_ref).await?;
     return Ok(ReviewCheck::Lands { approval: None, unreviewed: Some(unreviewed) });
@@ -87,7 +88,7 @@ fn review_needed(
   published: &str,
   head: &str,
   prev: Option<&LandingRecord>,
-  moved: MovedHead,
+  moved: Chain,
   error: String,
 ) -> LandingRecord {
   LandingRecord {
@@ -103,6 +104,7 @@ fn review_needed(
     queue_ref: None,
     base_before: None,
     fix_rounds: moved.fix_rounds,
+    conflict_rounds: moved.conflict_rounds,
     prior_write: moved.prior_write,
     approved_sha: prev.and_then(|record| record.approved_sha.clone()),
     new_failures: None,
@@ -144,7 +146,7 @@ pub(crate) async fn record_head_left_by_review(
     record.state == STATE_WAITING
       || names_landed_commit(record)
       || (record.state == STATE_REVIEW_NEEDED && record.sha == head)
-      || record.fix_rounds >= MAX_FIX_ROUNDS
+      || (record.fix_rounds >= MAX_FIX_ROUNDS && record.state != STATE_REBASE_CONFLICT)
   }) {
     return Ok(false);
   }
@@ -164,7 +166,7 @@ pub(crate) async fn record_head_left_by_review(
       return Ok(false);
     }
   }
-  let Some(moved) = moved_head(prev.as_ref(), &head)? else {
+  let Some(moved) = moved_head(prev.as_ref(), &head, start)? else {
     return Ok(false);
   };
   let repo = match &prev {
@@ -185,26 +187,27 @@ pub(crate) async fn record_head_left_by_review(
   Ok(true)
 }
 
-/// The fix rounds and the chain's prior write that a moved head's `review-needed` record carries.
-pub(super) struct MovedHead {
-  pub fix_rounds: i64,
-  pub prior_write: Option<String>,
-}
-
-/// The record facts of a moved head `head`, or `None` when the chain's fix rounds are used up and the head lands as
-/// usual. A moved head that answers a conflict or a write of the chain adds no round, since that round is already
-/// open. A repeat call on the head that the record already holds adds none either, whatever state holds the head: the
-/// round that record opened is still the one counted. Any other moved head opens one, and the record is
-/// `review-needed`.
+/// The chain facts that the `review-needed` record of a moved head `head` carries, or `None` when the chain's fix rounds
+/// are used up and the head lands as usual. A moved head that answers a conflict or a write of the chain adds no fix
+/// round, since a round is already open. A repeat call on the head that the record already holds adds none either,
+/// whatever state holds the head: the round that record opened is still the one counted. In a chain with a conflict
+/// round, a head on top of a recorded head that no review has started from (`review_sha` is another) adds none, so a
+/// resolved conflict never lands without its review. Any other moved head opens one, and the record is `review-needed`.
 pub(super) fn moved_head(
   prev: Option<&LandingRecord>,
   head: &str,
-) -> anyhow::Result<Option<MovedHead>> {
-  let (rounds, prior_write) = chain_after(prev)?;
-  let opened = prev.is_some_and(opens_round);
-  let repeated = prev.is_some_and(|record| record.sha == head);
-  let rounds = rounds + i64::from(!(opened || repeated));
-  Ok((rounds <= MAX_FIX_ROUNDS).then_some(MovedHead { fix_rounds: rounds, prior_write }))
+  review_sha: &str,
+) -> anyhow::Result<Option<Chain>> {
+  let chain = chain_after(prev)?;
+  let open = prev.is_some_and(|record| {
+    opens_round(record)
+      || record.sha == head
+      || (record.state == STATE_REVIEW_NEEDED
+        && record.conflict_rounds > 0
+        && record.sha != review_sha)
+  });
+  let fix_rounds = chain.fix_rounds + i64::from(!open);
+  Ok((fix_rounds <= MAX_FIX_ROUNDS).then_some(Chain { fix_rounds, ..chain }))
 }
 
 /// The files that the notice of an unreviewed head names before it only counts the rest.

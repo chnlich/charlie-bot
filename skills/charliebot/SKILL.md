@@ -26,8 +26,8 @@ Source code: the server and the `charliebot` CLI are `rust/crates/`.
   - `waiting` (exit 8): the queued command owns the rest of the landing and wakes the session with its result.
   - A `landing-error` whose `pushed_at` is set names a commit main already holds.
   - An `error` naming main's pending runs clears once they finish; land again then.
-  - A rebase conflict inside the fix-round limit is a fix round of the same task: the review run resolves it and a new
-    independent review lands the resolved head.
+  - A rebase conflict opens a conflict round of the same task, at most two per chain and counted apart from the fix
+    rounds: the review run resolves it and a new independent review lands the resolved head.
 - A blocked landing keeps the work branch, PR and worktree; recover it with a new implement delegation that carries the
   kept commits onto the current base. Never hand-push.
 - A landing refuses a changed file that holds a hardcoded backend choice; a call takes its backend from

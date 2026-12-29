@@ -1769,6 +1769,7 @@ fn queue_record(pr: u64, sha: &str) -> LandingRecord {
     queue_ref: None,
     base_before: None,
     fix_rounds: 0,
+    conflict_rounds: 0,
     prior_write: None,
     new_failures: None,
     screenshot_check: Some(web_screenshots::ScreenshotCheck {
@@ -7393,12 +7394,18 @@ async fn a_landing_past_the_last_fix_round_is_refused_before_it_pushes() {
   assert_eq!(main_tip(&work).await, tip, "nothing is pushed");
 }
 
-/// The waiting record that `land` writes for the fix round `sha` after `prev`: the round count and the chain's previous
+/// The waiting record that `land` writes for the round `sha` after `prev`: the round counts and the chain's previous
 /// write come from `chain_after`, as `land_in` computes them.
-fn fix_round_record(prev: &LandingRecord, sha: &str) -> LandingRecord {
-  let (fix_rounds, prior_write) =
-    chain_after(Some(prev)).expect("the chain takes another fix round");
-  LandingRecord { sha: sha.to_string(), fix_rounds, prior_write, ..queue_record(701, sha) }
+fn next_round_record(prev: &LandingRecord, sha: &str) -> LandingRecord {
+  let Chain { fix_rounds, conflict_rounds, prior_write } =
+    chain_after(Some(prev)).expect("the chain takes another round");
+  LandingRecord {
+    sha: sha.to_string(),
+    fix_rounds,
+    conflict_rounds,
+    prior_write,
+    ..queue_record(701, sha)
+  }
 }
 
 const SESSION_CONFLICT_DIRECT: &str = "00000000-0000-4000-8000-000000000055";
@@ -7417,7 +7424,7 @@ async fn conflicting_task(root: &Path, session_id: &str) -> (PathBuf, PathBuf, S
   .await
 }
 
-/// Resolves a conflict the way a fix round does: the task's one commit is rebuilt on origin's moved main with `file`
+/// Resolves a conflict the way a conflict round does: the task's one commit is rebuilt on origin's moved main with `file`
 /// set to `content`, and the branch is pushed. Returns the new head.
 fn resolve_conflict(work: &Path, file: &str, content: &str) -> String {
   git_ok(work, &["fetch", "-q", "origin", "main"]);
@@ -7429,10 +7436,10 @@ fn resolve_conflict(work: &Path, file: &str, content: &str) -> String {
 }
 
 /// A rebase conflict on the direct path records the conflicting file and the base commit, and pushes nothing. The
-/// task's review run resolves the file as a fix round, and the round lands.
+/// task's review run resolves the file as a conflict round, and the round lands.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_direct_rebase_conflict_names_its_file_and_the_fix_round_lands_once_resolved() {
+async fn a_direct_rebase_conflict_names_its_file_and_the_conflict_round_lands_once_resolved() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, _) = conflicting_task(root.path(), SESSION_CONFLICT_DIRECT).await;
   let ctx = TaskLanding::load(&home, SESSION_CONFLICT_DIRECT, &test_config(&home))
@@ -7457,20 +7464,21 @@ async fn a_direct_rebase_conflict_names_its_file_and_the_fix_round_lands_once_re
 
   let fix = resolve_conflict(&work, "tracked.txt", "resolved\n");
   git_ok(&root.path().join("repo"), &["fetch", "-q", "origin", "task"]);
-  write_landing_record(&ctx.session_dir, &fix_round_record(&conflict, &fix))
+  write_landing_record(&ctx.session_dir, &next_round_record(&conflict, &fix))
     .expect("the round's record is written");
   remote.script(&fix, vec![synthetic_runs(&[])]);
   let landed = land_scripted(&home, &ctx, &fix, &remote).await;
-  assert_eq!(landed.state, STATE_LANDED, "the resolved fix round lands: {landed:?}");
-  assert_eq!(landed.fix_rounds, 1, "the conflict opened the round");
+  assert_eq!(landed.state, STATE_LANDED, "the resolved conflict round lands: {landed:?}");
+  assert_eq!((landed.fix_rounds, landed.conflict_rounds), (0, 1), "the conflict used no fix round");
   assert_eq!(main_tip(&work).await, fix, "the resolved head is main's tip");
 }
 
 /// A rebase conflict on the queued path releases the queue place, records the conflicting file and the base commit, and
-/// pushes nothing. The task's review run resolves the file as a fix round, and the round lands.
+/// pushes nothing. The task's review run resolves the file as a conflict round, and the round lands.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_queued_rebase_conflict_releases_the_queue_place_and_the_fix_round_lands_once_resolved() {
+async fn a_queued_rebase_conflict_releases_the_queue_place_and_the_conflict_round_lands_once_resolved()
+ {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) = conflicting_task(root.path(), SESSION_CONFLICT_QUEUED).await;
   let ctx = TaskLanding::load(&home, SESSION_CONFLICT_QUEUED, &test_config(&home))
@@ -7491,49 +7499,58 @@ async fn a_queued_rebase_conflict_releases_the_queue_place_and_the_fix_round_lan
 
   let fix = resolve_conflict(&work, "tracked.txt", "resolved\n");
   git_ok(&root.path().join("repo"), &["fetch", "-q", "origin", "task"]);
-  write_landing_record(&ctx.session_dir, &fix_round_record(&conflict, &fix))
+  write_landing_record(&ctx.session_dir, &next_round_record(&conflict, &fix))
     .expect("the round's record is written");
   remote.script(&fix, vec![synthetic_runs(&[])]);
   let landed = land_scripted(&home, &ctx, &fix, &remote).await;
-  assert_eq!(landed.state, STATE_LANDED, "the resolved fix round lands: {landed:?}");
-  assert_eq!(landed.fix_rounds, 1, "the conflict opened the round");
+  assert_eq!(landed.state, STATE_LANDED, "the resolved conflict round lands: {landed:?}");
+  assert_eq!((landed.fix_rounds, landed.conflict_rounds), (0, 1), "the conflict used no fix round");
   assert_eq!(main_tip(&work).await, fix, "the resolved head is main's tip");
 }
 
-/// A rebase conflict at the chain's last fix round ends `landing-error`: the fix rounds are used up, the record names
-/// its file, and nothing is pushed.
+/// A chain with no fix round left still gets its two conflict rounds. A third conflict ends `landing-error`: the record
+/// names its file, and nothing is pushed.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_rebase_conflict_past_the_last_fix_round_ends_blocked_and_names_its_file() {
+async fn conflicts_at_the_last_fix_round_get_two_conflict_rounds_and_the_third_ends_blocked() {
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) = conflicting_task(root.path(), SESSION_CONFLICT_LIMIT).await;
   let ctx = TaskLanding::load(&home, SESSION_CONFLICT_LIMIT, &test_config(&home))
     .await
     .expect("the task session loads");
   let spent = LandingRecord {
-    state: STATE_REBASE_CONFLICT.to_string(),
-    fix_rounds: MAX_FIX_ROUNDS - 1,
+    state: STATE_CI_FAILED.to_string(),
+    fix_rounds: MAX_FIX_ROUNDS,
     ..queue_record(701, &sha)
   };
   write_landing_record(&ctx.session_dir, &spent).expect("the record is written");
   move_origin_main(root.path(), "mover", "tracked.txt", "main side\n");
   let tip = main_tip(&work).await;
 
+  // Each landing of the unresolved head meets the conflict again and follows the record the one before it wrote.
+  for opened in 0..MAX_CONFLICT_ROUNDS {
+    let conflict = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default())
+      .await
+      .expect("the conflict is recorded");
+    assert_eq!(conflict.state, STATE_REBASE_CONFLICT, "{conflict:?}");
+    assert_eq!((conflict.fix_rounds, conflict.conflict_rounds), (MAX_FIX_ROUNDS, opened));
+  }
   let blocked = land_in(&ctx, &RuntimeHooks::new(), &home, &LandOptions::default())
     .await
     .expect("the blocked landing is recorded");
   assert_eq!(blocked.state, STATE_LANDING_ERROR, "{blocked:?}");
-  assert_eq!(blocked.fix_rounds, MAX_FIX_ROUNDS, "{blocked:?}");
+  assert_eq!(blocked.conflict_rounds, MAX_CONFLICT_ROUNDS, "{blocked:?}");
   let cause = blocked.error.clone().expect("the record names the cause");
   assert!(cause.contains("tracked.txt") && cause.contains("used up"), "{cause}");
   assert_eq!(main_tip(&work).await, tip, "nothing is pushed");
 }
 
 /// A landing record of a state this release retired still reads, and its chain's count stands: a rebase conflict at
-/// the last fix round ends `landing-error`, and nothing is pushed.
+/// the last fix round opens a conflict round, and nothing is pushed.
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_rebase_conflict_after_a_retired_review_record_ends_blocked_and_pushes_nothing() {
+async fn a_rebase_conflict_after_a_retired_review_record_opens_a_conflict_round_and_pushes_nothing()
+{
   let root = tempfile::tempdir().expect("temporary directory is available");
   let (home, work, sha) = conflicting_task(root.path(), SESSION_RETIRED_REVIEW).await;
   let ctx = TaskLanding::load(&home, SESSION_RETIRED_REVIEW, &test_config(&home))
@@ -7551,12 +7568,10 @@ async fn a_rebase_conflict_after_a_retired_review_record_ends_blocked_and_pushes
   let tip = main_tip(&work).await;
   let options = LandOptions { review: review_guard(&sha), ..LandOptions::default() };
 
-  let blocked = land_in(&ctx, &RuntimeHooks::new(), &home, &options)
-    .await
-    .expect("the blocked landing is recorded");
-  assert_eq!(blocked.state, STATE_LANDING_ERROR, "{blocked:?}");
-  let cause = blocked.error.clone().expect("the record names the cause");
-  assert!(cause.contains("tracked.txt") && cause.contains("used up"), "{cause}");
+  let conflict =
+    land_in(&ctx, &RuntimeHooks::new(), &home, &options).await.expect("the conflict is recorded");
+  assert_eq!(conflict.state, STATE_REBASE_CONFLICT, "{conflict:?}");
+  assert_eq!((conflict.fix_rounds, conflict.conflict_rounds), (MAX_FIX_ROUNDS, 0));
   assert_eq!(main_tip(&work).await, tip, "nothing is pushed");
 }
 

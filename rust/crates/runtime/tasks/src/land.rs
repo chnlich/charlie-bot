@@ -49,11 +49,11 @@
 //! gate, not the landing's, so no check of the written commit is read here. A failure of a replaced check's verdict
 //! run counts against the commit that ran it, whose own landing judges it (`replaced`). The task reads a `ci-failed`
 //! record's `new_failures` back from `land` and fixes them, at most `MAX_FIX_ROUNDS` times. A rebase that conflicts
-//! records
-//! `rebase-conflict` with the conflicting paths in `error` (`rebase_conflict`) while a fix round is left, and the task's
-//! review run resolves them as that round; at the chain's last fix round the record is `landing-error` and the task ends
-//! blocked. A review that moves the head past the chain's last fix round lands it as usual: the limit bounds the
-//! reviews a chain queues, not the commit the last review leaves (`land/review_rebase.rs`).
+//! records `rebase-conflict` with the conflicting paths in `error` (`rebase_conflict`) while a conflict round is left,
+//! and the task's review run resolves them as that round. Conflict rounds are counted apart from fix rounds, at most
+//! `MAX_CONFLICT_ROUNDS` of them; a conflict past the last one records `landing-error` and the task ends blocked. A
+//! review that moves the head past the chain's last fix round lands it as usual: the limit bounds the reviews a chain
+//! queues, not the commit the last review leaves (`land/review_rebase.rs`).
 //! The command works in a scratch worktree of its own, detached at the queued commit and removed when
 //! it ends, so the session's worktree takes no part: its checkout, edits and commits cannot stop a queued landing. The
 //! session's landing record names the head that is current, and a newer `land` call of the task replaces the record
@@ -159,13 +159,13 @@ pub use head_gate::PrHeadGate;
 use held::{main_holds_head, write_reverted};
 use main_verdict::Watch;
 use queue_round::{Lane, Round, stopped_record};
+use record::{Chain, chain_after, superseded, write_queued_record};
 pub use record::{
-  LANDING_FILE_NAME, LandingRecord, MAX_FIX_ROUNDS, NewFailure, QueueEnd,
+  LANDING_FILE_NAME, LandingRecord, MAX_CONFLICT_ROUNDS, MAX_FIX_ROUNDS, NewFailure, QueueEnd,
   STATE_APPROVED_NOT_LANDED, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED,
   STATE_LANDED_NO_CI, STATE_LANDING_ERROR, STATE_PR_MERGE_REQUIRED, STATE_REBASE_CONFLICT,
   STATE_REVIEW_NEEDED, STATE_WAITING, names_landed_commit, read_landing_record,
 };
-use record::{chain_after, superseded, write_queued_record};
 pub(crate) use record::{fix_rounds_left, write_landing_record};
 use review_gate::FirstCall;
 use review_rebase::ReviewCheck;
@@ -960,7 +960,7 @@ async fn land_in(
     GateApplicability::Applies
   );
   let prev = prev.filter(|record| !is_landed(&record.state));
-  let (fix_rounds, prior_write) = chain_after(prev.as_ref())?;
+  let Chain { fix_rounds, conflict_rounds, prior_write } = chain_after(prev.as_ref())?;
   // The checks of the message and PR text run before the first change to the branch: a text they refuse leaves the head
   // where the session pushed it. The checks after the rebase and squash read the head those steps wrote.
   let pre_change_text =
@@ -985,7 +985,7 @@ async fn land_in(
     RebaseStep::Conflict => {
       let conflict = rebase_conflict::capture(&ctx.worktree, &base_ref).await;
       abort_rebase(&ctx.worktree).await;
-      let outcome = conflict?.outcome(fix_rounds);
+      let outcome = conflict?.outcome(conflict_rounds);
       let record = LandingRecord {
         state: outcome.state.to_string(),
         repo: ctx.repo.clone(),
@@ -999,6 +999,7 @@ async fn land_in(
         queue_ref: None,
         base_before: None,
         fix_rounds,
+        conflict_rounds,
         prior_write,
         approved_sha,
         new_failures: None,
@@ -1074,6 +1075,7 @@ async fn land_in(
     queue_ref,
     base_before: None,
     fix_rounds,
+    conflict_rounds,
     prior_write,
     approved_sha,
     new_failures: None,
@@ -1414,7 +1416,7 @@ async fn hold_and_publish<R: LandRemote>(
         let conflict = rebase_conflict::capture(&ctx.worktree, &tested_base).await;
         abort_rebase(&ctx.worktree).await;
         claim.release().await?;
-        let outcome = conflict?.outcome(lane.prev.fix_rounds);
+        let outcome = conflict?.outcome(lane.prev.conflict_rounds);
         let record = LandingRecord {
           error: Some(outcome.cause),
           ..stopped_record(lane, round, outcome.state)

@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
+use charliebot_core::config::CharlieBotConfig;
 use charliebot_services::AutoReplyStatus;
 use charliebot_services::auto_reply::AutomaticState;
 use charliebot_services::{FeatureContext, HookError, Late, RuntimeHooks};
@@ -38,6 +39,7 @@ use tokio::time::Instant;
 
 use super::backfill::{Range, trigger_messages};
 use super::pipeline::Pipeline;
+use super::read_counts;
 use super::ts::SlackTs;
 use crate::platforms::slack::config;
 
@@ -69,29 +71,58 @@ pub(crate) async fn run_at(
     return Ok(String::new());
   };
   let cfg = features.config.get()?;
+  read_counts::counted(async {
+    let news = run_counted(features, tasks, &cfg, &session, now, started).await;
+    read_counts::log_run(started.elapsed());
+    news
+  })
+  .await
+}
+
+/// Opens the run's reader and decides its triggers. Once the reader is open, the run ends with its log line, failed or
+/// not.
+async fn run_counted(
+  features: &Arc<FeatureContext>,
+  tasks: &TaskRuntime,
+  cfg: &CharlieBotConfig,
+  session: &str,
+  now: SlackTs,
+  started: Instant,
+) -> Result<String> {
   let pipeline = Pipeline::open_with(
-    &cfg,
+    cfg,
     Arc::clone(&features.hooks),
     &features.services.agent_base.values,
     Arc::clone(&tasks.pool),
   )
   .await?;
+  decide_all(features, session, now, started, &pipeline).await
+}
+
+async fn decide_all(
+  features: &Arc<FeatureContext>,
+  session: &str,
+  now: SlackTs,
+  started: Instant,
+  pipeline: &Pipeline<'_>,
+) -> Result<String> {
   let range = Range::between(now.minus_secs(SEARCH_BACK_SECS), now.plus_secs(1))?;
-  let triggers = trigger_messages(&pipeline, &range).await?;
+  let triggers = trigger_messages(pipeline, &range).await?;
   let run = Run {
     features,
-    session: &session,
+    session,
     now,
     started,
-    pipeline: &pipeline,
+    pipeline,
     searched: OnceCell::new(),
     bot_user: OnceCell::new(),
+    authors: Default::default(),
     posted: Mutex::new(Vec::new()),
     triggers: &triggers,
     interims: Default::default(),
     handled: Mutex::new(HashSet::new()),
   };
-  let known = log::read(features, &session)?;
+  let known = log::read(features, session)?;
   let mut news = Vec::new();
   for trigger in &triggers {
     match intake::decide_trigger(&run, &known, trigger, &mut news).await {

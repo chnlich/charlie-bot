@@ -3,6 +3,7 @@
 //! of new messages and sends their drafts through the one send path. The pipeline and the backfill never send to Slack.
 
 pub mod audience;
+mod author;
 pub mod backfill;
 pub mod burst;
 pub mod burst_read;
@@ -25,6 +26,7 @@ pub mod operator_answer;
 pub mod passages;
 pub mod pipeline;
 pub mod rate_limit;
+pub(crate) mod read_counts;
 pub mod reader;
 pub mod sources;
 pub mod ts;

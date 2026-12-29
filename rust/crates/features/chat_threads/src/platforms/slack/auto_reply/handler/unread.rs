@@ -50,12 +50,7 @@ pub(super) async fn row(
   let covered: Vec<SlackTs> =
     triggers.into_iter().filter(|ts| log.covering(channel, *ts).is_none()).collect();
   let text = message::text(trigger)?;
-  // The user object the row names its asker by tells a bot user: another app's bot post reaches the unread row the
-  // same way when its search hit carries no bot fields, and gets no row.
-  let profile = run.pipeline.slack().user(user).await?;
-  if profile.get("is_bot").and_then(Value::as_bool) == Some(true) {
-    return Ok(None);
-  }
+  let profile = run.authors.user_object(run.pipeline.slack(), user).await?;
   tracing::warn!(
     event = "slack_auto_reply_no_reply_row",
     channel = %channel,

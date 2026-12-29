@@ -208,8 +208,8 @@ struct AnswerOut {
 }
 
 /// The messages sent to the operator in the range: `to:me` matches and messages that mention the operator, from someone
-/// other than the operator, in time order and each once. A bot's post can be among them: the search match does not say
-/// it is a bot's, so `decide_trigger` decides that from the read.
+/// other than the operator, in time order and each once. A bot's post can be among them, because the search match does
+/// not say it is a bot's: the cron handler asks the author's user object, and the backfill decides from its read.
 pub(crate) async fn trigger_messages(pipeline: &Pipeline<'_>, range: &Range) -> Result<Vec<Value>> {
   let (dates, operator) = (&range.search_dates, pipeline.operator_id());
   let mut found: BTreeMap<(SlackTs, String), Value> = BTreeMap::new();

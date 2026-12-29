@@ -21,6 +21,7 @@ use reqwest::Client;
 use serde_json::{Value, json};
 
 use crate::platforms::slack::answer_check;
+use crate::platforms::slack::auto_reply::read_counts;
 use crate::platforms::slack::auto_reply::reader::SlackReader;
 use crate::platforms::slack::auto_reply::ts::SlackTs;
 use crate::platforms::slack::config::NAME;
@@ -68,6 +69,7 @@ impl SlackDraftSender {
   ///
   /// `auth.test` runs first, so a missing or refused user-token scope fails before a DM is opened or a message posts.
   pub async fn send(&self, target: &Value, body: &str) -> Result<DraftSent, DraftSendFailure> {
+    read_counts::request(AUTH_TEST);
     let auth = self.post(AUTH_TEST, json!({})).await.map_err(before_post)?;
     let sender = auth
       .get("user_id")

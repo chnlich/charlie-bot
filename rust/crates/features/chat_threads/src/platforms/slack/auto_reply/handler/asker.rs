@@ -7,7 +7,7 @@ use super::context::Run;
 
 /// The display name of a Slack user, which the rows and the drafts show.
 pub(super) async fn asker_name(run: &Run<'_>, user: &str) -> Result<String> {
-  display_name(user, &run.pipeline.slack().user(user).await?)
+  display_name(user, &run.authors.required(run.pipeline.slack(), user).await?)
 }
 
 /// The display name a `users.info` user object gives `user`, for a caller that already read the object.

@@ -294,6 +294,11 @@ function loadDiffPage({search = '', repos = [], manifest = null, manifestFailure
   };
   const context = {
     URLSearchParams,
+    ResizeObserver: class {
+      constructor(callback) { this.callback = callback; }
+      observe(target) { target.resize = this.callback; }
+      disconnect() {}
+    },
     console,
     CustomEvent: class CustomEvent {
       constructor(type, init = {}) {
@@ -321,8 +326,8 @@ function loadDiffPage({search = '', repos = [], manifest = null, manifestFailure
       if (path === '/api/git/diff/files' && manifestFailure !== null) {
         return {ok: false, status: manifestFailure.status, async json() { return manifestFailure.body; }};
       }
-      if (path === '/api/git/diff/file' && fileDiff !== null) {
-        return jsonResponse(fileDiff);
+      if (path === '/api/git/diff/file') {
+        return jsonResponse(fileDiff || {diff: ''});
       }
       if (path === '/api/git/diff/lines' && lines !== null) {
         return lines(url);
@@ -342,6 +347,15 @@ function loadDiffPage({search = '', repos = [], manifest = null, manifestFailure
   runIconModule(context);
   vm.runInContext(DIFF_PAGE_JS, context, {filename: 'diff_page.js'});
   return {elements, fetches, page: context.window.__cbdiffPage, output: elements.get('diff-output')};
+}
+
+// The file rows in page order, across the directory groups; each group's first child is its header.
+function fileRows(output) {
+  return output.children.flatMap((group) => group.children.slice(1));
+}
+
+function fileBody(page) {
+  return fileRows(page.output)[0].children[1];
 }
 
 // Lets the page's async start-up and comparison chain run to the end.
@@ -365,7 +379,7 @@ const MANIFEST = {
   ],
 };
 
-// Expands the file row of the manifest's first file and waits for the render.
+// The manifest's first file is its largest change, so the page opens it itself. Waits for that render.
 async function expandFirstFile({tree, lines} = {}) {
   const page = loadDiffPage({
     search: '?repo=/work/alpha&base=main&head=feature',
@@ -376,15 +390,12 @@ async function expandFirstFile({tree, lines} = {}) {
     tree,
   });
   await settle();
-  const row = page.output.children[0];
-  row.children[0].click();
-  await settle();
   return page;
 }
 
 // The first rendered table of the expanded file, and its strip rows in DOM order.
 function firstTable(page) {
-  const body = page.output.children[0].children[1];
+  const body = fileBody(page);
   const sideDiff = body.querySelectorAll('.d2h-file-side-diff')[0];
   return sideDiff ? sideDiff.querySelector('table') : body.querySelector('.d2h-diff-table');
 }
@@ -395,7 +406,7 @@ function stripRows(page) {
 
 // The last rendered table: the right pane of a side-by-side diff, or the one line-by-line table.
 function lastTable(page) {
-  const body = page.output.children[0].children[1];
+  const body = fileBody(page);
   const sideDiffs = body.querySelectorAll('.d2h-file-side-diff');
   return sideDiffs.length ? sideDiffs[sideDiffs.length - 1].querySelector('table') : firstTable(page);
 }
@@ -421,7 +432,7 @@ function stripButton(stripRow, label) {
 
 // The content rows of the first table: their number-cell text in DOM order, info and strip rows left out.
 function contentNumbers(page, tableIndex = 0) {
-  const body = page.output.children[0].children[1];
+  const body = fileBody(page);
   const table = tableIndex === 0 ? firstTable(page)
     : body.querySelectorAll('.d2h-file-side-diff')[tableIndex].querySelector('table');
   return [...table.querySelectorAll('tr')].filter((row) => !row.matches('tr.cbdx-gap-row') &&
@@ -479,7 +490,7 @@ test('a comparison writes its totals above the list and leaves the form status l
   assert.deepEqual(count.children.map((node) => node.textContent), ['+5', '-1']);
   assert.ok(range.textContent.startsWith('main...feature'));
   assert.equal(elements.get('status').textContent, 'preparing code-server…');
-  assert.equal(elements.get('diff-output').children.length, 2);
+  assert.equal(fileRows(elements.get('diff-output')).length, 2);
 });
 
 test('an empty comparison states its outcome in the note and draws no totals', async () => {
@@ -546,22 +557,95 @@ test('another failure keeps the server\'s detail in the box and as its title', a
   assert.equal(error.title, 'Not a git repo: /work/plain');
 });
 
-test('a file row keeps the directory apart from the file name, with the full path as its title', async () => {
+test('files group under one header for each directory, root files and renames included', async () => {
   const {elements} = loadDiffPage({
     search: '?repo=/work/alpha&base=main&head=feature',
     repos: [{label: 'alpha', path: '/work/alpha'}],
-    manifest: MANIFEST,
+    manifest: {
+      ...MANIFEST,
+      files: [
+        {path: 'README.md', status: 'M', additions: 1, deletions: 0},
+        {path: 'lib/app.py', status: 'M', additions: 3, deletions: 1},
+        {path: 'lib/counter.py', status: 'R', additions: 1, deletions: 0, old_path: 'old/name.py'},
+        {path: 'setup.py', status: 'M', additions: 1, deletions: 0},
+      ],
+    },
   });
   await settle();
 
-  const [nested, top] = elements.get('diff-output').children.map((row) => row.children[0]);
-  const [, , nestedCounts, nestedPath] = nested.children;
-  assert.equal(nestedPath.title, 'lib/app.py');
-  assert.deepEqual(nestedPath.children.map((node) => node.textContent), ['lib/', 'app.py']);
-  assert.deepEqual(nestedCounts.children.map((node) => node.textContent), ['+3', '-1']);
+  const groups = elements.get('diff-output').children;
+  const [root, lib] = groups;
+  assert.equal(groups.length, 2);
+  assert.equal(root.children[0].textContent, 'Repository root');
+  assert.deepEqual(lib.children[0].children.map((node) => node.textContent), ['lib/']);
+  const names = (group) => group.children.slice(1).map((row) => row.children[0].children[3].title);
+  assert.deepEqual(names(root), ['README.md', 'setup.py']);
+  assert.deepEqual(names(lib), ['lib/app.py', 'lib/counter.py']);
+  const renamedPath = lib.children[2].children[0].children[3];
+  assert.deepEqual(renamedPath.children.map((node) => node.textContent), ['counter.py', 'renamed from old/name.py']);
+});
 
-  const [, , , topPath] = top.children;
-  assert.deepEqual(topPath.children.map((node) => node.textContent), ['README.md']);
+test('the change bar follows added plus deleted lines against the largest file, with none without lines', async () => {
+  const {elements} = loadDiffPage({
+    search: '?repo=/work/alpha&base=main&head=feature',
+    repos: [{label: 'alpha', path: '/work/alpha'}],
+    manifest: {
+      ...MANIFEST,
+      files: [
+        {path: 'big.py', status: 'M', additions: 30, deletions: 10},
+        {path: 'small.py', status: 'M', additions: 0, deletions: 4},
+        {path: 'logo.png', status: 'M', additions: 0, deletions: 0},
+      ],
+    },
+  });
+  await settle();
+
+  const bars = fileRows(elements.get('diff-output')).map((row) => row.children[0].children[2].children[1]);
+  assert.deepEqual(bars.map((bar) => bar.children.map((part) => part.style.width)),
+    [['75%', '25%'], ['10%'], []]);
+});
+
+test('the automatic open takes the largest file within the line limit and asks for that one diff', async () => {
+  const page = loadDiffPage({
+    search: '?repo=/work/alpha&base=main&head=feature',
+    repos: [{label: 'alpha', path: '/work/alpha'}],
+    manifest: {
+      ...MANIFEST,
+      files: [
+        {path: 'logo.png', status: 'M', additions: 0, deletions: 0},
+        {path: 'package-lock.json', status: 'M', additions: 9000, deletions: 8000},
+        {path: 'a.py', status: 'M', additions: 2, deletions: 0},
+        {path: 'b.py', status: 'M', additions: 40, deletions: 2},
+      ],
+    },
+  });
+  await settle();
+
+  const requests = page.fetches.filter((url) => url.startsWith('/api/git/diff/file?'));
+  assert.equal(requests.length, 1);
+  assert.ok(requests[0].includes('path=b.py'));
+});
+
+test('the automatic preview offers the whole diff, and a comment lifts its cap', async () => {
+  const page = await expandFirstFile({tree: unifiedWrapper()});
+  const [, body, more] = fileRows(page.output)[0].children;
+  assert.equal(body.classList.contains('diff-preview'), true);
+  body.children[0].offsetHeight = 400;
+  body.clientHeight = 400;
+  body.resize();
+  assert.equal(more.classList.contains('hidden'), true);
+  body.clientHeight = 300;
+  body.resize();
+  assert.equal(more.classList.contains('hidden'), false);
+
+  body.listeners['cbdiff:show-whole']();
+  assert.equal(body.classList.contains('diff-preview'), false);
+  assert.equal(more.classList.contains('hidden'), true);
+
+  const whole = await expandFirstFile({tree: unifiedWrapper()});
+  const [, wholeBody, wholeMore] = fileRows(whole.output)[0].children;
+  wholeMore.click();
+  assert.equal(wholeBody.classList.contains('diff-preview'), false);
 });
 
 test('a zero line count draws no figure in its fixed-width column', async () => {
@@ -577,8 +661,8 @@ test('a zero line count draws no figure in its fixed-width column', async () => 
   });
   await settle();
 
-  const [addedRow] = addedOnly.elements.get('diff-output').children;
-  assert.deepEqual(addedRow.children[0].children[2].children.map((node) => node.textContent), ['+2', '']);
+  const [addedRow] = fileRows(addedOnly.elements.get('diff-output'));
+  assert.deepEqual(addedRow.children[0].children[2].children[0].children.map((node) => node.textContent), ['+2', '']);
   const [addedTotal] = addedOnly.elements.get('summary').children;
   assert.deepEqual(addedTotal.children.map((node) => node.textContent), ['+2', '']);
 
@@ -594,34 +678,22 @@ test('a zero line count draws no figure in its fixed-width column', async () => 
   });
   await settle();
 
-  const [deletedRow] = deletedOnly.elements.get('diff-output').children;
-  assert.deepEqual(deletedRow.children[0].children[2].children.map((node) => node.textContent), ['', '-4']);
+  const [deletedRow] = fileRows(deletedOnly.elements.get('diff-output'));
+  assert.deepEqual(deletedRow.children[0].children[2].children[0].children.map((node) => node.textContent), ['', '-4']);
   const [deletedTotal] = deletedOnly.elements.get('summary').children;
   assert.deepEqual(deletedTotal.children.map((node) => node.textContent), ['', '-4']);
 });
 
-test('a move row names the path the move came from', async () => {
+test('a copy row names the path the copy came from', async () => {
   const {elements} = loadDiffPage({
     search: '?repo=/work/alpha&base=main&head=feature',
     repos: [{label: 'alpha', path: '/work/alpha'}],
-    manifest: {
-      ...MANIFEST,
-      files: [
-        {path: 'lib/counter.py', status: 'R', additions: 4, deletions: 0, old_path: 'lib/old_name.py'},
-        {path: 'added_copy.py', status: 'C', additions: 2, deletions: 0, old_path: 'lib/app.py'},
-      ],
-    },
+    manifest: {...MANIFEST, files: [{path: 'added_copy.py', status: 'C', additions: 2, deletions: 0, old_path: 'lib/app.py'}]},
   });
   await settle();
 
-  const [renamed, copied] = elements.get('diff-output').children.map((row) => row.children[0]);
-  const renamedPath = renamed.children[3];
-  assert.deepEqual(renamedPath.children.map((node) => node.textContent),
-    ['lib/', 'counter.py', 'renamed from lib/old_name.py']);
-  assert.equal(renamedPath.children[2].title, 'renamed from lib/old_name.py');
-
-  const copiedPath = copied.children[3];
-  assert.deepEqual(copiedPath.children.map((node) => node.textContent),
+  const [copied] = fileRows(elements.get('diff-output'));
+  assert.deepEqual(copied.children[0].children[3].children.map((node) => node.textContent),
     ['added_copy.py', 'copied from lib/app.py']);
 });
 
@@ -737,7 +809,7 @@ test('expand down and expand up fill the top gap in line order with both sides\'
   const revealed = firstTable(page).querySelectorAll('tr')[1];
   assert.equal(String(revealed.children[0].textContent).trim(), '1');
   assert.equal(revealed.children[1].querySelector('.d2h-code-line-ctn').textContent, 'base text 1');
-  const revealedNew = page.output.children[0].children[1].querySelectorAll('.d2h-file-side-diff')[1]
+  const revealedNew = fileBody(page).querySelectorAll('.d2h-file-side-diff')[1]
     .querySelector('table').querySelectorAll('tr')[1];
   assert.equal(revealedNew.children[1].querySelector('.d2h-code-line-ctn').textContent, 'head text 1');
   // The gap shrank to the one-click size, so its strip draws one direction button and drops the taller
@@ -839,8 +911,6 @@ test('a short gap expands whole in one click and its strip goes away', async () 
     lines,
     tree: shortWrapper,
   });
-  await settle();
-  short.output.children[0].children[0].click();
   await settle();
 
   const rows = stripRows(short);

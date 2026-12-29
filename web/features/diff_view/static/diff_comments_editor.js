@@ -153,6 +153,7 @@
     targetRow.parentNode.insertBefore(tr, targetRow.nextSibling);
     commentsState.editorRow = tr;
     commentsState.editorBody = body;
+    body.dispatchEvent(new CustomEvent('cbdiff:show-whole'));
 
     const sideDiff = targetRow.closest('.d2h-file-side-diff');
     if (sideDiff) {
@@ -290,7 +291,9 @@
       body.querySelectorAll(`.${PREFIX}-marked`).forEach((row) => row.classList.remove(`${PREFIX}-marked`));
       commentsState.pending.filter((entry) => entry.filePath === filePath).forEach((entry) => {
         body.querySelectorAll(`.${PREFIX}-line`).forEach((row) => {
-          if (rowMatchesAnchor(row, entry)) row.classList.add(`${PREFIX}-marked`);
+          if (!rowMatchesAnchor(row, entry)) return;
+          row.classList.add(`${PREFIX}-marked`);
+          body.dispatchEvent(new CustomEvent('cbdiff:show-whole'));
         });
       });
     });

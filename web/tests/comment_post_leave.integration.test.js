@@ -45,10 +45,8 @@ const SEND_ENABLED = '(() => { const send = document.querySelector(".cbdc-send")
   + ' return Boolean(send) && !send.disabled; })()';
 
 async function openFirstFile(page) {
-  await until(() => page.evaluate('document.querySelectorAll(".diff-file-row").length > 0'), 'the file list');
-  await page.evaluate('document.querySelector(".diff-file-row").click()');
   await until(() => page.evaluate('document.querySelectorAll("#diff-output .cbdc-line").length > 0'),
-    'the first file to render');
+    'the automatically opened file to render');
 }
 
 // Opens the diff, adds one comment on a row and clicks Send.

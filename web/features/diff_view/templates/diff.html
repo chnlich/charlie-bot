@@ -65,44 +65,36 @@
        extend it. The 24 px box gives the page's only way back to chat the pointer floor its buttons
        keep; the concurrency badge keeps the header at its height. */
     .back-link { min-height: 24px; }
-    /* A move's row names the file the move came from. The diff's own file header carries that pair, and the
-       page hides that header, so the row's source label is the only place the path appears. On a wide row the
-       label follows the new path; the phone block below gives it the line under the path. */
-    .diff-file-rename { margin-left: .5rem; color: #64748b; font-size: .75rem; min-width: 0;
-      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    /* A touch screen cannot open the hover text that holds a cut path, so a path's directory and a move's source wrap
-       there and show whole. On a row wider than a phone's, the path then flows as one text, so a wrapped directory
-       stays ahead of its file name. */
-    @media (hover: none) {
-      .diff-file-row .diff-file-dir, .diff-file-row .diff-file-rename { white-space: normal; overflow-wrap: anywhere; }
-    }
-    @media (hover: none) and (min-width: 640px) {
-      .diff-file-row .diff-file-path { display: block; white-space: normal; overflow-wrap: anywhere; }
-    }
-    /* A phone cannot hold a file row on one line, so it becomes a grid. Every item starts at the top
-       of its rows, which keeps the status, the caret and the counts on the file's first text line
-       while the name wraps. A path or a move's source takes the lines under it. The status, the
-       file name and the counts share the first line, and a path with a directory puts it on the
-       second line under the name. A file at the repository root has no second line to draw. Its row
-       keeps one line, where the old two-line grid spent a line on the counts alone. The name wraps
-       rather than being cut off, and the counts keep their fixed pair so the figures stay in one
-       column of the list. A move's source label takes the line under the path, or under the name
-       when no directory is shown. The same rule as Tailwind's max-sm, the width the row's utilities
-       use. */
+    /* A move's row names the file the move came from. The diff's own file header carries that pair, and the page
+       hides that header, so the row's source label is the only place the path appears. It wraps to show the path
+       whole, since a touch screen cannot open the hover text of a cut path. On a wide row the label follows the file
+       name; the phone block below gives it the line under the name. */
+    .diff-file-path { flex-wrap: wrap; }
+    .diff-file-name { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+    .diff-file-rename { margin-left: .5rem; color: #64748b; font-size: .75rem; min-width: 0; white-space: normal;
+      overflow-wrap: anywhere; }
+    /* A file's change bar: its length is the file's added plus deleted lines against the comparison's largest file.
+       A side with lines keeps 2 px, so a small change still shows next to a large one. */
+    .diff-file-bar { display: flex; width: 5rem; height: 6px; }
+    .diff-file-bar > span { min-width: 2px; }
+    /* The automatically opened diff shows about half the window until the reader asks for the rest. clip makes no
+       scroll container. The position holds diff2html's absolutely placed line numbers inside the clip. */
+    .diff-preview { position: relative; max-height: 50vh; overflow: clip; }
+    /* A phone cannot hold a file row on one line, so it becomes a grid. Every item starts at the top of its rows,
+       which keeps the status, the caret and the counts on the file's first text line while the name wraps. The counts
+       stand over their bar at the right, and a move's source label takes the line under the name. The name wraps
+       rather than being cut off, and the counts keep their fixed pair so the figures stay in one column of the list.
+       The same rule as Tailwind's max-sm, the width the row's utilities use. */
     @media not all and (min-width: 640px) {
       .diff-file-row { display: grid; align-items: start; column-gap: 0.75rem; row-gap: 0.125rem;
         grid-template-columns: auto auto minmax(0, 1fr) auto; }
-      /* The name breaks at the <wbr> points that diff_page.js puts after each dot, underscore and hyphen. Inside a
-         word it breaks only when no such point fits the line. */
+      /* The name breaks at the <wbr> points that diff_page_files.js puts after each dot, underscore and hyphen. Inside
+         a word it breaks only when no such point fits the line. */
       .diff-file-name { grid-column: 3; grid-row: 1; white-space: normal; overflow-wrap: break-word; }
-      .diff-file-counts { grid-column: 4; grid-row: 1; }
-      .diff-file-dir { grid-column: 3 / span 2; grid-row: 2; }
-      .diff-file-rename { grid-column: 3 / span 2; grid-row: 3; margin-left: 0; }
-      .diff-file-row:not(:has(.diff-file-dir)) .diff-file-rename { grid-row: 2; }
-      .diff-file-row:has(.diff-file-dir) .diff-file-chevron,
-      .diff-file-row:has(.diff-file-dir) .diff-file-badge { grid-row: span 2; }
-      .diff-file-row:has(.diff-file-dir):has(.diff-file-rename) .diff-file-chevron,
-      .diff-file-row:has(.diff-file-dir):has(.diff-file-rename) .diff-file-badge { grid-row: span 3; }
+      .diff-file-stat { grid-column: 4; grid-row: 1; flex-direction: column; align-items: flex-end; gap: 0.125rem; }
+      .diff-file-rename { grid-column: 3 / span 2; grid-row: 2; margin-left: 0; }
+      .diff-file-row:has(.diff-file-rename) .diff-file-chevron,
+      .diff-file-row:has(.diff-file-rename) .diff-file-badge { grid-row: span 2; }
     }
     /* The loaded diff2html stylesheet sets code cells to white-space: nowrap.
        The widest line therefore sets the table's minimum width. The file row clips overflow without

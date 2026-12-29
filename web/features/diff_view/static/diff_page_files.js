@@ -6,6 +6,32 @@
     repoInput, baseInput, headInput, modeSelect, formatSelect, form, writeQuery, loadBranches, readQuery,
     loadRepos
   } = window.__cbdiffPageParts;
+  // The largest change the automatic open renders, in added plus deleted lines (the list carries these) and in diff
+  // bytes (the diff answer carries these; one minified line can be megabytes).
+  const AUTO_OPEN_MAX_LINES = 1500;
+  const AUTO_OPEN_MAX_BYTES = 300000;
+
+  // Asks a row's capped preview to show its whole diff: lines revealed or a comment may sit past the cap.
+  function showWhole(body) {
+    body.dispatchEvent(new CustomEvent('cbdiff:show-whole'));
+  }
+
+  function changedLines(file) {
+    return file.additions + file.deletions;
+  }
+
+  // The file whose diff opens after load: the largest change within the line limit, the first of equals. A file
+  // without line counts (binary, or a move with no edit) has nothing to preview.
+  function autoOpenFile(files) {
+    let chosen = null;
+    for (const file of files) {
+      const lines = changedLines(file);
+      if (lines === 0 || lines > AUTO_OPEN_MAX_LINES) continue;
+      if (!chosen || lines > changedLines(chosen)) chosen = file;
+    }
+    return chosen;
+  }
+
   // The expand controls of one rendered file: a strip at each hidden gap. A side-by-side file draws one strip row
   // per pane. Its first pane's strip carries the expand up, expand down and whole-file buttons. Its last strip
   // carries the hidden-line count. A single-table file draws both in its one strip. Revealed rows go in place
@@ -226,6 +252,7 @@
       gap.blocks.push(block);
       gap.blocks.sort((first, second) => first.newLo - second.newLo);
       updateGapBounds(gap, direction, newLo, newHi);
+      showWhole(body);
       renderGap(gap);
       refreshStrip(gap);
       if (body.__cbdiffUi) body.__cbdiffUi.highlightCode();
@@ -244,8 +271,9 @@
   }
 
   // Fetch one file's diff into a row body and render it. force=true bypasses the
-  // server-side per-file cap (used by the "load anyway" placeholder).
-  async function loadFileInto(body, params, file, token, force) {
+  // server-side per-file cap (used by the "load anyway" placeholder). preview=true is the automatic open, which holds
+  // back a diff over AUTO_OPEN_MAX_BYTES behind the same placeholder.
+  async function loadFileInto(body, params, file, token, {force, preview}) {
     body.innerHTML =
       `<div class="px-3 py-2 text-xs text-slate-500 flex items-center gap-2">${cbIcon('loading', 18, 'spinner')}Loading…</div>`;
     let data;
@@ -263,13 +291,16 @@
     if (token !== pageState.comparisonToken) return;
     body.innerHTML = '';
 
-    if (data.too_large) {
+    if (data.too_large || (preview && data.size_bytes > AUTO_OPEN_MAX_BYTES)) {
       const placeholder = document.createElement('button');
       placeholder.type = 'button';
       placeholder.className = 'w-full text-left px-3 py-2 text-sm text-amber-700 bg-amber-50 hover:bg-amber-100';
       placeholder.textContent =
         `${data.size_bytes.toLocaleString('en-US')} bytes — too large to render, click to load anyway`;
-      placeholder.addEventListener('click', () => loadFileInto(body, params, file, token, true));
+      placeholder.addEventListener('click', () => {
+        showWhole(body);
+        loadFileInto(body, params, file, token, {force: true, preview: false});
+      });
       body.appendChild(placeholder);
       return;
     }
@@ -292,14 +323,35 @@
     installExpandControls(body, container, file, params, data, token);
   }
 
-  function buildFileRow(params, file, token) {
+  // Appends text to el with a <wbr> between the parts, the places a long path may wrap. A <wbr> adds no text.
+  function appendBreakable(el, parts) {
+    parts.forEach((part, i) => {
+      if (i > 0) el.append(document.createElement('wbr'));
+      el.append(document.createTextNode(part));
+    });
+  }
+
+  function changeBar(file, largest) {
+    const bar = document.createElement('span');
+    bar.className = 'diff-file-bar';
+    for (const [count, color] of [[file.additions, 'bg-green-600'], [file.deletions, 'bg-red-500']]) {
+      if (count === 0) continue;
+      const part = document.createElement('span');
+      part.className = color;
+      part.style.width = `${(count / largest) * 100}%`;
+      bar.append(part);
+    }
+    return bar;
+  }
+
+  // One file's row under its directory's header, and the open call of the automatic preview. largest is the
+  // comparison's largest changedLines, the change bar's full length.
+  function buildFileRow(params, file, token, largest) {
     const row = document.createElement('div');
     row.className = 'border border-slate-200 rounded mb-2 overflow-hidden';
 
-    // Desktop: one line of chevron, status, counts, then the path. A phone lays the row out as the diff page's
-    // `.diff-file-row` grid. The name and the counts share its first line. A path with a directory puts it on the
-    // second line, and a move's source label takes the line after that. So a root-level file keeps one line
-    // unless it is a move.
+    // Desktop: one line of chevron, status, counts with the change bar, then the file name. A phone lays the row out
+    // as the diff page's `.diff-file-row` grid, where a move's source label takes a second line.
     const header = document.createElement('button');
     header.type = 'button';
     header.className =
@@ -327,30 +379,18 @@
     del.className = 'ml-1.5 w-10 text-left text-red-600';
     del.textContent = file.deletions > 0 ? `-${file.deletions}` : '';
     counts.append(add, del);
+    const stat = document.createElement('span');
+    stat.className = 'diff-file-stat flex items-center gap-2 shrink-0';
+    stat.append(counts, changeBar(file, largest));
 
     const pathEl = document.createElement('span');
     pathEl.title = file.path;
     pathEl.className = 'diff-file-path flex flex-1 min-w-0 font-mono text-sm whitespace-nowrap max-sm:contents';
-    const slash = file.path.lastIndexOf('/');
-    if (slash >= 0) {
-      const dir = document.createElement('span');
-      // A <wbr> after each slash, so a directory that wraps breaks between its folders.
-      file.path.slice(0, slash + 1).match(/[^/]*\//g).forEach((part, i) => {
-        if (i > 0) dir.append(document.createElement('wbr'));
-        dir.append(document.createTextNode(part));
-      });
-      dir.className = 'diff-file-dir min-w-0 truncate text-slate-500';
-      pathEl.append(dir);
-    }
     const name = document.createElement('span');
     name.className = 'diff-file-name shrink-0 font-semibold text-slate-900';
-    // A <wbr> after each dot, underscore and hyphen gives a phone's wrapped name its break points, so the name wraps
-    // between its words rather than inside one. Each part is a text node, and a <wbr> adds no text to the name.
-    const nameParts = file.path.slice(slash + 1).match(/[^._-]*[._-]+|[^._-]+$/g) || [];
-    nameParts.forEach((part, i) => {
-      if (i > 0) name.append(document.createElement('wbr'));
-      name.append(document.createTextNode(part));
-    });
+    // A phone's wrapped name breaks after a dot, underscore or hyphen rather than inside a word.
+    const fileName = file.path.slice(file.path.lastIndexOf('/') + 1);
+    appendBreakable(name, fileName.match(/[^._-]*[._-]+|[^._-]+$/g) || []);
     pathEl.append(name);
     // A move's row names the path it came from. The diff's own file header carries that pair, and the page
     // hides that header, so without this line the source path appears nowhere on the page.
@@ -358,36 +398,100 @@
       const source = document.createElement('span');
       source.className = 'diff-file-rename';
       source.textContent = `${file.status === 'C' ? 'copied' : 'renamed'} from ${file.old_path}`;
-      source.title = source.textContent;
       pathEl.append(source);
     }
 
-    header.append(chevron, badge, counts, pathEl);
+    header.append(chevron, badge, stat, pathEl);
 
     const body = document.createElement('div');
     body.className = 'hidden';
 
+    // Shown under a preview that cuts its diff off.
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className =
+      'hidden w-full min-h-[2rem] border-t border-slate-200 bg-slate-50 hover:bg-slate-100 text-sm text-blue-700';
+    more.textContent = 'Show whole diff';
+
     let expanded = false;
-    header.addEventListener('click', () => {
-      expanded = !expanded;
-      if (!expanded) {
-        // Collapse: drop the rendered diff so only expanded files stay in the DOM.
-        body.innerHTML = '';
-        body.classList.add('hidden');
-        chevron.style.transform = '';
-        body.dispatchEvent(new CustomEvent('cbdiff:file-collapsed', {
-          bubbles: true,
-          detail: { body, file },
-        }));
-        return;
-      }
+    let previewObserver = null;
+    function endPreview() {
+      if (previewObserver) previewObserver.disconnect();
+      previewObserver = null;
+      body.classList.remove('diff-preview');
+      more.classList.add('hidden');
+    }
+    more.addEventListener('click', endPreview);
+    body.addEventListener('cbdiff:show-whole', endPreview);
+
+    async function open(preview) {
+      expanded = true;
       chevron.style.transform = 'rotate(90deg)';
       body.classList.remove('hidden');
-      loadFileInto(body, params, file, token, false);
+      if (preview) body.classList.add('diff-preview');
+      await loadFileInto(body, params, file, token, {force: false, preview});
+      // Gone when the reader closed the row or a comment asked for the whole diff while it loaded.
+      if (!body.classList.contains('diff-preview')) return;
+      const content = body.children[0];
+      // Watched, since a resized window rewraps the lines and moves the cap.
+      previewObserver = new ResizeObserver(() => {
+        more.classList.toggle('hidden', content.offsetHeight <= body.clientHeight);
+      });
+      previewObserver.observe(content);
+      previewObserver.observe(body);
+    }
+
+    header.addEventListener('click', () => {
+      if (!expanded) {
+        open(false);
+        return;
+      }
+      // Collapse: drop the rendered diff so only expanded files stay in the DOM.
+      expanded = false;
+      endPreview();
+      body.innerHTML = '';
+      body.classList.add('hidden');
+      chevron.style.transform = '';
+      body.dispatchEvent(new CustomEvent('cbdiff:file-collapsed', {
+        bubbles: true,
+        detail: { body, file },
+      }));
     });
 
-    row.append(header, body);
-    return row;
+    row.append(header, body, more);
+    return {row, openPreview: () => open(true)};
+  }
+
+  // The list by directory: one header for each directory path, in the order git first names it, over its files' rows.
+  // A moved file sits under its new directory.
+  function renderFiles(params, files, token) {
+    const groups = new Map();
+    const largest = Math.max(...files.map(changedLines));
+    const chosen = autoOpenFile(files);
+    let openChosen = null;
+    for (const file of files) {
+      const directory = file.path.slice(0, file.path.lastIndexOf('/') + 1);
+      let group = groups.get(directory);
+      if (!group) {
+        group = document.createElement('div');
+        group.className = 'diff-group mb-3';
+        const heading = document.createElement('h2');
+        heading.className = 'diff-group-dir mb-1 text-xs font-semibold text-slate-600 break-words';
+        if (directory) {
+          heading.classList.add('font-mono');
+          appendBreakable(heading, directory.match(/[^/]*\//g));
+        } else {
+          heading.textContent = 'Repository root';
+        }
+        group.append(heading);
+        groups.set(directory, group);
+        outputEl.appendChild(group);
+      }
+      const {row, openPreview} = buildFileRow(params, file, token, largest);
+      group.appendChild(row);
+      if (file === chosen) openChosen = openPreview;
+    }
+    if (openChosen) openChosen();
   }
 
   // The comparison's totals and range, above the file list. The form's status line stays free for Open in code-server.
@@ -449,9 +553,7 @@
       return;
     }
     renderSummary(data);
-    for (const file of files) {
-      outputEl.appendChild(buildFileRow(params, file, token));
-    }
+    renderFiles(params, files, token);
   }
 
   function currentParams() {

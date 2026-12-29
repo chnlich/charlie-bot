@@ -1548,11 +1548,12 @@ test('a result answered with the skip word is told again once, then left', async
 });
 
 test('the notes beside a result name the user as the server\'s answer does, or say 「用户」 without the field', async () => {
+  const apart = '几条就分几句讲，每条说出它自己的名字和数字，像的也不合成一句。';
   const notes = ([you, listener]) => [
     '（你刚才已经讲过的部分别再讲，只讲没讲过的；全都讲过了，就只说一句没有别的新消息。'
-      + `里面的“你”是${you}，要做的事都得他自己做，你别说你去做）`,
+      + `${apart}里面的“你”是${you}，要做的事都得他自己做，你别说你去做）`,
     `（下面这段你刚才讲到一半就停了。接着把还没讲到的讲完，讲过的别重复。里面的“你”是${you}，要做的事都得他自己做，你别说你去做）`,
-    `（把下面这段讲给${listener}听。里面的“你”是他，要做的事都得他自己做，你别说你去做）`,
+    `（把下面这段讲给${listener}听。${apart}里面的“你”是他，要做的事都得他自己做，你别说你去做）`,
   ];
   // The space after the name stands only where the note has a word after it.
   for (const [userName, spaced] of [['Robin', [' Robin', ' Robin ']], [undefined, ['用户', '用户']]]) {

@@ -42,8 +42,22 @@ none of them.
   conditions: with figure, time and condition it told 63 of 80 in handovers of up to 8, 52 of 60 at 3 and 56 of 60
   at 2. The page's limit is 2, also when one of the texts corrects another: a correction past that handover is told in
   the next. With it, four conversations of each kind told 80 of 80 copies and 75 of 80 varied texts whole, and the 8
-  texts of a group took 69 to 90 s from the first handover to the last word. In a review's four conversations with one
+  texts of a group took 69 to 90 s from the first handover to the last word. Later live runs still merged at 2 texts a
+  handover (below). In a review's four conversations with one
   text a handover, the front still left out one figure and told one wrong (924,000 as 4,000).
+  Two similar texts can come out as one sentence too, so the notes of a first telling and of a telling again ask for a
+  sentence a result, each with its name and figure. A conversation has joined results when it tells two in one
+  sentence, which often keeps both figures; a figure is lost when it is gone. One conversation goes well or badly as a
+  whole, so count conversations beside texts. All runs below have 8 similar long results a conversation, two a handover.
+  A telling takes longer with the sentence.
+  - Live page, without it: 3 of 6 conversations joined results, 2 of 6 lost figures that way, 40 of 48 results were
+    told whole, in 96 s for the 8 on average. With it: 0 of 8 joined and 63 of 64 were told, in 134 s on average (one
+    conversation was cut by the test's own 150 s limit).
+  - `--sizes 8 --long`, first note, without it: 6 of 7 finished conversations joined, no figure lost. With it, in two
+    runs of eight conversations: 1 of 8 and 0 of 8 joined, each run told 63 of 64.
+  - `--sizes 8 --long --again`, eight conversations each, without it: 7 of 8 joined, 63 of 64 told, in 67 to 136 s.
+    With it: 0 of 8 joined, 64 of 64 told, in 139 to 150 s. `--again` hands the texts over fresh, with no cut telling
+    before them.
 - `front.mjs` — runs the voice scripts against the real voice service, direct on its websocket: no server, no
   relay, no CharlieBot session. This is the only runner that spends voice conversations.
 - `pause.mjs` — the page's pause cut against the voice service: clips in microphone blocks, as recorded and cut, at

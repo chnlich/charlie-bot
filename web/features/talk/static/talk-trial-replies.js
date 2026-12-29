@@ -17,7 +17,7 @@
 // its turn for it, for TALK_TRIAL_NEWS_HOLD_MS at most.
 const TALK_REPLY_LIMIT = 60;
 // The most texts one handover holds. The front merges more into one sentence and drops their figures
-// (dev/talk-score/handover.mjs).
+// (dev/talk-score/handover.mjs). It can merge two as well; the notes beside a result ask it not to (talk-trial-frames.js).
 const TALK_TRIAL_HANDOVER_TEXTS = 2;
 // A single longer text goes alone.
 const TALK_TRIAL_HANDOVER_CHARS = 750;

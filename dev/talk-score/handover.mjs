@@ -2,9 +2,10 @@
 // all invented, each group handed over as the page hands it over (talk-trial-replies.js), the next handover after the
 // front's words of the last have played. The page's limit comes from this. One run is one voice conversation.
 //   node --experimental-websocket dev/talk-score/handover.mjs [--runs N] [--sizes 2,4,6,8] [--long | --varied]
-//     [--texts N] [--out DIR]
+//     [--again] [--texts N] [--out DIR]
 // `--long` uses copies of one sentence of about 100 characters in place of about 50. `--varied` uses texts that differ
 // in kind, length and wording, each with a time and a condition of its own, which `whole` counts beside the figure.
+// `--again` hands every text over in the form of one that was cut off and is told again.
 // `--texts` tries another number of texts a handover than the page's.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -20,6 +21,7 @@ const RUNS = Number(arg('runs', 4));
 const SIZES = arg('sizes', '2,4,6,8').split(',').map(Number);
 const LONG = process.argv.includes('--long');
 const VARIED = process.argv.includes('--varied');
+const FORM = process.argv.includes('--again') ? 'again' : 'first';
 const {talkTrialHandover} = vm.runInNewContext(`${fs.readFileSync(path.join(HERE, '..', '..', 'web', 'features',
   'talk', 'static', 'talk-trial-replies.js'), 'utf8')}\n({talkTrialHandover})`);
 const MAX_TEXTS = arg('texts') === undefined ? undefined : Number(arg('texts'));
@@ -91,7 +93,7 @@ async function handOver(sess, items) {
   while (queue.length) {
     const next = queue.splice(0, talkTrialHandover(queue, MAX_TEXTS).length);
     const at = sess.now();
-    sess.result(next.map((item) => item.text));
+    sess.result(next.map((item) => item.text), FORM);
     handovers++;
     if (!await sess.waitFor((events) => events.some((e) => e.type === 'turnComplete' && e.t > at), 90000)) {
       throw new Error('no end of the front\'s turn');

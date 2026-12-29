@@ -24,6 +24,10 @@ pub const API_VERSION_HEADER: &str = "X-GitHub-Api-Version";
 /// The REST API version that every call requests.
 pub const API_VERSION: &str = "2022-11-28";
 
+/// The `User-Agent` of every call that CharlieBot's own HTTP client sends to GitHub. GitHub refuses a REST call that
+/// sends none. A call through the `gh` CLI carries `gh`'s own.
+pub const USER_AGENT: &str = "charliebot";
+
 /// The reply header that counts the requests left in the primary rate limit. A header name matches in any case.
 pub const RATE_LIMIT_REMAINING_HEADER: &str = "x-ratelimit-remaining";
 

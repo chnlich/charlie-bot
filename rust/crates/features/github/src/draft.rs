@@ -58,7 +58,7 @@ impl GithubDraftPlatform {
       .header(header::ACCEPT, github_rest::ACCEPT_JSON)
       .header(header::CONTENT_TYPE, APPLICATION_JSON)
       .header(github_rest::API_VERSION_HEADER, github_rest::API_VERSION)
-      .header(header::USER_AGENT, "charliebot")
+      .header(header::USER_AGENT, github_rest::USER_AGENT)
       .timeout(REQUEST_TIMEOUT)
       .body(serde_json::to_vec(&payload).expect("a JSON payload serializes"))
       .send()

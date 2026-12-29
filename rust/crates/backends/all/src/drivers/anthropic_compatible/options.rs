@@ -12,7 +12,7 @@ use serde_yaml::{Mapping, Value};
 use crate::drivers::claude_code::options::{
   self, EFFORT_KEY, ENABLE_REVIEW_IMAGE_READS_DEFAULT, ENABLE_REVIEW_IMAGE_READS_KEY,
 };
-use crate::shared::options::{self as shared_options, required_text};
+use crate::shared::options::{self as shared_options, SIDE_QUESTION_MINUTES_KEY, required_text};
 
 /// The backend type name these option fields and their errors are keyed by.
 pub const TYPE_NAME: &str = backend_types::CC_ANTHROPIC_COMPATIBLE;
@@ -33,6 +33,7 @@ pub const SCHEMA: &[OptionField] = &[
   ),
   OptionField::field(HEADERS, OptionFieldDefault::EmptyMap),
   OptionField::field(EXTRA_BODY_KEY, OptionFieldDefault::EmptyMap),
+  OptionField::field(SIDE_QUESTION_MINUTES_KEY, OptionFieldDefault::Null),
 ];
 
 /// The type-specific fields of one Anthropic-compatible backend option.
@@ -93,6 +94,7 @@ impl CcAnthropicCompatibleOption {
       Some(_) => return Err(format!("{TYPE_NAME} option headers must be a mapping of strings")),
     };
     let extra_body = shared_options::extra_body(fields, TYPE_NAME)?;
+    shared_options::side_question_limit(fields, TYPE_NAME)?;
     Ok(Self {
       api_base,
       context_window,
@@ -110,6 +112,19 @@ impl CcAnthropicCompatibleOption {
 mod tests {
   use super::*;
   use crate::shared::options::fixture_fields;
+
+  #[test]
+  fn the_side_question_limit_is_refused_below_one_minute() {
+    for value in ["0", "-5"] {
+      let fields = fixture_fields(&format!(
+        "api_base: https://upstream.example\ncontext_window: 200000\nside_question_minutes: {value}\n"
+      ));
+      assert_eq!(
+        CcAnthropicCompatibleOption::from_fields(&fields).unwrap_err(),
+        "cc-anthropic-compatible option side_question_minutes must be an integer of at least 1"
+      );
+    }
+  }
 
   #[test]
   fn a_launcher_or_host_key_fails_the_option_model_by_name() {

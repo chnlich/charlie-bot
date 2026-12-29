@@ -174,7 +174,7 @@
     const form = el('form', 'sq-form');
     const input = el('textarea');
     input.rows = 2;
-    input.placeholder = 'Ask a side question. Reads files, changes nothing.';
+    input.placeholder = 'Ask a side question. Changes nothing.';
     const send = el('button');
     send.innerHTML = cbIcon('send', 20);
     send.type = 'submit';

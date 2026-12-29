@@ -100,11 +100,21 @@ fn compaction_applies(cfg: &CharlieBotConfig, model: Option<&str>) -> anyhow::Re
 }
 
 pub fn cache_expired(last_request_at: Option<UtcDateTime>, now: Option<UtcDateTime>) -> bool {
+  older_than(last_request_at, now, CACHE_TTL)
+}
+
+/// Whether the last request is more than `limit` before `now`; false without one.
+pub fn older_than(
+  last_request_at: Option<UtcDateTime>,
+  now: Option<UtcDateTime>,
+  limit: StdDuration,
+) -> bool {
   let Some(last_request_at) = last_request_at else {
     return false;
   };
   let now = claude_accounts::now_or(now);
-  now.into_inner() - last_request_at.into_inner() > Duration::seconds(CACHE_TTL.as_secs() as i64)
+  now.into_inner() - last_request_at.into_inner()
+    > Duration::seconds(i64::try_from(limit.as_secs()).unwrap_or(i64::MAX))
 }
 
 pub fn expired_cache_compaction_wanted(

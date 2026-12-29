@@ -35,6 +35,7 @@ use super::{
   claude_pinned, claude_relay, fallback_notice::ClaudeFallbackDetector, login_dirs,
   master_cc_relay, midturn_delivery,
 };
+use crate::shared::options as shared_options;
 
 pub struct ClaudeCliLifecycle;
 
@@ -121,8 +122,10 @@ fn launch_kwargs(ctx: &LaunchContext, first_process: bool) -> anyhow::Result<Map
 }
 
 impl BackendLifecycle for ClaudeCliLifecycle {
-  fn side_fork(&self) -> Option<Arc<dyn SideFork>> {
-    Some(Arc::new(ClaudeSideFork::Endpoint))
+  fn side_fork(&self, option: &BackendOption) -> anyhow::Result<Option<Arc<dyn SideFork>>> {
+    let limit = shared_options::side_question_limit(&option.type_fields, &option.backend_type)
+      .map_err(anyhow::Error::msg)?;
+    Ok(limit.map(|limit| Arc::new(ClaudeSideFork::Endpoint { limit }) as Arc<dyn SideFork>))
   }
 
   fn place<'a>(&'a self, ctx: &'a LaunchContext) -> BoxFuture<'a, Result<Launch, LaunchRefused>> {
@@ -388,8 +391,8 @@ impl Default for ClaudeCodeLifecycle {
 }
 
 impl BackendLifecycle for ClaudeCodeLifecycle {
-  fn side_fork(&self) -> Option<Arc<dyn SideFork>> {
-    Some(Arc::new(ClaudeSideFork::Login))
+  fn side_fork(&self, _option: &BackendOption) -> anyhow::Result<Option<Arc<dyn SideFork>>> {
+    Ok(Some(Arc::new(ClaudeSideFork::Login)))
   }
 
   fn holds_native_conversation(

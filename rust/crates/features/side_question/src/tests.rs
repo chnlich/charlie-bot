@@ -97,8 +97,8 @@ impl SideFork for Fake {
 struct Lifecycle(Arc<Fake>);
 
 impl BackendLifecycle for Lifecycle {
-  fn side_fork(&self) -> Option<Arc<dyn SideFork>> {
-    Some(Arc::clone(&self.0) as Arc<dyn SideFork>)
+  fn side_fork(&self, _option: &BackendOption) -> anyhow::Result<Option<Arc<dyn SideFork>>> {
+    Ok(Some(Arc::clone(&self.0) as Arc<dyn SideFork>))
   }
 }
 

@@ -8,7 +8,7 @@ use serde_yaml::Mapping;
 use crate::drivers::claude_code::options::{
   self, ENABLE_REVIEW_IMAGE_READS_DEFAULT, ENABLE_REVIEW_IMAGE_READS_KEY,
 };
-use crate::shared::options::required_text;
+use crate::shared::options::{SIDE_QUESTION_MINUTES_KEY, required_text, side_question_limit};
 
 /// The `cc-openai-compatible` option's type-specific fields, in the order this crate declares them, each with the
 /// value it holds when an entry omits it. `charliebot config get backends` renders them.
@@ -19,6 +19,7 @@ pub const SCHEMA: &[OptionField] = &[
     ENABLE_REVIEW_IMAGE_READS_KEY,
     OptionFieldDefault::Bool(ENABLE_REVIEW_IMAGE_READS_DEFAULT),
   ),
+  OptionField::field(SIDE_QUESTION_MINUTES_KEY, OptionFieldDefault::Null),
 ];
 
 /// The type-specific fields of one `cc-openai-compatible` backend option.
@@ -45,6 +46,7 @@ impl CcOpenAiOption {
     let credential = optional_text(fields, backend_types::CC_OPENAI_COMPATIBLE, CREDENTIAL_KEY)?;
     let enable_review_image_reads =
       options::enable_review_image_reads(fields, backend_types::CC_OPENAI_COMPATIBLE)?;
+    side_question_limit(fields, backend_types::CC_OPENAI_COMPATIBLE)?;
     Ok(Self { api_base, credential, enable_review_image_reads })
   }
 }
@@ -54,6 +56,17 @@ impl CcOpenAiOption {
 mod tests {
   use super::*;
   use crate::shared::options::fixture_fields;
+
+  #[test]
+  fn the_side_question_limit_is_refused_below_one_minute() {
+    for value in ["0", "-5"] {
+      let fields = fixture_fields(&format!("api_base: x\nside_question_minutes: {value}\n"));
+      assert_eq!(
+        CcOpenAiOption::from_fields(&fields).unwrap_err(),
+        "cc-openai-compatible option side_question_minutes must be an integer of at least 1"
+      );
+    }
+  }
 
   #[test]
   fn api_base_is_required_and_credential_is_optional() {

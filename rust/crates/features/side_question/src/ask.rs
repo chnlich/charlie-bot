@@ -78,6 +78,7 @@ impl Refusal {
       Refusal::CacheExpired(ttl) => {
         let limit = match ttl.as_secs() {
           3600 => "an hour".to_string(),
+          60 => "a minute".to_string(),
           seconds => format!("{} minutes", seconds / 60),
         };
         return format!("The last request was over {limit} ago, so its cache has expired.");
@@ -179,14 +180,19 @@ async fn ask(
     Ok(found) => found,
     Err(refusal) => return Ok(Outcome::Refused(refusal)),
   };
-  let Some(fork) = features.hooks.lifecycle_for(&current.backend_type)?.side_fork() else {
+  let lifecycle = features.hooks.lifecycle_for(&current.backend_type)?;
+  if lifecycle.side_fork(&current)?.is_none() {
     return Ok(Outcome::Refused(Refusal::NotSupported));
-  };
+  }
   let (Some(native_id), Some(option)) = (
     conversation.native_id.filter(|id| !id.is_empty()),
     conversation.option.filter(|option| option.backend_type == current.backend_type),
   ) else {
     return Ok(Outcome::Refused(Refusal::NoConversation));
+  };
+  // The cache is the one that the conversation's option wrote, so that option's fork sets the limit.
+  let Some(fork) = lifecycle.side_fork(&option)? else {
+    return Ok(Outcome::Refused(Refusal::NotSupported));
   };
   let account_label = fork.held_login(&option, conversation.account_label)?;
   // A prompt cache serves only the login and model that wrote it.

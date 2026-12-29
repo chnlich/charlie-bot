@@ -31,14 +31,14 @@ pub(crate) fn routes(tasks: Arc<TaskRuntime>) -> Router {
     .with_state(tasks)
 }
 
-/// The ids of the options whose backend can fork a conversation for a side question.
+/// The ids of the options whose conversations can be forked for a side question.
 pub(crate) fn side_question_options(features: &FeatureContext) -> Result<TemplateValue, String> {
   let cfg = features.config.get().map_err(|error| error.to_string())?;
   let mut ids = Vec::new();
   for option in &cfg.backends.options {
     let lifecycle =
       features.hooks.lifecycle_for(&option.backend_type).map_err(|error| format!("{error:#}"))?;
-    if lifecycle.side_fork().is_some() {
+    if lifecycle.side_fork(option).map_err(|error| format!("{error:#}"))?.is_some() {
       ids.push(option.id.clone());
     }
   }

@@ -740,9 +740,9 @@ pub trait FallbackDetector: Send {
 /// A backend type's lifecycle (`backend_lifecycle.BackendLifecycle`). The defaults serve a type with no login pool:
 /// one process per run, its conversation resumed as held.
 pub trait BackendLifecycle: Send + Sync {
-  /// The side question fork of this backend, or `None` when its conversations cannot be forked.
-  fn side_fork(&self) -> Option<Arc<dyn SideFork>> {
-    None
+  /// The side question fork of `option`'s conversations, or `None` when they cannot be forked.
+  fn side_fork(&self, _option: &BackendOption) -> anyhow::Result<Option<Arc<dyn SideFork>>> {
+    Ok(None)
   }
 
   /// Plans the first process of the run, or refuses it.

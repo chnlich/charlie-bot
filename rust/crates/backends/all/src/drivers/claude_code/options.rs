@@ -122,6 +122,12 @@ mod tests {
   }
 
   #[test]
+  fn the_side_question_limit_is_no_key_of_a_login_option() {
+    let error = option_model(&fixture_fields("side_question_minutes: 10\n")).unwrap_err();
+    assert!(error.contains("side_question_minutes"), "{error}");
+  }
+
+  #[test]
   fn unsupported_option_fields_fail_the_option_model() {
     let error = option_model(&fixture_fields("effort: high\nunsupported: alpha\n")).unwrap_err();
     assert!(error.contains("unsupported"), "{error}");

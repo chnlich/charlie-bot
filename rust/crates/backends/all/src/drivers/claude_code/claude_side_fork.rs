@@ -42,8 +42,8 @@ pub enum ClaudeSideFork {
   /// A cc-claude option: the transcript sits in the directory of the login that holds the conversation.
   Login,
   /// An option that names its own endpoint and credential: it has no login, and the CLI keeps the transcript in its own
-  /// config directory.
-  Endpoint,
+  /// config directory. `limit` is how long its gateway keeps a conversation, as the host configuration states.
+  Endpoint { limit: Duration },
 }
 
 impl SideFork for ClaudeSideFork {
@@ -63,7 +63,7 @@ impl SideFork for ClaudeSideFork {
         }
         account
       }
-      ClaudeSideFork::Endpoint => None,
+      ClaudeSideFork::Endpoint { .. } => None,
     };
     let account =
       account.unwrap_or_else(|| ClaudeAccount { label: String::new(), config_dir: String::new() });
@@ -89,7 +89,7 @@ impl SideFork for ClaudeSideFork {
     )?;
     let transcript_dir = match (self, account.config_dir.as_str()) {
       // The CLI of an endpoint option keeps the conversation where this launch's environment points it.
-      (ClaudeSideFork::Endpoint, _) => cli_config_dir(&env)?,
+      (ClaudeSideFork::Endpoint { .. }, _) => cli_config_dir(&env)?,
       (ClaudeSideFork::Login, "") => login_dirs::claude_config_dir()?,
       (ClaudeSideFork::Login, dir) => PathBuf::from(dir),
     };
@@ -136,18 +136,21 @@ impl SideFork for ClaudeSideFork {
         Some(_) => claude_recorded_request::read(cfg, native_id),
         None => Ok(None),
       },
-      ClaudeSideFork::Endpoint => {
+      ClaudeSideFork::Endpoint { .. } => {
         claude_recorded_request::read_without_login(&cli_config_dir(base_env)?, native_id)
       }
     }
   }
 
   fn cache_ttl(&self) -> Duration {
-    claude_compaction::CACHE_TTL
+    match self {
+      ClaudeSideFork::Login => claude_compaction::CACHE_TTL,
+      ClaudeSideFork::Endpoint { limit } => *limit,
+    }
   }
 
   fn cache_expired(&self, last_request_at: Option<UtcDateTime>) -> bool {
-    claude_compaction::cache_expired(last_request_at, None)
+    claude_compaction::older_than(last_request_at, None, self.cache_ttl())
   }
 
   fn answer(&self, stdout: &str, model: &str) -> anyhow::Result<SideAnswer> {

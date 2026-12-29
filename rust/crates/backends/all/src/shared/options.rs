@@ -1,6 +1,8 @@
 //! The readers of backend option fields that the backend types share. Each reader takes the backend type and the field
 //! name, and it names both in its refusal, so every type keeps the wording of its own option errors.
 
+use std::time::Duration;
+
 use charliebot_core::config::EXTRA_BODY_KEY;
 use serde_json::{Map, Value as JsonValue};
 use serde_yaml::{Mapping, Value};
@@ -32,6 +34,23 @@ pub fn optional_positive_integer(
       _ => Err(format!("{backend_type} option {name} must be {expected}")),
     },
   }
+}
+
+/// The key of an endpoint option's side question limit (`config.proto`).
+pub const SIDE_QUESTION_MINUTES_KEY: &str = "side_question_minutes";
+
+/// The side question limit of an endpoint option, or `None` when the entry sets none.
+pub fn side_question_limit(
+  fields: &Mapping,
+  backend_type: &str,
+) -> Result<Option<Duration>, String> {
+  let minutes = optional_positive_integer(
+    fields,
+    backend_type,
+    SIDE_QUESTION_MINUTES_KEY,
+    "an integer of at least 1",
+  )?;
+  Ok(minutes.map(|minutes| Duration::from_secs(minutes.unsigned_abs().saturating_mul(60))))
 }
 
 /// The `extra_body` mapping of an entry, read as a JSON object. An absent field is empty, and a field that is not a

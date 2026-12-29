@@ -41,8 +41,11 @@ fn compaction_row(minutes: i64) -> String {
 /// The option types that run Claude Code against their own endpoint.
 const ENDPOINT_TYPES: [&str; 2] = ["cc-anthropic-compatible", "cc-openai-compatible"];
 
+/// An endpoint option whose entry sets no side question limit.
+const NO_LIMIT: &str = "no-limit";
+
 /// A home, with two listed logins or none, and a `claude` that answers every side question. It holds the `fable`
-/// option and one option per endpoint type, named by its type.
+/// option, one option per endpoint type, named by its type, with a 10-minute limit, and [`NO_LIMIT`].
 struct Home {
   dir: TempDir,
   tasks: Arc<TaskRuntime>,
@@ -76,8 +79,10 @@ impl Home {
       "server:\n  session_memory_max_mb: 0\n  session_tasks_max: 0\nbackends:\n  options:\n    - {{id: fable, label: Fable, \
        type: cc-claude, model: {MODEL}{account}}}\n\
        \x20   - {{id: cc-anthropic-compatible, label: A, type: cc-anthropic-compatible, model: {MODEL}, \
-       api_base: 'http://127.0.0.1:9', context_window: 200000}}\n\
+       api_base: 'http://127.0.0.1:9', context_window: 200000, side_question_minutes: 10}}\n\
        \x20   - {{id: cc-openai-compatible, label: O, type: cc-openai-compatible, model: {MODEL}, \
+       api_base: 'http://127.0.0.1:9', side_question_minutes: 10}}\n\
+       \x20   - {{id: {NO_LIMIT}, label: N, type: cc-openai-compatible, model: {MODEL}, \
        api_base: 'http://127.0.0.1:9'}}\n{accounts}"
     );
     fs::write(root.join("config.yaml"), config).unwrap();
@@ -125,17 +130,28 @@ impl Home {
 
 /// `answered`, or the reason of the refusal.
 async fn ask(tasks: &Arc<TaskRuntime>) -> String {
+  let body = post(tasks).await;
+  match body["answer"].as_str() {
+    Some(_) => "answered".to_string(),
+    None => body["reason"].as_str().unwrap_or_else(|| panic!("{body}")).to_string(),
+  }
+}
+
+async fn post(tasks: &Arc<TaskRuntime>) -> Value {
   let request = Request::post("/api/sessions/s/side-question")
     .header("content-type", "application/json")
     .body(Body::from(json!({"question": "why?"}).to_string()))
     .unwrap();
   let response = crate::entry::routes(Arc::clone(tasks)).oneshot(request).await.unwrap();
   let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-  let body: Value = serde_json::from_slice(&body).unwrap();
-  match body["answer"].as_str() {
-    Some(_) => "answered".to_string(),
-    None => body["reason"].as_str().unwrap_or_else(|| panic!("{body}")).to_string(),
-  }
+  serde_json::from_slice(&body).unwrap()
+}
+
+/// The reason and the sentence of a refusal.
+async fn refusal(tasks: &Arc<TaskRuntime>) -> (String, String) {
+  let body = post(tasks).await;
+  let text = |key: &str| body[key].as_str().unwrap_or_else(|| panic!("{body}")).to_string();
+  (text("reason"), text("detail"))
 }
 
 /// The answer of a restarted server, for a session whose log's last event is `logged` minutes old and whose logins
@@ -224,7 +240,31 @@ async fn an_endpoint_option_is_refused_only_for_what_its_transcript_shows() {
 }
 
 #[tokio::test]
-async fn the_button_shows_for_the_endpoint_options() {
+async fn an_endpoint_option_takes_questions_for_the_minutes_its_entry_states() {
+  for backend in ENDPOINT_TYPES {
+    for (minutes, want) in [(9, "answered"), (11, "cache_expired")] {
+      let home = Home::new(false);
+      home.session_on(backend, minutes).await;
+      home.transcript(".claude", &[&request_row(minutes, MODEL, 100)]);
+      assert_eq!(ask(&home.tasks).await, want, "{backend}: {minutes}");
+      if want == "cache_expired" {
+        let (_, detail) = refusal(&home.tasks).await;
+        assert!(detail.contains("10 minutes"), "{detail}");
+      }
+    }
+  }
+}
+
+#[tokio::test]
+async fn an_endpoint_option_without_a_limit_takes_no_side_question() {
+  let home = Home::new(false);
+  home.session_on(NO_LIMIT, 1).await;
+  home.transcript(".claude", &[&request_row(1, MODEL, 100)]);
+  assert_eq!(ask(&home.tasks).await, "not_supported");
+}
+
+#[tokio::test]
+async fn the_button_shows_for_the_endpoint_options_with_a_limit() {
   let home = Home::new(false);
   let ids = crate::entry::side_question_options(&home.tasks.features).unwrap();
   let ids = serde_json::to_value(ids).unwrap();

@@ -27,6 +27,7 @@ options = [
     enable_review_image_reads = True,
     headers = {"x-synthetic": "1"},
     extra_body = {"tag": "synthetic"},
+    side_question_minutes = 10,
   ),
   option(
     "codex-one",

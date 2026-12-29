@@ -57,9 +57,9 @@ async fn an_endpoint_side_fork_launches_as_its_manager_turn_does_without_a_claud
     let config = "server:\n  session_memory_max_mb: 0\n  session_tasks_max: 0\nbackends:\n  options:\n\
       \x20   - {id: cc-anthropic-compatible, label: A, type: cc-anthropic-compatible, model: synthetic-model, \
       api_base: 'http://127.0.0.1:9', credential: endpoint, context_window: 200000, effort: high, \
-      headers: {x-synthetic: 'on'}, extra_body: {synthetic: true}}\n\
+      headers: {x-synthetic: 'on'}, extra_body: {synthetic: true}, side_question_minutes: 10}\n\
       \x20   - {id: cc-openai-compatible, label: O, type: cc-openai-compatible, model: synthetic-model, \
-      api_base: 'http://127.0.0.1:9', credential: endpoint}\n";
+      api_base: 'http://127.0.0.1:9', credential: endpoint, side_question_minutes: 10}\n";
     std::fs::create_dir_all(&home).unwrap();
     std::fs::write(home.join("config.yaml"), config).unwrap();
     std::fs::write(
@@ -166,7 +166,8 @@ async fn assert_fork_matches_turn(
   let mut turn_argv = turn.backend.build_command(&item.user_content).unwrap();
 
   let side = lifecycle
-    .side_fork()
+    .side_fork(&option)
+    .unwrap()
     .unwrap()
     .command(SideForkRequest {
       registry: Arc::clone(&features.hooks),
@@ -335,7 +336,8 @@ async fn the_codex_side_fork_launches_as_the_manager_turn_does_except_for_the_na
   let turn_argv = turn.backend.build_command(&item.user_content).unwrap();
 
   let side = lifecycle
-    .side_fork()
+    .side_fork(&option)
+    .unwrap()
     .unwrap()
     .command(SideForkRequest {
       registry: Arc::clone(&features.hooks),

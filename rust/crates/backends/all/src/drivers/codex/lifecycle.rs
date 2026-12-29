@@ -34,8 +34,8 @@ impl CodexLifecycle {
 }
 
 impl BackendLifecycle for CodexLifecycle {
-  fn side_fork(&self) -> Option<Arc<dyn SideFork>> {
-    Some(side_fork::side_fork(&self.host))
+  fn side_fork(&self, _option: &BackendOption) -> anyhow::Result<Option<Arc<dyn SideFork>>> {
+    Ok(Some(side_fork::side_fork(&self.host)))
   }
 
   fn holds_native_conversation(

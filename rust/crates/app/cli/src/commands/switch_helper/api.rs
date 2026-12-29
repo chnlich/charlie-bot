@@ -294,15 +294,15 @@ pub fn run_first_command(args: &[OsString]) -> Result<(), CliExit> {
   Ok(())
 }
 
-/// The cwd of the log's first init event, and the kind of its first tool result. The kinds are `command-ok` for a
-/// shell command (`Bash` or Devin's `exec`) that did not error and printed output, `command-no-output` for a shell
-/// command that did not error and printed nothing, `command-failed` for a shell command that errored, and
-/// `not-command` for any other tool. A tool result is either a user message's `tool_result` block or a top-level
-/// `tool_result` event. The block names its tool by the `tool_use_id` of an earlier assistant `tool_use` block, and
-/// the event names its tool in `tool_name`. A log with no init event — the flat `tool_use`/`tool_result` rows a
-/// streaming backend writes — takes its cwd from a flat tool call's `input.workdir`, or, when its flat shell call
-/// records no working directory, from `fallback_cwd`, the run's worktree. Each part is empty while the log holds no
-/// such event.
+/// The cwd of the log's first init event, and the kind of its first tool result. The kinds are `command-ok` for a shell
+/// command (`Bash`, Devin's `exec` or Antigravity's `run_command`) that did not error and printed output,
+/// `command-no-output` for a shell command that did not error and printed nothing, `command-failed` for a shell command
+/// that errored, and `not-command` for any other tool. A tool result is either a user message's `tool_result` block or
+/// a top-level `tool_result` event. The block names its tool by the `tool_use_id` of an earlier assistant `tool_use`
+/// block, and the event names its tool in `tool_name` or, without one, by the `tool_use_id` of an earlier flat
+/// `tool_use` row. A log with no init event — the flat `tool_use`/`tool_result` rows a streaming backend writes — takes
+/// its cwd from a flat tool call's `input.workdir`, or, when its flat shell call records no working directory, from
+/// `fallback_cwd`, the run's worktree. Each part is empty while the log holds no such event.
 fn first_command(events: &[Value], fallback_cwd: Option<&str>) -> (String, String) {
   let mut cwd: Option<String> = None;
   let mut flat_shell_call = false;
@@ -320,7 +320,12 @@ fn first_command(events: &[Value], fallback_cwd: Option<&str>) -> (String, Strin
         // the call at the top level with its input beside its name. A `workdir` input is the call's working
         // directory; a shell call without one leaves the cwd to the run's worktree fallback below.
         let name = event.get("name").and_then(Value::as_str).unwrap_or_default();
-        flat_shell_call |= matches!(name, event_types::SHELL_TOOL | event_types::DEVIN_SHELL_TOOL);
+        flat_shell_call |= is_shell_tool(name);
+        if let Some(id) = event.get("id").and_then(Value::as_str)
+          && !name.is_empty()
+        {
+          tool_names.insert(id.to_string(), name.to_string());
+        }
         if cwd.is_none()
           && let Some(workdir) =
             event.pointer("/input/workdir").and_then(Value::as_str).filter(|dir| !dir.is_empty())
@@ -349,7 +354,15 @@ fn first_command(events: &[Value], fallback_cwd: Option<&str>) -> (String, Strin
         }
       }
       Some(event_types::TOOL_RESULT) => {
-        let name = event.get(event_types::TOOL_NAME).and_then(Value::as_str).unwrap_or_default();
+        let name = event
+          .get(event_types::TOOL_NAME)
+          .and_then(Value::as_str)
+          .filter(|name| !name.is_empty())
+          .or_else(|| {
+            let id = event.get(event_types::TOOL_USE_ID).and_then(Value::as_str)?;
+            tool_names.get(id).map(String::as_str)
+          })
+          .unwrap_or_default();
         record_first_result(&mut kind, name, is_error(event), has_output(event));
       }
       _ => {}
@@ -371,14 +384,20 @@ fn record_first_result(
   has_output: bool,
 ) {
   if kind.is_none() {
-    let shell = matches!(tool, event_types::SHELL_TOOL | event_types::DEVIN_SHELL_TOOL);
-    *kind = Some(match (shell, is_error, has_output) {
+    *kind = Some(match (is_shell_tool(tool), is_error, has_output) {
       (true, false, true) => "command-ok",
       (true, false, false) => "command-no-output",
       (true, true, _) => "command-failed",
       _ => "not-command",
     });
   }
+}
+
+fn is_shell_tool(name: &str) -> bool {
+  matches!(
+    name,
+    event_types::SHELL_TOOL | event_types::DEVIN_SHELL_TOOL | event_types::ANTIGRAVITY_SHELL_TOOL
+  )
 }
 
 /// Whether a tool result reports an error. An absent `is_error` is no error, as the aggregator reads it.
@@ -626,5 +645,23 @@ mod tests {
       first_command(&events_of(&[init, exec, exec_ok]), Some("/wt/fallback")),
       ("/wt".to_string(), "command-ok".to_string())
     );
+  }
+
+  #[test]
+  fn the_first_command_pairs_antigravity_flat_rows_by_tool_use_id() {
+    // Rows of an Antigravity run: the result names no tool, only the call's id.
+    let call = r#"{"type":"tool_use","id":"call_1","name":"run_command","input":{"CommandLine":"git rev-parse --short HEAD","WaitMsBeforeAsync":5000}}"#;
+    let read = r#"{"type":"tool_use","id":"call_1","name":"read_file","input":{}}"#;
+    let ok = r#"{"tool_use_id":"call_1","type":"tool_result","content":"Command exited with code 0.\n\nCommand output:\n5015b7c97\r\n","is_error":false}"#;
+    let failed =
+      r#"{"tool_use_id":"call_1","type":"tool_result","content":"fatal","is_error":true}"#;
+    let blank = r#"{"tool_use_id":"call_1","type":"tool_result","content":"","is_error":false}"#;
+
+    let run = |lines: &[&str]| first_command(&events_of(lines), Some("/wt/task-1"));
+    let in_worktree = |kind: &str| ("/wt/task-1".to_string(), kind.to_string());
+    assert_eq!(run(&[call, ok]), in_worktree("command-ok"));
+    assert_eq!(run(&[call, failed]), in_worktree("command-failed"));
+    assert_eq!(run(&[call, blank]), in_worktree("command-no-output"));
+    assert_eq!(run(&[read, ok]), (String::new(), "not-command".to_string()));
   }
 }

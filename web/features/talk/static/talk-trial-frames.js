@@ -5,18 +5,20 @@
 // What the front is told beside a result's text. Without it, the front takes what a result asks of the person as
 // its own errand. The first telling also drops what the front has already told from the status list. A result handed
 // over `again` was cut off, and with that the front would take the cut telling for a complete one. The `rest` of one
-// is asked for when the front's telling stopped by itself (talk-trial-telling.js).
+// is asked for when the front's telling stopped by itself (talk-trial-telling.js). `first` and `again` hand over whole
+// texts, two of which the front may merge into one sentence, so both ask it to tell them apart.
 // The rules of the front (prompts/talk_front.md) and the notes below name the person `{user_name}`. `name` is the
 // host's `ui.user_name`; without one the text says 「用户」, with no space around it. trial.rs fills the rules the same way.
 const talkTrialFillName = (text, name) => (name
   ? text.replaceAll('{user_name}', () => name)
   : text.replaceAll(/ ?\{user_name\} ?/g, '用户'));
 const TALK_TRIAL_HIS_ERRANDS = '要做的事都得他自己做，你别说你去做';
+const TALK_TRIAL_APART = '几条就分几句讲，每条说出它自己的名字和数字，像的也不合成一句。';
 const TALK_TRIAL_FIRST = '（你刚才已经讲过的部分别再讲，只讲没讲过的；全都讲过了，就只说一句没有别的新消息。'
-  + `里面的“你”是 {user_name}，${TALK_TRIAL_HIS_ERRANDS}）`;
+  + `${TALK_TRIAL_APART}里面的“你”是 {user_name}，${TALK_TRIAL_HIS_ERRANDS}）`;
 const TALK_TRIAL_REST = '（下面这段你刚才讲到一半就停了。接着把还没讲到的讲完，讲过的别重复。'
   + `里面的“你”是 {user_name}，${TALK_TRIAL_HIS_ERRANDS}）`;
-const TALK_TRIAL_AGAIN = `（把下面这段讲给 {user_name} 听。里面的“你”是他，${TALK_TRIAL_HIS_ERRANDS}）`;
+const TALK_TRIAL_AGAIN = `（把下面这段讲给 {user_name} 听。${TALK_TRIAL_APART}里面的“你”是他，${TALK_TRIAL_HIS_ERRANDS}）`;
 
 const talkTrialFrames = {
   audio: (pcm16Base64) => JSON.stringify({realtimeInput: {audio: {data: pcm16Base64, mimeType: 'audio/pcm;rate=16000'}}}),

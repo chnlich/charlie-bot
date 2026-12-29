@@ -3,10 +3,9 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
 
 use charliebot_core::fsutil::{
-  clear_synced_write_steps, set_background_sync_delay, skip_merge_wait, synced_write_steps,
+  background_syncs, clear_synced_write_steps, hold_background_syncs, synced_write_steps,
 };
 use serde_json::json;
 
@@ -95,33 +94,21 @@ async fn a_replacement_under_the_control_lock_neither_renames_over_nor_waits_for
   let (id, run) = seeded(&store).await;
   let other = create_node(&store, "other", None, TaskProfile::Manager).await.id;
   let mut meta = store.read_metadata_fresh(&id).unwrap().expect("the session");
-  // Every background sync takes 3 s, and one is under way while the writes below run.
-  skip_merge_wait();
-  set_background_sync_delay(Duration::from_secs(3));
-  store.write_run_record(&id, &run).unwrap();
-  tokio::time::sleep(Duration::from_millis(30)).await;
+  // Every write below returns while the test holds the background sync: a write that waited for it would hang here.
+  let _held = hold_background_syncs();
+  let finished = background_syncs();
 
   let guard = store.control_lock().await;
   clear_synced_write_steps();
-  let started = Instant::now();
   store.write_run_record(&id, &run).unwrap();
-  let run_write = started.elapsed();
-  let started = Instant::now();
   store.save_metadata_locked(&mut meta, true).unwrap();
-  let metadata_write = started.elapsed();
   assert_eq!(synced_write_steps(), ["written", "exchange", "written", "exchange"]);
   drop(guard);
 
-  let started = Instant::now();
   let guard = store.control_lock().await;
   store
     .append_chat_event_locked(&guard, &other, json!({"type": "user", "content": "hello"}))
     .unwrap();
   guard.release().await.unwrap();
-  let send = started.elapsed();
-  set_background_sync_delay(Duration::ZERO);
-
-  assert!(run_write < Duration::from_millis(100), "{run_write:?}");
-  assert!(metadata_write < Duration::from_millis(100), "{metadata_write:?}");
-  assert!(send < Duration::from_secs(1), "{send:?}");
+  assert_eq!(background_syncs(), finished);
 }

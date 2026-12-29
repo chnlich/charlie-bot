@@ -18,8 +18,8 @@ use uuid::Uuid;
 use crate::replace::{self, remove_sibling, write_step};
 #[cfg(feature = "test-support")]
 pub use crate::replace::{
-  background_syncs, clear_synced_write_steps, exchanged_replacements, refuse_exchange,
-  set_background_sync_delay, skip_merge_wait, synced_write_steps, wait_for_background_syncs,
+  background_syncs, clear_synced_write_steps, exchanged_replacements, hold_background_syncs,
+  refuse_exchange, skip_merge_wait, synced_write_steps, wait_for_background_syncs,
 };
 pub use crate::replace::{is_sibling_name, read_json_replaced, sibling_target_name};
 

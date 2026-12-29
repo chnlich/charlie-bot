@@ -143,11 +143,7 @@ fn merge_wait() -> Duration {
 /// `fdatasync` for one. A failed sync keeps every sibling it covered.
 fn sync_then_delete(batch: HashMap<PathBuf, Unsynced>) {
   #[cfg(feature = "test-support")]
-  {
-    // Copied out first, so that the sleep holds no lock that the setter waits on.
-    let delay = *SYNC_DELAY.lock().expect("the sync delay mutex is not poisoned");
-    thread::sleep(delay);
-  }
+  let _gate = hold_background_syncs();
   let mut file_systems: HashMap<u64, Vec<(PathBuf, Unsynced, Metadata)>> = HashMap::new();
   for (path, mut unsynced) in batch {
     // The content at the path now replaced every queued sibling, whichever order two writers of the file queued in.
@@ -300,7 +296,7 @@ thread_local! {
   static REFUSE_EXCHANGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 #[cfg(feature = "test-support")]
-static SYNC_DELAY: Mutex<Duration> = Mutex::new(Duration::ZERO);
+static SYNC_GATE: Mutex<()> = Mutex::new(());
 #[cfg(feature = "test-support")]
 static SKIP_MERGE_WAIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(feature = "test-support")]
@@ -320,10 +316,14 @@ pub fn refuse_exchange(refuse: bool) {
   REFUSE_EXCHANGE.set(refuse);
 }
 
-/// Delay each background sync of this process by `delay`.
+/// While the returned value lives, no background sync of this process runs or finishes.
 #[cfg(feature = "test-support")]
-pub fn set_background_sync_delay(delay: Duration) {
-  *SYNC_DELAY.lock().expect("the sync delay mutex is not poisoned") = delay;
+pub struct HeldSyncs(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+/// Hold the background syncs of this process, after the one that is running ends.
+#[cfg(feature = "test-support")]
+pub fn hold_background_syncs() -> HeldSyncs {
+  HeldSyncs(SYNC_GATE.lock().expect("the sync gate mutex is not poisoned"))
 }
 
 /// Start each background sync of this process as soon as a replacement is queued, for a test that waits for it.
@@ -448,7 +448,8 @@ mod tests {
     skip_merge_wait();
     let replacements = std::env::var("CHARLIEBOT_REPLACE_TEST_COUNT").unwrap().parse().unwrap();
     if std::env::var_os("CHARLIEBOT_FSUTIL_KILL_AT").is_none() {
-      set_background_sync_delay(Duration::from_secs(3600));
+      // Never released: the child ends before any sync.
+      mem::forget(hold_background_syncs());
     }
     for version in 1..=replacements {
       atomic_write_text(&path, &document(version)).expect("the replacement lands");

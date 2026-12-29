@@ -347,7 +347,7 @@ function startServer(rows, checkMs, {dropChecks = false, refusals = {}, sudo = [
 async function awaitLoadCheck(page, state, after) {
   await until(
     async () => state.checks > after && state.checking.size === 0 &&
-      (await page.evaluate(`document.querySelector('[data-row="aws"]').dataset.busy === ''`)),
+      (await page.evaluate(`document.querySelector('[data-row="aws"]')?.dataset.busy === ''`)),
     'the load-time check',
   );
 }
@@ -384,7 +384,10 @@ async function withPage({checkMs = 50}, body) {
 
 // The load-time checks are over: the stub counted `count` checks, each answer is applied, and no row is checking.
 async function awaitLoadChecks(page, state, count) {
-  const noneChecking = `[...document.querySelectorAll('tr[data-row]')].every((tr) => tr.dataset.busy !== 'check')`;
+  const noneChecking = `(() => {
+    const rows = document.querySelectorAll('tr[data-row]');
+    return rows.length > 0 && [...rows].every((tr) => tr.dataset.busy !== 'check');
+  })()`;
   await until(
     async () => state.checks >= count && state.checking.size === 0 && (await page.evaluate(noneChecking)),
     'the load-time checks',
@@ -499,7 +502,7 @@ test('a poll that changes no fact touches no node of the table, and a selected o
     state.rows.set('gh', {...state.rows.get('gh'), live_text: 'In progress: approved. User code: ABCD-1234.'});
     await until(
       () => page.evaluate(`document.querySelector('[data-row="gh"] [data-f="live_text"]')
-        .textContent.includes('ABCD-1234')`),
+        ?.textContent.includes('ABCD-1234')`),
       'the changed live text',
     );
   });
@@ -549,7 +552,7 @@ test('a check keeps its row controls in place and reads Checking. on its button 
 
     await until(
       () => page.evaluate(`document.querySelector('[data-row="aws"] form[data-check] button')
-        .textContent === 'Check now'`),
+        ?.textContent === 'Check now'`),
       'the check to end',
     );
     const after = await page.evaluate(`(() => {
@@ -585,7 +588,7 @@ test('a checked row moves to its place in the table order when its state and exp
     });
     await page.evaluate(`document.querySelector('[data-row="gh"] form[data-check] button').click()`);
     await until(
-      () => page.evaluate(`document.querySelector('[data-row="gh"]').dataset.state === 'ok'`),
+      () => page.evaluate(`document.querySelector('[data-row="gh"]')?.dataset.state === 'ok'`),
       'the check to apply',
     );
     assert.deepEqual(await rowOrder(), ['aws', 'gh'], 'the checked row moves below the sooner expiry');
@@ -678,14 +681,14 @@ test('a host row shows its copy button only while its state asks for the command
 
     fixture.state.rows.set(HOST_ID, {...HOST_ROW, state: 'needs_user', copy_command: 'ssh gpu-login-node-03 true'});
     await page.evaluate(check);
-    await until(() => page.evaluate(`!${button}.hidden`), 'the button to appear');
+    await until(() => page.evaluate(`${button}?.hidden === false`), 'the button to appear');
     assert.equal(await page.evaluate(`${button}.dataset.copy`), 'ssh gpu-login-node-03 true');
 
     fixture.state.rows.set(HOST_ID, HOST_ROW);
-    await until(() => page.evaluate(`!document.querySelector('[data-row="${HOST_ID}"] form[data-check] button')
-      .disabled`), 'the first check to end');
+    await until(() => page.evaluate(`document.querySelector('[data-row="${HOST_ID}"] form[data-check] button')
+      ?.disabled === false`), 'the first check to end');
     await page.evaluate(check);
-    await until(() => page.evaluate(`${button}.hidden`), 'the button to disappear');
+    await until(() => page.evaluate(`${button}?.hidden`), 'the button to disappear');
   }, {rows: [ACTIVE_LOGIN, IDLE_LOGIN, HOST_ROW]});
 });
 
@@ -742,8 +745,8 @@ test('a poll that turns available rows into Renew soon moves, marks and names th
   ];
   await withChrome(async (chrome, fixture) => {
     const page = await openPage(chrome.cdp, fixture.url, {width: 1280, height: 900});
-    const header = () => page.evaluate(`document.getElementById('header-line').textContent`);
-    await until(async () => (await header()).includes('Broken (1)'), 'the header line');
+    const header = () => page.evaluate(`document.getElementById('header-line')?.textContent`);
+    await until(async () => (await header())?.includes('Broken (1)'), 'the header line');
     assert.equal(await header(), 'Needs you (1): needs. Broken (1): broken.');
 
     for (const [id, expires] of [['later', 1796300000], ['sooner', 1796200000]]) {
@@ -758,7 +761,7 @@ test('a poll that turns available rows into Renew soon moves, marks and names th
     }
     await until(
       () => page.evaluate(`['later', 'sooner'].every((id) =>
-        document.querySelector('[data-row="' + id + '"] [data-f="expires_text"]').textContent.includes('in 2 d 3 h'))`),
+        document.querySelector('[data-row="' + id + '"] [data-f="expires_text"]')?.textContent.includes('in 2 d 3 h'))`),
       'the polled expiries',
     );
     await saveProofScreenshot(page);
@@ -800,9 +803,10 @@ test('a row on demand stays in the last group and asks for nothing when it ends'
     const header = () => page.evaluate(`document.getElementById('header-line').textContent`);
     const shown = () => page.evaluate(`(() => {
       const tr = document.querySelector('[data-row="demand"]');
+      if (!tr) return null;
       return {
         order: [...document.querySelectorAll('tbody tr[data-row]')].map((row) => row.dataset.row),
-        word: tr.querySelector('[data-f="state_label"]').textContent,
+        word: tr.querySelector('[data-f="state_label"]')?.textContent,
         edge: getComputedStyle(tr).borderLeftWidth,
       };
     })()`);
@@ -816,7 +820,7 @@ test('a row on demand stays in the last group and asks for nothing when it ends'
       state_label: 'Ended · on demand',
       busy: '',
     });
-    await until(async () => (await shown()).word === 'Ended · on demand', 'the poll to end the approval');
+    await until(async () => (await shown())?.word === 'Ended · on demand', 'the poll to end the approval');
     await saveProofScreenshot(page);
     assert.deepEqual(await shown(), {...available, word: 'Ended · on demand'});
     assert.equal(await header(), 'Needs you (1): needs. Broken (0): none.');
@@ -835,7 +839,7 @@ async function awaitLoginRefusal(page, state, before) {
   await until(
     async () =>
       state.checks > before &&
-      (await page.evaluate(`document.querySelector('[data-row="aws"]').dataset.busy === ''`)) &&
+      (await page.evaluate(`document.querySelector('[data-row="aws"]')?.dataset.busy === ''`)) &&
       (await errorLine(page)) === LOGIN_GONE.detail,
     'the login refusal',
   );
@@ -849,7 +853,7 @@ function rowCount(page, id) {
 function errorLine(page) {
   return page.evaluate(`(() => {
     const line = document.getElementById('page-error');
-    return line.hidden ? '' : line.textContent;
+    return !line || line.hidden ? '' : line.textContent;
   })()`);
 }
 
@@ -927,7 +931,7 @@ test('a refused check fits each window size the landing captures', async () => {
 // no error above the sudo requests.
 test('a normal session shows no error line once the load-time check answers and the sudo list loads', async () => {
   await withPage({}, async (page) => {
-    await until(async () => page.evaluate(`!document.getElementById('sudo-empty').hidden`), 'the sudo list');
+    await until(async () => page.evaluate(`document.getElementById('sudo-empty')?.hidden === false`), 'the sudo list');
     assert.equal(await page.evaluate(`document.getElementById('page-error').hidden`), true);
   });
 });
@@ -938,7 +942,7 @@ test('a load-time check that the network drops shows its fetch error in the erro
     const page = await openPage(chrome.cdp, fixture.url, {width: 1280, height: 900});
     await until(async () => fixture.state.dropped >= 1, 'the dropped check');
     await until(
-      async () => page.evaluate(`!document.getElementById('page-error').hidden`),
+      async () => page.evaluate(`document.getElementById('page-error')?.hidden === false`),
       'the error line',
     );
     assert.match(await page.evaluate(`document.getElementById('page-error').textContent`), /Failed to fetch/);
@@ -955,7 +959,8 @@ test('an approved sudo request that ends shows its result', async () => {
       form.elements.password.value = 'secret';
       form.querySelector('button[type="submit"]').click();
     })()`);
-    await until(async () => page.evaluate(`!document.querySelector('#sudo-list > *')`), 'the finished request');
+    await until(async () => page.evaluate(`document.querySelector('#sudo-list')?.childElementCount === 0`),
+      'the finished request');
     assert.equal(await page.evaluate(`document.querySelector('#sudo-history-list pre').checkVisibility()`), true);
   }, {sudo: [SUDO_PENDING]});
 });

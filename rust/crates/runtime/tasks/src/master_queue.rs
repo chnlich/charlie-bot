@@ -26,7 +26,7 @@ use tokio::task::JoinHandle;
 
 use crate::autonamer;
 use crate::master_run;
-use crate::master_run::{TurnCancelled, TurnLetGo};
+use crate::master_run::{TurnCancelled, TurnLetGo, is_stop_return};
 use crate::master_state::{MasterResumeRequest, MasterTurnRequest, WorkItem};
 use crate::running_changed::broadcast_running_changed;
 use crate::session_conversations::SessionConversations;
@@ -432,9 +432,7 @@ impl MasterQueue {
         self.conversations.end_turn(&session_id);
       }
       if let Err(error) = outcome {
-        if error.downcast_ref::<TurnLetGo>().is_none()
-          && error.downcast_ref::<TurnCancelled>().is_none()
-        {
+        if !is_stop_return(&error) {
           tracing::error!(target: "charliebot_tasks", session = %session_id, error = %error, "session_consumer_item_error");
         }
         if let Some(completion) = item.completion.take() {

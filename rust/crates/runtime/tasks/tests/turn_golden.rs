@@ -1,4 +1,5 @@
 mod fakes;
+use charliebot_agents::start_gate::StartRefusedByStop;
 use charliebot_agents::transport::cgroup::use_fake_cgroup_hierarchy;
 use charliebot_core::cgroup::{
   CPU_WEIGHT_FILE_NAME, agents_slice_dir, session_cgroup_path, use_test_cgroup_base_dir,
@@ -1081,6 +1082,104 @@ async fn a_stopped_launch_ends_the_turn_as_a_stop_and_the_master_keeps_running()
   .await?;
   queue.shutdown().await?;
   assert!(marker.exists(), "the master launched the session's next turn after the stopped launch");
+  Ok(())
+}
+
+/// A start that fails for its own reason ends the turn as a crash with its text. A start that the server's stop refused
+/// ends no turn: it logs no crash, persists no error or turn end, and leaves the run queued for the next boot.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_start_refused_by_the_server_stop_is_no_crash_and_another_start_error_is()
+-> anyhow::Result<()> {
+  let logs = LogCapture::default();
+  let _capture = logs.install();
+  let temp = tempfile::tempdir()?;
+  let home = temp.path().join("home");
+  let option = backend_option("exit 0\n".to_string());
+  let registry = registry();
+  let (cfg, tasks) = config_with_features(&home, Some(option.clone()), Arc::clone(&registry))?;
+  let features = &tasks.features;
+  let meta = session_meta("synthetic-server-stop-session", "root", "");
+  save_session_metadata(features, &registry, &meta)?;
+  let queue = Arc::clone(&tasks.queue);
+  let unread = Arc::new(Mutex::new(Vec::new()));
+  let turn_events = || -> anyhow::Result<Vec<Value>> {
+    Ok(
+      features
+        .store
+        .load_chat_events_sync(&meta.id)?
+        .iter()
+        .map(|event| event.to_value())
+        .filter(|event| {
+          event["type"] == event_types::ASSISTANT_ERROR || event["type"] == event_types::MASTER_DONE
+        })
+        .collect(),
+    )
+  };
+
+  let failing_launch: TaskSpawnCallback =
+    Arc::new(|_, _| Box::pin(async { Err(anyhow::anyhow!("synthetic start failure")) }));
+  run_manager_turn_for(
+    &queue,
+    Arc::clone(&cfg),
+    &meta,
+    callbacks(&tasks, Arc::clone(&unread)),
+    option.clone(),
+    "run-start-failed",
+    failing_launch,
+  )
+  .await?;
+  let logged = logs.text();
+  assert!(logged.contains("master_cc_crashed"), "{logged}");
+  let failed_events = turn_events()?;
+  assert!(
+    failed_events.iter().any(|event| event.to_string().contains("synthetic start failure")),
+    "{failed_events:?}"
+  );
+
+  let held_run = "run-held-back";
+  features
+    .store
+    .persist_and_broadcast(
+      &meta.id,
+      json!({"id":"held-back","type":event_types::USER,"content":"synthetic prompt"}),
+    )
+    .await?;
+  let mut run = manager_turn_record(&meta.id, held_run);
+  run.input_event_ids.push("held-back".to_string());
+  let guard = features.store.control_lock().await;
+  features.store.register_run_locked(&guard, &meta.id, run, None).await?;
+  drop(guard);
+  // A turn-end continuation of a re-attached turn finds the old process's identity on the run, and no launcher of its
+  // own clears it.
+  features.store.record_launch(&meta.id, held_run, 4242, "synthetic-pid-start").await?;
+  features.services.startup_stop.cancel();
+  let refused = run_turn(
+    Arc::clone(&queue),
+    cfg,
+    meta.clone(),
+    callbacks(&tasks, unread),
+    "held-back".to_string(),
+    option,
+  )
+  .await
+  .expect_err("a refused start ends no turn");
+  queue.shutdown().await?;
+
+  assert!(refused.downcast_ref::<StartRefusedByStop>().is_some(), "{refused:#}");
+  let logged = logs.text();
+  assert!(logged.contains("master_cc_launch_stopped"), "{logged}");
+  assert_eq!(logged.matches("master_cc_crashed").count(), 1, "{logged}");
+  assert!(!logged.contains("session_consumer_item_error"), "{logged}");
+  assert_eq!(turn_events()?, failed_events, "the held-back turn persists no error and no turn end");
+  let facts = features.store.node_state(&meta.id)?;
+  assert_eq!(facts.runs.terminal_outcome(held_run)?, None);
+  assert!(!facts.runs.stop_requested(held_run, None));
+  let held = features.store.newest_run_record_sync(&meta.id)?.unwrap();
+  assert_eq!(held.id, held_run);
+  assert_eq!(held.pid, None);
+  assert_eq!(held.error, None);
+  assert_eq!(held.input_event_ids, ["held-back"]);
   Ok(())
 }
 

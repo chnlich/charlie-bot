@@ -77,11 +77,11 @@
     return n + ' pending trigger' + (n === 1 ? '' : 's');
   }
 
-  // "fires at MM/DD HH:mm (in ...)" for a pure delay. "fires when <targets>
-  // exit(s) · at the latest MM/DD HH:mm (in ...)" for a watched trigger. GitHub
+  // "fires at Oct 17, 2:43 PM (in ...)" for a pure delay. "fires when <targets>
+  // exit(s) · at the latest Oct 17, 2:43 PM (in ...)" for a watched trigger. GitHub
   // targets finish testing rather than exit.
   function trayConditionHtml(tr) {
-    const when = dateClockMDHM(new Date(tr.fire_at)) + ' ' + relTimeSpan(tr.fire_at);
+    const when = formatTimeLabel(tr.fire_at) + ' ' + relTimeSpan(tr.fire_at);
     const targets = tr.watch_targets || [];
     if (!targets.length) return 'fires at ' + when;
     const one = targets.length === 1;

@@ -75,20 +75,9 @@ function relativeFireIn(isoStr) {
   return `(in ${Math.floor(mins / 60)}h ${mins % 60}m)`;
 }
 
-// Local "HH:mm" (24h) — the bell title's and the tray's clock form.
-function clockTimeHM(date) {
-  return String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0');
-}
-
-// Local "MM/DD HH:mm" — the tray's condition-line form.
-function dateClockMDHM(date) {
-  return String(date.getMonth() + 1).padStart(2, '0') + '/' + String(date.getDate()).padStart(2, '0')
-    + ' ' + clockTimeHM(date);
-}
-
 // The next fire time as the tray's bar and the bell title name it: the clock alone for today, with the date otherwise.
 function nextFireTime(date) {
-  return date.toDateString() === new Date().toDateString() ? clockTimeHM(date) : dateClockMDHM(date);
+  return formatLaterTimeLabel(date, new Date());
 }
 
 // ---------------------------------------------------------------------------

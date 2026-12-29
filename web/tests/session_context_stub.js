@@ -18,8 +18,6 @@ const CRON_JS = readPackageStatic('features', 'cron', 'cron.js');
 // from the sidebar rows and the trigger tray, so they land again after utils.js runs.
 const SANDBOX_TIME_FORMS = {
   relativeTime: (txt) => txt,
-  clockTimeHM: () => 'HH:mm',
-  dateClockMDHM: () => 'MM/DD HH:mm',
   relativeFireIn: () => '(in 0m)',
   updateRelativeTimes: () => {},
 };

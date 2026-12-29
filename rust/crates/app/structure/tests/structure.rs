@@ -2218,16 +2218,6 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "features/chat_threads",
     hint: "Use `MESSAGE_TYPE` in `features/chat_threads/src/platforms/feishu/fields.rs`.",
   },
-  OwnerRow {
-    name: "cache_read_input_tokens",
-    owner: "infra/core",
-    hint: "Use `charliebot_core::event_types::USAGE_CACHE_READ_INPUT_TOKENS`.",
-  },
-  OwnerRow {
-    name: "cache_creation_input_tokens",
-    owner: "infra/core",
-    hint: "Use `charliebot_core::event_types::USAGE_CACHE_CREATION_INPUT_TOKENS`.",
-  },
 ];
 
 /// Plain path part names that other literals also spell, as a feature id or an asset path segment. Only the whole
@@ -3125,13 +3115,11 @@ const PHRASE_OWNER_TABLE: &[OwnerRow] = &[
 
 /// The event names that the output formats of Claude Code, Codex and Charlie Code also use. A backend spelling one
 /// of them may be writing that output, so the owner rule cannot tell the two apart, and these stay unprotected.
-const EXTERNAL_EVENT_NAMES: [&str; 16] = [
+const EXTERNAL_EVENT_NAMES: [&str; 14] = [
   "tool_use",
   "tool_result",
   "input_tokens",
   "output_tokens",
-  "cache_read_input_tokens",
-  "cache_creation_input_tokens",
   "total_cost_usd",
   "agent_message",
   "compact_boundary",

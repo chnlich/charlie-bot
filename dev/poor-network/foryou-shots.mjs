@@ -74,8 +74,9 @@ export function failEveryOlderPage(sessionId, marker) {
   })()`;
 }
 
-async function switchShot(ctx, size, target, file) {
-  const name = `shot-switch-${size.width}`;
+// Clicks the target's row from the open session, waits for its For-you row, lets `afterShown` drive the page further,
+// and captures the settled page. `beforeClick` prepares the page ahead of the click.
+async function clickedShot(ctx, size, target, file, name, { beforeClick, afterShown } = {}) {
   return withLink(ctx, name, [], async ({ tabs }) => {
     const tab = await tabs.open(name);
     await setViewport(tab, size);
@@ -86,47 +87,39 @@ async function switchShot(ctx, size, target, file) {
     await openPhoneDrawer(tab, size);
     await tab.showRow(target);
     await tab.watchChat(name, target.marker);
+    await beforeClick?.(tab);
     const clickedAt = await tab.clickSession(target.id);
     const shown = await tab.shownBy(name, clickedAt, SHOT_SHOW_TIMEOUT_MS);
     if (shown.capped) {
       throw new Error(`${name}: the target's For-you row did not show within ${SHOT_SHOW_TIMEOUT_MS} ms`);
     }
+    await afterShown?.(tab);
     await sleep(SHOT_SETTLE_MS);
     return capture(tab, file);
   });
 }
 
+async function switchShot(ctx, size, target, file) {
+  return clickedShot(ctx, size, target, file, `shot-switch-${size.width}`);
+}
+
 async function retryShot(ctx, size, target, file) {
   const name = `shot-retry-${size.width}`;
-  return withLink(ctx, name, [], async ({ tabs }) => {
-    const tab = await tabs.open(name);
-    await setViewport(tab, size);
-    await tabs.navigate(tab, `/?session=${ctx.sessions.open.id}`);
-    await tab.ready();
-    await tabs.show(tab);
-    await tabs.waitIdle(SHOT_IDLE_TIMEOUT_MS, { ignore: isBackgroundShotRequest });
-    await openPhoneDrawer(tab, size);
-    await tab.showRow(target);
-    await tab.watchChat(name, target.marker);
-    await tab.evaluate(failEveryOlderPage(target.id, target.marker));
-    const clickedAt = await tab.clickSession(target.id);
-    const shown = await tab.shownBy(name, clickedAt, SHOT_SHOW_TIMEOUT_MS);
-    if (shown.capped) {
-      throw new Error(`${name}: the target's For-you row did not show within ${SHOT_SHOW_TIMEOUT_MS} ms`);
-    }
-    const failedAt = await triggerOlderPageUntilFailure(tab, RETRY_STATE_TIMEOUT_MS);
-    if (failedAt === null) {
-      throw new Error(`${name}: no older-page request failed after the first For-you row appeared`);
-    }
-    const failed = await pollFor(() => tab.evaluate(SENTINEL_FAILED), RETRY_STATE_TIMEOUT_MS);
-    if (failed === null) {
-      throw new Error(`${name}: no failed older-page state within ${RETRY_STATE_TIMEOUT_MS} ms`);
-    }
-    // The retry state sits at the top of the message list; a scroll there brings it into the capture's frame.
-    await tab.evaluate(`document.getElementById('load-more-sentinel')?.scrollIntoView({block: 'center'})`);
-    await pollFor(() => tab.evaluate(SENTINEL_FAILED), RETRY_STATE_TIMEOUT_MS);
-    await sleep(SHOT_SETTLE_MS);
-    return capture(tab, file);
+  return clickedShot(ctx, size, target, file, name, {
+    beforeClick: (tab) => tab.evaluate(failEveryOlderPage(target.id, target.marker)),
+    afterShown: async (tab) => {
+      const failedAt = await triggerOlderPageUntilFailure(tab, RETRY_STATE_TIMEOUT_MS);
+      if (failedAt === null) {
+        throw new Error(`${name}: no older-page request failed after the first For-you row appeared`);
+      }
+      const failed = await pollFor(() => tab.evaluate(SENTINEL_FAILED), RETRY_STATE_TIMEOUT_MS);
+      if (failed === null) {
+        throw new Error(`${name}: no failed older-page state within ${RETRY_STATE_TIMEOUT_MS} ms`);
+      }
+      // The retry state sits at the top of the message list; a scroll there brings it into the capture's frame.
+      await tab.evaluate(`document.getElementById('load-more-sentinel')?.scrollIntoView({block: 'center'})`);
+      await pollFor(() => tab.evaluate(SENTINEL_FAILED), RETRY_STATE_TIMEOUT_MS);
+    },
   });
 }
 

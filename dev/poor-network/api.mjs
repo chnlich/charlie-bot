@@ -218,89 +218,83 @@ export function startTaskTreeDriver(api, sessionId) {
   };
 }
 
-// The status churn a live tab meets with no event to tell it: a delayed trigger appears on a painted row and is
-// cancelled, so `has_pending_trigger`, `pending_trigger_count` and `next_trigger_at` move and nothing broadcasts the
-// move. The page learns of it on its next poll — the poll that still costs a whole body — which is the churn the delta
-// exists for. A step that fails fails the repetition: a churn that stopped early would report a share the load did not
-// produce.
+// One flip per interval until stopped. A flip that fails fails the repetition: a churn that stopped early would report a
+// share the load did not produce. `restore` undoes what the last flip left standing.
 //
-// Returns {stop, flips}; stop cancels the trigger it holds and waits for the last step.
-export function startTriggerChurn(api, sessionId) {
-  const intervalMs = STATUS_CHURN.windowMs / STATUS_CHURN.triggerFlipsPerWindow;
-  let held = null;
+// Returns {stop, flips}; stop waits for the last flip, then restores.
+function startStatusChurn(kind, flipsPerWindow, flip, restore) {
+  const intervalMs = STATUS_CHURN.windowMs / flipsPerWindow;
   let stopped = false;
   let flips = 0;
   let failure = null;
-  let step = Promise.resolve();
   const loop = async () => {
     while (!stopped) {
       const startedAt = performance.now();
+      await flip(flips);
+      flips += 1;
+      await pause(Math.max(50, intervalMs - (performance.now() - startedAt)));
+    }
+  };
+  const step = loop().catch((error) => {
+    failure = error;
+  });
+  return {
+    async stop() {
+      stopped = true;
+      await step;
+      if (failure) {
+        throw new Error(`the ${kind} churn stopped after ${flips} flips: ${failure.message}`);
+      }
+      await restore();
+      return flips;
+    },
+  };
+}
+
+// The status churn a live tab meets with no event to tell it: a delayed trigger appears on a painted row and is
+// cancelled, so `has_pending_trigger`, `pending_trigger_count` and `next_trigger_at` move and nothing broadcasts the
+// move. The page learns of it on its next poll — the poll that still costs a whole body — which is the churn the delta
+// exists for. stop cancels the trigger it holds.
+export function startTriggerChurn(api, sessionId) {
+  let held = null;
+  return startStatusChurn(
+    'trigger',
+    STATUS_CHURN.triggerFlipsPerWindow,
+    async (flips) => {
       if (held) {
         await api.cancelTrigger(sessionId, held);
         held = null;
       } else {
         held = await api.scheduleTrigger(sessionId, STATUS_CHURN.triggerDelaySeconds, `bench-churn ${flips}`);
       }
-      flips += 1;
-      await pause(Math.max(50, intervalMs - (performance.now() - startedAt)));
-    }
-  };
-  step = loop().catch((error) => {
-    failure = error;
-  });
-  return {
-    async stop() {
-      stopped = true;
-      await step;
-      if (failure) {
-        throw new Error(`the trigger churn stopped after ${flips} flips: ${failure.message}`);
-      }
+    },
+    async () => {
       if (held) {
         await api.cancelTrigger(sessionId, held);
       }
-      return flips;
     },
-  };
+  );
 }
 
-// The status churn a live turn broadcasts: a held turn starts, and the next step cancels it, so `thinking_since`,
-// `has_running_tasks` and `work_state` move and the page is told at once. A step that fails fails the repetition.
-//
-// Returns {stop, flips}; stop cancels a held turn and waits for the last step.
+// The status churn a live turn broadcasts: a held turn starts, and the next flip cancels it, so `thinking_since`,
+// `has_running_tasks` and `work_state` move and the page is told at once. stop cancels a held turn.
 export function startTurnChurn(api, sessionId) {
-  const intervalMs = STATUS_CHURN.windowMs / STATUS_CHURN.turnFlipsPerWindow;
   let running = false;
-  let stopped = false;
-  let flips = 0;
-  let failure = null;
-  let step = Promise.resolve();
-  const loop = async () => {
-    while (!stopped) {
-      const startedAt = performance.now();
+  return startStatusChurn(
+    'turn',
+    STATUS_CHURN.turnFlipsPerWindow,
+    async (flips) => {
       if (running) {
         await api.cancelRuns(sessionId);
       } else {
         await api.sendMessage(sessionId, `bench-hold churn ${flips} ${crypto.randomUUID()}`);
       }
       running = !running;
-      flips += 1;
-      await pause(Math.max(50, intervalMs - (performance.now() - startedAt)));
-    }
-  };
-  step = loop().catch((error) => {
-    failure = error;
-  });
-  return {
-    async stop() {
-      stopped = true;
-      await step;
-      if (failure) {
-        throw new Error(`the turn churn stopped after ${flips} flips: ${failure.message}`);
-      }
+    },
+    async () => {
       if (running) {
         await api.cancelRuns(sessionId);
       }
-      return flips;
     },
-  };
+  );
 }

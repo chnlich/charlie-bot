@@ -4,13 +4,11 @@
 // (dev/poor-network/chrome.mjs) starts with a network log. Before each navigation, recordSession calls the session
 // proxy's restartSpikeClock(), so the navigation's first 30 s hold no delay spike.
 
-import { execFileSync } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
 import { launchBrowser } from '../../poor-network/chrome.mjs';
-import { startFront } from '../../poor-network/front.mjs';
+import { makeCertificate, startFront } from '../../poor-network/front.mjs';
 import { ShapingProxy } from '../../poor-network/proxy.mjs';
 import { CODE_BLOCK_TRANSIENT_SOURCE, readCodeBlockTransient } from './code-block-transient.mjs';
 import { isStatusHref, STATUS_PATH } from './devtools-netlog-correlation.mjs';
@@ -32,38 +30,15 @@ function settleTimeoutError(message) {
   return Object.assign(new Error(message), { settleTimeout: true });
 }
 
-// A self-signed certificate for the TLS front, and the base64 SHA-256 of its public key, which Chrome trusts by name.
-// The same openssl call as dev/poor-network/bench.mjs's makeCertificate, which that file does not export.
-function makeCertificate(dir) {
-  fs.mkdirSync(dir, { recursive: true });
-  const key = path.join(dir, 'key.pem');
-  const cert = path.join(dir, 'cert.pem');
-  try {
-    execFileSync(
-      'openssl',
-      [
-        'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
-        '-keyout', key, '-out', cert, '-days', '2', '-subj', '/CN=localhost',
-        '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1',
-      ],
-      { stdio: 'ignore' },
-    );
-  } catch (error) {
-    throw new Error(`openssl could not make the TLS front's certificate: ${error.message}`);
-  }
-  const certPem = fs.readFileSync(cert);
-  const spkiDer = new crypto.X509Certificate(certPem).publicKey.export({ type: 'spki', format: 'der' });
-  return {
-    key: fs.readFileSync(key),
-    cert: certPem,
-    spki: crypto.createHash('sha256').update(spkiDer).digest('base64'),
-  };
-}
-
 // The link every session shares: the TLS front in front of the serve. `origin` is the page's origin in the browser.
 // `startProxy()` starts one session's shaping proxy and returns its port, `stop` and `restartSpikeClock`.
 export async function startLink({ serve, dir }) {
-  const tls = makeCertificate(dir);
+  let tls;
+  try {
+    tls = makeCertificate(dir);
+  } catch (error) {
+    throw new Error(`openssl could not make the TLS front's certificate: ${error.message}`);
+  }
   let front;
   try {
     front = await startFront({ key: tls.key, cert: tls.cert, target: serve });

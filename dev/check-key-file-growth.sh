@@ -17,6 +17,8 @@
 set -euo pipefail
 shopt -s inherit_errexit
 
+source "$(dirname -- "${BASH_SOURCE[0]}")/self-test-expect.sh"
+
 # A file of this many lines or more at HEAD is a key file.
 KEY_FILE_LINES=1000
 # A key file may gain at most this many net lines in one diff.
@@ -115,18 +117,9 @@ check_root() {  # <root> <base>
   return "$status"
 }
 
-# Check the copy at <root> against <base> and compare its exit status, and the text it prints, with what the case
-# expects. A failure must also print the rule it enforces.
+# Check the copy at <root> against <base> for the case. A failure must also print the rule it enforces.
 expect() {  # <label> <root> <base> <wanted status: 0 or 1> <needle, empty for none>
-  local label=$1 root=$2 base=$3 wanted=$4 needle=$5 got=0 out
-  out=$(check_root "$root" "$base" 2>&1) || got=$?
-  if [[ $got -ne $wanted ]] || { [[ -n $needle ]] && ! grep -qF -- "$needle" <<< "$out"; } ||
-    { [[ $wanted -eq 1 ]] && ! grep -qF -- 'Keep key files small' <<< "$out"; }; then
-    printf 'self-test FAILED: %s (exit %s, wanted %s, needle %s)\n%s\n' "$label" "$got" "$wanted" "$needle" "$out" >&2
-    return 1
-  fi
-  printf 'self-test ok: %s\n' "$label"
-  return 0
+  expect_outcome "$1" "$4" "$5" 'Keep key files small' check_root "$2" "$3"
 }
 
 # Commit every change in the copy at <root> under a fixed identity.

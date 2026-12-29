@@ -10,7 +10,7 @@
 //
 // Exit: 0 when the scenarios were measured (the verdicts are in the JSON and the table); 1 when a measurement failed.
 
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -20,7 +20,7 @@ import { ServerApi } from './api.mjs';
 import { loadAssets } from './assets.mjs';
 import { chromeBinary } from './chrome.mjs';
 import { startCdn } from './cdn.mjs';
-import { startFront } from './front.mjs';
+import { makeCertificate, startFront } from './front.mjs';
 import {
   BENCH_SESSIONS,
   LINK,
@@ -290,30 +290,6 @@ async function measureView(api, mockHome) {
   const declaredRows = checkViewRows(rows, mockHome);
   const sizes = rows.map((row) => Buffer.byteLength(JSON.stringify(row)));
   return { rows: rows.length, declaredRows, rawRowMedianBytes: percentile(sizes, 0.5) };
-}
-
-// A self-signed certificate for the TLS front, and the base64 SHA-256 of its public key, which Chrome trusts by name
-// (launchBrowser in chrome.mjs).
-function makeCertificate(dir) {
-  fs.mkdirSync(dir, { recursive: true });
-  const key = path.join(dir, 'key.pem');
-  const cert = path.join(dir, 'cert.pem');
-  execFileSync(
-    'openssl',
-    [
-      'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
-      '-keyout', key, '-out', cert, '-days', '2', '-subj', '/CN=localhost',
-      '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1',
-    ],
-    { stdio: 'ignore' },
-  );
-  const certPem = fs.readFileSync(cert);
-  const spkiDer = new crypto.X509Certificate(certPem).publicKey.export({ type: 'spki', format: 'der' });
-  return {
-    key: fs.readFileSync(key),
-    cert: certPem,
-    spki: crypto.createHash('sha256').update(spkiDer).digest('base64'),
-  };
 }
 
 function buildSide({

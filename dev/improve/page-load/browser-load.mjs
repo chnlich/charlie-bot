@@ -33,12 +33,7 @@ function settleTimeoutError(message) {
 // The link every session shares: the TLS front in front of the serve. `origin` is the page's origin in the browser.
 // `startProxy()` starts one session's shaping proxy and returns its port, `stop` and `restartSpikeClock`.
 export async function startLink({ serve, dir }) {
-  let tls;
-  try {
-    tls = makeCertificate(dir);
-  } catch (error) {
-    throw new Error(`openssl could not make the TLS front's certificate: ${error.message}`);
-  }
+  const tls = makeCertificate(dir, "openssl could not make the TLS front's certificate");
   let front;
   try {
     front = await startFront({ key: tls.key, cert: tls.cert, target: serve });

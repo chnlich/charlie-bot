@@ -156,19 +156,24 @@ class RecordWriter {
 
 // A self-signed certificate for the TLS front, and the base64 SHA-256 of its public key, which Chrome trusts by name
 // (launchBrowser in chrome.mjs).
-export function makeCertificate(dir) {
+export function makeCertificate(dir, opensslErrorPrefix) {
   fs.mkdirSync(dir, { recursive: true });
   const key = path.join(dir, 'key.pem');
   const cert = path.join(dir, 'cert.pem');
-  execFileSync(
-    'openssl',
-    [
-      'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
-      '-keyout', key, '-out', cert, '-days', '2', '-subj', '/CN=localhost',
-      '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1',
-    ],
-    { stdio: 'ignore' },
-  );
+  try {
+    execFileSync(
+      'openssl',
+      [
+        'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
+        '-keyout', key, '-out', cert, '-days', '2', '-subj', '/CN=localhost',
+        '-addext', 'subjectAltName=DNS:localhost,IP:127.0.0.1',
+      ],
+      { stdio: 'ignore' },
+    );
+  } catch (error) {
+    if (opensslErrorPrefix === undefined) throw error;
+    throw new Error(`${opensslErrorPrefix}: ${error.message}`);
+  }
   const certPem = fs.readFileSync(cert);
   const spkiDer = new crypto.X509Certificate(certPem).publicKey.export({ type: 'spki', format: 'der' });
   return {

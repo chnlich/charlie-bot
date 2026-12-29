@@ -8,8 +8,8 @@
     if (document.getElementById('ext-usage-initial')) {
       loadPageScripts('ext-usage', ['/static/features/usage/ext_usage.js']);
     } else {
-      loadPageStyles('ext-usage', ['/static/features/usage/usage.css'])
-        .catch((error) => console.error('external usage: ' + error.message))
-        .then(() => loadPageScripts('ext-usage', ['/static/features/usage/ext_usage.js']));
+      const styles = loadPageStyles('ext-usage', ['/static/features/usage/usage.css'])
+        .catch((error) => console.error('external usage: ' + error.message));
+      loadPageScripts('ext-usage', ['/static/features/usage/ext_usage.js'], {after: styles});
     }
   </script>

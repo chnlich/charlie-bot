@@ -92,6 +92,26 @@ test('a feature script checks its release with a fetch of the page version, then
   assert.deepEqual(reloads, []);
 });
 
+test('the files of a group download together, and each runs after the one before it and after its stylesheet', async () => {
+  const {context, appended, fetched} = buildContext();
+  let styled;
+  const after = new Promise((resolve) => { styled = resolve; });
+  const loading = context.loadPageScripts('feature', ['/a.js', '/b.js'], {after});
+  await settle();
+  assert.deepEqual(fetched, ['/a.js?v=v1', '/b.js?v=v1']);
+  assert.deepEqual(appended, [], 'no script runs before the stylesheet settles');
+  styled();
+  await settle();
+  assert.deepEqual(appended.map((script) => script.src), ['/a.js?v=v1']);
+  appended[0].onload();
+  await settle();
+  appended[1].onload();
+  await loading;
+  context.loadPageScripts('background', ['/c.js', '/d.js'], {downloadTogether: false});
+  await settle();
+  assert.deepEqual(fetched.slice(2), ['/c.js?v=v1'], 'a load nobody waits for takes one file at a time');
+});
+
 test('a feature script from another release never runs, reports the mismatch and shows the feature notice', async () => {
   const {context, appended, reloads, notices, mismatchEvents} = buildContext();
   context.serverRelease = 'v2';

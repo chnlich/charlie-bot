@@ -44,9 +44,9 @@
   // the reservation ends.
   function load() {
     if (loading === null) {
-      loading = loadPageStyles('chat-triggers-tray', ['/static/css/triggers-tray.css'])
-        .catch((error) => console.error(error.message))
-        .then(() => loadPageScripts('chat-triggers-tray', [SOURCE]));
+      const styles = loadPageStyles('chat-triggers-tray', ['/static/css/triggers-tray.css'])
+        .catch((error) => console.error(error.message));
+      loading = loadPageScripts('chat-triggers-tray', [SOURCE], {after: styles});
       loading.then(() => {
         const session = openedSession;
         // A bell for another session marks the tray to open expanded once the

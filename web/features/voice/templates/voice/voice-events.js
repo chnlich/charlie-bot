@@ -84,7 +84,7 @@ function setVoiceButtonState(state) {
 
 // One promise per key: a second caller joins a pending request. The stylesheet
 // and module start together. Neither delays the other.
-function loadVoiceInput() {
+function loadVoiceInput({downloadTogether = true} = {}) {
   return Promise.all([
     loadPageStyles('voice', ['/static/features/voice/voice-overlay.css']),
     loadPageScripts('voice', [
@@ -92,7 +92,7 @@ function loadVoiceInput() {
       '/static/features/voice/voice-input.js',
       '/static/features/voice/voice-transport.js',
       '/static/features/voice/voice-overlay.js',
-    ]),
+    ], {downloadTogether}),
   ]);
 }
 
@@ -462,7 +462,7 @@ document.addEventListener('charliebot:session-view-teardown', cancelPendingVoice
 window.addEventListener('load', () => {
   if (typeof window.requestIdleCallback === 'function') {
     window.requestIdleCallback(() => {
-      loadVoiceInput().catch(handleVoiceInputLoadError);
+      loadVoiceInput({downloadTogether: false}).catch(handleVoiceInputLoadError);
     });
   }
 }, {once: true});

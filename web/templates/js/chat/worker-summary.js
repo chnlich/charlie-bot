@@ -30,9 +30,9 @@
   // A failed download drops the memo, so the next summary retries.
   function load() {
     if (loading === null) {
-      loading = loadPageStyles('chat-worker-summary', ['/static/css/worker-summary.css'])
-        .catch((error) => console.error(error.message))
-        .then(() => loadPageScripts('chat-worker-summary', [SOURCE]));
+      const styles = loadPageStyles('chat-worker-summary', ['/static/css/worker-summary.css'])
+        .catch((error) => console.error(error.message));
+      loading = loadPageScripts('chat-worker-summary', [SOURCE], {after: styles});
       loading.catch((error) => {
         loading = null;
         console.error('the worker summary card did not load: ' + error.message);

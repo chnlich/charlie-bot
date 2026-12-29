@@ -221,19 +221,19 @@ async fn long_interval(home: &Home, id: &str) -> PendingTrigger {
 }
 
 #[tokio::test]
-async fn empty_idle_wakes_double_the_interval_up_to_a_day() {
+async fn empty_idle_wakes_go_daily_after_40_minutes() {
   let home = Home::new();
   let root = home.manager("root", None).await;
   let mut check = arm(&home, &root).await;
   let mut intervals = vec![minutes(&check)];
-  for turn in 1..10 {
+  for turn in 1..5 {
     // A wake of the session's own check and one from below take turns.
     let input = if turn % 2 == 0 { format!("{}-above", check.id) } else { check.id.clone() };
     start_turn(&home, &root, &format!("run-{turn}"), &[&input]);
     check = arm(&home, &root).await;
     intervals.push(minutes(&check));
   }
-  assert_eq!(intervals, [10, 20, 40, 80, 160, 320, 640, 1280, 1440, 1440]);
+  assert_eq!(intervals, [10, 20, 40, 1440, 1440]);
 }
 
 #[tokio::test]
@@ -280,5 +280,19 @@ async fn a_recovered_check_keeps_its_time_and_the_sequence() {
   let recovered = trigger_files::read_trigger(&check_path(&home, &root)).unwrap();
   assert_eq!((recovered.id, recovered.fire_at), (check.id.clone(), check.fire_at));
   start_turn(&home, &root, "after-restart", &[&check.id]);
-  assert_eq!(minutes(&arm(&home, &root).await), 80);
+  assert_eq!(minutes(&arm(&home, &root).await), 1440);
+}
+
+#[tokio::test]
+async fn a_longer_check_armed_by_an_earlier_release_is_followed_by_a_day() {
+  for stored in [80, 160, 320, 640] {
+    let home = Home::new();
+    let root = home.manager("root", None).await;
+    let mut check = arm(&home, &root).await;
+    check.fire_at = (check.created_at.into_inner() + time::Duration::minutes(stored)).into();
+    let dir = home.features.store.session_dir(&root);
+    trigger_files::write_trigger(&dir, &check).unwrap();
+    start_turn(&home, &root, "idle", &[&check.id]);
+    assert_eq!(minutes(&arm(&home, &root).await), 1440, "{stored}");
+  }
 }

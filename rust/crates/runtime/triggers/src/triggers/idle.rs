@@ -6,9 +6,9 @@
 //! session if due. The pending file holds both, so a restart repeats the upward look; the fixed
 //! input id of that wake and the due rule keep the repeat from waking twice.
 //!
-//! The time to `fire_at` is 10 minutes, and doubles from the replaced check up to a day while the
-//! session only receives idle wakes and leaves its status unchanged. The replaced file's own two
-//! times hold the last interval.
+//! While the session only receives idle wakes and leaves its status unchanged, the time to `fire_at`
+//! is 10, 20 and 40 minutes, then a day each. The replaced file's own two times hold the last
+//! interval.
 
 use std::sync::Arc;
 
@@ -26,11 +26,14 @@ use tokio::time::sleep;
 use super::{TriggerManager, WaitReason};
 
 const FIRST_INTERVAL: Duration = Duration::minutes(10);
+/// The life of a conversation's prompt cache. A wake after a longer gap writes the whole context
+/// again, so an interval above it costs the same as a daily one.
+const CACHE_LIFE: Duration = Duration::hours(1);
 const LONGEST_INTERVAL: Duration = Duration::hours(24);
 
 /// The time from arming a check of `session` to its own wake. `previous` is the check it replaces.
 ///
-/// It doubles only when a run started since `previous`, every input of the runs since then is an
+/// It grows only when a run started since `previous`, every input of the runs since then is an
 /// idle wake, and the latest of those runs, the one now ending, recorded no status. An input that
 /// joined a running turn is read from its `input_delivered` event: the run record claims it only
 /// when the run finishes.
@@ -69,7 +72,8 @@ fn idle_interval(
     return Ok(FIRST_INTERVAL);
   }
   let last = previous.fire_at.into_inner() - previous.created_at.into_inner();
-  Ok(last.saturating_mul(2).min(LONGEST_INTERVAL))
+  let doubled = last.saturating_mul(2);
+  Ok(if doubled > CACHE_LIFE { LONGEST_INTERVAL } else { doubled })
 }
 
 impl TriggerManager {

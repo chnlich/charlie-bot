@@ -75,6 +75,10 @@ Generated HTML artifacts (reports, plans, dashboards) must satisfy:
   meta chips are titles. A table takes one shared source label under it, or one label at the end of each row; a figure's
   label sits in its caption. A block that states no claim, such as the requester's restatement or a planned step, carries
   `data-nolabel`. `charliebot artifact check` enforces the labels.
+- A fact label's link to an HTML page opens at the sentence the fact rests on: it ends in `#:~:text=<exact words>`,
+  percent-encoded (`-` as `%2D`). The words occur once on the page and sit in one paragraph or table cell, wholly to
+  one side of any code span. On a GitHub file page the section's anchor goes first: `#<section>:~:text=<words>`. A
+  source whose sentence you could not read keeps its plain link.
 - A figure of a distribution, or of one value compared between groups, comes from `charliebot artifact chart` on the
   rows that the page counts. Each split that the rows carry and the reader can ask for is a `--by`. `--population`
   states which data is counted and what it leaves out. Data taken under different conditions goes in separate figures.

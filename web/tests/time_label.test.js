@@ -66,3 +66,11 @@ test('an instant that does not parse prints nothing and does not throw', () => {
   const context = loadUtils();
   assert.equal(context.formatTimeLabel('not a time'), '');
 });
+
+test('the next fire time uses the 12-hour message form, dated only outside today', () => {
+  const {nextFireTime} = loadUtils();
+  const today = new Date();
+  today.setHours(17, 17, 0, 0);
+  assert.match(nextFireTime(today), /^5:17\sPM$/);
+  assert.match(nextFireTime(new Date(2000, 6, 4, 17, 17)), /^Jul 4, 2000, 5:17\sPM$/);
+});

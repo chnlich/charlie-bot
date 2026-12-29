@@ -64,7 +64,8 @@ fn delegate_epilog() -> String {
   Refs take no commit id; `host:path` is refused.
   Refs are checked after fetching origin. A ref whose branch origin lacks is refused at dispatch unless it is an
   implement task's landing target or the --force-push-branch branch.
-  ## Acceptance Tests - the observable results that show each target outcome holds.
+  ## Acceptance Tests - the observable results that show each target outcome holds. A repair also names two to five
+  of the recorded cases here, each with the place of its record.
   ## Reviewer Checklist - required for implement.
   ## Out of Scope - optional.
   ## Delivery - optional; implement with --repo. `- branch`: review publishes the task branch; the

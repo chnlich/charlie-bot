@@ -1867,8 +1867,12 @@ impl Store {
       (patch.task.is_some() || patch.profile.is_some() || patch.task_parent_id.is_some())
         .then(|| self.hold_all_run_lists());
     self.warm_patch_blockers(index.as_deref(), session_id, &patch, guards);
+    // The user waits on their own patch, a move among them, so it goes ahead of the queued agent writes.
+    let for_user = matches!(caller, TaskCaller::Operator);
     let guard = if index.is_some() {
-      self.control_lock_after_tree_index()?.await?
+      self.control_lock_after_tree_index_as(for_user)?.await?
+    } else if for_user {
+      self.control_lock_for_user().await
     } else {
       self.control_lock().await
     };

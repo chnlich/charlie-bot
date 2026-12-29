@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::Duration;
 
 use crate::lock::lock;
 
@@ -67,6 +68,8 @@ struct Fault {
 pub(crate) struct WriteFaults {
   next_id: AtomicU64,
   faults: StdMutex<Vec<Fault>>,
+  /// How long every run-record write takes on top of the disk's own time.
+  run_record_delay: StdMutex<Duration>,
 }
 
 impl WriteFaults {
@@ -75,6 +78,14 @@ impl WriteFaults {
     let fault = Fault { id, target, errno, remaining: times, hits: Vec::new() };
     lock(&self.faults, "write fault list").push(fault);
     WriteFault { faults: Arc::clone(self), id }
+  }
+
+  pub(crate) fn set_run_record_delay(&self, delay: Duration) {
+    *lock(&self.run_record_delay, "write fault delay") = delay;
+  }
+
+  pub(crate) fn run_record_delay(&self) -> Duration {
+    *lock(&self.run_record_delay, "write fault delay")
   }
 
   /// The errno that fails `write`, if an installed fault fails it. Each matching fault logs the write.

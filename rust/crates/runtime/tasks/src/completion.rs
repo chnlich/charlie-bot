@@ -676,6 +676,11 @@ impl TaskCompletion {
     };
     let by_agent = matches!(authority, ArchiveAuthority::Agent { .. });
     let bindings = read_bindings()?;
+    // The locked gates answer from held run listings, as in `own_run_close_blockers`.
+    let _run_lists = store.hold_all_run_lists();
+    if let Ok(subtree) = self.subtree_ids(session_id) {
+      let _ = self.archive_run_blockers(&subtree);
+    }
     let (mut subtree, mut parent_id) = {
       let guard = store.control_lock_after_tree_index()?.await?;
       let meta = store.load_task_meta(session_id).await?;
@@ -996,10 +1001,16 @@ impl TaskCompletion {
     let mut excluded_inputs = run.input_event_ids.iter().cloned().collect::<HashSet<_>>();
     let facts = self.store().load_all_facts(session_id)?;
     excluded_inputs.extend(midturn_delivery::delivered_input_ids(&facts, &run.id));
+    let excluded_runs = HashSet::from([run.id.clone()]);
     let blockers = {
+      // Each listing reads every run's record file, so the checks run once before the lock and drop that verdict. The
+      // locked checks answer from the held listings unless a record changed since.
+      let _run_lists = self.store().hold_all_run_lists();
+      let meta = self.store().load_task_meta(session_id).await?;
+      let _ = self.completion_blockers(session_id, &excluded_runs, &excluded_inputs);
+      let _ = self.evidence_blockers_with_success(&meta, evidence, Some(&excluded_runs));
       let guard = self.store().control_lock_after_tree_index()?.await?;
       let meta = self.store().load_task_meta(session_id).await?;
-      let excluded_runs = HashSet::from([run.id.clone()]);
       let mut blockers = self.completion_blockers(session_id, &excluded_runs, &excluded_inputs)?;
       blockers.extend(self.evidence_blockers_with_success(
         &meta,
@@ -1103,6 +1114,12 @@ impl TaskCompletion {
     } = request;
     let succeeding_run_ids = (outcome == "archived").then(|| exclude_run_ids.clone());
     let succeeding = succeeding_run_ids.as_ref();
+    // The locked checks answer from held run listings, as in `own_run_close_blockers`. A startup close keeps its stop
+    // checks between the reads, so only a request's close reads them ahead here.
+    let _run_lists = self.store().hold_all_run_lists();
+    if stop.is_none() {
+      let _ = self.completion_blockers(session_id, exclude_run_ids, exclude_input_ids);
+    }
     let (meta, blockers) = {
       let guard = self.store().control_lock_after_tree_index()?.await?;
       let meta = self.store().load_task_meta(session_id).await?;
@@ -1940,6 +1957,9 @@ impl TaskCompletion {
     let sequence_outcome = outcome.as_str();
     let completing = outcome == SequenceCloseOutcome::Completed && !evidence.run_ids.is_empty();
     let pre_meta = self.store().load_task_meta(session_id).await?;
+    // The locked checks answer from held run listings, as in `own_run_close_blockers`.
+    let _run_lists = self.store().hold_all_run_lists();
+    let _ = self.cancellation_blockers(session_id);
     let blockers = {
       let guard = self.store().control_lock_after_tree_index()?.await?;
       if self.store().task_state(session_id)? != "open" {

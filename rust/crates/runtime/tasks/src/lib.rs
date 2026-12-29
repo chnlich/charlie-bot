@@ -13,6 +13,7 @@ pub mod boot_marker;
 pub mod branch_delivery;
 pub mod caller_identity;
 pub mod chat_cancel;
+mod chat_send;
 pub mod cold_read;
 pub mod cold_read_advice;
 pub mod cold_read_answer;

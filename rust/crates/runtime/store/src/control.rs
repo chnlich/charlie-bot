@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::panic::Location;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use charliebot_core::logging::STORE_LOG_TARGET;
@@ -159,23 +160,89 @@ pub(crate) struct ControlLock {
   store_id: Uuid,
   mutex: Arc<Mutex<()>>,
   holder: Holder,
+  /// Held by the one ordinary caller that is queued on `mutex`, so a user's send has at most one of them ahead of it.
+  turn: Arc<Mutex<()>>,
+  /// The user sends that wait for `mutex`. An ordinary caller that gets the lock while this is above zero gives it up
+  /// once, to the sends queued by then.
+  users_waiting: Arc<AtomicUsize>,
+}
+
+/// One user send's entry in [`ControlLock::users_waiting`], removed on drop so an abandoned wait leaves no count.
+struct UserWait(Arc<AtomicUsize>);
+
+impl UserWait {
+  fn enter(count: Arc<AtomicUsize>) -> Self {
+    count.fetch_add(1, Ordering::SeqCst);
+    Self(count)
+  }
+}
+
+impl Drop for UserWait {
+  fn drop(&mut self) {
+    self.0.fetch_sub(1, Ordering::SeqCst);
+  }
 }
 
 impl ControlLock {
   pub(crate) fn new(store_id: Uuid, syncs: Arc<AppendSyncs>) -> Self {
-    Self { store_id, mutex: Arc::new(Mutex::new(())), holder: Holder::default(), syncs }
+    Self {
+      store_id,
+      mutex: Arc::new(Mutex::new(())),
+      holder: Holder::default(),
+      turn: Arc::default(),
+      users_waiting: Arc::default(),
+      syncs,
+    }
   }
 
   #[track_caller]
   pub(crate) fn lock(&self) -> impl Future<Output = ControlGuard> + Send + use<> {
-    let caller = Location::caller();
+    self.queue(Location::caller(), false)
+  }
+
+  /// [`ControlLock::lock`] ahead of every queued ordinary caller: the wait is what is left of one hold, or one hold more
+  /// when an ordinary caller has already given the lock up once. For a write a person is waiting on.
+  #[track_caller]
+  pub(crate) fn lock_for_user(&self) -> impl Future<Output = ControlGuard> + Send + use<> {
+    self.queue(Location::caller(), true)
+  }
+
+  /// [`ControlLock::lock_for_user`] when `for_user`, else [`ControlLock::lock`].
+  #[track_caller]
+  pub(crate) fn lock_as(
+    &self,
+    for_user: bool,
+  ) -> impl Future<Output = ControlGuard> + Send + use<> {
+    self.queue(Location::caller(), for_user)
+  }
+
+  fn queue(
+    &self,
+    caller: &'static Location<'static>,
+    for_user: bool,
+  ) -> impl Future<Output = ControlGuard> + Send + use<> {
     let (store_id, mutex, holder) =
       (self.store_id, Arc::clone(&self.mutex), Arc::clone(&self.holder));
     let syncs = Arc::clone(&self.syncs);
+    let (turn, users_waiting) = (Arc::clone(&self.turn), Arc::clone(&self.users_waiting));
     async move {
       let queued = Instant::now();
       let ahead = LOCK_WAITS.try_with(|_| holder.load()).ok();
-      let guard = mutex.lock_owned().await;
+      let guard = if for_user {
+        let _wait = UserWait::enter(users_waiting);
+        mutex.lock_owned().await
+      } else {
+        let _turn = turn.lock().await;
+        let guard = Arc::clone(&mutex).lock_owned().await;
+        if users_waiting.load(Ordering::SeqCst) == 0 {
+          guard
+        } else {
+          // The mutex is fair: this hands it to the waiting user sends and queues behind them. Once only, so sends that
+          // keep arriving do not starve this caller.
+          drop(guard);
+          mutex.lock_owned().await
+        }
+      };
       let locked = Instant::now();
       holder.store(Some(caller));
       let wait = locked - queued;
@@ -212,6 +279,8 @@ impl ControlLock {
 
 #[cfg(test)]
 mod tests {
+  use std::sync::Mutex as StdMutex;
+
   use charliebot_core::test_support::{RecordedEvents, install_events};
 
   use super::*;
@@ -224,6 +293,67 @@ mod tests {
     assert_eq!(control.holder(), Some(format!("{}:{line}", file!())));
     drop(guard);
     assert_eq!(control.holder(), None);
+  }
+
+  #[tokio::test]
+  async fn a_users_send_takes_the_lock_ahead_of_the_queued_ordinary_callers() {
+    let control = ControlLock::new(Uuid::nil(), Arc::default());
+    let order = Arc::new(StdMutex::new(Vec::new()));
+    let holder = control.lock().await;
+    let spawn =
+      |name: &'static str, wait: std::pin::Pin<Box<dyn Future<Output = ControlGuard> + Send>>| {
+        let order = Arc::clone(&order);
+        tokio::spawn(async move {
+          let _guard = wait.await;
+          order.lock().unwrap().push(name);
+        })
+      };
+    let mut waiters = Vec::new();
+    for (name, wait) in [
+      ("first", Box::pin(control.lock()) as std::pin::Pin<Box<dyn Future<Output = _> + Send>>),
+      ("second", Box::pin(control.lock())),
+      ("send", Box::pin(control.lock_for_user())),
+    ] {
+      waiters.push(spawn(name, wait));
+      tokio::task::yield_now().await;
+    }
+    drop(holder);
+    for waiter in waiters {
+      waiter.await.unwrap();
+    }
+    assert_eq!(*order.lock().unwrap(), ["send", "first", "second"]);
+  }
+
+  #[tokio::test]
+  async fn an_ordinary_caller_gets_its_turn_while_user_sends_keep_arriving() {
+    let control = ControlLock::new(Uuid::nil(), Arc::default());
+    let order = Arc::new(StdMutex::new(Vec::new()));
+    let holder = control.lock().await;
+    let write = {
+      let (wait, order) = (control.lock(), Arc::clone(&order));
+      tokio::spawn(async move {
+        let _guard = wait.await;
+        order.lock().unwrap().push("write");
+      })
+    };
+    tokio::task::yield_now().await;
+    let first_send = tokio::spawn(control.lock_for_user());
+    tokio::task::yield_now().await;
+    drop(holder);
+    let first_send = first_send.await.unwrap();
+    // The next send arrives while the first holds the lock, after the write has queued again.
+    let second_send = {
+      let (wait, order) = (control.lock_for_user(), Arc::clone(&order));
+      tokio::spawn(async move {
+        let _guard = wait.await;
+        order.lock().unwrap().push("second send");
+      })
+    };
+    tokio::task::yield_now().await;
+    drop(first_send);
+    write.await.unwrap();
+    second_send.await.unwrap();
+    assert_eq!(*order.lock().unwrap(), ["write", "second send"]);
   }
 
   #[tokio::test(start_paused = true)]

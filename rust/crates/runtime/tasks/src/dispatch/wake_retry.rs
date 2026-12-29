@@ -2,6 +2,7 @@
 //! parent's input queue, so `dispatch_pending` runs again every `WAKE_RETRY_EVERY` until it answers without error
 //! — a launched run, an archived parent, or inputs another run claimed — or the server shuts down. A restart ends
 //! the retry, and the boot pass dispatches the pending input.
+//! A send's dispatch that fails after the send was answered (`chat_send`) is tried again the same way.
 //! The first failure is logged by whoever saw it; a later one logs at warn, at most once an hour.
 
 use std::time::Duration;

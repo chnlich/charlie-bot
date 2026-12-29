@@ -196,9 +196,64 @@ fn test_a_back_run_does_not_repeat_the_prewarm() {
   let pid = world.live[0].id();
   world.env.insert("CHARLIEBOT_SWITCH_BACK_RUN".to_string(), "1".to_string());
   counted_prewarm(&world, "  exit 3");
+  world.disk_stub = "disk_read_rate_mb() { echo 100; }\n".to_string();
 
   let run = world.switch_forward(pid, &drain_line("run-back"), ":");
 
   assert_eq!(run.code, 0, "{}", world.report(&run));
   assert_eq!(passes(&world), 1, "{}", world.report(&run));
+}
+
+/// A sampler whose every odd sample is busy, up to the sample `busy_until`: each busy sample makes one disk wait.
+fn alternating_sampler(world: &World, busy_until: u32) -> String {
+  let samples = quote(&world.root().join("disk-samples"));
+  format!(
+    "disk_read_rate_mb() {{\n  echo >> {samples}\n  local n=$(wc -l < {samples})\n  \
+     if (( n % 2 && n <= {busy_until} )); then echo 100; else echo 3; fi\n}}\n"
+  )
+}
+
+/// The wait is the last sample's, or the preflight gate's, which ends after the first pass as well.
+#[test]
+#[ignore = "integration"]
+fn test_a_disk_wait_is_followed_by_one_more_pass_before_the_stop() {
+  let cases = [(0, "", 1), (1, "", 2), (1, "start_background_checks\nwait_for_disk_gate\n", 2)];
+  for (busy_until, gate, expected) in cases {
+    let mut world = World::new();
+    world.seed_live_run("run-wait", Some("claude-opus"));
+    world.record_outcome("run-wait", "success");
+    let pid = world.live[0].id();
+    counted_prewarm(&world, "  echo \"figures of pass $pass\"\n  exit 0");
+    world.disk_stub = alternating_sampler(&world, busy_until) + gate;
+
+    let run = world.switch_forward(pid, &drain_line("run-wait"), ":");
+
+    assert_eq!(run.code, 0, "{}", world.report(&run));
+    let log = world.report(&run);
+    assert_eq!(passes(&world), expected, "{log}");
+    let last = log.find(&format!("figures of pass {expected}")).expect("the last pass's figures");
+    assert!(last < log.find("old server stopped").expect("the old server stops"), "{log}");
+  }
+}
+
+/// A disk that turns busy again after each extra pass ends at the waits' shared bound.
+#[test]
+#[ignore = "integration"]
+fn test_busy_periods_after_every_extra_pass_refuse_at_the_bound() {
+  let mut world = World::new();
+  world.env.insert("CHARLIEBOT_SWITCH_DISK_WAIT_S".to_string(), "3".to_string());
+  world.seed_live_run("run-busy", Some("claude-opus"));
+  let pid = world.live[0].id();
+  counted_prewarm(&world, "  exit 0");
+  world.disk_stub = alternating_sampler(&world, u32::MAX);
+
+  let run = world.switch_forward(pid, &drain_line("run-busy"), ":");
+
+  assert_eq!(run.code, 1, "{}", world.report(&run));
+  let log = world.report(&run);
+  assert!(passes(&world) >= 3, "{log}");
+  assert!(!log.contains("old server stopped"), "{log}");
+  let switch_log = world.root().join("refused.log");
+  std::fs::write(&switch_log, &run.stdout).expect("the refused switch's log");
+  assert_eq!(follower_reads(&world, &switch_log), "the root disk stayed busy", "{log}");
 }

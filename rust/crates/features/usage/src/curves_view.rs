@@ -1,6 +1,7 @@
 //! The two charts as the page's script draws them: per range its stamps, labels, figures and notes, all as finished
 //! text but the plotted numbers. `curves` owns the figures. An hourly range draws lines; a calendar range draws one bar
-//! per period, and drops the periods that end before the first record.
+//! per period, and drops the periods that end before the first record. A cost is the exact sum and the `floor` sum
+//! together.
 
 use jiff::civil::Weekday;
 use jiff::tz::TimeZone;
@@ -111,7 +112,8 @@ fn range_context(
   }
   let known = || curve.points.iter().flatten();
   let tokens: i64 = known().map(|point| point.tokens).sum();
-  let usd: f64 = known().map(|point| point.usd).sum();
+  let floor: f64 = known().map(|point| point.floor).sum();
+  let usd: f64 = known().map(|point| point.usd).sum::<f64>() + floor;
   // A bar chart starts where its first bar's records do.
   let start = match edges.get(shown) {
     Some(edge) if bars => {
@@ -197,8 +199,14 @@ fn range_context(
   .flatten()
   .collect();
   if curve.listed_rows > 0 {
+    let calls = if curve.listed_rows == 1 {
+      "call whose record lacks the cache time or holds"
+    } else {
+      "calls whose records lack the cache time or hold"
+    };
     cost_notes.push(format!(
-      "Also not in the cost: {} rows the page lists as not counted.",
+      "At least {} of the total is priced at the lowest price that fits: {} {calls} a whole run.",
+      compact_usd(floor),
       compact(Count::Int(curve.listed_rows))
     ));
   }
@@ -208,21 +216,38 @@ fn range_context(
       .map(|point| point.as_ref().map_or(Value::Null, value))
       .collect::<Vec<_>>()
   };
-  Ok(json!({
+  let mut context = json!({
     "key": key,
     "span": span,
     "tokens_total": compact(Count::Int(tokens)),
-    "usd_total": compact_usd(usd),
+    "usd_total": marked_usd(usd, floor),
     "bars": bars,
     "marks": marks,
     "labels": labels,
     "ticks": ticks,
     "tokens": series(|point| json!(point.tokens)),
     "output": series(|point| json!(point.output)),
-    "usd": series(|point| json!(point.usd)),
+    "usd": series(|point| json!(point.usd + point.floor)),
     "token_notes": token_notes,
     "cost_notes": cost_notes,
-  }))
+  });
+  // A range without such rows carries neither key, and the page draws it as exact.
+  if curve.listed_rows > 0 {
+    context["floor"] = json!(series(|point| json!(point.floor)));
+    context["at_least"] =
+      json!(series(|point| json!(reads_at_least(point.usd + point.floor, point.floor))));
+  }
+  Ok(context)
+}
+
+/// Whether a cost of `usd`, `floor` of it at the lowest price that fits, reads as "at least": from one hundredth of it.
+fn reads_at_least(usd: f64, floor: f64) -> bool {
+  floor > 0.0 && floor * 100.0 >= usd
+}
+
+fn marked_usd(usd: f64, floor: f64) -> String {
+  let mark = if reads_at_least(usd, floor) { "\u{2265}" } else { "" };
+  format!("{mark}{}", compact_usd(usd))
 }
 
 /// The hour `[from, to)` of a line chart, naming its offset where the range holds two.

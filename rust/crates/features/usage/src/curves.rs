@@ -2,7 +2,8 @@
 //! hour, and per calendar day, week and month, all ending at the ledger's last capture. `list_usd::price_page` feeds
 //! every counted row to the `Builder`, so the charts count and price rows as the page's windows do. A model that the
 //! page's cost rule leaves out (no list price, or input that is not split) is out of the cost of the buckets that hold
-//! such a row, and only of those.
+//! such a row, and only of those. A row the page lists apart adds its lowest price that fits to a sum of its own beside
+//! the exact cost.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
@@ -44,6 +45,8 @@ pub(crate) struct Point {
   pub tokens: i64,
   pub output: i64,
   pub usd: f64,
+  /// The rows the page lists apart, each at the lowest price that fits. It is beside `usd`, not part of it.
+  pub floor: f64,
 }
 
 /// What one reason leaves out of a range's cost.
@@ -75,7 +78,7 @@ pub(crate) struct Curve {
   pub no_price: LeftOut,
   /// Left out of the cost because the input is not split.
   pub unsplit: LeftOut,
-  /// The rows the page lists apart from every cost total.
+  /// The rows in the points' `floor`.
   pub listed_rows: i64,
   /// The tokens of rows that hold a whole run, which sit in the bucket of the run's one stamp.
   pub whole_tokens: i64,
@@ -91,10 +94,11 @@ pub(crate) struct Curves {
   pub first_capture: Option<i64>,
 }
 
-/// What a counted row adds to the cost: its figure, nothing because the page lists it apart, or no price at all.
+/// What a counted row adds to the cost: its figure, its lowest price that fits because the page lists it apart, or no price
+/// at all.
 pub(crate) enum Cost {
   Usd(f64),
-  Listed,
+  Listed(f64),
   NoPrice,
 }
 
@@ -113,6 +117,8 @@ pub(crate) struct CurveRow<'a> {
 struct Cell {
   tokens: i64,
   usd: f64,
+  floor: f64,
+  listed_rows: i64,
   no_price: bool,
   unsplit: bool,
 }
@@ -121,7 +127,6 @@ struct Cell {
 struct Bucket {
   tokens: i64,
   output: i64,
-  listed_rows: i64,
   whole_tokens: i64,
 }
 
@@ -172,7 +177,10 @@ impl Fine {
     cell.unsplit |= row.unsplit;
     match cost {
       Cost::Usd(usd) => cell.usd += usd,
-      Cost::Listed => sum.listed_rows += 1,
+      Cost::Listed(usd) => {
+        cell.floor += usd;
+        cell.listed_rows += 1;
+      }
       Cost::NoPrice => cell.no_price = true,
     }
   }
@@ -201,7 +209,6 @@ impl Fine {
       for bucket in &self.buckets[within.clone()] {
         point.tokens += bucket.tokens;
         point.output += bucket.output;
-        curve.listed_rows += bucket.listed_rows;
         curve.whole_tokens += bucket.whole_tokens;
       }
       for model in &models {
@@ -209,6 +216,8 @@ impl Fine {
         for cell in &model.cells[within.clone()] {
           sum.tokens += cell.tokens;
           sum.usd += cell.usd;
+          sum.floor += cell.floor;
+          sum.listed_rows += cell.listed_rows;
           sum.no_price |= cell.no_price;
           sum.unsplit |= cell.unsplit;
         }
@@ -218,6 +227,8 @@ impl Fine {
           curve.unsplit.add(index, &model.name, sum.tokens);
         } else {
           point.usd += sum.usd;
+          point.floor += sum.floor;
+          curve.listed_rows += sum.listed_rows;
         }
       }
       curve.points.push(first_record.is_some_and(|first| pair[1] > first).then_some(point));
@@ -467,6 +478,44 @@ mod tests {
     // By day, only 09-10 itself lacks the model, and that day is before the 30 the chart reaches.
     assert_eq!(daily.unsplit.buckets, Vec::<usize>::new());
     assert_eq!(usd(daily).iter().sum::<f64>(), 1.0);
+  }
+
+  #[test]
+  fn a_listed_row_adds_to_its_own_sum_and_reads_at_least_from_one_hundredth() {
+    charliebot_core::instance_zone::install("America/Los_Angeles");
+    let mut builder = Builder::ending(at("2026-10-20T19:00:00Z")).expect("the ranges");
+    let mut add = |ts: &str, unsplit: bool, cost: Cost| {
+      let row = CurveRow {
+        record_id: "claude:row",
+        model: "claude-opus-5",
+        ts,
+        tokens: 1,
+        output: 1,
+        unsplit,
+      };
+      builder.add(&row, &cost);
+    };
+    // A month of listed rows only, one whose unsplit row takes the model out, one under a hundredth, and a part month.
+    add("2026-07-10T12:00:00", false, Cost::Listed(5.0));
+    add("2026-08-10T12:00:00", true, Cost::Usd(0.0));
+    add("2026-08-11T12:00:00", false, Cost::Listed(7.0));
+    add("2026-09-10T12:00:00", false, Cost::Usd(1000.0));
+    add("2026-09-11T12:00:00", false, Cost::Listed(1.0));
+    add("2026-10-10T12:00:00", false, Cost::Usd(3.0));
+    add("2026-10-11T12:00:00", false, Cost::Listed(1.0));
+    let curves = builder.finish().expect("the curves");
+    let monthly = &curves.ranges[4];
+    let parts =
+      monthly.points.iter().flatten().map(|point| (point.usd, point.floor)).collect::<Vec<_>>();
+    assert_eq!(parts, [(0.0, 5.0), (0.0, 0.0), (1000.0, 1.0), (3.0, 1.0)]);
+    assert_eq!(monthly.listed_rows, 3);
+    let context = crate::curves_view::context(&curves).expect("the context builds");
+    assert_eq!(context[4]["usd"], serde_json::json!([5.0, 0.0, 1001.0, 4.0]));
+    assert_eq!(context[4]["at_least"], serde_json::json!([true, false, false, true]));
+    // 7 of the card's 1010 is under one hundredth.
+    assert_eq!(context[4]["usd_total"], "$1.01K");
+    // A range without such rows carries no second sum.
+    assert!(context[0].get("floor").is_none());
   }
 
   #[test]

@@ -1508,11 +1508,16 @@ fn the_curves_sum_to_the_rows_of_their_range() {
   let priced = "claude-sonnet-5";
   let call =
     |id: &str, model: &str, ts: &str| record(&format!("claude:{id}"), CC, model, ts, 100, "acct-a");
+  // A cache write whose duration the ledger does not hold: the page lists the row apart.
+  let mut listed = call("listed", priced, "2026-10-20T12:00:00Z");
+  listed.cache_write = 1000;
+  listed.cache_write_1h = None;
   add_records(
     home.path(),
     "/logs/cc.jsonl",
     "sig-cc",
     &[
+      listed,
       // The weekly and monthly charts reach back to records of the spring and summer.
       call("march", priced, "2026-03-20T12:00:00Z"),
       call("june-end", priced, "2026-07-01T06:59:59Z"),
@@ -1548,13 +1553,15 @@ fn the_curves_sum_to_the_rows_of_their_range() {
   for (range, curve) in curves.ranges.iter().enumerate() {
     let bound = |second: i64| Week::utc_text(Timestamp::from_second(second).expect("an instant"));
     for (pair, point) in curve.edges.windows(2).zip(&curve.points) {
-      let (tokens, rows, priced_rows): (i64, i64, i64) = ledger
+      let (tokens, rows, priced_rows, listed_rows): (i64, i64, i64, i64) = ledger
         .connection()
         .query_row(
           "SELECT COALESCE(SUM(in_fresh + cache_write + cache_read + in_unsplit + output), 0), \
-           COUNT(*), COALESCE(SUM(model = ?3), 0) FROM usage WHERE ts >= ?1 AND ts < ?2",
+           COUNT(*), COALESCE(SUM(model = ?3 AND (cache_write = 0 OR cache_write_1h IS NOT NULL)), 0), \
+           COALESCE(SUM(model = ?3 AND cache_write > 0 AND cache_write_1h IS NULL), 0) \
+           FROM usage WHERE ts >= ?1 AND ts < ?2",
           params![bound(pair[0]), bound(pair[1]), priced],
-          |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+          |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .expect("the rows sum");
       let Some(point) = point else {
@@ -1566,6 +1573,19 @@ fn the_curves_sum_to_the_rows_of_their_range() {
         point.usd,
         one.clone().expect("the call prices") * priced_rows as f64,
         "the bucket's cost",
+      );
+      // The listed row at the lowest price that fits: the five-minute rate.
+      let lowest = rate.usd(TokenCounts {
+        input: 10.0,
+        cache_write: 1000.0,
+        cache_write_1h: 0.0,
+        cache_read: 5.0,
+        output: 100.0,
+      });
+      assert_usd(
+        point.floor,
+        lowest.expect("the listed call prices") * listed_rows as f64,
+        "the bucket's lowest price",
       );
     }
     if range < 2 {

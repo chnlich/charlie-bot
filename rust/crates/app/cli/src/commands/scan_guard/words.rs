@@ -40,6 +40,21 @@ pub(super) fn names_one_session(component: &str) -> bool {
     && prefix.chars().all(|character| character.is_ascii_hexdigit() || character == '-')
 }
 
+/// Whether a session component names its sessions: one id or id prefix, or a brace list of them such as
+/// `{0123abcd,4567cdef}*`.
+pub(super) fn names_sessions(component: &str) -> bool {
+  let Some(list) = component.strip_prefix('{') else {
+    return names_one_session(component);
+  };
+  list.strip_suffix('*').unwrap_or(list).strip_suffix('}').is_some_and(|items| {
+    items.split(',').all(|item| {
+      let prefix = item.strip_suffix('*').unwrap_or(item);
+      names_one_session(prefix)
+        && prefix.chars().all(|character| character.is_ascii_hexdigit() || character == '-')
+    })
+  })
+}
+
 /// The name in a word that is exactly `$NAME` or `${NAME}`.
 pub(super) fn referenced_name(word: &str) -> Option<&str> {
   let rest = word.strip_prefix('$')?;

@@ -6,17 +6,19 @@
 mod git;
 
 use std::path::Path;
+use std::sync::OnceLock;
 
 use charliebot_core::git::GIT_PROGRAM;
 use charliebot_core::paths::{self, realpath};
 use charliebot_store::metadata::TaskType;
 use charliebot_tasks::caller_identity;
+use regex::Regex;
 use serde_json::Value;
 
 use super::command::{self, base_name, nested_text};
 use super::metadata_write::{self, Roots, WriteRule, resolve};
 use crate::commands::hook_io;
-use crate::commands::shell_lexer;
+use crate::commands::shell_lexer::{self, SUBSTITUTION};
 
 /// The refusal for a command the boundary cannot read.
 const UNREADABLE: &str =
@@ -84,7 +86,10 @@ fn git_refusal(text: &str, depth: usize) -> Result<Option<String>, String> {
       continue;
     };
     if base_name(first) == GIT_PROGRAM {
-      if let Some(subcommand) = git::writing_subcommand(&invocation.argv[1..]) {
+      let args = &invocation.argv[1..];
+      let subcommand = git::writing_subcommand(args)
+        .or_else(|| hidden_hash_write(text, args).then(|| "hash-object".to_string()));
+      if let Some(subcommand) = subcommand {
         return Ok(Some(format!(
           "scan-guard refuses this git command: a verify run is read-only, and `git {subcommand}` changes the \
            repository or writes a file. Read with `git show`, `git log`, `git status`, `git diff`, `git rev-parse` or \
@@ -98,6 +103,19 @@ fn git_refusal(text: &str, depth: usize) -> Result<Option<String>, String> {
     }
   }
   Ok(None)
+}
+
+/// Whether a `git hash-object` call may get `-w` from words the text does not show: an option word that a variable, a
+/// substitution or a brace list completes, or such a word or `xargs` beside a `-w` that `text` spells somewhere.
+fn hidden_hash_write(text: &str, args: &[String]) -> bool {
+  static OPTION: OnceLock<Regex> = OnceLock::new();
+  let option = OPTION.get_or_init(|| {
+    Regex::new(r#"(?:^|[\s'"=({,])-[a-zA-Z]*w"#).expect("write option pattern is valid")
+  });
+  let expands = |arg: &String| arg.contains(['$', '{', SUBSTITUTION]);
+  args.iter().any(|arg| arg == "hash-object")
+    && (args.iter().any(|arg| arg.starts_with('-') && !arg.starts_with("--") && expands(arg))
+      || (args.iter().any(expands) || text.contains("xargs")) && option.is_match(text))
 }
 
 #[cfg(test)]
@@ -354,5 +372,22 @@ mod tests {
     let fixture = Fixture::verify();
     let event = Fixture::file_event("Write", "file_path", "/synthetic/anywhere");
     assert!(check(&event, &fixture.home, "forged").is_err());
+  }
+
+  #[test]
+  fn a_hash_object_word_that_may_expand_to_the_write_option_is_refused() {
+    let fixture = Fixture::verify();
+    fixture.allowed(&Fixture::bash("for f in a b; do git hash-object --no-filters $f; done"));
+    fixture.allowed(&Fixture::bash("git ls-files | xargs git hash-object"));
+    for command in [
+      "O=-w; git hash-object $O file",
+      "git hash-object \"$(echo -w)\" file",
+      "for o in -w; do git hash-object $o file; done",
+      "f=w; git hash-object -$f file",
+      "git hash-object {-w,file}",
+      "echo -w file | xargs git hash-object",
+    ] {
+      fixture.refused(&Fixture::bash(command));
+    }
   }
 }

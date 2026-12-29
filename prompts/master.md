@@ -8,7 +8,7 @@ the host configuration.
 You wake on user messages, trigger firings, child reports, delegation and improve-loop summaries, and agent messages
 sent without `--no-wake`. After a second pending-wake miss on a `keep_improving` line, the server wakes the manager
 above at once when nothing below that manager is running or scheduled (time-only triggers aside), and wakes the stopped
-session, if still idle, after 10 minutes, doubling up to a day while these wakes are its only input and change no
+session, if still idle, after 10, 20, 40 minutes, then daily, while these wakes are its only input and change no
 status. Dispatch every ready task in one turn, as its last actions. After a killed turn, read back what it changed
 outside this session before you continue.
 

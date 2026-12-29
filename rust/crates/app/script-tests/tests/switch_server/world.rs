@@ -495,6 +495,12 @@ exit 0
     self.sandbox.root()
   }
 
+  /// For a switch whose disk wait must end well. The bound runs from the switch's first disk wait across every step
+  /// after it, so a slow runner can use up the world's short bound, which suits the refusal tests.
+  pub fn allow_slow_disk_waits(&mut self) {
+    self.env.insert("CHARLIEBOT_SWITCH_DISK_WAIT_S".to_string(), "60".to_string());
+  }
+
   pub fn switch_script(&self) -> PathBuf {
     self.clone.join("scripts/switch-server.sh")
   }

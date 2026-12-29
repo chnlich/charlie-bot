@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use charliebot_core::run_kind::RunKind;
+use charliebot_core::turn_labels;
 use charliebot_store::metadata::TaskProfile;
 use serde::Serialize;
 
@@ -17,8 +18,8 @@ impl Kind {
   pub(super) fn from_launch(launch: &str) -> Self {
     if launch
       .lines()
-      .filter_map(|line| line.strip_prefix("[Scheduled trigger] "))
-      .any(|body| !body.starts_with("[Scheduled trigger fired"))
+      .filter_map(|line| line.strip_prefix(turn_labels::SCHEDULED_TRIGGER))
+      .any(|body| !body.starts_with(turn_labels::TRIGGER_FIRED))
     {
       Self::Job
     } else {

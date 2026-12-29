@@ -5,6 +5,7 @@
 
 use charliebot_core::event_types;
 use charliebot_core::text_repr::{field_text, truthy_field_text};
+use charliebot_core::turn_labels;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
@@ -96,7 +97,7 @@ pub fn compose_input_prompt(
           None => format!("[{opener}] {body}"),
         }
       }
-      event_types::SCHEDULED_TRIGGER => format!("[Scheduled trigger] {body}"),
+      event_types::SCHEDULED_TRIGGER => format!("{}{body}", turn_labels::SCHEDULED_TRIGGER),
       event_types::DRAFT_SENT => format!("[Draft sent] {body}"),
       _ => body,
     };

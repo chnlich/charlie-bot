@@ -94,6 +94,7 @@ pub mod thread_usage;
 pub mod timefmt;
 pub mod timeouts;
 pub mod tls;
+pub mod turn_labels;
 pub mod ui_config;
 pub mod ui_text;
 pub mod utc_datetime;

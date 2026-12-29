@@ -2992,6 +2992,24 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
 /// Each row matches its phrase whole: a phrase splits on no separator that the name rules could match.
 const PHRASE_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "[User message]",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::turn_labels::USER_MESSAGE`; the usage waste scan reads the label back from a run's launch \
+           text.",
+  },
+  OwnerRow {
+    name: "[Scheduled trigger] ",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::turn_labels::SCHEDULED_TRIGGER`; the usage waste scan reads the label back from a run's launch \
+           text.",
+  },
+  OwnerRow {
+    name: "[Scheduled trigger fired",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::turn_labels::TRIGGER_FIRED`; the usage waste scan reads the label back from a run's launch \
+           text.",
+  },
+  OwnerRow {
     name: "[Artifact comments",
     owner: "infra/core",
     hint: "Use `charliebot_core::page_answer_message::HEADER_PREFIX`.",

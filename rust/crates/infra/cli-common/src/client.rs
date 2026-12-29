@@ -106,7 +106,7 @@ pub fn call_api(
       Err(TransportError::ConnectPhase(message)) => {
         let remaining = deadline - clock.now();
         if remaining <= 0.0 {
-          let error = contract_error(json!(message), "server_unavailable", EFFECT_NONE, None);
+          let error = contract_error(json!(message), SERVER_UNAVAILABLE_CODE, EFFECT_NONE, None);
           return Err(contract_exit(error));
         }
         let delay = (0.25 * 2.0f64.powi(attempt as i32)).min(5.0).min(remaining);
@@ -135,6 +135,14 @@ pub fn call_api(
   }
 }
 
+/// The `code` of a call whose connection failed until the retry budget ran out. A caller that keeps waiting across a
+/// server restart matches it.
+pub const SERVER_UNAVAILABLE_CODE: &str = "server_unavailable";
+
+/// The `code` of a call that was sent and whose response was lost. A caller may match it and ask again only where a
+/// second request is safe.
+pub const OUTCOME_UNKNOWN_CODE: &str = "outcome_unknown";
+
 /// The effect word of a call whose request never reached the server or never changed anything.
 const EFFECT_NONE: &str = "none";
 
@@ -147,7 +155,7 @@ fn unknown_effect(method: Method) -> &'static str {
 }
 
 fn outcome_unknown_exit(message: String, effect: &str) -> CliExit {
-  contract_exit(contract_error(json!(message), "outcome_unknown", effect, None))
+  contract_exit(contract_error(json!(message), OUTCOME_UNKNOWN_CODE, effect, None))
 }
 
 fn contract_exit(error: Value) -> CliExit {

@@ -100,7 +100,7 @@ fn wait(site: String, ticket: Option<String>) -> Result<(), CliExit> {
       }
       Err(exit)
         if exit.code == STARTING
-          || ["server_unavailable", "outcome_unknown"]
+          || [client::SERVER_UNAVAILABLE_CODE, client::OUTCOME_UNKNOWN_CODE]
             .iter()
             .any(|code| exit.body["code"] == *code) =>
       {

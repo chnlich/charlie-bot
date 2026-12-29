@@ -1,6 +1,8 @@
 //! A status set's checks run before the control lock. This holds what they read and what they produced.
 
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::Mutex;
 
 use axum::http::StatusCode;
 
@@ -45,7 +47,7 @@ where
 
 /// Each run of the checks: its session, and whether the control lock was held by [`check_then_lock`] then.
 #[cfg(test)]
-pub(super) static CHECKS: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
+pub(super) static CHECKS: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
 
 #[cfg(test)]
 pub(super) fn note_check(features: &FeatureContext, session_id: &str) {

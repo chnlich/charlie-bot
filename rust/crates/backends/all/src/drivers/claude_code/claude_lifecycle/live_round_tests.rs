@@ -128,9 +128,7 @@ impl HeldCli {
   fn answering(root: &Path, publishes: bool) -> Self {
     let [runs, started, release, program] =
       ["runs", "started", "release", "stub-claude"].map(|name| root.join(name));
-    assert!(
-      Command::new("mkfifo").args([&started, &release]).status().unwrap().success()
-    );
+    assert!(Command::new("mkfifo").args([&started, &release]).status().unwrap().success());
     let expires_at = (UtcDateTime::now().into_inner().unix_timestamp() + 28_800) * 1000;
     let script = format!(
       "#!/bin/sh\n\

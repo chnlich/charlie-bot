@@ -23,7 +23,7 @@ pub(crate) fn append_archive_lines(path: &Path, lines: &[&str]) -> StoreResult<(
     text.push_str(line);
     text.push('\n');
   }
-  fsutil::atomic_write_text(path, &text).map_err(|error| path_error(path, error))
+  fsutil::atomic_write_text_renamed(path, &text).map_err(|error| path_error(path, error))
 }
 
 #[cfg(test)]

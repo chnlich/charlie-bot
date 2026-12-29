@@ -335,7 +335,7 @@ pub(crate) fn registry_text(registry: &Value) -> String {
 
 /// Publishes `registry` as the `plans.json` at `path`, in one rename. Every writer of the file goes through here.
 pub(crate) fn publish_registry(path: &Path, registry: &Value) -> io::Result<()> {
-  fsutil::atomic_write_text(path, &registry_text(registry))
+  fsutil::atomic_write_text_renamed(path, &registry_text(registry))
 }
 
 /// Writes `plans` as the session's `plans.json` at `path`: each plan is projected to the persisted fields, then the file

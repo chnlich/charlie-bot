@@ -579,7 +579,7 @@ impl TaskExecutionAdapter {
       json!({ (COLD_READ_PAGE_PATH_FIELD): cold.page_path, "page_sha256": null })
     };
     evidence["error"] = json!(error);
-    fsutil::atomic_write_text(
+    fsutil::atomic_write_text_renamed(
       &evidence_path,
       &text_repr::json_dumps(&evidence, &text_repr::DEFAULT_JSON),
     )?;

@@ -168,7 +168,7 @@ pub fn acquire_home_writer_fence(
     "argv": holder.argv,
     "home": holder.home,
   });
-  if let Err(error) = fsutil::atomic_write_text(
+  if let Err(error) = fsutil::atomic_write_text_renamed(
     &fence_identity_path(home),
     &text_repr::json_dumps(&record, &text_repr::FENCE_RECORD_JSON),
   ) {

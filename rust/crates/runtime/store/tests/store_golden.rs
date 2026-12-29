@@ -9,6 +9,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use charliebot_core::config::{BackendsConfig, ConfigSchema};
+use charliebot_core::fsutil::is_sibling_name;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_core::proc_identity;
@@ -2493,7 +2494,7 @@ fn normalize_tree(root: &Path, keep_viewed: bool) -> BTreeMap<PathBuf, Vec<u8>> 
       let path = entry.path();
       if entry.file_type().unwrap().is_dir() {
         collect(root, &path, keep_viewed, output);
-      } else {
+      } else if !is_sibling_name(&entry.file_name()) {
         let bytes = fs::read(&path).unwrap();
         let normalized = match std::str::from_utf8(&bytes) {
           Ok(text) => filter_reference_fields(&normalize(text), keep_viewed),

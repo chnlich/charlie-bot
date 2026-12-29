@@ -109,7 +109,8 @@ fn change(path: &Path, edit: impl FnOnce(&str) -> Option<String>) -> anyhow::Res
   let Some(text) = edit(&read_text(path)?) else {
     return Ok(false);
   };
-  fsutil::atomic_write_text(path, &text).with_context(|| format!("writing {}", path.display()))?;
+  fsutil::atomic_write_text_renamed(path, &text)
+    .with_context(|| format!("writing {}", path.display()))?;
   Ok(true)
 }
 

@@ -47,7 +47,7 @@ pub(super) async fn first_call(
   let body = match pr_body {
     Some(text) => {
       let path = ctx.session_dir.join(LANDING_BODY_NAME);
-      fsutil::atomic_write_text(&path, &text)
+      fsutil::atomic_write_text_renamed(&path, &text)
         .map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))?;
       Some(path)
     }

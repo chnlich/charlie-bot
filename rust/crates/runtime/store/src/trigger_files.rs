@@ -397,8 +397,16 @@ pub fn read_trigger(path: &Path) -> anyhow::Result<PendingTrigger> {
 
 fn read_trigger_at(path: &Path) -> anyhow::Result<PendingTrigger> {
   charliebot_core::read_tally::note(path);
-  let text = fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-  serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))
+  fsutil::read_json_replaced(path, |text| {
+    serde_json::from_str(text).with_context(|| format!("parse {}", path.display()))
+  })
+  .map_err(|error| {
+    if error.is::<std::io::Error>() {
+      error.context(format!("read {}", path.display()))
+    } else {
+      error
+    }
+  })
 }
 
 /// Write one trigger record to its file under the session directory's trigger directory, replacing the file, and
@@ -409,14 +417,16 @@ pub fn write_trigger(session_dir: &Path, trigger: &PendingTrigger) -> anyhow::Re
   let parent = path.parent().expect("trigger file path has a parent");
   fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
   let text = serde_json::to_string_pretty(trigger).context("serialize trigger")?;
-  fsutil::atomic_write_text(&path, &text).with_context(|| format!("publish {}", path.display()))?;
+  // A move separates the record from its recovery siblings. Keep the original rename for
+  // that write so ext4 starts the data flush before the record leaves this directory.
+  let moving =
+    trigger.status != TriggerStatus::Pending && !trigger.id.starts_with(IDLE_CHECK_PREFIX);
+  let publish = if moving { fsutil::atomic_write_text_renamed } else { fsutil::atomic_write_text };
+  publish(&path, &text).with_context(|| format!("publish {}", path.display()))?;
   if trigger.status == TriggerStatus::Pending {
     crate::pending_trigger_sessions::note_pending(session_dir);
   }
-  if trigger.status != TriggerStatus::Pending
-    && !trigger.id.starts_with(IDLE_CHECK_PREFIX)
-    && let Err(error) = move_to_ended(&path)
-  {
+  if moving && let Err(error) = move_to_ended(&path) {
     tracing::warn!(path = %path.display(), error = %error, "{ENDED_MOVE_FAILED_EVENT}");
   }
   crate::sidebar_state::mark_sidebar_dirty(&trigger.session_id);
@@ -788,7 +798,9 @@ mod tests {
     // The write that ends a trigger moves it, and the record stays readable once.
     let mut fired = read_trigger(&trigger_path(root.path(), "a-pending")).unwrap();
     fired.status = TriggerStatus::Fired;
+    fsutil::clear_synced_write_steps();
     write_trigger(root.path(), &fired).unwrap();
+    assert!(!fsutil::synced_write_steps().contains(&"exchange"));
     assert!(top().is_empty());
     assert_eq!(read_trigger(&trigger_path(root.path(), "a-pending")).unwrap(), fired);
     assert_eq!(read_trigger_files(&triggers).unwrap().len(), 3);

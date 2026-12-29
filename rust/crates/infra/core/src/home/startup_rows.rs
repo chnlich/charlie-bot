@@ -34,7 +34,7 @@ pub fn write(path: &Path, version: u64, rows: &[Vec<String>]) -> io::Result<()> 
   if let Some(parent) = path.parent() {
     std::fs::create_dir_all(parent)?;
   }
-  fsutil::atomic_write_text(path, &body)
+  fsutil::atomic_write_text_renamed(path, &body)
 }
 
 /// The fields of each row `raw` holds, in file order, or `None` when its first line is not a header of `version`. An

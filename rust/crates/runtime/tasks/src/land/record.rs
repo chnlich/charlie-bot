@@ -143,7 +143,7 @@ pub(crate) fn write_landing_record(
 ) -> anyhow::Result<()> {
   let path = session_dir.join(LANDING_FILE_NAME);
   let text = serde_json::to_string_pretty(record).expect("the landing record serializes") + "\n";
-  fsutil::atomic_write_text(&path, &text)
+  fsutil::atomic_write_text_renamed(&path, &text)
     .map_err(|error| anyhow::anyhow!("{}: {error}", path.display()))
 }
 

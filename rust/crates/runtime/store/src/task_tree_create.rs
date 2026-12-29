@@ -1,7 +1,7 @@
 //! Task-node creation: the staged create's slow half outside the control lock and its locked publish.
 
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -226,14 +226,15 @@ impl Store {
     let sessions_dir = self.cfg.sessions_dir();
     fs::create_dir_all(&sessions_dir).map_err(|error| path_error(&sessions_dir, error))?;
     let counter = sessions_dir.join(".counter");
-    let number = match fs::read_to_string(&counter) {
-      Ok(value) => match value.trim().parse::<i64>() {
-        Ok(number) => number,
-        Err(error) => {
-          tracing::warn!(path = %counter.display(), %error, "session_counter_unparsable");
-          count_session_dirs(&sessions_dir)?
-        }
-      },
+    let read = fsutil::read_json_replaced(&counter, |text| {
+      text.trim().parse::<i64>().map_err(|error| io::Error::new(ErrorKind::InvalidData, error))
+    });
+    let number = match read {
+      Ok(number) => number,
+      Err(error) if error.kind() == ErrorKind::InvalidData => {
+        tracing::warn!(path = %counter.display(), %error, "session_counter_unparsable");
+        count_session_dirs(&sessions_dir)?
+      }
       Err(error) if error.kind() == ErrorKind::NotFound => count_session_dirs(&sessions_dir)?,
       Err(error) => {
         tracing::warn!(path = %counter.display(), %error, "session_counter_unreadable");

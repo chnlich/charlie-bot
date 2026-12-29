@@ -123,8 +123,9 @@ pub fn read_run_metadata(path: &Path) -> Result<Value, MetadataReadError> {
 /// Read one run's metadata file as a run record. A missing file is `Err` with `NotFound`, so the caller decides whether
 /// that means no record.
 pub fn read_run_record_file(path: &Path) -> Result<RunRecord, MetadataReadError> {
-  let text = crate::metadata::read_metadata_text(path)?;
-  serde_json::from_str(&text).map_err(|error| MetadataReadError::Json(error.to_string()))
+  crate::metadata::read_metadata_with(path, |text| {
+    serde_json::from_str(text).map_err(|error| MetadataReadError::Json(error.to_string()))
+  })
 }
 
 /// One run record as the text of its metadata file: the model dump that `Store::write_run_record` saves.

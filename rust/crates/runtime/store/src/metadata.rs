@@ -7,6 +7,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use anyhow::Context as _;
+use charliebot_core::fsutil;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot};
 use charliebot_core::proc_identity::PID_START_FIELD;
 use charliebot_core::text_repr::{self, JsonStyle};
@@ -956,19 +957,29 @@ pub(crate) fn decode_metadata(text: &str) -> Result<Value, serde_json::Error> {
   serde_json::from_str(text)
 }
 
-/// A metadata file's text: the file opened and read whole. A missing file is `Err` with `NotFound`, so the caller
-/// decides whether that means no document.
-pub(crate) fn read_metadata_text(path: &Path) -> Result<String, MetadataReadError> {
+impl From<std::io::Error> for MetadataReadError {
+  fn from(error: std::io::Error) -> Self {
+    Self::Io(error)
+  }
+}
+
+/// Read a metadata file and decode its text. A missing file is `Err` with `NotFound`, so the caller decides whether that
+/// means no document. A damaged file answers from its sibling ([`fsutil::read_json_replaced`]).
+pub(crate) fn read_metadata_with<T>(
+  path: &Path,
+  decode: impl Fn(&str) -> Result<T, MetadataReadError>,
+) -> Result<T, MetadataReadError> {
   charliebot_core::read_tally::note(path);
-  std::fs::read_to_string(path).map_err(MetadataReadError::Io)
+  fsutil::read_json_replaced(path, decode)
 }
 
 /// Read a metadata file as its JSON value: the store's one decode of a stored JSON document's text, which the
 /// trigger files read through too. A missing file is `Err` with `NotFound`, and a value that is not an object is
 /// still a value, so the caller decides what each means.
 pub fn read_metadata_value(path: &Path) -> Result<Value, MetadataReadError> {
-  let text = read_metadata_text(path)?;
-  decode_metadata(&text).map_err(|error| MetadataReadError::Json(error.to_string()))
+  read_metadata_with(path, |text| {
+    decode_metadata(text).map_err(|error| MetadataReadError::Json(error.to_string()))
+  })
 }
 
 /// Read a metadata file as its JSON object, `None` when the value is not an object. A missing file is `Err` with
@@ -980,17 +991,18 @@ pub fn read_metadata_object(path: &Path) -> Result<Option<Map<String, Value>>, M
 /// Read one session's metadata file as typed session metadata, `None` when the file is missing or empty or blank.
 /// The typed read is `SessionMetadata::from_json`, which enforces the v2 session schema.
 pub fn read_session_metadata(path: &Path) -> Result<Option<SessionMetadata>, MetadataReadError> {
-  let text = match read_metadata_text(path) {
-    Ok(text) => text,
-    Err(MetadataReadError::Io(error)) if error.kind() == ErrorKind::NotFound => return Ok(None),
-    Err(error) => return Err(error),
-  };
-  if text.trim().is_empty() {
-    return Ok(None);
+  let read = read_metadata_with(path, |text| {
+    if text.trim().is_empty() {
+      return Ok(None);
+    }
+    SessionMetadata::from_json(text, Some(&path.to_string_lossy()))
+      .map(Some)
+      .map_err(|error| MetadataReadError::Json(error.to_string()))
+  });
+  match read {
+    Err(MetadataReadError::Io(error)) if error.kind() == ErrorKind::NotFound => Ok(None),
+    other => other,
   }
-  SessionMetadata::from_json(&text, Some(&path.to_string_lossy()))
-    .map(Some)
-    .map_err(|error| MetadataReadError::Json(error.to_string()))
 }
 
 /// The document at `path`, or `None` when the file does not exist, cannot be read, or is not JSON, or when it is JSON

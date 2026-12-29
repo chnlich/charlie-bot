@@ -149,7 +149,7 @@ impl Store {
       replacement.push_str(line);
       replacement.push('\n');
     }
-    let rewritten = fsutil::atomic_write_text(&live_path, &replacement)
+    let rewritten = fsutil::atomic_write_text_renamed(&live_path, &replacement)
       .map_err(|error| path_error(&live_path, error));
     // The count moves after every attempt: a rewrite whose later step fails can still have replaced the log.
     self.note_history_change();

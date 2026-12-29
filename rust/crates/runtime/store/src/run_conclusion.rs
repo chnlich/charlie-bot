@@ -58,7 +58,8 @@ pub fn read_worker_summary_file(events_path: &Path) -> anyhow::Result<Option<Str
 pub fn write_run_conclusion(run_dir: &Path) -> anyhow::Result<()> {
   let text = read_run_conclusion(run_dir)?.unwrap_or_default();
   let path = run_dir.join(CONCLUSION_FILE_NAME);
-  fsutil::atomic_write_text(&path, &text).with_context(|| format!("writing {}", path.display()))
+  fsutil::atomic_write_text_renamed(&path, &text)
+    .with_context(|| format!("writing {}", path.display()))
 }
 
 /// The summary read of one newest-first walk. An answer stored as several rows is one summary.

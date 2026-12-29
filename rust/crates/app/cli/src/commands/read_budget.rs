@@ -894,7 +894,7 @@ fn update_state(
     .map_err(|error| CliExit::usage(format!("could not write {}: {error}", path.display())))?;
   if std::fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
     // Atomic, so a failed write (disk full) leaves the previous complete state in place.
-    fsutil::atomic_write_text(&path, &text)
+    fsutil::atomic_write_text_renamed(&path, &text)
       .map_err(|error| CliExit::usage(format!("could not write {}: {error}", path.display())))?;
   }
   Ok(state)

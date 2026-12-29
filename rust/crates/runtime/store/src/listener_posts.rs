@@ -7,7 +7,6 @@
 //! never arrives before its mark. Every write takes the store's control guard, as the listener files do.
 
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use charliebot_core::fsutil;
@@ -49,15 +48,15 @@ pub fn record_post(
 /// The session that posted the message or nonce `key` on `platform`, or None when no post record names it.
 pub fn posted_by(home: &Path, platform: &str, key: &str) -> StoreResult<Option<String>> {
   let path = posted_path(home, platform, key)?;
-  match fs::read_to_string(&path) {
-    Ok(text) => {
-      let record: PostRecord = serde_json::from_str(&text).map_err(|error| {
-        StoreError::new(format!("post record {} does not parse: {error}", path.display()))
-      })?;
-      Ok(Some(record.session_id))
-    }
-    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-    Err(error) => Err(error.into()),
+  let read = fsutil::read_json_replaced(&path, |text| {
+    serde_json::from_str::<PostRecord>(text).map_err(|error| {
+      StoreError::new(format!("post record {} does not parse: {error}", path.display()))
+    })
+  });
+  match read {
+    Ok(record) => Ok(Some(record.session_id)),
+    Err(_) if !path.exists() => Ok(None),
+    Err(error) => Err(error),
   }
 }
 

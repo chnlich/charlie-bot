@@ -100,12 +100,15 @@ pub fn read_listener(
   place_key: &str,
 ) -> StoreResult<Option<ListenerFile>> {
   let path = listener_path(home, platform, place_key)?;
-  match fs::read_to_string(&path) {
-    Ok(text) => Ok(Some(serde_json::from_str(&text).map_err(|error| {
+  let read = fsutil::read_json_replaced(&path, |text| {
+    serde_json::from_str(text).map_err(|error| {
       StoreError::new(format!("listener file {} does not parse: {error}", path.display()))
-    })?)),
-    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-    Err(error) => Err(error.into()),
+    })
+  });
+  match read {
+    Ok(listener) => Ok(Some(listener)),
+    Err(_) if !path.exists() => Ok(None),
+    Err(error) => Err(error),
   }
 }
 

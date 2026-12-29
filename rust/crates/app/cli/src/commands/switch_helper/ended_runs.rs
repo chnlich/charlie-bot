@@ -102,7 +102,7 @@ impl EndedRuns {
     let written = path
       .parent()
       .map_or(Ok(()), fs::create_dir_all)
-      .and_then(|()| fsutil::atomic_write_text(path, &text));
+      .and_then(|()| fsutil::atomic_write_text_renamed(path, &text));
     if let Err(error) = written {
       eprintln!("home scan: cannot write {}: {error}", path.display());
     }

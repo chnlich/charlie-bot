@@ -323,7 +323,7 @@ impl TaskExecutionAdapter {
     let evidence = json!({ (COLD_READ_PAGE_PATH_FIELD): cold.page_path, "page_sha256": cold_read::page_sha256(&page_bytes) });
     let evidence_path =
       self.features.store.run_dir(&meta.id, &run.id).join(cold_read::EVIDENCE_FILENAME);
-    fsutil::atomic_write_text(
+    fsutil::atomic_write_text_renamed(
       &evidence_path,
       &text_repr::json_dumps(&evidence, &text_repr::DEFAULT_JSON),
     )?;

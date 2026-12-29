@@ -74,7 +74,7 @@ pub(crate) fn save_state(state: &State, path: &Path) -> anyhow::Result<()> {
     fs::create_dir_all(parent)?;
   }
   let text = format!("{}\n", text_repr::json_dumps(&Value::Object(state.clone()), &STATE_JSON));
-  if let Err(error) = fsutil::atomic_write_text(path, &text) {
+  if let Err(error) = fsutil::atomic_write_text_renamed(path, &text) {
     tracing::error!(path = %path.display(), error = %error, "host_auth_state_write_failed");
     return Err(error.into());
   }

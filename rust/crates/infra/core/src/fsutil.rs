@@ -1,52 +1,83 @@
 //! Atomic file publication, the synced line append, the exclusive file lock, and the read-only mapping that the log
 //! walkers scan backward.
 
-use std::ffi::OsStr;
 use std::fmt::{Debug, Formatter};
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::{self, BufWriter, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::num::NonZeroU64;
 use std::ops::Deref;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-
-#[cfg(feature = "test-support")]
-use std::cell::RefCell;
 
 use memmap2::Mmap;
 use nix::fcntl::{Flock, FlockArg};
 use nix::unistd::SysconfVar;
 use uuid::Uuid;
 
-/// `path` written with `text` through a uniquely named sibling `.<name>.<uuid hex>.tmp` swapped in by
-/// `rename`. A reader then sees the old content or the new, never a partial write. The sibling is
-/// removed when any step before the swap fails.
+use crate::replace::{self, remove_sibling, write_step};
+#[cfg(feature = "test-support")]
+pub use crate::replace::{
+  background_syncs, clear_synced_write_steps, exchanged_replacements, refuse_exchange,
+  set_background_sync_delay, skip_merge_wait, synced_write_steps, wait_for_background_syncs,
+};
+pub use crate::replace::{is_sibling_name, read_json_replaced, sibling_target_name};
+
+/// `path` written with `text` through a uniquely named sibling `.<name>.<uuid hex>.tmp`, swapped in by one rename
+/// step. A reader then sees the old content or the new, never a partial write. The sibling is removed when any step
+/// before the swap fails.
+///
+/// The call does not wait for the disk. An existing target is exchanged with the sibling, and a background thread syncs
+/// the new content and only then deletes the old one (`crate::replace`). Until that sync a power loss can leave the
+/// target empty, cut short or zero-filled, so a file written here is read through [`read_json_replaced`], or its
+/// loss costs nothing. A file with another reader takes [`atomic_write_text_renamed`].
 pub fn atomic_write_text(path: &Path, text: &str) -> std::io::Result<()> {
+  let temporary = sibling_of(path);
+  let result = (|| {
+    let mut file = File::create(&temporary)?;
+    file.write_all(text.as_bytes())?;
+    write_step("written");
+    replace::swap_in(&temporary, path, file)
+  })();
+  if result.is_err() {
+    remove_sibling(&temporary);
+  }
+  result
+}
+
+/// [`atomic_write_text`] with a plain rename onto the target, which ext4 answers by starting the new data's flush
+/// (auto_da_alloc). The rename of a busy disk can take close to a second, so a caller that holds a lock that others
+/// wait on uses [`atomic_write_text`].
+pub fn atomic_write_text_renamed(path: &Path, text: &str) -> std::io::Result<()> {
   write_sibling_then_rename(path, text, false)
 }
 
-/// [`atomic_write_text`] with an fsync of the sibling before the swap. A rename over a fresh file does not force its
-/// data to disk on ext4 (auto_da_alloc covers only a rename that replaces an existing file). The file can therefore
+/// [`atomic_write_text`] with an fsync of the sibling before a plain rename. A rename over a fresh file does not force
+/// its data to disk on ext4 (auto_da_alloc covers only a rename that replaces an existing file). The file can therefore
 /// read back empty after a power loss unless the sync comes first.
 pub fn atomic_write_text_synced(path: &Path, text: &str) -> std::io::Result<()> {
   write_sibling_then_rename(path, text, true)
 }
 
-fn write_sibling_then_rename(path: &Path, text: &str, sync: bool) -> std::io::Result<()> {
+/// A new sibling name for a write of `path`. The UUID starts with the time, so names order by creation.
+fn sibling_of(path: &Path) -> PathBuf {
   let name = path.file_name().expect("an atomic write target names a file").to_string_lossy();
-  let temporary = path.with_file_name(format!(".{name}.{}.tmp", Uuid::new_v4().simple()));
+  path.with_file_name(format!(".{name}.{}.tmp", Uuid::now_v7().simple()))
+}
+
+fn write_sibling_then_rename(path: &Path, text: &str, sync: bool) -> std::io::Result<()> {
+  let temporary = sibling_of(path);
   let result = (|| {
     let mut file = File::create(&temporary)?;
     file.write_all(text.as_bytes())?;
     if sync {
       file.sync_all()?;
-      synced_write_step("sync");
+      write_step("sync");
     }
     drop(file);
     std::fs::rename(&temporary, path)?;
     if sync {
-      synced_write_step("rename");
+      write_step("rename");
     }
     Ok(())
   })();
@@ -56,42 +87,6 @@ fn write_sibling_then_rename(path: &Path, text: &str, sync: bool) -> std::io::Re
   result
 }
 
-/// Remove the sibling that a failed write left behind. A sibling that was never created is not an error.
-fn remove_sibling(temporary: &Path) {
-  if let Err(error) = std::fs::remove_file(temporary)
-    && error.kind() != ErrorKind::NotFound
-  {
-    tracing::warn!(path = %temporary.display(), error = %error, "atomic_write_cleanup_failed");
-  }
-}
-
-#[cfg(feature = "test-support")]
-thread_local! {
-  /// The steps of this thread's synced writes, in order: `sync` for the sibling's fsync, `rename` for the swap. A test
-  /// reads it to check that the fsync comes before the swap.
-  static SYNCED_WRITE_STEPS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Clear this thread's recorded synced-write steps.
-#[cfg(feature = "test-support")]
-pub fn clear_synced_write_steps() {
-  SYNCED_WRITE_STEPS.with(|steps| steps.borrow_mut().clear());
-}
-
-/// This thread's recorded synced-write steps, in order.
-#[cfg(feature = "test-support")]
-pub fn synced_write_steps() -> Vec<&'static str> {
-  SYNCED_WRITE_STEPS.with(|steps| steps.borrow().clone())
-}
-
-#[cfg(feature = "test-support")]
-fn synced_write_step(step: &'static str) {
-  SYNCED_WRITE_STEPS.with(|steps| steps.borrow_mut().push(step));
-}
-
-#[cfg(not(feature = "test-support"))]
-fn synced_write_step(_step: &'static str) {}
-
 /// Stream `write`'s bytes into `path` through a uniquely named sibling, swapped in by `rename` as
 /// [`atomic_write_text`] does. The payload never has to exist as one buffer, and a failing `write` leaves the old
 /// content and no sibling behind. The error type is the caller's, so a refusal from `write` passes through unchanged.
@@ -99,8 +94,7 @@ pub fn atomic_write_stream<E: From<std::io::Error>>(
   path: &Path,
   write: impl FnOnce(&mut BufWriter<File>) -> Result<(), E>,
 ) -> Result<(), E> {
-  let name = path.file_name().expect("an atomic write target names a file").to_string_lossy();
-  let temporary = path.with_file_name(format!(".{name}.{}.tmp", Uuid::new_v4().simple()));
+  let temporary = sibling_of(path);
   let result: Result<(), E> = (|| {
     let mut stream = BufWriter::new(File::create(&temporary)?);
     write(&mut stream)?;
@@ -120,10 +114,9 @@ pub fn atomic_write_stream<E: From<std::io::Error>>(
 /// The sibling is removed when a step before the swap fails. Callers that hold owner-only data pass `0o600`, so the
 /// file never sits at a wider mode.
 pub fn atomic_write_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
-  let name = path.file_name().expect("an atomic write target names a file").to_string_lossy();
   let directory =
     path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
-  let temporary = path.with_file_name(format!(".{name}.{}.tmp", Uuid::new_v4().simple()));
+  let temporary = sibling_of(path);
   let result = (|| {
     let mut file = OpenOptions::new().write(true).create_new(true).mode(mode).open(&temporary)?;
     file.write_all(bytes)?;
@@ -149,8 +142,7 @@ pub fn atomic_build_mode<E: From<std::io::Error>>(
   mode: u32,
   build: impl FnOnce(&Path) -> Result<(), E>,
 ) -> Result<(), E> {
-  let name = path.file_name().expect("an atomic write target names a file").to_string_lossy();
-  let temporary = path.with_file_name(format!(".{name}.{}.tmp", Uuid::new_v4().simple()));
+  let temporary = sibling_of(path);
   let result: Result<(), E> = (|| {
     let file = OpenOptions::new().write(true).create_new(true).mode(mode).open(&temporary)?;
     // The creating umask can clear bits that `mode` sets, so the mode is applied to the open file.
@@ -164,18 +156,6 @@ pub fn atomic_build_mode<E: From<std::io::Error>>(
     remove_sibling(&temporary);
   }
   result
-}
-
-/// Whether `name` has the shape of the sibling that the builders above give a write: `.<name>.<uuid hex>.tmp`. A
-/// listing of a directory that a write is filling skips these, because a crash mid-write can leave one behind.
-pub fn is_sibling_name(name: &OsStr) -> bool {
-  name.to_str().and_then(sibling_target_name).is_some()
-}
-
-/// The `<name>` that the sibling `.<name>.<uuid hex>.tmp` was written for, or `None` when `sibling` has another shape.
-pub fn sibling_target_name(sibling: &str) -> Option<&str> {
-  let (name, uuid) = sibling.strip_prefix('.')?.strip_suffix(".tmp")?.rsplit_once('.')?;
-  (uuid.len() == 32 && uuid.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(name)
 }
 
 /// Append `line` to `path`, creating the file with the access bits `mode` when it is absent, and sync its data before
@@ -368,6 +348,7 @@ pub fn read_or_map_file(path: &Path) -> io::Result<Option<FileBytes>> {
 #[cfg(test)]
 mod tests {
   use std::collections::BTreeSet;
+  use std::ffi::OsStr;
   use std::process::{Child, Command, Stdio};
 
   use serde_json::Value;

@@ -65,6 +65,7 @@ pub mod read_tally;
 pub mod regex_classes;
 pub mod release_start;
 pub mod remote_run_config;
+mod replace;
 pub mod reply;
 pub mod reply_to;
 pub mod repo_root;

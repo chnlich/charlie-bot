@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use charliebot_cli_common::exit::CliExit;
-use charliebot_core::fsutil::{ExclusiveLock, atomic_write_text, lock_exclusive};
+use charliebot_core::fsutil::{ExclusiveLock, atomic_write_text_renamed, lock_exclusive};
 use charliebot_core::home::state_dir;
 use charliebot_core::text_repr::sha256_hex;
 use serde::{Deserialize, Serialize};
@@ -118,9 +118,9 @@ impl PendingCommentGuard {
       let serialized = serde_json::to_string(&self.entries).map_err(|error| {
         CliExit::error(format!("could not serialize Linear comment ledger: {error}"))
       })?;
-      atomic_write_text(&self.ledger_path, &format!("{serialized}\n")).map_err(|error| {
-        CliExit::error(format!("could not write Linear comment ledger: {error}"))
-      })?;
+      atomic_write_text_renamed(&self.ledger_path, &format!("{serialized}\n")).map_err(
+        |error| CliExit::error(format!("could not write Linear comment ledger: {error}")),
+      )?;
     }
     Ok(())
   }

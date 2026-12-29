@@ -39,6 +39,9 @@ use charliebot_core::config::{
   BackendOption, CallClass, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember, RoutingConfig,
 };
 use charliebot_core::event_types;
+use charliebot_core::fsutil::{
+  background_syncs, exchanged_replacements, wait_for_background_syncs,
+};
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_services::backend::{
   AgentBackend, BackendLifecycle, BackendTraits, Launch, LaunchArgs, LaunchContext, LaunchRefused,
@@ -467,6 +470,8 @@ async fn a_work_run_from_a_task_branch_starts_there_and_lands_on_main() -> anyho
   // The run names no base of its own, so the task spec's base is the start, as a first run's dispatch has it.
   let run = RunRecord { base_branch: None, ..work_run(&worker.id, "run-work", Some(&repo)) };
   register_run(&stack, run, "## Goal\n\ncontinue the task branch\n").await?;
+  // One worker turn and the manager turn its report starts.
+  let (replacements, syncs) = (exchanged_replacements(), background_syncs());
   stack.adapter.launch(&worker.id, "run-work")?;
 
   assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Success);
@@ -485,6 +490,10 @@ async fn a_work_run_from_a_task_branch_starts_there_and_lands_on_main() -> anyho
   settle_until(|| Ok(!stack.run_ids_of_kind(&manager.id, RunKind::ManagerTurn)?.is_empty()))
     .await?;
   settle_node(&stack, &manager.id).await?;
+  wait_for_background_syncs();
+  let (replacements, syncs) = (exchanged_replacements() - replacements, background_syncs() - syncs);
+  println!("one agent turn: {replacements} replacements, {syncs} background syncs");
+  assert!(syncs <= 12 && syncs < replacements, "{replacements} replacements, {syncs} syncs");
   Ok(())
 }
 

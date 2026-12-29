@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::Context;
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_core::fsutil::atomic_write_text;
+use charliebot_core::fsutil::atomic_write_text_renamed;
 use charliebot_core::timefmt::utc_now_iso;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -274,7 +274,7 @@ pub fn save_loop_state(
   let parent = path.parent().expect("a state path has a loop directory");
   std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
   let text = serde_json::to_string_pretty(state).context("serialize the loop state")?;
-  atomic_write_text(&path, &text).with_context(|| format!("write {}", path.display()))
+  atomic_write_text_renamed(&path, &text).with_context(|| format!("write {}", path.display()))
 }
 
 /// The session's active-loop lock, removed when present.

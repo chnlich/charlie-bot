@@ -106,6 +106,8 @@ mod prompt_change;
 mod read_memos;
 mod recovery_idle;
 mod recycle_split;
+#[cfg(test)]
+mod replaced_files_tests;
 mod replay_window;
 pub mod reply_order;
 pub mod request_probe;

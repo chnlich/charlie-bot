@@ -174,7 +174,7 @@ impl std::error::Error for TaskFileWriteError {
 /// One cron task value, encoded as YAML and written to the file.
 pub fn write_task_file(path: &Path, value: &Value) -> Result<(), TaskFileWriteError> {
   let contents = crate::yaml::dump(value).map_err(TaskFileWriteError::Encode)?;
-  fsutil::atomic_write_text(path, &contents).map_err(TaskFileWriteError::Write)
+  fsutil::atomic_write_text_renamed(path, &contents).map_err(TaskFileWriteError::Write)
 }
 
 /// Why updating one key in a cron task file failed.

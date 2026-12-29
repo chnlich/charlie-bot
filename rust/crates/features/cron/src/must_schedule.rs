@@ -16,7 +16,7 @@ use std::path::Path;
 
 use anyhow::Context;
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_core::fsutil::atomic_write_text;
+use charliebot_core::fsutil::atomic_write_text_renamed;
 use charliebot_core::home::{cron_handlers_seen_path, state_dir};
 use charliebot_services::RuntimeHooks;
 use charliebot_services::hooks::FeatureContext;
@@ -86,7 +86,7 @@ fn record_named(registry: &RuntimeHooks, cfg: &CharlieBotConfig) -> Result<(), S
   let path = cron_handlers_seen_path(&cfg.charliebot_home);
   let text = serde_json::to_string_pretty(&recorded).map_err(|error| format!("{error:#}"))?;
   std::fs::create_dir_all(state_dir(&cfg.charliebot_home))
-    .and_then(|()| atomic_write_text(&path, &text))
+    .and_then(|()| atomic_write_text_renamed(&path, &text))
     .map_err(|error| format!("writing {}: {error}", path.display()))
 }
 

@@ -238,7 +238,7 @@ fn stem_run_id(stem: &Path) -> String {
 /// Replaces the run's `.json` atomically, through `fsutil::atomic_write_text`.
 fn write_parts(stem: &Path, parts: &Map<String, Value>) -> io::Result<()> {
   let text = Value::Object(parts.clone()).to_string();
-  fsutil::atomic_write_text(&with_kind(stem, "json"), &text)
+  fsutil::atomic_write_text_renamed(&with_kind(stem, "json"), &text)
 }
 
 /// The run's `.json` update through `update`: read and replaced under the caller's run lock.
@@ -260,7 +260,7 @@ fn write_run_wav(stem: &Path, pcm_bytes: &[u8]) -> io::Result<()> {
 
 /// The run's transcript, published atomically like the run's `.json` and WAV.
 fn write_transcript(stem: &Path, text: &str) -> io::Result<()> {
-  fsutil::atomic_write_text(&with_kind(stem, "txt"), text)
+  fsutil::atomic_write_text_renamed(&with_kind(stem, "txt"), text)
 }
 
 /// The startup report of one run, persisted as its `startup` part.

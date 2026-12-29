@@ -50,6 +50,9 @@
 #     the launch as settled.md (dev/improve/settled-items.sh), and review-task.sh gives it to every review.
 # It writes only ~/improve/<direction>/evidence/.
 #
+# A round starts only on an improve host with room (section 2): a five-minute load below 20 for decoupling, code_style,
+# dead_code and ux, below 10 for every other direction, and at least 25000 MiB of MemAvailable.
+#
 # Exit codes: the agent's exit code; 1 a local failure, such as a missing input file; 3 an ssh step to the improve host
 # failed: either the host asks for a login approval, or stderr quotes ssh's error, or the bound that ended the wait
 # when ssh printed nothing, or the reattach bound after a dropped connection; 4 the direction's clone is missing, is not
@@ -58,7 +61,7 @@
 # cannot be read; 7 a round dependency is missing or dev/improve differs from HEAD, and stderr
 # names it; 8 the member's login has less access-token life than a round needs, and stderr names the login and its
 # minutes left; 9 the round's runner ended with no status after a dropped connection, and stderr names the launch id;
-# 10 the improve host's five-minute load average is at or above the fixed threshold of 10 or its MemAvailable is
+# 10 the improve host's five-minute load average is at or above the direction's bound or its MemAvailable is
 # below the fixed floor of 25000 MiB, a host-capacity skip rather than a defect of the round's content, and stderr
 # names the host, each measured value that crossed its bound and that no round started.
 # Codes 4 to 8 and 10 start no agent and no scope, codes 7 and 8 send nothing to the host, and 10 sends only the
@@ -598,11 +601,13 @@ if (( preflight_status != 0 )); then
   fail_ssh_call 'preflight' "$preflight_output" "no answer within ${PREFLIGHT_SECONDS} s"
 fi
 
-# The host's capacity gates the round: its five-minute load average, the second field of /proc/loadavg, at the fixed
-# threshold of 10 or more, and its MemAvailable, the second field of the MemAvailable line of /proc/meminfo, below
+# The host's capacity gates the round: its five-minute load average, the second field of /proc/loadavg, at the bound of
+# the round's direction or more, and its MemAvailable, the second field of the MemAvailable line of /proc/meminfo, below
 # the fixed floor of 25000 MiB -- the round's 19G memory cap plus about 5 GB for the host's other work -- mean the
-# host has no room for a round, and the launch exits 10 before any input is sent. One ssh call reads both files. The
-# capacity owner set one bound for every direction and member, so each is a literal here, not a setting.
+# host has no room for a round, and the launch exits 10 before any input is sent. One ssh call reads both files. The load
+# bound is 20 for decoupling, code_style, dead_code and ux, which measure no time, and 10 for perf, every other
+# direction and a direction that cannot be read, which section 3 then reports. The bounds are literals here, not
+# settings.
 set +e
 capacity_output=$(timeout "$PREFLIGHT_SECONDS" "${SSH[@]}" -n "$REMOTE_HOST" 'cat /proc/loadavg /proc/meminfo' 2>&1)
 capacity_status=$?
@@ -622,29 +627,39 @@ fi
 if [[ ! $mem_available_kb =~ ^[0-9]+$ ]]; then
   fail_ssh_call 'preflight' "$capacity_output" 'the host printed no MemAvailable reading'
 fi
+# Use the same direction for admission and launch even if the cron task changes between them.
+# Defer a direction error until after the capacity check so a busy host still returns 10.
+load_bound=10
+if direction=$( { task_file=$(resolve_task_file) && resolve_direction "$task_file"; } 2>&1) &&
+    [[ $direction =~ ^[a-z][a-z0-9_]*$ ]]; then
+  case $direction in
+    decoupling | code_style | dead_code | ux) load_bound=20 ;;
+  esac
+else
+  direction_error=$direction
+  direction=
+fi
 load_skip=
 mem_skip=
-awk -v load5="$load5" 'BEGIN { exit !(load5 >= 10) }' && load_skip=1
+awk -v load5="$load5" -v bound="$load_bound" 'BEGIN { exit !(load5 >= bound) }' && load_skip=1
 # MemAvailable is in kB; the floor of 25000 MiB refuses every reading below it.
 mem_available_mib=$(awk -v kb="$mem_available_kb" 'BEGIN { printf "%d", kb / 1024 }')
 (( mem_available_mib < 25000 )) && mem_skip=1
 if [[ -n $load_skip && -n $mem_skip ]]; then
   fail 10 "capacity-skip: the improve host $REMOTE_HOST reports load5 $load5, at or above the fixed" \
-    "threshold 10, and MemAvailable $mem_available_mib MiB, below the fixed floor of 25000 MiB;" \
+    "threshold $load_bound, and MemAvailable $mem_available_mib MiB, below the fixed floor of 25000 MiB;" \
     "the round was not started"
 elif [[ -n $load_skip ]]; then
   fail 10 "capacity-skip: the improve host $REMOTE_HOST reports load5 $load5, at or above the fixed" \
-    "threshold 10; the round was not started"
+    "threshold $load_bound; the round was not started"
 elif [[ -n $mem_skip ]]; then
   fail 10 "capacity-skip: the improve host $REMOTE_HOST reports MemAvailable $mem_available_mib MiB," \
     "below the fixed floor of 25000 MiB; the round was not started"
 fi
 
 # ---------- 3. Direction ----------
-if ! task_file=$(resolve_task_file); then
-  exit 6
-fi
-if ! direction=$(resolve_direction "$task_file"); then
+if [[ -z $direction ]]; then
+  printf '%s\n' "$direction_error" >&2
   exit 6
 fi
 if ! round_merge=$(resolve_round_merge "$direction"); then

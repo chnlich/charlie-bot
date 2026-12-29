@@ -238,11 +238,12 @@ starts a round. An exit 8 moves the round to another pool
 member when the pool has one; an exit 7 does not.
 
 Right after the host answers the preflight's ssh check, the launch reads the host's five-minute load average and
-MemAvailable in one call, before it resolves the direction, builds the payload or starts the runner. A failed or
-unparseable read fails the preflight with exit 3. At a load of 10.00 or higher, or a MemAvailable below 25000 MiB, the
-launch exits 10 before anything beyond the preflight's reads reaches the host, and its one message names each value
-that crossed its bound — a host-capacity skip, not a defect, both bounds fixed for every direction and member — and a
-later launch runs the round once the host recovers.
+MemAvailable in one call, before it builds the payload or starts the runner. A failed or unparseable read fails the
+preflight with exit 3. The load bound is 20.00 for decoupling, code_style, dead_code and ux, and 10.00 for perf, every
+other direction and a direction that cannot be read. At a load at or above the bound, or a MemAvailable below 25000
+MiB, the launch exits 10 before anything beyond the preflight's reads reaches the host, and its one message names each
+value that crossed its bound — a host-capacity skip, not a defect — and a later launch runs the round once the host
+recovers.
 
 A round's processes run at `oom_score_adj` 500, so a host-wide OOM kill ends the round before the account's service
 managers; a raise that fails keeps the round from starting. Chromium sets the scores of its own processes, so a

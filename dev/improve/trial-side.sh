@@ -53,9 +53,9 @@
 # dev/improve/side-capacity.sh. At 10.00 or higher the side exits 10: stderr carries `capacity-skip`, the host's
 # hostname, the measured load5, the fixed threshold 10 and that the measurement side was not started, and no lock,
 # record, trial, server or browser work starts. A load that cannot be read or parsed exits 3 as a preflight failure,
-# distinct from the capacity skip. The threshold is the fixed 10 of the round launch's capacity gate; no setting
-# names it. Both exits come before the side record, so no record holds them. Below 10 the side proceeds unchanged,
-# and a serve side that is no perf measurement never reads the load.
+# distinct from the capacity skip. The threshold is 10 for every direction; no setting names it. Both exits come
+# before the side record, so no record holds them. Below 10 the side proceeds unchanged, and a serve side that is no
+# perf measurement never reads the load.
 #
 # IMPROVE_TRIAL_USE_LOCK chooses whether the side holds the host's bench lock around its command. 1, the default,
 # holds the lock: the side waits at most IMPROVE_TRIAL_LOCK_WAIT_SECONDS (default 900, the round's 15 minutes) for

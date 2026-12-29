@@ -1,5 +1,5 @@
 //! The improve host's load gate of dev/improve/remote-launch.sh: the round preflight reads the host's
-//! five-minute load average after the host answers ssh, and at the fixed threshold of 10 the launch exits 10
+//! five-minute load average after the host answers ssh, and at the direction's bound the launch exits 10
 //! before any round input is sent.
 
 use super::*;
@@ -19,7 +19,7 @@ pub(crate) fn assert_stopped_at_preflight(world: &World) {
 }
 
 /// A host whose five-minute load average meets the gate: the launch exits 10, and its stderr names the host,
-/// the measured load5, the fixed threshold and that the round was not started — a capacity skip a line session
+/// the measured load5, the bound and that the round was not started — a capacity skip a line session
 /// can classify without reading the code.
 #[test]
 #[ignore = "integration"]
@@ -34,6 +34,44 @@ fn a_host_at_the_load_threshold_exits_10_and_sends_no_round_input() {
     assert!(text.contains(needle), "the refusal does not name {needle}: {text}");
   }
   assert_stopped_at_preflight(&world);
+}
+
+/// The directions that measure no time start below a load5 of 20 and are refused from 20 on.
+#[test]
+#[ignore = "integration"]
+fn a_direction_that_measures_no_time_is_bounded_at_20() {
+  for direction in ["decoupling", "code_style", "dead_code", "ux"] {
+    let world = World::new_with_direction(direction);
+    let mut env = world.env();
+    env.insert("FAKE_REMOTE_LOADAVG".to_string(), "1.00 20.00 8.00 3/512 9876".to_string());
+    let run = world.run(&env);
+    assert_eq!(run.code, 10, "{direction}: {}", run.describe());
+    assert!(stderr(&run).contains("threshold 20"), "{direction}: {}", run.describe());
+    assert_stopped_at_preflight(&world);
+
+    env.insert("FAKE_REMOTE_LOADAVG".to_string(), "1.00 19.99 8.00 3/512 9876".to_string());
+    let run = world.run(&env);
+    assert_eq!(run.code, 0, "{direction}: {}", run.describe());
+    assert!(world.claude_ran(), "{direction} started no agent:\n{}", run.describe());
+  }
+}
+
+/// perf, and a launch whose direction cannot be read, are refused from a load5 of 10 on.
+#[test]
+#[ignore = "integration"]
+fn perf_and_an_unreadable_direction_are_bounded_at_10() {
+  let world = World::new_with_direction("perf");
+  let mut env = world.env();
+  env.insert("FAKE_REMOTE_LOADAVG".to_string(), "1.00 10.00 8.00 3/512 9876".to_string());
+  for session in [None, Some("session-without-metadata")] {
+    if let Some(session) = session {
+      env.insert("CHARLIEBOT_SESSION_ID".to_string(), session.to_string());
+    }
+    let run = world.run(&env);
+    assert_eq!(run.code, 10, "{session:?}: {}", run.describe());
+    assert!(stderr(&run).contains("threshold 10"), "{session:?}: {}", run.describe());
+    assert_stopped_at_preflight(&world);
+  }
 }
 
 /// A load average the launcher cannot parse fails the preflight with exit 3, as an unanswered ssh call does,

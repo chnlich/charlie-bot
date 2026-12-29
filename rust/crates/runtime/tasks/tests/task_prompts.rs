@@ -18,18 +18,17 @@ use charliebot_services::RuntimeHooks;
 use charliebot_store::metadata::{
   ColdReadSpec, SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType,
 };
-use charliebot_store::run_records::SNAPSHOT_FILENAME;
 use charliebot_store::{
-  CreateTask, EmptyRuntimeEventHooks, PatchTask, RunRecord, Store, StoreHooks, TaskCaller,
+  CreateTask, EmptyRuntimeEventHooks, PatchTask, Store, StoreHooks, TaskCaller,
 };
 use charliebot_tasks::prompts::{
   CoherentSnapshot, PARENT_GOAL_LABEL, PromptEnv, PromptSnapshot, RuleInputs, SessionGoals,
   assemble_coherent_snapshot, assemble_snapshot, build_segments, capture_prompt_chain,
-  capture_session_goals, prompt_task_type, read_run_context, resolve_launch_overlay,
+  capture_session_goals, prompt_task_type, resolve_launch_overlay,
 };
 use charliebot_tasks::review_text;
 use charliebot_tasks::spawner_prompt::{SHARED_RULES_SECTION, WORKER_RUNTIME_GUARDS_SECTION};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, json};
 use tempfile::TempDir;
 
 const BACKEND_ID: &str = "golden";
@@ -989,100 +988,6 @@ async fn assemble_overlay(
   assemble_coherent_snapshot(&harness.store, &harness.env(), meta, "manager_turn", &option)
     .await
     .expect("the snapshot assembles")
-}
-
-/// Registers a run pinned to `task_spec` under the control lock, the way the launch path does.
-async fn register_run(harness: &Harness, session_id: &str, run_id: &str, task_spec: Option<&str>) {
-  let run: RunRecord =
-    serde_json::from_value(json!({"id": run_id, "session_id": session_id, "kind": "work"}))
-      .expect("a run record");
-  let guard = harness.store.control_lock().await;
-  harness
-    .store
-    .register_run_locked(&guard, session_id, run, task_spec)
-    .await
-    .expect("the run registers");
-}
-
-async fn record_snapshot_ref(harness: &Harness, session_id: &str, run_id: &str, path: &Path) {
-  let fields: Map<String, Value> = json!({"prompt_snapshot_ref": path.display().to_string()})
-    .as_object()
-    .cloned()
-    .expect("an object");
-  harness
-    .store
-    .record_observation(session_id, run_id, fields)
-    .await
-    .expect("the snapshot ref records");
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn run_context_returns_the_stored_snapshot() {
-  let mut harness = Harness::new();
-  let tree = harness.tree().await;
-  harness.set_refs(&tree.root, Some("the root subtree rule"), None).await;
-  register_run(&harness, &tree.worker1, "ctx-run", Some("pinned spec")).await;
-  let snapshot = harness.snapshot_for(&tree.worker1, "work").await;
-  let path = harness.store.run_dir(&tree.worker1, "ctx-run").join(SNAPSHOT_FILENAME);
-  fs::create_dir_all(path.parent().expect("run directory")).expect("run directory");
-  fs::write(&path, serde_json::to_string_pretty(&snapshot.to_json_dict()).expect("json"))
-    .expect("snapshot writes");
-  record_snapshot_ref(&harness, &tree.worker1, "ctx-run", &path).await;
-
-  let run = harness
-    .store
-    .read_run_sync(&tree.worker1, "ctx-run")
-    .expect("run reads")
-    .expect("the run exists");
-  let payload =
-    read_run_context(&harness.store, &tree.worker1, "ctx-run").expect("the context reads");
-  assert_eq!(payload["mode"], "historical");
-  assert_eq!(payload["snapshot"]["prompt_hash"], json!(snapshot.prompt_hash()));
-  assert_eq!(payload["snapshot"]["char_count"], json!(snapshot.char_count()));
-  assert!(payload.get("legacy_prompt").is_none());
-  assert_eq!(payload["task_spec"], json!({"ref": run.task_spec_ref, "sha256": run.task_spec_hash}));
-  let logs: Vec<&str> =
-    payload["logs"].as_object().expect("logs").keys().map(String::as_str).collect();
-  assert_eq!(logs, ["raw_log_ref", "events_ref", "result_ref"]);
-  assert_eq!(
-    read_run_context(&harness.store, &tree.worker1, "ctx-run").expect("reads again"),
-    payload
-  );
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn corrupt_new_snapshot_is_an_error() {
-  let harness = Harness::new();
-  let tree = harness.tree().await;
-  register_run(&harness, &tree.worker1, "corrupt-snapshot", None).await;
-  let path = harness.store.run_dir(&tree.worker1, "corrupt-snapshot").join(SNAPSHOT_FILENAME);
-  fs::create_dir_all(path.parent().expect("run directory")).expect("run directory");
-  fs::write(&path, "not json at all").expect("snapshot writes");
-  record_snapshot_ref(&harness, &tree.worker1, "corrupt-snapshot", &path).await;
-
-  let error = read_run_context(&harness.store, &tree.worker1, "corrupt-snapshot")
-    .expect_err("a corrupt snapshot fails");
-  assert_eq!(error.status, 500);
-  assert_eq!(
-    error.detail,
-    format!(
-      "stored prompt snapshot unreadable at {}: expected ident at line 1 column 2",
-      path.display()
-    )
-  );
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn unknown_run_is_a_404_with_the_task_text() {
-  let harness = Harness::new();
-  let tree = harness.tree().await;
-  let error =
-    read_run_context(&harness.store, &tree.worker1, "no-such-run").expect_err("the run is missing");
-  assert_eq!(error.status, 404);
-  assert_eq!(error.detail, format!("run no-such-run not found in task {}", tree.worker1));
 }
 
 /// The goal block of a snapshot: the last block, when it carries a goal source.

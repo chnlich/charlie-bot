@@ -22,7 +22,7 @@ use crate::listing::page_rows::{
 /// A sidebar listing's column text and its kept compressed form.
 ///
 /// The Workspace filter refetches the listing on every session or task-tree change, and the page already carries the
-/// same rows in the column form [`active_page_json_text`] writes. The compact response serves that text in place of a
+/// same rows in the column form [`active_page_json_text_timed`] writes. The compact response serves that text in place of a
 /// row array. The row texts it joins are the page's own fields, so the sidebar decodes it with the same
 /// `expandSessionColumns` the page's inline listing takes. Its compression memo reuses the previous body while the text
 /// keeps its allocation, and the row memo re-renders only the rows a corpus change moved.

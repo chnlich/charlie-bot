@@ -80,7 +80,7 @@ async fn bound_round_child_metadata_visible_at_launch() {
   let guard = features.store.control_lock().await;
   let child = features
     .store
-    .create_task_locked(
+    .create_prepared_task_locked(
       &guard,
       CreateTask {
         request_id: round_request.to_string(),
@@ -94,6 +94,7 @@ async fn bound_round_child_metadata_visible_at_launch() {
       },
       TaskCaller::Agent { session_id: parent.id.clone() },
       Map::new(),
+      None,
     )
     .await
     .unwrap();

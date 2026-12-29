@@ -16,7 +16,7 @@ use charliebot_services::hooks::FeatureContext;
 use charliebot_store::boot_proof::{BootProof, SkipProofRow};
 use charliebot_store::metadata::UtcDateTime;
 
-use super::replay::replay_followups_with_records;
+use super::replay::replay_followups;
 use super::shared::{NodePassTimer, PassCounters, PassSteps, StepTotals, blocking_batch};
 use crate::execution::{TaskExecutionAdapter, is_out_of_space_error};
 
@@ -332,7 +332,7 @@ pub(crate) async fn reconcile_node_launch(
   let run_records = features.store.list_run_records_sync(session_id)?;
   steps.end("list_run_records");
   // The replay takes the startup stop, so a stop request ends it.
-  replay_followups_with_records(
+  replay_followups(
     features,
     adapter,
     session_id,

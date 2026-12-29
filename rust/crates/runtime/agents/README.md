@@ -20,7 +20,7 @@ This crate owns the process transport below the agent backends and the launch ma
 - `identity::is_run_alive`, `identity::is_same_process`
 - `identity::ProcessStat` and its fields, `read_pid_stat`, `read_host_boot_time`
 - `kill::KILL_ESCALATION_GRACE`, `KILL_ESCALATION_POLL`
-- `kill::kill_process_group`, `kill_group_escalating`, `wait_or_kill_group`
+- `kill::kill_process_group`, `kill_group_escalating`
 - `kill::terminate_child`
 - `kill::detach`
 - `recovery::TypeLineFilter`, `TypeLineFilter::new`
@@ -32,7 +32,7 @@ This crate owns the process transport below the agent backends and the launch ma
 - `spawn::ChildStdin`, `SpawnSetup`, and `spawn_with_setup`. Parent-side setup sets nice to 10; child-side turn-tree setup raises nice by 10.
 - `spawn::spawn_raw_log`, `spawn_one_shot`. Parent-death children use a process-lifetime spawner thread; children without that signal use Tokio's blocking pool.
 - `spawn::pin_identity_and_on_spawn`
-- `spawn::iter_ndjson_events`
+- `spawn::parse_backend_line`
 - `spawn::STDERR_TAIL_BYTES`
 - `AgentBaseEnvironment` and its `values` field
 - `agent_environment`, `from_process_environment`, and the root `build_backend` export

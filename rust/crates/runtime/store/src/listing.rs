@@ -1,7 +1,5 @@
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::io::ErrorKind;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
@@ -29,15 +27,6 @@ pub struct SharedSubtreeRoots {
   pub sequence: Arc<HashMap<String, String>>,
   /// View subtree membership, mapped by view name and session id to the view root.
   pub views: Arc<HashMap<String, HashMap<String, String>>>,
-}
-
-/// One unvalidated metadata file from the raw read-only corpus scan.
-#[derive(Clone, Debug)]
-pub struct RawMetadata {
-  /// Session directory name.
-  pub session_id: String,
-  /// Parsed JSON object as stored.
-  pub value: Value,
 }
 
 /// One archived-session listing page.
@@ -340,44 +329,6 @@ impl Store {
       views: Arc::clone(&views),
     });
     Ok(SharedSubtreeRoots { sequence, views })
-  }
-
-  /// Scan every `sessions/*/metadata.json` file as raw JSON, including archived sessions.
-  pub fn raw_metadata_scan(&self) -> StoreResult<Vec<RawMetadata>> {
-    let root = self.cfg.sessions_dir();
-    let entries = match fs::read_dir(&root) {
-      Ok(entries) => entries,
-      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-      Err(error) => return Err(crate::path_error(&root, error)),
-    };
-    let mut rows = Vec::new();
-    for entry in entries {
-      let entry = entry.map_err(|error| crate::path_error(&root, error))?;
-      if !entry.file_type().map_err(|error| crate::path_error(&entry.path(), error))?.is_dir() {
-        continue;
-      }
-      let session_id = entry.file_name().to_string_lossy().into_owned();
-      let path = crate::layout::metadata_path(&entry.path());
-      let raw = match crate::metadata::read_metadata_text(&path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == ErrorKind::NotFound => continue,
-        // A missing or unreadable or malformed file logs at debug level and drops out of the
-        // scan. The metadata JSON read reports its log event and answers None in the same way.
-        Err(error) => {
-          tracing::debug!(path = %path.display(), error = %error, "metadata_raw_scan_read_failed");
-          continue;
-        }
-      };
-      let value = match crate::metadata::decode_metadata(&raw) {
-        Ok(value) => value,
-        Err(error) => {
-          tracing::debug!(path = %path.display(), error = %error, "metadata_raw_scan_parse_skip");
-          continue;
-        }
-      };
-      rows.push(RawMetadata { session_id, value });
-    }
-    Ok(rows)
   }
 
   /// Return one archived-session page and group counts over the complete archived set.
@@ -984,18 +935,6 @@ mod tests {
     let error = store.get_session("corrupt").await.unwrap_err().to_string();
     assert!(error.contains(corrupt_path.to_str().unwrap()), "{error}");
     assert!(store.read_metadata_fresh("corrupt").is_err());
-
-    let mut raw: Vec<(String, String)> = store
-      .raw_metadata_scan()
-      .unwrap()
-      .into_iter()
-      .map(|row| (row.session_id, row.value["name"].as_str().unwrap().to_string()))
-      .collect();
-    raw.sort();
-    assert_eq!(
-      raw,
-      [("good-a".to_string(), "good-a".to_string()), ("good-b".to_string(), "good-b".to_string())]
-    );
   }
 
   /// A single-session read of a profile-less metadata file fails loudly, naming the file and restore command.

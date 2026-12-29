@@ -58,7 +58,13 @@ fn path_lists_keep_notes_and_whole_names() {
     assert_eq!(delegate_sources::normalize(&text, None, &[dir]).unwrap(), text);
     assert!(text.starts_with(&format!("## Source Files\n- {}\n", expected.display())));
     assert_eq!(text.contains("note"), entry.contains("note"));
-    delegate_sources::check_source_files(&text, None, &[dir]).unwrap();
+    delegate_sources::check_source_files(
+      &text,
+      None,
+      &[dir],
+      &mut delegate_sources::Refs::default(),
+    )
+    .unwrap();
     charliebot_tasks::expected_outputs::validate_with_allowed(&text, None, &[dir]).unwrap();
     assert_eq!(
       charliebot_tasks::expected_outputs::parse(&text).unwrap().unwrap(),
@@ -172,7 +178,13 @@ fn source_files_resolve_against_the_task_repository() {
   for source in ["src/code.rs", "topic:src/code.rs", "`topic:src/code.rs` (note)"] {
     let text =
       delegate_sources::normalize(&spec(Path::new(source)), target, &[tmp.path()]).unwrap();
-    delegate_sources::check_source_files(&text, target, &[tmp.path()]).unwrap();
+    delegate_sources::check_source_files(
+      &text,
+      target,
+      &[tmp.path()],
+      &mut delegate_sources::Refs::default(),
+    )
+    .unwrap();
   }
   for source in ["../repo/src/code.rs", "host:src/code.rs", "topic:missing", "topic:/src/code.rs"] {
     assert!(delegate_sources::normalize(&spec(Path::new(source)), target, &[tmp.path()]).is_err());
@@ -211,8 +223,14 @@ fn source_files_resolve_against_the_task_repository() {
       spec(Path::new("src/code.rs"))
     );
     validate_task_spec_markdown(&task, StoreTaskType::Implement.as_str()).unwrap();
-    let message =
-      delegate_sources::check_source_files(&task, target, &[tmp.path()]).unwrap_err().to_string();
+    let message = delegate_sources::check_source_files(
+      &task,
+      target,
+      &[tmp.path()],
+      &mut delegate_sources::Refs::default(),
+    )
+    .unwrap_err()
+    .to_string();
     assert!(message.contains(copy.to_str().unwrap()), "{message}");
     assert!(message.contains("src/code.rs"), "{message}");
   }
@@ -253,18 +271,35 @@ fn source_files_resolve_against_the_task_repository() {
   assert!(normalize(Path::new("src/other.rs")).is_ok());
   let host_file = tmp.path().join("LESSONS.md");
   fs::write(&host_file, "reference").unwrap();
-  delegate_sources::check_source_files(&spec(&host_file), target, &[tmp.path()]).unwrap();
+  delegate_sources::check_source_files(
+    &spec(&host_file),
+    target,
+    &[tmp.path()],
+    &mut delegate_sources::Refs::default(),
+  )
+  .unwrap();
   let body_path =
     SOURCE_FILES_SPEC.replace("## Source Files\n", "## Source Files\n- (none)\n").replace(
       "## Required Behavior\n",
       &format!("## Required Behavior\n- {}\n", clone.join("src/code.rs").display()),
     );
-  delegate_sources::check_source_files(&body_path, target, &[tmp.path()]).unwrap();
+  delegate_sources::check_source_files(
+    &body_path,
+    target,
+    &[tmp.path()],
+    &mut delegate_sources::Refs::default(),
+  )
+  .unwrap();
   validate_task_spec_markdown(&spec(&clone.join("src/code.rs")), StoreTaskType::Implement.as_str())
     .unwrap();
   git(&clone, &["remote", "remove", "origin"]);
-  delegate_sources::check_source_files(&spec(&clone.join("src/code.rs")), target, &[tmp.path()])
-    .unwrap();
+  delegate_sources::check_source_files(
+    &spec(&clone.join("src/code.rs")),
+    target,
+    &[tmp.path()],
+    &mut delegate_sources::Refs::default(),
+  )
+  .unwrap();
 }
 
 #[test]

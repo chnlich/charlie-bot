@@ -522,7 +522,7 @@ async fn run_delegation(
     return delegate_error_response(error.into());
   }
   lap("push_check");
-  // The child task's id as `create_task_locked` derives it, which keys the child's pending hold at its dispatch.
+  // The child task's id as `create_prepared_task_locked` derives it, which keys the child's pending hold at its dispatch.
   let child_session_id =
     control_events::stable_task_id(Some(&request.session_id), &delegate_request_id(&request));
   // A replay returns the child it already created, wherever the base branch has moved since.

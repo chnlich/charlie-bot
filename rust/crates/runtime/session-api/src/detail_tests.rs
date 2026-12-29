@@ -501,7 +501,7 @@ async fn a_page_bootstrap_keeps_its_text_until_an_event_moves_the_projection() {
   let cfg = features.config.get().expect("the test config loads");
   let page_bootstrap_text = |memo: &PageBootstrapMemo| {
     let live = live_state(&handles.usage, &features, &meta).unwrap();
-    page_bootstrap(memo, &features.store, &features.hooks, &cfg, &meta, &live).unwrap()
+    page_bootstrap_timed(memo, &features.store, &features.hooks, &cfg, &meta, &live, None).unwrap()
   };
 
   let first = page_bootstrap_text(&memo);
@@ -548,7 +548,7 @@ async fn a_page_bootstrap_keeps_the_sessions_it_served_before() {
   let cfg = features.config.get().expect("the test config loads");
   let served = |session: &SessionMetadata| {
     let live = live_state(&handles.usage, &features, session).unwrap();
-    page_bootstrap(&memo, &features.store, &features.hooks, &cfg, session, &live)
+    page_bootstrap_timed(&memo, &features.store, &features.hooks, &cfg, session, &live, None)
   };
 
   let first_a = served(&first).unwrap();

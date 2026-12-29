@@ -19,16 +19,6 @@ pub struct MessageProvenance {
   pub from_session_name: String,
 }
 
-/// The persisted event for a scheduled-trigger self-wake.
-pub fn build_scheduled_trigger_event(content: &str) -> ChatEvent {
-  json!({
-    "type": event_types::SCHEDULED_TRIGGER,
-    "content": content,
-    "timestamp": charliebot_core::timefmt::utc_now_iso(),
-  })
-  .into()
-}
-
 /// The persisted event for a message relayed from another session.
 pub fn build_agent_message_event(text: &str, provenance: MessageProvenance) -> ChatEvent {
   json!({
@@ -166,15 +156,6 @@ mod tests {
     assert_eq!(event["from_session_name"].as_str(), Some("Survey"));
     assert!(event["timestamp"].as_str().is_some());
     assert_eq!(event.as_object().unwrap().len(), 5);
-  }
-
-  #[test]
-  fn scheduled_trigger_event_has_no_user_attachment_fields() {
-    let event = build_scheduled_trigger_event("wake for the due digest");
-    assert_eq!(event["type"].as_str(), Some("scheduled_trigger"));
-    assert_eq!(event["content"].as_str(), Some("wake for the due digest"));
-    assert!(event["timestamp"].as_str().is_some());
-    assert_eq!(event.as_object().unwrap().len(), 3);
   }
 
   #[tokio::test]

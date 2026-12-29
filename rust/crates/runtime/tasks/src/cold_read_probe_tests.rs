@@ -34,7 +34,7 @@ use serde_yaml::Mapping;
 
 use super::cold_read_probe_failure::is_standalone_quota_error;
 use super::*;
-use charliebot_agents::provider_refusal::{reset_duration as parse_reset_duration, resets_at};
+use charliebot_agents::provider_refusal::{reset_duration_span, resets_at};
 use charliebot_agents::slot_selector::SelectionContext;
 
 /// A backend whose one-shot answers with `message` as an error; nothing starts a process.
@@ -619,6 +619,11 @@ async fn a_cold_read_attempt_still_runs_to_its_60_second_limit() {
   assert_eq!(started.elapsed(), 2 * PROBE_TIMEOUT);
 }
 
+/// The duration `text` states, without its trailing text.
+fn parse_reset_duration(text: &str) -> Option<Duration> {
+  reset_duration_span(text).map(|(duration, _)| duration)
+}
+
 #[test]
 fn reset_duration_parser_reads_provider_formats() {
   let examples = [
@@ -644,7 +649,7 @@ fn reset_duration_parser_reads_provider_formats() {
 fn reset_duration_parser_rejects_missing_invalid_and_zero_values() {
   for text in ["no reset time", "Resets in 3w", "Resets in 0s", "Resets in 1h5q", "Resets in 1m2h"]
   {
-    assert_eq!(parse_reset_duration(text), None, "{text}");
+    assert_eq!(resets_at(text, UtcDateTime::now()), None, "{text}");
   }
 }
 

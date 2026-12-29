@@ -248,8 +248,8 @@ mod replay;
 mod retry;
 mod shared;
 
+pub use replay::replay_followups;
 use replay::{reattach_hold, resume_run_checked};
-pub use replay::{replay_followups, replay_owes_review};
 use shared::{
   NodePassTimer, PassSteps, SessionTimer, StepTotals, blocking_batch, controller_for_sequence,
   reconcile_node_until_stopped,
@@ -762,20 +762,9 @@ fn examine_session_dir(
 
 /// One node's pass (`task_execution._reconcile_node`). `is_driven` marks the runs this process
 /// already drives: the end-landing retry passes it so that steps 1 and 2 never start a second
-/// driver, and the boot pass passes None.
+/// driver, and the boot pass passes None. Under `stop`, the state steps end at a stop request and
+/// leave a session that another home launched alone, as the boot walk does.
 pub async fn reconcile_node(
-  features: &Arc<FeatureContext>,
-  adapter: &TaskExecutionAdapter,
-  session_id: &str,
-  counters: &mut PassCounters,
-  is_driven: Option<&(dyn Fn(&RunRecord) -> bool + Sync)>,
-) -> anyhow::Result<()> {
-  node_pass(features, adapter, session_id, counters, is_driven, None).await
-}
-
-/// [`reconcile_node`] under `stop`: the state steps then end at a stop request, and leave a session
-/// that another home launched alone, as the boot walk does.
-async fn node_pass(
   features: &Arc<FeatureContext>,
   adapter: &TaskExecutionAdapter,
   session_id: &str,

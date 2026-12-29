@@ -148,6 +148,9 @@ impl Fixture {
       &self.tasks.adapter,
       &self.worker.id,
       &mut PassCounters::default(),
+      &self.tasks.features.store.list_run_records_sync(&self.worker.id).unwrap(),
+      None,
+      None,
     )
     .await
     .unwrap();

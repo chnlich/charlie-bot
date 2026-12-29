@@ -953,14 +953,22 @@ async fn prompt_facts_are_idempotent_and_elone_rebind_copies_cron_fields() {
   let new = create_node(&store, "new", None, TaskProfile::Manager).await;
   let ref_a = store.store_prompt_body("synthetic rule\n").unwrap();
   let ref_b = store.store_prompt_body("replacement rule\n").unwrap();
+  let ensure_fact = async |metadata: &SessionMetadata| {
+    let guard = store.control_lock().await;
+    store
+      .ensure_prompt_changed_fact_locked(&guard, &source.id, metadata, PromptScope::Node)
+      .await
+      .unwrap();
+    guard.release().await.unwrap();
+  };
   let mut metadata = source.clone();
   metadata.node_prompt_ref = Some(ref_a.clone());
-  store.ensure_prompt_changed_fact(&source.id, &metadata, PromptScope::Node).await.unwrap();
+  ensure_fact(&metadata).await;
   let first_len = store.load_chat_events_sync(&source.id).unwrap().len();
-  store.ensure_prompt_changed_fact(&source.id, &metadata, PromptScope::Node).await.unwrap();
+  ensure_fact(&metadata).await;
   assert_eq!(store.load_chat_events_sync(&source.id).unwrap().len(), first_len);
   metadata.node_prompt_ref = Some(ref_b.clone());
-  store.ensure_prompt_changed_fact(&source.id, &metadata, PromptScope::Node).await.unwrap();
+  ensure_fact(&metadata).await;
   let prompts: Vec<_> = store
     .load_chat_events_sync(&source.id)
     .unwrap()

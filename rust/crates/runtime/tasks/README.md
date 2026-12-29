@@ -187,7 +187,6 @@ task. It then cancels the queue's consumers: a turn whose record is durable deta
 - `recovery::reconcile_task_tree`
 - `recovery::reconcile_node`
 - `recovery::replay::replay_followups` (private; re-exported as `recovery::replay_followups`)
-- `recovery::replay::replay_owes_review` (re-exported as `recovery::replay_owes_review`)
 - `recovery::closed_task_stop_request_id`
 - `recovery::resume_run` (private `recovery::replay::resume_run_checked`, `recovery::replay::enqueue_manager_resume`)
 - `recovery::replay::repair_end_metadata`
@@ -281,13 +280,11 @@ Behavior notes:
 ## Prompt assembly
 
 `prompts` assembles the managed instructions of every agent run. For the same sources it produces the same blocks,
-`prompt_hash` and `char_count` as the server it replaced. The two exports below are the entry points for the launch path
-and the run-context read. On this branch neither has a caller outside `tests/task_prompts.rs`.
+`prompt_hash` and `char_count` as the server it replaced. The export below is the entry point for the launch path.
 
 | Export | Signature |
 | --- | --- |
 | `prompts::assemble_coherent_snapshot` | `async fn(store: &Store, env: &PromptEnv<'_>, meta: &SessionMetadata, kind: &str, option: &BackendOption) -> anyhow::Result<CoherentSnapshot>`, where `CoherentSnapshot { snapshot, overlay_error, declared }` |
-| `prompts::read_run_context` | `fn(store: &Store, session_id: &str, run_id: &str) -> Result<serde_json::Value, ContextReadError>`, where `ContextReadError { status: u16, detail: String }` carries 404 or 500 |
 
 `PromptEnv { cfg, registry, checkout }` gathers the inputs of one assembly. `checkout` is `charliebot_core::RepoRoot`,
 the validated checkout root held in typed startup state.
@@ -317,7 +314,6 @@ the validated checkout root held in typed startup state.
 - `prompts::resolve_launch_overlay`
 - `prompts::capture_prompt_chain`
 - `prompts::assemble_coherent_snapshot`, `prompts::CoherentSnapshot`
-- `prompts::read_run_context`, `prompts::ContextReadError`
 - `prompts::render_session_info`
 - `prompts::binding_intro`
 - `prompts::render_worktree_bindings`

@@ -5,7 +5,6 @@ use charliebot_core::proc_identity;
 use charliebot_core::proc_identity::PidStatError;
 use charliebot_core::process_home;
 use charliebot_core::runtime_signal;
-use std::future::Future;
 use std::io;
 use std::path::Path;
 use std::time::Duration;
@@ -14,9 +13,7 @@ use anyhow::Context;
 use nix::errno::Errno;
 use nix::sys::signal::{self, Signal};
 use nix::unistd::{self, Pid};
-use tokio::task::JoinHandle;
 use tokio::time::Instant;
-use tokio::time::error::Elapsed;
 
 use super::identity::{self, ProcessIdentity};
 
@@ -211,45 +208,9 @@ where
   }
 }
 
-/// Await a future and cancel its stderr task on every exit. A timeout kills the process group first.
-pub async fn wait_or_kill_group<F, T, U>(
-  future: F,
-  timeout: Option<Duration>,
-  pid: u32,
-  stderr_task: JoinHandle<U>,
-) -> Result<T, Elapsed>
-where
-  F: Future<Output = T>,
-{
-  let result = match timeout {
-    Some(limit) => match tokio::time::timeout(limit, future).await {
-      Ok(value) => Ok(value),
-      Err(error) => {
-        kill_process_group(pid, Signal::SIGKILL);
-        Err(error)
-      }
-    },
-    None => Ok(future.await),
-  };
-  stderr_task.abort();
-  if let Err(error) = stderr_task.await
-    && !error.is_cancelled()
-  {
-    tracing::warn!(target: AGENTS_LOG_TARGET, pid, error = %error, "backend_stderr_stream_cancel_failed");
-  }
-  result
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
-
-  #[tokio::test]
-  async fn wait_without_a_limit_returns_and_cancels_stderr() {
-    let stderr = tokio::spawn(async { tokio::time::sleep(Duration::from_secs(60)).await });
-    let result = wait_or_kill_group(async { "done" }, None, 1, stderr).await.unwrap();
-    assert_eq!(result, "done");
-  }
 
   #[test]
   #[ignore = "integration"]

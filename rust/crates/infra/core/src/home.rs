@@ -99,11 +99,6 @@ pub fn server_logs_dir(home: &Path) -> PathBuf {
   home.join(SERVER_LOGS_DIR_NAME)
 }
 
-/// The published files under the profile home.
-pub fn publish_dir(home: &Path) -> PathBuf {
-  home.join(PUBLISH_DIR_NAME)
-}
-
 /// The directory under the profile home that holds the immutable rule bodies, one `<sha256>.md` per body.
 pub const PROMPT_BODIES_DIR_NAME: &str = "prompt_bodies";
 
@@ -334,7 +329,6 @@ mod tests {
       Path::new("/synthetic/user/tools/charliebot-releases")
     );
     assert_eq!(release_logs_dir(profile), Path::new("/synthetic/profile/logs/release"));
-    assert_eq!(publish_dir(profile), Path::new("/synthetic/profile/publish"));
   }
 
   #[test]

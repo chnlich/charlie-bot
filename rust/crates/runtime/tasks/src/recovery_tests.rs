@@ -1,6 +1,4 @@
-use super::replay::{
-  replay_followups_with_records, replay_review_facts_until, resume_spawn_callback,
-};
+use super::replay::{replay_followups, replay_review_facts_until, resume_spawn_callback};
 use super::retry::{
   Attempt, DRIVEN_RUN_RELEASE_POLL_INTERVAL, retry_until_settled, wait_for_triggering_run_release,
 };
@@ -76,22 +74,27 @@ fn run(id: &str, kind: RunKind, started_at: Option<&str>) -> RunRecord {
   }
 }
 
+/// The review index's answer for one run of `runs`.
+fn owes_review(task_open: bool, runs: &[RunRecord], run: &RunRecord) -> bool {
+  replay_review_facts_until(runs, &mut || false).unwrap().owes_review(task_open, run)
+}
+
 #[test]
 fn a_review_is_owed_only_to_the_newest_unfollowed_work_run_of_an_open_task() {
   let older = run("older", RunKind::Work, Some("2026-10-18T10:00:00Z"));
   let newest = run("newest", RunKind::Work, Some("2026-10-18T11:00:00Z"));
   let runs = [older.clone(), newest.clone()];
-  assert!(replay_owes_review(true, &runs, &newest));
-  assert!(!replay_owes_review(true, &runs, &older));
-  assert!(!replay_owes_review(false, &runs, &newest), "a closed task owes no review");
+  assert!(owes_review(true, &runs, &newest));
+  assert!(!owes_review(true, &runs, &older));
+  assert!(!owes_review(false, &runs, &newest), "a closed task owes no review");
 }
 
 #[test]
 fn a_work_run_with_a_reservation_and_no_start_time_counts_as_a_follower() {
   let reserved = run("reserved", RunKind::Work, None);
   let finished = run("finished", RunKind::Work, Some("2026-10-18T10:00:00Z"));
-  assert!(!replay_owes_review(true, &[reserved.clone(), finished.clone()], &finished));
-  assert!(!replay_owes_review(true, &[reserved.clone(), finished], &reserved));
+  assert!(!owes_review(true, &[reserved.clone(), finished.clone()], &finished));
+  assert!(!owes_review(true, &[reserved.clone(), finished], &reserved));
 }
 
 #[test]
@@ -213,12 +216,10 @@ fn replay_review_index_answers_all_runs_after_one_scan() {
   .unwrap();
 
   assert_eq!(checks, 7, "both review scans check each run and the end of each scan");
-  for run in &runs {
-    assert_eq!(facts.owes_review(true, run), replay_owes_review(true, &runs, run));
-    assert_eq!(facts.owes_review(false, run), replay_owes_review(false, &runs, run));
-  }
+  assert_eq!(runs.each_ref().map(|run| facts.owes_review(true, run)), [false, true, true]);
+  assert_eq!(runs.each_ref().map(|run| facts.owes_review(false, run)), [false; 3]);
   let outside = run("outside", RunKind::Work, Some("2026-10-18T11:30:00Z"));
-  assert_eq!(facts.owes_review(true, &outside), replay_owes_review(true, &runs, &outside));
+  assert!(facts.owes_review(true, &outside));
 
   let duplicate_ids = [
     run("same", RunKind::Work, Some("2026-10-18T10:00:00Z")),
@@ -226,9 +227,10 @@ fn replay_review_index_answers_all_runs_after_one_scan() {
     run("other", RunKind::Work, Some("2026-10-18T11:00:00Z")),
   ];
   let facts = replay_review_facts_until(&duplicate_ids, &mut || false).unwrap();
-  for run in &duplicate_ids {
-    assert_eq!(facts.owes_review(true, run), replay_owes_review(true, &duplicate_ids, run));
-  }
+  assert_eq!(
+    duplicate_ids.each_ref().map(|run| facts.owes_review(true, run)),
+    [false, false, false]
+  );
 }
 
 #[test]
@@ -331,8 +333,15 @@ async fn queue_sequence_run(
 
 /// One node pass over `session_id`, run with the task objects' adapter as the boot pass runs it.
 async fn node_pass(tasks: &TaskRuntime, session_id: &str) -> anyhow::Result<()> {
-  reconcile_node(&tasks.features, &tasks.adapter, session_id, &mut PassCounters::default(), None)
-    .await
+  reconcile_node(
+    &tasks.features,
+    &tasks.adapter,
+    session_id,
+    &mut PassCounters::default(),
+    None,
+    None,
+  )
+  .await
 }
 
 /// Create an open synthetic worker of `task_type` under `parent_id`.
@@ -965,7 +974,7 @@ async fn a_declared_stop_replay_reads_the_parent_history_only_for_an_open_worker
     // Only the stopped run replays: the later run's own follow-up is not under test.
     let records = [store.read_run_sync(&child_id, "stopped-run").unwrap().unwrap()];
     let replay = async || {
-      replay_followups_with_records(
+      replay_followups(
         features,
         &tasks.adapter,
         &child_id,
@@ -1310,7 +1319,7 @@ async fn a_replay_serves_runs_that_ended_before_the_last_completed_pass() {
   let _capture =
     charliebot_core::test_support::install_events(Arc::new(RenderedLines(Arc::clone(&lines))));
   let mut served = PassCounters::default();
-  replay_followups_with_records(
+  replay_followups(
     features,
     &adapter,
     &session_id,
@@ -1336,17 +1345,9 @@ async fn a_replay_serves_runs_that_ended_before_the_last_completed_pass() {
 
   lines.lock().expect("the line capture is not poisoned").clear();
   let mut full = PassCounters::default();
-  replay_followups_with_records(
-    features,
-    &adapter,
-    &session_id,
-    &mut full,
-    &run_records,
-    None,
-    None,
-  )
-  .await
-  .expect("the full replay completes");
+  replay_followups(features, &adapter, &session_id, &mut full, &run_records, None, None)
+    .await
+    .expect("the full replay completes");
   assert_eq!(full.followups, served.followups, "both replays count the same follow-ups");
   assert_eq!(
     captured_run_ids(&lines, "worker_delivery_awaits_review", "tasks/completion.rs").len(),
@@ -1373,7 +1374,7 @@ async fn a_replay_serves_only_runs_whose_follow_up_has_nothing_left_to_land() {
   let open_end = open_records.last().and_then(|run| run.ended_at).expect("the synthetic run ended");
   let open_pass = UtcDateTime::from(open_end.into_inner() + time::Duration::seconds(1));
   let mut open = PassCounters::default();
-  replay_followups_with_records(
+  replay_followups(
     features,
     &adapter,
     &open_worker,
@@ -1402,7 +1403,7 @@ async fn a_replay_serves_only_runs_whose_follow_up_has_nothing_left_to_land() {
     manager_records.last().and_then(|run| run.ended_at).expect("the synthetic turn ended");
   let manager_pass = UtcDateTime::from(manager_end.into_inner() + time::Duration::seconds(1));
   let mut manager_replay = PassCounters::default();
-  replay_followups_with_records(
+  replay_followups(
     features,
     &adapter,
     &manager,
@@ -1791,7 +1792,7 @@ async fn node_pass_history_work(
 ) -> HistoryWork {
   features.store.evict_recovery_history(session_id);
   let before = features.store.history_work();
-  reconcile_node(features, adapter, session_id, &mut PassCounters::default(), None)
+  reconcile_node(features, adapter, session_id, &mut PassCounters::default(), None, None)
     .await
     .expect("the node's pass finishes");
   let after = features.store.history_work();
@@ -2650,8 +2651,7 @@ async fn a_replay_restores_a_finish_whose_fact_was_lost() -> anyhow::Result<()> 
   let records = features.store.list_run_records_sync(&child)?;
 
   let mut counters = PassCounters::default();
-  replay_followups_with_records(features, &adapter, &child, &mut counters, &records, None, None)
-    .await?;
+  replay_followups(features, &adapter, &child, &mut counters, &records, None, None).await?;
   assert_eq!(counters.followups, 1, "the restored finish is followed up");
   assert_eq!(
     features.store.node_state(&child)?.runs.terminal_outcome(run_id)?,
@@ -2666,8 +2666,7 @@ async fn a_replay_restores_a_finish_whose_fact_was_lost() -> anyhow::Result<()> 
   );
 
   let mut again = PassCounters::default();
-  replay_followups_with_records(features, &adapter, &child, &mut again, &records, None, None)
-    .await?;
+  replay_followups(features, &adapter, &child, &mut again, &records, None, None).await?;
   assert_eq!(child_reports_of(features, &parent, &child)?, 1, "no second delivery");
   Ok(())
 }
@@ -2712,16 +2711,7 @@ async fn a_replay_restores_a_lost_master_done() -> anyhow::Result<()> {
   let records = features.store.list_run_records_sync(&session_id)?;
 
   let mut counters = PassCounters::default();
-  replay_followups_with_records(
-    features,
-    &adapter,
-    &session_id,
-    &mut counters,
-    &records,
-    None,
-    None,
-  )
-  .await?;
+  replay_followups(features, &adapter, &session_id, &mut counters, &records, None, None).await?;
   let facts = features.store.run_turn_facts_sync(
     &session_id,
     run_id,
@@ -2733,8 +2723,7 @@ async fn a_replay_restores_a_lost_master_done() -> anyhow::Result<()> {
   assert_eq!(restored.get("still_thinking").and_then(Value::as_bool), Some(false));
 
   let mut again = PassCounters::default();
-  replay_followups_with_records(features, &adapter, &session_id, &mut again, &records, None, None)
-    .await?;
+  replay_followups(features, &adapter, &session_id, &mut again, &records, None, None).await?;
   let facts = features.store.run_turn_facts_sync(
     &session_id,
     run_id,

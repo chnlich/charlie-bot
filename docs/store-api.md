@@ -46,7 +46,6 @@ that was checked, so a concurrent write's cached result stays current.
 - `trigger_files::iter_trigger_record_stats(triggers_dir: impl AsRef<Path>) -> io::Result<Vec<(PathBuf, Metadata)>>`
 - `trigger_files::move_ended_triggers(triggers_dir: &Path) -> io::Result<usize>`
 - `trigger_files::pending_trigger_state(triggers_dir: impl AsRef<Path>) -> (usize, Option<UtcDateTime>)`
-- `Store::raw_metadata_scan(&self) -> StoreResult<Vec<RawMetadata>>`
 
 Session listings apply `Store::derived_archived_ids` after stored-status reads. This overlay reads task-tree facts and leaves metadata unchanged. `SequenceListingFields` supplies controller fields and subtree ownership, borrowing the memoized `Arc` rows: `Store::subtree_roots_shared` keys both subtree maps on the corpus snapshot they were built from and hands out the cached `Arc` maps, which is what `sequence_subtree_roots` and `view_subtree_roots` return.
 
@@ -258,13 +257,12 @@ the write still succeeds.
 - `broadcast_only(&self, session_id: &str, frame: Value) -> StoreResult<()>`; `broadcast_sidebar(&self, session_id: &str, event_type: &str, fields: Map<String, Value>) -> StoreResult<()>`; `broadcast_task_tree_changed(&self, session_id: &str, event_type: Option<&str>) -> StoreResult<()>`
 - `notify_task_tree_changed(&self, session_id: &str, event_type: Option<&str>)` (best effort, no result)
 - `load_chat_events_tail(&self, session_id: &str, limit: usize) -> StoreResult<(Vec<ChatEvent>, usize, bool)>`; `load_chat_events_range(&self, session_id: &str, start: usize, end: usize) -> StoreResult<(Vec<ChatEvent>, bool)>`; `get_chat_event_count_sync(&self, session_id: &str) -> StoreResult<usize>`
-- `get_message_projection(&self, session_id: &str) -> StoreResult<Option<Arc<MessageProjection>>>`
 - `Store::new_message_aggregator(&self, event_index_offset: usize, emit_stream_deltas: bool) -> MessageAggregator`; `MessageAggregator::{new, with_renderers, feed, feed_indexed, flush_pending, pending_draft_message}`
-- `MessageProjection::{new, advanced, history, committed, pending_draft, tail, slice_before}` and bounded page-body cache methods
+- `MessageProjection::{new, history, committed, pending_draft, tail, slice_before}` and bounded page-body cache methods
 - `RuntimeEventHooks` and `EventRenderer` supplied in `StoreHooks.runtime_events`
 - `mark_busy(&self, session_id: &str, since: UtcDateTime) -> StoreResult<(UtcDateTime, bool)>`; `clear_busy(&self, session_id: &str)`; `busy_since(&self, session_id: &str) -> Option<UtcDateTime>`
 - `mark_run_busy(&self, session_id: &str, run_id: &str, since: UtcDateTime)`; `clear_run_busy(&self, session_id: &str, run_id: &str)`; `note_run_backend(&self, session_id: &str, backend: &str)`; `run_backend(&self, session_id: &str) -> Option<String>`
-- `build_scheduled_trigger_event(content: &str) -> ChatEvent`; `build_agent_message_event(&self, session_id: &str, text: &str, provenance: MessageProvenance) -> ChatEvent`; `master_done_input_event_ids(&self, event: &ChatEvent) -> Vec<String>`; `events_to_messages(&self, events: &[ChatEvent]) -> StoreResult<Vec<Value>>`; `events_to_view(&self, events: &[ChatEvent]) -> StoreResult<(Vec<Value>, Option<Value>)>`
+- `build_agent_message_event(&self, session_id: &str, text: &str, provenance: MessageProvenance) -> ChatEvent`; `master_done_input_event_ids(&self, event: &ChatEvent) -> Vec<String>`; `events_to_messages(&self, events: &[ChatEvent]) -> StoreResult<Vec<Value>>`; `events_to_view(&self, events: &[ChatEvent]) -> StoreResult<(Vec<Value>, Option<Value>)>`
 - `require_session(&self, session_id: &str) -> StoreResult<SessionMetadata>`; `SESSION_NOT_FOUND_DETAIL` (404 detail `Session not found`)
 - `handle_compaction_event(&self, session_id: &str, event: &Value) -> StoreResult<Option<ChatEvent>>`
 - `normalize_user_message_event`, `serialize_uploaded_files`, `strip_attached_files_block`, `build_agent_input_content`, `stable_history_projection`, `stable_closed_prefix_len`
@@ -310,8 +308,7 @@ entry, `charliebot-store = { path = "...", features = ["write-faults"] }`. No ot
 The feature request's plan files, voice files, host-auth data, usage ledger, trace
 cache, models, backup, trigger files, worktrees, and transport files remain owned by their feature or
 runtime components. `charliebot-store` supplies metadata and chat-event access in S1 through S3 and the event,
-message, projection, and busy-state model in S4. Usage storage's raw metadata scan is read-only and is
-exposed as `raw_metadata_scan`.
+message, projection, and busy-state model in S4.
 
 ## Behavior notes
 

@@ -3,7 +3,6 @@ use std::sync::{Arc, mpsc};
 
 use super::*;
 use crate::hooks::{EmptyRuntimeEventHooks, EventRenderer, RuntimeEventHooks};
-use crate::metadata::UtcDateTime;
 use crate::store::test_support::{
   TestStoreBuilder, assistant_event, assistant_text_event, make_test_store,
   make_test_store_with_runtime, open_test_store, pool_failover_backends,
@@ -354,7 +353,8 @@ fn construction_supplies_feature_renderers_to_message_helpers() {
 async fn projection_advances_immutably_and_runtime_drop_bumps_the_epoch() {
   let (_home, store) = make_test_store();
   store.append_chat_event("synthetic", json!({"type": "user", "content": "first"})).await.unwrap();
-  let first = store.get_message_projection("synthetic").unwrap().unwrap();
+  let live = store.load_chat_events_shared_indexed_sync("synthetic").unwrap().0;
+  let first = store.build_message_projection(live.as_slice(), 0).unwrap();
   assert_eq!(first.event_count(), 1);
 
   store
@@ -364,7 +364,8 @@ async fn projection_advances_immutably_and_runtime_drop_bumps_the_epoch() {
     )
     .await
     .unwrap();
-  let advanced = store.get_message_projection("synthetic").unwrap().unwrap();
+  let live = store.load_chat_events_shared_indexed_sync("synthetic").unwrap().0;
+  let advanced = store.build_message_projection(live.as_slice(), 0).unwrap();
   assert_eq!(first.event_count(), 1);
   assert_eq!(advanced.event_count(), 2);
   assert_eq!(advanced.pending_draft().unwrap()["content"], "draft");
@@ -456,7 +457,8 @@ async fn first_paint_surfaces_are_disjoint() {
     .unwrap();
   store.persist_and_broadcast("synthetic", assistant_event("IN PROGRESS", "a2")).await.unwrap();
 
-  let projection = store.get_message_projection("synthetic").unwrap().unwrap();
+  let live = store.load_chat_events_shared_indexed_sync("synthetic").unwrap().0;
+  let projection = store.build_message_projection(live.as_slice(), 0).unwrap();
   let draft = projection.pending_draft().unwrap().clone();
   assert_eq!(draft["content"], "IN PROGRESS");
   let (page, _, _) = projection.tail(40);
@@ -465,30 +467,6 @@ async fn first_paint_surfaces_are_disjoint() {
   let (older, _, _) = projection.slice_before(projection.committed().len(), 40);
   assert!(!older.iter().any(|message| message["content"] == "IN PROGRESS"));
   assert_eq!(projection.history().last().map(|message| message.as_ref()), Some(&draft));
-}
-
-#[tokio::test]
-async fn an_archived_session_has_no_message_projection() {
-  let (_home, store) = make_test_store();
-  write_test_session(&store, "synthetic");
-  store
-    .append_chat_event(
-      "synthetic",
-      json!({"type": "user", "content": "old", "timestamp": "2020-01-01T00:00:00Z"}),
-    )
-    .await
-    .unwrap();
-  store
-    .append_chat_event(
-      "synthetic",
-      json!({"type": "user", "content": "new", "timestamp": "2030-01-01T00:00:00Z"}),
-    )
-    .await
-    .unwrap();
-  assert!(store.get_message_projection("synthetic").unwrap().is_some());
-  let cutoff = UtcDateTime::parse("2025-01-01T00:00:00Z").unwrap();
-  assert!(store.archive_events_before("synthetic", cutoff).await.unwrap().is_some());
-  assert!(store.get_message_projection("synthetic").unwrap().is_none());
 }
 
 #[tokio::test]

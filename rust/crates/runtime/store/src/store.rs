@@ -3,7 +3,6 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs::{self, File};
 use std::future::Future;
 use std::io::ErrorKind;
-use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -13,7 +12,6 @@ use std::time::Instant;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::fsutil;
 use charliebot_core::metadata_slot::{METADATA_FILE_NAME, MetadataFile, MetadataSlot};
-use lru::LruCache;
 use serde_json::{Map, Value};
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -39,7 +37,6 @@ use crate::metadata::{
   HAS_UNREAD, MetadataReadError, RoundRating, SESSION_DECLARED_FIELDS, SessionMetadata,
   SessionStatus, THREAD_DECLARED_FIELDS, UtcDateTime,
 };
-use crate::projection::MessageProjection;
 use crate::run_facts::RunFactsMemo;
 use crate::run_record::RunRecord;
 use crate::scan_flight::ScanFlights;
@@ -242,9 +239,7 @@ pub(crate) struct CachedListing {
   pub(crate) rows: Arc<Vec<Arc<SessionMetadata>>>,
 }
 
-const PROJECTION_LRU_LIMIT: usize = 64;
-
-/// Per-session aggregator and message-projection state.
+/// Per-session aggregator state.
 pub(crate) struct SessionEventState {
   pub(crate) aggregators: StdMutex<HashMap<String, Arc<Mutex<MessageAggregator>>>>,
   /// The live events that each session's last aggregator build had fed when it published.
@@ -252,7 +247,6 @@ pub(crate) struct SessionEventState {
   pub(crate) init_locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
   pub(crate) event_locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
   pub(crate) epochs: StdMutex<HashMap<String, u64>>,
-  pub(crate) projections: StdMutex<ProjectionCache>,
 }
 
 impl Default for SessionEventState {
@@ -263,36 +257,7 @@ impl Default for SessionEventState {
       init_locks: StdMutex::new(HashMap::new()),
       event_locks: StdMutex::new(HashMap::new()),
       epochs: StdMutex::new(HashMap::new()),
-      projections: StdMutex::new(ProjectionCache::default()),
     }
-  }
-}
-
-pub(crate) struct ProjectionCache {
-  values: LruCache<String, Arc<MessageProjection>>,
-}
-
-impl Default for ProjectionCache {
-  fn default() -> Self {
-    Self {
-      values: LruCache::new(
-        NonZeroUsize::new(PROJECTION_LRU_LIMIT).expect("the memo limit is nonzero"),
-      ),
-    }
-  }
-}
-
-impl ProjectionCache {
-  pub(crate) fn get(&mut self, session_id: &str) -> Option<Arc<MessageProjection>> {
-    self.values.get(session_id).cloned()
-  }
-
-  pub(crate) fn store(&mut self, session_id: &str, projection: Arc<MessageProjection>) {
-    self.values.put(session_id.to_string(), projection);
-  }
-
-  pub(crate) fn remove(&mut self, session_id: &str) {
-    self.values.pop(session_id);
   }
 }
 
@@ -1402,16 +1367,6 @@ impl Store {
     Ok(count)
   }
 
-  /// Rename one group with an explicit activity timestamp for deterministic replay.
-  pub async fn rename_group_at(
-    &self,
-    old_name: &str,
-    new_name: &str,
-    updated_at: UtcDateTime,
-  ) -> StoreResult<usize> {
-    self.rewrite_group(old_name, Some(new_name), Some(updated_at)).await
-  }
-
   /// Clear one group from every matching session.
   pub async fn delete_group(&self, group: &str) -> StoreResult<usize> {
     let count = self.rewrite_group(group, None, None).await?;
@@ -1421,12 +1376,9 @@ impl Store {
     Ok(count)
   }
 
-  /// Clear one group with an explicit activity timestamp for deterministic replay.
-  pub async fn delete_group_at(&self, group: &str, updated_at: UtcDateTime) -> StoreResult<usize> {
-    self.rewrite_group(group, None, Some(updated_at)).await
-  }
-
-  async fn rewrite_group(
+  /// Rename the group, or clear it when `new_name` is None. `updated_at` fixes the activity timestamp for a
+  /// deterministic replay; None stamps the current time.
+  pub async fn rewrite_group(
     &self,
     old_name: &str,
     new_name: Option<&str>,

@@ -23,7 +23,9 @@ use crate::task_tree::{
 use crate::{ControlGuard, Store, StoreError, StoreResult};
 
 impl Store {
-  /// [`Store::create_task_locked`] with the node that [`Store::prepare_task_create`] staged for the same request.
+  /// Create a task node while the caller holds the tree control lock. A caller that checks the tree before creating
+  /// holds one guard across both, so no other creation lands between the check and this node. `prepared` is the node
+  /// that [`Store::prepare_task_create`] staged for the same request, or None.
   pub async fn create_prepared_task_locked(
     &self,
     guard: &ControlGuard,

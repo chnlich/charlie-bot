@@ -238,8 +238,9 @@ async fn scheduler_tick_runs_handlers_and_updates_the_shared_session_views() {
       .iter()
       .any(|event| event["type"].as_str() == Some(charliebot_core::event_types::HANDLER_RESULT))
   );
-  let projection = features.store.get_message_projection(session_id).unwrap().unwrap();
-  assert_eq!(projection.history().len(), 1);
+  assert_eq!(meta.archive_offset, 0);
+  let live = features.store.load_chat_events_shared_sync(session_id).unwrap();
+  assert_eq!(features.store.events_to_messages_shared(&live).unwrap().len(), 1);
   assert!(features.store.child_ids(session_id).unwrap().is_empty());
 }
 

@@ -29,16 +29,22 @@ async fn a_page_bootstrap_carries_the_live_state_and_rebuilds_when_it_changes() 
   let cfg = features.config.get().expect("the test config loads");
   let live = LiveState::new(json!({"context_tokens": 10}), json!([]));
 
-  let first = page_bootstrap(&memo, &features.store, &features.hooks, &cfg, &meta, &live).unwrap();
+  let first =
+    page_bootstrap_timed(&memo, &features.store, &features.hooks, &cfg, &meta, &live, None)
+      .unwrap();
   let carried: Value = serde_json::from_str(first.text.as_str()).unwrap();
   assert_eq!(carried["usage"], json!({"context_tokens": 10}));
   assert_eq!(carried["pending_triggers"], json!([]));
 
-  let same = page_bootstrap(&memo, &features.store, &features.hooks, &cfg, &meta, &live).unwrap();
+  let same =
+    page_bootstrap_timed(&memo, &features.store, &features.hooks, &cfg, &meta, &live, None)
+      .unwrap();
   assert!(Arc::ptr_eq(&first.text, &same.text), "an unchanged live state keeps the text");
 
   let moved = LiveState::new(json!({"context_tokens": 11}), json!([{"id": "t1"}]));
-  let after = page_bootstrap(&memo, &features.store, &features.hooks, &cfg, &meta, &moved).unwrap();
+  let after =
+    page_bootstrap_timed(&memo, &features.store, &features.hooks, &cfg, &meta, &moved, None)
+      .unwrap();
   assert!(!Arc::ptr_eq(&first.text, &after.text), "a changed live state rebuilds the text");
   let carried_after: Value = serde_json::from_str(after.text.as_str()).unwrap();
   assert_eq!(carried_after["usage"], json!({"context_tokens": 11}));

@@ -42,20 +42,7 @@ impl PromptScope {
 }
 
 impl Store {
-  /// Reconcile the prompt-change fact implied by one metadata snapshot.
-  pub async fn ensure_prompt_changed_fact(
-    &self,
-    session_id: &str,
-    meta: &SessionMetadata,
-    scope: PromptScope,
-  ) -> StoreResult<()> {
-    let guard = self.control_lock().await;
-    let ensured = self.ensure_prompt_changed_fact_locked(&guard, session_id, meta, scope).await;
-    guard.release().await?;
-    ensured
-  }
-
-  /// Reconcile a prompt-change fact while the caller owns the control lock.
+  /// Reconcile the prompt-change fact implied by one metadata snapshot, while the caller owns the control lock.
   pub async fn ensure_prompt_changed_fact_locked(
     &self,
     guard: &ControlGuard,

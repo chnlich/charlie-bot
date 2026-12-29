@@ -220,21 +220,28 @@ async fn page_text_expands_to_the_row_values_and_reuses_unchanged_rows() {
   let memo = PageRowsMemo::default();
 
   let page = active_page_rows(&features.store, &features.hooks).unwrap();
-  let text = active_page_json_text(&features.store, &page, None, None, &memo).unwrap();
+  let text = active_page_json_text_timed(&features.store, &page, None, None, &memo, None).unwrap();
   assert_eq!(page_rows_of(text.as_str()), page_row_values(&features.store, &page, None));
   let rendered = memo.render_calls();
   assert_eq!(rendered, page.rows.len());
 
   let page = active_page_rows(&features.store, &features.hooks).unwrap();
   assert_eq!(
-    active_page_json_text(&features.store, &page, None, None, &memo).unwrap().as_str(),
+    active_page_json_text_timed(&features.store, &page, None, None, &memo, None).unwrap().as_str(),
     text.as_str()
   );
   assert_eq!(memo.render_calls(), rendered);
 
   let page = active_page_rows(&features.store, &features.hooks).unwrap();
-  let active =
-    active_page_json_text(&features.store, &page, Some(&first.id), Some(&first.id), &memo).unwrap();
+  let active = active_page_json_text_timed(
+    &features.store,
+    &page,
+    Some(&first.id),
+    Some(&first.id),
+    &memo,
+    None,
+  )
+  .unwrap();
   assert_eq!(
     page_rows_of(active.as_str()),
     page_row_values(&features.store, &page, Some(&first.id))
@@ -614,7 +621,7 @@ async fn a_page_row_omits_the_falsy_fields_and_keeps_the_rest() {
     sequence_fields: HashMap::new(),
   };
 
-  let text = active_page_json_text(&features.store, &page, None, None, &memo).unwrap();
+  let text = active_page_json_text_timed(&features.store, &page, None, None, &memo, None).unwrap();
   let rows = page_rows_of(text.as_str());
   let row = rows[0].as_object().expect("a page row is an object");
   // The row writer fills these with null, false or zero, so the client would read them as falsy either way.
@@ -712,7 +719,7 @@ async fn a_page_row_keeps_the_round_ratings_it_holds() {
   let page = page_rows_over(vec![Arc::new(SessionMetadata { round_ratings, ..meta })]);
   let memo = PageRowsMemo::default();
 
-  let text = active_page_json_text(&features.store, &page, None, None, &memo).unwrap();
+  let text = active_page_json_text_timed(&features.store, &page, None, None, &memo, None).unwrap();
   let rows = page_rows_of(text.as_str());
   assert_eq!(rows[0][ROUND_RATINGS], json!({"round-a": "thumbs_up"}));
 }
@@ -749,19 +756,26 @@ async fn a_moved_active_row_does_not_serve_its_older_text() {
   let memo = PageRowsMemo::default();
 
   let page = page_rows_over(vec![Arc::new(meta.clone())]);
-  active_page_json_text(&features.store, &page, None, None, &memo).unwrap();
+  active_page_json_text_timed(&features.store, &page, None, None, &memo, None).unwrap();
 
   let renamed =
     SessionMetadata { name: "renamed while active".to_string(), has_unread: true, ..meta.clone() };
   let changed = page_rows_over(vec![Arc::new(renamed)]);
-  let active_text =
-    active_page_json_text(&features.store, &changed, Some(&meta.id), Some(&meta.id), &memo)
-      .unwrap();
+  let active_text = active_page_json_text_timed(
+    &features.store,
+    &changed,
+    Some(&meta.id),
+    Some(&meta.id),
+    &memo,
+    None,
+  )
+  .unwrap();
   let active = page_rows_of(active_text.as_str());
   assert_eq!(active[0]["name"], "renamed while active");
   assert!(active[0].get("has_unread").is_none(), "the active row renders without its unread mark");
 
-  let ordinary_text = active_page_json_text(&features.store, &changed, None, None, &memo).unwrap();
+  let ordinary_text =
+    active_page_json_text_timed(&features.store, &changed, None, None, &memo, None).unwrap();
   let ordinary = page_rows_of(ordinary_text.as_str());
   assert_eq!(ordinary[0]["name"], "renamed while active");
   assert_eq!(ordinary[0]["has_unread"], true);
@@ -783,7 +797,7 @@ async fn a_changed_run_backend_renders_into_the_page_text() {
   let memo = PageRowsMemo::default();
 
   let page = active_page_rows(&features.store, &features.hooks).unwrap();
-  let text = active_page_json_text(&features.store, &page, None, None, &memo).unwrap();
+  let text = active_page_json_text_timed(&features.store, &page, None, None, &memo, None).unwrap();
   let row_of = |text: &str| -> Value {
     page_rows_of(text)
       .into_iter()
@@ -795,7 +809,7 @@ async fn a_changed_run_backend_renders_into_the_page_text() {
   features.store.note_run_backend(&meta.id, "synthetic-backend");
 
   let page = active_page_rows(&features.store, &features.hooks).unwrap();
-  let text = active_page_json_text(&features.store, &page, None, None, &memo).unwrap();
+  let text = active_page_json_text_timed(&features.store, &page, None, None, &memo, None).unwrap();
   assert_eq!(row_of(text.as_str())["run_backend"], "synthetic-backend");
 }
 

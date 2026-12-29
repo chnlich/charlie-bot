@@ -68,29 +68,6 @@ impl MessageProjection {
     Ok(projection)
   }
 
-  /// Return a copy advanced by newly appended events, with `indices` naming their absolute global indices.
-  pub fn advanced(
-    &self,
-    events: &[SharedChatEvent],
-    indices: Option<&[usize]>,
-  ) -> StoreResult<Self> {
-    let mut copied = Self {
-      offset: self.offset,
-      aggregator: self.aggregator.clone_state(),
-      committed_final: self.committed_final.clone(),
-      separators_final: self.separators_final.clone(),
-      region_events: self.region_events.clone(),
-      region_indices: self.region_indices.clone(),
-      committed: Vec::new(),
-      separator_ordinals: Vec::new(),
-      pending_draft: None,
-      history: Vec::new(),
-      event_count: self.event_count,
-    };
-    copied.ingest(events, indices)?;
-    Ok(copied)
-  }
-
   /// Return committed messages. Each message is shared: a page copy is one `Arc` bump per message.
   pub fn committed(&self) -> &[Arc<Value>] {
     &self.committed
@@ -342,7 +319,8 @@ mod tests {
       BackendsConfig::default(),
     )
     .unwrap();
-    let advanced = projection.advanced(&events[20..], None).unwrap();
+    let mut advanced = projection;
+    advanced.ingest(&events[20..], None).unwrap();
     assert_eq!(
       object_copy_count() - before,
       0,
@@ -602,7 +580,7 @@ mod tests {
       json!({"id": "done", "type": "master_done", "thinking_seconds": 2}),
       json!({"id": "draft", "type": "assistant", "message": {"content": [{"type": "text", "text": "draft"}]}}),
     ] {
-      projection = projection.advanced(&shared_events(std::slice::from_ref(&event)), None).unwrap();
+      projection.ingest(&shared_events(std::slice::from_ref(&event)), None).unwrap();
       events.push(event);
       let (committed, pending) = events_to_view(
         &compact_events(&events),
@@ -637,8 +615,7 @@ mod tests {
           .unwrap();
       let mut appended = Vec::new();
       for event in events {
-        projection =
-          projection.advanced(&shared_events(std::slice::from_ref(&event)), None).unwrap();
+        projection.ingest(&shared_events(std::slice::from_ref(&event)), None).unwrap();
         appended.push(event);
         assert_eq!(
           projection.history().iter().map(|message| message.as_ref().clone()).collect::<Vec<_>>(),

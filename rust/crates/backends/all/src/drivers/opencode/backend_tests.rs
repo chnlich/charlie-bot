@@ -29,7 +29,6 @@ use reqwest::Method;
 use serde_json::{Map, Value, json};
 use serde_yaml::Mapping;
 use tempfile::TempDir;
-use tokio::io::BufReader;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -2627,25 +2626,14 @@ fn registration_keeps_traits_attribution_and_snapshot_limits() {
   );
 }
 
-#[tokio::test]
-async fn iter_ndjson_events_parses_and_skips() {
+#[test]
+fn iter_ndjson_events_parses_and_skips() {
   let input = b"\nnot json\n{\"type\":\"text\",\"part\":{\"text\":\"answer\"}}\n";
-  let mut reader = BufReader::new(&input[..]);
-  let events = Arc::new(Mutex::new(Vec::new()));
-  let sink = Arc::clone(&events);
-  charliebot_agents::transport::spawn::iter_ndjson_events(&mut reader, move |event| {
-    let sink = Arc::clone(&sink);
-    async move {
-      sink.lock().expect("test event list is not poisoned").push(event);
-      Ok(())
-    }
-  })
-  .await
-  .unwrap();
-  assert_eq!(
-    events.lock().unwrap().as_slice(),
-    [json!({"type": "text", "part": {"text": "answer"}})]
-  );
+  let events: Vec<Value> = input
+    .split_inclusive(|byte| *byte == b'\n')
+    .filter_map(charliebot_agents::transport::spawn::parse_backend_line)
+    .collect();
+  assert_eq!(events.as_slice(), [json!({"type": "text", "part": {"text": "answer"}})]);
 }
 
 #[ignore = "integration"]

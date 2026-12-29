@@ -27,12 +27,6 @@ impl GoalFormBreaks {
   pub fn is_empty(&self) -> bool {
     !self.empty && !self.lines && !self.heading && !self.length
   }
-
-  /// Whether the text fails the form for its shape — several lines or a Markdown heading — rather than only its
-  /// length.
-  pub fn fails_for_shape(&self) -> bool {
-    self.lines || self.heading
-  }
 }
 
 /// Which Goal-form conditions `text` breaks: one line of at most [`GOAL_MAX_CHARS`] characters with no Markdown
@@ -228,12 +222,13 @@ mod tests {
   #[test]
   fn the_shape_failure_ignores_the_length_condition() {
     let long_line = "x".repeat(GOAL_MAX_CHARS + 1);
-    assert!(
-      !goal_form_breaks(&long_line).fails_for_shape(),
-      "a long one-line goal fails only on length"
-    );
-    assert!(goal_form_breaks("one\ntwo").fails_for_shape());
-    assert!(goal_form_breaks("## Head").fails_for_shape());
+    let fails_for_shape = |text: &str| {
+      let breaks = goal_form_breaks(text);
+      breaks.lines || breaks.heading
+    };
+    assert!(!fails_for_shape(&long_line), "a long one-line goal fails only on length");
+    assert!(fails_for_shape("one\ntwo"));
+    assert!(fails_for_shape("## Head"));
     assert!(!goal_form_breaks("    # indented code").heading, "four spaces open a code block");
     assert!(!goal_form_breaks("####### not a heading").heading, "seven hashes are no ATX heading");
   }

@@ -15,7 +15,6 @@ use crate::control::ControlGuard;
 use crate::event_types::ChatEvent;
 use crate::lock::lock;
 use crate::metadata::{HAS_UNREAD, SessionMetadata, UtcDateTime};
-use crate::projection::MessageProjection;
 use crate::streaming::{self, SocketHandle, Subscription};
 use crate::{Store, StoreError, StoreResult};
 
@@ -209,43 +208,7 @@ impl Store {
     )
   }
 
-  /// Return the memoized message projection for an unarchived session.
-  pub fn get_message_projection(
-    &self,
-    session_id: &str,
-  ) -> StoreResult<Option<Arc<MessageProjection>>> {
-    let archive_offset = self.read_archive_offset(session_id)?;
-    if archive_offset != 0 {
-      return Ok(None);
-    }
-    let (live, indices) = self.load_chat_events_shared_indexed_sync(session_id)?;
-    let mut cache =
-      self.session_events.projections.lock().expect("projection cache mutex is not poisoned");
-    if let Some(cached) = cache.get(session_id)
-      && cached.event_count() == live.len()
-    {
-      return Ok(Some(cached));
-    }
-    let cached = cache.get(session_id);
-    let projection = match cached {
-      Some(cached) if live.len() >= cached.event_count() => {
-        let fed = cached.event_count();
-        cached.advanced(&live[fed..], Some(&indices[fed..]))?
-      }
-      _ => MessageProjection::new(
-        live.as_slice(),
-        Some(indices.as_slice()),
-        0,
-        self.event_renderers.clone(),
-        self.config().backends.clone(),
-      )?,
-    };
-    let projection = Arc::new(projection);
-    cache.store(session_id, Arc::clone(&projection));
-    Ok(Some(projection))
-  }
-
-  /// Drop the cached events, live aggregator, projection, and feature-owned runtime state.
+  /// Drop the cached events, live aggregator, and feature-owned runtime state.
   pub fn drop_session_runtime_state(&self, session_id: &str) {
     self.clear_chat_events_cache(session_id);
     self.drop_session_slots(session_id);
@@ -273,12 +236,6 @@ impl Store {
     let epoch = epochs.entry(session_id.to_string()).or_default();
     *epoch += 1;
     drop(epochs);
-    self
-      .session_events
-      .projections
-      .lock()
-      .expect("projection cache mutex is not poisoned")
-      .remove(session_id);
     self.runtime_hooks.drop_session_runtime_state(session_id);
   }
 

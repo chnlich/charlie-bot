@@ -11,7 +11,7 @@ mod local_copy;
 mod normalize;
 pub use local_copy::SourceCheckError;
 use local_copy::{git_objects, local_source, output_text};
-use normalize::Refs;
+pub use normalize::Refs;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,7 +29,7 @@ pub fn normalize(
 ) -> Result<String, SourceCheckError> {
   let mut cache = Refs::default();
   let text = normalize::rewrite(spec, repo, allowed, &mut cache)?;
-  check_with_refs(&text, repo, allowed, &mut cache)?;
+  check_source_files(&text, repo, allowed, &mut cache)?;
   Ok(text)
 }
 
@@ -43,16 +43,8 @@ fn location_dir(path: &Path) -> &Path {
 }
 
 /// Refuse tmpfs source files outside `allowed`, and, when `repo` is present, a source inside a local copy of that
-/// repository. A spec without that section names no source.
+/// repository. A spec without that section names no source. `cache` keeps the refs already fetched.
 pub fn check_source_files(
-  spec: &str,
-  repo: Option<(&Path, &str)>,
-  allowed: &[&Path],
-) -> Result<(), SourceCheckError> {
-  check_with_refs(spec, repo, allowed, &mut Refs::default())
-}
-
-fn check_with_refs(
   spec: &str,
   repo: Option<(&Path, &str)>,
   allowed: &[&Path],
@@ -114,7 +106,7 @@ pub async fn check_off_runtime(
     let repo = repo.as_ref().map(|(path, base)| (path.as_path(), base.as_str()));
     let allowed: Vec<&Path> = allowed.iter().map(PathBuf::as_path).collect();
     let mut refs = Refs::default();
-    check_with_refs(&spec, repo, &allowed, &mut refs)?;
+    check_source_files(&spec, repo, &allowed, &mut refs)?;
     if repo_less_implement {
       check_repo_less_implement(&spec, &workspace_dirs)?;
     }
@@ -393,11 +385,11 @@ mod tests {
     let spec = |path: &Path| {
       format!("## Source Files\n- {}\n## Expected Outputs\n- (none)\n", path.display())
     };
-    check_source_files(&spec(&allowed), None, &[home.path()])
+    check_source_files(&spec(&allowed), None, &[home.path()], &mut Refs::default())
       .expect("a source under the allowed home passes");
 
     for path in [&external, &linked, &aliased] {
-      let error = check_source_files(&spec(path), None, &[home.path()])
+      let error = check_source_files(&spec(path), None, &[home.path()], &mut Refs::default())
         .expect_err("a source outside the home is refused");
       let SourceCheckError::Refused(message) = error else {
         panic!("expected a refusal, got {error}");
@@ -572,8 +564,12 @@ esac
     let remote = HangingRemote::new();
     remote.hang("cat-file");
     let _limit = crate::git::override_git_remote_attempt_timeouts(&[HUNG_REMOTE_LIMIT]);
-    let result =
-      check_source_files("## Source Files\n- src/code.rs\n", Some((&remote.repo, "main")), &[]);
+    let result = check_source_files(
+      "## Source Files\n- src/code.rs\n",
+      Some((&remote.repo, "main")),
+      &[],
+      &mut Refs::default(),
+    );
     let Err(SourceCheckError::Failed(message)) = result else {
       panic!("expected a timeout, got {result:?}")
     };

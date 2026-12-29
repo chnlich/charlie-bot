@@ -17,7 +17,6 @@
 
 mod coherent;
 mod render;
-mod run_context;
 mod short_rules;
 mod snapshot;
 mod sources;
@@ -38,7 +37,6 @@ pub use render::{
   render_worktree_bindings, render_worktree_persistence, repo_less_review_task_context,
   review_task_context,
 };
-pub use run_context::{ContextReadError, read_run_context};
 pub use snapshot::{
   PromptBlock, PromptSnapshot, SnapshotChange, assemble_snapshot, snapshot_change,
 };

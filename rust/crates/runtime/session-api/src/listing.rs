@@ -554,17 +554,6 @@ pub const STARRED_PROJECTION: SidebarProjection = SidebarProjection {
 ///
 /// `active` names the session the page shows. The text carries the rows the sidebar paints before the reader expands
 /// a group ([`PageFirstScreen`]), and `active`'s row and subtree are always among them.
-pub fn active_page_json_text(
-  store: &Store,
-  page: &PageRows,
-  clear_unread: Option<&str>,
-  active: Option<&str>,
-  memo: &PageRowsMemo,
-) -> StoreResult<Arc<String>> {
-  active_page_json_text_timed(store, page, clear_unread, active, memo, None)
-}
-
-/// [`active_page_json_text`] recording the rows memo state and the row-inputs lap into `phases`.
 pub fn active_page_json_text_timed(
   store: &Store,
   page: &PageRows,

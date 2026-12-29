@@ -36,7 +36,7 @@ use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::Pid;
 use serde_json::Value;
 use tokio::io::unix::AsyncFd;
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, Interest, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, Interest, ReadBuf};
 use tokio::sync::watch::{Receiver, Sender};
 use tokio::sync::{oneshot, watch};
 
@@ -1183,25 +1183,6 @@ pub(crate) fn continue_stopped_child(pid: u32) -> io::Result<()> {
     .map_err(|error| io::Error::from_raw_os_error(error as i32))
 }
 
-/// Read and parse each complete NDJSON stream line, awaiting the caller for every valid event.
-pub async fn iter_ndjson_events<R, F, Fut>(reader: &mut R, mut on_event: F) -> io::Result<()>
-where
-  R: AsyncBufRead + Unpin,
-  F: FnMut(Value) -> Fut,
-  Fut: Future<Output = io::Result<()>>,
-{
-  let mut line = Vec::new();
-  loop {
-    line.clear();
-    if reader.read_until(b'\n', &mut line).await? == 0 {
-      return Ok(());
-    }
-    if let Some(event) = parse_backend_line(&line) {
-      on_event(event).await?;
-    }
-  }
-}
-
 /// Parse one line of the backend's NDJSON stream. An empty or ASCII-whitespace line and a line that is not JSON read
 /// as `None`. A line that is not JSON is logged under `backend_line_not_json`. A line of invalid UTF-8 is parsed
 /// lossily first, and the repaired event is returned when the repair parses.
@@ -1248,6 +1229,7 @@ fn log_not_json(stream: LineStream, error: &serde_json::Error) {
 mod tests {
   use std::fs;
   use std::time::Duration;
+  use tokio::io::AsyncBufReadExt;
 
   use super::*;
 
@@ -1734,42 +1716,12 @@ mod tests {
     assert!(identity::read_pid_stat(pid).is_none());
   }
 
-  #[tokio::test]
-  async fn stdout_reader_skips_blank_and_malformed_lines() {
+  #[test]
+  fn stdout_reader_skips_blank_and_malformed_lines() {
     let data = b"{\"type\":\"result\"}\n\nnot json\n{\"usage\":NaN}\n";
-    let mut reader = tokio::io::BufReader::new(&data[..]);
-    let mut events = Vec::new();
-    iter_ndjson_events(&mut reader, |event| {
-      events.push(event);
-      async { Ok(()) }
-    })
-    .await
-    .unwrap();
+    let events: Vec<Value> =
+      data.split_inclusive(|byte| *byte == b'\n').filter_map(parse_backend_line).collect();
     assert_eq!(events, [serde_json::json!({"type":"result"})]);
-  }
-
-  #[tokio::test]
-  #[ignore = "integration"]
-  async fn wait_timeout_kills_the_process_group() {
-    let root = tempfile::tempdir().unwrap();
-    let mut child =
-      spawn_one_shot(&spec("/bin/sleep", &["30"], root.path()), Some(Signal::SIGKILL))
-        .await
-        .unwrap()
-        .child;
-    let pid = child.id().unwrap();
-    let stderr_task = tokio::spawn(async { tokio::time::sleep(Duration::from_secs(60)).await });
-    let result = super::super::kill::wait_or_kill_group(
-      child.wait(),
-      Some(Duration::from_millis(10)),
-      pid,
-      stderr_task,
-    )
-    .await;
-    assert!(result.is_err());
-    let code = charliebot_core::proc_status::code_of(child.wait().await.unwrap())
-      .expect("an exit status has a code or signal");
-    assert_eq!(code, -libc::SIGKILL);
   }
 
   async fn shell(args: &[&str]) -> AgentChild {

@@ -201,12 +201,10 @@ pub use events_indexed::thread_history_read_bytes;
 pub use held_run_lists::RunListHold;
 pub use hooks::{EmptyRuntimeEventHooks, EventRenderer, EventRenderers, RuntimeEventHooks};
 pub use input_receipts::{PICKED_UP_AT, RECEIVED_INDEX};
-pub use listing::{ArchivedPage, MetadataListing, RawMetadata, SharedSubtreeRoots};
+pub use listing::{ArchivedPage, MetadataListing, SharedSubtreeRoots};
 pub use lock_order::RunGuard;
 pub use log_growth::{LiveLogMark, LiveLogRead};
-pub use message_utils::{
-  MessageProvenance, SESSION_NOT_FOUND_DETAIL, build_scheduled_trigger_event,
-};
+pub use message_utils::{MessageProvenance, SESSION_NOT_FOUND_DETAIL};
 pub use ndjson::encode_line;
 pub use projection::MessageProjection;
 pub use prompt_change::PromptScope;

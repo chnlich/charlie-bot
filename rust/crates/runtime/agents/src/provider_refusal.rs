@@ -323,12 +323,6 @@ pub fn reset_duration_span(text: &str) -> Option<(Duration, &str)> {
   parse_duration_prefix(reset_text)
 }
 
-/// The reset duration `text` states, without its trailing text.
-pub fn reset_duration(text: &str) -> Option<Duration> {
-  let (duration, _) = reset_duration_span(text)?;
-  (duration.as_secs() > 0).then_some(duration)
-}
-
 /// The text after a word-boundary `resets`/`reset` marker and its `in`, or `None`.
 fn reset_duration_text(text: &str) -> Option<&str> {
   let lowercase = text.to_ascii_lowercase();

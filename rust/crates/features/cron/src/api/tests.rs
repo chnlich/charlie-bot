@@ -259,8 +259,9 @@ async fn manual_handler_run_auto_binds_once_and_records_the_result() {
       .iter()
       .any(|event| event["type"].as_str() == Some(charliebot_core::event_types::HANDLER_RESULT))
   );
-  let projection = features.store.get_message_projection(session_id).unwrap();
-  assert!(projection.is_some());
+  assert_eq!(meta.archive_offset, 0);
+  let live = features.store.load_chat_events_shared_sync(session_id).unwrap();
+  features.store.events_to_messages_shared(&live).unwrap();
 }
 
 /// A caller that disconnects while a manual handler run is in flight does not stop the run: shutdown waits for it, and it

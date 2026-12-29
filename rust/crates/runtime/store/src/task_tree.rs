@@ -1656,18 +1656,6 @@ impl Store {
     created
   }
 
-  /// Create a task node while the caller holds the tree control lock. A caller that checks the tree before creating
-  /// holds one guard across both, so no other creation lands between the check and this node.
-  pub async fn create_task_locked(
-    &self,
-    guard: &ControlGuard,
-    request: CreateTask,
-    caller: TaskCaller,
-    slot_values: Map<String, Value>,
-  ) -> StoreResult<SessionMetadata> {
-    self.create_prepared_task_locked(guard, request, caller, slot_values, None).await
-  }
-
   /// Change registered slot values while the caller holds the tree control lock.
   pub async fn update_task_slot_fields_locked(
     &self,

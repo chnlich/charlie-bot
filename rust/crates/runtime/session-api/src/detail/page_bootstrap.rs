@@ -50,18 +50,6 @@ const PAGE_BOOTSTRAP_MEMO_ENTRIES: usize = 4;
 ///
 /// A memo hit hands back the payload the memo holds, whose `session` object it shares, so a page request serves the
 /// largest value the page carries without copying it.
-pub fn page_bootstrap(
-  memo: &PageBootstrapMemo,
-  store: &Store,
-  hooks: &RuntimeHooks,
-  cfg: &Arc<CharlieBotConfig>,
-  meta: &SessionMetadata,
-  live: &LiveState,
-) -> StoreResult<PageBootstrap> {
-  page_bootstrap_timed(memo, store, hooks, cfg, meta, live, None)
-}
-
-/// [`page_bootstrap`] recording the inputs lap, the memo wait and hit, and the payload build into `phases`.
 pub fn page_bootstrap_timed(
   memo: &PageBootstrapMemo,
   store: &Store,

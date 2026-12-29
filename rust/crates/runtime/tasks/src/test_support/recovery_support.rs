@@ -1135,7 +1135,7 @@ impl Stack {
   /// One node's pass with no driver in this process, as the boot pass runs it.
   pub async fn node_pass(&self, session_id: &str) -> anyhow::Result<PassCounters> {
     let mut counters = PassCounters::default();
-    recovery::reconcile_node(&self.features, &self.adapter, session_id, &mut counters, None)
+    recovery::reconcile_node(&self.features, &self.adapter, session_id, &mut counters, None, None)
       .await?;
     Ok(counters)
   }

@@ -821,8 +821,15 @@ async fn acp_manager_restart_midturn_delivers_before_and_after_restart_once() ->
   // Boot server 2 on the same home and reattach.
   let stack2 = AcpStack::assemble(Arc::clone(&home), bin_dir).await?;
   let mut counters = PassCounters::default();
-  recovery::reconcile_node(&stack2.features, &stack2._adapter, session_id, &mut counters, None)
-    .await?;
+  recovery::reconcile_node(
+    &stack2.features,
+    &stack2._adapter,
+    session_id,
+    &mut counters,
+    None,
+    None,
+  )
+  .await?;
   assert_eq!(counters.resumed, 1, "reattach resumed the live ACP turn: {counters:?}");
 
   // Send a post-restart mid-turn message (`id=6`); retry dispatch until `resume_cc` binds `DeliveryState`.
@@ -1052,8 +1059,15 @@ async fn acp_worker_restart_midrun_delivers_before_and_after_restart_once() -> a
   // Boot server 2 on the same home and reattach the worker's live work.
   let stack2 = AcpStack::assemble(Arc::clone(&home), bin_dir).await?;
   let mut counters = PassCounters::default();
-  recovery::reconcile_node(&stack2.features, &stack2._adapter, session_id, &mut counters, None)
-    .await?;
+  recovery::reconcile_node(
+    &stack2.features,
+    &stack2._adapter,
+    session_id,
+    &mut counters,
+    None,
+    None,
+  )
+  .await?;
   assert_eq!(counters.resumed, 1, "reattach resumed the live ACP worker: {counters:?}");
 
   // A message after the restart (`id=6`) reaches the reattached work.
@@ -1297,8 +1311,15 @@ async fn acp_worker_restart_reattaches_and_finishes_cleanly_without_hang_diagnos
 
   let stack2 = AcpStack::assemble(Arc::clone(&home), bin_dir).await?;
   let mut counters = PassCounters::default();
-  recovery::reconcile_node(&stack2.features, &stack2._adapter, session_id, &mut counters, None)
-    .await?;
+  recovery::reconcile_node(
+    &stack2.features,
+    &stack2._adapter,
+    session_id,
+    &mut counters,
+    None,
+    None,
+  )
+  .await?;
   assert_eq!(counters.resumed, 1, "reattach resumed the live ACP worker: {counters:?}");
 
   release_gate(&stack2.features.store, session_id, &run_id, &state_dir).await?;

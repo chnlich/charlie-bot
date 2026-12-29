@@ -7,7 +7,7 @@ use std::time::Duration;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::run_records::RunRecord;
 
-use super::node_pass;
+use super::reconcile_node;
 use super::shared::PassCounters;
 use crate::execution::TaskExecutionAdapter;
 
@@ -109,7 +109,7 @@ async fn retry_attempt(
   }
   let drives = |candidate: &RunRecord| adapter.drives_run(session_id, &candidate.id);
   let mut counters = PassCounters::default();
-  let result = node_pass(
+  let result = reconcile_node(
     &adapter.features,
     adapter,
     session_id,

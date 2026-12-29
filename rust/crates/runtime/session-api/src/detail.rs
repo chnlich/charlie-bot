@@ -76,7 +76,7 @@ use bootstrap_payload::{EventLogIdentity, active_backend_payload, live_event_log
 use events_range::events_range_messages;
 use events_read::store_error;
 pub use live_state::{LiveState, live_state, live_state_timed};
-pub use page_bootstrap::{PageBootstrap, PageBootstrapMemo, page_bootstrap, page_bootstrap_timed};
+pub use page_bootstrap::{PageBootstrap, PageBootstrapMemo, page_bootstrap_timed};
 
 /// The response header carrying the wire bytes the payload would take without the trim: the size a
 /// realistic switch target's content has to reach. The header also states what the trim saved on

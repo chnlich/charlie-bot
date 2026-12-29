@@ -5822,7 +5822,17 @@ async fn recovery_asks_the_owning_controller_and_counts_one_follow_up() -> anyho
   stack.launch(&child.id, "step-live", 999_999, "1-424000").await?;
 
   let mut counters = PassCounters::default();
-  recovery::replay_followups(&stack.features, &stack.adapter, &child.id, &mut counters).await?;
+  let runs = stack.features.store.list_run_records_sync(&child.id)?;
+  recovery::replay_followups(
+    &stack.features,
+    &stack.adapter,
+    &child.id,
+    &mut counters,
+    &runs,
+    None,
+    None,
+  )
+  .await?;
 
   assert_eq!(counters.followups, 2);
   assert_eq!(
@@ -5908,7 +5918,17 @@ async fn replay_pass(
 ) -> anyhow::Result<LogCapture> {
   let log = LogCapture::default();
   let _guard = log.install();
-  recovery::replay_followups(&stack.features, &stack.adapter, session_id, counters).await?;
+  let runs = stack.features.store.list_run_records_sync(session_id)?;
+  recovery::replay_followups(
+    &stack.features,
+    &stack.adapter,
+    session_id,
+    counters,
+    &runs,
+    None,
+    None,
+  )
+  .await?;
   Ok(log)
 }
 
@@ -6744,6 +6764,7 @@ async fn a_retry_round_skips_the_runs_this_process_already_drives() -> anyhow::R
     &worker.id,
     &mut counters,
     Some(driven_filter),
+    None,
   )
   .await?;
 
@@ -6769,6 +6790,7 @@ async fn a_retry_round_skips_the_runs_this_process_already_drives() -> anyhow::R
     &manager.id,
     &mut counters,
     Some(manager_filter),
+    None,
   )
   .await?;
   let manager_run = stack

@@ -26,7 +26,7 @@ fn mismatch(entry: &str, base: &str) -> SourceCheckError {
 /// tracking ref of every `<branch>:<path>` entry. The worker refreshes its tracking ref before
 /// checkout, so the cached tracking ref can already be stale when the author delegates; a
 /// fetch brings a stale `refs/remotes/origin/<branch>` to origin's tip before the check reads it.
-pub(super) struct Refs {
+pub struct Refs {
   base: Option<String>,
   /// Origin's tip of the task base branch, when the list made the check read it.
   pub(super) base_tip: Option<String>,

@@ -1099,8 +1099,15 @@ async fn reattach_live_pool_run(
   fs::write(run_dir.join(RAW_LOG_NAME), raw)?;
 
   let mut counters = PassCounters::default();
-  recovery::reconcile_node(&setup.features, &setup.tasks.adapter, &session_id, &mut counters, None)
-    .await?;
+  recovery::reconcile_node(
+    &setup.features,
+    &setup.tasks.adapter,
+    &session_id,
+    &mut counters,
+    None,
+    None,
+  )
+  .await?;
   // The follow holds the run while its process lives, so the process ends only after the follow is registered.
   let key = (session_id.clone(), "t1".to_string());
   settle_until(|| Ok(setup.tasks.adapter.resume_follows().contains(&key))).await?;
@@ -1271,8 +1278,15 @@ async fn drain_pool_run(
   fs::write(run_dir.join(RAW_LOG_NAME), raw)?;
 
   let mut counters = PassCounters::default();
-  recovery::reconcile_node(&setup.features, &setup.tasks.adapter, &session_id, &mut counters, None)
-    .await?;
+  recovery::reconcile_node(
+    &setup.features,
+    &setup.tasks.adapter,
+    &session_id,
+    &mut counters,
+    None,
+    None,
+  )
+  .await?;
   // The drain returns once the run's follow has started, so the drained run's end runs after this call. The end books
   // the refusal, then fails the session over: the retry is registered and launched on the next login, and that launch
   // sets the session's account. The session stays driven until the follow and the retry's launch have both finished,
@@ -2003,8 +2017,15 @@ async fn a_resumed_devin_worker_holds_its_model_until_the_stated_reset() -> anyh
   let started = UtcDateTime::now();
 
   let mut counters = PassCounters::default();
-  recovery::reconcile_node(&setup.features, &setup.tasks.adapter, &session_id, &mut counters, None)
-    .await?;
+  recovery::reconcile_node(
+    &setup.features,
+    &setup.tasks.adapter,
+    &session_id,
+    &mut counters,
+    None,
+    None,
+  )
+  .await?;
   settle_until(|| Ok(!setup.tasks.adapter.drives_a_run_of_for_test(&session_id))).await?;
 
   let held = setup
@@ -2097,8 +2118,15 @@ async fn a_devin_run_with_used_up_waits_fails_over_to_the_next_member() -> anyho
   fs::write(run_dir.join(RAW_LOG_NAME), output)?;
 
   let mut counters = PassCounters::default();
-  recovery::reconcile_node(&setup.features, &setup.tasks.adapter, &session_id, &mut counters, None)
-    .await?;
+  recovery::reconcile_node(
+    &setup.features,
+    &setup.tasks.adapter,
+    &session_id,
+    &mut counters,
+    None,
+    None,
+  )
+  .await?;
   settle_until(|| Ok(!setup.tasks.adapter.drives_a_run_of_for_test(&session_id))).await?;
 
   let runs = store.list_run_records_sync(&session_id)?;

@@ -166,10 +166,13 @@ async fn store_operations_write_identical_files_and_read_each_others_output() {
           rust_store.set_group_at(SESSION_ID, Some("new-group"), fixed).await.unwrap();
         }
         "rename_group" => {
-          assert_eq!(rust_store.rename_group_at("old-group", "new-group", fixed).await.unwrap(), 1);
+          assert_eq!(
+            rust_store.rewrite_group("old-group", Some("new-group"), Some(fixed)).await.unwrap(),
+            1
+          );
         }
         "delete_group" => {
-          assert_eq!(rust_store.delete_group_at("old-group", fixed).await.unwrap(), 1);
+          assert_eq!(rust_store.rewrite_group("old-group", None, Some(fixed)).await.unwrap(), 1);
         }
         "archive_session" => {
           rust_store.archive_session_at(SESSION_ID, fixed).await.unwrap();
@@ -3059,11 +3062,6 @@ async fn listing_and_raw_scan_skip_a_malformed_metadata_file() {
       serde_json::to_value(meta.status).unwrap()
     );
   }
-
-  let mut raw: Vec<String> =
-    store.raw_metadata_scan().unwrap().into_iter().map(|row| row.session_id).collect();
-  raw.sort();
-  assert_eq!(json!(raw), expected["raw"]);
 }
 
 #[tokio::test]

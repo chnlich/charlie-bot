@@ -41,22 +41,6 @@ use crate::master_state::{
 };
 use crate::spawner_prompt;
 
-/// Re-drive every terminal run's follow-up that its crash window lost
-/// (`task_execution._replay_followups`). Each follow-up is idempotent, so a repeated pass lands
-/// nothing twice: its effects carry stable ids, and a cold-read retry registers only for the newest
-/// failed attempt of an open task (`after_cold_read_run`).
-pub async fn replay_followups(
-  features: &Arc<FeatureContext>,
-  adapter: &TaskExecutionAdapter,
-  session_id: &str,
-  counters: &mut PassCounters,
-) -> anyhow::Result<()> {
-  let run_records = features.store.list_run_records_sync(session_id)?;
-  replay_followups_with_records(features, adapter, session_id, counters, &run_records, None, None)
-    .await?;
-  Ok(())
-}
-
 /// Whether this boot serves a run's follow-up from the last completed pass instead of re-running
 /// it.
 ///
@@ -82,14 +66,18 @@ pub(super) fn served_by_completed_pass(
 }
 
 /// Replay from the current run-record snapshot, shared with the preceding reconcile steps when they
-/// changed no records. `replay_followups` loads this list itself.
+/// changed no records.
+///
+/// Each follow-up (`task_execution._replay_followups`) is idempotent, so a repeated pass lands
+/// nothing twice: its effects carry stable ids, and a cold-read retry registers only for the newest
+/// failed attempt of an open task (`after_cold_read_run`).
 ///
 /// `completed_before` is the start of the last pass that completed every step for this session. A
 /// run that ended before it had its follow-up applied there, and [`served_by_completed_pass`] names
 /// the runs whose follow-up has nothing left to land: this boot serves those and replays the rest.
 /// The step still runs, still counts every run it serves, and still logs the line an implement or
 /// cold-read delivery logs, so the walk's counters and log items are a full replay's.
-pub(super) async fn replay_followups_with_records(
+pub async fn replay_followups(
   features: &Arc<FeatureContext>,
   adapter: &TaskExecutionAdapter,
   session_id: &str,
@@ -373,29 +361,6 @@ pub(super) async fn replay_followups_with_records(
   Ok(())
 }
 
-/// Whether the startup replay owes a successful implement work run its review
-/// (`_replay_owes_review`). The live finish path's verdict, re-derived: the task is still open, and
-/// no other work run followed this one. A work run with no `started_at` followed too, since the
-/// live path read its reservation as a pause.
-pub fn replay_owes_review(task_open: bool, run_records: &[RunRecord], run: &RunRecord) -> bool {
-  if !task_open {
-    return false;
-  }
-  for other in run_records {
-    if other.kind != RunKind::Work || other.id == run.id {
-      continue;
-    }
-    let Some(other_started) = other.started_at else {
-      return false;
-    };
-    if run.started_at.is_none_or(|run_started| (other_started, &other.id) > (run_started, &run.id))
-    {
-      return false;
-    }
-  }
-  true
-}
-
 #[derive(Default)]
 pub(super) struct ReplayWorkFacts {
   count: usize,
@@ -413,6 +378,10 @@ pub(super) struct ReplayReviewFacts<'a> {
 }
 
 impl ReplayReviewFacts<'_> {
+  /// Whether the startup replay owes a successful implement work run its review
+  /// (`_replay_owes_review`). The live finish path's verdict, re-derived: the task is still open, and
+  /// no other work run followed this one. A work run with no `started_at` followed too, since the
+  /// live path read its reservation as a pause.
   pub(super) fn owes_review(&self, task_open: bool, run: &RunRecord) -> bool {
     if !task_open {
       return false;

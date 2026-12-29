@@ -866,9 +866,16 @@ async fn reconcile_node_state(
       steps.end("reconcile_stop_request");
     }
   }
-  // A run on a non-open node without a stop fact cannot continue dispatch or hold the node open.
-  let task_open = store.node_facts(session_id)?.task()?.task_state == "open";
+  // A crash between an archive's close fact and its sequence duty left the duty undone.
+  let task_state = store.node_facts(session_id)?.task()?.task_state.clone();
   steps.end("node_facts");
+  if task_state == "archived" {
+    store.sequence_archive_on_archive(session_id).await?;
+    steps.end("sequence_archive_on_archive");
+  }
+
+  // A run on a non-open node without a stop fact cannot continue dispatch or hold the node open.
+  let task_open = task_state == "open";
   if !task_open {
     for run in &run_records {
       if runs.terminal_outcome(&run.id)?.is_some()

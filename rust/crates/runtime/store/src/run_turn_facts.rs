@@ -86,6 +86,7 @@ mod tests {
       .unwrap();
     let guard = store.control_lock().await;
     store.register_run_locked(&guard, &id, run, None).await.unwrap();
+    drop(guard);
     append(
       json!({"id": "given", "type": "input_delivered", "run_id": "run-now", "timestamp": during}),
     )
@@ -118,6 +119,7 @@ mod tests {
       .unwrap();
     let guard = store.control_lock().await;
     store.register_run_locked(&guard, &id, run, None).await.unwrap();
+    drop(guard);
     append(json!({"id": "given", "type": "input_delivered", "run_id": "run-now",
       "timestamp": "2026-12-03T00:01:00Z"}))
     .await;

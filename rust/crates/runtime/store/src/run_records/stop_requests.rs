@@ -12,11 +12,13 @@ use crate::{ControlGuard, Store, StoreResult};
 impl Store {
   /// Whether a finished run still takes a stop that keeps its outside-stop continuation from
   /// starting. A user's stop of a finished run that finds this true calls `request_stop`, which
-  /// records the stop; a run that is not finished is not continuable here.
+  /// records the stop; a run that is not finished is not continuable here. A run whose finish is still being recorded
+  /// has no exit code yet, so it answers true and `request_stop`, which waits for the record, decides.
   pub fn outside_stop_continuable(&self, session_id: &str, run_id: &str) -> StoreResult<bool> {
     let run = require_run(self, session_id, run_id)?;
     let facts = self.node_state(session_id)?;
     match facts.runs.terminal_outcome(run_id)? {
+      Some(_) if run.ended_at.is_none() && self.run_finishing(session_id, run_id) => Ok(true),
       Some(outcome) => {
         let runs = self.list_run_records_sync(session_id)?;
         self.outside_stop_continuable_outcome(&run, outcome, &runs)

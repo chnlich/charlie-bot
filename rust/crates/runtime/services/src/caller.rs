@@ -194,7 +194,7 @@ mod tests {
     features
       .store
       .record_finish_locked(
-        &guard,
+        guard,
         &claims.session_id,
         &claims.run_id,
         RunOutcome::new(RunOutcomeKind::Success),

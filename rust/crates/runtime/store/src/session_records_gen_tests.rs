@@ -20,7 +20,7 @@ async fn settle_run(store: &Store, session_id: &str, run_id: &str) {
     .await
     .unwrap();
   store
-    .record_finish_locked(&guard, session_id, run_id, RunOutcome::new(RunOutcomeKind::Success))
+    .record_finish_locked(guard, session_id, run_id, RunOutcome::new(RunOutcomeKind::Success))
     .await
     .unwrap();
 }
@@ -117,24 +117,22 @@ async fn a_session_that_changes_state_shows_it_on_the_next_page() {
 
   let guard = store.control_lock().await;
   store
-    .record_finish_locked(&guard, &a.id, "live-run", RunOutcome::new(RunOutcomeKind::Success))
+    .record_finish_locked(guard, &a.id, "live-run", RunOutcome::new(RunOutcomeKind::Success))
     .await
     .unwrap();
-  drop(guard);
   let row = row_of(&store, &root.id, &a.id);
   assert_eq!((row.work_state.as_str(), row.running_descendant_count), ("idle", 1));
 
   let guard = store.control_lock().await;
   store
     .record_finish_locked(
-      &guard,
+      guard,
       &descendant.id,
       "descendant-run",
       RunOutcome::new(RunOutcomeKind::Success),
     )
     .await
     .unwrap();
-  drop(guard);
   let row = row_of(&store, &root.id, &a.id);
   assert_eq!((row.work_state.as_str(), row.running_descendant_count), ("idle", 0));
 }

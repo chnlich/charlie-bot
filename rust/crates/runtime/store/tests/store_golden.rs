@@ -662,7 +662,7 @@ async fn run_operations_share_record_and_fact_bytes() {
         outcome.input_event_ids = vec!["input-a".to_string()];
         outcome.exit_code = Some(0);
         outcome.ended_at = Some(fixed);
-        store.record_finish_locked(&guard, RUN_SESSION_ID, "run-a", outcome).await.unwrap();
+        store.record_finish_locked(guard, RUN_SESSION_ID, "run-a", outcome).await.unwrap();
       }
       "repeat_finish" => {
         let guard = store.control_lock().await;
@@ -670,7 +670,7 @@ async fn run_operations_share_record_and_fact_bytes() {
         outcome.input_event_ids = vec!["ignored-input".to_string()];
         outcome.exit_code = Some(0);
         outcome.ended_at = Some(fixed);
-        store.record_finish_locked(&guard, RUN_SESSION_ID, "run-a", outcome).await.unwrap();
+        store.record_finish_locked(guard, RUN_SESSION_ID, "run-a", outcome).await.unwrap();
       }
       "stop" => {
         store.request_stop(RUN_SESSION_ID, "run-a", "stop-request").await.unwrap();
@@ -1417,14 +1417,13 @@ async fn stop_request_overrides_a_later_successful_finish() {
   let guard = store.control_lock().await;
   store
     .record_finish_locked(
-      &guard,
+      guard,
       RUN_SESSION_ID,
       "run-stop-finish",
       RunOutcome::new(RunOutcomeKind::Success),
     )
     .await
     .unwrap();
-  drop(guard);
 
   let events = store.load_all_facts(RUN_SESSION_ID).unwrap();
   assert_eq!(
@@ -1457,7 +1456,7 @@ async fn stopped_run_keeps_its_null_exit_code_after_a_late_process_finish() {
   store.append_control_fact(&guard, RUN_SESSION_ID, stop_event).await.unwrap();
   store
     .record_finish_locked(
-      &guard,
+      guard,
       RUN_SESSION_ID,
       "run-late-exit",
       RunOutcome::new(RunOutcomeKind::Interrupted),
@@ -1466,11 +1465,8 @@ async fn stopped_run_keeps_its_null_exit_code_after_a_late_process_finish() {
     .unwrap();
   let mut process_finish = RunOutcome::new(RunOutcomeKind::Failed);
   process_finish.exit_code = Some(-15);
-  store
-    .record_finish_locked(&guard, RUN_SESSION_ID, "run-late-exit", process_finish)
-    .await
-    .unwrap();
-  drop(guard);
+  let guard = store.control_lock().await;
+  store.record_finish_locked(guard, RUN_SESSION_ID, "run-late-exit", process_finish).await.unwrap();
 
   let run = store.read_run_sync(RUN_SESSION_ID, "run-late-exit").unwrap().unwrap();
   let events = store.load_all_facts(RUN_SESSION_ID).unwrap();
@@ -1687,14 +1683,13 @@ async fn a_late_stop_keeps_a_finished_runs_outcome_and_a_repeat_finish_keeps_its
     .unwrap();
   store
     .record_finish_locked(
-      &guard,
+      guard,
       RUN_SESSION_ID,
       "run-done",
       RunOutcome::new(RunOutcomeKind::Success),
     )
     .await
     .unwrap();
-  drop(guard);
 
   let stop = store.request_stop(RUN_SESSION_ID, "run-done", "late-stop").await.unwrap();
   assert_eq!(
@@ -1717,7 +1712,7 @@ async fn a_late_stop_keeps_a_finished_runs_outcome_and_a_repeat_finish_keeps_its
   let mut repeat = RunOutcome::new(RunOutcomeKind::Failed);
   repeat.exit_code = Some(3);
   let repaired =
-    store.record_finish_locked(&guard, RUN_SESSION_ID, "run-done", repeat).await.unwrap();
+    store.record_finish_locked(guard, RUN_SESSION_ID, "run-done", repeat).await.unwrap();
   assert_eq!((repaired.exit_code, repaired.ended_at.is_some()), (None, true));
 }
 
@@ -1923,7 +1918,7 @@ async fn finish_run(store: &Store, run_id: &str, ended_at: Option<&str>) {
   let mut outcome = RunOutcome::new(RunOutcomeKind::Success);
   outcome.ended_at = ended_at.map(|value| UtcDateTime::parse(value).unwrap());
   let guard = store.control_lock().await;
-  store.record_finish_locked(&guard, RUN_SESSION_ID, run_id, outcome).await.unwrap();
+  store.record_finish_locked(guard, RUN_SESSION_ID, run_id, outcome).await.unwrap();
 }
 
 fn launched_run(id: &str, minute: u32) -> RunRecord {

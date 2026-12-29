@@ -24,6 +24,7 @@ use crate::control::ControlLock;
 use crate::event_cache_ledger::EventCacheLedger;
 use crate::event_state::EventReadCaches;
 use crate::event_types::SharedChatEvent;
+use crate::held_inputs::HeldInputs;
 use crate::held_run_lists::HeldRunLists;
 use crate::hooks::{EventRenderers, RuntimeEventHooks};
 use crate::layout;
@@ -31,7 +32,7 @@ use crate::listing_corpus_state::{
   CachedMetadata, ListingCorpus, METADATA_CACHE_TTL, settled_signature, stat_signature,
 };
 use crate::lock::lock;
-use crate::lock_order::RunLocks;
+use crate::lock_order::KeyedLocks;
 use crate::mention_names_memo::MentionNamesMemo;
 use crate::metadata::{
   HAS_UNREAD, MetadataReadError, RoundRating, SESSION_DECLARED_FIELDS, SessionMetadata,
@@ -429,7 +430,9 @@ pub struct Store {
   pub(crate) directory_scans: AtomicU64,
   pub(crate) subtree_roots_cache: StdMutex<Option<CachedSubtreeRoots>>,
   pub(crate) metadata_locks: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
-  pub(crate) run_locks: RunLocks,
+  pub(crate) run_locks: KeyedLocks,
+  pub(crate) place_locks: KeyedLocks,
+  pub(crate) held_inputs: Arc<HeldInputs>,
   pub(crate) mention_names_memo: StdMutex<MentionNamesMemo>,
   /// The kept typed history scans ([`crate::scan_memo`]).
   pub(crate) scan_memo: ScanMemo,
@@ -618,7 +621,9 @@ impl Store {
       directory_scans: AtomicU64::new(0),
       subtree_roots_cache: StdMutex::new(None),
       metadata_locks: StdMutex::new(HashMap::new()),
-      run_locks: RunLocks::default(),
+      run_locks: KeyedLocks::default(),
+      place_locks: KeyedLocks::default(),
+      held_inputs: Arc::default(),
       mention_names_memo: StdMutex::default(),
       events_cache: StdMutex::new(HashMap::new()),
       scan_memo: Default::default(),

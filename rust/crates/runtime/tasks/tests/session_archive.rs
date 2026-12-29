@@ -127,7 +127,7 @@ impl Harness {
     self
       .features
       .store
-      .record_finish_locked(&guard, session_id, run_id, outcome)
+      .record_finish_locked(guard, session_id, run_id, outcome)
       .await
       .expect("the run finishes");
   }
@@ -182,7 +182,7 @@ impl Harness {
     self
       .features
       .store
-      .record_finish_locked(&guard, session_id, run_id, outcome)
+      .record_finish_locked(guard, session_id, run_id, outcome)
       .await
       .expect("the run finishes");
   }
@@ -486,7 +486,7 @@ async fn finish_run_at_locked(h: &Harness, session_id: &str, run_id: &str, ended
   outcome.ended_at = Some(ended_at);
   h.features
     .store
-    .record_finish_locked(&guard, session_id, run_id, outcome)
+    .record_finish_locked(guard, session_id, run_id, outcome)
     .await
     .expect("the run finishes");
 }

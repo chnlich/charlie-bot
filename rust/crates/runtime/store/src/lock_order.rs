@@ -1,7 +1,10 @@
-//! The order of the store's locks, and the per-run lock that stands first in it.
+//! The order of the store's locks, with the listener-place and per-run locks that stand first in it.
 //!
-//! A holder takes **run → control → metadata**: never a lock that stands before one it holds. A run lock serializes the
-//! writers of one run record, so a writer that needs no store-wide decision leaves the control lock alone. Every writer
+//! A holder takes **place → run → control → metadata**: never a lock that stands before one it holds. A place lock
+//! serializes the operations on one listened chat place, and an operation on several places takes them all in one call,
+//! in sorted order. The session that receives a
+//! place has a lock of the same kind, taken in that call ([`crate::RECEIVING_SESSION`]). A run lock serializes
+//! the writers of one run record, so a writer that needs no store-wide decision leaves the control lock alone. Every writer
 //! of an existing record holds its run lock. A registration binds a new id to the lock reserved before control.
 //!
 //! [`LockOrder`] records what each task holds. A blocking take against the order fails a debug build, so a test run
@@ -14,9 +17,10 @@ use std::thread::{self, ThreadId};
 use charliebot_core::logging::STORE_LOG_TARGET;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
-/// The places of the three locks, first taken first.
+/// The ranks of the four locks, first taken first.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord)]
 pub(crate) enum Rank {
+  Place,
   Run,
   Control,
   Metadata,
@@ -35,7 +39,7 @@ impl Owner {
   }
 }
 
-/// `(session_id, run_id)`.
+/// `(session_id, run_id)` of a run lock, or `(platform, place key)` of a place lock.
 pub(crate) type RunKey = (String, String);
 
 struct HeldLock {
@@ -50,13 +54,29 @@ pub(crate) struct LockOrder(StdMutex<HashMap<Owner, Vec<HeldLock>>>);
 impl LockOrder {
   /// Report a take of a `rank` lock by a task that holds a lock standing after it.
   pub(crate) fn check(&self, rank: Rank) {
-    let after = self
-      .held()
-      .get(&Owner::current())
-      .and_then(|locks| locks.iter().map(|lock| lock.rank).find(|held| *held > rank));
+    let after = self.held().get(&Owner::current()).and_then(|locks| {
+      // A second take of place locks could close a cycle with a task that holds them in the other order.
+      locks
+        .iter()
+        .map(|lock| lock.rank)
+        .find(|held| *held > rank || rank == Rank::Place && *held == rank)
+    });
     let Some(held) = after else { return };
     tracing::error!(target: STORE_LOG_TARGET, taken = ?rank, held = ?held, "lock_order_violated");
     debug_assert!(false, "lock order violated: took the {rank:?} lock while holding {held:?}");
+  }
+
+  /// Report a wait for an fsync by a task that holds the control lock: every other writer would wait for the disk
+  /// with it. A holder releases with [`crate::ControlGuard::release`], which waits once the lock is free.
+  pub(crate) fn check_disk_wait(&self) {
+    let under_control = self
+      .held()
+      .get(&Owner::current())
+      .is_some_and(|locks| locks.iter().any(|lock| lock.rank == Rank::Control));
+    if under_control {
+      tracing::error!(target: STORE_LOG_TARGET, "disk_wait_under_control_lock");
+      debug_assert!(false, "waited for an fsync while holding the control lock");
+    }
   }
 
   /// Record that the current task holds a `rank` lock until the returned entry drops.
@@ -105,13 +125,20 @@ impl Drop for Held {
   }
 }
 
-/// The run locks in use. An entry whose lock nobody holds or awaits is dead and is pruned.
+/// The run or place locks in use. An entry whose lock nobody holds or awaits is dead and is pruned.
 #[derive(Default)]
-pub(crate) struct RunLocks(StdMutex<HashMap<RunKey, Weak<Mutex<()>>>>);
+pub(crate) struct KeyedLocks(StdMutex<HashMap<RunKey, Weak<Mutex<()>>>>);
 
-impl RunLocks {
+impl KeyedLocks {
   pub(crate) fn lock_of(&self, key: &RunKey) -> Arc<Mutex<()>> {
     self.lock_or_insert(key, || Arc::new(Mutex::new(())))
+  }
+
+  /// Whether the lock of `key` has a user beyond its holder.
+  #[cfg(any(test, feature = "write-faults"))]
+  pub(crate) fn awaited(&self, key: &RunKey) -> bool {
+    let locks = self.0.lock().expect("keyed lock map mutex is not poisoned");
+    locks.get(key).is_some_and(|lock| lock.strong_count() > 1)
   }
 
   pub(crate) fn lock_or_insert(
@@ -119,7 +146,7 @@ impl RunLocks {
     key: &RunKey,
     create: impl FnOnce() -> Arc<Mutex<()>>,
   ) -> Arc<Mutex<()>> {
-    let mut locks = self.0.lock().expect("run lock map mutex is not poisoned");
+    let mut locks = self.0.lock().expect("keyed lock map mutex is not poisoned");
     if let Some(lock) = locks.get(key).and_then(Weak::upgrade) {
       return lock;
     }
@@ -143,6 +170,18 @@ impl RunGuard {
   }
 }
 
+/// Proof that the caller owns the locks of the listener places it named.
+pub struct PlaceGuard {
+  _locks: Vec<(Held, OwnedMutexGuard<()>)>,
+}
+
+impl PlaceGuard {
+  /// The proof for `guards`, the taken locks of the places, recorded in `order`.
+  pub(crate) fn new(order: &Arc<LockOrder>, guards: Vec<OwnedMutexGuard<()>>) -> Self {
+    Self { _locks: guards.into_iter().map(|guard| (order.hold(Rank::Place), guard)).collect() }
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use crate::store::test_support::make_test_store;
@@ -154,6 +193,14 @@ mod tests {
     let (_home, store) = make_test_store();
     let _control = store.control_lock().await;
     let _run = store.run_lock("synthetic", "run-a").await;
+  }
+
+  #[tokio::test]
+  #[should_panic(expected = "lock order violated: took the Place lock while holding Control")]
+  async fn a_place_lock_taken_under_the_control_lock_fails() {
+    let (_home, store) = make_test_store();
+    let _control = store.control_lock().await;
+    let _place = store.place_locks([("slack", "T1-C2")]).await;
   }
 
   #[tokio::test]

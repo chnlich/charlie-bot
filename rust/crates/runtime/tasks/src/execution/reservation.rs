@@ -24,7 +24,7 @@ impl TaskExecutionAdapter {
     if let Some(id) = launch_run_id {
       return Ok(Some(id.to_string()));
     }
-    let pending = self.dispatch.pending_inputs(session_id)?;
+    let pending = self.dispatch.claimable_turn_inputs(session_id)?;
     Ok((!pending.is_empty()).then(|| dispatch_run_id(session_id, &pending)))
   }
 }

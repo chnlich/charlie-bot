@@ -7287,9 +7287,8 @@ async fn land_finish_alone(stack: &Stack, session_id: &str, run_id: &str) -> any
   let guard = stack.store().control_lock().await;
   stack
     .store()
-    .record_finish_locked(&guard, session_id, run_id, RunOutcome::new(RunOutcomeKind::Success))
+    .record_finish_locked(guard, session_id, run_id, RunOutcome::new(RunOutcomeKind::Success))
     .await?;
-  drop(guard);
   Ok(())
 }
 
@@ -8576,7 +8575,7 @@ async fn launched_and_finished_nodes(
     stack
       .store()
       .record_finish_locked(
-        &guard,
+        guard,
         &worker.id,
         FINISHED_RUN,
         RunOutcome::new(RunOutcomeKind::Success),

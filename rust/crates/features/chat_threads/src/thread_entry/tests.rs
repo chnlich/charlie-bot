@@ -3387,7 +3387,7 @@ async fn end_run_at(home: &Home, session_id: &str, run_id: &str, ended_at: UtcDa
   home
     .features
     .store
-    .record_finish_locked(&guard, session_id, run_id, outcome)
+    .record_finish_locked(guard, session_id, run_id, outcome)
     .await
     .expect("the run finishes");
 }

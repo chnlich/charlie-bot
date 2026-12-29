@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Condvar, Mutex as StdMutex};
 use std::time::Duration;
 
 use crate::lock::lock;
@@ -62,6 +62,33 @@ struct Fault {
   hits: Vec<Hit>,
 }
 
+/// A gate that a data sync waits at until it opens.
+#[derive(Default)]
+pub(crate) struct SyncGate {
+  /// Whether a sync has reached the gate, and whether the gate is open.
+  state: StdMutex<(bool, bool)>,
+  opened: Condvar,
+}
+
+impl SyncGate {
+  fn pass(&self) {
+    let mut state = lock(&self.state, "sync gate");
+    state.0 = true;
+    while !state.1 {
+      state = self.opened.wait(state).expect("the sync gate is not poisoned");
+    }
+  }
+
+  pub(crate) fn reached(&self) -> bool {
+    lock(&self.state, "sync gate").0
+  }
+
+  pub(crate) fn open(&self) {
+    lock(&self.state, "sync gate").1 = true;
+    self.opened.notify_all();
+  }
+}
+
 /// The faults installed on one store. Every fault decides each write it matches on its own. A write that any of
 /// them fails carries the errno of the first one in installation order.
 #[derive(Default)]
@@ -70,6 +97,8 @@ pub(crate) struct WriteFaults {
   faults: StdMutex<Vec<Fault>>,
   /// How long every run-record write takes on top of the disk's own time.
   run_record_delay: StdMutex<Duration>,
+  /// The log whose data syncs wait for their gate.
+  sync_gate: StdMutex<Option<(PathBuf, Arc<SyncGate>)>>,
 }
 
 impl WriteFaults {
@@ -86,6 +115,21 @@ impl WriteFaults {
 
   pub(crate) fn run_record_delay(&self) -> Duration {
     *lock(&self.run_record_delay, "write fault delay")
+  }
+
+  pub(crate) fn gate_syncs(&self, path: &Path, gate: Arc<SyncGate>) {
+    *lock(&self.sync_gate, "write fault gate") = Some((path.to_path_buf(), gate));
+  }
+
+  /// Wait here, on the sync's own thread, while a gate holds the syncs of `path`.
+  pub(crate) fn pass_sync_gate(&self, path: &Path) {
+    let gate = lock(&self.sync_gate, "write fault gate")
+      .as_ref()
+      .filter(|(held, _)| held == path)
+      .map(|(_, gate)| Arc::clone(gate));
+    if let Some(gate) = gate {
+      gate.pass();
+    }
   }
 
   /// The errno that fails `write`, if an installed fault fails it. Each matching fault logs the write.

@@ -1,6 +1,7 @@
 //! Task close, cancel, reopen, acknowledgement, and completion evidence.
 
 mod close_request_guard;
+mod receiving_locks;
 mod structured_refs;
 
 use std::collections::{HashMap, HashSet};
@@ -21,7 +22,9 @@ use charliebot_store::control_events::{
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskType};
 use charliebot_store::run_records::{self, RunDisplayState, RunKind, RunOutcomeKind, RunRecord};
 use charliebot_store::session_fork::ReplacedSourceArchive;
-use charliebot_store::{ControlGuard, Store, StoreError, StoreHookFuture, StoreResult, layout};
+use charliebot_store::{
+  ControlGuard, RECEIVING_SESSION, Store, StoreError, StoreHookFuture, StoreResult, layout,
+};
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -679,6 +682,10 @@ impl TaskCompletion {
     // The locked gates answer from held run listings, as in `own_run_close_blockers`.
     let _run_lists = store.hold_all_run_lists();
     if let Ok(subtree) = self.subtree_ids(session_id) {
+      // A run that is still recording its end would refuse the archive as unfinished.
+      for sid in &subtree {
+        store.await_finishes(sid).await?;
+      }
       let _ = self.archive_run_blockers(&subtree);
     }
     let (mut subtree, mut parent_id) = {
@@ -729,7 +736,7 @@ impl TaskCompletion {
     let mut report_created = false;
     let bindings = read_bindings()?;
     {
-      let guard = store.control_lock_after_tree_index()?.await?;
+      let (_targets, guard) = self.lock_archive_commit(session_id, &mut subtree).await?;
       session_archive::checkpoint_locked(
         session_archive::point::ARCHIVE_IN_COMMIT,
         session_id,
@@ -741,7 +748,6 @@ impl TaskCompletion {
         guard.release().await?;
         return Ok(Vec::new());
       }
-      subtree = self.subtree_ids(session_id)?;
       let mut blockers = archive_gate::commit_gate_for(
         store,
         &self.dispatcher()?,
@@ -803,13 +809,12 @@ impl TaskCompletion {
           report_created = created;
         }
       }
-      for sid in &archived {
-        // The sequence's archive duty runs only once the session's close fact is durable: a rolled-back
-        // fact would leave the hook acting on a close that never landed.
-        guard.wait_appends_durable(&store.chat_events_path(sid)).await?;
-        store.sequence_archive_on_archive(sid).await?;
-      }
       guard.release().await?;
+    }
+    // The sequence's archive duty runs only once the close facts are durable: a rolled-back fact would leave the hook
+    // acting on a close that never landed. Recovery runs it again for an archived session, after a crash here.
+    for sid in &archived {
+      store.sequence_archive_on_archive(sid).await?;
     }
 
     for (sid, event, epoch) in announcements {
@@ -900,6 +905,7 @@ impl TaskCompletion {
     let _ = store.list_run_records_sync(session_id)?;
     let close_event;
     {
+      let _target = self.store().place_locks([(RECEIVING_SESSION, session_id)]).await;
       let guard = store.control_lock_after_tree_index()?.await?;
       let meta = store.load_task_meta(session_id).await?;
       let declined = meta.profile != TaskProfile::Worker
@@ -933,11 +939,10 @@ impl TaskCompletion {
         )
         .await?;
       close_event = event;
-      // The sequence's archive duty runs only once the session's close fact is durable.
-      guard.wait_appends_durable(&store.chat_events_path(session_id)).await?;
-      store.sequence_archive_on_archive(session_id).await?;
       guard.release().await?;
     }
+    // As in `archive_subtree`: after the close fact is durable.
+    store.sequence_archive_on_archive(session_id).await?;
     store.announce_appended_event(session_id, &close_event, epoch).await?;
     Ok(true)
   }
@@ -1182,6 +1187,7 @@ impl TaskCompletion {
       None => CronBindings::default(),
     };
     let (fresh_meta, close_event, report, report_created) = {
+      let _target = self.store().place_locks([(RECEIVING_SESSION, session_id)]).await;
       let guard = self.store().control_lock_after_tree_index()?.await?;
       if stop.is_some_and(StartupStop::is_cancelled) {
         return Ok(None);
@@ -1381,6 +1387,7 @@ impl TaskCompletion {
       Some(_) => CronBindings::read(&self.features)?,
     };
     let (fresh_meta, close_event, report, report_created) = {
+      let _target = self.store().place_locks([(RECEIVING_SESSION, session_id)]).await;
       let guard = self.store().control_lock_after_tree_index()?.await?;
       let state = self.store().task_state(session_id)?;
       if state != "open" {
@@ -1470,6 +1477,7 @@ impl TaskCompletion {
     let _ = self.store().run_facts(session_id)?;
     let _ = self.store().list_run_records_sync(session_id)?;
     let (close_event, report, report_created, closed_event_id, stop_runs) = {
+      let _target = self.store().place_locks([(RECEIVING_SESSION, session_id)]).await;
       let guard = self.store().control_lock_after_tree_index()?.await?;
       let fresh_meta = self.store().load_task_meta(session_id).await?;
       if let Some((status, replay)) = self.replay_close_request(session_id, request_id)? {
@@ -1836,7 +1844,7 @@ impl TaskCompletion {
         guard.release().await?;
         return Ok(replay);
       }
-      let pending = self.dispatcher()?.all_pending_inputs(session_id)?;
+      let pending = self.dispatcher()?.claimable_inputs(session_id)?;
       let acknowledged = self.store().facts_of(session_id)?.confirmed_input_ids;
       let pending_ids = pending
         .iter()
@@ -1959,6 +1967,7 @@ impl TaskCompletion {
           .await;
     }
     let (fresh_meta, close_event, report, report_created) = {
+      let _target = self.store().place_locks([(RECEIVING_SESSION, session_id)]).await;
       let guard = self.store().control_lock_after_tree_index()?.await?;
       if let Some(replay) = self.replay_close_request(session_id, request_id)? {
         guard.release().await?;
@@ -2273,6 +2282,8 @@ impl TaskCompletion {
   /// Apply successful-run close requests and ordinary worker delivery follow-ups. A run's live end calls it, and so
   /// does the startup replay of a run that ended before the boot.
   pub async fn after_run_finished(&self, session_id: &str, run_id: &str) -> StoreResult<()> {
+    // A caller other than the finisher may arrive while the finish waits for the disk: the record follows the fact.
+    drop(self.store().run_lock(session_id, run_id).await);
     let meta = self.store().load_task_meta(session_id).await?;
     self.recheck_close_requests(session_id, run_id).await?;
     if self.store().node_facts(session_id)?.task()?.run_outcomes.get(run_id).map(String::as_str)

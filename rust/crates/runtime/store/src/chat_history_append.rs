@@ -130,6 +130,7 @@ impl Store {
     if DEFER_SYNC.try_with(|()| ()).is_ok() {
       return Ok(());
     }
+    self.control.order().check_disk_wait();
     off_worker(|| ticket.wait()).map_err(|error| StoreError::new(error.to_string()))
   }
 

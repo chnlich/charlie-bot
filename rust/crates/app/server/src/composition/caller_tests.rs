@@ -104,7 +104,7 @@ impl Server {
     let store = &self.features().store;
     let guard = store.control_lock().await;
     store
-      .record_finish_locked(&guard, session_id, run_id, RunOutcome::new(RunOutcomeKind::Success))
+      .record_finish_locked(guard, session_id, run_id, RunOutcome::new(RunOutcomeKind::Success))
       .await
       .expect("finish the launched run");
     assert!(store.read_run_sync(session_id, run_id).unwrap().unwrap().ended_at.is_some());

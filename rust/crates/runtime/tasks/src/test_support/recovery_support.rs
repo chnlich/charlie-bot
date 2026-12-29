@@ -1122,7 +1122,7 @@ impl Stack {
     Ok(
       self
         .store()
-        .record_finish_locked(&guard, session_id, run_id, RunOutcome::new(outcome))
+        .record_finish_locked(guard, session_id, run_id, RunOutcome::new(outcome))
         .await?,
     )
   }

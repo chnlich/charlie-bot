@@ -241,7 +241,7 @@ pub(crate) fn scheduled_kind(task: &ScheduledTaskConfig) -> ScheduledKind {
 
 /// Whether a worker session's runs keep a round in flight: a run is running or queued, or its steps chain awaits the
 /// next step. A withheld run is neither, so a run that never launched does not block the task.
-fn leaf_has_live_run(
+pub(crate) fn leaf_has_live_run(
   features: &FeatureContext,
   leaf_id: &str,
   task: &ScheduledTaskConfig,
@@ -253,7 +253,10 @@ fn leaf_has_live_run(
   let node = store.node_state(leaf_id)?;
   let mut boot = HostBoot::default();
   for run in &runs {
-    if node.display_state(run, &mut boot)?.is_live() {
+    // A run whose end is still being recorded keeps the round: the steps chain reads its exit code next.
+    if node.display_state(run, &mut boot)?.is_live()
+      || run.ended_at.is_none() && store.run_finishing(leaf_id, &run.id)
+    {
       return Ok(true);
     }
   }

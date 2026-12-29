@@ -72,3 +72,52 @@ pub async fn stop_user_loop(
   stop_unlaunched_iterations(store, session_id, loop_id).await?;
   Ok(true)
 }
+
+#[cfg(test)]
+mod tests {
+  use std::sync::Arc;
+
+  use charliebot_store::metadata::TaskProfile;
+  use charliebot_store::run_records::{RunKind, RunOutcome, RunOutcomeKind};
+  use charliebot_store::write_faults;
+  use charliebot_tasks::test_support::recovery_support::{Stack, settle_until};
+
+  use super::*;
+  use crate::sequence::improve_child_request_id;
+
+  /// A stop of the loop that meets an iteration whose end is still being recorded waits for the record, and then ends
+  /// the continuation that the iteration's SIGTERM exit would start.
+  #[tokio::test(flavor = "multi_thread")]
+  #[ignore = "integration"]
+  async fn a_loop_stop_during_a_finish_stops_the_iterations_continuation() -> anyhow::Result<()> {
+    let stack = Stack::start("exit 0").await?;
+    let manager = stack.node("manager", None, TaskProfile::Manager, None).await?.id;
+    let child =
+      stack.node(&improve_child_request_id(1), Some(&manager), TaskProfile::Worker, None).await?.id;
+    assert_eq!(child, improve_child_id(&manager, 1));
+    stack.queue_run(&child, "round", RunKind::Iteration).await?;
+    stack.launch(&child, "round", 4_194_303, "synthetic").await?;
+    let store = stack.store();
+    let hold = write_faults::hold_append_syncs(store, &store.chat_events_path(&child));
+    let finish = tokio::spawn({
+      let (features, child) = (Arc::clone(&stack.features), child.clone());
+      let outcome = RunOutcome { exit_code: Some(143), ..RunOutcome::new(RunOutcomeKind::Failed) };
+      async move { features.store.record_finish(&child, "round", outcome).await }
+    });
+    settle_until(|| Ok(hold.reached())).await?;
+    assert!(store.run_has_terminal_outcome(&child, "round")?);
+
+    let stop = stop_unlaunched_iterations(store, &manager, 1);
+    tokio::pin!(stop);
+    tokio::select! {
+      _ = &mut stop => panic!("the stop answered before the record"),
+      waited = settle_until(|| Ok(write_faults::run_lock_waited(store, &child, "round"))) => waited?,
+    }
+    drop(hold);
+    stop.await?;
+
+    finish.await??;
+    assert!(store.run_stop_requested(&child, "round")?);
+    Ok(())
+  }
+}

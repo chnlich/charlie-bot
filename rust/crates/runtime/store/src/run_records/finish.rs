@@ -24,8 +24,6 @@ impl Store {
       return Ok(run);
     }
     let guard = self.control_lock().await;
-    let run = self.record_finish_locked(&guard, session_id, run_id, outcome).await?;
-    guard.release().await?;
-    Ok(run)
+    self.record_finish_locked(guard, session_id, run_id, outcome).await
   }
 }

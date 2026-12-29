@@ -314,9 +314,10 @@ async fn an_unstarted_earlier_review_stands_in_for_the_report_only_while_it_is_q
     let guard = store.control_lock().await;
     store.register_run_locked(&guard, &meta.id, work, None).await.unwrap();
     store
-      .record_finish_locked(&guard, &meta.id, "run-work", RunOutcome::new(RunOutcomeKind::Success))
+      .record_finish_locked(guard, &meta.id, "run-work", RunOutcome::new(RunOutcomeKind::Success))
       .await
       .unwrap();
+    let guard = store.control_lock().await;
     // The earlier review is the work's first review, which never started. It ended as a failed launch, or it is queued.
     let earlier = RunRecord {
       kind: RunKind::Review,
@@ -333,14 +334,11 @@ async fn an_unstarted_earlier_review_stands_in_for_the_report_only_while_it_is_q
     store.register_run_locked(&guard, &meta.id, earlier, None).await.unwrap();
     if earlier_ended {
       store
-        .record_finish_locked(
-          &guard,
-          &meta.id,
-          &earlier_id,
-          RunOutcome::new(RunOutcomeKind::Failed),
-        )
+        .record_finish_locked(guard, &meta.id, &earlier_id, RunOutcome::new(RunOutcomeKind::Failed))
         .await
         .unwrap();
+    } else {
+      drop(guard);
     }
     // The empty review is the retry: it started, ended with no closing words, and so is not the first review.
     let retry = RunRecord {
@@ -350,12 +348,12 @@ async fn an_unstarted_earlier_review_stands_in_for_the_report_only_while_it_is_q
       started_at: Some(UtcDateTime::parse("2026-12-03T11:00:00Z").unwrap()),
       ..super::worker_run_record(&meta.id, "run-retry", "fable", None)
     };
+    let guard = store.control_lock().await;
     store.register_run_locked(&guard, &meta.id, retry, None).await.unwrap();
     store
-      .record_finish_locked(&guard, &meta.id, "run-retry", RunOutcome::new(RunOutcomeKind::Success))
+      .record_finish_locked(guard, &meta.id, "run-retry", RunOutcome::new(RunOutcomeKind::Success))
       .await
       .unwrap();
-    drop(guard);
     let work_run = store.read_run_sync(&meta.id, "run-work").unwrap().unwrap();
     let retry_run = store.read_run_sync(&meta.id, "run-retry").unwrap().unwrap();
     let blocked_reports = || {
@@ -471,10 +469,9 @@ async fn a_replay_of_an_empty_review_with_a_refused_retry_sends_nothing() {
   let guard = store.control_lock().await;
   store.register_run_locked(&guard, &meta.id, work, None).await.unwrap();
   store
-    .record_finish_locked(&guard, &meta.id, "run-work", RunOutcome::new(RunOutcomeKind::Success))
+    .record_finish_locked(guard, &meta.id, "run-work", RunOutcome::new(RunOutcomeKind::Success))
     .await
     .unwrap();
-  drop(guard);
   let first_id = first_review_run_id(&meta.id, "run-work");
   let first = RunRecord {
     kind: RunKind::Review,
@@ -486,10 +483,9 @@ async fn a_replay_of_an_empty_review_with_a_refused_retry_sends_nothing() {
   let guard = store.control_lock().await;
   store.register_run_locked(&guard, &meta.id, first, None).await.unwrap();
   store
-    .record_finish_locked(&guard, &meta.id, &first_id, RunOutcome::new(RunOutcomeKind::Success))
+    .record_finish_locked(guard, &meta.id, &first_id, RunOutcome::new(RunOutcomeKind::Success))
     .await
     .unwrap();
-  drop(guard);
   let work_run = store.read_run_sync(&meta.id, "run-work").unwrap().unwrap();
   let first_run = store.read_run_sync(&meta.id, &first_id).unwrap().unwrap();
   let runs = || store.list_run_records_sync(&meta.id).unwrap();
@@ -526,10 +522,9 @@ async fn a_replay_of_an_empty_review_with_a_refused_retry_sends_nothing() {
   // The launch refuses the retry before its process starts, so it ends with no start time.
   let guard = store.control_lock().await;
   store
-    .record_finish_locked(&guard, &meta.id, &retry_id, RunOutcome::new(RunOutcomeKind::Interrupted))
+    .record_finish_locked(guard, &meta.id, &retry_id, RunOutcome::new(RunOutcomeKind::Interrupted))
     .await
     .unwrap();
-  drop(guard);
   // The boot replay of the empty first review.
   tasks
     .adapter

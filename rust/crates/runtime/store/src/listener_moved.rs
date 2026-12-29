@@ -11,15 +11,15 @@
 //! A session that a place comes back to still holds its first copy of an input, confirmed by its own `listener_moved`
 //! record. A second copy marked `returned_input` makes that input pending there again.
 //!
-//! The caller holds the store's control guard for the whole transfer, so a message that arrives during a move lands in
-//! one session only.
-//!
-//! The two sessions' logs are separate files, so the copies are on disk before the record that confirms the inputs is
-//! written. A failed copy or a crash leaves the inputs pending in the old session.
+//! A move appends the copies, waits for them to reach the disk, and only then appends the record, so a durable record
+//! always has its copies. The caller holds the place's lock over the whole operation and, between the two appends, a
+//! [`InputHold`] on the moved ids, so no round claims one of them while it is pending in both sessions. The listener file
+//! changes only once the record is on disk.
 
 use charliebot_core::event_types;
 use serde_json::{Value, json};
 
+use crate::held_inputs::InputHold;
 use crate::{ChatEvent, ControlGuard, Store, StoreError, StoreResult};
 
 /// The place a release leaves the old session: its platform and key, the label and scope the page shows, why it left
@@ -34,24 +34,60 @@ pub struct ReleasedPlace<'a> {
   pub to: Option<(&'a str, &'a str)>,
 }
 
-/// Move the waiting inputs of `from_session` on one place to the session `place.to` names, or drop them when no session
-/// takes the place.
-///
-/// Returns the events appended, the `listener_moved` record first, then each copied input in the new session. An input
-/// the new session already holds is copied again only when it has left that session since, so a retry adds no
-/// duplicate and a handled input stays handled.
-pub async fn release_waiting_inputs(
+impl Store {
+  /// Hold the ids of `inputs`, each of which must carry one, back from every round's claim.
+  pub fn hold_inputs(&self, inputs: &[Value]) -> StoreResult<InputHold> {
+    let ids = inputs
+      .iter()
+      .map(|input| input.get("id").and_then(Value::as_str).map(str::to_string))
+      .collect::<Option<_>>()
+      .ok_or_else(|| StoreError::new("a waiting input carries no id"))?;
+    Ok(self.held_inputs.hold(ids))
+  }
+
+  /// Whether a move holds the input `id` back from a round's claim.
+  pub fn input_held(&self, id: &str) -> bool {
+    self.held_inputs.contains(id)
+  }
+}
+
+/// Append to `to` a copy of each input it does not hold. An input that `to` holds is copied again only when it has left
+/// that session since, so a retry adds no duplicate and a handled input stays handled.
+pub fn copy_waiting_inputs(
+  store: &Store,
+  guard: &ControlGuard,
+  to: &str,
+  inputs: &[Value],
+) -> StoreResult<Vec<ChatEvent>> {
+  let mut copies = Vec::new();
+  for input in inputs {
+    let id = input.get("id").and_then(Value::as_str).unwrap_or_default();
+    let returns = store.stored_event_sync(to, id)?.is_some();
+    if returns && !has_left(store, to, id)? {
+      continue;
+    }
+    let mut copy = input.clone();
+    let fields =
+      copy.as_object_mut().ok_or_else(|| StoreError::new("a waiting input is not an object"))?;
+    // The waiting input may itself be a returned copy, which the new session may be seeing for the first time.
+    fields.remove(event_types::RETURNED_INPUT);
+    if returns {
+      fields.insert(event_types::RETURNED_INPUT.to_string(), json!(true));
+    }
+    copies.push(store.append_chat_event_locked(guard, to, copy)?);
+  }
+  Ok(copies)
+}
+
+/// Append the `listener_moved` record of `place` to `from_session`, which confirms `input_ids` there. The copies of a
+/// move must be on disk before this.
+pub fn record_release(
   store: &Store,
   guard: &ControlGuard,
   from_session: &str,
   place: &ReleasedPlace<'_>,
-  inputs: &[Value],
-) -> StoreResult<Vec<ChatEvent>> {
-  let input_ids: Vec<String> = inputs
-    .iter()
-    .map(|input| input.get("id").and_then(Value::as_str).map(str::to_string))
-    .collect::<Option<_>>()
-    .ok_or_else(|| StoreError::new("a waiting input carries no id"))?;
+  input_ids: &[String],
+) -> StoreResult<ChatEvent> {
   let record = json!({
     "type": event_types::LISTENER_MOVED,
     event_types::LISTENER_PLATFORM: place.platform,
@@ -63,29 +99,7 @@ pub async fn release_waiting_inputs(
     event_types::LISTENER_TO_SESSION_NAME: place.to.map(|(_, name)| name),
     event_types::INPUT_IDS: input_ids,
   });
-  let mut copies = Vec::with_capacity(inputs.len());
-  if let Some((to, _)) = place.to {
-    for input in inputs {
-      let id = input.get("id").and_then(Value::as_str).unwrap_or_default();
-      let returns = store.stored_event_sync(to, id)?.is_some();
-      if returns && !has_left(store, to, id)? {
-        continue;
-      }
-      let mut copy = input.clone();
-      let fields =
-        copy.as_object_mut().ok_or_else(|| StoreError::new("a waiting input is not an object"))?;
-      // The waiting input may itself be a returned copy, which the new session may be seeing for the first time.
-      fields.remove(event_types::RETURNED_INPUT);
-      if returns {
-        fields.insert(event_types::RETURNED_INPUT.to_string(), json!(true));
-      }
-      copies.push(store.append_chat_event_locked(guard, to, copy)?);
-    }
-    guard.wait_appends_durable(&store.chat_events_path(to)).await?;
-  }
-  let mut appended = vec![store.append_chat_event_locked(guard, from_session, record)?];
-  appended.append(&mut copies);
-  Ok(appended)
+  store.append_chat_event_locked(guard, from_session, record)
 }
 
 /// Whether the input `id` that `session_id` holds left it by a move and has not come back since.

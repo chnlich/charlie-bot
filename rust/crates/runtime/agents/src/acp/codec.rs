@@ -39,7 +39,9 @@ use crate::acp::{
 use crate::event_builders::{make_error_event, make_result_event, make_text_event};
 use anyhow::{Context, bail};
 use charliebot_core::event_types;
-use charliebot_services::acp_update::{TOOL_CALL, TOOL_CALL_UPDATE, update_kind};
+use charliebot_services::acp_update::{
+  AGENT_MESSAGE_CHUNK, TOOL_CALL, TOOL_CALL_UPDATE, chunk_text, update_kind,
+};
 use charliebot_services::acp_usage::{FIRST_PROMPT_ID, Usage};
 use charliebot_services::midturn_delivery::{EncodedInput, MidturnCodec, MidturnSignal, Observed};
 use charliebot_store::run_records::RAW_LOG_NAME;
@@ -419,15 +421,15 @@ impl AcpCodec {
       return self.after_text(output.events);
     }
     let events = match update_kind(update) {
-      Some("agent_message_chunk") => {
-        let text = update.pointer("/content/text").and_then(Value::as_str).unwrap_or_default();
+      Some(AGENT_MESSAGE_CHUNK) => {
+        let text = chunk_text(update).unwrap_or_default();
         if let Some(latest) = self.latest_prompt() {
           self.texts.entry(latest).or_default().push_str(text);
         }
         return self.hold_chunk(ChunkKind::Message, text);
       }
       Some("agent_thought_chunk") => {
-        let text = update.pointer("/content/text").and_then(Value::as_str).unwrap_or_default();
+        let text = chunk_text(update).unwrap_or_default();
         return self.hold_chunk(ChunkKind::Thought, text);
       }
       Some(TOOL_CALL) => {

@@ -13,6 +13,7 @@ mod held_runs;
 mod launch;
 mod launch_decision;
 mod launch_not_found;
+mod launch_timing;
 mod launch_types;
 mod manager_continuation;
 mod model;
@@ -965,6 +966,9 @@ impl SequenceExecutor for TaskExecutionAdapter {
     })
   }
 }
+
+#[cfg(test)]
+mod manager_turn_reads_tests;
 
 #[cfg(test)]
 mod review_commits_tests;

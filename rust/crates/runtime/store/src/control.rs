@@ -1,17 +1,18 @@
+use std::cell::Cell;
 use std::panic::Location;
 use std::path::Path;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use charliebot_core::logging::STORE_LOG_TARGET;
 use charliebot_core::off_worker::off_worker;
 use charliebot_core::timefmt::duration_millis;
+use crossbeam_utils::atomic::AtomicCell;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::append_sync::{AppendSyncs, SyncTicket};
-use crate::lock::lock;
 use crate::{StoreError, StoreResult};
 
 /// A wait for the lock or a hold of it above this writes one `slow_control_lock` line.
@@ -36,8 +37,49 @@ pub struct ControlGuard {
   guard: Option<OwnedMutexGuard<()>>,
 }
 
+tokio::task_local! {
+  static LOCK_WAITS: Cell<LockWait>;
+}
+
+/// The control-lock waits of one task, which a caller that times its own steps collects ([`LockWaits::scope`]). Every
+/// lock that the task's future takes adds its wait, at whatever depth it takes it; a lock that another task takes for
+/// it does not.
+#[derive(Clone, Default)]
+pub struct LockWaits;
+
+/// The waits since the last [`LockWaits::take`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LockWait {
+  pub total: Duration,
+  /// The position that held the lock when the longest wait began, or `None` when the lock was free then.
+  pub holder: Option<&'static Location<'static>>,
+  longest: Duration,
+}
+
+impl LockWaits {
+  /// Run `work` with these counts collecting its control-lock waits.
+  pub fn scope<F: Future>(work: F) -> impl Future<Output = F::Output> + use<F> {
+    LOCK_WAITS.scope(Cell::default(), work)
+  }
+
+  /// The waits counted since the last call.
+  pub fn take() -> LockWait {
+    LOCK_WAITS.try_with(Cell::take).unwrap_or_default()
+  }
+
+  fn add(cell: &Cell<LockWait>, wait: Duration, holder: Option<&'static Location<'static>>) {
+    let mut counted = cell.get();
+    counted.total += wait;
+    if wait >= counted.longest {
+      counted.longest = wait;
+      counted.holder = holder;
+    }
+    cell.set(counted);
+  }
+}
+
 /// The source position that took the lock, or `None` while the lock is free.
-type Holder = Arc<StdMutex<Option<&'static Location<'static>>>>;
+type Holder = Arc<AtomicCell<Option<&'static Location<'static>>>>;
 
 impl ControlGuard {
   /// Release the control lock, then wait until every line appended before the release is on disk.
@@ -89,7 +131,7 @@ impl Drop for ControlGuard {
   fn drop(&mut self) {
     let hold = self.locked.elapsed();
     let barrier = if self.released { Vec::new() } else { self.syncs.barrier() };
-    *lock(&self.holder, "control holder mutex") = None;
+    self.holder.store(None);
     drop(self.guard.take());
     if !self.released
       && let Err(error) = off_worker(|| wait_durable(&self.syncs, self.failures_at_take, &barrier))
@@ -132,10 +174,14 @@ impl ControlLock {
     let syncs = Arc::clone(&self.syncs);
     async move {
       let queued = Instant::now();
+      let ahead = LOCK_WAITS.try_with(|_| holder.load()).ok();
       let guard = mutex.lock_owned().await;
       let locked = Instant::now();
-      *lock(&holder, "control holder mutex") = Some(caller);
+      holder.store(Some(caller));
       let wait = locked - queued;
+      if let Some(ahead) = ahead {
+        LOCK_WAITS.with(|cell| LockWaits::add(cell, wait, ahead));
+      }
       ControlGuard {
         store_id,
         holder,
@@ -152,8 +198,7 @@ impl ControlLock {
 
   /// The source position that holds the lock now, as `<file>:<line>`.
   pub(crate) fn holder(&self) -> Option<String> {
-    lock(&self.holder, "control holder mutex")
-      .map(|caller| format!("{}:{}", caller.file(), caller.line()))
+    self.holder.load().map(|caller| format!("{}:{}", caller.file(), caller.line()))
   }
 
   pub(crate) fn validate(&self, guard: &ControlGuard) -> Result<(), String> {

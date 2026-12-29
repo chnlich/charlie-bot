@@ -22,11 +22,11 @@ use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::sequence::QuotaFailure;
-use charliebot_store::StoreError;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{self};
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunRecord};
+use charliebot_store::{ChatEvent, StoreError};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
@@ -499,16 +499,21 @@ pub(super) fn auto_switch_source(
   if from == option.id || from.is_empty() {
     return Ok(None);
   }
-  let events = features.store.load_chat_events_sync(&meta.id)?;
-  let Some(switch) = events.iter().rev().find(|event| {
-    event.get("type").and_then(CompactValue::as_str) == Some(event_types::QUOTA_FAILOVER)
-      && event
-        .get(event_types::QUOTA_FAILOVER_REASON)
-        .and_then(CompactValue::as_str)
-        .is_some_and(|reason| CooldownReason::from_event_reason(reason).is_some())
+  let is_switch = |event: &ChatEvent| {
+    event
+      .get(event_types::QUOTA_FAILOVER_REASON)
+      .and_then(CompactValue::as_str)
+      .is_some_and(|reason| CooldownReason::from_event_reason(reason).is_some())
       && event.get("from").and_then(CompactValue::as_str) == Some(from.as_str())
       && event.get("to").and_then(CompactValue::as_str) == Some(option.id.as_str())
-  }) else {
+  };
+  // The switch that registered this retry is recent, so the read starts at the log's end and stops at it.
+  let (events, _) = features.store.live_events_from_end_sync(
+    &meta.id,
+    &[event_types::QUOTA_FAILOVER],
+    is_switch,
+  )?;
+  let Some(switch) = events.first().filter(|event| is_switch(event)) else {
     return Ok(None);
   };
   let reason = switch

@@ -46,7 +46,7 @@ use crate::run_stop_target::{StopTarget, stop_target, validate_stop_identity};
 use crate::{ControlGuard, Store, StoreError, StoreResult};
 pub use charliebot_core::run_kind::RunKind;
 
-mod latest_backend;
+mod newest_runs;
 mod stop_requests;
 
 pub use crate::layout::THREADS_DIR_NAME;

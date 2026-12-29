@@ -5,6 +5,7 @@ use super::disk::*;
 use super::held_reason::shortfall_text;
 use super::launch_decision::LaunchDecision;
 use super::launch_not_found;
+use super::launch_timing::LaunchTimer;
 use super::launch_types::LaunchSettlement;
 use super::model::*;
 use super::prompt_retry::is_unreadable_prompt_launch;
@@ -96,7 +97,8 @@ impl TaskExecutionAdapter {
     session_id: &str,
     run_id: &str,
   ) -> anyhow::Result<LaunchSettlement> {
-    self.execute_run_with_prompt(session_id, run_id, None).await
+    let mut timer = LaunchTimer::start();
+    LaunchTimer::scope(self.execute_run_with_prompt(session_id, run_id, None, &mut timer)).await
   }
 
   pub(super) async fn execute_run_with_prompt(
@@ -104,7 +106,9 @@ impl TaskExecutionAdapter {
     session_id: &str,
     run_id: &str,
     launch_prompt: Option<&str>,
+    timer: &mut LaunchTimer,
   ) -> anyhow::Result<LaunchSettlement> {
+    timer.step("task_start");
     let cfg = self.features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
     let meta;
     let run;
@@ -140,6 +144,7 @@ impl TaskExecutionAdapter {
       );
       guard.release().await?;
     }
+    timer.step("launch_decision");
     // A new worker run queues behind the held runs that wait: they start first, oldest first, and this run waits when
     // one of them cannot start. A repository-less script run takes no place in that queue. The check runs outside the
     // control lock, because the held-run pass takes the pass gate before the control lock.
@@ -186,6 +191,7 @@ impl TaskExecutionAdapter {
         return Err(error);
       }
     };
+    timer.step("backend_option");
     let snapshot = match self.prepare_launch_snapshot(Arc::clone(&cfg), &meta, &run, &option).await
     {
       Ok(snapshot) => snapshot,
@@ -206,8 +212,11 @@ impl TaskExecutionAdapter {
         return Err(error);
       }
     };
+    timer.step("prompt_snapshot");
     if meta.profile == TaskProfile::Manager {
-      if let Err(error) = self.execute_manager_turn(&cfg, &meta, &run, &option, &snapshot).await {
+      if let Err(error) =
+        self.execute_manager_turn(&cfg, &meta, &run, &option, &snapshot, timer).await
+      {
         self.clear_refused_start(session_id, run_id, &error).await?;
         if is_stop_return(&error) {
           return Err(error);
@@ -287,6 +296,7 @@ impl TaskExecutionAdapter {
       return;
     }
     let adapter = self.clone();
+    let mut timer = LaunchTimer::start();
     // The task's own removal of its entry takes this lock, so it cannot run before the insert below.
     let task = tokio::spawn(async move {
       // This launch decides the run's hold again: a run still held is noted once more when the decision holds it.
@@ -296,7 +306,9 @@ impl TaskExecutionAdapter {
         .expect("task execution launch state is not poisoned")
         .held
         .remove(&(session_id.clone(), run_id.clone()));
-      let result = adapter.execute_run_with_prompt(&session_id, &run_id, prompt.as_deref()).await;
+      let launch =
+        adapter.execute_run_with_prompt(&session_id, &run_id, prompt.as_deref(), &mut timer);
+      let result = LaunchTimer::scope(launch).await;
       let settlement = match result {
         Ok(settlement) => settlement,
         Err(error) => {

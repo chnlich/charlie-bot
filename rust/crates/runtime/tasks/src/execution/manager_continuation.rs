@@ -52,21 +52,37 @@ pub(super) fn carries_handoff_summary(
     return Ok(false);
   }
   let started_at = previous.started_at.context("the previous manager turn has no start time")?;
-  for event in features.store.load_chat_events_sync(&meta.id)? {
-    if event.get("type").and_then(CompactValue::as_str) != Some(event_types::BACKEND_SWITCHED) {
-      continue;
-    }
-    let text = event
-      .get("timestamp")
-      .and_then(CompactValue::as_str)
-      .context("a backend_switched event has no string timestamp")?;
-    let switched_at = UtcDateTime::parse(text)
-      .map_err(|error| anyhow!("a backend_switched timestamp is invalid: {error}"))?;
-    if switched_at > started_at {
-      return Ok(false);
-    }
+  // Events append in time order, so the read starts at the log's end and stops at the first one from before the turn.
+  let mut switched = false;
+  let mut failure = None;
+  features.store.live_events_from_end_sync(
+    &meta.id,
+    &[event_types::BACKEND_SWITCHED, event_types::RUN_FINISHED],
+    |event| {
+      let is_switch =
+        event.get("type").and_then(CompactValue::as_str) == Some(event_types::BACKEND_SWITCHED);
+      let at = event
+        .get("timestamp")
+        .and_then(CompactValue::as_str)
+        .and_then(|text| UtcDateTime::parse(text).ok());
+      match at {
+        Some(at) if at > started_at => {
+          switched |= is_switch;
+          switched
+        }
+        Some(_) => true,
+        None if is_switch => {
+          failure = Some(anyhow!("a backend_switched event has no valid timestamp"));
+          true
+        }
+        None => false,
+      }
+    },
+  )?;
+  match failure {
+    Some(error) => Err(error),
+    None => Ok(!switched),
   }
-  Ok(true)
 }
 
 /// The note that opens a turn which continues its native conversation under changed instructions. It names the blocks

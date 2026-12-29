@@ -131,7 +131,7 @@ impl Store {
   }
 
   /// The slow half of a create, run before the control lock: it warms the reads a parented create makes under the lock
-  /// (the ancestry check's index and the parent's state) and writes and syncs the new node's creation fact in a staging
+  /// (the ancestry check's index, the states along the parent's chain, and an existing node's state) and writes and syncs the new node's creation fact in a staging
   /// directory. `None` when the node already exists, so the locked create only replays it. The create checks the request
   /// under the lock; a refused create drops the staging directory.
   pub fn prepare_task_create(
@@ -145,8 +145,12 @@ impl Store {
     if let Some(parent_id) = request.task_parent_id.as_deref() {
       let _ = self.tree_index();
       let _ = self.task_state(parent_id);
+      let _ = self.require_open_ancestry(parent_id);
     }
-    if self.read_metadata_fresh(&created_task_id(request))?.is_some() {
+    let task_id = created_task_id(request);
+    if self.read_metadata_fresh(&task_id)?.is_some() {
+      // A replay reads the node's state under the lock.
+      let _ = self.node_state(&task_id);
       return Ok(None);
     }
     self.stage_task_node(request, caller).map(Some)

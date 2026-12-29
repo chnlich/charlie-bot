@@ -25,6 +25,7 @@ use serde_json::{Map, Value, json};
 use crate::chat_event_type::ChatEventType;
 use crate::compact::CompactValue;
 use crate::pickups;
+pub use crate::run_record::run_sort_key;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -46,6 +47,7 @@ use crate::run_stop_target::{StopTarget, stop_target, validate_stop_identity};
 use crate::{ControlGuard, Store, StoreError, StoreResult};
 pub use charliebot_core::run_kind::RunKind;
 
+mod finish;
 mod newest_runs;
 mod stop_requests;
 
@@ -532,14 +534,6 @@ struct RunCursor {
   d: Option<Value>,
 }
 
-/// The canonical run order, `(started_at, id)`. A run without a start time sorts as the earliest.
-pub fn run_sort_key(run: &RunRecord) -> (UtcDateTime, String) {
-  let started_at = run.started_at.unwrap_or_else(|| {
-    UtcDateTime::parse("0001-01-01T00:00:00Z").expect("the minimum datetime is valid")
-  });
-  (started_at, run.id.clone())
-}
-
 fn run_cursor(run: &RunRecord, order: RunOrder) -> String {
   let started_at = run_sort_key(run).0.to_isoformat_text();
   let mut value = Map::new();
@@ -879,6 +873,7 @@ impl Store {
     if let Some(existing) = self.read_run_sync(session_id, &run.id)? {
       return Ok(existing);
     }
+    self.reserve_registration(guard, session_id, &run.id)?;
     self.stamp_run_home(&mut run)?;
     let run_dir = self.run_dir(session_id, &run.id);
     fs::create_dir_all(&run_dir).map_err(|error| path_error(&run_dir, error))?;
@@ -954,6 +949,7 @@ impl Store {
     model: &str,
   ) -> StoreResult<()> {
     self.require_control_guard(guard)?;
+    let _run = self.run_lock_under_control(guard, session_id, run_id)?;
     let mut run = require_run(self, session_id, run_id)?;
     if run.pid.is_some() || self.node_state(session_id)?.runs.terminal_outcome(run_id)?.is_some() {
       return Err(StoreError::conflict(vec![format!("run {run_id} has launched or ended")]));
@@ -977,6 +973,7 @@ impl Store {
     // Warm the node's run facts outside the lock; the in-lock read answers from the memo while
     // the session's history and records generations are unchanged.
     self.node_state(session_id)?;
+    let run_lock = self.run_lock(session_id, run_id).await;
     let guard = self.control_lock().await;
     let mut run = require_run(self, session_id, run_id)?;
     let facts = self.node_state(session_id)?;
@@ -1003,6 +1000,7 @@ impl Store {
     self.note_live_run(session_id, &run);
     self.mark_sidebar_dirty(session_id);
     guard.release().await?;
+    drop(run_lock);
     if first_launch {
       for frame in pickups::pickup_frames_of(&run) {
         self.broadcast_only(session_id, frame).await?;
@@ -1015,13 +1013,12 @@ impl Store {
   ///
   /// The run then has no process, so the next boot launches it instead of draining a process that never ran.
   pub async fn clear_launch(&self, session_id: &str, run_id: &str) -> StoreResult<RunRecord> {
-    let guard = self.control_lock().await;
+    let _run = self.run_lock(session_id, run_id).await;
     let mut run = require_run(self, session_id, run_id)?;
     run.pid = None;
     run.pid_start = None;
     self.write_run_record(session_id, &run)?;
     self.mark_sidebar_dirty(session_id);
-    guard.release().await?;
     Ok(run)
   }
 
@@ -1032,7 +1029,7 @@ impl Store {
     run_id: &str,
     fields: Map<String, Value>,
   ) -> StoreResult<RunRecord> {
-    let _guard = self.control_lock().await;
+    let _run = self.run_lock(session_id, run_id).await;
     let mut run = require_run(self, session_id, run_id)?;
     for (field, value) in fields {
       if !matches!(
@@ -1079,7 +1076,8 @@ impl Store {
     Ok(run)
   }
 
-  /// Record the first terminal fact and mirror it on the run record.
+  /// Record the first terminal fact and mirror it on the run record. A caller takes the run lock before the control
+  /// lock; one that did not gets it here only while it is free.
   pub async fn record_finish_locked(
     &self,
     guard: &ControlGuard,
@@ -1088,6 +1086,7 @@ impl Store {
     outcome: RunOutcome,
   ) -> StoreResult<RunRecord> {
     self.require_control_guard(guard)?;
+    let _run = self.run_lock_under_control(guard, session_id, run_id)?;
     let node_state = self.node_state(session_id)?;
     let run_facts = &node_state.runs;
     let mut run = require_run(self, session_id, run_id)?;
@@ -1239,6 +1238,7 @@ impl Store {
     event_ids: &[String],
   ) -> StoreResult<RunRecord> {
     self.require_control_guard(guard)?;
+    let _run = self.run_lock_under_control(guard, session_id, run_id)?;
     let mut run = require_run(self, session_id, run_id)?;
     run.input_event_ids.extend(event_ids.iter().cloned());
     if !event_ids.is_empty() {
@@ -1251,13 +1251,12 @@ impl Store {
   /// Stamp the moment a queued run is first held for disk headroom. A run already stamped keeps its first moment, so a
   /// restart that holds it again leaves its wait where it was.
   pub async fn record_held_since(&self, session_id: &str, run_id: &str) -> StoreResult<()> {
-    let guard = self.control_lock().await;
+    let _run = self.run_lock(session_id, run_id).await;
     let mut run = require_run(self, session_id, run_id)?;
     if run.held_since.is_none() {
       run.held_since = Some(UtcDateTime::now());
       self.write_run_record(session_id, &run)?;
     }
-    guard.release().await?;
     Ok(())
   }
 
@@ -1422,16 +1421,7 @@ impl Store {
       }
     }
     if exited {
-      let guard = self.control_lock().await;
-      self
-        .record_finish_locked(
-          &guard,
-          session_id,
-          &run.id,
-          RunOutcome::new(RunOutcomeKind::Interrupted),
-        )
-        .await?;
-      guard.release().await?;
+      self.record_finish(session_id, &run.id, RunOutcome::new(RunOutcomeKind::Interrupted)).await?;
       let facts = self.node_state(session_id)?;
       let outcome = facts.runs.terminal_outcome(&run.id)?;
       return Ok(StopResult { run_id: run.id.clone(), stop_requested: true, outcome });
@@ -1442,13 +1432,18 @@ impl Store {
   pub(crate) fn write_run_record(&self, session_id: &str, run: &RunRecord) -> StoreResult<()> {
     require_session_match(session_id, run)?;
     let path = self.run_metadata_path(session_id, &run.id);
-    #[cfg(any(test, feature = "write-faults"))]
-    self.fail_run_record_write(run, &path)?;
-    let parent = path.parent().expect("run metadata path has a parent");
-    fs::create_dir_all(parent).map_err(|error| path_error(parent, error))?;
-    let text = run_record_text(run);
-    fsutil::atomic_write_text(&path, &text).map_err(|error| path_error(&path, error))?;
-    self.held_run_lists.write(session_id, || self.session_records_gen.bump(session_id));
+    let text = off_worker(|| -> StoreResult<String> {
+      #[cfg(any(test, feature = "write-faults"))]
+      self.fail_run_record_write(run, &path)?;
+      let parent = path.parent().expect("run metadata path has a parent");
+      fs::create_dir_all(parent).map_err(|error| path_error(parent, error))?;
+      let text = run_record_text(run);
+      fsutil::atomic_write_text(&path, &text).map_err(|error| path_error(&path, error))?;
+      Ok(text)
+    })?;
+    // The listing keeps what a read of the file gives.
+    let record = serde_json::from_str(&text).expect("a written run record parses");
+    self.held_run_lists.write(session_id, record, || self.session_records_gen.bump(session_id));
     // History checks the global generation first, so publish it after the session is stale.
     self.records_generation.fetch_add(1, Ordering::Release);
     Ok(())
@@ -1569,10 +1564,10 @@ mod tests {
 
   mod unknown_fields;
 
-  /// A held listing answers the session's run-record reads without a file read. It answers until a run-record write
-  /// drops it. The end of the hold sends every read back to disk.
+  /// A held listing answers the session's run-record reads without a file read, and a run-record write puts the record
+  /// in it. The end of the hold sends every read back to disk.
   #[tokio::test]
-  async fn a_held_listing_answers_reads_until_a_write_drops_it() {
+  async fn a_held_listing_answers_reads_and_takes_each_write_until_the_hold_ends() {
     let (_home, store) = make_test_store();
     let run = |id: &str| {
       serde_json::from_value::<RunRecord>(json!({"id": id, "session_id": "synthetic"})).unwrap()
@@ -1599,8 +1594,19 @@ mod tests {
     assert_eq!(store.run_record_read_count(), reads, "a held listing reads no file");
 
     store.register_run_locked(&guard, "synthetic", run("run-b"), None).await.unwrap();
-    assert_eq!(ids(&store), ["run-a", "run-b"], "a write drops the held listing");
-    assert!(store.run_record_read_count() > reads);
+    assert_eq!(ids(&store), ["run-a", "run-b"], "a write updates the held listing");
+    store
+      .claim_input_events_locked(&guard, "synthetic", "run-b", &["input-a".to_string()])
+      .unwrap();
+    assert_eq!(
+      store.read_run_sync("synthetic", "run-b").unwrap().unwrap().input_event_ids,
+      ["input-a"]
+    );
+    assert_eq!(
+      store.run_record_read_count(),
+      reads,
+      "a registration and a claim read no kept record"
+    );
 
     drop(hold);
     let reads = store.run_record_read_count();

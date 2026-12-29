@@ -63,8 +63,10 @@ mod isolation;
 mod item_identity;
 pub(crate) mod open_items;
 pub(crate) mod page_answer;
+mod prepared;
 pub(super) mod seed;
 mod stored;
+use prepared::{PreparedStatus, StatusSources};
 
 use self::item_identity::{assign_since, refuse_scattered_additions};
 use self::stored::{STATUS_FIELD, StatusDescendant, payload_of, stored_status};
@@ -793,40 +795,21 @@ async fn remaining_missing(
   Ok(!audit::close_request_pending(&features.store, &meta.id).await?)
 }
 
-/// Store the items the JSON `text` names, record one `web_status` event and notify the ancestors. Waiting items need
-/// a non-blank context and a matching cold-read digest. A stale plan link refuses the set before the cold read, and a
-/// null Goal refuses it always: a manager's Goal is never cleared. The return adds the Now length and
-/// `remaining_missing`; a refusal stores and records nothing.
-pub async fn set_status(
+/// Check `patch` against the session as it stands and merge it onto the stored status. Writes nothing.
+async fn prepare_status(
   features: &FeatureContext,
   session_id: &str,
-  text: &str,
-) -> Result<Value, WebReplyError> {
-  let scan_context = reply::file_link_scan_context(features, session_id)?;
-  reply::require_manager_session(features, session_id).await?;
-  let patch = parse_patch(text)?;
-  if matches!(patch.goal, Some(None)) {
-    return Err(WebReplyError::refused(
-      StatusCode::UNPROCESSABLE_ENTITY,
-      "A manager's Goal cannot be cleared: give goal a text value",
-    ));
-  }
-  if let Some(Some(goal)) = &patch.goal
-    && let Some(error) = charliebot_store::task_goal::goal_form_error(goal)
-  {
-    return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, error));
-  }
-  // The read, merge, validation and write run under the store's control lock, so no set merges onto a stale status.
-  // The index wait for the archived checks below runs before the lock, so a cold build holds no other writer.
-  let guard = features.store.control_lock_after_tree_index()?.await?;
+  patch: &StatusPatch,
+  scan_context: &ScanContext,
+) -> Result<PreparedStatus, WebReplyError> {
   let meta = features
     .store
     .read_metadata_fresh(session_id)?
     .ok_or_else(|| WebReplyError::refused(StatusCode::NOT_FOUND, SESSION_NOT_FOUND_DETAIL))?;
   let stored = stored_status(&meta)?;
-  shorthand_gloss::refuse_unglossed_status(features, &patch, stored.as_ref())?;
-  refuse_parent_approved_waiting(&meta, &patch)?;
-  reply::refuse_dead_links(scanned_texts(&patch), &scan_context)?;
+  shorthand_gloss::refuse_unglossed_status(features, patch, stored.as_ref())?;
+  refuse_parent_approved_waiting(&meta, patch)?;
+  reply::refuse_dead_links(scanned_texts(patch), scan_context)?;
   decision_link::refuse_non_decision_links(features, patch.waiting.as_deref().unwrap_or_default())?;
   require_waiting_context(patch.waiting.as_deref().unwrap_or_default())?;
   let base = stored.clone().unwrap_or(WebStatus {
@@ -838,7 +821,7 @@ pub async fn set_status(
     updated_at: UtcDateTime::now(),
     confirmed_at: None,
   });
-  plan_close_rounds::refuse_emptying(features, session_id, &patch, &base.remaining)?;
+  plan_close_rounds::refuse_emptying(features, session_id, patch, &base.remaining)?;
   let stored_waiting = effective_waiting(&base);
   let prospective = patch.waiting.clone().unwrap_or_else(|| stored_waiting.clone());
   let page_refusals = page_link_refusals(&prospective);
@@ -850,7 +833,7 @@ pub async fn set_status(
   let mut links = if prospective.is_empty() || !page_refusals.is_empty() {
     None
   } else {
-    match require_current_plan_links(features, &prospective, &scan_context) {
+    match require_current_plan_links(features, &prospective, scan_context) {
       Ok(links) => Some(links),
       Err(WebReplyError::Refused { status, detail }) => {
         refusal_status = status;
@@ -911,7 +894,7 @@ pub async fn set_status(
       }
     }
   }
-  if remaining_read(&patch, &base.remaining, &turn).is_some() {
+  if remaining_read(patch, &base.remaining, &turn).is_some() {
     refusal_details.push("Remaining needs a cold read of this turn's record".to_string());
     refused = true;
   }
@@ -933,7 +916,7 @@ pub async fn set_status(
   };
   let mut status = base;
   let changed = patch.named();
-  let StatusPatch { goal, now: now_item, waiting: _, remaining, keep_improving } = patch;
+  let StatusPatch { goal, now: now_item, waiting: _, remaining, keep_improving } = patch.clone();
   if let Some(mark) = keep_improving {
     status.keep_improving = mark;
   }
@@ -955,6 +938,43 @@ pub async fn set_status(
   status.confirmed_at = Some(now);
   let missing = remaining_missing(features, &meta, &status).await?;
   let payload = payload_of(&status);
+  Ok(PreparedStatus { status, payload, changed, goal_in_patch, goal_changed, missing })
+}
+
+/// Store the items the JSON `text` names, record one `web_status` event and notify the ancestors. Waiting items need
+/// a non-blank context and a matching cold-read digest. A stale plan link refuses the set before the cold read, and a
+/// null Goal refuses it always: a manager's Goal is never cleared. The return adds the Now length and
+/// `remaining_missing`; a refusal stores and records nothing.
+pub async fn set_status(
+  features: &FeatureContext,
+  session_id: &str,
+  text: &str,
+) -> Result<Value, WebReplyError> {
+  let scan_context = reply::file_link_scan_context(features, session_id)?;
+  reply::require_manager_session(features, session_id).await?;
+  let patch = parse_patch(text)?;
+  if matches!(patch.goal, Some(None)) {
+    return Err(WebReplyError::refused(
+      StatusCode::UNPROCESSABLE_ENTITY,
+      "A manager's Goal cannot be cleared: give goal a text value",
+    ));
+  }
+  if let Some(Some(goal)) = &patch.goal
+    && let Some(error) = charliebot_store::task_goal::goal_form_error(goal)
+  {
+    return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, error));
+  }
+  let seen = StatusSources::read(features, session_id)?;
+  let prepared = prepare_status(features, session_id, &patch, &scan_context).await;
+  let guard = features.store.control_lock_after_tree_index()?.await?;
+  let prepared = match prepared {
+    Ok(checked) if seen.still_holds(features, session_id, &patch, &checked)? => {
+      reply::refuse_dead_links(scanned_texts(&patch), &scan_context)?;
+      checked
+    }
+    _ => prepare_status(features, session_id, &patch, &scan_context).await?,
+  };
+  let PreparedStatus { status, payload, changed, goal_in_patch, goal_changed, missing } = prepared;
   let values = Map::from_iter([(STATUS_FIELD.to_string(), payload.clone())]);
   let written =
     features.store.update_task_slot_fields_locked(&guard, session_id, OWNER, values).await?;

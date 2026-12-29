@@ -1436,6 +1436,171 @@ async fn a_finished_manager_turn_persists_its_observation_before_master_done_and
   assert_eq!(run.raw_log_ref.as_deref(), Some("raw-log.jsonl"));
 }
 
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_turn_end_that_lands_while_the_recorder_waits_is_not_written_twice() {
+  let harness = Harness::new();
+  let task = harness.create_task("manager", None, TaskProfile::Manager, "Manager").await;
+  register_run(&harness, &task.id, "run-turn").await;
+  let pool = test_pool();
+  let usage = Arc::new(charliebot_agents::usage::SessionUsage::new(
+    Arc::clone(&harness.features.config),
+    Arc::clone(&harness.features.store),
+    Arc::clone(&harness.features.hooks),
+  ));
+  let queue = Arc::new(MasterQueue::new(Arc::clone(&pool), usage));
+  let completion = Arc::new(TaskCompletion::new(Arc::clone(&harness.features)));
+  completion.set_dispatcher(Arc::clone(&harness.dispatcher));
+  let adapter = TaskExecutionAdapter::new(
+    Arc::clone(&harness.features),
+    pool,
+    completion,
+    queue,
+    Arc::clone(&harness.dispatcher),
+  );
+  let option = BackendOption {
+    id: "synthetic-backend".to_string(),
+    label: "Synthetic backend".to_string(),
+    model: "synthetic-model".to_string(),
+    prompt_overlay: None,
+    billing: None,
+    backend_type: "synthetic".to_string(),
+    type_fields: serde_yaml::Mapping::new(),
+    visible: true,
+  };
+  // The run's raw log is set by the observation, so each master_done records whether it came after it.
+  let raw_log_at_master_done = Arc::new(Mutex::new(Vec::new()));
+  let persist_done: PersistAndBroadcastFn = {
+    let store = Arc::clone(&harness.store);
+    let raw_log_at_master_done = Arc::clone(&raw_log_at_master_done);
+    Arc::new(move |session_id: String, event: Value| {
+      let store = Arc::clone(&store);
+      let raw_log_at_master_done = Arc::clone(&raw_log_at_master_done);
+      Box::pin(async move {
+        let run = store.read_run_sync(&session_id, "run-turn")?.expect("the run is registered");
+        raw_log_at_master_done.lock().unwrap().push(run.raw_log_ref);
+        store.persist_and_broadcast(&session_id, event).await?;
+        Ok(())
+      })
+    })
+  };
+  let on_finish = adapter.manager_finish_recorder(
+    &task,
+    "run-turn",
+    &option,
+    PathBuf::from("raw-log.jsonl"),
+    None,
+    persist_done,
+  );
+
+  let guard = harness.store.control_lock().await;
+  let finish = tokio::spawn(on_finish(
+    Some("native-session".to_string()),
+    0,
+    Map::new(),
+    make_master_done_event(0, false),
+    None,
+  ));
+  tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+  assert!(!finish.is_finished(), "the recorder waits for the control lock");
+  let mut recorded = make_master_done_event(0, false);
+  recorded["run_id"] = json!("run-turn");
+  harness.store.append_chat_event_locked(&guard, &task.id, recorded).unwrap();
+  guard.release().await.unwrap();
+  finish.await.unwrap().unwrap();
+
+  assert!(raw_log_at_master_done.lock().unwrap().is_empty(), "no second turn end is written");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_changed_batch_waits_for_its_own_run_lock_before_registration() {
+  let harness = Harness::new();
+  let manager = harness.create_task("manager", None, TaskProfile::Manager, "Manager").await;
+  let sid = &manager.id;
+  register_run(&harness, sid, "other").await;
+  for id in ["first", "second"] {
+    harness
+      .dispatcher
+      .admit_input(sid, event_types::USER, id, "user", json!({"input_id": id}))
+      .await
+      .unwrap();
+  }
+  let pool = test_pool();
+  let usage = Arc::new(charliebot_agents::usage::SessionUsage::new(
+    Arc::clone(&harness.features.config),
+    Arc::clone(&harness.features.store),
+    Arc::clone(&harness.features.hooks),
+  ));
+  let queue = Arc::new(MasterQueue::new(Arc::clone(&pool), usage));
+  let completion = Arc::new(TaskCompletion::new(Arc::clone(&harness.features)));
+  completion.set_dispatcher(Arc::clone(&harness.dispatcher));
+  let adapter = TaskExecutionAdapter::new(
+    Arc::clone(&harness.features),
+    pool,
+    completion,
+    queue,
+    Arc::clone(&harness.dispatcher),
+  );
+  let pending = harness.dispatcher.pending_inputs(sid).unwrap();
+  let request = format!("dispatch:{}", charliebot_core::text_repr::sha256_hex("second"));
+  let replacement = charliebot_store::control_events::stable_run_id(sid, &request);
+  let replacement_lock = harness.store.run_lock(sid, &replacement).await;
+  let other = harness.store.run_lock(sid, "other").await;
+  let guard = harness.store.control_lock().await;
+  let session = sid.clone();
+  let mut start = tokio::spawn(async move { adapter.call(&session, &pending, None).await });
+  tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+  harness.store.claim_input_events_locked(&guard, sid, "other", &["first".into()]).unwrap();
+  guard.release().await.unwrap();
+
+  assert!(tokio::time::timeout(std::time::Duration::from_millis(200), &mut start).await.is_err());
+  assert_eq!(harness.store.list_run_records_sync(sid).unwrap().len(), 1);
+  let guard = harness.store.control_lock().await;
+  harness.store.claim_input_events_locked(&guard, sid, "other", &["second".into()]).unwrap();
+  guard.release().await.unwrap();
+  drop(other);
+  drop(replacement_lock);
+  assert!(start.await.unwrap().unwrap().is_none());
+  assert_eq!(harness.store.list_run_records_sync(sid).unwrap().len(), 1);
+}
+
+/// A registration puts its record in the kept listing, so the claim that follows it under the control lock reads no
+/// record file.
+#[tokio::test]
+async fn a_claim_after_a_registration_reads_no_run_record() {
+  let harness = Harness::new();
+  let manager = harness.create_task("manager", None, TaskProfile::Manager, "Manager").await;
+  for index in 0..20 {
+    register_run(&harness, &manager.id, &format!("run-{index}")).await;
+  }
+  harness
+    .dispatcher
+    .admit_input(&manager.id, event_types::USER, "Claimed", "user", json!({"input_id":"claimed"}))
+    .await
+    .unwrap();
+  let _run_lists = harness.store.hold_session_run_lists(&manager.id);
+  harness.dispatcher.pending_inputs(&manager.id).unwrap();
+
+  let guard = harness.store.control_lock().await;
+  harness
+    .store
+    .register_run_locked(
+      &guard,
+      &manager.id,
+      RunRecord { kind: RunKind::ManagerTurn, ..dispatch_support::new_run(&manager.id, "run-new") },
+      None,
+    )
+    .await
+    .unwrap();
+  let reads = harness.store.run_record_read_count();
+  let claimed =
+    harness.dispatcher.claim_input_batch_locked(&guard, &manager.id, "run-new", None).unwrap();
+
+  assert_eq!(claimed, ["claimed"]);
+  assert_eq!(harness.store.run_record_read_count() - reads, 0);
+}
+
 #[test]
 fn input_blocker_truncates_after_eight_ids() {
   let values =

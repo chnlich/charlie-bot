@@ -6,7 +6,7 @@
 //! holds every session at once, so each listing it takes is kept until the walk ends.
 //!
 //! Every run-record write of a session runs [`HeldRunLists::write`] after its file lands: the write bumps the session's
-//! records generation and drops its listing under one lock. A listing keeps its records only when
+//! records generation and puts the record in the kept listing under one lock. A listing keeps its records only when
 //! [`HeldRunLists::keep_if`] finds the session held and the generation unchanged under that lock, so a listing whose
 //! read began before a write is never kept after it. So every read still returns what the disk holds. A session's
 //! listing frees when no hold covers the session, so a dispatch's listing does not outlive the dispatch.
@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::run_record::RunRecord;
+use crate::run_record::{RunRecord, run_sort_key};
 
 /// What a hold covers: every session, or one session.
 enum Scope {
@@ -84,9 +84,22 @@ impl HeldRunLists {
     self.lock().sessions.get(session_id)?.list.clone()
   }
 
-  /// Record a run-record write of the session: `bump` advances its records generation, and its listing is dropped, both
-  /// under the lock that [`Self::keep_if`] checks.
-  pub(crate) fn write(&self, session_id: &str, bump: impl FnOnce()) {
+  /// Record a run-record write of the session: `bump` advances its records generation, and `record`, the record as its
+  /// file now holds it, takes its place in the kept listing, both under the lock that [`Self::keep_if`] checks.
+  pub(crate) fn write(&self, session_id: &str, record: RunRecord, bump: impl FnOnce()) {
+    let mut held = self.lock();
+    bump();
+    if let Some(list) = held.sessions.get_mut(session_id).and_then(|session| session.list.as_mut())
+    {
+      let list = Arc::make_mut(list);
+      list.retain(|kept| kept.id != record.id);
+      let at = list.partition_point(|kept| run_sort_key(kept) < run_sort_key(&record));
+      list.insert(at, record);
+    }
+  }
+
+  /// Record a change of the session's records that names no record: `bump` as in [`Self::write`], and the listing drops.
+  pub(crate) fn drop_list(&self, session_id: &str, bump: impl FnOnce()) {
     let mut held = self.lock();
     bump();
     if let Some(session) = held.sessions.get_mut(session_id) {
@@ -135,8 +148,11 @@ mod tests {
     );
     lists.keep_if("synthetic", &records, || true);
     assert!(lists.list("synthetic").is_some());
-    lists.write("synthetic", || {});
-    assert!(lists.list("synthetic").is_none(), "a write drops the kept listing");
+    lists.drop_list("synthetic", || {});
+    assert!(
+      lists.list("synthetic").is_none(),
+      "a change that names no record drops the kept listing"
+    );
   }
 
   #[test]

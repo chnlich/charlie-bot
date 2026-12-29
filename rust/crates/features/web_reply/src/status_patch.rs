@@ -7,7 +7,7 @@ use crate::status_record::{GOAL_FIELD, KEEP_IMPROVING, NOW_FIELD, REMAINING_FIEL
 
 /// The validated `StatusPatch`. An item the object leaves out is `None`; an item it names is `Some`, and a null goal
 /// or now is `Some(None)`, which clears the stored value.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct StatusPatch {
   pub(crate) keep_improving: Option<bool>,
   pub(crate) goal: Option<Option<String>>,

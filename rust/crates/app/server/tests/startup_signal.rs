@@ -14,6 +14,7 @@ use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_core::{event_types, logline};
 use charliebot_session_api::api::WEB_PROTOCOL;
 use charliebot_shell_harness::{copy_file, write_executable};
+use charliebot_store::layout::is_fact_checkpoint_file_name;
 use charliebot_store::v1_session_conversion::V1_SESSION_CONVERSION_GUIDANCE;
 use nix::sched::{CpuSet, sched_getaffinity, sched_setaffinity};
 use nix::sys::signal::{self, Signal};
@@ -707,16 +708,15 @@ fn the_index_build_runs_beside_the_port_open_and_the_first_request_joins_it() {
   assert!(elapsed < BOOT_STOP_TIMEOUT, "the server took {elapsed:?} to stop");
 }
 
-/// Task-tree nodes the boot pass walks, and the chat events each node carries. On one CPU the walk
-/// takes at least `WALK_MIN_MS`, so the signal lands between nodes. Each node's events are inert:
-/// the store names their type and every fold ignores it, which lengthens the walk without a
-/// directory per node. A type the store does not name logs a `store_fold_unnamed_type` error line
-/// from each fold for each event, millions of lines whose writing, not the walk, would set the
-/// boot's length. A release build walks an event about six times faster than a debug build, so its
-/// nodes carry five times the events.
-const WALK_SESSIONS: usize = 200;
-const WALK_EVENTS: usize = if cfg!(debug_assertions) { 4_800 } else { 24_000 };
-const WALK_MIN_MS: u64 = 2_000;
+/// Task-tree nodes the boot pass walks, and the chat events each node carries. The stop has to land
+/// inside two stretches of work: the move repair, whose fact scans grow with the events, and the node
+/// walk after it, which grows with the nodes. Each node's events are inert: the store names their type
+/// and every fold ignores it, which lengthens the scan without a directory per node. A type the store
+/// does not name logs a `store_fold_unnamed_type` error line from each fold for each event, millions
+/// of lines whose writing, not the scan, would set the boot's length. A release build scans an event
+/// about six times faster than a debug build, so its nodes carry five times the events.
+const WALK_SESSIONS: usize = 2_000;
+const WALK_EVENTS: usize = if cfg!(debug_assertions) { 480 } else { 2_400 };
 
 /// Writes task-tree nodes: a profiled session whose chat events open with a creation boundary.
 fn write_sessions(home: &Path, count: usize) {
@@ -766,17 +766,6 @@ fn a_home_with_a_v1_session_starts_and_logs_its_count_and_the_conversion_guidanc
   wait_for_exit(&mut server, &receiver, &mut lines, BOOT_STOP_TIMEOUT);
 }
 
-fn recovery_elapsed_ms(lines: &[String]) -> u64 {
-  let line = lines
-    .iter()
-    .find(|line| is_event(line, "task_tree_recovery_done"))
-    .expect("the boot pass logs task_tree_recovery_done");
-  field_of(line, "elapsed_ms")
-    .expect("the done line has elapsed_ms")
-    .parse()
-    .expect("elapsed_ms is a whole number of milliseconds")
-}
-
 /// The `startup_segment` lines of one start, as (segment, elapsed_ms), must sum to its
 /// `ready_in_ms` and name the task-tree walk, because the startup rewrite ranks its work by these
 /// segments.
@@ -807,40 +796,41 @@ fn assert_segments_cover_ready(lines: &[String]) {
   );
 }
 
-/// SIGTERM during a real node walk. Neither boot sets the delay gate, so the walk's own stop checks
-/// end it. Both boots run on one CPU, where the walk's length follows the fixture; on many cores
-/// its parallel reads end it in a fraction of `WALK_MIN_MS`.
-#[test]
-#[ignore = "integration"]
-fn sigterm_stops_the_node_walk_without_the_delay_gate() {
-  let temporary = tempfile::tempdir().expect("the synthetic home tempdir is created");
-  let home = prepare_home(temporary.path(), 0);
-  write_sessions(&home, WALK_SESSIONS);
+/// The sessions of `home` that hold a fact checkpoint, which each full fact scan leaves behind.
+fn scanned_sessions(home: &Path) -> usize {
+  std::fs::read_dir(home.join("sessions"))
+    .expect("the sessions directory is listed")
+    .filter(|session| {
+      let session = session.as_ref().expect("the session entry is read");
+      std::fs::read_dir(session.path().join("data"))
+        .expect("the session data directory is listed")
+        .any(|file| {
+          let name = file.expect("the data entry is read").file_name();
+          name.to_str().is_some_and(is_fact_checkpoint_file_name)
+        })
+    })
+    .count()
+}
 
-  let (mut server, receiver) = start_server(temporary.path(), &home, false, Cpus::One);
-  let mut lines = wait_for_event(
-    &mut server,
-    &receiver,
-    "task_tree_recovery_walk_started",
-    Duration::from_secs(20),
-  );
-  send_signal(&server, Signal::SIGTERM);
-  let (status, elapsed) = wait_for_exit(&mut server, &receiver, &mut lines, BOOT_STOP_TIMEOUT);
-  drain_logs(&receiver, &mut lines);
-  println!("SIGTERM during the node walk exited in {:.3}s", elapsed.as_secs_f64());
+/// Sends SIGTERM to a starting server and returns its whole log, once it exited by that signal with
+/// one boot-stop line and before its walk or its start ended.
+fn stop_the_boot(
+  server: &mut ServerChild,
+  receiver: &Receiver<io::Result<String>>,
+  mut lines: Vec<String>,
+) -> Vec<String> {
+  send_signal(server, Signal::SIGTERM);
+  let (status, elapsed) = wait_for_exit(server, receiver, &mut lines, BOOT_STOP_TIMEOUT);
+  drain_logs(receiver, &mut lines);
+  println!("SIGTERM during the boot exited in {:.3}s", elapsed.as_secs_f64());
   assert!(elapsed < BOOT_STOP_TIMEOUT, "the process took {elapsed:?} to stop");
-  // A full walk takes at least WALK_MIN_MS, so an exit sooner than that means the stop ended the
-  // walk.
-  assert!(
-    elapsed < Duration::from_millis(WALK_MIN_MS),
-    "the stop took {elapsed:?}; the walk ran to its end"
-  );
   assert_eq!(status.signal(), Some(Signal::SIGTERM as i32), "{status:?}");
-  assert!(
-    !lines.iter().any(|line| is_event(line, "task_tree_recovery_done")),
-    "the walk finished before the stop reached it: {lines:?}"
-  );
-  assert!(!lines.iter().any(|line| is_event(line, "server_ready")), "{lines:?}");
+  for event in ["task_tree_recovery_phases", "task_tree_recovery_done", "server_ready"] {
+    assert!(
+      !lines.iter().any(|line| is_event(line, event)),
+      "{event} came before the stop: {lines:?}"
+    );
+  }
   let shutdowns: Vec<&String> =
     lines.iter().filter(|line| is_event(line, "charliebot_shutdown")).collect();
   assert_eq!(shutdowns.len(), 1, "the boot stop logs one shutdown line: {lines:?}");
@@ -849,21 +839,53 @@ fn sigterm_stops_the_node_walk_without_the_delay_gate() {
     Some("true"),
     "the shutdown line marks a boot stop: {shutdowns:?}"
   );
+  lines
+}
+
+/// SIGTERM during the move repair and, on the next start, during the node walk after it. Neither boot
+/// sets the delay gate, so each stretch's own stop checks end it. The boots run on one CPU, where the
+/// length of each stretch follows the fixture; on many cores its parallel reads end it in a fraction
+/// of that. The repair's cut shows in the sessions it left unscanned, the walk's in the phase line it
+/// never logged.
+#[test]
+#[ignore = "integration"]
+fn sigterm_stops_the_node_walk_without_the_delay_gate() {
+  let temporary = tempfile::tempdir().expect("the synthetic home tempdir is created");
+  let home = prepare_home(temporary.path(), 0);
+  write_sessions(&home, WALK_SESSIONS);
+
+  let (mut server, receiver) = start_server(temporary.path(), &home, false, Cpus::One);
+  let deadline = Instant::now() + Duration::from_secs(20);
+  while scanned_sessions(&home) == 0 {
+    assert!(Instant::now() < deadline, "the move repair scanned no session");
+    thread::sleep(Duration::from_millis(5));
+  }
+  let lines = stop_the_boot(&mut server, &receiver, Vec::new());
+  let scanned = scanned_sessions(&home);
+  println!("the stop came with {scanned} of {WALK_SESSIONS} sessions scanned by the move repair");
+  assert!(scanned < WALK_SESSIONS, "the move repair scanned every session before it stopped");
+  assert!(
+    !lines.iter().any(|line| is_event(line, "task_tree_recovery_walk_started")),
+    "the stopped repair went on to the walk: {lines:?}"
+  );
+
+  let (mut server, receiver) = start_server(temporary.path(), &home, false, Cpus::One);
+  let lines = wait_for_event(
+    &mut server,
+    &receiver,
+    "task_tree_recovery_walk_started",
+    Duration::from_secs(60),
+  );
+  stop_the_boot(&mut server, &receiver, lines);
 
   let (mut restarted, restarted_receiver) = start_server(temporary.path(), &home, false, Cpus::One);
   // The launches of the pass run after the port opens, so the done line may come after
-  // server_ready: the walk's time is read once both lines are logged.
+  // server_ready.
   let mut restarted_lines = wait_for_events(
     &mut restarted,
     &restarted_receiver,
     &["server_ready", "task_tree_recovery_done"],
     Duration::from_secs(60),
-  );
-  let walk_ms = recovery_elapsed_ms(&restarted_lines);
-  println!("the node walk over {WALK_SESSIONS} sessions took {walk_ms} ms");
-  assert!(
-    walk_ms >= WALK_MIN_MS,
-    "the node walk took {walk_ms} ms, under the {WALK_MIN_MS} ms the test needs"
   );
   assert_segments_cover_ready(&restarted_lines);
   assert!(

@@ -437,6 +437,9 @@ pub(crate) async fn walk_task_tree(
     &stop,
   )
   .await?;
+  if stop.is_cancelled() {
+    return Ok(PassEnd::Done(counters));
+  }
   let move_repair_ms = phase_ms();
   let marker = read_boot_recovery_marker(&cfg.charliebot_home)?;
   let marker_text = marker.as_ref().map(|marker| marker.pass_started_at.to_isoformat_text());

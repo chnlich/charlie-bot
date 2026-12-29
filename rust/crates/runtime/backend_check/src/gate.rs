@@ -33,7 +33,7 @@ pub fn roots(repo: Option<&Path>, home: &Path) -> anyhow::Result<Roots> {
 
 /// The git work tree that holds `dir`, or `None` when `dir` lies in no work tree.
 pub fn work_tree(dir: &Path) -> anyhow::Result<Option<PathBuf>> {
-  let output = git::output(dir, &["rev-parse", "--show-toplevel"], &[])
+  let output = git::output(dir, &git::top_level_args(), &[])
     .with_context(|| format!("cannot run git in {}", dir.display()))?;
   if !output.status.success() {
     return Ok(None);

@@ -1295,6 +1295,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::git::common_dir_args`.",
   },
   OwnerRow {
+    name: "--show-toplevel",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::git::top_level_args`.",
+  },
+  OwnerRow {
     name: "pre-commit",
     owner: "infra/core",
     hint: "Use `charliebot_core::git::PRE_COMMIT_HOOK`.",

@@ -74,7 +74,7 @@ pub(super) fn output_text(output: &[u8]) -> Result<&str, SourceCheckError> {
 }
 
 fn repository(dir: &Path) -> Result<Option<Repository>, SourceCheckError> {
-  let root = git(dir, &["rev-parse", "--show-toplevel"])?;
+  let root = git(dir, &charliebot_core::git::top_level_args())?;
   if !root.status.success() {
     let error = output_text(&root.stderr)?;
     if error.starts_with("fatal: not a git repository") {

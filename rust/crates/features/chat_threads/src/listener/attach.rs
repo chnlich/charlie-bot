@@ -1,8 +1,9 @@
 //! Attaching a listener to a place, moving the place from the session that holds it, and removing a session's listener.
 //!
-//! The move itself is `listener_move`'s, which an elone shares. A removal's file, waiting messages and events change
-//! under the store's control lock, which also covers the arrival lookup. Each event names its kind, the place label and scope, and the other session, so the page draws it from those fields. The
-//! old session's wake is cancelled when no other place of the platform has a waiting message there. A session holds any
+//! The move and the removal are `listener_move`'s, which an elone shares. Each operation holds the place's lock, which
+//! an arrival takes too, so the file it read stays as it was until it is done. An attach holds its target session's lock
+//! with it, which an elone of that session takes. Each event names its kind, the place label and scope, and the other
+//! session, so the page draws it from those fields. The old session's wake is cancelled when no other place of the platform has a waiting message there. A session holds any
 //! number of places: an attach adds one and leaves the others as they are.
 
 use std::sync::Arc;
@@ -12,17 +13,16 @@ use charliebot_core::event_types;
 use charliebot_services::FeatureContext;
 use charliebot_services::listener::{ListenerPlatform, ResolvedPlace};
 use charliebot_session_api::Handles;
-use charliebot_session_api::listener_move::{self, PlaceMove};
+use charliebot_session_api::listener_move::{self, Departure, PlaceMove};
 use charliebot_store::listener_files::{self, AttachedListener, ListenerFile};
-use charliebot_store::listener_moved::{self, ReleasedPlace};
 use charliebot_store::metadata::TaskProfile;
 use charliebot_store::sidebar_state::mark_sidebar_dirty;
-use charliebot_store::{ChatEvent, ControlGuard, Store};
+use charliebot_store::{ChatEvent, RECEIVING_SESSION, Store};
 use serde_json::{Value, json};
 
 use crate::listener::arrival::home_of;
 use crate::listener::place::listener_hook;
-use crate::thread_base::{ThreadDetail, ThreadReplyError};
+use crate::thread_base::{ThreadDetail, ThreadReplyError, archived_for_follow};
 
 /// The listener platform a link names, with the place it names as the platform reads it. With `wanted`, only that
 /// platform's hook may claim the link.
@@ -79,17 +79,18 @@ async fn name_of(store: &Store, session_id: &str) -> Result<String, ThreadReplyE
   Ok(store.get_session(session_id).await?.map(|meta| meta.name).unwrap_or_default())
 }
 
-/// Append one listener `system` event to the session under the control guard, and announce it.
-async fn listener_event(
-  store: &Store,
-  guard: &ControlGuard,
+/// Whether the session is archived. A session that does not exist is 404.
+async fn is_archived(
+  features: &FeatureContext,
   session_id: &str,
-  epoch: u64,
-  record: Value,
-) -> Result<(), ThreadReplyError> {
-  let event = store.append_chat_event_locked(guard, session_id, record)?;
-  store.announce_appended_event(session_id, &event, epoch).await?;
-  Ok(())
+) -> Result<bool, ThreadReplyError> {
+  let Some(meta) = features.store.get_session(session_id).await? else {
+    return Err(ThreadReplyError::refused(
+      StatusCode::NOT_FOUND,
+      charliebot_store::message_utils::SESSION_NOT_FOUND_DETAIL,
+    ));
+  };
+  archived_for_follow(features, &meta).await
 }
 
 /// The manager above the worker session `session_id`, or the session itself when it is no worker.
@@ -110,7 +111,8 @@ async fn manager_of(store: &Store, session_id: &str) -> Result<String, ThreadRep
 /// Attach the place `link` names to `session_id` (`PUT .../listener`). A place another session holds moves only with
 /// `move_place`; without it the answer is 409 naming the holder. The session's other places are untouched. Returns the
 /// listener, the session the place moved from, and the count of waiting messages that moved. `from_run` marks a request
-/// of the session's own run: a platform that says so attaches a worker's place to its manager.
+/// of the session's own run: a platform that says so attaches a worker's place to its manager. A target that was open
+/// when the request arrived and is archived once the locks are held is 409, and nothing changes.
 pub async fn attach(
   handles: &Arc<Handles>,
   session_id: &str,
@@ -129,16 +131,19 @@ pub async fn attach(
   } else {
     session_id
   };
-  if store.get_session(session_id).await?.is_none() {
-    return Err(ThreadReplyError::refused(
-      StatusCode::NOT_FOUND,
-      charliebot_store::message_utils::SESSION_NOT_FOUND_DETAIL,
-    ));
-  }
+  let was_open = !is_archived(features, session_id).await?;
   let home = home_of(features)?;
   let epoch = store.prime_aggregator(session_id).await?;
+  let locks =
+    store.place_locks([(name, place.key.as_str()), (RECEIVING_SESSION, session_id)]).await;
   let _ = listener_files::read_listener(&home, name, &place.key);
   let guard = store.control_lock().await;
+  if was_open && is_archived(features, session_id).await? {
+    return Err(ThreadReplyError::refused(
+      StatusCode::CONFLICT,
+      format!("session {session_id} was archived while the attach waited; nothing is attached"),
+    ));
+  }
   let holder = listener_files::read_listener(&home, name, &place.key)?;
   if let Some(file) = holder.as_ref().filter(|file| file.session_id == session_id) {
     guard.release().await?;
@@ -159,10 +164,9 @@ pub async fn attach(
   }
 
   let scope = platform.scope_of_key(&place.key);
-  let (moved_from, moved) = match holder {
+  let (moved_from, moved_count) = match holder {
     Some(file) => {
-      let moved =
-        listener_move::waiting_inputs_of_place(handles, &file.session_id, name, &place.key)?;
+      guard.release().await?;
       let moving = PlaceMove {
         platform: name,
         key: &place.key,
@@ -171,8 +175,8 @@ pub async fn attach(
         file: &file,
         to: session_id,
       };
-      listener_move::move_place_locked(handles, &guard, &moving, &moved).await?;
-      (Some(file.session_id), moved)
+      let count = listener_move::move_place(handles, &moving).await?;
+      (Some(file.session_id), count)
     }
     None => {
       let read_points =
@@ -190,11 +194,13 @@ pub async fn attach(
         event_types::LISTENER_LABEL: place.label,
         event_types::LISTENER_SCOPE: scope,
       });
-      listener_event(store, &guard, session_id, epoch, arrival).await?;
-      (None, Vec::new())
+      let event = store.append_chat_event_locked(&guard, session_id, arrival)?;
+      guard.release().await?;
+      store.announce_appended_event(session_id, &event, epoch).await?;
+      (None, 0)
     }
   };
-  guard.release().await?;
+  drop(locks);
 
   if let Some(from) = &moved_from {
     listener_move::cancel_idle_wake(handles, from, name, platform.wake_prefix()).await?;
@@ -206,8 +212,7 @@ pub async fn attach(
   if let Some(from) = &moved_from {
     mark_sidebar_dirty(from);
   }
-  let moved_count = moved.len();
-  if !moved.is_empty() {
+  if moved_count > 0 {
     listener_move::cancel_wakes(handles, session_id, platform.wake_prefix()).await?;
     listener_move::arm_wake(handles, session_id, &platform.wake_label()).await?;
   }
@@ -256,7 +261,7 @@ pub async fn release(
   let store = &handles.features.store;
   let hook = listener_hook(&handles.features, platform)?;
   let home = home_of(&handles.features)?;
-  let epoch = store.prime_aggregator(session_id).await?;
+  let place_lock = store.place_locks([(platform, key)]).await;
   let _ = listener_files::read_listener(&home, platform, key);
   let guard = store.control_lock().await;
   let Some(file) = listener_files::read_listener(&home, platform, key)?
@@ -269,24 +274,20 @@ pub async fn release(
   } else {
     Vec::new()
   };
-  let place = ReleasedPlace {
-    platform,
-    key,
-    label: &file.label,
-    scope: hook.scope_of_key(key),
+  let inputs = store.hold_inputs(&waiting)?;
+  let count = inputs.ids.len();
+  let departure = Departure {
+    platform: platform.to_string(),
+    key: key.to_string(),
+    label: file.label.clone(),
+    scope: hook.scope_of_key(key).to_string(),
+    file,
     kind,
     to: None,
+    inputs,
   };
-  let appended =
-    listener_moved::release_waiting_inputs(store, &guard, session_id, &place, &waiting).await?;
-  // The file goes only once the listener_moved record is durable: a rolled-back record would leave the
-  // withdrawn inputs pending with no listener left to move them again.
-  guard.wait_appends_durable(&store.chat_events_path(session_id)).await?;
-  listener_files::remove_listener(&home, platform, key, &guard)?;
-  guard.release().await?;
-  for event in &appended {
-    store.announce_appended_event(session_id, event, epoch).await?;
-  }
+  listener_move::settle(handles, guard, &[departure]).await?;
+  drop(place_lock);
   if withdraw {
     listener_move::cancel_idle_wake(handles, session_id, platform, hook.wake_prefix()).await?;
   }
@@ -294,5 +295,5 @@ pub async fn release(
   if hook.holds_archive() {
     handles.tasks.completion.recheck_after_listener_left(session_id).await?;
   }
-  Ok(Some(waiting.len()))
+  Ok(Some(count))
 }

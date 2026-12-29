@@ -825,7 +825,7 @@ async fn a_closed_worker_with_a_delivered_report_replays_without_loading_its_par
     .expect("the failed run is registered");
   store
     .record_finish_locked(
-      &guard,
+      guard,
       &child_id,
       run_id,
       RunOutcome {
@@ -838,7 +838,6 @@ async fn a_closed_worker_with_a_delivered_report_replays_without_loading_its_par
     )
     .await
     .expect("the synthetic run finishes");
-  drop(guard);
   let source = store
     .load_all_facts(&child_id)
     .unwrap()
@@ -938,7 +937,7 @@ async fn a_declared_stop_replay_reads_the_parent_history_only_for_an_open_worker
       &parent.id,
       &format!("{{\"id\":\"large-history\",\"type\":\"assistant\",\"content\":\"{history}\"}}\n"),
     );
-    let guard = store.control_lock().await;
+    let mut guard = store.control_lock().await;
     for (run_id, started_at) in
       [("stopped-run", "2026-12-15T08:00:00Z"), ("later-run", "2026-12-15T09:00:00Z")]
     {
@@ -946,9 +945,10 @@ async fn a_declared_stop_replay_reads_the_parent_history_only_for_an_open_worker
       record.session_id = child_id.clone();
       store.register_run_locked(&guard, &child_id, record, None).await.unwrap();
       store
-        .record_finish_locked(&guard, &child_id, run_id, RunOutcome::new(RunOutcomeKind::Success))
+        .record_finish_locked(guard, &child_id, run_id, RunOutcome::new(RunOutcomeKind::Success))
         .await
         .unwrap();
+      guard = store.control_lock().await;
     }
     if closed {
       store
@@ -1716,7 +1716,7 @@ async fn synthetic_node(
     )
     .await
     .expect("the synthetic worker node is created");
-  let guard = features.store.control_lock().await;
+  let mut guard = features.store.control_lock().await;
   for index in 0..run_count {
     let run_id = format!("synthetic-run-{index:04}");
     let run = RunRecord {
@@ -1731,9 +1731,10 @@ async fn synthetic_node(
       .expect("the synthetic run registers");
     features
       .store
-      .record_finish_locked(&guard, &task.id, &run_id, RunOutcome::new(RunOutcomeKind::Success))
+      .record_finish_locked(guard, &task.id, &run_id, RunOutcome::new(RunOutcomeKind::Success))
       .await
       .expect("the synthetic run finishes");
+    guard = features.store.control_lock().await;
   }
   if close {
     features
@@ -1990,7 +1991,7 @@ async fn a_thinking_manager_turn_keeps_its_node_when_its_files_predate_the_marke
     let guard = features.store.control_lock().await;
     features
       .store
-      .record_finish_locked(&guard, &session_id, run_id, RunOutcome::new(RunOutcomeKind::Success))
+      .record_finish_locked(guard, &session_id, run_id, RunOutcome::new(RunOutcomeKind::Success))
       .await
       .expect("the turn finishes");
   }
@@ -2293,7 +2294,7 @@ impl DispatchExecutor for RecordingLaunches {
         store.register_run_locked(&guard, session_id, record, None).await?;
         store
           .record_finish_locked(
-            &guard,
+            guard,
             session_id,
             "claimed",
             RunOutcome::new(RunOutcomeKind::Success),
@@ -2631,13 +2632,12 @@ async fn a_replay_restores_a_finish_whose_fact_was_lost() -> anyhow::Result<()> 
     features
       .store
       .record_finish_locked(
-        &guard,
+        guard,
         &child,
         run_id,
         RunOutcome { exit_code: Some(0), ..RunOutcome::new(RunOutcomeKind::Success) },
       )
       .await?;
-    guard.release().await?;
   }
   strip_run_finished_facts(features, &child, run_id);
   assert_eq!(
@@ -2695,9 +2695,8 @@ async fn a_replay_restores_a_lost_master_done() -> anyhow::Result<()> {
     features.store.register_run_locked(&guard, &session_id, record, None).await?;
     features
       .store
-      .record_finish_locked(&guard, &session_id, run_id, RunOutcome::new(RunOutcomeKind::Success))
+      .record_finish_locked(guard, &session_id, run_id, RunOutcome::new(RunOutcomeKind::Success))
       .await?;
-    guard.release().await?;
   }
   let done = json!({
     "type": charliebot_core::event_types::MASTER_DONE,

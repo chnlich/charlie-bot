@@ -45,7 +45,7 @@ async fn finished_worker_run(
   store.register_run_locked(&guard, "worker-synthetic", run, None).await.unwrap();
   store
     .record_finish_locked(
-      &guard,
+      guard,
       "worker-synthetic",
       run_id,
       charliebot_store::run_records::RunOutcome {

@@ -806,6 +806,10 @@ impl Store {
     let mut boot = HostBoot::default();
     for run in runs {
       if facts.terminal_outcome(&run.id)?.is_some() {
+        if run.ended_at.is_none() && self.run_finishing(session_id, &run.id) {
+          blockers
+            .push(RunBlocker { reason: format!("run {} is finishing", run.id), run_id: run.id });
+        }
         continue;
       }
       if run.pid.is_none() {
@@ -981,7 +985,7 @@ impl Store {
     if facts.runs.stop_requested(run_id, None) {
       self
         .record_finish_locked(
-          &guard,
+          guard,
           session_id,
           run_id,
           RunOutcome::new(RunOutcomeKind::Interrupted),
@@ -1079,26 +1083,30 @@ impl Store {
 
   /// Record the first terminal fact and mirror it on the run record. A caller takes the run lock before the control
   /// lock; one that did not gets it here only while it is free.
+  ///
+  /// The fact is appended under `guard`, which this releases: the record and the kept conclusion are written once the
+  /// fact is on disk, with only the run lock held, and a failed fsync leaves the record with no end. In between, the
+  /// fact is visible while the record has no end ([`Store::run_finishing`]).
   pub async fn record_finish_locked(
     &self,
-    guard: &ControlGuard,
+    guard: ControlGuard,
     session_id: &str,
     run_id: &str,
     outcome: RunOutcome,
   ) -> StoreResult<RunRecord> {
-    self.require_control_guard(guard)?;
-    let _run = self.run_lock_under_control(guard, session_id, run_id)?;
+    self.require_control_guard(&guard)?;
+    let _run = self.run_lock_under_control(&guard, session_id, run_id)?;
     let node_state = self.node_state(session_id)?;
     let run_facts = &node_state.runs;
     let mut run = require_run(self, session_id, run_id)?;
     if run_facts.terminal_outcome(run_id)?.is_some() {
+      let input_event_ids = self.first_finish_input_ids(session_id, run_id)?;
       // The repair writes fields derived from the recorded outcome once that fact and every earlier
       // pending line are durable, so a rolled-back fact leaves no finished-looking run record.
-      guard.wait_appends_durable(&self.chat_events_path(session_id)).await?;
+      guard.release().await?;
       // The outcome is the last fact's and the payload is the first fact's. An empty `ended_at` is the half-written end
       // record: the caller's `ended_at`
       // and `exit_code` fill it, and values already written stay.
-      let input_event_ids = self.first_finish_input_ids(session_id, run_id)?;
       let mut changed = run.input_event_ids != input_event_ids;
       run.input_event_ids = input_event_ids;
       let newly_ended = run.ended_at.is_none();
@@ -1139,10 +1147,10 @@ impl Store {
         ("outcome".to_string(), Value::String(outcome.outcome.as_str().to_string())),
       ],
     );
-    self.append_control_fact(guard, session_id, event).await?;
+    self.append_control_fact(&guard, session_id, event).await?;
     // The record's end fields derive from this fact and the pending lines before it (a manager
     // turn's `master_done` included): they are written only once all are durable.
-    guard.wait_appends_durable(&self.chat_events_path(session_id)).await?;
+    guard.release().await?;
     // The terminal fact ends the run's busy interval whichever path wrote it: a stop, a finish or a recovery.
     self.clear_run_busy(session_id, run_id);
     run.ended_at = Some(outcome.ended_at.unwrap_or_else(UtcDateTime::now));
@@ -1280,6 +1288,8 @@ impl Store {
     self.list_run_records_sync(session_id)?;
     let run;
     {
+      // A finish in progress writes the exit code after its fact: the run lock waits for the record.
+      let _run = self.run_lock(session_id, run_id).await;
       let guard = self.control_lock().await;
       run = require_run(self, session_id, run_id)?;
       let facts = self.node_state(session_id)?;

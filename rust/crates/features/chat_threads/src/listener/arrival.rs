@@ -3,7 +3,8 @@
 //! A message lands in the listener file of its thread when one exists, else in the file of its channel (`resolve`). The
 //! store takes the message under the store's control lock: it checks that the file still names the same session,
 //! appends the message as an `agent_message` input, and moves the read point to it (`land`). A thread's read point
-//! lives in its file, so the lookup and the store never interleave with a move or a removal of the listener.
+//! lives in its file, and every step here holds the place's lock, so the lookup and the store never interleave with a
+//! move or a removal of the listener.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use charliebot_services::FeatureContext;
 use charliebot_store::CompactValue;
 use charliebot_store::listener_files::{self, ListenerFile};
 use charliebot_store::metadata::UtcDateTime;
-use charliebot_store::{ChatEvent, control_events};
+use charliebot_store::{ChatEvent, PlaceGuard, control_events};
 use serde_json::{Map, Value, json};
 
 use crate::listener::catch_up_hold;
@@ -43,6 +44,24 @@ pub(crate) fn thread_place(
     ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.name))
   })?;
   Ok((key, thread))
+}
+
+/// Take the locks of the two places that may hold the thread `origin` names: the thread's and its channel's.
+async fn lock_thread_places(
+  features: &FeatureContext,
+  platform: &ThreadPlatform,
+  origin: &Value,
+) -> Result<PlaceGuard, ThreadReplyError> {
+  let (key, _) = thread_place(platform, origin)?;
+  let channel_key = (platform.listener.channel_key_of)(origin).ok_or_else(|| {
+    ThreadReplyError::failure(format!("the {} origin carries no channel key", platform.name))
+  })?;
+  Ok(
+    features
+      .store
+      .place_locks([(platform.name, key.as_str()), (platform.name, &channel_key)])
+      .await,
+  )
 }
 
 /// Where a message lands: the listener file that receives it and the read-point key it moves.
@@ -178,6 +197,7 @@ pub async fn advance_read_point(
   to: &str,
 ) -> Result<bool, ThreadReplyError> {
   let home = home_of(features)?;
+  let _places = lock_thread_places(features, platform, origin).await?;
   let _ = holding_file(features, platform, origin);
   let guard = features.store.control_lock().await;
   let Some((target, mut file)) =
@@ -231,6 +251,7 @@ pub async fn claim_thread_for_mention(
 ) -> Result<(), ThreadReplyError> {
   let (key, thread) = thread_place(platform, origin)?;
   let home = home_of(features)?;
+  let _places = lock_thread_places(features, platform, origin).await?;
   let channel_key = (platform.listener.channel_key_of)(origin).ok_or_else(|| {
     ThreadReplyError::failure(format!("the {} origin carries no channel key", platform.name))
   })?;
@@ -345,6 +366,7 @@ pub async fn land(
   let _ = listener_files::read_listener(&home, platform.name, &target.key);
   let _ = features.store.warm_node_state(&target.session_id);
   let stored = {
+    let _place = features.store.place_locks([(platform.name, target.key.as_str())]).await;
     let guard = features.store.control_lock().await;
     let Some(mut file) = listener_files::read_listener(&home, platform.name, &target.key)? else {
       skip_log::log(platform, &target.session_id, &target.key, &message.id, Refusal::ListenerMoved);
@@ -387,9 +409,13 @@ pub async fn land(
       if features.store.stored_event_present_sync(&target.session_id, &event_id)? {
         None
       } else {
-        Some(features.store.append_chat_event(&target.session_id, event).await?)
+        Some(features.store.append_chat_event_locked(&guard, &target.session_id, event)?)
       }
     };
+    // The read point records the arrival, so it moves only once the arrival is on disk. The place's lock keeps the
+    // file as it was read.
+    guard.release().await?;
+    let guard = features.store.control_lock().await;
     if !catch_up_hold::holds_read_points(&home, platform.name, &target.key) {
       file.read_points.insert(target.read_key.clone(), message.id.clone());
       let starts_thread = !target.thread && target.read_key == message.id;

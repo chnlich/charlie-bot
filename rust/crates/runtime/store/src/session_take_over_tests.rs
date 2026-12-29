@@ -98,8 +98,15 @@ async fn a_take_over_carries_what_the_source_stored_between_staging_and_the_lock
   while session_dirs(&store).len() == dirs_before {
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
   }
-  store_status(&store, &source.id, stored_status()).await;
-  click(&store, &source.id, "Done").await;
+  // Another writer's task: these appends wait for their own fsync.
+  let writer = {
+    let (store, id) = (std::sync::Arc::clone(&store), source.id.clone());
+    tokio::spawn(async move {
+      store_status(&store, &id, stored_status()).await;
+      click(&store, &id, "Done").await;
+    })
+  };
+  writer.await.unwrap();
   guard.release().await.unwrap();
 
   let child = takeover.await.unwrap().unwrap();

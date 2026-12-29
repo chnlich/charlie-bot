@@ -4,6 +4,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::http::StatusCode;
 use charliebot_compat::http_client::{self, Settings};
@@ -14,8 +15,12 @@ use charliebot_services::Late;
 use charliebot_services::turn::{CheckResult, TurnContribution, TurnInput};
 use charliebot_store::aggregator::MessageAggregator;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
-use charliebot_store::{CreateTask, TaskCaller};
+use charliebot_store::run_records::{RunOutcome, RunOutcomeKind};
+use charliebot_store::{CreateTask, PatchTask, RECEIVING_SESSION, TaskCaller, write_faults};
+use charliebot_tasks::completion::ArchiveAuthority;
+use charliebot_tasks::master_state::PersistAndBroadcastFn;
 use charliebot_tasks::master_trigger::{TriggerMasterRequest, trigger_master};
+use charliebot_tasks::recovery::{PassCounters, reconcile_node};
 use charliebot_tasks::task_input_prompt::compose_input_prompt;
 use serde_json::{Map, Value, json};
 
@@ -1110,4 +1115,353 @@ async fn a_waiting_discord_mention_inside_a_thread_follows_the_thread() {
 
   let link = format!("https://discord.com/channels/{GUILD}/{DISCORD_THREAD}");
   assert_summons_follows(&home, &source, &link, "discord").await;
+}
+
+/// What waits for an fsync in the slow-disk case.
+#[derive(Clone, Copy, Debug)]
+enum SlowOp {
+  RunFinish,
+  ManagerTurnEnd,
+  Archive,
+  ListenerMove,
+}
+
+async fn run_slow_op(home: &ChannelHome, op: SlowOp, link: &str) {
+  let tasks = &home.handles.tasks;
+  match op {
+    SlowOp::RunFinish => {
+      let outcome = RunOutcome::new(RunOutcomeKind::Success);
+      tasks.features.store.record_finish(SESSION, "slow-run", outcome).await.expect("the finish");
+    }
+    SlowOp::ManagerTurnEnd => {
+      let meta = home.meta(SESSION).await;
+      let store = Arc::clone(&home.features.store);
+      let persist: PersistAndBroadcastFn = Arc::new(move |session_id: String, event: Value| {
+        let store = Arc::clone(&store);
+        Box::pin(async move {
+          store.append_chat_event(&session_id, event).await?;
+          Ok(())
+        })
+      });
+      let option = home.features.config.get().unwrap().backends.options.last().unwrap().clone();
+      let recorder = tasks.adapter.manager_finish_recorder(
+        &meta,
+        "slow-run",
+        &option,
+        "raw-log.jsonl".into(),
+        None,
+        persist,
+      );
+      let done = json!({"type": "master_done", "run_id": "slow-run"});
+      recorder(None, 0, Map::new(), done, None).await.expect("the turn ends");
+    }
+    SlowOp::Archive => {
+      let archived = tasks
+        .completion
+        .archive_subtree(SESSION, None, "done", &[], &[], &ArchiveAuthority::Operator)
+        .await
+        .expect("the archive");
+      assert_eq!(archived, [SESSION]);
+    }
+    SlowOp::ListenerMove => move_to(home, "s-next", link, "slack").await,
+  }
+}
+
+/// Poll until `condition` holds. The bound only ends a hung test.
+async fn until(condition: impl Fn() -> bool) {
+  let poll = async {
+    while !condition() {
+      tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+  };
+  tokio::time::timeout(Duration::from_secs(120), poll).await.expect("the condition holds");
+}
+
+/// While one session's log waits for its fsync, a send, a session move and an agent start in other sessions each take
+/// the control lock and give it up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "integration"]
+async fn a_stalled_fsync_of_one_session_holds_no_other_session_at_the_control_lock() {
+  for op in [SlowOp::RunFinish, SlowOp::ManagerTurnEnd, SlowOp::Archive, SlowOp::ListenerMove] {
+    let api = FakeApi::start(&[]).await;
+    let place = Place::channel(FIRST);
+    let home = Arc::new(listening(&api, &[&place]).await);
+    for id in ["s-next", "s-send", "s-child", "s-launch"] {
+      home.plain_session(id).await;
+    }
+    match op {
+      SlowOp::RunFinish | SlowOp::ManagerTurnEnd => occupy_with(&home, SESSION, "slow-run"),
+      SlowOp::ListenerMove => {
+        take(&home, &api, &place.message(&recent_ts(1), "hello").0).await;
+      }
+      SlowOp::Archive => home.unlisten(&SLACK, &place.key()).await,
+    }
+    occupy_with(&home, "s-launch", "other-run");
+    let store = &home.features.store;
+    let hold = write_faults::hold_append_syncs(store, &store.chat_events_path(SESSION));
+    let slow = tokio::spawn({
+      let (home, link) = (Arc::clone(&home), place.link());
+      async move { run_slow_op(&home, op, &link).await }
+    });
+    until(|| hold.reached()).await;
+
+    // One task each: a wait for the disk blocks the task it runs on.
+    let send = tokio::spawn({
+      let dispatch = Arc::clone(&home.handles.tasks.dispatch);
+      async move {
+        dispatch.admit_input("s-send", "user", "hi", "user", json!({})).await.expect("the send");
+      }
+    });
+    let moved = tokio::spawn({
+      let home = Arc::clone(&home);
+      async move {
+        let patch =
+          PatchTask { task_parent_id: Some(Some("s-send".to_string())), ..Default::default() };
+        let dispatch = home.handles.tasks.dispatch.as_ref();
+        let store = &home.features.store;
+        let moved = store.patch_task("s-child", patch, TaskCaller::Operator, dispatch).await;
+        moved.expect("the session move");
+      }
+    });
+    let launch = tokio::spawn({
+      let store = Arc::clone(&home.features.store);
+      async move {
+        let launched =
+          store.record_launch("s-launch", "other-run", std::process::id(), "synthetic").await;
+        launched.expect("the agent start");
+      }
+    });
+    // Each has written what it writes under the lock, and nobody holds the lock.
+    until(|| {
+      let sent = home.events("s-send").iter().any(|event| event["content"] == "hi");
+      let moved = store.read_metadata_fresh("s-child").unwrap().unwrap().task_parent_id;
+      let launched = store.read_run_sync("s-launch", "other-run").unwrap().unwrap().pid;
+      sent && moved.is_some() && launched.is_some() && store.control_lock_holder().is_none()
+    })
+    .await;
+    assert!(!slow.is_finished(), "{op:?} still waits for its fsync");
+    drop(hold);
+    for task in [slow, send, moved, launch] {
+      task.await.expect("the operation");
+    }
+  }
+}
+
+fn occupy_with(home: &ChannelHome, session_id: &str, run_id: &str) {
+  home.launch_run(session_id, run_id, &[], &UtcDateTime::now().to_str());
+}
+
+/// The writes of a listener move, in order, and where the message is pending after a server dies before the named one.
+/// A cut before the record leaves the message pending in both sessions, so none is lost. Main does the same for the
+/// same crash: two logs cannot take one append.
+#[tokio::test]
+async fn a_move_cut_between_two_writes_loses_no_message() {
+  for (cut, holder, counts) in [
+    ("the copy", SESSION, (1, 0)),
+    ("the listener_moved record", SESSION, (1, 1)),
+    ("the listener file", SESSION, (0, 1)),
+  ] {
+    let api = FakeApi::start(&[]).await;
+    let place = Place::channel(FIRST);
+    let home = listening(&api, &[&place]).await;
+    home.plain_session("s-next").await;
+    take(&home, &api, &place.message(&recent_ts(1), "hello").0).await;
+    let store = &home.features.store;
+    let dir = crate::listener::arrival::home_of(&home.features)
+      .expect("the home resolves")
+      .join("listeners/slack");
+    let writable = std::fs::metadata(&dir).expect("the platform directory").permissions();
+    let fault = match cut {
+      "the copy" => Some(("agent_message", "s-next")),
+      "the listener_moved record" => Some(("listener_moved", SESSION)),
+      _ => {
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&dir, read_only).expect("the directory turns read-only");
+        None
+      }
+    }
+    .map(|(kind, id)| write_faults::inject_chat_append_fault(store, kind, &[id], 1, 28));
+
+    attach::attach(&home.handles, "s-next", &place.link(), Some("slack"), true, false)
+      .await
+      .expect_err("the move is cut");
+
+    drop(fault);
+    std::fs::set_permissions(&dir, writable).expect("the directory turns writable");
+    for session_id in [SESSION, "s-next"] {
+      let mut counters = PassCounters::default();
+      let adapter = &home.handles.tasks.adapter;
+      reconcile_node(&home.features, adapter, session_id, &mut counters, None, None)
+        .await
+        .expect("the start-up pass");
+    }
+    assert_eq!(home.listener(&SLACK, &place.key()).expect("the file").session_id, holder, "{cut}");
+    assert_eq!((pending(&home, SESSION), pending(&home, "s-next")), counts, "{cut}");
+  }
+}
+
+/// A message that arrives for the place while its move waits for the disk lands once, in the session that takes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_arrival_during_a_moves_wait_is_pending_once_in_the_new_session() {
+  // The copies' wait, then the record's.
+  for slow in ["s-next", SESSION] {
+    let api = FakeApi::start(&[]).await;
+    let place = Place::channel(FIRST);
+    let home = Arc::new(listening(&api, &[&place]).await);
+    home.plain_session("s-next").await;
+    take(&home, &api, &place.message(&recent_ts(1), "hello").0).await;
+    let store = &home.features.store;
+    let hold = write_faults::hold_append_syncs(store, &store.chat_events_path(slow));
+    let moving = tokio::spawn({
+      let (home, link) = (Arc::clone(&home), place.link());
+      async move { move_to(&home, "s-next", &link, "slack").await }
+    });
+    until(|| hold.reached()).await;
+    // A round decides under the lock, and then returns or waits for the disk: it has decided once it did either.
+    let path = store.chat_events_path(slow);
+    let waits = write_faults::queued_sync_waits(store, &path);
+    let rounds = [SESSION, "s-next"].map(|session_id| {
+      let dispatch = Arc::clone(&home.handles.tasks.dispatch);
+      tokio::spawn(async move { dispatch.dispatch_pending(session_id).await })
+    });
+    until(|| {
+      let returned = rounds.iter().filter(|round| round.is_finished()).count();
+      returned + write_faults::queued_sync_waits(store, &path) - waits >= rounds.len()
+    })
+    .await;
+    let again = place.message(&recent_ts(2), "again").0;
+    // The arrival is in flight once it waits: for the place, or for the disk on its way there.
+    let waits = write_faults::queued_sync_waits(store, &path);
+    let mut arrival = tokio::spawn({
+      let (home, client) = (Arc::clone(&home), Arc::clone(&api.client));
+      async move { handle_message(&again, Some(TEAM), &home.handles, client).await.unwrap() }
+    });
+    tokio::select! {
+      _ = &mut arrival => panic!("the arrival did not wait for the move"),
+      () = until(|| {
+        write_faults::place_lock_waited(store, SLACK.name, &place.key())
+          || write_faults::queued_sync_waits(store, &path) > waits
+      }) => {}
+    }
+    drop(hold);
+    let taken = arrival.await.expect("the arrival");
+    for round in rounds {
+      let decision = round.await.expect("the round").expect("the decision");
+      assert_eq!(decision["launch"], false, "no round claims a moving message: {decision}");
+    }
+
+    moving.await.expect("the move");
+    assert_eq!(taken.as_deref(), Some("s-next"), "{slow}");
+    assert_eq!(home.listener(&SLACK, &place.key()).expect("the file").session_id, "s-next");
+    assert_eq!((pending(&home, SESSION), pending(&home, "s-next")), (0, 2), "{slow}");
+  }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn archive_commit_waits_for_the_receiving_session_lock() {
+  let api = FakeApi::start(&[]).await;
+  let home = Arc::new(listening(&api, &[]).await);
+  let store = &home.features.store;
+  let hold = store.place_locks([(RECEIVING_SESSION, SESSION)]).await;
+
+  let mut archive = tokio::spawn({
+    let home = Arc::clone(&home);
+    async move {
+      home
+        .handles
+        .tasks
+        .completion
+        .archive_subtree(SESSION, None, "done", &[], &[], &ArchiveAuthority::Operator)
+        .await
+    }
+  });
+  tokio::select! {
+    _ = &mut archive => panic!("the archive did not wait for the move"),
+    () = until(|| write_faults::place_lock_waited(store, RECEIVING_SESSION, SESSION)) => {}
+  }
+  drop(hold);
+  assert_eq!(archive.await.unwrap().unwrap(), [SESSION]);
+}
+
+/// An elone of a move's target waits for the move, also when the target holds no place yet. The successor then holds the
+/// place and its waiting message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_elone_waits_for_a_move_on_its_way_into_the_source() {
+  let api = FakeApi::start(&[]).await;
+  let place = Place::channel(FIRST);
+  let home = Arc::new(listening(&api, &[&place]).await);
+  home.plain_session("s-next").await;
+  take(&home, &api, &place.message(&recent_ts(1), "hello").0).await;
+  let store = &home.features.store;
+  let hold = write_faults::hold_append_syncs(store, &store.chat_events_path("s-next"));
+  let moving = tokio::spawn({
+    let (home, link) = (Arc::clone(&home), place.link());
+    async move { move_to(&home, "s-next", &link, "slack").await }
+  });
+  until(|| hold.reached()).await;
+
+  let mut elone = tokio::spawn({
+    let home = Arc::clone(&home);
+    async move { home.elone("s-next", 0).await }
+  });
+  tokio::select! {
+    _ = &mut elone => panic!("the elone did not wait for the move"),
+    () = until(|| write_faults::place_lock_waited(store, RECEIVING_SESSION, "s-next")) => {}
+  }
+  drop(hold);
+  moving.await.expect("the move");
+  let (status, body) = elone.await.expect("the elone");
+  assert_eq!(status, StatusCode::OK, "{body}");
+
+  let next = body["id"].as_str().expect("the successor has an id");
+  assert_eq!(home.listener(&SLACK, &place.key()).expect("the file").session_id, next);
+  assert_eq!(inputs_with(&home, next, "hello").len(), 1);
+  assert_eq!((pending(&home, SESSION), pending(&home, "s-next")), (0, 0));
+  assert_eq!(runs_given(&home, next, "hello"), 1, "the successor handles it once");
+}
+
+/// An attach whose target is eloned while it waits for the locks is refused and changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_attach_that_waited_for_an_elone_of_its_target_is_refused() {
+  let api = FakeApi::start(&[]).await;
+  let (moving_place, target_place) = (Place::channel(FIRST), Place::channel(SECOND));
+  let home = Arc::new(listening(&api, &[&moving_place]).await);
+  home.plain_session("s-next").await;
+  attach_place(&home, &api, "s-next", &target_place, false).await;
+  take(&home, &api, &moving_place.message(&recent_ts(1), "hello").0).await;
+  let store = &home.features.store;
+  // The elone takes its source's lock and then waits for this one, so it is under way and its source still open.
+  let held = store.place_locks([(SLACK.name, target_place.key().as_str())]).await;
+  let elone = tokio::spawn({
+    let home = Arc::clone(&home);
+    async move { home.elone("s-next", 0).await }
+  });
+  until(|| write_faults::place_lock_waited(store, SLACK.name, &target_place.key())).await;
+  let file = home.listener(&SLACK, &moving_place.key());
+  let (holder_history, target_history) = (home.events(SESSION), home.events("s-next"));
+
+  let mut attaching = tokio::spawn({
+    let (home, link) = (Arc::clone(&home), moving_place.link());
+    async move { attach::attach(&home.handles, "s-next", &link, Some("slack"), true, false).await }
+  });
+  tokio::select! {
+    _ = &mut attaching => panic!("the attach did not wait for the elone"),
+    () = until(|| write_faults::place_lock_waited(store, RECEIVING_SESSION, "s-next")) => {}
+  }
+  drop(held);
+  let (status, body) = elone.await.expect("the elone");
+  assert_eq!(status, StatusCode::OK, "{body}");
+  let refused = attaching.await.expect("the attach").expect_err("the target is archived");
+
+  assert_eq!(refused.status, StatusCode::CONFLICT, "{refused}");
+  assert_eq!(home.listener(&SLACK, &moving_place.key()), file);
+  assert_eq!(home.events(SESSION), holder_history);
+  // The target gained the elone's records and no part of the attach.
+  let added = home.events("s-next").split_off(target_history.len());
+  assert!(
+    added.iter().all(|event| event["content"] != "hello" && event["kind"] != "moved_here"),
+    "{added:?}"
+  );
+  assert_eq!(pending(&home, SESSION), 1);
 }

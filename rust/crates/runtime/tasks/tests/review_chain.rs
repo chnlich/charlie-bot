@@ -4688,7 +4688,7 @@ async fn startup_recovery_closes_a_reported_mismatch_without_a_second_report() -
   for run_id in ["run-work", "run-check"] {
     let guard = stack.store().control_lock().await;
     let outcome = RunOutcome::new(RunOutcomeKind::Success);
-    stack.store().record_finish_locked(&guard, &worker, run_id, outcome).await?;
+    stack.store().record_finish_locked(guard, &worker, run_id, outcome).await?;
   }
   let work_end = stack
     .run_events(&worker)?
@@ -4889,7 +4889,7 @@ async fn a_checked_script_run_removes_its_worktree() -> anyhow::Result<()> {
   {
     let guard = stack.store().control_lock().await;
     let outcome = RunOutcome::new(RunOutcomeKind::Success);
-    stack.store().record_finish_locked(&guard, &worker, "other", outcome).await?;
+    stack.store().record_finish_locked(guard, &worker, "other", outcome).await?;
   }
   charliebot_tasks::recovery::reconcile_task_tree(&stack.features, &stack.adapter).await?;
   wait_for_worktree_unregistered(&repo.repo, &worktree).await?;
@@ -5044,7 +5044,7 @@ async fn startup_recovery_checks_a_finished_script_run_only_without_a_pending_tr
   {
     let guard = stack.store().control_lock().await;
     let outcome = RunOutcome::new(RunOutcomeKind::Success);
-    stack.store().record_finish_locked(&guard, &worker, "run-work", outcome).await?;
+    stack.store().record_finish_locked(guard, &worker, "run-work", outcome).await?;
   }
   stack.node_pass(&worker).await?;
   assert!(check_runs(&stack, &worker)?.is_empty());
@@ -5210,7 +5210,7 @@ async fn a_replayed_failed_check_leaves_the_delivery_to_the_check_that_follows()
     let guard = stack.store().control_lock().await;
     let mut outcome = RunOutcome::new(kind);
     outcome.error = error.map(str::to_string);
-    stack.store().record_finish_locked(&guard, &worker, run_id, outcome).await?;
+    stack.store().record_finish_locked(guard, &worker, run_id, outcome).await?;
   }
 
   stack.node_pass(&worker).await?;
@@ -5257,7 +5257,7 @@ async fn startup_recovery_completes_a_script_run_with_a_failed_check_once() -> a
   {
     let guard = stack.store().control_lock().await;
     let outcome = RunOutcome::new(kind);
-    stack.store().record_finish_locked(&guard, &worker, run_id, outcome).await?;
+    stack.store().record_finish_locked(guard, &worker, run_id, outcome).await?;
   }
   for _ in 0..2 {
     stack.node_pass(&worker).await?;

@@ -1224,10 +1224,9 @@ async fn check_turn_switch(initial: &str, recorded: Option<&str>, target: &str) 
 
   let guard = store.control_lock().await;
   store
-    .record_finish_locked(&guard, &meta.id, &run.id, RunOutcome::new(RunOutcomeKind::Success))
+    .record_finish_locked(guard, &meta.id, &run.id, RunOutcome::new(RunOutcomeKind::Success))
     .await
     .unwrap();
-  drop(guard);
   model_pool::start_turn(&features, &test_pool(), &cfg, &mut switched, UtcDateTime::now())
     .await
     .unwrap();

@@ -178,6 +178,7 @@ async fn elone_session(
           String::new()
         }
       };
+      let _place_locks = places.lock_places(&session_id).await?;
       let elone = features
         .store
         .elone_session(&session_id, event_index, Some(&backend), &places, &*dispatch, &*completion)

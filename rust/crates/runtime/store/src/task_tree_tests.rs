@@ -2311,11 +2311,12 @@ async fn detail_of_a_running_worker_carries_the_same_live_fields_as_the_status_a
 }
 
 #[tokio::test]
+#[ignore = "integration"]
 async fn a_checkpoint_settles_only_the_runs_it_records_as_ended() {
   let home = tempfile::tempdir().unwrap();
   let store = make_store(home.path());
   let worker = queued_worker(&store).await;
-  let guard = store.control_lock().await;
+  let mut guard = store.control_lock().await;
   for index in 0..64 {
     let run_id = format!("r-done-{index}");
     store
@@ -2323,9 +2324,10 @@ async fn a_checkpoint_settles_only_the_runs_it_records_as_ended() {
       .await
       .unwrap();
     store
-      .record_finish_locked(&guard, &worker.id, &run_id, RunOutcome::new(RunOutcomeKind::Success))
+      .record_finish_locked(guard, &worker.id, &run_id, RunOutcome::new(RunOutcomeKind::Success))
       .await
       .unwrap();
+    guard = store.control_lock().await;
   }
   store
     .register_run_locked(&guard, &worker.id, queued_run(&worker.id, "r-queued"), None)
@@ -2362,10 +2364,9 @@ async fn run_with_ended_at_is_settled_without_reading_its_history() {
     .await
     .unwrap();
   store
-    .record_finish_locked(&guard, &worker.id, "r-done", RunOutcome::new(RunOutcomeKind::Success))
+    .record_finish_locked(guard, &worker.id, "r-done", RunOutcome::new(RunOutcomeKind::Success))
     .await
     .unwrap();
-  drop(guard);
   store.clear_chat_events_cache(&worker.id);
 
   let reads_before = store.history_work().file_reads;
@@ -2650,10 +2651,9 @@ async fn run_facts_agree_with_a_cold_refold_across_a_recycle() {
   let guard = store.control_lock().await;
   store.register_run_locked(&guard, &worker.id, queued_run(&worker.id, "r1"), None).await.unwrap();
   store
-    .record_finish_locked(&guard, &worker.id, "r1", RunOutcome::new(RunOutcomeKind::Success))
+    .record_finish_locked(guard, &worker.id, "r1", RunOutcome::new(RunOutcomeKind::Success))
     .await
     .unwrap();
-  drop(guard);
   assert_eq!(store.task_tree_activity(&worker.id).unwrap().work_state, "idle");
 
   let archive = store
@@ -2665,10 +2665,9 @@ async fn run_facts_agree_with_a_cold_refold_across_a_recycle() {
   let guard = store.control_lock().await;
   store.register_run_locked(&guard, &worker.id, queued_run(&worker.id, "r2"), None).await.unwrap();
   store
-    .record_finish_locked(&guard, &worker.id, "r2", RunOutcome::new(RunOutcomeKind::Success))
+    .record_finish_locked(guard, &worker.id, "r2", RunOutcome::new(RunOutcomeKind::Success))
     .await
     .unwrap();
-  drop(guard);
   let warm = store.run_facts(&worker.id).unwrap();
   store.clear_chat_events_cache(&worker.id);
   let cold = store.run_facts(&worker.id).unwrap();

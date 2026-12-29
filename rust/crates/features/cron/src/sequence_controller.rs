@@ -680,6 +680,8 @@ async fn reconcile_bound_firing(
   let Some(steps) = task.steps.as_ref().filter(|steps| !steps.is_empty()) else {
     return Ok(BoundaryState::Finished);
   };
+  // The chain decides on a step's terminal fact and on its record's exit code, which a finish writes after the fact.
+  tasks.features.store.await_finishes(leaf_id).await?;
   let events = tree.load_events_sync(leaf_id)?;
   let by_position = current_step_runs(tree, leaf_id, task, firing)?;
   let executed = by_position
@@ -1132,6 +1134,7 @@ mod tests {
     SCHEDULE_TASK, TaskApprover, TaskProfile, TaskSpec, UtcDateTime,
   };
   use charliebot_store::{CreateTask, TaskCaller};
+  use charliebot_tasks::recovery::{PassCounters, reconcile_node};
   use chrono::DateTime;
   use serde_json::Map;
   use serde_json::{Value, json};
@@ -1709,20 +1712,26 @@ mod tests {
           "handler": "synthetic_handler",
           "session_id": node.id,
           "enabled": true,
-          "project": "synthetic-project",
+          "timezone": "America/Los_Angeles",
         }),
       );
     }
 
-    binding(&tasks, &["synthetic-nightly", "synthetic-weekly"]).on_archive().await.unwrap();
-
+    // A server that died after the close fact and before the duty: the start-up pass runs it.
+    let close =
+      archived_close_event(&node.id, "synthetic-close", "", None, None, None, ACTOR_USER, &[], &[]);
+    let guard = features.store.control_lock().await;
+    features.store.append_control_fact(&guard, &node.id, close).await.unwrap();
+    guard.release().await.unwrap();
+    let mut counters = PassCounters::default();
+    reconcile_node(&features, &tasks.adapter, &node.id, &mut counters, None, None).await.unwrap();
     for name in ["synthetic-nightly", "synthetic-weekly"] {
       let path = home.path().join("config.d/cron.d").join(format!("{name}.yaml"));
       let task: serde_yaml::Value =
         serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
       assert_eq!(task["enabled"].as_bool(), Some(false));
       assert_eq!(task["session_id"].as_str(), Some(node.id.as_str()));
-      assert_eq!(task["project"].as_str(), Some("synthetic-project"));
+      assert_eq!(task["timezone"].as_str(), Some("America/Los_Angeles"));
     }
   }
 

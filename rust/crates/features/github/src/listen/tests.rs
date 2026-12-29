@@ -635,8 +635,7 @@ async fn a_self_archive_waits_until_the_merge_is_fifteen_minutes_old_and_starts_
   assert!(answer["pending"].as_str().unwrap().contains("pull requests"), "{answer}");
   let guard = home.features.store.control_lock().await;
   let outcome = RunOutcome { exit_code: Some(0), ..RunOutcome::new(RunOutcomeKind::Success) };
-  home.features.store.record_finish_locked(&guard, "s1", "run-1", outcome).await.unwrap();
-  drop(guard);
+  home.features.store.record_finish_locked(guard, "s1", "run-1", outcome).await.unwrap();
   home.handles.tasks.completion.recheck_close_requests("s1", "run-1").await.unwrap();
   home.poll().await;
   assert_eq!((home.state().as_str(), home.places("s1").len()), ("open", 1));
@@ -701,16 +700,13 @@ async fn an_operator_archive_is_immediate_and_the_next_poll_removes_the_place() 
   assert_eq!((home.places("s1").len(), home.messages("s1").len()), (0, 0));
 }
 
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_session_archived_while_a_poll_waits_for_the_lock_is_delivered_nothing() {
-  let home = Home::listening(vec![pull(1)]).await;
-  let news = json!([comment("IC_1", "colleague", "a question")]);
-  home.gh().pulls.insert(1, pull_with(1, "comments", news));
-  let events = home.events("s1").len();
-
-  let guard = home.features.store.control_lock().await;
-  tokio::join!(home.poll(), async {
+/// Take the control lock in another task, and archive `s1` under it 300 ms later.
+async fn archive_under_the_lock(home: &Home) -> tokio::task::JoinHandle<()> {
+  let features = Arc::clone(&home.features);
+  let (held, holding) = tokio::sync::oneshot::channel();
+  let writer = tokio::spawn(async move {
+    let guard = features.store.control_lock().await;
+    held.send(()).unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     let event = charliebot_store::control_events::archived_close_event(
       "s1",
@@ -723,10 +719,25 @@ async fn a_session_archived_while_a_poll_waits_for_the_lock_is_delivered_nothing
       &[],
       &[],
     );
-    home.features.store.append_control_fact(&guard, "s1", event).await.unwrap();
-    home.features.store.invalidate_tree_index();
+    features.store.append_control_fact(&guard, "s1", event).await.unwrap();
+    features.store.invalidate_tree_index();
     guard.release().await.unwrap();
   });
+  holding.await.unwrap();
+  writer
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_session_archived_while_a_poll_waits_for_the_lock_is_delivered_nothing() {
+  let home = Home::listening(vec![pull(1)]).await;
+  let news = json!([comment("IC_1", "colleague", "a question")]);
+  home.gh().pulls.insert(1, pull_with(1, "comments", news));
+  let events = home.events("s1").len();
+
+  let writer = archive_under_the_lock(&home).await;
+  home.poll().await;
+  writer.await.unwrap();
 
   assert!(home.places("s1").is_empty());
   assert_eq!(home.events("s1").len(), events + 1, "only the archive fact");
@@ -740,32 +751,16 @@ async fn a_session_archived_between_a_deliverys_read_ahead_and_its_lock_is_deliv
   home.gh().pulls.insert(1, pull_with(1, "comments", news));
   let events = home.events("s1").len();
 
-  let (taken, mut held) = tokio::sync::mpsc::channel(1);
-  // The listing is over when `gh` runs, so a lock taken here precedes the delivery, which reads ahead while the test
+  // The listing is over when `gh` runs, so a lock taken here precedes the delivery, which reads ahead while the task
   // holds it.
+  let writer = std::sync::Mutex::new(None);
   let run = async |args: Vec<String>| {
-    taken.send(home.features.store.control_lock().await).await.unwrap();
+    *writer.lock().unwrap() = Some(archive_under_the_lock(&home).await);
     Ok(home.gh().answer(&args))
   };
   let mut poller = Poller::default();
-  tokio::join!(async { poller.poll(&home.handles, &run).await.unwrap() }, async {
-    let guard = held.recv().await.unwrap();
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    let event = charliebot_store::control_events::archived_close_event(
-      "s1",
-      "synthetic-archive",
-      "archived by the user",
-      None,
-      None,
-      None,
-      charliebot_store::control_events::ACTOR_USER,
-      &[],
-      &[],
-    );
-    home.features.store.append_control_fact(&guard, "s1", event).await.unwrap();
-    home.features.store.invalidate_tree_index();
-    guard.release().await.unwrap();
-  });
+  poller.poll(&home.handles, &run).await.unwrap();
+  writer.into_inner().unwrap().expect("gh ran").await.unwrap();
 
   assert_eq!(home.gh().calls, 1, "the pull request was listed and fetched");
   assert_eq!(home.events("s1").len(), events + 1, "only the archive fact");

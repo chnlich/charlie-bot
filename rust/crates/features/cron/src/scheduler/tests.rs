@@ -2118,8 +2118,7 @@ async fn a_steps_round_stays_in_flight_until_its_chain_settles() {
   // still in flight in the gap between the two steps.
   let guard = features.store.control_lock().await;
   let passed = RunOutcome { exit_code: Some(0), ..RunOutcome::new(RunOutcomeKind::Success) };
-  features.store.record_finish_locked(&guard, &leaf.id, &step0.id, passed).await.unwrap();
-  drop(guard);
+  features.store.record_finish_locked(guard, &leaf.id, &step0.id, passed).await.unwrap();
   assert_eq!(
     crate::rounds::round_in_flight(&features, &task, &node.id, &cfg).unwrap(),
     Some(leaf.id.clone())
@@ -2136,10 +2135,9 @@ async fn a_steps_round_stays_in_flight_until_its_chain_settles() {
   let failed = RunOutcome { exit_code: Some(1), ..RunOutcome::new(RunOutcomeKind::Failed) };
   features
     .store
-    .record_finish_locked(&guard, &failed_leaf.id, &failed_step0.id, failed)
+    .record_finish_locked(guard, &failed_leaf.id, &failed_step0.id, failed)
     .await
     .unwrap();
-  drop(guard);
   assert_eq!(
     crate::rounds::round_in_flight(&features, &failed_task, &failed_node.id, &cfg).unwrap(),
     None

@@ -1,11 +1,13 @@
 //! A scheduled step that declares a stop, and the two-step leaf the step tests share.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use charliebot_core::event_types;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec};
 use charliebot_store::run_records::{RunOutcome, RunOutcomeKind};
+use charliebot_store::write_faults;
 use charliebot_store::{CompactValue, CreateTask, TaskCaller};
 use charliebot_tasks::test_support::recovery_support::task_spec_markdown;
 use serde_json::Map;
@@ -118,7 +120,7 @@ async fn a_step_that_declares_a_stop_ends_the_chain_blocked() {
     features
       .store
       .record_finish_locked(
-        &guard,
+        guard,
         &leaf.id,
         &run.id,
         RunOutcome { exit_code: Some(0), ..RunOutcome::new(RunOutcomeKind::Success) },
@@ -144,4 +146,68 @@ async fn a_step_that_declares_a_stop_ends_the_chain_blocked() {
   assert!(reports[0]["summary"].as_str().unwrap().contains("approve the login"));
   assert_eq!(features.store.list_run_records_sync(&leaf.id).unwrap().len(), 1);
   assert_ne!(features.store.task_state(&leaf.id).unwrap(), "open");
+}
+
+/// A step whose end is still being recorded has its fact and no exit code: the chain waits for the record and starts
+/// the next step.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_being_recorded_as_finished_still_starts_the_next_step() {
+  let (_home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let (parent, leaf, task) = two_step_leaf(&features).await;
+  let adapter = Arc::clone(&tasks.adapter);
+  let tree = charliebot_tasks::recovery::sequence_tree(&features, &adapter).unwrap();
+  let firing = "2026-10-21T03:00:00-07:00";
+  let run = register_step_run(
+    &tree,
+    &leaf.id,
+    &task,
+    firing,
+    0,
+    "synthetic",
+    "synthetic",
+    Some("synthetic-model"),
+    None,
+  )
+  .await
+  .unwrap();
+  let store = &features.store;
+  let hold = write_faults::hold_append_syncs(store, &store.chat_events_path(&leaf.id));
+  let finish = tokio::spawn({
+    let (features, leaf, run) = (Arc::clone(&features), leaf.id.clone(), run.id.clone());
+    let outcome = RunOutcome { exit_code: Some(0), ..RunOutcome::new(RunOutcomeKind::Success) };
+    async move { features.store.record_finish(&leaf, &run, outcome).await.unwrap() }
+  });
+  while !hold.reached() {
+    tokio::time::sleep(Duration::from_millis(5)).await;
+  }
+  assert!(store.run_has_terminal_outcome(&leaf.id, &run.id).unwrap());
+  assert!(store.read_run_sync(&leaf.id, &run.id).unwrap().unwrap().ended_at.is_none());
+  assert!(
+    crate::rounds::leaf_has_live_run(
+      &features,
+      &leaf.id,
+      &task,
+      &features.config.get().unwrap(),
+      "synthetic"
+    )
+    .unwrap()
+  );
+
+  let chain = reconcile_bound_firing(&tasks, &task, &parent, &tree, firing, &leaf.id);
+  tokio::pin!(chain);
+  tokio::select! {
+    _ = &mut chain => panic!("the chain decided before the record"),
+    () = async {
+      while !write_faults::run_lock_waited(store, &leaf.id, &run.id) {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+      }
+    } => {}
+  }
+  drop(hold);
+  chain.await.unwrap();
+
+  finish.await.unwrap();
+  assert_eq!(store.list_run_records_sync(&leaf.id).unwrap().len(), 2, "the next step registered");
+  assert_eq!(store.task_state(&leaf.id).unwrap(), "open");
 }

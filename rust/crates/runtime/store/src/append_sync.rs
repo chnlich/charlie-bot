@@ -163,6 +163,13 @@ impl AppendSyncs {
     let _ = off_worker(|| ticket.wait());
   }
 
+  /// The waits queued behind the sync of `path` that is under way.
+  #[cfg(any(test, feature = "write-faults"))]
+  pub(crate) fn queued(&self, path: &Path) -> usize {
+    let file = lock(&self.files, "append sync registry").get(path).cloned();
+    file.map_or(0, |file| lock(&file.state, "append sync state").pending.len())
+  }
+
   /// The number of rollbacks a failed fsync has caused.
   pub(crate) fn failures(&self) -> u64 {
     self.failures.load(Ordering::Acquire)
@@ -205,10 +212,11 @@ impl FileSync {
       }
     }
     #[cfg(any(test, feature = "write-faults"))]
-    if let Some(faults) = &self.faults
-      && let Some(errno) = faults.decide(&Write::Sync { path: &self.path })
-    {
-      return Err(io::Error::from_raw_os_error(errno));
+    if let Some(faults) = &self.faults {
+      faults.pass_sync_gate(&self.path);
+      if let Some(errno) = faults.decide(&Write::Sync { path: &self.path }) {
+        return Err(io::Error::from_raw_os_error(errno));
+      }
     }
     fsutil::sync_data(&self.path)
   }
@@ -344,11 +352,16 @@ mod tests {
   #[tokio::test]
   async fn a_holder_that_wrote_nothing_learns_of_another_writers_rollback() {
     let (_home, store) = make_test_store();
+    let store = StdArc::new(store);
     let path = store.chat_events_path("worker");
     let errno = Errno::EIO as i32;
     let _fault = inject_append_sync_fault(&store, &path, 1, errno);
     let guard = store.control_lock().await;
-    store.append_chat_event("worker", json!({"type": "user"})).await.unwrap_err();
+    let writer = store.clone();
+    tokio::spawn(async move { writer.append_chat_event("worker", json!({"type": "user"})).await })
+      .await
+      .unwrap()
+      .unwrap_err();
     assert!(guard.release().await.is_err());
   }
 

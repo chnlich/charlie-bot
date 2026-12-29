@@ -401,6 +401,21 @@ impl Dispatcher {
     Ok(deferred_delivery::waking(self.all_pending_inputs(session_id)?))
   }
 
+  /// The pending inputs a round may claim: all but the ones a listener move holds back (`Store::hold_inputs`). A close
+  /// or an archive reads every pending input instead.
+  pub(crate) fn claimable_inputs(&self, session_id: &str) -> StoreResult<Vec<ChatEvent>> {
+    let mut inputs = self.all_pending_inputs(session_id)?;
+    inputs.retain(|event| {
+      !event.get("id").and_then(CompactValue::as_str).is_some_and(|id| self.store.input_held(id))
+    });
+    Ok(inputs)
+  }
+
+  /// The claimable inputs that ask for a turn (`pending_inputs`, without the held ones).
+  pub(crate) fn claimable_turn_inputs(&self, session_id: &str) -> StoreResult<Vec<ChatEvent>> {
+    Ok(deferred_delivery::waking(self.claimable_inputs(session_id)?))
+  }
+
   /// Return the task's currently pending input facts from the durable boundary and run records,
   /// deferred ones included.
   pub fn all_pending_inputs(&self, session_id: &str) -> StoreResult<Vec<ChatEvent>> {
@@ -471,7 +486,7 @@ impl Dispatcher {
         "run {run_id} has a durable stop request; it never launches"
       )]));
     }
-    let claimable = turn_merge::claimed_at_start(&self.all_pending_inputs(session_id)?);
+    let claimable = turn_merge::claimed_at_start(&self.claimable_inputs(session_id)?);
     let batch = match input_ids {
       None => claimable,
       Some(input_ids) => {
@@ -554,7 +569,7 @@ impl Dispatcher {
     // from that listing.
     let _run_lists = self.store.hold_session_run_lists(session_id);
     let meta = self.store.load_task_meta(session_id).await?;
-    let pending = self.pending_inputs(session_id)?;
+    let pending = self.claimable_turn_inputs(session_id)?;
     lap("pending");
     let mut decision = Map::from_iter([
       ("session_id".to_string(), Value::String(session_id.to_string())),

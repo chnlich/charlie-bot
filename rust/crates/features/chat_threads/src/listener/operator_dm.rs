@@ -49,6 +49,7 @@ pub async fn register(
   let target =
     Target { session_id: session_id.to_string(), key, read_key: read_key.clone(), thread: true };
   let epoch = features.store.prime_aggregator(session_id).await?;
+  let _place = features.store.place_locks([(platform.name, target.key.as_str())]).await;
   let guard = features.store.control_lock().await;
   if let Some(file) = listener_files::read_listener(&home, platform.name, &target.key)? {
     if file.session_id == session_id {
@@ -125,6 +126,7 @@ impl StartedPlace {
     let home = arrival::home_of(features)?;
     let session_id = &self.place.session_id;
     let epoch = features.store.prime_aggregator(session_id).await?;
+    let _place = features.store.place_locks([(platform.name, self.place.key.as_str())]).await;
     let guard = features.store.control_lock().await;
     listener_files::remove_listener(&home, platform.name, &self.place.key, &guard)?;
     let kind = event_types::LISTENER_REMOVED;

@@ -118,6 +118,7 @@ async fn listened_pulls(handles: &Arc<Handles>) -> Result<Vec<Listened>> {
   let home = &store.config().charliebot_home;
   let mut listened = Vec::new();
   for key in listener_files::listener_keys(home, NAME)? {
+    let _place = store.place_locks([(NAME, key.as_str())]).await;
     // Read ahead of the lock what is read again under it, which decides.
     if let Ok(Some(file)) = listener_files::read_listener(home, NAME, &key) {
       let _ = is_archived(handles, &file.session_id);
@@ -211,6 +212,7 @@ async fn deliver(
   let home = &store.config().charliebot_home;
   let session_id = listened.session_id.as_str();
   let epoch = store.prime_aggregator(session_id).await?;
+  let _place = store.place_locks([(NAME, listened.key.as_str())]).await;
   let _ = listener_files::read_listener(home, NAME, &listened.key);
   let _ = is_archived(handles, session_id);
   let _ = store.warm_node_state(session_id);
@@ -237,7 +239,7 @@ async fn deliver(
     let event = arrival_event(session_id, &listened.key, pull, &item);
     let event_id = event["id"].as_str().unwrap_or_default();
     if !store.stored_event_present_sync(session_id, event_id)? {
-      appended.push(store.append_chat_event(session_id, event).await?);
+      appended.push(store.append_chat_event_locked(&guard, session_id, event)?);
     }
     file.read_points.extend(item.items.into_iter().map(|key| match key.split_once(':') {
       Some((CONFLICT_KEY, commits)) => (CONFLICT_KEY.to_string(), commits.to_string()),
@@ -246,7 +248,8 @@ async fn deliver(
   }
   // A skipped duplicate may still be waiting on its sync; the read points commit only once every line on
   // the session's log is durable, so a rolled-back fact cannot mark its news as received.
-  guard.wait_appends_durable(&store.chat_events_path(session_id)).await?;
+  guard.release().await?;
+  let guard = store.control_lock().await;
   listener_files::write_listener(home, NAME, &listened.key, &file, &guard)?;
   guard.release().await?;
   for event in &appended {

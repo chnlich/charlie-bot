@@ -9,12 +9,13 @@
 
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
 
 pub use crate::write_fault_types::{Hit, WriteFault};
-use crate::write_fault_types::{Target, Write};
+use crate::write_fault_types::{SyncGate, Target, Write};
 use crate::{RunRecord, Store, StoreResult, path_error};
 
 /// Fail the first `times` chat-event appends whose `type` is `event_type` and whose session is in `session_ids`,
@@ -47,6 +48,45 @@ pub fn inject_run_record_write_fault(
 /// Make every later run-record write on `store` take `delay` longer, as a write on a stalled disk does.
 pub fn slow_run_record_writes(store: &Store, delay: Duration) {
   store.write_faults.set_run_record_delay(delay);
+}
+
+/// Keeps the data syncs of one log waiting until it drops, as a stalled disk does.
+pub struct SyncHold(Arc<SyncGate>);
+
+impl SyncHold {
+  /// Whether a sync of the log waits for this hold by now.
+  pub fn reached(&self) -> bool {
+    self.0.reached()
+  }
+}
+
+impl Drop for SyncHold {
+  fn drop(&mut self) {
+    self.0.open();
+  }
+}
+
+/// Hold every later data sync of appended lines at `path`.
+pub fn hold_append_syncs(store: &Store, path: &Path) -> SyncHold {
+  let gate = Arc::<SyncGate>::default();
+  store.write_faults.gate_syncs(path, Arc::clone(&gate));
+  SyncHold(gate)
+}
+
+/// How many waits for the disk are queued behind the sync of `path` that is under way: each comes from a task that
+/// gave the control lock up.
+pub fn queued_sync_waits(store: &Store, path: &Path) -> usize {
+  store.append_syncs.queued(path)
+}
+
+/// Whether a task waits for the lock of a run that another one holds.
+pub fn run_lock_waited(store: &Store, session_id: &str, run_id: &str) -> bool {
+  store.run_locks.awaited(&(session_id.to_string(), run_id.to_string()))
+}
+
+/// Whether a task waits for the lock of a listener place that another one holds.
+pub fn place_lock_waited(store: &Store, platform: &str, key: &str) -> bool {
+  store.place_locks.awaited(&(platform.to_string(), key.to_string()))
 }
 
 /// Fail the data sync of appended lines at `path` `times` times with `errno`. The appended lines stay in the
@@ -143,6 +183,7 @@ mod tests {
 
     let guard = store.control_lock().await;
     store.register_run_locked(&guard, "worker", run_record("worker", "run-a"), None).await.unwrap();
+    drop(guard);
     store.append_chat_event("worker", json!({"type": "run_finished"})).await.unwrap();
   }
 
@@ -156,14 +197,15 @@ mod tests {
     assert!(fault.hits().is_empty());
 
     let error = store
-      .record_finish_locked(&guard, "worker", "run-a", RunOutcome::new(RunOutcomeKind::Failed))
+      .record_finish_locked(guard, "worker", "run-a", RunOutcome::new(RunOutcomeKind::Failed))
       .await
       .unwrap_err();
     assert!(error.to_string().contains(&os_error_text(errno)), "{error}");
     assert!(store.read_run_sync("worker", "run-a").unwrap().unwrap().ended_at.is_none());
 
+    let guard = store.control_lock().await;
     let finished = store
-      .record_finish_locked(&guard, "worker", "run-a", RunOutcome::new(RunOutcomeKind::Failed))
+      .record_finish_locked(guard, "worker", "run-a", RunOutcome::new(RunOutcomeKind::Failed))
       .await
       .unwrap();
     assert!(finished.ended_at.is_some());
@@ -185,5 +227,60 @@ mod tests {
 
     store.register_run_locked(&guard, "worker", run_record("worker", "run-a"), None).await.unwrap();
     assert_eq!(fault.hits(), [Hit::Failed, Hit::Written]);
+  }
+
+  /// While a finish waits for its fsync the fact is visible and the record has no exit code: a gate counts the run as
+  /// unfinished and a stop asks again once the record is written. A failed fsync leaves no finished-looking run, and
+  /// the finish can be repeated.
+  #[tokio::test(flavor = "multi_thread")]
+  async fn a_finish_waiting_for_its_fsync_reads_as_unfinished_and_a_failed_one_leaves_no_end() {
+    let (_home, store) = make_test_store();
+    let store = std::sync::Arc::new(store);
+    let guard = store.control_lock().await;
+    let mut record = run_record("worker", "run-a");
+    record.pid = Some(1);
+    store.register_run_locked(&guard, "worker", record, None).await.unwrap();
+    drop(guard);
+    let path = store.chat_events_path("worker");
+    let finish = |store: std::sync::Arc<crate::Store>| {
+      tokio::spawn(async move {
+        let mut outcome = RunOutcome::new(RunOutcomeKind::Failed);
+        outcome.exit_code = Some(143);
+        store.record_finish("worker", "run-a", outcome).await
+      })
+    };
+    let ended = || store.read_run_sync("worker", "run-a").unwrap().unwrap().ended_at;
+    let finished = || store.run_has_terminal_outcome("worker", "run-a").unwrap();
+
+    let fault = inject_append_sync_fault(&store, &path, 1, Errno::EIO as i32);
+    assert!(finish(std::sync::Arc::clone(&store)).await.unwrap().is_err());
+    assert_eq!((ended(), finished()), (None, false));
+    drop(fault);
+
+    let hold = hold_append_syncs(&store, &path);
+    let writing = finish(std::sync::Arc::clone(&store));
+    while !hold.reached() {
+      tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(finished(), "the fact is visible during its sync");
+    assert_eq!(ended(), None, "the record follows the fact");
+    let blockers = store.run_blockers("worker").unwrap();
+    assert_eq!(blockers[0].reason, "run run-a is finishing");
+    assert!(store.outside_stop_continuable("worker", "run-a").unwrap());
+    let stop = store.request_stop("worker", "run-a", "synthetic-stop");
+    tokio::pin!(stop);
+    tokio::select! {
+      _ = &mut stop => panic!("the stop answered before the record"),
+      () = async {
+        while !run_lock_waited(&store, "worker", "run-a") {
+          tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+      } => {}
+    }
+    drop(hold);
+    let stop = stop.await.unwrap();
+    assert!(stop.stop_requested, "the stop saw the exit code 143 of the written record");
+    writing.await.unwrap().unwrap();
+    assert!(ended().is_some() && store.run_blockers("worker").unwrap().is_empty());
   }
 }

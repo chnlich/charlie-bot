@@ -705,8 +705,7 @@ async fn self_archive_excludes_the_midturn_input_the_live_run_delivered() {
     charliebot_store::run_records::RunOutcomeKind::Success,
   );
   outcome.exit_code = Some(0);
-  features.store.record_finish_locked(&guard, &meta.id, &run.id, outcome).await.unwrap();
-  drop(guard);
+  features.store.record_finish_locked(guard, &meta.id, &run.id, outcome).await.unwrap();
   completion.recheck_close_requests(&meta.id, &run.id).await.unwrap();
   assert_eq!(features.store.task_state(&meta.id).unwrap(), "archived");
 }
@@ -745,8 +744,7 @@ async fn self_archive_waits_when_the_run_ends_without_claiming_its_midturn_input
     charliebot_store::run_records::RunOutcomeKind::Failed,
   );
   outcome.exit_code = Some(1);
-  features.store.record_finish_locked(&guard, &meta.id, &run.id, outcome).await.unwrap();
-  drop(guard);
+  features.store.record_finish_locked(guard, &meta.id, &run.id, outcome).await.unwrap();
   completion.recheck_close_requests(&meta.id, &run.id).await.unwrap();
   assert_eq!(features.store.task_state(&meta.id).unwrap(), "open");
   let pending = tasks

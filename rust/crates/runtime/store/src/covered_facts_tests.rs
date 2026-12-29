@@ -26,7 +26,7 @@ async fn finish(store: &Store, session_id: &str, run_id: &str, inputs: &[&str]) 
   let mut outcome = RunOutcome::new(RunOutcomeKind::Success);
   outcome.input_event_ids = inputs.iter().map(ToString::to_string).collect();
   let guard = store.control_lock().await;
-  store.record_finish_locked(&guard, session_id, run_id, outcome).await.unwrap()
+  store.record_finish_locked(guard, session_id, run_id, outcome).await.unwrap()
 }
 
 /// A session whose first turn and message are archived, reopened as a restarted server finds it: the boot scan left a

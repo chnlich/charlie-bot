@@ -795,7 +795,7 @@ mod tests {
     let guard = store.control_lock().await;
     store
       .record_finish_locked(
-        &guard,
+        guard,
         session_id,
         run_id,
         RunOutcome {

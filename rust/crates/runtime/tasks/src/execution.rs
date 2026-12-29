@@ -398,7 +398,7 @@ impl TaskExecutionAdapter {
         }
         run_id = run.id;
       } else {
-        let pending_now = self.dispatch.pending_inputs(session_id)?;
+        let pending_now = self.dispatch.claimable_turn_inputs(session_id)?;
         if pending_now.is_empty() {
           return Ok(None);
         }
@@ -796,11 +796,7 @@ impl TaskExecutionAdapter {
               .defer_append_syncs(&guard, persist_done(session_id.clone(), done_event))
               .await??;
           }
-          features
-            .store
-            .record_finish_locked(&guard, &session_id, &run_id, outcome.clone())
-            .await?;
-          guard.release().await?;
+          features.store.record_finish_locked(guard, &session_id, &run_id, outcome.clone()).await?;
           drop(run_lock);
 
           dispatch.finish_run(&session_id, &run_id, outcome).await?;

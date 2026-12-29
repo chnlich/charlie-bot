@@ -3518,6 +3518,13 @@ async fn what_lands_between_the_checks_and_the_lock_decides_the_set() {
     append_settle_record(&home, &sid, &item, "2026-01-01T00:00:05Z").await;
     let (before, events) = (check_runs(&sid).len(), status_events(&home, &sid).len());
 
+    // Another writer's task: the guard's holder here must not also wait for an append's fsync.
+    let append = async |event: Value| {
+      let (features, sid) = (Arc::clone(&home.features), sid.clone());
+      tokio::spawn(async move { features.store.append_chat_event(&sid, event).await.unwrap() })
+        .await
+        .unwrap();
+    };
     let guard = home.features.store.control_lock().await;
     let patch = json!({"waiting": [item]}).to_string();
     let set = tokio::spawn({
@@ -3533,8 +3540,7 @@ async fn what_lands_between_the_checks_and_the_lock_decides_the_set() {
       // The input makes the settle record stale, so the kept item needs a new cold read.
       Between::Input => {
         home.launch_run(&sid, "run-1", &["u1"], "2026-01-01T00:00:10Z");
-        home
-          .append(&sid, json!({"type": "user", "id": "u1", "content": "What now?", "timestamp": "2026-01-01T00:00:09Z"}))
+        append(json!({"type": "user", "id": "u1", "content": "What now?", "timestamp": "2026-01-01T00:00:09Z"}))
           .await;
       }
       Between::SecondSet => {
@@ -3545,7 +3551,7 @@ async fn what_lands_between_the_checks_and_the_lock_decides_the_set() {
         store.update_task_slot_fields_locked(&guard, &sid, OWNER, values).await.unwrap();
       }
       Between::OwnOutput => {
-        home.append(&sid, json!({"type": "assistant", "message": {"content": "working"}})).await;
+        append(json!({"type": "assistant", "message": {"content": "working"}})).await;
       }
     }
     guard.release().await.unwrap();

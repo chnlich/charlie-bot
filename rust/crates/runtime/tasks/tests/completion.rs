@@ -3443,7 +3443,7 @@ async fn a_close_request_snapshot_cannot_close_after_a_user_restore() {
     h.base
       .store
       .record_finish_locked(
-        &guard,
+        guard,
         &manager.id,
         "owner-run",
         RunOutcome::new(RunOutcomeKind::Success),

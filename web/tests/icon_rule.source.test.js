@@ -26,7 +26,7 @@ const FIGURE_REASON = 'the artifact chart figure\'s SVG: a data chart, not an ic
 const FIXTURE_REASON = 'an artifact check fixture: the SVG or flow text the check reads';
 const TAG_FIXTURE_REASON = 'tag-structure test data: markup whose tags the check pairs, not an icon';
 const COLD_READ_FIXTURE_REASON = 'cold-read sanitizer test data: markup the sanitizer reads, not an icon';
-const PROVIDER_WARNING_REASON = 'a provider\'s quota warning sign the cold-read probe matches: text the probe reads, not an icon';
+const PROVIDER_WARNING_REASON = 'Warning text read from provider responses or used in refusal tests';
 const CHAT_TEXT_REASON = '▸ or ↳ text that a chat message carries: text sent to the chat, not drawn as an icon';
 const TIMES_REASON = 'a count written as ×N in text';
 const BREADCRUMB_REASON = 'the › between a comment heading and its question: text, not an icon';
@@ -209,7 +209,17 @@ const EXCEPTIONS = [
   ...byFile('rust/crates/runtime/tasks/src/cold_read_probe_tests.rs', [
     ['"⚠ Individual quota reached. Please upgrade', PROVIDER_WARNING_REASON],
   ]),
+  ...byFile('rust/crates/backends/all/src/drivers/antigravity/acp.rs', [
+    ["trimmed.starts_with('⚠')", PROVIDER_WARNING_REASON],
+    ['⚠ Your AI credits balance is too low to continue.', PROVIDER_WARNING_REASON],
+    ['"⚠ remember to water the plants"', PROVIDER_WARNING_REASON],
+  ]),
+  ...byFile('rust/crates/runtime/tasks/src/backend_retry.rs', [
+    ['is_quota_end("⚠ Your AI credits balance is too low to continue."', PROVIDER_WARNING_REASON],
+  ]),
   ...byFile('rust/crates/runtime/agents/src/provider_refusal.rs', [
+    ['⚠ Your AI credits balance is too low to continue.', PROVIDER_WARNING_REASON],
+    ['⚠️ Your AI credits balance is too low to continue.', PROVIDER_WARNING_REASON],
     ['answer.strip_prefix("⚠️")', PROVIDER_WARNING_REASON],
     ['bare_answer_refusal("⚠️ your account has been banned")', PROVIDER_WARNING_REASON],
   ]),

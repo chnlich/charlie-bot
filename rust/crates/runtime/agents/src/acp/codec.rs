@@ -100,6 +100,8 @@ pub type SharedSession = Arc<Mutex<Option<String>>>;
 pub struct DialectOutput {
   pub events: Vec<Value>,
   pub usage: Usage,
+  /// Whether the update reports its prompt's failure, which the prompt's response then confirms.
+  pub failed: bool,
 }
 
 /// An agent's own reading of its `session/update` kinds and prompt-response usage. `None` from `update` keeps the
@@ -144,6 +146,8 @@ pub struct AcpCodec {
   final_prompt: Option<u64>,
   /// Whether the initial prompt, or the continuation that recovered it, was answered error-free: the turn's status.
   initial_succeeded: Option<bool>,
+  /// Prompts a dialect marked failed: their responses end them like error responses, without a new error event.
+  failed_prompts: BTreeSet<u64>,
   recovery: Recovery,
   usage: Usage,
   ended: bool,
@@ -171,6 +175,7 @@ impl AcpCodec {
       after_early_row: false,
       final_prompt: None,
       initial_succeeded: None,
+      failed_prompts: BTreeSet::new(),
       recovery: Recovery::default(),
       usage: Usage::default(),
       ended: false,
@@ -276,6 +281,7 @@ impl AcpCodec {
       let session = self.session.lock().expect("ACP session mutex is not poisoned");
       self.recovery.reject(&session, id, error, |now, draw| dialect.continuation(error, now, draw))
     });
+    let failed = self.failed_prompts.remove(&id);
     match error {
       // The request's message stays undelivered: the session holds it, and the continuation's answer delivers it.
       Some(_) if continued.is_some() => events.extend(continued.flatten().filter(|_| emit)),
@@ -284,6 +290,13 @@ impl AcpCodec {
           events.push(error_event(error));
         }
         // The message this request carried stays out of this turn: it waits for the next turn.
+        self.undelivered.retain(|undelivered| *undelivered != id);
+        if id == FIRST_PROMPT_ID {
+          self.initial_succeeded = Some(false);
+        }
+      }
+      // A dialect-flagged failure ends its prompt like an error response, minus the error event the dialect emitted.
+      None if failed => {
         self.undelivered.retain(|undelivered| *undelivered != id);
         if id == FIRST_PROMPT_ID {
           self.initial_succeeded = Some(false);
@@ -394,6 +407,11 @@ impl AcpCodec {
     if let Some(dialect) = self.dialect.as_mut()
       && let Some(output) = dialect.update(update)
     {
+      if output.failed
+        && let Some(prompt) = self.answering_prompt()
+      {
+        self.failed_prompts.insert(prompt);
+      }
       if output.usage.input > 0 || output.usage.output > 0 {
         self.recovery.answered();
       }
@@ -492,6 +510,7 @@ impl MidturnCodec for AcpCodec {
     self.outstanding.remove(&id);
     self.undelivered.retain(|undelivered| *undelivered != id);
     self.texts.remove(&id);
+    self.failed_prompts.remove(&id);
   }
 
   fn observe(&mut self, raw: &Value) -> anyhow::Result<Observed> {

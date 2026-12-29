@@ -1794,6 +1794,32 @@ async fn test_error_event_with_quota_pattern_raises_and_persists() -> anyhow::Re
   Ok(())
 }
 
+/// The error event Antigravity's credits dialect emits ends the run as a spent quota the same way.
+#[tokio::test]
+#[ignore = "integration"]
+async fn test_the_antigravity_credits_error_event_raises_quota_exhausted() -> anyhow::Result<()> {
+  let root = Root::new()?;
+  let setup = Setup::new(
+    &root,
+    scripted_registry(&Arc::new(ClaudeAccountState::new()))?,
+    &config_text(&root, &[], &[])?,
+  )?;
+  let task_worker = setup.worker(setup.spec(&root, None, None)?)?;
+  let message = "⚠ Your AI credits balance is too low to continue.";
+  let event = json!({"type": ET::ERROR, "message": message, "content": message});
+
+  let error = task_worker
+    .process_event_for_test(event.clone(), None)
+    .await
+    .expect_err("the credits error ends the run");
+
+  assert!(error.downcast_ref::<QuotaExhaustedError>().is_some());
+  let logged = read_events(&root.events_log())?;
+  assert_eq!(logged.len(), 1);
+  assert_eq!(logged[0]["message"], event["message"]);
+  Ok(())
+}
+
 #[tokio::test]
 #[ignore = "integration"]
 async fn test_a_rejected_rate_limit_event_without_a_relay_watch_raises_with_its_reset()

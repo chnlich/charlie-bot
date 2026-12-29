@@ -58,6 +58,7 @@ pub const QUOTA_ERROR_PATTERNS: &[&str] = &[
   "out of credits",
   "insufficient tokens",
   "insufficient balance",
+  "credits balance is too low",
   "tokens exhausted",
   "quota",
   "rate limit",
@@ -494,6 +495,29 @@ mod tests {
       "Your workspace is out of credits. Ask your workspace owner to refill in order to continue.",
     ] {
       assert_eq!(classify(text, None, now()).failure, MemberFailure::Quota, "{text}");
+    }
+  }
+
+  #[test]
+  fn the_antigravity_credits_warning_sorts_as_quota() {
+    for text in [
+      "Your AI credits balance is too low to continue.",
+      "\n⚠ Your AI credits balance is too low to continue.\n",
+      "⚠️ Your AI credits balance is too low to continue.",
+    ] {
+      assert!(is_quota_error(text), "{text:?}");
+      assert!(is_spent_quota_error(text), "{text:?}");
+      assert_eq!(classify(text, None, now()).failure, MemberFailure::Quota, "{text:?}");
+      assert!(bare_answer_refusal(text).is_some(), "{text:?}");
+    }
+    // Prose that mentions credits without the refusal phrase stays content.
+    for text in [
+      "the page explains how AI credits and balances work",
+      "credits balance",
+      "your credits are low",
+    ] {
+      assert!(!is_quota_error(text), "{text:?}");
+      assert!(bare_answer_refusal(text).is_none(), "{text:?}");
     }
   }
 

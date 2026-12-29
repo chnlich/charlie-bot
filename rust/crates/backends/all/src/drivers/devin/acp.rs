@@ -80,6 +80,7 @@ impl AcpDialect for DevinDialect {
       Some(USAGE_UPDATE) => Some(DialectOutput {
         events: Vec::new(),
         usage: self.updates.observe(update).unwrap_or_default(),
+        failed: false,
       }),
       _ => None,
     }
@@ -177,6 +178,7 @@ impl DevinDialect {
         "input": input,
       })],
       usage: Usage::default(),
+      failed: false,
     }
   }
 
@@ -217,6 +219,7 @@ impl DevinDialect {
         (event_types::IS_ERROR): status == "failed" || exit_code.is_some_and(|code| code != 0),
       })],
       usage: Usage::default(),
+      failed: false,
     }
   }
 }

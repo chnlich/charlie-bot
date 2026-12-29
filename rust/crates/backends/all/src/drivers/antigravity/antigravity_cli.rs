@@ -19,6 +19,7 @@ use futures_util::future::BoxFuture;
 use serde_json::Value;
 use tokio::io::AsyncWrite;
 
+use crate::drivers::antigravity::acp::AntigravityDialect;
 use crate::shared::cli_driver::CliDriver;
 use crate::shared::gated_run_lifecycle::open_acp_turn;
 
@@ -50,7 +51,8 @@ impl AntigravityBackend {
     };
     let session: SharedSession = Arc::new(Mutex::new(None));
     let run_id = midturn_run_id.as_deref().unwrap_or_default();
-    let midturn = DeliveryState::new(run_id, Box::new(AcpCodec::new(Arc::clone(&session))));
+    let codec = AcpCodec::with_dialect(Arc::clone(&session), Some(Box::new(AntigravityDialect)));
+    let midturn = DeliveryState::new(run_id, Box::new(codec));
     Ok(Self {
       agy_bin,
       user_local_bin,

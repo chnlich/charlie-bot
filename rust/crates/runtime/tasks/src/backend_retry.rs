@@ -445,6 +445,9 @@ mod tests {
     assert!(!is_quota_end("500 Internal Server Error: quota exhausted", None));
     assert!(!is_quota_end("at capacity; service unavailable", None));
     assert!(!is_quota_end("at capacity", Some(false)));
+    // Antigravity's exit-0 credits warning is the same spent quota, banner or not.
+    assert!(is_quota_end("⚠ Your AI credits balance is too low to continue.", None));
+    assert!(is_quota_end("Your AI credits balance is too low to continue.", None));
   }
 
   /// A temporary gateway failure reruns; a spent quota and a request error fail fast.

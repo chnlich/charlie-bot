@@ -3,6 +3,7 @@
 //! CLI's `/usage` command.
 
 mod account_provider;
+mod acp;
 mod antigravity_cli;
 mod api;
 mod envelope;

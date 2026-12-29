@@ -1,11 +1,15 @@
 //! The HTML fragment of `charliebot artifact chart`: one style element and one figure whose radio buttons and CSS
 //! alone select what shows. `style` also gives `artifact check` the exact bytes it accepts for a figure's style.
 
-use charliebot_core::text_repr::sha256_bytes_hex;
-use charliebot_html::dom::{Element, element_text, find};
+use std::fmt::Display;
 
-use crate::chart_stats::{self, BINS, Distribution, Group, MAX_GROUPS, Rows, Spec, quantile};
-use crate::chart_words::{RowsCount, Words};
+use charliebot_core::str_methods::group_thousands;
+use charliebot_core::text_repr::sha256_bytes_hex;
+use charliebot_html::EscapeContext;
+use charliebot_html::dom::{Element, element_text, find, has_ancestor};
+
+use crate::chart_stats::{self, Axis, BINS, Distribution, Group, MAX_GROUPS, Rows, Spec};
+use crate::chart_words::{self, Words};
 
 /// The class of the figure element.
 pub(crate) const FIGURE_CLASS: &str = "switch-chart";
@@ -17,9 +21,14 @@ const ID_HEX: usize = 12;
 const MAX_OPTIONS: usize = 64;
 const HUES: [&str; MAX_GROUPS] =
   ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"];
-const TOTAL_HUE: &str = "transparent";
-/// The view classes, one letter each: histogram, cumulative distribution, compare groups.
-const VIEWS: [&str; 3] = ["h", "c", "b"];
+/// The width of one bin in a plot 100 wide.
+const BIN_WIDTH: f64 = 100.0 / BINS as f64;
+/// The views: the letter of each one's class and its button.
+const VIEWS: [(&str, chart_words::Text); 3] = [
+  ("h", chart_words::HISTOGRAM),
+  ("c", chart_words::CUMULATIVE),
+  ("b", chart_words::COMPARE_GROUPS),
+];
 
 /// The figure's style, with `#U` standing for the figure's id. Table and svg rules override what the page templates
 /// set on those elements.
@@ -49,7 +58,9 @@ fn style(id: &str, groupings: usize, values: usize, views: usize) -> String {
   }
   if views > 1 {
     hidden.extend(
-      VIEWS.iter().map(|v| format!("#U:has(input.f{v}:checked) .p:is(.fh,.fc,.fb):not(.f{v})")),
+      VIEWS
+        .iter()
+        .map(|(v, _)| format!("#U:has(input.f{v}:checked) .p:is(.fh,.fc,.fb):not(.f{v})")),
     );
   }
   format!("{}{{display:none}}\n{STYLE}", hidden.join(",")).replace("#U", &format!("#{id}"))
@@ -65,30 +76,17 @@ fn expected_style(figure: &Element) -> Option<String> {
   }
   let shape = attribute(SHAPE_ATTRIBUTE)?
     .split(' ')
-    .map(str::parse)
-    .collect::<Result<Vec<usize>, _>>()
-    .ok()?;
-  match shape[..] {
-    [groupings, values, views]
-      if groupings <= MAX_OPTIONS && values <= MAX_OPTIONS && (views == 1 || views == 3) =>
-    {
-      Some(style(id, groupings, values, views))
-    }
-    _ => None,
-  }
+    .map(|number| number.parse().ok())
+    .collect::<Option<Vec<usize>>>()?;
+  let [groupings, values, views @ (1 | 3)] = shape[..] else { return None };
+  (groupings <= MAX_OPTIONS && values <= MAX_OPTIONS).then(|| style(id, groupings, values, views))
 }
 
 /// Whether the element sits in a figure that the command wrote.
 pub(crate) fn in_figure(nodes: &[Element], index: usize) -> bool {
-  let mut current = nodes[index].parent;
-  while let Some(position) = current {
-    let node = &nodes[position];
-    if node.classes.contains(FIGURE_CLASS) && expected_style(node).is_some() {
-      return true;
-    }
-    current = node.parent;
-  }
-  false
+  has_ancestor(nodes, index, None, |node| {
+    node.classes.contains(FIGURE_CLASS) && expected_style(node).is_some()
+  })
 }
 
 /// The page's style blocks without the unchanged style of each chart figure.
@@ -98,8 +96,8 @@ pub(crate) fn other_styles(nodes: &[Element]) -> Vec<String> {
     .map(|style| element_text(nodes, style))
     .collect::<Vec<_>>();
   for figure in find(nodes, 0, "figure", &[FIGURE_CLASS]) {
-    let Some(expected) = expected_style(&nodes[figure]) else { continue };
-    if let Some(found) = styles.iter().position(|text| *text == expected) {
+    let expected = expected_style(&nodes[figure]);
+    if let Some(found) = styles.iter().position(|text| Some(text) == expected.as_ref()) {
       styles.remove(found);
     }
   }
@@ -121,47 +119,21 @@ pub(crate) struct Request<'a> {
 /// Escapes text for element content and quoted attributes. Control characters become spaces, so the fragment passes
 /// the page's byte check, and `$` is written as a reference, so `artifact wrap` reads no math in it.
 fn escape(text: &str) -> String {
-  let mut escaped = String::with_capacity(text.len());
-  for character in text.chars() {
-    match character {
-      '&' => escaped.push_str("&amp;"),
-      '<' => escaped.push_str("&lt;"),
-      '>' => escaped.push_str("&gt;"),
-      '"' => escaped.push_str("&quot;"),
-      '\'' => escaped.push_str("&#x27;"),
-      '$' => escaped.push_str("&#36;"),
-      other if other.is_control() => escaped.push(' '),
-      other => escaped.push(other),
-    }
-  }
-  escaped
-}
-
-/// An integer with thousands separators.
-fn grouped(number: u64) -> String {
-  let digits = number.to_string();
-  let mut out = String::new();
-  for (index, digit) in digits.chars().enumerate() {
-    if index > 0 && (digits.len() - index).is_multiple_of(3) {
-      out.push(',');
-    }
-    out.push(digit);
-  }
-  out
+  let text = text.replace(char::is_control, " ");
+  charliebot_html::escape(&text, EscapeContext::QuotedAttribute).replace('$', "&#36;")
 }
 
 /// `value` rounded to `digits` significant digits, in its shortest decimal form.
 fn significant(value: f64, digits: usize) -> String {
-  let rounded: f64 =
-    format!("{value:.*e}", digits - 1).parse().expect("a formatted float parses back");
-  rounded.to_string()
+  let rounded = format!("{value:.*e}", digits - 1).parse::<f64>();
+  rounded.expect("a formatted float parses back").to_string()
 }
 
 fn number(value: f64) -> String {
   let size = value.abs();
   if size >= 1000.0 {
     let sign = if value < 0.0 { "-" } else { "" };
-    format!("{sign}{}", grouped(size.round() as u64))
+    format!("{sign}{}", group_thousands(size.round() as u64))
   } else if size >= 1.0 {
     format!("{value:.1}")
   } else if value == 0.0 {
@@ -172,11 +144,8 @@ fn number(value: f64) -> String {
 }
 
 fn percent(share: f64) -> String {
-  if share >= 0.001 || share == 0.0 {
-    format!("{:.1}%", 100.0 * share)
-  } else {
-    format!("{:.2}%", 100.0 * share)
-  }
+  let digits = if share >= 0.001 || share == 0.0 { 1 } else { 2 };
+  format!("{:.digits$}%", 100.0 * share)
 }
 
 /// Round tick values inside `lo..=hi`: 1-2-5 per decade on a log axis, else at most seven even steps.
@@ -189,8 +158,7 @@ fn ticks(lo: f64, hi: f64, log: bool) -> Vec<f64> {
   }
   let span = hi - lo;
   let base = 10f64.powf((span / 4.0).log10().floor());
-  let step = [1.0, 2.0, 5.0, 10.0]
-    .map(|m| base * m)
+  let step = [base, base * 2.0, base * 5.0]
     .into_iter()
     .find(|step| span / step <= 6.0)
     .unwrap_or(base * 10.0);
@@ -210,19 +178,18 @@ fn plot(
   tips: &[String],
   fill: bool,
 ) -> String {
-  let mut grid = String::new();
-  for (x, text) in x_ticks {
-    grid.push_str(&format!(
-      "<i class=\"gx\" style=\"left:{x:.2}%\"></i><b class=\"tx\" style=\"left:{x:.2}%\">{}</b>",
-      escape(text)
-    ));
-  }
-  for (y, text) in y_ticks {
-    grid.push_str(&format!(
-      "<i class=\"gy\" style=\"bottom:{y:.2}%\"></i><b class=\"ty\" style=\"bottom:{y:.2}%\">{}</b>",
-      escape(text)
-    ));
-  }
+  let marks = |ticks: &[(f64, String)], axis: char, side: &str| {
+    ticks
+      .iter()
+      .map(|(at, text)| {
+        format!(
+          "<i class=\"g{axis}\" style=\"{side}:{at:.2}%\"></i><b class=\"t{axis}\" style=\"{side}:{at:.2}%\">{}</b>",
+          escape(text)
+        )
+      })
+      .collect::<String>()
+  };
+  let grid = marks(x_ticks, 'x', "left") + &marks(y_ticks, 'y', "bottom");
   let series = paths
     .iter()
     .map(|(d, hue)| {
@@ -230,15 +197,14 @@ fn plot(
       format!("<path d=\"{d}\" fill=\"{filled}\" stroke=\"{hue}\"/>")
     })
     .collect::<String>();
-  let width = 100.0 / BINS as f64;
   // Each tip arrives escaped; its line breaks stay, and the tooltip shows them.
   let hits = tips
     .iter()
     .enumerate()
     .map(|(bin, tip)| {
       format!(
-        "<rect x=\"{:.2}\" y=\"0\" width=\"{width:.2}\" height=\"100\"><title>{tip}</title></rect>",
-        bin as f64 * width
+        "<rect x=\"{:.2}\" y=\"0\" width=\"{BIN_WIDTH:.2}\" height=\"100\"><title>{tip}</title></rect>",
+        bin as f64 * BIN_WIDTH
       )
     })
     .collect::<String>();
@@ -249,112 +215,79 @@ fn plot(
   )
 }
 
-fn bar(name: &str, value: f64, largest: f64, hue: &str) -> String {
-  format!(
-    "<div class=\"br\"><span>{}</span><i><u style=\"width:{:.1}%;background:{hue}\"></u></i><b>{}</b></div>",
-    escape(name),
-    (100.0 * value / largest).max(0.0),
-    number(value)
-  )
-}
-
-/// The largest positive value, the full width of a set of bars.
-fn full_width(values: impl Iterator<Item = f64>) -> f64 {
+/// The largest of the values that are shares of one full length, or 1 when none is positive.
+fn full_length(values: impl Iterator<Item = f64>) -> f64 {
   let largest = values.fold(0.0, f64::max);
   if largest > 0.0 { largest } else { 1.0 }
 }
 
-/// The three parts of the figure that follow the selectors: count texts, figures and tables.
-#[derive(Default)]
-struct Parts {
-  counts: String,
-  figures: String,
-  tables: String,
+/// A heading over one bar for each name, value and hue.
+fn bars<'a>(heading: &str, bars: impl Iterator<Item = (&'a str, f64, &'a str)> + Clone) -> String {
+  let largest = full_length(bars.clone().map(|(_, value, _)| value));
+  let bars = bars
+    .map(|(name, value, hue)| {
+      format!(
+        "<div class=\"br\"><span>{}</span><i><u style=\"width:{:.1}%;background:{hue}\"></u></i><b>{}</b></div>",
+        escape(name),
+        (100.0 * value / largest).max(0.0),
+        number(value)
+      )
+    })
+    .collect::<String>();
+  format!("<div class=\"yl\">{}</div>{bars}", escape(heading))
 }
 
-impl Parts {
-  fn count(&mut self, class: &str, text: &str) {
-    self.counts.push_str(&format!("<div class=\"{class} cnt\">{}</div>\n", escape(text)));
-  }
-
-  fn table(&mut self, class: &str, head: &[String], body: &str) {
-    let head = head.iter().map(|cell| format!("<th>{}</th>", escape(cell))).collect::<String>();
-    self
-      .tables
-      .push_str(&format!("<div class=\"{class} t\"><table><tr>{head}</tr>{body}</table></div>\n"));
-  }
+/// What the figure shows for one value under one split.
+struct Panel<'a> {
+  count: String,
+  /// Each view's class and drawing.
+  views: Vec<(&'static str, String)>,
+  table_head: Vec<&'a str>,
+  table_rows: String,
 }
 
-/// The figure of a file with one row per group: one bar per row.
-fn single_rows(words: Words, request: &Request<'_>, parts: &mut Parts) {
-  let rows = request.rows;
-  for (v, value) in request.values.iter().enumerate() {
-    for (g, grouping) in request.groupings.iter().enumerate() {
-      let class = format!("p v{v} g{g}");
-      let drawn = (0..rows.len)
-        .filter_map(|row| {
-          rows.values[v][row].map(|x| {
-            (words.key(&rows.keys[g][row]), x, rows.counts.as_ref().map(|counts| counts[row]))
-          })
-        })
-        .collect::<Vec<_>>();
-      let blank = rows.len - drawn.len();
-      let largest = full_width(drawn.iter().map(|&(_, x, _)| x));
-      let bars =
-        drawn.iter().map(|(name, x, _)| bar(name, *x, largest, HUES[0])).collect::<String>();
-      parts.figures.push_str(&format!(
-        "<div class=\"{class} fb\"><div class=\"yl\">{}</div>{bars}</div>\n",
-        escape(&value.label)
-      ));
-      let samples =
-        rows.counts.as_ref().map(|_| drawn.iter().filter_map(|&(_, _, n)| n).sum::<u64>());
-      let mut body = drawn
-        .iter()
-        .map(|(name, x, n)| {
-          let n_cell = n.map(|n| format!("<td>{}</td>", grouped(n))).unwrap_or_default();
-          let few = n.map_or("", |n| words.few(n));
-          format!("<tr><td>{}{few}</td>{n_cell}<td>{}</td></tr>", escape(name), number(*x))
-        })
-        .collect::<String>();
-      if let Some(samples) = samples {
-        body.push_str(&format!(
-          "<tr class=\"tot\"><td>{}</td><td>{}</td><td></td></tr>",
-          words.total(),
-          grouped(samples)
-        ));
-      }
-      let mut head = vec![grouping.label.clone()];
-      if samples.is_some() {
-        head.push(words.sample_count().to_owned());
-      }
-      head.push(value.label.clone());
-      parts.table(&class, &head, &body);
-
-      let text = words.single_count(
-        &grouped(drawn.len() as u64),
-        samples.map(grouped).as_deref(),
-        &grouped(rows.len as u64),
-        (blank > 0).then(|| grouped(blank as u64)).as_deref(),
-      );
-      parts.count(&class, &text);
+/// The panels of value `v` in a file with one row per group: one bar per row.
+fn single_panels<'a>(
+  words: Words,
+  request: &'a Request<'_>,
+  splits: &[&'a str],
+  v: usize,
+) -> Vec<Panel<'a>> {
+  let Rows { values, keys, counts, len, .. } = request.rows;
+  let label = request.values[v].label.as_str();
+  let panel = |(split, keys): (&&'a str, &Vec<Vec<String>>)| {
+    let drawn = (0..*len)
+      .filter_map(|row| {
+        Some((words.key(&keys[row]), values[v][row]?, counts.as_ref().map(|n| n[row])))
+      })
+      .collect::<Vec<_>>();
+    let mut table_rows = String::new();
+    for (name, x, n) in &drawn {
+      let few = n.map_or("", |n| words.few(n));
+      let n = n.map_or(String::new(), |n| format!("<td>{}</td>", group_thousands(n)));
+      table_rows += &format!("<tr><td>{}{few}</td>{n}<td>{}</td></tr>", escape(name), number(*x));
     }
-  }
+    let mut table_head = vec![*split, label];
+    let samples = counts.as_ref().map(|_| drawn.iter().filter_map(|&(_, _, n)| n).sum::<u64>());
+    if let Some(samples) = samples {
+      table_head.insert(1, words.pick(chart_words::SAMPLE_COUNT));
+      table_rows += &format!(
+        "<tr class=\"tot\"><td>{}</td><td>{}</td><td></td></tr>",
+        words.pick(chart_words::TOTAL),
+        group_thousands(samples)
+      );
+    }
+    let bars = bars(label, drawn.iter().map(|(name, x, _)| (name.as_str(), *x, HUES[0])));
+    let count = words.single_count(drawn.len(), samples, *len);
+    Panel { count, views: vec![("fb", bars)], table_head, table_rows }
+  };
+  splits.iter().zip(keys).map(panel).collect()
 }
 
 /// The histogram view: one plot, or one small plot per group on the same vertical scale.
-fn histogram(
-  words: Words,
-  found: &Distribution,
-  groups: &[Group],
-  x_ticks: &[(f64, String)],
-) -> String {
-  let axis = &found.axis;
-  let top = groups
-    .iter()
-    .map(|group| group.bins.iter().copied().max().unwrap_or(0) as f64 / group.len() as f64)
-    .fold(0.0, f64::max);
-  let top = if top > 0.0 { top } else { 1.0 };
-  let height = top * 1.08;
+fn histogram(words: Words, axis: &Axis, groups: &[Group], x_ticks: &[(f64, String)]) -> String {
+  let height =
+    1.08 * full_length(groups.iter().flat_map(|group| group.bins.map(|n| group.share(n))));
   let many = groups.len() > 1;
   let mut y_values = ticks(0.0, height, false);
   if many {
@@ -362,199 +295,163 @@ fn histogram(
     y_values = y_values.iter().copied().step_by((y_values.len() - 1).max(1)).collect();
   }
   let y_ticks = y_values.iter().map(|&t| (100.0 * t / height, percent(t))).collect::<Vec<_>>();
-  let width = 100.0 / BINS as f64;
   let mut out = String::new();
-  for (j, group) in groups.iter().enumerate() {
-    let name = words.name(group);
-    let n = group.len() as f64;
+  for (j, (group, hue)) in groups.iter().zip(HUES).enumerate() {
+    let name = escape(&group.name);
     let mut d = "M0 100".to_owned();
     let mut tips = Vec::with_capacity(BINS);
     for (bin, &count) in group.bins.iter().enumerate() {
-      let y = 100.0 - 100.0 * count as f64 / n / height;
-      d.push_str(&format!("V{y:.2}H{:.2}", width * (bin + 1) as f64));
+      let y = 100.0 - 100.0 * count as f64 / group.len() as f64 / height;
+      d += &format!("V{y:.2}H{:.2}", BIN_WIDTH * (bin + 1) as f64);
       tips.push(format!(
-        "{}–{}\n{}: {} (n={})",
+        "{}–{}\n{name}: {} (n={})",
         number(axis.edge(bin)),
         number(axis.edge(bin + 1)),
-        escape(&name),
-        percent(count as f64 / n),
-        grouped(count as u64)
+        percent(group.share(count)),
+        group_thousands(count)
       ));
     }
-    d.push_str("V100");
-    let hue = HUES[j];
+    d += "V100";
     let few = words.few(group.len() as u64);
     if many || !few.is_empty() {
-      out.push_str(&format!(
-        "<div class=\"gl\"><s style=\"background:{hue}\"></s>{} · n={}{few}</div>",
-        escape(&name),
-        grouped(group.len() as u64)
-      ));
+      out += &format!(
+        "<div class=\"gl\"><s style=\"background:{hue}\"></s>{name} · n={}{few}</div>",
+        group_thousands(group.len())
+      );
     }
     let size = if many { "sm" } else { "lg" };
     let last = if j == groups.len() - 1 { " last" } else { "" };
-    let label = format!("{name}: {}", words.histogram());
-    out.push_str(&format!(
-      "<div class=\"{size}{last}\">{}</div>",
-      plot(&label, &[(d, hue)], &y_ticks, x_ticks, &tips, true)
-    ));
+    let label = format!("{}: {}", group.name, words.pick(chart_words::HISTOGRAM));
+    let plot = plot(&label, &[(d, hue)], &y_ticks, x_ticks, &tips, true);
+    out += &format!("<div class=\"{size}{last}\">{plot}</div>");
   }
   out
 }
 
 /// The cumulative view: one line per group on one plot.
-fn cumulative(
-  words: Words,
-  label: &str,
-  found: &Distribution,
-  groups: &[Group],
-  x_ticks: &[(f64, String)],
-) -> String {
-  let width = 100.0 / BINS as f64;
-  let mut reached = groups.iter().map(|group| group.below).collect::<Vec<_>>();
-  let share = |count: usize, group: &Group| count as f64 / group.len() as f64;
-  let mut paths = groups
-    .iter()
-    .zip(&reached)
-    .map(|(group, &below)| format!("M0 {:.2}", 100.0 - 100.0 * share(below, group)))
-    .collect::<Vec<_>>();
-  let mut tips = Vec::with_capacity(BINS);
-  for bin in 0..BINS {
-    let mut tip = format!("≤ {}", number(found.axis.edge(bin + 1)));
-    for ((group, count), path) in groups.iter().zip(&mut reached).zip(&mut paths) {
-      *count += group.bins[bin];
-      let at = share(*count, group);
-      path.push_str(&format!("L{:.2} {:.2}", width * (bin + 1) as f64, 100.0 - 100.0 * at));
-      tip.push_str(&format!("\n{}: {}", escape(&words.name(group)), percent(at)));
+fn cumulative(label: &str, axis: &Axis, groups: &[Group], x_ticks: &[(f64, String)]) -> String {
+  let mut tips =
+    (1..=BINS).map(|edge| format!("≤ {}", number(axis.edge(edge)))).collect::<Vec<_>>();
+  let mut paths = Vec::new();
+  for (group, hue) in groups.iter().zip(HUES) {
+    let mut reached = group.below;
+    let mut path = format!("M0 {:.2}", 100.0 - 100.0 * group.share(reached));
+    for (bin, count) in group.bins.iter().enumerate() {
+      reached += count;
+      let at = group.share(reached);
+      path += &format!("L{:.2} {:.2}", BIN_WIDTH * (bin + 1) as f64, 100.0 - 100.0 * at);
+      tips[bin] += &format!("\n{}: {}", escape(&group.name), percent(at));
     }
-    tips.push(tip);
+    paths.push((path, hue));
   }
-  let paths = paths.into_iter().zip(HUES).collect::<Vec<_>>();
   let y_ticks = [0.0, 25.0, 50.0, 75.0, 90.0, 100.0].map(|t| (t, format!("{t}%")));
   plot(label, &paths, &y_ticks, x_ticks, &tips, false)
 }
 
-/// The figure of a file with several rows per group: three views per value and split.
-fn distributions(words: Words, request: &Request<'_>, splits: &[String], parts: &mut Parts) {
-  for (v, value) in request.values.iter().enumerate() {
-    let found = chart_stats::distribution(request.rows, v);
-    let axis = &found.axis;
-    let x_ticks = ticks(axis.lo, axis.hi, axis.log)
-      .into_iter()
-      .map(|t| (100.0 * axis.position(t), significant(t, 6)))
-      .collect::<Vec<_>>();
-    let x_label =
-      if axis.log { format!("{}{}", value.label, words.log_axis()) } else { value.label.clone() };
-    for (g, (split, groups)) in splits.iter().zip(&found.splits).enumerate() {
-      let class = format!("p v{v} g{g}");
-      let many = groups.len() > 1;
-      parts.figures.push_str(&format!(
-        "<div class=\"{class} fh\"><div class=\"yl\">{}</div>{}<div class=\"xl\">{}</div></div>\n",
-        words.bin_share(many),
-        histogram(words, &found, groups, &x_ticks),
-        escape(&x_label)
-      ));
-      parts.figures.push_str(&format!(
-        "<div class=\"{class} fc\"><div class=\"yl\">{}</div>{}<div class=\"xl\">{}</div></div>\n",
-        words.share_at_or_below(),
-        cumulative(words, split, &found, groups, &x_ticks),
-        escape(&x_label)
-      ));
-      let mut bars = String::new();
-      for (fraction, percentile) in [(0.5, "P50"), (0.9, "P90")] {
-        let at = groups.iter().map(|group| quantile(&group.sorted, fraction)).collect::<Vec<_>>();
-        let largest = full_width(at.iter().copied());
-        let rows = groups
-          .iter()
-          .zip(&at)
-          .zip(HUES)
-          .map(|((group, &x), hue)| bar(&words.name(group), x, largest, hue))
-          .collect::<String>();
-        bars.push_str(&format!(
-          "<div class=\"bars\"><div class=\"yl\">{percentile} · {}</div>{rows}</div>",
-          escape(&value.label)
-        ));
-      }
-      parts.figures.push_str(&format!("<div class=\"{class} fb two\">{bars}</div>\n"));
-
-      let total = found.total.len();
-      let row = |name: &str, group: &Group, hue: &str, class: &str, few: &str| {
-        let cells = [
-          group.mean(),
-          group.quantile(0.5),
-          group.quantile(0.9),
-          group.quantile(0.99),
-          group.quantile(1.0),
-        ]
-        .map(|x| format!("<td>{}</td>", number(x)))
-        .concat();
-        format!(
-          "<tr{class}><td><s style=\"background:{hue}\"></s>{}{few}</td><td>{}</td><td>{}</td>{cells}</tr>",
-          escape(name),
-          grouped(group.len() as u64),
-          percent(group.len() as f64 / total as f64)
-        )
-      };
-      let split_by = g > 0;
-      let mut body = String::new();
-      if split_by {
-        for (group, hue) in groups.iter().zip(HUES) {
-          body.push_str(&row(&words.name(group), group, hue, "", words.few(group.len() as u64)));
-        }
-      }
-      body.push_str(&if split_by {
-        row(words.total(), &found.total, TOTAL_HUE, " class=\"tot\"", "")
-      } else {
-        let few = words.few(total as u64);
-        row(words.all(), &found.total, HUES[0], " class=\"tot\"", few)
-      });
-      let head = [
-        if split_by { split.as_str() } else { words.scope() },
-        words.sample_count(),
-        words.share(),
-        words.mean(),
+/// The panels of value `v` in a file with several rows per group: three views per split.
+fn distribution_panels<'a>(
+  words: Words,
+  request: &'a Request<'_>,
+  splits: &[&'a str],
+  v: usize,
+) -> Vec<Panel<'a>> {
+  let label = &request.values[v].label;
+  let found = chart_stats::distribution(request.rows, v, words);
+  let Distribution { axis, total, blank, splits: split_groups } = &found;
+  let x_ticks = ticks(axis.lo, axis.hi, axis.log)
+    .into_iter()
+    .map(|t| (100.0 * axis.position(t), significant(t, 6)))
+    .collect::<Vec<_>>();
+  let log = if axis.log { words.pick(chart_words::LOG_AXIS) } else { "" };
+  let plotted = |heading: chart_words::Text, plot: String| {
+    format!(
+      "<div class=\"yl\">{}</div>{plot}<div class=\"xl\">{}{log}</div>",
+      words.pick(heading),
+      escape(label)
+    )
+  };
+  let row = |name: &str, group: &Group, hue: &str, class: &str, few: &str| {
+    let cell = |x: f64| format!("<td>{}</td>", number(x));
+    let quantiles = [0.5, 0.9, 0.99, 1.0].map(|fraction| cell(group.quantile(fraction))).concat();
+    format!(
+      "<tr{class}><td><s style=\"background:{hue}\"></s>{}{few}</td><td>{}</td><td>{}</td>{}{quantiles}</tr>",
+      escape(name),
+      group_thousands(group.len()),
+      percent(total.share(group.len())),
+      cell(group.mean())
+    )
+  };
+  let total_class = " class=\"tot\"";
+  let panel = |(g, (split, groups)): (usize, (&&'a str, &Vec<Group>))| {
+    let split_by = g > 0;
+    let bin_share =
+      if groups.len() > 1 { chart_words::BIN_SHARE_PER_GROUP } else { chart_words::BIN_SHARE };
+    let compared = [(0.5, "P50"), (0.9, "P90")].map(|(fraction, percentile)| {
+      let values = groups
+        .iter()
+        .zip(HUES)
+        .map(|(group, hue)| (group.name.as_str(), group.quantile(fraction), hue));
+      format!("<div class=\"bars\">{}</div>", bars(&format!("{percentile} · {label}"), values))
+    });
+    let class = if split_by { "" } else { total_class };
+    let mut table_rows = groups
+      .iter()
+      .zip(HUES)
+      .map(|(group, hue)| row(&group.name, group, hue, class, words.few(group.len() as u64)))
+      .collect::<String>();
+    if split_by {
+      let name = words.pick(chart_words::TOTAL);
+      table_rows += &row(name, total, "transparent", total_class, "");
+    }
+    let sum = groups.iter().map(Group::len).sum();
+    let split_sum = split_by.then_some((groups.len(), sum));
+    Panel {
+      count: words.rows_count(total.len(), *blank, total.below, total.above, split_sum),
+      views: vec![
+        ("fh", plotted(bin_share, histogram(words, axis, groups, &x_ticks))),
+        ("fc", plotted(chart_words::SHARE_AT_OR_BELOW, cumulative(split, axis, groups, &x_ticks))),
+        ("fb two", compared.concat()),
+      ],
+      table_head: vec![
+        if split_by { split } else { words.pick(chart_words::SCOPE) },
+        words.pick(chart_words::SAMPLE_COUNT),
+        words.pick(chart_words::SHARE),
+        words.pick(chart_words::MEAN),
         "P50",
         "P90",
         "P99",
-        words.max(),
-      ]
-      .map(str::to_owned);
-      parts.table(&class, &head, &body);
-
-      let sum = grouped(groups.iter().map(|group| group.len() as u64).sum());
-      let text = words.rows_count(&RowsCount {
-        counted: &grouped(total as u64),
-        split: split_by.then_some((groups.len(), sum.as_str())),
-        file: &grouped(request.rows.len as u64),
-        blank: (found.blank > 0).then(|| grouped(found.blank as u64)).as_deref(),
-        below: &grouped(found.total.below as u64),
-        above: &grouped(found.total.above as u64),
-      });
-      parts.count(&class, &text);
+        words.pick(chart_words::MAX),
+      ],
+      table_rows,
     }
-  }
+  };
+  splits.iter().zip(split_groups).enumerate().map(panel).collect()
 }
 
-/// One row of radio buttons; a single option needs none.
-fn selector(label: &str, name: &str, options: &[(String, &str)]) -> String {
-  if options.len() < 2 {
-    return String::new();
-  }
+/// One row of radio buttons, each with the class `<kind><option>`; a single option needs none.
+fn selector<'a, T: Display>(
+  label: &str,
+  id: &str,
+  kind: char,
+  options: impl IntoIterator<Item = (T, &'a str)>,
+) -> String {
   let buttons = options
-    .iter()
+    .into_iter()
     .enumerate()
-    .map(|(i, (class, text))| {
+    .map(|(i, (option, text))| {
       let checked = if i == 0 { " checked" } else { "" };
       format!(
-        "<label><input type=\"radio\" name=\"{name}\" class=\"{class}\"{checked}><em>{}</em></label>",
+        "<label><input type=\"radio\" name=\"{id}{kind}\" class=\"{kind}{option}\"{checked}><em>{}</em></label>",
         escape(text)
       )
     })
-    .collect::<String>();
+    .collect::<Vec<_>>();
+  if buttons.len() < 2 {
+    return String::new();
+  }
   format!(
-    "<div class=\"sel\" role=\"radiogroup\" aria-label=\"{}\"><span>{}</span>{buttons}</div>\n",
-    escape(label),
-    escape(label)
+    "<div class=\"sel\" role=\"radiogroup\" aria-label=\"{label}\"><span>{label}</span>{}</div>\n",
+    buttons.concat()
   )
 }
 
@@ -578,47 +475,47 @@ fn figure_id(request: &Request<'_>) -> String {
 pub(crate) fn fragment(request: &Request<'_>) -> String {
   let words = Words::of(request.population);
   let id = figure_id(request);
-  let single = request.rows.single;
-  let mut splits = request.groupings.iter().map(|spec| spec.label.clone()).collect::<Vec<_>>();
-  if !single {
-    splits.insert(0, words.no_split().to_owned());
+  let [values, mut splits] = [request.values, request.groupings]
+    .map(|specs| specs.iter().map(|spec| spec.label.as_str()).collect::<Vec<_>>());
+  let views = if request.rows.single { &VIEWS[2..] } else { &VIEWS };
+  if !request.rows.single {
+    splits.insert(0, words.pick(chart_words::NO_SPLIT));
   }
-  let mut parts = Parts::default();
-  if single {
-    single_rows(words, request, &mut parts);
-  } else {
-    distributions(words, request, &splits, &mut parts);
+  let [mut counts, mut figures, mut tables] = [const { String::new() }; 3];
+  for v in 0..values.len() {
+    let panels = if request.rows.single { single_panels } else { distribution_panels };
+    for (g, panel) in panels(words, request, &splits, v).iter().enumerate() {
+      let class = format!("p v{v} g{g}");
+      counts += &format!("<div class=\"{class} cnt\">{}</div>\n", escape(&panel.count));
+      for (view, drawing) in &panel.views {
+        figures += &format!("<div class=\"{class} {view}\">{drawing}</div>\n");
+      }
+      let head = panel
+        .table_head
+        .iter()
+        .map(|cell| format!("<th>{}</th>", escape(cell)))
+        .collect::<String>();
+      let rows = &panel.table_rows;
+      tables += &format!("<div class=\"{class} t\"><table><tr>{head}</tr>{rows}</table></div>\n");
+    }
   }
-  let groupings =
-    splits.iter().enumerate().map(|(i, l)| (format!("g{i}"), l.as_str())).collect::<Vec<_>>();
-  let views = words.views();
-  let views = VIEWS.iter().zip(views).map(|(v, l)| (format!("f{v}"), l)).collect::<Vec<_>>();
-  let views = if single { &[][..] } else { &views[..] };
-  let values = request
-    .values
-    .iter()
-    .enumerate()
-    .map(|(i, spec)| (format!("v{i}"), spec.label.as_str()))
-    .collect::<Vec<_>>();
+  let view_buttons = views.iter().map(|&(view, label)| (view, words.pick(label)));
   let selectors = [
-    selector(words.group_by(), &format!("{id}g"), &groupings),
-    selector(words.view(), &format!("{id}f"), views),
-    selector(words.value(), &format!("{id}v"), &values),
+    selector(words.pick(chart_words::GROUP_BY), &id, 'g', splits.iter().copied().enumerate()),
+    selector(words.pick(chart_words::VIEW), &id, 'f', view_buttons),
+    selector(words.pick(chart_words::VALUE), &id, 'v', values.iter().copied().enumerate()),
   ]
   .concat();
-  let (groupings, values, views) = (splits.len(), values.len(), views.len().max(1));
+  let (groupings, values, views) = (splits.len(), values.len(), views.len());
   format!(
     "<style>{}</style>\n<figure class=\"{FIGURE_CLASS}\" id=\"{id}\" {SHAPE_ATTRIBUTE}=\"{groupings} {values} {views}\" \
-     data-nolabel>\n{selectors}<div class=\"pop\"><strong>{}</strong>{}{}</div>\n{}{}{}<figcaption><span class=\"lb fact \
-     dl-local\">{} · {}</span></figcaption>\n</figure>\n",
+     data-nolabel>\n{selectors}<div class=\"pop\"><strong>{}</strong>{}{}</div>\n{counts}{figures}{tables}<figcaption>\
+     <span class=\"lb fact dl-local\">{} · {}</span></figcaption>\n</figure>\n",
     style(&id, groupings, values, views),
-    words.what_counts(),
-    words.colon(),
+    words.pick(chart_words::WHAT_COUNTS),
+    words.pick(chart_words::COLON),
     escape(request.population),
-    parts.counts,
-    parts.figures,
-    parts.tables,
-    words.fact(),
+    words.pick(chart_words::FACT),
     escape(request.file_name)
   )
 }
@@ -629,10 +526,13 @@ pub(crate) mod tests {
 
   use super::*;
 
-  /// The fragment of a small rows text with one value column `v` and one grouping column `g`.
-  pub(crate) fn sample_fragment(text: &str, population: &str, count: Option<&str>) -> String {
-    let values = [Spec::value("v")];
+  /// The fragment of a small rows text: each `v` column is a value, `g` the grouping, and `n` the sample count.
+  pub(crate) fn sample_fragment(text: &str, population: &str) -> String {
+    let header = text.lines().next().unwrap().split(',').collect::<Vec<_>>();
+    let values = header.iter().filter(|name| name.starts_with('v')).map(|name| Spec::value(name));
+    let values = values.collect::<Vec<_>>();
     let groupings = [Spec::grouping("g")];
+    let count = header.contains(&"n").then_some("n");
     let rows = chart_stats::read_rows(text, &values, &groupings, count).unwrap();
     fragment(&Request {
       rows: &rows,
@@ -645,25 +545,46 @@ pub(crate) mod tests {
   }
 
   #[test]
+  fn large_whole_values_keep_the_integer_digits() {
+    assert_eq!(number(1_000_000_000_000_000_128.0), "1,000,000,000,000,000,128");
+  }
+
+  #[test]
   fn file_and_option_text_is_escaped() {
     let text = "v,g\n1,<script>x</script>\n2,<script>x</script>\n3,\"a\"\"'&\tb\"\n";
-    let out = sample_fragment(text, "rows <b>\"here\"</b> $1", None);
-    assert!(!out.contains("<script") && !out.contains("<b>\"") && !out.contains('\t'));
+    let out = sample_fragment(text, "rows <b>\"here\"</b> $1");
+    assert!(!out.contains("<script") && !out.contains("<b>\"") && !out.contains(['\t', '$']));
     let nodes = parse_dom(&out).unwrap();
-    assert!(find(&nodes, 0, "script", &[]).is_empty());
     let population = find(&nodes, 0, "div", &["pop"])[0];
     assert!(element_text(&nodes, population).ends_with("rows <b>\"here\"</b> $1"));
-    assert_eq!(out, sample_fragment(text, "rows <b>\"here\"</b> $1", None));
+    assert_eq!(out, sample_fragment(text, "rows <b>\"here\"</b> $1"));
+  }
+
+  #[test]
+  fn each_choice_of_buttons_shows_the_count_drawing_and_table_of_one_grouping_and_value() {
+    let nodes = parse_dom(&sample_fragment("v,v2,g\n1,4,a\n2,5,a\n3,6,b\n", "rows")).unwrap();
+    let style = element_text(&nodes, find(&nodes, 0, "style", &[])[0]);
+    let buttons = find(&nodes, 0, "input", &[]);
+    let class = |&button: &usize| nodes[button].attrs["class"].clone().unwrap();
+    assert_eq!(buttons.iter().map(class).collect::<String>(), "g0g1fhfcfbv0v1");
+    for button in buttons.iter().map(class) {
+      assert!(style.contains(&format!(":has(input.{button}:checked) .p:")), "{button}");
+    }
+    for choice in ["v0 g0", "v0 g1", "v1 g0", "v1 g1"] {
+      let classes = ["p"].into_iter().chain(choice.split(' ')).collect::<Vec<_>>();
+      let shown = find(&nodes, 0, "div", &classes);
+      for part in ["cnt", "fh", "fc", "fb", "t"] {
+        let parts = shown.iter().filter(|&&node| nodes[node].classes.contains(part));
+        assert_eq!(parts.count(), 1, "{choice} {part}");
+      }
+    }
   }
 
   #[test]
   fn one_row_per_group_draws_one_bar_per_row_without_a_view_selector() {
-    let out = sample_fragment("v,g,n\n1,a,40\n2,b,50\n,c,60\n", "rows", Some("n"));
-    let nodes = parse_dom(&out).unwrap();
-    assert!(find(&nodes, 0, "input", &[]).is_empty());
-    assert!(find(&nodes, 0, "svg", &[]).is_empty());
-    assert_eq!(find(&nodes, 0, "div", &["br"]).len(), 2);
-    let total = find(&nodes, 0, "tr", &["tot"])[0];
-    assert!(element_text(&nodes, total).contains("90"));
+    let nodes = parse_dom(&sample_fragment("v,g,n\n1,a,40\n2,b,50\n,c,60\n", "rows")).unwrap();
+    let count = |tag: &str, classes: &[&str]| find(&nodes, 0, tag, classes).len();
+    assert_eq!((count("input", &[]), count("svg", &[]), count("div", &["br"])), (0, 0, 2));
+    assert!(element_text(&nodes, find(&nodes, 0, "tr", &["tot"])[0]).contains("90"));
   }
 }

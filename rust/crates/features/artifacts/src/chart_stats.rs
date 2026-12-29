@@ -7,6 +7,8 @@ use std::collections::{HashMap, HashSet};
 use anyhow::{Context as _, anyhow, bail};
 use csv::{Position, Reader};
 
+use crate::chart_words::{ALL, Words};
+
 /// The histogram's bin count.
 pub(crate) const BINS: usize = 50;
 /// The most groups a grouping draws. Past it, the largest `MAX_GROUPS - 1` stay and the rest fold into one.
@@ -59,15 +61,13 @@ pub(crate) fn read_rows(
   let text = text.strip_prefix('\u{feff}').unwrap_or(text);
   let mut reader = Reader::from_reader(text.as_bytes());
   let header = reader.headers().context("line 1: the header line is not readable CSV")?.clone();
-  let column = |name: &str| -> anyhow::Result<usize> {
+  let column = |name: &str| {
     let mut found = header.iter().enumerate().filter(|(_, cell)| *cell == name);
-    let (index, _) = found
-      .next()
-      .ok_or_else(|| anyhow!("column '{name}' is missing from the header on line 1"))?;
-    if found.next().is_some() {
-      bail!("column '{name}' appears twice in the header on line 1");
+    match (found.next(), found.next()) {
+      (Some((index, _)), None) => Ok(index),
+      (None, _) => bail!("column '{name}' is missing from the header on line 1"),
+      _ => bail!("column '{name}' appears twice in the header on line 1"),
     }
-    Ok(index)
   };
   let value_columns =
     values.iter().map(|spec| column(&spec.columns[0])).collect::<anyhow::Result<Vec<_>>>()?;
@@ -75,78 +75,62 @@ pub(crate) fn read_rows(
     .iter()
     .map(|spec| spec.columns.iter().map(|name| column(name)).collect::<anyhow::Result<Vec<_>>>())
     .collect::<anyhow::Result<Vec<_>>>()?;
-  let count_column = count.map(column).transpose()?;
+  let count = count.map(|name| anyhow::Ok((name, column(name)?))).transpose()?;
 
-  let mut rows = Rows {
-    values: vec![Vec::new(); values.len()],
-    keys: vec![Vec::new(); groupings.len()],
-    counts: count_column.map(|_| Vec::new()),
-    len: 0,
-    single: false,
-  };
+  let mut numbers = vec![Vec::new(); values.len()];
+  let mut keys = vec![Vec::new(); groupings.len()];
+  let mut counts = count.map(|_| Vec::new());
   let mut lines = Vec::new();
   for record in reader.records() {
-    let record = record.map_err(|error| {
-      let line = error.position().map_or(0, Position::line);
-      anyhow!("line {line}: {error}")
-    })?;
+    let record = record
+      .map_err(|error| anyhow!("line {}: {error}", error.position().map_or(0, Position::line)))?;
     let line = record.position().map_or(0, Position::line);
     lines.push(line);
-    rows.len += 1;
-    for (slot, (&index, spec)) in value_columns.iter().zip(values).enumerate() {
+    for ((column, &index), spec) in numbers.iter_mut().zip(&value_columns).zip(values) {
       let cell = record[index].trim();
-      let number = if cell.is_empty() {
-        None
-      } else {
-        let number = cell.parse::<f64>().ok().filter(|number| number.is_finite());
-        Some(number.ok_or_else(|| {
-          anyhow!("column '{}' on line {line}: '{cell}' is not a number", spec.columns[0])
-        })?)
-      };
-      rows.values[slot].push(number);
+      let number = cell.parse::<f64>().ok().filter(|number| number.is_finite());
+      if number.is_none() && !cell.is_empty() {
+        bail!("column '{}' on line {line}: '{cell}' is not a number", spec.columns[0]);
+      }
+      column.push(number);
     }
-    for (slot, indexes) in key_columns.iter().enumerate() {
-      rows.keys[slot].push(indexes.iter().map(|&index| record[index].to_owned()).collect());
+    for (column, indexes) in keys.iter_mut().zip(&key_columns) {
+      column.push(indexes.iter().map(|&index| record[index].to_owned()).collect::<Vec<_>>());
     }
-    if let (Some(index), Some(counts)) = (count_column, rows.counts.as_mut()) {
+    if let (Some((name, index)), Some(counts)) = (count, &mut counts) {
       let cell = record[index].trim();
-      counts.push(cell.parse().map_err(|_| {
-        anyhow!(
-          "column '{}' on line {line}: '{cell}' is not a sample count",
-          count.unwrap_or_default()
-        )
-      })?);
-    }
-  }
-
-  let last_line = lines.last().copied().unwrap_or(1);
-  for (spec, numbers) in values.iter().zip(&rows.values) {
-    if numbers.iter().all(Option::is_none) {
-      bail!(
-        "column '{}': no usable row up to line {last_line}; every row is blank or the file has none",
-        spec.columns[0]
+      counts.push(
+        cell
+          .parse()
+          .map_err(|_| anyhow!("column '{name}' on line {line}: '{cell}' is not a sample count"))?,
       );
     }
   }
-  let repeats = rows.keys.iter().find_map(|keys| {
-    let mut seen = HashSet::new();
-    keys.iter().position(|key| !seen.insert(key))
-  });
-  rows.single = !groupings.is_empty() && repeats.is_none();
-  if let Some(name) = count
-    && !rows.single
-  {
-    let line = repeats.map_or(1, |row| lines[row]);
+
+  if let Some(blank) = numbers.iter().position(|column| column.iter().all(Option::is_none)) {
     bail!(
-      "column '{name}': --count needs a file with one row per group in every --by, and line {line} \
-       repeats a group"
+      "column '{}': no usable row up to line {}; every row is blank or the file has none",
+      values[blank].columns[0],
+      lines.last().unwrap_or(&1)
     );
   }
-  Ok(rows)
+  let repeat = keys.iter().find_map(|column| {
+    let mut seen = HashSet::new();
+    column.iter().position(|key| !seen.insert(key))
+  });
+  let single = !groupings.is_empty() && repeat.is_none();
+  if let (Some((name, _)), false) = (count, single) {
+    bail!(
+      "column '{name}': --count needs a file with one row per group in every --by, and line {} \
+       repeats a group",
+      repeat.map_or(1, |row| lines[row])
+    );
+  }
+  Ok(Rows { values: numbers, keys, counts, len: lines.len(), single })
 }
 
 /// The percentile `fraction` of ascending values, by linear interpolation between closest ranks.
-pub(crate) fn quantile(sorted: &[f64], fraction: f64) -> f64 {
+fn quantile(sorted: &[f64], fraction: f64) -> f64 {
   let rank = (sorted.len() - 1) as f64 * fraction;
   let below = rank.floor() as usize;
   let above = (below + 1).min(sorted.len() - 1);
@@ -188,20 +172,9 @@ impl Axis {
   }
 }
 
-/// Which rows a group holds. The words for it belong to the page.
-#[derive(Debug, PartialEq)]
-pub(crate) enum GroupName {
-  /// The grouping's cells.
-  Key(Vec<String>),
-  /// Every counted row, under no split.
-  All,
-  /// The smallest groups folded together, with their number.
-  Others(usize),
-}
-
 /// One group's rows: their values ascending and where they fall on the axis.
 pub(crate) struct Group {
-  pub name: GroupName,
+  pub name: String,
   pub sorted: Vec<f64>,
   pub bins: [usize; BINS],
   pub below: usize,
@@ -209,10 +182,10 @@ pub(crate) struct Group {
 }
 
 impl Group {
-  fn new(name: GroupName, mut sorted: Vec<f64>, axis: &Axis) -> Group {
+  fn new(name: String, mut sorted: Vec<f64>, axis: &Axis) -> Group {
     sorted.sort_by(f64::total_cmp);
-    let mut group = Group { name, sorted: Vec::new(), bins: [0; BINS], below: 0, above: 0 };
-    for &value in &sorted {
+    let mut group = Group { name, sorted, bins: [0; BINS], below: 0, above: 0 };
+    for &value in &group.sorted {
       if value < axis.lo {
         group.below += 1;
       } else if value > axis.hi {
@@ -221,12 +194,16 @@ impl Group {
         group.bins[((BINS as f64 * axis.position(value)) as usize).min(BINS - 1)] += 1;
       }
     }
-    group.sorted = sorted;
     group
   }
 
   pub(crate) fn len(&self) -> usize {
     self.sorted.len()
+  }
+
+  /// The part of the group's rows that `count` rows are.
+  pub(crate) fn share(&self, count: usize) -> f64 {
+    count as f64 / self.len() as f64
   }
 
   pub(crate) fn mean(&self) -> f64 {
@@ -249,7 +226,7 @@ pub(crate) struct Distribution {
 }
 
 /// The distribution of value column `value` under no split and under each grouping.
-pub(crate) fn distribution(rows: &Rows, value: usize) -> Distribution {
+pub(crate) fn distribution(rows: &Rows, value: usize, words: Words) -> Distribution {
   let counted = rows.values[value]
     .iter()
     .enumerate()
@@ -258,58 +235,49 @@ pub(crate) fn distribution(rows: &Rows, value: usize) -> Distribution {
   let mut all = counted.iter().map(|&(_, number)| number).collect::<Vec<_>>();
   all.sort_by(f64::total_cmp);
   let axis = Axis::of(&all);
-  let mut splits = vec![vec![Group::new(GroupName::All, all.clone(), &axis)]];
-  splits.extend(rows.keys.iter().map(|keys| split(&counted, keys, &axis)));
-  Distribution {
-    total: Group::new(GroupName::All, all, &axis),
-    blank: rows.len - counted.len(),
-    axis,
-    splits,
-  }
+  let total = || Group::new(words.pick(ALL).to_owned(), all.clone(), &axis);
+  let mut splits = vec![vec![total()]];
+  splits.extend(rows.keys.iter().map(|keys| split(&counted, keys, &axis, words)));
+  Distribution { total: total(), blank: rows.len - counted.len(), axis, splits }
 }
 
 /// The groups of one grouping, largest first, ties in order of first appearance.
-fn split(counted: &[(usize, f64)], keys: &[Vec<String>], axis: &Axis) -> Vec<Group> {
-  let mut slots: HashMap<&[String], usize> = HashMap::new();
-  let mut members: Vec<(Vec<String>, Vec<f64>)> = Vec::new();
+fn split(counted: &[(usize, f64)], keys: &[Vec<String>], axis: &Axis, words: Words) -> Vec<Group> {
+  let mut slots = HashMap::new();
+  let mut members: Vec<(String, Vec<f64>)> = Vec::new();
   for &(row, number) in counted {
-    let slot = *slots.entry(keys[row].as_slice()).or_insert_with(|| {
-      members.push((keys[row].clone(), Vec::new()));
+    let slot = *slots.entry(&keys[row]).or_insert_with(|| {
+      members.push((words.key(&keys[row]), Vec::new()));
       members.len() - 1
     });
     members[slot].1.push(number);
   }
   members.sort_by_key(|(_, numbers)| Reverse(numbers.len()));
-  let others = (members.len() > MAX_GROUPS).then(|| members.split_off(MAX_GROUPS - 1));
-  let mut groups = members
-    .into_iter()
-    .map(|(key, numbers)| Group::new(GroupName::Key(key), numbers, axis))
-    .collect::<Vec<_>>();
-  if let Some(rest) = others {
-    let name = GroupName::Others(rest.len());
-    let numbers = rest.into_iter().flat_map(|(_, numbers)| numbers).collect();
-    groups.push(Group::new(name, numbers, axis));
+  if members.len() > MAX_GROUPS {
+    let rest = members.split_off(MAX_GROUPS - 1);
+    let name = words.others(rest.len());
+    members.push((name, rest.into_iter().flat_map(|(_, numbers)| numbers).collect()));
   }
-  groups
+  members.into_iter().map(|(name, numbers)| Group::new(name, numbers, axis)).collect()
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
 
-  fn specs(arguments: &[&str], parse: fn(&str) -> Spec) -> Vec<Spec> {
-    arguments.iter().map(|argument| parse(argument)).collect()
+  fn rows(text: &str, by: &[&str], count: Option<&str>) -> anyhow::Result<Rows> {
+    let by = by.iter().map(|argument| Spec::grouping(argument)).collect::<Vec<_>>();
+    read_rows(text, &[Spec::value("v")], &by, count)
   }
 
-  fn rows(text: &str, by: &[&str], count: Option<&str>) -> anyhow::Result<Rows> {
-    read_rows(text, &specs(&["v"], Spec::value), &specs(by, Spec::grouping), count)
+  fn distribution_of(text: &str, by: &[&str]) -> Distribution {
+    distribution(&rows(text, by, None).unwrap(), 0, Words::of(""))
   }
 
   #[test]
   fn counts_percentiles_and_bins_match_a_hand_derivation() {
     // Values 1..=5 under `a`, 11 under `b`, one blank. Sorted: 1 2 3 4 5 11.
-    let text = "v,g\n3,a\n1,a\n11,b\n,b\n5,a\n2,a\n4,a\n";
-    let found = distribution(&rows(text, &["g"], None).unwrap(), 0);
+    let found = distribution_of("\u{feff}v,g\n11,b\n3,a\n1,a\n,b\n5,a\n2,a\n4,a\n", &["g"]);
     assert_eq!((found.total.len(), found.blank), (6, 1));
     // Rank 5 * 0.5 = 2.5 lies between 3 and 4; rank 5 * 0.9 = 4.5 between 5 and 11.
     assert_eq!((found.total.quantile(0.5), found.total.quantile(0.9)), (3.5, 8.0));
@@ -322,10 +290,8 @@ mod tests {
     assert_eq!((found.total.below, found.total.above), (1, 1));
     let filled = (0..BINS).filter(|&bin| found.total.bins[bin] > 0).collect::<Vec<_>>();
     assert_eq!(filled, [4, 10, 15, 20]);
-    let by_g = &found.splits[1];
-    assert_eq!(by_g[0].name, GroupName::Key(vec!["a".to_owned()]));
-    assert_eq!((by_g[0].len(), by_g[0].quantile(0.5), by_g[0].below), (5, 3.0, 1));
-    assert_eq!((by_g[1].len(), by_g[1].quantile(0.5), by_g[1].above), (1, 11.0, 1));
+    let by_g = found.splits[1].iter().map(|g| (g.name.as_str(), g.len(), g.quantile(0.5), g.above));
+    assert_eq!(by_g.collect::<Vec<_>>(), [("a", 5, 3.0, 0), ("b", 1, 11.0, 1)]);
   }
 
   #[test]
@@ -335,11 +301,14 @@ mod tests {
       let value = if row % 13 == 0 { String::new() } else { (row * row % 977 + 1).to_string() };
       text.push_str(&format!("{value},f{},m{}\n", row % 3, row % 11));
     }
-    let found = distribution(&rows(&text, &["few", "many", "few+many"], None).unwrap(), 0);
+    let found = distribution_of(&text, &["few", "many", "few+many"]);
+    assert!(found.axis.log);
     assert_eq!(found.total.len() + found.blank, 400);
-    assert_eq!(found.splits.len(), 4);
-    assert_eq!(found.splits[2].len(), MAX_GROUPS);
-    assert_eq!(found.splits[2][MAX_GROUPS - 1].name, GroupName::Others(4));
+    assert_eq!(
+      found.splits.iter().map(Vec::len).collect::<Vec<_>>(),
+      [1, 3, MAX_GROUPS, MAX_GROUPS]
+    );
+    assert_eq!(found.splits[2][MAX_GROUPS - 1].name, "4 others");
     for groups in &found.splits {
       assert_eq!(groups.iter().map(Group::len).sum::<usize>(), found.total.len());
       for group in groups {
@@ -350,21 +319,20 @@ mod tests {
 
   #[test]
   fn each_refusal_names_the_column_and_the_line() {
-    let refusal = |text: &str, by: &[&str], count: Option<&str>| {
-      rows(text, by, count).err().expect("the rows are refused").to_string()
-    };
-    for (found, column, line) in [
-      (refusal("x,g\n1,a\n", &["g"], None), "'v'", "line 1"),
-      (refusal("v,g\n1,a\n", &["g+h"], None), "'h'", "line 1"),
-      (refusal("v,g\n1,a\n", &["g"], Some("n")), "'n'", "line 1"),
-      (refusal("v,g\n1,a\n\"two\nlines\",b\n", &["g"], None), "'v'", "line 3"),
-      (refusal("v,g\nNaN,a\n", &["g"], None), "'v'", "line 2"),
-      (refusal("v,g\n", &["g"], None), "'v'", "line 1"),
-      (refusal("v,g\n,a\n,b\n", &["g"], None), "'v'", "line 3"),
-      (refusal("v,g,n\n1,a,3\n2,a,4\n", &["g"], Some("n")), "'n'", "line 3"),
-      (refusal("v,g,n\n1,a,many\n", &["g"], Some("n")), "'n'", "line 2"),
+    for (text, by, count, column, line) in [
+      ("x,g\n1,a\n", "g", None, "'v'", "line 1"),
+      ("v,v,g\n1,1,a\n", "g", None, "'v' appears twice", "line 1"),
+      ("v,g\n1,a\n", "g+h", None, "'h'", "line 1"),
+      ("v,g\n1,a\n", "g", Some("n"), "'n'", "line 1"),
+      ("v,g\n1,a\n\"two\nlines\",b\n", "g", None, "'v'", "line 3"),
+      ("v,g\nNaN,a\n", "g", None, "'v'", "line 2"),
+      ("v,g\n", "g", None, "'v'", "line 1"),
+      ("v,g\n,a\n,b\n", "g", None, "'v'", "line 3"),
+      ("v,g,n\n1,a,3\n2,a,4\n", "g", Some("n"), "'n'", "line 3"),
+      ("v,g,n\n1,a,many\n", "g", Some("n"), "'n'", "line 2"),
     ] {
-      assert!(found.contains(column) && found.contains(line), "{column} {line}: {found}");
+      let refusal = rows(text, &[by], count).err().expect("the rows are refused").to_string();
+      assert!(refusal.contains(column) && refusal.contains(line), "{column} {line}: {refusal}");
     }
   }
 }

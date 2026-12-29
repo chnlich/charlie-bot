@@ -1,7 +1,9 @@
 //! This module provides string methods on Unicode text. They are `isalnum`, `isdigit`, the decimal value of a
 //! decimal digit, the value of a hex digit, `isspace`, `strip()`, `split()` with its single-space collapse, the
-//! first-n and from-n slices, the code point count, and the newline translation of a text-mode read.
+//! first-n and from-n slices, the code point count, the newline translation of a text-mode read, and the comma
+//! groups of a whole number.
 
+use std::fmt::Display;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -233,6 +235,18 @@ pub fn slice_from(text: &str, skip: usize) -> String {
 /// The code point count of a string.
 pub fn code_point_len(text: &str) -> usize {
   text.chars().count()
+}
+
+/// A whole number with a comma before each group of three digits.
+pub fn group_thousands(number: impl Display) -> String {
+  let mut text = number.to_string();
+  let first_digit = usize::from(text.starts_with('-'));
+  let mut comma = text.len();
+  while comma > first_digit + 3 {
+    comma -= 3;
+    text.insert(comma, ',');
+  }
+  text
 }
 
 #[cfg(test)]

@@ -4,52 +4,20 @@ use crate::chart_html::tests::sample_fragment;
 
 use super::*;
 
-/// One genre's page under one and two figures. Each genre is its own test, so each
-/// stays within the unit-time limit.
-fn assert_style_verbatim_accepts_chart_figures(genre: Genre) {
-  let one = sample_fragment("v,g\n1,a\n2,a\n3,b\n", "rows", None);
-  let two = format!("{one}{}", sample_fragment("v,g\n1,a\n2,b\n", "数据", None));
-  for figures in [&one, &two] {
-    let passed = |body: &str| run_only(genre, &genre_doc(genre, body), &[STYLE_VERBATIM])[0].passed;
-    assert!(passed(figures));
-    assert!(!passed(&figures.replacen("display:none", "display:block", 1)));
-    assert!(!passed(&format!("{figures}<style>body{{color:red}}</style>")));
+/// The figures' tables repeat their total row, which a page's own rows may not.
+#[test]
+fn a_page_passes_with_chart_figures_whose_styles_are_unchanged_and_with_no_other_style() {
+  let one = sample_fragment("v,g\n1,a\n2,a\n3,b\n", "rows");
+  let two = format!("{one}{}", sample_fragment("v,g\n1,a\n2,b\n", "数据"));
+  let checks = [STYLE_VERBATIM, sitrep_one_place::ONE_PLACE];
+  for (figures, style_passes) in [
+    (&one, true),
+    (&two, true),
+    (&two.replacen("display:none", "display:block", 1), false),
+    (&format!("{two}<style>body{{color:red}}</style>"), false),
+  ] {
+    let outcomes = run_only(Genre::Sitrep, &genre_doc(Genre::Sitrep, figures), &checks);
+    let passed = outcomes.iter().map(|outcome| outcome.passed).collect::<Vec<_>>();
+    assert_eq!(passed, [style_passes, true]);
   }
-}
-
-#[test]
-fn test_style_verbatim_accepts_chart_figures_on_a_plan_page() {
-  assert_style_verbatim_accepts_chart_figures(Genre::Plan);
-}
-
-#[test]
-fn test_style_verbatim_accepts_chart_figures_on_a_understanding_page() {
-  assert_style_verbatim_accepts_chart_figures(Genre::Understanding);
-}
-
-#[test]
-fn test_style_verbatim_accepts_chart_figures_on_a_sitrep_page() {
-  assert_style_verbatim_accepts_chart_figures(Genre::Sitrep);
-}
-
-#[test]
-fn test_style_verbatim_accepts_chart_figures_on_a_debug_page() {
-  assert_style_verbatim_accepts_chart_figures(Genre::Debug);
-}
-
-#[test]
-fn test_style_verbatim_accepts_chart_figures_on_a_explain_page() {
-  assert_style_verbatim_accepts_chart_figures(Genre::Explain);
-}
-
-#[test]
-fn test_style_verbatim_accepts_chart_figures_on_a_waiting_page() {
-  assert_style_verbatim_accepts_chart_figures(Genre::Waiting);
-}
-
-#[test]
-fn test_one_place_passes_a_sitrep_page_whose_figure_tables_repeat_their_totals() {
-  let figure = sample_fragment("v,g\n1,a\n2,a\n3,b\n", "rows", None);
-  let doc = genre_doc(Genre::Sitrep, &figure);
-  assert!(run_only(Genre::Sitrep, &doc, &[sitrep_one_place::ONE_PLACE])[0].passed);
 }

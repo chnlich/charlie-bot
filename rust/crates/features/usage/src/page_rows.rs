@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::str_methods;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::usage::{
   SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS, UsageSource,
@@ -283,16 +284,7 @@ pub(crate) fn group_thousands(value: Count) -> String {
     Count::Int(number) => number,
     Count::Real(number) => number as i64,
   };
-  let digits = whole.unsigned_abs().to_string();
-  let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
-  let indexed_digits = digits.chars().enumerate();
-  for (index, digit) in indexed_digits {
-    if index > 0 && (digits.len() - index).is_multiple_of(3) {
-      grouped.push(',');
-    }
-    grouped.push(digit);
-  }
-  if whole < 0 { format!("-{grouped}") } else { grouped }
+  str_methods::group_thousands(whole)
 }
 
 /// The count as a JSON number keeping its variant: an integer stays an integer, a real prints with its decimal

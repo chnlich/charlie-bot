@@ -8,6 +8,7 @@
 use std::cmp::Ordering;
 
 use charliebot_core::instance_zone;
+use charliebot_core::str_methods::group_thousands;
 use charliebot_html::{EscapeContext, escape};
 use charliebot_services::FeatureContext;
 use charliebot_services::templating::TemplateValue;
@@ -500,18 +501,6 @@ fn credits_text(balance: Option<&Value>) -> String {
     Some(value) => group_thousands(js_round(value)),
     None => "—".to_string(),
   }
-}
-
-fn group_thousands(value: i64) -> String {
-  let digits = value.unsigned_abs().to_string();
-  let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
-  for (index, digit) in digits.chars().enumerate() {
-    if index > 0 && (digits.len() - index).is_multiple_of(3) {
-      grouped.push(',');
-    }
-    grouped.push(digit);
-  }
-  if value < 0 { format!("-{grouped}") } else { grouped }
 }
 
 /// `Math.round`: a half rounds up, so 2.5 is 3.

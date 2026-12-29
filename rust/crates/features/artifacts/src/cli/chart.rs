@@ -39,11 +39,7 @@ pub(super) fn run(args: &ChartArgs) -> Result<String, CliExit> {
   let shown = args.rows.display();
   let source = fs::read_to_string(&args.rows)
     .map_err(|error| CliExit::error(format!("could not read {shown}: {error}")))?;
-  let file_name = args
-    .rows
-    .file_name()
-    .ok_or_else(|| CliExit::error(format!("{shown} names no file")))?
-    .to_string_lossy();
+  let file_name = args.rows.file_name().expect("a file that was read has a name").to_string_lossy();
   let values = args.value.iter().map(|argument| Spec::value(argument)).collect::<Vec<_>>();
   let groupings = args.by.iter().map(|argument| Spec::grouping(argument)).collect::<Vec<_>>();
   let rows = chart_stats::read_rows(&source, &values, &groupings, args.count.as_deref())

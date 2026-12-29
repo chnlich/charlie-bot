@@ -9,6 +9,7 @@
 use std::fs;
 use std::time::{Duration, Instant};
 
+use charliebot_core::config::{PoolBilling, PoolConfig, PoolMember, PoolRule};
 use charliebot_core::event_types;
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType};
@@ -314,6 +315,67 @@ async fn a_user_switch_into_the_pool_keeps_the_plain_reset_note() -> anyhow::Res
   assert!(prompt.starts_with(&format!("{plain}\n\n")), "{prompt}");
   let previous_dir = stack.store().run_dir(&manager_id, &first_run);
   assert!(!prompt.contains(&previous_dir.display().to_string()), "{prompt}");
+  Ok(())
+}
+
+/// A user switch from an option to a pool that lists a same-conversation option first: the next turn resumes the held
+/// conversation on that option.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_user_switch_to_the_same_conversation_on_another_credential_resumes_it()
+-> anyhow::Result<()> {
+  const OWN: &str = "own-credential";
+  const OWN_POOL: &str = "own-pool";
+  let scripts = Scripts::new(vec![result_script("started"), result_script("continued")]);
+  let member = |id: &str, credential: &str| {
+    let mut option = scripts.option(id, BACKEND_TYPE);
+    option.model = format!("{BACKEND_ID}-model");
+    option.billing = Some(PoolBilling::Subscription);
+    option.type_fields.insert("credential".into(), credential.into());
+    option
+  };
+  let pool = PoolConfig {
+    fallback: Vec::new(),
+    id: OWN_POOL.to_string(),
+    label: "Own".to_string(),
+    rule: PoolRule::Priority,
+    members: vec![PoolMember { backend: OWN.to_string() }],
+    visible: true,
+  };
+  let stack = Stack::start_with_auto(
+    vec![member(BACKEND_ID, "synthetic-key-a"), member(OWN, "synthetic-key-b")],
+    vec![BACKEND_ID.to_string()],
+    pool,
+  )
+  .await?;
+  stack.write_access_key()?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, Some(manager_task())).await?;
+  let (first_run, _) = run_turn(&stack, &manager.id, "start the work", &[]).await?;
+  let first_hash = saved_prompt(&stack, &manager.id, &first_run)?["prompt_hash"]
+    .as_str()
+    .expect("a hash")
+    .to_string();
+  hold_native_anchor(&stack, &manager.id, &first_hash, BACKEND_ID)?;
+  stack.store().switch_backend(&manager.id, OWN_POOL).await?;
+  stack
+    .store()
+    .persist_and_broadcast(
+      &manager.id,
+      json!({"type": event_types::BACKEND_SWITCHED, "from": BACKEND_ID, "to": OWN_POOL}),
+    )
+    .await?;
+
+  let (run_id, prompt) =
+    run_turn(&stack, &manager.id, "continue the work", std::slice::from_ref(&first_run)).await?;
+
+  assert!(!prompt.contains("Context reset") && !prompt.contains("Handoff summary"), "{prompt}");
+  let builds = scripts.builds();
+  assert_eq!(builds[1].launch.extra_flags, ["--resume", "native-old"]);
+  let run = stack.run_records(&manager.id)?.into_iter().find(|run| run.id == run_id);
+  assert_eq!(run.expect("the turn's run").backend.as_deref(), Some(OWN));
+  let meta = stack.store().read_metadata_fresh(&manager.id)?.expect("the manager is recorded");
+  assert_eq!(meta.native_backend.as_deref(), Some(OWN));
+  assert_eq!(meta.cc_session_id.as_deref(), Some("native-old"));
   Ok(())
 }
 

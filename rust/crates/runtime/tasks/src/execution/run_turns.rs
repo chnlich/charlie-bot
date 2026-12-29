@@ -96,6 +96,7 @@ impl TaskExecutionAdapter {
       wake_meta.native_backend.as_deref(),
       wake_meta.native_model.as_deref(),
       &prompt_hash,
+      cfg,
       option,
       reloads_instructions,
     );
@@ -111,7 +112,8 @@ impl TaskExecutionAdapter {
     let FallbackPrompt { model_note, switched } =
       self.fallback_prompt(&wake_meta, run, &option.id)?;
     timer.step("fallback_prompt");
-    if let Some((previous, reason)) = switched {
+    // A turn that continues its conversation carries no handoff: the conversation already holds that work.
+    if let Some((previous, reason)) = switched.filter(|_| fresh_native) {
       let source = if run.retry_of_run_id.is_some() {
         HandoffSource::ManagerRun { run: &previous }
       } else {
@@ -119,7 +121,8 @@ impl TaskExecutionAdapter {
       };
       let handoff = crate::handoff::handoff(&self.features, &wake_meta, source, &reason)?;
       prompt = format!("{}\n\n{prompt}", handoff.note);
-    } else if let Some((previous, reason)) = auto_switch_source(&self.features, meta, run, option)?
+    } else if let Some((previous, reason)) =
+      auto_switch_source(&self.features, meta, run, option)?.filter(|_| fresh_native)
     {
       let handoff = crate::handoff::handoff(
         &self.features,
@@ -128,10 +131,11 @@ impl TaskExecutionAdapter {
         &reason,
       )?;
       prompt = format!("{}\n\n{prompt}", handoff.note);
-    } else if let Some(note) = self.turn_start_note(&wake_meta, run).await? {
+    } else if let Some(note) = self.turn_start_note(&wake_meta, run).await?.filter(|_| fresh_native)
+    {
       prompt = format!("{note}\n\n{prompt}");
     } else if fresh_native && wake_meta.cc_session_id.is_some() {
-      let reason = manager_continuation::reset_reason(&wake_meta, option);
+      let reason = manager_continuation::reset_reason(cfg, &wake_meta, option);
       let note = match previous_launched_manager_run(&self.features, &wake_meta.id, run_id)? {
         Some(previous)
           if manager_continuation::carries_handoff_summary(
@@ -186,8 +190,8 @@ impl TaskExecutionAdapter {
     let spawn_features = Arc::clone(&self.features);
     let spawn_meta = meta.clone();
     let spawn_snapshot_hash = prompt_hash;
-    let spawn_backend = option.id.clone();
-    let spawn_model = option.model.clone();
+    let spawn_cfg = Arc::new(cfg.clone());
+    let spawn_option = option.clone();
     let spawn_session = session_id.to_string();
     let spawn_run = run_id.to_string();
     let spawn_timer = timer.clone();
@@ -196,8 +200,8 @@ impl TaskExecutionAdapter {
       let features = Arc::clone(&spawn_features);
       let meta = spawn_meta.clone();
       let prompt_hash = spawn_snapshot_hash.clone();
-      let backend = spawn_backend.clone();
-      let model = spawn_model.clone();
+      let cfg = Arc::clone(&spawn_cfg);
+      let option = spawn_option.clone();
       let session_id = spawn_session.clone();
       let run_id = spawn_run.clone();
       Box::pin(async move {
@@ -209,9 +213,9 @@ impl TaskExecutionAdapter {
           .record_native_anchor_with_reset(
             &session_id,
             &prompt_hash,
-            &backend,
-            Some(&model),
-            !native_anchor_matches(&meta, &prompt_hash, &backend, &model, reloads_instructions),
+            &option.id,
+            Some(&option.model),
+            !native_anchor_matches(&meta, &prompt_hash, &cfg, &option, reloads_instructions),
           )
           .await?;
         Ok(())
@@ -714,12 +718,14 @@ impl TaskExecutionAdapter {
       .hooks
       .backend_type_of(&option.backend_type)
       .is_some_and(|registration| registration.traits.worker_resume_reloads_instructions);
+    let cfg = self.features.config.get()?;
     let matched = native_continuation_matches(
       previous.native_session_id.as_deref(),
       prior_hash.as_deref(),
       previous.backend.as_deref(),
       previous.model.as_deref(),
       &snapshot.prompt_hash(),
+      &cfg,
       option,
       // A worker's instructions reach some backends through a channel that a resumed conversation does not reload
       // (Codex takes them as a `--profile`), so there a changed prompt hash starts a follow-up run fresh.
@@ -734,7 +740,7 @@ impl TaskExecutionAdapter {
       _ if snapshot_missing => {
         Some(session_anchors::PROMPT_SNAPSHOT_MISSING_RESET_REASON.to_string())
       }
-      None => Some(unresumed_reason(&previous, option)),
+      None => Some(unresumed_reason(&cfg, &previous, option)),
       // The transcript of a reopened or waiting worker may have left this host, which the resume cannot read.
       Some(id) if (reopened || wake) && !self.native_conversation_held(option, id)? => {
         Some(session_anchors::CONVERSATION_MISSING_RESET_REASON.to_string())
@@ -890,8 +896,14 @@ fn is_round_wake(session_id: &str, run: &RunRecord) -> bool {
 }
 
 /// Why a previous run's conversation does not resume, in the words the run's handoff states.
-fn unresumed_reason(previous: &RunRecord, option: &BackendOption) -> String {
-  if let Some(backend) = previous.backend.as_deref().filter(|backend| *backend != option.id) {
+fn unresumed_reason(
+  cfg: &CharlieBotConfig,
+  previous: &RunRecord,
+  option: &BackendOption,
+) -> String {
+  if let Some(backend) =
+    previous.backend.as_deref().filter(|backend| !backend_holds_conversation(cfg, backend, option))
+  {
     return session_anchors::backend_switch_reset_reason(backend, &option.id);
   }
   if let Some(model) = previous.model.as_deref().filter(|model| *model != option.model) {

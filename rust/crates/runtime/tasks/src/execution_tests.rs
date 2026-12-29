@@ -63,6 +63,21 @@ fn manager_native_continuation_requires_anchor_backend_and_model_match() {
     type_fields: Default::default(),
     visible: true,
   };
+  // Entries that differ from `option` in one thing each, and one that differs only in what keeps the conversation.
+  let entry = |id: &str, fields: &[(&str, &str)]| {
+    let mut entry = BackendOption { id: id.to_string(), label: id.to_string(), ..option.clone() };
+    for (key, value) in fields {
+      entry.type_fields.insert((*key).into(), (*value).into());
+    }
+    entry
+  };
+  let mut cfg = charliebot_core::test_support::synthetic_config("/synthetic/home");
+  cfg.backends.options = vec![
+    entry("synthetic-other-key", &[("credential", "synthetic-key")]),
+    entry("synthetic-other-endpoint", &[("api_base", "http://other.invalid")]),
+    entry("synthetic-backend-on-another-login", &[("account", "other-login")]),
+    BackendOption { model: "other-model".to_string(), ..entry("synthetic-other-model", &[]) },
+  ];
   let matches = |held: Option<&str>, hash: &str, backend: &str, model: &str, reloads: bool| {
     native_continuation_matches(
       held,
@@ -70,6 +85,7 @@ fn manager_native_continuation_requires_anchor_backend_and_model_match() {
       Some(backend),
       Some(model),
       "snapshot-hash",
+      &cfg,
       &option,
       reloads,
     )
@@ -81,8 +97,13 @@ fn manager_native_continuation_requires_anchor_backend_and_model_match() {
     assert!(!matches(held, "snapshot-hash", "other-backend", model, reloads));
     assert!(!matches(held, "snapshot-hash", backend, "other-model", reloads));
   }
-  // An option on another Codex login is another backend id with the same model, so its run does not resume the thread.
-  assert!(!matches(held, "snapshot-hash", "synthetic-backend-on-another-login", model, true));
+  assert!(matches(held, "snapshot-hash", "synthetic-other-key", model, true));
+  // Another endpoint, account login or model holds another conversation.
+  for other in
+    ["synthetic-other-endpoint", "synthetic-backend-on-another-login", "synthetic-other-model"]
+  {
+    assert!(!matches(held, "snapshot-hash", other, model, true), "{other}");
+  }
   assert!(matches(held, "old-hash", backend, model, true));
   assert!(!matches(held, "old-hash", backend, model, false));
   assert!(native_continuation_matches(
@@ -91,6 +112,7 @@ fn manager_native_continuation_requires_anchor_backend_and_model_match() {
     Some(backend),
     Some(model),
     "snapshot-hash",
+    &cfg,
     &option,
     true
   ));
@@ -100,6 +122,7 @@ fn manager_native_continuation_requires_anchor_backend_and_model_match() {
     Some(backend),
     Some(model),
     "snapshot-hash",
+    &cfg,
     &option,
     false
   ));

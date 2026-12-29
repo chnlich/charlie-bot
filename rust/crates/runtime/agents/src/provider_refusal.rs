@@ -59,6 +59,8 @@ pub const QUOTA_ERROR_PATTERNS: &[&str] = &[
   "rate limit",
   "usage limit",
   "budget has been exceeded",
+  // The gateway's spent user budget, `ExceededBudget: ... over budget`, which can arrive with status 400 or 422.
+  "exceededbudget:",
   "hit your spend cap",
   "reached free model rate limit",
   "quota reached",
@@ -489,6 +491,18 @@ mod tests {
       "Your workspace is out of credits. Ask your workspace owner to refill in order to continue.",
     ] {
       assert_eq!(classify(text, None, now()).failure, MemberFailure::Quota, "{text}");
+    }
+  }
+
+  #[test]
+  fn a_spent_gateway_budget_sorts_as_quota_at_any_status() {
+    for text in [
+      "API Error: Request rejected (429) · ExceededBudget: User=synthetic over budget. Spend=100.0275, Budget=100.0",
+      "Budget has been exceeded! Current cost: 100.2, Max budget: 100.0",
+      "API Error: 400 ExceededBudget: User=synthetic over budget. Spend=100.0275, Budget=100.0",
+      "API Error: 422 ExceededBudget: User=synthetic over budget. Spend=100.0275, Budget=100.0",
+    ] {
+      assert_eq!(classify_failure(text, None), MemberFailure::Quota, "{text}");
     }
   }
 

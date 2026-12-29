@@ -69,10 +69,6 @@ pub const CREDENTIALS_PREFIX: &str = "credentials: ";
 /// this name instead of each spelling it.
 pub const API_BASE_KEY: &str = "api_base";
 
-/// The `credential` key of a `backends.options[]` entry: the `credentials.yaml` section whose `api_key` authenticates
-/// the entry. The option schemas and the CLI's readers import this name instead of each spelling it.
-pub const CREDENTIAL_KEY: &str = "credential";
-
 /// The `context_window` key of a `backends.options[]` entry: the declared window in tokens. The option schemas and
 /// the CLI's reviewer import this name instead of each spelling it.
 pub const CONTEXT_WINDOW_KEY: &str = "context_window";
@@ -453,9 +449,9 @@ pub struct RoutingConfig {
 mod option;
 pub use option::{
   BACKENDS_CALLS_KEY, BACKENDS_KEY, BACKENDS_OPTIONS_KEY, BACKENDS_POOLS_KEY, BACKENDS_ROUTING_KEY,
-  BackendOption, OPTION_BILLING_KEY, OPTION_ID_KEY, OPTION_LABEL_KEY, OPTION_MODEL_KEY,
-  OPTION_PROMPT_OVERLAY_KEY, OPTION_TYPE_KEY, OPTION_VISIBLE_KEY, POOL_MEMBERS_KEY, POOL_RULE_KEY,
-  PoolBilling, SESSION_CALL_TARGET,
+  BackendOption, CREDENTIAL_KEY, OPTION_BILLING_KEY, OPTION_ID_KEY, OPTION_LABEL_KEY,
+  OPTION_MODEL_KEY, OPTION_PROMPT_OVERLAY_KEY, OPTION_TYPE_KEY, OPTION_VISIBLE_KEY,
+  POOL_MEMBERS_KEY, POOL_RULE_KEY, PoolBilling, SESSION_CALL_TARGET,
 };
 mod pool;
 pub use pool::{PoolConfig, PoolMember, PoolRule};

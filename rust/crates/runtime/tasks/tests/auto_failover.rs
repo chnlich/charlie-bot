@@ -31,7 +31,7 @@ use charliebot_tasks::master_run::{
 };
 use charliebot_tasks::prompts::HANDOFF_NOTE_FILENAME;
 use charliebot_tasks::test_support::recovery_support::{
-  BACKEND_TYPE, Stack, script_option, settle_until, synthetic_run,
+  BACKEND_TYPE, Scripts, Stack, script_option, settle_until, synthetic_run,
 };
 use serde_json::{Map, Value, json};
 
@@ -304,6 +304,57 @@ async fn a_quota_end_continues_the_turn_on_the_next_member_with_the_switch_note(
   assert!(prompt.contains("- $ Read "), "{prompt}");
   assert!(prompt.contains("in progress: $ Bash cargo test -p cron (no result yet)"), "{prompt}");
   assert!(prompt.contains("files: /synthetic/src/main.rs"), "{prompt}");
+  Ok(())
+}
+
+/// Two members that differ only in their credential hold one conversation: the retry resumes it, and its input is the
+/// turn's own input with no handoff summary and no reset note.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_spent_budget_moves_to_the_other_credential_with_the_conversation_intact()
+-> anyhow::Result<()> {
+  const NATIVE_ID: &str = "synthetic-native-session";
+  let init = json!({"type":"system","subtype":"init","session_id":NATIVE_ID});
+  let spent = json!({"type":"result","subtype":"error","is_error":true,"result":
+    "API Error: Request rejected (429) · ExceededBudget: User=synthetic over budget. Spend=100.0275, Budget=100.0"});
+  let scripts = Scripts::new(vec![
+    scripted_process(&[init.clone(), spent], 1),
+    scripted_process(&[init, json!({"type":"result","subtype":"success","result":"continued"})], 0),
+  ]);
+  let member = |id: &str, credential: &str| {
+    let mut option = scripts.option(id, BACKEND_TYPE);
+    option.model = "synthetic-model".to_string();
+    option.billing = Some(PoolBilling::Subscription);
+    option.type_fields.insert("credential".into(), credential.into());
+    option
+  };
+  let stack = Stack::start_with_auto(
+    vec![member(MEMBER_A, "synthetic-key-a"), member(MEMBER_B, "synthetic-key-b")],
+    Vec::new(),
+    auto_set(),
+  )
+  .await?;
+  stack.write_access_key()?;
+  let session = auto_session(&stack, "auto-credential-failover").await?;
+  dispatch_turn(&stack, &session.id).await?;
+  wait_for_retry_launch(&stack, &session.id).await?;
+  let runs = settle(&stack, &session.id).await?;
+
+  assert_eq!(runs.len(), 2, "the turn continued as one retry run: {runs:?}");
+  let retry = retry_of(&runs, original_run(&runs));
+  assert_eq!(retry.backend.as_deref(), Some(MEMBER_B));
+  assert_eq!(quota_failovers(&stack, &session.id)?.len(), 1, "the chat records the switch");
+  let builds = scripts.builds();
+  assert_eq!(builds.len(), 2);
+  assert_eq!(builds[1].launch.extra_flags, ["--resume", NATIVE_ID]);
+  let prompt = std::fs::read_to_string(
+    stack.store().run_dir(&session.id, &retry.id).join(LAUNCH_TEXT_FILENAME),
+  )?;
+  assert!(!prompt.contains("Handoff summary") && !prompt.contains("Context reset"), "{prompt}");
+  assert!(prompt.contains("fix the failing test"), "{prompt}");
+  let stored = stack.store().read_metadata_fresh(&session.id)?.expect("the session is recorded");
+  assert_eq!(stored.native_backend.as_deref(), Some(MEMBER_B));
+  assert_eq!(stored.cc_session_id.as_deref(), Some(NATIVE_ID));
   Ok(())
 }
 

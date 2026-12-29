@@ -14,22 +14,31 @@ use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use charliebot_store::run_records::RunRecord;
 use serde_json::Value;
 
+use super::wake::backend_holds_conversation;
 use crate::prompts::{self, PromptSnapshot, SnapshotChange};
 use crate::session_anchors;
 
 /// The backend that produced the held conversation when a turn on `option` replaces it. `None` when no backend was
-/// recorded or the conversation is held on `option`'s backend.
+/// recorded or the conversation can continue on `option`.
 fn replaced_native_backend<'a>(
+  cfg: &CharlieBotConfig,
   meta: &'a SessionMetadata,
   option: &BackendOption,
 ) -> Option<&'a str> {
-  meta.native_backend.as_deref().filter(|backend| !backend.is_empty() && *backend != option.id)
+  meta
+    .native_backend
+    .as_deref()
+    .filter(|backend| !backend.is_empty() && !backend_holds_conversation(cfg, backend, option))
 }
 
 /// Why a manager turn that holds a native conversation starts a fresh one: the backend changed, the model changed, or
 /// the instructions changed on a backend whose resumed conversation keeps its first instruction text.
-pub(super) fn reset_reason(meta: &SessionMetadata, option: &BackendOption) -> String {
-  if let Some(previous) = replaced_native_backend(meta, option) {
+pub(super) fn reset_reason(
+  cfg: &CharlieBotConfig,
+  meta: &SessionMetadata,
+  option: &BackendOption,
+) -> String {
+  if let Some(previous) = replaced_native_backend(cfg, meta, option) {
     return session_anchors::backend_switch_reset_reason(previous, &option.id);
   }
   match meta.native_model.as_deref().filter(|model| !model.is_empty() && *model != option.model) {
@@ -48,7 +57,9 @@ pub(super) fn carries_handoff_summary(
   option: &BackendOption,
   previous: &RunRecord,
 ) -> anyhow::Result<bool> {
-  if replaced_native_backend(meta, option).is_none() || cfg.backends.pool(&meta.backend).is_none() {
+  if replaced_native_backend(cfg, meta, option).is_none()
+    || cfg.backends.pool(&meta.backend).is_none()
+  {
     return Ok(false);
   }
   let started_at = previous.started_at.context("the previous manager turn has no start time")?;

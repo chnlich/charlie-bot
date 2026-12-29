@@ -5,10 +5,11 @@
 //! A *verdict* is a result whose outcome is `passed`, `passed_partial` (the run passed but left selected targets out,
 //! which `not_run` names), `empty`, `failed_real` or `failed_flaky_or_base_red`. It is kept
 //! in the session directory under the change's git patch-id, so a rebased or re-messaged head reuses it. Any other
-//! result (`not_ready`, `timed_out`, `error`) is not final: the next asker runs the script again. Only `failed_real`
-//! refuses a landing: a test that failed twice on the head and passed on the merge base. A landing with no verdict goes
-//! on, since main's integration jobs still precede a release. Each queued landing of a declaring base appends one line
-//! to `selected-integration-history.jsonl` in the session directory.
+//! result (`not_ready`, `timed_out`, `error`) is not final: the next asker runs the script again. A script that exits 0
+//! and writes no result file ended `not_ready`; with any other exit status, a missing result file is an `error`. Only
+//! `failed_real` refuses a landing: a test that failed twice on the head and passed on the merge base. A landing with no
+//! verdict goes on, since main's integration jobs still precede a release. Each queued landing of a declaring base
+//! appends one line to `selected-integration-history.jsonl` in the session directory.
 //!
 //! The run works in a detached checkout of the head, never in the task's worktree. The checkouts are *slots* of a pool
 //! that the sessions of one repository share, because the build host keeps one remote tree per local path: a slot stays
@@ -24,7 +25,7 @@ use std::io::{ErrorKind, Write as _};
 use std::os::fd::{AsRawFd as _, BorrowedFd};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
@@ -158,7 +159,12 @@ pub(super) async fn cached_verdict(target: &Target) -> Option<RunResult> {
 /// The result of the change: its verdict, or how a run made here ended without one. A run that fails to start or to
 /// report is `error`. Dropping the future stops the run.
 pub(super) async fn settle(target: &Target) -> RunResult {
-  match run_once(target, "node", RUN_BUDGET).await {
+  settle_with(target, "node").await
+}
+
+/// `settle`, with `program` running the script.
+async fn settle_with(target: &Target, program: &str) -> RunResult {
+  match run_once(target, program, RUN_BUDGET).await {
     Ok(Some(result)) => result,
     Ok(None) => RunResult::not_ready(),
     Err(error) => {
@@ -227,7 +233,8 @@ fn read_result(path: &Path) -> anyhow::Result<Option<RunResult>> {
 }
 
 /// The change's verdict, from an earlier run or from a run made here once no other run of the session is in flight; a
-/// run made here can also end without one. `None` when `budget` ends first.
+/// run made here can also end without one. `None` when `budget` ends first or the script leaves the run `not_ready`
+/// without a result file.
 async fn run_once(
   target: &Target,
   program: &str,
@@ -275,13 +282,19 @@ async fn run_once(
     path
   });
   let script = Script { tree: &tree, base_tree: base_tree.as_deref(), result_path: &result_path };
-  if !run_script(target, program, &script, remaining, locks).await? {
+  let Some(status) = run_script(target, program, &script, remaining, locks).await? else {
     return Ok(None);
-  }
+  };
   let log = target.session_dir.join(LOG_NAME);
-  let result = read_result(&result_path)?.with_context(|| {
-    format!("{SCRIPT} ended without writing {}: {}", result_path.display(), log_tail(&log))
-  })?;
+  let Some(result) = read_result(&result_path)? else {
+    anyhow::ensure!(
+      status.success(),
+      "{SCRIPT} ended without writing {}: {}",
+      result_path.display(),
+      log_tail(&log)
+    );
+    return Ok(None);
+  };
   if result.outcome == "error" {
     tracing::warn!(target: "charliebot_tasks", sha = %target.sha, log = %log.display(),
       error = %log_tail(&log), "selected_integration_error");
@@ -446,15 +459,15 @@ fn stop(mut child: Child, locks: Vec<File>, grace: Duration) {
   });
 }
 
-/// Runs the script in its tree. `false` when it outlived its own limit and was stopped, with every process it started.
-/// Its exit status is not read: the result file states the outcome.
+/// Runs the script in its tree and returns its exit status, or `None` when it outlived its own limit and was stopped,
+/// with every process it started.
 async fn run_script(
   target: &Target,
   program: &str,
   script: &Script<'_>,
   timeout_secs: u64,
   locks: Vec<File>,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<Option<ExitStatus>> {
   let log_path = target.session_dir.join(LOG_NAME);
   let log = File::create(&log_path).with_context(|| log_path.display().to_string())?;
   let mut command = std::process::Command::new(program);
@@ -489,15 +502,15 @@ async fn run_script(
   let mut running = Running { child: Some(child), locks };
   let limit = Duration::from_secs(timeout_secs) + KILL_GRACE;
   let Some(child) = running.child.as_mut() else {
-    return Ok(false);
+    return Ok(None);
   };
   match tokio::time::timeout(limit, child.wait()).await {
     Ok(status) => {
-      status.with_context(|| format!("waiting for {SCRIPT}"))?;
+      let status = status.with_context(|| format!("waiting for {SCRIPT}"))?;
       running.child = None;
-      Ok(true)
+      Ok(Some(status))
     }
-    Err(_) => Ok(false),
+    Err(_) => Ok(None),
   }
 }
 
@@ -698,6 +711,29 @@ mod tests {
       assert_eq!(lines(&target.session_dir.join(LOG_NAME)), [said]);
       assert_eq!(lines(&target.session_dir.join(ERROR_LOG_NAME)), ["tree is locked"]);
     }
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn a_missing_result_file_is_not_ready_after_exit_0_and_an_error_otherwise() {
+    let root = tempfile::tempdir().unwrap();
+    let target = target(root.path());
+    let runs = root.path().join("runs");
+    let error_log = target.session_dir.join(ERROR_LOG_NAME);
+    fs::create_dir_all(&target.session_dir).unwrap();
+    fs::write(&error_log, "an earlier error\n").unwrap();
+    let body = |status: u8| format!("echo run >>'{}'; exit {status}", runs.display());
+
+    let yields = stub(root.path(), &body(0), "passed");
+    for run in 1..=2 {
+      assert_eq!(settle_with(&target, &yields).await.outcome, "not_ready");
+      assert_eq!(lines(&runs).len(), run);
+      assert_eq!(lines(&error_log), ["an earlier error"]);
+    }
+
+    let fails = stub(root.path(), &body(2), "passed");
+    assert_eq!(settle_with(&target, &fails).await.outcome, "error");
+    assert!(fs::read_to_string(&error_log).unwrap().contains("ended without writing"));
   }
 
   #[tokio::test]

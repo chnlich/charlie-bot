@@ -207,6 +207,7 @@ fn draft(args: &DraftArgs, host: &LazyHost) -> Result<(), CliExit> {
       replaces: args.replaces.as_deref(),
       answers: answers.as_deref(),
       asked_by: args.asked_by,
+      operator_only: None,
     },
     |host| draft_recipients::recipients(host, &people),
   )

@@ -1,8 +1,9 @@
 //! The GitHub draft platform: the server calls the REST API with the operator's own token.
 //!
 //! The token command comes from the core config's `github.user_token_command`, so no repository content names the
-//! operator's host. A pull request opens with `draft: true`. A comment goes to the issues comments endpoint. The
-//! sender never retries and never falls back to another account.
+//! operator's host. A pull request opens with `draft: true`. A comment goes to the issues comments endpoint. A verdict
+//! goes out only while its pull request is open at the commit that the card names. The sender never retries and never
+//! falls back to another account.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,8 +18,8 @@ use charliebot_services::draft::{
 };
 use charliebot_tasks::land::write_credential::host_token;
 use futures_util::future::BoxFuture;
-use http::header;
-use reqwest::Client;
+use http::{Method, header};
+use reqwest::{Client, RequestBuilder};
 use serde_json::Value;
 
 use crate::target::{self, Target};
@@ -46,20 +47,20 @@ impl GithubDraftPlatform {
     Self { http, api_base, token_command }
   }
 
-  /// The send of `body` in the form the target describes: a draft pull request, or a comment.
+  /// The send of `body` in the form the target describes: a draft pull request, a comment, or a verdict.
   pub async fn send(&self, target: &Value, body: &str) -> Result<DraftSent, DraftSendFailure> {
     let target = Target::parse(target).map_err(DraftSendFailure::rejected)?;
     let token = self.operator_token().await?;
+    if let Target::Review { repo, number, commit, .. } = &target {
+      self
+        .require_open_at(repo, *number, commit, &token)
+        .await
+        .map_err(DraftSendFailure::rejected)?;
+    }
     let (path, payload) = target.request(body);
     let response = self
-      .http
-      .post(format!("{}{path}", self.api_base))
-      .bearer_auth(token)
-      .header(header::ACCEPT, github_rest::ACCEPT_JSON)
+      .request(Method::POST, &path, &token)
       .header(header::CONTENT_TYPE, APPLICATION_JSON)
-      .header(github_rest::API_VERSION_HEADER, github_rest::API_VERSION)
-      .header(header::USER_AGENT, github_rest::USER_AGENT)
-      .timeout(REQUEST_TIMEOUT)
       .body(serde_json::to_vec(&payload).expect("a JSON payload serializes"))
       .send()
       .await
@@ -73,7 +74,16 @@ impl GithubDraftPlatform {
         .and_then(|payload| payload.get("message"))
         .and_then(Value::as_str)
         .unwrap_or("no message");
-      let detail = format!("POST {path}: HTTP {status}: {message}");
+      // A refused review names its reason, such as an approval of one's own pull request, only in `errors`.
+      let errors: String = payload
+        .as_ref()
+        .and_then(|payload| payload.get("errors")?.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|error| format!(": {error}"))
+        .collect();
+      let detail = format!("POST {path}: HTTP {status}: {message}{errors}");
       return Err(if status.is_server_error() {
         DraftSendFailure::unknown(detail)
       } else {
@@ -106,6 +116,61 @@ impl GithubDraftPlatform {
     Ok(DraftSent { sender, url })
   }
 
+  /// One REST request to `path` with the operator's token.
+  fn request(&self, method: Method, path: &str, token: &str) -> RequestBuilder {
+    self
+      .http
+      .request(method, format!("{}{path}", self.api_base))
+      .bearer_auth(token)
+      .header(header::ACCEPT, github_rest::ACCEPT_JSON)
+      .header(github_rest::API_VERSION_HEADER, github_rest::API_VERSION)
+      .header(header::USER_AGENT, github_rest::USER_AGENT)
+      .timeout(REQUEST_TIMEOUT)
+  }
+
+  /// Refuses a pull request that is not open with `commit` as its head. A read that fails refuses too, because nothing
+  /// is posted yet.
+  async fn require_open_at(
+    &self,
+    repo: &str,
+    number: u64,
+    commit: &str,
+    token: &str,
+  ) -> Result<(), String> {
+    let path = format!("repos/{repo}/pulls/{number}");
+    let unread = |error: String| format!("GET {path}: {error}");
+    let response = self
+      .request(Method::GET, &path, token)
+      .send()
+      .await
+      .map_err(|error| unread(error.to_string()))?;
+    let status = response.status();
+    if !status.is_success() {
+      return Err(unread(format!("HTTP {status}")));
+    }
+    let bytes = response.bytes().await.map_err(|error| unread(error.to_string()))?;
+    let pull: Value = serde_json::from_slice(&bytes).map_err(|error| unread(error.to_string()))?;
+    let state = pull["state"].as_str().ok_or_else(|| unread("no state".to_string()))?;
+    let head = pull
+      .pointer("/head/sha")
+      .and_then(Value::as_str)
+      .ok_or_else(|| unread("no head".to_string()))?;
+    let head_moved = !head.eq_ignore_ascii_case(commit);
+    if state == "open" && !head_moved {
+      return Ok(());
+    }
+    let moved = format!(
+      "the pull request's head is now {}, and this card is for {}",
+      target::short_commit(head),
+      target::short_commit(commit)
+    );
+    Err(match (state == "open", head_moved) {
+      (true, _) => moved,
+      (false, true) => format!("the pull request is {state}, and {moved}"),
+      (false, false) => format!("the pull request is {state}"),
+    })
+  }
+
   /// The token the host's token command prints, from one run of that command.
   async fn operator_token(&self) -> Result<String, DraftSendFailure> {
     let Some(command) = self.token_command.as_deref().filter(|command| !command.trim().is_empty())
@@ -131,6 +196,15 @@ impl DraftPlatform for GithubDraftPlatform {
     target::target_label(target)
   }
 
+  /// A target that does not parse is no comment, so only the operator may try it.
+  fn operator_only(&self, target: &Value) -> bool {
+    Target::parse(target).map_or(true, |target| target.operator_only())
+  }
+
+  fn check_body(&self, target: &Value, body: &str) -> Result<(), String> {
+    Target::parse(target)?.check_body(body)
+  }
+
   fn display<'a>(&'a self, target: &'a Value, body: &'a str) -> BoxFuture<'a, DraftDisplay> {
     let display = match Target::parse(target) {
       Ok(target) => target.display(body),
@@ -139,6 +213,7 @@ impl DraftPlatform for GithubDraftPlatform {
         platform_name: "GitHub".to_string(),
         target: error,
         title: None,
+        action: None,
         target_url: None,
         parts: vec![DraftPart::text(body)],
       },
@@ -177,12 +252,14 @@ mod tests {
   use super::*;
 
   struct Recorded {
+    method: String,
     path: String,
     authorization: String,
     body: Value,
   }
 
-  /// One stub GitHub API: it answers the first request with `status` and `value`, and records what it saw.
+  /// One stub GitHub API: it answers each POST with `status` and `value`, each GET with the pull request it holds, and
+  /// records what it saw.
   struct Stub {
     base: String,
     seen: Arc<Mutex<Vec<Recorded>>>,
@@ -190,6 +267,10 @@ mod tests {
 
   impl Stub {
     fn start(status: u16, value: Value) -> Stub {
+      Self::with_pull(status, value, Value::Null)
+    }
+
+    fn with_pull(status: u16, value: Value, pull: Value) -> Stub {
       let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
       let base = format!("http://{}/", listener.local_addr().unwrap());
       let seen = Arc::new(Mutex::new(Vec::new()));
@@ -198,8 +279,10 @@ mod tests {
         for stream in listener.incoming() {
           let Ok(mut stream) = stream else { break };
           let Some(request) = read_request(&mut stream) else { continue };
+          let read = request.method == "GET";
           recorded.lock().unwrap().push(request);
-          write_response(&mut stream, status, &value);
+          let (status, value) = if read { (200, &pull) } else { (status, &value) };
+          write_response(&mut stream, status, value);
         }
       });
       Stub { base, seen }
@@ -212,6 +295,7 @@ mod tests {
         .unwrap()
         .iter()
         .map(|record| Recorded {
+          method: record.method.clone(),
           path: record.path.clone(),
           authorization: record.authorization.clone(),
           body: record.body.clone(),
@@ -237,7 +321,9 @@ mod tests {
     let text = String::from_utf8_lossy(&request).to_string();
     let mut lines = text.split("\r\n");
     let request_line = lines.next()?;
-    let path = request_line.split_whitespace().nth(1)?.to_string();
+    let mut words = request_line.split_whitespace();
+    let method = words.next()?.to_string();
+    let path = words.next()?.to_string();
     let authorization = text
       .lines()
       .find_map(|line| {
@@ -267,6 +353,7 @@ mod tests {
       body.extend_from_slice(&buffer[..read]);
     }
     Some(Recorded {
+      method,
       path,
       authorization,
       body: serde_json::from_slice(&body).unwrap_or(Value::Null),
@@ -339,6 +426,88 @@ mod tests {
     let requests = stub.requests();
     assert_eq!(requests[0].path, "/repos/o/r/issues/7/comments");
     assert_eq!(requests[0].body, json!({"body": "the comment"}));
+  }
+
+  /// The commit that was read in the recorded case of a moved head, and the head that the author pushed after it.
+  const READ: &str = "f7bb785ac7f6a4fbd85db831e6ddd0e544ce427c";
+  const PUSHED: &str = "ba6c05032979fbcaeed8193f4af44a4d9a819884";
+
+  fn verdict(review: &str) -> Value {
+    json!({"repo": "o/r", "number": 7, "review": review, "commit": READ})
+  }
+
+  fn pull(state: &str, head: &str) -> Value {
+    json!({"state": state, "head": {"sha": head}})
+  }
+
+  #[tokio::test]
+  async fn a_verdict_posts_one_review_at_the_commit_that_was_read() {
+    let dir = tempfile::tempdir().unwrap();
+    for (review, body, posted) in [
+      ("approve", "", json!({"event": "APPROVE", "commit_id": READ})),
+      ("approve", "Fine.", json!({"event": "APPROVE", "commit_id": READ, "body": "Fine."})),
+      (
+        "request-changes",
+        "Wrong.",
+        json!({"event": "REQUEST_CHANGES", "commit_id": READ, "body": "Wrong."}),
+      ),
+    ] {
+      let stub = Stub::with_pull(
+        200,
+        json!({"html_url": "https://github.example/o/r/pull/7#r", "user": {"login": "operator"}}),
+        pull("open", READ),
+      );
+
+      let sent = platform(&stub.base, Some(token_script(dir.path())))
+        .send(&verdict(review), body)
+        .await
+        .unwrap();
+
+      assert_eq!(sent.sender, "operator");
+      assert_eq!(sent.url, "https://github.example/o/r/pull/7#r");
+      let requests = stub.requests();
+      let calls: Vec<(&str, &str)> =
+        requests.iter().map(|call| (call.method.as_str(), call.path.as_str())).collect();
+      assert_eq!(calls, [("GET", "/repos/o/r/pulls/7"), ("POST", "/repos/o/r/pulls/7/reviews")]);
+      for request in &requests {
+        assert_eq!(request.authorization.to_ascii_lowercase(), "bearer synthetic-github-token");
+      }
+      assert_eq!(requests[1].body, posted);
+    }
+  }
+
+  #[tokio::test]
+  async fn a_verdict_on_a_moved_closed_or_unreadable_pull_request_posts_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    for (pull, reason) in [
+      (pull("open", PUSHED), "the pull request's head is now ba6c0503"),
+      (pull("closed", READ), "the pull request is closed"),
+      (pull("closed", PUSHED), "is closed, and the pull request's head is now ba6c0503"),
+      (json!({"state": "open"}), "no head"),
+    ] {
+      let stub = Stub::with_pull(200, json!({}), pull);
+
+      let failure = platform(&stub.base, Some(token_script(dir.path())))
+        .send(&verdict("approve"), "")
+        .await
+        .unwrap_err();
+
+      assert_eq!(failure.outcome, DraftFailureOutcome::Rejected);
+      assert!(failure.detail.contains(reason), "{}", failure.detail);
+      assert!(stub.requests().iter().all(|call| call.method == "GET"), "{reason}");
+    }
+  }
+
+  #[test]
+  fn only_a_verdict_is_kept_for_the_operator() {
+    let platform = platform(github_rest::API_BASE, None);
+    assert!(platform.operator_only(&verdict("approve")));
+    assert!(platform.operator_only(&verdict("request-changes")));
+    assert!(!platform.operator_only(&json!({"repo": "o/r", "number": 7})));
+    assert!(
+      !platform
+        .operator_only(&json!({"repo": "o/r", "title": "T", "head": "feature", "base": "main"}))
+    );
   }
 
   #[tokio::test]

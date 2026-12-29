@@ -95,7 +95,7 @@ Approval rules live in [prompts/master.md](prompts/master.md) (Action Boundaries
 ### Integrations
 
 - Web search for agents at `POST /api/web-search/mcp`, an MCP endpoint that grounds searches and resolves redirects to their real URLs.
-- Draft cards: a message or a GitHub pull request or comment that the team drafts waits on its card. The server sends it only through the card's approval endpoint.
+- Draft cards: a message, or a GitHub pull request, comment or review verdict, that the team drafts waits on its card. The server sends it only through the card's approval endpoint, and a verdict only on your click.
 - `charliebot linear` sends one GraphQL request to Linear with the stored credential.
 - `charliebot google` sends authenticated Google requests for a configured account.
 - code-server proxying for browser VS Code.
@@ -182,7 +182,7 @@ release. By workflow:
 
 **Other integrations**
 
-- `charliebot github draft` — prepare a pull request or an issue comment as a draft card; it goes out only through the card's approval endpoint
+- `charliebot github draft` — prepare a pull request, an issue comment or a review verdict (`--review approve|request-changes --commit SHA`) as a draft card; it goes out only through the card's approval endpoint
 - `charliebot google` — send one authenticated Google request, list the account table, and run the consent steps
 - `charliebot linear` — send one GraphQL request to Linear
 - `charliebot voice` — transcribe an audio clip through the online transcription backend

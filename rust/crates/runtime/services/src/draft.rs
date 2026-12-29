@@ -104,6 +104,9 @@ impl DraftPart {
   }
 }
 
+/// The refusal of a draft without a text.
+pub const EMPTY_BODY: &str = "draft body is empty";
+
 /// How a card shows one draft, with the platform's names resolved. The body that is sent stays the registered one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraftDisplay {
@@ -111,8 +114,11 @@ pub struct DraftDisplay {
   pub platform_name: String,
   /// The target as a person names it, such as `#general` or `owner/repo#3`.
   pub target: String,
-  /// A title that the send publishes with the body.
+  /// The line above the text: the title that the send publishes with the body, or the decision that it records.
   pub title: Option<String>,
+  /// What the click decides, such as `Approve`, for a draft that is the operator's own decision. The card then names it
+  /// on the button and links the target, so that the operator can look before the click.
+  pub action: Option<String>,
   /// The link to the target, for the check after a send whose result is unknown.
   pub target_url: Option<String>,
   /// The body as the platform will show it.
@@ -133,12 +139,24 @@ pub trait DraftPlatform: Send + Sync {
   /// The target's one-line label for the draft card.
   fn target_label(&self, target: &Value) -> String;
 
+  /// Whether only the operator's click may send to `target`, whatever the body starts with. Such a draft is the
+  /// operator's own decision, so no agent and no automatic check may send it.
+  fn operator_only(&self, _target: &Value) -> bool {
+    false
+  }
+
+  /// Refuses a body that `target` cannot take. A platform that has a target without a text overrides this.
+  fn check_body(&self, _target: &Value, body: &str) -> Result<(), String> {
+    if body.trim().is_empty() { Err(EMPTY_BODY.to_string()) } else { Ok(()) }
+  }
+
   /// How the card shows the draft. A name that cannot be resolved stays as its raw id or token.
   fn display<'a>(&'a self, target: &'a Value, body: &'a str) -> BoxFuture<'a, DraftDisplay> {
     let display = DraftDisplay {
       platform_name: self.name().to_string(),
       target: self.target_label(target),
       title: None,
+      action: None,
       target_url: None,
       parts: vec![DraftPart::text(body)],
     };
@@ -226,7 +244,7 @@ pub struct NewDraft {
 /// Who asks for a send, and so what the send path checks before the platform send.
 pub enum Origin<'a> {
   /// An operator or an agent asks through the send route. An agent may send only a body that starts with the shared
-  /// auto-reply prefix. A draft that stores `asked_by` rests on that message of the operator. For any other, the
+  /// auto-reply prefix, to a target that is not [`DraftPlatform::operator_only`]. A draft that stores `asked_by` rests on that message of the operator. For any other, the
   /// platform's [`DraftPlatform::check_answer`] decides the send with `answers`.
   Caller { caller: &'a CallerIdentity, answers: Option<&'a str> },
   /// The program starts the send of a draft that has a `reply_to`. The check decides whether the draft goes out.

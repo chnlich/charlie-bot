@@ -23,6 +23,7 @@ pub struct DraftView {
   pub platform_name: String,
   pub target: String,
   pub title: Option<String>,
+  pub action: Option<String>,
   pub target_url: Option<String>,
   /// The registered body: the bytes that a send posts.
   pub body: String,
@@ -74,20 +75,26 @@ async fn read(
         platform_name: draft.platform.clone(),
         target: draft.target.to_string(),
         title: None,
+        action: None,
         target_url: None,
         parts: vec![DraftPart::text(draft.body.clone())],
       }
     }
   };
   let config = features.config.get().map_err(|error| internal(error.to_string()))?;
+  let author = match &state {
+    DraftState::Sent { sender, .. } if display.action.is_some() => Some(sender.clone()),
+    _ => config.ui.user_name.clone(),
+  };
   Ok(DraftView {
     platform_name: display.platform_name,
     target: display.target,
     title: display.title,
+    action: display.action,
     target_url: display.target_url,
     body: draft.body,
     parts: display.parts,
-    author: config.ui.user_name.clone(),
+    author,
     state,
   })
 }

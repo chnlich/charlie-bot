@@ -5,7 +5,7 @@
 //! Each route reads the request and the caller, calls the shared registration or send path, and maps its error to a
 //! status. Registration validates the platform target and appends `draft_registered`. A send derives sendability from
 //! the log under the draft's lock. Operators may send any registered draft; sessions may send only bodies starting
-//! with the shared auto-reply prefix. It appends `draft_sent` or `draft_failed`; only an operator send wakes the session.
+//! with the shared auto-reply prefix, to a target that the platform does not keep for the operator. It appends `draft_sent` or `draft_failed`; only an operator send wakes the session.
 
 use std::sync::Arc;
 
@@ -732,6 +732,72 @@ pub(crate) mod tests {
       assert_eq!(status, StatusCode::OK);
     }
     assert_eq!(platform.calls().len(), 3);
+  }
+
+  /// The operator's own decision: the auto-reply prefix, a copied session and a replacement give no agent a send.
+  #[tokio::test]
+  async fn only_the_operator_sends_a_decision_whatever_its_body_starts_with() {
+    let platform = SyntheticPlatform::scripted(Vec::new());
+    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
+    let session = test_support::create_session(&features, "draft-decision").await;
+    let decision = || json!({"channel": "C1", "decision": true});
+    let register = async |target: Value, body: &str, replaces: Option<&str>| {
+      let request = register_request(&session, target, body, replaces);
+      let (status, value) = answer(service(&tasks).oneshot(request).await.unwrap()).await;
+      assert_eq!(status, StatusCode::OK, "{value}");
+      value["draft_id"].as_str().unwrap().to_string()
+    };
+    let text = format!("{AI_AUTO_REPLY_PREFIX} looks right");
+    let comment = register(json!({"channel": "C1"}), &text, None).await;
+    let with_text = register(decision(), &text, Some(&comment)).await;
+    let without_text = register(decision(), "", None).await;
+    let copy = features.store.fork_session(&session, None, None).await.unwrap().id;
+    let runs = [
+      (&session, agent_authorization(&features, &session, "run-source").await),
+      (&copy, agent_authorization(&features, &copy, "run-copy").await),
+    ];
+
+    for draft_id in [&with_text, &without_text] {
+      for (named, _) in &runs {
+        for (_, authorization) in &runs {
+          let request = send_request(named, draft_id, Some(authorization));
+          let (status, value) = answer(service(&tasks).oneshot(request).await.unwrap()).await;
+          assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
+        }
+      }
+    }
+    assert!(platform.calls().is_empty(), "no agent send reaches the platform");
+    assert!(
+      events(&features, &session).iter().all(|event| event["type"] != event_types::DRAFT_SENT)
+    );
+
+    let clicked =
+      service(&tasks).oneshot(send_request(&copy, &with_text, None)).await.unwrap().status();
+    assert_eq!(clicked, StatusCode::OK);
+    assert_eq!(platform.calls().len(), 1);
+  }
+
+  #[tokio::test]
+  async fn a_decision_cannot_rest_on_the_operators_words_in_chat() {
+    let (_home, features, tasks) = test_support::home(SyntheticPlatform::scripted(Vec::new()));
+    let session = test_support::create_session(&features, "draft-decision-asked").await;
+    let payload = json!({
+      "session_id": session, "platform": "synthetic",
+      "target": {"channel": "C1", "decision": true},
+      "body": format!("{AI_AUTO_REPLY_PREFIX} looks right"), "asked_by": 0,
+    });
+    let request = HttpRequest::post(REGISTER_PATH)
+      .header(header::CONTENT_TYPE, "application/json")
+      .body(Body::from(payload.to_string()))
+      .unwrap();
+    let (status, value) = answer(service(&tasks).oneshot(request).await.unwrap()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(value["detail"].as_str().unwrap().contains("only the operator's click"), "{value}");
+    assert!(
+      events(&features, &session)
+        .iter()
+        .all(|event| event["type"] != event_types::DRAFT_REGISTERED)
+    );
   }
 
   #[tokio::test]

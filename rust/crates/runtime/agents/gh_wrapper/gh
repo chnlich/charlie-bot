@@ -49,6 +49,14 @@
 # The wrapper never sets GH_TOKEN for a call outside the text-carrying
 # set and never falls back to the personal login after a token error.
 #
+# A review verdict is the operator's own decision, so no agent call sends one,
+# with or without a token command: gh pr review with -a/--approve or
+# -r/--request-changes, and a gh api write below a pull request's reviews whose
+# event is APPROVE or REQUEST_CHANGES, run nothing and exit 1. The error gives
+# the `charliebot github draft` command, whose card the operator clicks. A
+# review write whose event the wrapper cannot read is refused too. Comment
+# reviews, dismissals and reads take the routes above.
+#
 # A call that creates a pull request (gh pr create, a gh api POST to
 # repos/<owner>/<repo>/pulls, a GraphQL createPullRequest mutation) also starts
 # the session's listening to it, with `charliebot github listen`, when its
@@ -221,6 +229,18 @@ refuse_identity() {
   exit 1
 }
 
+# Refuse a review verdict. $1 names what the call does.
+refuse_verdict() {
+  printf 'gh-wrapper: refusing %s: a review verdict is the operator'"'"'s decision, and only their click sends it. Register its card: charliebot github draft --repo OWNER/REPO --number N --review approve|request-changes --commit SHA [--file FILE]\n' "$1" >&2
+  exit 1
+}
+
+# Refuse a review write whose event cannot be read: it may be a verdict. $1 names the source of the event.
+refuse_unread_review() {
+  printf 'gh-wrapper: refusing this review write: cannot read its event from %s; give gh api the event with -f event=COMMENT, or the body with --input and a readable file or -\n' "$1" >&2
+  exit 1
+}
+
 # Refuse a GraphQL mutation that no source resolves. A GraphQL document names no repository and gh api takes no -R,
 # so the checkout is the only source.
 refuse_graphql_mutation() {
@@ -358,6 +378,7 @@ value_letters() {
       case $action in
         close|reopen) printf 'cR' ;;
         merge) printf 'bFtR' ;;
+        review) printf 'bFR' ;;
         *) printf 'aBbFHlmprRtT' ;;
       esac
       ;;
@@ -386,6 +407,9 @@ value_letters() {
 #   api_method     the -X/--method value, empty when absent
 #   api_fields     1 when the call passes field flags or --input
 #   api_input      1 when the call passes --input
+#   api_input_file the --input value, empty when absent
+#   api_event      the event fields' values, one on each line
+#   pr_verdict     1 when gh pr review approves or requests changes
 #   api_query      the GraphQL document, or the @file that holds it
 #   api_query_file 1 when api_query names a file
 #   api_query_ambiguous 1 when the call names two query fields
@@ -407,6 +431,9 @@ classify() {
   api_method=
   api_fields=0
   api_input=0
+  api_input_file=
+  api_event=
+  pr_verdict=0
   api_query=
   api_query_found=0
   api_query_file=0
@@ -483,10 +510,7 @@ classify() {
           ;;
         -f|--raw-field|--field)
           [ $# -gt 0 ] || break
-          api_fields=1
-          case $1 in
-            query=*) record_query_value "${1#query=}" ;;
-          esac
+          record_api_field "$1"
           shift
           continue
           ;;
@@ -500,32 +524,41 @@ classify() {
           [ $# -gt 0 ] || break
           api_fields=1
           api_input=1
+          input_tail=$(($# - 1))
+          input_prefix=
+          api_input_file=$1
           shift
           continue
           ;;
         -f?*)
-          api_fields=1
-          case $arg in
-            -fquery=*) record_query_value "${arg#-fquery=}" ;;
-            -f=query=*) record_query_value "${arg#-f=query=}" ;;
-          esac
+          field=${arg#-f}
+          record_api_field "${field#=}"
           continue
           ;;
         -F?*)
-          case $arg in
-            -Fquery=*) api_fields=1 ; record_query_value "${arg#-Fquery=}" ;;
-            -F=query=*) api_fields=1 ; record_query_value "${arg#-F=query=}" ;;
-            *) record_file_flag "${arg#-F}" ;;
-          esac
+          field=${arg#-F}
+          record_file_flag "${field#=}"
           continue
           ;;
-        --raw-field=*|--field=*|--input=*)
+        --raw-field=*|--field=*)
+          record_api_field "${arg#--*field=}"
+          continue
+          ;;
+        --input=*)
           api_fields=1
-          case $arg in
-            --raw-field=query=*) record_query_value "${arg#--raw-field=query=}" ;;
-            --field=query=*) record_query_value "${arg#--field=query=}" ;;
-            --input=*) api_input=1 ;;
-          esac
+          api_input=1
+          input_tail=$#
+          input_prefix=--input=
+          api_input_file=${arg#--input=}
+          continue
+          ;;
+        # Outside gh pr review, -a and -r are other flags of the command.
+        -a|-r)
+          record_verdict_letter "${arg#-}"
+          continue
+          ;;
+        --approve|--approve=*|--request-changes|--request-changes=*)
+          pr_verdict=1
           continue
           ;;
         -c?*)
@@ -545,6 +578,10 @@ classify() {
           continue
           ;;
         -c|--comment)
+          # gh pr review's -c/--comment names the kind of the review and takes no value.
+          if [ "$cmd:$action" = pr:review ]; then
+            continue
+          fi
           [ $# -gt 0 ] || break
           comment_text=1
           shift
@@ -659,6 +696,7 @@ classify() {
           while [ -n "$cluster" ]; do
             letter=${cluster%"${cluster#?}"}
             cluster=${cluster#?}
+            record_verdict_letter "$letter"
             case $(value_letters) in
               *"$letter"*)
                 value_letter=$letter
@@ -705,12 +743,7 @@ classify() {
 # its subcommand.
 record_file_flag() {
   case $cmd in
-    api)
-      api_fields=1
-      case $1 in
-        query=*) record_query_value "${1#query=}" ;;
-      esac
-      ;;
+    api) record_api_field "$1" ;;
     release)
       case $action in
         create|edit) flag_notes_file=1 ;;
@@ -718,6 +751,25 @@ record_file_flag() {
       esac
       ;;
     *) flag_body_file=1 ;;
+  esac
+}
+
+# Record the letter of a short flag that decides a review in gh pr review.
+record_verdict_letter() {
+  case $cmd:$action:$1 in
+    pr:review:a|pr:review:r) pr_verdict=1 ;;
+  esac
+}
+
+# Record one key=value field of gh api: the GraphQL document and a review's event are the fields read here.
+record_api_field() {
+  api_fields=1
+  case $1 in
+    query=*) record_query_value "${1#query=}" ;;
+    event=*)
+      api_event="$api_event${1#event=}
+"
+      ;;
   esac
 }
 
@@ -793,6 +845,65 @@ if [ "$cmd" = api ]; then
       [Pp][Oo][Ss][Tt]:repos/*/*/pulls) creates_pull=api ;;
     esac
   fi
+fi
+
+# Refuse the review write when $1, the values of its event with one on each line, holds a verdict.
+refuse_verdict_event() {
+  if printf '%s\n' "$1" | grep -qiE '^(APPROVE|REQUEST_CHANGES)$'; then
+    refuse_verdict "this gh api $method of a review verdict"
+  fi
+}
+
+# The gate of a gh api write below a pull request's reviews. The event comes from a field, from the path's query string or
+# from the JSON body of --input.
+api_verdict_gate() {
+  local query body body_event
+  refuse_verdict_event "$api_event"
+  case $api_event in
+    *@*) refuse_unread_review 'the file that the event field names' ;;
+  esac
+  case $path in
+    *\?*)
+      query=${path#*\?}
+      refuse_verdict_event "$(printf '%s' "${query%%#*}" | tr '&' '\n' | sed -n 's/^event=//p')"
+      ;;
+  esac
+  [ "$api_input" -eq 1 ] || return 0
+  # Read even a pipe only once. gh gets the exact bytes checked here on standard input.
+  body=$(mktemp "${TMPDIR:-/tmp}/gh-wrapper-review.XXXXXX") || exit 1
+  if ! cat -- "$api_input_file" > "$body"; then
+    rm -f "$body"
+    refuse_unread_review "$api_input_file"
+  fi
+  exec < "$body"
+  rm -f "$body" || exit 1
+  body_event=$(jq -r '.event // empty' /dev/stdin) || refuse_unread_review "$api_input_file"
+  replay_input=1
+  refuse_verdict_event "$body_event"
+}
+
+replay_input=0
+if [ "$cmd:$action" = pr:review ] && [ "$pr_verdict" -eq 1 ]; then
+  refuse_verdict 'this gh pr review'
+fi
+if [ "$cmd" = api ] && [ "$path" != graphql ]; then
+  case $method:${path%%[?#]*} in
+    [Gg][Ee][Tt]:*) ;;
+    *:*/pulls/*/reviews|*:*/pulls/*/reviews/*) api_verdict_gate ;;
+  esac
+fi
+
+# Replace only the parsed input argument, even if another flag has the same value.
+if [ "$replay_input" = 1 ]; then
+  remaining=$#
+  for arg do
+    shift
+    remaining=$((remaining - 1))
+    if [ "$remaining" -eq "$input_tail" ]; then
+      arg=${input_prefix}-
+    fi
+    set -- "$@" "$arg"
+  done
 fi
 
 listen_failed() {

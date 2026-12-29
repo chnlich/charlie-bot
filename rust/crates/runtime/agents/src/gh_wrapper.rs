@@ -6,7 +6,7 @@
 //! environment edits. It then moves the wrapper directory back to the front and refuses a process whose PATH resolves
 //! `gh` anywhere else. The script sends each text-carrying GitHub write to the App through the token command named by
 //! [`TOKEN_COMMAND_VAR`] (the host config's `github.app_token_command`) when configured. Otherwise every call passes
-//! through as the host's personal login.
+//! through as the host's personal login. The script refuses a review verdict on either route.
 
 use std::ffi::OsStr;
 use std::fs;

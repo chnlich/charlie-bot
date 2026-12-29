@@ -5,7 +5,7 @@ use std::path::Path;
 
 use charliebot_core::config::source::{config_path, read_config_document};
 use charliebot_core::config::{CharlieBotConfig, ConfigError, ConfigSection, SectionModel};
-use charliebot_core::credentials::{CredentialValue, Credentials};
+use charliebot_core::credentials::{CredentialValue, Credentials, Unreadable};
 use charliebot_core::reply_to::Place;
 use serde::{Deserialize, Serialize};
 
@@ -80,11 +80,11 @@ pub(crate) const APP_TOKEN_FIELD: &str = "app_token";
 /// The `slack` credential field of the operator's user token. It reads a user's name when the bot token cannot.
 pub(crate) const USER_TOKEN_FIELD: &str = "user_token";
 
-/// The `slack` credential field `field`, or `None` when `credentials.yaml` leaves it unset.
+/// The `slack` credential field `field`, `None` when `credentials.yaml` leaves it unset.
 pub(crate) fn credential_value<'a>(
   credentials: &'a Credentials,
   field: &str,
-) -> Option<&'a CredentialValue> {
+) -> Result<Option<&'a CredentialValue>, Unreadable> {
   credentials.get(NAME, field)
 }
 

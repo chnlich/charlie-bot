@@ -5,7 +5,7 @@ use std::sync::Arc;
 use charliebot_session_api::Handles;
 
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_core::credentials::{BOT_TOKEN_FIELD, CredentialValue, Credentials};
+use charliebot_core::credentials::{BOT_TOKEN_FIELD, Credentials};
 use charliebot_services::listener::ResolvedPlace;
 use charliebot_services::{FeatureContext, service_names};
 use charliebot_store::metadata::SessionMetadata;
@@ -33,6 +33,7 @@ pub struct SlackDriver;
 impl ChannelDriver for SlackDriver {
   const NAME: &'static str = SLACK.name;
   const SERVICE_NAME: &'static str = service_names::SLACK;
+  const LISTENER_CREDENTIALS: &'static [&'static str] = LISTENER_CREDENTIALS;
 
   fn platform() -> &'static ThreadPlatform {
     &SLACK
@@ -105,14 +106,11 @@ impl ChannelDriver for SlackDriver {
   }
 }
 
+const LISTENER_CREDENTIALS: &[&str] =
+  &[BOT_TOKEN_FIELD, crate::platforms::slack::config::APP_TOKEN_FIELD];
+
 fn configured_settings(config: &SlackConfig, credentials: &Credentials) -> bool {
-  crate::platforms::slack::config::credential_value(credentials, BOT_TOKEN_FIELD)
-    .is_some_and(CredentialValue::is_truthy)
-    && crate::platforms::slack::config::credential_value(
-      credentials,
-      crate::platforms::slack::config::APP_TOKEN_FIELD,
-    )
-    .is_some_and(CredentialValue::is_truthy)
+  LISTENER_CREDENTIALS.iter().all(|key| credentials.is_configured(NAME, key))
     && !config.allowed_user_ids.is_empty()
 }
 

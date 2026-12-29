@@ -203,6 +203,21 @@ drop_key_copy() {
 stage() {
   local sections
   sections=$(probe_credential_sections)
+  # Whole sections are copied, so no entry of a copied section may be a reference. Nothing goes out before this.
+  local referenced
+  referenced=$(awk -v wanted="${sections//$'\n'/ }" 'BEGIN {split(wanted, names, " "); for (i in names) copy[names[i] ":"] = 1}
+      /^[^ \t#]/ {section = $1; sub(/:.*/, "", section); keep = (($1 in copy) || ((section ":") in copy))}
+      keep && $0 !~ /^[ \t]*#/ && index($0, "op://") {
+        key = $0; sub(/^[ \t]+/, "", key); sub(/:.*/, "", key)
+        print section, key, substr($0, index($0, "op://")); exit
+      }' "$CH/credentials.yaml")
+  if [[ -n $referenced ]]; then
+    read -r ref_section ref_key ref <<<"$referenced"
+    source "$(dirname -- "${BASH_SOURCE[0]}")/../../scripts/release/credential-ref.sh"
+    credential_copy_refusal "$ref_section" "$ref_key" "$ref" >&2
+    echo >&2
+    exit 1
+  fi
   ssh "$HOST" "mkdir -p '$REMOTE_SCRATCH/home/sessions' '$REMOTE_SCRATCH/pages' '$REMOTE_SCRATCH/out'"
   # The scratch copy drops host_auth.browser_logins: the opening check reads backends and ui only, and the tree's
   # readback rule R2 refuses the host's okta-kubectl row, which would stop the probe's config load. The superseded

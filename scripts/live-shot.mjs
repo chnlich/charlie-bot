@@ -206,7 +206,8 @@ async function drainPausedRequests(pending) {
 }
 
 async function launch(binary) {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'live-shot-'));
+  // The page stores the access key in the profile, so the profile is in memory.
+  const profile = fs.mkdtempSync('/dev/shm/live-shot-');
   // Chrome keeps the page's scrollbars: a layout that wraps only with a scrollbar shows in the capture.
   const child = spawn(binary, [
     '--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run',

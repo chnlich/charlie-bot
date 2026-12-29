@@ -4,10 +4,14 @@
 use std::path::Path;
 
 use charliebot_core::config::CREDENTIALS_FILENAME;
+use charliebot_core::credentials::Unreadable;
 use charliebot_core::{home, paths};
 use serde_json::json;
 
 use crate::exit::CliExit;
+
+/// The exit status of a credential that a verb cannot get.
+pub const UNREADABLE_EXIT: i32 = 3;
 
 /// The failure for a credential the CLI could not read: `{"error": "credentials.<section>.<key> is unavailable in
 /// <path>"}`, exit 3.
@@ -21,6 +25,12 @@ pub fn unavailable(section: &str, key: &str, path: Option<&Path>) -> CliExit {
   };
   CliExit::contract(
     json!({"error": format!("credentials.{section}.{key} is unavailable in {where_text}")}),
-    3,
+    UNREADABLE_EXIT,
   )
+}
+
+/// The failure for a referenced credential that cannot be read: its own text, which names the entry, the reference
+/// and the reason, exit [`UNREADABLE_EXIT`].
+pub fn unreadable(unreadable: &Unreadable) -> CliExit {
+  CliExit::contract(json!({"error": unreadable.to_string()}), UNREADABLE_EXIT)
 }

@@ -164,7 +164,8 @@ function noReply(refused = '') {
 }
 
 async function launch(binary) {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-check-'));
+  // The page stores the access key in the profile, so the profile is in memory.
+  const profile = fs.mkdtempSync('/dev/shm/chat-check-');
   const child = spawn(binary, [
     '--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run',
     '--no-default-browser-check', '--disable-background-networking', '--disable-component-update', '--disable-sync',

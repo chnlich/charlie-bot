@@ -702,6 +702,7 @@ dependencies = [
  "charliebot-drafts",
  "charliebot-services",
  "charliebot-session-api",
+ "charliebot-shell-harness",
  "charliebot-store",
  "charliebot-tasks",
  "charliebot-taste",

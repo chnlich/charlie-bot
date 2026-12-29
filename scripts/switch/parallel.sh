@@ -25,7 +25,7 @@ prewarm_start() {
     timer=(timeout "$1" timeout --foreground "$PREWARM_WAIT_S")
   fi
   helper_binary
-  PREWARM_OUT="$(mktemp)" || die "cannot make a file for the prewarm's output"
+  PREWARM_OUT="$(mktemp /dev/shm/charliebot-switch-prewarm.XXXXXXXX)" || die "cannot make a file for the prewarm's output"
   "${timer[@]}" "$HELPER_BIN" switch-helper prewarm-checkpoints "$HOME_DIR" > "$PREWARM_OUT" 2>&1 &
   PREWARM_PID=$!
 }
@@ -91,7 +91,7 @@ check_release_configs() {
   # A back run's old release is the one it stops only to fail over, so the serving release's check of the home is the
   # forward switch's check, not the back run's: the forward switch restored the backup this run reads.
   local checks target_pid old_pid="" target_rc=0 old_rc=0 refusal
-  checks="$(mktemp -d)" || fail "cannot make a temporary directory for the config checks"
+  checks="$(mktemp -d /dev/shm/charliebot-switch-checks.XXXXXXXX)" || fail "cannot make a temporary directory for the config checks"
   helper config-check "$REPO_ROOT" "$TARGET_SHA" "$TARGET_HOME" "$RELEASE_DIR/charliebot-server" \
     > "$checks/target" &
   target_pid=$!

@@ -14,13 +14,15 @@ self_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 scanner="$self_dir/check-skills-host-leak.sh"
 
 tmp_dir=$(mktemp -d)
-trap 'rm -rf "$tmp_dir"' EXIT
-"$scanner" --credential-values > "$tmp_dir/values" || exit 2
+# The credential values, those fetched from 1Password included, stay in memory.
+values_dir=$(mktemp -d /dev/shm/charliebot-gh.XXXXXXXX)
+trap 'rm -rf "$tmp_dir" "$values_dir"' EXIT
+"$scanner" --credential-values > "$values_dir/values" || exit 2
 
 # check_file <field> <file>: exit 3 on a credential hit, exit 2 on a setup refusal.
 check_file() {
   local field=$1 file=$2 status=0
-  "$scanner" --credential-check "$tmp_dir/values" "$field" < "$file" || status=$?
+  "$scanner" --credential-check "$values_dir/values" "$field" < "$file" || status=$?
   case "$status" in
     0) ;;
     3)

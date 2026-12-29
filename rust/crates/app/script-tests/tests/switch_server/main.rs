@@ -1935,6 +1935,52 @@ fn test_switch_back_restarts_the_old_release_when_the_new_server_exits_before_re
   world.assert_untouched();
 }
 
+// A referenced access key: the switch reads it with `op` itself, so a switch back needs no running server, and no file
+// of the flow goes to the on-disk temporary directory.
+#[test]
+#[ignore = "integration"]
+fn test_a_switch_with_a_referenced_key_switches_back_and_completes() {
+  let mut world = World::new();
+  world.reference_the_access_key();
+  let pane = world.start_pane();
+  world.start_server(&pane);
+  let new_sha = world.new_sha.clone();
+  write_behavior(&world.releases.join(&new_sha), &[("reaches_ready", json!(false))]);
+
+  let back = world.switch(&["rust", &new_sha]);
+
+  let report = world.report(&back);
+  assert_eq!(back.code, 2, "{report}");
+  assert!(
+    report.contains(&format!("switched back: rust {} serves port {}", world.old_sha, world.port)),
+    "{report}"
+  );
+
+  write_behavior(&world.releases.join(&new_sha), &[]);
+  let forward = world.switch(&["rust", &new_sha]);
+  let report = world.report(&forward);
+  assert_eq!(forward.code, 0, "{report}");
+  assert!(world.serves_release(&new_sha), "{report}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_a_switch_stops_before_the_old_server_when_op_cannot_read_the_key() {
+  let mut world = World::new();
+  let op = world.reference_the_access_key();
+  let pane = world.start_pane();
+  world.start_server(&pane);
+  charliebot_shell_harness::write_executable(&op, "#!/bin/sh\necho 'no such item' >&2\nexit 1\n");
+  let new_sha = world.new_sha.clone();
+
+  let run = world.switch(&["rust", &new_sha]);
+
+  let report = world.report(&run);
+  assert_ne!(run.code, 0, "{report}");
+  assert!(report.contains("cannot read the access key"), "{report}");
+  world.assert_untouched();
+}
+
 /// A run token for the caller session's run, which the fake server's runs listing answers. The switch's caller check
 /// reads the two ids from the payload and does not check the signature.
 fn caller_run_token() -> String {

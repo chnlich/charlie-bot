@@ -121,12 +121,14 @@ KEY=$(<"$KEY_FILE")
 [ -n "$KEY" ] || { log "the key file holds no key: $KEY_FILE"; exit 2; }
 command -v jq > /dev/null || { log "jq does not resolve on PATH"; exit 2; }
 if [ -z "$WORK" ]; then
-  WORK=$(mktemp -d)
+  WORK=$(mktemp -d /dev/shm/charliebot-ready.XXXXXXXX)
   WORK_OWNED=1
 fi
 mkdir -p "$WORK" || { log "cannot create the work directory $WORK"; exit 2; }
-trap '[ "$WORK_OWNED" = 0 ] || rm -rf "$WORK"' EXIT
-AUTH_HEADER="$WORK/auth-header"
+# The header file holds the access key, so it is in memory whatever the work directory is on.
+KEY_HOLD=$(mktemp -d /dev/shm/charliebot-key.XXXXXXXX) || { log "cannot make a directory in /dev/shm"; exit 2; }
+trap 'rm -rf "$KEY_HOLD"; [ "$WORK_OWNED" = 0 ] || rm -rf "$WORK"' EXIT
+AUTH_HEADER="$KEY_HOLD/auth-header"
 (umask 077; printf 'Authorization: Bearer %s\n' "$KEY" > "$AUTH_HEADER") || {
   log "cannot write the access-key header"
   exit 2

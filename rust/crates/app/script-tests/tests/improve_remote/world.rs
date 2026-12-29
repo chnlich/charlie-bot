@@ -1106,6 +1106,10 @@ impl World {
     ] {
       harness::copy_file(&harness::repo_root().join("dev/improve").join(name), &scripts.join(name));
     }
+    harness::copy_file(
+      &harness::repo_root().join("scripts/release/credential-ref.sh"),
+      &sandbox.dir("repo/scripts/release").join("credential-ref.sh"),
+    );
     // The runner installs the round's gh shim and its scanner from the commit's objects, and the round's kit is the
     // commit's dev/ tree, so the commit carries the posting script and the scripts it sources. Its clone check requires
     // the clone's pre-push hook. The commit carries them as a clone of the real repository does.

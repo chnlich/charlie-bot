@@ -522,6 +522,15 @@ fn test_the_answer_shows_a_command_that_ended_at_once_and_waits_five_seconds_for
   let _secret = GroupGuard(pid_of(&secret));
   assert_eq!(secret["log_tail"], json!(["<masked: credentials.yaml s.api_key>"]));
 
+  // A referenced secret with no server to ask is a value the mask cannot cover: the log is not shown.
+  fs::write(sandbox.home.join("credentials.yaml"), "s:\n  api_key: op://Vault/Item/field\n")
+    .expect("the credentials file is written");
+  let uncovered = answer("echo synthetic-alpha-0123456789");
+  let _uncovered = GroupGuard(pid_of(&uncovered));
+  assert!(uncovered.get("log_tail").is_none(), "{uncovered}");
+  fs::write(sandbox.home.join("credentials.yaml"), "s:\n  api_key: synthetic-alpha-0123456789\n")
+    .expect("the credentials file is written");
+
   let missing = answer("/no/such/script.sh");
   let _missing = GroupGuard(pid_of(&missing));
   assert_eq!(missing["exit_code"], 127);

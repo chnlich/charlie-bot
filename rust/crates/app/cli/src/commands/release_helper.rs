@@ -45,7 +45,7 @@ mod xattr;
 const VERBS: &[(&str, &str)] = &[
   ("config-render", "FILE"),
   ("created-cgroups", "SERVER_LOG"),
-  ("credential-key", "CREDENTIALS_PATH SECTION"),
+  ("credential-key", "CREDENTIALS_PATH SECTION[.FIELD]"),
   ("disable-cron-tasks", "HOME REPO_ROOT"),
   ("endpoint-option", "HOME CALL_CLASS"),
   ("free-port", "MIN MAX"),
@@ -505,18 +505,21 @@ fn cli_exit_message(exit: &CliExit) -> String {
   }
 }
 
-/// `credentials.yaml`'s `section.api_key`, or `None` when the file has no such key.
-fn credential_api_key(credentials_path: &str, section: &str) -> Result<Option<String>, String> {
+/// `credentials.yaml`'s value under `SECTION.FIELD`, `FIELD` defaulting to `api_key`; `None` when the file has no
+/// such key.
+fn credential_value(credentials_path: &str, entry: &str) -> Result<Option<String>, String> {
   let home = Path::new(credentials_path)
     .parent()
     .ok_or_else(|| format!("{credentials_path} has no directory"))?;
   let credentials = load_home_credentials(home).map_err(|error| error.to_string())?;
-  Ok(credentials.get(section, credentials::API_KEY_FIELD).map(CredentialValue::value_str))
+  let (section, field) = entry.split_once('.').unwrap_or((entry, credentials::API_KEY_FIELD));
+  let value = credentials.get(section, field).map_err(|error| error.to_string())?;
+  Ok(value.map(CredentialValue::value_str))
 }
 
 fn credential_key(args: &[String]) -> Result<i32, String> {
   let [path, section] = arguments::<2>(args, "credential-key")?;
-  match credential_api_key(path, section)? {
+  match credential_value(path, section)? {
     Some(value) => {
       println!("{value}");
       Ok(0)
@@ -820,10 +823,10 @@ mod tests {
     fs::write(&credentials, "upstream:\n  api_key: k-1\n").unwrap();
 
     assert_eq!(
-      credential_api_key(&credentials.to_string_lossy(), "upstream").unwrap(),
+      credential_value(&credentials.to_string_lossy(), "upstream").unwrap(),
       Some("k-1".to_string())
     );
-    assert_eq!(credential_api_key(&credentials.to_string_lossy(), "missing").unwrap(), None);
+    assert_eq!(credential_value(&credentials.to_string_lossy(), "missing").unwrap(), None);
   }
 
   #[test]

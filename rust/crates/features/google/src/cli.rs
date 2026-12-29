@@ -11,12 +11,16 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use charliebot_cli_common::args::with_infer_long_args;
+use charliebot_cli_common::credentials::unreadable;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::request::{self, HttpClient, Request, RequestArgs};
 use charliebot_cli_common::urlencode::urlencode;
 use charliebot_compat::urlquote::query_pairs;
 use charliebot_core::config;
-use charliebot_core::credentials::write_credentials;
+use charliebot_core::credentials::{
+  Credentials, REFERENCE_PREFIX, Unreadable, load_credentials, reference_write_refusal,
+  write_credentials,
+};
 use charliebot_core::headers::{CONTENT_TYPE, FORM_URLENCODED};
 use charliebot_core::home;
 use charliebot_core::oauth::{
@@ -259,6 +263,53 @@ struct AccountTable {
   accounts: Vec<Account>,
   by_name: HashMap<String, Account>,
   google: Mapping,
+  /// The referenced values that cannot be read; `accounts` and `google` still hold their references.
+  unreadable: Vec<Unreadable>,
+}
+
+impl AccountTable {
+  /// Refuse the use of `section.key` when it is a reference without a value, which must never be sent as one.
+  fn readable(&self, section: &str, key: &str) -> Result<(), CliExit> {
+    match self.unreadable.iter().find(|entry| entry.section == section && entry.key == key) {
+      Some(entry) => Err(unreadable(entry)),
+      None => Ok(()),
+    }
+  }
+}
+
+/// The keys whose unreadable reference stops only the call that needs them.
+const SECRET_FIELDS: [&str; 3] = [CLIENT_ID_FIELD, "client_secret", REFRESH_TOKEN_FIELD];
+
+/// The credentials of the file at `path` when `text` holds a reference. A file with none needs no lookup.
+fn referenced_values(path: &Path, text: &str) -> Result<Option<Credentials>, CliExit> {
+  if !text.contains(REFERENCE_PREFIX) {
+    return Ok(None);
+  }
+  let home = path.parent().expect("a credentials path always names a parent directory");
+  load_credentials(home).map(Some).map_err(|error| CliExit::error(error.to_string()))
+}
+
+/// Put each readable reference's value in place of the reference, and keep the unreadable ones.
+fn resolve_section(
+  resolved: Option<&Credentials>,
+  section: &str,
+  values: &mut Mapping,
+  missing: &mut Vec<Unreadable>,
+) -> Result<(), CliExit> {
+  let Some(resolved) = resolved else { return Ok(()) };
+  for (key, value) in values.iter_mut() {
+    let Some(key) = key.as_str() else { continue };
+    if !resolved.is_reference(section, key) {
+      continue;
+    }
+    match resolved.get(section, key) {
+      Ok(Some(fetched)) => *value = Yaml::String(fetched.value_str()),
+      Ok(None) => {}
+      Err(error) if SECRET_FIELDS.contains(&key) => missing.push(error),
+      Err(error) => return Err(unreadable(&error)),
+    }
+  }
+  Ok(())
 }
 
 fn load_table() -> Result<AccountTable, CliExit> {
@@ -296,7 +347,10 @@ fn table_from_bytes(path: PathBuf, raw_bytes: &[u8]) -> Result<AccountTable, Cli
   if !document.contains_key(GOOGLE_SECTION) {
     return Err(CliExit::usage("credentials.google is missing"));
   }
-  let google = google_values(&document, GOOGLE_SECTION)?;
+  let resolved = referenced_values(&path, &raw_text)?;
+  let mut missing = Vec::new();
+  let mut google = google_values(&document, GOOGLE_SECTION)?;
+  resolve_section(resolved.as_ref(), GOOGLE_SECTION, &mut google, &mut missing)?;
   validate_client_pair(GOOGLE_SECTION, &google)?;
   let google_description = validate_description(GOOGLE_SECTION, &google)?;
   let host_owner = validate_owner(GOOGLE_SECTION, &google)?;
@@ -322,7 +376,8 @@ fn table_from_bytes(path: PathBuf, raw_bytes: &[u8]) -> Result<AccountTable, Cli
     if !is_account_name(name) {
       return Err(CliExit::usage(format!("credentials.{section} has an invalid account name")));
     }
-    let values = google_values(&document, section)?;
+    let mut values = google_values(&document, section)?;
+    resolve_section(resolved.as_ref(), section, &mut values, &mut missing)?;
     validate_client_pair(section, &values)?;
     let description = validate_description(section, &values)?;
     match values.get(REFRESH_TOKEN_FIELD) {
@@ -369,6 +424,7 @@ fn table_from_bytes(path: PathBuf, raw_bytes: &[u8]) -> Result<AccountTable, Cli
     accounts,
     by_name,
     google,
+    unreadable: missing,
   })
 }
 
@@ -580,9 +636,13 @@ fn client_for(
   account: Option<&Account>,
 ) -> Result<(String, String), CliExit> {
   let mut values = account.map(|account| &account.values).unwrap_or(&table.google);
+  let mut section = account.map(account_section).unwrap_or_else(|| GOOGLE_SECTION.to_string());
   if !values.contains_key(CLIENT_ID_FIELD) {
     values = &table.google;
+    section = GOOGLE_SECTION.to_string();
   }
+  table.readable(&section, CLIENT_ID_FIELD)?;
+  table.readable(&section, "client_secret")?;
   let client_id = values.get(CLIENT_ID_FIELD).and_then(Yaml::as_str);
   let client_secret = values.get("client_secret").and_then(Yaml::as_str);
   match (client_id, client_secret) {
@@ -764,6 +824,13 @@ fn updated_content(
     write_values.push(("owner", owner));
   }
   let section = account_section(account);
+  // The written keys must not be references: the write would replace them. This runs before the code is spent.
+  for (key, _) in &write_values {
+    let written = table.document.get(section.as_str()).and_then(|values| values.get(*key));
+    if written.and_then(Yaml::as_str).is_some_and(|value| value.starts_with(REFERENCE_PREFIX)) {
+      return Err(CliExit::error(reference_write_refusal(&section, key).to_string()));
+    }
+  }
   let mut expected = table.document.clone();
   if expected.contains_key(Yaml::String(section.clone())) {
     let plan = section_edit_plan(
@@ -1062,6 +1129,7 @@ fn mint_access_token(
   account: &Account,
   token_url: &str,
 ) -> Result<String, CliExit> {
+  table.readable(&account_section(account), REFRESH_TOKEN_FIELD)?;
   let refresh_token = match account.values.get(REFRESH_TOKEN_FIELD) {
     Some(Yaml::String(refresh_token)) if !refresh_token.trim().is_empty() => refresh_token.clone(),
     _ => return Err(CliExit::error(format!("account {} is pending authorization", account.name))),
@@ -1620,6 +1688,40 @@ mod tests {
     assert_eq!(error.code, 1);
     assert!(error_text(&error).contains("Google token refresh failed: HTTP 401"));
     assert!(!error_text(&error).contains("default-refresh"));
+  }
+
+  #[test]
+  fn a_referenced_token_is_never_sent_or_written_over() {
+    let text = DEFAULT_TABLE.replace("default-refresh", "op://Vault/Google/refresh");
+    let home = credentials_home(&text);
+    let table = table(&home);
+    let stub = Stub::start(vec![]);
+    let reference = "credentials.google.refresh_token";
+
+    let minted = execute_request(
+      &table,
+      None,
+      &request_args(&format!("{}/api", stub.base())),
+      &stub.endpoints(),
+    )
+    .unwrap_err();
+    assert!(error_text(&minted).contains(reference), "{}", error_text(&minted));
+    assert!(error_text(&minted).contains("needs the CharlieBot server"));
+
+    let added = add_account(
+      &table,
+      "default",
+      "a@example.com",
+      "http://localhost/?state=default&code=synthetic",
+      None,
+      None,
+      &stub.endpoints(),
+    )
+    .unwrap_err();
+    assert!(error_text(&added).contains(reference), "{}", error_text(&added));
+
+    assert!(stub.no_request());
+    assert_eq!(std::fs::read_to_string(credentials_path(&home)).unwrap(), text);
   }
 
   // The consent-url and add tests: the token exchange and the profile read run against the stub

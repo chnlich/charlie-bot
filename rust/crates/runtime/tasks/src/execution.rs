@@ -846,6 +846,7 @@ impl TaskExecutionAdapter {
       .get()
       .map_err(|error| StoreError::new(error.to_string()))?
       .access_key()
+      .map_err(|error| StoreError::new(error.to_string()))?
       .filter(|key| !key.is_empty())
       .ok_or_else(|| StoreError::new(
         "run-token signing requires credentials.yaml charliebot.access_key; agent child environments cannot be built without it",

@@ -124,6 +124,7 @@ source "$SCRIPT_DIR/trial-oomd.sh"
 source "$SCRIPT_DIR/trial-command-path.sh"
 source "$SCRIPT_DIR/trial-talk.sh"
 source "$SCRIPT_DIR/free-floor.sh"
+source "$SCRIPT_DIR/credential-ref.sh"
 readonly LIVE_HOME="${CHARLIEBOT_HOME:-$HOME/.charliebot}"
 # The trial exports HOME for its own tree; the evidence parent is resolved before that.
 readonly LOG_ROOT="${CHARLIEBOT_RELEASE_LOG_DIR:-$CHARLIEBOT_RELEASE_LOG_HOME}"
@@ -370,6 +371,11 @@ CPU_WEIGHT_SWITCH="$(sed -n 1p <<<"$SESSION_WEIGHTS")"
 IO_WEIGHT_SWITCH="$(sed -n 2p <<<"$SESSION_WEIGHTS")"
 BACKEND_KEY=
 if [[ -n $TRIAL_CREDENTIAL ]]; then
+  if [[ -f $LIVE_HOME/credentials.yaml ]]; then
+    reference=$(credential_reference "$LIVE_HOME/credentials.yaml" "$TRIAL_CREDENTIAL" api_key) \
+      || preflight_fail "the live credentials file reads"
+    [[ -z $reference ]] || preflight_fail "$(credential_copy_refusal "$TRIAL_CREDENTIAL" api_key "$reference")"
+  fi
   if ! BACKEND_KEY=$("$HELPER_CLI" release-helper credential-key "$LIVE_HOME/credentials.yaml" "$TRIAL_CREDENTIAL"); then
     preflight_fail "the live credentials file holds api_key for $TRIAL_CREDENTIAL"
   fi

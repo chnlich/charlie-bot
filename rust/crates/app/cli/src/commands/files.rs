@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::base_url;
+use charliebot_cli_common::credentials::UNREADABLE_EXIT;
 use charliebot_cli_common::exit::{self, CliExit};
 use charliebot_cli_common::headers;
 use charliebot_cli_common::http;
@@ -50,8 +51,14 @@ fn probe(link: &str) -> Result<String, CliExit> {
       error.body["error"].as_str().expect("base URL errors carry an error message").to_string();
     probe_failure(None, &path, Some(cause))
   })?;
-  let auth_headers = headers::internal_api_auth_headers()
-    .map_err(|_| probe_failure(None, &path, Some(home::display_path(CREDENTIALS_FILENAME))))?;
+  let auth_headers = headers::internal_api_auth_headers().map_err(|error| {
+    // An unreadable reference names itself; any other load failure names the file alone, whose parser may quote it.
+    let cause = match error.body["error"].as_str() {
+      Some(text) if error.code == UNREADABLE_EXIT => text.to_string(),
+      _ => home::display_path(CREDENTIALS_FILENAME),
+    };
+    probe_failure(None, &path, Some(cause))
+  })?;
   let url = format!("{base}{path}");
 
   http::ensure_crypto_provider();

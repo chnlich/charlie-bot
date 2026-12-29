@@ -15,7 +15,7 @@ use charliebot_core::config::{
   HOST_AUTH_BROWSER_LOGINS_PATH, PUBLISH_COMMAND_PATH, VOICE_BACKENDS_PATH,
   VOICE_DEFAULT_BACKEND_PATH, VOICE_TALK_TRIAL_CREDENTIAL_PATH,
 };
-use charliebot_core::credentials::{Credentials, load_credentials};
+use charliebot_core::credentials::{API_KEY_FIELD, Credentials, load_credentials_form};
 use charliebot_core::secret_mask::SecretMask;
 use charliebot_core::{home, paths};
 use charliebot_services::RuntimeHooks;
@@ -123,7 +123,7 @@ struct Faults {
 fn faults(home: &Path, document: &Value, search_path: Option<&OsStr>) -> Faults {
   let mut lines = Vec::new();
   let mut only_lacking = true;
-  match load_credentials(home) {
+  match load_credentials_form(home) {
     Ok(credentials) => missing_credentials(document, &credentials, &mut lines),
     // The parser's message can quote the file's content.
     Err(_) => {
@@ -164,6 +164,8 @@ fn missing_credentials(document: &Value, credentials: &Credentials, lines: &mut 
   let options = format!("{BACKENDS_KEY}.{BACKENDS_OPTIONS_KEY}");
   for (index, option) in list(document, &options) {
     if let Some(section) = text(option, CREDENTIAL_KEY)
+      // A referenced key is set; the check reads the form and no value.
+      && !credentials.is_reference(section, API_KEY_FIELD)
       && let Err(error) = credentials.require_api_key(section)
     {
       lines.push(format!("{options}[{index}].{CREDENTIAL_KEY}: {error}"));
@@ -179,7 +181,9 @@ fn missing_credentials(document: &Value, credentials: &Credentials, lines: &mut 
     else {
       continue;
     };
-    if !credentials.get(section, key).is_some_and(|value| value.is_truthy()) {
+    if !credentials.is_reference(section, key)
+      && !matches!(credentials.get(section, key), Ok(Some(value)) if value.is_truthy())
+    {
       lines.push(format!(
         "{field}: credentials.{section}.{key} is not set in {}",
         paths::display(&credentials.path)

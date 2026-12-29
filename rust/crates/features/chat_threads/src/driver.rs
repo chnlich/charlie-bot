@@ -32,6 +32,8 @@ pub trait ChannelDriver: Send + Sync + 'static {
   fn configured(features: &FeatureContext) -> anyhow::Result<bool>;
 
   /// The platform's connection loop. It runs until the service cancels its task.
+  /// The keys of the channel's `credentials.yaml` section that its listener reads at its start.
+  const LISTENER_CREDENTIALS: &'static [&'static str];
   fn run_listener(handles: Arc<Handles>) -> BoxFuture<'static, anyhow::Result<()>>;
 
   /// The boot backfill over the summons lost across the restart. It returns how many notices it posted.

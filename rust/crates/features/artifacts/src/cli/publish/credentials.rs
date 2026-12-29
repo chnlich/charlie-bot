@@ -24,6 +24,12 @@ pub(super) fn check(home: &Path, artifact: &Path, resolved: &Path) -> Result<(),
       artifact.display()
     ))
   })?;
+  if let Some(entry) = mask.uncovered().first() {
+    return Err(CliExit::error(format!(
+      "cannot publish {}: its value is unknown, so the file cannot be checked for it: {entry}",
+      artifact.display()
+    )));
+  }
   let name = artifact.to_string_lossy();
   let refuse = |reason: &str| {
     let message = format!("cannot publish {name}: {reason}");

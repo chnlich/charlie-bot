@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_compat::mimetypes_table::{APPLICATION_JSON, APPLICATION_OCTET_STREAM};
-use charliebot_core::credentials::{BOT_TOKEN_FIELD, CredentialValue};
+use charliebot_core::credentials::{BOT_TOKEN_FIELD, CredentialValue, Unreadable};
 use charliebot_core::headers::FORM_URLENCODED;
 use charliebot_core::text_repr;
 use charliebot_services::FeatureContext;
@@ -66,7 +66,7 @@ pub struct SlackClient {
   bot_token: String,
   app_token: String,
   // The operator's own token. Only a user's name read (`resolve_user_name`) sends it, and the bot token sends it nothing.
-  user_token: Option<String>,
+  user_token: Result<Option<String>, Unreadable>,
   channel_name_cache: Mutex<HashMap<String, Option<String>>>,
   user_name_cache: Mutex<HashMap<String, String>>,
   bot_identity: OnceCell<Value>,
@@ -79,26 +79,29 @@ impl SlackClient {
     let app_token = crate::platforms::slack::config::credential_value(
       &credentials,
       crate::platforms::slack::config::APP_TOKEN_FIELD,
-    )
+    )?
     .map(CredentialValue::value_str)
     .unwrap_or_default();
     let user_token = crate::platforms::slack::config::credential_value(
       &credentials,
       crate::platforms::slack::config::USER_TOKEN_FIELD,
     )
-    .map(CredentialValue::value_str);
+    .map(|value| value.map(CredentialValue::value_str));
     let api_base = features
       .hooks
       .api_base_override(crate::platforms::slack::config::NAME)
       .unwrap_or(API_BASE)
       .to_string();
-    Ok(Self::with_client(
+    let mut client = Self::with_client(
       http_client::client(&Settings::from_env())?,
       crate::platforms::slack::config::require_credential(&credentials, BOT_TOKEN_FIELD)?,
       app_token,
-      user_token,
+      None,
       api_base,
-    ))
+    );
+    // Only a name read sends the user token, so one that cannot be read fails that read and nothing else.
+    client.user_token = user_token;
+    Ok(client)
   }
 
   pub(crate) fn with_client(
@@ -113,7 +116,7 @@ impl SlackClient {
       api_base,
       bot_token,
       app_token,
-      user_token,
+      user_token: Ok(user_token),
       channel_name_cache: Mutex::new(HashMap::new()),
       user_name_cache: Mutex::new(HashMap::new()),
       bot_identity: OnceCell::new(),
@@ -482,8 +485,8 @@ impl SlackClient {
     url.query_pairs_mut().append_pair(USER, user_id);
     // A configured user token reads the name, since a bot token often lacks `users:read`. An empty one is absent,
     // and then the bot reads it.
-    let token =
-      self.user_token.as_deref().filter(|token| !token.is_empty()).unwrap_or(&self.bot_token);
+    let user_token = self.user_token.as_ref().map_err(Clone::clone)?;
+    let token = user_token.as_deref().filter(|token| !token.is_empty()).unwrap_or(&self.bot_token);
     let response = self.request_url(Method::GET, url.as_str(), token).send().await?;
     let payload = response_json(response).await?;
     if !payload.get("ok").is_some_and(text_repr::is_truthy) {

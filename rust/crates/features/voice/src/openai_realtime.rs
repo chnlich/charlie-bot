@@ -33,7 +33,7 @@ use crate::resample::{StreamResampler, s16_le_to_f32, to_s16};
 use crate::transcription_session::{
   AUDIO_BYTES_PER_SECOND, AudioPacer, AudioPacerConfig, Backend, TranscriptEvent, TranscriptKind,
   TranscriptionError, WS_CLIENT_CLOSE_TIMEOUT, abort_sender_task, close_sender, emit,
-  join_segments, language_spec, message_text, missing_credential, parse_json, receive_result,
+  join_segments, language_spec, message_text, parse_json, receive_result, refused_credential,
   wait_cancelled,
 };
 
@@ -94,8 +94,10 @@ pub(crate) async fn transcribe(
 ) -> Result<(), TranscriptionError> {
   let token = backend
     .token
-    .as_deref()
-    .ok_or_else(|| TranscriptionError::Rejected(missing_credential(&backend.credential)))?;
+    .as_ref()
+    .ok()
+    .and_then(Option::as_deref)
+    .ok_or_else(|| TranscriptionError::Rejected(refused_credential(backend)))?;
   let url = format!("{}?model={}", backend.endpoint, backend.model);
   let authorization = bearer_value(token);
   let headers = [(AUTHORIZATION, authorization.as_str())];

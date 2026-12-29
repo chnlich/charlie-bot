@@ -352,6 +352,18 @@ async fn run(
     return ExitCode::from(EXIT_STARTUP);
   }
   clock.segment("home_init");
+  // Before anything reads a secret, and before ready: each reference has its value or its reason from here on.
+  let served_home = cfg.charliebot_home.clone();
+  let served =
+    tokio::task::spawn_blocking(move || charliebot_core::credentials::serve(&served_home))
+      .await
+      .expect("the credential fetch does not panic");
+  if let Err(error) = served {
+    writer_fence.release();
+    tracing::error!(error = %error, "credential_socket_failed");
+    return ExitCode::from(EXIT_STARTUP);
+  }
+  clock.segment("credential_fetch");
   match charliebot_wiring::seed_default_cron_tasks(&cfg, &repo_root) {
     Ok(seeded) => {
       let created_seeds =
@@ -763,7 +775,8 @@ fn load_inputs(
   }
   config_watch::checks_at_start(registry, repo_root.path(), &cfg)?;
   local_work_guard::configure(repo_root.path(), &cfg.server, &cfg.remote_run)?;
-  parts.credentials.get().map_err(|error| error.to_string())?;
+  // The form alone: the server fetches later, and a config check runs no `op`.
+  charliebot_core::credentials::load_credentials_form(&home).map_err(|error| error.to_string())?;
   Ok(parts)
 }
 

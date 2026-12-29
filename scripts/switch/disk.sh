@@ -278,7 +278,7 @@ wait_again_before_stop() {
   [ "$pressure" -ge "$DISK_PRESSURE_LIMIT" ] || return 1
   log "io pressure some avg60 $pressure after the live runs were read; the stop waits for the root disk again"
   if [ "$SECONDS" -ge "$DISK_WAIT_END" ]; then
-    dir="$(mktemp -d)" || fail "cannot make a work directory for the disk preflight"
+    dir="$(mktemp -d /dev/shm/charliebot-switch-disk.XXXXXXXX)" || fail "cannot make a work directory for the disk preflight"
     report_disk_timeout "$dir"
     rm -rf "$dir"
     fail "disk check failed before the stop"
@@ -294,7 +294,7 @@ wait_again_before_stop() {
 # reports the heaviest session cgroups and processes over that window, and returns 1; no server is touched here.
 wait_for_quiet_disk() {
   local dir rate pressure=0 detail
-  dir="$(mktemp -d)" || {
+  dir="$(mktemp -d /dev/shm/charliebot-switch-disk.XXXXXXXX)" || {
     log "cannot make a work directory for the disk preflight"
     return 1
   }

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import {execFile} from 'node:child_process';
+import {execFileSync, execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
 import hostConfig from '../talk-page/host-config.js';
@@ -42,16 +42,16 @@ export function vocabulary() {
   return items.map((word) => word.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean);
 }
 
-// One credential of credentials.yaml, named `section.field` as the config's `credential:` values name it.
+// One credential of credentials.yaml, named `section.field` as the config's `credential:` values name it. The
+// `charliebot` command reads it, so a 1Password reference gives the value the server fetched.
 export function credential(ref) {
-  const [section, field = 'api_key'] = String(ref).split('.');
   const home = process.env.CHARLIEBOT_HOME || path.join(os.homedir(), '.charliebot');
-  const text = fs.readFileSync(path.join(home, 'credentials.yaml'), 'utf8');
-  const block = text.match(new RegExp(`^${section}:\\n((?:[ \\t]+[^\\n]*\\n)+)`, 'm'));
-  if (!block) throw new Error(`credentials.yaml has no ${section} section`);
-  const line = block[1].match(new RegExp(`^\\s+${field}:\\s*(\\S+)`, 'm'));
-  if (!line) throw new Error(`credentials.yaml ${section} has no ${field}`);
-  return line[1];
+  const file = path.join(home, 'credentials.yaml');
+  const value = execFileSync('charliebot', ['release-helper', 'credential-key', file, String(ref)], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  return value.replace(/\n$/, '');
 }
 
 // The 16 kHz PCM16 bytes of a clip, or null when it was not made yet (make-clips.mjs makes them).

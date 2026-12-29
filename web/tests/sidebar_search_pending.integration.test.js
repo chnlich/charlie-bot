@@ -146,6 +146,23 @@ test('a newer query aborts the older query requests still in flight', async () =
   assert.deepEqual(rowIds(nav.innerHTML), [], 'the newer text shows its note, not the superseded rows');
 });
 
+test('clearing the box ends the old search, and typing again starts a new one', async () => {
+  const {context, nav} = buildSidebarIndicatorContext([]);
+  const pending = deferredFetches(context);
+  const searches = () => pending.filter((request) => request.url.startsWith('/api/sessions/search'));
+
+  context.handleSidebarSearch('old');
+  context.handleSidebarSearch('');
+  assert.equal(searches()[0].signal.aborted, true, 'the clear aborts the search on the wire');
+  context.handleSidebarSearch('new');
+  assert.equal(searches().length, 2);
+  assert.equal(searches()[1].signal.aborted, false, 'the retyped search stays live');
+
+  await answer(pending, pending.indexOf(searches()[1]), [makeSessionMeta('new')]);
+  await answer(pending, 0, [makeSessionMeta('old')]);
+  assert.deepEqual(rowIds(nav.innerHTML), ['new'], 'the cleared search paints nothing');
+});
+
 test('a failed search leaves a note rather than the previous rows', async () => {
   const {context, nav} = buildSidebarIndicatorContext([]);
   const pending = deferredFetches(context);

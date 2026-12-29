@@ -743,7 +743,7 @@ The constants are `SEARCH` in `profile.mjs`. Each row states its source:
 |---|---|---|
 | `queries` | sidebar, plan, cron, hydeogen | the queries the search view types |
 | `repetitions` | 3 | per query and variant |
-| `clearSettleMs`, `loadSettleMs` | 2500, 4000 | the waits browser_search.js takes between searches and after the load |
+| `clearSettleMs`, `loadSettleMs` | 2500, 4000 | the view's own waits: after the box is cleared, and after the first load |
 | `windowSettleMs` | 1000 | the view's own wait: the last answer's render and paint follow its response's end, and the drain's idle check does not wait for them |
 | `liveBeforeBodyBytes` | sidebar 116645.5, plan 66574, cron 60003, hydeogen 1887 | the median `encodedBodySize` of each query's search answer in the live before captures on the live release e8d6bc82, in `~/scripts/20261119_sidebar_search_slow/`: sidebar 10 runs (`browser_fast.json` 5, `browser_slow.json` 2, `browser_slow2.json` 3), plan 7 (`browser_fast.json` 5, `browser_slow.json` 2), cron 3 (`browser_slow2.json`), hydeogen 9 (`browser_fast.json` 5, `browser_slow.json` 2, `browser_slow_hydeogen.json` 2) |
 | `bodyToleranceShare` | 0.1 | the view's acceptance: a checked query's median body lies within 10 % of its live body |

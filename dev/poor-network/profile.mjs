@@ -177,9 +177,9 @@ export const LIVE_CPU_TAIL = Object.freeze({
 export const SEARCH = Object.freeze({
   queries: Object.freeze(['sidebar', 'plan', 'cron', 'hydeogen']),
   repetitions: 3,
-  // The wait after the box is cleared, before the next query is typed (browser_search.js: 2.5 s).
+  // The wait after the box is cleared, before the next query is typed.
   clearSettleMs: 2500,
-  // The page's settle after its first load, before the first query (browser_search.js: 4 s).
+  // The page's settle after its first load, before the first query.
   loadSettleMs: 4000,
   // The wait after a broadcast window's drain, before its span is read: the last answer's render and paint follow the
   // end of its response by a few frames, and the drain's idle check does not wait for them.

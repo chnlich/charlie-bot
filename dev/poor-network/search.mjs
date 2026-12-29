@@ -23,7 +23,7 @@ import { sleep, waitFor } from './tabs.mjs';
 const VARIANTS = Object.freeze(['idle', 'broadcast']);
 const SEARCH_PATH = '/api/sessions/search';
 const STATUS_PATH = '/api/sessions/status';
-// The wait for a typed query to paint; the same bound browser_search.js gives its waits.
+// The wait for a typed query to paint.
 const PAINT_TIMEOUT_MS = 180000;
 const SETTLE_TIMEOUT_MS = 300000;
 // The broadcast window's answers drain after its end: 19 answers of about 117 KB share the link's 12.5 KB/s, so they take

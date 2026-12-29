@@ -117,6 +117,7 @@ fn change(path: &Path, edit: impl FnOnce(&str) -> Option<String>) -> anyhow::Res
 #[cfg(test)]
 mod tests {
   use super::*;
+  use tempfile::TempDir;
 
   #[test]
   fn a_rule_is_added_once_listed_and_removed() {
@@ -138,7 +139,7 @@ mod tests {
   const WRITTEN: &str = "# Reply habits\n\nNotes for the writer,\nkept by hand.\n\nVoice\n- Be brief.\n- Greet once.\n\n\
                          Never in a reply\n- A delivery date.\n";
 
-  fn file_of(text: &str) -> (tempfile::TempDir, PathBuf) {
+  fn file_of(text: &str) -> (TempDir, PathBuf) {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join(SLACK_AUTO_REPLY_FILE_NAME);
     fs::write(&path, text).unwrap();

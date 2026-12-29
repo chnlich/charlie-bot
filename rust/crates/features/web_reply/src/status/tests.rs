@@ -1,4 +1,7 @@
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use axum::body::Body;
@@ -3468,15 +3471,15 @@ async fn a_waiting_set_over_a_large_cold_log_runs_no_check_under_the_control_loc
   let sid = home.manager("large-log", None).await;
   check_waiting_item(&home, &sid, "Pick a layout").await;
   let line = json!({"type": "assistant", "id": "bulk", "message": {"content": "x".repeat(400)}});
-  let mut log = std::fs::OpenOptions::new()
+  let mut log = OpenOptions::new()
     .append(true)
     .open(home.features.store.chat_events_path(&sid))
     .expect("the log opens");
-  std::io::Write::write_all(&mut log, format!("{line}\n").repeat(100_000).as_bytes())
+  Write::write_all(&mut log, format!("{line}\n").repeat(100_000).as_bytes())
     .expect("the log grows");
   home.features.store.clear_chat_events_cache(&sid);
   // Each read of the log during the set: whether the control lock was held then.
-  let reads = Arc::new(std::sync::Mutex::new(Vec::new()));
+  let reads = Arc::new(Mutex::new(Vec::new()));
   charliebot_core::read_tally::watch(home.features.store.chat_events_path(&sid), {
     let (store, reads) = (Arc::downgrade(&home.features.store), Arc::clone(&reads));
     move || {

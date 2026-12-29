@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use charliebot_agents::backend_pool::BackendPool;
 use charliebot_core::event_types::{self, AI_AUTO_REPLY_PREFIX};
 use charliebot_core::reply_to::{ReplyTo, from_stored};
 use charliebot_core::run_token::user_step_refusal;
@@ -35,7 +36,7 @@ use crate::page_close;
 pub async fn send_draft(
   features: &Arc<FeatureContext>,
   dispatch: &Arc<Dispatcher>,
-  pool: &Arc<charliebot_agents::backend_pool::BackendPool>,
+  pool: &Arc<BackendPool>,
   session_id: &str,
   draft_id: &str,
   origin: Origin<'_>,

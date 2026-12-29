@@ -342,6 +342,7 @@ mod tests {
   use super::*;
   use crate::curves::Curves;
   use crate::first_screen::compact_usd;
+  use serde_json::Value;
 
   fn error(model: &str) -> UsdFigure {
     Err(PriceError::NoRow { model: model.to_string() })
@@ -502,7 +503,7 @@ mod tests {
   }
 
   /// The charts of `rows`, one bucket each of September 2026, as the page's script gets them.
-  fn charted(rows: &[CountedRow]) -> (Curves, serde_json::Value) {
+  fn charted(rows: &[CountedRow]) -> (Curves, Value) {
     charliebot_core::instance_zone::install("America/Los_Angeles");
     let end = "2026-09-20T19:00:00Z".parse().expect("a stamp");
     let mut builder = Builder::ending(end).expect("the ranges");

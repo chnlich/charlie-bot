@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::env::VarError;
 use std::ffi::OsStr;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsFd, OwnedFd};
@@ -515,7 +515,7 @@ exit 0
     )
     .expect("the credentials");
     let unwritable = self.sandbox.dir("unwritable-tmp");
-    fs::set_permissions(&unwritable, fs::Permissions::from_mode(0o500)).expect("its mode");
+    fs::set_permissions(&unwritable, Permissions::from_mode(0o500)).expect("its mode");
     self.env.insert("TMPDIR".to_string(), unwritable.display().to_string());
     op
   }

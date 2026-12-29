@@ -962,7 +962,7 @@ mod tests {
   fn label_config() -> CharlieBotConfig {
     use charliebot_core::config::{
       BackendOption, BackendsConfig, CallsConfig, PathsConfig, PoolConfig, PoolMember, PoolRule,
-      Sections, ServerConfig, TelegramConfig, UiConfig,
+      Sections, ServerConfig, UiConfig,
     };
     CharlieBotConfig {
       charliebot_home: std::path::PathBuf::from("/synthetic/home"),
@@ -1013,7 +1013,6 @@ mod tests {
         calls: CallsConfig::default(),
       },
       ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
-      telegram: TelegramConfig { chat_id: None },
       remote_run: charliebot_core::config::RemoteRunConfig::default(),
       github: Default::default(),
       linear: Default::default(),

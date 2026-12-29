@@ -27,7 +27,6 @@ const REPLY_UNREAD: &str = "/api/internal/web/reply/unread";
 const STATUS_UNREAD: &str = "/api/internal/web/status/unread";
 
 const ROUTE_PACKAGES: &[(&str, SubsetRegister)] = &[
-  ("features.user_text_checks", |hooks, _| charliebot_user_text_checks::register(hooks)),
   ("features.taste", |hooks, _| charliebot_taste::register(hooks)),
   ("features.web_reply", |hooks, _| charliebot_web_reply::register(hooks)),
 ];

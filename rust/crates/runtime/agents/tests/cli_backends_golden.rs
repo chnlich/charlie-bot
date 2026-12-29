@@ -17,8 +17,7 @@ use charliebot_backends::drivers::anthropic_compatible::factory::AnthropicCompat
 use charliebot_backends::drivers::charlie_code::factory::CharlieCodeFactory;
 use charliebot_backends::drivers::gemini::factory::GeminiFactory;
 use charliebot_core::config::{
-  BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig,
-  TelegramConfig, UiConfig,
+  BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig, UiConfig,
 };
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{AgentBackend, BackendFactory, Env, LaunchArgs};
@@ -111,7 +110,6 @@ impl Fixture {
         calls: charliebot_core::config::CallsConfig::default(),
       },
       ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
-      telegram: TelegramConfig { chat_id: None },
       remote_run: charliebot_core::config::RemoteRunConfig::default(),
       github: Default::default(),
       linear: Default::default(),

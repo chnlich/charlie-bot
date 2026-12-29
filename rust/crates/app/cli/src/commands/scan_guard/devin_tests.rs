@@ -169,23 +169,6 @@ fn devin_exec_unbounded_scan_is_refused_from_the_process_directory_when_the_proj
 }
 
 #[test]
-fn devin_exec_ssh_gpu_launch_on_a_configured_host_is_refused() {
-  // The ssh rule reads its hosts from the profile home's `config.yaml`. The home is a temporary one, checked directly,
-  // because the hook reads `CHARLIEBOT_HOME` and a parallel case reads it unlocked.
-  let home = tempfile::tempdir().expect("create a temporary profile home");
-  std::fs::write(
-    home.path().join("config.yaml"),
-    "ssh_gpu_guard:\n  hosts: [gpu-node-01]\n  launchers: [train.entry]\n  refusal: Submit GPU jobs through the cluster queue.\n",
-  )
-  .unwrap();
-  let refusal = super::ssh_gpu::check_in_home(
-    home.path(),
-    "ssh gpu-node-01 'CUDA_VISIBLE_DEVICES=0 python cal.py'",
-  );
-  assert!(refusal.unwrap().is_some(), "the configured GPU host is refused");
-}
-
-#[test]
 fn devin_write_and_edit_of_a_metadata_file_by_absolute_path_are_refused() {
   let store = real_store();
   for tool in ["write", "edit"] {

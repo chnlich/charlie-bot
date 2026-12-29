@@ -35,7 +35,6 @@ charliebot-terminal.workspace = true
 charliebot-trace.workspace = true
 charliebot-triggers.workspace = true
 charliebot-usage-page.workspace = true
-charliebot-user-text-checks.workspace = true
 charliebot-voice.workspace = true
 charliebot-web-reply.workspace = true
 charliebot-web-search.workspace = true

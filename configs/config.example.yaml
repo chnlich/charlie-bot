@@ -75,12 +75,6 @@ remote_run:
 # linear:
 #   write_language: en
 
-# Delegate: command texts that read the worker's task branch from origin, such as a queue submission entry. A repo
-# task whose spec mentions one of these entries and also forbids the worker push is refused before dispatch. Empty =
-# the check is off.
-delegate:
-  origin_reading_entries: []
-
 # Paths: repos to scan and where worker worktrees live.
 paths:
   workspace_dirs:
@@ -236,12 +230,6 @@ accounts:
     # compaction fails and names this key.
     families: [fable]
 
-# Claude Code: the backend package's own switches.
-claude_code:
-  # Claude Code's own subagents (the Agent tool): true removes Agent from the disallowed tools of manager
-  # turns, work runs and improve iterations. false keeps Agent disallowed on every run kind.
-  enable_subagents: false
-
 # Voice: online transcription backend selection.
 voice:
   # Backend used before a choice is made in the page's dropdown, and by the upload and the file transcription when a
@@ -269,13 +257,6 @@ voice:
 code_server:
   bin:
   config: configs/code-server.yaml
-
-# Web reply: opt-in text-basis checks. Each switch is off until set; an omitted section changes nothing.
-# web_reply:
-#   basis_checks:
-#     require_waiting_basis: false   # Waiting on you context must cite a resolvable basis; marks stale rule files on read
-#     reply_basis_phrases: []        # reply phrases that need a basis reference in the same reply
-#     reply_marker_rules: []         # each: {triggers: [...], required_prefix: "<prefix>"}
 
 # Time zone of the usage page, the schedules and the chat thread dates: an IANA name, or `local` for the host's zone.
 # timezone: local
@@ -340,11 +321,6 @@ publish:
   command:
   dir:
   public_base_url:
-
-# Telegram: the notification target.
-telegram:
-  chat_id:
-
 
 # Disk sweep: the classes the daily disk-cleanup task selects from. run_files
 # removes the run files of sessions closed more than its days ago (30 when

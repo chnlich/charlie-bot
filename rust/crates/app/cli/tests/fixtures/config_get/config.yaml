@@ -30,4 +30,3 @@ backends:
       type: codex
       model: synthetic-codex-1
 headless_chrome_bin: /opt/synthetic/chrome
-telegram: {}

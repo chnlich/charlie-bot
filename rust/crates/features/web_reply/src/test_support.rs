@@ -228,13 +228,6 @@ pub const FAILING_DERIVED_READER: &str = "web_reply_test_failing";
 /// The errors the failing stub reader gives, each for the profile home it belongs to.
 static DERIVED_FAILURES: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
 
-/// Make the failing stub reader fail with `message` for the profile home `home`, replacing the earlier failure.
-pub fn set_derived_failure(home: &Path, message: &str) {
-  let mut failures = DERIVED_FAILURES.lock().expect("the derived failures are not poisoned");
-  failures.retain(|(owner, _)| owner != home);
-  failures.push((home.to_path_buf(), message.to_string()));
-}
-
 fn read_failing_derived_waiting(
   features: &FeatureContext,
 ) -> BoxFuture<'_, anyhow::Result<Vec<OpenWaitingRow>>> {
@@ -443,48 +436,40 @@ enum PackageSet {
 
 impl Home {
   pub fn new() -> Self {
-    Self::build("", PackageSet::Full)
+    Self::build(PackageSet::Full)
   }
 
   /// A full home whose colleague gate is `gate`, installed before the hooks freeze.
   pub fn with_colleague_gate(gate: Arc<dyn ColleagueGate>) -> Self {
-    Self::build_pooled("", PackageSet::Full, None, Some(gate))
+    Self::build_pooled(PackageSet::Full, None, Some(gate))
   }
 
   /// A home whose backend config lists one pool over one member, for the Status rows' pool label.
   pub fn with_pool(pool: &str, pool_label: &str, member: &str, member_label: &str) -> Self {
-    Self::build_pooled("", PackageSet::Full, Some((pool, pool_label, member, member_label)), None)
-  }
-
-  pub fn with_config(config_yaml: &str) -> Self {
-    Self::build(config_yaml, PackageSet::Full)
+    Self::build_pooled(PackageSet::Full, Some((pool, pool_label, member, member_label)), None)
   }
 
   pub fn status_only() -> Self {
-    Self::build("", PackageSet::StatusOnly)
+    Self::build(PackageSet::StatusOnly)
   }
 
   /// The web reply route and its user-text checks, with the running input ids set by `set_running`.
   pub fn reply_only() -> Self {
-    Self::build("", PackageSet::ReplyOnly)
+    Self::build(PackageSet::ReplyOnly)
   }
 
-  fn build(config_yaml: &str, packages: PackageSet) -> Self {
-    Self::build_pooled(config_yaml, packages, None, None)
+  fn build(packages: PackageSet) -> Self {
+    Self::build_pooled(packages, None, None)
   }
 
   fn build_pooled(
-    config_yaml: &str,
     packages: PackageSet,
     pool: Option<(&str, &str, &str, &str)>,
     gate: Option<Arc<dyn ColleagueGate>>,
   ) -> Self {
     let dir = tempfile::tempdir().expect("temporary directory exists");
-    fs::write(
-      dir.path().join("config.yaml"),
-      test_home::config_with_workspace(dir.path(), config_yaml),
-    )
-    .expect("the synthetic config writes");
+    fs::write(dir.path().join("config.yaml"), test_home::config_with_workspace(dir.path(), ""))
+      .expect("the synthetic config writes");
     // The reply's reader vocabulary reads the Vocabulary section of this repo guide, so the home holds the real one.
     let guide = dir.path().join("skills/writing-style/genres/explaining.md");
     fs::create_dir_all(guide.parent().expect("the guide has a directory"))
@@ -505,11 +490,6 @@ impl Home {
     fs::copy(repo_root().join(reader_vocabulary::VOCABULARY_FILE), &vocabulary)
       .expect("the vocabulary copies");
     let mut registry = RuntimeHooks::new();
-    if matches!(packages, PackageSet::Full | PackageSet::ReplyOnly) {
-      registry
-        .install_package("features.user_text_checks", charliebot_user_text_checks::register)
-        .expect("the user text checks package registers");
-    }
     registry
       .install_package("features.web_reply", crate::register)
       .expect("the web reply package registers");

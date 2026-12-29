@@ -113,7 +113,6 @@ mod tests {
   use charliebot_core::repo_root::RepoRoot;
   use charliebot_services::RuntimeHooks;
   use charliebot_store::layout;
-  use charliebot_user_text_checks::UserTextChecksConfig;
   use chrono::TimeDelta;
   use rusqlite::Connection;
   use serde_json::{Value, json};
@@ -199,7 +198,6 @@ mod tests {
           String::new(),
           RepoRoot::new(Some(repo_root().into_os_string()))
             .expect("the checkout is a valid repo root"),
-          UserTextChecksConfig::default(),
           dir.path().to_path_buf(),
           None,
           &registry,

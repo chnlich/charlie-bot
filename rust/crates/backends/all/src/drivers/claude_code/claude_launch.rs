@@ -151,15 +151,12 @@ fn add_secret_mask_hook(settings: &mut Map<String, Value>) {
 }
 
 /// The read-budget hook entry: one command that checks each tool result against the per-output limit.
-fn read_budget_hook(session_id: &str, run_id: &str, agent_tool: bool, can_delegate: bool) -> Value {
+fn read_budget_hook(session_id: &str, run_id: &str, can_delegate: bool) -> Value {
   let mut command = format!(
     "charliebot read-budget --session {} --run {}",
     shell_word::quoted_if_needed(session_id),
     shell_word::quoted_if_needed(run_id)
   );
-  if agent_tool {
-    command.push_str(" --agent-tool");
-  }
   if can_delegate {
     command.push_str(" --can-delegate");
   }
@@ -172,10 +169,9 @@ fn add_read_budget_hooks(
   settings: &mut Map<String, Value>,
   session_id: &str,
   run_id: &str,
-  agent_tool: bool,
   can_delegate: bool,
 ) {
-  let hook = read_budget_hook(session_id, run_id, agent_tool, can_delegate);
+  let hook = read_budget_hook(session_id, run_id, can_delegate);
   let entries = [
     (POST_TOOL_USE_HOOK_EVENT, json!([{"matcher": "*", "hooks": [hook]}])),
     (POST_TOOL_USE_FAILURE_HOOK_EVENT, json!([{"matcher": "*", "hooks": [hook]}])),
@@ -219,7 +215,6 @@ pub fn headless_claude_settings(
   run_kind: RunKind,
   session_id: Option<&str>,
   run_id: Option<&str>,
-  agent_tool: bool,
   can_delegate: bool,
 ) -> anyhow::Result<Map<String, Value>> {
   headless_claude_settings_for(
@@ -227,7 +222,6 @@ pub fn headless_claude_settings(
     session_id,
     Some(pre_tool_use_guards(run_kind)),
     run_id,
-    agent_tool,
     can_delegate,
   )
 }
@@ -238,7 +232,7 @@ pub fn headless_claude_settings_without_guards(
   session_id: Option<&str>,
   run_id: Option<&str>,
 ) -> anyhow::Result<Map<String, Value>> {
-  headless_claude_settings_for(run_kind, session_id, None, run_id, false, false)
+  headless_claude_settings_for(run_kind, session_id, None, run_id, false)
 }
 
 fn headless_claude_settings_for(
@@ -246,7 +240,6 @@ fn headless_claude_settings_for(
   session_id: Option<&str>,
   guards: Option<PreToolUseGuards>,
   run_id: Option<&str>,
-  agent_tool: bool,
   can_delegate: bool,
 ) -> anyhow::Result<Map<String, Value>> {
   let mut settings = Map::new();
@@ -279,7 +272,7 @@ fn headless_claude_settings_for(
       );
     };
     let session_id = session_id.expect("manager_turn settings checked the session id above");
-    add_read_budget_hooks(&mut settings, session_id, run_id, agent_tool, can_delegate);
+    add_read_budget_hooks(&mut settings, session_id, run_id, can_delegate);
   } else {
     add_secret_mask_hook(&mut settings);
   }

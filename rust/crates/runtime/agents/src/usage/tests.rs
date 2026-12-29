@@ -213,7 +213,6 @@ fn gateway_request_usage_gives_the_header_a_context_number() {
     "gemini-4-neon".to_string(),
     Some(409_600),
     None,
-    false,
     None,
     8123,
     LaunchArgs {

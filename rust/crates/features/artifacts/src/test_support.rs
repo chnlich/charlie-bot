@@ -202,9 +202,6 @@ pub(crate) fn register_taste_stub(registry: &mut RuntimeHooks) -> Result<(), Hoo
 /// A feature context over the home at `home`, with the artifacts package registered and the checkout as the repo root.
 fn features_in(home: &Path) -> Arc<FeatureContext> {
   let mut registry = RuntimeHooks::new();
-  registry
-    .install_package("features.user_text_checks", charliebot_user_text_checks::register)
-    .expect("the user text checks package registers");
   registry.install_package("tests.taste", register_taste_stub).expect("the taste stub registers");
   registry
     .install_package(crate::PACKAGE, crate::register)

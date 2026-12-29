@@ -25,8 +25,7 @@ use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
 use crate::accounts::AccountsConfig;
 use crate::config::{
-  BackendsConfig, CharlieBotConfig, PathsConfig, RemoteRunConfig, Sections, ServerConfig,
-  TelegramConfig, UiConfig,
+  BackendsConfig, CharlieBotConfig, PathsConfig, RemoteRunConfig, Sections, ServerConfig, UiConfig,
 };
 use crate::linear_config::LinearConfig;
 
@@ -227,7 +226,6 @@ pub fn synthetic_config(home: impl Into<PathBuf>) -> CharlieBotConfig {
     },
     backends: BackendsConfig::default(),
     ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
-    telegram: TelegramConfig { chat_id: None },
     remote_run: RemoteRunConfig::default(),
     github: Default::default(),
     linear: LinearConfig::default(),

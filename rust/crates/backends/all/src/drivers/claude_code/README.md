@@ -9,10 +9,8 @@ the server's `charliebot-web` MCP tool instead, which `features/web_search` serv
 
 ## Configuration
 
-The package registers the `claude_code:` section. `enable_subagents` (default false) gives manager turns, work runs
-and improve iterations Claude Code's own subagents (the `Agent` tool): `headless_disallowed_tools` leaves `Agent` off
-those run kinds' `--disallowed-tools` value. Review runs, scheduled steps, one-shot runs and compaction always
-disallow `Agent`, and the setup check reads the work-run list with the switch on. A review run also disallows `Read` of
+Claude Code's own subagents stay off: every run kind, one-shot run and compaction disallows the `Agent` tool.
+A review run also disallows `Read` of
 image and PDF files (`review_non_text_read_rules`) when its option sets `enable_review_image_reads: false`: such a Read
 returns a non-text content block, and an endpoint that rejects those blocks needs a review request that carries text
 only. The `enable_review_image_reads` key is declared by the `cc-anthropic-compatible` and `cc-openai-compatible`
@@ -39,7 +37,6 @@ with a warning, so CharlieBot refuses it at config load.
 | `charliebot_backends::drivers::claude_code` and `charliebot_backends::drivers::claude_code::register` |
 | `ClaudeCodeBackend`, `ClaudeCodeBackend::build_command`, and its `AgentBackend` methods |
 | `HEADLESS_DISALLOWED_TOOLS`, `DISALLOWED_TOOLS_FLAG`, `INSTRUCTIONS_WRITTEN_EVENT` |
-| `claude_config::{ClaudeCodeConfig, enable_subagents, parse_claude_code, dump_claude_code}` |
 | `claude_child_env`, `claude_reading_limits`, `claude_reading_limits_from`, and `fallback_notice::ClaudeFallbackDetector` |
 | `claude_launch::{AUTO_COMPACT_WINDOW_ENV, AUTOCOMPACT_PCT_OVERRIDE_ENV, MAX_CONTEXT_TOKENS_ENV, SIMPLE_SYSTEM_PROMPT_ENV, AUTO_COMPACT_DEFAULT, COMPACT_OUTPUT_RESERVE, COMPACT_CONTEXT_RESERVE, DISABLE_CONNECTOR_SETTINGS_KEY, FAST_MODE_SETTINGS_KEY, HEADLESS_FORWARDED_ENV, headless_claude_env, insert_request_env}` |
 | `claude_lifecycle::EXCLUDE_DYNAMIC_SECTIONS_FLAG`, `ClaudeCliLifecycle`, `ClaudeCodeLifecycle`, `ClaudeCodeLifecycle::new`, and `Default` |

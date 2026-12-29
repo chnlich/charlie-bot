@@ -13,7 +13,7 @@ use serde_json::Value;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 
 use super::ClaudeCodeBackend;
-use super::{claude_config, options};
+use super::options;
 
 pub struct ClaudeCodeFactory;
 
@@ -30,17 +30,8 @@ impl BackendFactory for ClaudeCodeFactory {
   ) -> anyhow::Result<Box<dyn AgentBackend>> {
     let launch = launch_with_kwargs(launch)?;
     let cgroup_config = SessionCgroupConfig::from_config(cfg);
-    let enable_subagents = claude_config::enable_subagents(cfg);
     let backend = match option {
-      None => ClaudeCodeBackend::from_launch(
-        None,
-        None,
-        false,
-        enable_subagents,
-        None,
-        launch,
-        cgroup_config,
-      )?,
+      None => ClaudeCodeBackend::from_launch(None, None, false, None, launch, cgroup_config)?,
       Some(option) => {
         let model = option.required_model("backend").map_err(anyhow::Error::msg)?;
         let effort = options::optional_text(&option.type_fields, options::EFFORT_KEY)
@@ -53,7 +44,6 @@ impl BackendFactory for ClaudeCodeFactory {
           Some(model),
           effort,
           fast_mode,
-          enable_subagents,
           config_dir,
           launch,
           cgroup_config,

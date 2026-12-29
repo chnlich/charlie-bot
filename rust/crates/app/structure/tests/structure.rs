@@ -1578,11 +1578,6 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::logging::STORE_LOG_TARGET`.",
   },
   OwnerRow {
-    name: "user_text_checks",
-    owner: "runtime/user_text_checks",
-    hint: "Use `charliebot_user_text_checks::CONFIG_SECTION`.",
-  },
-  OwnerRow {
     name: "HTTP_PROXY",
     owner: "infra/core",
     hint: "Use `charliebot_core::proxy_env::HTTP_PROXY`.",
@@ -2540,7 +2535,7 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
     name: "bot_token",
     owner: "infra/core",
-    hint: "Use `charliebot_core::credentials::BOT_TOKEN_FIELD`; the Slack, Discord and Telegram sections of \
+    hint: "Use `charliebot_core::credentials::BOT_TOKEN_FIELD`; the Slack and Discord sections of \
            credentials.yaml hold a bot's token under it.",
   },
   OwnerRow {
@@ -4092,10 +4087,6 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
   UiTextExemption {
     file: "rust/crates/runtime/user_text_checks/src/api.rs",
     reason: "Rule-defined terms a user may write in a reply; the checker reports them to the agent, not the browser.",
-  },
-  UiTextExemption {
-    file: "rust/crates/runtime/tasks/src/delegate_origin.rs",
-    reason: "The preflight reads these Chinese task-spec terms but never displays them.",
   },
   UiTextExemption {
     file: "rust/crates/runtime/tasks/src/cold_read_segment.rs",

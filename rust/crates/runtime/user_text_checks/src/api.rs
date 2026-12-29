@@ -7,12 +7,9 @@ use std::path::Path;
 use anyhow::{Context as AnyhowContext, anyhow};
 use charliebot_core::config::sessions_dir_in;
 
-use crate::config::UserTextChecksConfig;
 use crate::page::parse_page;
 use crate::sessions::SessionIndex;
 
-/// The internal-id check name shared by artifact assertions and web-reply refusals.
-pub const TRACKER_ID_NEARBY: &str = "tracker-id-nearby";
 /// The session-link check name shared by artifact assertions and web-reply refusals.
 pub const SESSION_LINKED: &str = "session-linked";
 /// The renderable-link check name shared by artifact assertions and web-reply refusals.
@@ -24,11 +21,9 @@ pub const VOCABULARY_RULE_TERM: &str = "vocabulary-rule-term";
 /// The prose-dash check name: user-facing prose keeps no em-dash.
 pub const PROSE_DASH: &str = "prose-dash";
 /// The checks a page runs, in the order the entry point reports them.
-pub const CHECK_NAMES: [&str; 5] =
-  [TRACKER_ID_NEARBY, SESSION_LINKED, LINK_RENDERABLE, VOCABULARY_RULE_TERM, PROSE_DASH];
+pub const CHECK_NAMES: [&str; 4] =
+  [SESSION_LINKED, LINK_RENDERABLE, VOCABULARY_RULE_TERM, PROSE_DASH];
 
-const TRACKER_FIX: &str = "move the internal id into a link target or a folded block, or write the Linear id right next to it";
-const TRACKER_PURPOSE: &str = "This lets the reader identify the work item.";
 const SESSION_FIX: &str = "name the session by its readable name in a link: [<readable name>](<CharlieBot URL>/?session=<full id>)";
 const SESSION_PURPOSE: &str = "This lets the reader open the correct session.";
 const LINK_FIX: &str = "link an HTML page, or the directory that holds the file";
@@ -70,16 +65,15 @@ pub struct TextViolation {
   purpose: &'static str,
 }
 
-/// The three checks and the session directory names read once for one input batch.
+/// The session directory names read once for one input batch.
 #[derive(Clone)]
 pub struct UserTextChecks {
-  pub(crate) config: UserTextChecksConfig,
   pub(crate) sessions: SessionIndex,
 }
 
 impl UserTextChecks {
-  /// The checks for `home`: the configured patterns, and the session directory names that resolve session ids.
-  pub fn new(config: &UserTextChecksConfig, home: &Path) -> anyhow::Result<UserTextChecks> {
+  /// The checks for `home`, with the session directory names that resolve session ids.
+  pub fn new(home: &Path) -> anyhow::Result<UserTextChecks> {
     let sessions_path = sessions_dir_in(home);
     let mut names = Vec::new();
     match fs::read_dir(&sessions_path) {
@@ -109,13 +103,12 @@ impl UserTextChecks {
       }
     }
     names.sort();
-    Ok(UserTextChecks { config: config.clone(), sessions: SessionIndex { names } })
+    Ok(UserTextChecks { sessions: SessionIndex { names } })
   }
 
   /// The violations in one web reply, found in its one-line blocks and at its link targets.
   pub fn check_reply(&self, text: &str) -> anyhow::Result<Vec<TextViolation>> {
-    let mut violations = self.reply_tracker_violations(text)?;
-    violations.extend(self.reply_session_violations(text)?);
+    let mut violations = self.reply_session_violations(text)?;
     violations.extend(self.reply_link_violations(text)?);
     violations.extend(self.reply_commit_violations(text)?);
     violations.extend(self.reply_vocabulary_violations(text)?);
@@ -126,14 +119,7 @@ impl UserTextChecks {
   /// The violations in one rendered HTML page, found in its configured text blocks and at its anchor targets.
   pub fn check_page(&self, html: &str) -> anyhow::Result<Vec<TextViolation>> {
     let page = parse_page(html)?;
-    let blocks = page
-      .blocks
-      .iter()
-      .enumerate()
-      .map(|(index, text)| (index, text.as_str()))
-      .collect::<Vec<_>>();
-    let mut violations = self.tracker_violations(blocks, &[])?;
-    violations.extend(self.page_session_violations(&page)?);
+    let mut violations = self.page_session_violations(&page)?;
     violations.extend(self.page_link_violations(&page)?);
     violations.extend(self.page_vocabulary_violations(&page)?);
     violations.extend(self.page_prose_dash_violations(&page)?);
@@ -144,7 +130,6 @@ impl UserTextChecks {
 impl TextViolation {
   pub(crate) fn new(check: &'static str, snippet: String, block: Option<String>) -> TextViolation {
     let (fix, purpose) = match check {
-      TRACKER_ID_NEARBY => (TRACKER_FIX, TRACKER_PURPOSE),
       SESSION_LINKED => (SESSION_FIX, SESSION_PURPOSE),
       LINK_RENDERABLE => (LINK_FIX, LINK_PURPOSE),
       COMMIT_NAMED => (COMMIT_FIX, COMMIT_PURPOSE),

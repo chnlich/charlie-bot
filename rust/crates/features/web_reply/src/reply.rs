@@ -623,22 +623,6 @@ mod tests {
   }
 
   #[tokio::test]
-  async fn an_internal_id_without_a_nearby_linear_id_refuses_a_web_reply() {
-    let home = Home::with_config("user_text_checks:\n  internal_id_patterns: ['zz\\d{3}']\n");
-    let sid = home.manager("session", None).await;
-
-    assert_user_text_refusal(
-      &home,
-      &sid,
-      "The run is zz123.",
-      "tracker-id-nearby",
-      "zz123",
-      "or write the Linear id right next to it",
-    )
-    .await;
-  }
-
-  #[tokio::test]
   async fn an_unlinked_session_id_refuses_a_web_reply() {
     let home = Home::new();
     let sid = home.manager("session", None).await;

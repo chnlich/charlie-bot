@@ -55,7 +55,6 @@ mod shallow_fetch;
 mod shared_venv;
 mod shell;
 mod ssh_expand;
-mod ssh_gpu;
 mod started;
 mod substitution;
 mod tmp_delete;
@@ -232,9 +231,6 @@ fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
     let Some(command) = hook_io::bash_command(event)? else {
       return Ok(None);
     };
-    if let Some(reason) = ssh_gpu::refusal(command) {
-      return Ok(Some(reason));
-    }
     let cwd = hook_io::required_cwd(event)?;
     let substituted = match ssh_expand::check(command, &cwd) {
       Verdict::Refuse(reason) => return Ok(Some(reason)),
@@ -242,9 +238,6 @@ fn run<R: Read, W: Write>(input: R, output: &mut W) -> Result<(), CliExit> {
     };
     // The remaining rules read an ssh call's remote text as written, so they also read each call with the local values
     // in place.
-    if let Some(reason) = substituted.iter().find_map(|text| ssh_gpu::refusal(text)) {
-      return Ok(Some(reason));
-    }
     for text in std::iter::once(command).chain(substituted.iter().map(String::as_str)) {
       if let Some(reason) = text_refusal(text, &cwd)? {
         return Ok(Some(reason));

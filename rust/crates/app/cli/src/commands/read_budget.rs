@@ -161,9 +161,6 @@ struct ReadBudgetCli {
   /// CharlieBot run id of this manager turn
   #[arg(long)]
   run: String,
-  /// This run's Claude process carries the Agent tool
-  #[arg(long)]
-  agent_tool: bool,
   /// The delegation gate check_task_authorization passes for this session
   #[arg(long)]
   can_delegate: bool,
@@ -207,13 +204,12 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let run_dir = layout::run_dir(&config::sessions_dir_in(&home).join(&cli.session), &cli.run);
   let mut output = std::io::stdout().lock();
   let mask = secret_mask::load_or_report("read-budget", &home);
-  run(&mut std::io::stdin().lock(), &run_dir, cli.agent_tool, cli.can_delegate, &mask, &mut output)
+  run(&mut std::io::stdin().lock(), &run_dir, cli.can_delegate, &mask, &mut output)
 }
 
 fn run<R: Read, W: Write>(
   input: &mut R,
   run_dir: &Path,
-  agent_tool: bool,
   can_delegate: bool,
   mask: &SecretMask,
   output: &mut W,
@@ -225,7 +221,7 @@ fn run<R: Read, W: Write>(
   let masked = secret_mask::mask_tool_response(mask, &mut event)?;
   let decision = match event_name(&event)? {
     claude_launch::POST_TOOL_USE_HOOK_EVENT | claude_launch::POST_TOOL_USE_FAILURE_HOOK_EVENT => {
-      tool_result(&event, run_dir, agent_tool, can_delegate)?
+      tool_result(&event, run_dir, can_delegate)?
     }
     // The settings register only the two tool-result events above; a SessionStart from a turn started before the
     // compaction reset was dropped, and any other event, reads nothing.
@@ -250,7 +246,6 @@ fn event_name(event: &Value) -> Result<&str, CliExit> {
 fn tool_result(
   event: &Value,
   run_dir: &Path,
-  agent_tool: bool,
   can_delegate: bool,
 ) -> Result<Option<Value>, CliExit> {
   let hook_event = event_name(event)?;
@@ -313,9 +308,9 @@ fn tool_result(
       chars: size,
     });
     if mixed_write {
-      mixed_withheld = Some(mixed_write::withheld_failure(lead_handoff(agent_tool, can_delegate)));
+      mixed_withheld = Some(mixed_write::withheld_failure(lead_handoff(can_delegate)));
     } else {
-      let notice = withhold_notice(size, agent_tool, can_delegate);
+      let notice = withhold_notice(size, can_delegate);
       decision = Some(withhold_decision(tool_name, response, &notice));
     }
   })?;
@@ -374,18 +369,11 @@ fn withhold_decision(tool_name: &str, response: &Map<String, Value>, notice: &st
 }
 
 /// The handoff sentence of a MixedWrite failure, with its leading space. Empty when the line can hand a read to nobody.
-fn lead_handoff(agent_tool: bool, can_delegate: bool) -> &'static str {
-  match (agent_tool, can_delegate) {
-    (true, true) => {
-      " When you act as a lead, hand each further read of large material to a subagent (the `Agent` tool) or to a repo-less worker with `--task-type script-run`."
-    }
-    (true, false) => {
-      " When you act as a lead, hand each further read of large material to a subagent (the `Agent` tool)."
-    }
-    (false, true) => {
-      " When you act as a lead, hand each further read of large material to a repo-less worker with `--task-type script-run`."
-    }
-    (false, false) => "",
+fn lead_handoff(can_delegate: bool) -> &'static str {
+  if can_delegate {
+    " When you act as a lead, hand each further read of large material to a repo-less worker with `--task-type script-run`."
+  } else {
+    ""
   }
 }
 
@@ -1006,20 +994,18 @@ mod tests {
   }
 
   pub(super) fn run_event(home: &RunHome, event: &Value) -> (Result<(), CliExit>, Vec<u8>) {
-    run_event_with_flags(home, event, false, false)
+    run_event_with_flags(home, event, false)
   }
 
   fn run_event_with_flags(
     home: &RunHome,
     event: &Value,
-    agent_tool: bool,
     can_delegate: bool,
   ) -> (Result<(), CliExit>, Vec<u8>) {
     let mut output = Vec::new();
     let result = run(
       &mut Cursor::new(serde_json::to_string(event).unwrap().into_bytes()),
       &home.run_dir,
-      agent_tool,
       can_delegate,
       &SecretMask::default(),
       &mut output,
@@ -1079,7 +1065,7 @@ mod tests {
 
   /// The withheld notice of an output of `size` characters, on a line with no handoff.
   fn withhold_text(size: usize) -> String {
-    withhold_notice(size, false, false)
+    withhold_notice(size, false)
   }
 
   #[test]
@@ -1391,7 +1377,7 @@ mod tests {
           "tool_response": {"stdout": stdout, "stderr": "", "interrupted": false, "isImage": false, "noOutputExpected": false}
         });
         let mut output = Vec::new();
-        run(&mut Cursor::new(serde_json::to_string(&event).unwrap().into_bytes()), &run_dir, false, false, &SecretMask::default(), &mut output)
+        run(&mut Cursor::new(serde_json::to_string(&event).unwrap().into_bytes()), &run_dir, false, &SecretMask::default(), &mut output)
           .unwrap();
         output
       }));
@@ -1433,7 +1419,6 @@ mod tests {
         &mut Cursor::new(event.to_string().into_bytes()),
         &run_dir,
         false,
-        false,
         &SecretMask::default(),
         &mut output,
       )
@@ -1446,7 +1431,6 @@ mod tests {
     let error = run(
       &mut Cursor::new(b"not json".to_vec()),
       &home.run_dir,
-      false,
       false,
       &SecretMask::default(),
       &mut output,
@@ -1910,22 +1894,14 @@ mod tests {
     let home = RunHome::new();
 
     // R10 passes because it is exempt (approval_object), at any size
-    let (res, out) = run_event_with_flags(
-      &home,
-      &bash_event_with_cwd(r10_cmd, "x".repeat(4_610), cwd_str),
-      false,
-      true,
-    );
+    let (res, out) =
+      run_event_with_flags(&home, &bash_event_with_cwd(r10_cmd, "x".repeat(4_610), cwd_str), true);
     res.unwrap();
     assert!(out.is_empty(), "R10 is exempt and passes unwithheld");
 
     // R55: 1,487 characters are within the limit, so it passes
-    let (res, out) = run_event_with_flags(
-      &home,
-      &bash_event_with_cwd(r55_cmd, "x".repeat(1_487), cwd_str),
-      false,
-      true,
-    );
+    let (res, out) =
+      run_event_with_flags(&home, &bash_event_with_cwd(r55_cmd, "x".repeat(1_487), cwd_str), true);
     res.unwrap();
     assert!(out.is_empty(), "R55 is within the limit and passes unwithheld");
 
@@ -1933,17 +1909,16 @@ mod tests {
     let (res, out) = run_event_with_flags(
       &home,
       &bash_event_with_cwd(cmd_0ad72837, "x".repeat(OUTPUT_LIMIT_CHARS + 1), cwd_str),
-      false,
       true,
     );
     res.unwrap();
     let decision = decision_of(&out);
     let replaced = decision["hookSpecificOutput"]["updatedToolOutput"]["stdout"].as_str().unwrap();
-    assert_eq!(replaced, withhold_notice(OUTPUT_LIMIT_CHARS + 1, false, true));
+    assert_eq!(replaced, withhold_notice(OUTPUT_LIMIT_CHARS + 1, true));
 
     // Read tool with relative artifacts path
     let rel_read = read_event_with_cwd("artifacts/plan_x.html", &"x".repeat(20_000), cwd_str);
-    let (res, out) = run_event_with_flags(&home, &rel_read, false, false);
+    let (res, out) = run_event_with_flags(&home, &rel_read, false);
     res.unwrap();
     assert!(out.is_empty(), "relative Read of approval object is exempt");
   }

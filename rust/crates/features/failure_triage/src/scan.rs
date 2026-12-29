@@ -595,7 +595,7 @@ mod tests {
     use charliebot_core::accounts::AccountsConfig;
     use charliebot_core::config::{
       BackendsConfig, CallTarget, PathsConfig, PoolConfig, PoolMember, PoolRule, RemoteRunConfig,
-      Sections, ServerConfig, TelegramConfig, UiConfig,
+      Sections, ServerConfig, UiConfig,
     };
     CharlieBotConfig {
       charliebot_home: PathBuf::from("/synthetic/home"),
@@ -639,7 +639,6 @@ mod tests {
           .collect(),
       },
       ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
-      telegram: TelegramConfig { chat_id: None },
       remote_run: RemoteRunConfig::default(),
       github: Default::default(),
       linear: Default::default(),

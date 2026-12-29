@@ -15,7 +15,7 @@ use crate::status_record::{
 };
 
 /// The stored-table projection of a status payload: the fields the store keeps, each waiting item reduced to the
-/// fields a stored item carries. A status read adds `item_id`, `shown_since`, click and basis marks and `login_target`
+/// fields a stored item carries. A status read adds `item_id`, `shown_since`, click marks and `login_target`
 /// to each item, and drops an item whose login wait the host catalog answers, so the projection skips the items a
 /// login link can hide; the server's own read-back verifies those.
 fn stored_projection(status: &Value) -> Value {

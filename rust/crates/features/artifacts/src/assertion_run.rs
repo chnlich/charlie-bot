@@ -9,7 +9,6 @@ use charliebot_core::artifact_genre::Genre;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_services::RuntimeHooks;
-use charliebot_user_text_checks::{self as user_text_checks, UserTextChecksConfig};
 
 use crate::artifact_check::{self, AssertionOutcome, FORK_RESOLVED_SHAPE};
 use crate::headless_render;
@@ -30,7 +29,6 @@ pub async fn run_assertions(
     artifact,
     config.headless_chrome_bin.clone(),
     repo_root,
-    config.section::<UserTextChecksConfig>(user_text_checks::CONFIG_SECTION).clone(),
     config.charliebot_home.clone(),
     only,
     registry,
@@ -45,7 +43,6 @@ pub async fn run_assertions_with_chrome(
   artifact: PathBuf,
   chrome_bin: String,
   repo_root: RepoRoot,
-  checks_config: UserTextChecksConfig,
   home: PathBuf,
   only: Option<Vec<String>>,
   registry: &RuntimeHooks,
@@ -60,7 +57,6 @@ pub async fn run_assertions_with_chrome(
       &chrome_bin,
       headless_render::server_renderer(),
       Some(&repo_root),
-      &checks_config,
       &home,
       only,
     )?;
@@ -95,7 +91,6 @@ mod tests {
       artifact,
       String::new(),
       crate::test_support::repo_checkout(),
-      UserTextChecksConfig::default(),
       home.path().to_path_buf(),
       Some(vec!["head-text".to_owned()]),
       &registry,

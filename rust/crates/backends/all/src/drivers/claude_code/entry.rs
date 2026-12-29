@@ -4,7 +4,6 @@
 use std::sync::Arc;
 
 use charliebot_core::backend_types;
-use charliebot_core::config::ConfigSection;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_services::backend::{
   BackendLifecycle, BackendTraits, CLAUDE_ACCOUNT_FIELD, CLAUDE_SESSION_ID_FIELD, ResumeStyle,
@@ -25,8 +24,8 @@ use crate::drivers::claude_code::turn_contribution::ClaudeCodeTurnContribution;
 use crate::drivers::claude_code::usage_logs::ClaudeLogs;
 use crate::drivers::claude_code::usage_quota::{QuotaAccounts, QuotaHttp};
 use crate::drivers::claude_code::{
-  ClaudeHost, USAGE_SOURCE, claude_child_env, claude_config, claude_option_reading_limits,
-  claude_reading_limits, options,
+  ClaudeHost, USAGE_SOURCE, claude_child_env, claude_option_reading_limits, claude_reading_limits,
+  options,
 };
 use crate::shared::register::{TypeRegistration, Usage, default_traits, register_type};
 
@@ -93,12 +92,6 @@ pub fn register_with_state(
     },
   )?;
   registry.config_check("check_option_accounts", account_provider::check_option_accounts)?;
-  registry.config_section(ConfigSection {
-    key: "claude_code",
-    legacy_keys: &[],
-    parse: claude_config::parse_claude_code,
-    dump: claude_config::dump_claude_code,
-  })?;
   registry.metadata_slot_with_validator(
     MetadataSlot {
       owner: "claude_code",

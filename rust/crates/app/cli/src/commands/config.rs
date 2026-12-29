@@ -11,9 +11,8 @@
 //! Stdout carries exactly the value — a scalar as its plain text, `remote_run.hosts` one entry per line, other lists,
 //! mappings and models as compact JSON — so a caller can substitute `$(charliebot config get <key>)` into a command.
 //! Diagnostics go to stderr: an unknown key exits 2, an unset (null) value exits 1. The nested keys the command
-//! reads are `server.public_url`, the local work guard's `server.enable_local_work_guard`, the runner's
-//! `remote_run.hosts`, `remote_run.min_free_gib` and `remote_run.remote_base`, and the delegate preflight's
-//! `delegate.origin_reading_entries`.
+//! reads are `server.public_url`, the local work guard's `server.enable_local_work_guard`, and the runner's
+//! `remote_run.hosts`, `remote_run.min_free_gib` and `remote_run.remote_base`.
 
 use std::ffi::OsString;
 
@@ -26,9 +25,6 @@ use charliebot_core::home;
 use charliebot_core::linear_config::LINEAR_KEY;
 use charliebot_core::paths;
 use charliebot_services::RuntimeHooks;
-use charliebot_tasks::delegate_origin::{
-  CONFIG_SECTION as DELEGATE_CONFIG_SECTION, DelegateConfig, ORIGIN_READING_ENTRIES_KEY,
-};
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 use serde_json::{Map, Number, Value, json};
@@ -132,7 +128,6 @@ fn known_key(key: &str, registry: &RuntimeHooks) -> bool {
     || key == RUNNER_HOSTS_KEY
     || key == RUNNER_MIN_FREE_KEY
     || key == RUNNER_BASE_KEY
-    || key == ORIGIN_READING_ENTRIES_KEY
     || config::TOP_LEVEL_CONFIG_FIELD_NAMES.contains(&key)
     || registry.config_sections().any(|section| section.key == key)
 }
@@ -175,13 +170,9 @@ fn value(
     RUNNER_HOSTS_KEY => host_lines_or_null(&cfg.remote_run.hosts),
     RUNNER_MIN_FREE_KEY => Rendered::Scalar(cfg.remote_run.min_free_gib.to_string()),
     RUNNER_BASE_KEY => Rendered::Scalar(cfg.remote_run.remote_base.clone()),
-    ORIGIN_READING_ENTRIES_KEY => Rendered::Json(json!(
-      cfg.section::<DelegateConfig>(DELEGATE_CONFIG_SECTION).origin_reading_entries
-    )),
     config::PATHS_KEY => Rendered::Json(serialize_section(&cfg.paths)?),
     config::BACKENDS_KEY => Rendered::Json(backends_json(cfg, registry).map_err(Failure::value)?),
     config::UI_KEY => Rendered::Json(serialize_section(&cfg.ui)?),
-    config::TELEGRAM_KEY => Rendered::Json(serialize_section(&cfg.telegram)?),
     config::GITHUB_KEY => Rendered::Json(serialize_section(&cfg.github)?),
     LINEAR_KEY => Rendered::Json(serialize_section(&cfg.linear)?),
     ACCOUNTS_SECTION_KEY => {
@@ -349,18 +340,6 @@ mod tests {
   }
 
   #[test]
-  fn a_model_keeps_its_null_optional_fields() {
-    let stdout = run("telegram").expect("telegram prints");
-    let expected_text =
-      recorded(include_str!("../../tests/fixtures/config_get/telegram_golden.txt"));
-    assert_eq!(stdout, expected_text);
-    assert_eq!(
-      serde_json::from_str::<Value>(stdout.trim_end()).unwrap(),
-      json!({ "chat_id": null })
-    );
-  }
-
-  #[test]
   fn github_prints_its_token_commands() {
     let yaml = "github:\n  user_token_command: /synthetic/user-token\n  app_token_command: /synthetic/app-token\n  app_login: synthetic-app\n";
     let (_home, registry, cfg) = load_yaml(yaml);
@@ -459,29 +438,12 @@ mod tests {
   }
 
   #[test]
-  fn delegate_origin_reading_entries_print_their_list() {
-    let yaml = "delegate:\n  origin_reading_entries: [queue submit, record review]\n";
-    let stdout = run_yaml(yaml, ORIGIN_READING_ENTRIES_KEY).expect("the entry list prints");
-    assert_eq!(
-      serde_json::from_str::<Value>(stdout.trim_end()).unwrap(),
-      json!(["queue submit", "record review"])
-    );
-    let section = run_yaml(yaml, "delegate").expect("the section prints");
-    assert_eq!(
-      serde_json::from_str::<Value>(section.trim_end()).unwrap(),
-      json!({"origin_reading_entries": ["queue submit", "record review"]})
-    );
-    let empty = run_yaml("", ORIGIN_READING_ENTRIES_KEY).expect("the default entry list prints");
-    assert_eq!(serde_json::from_str::<Value>(empty.trim_end()).unwrap(), json!([]));
-  }
-
-  #[test]
   fn an_unset_value_exits_1() {
     // No top-level field or registered section can hold null at f2b57d3f8 (the fields are non-optional and a
     // section defaults to a model), so the unset branch is exercised where the resolved value arrives.
-    let failure = render("telegram", None).expect_err("an unset value is refused");
+    let failure = render("server.public_url", None).expect_err("an unset value is refused");
     assert_eq!(failure.code, 1);
-    assert_eq!(failure.message, "error: config key telegram is unset");
+    assert_eq!(failure.message, "error: config key server.public_url is unset");
   }
 
   #[test]

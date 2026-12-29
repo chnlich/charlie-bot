@@ -17,7 +17,7 @@ use charliebot_html::fork_options::{DEMO_CLASS, NO_DEMO_CLASS, option_name, visi
 use charliebot_html::{EscapeContext, unescape};
 use charliebot_tasks::prompts::prompt_doc_path;
 use charliebot_tasks::spawner_prompt::PLAN_TEMPLATE_FILE;
-use charliebot_user_text_checks::{self as user_text_checks, UserTextChecks, UserTextChecksConfig};
+use charliebot_user_text_checks::{self as user_text_checks, UserTextChecks};
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use fancy_regex::Regex;
 #[cfg(test)]
@@ -59,7 +59,6 @@ const GOAL_SECTION: &str = "goal-section";
 const PAGE_HEIGHT: &str = "page-height";
 const ORDINAL_NAMED: &str = "ordinal-named";
 const BYTE_INTEGRITY: &str = "byte-integrity";
-const TRACKER_ID_NEARBY: &str = user_text_checks::TRACKER_ID_NEARBY;
 const SESSION_LINKED: &str = user_text_checks::SESSION_LINKED;
 const LINK_RENDERABLE: &str = user_text_checks::LINK_RENDERABLE;
 const VOCABULARY_RULE_TERM: &str = user_text_checks::VOCABULARY_RULE_TERM;
@@ -187,7 +186,6 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       GOAL_SECTION,
       PAGE_HEIGHT,
       ORDINAL_NAMED,
-      TRACKER_ID_NEARBY,
       SESSION_LINKED,
       LINK_RENDERABLE,
       VOCABULARY_RULE_TERM,
@@ -212,7 +210,6 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       ORDINAL_NAMED,
       TRACKING_ISSUE,
       crate::user_view::NAME,
-      TRACKER_ID_NEARBY,
       SESSION_LINKED,
       LINK_RENDERABLE,
       VOCABULARY_RULE_TERM,
@@ -235,7 +232,6 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       sitrep_one_place::ONE_PLACE,
       PAGE_HEIGHT,
       ORDINAL_NAMED,
-      TRACKER_ID_NEARBY,
       SESSION_LINKED,
       LINK_RENDERABLE,
       VOCABULARY_RULE_TERM,
@@ -256,7 +252,6 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       FORK_DEMOS,
       PAGE_HEIGHT,
       ORDINAL_NAMED,
-      TRACKER_ID_NEARBY,
       SESSION_LINKED,
       LINK_RENDERABLE,
       VOCABULARY_RULE_TERM,
@@ -281,7 +276,6 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       FORK_DEMOS,
       PAGE_HEIGHT,
       ORDINAL_NAMED,
-      TRACKER_ID_NEARBY,
       SESSION_LINKED,
       LINK_RENDERABLE,
       VOCABULARY_RULE_TERM,
@@ -301,7 +295,6 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       FORK_EXPLAINER,
       PAGE_HEIGHT,
       ORDINAL_NAMED,
-      TRACKER_ID_NEARBY,
       SESSION_LINKED,
       LINK_RENDERABLE,
       VOCABULARY_RULE_TERM,
@@ -347,7 +340,6 @@ pub fn run_fork_assertions(
     "",
     headless_render::server_renderer(),
     None,
-    &UserTextChecksConfig::default(),
     home,
     Some(names.iter().map(|name| (*name).to_owned()).collect()),
   )?;
@@ -410,7 +402,6 @@ pub(crate) fn run_assertions_sync_with_user_text(
   chrome_bin: &str,
   renderer: &RendererSlot,
   repo_root: Option<&RepoRoot>,
-  checks_config: &UserTextChecksConfig,
   home: &Path,
   only: Option<Vec<String>>,
 ) -> anyhow::Result<Vec<AssertionOutcome>> {
@@ -423,7 +414,7 @@ pub(crate) fn run_assertions_sync_with_user_text(
     only.iter().any(|name| user_text_checks::CHECK_NAMES.contains(&name.as_str()))
   });
   let text_violations = if wants_user_text {
-    let text_checks = UserTextChecks::new(checks_config, home)?;
+    let text_checks = UserTextChecks::new(home)?;
     text_checks.check_page(&source)?
   } else {
     Vec::new()
@@ -1756,7 +1747,6 @@ mod tests {
   use std::io::Read;
   use std::path::{Path, PathBuf};
 
-  use charliebot_services::RuntimeHooks;
   use charliebot_shell_harness::write_executable;
   use charliebot_tasks::spawner_prompt::PLAN_TEMPLATE_PATH;
   use flate2::read::GzDecoder;
@@ -1788,7 +1778,6 @@ mod tests {
       chrome_bin,
       &RendererSlot::new(),
       Some(repo_root),
-      &UserTextChecksConfig::default(),
       home.path(),
       None,
     )
@@ -1811,14 +1800,12 @@ mod tests {
     artifact: &Path,
     home: &Path,
   ) -> anyhow::Result<Vec<AssertionOutcome>> {
-    let checks = UserTextChecksConfig::default();
     run_assertions_sync_with_user_text(
       genre,
       artifact,
       "",
       &RendererSlot::new(),
       Some(&repo_checkout()),
-      &checks,
       home,
       None,
     )
@@ -2295,7 +2282,7 @@ mod tests {
     let chrome = stub_chrome(directory.path(), 800);
     let page = repo_root().join(PLAN_TEMPLATE_PATH);
     let outcomes = run_plan(&page, chrome.to_str().unwrap());
-    assert_eq!(outcomes.len(), 23);
+    assert_eq!(outcomes.len(), 22);
     assert!(outcomes.iter().all(|outcome| outcome.passed), "{outcomes:#?}");
   }
 
@@ -2502,7 +2489,6 @@ mod tests {
       "",
       &RendererSlot::new(),
       Some(&repo_checkout()),
-      &UserTextChecksConfig::default(),
       home.path(),
       Some(names.iter().map(|name| (*name).to_owned()).collect()),
     )
@@ -3013,7 +2999,6 @@ mod tests {
         FORK_EXPLAINER,
         PAGE_HEIGHT,
         ORDINAL_NAMED,
-        TRACKER_ID_NEARBY,
         SESSION_LINKED,
         LINK_RENDERABLE,
         VOCABULARY_RULE_TERM,
@@ -3085,7 +3070,6 @@ mod tests {
         chrome.to_str().unwrap(),
         &RendererSlot::new(),
         Some(&repo_checkout()),
-        &UserTextChecksConfig::default(),
         directory.path(),
         Some(vec![PAGE_HEIGHT.to_owned()]),
       )
@@ -3105,26 +3089,10 @@ mod tests {
   fn each_user_text_hit_fails_with_its_snippet_block_and_fix() {
     let home = tempfile::tempdir().unwrap();
     fs::create_dir(home.path().join("sessions")).unwrap();
-    fs::write(
-      home.path().join("config.yaml"),
-      "user_text_checks:\n  internal_id_patterns: ['zz\\d{3}']\n",
-    )
-    .unwrap();
-    let mut registry = RuntimeHooks::new();
-    registry
-      .install_package("features.user_text_checks", charliebot_user_text_checks::register)
-      .unwrap();
-    let config = registry.load_config(home.path()).unwrap();
     let id = Uuid::new_v4().to_string();
     fs::create_dir(home.path().join("sessions").join(&id)).unwrap();
     let chrome = stub_chrome(home.path(), 800);
     let cases = [
-      (
-        "tracker-id-nearby",
-        "Internal id zz123.",
-        "zz123",
-        "or write the Linear id right next to it",
-      ),
       (
         "session-linked",
         id.as_str(),
@@ -3147,7 +3115,6 @@ mod tests {
         chrome.to_str().unwrap(),
         &RendererSlot::new(),
         Some(&repo_checkout()),
-        config.section::<UserTextChecksConfig>(user_text_checks::CONFIG_SECTION),
         home.path(),
         None,
       )
@@ -3404,7 +3371,7 @@ mod tests {
     let template = repo_root().join("prompts/explain_template.html");
     let home = fixtures::home_with_opening_words(&fs::read_to_string(&template).unwrap());
     let outcomes = run_assertions_in_home(Genre::Explain, &template, home.path()).unwrap();
-    assert_eq!(outcomes.len(), 21, "{outcomes:#?}");
+    assert_eq!(outcomes.len(), 20, "{outcomes:#?}");
     assert!(outcomes.iter().all(|outcome| outcome.passed), "{outcomes:#?}");
   }
 

@@ -12,8 +12,7 @@ fn an_id_in_a_link_target_or_a_closed_fold_passes_the_assertions_only_check() {
   let home = tempfile::tempdir().unwrap();
   let chrome = crate::test_support::chrome_program(home.path(), json!([{"exit": 0}]));
   crate::headless_render::set_test_height(&chrome, "2600");
-  let mut config = format!("headless_chrome_bin: {}\n", chrome.display());
-  config.push_str("user_text_checks:\n  internal_id_patterns: ['zz\\d{3}']\n");
+  let config = format!("headless_chrome_bin: {}\n", chrome.display());
   std::fs::write(home.path().join("config.yaml"), config).unwrap();
   let session = "5b0c5a7e-1f2d-4c3b-9a8e-7d6c5b4a3f2e";
   let goal = format!(

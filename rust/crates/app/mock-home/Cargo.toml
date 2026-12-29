@@ -48,7 +48,6 @@ axum.workspace = true
 charliebot-taste.workspace = true
 http-body-util.workspace = true
 nix.workspace = true
-charliebot-user-text-checks.workspace = true
 rusqlite.workspace = true
 tempfile.workspace = true
 tower.workspace = true

@@ -37,7 +37,6 @@ use clap::{Args, Parser, Subcommand};
 use serde_json::{Value, json};
 
 use crate::ask_rounds;
-use crate::basis_reply_cli;
 use crate::cli_requests::{ColdReadCheck, SessionOnly, SessionText};
 use crate::cold_read_record;
 use crate::draft_card_read;
@@ -167,7 +166,6 @@ fn reply_file_text(file: &str, session_id: &str) -> Result<String, CliExit> {
 fn reply(args: &ReplyArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(args.session.as_deref())?;
   let text = reply_file_text(&args.file, &session_id)?;
-  basis_reply_cli::check(&text)?;
   let mut digest_read = |input: &str| reach::read_digest(lazy_host, input);
   let keep_language = args.keep_language.as_deref();
   match reply_verb::run(&HttpCalls, &mut digest_read, &session_id, &text, keep_language)? {
@@ -760,14 +758,6 @@ fn item_lines(item: &Value) -> Result<Vec<String>, CliExit> {
   Ok(lines)
 }
 
-/// The recheck line of an item whose cited rule files changed after its `since`, naming each file. Absent when the
-/// status read marks none.
-fn recheck_line(item: &Value) -> Option<String> {
-  let files = item.get("stale_rule_files")?.as_array()?;
-  let names: Vec<String> = files.iter().map(text_repr::value_str).collect();
-  Some(format!("  recheck: rule files changed after this item's since: {}", names.join(", ")))
-}
-
 /// The item's kind, indented below it. A stored legacy item holds none and prints no line.
 fn kind_line(item: &Value) -> Option<String> {
   let kind = item.get("kind").filter(|kind| !kind.is_null())?;
@@ -785,16 +775,15 @@ fn derived_item_lines(item: &Value) -> Result<Vec<String>, CliExit> {
 /// The item's context, indented below it: its first line after `context:` and each later line under it.
 fn context_lines(item: &Value) -> Vec<String> {
   let Some(context) = item.get("context").filter(|context| !context.is_null()) else {
-    return recheck_line(item).into_iter().collect();
+    return Vec::new();
   };
   let context = text_repr::value_str(context);
   let context_lines = splitlines(&context);
   let Some((first, rest)) = context_lines.split_first() else {
-    return recheck_line(item).into_iter().collect();
+    return Vec::new();
   };
   let mut lines = vec![format!("  context: {first}")];
   lines.extend(rest.iter().map(|line| format!("  {line}")));
-  lines.extend(recheck_line(item));
   lines
 }
 

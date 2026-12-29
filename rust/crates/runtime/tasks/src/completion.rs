@@ -2557,8 +2557,6 @@ fn evidence_from_close_request(request: &Value) -> StoreResult<CompletionEvidenc
   })
 }
 
-/// Whether a `task_closed` line already names `request_id`. The node's fold keeps the first such line of each request
-/// id before any dedupe, so the answer equals a scan of the raw history and reads no log.
 /// The answer of an input acknowledgement that the session already holds as `stored`.
 fn input_ack_answer(session_id: &str, event_id: &str, stored: Option<ChatEvent>) -> Option<Value> {
   let event = stored.filter(|event| {
@@ -2572,6 +2570,8 @@ fn input_ack_answer(session_id: &str, event_id: &str, stored: Option<ChatEvent>)
   }))
 }
 
+/// Whether a `task_closed` line already names `request_id`. The node's fold keeps the first such line of each request
+/// id before any dedupe, so the answer equals a scan of the raw history and reads no log.
 fn close_request_answered(store: &Store, session_id: &str, request_id: &str) -> StoreResult<bool> {
   let facts = store.node_facts(session_id)?;
   Ok(facts.task()?.first_close_by_request.contains_key(request_id))

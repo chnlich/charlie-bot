@@ -396,6 +396,9 @@ async fn run(
     }
   };
   clock.segment("store");
+  // Before anything reads or appends a history. No request is served yet, so nothing waits on the repair's reads.
+  store.repair_cut_recycles().await;
+  clock.segment("recycle_repair");
   if startup_stop.is_cancelled() {
     return finish_boot_stop(None, Some(&mut writer_fence), signal_receiver).await;
   }

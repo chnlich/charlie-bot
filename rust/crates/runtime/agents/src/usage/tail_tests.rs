@@ -288,6 +288,7 @@ async fn an_archived_session_reads_the_same_state_from_the_live_tail() {
     .append_chat_event(session_id, json!({"type": "result", "timestamp": "2025-01-01T00:00:02Z"}))
     .await
     .unwrap();
+  std::fs::write(store.metadata_path(session_id), meta.to_json_string(&[], true)).unwrap();
   let far_future = UtcDateTime::parse("2100-01-01T00:00:00Z").unwrap();
   store.archive_events_before(session_id, far_future).await.unwrap();
   store

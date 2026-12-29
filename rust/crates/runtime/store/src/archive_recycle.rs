@@ -5,9 +5,9 @@
 //! under its own recycle lock, which no holder of the control lock takes. The locked part copies the lines appended
 //! since the read, renames the staged files and moves `archive_offset`.
 //!
-//! A server death leaves the staged siblings (ignored by every listing), or one of two states between the writes: the
-//! new archive beside the old live log, where every event is live and `archive_offset` is right; or both new files with
-//! the old `archive_offset`, which nothing repairs.
+//! Before the archive changes, the old live log is hard-linked into the home's `recycle-links` directory, and the link
+//! goes only when the new live log and `archive_offset` are on disk. [`crate::recycle_repair`] repairs a session that
+//! still has one.
 
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
@@ -36,10 +36,18 @@ pub(crate) enum RecycleStep {
   Read,
   /// Both new files are staged. No lock that a send takes is held.
   Prepared,
+  /// The old live log is linked and the archive is not yet replaced.
+  Linked,
   /// The new archive is in place and the live log is not yet rewritten.
   AfterArchiveRename,
   /// The live log has been rewritten and `archive_offset` is not yet advanced.
   AfterLiveRewrite,
+  /// `archive_offset` is advanced and the link is not yet removed.
+  AfterOffset,
+  /// A repair has seen to the live log and not yet set `archive_offset`.
+  RepairRewritten,
+  /// A repair has set `archive_offset` and not yet removed the link.
+  RepairCounted,
 }
 
 #[cfg(test)]
@@ -64,7 +72,7 @@ fn clear_recycle_pause() {
 
 /// Runs the installed pause, if any, at `step`.
 #[cfg(test)]
-fn pause_recycle(step: RecycleStep) {
+pub(crate) fn pause_recycle(step: RecycleStep) {
   RECYCLE_PAUSE.with(|slot| {
     if let Some(pause) = slot.borrow_mut().as_mut() {
       pause(step);
@@ -108,23 +116,35 @@ impl Store {
     cutoff: UtcDateTime,
   ) -> StoreResult<Option<PathBuf>> {
     let _recycle = self.recycle_lock(session_id).await;
+    self.repair_cut_recycle(session_id).await?;
     loop {
       let Some(mut prepared) = off_worker(|| self.prepare_recycle(session_id, cutoff))? else {
         return Ok(None);
       };
       #[cfg(test)]
       pause_recycle(RecycleStep::Prepared);
-      let (published, _old_cache) = {
+      let published = {
         // Lock order: the event lock, the metadata lock, then the event cache lock. Only sync code takes the cache
         // lock, so no await runs while it is held.
         let _event_guard = self.event_lock(session_id).await;
         let _metadata_guard = self.lock_for(session_id).await;
         let cache_entry = self.events_cache_entry(session_id);
         let mut cache = lock(&cache_entry, "session event cache mutex");
-        self.publish_recycle(session_id, &mut cache, &mut prepared)?
+        self.publish_recycle(session_id, &mut cache, &mut prepared)
       };
-      if published {
-        return Ok(Some(prepared.archive_path));
+      match published {
+        Ok((true, _old_cache)) => {
+          #[cfg(test)]
+          pause_recycle(RecycleStep::AfterOffset);
+          off_worker(|| self.end_recycle(session_id))?;
+          return Ok(Some(prepared.archive_path));
+        }
+        Ok((false, _)) => {}
+        Err(error) => {
+          // The repair logs its own failure and leaves the link; this recycle's error is the one to return.
+          let _ = self.repair_cut_recycle(session_id).await;
+          return Err(error);
+        }
       }
     }
   }
@@ -173,15 +193,13 @@ impl Store {
       live_path.parent().expect("event log path has a parent").join(layout::ARCHIVES_DIR_NAME);
     fs::create_dir_all(&archive_dir).map_err(|error| path_error(&archive_dir, error))?;
     let archive_path = archive_dir.join(format!("chat_events.{iso_year}-W{iso_week:02}.jsonl"));
+    let link = self.recycle_link(session_id);
+    let link_dir = link.parent().expect("a recycle link has a parent");
+    fs::create_dir_all(link_dir).map_err(|error| path_error(link_dir, error))?;
     let old_archive = File::open(&archive_path).ok();
     let archive = archive_write::stage_archive_lines(&archive_path, &archived)?;
     let replacement = joined_lines(&kept);
-    let mut live = StagedFile::create(&live_path).map_err(|error| path_error(&live_path, error))?;
-    live
-      .file
-      .write_all(replacement.as_bytes())
-      .and_then(|()| live.file.sync_data())
-      .map_err(|error| path_error(&live_path, error))?;
+    let live = archive_write::stage_synced(&live_path, &replacement)?;
     let archived_count = archived.len();
     Ok(Some(PreparedRecycle {
       old_live,
@@ -240,6 +258,10 @@ impl Store {
       previous_identity,
       previous_archived,
     );
+    let link = self.recycle_link(session_id);
+    fs::hard_link(&live_path, &link).map_err(|error| path_error(&link, error))?;
+    #[cfg(test)]
+    pause_recycle(RecycleStep::Linked);
     prepared.archive.publish().map_err(|error| path_error(&prepared.archive_path, error))?;
     #[cfg(test)]
     pause_recycle(RecycleStep::AfterArchiveRename);
@@ -308,7 +330,7 @@ impl Store {
   }
 }
 
-fn joined_lines(lines: &[&str]) -> String {
+pub(crate) fn joined_lines(lines: &[&str]) -> String {
   lines.iter().flat_map(|line| [line, "\n"]).collect()
 }
 
@@ -406,6 +428,7 @@ mod tests {
     let steps = [
       (RecycleStep::Read, false),
       (RecycleStep::Prepared, false),
+      (RecycleStep::Linked, true),
       (RecycleStep::AfterArchiveRename, true),
       (RecycleStep::AfterLiveRewrite, true),
     ];
@@ -448,36 +471,196 @@ mod tests {
     }
   }
 
-  /// A server death at each write point loses no event. Before the live rewrite every event is live and
-  /// `archive_offset` is right. Between the rewrite and the offset update the old events are only in the archive.
-  #[tokio::test]
-  async fn a_server_death_at_any_write_point_loses_no_event() {
-    let steps = [
-      (RecycleStep::Prepared, 3),
-      (RecycleStep::AfterArchiveRename, 3),
-      (RecycleStep::AfterLiveRewrite, 1),
-    ];
-    for (at, live_events) in steps {
-      let home = tempfile::tempdir().unwrap();
-      let store = make_store(home.path());
-      seed_recycle_fixture(&store, "died");
-      let died = std::thread::spawn(move || {
-        pause_recycle_with(move |step| assert_ne!(step, at, "the server dies here"));
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let cutoff = UtcDateTime::parse("2025-02-04T00:00:00Z").unwrap();
-        runtime.block_on(store.archive_events_before("died", cutoff)).unwrap();
+  /// A recycle of the fixture on its own thread, or a server start's repair, that dies at `step`. `before` runs at each
+  /// step the recycle reaches.
+  fn dies_at(
+    store: &Arc<Store>,
+    step: RecycleStep,
+    repairing: bool,
+    before: impl Fn(RecycleStep) + Send + 'static,
+  ) {
+    let store = Arc::clone(store);
+    let died = std::thread::spawn(move || {
+      pause_recycle_with(move |at| {
+        before(at);
+        assert_ne!(at, step, "the server dies here");
       });
-      assert!(died.join().is_err(), "{at:?}");
+      let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+      runtime.block_on(async {
+        if repairing {
+          store.repair_cut_recycles().await;
+        } else {
+          let cutoff = UtcDateTime::parse("2025-02-04T00:00:00Z").unwrap();
+          store.archive_events_before("died", cutoff).await.unwrap();
+        }
+      });
+    });
+    assert!(died.join().is_err(), "{step:?}");
+  }
 
-      let after = make_store(home.path());
-      let events = ids(&after.load_all_facts("died").unwrap());
-      assert_eq!(after.read_archive_offset("died").unwrap(), 0, "{at:?}");
-      assert_eq!(events.len(), live_events, "{at:?}: {events:?}");
-      if at == RecycleStep::AfterLiveRewrite {
-        let archive = &after.archive_paths("died").unwrap()[0];
-        assert_eq!(std::fs::read_to_string(archive).unwrap().lines().count(), 2);
+  /// The fixture, which no cron task binds.
+  fn seed_died(home: &std::path::Path) -> Arc<Store> {
+    let store = make_store(home);
+    seed_recycle_fixture(&store, "died");
+    Arc::new(store)
+  }
+
+  /// Every event is visible once and in order, `archive_offset` counts the archived ones and no link is left.
+  fn assert_whole(store: &Store, expected: &[&str], case: &str) {
+    assert_eq!(ids(&store.load_all_facts("died").unwrap()), expected, "{case}");
+    let archived: usize = store
+      .archive_paths("died")
+      .unwrap()
+      .iter()
+      .map(|path| std::fs::read_to_string(path).unwrap().lines().count())
+      .sum();
+    assert_eq!(store.read_archive_offset("died").unwrap(), archived, "{case}");
+    assert!(!store.recycle_link("died").exists(), "{case}");
+  }
+
+  /// The content of the session's logs, metadata and link, to tell that nothing changed.
+  fn files(store: &Store) -> Vec<Option<Vec<u8>>> {
+    let mut paths = vec![store.chat_events_path("died"), store.metadata_path("died")];
+    paths.push(store.recycle_link("died"));
+    paths.extend(store.archive_paths("died").unwrap().iter().cloned());
+    paths.iter().map(|path| std::fs::read(path).ok()).collect()
+  }
+
+  /// A server death at each write point of a recycle, and of the repair after it, loses and repeats no event once the
+  /// next server has started, also after that server appends and recycles again.
+  #[tokio::test]
+  async fn a_server_death_at_any_write_point_keeps_every_event_once() {
+    use RecycleStep::{
+      AfterArchiveRename, AfterLiveRewrite, AfterOffset, Linked, Prepared, RepairCounted,
+      RepairRewritten,
+    };
+    let cases = [
+      (Prepared, None),
+      (Linked, None),
+      (AfterArchiveRename, None),
+      (AfterArchiveRename, Some(RepairRewritten)),
+      (AfterArchiveRename, Some(RepairCounted)),
+      (AfterLiveRewrite, None),
+      (AfterLiveRewrite, Some(RepairRewritten)),
+      (AfterLiveRewrite, Some(RepairCounted)),
+      (AfterOffset, None),
+    ];
+    for (at, repair_at) in cases {
+      let case = format!("{at:?}, then {repair_at:?}");
+      let home = tempfile::tempdir().unwrap();
+      dies_at(&seed_died(home.path()), at, false, |_| {});
+      if let Some(step) = repair_at {
+        dies_at(&Arc::new(make_store(home.path())), step, true, |_| {});
+      }
+
+      let after = Arc::new(make_store(home.path()));
+      after.repair_cut_recycles().await;
+      assert_whole(&after, &["old-created", "old-closed", "kept"], &case);
+
+      let appending = Arc::clone(&after);
+      std::thread::spawn(move || send_under_control(&appending, "died", "later")).join().unwrap();
+      let cutoff = UtcDateTime::parse("2025-02-10T00:00:00Z").unwrap();
+      after.archive_events_before("died", cutoff).await.unwrap().expect("an archive is written");
+      assert_whole(&after, &["old-created", "old-closed", "kept", "later"], &case);
+      assert_eq!(after.read_archive_offset("died").unwrap(), 3, "{case}");
+    }
+  }
+
+  /// A line appended while the files were staged is in the new live log only unsynced, so a power loss can cut it.
+  #[tokio::test]
+  async fn a_power_loss_keeps_a_line_appended_while_the_recycle_prepared() {
+    // The bytes of the new live log that survive, given where the appended line starts.
+    let cuts: [fn(usize) -> usize; 3] = [|line| line, |line| line + 5, |_| 0];
+    for (index, cut) in cuts.iter().enumerate() {
+      for old_metadata in [false, true] {
+        let case = format!("cut {index}, old metadata {old_metadata}");
+        let home = tempfile::tempdir().unwrap();
+        let store = seed_died(home.path());
+        let metadata = std::fs::read(store.metadata_path("died")).unwrap();
+        let appending = Arc::clone(&store);
+        dies_at(&store, RecycleStep::AfterOffset, false, move |at| {
+          if at == RecycleStep::Prepared {
+            std::thread::scope(|scope| {
+              scope.spawn(|| send_under_control(&appending, "died", "raced"));
+            });
+          }
+        });
+        let live = store.chat_events_path("died");
+        let bytes = std::fs::read(&live).unwrap();
+        let appended = bytes.iter().position(|&byte| byte == b'\n').unwrap() + 1;
+        std::fs::write(&live, &bytes[..cut(appended)]).unwrap();
+        if old_metadata {
+          std::fs::write(store.metadata_path("died"), metadata).unwrap();
+        }
+
+        let after = make_store(home.path());
+        after.repair_cut_recycles().await;
+        assert_whole(&after, &["old-created", "old-closed", "kept", "raced"], &case);
       }
     }
+  }
+
+  /// A live rewrite that fails is repaired before the error returns.
+  #[tokio::test]
+  async fn a_failed_recycle_is_repaired_at_once() {
+    let home = tempfile::tempdir().unwrap();
+    let store = seed_died(home.path());
+    let data = store.chat_events_path("died").parent().unwrap().to_path_buf();
+    pause_recycle_with(move |step| {
+      if step != RecycleStep::AfterArchiveRename {
+        return;
+      }
+      // The staged live log is the one sibling.
+      for entry in std::fs::read_dir(&data).unwrap() {
+        let entry = entry.unwrap();
+        if charliebot_core::fsutil::is_sibling_name(&entry.file_name()) {
+          std::fs::remove_file(entry.path()).unwrap();
+        }
+      }
+    });
+    let cutoff = UtcDateTime::parse("2025-02-04T00:00:00Z").unwrap();
+    let failed = store.archive_events_before("died", cutoff).await;
+    clear_recycle_pause();
+
+    assert!(failed.is_err());
+    assert_whole(&store, &["old-created", "old-closed", "kept"], "failed rewrite");
+  }
+
+  /// A count that contradicts `archive_offset` changes no file and keeps the link.
+  #[tokio::test]
+  async fn a_repair_that_cannot_decide_changes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    dies_at(&seed_died(home.path()), RecycleStep::AfterArchiveRename, false, |_| {});
+    let store = make_store(home.path());
+    let mut metadata = SessionMetadata::new("died", "recycle fixture", TaskProfile::Manager);
+    metadata.archive_offset = 5;
+    std::fs::write(store.metadata_path("died"), metadata.to_json_string(&[], true)).unwrap();
+    let before = files(&store);
+
+    assert!(store.repair_cut_recycle("died").await.is_err());
+    assert_eq!(files(&store), before);
+  }
+
+  /// A server start repairs the sessions its link directory names and no other; a link with no session goes.
+  #[tokio::test]
+  async fn a_server_start_reads_only_the_linked_sessions() {
+    let home = tempfile::tempdir().unwrap();
+    dies_at(&seed_died(home.path()), RecycleStep::AfterArchiveRename, false, |_| {});
+    let store = make_store(home.path());
+    let link = store.recycle_link("died");
+    std::fs::remove_file(&link).unwrap();
+    let before = files(&store);
+
+    store.repair_cut_recycles().await;
+    std::fs::remove_dir(link.parent().unwrap()).unwrap();
+    store.repair_cut_recycles().await;
+    assert_eq!(files(&store), before);
+
+    let gone = store.recycle_link("gone");
+    std::fs::create_dir(link.parent().unwrap()).unwrap();
+    std::fs::write(&gone, "").unwrap();
+    store.repair_cut_recycles().await;
+    assert!(!gone.exists());
   }
 
   /// A status read that runs between a recycle's live-log rewrite and its `archive_offset` update answers the history

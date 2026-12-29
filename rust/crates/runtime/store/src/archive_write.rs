@@ -23,6 +23,11 @@ pub(crate) fn stage_archive_lines(path: &Path, lines: &[&str]) -> StoreResult<St
     text.push_str(line);
     text.push('\n');
   }
+  stage_synced(path, &text)
+}
+
+/// A sibling of `path` that holds `text` and is on disk, ready to be published over it.
+pub(crate) fn stage_synced(path: &Path, text: &str) -> StoreResult<StagedFile> {
   let mut staged = StagedFile::create(path).map_err(|error| path_error(path, error))?;
   staged
     .file

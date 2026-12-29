@@ -105,6 +105,7 @@ pub mod projection;
 mod prompt_change;
 mod read_memos;
 mod recovery_idle;
+mod recycle_repair;
 mod recycle_split;
 #[cfg(test)]
 mod replaced_files_tests;

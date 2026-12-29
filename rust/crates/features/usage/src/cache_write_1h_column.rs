@@ -56,11 +56,12 @@ fn rebuild_nullable(conn: &Connection) -> anyhow::Result<()> {
 }
 
 /// Renames the NOT NULL table aside, creates the table from the current schema, and copies every row across. The
-/// index's name is freed first, so the schema's `CREATE INDEX` builds it on the new table.
+/// indexes' names are freed first, so the schema's `CREATE INDEX` builds them on the new table.
 fn copy_into_nullable_table(conn: &Connection) -> anyhow::Result<()> {
   conn
     .execute_batch(&format!(
       "DROP INDEX IF EXISTS usage_group_cover;
+       DROP INDEX IF EXISTS usage_captured;
        ALTER TABLE usage RENAME TO usage_not_null;
        {schema}
        INSERT INTO usage ({columns}) SELECT {columns} FROM usage_not_null;

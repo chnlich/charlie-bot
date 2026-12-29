@@ -99,8 +99,12 @@ fn snapshot(home: &Path, ledger: &Path) -> Value {
     ("usage_agg", "source, model, account, kind, day"),
     ("ledger_meta", "key"),
   ] {
-    // The stored page snapshot is derived from the other tables, and the recorded reference predates it.
-    let rows_of = if table == "ledger_meta" { "WHERE key <> 'page_snapshot'" } else { "" };
+    // The stored page snapshot and the price chunks' version are derived, and the recorded reference predates them.
+    let rows_of = if table == "ledger_meta" {
+      "WHERE key NOT IN ('page_snapshot', 'price_chunk_version')"
+    } else {
+      ""
+    };
     let mut statement =
       connection.prepare(&format!("SELECT * FROM {table} {rows_of} ORDER BY {order}")).unwrap();
     let columns = statement.column_count();

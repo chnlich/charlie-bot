@@ -15,7 +15,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, anyhow, bail};
 
 use super::process::{GitProcError, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, git_proc_bytes};
-use charliebot_core::git::{GIT_DIR_NAME, TRACKED_PATCH_NAME, tracked_diff_args};
+use charliebot_core::git::{
+  GIT_DIR_NAME, TRACKED_PATCH_NAME, ignored_files_args, index_entries_args, tracked_diff_args,
+  untracked_files_args,
+};
 use charliebot_core::paths;
 
 /// The directory under the run directory that holds one worktree's archived files.
@@ -129,10 +132,7 @@ async fn archive_inner(
 /// the worktree.
 async fn list_archivable(wt_path: &Path) -> anyhow::Result<Archivable> {
   let mut archivable = Archivable { files: Vec::new(), nested: Vec::new() };
-  for args in [
-    &["ls-files", "-z", "--others", "--exclude-standard"][..],
-    &["ls-files", "-z", "--others", "--ignored", "--exclude-standard"][..],
-  ] {
+  for args in [&untracked_files_args()[..], &ignored_files_args()[..]] {
     let stdout = git_read(wt_path, args, "ls-files").await?;
     let stdout = String::from_utf8_lossy(&stdout);
     for entry in stdout.split('\0').filter(|entry| !entry.is_empty()) {
@@ -151,7 +151,7 @@ async fn list_archivable(wt_path: &Path) -> anyhow::Result<Archivable> {
   }
   // A nested repository that the index records (a submodule, or a clone that `git add` took in) is in neither
   // listing above. An entry without `.git` is not checked out, and git run there would answer for the outer tree.
-  let staged = git_read(wt_path, &["ls-files", "-z", "--stage"], "ls-files").await?;
+  let staged = git_read(wt_path, &index_entries_args(), "ls-files").await?;
   for entry in String::from_utf8_lossy(&staged).split('\0') {
     let Some((mode, path)) = entry.split_once('\t') else { continue };
     let relative = PathBuf::from(path);

@@ -2,6 +2,9 @@
 //! each reader gives the rows that its source derives. A reader that fails leaves the rows of the other readers in
 //! place: it gives one row for itself, which names the source and carries the error, and the error is logged. A leaf of
 //! the status module that the status read calls through `derived_items`.
+//!
+//! A login source's rows are published to `login_marks`, and a login source that fails also gives the rows it last
+//! published, so the view agrees with the sidebar's flag.
 
 use std::collections::HashSet;
 
@@ -9,6 +12,7 @@ use charliebot_services::FeatureContext;
 use charliebot_store::metadata::UtcDateTime;
 use serde::Serialize;
 
+use crate::login_marks;
 use crate::read_timing::ReadTiming;
 use crate::reply_shared::WebReplyError;
 
@@ -33,27 +37,36 @@ pub(super) async fn items(
   mut timing: Option<&mut ReadTiming>,
 ) -> Result<Vec<OpenWaitingItem>, WebReplyError> {
   let mut items = Vec::new();
+  let login_sources: HashSet<&str> =
+    features.hooks.login_waiting_readers().map(|(source, _)| source).collect();
   for (source, read) in
     features.hooks.derived_waiting_items_readers().map_err(WebReplyError::Failed)?
   {
-    match read(features).await {
+    let login = login_sources.contains(source);
+    let ticket = login_marks::ticket();
+    let rows = match read(features).await {
       Ok(rows) => {
-        for row in rows {
-          if holders.is_none_or(|holders| holders.contains(&row.session_id)) {
-            items.push(OpenWaitingItem {
-              session_id: row.session_id,
-              text: row.text,
-              context: row.context,
-              link: row.link,
-              since: row.since,
-              task: row.task,
-            });
-          }
+        if login {
+          login_marks::publish(features, source, ticket, &rows).await;
         }
+        rows
       }
       Err(error) => {
         tracing::error!(source, error = %format!("{error:#}"), "derived_waiting_source_failed");
         items.push(failed_source_item(read_session, source, &error));
+        login_marks::last_known(&features.store.config().charliebot_home, source)
+      }
+    };
+    for row in rows {
+      if holders.is_none_or(|holders| holders.contains(&row.session_id)) {
+        items.push(OpenWaitingItem {
+          session_id: row.session_id,
+          text: row.text,
+          context: row.context,
+          link: row.link,
+          since: row.since,
+          task: row.task,
+        });
       }
     }
     if let Some(timing) = timing.as_mut() {

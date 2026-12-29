@@ -1,5 +1,5 @@
 //! The web reply package's sidebar contribution: the `has_waiting_items` flag of each row, which says the session
-//! stores a Waiting on you item that no recorded click answered.
+//! stores a Waiting on you item that no recorded click answered, or holds a login ask (`login_marks`).
 
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_services::sidebar::SidebarContribution;
@@ -8,9 +8,11 @@ use charliebot_store::layout;
 use charliebot_store::metadata::read_session_metadata;
 use charliebot_store::sidebar_state::HAS_WAITING_ITEMS;
 
+use crate::login_marks;
 use crate::status::has_unanswered_waiting;
 
-/// The web reply package's sidebar contribution. Its one flag reads the session's stored status and its click facts.
+/// The web reply package's sidebar contribution. Its one flag reads the session's stored status, its click facts and
+/// the login asks in memory.
 pub(crate) struct WebReplySidebar;
 
 impl SidebarContribution for WebReplySidebar {
@@ -19,12 +21,13 @@ impl SidebarContribution for WebReplySidebar {
   }
 
   fn row_flags(&self, store: &Store, session_id: &str) -> Vec<(&'static str, bool)> {
+    let held = login_marks::holds(&store.config().charliebot_home, session_id);
     match stored_unanswered(store, session_id) {
-      Ok(waiting) => vec![(HAS_WAITING_ITEMS, waiting)],
-      // A row contribution cannot fail, so the escape is logged and the row gets no flag.
+      Ok(waiting) => vec![(HAS_WAITING_ITEMS, waiting || held)],
+      // A row contribution cannot fail, so the escape is logged and the stored items add no flag.
       Err(error) => {
         tracing::error!(session_id, error = %error, "web_status_read_failed");
-        Vec::new()
+        if held { vec![(HAS_WAITING_ITEMS, true)] } else { Vec::new() }
       }
     }
   }

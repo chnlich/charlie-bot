@@ -588,8 +588,7 @@ test('a derived item shows under its holder: the session\'s own in Waiting on yo
   const child = viewChildItems(rig.panel).map((el) => el.textContent);
   assert.equal(child.length, 1);
   assert.ok(child[0].includes('synthetic-other-host'), child[0]);
-  // The badge counts the stored items only, as before.
-  assert.equal(rig.badge.textContent, '2');
+  assert.equal(rig.badge.textContent, '3', 'the badge counts the session\'s own host wait, and not the child\'s');
 });
 
 // A login item as the status read stores it: login_target names the login row its link points at.
@@ -693,10 +692,11 @@ test('a login row with one source and no own item shows no checkbox and no sourc
 test('a login item alone leaves the sidebar mark off', async () => {
   const {rig, marker} = panelRigWithWaitingMark();
   const ownLogin = loginStored();
-  rig.page.login_waiting = [loginRowFixture(ownLogin)];
+  const row = loginRowFixture(ownLogin);
+  rig.page.login_waiting = [{...row, sources: row.sources.filter((source) => source.kind === 'session')}];
   await openSession(rig, {web_status: normalizeStatus({...STATUS, waiting: [ownLogin]})});
   selectStatus(rig);
-  assert.equal(marker.classList.contains('hidden'), true, 'an unchecked login item does not light the sidebar (T1645)');
+  assert.equal(marker.classList.contains('hidden'), true, 'a stored login item with no held ask lights no sidebar mark');
 });
 
 test('an unchecked item beside a login item still shows the sidebar mark', async () => {

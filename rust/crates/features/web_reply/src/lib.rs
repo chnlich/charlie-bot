@@ -24,6 +24,7 @@ mod entry;
 mod goal_check;
 mod handoff;
 mod history_relevance;
+pub mod login_marks;
 mod login_wait;
 pub mod metadata;
 mod now_claim;

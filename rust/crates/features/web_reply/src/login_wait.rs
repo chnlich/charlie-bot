@@ -4,7 +4,8 @@
 //! the write refuses a login link and names the `login` watch that carries the wait instead, and the login's ask
 //! derives from the open watches at read time. The read hides a stored login item that the login's cached state has
 //! since answered — a legacy item from before the watch — and it merges the login items of the session tree into one
-//! row per login. The sidebar counts no login item.
+//! row per login. A stored login item lights no sidebar
+//! mark: the mark of a login follows its derived ask (`login_marks`).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -74,14 +75,14 @@ pub(crate) fn sudo_target_id(link: Option<&str>) -> Option<String> {
   fragment?.strip_prefix(SUDO_FRAGMENT_PREFIX).filter(|id| !id.is_empty()).map(str::to_string)
 }
 
-/// Whether a link names a row of the Status panel: a login row or a sudo request. The sidebar counts neither.
+/// Whether a link names a row of the Status panel: a login row or a sudo request. A stored item with such a
+/// link lights no sidebar mark.
 pub(crate) fn is_panel_row(link: Option<&str>) -> bool {
   login_target_name(link).is_some() || sudo_target_id(link).is_some()
 }
 
 /// Whether a stored list holds a Waiting on you item that no done or reply click answered and that is not a panel row.
-/// The sidebar's mark follows this rule: a login or sudo item is a row of the Status panel, so the sidebar counts none.
-/// A click with another button leaves its item unanswered.
+/// The stored items' part of the sidebar's mark follows this rule: a stored login or sudo item adds none. A click with another button leaves its item unanswered.
 pub(crate) fn sidebar_unanswered(items: &[WaitingItem], clicked: &[ClickRecord]) -> bool {
   items.iter().any(|item| {
     !is_panel_row(item.link.as_deref())
@@ -333,7 +334,7 @@ mod tests {
     assert_eq!(sudo_target_id(link).as_deref(), Some("sr_a1b2c3d4e5f6"));
     assert_eq!(login_target_name(link), None);
     assert_eq!(sudo_target_id(Some("/host-auth#sudo:")), None);
-    assert!(is_panel_row(link), "a sudo item is a panel row, so the sidebar counts none");
+    assert!(is_panel_row(link), "a sudo item is a panel row, so it adds no mark");
   }
 
   #[test]

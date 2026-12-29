@@ -45,7 +45,7 @@ pub(super) async fn stamp(
 
 /// Send the subtree notice of `session_id` to the page of each ancestor, and to its own page when `own_page` is set. A
 /// page that receives the notice re-reads the status it shows.
-pub(super) async fn notify_pages(
+pub(crate) async fn notify_pages(
   features: &FeatureContext,
   session_id: &str,
   own_page: bool,

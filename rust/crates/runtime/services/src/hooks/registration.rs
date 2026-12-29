@@ -377,6 +377,24 @@ impl RuntimeHooks {
     self.derived_waiting_items.insert(key, read)
   }
 
+  /// The registration of a derived reader whose items are login asks: it is one of `derived_waiting_items`, and the
+  /// sidebar marks each session that holds one of its items.
+  pub fn login_waiting_items(
+    &mut self,
+    key: &'static str,
+    read: OpenWaitingItemsFn,
+  ) -> Result<(), HookError> {
+    self.derived_waiting_items(key, read)?;
+    self.login_waiting_items.insert(key, read)
+  }
+
+  /// The registered login readers with their keys, in registration order.
+  pub fn login_waiting_readers(
+    &self,
+  ) -> impl Iterator<Item = (&'static str, OpenWaitingItemsFn)> + '_ {
+    self.login_waiting_items.pairs().map(|(key, read)| (key, *read))
+  }
+
   /// The registered derived Waiting on you readers with their keys, in registration order. A server with none fails
   /// rather than hiding the host waits.
   pub fn derived_waiting_items_readers(

@@ -735,30 +735,51 @@
     syncSidebarWaitingFact();
   }
 
-  // Whether this session still holds a stored item that no done box checked: the condition its sidebar mark shows
-  // under. A page that holds no status yet holds none.
+  // The login asks the shown session holds: the merged login rows with a derived source of its own, and its derived
+  // host waits that no login row carries (they link the /host-auth page itself). A session below holds its own.
+  function heldLoginRows() {
+    return panelLogins.filter((row) => row.sources.some(
+      (source) => source.kind !== 'session' && source.session_id === panelSessionId));
+  }
+
+  function heldHostWaits() {
+    return derivedFor(panelSessionId).filter((item) => item.link === '/host-auth');
+  }
+
+  // The session's own stored items whose done box does not read checked.
+  function uncheckedStored() {
+    if (!panelStatus) return [];
+    return panelStatus.waiting.filter((item) => !itemChecked(panelSessionId, item.item_id, item.answered));
+  }
+
+  // Whether the session's sidebar mark shows: an unchecked stored item that is no login row, or a login ask it holds.
   function hasUncheckedWaiting() {
-    if (!panelSessionId || !panelStatus) return false;
-    return plainItems(panelStatus.waiting).some((item) => !itemChecked(panelSessionId, item.item_id, item.answered));
+    return plainItems(uncheckedStored()).length > 0 || heldLoginRows().length > 0 || heldHostWaits().length > 0;
   }
 
   // The shown session's sidebar mark follows its done boxes: checking the last item clears the mark where it was
-  // checked, and unchecking one inside the undo window brings it back. Every other row follows the status poll.
+  // checked, unless a login ask still waits, and unchecking one inside the undo window brings it back. Every other row
+  // follows the status poll. Before the first good read the page knows nothing to report.
   function syncSidebarWaitingFact() {
-    if (!panelSessionId || !panelStatus) return;
+    if (!panelSessionId || !panelAnswered) return;
     globalThis.Sidebar.reportWaitingCheckState(panelSessionId, hasUncheckedWaiting());
   }
 
   // The toggle option's waiting count holds this session's own stored Waiting on you items whose done box does not read
-  // checked (itemChecked, the rule the box and the sidebar mark follow). A child session's waiting items show in the
-  // Status view's child rows. Hidden at 0 and when the page shows no manager session. Until the first good read the
+  // checked (itemChecked, the rule the box and the sidebar mark follow), and each login ask it holds, once: a login an
+  // unchecked stored item names is already counted. A child session's waiting items show in the Status view's child
+  // rows. Hidden at 0 and when the page shows no manager session. Until the first good read the
   // count is unknown, so its place shows that read's sign instead (firstReadSign).
   function renderWaitingBadge() {
     const badge = document.getElementById(BADGE_ID);
     if (!badge) return;
-    const count = panelSessionId && panelStatus
-      ? panelStatus.waiting.filter((item) => !itemChecked(panelSessionId, item.item_id, item.answered)).length
-      : 0;
+    let count = 0;
+    if (panelSessionId) {
+      const stored = uncheckedStored();
+      const counted = new Set(stored.map((item) => item.login_target));
+      count = stored.length + heldHostWaits().length
+        + heldLoginRows().filter((row) => !counted.has(row.login)).length;
+    }
     const sign = firstReadSign();
     badge.textContent = sign ? sign.mark : count ? String(count) : '';
     badge.classList.toggle('hidden', !sign && !count);

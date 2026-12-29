@@ -1,5 +1,5 @@
 //! The web reply package's registrations: the internal router and its path claim, the turn and sidebar contributions,
-//! and the web-reply status field of each session.
+//! the service that keeps the login asks, and the web-reply status field of each session.
 
 use std::sync::Arc;
 
@@ -11,6 +11,7 @@ use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_services::{FeatureContext, HookError, RuntimeHooks};
 use serde_json::Value;
 
+use crate::login_marks::LoginMarks;
 use crate::route_paths::{
   COLD_READ_CHECK_PATH, DIALOG_PATH, DRAFT_UNREAD_PATH, PATHS, REPLY_PATH, REPLY_UNREAD_PATH,
   STATUS_CONFIRM_PATH, STATUS_PATH, STATUS_UNREAD_PATH, TASK_CONDITIONS_ROUND_PATH,
@@ -26,6 +27,7 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.router(routes, matches)?;
   registry.turn_contribution(event_types::WEB_REPLY, Arc::new(WebReplyTurnContribution))?;
   registry.sidebar_contribution(event_types::WEB_REPLY, Arc::new(WebReplySidebar))?;
+  registry.service(Arc::new(LoginMarks::default()))?;
   registry.config_section(config::section())?;
   registry.status_holds(status_record::status_holds)?;
   registry.session_news(crate::session_news::reader())?;

@@ -28,6 +28,7 @@ use chrono::{Duration, Utc};
 use http::StatusCode;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
+use tokio::task::JoinHandle;
 
 use super::poll::Poller;
 use super::query::{self, Batch, Read};
@@ -744,7 +745,7 @@ async fn an_operator_archive_is_immediate_and_the_next_poll_removes_the_place() 
 }
 
 /// Take the control lock in another task, and archive `s1` under it 300 ms later.
-async fn archive_under_the_lock(home: &Home) -> tokio::task::JoinHandle<()> {
+async fn archive_under_the_lock(home: &Home) -> JoinHandle<()> {
   let features = Arc::clone(&home.features);
   let (held, holding) = tokio::sync::oneshot::channel();
   let writer = tokio::spawn(async move {
@@ -796,7 +797,7 @@ async fn a_session_archived_between_a_deliverys_read_ahead_and_its_lock_is_deliv
 
   // The listing is over when `gh` runs, so a lock taken here precedes the delivery, which reads ahead while the task
   // holds it.
-  let writer = std::sync::Mutex::new(None);
+  let writer = Mutex::new(None);
   let run = async |args: Vec<String>| {
     *writer.lock().unwrap() = Some(archive_under_the_lock(&home).await);
     Ok(home.gh().answer(&args))

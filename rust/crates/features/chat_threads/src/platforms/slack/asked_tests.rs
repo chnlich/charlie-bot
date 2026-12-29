@@ -2,7 +2,9 @@
 //! asked for goes out without a click; any other event is refused and nothing is posted. The asked-by route also answers
 //! what the operator was looking at, and only what is older than their words.
 
+use std::fs::File;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, Uri, header};
@@ -429,8 +431,8 @@ async fn what_is_newer_than_the_words_or_not_of_the_session_is_left_out() {
   let foreign = harness.card(&other, "Another session's text.").await;
   // The page file is newer than these words. A modification time set back does not hide that.
   let page = harness.page("page.html");
-  let old = std::time::SystemTime::UNIX_EPOCH;
-  let file = std::fs::File::options().write(true).open(harness._home.path().join("page.html"));
+  let old = SystemTime::UNIX_EPOCH;
+  let file = File::options().write(true).open(harness._home.path().join("page.html"));
   file.unwrap().set_modified(old).unwrap();
   let words = comment(&page);
   let mut event = build_control_event(

@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use charliebot_core::git::{GIT_DIR_NAME, REMOTE_NAME, heads_ref, remote_ref, strip_remote_ref};
 use charliebot_core::git::{
-  ancestry_args, object_exists_args, worktree_add_existing_branch_args,
+  ancestry_args, object_exists_args, worktree_add_detached_args, worktree_add_existing_branch_args,
   worktree_add_new_branch_args, worktree_prune_args, worktree_remove_forced_args,
 };
 use charliebot_core::paths;

@@ -3,11 +3,15 @@
 
 use anyhow::Context;
 use charliebot_agents::backend_pool::BackendPool;
+use charliebot_agents::slot_selector::{Choice, SelectionContext};
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::repo_root::RepoRoot;
 use charliebot_services::sequence::{SequenceExecutor, SequenceTree};
 use charliebot_store::control_events;
+use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::run_records::{RunKind, RunRecord, SequenceRef};
 use charliebot_tasks::execution::TaskExecutionAdapter;
+use charliebot_tasks::spawner_prompt;
 use serde_json::{Map, Value};
 
 use crate::command::{self, LoopStatus};
@@ -30,6 +34,7 @@ pub fn loop_owner_ref(cfg: &CharlieBotConfig, session_id: &str, loop_id: i64) ->
 }
 
 /// Where a loop's iteration runs: the shared worktree's facts, pinned on each iteration Run.
+#[derive(Clone, Copy)]
 pub(crate) struct Pin<'a> {
   pub backend: &'a str,
   pub model: Option<&'a str>,
@@ -47,15 +52,49 @@ pub(crate) struct Launcher<'a> {
   pub executor: &'a dyn SequenceExecutor,
   pub adapter: &'a TaskExecutionAdapter,
   pub pool: &'a BackendPool,
+  /// The loop's backend id.
+  pub backend_id: &'a str,
   /// The loop's backend id when it names a pool.
   pub pool_id: Option<&'a str>,
 }
 
 impl Launcher<'_> {
+  /// Whether the loop reads as stopped now. A stopped loop launches no further run.
   pub(crate) fn stopped(&self) -> anyhow::Result<bool> {
     let state = command::require_loop_state(self.cfg, self.spec.session_id, self.spec.loop_id)?;
     Ok(state.status == LoopStatus::Stopped)
   }
+
+  /// The backend's next selectable member outside `left`, or the text that says why it has none.
+  pub(crate) fn next_member(&self, left: &[String]) -> anyhow::Result<Result<Choice, String>> {
+    let selector = self.pool.selector(self.cfg);
+    let now = SelectionContext::new(UtcDateTime::now());
+    match selector.select(self.backend_id, &now.clone().excluding(left))?.choice {
+      Some(member) => Ok(Ok(member)),
+      None => Ok(Err(selector.exhausted_message(self.backend_id, &now)?)),
+    }
+  }
+}
+
+/// A report contract of the worker prompt, filled in for one iteration of the loop at `loop_dir`.
+pub(crate) fn render_report_section(
+  repo_root: &RepoRoot,
+  section: &str,
+  loop_dir: &str,
+  iteration: i64,
+) -> anyhow::Result<String> {
+  let sections = spawner_prompt::load_marker_sections(
+    repo_root,
+    spawner_prompt::WORKER_PROMPT_PATH,
+    &[section],
+    spawner_prompt::WORKER_PROMPT_EXTRACTION,
+  )?;
+  let tokens = vec![
+    ("{{loop_dir}}", loop_dir.to_string()),
+    ("{{iteration_number_padded}}", format!("{iteration:04}")),
+    ("{{iteration_number}}", iteration.to_string()),
+  ];
+  Ok(spawner_prompt::substitute_tokens(&sections[section], &tokens))
 }
 
 /// One iteration Run registered with its shared-worktree provenance, before its launch. Stable by (child, request

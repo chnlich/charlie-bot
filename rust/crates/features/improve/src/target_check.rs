@@ -7,19 +7,17 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use charliebot_agents::slot_selector::SelectionContext;
 use charliebot_core::repo_root::RepoRoot;
-use charliebot_core::str_methods::{self, take_chars};
+use charliebot_core::str_methods::take_chars;
 use charliebot_store::control_events;
-use charliebot_store::metadata::UtcDateTime;
-use charliebot_store::run_records::RunOutcomeKind;
+use charliebot_store::run_records::{RunOutcomeKind, RunRecord};
 use charliebot_tasks::{git, prompts, spawner_prompt, worker_blocker};
 
-use crate::judgment::iteration_blocker;
-use crate::launch::{Launcher, Pin, register_iteration_run};
-use crate::round::{self, Chain, ChainEnd};
-
-const TARGET_HEADING: &str = "### Target";
+use crate::command::{self, LoopStatus};
+use crate::judgment::{first_entry, iteration_blocker, starts_with_word};
+use crate::launch::{Launcher, Pin, register_iteration_run, render_report_section};
+use crate::outside_stop::{Followed, STOPPED_AGAIN_REASON};
+use crate::round::{self, Chain};
 
 /// The check report of one iteration under a loop directory.
 pub fn check_report_path(loop_dir: &Path, iteration: i64) -> PathBuf {
@@ -38,55 +36,38 @@ pub(crate) fn check_request_id(loop_id: i64, iteration: i64) -> String {
 }
 
 /// The line number of the first entry of the report's `### Target` section, when that entry is `- met`.
-fn met_entry(lines: &[&str]) -> Option<usize> {
-  let heading = lines.iter().position(|line| line.trim() == TARGET_HEADING)?;
-  let (index, entry) =
-    lines.iter().enumerate().skip(heading + 1).find(|(_, line)| !line.trim().is_empty())?;
-  let rest = entry.trim().strip_prefix("- ")?.trim().strip_prefix("met")?;
-  rest.chars().next().is_none_or(|next| !str_methods::is_word_char(next)).then_some(index)
+fn met_entry(text: &str) -> Option<usize> {
+  let (index, entry) = first_entry(text, |heading| heading == "### Target")?;
+  starts_with_word(entry, "met").then_some(index)
 }
 
 fn read_report(path: &Path) -> Option<String> {
-  match std::fs::read_to_string(path) {
-    Ok(text) => Some(text),
-    Err(error) => {
-      if error.kind() != ErrorKind::NotFound {
-        tracing::warn!(path = %path.display(), %error, "unreadable target report");
-      }
-      None
+  let unreadable = |error: &std::io::Error| {
+    if error.kind() != ErrorKind::NotFound {
+      tracing::warn!(path = %path.display(), %error, "unreadable target report");
     }
-  }
+  };
+  std::fs::read_to_string(path).inspect_err(unreadable).ok()
 }
 
 /// Whether the report at `path` says that the target is met. A report that does not exist says nothing.
-pub fn reports_met(path: &Path) -> anyhow::Result<bool> {
-  let Some(text) = read_report(path) else {
-    return Ok(false);
-  };
-  Ok(met_entry(&text.lines().collect::<Vec<_>>()).is_some())
+pub fn reports_met(path: &Path) -> bool {
+  read_report(path).is_some_and(|text| met_entry(&text).is_some())
 }
 
-/// `summary` followed by the iteration's check report, when a check wrote one.
-pub(crate) fn with_check_report(
-  summary: &str,
-  loop_dir: &Path,
-  iteration: i64,
-) -> anyhow::Result<String> {
-  let path = check_report_path(loop_dir, iteration);
-  let Some(text) = read_report(&path) else {
-    return Ok(summary.to_string());
-  };
-  Ok(format!("{summary}\n\nTarget check of iteration {iteration}:\n{}", take_chars(&text, 500)))
+/// What the next round reads of the iteration's check after its summary: nothing when no check wrote a report.
+pub(crate) fn check_summary(loop_dir: &Path, iteration: i64) -> String {
+  read_report(&check_report_path(loop_dir, iteration)).map_or(String::new(), |text| {
+    format!("\n\nTarget check of iteration {iteration}:\n{}", take_chars(&text, 500))
+  })
 }
 
 /// Rewrites a `met` verdict that the loop does not accept.
 fn refuse_verdict(path: &Path, reason: &str) -> anyhow::Result<()> {
-  let Some(text) = read_report(path) else {
-    return Ok(());
-  };
-  let mut lines: Vec<&str> = text.lines().collect();
-  let Some(entry) = met_entry(&lines) else { return Ok(()) };
+  let Some(text) = read_report(path) else { return Ok(()) };
+  let Some(entry) = met_entry(&text) else { return Ok(()) };
   let refused = format!("- not met: the loop refused this check's `met`, because {reason}");
+  let mut lines: Vec<&str> = text.lines().collect();
   lines[entry] = &refused;
   std::fs::write(path, lines.join("\n") + "\n").with_context(|| format!("write {}", path.display()))
 }
@@ -95,160 +76,130 @@ fn refuse_verdict(path: &Path, reason: &str) -> anyhow::Result<()> {
 pub(crate) enum CheckEnd {
   Confirmed(PathBuf),
   NotConfirmed,
-  DeclaredStop(String),
-  /// The check's backend has no quota left under the loop's rules: the loop is blocked.
-  Blocked(String),
-  StoppedAgain,
+  /// The loop ends with this status and reason.
+  Blocked {
+    status: LoopStatus,
+    reason: String,
+  },
   Withheld {
     run_id: String,
     reason: String,
   },
 }
 
-/// The check of one iteration: what it reads and where it runs.
-pub(crate) struct Check<'a> {
-  pub iteration: i64,
-  pub goal: &'a str,
-  pub loop_dir: &'a Path,
-  pub repo_root: &'a RepoRoot,
-  /// The loop's backend id.
-  pub backend_id: &'a str,
-  pub repo_path: &'a str,
-  pub base_branch: &'a str,
-  pub work_branch: &'a str,
-}
-
-fn check_prompt(check: &Check<'_>, session_name: &str, worktree: &str) -> anyhow::Result<String> {
-  let sections = spawner_prompt::load_marker_sections(
-    check.repo_root,
-    spawner_prompt::WORKER_PROMPT_PATH,
-    &[spawner_prompt::TARGET_CHECK_SECTION],
-    spawner_prompt::WORKER_PROMPT_EXTRACTION,
-  )?;
-  let tokens = vec![
-    ("{{loop_dir}}", check.loop_dir.to_string_lossy().into_owned()),
-    ("{{iteration_number_padded}}", format!("{:04}", check.iteration)),
-    ("{{iteration_number}}", check.iteration.to_string()),
-  ];
-  let section =
-    spawner_prompt::substitute_tokens(&sections[spawner_prompt::TARGET_CHECK_SECTION], &tokens);
-  Ok(format!(
-    "{}\n\n{}\n\nWorktree: {worktree}\n\n{section}",
-    prompts::render_session_info(check.repo_root, session_name)?,
-    prompts::render_task_body(check.repo_root, check.goal)?,
-  ))
-}
-
-/// Runs, or follows, the check of one iteration and judges its verdict.
+/// Runs, or follows, the check of the iteration that ran at `round`, and judges its verdict.
 pub(crate) async fn run_check(
   launcher: &Launcher<'_>,
-  check: &Check<'_>,
+  round: &Pin<'_>,
+  iteration: i64,
+  goal: &str,
+  repo_root: &RepoRoot,
 ) -> anyhow::Result<CheckEnd> {
-  let Launcher { spec, cfg, tree, executor, .. } = *launcher;
-  let report = check_report_path(check.loop_dir, check.iteration);
-  let worktree = check_worktree(&cfg.paths.worktree_dir, check.work_branch, check.iteration);
+  let Launcher { spec, cfg, tree, .. } = *launcher;
+  let loop_dir = command::loop_dir(cfg, spec.session_id, spec.loop_id);
+  let worktree = check_worktree(&cfg.paths.worktree_dir, round.work_branch, iteration);
   let worktree_text = worktree.to_string_lossy().into_owned();
-  let repo = Path::new(check.repo_path);
-  let request_id = check_request_id(spec.loop_id, check.iteration);
+  let pin = Pin { worktree_path: &worktree_text, ..*round };
+  let repo = Path::new(pin.repo_path);
+  let request_id = check_request_id(spec.loop_id, iteration);
   let run_id = control_events::stable_run_id(spec.child_id, &request_id);
-  let registered = tree.get_run(spec.child_id, &run_id).await?;
-  let started = registered.as_ref().is_some_and(|run| run.pid.is_some())
-    || tree.terminal_outcome_of(spec.child_id, &run_id).await?.is_some();
-  if !started {
-    if launcher.stopped()? {
-      return Ok(CheckEnd::NotConfirmed);
+  let run = match tree.get_run(spec.child_id, &run_id).await? {
+    Some(run) => {
+      // A crash after cleanup can leave a withheld launch queued before the loop records its end.
+      if run.pid.is_none()
+        && !worktree.try_exists()?
+        && tree.terminal_outcome_of(spec.child_id, &run_id).await?.is_none()
+      {
+        git::git_add_detached_worktree(repo, pin.work_branch, &worktree).await?;
+      }
+      run
     }
-    git::git_add_detached_worktree(repo, check.work_branch, &worktree).await?;
-  }
-  let run = match registered {
-    Some(run) => run,
     None => {
-      let selector = launcher.pool.selector(cfg);
-      let context = SelectionContext::new(UtcDateTime::now());
-      let Some(member) = selector.select(check.backend_id, &context)?.choice else {
-        return Ok(CheckEnd::Blocked(selector.exhausted_message(check.backend_id, &context)?));
+      let option = match launcher.next_member(&[])? {
+        Ok(member) => member.option,
+        Err(reason) => return Ok(CheckEnd::Blocked { status: LoopStatus::Failed, reason }),
       };
-      let pin = Pin {
-        backend: &member.option.id,
-        model: Some(&member.option.model),
-        repo_path: check.repo_path,
-        base_branch: check.base_branch,
-        work_branch: check.work_branch,
-        worktree_path: &worktree_text,
-      };
-      register_iteration_run(launcher, &request_id, check.iteration, Vec::new(), &pin).await?
+      git::git_add_detached_worktree(repo, pin.work_branch, &worktree).await?;
+      let pin = Pin { backend: &option.id, model: Some(&option.model), ..pin };
+      register_iteration_run(launcher, &request_id, iteration, Vec::new(), &pin).await?
     }
   };
   let meta = tree.load_meta(spec.child_id).await?.context("the loop's child has no metadata")?;
-  let prompt = check_prompt(check, &meta.name, &worktree_text)?;
-  let mut outcome = tree.terminal_outcome_of(spec.child_id, &run.id).await?;
-  if outcome.is_none() {
-    let settlement = executor.launch_and_settle(spec.child_id, &run.id, Some(&prompt)).await?;
-    if let Some(reason) = settlement.withheld {
-      if launcher.stopped()? {
-        return Ok(CheckEnd::NotConfirmed);
-      }
-      return Ok(CheckEnd::Withheld { run_id: run.id, reason });
+  let prompt = format!(
+    "{}\n\n{}\n\nWorktree: {worktree_text}\n\n{}",
+    prompts::render_session_info(repo_root, &meta.name)?,
+    prompts::render_task_body(repo_root, goal)?,
+    render_report_section(
+      repo_root,
+      spawner_prompt::TARGET_CHECK_SECTION,
+      &loop_dir.to_string_lossy(),
+      iteration
+    )?,
+  );
+  let chain = Chain {
+    request_id: &request_id,
+    position: iteration,
+    pin,
+    prompt: &prompt,
+    relaunches_first: true,
+  };
+  let end = match round::follow(launcher, &chain, &run, true).await? {
+    None => CheckEnd::NotConfirmed,
+    Some(Followed::Judged { run, outcome }) => {
+      judge(launcher, &pin, iteration, &run, &outcome, check_report_path(&loop_dir, iteration))
+        .await?
     }
-    outcome = settlement.outcome;
-  }
-  let run = tree
-    .read_run_sync(spec.child_id, &run.id)?
-    .context("the check run disappeared after its launch settled")?;
-  let outcome = outcome.context("the check's launch settled with no outcome")?;
-  let chain =
-    Chain { request_id, position: check.iteration, prompt: &prompt, relaunches_first: true };
-  let end = match round::follow(launcher, &chain, run, outcome, true).await? {
-    ChainEnd::Judged { run, outcome } => {
-      judge(launcher, check, &run.id, &outcome, &report, &worktree).await?
+    Some(Followed::StoppedAgain { .. }) => {
+      CheckEnd::Blocked { status: LoopStatus::Failed, reason: STOPPED_AGAIN_REASON.to_string() }
     }
-    ChainEnd::StoppedAgain { .. } => CheckEnd::StoppedAgain,
-    ChainEnd::Withheld { run_id, reason } => return Ok(CheckEnd::Withheld { run_id, reason }),
-    ChainEnd::Exhausted { reason } => CheckEnd::Blocked(reason),
+    Some(Followed::Withheld { run_id, reason }) => CheckEnd::Withheld { run_id, reason },
+    Some(Followed::Exhausted { reason }) => {
+      CheckEnd::Blocked { status: LoopStatus::Failed, reason }
+    }
   };
   git::git_remove_detached_worktree(repo, &worktree).await?;
   Ok(end)
 }
 
+/// Judges the check that worked at `pin` by its last run.
 async fn judge(
   launcher: &Launcher<'_>,
-  check: &Check<'_>,
-  run_id: &str,
+  pin: &Pin<'_>,
+  iteration: i64,
+  run: &RunRecord,
   outcome: &str,
-  report: &Path,
-  worktree: &Path,
+  report: PathBuf,
 ) -> anyhow::Result<CheckEnd> {
   let Launcher { spec, tree, .. } = *launcher;
   if outcome != RunOutcomeKind::Success.as_str() {
-    refuse_verdict(report, "its run failed")?;
-    let failure = launcher.adapter.take_quota_failure(spec.child_id, run_id);
-    let (blocker, _) = iteration_blocker(tree, spec.child_id, run_id, check.iteration, outcome)?;
+    refuse_verdict(&report, "its run failed")?;
+    let failure = launcher.adapter.take_quota_failure(spec.child_id, &run.id);
     if launcher.pool_id.is_some() {
       if let Some(failure) = failure {
-        let run = tree.read_run_sync(spec.child_id, run_id)?.context("the check run reads back")?;
-        let backend = run.backend.context("an iteration run records its backend")?;
-        round::record_failure(launcher, &backend, &failure).await?;
+        let backend = run.backend.as_deref().context("an iteration run records its backend")?;
+        round::record_failure(launcher, backend, &failure).await?;
       }
       return Ok(CheckEnd::NotConfirmed);
     }
-    return Ok(blocker.map_or(CheckEnd::NotConfirmed, CheckEnd::Blocked));
+    // A loop without a pool has no other backend to go on with, so a spent quota ends it.
+    let (blocker, _) = iteration_blocker(tree, spec.child_id, &run.id, iteration, outcome)?;
+    return Ok(blocker.map_or(CheckEnd::NotConfirmed, |reason| CheckEnd::Blocked {
+      status: LoopStatus::Failed,
+      reason,
+    }));
   }
-  if let Some(declared) = worker_blocker::read_report(&tree.run_dir(spec.child_id, run_id))? {
-    refuse_verdict(report, "its run declared a blocker")?;
-    return Ok(CheckEnd::DeclaredStop(declared));
+  if let Some(reason) = worker_blocker::read_report(&tree.run_dir(spec.child_id, &run.id))? {
+    refuse_verdict(&report, "its run declared a blocker")?;
+    return Ok(CheckEnd::Blocked { status: LoopStatus::Blocked, reason });
   }
-  if !reports_met(report)? {
+  if !reports_met(&report) {
     return Ok(CheckEnd::NotConfirmed);
   }
   // A worktree that is gone was judged and removed before a restart, and the report holds that judgment.
-  if worktree.exists() {
-    let tip = git::git_rev_parse(Path::new(check.repo_path), check.work_branch)
-      .await
-      .context("the work branch has no tip")?;
-    if !git::git_worktree_unchanged(worktree, &tip).await? {
-      refuse_verdict(report, "the check left commits or changed files in its worktree")?;
-      return Ok(CheckEnd::NotConfirmed);
-    }
+  let worktree = Path::new(pin.worktree_path);
+  if worktree.exists() && !git::git_worktree_unchanged(worktree, pin.work_branch).await? {
+    refuse_verdict(&report, "the check left commits or changed files in its worktree")?;
+    return Ok(CheckEnd::NotConfirmed);
   }
-  Ok(CheckEnd::Confirmed(report.to_path_buf()))
+  Ok(CheckEnd::Confirmed(report))
 }

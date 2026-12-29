@@ -25,14 +25,13 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::quota_ledger::CooldownReason;
-use charliebot_agents::slot_failure;
 use charliebot_agents::slot_selector::SelectionContext;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types::{self, RESULT_REFS, RUN_FINISHED, RUN_ID, RUN_IDS, TASK_CLOSED};
 use charliebot_core::git::{GIT_DIR_NAME, strip_remote_ref};
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::str_methods::take_chars;
-use charliebot_services::sequence::SequenceTree;
+use charliebot_services::sequence::{QuotaFailure, SequenceTree};
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{
   BASE_BRANCH_FIELD, REPO_PATH_FIELD, SessionMetadata, TaskApprover, TaskProfile, TaskSpec,
@@ -58,12 +57,12 @@ use crate::judgment::{
   ReportValidity, WORKTREE_CREATE_ERROR_PREFIX, iteration_blocker,
 };
 use crate::landing;
-use crate::launch::{Launcher, Pin, register_iteration_run};
+use crate::launch::{Launcher, Pin, register_iteration_run, render_report_section};
 pub use crate::launch::{LoopSpec, SEQUENCE_KIND, loop_owner_ref};
-use crate::outside_stop::STOPPED_AGAIN_REASON;
+use crate::outside_stop::{Followed, STOPPED_AGAIN_REASON};
 use crate::reentry::{Resume, UNCOUNTED_REASON, deliver_final_report};
-use crate::round::{self, Chain, ChainEnd};
-use crate::target_check::{self, Check, CheckEnd};
+use crate::round::{self, Chain};
+use crate::target_check::{self, CheckEnd};
 use crate::wire;
 
 /// The per-iteration progress event: chat visibility only.
@@ -75,11 +74,6 @@ pub const IMPROVE_COMPLETED: &str = charliebot_core::event_types::IMPROVE_COMPLE
 pub const IMPROVE_FAILED: &str = charliebot_core::event_types::IMPROVE_FAILED;
 /// The final report's type when a stop request ended the loop.
 pub const IMPROVE_STOPPED: &str = charliebot_core::event_types::IMPROVE_STOPPED;
-/// Whether the loop reads as stopped now. A stopped loop launches no further iteration.
-fn loop_stopped(cfg: &CharlieBotConfig, spec: &LoopSpec<'_>) -> anyhow::Result<bool> {
-  Ok(command::require_loop_state(cfg, spec.session_id, spec.loop_id)?.status == LoopStatus::Stopped)
-}
-
 /// The prefix of every loop worker child's create request id.
 const IMPROVE_CHILD_REQUEST_PREFIX: &str = "improve:";
 
@@ -154,29 +148,6 @@ pub async fn create_improve_child(
     .await
 }
 
-/// The iteration report contract, rendered from the worker prompt's `iteration_reports` section.
-pub fn render_iteration_reports(
-  repo_root: &RepoRoot,
-  loop_dir: &str,
-  iteration: i64,
-) -> anyhow::Result<String> {
-  let sections = spawner_prompt::load_marker_sections(
-    repo_root,
-    spawner_prompt::WORKER_PROMPT_PATH,
-    &[spawner_prompt::ITERATION_REPORTS_SECTION],
-    spawner_prompt::WORKER_PROMPT_EXTRACTION,
-  )?;
-  let tokens = vec![
-    ("{{loop_dir}}", loop_dir.to_string()),
-    ("{{iteration_number_padded}}", format!("{iteration:04}")),
-    ("{{iteration_number}}", iteration.to_string()),
-  ];
-  Ok(spawner_prompt::substitute_tokens(
-    &sections[spawner_prompt::ITERATION_REPORTS_SECTION],
-    &tokens,
-  ))
-}
-
 /// One iteration's full launch context: the session facts, the shared-worktree bindings, the loop's description and the
 /// report contract. A Run without its pinned worktree facts is refused rather than given a worktree of its own.
 pub fn iteration_context(
@@ -205,7 +176,12 @@ pub fn iteration_context(
     repo_path,
   )?);
   parts.push(prompts::render_task_body(repo_root, description)?);
-  parts.push(render_iteration_reports(repo_root, &seq.owner_ref, seq.position)?);
+  parts.push(render_report_section(
+    repo_root,
+    spawner_prompt::ITERATION_REPORTS_SECTION,
+    &seq.owner_ref,
+    seq.position,
+  )?);
   Ok(parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n"))
 }
 
@@ -426,30 +402,6 @@ async fn run_loop(
     };
 
     let backend_id = state.backend.as_deref().expect("an improve loop records its backend id");
-    let selector = pool.selector(cfg);
-    let now = UtcDateTime::now();
-    let recorded =
-      registered.as_ref().and_then(|run| Some((run.backend.clone()?, run.model.clone())));
-    let (iteration_backend, iteration_model) = match recorded {
-      Some(recorded) => recorded,
-      None => {
-        let member = match next_pool_member.take() {
-          Some(member) => Some(member),
-          None => selector.select(backend_id, &SelectionContext::new(now))?.choice,
-        };
-        match member {
-          Some(member) => (member.option.id, Some(member.option.model)),
-          None => {
-            progress.blocked = Some((
-              iteration,
-              selector.exhausted_message(backend_id, &SelectionContext::new(now))?,
-              String::new(),
-            ));
-            break;
-          }
-        }
-      }
-    };
     let launcher = Launcher {
       spec,
       cfg,
@@ -457,7 +409,26 @@ async fn run_loop(
       executor: executor.as_ref(),
       adapter,
       pool,
-      pool_id: state.backend.as_deref().filter(|id| cfg.backends.pool(id).is_some()),
+      backend_id,
+      pool_id: Some(backend_id).filter(|id| cfg.backends.pool(id).is_some()),
+    };
+    let recorded =
+      registered.as_ref().and_then(|run| Some((run.backend.clone()?, run.model.clone())));
+    let (iteration_backend, iteration_model) = match recorded {
+      Some(recorded) => recorded,
+      None => {
+        let member = match next_pool_member.take() {
+          Some(member) => Ok(member),
+          None => launcher.next_member(&[])?,
+        };
+        match member {
+          Ok(member) => (member.option.id, Some(member.option.model)),
+          Err(reason) => {
+            progress.blocked = Some((iteration, reason, String::new()));
+            break;
+          }
+        }
+      }
     };
     let base = base_branch.clone();
     let worktree = wt_path.to_string_lossy().into_owned();
@@ -482,53 +453,31 @@ async fn run_loop(
       let seq = run.sequence_ref.as_ref().context("an iteration run carries its sequence_ref")?;
       iteration_context(repo_root, &meta, &run, seq, &description)?
     };
-    let mut outcome = tree.terminal_outcome_of(spec.child_id, &run.id).await?;
-    if outcome.is_none() {
-      // The loop may have been stopped after its top check and before this registration. Its stop's second pass lists
-      // the iterations before it runs, so an iteration registered after that pass is ended here, unlaunched.
-      if run.pid.is_none() && loop_stopped(cfg, spec)? {
-        break;
-      }
-      // A replayed registration of a live Run is followed, never relaunched.
-      let settlement = executor.launch_and_settle(spec.child_id, &run.id, Some(&context)).await?;
-      if let Some(reason) = settlement.withheld {
-        // A stop of the loop releases the iteration that never started: the loop ends as stopped, as before the launch.
-        if loop_stopped(cfg, spec)? {
-          break;
-        }
-        settle_withheld_iteration(spec, cfg, tree, progress, iteration, &run.id, &reason).await?;
-        return Ok(());
-      }
-      outcome = settlement.outcome;
-    }
-    let outcome = outcome.context("the iteration's launch settled with no outcome")?;
-    let run = tree
-      .read_run_sync(spec.child_id, &run.id)?
-      .context("the iteration run disappeared after its launch settled")?;
-    let chain =
-      Chain { request_id, position: iteration, prompt: &context, relaunches_first: false };
+    let chain = Chain {
+      request_id: &request_id,
+      position: iteration,
+      pin,
+      prompt: &context,
+      relaunches_first: false,
+    };
     // Once the round's check is registered the round has been judged, and later triggers are the check's.
     let check_id = control_events::stable_run_id(
       spec.child_id,
       &target_check::check_request_id(spec.loop_id, iteration),
     );
     let may_wait = tree.get_run(spec.child_id, &check_id).await?.is_none();
-    let (run, outcome) = match round::follow(&launcher, &chain, run, outcome, may_wait).await? {
-      ChainEnd::Judged { run, outcome } => (*run, outcome),
-      ChainEnd::Withheld { run_id, reason } => {
-        // The continuing run is released the way an iteration withheld at its launch is: a loop
-        // stop ends it, and any other reason blocks the iteration.
-        if loop_stopped(cfg, spec)? {
-          break;
-        }
+    let (run, outcome) = match round::follow(&launcher, &chain, &run, may_wait).await? {
+      None => break,
+      Some(Followed::Judged { run, outcome }) => (run, outcome),
+      Some(Followed::Withheld { run_id, reason }) => {
         settle_withheld_iteration(spec, cfg, tree, progress, iteration, &run_id, &reason).await?;
         return Ok(());
       }
-      ChainEnd::Exhausted { reason } => {
+      Some(Followed::Exhausted { reason }) => {
         progress.blocked = Some((iteration, reason, String::new()));
         break;
       }
-      ChainEnd::StoppedAgain { run } => {
+      Some(Followed::StoppedAgain { run }) => {
         // A second outside stop of the iteration ends the loop as failed, with the failure
         // reported as for any blocker.
         progress.completed_iterations = iteration;
@@ -544,7 +493,7 @@ async fn run_loop(
       }
     };
     // A continuing run may have moved to another member of the pool.
-    let iteration_backend = run.backend.clone().unwrap_or(iteration_backend);
+    let iteration_backend = run.backend.as_ref().unwrap_or(&iteration_backend).clone();
     progress.completed_iterations = iteration;
 
     if outcome != RunOutcomeKind::Success.as_str() {
@@ -552,23 +501,16 @@ async fn run_loop(
         iteration_blocker(tree, spec.child_id, &run.id, iteration, &outcome)?;
       let quota_failure = adapter.take_quota_failure(spec.child_id, &run.id);
       let mut member_recorded_out = false;
-      if let Some(pool_id) = state.backend.as_deref().filter(|id| cfg.backends.pool(id).is_some()) {
+      if let Some(pool_id) = launcher.pool_id {
         // A token shortage records no member out: its round never started, and the member's login may serve other
         // rounds. The same iteration moves to another member, and the attempt completes no iteration.
         if quota_failure.as_ref().is_some_and(|failure| failure.reason.is_none()) {
           round.left.push(iteration_backend.clone());
           progress.completed_iterations = iteration - 1;
-          let selector = pool.selector(cfg);
-          let now = UtcDateTime::now();
-          match selector.select(pool_id, &SelectionContext::new(now).excluding(&round.left))?.choice
-          {
-            Some(member) => next_pool_member = Some(member),
-            None => {
-              progress.blocked = Some((
-                iteration,
-                selector.exhausted_message(pool_id, &SelectionContext::new(now))?,
-                failed_summary,
-              ));
+          match launcher.next_member(&round.left)? {
+            Ok(member) => next_pool_member = Some(member),
+            Err(reason) => {
+              progress.blocked = Some((iteration, reason, failed_summary));
               break;
             }
           }
@@ -586,26 +528,17 @@ async fn run_loop(
           .clone()
           .or_else(|| member_failure.map(|(failure, _)| failure.message.clone()))
         {
-          let (resets_at, cooling_reason, message) = match member_failure {
-            Some((failure, cooling_reason)) => {
-              (failure.resets_at, cooling_reason, failure.message.clone())
-            }
-            None => (None, CooldownReason::IterationFailure.event_reason(), reason.clone()),
+          let failure = match member_failure {
+            Some((failure, _)) => failure.clone(),
+            None => QuotaFailure {
+              resets_at: None,
+              message: reason.clone(),
+              reason: Some(CooldownReason::IterationFailure.event_reason().to_string()),
+              account_label: None,
+            },
           };
           member_recorded_out = true;
-          let meta =
-            tree.load_meta(spec.child_id).await?.context("the loop's child has no metadata")?;
-          let selector = pool.selector(cfg);
-          slot_failure::record_session_failure(
-            &selector,
-            &meta,
-            &iteration_backend,
-            member_failure.and_then(|(failure, _)| failure.account_label.as_deref()),
-            cooling_reason,
-            &message,
-            resets_at,
-            UtcDateTime::now(),
-          )?;
+          round::record_failure(&launcher, &iteration_backend, &failure).await?;
           if member_failure.is_some() && run.pid.is_none() && iteration < spec.iterations {
             match pool
               .selector(cfg)
@@ -633,7 +566,7 @@ async fn run_loop(
         break;
       }
       if !member_recorded_out
-        && !loop_stopped(cfg, spec)?
+        && !launcher.stopped()?
         && is_dead_round(tree, spec.child_id, &run, &outcome, registered.as_ref(), &run_id)?
       {
         if let Some(member) =
@@ -662,22 +595,13 @@ async fn run_loop(
     crash_point::reach("reported", iteration).await;
 
     if judgment.validity.is_valid()
-      && target_check::reports_met(&judgment.report_path)?
-      && !loop_stopped(cfg, spec)?
+      && target_check::reports_met(&judgment.report_path)
+      && !launcher.stopped()?
     {
-      let check = Check {
-        iteration,
-        goal: &progress.goal,
-        loop_dir: &loop_dir,
-        repo_root,
-        backend_id,
-        repo_path: &repo,
-        base_branch: &base_branch,
-        work_branch: &work_branch,
-      };
-      let end = target_check::run_check(&launcher, &check).await?;
+      let end =
+        target_check::run_check(&launcher, &pin, iteration, &progress.goal, repo_root).await?;
       if let Some(summary) = progress.previous_summaries.last_mut() {
-        *summary = target_check::with_check_report(summary, &loop_dir, iteration)?;
+        summary.push_str(&target_check::check_summary(&loop_dir, iteration));
       }
       match end {
         CheckEnd::Confirmed(report) => {
@@ -685,17 +609,9 @@ async fn run_loop(
           break;
         }
         CheckEnd::NotConfirmed => {}
-        CheckEnd::DeclaredStop(reason) => {
-          blocker_status = LoopStatus::Blocked;
+        CheckEnd::Blocked { status, reason } => {
+          blocker_status = status;
           progress.blocked = Some((iteration, reason, String::new()));
-          break;
-        }
-        CheckEnd::Blocked(reason) => {
-          progress.blocked = Some((iteration, reason, String::new()));
-          break;
-        }
-        CheckEnd::StoppedAgain => {
-          progress.blocked = Some((iteration, STOPPED_AGAIN_REASON.to_string(), String::new()));
           break;
         }
         CheckEnd::Withheld { run_id, reason } => {
@@ -708,9 +624,6 @@ async fn run_loop(
 
   let state = command::require_loop_state(cfg, spec.session_id, spec.loop_id)?;
   let stopped_by_user = state.status == LoopStatus::Stopped;
-  if stopped_by_user {
-    progress.target_check = None;
-  }
   if resume.uncounted
     && progress.target_check.is_none()
     && progress.blocked.is_none()
@@ -781,7 +694,7 @@ async fn run_loop(
       payload.insert("blocked_summary".to_string(), json!(take_chars(summary, 500)));
     }
   }
-  if let Some(report) = &progress.target_check {
+  if let Some(report) = progress.target_check.as_ref().filter(|_| !stopped_by_user) {
     payload.insert("target_check_report".to_string(), json!(report.to_string_lossy()));
   }
   payload.insert(wire::WORK_BRANCH.to_string(), json!(work_branch));
@@ -1197,7 +1110,7 @@ async fn loop_close_verdict(
     position(run).is_some_and(|position| {
       let worktree =
         target_check::check_worktree(&cfg.paths.worktree_dir, &state.work_branch, position);
-      run.worktree_path.as_deref().is_some_and(|path| Path::new(path) == worktree)
+      run.worktree_path.as_deref() == worktree.to_str()
     })
   };
   let successful_ids: Vec<String> = terminal
@@ -1206,15 +1119,10 @@ async fn loop_close_verdict(
     .map(|(run, _)| run.id.clone())
     .collect();
   let loop_dir = command::loop_dir(cfg, session_id, loop_id);
-  let mut confirmed_check = None;
-  if state.status == LoopStatus::Completed
-    && let Some(last) = positions.last()
-  {
-    let report = target_check::check_report_path(&loop_dir, *last);
-    if target_check::reports_met(&report)? {
-      confirmed_check = Some(report);
-    }
-  }
+  let confirmed_check = positions
+    .last()
+    .map(|last| target_check::check_report_path(&loop_dir, *last))
+    .filter(|report| state.status == LoopStatus::Completed && target_check::reports_met(report));
   // The blocked iteration the controller recorded. A failed state the controller never stamped falls back to the
   // quota-blocked iteration that the records still prove.
   let mut blocked_iter: Option<(i64, String)> = None;
@@ -1270,16 +1178,11 @@ async fn loop_close_verdict(
     LoopStatus::Running => bail!("improve loop {loop_id} has the non-terminal status running"),
   };
   let mut summaries = Vec::new();
-  let mut summarized = BTreeSet::new();
-  for (run, _outcome) in &terminal {
-    let Some(seq) = run.sequence_ref.as_ref() else { continue };
-    if !summarized.insert(seq.position) {
+  for position in &positions {
+    if blocked_iter.as_ref().is_some_and(|(iteration, _)| iteration == position) {
       continue;
     }
-    if blocked_iter.as_ref().is_some_and(|(iteration, _)| *iteration == seq.position) {
-      continue;
-    }
-    let report_path = command::iteration_report_path(&loop_dir, seq.position);
+    let report_path = command::iteration_report_path(&loop_dir, *position);
     if !report_path.is_file() {
       // An iteration the loop never judged has no summary.
       continue;
@@ -1301,8 +1204,7 @@ async fn loop_close_verdict(
     .filter(|text| !text.is_empty())
     .map_or(String::new(), |text| format!(" {text}"));
   // A loop that ended at its target without a merge-back landed nothing.
-  let landed =
-    state.status == LoopStatus::Completed && (state.merge_back || confirmed_check.is_none());
+  let landed = state.status == LoopStatus::Completed && state.merge_back;
   let base_to_land = state.base_branch.as_deref().filter(|_| landed);
   let landing = match base_to_land {
     Some(base) => {
@@ -1316,10 +1218,10 @@ async fn loop_close_verdict(
     }
     None => None,
   };
-  let mut result_refs = vec![format!("loop:{loop_id}")];
-  if let Some(report) = &confirmed_check {
-    result_refs.push(format!("{TARGET_CHECK_REF_PREFIX}{}", report.display()));
-  }
+  let target_ref =
+    confirmed_check.map(|report| format!("{TARGET_CHECK_REF_PREFIX}{}", report.display()));
+  let result_refs: Vec<String> =
+    [format!("loop:{loop_id}")].into_iter().chain(target_ref).collect();
   let evidence = json!({
     "summary": format!("[Improve loop {loop_id}] {sentence}{end_error_part}{detail}"),
     (RESULT_REFS): result_refs,

@@ -5,6 +5,8 @@
 
 use std::path::Path;
 
+use anyhow::Context;
+
 use super::*;
 
 /// Create a git worktree and fail loudly if git reports an error.
@@ -54,12 +56,8 @@ pub async fn git_add_detached_worktree(
   let wt_text = wt_path.display().to_string();
   let _lock = repo_worktree_lock::lock(repo_path).await?;
   remove_detached(repo_path, wt_path).await?;
-  run_worktree_git(
-    repo_path,
-    &["worktree", "add", "--detach", &wt_text, rev],
-    &format!("adding {wt_text}"),
-  )
-  .await
+  let add = worktree_add_detached_args(&wt_text, rev);
+  run_worktree_git(repo_path, &add, &format!("adding {wt_text}")).await
 }
 
 /// Remove a throwaway worktree with everything in it. An absent one is left as it is.
@@ -72,27 +70,20 @@ pub async fn git_remove_detached_worktree(repo_path: &Path, wt_path: &Path) -> a
 async fn remove_detached(repo_path: &Path, wt_path: &Path) -> anyhow::Result<()> {
   let wt_text = wt_path.display().to_string();
   if wt_path.exists() {
-    run_worktree_git(
-      repo_path,
-      &["worktree", "remove", "--force", &wt_text],
-      &format!("removing {wt_text}"),
-    )
-    .await?;
+    let remove = worktree_remove_forced_args(&wt_text);
+    run_worktree_git(repo_path, &remove, &format!("removing {wt_text}")).await?;
   }
   run_worktree_git(repo_path, &worktree_prune_args(), &format!("pruning after {wt_text}")).await
 }
 
-/// Whether the worktree still reads `tip` with no changed and no untracked file.
-pub async fn git_worktree_unchanged(wt_path: &Path, tip: &str) -> anyhow::Result<bool> {
-  let read = async |args: &[&str]| {
-    let (ok, out, error) =
-      super::git_stdout(wt_path, args, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, args[0]).await;
-    anyhow::ensure!(ok, "git {} failed in {}: {error}", args[0], wt_path.display());
-    Ok::<_, anyhow::Error>(out)
-  };
-  let head = read(&["rev-parse", "HEAD"]).await?;
-  let status = read(&["status", "--porcelain"]).await?;
-  Ok(head.trim() == tip && status.trim().is_empty())
+/// Whether the worktree still reads the tip of `work_branch` with no changed and no untracked file.
+pub async fn git_worktree_unchanged(wt_path: &Path, work_branch: &str) -> anyhow::Result<bool> {
+  let args = ["status", "--porcelain"];
+  let (ok, status, error) =
+    git_stdout(wt_path, &args, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, "git status").await;
+  anyhow::ensure!(ok, "git status failed in {}: {error}", wt_path.display());
+  let tip = git_rev_parse(wt_path, work_branch).await.context("the work branch has no tip")?;
+  Ok(status.is_empty() && git_rev_parse(wt_path, "HEAD").await == Some(tip))
 }
 
 /// Whether the local branch exists. A git that does not answer is an error, never an absent branch.

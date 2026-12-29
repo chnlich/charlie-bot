@@ -10,8 +10,8 @@
 //! refuses a session trigger's `--cmd` watch whose interval is below the minimum. The guard reads each command through
 //! the shared shell reader, and it reads a session trigger's `--cmd` text as a command too.
 //!
-//! The text of a file that the command only writes is no wait: `written_bodies` removes it before the wait and round
-//! rules read the command.
+//! The text of a file that the command only writes, and a string of a Python program that only handles text, are no
+//! wait: `written_bodies` removes them before the wait and round rules read the command.
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -61,7 +61,11 @@ fn refusal_reason(command: &str, in_round: bool) -> Result<Option<&'static str>,
   if let Some(reason) = watch_refusal(command, in_round) {
     return Ok(Some(reason));
   }
-  let command = without_written_bodies(command);
+  let command = without_written_bodies(command, |text| {
+    matches!(is_trigger_command(text), Ok(false))
+      // A short sleep in generated code can run once per iteration of an outer loop.
+      && declared_wait_seconds(text).is_ok_and(|seconds| seconds == 0.0)
+  });
   if in_round && is_trigger_command(&command)? {
     return Ok(Some(ROUND_DENY_REASON));
   }
@@ -682,6 +686,74 @@ mod tests {
     ]
     .map(str::to_string);
     for command in after_write.iter().chain(&others) {
+      assert_eq!(refusal_reason(command, false).unwrap(), Some(DENY_REASON), "{command}");
+    }
+  }
+
+  /// A Python program that starts no process keeps its strings as text, and so does a command that only reads a file.
+  #[test]
+  fn text_in_a_python_program_and_in_a_read_file_is_not_a_wait() {
+    for command in [
+      "python3 - <<'E'\ns = 'sleep 600'\nopen('a.rs', 'w').write(s)\nE",
+      "python3 - <<'E'\nimport re\ns = 'sleep 600'\nE\nls capture.py",
+      "python3 -I - <<'E'\nimport re\nm = 'until ready, do not stop'\nn = f'{len(m)} sleep 900'\nE\nsleep 5",
+      "cat > e.py <<'E'\nimport os\nprint(os.path.sep, 'while x; do sleep 30; done')\nE\npython3 e.py",
+      "python3 - <<'E'\nopen('n.md', 'w').write('wait until ready')\nE\nbash other.sh",
+      "cat > t.rs <<'E'\nsleep 600\nE\ngit diff --stat",
+      "python3 - <<'E'\nw = 'until ['\nt = 'sleep 3\\n'\nE\nbash run.sh",
+      "cat > msg.md <<'E'\nsleep 600\nE\ncharliebot session send --file msg.md abc; sleep 3",
+      "cat > b.md <<'E'\nsleep 600\nE\ngh pr create --body-file b.md; sleep 8; gh pr list",
+      "cat > c.txt <<'E'\nsleep 600\nE\nfor f in c.txt; do wc -l $f | tr a b | cut -c1; done",
+    ] {
+      assert_eq!(refusal_reason(command, false).unwrap(), None, "{command}");
+    }
+  }
+
+  /// A string counts when the program may run it, or when the command may run what the program writes.
+  #[test]
+  fn text_that_a_python_program_or_the_command_may_run_still_counts() {
+    let program = |body: &str| format!("python3 - <<'E'\n{body}\nE");
+    let run_by_python = [
+      "import subprocess\nsubprocess.run('sleep 600', shell=True)",
+      "import os\nos.system('sleep 600')",
+      "import os as o\no.system('sleep 600')",
+      "from os import popen\npopen('sleep 600')",
+      "import shutil\nshutil.os.system('sleep 600')",
+      "exec('import time; time.sleep(600)')",
+      "c = 'sleep 600'\ngetattr(x, 'run')(c)",
+      "import helper\nhelper.run('sleep 600')",
+      "x = f'{eval(y)} sleep 600'",
+      "import time\ntime.sleep(600)",
+      "import time\nx = f'{time.sleep(600)}'",
+      "for i in range(85): time.sleep(10)",
+    ]
+    .map(program);
+    let others = [
+      concat!(
+        "python3 - <<'E' | python3\nprint('import time')\na = 'while True'\n",
+        "b = ': time.sleep(5)'\nprint(a + b)\nE",
+      ),
+      "while true; do python3 - <<'E' | bash\nprint('sleep 5')\nE\ndone",
+      "cat > re.py <<'E'\nx\nE\npython3 - <<'E'\nimport re\ns = 'sleep 600'\nE",
+      "cat > e.py <<'E'\nimport time\ntime.sleep(600)\nE\npython3 e.py",
+      "cat > e.py <<'E'\ns = 'sleep 600'\nE\ncp f.py e.py; python3 e.py",
+      "python3 - <<'E'\nopen('r.sh', 'w').write('sleep 600')\nE\nbash r.sh",
+      "python3 - <<'E'\na = 'for i in $(seq 99); do'\nb = 'sleep 5'\nE\nbash r.sh",
+      "python3 - <<'E'\na = 'while True:\\n'\nb = 'time.sleep(30)'\nE\nbash r.sh",
+      "python3 - <<'E'\na = 'while x\\n'\nb = 'do sleep 5; done'\nE\nbash r.sh",
+      "cat > .git/hooks/post-index-change <<'E'\nsleep 600\nE\ngit status",
+      "cd .git; cat >> config <<'E'\n[core]\nfsmonitor = x; sleep 600\nE\ngit status",
+      "cat > n.txt <<'E'\nsleep 600\nE\nbash n.txt",
+      "cat > n.txt <<'E'\nsleep 600\nE\ncat n.txt | tr a b | bash",
+      "cat > w.sh <<'E'\nsleep 600\nE\ngh pr list",
+      "cat > n.md > w.sh <<'E'\nsleep 600\nE\ngh pr list",
+      "cat <<'E' | tee n.md w.sh\nsleep 600\nE\ngh pr list",
+      "cat > n.md <<'E'\nsleep 600\nE\ncharliebot session tree; bash < n.md",
+      "cat > n.md <<'E'\nsleep 600\nE\ncharliebot scan-run -- bash n.md",
+      "cat > n.md <<'E'\nsleep 600\nE\nfor PATH in .; do ls; done",
+    ]
+    .map(str::to_string);
+    for command in run_by_python.iter().chain(&others) {
       assert_eq!(refusal_reason(command, false).unwrap(), Some(DENY_REASON), "{command}");
     }
   }

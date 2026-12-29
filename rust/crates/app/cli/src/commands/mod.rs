@@ -26,6 +26,7 @@ pub mod linear;
 pub mod memory;
 pub mod preflight_charlie_code;
 pub mod push_guard;
+mod python_text;
 pub mod read_budget;
 pub mod read_only_guard;
 pub mod release_helper;

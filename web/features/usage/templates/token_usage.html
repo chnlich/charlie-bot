@@ -232,6 +232,7 @@ OpenAI whole-run rows: {{ u.tiered_whole.rows }} rows, {{ u.tiered_whole.usd }};
       {%- else %}<b>{{ "&#9650;"|safe if ctx.first.change >= 0 else "&#9660;"|safe }} {{ "%.1f"|format(ctx.first.change|abs) }}%</b> against the same span of last week{% endif %}</p>
     {% if ctx.to_date.models %}<p class="quiet">{{ ctx.first.total }} total tokens &middot; {{ ctx.first.usd }} list-price equivalent</p>{% endif %}
   </div>
+  {% include 'usage/curves.html' %}
   <div class="first">
     <section class="card" id="first-trend">
       <h3>Weekly output <span>&middot; last 8 weeks, from Monday</span></h3>
@@ -430,6 +431,9 @@ OpenAI whole-run rows: {{ u.tiered_whole.rows }} rows, {{ u.tiered_whole.usd }};
       Rows kept out of the total are listed on the <i>Not counted</i> line with their count and USD: a per-call row whose
       1-hour split is unknown, a whole-run row of an OpenAI model with a long-prompt tier, and a run kept whole. A model
       with no list price is named on that line with its row count, and its USD cell states that no price exists.</li>
+    <li><b>Curves:</b> the tokens (input and output) and their list-price equivalent per hour or day, up to the last
+      capture, counted and priced as the tables are. A model the cost rule leaves out of a range is left out of every
+      point of that range. A run that reports one total counts in the hour of its one time stamp.</li>
     <li><b>Dedupe:</b> Claude Code replays history verbatim on resume / fork, so responses are deduped on <code>message.id</code>.</li>
     <li><b>Codex cumulative totals are not additive:</b> subagent threads inherit the parent&rsquo;s
       <code>total_token_usage</code>, so summing across files double counts; the per-request

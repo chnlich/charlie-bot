@@ -17,6 +17,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use crate::calendar::Week;
+use crate::curves;
 use crate::record_id::{self, RUN_PREFIX};
 use crate::sql::{self, KEEP_WHOLE_PREFIX};
 
@@ -186,6 +187,23 @@ impl CountedRow {
     record_id::is_whole(&self.record_id)
   }
 
+  fn feed(&self, curves: &mut curves::Builder, placed: &Placed) {
+    let cost = match placed {
+      Placed::Total(Ok(usd)) => curves::Cost::Usd(*usd),
+      Placed::Total(Err(_)) | Placed::Unpriced => curves::Cost::NoPrice,
+      Placed::Listed(..) => curves::Cost::Listed,
+    };
+    let row = curves::CurveRow {
+      record_id: &self.record_id,
+      model: &self.model,
+      ts: &self.ts,
+      tokens: self.in_fresh + self.cache_write + self.cache_read + self.in_unsplit + self.output,
+      output: self.output,
+      unsplit: self.in_unsplit > 0,
+    };
+    curves.add(&row, &cost);
+  }
+
   /// The row's tokens. An unknown 1-hour split reads as zero here; `place` decides whether that is listed.
   fn tokens(&self) -> TokenCounts {
     TokenCounts {
@@ -260,13 +278,14 @@ fn kept_whole_records(conn: &Connection) -> anyhow::Result<HashSet<String>> {
   Ok(kept)
 }
 
-/// Prices every counted row once and adds each row's figure to the windows it falls in. Returns the figures and the
-/// number of rows priced.
+/// Prices every counted row once, adds each row's figure to the windows it falls in, and feeds the row to the curves.
+/// Returns the figures and the number of rows priced.
 pub(crate) fn price_page(
   conn: &Connection,
   week: &Week,
   previous: &Week,
   to_date: &Week,
+  mut curves: Option<&mut curves::Builder>,
 ) -> anyhow::Result<(WindowUsd, u64)> {
   let windows = [
     Bounds { lo: None, hi: None },
@@ -296,6 +315,10 @@ pub(crate) fn price_page(
       output: row.get(10)?,
     };
     let placed = place(&counted, &kept);
+    if let Some(curves) = curves.as_deref_mut() {
+      curves.captured_at(row.get_ref(11)?.as_str()?);
+      counted.feed(curves, &placed);
+    }
     if matches!(placed, Placed::Unpriced) {
       unpriced_models.insert(counted.model.clone());
     }

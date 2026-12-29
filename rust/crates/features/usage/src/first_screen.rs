@@ -104,6 +104,6 @@ fn short(count: Count) -> String {
 }
 
 /// A dollar figure in compact form, such as `$12` or `$1.23K`.
-fn compact_usd(usd: f64) -> String {
+pub(crate) fn compact_usd(usd: f64) -> String {
   format!("${}", compact(Count::Real(usd)))
 }

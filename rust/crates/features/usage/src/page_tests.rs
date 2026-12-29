@@ -253,6 +253,7 @@ fn read_of(
     week: Week::last_before(now).expect("the week resolves"),
     rows,
     usd,
+    curves: None,
     week_rows: Vec::new(),
     previous_week_rows: Vec::new(),
     to_date: Week::containing(now).expect("the week resolves").to_date(None),
@@ -1493,6 +1494,119 @@ fn the_stored_snapshot_renders_the_page_a_computation_renders() {
 
   add_records(home.path(), "/logs/new.jsonl", "sig-new", &[priced("claude:new", "o3", &current)]);
   assert_eq!(build().1, SnapshotSource::Computed, "a new row drops the stored snapshot");
+}
+
+/// The buckets of each curve sum to what a direct query of the rows gives, across the fall clock change and the zone's
+/// midnights. A model with no list price counts in the tokens and not in the cost, and a ledger that starts inside a
+/// range leaves the time before it blank.
+#[test]
+#[ignore = "integration"]
+fn the_curves_sum_to_the_rows_of_their_range() {
+  charliebot_core::instance_zone::install("America/Los_Angeles");
+  let home = tempfile::tempdir().expect("a temporary home");
+  let features = page_features(home.path(), registry());
+  let priced = "claude-sonnet-5";
+  let call =
+    |id: &str, model: &str, ts: &str| record(&format!("claude:{id}"), CC, model, ts, 100, "acct-a");
+  add_records(
+    home.path(),
+    "/logs/cc.jsonl",
+    "sig-cc",
+    &[
+      // The rolling month starts at 10:30 PDT and the rolling day at 10:30 PST.
+      call("before-month", priced, "2026-10-05T17:29:59Z"),
+      call("month-start", priced, "2026-10-05T17:30:00Z"),
+      call("day-start", priced, "2026-11-03T18:30:00Z"),
+      // 01:30 PDT and, an hour later, 01:30 PST on the day of the fall change.
+      call("pdt", priced, "2026-11-01T08:30:00Z"),
+      call("pst", priced, "2026-11-01T09:30:00Z"),
+      // Both sides of the midnight that opens Monday 11-02.
+      call("sunday", priced, "2026-11-02T07:59:59Z"),
+      call("monday", priced, "2026-11-02T08:00:00Z"),
+      call("unpriced", "no-such-model", "2026-11-04T10:00:00Z"),
+      call("after-capture", priced, "2026-11-04T19:00:00Z"),
+    ],
+  );
+  stamp_capture(home.path(), "2026-11-04T18:30:00Z");
+  let read = read_ledger_at(&features, at("2026-11-04T20:00:00Z")).expect("the ledger reads");
+  let curves = read.curves.clone().expect("a captured ledger has curves");
+
+  let ledger = UsageLedger::open(default_ledger_path(home.path())).expect("the ledger opens");
+  let rate = list_price::lookup(priced).expect("the model has a price");
+  // The price of one call of the records above.
+  let one = rate.base_usd(TokenCounts {
+    input: 10.0,
+    cache_write: 0.0,
+    cache_write_1h: 0.0,
+    cache_read: 5.0,
+    output: 100.0,
+  });
+  for (curve, hours) in curves.ranges.iter().zip([Some(24), Some(168), None]) {
+    let bound = |second: i64| Week::utc_text(Timestamp::from_second(second).expect("an instant"));
+    let (lo, hi) = (bound(curve.edges[0]), bound(*curve.edges.last().expect("an end")));
+    let (tokens, priced_rows): (i64, i64) = ledger
+      .connection()
+      .query_row(
+        "SELECT COALESCE(SUM(in_fresh + cache_write + cache_read + in_unsplit + output), 0), \
+         COALESCE(SUM(model = ?3), 0) FROM usage WHERE ts >= ?1 AND ts < ?2",
+        params![lo, hi, priced],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+      )
+      .expect("the rows sum");
+    let points = curve.points.iter().flatten().collect::<Vec<_>>();
+    assert_eq!(points.iter().map(|point| point.tokens).sum::<i64>(), tokens);
+    assert_usd(
+      points.iter().map(|point| point.usd).sum(),
+      one.clone().expect("the call prices") * priced_rows as f64,
+      "the curve's cost",
+    );
+    if let Some(hours) = hours {
+      assert_eq!(curve.points.len(), hours + 1);
+      assert_eq!(curve.edges[0], at("2026-11-04T18:30:00Z").as_second() - hours as i64 * 3600);
+      assert_eq!(curve.no_price.get("no-such-model"), Some(&115));
+    }
+  }
+  let [_, week, month] = &curves.ranges[..] else { panic!("three ranges") };
+  // Each 01:30 has its own hour.
+  let hour_of = |ts: &str| {
+    let second = at(ts).as_second();
+    week.edges.iter().rposition(|edge| *edge <= second).expect("the week holds the instant")
+  };
+  let (pdt, pst) = (hour_of("2026-11-01T08:30:00Z"), hour_of("2026-11-01T09:30:00Z"));
+  assert_eq!(pst, pdt + 1);
+  assert_eq!(week.points[pdt].expect("a known hour").tokens, 115);
+  assert_eq!(week.points[pst].expect("a known hour").tokens, 115);
+  // The day of the change is 25 hours, and the two sides of a midnight are two days.
+  assert_eq!(month.edges[0], at("2026-10-05T17:30:00Z").as_second());
+  assert_eq!(month.points.len(), 31);
+  assert!(month.edges.windows(2).any(|day| day[1] - day[0] == 25 * 3600));
+  assert_eq!(month.points[27].expect("11-01").tokens, 3 * 115);
+  assert_eq!(month.points[28].expect("11-02").tokens, 115);
+  assert_eq!(month.points[0].expect("10-05").tokens, 115);
+
+  // A ledger whose first record lies inside the ranges: the hours before it are unknown, not zero.
+  let late = tempfile::tempdir().expect("a temporary home");
+  let late_features = page_features(late.path(), registry());
+  add_records(
+    late.path(),
+    "/logs/cc.jsonl",
+    "sig-cc",
+    &[call("first", priced, "2026-11-03T10:00:00Z")],
+  );
+  stamp_capture(late.path(), "2026-11-04T18:30:00Z");
+  let read = read_ledger_at(&late_features, at("2026-11-04T20:00:00Z")).expect("the ledger reads");
+  let curves = read.curves.expect("a captured ledger has curves");
+  let week = &curves.ranges[1];
+  assert_eq!(week.points[0], None);
+  assert_eq!(week.points.last().copied().flatten().map(|point| point.tokens), Some(0));
+  let notes =
+    crate::curves_view::context(&curves).expect("the context builds")[1]["token_notes"].clone();
+  assert!(!notes.as_array().expect("notes").is_empty(), "the page says what is missing");
+
+  // An empty ledger has no curve.
+  let empty = tempfile::tempdir().expect("a temporary home");
+  let empty_features = page_features(empty.path(), registry());
+  assert!(read_page_ledger(&empty_features).curves.is_none());
 }
 
 /// The first screen's context of a ledger holding one record per `(ts, model, output)`, captured at `captured` and

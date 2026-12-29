@@ -1,4 +1,5 @@
-//! The `feishu` verbs. `reply` posts on a session's topic or a group's named message thread. Plain `read` reads that topic and marks unread messages.
+//! The `feishu` verbs. `reply` posts on a session's topic or a group's named message thread, or with `--chat` posts a new
+//! message in a group's main chat and listens to its thread. Plain `read` reads that topic and marks unread messages.
 //! `--chat` and `--topic` read group messages without marking them. `download` saves a group image or file in the
 //! session directory. `check` prints setup status, and the user-token verbs manage user authorization.
 
@@ -7,7 +8,7 @@ use std::ffi::OsString;
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::channel_verb::{
-  READ_LIMIT_DEFAULT, ReplyArgs, THREAD, post_check, post_read,
+  CHAT, READ_LIMIT_DEFAULT, ReplyArgs, THREAD, post_check, post_read,
 };
 use charliebot_cli_common::client;
 use charliebot_cli_common::exit::CliExit;
@@ -40,7 +41,8 @@ struct FeishuCli {
 
 #[derive(Subcommand)]
 enum FeishuCommand {
-  /// A reply on this session's Feishu thread, or to the `--thread` it names; exits 3 when the cold read holds it
+  /// A reply on this session's Feishu thread, or to the `--thread` it names; with `--chat`, a new message in that group's
+  /// main chat whose thread this session then listens to. Exits 3 when the cold read holds it
   Reply(FeishuReplyArgs),
   /// Add a Feishu chat or topic link to the places this session listens to; `--move` takes it from the session that holds it
   Listen(ListenArgs),
@@ -63,8 +65,12 @@ struct FeishuReplyArgs {
   #[command(flatten)]
   reply: ReplyArgs,
   /// Feishu root message id to reply to; required when the session listens to several places or a whole group
-  #[arg(long, value_name = "MESSAGE_ID")]
+  #[arg(long, value_name = "MESSAGE_ID", conflicts_with = "chat")]
   thread: Option<String>,
+  /// Feishu group (`oc_…`) to post a new message in, sent by the bot, which must be in the group. This session then
+  /// listens to that message's thread alone; the readback's `message_id` is the `--thread` of later replies there
+  #[arg(long, value_name = "CHAT_ID")]
+  chat: Option<String>,
 }
 
 #[derive(Args)]
@@ -135,13 +141,7 @@ struct ExchangeCodeArgs {
 pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
   let cli: FeishuCli = cli_args::parse("charliebot feishu", args);
   match cli.command {
-    FeishuCommand::Reply(args) => thread_reply_cli::post_thread_reply(
-      host,
-      REPLY_CHECK_PATH,
-      REPLY_PATH,
-      &args.reply,
-      args.thread.as_deref(),
-    ),
+    FeishuCommand::Reply(args) => reply(host, &args),
     FeishuCommand::Read(args) => read(&args),
     FeishuCommand::Listen(args) => {
       listen::listen(NAME, &args.link, args.move_place, args.session.as_deref())
@@ -166,6 +166,30 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
       user_token::exchange_code(&home_dir, &args.code, &Endpoints::production())
     }
   }
+}
+
+/// The reply verb: `--thread` or `--chat` goes to the check and to the post.
+fn reply(host: &LazyHost, args: &FeishuReplyArgs) -> Result<(), CliExit> {
+  let Some(chat) = &args.chat else {
+    let thread = args.thread.as_deref();
+    return thread_reply_cli::post_thread_reply(
+      host,
+      REPLY_CHECK_PATH,
+      REPLY_PATH,
+      &args.reply,
+      thread,
+    );
+  };
+  let extra = Map::from_iter([(CHAT.to_string(), json!(chat))]);
+  thread_reply_cli::post_reply(
+    host,
+    REPLY_CHECK_PATH,
+    REPLY_PATH,
+    args.reply.session.as_deref(),
+    &args.reply.file,
+    Some(extra.clone()),
+    Some(extra),
+  )
 }
 
 fn read(args: &ReadArgs) -> Result<(), CliExit> {
@@ -278,5 +302,27 @@ mod tests {
     };
     assert_eq!(args.reply.file, "answer.txt");
     assert_eq!(args.thread.as_deref(), Some("om_synthetic_root"));
+  }
+
+  #[test]
+  fn reply_takes_a_chat_or_a_thread_but_not_both() {
+    let cli =
+      FeishuCli::try_parse_from(["feishu", "reply", "--file", "q.txt", "--chat", "oc_synthetic"])
+        .unwrap();
+    let FeishuCommand::Reply(args) = cli.command else {
+      panic!("reply arguments produce the reply command");
+    };
+    assert_eq!(args.chat.as_deref(), Some("oc_synthetic"));
+    let both = [
+      "feishu",
+      "reply",
+      "--file",
+      "q.txt",
+      "--chat",
+      "oc_synthetic",
+      "--thread",
+      "om_synthetic_root",
+    ];
+    assert!(FeishuCli::try_parse_from(both).is_err());
   }
 }

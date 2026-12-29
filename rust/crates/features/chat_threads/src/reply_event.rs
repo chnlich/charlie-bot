@@ -11,6 +11,7 @@ use charliebot_core::text_repr;
 use serde_json::{Value, json};
 
 use crate::thread_base::ThreadPlatform;
+use crate::thread_event::REPLY_THREAD;
 
 /// The chat line the platform's reply event renders as: its role `thread_reply`, the platform's name, and the reply's
 /// content (`reply_line`). An event without content renders empty content.
@@ -42,6 +43,24 @@ pub(crate) fn reply_receipt(
     "chunks": payload["chunks"],
     (OVER_BUDGET_FIELD): is_over_budget(chars as usize),
   })
+}
+
+/// The readback field that names the message a new group message posted, which `--thread` takes afterwards.
+pub(crate) const MESSAGE_ID: &str = "message_id";
+
+/// The receipt of a stored reply (`reply_receipt`). With `names_message`, the reply was a new group message, and the
+/// receipt also names that message: the thread its stored reply records.
+pub(crate) fn stored_receipt(
+  event: &Value,
+  operator_only_links: &[String],
+  platform: &ThreadPlatform,
+  names_message: bool,
+) -> Value {
+  let mut receipt = reply_receipt(event, operator_only_links, platform);
+  if names_message {
+    receipt[MESSAGE_ID] = event[platform.reply_event_type][REPLY_THREAD].clone();
+  }
+  receipt
 }
 
 /// The readback's one line naming the application-route links that reach the operator alone (`operator_only_note`).

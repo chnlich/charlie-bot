@@ -1,8 +1,10 @@
-//! The operator's direct-message place: the one-to-one chat between the bot and the operator. A session with no
-//! listened place and no origin thread opens it through `slack reply`-style sends (`start_place`), which registers the
-//! root message's thread as its listened place (`register`), and the operator's replies then land like any listened
-//! message. `operator_dm_unreceived` takes an operator message that resolves to no place. An archived session reopens
-//! for the operator's message in its operator-DM place or its own thread (`reopen_for_operator`), the `@` path's steps.
+//! The places a reply opens with a new top-level message, and the operator's direct-message place. A session with no
+//! listened place and no origin thread opens the one-to-one chat between the bot and the operator through `slack
+//! reply`-style sends; a reply that names a group opens a new message in that group's main chat (`start_place`). Either
+//! registers the root message's thread as the session's listened place (`register`), and the replies there then land
+//! like any listened message. `operator_dm_unreceived` takes an operator message that resolves to no place. An archived
+//! session reopens for the operator's message in its operator-DM place or its own thread (`reopen_for_operator`), the
+//! `@` path's steps.
 //!
 //! The listener file keeps the platform's ordinary thread key — the DM channel id sits in the channel position — so
 //! the place is recognisable from the stored key alone (`ChannelDriver::operator_dm_key`), which the pending-wake
@@ -26,24 +28,24 @@ use crate::listener::reopen::reopen_if_archived;
 use crate::listener::reply::ReplyTarget;
 use crate::listener::sender_role::SenderRole;
 use crate::thread_base::{
-  OperatorDm, ThreadAdapter, ThreadPlatform, ThreadReplyError, archived_for_follow,
+  OpenedPlace, ThreadAdapter, ThreadPlatform, ThreadReplyError, archived_for_follow,
   arm_follow_trigger,
 };
 use crate::thread_message::ThreadMessage;
 
-/// Register the operator-DM thread `dm` opened as `session_id`'s listened place: the listener file with its read
-/// point at the root message, and the attach event the session's log shows. A session that already listens to this
-/// place answers the same target again (a retried or completed registration); a place another session holds is
-/// refused. The session's other places are untouched. Returns the target the place reads as.
+/// Register the thread `opened` started as `session_id`'s listened place: the listener file under the place's label
+/// with its read point at the root message, and the attach event the session's log shows. A session that already
+/// listens to this place answers the same target again (a retried or completed registration); a place another session
+/// holds is refused. The session's other places are untouched. Returns the target the place reads as.
 pub async fn register(
   handles: &Arc<Handles>,
   platform: &ThreadPlatform,
   session_id: &str,
-  dm: &OperatorDm,
+  opened: &OpenedPlace,
 ) -> Result<Target, ThreadReplyError> {
   let features = &handles.features;
   let home = arrival::home_of(features)?;
-  let (key, read_key) = arrival::thread_place(platform, &dm.origin)?;
+  let (key, read_key) = arrival::thread_place(platform, &opened.origin)?;
   let target =
     Target { session_id: session_id.to_string(), key, read_key: read_key.clone(), thread: true };
   let epoch = features.store.prime_aggregator(session_id).await?;
@@ -59,30 +61,30 @@ pub async fn register(
   }
   let file = ListenerFile {
     session_id: session_id.to_string(),
-    label: dm_label(platform.display_name),
-    read_points: BTreeMap::from([(read_key, dm.root_id.clone())]),
+    label: opened.label.clone(),
+    read_points: BTreeMap::from([(read_key, opened.root_id.clone())]),
   };
   listener_files::write_listener(&home, platform.name, &target.key, &file, &guard)?;
   let kind = event_types::LISTENER_ATTACHED;
-  record_place(features, guard, platform, session_id, epoch, kind).await?;
+  record_place(features, guard, session_id, epoch, kind, &opened.label).await?;
   Ok(target)
 }
 
-/// Append the event that names what became of the session's operator-DM place (`kind`), release the control lock and
-/// announce the event.
+/// Append the event that names what became of the session's opened place `label` (`kind`), release the control lock
+/// and announce the event.
 async fn record_place(
   features: &FeatureContext,
   guard: ControlGuard,
-  platform: &ThreadPlatform,
   session_id: &str,
   epoch: u64,
   kind: &str,
+  label: &str,
 ) -> Result<(), ThreadReplyError> {
   let record = json!({
     "type": event_types::SYSTEM,
     "subtype": event_types::LISTENER_SUBTYPE,
     event_types::LISTENER_KIND: kind,
-    event_types::LISTENER_LABEL: dm_label(platform.display_name),
+    event_types::LISTENER_LABEL: label,
     event_types::LISTENER_SCOPE: "thread",
   });
   let event = features.store.append_chat_event_locked(&guard, session_id, record)?;
@@ -92,31 +94,28 @@ async fn record_place(
   Ok(())
 }
 
-pub(crate) fn dm_label(display_name: &str) -> String {
-  format!("{display_name} DM with operator")
-}
-
-/// The direct message a reply started, with its registered place. Every failure of the rest of the reply names it
-/// (`name_in`) until the reply takes the message back (`withdraw`).
-pub struct StartedDm {
+/// The place a reply started with a new message, with its registered listener. Every failure of the rest of the reply
+/// names the message (`name_in`) until the reply takes the message back (`withdraw`).
+pub struct StartedPlace {
   place: Target,
   location: Value,
+  label: String,
 }
 
-impl StartedDm {
+impl StartedPlace {
   /// The error of a step that failed after the start: it says where the message is.
   pub fn name_in(&self, platform: &ThreadPlatform, error: ThreadReplyError) -> ThreadReplyError {
     ThreadReplyError::refused(
       error.status,
       format!(
-        "the {} direct message posted at {} and its place stays registered, but a later step failed: {error}",
-        platform.display_name, self.location
+        "the {} message that opened {} posted at {} and its place stays registered, but a later step failed: {error}",
+        platform.display_name, self.label, self.location
       ),
     )
   }
 
-  /// Drop the place of a start whose first message is deleted, so the session's next reply starts a new direct message.
-  /// Messages the session already took from the place stay with it: they are the operator's words.
+  /// Drop the place of a start whose first message is deleted, so the session's next reply starts a new message.
+  /// Messages the session already took from the place stay with it: they are the other people's words.
   pub async fn withdraw(
     self,
     handles: &Arc<Handles>,
@@ -129,40 +128,47 @@ impl StartedDm {
     let guard = features.store.control_lock().await;
     listener_files::remove_listener(&home, platform.name, &self.place.key, &guard)?;
     let kind = event_types::LISTENER_REMOVED;
-    record_place(features, guard, platform, session_id, epoch, kind).await
+    record_place(features, guard, session_id, epoch, kind, &self.label).await
   }
 }
 
-/// Start the reply of a session that has no place and no origin thread: the platform's operator direct-message place
-/// opens with `first_body` as the thread's root, posted under `first_key`, and registers as the session's listener
-/// before the rest of the reply posts into it. A platform with no such place refuses with the no-thread 409. Returns
-/// the reply's target and the direct message it started.
+/// Start a reply with a new top-level message whose thread becomes a listened place of the session: with `chat`, a new
+/// message in the main chat of that group; without it, the operator's direct-message place, for a session that has no
+/// place and no origin thread. `first_body` is the thread's root, posted under `first_key`, and the place registers as
+/// the session's listener before the rest of the reply posts into it. A platform with no operator direct-message place
+/// refuses the latter with the no-thread 409. Returns the reply's target and the place it started.
 pub async fn start_place(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
   session_id: &str,
+  chat: Option<&str>,
   first_body: &str,
   first_key: &str,
-) -> Result<(ReplyTarget, StartedDm), ThreadReplyError> {
+) -> Result<(ReplyTarget, StartedPlace), ThreadReplyError> {
   let platform = adapter.platform();
-  let Some(dm) = adapter.open_operator_dm(first_body, first_key, session_id).await? else {
-    return Err(ThreadReplyError::refused(
-      StatusCode::CONFLICT,
-      format!("Session has no {} thread", platform.display_name),
-    ));
+  let opened = match chat {
+    Some(chat) => adapter.open_group_message(chat, first_body, first_key, session_id).await?,
+    None => {
+      adapter.open_operator_dm(first_body, first_key, session_id).await?.ok_or_else(|| {
+        ThreadReplyError::refused(
+          StatusCode::CONFLICT,
+          format!("Session has no {} thread", platform.display_name),
+        )
+      })?
+    }
   };
-  let location = adapter.log_fields(&adapter.address_of(&dm.origin));
-  let place = register(handles, platform, session_id, &dm).await.map_err(|error| {
+  let location = adapter.log_fields(&adapter.address_of(&opened.origin));
+  let place = register(handles, platform, session_id, &opened).await.map_err(|error| {
     ThreadReplyError::refused(
       error.status,
       format!(
-        "the {} direct message posted at {location} but its listener registration failed: {error}; the rest of the reply was not posted",
-        platform.display_name
+        "the {} message that opens {} posted at {location} but its listener registration failed: {error}; the rest of the reply was not posted",
+        platform.display_name, opened.label
       ),
     )
   })?;
-  let target = ReplyTarget { origin: dm.origin, listener: Some(place.clone()) };
-  Ok((target, StartedDm { place, location }))
+  let target = ReplyTarget { origin: opened.origin, listener: Some(place.clone()) };
+  Ok((target, StartedPlace { place, location, label: opened.label }))
 }
 
 /// Reopen the archived session of `target` for `message` when the operator wrote it and the place is the operator DM

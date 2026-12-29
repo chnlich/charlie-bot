@@ -237,7 +237,7 @@ pub trait ThreadAdapter: Send + Sync {
   }
 
   /// Open the operator's one-to-one direct-message place with the bot and post `text` as a new top-level message of
-  /// it, returning the place the message started (`OperatorDm`). None when the platform has no operator
+  /// it, returning the place the message started (`OpenedPlace`). None when the platform has no operator
   /// direct-message place. A failed open or post is an error. Every step that can fail runs before the post, and a
   /// failure after the post names the message.
   fn open_operator_dm<'a>(
@@ -245,8 +245,27 @@ pub trait ThreadAdapter: Send + Sync {
     _text: &'a str,
     _post_key: &'a str,
     _session_id: &'a str,
-  ) -> BoxFuture<'a, Result<Option<OperatorDm>, ThreadReplyError>> {
+  ) -> BoxFuture<'a, Result<Option<OpenedPlace>, ThreadReplyError>> {
     Box::pin(async { Ok(None) })
+  }
+
+  /// The address of the main chat of the group `chat`, as the link check reads it before a new group message posts. A
+  /// platform whose replies open no group message refuses.
+  fn group_address(&self, _chat: &str) -> Result<Value, ThreadReplyError> {
+    Err(no_group_message(self.platform()))
+  }
+
+  /// Post `text` as a new message in the main chat of the group `chat`, sent by the bot, returning the place its thread
+  /// starts (`OpenedPlace`). Every step that can fail runs before the post, and a failure after the post names the
+  /// message. A platform whose replies open no group message refuses.
+  fn open_group_message<'a>(
+    &'a self,
+    _chat: &'a str,
+    _text: &'a str,
+    _post_key: &'a str,
+    _session_id: &'a str,
+  ) -> BoxFuture<'a, Result<OpenedPlace, ThreadReplyError>> {
+    Box::pin(async { Err(no_group_message(self.platform())) })
   }
 
   /// The session that takes an operator's answer in the direct-message thread `origin` when no session listens to it.
@@ -315,14 +334,38 @@ pub trait ThreadAdapter: Send + Sync {
   fn log_fields(&self, address: &Value) -> Value;
 }
 
-/// The operator's direct-message place a reply opened (`ThreadAdapter::open_operator_dm`): the stored origin of the
-/// thread the root message started, and the root message's platform id, which the place's read point starts at.
+/// The refusal of a new group message on a platform whose replies open none.
+fn no_group_message(platform: &ThreadPlatform) -> ThreadReplyError {
+  ThreadReplyError::refused(
+    StatusCode::UNPROCESSABLE_ENTITY,
+    format!("{} replies open no group message", platform.display_name),
+  )
+}
+
+/// The place a reply opened with a new top-level message: the operator's direct message
+/// (`ThreadAdapter::open_operator_dm`) or a group's main chat (`ThreadAdapter::open_group_message`). It holds the stored
+/// origin of the thread the root message started, the root message's platform id, which the place's read point starts
+/// at, and the label its listener file and attach event carry.
 #[derive(Clone, Debug)]
-pub struct OperatorDm {
-  /// The stored origin of the direct-message thread.
+pub struct OpenedPlace {
+  /// The stored origin of the thread the root message started.
   pub origin: Value,
   /// The root message's platform id.
   pub root_id: String,
+  /// The label of the place's listener file.
+  pub label: String,
+}
+
+impl OpenedPlace {
+  /// The operator's direct-message place of `platform`, labelled as every such place is (`dm_label`).
+  pub fn operator_dm(platform: &ThreadPlatform, origin: Value, root_id: String) -> Self {
+    Self { origin, root_id, label: dm_label(platform.display_name) }
+  }
+}
+
+/// The label of an operator's direct-message place, and of the session an answer there starts.
+pub(crate) fn dm_label(display_name: &str) -> String {
+  format!("{display_name} DM with operator")
 }
 
 /// Who can read a file-server link a reply posts (`ThreadAdapter::link_audience`). `OperatorAndBot`: the place's members

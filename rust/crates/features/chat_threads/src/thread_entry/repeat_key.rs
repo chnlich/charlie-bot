@@ -1,4 +1,5 @@
-//! The repeat key of a thread reply: the caller's request id and the thread the reply resolves to. One run sends the
+//! The repeat key of a thread reply: the caller's request id and the thread the reply resolves to, or for a new group
+//! message the group it posts in. One run sends the
 //! same text to two threads under one request id, so neither the stored event nor a post key the platform
 //! deduplicates on may rest on the request id alone.
 

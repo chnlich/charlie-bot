@@ -1110,3 +1110,21 @@ async fn check_without_a_token_answers_409() {
   assert_eq!(body["detail"], "credentials.discord.bot_token is not set");
   assert!(home.fake().calls.is_empty());
 }
+
+/// A Discord reply opens no group message: the reply and check routes refuse `chat`, and nothing posts.
+#[tokio::test]
+async fn the_reply_routes_refuse_a_chat() {
+  let home = Home::new(true).await;
+  let session_id = make_session(&home, None).await;
+  for path in ["/api/internal/discord/reply", "/api/internal/discord/reply-check"] {
+    let body =
+      json!({"session_id": session_id, "text": "a question", "chat": "oc_synthetic_group"});
+    let (status, answer) = send(home.router(), path, body).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{path}: {answer}");
+  }
+  assert!(
+    home.fake().calls.iter().all(|call| !call.starts_with("POST")),
+    "{:?}",
+    home.fake().calls
+  );
+}

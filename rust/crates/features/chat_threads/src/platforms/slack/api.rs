@@ -185,6 +185,11 @@ mod tests {
       ("/api/internal/slack/reply", json!({"session_id": 5, "text": "x"}), "session_id"),
       ("/api/internal/slack/reply", json!({"session_id": "s", "text": "x", "thread": 7}), "thread"),
       (
+        "/api/internal/slack/reply",
+        json!({"session_id": "s", "text": "x", "chat": "oc_x"}),
+        "chat",
+      ),
+      (
         "/api/internal/slack/ack",
         json!({"session_id": "s", "message_ids": ["1.0"], "extra": 1}),
         "extra",
@@ -529,6 +534,7 @@ mod tests {
       &session.id,
       "the answer",
       Some(OTHER),
+      None,
       Some("reply-run"),
     )
     .await

@@ -18,8 +18,8 @@
 //! - Pure helpers: `follow_wake_label`, `chunk_text`, `event_by_id`, `summon_of`, `newest_thread_input`,
 //!   `replied`, `noticed`, `lost_summons`, `unread_after`.
 //! - Round side: `load_chat_events`, `pending_summon_mention_ids`, `post_with_retry`, `ack_clear`,
-//!   `assert_thread_fresh` (the reply gate), `post_reply_to_thread`, `ack_messages` (`thread_entry/ack.rs`),
-//!   `check_thread_reply`, `show_turn_notice`, `backfill_lost_summons`.
+//!   `assert_thread_fresh` (the reply gate), `post_reply_to_thread`, `post_new_message`, `ack_messages`
+//!   (`thread_entry/ack.rs`), `check_thread_reply`, `show_turn_notice`, `backfill_lost_summons`.
 //! - Summon and follow side: `Summon` (the arguments of `accept_summon`), `accept_summon`, `consume_mention`,
 //!   `ensure_group`, `armed_follow_triggers`, `cancel_armed_follow_triggers`, `arm_follow_trigger`,
 //!   `archived_for_follow`.
@@ -34,55 +34,42 @@
 
 use std::borrow::Borrow;
 use std::collections::HashSet;
-use std::fmt::Display;
-use std::future::Future;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
-use std::time::Instant;
+use std::sync::Arc;
 
 use anyhow::Context;
 use axum::http::StatusCode;
 use charliebot_agents::backend_pool::{self, BackendRoute, RouteTarget, RoutedRequest};
-use charliebot_compat::file_urls::ScanContext;
 use charliebot_core::RepoRoot;
 use charliebot_core::config::{CallClass, CallTarget, CharlieBotConfig};
 use charliebot_core::event_types;
-use charliebot_core::paths;
-use charliebot_core::reply::{OVER_BUDGET_FIELD, REPLY_BUDGET_CHARS, is_over_budget};
 use charliebot_core::str_methods;
 use charliebot_services::FeatureContext;
 use charliebot_services::turn::{DELIVERY_FULL, PromptSource, RuleSegment, SCOPE_BASE};
 use charliebot_store::ChatEvent;
 use charliebot_store::message_utils::SESSION_NOT_FOUND_DETAIL;
-use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile, UtcDateTime};
+use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile};
 use charliebot_store::reply_order::{self, Receipt};
 use charliebot_store::{CompactValue, CreateTask, Store, StoreError, StoreResult, TaskCaller};
-use charliebot_tasks::cold_read_advice;
 use charliebot_tasks::master_queue;
 use charliebot_tasks::master_trigger::{self, TriggerMasterRequest};
 use charliebot_tasks::prompts::{PROMPTS_DIR_NAME, prompt_doc_path};
 use charliebot_tasks::spawner_prompt::{TextReadError, read_text};
 use chrono::Utc;
 use chrono_tz::Tz;
-use regex::Regex;
 use serde_json::{Map, Value, json};
-use tokio::task::JoinHandle;
 
 use crate::archive_policy;
 use crate::summon_backlog::{unread_before_mention, with_backlog};
 use charliebot_session_api::Handles;
 
 use crate::listener::arrival;
-use crate::listener::operator_dm::{self, StartedDm};
 use crate::listener::reopen;
 use crate::listener::reply;
 use crate::listener::sender_role::{SENDER_ROLE, SenderRole};
 use crate::listener::session_place::listens_to_place;
 use crate::listener::thread_choice::{Holder, answers_by_default, choose_thread};
-use crate::posted_text;
-use crate::reply_event::reply_receipt;
-use crate::session_line::LinkForm;
 use crate::thread_base::blocking;
 pub use crate::thread_base::{
   LINKED_PAGES_LINE, MESSAGE_IDS, ThreadAdapter, ThreadDetail, ThreadPlatform, ThreadReplyError,
@@ -102,9 +89,8 @@ pub use file_links::{application_route_links, assert_no_file_server_links};
 mod turn_end;
 pub use turn_end::clear_turn_acks;
 mod thread_reply;
-pub(crate) use thread_reply::{check_reply_to_thread, recorded_findings_for, target_key};
+pub(crate) use thread_reply::check_reply_to_thread;
 mod delivery;
-use delivery::Outgoing;
 pub use delivery::post_with_retry;
 #[cfg(feature = "test-support")]
 pub(crate) use delivery::{clear_keyed_post_retry_delays, install_keyed_post_retry_delays};
@@ -112,9 +98,16 @@ mod pictures;
 mod quiet_round;
 pub(crate) mod repeat_key;
 pub(crate) mod reply_check;
+mod reply_parts;
+pub(crate) use reply_parts::spawn_logged;
+pub use reply_parts::{
+  ack_clear, chunk_posted, chunk_text, event_by_id, newest_thread_input, summon_of,
+};
+mod reply_send;
+use reply_send::Destination;
+pub use reply_send::Request;
 mod session_root;
 pub(crate) mod step_times;
-use step_times::StepTimes;
 
 /// The red-line doc every platform's contract carries.
 const REDLINE_DOC: &str = "thread_reply_redline.md";
@@ -137,8 +130,6 @@ const LOST_SUMMON_NOTICE: &str = "The last summon was lost when the server resta
 /// It does not point to the session log, which a thread reader may be unable to open.
 pub const NO_REPLY_NOTICE: &str = "No reply was posted for this mention. If an answer is still being prepared, it \
   will be posted in this thread; otherwise mention me again for a thread answer.";
-static PARAGRAPH_SEPARATOR_RE: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(r"\n{2,}").expect("valid pattern"));
 pub use crate::thread_event::ThreadEventData;
 
 /// Read one prompts doc fresh from disk, with universal newlines and both-sided whitespace trimmed.
@@ -259,110 +250,6 @@ pub fn thread_reply_segments(contract: ThreadReplyContract) -> Vec<RuleSegment> 
   ]
 }
 
-/// Split `text` into chunks of at most `limit` characters for sequential posting.
-///
-/// Greedy packing over paragraph units (a paragraph plus its trailing blank-line separator). A unit longer than
-/// `limit` falls to line units, and a line longer than `limit` is hard-cut. Lengths count characters, as code
-/// points. A whitespace-only chunk is dropped at return unless every chunk is whitespace.
-pub fn chunk_text(text: &str, limit: usize) -> Vec<String> {
-  chunk(text, limit, false)
-}
-
-/// `chunk_text` for a platform whose posts take Slack's `<...>` links: a hard cut of an over-limit line keeps each
-/// token whole, so no post ends or starts inside a link.
-pub fn chunk_posted(text: &str, limit: usize) -> Vec<String> {
-  chunk(&posted_text::slack_form(text, limit), limit, true)
-}
-
-fn chunk(text: &str, limit: usize, keep_tokens: bool) -> Vec<String> {
-  if text.chars().count() <= limit {
-    return vec![text.to_string()];
-  }
-  let mut pieces: Vec<String> = Vec::new();
-  for unit in paragraph_units(text) {
-    if unit.chars().count() <= limit {
-      pieces.push(unit.to_string());
-      continue;
-    }
-    for line in unit.split_inclusive('\n') {
-      if line.chars().count() <= limit {
-        pieces.push(line.to_string());
-      } else {
-        pieces.extend(posted_text::hard_cuts(line, limit, keep_tokens));
-      }
-    }
-  }
-  let mut chunks: Vec<String> = Vec::new();
-  let mut current = String::new();
-  let mut current_len = 0;
-  for piece in pieces {
-    let piece_len = piece.chars().count();
-    if piece_len > 0 && current_len + piece_len > limit {
-      chunks.push(std::mem::take(&mut current));
-      current_len = 0;
-    }
-    current.push_str(&piece);
-    current_len += piece_len;
-  }
-  if !current.is_empty() {
-    chunks.push(current);
-  }
-  let nonblank: Vec<String> =
-    chunks.iter().filter(|chunk| !str_methods::strip(chunk).is_empty()).cloned().collect();
-  if nonblank.is_empty() { chunks } else { nonblank }
-}
-
-/// The paragraph units of `text` (`re.split(r"(\n{2,})")` joined pairwise): each unit is the text before one run of two
-/// or more newlines, followed by that run. The last unit has no run after it.
-fn paragraph_units(text: &str) -> Vec<&str> {
-  let mut units = Vec::new();
-  let mut unit_start = 0;
-  for separator in PARAGRAPH_SEPARATOR_RE.find_iter(text) {
-    units.push(&text[unit_start..separator.end()]);
-    unit_start = separator.end();
-  }
-  units.push(&text[unit_start..]);
-  units
-}
-
-/// The event with this id, or None (`event_by_id`).
-pub fn event_by_id<E: ThreadEventData>(events: &[E], event_id: &str) -> Option<Value> {
-  events
-    .iter()
-    .find(|event| event.text_field("id") == Some(event_id))
-    .map(ThreadEventData::event_value)
-}
-
-/// The summon a round with this summon block answers: the block's `nudge_of` for a nudge, else the event itself
-/// (`summon_of`).
-pub fn summon_of(block: &Value, event_id: &str) -> String {
-  block
-    .get(event_types::NUDGE_OF)
-    .and_then(Value::as_str)
-    .filter(|nudge| !nudge.is_empty())
-    .unwrap_or(event_id)
-    .to_string()
-}
-
-/// `(event id, summon block)` of the newest summon-bearing input among `event_ids`, or None (`newest_thread_input`).
-/// An input binds only when it carries a block under the platform's key. The newest in log order wins.
-pub fn newest_thread_input<E: ThreadEventData>(
-  platform: &ThreadPlatform,
-  events: &[E],
-  event_ids: &[String],
-) -> Option<(String, Value)> {
-  let mut bound = None;
-  for event in events {
-    if let Some(id) = event.text_field("id")
-      && event_ids.iter().any(|wanted| wanted.as_str() == id)
-      && let Some(block) = event.field_value(platform.name).filter(Value::is_object)
-    {
-      bound = Some((id.to_string(), block));
-    }
-  }
-  bound
-}
-
 /// Whether the log holds a reply in the thread of the summons `block` later than `receipt`: the order rule's answer test
 /// for a received summon (`replied`). A reply event that records no thread was posted before events did, and answers any.
 pub fn replied<E: ThreadEventData>(
@@ -477,20 +364,6 @@ pub fn pending_summon_mention_ids<E: Borrow<ChatEvent>>(
   Ok(pending)
 }
 
-/// Clear the summon ack once its question is closed (`ack_clear`). The remove runs as its own logged task, and a block
-/// without the platform's mention key has no ack to clear.
-pub fn ack_clear(adapter: &Arc<dyn ThreadAdapter>, block: &Value, session_id: &str) {
-  let platform = adapter.platform();
-  if block.get(platform.mention_key).is_none_or(Value::is_null) {
-    return;
-  }
-  let adapter = Arc::clone(adapter);
-  let block = block.clone();
-  spawn_logged(format!("{}-ack-clear-{session_id}", platform.name), async move {
-    adapter.remove_ack(&block).await
-  });
-}
-
 /// A session with its thread origin, as the reply path reads it (`require_thread_session`).
 pub struct ThreadSession {
   pub meta: SessionMetadata,
@@ -571,313 +444,21 @@ pub async fn post_reply_to_thread(
   pictures: &[PathBuf],
   agent_session: Option<&str>,
 ) -> Result<Value, ThreadReplyError> {
-  let entered = Instant::now();
-  let _session_guard = session_lock_for(session_id).lock_owned().await;
-  let lock_ms = entered.elapsed().as_millis();
-  let mut started = None;
-  send_reply(
-    adapter,
-    handles,
-    session_id,
-    text,
-    thread,
-    request_id,
-    run_started_at,
-    pictures,
-    agent_session,
-    &mut started,
-    lock_ms,
-  )
-  .await
-  .map_err(|error| match &started {
-    Some(dm) => dm.name_in(adapter.platform(), error),
-    None => error,
-  })
+  let request = Request { session_id, text, request_id, run_started_at, agent_session };
+  reply_send::post(adapter, handles, request, Destination::Thread(thread), pictures).await
 }
 
-/// The body of `post_reply_to_thread`, under its session lock. `started` receives the direct message this call started.
-#[allow(clippy::too_many_arguments)]
-async fn send_reply(
+/// Post `text` as a new message in the main chat of the group `chat`, sent by the bot, and register the session as the
+/// listener of that message's thread, as a session with no place opens the operator's direct message. The checks of
+/// `post_reply_to_thread` run first, the session's other places and origin stay as they are, and the readback adds
+/// `message_id`, the new message's platform id. A platform whose replies open no group message refuses.
+pub async fn post_new_message(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
-  session_id: &str,
-  text: &str,
-  thread: Option<&str>,
-  request_id: Option<&str>,
-  run_started_at: Option<&str>,
-  pictures: &[PathBuf],
-  agent_session: Option<&str>,
-  started: &mut Option<StartedDm>,
-  lock_ms: u128,
+  request: Request<'_>,
+  chat: &str,
 ) -> Result<Value, ThreadReplyError> {
-  let locked = Instant::now();
-  let mut steps = StepTimes::start();
-  let features = &handles.features;
-  let findings = features.unglossed_findings(&[text]).map_err(ThreadReplyError::failure)?;
-  if let Some(reason) = cold_read_advice::refusal_of(&findings) {
-    return Err(ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, reason));
-  }
-  let platform = adapter.platform();
-  let config = features.config.get().map_err(ThreadReplyError::failure)?;
-  let mut reply_target = reply::reply_target(features, platform, session_id, thread).await?;
-  if str_methods::strip(text).is_empty() {
-    return Err(ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "Reply text is empty"));
-  }
-  let post_request_id = request_id.map(str::to_string).unwrap_or_else(|| {
-    format!("operator-reply:{}", charliebot_store::control_events::new_request_id())
-  });
-  let created_after =
-    run_started_at.map(str::to_string).unwrap_or_else(|| UtcDateTime::now().to_isoformat_text());
-  let operator_only_links = application_route_links(text, config.server.port);
-  let scan_context = ScanContext {
-    server_port: config.server.port,
-    charliebot_home: config.charliebot_home.clone(),
-    session_dir: features.store.session_dir(session_id),
-    user_home: PathBuf::from(paths::expanduser("~")),
-  };
-  // A session with no place opens the operator's direct-message place, whose root is the first body. The link check
-  // and the picture uploads run first, so a refused reply leaves nothing in the direct message. The bodies post the
-  // platform's link form of the text; the checks and the stored event keep the session's own.
-  let opens_dm = reply_target.origin.is_null();
-  let split = match platform.link_form {
-    LinkForm::Slack => chunk_posted,
-    LinkForm::Plain => chunk_text,
-  };
-  let dm_text = file_links::stamp_pages(text, config.server.public_url.as_deref(), session_id);
-  let dm_bodies =
-    session_root::bodies(features, platform, &config, session_id, &dm_text, split).await?;
-  steps.mark("target");
-  let address = if opens_dm { Value::Null } else { adapter.address_of(&reply_target.origin) };
-  assert_no_file_server_links(adapter.as_ref(), &address, text, Some(&scan_context)).await?;
-  file_links::assert_linked_pages_read(features, session_id, text, &scan_context).await?;
-  let mut early_picture_ids = None;
-  if opens_dm {
-    early_picture_ids = Some(pictures::upload(adapter, pictures).await?);
-    if let Some(request_id) = request_id
-      && let Some(existing) =
-        repeat_key::stored_reply_in_any_thread(features, platform, session_id, request_id, text)?
-    {
-      return Ok(reply_receipt(&existing, &operator_only_links, platform));
-    }
-    if agent_session.is_some_and(|agent| agent != session_id) {
-      return Err(ThreadReplyError::refused(
-        StatusCode::FORBIDDEN,
-        "an agent may open a direct message only for its own session",
-      ));
-    }
-    let first_key = format!("{post_request_id}#1");
-    let (target, dm) =
-      operator_dm::start_place(adapter, handles, session_id, &dm_bodies[0], &first_key).await?;
-    reply_target = target;
-    *started = Some(dm);
-  }
-  let address = adapter.address_of(&reply_target.origin);
-  steps.mark("links");
-
-  let chat_events = load_chat_events(features, session_id).await?;
-  steps.mark("load_log");
-  // The running turn's receipts name the inputs it received. The newest one carrying this platform's block binds the
-  // reply's ack, and a receipt of a nudge resolves to the summon the nudge was posted for.
-  let receipt_ids: Vec<String> =
-    reply_order::running_receipts(&features.store, session_id, &chat_events)?
-      .into_iter()
-      .map(|receipt| receipt.input_event_id)
-      .collect();
-  steps.mark("receipts");
-  // A reply answers only the summons of its own thread.
-  let posted_thread = thread_id_of_origin(platform, &reply_target.origin)?;
-  let own_receipts: Vec<String> = receipt_ids
-    .into_iter()
-    .filter(|id| {
-      event_by_id(chat_events.as_slice(), id)
-        .and_then(|event| event.get(platform.name).cloned())
-        .is_none_or(|block| {
-          (platform.listener.thread_of)(&block).is_none_or(|thread| thread == posted_thread)
-        })
-    })
-    .collect();
-  let bound = newest_thread_input(platform, &chat_events, &own_receipts);
-  let summon = bound.as_ref().map(|(id, block)| summon_of(block, id));
-  let ack_block = bound.as_ref().map(|(_, block)| (*block).clone());
-  let event_id =
-    request_id.map(|request_id| repeat_key::event_id(session_id, request_id, &posted_thread));
-  if let Some(request_id) = request_id
-    && let Some(existing) =
-      repeat_key::stored_reply(features, platform, session_id, request_id, &posted_thread, text)?
-  {
-    return Ok(reply_receipt(&existing, &operator_only_links, platform));
-  }
-  steps.mark("stored_reply");
-  // A direct message this call just opened has had no read: it holds no message from another person.
-  let thread_reply_findings = if opens_dm {
-    Vec::new()
-  } else {
-    let target = target_key(platform, &reply_target.origin)?;
-    recorded_findings_for(features, session_id, text, &target)?
-  };
-  steps.mark("findings");
-
-  // A direct message this call just opened holds only its own root: there is nothing to have read first, and an
-  // operator answer that already arrived is the session's next turn.
-  let thread_messages = if opens_dm {
-    Vec::new()
-  } else {
-    reply::judge_reply(
-      adapter,
-      handles,
-      session_id,
-      &reply_target,
-      summon.as_deref(),
-      &config,
-      &mut steps,
-    )
-    .await?
-  };
-  steps.mark("judge");
-  let root_posted = opens_dm
-    || session_root::retries_opening(
-      adapter.as_ref(),
-      &address,
-      &chat_events,
-      &thread_messages,
-      &posted_thread,
-      request_id,
-      &dm_bodies[0],
-    )
-    .await?;
-  let bodies = if root_posted {
-    dm_bodies
-  } else if dm_text != text && adapter.is_operator_dm(&address).await? {
-    split(&dm_text, platform.max_post_chars)
-  } else {
-    split(text, platform.max_post_chars)
-  };
-  // Where the platform itself drops a repeated key, across threads too, the key names the thread.
-  let key_base = if platform.recheck_after_failed_post {
-    post_request_id.clone()
-  } else {
-    repeat_key::in_thread(&post_request_id, &posted_thread)
-  };
-  let mut post_keys: Vec<String> =
-    (1..=bodies.len()).map(|number| format!("{key_base}#{number}")).collect();
-  // The root of a direct message posts before its thread exists, so its key holds no thread.
-  if root_posted {
-    post_keys[0] = format!("{post_request_id}#1");
-  }
-  let picture_ids = match early_picture_ids {
-    Some(ids) => ids,
-    None => pictures::upload(adapter, pictures).await?,
-  };
-  let outgoing = Outgoing {
-    address: &address,
-    session_id,
-    bodies: &bodies,
-    post_keys: &post_keys,
-    root_posted,
-    created_after: &created_after,
-    thread_messages: &thread_messages,
-    picture_ids: &picture_ids,
-  };
-  steps.mark("bodies_pictures");
-  let checks_ms = locked.elapsed().as_millis();
-  let posting = Instant::now();
-  let picture_links = delivery::deliver(adapter, handles, started, &outgoing).await?;
-  let post_ms = posting.elapsed().as_millis();
-
-  let chars = text.chars().count();
-  drop(bound);
-  // The store appends to its cached event list in place. Release the Arc before the same write.
-  drop(chat_events);
-  let mut payload = json!({"chars": chars, "chunks": bodies.len(), (REPLY_THREAD): posted_thread});
-  if !thread_reply_findings.is_empty() {
-    payload["findings"] = json!(thread_reply_findings);
-  }
-  let _event = if let (Some(request_id), Some(event_id)) = (request_id, event_id.as_deref()) {
-    let event = json!({
-      "id": event_id,
-      (event_types::REQUEST_ID): request_id,
-      "type": platform.reply_event_type,
-      "content": text,
-      (platform.reply_event_type): payload,
-    });
-    let epoch = features.store.prime_aggregator(session_id).await?;
-    let event = {
-      let (guard, stored) = features
-        .store
-        .lock_with_stored_event(session_id, Some(event_id), || async {
-          Ok(features.store.control_lock().await)
-        })
-        .await?;
-      if let Some(existing) = charliebot_store::control_events::replay_request_event(
-        stored.iter(),
-        event_id,
-        request_id,
-        platform.reply_event_type,
-        text,
-        None,
-      )? {
-        guard.release().await?;
-        return Ok(reply_receipt(&existing, &operator_only_links, platform));
-      }
-      let event = features.store.append_chat_event_locked(&guard, session_id, event)?;
-      guard.release().await?;
-      event
-    };
-    features.store.announce_appended_event(session_id, &event, epoch).await?;
-    event
-  } else {
-    features
-      .store
-      .persist_and_broadcast(
-        session_id,
-        json!({
-          "type": platform.reply_event_type,
-          "content": text,
-          (platform.reply_event_type): payload,
-        }),
-      )
-      .await?
-  };
-  if let Some(block) = &ack_block {
-    ack_clear(adapter, block, session_id);
-  }
-  let over_budget = is_over_budget(chars);
-  let event = format!("{}_reply_posted", platform.name);
-  let thread = adapter.log_fields(&address);
-  tracing::info!(
-    %event,
-    session = session_id,
-    thread = %thread,
-    chars,
-    chunks = bodies.len(),
-    over_budget,
-    budget = REPLY_BUDGET_CHARS,
-    lock_ms,
-    checks_ms,
-    post_ms,
-    steps_ms = steps.line(),
-  );
-  let note = operator_only_note(&operator_only_links);
-  let mut readback = json!({
-    "posted": true,
-    "text": text,
-    "operator_only_note": note,
-    "chars": chars,
-    "chunks": bodies.len(),
-    (OVER_BUDGET_FIELD): over_budget,
-  });
-  pictures::add_links(&mut readback, &picture_links);
-  Ok(readback)
-}
-
-/// The thread id of a reply target's origin.
-fn thread_id_of_origin(
-  platform: &ThreadPlatform,
-  origin: &Value,
-) -> Result<String, ThreadReplyError> {
-  (platform.listener.thread_of)(origin).ok_or_else(|| {
-    ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.name))
-  })
+  reply_send::post(adapter, handles, request, Destination::Chat(chat), &[]).await
 }
 
 async fn persist_request_event(
@@ -1574,19 +1155,6 @@ pub async fn accept_summon(
     adapter_for_ack.add_ack(&block).await
   });
   Ok(session_id.to_string())
-}
-
-/// Run `future` as its own task. A failure logs `background_task_failed`.
-pub(crate) fn spawn_logged<E, F>(name: String, future: F) -> JoinHandle<()>
-where
-  E: Display,
-  F: Future<Output = Result<(), E>> + Send + 'static,
-{
-  tokio::spawn(async move {
-    if let Err(error) = future.await {
-      tracing::error!(task_name = %name, error = %error, "{}", event_types::BACKGROUND_TASK_FAILED_EVENT);
-    }
-  })
 }
 
 /// Wake the session's manager on one input, as a logged task (the round wake and the nudge wake).

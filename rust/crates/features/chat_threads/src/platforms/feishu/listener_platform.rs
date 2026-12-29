@@ -9,10 +9,11 @@ use charliebot_services::listener::ResolvedPlace;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
-use crate::platforms::feishu::adapter::{client_from, composite_id};
+use crate::platforms::feishu::adapter::{client_from, composite_id, topic_label};
 use crate::platforms::feishu::api_base::api_base_of;
 use crate::platforms::feishu::client::{FeishuClient, PAGE_SIZE, Page};
-use crate::platforms::feishu::fields::{CREATE_TIME, MESSAGE_ID, ROOT_ID, TENANT_KEY, THREAD_ID};
+use crate::platforms::feishu::fields::{CREATE_TIME, MESSAGE_ID, ROOT_ID, TENANT_KEY};
+use crate::platforms::feishu::operator_dm::chain_items;
 use crate::platforms::feishu::thread_contract::FEISHU;
 
 /// Resolves a Feishu link into the place it names and reads that place from Feishu. None when the link is not a Feishu
@@ -67,7 +68,7 @@ fn is_id(token: &str, prefix: &str) -> bool {
 
 /// Read the place from Feishu: the group's name and tenant, and the newest message in the group or in the topic the
 /// link
-/// names. A topic's key and read point are its root message's id. A message with no topic has no newest message yet.
+/// names. A topic's key and read point are its root message's id; a topic with no reply has its root as the newest.
 async fn read_place(features: &FeatureContext, link: FeishuLink) -> Result<ResolvedPlace> {
   let client = client_from(features, &api_base_of(features))?;
   let chat = client
@@ -93,18 +94,12 @@ async fn read_place(features: &FeatureContext, link: FeishuLink) -> Result<Resol
         .and_then(|root| root.as_str())
         .filter(|root| !root.is_empty())
         .unwrap_or(&message_id);
-      let newest = match item
-        .get(THREAD_ID)
-        .and_then(|thread| thread.as_str())
-        .filter(|thread| !thread.is_empty())
-      {
-        Some(thread) => newest_in_topic(&client, thread).await?,
-        None => None,
-      };
+      // The read point covers what the place's reads return, plain quote replies to the root included.
+      let newest = newest_of(&chain_items(&client, &link.chat_id, root).await?)?;
       Ok(ResolvedPlace {
         key: format!("{tenant}-{}-{root}", link.chat_id),
         read_key: root.to_string(),
-        label: format!("Feishu {name} topic {root}"),
+        label: topic_label(name, root),
         newest,
       })
     }
@@ -115,27 +110,6 @@ async fn read_place(features: &FeatureContext, link: FeishuLink) -> Result<Resol
 async fn newest_in_group(client: &FeishuClient, chat_id: &str) -> Result<Option<String>> {
   let Page { items, .. } = client.chat_messages(chat_id, PAGE_SIZE, None).await?;
   newest_of(&items)
-}
-
-/// The newest composite id among every message of a topic, read through its pages.
-async fn newest_in_topic(client: &FeishuClient, thread_id: &str) -> Result<Option<String>> {
-  let mut newest: Option<String> = None;
-  let mut page_token: Option<String> = None;
-  loop {
-    let Page { items, next_page_token } =
-      client.thread_messages(thread_id, page_token.as_deref()).await?;
-    if let Some(page_newest) = newest_of(&items)?
-      && newest
-        .as_deref()
-        .is_none_or(|known| FEISHU.id_key.key(&page_newest) > FEISHU.id_key.key(known))
-    {
-      newest = Some(page_newest);
-    }
-    match next_page_token {
-      Some(token) => page_token = Some(token),
-      None => return Ok(newest),
-    }
-  }
 }
 
 /// The newest composite id of a list of messages, or None for an empty list.

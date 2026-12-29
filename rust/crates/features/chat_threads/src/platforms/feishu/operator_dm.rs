@@ -43,8 +43,9 @@ pub fn operator(features: &FeatureContext) -> anyhow::Result<Option<String>> {
   Ok(config.section::<FeishuConfig>(NAME).allowed_users.keys().next().cloned())
 }
 
-/// The messages of the chain `root_id` in the one-to-one chat `chat_id`, as the list items Feishu returns, oldest
-/// first: the root, the replies that name it, and the topic messages when a reply opened a topic on the root. The walk
+/// The messages of the chain `root_id` in the chat `chat_id` (the one-to-one chat, or a group whose topic on `root_id` a
+/// session listens to), as the list items Feishu returns, oldest first: the root, the replies that name it, and the
+/// topic messages when a reply opened a topic on the root. The walk
 /// ends at the root's creation time or after `CHAIN_PAGE_LIMIT` pages, which keeps the newest messages.
 pub async fn chain_items(
   client: &FeishuClient,

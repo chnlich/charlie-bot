@@ -11,7 +11,7 @@ use crate::channel_service::ReplyBot;
 use crate::listener::own_post;
 use crate::listener::sender_role::{BOT_NAME, SenderRole};
 use crate::summon::{self, FEISHU_NAMESPACE, namespaced_uuid};
-use crate::thread_base::OperatorDm;
+use crate::thread_base::{OpenedPlace, dm_label};
 use crate::thread_entry::{
   self, Summon, ThreadAdapter, ThreadMessage, ThreadPlatform, ThreadReplyError,
 };
@@ -23,6 +23,7 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types::MENTION_ID;
 use charliebot_services::FeatureContext;
 use charliebot_session_api::Handles;
+use charliebot_store::listener_files;
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
@@ -32,7 +33,7 @@ use time::format_description::well_known::Rfc3339;
 use tokio::sync::OnceCell;
 
 use crate::platforms::feishu::api_base::api_base_of;
-use crate::platforms::feishu::client::{FeishuAPIError, FeishuClient, Page};
+use crate::platforms::feishu::client::{FeishuAPIError, FeishuClient, Page, path_segment};
 use crate::platforms::feishu::config::FeishuConfig;
 use crate::platforms::feishu::event::{self, Message};
 use crate::platforms::feishu::fields::{
@@ -209,17 +210,28 @@ impl FeishuThreadAdapter {
   }
 
   /// The live messages of the place an origin or address names: its topic, or in the operator's direct-message chat its
-  /// reply chain.
+  /// reply chain. A group topic that a session listens to also holds the plain quote replies to its root, which carry
+  /// the root and no topic; its root itself stays out, as the topic listing leaves it.
   pub(crate) async fn conversation(&self, place: &Value) -> anyhow::Result<Vec<ThreadMessage>> {
     let (chat_id, root_id) = (str_field(place, CHAT_ID)?, str_field(place, ROOT_ID)?);
-    if !operator_dm::is_dm_chat_id(chat_id) {
+    let is_dm = operator_dm::is_dm_chat_id(chat_id);
+    if !is_dm && !self.is_listened_topic(chat_id, root_id)? {
       let thread_id = place.get(THREAD_ID).and_then(Value::as_str);
       return self.thread_messages(root_id, thread_id).await;
     }
     let client = self.client().await?;
     let items =
       operator_dm::chain_items(client, operator_dm::api_chat_id(chat_id), root_id).await?;
-    items.iter().filter_map(|item| live_thread_message(item).transpose()).collect()
+    let items = items.iter().filter(|item| is_dm || item[MESSAGE_ID].as_str() != Some(root_id));
+    items.filter_map(|item| live_thread_message(item).transpose()).collect()
+  }
+
+  /// Whether a session listens to the topic of the message `root_id` in the group `chat_id`: a listener file holds the
+  /// topic's key, `<tenant>-<chat>-<root>`.
+  fn is_listened_topic(&self, chat_id: &str, root_id: &str) -> anyhow::Result<bool> {
+    let home = self.bot.config()?.charliebot_home.clone();
+    let suffix = format!("-{chat_id}-{root_id}");
+    Ok(listener_files::listener_keys(&home, FEISHU.name)?.iter().any(|key| key.ends_with(&suffix)))
   }
 
   /// The post into the operator's direct-message place `address`: a plain reply to the newest message a person wrote in
@@ -246,6 +258,42 @@ impl FeishuThreadAdapter {
     };
     let client = self.client().await?;
     operator_dm::is_operators_chat(client, operator_dm::api_chat_id(chat_id), &operator).await
+  }
+
+  /// The place the new top-level message `created` (the answer of `send_message`) started, once its post is recorded as
+  /// `session_id`'s: the origin's chat id is `chat_of` the message's chat, and `label_of` its root labels the place.
+  async fn opened_place(
+    &self,
+    created: &Value,
+    session_id: &str,
+    chat_of: impl FnOnce(&str) -> String,
+    label_of: impl FnOnce(&str) -> String,
+  ) -> Result<OpenedPlace, ThreadReplyError> {
+    // The message exists from here on, so every failure names it: a blind retry would post a second one.
+    let message_id = created[MESSAGE_ID]
+      .as_str()
+      .ok_or_else(|| posted_failure(format!("is posted, but its answer names no {MESSAGE_ID}")))?;
+    let field = |value: &Value, name: &str| {
+      value.as_str().map(str::to_string).ok_or_else(|| {
+        posted_failure(format!("is posted as {message_id}, but its answer names no {name}"))
+      })
+    };
+    let create_time = field(&created[CREATE_TIME], CREATE_TIME)?;
+    let chat_id = field(&created[CHAT_ID], CHAT_ID)?;
+    let tenant_key = field(&created[SENDER][TENANT_KEY], TENANT_KEY)?;
+    let features = &self.bot.handles.features;
+    own_post::record_post(features, &FEISHU, message_id, session_id).await.map_err(|_| {
+      posted_failure(format!("is posted as {message_id}, but its post record failed"))
+    })?;
+    Ok(OpenedPlace {
+      origin: json!({
+        (TENANT_KEY): tenant_key,
+        (CHAT_ID): chat_of(&chat_id),
+        (ROOT_ID): message_id,
+      }),
+      root_id: composite_id(&create_time, message_id),
+      label: label_of(message_id),
+    })
   }
 
   /// The label context of `messages`: the member directory of the chat their metadata names and the bot's name when a
@@ -512,7 +560,7 @@ impl ThreadAdapter for FeishuThreadAdapter {
     text: &'a str,
     post_key: &'a str,
     session_id: &'a str,
-  ) -> BoxFuture<'a, Result<Option<OperatorDm>, ThreadReplyError>> {
+  ) -> BoxFuture<'a, Result<Option<OpenedPlace>, ThreadReplyError>> {
     Box::pin(async move {
       let features = &self.bot.handles.features;
       let Some(operator) = operator_dm::operator(features).map_err(ThreadReplyError::failure)?
@@ -524,30 +572,52 @@ impl ThreadAdapter for FeishuThreadAdapter {
       };
       let client = self.client().await.map_err(ThreadReplyError::failure)?;
       let uuid = namespaced_uuid(FEISHU_NAMESPACE, post_key);
-      let created = client.send_to_user(&operator, text, &uuid).await.map_err(api_failure)?;
-      // The message exists from here on, so every failure names it: a blind retry would post a second one.
-      let message_id = created[MESSAGE_ID].as_str().ok_or_else(|| {
-        posted_failure(format!("is posted, but its answer names no {MESSAGE_ID}"))
-      })?;
-      let field = |value: &Value, name: &str| {
-        value.as_str().map(str::to_string).ok_or_else(|| {
-          posted_failure(format!("is posted as {message_id}, but its answer names no {name}"))
-        })
-      };
-      let create_time = field(&created[CREATE_TIME], CREATE_TIME)?;
-      let chat_id = field(&created[CHAT_ID], CHAT_ID)?;
-      let tenant_key = field(&created[SENDER][TENANT_KEY], TENANT_KEY)?;
-      own_post::record_post(features, &FEISHU, message_id, session_id).await.map_err(|_| {
-        posted_failure(format!("is posted as {message_id}, but its post record failed"))
-      })?;
-      Ok(Some(OperatorDm {
-        origin: json!({
-          (TENANT_KEY): tenant_key,
-          (CHAT_ID): operator_dm::dm_chat_id(&chat_id),
-          (ROOT_ID): message_id,
-        }),
-        root_id: composite_id(&create_time, message_id),
-      }))
+      let created =
+        client.send_message("open_id", &operator, text, &uuid).await.map_err(api_failure)?;
+      let label = |_: &str| dm_label(FEISHU.display_name);
+      Ok(Some(self.opened_place(&created, session_id, operator_dm::dm_chat_id, label).await?))
+    })
+  }
+
+  fn group_address(&self, chat: &str) -> Result<Value, ThreadReplyError> {
+    path_segment(chat).map_err(|error| {
+      ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, error.to_string())
+    })?;
+    Ok(json!({(CHAT_ID): chat}))
+  }
+
+  /// Sends `text` as a new message in the main chat of the group `chat`. The group's fresh member list must hold a person
+  /// from `feishu.allowed_users`, as for a reply, and turns each member's `@name` into Feishu's mention tag. A bot
+  /// outside the group is refused by name; another refusal of Feishu answers with its code and message.
+  fn open_group_message<'a>(
+    &'a self,
+    chat: &'a str,
+    text: &'a str,
+    post_key: &'a str,
+    session_id: &'a str,
+  ) -> BoxFuture<'a, Result<OpenedPlace, ThreadReplyError>> {
+    Box::pin(async move {
+      let config = self.bot.config().map_err(ThreadReplyError::failure)?;
+      let allowed = &config.section::<FeishuConfig>(NAME).allowed_users;
+      let client = self.client().await.map_err(ThreadReplyError::failure)?;
+      let group_failure = |error| group_failure(chat, error);
+      let members = members::chat_members_all(client, chat).await.map_err(group_failure)?;
+      if !owners::has_operator(&members, allowed) {
+        return Err(ThreadReplyError::refused(
+          StatusCode::FORBIDDEN,
+          format!(
+            "chat {chat} has no person from feishu.allowed_users among its members, so the message is refused"
+          ),
+        ));
+      }
+      let group = client.chat(chat).await.map_err(group_failure)?;
+      let name = group["name"].as_str().unwrap_or(chat).to_string();
+      let text = mentions::rewrite(text, &members, allowed);
+      let uuid = namespaced_uuid(FEISHU_NAMESPACE, post_key);
+      let created =
+        client.send_message("chat_id", chat, &text, &uuid).await.map_err(group_failure)?;
+      let label = |root: &str| topic_label(&name, root);
+      self.opened_place(&created, session_id, str::to_string, label).await
     })
   }
 
@@ -604,6 +674,7 @@ fn message_type_of(item: &Value) -> anyhow::Result<&str> {
 
 impl ReplyBot for Bot {
   const VERB: &'static str = "feishu reply";
+  const TAKES_CHAT: bool = true;
 
   fn handles(&self) -> &Arc<Handles> {
     &self.handles
@@ -659,12 +730,34 @@ impl ReplyBot for Bot {
   }
 }
 
-/// A failure after a direct message is posted: a 500 whose text reaches the caller, unlike `ThreadReplyError::failure`.
+/// The label of the listened topic whose root message is `root`, in the group named `name`.
+pub(crate) fn topic_label(name: &str, root: &str) -> String {
+  format!("Feishu {name} topic {root}")
+}
+
+/// A failure after a new message is posted: a 500 whose text reaches the caller, unlike `ThreadReplyError::failure`.
 /// `outcome` says what became of the message.
 fn posted_failure(outcome: String) -> ThreadReplyError {
-  let detail = format!("the Feishu direct message {outcome}");
+  let detail = format!("the Feishu message {outcome}");
   tracing::error!(error = %detail, "thread_entry_failed");
   ThreadReplyError::refused(StatusCode::INTERNAL_SERVER_ERROR, detail)
+}
+
+/// The codes Feishu answers a call about a group the bot is not in with: the member list's and the send's.
+const BOT_OUTSIDE_GROUP_CODES: [i64; 2] = [232011, 230002];
+
+/// A failed Feishu call about the group `chat` as a refusal: a bot outside the group is told to be added first (403),
+/// any other refusal answers as `api_failure`.
+fn group_failure(chat: &str, error: anyhow::Error) -> ThreadReplyError {
+  match error.downcast_ref::<FeishuAPIError>() {
+    Some(api) if api.code.is_some_and(|code| BOT_OUTSIDE_GROUP_CODES.contains(&code)) => {
+      ThreadReplyError::refused(
+        StatusCode::FORBIDDEN,
+        format!("the bot is not in group {chat}; add the bot to the group first ({api})"),
+      )
+    }
+    _ => api_failure(error),
+  }
 }
 
 /// A failed Feishu call as a refusal: 502 with Feishu's message, or the unhandled failure for any other error.

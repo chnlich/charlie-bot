@@ -11,11 +11,11 @@ use serde_json::{Value, json};
 
 use crate::listener::arrival;
 use crate::listener::live;
-use crate::listener::operator_dm::{dm_label, register};
+use crate::listener::operator_dm::register;
 use crate::listener::post_heirs;
 use crate::listener::sender_role::{BOT_NAME, SenderRole};
 use crate::session_lock::session_lock_for;
-use crate::thread_base::{OperatorDm, ThreadAdapter, ThreadReplyError};
+use crate::thread_base::{OpenedPlace, ThreadAdapter, ThreadReplyError, dm_label};
 use crate::thread_entry::{self, Summon};
 use crate::thread_message::ThreadMessage;
 
@@ -226,7 +226,7 @@ async fn pending_dm(
   features: &Arc<FeatureContext>,
   origin: &Value,
   messages: &[ThreadMessage],
-) -> Result<Option<(OperatorDm, String)>, ThreadReplyError> {
+) -> Result<Option<(OpenedPlace, String)>, ThreadReplyError> {
   let Some(root) = root_of(adapter, origin, messages) else {
     return Ok(None);
   };
@@ -240,5 +240,6 @@ async fn pending_dm(
   if features.store.get_session(&session_id).await?.is_none() {
     return Ok(None);
   }
-  Ok(Some((OperatorDm { origin: origin.clone(), root_id: root.id.clone() }, session_id)))
+  let place = OpenedPlace::operator_dm(adapter.platform(), origin.clone(), root.id.clone());
+  Ok(Some((place, session_id)))
 }

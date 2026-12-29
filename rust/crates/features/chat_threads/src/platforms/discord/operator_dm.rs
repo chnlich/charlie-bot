@@ -23,7 +23,7 @@ use crate::platforms::discord::discord_client::{
 use crate::platforms::discord::metadata::DiscordOrigin;
 use crate::platforms::discord::origin_keys::{GUILD_ID, PARENT_CHANNEL_ID, THREAD_ID};
 use crate::platforms::discord::thread_contract::DISCORD;
-use crate::thread_base::{OperatorDm, ThreadReplyError};
+use crate::thread_base::{OpenedPlace, ThreadReplyError};
 use crate::thread_message::ThreadMessage;
 
 /// The word a DM origin carries in the guild position. A guild id is a number, so the two never collide.
@@ -274,7 +274,7 @@ pub(crate) async fn open(
   text: &str,
   post_key: &str,
   session_id: &str,
-) -> Result<OperatorDm, ThreadReplyError> {
+) -> Result<OpenedPlace, ThreadReplyError> {
   let Some((user, channel)) = operator_channel(client, features).await? else {
     return Err(ThreadReplyError::failure(
       "discord.allowed_users names no operator to direct-message",
@@ -283,7 +283,7 @@ pub(crate) async fn open(
   let sent = client.create_direct_message(&channel, text, post_key, None, &user).await;
   let sent = sent.map_err(discord_failure)?;
   let root_id = own_post::record_created(features, &DISCORD, &sent, "id", session_id).await?;
-  Ok(OperatorDm { origin: origin(&channel, &root_id), root_id })
+  Ok(OpenedPlace::operator_dm(&DISCORD, origin(&channel, &root_id), root_id))
 }
 
 /// Posts `text` into the chain of `root` in `channel`, as a reply to the newest message a person wrote in the chain, else

@@ -28,6 +28,7 @@ use tokio::task::JoinHandle;
 
 use crate::backfill::run_backfill;
 use crate::driver::ChannelDriver;
+use crate::reply_event::MESSAGE_ID;
 use crate::thread_entry::{self, ThreadAdapter, ThreadDetail, ThreadReplyError, spawn_logged};
 
 /// One chat channel's entrypoint tasks: the gateway listener and the boot backfill.
@@ -185,6 +186,9 @@ pub(crate) fn reply_caller(
 pub trait ReplyBot: Clone + Send + Sync + 'static {
   /// The CLI verb the caller's reply context is resolved under.
   const VERB: &'static str;
+  /// Whether the channel's replies open a new group message (`chat` in the reply body). A route of a channel whose
+  /// replies do not refuses the field.
+  const TAKES_CHAT: bool = false;
 
   fn handles(&self) -> &Arc<Handles>;
 
@@ -228,32 +232,77 @@ pub trait ReplyBot: Clone + Send + Sync + 'static {
       Ok(readback)
     }
   }
+
+  /// Post `text` as a new message in the main chat of the group `chat` and register the session as the listener of its
+  /// thread (`thread_entry::post_new_message`), then record what follows a reply in that thread.
+  fn post_new_message_with_caller_context(
+    &self,
+    request: thread_entry::Request<'_>,
+    chat: &str,
+  ) -> impl Future<Output = Result<Value, ThreadReplyError>> + Send {
+    async move {
+      let readback =
+        thread_entry::post_new_message(&self.adapter(), self.handles(), request, chat).await?;
+      let posted = readback[MESSAGE_ID].as_str().map(str::to_string);
+      self.after_reply(request.session_id, posted.as_deref()).await?;
+      Ok(readback)
+    }
+  }
+}
+
+/// The refusal of `chat` on a channel whose replies open no group message: the field is unknown to it.
+fn refuse_chat<B: ReplyBot>(chat: Option<&str>) -> Option<Response> {
+  (chat.is_some() && !B::TAKES_CHAT).then(|| {
+    responses::json(
+      StatusCode::UNPROCESSABLE_ENTITY,
+      &json!({"detail": format!("`{}` takes no chat field", B::VERB)}),
+    )
+  })
 }
 
 /// A channel's reply route: checks the thread is fresh, then posts the text to it.
 pub(crate) async fn post_reply<B: ReplyBot>(
   State(bot): State<B>,
   headers: HeaderMap,
-  ValidatedJson(ReplyBody { session_id, text, thread }): ValidatedJson<ReplyBody>,
+  ValidatedJson(ReplyBody { session_id, text, thread, chat }): ValidatedJson<ReplyBody>,
 ) -> Response {
+  if let Some(response) = refuse_chat::<B>(chat.as_deref()) {
+    return response;
+  }
   let features = &bot.handles().features;
   let (identity, request_id, run_started_at) =
     match reply_caller(features, &headers, B::VERB, &session_id, &text) {
       Ok(caller) => caller,
       Err(response) => return response,
     };
-  reply_response(
-    bot
-      .post_reply_with_caller_context(
-        &session_id,
-        &text,
-        thread.as_deref(),
-        request_id.as_deref(),
-        run_started_at.as_deref(),
-        identity.session_id(),
-      )
-      .await,
-  )
+  let request = thread_entry::Request {
+    session_id: &session_id,
+    text: &text,
+    request_id: request_id.as_deref(),
+    run_started_at: run_started_at.as_deref(),
+    agent_session: identity.session_id(),
+  };
+  reply_response(match (chat.as_deref(), thread.as_deref()) {
+    (Some(chat), None) => bot.post_new_message_with_caller_context(request, chat).await,
+    (Some(_), Some(_)) => Err(chat_and_thread()),
+    (None, thread) => {
+      bot
+        .post_reply_with_caller_context(
+          &session_id,
+          &text,
+          thread,
+          request.request_id,
+          request.run_started_at,
+          request.agent_session,
+        )
+        .await
+    }
+  })
+}
+
+/// The refusal of a reply body that names both a thread and a group.
+fn chat_and_thread() -> ThreadReplyError {
+  ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "chat and thread exclude each other")
 }
 
 /// A channel's reply read check: resolves the same caller context as the post route, then asks whether a current-turn
@@ -261,8 +310,14 @@ pub(crate) async fn post_reply<B: ReplyBot>(
 pub(crate) async fn check_reply<B: ReplyBot>(
   State(bot): State<B>,
   headers: HeaderMap,
-  ValidatedJson(ReplyBody { session_id, text, thread }): ValidatedJson<ReplyBody>,
+  ValidatedJson(ReplyBody { session_id, text, thread, chat }): ValidatedJson<ReplyBody>,
 ) -> Response {
+  if let Some(response) = refuse_chat::<B>(chat.as_deref()) {
+    return response;
+  }
+  if chat.is_some() && thread.is_some() {
+    return reply_response(Err(chat_and_thread()));
+  }
   let handles = bot.handles();
   let (_, request_id, _) =
     match reply_caller(&handles.features, &headers, B::VERB, &session_id, &text) {
@@ -276,6 +331,7 @@ pub(crate) async fn check_reply<B: ReplyBot>(
       &session_id,
       &text,
       thread.as_deref(),
+      chat.as_deref(),
       request_id.as_deref(),
     )
     .await,

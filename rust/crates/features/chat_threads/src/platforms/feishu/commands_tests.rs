@@ -724,6 +724,7 @@ async fn one_request_id_posts_once_in_each_feishu_topic_it_is_sent_to() {
     &session_id,
     "the answer",
     Some("om_other"),
+    None,
     Some("reply-run"),
   )
   .await

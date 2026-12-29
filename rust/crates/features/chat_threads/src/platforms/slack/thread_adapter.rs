@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use crate::listener::policy::is_new_message_subtype;
 use crate::summon::{self, SLACK_NAMESPACE};
 use crate::thread_base::{
-  LinkAudience, OperatorDm, ThreadAdapter, ThreadPlatform, ThreadReplyError,
+  LinkAudience, OpenedPlace, ThreadAdapter, ThreadPlatform, ThreadReplyError,
 };
 use crate::thread_entry::ThreadMessage;
 use anyhow::{Context, Result};
@@ -302,7 +302,7 @@ impl ThreadAdapter for SlackThreadAdapter {
     text: &'a str,
     post_key: &'a str,
     session_id: &'a str,
-  ) -> BoxFuture<'a, Result<Option<OperatorDm>, ThreadReplyError>> {
+  ) -> BoxFuture<'a, Result<Option<OpenedPlace>, ThreadReplyError>> {
     Box::pin(async move {
       let Some(channel) = self.operator_dm().await? else {
         return Err(ThreadReplyError::failure(
@@ -327,10 +327,8 @@ impl ThreadAdapter for SlackThreadAdapter {
             "the Slack direct message posted in channel {channel}, but the post names no ts"
           ))
         })?;
-      Ok(Some(OperatorDm {
-        origin: json!({"team_id": team_id, "channel_id": channel, (STORED_THREAD_TS): root_id}),
-        root_id,
-      }))
+      let origin = json!({"team_id": team_id, "channel_id": channel, (STORED_THREAD_TS): root_id});
+      Ok(Some(OpenedPlace::operator_dm(&SLACK, origin, root_id)))
     })
   }
 

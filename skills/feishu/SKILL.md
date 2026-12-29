@@ -79,6 +79,12 @@ bot-capability prerequisite the docs name, before any scope check.
 - A notes document that the user cannot see fails on permission, not on scope. Ask the user for access instead of
   retrying. When the notes of a meeting that another person owns are not visible, ask the user for the notes link.
 
+### A New Group Message as the Bot
+
+`charliebot feishu reply --chat <oc_chat_id> --file <path>` posts the text as a new message in that group's main chat,
+sent by the bot, which must already be in the group. The session then listens to that message's thread alone, plain quote
+replies to it included; later replies there take `--thread` with the readback's `message_id`.
+
 ### Public Permission
 
 `GET` and `PATCH https://open.feishu.cn/open-apis/drive/v2/permissions/{token}/public?type=docx` inspect and set the

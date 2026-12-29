@@ -603,9 +603,9 @@ async fn a_topic_listener_backfills_at_connect_only_when_its_newest_message_is_i
   let stub = serve(move |request| {
     // A topic's root names its thread (`GET .../messages/{root}`); the thread's messages are listed by thread id.
     let root_answer = |root: &str, thread: &str| {
-      Answer::json(
-        json!({"code": 0, "data": {"items": [{"message_id": root, "thread_id": thread}]}}),
-      )
+      Answer::json(json!({"code": 0, "data": {"items": [
+        {"message_id": root, "thread_id": thread, "create_time": "1700000000000"},
+      ]}}))
     };
     if request.target.contains(&format!("/messages/{RECENT_ROOT}")) {
       root_answer(RECENT_ROOT, RECENT_THREAD)

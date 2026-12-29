@@ -3,7 +3,8 @@
 //! and the read points are the chat-threads listener's; this module reads Feishu's events and its message lists.
 //!
 //! A group's messages belong to the group's listener: a top-level message is the root of its own topic, and a reply
-//! belongs to the topic its root names. A topic's listener, when one exists, takes its replies first.
+//! belongs to the topic its root names. A topic's listener, when one exists, takes its replies first, plain quote
+//! replies to its root included.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -59,16 +60,29 @@ fn gateway_thread_message(message: &Message) -> anyhow::Result<ThreadMessage> {
   })
 }
 
-/// The origin of a message's topic, keyed by its root. A top-level message is its own root.
-fn origin_of_message(message: &Message) -> anyhow::Result<Value> {
-  let root = message.thread_root()?;
-  let origin = json!({
-    (TENANT_KEY): message.tenant_key,
-    (CHAT_ID): message.chat_id,
-    (ROOT_ID): root,
-    (THREAD_ID): message.thread_id,
-  });
-  Ok(origin)
+/// The origin of a message's topic, keyed by its root. A top-level message is its own root. A plain quote reply, which
+/// names its root and no topic, belongs to its root's topic when a session listens to that topic, and is its own root
+/// otherwise.
+fn origin_of_message(features: &FeatureContext, message: &Message) -> anyhow::Result<Value> {
+  let origin = |root: &str| {
+    json!({
+      (TENANT_KEY): message.tenant_key,
+      (CHAT_ID): message.chat_id,
+      (ROOT_ID): root,
+      (THREAD_ID): message.thread_id,
+    })
+  };
+  if message.thread_id.is_none()
+    && let Some(root) = message.root_id.as_deref().filter(|root| !root.is_empty())
+  {
+    let quoted = origin(root);
+    let key =
+      (FEISHU.listener.key_of)(&quoted).context("a quote reply's origin names its topic")?;
+    if listener_files::read_listener(&arrival::home_of(features)?, FEISHU.name, &key)?.is_some() {
+      return Ok(quoted);
+    }
+  }
+  Ok(origin(message.thread_root()?))
 }
 
 /// Log the refusal of an event whose sender is neither a person nor an app, at the group that listens to its chat. The
@@ -108,7 +122,7 @@ pub async fn accept_message(
   if !any_listener(features)? {
     return Ok(None);
   }
-  let origin = origin_of_message(message)?;
+  let origin = origin_of_message(features, message)?;
   let thread = gateway_thread_message(message)?;
   Ok(live::accept_live(adapter, handles, &origin, &thread).await?)
 }
@@ -125,7 +139,7 @@ pub async fn accept_mention(
   if !any_listener(features)? {
     return Ok(None);
   }
-  let origin = origin_of_message(message)?;
+  let origin = origin_of_message(features, message)?;
   let thread = gateway_thread_message(message)?;
   let Some(target) = own_thread::resolve_mention(adapter, features, &origin, &thread).await? else {
     return Ok(None);

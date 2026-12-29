@@ -14,6 +14,8 @@ use crate::resolve;
 
 /// The message id a reply to a whole-channel listener answers in its thread.
 pub const THREAD: &str = "thread";
+/// The group whose main chat a reply opens a new message in, on a channel whose replies take it.
+pub const CHAT: &str = "chat";
 
 /// The smallest page size a read accepts: the CLI flag's range and the internal read route's bound.
 pub const READ_LIMIT_MIN: i64 = 1;
@@ -23,7 +25,8 @@ pub const READ_LIMIT_MAX: i64 = 100;
 pub const READ_LIMIT_DEFAULT: i64 = 50;
 
 /// The reply request body that a chat channel's internal reply and reply-check routes read: the calling session's id,
-/// the reply text and an optional channel-listener thread, and no other field.
+/// the reply text, an optional channel-listener thread or an optional group to open a new message in, and no other
+/// field. A channel whose replies open no group message refuses `chat`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplyBody {
@@ -31,6 +34,8 @@ pub struct ReplyBody {
   pub text: String,
   #[serde(default, deserialize_with = "charliebot_compat::extract::non_null")]
   pub thread: Option<String>,
+  #[serde(default, deserialize_with = "charliebot_compat::extract::non_null")]
+  pub chat: Option<String>,
 }
 
 /// The reply verb's arguments: the file that holds the text, and the session.

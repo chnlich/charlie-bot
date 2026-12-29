@@ -10,7 +10,7 @@ use crate::listener::own_post;
 use crate::listener::sender_role::SenderRole;
 use crate::listener_connection::{Backoff, INITIAL_BACKOFF, socket_options};
 use crate::summon::{self, DISCORD_NAMESPACE};
-use crate::thread_base::OperatorDm;
+use crate::thread_base::OpenedPlace;
 use crate::thread_entry::{
   self, Summon, ThreadAdapter, ThreadMessage, ThreadPlatform, ThreadReplyError,
 };
@@ -357,7 +357,7 @@ impl ThreadAdapter for DiscordThreadAdapter {
     text: &'a str,
     post_key: &'a str,
     session_id: &'a str,
-  ) -> BoxFuture<'a, Result<Option<OperatorDm>, ThreadReplyError>> {
+  ) -> BoxFuture<'a, Result<Option<OpenedPlace>, ThreadReplyError>> {
     Box::pin(async move {
       let client = self.client().await.map_err(ThreadReplyError::failure)?;
       let features = &self.bot.handles.features;

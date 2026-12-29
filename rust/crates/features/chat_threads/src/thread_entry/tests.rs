@@ -2,6 +2,8 @@
 //! platform, "fakechat", with snowflake-ordered ids: the real store, trigger manager and dispatcher run over a temporary
 //! home, and a recording executor stands where the agent launch would go. No agent starts.
 
+use crate::thread_entry::reply_parts::paragraph_units;
+use charliebot_compat::file_urls::ScanContext;
 use std::collections::HashSet;
 use std::fs;
 use std::sync::{Arc, Mutex};
@@ -282,6 +284,7 @@ async fn reply_preflight_requires_a_read_only_for_a_stored_other_message_in_its_
     "synthetic reply",
     None,
     None,
+    None,
   )
   .await
   .expect("the operator-only thread check reads");
@@ -304,6 +307,7 @@ async fn reply_preflight_requires_a_read_only_for_a_stored_other_message_in_its_
     "synthetic reply",
     None,
     None,
+    None,
   )
   .await
   .expect("the other thread does not affect the target");
@@ -324,6 +328,7 @@ async fn reply_preflight_requires_a_read_only_for_a_stored_other_message_in_its_
     &home.handles,
     "reply-preflight",
     "synthetic reply",
+    None,
     None,
     None,
   )

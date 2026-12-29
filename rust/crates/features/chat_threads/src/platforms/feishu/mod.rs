@@ -14,6 +14,8 @@ mod event;
 mod event_types;
 mod fields;
 mod frame;
+#[cfg(test)]
+mod group_message_tests;
 mod listener;
 #[cfg(test)]
 mod listener_acceptance_tests;

@@ -1489,6 +1489,7 @@ async fn one_request_id_posts_once_in_each_discord_thread_it_is_sent_to() {
     &sid,
     "the answer",
     Some(OTHER),
+    None,
     Some("reply-run"),
   )
   .await

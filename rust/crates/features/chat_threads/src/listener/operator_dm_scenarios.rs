@@ -16,7 +16,7 @@ use crate::listener::operator_dm_unreceived::{FAILED, TAKEN, UNANSWERING, instru
 use crate::listener::place::listener_hook;
 use crate::listener::{arrival, backfill};
 use crate::session_line::LinkForm;
-use crate::thread_base::{OperatorDm, ThreadAdapter, ThreadPlatform, ThreadReplyError};
+use crate::thread_base::{OpenedPlace, ThreadAdapter, ThreadPlatform, ThreadReplyError};
 use crate::thread_entry;
 
 /// One message the platform's fake received from the bot.
@@ -70,7 +70,7 @@ pub(crate) trait DmFixture: Sized {
   }
 
   /// A direct message the bot posted and registered no place for, as the post of `session_id`.
-  async fn open(&self, text: &str, session_id: &str) -> OperatorDm {
+  async fn open(&self, text: &str, session_id: &str) -> OpenedPlace {
     let opened = self.adapter().open_operator_dm(text, "opened#1", session_id).await;
     opened.expect("the DM opens").expect("the platform has an operator DM")
   }
@@ -135,7 +135,8 @@ pub(crate) async fn a_reply_with_no_place_opens_the_dm_and_a_second_stays_in_its
   let fixture = unplaced::<F>().await;
   // The reply command's preflight passes a session with no place yet: the post is what opens it.
   let (adapter, handles) = (fixture.adapter(), &fixture.home().handles);
-  let preflight = thread_entry::check_reply_to_thread(&adapter, handles, "s-dm", "hi", None, None);
+  let preflight =
+    thread_entry::check_reply_to_thread(&adapter, handles, "s-dm", "hi", None, None, None);
   assert_eq!(preflight.await.expect("the preflight passes")["read_required"], false);
 
   send(&fixture, "s-dm", "the question", "start").await.expect("the reply opens the DM");

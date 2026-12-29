@@ -250,16 +250,23 @@ impl FeishuClient {
     self.call(Method::POST, &path, &[], Some(body)).await
   }
 
-  /// A new message to the user `open_id` in their one-to-one chat with the bot
-  /// (`POST /open-apis/im/v1/messages?receive_id_type=open_id`). The answer names the message and its `chat_id`.
-  pub async fn send_to_user(&self, open_id: &str, text: &str, uuid: &str) -> anyhow::Result<Value> {
+  /// A new top-level message (`POST /open-apis/im/v1/messages?receive_id_type=`): to the person `receive_id` names in
+  /// their one-to-one chat with the bot (`open_id`), or into the main chat of the group it names (`chat_id`). The answer
+  /// names the message and its `chat_id`. `uuid` as in `reply_in_thread`.
+  pub async fn send_message(
+    &self,
+    receive_id_type: &str,
+    receive_id: &str,
+    text: &str,
+    uuid: &str,
+  ) -> anyhow::Result<Value> {
     let body = json!({
-      "receive_id": open_id,
+      "receive_id": receive_id,
       "msg_type": "text",
       "content": json!({"text": text}).to_string(),
       "uuid": uuid,
     });
-    let query = [("receive_id_type", "open_id".to_string())];
+    let query = [("receive_id_type", receive_id_type.to_string())];
     self.call(Method::POST, MESSAGES_PATH, &query, Some(body)).await
   }
 

@@ -1,6 +1,6 @@
 //! The posting step of a thread reply: the keyed post with its retries, the text chunks, then the uploaded pictures'
 //! share. A refusal of a chunk or of the share takes the posts back as `pictures` decides, and a reply that deleted the
-//! first message of the direct message it started also removes that place.
+//! first message of the place it started (a direct message or a new group message) also removes that place.
 
 use std::sync::Arc;
 #[cfg(feature = "test-support")]
@@ -12,7 +12,7 @@ use charliebot_session_api::Handles;
 use serde_json::Value;
 
 use super::pictures::{self, Refused};
-use crate::listener::operator_dm::StartedDm;
+use crate::listener::operator_dm::StartedPlace;
 use crate::thread_base::{ThreadAdapter, ThreadReplyError};
 use crate::thread_message::ThreadMessage;
 
@@ -38,7 +38,7 @@ pub(super) struct Outgoing<'a> {
 pub(super) async fn deliver(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
-  started: &mut Option<StartedDm>,
+  started: &mut Option<StartedPlace>,
   outgoing: &Outgoing<'_>,
 ) -> Result<Vec<String>, ThreadReplyError> {
   let Outgoing { address, session_id, bodies, post_keys, picture_ids, .. } = *outgoing;
@@ -79,12 +79,12 @@ pub(super) async fn deliver(
   }
 }
 
-/// The error of a refused reply. When the reply deleted the first message of the direct message it started, the place
+/// The error of a refused reply. When the reply deleted the first message of the place it started, the place
 /// goes with the message.
 async fn withdraw_deleted(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
-  started: &mut Option<StartedDm>,
+  started: &mut Option<StartedPlace>,
   refused: Refused,
 ) -> ThreadReplyError {
   if refused.first_deleted

@@ -10,7 +10,10 @@ use charliebot_agents::agent_environment;
 use charliebot_agents::cli_base::CapturedEvents;
 use charliebot_core::accounts::ClaudeAccount;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_core::event_types::IS_ERROR;
+use charliebot_core::event_types::{
+  IS_ERROR, USAGE_CACHE_CREATION_INPUT_TOKENS, USAGE_CACHE_READ_INPUT_TOKENS, USAGE_INPUT_TOKENS,
+  USAGE_OUTPUT_TOKENS,
+};
 use charliebot_core::home::{CHARLIEBOT_HOME_ENV, CLAUDE_CONFIG_DIR_NAME};
 use charliebot_core::hooks::PRE_TOOL_USE_HOOK_EVENT;
 use charliebot_core::list_price::{self, TokenCounts};
@@ -188,16 +191,16 @@ fn deny_all_but_read(argv: &mut [String]) -> anyhow::Result<()> {
 /// The token counts of one request's `usage` object.
 fn request_counts(usage: &Map<String, Value>) -> anyhow::Result<TokenCounts> {
   let count = |name: &str| usage.get(name).and_then(Value::as_i64).unwrap_or(0);
-  let cache_write = count("cache_creation_input_tokens");
+  let cache_write = count(USAGE_CACHE_CREATION_INPUT_TOKENS);
   // Claude Code writes the one-hour cache; a usage object without the split is priced that way.
   let cache_write_1h =
     cache_write_1h_split(usage, cache_write, "side question")?.unwrap_or(cache_write);
   Ok(TokenCounts {
-    input: count("input_tokens") as f64,
-    cache_read: count("cache_read_input_tokens") as f64,
+    input: count(USAGE_INPUT_TOKENS) as f64,
+    cache_read: count(USAGE_CACHE_READ_INPUT_TOKENS) as f64,
     cache_write: cache_write as f64,
     cache_write_1h: cache_write_1h as f64,
-    output: count("output_tokens") as f64,
+    output: count(USAGE_OUTPUT_TOKENS) as f64,
   })
 }
 
@@ -240,7 +243,8 @@ fn parse_answer(stdout: &str, model: &str) -> anyhow::Result<SideAnswer> {
     usage.input += counts.input as u64;
   }
   // An assistant event's output count is the one at the start of its request; the result's is the whole call's.
-  usage.output = result["usage"]["output_tokens"].as_u64().context("the result has no output")?;
+  usage.output =
+    result["usage"][USAGE_OUTPUT_TOKENS].as_u64().context("the result has no output")?;
   let counts = order.iter().map(|id| requests[id]).collect::<Vec<_>>();
   let cost_usd = price(model, &counts, usage.output as f64);
   Ok(SideAnswer { answer, usage: Some(usage), cost_usd })

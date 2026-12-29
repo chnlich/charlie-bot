@@ -3115,13 +3115,11 @@ const PHRASE_OWNER_TABLE: &[OwnerRow] = &[
 
 /// The event names that the output formats of Claude Code, Codex and Charlie Code also use. A backend spelling one
 /// of them may be writing that output, so the owner rule cannot tell the two apart, and these stay unprotected.
-const EXTERNAL_EVENT_NAMES: [&str; 16] = [
+const EXTERNAL_EVENT_NAMES: [&str; 14] = [
   "tool_use",
   "tool_result",
   "input_tokens",
   "output_tokens",
-  "cache_read_input_tokens",
-  "cache_creation_input_tokens",
   "total_cost_usd",
   "agent_message",
   "compact_boundary",

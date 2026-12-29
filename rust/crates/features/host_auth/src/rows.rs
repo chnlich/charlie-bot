@@ -20,7 +20,7 @@ use crate::attention::{Finding, RowState, classify_row_attention};
 use crate::browser_login::{self, LiveAttempt};
 use crate::checking::{self, CheckGuard};
 use crate::claude_row;
-use crate::config::BrowserLoginConfig;
+use crate::config::{BrowserLoginConfig, in_check_mode};
 use crate::debug_message;
 use crate::host_auth::{self, AliasNotInConfig, ProbeAnswer, State};
 use crate::label_parts::split_label;
@@ -135,6 +135,7 @@ fn login_row<'a>(
     live,
     stale: false,
     alias_missing: false,
+    renewable_after: None,
   };
   match (&login.host, host) {
     (Some(_), host) => match (record.status, host) {
@@ -221,6 +222,7 @@ fn host_row(entry: &Map<String, Value>, now: OffsetDateTime) -> anyhow::Result<R
     live: None,
     stale: false,
     alias_missing: false,
+    renewable_after: None,
   };
   if let Some(status) = host_auth::opt_str(entry, "status")? {
     row.state = probe_row_state(status)?;
@@ -236,10 +238,19 @@ pub fn rows(
   state: &State,
   ssh_hosts: Option<&SshHosts>,
   logins: &[BrowserLoginConfig],
+  check_hosts: &[String],
   now: OffsetDateTime,
 ) -> anyhow::Result<Vec<Value>> {
   let mut table: Vec<(usize, Row)> =
     config_order(state, ssh_hosts, logins, now)?.into_iter().enumerate().collect();
+  for (_, row) in &mut table {
+    if let Some(login) = row.login
+      && in_check_mode(login, check_hosts)
+      && renew_soon(row, now)
+    {
+      row.renewable_after = row.expires_at.map(cell_time).transpose()?;
+    }
+  }
   table.sort_by_key(|(_, row)| table_order(row, now));
   table.iter().map(|(position, row)| row_json(row, *position, now)).collect()
 }
@@ -316,10 +327,33 @@ pub fn row(
   state: &State,
   ssh_hosts: Option<&SshHosts>,
   logins: &[BrowserLoginConfig],
+  check_hosts: &[String],
   id: &str,
   now: OffsetDateTime,
 ) -> anyhow::Result<Option<Value>> {
-  Ok(rows(state, ssh_hosts, logins, now)?.into_iter().find(|row| row["id"] == json!(id)))
+  Ok(
+    rows(state, ssh_hosts, logins, check_hosts, now)?
+      .into_iter()
+      .find(|row| row["id"] == json!(id)),
+  )
+}
+
+/// The recorded approval end of a Tailscale check-mode login, as the row shows it, while that end lies ahead. `None`
+/// for any other login.
+pub(crate) fn pending_check_end(
+  state: &State,
+  login: &BrowserLoginConfig,
+  check_hosts: &[String],
+  now: OffsetDateTime,
+) -> anyhow::Result<Option<String>> {
+  if !in_check_mode(login, check_hosts) {
+    return Ok(None);
+  }
+  let record = login_state::login_state(state, &login.name)?;
+  expiry_of(login.lifetime_sec, record.last_approved_at.as_deref())?
+    .filter(|end| *end > now)
+    .map(cell_time)
+    .transpose()
 }
 
 /// The ids of the rows that need the user and the rows that are broken. The two lists share no row.

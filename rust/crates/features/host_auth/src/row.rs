@@ -29,6 +29,9 @@ pub(crate) struct Row<'a> {
   pub(crate) stale: bool,
   /// Whether the row's login is bound to an ssh alias that the ssh config does not hold.
   pub(crate) alias_missing: bool,
+  /// The approval end of a Tailscale check-mode login that is marked for renewal, as the row shows it. Its login cannot
+  /// be renewed before then.
+  pub(crate) renewable_after: Option<String>,
 }
 
 impl Row<'_> {
@@ -63,7 +66,11 @@ pub(crate) fn host_command(row: &Row) -> String {
 /// The next step a row's state asks of the user. A host row has no login to start, so it names the terminal command.
 pub(crate) fn next_step(row: &Row) -> String {
   match (row.state, row.login) {
-    (RowState::Ok, _) => String::new(),
+    (RowState::Ok, _) => row.renewable_after.as_ref().map_or_else(String::new, |end| {
+      format!(
+        "Nothing to do before {end}: Tailscale gives a new approval link only after this approval ends."
+      )
+    }),
     (RowState::NeedsUser, Some(login)) if login.on_demand => String::new(),
     (RowState::NeedsUser, Some(_)) => {
       "Start login, approve it in the new tab, and this row follows.".to_string()

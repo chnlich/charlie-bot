@@ -1626,6 +1626,7 @@ mod tests {
       &state,
       None,
       std::slice::from_ref(&held.login),
+      &[],
       "login:held",
       timestamps::utc_now(),
     )

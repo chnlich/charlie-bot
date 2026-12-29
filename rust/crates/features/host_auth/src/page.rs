@@ -31,7 +31,8 @@ pub fn render(
   let debug =
     debug_backends::choices(&cfg).map_err(|error| Failure::new("Exception", error.to_string()))?;
   let ssh_hosts = host_auth::readable_ssh_hosts(&host_auth::ssh_config_path());
-  let mut context = context(state, ssh_hosts.as_ref(), now, &logins, &debug)
+  let check_hosts = crate::config::tailscale_check_hosts(&cfg);
+  let mut context = context(state, ssh_hosts.as_ref(), now, &logins, &check_hosts, &debug)
     .map_err(|error| Failure::new("Exception", error.to_string()))?;
   let templating = &features.services.templating;
   // The concurrency badge's script is the page's only static asset, so it carries the version that busts its cache.
@@ -53,9 +54,10 @@ fn context(
   ssh_hosts: Option<&SshHosts>,
   now: OffsetDateTime,
   logins: &[BrowserLoginConfig],
+  check_hosts: &[String],
   debug: &DebugBackends,
 ) -> anyhow::Result<Value> {
-  let rows = rows::rows(state, ssh_hosts, logins, now)?;
+  let rows = rows::rows(state, ssh_hosts, logins, check_hosts, now)?;
   let last_probe =
     timestamps::local_timestamp(host_auth::opt_str(state, "probed_at")?, LocalFormat::DateZone)?;
   Ok(json!({
@@ -106,8 +108,8 @@ mod tests {
       json!({"gh": {"status": "broken", "detail": "missing file: /x"}, "aws": {"status": "ok"}}),
     );
     let logins = [login("gh", None), login("aws", None), login("router", Some("host1"))];
-    let page =
-      context(&state, None, now, &logins, &DebugBackends::default()).expect("the context builds");
+    let page = context(&state, None, now, &logins, &[], &DebugBackends::default())
+      .expect("the context builds");
     let states: Vec<&Value> =
       page["rows"].as_array().expect("the rows").iter().map(|row| &row["state"]).collect();
     assert_eq!(
@@ -123,7 +125,7 @@ mod tests {
     let mut state = empty_state();
     state.insert("probed_at".to_string(), json!("2026-11-18T08:19:00.676000+00:00"));
     let page =
-      context(&state, None, now, &[], &DebugBackends::default()).expect("the context builds");
+      context(&state, None, now, &[], &[], &DebugBackends::default()).expect("the context builds");
     assert!(page["last_probe"].as_str().is_some_and(|text| !text.is_empty()));
     assert_eq!(page["interval_label"], json!("27 min"));
     assert_eq!(page["backoff_label"], json!("6 h"));

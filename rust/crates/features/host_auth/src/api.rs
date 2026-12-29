@@ -89,6 +89,12 @@ fn load_tailscale_hosts(features: &FeatureContext) -> anyhow::Result<Vec<String>
   Ok(host_auth::check_mode_hosts(&cfg, &host_auth::ssh_config_path()))
 }
 
+/// `host_auth.tailscale_check_hosts` as the config lists it, which decides what a row says about renewal.
+fn load_check_hosts(features: &FeatureContext) -> anyhow::Result<Vec<String>> {
+  let cfg = features.config.get()?;
+  Ok(config::tailscale_check_hosts(&cfg))
+}
+
 /// `GET /host-auth`: the standing page, rendered from the state file and the config. It runs no check: each login's row
 /// is checked by the browser after the page is shown.
 async fn host_auth_page(State(features): State<Arc<FeatureContext>>, request: Parts) -> Response {
@@ -116,9 +122,13 @@ async fn host_auth_status(State(features): State<Arc<FeatureContext>>) -> Respon
     Ok(logins) => logins,
     Err(error) => return failure(error),
   };
+  let check_hosts = match load_check_hosts(&features) {
+    Ok(check_hosts) => check_hosts,
+    Err(error) => return failure(error),
+  };
   let body = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
     let (state_path, config_path) = host_auth::default_paths()?;
-    status_body(&state_path, &config_path, &logins, timestamps::utc_now())
+    status_body(&state_path, &config_path, &logins, &check_hosts, timestamps::utc_now())
   })
   .await
   .expect("reading the host-auth status does not panic");
@@ -133,11 +143,12 @@ pub fn status_body(
   state_path: &Path,
   config_path: &Path,
   logins: &[BrowserLoginConfig],
+  check_hosts: &[String],
   now: OffsetDateTime,
 ) -> anyhow::Result<Value> {
   let mut state = host_auth::load_state(state_path);
   let ssh_hosts = host_auth::readable_ssh_hosts(config_path);
-  let rows = rows::rows(&state, ssh_hosts.as_ref(), logins, now)?;
+  let rows = rows::rows(&state, ssh_hosts.as_ref(), logins, check_hosts, now)?;
   let summary = rows::summary(&rows);
   state.insert("rows".to_string(), Value::Array(rows));
   state.insert("summary".to_string(), summary);
@@ -153,12 +164,17 @@ async fn host_auth_row(
     Ok(logins) => logins,
     Err(error) => return failure(error),
   };
+  let check_hosts = match load_check_hosts(&features) {
+    Ok(check_hosts) => check_hosts,
+    Err(error) => return failure(error),
+  };
   let lookup = id.clone();
   let found = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<Value>> {
     let (state_path, config_path) = host_auth::default_paths()?;
     let state = host_auth::load_state(&state_path);
     let ssh_hosts = host_auth::readable_ssh_hosts(&config_path);
-    rows::row(&state, ssh_hosts.as_ref(), &logins, &lookup, timestamps::utc_now())
+    let now = timestamps::utc_now();
+    rows::row(&state, ssh_hosts.as_ref(), &logins, &check_hosts, &lookup, now)
   })
   .await
   .expect("reading a host-auth row does not panic");
@@ -193,6 +209,10 @@ async fn host_auth_row_check(
     Ok(tailscale) => tailscale,
     Err(error) => return failure(error),
   };
+  let check_hosts = match load_check_hosts(&features) {
+    Ok(check_hosts) => check_hosts,
+    Err(error) => return failure(error),
+  };
   let outcome: anyhow::Result<Option<Value>> = async {
     let (state_path, config_path) = host_auth::default_paths()?;
     let answer = rows::check_row(
@@ -209,7 +229,8 @@ async fn host_auth_row_check(
     }
     let state = host_auth::load_state(&state_path);
     let ssh_hosts = host_auth::readable_ssh_hosts(&config_path);
-    rows::row(&state, ssh_hosts.as_ref(), &logins, &id, timestamps::utc_now())
+    let now = timestamps::utc_now();
+    rows::row(&state, ssh_hosts.as_ref(), &logins, &check_hosts, &id, now)
   }
   .await;
   match outcome {
@@ -292,12 +313,25 @@ async fn browser_login_start(
       Ok(redirect) => redirect,
       Err(error) => unusable_link(&name, &error),
     },
-    Ok(StartAnswer::SignedIn) => already_signed_in::response(&login.name, &login.label),
+    Ok(StartAnswer::SignedIn) => match check_end_of(&features, login) {
+      Ok(end) => already_signed_in::response(&login.name, &login.label, end.as_deref()),
+      Err(error) => failure(error),
+    },
     Err(StartFailed::ConcurrentWait) => {
       concurrent_wait::response(&concurrent_wait::holders(&logins, &tailscale, &name))
     }
     Err(StartFailed::Failed(body)) => responses::plain_text(StatusCode::BAD_GATEWAY, &body),
   }
+}
+
+/// [`rows::pending_check_end`] of `login`, from the current state and config.
+fn check_end_of(
+  features: &FeatureContext,
+  login: &BrowserLoginConfig,
+) -> anyhow::Result<Option<String>> {
+  let state = host_auth::read_state(&host_auth::default_state_path()?)?;
+  let check_hosts = load_check_hosts(features)?;
+  rows::pending_check_end(&state, login, &check_hosts, timestamps::utc_now())
 }
 
 /// `POST /api/host-auth/logins/{name}/input`: write the body's `value` to the login that waits for it, once. The value

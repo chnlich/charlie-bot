@@ -103,7 +103,7 @@ fn a_stored_link_failure_breaks_only_a_row_that_needs_a_login() {
       "needing": {"status": "needs_user", "detail": "not logged in", "last_check_at": checked, "link_match": "fail"},
     }),
   );
-  let table = rows(&state, None, &logins, now).expect("the rows build");
+  let table = rows(&state, None, &logins, &[], now).expect("the rows build");
   let row_of =
     |id: &str| table.iter().find(|row| row["id"] == json!(id)).expect("the row is listed").clone();
   assert_eq!(
@@ -144,7 +144,7 @@ fn table_of(
     "logins".to_string(),
     json!({"login": {"status": status, "detail": "", "last_approved_at": approved}}),
   );
-  rows(&state, None, &logins, now).expect("the rows build")
+  rows(&state, None, &logins, &[], now).expect("the rows build")
 }
 
 fn login_config(name: &str, lifetime: Option<u64>) -> BrowserLoginConfig {
@@ -215,7 +215,7 @@ fn a_host_row_without_a_login_shows_no_browser_login_in_both_cells() {
     "hosts".to_string(),
     json!([{"alias": "host0", "hostname": "host0.example.internal", "status": "ok"}]),
   );
-  let row = rows(&state, None, &[], now).expect("the rows build").remove(0);
+  let row = rows(&state, None, &[], &[], now).expect("the rows build").remove(0);
   assert_eq!(row["copy_command"], json!(""), "an available host asks for no command");
   assert_eq!(row["approved_text"], json!(NO_BROWSER_LOGIN));
   assert_eq!(row["expires_text"], json!(NO_BROWSER_LOGIN));
@@ -270,7 +270,7 @@ fn last_attempt_row(already_signed_in: bool) -> Value {
       "last_attempt": last_attempt
     }}),
   );
-  rows(&state, None, &logins, now).expect("the rows build").remove(0)
+  rows(&state, None, &logins, &[], now).expect("the rows build").remove(0)
 }
 
 #[test]
@@ -370,7 +370,7 @@ fn the_table_lists_needs_user_attention_renew_soon_unchecked_then_by_expiry_in_c
       {"alias": "host9", "hostname": "host9.example.internal", "status": "unreachable"},
     ]),
   );
-  let table = rows(&state, None, &logins, now).expect("the rows build");
+  let table = rows(&state, None, &logins, &[], now).expect("the rows build");
   let ids: Vec<&str> = table.iter().map(|row| row["id"].as_str().expect("the id")).collect();
   assert_eq!(
     ids,
@@ -403,9 +403,67 @@ fn a_host_row_that_needs_the_user_carries_the_command_its_next_step_names() {
     "hosts".to_string(),
     json!([{"alias": "host0", "hostname": "host0.example.internal", "status": "needs-okta"}]),
   );
-  let row = rows(&state, None, &[], now).expect("the rows build").remove(0);
+  let row = rows(&state, None, &[], &[], now).expect("the rows build").remove(0);
   assert_eq!(row["copy_command"], json!("ssh host0 true"));
   assert!(row["next"].as_str().expect("the next step").contains("ssh host0 true"));
+}
+
+/// Tailscale gives a check-mode host no new approval link before the current approval ends, so the row and the Start
+/// answer name that end. Every other login reads as if no host were in check mode.
+#[test]
+fn only_a_check_mode_login_names_the_end_it_can_be_renewed_after() {
+  let approved = "2026-12-23T00:44:14+00:00";
+  let now = timestamps::parse("2026-12-29T20:30:00+00:00").expect("the stamp parses");
+  let check_hosts = vec!["checked".to_string()];
+  let login = |host: Option<&str>| {
+    let mut login = login_config("login", Some(7 * 86400));
+    login.host = host.map(str::to_string);
+    login
+  };
+  let state_at = |now: OffsetDateTime| {
+    let mut state = crate::state_file::empty_state();
+    state.insert(
+      "logins".to_string(),
+      json!({"login": {"status": "ok", "last_approved_at": approved}}),
+    );
+    let probed = isoformat(now);
+    state.insert(
+      "hosts".to_string(),
+      json!([
+        {"alias": "checked", "status": "ok", "last_probe_at": probed},
+        {"alias": "other", "status": "ok", "last_probe_at": probed},
+      ]),
+    );
+    state
+  };
+  let row = |host: Option<&str>, check_hosts: &[String], now: OffsetDateTime| {
+    let logins = [login(host)];
+    super::row(&state_at(now), None, &logins, check_hosts, "login:login", now)
+      .expect("the rows build")
+      .expect("the row is listed")
+  };
+  let end = |host: Option<&str>, now: OffsetDateTime| {
+    pending_check_end(&state_at(now), &login(host), &check_hosts, now).expect("the record reads")
+  };
+
+  let marked = row(Some("checked"), &check_hosts, now);
+  assert_eq!(marked["expiry_soon"], json!(true));
+  let cell = marked["expires_text"].as_str().expect("the cell").lines().next().expect("the time");
+  assert_eq!(end(Some("checked"), now).as_deref(), Some(cell));
+  let next = marked["next"].as_str().expect("the next step");
+  assert!(next.contains(cell), "the next step names the cell's time: {next}");
+
+  let four_days_left = now - Duration::days(4);
+  assert_eq!(row(Some("checked"), &check_hosts, four_days_left)["next"], json!(""));
+  assert!(end(Some("checked"), four_days_left).is_some(), "a Start still names the end");
+  let past_the_end = now + Duration::days(1);
+  assert_eq!(row(Some("checked"), &check_hosts, past_the_end)["next"], json!(""));
+  assert_eq!(end(Some("checked"), past_the_end), None);
+
+  for host in [Some("other"), None] {
+    assert_eq!(row(host, &check_hosts, now), row(host, &[], now), "{host:?}");
+    assert_eq!(end(host, now), None, "{host:?}");
+  }
 }
 
 #[test]
@@ -446,7 +504,7 @@ fn a_row_on_demand_asks_nobody_and_stands_last_unless_it_is_broken() {
     json!([{"alias": "host1", "hostname": "host1.example.internal", "status": "needs-okta", "detail": "",
       "last_probe_at": "2026-11-20T11:59:00+00:00"}]),
   );
-  let table = rows(&state, None, &logins, now).expect("the rows build");
+  let table = rows(&state, None, &logins, &[], now).expect("the rows build");
   let ids: Vec<&str> = table.iter().map(|row| row["id"].as_str().expect("the id")).collect();
   assert_eq!(ids, ["login:needs", "login:broken", "login:ok", "login:ended", "login:ending"]);
   assert_eq!(summary(&table), json!({"needs_user": ["login:needs"], "broken": ["login:broken"]}));

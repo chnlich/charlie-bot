@@ -100,6 +100,11 @@ pub fn tailscale_check_hosts(cfg: &CharlieBotConfig) -> Vec<String> {
   cfg.section::<HostAuthConfig>(HOST_AUTH_SECTION_KEY).tailscale_check_hosts.clone()
 }
 
+/// Whether `login` renews a host that `check_hosts`, the list of [`tailscale_check_hosts`], names.
+pub fn in_check_mode(login: &BrowserLoginConfig, check_hosts: &[String]) -> bool {
+  login.host.as_ref().is_some_and(|host| check_hosts.contains(host))
+}
+
 /// Refuse a browser login whose label or input prompt holds a character that product UI text rejects. The config
 /// load runs this check, so a rejected label keeps the previous config. It reads the configured entries only: a Claude
 /// row's label comes from its account label, which the `accounts.claude` check names by the key the operator wrote.

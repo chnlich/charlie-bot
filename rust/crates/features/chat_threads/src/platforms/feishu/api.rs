@@ -4,14 +4,15 @@
 
 use std::sync::Arc;
 
-use crate::channel_service::{self, reply_response};
+use crate::channel_service::{self, CheckBody, reply_response};
 use crate::thread_entry::ThreadReplyError;
 use axum::Router;
-use axum::body::Body;
 use axum::extract::State;
-use axum::http::Request;
+use axum::http::HeaderMap;
 use axum::response::Response;
-use charliebot_cli_common::channel_verb::{READ_LIMIT_DEFAULT, READ_LIMIT_MAX, READ_LIMIT_MIN};
+use charliebot_cli_common::channel_verb::{
+  READ_LIMIT_DEFAULT, READ_LIMIT_MAX, READ_LIMIT_MIN, ReplyBody,
+};
 use charliebot_compat::choices;
 use charliebot_compat::extract::{ValidatedJson, between_non_null, non_null};
 use charliebot_compat::routing::post_only;
@@ -89,13 +90,18 @@ pub fn matches(path: &str) -> bool {
   matches!(path, REPLY_PATH | REPLY_CHECK_PATH | READ_PATH | DOWNLOAD_PATH | CHECK_PATH)
 }
 
-async fn check_reply(State(bot): State<Bot>, request: Request<Body>) -> Response {
+async fn check_reply(
+  State(bot): State<Bot>,
+  headers: HeaderMap,
+  ValidatedJson(body): ValidatedJson<ReplyBody>,
+) -> Response {
   let features = Arc::clone(&bot.handles.features);
   let adapter = bot.adapter();
   let handles = Arc::clone(&bot.handles);
   channel_service::check_reply_response(
     &features,
-    request,
+    &headers,
+    body,
     "feishu reply",
     move |session_id, text, thread, request_id| async move {
       crate::thread_entry::check_reply_to_thread(
@@ -113,11 +119,16 @@ async fn check_reply(State(bot): State<Bot>, request: Request<Body>) -> Response
 }
 
 /// The reply route (`POST /api/internal/feishu/reply`): checks the thread is fresh, then posts the text to it.
-async fn post_reply(State(bot): State<Bot>, request: Request<Body>) -> Response {
+async fn post_reply(
+  State(bot): State<Bot>,
+  headers: HeaderMap,
+  ValidatedJson(body): ValidatedJson<ReplyBody>,
+) -> Response {
   let features = Arc::clone(&bot.handles.features);
   channel_service::post_reply_response(
     &features,
-    request,
+    &headers,
+    body,
     "feishu reply",
     move |session_id, text, thread, request_id, run_started_at, agent_session| async move {
       bot
@@ -180,6 +191,6 @@ async fn post_download(
 }
 
 /// The check route (`POST /api/internal/feishu/check`): the app's setup.
-async fn post_check(State(bot): State<Bot>, request: Request<Body>) -> Response {
-  channel_service::check_response(request, bot.check_setup()).await
+async fn post_check(State(bot): State<Bot>, _: ValidatedJson<CheckBody>) -> Response {
+  reply_response(bot.check_setup().await)
 }

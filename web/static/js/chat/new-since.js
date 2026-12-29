@@ -34,8 +34,7 @@
 //
 // Chat.NewSince.noteOpen records the open's position, count and history state
 // before the engine mounts; the engine reads stateFor(sessionId) at mount. The
-// spec function is pure — the replay tool (dev/new-since-visit-replay) runs it
-// over recorded opens without a DOM.
+// spec function is pure and needs no DOM.
 // ---------------------------------------------------------------------------
 
 // The message roles the unread dot counts, from FOR_YOU_RULE's shown roles

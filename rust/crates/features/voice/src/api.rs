@@ -253,17 +253,8 @@ impl StartupRecord {
 async fn post_voice_startup(
   State(features): State<Arc<FeatureContext>>,
   AxumPath(session_id): AxumPath<String>,
-  request: Request,
+  ValidatedJson(record): ValidatedJson<StartupRecord>,
 ) -> Response {
-  let (parts, stream) = request.into_parts();
-  let json = match extract::read_json(&parts.headers, stream).await {
-    Ok(json) => json,
-    Err(response) => return *response,
-  };
-  let ValidatedJson(record) = match ValidatedJson::<StartupRecord>::from_json(json) {
-    Ok(record) => record,
-    Err(response) => return *response,
-  };
   if let Some(message) = record.check() {
     return *extract::invalid_value(vec![json!("body")], &message);
   }
@@ -736,6 +727,7 @@ mod tests {
   use std::sync::{Arc, Mutex};
 
   use axum::body::{Body, to_bytes};
+  use axum::extract::FromRequest;
   use charliebot_core::credentials::Credentials;
 
   use charliebot_core::test_support::EventSink;
@@ -1168,11 +1160,15 @@ mod tests {
 
   async fn post_startup(features: &Arc<FeatureContext>, body: Value) -> (Response, Vec<Event>) {
     let request = startup_request(&body);
-    capture_events_async(post_voice_startup(
-      State(Arc::clone(features)),
-      AxumPath(SESSION_ID.to_string()),
-      request,
-    ))
+    capture_events_async(async {
+      match ValidatedJson::from_request(request, &()).await {
+        Ok(record) => {
+          let session = AxumPath(SESSION_ID.to_string());
+          post_voice_startup(State(Arc::clone(features)), session, record).await
+        }
+        Err(response) => response,
+      }
+    })
     .await
   }
 

@@ -79,16 +79,8 @@ pub(crate) fn routes() -> Router<SessionRouteState> {
 async fn rename_group(
   State(features): State<Arc<FeatureContext>>,
   _caller: CallerIdentity,
-  request: Request<Body>,
+  ValidatedJson(payload): ValidatedJson<RenameGroupBody>,
 ) -> Response {
-  let body = match read_body(request).await {
-    Ok(body) => body,
-    Err(response) => return response,
-  };
-  let ValidatedJson(payload) = match ValidatedJson::<RenameGroupBody>::from_json(body) {
-    Ok(payload) => payload,
-    Err(response) => return *response,
-  };
   let old_name = payload.old_name.as_str();
   let new_name = payload.new_name.as_str();
   match features.store.rename_group(old_name, new_name).await {
@@ -100,16 +92,8 @@ async fn rename_group(
 async fn delete_group(
   State(features): State<Arc<FeatureContext>>,
   _caller: CallerIdentity,
-  request: Request<Body>,
+  ValidatedJson(payload): ValidatedJson<DeleteGroupBody>,
 ) -> Response {
-  let body = match read_body(request).await {
-    Ok(body) => body,
-    Err(response) => return response,
-  };
-  let ValidatedJson(payload) = match ValidatedJson::<DeleteGroupBody>::from_json(body) {
-    Ok(payload) => payload,
-    Err(response) => return *response,
-  };
   let group = payload.group.as_str();
   match features.store.delete_group(group).await {
     Ok(updated) => responses::fast_json(StatusCode::OK, &json!({"updated": updated})),
@@ -220,17 +204,9 @@ async fn set_session_group(
   State(features): State<Arc<FeatureContext>>,
   AxumPath(session_id): AxumPath<String>,
   _caller: CallerIdentity,
-  request: Request<Body>,
+  ValidatedJson(payload): ValidatedJson<SetGroupBody>,
 ) -> Response {
-  let body = match read_body(request).await {
-    Ok(body) => body,
-    Err(response) => return response,
-  };
   let session = features.store.require_session(&session_id).await;
-  let ValidatedJson(payload) = match ValidatedJson::<SetGroupBody>::from_json(body) {
-    Ok(payload) => payload,
-    Err(response) => return *response,
-  };
   if let Err(error) = session {
     return task_http_error(error);
   }

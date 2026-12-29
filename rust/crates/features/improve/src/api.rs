@@ -305,17 +305,8 @@ fn unix_seconds() -> u64 {
 
 async fn stop_improve(
   State(features): State<Arc<FeatureContext>>,
-  request: Request<Body>,
+  ValidatedJson(model): ValidatedJson<ImproveStopBody>,
 ) -> Response {
-  let (parts, stream) = request.into_parts();
-  let json = match extract::read_json(&parts.headers, stream).await {
-    Ok(json) => json,
-    Err(response) => return *response,
-  };
-  let ValidatedJson(model) = match ValidatedJson::<ImproveStopBody>::from_json(json) {
-    Ok(model) => model,
-    Err(response) => return *response,
-  };
   let session_id = model.session_id;
   match features.store.get_session(&session_id).await {
     Ok(Some(_)) => {}

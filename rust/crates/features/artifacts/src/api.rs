@@ -5,12 +5,11 @@
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::Body;
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{Request, StatusCode};
+use axum::http::StatusCode;
 use axum::response::Response;
 use charliebot_compat::choices;
-use charliebot_compat::extract::{self, ValidatedJson};
+use charliebot_compat::extract::ValidatedJson;
 use charliebot_compat::responses;
 use charliebot_compat::routing::{get_only, post_only};
 use charliebot_services::FeatureContext;
@@ -94,16 +93,10 @@ async fn list_plans(
 }
 
 /// `POST /api/internal/plan/present`: the body, then the session check, then the registration.
-async fn plan_present(State(state): State<PlanRoutes>, request: Request<Body>) -> Response {
-  let (parts, stream) = request.into_parts();
-  let json = match extract::read_json(&parts.headers, stream).await {
-    Ok(json) => json,
-    Err(response) => return *response,
-  };
-  let ValidatedJson(model) = match ValidatedJson::<PresentRequest>::from_json(json) {
-    Ok(model) => model,
-    Err(response) => return *response,
-  };
+async fn plan_present(
+  State(state): State<PlanRoutes>,
+  ValidatedJson(model): ValidatedJson<PresentRequest>,
+) -> Response {
   if let Some(response) = require_session(&state.features, &model.session_id).await {
     return response;
   }
@@ -121,16 +114,10 @@ async fn plan_present(State(state): State<PlanRoutes>, request: Request<Body>) -
 }
 
 /// `POST /api/internal/plan/amend`: the body, then the session check, then the amendment.
-async fn plan_amend(State(state): State<PlanRoutes>, request: Request<Body>) -> Response {
-  let (parts, stream) = request.into_parts();
-  let json = match extract::read_json(&parts.headers, stream).await {
-    Ok(json) => json,
-    Err(response) => return *response,
-  };
-  let ValidatedJson(model) = match ValidatedJson::<AmendRequest>::from_json(json) {
-    Ok(model) => model,
-    Err(response) => return *response,
-  };
+async fn plan_amend(
+  State(state): State<PlanRoutes>,
+  ValidatedJson(model): ValidatedJson<AmendRequest>,
+) -> Response {
   if let Some(response) = require_session(&state.features, &model.session_id).await {
     return response;
   }
@@ -147,16 +134,10 @@ async fn plan_amend(State(state): State<PlanRoutes>, request: Request<Body>) -> 
 }
 
 /// `POST /api/internal/plan/approve`: the body, then the session check, then the approval.
-async fn plan_approve(State(state): State<PlanRoutes>, request: Request<Body>) -> Response {
-  let (parts, stream) = request.into_parts();
-  let json = match extract::read_json(&parts.headers, stream).await {
-    Ok(json) => json,
-    Err(response) => return *response,
-  };
-  let ValidatedJson(model) = match ValidatedJson::<ApproveRequest>::from_json(json) {
-    Ok(model) => model,
-    Err(response) => return *response,
-  };
+async fn plan_approve(
+  State(state): State<PlanRoutes>,
+  ValidatedJson(model): ValidatedJson<ApproveRequest>,
+) -> Response {
   if let Some(response) = require_session(&state.features, &model.session_id).await {
     return response;
   }
@@ -172,16 +153,10 @@ async fn plan_approve(State(state): State<PlanRoutes>, request: Request<Body>) -
 }
 
 /// `POST /api/internal/plan/close`: the body, then the session check, then the close.
-async fn plan_close(State(state): State<PlanRoutes>, request: Request<Body>) -> Response {
-  let (parts, stream) = request.into_parts();
-  let json = match extract::read_json(&parts.headers, stream).await {
-    Ok(json) => json,
-    Err(response) => return *response,
-  };
-  let ValidatedJson(model) = match ValidatedJson::<CloseRequest>::from_json(json) {
-    Ok(model) => model,
-    Err(response) => return *response,
-  };
+async fn plan_close(
+  State(state): State<PlanRoutes>,
+  ValidatedJson(model): ValidatedJson<CloseRequest>,
+) -> Response {
   if let Some(response) = require_session(&state.features, &model.session_id).await {
     return response;
   }

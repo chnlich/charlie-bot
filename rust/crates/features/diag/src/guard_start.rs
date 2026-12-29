@@ -6,9 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::Router;
-use axum::body::Body;
 use axum::extract::State;
-use axum::http::Request;
 use axum::response::Response;
 use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
@@ -121,17 +119,8 @@ pub fn matches(path: &str) -> bool {
 /// either way.
 async fn post_failure(
   State(route): State<Arc<GuardStartRoute>>,
-  request: Request<Body>,
+  ValidatedJson(report): ValidatedJson<FailureReport>,
 ) -> Response {
-  let (parts, stream) = request.into_parts();
-  let json = match extract::read_json(&parts.headers, stream).await {
-    Ok(json) => json,
-    Err(response) => return *response,
-  };
-  let ValidatedJson(report) = match ValidatedJson::<FailureReport>::from_json(json) {
-    Ok(report) => report,
-    Err(response) => return *response,
-  };
   let enabled = match route.features.config.get() {
     Ok(cfg) => cfg.server.enable_foreground_guard_alert,
     Err(error) => return responses::internal_error("RuntimeError", error.to_string()),

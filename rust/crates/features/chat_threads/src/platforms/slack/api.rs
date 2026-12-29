@@ -10,8 +10,9 @@ use crate::thread_entry::{self, ThreadAdapter, ThreadDetail, ThreadReplyError};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::Request;
+use axum::http::{HeaderMap, Request};
 use axum::response::Response;
+use charliebot_cli_common::channel_verb;
 use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
@@ -118,14 +119,19 @@ async fn reply(State(route): State<SessionRouteState>, request: Request<Body>) -
   answer(result)
 }
 
-async fn check_reply(State(route): State<SessionRouteState>, request: Request<Body>) -> Response {
+async fn check_reply(
+  State(route): State<SessionRouteState>,
+  headers: HeaderMap,
+  ValidatedJson(body): ValidatedJson<channel_verb::ReplyBody>,
+) -> Response {
   let handles = Arc::clone(&route.0);
   let features = Arc::clone(&handles.features);
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::lazy(Arc::clone(&handles.features)));
   channel_service::check_reply_response(
     &features,
-    request,
+    &headers,
+    body,
     "slack reply",
     move |session_id, text, thread, request_id| async move {
       thread_entry::check_reply_to_thread(
@@ -142,18 +148,11 @@ async fn check_reply(State(route): State<SessionRouteState>, request: Request<Bo
   .await
 }
 
-async fn ack(State(route): State<SessionRouteState>, request: Request<Body>) -> Response {
+async fn ack(
+  State(route): State<SessionRouteState>,
+  ValidatedJson(AckBody { session_id, message_ids, thread }): ValidatedJson<AckBody>,
+) -> Response {
   let handles = &route.0;
-  let (parts, stream) = request.into_parts();
-  let json = match extract::read_json(&parts.headers, stream).await {
-    Ok(json) => json,
-    Err(response) => return *response,
-  };
-  let ValidatedJson(AckBody { session_id, message_ids, thread }) =
-    match ValidatedJson::from_json(json) {
-      Ok(body) => body,
-      Err(response) => return *response,
-    };
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::lazy(Arc::clone(&handles.features)));
   answer(

@@ -96,13 +96,10 @@ pub async fn chain_items(
     }
   }
   newest_first.push(root);
-  let mut chain = newest_first
-    .into_iter()
-    .map(|item| Ok((millis_of(&item)?, item)))
-    .collect::<anyhow::Result<Vec<_>>>()?;
-  chain.reverse();
-  chain.sort_by_key(|(millis, _)| *millis);
-  Ok(chain.into_iter().map(|(_, item)| item).collect())
+  // Reversed first, so messages of one millisecond keep the chat's order.
+  newest_first.reverse();
+  newest_first.sort_by_key(|item| millis_of(item).ok());
+  Ok(newest_first)
 }
 
 /// Whether the chat `chat_id` is the bot's one-to-one chat with `operator`: no person but the operator has written in

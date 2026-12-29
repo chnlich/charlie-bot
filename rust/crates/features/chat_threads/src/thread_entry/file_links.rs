@@ -13,7 +13,8 @@ use crate::thread_base::{LinkAudience, ThreadAdapter, ThreadReplyError};
 /// Refuse the reply when `text` links a CharlieBot file-server URL that the place `address` names does not confine to
 /// the operator and the bot, a file-server link to a file that does not exist, or a retired or local path that thread
 /// readers cannot open (`assert_no_file_server_links`). The member read (`ThreadAdapter::link_audience`) runs once, and
-/// only when the text carries a file-server URL. The first refused link is answered with 422; the detail names the reason,
+/// only when the text carries a file-server URL. A null `address` is the operator's direct-message place before it opens:
+/// only the operator and the bot will read it. The first refused link is answered with 422; the detail names the reason,
 /// and the `charliebot publish` command that replaces the link when the file exists.
 pub async fn assert_no_file_server_links(
   adapter: &dyn ThreadAdapter,
@@ -26,7 +27,7 @@ pub async fn assert_no_file_server_links(
   // The operator's own direct-message place reads as operator-and-bot without a member read the platform may not
   // allow; every other place asks the adapter.
   let audience = if findings.iter().any(|finding| finding.form == FileLinkForm::Canonical) {
-    if adapter.is_operator_dm(address).await? {
+    if address.is_null() || adapter.is_operator_dm(address).await? {
       LinkAudience::OperatorAndBot
     } else {
       adapter.link_audience(address).await?
@@ -35,17 +36,6 @@ pub async fn assert_no_file_server_links(
     LinkAudience::OperatorAndBot
   };
   refuse_findings(&findings, &audience)
-}
-
-/// The same check for a reply whose operator-DM place is not open yet: the audience is the operator and the bot, so the
-/// check needs no address, and it runs before anything posts.
-pub(super) fn assert_operator_dm_links(
-  text: &str,
-  scan_context: &ScanContext,
-) -> Result<(), ThreadReplyError> {
-  let findings =
-    file_urls::scan_file_links(text, Some(scan_context)).map_err(ThreadReplyError::failure)?;
-  refuse_findings(&findings, &LinkAudience::OperatorAndBot)
 }
 
 /// Refuse the reply when a file-server link of `text` names a page that fails the page gate or that no cold read has

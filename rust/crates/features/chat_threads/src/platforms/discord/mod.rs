@@ -16,7 +16,6 @@ mod listener_platform;
 pub mod metadata;
 pub(crate) mod operator_dm;
 mod origin_keys;
-mod post_lookup;
 mod presence;
 pub mod thread_contract;
 

@@ -186,27 +186,17 @@ async fn an_operator_dm_place_does_not_wake_its_session_on_both_paths() {
     let root = home.manager("root", None).await;
     // The operator's direct-message place never wakes its session on its own: the platform's hook reads the place's
     // kind from the stored key.
-    listen(&home, "slack", "T_TEST-D_TEST-1700000000.000001", &root).await;
+    listen(&home, "slack", "dm-place", &root).await;
     assert_eq!(answer_on(&home, &web_turn(&root), direct).await, block(), "direct: {direct}");
     assert_eq!(answer_on(&home, &after_block(&root), direct).await, notice(), "direct: {direct}");
 
-    // A channel place of the same platform still wakes the session.
-    listen(&home, "slack", "T_TEST-C_TEST-1700000000.000001", &root).await;
-    assert_eq!(
-      answer_on(&home, &web_turn(&root), direct).await,
-      CheckResult::Pass,
-      "channel place, direct: {direct}"
-    );
-
-    // A platform with no listener hook counts every key, whatever its shape.
-    unlisten(&home, "slack", "T_TEST-C_TEST-1700000000.000001").await;
-    unlisten(&home, "slack", "T_TEST-D_TEST-1700000000.000001").await;
-    listen(&home, "discord", "T_TEST-D_TEST-1700000000.000001", &root).await;
-    assert_eq!(
-      answer_on(&home, &web_turn(&root), direct).await,
-      CheckResult::Pass,
-      "hookless platform, direct: {direct}"
-    );
+    // A channel place of the platform wakes the session, and so does any place of a platform with no listener hook.
+    for (platform, key) in [("slack", "channel-place"), ("discord", "dm-place")] {
+      listen(&home, platform, key, &root).await;
+      let answered = answer_on(&home, &web_turn(&root), direct).await;
+      assert_eq!(answered, CheckResult::Pass, "{platform}, direct: {direct}");
+      unlisten(&home, platform, key).await;
+    }
   }
 }
 

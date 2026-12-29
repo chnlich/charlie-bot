@@ -1,5 +1,7 @@
 //! Shared message data and id ordering for thread readers and entries.
 
+use anyhow::Context;
+use charliebot_store::metadata::UtcDateTime;
 use serde_json::Value;
 
 /// How a platform orders its message ids (`ThreadPlatform::id_key`).
@@ -93,6 +95,27 @@ pub struct ThreadMessage {
   /// The display name the platform's own message carries for its author, or None where the message carries none. A
   /// platform without one names the author by its lookup (`ThreadAdapter::sender_label`).
   pub author_name: Option<String>,
+}
+
+/// Whether `messages` hold a post of the bot, one that `is_own` names, with the text `text` made at or after
+/// `created_after`: how a retry finds a post on a platform whose posts carry no key. An empty `created_after` sets no
+/// bound.
+pub(crate) fn holds_post<'a>(
+  messages: impl Iterator<Item = &'a ThreadMessage>,
+  is_own: impl Fn(&ThreadMessage) -> bool,
+  text: &str,
+  created_after: &str,
+) -> anyhow::Result<bool> {
+  let created_after =
+    (!created_after.is_empty()).then(|| UtcDateTime::parse(created_after)).transpose()?;
+  for message in messages.filter(|message| is_own(message) && message.text == text) {
+    let created = message.created_at.as_deref().context("a thread message has no timestamp")?;
+    let created = UtcDateTime::parse(created)?;
+    if created_after.as_ref().is_none_or(|bound| created >= *bound) {
+      return Ok(true);
+    }
+  }
+  Ok(false)
 }
 
 /// The messages whose id sorts strictly above `read_point` under `id_key`. A None `read_point` passes every message

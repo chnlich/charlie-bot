@@ -16,8 +16,8 @@ use crate::listener::arrival::{self, Target, id_after};
 use crate::listener::catch_up_retry::Place;
 use crate::listener::clock;
 use crate::listener::listening_start;
-use crate::listener::operator_dm_place;
 use crate::listener::reopen;
+use crate::listener::sender_role::SenderRole;
 use crate::listener::session_place::HeldPlace;
 use crate::listener::skip_log::{self, Refusal};
 use crate::thread_base::{
@@ -142,7 +142,7 @@ pub async fn catch_up_target(
   let archived = archived_for_follow(features, &meta).await?;
   // An archived session's operator-DM place still reads its thread: the operator's unread messages reopen it below.
   // Every other place keeps the archived skip.
-  if archived && !operator_dm_place::is_operator_dm_place(adapter, origin).await? {
+  if archived && !adapter.is_operator_dm(&adapter.address_of(origin)).await? {
     return Ok(0);
   }
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
@@ -177,7 +177,8 @@ pub async fn catch_up_target(
   }
   if archived {
     // Only the operator's own messages reopen an archived session's DM place; anyone else's leaves it archived.
-    if !operator_dm_place::any_operator_message(features, platform.name, &unread)? {
+    let roles = unread.iter().map(|message| arrival::sender_role(features, platform, message));
+    if !roles.collect::<Result<Vec<_>, _>>()?.contains(&SenderRole::Operator) {
       return Ok(0);
     }
     let request_id = format!("{}-dm-catch-up:{session_id}", platform.name);

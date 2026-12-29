@@ -177,12 +177,6 @@ pub struct MessageReference {
   pub message_id: Option<String>,
 }
 
-/// A direct-message channel.
-#[derive(Debug, Clone, Deserialize)]
-pub struct DmChannel {
-  pub id: String,
-}
-
 /// The thread a message started, as the message object names it: its id and its newest message's id.
 #[derive(Debug, Clone, Deserialize)]
 pub struct StartedThread {
@@ -419,7 +413,7 @@ impl DiscordClient {
 
   /// POST /users/@me/channels: the direct-message channel with `recipient_id`. Discord answers the existing one when it
   /// is already open.
-  pub async fn create_dm(&self, recipient_id: &str) -> anyhow::Result<DmChannel> {
+  pub async fn create_dm(&self, recipient_id: &str) -> anyhow::Result<Channel> {
     let body = json!({"recipient_id": recipient_id});
     let answer = self.request_body(Method::POST, "/users/@me/channels", Some(body), &[]).await?;
     Ok(serde_json::from_value(answer)?)

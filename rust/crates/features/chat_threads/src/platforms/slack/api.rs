@@ -168,18 +168,7 @@ async fn execute_reply(
   session_id: &str,
   text: &str,
 ) -> Result<Value, ThreadReplyError> {
-  thread_entry::post_reply_to_thread(
-    adapter,
-    handles,
-    session_id,
-    text,
-    None,
-    None,
-    None,
-    &[],
-    None,
-  )
-  .await
+  crate::test_support::post_reply_with_request_id(adapter, handles, session_id, text, None).await
 }
 
 fn answer(result: Result<Value, ThreadReplyError>) -> Response {

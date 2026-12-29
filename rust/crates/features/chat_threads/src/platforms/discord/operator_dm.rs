@@ -90,13 +90,12 @@ fn session_roots(
   )
 }
 
-/// The newest of `roots` that is not newer than the message `id`.
-fn newest_root_at<'a>(roots: &[&'a String], id: &str) -> Option<&'a String> {
-  roots
-    .iter()
-    .copied()
-    .filter(|root| snowflake_key(root) <= snowflake_key(id))
-    .max_by_key(|root| snowflake_key(root))
+/// The roots of `roots` that are not newer than the message `id`, oldest first.
+fn roots_at<'a>(roots: &'a HashSet<String>, id: &str) -> Vec<&'a String> {
+  let mut older: Vec<&String> =
+    roots.iter().filter(|root| snowflake_key(root) <= snowflake_key(id)).collect();
+  older.sort_by_key(|root| snowflake_key(root));
+  older
 }
 
 /// The chain root of each message of `messages` (oldest first) that belongs to a chain of `roots`, the places `session`
@@ -113,7 +112,6 @@ fn assign_chains(
   let mut assigned: HashMap<String, String> =
     roots.iter().map(|root| (root.clone(), root.clone())).collect();
   let present: HashSet<&str> = messages.iter().map(|message| message.id.as_str()).collect();
-  let ordered: Vec<&String> = roots.iter().collect();
   // Each message of no chain whose replies lead up to a gone message, with that message's id.
   let mut orphaned: HashMap<&str, &str> = HashMap::new();
   for message in messages {
@@ -133,10 +131,9 @@ fn assign_chains(
       && let Some(poster) = own_post::posted_session(features, &DISCORD, &message.id)?
       && post_heirs::is_own(features, &poster, session)?
     {
-      let anchor = gone.unwrap_or(&message.id);
-      let older = ordered.iter().filter(|root| snowflake_key(root) <= snowflake_key(anchor));
-      if target.is_none() || older.count() == 1 {
-        root = newest_root_at(&ordered, anchor).cloned();
+      let older = roots_at(roots, gone.unwrap_or(&message.id));
+      if target.is_none() || older.len() == 1 {
+        root = older.last().map(|root| root.to_string());
       }
     }
     if let Some(root) = root {
@@ -162,10 +159,7 @@ async fn place_root_holding(
   if roots.contains(post) {
     return Ok(Some(post.to_string()));
   }
-  let mut older: Vec<&String> =
-    roots.iter().filter(|root| snowflake_key(root) <= snowflake_key(post)).collect();
-  older.sort_by_key(|root| snowflake_key(root));
-  match older.as_slice() {
+  match roots_at(&roots, post).as_slice() {
     [] => Ok(None),
     [only] => Ok(Some((*only).clone())),
     [oldest, ..] => {
@@ -222,10 +216,8 @@ pub(crate) async fn chain(
   channel: &str,
   root: &str,
 ) -> Result<Vec<Message>> {
-  let home = arrival::home_of(features)?;
-  let key = format!("{DM_GUILD}-{channel}-{root}");
-  let session =
-    listener_files::read_listener(&home, DISCORD.name, &key)?.map(|file| file.session_id);
+  let holder = arrival::resolve(features, &DISCORD, &origin(channel, root))?;
+  let session = holder.map(|target| target.session_id);
   let mut roots = match &session {
     Some(session) => session_roots(features, session, channel)?,
     None => HashSet::new(),
@@ -246,23 +238,6 @@ pub(crate) async fn chain(
       .filter(|message| assigned.get(&message.id).is_some_and(|held| held == root)),
   );
   Ok(chain)
-}
-
-/// The id a new post into the chain replies to: the newest message a person wrote in it, else its root.
-pub(crate) async fn answered_in(
-  client: &DiscordClient,
-  features: &FeatureContext,
-  channel: &str,
-  root: &str,
-) -> Result<String> {
-  let chain = chain(client, features, channel, root).await?;
-  Ok(
-    chain
-      .iter()
-      .rev()
-      .find(|message| !message.author.bot)
-      .map_or_else(|| root.to_string(), |message| message.id.clone()),
-  )
 }
 
 /// The operator and the direct-message channel with them. None when the config names no operator. A failed open is
@@ -305,58 +280,28 @@ pub(crate) async fn open(
       "discord.allowed_users names no operator to direct-message",
     ));
   };
-  let created = client
-    .create_direct_message(&channel, text, post_key, None, &user)
-    .await
-    .map_err(discord_failure)?;
-  let root_id = created["id"]
-    .as_str()
-    .ok_or_else(|| ThreadReplyError::failure("the Discord direct-message post names no id"))?
-    .to_string();
-  own_post::record_post(features, &DISCORD, &root_id, session_id).await?;
+  let sent = client.create_direct_message(&channel, text, post_key, None, &user).await;
+  let sent = sent.map_err(discord_failure)?;
+  let root_id = own_post::record_created(features, &DISCORD, &sent, "id", session_id).await?;
   Ok(OperatorDm { origin: origin(&channel, &root_id), root_id })
 }
 
-/// Posts `text` into the chain `address` names, as a reply to the message it answers, and records it as
-/// `session_id`'s post.
+/// Posts `text` into the chain of `root` in `channel`, as a reply to the newest message a person wrote in the chain, else
+/// to its root. Returns the created message.
 pub(crate) async fn post(
   client: &DiscordClient,
   features: &FeatureContext,
-  address: &Value,
+  channel: &str,
+  root: &str,
   text: &str,
   post_key: &str,
-  session_id: &str,
-) -> Result<()> {
-  let field = |name: &str| {
-    address
-      .get(name)
-      .and_then(Value::as_str)
-      .with_context(|| format!("the DM address names no {name}"))
-  };
-  let (channel, root) = (field(PARENT_CHANNEL_ID)?, field(THREAD_ID)?);
+) -> Result<Value> {
   let config = features.config.get()?;
   let user = operator(&config).context("discord.allowed_users names no operator")?;
-  let answered = answered_in(client, features, channel, root).await?;
-  let created =
-    client.create_direct_message(channel, text, post_key, Some(&answered), user).await?;
-  let posted = created["id"].as_str().context("the created Discord message names no id")?;
-  own_post::record_post(features, &DISCORD, posted, session_id).await?;
-  Ok(())
-}
-
-/// The messages of the thread `origin` names, oldest first: a DM place's reply chain, else the thread's listing.
-pub(crate) async fn listing(
-  client: &DiscordClient,
-  features: &FeatureContext,
-  origin: &Value,
-) -> Result<Vec<Message>> {
-  let field = |name: &str| {
-    origin.get(name).and_then(Value::as_str).with_context(|| format!("the origin names no {name}"))
-  };
-  if is_dm(origin) {
-    return chain(client, features, field(PARENT_CHANNEL_ID)?, field(THREAD_ID)?).await;
-  }
-  client.all_messages(field(THREAD_ID)?).await
+  let chain = chain(client, features, channel, root).await?;
+  let newest = chain.iter().rev().find(|message| !message.author.bot);
+  let answered = newest.map_or(root, |message| message.id.as_str());
+  client.create_direct_message(channel, text, post_key, Some(answered), user).await
 }
 
 /// The messages of `thread` among which an already made post is looked for. A DM chain holds the answers to several

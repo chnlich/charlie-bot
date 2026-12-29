@@ -82,7 +82,7 @@ impl Bot {
     let chat_id = operator_dm::api_chat_id(&origin.chat_id);
     let directory = self.read_directory(&client, chat_id, allowed).await?;
     let adapter = Arc::new(FeishuThreadAdapter::new(self.clone()));
-    let thread_messages = adapter.conversation(&origin).await.map_err(api_failure)?;
+    let thread_messages = adapter.conversation(&session.origin).await.map_err(api_failure)?;
     for message in &thread_messages {
       require_thread_message_group(message, chat_id)?;
     }

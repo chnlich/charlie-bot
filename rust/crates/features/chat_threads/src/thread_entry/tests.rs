@@ -42,6 +42,7 @@ use crate::listener::place::ListenerPlace;
 use crate::listener::sender_role::SenderRole;
 use crate::listener::{arrival, attach};
 use crate::session_line::LinkForm;
+use crate::test_support::post_reply_with_request_id;
 use crate::thread_base::{ThreadReplyError, batch_delay_seconds};
 use charliebot_core::config::{
   CallClass, CallTarget, PoolBilling, PoolConfig, PoolMember, RoutingConfig,

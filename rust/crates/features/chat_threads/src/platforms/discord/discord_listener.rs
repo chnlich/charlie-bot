@@ -9,10 +9,11 @@ use crate::listener::own_post;
 use crate::listener::sender_role::SenderRole;
 use crate::listener_connection::{Backoff, INITIAL_BACKOFF, socket_options};
 use crate::summon::{self, DISCORD_NAMESPACE};
-use crate::thread_base::{DmSummon, OperatorDm};
+use crate::thread_base::OperatorDm;
 use crate::thread_entry::{
   self, Summon, ThreadAdapter, ThreadMessage, ThreadPlatform, ThreadReplyError,
 };
+use crate::thread_message::holds_post;
 use anyhow::Context;
 use charliebot_compat::http_client;
 use charliebot_compat::ws_client::{self, CloseFrame, Message as WsMessage, Receiver, Sender};
@@ -37,7 +38,6 @@ use crate::platforms::discord::listener_intake::{self, thread_message};
 use crate::platforms::discord::metadata::DiscordOrigin;
 use crate::platforms::discord::operator_dm;
 use crate::platforms::discord::origin_keys::{CHANNEL_ID, GUILD_ID, PARENT_CHANNEL_ID, THREAD_ID};
-use crate::platforms::discord::post_lookup;
 use crate::platforms::discord::presence;
 pub use crate::platforms::discord::thread_contract::{
   DISCORD, FOLLOW_TRIGGER_PREFIX, MAX_POST_CHARS, READ_COMMAND, REPLY_COMMAND,
@@ -182,7 +182,13 @@ impl DiscordThreadAdapter {
 
   /// The messages of the thread `origin` names, oldest first: a DM place's reply chain, else the thread's listing.
   pub(crate) async fn listing(&self, origin: &Value) -> anyhow::Result<Vec<Message>> {
-    operator_dm::listing(self.client().await?, &self.bot.handles.features, origin).await
+    let client = self.client().await?;
+    let thread = str_field(origin, THREAD_ID)?;
+    if operator_dm::is_dm(origin) {
+      let channel = str_field(origin, PARENT_CHANNEL_ID)?;
+      return operator_dm::chain(client, &self.bot.handles.features, channel, thread).await;
+    }
+    client.all_messages(thread).await
   }
 
   /// The thread's starter message, read from the parent channel. A thread started from a parent-channel message keeps
@@ -216,17 +222,17 @@ impl ThreadAdapter for DiscordThreadAdapter {
   ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
       let thread = str_field(address, THREAD_ID)?;
-      if operator_dm::is_dm(address) {
-        let (client, features) = (self.client().await?, &self.bot.handles.features);
-        return operator_dm::post(client, features, address, text, post_key, session_id).await;
-      }
-      own_post::record_post(&self.bot.handles.features, &DISCORD, &nonce_of(post_key), session_id)
-        .await?;
-      let client = self.client().await?;
-      ensure_thread(client, address).await?;
-      let created = client.create_message_with_post_key(thread, text, post_key).await?;
-      let posted = created["id"].as_str().context("the created Discord message names no id")?;
-      own_post::record_post(&self.bot.handles.features, &DISCORD, posted, session_id).await?;
+      let features = &self.bot.handles.features;
+      let created = if operator_dm::is_dm(address) {
+        let channel = str_field(address, PARENT_CHANNEL_ID)?;
+        operator_dm::post(self.client().await?, features, channel, thread, text, post_key).await?
+      } else {
+        own_post::record_post(features, &DISCORD, &nonce_of(post_key), session_id).await?;
+        let client = self.client().await?;
+        ensure_thread(client, address).await?;
+        client.create_message_with_post_key(thread, text, post_key).await?
+      };
+      own_post::record_created(features, &DISCORD, &created, "id", session_id).await?;
       Ok(())
     })
   }
@@ -271,7 +277,8 @@ impl ThreadAdapter for DiscordThreadAdapter {
         Some(messages) => messages.to_vec(),
         None => self.listing(address).await?.iter().map(thread_message).collect(),
       };
-      post_lookup::holds_post(address, &thread, bot_user_id, text, created_after)
+      let is_own = |message: &ThreadMessage| message.user.as_deref() == Some(bot_user_id);
+      holds_post(operator_dm::candidate_posts(address, &thread), is_own, text, created_after)
     })
   }
 
@@ -374,24 +381,8 @@ impl ThreadAdapter for DiscordThreadAdapter {
     })
   }
 
-  fn dm_summon<'a>(
-    &'a self,
-    origin: &'a Value,
-    message_id: &'a str,
-  ) -> BoxFuture<'a, Result<DmSummon, ThreadReplyError>> {
-    Box::pin(async move {
-      let origin = origin_of(origin).map_err(ThreadReplyError::failure)?;
-      Ok(DmSummon {
-        session_id: summon_session_id(&origin.guild_id, &origin.thread_id),
-        block: json!({
-          (GUILD_ID): origin.guild_id,
-          (PARENT_CHANNEL_ID): origin.parent_channel_id,
-          (CHANNEL_ID): origin.parent_channel_id,
-          (THREAD_ID): origin.thread_id,
-          (MENTION_ID): message_id,
-        }),
-      })
-    })
+  fn dm_session_id(&self, origin: &Value) -> Result<String, ThreadReplyError> {
+    Ok(summon_session_id(str_field(origin, GUILD_ID)?, str_field(origin, THREAD_ID)?))
   }
 
   fn is_operator_dm<'a>(
@@ -475,8 +466,8 @@ pub async fn handle_message_create(
       return Ok(None);
     }
     let adapter = listener_adapter(handles, client.as_ref().clone());
-    if let Some(taken) = listener_intake::accept_dm(&adapter, handles, &client, message).await? {
-      return Ok(taken);
+    if adapter.is_operator_dm(&operator_dm::origin(channel_id, message_id)).await? {
+      return listener_intake::accept_dm(&adapter, handles, &client, message, channel_id).await;
     }
     if mentioned {
       client

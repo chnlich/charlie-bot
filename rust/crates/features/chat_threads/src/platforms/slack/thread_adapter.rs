@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use crate::listener::policy::is_new_message_subtype;
 use crate::summon::{self, SLACK_NAMESPACE};
 use crate::thread_base::{
-  DmSummon, LinkAudience, OperatorDm, ThreadAdapter, ThreadPlatform, ThreadReplyError,
+  LinkAudience, OperatorDm, ThreadAdapter, ThreadPlatform, ThreadReplyError,
 };
 use crate::thread_entry::ThreadMessage;
 use anyhow::{Context, Result};
@@ -40,16 +40,16 @@ pub(crate) struct SlackThreadAdapter {
   features: Arc<FeatureContext>,
   client: Mutex<Option<Arc<SlackClient>>>,
   // The operator's user id and direct-message channel, resolved once per adapter (`operator_dm`).
-  operator_dm: Mutex<Option<(String, String)>>,
+  operator_dm: tokio::sync::Mutex<Option<(String, String)>>,
 }
 
 impl SlackThreadAdapter {
   pub(crate) fn lazy(features: Arc<FeatureContext>) -> Self {
-    Self { features, client: Mutex::new(None), operator_dm: Mutex::new(None) }
+    Self { features, client: Mutex::new(None), operator_dm: Default::default() }
   }
 
   pub(crate) fn with_client(features: Arc<FeatureContext>, client: Arc<SlackClient>) -> Self {
-    Self { features, client: Mutex::new(Some(client)), operator_dm: Mutex::new(None) }
+    Self { features, client: Mutex::new(Some(client)), operator_dm: Default::default() }
   }
 
   fn client(&self) -> Result<Arc<SlackClient>> {
@@ -60,32 +60,23 @@ impl SlackThreadAdapter {
     Ok(Arc::clone(client.as_ref().expect("the Slack adapter client is initialized")))
   }
 
-  /// The operator's Slack user id and the id of the direct-message channel the bot shares with them, resolved once
-  /// per adapter: `conversations.open` answers the existing channel, so the read creates nothing. The first
+  /// The id of the direct-message channel the bot shares with the operator, resolved once per adapter:
+  /// `conversations.open` answers the existing channel, so the read creates nothing. The first
   /// `slack.allowed_user_ids` entry is the host owner. None when the config names no operator.
-  async fn operator_dm(&self) -> Result<Option<(String, String)>, ThreadReplyError> {
+  async fn operator_dm(&self) -> Result<Option<String>, ThreadReplyError> {
     let config = self.features.config.get().map_err(ThreadReplyError::failure)?;
-    let Some(operator) = config.section::<SlackConfig>(NAME).allowed_user_ids.first().cloned()
-    else {
+    let Some(operator) = config.section::<SlackConfig>(NAME).allowed_user_ids.first() else {
       return Ok(None);
     };
+    let mut slot = self.operator_dm.lock().await;
+    if let Some((cached, channel)) = slot.as_ref()
+      && cached == operator
     {
-      let slot = self.operator_dm.lock().expect("the Slack adapter DM slot is never poisoned");
-      if let Some((cached, channel)) = slot.as_ref()
-        && cached == &operator
-      {
-        return Ok(Some((operator, channel.clone())));
-      }
+      return Ok(Some(channel.clone()));
     }
-    let channel = self
-      .client()
-      .map_err(ThreadReplyError::failure)?
-      .open_dm(&operator)
-      .await
-      .map_err(ThreadReplyError::failure)?;
-    *self.operator_dm.lock().expect("the Slack adapter DM slot is never poisoned") =
-      Some((operator.clone(), channel.clone()));
-    Ok(Some((operator, channel)))
+    let channel = self.client()?.open_dm(operator).await?;
+    *slot = Some((operator.clone(), channel.clone()));
+    Ok(Some(channel))
   }
 }
 
@@ -313,7 +304,7 @@ impl ThreadAdapter for SlackThreadAdapter {
     session_id: &'a str,
   ) -> BoxFuture<'a, Result<Option<OperatorDm>, ThreadReplyError>> {
     Box::pin(async move {
-      let Some((_, channel)) = self.operator_dm().await? else {
+      let Some(channel) = self.operator_dm().await? else {
         return Err(ThreadReplyError::failure(
           "slack.allowed_user_ids names no operator to direct-message",
         ));
@@ -325,10 +316,7 @@ impl ThreadAdapter for SlackThreadAdapter {
         .get("team_id")
         .and_then(Value::as_str)
         .ok_or_else(|| ThreadReplyError::failure("the Slack bot identity names no team_id"))?;
-      let payload = client
-        .post_marked_top_level(&channel, text, post_key, session_id)
-        .await
-        .map_err(ThreadReplyError::failure)?;
+      let payload = client.post_message(&channel, text, None, post_key, session_id).await?;
       let root_id = payload
         .get("ts")
         .or_else(|| payload.pointer("/message/ts"))
@@ -346,23 +334,10 @@ impl ThreadAdapter for SlackThreadAdapter {
     })
   }
 
-  fn dm_summon<'a>(
-    &'a self,
-    origin: &'a Value,
-    message_id: &'a str,
-  ) -> BoxFuture<'a, Result<DmSummon, ThreadReplyError>> {
-    Box::pin(async move {
-      let channel = object_text(origin, "channel_id");
-      let thread_ts = object_text(origin, STORED_THREAD_TS);
-      Ok(DmSummon {
-        session_id: summon_session_id(object_text(origin, "team_id"), channel, thread_ts),
-        block: json!({
-          "channel_id": channel,
-          (STORED_THREAD_TS): thread_ts,
-          (SLACK.mention_key): message_id,
-        }),
-      })
-    })
+  fn dm_session_id(&self, origin: &Value) -> Result<String, ThreadReplyError> {
+    let [team, channel, thread_ts] =
+      ["team_id", "channel_id", STORED_THREAD_TS].map(|name| object_text(origin, name));
+    Ok(summon_session_id(team, channel, thread_ts))
   }
 
   /// Whether `address` names the operator's direct-message channel: a `D`-prefixed channel id is compared with the
@@ -377,7 +352,7 @@ impl ThreadAdapter for SlackThreadAdapter {
       if !channel.starts_with('D') {
         return Ok(false);
       }
-      Ok(self.operator_dm().await?.is_some_and(|(_, dm)| dm == channel))
+      Ok(self.operator_dm().await?.is_some_and(|dm| dm == channel))
     })
   }
 

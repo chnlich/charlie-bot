@@ -16,8 +16,7 @@ use crate::listener::catch_up_retry::{self, CatchUpRetry};
 use crate::listener::clock;
 use crate::listener::live;
 use crate::listener::mention;
-use crate::listener::operator_dm as dm_flow;
-use crate::listener::operator_dm_unreceived::answer_unreceived;
+use crate::listener::operator_dm_unreceived::accept_direct;
 use crate::listener::own_thread;
 use crate::listener::place::split_key;
 use crate::listener::reopen;
@@ -141,40 +140,22 @@ pub async fn accept_gateway_message(
   Ok(Some(taken.map_or(target.session_id, |(session_id, _)| session_id)))
 }
 
-/// Takes one of the operator's messages in the operator DM: it lands in the session whose place its chain is,
-/// reopening an archived one, and otherwise takes the shared no-receiver path. None when the message is from another
-/// direct-message channel; else the session that took it.
+/// Takes one of the operator's messages in the operator DM, whose channel is `channel`: the place it belongs to is the
+/// chain its replies lead up to. Returns the session that took it.
 pub(crate) async fn accept_dm(
   adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
   client: &DiscordClient,
   value: &Value,
-) -> anyhow::Result<Option<Option<String>>> {
-  let field = |name: &str| {
-    value
-      .get(name)
-      .and_then(Value::as_str)
-      .with_context(|| format!("the gateway message has no {name}"))
-  };
-  let channel = field(CHANNEL_ID)?;
-  if !adapter.is_operator_dm(&operator_dm::origin(channel, field("id")?)).await? {
-    return Ok(None);
-  }
+  channel: &str,
+) -> anyhow::Result<Option<String>> {
   let message: Message =
     serde_json::from_value(value.clone()).context("the gateway message does not parse")?;
-  let thread = gateway_message(value)?;
-  let features = &handles.features;
-  let root = operator_dm::root_of(client, features, channel, &message)
+  let root = operator_dm::root_of(client, &handles.features, channel, &message)
     .await
     .context("resolve the place of a Discord direct message")?;
   let origin = operator_dm::origin(channel, &root);
-  let Some(target) = arrival::resolve(features, &DISCORD, &origin)? else {
-    return Ok(Some(answer_unreceived(adapter, handles, &origin, &thread).await?));
-  };
-  if dm_flow::takes_reopen(adapter, features, &target, &origin, &thread).await? {
-    return Ok(Some(dm_flow::land_reopened(adapter, handles, &target, &origin, &thread).await?));
-  }
-  Ok(Some(backfill::accept_arrival(adapter, handles, &origin, &thread, None).await?))
+  Ok(accept_direct(adapter, handles, &origin, &gateway_message(value)?).await?)
 }
 
 /// Log the refusal of a gateway message that is not a new message, at the listened place its channel names: the

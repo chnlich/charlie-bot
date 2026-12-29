@@ -1,21 +1,21 @@
-//! The no-receiver path of an operator message in the operator DM that resolves to no listened place
-//! (`answer_unreceived`). It ends in one of three ways: the message completes a pending direct-message start, a new
-//! thread session takes an answer to a bot message, or the thread is told that no session received the message.
+//! The operator's messages in the operator DM (`accept_direct`), and the no-receiver path of one that resolves to no
+//! listened place (`answer_unreceived`). That path ends in one of three ways: the message completes a pending
+//! direct-message start, a new thread session takes an answer to a bot message, or the thread is told that no session
+//! received the message.
 
 use std::sync::Arc;
 
 use charliebot_services::FeatureContext;
 use charliebot_session_api::Handles;
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::listener::arrival::Target;
-use crate::listener::backfill;
-use crate::listener::operator_dm::{dm_label, land_reopened, register, takes_reopen};
-use crate::listener::operator_dm_place::{is_operator_dm_place, is_operator_message};
+use crate::listener::arrival;
+use crate::listener::live;
+use crate::listener::operator_dm::{dm_label, register};
 use crate::listener::post_heirs;
-use crate::listener::sender_role::SenderRole;
+use crate::listener::sender_role::{BOT_NAME, SenderRole};
 use crate::session_lock::session_lock_for;
-use crate::thread_base::{OperatorDm, ThreadAdapter, ThreadReplyError, arm_follow_trigger};
+use crate::thread_base::{OperatorDm, ThreadAdapter, ThreadReplyError};
 use crate::thread_entry::{self, Summon};
 use crate::thread_message::ThreadMessage;
 
@@ -71,6 +71,20 @@ fn has_chinese(text: &str) -> bool {
   text.chars().any(|c| matches!(c, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'))
 }
 
+/// Take one operator message of the operator DM's place `origin`: the session that listens to the place hears it as any
+/// live message, and one that no session listens to takes the no-receiver path. Returns the session that took it.
+pub async fn accept_direct(
+  adapter: &Arc<dyn ThreadAdapter>,
+  handles: &Arc<Handles>,
+  origin: &Value,
+  message: &ThreadMessage,
+) -> Result<Option<String>, ThreadReplyError> {
+  if arrival::resolve(&handles.features, adapter.platform(), origin)?.is_none() {
+    return answer_unreceived(adapter, handles, origin, message).await;
+  }
+  live::accept_live(adapter, handles, origin, message).await
+}
+
 /// The no-receiver path. A thread whose root is a session's post belongs to that session's pending DM start: the
 /// registration completes and the message lands. An answer in a thread a bot message started goes to a new thread
 /// session, or, when that start fails, gets the line that says so. A message that answers no bot message gets the line
@@ -85,13 +99,12 @@ pub async fn answer_unreceived(
 ) -> Result<Option<String>, ThreadReplyError> {
   let features = &handles.features;
   let platform = adapter.platform();
-  if !is_operator_message(features, platform.name, message)? {
-    return Ok(None);
-  }
-  if !is_operator_dm_place(adapter, origin).await? {
-    return Ok(None);
-  }
   let address = adapter.address_of(origin);
+  if arrival::sender_role(features, platform, message)? != SenderRole::Operator
+    || !adapter.is_operator_dm(&address).await?
+  {
+    return Ok(None);
+  }
   let post_key = format!("{}-unreceived:{}", platform.name, message.id);
   let config = features.config.get().map_err(ThreadReplyError::failure)?;
   let mut messages = match adapter.read_thread(origin, &config).await {
@@ -107,9 +120,9 @@ pub async fn answer_unreceived(
     let guard = session_lock_for(&session_id).lock_owned().await;
     messages = adapter.read_thread(origin, &config).await.map_err(ThreadReplyError::failure)?;
     if let Some((dm, session_id)) = pending_dm(adapter, features, origin, &messages).await? {
-      let target = register(handles, platform, &session_id, &dm).await?;
+      register(handles, platform, &session_id, &dm).await?;
       drop(guard);
-      return take_pending(adapter, handles, &target, origin, message).await;
+      return live::accept_live(adapter, handles, origin, message).await;
     }
   }
   let root = root_of(adapter, origin, &messages);
@@ -172,7 +185,16 @@ async fn start_session(
   message: &ThreadMessage,
 ) -> Result<String, ThreadReplyError> {
   let platform = adapter.platform();
-  let summon = adapter.dm_summon(origin, &message.id).await?;
+  let session_id = adapter.dm_session_id(origin)?;
+  let mut fields = adapter.address_of(origin);
+  fields[platform.mention_key] = json!(message.id);
+  fields[BOT_NAME] = json!(adapter.bot_name().await?);
+  // A summon block names no topic, which the address of a Feishu chain can.
+  let block = platform.block_keys.iter().filter_map(|key| {
+    let value = fields.get(*key).filter(|value| !value.is_null())?;
+    Some((key.to_string(), value.clone()))
+  });
+  let block = Value::Object(block.collect());
   let sender_session = adapter.own_post_session(root)?.filter(|id| !id.is_empty());
   let content = format!(
     "{}\n\n{}",
@@ -184,10 +206,10 @@ async fn start_session(
     adapter,
     handles,
     Summon {
-      session_id: &summon.session_id,
+      session_id: &session_id,
       label: &dm_label(platform.display_name),
       origin,
-      block: &summon.block,
+      block: &block,
       content: &content,
       user: message.user.as_deref(),
       sender: &sender,
@@ -219,27 +241,4 @@ async fn pending_dm(
     return Ok(None);
   }
   Ok(Some((OperatorDm { origin: origin.clone(), root_id: root.id.clone() }, session_id)))
-}
-
-/// Land `message` into the place `target` of a DM start just completed for the reply command, with the same take a
-/// resolved arrival gets. The session answers when the message stored.
-async fn take_pending(
-  adapter: &Arc<dyn ThreadAdapter>,
-  handles: &Arc<Handles>,
-  target: &Target,
-  origin: &Value,
-  message: &ThreadMessage,
-) -> Result<Option<String>, ThreadReplyError> {
-  let features = &handles.features;
-  let platform = adapter.platform();
-  let session_id = target.session_id.as_str();
-  if takes_reopen(adapter, features, target, origin, message).await? {
-    return land_reopened(adapter, handles, target, origin, message).await;
-  }
-  if backfill::land_taken(adapter, features, target, origin, message, None).await?.is_some() {
-    let log_fields = adapter.log_fields(&adapter.address_of(origin));
-    arm_follow_trigger(platform, handles, session_id, &log_fields).await?;
-    return Ok(Some(session_id.to_string()));
-  }
-  Ok(None)
 }

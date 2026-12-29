@@ -18,7 +18,7 @@ use charliebot_store::{ChatEvent, control_events};
 use serde_json::{Map, Value, json};
 
 use crate::listener::catch_up_hold;
-use crate::listener::place::ListenerPlace;
+use crate::listener::place::{ListenerPlace, listener_hook};
 use crate::listener::post_heirs;
 use crate::listener::sender_role::{BOT_NAME, SENDER_ROLE, SenderRole};
 use crate::listener::skip_log::{self, Refusal};
@@ -31,7 +31,7 @@ pub fn home_of(features: &FeatureContext) -> Result<PathBuf, ThreadReplyError> {
 }
 
 /// The listener file key and the read-point key of the thread `origin` names on `platform`.
-fn thread_place(
+pub(crate) fn thread_place(
   platform: &ThreadPlatform,
   origin: &Value,
 ) -> Result<(String, String), ThreadReplyError> {
@@ -426,7 +426,7 @@ pub async fn store_messages(
 
 /// The role of `message`'s sender on `platform`: `bot` for a bot's post, `operator` for the operator's own message, and
 /// `other` for any other person's message, which a message with no sender also is.
-fn sender_role(
+pub(crate) fn sender_role(
   features: &FeatureContext,
   platform: &ThreadPlatform,
   message: &ThreadMessage,
@@ -437,15 +437,7 @@ fn sender_role(
   let Some(user) = message.user.as_deref() else {
     return Ok(SenderRole::Other);
   };
-  let hook = features
-    .hooks
-    .listener_platforms()
-    .find(|(name, _)| *name == platform.name)
-    .map(|(_, hook)| hook)
-    .ok_or_else(|| {
-      ThreadReplyError::failure(format!("no {} listener hook is registered", platform.name))
-    })?;
-  Ok(SenderRole::of(false, hook.is_operator(user)?))
+  Ok(SenderRole::of(false, listener_hook(features, platform.name)?.is_operator(user)?))
 }
 
 /// The key of a listener arrival's platform block that names how the message arrived: `mention` for a message that

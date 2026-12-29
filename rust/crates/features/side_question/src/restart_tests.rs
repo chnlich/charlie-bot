@@ -3,6 +3,7 @@
 
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
@@ -325,7 +326,7 @@ impl CodexHome {
     self.tasks.features.store.append_chat_event("s", event).await.unwrap();
   }
 
-  fn rollout(&self, minutes: i64) -> std::path::PathBuf {
+  fn rollout(&self, minutes: i64) -> PathBuf {
     let usage = json!({"input_tokens": 100, "cached_input_tokens": 0, "output_tokens": 1});
     let rows = [
       json!({"type": "turn_context", "payload": {"model": "gpt-6.3-astra"}}),

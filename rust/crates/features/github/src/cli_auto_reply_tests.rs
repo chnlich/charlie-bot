@@ -2,7 +2,8 @@
 //! which owns its environment, against a loopback server.
 
 use std::ffi::OsString;
-use std::process::Command;
+use std::path::Path;
+use std::process::{Command, Output};
 
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::test_support::LoopbackServer;
@@ -52,11 +53,7 @@ fn a_verdict_registers_a_card_and_sends_nothing() {
   }
 }
 
-fn run_command(
-  home: &std::path::Path,
-  args: &str,
-  replies: &[Value],
-) -> (std::process::Output, LoopbackServer) {
+fn run_command(home: &Path, args: &str, replies: &[Value]) -> (Output, LoopbackServer) {
   let server = LoopbackServer::start(
     replies.iter().map(|reply| (200, reply.to_string().into_bytes())).collect(),
   );

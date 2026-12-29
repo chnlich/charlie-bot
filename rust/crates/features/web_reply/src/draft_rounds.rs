@@ -14,7 +14,7 @@ use charliebot_store::CompactValue;
 use charliebot_tasks::cold_read;
 use serde_json::{Value, json};
 
-use crate::cold_read_record;
+use crate::cold_read_record::{self, CheckRecord};
 use crate::reply_history;
 use crate::reply_rounds::{self, Round};
 use crate::reply_shared::{DRAFT_SHA256, WebReplyError, require_session};
@@ -54,7 +54,7 @@ pub(crate) async fn record_check(
   cold_read_record::record(
     features,
     session_id,
-    cold_read_record::CheckRecord::with_findings(
+    CheckRecord::with_findings(
       cold_read::DRAFT,
       backend,
       Some(answer),

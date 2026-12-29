@@ -296,7 +296,8 @@ fn test_busy_disk_after_preflight_holds_the_stop() {
   write_server_log(&world, "x talk_relay_opened\nx talk_relay_closed\n");
   let run = world.switch_forward(world.live[0].id(), &drain_line("run-rate"), ":");
   assert_eq!(run.code, 0, "{}", world.report(&run));
-  assert_eq!(fs::read_to_string(world.root().join("disk-samples")).unwrap().trim(), "3");
+  // The sample after the wait's read pass is the last one.
+  assert_eq!(fs::read_to_string(world.root().join("disk-samples")).unwrap().trim(), "4");
 }
 
 #[test]
@@ -381,6 +382,7 @@ fn test_pressure_after_the_second_read_waits_and_reads_the_runs_again() {
   world.disk_stub = pressure_after_the_read(
     r#"mkdir -p "$GAP_DIR" && cp "$GAP_RECORD" "$GAP_DIR/metadata.json"; set_pressure 10"#,
   );
+  world.disk_stub.push_str("prewarm_checkpoints() { log \"read pass ${1:-first}\"; }\n");
   let launch = format!("{}\n{}\n", resume_line("run-first"), resume_line("run-gap"));
 
   let run = world.switch_forward_with_disk_run("run-gap", &gap_record, &launch);
@@ -388,9 +390,10 @@ fn test_pressure_after_the_second_read_waits_and_reads_the_runs_again() {
   assert_eq!(run.code, 0, "{}", world.report(&run));
   let log = world.switch_logs_text();
   let held = log.find("io pressure some avg60 30 after the live runs were read").expect("the hold");
+  let read = log.find("read pass again").expect("the read pass after the wait");
   let added = log.find("re-scan added live run run-gap").expect("the second read");
   let stop = log.find("stopping the old server").expect("the stop");
-  assert!(held < added && added < stop, "{log}");
+  assert!(held < read && read < added && added < stop, "{log}");
   let runs = fs::read_to_string(world.logs.join("switch_test.runs")).expect("the runs file");
   let recorded: Vec<&str> = runs.lines().filter_map(|line| line.split('\t').nth(2)).collect();
   assert_eq!(recorded, ["run-first", "run-gap"], "{log}");

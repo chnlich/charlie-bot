@@ -2,8 +2,9 @@
 GATE_PID=""
 PREWARM_PID=""
 PREWARM_OUT=""
-# The longest the repeated passes after a cut read group may take together.
+# The longest the repeated passes (after a cut read group or a disk wait) may take together, and what is left of it.
 PREWARM_REPEAT_S=300
+PREWARM_REPEAT_LEFT=""
 stop_background() {
   [ -z "$GATE_PID" ] || kill "$GATE_PID" 2> /dev/null
   if [ -n "$PREWARM_PID" ]; then
@@ -30,16 +31,29 @@ prewarm_start() {
   PREWARM_PID=$!
 }
 
-# prewarm_checkpoints: waits for the prewarm before the old server stops, and starts it when nothing has. Exit 3 says
-# that a read group was cut at its time bound, so its files may still be cold: the prewarm runs again while the old
-# server still serves, until no group is cut. PREWARM_REPEAT_S bounds the repeated passes, and a group still cut then
-# refuses the switch. A back run never repeats. Any other timeout or failure changes only the boot's time.
+# prewarm_checkpoints [again]: waits for the prewarm before the old server stops, and starts it when nothing has. Exit 3
+# says that a read group was cut at its time bound, so its files may still be cold: the prewarm runs again while the old
+# server still serves, until no group is cut. With `again` the first pass here is already a repeated one.
+# PREWARM_REPEAT_S bounds the time of all repeated passes of the switch, and a switch that uses it up refuses. A back run
+# never repeats. Any other timeout or failure changes only the boot's time.
 prewarm_checkpoints() {
-  local out rc left="" repeat_end=""
+  local out rc again=${1:-} left start
   while :; do
+    left=""
+    if [ -n "$again" ]; then
+      [ -n "$PREWARM_REPEAT_LEFT" ] || PREWARM_REPEAT_LEFT=$PREWARM_REPEAT_S
+      left=$PREWARM_REPEAT_LEFT
+      if [ "$left" -le 0 ]; then
+        # The follower reads a disk refusal only beside this `stayed busy` line.
+        log "the root disk stayed busy for ${PREWARM_REPEAT_S}s of repeated prewarm passes"
+        fail "disk check failed before the stop"
+      fi
+    fi
+    start=$SECONDS
     prewarm_start "$left"
     rc=0
     wait "$PREWARM_PID" || rc=$?
+    [ -z "$again" ] || PREWARM_REPEAT_LEFT=$((PREWARM_REPEAT_LEFT - (SECONDS - start)))
     out="$(<"$PREWARM_OUT")"
     rm -f "$PREWARM_OUT"
     PREWARM_PID=""
@@ -53,25 +67,35 @@ prewarm_checkpoints() {
         [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ] || return 0
         ;;
       124)
-        # Only the total deadline refuses the stop. A shorter pass timeout still lets it proceed.
-        if [ -z "$repeat_end" ] || (( SECONDS < repeat_end )); then
+        # Only the total bound refuses the stop. A shorter pass timeout still lets it proceed.
+        if [ -z "$again" ] || (( PREWARM_REPEAT_LEFT > 0 )); then
           log "prewarm checkpoints: no finish within ${PREWARM_WAIT_S}s; the switch goes on"
           return
         fi
+        # The next turn refuses.
+        again=1
+        continue
         ;;
       *)
         log "prewarm checkpoints: exit $rc, the switch goes on: $out"
         return
         ;;
     esac
-    [ -n "$repeat_end" ] || repeat_end=$((SECONDS + PREWARM_REPEAT_S))
-    left=$((repeat_end - SECONDS))
-    if [ "$left" -le 0 ]; then
-      # The follower reads a disk refusal only beside this `stayed busy` line.
-      log "the root disk stayed busy for ${PREWARM_REPEAT_S}s of repeated prewarm passes; a read group is still cut"
-      fail "disk check failed before the stop"
-    fi
+    again=1
     log "prewarm checkpoints: a read group was cut; reading again while the old server serves"
+  done
+}
+
+# read_again_after_waits: the files of the last read pass leave the page cache during a disk wait, so after one the read
+# groups run again and a new last sample follows them, until a sample passes without waiting. The waits keep their
+# shared bound. A back run never waits, so it never reads again.
+read_again_after_waits() {
+  while [ "$DISK_WAITED" = 1 ]; do
+    refuse_at_disk_bound
+    log "the stop waited for the root disk; reading again while the old server serves"
+    prewarm_checkpoints again
+    DISK_WAITED=0
+    wait_for_quiet_disk before-stop || fail "disk check failed before the stop"
   done
 }
 
@@ -81,7 +105,8 @@ start_background_checks() {
   prewarm_start
   if [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ]; then
     start_disk_bound
-    wait_for_quiet_disk &
+    # Exit 3: the gate passed after it had waited.
+    (wait_for_quiet_disk || exit 1; [ "$DISK_WAITED" = 0 ] || exit 3) &
     GATE_PID=$!
   fi
 }
@@ -120,10 +145,17 @@ check_release_configs() {
 }
 
 wait_for_disk_gate() {
+  local rc=0
   if [ -n "$GATE_PID" ]; then
-    wait "$GATE_PID" \
-      || fail "the root disk read stayed above ${DISK_QUIET_MB} MB/s within ${DISK_WAIT_S}s;" \
-        "the heaviest readers are the lines above"
+    wait "$GATE_PID" || rc=$?
+    case "$rc" in
+      0) ;;
+      3) DISK_WAITED=1 ;;
+      *)
+        fail "the root disk read stayed above ${DISK_QUIET_MB} MB/s within ${DISK_WAIT_S}s;" \
+          "the heaviest readers are the lines above"
+        ;;
+    esac
     GATE_PID=""
   fi
 }

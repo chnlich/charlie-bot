@@ -6,6 +6,8 @@ DISK_WAIT_S="${CHARLIEBOT_SWITCH_DISK_WAIT_S:-900}"
 DISK_PRESSURE_LIMIT=25
 # The SECONDS value that ends every disk wait of this switch (start_disk_bound).
 DISK_WAIT_END=""
+# 1 once a disk wait has held the switch since the last read pass of the prewarm (read_again_after_waits).
+DISK_WAITED=0
 DISK_SAMPLE_S="${CHARLIEBOT_SWITCH_DISK_SAMPLE_S:-10}"
 DISK_REPORT_TOP="${CHARLIEBOT_SWITCH_DISK_REPORT_TOP:-10}"
 DISKSTATS="${CHARLIEBOT_SWITCH_DISKSTATS:-/proc/diskstats}"
@@ -273,17 +275,23 @@ report_disk_timeout() {
 # as before the stop and returns 0, so the caller reads the live runs again. It ends the switch once the bound is used
 # up, also when each wait passes and the reading after the next read is high again.
 wait_again_before_stop() {
-  local pressure dir
+  local pressure
   pressure="$(io_pressure_some_avg60)" || fail "cannot read some avg60 from $PROC_ROOT/pressure/io"
   [ "$pressure" -ge "$DISK_PRESSURE_LIMIT" ] || return 1
   log "io pressure some avg60 $pressure after the live runs were read; the stop waits for the root disk again"
-  if [ "$SECONDS" -ge "$DISK_WAIT_END" ]; then
-    dir="$(mktemp -d)" || fail "cannot make a work directory for the disk preflight"
-    report_disk_timeout "$dir"
-    rm -rf "$dir"
-    fail "disk check failed before the stop"
-  fi
+  refuse_at_disk_bound
   wait_for_quiet_disk before-stop || fail "disk check failed before the stop"
+  DISK_WAITED=1
+}
+
+# refuse_at_disk_bound: ends the switch once the shared bound of the disk waits is used up.
+refuse_at_disk_bound() {
+  local dir
+  [ "$SECONDS" -ge "$DISK_WAIT_END" ] || return 0
+  dir="$(mktemp -d)" || fail "cannot make a work directory for the disk preflight"
+  report_disk_timeout "$dir"
+  rm -rf "$dir"
+  fail "disk check failed before the stop"
 }
 
 # With before-stop, also require some avg60 below DISK_PRESSURE_LIMIT. A low read rate can hide stalled I/O.
@@ -320,6 +328,7 @@ wait_for_quiet_disk() {
       rm -rf "$dir"
       return 0
     fi
+    DISK_WAITED=1
     if [ -z "$detail" ]; then detail=", above ${DISK_QUIET_MB} MB/s"; fi
     log "waiting for the root disk: ${rate} MB/s read over ${DISK_SAMPLE_S}s${detail};" \
       "up to ${DISK_WAIT_S}s"

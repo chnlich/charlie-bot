@@ -1,9 +1,10 @@
 //! The startup reconcile of task-tree nodes and the let-go step at shutdown. The retry of a node
 //! whose pass or end landing failed is `recovery/retry.rs`.
 //!
-//! The walk runs before the port opens. A node pass runs its steps in this order: an interrupted
-//! prompt edit lands its fact; stop requests win; a launched run that is still alive re-attaches. A
-//! dead run is returned to the launch steps, which run after the port opens (`recovery/launch.rs`):
+//! The walk runs before the port opens. It first finishes the listener moves that a server death cut
+//! (`recovery/unfinished_moves.rs`), before anything can claim an input. A node pass runs its steps
+//! in this order: an interrupted prompt edit lands its fact; stop requests win; a launched run that
+//! is still alive re-attaches. A dead run is returned to the launch steps, which run after the port opens (`recovery/launch.rs`):
 //! they drain the dead runs, replay the follow-ups of terminal runs (a run whose backend or model
 //! does not resolve closes failed here, `resume_refusal`), recover undelivered reports, dispatch
 //! pending inputs, and start the held runs that a restart left (`adopt_held_runs`). The boot marker
@@ -26,7 +27,6 @@ use charliebot_services::StartupStop;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::hooks::ReattachHold;
 use charliebot_services::sequence::{SequenceController, StoreSequenceTree};
-use charliebot_store::ScannedLiveFacts;
 use charliebot_store::boot_proof::{BootProof, SkipProofRow, SkipProofSource};
 use charliebot_store::metadata::{SessionMetadata, TaskType, UtcDateTime};
 use charliebot_store::run_records::{RunKind, RunOutcomeKind, RunRecord};
@@ -247,12 +247,13 @@ pub mod prewarm;
 mod replay;
 mod retry;
 mod shared;
+mod unfinished_moves;
 
 pub use replay::replay_followups;
 use replay::{reattach_hold, resume_run_checked};
 use shared::{
   NodePassTimer, PassSteps, SessionTimer, StepTotals, blocking_batch, controller_for_sequence,
-  reconcile_node_until_stopped,
+  reconcile_node_until_stopped, scan_node,
 };
 pub use shared::{PassCounters, sequence_tree};
 
@@ -366,8 +367,8 @@ enum WalkEntry {
 /// improve controller takes over its running loops.
 ///
 /// A pass that runs to its end logs `task_tree_recovery_phases`, the milliseconds of each phase in
-/// run order: the sequence controllers' reconcile, the session listing, the skip checks, the
-/// absence proofs, the fact scans with their seals and the node passes; the whole-log reads and
+/// run order: the move repair, the sequence controllers' reconcile, the session listing, the skip
+/// checks, the absence proofs, the fact scans with their seals and the node passes; the whole-log reads and
 /// run-record reads the node passes made. The launch steps log their own phases after the port
 /// opens (`task_tree_launch_phases`), the report recipients' scans among them. Three fields split
 /// the node passes by step ([`StepTotals`]): `node_pass_step_ms`, `node_pass_step_file_reads` and
@@ -419,14 +420,29 @@ pub(crate) async fn walk_task_tree(
     return Ok(PassEnd::Done(counters));
   }
   let started_at = UtcDateTime::now();
+  // The last pass's skip verdicts, each valid only while its node's log and metadata keep the
+  // identities it recorded.
+  let skip_proof = Arc::new(BootProof::read(&cfg.charliebot_home));
+  // The skip checks may serve their lifecycle verdicts from the proof, so the pass opens before
+  // the first state read. The run listings are held from the same point on, so a node's runs are
+  // read once for the move repair, its skip check and its pass.
+  features.store.begin_boot_lifecycle_pass(skip_proof.lifecycle_rows());
+  let _run_lists = features.store.hold_all_run_lists();
+  // The move repair comes before the sequence controllers, whose takeovers can claim an input.
+  let mut repair_scans = unfinished_moves::repair_unfinished_moves(
+    features,
+    adapter,
+    session_dirs_of(&sessions_dir)?,
+    Arc::clone(&skip_proof),
+    &stop,
+  )
+  .await?;
+  let move_repair_ms = phase_ms();
   let marker = read_boot_recovery_marker(&cfg.charliebot_home)?;
   let marker_text = marker.as_ref().map(|marker| marker.pass_started_at.to_isoformat_text());
   adapter.replace_refused_nodes(
     marker.as_ref().map_or_else(BTreeSet::new, |marker| marker.refused_sessions.clone()),
   );
-  // The last pass's skip verdicts, each valid only while its node's log and metadata keep the
-  // identities it recorded.
-  let skip_proof = BootProof::read(&cfg.charliebot_home);
   let mut proven_skips: Vec<SkipProofRow> = Vec::new();
 
   let tree = sequence_tree(features, adapter)?;
@@ -438,19 +454,10 @@ pub(crate) async fn walk_task_tree(
   }
   let sequence_reconcile_ms = phase_ms();
 
-  let mut session_dirs = std::fs::read_dir(&sessions_dir)
-    .with_context(|| format!("listing {}", sessions_dir.display()))?
-    .map(|entry| entry.map(|entry| entry.path()))
-    .collect::<io::Result<Vec<PathBuf>>>()
-    .with_context(|| format!("listing {}", sessions_dir.display()))?;
-  session_dirs.sort();
+  // Listed again: the controllers can create sessions.
+  let session_dirs = session_dirs_of(&sessions_dir)?;
   let listing_ms = phase_ms();
   tracing::info!(target: "charliebot_tasks", sessions = session_dirs.len(), "task_tree_recovery_walk_started");
-  // The skip checks may serve their lifecycle verdicts from the proof, so the pass opens before
-  // them. The run listings are held from the first check on, so a kept node's runs are read once
-  // for its check and its pass.
-  features.store.begin_boot_lifecycle_pass(skip_proof.lifecycle_rows());
-  let _run_lists = features.store.hold_all_run_lists();
   // The skip checks only read, and no node pass has run yet, so the checks run in parallel and
   // their verdicts are applied in the walk's order. A check reads one session's files, so its
   // error fails that session alone.
@@ -537,10 +544,16 @@ pub(crate) async fn walk_task_tree(
   // appended to after its scan is read by its own pass; a run-record write drops its session's held
   // listing. The largest logs start first, so the phase ends close to its total work spread across
   // the threads.
+  // A node the move repair scanned is not scanned again; a scan of a log that has grown since seals
+  // nothing, and that node's pass reads its files itself.
   let pass_nodes: Vec<(String, bool)> = candidates
     .iter()
     .zip(&no_nodes)
-    .map(|(candidate, no_node)| (candidate.session_id.clone(), matches!(no_node, Ok(false))))
+    .map(|(candidate, no_node)| {
+      let takes_scan =
+        !repair_scans.contains_key(&candidate.session_id) && matches!(no_node, Ok(false));
+      (candidate.session_id.clone(), takes_scan)
+    })
     .collect();
   let scan_features = Arc::clone(features);
   let (_, scans) = blocking_batch(
@@ -565,6 +578,7 @@ pub(crate) async fn walk_task_tree(
   let mut fact_scan_checkpoint_bytes = 0u64;
   let candidate_scan_pairs = candidates.iter().zip(scans);
   for (candidate, scan) in candidate_scan_pairs {
+    let scan = repair_scans.remove(&candidate.session_id).map(|done| Ok(Some(done))).or(scan);
     let sealed = scan.map(|scan| match scan? {
       Some(scan) => {
         fact_scan_bytes += scan.read_bytes();
@@ -641,6 +655,7 @@ pub(crate) async fn walk_task_tree(
     step_totals.texts();
   tracing::info!(
     target: "charliebot_tasks",
+    move_repair_ms,
     sequence_reconcile_ms,
     listing_ms,
     skip_checks_ms,
@@ -673,10 +688,15 @@ pub(crate) async fn walk_task_tree(
   }))
 }
 
-/// What a kept node's pass starts from: its run listing and its live log's facts.
-fn scan_node(store: &Store, session_id: &str) -> Result<Option<ScannedLiveFacts>, StoreError> {
-  store.list_run_records_sync(session_id)?;
-  store.scan_live_facts(session_id)
+/// Every entry of the sessions directory, in name order.
+fn session_dirs_of(sessions_dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
+  let mut session_dirs = std::fs::read_dir(sessions_dir)
+    .with_context(|| format!("listing {}", sessions_dir.display()))?
+    .map(|entry| entry.map(|entry| entry.path()))
+    .collect::<io::Result<Vec<PathBuf>>>()
+    .with_context(|| format!("listing {}", sessions_dir.display()))?;
+  session_dirs.sort();
+  Ok(session_dirs)
 }
 
 /// The skip check of one session directory: whether it holds a node, and whether the boot marker or

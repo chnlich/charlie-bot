@@ -170,7 +170,7 @@ present_missing=$(kit_missing_sources "$present_bin/kit" "$present_repo") \
   || die "the kit of commit $present_commit sources files that it does not hold:"$'\n'"$present_missing"
 echo 'ok: the kit of the present commit holds each file that its scripts source'
 
-# The same kit holds each file that its JavaScript imports or requires by a quoted relative path. The three directories
+# The same kit holds each file that its JavaScript imports or requires by a quoted relative path. The two directories
 # excluded below import web/tests/ files, which the kit does not carry: no round runs them from the kit.
 js_missing=
 while IFS=: read -r script line specifier; do
@@ -178,7 +178,7 @@ while IFS=: read -r script line specifier; do
   target=$(dirname -- "$script")/${specifier%[\'\"]}
   [[ -f $target || -f $target.js ]] || js_missing+="${script#"$present_bin/kit/"}:$line: $specifier"$'\n'
 done < <(grep -rnoE --include='*.js' --include='*.mjs' --include='*.cjs' \
-  --exclude-dir=talk-score --exclude-dir=talk-page --exclude-dir=new-since-visit-replay \
+  --exclude-dir=talk-score --exclude-dir=talk-page \
   "(^import |^(import|export) .* from |^\} from |require\(|import\()[[:space:]]*['\"]\.\.?/[^'\"]*['\"]" "$present_bin/kit")
 [[ -z $js_missing ]] \
   || die "the kit of commit $present_commit imports files that it does not hold:"$'\n'"$js_missing"

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{Query, State};
-use axum::http::Request;
+use axum::http::{HeaderMap, Request};
 use axum::response::Response;
 use charliebot_compat::choices;
 use charliebot_compat::extract::{self, QueryParam, ValidatedJson};
@@ -38,18 +38,10 @@ use crate::task_conditions_rounds;
 /// `POST /api/internal/web/reply`: records the body's text as the session's web reply.
 pub async fn post_reply(
   State(features): State<Arc<FeatureContext>>,
-  request: Request<Body>,
+  headers: HeaderMap,
+  ValidatedJson(model): ValidatedJson<ReplyBody>,
 ) -> Response {
-  let (parts, stream) = request.into_parts();
-  let json = match extract::read_json(&parts.headers, stream).await {
-    Ok(json) => json,
-    Err(response) => return *response,
-  };
-  let ValidatedJson(model) = match ValidatedJson::<ReplyBody>::from_json(json) {
-    Ok(model) => model,
-    Err(response) => return *response,
-  };
-  let identity = match caller::resolve_caller(&parts.headers, &features) {
+  let identity = match caller::resolve_caller(&headers, &features) {
     Ok(identity) => identity,
     Err(response) => return response,
   };
@@ -92,17 +84,8 @@ pub async fn get_dialog(
 /// `POST /api/internal/web/status`: stores the items the body's JSON text names and answers the stored status.
 pub async fn post_status(
   State(features): State<Arc<FeatureContext>>,
-  request: Request<Body>,
+  ValidatedJson(model): ValidatedJson<SessionTextBody>,
 ) -> Response {
-  let (parts, stream) = request.into_parts();
-  let json = match extract::read_json(&parts.headers, stream).await {
-    Ok(json) => json,
-    Err(response) => return *response,
-  };
-  let ValidatedJson(model) = match ValidatedJson::<SessionTextBody>::from_json(json) {
-    Ok(model) => model,
-    Err(response) => return *response,
-  };
   answer(status::set_status(&features, &model.session_id, &model.text).await)
 }
 
@@ -110,58 +93,31 @@ pub async fn post_status(
 /// it.
 pub async fn post_status_confirm(
   State(features): State<Arc<FeatureContext>>,
-  request: Request<Body>,
+  ValidatedJson(model): ValidatedJson<SessionIdBody>,
 ) -> Response {
-  let (parts, stream) = request.into_parts();
-  let json = match extract::read_json(&parts.headers, stream).await {
-    Ok(json) => json,
-    Err(response) => return *response,
-  };
-  let ValidatedJson(model) = match ValidatedJson::<SessionIdBody>::from_json(json) {
-    Ok(model) => model,
-    Err(response) => return *response,
-  };
   answer(status::confirm_status(&features, &model.session_id).await)
 }
 
 /// `POST /api/internal/web/status/unread`: returns the waiting items that have no matching cold-read event.
 pub async fn post_status_unread(
   State(features): State<Arc<FeatureContext>>,
-  request: Request<Body>,
+  ValidatedJson(model): ValidatedJson<SessionTextBody>,
 ) -> Response {
-  let (parts, stream) = request.into_parts();
-  let json = match extract::read_json(&parts.headers, stream).await {
-    Ok(json) => json,
-    Err(response) => return *response,
-  };
-  let ValidatedJson(model) = match ValidatedJson::<SessionTextBody>::from_json(json) {
-    Ok(model) => model,
-    Err(response) => return *response,
-  };
   answer(status::unread_waiting(&features, &model.session_id, &model.text).await)
 }
 
 /// `POST /api/internal/web/draft/unread`: returns whether a draft card whose body is the text still needs a cold read.
 pub async fn post_draft_unread(
   State(features): State<Arc<FeatureContext>>,
-  request: Request<Body>,
+  ValidatedJson(model): ValidatedJson<SessionTextBody>,
 ) -> Response {
-  let (parts, stream) = request.into_parts();
-  let json = match extract::read_json(&parts.headers, stream).await {
-    Ok(json) => json,
-    Err(response) => return *response,
-  };
-  let ValidatedJson(model) = match ValidatedJson::<SessionTextBody>::from_json(json) {
-    Ok(model) => model,
-    Err(response) => return *response,
-  };
   answer(draft_rounds::unread(&features, &model.session_id, &model.text).await)
 }
 
 /// The body of `POST /api/internal/task-conditions/round`: the calling session's id and the spec file's absolute path.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TaskConditionsRoundBody {
+pub(crate) struct TaskConditionsRoundBody {
   session_id: String,
   target: String,
 }
@@ -169,18 +125,10 @@ struct TaskConditionsRoundBody {
 /// `POST /api/internal/task-conditions/round`: whether the spec file's submission is read, or posts with its findings.
 pub async fn post_task_conditions_round(
   State(features): State<Arc<FeatureContext>>,
-  request: Request<Body>,
+  headers: HeaderMap,
+  ValidatedJson(model): ValidatedJson<TaskConditionsRoundBody>,
 ) -> Response {
-  let (parts, stream) = request.into_parts();
-  let json = match extract::read_json(&parts.headers, stream).await {
-    Ok(json) => json,
-    Err(response) => return *response,
-  };
-  let ValidatedJson(model) = match ValidatedJson::<TaskConditionsRoundBody>::from_json(json) {
-    Ok(model) => model,
-    Err(response) => return *response,
-  };
-  let identity = match caller::resolve_caller(&parts.headers, &features) {
+  let identity = match caller::resolve_caller(&headers, &features) {
     Ok(identity) => identity,
     Err(response) => return response,
   };
@@ -191,18 +139,10 @@ pub async fn post_task_conditions_round(
 /// Return wording findings while the reply can still be held.
 pub async fn post_reply_unread(
   State(features): State<Arc<FeatureContext>>,
-  request: Request<Body>,
+  headers: HeaderMap,
+  ValidatedJson(model): ValidatedJson<SessionTextBody>,
 ) -> Response {
-  let (parts, stream) = request.into_parts();
-  let json = match extract::read_json(&parts.headers, stream).await {
-    Ok(json) => json,
-    Err(response) => return *response,
-  };
-  let ValidatedJson(model) = match ValidatedJson::<SessionTextBody>::from_json(json) {
-    Ok(model) => model,
-    Err(response) => return *response,
-  };
-  let identity = match caller::resolve_caller(&parts.headers, &features) {
+  let identity = match caller::resolve_caller(&headers, &features) {
     Ok(identity) => identity,
     Err(response) => return response,
   };
@@ -299,7 +239,7 @@ choices!(RecordedName = cold_read::RECORDED_NAMES);
 /// posting the text past the language check, and whether the reach read answered `digest`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ReplyBody {
+pub(crate) struct ReplyBody {
   session_id: String,
   text: String,
   keep_language: Option<String>,
@@ -311,7 +251,7 @@ struct ReplyBody {
 /// a text.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SessionTextBody {
+pub(crate) struct SessionTextBody {
   session_id: String,
   text: String,
 }
@@ -319,7 +259,7 @@ struct SessionTextBody {
 /// The body of `POST /api/internal/web/status/confirm`: the calling session's id.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SessionIdBody {
+pub(crate) struct SessionIdBody {
   session_id: String,
 }
 

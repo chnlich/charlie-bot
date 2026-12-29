@@ -1253,18 +1253,10 @@ async fn send_message(
 /// names. An over-limit message is refused before any lookup.
 async fn session_message(
   State(runtime): State<Arc<TaskRuntime>>,
-  request: axum::http::Request<Body>,
+  headers: HeaderMap,
+  ValidatedJson(request): ValidatedJson<SessionMessageRequest>,
 ) -> Response {
   let features = Arc::clone(&runtime.features);
-  let (parts, stream) = request.into_parts();
-  let json = match extract::read_json(&parts.headers, stream).await {
-    Ok(json) => json,
-    Err(response) => return *response,
-  };
-  let ValidatedJson(request) = match ValidatedJson::<SessionMessageRequest>::from_json(json) {
-    Ok(request) => request,
-    Err(response) => return *response,
-  };
   let weighted_chars = text_length::weighted_length(&request.content);
   if weighted_chars > MAX_AGENT_MESSAGE_WEIGHTED_CHARS {
     tracing::info!(
@@ -1282,7 +1274,7 @@ async fn session_message(
     );
     return responses::json(StatusCode::UNPROCESSABLE_ENTITY, &json!({ "detail": detail }));
   }
-  let identity = match caller::resolve_caller(&parts.headers, &features) {
+  let identity = match caller::resolve_caller(&headers, &features) {
     Ok(caller) => caller,
     Err(response) => return response,
   };

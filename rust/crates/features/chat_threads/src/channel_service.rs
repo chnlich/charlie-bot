@@ -7,11 +7,9 @@ use std::future::Future;
 use std::marker::PhantomData;
 use std::sync::Mutex;
 
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use charliebot_cli_common::channel_verb::ReplyBody;
-use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
 use charliebot_services::service_task::cancel_and_wait;
@@ -134,14 +132,15 @@ pub fn reply_response(result: Result<Value, ThreadReplyError>) -> Response {
   }
 }
 
-/// The answer of a channel's reply route: reads and validates the body as [`ReplyBody`], resolves the caller's
+/// The answer of a channel's reply route: takes the validated [`ReplyBody`], resolves the caller's
 /// reply context under `verb`, calls `post` with `(session_id, text, thread, request_id, run_started_at,
 /// agent_session)` (the last is the calling agent's own session, None for another caller), and answers through
 /// [`reply_response`]. The Discord and Feishu reply routes share this request flow and answer shape, so the handler
 /// body lives here.
 pub async fn post_reply_response<F, Fut>(
   features: &FeatureContext,
-  request: Request<Body>,
+  headers: &HeaderMap,
+  ReplyBody { session_id, text, thread }: ReplyBody,
   verb: &str,
   post: F,
 ) -> Response
@@ -149,16 +148,7 @@ where
   F: FnOnce(String, String, Option<String>, Option<String>, Option<String>, Option<String>) -> Fut,
   Fut: Future<Output = Result<Value, ThreadReplyError>>,
 {
-  let (parts, stream) = request.into_parts();
-  let json = match extract::read_json(&parts.headers, stream).await {
-    Ok(json) => json,
-    Err(response) => return *response,
-  };
-  let ValidatedJson(ReplyBody { session_id, text, thread }) = match ValidatedJson::from_json(json) {
-    Ok(body) => body,
-    Err(response) => return *response,
-  };
-  let identity = match caller::resolve_caller(&parts.headers, features) {
+  let identity = match caller::resolve_caller(headers, features) {
     Ok(identity) => identity,
     Err(response) => return response,
   };
@@ -175,7 +165,8 @@ where
 /// read is required before the reply is sent.
 pub async fn check_reply_response<F, Fut>(
   features: &FeatureContext,
-  request: Request<Body>,
+  headers: &HeaderMap,
+  ReplyBody { session_id, text, thread }: ReplyBody,
   verb: &str,
   check: F,
 ) -> Response
@@ -183,16 +174,7 @@ where
   F: FnOnce(String, String, Option<String>, Option<String>) -> Fut,
   Fut: Future<Output = Result<Value, ThreadReplyError>>,
 {
-  let (parts, stream) = request.into_parts();
-  let json = match extract::read_json(&parts.headers, stream).await {
-    Ok(json) => json,
-    Err(response) => return *response,
-  };
-  let ValidatedJson(ReplyBody { session_id, text, thread }) = match ValidatedJson::from_json(json) {
-    Ok(body) => body,
-    Err(response) => return *response,
-  };
-  let identity = match caller::resolve_caller(&parts.headers, features) {
+  let identity = match caller::resolve_caller(headers, features) {
     Ok(identity) => identity,
     Err(response) => return response,
   };
@@ -203,25 +185,8 @@ where
   reply_response(check(session_id, text, thread, request_id).await)
 }
 
-/// The check route's request model: the request carries no fields.
+/// The check route's request model: the request carries no fields. The Discord and Feishu routes mount the same check
+/// over their own bot, so the model lives here.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CheckBody {}
-
-/// The answer of a channel's check route: the request's body must carry no fields, then `check`'s result answers
-/// through [`reply_response`]. The Discord and Feishu routes mount the same check over their own bot, so the body model
-/// and the handler body live here.
-pub async fn check_response(
-  request: Request<Body>,
-  check: impl Future<Output = Result<Value, ThreadReplyError>>,
-) -> Response {
-  let (parts, stream) = request.into_parts();
-  let json = match extract::read_json(&parts.headers, stream).await {
-    Ok(json) => json,
-    Err(response) => return *response,
-  };
-  if let Err(response) = ValidatedJson::<CheckBody>::from_json(json) {
-    return *response;
-  }
-  reply_response(check.await)
-}
+pub struct CheckBody {}

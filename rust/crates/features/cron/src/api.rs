@@ -84,17 +84,8 @@ async fn list_tasks(State(features): State<Arc<FeatureContext>>) -> Response {
 async fn create_task(
   State(features): State<Arc<FeatureContext>>,
   caller: CallerIdentity,
-  request: Request<Body>,
+  ValidatedJson(create): ValidatedJson<CreateBody>,
 ) -> Response {
-  let (parts, body) = request.into_parts();
-  let json = match extract::read_json(&parts.headers, body).await {
-    Ok(json) => json,
-    Err(response) => return *response,
-  };
-  let ValidatedJson(create) = match ValidatedJson::<CreateBody>::from_json(json) {
-    Ok(create) => create,
-    Err(response) => return *response,
-  };
   let name = create.name.clone();
   if let Err(error) = validate_name(&name) {
     return responses::http_exception_with_detail(StatusCode::BAD_REQUEST, &error);

@@ -4,13 +4,14 @@
 
 use std::sync::Arc;
 
-use crate::channel_service::{self, reply_response};
+use crate::channel_service::{self, CheckBody, reply_response};
 use axum::Router;
-use axum::body::Body;
 use axum::extract::State;
-use axum::http::Request;
+use axum::http::HeaderMap;
 use axum::response::Response;
-use charliebot_cli_common::channel_verb::{READ_LIMIT_DEFAULT, READ_LIMIT_MAX, READ_LIMIT_MIN};
+use charliebot_cli_common::channel_verb::{
+  READ_LIMIT_DEFAULT, READ_LIMIT_MAX, READ_LIMIT_MIN, ReplyBody,
+};
 use charliebot_compat::extract::{ValidatedJson, between_non_null};
 use charliebot_compat::routing::post_only;
 use charliebot_session_api::Handles;
@@ -59,13 +60,18 @@ pub fn matches(path: &str) -> bool {
   matches!(path, REPLY_PATH | REPLY_CHECK_PATH | READ_PATH | CHECK_PATH)
 }
 
-async fn check_reply(State(bot): State<Bot>, request: Request<Body>) -> Response {
+async fn check_reply(
+  State(bot): State<Bot>,
+  headers: HeaderMap,
+  ValidatedJson(body): ValidatedJson<ReplyBody>,
+) -> Response {
   let features = Arc::clone(&bot.handles.features);
   let adapter = bot.adapter();
   let handles = Arc::clone(&bot.handles);
   channel_service::check_reply_response(
     &features,
-    request,
+    &headers,
+    body,
     "discord reply",
     move |session_id, text, thread, request_id| async move {
       crate::thread_entry::check_reply_to_thread(
@@ -83,11 +89,16 @@ async fn check_reply(State(bot): State<Bot>, request: Request<Body>) -> Response
 }
 
 /// `POST /api/internal/discord/reply`: checks the thread is fresh, then posts the text to it.
-async fn post_reply(State(bot): State<Bot>, request: Request<Body>) -> Response {
+async fn post_reply(
+  State(bot): State<Bot>,
+  headers: HeaderMap,
+  ValidatedJson(body): ValidatedJson<ReplyBody>,
+) -> Response {
   let features = Arc::clone(&bot.handles.features);
   channel_service::post_reply_response(
     &features,
-    request,
+    &headers,
+    body,
     "discord reply",
     move |session_id, text, thread, request_id, run_started_at, agent_session| async move {
       bot
@@ -125,6 +136,6 @@ async fn post_read(
 }
 
 /// `POST /api/internal/discord/check`: the bot token's setup.
-async fn post_check(State(bot): State<Bot>, request: Request<Body>) -> Response {
-  channel_service::check_response(request, bot.check_setup()).await
+async fn post_check(State(bot): State<Bot>, _: ValidatedJson<CheckBody>) -> Response {
+  reply_response(bot.check_setup().await)
 }

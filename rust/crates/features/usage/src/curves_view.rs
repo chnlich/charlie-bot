@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use jiff::civil::{Time, Weekday};
+use jiff::civil::Weekday;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, Zoned};
 use serde_json::{Value, json};
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use charliebot_core::instance_zone::zone;
 
 use crate::count::Count;
-use crate::curves::{Curve, Curves, Point, RANGES};
+use crate::curves::{Curve, Curves, HOUR_SECONDS, Point, RANGES};
 use crate::first_screen::compact_usd;
 use crate::page_rows::compact;
 
@@ -46,12 +46,9 @@ fn range_context(
   for (index, pair) in edges.windows(2).enumerate() {
     let (from, to) = (&pair[0], &pair[1]);
     let day = from.strftime("%a %b %-d").to_string();
-    let partial = index + 1 == curve.points.len();
     labels.push(if daily {
-      if index == 0 && from.time() != Time::MIN {
-        format!("{day}, from {}", clock(from))
-      } else if partial {
-        format!("{day}, to {}", clock(to))
+      if index + 1 == curve.points.len() {
+        format!("{day}, so far (to {})", clock(to))
       } else {
         day
       }
@@ -74,13 +71,26 @@ fn range_context(
       }
       format!("{day}, {hours}")
     });
+    if daily {
+      if from.weekday() == Weekday::Monday {
+        ticks.push(json!([index, from.strftime("%b %-d").to_string()]));
+      }
+      continue;
+    }
+    // A tick marks a round wall hour at its place between the points, which each stand at their bucket's start.
+    let into_hour = i64::from(from.minute()) * 60 + i64::from(from.second());
+    let lead = (HOUR_SECONDS - into_hour) % HOUR_SECONDS;
+    let place = index as f64 + lead as f64 / HOUR_SECONDS as f64;
+    if place > (curve.points.len() - 1) as f64 {
+      continue;
+    }
+    let mark = at(from.timestamp().as_second() + lead)?;
     let tick = match key {
-      "day" => (from.hour() % 6 == 0).then(|| clock(from)),
-      "week" => (from.hour() == 0).then(|| from.strftime("%a %-d").to_string()),
-      _ => (from.weekday() == Weekday::Monday).then(|| from.strftime("%b %-d").to_string()),
+      "day" => (mark.hour() % 6 == 0).then(|| clock(&mark)),
+      _ => (mark.hour() == 0).then(|| mark.strftime("%a %-d").to_string()),
     };
     if let Some(tick) = tick {
-      ticks.push(json!([index, tick]));
+      ticks.push(json!([place, tick]));
     }
   }
   let known = || curve.points.iter().flatten();
@@ -89,7 +99,7 @@ fn range_context(
   let moment = |time: &Zoned| format!("{}, {}", time.strftime("%b %-d"), clock(time));
   let span = format!(
     "{} to {} {} \u{b7} by {}",
-    moment(start),
+    if daily { start.strftime("%b %-d").to_string() } else { moment(start) },
     moment(end),
     end.strftime("%Z"),
     if daily { "day" } else { "hour" }
@@ -155,6 +165,8 @@ fn range_context(
     "span": span,
     "tokens_total": compact(Count::Int(tokens)),
     "usd_total": compact_usd(usd),
+    // The last day is still running, so the page draws its segment dashed.
+    "partial": daily,
     "labels": labels,
     "ticks": ticks,
     "tokens": series(|point| json!(point.tokens)),

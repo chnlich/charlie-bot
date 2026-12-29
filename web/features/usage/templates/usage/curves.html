@@ -116,6 +116,8 @@ document.addEventListener('DOMContentLoaded', () => {
       lastRight = centre + half;
       svg.append(el('text', {x: centre, y: H - 6, 'text-anchor': 'middle'}, label));
     }
+    const line = (ids, dashes) => el('polyline', {points: ids.map(i => `${x(i).toFixed(1)},${y(values[i]).toFixed(1)}`)
+      .join(' '), fill: 'none', stroke: ink, 'stroke-width': 2, 'stroke-linejoin': 'round', ...dashes});
     // One line and area per run of known points, so an unknown time stays blank.
     let run = [];
     const flush = () => {
@@ -123,8 +125,12 @@ document.addEventListener('DOMContentLoaded', () => {
       if (run.length > 1) {
         const points = run.map(i => `${x(i).toFixed(1)},${y(values[i]).toFixed(1)}`).join(' ');
         svg.append(el('polygon', {points: `${x(run[0])},${y(0)} ${points} ${x(run[run.length - 1])},${y(0)}`,
-          fill: ink, opacity: .1}),
-          el('polyline', {points, fill: 'none', stroke: ink, 'stroke-width': 2, 'stroke-linejoin': 'round'}));
+          fill: ink, opacity: .1}));
+        // The segment into a time that is still running is dashed.
+        const dashed = range.partial && run[run.length - 1] === values.length - 1;
+        const solid = dashed ? run.slice(0, -1) : run;
+        if (solid.length > 1) svg.append(line(solid));
+        if (dashed) svg.append(line(run.slice(-2), {'stroke-dasharray': '3 4'}));
       }
       run = [];
     };

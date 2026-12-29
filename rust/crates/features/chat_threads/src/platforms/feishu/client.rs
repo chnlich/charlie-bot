@@ -234,14 +234,7 @@ impl FeishuClient {
       "reply_in_thread": true,
       "uuid": uuid,
     });
-    self
-      .call(
-        Method::POST,
-        &format!("{MESSAGES_PATH}/{}/reply", path_segment(root_id)?),
-        &[],
-        Some(body),
-      )
-      .await
+    self.post_reply(root_id, body).await
   }
 
   /// The plain reply to `message_id`, which opens no topic (`POST .../messages/:id/reply`). `uuid` as in
@@ -249,14 +242,12 @@ impl FeishuClient {
   pub async fn reply(&self, message_id: &str, text: &str, uuid: &str) -> anyhow::Result<Value> {
     let body =
       json!({"msg_type": "text", "content": json!({"text": text}).to_string(), "uuid": uuid});
-    self
-      .call(
-        Method::POST,
-        &format!("{MESSAGES_PATH}/{}/reply", path_segment(message_id)?),
-        &[],
-        Some(body),
-      )
-      .await
+    self.post_reply(message_id, body).await
+  }
+
+  async fn post_reply(&self, message_id: &str, body: Value) -> anyhow::Result<Value> {
+    let path = format!("{MESSAGES_PATH}/{}/reply", path_segment(message_id)?);
+    self.call(Method::POST, &path, &[], Some(body)).await
   }
 
   /// A new message to the user `open_id` in their one-to-one chat with the bot

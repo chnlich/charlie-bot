@@ -5,15 +5,16 @@
 //! A Feishu message id is `om_…` and carries no order, so the adapter names each message `<create_time ms>-<om_id>`.
 //! Only this module builds and splits that composite. The core orders it through `IdOrdering::TimeThenId`.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::listener::own_post;
 use crate::listener::sender_role::{BOT_NAME, SenderRole};
 use crate::summon::{self, FEISHU_NAMESPACE, namespaced_uuid};
-use crate::thread_base::{DmSummon, OperatorDm};
+use crate::thread_base::OperatorDm;
 use crate::thread_entry::{
   self, Summon, ThreadAdapter, ThreadMessage, ThreadPlatform, ThreadReplyError,
 };
+use crate::thread_message::holds_post;
 use anyhow::{Context, bail};
 use axum::http::StatusCode;
 use charliebot_compat::http_client::{self, Settings};
@@ -137,20 +138,18 @@ pub fn client_from(features: &FeatureContext, base_url: &str) -> anyhow::Result<
 pub struct FeishuThreadAdapter {
   bot: Bot,
   client: OnceCell<FeishuClient>,
-  // The post key of the direct-message root this adapter sent: that post is already in the chain.
-  opened_root: Mutex<Option<String>>,
 }
 
 impl FeishuThreadAdapter {
   pub fn new(bot: Bot) -> Self {
-    Self { bot, client: OnceCell::new(), opened_root: Mutex::new(None) }
+    Self { bot, client: OnceCell::new() }
   }
 
   /// The adapter over a client the listener already holds.
   pub fn with_client(bot: Bot, client: FeishuClient) -> Self {
     let cell = OnceCell::new();
     assert!(cell.set(client).is_ok(), "the Feishu client is inserted into an empty slot");
-    Self { bot, client: cell, opened_root: Mutex::new(None) }
+    Self { bot, client: cell }
   }
 
   /// The client every platform call posts through, built once.
@@ -208,55 +207,33 @@ impl FeishuThreadAdapter {
     live_thread_message(&item)
   }
 
-  /// The live messages of the place `origin` names: its topic, or in the operator's direct-message chat its reply
-  /// chain.
-  pub(crate) async fn conversation(
-    &self,
-    origin: &FeishuOrigin,
-  ) -> anyhow::Result<Vec<ThreadMessage>> {
-    if operator_dm::is_dm_chat_id(&origin.chat_id) {
-      return self.chain(&origin.chat_id, &origin.root_id).await;
+  /// The live messages of the place an origin or address names: its topic, or in the operator's direct-message chat its
+  /// reply chain.
+  pub(crate) async fn conversation(&self, place: &Value) -> anyhow::Result<Vec<ThreadMessage>> {
+    let (chat_id, root_id) = (str_field(place, CHAT_ID)?, str_field(place, ROOT_ID)?);
+    if !operator_dm::is_dm_chat_id(chat_id) {
+      let thread_id = place.get(THREAD_ID).and_then(Value::as_str);
+      return self.thread_messages(root_id, thread_id).await;
     }
-    self.thread_messages(&origin.root_id, origin.thread_id.as_deref()).await
-  }
-
-  async fn chain(&self, chat_id: &str, root_id: &str) -> anyhow::Result<Vec<ThreadMessage>> {
     let client = self.client().await?;
     let items =
       operator_dm::chain_items(client, operator_dm::api_chat_id(chat_id), root_id).await?;
-    let mut messages = Vec::new();
-    for item in &items {
-      if let Some(message) = live_thread_message(item)? {
-        messages.push(message);
-      }
-    }
-    Ok(messages)
+    items.iter().filter_map(|item| live_thread_message(item).transpose()).collect()
   }
 
-  /// The post into the operator's direct-message place: a plain reply to the newest message a person wrote in the
-  /// chain, or to its root when none has.
-  async fn post_in_dm(
-    &self,
-    chat_id: &str,
-    root_id: &str,
-    text: &str,
-    post_key: &str,
-    session_id: &str,
-  ) -> anyhow::Result<()> {
+  /// The post into the operator's direct-message place `address`: a plain reply to the newest message a person wrote in
+  /// the chain, or to its root when none has. Returns the created message.
+  async fn post_in_dm(&self, address: &Value, text: &str, uuid: &str) -> anyhow::Result<Value> {
+    let chat_id = str_field(address, CHAT_ID)?;
     if !self.is_dm_of_operator(chat_id).await? {
       bail!("chat {chat_id} is not the operator's direct-message chat, so the reply is refused");
     }
-    let chain = self.chain(chat_id, root_id).await?;
+    let chain = self.conversation(address).await?;
     let answered = match chain.iter().rev().find(|message| message.bot_id.is_none()) {
       Some(message) => message_id_of(&message.id)?,
-      None => root_id,
+      None => str_field(address, ROOT_ID)?,
     };
-    let uuid = namespaced_uuid(FEISHU_NAMESPACE, post_key);
-    let created = self.client().await?.reply(answered, text, &uuid).await?;
-    let posted =
-      created[MESSAGE_ID].as_str().context("the created Feishu message names no message_id")?;
-    own_post::record_post(&self.bot.handles.features, &FEISHU, posted, session_id).await?;
-    Ok(())
+    self.client().await?.reply(answered, text, uuid).await
   }
 
   async fn is_dm_of_operator(&self, chat_id: &str) -> anyhow::Result<bool> {
@@ -418,23 +395,22 @@ impl ThreadAdapter for FeishuThreadAdapter {
   ) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
       let chat_id = str_field(address, CHAT_ID)?;
-      if operator_dm::is_dm_chat_id(chat_id) {
-        let root_id = str_field(address, ROOT_ID)?;
-        return self.post_in_dm(chat_id, root_id, text, post_key, session_id).await;
-      }
-      let config = self.bot.config()?;
-      let allowed = &config.section::<FeishuConfig>(NAME).allowed_users;
-      let client = self.client().await?;
-      let members = members::chat_members_all(client, chat_id).await?;
-      if !owners::has_operator(&members, allowed) {
-        bail!("chat {chat_id} has no operator among its members, so the reply is refused");
-      }
-      let text = mentions::rewrite(text, &members, allowed);
       let uuid = namespaced_uuid(FEISHU_NAMESPACE, post_key);
-      let created = client.reply_in_thread(str_field(address, ROOT_ID)?, &text, &uuid).await?;
-      let posted =
-        created[MESSAGE_ID].as_str().context("the created Feishu message names no message_id")?;
-      own_post::record_post(&self.bot.handles.features, &FEISHU, posted, session_id).await?;
+      let created = if operator_dm::is_dm_chat_id(chat_id) {
+        self.post_in_dm(address, text, &uuid).await?
+      } else {
+        let config = self.bot.config()?;
+        let allowed = &config.section::<FeishuConfig>(NAME).allowed_users;
+        let client = self.client().await?;
+        let members = members::chat_members_all(client, chat_id).await?;
+        if !owners::has_operator(&members, allowed) {
+          bail!("chat {chat_id} has no operator among its members, so the reply is refused");
+        }
+        let text = mentions::rewrite(text, &members, allowed);
+        client.reply_in_thread(str_field(address, ROOT_ID)?, &text, &uuid).await?
+      };
+      let features = &self.bot.handles.features;
+      own_post::record_created(features, &FEISHU, &created, MESSAGE_ID, session_id).await?;
       Ok(())
     })
   }
@@ -442,44 +418,19 @@ impl ThreadAdapter for FeishuThreadAdapter {
   fn find_own_post_by_key<'a>(
     &'a self,
     address: &'a Value,
-    post_key: &'a str,
+    _post_key: &'a str,
     text: &'a str,
     created_after: &'a str,
     messages: Option<&'a [ThreadMessage]>,
   ) -> BoxFuture<'a, anyhow::Result<bool>> {
     Box::pin(async move {
-      if self.opened_root.lock().expect("the root slot is never poisoned").as_deref()
-        == Some(post_key)
-      {
-        return Ok(true);
-      }
       let app_id = self.bot.app_id()?;
       let thread = match messages {
         Some(messages) => messages.to_vec(),
-        None => {
-          let (chat_id, root_id) = (str_field(address, CHAT_ID)?, str_field(address, ROOT_ID)?);
-          if operator_dm::is_dm_chat_id(chat_id) {
-            self.chain(chat_id, root_id).await?
-          } else {
-            let thread_id = address.get(THREAD_ID).and_then(Value::as_str);
-            self.thread_messages(root_id, thread_id).await?
-          }
-        }
+        None => self.conversation(address).await?,
       };
-      // An empty bound searches the whole read.
-      let created_after =
-        (!created_after.is_empty()).then(|| UtcDateTime::parse(created_after)).transpose()?;
-      for message in thread {
-        if message.bot_id.as_deref() == Some(app_id.as_str()) && message.text == text {
-          let timestamp =
-            message.created_at.as_deref().context("a Feishu thread message has no timestamp")?;
-          let timestamp = UtcDateTime::parse(timestamp)?;
-          if created_after.as_ref().is_none_or(|bound| &timestamp >= bound) {
-            return Ok(true);
-          }
-        }
-      }
-      Ok(false)
+      let is_own = |message: &ThreadMessage| message.bot_id.as_deref() == Some(app_id.as_str());
+      holds_post(thread.iter(), is_own, text, created_after)
     })
   }
 
@@ -520,7 +471,7 @@ impl ThreadAdapter for FeishuThreadAdapter {
     origin: &'a Value,
     _config: &'a CharlieBotConfig,
   ) -> BoxFuture<'a, anyhow::Result<Vec<ThreadMessage>>> {
-    Box::pin(async move { self.conversation(&origin_of(origin)?).await })
+    Box::pin(async move { self.conversation(origin).await })
   }
 
   fn operator_present<'a>(
@@ -546,9 +497,8 @@ impl ThreadAdapter for FeishuThreadAdapter {
     _config: &'a CharlieBotConfig,
   ) -> BoxFuture<'a, anyhow::Result<Vec<ThreadMessage>>> {
     Box::pin(async move {
-      let origin = origin_of(origin)?;
-      let mut messages = self.conversation(&origin).await?;
-      if let Some(root) = self.root_message(&origin, &messages).await? {
+      let mut messages = self.conversation(origin).await?;
+      if let Some(root) = self.root_message(&origin_of(origin)?, &messages).await? {
         messages.insert(0, root);
       }
       Ok(messages)
@@ -576,27 +526,19 @@ impl ThreadAdapter for FeishuThreadAdapter {
       let created = client.send_to_user(&operator, text, &uuid).await.map_err(api_failure)?;
       // The message exists from here on, so every failure names it: a blind retry would post a second one.
       let message_id = created[MESSAGE_ID].as_str().ok_or_else(|| {
-        posted_failure(format!(
-          "the Feishu direct message is posted, but its answer names no {MESSAGE_ID}"
-        ))
+        posted_failure(format!("is posted, but its answer names no {MESSAGE_ID}"))
       })?;
       let field = |value: &Value, name: &str| {
         value.as_str().map(str::to_string).ok_or_else(|| {
-          posted_failure(format!(
-            "the Feishu direct message is posted as {message_id}, but its answer names no {name}"
-          ))
+          posted_failure(format!("is posted as {message_id}, but its answer names no {name}"))
         })
       };
       let create_time = field(&created[CREATE_TIME], CREATE_TIME)?;
       let chat_id = field(&created[CHAT_ID], CHAT_ID)?;
       let tenant_key = field(&created[SENDER][TENANT_KEY], TENANT_KEY)?;
       own_post::record_post(features, &FEISHU, message_id, session_id).await.map_err(|_| {
-        posted_failure(format!(
-          "the Feishu direct message is posted as {message_id}, but its post record failed"
-        ))
+        posted_failure(format!("is posted as {message_id}, but its post record failed"))
       })?;
-      *self.opened_root.lock().expect("the root slot is never poisoned") =
-        Some(post_key.to_string());
       Ok(Some(OperatorDm {
         origin: json!({
           (TENANT_KEY): tenant_key,
@@ -608,24 +550,9 @@ impl ThreadAdapter for FeishuThreadAdapter {
     })
   }
 
-  fn dm_summon<'a>(
-    &'a self,
-    origin: &'a Value,
-    message_id: &'a str,
-  ) -> BoxFuture<'a, Result<DmSummon, ThreadReplyError>> {
-    Box::pin(async move {
-      let origin = origin_of(origin).map_err(ThreadReplyError::failure)?;
-      let mut block = json!({
-        (CHAT_ID): origin.chat_id,
-        (ROOT_ID): origin.root_id,
-        (MENTION_ID): message_id,
-      });
-      if let Some(name) = self.bot_name().await? {
-        block[BOT_NAME] = json!(name);
-      }
-      let session_id = summon_session_id(&origin.tenant_key, &origin.chat_id, &origin.root_id);
-      Ok(DmSummon { session_id, block })
-    })
+  fn dm_session_id(&self, origin: &Value) -> Result<String, ThreadReplyError> {
+    let origin = origin_of(origin)?;
+    Ok(summon_session_id(&origin.tenant_key, &origin.chat_id, &origin.root_id))
   }
 
   fn is_operator_dm<'a>(
@@ -754,7 +681,9 @@ impl Bot {
 }
 
 /// A failure after a direct message is posted: a 500 whose text reaches the caller, unlike `ThreadReplyError::failure`.
-fn posted_failure(detail: String) -> ThreadReplyError {
+/// `outcome` says what became of the message.
+fn posted_failure(outcome: String) -> ThreadReplyError {
+  let detail = format!("the Feishu direct message {outcome}");
   tracing::error!(error = %detail, "thread_entry_failed");
   ThreadReplyError::refused(StatusCode::INTERNAL_SERVER_ERROR, detail)
 }

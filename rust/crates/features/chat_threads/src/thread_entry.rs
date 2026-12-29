@@ -18,9 +18,8 @@
 //! - Pure helpers: `follow_wake_label`, `chunk_text`, `event_by_id`, `summon_of`, `newest_thread_input`,
 //!   `replied`, `noticed`, `lost_summons`, `unread_after`.
 //! - Round side: `load_chat_events`, `pending_summon_mention_ids`, `post_with_retry`, `ack_clear`,
-//!   `assert_thread_fresh` (the reply gate), `post_reply`, `ack_messages` (`thread_entry/ack.rs`), `check_thread_reply`,
-//!   `show_turn_notice`,
-//!   `backfill_lost_summons`.
+//!   `assert_thread_fresh` (the reply gate), `post_reply_to_thread`, `ack_messages` (`thread_entry/ack.rs`),
+//!   `check_thread_reply`, `show_turn_notice`, `backfill_lost_summons`.
 //! - Summon and follow side: `Summon` (the arguments of `accept_summon`), `accept_summon`, `consume_mention`,
 //!   `ensure_group`, `armed_follow_triggers`, `cancel_armed_follow_triggers`, `arm_follow_trigger`,
 //!   `archived_for_follow`.
@@ -75,7 +74,7 @@ use crate::summon_backlog::{unread_before_mention, with_backlog};
 use charliebot_session_api::Handles;
 
 use crate::listener::arrival;
-use crate::listener::operator_dm::{self, ReplyStart, StartedDm};
+use crate::listener::operator_dm::{self, StartedDm};
 use crate::listener::reopen;
 use crate::listener::reply;
 use crate::listener::sender_role::{SENDER_ROLE, SenderRole};
@@ -110,10 +109,8 @@ pub use delivery::post_with_retry;
 #[cfg(feature = "test-support")]
 pub(crate) use delivery::{clear_keyed_post_retry_delays, install_keyed_post_retry_delays};
 mod pictures;
-mod post;
-pub(crate) mod repeat_key;
-pub use post::{post_reply, post_reply_with_caller_context, post_reply_with_request_id};
 mod quiet_round;
+pub(crate) mod repeat_key;
 pub(crate) mod reply_check;
 mod session_root;
 pub(crate) mod step_times;
@@ -554,11 +551,17 @@ async fn chosen_session(
   Ok(ThreadSession { meta, origin: chosen.origin })
 }
 
-/// Post `text` to the session's reply target, the thread that `thread` and the session's places choose
-/// (`reply::reply_target`). A session with no place opens the operator's
+/// Post `text` as written to the session's reply target, the thread that `thread` and the session's places choose
+/// (`reply::reply_target`), and return the readback the CLI prints. A session with no place opens the operator's
 /// direct-message place when the platform has one. The reply passes the freshness gate of its thread first. Its
 /// `pictures` upload before the text posts, and share into the thread after the text posts and before the reply is
 /// recorded. A refused share takes the reply's posts back.
+///
+/// Refusals: 404 unknown session, 409 no platform thread, 422 blank text, 422 a file-server link the place's members
+/// can read (`assert_no_file_server_links`), and the gate's refusals of `reply::judge_reply`: 412 unread messages in
+/// the thread, 403 `operator_absent`, 409 `answered_message_missing`, 502 `thread_read_failed`. Each gate refusal is
+/// recorded on the session and posts nothing. 502 also when a chunk exhausted its retries or a picture did not share
+/// (nothing is persisted then, and a reply with pictures takes its posts back).
 #[allow(clippy::too_many_arguments)]
 pub async fn post_reply_to_thread(
   adapter: &Arc<dyn ThreadAdapter>,
@@ -590,7 +593,7 @@ pub async fn post_reply_to_thread(
   )
   .await
   .map_err(|error| match &started {
-    Some(dm) => dm.name_in(error),
+    Some(dm) => dm.name_in(adapter.platform(), error),
     None => error,
   })
 }
@@ -647,30 +650,31 @@ async fn send_reply(
   let dm_bodies =
     session_root::bodies(features, platform, &config, session_id, &dm_text, split).await?;
   steps.mark("target");
-  let mut early_picture_ids = None;
-  if opens_dm {
-    file_links::assert_operator_dm_links(text, &scan_context)?;
-    file_links::assert_linked_pages_read(features, session_id, text, &scan_context).await?;
-    early_picture_ids = Some(pictures::upload(adapter, pictures).await?);
-    let start = ReplyStart {
-      session_id,
-      text,
-      first_body: &dm_bodies[0],
-      first_key: &format!("{post_request_id}#1"),
-      request_id,
-      agent_session,
-      operator_only_links: &operator_only_links,
-    };
-    if let Some(receipt) =
-      operator_dm::start_place(adapter, handles, platform, &mut reply_target, started, &start)
-        .await?
-    {
-      return Ok(receipt);
-    }
-  }
-  let address = adapter.address_of(&reply_target.origin);
+  let address = if opens_dm { Value::Null } else { adapter.address_of(&reply_target.origin) };
   assert_no_file_server_links(adapter.as_ref(), &address, text, Some(&scan_context)).await?;
   file_links::assert_linked_pages_read(features, session_id, text, &scan_context).await?;
+  let mut early_picture_ids = None;
+  if opens_dm {
+    early_picture_ids = Some(pictures::upload(adapter, pictures).await?);
+    if let Some(request_id) = request_id
+      && let Some(existing) =
+        repeat_key::stored_reply_in_any_thread(features, platform, session_id, request_id, text)?
+    {
+      return Ok(reply_receipt(&existing, &operator_only_links, platform));
+    }
+    if agent_session.is_some_and(|agent| agent != session_id) {
+      return Err(ThreadReplyError::refused(
+        StatusCode::FORBIDDEN,
+        "an agent may open a direct message only for its own session",
+      ));
+    }
+    let first_key = format!("{post_request_id}#1");
+    let (target, dm) =
+      operator_dm::start_place(adapter, handles, session_id, &dm_bodies[0], &first_key).await?;
+    reply_target = target;
+    *started = Some(dm);
+  }
+  let address = adapter.address_of(&reply_target.origin);
   steps.mark("links");
 
   let chat_events = load_chat_events(features, session_id).await?;
@@ -719,7 +723,7 @@ async fn send_reply(
   // A direct message this call just opened holds only its own root: there is nothing to have read first, and an
   // operator answer that already arrived is the session's next turn.
   let thread_messages = if opens_dm {
-    adapter.read_thread(&reply_target.origin, &config).await.map_err(ThreadReplyError::failure)?
+    Vec::new()
   } else {
     reply::judge_reply(
       adapter,
@@ -733,8 +737,8 @@ async fn send_reply(
     .await?
   };
   steps.mark("judge");
-  let root_posted = !opens_dm
-    && session_root::retries_opening(
+  let root_posted = opens_dm
+    || session_root::retries_opening(
       adapter.as_ref(),
       &address,
       &chat_events,
@@ -744,7 +748,7 @@ async fn send_reply(
       &dm_bodies[0],
     )
     .await?;
-  let bodies = if opens_dm || root_posted {
+  let bodies = if root_posted {
     dm_bodies
   } else if dm_text != text && adapter.is_operator_dm(&address).await? {
     split(&dm_text, platform.max_post_chars)
@@ -760,7 +764,7 @@ async fn send_reply(
   let mut post_keys: Vec<String> =
     (1..=bodies.len()).map(|number| format!("{key_base}#{number}")).collect();
   // The root of a direct message posts before its thread exists, so its key holds no thread.
-  if opens_dm || root_posted {
+  if root_posted {
     post_keys[0] = format!("{post_request_id}#1");
   }
   let picture_ids = match early_picture_ids {

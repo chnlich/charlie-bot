@@ -168,7 +168,7 @@ async fn accepted_slack_post_timeout_is_recovered_by_its_metadata_key() {
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client)));
 
-  let reply = crate::thread_entry::post_reply_with_request_id(
+  let reply = crate::test_support::post_reply_with_request_id(
     &adapter,
     &home.handles,
     &session.id,
@@ -205,7 +205,7 @@ async fn retry_after_reply_event_write_failure_finds_the_accepted_post() {
     5,
   );
 
-  let first = crate::thread_entry::post_reply_with_request_id(
+  let first = crate::test_support::post_reply_with_request_id(
     &adapter,
     &home.handles,
     &session.id,
@@ -217,7 +217,7 @@ async fn retry_after_reply_event_write_failure_finds_the_accepted_post() {
   assert_eq!(fault.hits(), [Hit::Failed]);
   drop(fault);
 
-  let second = crate::thread_entry::post_reply_with_request_id(
+  let second = crate::test_support::post_reply_with_request_id(
     &adapter,
     &home.handles,
     &session.id,
@@ -257,7 +257,7 @@ async fn retry_of_a_partial_slack_reply_posts_only_the_missing_segment() {
     }),
   ]);
 
-  let reply = crate::thread_entry::post_reply_with_request_id(
+  let reply = crate::test_support::post_reply_with_request_id(
     &adapter,
     &home.handles,
     &session.id,

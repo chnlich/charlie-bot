@@ -27,7 +27,7 @@ pub(super) struct Outgoing<'a> {
   pub session_id: &'a str,
   pub bodies: &'a [String],
   pub post_keys: &'a [String],
-  /// Whether an earlier try already posted the first chunk as the thread's root.
+  /// Whether the first chunk is already posted as the thread's root, by this call or by an earlier try.
   pub root_posted: bool,
   pub created_after: &'a str,
   pub thread_messages: &'a [ThreadMessage],
@@ -71,25 +71,25 @@ pub(super) async fn deliver(
     };
     let refused =
       pictures::refuse_chunk(adapter, address, &post_keys[..=index], picture_ids, refusal).await;
-    return Err(withdraw_deleted(handles, session_id, started, refused).await);
+    return Err(withdraw_deleted(adapter, handles, started, refused).await);
   }
   match pictures::share(adapter, address, picture_ids, post_keys).await {
     Ok(links) => Ok(links),
-    Err(refused) => Err(withdraw_deleted(handles, session_id, started, refused).await),
+    Err(refused) => Err(withdraw_deleted(adapter, handles, started, refused).await),
   }
 }
 
 /// The error of a refused reply. When the reply deleted the first message of the direct message it started, the place
 /// goes with the message.
 async fn withdraw_deleted(
+  adapter: &Arc<dyn ThreadAdapter>,
   handles: &Arc<Handles>,
-  session_id: &str,
   started: &mut Option<StartedDm>,
   refused: Refused,
 ) -> ThreadReplyError {
   if refused.first_deleted
-    && let Some(dm) = started
-    && let Err(error) = dm.withdraw(handles, session_id).await
+    && let Some(dm) = started.take()
+    && let Err(error) = dm.withdraw(handles, adapter.platform()).await
   {
     return ThreadReplyError::refused(
       refused.error.status,

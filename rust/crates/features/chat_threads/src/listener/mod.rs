@@ -19,7 +19,6 @@ pub mod listening_start;
 pub(crate) mod live;
 pub mod mention;
 pub mod operator_dm;
-pub mod operator_dm_place;
 #[cfg(test)]
 pub(crate) mod operator_dm_scenarios;
 pub mod operator_dm_unreceived;

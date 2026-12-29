@@ -1,10 +1,14 @@
 //! Test fixtures shared by platform feature crates.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use charliebot_core::event_types::INPUT_EVENT_IDS;
 use charliebot_services::FeatureContext;
+use charliebot_session_api::Handles;
 use serde_json::{Value, json};
+
+use crate::thread_base::{ThreadAdapter, ThreadReplyError};
 
 /// Stores `summon` in the session and writes the record of the round that claimed it, as a summon's round leaves it. The
 /// reply gate lists a stored input that no round has claimed as unread, so a fixture's summon is claimed the same way.
@@ -33,6 +37,29 @@ pub async fn store_claimed_summon(
   });
   std::fs::write(&run_path, run.to_string()).expect("the run record");
   stored
+}
+
+/// Posts `text` to the session's own place, keyed by `request_id` when given.
+pub async fn post_reply_with_request_id(
+  adapter: &Arc<dyn ThreadAdapter>,
+  handles: &Arc<Handles>,
+  session_id: &str,
+  text: &str,
+  request_id: Option<&str>,
+) -> Result<Value, ThreadReplyError> {
+  let (thread, started_at, agent) = (None, None, None);
+  crate::thread_entry::post_reply_to_thread(
+    adapter,
+    handles,
+    session_id,
+    text,
+    thread,
+    request_id,
+    started_at,
+    &[],
+    agent,
+  )
+  .await
 }
 
 /// Restores the production keyed-post retry delays when dropped (`post_with_retry`).

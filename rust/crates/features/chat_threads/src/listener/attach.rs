@@ -21,6 +21,7 @@ use charliebot_store::{ChatEvent, ControlGuard, Store};
 use serde_json::{Value, json};
 
 use crate::listener::arrival::home_of;
+use crate::listener::place::listener_hook;
 use crate::thread_base::{ThreadDetail, ThreadReplyError};
 
 /// The listener platform a link names, with the place it names as the platform reads it. With `wanted`, only that
@@ -73,26 +74,13 @@ fn withdrawn_inputs_of_place(
   )
 }
 
-/// The listener platform registered under `name`.
-fn platform_named(
-  features: &FeatureContext,
-  name: &str,
-) -> Result<Arc<dyn ListenerPlatform>, ThreadReplyError> {
-  features
-    .hooks
-    .listener_platforms()
-    .find(|(platform, _)| *platform == name)
-    .map(|(_, platform)| platform)
-    .ok_or_else(|| ThreadReplyError::failure(format!("no listener platform named {name}")))
-}
-
 /// The scope of the place `key` names on `name`: a thread of a channel, or the whole channel.
 fn scope_of(
   features: &FeatureContext,
   name: &str,
   key: &str,
 ) -> Result<&'static str, ThreadReplyError> {
-  Ok(scope_of_key(platform_named(features, name)?.as_ref(), key))
+  Ok(scope_of_key(listener_hook(features, name)?.as_ref(), key))
 }
 
 /// The session's name, which the events that name a session show.
@@ -320,9 +308,9 @@ pub async fn remove(
     release_listener(handles, &guard, session_id, epoch, &held, event_types::LISTENER_REMOVED)
       .await?;
   guard.release().await?;
-  let prefix = platform_named(features, name)?.wake_prefix();
+  let prefix = listener_hook(features, name)?.wake_prefix();
   listener_move::cancel_idle_wake(handles, session_id, name, prefix).await?;
   mark_sidebar_dirty(session_id);
-  recheck_after_left(handles, platform_named(features, name)?.as_ref(), session_id).await?;
+  recheck_after_left(handles, listener_hook(features, name)?.as_ref(), session_id).await?;
   Ok(json!({"withdrawn_messages": withdrawn}))
 }

@@ -15,8 +15,7 @@ use crate::listener::catch_up_retry::{self, CatchUpRetry};
 use crate::listener::clock;
 use crate::listener::live;
 use crate::listener::mention;
-use crate::listener::operator_dm as shared_dm;
-use crate::listener::operator_dm_unreceived::answer_unreceived;
+use crate::listener::operator_dm_unreceived::accept_direct;
 use crate::listener::own_thread;
 use crate::listener::place::split_key;
 use crate::listener::reopen;
@@ -287,29 +286,15 @@ fn text_of<'a>(item: &'a Value, field: &str) -> Result<&'a str, ThreadReplyError
     .ok_or_else(|| ThreadReplyError::failure(format!("a Feishu message has no {field}")))
 }
 
-/// The acceptance of the operator's message in their one-to-one chat with the bot. Its `root_id` names the chain it
-/// answers; a message that answers nothing starts its own. The chain's listener takes it, and one that reaches no
-/// listener takes the shared no-receiver path.
-async fn accept_direct(
-  adapter: &Arc<dyn ThreadAdapter>,
-  handles: &Arc<Handles>,
-  message: &Message,
-) -> anyhow::Result<Option<String>> {
-  let features = &handles.features;
-  let origin = json!({
+/// The origin of the operator's message in their one-to-one chat with the bot. Its `root_id` names the chain it answers; a
+/// message that answers nothing starts its own.
+fn direct_origin(message: &Message) -> Value {
+  json!({
     (TENANT_KEY): message.tenant_key,
     (CHAT_ID): operator_dm::dm_chat_id(&message.chat_id),
     (ROOT_ID): message.root_id.as_deref().unwrap_or(&message.message_id),
     (THREAD_ID): message.thread_id,
-  });
-  let thread = gateway_thread_message(message)?;
-  let Some(target) = arrival::resolve(features, &FEISHU, &origin)? else {
-    return Ok(answer_unreceived(adapter, handles, &origin, &thread).await?);
-  };
-  if shared_dm::takes_reopen(adapter, features, &target, &origin, &thread).await? {
-    return Ok(shared_dm::land_reopened(adapter, handles, &target, &origin, &thread).await?);
-  }
-  Ok(backfill::accept_arrival(adapter, handles, &origin, &thread, None).await?)
+  })
 }
 
 /// The routing of one parsed event to the shared core. A group message reaches the listened place it names. A person's
@@ -329,7 +314,8 @@ pub async fn route_inbound(
       if operator_dm::operator(&handles.features)?.as_deref() != Some(message.sender_id.as_str()) {
         return Ok(None);
       }
-      accept_direct(adapter, handles, &message).await
+      let thread = gateway_thread_message(&message)?;
+      Ok(accept_direct(adapter, handles, &direct_origin(&message), &thread).await?)
     }
     Inbound::Summon(message) => {
       if let Some(session) = accept_mention(adapter, handles, &message).await? {

@@ -73,7 +73,8 @@ pub struct ThreadPlatform {
   pub mention_key: &'static str,
   /// The form that mentions a user by id in the platform's text (Slack `<@U1>`, Feishu `<at user_id="ou_1"></at>`).
   pub mention_form: fn(&str) -> String,
-  /// The summon-block keys a failed turn copies to its recovery nudge.
+  /// The keys of a summon block in their stored order: a failed turn copies them to its recovery nudge, and the block of
+  /// an operator's direct-message answer holds them.
   pub block_keys: &'static [&'static str],
   /// The whole summon input: one fixed line naming the platform and the event.
   pub summon_line: &'static str,
@@ -248,20 +249,12 @@ pub trait ThreadAdapter: Send + Sync {
     Box::pin(async { Ok(None) })
   }
 
-  /// The session that takes an operator's answer in the direct-message thread `origin` when no session listens to it,
-  /// and the summon block of that answer, whose message is `message_id`. The session id is the thread's own, so every
-  /// answer in the thread names one session. A platform with no operator direct-message place fails.
-  fn dm_summon<'a>(
-    &'a self,
-    _origin: &'a Value,
-    _message_id: &'a str,
-  ) -> BoxFuture<'a, Result<DmSummon, ThreadReplyError>> {
-    Box::pin(async {
-      Err(ThreadReplyError::failure(format!(
-        "{} has no operator direct-message place",
-        self.platform().name
-      )))
-    })
+  /// The session that takes an operator's answer in the direct-message thread `origin` when no session listens to it.
+  /// The id is the thread's own, so every answer in the thread names one session. A platform with no operator
+  /// direct-message place fails.
+  fn dm_session_id(&self, _origin: &Value) -> Result<String, ThreadReplyError> {
+    let name = self.platform().name;
+    Err(ThreadReplyError::failure(format!("{name} has no operator direct-message place")))
   }
 
   /// Whether `address` names the operator's one-to-one direct-message place with the bot. A failed read is an error,
@@ -330,13 +323,6 @@ pub struct OperatorDm {
   pub origin: Value,
   /// The root message's platform id.
   pub root_id: String,
-}
-
-/// The session and summon block of an operator's answer to a direct-message thread (`ThreadAdapter::dm_summon`).
-#[derive(Clone, Debug)]
-pub struct DmSummon {
-  pub session_id: String,
-  pub block: Value,
 }
 
 /// Who can read a file-server link a reply posts (`ThreadAdapter::link_audience`). `OperatorAndBot`: the place's members
@@ -432,7 +418,7 @@ pub async fn load_chat_events(
 }
 
 /// Whether a session is archived, by its own status or by an archived task ancestor. What reopens one is decided in
-/// `listener::own_thread` and `listener::operator_dm::takes_reopen`.
+/// `listener::own_thread` and `listener::operator_dm::reopen_for_operator`.
 pub async fn archived_for_follow(
   features: &FeatureContext,
   meta: &SessionMetadata,

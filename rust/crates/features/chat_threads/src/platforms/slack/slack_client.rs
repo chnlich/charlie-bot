@@ -134,22 +134,25 @@ impl SlackClient {
       .context(format!("{APPS_CONNECTIONS_OPEN} response has no string url"))
   }
 
-  /// Slack's response payload to a POST of one thread reply. The post carries the key it is found by and the session
-  /// that posts it, so a listened place skips that session's own posts (`own_post_session`).
-  pub(crate) async fn post_message(
+  /// Slack's response payload to a POST of one reply in the thread `thread_ts`, or of a new top-level message without
+  /// one; its `ts` is the message's id. The post carries the key it is found by and the session that posts it, so a
+  /// listened place skips that session's own posts (`own_post_session`).
+  pub(crate) async fn post_message<'a>(
     &self,
     channel: &str,
     text: &str,
-    thread_ts: &str,
+    thread_ts: impl Into<Option<&'a str>>,
     post_key: &str,
     session_id: &str,
   ) -> Result<Value> {
-    let body = json!({
+    let mut body = json!({
       (CHANNEL): channel,
       (TEXT): text,
-      (THREAD_TS): thread_ts,
       "metadata": {"event_type": "charliebot_post", "event_payload": {"key": post_key, "session_id": session_id}},
     });
+    if let Some(thread_ts) = thread_ts.into() {
+      body[THREAD_TS] = json!(thread_ts);
+    }
     let response = self.json_request(CHAT_POST_MESSAGE, &self.bot_token, body)?.send().await?;
     checked_payload(response, CHAT_POST_MESSAGE).await
   }
@@ -173,25 +176,6 @@ impl SlackClient {
       .and_then(Value::as_str)
       .map(str::to_string)
       .with_context(|| format!("{CONVERSATIONS_OPEN} response has no channel id"))
-  }
-
-  /// A top-level post in `channel` that carries the session's post mark (`post_key`, `session_id`), so the place's
-  /// listener skips the session's own post and a retried start finds its root. Returns Slack's response payload,
-  /// whose `ts` is the message's id.
-  pub(crate) async fn post_marked_top_level(
-    &self,
-    channel: &str,
-    text: &str,
-    post_key: &str,
-    session_id: &str,
-  ) -> Result<Value> {
-    let body = json!({
-      (CHANNEL): channel,
-      (TEXT): text,
-      "metadata": {"event_type": "charliebot_post", "event_payload": {"key": post_key, "session_id": session_id}},
-    });
-    let response = self.json_request(CHAT_POST_MESSAGE, &self.bot_token, body)?.send().await?;
-    checked_payload(response, CHAT_POST_MESSAGE).await
   }
 
   /// The message timestamp, from a POST of one bot DM.

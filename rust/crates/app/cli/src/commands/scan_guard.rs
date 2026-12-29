@@ -13,7 +13,7 @@
 //! resolves against the hook's cwd and the latest `cd`. Two bounded lookups stay allowed. One
 //! is a loop whose body only tests one session's top-level `metadata.json` with shell builtins.
 //! The other is a glob under one session id prefix of at least eight hex characters.
-//! The per-session-process rule reads a command whose every store path names one session as one that stays outside the
+//! The per-session-process rule reads a command whose every store path names its sessions as one that stays outside the
 //! store.
 //!
 //! The hook also refuses the writes a run's boundary forbids: a `metadata.json` or a run's `task_spec.md` written
@@ -290,8 +290,10 @@ fn scan_forms(command: &str, cwd: &str) -> Result<Vec<ScanForm>, String> {
     };
     Ok((shell, resolved))
   };
+  let command = &search_paths::mask_root_patterns(command);
   let (shell, resolved) = texts(command)?;
-  let (marked, marked_resolved) = texts(&named_sessions::mark_quoted_terminators(command))?;
+  let listed = named_sessions::name_id_listings(command);
+  let (marked, marked_resolved) = texts(&named_sessions::mark_quoted_terminators(&listed))?;
   let store = store_token()?;
   let per_session = |marked: &str| named_sessions::per_session_text(marked, command, &store);
   let mut forms = search_forms(command, &shell, &per_session(&marked)?)?;

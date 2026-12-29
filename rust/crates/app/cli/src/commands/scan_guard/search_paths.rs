@@ -14,7 +14,7 @@ use regex::Regex;
 
 use super::substitution::quoted_substitutions;
 use super::words::{WRAPPERS, is_option_or_count, strip_quotes};
-use crate::commands::shell_lexer::is_assignment;
+use crate::commands::shell_lexer::{self, is_assignment};
 
 /// The words that open a command without naming it.
 const KEYWORDS: &[&str] = &["if", "then", "else", "elif", "do", "while", "until", "!", "{"];
@@ -184,6 +184,10 @@ struct Word<'a> {
 struct Scanned {
   /// The words that are not options, before any stop option.
   operands: Vec<String>,
+  /// The index in the command's arguments of the first operand.
+  first_operand: Option<usize>,
+  /// Separate arguments consumed as explicit regular expressions.
+  patterns: Vec<usize>,
   /// Each option that takes a value, with that value.
   values: Vec<(String, String)>,
   pattern_given: bool,
@@ -270,6 +274,75 @@ fn with_substitution_paths(shell: &str) -> String {
   }
   out.push_str(&shell[copied..]);
   out
+}
+
+/// The shell text with `_` in place of each pattern of a `grep` or `rg`, and each separator of `awk -F`, that holds a
+/// lone `/`: such a `/` is no search root, and a later rewrite that drops quote characters would show it as one.
+pub(super) fn mask_root_patterns(shell: &str) -> String {
+  // A text the lexer cannot read keeps every `/`.
+  if !shell.contains('/') || shell_lexer::commands(shell).is_err() {
+    return shell.to_string();
+  }
+  let mut spans = Vec::new();
+  root_pattern_spans(shell, 0, &mut spans);
+  spans.sort_unstable();
+  let mut out = String::with_capacity(shell.len());
+  let mut copied = 0;
+  for (start, end) in spans {
+    out.push_str(&shell[copied..start]);
+    out.push('_');
+    copied = end;
+  }
+  out.push_str(&shell[copied..]);
+  out
+}
+
+/// The span of each such `/` in `shell`, which starts at byte `base` of the whole text.
+fn root_pattern_spans(shell: &str, base: usize, spans: &mut Vec<(usize, usize)>) {
+  for (start, end) in quoted_substitutions(shell) {
+    root_pattern_spans(&shell[start..end], base + start, spans);
+  }
+  for segment in segment_pattern().find_iter(shell) {
+    let words = operands(segment.as_str());
+    let Some(index) = words.iter().position(|word| !is_prefix_word(word.text)) else { continue };
+    let args = &words[index + 1..];
+    let patterns: Vec<usize> = match command_name(words[index].text).as_str() {
+      "grep" | "egrep" | "fgrep" => pattern_words(args, &GREP),
+      "rg" => pattern_words(args, &RG),
+      "awk" => (1..args.len()).filter(|at| strip_quotes(args[at - 1].text) == "-F").collect(),
+      _ => continue,
+    };
+    for word in patterns.into_iter().map(|at| &args[at]) {
+      if holds_lone_slash(word.text) {
+        let offset = base + segment.start();
+        spans.push((offset + word.start, offset + word.end));
+      }
+    }
+  }
+}
+
+/// Whether a word is a `/`, or a quoted text with a `/` standing alone in it. Any quote characters around the `/` are
+/// ignored. A word that runs a substitution inside double quotes does not count.
+fn holds_lone_slash(word: &str) -> bool {
+  let runs = !word.starts_with('\'') && (word.contains("$(") || word.contains('`'));
+  !runs && word.split_whitespace().any(|part| strip_quotes(part) == "/")
+}
+
+/// The indexes of the arguments that give a search its patterns: the value of `-e` or `--regexp`, else the first
+/// operand.
+fn pattern_words(args: &[Word<'_>], flags: &Flags) -> Vec<usize> {
+  let scanned = scan_options(args, flags);
+  // GNU grep accepts abbreviated long options that the scanner cannot resolve.
+  if args.iter().any(|arg| {
+    let word = strip_quotes(arg.text);
+    let name = word.split('=').next().unwrap_or_default();
+    name.starts_with("--")
+      && name.len() > 2
+      && flags.pattern_long.iter().any(|option| *option != name && option.starts_with(name))
+  }) {
+    return Vec::new();
+  }
+  if scanned.pattern_given { scanned.patterns } else { scanned.first_operand.into_iter().collect() }
 }
 
 /// Whether a find word begins its expression, so it is not a starting point.
@@ -397,6 +470,7 @@ fn scan_options(args: &[Word<'_>], flags: &Flags) -> Scanned {
     let word = strip_quotes(args[index].text);
     index += 1;
     if options_end || !word.starts_with('-') || word == "-" {
+      scanned.first_operand.get_or_insert(at);
       scanned.operands.push(word);
     } else if word == "--" {
       options_end = true;
@@ -415,6 +489,9 @@ fn scan_options(args: &[Word<'_>], flags: &Flags) -> Scanned {
       scanned.info |= flags.info_long.contains(&name);
       let mut value = inline;
       if value.is_none() && flags.value_long.contains(&name) {
+        if name == "--regexp" && index < args.len() {
+          scanned.patterns.push(index);
+        }
         value = args.get(index).map(|next| strip_quotes(next.text));
         index += 1;
       }
@@ -436,6 +513,9 @@ fn scan_options(args: &[Word<'_>], flags: &Flags) -> Scanned {
         if flags.value_short.contains(*letter) {
           let attached: String = letters[position + 1..].iter().collect();
           let value = if attached.is_empty() {
+            if *letter == 'e' && index < args.len() {
+              scanned.patterns.push(index);
+            }
             let next = args.get(index).map(|next| strip_quotes(next.text));
             index += 1;
             next

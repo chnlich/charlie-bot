@@ -49,3 +49,52 @@ fn a_root_passed_to_a_search_as_its_own_word_is_refused() {
     assert!(refused(command), "{command}");
   }
 }
+
+#[test]
+fn a_lone_slash_that_is_a_pattern_or_a_separator_is_no_root() {
+  for command in [
+    r#"ls -p | rg -v /"#,
+    r#"ls -p | rg -v "/""#,
+    r#"rg -e / src"#,
+    r#"grep -rn '"/' src/paths.rs"#,
+    r#"grep -rn x src | awk -F / '{print $1}'"#,
+    r#"grep -rn -F / src"#,
+    r#"cd src && rg -n "\"dir\"|run / \"[a-z]+\" /" a/*.py"#,
+    r#"ssh h 'ls -p | rg -v /'"#,
+    r#"ssh h "awk x f | rg -v \"/\"""#,
+    r#"echo "- never run \`tool find\` on a / b" >> memo.md"#,
+    r#"printf '%s\n' "grep the a / b notes" >> memo.md"#,
+    r#"charliebot session tree --root x | head; echo "no find / here" >> memo.md; df -h / | tail -1"#,
+  ] {
+    assert!(!refused(command), "{command}");
+  }
+}
+
+#[test]
+fn a_slash_that_is_a_search_root_stays_refused() {
+  for command in [
+    "grep -r x $P /",
+    "grep -r $P /",
+    "grep -r / /",
+    "grep -r -f / /",
+    "grep -r -e -e /",
+    "grep -r -e x -- -e /",
+    "rg -e --regexp /",
+    "rg -e x /",
+    "rg --files /",
+    "grep -r --reg=x /",
+    "grep -r --fil=patterns /",
+    "find / -xdev",
+    r#"rg -v "$(find / -name x)" src"#,
+    "ssh h 'rg -v / /'",
+    r#"echo "find / -name x" | sh"#,
+    r#"echo "find / -name x" > s; sudo sh s"#,
+    r#"echo "find / -name x" > s; bash s"#,
+    r#"echo "$(find / -name x) done""#,
+    r#"echo "find / -name x" > s; flock l bash s"#,
+    r#"echo "find / -name x" > s; make -f s"#,
+    r#"echo "find / -name x" > s; charliebot scan-run -- bash s"#,
+  ] {
+    assert!(refused(command), "{command}");
+  }
+}

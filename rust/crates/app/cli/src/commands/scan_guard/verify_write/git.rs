@@ -101,6 +101,9 @@ const CONFIG_WRITE_OPTIONS: &[&str] = &[
 /// The options of `git config` that take a separate value, so the word after them is not a key or value.
 const CONFIG_VALUE_OPTIONS: &[&str] = &["-f", "--file", "--blob", "--type", "--default"];
 
+/// The option of `git hash-object` that writes the object into the repository.
+const HASH_WRITE_OPTIONS: &[&str] = &["-w"];
+
 /// The subcommand of one git invocation when the invocation writes, `None` when it only reads. `args` are the words
 /// after `git`.
 pub fn writing_subcommand(args: &[String]) -> Option<String> {
@@ -124,6 +127,7 @@ pub fn writing_subcommand(args: &[String]) -> Option<String> {
     ),
     "reflog" => !matches!(rest.first().map(String::as_str), None | Some("show")),
     "worktree" => rest.first().map(String::as_str) != Some("list"),
+    "hash-object" => rest.iter().any(|arg| short_cluster_has(arg, HASH_WRITE_OPTIONS)),
     "stash" => !matches!(rest.first().map(String::as_str), Some("list" | "show")),
     _ => true,
   };
@@ -210,6 +214,9 @@ mod tests {
       "git worktree list",
       "git stash list",
       "git --version",
+      "git hash-object file",
+      "git hash-object --no-filters --stdin",
+      "git -C /repo hash-object -t blob file",
     ] {
       assert_eq!(writes(command), None, "{command}");
     }
@@ -242,6 +249,9 @@ mod tests {
       "git push origin HEAD",
       "git remote add x y",
       "git diff --output=/work/out.patch",
+      "git hash-object -w file",
+      "git hash-object -tblob -w file",
+      "git hash-object -wt blob file",
     ] {
       assert!(writes(command).is_some(), "{command}");
     }

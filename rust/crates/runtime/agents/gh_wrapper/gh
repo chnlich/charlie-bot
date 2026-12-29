@@ -53,9 +53,10 @@
 # with or without a token command: gh pr review with -a/--approve or
 # -r/--request-changes, and a gh api write below a pull request's reviews whose
 # event is APPROVE or REQUEST_CHANGES, run nothing and exit 1. The error gives
-# the `charliebot github draft` command, whose card the operator clicks. A
-# review write whose event the wrapper cannot read is refused too. Comment
-# reviews, dismissals and reads take the routes above.
+# the `charliebot github draft` command, whose card waits for the operator's
+# click or goes out on their own words that --asked-by names. A review write
+# whose event the wrapper cannot read is refused too. Comment reviews,
+# dismissals and reads take the routes above.
 #
 # A call that creates a pull request (gh pr create, a gh api POST to
 # repos/<owner>/<repo>/pulls, a GraphQL createPullRequest mutation) also starts
@@ -231,7 +232,7 @@ refuse_identity() {
 
 # Refuse a review verdict. $1 names what the call does.
 refuse_verdict() {
-  printf 'gh-wrapper: refusing %s: a review verdict is the operator'"'"'s decision, and only their click sends it. Register its card: charliebot github draft --repo OWNER/REPO --number N --review approve|request-changes --commit SHA [--file FILE]\n' "$1" >&2
+  printf 'gh-wrapper: refusing %s: a review verdict is the operator'"'"'s decision, so it waits for their click, or goes out on their own words that --asked-by EVENT names. Register its card: charliebot github draft --repo OWNER/REPO --number N --review approve|request-changes --commit SHA [--file FILE] [--asked-by EVENT]\n' "$1" >&2
   exit 1
 }
 

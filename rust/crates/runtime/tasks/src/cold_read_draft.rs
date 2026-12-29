@@ -6,8 +6,9 @@
 //! lists each recipient's id and names. A draft without recipients is read with the two text questions alone.
 //!
 //! A draft that names the operator's request gets question (8) too: do the operator's words ask to send this message to
-//! this place? Its text is the `draft_asked_question` section, followed by the REQUEST block. It passes only on an
-//! answer that closes with `PASS`, so an unclear answer sends nothing.
+//! this place? Its text is the `draft_asked_question` section, followed by the REQUEST block. A draft that is the
+//! operator's own decision gets the `draft_verdict_question` section instead, which asks what the words decide. It
+//! passes only on an answer that closes with `PASS`, so an unclear answer sends nothing.
 
 use charliebot_core::RepoRoot;
 use serde::Serialize;
@@ -35,6 +36,8 @@ pub const DRAFT_QUESTIONS_SECTION: &str = "draft_questions";
 const RECIPIENT_QUESTION_SECTION: &str = "draft_recipient_question";
 /// The section of the request question under `prompts/cold_read.md`.
 const ASKED_QUESTION_SECTION: &str = "draft_asked_question";
+/// The section of the request question of an operator's decision under `prompts/cold_read.md`.
+const VERDICT_QUESTION_SECTION: &str = "draft_verdict_question";
 /// The route that answers whether a draft card's body still needs a cold read before it registers.
 pub const DRAFT_UNREAD_PATH: &str = "/api/internal/web/draft/unread";
 
@@ -45,6 +48,15 @@ pub struct Recipient {
   pub names: Vec<String>,
 }
 
+/// The operator's words that a draft names: the REQUEST block, with the question that its read answers.
+#[derive(Debug, Clone, Copy)]
+pub enum Request<'a> {
+  /// Do the words ask to send this message to this place?
+  Message(&'a Value),
+  /// Which verdict do the words give, and on which pull request?
+  Verdict(&'a Value),
+}
+
 /// The system prompt and questions of a draft's cold read, read fresh from `prompts/cold_read.md`: the draft system
 /// prompt, then the draft preamble with the text questions that `DRAFT_QUESTION_NUMBERS` names. With
 /// `recipients`, the recipient question and the RECIPIENTS block follow, one JSON object per line, so a name cannot
@@ -52,7 +64,7 @@ pub struct Recipient {
 pub fn draft_prompt_pair(
   repo: &RepoRoot,
   recipients: &[Recipient],
-  request: Option<&Value>,
+  request: Option<Request<'_>>,
 ) -> anyhow::Result<(String, String)> {
   let sections = spawner_prompt::load_marker_sections(
     repo,
@@ -62,6 +74,7 @@ pub fn draft_prompt_pair(
       DRAFT_QUESTIONS_SECTION,
       RECIPIENT_QUESTION_SECTION,
       ASKED_QUESTION_SECTION,
+      VERDICT_QUESTION_SECTION,
     ],
     "cold-read",
   )?;
@@ -76,9 +89,13 @@ pub fn draft_prompt_pair(
     }
   }
   if let Some(request) = request {
-    let question = sections[ASKED_QUESTION_SECTION].trim_end_matches('\n');
+    let (section, block) = match request {
+      Request::Message(block) => (ASKED_QUESTION_SECTION, block),
+      Request::Verdict(block) => (VERDICT_QUESTION_SECTION, block),
+    };
+    let question = sections[section].trim_end_matches('\n');
     // One line of JSON, so no message can break out of the block.
-    prompt.push_str(&format!("\n\n{question}\n\nREQUEST\n{}", serde_json::to_string(request)?));
+    prompt.push_str(&format!("\n\n{question}\n\nREQUEST\n{}", serde_json::to_string(block)?));
   }
   Ok((system.to_string(), prompt))
 }
@@ -88,8 +105,16 @@ pub fn draft_prompt_pair(
 pub struct DraftAnswer {
   /// Each finding of the questions about the text, in answer order. A finding holds the draft.
   pub findings: Vec<String>,
-  /// Why the operator's words do not ask for this message, when the read judged that they do not.
-  pub not_asked: Option<String>,
+  /// The answer to the request question, when the read carried it.
+  pub request: Option<RequestAnswer>,
+}
+
+/// The answer to the request question.
+#[derive(Debug)]
+pub struct RequestAnswer {
+  pub text: String,
+  /// Whether it closes with `PASS`.
+  pub passed: bool,
 }
 
 /// Reads a draft's probe answer. `recipients_asked` and `request_asked` say that the read carried the recipient and the
@@ -108,13 +133,12 @@ pub fn draft_findings(
   }
   let mut readings = cold_read_answer::parse_numbered_readings(answer, &numbers)?;
   let request = if request_asked { readings.pop() } else { None };
-  let not_asked = request
-    .filter(|readings| {
-      !readings.iter().all(|reading| cold_read_answer::before_pass_line(reading).is_some())
-    })
-    .map(|readings| readings.join("\n"));
+  let request = request.map(|readings| RequestAnswer {
+    text: readings.join("\n"),
+    passed: readings.iter().all(|reading| cold_read_answer::before_pass_line(reading).is_some()),
+  });
   let findings = cold_read_answer::findings_of(&readings, answer)?.into_iter().flatten().collect();
-  Ok(DraftAnswer { findings, not_asked })
+  Ok(DraftAnswer { findings, request })
 }
 
 #[cfg(test)]
@@ -126,9 +150,10 @@ mod tests {
     let read = |eight: &str| {
       draft_findings(&format!("(2) none\n(6) none\n(8) {eight}"), false, true).unwrap()
     };
+    let passed = |answer: &DraftAnswer| answer.request.as_ref().unwrap().passed;
 
-    for passed in ["the words ask for it\nPASS", "the words ask for it. PASS"] {
-      assert_eq!(read(passed).not_asked, None, "{passed}");
+    for asked in ["the words ask for it\nPASS", "the words ask for it. PASS"] {
+      assert!(passed(&read(asked)), "{asked}");
     }
     for refused in [
       "none",
@@ -137,7 +162,7 @@ mod tests {
       "this is not a PASS.",
     ] {
       let answer = read(refused);
-      assert!(answer.not_asked.is_some(), "{refused}");
+      assert!(!passed(&answer), "{refused}");
       assert!(answer.findings.is_empty(), "{refused}");
     }
     assert!(draft_findings("(2) none\n(6) none", false, true).is_err());

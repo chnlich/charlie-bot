@@ -1,6 +1,6 @@
-//! The draft commands' shared registration, send and withdrawal routes, the `draft withdraw` subcommand, plus the prefix that permits an agent to send a draft.
+//! The draft commands' shared registration, send and withdrawal routes, the `draft withdraw` subcommand, and what a
+//! command does with a draft once it registers.
 
-use charliebot_core::event_types::AI_AUTO_REPLY_PREFIX;
 use clap::Subcommand;
 use serde_json::{Value, json};
 
@@ -62,16 +62,20 @@ pub fn run(action: &DraftAction) -> Result<(), CliExit> {
   Ok(())
 }
 
-/// What an auto-reply body does once it registers. Other bodies always wait for the operator's click.
+/// What the command does with a draft once it registers.
 #[derive(Clone, Copy)]
-pub enum AutoReply<'a> {
+pub enum AfterRegister<'a> {
+  /// Leave it on its card: only the operator's click was ever to send it.
+  Wait,
   /// Send it. `answers` names the message that the body answers, and the send carries it.
   Send { answers: Option<&'a str> },
-  /// Leave it on its card for the operator's click, for `reason`.
+  /// The server reads a decision before sending it. Allow the read its full budget.
+  ReadDecision(std::time::Duration),
+  /// Leave a draft that could go out without a click on its card, and print `reason`.
   Hold { reason: &'a str },
 }
 
-/// Registers a draft and sends it when the body starts with [`AI_AUTO_REPLY_PREFIX`].
+/// Registers a draft, then does what `next` says.
 ///
 /// `asked_by` names the operator's message that asks for this one; the draft stores it, and the server's send rests on
 /// it. Without it, the server holds the send for the operator's click when the operator has posted there since the
@@ -85,10 +89,24 @@ pub fn register(
   body: String,
   replaces: Option<&str>,
   asked_by: Option<u64>,
-  auto_reply: AutoReply<'_>,
+  next: AfterRegister<'_>,
 ) -> Result<(), CliExit> {
   let session_id = resolve::resolve_from_env(None)?;
-  let post = |endpoint: &str, payload: Value| client::post(endpoint, payload, None, &[]);
+  let post = |endpoint: &str, payload: Value| {
+    if let AfterRegister::ReadDecision(budget) = next
+      && endpoint != REGISTER_PATH
+    {
+      return client::call_typed_within(
+        crate::wire::Method::Post,
+        endpoint,
+        Some(&payload),
+        None,
+        &[],
+        budget + crate::timeouts::HTTP_INTERNAL_API_TIMEOUT,
+      );
+    }
+    client::post(endpoint, payload, None, &[])
+  };
   let mut payload = json!({
     (SESSION_ID): session_id,
     (PLATFORM): platform,
@@ -99,7 +117,7 @@ pub fn register(
   if let Some(asked_by) = asked_by {
     payload[ASKED_BY] = json!(asked_by);
   }
-  let readback = register_draft(&session_id, payload, auto_reply, post)?;
+  let readback = register_draft(&session_id, payload, next, post)?;
   print!("{}", json_out::render(&readback, None));
   Ok(())
 }
@@ -107,20 +125,17 @@ pub fn register(
 fn register_draft(
   session_id: &str,
   payload: Value,
-  auto_reply: AutoReply<'_>,
+  next: AfterRegister<'_>,
   mut post: impl FnMut(&str, Value) -> Result<Value, CliExit>,
 ) -> Result<Value, CliExit> {
-  let auto_send = payload[BODY].as_str().is_some_and(|body| body.starts_with(AI_AUTO_REPLY_PREFIX));
   let registered = post(REGISTER_PATH, payload)?;
-  if !auto_send {
-    return Ok(registered);
-  }
-
   let draft_id = registered[DRAFT_ID].as_str().expect("draft registration returns a draft_id");
   let card = registered["card"].as_str().expect("draft registration returns a card link");
-  let answers = match auto_reply {
-    AutoReply::Send { answers } => answers,
-    AutoReply::Hold { reason } => return Ok(held_readback(draft_id, card, reason, json!([]))),
+  let answers = match next {
+    AfterRegister::Wait => return Ok(registered),
+    AfterRegister::Send { answers } => answers,
+    AfterRegister::ReadDecision(_) => None,
+    AfterRegister::Hold { reason } => return Ok(held_readback(draft_id, card, reason, json!([]))),
   };
   let send_path = route::fill(SEND_PATH, &[session_id, draft_id]);
   let send_body = match answers {
@@ -154,7 +169,7 @@ fn register_draft(
   }))
 }
 
-/// The readback of an auto-reply draft that waits for the operator's click.
+/// The readback of a draft that the command would have sent, and that waits for the operator's click.
 fn held_readback(draft_id: &str, card: &str, reason: &str, posts: Value) -> Value {
   json!({
     (DRAFT_ID): draft_id,
@@ -168,6 +183,7 @@ fn held_readback(draft_id: &str, card: &str, reason: &str, posts: Value) -> Valu
 
 #[cfg(test)]
 mod tests {
+  use charliebot_core::event_types::AI_AUTO_REPLY_PREFIX;
   use serde_json::json;
 
   use super::*;
@@ -188,7 +204,7 @@ mod tests {
     let readback = register_draft(
       "session-1",
       payload(body.clone()),
-      AutoReply::Send { answers: Some("1700000000.000100") },
+      AfterRegister::Send { answers: Some("1700000000.000100") },
       |path, payload| {
         requests.push((path.to_string(), payload));
         match path {
@@ -217,19 +233,15 @@ mod tests {
   }
 
   #[test]
-  fn a_body_without_the_prefix_registers_without_sending() {
+  fn a_draft_that_waits_registers_without_sending() {
     let mut requests = Vec::new();
 
-    let readback = register_draft(
-      "session-1",
-      payload("Hello"),
-      AutoReply::Send { answers: None },
-      |path, payload| {
+    let readback =
+      register_draft("session-1", payload("Hello"), AfterRegister::Wait, |path, payload| {
         requests.push((path.to_string(), payload));
         Ok(registered())
-      },
-    )
-    .unwrap();
+      })
+      .unwrap();
 
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].0, REGISTER_PATH);
@@ -243,7 +255,7 @@ mod tests {
     let error = register_draft(
       "session-1",
       payload(format!("{AI_AUTO_REPLY_PREFIX} Hello")),
-      AutoReply::Send { answers: Some("1700000000.000100") },
+      AfterRegister::Send { answers: Some("1700000000.000100") },
       |path, payload| {
         requests.push((path.to_string(), payload));
         match path {
@@ -273,7 +285,7 @@ mod tests {
     let readback = register_draft(
       "session-1",
       payload(format!("{AI_AUTO_REPLY_PREFIX} Hello")),
-      AutoReply::Send { answers: Some("1700000000.000100") },
+      AfterRegister::Send { answers: Some("1700000000.000100") },
       |path, payload| {
         requests.push((path.to_string(), payload));
         match path {

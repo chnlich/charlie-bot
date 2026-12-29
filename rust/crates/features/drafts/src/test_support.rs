@@ -21,7 +21,7 @@ use charliebot_services::taste_hooks::{ApproverAnswer, PageForksReader};
 use charliebot_services::{FeatureContext, HookError, Late, RuntimeHooks, test_home};
 use charliebot_session_api::build_handles;
 use charliebot_store::compact::CompactValue;
-use charliebot_store::metadata::TaskProfile;
+use charliebot_store::metadata::{TaskProfile, UtcDateTime};
 use charliebot_store::{ChatEvent, CreateTask, StoreResult, TaskCaller};
 use charliebot_tasks::dispatch::DispatchExecutor;
 use charliebot_tasks::task_runtime::TaskRuntime;
@@ -83,7 +83,7 @@ pub struct Call {
 
 /// A platform that records every send and answers the scripted replies in order. An unscripted send succeeds.
 /// Its agent-send check gives the held verdict when one is set, and sends otherwise. A target with `decision: true` is
-/// the operator's own decision: only their click sends it, and it needs no text.
+/// the operator's own decision: it waits for their click or rests on their own words, and it needs no text.
 #[derive(Default)]
 pub struct SyntheticPlatform {
   calls: Mutex<Vec<Call>>,
@@ -139,6 +139,15 @@ impl DraftPlatform for SyntheticPlatform {
 
   fn operator_only(&self, target: &Value) -> bool {
     target.get("decision") == Some(&json!(true))
+  }
+
+  fn asked_hold<'a>(
+    &'a self,
+    _target: &'a Value,
+    _asked_at: UtcDateTime,
+    _reading: BoxFuture<'a, Result<String, String>>,
+  ) -> BoxFuture<'a, Option<String>> {
+    Box::pin(async { None })
   }
 
   fn check_body(&self, target: &Value, body: &str) -> Result<(), String> {

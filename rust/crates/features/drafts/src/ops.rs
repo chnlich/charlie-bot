@@ -39,7 +39,7 @@ impl DraftOps for DraftsOps {
   ) -> BoxFuture<'a, anyhow::Result<SendOutcome>> {
     Box::pin(async move {
       let tasks = self.tasks.get();
-      send_draft(features, &tasks.dispatch, session_id, draft_id, origin)
+      send_draft(features, &tasks.dispatch, &tasks.pool, session_id, draft_id, origin)
         .await
         .map_err(|error| anyhow::anyhow!("{error:?}"))
     })

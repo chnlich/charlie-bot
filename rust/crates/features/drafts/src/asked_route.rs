@@ -31,7 +31,8 @@ struct AskedBody {
 }
 
 /// Answers the words of the event a draft names, the messages around it and what the operator was looking at, for the
-/// draft's cold read. An event that is not the operator's own message in the calling session is refused.
+/// draft's cold read, with the draft's place unless the draft is the operator's own decision. An event that is not the
+/// operator's own message in the calling session is refused.
 pub async fn route(
   State(features): State<Arc<FeatureContext>>,
   request: Request<Body>,
@@ -62,10 +63,14 @@ pub async fn route(
   };
   let replaces = model.replaces.as_deref();
   let conversation =
-    match asked::conversation(&features, &model.session_id, model.asked_by, replaces).await {
+    match asked::conversation(&features, &model.session_id, model.asked_by, replaces, None).await {
       Ok(conversation) => conversation,
       Err(error) => return error_response(error),
     };
+  // The label of an operator's decision names the decision, and a reader that sees it tends to agree with it.
+  if platform.operator_only(&target) {
+    return responses::json(StatusCode::OK, &json!({"messages": conversation}));
+  }
   let name = platform.display(&target, "").await.target;
   let place = format!("{name} ({})", platform.target_label(&target));
   responses::json(StatusCode::OK, &json!({"place": place, "messages": conversation}))

@@ -26,6 +26,10 @@ reqwest.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
+# The routes that the verdict tests send through. The group rule counts normal dependencies only.
+charliebot-drafts.workspace = true
+charliebot-taste.workspace = true
 charliebot-agents = { workspace = true, features = ["test-support"] }
 charliebot-cli-common = { workspace = true, features = ["test-support"] }
 charliebot-core = { workspace = true, features = ["test-support"] }

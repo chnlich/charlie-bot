@@ -60,6 +60,13 @@ impl Verdict {
       Verdict::RequestChanges => "Request changes",
     }
   }
+
+  /// The verdict that these words name, in any letter case.
+  pub fn from_words(words: &str) -> Option<Verdict> {
+    [Verdict::Approve, Verdict::RequestChanges]
+      .into_iter()
+      .find(|verdict| verdict.action().eq_ignore_ascii_case(words))
+  }
 }
 
 /// One GitHub target: a comment on a pull request or issue, a verdict, or a new draft pull request.
@@ -190,7 +197,7 @@ impl Target {
     }
   }
 
-  /// Whether only the operator may send to this target. A verdict is the operator's own decision.
+  /// Whether this target is the operator's own decision, as a verdict is. It goes out on their click or their words.
   pub fn operator_only(&self) -> bool {
     match self {
       Target::Review { .. } => true,
@@ -299,7 +306,7 @@ fn valid_commit(commit: &str) -> bool {
 }
 
 /// `owner/repository`: exactly one slash, both sides made of GitHub's name characters.
-fn valid_repo(repo: &str) -> bool {
+pub fn valid_repo(repo: &str) -> bool {
   match repo.split_once('/') {
     Some((owner, name)) => {
       !owner.is_empty()

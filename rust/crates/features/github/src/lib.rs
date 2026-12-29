@@ -7,5 +7,8 @@ mod draft;
 mod entry;
 pub mod listen;
 mod target;
+mod verdict_line;
+#[cfg(test)]
+mod verdict_words_tests;
 
 pub use entry::register;

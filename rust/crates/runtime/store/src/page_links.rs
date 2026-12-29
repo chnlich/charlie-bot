@@ -305,7 +305,6 @@ mod tests {
   use std::fs::{self, OpenOptions};
   use std::io::Write;
   use std::sync::Arc;
-  use std::sync::atomic::{AtomicBool, Ordering};
   use std::time::SystemTime;
 
   use charliebot_compat::file_urls::mount_url;
@@ -428,21 +427,25 @@ mod tests {
   async fn appends_during_reads_lose_no_link() {
     let home = tempfile::tempdir().unwrap();
     let (store, id) = known(home.path()).await;
-    let store = Arc::new(store);
-    let done = Arc::new(AtomicBool::new(false));
-    let reader = {
-      let (store, id, done) = (Arc::clone(&store), id.clone(), Arc::clone(&done));
-      tokio::task::spawn_blocking(move || {
-        while !done.load(Ordering::SeqCst) {
-          names(&store, &id);
-        }
-      })
+    let (held_identity, log, pages) = {
+      let memos = store.linked_pages_memo.lock().unwrap();
+      let memo = &memos[&id];
+      (memo.identity, Arc::clone(&memo.log), Arc::clone(&memo.pages))
     };
-    for index in 0..20 {
-      store.append_chat_event(&id, reply(&store, &id, &format!("p{index}.html"))).await.unwrap();
-    }
-    done.store(true, Ordering::SeqCst);
-    reader.await.unwrap();
-    assert_eq!(names(&store, &id).len(), 21);
+    store.append_chat_event(&id, reply(&store, &id, "b.html")).await.unwrap();
+
+    // The steps of `linked_pages`, with an append that lands after the read took its stamp and before it reads the log.
+    let (identity, archived) = store.history_stamp(&id).unwrap();
+    store.append_chat_event(&id, reply(&store, &id, "c.html")).await.unwrap();
+    let read = store
+      .extend_linked_pages(&id, identity.unwrap(), archived, held_identity, &log, pages)
+      .unwrap()
+      .expect("the kept links continue");
+
+    assert!(
+      read.iter().eq(["a.html", "b.html"]),
+      "the read answers the history it stamped: {read:?}"
+    );
+    assert_eq!(names(&store, &id), ["a.html", "b.html", "c.html"]);
   }
 }

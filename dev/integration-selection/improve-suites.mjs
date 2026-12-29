@@ -1,5 +1,6 @@
 // The dev/improve suites a pre-land run adds to the mapping's selection when a diff touches the kit. A push to main runs
-// them in ci.yml's node-integration-support job, and no pull request job does.
+// them in ci.yml's node-integration-support job. The Core critical ones also run on a pull request, and run-pre-land.mjs
+// leaves those out (core-tests.mjs).
 
 import { readFileSync } from 'node:fs';
 import path from 'node:path';

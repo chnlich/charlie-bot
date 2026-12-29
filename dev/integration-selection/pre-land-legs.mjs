@@ -107,12 +107,18 @@ export function parseNextestFailures(xml) {
 // The workspace packages a filter can match, from a `cargo metadata --no-deps` document, without compiling anything.
 // `named` holds the packages its terms name; `matched` adds, for each rdeps() term, every package that depends on the
 // named one. `whole` holds the packages a package() or rdeps() term takes entirely, `binaries` the binary_id terms. A
-// test() restriction or a subtracted binary only removes tests, so neither is read. Returns null for a filter with any
+// test() restriction or a subtracted binary only removes tests, so neither is read. A subtracted package stays in
+// `matched`, which cargo compiles, and leaves `whole`. Returns null for a filter with any
 // other term.
 export function filterScope(filter, metadata) {
   const test = String.raw`test\(\/[^/]*\/\)`;
+  const subtracted = new Set();
   const terms = filter.replace(new RegExp(String.raw`&\s*(?:${test}|\(\s*${test}(?:\s*\|\s*${test})*\s*\))`, 'g'), '')
-    .replace(/-\s*binary_id\([^)]*\)/g, '');
+    .replace(/-\s*binary_id\([^)]*\)/g, '')
+    .replace(/-\s*package\(=?([\w-]+)\)/g, (_, name) => {
+      subtracted.add(name);
+      return '';
+    });
   const term = /(rdeps|package|binary_id)\(=?([\w-]+)((?:::[\w/-]+)?)\)/g;
   if (!/^[\s+()]*$/.test(terms.replace(term, ''))) return null;
   const named = new Set();
@@ -134,6 +140,7 @@ export function filterScope(filter, metadata) {
     }
     if (kind === 'binary_id') binaries.add(`${name}${binary}`);
   }
+  for (const name of subtracted) whole.delete(name);
   return { named, matched, whole, binaries };
 }
 

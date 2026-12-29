@@ -15,6 +15,7 @@
 // removed.
 // A round that has to wait for a build slot is stopped and the run ends not_ready, which leaves the slots to landings.
 // A not_ready run writes no result file, so a later run of the same head tries again.
+// No round runs the Core critical tests (core-tests.mjs), which pull request CI runs, and `not_run` omits them.
 // `not_run` in the result names the selected packages, binaries and Node files that narrowing left out. A run that
 // would end passed or empty with such a target ends passed_partial.
 // Exit: 0 passed, passed_partial, empty, not_ready or failed_flaky_or_base_red; 1 failed_real; 124 timed_out; 2 error.
@@ -28,6 +29,7 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
+import { coreTests, isCoreNodeFile } from './core-tests.mjs';
 import { improveSuites } from './improve-suites.mjs';
 import { droppedTargets, filterScope, RESULT_MARKER } from './pre-land-legs.mjs';
 
@@ -57,18 +59,34 @@ const shellKey = (test) => test.file;
 class TimedOut extends Error {}
 class Yielded extends Error {}
 
-// The union of filter terms without the binaries this run leaves out: structure, which dev/check-pre-land.sh runs, and
-// improve_remote. A term that is one of them is dropped, and one that can still match one has it subtracted.
-function withoutSkippedBinaries(terms) {
+// The union of filter terms without what this run leaves out: structure, which dev/check-pre-land.sh runs,
+// improve_remote, and the Core critical tests. A term that is wholly left out is dropped, and what a remaining term can
+// still match is subtracted. `keepCovered` keeps the terms Core covers, subtracted: rustScope() needs a non-empty
+// narrow filter to narrow by, even one that matches no test.
+function withoutSkipped(terms, core, { keepCovered = false } = {}) {
   const skipped = [STRUCTURE_BINARY_ID, IMPROVE_REMOTE_BINARY_ID];
-  const filter = terms.filter((term) => !skipped.some((id) => term === `binary_id(${id})` || term === `binary_id(=${id})`))
-    .join(' + ');
-  // A package or rdeps() term reaches improve_remote without naming it.
-  const reachesImproveRemote = filter.includes('rdeps(') || filter.includes(`package(=${SCRIPT_TESTS_PACKAGE})`);
-  const subtracted = skipped.filter((id) => filter.includes(id) || (id === IMPROVE_REMOTE_BINARY_ID
-    && reachesImproveRemote));
-  if (subtracted.length === 0) return filter;
-  return [`(${filter})`, ...subtracted.map((id) => `binary_id(${id})`)].join(' - ');
+  const packageOf = (id) => id.split('::')[0];
+  // A mapping entry's filter is often a union of plain terms, each of which is judged alone.
+  const union = /^(?:(?:binary_id|package)\([^()]+\)(?: \+ |$))+$/;
+  const parts = [...new Set(terms.flatMap((term) => (union.test(term) ? term.split(' + ') : [term])))];
+  const filter = parts.filter((term) => {
+    const [, kind, id] = /^(binary_id|package)\(=?([^()]+)\)$/.exec(term) ?? [];
+    if (id === undefined) return true;
+    if (kind === 'binary_id' && skipped.includes(id)) return false;
+    if (keepCovered) return true;
+    return !(core.packages.includes(packageOf(id)) || (kind === 'binary_id' && core.binaries.includes(id)));
+  }).join(' + ');
+  if (filter === '') return '';
+  // A package or rdeps() term reaches a binary without naming it.
+  const reaches = (name) => filter.includes('rdeps(') || new RegExp(`package\\(=?${name}\\)`).test(filter);
+  const subtracted = [
+    ...skipped.filter((id) => filter.includes(id) || (id === IMPROVE_REMOTE_BINARY_ID && reaches(SCRIPT_TESTS_PACKAGE)))
+      .map((id) => `binary_id(${id})`),
+    ...core.packages.filter((name) => reaches(name) || filter.includes(`binary_id(${name})`))
+      .map((name) => `package(=${name})`),
+    ...core.binaries.filter((id) => reaches(packageOf(id)) || filter.includes(id)).map((id) => `binary_id(=${id})`),
+  ];
+  return subtracted.length === 0 ? filter : [`(${filter})`, ...subtracted].join(' - ');
 }
 
 // The script-tests binaries that hold every changed file of that package, or null when a file is outside all of them
@@ -83,9 +101,9 @@ function scriptTestBinaries(changedFiles, crate, trackedFiles) {
   return [...binaries];
 }
 
-// Replaces an all() Rust selection with the directly touched crates and the binary_id entries the diff matches, and
-// returns that narrow filter. A change inside script-tests' own test binaries selects those binaries only.
-export function narrowFilter(changedFiles, mapping) {
+// The directly touched crates and the binary_id entries the diff matches, which replace an all() or a large rdeps()
+// selection. A change inside script-tests' own test binaries selects those binaries only.
+function narrowTerms(changedFiles, mapping) {
   const terms = new Set();
   for (const file of changedFiles) {
     const crate = mapping.cratePackages.filter((candidate) => file.startsWith(`${candidate.path}/`))
@@ -101,7 +119,7 @@ export function narrowFilter(changedFiles, mapping) {
       for (const [term] of entry.rust.matchAll(/binary_id\(=?[^)]+\)/g)) terms.add(term);
     }
   }
-  return withoutSkippedBinaries([...terms].sort());
+  return [...terms].sort();
 }
 
 // The Node files of the entries the diff matches, plus the integration tests it changes. A source scan under web/tests/
@@ -118,23 +136,28 @@ function narrowNodeFiles(changedFiles, mapping, select) {
 
 // The selection of one diff as the first round runs it.
 export function planRounds(selection, changedFiles, mapping, select) {
-  const narrow = narrowFilter(changedFiles, mapping);
+  const core = coreTests(repositoryRoot);
+  const local = (file) => !isCoreNodeFile(file, core, repositoryRoot);
+  const terms = narrowTerms(changedFiles, mapping);
   const improve = improveSuites(changedFiles, mapping.trackedFiles, repositoryRoot);
-  const nodeFiles = [...new Set([...narrowNodeFiles(changedFiles, mapping, select), ...improve.nodeFiles])].sort();
+  const nodeFiles = [...new Set([...narrowNodeFiles(changedFiles, mapping, select), ...improve.nodeFiles])]
+    .filter(local).sort();
   const { shellFiles } = improve;
-  const droppedNodeFiles = selection.nodeFiles.filter((file) => !nodeFiles.includes(file));
+  const droppedNodeFiles = selection.nodeFiles.filter((file) => local(file) && !nodeFiles.includes(file));
   if (selection.rustFilter === 'all()') {
     const workspace = { packages: mapping.cratePackages.map(({ name }) => ({ name, dependencies: [] })) };
-    const names = mapping.cratePackages.map(({ name }) => `package(=${name})`).join(' + ');
+    const names = mapping.cratePackages.filter(({ name }) => !core.packages.includes(name))
+      .map(({ name }) => `package(=${name})`).join(' + ');
+    const narrow = withoutSkipped(terms, core);
     const notRun = [...droppedTargets(filterScope(names, workspace), filterScope(narrow, workspace)),
       ...droppedNodeFiles];
     return { rustFilter: narrow, narrowFilter: '', nodeFiles, shellFiles, notRun,
       narrowedReason: 'all() selected: running directly touched crates and mapped binaries' };
   }
-  const rustFilter = withoutSkippedBinaries(selection.rustFilters);
+  const rustFilter = withoutSkipped(selection.rustFilters, core);
   // Only an rdeps() filter can grow past the budget, and the head round counts its packages.
-  const measure = rustFilter.includes('rdeps(') && narrow !== '';
-  return { rustFilter, narrowFilter: measure ? narrow : '', nodeFiles, shellFiles, notRun: droppedNodeFiles,
+  const narrow = rustFilter.includes('rdeps(') ? withoutSkipped(terms, core, { keepCovered: true }) : '';
+  return { rustFilter, narrowFilter: narrow, nodeFiles, shellFiles, notRun: droppedNodeFiles,
     narrowedReason: null };
 }
 

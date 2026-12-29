@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
+import { coreTests } from './core-tests.mjs';
 import reporter, { buildScope, filterScope, namePatterns, nodeConcurrency, parseNextestFailures, runInOrder,
   rustScope, withEmptyHome } from './pre-land-legs.mjs';
 import { classify, makeBaseTree, planRounds, runPreLand, spawnRound, writeResult } from './run-pre-land.mjs';
@@ -168,27 +169,51 @@ test('a reply-delivery or usage-read change keeps the switch check in the narrow
   }
 });
 
-// PR 8678: a tasks change broke a cron test while the narrowed filter held the tasks package only.
-test('a tasks source change keeps the cron tests in the narrowed filter', () => {
-  const mapping = select.parseIntegrationPaths(
-    readFileSync(new URL('../integration-paths.toml', import.meta.url), 'utf8'));
-  mapping.trackedFiles = [];
-  mapping.cratePackages = [{ path: 'rust/crates/runtime/tasks', name: 'charliebot-tasks' }];
-  const file = 'rust/crates/runtime/tasks/src/git.rs';
-  const planned = planRounds(select.selectIntegrationTests([file], mapping), [file], mapping, select);
-  assert.match(planned.narrowFilter, /package\(=charliebot-tasks\)/);
-  assert.match(planned.narrowFilter, /binary_id\(charliebot-cron\)/);
-});
-
 // PR 8592 broke the kit's side-record tests, which only a push to main ran.
 test('a kit change runs the kit suites that build hosts can run, and other changes do not', () => {
   const kit = plan('dev/improve/github-post.sh');
   assert.deepEqual(kit.shellFiles, ['dev/improve/round-merge.test.sh']);
-  // side-record.test.mjs runs once, through the integration file that imports it.
-  assert.ok(kit.nodeFiles.includes('dev/improve/side-record.integration.test.mjs'));
+  assert.ok(kit.nodeFiles.includes('dev/improve/trial-side.integration.test.mjs'));
+  // side-record is Core critical, so neither it nor the integration file that imports it runs here.
+  assert.ok(!kit.nodeFiles.includes('dev/improve/side-record.integration.test.mjs'));
   assert.ok(!kit.nodeFiles.includes('dev/improve/side-record.test.mjs'));
   assert.ok(kit.nodeFiles.includes('dev/improve/page-load/page-load.test.mjs'));
   assert.deepEqual(plan('rust/crates/x/a.rs').shellFiles, []);
+});
+
+const ROOT = path.resolve(import.meta.dirname, '../..');
+
+test('the Core group of ci.yml is left out of pre-land and stays in the selection of a push to main', async () => {
+  const workflow = readFileSync(path.join(ROOT, '.github/workflows/ci.yml'), 'utf8');
+  const listed = workflow.slice(workflow.indexOf('CORE_TESTS: >-'), workflow.indexOf('run: |', workflow.indexOf('CORE_TESTS: >-')))
+    .match(/(package|binary_id)\([^)]*\)/g);
+  const core = coreTests(ROOT);
+  assert.deepEqual(listed, [...core.packages.map((id) => `package(=${id})`), ...core.binaries.map((id) => `binary_id(=${id})`)]);
+  const mapping = { trackedFiles: [], cratePackages: [], entries: [] };
+  for (const term of [...listed, 'binary_id(charliebot-cron)', 'package(charliebot-cron)']) {
+    const planned = planRounds({ rustFilter: term, rustFilters: [term], nodeFiles: core.nodeFiles }, [], mapping, select);
+    assert.deepEqual([planned.rustFilter, planned.nodeFiles, planned.notRun], ['', [], []], term);
+    assert.equal(await classify(planned, {}, () => assert.fail('a round ran'), () => 300), 'empty');
+  }
+  const committed = select.parseIntegrationPaths(readFileSync(path.join(ROOT, 'dev/integration-paths.toml'), 'utf8'));
+  committed.trackedFiles = ['dev/improve/side-record.integration.test.mjs'];
+  committed.cratePackages = [];
+  const main = select.selectIntegrationTests(['dev/improve/side-record.test.mjs'], committed);
+  assert.match(main.rustFilter, /leak_checks/);
+  assert.deepEqual(main.nodeFiles, committed.trackedFiles);
+});
+
+test('a filter that reaches Core tests subtracts them, and a narrow filter of Core tests alone still narrows', () => {
+  const mapping = { trackedFiles: [], entries: [], cratePackages: [{ path: 'rust/crates/c', name: 'charliebot-cron' }] };
+  const reach = 'rdeps(=charliebot-cron)';
+  const planned = planRounds({ rustFilter: reach, rustFilters: [reach], nodeFiles: [] }, ['rust/crates/c/a.rs'], mapping,
+    select);
+  assert.ok(planned.rustFilter.includes(' - package(=charliebot-cron)'));
+  const names = ['charliebot-cron', ...Array.from({ length: 10 }, (_, i) => `p${i}`)];
+  const graph = metadata(Object.fromEntries(names.map((name, i) => [name, i ? ['charliebot-cron'] : []])));
+  const scope = rustScope(planned.rustFilter, planned.narrowFilter, graph);
+  assert.equal(scope.filter, planned.narrowFilter);
+  assert.deepEqual(scope.notRun, names.slice(1).sort());
 });
 
 test('a shell test that fails twice on head and passes on base blocks', async () => {
@@ -223,12 +248,11 @@ test('improve_remote is subtracted from the filters that reach it and dropped wh
   const subtracted = ` - ${IMPROVE_REMOTE}`;
   const reaching = plan(`${SCRIPT_TESTS}/src/lib.rs`);
   assert.ok(reaching.rustFilter.includes('rdeps(=charliebot-script-tests)'));
-  assert.ok(reaching.rustFilter.endsWith(subtracted));
-  assert.ok(reaching.narrowFilter.endsWith(subtracted));
+  assert.ok(reaching.rustFilter.includes(subtracted));
+  assert.ok(reaching.narrowFilter.includes(subtracted));
   assert.equal(plan(`${SCRIPT_TESTS}/tests/improve_remote/main.rs`, 'Cargo.lock').rustFilter, '');
   const named = plan('dev/improve/landing.sh').rustFilter;
-  assert.match(named, /leak_checks/);
-  assert.ok(named.endsWith(subtracted));
+  assert.equal(named, 'binary_id(charliebot-script-tests::no_python)');
 });
 
 test('a fixed base tree path is reused and keeps the file time of unchanged files only', () => {

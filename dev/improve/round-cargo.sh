@@ -24,6 +24,8 @@ fi
 
 export CARGO_TARGET_DIR=$HOME/.cache/improve-target/$IMPROVE_DIRECTION
 export CARGO_BUILD_JOBS=4
+# The backup tests run restic, whose default cache under ~/.cache the write boundary refuses.
+export RESTIC_CACHE_DIR=${TMPDIR:-/tmp}/restic-cache
 # A `clean` anywhere in cargo's arguments, such as after a `+toolchain`, would remove the whole target directory.
 for argument in "$@"; do
   if [[ $argument == clean ]]; then

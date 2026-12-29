@@ -39,20 +39,6 @@ fn switch_under_a_client(world: &World) -> (String, usize) {
 
 #[test]
 #[ignore = "integration"]
-fn test_a_switch_refuses_no_connection_while_the_server_restarts() {
-  let world = World::new();
-  let pane = world.start_pane();
-  world.start_server(&pane);
-
-  let (report, refused) = switch_under_a_client(&world);
-
-  assert_eq!(refused, 0, "{report}");
-  assert!(report.contains("the new server serves the socket the holder kept open"), "{report}");
-  assert!(!world.home.join("state/listener_handoff.sock").exists(), "{report}");
-}
-
-#[test]
-#[ignore = "integration"]
 fn test_a_switch_whose_holder_cannot_listen_restarts_as_before() {
   let world = World::new();
   let pane = world.start_pane();
@@ -69,22 +55,41 @@ fn test_a_switch_whose_holder_cannot_listen_restarts_as_before() {
   assert!(refused > 0, "{report}");
 }
 
-#[test]
-#[ignore = "integration"]
-fn a_stalled_boot_releases_the_handed_socket_before_rollback() {
-  let mut world = World::new();
-  let pane = world.start_pane();
-  world.start_server(&pane);
-  world.env.insert("CHARLIEBOT_SWITCH_READY_WAIT_S".to_string(), "5".to_string());
-  let new_sha = world.new_sha.clone();
-  super::write_behavior(
-    &world.releases.join(&new_sha),
-    &[("version_route", serde_json::json!("boot_stops"))],
-  );
+/// The tests that an improve round's write boundary refuses (`rust/.config/nextest.toml`).
+mod boundary_refused {
+  use super::*;
 
-  let run = world.switch(&["rust", &new_sha]);
-  let report = world.report(&run);
-  assert_eq!(run.code, 2, "{report}");
-  assert!(report.contains("stopping the unready server that took the held socket"), "{report}");
-  world.assert_untouched();
+  #[test]
+  #[ignore = "integration"]
+  fn test_a_switch_refuses_no_connection_while_the_server_restarts() {
+    let world = World::new();
+    let pane = world.start_pane();
+    world.start_server(&pane);
+
+    let (report, refused) = switch_under_a_client(&world);
+
+    assert_eq!(refused, 0, "{report}");
+    assert!(report.contains("the new server serves the socket the holder kept open"), "{report}");
+    assert!(!world.home.join("state/listener_handoff.sock").exists(), "{report}");
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn a_stalled_boot_releases_the_handed_socket_before_rollback() {
+    let mut world = World::new();
+    let pane = world.start_pane();
+    world.start_server(&pane);
+    world.env.insert("CHARLIEBOT_SWITCH_READY_WAIT_S".to_string(), "5".to_string());
+    let new_sha = world.new_sha.clone();
+    super::super::write_behavior(
+      &world.releases.join(&new_sha),
+      &[("version_route", serde_json::json!("boot_stops"))],
+    );
+
+    let run = world.switch(&["rust", &new_sha]);
+    let report = world.report(&run);
+    assert_eq!(run.code, 2, "{report}");
+    assert!(report.contains("stopping the unready server that took the held socket"), "{report}");
+    world.assert_untouched();
+  }
 }

@@ -27,9 +27,11 @@ sub fail {
   exit 2;
 }
 
+my $tmp_dir = $ENV{TMPDIR} || '/tmp';
+
 sub spool {
   my ($data) = @_;
-  my $path = "/tmp/git-ignore-filters.$$.spool";
+  my $path = "$tmp_dir/git-ignore-filters.$$.spool";
   open my $file, '>', $path or fail("cannot write the spool file: $!");
   binmode $file;
   print $file $data;
@@ -41,7 +43,7 @@ sub spool {
 # neither direction can deadlock on a pipe. git's stderr passes through.
 sub capture_nul {
   my ($root, $args, $input_path) = @_;
-  my $output_path = "/tmp/git-ignore-filters.$$.out";
+  my $output_path = "$tmp_dir/git-ignore-filters.$$.out";
   my $redirects = '< ' . quotemeta($input_path) . ' > ' . quotemeta($output_path);
   my @command = ('git', '-C', $root, @$args);
   my $status = system(join(' ', map { quotemeta } @command) . " $redirects");

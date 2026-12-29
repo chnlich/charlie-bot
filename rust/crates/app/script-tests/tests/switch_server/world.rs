@@ -433,10 +433,11 @@ exit 0
     );
     env.insert("XDG_RUNTIME_DIR".to_string(), runtime.display().to_string());
     env.insert("DBUS_SESSION_BUS_ADDRESS".to_string(), "disabled:".to_string());
-    // A long TMPDIR puts the sandbox's private TMUX_TMPDIR past the 108-byte unix socket path limit.
+    // The sandbox's own path is too long for a tmux socket (the 108-byte unix socket path limit), so the socket sits
+    // directly in the temporary directory.
     let tmux_tmpdir = match std::env::var("TMUX_TMPDIR") {
       Ok(path) => path,
-      Err(VarError::NotPresent) => "/tmp".to_string(),
+      Err(VarError::NotPresent) => std::env::temp_dir().display().to_string(),
       Err(error) => panic!("TMUX_TMPDIR is not valid UTF-8: {error}"),
     };
     env.insert("TMUX_TMPDIR".to_string(), tmux_tmpdir);

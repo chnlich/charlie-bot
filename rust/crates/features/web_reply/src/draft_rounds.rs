@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use charliebot_core::event_types::COLD_READ_CHECK;
 use charliebot_core::text_repr::sha256_hex;
 use charliebot_services::FeatureContext;
+use charliebot_services::draft::EMPTY_BODY;
 use charliebot_store::CompactValue;
 use charliebot_tasks::cold_read;
 use serde_json::{Value, json};
@@ -27,7 +28,7 @@ pub(crate) async fn unread(
 ) -> Result<Value, WebReplyError> {
   require_session(features, session_id).await?;
   if text.trim().is_empty() {
-    return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "draft body is empty"));
+    return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, EMPTY_BODY));
   }
   let digest = sha256_hex(text);
   let events = reply_history::facts_of_types(features, session_id, &[COLD_READ_CHECK]).await?;

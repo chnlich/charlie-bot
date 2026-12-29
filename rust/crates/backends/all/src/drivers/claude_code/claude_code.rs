@@ -1,7 +1,7 @@
 //! The cc-claude command, environment, translator, and context reading.
 
 use charliebot_core::backend_types;
-use charliebot_core::config::BackendOption;
+use charliebot_core::config::{BackendOption, PoolBilling};
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -244,6 +244,7 @@ pub struct ClaudeCodeBackend {
   instructions_file: Option<PathBuf>,
   midturn_delivery: bool,
   midturn_run_id: Option<String>,
+  pub(super) billing: Option<PoolBilling>,
   /// The live-input state of this process: its codec and its writes. `None` unless the turn takes live input.
   midturn_state: Option<Arc<DeliveryState>>,
   /// The CharlieBot run id of this manager turn. The read-budget hook entries name it.
@@ -311,6 +312,7 @@ impl ClaudeCodeBackend {
       Some(_) => bail!("backend_kwargs.use_pre_tool_use_guards must be a boolean"),
     };
     Ok(Self {
+      billing: None,
       model,
       effort: effort.filter(|value| !value.is_empty()),
       fast_mode,
@@ -394,6 +396,9 @@ impl ClaudeCodeBackend {
     let headless = claude_launch::headless_claude_env(self.run_kind, self.context_window, &env);
     let mut env = without_gateway_env(&env);
     env.extend(headless);
+    if claude_launch::use_short_cache(self.run_kind, self.model.as_deref(), self.billing, &env) {
+      env.insert(claude_launch::PROMPT_CACHE_TTL_ENV.to_string(), "5m".to_string());
+    }
     insert_config_dir(self.claude_config_dir.as_deref(), &mut env)?;
     Ok(env)
   }

@@ -1000,6 +1000,29 @@ async fn a_worker_turn_end_with_a_pending_trigger_arms_the_idle_delay_and_compac
   assert_eq!(recorded[0].cwd, worktree);
 }
 
+/// An Opus work run writes a five-minute cache, which is gone at the idle deadline. The same worker on another family
+/// compacts (the test above).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_turn_end_on_an_opus_work_run_arms_no_timer() {
+  let root = tempfile::tempdir().unwrap();
+  let (features, worker) = paused_worker(
+    root.path(),
+    "a_worker_turn_end_on_an_opus_work_run_arms_no_timer",
+    120_000,
+    minutes_ago(30),
+    None,
+  )
+  .await;
+  let config = root.path().join("home/config.yaml");
+  let body = std::fs::read_to_string(&config).unwrap();
+  std::fs::write(&config, body.replace("claude-fable-5-1", "claude-opus-5-6")).unwrap();
+  let runtime = startup_runtime(&features, &runs());
+
+  worker_idle_compaction::arm_paused_worker(&runtime.adapter, &worker.id).await.unwrap();
+
+  assert!(!IdleCompaction::shared().has_timer(&worker.id));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_turn_end_without_a_pending_trigger_arms_no_timer() {
   let root = tempfile::tempdir().unwrap();

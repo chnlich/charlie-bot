@@ -21,7 +21,7 @@ use super::claude_idle_run::{
   IdleRunSpec, ReservationSlot, busy_check, candidate_reservation, compaction_run,
 };
 use super::claude_idle_startup::{StartupIdle, classify};
-use super::{claude_accounts, claude_compaction, login_dirs};
+use super::{claude_accounts, claude_compaction, claude_launch, login_dirs};
 
 /// What the worker's transcript says about its last main-thread request.
 #[derive(Debug, PartialEq)]
@@ -95,8 +95,9 @@ fn locate(
   Ok(path.map(|path| (account, path)))
 }
 
-/// Arms the worker's 54-minute idle compaction from its transcript's last request. The fire-time gate (the
-/// `IdleStartGate`) checks the task and its trigger; `should_compact` checks the transcript again when the timer fires.
+/// Arms the worker's 54-minute idle compaction from its transcript's last request, unless its runs write a five-minute
+/// cache. The fire-time gate (the `IdleStartGate`) checks the task and its trigger; `should_compact` checks the
+/// transcript again when the timer fires.
 pub fn arm(ctx: WorkerIdleArmContext<'_>) -> BoxFuture<'_, anyhow::Result<()>> {
   Box::pin(async move {
     let WorkerIdleArmContext {
@@ -113,6 +114,10 @@ pub fn arm(ctx: WorkerIdleArmContext<'_>) -> BoxFuture<'_, anyhow::Result<()>> {
     } = ctx;
     let idle = IdleCompaction::shared();
     idle.disarm(session_id);
+    // A five-minute cache has expired long before the idle deadline, so the compaction would pay for the whole context.
+    if claude_launch::use_short_cache(run_kind, Some(&option.model), option.billing, &base_env) {
+      return Ok(());
+    }
     let cfg = features
       .config
       .get()

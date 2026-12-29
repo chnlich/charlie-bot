@@ -127,8 +127,15 @@ mod tests {
       draft_findings(&format!("(2) none\n(6) none\n(8) {eight}"), false, true).unwrap()
     };
 
-    assert_eq!(read("the words ask for it\nPASS").not_asked, None);
-    for refused in ["none", "the words ask for another channel"] {
+    for passed in ["the words ask for it\nPASS", "the words ask for it. PASS"] {
+      assert_eq!(read(passed).not_asked, None, "{passed}");
+    }
+    for refused in [
+      "none",
+      "the words ask for another channel",
+      "the user only asked for a draft, so I write no PASS",
+      "this is not a PASS.",
+    ] {
       let answer = read(refused);
       assert!(answer.not_asked.is_some(), "{refused}");
       assert!(answer.findings.is_empty(), "{refused}");

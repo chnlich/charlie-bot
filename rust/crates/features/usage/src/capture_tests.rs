@@ -2734,32 +2734,14 @@ fn malformed_count_shapes_capture_the_recorded_rows() {
 
 #[test]
 fn an_array_output_count_refuses_capture() {
-  malformed_count_shape_refuses_capture(
+  assert_thread_capture_fails(
     r#"{"type": "result", "usage": {"input_tokens": 1, "output_tokens": [1]}}"#,
   );
 }
 
 #[test]
 fn an_object_input_count_refuses_capture() {
-  malformed_count_shape_refuses_capture(
-    r#"{"type": "result", "usage": {"input_tokens": {"a": 1}}}"#,
-  );
-}
-
-fn malformed_count_shape_refuses_capture(line: &str) {
-  let dir = tempfile::tempdir().unwrap();
-  let home = dir.path().join("home");
-  let (config, registry) = fixture(&home);
-  let session = r#"{"session_id": "raise-kept"}"#;
-  write_thread(
-    &home,
-    "s-raise",
-    "t",
-    Some(("claude-main", Some("vendor/claude-model"))),
-    &events(&[line, session]),
-  );
-  let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
-  assert!(capture_usage(&mut ledger, HOST, &config.sessions_dir(), &config, &registry).is_err());
+  assert_thread_capture_fails(r#"{"type": "result", "usage": {"input_tokens": {"a": 1}}}"#);
 }
 
 /// The stored timestamp of one row, as the TEXT column holds it.
@@ -2839,7 +2821,7 @@ fn malformed_timestamp_scalars_capture_the_recorded_rows() {
   assert_eq!(stored_ts(&ledger, "run:run-zero"), SqlValue::Text(String::new()));
 }
 
-fn assert_thread_timestamp_fails(line: &str) {
+fn assert_thread_capture_fails(line: &str) {
   let dir = tempfile::tempdir().unwrap();
   let home = dir.path().join("home");
   let (config, registry) = fixture(&home);
@@ -2870,14 +2852,14 @@ fn assert_run_started_at_fails(metadata: &str) {
 
 #[test]
 fn a_thread_array_timestamp_fails_capture() {
-  assert_thread_timestamp_fails(
+  assert_thread_capture_fails(
     r#"{"type": "result", "timestamp": [1], "usage": {"input_tokens": 1}}"#,
   );
 }
 
 #[test]
 fn a_thread_map_timestamp_fails_capture() {
-  assert_thread_timestamp_fails(
+  assert_thread_capture_fails(
     r#"{"type": "result", "timestamp": {"a": 1}, "usage": {"input_tokens": 1}}"#,
   );
 }

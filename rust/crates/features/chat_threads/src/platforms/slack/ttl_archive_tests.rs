@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use charliebot_store::metadata::UtcDateTime;
 use charliebot_tasks::archive_scanner;
 use charliebot_tasks::session_archive::{self, ArchiveMode};
 use serde_json::json;
@@ -11,14 +10,10 @@ use serde_json::json;
 use crate::platforms::slack::listener_intake::handle_message;
 use crate::platforms::slack::slack_listener::{handle_app_mention, summon_session_id};
 use crate::platforms::slack::test_support::{FakeApi, Home, recent_ts};
+use crate::unit_fixtures::long_ago;
 
 const TS: &str = "1700000000.000100";
 const TEAM: &str = "T_TEST";
-
-/// A fixed timestamp far enough back that a `ttl` session with it as its only activity is due at once.
-fn long_ago() -> UtcDateTime {
-  UtcDateTime::parse("2020-01-01T00:00:00Z").expect("the fixed timestamp parses")
-}
 
 #[tokio::test]
 async fn a_ttl_archived_thread_skips_an_unmentioned_follow_up_and_an_at_reopens_it_with_the_follow_up()

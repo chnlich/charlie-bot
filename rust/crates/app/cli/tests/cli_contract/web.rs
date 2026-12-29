@@ -4,10 +4,9 @@
 
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::process::Command;
 
 use super::stub::start_stub;
-use super::support::{CHECKOUT, Sandbox, run};
+use super::support::{CHECKOUT, Sandbox, reader_command as web, run};
 
 /// Write a config whose pool `pool_id` holds `members`, each a `cc-claude` option, with every call routed through it.
 fn configure_pool(sandbox: &Sandbox, port: u16, pool_id: &str, members: &[&str]) {
@@ -25,14 +24,6 @@ fn configure_pool(sandbox: &Sandbox, port: u16, pool_id: &str, members: &[&str])
     );
   }
   sandbox.configure(port, &extra);
-}
-
-/// Run the CLI with the sandbox's `bin/` as its whole `PATH`, so the stub agent CLI answers the check. The checks read
-/// their prompts from the checkout, so `CHARLIEBOT_REPO_ROOT` names it.
-fn web(sandbox: &Sandbox, args: &[&str]) -> Command {
-  let mut command = sandbox.charliebot(args);
-  command.env("PATH", sandbox.root().join("bin")).env("CHARLIEBOT_REPO_ROOT", CHECKOUT);
-  command
 }
 
 /// Write an input under the named session's directory, as the session-scoped `--file` commands require.

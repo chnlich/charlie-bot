@@ -21,6 +21,7 @@ use regex::Regex;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use crate::assertion_outcome::AssertionOutcome;
 use crate::headless_render;
 use crate::plans::PLANS_FILE;
 
@@ -271,4 +272,9 @@ pub(crate) fn plan_session(
       .expect("the registry is written");
   }
   (home, features)
+}
+
+/// The detail of each failing outcome.
+pub(crate) fn failures(outcomes: &[AssertionOutcome]) -> Vec<String> {
+  outcomes.iter().filter(|outcome| !outcome.passed).map(|outcome| outcome.detail.clone()).collect()
 }

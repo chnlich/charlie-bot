@@ -4,17 +4,19 @@
 //! task file of the trial home as disabled, as the started server reads them, and any other route gets an empty run
 //! page. The port is the trial's own range, which the test sets as TRIAL_PORT_MIN and the trial sets as its chosen port.
 
-use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::fd::AsFd;
 use std::path::Path;
 
-use charliebot_core::config::{CONFIG_D_DIR_NAME, CRON_D_DIR_NAME};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_core::paging;
 use serde_json::json;
+
+#[path = "../trial_cron.rs"]
+mod trial_cron;
+use trial_cron::cron_tasks;
 
 const CRON_TASKS_REQUEST: &[u8] = b"GET /api/cron/tasks ";
 
@@ -56,17 +58,4 @@ fn main() {
     )
     .expect("the probe answer");
   }
-}
-
-/// The trial home's cron tasks as the started server lists them: one disabled entry per task file.
-fn cron_tasks(home: &Path) -> String {
-  let mut tasks = Vec::new();
-  for entry in fs::read_dir(home.join(CONFIG_D_DIR_NAME).join(CRON_D_DIR_NAME))
-    .expect("the cron task directory")
-  {
-    let path = entry.expect("a cron task entry").path();
-    let name = path.file_stem().expect("a task name").to_string_lossy().into_owned();
-    tasks.push(json!({"name": name, "enabled": false}));
-  }
-  serde_json::to_string(&tasks).expect("the task list")
 }

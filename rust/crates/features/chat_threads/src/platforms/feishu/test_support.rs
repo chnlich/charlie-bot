@@ -11,6 +11,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderValue, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
+use charliebot_compat::http_client::{self, Settings};
 use charliebot_services::{HookError, Late, RuntimeHooks};
 use charliebot_session_api::Handles;
 use charliebot_store::TaskCaller;
@@ -19,6 +20,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 use crate::channel_harness::{ChannelHome, HomeSpec, record_owner_dm};
+use crate::platforms::feishu::client::FeishuClient;
 use crate::platforms::feishu::thread_contract::FEISHU;
 
 const TOKEN_PATH: &str = "/open-apis/auth/v3/tenant_access_token/internal";
@@ -197,4 +199,10 @@ fn register_for_test(
 ) -> Result<(), HookError> {
   crate::platforms::feishu::register(registry, handles)?;
   registry.owner_dm(record_owner_dm)
+}
+
+/// A client of the stub at `base_url`.
+pub fn client(base_url: &str, app_id: &str) -> FeishuClient {
+  let http = http_client::client(&Settings::from_env()).expect("the HTTP client builds");
+  FeishuClient::new(http, base_url, app_id, "synthetic-secret")
 }

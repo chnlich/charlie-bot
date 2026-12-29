@@ -5,13 +5,8 @@
 use serde_json::json;
 
 use super::super::exempt_class;
+use super::bash_exemption as class;
 use super::{RunHome, bash_event, run_event};
-
-/// The Direct Work class of a Bash command, as the hook judges it.
-fn class(command: &str) -> Option<String> {
-  let input = json!({"command": command}).as_object().unwrap().clone();
-  exempt_class("Bash", &input, None, &[])
-}
 
 /// The two forms of the status flow that the hook once withheld: the status is shown through a filter after a `cd`,
 /// and the status read's output is discarded before the set. The discarded read brings no material, so the set's

@@ -1102,7 +1102,7 @@ async fn check_reports_missing_permissions_and_intent_off() {
 /// No bot token set: 409 naming the key, before any Discord call.
 #[tokio::test]
 async fn check_without_a_token_answers_409() {
-  let home = Home::new_without_thread_runtime(false).await;
+  let home = Home::new(false).await;
 
   let (status, body) = send(home.router(), "/api/internal/discord/check", json!({})).await;
 

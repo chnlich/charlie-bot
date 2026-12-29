@@ -130,19 +130,10 @@ impl OriginFixture for DiscordDriver {
 
 #[cfg(test)]
 mod gate_tests {
+  use crate::unit_fixtures::credentials;
   use indexmap::IndexMap;
 
-  use charliebot_core::credentials::load_credentials;
-  use tempfile::TempDir;
-
   use super::*;
-
-  fn credentials(text: &str) -> (TempDir, Credentials) {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("credentials.yaml"), text).unwrap();
-    let credentials = load_credentials(dir.path()).unwrap();
-    (dir, credentials)
-  }
 
   #[test]
   fn the_entrypoint_requires_a_truthy_token_and_an_allowed_user() {

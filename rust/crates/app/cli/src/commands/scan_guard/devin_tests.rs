@@ -9,6 +9,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use serde_json::{Value, json};
 
+use super::metadata_write::tests::real_store;
 use super::run;
 
 /// Held by every case that sets `DEVIN_PROJECT_DIR` or the process directory, so no two of them write those at once.
@@ -102,15 +103,6 @@ fn exec(command: &str) -> Value {
 /// A Devin file-tool event: `write` or `edit`, with its `file_path` and no `cwd`.
 fn file(tool: &str, file_path: &str) -> Value {
   json!({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": {"file_path": file_path, "content": "x"}})
-}
-
-/// The real profile home's session store, as the metadata cases of this crate name it. The guard reads its path text
-/// only, so the store need not exist.
-fn real_store() -> String {
-  charliebot_core::home::charliebot_home_dir()
-    .expect("the store home resolves")
-    .display()
-    .to_string()
 }
 
 /// The real process home, which every `~/` case names through `HOME`.

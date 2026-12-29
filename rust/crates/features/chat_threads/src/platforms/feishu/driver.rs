@@ -127,18 +127,10 @@ impl OriginFixture for FeishuDriver {
 
 #[cfg(test)]
 mod gate_tests {
-  use charliebot_core::credentials::load_credentials;
+  use crate::unit_fixtures::credentials;
   use indexmap::IndexMap;
-  use tempfile::TempDir;
 
   use super::*;
-
-  fn credentials(text: &str) -> (TempDir, Credentials) {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("credentials.yaml"), text).unwrap();
-    let credentials = load_credentials(dir.path()).unwrap();
-    (dir, credentials)
-  }
 
   #[test]
   fn the_entrypoint_requires_the_app_credentials_and_an_owner() {

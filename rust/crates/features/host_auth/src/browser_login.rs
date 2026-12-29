@@ -1106,6 +1106,7 @@ fn record_child(core: &Arc<Mutex<AttemptCore>>, pid: Option<u32>) {
 
 #[cfg(test)]
 mod tests {
+  use crate::api::tests::write_script;
   use std::fs;
   use std::path::Path;
   use std::time::Duration;
@@ -1186,12 +1187,6 @@ mod tests {
       Ok(child) => finish_readback(child).await,
       Err(reason) => Readback::CannotRun { reason },
     }
-  }
-
-  fn write_script(home: &Path, name: &str, body: &str) -> String {
-    let path = home.join(name);
-    charliebot_shell_harness::write_executable(&path, format!("#!/bin/sh\n{body}"));
-    path.to_str().expect("the temp path is UTF-8").to_string()
   }
 
   /// The wait until `check` holds, bounded so a driver that never reaches its state fails the test.

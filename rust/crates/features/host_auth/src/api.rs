@@ -379,4 +379,4 @@ fn failure(error: anyhow::Error) -> Response {
 
 #[cfg(test)]
 #[path = "api_tests.rs"]
-mod tests;
+pub(crate) mod tests;

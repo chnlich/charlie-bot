@@ -161,7 +161,7 @@ fn reply_message<D: ChannelDriver>(event: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
-  use std::ffi::OsString;
+  use crate::unit_fixtures::checkout;
   use std::fs;
   use std::path::Path;
 
@@ -172,17 +172,6 @@ mod tests {
 
   use super::*;
   use crate::driver::OriginFixture;
-
-  /// A synthetic checkout whose prompts hold `docs` only, each with its short marker text.
-  fn checkout(docs: &[(&str, &str)]) -> (TempDir, RepoRoot) {
-    let dir = tempfile::tempdir().unwrap();
-    fs::create_dir(dir.path().join("prompts")).unwrap();
-    for (name, text) in docs {
-      fs::write(dir.path().join("prompts").join(name), text).unwrap();
-    }
-    let repo = RepoRoot::new(Some(OsString::from(dir.path()))).unwrap();
-    (dir, repo)
-  }
 
   /// The synthetic checkout that holds the platform's three contract docs.
   fn full_checkout<D: ChannelDriver>() -> (TempDir, RepoRoot) {

@@ -1,3 +1,6 @@
+mod support;
+use support::decode_hex;
+
 use std::fs::{self, File, FileTimes};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -162,18 +165,4 @@ fn set_mtime_recursive(path: &Path, modified: SystemTime) {
       .set_times(FileTimes::new().set_modified(modified))
       .unwrap();
   }
-}
-
-fn decode_hex(value: &str) -> Vec<u8> {
-  value
-    .as_bytes()
-    .as_chunks::<2>()
-    .0
-    .iter()
-    .map(|pair| {
-      let high = charliebot_core::str_methods::hex_value(char::from(pair[0])).unwrap();
-      let low = charliebot_core::str_methods::hex_value(char::from(pair[1])).unwrap();
-      (high << 4) | low
-    })
-    .collect()
 }

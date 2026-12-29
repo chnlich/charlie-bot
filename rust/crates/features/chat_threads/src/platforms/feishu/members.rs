@@ -232,7 +232,7 @@ pub fn wants_bot_name(messages: &[ThreadMessage], app_id: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-  use charliebot_compat::http_client::{self, Settings};
+  use crate::platforms::feishu::test_support::client;
   use serde_json::json;
 
   use super::*;
@@ -241,11 +241,6 @@ mod tests {
   const CHAT: &str = "oc_synthetic_members";
   const MEMBER: &str = "ou_synthetic_member";
   const OTHER: &str = "ou_synthetic_other";
-
-  fn client(base_url: &str, app_id: &str) -> FeishuClient {
-    let http = http_client::client(&Settings::from_env()).expect("the HTTP client builds");
-    FeishuClient::new(http, base_url, app_id, "synthetic-secret")
-  }
 
   fn member(open_id: &str) -> Value {
     json!({"member_id": open_id, "member_id_type": "open_id", "name": "synthetic"})

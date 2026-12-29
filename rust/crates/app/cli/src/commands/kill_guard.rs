@@ -492,6 +492,7 @@ fn is_signal_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+  use crate::commands::kill_check::tests::fixture;
   use std::io::Cursor;
 
   use serde_json::{Value, json};
@@ -508,11 +509,6 @@ mod tests {
   /// test reads the live process table.
   fn refuses(command: &str) -> bool {
     refuses_with_proc(command, |_| None)
-  }
-
-  /// Writes each `@` as `-`, so that a test source holds no form that `charliebot kill-check` refuses.
-  fn fixture(template: &str) -> String {
-    template.replace('@', "-")
   }
 
   #[test]

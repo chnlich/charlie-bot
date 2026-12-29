@@ -83,21 +83,12 @@ impl Server {
 
     Server { _home: home, features }
   }
-
-  fn app(&self) -> Router {
-    self
-      .features
-      .hooks
-      .routers()
-      .iter()
-      .fold(Router::new(), |router, route| router.merge((route.build)(&self.features)))
-  }
 }
 
 #[tokio::test]
 async fn trigger_registration_and_session_summary_share_the_pending_count() {
   let server = Server::new();
-  let app = server.app();
+  let app = support::router(&server.features);
 
   let detail = |app: Router| async move {
     let request = Request::builder()
@@ -149,6 +140,6 @@ async fn trigger_registration_and_session_summary_share_the_pending_count() {
     .expect("the cancellation request builds");
   let response = app.oneshot(request).await.expect("the cancellation route answers");
   assert_eq!(response.status(), StatusCode::OK);
-  let after = detail(server.app()).await;
+  let after = detail(support::router(&server.features)).await;
   assert_eq!(after["pending_trigger_count"], before["pending_trigger_count"]);
 }

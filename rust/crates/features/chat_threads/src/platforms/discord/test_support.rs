@@ -311,11 +311,6 @@ impl Home {
     Self::create_home(true, true).await
   }
 
-  /// A home for listener cases with no followed sessions or task dispatch.
-  pub async fn new_without_thread_runtime(token: bool) -> Self {
-    Self::create_home(token, false).await
-  }
-
   async fn create_home(token: bool, with_slack: bool) -> Self {
     let fake_discord = FakeDiscord {
       channels: HashMap::new(),

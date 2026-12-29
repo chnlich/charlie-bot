@@ -4,8 +4,6 @@
 
 use std::fs;
 use std::fs::Permissions;
-use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -19,24 +17,10 @@ use tempfile::{Builder, TempDir};
 
 #[allow(dead_code)] // Each check uses part of the shared server module.
 mod support;
-use support::Server;
-
-const READ_TIMEOUT: Duration = Duration::from_secs(60);
+use support::{Server, get};
 
 /// One Claude login, Codex and OpenCode: the three providers the usage panel reads on a fresh home.
 const FRESH_BACKENDS: &str = "backends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      model: claude-fable-5-1\n    - id: claude-opus\n      label: Synthetic Opus\n      type: cc-claude\n      model: claude-opus-5\n    - id: claude-fable\n      label: Synthetic Fable\n      type: cc-claude\n      model: claude-fable-5-1\n    - id: codex-luna\n      label: Codex Luna\n      type: codex\n      model: gpt-6-luna\n    - id: opencode-x\n      label: OpenCode\n      type: opencode\n      model: org/model\n  calls:\n    new_session: claude-synthetic\n";
-
-fn get(server: &Server, path: &str) -> (u16, String) {
-  let mut stream =
-    TcpStream::connect(("127.0.0.1", server.port())).expect("the server accepts a connection");
-  stream.set_read_timeout(Some(READ_TIMEOUT)).expect("the read timeout is set");
-  write!(stream, "GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").expect("the request is sent");
-  let mut response = String::new();
-  stream.read_to_string(&mut response).expect("the response is read");
-  let (head, body) = response.split_once("\r\n\r\n").expect("the response has a head");
-  let status = head.split_whitespace().nth(1).expect("the status line has a code");
-  (status.parse().expect("the status code is a number"), body.to_owned())
-}
 
 fn write_session(home: &Path, id: &str) {
   let dir = home.join("sessions").join(id);

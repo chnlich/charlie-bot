@@ -441,7 +441,7 @@ fn in_place_edit(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
   use std::path::PathBuf;
 
   use serde_json::json;
@@ -473,7 +473,7 @@ mod tests {
   }
 
   /// The store `refusal` resolves: the process's real CharlieBot home.
-  fn real_store() -> String {
+  pub(crate) fn real_store() -> String {
     charliebot_core::home::charliebot_home_dir()
       .expect("the store home resolves")
       .display()

@@ -60,15 +60,6 @@ impl Server {
     fill_late(&features, &late);
     Server { _home: home, features }
   }
-
-  fn app(&self) -> Router {
-    self
-      .features
-      .hooks
-      .routers()
-      .iter()
-      .fold(Router::new(), |router, route| router.merge((route.build)(&self.features)))
-  }
 }
 
 /// The chat-thread corpus: a Discord thread, a Slack thread, a task under the Discord thread, a worker under that
@@ -174,7 +165,7 @@ async fn an_empty_threads_view_lists_no_row_and_names_every_requested_id_gone() 
   let slots = server.features.hooks.metadata_slots();
   let plain = session("plain-only", TaskProfile::Manager, None);
   write_session(&server.features.store, &slots, &plain);
-  let app = server.app();
+  let app = support::router(&server.features);
 
   let rows = json_list(send(&app, get_request("/api/sessions/chat-threads", false)).await).await;
   assert!(rows.is_empty(), "an empty Threads view lists no row");
@@ -202,8 +193,11 @@ async fn the_threads_view_roots_each_thread_session_and_its_descendants() {
   assert!(!threads.contains_key(&corpus.plain));
 
   // The route lists the active members only: the archived thread session stays out.
-  let rows =
-    json_list(send(&server.app(), get_request("/api/sessions/chat-threads", false)).await).await;
+  let rows = json_list(
+    send(&support::router(&server.features), get_request("/api/sessions/chat-threads", false))
+      .await,
+  )
+  .await;
   let expected =
     HashSet::from([corpus.thread, corpus.slack_thread, corpus.child, corpus.grandchild]);
   assert_eq!(row_ids(&rows), expected);
@@ -225,7 +219,7 @@ async fn a_thread_session_nested_under_a_workspace_manager_lists_only_in_the_wor
   let corpus = seed(&server.features);
   let nested = feishu_thread("feishu-nested", Some(&corpus.plain));
   write_session(&server.features.store, &server.features.hooks.metadata_slots(), &nested);
-  let app = server.app();
+  let app = support::router(&server.features);
 
   let workspace = row_ids(&json_list(send(&app, get_request("/api/sessions/", false)).await).await);
   let threads =
@@ -248,7 +242,7 @@ async fn a_quiet_top_level_thread_and_its_subtree_list_only_in_the_threads_view(
   for meta in [&top, &child, &worker] {
     write_session(&server.features.store, &slots, meta);
   }
-  let app = server.app();
+  let app = support::router(&server.features);
 
   let workspace = row_ids(&json_list(send(&app, get_request("/api/sessions/", false)).await).await);
   let threads =
@@ -273,7 +267,7 @@ async fn the_workspace_and_threads_lists_overlap_on_waiting_paths() {
   let mut cron = session("cron-bound", TaskProfile::Manager, None);
   cron.schedule_cron = Some("0 8 * * *".to_string());
   write_session(&server.features.store, &server.features.hooks.metadata_slots(), &cron);
-  let app = server.app();
+  let app = support::router(&server.features);
   let store = &server.features.store;
   let direct = feishu_thread("waiting-direct", None);
   let root = feishu_thread("waiting-root", None);
@@ -376,7 +370,7 @@ async fn the_workspace_and_threads_lists_overlap_on_waiting_paths() {
 async fn the_threads_route_serves_its_own_body_on_every_repeat() {
   let server = Server::new(&SERVER);
   seed(&server.features);
-  let app = server.app();
+  let app = support::router(&server.features);
 
   let workspace = bytes(send(&app, get_request("/api/sessions/", false)).await).await;
   let threads = bytes(send(&app, get_request("/api/sessions/chat-threads", false)).await).await;
@@ -402,7 +396,7 @@ async fn the_threads_route_serves_its_own_body_on_every_repeat() {
 async fn the_threads_route_wins_over_the_per_session_route() {
   let server = Server::new(&SERVER);
   let corpus = seed(&server.features);
-  let app = server.app();
+  let app = support::router(&server.features);
 
   let rows = json_list(send(&app, get_request("/api/sessions/chat-threads", false)).await).await;
   let expected =
@@ -433,7 +427,9 @@ async fn the_threads_view_exists_only_with_this_package() {
   let corpus = seed(&server.features);
 
   assert!(server.features.store.view_subtree_roots().expect("the views resolve").is_empty());
-  let workspace = json_list(send(&server.app(), get_request("/api/sessions/", false)).await).await;
+  let workspace =
+    json_list(send(&support::router(&server.features), get_request("/api/sessions/", false)).await)
+      .await;
   assert!(row_ids(&workspace).contains(&corpus.thread));
 }
 
@@ -443,7 +439,7 @@ async fn a_listened_row_carries_its_place_label_and_scope_once_its_mark_refreshe
   let slots = server.features.hooks.metadata_slots();
   let root = session("listening-root", TaskProfile::Manager, None);
   write_session(&server.features.store, &slots, &root);
-  let app = server.app();
+  let app = support::router(&server.features);
   let listed_row =
     |rows: Vec<Value>| rows.into_iter().find(|row| row["id"] == root.id).expect("the root lists");
 
@@ -513,7 +509,7 @@ async fn an_archived_listened_row_carries_its_place_on_the_archived_route() {
   drop(guard);
   mark_sidebar_dirty(&archived.id);
 
-  let app = server.app();
+  let app = support::router(&server.features);
   let answered = send(&app, get_request("/api/sessions/archived", false)).await;
   assert_eq!(answered.status(), StatusCode::OK);
   let body: Value =

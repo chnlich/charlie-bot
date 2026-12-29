@@ -39,6 +39,41 @@ pub mod turn_contribution;
 
 pub use entry::register;
 
+/// Fixtures that unit tests in several modules of this crate share.
+#[cfg(test)]
+pub(crate) mod unit_fixtures {
+  use std::ffi::OsString;
+  use std::fs;
+
+  use charliebot_core::RepoRoot;
+  use charliebot_core::credentials::{Credentials, load_credentials};
+  use charliebot_store::metadata::UtcDateTime;
+  use tempfile::TempDir;
+
+  pub(crate) fn credentials(text: &str) -> (TempDir, Credentials) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("credentials.yaml"), text).unwrap();
+    let credentials = load_credentials(dir.path()).unwrap();
+    (dir, credentials)
+  }
+
+  /// A date far enough in the past that a `ttl` session with it as its only activity is due at once.
+  pub(crate) fn long_ago() -> UtcDateTime {
+    UtcDateTime::parse("2020-01-01T00:00:00Z").expect("the fixed timestamp parses")
+  }
+
+  /// The reply-contract fixture: a synthetic checkout whose `prompts/` holds the given docs.
+  pub(crate) fn checkout(docs: &[(&str, &str)]) -> (TempDir, RepoRoot) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("prompts")).unwrap();
+    for (name, text) in docs {
+      fs::write(dir.path().join("prompts").join(name), text).unwrap();
+    }
+    let repo = RepoRoot::new(Some(OsString::from(dir.path()))).unwrap();
+    (dir, repo)
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use charliebot_services::{Late, RuntimeHooks};

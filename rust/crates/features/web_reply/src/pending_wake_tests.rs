@@ -14,6 +14,7 @@ use time::format_description::well_known::Rfc3339;
 
 use super::*;
 use crate::test_support::Home;
+pub(super) use crate::test_support::running_run;
 
 pub(super) fn turn(
   session_id: &str,
@@ -72,24 +73,6 @@ pub(super) async fn update_metadata(
   update(&mut meta);
   let text = meta.to_json_string(&home.features.hooks.metadata_slots(), true);
   fs::write(home.features.store.metadata_path(session_id), text).expect("the metadata writes");
-}
-
-/// Records a run of `session_id` whose process is this test's own, so the run reads as running.
-pub(super) fn running_run(home: &Home, session_id: &str) {
-  let process = charliebot_core::proc_identity::read_pid_stat(std::process::id())
-    .expect("the test process exists");
-  let run_path = home.features.store.run_metadata_path(session_id, "run-live");
-  fs::create_dir_all(run_path.parent().expect("the run directory")).expect("the run directory");
-  let run = json!({
-    "id": "run-live",
-    "session_id": session_id,
-    "kind": "work",
-    "input_event_ids": [],
-    "started_at": UtcDateTime::now().to_str(),
-    "pid": std::process::id(),
-    "pid_start": process.pid_start,
-  });
-  fs::write(run_path, run.to_string()).expect("the run record");
 }
 
 /// Writes one pending trigger for `session_id` that is due at `fire_at`, an RFC 3339 instant.

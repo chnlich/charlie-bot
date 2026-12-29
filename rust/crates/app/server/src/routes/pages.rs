@@ -924,7 +924,7 @@ fn active_backend_id<'a>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
   use charliebot_services::RuntimeHooks;
   use serde_json::Map;
 
@@ -948,7 +948,7 @@ mod tests {
 
   pub(super) type TestApp = BoxCloneSyncService<Request<Body>, Response, std::convert::Infallible>;
 
-  fn gunzip(body: &[u8]) -> String {
+  pub(crate) fn gunzip(body: &[u8]) -> String {
     let mut decoded = String::new();
     GzDecoder::new(body).read_to_string(&mut decoded).expect("a gzip page body decodes");
     decoded

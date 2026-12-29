@@ -18,6 +18,7 @@ use super::{SweepAction, SweepMode, SweepReport, SweepRoots, SweepRow, run_sweep
 use crate::config::{ClassConfig, ClassName, DiskSweepConfig};
 use crate::standing::HostServices;
 use crate::standing::deadline::{Deadline, StepClock};
+use crate::standing::tests::{make_tree, never_expires};
 
 /// The fixture's roots. Its config names the `task_worktrees` class on, so the worktree tests run their class; no
 /// standing class is named. Its host services are empty under `base`, so the sweep reads no unit or crontab of
@@ -62,11 +63,6 @@ fn fixture(base: &Path) -> SweepRoots {
     fs::create_dir_all(path).unwrap();
   }
   roots
-}
-
-/// A deadline that never passes in these tests.
-fn never_expires() -> Deadline {
-  Deadline::start(StepClock::new(Duration::ZERO), Some(300))
 }
 
 fn git(directory: &Path, arguments: &[&str]) -> Vec<u8> {
@@ -1110,13 +1106,6 @@ async fn test_the_archive_holds_a_valid_links_target_and_a_dangling_link_as_a_li
   assert_eq!(entries["untracked/valid-link"].2, b"link target\n");
   assert_eq!(entries["untracked/dangling-link"].0, EntryType::Symlink);
   assert_eq!(entries["untracked/dangling-link"].1.as_deref(), Some(missing.to_str().unwrap()));
-}
-
-/// A directory with one file under it, so a tree has an entry to age and remove.
-fn make_tree(path: &Path) -> PathBuf {
-  fs::create_dir_all(path.join("inner")).unwrap();
-  fs::write(path.join("inner").join("file"), b"content").unwrap();
-  path.to_path_buf()
 }
 
 /// A delete that the filesystem refuses fails the run: the failure line names the path, the summary follows it with

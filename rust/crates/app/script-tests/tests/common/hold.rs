@@ -185,6 +185,13 @@ fn pids() -> impl Iterator<Item = u32> {
     .filter_map(|entry| entry.ok()?.file_name().to_string_lossy().parse().ok())
 }
 
+/// A test process killed with SIGKILL never drops its sandbox, so its root stays on disk. The check removes it.
+pub fn remove_killed_test_root(root: &Path) {
+  if let Err(error) = fs::remove_dir_all(root) {
+    eprintln!("cannot remove the killed test's root {}: {error}", root.display());
+  }
+}
+
 #[cfg(test)]
 mod tests {
   use charliebot_shell_harness::Env;

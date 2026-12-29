@@ -293,6 +293,7 @@ pub fn platform(
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::api::tests::events as logged;
   use crate::registration::register_draft;
   use crate::test_support::{self, Reply, SyntheticPlatform};
   use charliebot_core::reply_to::{Kind, Place};
@@ -353,16 +354,6 @@ mod tests {
     )
     .await
     .expect("the draft registers")
-  }
-
-  fn logged(features: &FeatureContext, session_id: &str) -> Vec<Value> {
-    features
-      .store
-      .load_chat_events_sync(session_id)
-      .unwrap()
-      .iter()
-      .map(|event| event.to_value())
-      .collect()
   }
 
   fn count(events: &[Value], kind: &str) -> usize {

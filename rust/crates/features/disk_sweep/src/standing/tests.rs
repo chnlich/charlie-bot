@@ -62,7 +62,7 @@ fn inputs_at(home: &Path) -> Inputs {
 }
 
 /// A deadline that never passes in these tests.
-fn never_expires() -> Deadline {
+pub(crate) fn never_expires() -> Deadline {
   Deadline::start(StepClock::new(Duration::ZERO), Some(300))
 }
 
@@ -159,7 +159,7 @@ fn kept_rows(selections: &[ClassSelection], class: ClassName) -> Vec<(PathBuf, G
 }
 
 /// A directory with one file in it, the smallest tree a class can select.
-fn make_tree(path: &Path) -> PathBuf {
+pub(crate) fn make_tree(path: &Path) -> PathBuf {
   fs::create_dir_all(path.join("inner")).unwrap();
   fs::write(path.join("inner").join("file"), b"content").unwrap();
   path.to_path_buf()

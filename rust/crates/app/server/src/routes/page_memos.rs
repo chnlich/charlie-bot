@@ -323,15 +323,8 @@ pub(super) fn page_body(
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::routes::pages::tests::gunzip;
   use crate::routes::pages::{INITIAL_SESSIONS_PLACEHOLDER, SESSION_BOOTSTRAP_PLACEHOLDER};
-  use flate2::read::GzDecoder;
-  use std::io::Read;
-
-  fn gunzip(body: &[u8]) -> String {
-    let mut decoded = String::new();
-    GzDecoder::new(body).read_to_string(&mut decoded).expect("a gzip page body decodes");
-    decoded
-  }
 
   /// A chat page template carrying both placeholders, so the memo's substitution path runs.
   fn index_template() -> String {

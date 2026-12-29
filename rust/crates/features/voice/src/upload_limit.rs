@@ -57,7 +57,7 @@ fn too_large() -> Response {
 
 #[cfg(test)]
 mod tests {
-  use std::path::{Path, PathBuf};
+  use crate::api::tests::files_under;
   use std::sync::Arc;
   use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -204,18 +204,6 @@ mod tests {
     }
     body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
     body
-  }
-
-  fn files_under(directory: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(directory) else {
-      return Vec::new();
-    };
-    entries
-      .flat_map(|entry| {
-        let path = entry.expect("read a directory entry").path();
-        if path.is_dir() { files_under(&path) } else { vec![path] }
-      })
-      .collect()
   }
 
   #[tokio::test]

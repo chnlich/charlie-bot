@@ -1,6 +1,7 @@
 //! The live chat history's serialized append and its optional snapshot check.
 
 use charliebot_core::off_worker::off_worker;
+use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -25,7 +26,41 @@ tokio::task_local! {
   static DEFER_SYNC: ();
 }
 
+pub(crate) enum Stamp<'a> {
+  Now,
+  Skip,
+  AfterRelease(&'a mut Option<(File, crate::read_memos::StampedSignature, usize)>),
+}
+
 impl Store {
+  /// Append an admitted message. Call the returned function after releasing the control guard.
+  /// On a cold cache the file and byte limit pin this line even across later appends or a recycle.
+  pub async fn append_input<'a>(
+    &'a self,
+    guard: &ControlGuard,
+    session_id: &'a str,
+    mut event: Value,
+  ) -> StoreResult<impl FnOnce() -> StoreResult<ChatEvent> + use<'a>> {
+    self.require_control_guard(guard)?;
+    let mut prefix = None;
+    let (mut appended, _) = self
+      .append_chat_event_checked(session_id, &mut event, Stamp::AfterRelease(&mut prefix), |_| {
+        Ok(true)
+      })?
+      .expect("an unguarded append always writes");
+    self.notify_task_tree_changed(session_id).await;
+    Ok(move || {
+      if let Some((file, stamp, offset)) = prefix {
+        let path = self.chat_events_path(session_id);
+        charliebot_core::read_tally::note(&path);
+        let index = off_worker(|| self.line_index_for_file(&path, stamp, file))?;
+        let line = offset + index.count - 1;
+        appended.insert(charliebot_core::event_types::EVENT_INDEX, Value::from(line));
+      }
+      Ok(appended)
+    })
+  }
+
   /// Append one event, injecting its id and an ISO 8601 timestamp when absent. The event's data sync runs after the
   /// write; the call returns once that sync completed, so an acknowledged append is durable.
   pub async fn append_chat_event(
@@ -34,7 +69,7 @@ impl Store {
     mut event: Value,
   ) -> StoreResult<ChatEvent> {
     let (event, ticket) = self
-      .append_chat_event_checked(session_id, &mut event, true, |_| Ok(true))?
+      .append_chat_event_checked(session_id, &mut event, Stamp::Now, |_| Ok(true))?
       .expect("an unguarded append always writes");
     self.wait_append_sync(ticket)?;
     Ok(event)
@@ -63,7 +98,7 @@ impl Store {
   ) -> StoreResult<ChatEvent> {
     self.require_control_guard(guard)?;
     let (event, _) = self
-      .append_chat_event_checked(session_id, &mut event, true, |_| Ok(true))?
+      .append_chat_event_checked(session_id, &mut event, Stamp::Now, |_| Ok(true))?
       .expect("an unguarded append always writes");
     Ok(event)
   }
@@ -83,7 +118,7 @@ impl Store {
     F: FnMut(&ChatEvent) -> bool,
   {
     self.require_control_guard(guard)?;
-    let appended = self.append_chat_event_checked(session_id, &mut event, true, |store| {
+    let appended = self.append_chat_event_checked(session_id, &mut event, Stamp::Now, |store| {
       let check = store.check_history_change_since_sync(session_id, expected, is_relevant)?;
       Ok(matches!(check, HistoryChangeCheck::Unchanged(_)))
     })?;
@@ -99,13 +134,13 @@ impl Store {
   }
 
   /// Append under the session's event-cache lock, after `admit` approves the history under that same lock. The line's
-  /// data sync defers to the returned [`SyncTicket`]; the caller owns its wait. With `stamp_index` off, an append with no
+  /// data sync defers to the returned [`SyncTicket`]; the caller owns its wait. With `Stamp::Skip`, an append with no
   /// cached events leaves the returned event without its index and reads no log.
   pub(crate) fn append_chat_event_checked(
     &self,
     session_id: &str,
     event: &mut Value,
-    stamp_index: bool,
+    stamp: Stamp<'_>,
     admit: impl FnOnce(&Self) -> StoreResult<bool>,
   ) -> StoreResult<Option<(ChatEvent, SyncTicket)>> {
     off_worker(|| -> StoreResult<Option<(ChatEvent, SyncTicket)>> {
@@ -158,17 +193,20 @@ impl Store {
       if let Some(events) = cached_events {
         self.cached_events_changed(session_id, events);
       }
-      if cached_events.is_none() && stamp_index {
-        // No warm cache named the line's index. The count read runs under the cache lock that serializes this
-        // session's appends, so the total still names this append's line.
+      if cached_events.is_none() && !matches!(stamp, Stamp::Skip) {
         let offset = self.read_archive_offset(session_id)?;
-        let path = self.chat_events_path(session_id);
-        let total = match stamped_file_signature(&path)? {
-          Some((_, stamp)) => offset + self.count_chat_event_lines(&path, stamp)?,
-          None => offset,
-        };
-        compact
-          .insert(charliebot_core::event_types::EVENT_INDEX, Value::from(total.saturating_sub(1)));
+        let signature = crate::read_memos::stamped_signature_of(&path)
+          .map_err(|error| crate::path_error(&path, error))?;
+        if let Stamp::AfterRelease(prefix) = stamp {
+          let file = File::open(&path).map_err(|error| crate::path_error(&path, error))?;
+          *prefix = Some((file, signature, offset));
+        } else {
+          let total = offset + self.count_chat_event_lines(&path, signature)?;
+          compact.insert(
+            charliebot_core::event_types::EVENT_INDEX,
+            Value::from(total.saturating_sub(1)),
+          );
+        }
       }
       drop(cache);
       let kind = compact.get("type").and_then(CompactValue::as_str);

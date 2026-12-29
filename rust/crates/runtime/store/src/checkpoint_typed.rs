@@ -16,8 +16,7 @@ use crate::fact_checkpoint::{FactCheckpoint, STAND_IN_TAG, TYPE_ONLY_TAG};
 use crate::fact_scan::{CHAT_CONTENT_TYPES, checkpoint_line, read_log};
 use crate::file_scan::type_head_verdict;
 use crate::scan_memo::FactFilter;
-use crate::store::CachedChatEvents;
-use crate::typed_reads::{has_type, scan_typed_lines};
+use crate::typed_reads::{TypedCapture, has_type, scan_typed_lines};
 use crate::{
   ChatEvent, ChatEventHistory, CompactValue, SharedChatEvent, Store, StoreResult, ndjson,
 };
@@ -110,14 +109,14 @@ impl Store {
 
   /// The events of `types` in the first `archived` archived events and the live log, or `None` when the checkpoint
   /// cannot answer: it keeps one of `types` in short form, no valid checkpoint covers this history, or the cache holds
-  /// all that the read needs. The caller holds the session's event-cache lock, and `cached` is what it guards.
+  /// all that the read needs. `captured` is the history that [`Store::capture_typed`] took.
   pub(crate) fn typed_history_from_checkpoint(
     &self,
     session_id: &str,
-    cached: Option<&CachedChatEvents>,
-    archived: usize,
+    captured: &TypedCapture,
     types: &[&str],
   ) -> StoreResult<Option<ChatEventHistory>> {
+    let (cached, archived) = (captured.cached.as_ref(), captured.archive_offset);
     if !self.use_checkpoint_typed_reads
       || (cached.is_some() && archived == 0)
       || types.iter().any(|kind| *kind == USER || CHAT_CONTENT_TYPES.contains(kind))
@@ -125,8 +124,7 @@ impl Store {
       return Ok(None);
     }
     let Some(parsed) = self.open_checkpoint(session_id) else { return Ok(None) };
-    let mapped = read_log(&self.chat_events_path(session_id))?;
-    let file = mapped.as_deref().unwrap_or(&[]);
+    let file = captured.log.as_deref().unwrap_or(&[]);
     if !parsed.checkpoint.covers(file, archived, &self.archive_marks(session_id)?) {
       return Ok(None);
     }
@@ -135,7 +133,7 @@ impl Store {
     let (_, live_start) = scan_typed_lines(lines, types, archived, &mut old);
     let live: Vec<SharedChatEvent> = match cached {
       Some(cached) => {
-        cached.events.iter().filter(|event| has_type(event, types)).map(Arc::clone).collect()
+        cached.iter().filter(|event| has_type(event, types)).map(Arc::clone).collect()
       }
       None => {
         let mut live = Vec::new();

@@ -168,6 +168,11 @@ impl AppendSyncs {
     self.failures.load(Ordering::Acquire)
   }
 
+  /// The count behind [`AppendSyncs::failures`], for a reader that runs off the store.
+  pub(crate) fn failure_counter(&self) -> Arc<AtomicU64> {
+    Arc::clone(&self.failures)
+  }
+
   /// Share the store's write-fault registry so an injected sync fault reaches the drain threads.
   #[cfg(any(test, feature = "write-faults"))]
   pub(crate) fn set_faults(&self, faults: Arc<WriteFaults>) {

@@ -1,5 +1,8 @@
 //! What one session send reads while it holds the control lock, which every session's writes share.
 
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
 use charliebot_core::event_types;
 use charliebot_core::step_laps::time_steps;
 use charliebot_store::metadata::UtcDateTime;
@@ -89,4 +92,49 @@ async fn a_send_to_a_receiver_with_archives_loads_no_history() {
     laps.steps().collect::<Vec<_>>(),
     ["load", "lock", "state", "replay", "append", "durable", "announce"]
   );
+}
+
+/// A page's whole-log load of a long log takes a minute on a loaded host. A send to that session and a write to another
+/// session, queued behind it on the control lock, both finish while the load runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_send_during_a_whole_log_load_does_not_hold_up_the_next_write() {
+  let home = tempfile::tempdir().unwrap();
+  let features =
+    test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
+  let mut ids = Vec::new();
+  for name in ["loading", "other"] {
+    let meta =
+      test_fixtures::manager_session(&features, name, "fable", None, &format!("claude-{name}"))
+        .await;
+    ids.push(meta.id);
+  }
+  let (target, other) = (ids[0].clone(), ids[1].clone());
+  let store = std::sync::Arc::clone(&features.store);
+  let dispatcher = TaskCompletion::with_dispatcher(std::sync::Arc::clone(&features)).1;
+  store.clear_chat_events_cache(&target);
+  let (entered_tx, entered) = mpsc::channel();
+  let (release, released) = mpsc::channel::<()>();
+  let released = Mutex::new(released);
+  store.set_log_read_hook(Arc::new(move || {
+    let _ = entered_tx.send(());
+    let _ = released.lock().unwrap().recv_timeout(Duration::from_secs(10));
+  }));
+  let loading = Arc::clone(&store);
+  let loading_id = target.clone();
+  let load = tokio::spawn(async move { loading.cache_chat_events(&loading_id).await });
+  entered.recv_timeout(Duration::from_secs(5)).expect("the load starts");
+
+  let writes = tokio::spawn(async move {
+    for (session, request_id) in [(target, "to-loading"), (other, "to-other")] {
+      let fields = json!({"request_id": request_id});
+      dispatcher
+        .admit_input(&session, event_types::USER, "synthetic send", "user", fields)
+        .await
+        .unwrap();
+    }
+  });
+  let finished = tokio::time::timeout(Duration::from_secs(1), writes).await;
+  release.send(()).unwrap();
+  finished.expect("the writes waited for the load").unwrap();
+  load.await.unwrap().unwrap();
 }

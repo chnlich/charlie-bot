@@ -31,7 +31,6 @@ use crate::layout;
 use crate::listing_corpus_state::{
   CachedMetadata, ListingCorpus, METADATA_CACHE_TTL, settled_signature, stat_signature,
 };
-use crate::loading_marks::LoadingMarks;
 use crate::lock::lock;
 use crate::mention_names_memo::MentionNamesMemo;
 use crate::metadata::{
@@ -516,14 +515,14 @@ pub struct Store {
   /// Reads of a node's history, each a call that hands out the live event list, cached or not.
   #[cfg(test)]
   pub(crate) history_reads: AtomicU64,
-  /// The identities that whole-log loads in progress are reading.
-  pub(crate) loading_marks: Arc<LoadingMarks>,
+  /// Each session's load lock ([`crate::live_load`]).
+  pub(crate) load_locks: StdMutex<HashMap<String, Arc<StdMutex<()>>>>,
   pub(crate) next_events_cache_generation: AtomicU64,
   /// The next version a node-state memo entry takes when its state changes.
   pub(crate) next_node_state_version: AtomicU64,
   #[cfg(test)]
   pub(crate) metadata_stat_hook: StdMutex<Option<MetadataStatHook>>,
-  #[cfg(test)]
+  #[cfg(any(test, feature = "test-hooks"))]
   pub(crate) event_read_hook: StdMutex<Option<Arc<dyn Fn() + Send + Sync>>>,
   #[cfg(test)]
   pub(crate) identity_hook: StdMutex<Option<IdentityHook>>,
@@ -681,12 +680,12 @@ impl Store {
       history_work: HistoryWorkCounters::default(),
       #[cfg(test)]
       history_reads: AtomicU64::new(0),
-      loading_marks: Arc::default(),
+      load_locks: StdMutex::default(),
       next_events_cache_generation: AtomicU64::new(1),
       next_node_state_version: AtomicU64::new(1),
       #[cfg(test)]
       metadata_stat_hook: StdMutex::new(None),
-      #[cfg(test)]
+      #[cfg(any(test, feature = "test-hooks"))]
       event_read_hook: StdMutex::new(None),
       #[cfg(test)]
       identity_hook: StdMutex::new(None),

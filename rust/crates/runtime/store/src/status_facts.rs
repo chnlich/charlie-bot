@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use crate::event_types::{FileIdentity, SharedChatEvent};
 use crate::events::LiveHistory;
+use crate::events::lock_for_status;
 use crate::log_prefix::ArchiveMark;
 use crate::task_tree_state::{LatestClose, NodeFacts, NodeFactsKey};
 use crate::waiting_clicks::ClickRecord;
@@ -119,19 +120,12 @@ impl Store {
   /// live history, the log identity, `archive_offset` and the archive marks. The identity's size is the size of the log
   /// that holds exactly the events of that history.
   fn status_capture(&self, session_id: &str) -> StoreResult<StatusCapture> {
-    // A load in progress holds the lock and has published the identity this capture would read after waiting.
     let cache_entry = self.events_cache_entry(session_id);
-    let cache = self.loading_marks.lock_unless_loading(session_id, &cache_entry);
-    let identity = match &cache {
-      Err(loading) => Some(*loading),
-      Ok(_) => FileIdentity::read(&self.chat_events_path(session_id))?,
-    };
+    let cache = lock_for_status(session_id, &cache_entry);
+    let identity = FileIdentity::read(&self.chat_events_path(session_id))?;
     let archived = self.read_archive_offset(session_id)?;
     let archive_marks = (archived > 0).then(|| self.archive_marks(session_id)).transpose()?;
-    let history = match &cache {
-      Ok(cache) => LiveHistory::under_cache_lock(cache, identity),
-      Err(_) => LiveHistory::Cold(identity),
-    };
+    let history = LiveHistory::under_cache_lock(&cache, identity);
     Ok(StatusCapture { history, identity, archived, archive_marks })
   }
 
@@ -319,7 +313,6 @@ mod tests {
   use serde_json::{Value, json};
 
   use super::STATUS_READ_PAUSE;
-  use crate::event_types::FileIdentity;
   use crate::fact_checkpoint::FactCheckpoint;
   use crate::fact_scan::checkpoint_line;
   use crate::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
@@ -547,31 +540,6 @@ mod tests {
       "open",
       "failed",
     );
-  }
-
-  /// A status read that queued for the session lock before a load published its mark answers from the mark, while the
-  /// load still holds the lock.
-  #[tokio::test]
-  async fn a_queued_status_read_does_not_wait_for_a_load_that_publishes_after_it() {
-    let home = tempfile::tempdir().unwrap();
-    let store = make_store(home.path());
-    let node = create_node(&store, "status-read-queued", None, TaskProfile::Manager).await;
-    let identity = FileIdentity::read(&store.chat_events_path(&node.id)).unwrap();
-    let entry = store.events_cache_entry(&node.id);
-
-    std::thread::scope(|scope| {
-      let held = entry.lock().unwrap();
-      let (answer, answered) = std::sync::mpsc::channel();
-      let (reading, id) = (&store, &node.id);
-      scope.spawn(move || answer.send(reading.status_task_state(id).unwrap()).unwrap());
-      // The read finds no mark and waits for the lock.
-      assert!(answered.recv_timeout(Duration::from_millis(50)).is_err());
-      let mark = store.loading_marks.publish(&node.id, identity);
-      let state = answered.recv_timeout(Duration::from_secs(10));
-      drop(mark);
-      drop(held);
-      assert_eq!(state.unwrap(), "open");
-    });
   }
 
   /// A status read that waits for the session lock on a runtime worker hands the worker's other tasks on.

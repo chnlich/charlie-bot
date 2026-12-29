@@ -4,36 +4,25 @@
 //! The index space is the live log's physical lines plus the archive offset: a blank or malformed line takes an
 //! index and parses to nothing, so `indices` is parallel to `events` but shorter than the log's line count. The
 //! pair is read and written under the session's event-cache lock, so a reader never sees events from one snapshot
-//! with indices from another.
+//! with indices from another. [`crate::live_load`] fills the cache.
 
-use charliebot_core::off_worker::off_worker;
 use std::cell::Cell;
 use std::future::Future;
 use std::panic::Location;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use charliebot_core::event_types;
 use charliebot_core::logging::STORE_LOG_TARGET;
 use serde_json::Value;
 
-use crate::event_types::FileIdentity;
 use crate::event_types::{ChatEvent, SharedChatEvent};
 use crate::events::{SharedChatEventRange, WHOLE_LOG_LOGGED_BYTES};
-use crate::lock::lock;
-use crate::ndjson;
-use crate::request_probe;
-use crate::store::CachedChatEvents;
-use crate::{Store, StoreError, StoreResult};
+use crate::{Store, StoreResult};
 
 /// A session's shared events and each event's global index, parallel to the events.
 pub(crate) type IndexedEvents = (Arc<Vec<SharedChatEvent>>, Arc<Vec<usize>>);
-/// The events of one bounded read, each with its physical line index, and the bytes it read; `None` when the read was
-/// stopped before it started.
-pub(crate) type IndexedChatEvents = Option<(Vec<(usize, ChatEvent)>, usize)>;
-
 impl Store {
   /// [`Self::load_chat_events_shared_sync`] with each event's global index, parallel to the returned list.
   #[track_caller]
@@ -41,9 +30,9 @@ impl Store {
     &self,
     session_id: &str,
   ) -> StoreResult<IndexedEvents> {
-    let cache_entry = self.events_cache_entry(session_id);
-    let mut cache = lock(&cache_entry, "session event cache mutex");
-    self.load_chat_events_shared_locked(session_id, &mut cache)
+    let history = self.load_history_until(session_id, &mut || false)?;
+    let history = history.expect("a load that no stop request ends returns the history");
+    Ok((history.events, history.indices))
   }
 
   /// [`Self::load_chat_events_shared_sync`] with the index the log's next line takes, read under the same lock so the
@@ -53,11 +42,9 @@ impl Store {
     &self,
     session_id: &str,
   ) -> StoreResult<(IndexedEvents, usize)> {
-    let cache_entry = self.events_cache_entry(session_id);
-    let mut cache = lock(&cache_entry, "session event cache mutex");
-    let indexed = self.load_chat_events_shared_locked(session_id, &mut cache)?;
-    let extent = cache.as_ref().expect("event cache entry was loaded above").next_event_index;
-    Ok((indexed, extent))
+    let history = self.load_history_until(session_id, &mut || false)?;
+    let history = history.expect("a load that no stop request ends returns the history");
+    Ok(((history.events, history.indices), history.next_event_index))
   }
 
   /// [`Self::load_chat_events_range_indexed`] with each `event_index` stamp removed, so the events read as they are
@@ -124,103 +111,11 @@ impl Store {
       .collect()
   }
 
-  #[track_caller]
-  pub(crate) fn load_chat_events_shared_locked(
-    &self,
-    session_id: &str,
-    cache: &mut Option<CachedChatEvents>,
-  ) -> StoreResult<IndexedEvents> {
-    #[cfg(test)]
-    self.history_reads.fetch_add(1, Ordering::Relaxed);
-    if let Some(cached) = cache.as_ref() {
-      return Ok((Arc::clone(&cached.events), Arc::clone(&cached.indices)));
-    }
-    let archive_offset = self.read_archive_offset(session_id)?;
-    let identity = FileIdentity::read(&self.chat_events_path(session_id))?;
-    let _mark = self.loading_marks.publish(session_id, identity);
-    let (indexed, line_count) = self
-      .read_chat_events_file_indexed_until(&self.chat_events_path(session_id), &mut || false)?
-      .expect("a read that no stop request ends returns events");
-    let (events, indices) = split_indexed_events(indexed, archive_offset);
-    let events: Arc<Vec<SharedChatEvent>> = Arc::new(events);
-    let indices: Arc<Vec<usize>> = Arc::new(indices);
-    *cache = Some(CachedChatEvents {
-      generation: self.next_events_cache_generation(),
-      identity: Arc::new(()),
-      events: Arc::clone(&events),
-      indices: Arc::clone(&indices),
-      next_event_index: archive_offset + line_count,
-    });
-    self.cached_events_changed(session_id, events.len());
-    Ok((events, indices))
-  }
-
-  #[track_caller]
-  pub(crate) fn load_chat_events_shared_locked_until(
-    &self,
-    session_id: &str,
-    cache: &mut Option<CachedChatEvents>,
-    should_stop: &mut impl FnMut() -> bool,
-  ) -> StoreResult<Option<IndexedEvents>> {
-    #[cfg(test)]
-    self.history_reads.fetch_add(1, Ordering::Relaxed);
-    if let Some(cached) = cache.as_ref() {
-      return Ok(Some((Arc::clone(&cached.events), Arc::clone(&cached.indices))));
-    }
-    let archive_offset = self.read_archive_offset(session_id)?;
-    let identity = FileIdentity::read(&self.chat_events_path(session_id))?;
-    let _mark = self.loading_marks.publish(session_id, identity);
-    let Some((indexed, line_count)) =
-      self.read_chat_events_file_indexed_until(&self.chat_events_path(session_id), should_stop)?
-    else {
-      return Ok(None);
-    };
-    let (events, indices) = split_indexed_events(indexed, archive_offset);
-    let events: Arc<Vec<SharedChatEvent>> = Arc::new(events);
-    let indices: Arc<Vec<usize>> = Arc::new(indices);
-    *cache = Some(CachedChatEvents {
-      generation: self.next_events_cache_generation(),
-      identity: Arc::new(()),
-      events: Arc::clone(&events),
-      indices: Arc::clone(&indices),
-      next_event_index: archive_offset + line_count,
-    });
-    self.cached_events_changed(session_id, events.len());
-    Ok(Some((events, indices)))
-  }
-
-  /// Read one live event file's parsed events with each event's physical line index and the file's line count,
-  /// so the caller can stamp the events with their global indices.
-  #[track_caller]
-  fn read_chat_events_file_indexed_until(
-    &self,
-    path: &Path,
-    should_stop: &mut impl FnMut() -> bool,
-  ) -> StoreResult<IndexedChatEvents> {
-    // Taken here: `#[track_caller]` does not reach into the closure below.
-    let caller = Location::caller();
-    self.history_work.file_reads.fetch_add(1, Ordering::Relaxed);
-    request_probe::note(|probe| probe.history_reads += 1);
-    let started = Instant::now();
-    let read = off_worker(|| {
-      #[cfg(test)]
-      if let Some(hook) = lock(&self.event_read_hook, "event read hook mutex").clone() {
-        hook();
-      }
-      ndjson::read_file_compact_sized_until_indexed(path, should_stop)
-    });
-    self.log_whole_log_load(path, started, caller);
-    let (events, bytes) = read?;
-    self.history_work.file_read_bytes.fetch_add(bytes, Ordering::Relaxed);
-    note_thread_history_bytes(bytes);
-    Ok(events)
-  }
-
   /// Logs a whole-log chat-events load of [`WHOLE_LOG_LOGGED_BYTES`] or more with its file, size,
   /// wall time, the code that asked for the load, and the parsed-log cache's totals as the load
   /// found them, so a slow boot names the log it waited on and the cache's growth shows against
   /// the server's memory. One line per large load. Grepping the event name counts them.
-  fn log_whole_log_load(&self, path: &Path, started: Instant, caller: &Location<'_>) {
+  pub(crate) fn log_whole_log_load(&self, path: &Path, started: Instant, caller: &Location<'_>) {
     let bytes = std::fs::metadata(path).map(|metadata| metadata.len()).unwrap_or(0);
     if bytes >= WHOLE_LOG_LOGGED_BYTES {
       let (cached_sessions, cached_events) = self.events_cache_totals();
@@ -253,57 +148,8 @@ impl Store {
     session_id: &str,
     caller: &'static Location<'static>,
   ) -> StoreResult<IndexedEvents> {
-    let started = Instant::now();
-    let cache_entry = self.events_cache_entry(session_id);
-    let path = self.chat_events_path(session_id);
-    let loaded_path = path.clone();
-    let generation = self.next_events_cache_generation.fetch_add(1, Ordering::Relaxed);
-    let archive_offset = self.read_archive_offset(session_id)?;
-    #[cfg(test)]
-    let read_hook = lock(&self.event_read_hook, "event read hook mutex").clone();
-    let ledger = Arc::clone(&self.event_cache_ledger);
-    let ledger_session = session_id.to_string();
-    let marks = Arc::clone(&self.loading_marks);
-    let (events, indices, read_bytes) = tokio::task::spawn_blocking(move || {
-      let mut cache = lock(&cache_entry, "session event cache mutex");
-      if let Some(cached) = cache.as_ref() {
-        return Ok::<_, StoreError>((
-          Arc::clone(&cached.events),
-          Arc::clone(&cached.indices),
-          None,
-        ));
-      }
-      let _mark = marks.publish(&ledger_session, FileIdentity::read(&path)?);
-      #[cfg(test)]
-      if let Some(hook) = read_hook {
-        hook();
-      }
-      request_probe::note(|probe| probe.history_reads += 1);
-      let (indexed, bytes) = ndjson::read_file_compact_sized_until_indexed(&path, &mut || false)?;
-      let (indexed, line_count) = indexed.expect("a read that no stop request ends returns events");
-      let (events, indices) = split_indexed_events(indexed, archive_offset);
-      let events: Arc<Vec<SharedChatEvent>> = Arc::new(events);
-      let indices: Arc<Vec<usize>> = Arc::new(indices);
-      *cache = Some(CachedChatEvents {
-        generation,
-        identity: Arc::new(()),
-        events: Arc::clone(&events),
-        indices: Arc::clone(&indices),
-        next_event_index: archive_offset + line_count,
-      });
-      lock(&ledger, "event cache ledger mutex").record(&ledger_session, events.len());
-      Ok((events, indices, Some(bytes)))
-    })
-    .await
-    .map_err(|error| StoreError::new(error.to_string()))??;
-    if let Some(bytes) = read_bytes {
-      self.log_whole_log_load(&loaded_path, started, caller);
-      self.history_work.file_reads.fetch_add(1, Ordering::Relaxed);
-      self.history_work.file_read_bytes.fetch_add(bytes, Ordering::Relaxed);
-      // The entry lock is released here, so the bound may evict other sessions.
-      self.keep_event_cache_within_bound(session_id);
-    }
-    Ok((events, indices))
+    let history = self.load_history(session_id, caller).await?;
+    Ok((history.events, history.indices))
   }
 }
 
@@ -320,22 +166,4 @@ pub(crate) fn note_thread_history_bytes(bytes: u64) {
 /// [`Store::history_work`] counts the whole process.
 pub fn thread_history_read_bytes() -> u64 {
   THREAD_HISTORY_BYTES.get()
-}
-
-/// The `(line, event)` pairs of one live-log read as shared events plus each event's global index.
-///
-/// The events stay in stored form — no `event_index` stamp — so fact folds can share the cached payloads
-/// without carrying the read-time index into facts, checkpoints or forked logs. The parallel `indices` vec
-/// carries `index_base + line` for index-space consumers instead.
-fn split_indexed_events(
-  indexed: Vec<(usize, ChatEvent)>,
-  index_base: usize,
-) -> (Vec<SharedChatEvent>, Vec<usize>) {
-  let mut events = Vec::with_capacity(indexed.len());
-  let mut indices = Vec::with_capacity(indexed.len());
-  for (line, event) in indexed {
-    indices.push(index_base + line);
-    events.push(Arc::new(event));
-  }
-  (events, indices)
 }

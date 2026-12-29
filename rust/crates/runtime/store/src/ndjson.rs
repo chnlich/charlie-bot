@@ -89,21 +89,12 @@ pub(crate) fn read_file_compact(path: &Path) -> StoreResult<Vec<CompactValue>> {
 /// The events of one bounded read, each with its 0-based physical line index, and the file's line count.
 pub(crate) type IndexedLines = (Vec<(usize, CompactValue)>, usize);
 
-/// [`read_file_compact_sized_until`] with each event's 0-based physical line index and the file's line count.
-pub(crate) fn read_file_compact_sized_until_indexed(
-  path: &Path,
+/// Every line of `bytes` as [`indexed_mapped_lines`] reads it, a large log split across threads.
+pub(crate) fn parse_indexed(
+  bytes: &[u8],
   should_stop: &mut impl FnMut() -> bool,
-) -> StoreResult<(Option<IndexedLines>, u64)> {
-  io_ledger::measured("chat_log", || {
-    if should_stop() {
-      return Ok((None, 0));
-    }
-    let map = match open_log_map(path)? {
-      Some(map) => map,
-      None => return Ok((Some((Vec::new(), 0)), 0)),
-    };
-    Ok((indexed_split_lines(&map, should_stop, &BOOT_SPLIT), map.len() as u64))
-  })
+) -> Option<IndexedLines> {
+  io_ledger::measured("chat_log", || indexed_split_lines(bytes, should_stop, &BOOT_SPLIT))
 }
 
 /// [`indexed_mapped_lines`] with a large log's lines split across threads at `sizes`. The caller's thread reads the
@@ -203,7 +194,7 @@ pub(crate) fn read_file_compact_sized_until(
   if should_stop() {
     return Ok((None, 0));
   }
-  let map = match open_log_map(path)? {
+  let map = match map_log(path)? {
     Some(map) => map,
     None => return Ok((Some(Vec::new()), 0)),
   };
@@ -216,7 +207,7 @@ pub(crate) fn read_file_lines(
   path: &Path,
   line: impl Fn(&[u8], &ParseKeys) -> Option<CompactValue>,
 ) -> StoreResult<Vec<CompactValue>> {
-  let Some(map) = open_log_map(path)? else {
+  let Some(map) = map_log(path)? else {
     return Ok(Vec::new());
   };
   Ok(lines_of(&map, &line))
@@ -247,7 +238,7 @@ pub(crate) fn read_file_lines_split(
   path: &Path,
   line: impl Fn(&[u8], &ParseKeys) -> Option<CompactValue> + Sync,
 ) -> StoreResult<Vec<CompactValue>> {
-  let Some(map) = open_log_map(path)? else {
+  let Some(map) = map_log(path)? else {
     return Ok(Vec::new());
   };
   Ok(split_lines_of_sized(&map, &line, &BOOT_SPLIT))
@@ -326,7 +317,7 @@ fn lines_of(
 
 /// Read or map one event log through `run_logs`, so a compressed log reads as its decompressed bytes. `None` covers
 /// a missing log and a log with no bytes.
-fn open_log_map(path: &Path) -> StoreResult<Option<FileBytes>> {
+pub(crate) fn map_log(path: &Path) -> StoreResult<Option<FileBytes>> {
   run_logs::read_bytes(path).map_err(|error| crate::path_error(path, error))
 }
 

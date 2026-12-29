@@ -325,11 +325,11 @@ impl Dispatcher {
         self.lift_user_message_node(session_id, &event).await?;
         lap("lift");
       }
-      let appended = self.store.append_control_fact(&guard, session_id, event).await?;
+      let finish = self.store.append_input(&guard, session_id, event).await?;
       lap("append");
       guard.release().await?;
       lap("durable");
-      appended
+      finish()?
     };
     on_admitted();
     closed_items.notify(&self.features, session_id).await;

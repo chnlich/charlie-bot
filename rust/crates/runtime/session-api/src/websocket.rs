@@ -104,6 +104,7 @@ async fn serve_session_socket(
   let mut sidebar_subscription = store.subscribe(streaming::SIDEBAR_CHANNEL);
   let load_store = Arc::clone(&store);
   let load_session_id = session_id.clone();
+  window_catchup::load_before_event_lock(&store, &session_id, cursor).await;
   let (mut session_subscription, catchup_result) = store
     .subscribe_session_before_load(&session_id, || async move {
       let meta = load_store.get_session(&load_session_id).await?;
@@ -488,6 +489,7 @@ async fn handle_subscribe(
   let load_store = Arc::clone(store);
   let load_session_id = request.session_id.clone();
   let cursor = request.cursor;
+  window_catchup::load_before_event_lock(store, &request.session_id, cursor).await;
   let (mut new_subscription, loaded) = store
     .subscribe_session_before_load(&request.session_id, || async move {
       match load_store.get_session(&load_session_id).await {

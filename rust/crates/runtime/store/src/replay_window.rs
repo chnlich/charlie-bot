@@ -7,6 +7,7 @@
 //! `master_done`, with two more `master_done`s and a new assistant text committed before the cursor,
 //! reaches the cursor in the state that a replay of the whole log reaches it in.
 
+use std::future::Future;
 use std::panic::Location;
 use std::sync::Arc;
 
@@ -29,18 +30,15 @@ const TURN_ENDS_BEFORE_CURSOR: usize = 2;
 pub type ReplayWindow = (Vec<SharedChatEvent>, Vec<usize>);
 
 impl Store {
-  /// Read the session's live log into the event cache on a background task.
+  /// Read the session's live log into the event cache, unless it is there.
   #[track_caller]
-  pub fn cache_chat_events_in_background(self: &Arc<Self>, session_id: &str) {
-    // Taken here: `#[track_caller]` does not reach into the task below.
+  pub fn cache_chat_events<'a>(
+    &'a self,
+    session_id: &'a str,
+  ) -> impl Future<Output = StoreResult<()>> + Send + 'a {
+    // Taken here: `#[track_caller]` does not reach into the future below.
     let caller = Location::caller();
-    let store = Arc::clone(self);
-    let session_id = session_id.to_string();
-    tokio::spawn(async move {
-      if let Err(error) = store.load_chat_events_shared(&session_id, caller).await {
-        tracing::error!(session = %session_id, error = %error, "background event cache load failed");
-      }
-    });
+    async move { self.load_chat_events_shared(session_id, caller).await.map(|_| ()) }
   }
 
   /// The events from a turn boundary below `cursor` to the log's end at `count`, or `None` when the caller replays the

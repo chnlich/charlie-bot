@@ -419,13 +419,16 @@
 
     // The echo of a message this page sent rekeys its optimistic entry from the request id to the committed id, as a
     // page load draws the message. A message_move frame names the committed id, so the entry takes it.
+    // Returns whether the list holds the message under its previous id.
     rekeyMessage(previous, current) {
       const entry = this.entries.find((candidate) => candidate.msg.id === previous.id);
       if (entry) entry.msg.id = current.id;
       const previousKey = this.messageKey(previous);
       const currentKey = this.messageKey(current);
-      if (previousKey === null || currentKey === null || !this.messageRecords.delete(previousKey)) return;
-      this.messageRecords.add(currentKey);
+      if (previousKey !== null && currentKey !== null && this.messageRecords.delete(previousKey)) {
+        this.messageRecords.add(currentKey);
+      }
+      return entry !== undefined;
     }
 
     // ---- height model -------------------------------------------------------

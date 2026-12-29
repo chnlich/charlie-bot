@@ -10,15 +10,12 @@
 function _commitMessage(msg) {
   const engine = Chat.activeTurnEngineFor(document.getElementById('messages'));
   if (msg.role === 'user' && pendingUserRequestIds.has(msg.request_id)) {
-    // The matching local send already rendered this message optimistically.
     document.dispatchEvent(new CustomEvent('charliebot:client-send-echo', {detail: {request_id: msg.request_id}}));
     pendingUserRequestIds.delete(msg.request_id);
-    if (engine) {
-      engine.rekeyMessage(
-          {role: msg.role, id: msg.request_id, content: msg.content},
-          msg);
-    }
-    return;
+    // The local send drew this message at the press. A session render since then can have replaced the list from a
+    // history older than the send, and an answered send is not drawn again there (chat/input.js
+    // reconcilePendingSends). A list without the bubble takes the committed message below.
+    if (!engine || engine.rekeyMessage({role: msg.role, id: msg.request_id, content: msg.content}, msg)) return;
   }
   // Another page's send, live or replayed: the server holds it.
   if (msg.role === 'user' && msg.request_id) removePendingSend(SESSION_ID, msg.request_id);

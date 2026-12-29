@@ -422,7 +422,8 @@ OpenAI whole-run rows: {{ u.tiered_whole.rows }} rows, {{ u.tiered_whole.usd }};
       <code>[Monday 00:00, last capture)</code> in the same zone, so it reads only what the ledger holds. Every date and
       stamp on the page is in that zone, marked with its zone abbreviation; a week that crosses the clock change runs 169 hours.</li>
     <li><b>API list-price equivalent:</b> each token at its model&rsquo;s standard API list price, with a rate per token
-      category. It is what the tokens would cost through the API, not cash spend. A model with no published price, or a
+      category. It is what the tokens would cost through the API, not cash spend. Free and self-hosted use counts at the public
+      price of the same model. A model with no published price, or a
       ledger category its published rates cannot price, states that reason; its tokens are left out of the total.
       A model whose price depends on the call is priced call by call: a call whose prompt (input, cache read and cache
       write together) is over its long-prompt threshold pays the long-prompt rates, and the 1-hour part of a Claude
@@ -432,10 +433,11 @@ OpenAI whole-run rows: {{ u.tiered_whole.rows }} rows, {{ u.tiered_whole.usd }};
       1-hour split is unknown, a whole-run row of an OpenAI model with a long-prompt tier, and a run kept whole. A model
       with no list price is named on that line with its row count, and its USD cell states that no price exists.</li>
     <li><b>Charts:</b> the tokens (input and output) and their list-price equivalent per hour, or per calendar day, week
-      (from Monday) or month, up to the last capture, counted and priced as the tables are. A model the cost rule leaves
-      out is left out of the cost of the hours or periods that hold such a row, and only those. The charts also include
-      the rows that the <i>Not counted</i> line gives a USD for, at the lowest price that fits, marked as at least. A run that reports one
-      total counts in the hour of its one time stamp.</li>
+      (from Monday) or month, up to the last capture, counted and priced as the tables are. A model with no published
+      price or rate is left out of the cost of the hours or periods that hold such a row, and only those. The charts also
+      include, at the lowest price that fits and marked as at least, the rows that the <i>Not counted</i> line gives a USD
+      for and the rows whose input is not split, that input at the cache-read rate. A run that reports one total counts in
+      the hour of its one time stamp.</li>
     <li><b>Dedupe:</b> Claude Code replays history verbatim on resume / fork, so responses are deduped on <code>message.id</code>.</li>
     <li><b>Codex cumulative totals are not additive:</b> subagent threads inherit the parent&rsquo;s
       <code>total_token_usage</code>, so summing across files double counts; the per-request

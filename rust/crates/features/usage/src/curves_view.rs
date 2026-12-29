@@ -191,21 +191,25 @@ fn range_context(
       moment(&at(capture)?)
     ));
   }
-  let mut cost_notes: Vec<String> = [
-    left_out(&curve.no_price, "without a list price"),
-    left_out(&curve.unsplit, "with unsplit input"),
-  ]
-  .into_iter()
-  .flatten()
-  .collect();
-  if curve.listed_rows > 0 {
-    let calls = if curve.listed_rows == 1 {
-      "call whose record lacks the cache time or holds"
-    } else {
-      "calls whose records lack the cache time or hold"
-    };
+  let mut cost_notes: Vec<String> =
+    left_out(&curve.no_price, "without a list price").into_iter().collect();
+  cost_notes.extend(curve.no_rate.iter().filter_map(|(kind, out)| {
+    let kind = kind.replace("cache write", "cache-write");
+    left_out(out, &format!("without a published {kind} rate"))
+  }));
+  if !curve.converted_models.is_empty() {
+    let converted: f64 = known().map(|point| point.converted).sum();
+    let converted_floor: f64 = known().map(|point| point.converted_floor).sum();
     cost_notes.push(format!(
-      "At least {} of the total is priced at the lowest price that fits: {} {calls} a whole run.",
+      "{} of the total is free or self-hosted use, converted at the public price of the same model: {}.",
+      marked_usd(converted, converted_floor),
+      curve.converted_models.iter().map(String::as_str).collect::<Vec<_>>().join(", ")
+    ));
+  }
+  if curve.listed_rows > 0 {
+    let calls = if curve.listed_rows == 1 { "call" } else { "calls" };
+    cost_notes.push(format!(
+      "At least {} of the total is priced at the lowest price that fits: {} {calls} whose record lacks a price detail.",
       compact_usd(floor),
       compact(Count::Int(curve.listed_rows))
     ));
@@ -236,6 +240,11 @@ fn range_context(
     context["floor"] = json!(series(|point| json!(point.floor)));
     context["at_least"] =
       json!(series(|point| json!(reads_at_least(point.usd + point.floor, point.floor))));
+  }
+  if !curve.converted_models.is_empty() {
+    context["converted"] = json!(series(|point| json!(point.converted)));
+    context["converted_at_least"] =
+      json!(series(|point| json!(reads_at_least(point.converted, point.converted_floor))));
   }
   Ok(context)
 }

@@ -214,3 +214,31 @@ fn new_list_prices_use_published_rates() {
     );
   }
 }
+
+#[test]
+fn each_model_priced_from_its_public_page_costs_its_published_rates() {
+  // One call of a million tokens each of uncached input, cache read and output.
+  let call = tokens(1e6, 1e6, 0.0, 0.0, 1e6);
+  for (names, usd) in [
+    (
+      &["Kimi-K3", "moonshotai/Kimi-K3", "Kimi-K3 (some-provider)", "KIMI-K3"][..],
+      3.00 + 0.30 + 15.00,
+    ),
+    (&["glm-5.2", "GLM-5.2-NVFP4"][..], 1.40 + 0.26 + 4.40),
+    (&["deepseek-v4-flash-0731", "DeepSeek-V4-Flash-0731"][..], 0.14 + 0.0028 + 0.28),
+    (&["glm-5.3-flash", "zai-org/GLM-5.3-Flash", "glm-5.3-flash-free"][..], 0.15 + 0.03 + 0.50),
+    (&["deepseek-flash", "deepseek-v4.1-flash-free"][..], 0.30 + 0.006 + 1.20),
+  ] {
+    for name in names {
+      close(usd_of(name, call).unwrap(), usd);
+    }
+  }
+  assert!(lookup("litellm/GLM-latest").is_none());
+}
+
+#[test]
+fn the_ledger_spelling_decides_which_use_is_converted() {
+  assert!(is_converted("GLM-5.3-Flash") && is_converted("moonshotai/Kimi-K3"));
+  assert!(is_converted("glm-5.3-flash-free"));
+  assert!(!is_converted("glm-5.3-flash") && !is_converted("kimi-k3"));
+}

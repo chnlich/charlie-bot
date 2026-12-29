@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 use crate::count::Count;
 use crate::ledger::{LedgerAccount, LedgerRow};
 use crate::list_usd::{UsdFigure, UsdMap};
-use crate::model_name::{canonical_model, model_leaf};
 use crate::run_fields::{CHARLIE_BOT_SOURCE, backend_source};
+use charliebot_core::model_name::{canonical_model, model_leaf};
 
 /// One model's usage over every ledger part that names it. `accounts` ranks the (card · account) sub-rows by total,
 /// and `segments` holds one entry per card the model ran on, in card order.

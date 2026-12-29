@@ -21,7 +21,6 @@ mod gemini_daily_alert;
 mod initial_strip;
 pub mod ledger;
 mod list_usd;
-mod model_name;
 mod ndjson;
 mod page;
 mod page_memo;

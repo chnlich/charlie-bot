@@ -28,7 +28,7 @@ use crate::sql::{self, PAGE_SNAPSHOT_KEY};
 
 /// The format tag of the stored value. A change to the stored fields, or to how a figure is computed from the rows,
 /// takes a new tag, so a value an earlier build stored is computed again.
-const FORMAT: &str = "6";
+const FORMAT: &str = "7";
 
 static PRICES: LazyLock<String> = LazyLock::new(|| sha256_hex(&list_price::table_text()));
 
@@ -432,8 +432,8 @@ mod tests {
     let path = dir.path().join("ledger.sqlite3");
     add_row(&path, "claude:a");
 
-    // The format an earlier build stored, without curves.
-    store_edited(&path, "format", "2");
+    // The format of the build before the converted figures.
+    store_edited(&path, "format", "6");
     assert_eq!(source(&path), SnapshotSource::Computed);
 
     store_edited(&path, "prices", "other");

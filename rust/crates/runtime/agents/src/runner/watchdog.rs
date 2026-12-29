@@ -12,7 +12,7 @@ use tokio::sync::Mutex;
 
 use crate::runner::active::ActiveProcess;
 use crate::transport::kill::GroupOwner;
-use crate::transport::silence::{SilenceWatch, SilentTurnError};
+use crate::transport::silence::{SilenceWatch, SilentTurnError, TurnWatchSpec};
 use crate::transport::{follow, silence};
 use charliebot_services::backend::{AgentBackend, ServeTransport, TransportKind};
 use charliebot_store::run_records::RAW_LOG_NAME;
@@ -117,15 +117,16 @@ pub(super) async fn new_final_stdout_watch(
     let backend = backend.lock().await;
     (backend.session_store()?, backend.session_store_model().map(str::to_string))
   };
-  silence::turn_watch(
-    TransportKind::FinalStdout,
-    &log_dir.join(RAW_LOG_NAME),
-    session_store,
-    resume_session_id,
+  silence::turn_watch(TurnWatchSpec {
+    transport: TransportKind::FinalStdout,
+    raw_log: &log_dir.join(RAW_LOG_NAME),
+    store: session_store,
+    native_session_id: resume_session_id,
     working_directory,
-    session_store_model.as_deref(),
+    model: session_store_model.as_deref(),
     started_at,
-  )
+    snapshot_existing: true,
+  })
 }
 
 pub(super) async fn wait_final_stdout(

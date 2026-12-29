@@ -361,6 +361,25 @@ where
   Ok(RunsRead::Runs(runs))
 }
 
+/// The row of a job that `run`'s workflow file declares and that has no check run: it carries the run's event,
+/// conclusion, id and jobs URL.
+fn unstarted_row(job: &str, run: &SuiteRun) -> ObservedRun {
+  ObservedRun {
+    id: NO_CHECK_RUN,
+    name: job.to_string(),
+    conclusion: None,
+    url: None,
+    completed_at: None,
+    event: Some(run.event.clone()),
+    run_conclusion: run.run_conclusion.clone(),
+    run_id: Some(run.id),
+    jobs_url: Some(run.jobs_url.clone()),
+    queued: false,
+    started_at: None,
+    rerun: false,
+  }
+}
+
 /// The push jobs that have no check run because their run has not started them: a push run that
 /// waits for its turn in a concurrency group of main's pushes, or that was cancelled (by GitHub or a person) before any
 /// of its jobs started. Only its workflow run shows such a job, so each job that the run's workflow file
@@ -399,20 +418,7 @@ fn unstarted_push_jobs(
       if held.is_some_and(|names| names.contains(job)) {
         continue;
       }
-      rows.push(ObservedRun {
-        id: NO_CHECK_RUN,
-        name: job.clone(),
-        conclusion: None,
-        url: None,
-        completed_at: None,
-        event: Some("push".to_string()),
-        run_conclusion: run.run_conclusion.clone(),
-        run_id: Some(run.id),
-        jobs_url: Some(run.jobs_url.clone()),
-        queued: false,
-        started_at: None,
-        rerun: false,
-      });
+      rows.push(unstarted_row(job, run));
     }
   }
   Ok(rows)
@@ -461,20 +467,7 @@ fn unstarted_pull_request_jobs(
       if !named.insert(job.clone()) {
         continue;
       }
-      rows.push(ObservedRun {
-        id: NO_CHECK_RUN,
-        name: job.clone(),
-        conclusion: None,
-        url: None,
-        completed_at: None,
-        event: Some("pull_request".to_string()),
-        run_conclusion: None,
-        run_id: Some(run.id),
-        jobs_url: Some(run.jobs_url.clone()),
-        queued: false,
-        started_at: None,
-        rerun: false,
-      });
+      rows.push(unstarted_row(job, run));
     }
   }
   Ok(rows)

@@ -107,12 +107,9 @@ impl TaskExecutionAdapter {
         .moved_head_reading_followup(guard, session_id, work_run, run, &record.sha, &reading)
         .await;
     }
-    let run_id = self
-      .register_review_attempt(&guard, session_id, work_run, &existing, Some(&record.sha), prepared)
+    self
+      .launch_review_attempt(guard, session_id, work_run, &existing, Some(&record.sha), prepared)
       .await?;
-    guard.release().await?;
-    self.launch(session_id, &run_id)?;
-    self.start_selected_integration(session_id, &run_id)?;
     Ok(true)
   }
 
@@ -200,13 +197,14 @@ impl TaskExecutionAdapter {
     }))
   }
 
-  /// Registers the next review attempt of `work_run` under the caller's guard and returns its run id. `existing`
-  /// is the fresh review list read inside the same lock hold, so the attempt number and run id match what the
-  /// lock serializes. A first attempt that registered while the slow work ran outside the lock is inherited
-  /// from here, exactly as the single-lock version would have seen it.
-  pub(super) async fn register_review_attempt(
+  /// Registers the next review attempt of `work_run` under the caller's guard, releases the guard, then launches the
+  /// run and its selected integration tests. Returns the run id. `existing` is the fresh review list read inside the
+  /// same lock hold, so the attempt number and run id match what the lock serializes. A first attempt that registered
+  /// while the slow work ran outside the lock is inherited from here, exactly as the single-lock version would have
+  /// seen it.
+  pub(super) async fn launch_review_attempt(
     &self,
-    guard: &ControlGuard,
+    guard: ControlGuard,
     session_id: &str,
     work_run: &RunRecord,
     existing: &[RunRecord],
@@ -252,22 +250,21 @@ impl TaskExecutionAdapter {
       .features
       .store
       .register_run_locked(
-        guard,
+        &guard,
         session_id,
         record,
         Some(&format!("review of work run {}", work_run.id)),
       )
       .await?;
+    guard.release().await?;
+    self.launch(session_id, &run_id)?;
+    self.start_selected_integration(session_id, &run_id)?;
     Ok(run_id)
   }
 
   /// Starts the diff-selected integration tests of the head that the registered review `run_id` reads, beside it
   /// (`land::selected_integration`). A review with no repository or head has none. Call it without the control lock.
-  pub(super) fn start_selected_integration(
-    &self,
-    session_id: &str,
-    run_id: &str,
-  ) -> anyhow::Result<()> {
+  fn start_selected_integration(&self, session_id: &str, run_id: &str) -> anyhow::Result<()> {
     let store = &self.features.store;
     let Some(run) = store.read_run_sync(session_id, run_id)? else {
       return Ok(());
@@ -447,12 +444,9 @@ impl TaskExecutionAdapter {
       guard.release().await?;
       return Ok(false);
     }
-    let run_id = self
-      .register_review_attempt(&guard, session_id, work_run, &existing, Some(&record.sha), prepared)
+    self
+      .launch_review_attempt(guard, session_id, work_run, &existing, Some(&record.sha), prepared)
       .await?;
-    guard.release().await?;
-    self.launch(session_id, &run_id)?;
-    self.start_selected_integration(session_id, &run_id)?;
     Ok(true)
   }
 

@@ -157,27 +157,58 @@ fn view_inputs<'a>(view: &'a CapturedView, overlay: Option<&'a str>) -> RuleInpu
   RuleInputs { overlay, chain: &view.chain, node_ref: view.node_ref.as_deref(), goals: &view.goals }
 }
 
-/// The coherent snapshot for one run kind of `meta` under `option` (`assemble_coherent_snapshot`). A snapshot whose
-/// sources do not settle within the bounded passes is a launch-blocking error.
-pub async fn assemble_coherent_snapshot(
+/// Where a coherence pass builds the prompt parts: on the caller's thread from a borrowed environment (the API
+/// preview), or on a blocking thread from an owned one (the launch path).
+enum PartsBuilder<'a> {
+  Preview(&'a PromptEnv<'a>),
+  Launch(LaunchPromptEnv),
+}
+
+impl PartsBuilder<'_> {
+  fn registry(&self) -> &RuntimeHooks {
+    match self {
+      Self::Preview(env) => env.registry,
+      Self::Launch(env) => &env.registry,
+    }
+  }
+
+  async fn build(
+    &self,
+    meta: &SessionMetadata,
+    kind: &str,
+    overlay: Option<&str>,
+    view: &CapturedView,
+  ) -> anyhow::Result<(Vec<RuleSegment>, Option<OverlayError>)> {
+    match self {
+      Self::Preview(env) => build_segments(env, meta, kind, &view_inputs(view, overlay)),
+      Self::Launch(env) => {
+        build_segments_off_thread(env, meta.clone(), kind, overlay, view.clone()).await
+      }
+    }
+  }
+}
+
+/// The bounded coherence passes over `session_id`: capture the view, build twice, capture again, and settle on the
+/// first pass where nothing moved.
+async fn settle_snapshot(
   store: &Store,
-  env: &PromptEnv<'_>,
-  meta: &SessionMetadata,
+  builder: &PartsBuilder<'_>,
+  session_id: &str,
   kind: &str,
   option: &BackendOption,
 ) -> anyhow::Result<CoherentSnapshot> {
   let (overlay, declared) = resolve_launch_overlay(option);
+  let overlay = overlay.as_deref();
   for _ in 0..COHERENCE_PASSES {
-    let (view, fresh) = capture_under_control_lock(store, env.registry, &meta.id).await?;
-    let inputs = view_inputs(&view, overlay.as_deref());
-    let (built, overlay_error) = build_segments(env, &fresh, kind, &inputs)?;
+    let (view, fresh) = capture_under_control_lock(store, builder.registry(), session_id).await?;
+    let (built, overlay_error) = builder.build(&fresh, kind, overlay, &view).await?;
     let candidate = assemble_snapshot(&built);
     // The mutable-source recheck: assemble again, and any difference means no coherent view existed yet.
-    let (rebuilt, overlay_error_again) = build_segments(env, &fresh, kind, &inputs)?;
+    let (rebuilt, overlay_error_again) = builder.build(&fresh, kind, overlay, &view).await?;
     if candidate != assemble_snapshot(&rebuilt) {
       continue;
     }
-    let (view_again, _) = capture_under_control_lock(store, env.registry, &meta.id).await?;
+    let (view_again, _) = capture_under_control_lock(store, builder.registry(), session_id).await?;
     if view_again != view {
       // A rule, an ancestor or a Goal moved: rebuild from the new view.
       continue;
@@ -190,11 +221,22 @@ pub async fn assemble_coherent_snapshot(
   }
   Err(
     TaskPromptError::new(format!(
-      "prompt sources for task {} did not settle across {COHERENCE_PASSES} coherent-view attempts",
-      meta.id
+      "prompt sources for task {session_id} did not settle across {COHERENCE_PASSES} coherent-view attempts"
     ))
     .into(),
   )
+}
+
+/// The coherent snapshot for one run kind of `meta` under `option` (`assemble_coherent_snapshot`). A snapshot whose
+/// sources do not settle within the bounded passes is a launch-blocking error.
+pub async fn assemble_coherent_snapshot(
+  store: &Store,
+  env: &PromptEnv<'_>,
+  meta: &SessionMetadata,
+  kind: &str,
+  option: &BackendOption,
+) -> anyhow::Result<CoherentSnapshot> {
+  settle_snapshot(store, &PartsBuilder::Preview(env), &meta.id, kind, option).await
 }
 
 /// The launch path's coherent snapshot, offloading each blocking source read to a blocking thread.
@@ -208,38 +250,9 @@ pub async fn assemble_coherent_snapshot_for_launch(
   run: &RunRecord,
   option: &BackendOption,
 ) -> anyhow::Result<CoherentSnapshot> {
-  let (overlay, declared) = resolve_launch_overlay(option);
-  let kind = run.kind.as_str();
   let review_diff = super::sources::review_diff(run).await;
   let env = LaunchPromptEnv { cfg, registry, checkout, review_diff };
-  for _ in 0..COHERENCE_PASSES {
-    let (view, fresh) = capture_under_control_lock(store, &env.registry, &meta.id).await?;
-    let (built, overlay_error) =
-      build_segments_off_thread(&env, fresh.clone(), kind, overlay.as_deref(), view.clone())
-        .await?;
-    let candidate = assemble_snapshot(&built);
-    let (rebuilt, overlay_error_again) =
-      build_segments_off_thread(&env, fresh, kind, overlay.as_deref(), view.clone()).await?;
-    if candidate != assemble_snapshot(&rebuilt) {
-      continue;
-    }
-    let (view_again, _) = capture_under_control_lock(store, &env.registry, &meta.id).await?;
-    if view_again != view {
-      continue;
-    }
-    return Ok(CoherentSnapshot {
-      snapshot: candidate,
-      overlay_error: overlay_error.or(overlay_error_again),
-      declared,
-    });
-  }
-  Err(
-    TaskPromptError::new(format!(
-      "prompt sources for task {} did not settle across {COHERENCE_PASSES} coherent-view attempts",
-      meta.id
-    ))
-    .into(),
-  )
+  settle_snapshot(store, &PartsBuilder::Launch(env), &meta.id, run.kind.as_str(), option).await
 }
 
 async fn build_segments_off_thread(

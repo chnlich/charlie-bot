@@ -40,7 +40,7 @@ impl BackendFactory for ClaudeCodeFactory {
         let context_window = options::context_window(&option.type_fields, backend_types::CC_CLAUDE)
           .map_err(anyhow::Error::msg)?;
         let config_dir = launch_config_dir(&launch)?;
-        ClaudeCodeBackend::from_launch(
+        let mut backend = ClaudeCodeBackend::from_launch(
           Some(model),
           effort,
           fast_mode,
@@ -48,7 +48,9 @@ impl BackendFactory for ClaudeCodeFactory {
           launch,
           cgroup_config,
         )?
-        .with_context_window(context_window)
+        .with_context_window(context_window);
+        backend.billing = option.billing;
+        backend
       }
     };
     Ok(Box::new(backend))
@@ -93,7 +95,8 @@ pub fn launch_config_dir(launch: &LaunchArgs) -> anyhow::Result<Option<String>> 
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::drivers::claude_code::claude_launch::AUTO_COMPACT_WINDOW_ENV;
+  use crate::drivers::claude_code::claude_launch::{AUTO_COMPACT_WINDOW_ENV, PROMPT_CACHE_TTL_ENV};
+  use crate::drivers::claude_code::one_shot_env_from;
   use crate::shared::test_support::backend_option;
   use charliebot_services::RuntimeHooks;
   use charliebot_services::backend::Env;
@@ -113,8 +116,8 @@ mod tests {
     }
   }
 
-  /// The launch environment's compact window of a cc-claude option with these type fields, for a run of `run_kind`.
-  fn compact_window(type_fields: &str, run_kind: RunKind) -> String {
+  /// The launch environment of the cc-claude option for a run of `run_kind`.
+  fn launch_env(option: &BackendOption, run_kind: RunKind) -> Env {
     let home = tempfile::tempdir().unwrap();
     let cfg = RuntimeHooks::new().load_config(home.path()).unwrap();
     let launch = LaunchArgs {
@@ -122,8 +125,44 @@ mod tests {
       backend_kwargs: json!({"run_id": "run", "run_kind": run_kind}).as_object().unwrap().clone(),
       ..Default::default()
     };
-    let backend = ClaudeCodeFactory.build(Some(&option(type_fields)), &cfg, launch).unwrap();
-    backend.prepare_env(Env::new()).unwrap()[AUTO_COMPACT_WINDOW_ENV].clone()
+    let backend = ClaudeCodeFactory.build(Some(option), &cfg, launch).unwrap();
+    backend.prepare_env(Env::new()).unwrap()
+  }
+
+  fn compact_window(type_fields: &str, run_kind: RunKind) -> String {
+    launch_env(&option(type_fields), run_kind)[AUTO_COMPACT_WINDOW_ENV].clone()
+  }
+
+  #[test]
+  fn only_opus_work_runs_and_conditions_checks_ask_for_the_five_minute_cache() {
+    let ttl = |model: &str, run_kind| {
+      let option = BackendOption { model: model.to_string(), ..option("effort: high\n") };
+      launch_env(&option, run_kind).get(PROMPT_CACHE_TTL_ENV).cloned()
+    };
+    let five = Some("5m".to_string());
+    assert_eq!(ttl("claude-opus-5-6", RunKind::Work), five);
+    assert_eq!(ttl("claude-opus-5-6[1m]", RunKind::Work), five);
+    assert_eq!(ttl("claude-sonnet-5-6", RunKind::ConditionsCheck), five);
+    assert_eq!(ttl("claude-sonnet-5-6", RunKind::Work), None);
+    for run_kind in
+      [RunKind::ManagerTurn, RunKind::Review, RunKind::Iteration, RunKind::ScheduledStep]
+    {
+      assert_eq!(ttl("claude-opus-5-6", run_kind), None, "{run_kind:?}");
+    }
+    let check = RunKind::ConditionsCheck;
+    let api = Env::from([("ANTHROPIC_API_KEY".to_string(), "synthetic".to_string())]);
+    assert!(!super::super::claude_launch::use_short_cache(check, None, None, &Env::new()));
+    assert!(!super::super::claude_launch::use_short_cache(check, Some("opus"), None, &api));
+    let payg = BackendOption {
+      model: "claude-opus-5-6".to_string(),
+      billing: Some(charliebot_core::config::PoolBilling::Payg),
+      ..option("effort: high\n")
+    };
+    for kind in [RunKind::Work, RunKind::ConditionsCheck] {
+      assert!(!launch_env(&payg, kind).contains_key(PROMPT_CACHE_TTL_ENV));
+    }
+    let one_shot = one_shot_env_from(None, &Env::new()).unwrap();
+    assert!(!one_shot.contains_key(PROMPT_CACHE_TTL_ENV));
   }
 
   /// An option that sets `context_window` launches every run kind at that window, and an option that omits it keeps

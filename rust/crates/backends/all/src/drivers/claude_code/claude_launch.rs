@@ -1,9 +1,11 @@
 //! Claude CLI command settings and headless environment names.
 
 use charliebot_agents::cli_base::IMAGE_EXTENSIONS;
+use charliebot_core::config::PoolBilling;
 use charliebot_core::event_types::SKILL_TOOL;
 /// The PreToolUse hook event: the backend registers the run guards under it, and the CLI answer must name it.
 pub use charliebot_core::hooks::PRE_TOOL_USE_HOOK_EVENT;
+use charliebot_core::model_id;
 use charliebot_core::shell_word;
 use charliebot_services::backend::Env;
 use charliebot_store::run_records::RunKind;
@@ -17,6 +19,7 @@ pub const ANTHROPIC_API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
 pub const CLAUDE_CODE_OAUTH_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 pub const SIMPLE_SYSTEM_PROMPT_ENV: &str = "CLAUDE_CODE_SIMPLE_SYSTEM_PROMPT";
 pub const TOTAL_TOKENS_REMINDER_ENV: &str = "CLAUDE_CODE_TOTAL_TOKENS_REMINDER";
+pub(crate) const PROMPT_CACHE_TTL_ENV: &str = "CLAUDE_CODE_PROMPT_CACHE_TTL";
 pub const AUTO_COMPACT_DEFAULT: u64 = 433_000;
 pub const COMPACT_OUTPUT_RESERVE: u64 = 20_000;
 pub const COMPACT_CONTEXT_RESERVE: u64 = 13_000;
@@ -54,6 +57,32 @@ pub fn declared_window_by_run_kind(run_kind: RunKind) -> u64 {
     | RunKind::Iteration
     | RunKind::ScheduledStep
     | RunKind::ConditionsCheck => AUTO_COMPACT_DEFAULT,
+  }
+}
+
+/// Whether a run of this kind on this model writes its prompt cache for five minutes instead of the hour that Claude
+/// Code asks for on a subscription login. A five-minute write costs 1.25x the input price and an hour's costs 2x, but a
+/// run that pauses longer than the lifetime writes its context again. Over each run's real gaps between calls from
+/// 2026-12-22 to 2026-12-28, rewrites included, five minutes saved about USD 532 of 2,964 on Opus work runs and USD 161
+/// of 514 on conditions checks. It cost more on review runs (resumed after their cache expired), Sonnet work runs (which
+/// wait on long commands) and manager turns. A gateway or API-key run gets five minutes either way.
+pub(crate) fn use_short_cache(
+  run_kind: RunKind,
+  model: Option<&str>,
+  billing: Option<PoolBilling>,
+  env: &Env,
+) -> bool {
+  // Endpoint launches leave the CLI model unset and select it through gateway variables.
+  let Some(model) = model else {
+    return false;
+  };
+  if billing == Some(PoolBilling::Payg) || env.contains_key(ANTHROPIC_API_KEY_ENV) {
+    return false;
+  }
+  match run_kind {
+    RunKind::ConditionsCheck => true,
+    RunKind::Work => model_id::family(model_id::model_key(model)) == model_id::CLAUDE_FAMILIES[0],
+    RunKind::ManagerTurn | RunKind::Review | RunKind::Iteration | RunKind::ScheduledStep => false,
   }
 }
 

@@ -9,9 +9,12 @@
 // the loader's search path reads web/templates before web/static, and the page
 // includes the same name.
 //
-// A manager session's open starts the download only when its status has a waiting
-// item to count on the toggle. Any other session downloads nothing until the
-// reader selects the Status view. The open the page asked for is kept here,
+// A manager session starts the download when the toggle has something to count:
+// its status stores a waiting item, or the server's has_waiting_items flag is set,
+// which also covers a login ask that no status stores. The flag is read at the
+// open (the sidebar's fact for the session, listed or not), and a status poll
+// that raises it on the open page starts the download too. Any other session
+// downloads nothing until the reader selects the Status view. The open the page asked for is kept here,
 // with any web_status message or descendant refresh that lands in the meantime,
 // and the module replays them when it runs.
 //
@@ -73,10 +76,14 @@
     }
   }
 
-  // The status has an item to count on the toggle, so its badge belongs on the
-  // first screen and the module that paints it starts now.
+  // The toggle has something to count, so its badge belongs on the screen and the
+  // module that paints it starts now.
   function needsBadge(status) {
     return !!(status && Array.isArray(status.waiting) && status.waiting.length);
+  }
+
+  function sessionWaits(sessionId, status) {
+    return needsBadge(status) || Sidebar.ownWaiting(sessionId);
   }
 
   // The session remembers the Status view from an earlier open: the panel is
@@ -98,7 +105,7 @@
     opened = {session, messages};
     newestStatus = session.web_status || null;
     absorb(messages);
-    if (needsBadge(newestStatus) || statusViewShown()) load();
+    if (sessionWaits(session.id, newestStatus) || statusViewShown()) load();
   }
 
   function clearSessionStatusPanel() {
@@ -127,8 +134,9 @@
     if (opened) refreshPending = true;
   }
 
-  // The Status view was selected: the panel's body is now due. The module's own
-  // definitions keep this name, so the call stays safe after it lands.
+  // The panel is now due: the Status view was selected, or a poll raised the open
+  // session's waiting flag (sidebar/status.js). The module defines no function of
+  // this name, so the call stays safe after it lands.
   function loadStatusPanel() {
     if (opened) load();
   }

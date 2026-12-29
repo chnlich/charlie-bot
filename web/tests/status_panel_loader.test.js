@@ -1,7 +1,7 @@
 'use strict';
 // Session status panel loader (templates/js/chat/status-panel.js): the document carries this loader in the
-// module's place. A web session's open starts the download only when its status has a waiting item to count on
-// the view toggle, and the Status view's selection is the other first need. The shared click-message helper
+// module's place. A web session's open starts the download only when the view toggle has something to count (a
+// stored waiting item, or the session's waiting flag, which also covers a login ask), and the Status view's selection is the other first need. The shared click-message helper
 // downloads first in the same group, because the module's Done action writes its message with it. The open is
 // replayed when the module lands, with the web_status messages and the descendant refresh that arrived in the
 // meantime. A session that shows no panel never asks for the module. A failed download is reported and the next
@@ -36,6 +36,9 @@ function loadPage({statusViewShown = false} = {}) {
     },
     console: {error: (message) => errors.push(message)},
   };
+  // The sidebar's waiting fact, which has_waiting_items feeds (sidebar/status.js).
+  const waiting = new Set();
+  context.Sidebar = {ownWaiting: (sessionId) => waiting.has(sessionId)};
   context.Chat = {
     ForYou: {isManagerSession: (session) => session.profile === 'manager'},
     wire(globals, chatOnly) {
@@ -56,7 +59,7 @@ function loadPage({statusViewShown = false} = {}) {
     context.Chat.openSessionStatusPanel = context.openSessionStatusPanel;
   };
   return {
-    context, downloadCalls, replayed, errors, land, panel,
+    context, downloadCalls, replayed, errors, land, panel, waiting,
     resolveLoad: () => resolveLoad(),
     rejectLoad: (error) => rejectLoad(error),
   };
@@ -114,6 +117,13 @@ test('a status whose only waiting items carry the old user-act tier starts the d
   live.context.openSessionStatusPanel({...manager, web_status: noWaitingStatus}, []);
   live.context.observeWebStatusMessages([{role: 'web_status', web_status: userActOnly}]);
   assert.equal(live.downloadCalls.length, 1);
+});
+
+test('a session whose waiting flag is set starts the download, though its status stores no item', () => {
+  const rig = loadPage();
+  rig.waiting.add(manager.id);
+  rig.context.openSessionStatusPanel(manager, []);
+  assert.equal(rig.downloadCalls.length, 1);
 });
 
 test('a live status that adds a waiting item starts the download', () => {

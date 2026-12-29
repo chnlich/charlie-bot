@@ -274,10 +274,12 @@ function recordUnreadFact(sessionId, hasUnread) {
   Sidebar.queueQuietRecheck?.();
 }
 
-// The waiting fact: the session stores at least one Waiting on you item that is not marked done.
+// The waiting fact: the session stores at least one Waiting on you item that is not marked done, or holds a login
+// ask. On the open session it also starts the status panel, whose module draws the count on the Status tab.
 function recordWaitingFact(sessionId, hasWaiting) {
   sessionWaiting[sessionId] = !!hasWaiting;
   stampFactSeq('waiting', sessionId);
+  if (hasWaiting && sessionId === SESSION_ID) globalThis.Chat?.loadStatusPanel?.();
   Sidebar.queueQuietRecheck?.();
 }
 

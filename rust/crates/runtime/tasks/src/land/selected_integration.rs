@@ -29,7 +29,9 @@ use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
-use charliebot_core::git::{GIT_DIR_NAME, worktree_add_detached_args, worktree_prune_args};
+use charliebot_core::git::{
+  GIT_DIR_NAME, object_exists_args, worktree_add_detached_args, worktree_prune_args,
+};
 use charliebot_core::home::state_dir;
 use charliebot_core::repo_worktree_lock;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
@@ -146,7 +148,7 @@ pub(crate) fn start(target: Target) {
 
 pub(super) async fn declared(target: &Target) -> bool {
   let spec = format!("{}:{SCRIPT}", target.base_ref);
-  git::git_stdout(&target.repo, &["cat-file", "-e", &spec], GIT_READ_TIMEOUT, "git cat-file")
+  git::git_stdout(&target.repo, &object_exists_args(&spec), GIT_READ_TIMEOUT, "git cat-file")
     .await
     .0
 }

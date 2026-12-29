@@ -84,7 +84,9 @@ use charliebot_backend_check::added_lines::{
   AddedLines, DIFF_ARGS, keep_added_sites, parse_added_lines,
 };
 use charliebot_backend_check::{Vocabulary, gate};
-use charliebot_core::git::{COMMIT_MSG_HOOK, PRE_COMMIT_HOOK, PRE_PUSH_HOOK, remote_ref};
+use charliebot_core::git::{
+  COMMIT_MSG_HOOK, PRE_COMMIT_HOOK, PRE_PUSH_HOOK, object_exists_args, remote_ref,
+};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::pages::WEB_DIR_NAME;
@@ -443,7 +445,7 @@ async fn check_leak_texts(
 /// checks alone.
 async fn base_declares_scanner(worktree: &Path, base_ref: &str) -> bool {
   let spec = format!("{base_ref}:dev/check-skills-host-leak.sh");
-  git::git_stdout(worktree, &["cat-file", "-e", &spec], GIT_READ_TIMEOUT, "git cat-file").await.0
+  git::git_stdout(worktree, &object_exists_args(&spec), GIT_READ_TIMEOUT, "git cat-file").await.0
 }
 
 /// The text a commit's patch adds to the remote: its added lines and file headers. A removed line adds no bytes to the

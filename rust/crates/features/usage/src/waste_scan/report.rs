@@ -24,11 +24,11 @@ pub(crate) fn compare(
     baseline["guardrails"].as_object().context("baseline has no guardrails object")?;
   let mut rates = Map::new();
   for (name, current) in entries(current_rates) {
-    // A baseline without the worker figures divided its D and H rates by the calls of all runs.
+    // A rate's metric text changes with what it measures. A baseline without the worker figures also divided its D and
+    // H rates by the calls of all runs.
     let group_rate = matches!(name.as_str(), "D" | "D_worker" | "H" | "H_worker");
-    if group_rate
-      && (!baseline_rates.contains_key(&format!("{}_worker", &name[..1]))
-        || baseline["rates"][name]["metric"] != current["metric"])
+    if group_rate && !baseline_rates.contains_key(&format!("{}_worker", &name[..1]))
+      || baseline_rates.get(name).is_some_and(|old| old["metric"] != current["metric"])
     {
       let current_value = &current["value"];
       rates.insert(name.clone(), json!({"current_value": current_value, "comparable": false}));
@@ -154,7 +154,8 @@ pub(crate) fn markdown(snapshot: &Value) -> anyhow::Result<String> {
   lines.extend(gemini::markdown_lines(&gemini));
   lines.extend([String::new(), "## Waste Patterns".to_string()]);
   lines.push(
-    "F excludes E costs. Setting or cancelling a trigger counts as an outward action \
+    "F deducts the five-minute rewrite premium. The extra cost of one-hour writes can also appear in E. \
+     Setting or cancelling a trigger counts as an outward action \
      unless only scheduled triggers started the turn. D and H count managers; D_worker and \
      H_worker count workers."
       .to_string(),

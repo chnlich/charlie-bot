@@ -1,5 +1,6 @@
 //! A read-only scan of usage rows and run logs. The window is the last `days` complete calendar dates. Tool-output cost
-//! estimates use the measured 0.541 tokens per character and carry those tokens through later calls in one context.
+//! estimates use the measured 0.541 tokens per character and carry those tokens through later calls in one context: the
+//! first of those calls writes them to the cache, the others read them.
 
 mod attribution;
 mod extract;

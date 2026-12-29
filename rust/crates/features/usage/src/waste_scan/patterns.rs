@@ -146,6 +146,7 @@ impl RateEvents {
 
 /// The events of every waste pattern and per-event rate, by id.
 struct Findings<'a> {
+  quiet_deductions: HashMap<&'a str, f64>,
   patterns: BTreeMap<&'static str, Vec<Event<'a>>>,
   rates: BTreeMap<&'static str, RateEvents>,
 }
@@ -155,9 +156,9 @@ impl<'a> Findings<'a> {
     let patterns =
       ["E", "D", "D_worker", "D1", "H", "H_worker", "G", "F", "P", "Q", "C", "K", "L", "M"];
     let rates = [
-      ("E", "extra USD per >=1h resume"),
+      ("E", "extra USD per >=1h resume at the paid write price"),
       ("C", "median new manager start-prompt tokens"),
-      ("D1", "memo cost share in >50K-character contexts"),
+      ("D1", "memo cost share in >50K-character contexts, first write included"),
       ("D", ">=10K tool outputs per 100 manager calls"),
       ("D_worker", ">=10K tool outputs per 100 worker calls"),
       ("F", "no-action manager turns per manager turn"),
@@ -166,6 +167,7 @@ impl<'a> Findings<'a> {
       ("H_worker", "polling calls per 100 worker calls"),
     ];
     Self {
+      quiet_deductions: HashMap::new(),
       patterns: patterns.into_iter().map(|id| (id, Vec::new())).collect(),
       rates: rates.into_iter().map(|(id, metric)| (id, RateEvents::ratio(metric))).collect(),
     }
@@ -266,14 +268,18 @@ pub(crate) fn analyze(
     let quiet = !acted && !log.is_some_and(|log| log.user_wake);
     found.rate("F", &day, f64::from(u8::from(quiet)), 1.0);
     let quiet_usd = quiet.then(|| {
-      let rewrites = found.patterns["E"].iter().filter(|event| event.run.id == run.id);
-      (run_usd - sum(rewrites.map(|event| event.usd))).max(0.0)
+      (run_usd - found.quiet_deductions.get(run.id.as_str()).copied().unwrap_or(0.0)).max(0.0)
     });
     if let Some(kind) = schedule {
       scheduled.add(run, kind, run_usd, quiet_usd);
     }
     if let Some(usd) = quiet_usd {
-      found.waste("F", run, usd, "manager wake without an outward action, excluding E");
+      found.waste(
+        "F",
+        run,
+        usd,
+        "manager wake without an outward action, less the five-minute rewrite premium",
+      );
     }
   }
   for call in observed.iter().filter(|call| window.contains(call.timestamp)) {
@@ -417,6 +423,8 @@ fn scan_sequence<'a>(sequence: &[ObservedCall<'a>], window: &Window, found: &mut
   // The memo cost of each context and day: in outputs above 50,000 characters, and in all.
   let mut memo_costs = BTreeMap::<(usize, &str), (f64, f64)>::new();
   let mut seen_reads = HashMap::<u64, usize>::new();
+  // What of each call's new input no tool output has paid for yet.
+  let mut unclaimed = sequence.iter().map(|call| call.counts).collect::<Vec<_>>();
   for (index, call) in sequence.iter().enumerate() {
     if !window.contains(call.timestamp) {
       continue;
@@ -433,9 +441,12 @@ fn scan_sequence<'a>(sequence: &[ObservedCall<'a>], window: &Window, found: &mut
         previous.segment == call.segment,
       )
     {
-      let extra_usd = (token_cost(call.model, rewritten, true)
-        - token_cost(call.model, rewritten, false))
-      .max(0.0);
+      let extra_usd =
+        (write_usd(call.model, rewritten, call.counts) - read_usd(call.model, rewritten)).max(0.0);
+      // F keeps its historical deduction so quiet turns remain comparable across scans.
+      let deduction =
+        write_usd(call.model, rewritten, TokenCounts::default()) - read_usd(call.model, rewritten);
+      *found.quiet_deductions.entry(&run.id).or_default() += deduction.max(0.0);
       found.waste("E", run, extra_usd, "cache rewrite after at least one idle hour");
       found.rate("E", &call.day, extra_usd, 1.0);
     }
@@ -462,7 +473,7 @@ fn scan_sequence<'a>(sequence: &[ObservedCall<'a>], window: &Window, found: &mut
     for tool in call.tools {
       let Some(result) = tool.result.as_ref().filter(|result| result.chars > 0) else { continue };
       let chars = result.chars;
-      let (carry_usd, carried_calls) = tool_carry(sequence, index, chars);
+      let (carry_usd, carried_calls) = tool_carry(sequence, index, chars, &mut unclaimed);
       if chars >= 10_000 && carried_calls > 0 {
         let detail =
           format!("{chars}-character tool output carried through {carried_calls} later calls");
@@ -496,17 +507,52 @@ fn scan_sequence<'a>(sequence: &[ObservedCall<'a>], window: &Window, found: &mut
   }
 }
 
-/// What the later calls of the context paid to carry a tool output of `chars`, and how many paid.
-fn tool_carry(sequence: &[ObservedCall], index: usize, chars: usize) -> (f64, usize) {
+/// What the later calls of the context paid to carry a tool output of `chars`, and the number of cache carries.
+fn tool_carry(
+  sequence: &[ObservedCall],
+  index: usize,
+  chars: usize,
+  unclaimed: &mut [TokenCounts],
+) -> (f64, usize) {
   let tokens = chars as f64 * TOKENS_PER_TOOL_CHARACTER;
   let segment = sequence[index].segment;
-  let costs =
-    sequence[index + 1..].iter().take_while(|later| later.segment == segment).map(|later| {
-      let cached = later.counts.cache_read.min(tokens);
-      let written = (tokens - cached).min(later.counts.cache_write);
-      token_cost(later.model, cached, false) + token_cost(later.model, written, true)
-    });
-  costs.filter(|cost| *cost > 0.0).fold((0.0, 0), |(usd, calls), cost| (usd + cost, calls + 1))
+  let (mut usd, mut calls) = (0.0, 0);
+  let mut first = true;
+  let later_calls = sequence.iter().zip(unclaimed).skip(index + 1);
+  for (later, left) in later_calls.take_while(|(later, _)| later.segment == segment) {
+    // D counts the same cache carries even when another output took the last write token.
+    let cached = later.counts.cache_read.min(tokens);
+    let rewrite = (tokens - cached).min(later.counts.cache_write);
+    let read = read_usd(later.model, cached);
+    if read + write_usd(later.model, rewrite, TokenCounts::default()) > 0.0 {
+      calls += 1;
+    }
+    if later.counts.cache_write + later.counts.input + later.counts.cache_read == 0.0 {
+      continue;
+    }
+    if first {
+      usd += first_carry_usd(later, tokens, left);
+      first = false;
+    } else {
+      let written = rewrite.min(left.cache_write);
+      left.cache_write -= written;
+      usd += read + write_usd(later.model, written, later.counts);
+    }
+  }
+  (usd, calls)
+}
+
+/// A new output goes to the cache write, then to the uncached input (a provider that records no cache writes bills new
+/// input there). The cache read carries only what neither covers: the call's read also holds the whole earlier context.
+fn first_carry_usd(call: &ObservedCall, tokens: f64, left: &mut TokenCounts) -> f64 {
+  let written = tokens.min(left.cache_write);
+  let uncached = if call.counts.cache_write == 0.0 { tokens.min(left.input) } else { 0.0 };
+  let cached = (tokens - written - uncached).min(call.counts.cache_read);
+  left.cache_write -= written;
+  left.input -= uncached;
+  read_usd(call.model, cached)
+    + write_usd(call.model, written, call.counts)
+    + input_usd(call.model, uncached)
 }
 
 /// The start prompt priced as the call paid it: the part its cache read served at the
@@ -516,17 +562,25 @@ fn start_prompt_usd(model: &str, prompt_tokens: f64, counts: TokenCounts) -> f64
   let cached = prompt_tokens.min(counts.cache_read);
   let written = (prompt_tokens - cached).min(counts.cache_write);
   let uncached = (prompt_tokens - cached - written).min(counts.input);
-  let input = TokenCounts { input: uncached, ..Default::default() };
-  token_cost(model, cached, false)
-    + token_cost(model, written, true)
-    + list_price::usd_of(model, input).unwrap_or(0.0)
+  read_usd(model, cached) + write_usd(model, written, counts) + input_usd(model, uncached)
 }
 
-fn token_cost(model: &str, tokens: f64, cache_write: bool) -> f64 {
-  let counts = if cache_write {
-    TokenCounts { cache_write: tokens, ..Default::default() }
-  } else {
-    TokenCounts { cache_read: tokens, ..Default::default() }
+fn input_usd(model: &str, tokens: f64) -> f64 {
+  list_price::usd_of(model, TokenCounts { input: tokens, ..Default::default() }).unwrap_or(0.0)
+}
+
+fn read_usd(model: &str, tokens: f64) -> f64 {
+  list_price::usd_of(model, TokenCounts { cache_read: tokens, ..Default::default() }).unwrap_or(0.0)
+}
+
+/// A cache write of `tokens`, split between the five-minute and one-hour prices as the call that `paid` it split its own.
+fn write_usd(model: &str, tokens: f64, paid: TokenCounts) -> f64 {
+  let one_hour_share =
+    if paid.cache_write > 0.0 { paid.cache_write_1h / paid.cache_write } else { 0.0 };
+  let counts = TokenCounts {
+    cache_write: tokens,
+    cache_write_1h: tokens * one_hour_share,
+    ..Default::default()
   };
   list_price::usd_of(model, counts).unwrap_or(0.0)
 }
@@ -673,6 +727,80 @@ mod tests {
       let paid = start_prompt_usd(model, tokens, counts);
       assert!((paid - usd).abs() < 1e-9, "{paid} is not {usd}");
     }
+  }
+
+  #[test]
+  fn a_tool_output_pays_its_first_write_then_its_reads() {
+    instance_zone::install("America/Los_Angeles");
+    let run = RunMeta::for_test(Path::new(""));
+    let log = RunLogSummary {
+      run: &run,
+      calls: Vec::new(),
+      compactions: Vec::new(),
+      result_error: false,
+      launch_prompt_chars: None,
+      prompt_snapshot_chars: None,
+      user_wake: false,
+      schedule: None,
+    };
+    let call = |model, [input, cache_write, cache_write_1h, cache_read]: [f64; 4], segment| {
+      let counts =
+        TokenCounts { input, cache_write, cache_write_1h, cache_read, ..Default::default() };
+      ObservedCall {
+        log: &log,
+        id: "call",
+        model,
+        timestamp: Timestamp::UNIX_EPOCH,
+        day: String::new(),
+        counts,
+        usd: 0.0,
+        prompt_tokens: 0.0,
+        subagent: false,
+        worker: true,
+        tools: &[],
+        segment,
+      }
+    };
+    let (sonnet, sol) = ("claude-sonnet-5-6", "gpt-6.2-sol");
+    // 10,000 tokens of output, to the nearest character.
+    let chars = 18_484;
+    // The model, the first later call's input, cache write, one-hour write and read, its segment, then the carry.
+    for (model, first, segment, usd, paid) in [
+      (sonnet, [0.0, 40_000.0, 40_000.0, 5e4], 0, 0.049, 10),
+      (sonnet, [0.0, 40_000.0, 0.0, 5e4], 0, 0.034, 10),
+      // No cache-write record: the new output is uncached input.
+      (sol, [40_000.0, 0.0, 0.0, 5e4], 0, 0.029, 10),
+      (sol, [40_000.0, 0.0, 0.0, 0.0], 0, 0.029, 9),
+      // Half of the output was written, split equally between durations. The rest was read.
+      (sonnet, [5e3, 5e3, 2_500.0, 5e4], 0, 0.02575, 10),
+      // The output was already cached.
+      (sonnet, [0.0, 0.0, 0.0, 5e4], 0, 0.01, 10),
+      // A compaction right after the output: no later call holds it.
+      (sonnet, [0.0, 40_000.0, 40_000.0, 5e4], 1, 0.0, 0),
+    ] {
+      let mut sequence = vec![call(model, [0.0; 4], 0), call(model, first, segment)];
+      sequence.extend((0..9).map(|_| call(model, [0.0, 0.0, 0.0, 5e4], segment)));
+      let mut unclaimed = sequence.iter().map(|call| call.counts).collect::<Vec<_>>();
+      let (carry, calls) = tool_carry(&sequence, 0, chars, &mut unclaimed);
+      assert!((carry - usd).abs() < 1e-5, "{carry} is not {usd}");
+      assert_eq!(calls, paid);
+    }
+    // Two outputs share a write of 15,000 tokens: the second writes 5,000 and reads the rest.
+    let first = [0.0, 15_000.0, 15_000.0, 5e4];
+    let sequence = [call(sonnet, [0.0; 4], 0), call(sonnet, first, 0)];
+    let mut unclaimed = sequence.iter().map(|call| call.counts).collect::<Vec<_>>();
+    let mut carry = || tool_carry(&sequence, 0, chars, &mut unclaimed).0;
+    let both = carry() + carry();
+    assert!((both - 0.0605).abs() < 1e-5, "{both}");
+
+    let read = call(sonnet, [0.0, 0.0, 0.0, 2e4], 0);
+    let rewrite = call(sonnet, [0.0, 1e4, 1e4, 0.0], 0);
+    let sequence = [call(sonnet, [0.0; 4], 0), read, rewrite];
+    let mut unclaimed = sequence.iter().map(|call| call.counts).collect::<Vec<_>>();
+    let mut carry = || tool_carry(&sequence, 0, chars, &mut unclaimed);
+    let (a, b) = (carry(), carry());
+    assert_eq!((a.1, b.1), (2, 2));
+    assert!((a.0 + b.0 - 0.042).abs() < 1e-5);
   }
 
   #[test]

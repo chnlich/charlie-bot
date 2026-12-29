@@ -14,20 +14,24 @@
 //! flush at all.
 
 #[cfg(feature = "test-support")]
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind};
 use std::mem;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "test-support")]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, LazyLock, Mutex, Once};
-use std::thread;
+use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, Once};
+use std::thread::{self, Builder};
 use std::time::{Duration, SystemTime};
 
 use nix::errno::Errno;
 use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
+#[cfg(feature = "test-support")]
+use nix::sys::signal::Signal;
 
 /// How long the sync thread lets replacements collect before it syncs, so that the writes of one step of a turn share
 /// one sync for each file.
@@ -68,7 +72,7 @@ pub fn stop_background_syncs() {
   STOPPED.store(true, Ordering::SeqCst);
 }
 
-fn queue() -> std::sync::MutexGuard<'static, Queue> {
+fn queue() -> MutexGuard<'static, Queue> {
   QUEUE.lock().expect("the replacement queue mutex is not poisoned")
 }
 
@@ -110,7 +114,7 @@ fn exchange(sibling: &Path, path: &Path) -> Result<(), Errno> {
 fn enqueue(path: &Path, old: Option<PathBuf>, newest: File) {
   static THREAD: Once = Once::new();
   THREAD.call_once(|| {
-    thread::Builder::new()
+    Builder::new()
       .name("replaced-file-sync".to_string())
       .spawn(sync_replaced_files)
       .expect("the replaced-file sync thread starts");
@@ -262,7 +266,7 @@ pub fn synced_write_steps() -> Vec<&'static str> {
 pub(crate) fn write_step(step: &'static str) {
   WRITE_STEPS.with(|steps| steps.borrow_mut().push(step));
   if std::env::var("CHARLIEBOT_FSUTIL_KILL_AT").is_ok_and(|at| at == step) {
-    let _ = nix::sys::signal::raise(nix::sys::signal::Signal::SIGKILL);
+    let _ = nix::sys::signal::raise(Signal::SIGKILL);
   }
 }
 
@@ -306,18 +310,18 @@ pub fn read_json_replaced<T, E: From<io::Error>>(
 
 #[cfg(feature = "test-support")]
 thread_local! {
-  static REFUSE_EXCHANGE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+  static REFUSE_EXCHANGE: Cell<bool> = const { Cell::new(false) };
 }
 #[cfg(feature = "test-support")]
 static SYNC_GATE: Mutex<()> = Mutex::new(());
 #[cfg(feature = "test-support")]
 static SKIP_MERGE_WAIT: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "test-support")]
-static SYNCS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static SYNCS: AtomicUsize = AtomicUsize::new(0);
 #[cfg(feature = "test-support")]
-static REPLACED_SYNCS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static REPLACED_SYNCS: AtomicUsize = AtomicUsize::new(0);
 #[cfg(feature = "test-support")]
-static EXCHANGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static EXCHANGES: AtomicUsize = AtomicUsize::new(0);
 
 /// The replacements by exchange this process has made.
 #[cfg(feature = "test-support")]
@@ -333,7 +337,7 @@ pub fn refuse_exchange(refuse: bool) {
 
 /// While the returned value lives, no background sync of this process runs or finishes.
 #[cfg(feature = "test-support")]
-pub struct HeldSyncs(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+pub struct HeldSyncs(#[allow(dead_code)] MutexGuard<'static, ()>);
 
 /// Hold the background syncs of this process, after the one that is running ends.
 #[cfg(feature = "test-support")]

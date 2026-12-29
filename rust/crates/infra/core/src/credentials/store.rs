@@ -7,7 +7,7 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::thread;
+use std::thread::{self, Builder};
 use std::time::{Duration, Instant};
 
 use super::channel::{self, Reply};
@@ -171,7 +171,7 @@ pub fn serve_with(home: &Path, op: &Path, retry: Duration) -> io::Result<Arc<Sec
     .expect("the served homes lock is never poisoned")
     .push((key(home), Arc::clone(&store)));
   let watched = Arc::downgrade(&store);
-  thread::Builder::new().name("credential-watch".to_string()).spawn(move || {
+  Builder::new().name("credential-watch".to_string()).spawn(move || {
     let mut retried = Instant::now();
     while let Some(store) = watched.upgrade() {
       thread::sleep(WATCH_INTERVAL.min(retry));
@@ -187,7 +187,7 @@ pub fn serve_with(home: &Path, op: &Path, retry: Duration) -> io::Result<Arc<Sec
 
 /// Answer each connection of `listener` with `store`'s values, on a thread of its own.
 fn answer(listener: UnixListener, store: Arc<SecretStore>) -> io::Result<()> {
-  thread::Builder::new().name("credential-socket".to_string()).spawn(move || {
+  Builder::new().name("credential-socket".to_string()).spawn(move || {
     for stream in listener.incoming() {
       let stream = match stream {
         Ok(stream) => stream,

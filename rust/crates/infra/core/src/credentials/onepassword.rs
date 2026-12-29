@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -74,7 +74,7 @@ fn read(
     .process_group(0)
     .spawn()
     .map_err(|error| match error.kind() {
-      std::io::ErrorKind::NotFound => "op is not installed or not on PATH".to_string(),
+      ErrorKind::NotFound => "op is not installed or not on PATH".to_string(),
       _ => format!("cannot run op: {error}"),
     })?;
   let deadline = Instant::now() + timeout;
@@ -104,7 +104,7 @@ fn read(
   }
 }
 
-fn drain(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<std::io::Result<Vec<u8>>> {
+fn drain(mut pipe: impl Read + Send + 'static) -> Receiver<std::io::Result<Vec<u8>>> {
   let (sender, receiver) = mpsc::channel();
   thread::spawn(move || {
     let mut bytes = Vec::new();

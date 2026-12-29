@@ -444,8 +444,7 @@ mod tests {
       let hang_file = tmp.join("hang-verb");
       let pid_file = tmp.join("hung-pid");
       let script = format!(
-        r#"#!/bin/sh
-# charliebot-tasks test double for git: hangs the remote verb the hang file names in the test
+        r#"# charliebot-tasks test double for git: hangs the remote verb the hang file names in the test
 # repository, delegates every other call to the real git.
 if [ "$1" = "-C" ] && [ "$2" = '{repo}' ]; then
   case "$3" in
@@ -464,12 +463,8 @@ exec /usr/bin/git "$@"
         hang = hang_file.display(),
         pid = pid_file.display(),
       );
-      let script_path = tmp.join("hang-git.sh");
-      std::fs::write(&script_path, script).expect("write the git double");
-      charliebot_core::git::set_git_program_override(
-        "/bin/sh",
-        &[&script_path.display().to_string()],
-      );
+      // The script goes in with `-c`: a parallel test's git call may still run it after this directory is gone.
+      charliebot_core::git::set_git_program_override("/bin/sh", &["-c", &script, "git"]);
       Self { _dir: dir, repo, hang_file, pid_file }
     }
 
@@ -531,7 +526,7 @@ esac
         root = root.display(),
       );
       std::fs::write(root.join("stderr"), stderr).expect("write the fetch's stderr");
-      // The script goes in with `-c`: a parallel test's git call may still run it after this directory is gone.
+      // Inline for the reason `HangingRemote::new` gives.
       charliebot_core::git::set_git_program_override("/bin/sh", &["-c", &script, "git"]);
       let fetched = normalize::fetch_branch(
         root,

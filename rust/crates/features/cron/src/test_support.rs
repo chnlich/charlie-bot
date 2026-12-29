@@ -793,12 +793,9 @@ impl FakeGit {
     let dir = tempfile::tempdir().expect("fake git directory is available");
     let calls = dir.path().join("calls");
     std::fs::write(&calls, "").expect("fake git call log is written");
-    let script = dir.path().join("fake_git.sh");
-    std::fs::write(&script, fake_git_script(&calls)).expect("fake git script is written");
-    charliebot_core::git::set_git_program_override(
-      "/bin/sh",
-      &[script.to_str().expect("fake git script path is UTF-8")],
-    );
+    // The script goes in with `-c`: a git call may still run it after this directory is gone.
+    let script = fake_git_script(&calls);
+    charliebot_core::git::set_git_program_override("/bin/sh", &["-c", &script, "git"]);
     Self { dir }
   }
 
@@ -818,8 +815,7 @@ impl Drop for FakeGit {
 
 fn fake_git_script(calls: &Path) -> String {
   format!(
-    r#"#!/bin/sh
-# The reads before a worktree add stay out of the call log.
+    r#"# The reads before a worktree add stay out of the call log.
 case "$*" in
   "show-ref --verify --quiet refs/heads/"*)
     exit 1 ;;

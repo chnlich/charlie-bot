@@ -12,7 +12,7 @@
 //! every test holds [`GIT_TEST_LOCK`] for its whole body.
 
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -197,8 +197,7 @@ impl FakeGit {
       .map(|path| format!("'{}'", path.display()))
       .unwrap_or_else(|| String::from("''"));
     let script = format!(
-      r#"#!/bin/sh
-# charliebot-tasks test double for git: intercepts one verb, delegates the rest.
+      r#"# charliebot-tasks test double for git: intercepts one verb, delegates the rest.
 real=/usr/bin/git
 verb='{verb}'
 calls='{calls}'
@@ -265,15 +264,9 @@ exec "$real" "$@"
       delegate = options.delegate,
       stdout = options.stdout,
     );
-    let script_path = dir.path().join("fake_git.sh");
-    let mut file = fs::File::create(&script_path).expect("fake git script is written");
-    file.write_all(script.as_bytes()).expect("fake git script is written");
-    drop(file);
-    // The script carries no execute bit; the override starts it through /bin/sh.
-    charliebot_core::git::set_git_program_override(
-      "/bin/sh",
-      &[&script_path.display().to_string()],
-    );
+    // The script goes in with `-c`, here and in the other stand-ins of this file: a git call may still run it after
+    // its fixture's directory is gone.
+    charliebot_core::git::set_git_program_override("/bin/sh", &["-c", &script, "git"]);
     Self { _dir: dir, calls }
   }
 
@@ -310,9 +303,7 @@ exec /usr/bin/git "$@"
     done = dir.path().join("done").display(),
     repo = repo.display(),
   );
-  let script_path = dir.path().join("git.sh");
-  fs::write(&script_path, script).expect("fake git script is written");
-  charliebot_core::git::set_git_program_override("/bin/sh", &[&script_path.display().to_string()]);
+  charliebot_core::git::set_git_program_override("/bin/sh", &["-c", &script, "git"]);
   dir
 }
 
@@ -430,8 +421,7 @@ async fn queue_read_retries_when_a_heartbeat_moves_between_listing_and_fetch() {
   let marker = repo.tmp().join("heartbeat-moved");
   let listing = repo.tmp().join("listed-refs");
   let script = format!(
-    r#"#!/bin/sh
-real=/usr/bin/git
+    r#"real=/usr/bin/git
 if [ "$1" = "ls-remote" ] && [ "$(pwd -P)" = '{reader}' ] && [ ! -e '{marker}' ]; then
   "$real" "$@" > '{listing}'
   status=$?
@@ -453,9 +443,7 @@ exec "$real" "$@"
     refname = name.refname(),
     second = second,
   );
-  let script_path = repo.tmp().join("interleave-git.sh");
-  fs::write(&script_path, script).expect("the git interleaver is written");
-  charliebot_core::git::set_git_program_override("/bin/sh", &[&script_path.display().to_string()]);
+  charliebot_core::git::set_git_program_override("/bin/sh", &["-c", &script, "git"]);
   let result = Site::new(repo.seed.clone()).read().await;
   charliebot_core::git::clear_git_program_override();
 
@@ -1187,11 +1175,8 @@ async fn an_attach_during_a_removal_keeps_its_worktree() {
   // A `worktree remove` that stops between git's two deletions until the test releases it.
   let removing = tmp.path().join("removing");
   let release = tmp.path().join("release");
-  let script = tmp.path().join("paused_git.sh");
-  fs::write(
-    &script,
-    format!(
-      r#"case "$*" in
+  let script = format!(
+    r#"case "$*" in
   (*"worktree remove"*)
     for path; do :; done
     rm -rf "$path"
@@ -1203,13 +1188,11 @@ async fn an_attach_during_a_removal_keeps_its_worktree() {
 esac
 exec /usr/bin/git "$@"
 "#,
-      removing = removing.display(),
-      release = release.display(),
-      registration = repo.join(".git/worktrees").join(branch).display(),
-    ),
-  )
-  .expect("fake git script is written");
-  charliebot_core::git::set_git_program_override("/bin/sh", &[&script.display().to_string()]);
+    removing = removing.display(),
+    release = release.display(),
+    registration = repo.join(".git/worktrees").join(branch).display(),
+  );
+  charliebot_core::git::set_git_program_override("/bin/sh", &["-c", &script, "git"]);
 
   let removal = tokio::spawn({
     let tmp = tmp.path().to_path_buf();

@@ -93,7 +93,7 @@
   // group its separator hosts. The separator's own group sits on the
   // separator node, never inside a reply's bubble, and is never stripped.
   function stripBubbleRoundButtons(entry) {
-    if (entry.msg.role !== 'web_reply' || !entry.node) return;
+    if (!entry.node) return;
     const timeRow = entry.node.querySelector('.bubble-time-row');
     const group = timeRow && timeRow.querySelector('.round-buttons');
     if (group) group.remove();

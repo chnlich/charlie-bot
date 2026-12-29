@@ -22,7 +22,6 @@ use super::ts::SlackTs;
 /// The GitHub REST API base that the auto-reply reads: the value of `charliebot_core::github_rest::API_BASE`.
 pub const GITHUB_API_BASE: &str = github_rest::API_BASE;
 const READ_TIMEOUT: Duration = Duration::from_secs(20);
-const USER_AGENT: &str = "charliebot";
 /// GitHub's largest page. A search reads one: org-wide results share it with the private
 /// repositories.
 const PAGE_SIZE: usize = 100;
@@ -211,7 +210,7 @@ impl GithubReader {
         .get(url.clone())
         .bearer_auth(&self.token)
         .header(http::header::ACCEPT, accept)
-        .header(http::header::USER_AGENT, USER_AGENT)
+        .header(http::header::USER_AGENT, github_rest::USER_AGENT)
         .timeout(READ_TIMEOUT)
         .send()
         .await?;

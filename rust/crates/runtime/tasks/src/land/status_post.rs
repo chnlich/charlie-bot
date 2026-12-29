@@ -63,7 +63,7 @@ async fn post_success(api_base: &str, token: &str, repo: &str, sha: &str) -> any
     .header(header::ACCEPT, github_rest::ACCEPT_JSON)
     .header(header::CONTENT_TYPE, APPLICATION_JSON)
     .header(github_rest::API_VERSION_HEADER, github_rest::API_VERSION)
-    .header(header::USER_AGENT, "charliebot")
+    .header(header::USER_AGENT, github_rest::USER_AGENT)
     .body(serde_json::to_vec(&payload)?)
     .send()
     .await

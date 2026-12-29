@@ -27,7 +27,7 @@ pub fn verify(home: &Path, token: &str) -> anyhow::Result<CallerIdentity> {
   let claims = run_token::verify_run_token(token, &key)
     .map_err(|error| anyhow::anyhow!("the run token does not verify: {error}"))?;
   let session_dir = sessions_dir_in(home).join(&claims.session_id);
-  let path = layout::run_dir(&session_dir, &claims.run_id).join(run_records::RUN_METADATA_NAME);
+  let path = layout::run_metadata_path(&layout::run_dir(&session_dir, &claims.run_id));
   let run = run_records::read_run_record_file(&path).map_err(|error| {
     anyhow::anyhow!("reading the caller run record {}: {error}", path.display())
   })?;

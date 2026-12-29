@@ -139,7 +139,7 @@ fn declaring_run(session_dir: &Path, run: &RunRecord) -> Result<RunRecord, Strin
     .review_of_run_id
     .as_deref()
     .ok_or_else(|| format!("review run {} names no work run", run.id))?;
-  let path = layout::run_dir(session_dir, work_run_id).join(run_records::RUN_METADATA_NAME);
+  let path = layout::run_metadata_path(&layout::run_dir(session_dir, work_run_id));
   run_records::read_run_record_file(&path)
     .map_err(|error| format!("reading the reviewed run record {}: {error}", path.display()))
 }

@@ -46,7 +46,7 @@ use charliebot_store::metadata::{MetadataReadError, PARENT_SESSION_ID, REPO_PATH
 use charliebot_store::projection::{EVENT_COUNT_FIELD, PENDING_DRAFT_FIELD};
 use charliebot_store::run_records::{
   ENDED_AT_FIELD, OBSERVATION_BRANCH_NAME, OBSERVATION_REPO_PATH, OBSERVATION_WORKTREE_PATH,
-  RUN_EVENTS_NAME, RUN_METADATA_NAME, event_line, read_run_metadata,
+  RUN_EVENTS_NAME, event_line, read_run_metadata,
 };
 use charliebot_tasks::master_run::MASTER_CC_RESUMING_EVENT;
 use charliebot_tasks::routes as task_routes;
@@ -226,7 +226,7 @@ fn recovery_logs(home: &Path, adopt: bool) -> io::Result<()> {
   let mut metas = Vec::new();
   for session in sorted_entries(&sessions_dir_in(home))? {
     for run in sorted_entries(&layout::runs_dir(&session))? {
-      let meta = run.join(RUN_METADATA_NAME);
+      let meta = layout::run_metadata_path(&run);
       if meta.is_file() {
         metas.push(meta);
       }
@@ -812,7 +812,7 @@ impl Server {
       (ENDED_AT_FIELD): "2026-11-03T00:00:00Z",
       (OBSERVATION_WORKTREE_PATH): task[OBSERVATION_WORKTREE_PATH],
     });
-    fs::write(run_dir.join(RUN_METADATA_NAME), metadata.to_string())?;
+    fs::write(layout::run_metadata_path(&run_dir), metadata.to_string())?;
     let mut events =
       task_event_lines(&self.behavior.first_command, &self.behavior.first_command_shape, &cwd)?;
     if !self.behavior.task_error.is_empty() {

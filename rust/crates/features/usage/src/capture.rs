@@ -23,7 +23,7 @@ use charliebot_store::layout;
 use charliebot_store::metadata::read_metadata_object;
 use charliebot_store::run_logs as run_log_files;
 use charliebot_store::run_records::{
-  ENDED_AT_FIELD, RAW_LOG_NAME, RUN_EVENTS_NAME, RUN_METADATA_NAME, STARTED_AT_FIELD,
+  ENDED_AT_FIELD, RAW_LOG_NAME, RUN_EVENTS_NAME, STARTED_AT_FIELD,
 };
 use rusqlite::types::Value as SqlValue;
 use serde_json::{Map, Value};
@@ -736,7 +736,7 @@ impl<'a> ConversationRuns<'a> {
       for session in subdirs(self.sessions_dir)?.unwrap_or_default() {
         for run in subdirs(&layout::runs_dir(&session))?.unwrap_or_default() {
           let candidate = run.join(RAW_LOG_NAME);
-          if !run.join(RUN_METADATA_NAME).try_exists()?
+          if !layout::run_metadata_path(&run).try_exists()?
             && run_log_files::stored_metadata(&candidate)?.is_none()
           {
             continue;

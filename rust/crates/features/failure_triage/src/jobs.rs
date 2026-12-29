@@ -27,9 +27,7 @@ use charliebot_store::metadata::{
   CREATED_AT_FIELD, EXIT_CODE_FIELD, MetadataReadError, SCHEDULED_TASK, TASK_PARENT_ID_FIELD,
   TASK_SCHEDULE_SLOTS, read_metadata_value,
 };
-use charliebot_store::run_records::{
-  self, RUN_METADATA_NAME, RunOutcomeKind, stop_requested_in_events,
-};
+use charliebot_store::run_records::{self, RunOutcomeKind, stop_requested_in_events};
 use jiff::Timestamp;
 use serde_json::Value;
 
@@ -155,7 +153,7 @@ fn read_event(log: &mut SessionLog, event: &Value) -> Result<()> {
 /// a capacity skip.
 fn with_record_cause(session_dir: &Path, mut fire: Fire) -> Result<Option<Fire>> {
   let Some(error) = fire.error.as_mut() else { return Ok(Some(fire)) };
-  let path = run_dir(session_dir, &fire.id).join(RUN_METADATA_NAME);
+  let path = charliebot_store::layout::run_metadata_path(&run_dir(session_dir, &fire.id));
   if !path.try_exists().with_context(|| format!("stating {}", path.display()))? {
     return Ok(Some(fire));
   }

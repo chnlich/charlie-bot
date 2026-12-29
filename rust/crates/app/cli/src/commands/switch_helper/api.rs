@@ -281,7 +281,7 @@ pub fn run_first_command(args: &[OsString]) -> Result<(), CliExit> {
     Ok(None) => Vec::new(),
     Err(error) => return Err(failed(format!("read {}: {error}", events_path.display()))),
   };
-  let metadata_path = layout::metadata_path(&dir);
+  let metadata_path = layout::run_metadata_path(&dir);
   let metadata = read_run_metadata(&metadata_path)
     .map_err(|error| failed(metadata_read_failure(&metadata_path, error)))?;
   let backend = metadata

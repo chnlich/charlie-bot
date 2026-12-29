@@ -1286,7 +1286,7 @@ pub(crate) fn write_home(
       fs::create_dir_all(&run_dir)
         .with_context(|| format!("cannot create {}", run_dir.display()))?;
       let record = run_records::run_record_text(&run_record(&id, run, inputs, &worktrees));
-      let path = run_dir.join(run_records::RUN_METADATA_NAME);
+      let path = layout::run_metadata_path(&run_dir);
       fs::write(&path, record).with_context(|| format!("cannot write {}", path.display()))?;
       if run.worktree == Worktree::Present {
         let path = staging.join(WORKTREES_DIR).join(&run.id);

@@ -15,17 +15,17 @@ use charliebot_core::event_types::{
   TOOL_USE_ID,
 };
 use charliebot_core::home::{CODEX_HOME_ENV, codex_home_dir, process_home_dir};
-use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::ReviewImageReads;
+use charliebot_store::layout;
 use charliebot_store::run_records::{RunRecord, read_run_record_file};
 use serde_json::Value;
 
 /// Reads the metadata of the review run whose raw record is `record`, from the record's own run directory. Its `backend`
 /// names the backend that ran the review.
 pub fn run_metadata(record: &Path) -> anyhow::Result<RunRecord> {
-  let path =
-    record.parent().context("the review record has no run directory")?.join(METADATA_FILE_NAME);
+  let run_dir = record.parent().context("the review record has no run directory")?;
+  let path = layout::run_metadata_path(run_dir);
   read_run_record_file(&path)
     .with_context(|| format!("cannot read the review run's {}", path.display()))
 }
@@ -145,6 +145,7 @@ fn claude_read_paths(record: &Path) -> anyhow::Result<Vec<PathBuf>> {
 
 #[cfg(test)]
 mod tests {
+  use charliebot_core::metadata_slot::METADATA_FILE_NAME;
   use std::fs;
 
   use charliebot_backends::drivers::codex::REVIEW_VIEWS;

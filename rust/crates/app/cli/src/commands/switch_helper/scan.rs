@@ -26,9 +26,7 @@ use charliebot_improve::command::{
   active_lock_path_in, loop_dir_in, read_active_lock_loop_id, read_loop_controller,
 };
 use charliebot_store::layout;
-use charliebot_store::run_records::{
-  ENDED_AT_FIELD, RUN_METADATA_NAME, STARTED_AT_FIELD, read_run_metadata,
-};
+use charliebot_store::run_records::{ENDED_AT_FIELD, STARTED_AT_FIELD, read_run_metadata};
 use regex::Regex;
 use serde_json::Value;
 
@@ -326,7 +324,7 @@ fn walk_batch(sessions: &[PathBuf], boot: i64, ended: &EndedRuns) -> Result<Walk
         walked.ended.push(row.clone());
         continue;
       }
-      let metadata = run_dir.join(RUN_METADATA_NAME);
+      let metadata = layout::run_metadata_path(&run_dir);
       if !metadata.is_file() {
         continue;
       }
@@ -707,6 +705,7 @@ fn declared_name_within(name: &str, sources: &[&str], hops: usize) -> Option<Str
 #[cfg(test)]
 mod tests {
   use super::*;
+  use charliebot_store::run_records::RUN_METADATA_NAME;
   use tempfile::TempDir;
 
   fn repo_root() -> PathBuf {

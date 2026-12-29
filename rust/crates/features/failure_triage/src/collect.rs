@@ -31,8 +31,8 @@ use charliebot_store::layout::{chat_events_path, runs_dir};
 use charliebot_store::metadata::EXIT_CODE_FIELD;
 use charliebot_store::run_event_scan::NewestFirstEvents;
 use charliebot_store::run_records::{
-  self, ENDED_AT_FIELD, OBSERVATION_EVENTS_REF, OBSERVATION_RESULT_REF, RUN_METADATA_NAME,
-  RunOutcomeKind, STDERR_LOG_NAME, stop_requested_in_events,
+  self, ENDED_AT_FIELD, OBSERVATION_EVENTS_REF, OBSERVATION_RESULT_REF, RunOutcomeKind,
+  STDERR_LOG_NAME, stop_requested_in_events,
 };
 use jiff::SignedDuration;
 use jiff::Timestamp;
@@ -272,7 +272,7 @@ fn collect_runs(
       if !run_dir.is_dir() {
         continue;
       }
-      let record_file = run_dir.join(RUN_METADATA_NAME);
+      let record_file = charliebot_store::layout::run_metadata_path(&run_dir);
       let modified = match fs::metadata(&record_file).and_then(|metadata| metadata.modified()) {
         Ok(modified) => modified,
         Err(error) if error.kind() == ErrorKind::NotFound => continue,
@@ -547,6 +547,7 @@ pub fn require_log_dir(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use charliebot_store::run_records::RUN_METADATA_NAME;
   use charliebot_store::run_records::{RAW_LOG_NAME, RUN_EVENTS_NAME};
   use std::fs::OpenOptions;
   use std::io::Write;

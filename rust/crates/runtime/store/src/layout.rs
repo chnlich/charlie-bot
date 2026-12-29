@@ -1,8 +1,9 @@
 //! The layout of one session directory, `sessions/<id>/`: the paths the store builds inside it.
 //!
 //! Each function takes the session directory, so a caller holding only the sessions root joins the session id first.
-//! The one exception is `session_dir_of_run`, which takes a run directory and returns the session directory above it.
-//! This module owns the directory names. `run_records` re-exports `THREADS_DIR_NAME`. The metadata file name is owned by
+//! The exceptions take a run directory: `session_dir_of_run` returns the session directory above it, and
+//! `run_metadata_path` returns the run's record file. This module owns the directory names. `run_records` re-exports
+//! `THREADS_DIR_NAME`. The metadata file name is owned by
 //! `charliebot_core::metadata_slot`.
 
 use std::path::{Path, PathBuf};
@@ -45,6 +46,11 @@ pub fn runs_dir(session_dir: &Path) -> PathBuf {
 /// The directory of one run of the session.
 pub fn run_dir(session_dir: &Path, run_id: &str) -> PathBuf {
   runs_dir(session_dir).join(run_id)
+}
+
+/// The record file of the run whose directory is `run_dir`.
+pub fn run_metadata_path(run_dir: &Path) -> PathBuf {
+  run_dir.join(METADATA_FILE_NAME)
 }
 
 /// The session directory that holds `run_dir`, which has the shape `<session>/data/runs/<run>`. `None` when the

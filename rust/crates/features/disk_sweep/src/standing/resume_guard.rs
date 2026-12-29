@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use charliebot_store::layout;
 use charliebot_store::metadata::{CC_SESSION_ID_FIELD, read_metadata_object};
-use charliebot_store::run_records::{RUN_METADATA_NAME, read_run_record_file};
+use charliebot_store::run_records::read_run_record_file;
 use serde_json::{Map, Value};
 
 use super::observed;
@@ -50,7 +50,7 @@ pub(super) fn load(sessions: &Path) -> Result<Ids> {
       ids.entry(id).or_default().push(Named { record: metadata.clone(), session: session.clone() });
     }
     for run in run_directories(&layout::runs_dir(&session))? {
-      let record_path = run.join(RUN_METADATA_NAME);
+      let record_path = layout::run_metadata_path(&run);
       if let Some(record) = observed::read_if_present(&record_path, read_run_record_file)?
         && let Some(id) = record.native_session_id.filter(|id| !id.is_empty())
       {

@@ -25,8 +25,7 @@ use charliebot_store::chat_events::{self, LineRule, LogReadError};
 use charliebot_store::layout;
 use charliebot_store::run_logs::{self, RUN_EVENTS_NAME};
 use charliebot_store::run_records::{
-  ENDED_AT_FIELD, RETRY_OF_RUN_ID_FIELD, RUN_METADATA_NAME, RunOutcomeKind, STARTED_AT_FIELD,
-  read_run_metadata,
+  ENDED_AT_FIELD, RETRY_OF_RUN_ID_FIELD, RunOutcomeKind, STARTED_AT_FIELD, read_run_metadata,
 };
 use charliebot_tasks::UNWATCHED_END;
 use serde_json::{Map, Value};
@@ -136,7 +135,7 @@ fn outcome(args: &[OsString]) -> Result<(), CliExit> {
 /// Whether the session holds a record for the run. The helpers that read a run's facts check it first, because a run
 /// with no record has no outcome, no failure and no end.
 fn run_recorded(session: &Path, run_id: &str) -> bool {
-  layout::run_dir(session, run_id).join(RUN_METADATA_NAME).is_file()
+  layout::run_metadata_path(&layout::run_dir(session, run_id)).is_file()
 }
 
 /// The outcome text of the run: the last outcome that a `run_finished` fact names for it. Empty when no fact names the
@@ -153,7 +152,7 @@ struct RunFacts {
 
 /// The run's record and its facts, read from the session's archive files and then its live event log.
 fn run_facts(session: &Path, run_id: &str) -> Result<RunFacts, CliExit> {
-  let metadata_path = layout::run_dir(session, run_id).join(RUN_METADATA_NAME);
+  let metadata_path = layout::run_metadata_path(&layout::run_dir(session, run_id));
   let metadata = read_run_metadata(&metadata_path)
     .map_err(|error| failed(metadata_read_failure(&metadata_path, error)))?;
   let manager_turn =
@@ -245,7 +244,7 @@ fn refusal_kind(
 /// The record of a run whose finish fact is written. The server writes the record's `ended_at` and `error` after it
 /// appends the fact, so a record with no `ended_at` is read again, up to `FINISHED_RECORD_WAIT`.
 fn finished_record(session: &Path, run_id: &str) -> Result<Value, CliExit> {
-  let path = layout::runs_dir(session).join(run_id).join(RUN_METADATA_NAME);
+  let path = layout::run_metadata_path(&layout::run_dir(session, run_id));
   let deadline = Instant::now() + FINISHED_RECORD_WAIT;
   loop {
     let record =
@@ -401,7 +400,7 @@ fn successor_run(session: &Path, run_id: &str) -> Result<Option<(String, String)
   let mut successors = Vec::new();
   for entry in fs::read_dir(layout::runs_dir(session)).map_err(failed)? {
     let entry = entry.map_err(failed)?;
-    let metadata_path = entry.path().join(RUN_METADATA_NAME);
+    let metadata_path = layout::run_metadata_path(&entry.path());
     if !metadata_path.is_file() {
       continue;
     }

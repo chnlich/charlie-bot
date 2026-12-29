@@ -23,8 +23,7 @@ use charliebot_store::run_records::LAUNCH_TEXT_FILENAME;
 use charliebot_store::run_records::{
   ENDED_AT_FIELD, HostBoot, OBSERVATION_BASE_BRANCH, OBSERVATION_BRANCH_NAME,
   OBSERVATION_EVENTS_REF, OBSERVATION_RAW_LOG_REF, OBSERVATION_REPO_PATH, OBSERVATION_RESULT_REF,
-  RUN_EVENTS_NAME, RUN_METADATA_NAME, RunDisplayState, RunKind, RunOutcomeKind, RunRecord,
-  STARTED_AT_FIELD,
+  RUN_EVENTS_NAME, RunDisplayState, RunKind, RunOutcomeKind, RunRecord, STARTED_AT_FIELD,
 };
 use charliebot_store::{SharedChatEvent, Store, StoreError, StoreResult, path_error};
 use charliebot_tasks::completion::LANDING_REF_PREFIX;
@@ -233,7 +232,7 @@ fn worker_signature(store: &Store, session_id: &str) -> StoreResult<Signature> {
       for (name, path) in directories {
         parts.push(json!([
           name,
-          stat_signature(&path.join(RUN_METADATA_NAME))?,
+          stat_signature(&charliebot_store::layout::run_metadata_path(&path))?,
           run_log_signature(&path.join(RUN_EVENTS_NAME))?
         ]));
       }

@@ -14,8 +14,9 @@ use charliebot_services::acp_update::USAGE_UPDATE;
 use charliebot_services::usage::{
   CODEX_THREAD_STARTED, CODEX_TURN_COMPLETED, UsageSource, cache_write_1h_split,
 };
+use charliebot_store::layout;
 use charliebot_store::metadata::{MetadataReadError, read_metadata_object};
-use charliebot_store::run_records::{NATIVE_SESSION_ID_FIELD, RUN_METADATA_NAME};
+use charliebot_store::run_records::NATIVE_SESSION_ID_FIELD;
 use rusqlite::types::Value as SqlValue;
 use serde_json::{Map, Number, Value};
 use std::collections::{HashMap, HashSet};
@@ -47,10 +48,9 @@ pub(crate) enum Verdict {
 }
 
 pub(crate) fn run_metadata(path: &Path) -> anyhow::Result<Map<String, Value>> {
-  let metadata_path = path
-    .parent()
-    .ok_or_else(|| anyhow!("{} has no run metadata path", path.display()))?
-    .join(RUN_METADATA_NAME);
+  let run_dir =
+    path.parent().ok_or_else(|| anyhow!("{} has no run metadata path", path.display()))?;
+  let metadata_path = layout::run_metadata_path(run_dir);
   match read_metadata_object(&metadata_path) {
     Ok(Some(object)) => Ok(object),
     Ok(None) => Err(anyhow!("{}: metadata is not an object", metadata_path.display())),

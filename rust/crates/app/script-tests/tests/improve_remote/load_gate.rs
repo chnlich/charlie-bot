@@ -36,26 +36,6 @@ fn a_host_at_the_load_threshold_exits_10_and_sends_no_round_input() {
   assert_stopped_at_preflight(&world);
 }
 
-/// The directions that measure no time start below a load5 of 20 and are refused from 20 on.
-#[test]
-#[ignore = "integration"]
-fn a_direction_that_measures_no_time_is_bounded_at_20() {
-  for direction in ["decoupling", "code_style", "dead_code", "ux"] {
-    let world = World::new_with_direction(direction);
-    let mut env = world.env();
-    env.insert("FAKE_REMOTE_LOADAVG".to_string(), "1.00 20.00 8.00 3/512 9876".to_string());
-    let run = world.run(&env);
-    assert_eq!(run.code, 10, "{direction}: {}", run.describe());
-    assert!(stderr(&run).contains("threshold 20"), "{direction}: {}", run.describe());
-    assert_stopped_at_preflight(&world);
-
-    env.insert("FAKE_REMOTE_LOADAVG".to_string(), "1.00 19.99 8.00 3/512 9876".to_string());
-    let run = world.run(&env);
-    assert_eq!(run.code, 0, "{direction}: {}", run.describe());
-    assert!(world.claude_ran(), "{direction} started no agent:\n{}", run.describe());
-  }
-}
-
 /// perf, and a launch whose direction cannot be read, are refused from a load5 of 10 on.
 #[test]
 #[ignore = "integration"]
@@ -103,4 +83,29 @@ fn a_failed_load_read_exits_3_and_sends_no_round_input() {
   assert!(text.contains("failed at the preflight"), "the failure names no preflight: {text}");
   assert!(text.contains("Connection timed out"), "the failure quotes no ssh error: {text}");
   assert_stopped_at_preflight(&world);
+}
+
+/// The tests that an improve round's write boundary refuses (`rust/.config/nextest.toml`).
+mod boundary_refused {
+  use super::*;
+
+  /// The directions that measure no time start below a load5 of 20 and are refused from 20 on.
+  #[test]
+  #[ignore = "integration"]
+  fn a_direction_that_measures_no_time_is_bounded_at_20() {
+    for direction in ["decoupling", "code_style", "dead_code", "ux"] {
+      let world = World::new_with_direction(direction);
+      let mut env = world.env();
+      env.insert("FAKE_REMOTE_LOADAVG".to_string(), "1.00 20.00 8.00 3/512 9876".to_string());
+      let run = world.run(&env);
+      assert_eq!(run.code, 10, "{direction}: {}", run.describe());
+      assert!(stderr(&run).contains("threshold 20"), "{direction}: {}", run.describe());
+      assert_stopped_at_preflight(&world);
+
+      env.insert("FAKE_REMOTE_LOADAVG".to_string(), "1.00 19.99 8.00 3/512 9876".to_string());
+      let run = world.run(&env);
+      assert_eq!(run.code, 0, "{direction}: {}", run.describe());
+      assert!(world.claude_ran(), "{direction} started no agent:\n{}", run.describe());
+    }
+  }
 }

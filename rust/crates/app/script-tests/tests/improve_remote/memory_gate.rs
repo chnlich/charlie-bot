@@ -25,31 +25,6 @@ fn a_host_below_the_memory_floor_exits_10_and_sends_no_round_input() {
   load_gate::assert_stopped_at_preflight(&world);
 }
 
-/// A host whose MemAvailable is exactly the floor: the gate refuses only below it, so the round starts.
-#[test]
-#[ignore = "integration"]
-fn a_host_at_the_memory_floor_starts_the_round() {
-  let world = World::new();
-  let mut env = world.env();
-  env.insert("FAKE_REMOTE_MEMAVAILABLE".to_string(), "25600000".to_string());
-  let run = world.run(&env);
-  assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(world.claude_ran(), "the round at the floor started no agent:\n{}", run.describe());
-  assert!(world.scope_started(), "the round at the floor started no scope");
-}
-
-/// A host whose MemAvailable is above the floor: the round starts.
-#[test]
-#[ignore = "integration"]
-fn a_host_above_the_memory_floor_starts_the_round() {
-  let world = World::new();
-  let mut env = world.env();
-  env.insert("FAKE_REMOTE_MEMAVAILABLE".to_string(), "52428800".to_string());
-  let run = world.run(&env);
-  assert_eq!(run.code, 0, "{}", run.describe());
-  assert!(world.claude_ran(), "the round above the floor started no agent:\n{}", run.describe());
-}
-
 /// A MemAvailable the launcher cannot parse fails the preflight with exit 3, as the load read does, and no
 /// round input is sent.
 #[test]
@@ -81,4 +56,34 @@ fn both_gates_refusing_exits_10_naming_both_values() {
     assert!(text.contains(needle), "the refusal does not name {needle}: {text}");
   }
   load_gate::assert_stopped_at_preflight(&world);
+}
+
+/// The tests that an improve round's write boundary refuses (`rust/.config/nextest.toml`).
+mod boundary_refused {
+  use super::*;
+
+  /// A host whose MemAvailable is exactly the floor: the gate refuses only below it, so the round starts.
+  #[test]
+  #[ignore = "integration"]
+  fn a_host_at_the_memory_floor_starts_the_round() {
+    let world = World::new();
+    let mut env = world.env();
+    env.insert("FAKE_REMOTE_MEMAVAILABLE".to_string(), "25600000".to_string());
+    let run = world.run(&env);
+    assert_eq!(run.code, 0, "{}", run.describe());
+    assert!(world.claude_ran(), "the round at the floor started no agent:\n{}", run.describe());
+    assert!(world.scope_started(), "the round at the floor started no scope");
+  }
+
+  /// A host whose MemAvailable is above the floor: the round starts.
+  #[test]
+  #[ignore = "integration"]
+  fn a_host_above_the_memory_floor_starts_the_round() {
+    let world = World::new();
+    let mut env = world.env();
+    env.insert("FAKE_REMOTE_MEMAVAILABLE".to_string(), "52428800".to_string());
+    let run = world.run(&env);
+    assert_eq!(run.code, 0, "{}", run.describe());
+    assert!(world.claude_ran(), "the round above the floor started no agent:\n{}", run.describe());
+  }
 }

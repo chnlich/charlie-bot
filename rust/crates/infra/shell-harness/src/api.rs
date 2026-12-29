@@ -100,6 +100,8 @@ impl Sandbox {
   /// The environment of the test process, with the stub directory first on PATH.
   pub fn env(&self) -> Env {
     let mut env: Env = env::vars().collect();
+    // An improve round exports its own launch values to the test run. A script under test must not act on them.
+    env.retain(|name, _| !name.starts_with("IMPROVE_") && name != "CHARLIEBOT_TRIAL_PROBE_ANSWER");
     let inherited = env.get("PATH").cloned().expect("PATH is set");
     env.insert("PATH".to_string(), format!("{}:{inherited}", self.bin.display()));
     env

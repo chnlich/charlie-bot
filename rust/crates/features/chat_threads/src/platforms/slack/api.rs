@@ -3,20 +3,18 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::channel_service;
+use crate::channel_service::{ReplyBot, check_reply, reply_caller};
 use crate::platforms::slack::pictures::check_pictures;
 use crate::platforms::slack::thread_adapter::SlackThreadAdapter;
 use crate::thread_entry::{self, ThreadAdapter, ThreadDetail, ThreadReplyError};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::State;
-use axum::http::{HeaderMap, Request};
+use axum::http::Request;
 use axum::response::Response;
-use charliebot_cli_common::channel_verb;
 use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
-use charliebot_services::caller;
 use charliebot_session_api::{Handles, SessionRouteState};
 use http::StatusCode;
 use serde::Deserialize;
@@ -34,7 +32,7 @@ pub(crate) const ACK_PATH: &str = "/api/internal/slack/ack";
 pub(crate) fn routes(handles: &Arc<Handles>) -> Router {
   Router::new()
     .route(REPLY_PATH, post_only(reply))
-    .route(REPLY_CHECK_PATH, post_only(check_reply))
+    .route(REPLY_CHECK_PATH, post_only(check_reply::<SessionRouteState>))
     .route(ACK_PATH, post_only(ack))
     .with_state(SessionRouteState(Arc::clone(handles)))
 }
@@ -42,6 +40,18 @@ pub(crate) fn routes(handles: &Arc<Handles>) -> Router {
 /// Whether the path is one of the Slack internal routes.
 pub(crate) fn matches(path: &str) -> bool {
   matches!(path, REPLY_PATH | REPLY_CHECK_PATH | ACK_PATH)
+}
+
+impl ReplyBot for SessionRouteState {
+  const VERB: &'static str = "slack reply";
+
+  fn handles(&self) -> &Arc<Handles> {
+    &self.0
+  }
+
+  fn adapter(&self) -> Arc<dyn ThreadAdapter> {
+    Arc::new(SlackThreadAdapter::lazy(Arc::clone(&self.0.features)))
+  }
 }
 
 /// The field of the reply body that names the message a reply to a whole channel answers (`--thread`).
@@ -93,17 +103,12 @@ async fn reply(State(route): State<SessionRouteState>, request: Request<Body>) -
   if let Err(reason) = check_pictures(&pictures) {
     return answer(Err(ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, reason)));
   }
-  let identity = match caller::resolve_caller(&parts.headers, features) {
-    Ok(identity) => identity,
-    Err(response) => return response,
-  };
-  let (request_id, run_started_at) =
-    match identity.reply_context(&features.store, "slack reply", &session_id, &text) {
-      Ok(context) => context,
+  let (identity, request_id, run_started_at) =
+    match reply_caller(features, &parts.headers, SessionRouteState::VERB, &session_id, &text) {
+      Ok(caller) => caller,
       Err(response) => return response,
     };
-  let adapter: Arc<dyn ThreadAdapter> =
-    Arc::new(SlackThreadAdapter::lazy(Arc::clone(&handles.features)));
+  let adapter = route.adapter();
   let result = thread_entry::post_reply_to_thread(
     &adapter,
     handles,
@@ -119,42 +124,12 @@ async fn reply(State(route): State<SessionRouteState>, request: Request<Body>) -
   answer(result)
 }
 
-async fn check_reply(
-  State(route): State<SessionRouteState>,
-  headers: HeaderMap,
-  ValidatedJson(body): ValidatedJson<channel_verb::ReplyBody>,
-) -> Response {
-  let handles = Arc::clone(&route.0);
-  let features = Arc::clone(&handles.features);
-  let adapter: Arc<dyn ThreadAdapter> =
-    Arc::new(SlackThreadAdapter::lazy(Arc::clone(&handles.features)));
-  channel_service::check_reply_response(
-    &features,
-    &headers,
-    body,
-    "slack reply",
-    move |session_id, text, thread, request_id| async move {
-      thread_entry::check_reply_to_thread(
-        &adapter,
-        &handles,
-        &session_id,
-        &text,
-        thread.as_deref(),
-        request_id.as_deref(),
-      )
-      .await
-    },
-  )
-  .await
-}
-
 async fn ack(
   State(route): State<SessionRouteState>,
   ValidatedJson(AckBody { session_id, message_ids, thread }): ValidatedJson<AckBody>,
 ) -> Response {
   let handles = &route.0;
-  let adapter: Arc<dyn ThreadAdapter> =
-    Arc::new(SlackThreadAdapter::lazy(Arc::clone(&handles.features)));
+  let adapter = route.adapter();
   answer(
     thread_entry::ack_messages(&adapter, handles, &session_id, thread.as_deref(), &message_ids)
       .await,

@@ -8,10 +8,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use crate::listener::arrival;
-use crate::listener::reply_list;
-use crate::thread_base::ThreadAdapter;
 use crate::thread_entry::{self, ThreadMessage, ThreadReplyError};
-use crate::thread_read::{self, ThreadRead};
+use crate::thread_read::{self, OwnThread};
 use anyhow::{Context, bail};
 use axum::http::StatusCode;
 use charliebot_core::paths;
@@ -47,17 +45,10 @@ impl Bot {
     &self,
     session_id: &str,
   ) -> Result<HashSet<String>, ThreadReplyError> {
-    let events = thread_entry::load_chat_events(&self.handles.features, session_id).await?;
-    thread_entry::pending_summon_mention_ids(
-      &FEISHU,
-      &self.handles.features.store,
-      session_id,
-      &events,
-      |mention| {
-        mention.as_str().context("a summon's mention id is not a string").map(str::to_string)
-      },
-    )
-    .map_err(ThreadReplyError::failure)
+    thread_read::pending_summon_ids(&FEISHU, &self.handles.features, session_id, |mention| {
+      mention.as_str().context("a summon's mention id is not a string").map(str::to_string)
+    })
+    .await
   }
 
   /// The read of the session's topic, which acks the unread messages the window returns. The window follows the
@@ -91,52 +82,26 @@ impl Bot {
       require_thread_message_group(root, chat_id)?;
     }
     let pending = self.pending_summon_ids(session_id).await?;
-    let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
-    let unread_ids = reply_list::read_unread_ids(
-      &dyn_adapter,
-      &self.handles,
-      &session.meta,
-      &session.origin,
-      &thread_messages,
-    )
-    .await?;
-    let thread = (FEISHU.listener.thread_of)(&session.origin)
-      .ok_or_else(|| ThreadReplyError::failure("the Feishu origin carries no thread id"))?;
-    let window = thread_read::read_window(
+    let mut output = thread_read::read_own_window(
       &adapter,
       &self.handles,
-      session_id,
-      &thread,
-      ThreadRead {
+      OwnThread {
+        session: &session,
         messages: &thread_messages,
-        unread_ids: &unread_ids,
-        pending: &pending,
+        judged: &thread_messages,
+        lead: root.as_ref(),
         read_point: read_point.as_deref(),
         limit,
       },
+      std::future::ready(Ok(pending)),
       |message| message.id.as_str(),
+      |message, unread, summon| message_view(message, unread, summon, &directory),
     )
     .await?;
-    let mut messages = Vec::new();
-    if let Some(root) = root {
-      messages.push(message_view(&root, false, pending.contains(&root.id), &directory));
-    }
-    messages.extend(thread_messages[window.first..window.last].iter().map(|message| {
-      message_view(
-        message,
-        unread_ids.contains(&message.id),
-        pending.contains(&message.id),
-        &directory,
-      )
-    }));
-    Ok(json!({
-      (thread_read::MESSAGES): messages,
-      (FEISHU.read_point_key()): window.read_point,
-      (thread_read::MORE_UNREAD): window.more_unread,
-      (BOT): directory.bot_json(),
-      (BOT_NAME): bot_name(&directory),
-      (MEMBERS): directory.members_json(),
-    }))
+    output[BOT] = directory.bot_json();
+    output[BOT_NAME] = json!(bot_name(&directory));
+    output[MEMBERS] = json!(directory.members_json());
+    Ok(output)
   }
 
   /// The read of up to `limit` messages from the session group's main chat, newest first, without changing the topic

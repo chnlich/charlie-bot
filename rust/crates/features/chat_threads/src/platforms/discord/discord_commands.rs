@@ -9,12 +9,10 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::listener::arrival;
-use crate::listener::reply_list;
 use crate::platforms::discord::listener_intake::{display_name, thread_message};
-use crate::thread_base::ThreadAdapter;
 use crate::thread_entry::{self, IdOrdering, ThreadReplyError};
 use crate::thread_message::ThreadMessage;
-use crate::thread_read::{self, ThreadRead};
+use crate::thread_read::{self, OwnThread};
 use axum::http::StatusCode;
 use charliebot_core::text_repr;
 use indexmap::IndexMap;
@@ -61,15 +59,10 @@ impl Bot {
     &self,
     session_id: &str,
   ) -> Result<HashSet<String>, ThreadReplyError> {
-    let events = thread_entry::load_chat_events(&self.handles.features, session_id).await?;
-    thread_entry::pending_summon_mention_ids(
-      &DISCORD,
-      &self.handles.features.store,
-      session_id,
-      &events,
-      |mention| Ok(text_repr::value_str(&mention.to_value())),
-    )
-    .map_err(ThreadReplyError::failure)
+    thread_read::pending_summon_ids(&DISCORD, &self.handles.features, session_id, |mention| {
+      Ok(text_repr::value_str(&mention.to_value()))
+    })
+    .await
   }
 
   /// The readback of the session's own Discord thread, with the unread messages the window returns acked. The
@@ -101,50 +94,22 @@ impl Bot {
     // One read feeds both the window and the unread flags. A message that lands after this fetch is simply not in the
     // readback, never an id the window pick misses.
     let judged: Vec<ThreadMessage> = thread_messages.iter().map(thread_message).collect();
-    let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
-    let unread_ids = reply_list::read_unread_ids(
-      &dyn_adapter,
-      &self.handles,
-      &session.meta,
-      &session.origin,
-      &judged,
-    )
-    .await?;
-    let pending = self.pending_summon_ids(session_id).await?;
-    let thread = (DISCORD.listener.thread_of)(&session.origin)
-      .ok_or_else(|| ThreadReplyError::failure("the Discord origin carries no thread id"))?;
-    let window = thread_read::read_window(
+    thread_read::read_own_window(
       &adapter,
       &self.handles,
-      session_id,
-      &thread,
-      ThreadRead {
+      OwnThread {
+        session: &session,
         messages: &thread_messages,
-        unread_ids: &unread_ids,
-        pending: &pending,
+        judged: &judged,
+        lead: starter.as_ref(),
         read_point: read_point.as_deref(),
         limit,
       },
+      self.pending_summon_ids(session_id),
       |message| message.id.as_str(),
+      |message, unread, summon| message_view(message, unread, summon, allowed_users),
     )
-    .await?;
-    let mut messages = Vec::new();
-    if let Some(starter) = &starter {
-      messages.push(message_view(starter, false, pending.contains(&starter.id), allowed_users));
-    }
-    messages.extend(thread_messages[window.first..window.last].iter().map(|message| {
-      message_view(
-        message,
-        unread_ids.contains(&message.id),
-        pending.contains(&message.id),
-        allowed_users,
-      )
-    }));
-    Ok(json!({
-      (thread_read::MESSAGES): messages,
-      (DISCORD.read_point_key()): window.read_point,
-      (thread_read::MORE_UNREAD): window.more_unread,
-    }))
+    .await
   }
 
   /// The readback of the `limit` thread messages posted before `before`, oldest first, from the thread's full history.

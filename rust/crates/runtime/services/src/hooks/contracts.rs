@@ -923,6 +923,11 @@ pub trait ListenerPlatform: Send + Sync {
   /// not by a missing sender.
   fn is_operator(&self, sender: &str) -> anyhow::Result<bool>;
 
+  /// The platform user ids that the config lists as the operator's accounts. A platform that lists none answers empty.
+  fn operator_ids(&self) -> anyhow::Result<Vec<String>> {
+    Ok(Vec::new())
+  }
+
   /// Whether the listener file `key` names the operator's direct-message place, read from the stored key alone. The
   /// pending-wake check asks it without a platform call; a platform whose keys cannot show it answers false.
   fn operator_dm_place(&self, _key: &str) -> bool {

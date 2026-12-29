@@ -30,7 +30,8 @@ static FAKE_PLACE: ListenerPlace = ListenerPlace {
   thread_origin_in_channel: |_, _| None,
 };
 
-struct FakePlatform;
+/// A platform whose config lists these operator ids.
+struct FakePlatform(&'static [&'static str]);
 
 impl ListenerPlatform for FakePlatform {
   fn place(&self) -> &'static ListenerPlace {
@@ -67,6 +68,10 @@ impl ListenerPlatform for FakePlatform {
   fn is_operator(&self, _sender: &str) -> anyhow::Result<bool> {
     Ok(false)
   }
+
+  fn operator_ids(&self) -> anyhow::Result<Vec<String>> {
+    Ok(self.0.iter().map(ToString::to_string).collect())
+  }
 }
 
 /// Writes one listener file of the fake platform, as the attach route does, under `home`.
@@ -81,7 +86,9 @@ fn write_listener(home: &Path, key: &str, session_id: &str, label: &str) {
 #[test]
 fn the_listener_map_names_each_session_platform_scope_and_label() {
   let mut hooks = RuntimeHooks::new();
-  hooks.listener_platform(FAKE, Arc::new(FakePlatform)).expect("the fake platform registers once");
+  hooks
+    .listener_platform(FAKE, Arc::new(FakePlatform(&[])))
+    .expect("the fake platform registers once");
   let home = tempfile::tempdir().expect("a scratch home");
   write_listener(home.path(), "C2", "s-channel", "Fake #alerts");
   write_listener(home.path(), "C2-171.0001", "s-thread", "Fake #alerts 171");
@@ -119,7 +126,7 @@ async fn create_session(features: &FeatureContext, request: &str) -> SessionMeta
 
 #[tokio::test]
 async fn the_session_detail_and_the_bootstrap_carry_the_listener_of_a_listening_session() {
-  let (_home, handles) = feature_context_with_listener(FAKE, Arc::new(FakePlatform));
+  let (_home, handles) = feature_context_with_listener(FAKE, Arc::new(FakePlatform(&[])));
   let features = Arc::clone(&handles.features);
   let listening = create_session(&features, "listening").await;
   let idle = create_session(&features, "idle").await;
@@ -145,4 +152,23 @@ async fn the_session_detail_and_the_bootstrap_carry_the_listener_of_a_listening_
   let body = to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
   let detail: Value = serde_json::from_slice(&body).expect("the detail is JSON");
   assert!(detail.get("listeners").is_none());
+}
+
+#[tokio::test]
+async fn the_bootstrap_names_an_operator_id_only_when_one_id_and_a_user_name_are_configured() {
+  let cases: [(&[&str], Option<&str>, Option<Value>); 3] = [
+    (&["U_OWN"], Some("Alex Example"), Some(json!({"fakechat:U_OWN": "Alex Example"}))),
+    (&["U_OWN", "U_SECOND"], Some("Alex Example"), None),
+    (&["U_OWN"], None, None),
+  ];
+  for (ids, user_name, expected) in cases {
+    let (_home, handles) = feature_context_with_listener(FAKE, Arc::new(FakePlatform(ids)));
+    let features = Arc::clone(&handles.features);
+    let session = create_session(&features, "silent").await;
+    let mut cfg = (*features.config.get().expect("the test config loads")).clone();
+    cfg.ui.user_name = user_name.map(str::to_string);
+    let payload = build_bootstrap_payload(&features.store, &features.hooks, &cfg, &session)
+      .expect("the bootstrap builds");
+    assert_eq!(payload.value.get("operator_mention_names"), expected.as_ref());
+  }
 }

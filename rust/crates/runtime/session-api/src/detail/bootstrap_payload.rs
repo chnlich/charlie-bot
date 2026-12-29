@@ -23,6 +23,7 @@ use charliebot_store::{
 use serde_json::{Map, Value};
 
 use super::live_state::LiveState;
+use super::operator_names;
 use crate::model_switch::{MODEL_SWITCH_FIELD, model_switch_in_force};
 use crate::{api, listener_overlay, listing, worker_transcript};
 
@@ -222,6 +223,9 @@ pub fn build_bootstrap_payload(
     base.insert(event_types::WORKER_SUMMARY.to_string(), summary);
   }
   base.extend(active_backend_payload(store, &response_meta, cfg)?);
+  if let Some(names) = operator_names::operator_mention_names(hooks, cfg)? {
+    base.insert(operator_names::OPERATOR_MENTION_NAMES_FIELD.to_string(), names);
+  }
   // The plan registry is part of the first screen's answer, so every trim step carries it and the
   // budget counts it.
   if let Some(plan_registry) = plan_answer(hooks, store, meta)? {

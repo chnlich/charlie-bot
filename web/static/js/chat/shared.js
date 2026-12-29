@@ -409,8 +409,10 @@ function inboundWriterHtml(msg, platform, nameClass, dotClass) {
 
 // The names behind the mention ids in posted replies and received messages, keyed `<platform>:<user id>`. An inbound
 // platform message pairs its writer's name (from_session_name) with the id its block holds, and a page answer's
-// mention_names adds the pairs from history the page has not loaded.
+// mention_names adds the pairs from history the page has not loaded. A session's bootstrap also carries the
+// configured name of the operator's ids (operator_mention_names), which stands where history gives no name.
 const mentionNames = new Map();
+const operatorNames = new Map();
 
 function noteMentionName(msg) {
   const platform = summonPlatformOf(msg);
@@ -427,9 +429,16 @@ function noteMentionNames(names) {
   for (const [key, name] of Object.entries(names ?? {})) mentionNames.set(key, name);
 }
 
-// What a mention of `id` reads as: @name, or @someone for an id that nothing loaded names.
+// Each bootstrap states the whole configured set, so it replaces the last one.
+function noteOperatorNames(names) {
+  operatorNames.clear();
+  for (const [key, name] of Object.entries(names ?? {})) operatorNames.set(key, name);
+}
+
+// What a mention of `id` reads as: @name, or @someone for an id that neither history nor the config names.
 function mentionLabel(id, platform) {
-  return '@' + (mentionNames.get(platform + ':' + id) ?? 'someone');
+  const key = platform + ':' + id;
+  return '@' + (mentionNames.get(key) ?? operatorNames.get(key) ?? 'someone');
 }
 
 // Escaped text with each mention (`<@id>`, Discord's also `<@!id>`) shown by its label.
@@ -554,6 +563,7 @@ const CHAT_ONLY = {
   inboundWriterHtml,
   noteMentionName,
   noteMentionNames,
+  noteOperatorNames,
   mentionNamesHtml,
   mentionNamesText,
   messageFieldText,

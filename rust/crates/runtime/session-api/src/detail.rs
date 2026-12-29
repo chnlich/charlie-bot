@@ -57,6 +57,7 @@ mod live_state;
 #[cfg(test)]
 mod live_state_tests;
 mod negotiation;
+mod operator_names;
 mod page_bootstrap;
 
 use bootstrap_body_memo::cached_bootstrap_body;

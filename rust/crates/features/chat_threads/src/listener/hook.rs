@@ -1,6 +1,6 @@
 //! The listener hook every chat platform registers with the registry: one `ListenerPlatform` over a driver. The
 //! platform's descriptor supplies its place functions, its origin field and its wake label. The driver supplies the link
-//! reader, the reopen catch-up and the operator check.
+//! reader, the reopen catch-up and the operator's ids.
 
 use std::marker::PhantomData;
 
@@ -60,7 +60,11 @@ impl<D: ChannelDriver> ListenerPlatform for ChannelListenerHook<D> {
   }
 
   fn is_operator(&self, sender: &str) -> anyhow::Result<bool> {
-    D::is_operator(&self.handles.get().features, sender)
+    Ok(self.operator_ids()?.iter().any(|id| id == sender))
+  }
+
+  fn operator_ids(&self) -> anyhow::Result<Vec<String>> {
+    D::operator_ids(&self.handles.get().features)
   }
 
   fn operator_dm_place(&self, key: &str) -> bool {

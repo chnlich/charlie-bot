@@ -61,8 +61,8 @@ pub trait ChannelDriver: Send + Sync + 'static {
     request_id: &'a str,
   ) -> BoxFuture<'a, anyhow::Result<()>>;
 
-  /// Whether `sender`, a platform user id, is the operator's account on this platform.
-  fn is_operator(features: &FeatureContext, sender: &str) -> anyhow::Result<bool>;
+  /// The platform user ids that the config lists as the operator's accounts on this platform.
+  fn operator_ids(features: &FeatureContext) -> anyhow::Result<Vec<String>>;
 
   /// Whether the listener file `key` names the operator's direct-message place, read from the stored key alone: the
   /// pending-wake check asks it without a platform call. A platform whose keys cannot show it answers false.

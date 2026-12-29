@@ -65,6 +65,7 @@ function sessionBootstrap(store) {
   bootstrap.messages = store.messages;
   if (store.olderForYou) bootstrap.older_for_you = store.olderForYou;
   if (store.mentionNames) bootstrap.mention_names = store.mentionNames;
+  if (store.operatorMentionNames) bootstrap.operator_mention_names = store.operatorMentionNames;
   bootstrap.event_count = store.messages.length;
   bootstrap.plan_registry = store.planRegistry;
   // A returning reader's open: the stored read position, the server's count of new rows after it, and older pages left

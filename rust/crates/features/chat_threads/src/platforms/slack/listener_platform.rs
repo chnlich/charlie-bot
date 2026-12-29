@@ -22,10 +22,10 @@ pub(crate) fn resolve_link<'a>(
   })
 }
 
-/// Whether `sender` is one of the operator's Slack users (`allowed_user_ids`).
-pub(crate) fn is_operator(features: &FeatureContext, sender: &str) -> Result<bool> {
+/// The operator's Slack users (`allowed_user_ids`).
+pub(crate) fn operator_ids(features: &FeatureContext) -> Result<Vec<String>> {
   let config = features.config.get().context("load config")?;
-  Ok(config.section::<SlackConfig>(NAME).allowed_user_ids.iter().any(|id| id == sender))
+  Ok(config.section::<SlackConfig>(NAME).allowed_user_ids.clone())
 }
 
 /// The channel and, for a thread link, the thread's root timestamp, of a Slack message or channel link:

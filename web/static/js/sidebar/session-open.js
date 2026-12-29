@@ -456,6 +456,7 @@ function paintSessionView(data, {stored = false, opened = false} = {}) {
   const session = data.session;
   const messages = data.messages || [];
   Chat.noteMentionNames(data.mention_names);
+  Chat.noteOperatorNames(data.operator_mention_names);
   // The header's values land before the engine mounts, so the header has its final height when the mount pins the list.
   paintSessionHeader(data);
   // A copy stored before the field existed carries none.

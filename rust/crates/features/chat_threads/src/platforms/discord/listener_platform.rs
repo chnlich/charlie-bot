@@ -24,10 +24,10 @@ pub(crate) fn resolve_link<'a>(
   })
 }
 
-/// Whether `sender` is one of the operator's Discord users (`allowed_users`).
-pub(crate) fn is_operator(features: &FeatureContext, sender: &str) -> Result<bool> {
+/// The operator's Discord users (`allowed_users`).
+pub(crate) fn operator_ids(features: &FeatureContext) -> Result<Vec<String>> {
   let config = features.config.get().context("load config")?;
-  Ok(config.section::<DiscordConfig>(NAME).allowed_users.contains_key(sender))
+  Ok(config.section::<DiscordConfig>(NAME).allowed_users.keys().cloned().collect())
 }
 
 /// The guild and channel of a Discord link: `https://discord.com/channels/<guild>/<channel>[/<message>]`. The message

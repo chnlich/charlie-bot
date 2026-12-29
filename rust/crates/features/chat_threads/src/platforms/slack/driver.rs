@@ -95,8 +95,8 @@ impl ChannelDriver for SlackDriver {
     })
   }
 
-  fn is_operator(features: &FeatureContext, sender: &str) -> anyhow::Result<bool> {
-    listener_platform::is_operator(features, sender)
+  fn operator_ids(features: &FeatureContext) -> anyhow::Result<Vec<String>> {
+    listener_platform::operator_ids(features)
   }
 
   /// A Slack direct-message channel id starts with `D`; the listener key's second field is the channel id.

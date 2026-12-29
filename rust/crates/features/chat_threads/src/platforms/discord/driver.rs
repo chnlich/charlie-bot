@@ -102,8 +102,8 @@ impl ChannelDriver for DiscordDriver {
     })
   }
 
-  fn is_operator(features: &FeatureContext, sender: &str) -> anyhow::Result<bool> {
-    listener_platform::is_operator(features, sender)
+  fn operator_ids(features: &FeatureContext) -> anyhow::Result<Vec<String>> {
+    listener_platform::operator_ids(features)
   }
 
   fn operator_dm_key(key: &str) -> bool {

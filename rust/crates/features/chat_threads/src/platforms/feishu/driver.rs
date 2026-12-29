@@ -96,8 +96,8 @@ impl ChannelDriver for FeishuDriver {
     )
   }
 
-  fn is_operator(features: &FeatureContext, sender: &str) -> anyhow::Result<bool> {
-    owners::is_operator(features, sender)
+  fn operator_ids(features: &FeatureContext) -> anyhow::Result<Vec<String>> {
+    owners::operator_ids(features)
   }
 
   /// A direct-message place's chat id carries the `.dm` suffix; the listener key's second field is the chat id.

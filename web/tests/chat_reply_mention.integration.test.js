@@ -106,3 +106,57 @@ test('a partly loaded history names the mentions in the first screen and in an o
     server.close();
   }
 });
+
+// A session in which the operator wrote nothing on Slack: the bootstrap's configured name stands for the operator's id
+// however a row reaches the page, and a name that history gives keeps its place.
+test('the operator reads by name in every row, a history name first and a colleague as @someone', async () => {
+  const post = (id, content, platform = 'slack') => ({role: 'thread_reply', platform, content, id,
+    timestamp: '2026-01-05T10:05:00Z'});
+  const store = createChatStore('operator-mention');
+  store.profile = 'manager';
+  store.operatorMentionNames = {'slack:U0EXAMPLEOP': 'Alex Example', 'discord:900': 'Alex Example'};
+  store.messages = [
+    {...inbound('discord', '900', 'Alex From History'), timestamp: '2026-01-05T10:00:00Z', event_index: 50},
+    {...post('first', '<@U0EXAMPLEOP> the export finished, ask <@U0EXAMPLE09>.'), event_index: 51},
+    {...post('history', '<@900> the import finished.', 'discord'), event_index: 52},
+    {...inbound('slack', 'U0EXAMPLE01', 'Dana Example'), content: '<@U0EXAMPLEOP> can you look?',
+      timestamp: '2026-01-05T10:00:00Z', event_index: 53},
+  ];
+  store.returning = {lastSeenSeq: 53, newCount: 0};
+  const olderPage = {messages: [post('older', '<@U0EXAMPLEOP> the backup finished.')], has_more: false, next_before: 0};
+  const server = http.createServer((req, res) => {
+    if (answerChatRequest(req, res, store)) return;
+    const older = req.url.startsWith('/api/sessions/operator-mention/events?');
+    res.writeHead(older ? 200 : 404, {'Content-Type': 'application/json'});
+    res.end(older ? JSON.stringify(olderPage) : '');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'operator-mention-chrome-'));
+  let chrome = null;
+  try {
+    chrome = await launchChrome(profileDir, '1280,900');
+    const {page} = await openChatPage(chrome.cdp, `http://127.0.0.1:${server.address().port}`, 'operator-mention');
+    await page.evaluate('setChatView("everything")');
+    const shownList = () => page.evaluate('document.getElementById("messages").innerText');
+    await until(async () => (await shownList()).includes('the backup finished'), 'the older page');
+    // A replayed row and a live one reach the list through this call.
+    for (const msg of [{role: 'web_reply', id: 'web', content: 'The nightly restore is done and every table loaded.'},
+      post('folded', '<@U0EXAMPLEOP> the nightly restore is done and every table loaded.'),
+      post('live', '<@U0EXAMPLEOP> the check found no error.')]) {
+      await page.evaluate(`Chat.appendMessageObject(${JSON.stringify({timestamp: null, ...msg})}, SESSION_ID, false)`);
+    }
+    await until(async () => (await shownList()).includes('found no error'), 'the appended rows');
+    await saveProofScreenshot(page);
+    const list = await page.evaluate('document.getElementById("messages").textContent');
+    for (const text of ['@Alex Example the export finished, ask @someone.', '@Alex From History the import finished.',
+      '@Alex Example can you look?', '@Alex Example the backup finished.', '@Alex Example the check found no error.',
+      '@Alex Example the nightly restore is done']) {
+      assert.ok(list.includes(text), `${text}\n${list}`);
+    }
+  } finally {
+    if (chrome) stopChrome(chrome);
+    fs.rmSync(profileDir, {recursive: true, force: true});
+    server.closeAllConnections();
+    server.close();
+  }
+});

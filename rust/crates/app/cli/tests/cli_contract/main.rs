@@ -640,6 +640,27 @@ mod authenticated_commands {
   }
 
   #[test]
+  fn files_probe_names_a_referenced_access_key_that_cannot_be_read() {
+    let home = home_for_port(1);
+    std::fs::write(
+      home.path().join("credentials.yaml"),
+      "charliebot:\n  access_key: op://Vault/CharlieBot/access-key\n",
+    )
+    .unwrap();
+
+    let output = invoke_files(&home, "/files/synthetic", None);
+
+    assert_eq!(output.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
+    assert!(
+      text.contains(
+        "credentials.charliebot.access_key: op://Vault/CharlieBot/access-key needs the CharlieBot server"
+      ),
+      "{text}"
+    );
+  }
+
+  #[test]
   #[ignore = "integration"]
   fn files_probe_credential_load_failure_names_only_the_file() {
     let home = home_for_port(1);

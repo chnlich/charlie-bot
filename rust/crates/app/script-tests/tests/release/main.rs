@@ -2111,6 +2111,7 @@ fn copy_trial_scripts(repo: &Path) {
     "trial-command-path.sh",
     "trial-talk.sh",
     "free-floor.sh",
+    "credential-ref.sh",
   ] {
     harness::copy_file(
       &harness::repo_root().join("scripts/release").join(name),
@@ -2130,6 +2131,7 @@ struct ServeWorld {
   commit: String,
   env: Env,
   trees: TempRoot,
+  live_home: PathBuf,
   _live: LiveServer,
 }
 
@@ -2265,7 +2267,7 @@ impl ServeWorld {
       "CHARLIEBOT_RELEASE_RUN_DIR".to_string(),
       sandbox.dir("evidence").display().to_string(),
     );
-    Self { sandbox, repo, release, commit, env, trees, _live: live }
+    Self { sandbox, repo, release, commit, env, trees, live_home, _live: live }
   }
 
   /// The `--tree-root` of this world's serve trials: an existing directory, removed with the world.
@@ -2961,6 +2963,24 @@ fn test_trial_starts_from_a_live_home_with_only_config_star() {
   for line in ["enable_session_cpu_weight: true", "enable_local_work_guard: false"] {
     assert!(run.stdout.contains(line), "{}", run.describe());
   }
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_trial_refuses_a_live_probe_key_written_as_a_reference() {
+  let world = ServeWorld::new();
+  fs::write(
+    world.live_home.join("credentials.yaml"),
+    "serve-test:\n  api_key: op://Vault/Item/key\n",
+  )
+  .expect("the live credentials");
+  let seed = world.seed_home("seed", "1");
+
+  let run = world.serve(world.tree_root(), &seed, &["true"]);
+
+  assert_ne!(run.code, 0, "{}", run.describe());
+  let refusal = "credentials.serve-test.api_key is a 1Password reference";
+  assert!(run.stderr.contains(refusal) || run.stdout.contains(refusal), "{}", run.describe());
 }
 
 #[test]

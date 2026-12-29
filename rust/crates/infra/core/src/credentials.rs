@@ -1,57 +1,89 @@
 //! `credentials.yaml`: the profile's secrets, `section -> key -> scalar`.
+//!
+//! A text that starts with [`REFERENCE_PREFIX`] is a 1Password reference; every other value is the secret itself.
+//! The server fetches referenced values ([`serve`]) and holds them in memory; a command gets them from the server
+//! over a socket. A reference that cannot be read is [`Unreadable`], which is not the same as unset.
 
-use std::collections::BTreeMap;
+mod channel;
+mod document;
+mod onepassword;
+mod store;
+
+use std::collections::{BTreeMap, HashMap};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use serde_yaml::{Mapping, Value};
+use serde_yaml::Value;
 
-use crate::config::{self, CREDENTIALS_FILENAME, ConfigError};
+use crate::config::{CREDENTIALS_FILENAME, ConfigError};
 use crate::yaml_scalar::dump_scalar;
 use crate::{fsutil, paths};
 
-/// The text a redacted secret becomes. Every crate that replaces a secret before it reaches a log, a transcript or an
-/// error message writes this marker.
-pub const REDACTED: &str = "[redacted]";
+pub use channel::SOCKET_NAME;
+pub use document::{
+  ACCESS_KEY_FIELD, API_KEY_FIELD, BOT_TOKEN_FIELD, CredentialValue, REDACTED, REFERENCE_PREFIX,
+};
+use document::{CHARLIEBOT_SECTION, Document, read_document, reference_of};
+pub use store::{SecretStore, generation, serve, serve_with};
 
-/// The key, under a credentials section, that holds the section's API key.
-pub const API_KEY_FIELD: &str = "api_key";
-
-/// The `charliebot` section that holds the access key.
-const CHARLIEBOT_SECTION: &str = "charliebot";
-
-/// The `access_key` field of the `charliebot` section: the secret a client presents to the server, and the auth token
-/// a backend presents to the server's proxy.
-pub const ACCESS_KEY_FIELD: &str = "access_key";
-
-/// The key, under a chat platform's credentials section, that holds the bot's own API token.
-pub const BOT_TOKEN_FIELD: &str = "bot_token";
-
-/// One credential value: text, an integer, or a flag.
+/// Why a referenced value is not here.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CredentialValue {
-  Text(String),
-  Integer(i64),
-  Flag(bool),
+pub enum Cause {
+  /// `op` could not read it; the text is its reason.
+  OnePassword(String),
+  /// This process is a command and no server answers for the home.
+  ServerNotRunning,
+  /// The server's socket failed.
+  Server(String),
 }
 
-impl CredentialValue {
-  /// The truth value of a credential: `""`, `0` and `False` are unset.
-  pub fn is_truthy(&self) -> bool {
-    match self {
-      CredentialValue::Text(text) => !text.is_empty(),
-      CredentialValue::Integer(number) => *number != 0,
-      CredentialValue::Flag(flag) => *flag,
+/// A referenced entry without a value. Its text names the entry and the reference, never a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unreadable {
+  pub section: String,
+  pub key: String,
+  pub reference: String,
+  pub cause: Cause,
+}
+
+impl std::fmt::Display for Unreadable {
+  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    let Unreadable { section, key, reference, cause } = self;
+    write!(formatter, "credentials.{section}.{key}: ")?;
+    match cause {
+      Cause::OnePassword(reason) => {
+        write!(formatter, "cannot read {reference} from 1Password: {reason}")
+      }
+      Cause::ServerNotRunning => {
+        write!(formatter, "{reference} needs the CharlieBot server, which is not running")
+      }
+      Cause::Server(reason) => {
+        write!(formatter, "cannot read {reference} from the CharlieBot server: {reason}")
+      }
     }
   }
+}
 
-  /// The value's text: text as is, an integer in decimal, a flag as `True` or `False`.
-  pub fn value_str(&self) -> String {
+impl std::error::Error for Unreadable {}
+
+impl From<Unreadable> for ConfigError {
+  fn from(unreadable: Unreadable) -> ConfigError {
+    ConfigError(unreadable.to_string())
+  }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Entry {
+  Raw(CredentialValue),
+  Fetched { reference: String, value: CredentialValue },
+  Unreadable(Unreadable),
+}
+
+impl Entry {
+  fn value(&self) -> Result<&CredentialValue, &Unreadable> {
     match self {
-      CredentialValue::Text(text) => text.clone(),
-      CredentialValue::Integer(number) => number.to_string(),
-      CredentialValue::Flag(true) => "True".to_string(),
-      CredentialValue::Flag(false) => "False".to_string(),
+      Entry::Raw(value) | Entry::Fetched { value, .. } => Ok(value),
+      Entry::Unreadable(unreadable) => Err(unreadable),
     }
   }
 }
@@ -61,41 +93,66 @@ impl CredentialValue {
 pub struct Credentials {
   /// The file the sections were read from.
   pub path: PathBuf,
-  sections: BTreeMap<String, BTreeMap<String, CredentialValue>>,
+  sections: BTreeMap<String, BTreeMap<String, Entry>>,
 }
 
 impl Credentials {
-  /// The value under `section`/`key`, or `None` when unset.
-  pub fn get(&self, section: &str, key: &str) -> Option<&CredentialValue> {
+  fn entry(&self, section: &str, key: &str) -> Option<&Entry> {
     self.sections.get(section).and_then(|keys| keys.get(key))
   }
 
-  /// The `charliebot.access_key` credential, or `None` when it is unset or
-  /// falsy. `None` means every access-key gate lets unauthenticated readers through.
-  pub fn access_key(&self) -> Option<String> {
-    self
-      .get(CHARLIEBOT_SECTION, ACCESS_KEY_FIELD)
-      .filter(|value| value.is_truthy())
-      .map(CredentialValue::value_str)
+  /// The value under `section`/`key`: `Ok(None)` when unset, an error when it is a reference without a value.
+  pub fn get(&self, section: &str, key: &str) -> Result<Option<&CredentialValue>, Unreadable> {
+    match self.entry(section, key).map(Entry::value) {
+      None => Ok(None),
+      Some(Ok(value)) => Ok(Some(value)),
+      Some(Err(unreadable)) => Err(unreadable.clone()),
+    }
   }
 
-  /// Every text value with its section and key.
+  /// Whether the file gives `section`/`key` a value to use: a truthy one, or a reference, readable or not yet.
+  pub fn is_configured(&self, section: &str, key: &str) -> bool {
+    match self.get(section, key) {
+      Ok(value) => value.is_some_and(CredentialValue::is_truthy),
+      Err(_) => true,
+    }
+  }
+
+  /// Whether the file writes `section`/`key` as a 1Password reference. A writer refuses to replace such an entry.
+  pub fn is_reference(&self, section: &str, key: &str) -> bool {
+    matches!(self.entry(section, key), Some(Entry::Fetched { .. } | Entry::Unreadable(_)))
+  }
+
+  /// The `charliebot.access_key` credential, or `None` when it is unset or falsy. `None` means every access-key gate
+  /// lets unauthenticated readers through, so a key that cannot be read is an error and never `None`.
+  pub fn access_key(&self) -> Result<Option<String>, Unreadable> {
+    Ok(
+      self
+        .get(CHARLIEBOT_SECTION, ACCESS_KEY_FIELD)?
+        .filter(|value| value.is_truthy())
+        .map(CredentialValue::value_str),
+    )
+  }
+
+  /// Every readable text value with its section and key.
   pub fn text_entries(&self) -> impl Iterator<Item = (&str, &str, &str)> {
     self.sections.iter().flat_map(|(section, keys)| {
-      keys.iter().filter_map(move |(key, value)| match value {
-        CredentialValue::Text(text) => Some((section.as_str(), key.as_str(), text.as_str())),
+      keys.iter().filter_map(move |(key, entry)| match entry.value() {
+        Ok(CredentialValue::Text(text)) => Some((section.as_str(), key.as_str(), text.as_str())),
         _ => None,
       })
     })
   }
 
-  /// Every text value in the file, for a redaction that replaces each one wherever it appears. Flags and integers are
-  /// not replaced, and an empty text is no value to replace.
+  /// Every readable text value in the file, for a redaction that replaces each one wherever it appears. Flags and
+  /// integers are not replaced, and an empty text is no value to replace.
   pub fn text_values(&self) -> impl Iterator<Item = &str> {
-    self.sections.values().flat_map(|keys| keys.values()).filter_map(|value| match value {
-      CredentialValue::Text(text) if !text.is_empty() => Some(text.as_str()),
-      _ => None,
-    })
+    self.text_entries().map(|(_, _, text)| text).filter(|text| !text.is_empty())
+  }
+
+  /// Every referenced entry that has no value.
+  pub fn unreadable(&self) -> impl Iterator<Item = &Unreadable> {
+    self.sections.values().flat_map(|keys| keys.values()).filter_map(|entry| entry.value().err())
   }
 
   /// The `charliebot.access_key` credential, or the error naming it and the file when it is unset. A falsy value such
@@ -107,7 +164,7 @@ impl Credentials {
   /// The value under `section`/`key` as text, or an error naming the key and the file
   /// when it is unset. A falsy value such as `""` or `False` is set.
   pub fn require(&self, section: &str, key: &str) -> Result<String, ConfigError> {
-    self.get(section, key).map(CredentialValue::value_str).ok_or_else(|| {
+    self.get(section, key)?.map(CredentialValue::value_str).ok_or_else(|| {
       ConfigError(format!(
         "credentials.{section}.{key} is not set in {}",
         paths::display(&self.path)
@@ -123,7 +180,7 @@ impl Credentials {
     if !self.sections.contains_key(section) {
       return Err(ConfigError(format!("credentials.{section} is not set in {path}")));
     }
-    let value = self.get(section, API_KEY_FIELD).ok_or_else(|| {
+    let value = self.get(section, API_KEY_FIELD)?.ok_or_else(|| {
       ConfigError(format!("credentials.{section}.{API_KEY_FIELD} is not set in {path}"))
     })?;
     if !value.is_truthy() {
@@ -133,47 +190,115 @@ impl Credentials {
   }
 }
 
-/// Load `<home>/credentials.yaml`. A missing or empty file loads as no sections; a `null` value counts
-/// as unset. Any other shape is an error naming `credentials.<section>[.<key>]` and the file.
+/// Pair each reference of `document` with what `value` gives for it.
+fn resolve(document: Document, value: impl Fn(&str) -> Result<String, Cause>) -> Credentials {
+  let sections = document
+    .sections
+    .into_iter()
+    .map(|(section, keys)| {
+      let keys = keys
+        .into_iter()
+        .map(|(key, written)| {
+          let entry = match reference_of(&written).map(str::to_string) {
+            None => Entry::Raw(written),
+            Some(reference) => match value(&reference) {
+              Ok(text) => Entry::Fetched { reference, value: CredentialValue::Text(text) },
+              Err(cause) => Entry::Unreadable(Unreadable {
+                section: section.clone(),
+                key: key.clone(),
+                reference,
+                cause,
+              }),
+            },
+          };
+          (key, entry)
+        })
+        .collect();
+      (section, keys)
+    })
+    .collect();
+  Credentials { path: document.path, sections }
+}
+
+/// Load `<home>/credentials.yaml` with its values. A file with no reference is read and nothing else happens. A
+/// reference takes the value this process holds when it serves the home, and otherwise the server's, over its socket.
+/// A reference without a value is that entry's [`Unreadable`]; the other entries load as written.
 pub fn load_credentials(home: &Path) -> Result<Credentials, ConfigError> {
-  let path = home.join(CREDENTIALS_FILENAME);
-  let path_text = paths::display(&path);
-  let document = match config::read_yaml_document(&path)? {
-    Value::Null => Mapping::new(),
-    Value::Mapping(mapping) => mapping,
-    _ => {
-      return Err(ConfigError(format!("credentials must be a mapping of sections: {path_text}")));
-    }
-  };
-  let mut sections = BTreeMap::new();
-  for (section, keys) in &document {
-    let section_name = key_text(section);
-    let Value::Mapping(keys) = keys else {
-      return Err(ConfigError(format!(
-        "credentials.{section_name} must be a mapping of keys: {path_text}"
-      )));
-    };
-    let mut entry = BTreeMap::new();
-    for (key, value) in keys {
-      let key_name = key_text(key);
-      let parsed = match value {
-        Value::Null => continue,
-        Value::String(text) => CredentialValue::Text(text.clone()),
-        Value::Bool(flag) => CredentialValue::Flag(*flag),
-        Value::Number(number) if number.is_i64() => {
-          CredentialValue::Integer(number.as_i64().expect("is_i64 checked"))
-        }
-        _ => {
-          return Err(ConfigError(format!(
-            "credentials.{section_name}.{key_name} must be a string or integer: {path_text}"
-          )));
-        }
-      };
-      entry.insert(key_name, parsed);
-    }
-    sections.insert(section_name, entry);
+  let document = read_document(home)?;
+  if document.references().is_empty() {
+    return Ok(resolve(document, |_| unreachable!("the file has no reference")));
   }
-  Ok(Credentials { path, sections })
+  if let Some(store) = store::served(home) {
+    return Ok(resolve(document, |reference| store.value(reference).map_err(Cause::OnePassword)));
+  }
+  let (document, values) = from_server(home, document)?;
+  Ok(resolve(document, |reference| match &values {
+    Ok(values) => match values.get(reference) {
+      Some(value) => value.clone().map_err(Cause::OnePassword),
+      None => Err(Cause::Server("the file changed during the read; run it again".to_string())),
+    },
+    Err(cause) => Err(cause.clone()),
+  }))
+}
+
+type ServerValues = Result<HashMap<String, Result<String, String>>, Cause>;
+
+/// The server's values for `document`. A reply that misses a reference means the file changed after the read, so
+/// both are read once more.
+fn from_server(
+  home: &Path,
+  mut document: Document,
+) -> Result<(Document, ServerValues), ConfigError> {
+  let mut again = true;
+  loop {
+    let values = match channel::fetch(home) {
+      Ok(reply) => reply.values,
+      Err(channel::FetchError::NotRunning) => return Ok((document, Err(Cause::ServerNotRunning))),
+      Err(channel::FetchError::Failed(reason)) => {
+        return Ok((document, Err(Cause::Server(reason))));
+      }
+    };
+    if again && document.references().iter().any(|reference| !values.contains_key(*reference)) {
+      again = false;
+      document = read_document(home)?;
+      continue;
+    }
+    return Ok((document, Ok(values)));
+  }
+}
+
+/// Load the file's form without any value: each reference is [`Unreadable`]. For a check of the file, which runs no
+/// `op` and asks no server.
+pub fn load_credentials_form(home: &Path) -> Result<Credentials, ConfigError> {
+  let document = read_document(home)?;
+  Ok(resolve(document, |_| Err(Cause::OnePassword("not fetched by a form check".to_string()))))
+}
+
+/// `charliebot.access_key`, running `op` here when it is a reference. The release switch needs the key while no
+/// server runs, and a 1Password fault must show before it stops one.
+pub fn access_key_without_server(home: &Path) -> Result<Option<String>, ConfigError> {
+  access_key_read_with(home, Path::new("op"))
+}
+
+fn access_key_read_with(home: &Path, op: &Path) -> Result<Option<String>, ConfigError> {
+  let document = read_document(home)?;
+  let token = document.token();
+  let written =
+    document.sections.get(CHARLIEBOT_SECTION).and_then(|keys| keys.get(ACCESS_KEY_FIELD));
+  let Some(reference) = written.and_then(reference_of) else {
+    return Ok(written.filter(|value| value.is_truthy()).map(CredentialValue::value_str));
+  };
+  let value = onepassword::read_all(op, token.as_deref(), onepassword::OP_TIMEOUT, [reference])
+    .remove(reference)
+    .expect("every reference gets a result");
+  value.map(Some).map_err(|reason| {
+    ConfigError::from(Unreadable {
+      section: CHARLIEBOT_SECTION.to_string(),
+      key: ACCESS_KEY_FIELD.to_string(),
+      reference: reference.to_string(),
+      cause: Cause::OnePassword(reason),
+    })
+  })
 }
 
 /// Write `bytes` over `<home>/credentials.yaml` in one rename. The file keeps its original mode; a new file is `0600`.
@@ -186,6 +311,14 @@ pub fn write_credentials(home: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
     .map_err(|error| ConfigError(format!("{}: {error}", paths::display(&path))))
 }
 
+/// The refusal of a write over a referenced entry: the value would replace the reference in the file.
+pub fn reference_write_refusal(section: &str, key: &str) -> ConfigError {
+  ConfigError(format!(
+    "credentials.{section}.{key} is a 1Password reference, and this command writes that entry: \
+     keep it a raw value"
+  ))
+}
+
 /// The YAML text with `section`'s `key` value lines replaced by `values`, keeping every other byte:
 /// a token refresh rewrites only the two value lines it changes.
 pub fn with_credential_values(
@@ -193,6 +326,14 @@ pub fn with_credential_values(
   section: &str,
   values: &[(&str, &str)],
 ) -> Result<String, ConfigError> {
+  let written: Value = serde_yaml::from_str(text)
+    .map_err(|_| ConfigError("credentials.yaml is not valid YAML".to_string()))?;
+  for (key, _) in values {
+    let current = written.get(section).and_then(|keys| keys.get(*key)).and_then(Value::as_str);
+    if current.is_some_and(|current| current.starts_with(REFERENCE_PREFIX)) {
+      return Err(reference_write_refusal(section, key));
+    }
+  }
   let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_string).collect();
   let Some(start) = section_start(&lines, section) else {
     return Err(ConfigError(format!("credentials.{section} is not set")));
@@ -268,13 +409,8 @@ fn trim_line_end(line: &str) -> &str {
   line.trim_end_matches(['\r', '\n'])
 }
 
-/// A mapping key as its text form prints the value loaded for it.
-fn key_text(key: &Value) -> String {
-  match key {
-    Value::String(text) => text.clone(),
-    other => config::yaml_key_repr(other),
-  }
-}
+#[cfg(test)]
+mod reference_tests;
 
 #[cfg(test)]
 mod tests {
@@ -290,16 +426,16 @@ mod tests {
   #[test]
   fn the_access_key_follows_truthiness() {
     assert_eq!(
-      load("charliebot:\n  access_key: k-1\n").unwrap().access_key(),
+      load("charliebot:\n  access_key: k-1\n").unwrap().access_key().unwrap(),
       Some("k-1".to_string())
     );
     assert_eq!(
-      load("charliebot:\n  access_key: 42\n").unwrap().access_key(),
+      load("charliebot:\n  access_key: 42\n").unwrap().access_key().unwrap(),
       Some("42".to_string())
     );
-    assert_eq!(load("charliebot:\n  access_key: \"\"\n").unwrap().access_key(), None);
-    assert_eq!(load("charliebot:\n  access_key: null\n").unwrap().access_key(), None);
-    assert_eq!(load("").unwrap().access_key(), None);
+    assert_eq!(load("charliebot:\n  access_key: \"\"\n").unwrap().access_key().unwrap(), None);
+    assert_eq!(load("charliebot:\n  access_key: null\n").unwrap().access_key().unwrap(), None);
+    assert_eq!(load("").unwrap().access_key().unwrap(), None);
   }
 
   #[test]
@@ -371,7 +507,7 @@ mod tests {
   #[test]
   fn a_missing_file_loads_as_no_sections() {
     let home = tempfile::tempdir().unwrap();
-    assert_eq!(load_credentials(home.path()).unwrap().access_key(), None);
+    assert_eq!(load_credentials(home.path()).unwrap().access_key().unwrap(), None);
   }
 
   const TOKENS: &str = "# profile secrets\n\

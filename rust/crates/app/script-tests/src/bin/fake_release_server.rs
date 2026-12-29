@@ -146,7 +146,15 @@ fn serve() -> io::Result<()> {
   let config = fs::read_to_string(config_path(&home))?;
   let port: u16 =
     capture(r#"(?m)^\s*"?port"?:\s*(\d+)"#, &config)?.parse().map_err(io::Error::other)?;
-  let key = capture(r"access_key:\s*(\S+)", &fs::read_to_string(home.join(CREDENTIALS_FILENAME))?)?;
+  let written =
+    capture(r"access_key:\s*(\S+)", &fs::read_to_string(home.join(CREDENTIALS_FILENAME))?)?;
+  // A referenced key's value comes from the file the test names beside the fake `op`, as the real server's comes from
+  // 1Password.
+  let key = if written.starts_with("op://") {
+    fs::read_to_string(home.join("referenced-access-key"))?
+  } else {
+    written
+  };
   if !behavior.adds_config_key.is_empty() {
     append_config_key(&home, &behavior.adds_config_key)?;
   }

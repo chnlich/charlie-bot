@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use charliebot_cli_common::credentials::unavailable;
+use charliebot_cli_common::credentials::{unavailable, unreadable};
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::request::{self, HttpClient, Request, RequestArgs, Response};
 use charliebot_cli_common::urlencode::urlencode;
@@ -74,6 +74,7 @@ fn load(home: &Path) -> Result<Credentials, CliExit> {
 /// One required credential value. An empty value cannot authenticate, so it counts as unset.
 fn required(credentials: &Credentials, key: &str, home: &Path) -> Result<String, CliExit> {
   let failure = || unavailable(NAME, key, Some(&credentials_path(home)));
+  credentials.get(NAME, key).map_err(|error| unreadable(&error))?;
   credentials
     .require(NAME, key)
     .map_err(|_| failure())
@@ -125,6 +126,17 @@ struct Refreshed {
   refresh: String,
 }
 
+/// A refresh or an exchange writes both tokens, and the service spends the old one first. So a referenced entry is
+/// refused before any request, while the file and the tokens it names are still good.
+fn refuse_referenced_tokens(credentials: &Credentials) -> Result<(), CliExit> {
+  for key in ["user_access_token", REFRESH_TOKEN_FIELD] {
+    if credentials.is_reference(NAME, key) {
+      return Err(CliExit::error(credentials::reference_write_refusal(NAME, key).to_string()));
+    }
+  }
+  Ok(())
+}
+
 /// The skill's Token Refresh steps, inside this process: an app token mints a new user token, which
 /// is written before the request retries.
 fn refresh(
@@ -133,6 +145,7 @@ fn refresh(
   endpoints: &Endpoints,
   client: &HttpClient,
 ) -> Result<Refreshed, CliExit> {
+  refuse_referenced_tokens(credentials)?;
   let app_id = required(credentials, "app_id", home)?;
   let app_secret = required(credentials, "app_secret", home)?;
   let current_refresh = required(credentials, REFRESH_TOKEN_FIELD, home)?;
@@ -237,6 +250,7 @@ pub(crate) fn consent_url(
 
 pub(crate) fn exchange_code(home: &Path, code: &str, endpoints: &Endpoints) -> Result<(), CliExit> {
   let credentials = load(home)?;
+  refuse_referenced_tokens(&credentials)?;
   let app_id = required(&credentials, "app_id", home)?;
   let app_secret = required(&credentials, "app_secret", home)?;
   let client = HttpClient::new()?;
@@ -410,6 +424,25 @@ mod tests {
     assert_no_token(&error_text(&error));
   }
 
+  #[test]
+  fn a_command_whose_token_cannot_be_read_names_the_entry_and_sends_nothing() {
+    let home = credentials_home(&TABLE.replace(ACCESS, "op://Vault/Feishu/access"));
+    let stub = Stub::start(vec![]);
+
+    let error = execute_request(
+      home.path(),
+      &request_args(&format!("{}/api", stub.base())),
+      &stub.endpoints(),
+    )
+    .unwrap_err();
+
+    assert_eq!(
+      error.body["error"],
+      "credentials.feishu.user_access_token: op://Vault/Feishu/access needs the CharlieBot server, which is not running"
+    );
+    assert!(stub.0.no_request());
+  }
+
   fn refreshes_writes_both_tokens_and_retries(code: i64) {
     let home = credentials_home(TABLE);
     let stub = Stub::start(vec![
@@ -517,6 +550,27 @@ mod tests {
       std::fs::read_to_string(home.path().join(config::CREDENTIALS_FILENAME)).unwrap(),
       TABLE
     );
+  }
+
+  #[test]
+  fn a_referenced_token_is_refused_before_any_request_that_would_replace_it() {
+    let table = TABLE.replace(REFRESH, "op://Vault/Feishu/refresh");
+    let home = credentials_home(&table);
+    // Only the API call that finds the token expired goes out; no refresh or exchange request follows it.
+    let stub = Stub::start(vec![(401, br#"{"msg":"expired"}"#.to_vec())]);
+    let url = format!("{}/api", stub.base());
+
+    let refreshed =
+      execute_request(home.path(), &request_args(&url), &stub.endpoints()).unwrap_err();
+    let _ = stub.next();
+    let exchanged = exchange_code(home.path(), "synthetic-code", &stub.endpoints()).unwrap_err();
+
+    for error in [refreshed, exchanged] {
+      assert!(error_text(&error).contains("credentials.feishu.refresh_token"), "{:?}", error.body);
+    }
+    assert!(stub.0.no_request());
+    let saved = std::fs::read_to_string(home.path().join(config::CREDENTIALS_FILENAME)).unwrap();
+    assert_eq!(saved, table);
   }
 
   #[test]

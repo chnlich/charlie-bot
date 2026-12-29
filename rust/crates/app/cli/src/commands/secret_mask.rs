@@ -46,6 +46,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let home = home::charliebot_home_dir()
     .map_err(|error| CliExit::usage(format!("could not resolve the CharlieBot home: {error}")))?;
   let mask = SecretMask::load(&home).map_err(|error| CliExit::usage(error.to_string()))?;
+  report_uncovered("secret-mask", &mask);
   run(&mut std::io::stdin().lock(), &mask, cli.devin, &mut std::io::stdout().lock())
 }
 
@@ -72,10 +73,19 @@ fn run(
 /// The mask of the profile at `home`, for a caller that goes on without one: a broken credentials file is reported
 /// under `command` and masks nothing, since it is often what the agent is there to repair.
 pub fn load_or_report(command: &str, home: &Path) -> SecretMask {
-  SecretMask::load(home).unwrap_or_else(|error| {
+  let mask = SecretMask::load(home).unwrap_or_else(|error| {
     eprintln!("{command}: {error}");
     SecretMask::default()
-  })
+  });
+  report_uncovered(command, &mask);
+  mask
+}
+
+/// Name on stderr each entry whose value the mask cannot cover.
+pub fn report_uncovered(command: &str, mask: &SecretMask) {
+  for entry in mask.uncovered() {
+    eprintln!("{command}: not masked: {entry}");
+  }
 }
 
 /// Mask the event's `tool_response` in place, and the file that Claude Code saved a long output to when the response

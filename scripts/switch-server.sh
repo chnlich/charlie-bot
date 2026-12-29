@@ -1342,7 +1342,8 @@ preflight() {
   PORT="$(home_helper config)" || fail "cannot read $(home_config_file "$HOME_DIR")"
   # The access key reaches this shell through a file in a private directory: the helper writes it, the read takes it,
   # and the directory is removed before anything else runs.
-  KEY_DIR="$(mktemp -d)" || fail "cannot make a temporary directory for the access key"
+  # /dev/shm is memory: no file of a switch that holds the key reaches a disk.
+  KEY_DIR="$(mktemp -d /dev/shm/charliebot-key.XXXXXXXX)" || fail "cannot make a temporary directory for the access key"
   home_helper access-key "$KEY_DIR/access-key" \
     && IFS= read -r KEY < "$KEY_DIR/access-key"
   read_rc=$?
@@ -1530,7 +1531,8 @@ switch_forward() {
 run_detached() {
   LOG=$DETACHED_LOG
   RUNS_FILE="${LOG%.log}.runs"
-  WORK="$(mktemp -d)"
+  # The work directory is in memory too, so the switch needs no writable temporary directory on disk.
+  WORK="$(mktemp -d /dev/shm/charliebot-switch.XXXXXXXX)"
   trap 'holder_end; stop_background; rm -rf "$WORK" ${ACTIONS_KEY_DIR:+"$ACTIONS_KEY_DIR"}; release_lock_release' EXIT
   release_lock_take switch-server.sh "$TARGET_SHA" || exit 1
   RELEASES_REAL="$(readlink -f "$RELEASES_DIR")"

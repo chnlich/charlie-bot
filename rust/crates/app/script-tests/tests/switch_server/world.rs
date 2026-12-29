@@ -11,6 +11,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::linux::net::SocketAddrExt;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::fs::symlink;
 use std::os::unix::net::{SocketAddr, UnixListener};
 use std::os::unix::process::CommandExt;
@@ -500,6 +501,23 @@ exit 0
   /// after it, so a slow runner can use up the world's short bound, which suits the refusal tests.
   pub fn allow_slow_disk_waits(&mut self) {
     self.env.insert("CHARLIEBOT_SWITCH_DISK_WAIT_S".to_string(), "60".to_string());
+  }
+
+  /// Write the access key as a 1Password reference, with a fake `op` on PATH that answers `ACCESS_KEY`, and make the
+  /// on-disk temporary directory unwritable: a switch that writes the key, or any temporary file, there fails.
+  pub fn reference_the_access_key(&mut self) -> PathBuf {
+    let op = self.sandbox.bin().join("op");
+    write_executable(&op, format!("#!/bin/sh\nprintf '%s' '{ACCESS_KEY}'\n"));
+    fs::write(self.home.join("referenced-access-key"), ACCESS_KEY).expect("the referenced key");
+    fs::write(
+      self.home.join("credentials.yaml"),
+      "onepassword:\n  service_account_token: synthetic\ncharliebot:\n  access_key: op://Vault/Item/key\n",
+    )
+    .expect("the credentials");
+    let unwritable = self.sandbox.dir("unwritable-tmp");
+    fs::set_permissions(&unwritable, fs::Permissions::from_mode(0o500)).expect("its mode");
+    self.env.insert("TMPDIR".to_string(), unwritable.display().to_string());
+    op
   }
 
   pub fn switch_script(&self) -> PathBuf {
@@ -1964,9 +1982,10 @@ pub fn touch_size() -> (u32, u32) {
   (size.width, size.height)
 }
 
-/// The Chrome stand-in of a page capture: `--version` answers, and a launch records its arguments in
-/// `$LIVE_SHOT_TEST_ARGUMENTS` and fails.
+/// The Chrome stand-in of a page check: each call adds its environment to `$LIVE_SHOT_TEST_ENVIRONMENT`, `--version`
+/// answers, and a launch records its arguments in `$LIVE_SHOT_TEST_ARGUMENTS` and fails.
 pub const CHROME_RECORDER_STUB: &str = r#"#!/usr/bin/env bash
+env >> "$LIVE_SHOT_TEST_ENVIRONMENT"
 [ "$1" = --version ] && exit 0
 printf '%s\n' "$@" > "$LIVE_SHOT_TEST_ARGUMENTS"
 exit 1

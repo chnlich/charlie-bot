@@ -27,7 +27,6 @@
 // `chromium`, `chromium-browser` and `google-chrome`. The key travels in the environment, as it does for scripts/live-shot.mjs.
 
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 
 import { chromeBinary, launchThrowawayChrome, loadAverage } from '../../dev/improve/chrome-pipe.mjs';
@@ -124,8 +123,9 @@ function fail(error) {
 
 async function main() {
   const binary = chromeBinary(() => msUntil(DEADLINE), noReply);
+  // The page stores the access key in the profile, so the profile is in memory.
   const browser = await launchThrowawayChrome(binary, {
-    profilePrefix: path.join(os.tmpdir(), 'chat-check-'), extraArgs: [], output: 'ignore', env: process.env,
+    profilePrefix: '/dev/shm/chat-check-', extraArgs: [], output: 'ignore', env: process.env,
     track: trackBrowser,
   });
   const pageErrors = [];

@@ -62,6 +62,7 @@ pub async fn search(
   let credential = option_str(option, CREDENTIAL_KEY)?;
   let key = credentials
     .get(credential, API_KEY_FIELD)
+    .map_err(|error| error.to_string())?
     .filter(|value| value.is_truthy())
     .map(|value| value.value_str())
     .ok_or_else(|| {

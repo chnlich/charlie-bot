@@ -34,7 +34,8 @@ repo=$1
 target=$2
 log=$3
 shift 3
-tree=$(mktemp -d "${TMPDIR:-/tmp}/charliebot-switch.XXXXXXXXXX")
+# In memory, like every temporary file of a switch: a switch writes nothing to the on-disk temporary directory.
+tree=$(mktemp -d /dev/shm/charliebot-switch.XXXXXXXXXX)
 # Older target scripts derive the checkout from the logical parent of their scripts directory. The ignored link keeps
 # that parent at the runtime checkout while every sibling script comes from the target archive.
 link="$repo/.charliebot-switch-${tree##*/}.log"

@@ -49,6 +49,16 @@ live_sample_forward_key() {
   live_sample_enabled || status=$?
   if (( status == 1 )); then return 0; fi
   if (( status != 0 )); then return 1; fi
+  # The key goes to another host's disk, which a referenced key must not.
+  if [[ -f $profile_home/credentials.yaml ]]; then
+    local reference
+    source "$(dirname -- "${BASH_SOURCE[0]}")/../../scripts/release/credential-ref.sh"
+    reference=$(credential_reference "$profile_home/credentials.yaml" charliebot access_key) || return 1
+    if [[ -n $reference ]]; then
+      printf 'live-sample: %s\n' "$(credential_copy_refusal charliebot access_key "$reference")" >&2
+      return 1
+    fi
+  fi
   key_dir=${key_file%/*}
   rm -f -- "$key_file" \
     || { printf 'live-sample: cannot remove local key residue %s\n' "$key_file" >&2; return 1; }

@@ -9,9 +9,10 @@ use std::thread;
 use std::time::Duration;
 
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
+use chrono::Utc;
 
 use crate::drain_line;
-use crate::world::{CHROME_RECORDER_STUB, World, desktop_size, touch_size};
+use crate::world::{CHROME_RECORDER_STUB, SESSION, World, desktop_size, touch_size};
 
 #[test]
 #[ignore = "integration"]
@@ -279,33 +280,72 @@ fn load_waits_on_script(delay: Duration) -> Respond {
   })
 }
 
-/// The arguments `live-shot.mjs` hands Chrome at launch. A stub Chrome records them and exits at once, so the capture
-/// fails at launch: the recorded arguments are the launch's own, and no page loads. The input profile's blink setting
-/// is pinned here, so a change to the profile's launch arguments reaches this test.
-#[test]
-#[ignore = "integration"]
-fn test_the_capture_launches_chrome_with_the_input_profile_and_its_scrollbars_shown() {
-  let sandbox = Sandbox::new();
+/// What one page check handed the stand-in Chrome: the launch's arguments and the environment of each call.
+struct Launch {
+  arguments: Vec<String>,
+  environment: String,
+  run: Run,
+}
+
+impl Launch {
+  fn profile(&self) -> &str {
+    self
+      .arguments
+      .iter()
+      .find_map(|argument| argument.strip_prefix("--user-data-dir="))
+      .expect("the launch names a profile")
+  }
+}
+
+/// Runs the repository's `script` with a stand-in Chrome, which records the launch and exits at once. The script's own
+/// environment holds the access key. A failed launch leaves its profile behind, so this removes it.
+fn launch_stand_in_chrome(sandbox: &Sandbox, script: &str, args: &[&str]) -> Launch {
   let chrome = sandbox.dir("chrome").join("chrome");
   let recorded = sandbox.dir("chrome").join("arguments.txt");
+  let environment = sandbox.dir("chrome").join("environment.txt");
   harness::write_executable(&chrome, CHROME_RECORDER_STUB);
   let mut env = sandbox.env();
   env.insert("LIVE_SHOT_CHROME".to_string(), chrome.display().to_string());
   env.insert("LIVE_SHOT_TEST_ARGUMENTS".to_string(), recorded.display().to_string());
-  // A failed launch leaves its profile directory in the temporary directory; the sandbox's own directory holds it.
-  env.insert("TMPDIR".to_string(), sandbox.dir("tmp").display().to_string());
+  env.insert("LIVE_SHOT_TEST_ENVIRONMENT".to_string(), environment.display().to_string());
   env.insert("CHARLIEBOT_ACCESS_KEY".to_string(), LIVE_KEY.to_string());
   let mut command = harness::command("node", &env);
-  command
-    .arg(harness::repo_root().join("scripts/live-shot.mjs"))
-    .arg("http://127.0.0.1:9")
-    .arg(VIEW)
-    .args([desktop_size().0.to_string(), desktop_size().1.to_string()])
-    .arg(sandbox.root().join("view.png"));
+  command.arg(harness::repo_root().join(script)).args(args);
   let run = harness::run(&mut command);
 
   let arguments = fs::read_to_string(&recorded).expect("the stub Chrome recorded its arguments");
-  let arguments: Vec<&str> = arguments.lines().collect();
+  let launch = Launch {
+    arguments: arguments.lines().map(str::to_string).collect(),
+    environment: fs::read_to_string(&environment)
+      .expect("the stub Chrome recorded its environment"),
+    run,
+  };
+  drop(fs::remove_dir_all(launch.profile()));
+  launch
+}
+
+/// One `live-shot.mjs` capture against the stand-in Chrome. No page loads.
+fn launch_live_shot(sandbox: &Sandbox) -> Launch {
+  let (width, height) = (desktop_size().0.to_string(), desktop_size().1.to_string());
+  let out = sandbox.root().join("view.png").display().to_string();
+  launch_stand_in_chrome(
+    sandbox,
+    "scripts/live-shot.mjs",
+    &["http://127.0.0.1:9", VIEW, &width, &height, &out],
+  )
+}
+
+/// The arguments `live-shot.mjs` hands Chrome at launch. The capture fails at launch, so the recorded arguments are the
+/// launch's own. The input profile's blink setting is pinned here, so a change to the profile's launch arguments
+/// reaches this test.
+#[test]
+#[ignore = "integration"]
+fn test_the_capture_launches_chrome_with_the_input_profile_and_its_scrollbars_shown() {
+  let sandbox = Sandbox::new();
+
+  let launch = launch_live_shot(&sandbox);
+
+  let arguments: Vec<&str> = launch.arguments.iter().map(String::as_str).collect();
   assert!(
     arguments.contains(&"--remote-debugging-pipe"),
     "the stub was not launched: {arguments:?}"
@@ -318,7 +358,34 @@ fn test_the_capture_launches_chrome_with_the_input_profile_and_its_scrollbars_sh
     arguments.contains(&"--blink-settings=primaryHoverType=2,primaryPointerType=4"),
     "the capture launches Chrome without the input profile: {arguments:?}"
   );
-  assert_eq!(run.code, 1, "{}", run.describe());
+  assert_eq!(launch.run.code, 1, "{}", launch.run.describe());
+}
+
+/// The page checks put the access key into their browser's profile, so the profile is in memory, and the browser
+/// itself gets no key from its environment.
+#[test]
+#[ignore = "integration"]
+fn test_the_page_checks_keep_the_access_key_off_disk_and_out_of_the_browser_environment() {
+  let sandbox = Sandbox::new();
+  let out = sandbox.root().join("chat.json").display().to_string();
+  let deadline = (Utc::now().timestamp_millis() + 60_000).to_string();
+  let chat_args = ["http://127.0.0.1:9", SESSION, "hi", "mark", &out, &deadline];
+  let launches = [
+    ("live-shot.mjs", launch_live_shot(&sandbox)),
+    (
+      "chat-check.mjs",
+      launch_stand_in_chrome(&Sandbox::new(), "scripts/switch/chat-check.mjs", &chat_args),
+    ),
+  ];
+
+  for (script, launch) in launches {
+    let profile = launch.profile();
+    assert!(profile.starts_with("/dev/shm/"), "{script}: the profile is at {profile}");
+    assert!(
+      !launch.environment.contains(LIVE_KEY),
+      "{script}: the browser's environment holds the access key"
+    );
+  }
 }
 
 #[test]

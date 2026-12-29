@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use crate::commands::secret_mask::report_uncovered;
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_core::home::RUN_STATE_DIR_NAME;
@@ -91,7 +92,10 @@ fn lock_path(home: &Path) -> PathBuf {
 /// Who holds the lock, with the stored secret values masked. When the mask cannot load, only the program is named.
 fn holder_line(home: &Path, session: Option<&str>, command: &str) -> String {
   let command = match SecretMask::load(home) {
-    Ok(mask) => mask.mask_str(command).unwrap_or_else(|| command.to_string()),
+    Ok(mask) => {
+      report_uncovered("scan-run", &mask);
+      mask.mask_str(command).unwrap_or_else(|| command.to_string())
+    }
     Err(_) => command.split_whitespace().next().unwrap_or_default().to_string(),
   };
   let mut command = command.replace('\n', " ");

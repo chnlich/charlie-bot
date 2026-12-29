@@ -18,7 +18,8 @@ set -euo pipefail
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
-tmp_dir=$(mktemp -d)
+# In memory: the directory holds the credential values, those fetched from 1Password included.
+tmp_dir=$(mktemp -d /dev/shm/charliebot-leak.XXXXXXXX)
 trap 'rm -rf "$tmp_dir"' EXIT
 tmp_patterns="$tmp_dir/patterns"
 : > "$tmp_patterns"
@@ -84,8 +85,9 @@ readonly CREDENTIAL_ENV_NAMES=(
 # the reader cannot read still stops the read. The file is read as the subset the profile home writes (section lines,
 # two-space `key: value` leaves, comments). Any other line stops the read with exit 2, so a value this reader cannot see
 # never passes unchecked. The message names the line, never its text.
-credentials_yaml_leaves() {  # <credentials file>
-  LC_ALL=C awk -v min="$CREDENTIAL_MIN_LENGTH" -v file="$1" -v non_secret="${CREDENTIAL_NON_SECRET_KEYS[*]}" '
+# A leaf written as a 1Password reference is not a value: its path goes to <references file> and the value is fetched.
+credentials_yaml_leaves() {  # <credentials file> <references file>
+  LC_ALL=C awk -v min="$CREDENTIAL_MIN_LENGTH" -v file="$1" -v references="$2" -v non_secret="${CREDENTIAL_NON_SECRET_KEYS[*]}" '
     BEGIN {
       count = split(non_secret, names, " ")
       for (i = 1; i <= count; i++) non_secret_names[names[i]] = 1
@@ -111,7 +113,9 @@ credentials_yaml_leaves() {  # <credentials file>
       }
       last = path
       sub(/.*\./, "", last)
-      if (length(value) >= min && !(last in non_secret_names)) printf "credentials.yaml leaf %s\t%s\n", path, value
+      if (last in non_secret_names) return
+      if (index(value, "op://") == 1) { print path > references; return }
+      if (length(value) >= min) printf "credentials.yaml leaf %s\t%s\n", path, value
     }
     { sub(/\r$/, "") }
     /^[ \t]*(#.*)?$/ { next }
@@ -142,6 +146,24 @@ credentials_yaml_leaves() {  # <credentials file>
   ' "$1"
 }
 
+# The value of each referenced leaf, from the CharlieBot server through the `charliebot` command. One that cannot be
+# read stops the call, naming it: a value the check does not hold would pass unchecked.
+referenced_credential_values() {  # <credentials file> <references file>
+  local path value
+  [[ -f $2 ]] || return 0
+  while IFS= read -r path; do
+    value=$(charliebot release-helper credential-key "$1" "$path") || {
+      printf 'cannot read the referenced credential credentials.%s\n' "$path" >&2
+      return 2
+    }
+    if [[ $value == *$'\n'* ]]; then
+      printf 'the referenced credential credentials.%s holds a value that spans lines\n' "$path" >&2
+      return 2
+    fi
+    printf 'credentials.yaml leaf %s\t%s\n' "$path" "$value"
+  done < "$2"
+}
+
 # The string values that a jq filter selects from a JSON credentials file, each as `kind<TAB>value`. A value that spans
 # lines fails the filter, and a file that does not parse fails the read; both stop with exit 2.
 json_credential_values() {  # <kind> <file> <jq filter>
@@ -168,7 +190,8 @@ credential_values() {
   : > "$all"
 
   if [[ -e $profile_home/credentials.yaml || -L $profile_home/credentials.yaml ]]; then
-    credentials_yaml_leaves "$profile_home/credentials.yaml" >> "$all" || return 2
+    credentials_yaml_leaves "$profile_home/credentials.yaml" "$tmp_dir/references" >> "$all" || return 2
+    referenced_credential_values "$profile_home/credentials.yaml" "$tmp_dir/references" >> "$all" || return 2
   fi
   for name in "${CREDENTIAL_ENV_NAMES[@]}"; do
     [[ -n ${!name-} ]] || continue

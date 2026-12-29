@@ -85,9 +85,12 @@ pub fn config_cache(home: &Path, registry: Arc<RuntimeHooks>) -> Arc<HotReload<C
 /// The hot-reloaded `credentials.yaml` of `home`.
 pub fn credentials_cache(home: &Path) -> Arc<HotReload<Credentials>> {
   let home = home.to_path_buf();
-  Arc::new(HotReload::new(
+  let served = home.clone();
+  Arc::new(HotReload::with_version(
     home.join(config::CREDENTIALS_FILENAME),
     CREDENTIALS_RELOAD_FAILED_EVENT,
+    // A fetch changes the values without a change to the file.
+    Box::new(move || credentials::generation(&served)),
     Box::new(move || credentials::load_credentials(&home)),
   ))
 }
@@ -98,8 +101,9 @@ impl AppState {
     self.features.config.get()
   }
 
-  /// The configured access key, or `None` when access-key auth is off (`configured_access_key`).
+  /// The configured access key, or `None` when access-key auth is off (`configured_access_key`). A key that cannot
+  /// be read is an error, on which every gate refuses.
   pub fn access_key(&self) -> Result<Option<String>, ConfigError> {
-    Ok(self.features.credentials.get()?.access_key())
+    Ok(self.features.credentials.get()?.access_key()?)
   }
 }

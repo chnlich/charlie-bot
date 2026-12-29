@@ -2640,6 +2640,19 @@ fn a_missing_review_key_exits_7_before_any_input_is_sent() {
 
 #[test]
 #[ignore = "integration"]
+fn a_referenced_review_key_is_not_copied_to_the_round_host() {
+  let world = World::new();
+  fs::write(
+    world.profile_home.join("credentials.yaml"),
+    format!("{REVIEW_CREDENTIAL}:\n  api_key: \"op://Vault/Item/key\"\n"),
+  )
+  .expect("the profile home's credentials with a referenced review key");
+  let run = world.run(&world.env());
+  assert_refused_before_input(&world, &run, "is a 1Password reference");
+}
+
+#[test]
+#[ignore = "integration"]
 fn a_round_without_its_review_login_exits_7_before_inventory_or_scope() {
   let world = World::new();
   let launch_id = "20261101T090200Z-1-302";

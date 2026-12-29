@@ -41,8 +41,8 @@ impl Fingerprint {
   }
 }
 
-/// The watched file and its fingerprint: a move of either one reloads.
-type FileKey = (PathBuf, Fingerprint);
+/// The watched file, its fingerprint and the version of what the loader reads besides it: a move of any one reloads.
+type FileKey = (PathBuf, Fingerprint, u64);
 
 struct ReloadState<T> {
   value: Option<Arc<T>>,
@@ -58,6 +58,7 @@ pub struct HotReload<T> {
   file: Box<dyn Fn() -> PathBuf + Send + Sync>,
   event: &'static str,
   loader: Loader<T>,
+  version: Box<dyn Fn() -> u64 + Send + Sync>,
   state: Mutex<ReloadState<T>>,
 }
 
@@ -72,6 +73,16 @@ impl<T> HotReload<T> {
     HotReload::watching(Box::new(move || config_path(&home)), event, loader)
   }
 
+  /// [`Self::new`] for a loader that also reads something that `version` numbers.
+  pub fn with_version(
+    file: PathBuf,
+    event: &'static str,
+    version: Box<dyn Fn() -> u64 + Send + Sync>,
+    loader: Loader<T>,
+  ) -> HotReload<T> {
+    HotReload { version, ..HotReload::new(file, event, loader) }
+  }
+
   fn watching(
     file: Box<dyn Fn() -> PathBuf + Send + Sync>,
     event: &'static str,
@@ -81,6 +92,7 @@ impl<T> HotReload<T> {
       file,
       event,
       loader,
+      version: Box::new(|| 0),
       state: Mutex::new(ReloadState {
         value: None,
         loaded: None,
@@ -94,7 +106,7 @@ impl<T> HotReload<T> {
   pub fn get(&self) -> Result<Arc<T>, ConfigError> {
     let file = (self.file)();
     let fingerprint = Fingerprint::of(&file);
-    let key = (file, fingerprint);
+    let key = (file, fingerprint, (self.version)());
     let mut state = self.state.lock().expect("the reload state lock is never poisoned");
     let fresh_needed = state.value.is_none()
       || (Some(&key) != state.loaded.as_ref() && Some(&key) != state.failed.as_ref());

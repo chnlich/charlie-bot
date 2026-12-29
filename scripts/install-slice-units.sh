@@ -36,7 +36,7 @@ COMMIT=$2
 
 UNIT_DIR="${CHARLIEBOT_SYSTEMD_USER_DIR:-$HOME/.config/systemd/user}"
 
-WORK="$(mktemp -d)"
+WORK="$(mktemp -d /dev/shm/charliebot-units.XXXXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
 git -C "$REPO" archive --format=tar "$COMMIT" scripts/systemd | tar -x -C "$WORK"
 units=("$WORK"/scripts/systemd/*.slice)

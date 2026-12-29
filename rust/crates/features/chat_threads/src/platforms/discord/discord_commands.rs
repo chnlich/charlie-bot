@@ -205,7 +205,13 @@ impl Bot {
   /// when a Discord call fails.
   pub async fn check_setup(&self) -> Result<Value, ThreadReplyError> {
     let credentials = self.handles.features.credentials.get().map_err(ThreadReplyError::failure)?;
-    if crate::platforms::discord::config::bot_token(&credentials).is_none() {
+    if matches!(
+      credentials.get(
+        crate::platforms::discord::config::NAME,
+        charliebot_core::credentials::BOT_TOKEN_FIELD
+      ),
+      Ok(None)
+    ) {
       return Err(ThreadReplyError::refused(
         StatusCode::CONFLICT,
         "credentials.discord.bot_token is not set",

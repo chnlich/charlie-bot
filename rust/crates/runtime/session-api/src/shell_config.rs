@@ -53,8 +53,9 @@ pub fn shell_config(features: &FeatureContext) -> Result<Arc<ShellConfig>, Strin
   }
   let tables = model_tables(&globals.config, &features.hooks)?;
   let by_name: BTreeMap<_, _> = globals.values.iter().collect();
+  let auth_enabled = globals.credentials.access_key().map_err(|error| error.to_string())?.is_some();
   let document = Map::from_iter([
-    ("auth_enabled".to_string(), Value::Bool(globals.credentials.access_key().is_some())),
+    ("auth_enabled".to_string(), Value::Bool(auth_enabled)),
     ("sessions_root".to_string(), Value::String(paths::display(&globals.config.sessions_dir()))),
   ]);
   let mut rendered = json!({

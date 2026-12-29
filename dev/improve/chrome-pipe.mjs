@@ -19,6 +19,12 @@ export function loadAverage() {
   }
 }
 
+// The environment of a browser: `env` without the access keys that the driving script reads. A browser needs neither.
+function browserEnv(env) {
+  const { CHARLIEBOT_ACCESS_KEY, LIVE_SAMPLE_ACCESS_KEY, ...rest } = env;
+  return rest;
+}
+
 // The Chrome of the switch's page checks: LIVE_SHOT_CHROME, then the newest Playwright Chromium under
 // ~/.cache/ms-playwright, then `chromium`, `chromium-browser` and `google-chrome`. probeTimeoutMs() gives the time a
 // `--version` probe may take, undefined for no limit; a probe that runs out of it throws timeoutReason().
@@ -42,7 +48,9 @@ export function chromeBinary(probeTimeoutMs, timeoutReason) {
   }
   for (const candidate of candidates.reverse()) {
     if (fs.existsSync(candidate) && fs.statSync(candidate).mode & 0o111) {
-      const version = spawnSync(candidate, ['--version'], { encoding: 'utf8', timeout: probeTimeoutMs() });
+      const version = spawnSync(candidate, ['--version'], {
+        encoding: 'utf8', timeout: probeTimeoutMs(), env: browserEnv(process.env),
+      });
       if (version.error?.code === 'ETIMEDOUT') throw new Error(timeoutReason());
       if (version.status === 0) return candidate;
     }
@@ -128,7 +136,7 @@ export function spawnChrome(binary, { profile, extraArgs, output, env }) {
     '--no-default-browser-check', '--disable-background-networking', '--disable-component-update', '--disable-sync',
     '--metrics-recording-only', '--password-store=basic', '--use-mock-keychain', ...extraArgs,
     `--user-data-dir=${profile}`, '--remote-debugging-pipe', 'about:blank',
-  ], { detached: true, stdio: ['ignore', output, output, 'pipe', 'pipe'], env });
+  ], { detached: true, stdio: ['ignore', output, output, 'pipe', 'pipe'], env: browserEnv(env) });
   const exited = new Promise((resolve) => {
     child.once('exit', resolve);
     child.once('error', resolve);

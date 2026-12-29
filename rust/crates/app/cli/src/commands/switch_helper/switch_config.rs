@@ -35,7 +35,8 @@ pub fn check(args: &[OsString]) -> Result<(), CliExit> {
 }
 
 fn check_config(repo: &str, commit: &str, home: &Path, binary: &str) -> Result<(), String> {
-  let tree = tempfile::tempdir()
+  // In memory, like every temporary file of a switch: a switch writes nothing to the on-disk temporary directory.
+  let tree = tempfile::tempdir_in("/dev/shm")
     .map_err(|error| format!("cannot create a directory for the export of {commit}: {error}"))?;
   let outcome = export_commit(repo, commit, tree.path())
     .map_err(|_| format!("cannot export {commit} from {repo}"))

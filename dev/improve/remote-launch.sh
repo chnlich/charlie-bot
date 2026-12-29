@@ -180,6 +180,7 @@ source "$SCRIPT_DIR/settled-items.sh"
 source "$SCRIPT_DIR/evidence-age.sh"
 source "$SCRIPT_DIR/evidence-copy.sh"
 source "$SCRIPT_DIR/live-sample-select.sh"
+source "$SCRIPT_DIR/../../scripts/release/credential-ref.sh"
 readonly HOME_DIR=${HOME:-}
 [[ $HOME_DIR == /* ]] || fail 1 'HOME must be an absolute path'
 readonly PROFILE_HOME=${CHARLIEBOT_HOME:-$HOME_DIR/.charliebot}
@@ -535,6 +536,10 @@ case $review_type in
       || fail 7 "the review credential's file is missing: $PROFILE_HOME/credentials.yaml"
     review_credential=$(jq -er '.option.credential' <<<"$review_answer") \
       || fail 7 "the review backend $review_id names no credential"
+    review_reference=$(credential_reference "$PROFILE_HOME/credentials.yaml" "$review_credential" api_key) \
+      || fail 7 "cannot read $PROFILE_HOME/credentials.yaml"
+    [[ -z $review_reference ]] \
+      || fail 7 "$(credential_copy_refusal "$review_credential" api_key "$review_reference")"
     review_key=$(section_api_key "$PROFILE_HOME/credentials.yaml" "$review_credential")
     [[ -n $review_key ]] || fail 7 "credentials.yaml holds no api_key for the review credential $review_credential"
     review_record="REVIEW_ANTHROPIC_AUTH_TOKEN=$review_key"

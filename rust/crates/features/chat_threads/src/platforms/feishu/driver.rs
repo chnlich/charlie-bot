@@ -7,7 +7,7 @@ use charliebot_session_api::Handles;
 use serde_json::Value;
 
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_core::credentials::{CredentialValue, Credentials};
+use charliebot_core::credentials::Credentials;
 use charliebot_services::listener::ResolvedPlace;
 use charliebot_services::{FeatureContext, service_names};
 use charliebot_store::metadata::SessionMetadata;
@@ -40,6 +40,7 @@ pub struct FeishuDriver;
 impl ChannelDriver for FeishuDriver {
   const NAME: &'static str = FEISHU.name;
   const SERVICE_NAME: &'static str = service_names::FEISHU;
+  const LISTENER_CREDENTIALS: &'static [&'static str] = LISTENER_CREDENTIALS;
 
   fn platform() -> &'static ThreadPlatform {
     &FEISHU
@@ -107,10 +108,10 @@ impl ChannelDriver for FeishuDriver {
   }
 }
 
+const LISTENER_CREDENTIALS: &[&str] = &["app_id", "app_secret"];
+
 fn configured_settings(config: &FeishuConfig, credentials: &Credentials) -> bool {
-  ["app_id", "app_secret"]
-    .iter()
-    .all(|key| credentials.get(NAME, key).is_some_and(CredentialValue::is_truthy))
+  LISTENER_CREDENTIALS.iter().all(|key| credentials.is_configured(NAME, key))
     && !config.allowed_users.is_empty()
 }
 

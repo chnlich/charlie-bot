@@ -5041,6 +5041,37 @@ fn the_credential_check_names_each_kind_and_never_its_value() {
 
 #[test]
 #[ignore = "integration"]
+fn a_referenced_value_is_checked_and_an_unreadable_one_stops_the_check() {
+  let sandbox = Sandbox::new();
+  let (env, _) = planted_env(&sandbox, Kind::CredentialsLeaf);
+  std::fs::write(
+    sandbox.dir("charliebot-home").join("credentials.yaml"),
+    "planted:\n  api_key: \"op://Vault/Item/key\"\n",
+  )
+  .unwrap();
+  let collect = || {
+    let mut command = harness::command("bash", &env);
+    command.arg(leak_scanner()).arg("--credential-values");
+    run(&mut command)
+  };
+
+  // The stand-in answers the one helper call the check makes, as the built binary does with a server.
+  sandbox.stub("charliebot", &format!("printf '%s\\n' '{CREDENTIAL_VALUE}'\n"));
+  let collected = collect();
+  assert_eq!(collected.code, 0, "{}", collected.describe());
+  assert_eq!(
+    collected.stdout,
+    format!("credentials.yaml leaf planted.api_key\t{CREDENTIAL_VALUE}\n")
+  );
+
+  sandbox.stub("charliebot", "echo 'needs the CharlieBot server' >&2\nexit 1\n");
+  let refused = collect();
+  assert_eq!(refused.code, 2, "{}", refused.describe());
+  assert!(refused.stderr.contains("credentials.planted.api_key"), "{}", refused.describe());
+}
+
+#[test]
+#[ignore = "integration"]
 fn a_value_under_the_minimum_length_passes_the_credential_check() {
   let sandbox = Sandbox::new();
   let (env, _) = planted_env(&sandbox, Kind::CredentialsLeaf);

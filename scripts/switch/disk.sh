@@ -288,7 +288,7 @@ wait_again_before_stop() {
 refuse_at_disk_bound() {
   local dir
   [ "$SECONDS" -ge "$DISK_WAIT_END" ] || return 0
-  dir="$(mktemp -d)" || fail "cannot make a work directory for the disk preflight"
+  dir="$(mktemp -d /dev/shm/charliebot-switch-disk.XXXXXXXX)" || fail "cannot make a work directory for the disk preflight"
   report_disk_timeout "$dir"
   rm -rf "$dir"
   fail "disk check failed before the stop"
@@ -302,7 +302,7 @@ refuse_at_disk_bound() {
 # reports the heaviest session cgroups and processes over that window, and returns 1; no server is touched here.
 wait_for_quiet_disk() {
   local dir rate pressure=0 detail
-  dir="$(mktemp -d)" || {
+  dir="$(mktemp -d /dev/shm/charliebot-switch-disk.XXXXXXXX)" || {
     log "cannot make a work directory for the disk preflight"
     return 1
   }

@@ -360,7 +360,7 @@ impl Bot {
   pub async fn check_setup(&self) -> Result<Value, ThreadReplyError> {
     let credentials = self.handles.features.credentials.get().map_err(ThreadReplyError::failure)?;
     for key in ["app_id", "app_secret"] {
-      if credentials.get(NAME, key).is_none() {
+      if matches!(credentials.get(NAME, key), Ok(None)) {
         return Err(ThreadReplyError::refused(
           StatusCode::CONFLICT,
           format!("credentials.feishu.{key} is not set"),

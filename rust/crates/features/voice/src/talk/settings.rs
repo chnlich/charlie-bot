@@ -2,7 +2,7 @@
 //! template global that shows the Talk tab, and the line that names the keys of the block that nothing reads.
 
 use charliebot_core::config::{CharlieBotConfig, VOICE_TALK_TRIAL_CREDENTIAL_PATH};
-use charliebot_core::credentials::load_credentials;
+use charliebot_core::credentials::load_credentials_form;
 use charliebot_services::{FeatureContext, RuntimeHooks};
 use minijinja::Value;
 
@@ -16,9 +16,10 @@ pub(crate) fn check_talk_credential(
   cfg: &CharlieBotConfig,
 ) -> Result<(), String> {
   let Some(TrialSettings { credential, .. }) = trial_of(cfg) else { return Ok(()) };
-  let credentials = load_credentials(&cfg.charliebot_home).map_err(|error| error.to_string())?;
-  let set =
-    credentials.get(&credential.section, &credential.field).is_some_and(|value| value.is_truthy());
+  // The form alone: a config check asks for no value.
+  let credentials =
+    load_credentials_form(&cfg.charliebot_home).map_err(|error| error.to_string())?;
+  let set = credentials.is_configured(&credential.section, &credential.field);
   if !set {
     return Err(format!(
       "{VOICE_TALK_TRIAL_CREDENTIAL_PATH} names {}.{}, which is not set in {}",

@@ -50,7 +50,6 @@
 // average. A passing capture prints the page's hover and pointer answers on stdout, one line per capture.
 
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 
 import { chromeBinary, launchThrowawayChrome, loadAverage } from '../dev/improve/chrome-pipe.mjs';
@@ -125,8 +124,9 @@ async function drainPausedRequests(pending) {
 }
 
 function launch(binary) {
+  // The page stores the access key in the profile, so the profile is in memory.
   return launchThrowawayChrome(binary, {
-    profilePrefix: path.join(os.tmpdir(), 'live-shot-'), extraArgs: INPUT_BROWSER_ARGS, output: 'ignore',
+    profilePrefix: '/dev/shm/live-shot-', extraArgs: INPUT_BROWSER_ARGS, output: 'ignore',
     env: process.env, track: trackBrowser,
   });
 }

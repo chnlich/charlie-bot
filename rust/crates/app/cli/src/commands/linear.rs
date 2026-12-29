@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use charliebot_cli_common::args as cli_args;
-use charliebot_cli_common::credentials::unavailable;
+use charliebot_cli_common::credentials::{unavailable, unreadable};
 use charliebot_cli_common::exit::{self, CliExit};
 use charliebot_compat::http_client::{self, Policy};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
@@ -189,6 +189,7 @@ fn read_api_key(home: &Path) -> Result<String, CliExit> {
   let path = home.join(config::CREDENTIALS_FILENAME);
   let loaded = credentials::load_credentials(home)
     .map_err(|_| unavailable("linear", credentials::API_KEY_FIELD, Some(&path)))?;
+  loaded.get("linear", credentials::API_KEY_FIELD).map_err(|error| unreadable(&error))?;
   loaded
     .require("linear", credentials::API_KEY_FIELD)
     .map_err(|_| unavailable("linear", credentials::API_KEY_FIELD, Some(&path)))
@@ -233,6 +234,21 @@ mod tests {
       .unwrap();
     }
     home
+  }
+
+  #[test]
+  fn a_referenced_key_that_cannot_be_read_names_itself_and_is_never_sent() {
+    let home = credentials_home(Some("op://Vault/Linear/credential"));
+    let server = LoopbackServer::start(vec![]);
+    let endpoint = format!("{}/graphql", server.base());
+
+    let error = execute_graphql(REQUEST_BODY, &endpoint, home.path(), None).unwrap_err();
+
+    assert_eq!(
+      error.body["error"],
+      "credentials.linear.api_key: op://Vault/Linear/credential needs the CharlieBot server, which is not running"
+    );
+    assert!(server.no_request());
   }
 
   /// A home whose host config sets `linear.write_language: en`, with the credentials that `key` names.

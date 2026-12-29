@@ -1079,7 +1079,7 @@ impl Store {
       && let Ok(task) = self.node_facts(session_id)?.task()
     {
       let state = task.task_state.clone();
-      self.cache_task_state_tail(session_id, identity, None, &state);
+      self.cache_folded_task_state(session_id, identity, &state)?;
       return Ok(state);
     }
 
@@ -1101,7 +1101,7 @@ impl Store {
       };
       if let Some(state) = sealed {
         // Recovery already folded this file. Use the same (inode, size, mtime) verdict before opening its tail again.
-        self.cache_task_state_tail(session_id, identity, None, &state);
+        self.cache_folded_task_state(session_id, identity, &state)?;
         return Ok(state);
       }
     }

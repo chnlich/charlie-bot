@@ -93,6 +93,20 @@ impl Store {
     Ok(Some(appended.unwrap_or_else(|| prior.state.clone())))
   }
 
+  /// Cache a verdict that a fold in memory gave, with the archive digest. Without the digest the next append would
+  /// walk the whole history instead of the appended bytes.
+  pub(crate) fn cache_folded_task_state(
+    &self,
+    session_id: &str,
+    identity: Option<FileIdentity>,
+    state: &TaskState,
+  ) -> StoreResult<()> {
+    let archive_digest =
+      incremental_tail_enabled().then(|| self.archive_digest(session_id)).transpose()?;
+    self.cache_task_state_tail(session_id, identity, archive_digest, state);
+    Ok(())
+  }
+
   /// Cache the verdict of the history at `identity`, with the archive digest it was read under when one was read.
   pub(crate) fn cache_task_state_tail(
     &self,
@@ -398,6 +412,24 @@ mod tests {
     append(&store, &bare, json!({"type": "user", "content": "live"})).await;
     assert_eq!(store.task_state(&bare).unwrap(), "open");
     assert_eq!(store.task_state_fast(&bare).unwrap(), "open");
+  }
+
+  #[tokio::test]
+  async fn a_verdict_folded_in_memory_still_scans_only_the_appended_bytes() {
+    let home = tempfile::tempdir().unwrap();
+    let store = make_store(home.path());
+    let node = create_node(&store, "tail-folded", None, TaskProfile::Manager).await.id;
+    append(&store, &node, json!({"type": "user", "content": "old"})).await;
+    store.load_chat_events_shared_sync(&node).unwrap();
+    assert_eq!(store.task_state_for_tree_index(&node).unwrap(), "open");
+    store.clear_chat_events_cache(&node);
+    append(&store, &node, json!({"type": "user", "content": "new"})).await;
+    store.clear_chat_events_cache(&node);
+    let walks = store.task_state_tail_read_count();
+
+    assert_eq!(store.task_state_for_tree_index(&node).unwrap(), "open");
+
+    assert_eq!(store.task_state_tail_read_count(), walks, "no walk of the whole history");
   }
 
   /// Recovery seals the descendant's exact state before the parent status read, so its archived history stays closed.

@@ -109,14 +109,52 @@ impl Store {
         }
       }
     }
-    let states = parallel_walk::map_until_around(&ids, &|| false, &|work| work(), |id| {
-      self.task_state_for_tree_index(id)
-    })
-    .expect("the no-stop state read completes");
+    let states = parallel_walk::map_repeated(&ids, |id| self.task_state_for_tree_index(id));
     ids
       .into_iter()
       .zip(states)
       .filter_map(|(id, state)| state.ok().map(|state| (id.to_string(), state)))
       .collect()
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use serde_json::json;
+
+  use crate::Store;
+  use crate::metadata::TaskProfile;
+  use crate::task_tree::tests::{append, create_node, make_store};
+
+  /// The open descendants' ids and their stored unread flags.
+  fn open_of(store: &Store, session_id: &str) -> Vec<(String, bool)> {
+    let open = store.status_subtree(session_id).unwrap().1;
+    open.into_iter().map(|meta| (meta.id, meta.has_unread)).collect()
+  }
+
+  #[tokio::test]
+  async fn repeated_status_reads_see_later_changes() {
+    let home = tempfile::tempdir().unwrap();
+    let store = make_store(home.path());
+    let root = create_node(&store, "subtree-root", None, TaskProfile::Manager).await.id;
+    let child = create_node(&store, "subtree-child", Some(&root), TaskProfile::Manager).await.id;
+    assert_eq!(open_of(&store, &root), vec![(child.clone(), false)]);
+
+    store.mark_unread(&child).await.unwrap();
+    let grandchild =
+      create_node(&store, "subtree-grandchild", Some(&child), TaskProfile::Manager).await.id;
+    assert_eq!(open_of(&store, &root), vec![(child.clone(), true), (grandchild.clone(), false)]);
+
+    append(&store, &child, json!({"type": "task_closed", "outcome": "completed"})).await;
+    assert_eq!(open_of(&store, &root), Vec::new());
+    let closed = store.status_subtree(&grandchild).unwrap().2.map(|meta| meta.id);
+    assert_eq!(closed.as_deref(), Some(child.as_str()), "the closed ancestor archives it");
+
+    append(&store, &child, json!({"type": "task_reopened"})).await;
+    assert_eq!(open_of(&store, &root).len(), 2);
+    assert!(store.status_subtree(&grandchild).unwrap().2.is_none());
+    let other = make_store(home.path());
+    append(&other, &child, json!({"type": "task_closed", "outcome": "completed"})).await;
+    assert!(open_of(&store, &root).is_empty());
   }
 }

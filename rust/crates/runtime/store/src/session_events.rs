@@ -13,6 +13,7 @@ use crate::aggregator_hold;
 use crate::chat_event_type::UnnamedPass;
 use crate::control::ControlGuard;
 use crate::event_types::ChatEvent;
+use crate::live_load::LoadedHistory;
 use crate::lock::lock;
 use crate::metadata::{HAS_UNREAD, SessionMetadata, UtcDateTime};
 use crate::streaming::{self, SocketHandle, Subscription};
@@ -349,7 +350,8 @@ impl Store {
         return Ok(aggregator);
       }
       // The full history read runs through the async store call.
-      let (events, indices) = self.load_chat_events_shared_async(session_id).await?;
+      let LoadedHistory { events, indices, .. } =
+        self.load_chat_events_shared_async(session_id).await?;
       let archive_offset = self.read_archive_offset(session_id)?;
       let mut aggregator = self.new_message_aggregator(archive_offset, false);
       // One pass covers the whole history load, so each unnamed stored name is logged once for the load.
@@ -359,16 +361,8 @@ impl Store {
       while start < events.len() {
         let end = (start + AGGREGATOR_INIT_SLICE_EVENTS).min(events.len());
         off_worker(|| -> StoreResult<()> {
-          for (local, event) in events[start..end].iter().enumerate() {
-            // Cached events carry no stamp; the parallel index vec names each event's absolute index, which the
-            // feed reads back out of the value form.
-            let mut value = event.to_value();
-            let index =
-              *indices.get(start + local).expect("the index vec runs parallel to the events");
-            if let Some(object) = value.as_object_mut() {
-              object.insert(event_types::EVENT_INDEX.to_string(), Value::from(index));
-            }
-            aggregator.feed_in_pass(&value, &mut unnamed)?;
+          for (event, index) in events[start..end].iter().zip(&indices[start..end]) {
+            aggregator.feed_in_pass(&event.to_value(), *index, &mut unnamed)?;
           }
           Ok(())
         })?;
@@ -444,21 +438,12 @@ impl Store {
     let (meta, cleared_unread) = {
       let _guard = self.lock_for(session_id).await;
       let Some(mut meta) = self.read_metadata_fresh(session_id)? else { return Ok(None) };
-      let cleared_unread = meta.has_unread;
-      let mut changed = false;
-      if cleared_unread {
-        meta.has_unread = false;
-        changed = true;
-      }
-      if let Some(seq) = seen_seq
-        && meta.last_seen_seq.is_none_or(|stored| seq > stored)
-      {
-        meta.last_seen_seq = Some(seq);
-        changed = true;
-      }
-      if !changed {
+      let cleared_unread = std::mem::take(&mut meta.has_unread);
+      let newest_seen = meta.last_seen_seq.max(seen_seq);
+      if !cleared_unread && newest_seen == meta.last_seen_seq {
         return Ok(Some(meta));
       }
+      meta.last_seen_seq = newest_seen;
       self.save_metadata_locked(&mut meta, false)?;
       self.invalidate_tree_index_session(session_id);
       (self.read_metadata_fresh(session_id)?, cleared_unread)

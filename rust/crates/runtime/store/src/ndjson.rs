@@ -103,7 +103,7 @@ fn indexed_split_lines(
   bytes: &[u8],
   should_stop: &mut impl FnMut() -> bool,
   sizes: &SplitSizes,
-) -> Option<(Vec<(usize, CompactValue)>, usize)> {
+) -> Option<IndexedLines> {
   let runs = line_runs(bytes, sizes);
   let stopped = AtomicBool::new(false);
   let parts = std::thread::scope(|scope| {
@@ -140,34 +140,27 @@ fn indexed_split_lines(
 }
 
 /// Every `\n`-bounded line of `bytes` plus the final fragment, each parsed event paired with its line index,
-/// and the count of physical lines, checking `should_stop` before each line and once after the last, as
-/// `parse_mapped_lines` does. `None` marks a cancelled read. A blank or malformed line counts and yields no pair.
+/// and the count of physical lines, checking `should_stop` before each line and once after the last. `None`
+/// marks a cancelled read. A blank or malformed line counts and yields no pair. The lines share one [`ParseKeys`], so
+/// parses of different files run in parallel.
 fn indexed_mapped_lines(
   bytes: &[u8],
   should_stop: &mut impl FnMut() -> bool,
-) -> Option<(Vec<(usize, CompactValue)>, usize)> {
+) -> Option<IndexedLines> {
   let keys = ParseKeys::default();
   let mut events = Vec::new();
-  let mut lines = 0usize;
+  let mut lines = 0;
   let mut start = 0;
-  for boundary in memchr_iter(b'\n', bytes) {
+  while start < bytes.len() {
     if should_stop() {
       return None;
     }
-    if let Some(event) = parse_file_line(&bytes[start..boundary], &keys) {
+    let end = memchr::memchr(b'\n', &bytes[start..]).map_or(bytes.len(), |offset| start + offset);
+    if let Some(event) = parse_file_line(&bytes[start..end], &keys) {
       events.push((lines, event));
     }
     lines += 1;
-    start = boundary + 1;
-  }
-  if start < bytes.len() {
-    if should_stop() {
-      return None;
-    }
-    if let Some(event) = parse_file_line(&bytes[start..], &keys) {
-      events.push((lines, event));
-    }
-    lines += 1;
+    start = end + 1;
   }
   if should_stop() {
     return None;
@@ -198,7 +191,11 @@ pub(crate) fn read_file_compact_sized_until(
     Some(map) => map,
     None => return Ok((Some(Vec::new()), 0)),
   };
-  Ok((parse_mapped_lines(&map, should_stop), map.len() as u64))
+  let parsed = indexed_mapped_lines(&map, should_stop);
+  Ok((
+    parsed.map(|(events, _)| events.into_iter().map(|(_, event)| event).collect()),
+    map.len() as u64,
+  ))
 }
 
 /// Read every physical line of `path` through `line`, including a final line without `\n`. A line that `line` answers
@@ -319,35 +316,6 @@ fn lines_of(
 /// a missing log and a log with no bytes.
 pub(crate) fn map_log(path: &Path) -> StoreResult<Option<FileBytes>> {
   run_logs::read_bytes(path).map_err(|error| crate::path_error(path, error))
-}
-
-/// Parse every `\n`-bounded slice plus the final fragment, checking `should_stop` before each parse and once
-/// after the last one, which is the check order `BufReader::split` had. A blank or malformed line skips.
-/// `None` marks a cancelled read. The lines share one [`ParseKeys`], so parses of different files run in parallel.
-fn parse_mapped_lines(
-  bytes: &[u8],
-  should_stop: &mut impl FnMut() -> bool,
-) -> Option<Vec<CompactValue>> {
-  let keys = ParseKeys::default();
-  let mut events = Vec::new();
-  let mut start = 0;
-  for boundary in memchr_iter(b'\n', bytes) {
-    if should_stop() {
-      return None;
-    }
-    events.extend(parse_file_line(&bytes[start..boundary], &keys));
-    start = boundary + 1;
-  }
-  if start < bytes.len() {
-    if should_stop() {
-      return None;
-    }
-    events.extend(parse_file_line(&bytes[start..], &keys));
-  }
-  if should_stop() {
-    return None;
-  }
-  Some(events)
 }
 
 /// One event as an NDJSON line: its JSON with non-ASCII kept as is, and the newline.

@@ -289,6 +289,16 @@ impl Store {
     }
   }
 
+  /// Read a live event file into the shared cache from Tokio's blocking pool.
+  #[track_caller]
+  pub(crate) fn load_chat_events_shared_async<'a>(
+    &'a self,
+    session_id: &'a str,
+  ) -> impl Future<Output = StoreResult<LoadedHistory>> + Send + 'a {
+    // Taken here: `#[track_caller]` does not reach into the future below.
+    self.load_history(session_id, Location::caller())
+  }
+
   /// The session's history from the cache, or from a load on Tokio's blocking pool.
   pub(crate) async fn load_history(
     &self,

@@ -176,17 +176,8 @@ function pendingOlderSeek() {
   return seek;
 }
 
-// The page size a pending seek asks for at `cursor`: its limitFor names the
-// events (or transcript messages) still missing between the cursor and the
-// target, clamped to one bounded page. Anything unusable falls back to the
-// ordinary page — a bad ask must not stall the seek the way a bad cursor
-// would.
-function olderSeekLimit(seek, cursor) {
-  const wanted = seek.limitFor(cursor);
-  if (!Number.isFinite(wanted)) return OLDER_PAGE_LIMIT;
-  return Math.min(Math.max(Math.floor(wanted), 1), OLDER_SEEK_PAGE_MAX);
-}
-
+// `limitFor(cursor)`, when given, names the events (or transcript messages) still missing between the cursor and the
+// target, which sizes the seek's pages.
 function seekOlderUntil(container, isLoaded, settle, limitFor) {
   viewState.olderSeek = {
     sessionId: SESSION_ID, generation: viewState.switchGeneration, isLoaded, settle, limitFor
@@ -201,16 +192,9 @@ function seekOlderUntil(container, isLoaded, settle, limitFor) {
 // whose spec is still 'seek'; pending() answers the live seek so a draft
 // link's seek and a projection never race — whichever holds the slot wins, and
 // the loser re-arms on its next pass. A harness that loads this file without
-// the turn engine registers nothing; the engine's seek check already answers
-// for a missing module.
-if (typeof Chat.registerOlderSeek === 'function') {
-  Chat.registerOlderSeek({
-    pending: () => pendingOlderSeek() !== null,
-    seek: (container, isLoaded, settle, limitFor) => {
-      if (pendingOlderSeek()) return;
-      seekOlderUntil(container, isLoaded, settle, limitFor);
-    },
-  });
+// the turn engine registers nothing.
+if (Chat.registerOlderSeek) {
+  Chat.registerOlderSeek({pending: () => pendingOlderSeek() !== null, seek: seekOlderUntil});
 }
 
 // `isContinuation` marks a call that continues a chain. Any other call (a user
@@ -244,8 +228,8 @@ async function loadOlderIfNeeded(container, isContinuation, fillLimit) {
   ensureSentinel(container, 'loading');
   // A seek's page covers the gap its limitFor names; a fill's page has the fill's size; every other page is 40.
   const seek = pendingOlderSeek();
-  const limit = seek && typeof seek.limitFor === 'function'
-    ? olderSeekLimit(seek, viewState.sessionOlderBeforeCursor)
+  const limit = seek && seek.limitFor
+    ? Math.min(Math.max(seek.limitFor(viewState.sessionOlderBeforeCursor), 1), OLDER_SEEK_PAGE_MAX)
     : (fillLimit || OLDER_PAGE_LIMIT);
   const url = '/api/sessions/' + SESSION_ID + '/events?before=' + viewState.sessionOlderBeforeCursor + '&limit=' + limit;
   const abortCtrl = new AbortController();
@@ -287,11 +271,7 @@ async function loadOlderIfNeeded(container, isContinuation, fillLimit) {
     if (stale()) return;
 
     viewState.sessionHasMore = !!data.has_more;
-    // The marker's "+" floor reads the same flag: an older page that just
-    // landed may hold rows the open's window could not see.
-    if (engine && typeof engine.setHasMoreOlder === 'function') {
-      engine.setHasMoreOlder(viewState.sessionHasMore);
-    }
+    if (engine) engine.setHasMoreOlder(viewState.sessionHasMore);
 
     const prevBeforeCursor = viewState.sessionOlderBeforeCursor;
     viewState.sessionOlderBeforeCursor = data.next_before;

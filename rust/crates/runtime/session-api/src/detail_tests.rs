@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use charliebot_artifacts::plans;
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_core::event_types::is_user_or_summon_message;
+use charliebot_core::event_types::{EVENT_INDEX, is_user_or_summon_message};
 use charliebot_core::test_support::{RecordedEvents, install_events};
 use charliebot_services::RuntimeHooks;
 
@@ -1523,6 +1523,16 @@ async fn a_web_session_bootstrap_carries_the_newest_for_you_rows_before_its_firs
   assert!(older.iter().all(for_you::is_for_you_row));
 }
 
+/// The bootstrap of `session_id` once a read has reported `position` as seen.
+async fn bootstrap_seen_to(
+  features: &Arc<FeatureContext>,
+  session_id: &str,
+  position: Option<u64>,
+) -> Value {
+  let meta = features.store.mark_read_seen(session_id, position).await.unwrap().unwrap();
+  build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(features), &meta).unwrap().value
+}
+
 /// The bootstrap's `new_since_seen_count` is the marker's exact count over the whole history: the
 /// events after the stored `last_seen_seq` whose render is one of the rows the unread dot counts —
 /// web replies, reply notices and the three error kinds — and the field is absent without a stored
@@ -1531,13 +1541,7 @@ async fn a_web_session_bootstrap_carries_the_newest_for_you_rows_before_its_firs
 async fn the_bootstrap_counts_the_rows_the_marker_counts_after_the_stored_position() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(
-    &features.store,
-    "new-since-count",
-    None,
-    TaskProfile::Manager,
-  )
-  .await;
+  let meta = create_node(&features.store, "new-since-count", None, TaskProfile::Manager).await;
   // `create_node` seeds index 0 with the task_created fact, which the count never counts.
   append_all(
     &features,
@@ -1554,30 +1558,16 @@ async fn the_bootstrap_counts_the_rows_the_marker_counts_after_the_stored_positi
       json!({"type": "user", "content": "q2"}),            // 9
     ],
   );
-  let payload =
-    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
-  assert!(payload.value.get("new_since_seen_count").is_none(), "no stored position, no count");
-
-  // A position before the log counts every counted row; the check event stays out.
-  features.store.mark_read_seen(&meta.id, Some(0)).await.unwrap();
-  let meta = features.store.read_metadata_fresh(&meta.id).unwrap().unwrap();
-  let payload =
-    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
-  assert_eq!(payload.value["new_since_seen_count"], json!(5));
-
-  // A position inside the counted rows counts only what follows it.
-  features.store.mark_read_seen(&meta.id, Some(4)).await.unwrap();
-  let meta = features.store.read_metadata_fresh(&meta.id).unwrap().unwrap();
-  let payload =
-    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
-  assert_eq!(payload.value["new_since_seen_count"], json!(3), "the three error rows follow 4");
-
-  // A position past the last counted row still answers: zero, not an absent field.
-  features.store.mark_read_seen(&meta.id, Some(8)).await.unwrap();
-  let meta = features.store.read_metadata_fresh(&meta.id).unwrap().unwrap();
-  let payload =
-    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
-  assert_eq!(payload.value["new_since_seen_count"], json!(0));
+  for (position, count) in
+    [(None, None), (Some(0), Some(5)), (Some(4), Some(3)), (Some(8), Some(0))]
+  {
+    let bootstrap = bootstrap_seen_to(&features, &meta.id, position).await;
+    assert_eq!(
+      bootstrap.get("new_since_seen_count"),
+      count.map(Value::from).as_ref(),
+      "a stored position of {position:?}"
+    );
+  }
 }
 
 /// The count spans the archived lines as well as the live log: a stored position inside the archive
@@ -1586,83 +1576,22 @@ async fn the_bootstrap_counts_the_rows_the_marker_counts_after_the_stored_positi
 async fn the_new_since_count_spans_the_archived_lines_and_the_live_log() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(
-    &features.store,
-    "new-since-archive",
-    None,
-    TaskProfile::Manager,
-  )
-  .await;
-  // `create_node` seeds the log with a task_created fact stamped at the wall clock, and the archive
-  // moves only the consecutive prefix before its cutoff, so the cutoff must sit past now for the old
-  // rows to move; the live rows append after the recycle instead.
-  let mut events = Vec::new();
-  for index in 0..4usize {
-    events.push(json!({
-      "type": "web_reply",
-      "content": format!("old {index}"),
-      "timestamp": format!("2025-01-0{}T00:00:00+00:00", index + 1),
-    }));
-  }
-  append_all(&features, &meta.id, events);
-  let archive = features
-    .store
-    .archive_events_before(&meta.id, UtcDateTime::parse("2099-01-01T00:00:00Z").unwrap())
-    .await
-    .unwrap();
+  let meta = create_node(&features.store, "new-since-archive", None, TaskProfile::Manager).await;
+  let reply = json!({"type": "web_reply", "content": "reply"});
+  let user = json!({"type": "user", "content": "question"});
+  append_all(&features, &meta.id, vec![reply.clone(), reply.clone(), reply.clone(), user.clone()]);
+  // The cutoff sits past now, so the archive takes every line the log holds.
+  let cutoff = UtcDateTime::parse("2099-01-01T00:00:00Z").unwrap();
+  let archive = features.store.archive_events_before(&meta.id, cutoff).await.unwrap();
   assert!(archive.is_some(), "the old events archived");
-  let mut events = Vec::new();
-  for index in 0..2usize {
-    events.push(json!({
-      "type": "web_reply",
-      "content": format!("new {index}"),
-      "timestamp": format!("2026-01-0{}T00:00:00+00:00", index + 1),
-    }));
-  }
-  append_all(&features, &meta.id, events);
-  // The archive holds indices 0-4 (the task_created fact and the four old rows) and the live log 5-6;
-  // a position of 2 counts the two old rows after it and the two live ones.
-  features.store.mark_read_seen(&meta.id, Some(2)).await.unwrap();
-  let meta = features.store.read_metadata_fresh(&meta.id).unwrap().unwrap();
-  assert_eq!(meta.archive_offset, 5, "the archive took the seeded and old events");
-  let payload =
-    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
-  assert_eq!(payload.value["new_since_seen_count"], json!(4));
-}
-
-/// A malformed live line consumes its physical index and parses to nothing, so the count still lands
-/// on the counted rows after the stored position — the index space never compacts around it.
-#[tokio::test]
-async fn the_new_since_count_numbers_physical_lines_past_a_malformed_live_line() {
-  let (_home, handles) = feature_context();
-  let features = Arc::clone(&handles.features);
-  let meta = crate::test_support::create_node(
-    &features.store,
-    "new-since-malformed",
-    None,
-    TaskProfile::Manager,
-  )
-  .await;
-  let path = features.store.chat_events_path(&meta.id);
-  std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-  std::fs::write(
-    &path,
-    concat!(
-      "{malformed line\n",
-      "{\"type\": \"web_reply\", \"content\": \"r\", \"id\": \"w1\", \"timestamp\": \"2026-01-01T00:00:00+00:00\"}\n",
-      "\n",
-      "{\"type\": \"user\", \"content\": \"q\", \"id\": \"u1\", \"timestamp\": \"2026-01-01T00:00:01+00:00\"}\n",
-      "{\"type\": \"error\", \"content\": \"boom\", \"id\": \"e1\", \"timestamp\": \"2026-01-01T00:00:02+00:00\"}\n",
-    ),
-  )
-  .unwrap();
-  // Physical indices: 0 malformed, 1 web_reply, 2 blank, 3 user, 4 error. A position of 1 counts the
-  // error at 4; a compacted index space would call the web_reply 0 and the error 2.
-  features.store.mark_read_seen(&meta.id, Some(1)).await.unwrap();
-  let meta = features.store.read_metadata_fresh(&meta.id).unwrap().unwrap();
-  let payload =
-    build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta).unwrap();
-  assert_eq!(payload.value["new_since_seen_count"], json!(1));
+  append_all(&features, &meta.id, vec![reply.clone(), reply, user]);
+  // The archive holds indices 0-4 (the task_created fact and the four old rows) and the live log 5-7;
+  // a position of 2 counts the old reply after it and the two live ones.
+  let bootstrap = bootstrap_seen_to(&features, &meta.id, Some(2)).await;
+  assert_eq!(bootstrap["new_since_seen_count"], json!(3));
+  let page = events_page_body(&features, &meta.id, "before=8&limit=40").await;
+  let rows = page["messages"].as_array().unwrap().iter().map(|row| row[EVENT_INDEX].clone());
+  assert_eq!(rows.collect::<Value>(), json!([4, 7]), "a row carries its global index");
 }
 
 /// The rows and the count number physical lines the same way in every window. A log of `lines` lines
@@ -1673,68 +1602,40 @@ async fn the_new_since_count_numbers_physical_lines_past_a_malformed_live_line()
 async fn the_rows_and_the_count_agree_on_physical_indices_in_every_window() {
   let (_home, handles) = feature_context();
   let features = Arc::clone(&handles.features);
-  let log_of = |lines: usize| -> String {
-    let mut body = String::from("{malformed line\n");
-    for index in 1..lines {
-      if index % 7 == 0 {
-        body.push('\n');
-      } else if index % 2 == 0 {
-        body.push_str(&format!(
-          "{{\"type\": \"web_reply\", \"content\": \"r{index}\", \"id\": \"w{index}\", \"timestamp\": \"2026-01-01T00:00:00+00:00\"}}\n"
-        ));
-      } else {
-        body.push_str(&format!(
-          "{{\"type\": \"user\", \"content\": \"u{index}\", \"id\": \"u{index}\", \"timestamp\": \"2026-01-01T00:00:00+00:00\"}}\n"
-        ));
-      }
-    }
-    body
-  };
-  // The counted rows after `after`: the web replies, which are the even physical indices past it.
-  let counted_after = |lines: usize, after: usize| -> u64 {
-    (after + 1..lines).filter(|index| index % 7 != 0 && index % 2 == 0).count() as u64
-  };
-  for (name, lines, positions) in [
-    ("new-since-window-long", 120usize, vec![10usize, 100]),
-    ("new-since-window-short", 9usize, vec![3usize]),
+  for (name, lines, position, lowest_row) in [
+    ("new-since-window-long", 120usize, 10usize, 2..120usize),
+    ("new-since-window-long-late", 120, 100, 2..120),
+    ("new-since-window-short", 9, 3, 1..2),
   ] {
-    for position in positions {
-      let meta =
-        crate::test_support::create_node(&features.store, name, None, TaskProfile::Manager).await;
-      let path = features.store.chat_events_path(&meta.id);
-      std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-      std::fs::write(&path, log_of(lines)).unwrap();
-      features.store.mark_read_seen(&meta.id, Some(position as u64)).await.unwrap();
-      let meta = features.store.read_metadata_fresh(&meta.id).unwrap().unwrap();
-      let payload =
-        build_bootstrap_payload(&features.store, &features.hooks, &cfg_of(&features), &meta)
-          .unwrap();
-      assert_eq!(
-        payload.value["new_since_seen_count"],
-        json!(counted_after(lines, position)),
-        "{name}: the count after position {position} spans the whole log"
-      );
-      let messages = payload.value["messages"].as_array().expect("the bootstrap carries messages");
-      let mut rows = 0usize;
-      let mut lowest = usize::MAX;
-      for message in messages {
-        let Some(content) = message["content"].as_str() else { continue };
-        let Some(digits) = content.strip_prefix(['r', 'u']) else { continue };
-        let Ok(physical) = digits.parse::<usize>() else { continue };
-        let index = message[charliebot_core::event_types::EVENT_INDEX]
-          .as_u64()
-          .unwrap_or_else(|| panic!("{name}: row {content} carries no event index"));
-        assert_eq!(index as usize, physical, "{name}: row {content} sits at its physical line");
-        rows += 1;
-        lowest = lowest.min(physical);
+    let mut log = String::from("{malformed line\n");
+    for index in 1..lines {
+      let kind = if index % 2 == 0 { "web_reply" } else { "user" };
+      if index % 7 != 0 {
+        log += &json!({"type": kind, "content": index.to_string(), "id": format!("e{index}")})
+          .to_string();
       }
-      assert!(rows > 0, "{name}: the window holds rows to place");
-      if lines > 100 {
-        assert!(lowest > 1, "{name}: the window leaves the malformed line out");
-      } else {
-        assert_eq!(lowest, 1, "{name}: the window keeps the first line after the malformed one");
-      }
+      log.push('\n');
     }
+    let meta = create_node(&features.store, name, None, TaskProfile::Manager).await;
+    fs::write(features.store.chat_events_path(&meta.id), log).unwrap();
+    let bootstrap = bootstrap_seen_to(&features, &meta.id, Some(position as u64)).await;
+    let counted = (position + 1..lines).filter(|index| index % 7 != 0 && index % 2 == 0).count();
+    assert_eq!(bootstrap["new_since_seen_count"], json!(counted), "{name}");
+    let rows: Vec<usize> = bootstrap["messages"]
+      .as_array()
+      .expect("the bootstrap carries messages")
+      .iter()
+      .map(|message| {
+        let physical = message["content"].as_str().unwrap().parse().unwrap();
+        assert_eq!(
+          message[EVENT_INDEX],
+          json!(physical),
+          "{name}: a row sits at its physical line"
+        );
+        physical
+      })
+      .collect();
+    assert!(lowest_row.contains(&rows[0]), "{name}: the window starts at line {}", rows[0]);
   }
 }
 

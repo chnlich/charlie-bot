@@ -233,12 +233,11 @@ async fn prepare_catchup(
     .await?;
     let total = events.len();
     let seen = catchup_pickups::seen_in(&events, cursor);
-    let mut frames = replay_events(&store, events, None, cursor, 0).await?;
+    let mut frames = replay_events(&store, events, |position| position, cursor).await?;
     frames.extend(catchup_pickups::missed(&store, &session_id, seen).await?);
     return Ok(Catchup { frames, total });
   }
 
-  let event_index_offset = meta.as_ref().map_or(0, |meta| meta.archive_offset.max(0) as usize);
   let count_store = Arc::clone(&store);
   let count_session_id = session_id.clone();
   let event_count =
@@ -262,7 +261,7 @@ async fn prepare_catchup(
       window_catchup::load_window(&store, &session_id, cursor, count).await?
   {
     let mut frames =
-      replay_events(&store, Arc::new(events), Some(&indices), cursor, event_index_offset).await?;
+      replay_events(&store, Arc::new(events), |position| indices[position], cursor).await?;
     frames.extend(catchup_pickups::missed(&store, &session_id, seen).await?);
     return Ok(Catchup { frames, total: count });
   }
@@ -274,8 +273,7 @@ async fn prepare_catchup(
   })
   .await?;
   // The frames are built from this snapshot, so its stamped extent is the replay's end: physical lines, gaps included.
-  let mut frames =
-    replay_events(&store, events, Some(indices.as_slice()), cursor, event_index_offset).await?;
+  let mut frames = replay_events(&store, events, |position| indices[position], cursor).await?;
   frames.extend(catchup_pickups::missed(&store, &session_id, seen).await?);
   Ok(Catchup { frames, total })
 }
@@ -297,24 +295,20 @@ impl CatchupEvent for SharedChatEvent {
   }
 }
 
+/// The catch-up frames of `events` from `cursor` on. `index_of` names the global index of the event at a position.
 async fn replay_events<E: CatchupEvent + Send + Sync>(
   store: &Store,
   events: Arc<Vec<E>>,
-  indices: Option<&[usize]>,
+  index_of: impl Fn(usize) -> usize,
   cursor: i128,
-  event_index_offset: usize,
 ) -> StoreResult<Vec<Value>> {
   // The replay sends no stream frames. The draft it ends with goes out as one frame, and a page replaces its
   // own draft with it. A page that joins mid-reply therefore renders the text it missed.
-  let mut walk = CatchupWalk::new(
-    store.new_message_aggregator(event_index_offset, false),
-    cursor,
-    event_index_offset,
-  );
+  let mut walk = CatchupWalk::new(store.new_message_aggregator(0, false), cursor);
   let slice_starts = (0..events.len()).step_by(CATCHUP_SLICE_EVENTS);
   for start in slice_starts {
     let end = (start + CATCHUP_SLICE_EVENTS).min(events.len());
-    walk.feed_slice(events.as_slice(), indices, start, end)?;
+    walk.feed_slice(events.as_slice(), &index_of, start, end)?;
     tokio::task::yield_now().await;
   }
   Ok(walk.finish())
@@ -323,36 +317,25 @@ async fn replay_events<E: CatchupEvent + Send + Sync>(
 struct CatchupWalk {
   aggregator: MessageAggregator,
   cursor: i128,
-  event_index_offset: usize,
   frames: Vec<Value>,
 }
 
 impl CatchupWalk {
-  fn new(aggregator: MessageAggregator, cursor: i128, event_index_offset: usize) -> Self {
-    Self { aggregator, cursor, event_index_offset, frames: Vec::new() }
+  fn new(aggregator: MessageAggregator, cursor: i128) -> Self {
+    Self { aggregator, cursor, frames: Vec::new() }
   }
 
   fn feed_slice<E: CatchupEvent>(
     &mut self,
     events: &[E],
-    indices: Option<&[usize]>,
+    index_of: impl Fn(usize) -> usize,
     start: usize,
     end: usize,
   ) -> StoreResult<()> {
     let indexed_window = events.iter().enumerate().take(end).skip(start);
-    for (index, event) in indexed_window {
+    for (position, event) in indexed_window {
       let event = event.event();
-      // A stamped event's index is its absolute place in the log; the cache's parallel index vec names an
-      // unstamped one's. The worker transcript's events carry neither, and number by their dense position.
-      let global_index = event
-        .get(event_types::EVENT_INDEX)
-        .and_then(|index| index.as_u64())
-        .map(|index| index as usize)
-        .or_else(|| {
-          indices
-            .map(|indices| *indices.get(index).expect("the index vec runs parallel to the events"))
-        })
-        .unwrap_or(self.event_index_offset + index);
+      let global_index = index_of(position);
       let deltas = self.aggregator.feed_at_absolute(&event, global_index)?;
       if (global_index as i128) < self.cursor {
         continue;
@@ -939,7 +922,8 @@ pub(super) mod tests {
     .into_iter()
     .map(|event| SharedChatEvent::new(charliebot_store::ChatEvent::from_value(&event)))
     .collect();
-    let frames = replay_events(&features.store, Arc::new(events), None, 0, 0).await.unwrap();
+    let frames =
+      replay_events(&features.store, Arc::new(events), |position| position, 0).await.unwrap();
     assert_eq!(frames.len(), 1);
     assert_eq!(frames[0]["type"], "stream");
     assert_eq!(frames[0]["reset"], true);
@@ -1009,7 +993,7 @@ pub(super) mod tests {
       .map(|event| SharedChatEvent::new(charliebot_store::ChatEvent::from_value(event)))
       .collect();
     let catchup_frames =
-      replay_events(&features.store, Arc::new(events), None, 0, 0).await.unwrap();
+      replay_events(&features.store, Arc::new(events), |position| position, 0).await.unwrap();
 
     assert_eq!(rendered_turns(&live_frames), (vec!["first ".to_string()], "second".to_string()));
     assert_eq!(rendered_turns(&live_frames), rendered_turns(&catchup_frames));
@@ -1041,7 +1025,7 @@ pub(super) mod tests {
       .map(|event| SharedChatEvent::new(charliebot_store::ChatEvent::from_value(event)))
       .collect();
     let catchup_frames =
-      replay_events(&features.store, Arc::new(events), None, 0, 0).await.unwrap();
+      replay_events(&features.store, Arc::new(events), |position| position, 0).await.unwrap();
 
     let round_end = |frames: &[Value]| -> Vec<Value> {
       frames

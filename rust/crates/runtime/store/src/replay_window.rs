@@ -12,7 +12,7 @@ use std::panic::Location;
 use std::sync::Arc;
 
 use crate::aggregator::parent_tool_use_id;
-use crate::event_types::{ChatEvent, SharedChatEvent};
+use crate::event_types::{ChatEvent, SharedChatEvent, event_index_of};
 use crate::run_text::assistant_row_text;
 use crate::{Store, StoreResult};
 use charliebot_core::continued_text::continues_text;
@@ -38,7 +38,7 @@ impl Store {
   ) -> impl Future<Output = StoreResult<()>> + Send + 'a {
     // Taken here: `#[track_caller]` does not reach into the future below.
     let caller = Location::caller();
-    async move { self.load_chat_events_shared(session_id, caller).await.map(|_| ()) }
+    async move { self.load_history(session_id, caller).await.map(|_| ()) }
   }
 
   /// The events from a turn boundary below `cursor` to the log's end at `count`, or `None` when the caller replays the
@@ -67,9 +67,8 @@ impl Store {
           .drain(first..)
           .map(|mut event| {
             // The cached events are stored form, so the frames that pass a payload through carry no stamp.
-            let index = event_index(&event);
+            indices.push(event_index_of(&event));
             event.remove(event_types::EVENT_INDEX);
-            indices.push(index);
             Arc::new(event)
           })
           .collect();
@@ -84,19 +83,12 @@ impl Store {
   }
 }
 
-fn event_index(event: &ChatEvent) -> usize {
-  event
-    .field(event_types::EVENT_INDEX)
-    .and_then(EventFields::as_u64_field)
-    .expect("a range read stamps each event with its index") as usize
-}
-
 /// The position in `events` of the first event of the latest window that serves `cursor`.
 fn window_start(events: &[ChatEvent], cursor: usize) -> StoreResult<Option<usize>> {
   let mut turn_ends = 0;
   let mut has_text = false;
   let mut plan_after = false;
-  let below = events.partition_point(|event| event_index(event) < cursor);
+  let below = events.partition_point(|event| event_index_of(event) < cursor);
   for (position, event) in events[..below].iter().enumerate().rev() {
     if event.field(event_types::RETURNED_INPUT).is_some_and(is_truthy) {
       continue;

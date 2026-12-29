@@ -132,19 +132,20 @@ impl MessageAggregator {
     }
   }
 
-  /// Process one persisted event and return its message or stream frames.
+  /// Process one persisted event and return its message or stream frames. An event stamped with `event_index` feeds at
+  /// that absolute index; an unstamped one takes the fed position.
   pub fn feed<E: EventFields>(&mut self, event: &E) -> StoreResult<Vec<Value>> {
-    self.feed_in_pass(event, &mut UnnamedPass::new("MessageAggregator::feed"))
+    let index = stamped_event_index(event).unwrap_or(self.event_index_offset + self.processed);
+    self.feed_in_pass(event, index, &mut UnnamedPass::new("MessageAggregator::feed"))
   }
 
-  /// Process one persisted event within the replay pass `unnamed`, which counts the stored names that the pass meets.
-  /// An event stamped with `event_index` feeds at that absolute index; an unstamped one takes the fed position.
+  /// [`Self::feed_at_absolute`] within the replay pass `unnamed`, which counts the stored names that the pass meets.
   pub fn feed_in_pass<E: EventFields>(
     &mut self,
     event: &E,
+    index: usize,
     unnamed: &mut UnnamedPass,
   ) -> StoreResult<Vec<Value>> {
-    let index = stamped_event_index(event).unwrap_or(self.event_index_offset + self.processed);
     self.processed += 1;
     self.feed_at(event, index, unnamed)
   }
@@ -179,8 +180,7 @@ impl MessageAggregator {
     event: &E,
     index: usize,
   ) -> StoreResult<Vec<Value>> {
-    self.processed += 1;
-    self.feed_at(event, index, &mut UnnamedPass::new("MessageAggregator::feed_at_absolute"))
+    self.feed_in_pass(event, index, &mut UnnamedPass::new("MessageAggregator::feed_at_absolute"))
   }
 
   /// Return an independent copy that continues at the same event index.

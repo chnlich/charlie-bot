@@ -125,12 +125,10 @@ async fn mark_session_read(
       Err(response) => return *response,
     },
   };
-  let seen_seq = match query.get(SEEN_SEQ) {
+  let seen_seq = match query.get(SEEN_SEQ).map(|_| query.parse_int(SEEN_SEQ, None, Some(0), None)) {
     None => None,
-    Some(_) => match query.parse_int(SEEN_SEQ, None, Some(0), None) {
-      Ok(seq) => Some(seq as u64),
-      Err(response) => return *response,
-    },
+    Some(Ok(seq)) => Some(seq as u64),
+    Some(Err(response)) => return *response,
   };
   let before = match features.store.require_session(&session_id).await {
     Ok(meta) => meta,
@@ -479,17 +477,13 @@ mod tests {
     let (status, _) = send(&router, Method::POST, &read_with_dot("maybe"), None, None).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
-    // A read's seen_seq lands as the session's stored position, forward-only.
+    // A read's seen_seq lands as the session's stored position.
     let read_with_seq =
       |seen_seq: &str| format!("/api/sessions/{SESSION_ID}/read?seen_seq={seen_seq}");
     let (status, _) = send(&router, Method::POST, &read_with_seq("42"), None, None).await;
     assert_eq!(status, StatusCode::OK);
     let stored = features.store.read_metadata_fresh(SESSION_ID).unwrap().unwrap();
     assert_eq!(stored.last_seen_seq, Some(42));
-    let (status, _) = send(&router, Method::POST, &read_with_seq("9"), None, None).await;
-    assert_eq!(status, StatusCode::OK);
-    let stored = features.store.read_metadata_fresh(SESSION_ID).unwrap().unwrap();
-    assert_eq!(stored.last_seen_seq, Some(42), "a lower report keeps the position");
     let (status, _) = send(&router, Method::POST, &read_with_seq("-1"), None, None).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 

@@ -345,3 +345,12 @@ test('unswitched pagination still lands and applies its page and cursor', async 
   h.context.Sidebar.loadOlderIfNeeded(h.messages);
   assert.equal(h.fetchCalls.length, 2, 'has_more:false was applied — no further request');
 });
+
+test('a seek asks for its whole gap in one page, within the route\'s bounds', () => {
+  for (const [gap, limit] of [[300, 300], [0, 1], [1_000_000, 16_384]]) {
+    const h = buildHarness(alwaysPending);
+    h.context.renderSessionView(BOOTSTRAP['session-a']);
+    h.context.Sidebar.sessionViewParts.seekOlderUntil(h.messages, () => false, () => {}, () => gap);
+    assert.deepEqual(h.fetchCalls, [`/api/sessions/session-a/events?before=900&limit=${limit}`]);
+  }
+});

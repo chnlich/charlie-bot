@@ -18,7 +18,7 @@ use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::projection::{EVENT_COUNT_FIELD, PENDING_DRAFT_FIELD};
 use charliebot_store::{
   ChatEvent, CompactValue, SharedChatEvent, Store, StoreError, StoreResult, TaskTreeActivity,
-  path_error,
+  event_index_of, path_error,
 };
 use serde_json::{Map, Value};
 
@@ -100,16 +100,9 @@ pub fn build_bootstrap_payload(
       worker_summary = Some(transcript.summary.clone());
       let pending_draft = transcript.projection.pending_draft().cloned();
       let event_count = transcript.projection.event_count();
-      // The transcript's events are unstamped, so a message's `event_index` is its position here, and
-      // the stored position compares against positions the same way.
-      let new_since_seen_count = meta.last_seen_seq.map(|last_seen| {
-        transcript
-          .events
-          .iter()
-          .enumerate()
-          .filter(|&(index, event)| (index as u64) > last_seen && counts_as_new_since(event))
-          .count() as u64
-      });
+      // The transcript's events are unstamped, so a stored position is a position here.
+      let new_since_seen_count =
+        first_unseen(meta).map(|first| new_row_count(transcript.events.iter().skip(first)));
       let separators: Vec<usize> = messages
         .iter()
         .enumerate()
@@ -187,16 +180,15 @@ pub fn build_bootstrap_payload(
       });
       // The count reads the whole index space after the stored position, archived lines included, so an
       // open's marker never depends on which page of history its window happens to hold.
-      let new_since_seen_count = match meta.last_seen_seq {
-        Some(last_seen) => {
-          Some(new_since_seen_count(store, &meta.id, last_seen, archive_offset + total_count)?)
-        }
-        None => None,
-      };
+      let event_count = archive_offset + total_count;
+      let new_since_seen_count = first_unseen(meta)
+        .map(|first| store.load_chat_events_shared_range_sync(&meta.id, first, event_count))
+        .transpose()?
+        .map(|unseen| new_row_count(unseen.iter().map(|(_, event)| event)));
       (
         Tail::Events { events, start: oldest, messages },
         pending_draft,
-        archive_offset + total_count,
+        event_count,
         newest,
         new_since_seen_count,
       )
@@ -342,38 +334,29 @@ fn plan_failure(error: impl Display) -> StoreError {
   StoreError::Failure(format!("{error:#}"))
 }
 
-/// The "new since your last visit" marker's count over the event-index range `(last_seen, extent)`:
-/// the events whose render is one of the rows the unread dot counts. The range read stamps every
-/// event with its index and covers the archived lines as well as the live log, so the count is exact
-/// whatever page of history the bootstrap's message window holds.
-fn new_since_seen_count(
-  store: &Store,
-  session_id: &str,
-  last_seen: u64,
-  extent: usize,
-) -> StoreResult<u64> {
-  let start = usize::try_from(last_seen.saturating_add(1)).unwrap_or(usize::MAX);
-  if start >= extent {
-    return Ok(0);
-  }
-  let shared = store.load_chat_events_shared_range_sync(session_id, start, extent)?;
-  Ok(shared.events[shared.range.clone()].iter().filter(|&event| counts_as_new_since(event)).count()
-    as u64)
+/// The first event index after the session's stored `last_seen_seq`, or `None` without a stored position.
+fn first_unseen(meta: &SessionMetadata) -> Option<usize> {
+  let last_seen = usize::try_from(meta.last_seen_seq?).unwrap_or(usize::MAX);
+  Some(last_seen.saturating_add(1))
 }
 
-/// Whether an event renders one of the rows the marker counts: a web reply, a reply notice, or an
+/// How many of `events` render one of the rows the marker counts: a web reply, a reply notice, or an
 /// error row — one rendered row per event, the same set the page's `isNewRow` and the unread dot name.
-fn counts_as_new_since(event: &SharedChatEvent) -> bool {
-  matches!(
-    event.get("type").and_then(CompactValue::as_str),
-    Some(
-      event_types::WEB_REPLY
-        | event_types::WEB_REPLY_NOTICE
-        | event_types::ERROR
-        | event_types::ASSISTANT_ERROR
-        | event_types::RUN_ERROR
-    )
-  )
+fn new_row_count<'a>(events: impl Iterator<Item = &'a SharedChatEvent>) -> usize {
+  events
+    .filter(|event| {
+      matches!(
+        event.get("type").and_then(CompactValue::as_str),
+        Some(
+          event_types::WEB_REPLY
+            | event_types::WEB_REPLY_NOTICE
+            | event_types::ERROR
+            | event_types::ASSISTANT_ERROR
+            | event_types::RUN_ERROR
+        )
+      )
+    })
+    .count()
 }
 
 /// The next tail read after one that folded `read` events to `messages` messages. It holds the events the message
@@ -421,12 +404,6 @@ impl NewestTurn {
       .unwrap_or(0);
     NewestTurn { start, last_row }
   }
-}
-
-/// The global index a tail event's stamp names. Every tail and range read stamps its events, so a
-/// missing stamp is a defect the trim must not paper over.
-fn event_index_of(event: &ChatEvent) -> usize {
-  event[event_types::EVENT_INDEX].as_u64().expect("a tail event carries its index") as usize
 }
 
 /// The first event of the turn after the separator at `index`. The run's `run_finished` closes the run behind its

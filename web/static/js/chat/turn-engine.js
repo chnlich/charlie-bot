@@ -193,22 +193,13 @@
       // The first For-you row this view paints calls the mount's onForYouFirstRow once; null when no caller asks.
       this.onForYouFirstRow = null;
       this.forYouFirstRowReported = false;
-      // The "new since your last visit" marker's inputs, fixed at mount: the
-      // stored position the bootstrap delivered (null draws no marker), the
-      // server's exact count of new rows after it, the index the open left
-      // next (rows at or past it arrived after the open), and whether older
-      // pages remain unloaded. The open's own read may advance the stored
-      // position mid-visit; the marker keeps drawing against this mount's value.
-      this.newSinceSeq = null;
-      this.newSinceCount = null;
-      this.newSinceOpenEnd = null;
-      this.newSinceVisitFrom = null;
-      this.hasMoreOlder = false;
-      // The marker's two cached nodes. syncForYouChildren and the Everything
-      // projection re-place them on every pass; a spec of 'none' removes them.
-      this.newSinceDivider = null;
-      this.newSinceLine = null;
-      this.newSinceSpecKey = null;
+      // The "new since your last visit" marker's inputs, the open's record that
+      // mount reads (chat/new-since.js noteOpen). The open's own read may advance
+      // the stored position mid-visit; the marker keeps drawing against the record.
+      this.newSince = null;
+      // The marker's cached node. syncForYouChildren and the Everything projection
+      // re-place it on every pass; a spec of 'none' removes it.
+      this.newSinceMarker = null;
       // The open's scroll-to-divider stays armed until the reader's own scroll
       // takes over: each projection re-applies it so the marker rests at the
       // top edge once the window's real heights land, not the estimates.

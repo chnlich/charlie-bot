@@ -40,13 +40,12 @@ pub(super) async fn answer(
   features: Arc<FeatureContext>,
   session_id: String,
   worker: bool,
-  archive_offset: usize,
   before: i64,
   limit: usize,
 ) -> Response {
   let before = usize::try_from(before.max(0)).unwrap_or(usize::MAX);
   let body = match blocking_store(move || {
-    selected_answer(&features.store, &session_id, worker, archive_offset, before, limit)
+    selected_answer(&features.store, &session_id, worker, before, limit)
   })
   .await
   {
@@ -60,7 +59,6 @@ fn selected_answer(
   store: &Store,
   session_id: &str,
   worker: bool,
-  archive_offset: usize,
   before: usize,
   limit: usize,
 ) -> StoreResult<Bytes> {
@@ -72,11 +70,9 @@ fn selected_answer(
       Ok((kept, next_before, has_more))
     })?
   } else {
-    let live_events = store.dialog_live_event_count(session_id)?;
+    let event_count = store.get_chat_event_count_sync(session_id)?;
     walk_selected(before, FROM_USER_ANSWER_MAX_BYTES, |cursor| {
-      let (messages, next_before, has_more) =
-        dialog_page(store, session_id, archive_offset, live_events, cursor, limit)?;
-      Ok((messages, next_before, has_more))
+      dialog_page(store, session_id, cursor.min(event_count), limit)
     })?
   };
   mark_pickups(store, session_id, &mut answer.messages)?;
@@ -101,23 +97,17 @@ fn mark_pickups(store: &Store, session_id: &str, messages: &mut [Vec<u8>]) -> St
   Ok(())
 }
 
-/// The dialog's messages of the page that ends at or before `before`, with the page's first index and whether older
+/// The dialog's messages of the page that ends at `end`, with the page's first index and whether older
 /// history remains. The page reads the cached events without copying them, and renders only the events a dialog shows.
 fn dialog_page(
   store: &Store,
   session_id: &str,
-  archive_offset: usize,
-  live_events: usize,
-  before: usize,
+  end: usize,
   limit: usize,
 ) -> StoreResult<(Vec<Value>, usize, bool)> {
-  let end = before.min(archive_offset + live_events);
   let start = end.saturating_sub(limit);
-  let range = store.load_chat_events_shared_range_sync(session_id, start, end)?;
-  // The window's events feed the dialog projection in the global index space; a cached range's stored-form
-  // events get their stamps back from the parallel index vec, a fresh range's already carry them.
-  let window = store.stamped_shared_window(&range);
-  let messages = store.dialog_messages_at(&window, start, is_user_or_summon_message)?;
+  let window = store.load_chat_events_shared_range_sync(session_id, start, end)?;
+  let messages = store.dialog_messages_at(&window, is_user_or_summon_message)?;
   Ok((messages, start, start > 0))
 }
 
@@ -267,10 +257,10 @@ mod tests {
   fn every_window_of_the_log_keeps_the_dialog_messages_a_full_read_keeps() {
     let (_home, handles) = crate::test_support::feature_context();
     let store = &handles.features.store;
-    let log = mixed_log();
+    let log: Vec<(usize, ChatEvent)> = mixed_log().into_iter().enumerate().collect();
     // The whole log keeps the messages in the projected order: a message inside a run comes after the run's master_done.
     let whole =
-      store.dialog_messages_at(&log, 0, is_user_or_summon_message).expect("the whole log renders");
+      store.dialog_messages_at(&log, is_user_or_summon_message).expect("the whole log renders");
     let contents: Vec<&str> =
       whole.iter().map(|message| message["content"].as_str().unwrap()).collect();
     assert_eq!(
@@ -288,14 +278,15 @@ mod tests {
     for start in 0..log.len() {
       for end in start + 1..=log.len() {
         let page = &log[start..end];
+        let events: Vec<ChatEvent> = page.iter().map(|(_, event)| event.clone()).collect();
         let full: Vec<Value> = store
-          .events_to_messages_at(page, start)
+          .events_to_messages_at(&events, start)
           .expect("a full read of the page renders")
           .into_iter()
           .filter(is_user_or_summon_message)
           .collect();
         let kept = store
-          .dialog_messages_at(page, start, is_user_or_summon_message)
+          .dialog_messages_at(page, is_user_or_summon_message)
           .expect("the dialog page renders");
         assert_eq!(kept, full, "the window {start}..{end} keeps the messages of a full read");
       }

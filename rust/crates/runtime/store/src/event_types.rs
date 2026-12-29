@@ -21,6 +21,12 @@ pub type ChatEvent = CompactValue;
 /// A reference counted parsed event shared by the live cache and task facts.
 pub type SharedChatEvent = Arc<ChatEvent>;
 
+/// The global index that a range or tail read stamped on `event`.
+pub fn event_index_of(event: &ChatEvent) -> usize {
+  let index = event.get(charliebot_core::event_types::EVENT_INDEX).and_then(CompactValue::as_u64);
+  index.expect("a range or tail read stamps each event with its index") as usize
+}
+
 /// The event as its log line stores it, without the read-time `event_index` stamp an append's returned event
 /// carries. Test comparisons against stored history read events through this form.
 #[cfg(test)]

@@ -64,8 +64,8 @@ mod tests {
   use charliebot_store::metadata::TaskProfile;
   use serde_json::json;
 
+  use super::super::prepare_catchup;
   use super::super::tests::{test_context, write_session};
-  use super::super::{prepare_catchup, replay_events};
 
   #[tokio::test]
   async fn a_cold_catchup_window_sends_the_frames_of_a_whole_log_replay() {
@@ -104,32 +104,30 @@ mod tests {
     for event in events {
       features.store.append_chat_event("windowed", event).await.expect("append event");
     }
+    // A malformed first line takes an index and no event, so an event's place in a window is not its index.
+    let log = features.store.chat_events_path("windowed");
+    let lines = std::fs::read_to_string(&log).unwrap();
+    std::fs::write(&log, format!("{{malformed line\n{lines}")).unwrap();
+    features.store.clear_chat_events_cache("windowed");
     let meta = features.store.get_session("windowed").await.unwrap();
+    let frames = async |cursor: usize| {
+      let store = Arc::clone(&features.store);
+      prepare_catchup(store, "windowed".to_string(), cursor as i128, meta.clone())
+        .await
+        .unwrap()
+        .frames
+    };
     let count = features.store.get_chat_event_count_sync("windowed").unwrap();
     let mut windowed = 0;
     for cursor in 0..count {
       features.store.clear_chat_events_cache("windowed");
-      let Some((events, indices)) =
-        features.store.cold_replay_window("windowed", cursor, count).unwrap()
-      else {
+      if features.store.cold_replay_window("windowed", cursor, count).unwrap().is_none() {
         continue;
-      };
+      }
       windowed += 1;
-      assert!(events.len() < count);
-      let cold =
-        replay_events(&features.store, Arc::new(events), Some(&indices), cursor as i128, 0)
-          .await
-          .unwrap();
+      let cold = frames(cursor).await;
       features.store.load_chat_events_shared_with_extent_sync("windowed").unwrap();
-      let whole = prepare_catchup(
-        Arc::clone(&features.store),
-        "windowed".to_string(),
-        cursor as i128,
-        meta.clone(),
-      )
-      .await
-      .unwrap();
-      assert_eq!(cold, whole.frames, "cursor {cursor}");
+      assert_eq!(cold, frames(cursor).await, "cursor {cursor}");
     }
     assert!(windowed > count / 3, "{windowed} of {count} cursors replayed a window");
   }

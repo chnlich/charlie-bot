@@ -311,24 +311,16 @@ async fn mark_read_seen_stores_the_position_and_broadcasts_only_the_flag_flip() 
   assert_eq!(meta.last_seen_seq, Some(57));
   assert!(drain_frames(&mut subscription).await.is_empty());
 
+  // A read that reports no position, such as another session's stale owed read, keeps the stored one.
+  store.mark_unread("synthetic").await.unwrap();
+  let meta = store.mark_read("synthetic").await.unwrap().unwrap();
+  assert!(!meta.has_unread);
+  assert_eq!(meta.last_seen_seq, Some(57));
+
   // The stored position survives a reload of the metadata file.
   let reopened = open_test_store(_home.path(), Arc::new(EmptyRuntimeEventHooks)).unwrap();
   let meta = reopened.get_session("synthetic").await.unwrap().unwrap();
   assert_eq!(meta.last_seen_seq, Some(57));
-}
-
-#[tokio::test]
-async fn mark_read_without_a_position_keeps_the_stored_one() {
-  let (_home, store) = make_test_store();
-  write_test_session(&store, "synthetic");
-  store.mark_unread("synthetic").await.unwrap();
-  store.mark_read_seen("synthetic", Some(42)).await.unwrap();
-
-  // A read from a page that reported no position — a legacy render, or another
-  // session's stale owed read — clears the flag without touching the position.
-  let meta = store.mark_read("synthetic").await.unwrap().unwrap();
-  assert!(!meta.has_unread);
-  assert_eq!(meta.last_seen_seq, Some(42));
 }
 
 #[test]
@@ -353,7 +345,7 @@ fn construction_supplies_feature_renderers_to_message_helpers() {
 async fn projection_advances_immutably_and_runtime_drop_bumps_the_epoch() {
   let (_home, store) = make_test_store();
   store.append_chat_event("synthetic", json!({"type": "user", "content": "first"})).await.unwrap();
-  let live = store.load_chat_events_shared_indexed_sync("synthetic").unwrap().0;
+  let live = store.load_chat_events_shared_sync("synthetic").unwrap();
   let first = store.build_message_projection(live.as_slice(), 0).unwrap();
   assert_eq!(first.event_count(), 1);
 
@@ -364,7 +356,7 @@ async fn projection_advances_immutably_and_runtime_drop_bumps_the_epoch() {
     )
     .await
     .unwrap();
-  let live = store.load_chat_events_shared_indexed_sync("synthetic").unwrap().0;
+  let live = store.load_chat_events_shared_sync("synthetic").unwrap();
   let advanced = store.build_message_projection(live.as_slice(), 0).unwrap();
   assert_eq!(first.event_count(), 1);
   assert_eq!(advanced.event_count(), 2);
@@ -457,7 +449,7 @@ async fn first_paint_surfaces_are_disjoint() {
     .unwrap();
   store.persist_and_broadcast("synthetic", assistant_event("IN PROGRESS", "a2")).await.unwrap();
 
-  let live = store.load_chat_events_shared_indexed_sync("synthetic").unwrap().0;
+  let live = store.load_chat_events_shared_sync("synthetic").unwrap();
   let projection = store.build_message_projection(live.as_slice(), 0).unwrap();
   let draft = projection.pending_draft().unwrap().clone();
   assert_eq!(draft["content"], "IN PROGRESS");

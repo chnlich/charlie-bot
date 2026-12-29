@@ -19,13 +19,16 @@ test('markSessionRead clears the local fact and POSTs /api/sessions/<id>/read, w
 
   context.markSessionRead('session-x', null);
   context.markSessionRead('session-y', true);
+  context.Chat = {NewSince: {maxSeenSeq: () => 12}};
+  context.markSessionRead('session-z', null);
   await new Promise((r) => setImmediate(r));
 
   assert.equal(context.ownUnread('session-x'), false);
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
   assert.equal(calls[0].url, '/api/sessions/session-x/read');
   assert.equal(calls[0].opts.method, 'POST');
   assert.equal(calls[1].url, '/api/sessions/session-y/read?page_dot=true', 'a click’s read reports the row’s dot');
+  assert.equal(calls[2].url, '/api/sessions/session-z/read?seen_seq=12', 'a read reports the position the page showed');
 });
 
 test('markSessionRead swallows a fetch failure with a console log only', async () => {

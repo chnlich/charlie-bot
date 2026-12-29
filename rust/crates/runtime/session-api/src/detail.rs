@@ -362,8 +362,7 @@ async fn session_events(
   };
   if from_user {
     let worker = meta.profile == TaskProfile::Worker;
-    return events_from_user::answer(features, session_id, worker, archive_offset, before, limit)
-      .await;
+    return events_from_user::answer(features, session_id, worker, before, limit).await;
   }
 
   if meta.profile == TaskProfile::Worker {

@@ -9,45 +9,24 @@ use serde_json::Value;
 
 use crate::aggregator::MessageAggregator;
 use crate::event_types::ChatEvent;
-use crate::events::LiveHistory;
 use crate::message_events;
 use crate::projection::messages_of;
 use crate::{Store, StoreResult};
 
 impl Store {
-  /// The live log's physical line count, in the index domain that the page reads of `dialog_page` number their events
-  /// in: a blank or malformed line takes an index and no event, so the count is lines, not parsed events.
-  ///
-  /// An archived log's pages read `archive_offset + live lines`, so this count stays live-only. A warm cache answers
-  /// with its stamped extent, so an answer does not recount a log that grew since its last count; a cold cache counts
-  /// the physical lines.
-  pub fn dialog_live_event_count(&self, session_id: &str) -> StoreResult<usize> {
-    if self.read_archive_offset(session_id)? > 0 {
-      return Ok(self.load_chat_events_tail(session_id, 0)?.1);
-    }
-    match self.live_history(session_id)? {
-      LiveHistory::Cached { .. } => {
-        self.load_chat_events_shared_with_extent_sync(session_id).map(|(_, extent)| extent)
-      }
-      LiveHistory::Cold(_) => Ok(self.load_chat_events_tail(session_id, 0)?.1),
-    }
-  }
-
-  /// The messages of `events`, a page whose first event has the global index `event_index_offset`, that `keep` admits.
+  /// The messages that `keep` admits of `events`, a page whose events each carry their global index.
   ///
   /// The page is projected as a full read projects it, with the events that cannot contribute a kept message left
   /// out. Those events neither render nor order a kept message, so each kept message is the one a full read gives,
   /// in the same order, with the same index and id.
   pub fn dialog_messages_at<T: AsRef<ChatEvent>>(
     &self,
-    events: &[T],
-    event_index_offset: usize,
+    events: &[(usize, T)],
     keep: impl Fn(&Value) -> bool,
   ) -> StoreResult<Vec<Value>> {
     let relevant: Vec<(usize, &ChatEvent)> = events
       .iter()
-      .map(AsRef::as_ref)
-      .enumerate()
+      .map(|(index, event)| (*index, event.as_ref()))
       .filter(|(_, event)| self.dialog_relevant(event))
       .collect();
     if relevant.is_empty() {
@@ -59,7 +38,7 @@ impl Store {
       .map(|(position, event, feed)| (relevant[position].0, event, feed))
       .collect();
     let mut aggregator = MessageAggregator::with_renderers(
-      event_index_offset,
+      0,
       false,
       self.event_renderers.clone(),
       self.config().backends.clone(),

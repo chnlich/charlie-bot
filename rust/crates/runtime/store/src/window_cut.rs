@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 use charliebot_core::event_types::{self, EventFields};
 
-use crate::event_types::ChatEvent;
+use crate::event_types::{ChatEvent, event_index_of};
 use crate::{Store, StoreResult};
 
 /// The events above a window's start that one scan reads while it looks for the user rows of the window's deliveries.
@@ -47,16 +47,7 @@ where
   span.extend(window);
   // `span` holds the events of `[floor, end)` in index order. A blank or malformed log line leaves a gap between a
   // vec position and an index, so positions never stand in for indices: each event's index is its stamp.
-  let indices: Vec<usize> = span
-    .iter()
-    .map(|event| {
-      event
-        .get(event_types::EVENT_INDEX)
-        .and_then(|index| index.as_u64())
-        .map(|index| index as usize)
-        .expect("receipt_safe_start's load returns events stamped with event_index")
-    })
-    .collect();
+  let indices: Vec<usize> = span.iter().map(event_index_of).collect();
   let mut cut = start;
   loop {
     let suffix_start = indices.partition_point(|index| *index < cut);

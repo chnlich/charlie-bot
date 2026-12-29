@@ -1,7 +1,6 @@
 use charliebot_core::off_worker::off_worker;
 use std::fs;
 use std::io::ErrorKind;
-use std::ops::Range;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -19,6 +18,7 @@ use crate::chat_events::append_event;
 use crate::chat_events::is_chat_events_archive;
 use crate::compact::CompactValue;
 pub(crate) use crate::event_types::FileIdentity;
+use crate::event_types::event_index_of;
 pub use crate::event_types::{ChatEvent, SharedChatEvent};
 use crate::file_scan::{TYPE_HEAD_PROOF_BYTES, open_fact_file, type_head_verdict};
 use crate::layout;
@@ -62,12 +62,7 @@ impl ChatEventHistory {
 /// A node's live history as the event cache holds it: the cached list and its generation, or, while the cache is cold,
 /// the identity of the log file.
 pub(crate) enum LiveHistory {
-  Cached {
-    generation: u64,
-    identity: Arc<()>,
-    events: Arc<Vec<SharedChatEvent>>,
-    indices: Arc<Vec<usize>>,
-  },
+  Cached { generation: u64, identity: Arc<()>, events: Arc<Vec<SharedChatEvent>> },
   Cold(Option<FileIdentity>),
 }
 
@@ -85,21 +80,10 @@ impl LiveHistory {
         generation: cached.generation,
         identity: Arc::clone(&cached.identity),
         events: Arc::clone(&cached.events),
-        indices: Arc::clone(&cached.indices),
       },
       None => LiveHistory::Cold(identity),
     }
   }
-}
-
-/// A selected event range that borrows the cached list when no archive is present.
-pub struct SharedChatEventRange {
-  pub events: Arc<Vec<SharedChatEvent>>,
-  pub range: Range<usize>,
-  /// Each event's global index, parallel to `events`, when the range borrows the cache: cached events carry no
-  /// stamp, so index-space consumers read it here. `None` when the range was freshly read, whose events carry
-  /// their `event_index` stamps.
-  pub indices: Option<Arc<Vec<usize>>>,
 }
 
 impl Store {
@@ -130,7 +114,8 @@ impl Store {
     &self,
     session_id: &str,
   ) -> StoreResult<Arc<Vec<SharedChatEvent>>> {
-    Ok(self.load_chat_events_shared_indexed_sync(session_id)?.0)
+    let history = self.load_history_until(session_id, &mut || false)?;
+    Ok(history.expect("a load that no stop request ends returns the history").events)
   }
 
   /// The cached live events and their cache generation, read under one lock so the pair is consistent.
@@ -174,7 +159,6 @@ impl Store {
           generation: cached.generation,
           identity: Arc::clone(&cached.identity),
           events: Arc::clone(&cached.events),
-          indices: Arc::clone(&cached.indices),
         })
       }
       None => Ok(LiveHistory::Cold(request_probe::history_stat(|| {
@@ -359,27 +343,8 @@ impl Store {
     let take = limit.min(total);
     let first = total - take;
     let archive_offset = self.read_archive_offset(session_id)?;
-    // The tail window answers the newest page without parsing the log's head; a page past that window
-    // seeks to the line index's nearest checkpoint, as the range read's unarchived cold path does.
-    let (events, bytes_read) = match self.live_tail_lines_newline_split(session_id, first)? {
-      Some((lines, bytes_read)) => {
-        (slice_live_lines_stamped(&lines, first, 0, take, archive_offset), bytes_read)
-      }
-      None => {
-        let (lines, first_line, bytes_read) =
-          self.live_lines_from_checkpoint(session_id, first, total)?;
-        (
-          slice_live_lines_stamped(
-            &lines,
-            first_line,
-            first.saturating_sub(first_line),
-            take,
-            archive_offset,
-          ),
-          bytes_read,
-        )
-      }
-    };
+    let (events, bytes_read) =
+      self.live_events_stamped(session_id, first, total, archive_offset)?;
     #[cfg(test)]
     {
       let mut caches = lock(&self.event_read_caches, "event read cache mutex");
@@ -430,96 +395,65 @@ impl Store {
       return Ok((Vec::new(), start > 0));
     }
     let archive_offset = self.read_archive_offset(session_id)?;
-    if end <= archive_offset {
-      return Ok((self.load_archive_events_stamped(session_id, start, end)?, start > 0));
+    let mut events = Vec::new();
+    if start < archive_offset {
+      // Archive files hold only lines the recycle pass could parse, so a parsed position is a line number.
+      let archived = self.load_archive_range(session_id, start, end.min(archive_offset))?;
+      events = stamped_events(archived.iter().map(Some), start);
     }
-    if start >= archive_offset {
-      let rel_start = start - archive_offset;
-      let rel_end = end - archive_offset;
-      let events = if archive_offset > 0 {
-        if rel_start == 0 {
-          // The live head reads through the line index's checkpoint, bounded by the page's end rather than the
-          // whole-file parse `live_range_lines` falls back to at line 0.
-          let (lines, first_line, _) = self.live_lines_from_checkpoint(session_id, 0, rel_end)?;
-          slice_live_lines_stamped(&lines, first_line, 0, rel_end, archive_offset)
-        } else {
-          let (lines, first_line) = self.live_range_lines(session_id, rel_start)?;
-          slice_live_lines_stamped(
-            &lines,
-            first_line,
-            rel_start.saturating_sub(first_line),
-            rel_end.saturating_sub(first_line),
-            archive_offset,
-          )
-        }
+    if end > archive_offset {
+      let first = start.saturating_sub(archive_offset);
+      let live_end = end - archive_offset;
+      if archive_offset > 0 && first > 0 {
+        let (lines, held_from) = self.live_range_lines(session_id, first)?;
+        let page = lines.iter().skip(first - held_from).take(live_end - first);
+        events.extend(stamped_events(page.map(Option::as_ref), start));
       } else {
-        // The tail window answers the newest page without parsing the log's head. A page past that window seeks to
-        // the line index's nearest checkpoint. It reads from there, so it costs the lines from that checkpoint
-        // rather than every line before the page.
-        match self.live_tail_lines_newline_split(session_id, rel_start)? {
-          Some((lines, _)) => {
-            slice_live_lines_stamped(&lines, rel_start, 0, rel_end - rel_start, 0)
-          }
-          None => {
-            let (lines, first_line, _) =
-              self.live_lines_from_checkpoint(session_id, rel_start, rel_end)?;
-            slice_live_lines_stamped(
-              &lines,
-              first_line,
-              rel_start.saturating_sub(first_line),
-              rel_end.saturating_sub(first_line),
-              0,
-            )
-          }
-        }
-      };
-      return Ok((events, start > 0));
+        // The live head never takes `live_range_lines`, which parses the whole file at line 0.
+        events.extend(self.live_events_stamped(session_id, first, live_end, archive_offset)?.0);
+      }
     }
-    let mut out = self.load_archive_events_stamped(session_id, start, archive_offset)?;
-    let live_end = end - archive_offset;
-    let (lines, first_line, _) = self.live_lines_from_checkpoint(session_id, 0, live_end)?;
-    out.extend(slice_live_lines_stamped(&lines, first_line, 0, live_end, archive_offset));
-    Ok((out, start > 0))
+    Ok((events, start > 0))
   }
 
-  /// Read `[start, end)` without copying cached live events. Archived histories retain the existing range reader.
+  /// The live lines `[first, end)` as events stamped from `archive_offset` on, and the bytes read for them.
+  ///
+  /// The tail window answers the newest page without parsing the log's head. A page past that window seeks to the line
+  /// index's nearest checkpoint, so it costs the lines from there rather than every line before the page.
+  fn live_events_stamped(
+    &self,
+    session_id: &str,
+    first: usize,
+    end: usize,
+    archive_offset: usize,
+  ) -> StoreResult<(Vec<ChatEvent>, usize)> {
+    let (lines, bytes_read) = match self.live_tail_lines_newline_split(session_id, first)? {
+      Some(tail) => tail,
+      None => self.live_lines_from_checkpoint(session_id, first, end)?,
+    };
+    let page = lines.iter().take(end - first).map(Option::as_ref);
+    Ok((stamped_events(page, archive_offset + first), bytes_read))
+  }
+
+  /// The events at the global indices `[start, end)`, each with its index. Cached live events are shared, not copied.
+  /// Archived histories read through [`Self::load_chat_events_range_indexed`].
   pub fn load_chat_events_shared_range_sync(
     &self,
     session_id: &str,
     start: usize,
     end: usize,
-  ) -> StoreResult<SharedChatEventRange> {
-    if self.read_archive_offset(session_id)? > 0 {
-      let (events, _) = self.load_chat_events_range_indexed(session_id, start, end)?;
-      let end = events.len();
-      return Ok(SharedChatEventRange {
-        events: Arc::new(events.into_iter().map(Arc::new).collect()),
-        range: 0..end,
-        indices: None,
-      });
+  ) -> StoreResult<Vec<(usize, SharedChatEvent)>> {
+    if self.read_archive_offset(session_id)? == 0
+      && let Some(history) = self.cached_history(session_id)
+    {
+      let (events, indices) = (history.events, history.indices);
+      // A blank or malformed line leaves a gap between a cached event's position and its index.
+      let from = indices.partition_point(|index| *index < start);
+      let to = indices.partition_point(|index| *index < end).max(from);
+      return Ok(indices[from..to].iter().copied().zip(events[from..to].iter().cloned()).collect());
     }
-    match self.live_history(session_id)? {
-      LiveHistory::Cached { events, indices, .. } => {
-        // `start` and `end` are global indices; the cached events carry none, so the range is found by the
-        // parallel index vec: a blank or malformed line leaves a gap between positions and indices.
-        let range_start = indices.partition_point(|index| *index < start);
-        let range_end = indices.partition_point(|index| *index < end);
-        Ok(SharedChatEventRange {
-          events,
-          range: range_start..range_end.max(range_start),
-          indices: Some(indices),
-        })
-      }
-      LiveHistory::Cold(_) => {
-        let (events, _) = self.load_chat_events_range_indexed(session_id, start, end)?;
-        let end = events.len();
-        Ok(SharedChatEventRange {
-          events: Arc::new(events.into_iter().map(Arc::new).collect()),
-          range: 0..end,
-          indices: None,
-        })
-      }
-    }
+    let (events, _) = self.load_chat_events_range_indexed(session_id, start, end)?;
+    Ok(events.into_iter().map(|event| (event_index_of(&event), Arc::new(event))).collect())
   }
 
   /// Read one archive's parsed events. The directory and file stats ride the archive memos, which hold 16 entries.
@@ -904,34 +838,18 @@ fn mapped_span(file_len: usize, lowest: usize, scan_end: usize) -> usize {
   page_end.min(file_len) - page_start
 }
 
-/// Take the physical-line slots `[start, end)` of `lines`, dropping the slots that parsed to nothing and stamping
-/// each kept event with its global index.
-///
-/// `lines[i]` is live line `first_line + i`; `index_base` is the global index of live line 0 (the archive offset).
-/// The stamp is `index_base + first_line + start + j` for the j-th kept slot: a blank or malformed line keeps its
-/// index and yields no event, so the returned events' `event_index` values are the log's physical line numbers.
-pub(crate) fn slice_live_lines_stamped(
-  lines: &[Option<Arc<ChatEvent>>],
-  first_line: usize,
-  start: usize,
-  end: usize,
-  index_base: usize,
+/// The events of `slots` that parsed to an object, each a copy stamped with its global index. Slot `i` sits at index
+/// `first_index + i`: a blank or malformed line keeps its index and yields no event.
+fn stamped_events<'a>(
+  slots: impl Iterator<Item = Option<&'a SharedChatEvent>>,
+  first_index: usize,
 ) -> Vec<ChatEvent> {
-  lines
-    .iter()
-    .skip(start)
-    .take(end.saturating_sub(start))
+  slots
     .enumerate()
     .filter_map(|(offset, slot)| {
-      slot.as_ref().and_then(|event| {
-        let mut event = (**event).clone();
-        if !event.is_object() {
-          return None;
-        }
-        event
-          .insert(event_types::EVENT_INDEX, Value::from(index_base + first_line + start + offset));
-        Some(event)
-      })
+      let mut event = slot.filter(|event| event.is_object())?.as_ref().clone();
+      event.insert(event_types::EVENT_INDEX, Value::from(first_index + offset));
+      Some(event)
     })
     .collect()
 }

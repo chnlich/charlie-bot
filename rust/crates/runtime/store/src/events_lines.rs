@@ -4,6 +4,7 @@
 //! Every reader here splits the log on `\n` only and numbers lines by their place in the file, so a line's index
 //! is the same whichever window read it. Blank and malformed lines keep their index and parse to nothing.
 
+use std::fmt::Display;
 use std::fs::{self, File, Metadata};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
@@ -35,13 +36,21 @@ impl Store {
     rel_start: usize,
   ) -> StoreResult<(SharedLiveLines, usize)> {
     let path = self.chat_events_path(session_id);
+    let failed_read = |error: &dyn Display| {
+      tracing::debug!(path = %path.display(), error = %error, "live_range_read_failed");
+      Ok((Arc::new(Vec::new()), rel_start))
+    };
     let (metadata, stamp) = match stamped_file_signature(&path) {
       Ok(Some(stat)) => stat,
       Ok(None) => return Ok((Arc::new(Vec::new()), rel_start)),
-      Err(error) => {
-        tracing::debug!(path = %path.display(), error = %error, "live_range_read_failed");
-        return Ok((Arc::new(Vec::new()), rel_start));
-      }
+      Err(error) => return failed_read(&error),
+    };
+    let keep = |entry: LiveRangeMemo| {
+      lock(&self.event_read_caches, "event read cache mutex").store_live_range(
+        path.clone(),
+        stamp.observed_ns,
+        entry,
+      );
     };
     let signature = stamp.signature;
     let size = metadata.len() as usize;
@@ -56,12 +65,7 @@ impl Store {
         match read_live_range_suffix(&path, entry.covered_byte_end, size) {
           Ok(bytes) => {
             let suffix = parse_live_lines(&bytes);
-            #[cfg(test)]
-            {
-              let mut caches = lock(&self.event_read_caches, "event read cache mutex");
-              caches.live_range_bytes_read += bytes.len();
-              caches.live_range_lines_parsed += suffix.len();
-            }
+            self.note_live_read(bytes.len(), suffix.len());
             let mut lines = entry.lines.as_ref().clone();
             lines.extend(suffix);
             entry.lines = Arc::new(lines);
@@ -69,16 +73,9 @@ impl Store {
             entry.size = signature.size;
             entry.covered_byte_end += bytes.len();
             entry.ends_on_boundary = bytes.is_empty() || bytes.ends_with(b"\n");
-            lock(&self.event_read_caches, "event read cache mutex").store_live_range(
-              path.clone(),
-              stamp.observed_ns,
-              entry.clone(),
-            );
+            keep(entry.clone());
           }
-          Err(error) => {
-            tracing::debug!(path = %path.display(), error = %error, "live_range_read_failed");
-            return Ok((Arc::new(Vec::new()), rel_start));
-          }
+          Err(error) => return failed_read(&error),
         }
       }
       if entry.mtime_ns == signature.mtime_ns && entry.size == signature.size {
@@ -88,34 +85,17 @@ impl Store {
         if rel_start > 0 {
           let count = entry.first_line_index - rel_start;
           if let Some(walk) = walk_tail_line_texts(&path, entry.covered_byte_start, count)? {
-            let prefix = parse_text_lines(&path, walk.lines)?;
-            #[cfg(test)]
-            {
-              let mut caches = lock(&self.event_read_caches, "event read cache mutex");
-              caches.live_range_bytes_read += walk.bytes_read;
-              caches.live_range_lines_parsed += prefix.len();
-            }
-            #[cfg(not(test))]
-            let _ = walk.bytes_read;
-            let mut lines = prefix;
+            let mut lines = parse_text_lines(&path, walk.lines)?;
+            self.note_live_read(walk.bytes_read, lines.len());
             lines.extend(entry.lines.iter().cloned());
-            let covered = LiveRangeMemo {
-              mtime_ns: entry.mtime_ns,
-              size: entry.size,
-              inode: entry.inode,
-              lines: Arc::new(lines),
-              covered_byte_end: entry.covered_byte_end,
-              ends_on_boundary: entry.ends_on_boundary,
+            let lines = Arc::new(lines);
+            keep(LiveRangeMemo {
+              lines: Arc::clone(&lines),
               first_line_index: rel_start,
               covered_byte_start: walk.byte_start,
-            };
-            let result = Arc::clone(&covered.lines);
-            lock(&self.event_read_caches, "event read cache mutex").store_live_range(
-              path.clone(),
-              stamp.observed_ns,
-              covered,
-            );
-            return Ok((result, rel_start));
+              ..entry
+            });
+            return Ok((lines, rel_start));
           }
         }
       }
@@ -128,15 +108,8 @@ impl Store {
         let count = total.saturating_sub(rel_start);
         if let Some(walk) = walk_tail_line_texts(&path, size, count)? {
           let lines = Arc::new(parse_text_lines(&path, walk.lines)?);
-          #[cfg(test)]
-          {
-            let mut caches = lock(&self.event_read_caches, "event read cache mutex");
-            caches.live_range_bytes_read += walk.bytes_read;
-            caches.live_range_lines_parsed += lines.len();
-          }
-          #[cfg(not(test))]
-          let _ = walk.bytes_read;
-          let entry = LiveRangeMemo {
+          self.note_live_read(walk.bytes_read, lines.len());
+          keep(LiveRangeMemo {
             mtime_ns: signature.mtime_ns,
             size: signature.size,
             inode,
@@ -145,12 +118,7 @@ impl Store {
             ends_on_boundary: walk.ends_on_boundary,
             first_line_index: rel_start,
             covered_byte_start: walk.byte_start,
-          };
-          lock(&self.event_read_caches, "event read cache mutex").store_live_range(
-            path,
-            stamp.observed_ns,
-            entry,
-          );
+          });
           return Ok((lines, rel_start));
         }
       }
@@ -162,35 +130,33 @@ impl Store {
       Err(error) if error.kind() == ErrorKind::NotFound => {
         return Ok((Arc::new(Vec::new()), rel_start));
       }
-      Err(error) => {
-        tracing::debug!(path = %path.display(), error = %error, "live_range_read_failed");
-        return Ok((Arc::new(Vec::new()), rel_start));
-      }
+      Err(error) => return failed_read(&error),
     };
     let lines = Arc::new(parse_live_lines(&bytes));
-    #[cfg(test)]
-    {
-      let mut caches = lock(&self.event_read_caches, "event read cache mutex");
-      caches.live_range_bytes_read += bytes.len();
-      caches.live_range_lines_parsed += lines.len();
-    }
-    let ends_on_boundary = bytes.is_empty() || bytes.ends_with(b"\n");
-    let entry = LiveRangeMemo {
+    self.note_live_read(bytes.len(), lines.len());
+    keep(LiveRangeMemo {
       mtime_ns: signature.mtime_ns,
       size: signature.size,
       inode,
       lines: Arc::clone(&lines),
       covered_byte_end: bytes.len(),
-      ends_on_boundary,
+      ends_on_boundary: bytes.is_empty() || bytes.ends_with(b"\n"),
       first_line_index: 0,
       covered_byte_start: 0,
-    };
-    lock(&self.event_read_caches, "event read cache mutex").store_live_range(
-      path,
-      stamp.observed_ns,
-      entry,
-    );
+    });
     Ok((lines, 0))
+  }
+
+  /// Count one read of the live log, for the tests that bound what a page costs.
+  fn note_live_read(&self, bytes: usize, lines: usize) {
+    #[cfg(test)]
+    {
+      let mut caches = lock(&self.event_read_caches, "event read cache mutex");
+      caches.live_range_bytes_read += bytes;
+      caches.live_range_lines_parsed += lines;
+    }
+    #[cfg(not(test))]
+    let _ = (bytes, lines);
   }
 
   /// The live log's physical lines `[first_line, end)` as parsed events, one slot per line, split on `\n` only — the
@@ -201,24 +167,24 @@ impl Store {
   /// reads at most one stride of lines before the page, instead of the 50,000 before it. The lines between that
   /// checkpoint and the page are read past without parsing, because the caller discards them. A line's index matches
   /// the whole-file read's, because the split is the same `\n` one. A final line without a terminator is still a line.
-  /// The returned pair carries the index of the first line returned.
+  /// The returned pair carries the bytes read.
   pub(crate) fn live_lines_from_checkpoint(
     &self,
     session_id: &str,
     first_line: usize,
     end: usize,
-  ) -> StoreResult<(SharedLiveLines, usize, usize)> {
+  ) -> StoreResult<(Vec<ParsedLiveLine>, usize)> {
     let path = self.chat_events_path(session_id);
     let Some((_, stamp)) = stamped_file_signature(&path)? else {
-      return Ok((Arc::new(Vec::new()), first_line, 0));
+      return Ok((Vec::new(), 0));
     };
-    let index = self.live_line_index(&path, stamp)?;
+    let index = self.line_index(&path, stamp)?;
     let (checkpoint_line, checkpoint_byte) = index.checkpoint_at(first_line);
     charliebot_core::read_tally::note(&path);
     let file = match File::open(&path) {
       Ok(file) => file,
       Err(error) if error.kind() == ErrorKind::NotFound => {
-        return Ok((Arc::new(Vec::new()), checkpoint_line, 0));
+        return Ok((Vec::new(), 0));
       }
       Err(error) => return Err(crate::path_error(&path, error)),
     };
@@ -249,20 +215,8 @@ impl Store {
       lines.push(ndjson::parse_line_compact(&line).map(Arc::new));
       line_index += 1;
     }
-    #[cfg(test)]
-    {
-      let mut caches = lock(&self.event_read_caches, "event read cache mutex");
-      caches.live_range_bytes_read += bytes_read;
-      caches.live_range_lines_parsed += lines.len();
-    }
-    #[cfg(not(test))]
-    let _ = bytes_read;
-    Ok((Arc::new(lines), first_line, bytes_read))
-  }
-
-  /// The log's line index, through the count memo that every line count already reads.
-  fn live_line_index(&self, path: &Path, stamp: StampedSignature) -> StoreResult<LineIndex> {
-    self.line_index(path, stamp)
+    self.note_live_read(bytes_read, lines.len());
+    Ok((lines, bytes_read))
   }
 
   /// The live log's physical lines from `first_line` to its end, parsed with one slot per line, or `None` when the tail
@@ -307,12 +261,7 @@ impl Store {
     if !unchanged {
       return Ok(None);
     }
-    #[cfg(test)]
-    {
-      lock(&self.event_read_caches, "event read cache mutex").live_range_bytes_read += bytes_read;
-    }
-    #[cfg(not(test))]
-    let _ = bytes_read;
+    self.note_live_read(bytes_read, 0);
     Ok(Some((
       lines.into_iter().map(|line| ndjson::parse_line_compact(&line).map(Arc::new)).collect(),
       bytes_read,
@@ -478,11 +427,11 @@ pub(crate) fn count_lines_in_ranges(
   ranges: usize,
   path: &Path,
 ) -> StoreResult<(LineIndex, usize)> {
-  if ranges < 2 || len == 0 {
-    return count_lines_in_one_read(file, len, path);
-  }
   let per = len.div_ceil(u64::try_from(ranges).expect("the range count fits u64"));
   let counts = std::thread::scope(|scope| {
+    if ranges < 2 {
+      return vec![count_newlines_in_range(file, 0, len)];
+    }
     let handles = (0..ranges)
       .map(|index| {
         let start = u64::try_from(index).expect("the range index fits u64") * per;
@@ -497,6 +446,7 @@ pub(crate) fn count_lines_in_ranges(
   });
   let mut total = 0usize;
   let mut bytes_read = 0usize;
+  let mut last_byte = None;
   let mut checkpoints = vec![(0, 0)];
   for scan in counts {
     let scan = scan.map_err(|error| crate::path_error(path, error))?;
@@ -506,18 +456,20 @@ pub(crate) fn count_lines_in_ranges(
     }
     total += scan.count;
     bytes_read += scan.bytes;
+    last_byte = scan.last_byte.or(last_byte);
   }
-  if last_byte_of(file, len, path)?.is_some_and(|byte| byte != b'\n') {
+  if last_byte.is_some_and(|byte| byte != b'\n') {
     total += 1;
   }
   Ok((LineIndex { count: total, checkpoints }, bytes_read))
 }
 
-/// One range's newlines: how many it read, the bytes it read, and the byte after every [`LINE_INDEX_STRIDE`]-th
-/// newline counted from the range's first.
+/// One range's newlines: how many it read, the bytes it read, its last byte, and the byte after every
+/// [`LINE_INDEX_STRIDE`]-th newline counted from the range's first.
 struct NewlineScan {
   count: usize,
   bytes: usize,
+  last_byte: Option<u8>,
   checkpoints: Vec<u64>,
 }
 
@@ -527,7 +479,7 @@ fn count_newlines_in_range(file: &File, start: u64, end: u64) -> std::io::Result
 
   let mut chunk = vec![0u8; COUNT_CHUNK_BYTES];
   let mut position = start;
-  let mut scan = NewlineScan { count: 0, bytes: 0, checkpoints: Vec::new() };
+  let mut scan = NewlineScan { count: 0, bytes: 0, last_byte: None, checkpoints: Vec::new() };
   while position < end {
     let want = usize::try_from(
       (end - position).min(u64::try_from(COUNT_CHUNK_BYTES).expect("a chunk length fits u64")),
@@ -543,46 +495,11 @@ fn count_newlines_in_range(file: &File, start: u64, end: u64) -> std::io::Result
       }
       scan.count += 1;
     }
+    scan.last_byte = Some(chunk[read - 1]);
     position += u64::try_from(read).expect("a read length fits u64");
   }
   scan.bytes = usize::try_from(position - start).expect("the read range fits usize");
   Ok(scan)
-}
-
-/// The line index of the whole `len`-byte `file` read into one buffer, and the bytes read.
-fn count_lines_in_one_read(file: &File, len: u64, path: &Path) -> StoreResult<(LineIndex, usize)> {
-  use std::os::unix::fs::FileExt;
-
-  let mut chunk = vec![0u8; 1024 * 1024];
-  let mut total = 0usize;
-  let mut bytes_read = 0usize;
-  let mut last_byte = None;
-  let mut checkpoints = vec![(0, 0)];
-  while u64::try_from(bytes_read).expect("a read length fits u64") < len {
-    let remaining = len - u64::try_from(bytes_read).expect("a read length fits u64");
-    let want =
-      usize::try_from(remaining.min(COUNT_CHUNK_BYTES as u64)).expect("a chunk length fits usize");
-    let offset = u64::try_from(bytes_read).expect("a read length fits u64");
-    let read =
-      file.read_at(&mut chunk[..want], offset).map_err(|error| crate::path_error(path, error))?;
-    if read == 0 {
-      break;
-    }
-    let bytes = &chunk[..read];
-    for newline in memchr_iter(b'\n', bytes) {
-      if total.is_multiple_of(LINE_INDEX_STRIDE) {
-        checkpoints
-          .push((total + 1, offset + u64::try_from(newline).expect("an offset fits u64") + 1));
-      }
-      total += 1;
-    }
-    last_byte = bytes.last().copied();
-    bytes_read += read;
-  }
-  if last_byte.is_some_and(|byte| byte != b'\n') {
-    total += 1;
-  }
-  Ok((LineIndex { count: total, checkpoints }, bytes_read))
 }
 
 /// The file's last byte, or `None` when the file is empty.
@@ -631,63 +548,6 @@ fn read_ndjson_tail_physical_lines(
   Ok(Some((lines[lines.len() - take..].iter().map(|line| line.to_vec()).collect(), bytes_read)))
 }
 
-/// The last `take` non-blank lines of a log, split on `\n`, or every such line when the log holds fewer.
-///
-/// Kept for the tail-reader tests: the page's tail read now goes through the physical-line window and the
-/// line index's checkpoint instead.
-#[cfg(test)]
-pub(crate) fn read_ndjson_tail_lines(
-  path: &Path,
-  take: usize,
-) -> StoreResult<(Vec<Vec<u8>>, usize)> {
-  read_ndjson_tail_lines_from_step(path, take, TAIL_WINDOW_SIZE)
-}
-
-/// `read_ndjson_tail_lines` with its first step given, so a test can cross every step boundary in a small log.
-#[cfg(test)]
-pub(crate) fn read_ndjson_tail_lines_from_step(
-  path: &Path,
-  take: usize,
-  first_step: usize,
-) -> StoreResult<(Vec<Vec<u8>>, usize)> {
-  let io_error = |error: std::io::Error| crate::path_error(path, error);
-  charliebot_core::read_tally::note(path);
-  let mut file = File::open(path).map_err(io_error)?;
-  // The end is the file's length when the read opens it. A rewrite replaces the log by rename, so this handle keeps
-  // reading the one file that its end names.
-  let mut start = file.seek(SeekFrom::End(0)).map_err(io_error)?;
-  let mut step = first_step as u64;
-  // `window` holds the bytes from `start` to the end of the file.
-  let mut window: Vec<u8> = Vec::new();
-  loop {
-    let lines = nonblank_window_lines(&window, start > 0);
-    if lines.len() >= take || start == 0 {
-      let selected =
-        lines[lines.len().saturating_sub(take)..].iter().map(|line| line.to_vec()).collect();
-      return Ok((selected, window.len()));
-    }
-    let len = step.min(start);
-    start -= len;
-    file.seek(SeekFrom::Start(start)).map_err(io_error)?;
-    let mut grown = vec![0; len as usize];
-    file.read_exact(&mut grown).map_err(io_error)?;
-    grown.extend_from_slice(&window);
-    window = grown;
-    step = step.saturating_mul(2);
-  }
-}
-
-/// The lines of `window` that hold a byte other than ASCII whitespace, split on `\n`. With `first_is_partial` set, the
-/// first segment is dropped, because the window may begin inside a line.
-#[cfg(test)]
-pub(crate) fn nonblank_window_lines(window: &[u8], first_is_partial: bool) -> Vec<&[u8]> {
-  window
-    .split(|byte| *byte == b'\n')
-    .skip(usize::from(first_is_partial))
-    .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
-    .collect()
-}
-
 fn read_live_range_suffix(path: &Path, start: usize, size: usize) -> std::io::Result<Vec<u8>> {
   charliebot_core::read_tally::note(path);
   let mut file = File::open(path)?;
@@ -700,16 +560,11 @@ fn read_live_range_suffix(path: &Path, start: usize, size: usize) -> std::io::Re
 /// Split log bytes on `\n` and parse each physical line, keeping a slot for a line that parses to
 /// nothing. A final fragment without a terminator is still a line, as in the whole-file read.
 pub(crate) fn parse_live_lines(bytes: &[u8]) -> Vec<Option<Arc<ChatEvent>>> {
-  let mut lines = Vec::new();
-  let mut start = 0;
-  for boundary in memchr_iter(b'\n', bytes) {
-    lines.push(ndjson::parse_line_compact(&bytes[start..boundary]).map(Arc::new));
-    start = boundary + 1;
-  }
-  if start < bytes.len() {
-    lines.push(ndjson::parse_line_compact(&bytes[start..]).map(Arc::new));
-  }
-  lines
+  let (spans, _) = raw_line_spans(bytes);
+  spans
+    .into_iter()
+    .map(|(start, end)| ndjson::parse_line_compact(&bytes[start..end]).map(Arc::new))
+    .collect()
 }
 
 fn parse_text_lines(path: &Path, lines: Vec<Vec<u8>>) -> StoreResult<Vec<ParsedLiveLine>> {

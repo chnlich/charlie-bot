@@ -508,16 +508,8 @@ function paintSessionView(data, {stored = false, opened = false} = {}) {
   // left next (event_count: rows at or past it arrived after this open), and
   // whether older pages remain. This open's own read may advance the stored
   // position; the marker keeps drawing against these values.
-  if (Chat.NewSince) {
-    Chat.NewSince.noteOpen(
-      session.id,
-      session.last_seen_seq ?? null,
-      data.new_since_seen_count ?? null,
-      viewState.sessionHasMore,
-      data.event_count,
-      opened,
-    );
-  }
+  Chat.NewSince.noteOpen(session.id, session.last_seen_seq, data.new_since_seen_count, viewState.sessionHasMore,
+      data.event_count, opened);
   // The mount scrolls to the marker and the next frame paints that place, so the pagination sentinel, which sits above
   // the rows, goes into the list with the mount.
   const mountSentinel = viewState.sessionHasMore ? ensureSentinel(container, 'idle') : null;
@@ -530,7 +522,6 @@ function paintSessionView(data, {stored = false, opened = false} = {}) {
         // A stored copy (switchSession) builds its first window before the paint, so the catch-up that follows
         // replaces no node of the paint (turn-engine.js materialize).
         useSyncFirstWindow: stored,
-        scrollToNewSince: true,
       }, mountOptions))
     : null;
   if (!turnEngine) renderMessagesIntoContainer(container, messages, session.id);

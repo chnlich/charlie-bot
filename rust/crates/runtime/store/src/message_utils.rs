@@ -109,7 +109,6 @@ impl Store {
   ) -> StoreResult<MessageProjection> {
     MessageProjection::new(
       events,
-      None,
       event_index_offset,
       self.event_renderers.clone(),
       self.config().backends.clone(),

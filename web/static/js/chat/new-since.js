@@ -41,9 +41,6 @@
 // narrowed to the ones a reply path marks unread for.
 const NEW_ROLES = new Set(['web_reply', 'web_reply_notice']);
 
-const DIVIDER_LABEL = (count) => count + ' new since your last visit';
-const NOTHING_NEW_TEXT = 'No new replies since your last visit';
-
 // Whether a message is one the unread dot counts: a web reply, a reply notice
 // or an error row. thread_reply rows show in For you but never light the dot,
 // and the reader's own messages are never new.
@@ -58,9 +55,8 @@ function messageOf(item) {
 
 // Whether a message is one the open counted: a new row past the stored position and before the index the open left
 // next (openEnd null: no bound). Rows at or past openEnd arrived during the visit and never move the divider.
-function isOpenNewRow(msg, lastSeen, openEnd) {
-  if (msg.event_index == null || !isNewRow(msg)) return false;
-  return msg.event_index > lastSeen && (openEnd == null || msg.event_index < openEnd);
+function isOpenNewRow(msg, {lastSeenSeq, openEnd}) {
+  return isNewRow(msg) && msg.event_index > lastSeenSeq && (openEnd == null || msg.event_index < openEnd);
 }
 
 // Whether a row ends the nothing-new line: the reader's own message or a counted reply that arrived during the visit.
@@ -70,16 +66,6 @@ function endsNothingNew(msg, visitFrom) {
   if (msg.role !== 'user' && !isNewRow(msg)) return false;
   if (msg.delivery_status != null) return true;
   return visitFrom != null && msg.event_index != null && msg.event_index >= visitFrom;
-}
-
-// The loaded rows the open counted, in display order.
-function openNewRows(items, lastSeen, openEnd) {
-  const rows = [];
-  for (const item of items) {
-    const msg = messageOf(item);
-    if (msg && isOpenNewRow(msg, lastSeen, openEnd)) rows.push(item);
-  }
-  return rows;
 }
 
 // The marker spec for one view's loaded items, in display order. `items` holds
@@ -92,20 +78,20 @@ function openNewRows(items, lastSeen, openEnd) {
 //
 // Returns {kind: 'none'} without a stored position, or when nothing was new and
 // the visit has since brought a send or a reply; {kind: 'line'} while nothing is
-// new; {kind: 'seek', count} while older pages still hold counted rows; and
+// new; {kind: 'seek', anchor, count} while older pages still hold counted rows,
+// anchored on the first loaded row so the count shows at once; and
 // {kind: 'divider', anchor, count} once the loaded rows reach the first new one.
 // A count the loaded rows contradict throws: the server and the page's rule
-// disagree, which the replay tool reports before a change lands.
+// disagree.
 function spec(items, state) {
-  const lastSeen = state ? state.lastSeenSeq : null;
-  if (lastSeen == null) return {kind: 'none'};
+  if (!state || state.lastSeenSeq == null) return {kind: 'none'};
   if (state.seenCount == null) {
     throw new Error('new-since: a stored position arrived without new_since_seen_count');
   }
   // The count is the server's count at the open. Rows past the open's index arrived during the visit: the divider
   // keeps the open's count and anchor.
   const count = state.seenCount;
-  const atOpen = openNewRows(items, lastSeen, state.openEnd);
+  const atOpen = items.filter((item) => isOpenNewRow(messageOf(item), state));
   if (atOpen.length > count) {
     throw new Error(`new-since: ${atOpen.length} loaded new rows exceed the server's count ${count}`);
   }
@@ -114,16 +100,15 @@ function spec(items, state) {
     const ended = items.some((item) => endsNothingNew(messageOf(item), visitFrom));
     return {kind: ended ? 'none' : 'line'};
   }
-  if (atOpen.length < count && state.hasMoreOlder) return {kind: 'seek', count};
+  if (atOpen.length < count && state.hasMoreOlder) return {kind: 'seek', anchor: items[0], count};
   if (!atOpen.length) {
     throw new Error(`new-since: the server counts ${count} new rows, and none is loaded`);
   }
   return {kind: 'divider', anchor: atOpen[0], count};
 }
 
-// The page's call into spec. spec stays pure for the replay tool, which reads
-// its throws; inside a projection a throw would stop the session page's
-// render, so the engine asks through this form instead. A failure — the
+// The page's call into spec. Inside a projection a throw would stop the session
+// page's render, so the engine asks through this form instead. A failure — the
 // loaded rows contradicting the server's count — draws no marker and reports
 // the mismatch once per session and message; the render goes on without it.
 const reportedSpecErrors = new Set();
@@ -137,7 +122,7 @@ function specOrReport(items, state, sessionId) {
       reportedSpecErrors.add(key);
       console.error('new-since marker failed for session ' + sessionId + ': ' + error.message);
     }
-    return null;
+    return {kind: 'none'};
   }
 }
 
@@ -149,25 +134,14 @@ const openStates = new Map();
 function noteOpen(sessionId, lastSeenSeq, seenCount, hasMoreOlder, openEnd, opened) {
   const previous = opened ? null : openStates.get(sessionId);
   openStates.set(sessionId, {
-    visitFrom: previous ? previous.visitFrom : (openEnd ?? null),
-    lastSeenSeq: lastSeenSeq == null ? null : lastSeenSeq,
-    seenCount: seenCount == null ? null : seenCount,
-    hasMoreOlder: hasMoreOlder === true,
-    openEnd: openEnd == null ? null : openEnd,
+    lastSeenSeq, seenCount, hasMoreOlder, openEnd, visitFrom: previous ? previous.visitFrom : openEnd,
   });
 }
 
-// The open's recorded state, or null when no open recorded one — the engine's
-// mount then falls back to its options, the harness's way to set the inputs.
+// The open's recorded state, empty when no open recorded one. The engine writes
+// hasMoreOlder on this record as older pages land, so a remount reads the current value.
 function stateFor(sessionId) {
-  return openStates.get(sessionId) || null;
-}
-
-// An older page landed or the history ended: the engine calls this before its
-// prepend projection, and the registry copy keeps a remount's state honest.
-function noteHasMore(sessionId, hasMoreOlder) {
-  const state = openStates.get(sessionId);
-  if (state) state.hasMoreOlder = hasMoreOlder === true;
+  return openStates.get(sessionId) || {};
 }
 
 // The event index of the newest message the engine holds — the value the read
@@ -175,23 +149,18 @@ function noteHasMore(sessionId, hasMoreOlder) {
 // for another session (a stale owed read) reports nothing rather than a wrong
 // position.
 function maxSeenSeq(sessionId) {
-  const container = typeof document === 'undefined' ? null : document.getElementById('messages');
-  const engine = container && Chat.activeTurnEngineFor ? Chat.activeTurnEngineFor(container) : null;
-  if (!engine || engine.sessionId !== sessionId || typeof engine.maxEventIndex !== 'function') return null;
-  return engine.maxEventIndex();
+  const engine = Chat.activeTurnEngineFor(document.getElementById('messages'));
+  return engine && engine.sessionId === sessionId ? engine.maxEventIndex() : null;
 }
 
-// The divider row: hairline, label, hairline — the separator row's shape in the
-// active-tab blue, so it reads as a marker and not as a round boundary.
-function buildDividerNode(ns) {
-  return markerRow('new-since-divider', 'divider', 'new-since-label text-blue-300', DIVIDER_LABEL(ns.count),
-      'border-blue-400/40');
-}
-
-// The nothing-new line ends the list: the divider's shape in slate, so it stays distinct from the blue divider.
-function buildLineNode() {
-  return markerRow('new-since-line', 'line', 'new-since-line-label text-slate-400', NOTHING_NEW_TEXT,
-      'border-slate-700');
+// The marker row of a spec: hairline, label, hairline — the separator row's shape. The divider is in the active-tab
+// blue, so it reads as a marker and not as a round boundary; the nothing-new line that ends the list is in slate.
+function buildNode(ns) {
+  return ns.kind === 'line'
+    ? markerRow('new-since-line', 'line', 'new-since-line-label text-slate-400',
+        'No new replies since your last visit', 'border-slate-700')
+    : markerRow('new-since-divider', 'divider', 'new-since-label text-blue-300',
+        ns.count + ' new since your last visit', 'border-blue-400/40');
 }
 
 // A marker row carries the separator-line hooks, so a phone stacks the label the way a labelled round separator does
@@ -222,10 +191,8 @@ Chat.NewSince = {
   specOrReport,
   noteOpen,
   stateFor,
-  noteHasMore,
   maxSeenSeq,
-  buildDividerNode,
-  buildLineNode,
+  buildNode,
 };
 // The turn engine files load before this one, so they take the module through
 // the registration slot (chat/turn-engine-api.js registerNewSince) instead of

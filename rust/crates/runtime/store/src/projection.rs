@@ -26,9 +26,6 @@ pub struct MessageProjection {
   committed_final: Vec<Arc<Value>>,
   separators_final: Vec<usize>,
   region_events: Vec<SharedChatEvent>,
-  /// Each region event's absolute global index, parallel to `region_events`: the cache's index vec when the
-  /// events came from it, else the fed position the offset names.
-  region_indices: Vec<usize>,
   committed: Vec<Arc<Value>>,
   separator_ordinals: Vec<usize>,
   pending_draft: Option<Value>,
@@ -37,11 +34,10 @@ pub struct MessageProjection {
 }
 
 impl MessageProjection {
-  /// Build a projection from a session's live events, which it reads in place. `indices` names each event's
-  /// absolute global index when the events carry none of their own; `None` numbers them by fed position.
+  /// Build a projection from a session's live events, which it reads in place. An event
+  /// without an `event_index` stamp takes its fed position from `event_index_offset` on.
   pub fn new(
     events: &[SharedChatEvent],
-    indices: Option<&[usize]>,
     event_index_offset: usize,
     event_renderers: EventRenderers,
     backends: BackendsConfig,
@@ -57,14 +53,13 @@ impl MessageProjection {
       committed_final: Vec::new(),
       separators_final: Vec::new(),
       region_events: Vec::new(),
-      region_indices: Vec::new(),
       committed: Vec::new(),
       separator_ordinals: Vec::new(),
       pending_draft: None,
       history: Vec::new(),
       event_count: event_index_offset,
     };
-    projection.ingest(events, indices)?;
+    projection.ingest(events)?;
     Ok(projection)
   }
 
@@ -110,24 +105,17 @@ impl MessageProjection {
     )
   }
 
-  fn ingest(&mut self, events: &[SharedChatEvent], indices: Option<&[usize]>) -> StoreResult<()> {
-    let fed_base = self.event_count;
+  fn ingest(&mut self, events: &[SharedChatEvent]) -> StoreResult<()> {
     self.event_count += events.len();
     self.region_events.extend_from_slice(events);
-    self.region_indices.extend((0..events.len()).map(|position| match indices {
-      Some(indices) => *indices.get(position).expect("the index slice runs parallel to the events"),
-      None => fed_base + position,
-    }));
+    let base = self.event_count - self.region_events.len() - self.offset;
     let closed = message_events::stable_closed_prefix_len(
       self.region_events.iter().map(|event| event.as_ref()),
     );
     if closed > 0 {
       let prefix = self.region_events[..closed].to_vec();
-      let prefix_indices = self.region_indices[..closed].to_vec();
       self.region_events.drain(..closed);
-      self.region_indices.drain(..closed);
-      let (messages, separators, updates) =
-        fold_messages(&mut self.aggregator, &prefix, &prefix_indices, self.offset)?;
+      let (messages, separators, updates) = fold_messages(&mut self.aggregator, &prefix, base)?;
       let committed_len = self.committed_final.len();
       self.separators_final.extend(separators.into_iter().map(|pos| committed_len + pos));
       self.committed_final.extend(messages.into_iter().map(Arc::new));
@@ -136,7 +124,7 @@ impl MessageProjection {
 
     let mut view_aggregator = self.aggregator.clone_state();
     let (region_messages, region_separators, region_updates) =
-      fold_messages(&mut view_aggregator, &self.region_events, &self.region_indices, self.offset)?;
+      fold_messages(&mut view_aggregator, &self.region_events, base + closed)?;
     self.committed = self.committed_final.clone();
     self.committed.extend(region_messages.into_iter().map(Arc::new));
     apply_updates(&mut self.committed, region_updates)?;
@@ -238,19 +226,17 @@ fn apply_updates(messages: &mut [Arc<Value>], updates: Vec<Value>) -> StoreResul
   Ok(())
 }
 
-/// The committed messages, their separator positions, and the `message_update` frames of one fold. `indices`
-/// names each event's absolute global index, parallel to `events`; `offset` is the aggregator's index base, so
-/// the tuple index each feed sees is `absolute - offset`.
+/// The committed messages, their separator positions, and the `message_update` frames of one fold. `base`
+/// is the fed position of the first of `events`.
 fn fold_messages(
   aggregator: &mut MessageAggregator,
   events: &[SharedChatEvent],
-  indices: &[usize],
-  offset: usize,
+  base: usize,
 ) -> StoreResult<(Vec<Value>, Vec<usize>, Vec<Value>)> {
   let refs = events.iter().map(|event| event.as_ref()).collect::<Vec<&ChatEvent>>();
   let indexed = message_events::stable_history_projection(&refs)?
     .into_iter()
-    .map(|(position, event, feed)| (indices[position].saturating_sub(offset), event, feed))
+    .map(|(position, event, feed)| (base + position, event, feed))
     .collect::<Vec<_>>();
   let mut messages = Vec::new();
   let mut separators = Vec::new();
@@ -313,14 +299,13 @@ mod tests {
     let before = object_copy_count();
     let projection = MessageProjection::new(
       &events[..20],
-      None,
       0,
       EventRenderers::default(),
       BackendsConfig::default(),
     )
     .unwrap();
     let mut advanced = projection;
-    advanced.ingest(&events[20..], None).unwrap();
+    advanced.ingest(&events[20..]).unwrap();
     assert_eq!(
       object_copy_count() - before,
       0,
@@ -340,14 +325,9 @@ mod tests {
   #[test]
   fn projection_views_share_the_committed_message_allocations() {
     let events = shared_events(&turned_messages_events(&[1, 1]));
-    let projection = MessageProjection::new(
-      &events,
-      None,
-      0,
-      EventRenderers::default(),
-      BackendsConfig::default(),
-    )
-    .unwrap();
+    let projection =
+      MessageProjection::new(&events, 0, EventRenderers::default(), BackendsConfig::default())
+        .unwrap();
 
     assert!(!projection.committed_final.is_empty());
     assert!(
@@ -377,7 +357,6 @@ mod tests {
     ];
     let projection = MessageProjection::new(
       &shared_events(&events),
-      None,
       0,
       EventRenderers::default(),
       BackendsConfig::default(),
@@ -449,7 +428,6 @@ mod tests {
     for (name, events) in fixtures {
       let projection = MessageProjection::new(
         &shared_events(&events),
-        None,
         0,
         EventRenderers::default(),
         BackendsConfig::default(),
@@ -473,7 +451,6 @@ mod tests {
   fn lossless_backwards_walk_returns_full_id_set_for_each_limit() {
     let projection = MessageProjection::new(
       &shared_events(&turned_messages_events(&[3, 1, 6, 2].repeat(12))),
-      None,
       0,
       EventRenderers::default(),
       BackendsConfig::default(),
@@ -526,7 +503,6 @@ mod tests {
     }
     let projection = MessageProjection::new(
       &shared_events(&events),
-      None,
       0,
       EventRenderers::default(),
       BackendsConfig::default(),
@@ -569,8 +545,7 @@ mod tests {
   #[test]
   fn incremental_projection_matches_the_reference_for_each_append() {
     let mut projection =
-      MessageProjection::new(&[], None, 0, EventRenderers::default(), BackendsConfig::default())
-        .unwrap();
+      MessageProjection::new(&[], 0, EventRenderers::default(), BackendsConfig::default()).unwrap();
     let mut events = Vec::new();
     for event in [
       json!({"id": "before", "type": "user", "content": "before"}),
@@ -580,7 +555,7 @@ mod tests {
       json!({"id": "done", "type": "master_done", "thinking_seconds": 2}),
       json!({"id": "draft", "type": "assistant", "message": {"content": [{"type": "text", "text": "draft"}]}}),
     ] {
-      projection.ingest(&shared_events(std::slice::from_ref(&event)), None).unwrap();
+      projection.ingest(&shared_events(std::slice::from_ref(&event))).unwrap();
       events.push(event);
       let (committed, pending) = events_to_view(
         &compact_events(&events),
@@ -611,11 +586,11 @@ mod tests {
   fn the_append_path_places_received_messages_as_a_page_load_does() {
     for events in [later_turn_events(), three_received_events()] {
       let mut projection =
-        MessageProjection::new(&[], None, 0, EventRenderers::default(), BackendsConfig::default())
+        MessageProjection::new(&[], 0, EventRenderers::default(), BackendsConfig::default())
           .unwrap();
       let mut appended = Vec::new();
       for event in events {
-        projection.ingest(&shared_events(std::slice::from_ref(&event)), None).unwrap();
+        projection.ingest(&shared_events(std::slice::from_ref(&event))).unwrap();
         appended.push(event);
         assert_eq!(
           projection.history().iter().map(|message| message.as_ref().clone()).collect::<Vec<_>>(),

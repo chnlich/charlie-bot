@@ -809,7 +809,7 @@ async fn a_burst_that_cannot_be_read_for_an_hour_gets_one_undecided_row_and_no_r
 
 #[tokio::test]
 async fn a_burst_that_cannot_be_read_within_the_hour_is_tried_again_by_the_next_run() {
-  let slack = Slack::with_asks(vec![mention(2100)]);
+  let slack = Slack::with_asks(vec![mention(1860)]);
   slack.fail_conversation_reads.store(true, Ordering::SeqCst);
   let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
   let before = harness.events();
@@ -2459,8 +2459,8 @@ async fn a_later_thread_burst_whose_first_send_failed_is_sent_by_the_next_run() 
   assert_eq!(harness.count(AUTO_REPLY_SEEN), 1, "the first burst's row is marked seen");
 
   harness.slack.add_ask((
-    thread_reply(PUBLIC_CHANNEL, &ts_ago(2100), &root, COLLEAGUE, &second),
-    search_reply(&conversation, &ts_ago(2100), &root, COLLEAGUE, &second),
+    thread_reply(PUBLIC_CHANNEL, &ts_ago(1860), &root, COLLEAGUE, &second),
+    search_reply(&conversation, &ts_ago(1860), &root, COLLEAGUE, &second),
   ));
   harness.slack.fail_reads_after_register.store(true, Ordering::SeqCst);
   harness.run().await;

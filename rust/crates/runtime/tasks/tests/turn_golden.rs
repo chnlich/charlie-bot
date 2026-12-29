@@ -1,3 +1,7 @@
+use charliebot_agents::transport::cgroup::use_fake_cgroup_hierarchy;
+use charliebot_core::cgroup::{
+  CPU_WEIGHT_FILE_NAME, agents_slice_dir, session_cgroup_path, use_test_cgroup_base_dir,
+};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -4035,5 +4039,78 @@ async fn a_cancelled_manager_turn_keeps_the_fallback_notice() -> anyhow::Result<
 
   let stored = features.store.load_chat_events_sync(&meta.id)?;
   assert_eq!(fallback_notices(&stored).len(), 1, "the cancelled turn keeps its notice: {stored:?}");
+  Ok(())
+}
+
+/// The cpu weight of a manager turn's session cgroup: raised while a turn with a message of the user runs, and back at
+/// the session weight after every way that turn ends.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_turn_that_answers_the_user_holds_the_raised_cpu_weight_until_it_ends()
+-> anyhow::Result<()> {
+  use_fake_cgroup_hierarchy();
+  let temp = TempDir::new()?;
+  let base = temp.path().join("cgroups");
+  let slice = agents_slice_dir(&base);
+  std::fs::create_dir_all(&slice)?;
+  std::fs::write(slice.join("cgroup.subtree_control"), "")?;
+  let _base = use_test_cgroup_base_dir(base);
+  // Each case: the input's type, the switch, the process's way out, and the weight during and after the turn.
+  let cases = [
+    ("user", "user", true, "exit 0", "1000", "100"),
+    ("failed", "user", true, "exit 1", "1000", "100"),
+    ("cancel", "user", true, "exec sleep 30", "1000", "100"),
+    ("agent", "agent_message", true, "exit 0", "100", "100"),
+    ("trigger", "scheduled_trigger", true, "exit 0", "100", "100"),
+    ("report", "child_report", true, "exit 0", "100", "100"),
+    ("off", "user", false, "exit 0", "", ""),
+  ];
+  for (name, event_type, enable_cpu_weight, way_out, during, after) in cases {
+    let session_id = format!("{name:-<8}-weight-session");
+    let session_id = session_id.as_str();
+    let weight_file = session_cgroup_path(&slice, session_id).join(CPU_WEIGHT_FILE_NAME);
+    let seen = temp.path().join(format!("{name}-seen"));
+    let script = format!(
+      "{{ cat '{}'; echo; echo read; }} > '{}'; {way_out}",
+      weight_file.display(),
+      seen.display()
+    );
+    let option = backend_option(script);
+    let mut cfg = config(&temp.path().join(name), Some(option.clone()));
+    cfg.server.session_memory_max_mb = 64;
+    cfg.server.enable_session_cpu_weight = enable_cpu_weight;
+    cfg.server.enable_session_io_weight = false;
+    let registry = registry();
+    let (cfg, tasks) = config_with_features_from_config(Arc::new(cfg), Arc::clone(&registry))?;
+    let features = &tasks.features;
+    let meta = session_meta(session_id, "plain", "fresh");
+    save_session_metadata(features, &registry, &meta)?;
+    features
+      .store
+      .persist_and_broadcast(session_id, json!({"type": event_type, "id": name, "content": "hi"}))
+      .await?;
+    let queue = Arc::clone(&tasks.queue);
+    let turn = tokio::spawn(run_turn(
+      Arc::clone(&queue),
+      cfg,
+      meta,
+      callbacks(&tasks, Arc::default()),
+      name.to_string(),
+      option,
+    ));
+    let read_seen = || std::fs::read_to_string(&seen).unwrap_or_default();
+    if name == "cancel" {
+      while !read_seen().ends_with("read\n") {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+      }
+      queue.shutdown().await?;
+      assert!(turn.await?.is_err(), "{name}: a cancelled turn has no result");
+    } else {
+      turn.await??;
+      queue.shutdown().await?;
+    }
+    assert_eq!(read_seen().replace("read", "").trim(), during, "{name}: during the turn");
+    assert_eq!(std::fs::read_to_string(&weight_file)?.trim(), after, "{name}: after the turn");
+  }
   Ok(())
 }

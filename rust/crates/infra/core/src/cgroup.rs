@@ -58,6 +58,9 @@ pub const SESSION_CGROUP_SWEEP_RETAINED_EVENT: &str = "session_cgroup_sweep_reta
 pub const SESSION_CGROUP_OOM_SCORE_ADJ: i64 = 500;
 /// The cpu and io weight of each session cgroup: the cgroup-v2 default, so competing sessions split evenly.
 pub const SESSION_WEIGHT: u64 = 100;
+/// The cpu weight of a session cgroup while a manager turn that answers the user runs in it, so that the turn gets a
+/// processor ahead of other agent work.
+pub const USER_TURN_WEIGHT: u64 = 1000;
 
 /// The session cgroup placement: the delegated cgroup base and the caps and switches copied from the server
 /// configuration.
@@ -68,7 +71,7 @@ pub struct SessionCgroupConfig {
   pub memory_max_mb: i64,
   pub swap_max_mb: i64,
   pub tasks_max: i64,
-  /// Session cgroups carry a cpu weight of [`SESSION_WEIGHT`]; `server.enable_session_cpu_weight` turns this off.
+  /// Session cgroups carry a cpu weight, [`SESSION_WEIGHT`] or [`USER_TURN_WEIGHT`]; `server.enable_session_cpu_weight` turns this off.
   pub enable_cpu_weight: bool,
   /// Session cgroups carry an io weight of [`SESSION_WEIGHT`]; `server.enable_session_io_weight` turns this off.
   pub enable_io_weight: bool,
@@ -78,7 +81,7 @@ impl SessionCgroupConfig {
   /// The caps and switches of the server configuration `cfg`, under this user's delegated cgroup base.
   pub fn from_config(cfg: &CharlieBotConfig) -> Self {
     Self {
-      base_dir: system_cgroup_base_dir(),
+      base_dir: session_cgroup_base_dir(),
       memory_max_mb: cfg.server.session_memory_max_mb,
       swap_max_mb: cfg.server.session_swap_max_mb,
       tasks_max: cfg.server.session_tasks_max,
@@ -124,7 +127,7 @@ const SESSION_PROCESS_KILL_WAIT: Duration = Duration::from_secs(2);
 /// The test base a unit test installed over the real cgroup base, which tests cannot write.
 static TEST_BASE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
-/// The delegated cgroup base that the session browser sweep and the cgroup cleanup resolve: this user's real base, or
+/// The delegated cgroup base that the spawn placement, the session browser sweep and the cgroup cleanup resolve: this user's real base, or
 /// the fake tree a unit test installed with [`use_test_cgroup_base_dir`].
 pub fn session_cgroup_base_dir() -> PathBuf {
   TEST_BASE_DIR

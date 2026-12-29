@@ -1,14 +1,6 @@
 //! Session cgroups: one delegated directory per session, under the agents' leaf slice.
 
-use charliebot_core::logging::AGENTS_LOG_TARGET;
-use std::ffi::{CString, OsStr};
-use std::fs;
-use std::io::{self, ErrorKind};
-use std::path::{Path, PathBuf};
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::atomic::{AtomicBool, Ordering};
-
-use cgfs::{Cgroup, EntryKind, Hierarchy, LeafSpec};
+use cgfs::{Cgroup, EntryKind, LeafSpec};
 use charliebot_core::cgroup::{
   AGENTS_SLICE, CPU_WEIGHT_FILE_NAME, IO_WEIGHT_FILE_NAME, MEMORY_EVENTS_FILE_NAME,
   MEMORY_MAX_FILE_NAME, MEMORY_SWAP_MAX_FILE_NAME, OOM_SCORE_ADJ_FILE_NAME, PIDS_MAX_FILE_NAME,
@@ -18,8 +10,20 @@ use charliebot_core::cgroup::{
   session_slice_dirs,
 };
 pub use charliebot_core::cgroup::{SESSION_WEIGHT, SessionCgroupConfig};
+use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::proc_identity;
 use charliebot_services::StartupStop;
+use std::ffi::{CString, OsStr};
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+
+#[cfg(any(test, feature = "test-support"))]
+use super::hierarchy::is_fake_hierarchy;
+use super::hierarchy::open_hierarchy;
+#[cfg(any(test, feature = "test-support"))]
+pub use super::hierarchy::use_fake_cgroup_hierarchy;
+use super::turn_weight;
 
 /// The pre-spawn memory counter snapshot for one session cgroup.
 #[derive(Clone, Debug)]
@@ -115,9 +119,11 @@ pub fn ensure_session_cgroup(
       ))
     })?;
   }
+  // Held over the writes, so no turn's start or end lands between the weight's choice and its write.
+  let turns = turn_weight::turns();
   // `io.weight` names its target: `default` is the cgroup-wide weight the kernel divides per device.
   let weights = [
-    (CPU_WEIGHT_FILE_NAME, config.enable_cpu_weight.then(|| SESSION_WEIGHT.to_string())),
+    (CPU_WEIGHT_FILE_NAME, config.enable_cpu_weight.then(|| turns.weight_of(&path).to_string())),
     (IO_WEIGHT_FILE_NAME, config.enable_io_weight.then(|| format!("default {SESSION_WEIGHT}"))),
   ];
   for (file, value) in weights {
@@ -132,6 +138,7 @@ pub fn ensure_session_cgroup(
       ))
     })?;
   }
+  drop(turns);
   if created {
     tracing::info!(
       target: AGENTS_LOG_TARGET,
@@ -173,29 +180,6 @@ fn weight_switch(controller: &str) -> &'static str {
   }
 }
 
-/// Open `path` as a cgroup hierarchy root, which a delegated subtree is.
-fn open_hierarchy(path: &Path) -> io::Result<Hierarchy> {
-  #[cfg(any(test, feature = "test-support"))]
-  if cfg!(test) || FAKE_HIERARCHY.load(Ordering::Relaxed) {
-    // SAFETY: unit tests and the tests that call `use_fake_cgroup_hierarchy` pass a private temporary directory that
-    // stands in for cgroupfs. The server never turns the flag on.
-    return unsafe { Hierarchy::open_for_test(path) };
-  }
-  Hierarchy::open(path)
-}
-
-/// Whether the cgroup handles name a test tree. The tests' temporary directories hold the control files a cgroupfs
-/// would publish, but they are not cgroup2.
-#[cfg(any(test, feature = "test-support"))]
-static FAKE_HIERARCHY: AtomicBool = AtomicBool::new(false);
-
-/// Mark this process's cgroup bases as fake test trees. Integration tests call this before their first cgroup call.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub fn use_fake_cgroup_hierarchy() {
-  FAKE_HIERARCHY.store(true, Ordering::Relaxed);
-}
-
 /// The path of `path` relative to the hierarchy root `base_dir`, which is what a cgroup handle names.
 fn relative(base_dir: &Path, path: &Path) -> io::Result<PathBuf> {
   path.strip_prefix(base_dir).map(Path::to_path_buf).map_err(|_| {
@@ -216,7 +200,7 @@ fn create_leaf(leaf: &Cgroup) -> io::Result<()> {
 /// writes the limit files of a leaf that a test removed and created again. A file that is already there stays.
 #[cfg(any(test, feature = "test-support"))]
 fn publish_test_control_files(leaf_dir: &Path) -> io::Result<()> {
-  if !(cfg!(test) || FAKE_HIERARCHY.load(Ordering::Relaxed)) {
+  if !(is_fake_hierarchy()) {
     return Ok(());
   }
   for name in [

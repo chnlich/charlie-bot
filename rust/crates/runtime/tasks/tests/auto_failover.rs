@@ -358,6 +358,51 @@ async fn a_spent_budget_moves_to_the_other_credential_with_the_conversation_inta
   Ok(())
 }
 
+/// A session on the second credential stays there while the first is out, then returns to it at a turn start and
+/// resumes the same conversation.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_reset_first_credential_takes_the_session_back_with_its_conversation()
+-> anyhow::Result<()> {
+  const NATIVE_ID: &str = "synthetic-native-session";
+  let init = json!({"type":"system","subtype":"init","session_id":NATIVE_ID});
+  let done = json!({"type":"result","subtype":"success","result":"done"});
+  let script = scripted_process(&[init, done], 0);
+  let scripts = Scripts::new(vec![script.clone(), script.clone(), script]);
+  let member = |id: &str, credential: &str| {
+    let mut option = scripts.option(id, BACKEND_TYPE);
+    option.model = "synthetic-model".to_string();
+    option.billing = Some(PoolBilling::Payg);
+    option.type_fields.insert("credential".into(), credential.into());
+    option
+  };
+  let stack =
+    turn_start_stack(member(MEMBER_A, "synthetic-key-a"), member(MEMBER_B, "synthetic-key-b"))
+      .await?;
+  let session = auto_session(&stack, "auto-credential-return").await?;
+  record_out(&stack, MEMBER_A, None)?;
+  let mut turns = Vec::new();
+  for turn in 0..3 {
+    if turn == 2 {
+      clear_out(&stack, MEMBER_A)?;
+    }
+    turns.push(dispatch_turn(&stack, &session.id).await?);
+    settle(&stack, &session.id).await?;
+  }
+  let runs = settle(&stack, &session.id).await?;
+
+  let members: Vec<_> =
+    turns.iter().map(|id| run_with_id(&runs, id).backend.as_deref().unwrap_or_default()).collect();
+  assert_eq!(members, [MEMBER_B, MEMBER_B, MEMBER_A]);
+  assert_eq!(scripts.builds()[2].launch.extra_flags, ["--resume", NATIVE_ID]);
+  let prompt = launch_text(&stack, &session.id, &turns[2])?;
+  assert!(!prompt.contains("Handoff summary") && !prompt.contains("Context reset"), "{prompt}");
+  let switches = quota_failovers(&stack, &session.id)?;
+  assert_eq!(switches.len(), 1, "{switches:?}");
+  assert_eq!(switches[0]["reason"], event_types::QUOTA_REASON_EARLIER_MEMBER_AVAILABLE);
+  Ok(())
+}
+
 /// Test ②'s failed assembly: the note still carries the paths, and the note and the switch record both say the
 /// summary is unavailable with its reason.
 #[tokio::test]

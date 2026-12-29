@@ -3,8 +3,9 @@
 //! A backend id names one option, or a pool of options. The selection of a call is [`crate::slot_selector`]. This module
 //! applies it to a session. A session whose backend is a pool id runs each turn on the member the selection picks, and
 //! records that member in its `pool_member` slot. The member keeps its place while its slot stays selectable, except
-//! when a subscription becomes selectable for a pay-as-you-go member, or when the member runs near or past its quota
-//! and a healthy subscription is selectable. The stay is judged on the login's own use: quota that other running
+//! when a subscription becomes selectable for a pay-as-you-go member, when an earlier pay-as-you-go member that differs
+//! only in its credential becomes selectable for one, or when the member runs near or past its quota and a healthy
+//! subscription is selectable. The stay is judged on the login's own use: quota that other running
 //! jobs only reserve never moves the session. A member that cannot run now is replaced, and the replacement is
 //! recorded as a [`MemberChange`].
 
@@ -23,8 +24,8 @@ use crate::backend_pool::BackendPool;
 use crate::slot_reservation::session_hold_key;
 use crate::slot_scoring::Tier;
 use crate::slot_selector::{
-  self, Choice, SelectionContext, Skip, SlotSelector, SwitchMode, UNREADABLE_EVENT, log_switch,
-  selection_pool_for_id,
+  self, Choice, ModelPool, Selection, SelectionContext, Skip, SlotSelector, SwitchMode,
+  UNREADABLE_EVENT, log_switch, selection_pool_for_id,
 };
 
 pub mod unresolved;
@@ -143,7 +144,8 @@ fn validate_pool_member(values: &mut Map<String, Value>) -> Option<String> {
 ///
 /// A model id resolves to itself. A pool session with no recorded member, or whose member cannot run now, gets a fresh
 /// selection. The first assignment records the member without a change event. A rotate pool's session otherwise keeps
-/// its member. Priority and ordered pools move a pay-as-you-go session to an available subscription.
+/// its member. Priority and ordered pools move a pay-as-you-go session to an available subscription, else to an earlier
+/// pay-as-you-go member that shares its conversation.
 /// They move a near-full or exhausted member to a healthy subscription when available.
 /// With no selectable member the turn ends with an error listing every member.
 pub async fn start_turn(
@@ -286,15 +288,9 @@ fn decide_turn(
   {
     return match pool.rule {
       PoolRule::Rotate => Ok(TurnDecision::Keep(current.clone())),
-      PoolRule::Priority | PoolRule::Ordered => decide_keep_or_switch(
-        selector,
-        &ctx,
-        &meta.backend,
-        current,
-        &own,
-        current_slot.as_ref(),
-        advance,
-      ),
+      PoolRule::Priority | PoolRule::Ordered => {
+        decide_keep_or_switch(selector, &ctx, &pool, current, &own, current_slot.as_ref(), advance)
+      }
     };
   }
   decide_fresh(selector, &ctx, &meta.backend, current.as_deref(), current_slot.as_ref(), advance)
@@ -385,20 +381,36 @@ fn decide_fresh(
 fn decide_keep_or_switch(
   selector: &SlotSelector<'_>,
   ctx: &SelectionContext,
-  pool_id: &str,
+  pool: &ModelPool,
   current: &str,
   own: &Choice,
   current_slot: Option<&Slot>,
   advance: bool,
 ) -> anyhow::Result<TurnDecision> {
-  let Some(chosen) = selector.peek(pool_id, ctx)?.choice else {
+  let pool_id = pool.id.as_str();
+  let Selection { choice, skipped } = selector.peek(pool_id, ctx)?;
+  let Some(chosen) = choice else {
     return Ok(TurnDecision::Exhausted(selector.exhausted_message(pool_id, ctx)?));
   };
+  let chosen_subscription = chosen.billing == Some(PoolBilling::Subscription);
+  let current_payg = own.billing == Some(PoolBilling::Payg);
+  if current_payg
+    && !chosen_subscription
+    && let Some(back) = earlier_sibling(selector, ctx, pool, current)?
+  {
+    let Selection { choice, .. } =
+      if advance { selector.select(&back, ctx)? } else { selector.peek(&back, ctx)? };
+    if let Some(moved) = choice {
+      let reason = event_types::QUOTA_REASON_EARLIER_MEMBER_AVAILABLE.to_string();
+      let change =
+        MemberChange::at_turn_start(pool_id, current.to_string(), back.clone(), reason, None);
+      let switch = Box::new(SlotSwitch { from: current_slot.cloned(), to: moved.slot, skipped });
+      return Ok(TurnDecision::Move { member: back, change: Some(change), switch });
+    }
+  }
   if chosen.option.id == current {
     return Ok(TurnDecision::Keep(current.to_string()));
   }
-  let chosen_subscription = chosen.billing == Some(PoolBilling::Subscription);
-  let current_payg = own.billing == Some(PoolBilling::Payg);
   let (reason, recovers_at) = if current_payg && chosen_subscription {
     (event_types::QUOTA_REASON_SUBSCRIPTION_RESET.to_string(), None)
   } else if own.tier != Tier::Healthy && chosen_subscription && chosen.tier == Tier::Healthy {
@@ -422,6 +434,31 @@ fn decide_keep_or_switch(
     MemberChange::at_turn_start(pool_id, current.to_string(), member.clone(), reason, recovers_at);
   let switch = Box::new(SlotSwitch { from: current_slot.cloned(), to: moved.slot, skipped });
   Ok(TurnDecision::Move { member, change: Some(change), switch })
+}
+
+/// The first pay-as-you-go member that `pool` lists before the pay-as-you-go member `current`, shares its conversation
+/// and is selectable. A move to it undoes a move off a spent key once that key is reset.
+fn earlier_sibling(
+  selector: &SlotSelector<'_>,
+  ctx: &SelectionContext,
+  pool: &ModelPool,
+  current: &str,
+) -> anyhow::Result<Option<String>> {
+  let payg = |id: &str| {
+    selector
+      .config()
+      .get_backend_option(id)
+      .filter(|option| option.billing == Some(PoolBilling::Payg))
+  };
+  let Some(own) = payg(current) else { return Ok(None) };
+  for member in pool.members.iter().take_while(|member| member.backend != current) {
+    if payg(&member.backend).is_some_and(|earlier| own.shares_conversation_with(earlier))
+      && selector.peek(&member.backend, ctx)?.choice.is_some()
+    {
+      return Ok(Some(member.backend.clone()));
+    }
+  }
+  Ok(None)
 }
 
 /// Persist `member` as the session's current member and mirror it into the in-memory metadata the resolver reads.

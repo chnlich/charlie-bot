@@ -29,11 +29,18 @@ use charliebot_core::utc_datetime::UtcDateTime;
 use serde::{Deserialize, Serialize};
 use time::Duration;
 
+use crate::provider_refusal::is_budget_refusal;
+
 /// The version of the ledger file. A file that names another version is refused.
 pub const LEDGER_VERSION: u32 = 1;
 
-/// The cooldown of an error that states no reset. Every such error holds its bucket out for this long.
+/// The cooldown of an error that states no reset, other than a spent budget.
 pub const DEFAULT_COOLDOWN: Duration = Duration::minutes(30);
+
+/// The cooldown of a spent gateway budget, whose refusal states no reset. The budget comes back only by a hand reset or
+/// at the start of a month, and each try of a spent key costs a turn minutes of the CLI's own retries, so the hold is
+/// long enough to keep those tries few.
+pub const BUDGET_COOLDOWN: Duration = Duration::hours(2);
 
 /// The suffix of the lock file that serializes the writers of the ledger file.
 const LOCK_SUFFIX: &str = ".lock";
@@ -200,7 +207,8 @@ impl QuotaLedger {
 
   /// Hold `key` out after a failure at `now`, and return the entry the bucket holds afterwards.
   ///
-  /// The cooldown ends at `resets_at` when the source states one. Otherwise it lasts [`DEFAULT_COOLDOWN`]. A bucket that
+  /// The cooldown ends at `resets_at` when the source states one. Otherwise it lasts [`BUDGET_COOLDOWN`] for a quota
+  /// error whose `detail` is a spent budget, and [`DEFAULT_COOLDOWN`] for every other error. A bucket that
   /// is already out until a later instant keeps that entry: the later end wins. The kept entry takes `now` as its
   /// `recorded_at`, so a usage reading sampled before this failure does not lift it. Entries whose cooldown has passed are
   /// pruned on each write, so the file holds only the cooldowns still in force.
@@ -247,8 +255,14 @@ impl QuotaLedger {
     now: UtcDateTime,
     overage: bool,
   ) -> anyhow::Result<LedgerEntry> {
-    let out_until =
-      resets_at.unwrap_or_else(|| UtcDateTime::from(now.into_inner() + DEFAULT_COOLDOWN));
+    let out_until = resets_at.unwrap_or_else(|| {
+      let cooldown = if reason == CooldownReason::QuotaError && is_budget_refusal(detail) {
+        BUDGET_COOLDOWN
+      } else {
+        DEFAULT_COOLDOWN
+      };
+      UtcDateTime::from(now.into_inner() + cooldown)
+    });
     let _lock = self.lock()?;
     let mut buckets = self.read()?;
     let before = buckets.len();
@@ -438,6 +452,22 @@ mod tests {
     let auth = ledger.record(bucket(1), CooldownReason::AuthRefused, "401", None, now).unwrap();
     assert_eq!(auth.out_until, at("2026-12-04T10:30:00Z"));
     assert_eq!(auth.reason, CooldownReason::AuthRefused);
+  }
+
+  #[test]
+  fn a_spent_budget_without_a_reset_is_held_longer_than_a_rate_limit() {
+    let home = tempfile::tempdir().unwrap();
+    let ledger = QuotaLedger::open(home.path());
+    let now = at("2026-12-04T10:00:00Z");
+    for (index, detail, until) in [
+      (0, "429 ExceededBudget: User=synthetic over budget.", "2026-12-04T12:00:00Z"),
+      (1, "Budget has been exceeded! Current cost: 2, Max budget: 1", "2026-12-04T12:00:00Z"),
+      (2, "API Error: 429 rate limit reached", "2026-12-04T10:30:00Z"),
+    ] {
+      let entry =
+        ledger.record(bucket(index), CooldownReason::QuotaError, detail, None, now).unwrap();
+      assert_eq!(entry.out_until, at(until), "{detail}");
+    }
   }
 
   #[test]

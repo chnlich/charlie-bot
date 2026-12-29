@@ -31,6 +31,10 @@ pub const MAX_AUTOMATIC_RETRIES: usize = 3;
 /// reset takes the failure path.
 pub const MAX_WAIT: Duration = Duration::from_secs(5 * 60);
 
+const BUDGET_EXCEEDED_PATTERN: &str = "budget has been exceeded";
+/// The gateway's spent user budget, `ExceededBudget: ... over budget`, which can arrive with status 400 or 422.
+const EXCEEDED_BUDGET_PATTERN: &str = "exceededbudget:";
+
 /// Error substrings that mark a backend as out of quota. The aigw gateway's `402 Insufficient Balance` text is one.
 pub const QUOTA_ERROR_PATTERNS: &[&str] = &[
   "quota exhausted",
@@ -58,9 +62,8 @@ pub const QUOTA_ERROR_PATTERNS: &[&str] = &[
   "quota",
   "rate limit",
   "usage limit",
-  "budget has been exceeded",
-  // The gateway's spent user budget, `ExceededBudget: ... over budget`, which can arrive with status 400 or 422.
-  "exceededbudget:",
+  BUDGET_EXCEEDED_PATTERN,
+  EXCEEDED_BUDGET_PATTERN,
   "hit your spend cap",
   "reached free model rate limit",
   "quota reached",
@@ -124,6 +127,12 @@ const QUOTA_KEYWORD_PATTERNS: &[&str] = &["quota", "rate limit", "usage limit"];
 pub fn is_quota_error(text: &str) -> bool {
   let lowered = text.to_lowercase();
   QUOTA_ERROR_PATTERNS.iter().any(|pattern| quota_pattern_matches(&lowered, pattern))
+}
+
+/// Whether an error text is the gateway's refusal of a spent budget.
+pub fn is_budget_refusal(text: &str) -> bool {
+  let lowered = text.to_lowercase();
+  [BUDGET_EXCEEDED_PATTERN, EXCEEDED_BUDGET_PATTERN].iter().any(|pattern| lowered.contains(pattern))
 }
 
 /// Whether `pattern` occurs in the already-lowercased `text`: a bare status code matches only as a whole token, any

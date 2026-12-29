@@ -395,6 +395,8 @@ pub const QUOTA_REASON_ITERATION_FAILURE: &str = "iteration_failure";
 pub const QUOTA_REASON_NEAR_EXHAUSTION: &str = "near_exhaustion";
 /// The reason of a turn-start change back to a subscription that reset.
 pub const QUOTA_REASON_SUBSCRIPTION_RESET: &str = "subscription_reset";
+/// The reason of a turn-start change back to a pay-as-you-go member that the pool lists earlier.
+pub const QUOTA_REASON_EARLIER_MEMBER_AVAILABLE: &str = "earlier_member_available";
 pub const MODEL_FALLBACK_NOTICE: &str = "model_fallback_notice";
 /// The configured model in a `model_fallback_notice` payload.
 pub const CONFIGURED_MODEL: &str = "configured_model";

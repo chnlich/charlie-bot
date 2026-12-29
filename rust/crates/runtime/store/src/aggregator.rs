@@ -1058,6 +1058,9 @@ fn render_builtin<E: EventFields>(
         Some(event_types::QUOTA_REASON_SUBSCRIPTION_RESET) => {
           format!("Subscription quota reset: switched from {from_shown} to {to_shown}")
         }
+        Some(event_types::QUOTA_REASON_EARLIER_MEMBER_AVAILABLE) => {
+          format!("Earlier pool member available: switched from {from_shown} to {to_shown}")
+        }
         Some(event_types::QUOTA_REASON_ACCESS_REFUSED) => {
           format!("Access refused on {from_shown}: switched to {to_shown}")
         }

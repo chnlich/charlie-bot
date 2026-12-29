@@ -466,6 +466,41 @@ fn a_pay_as_you_go_member_moves_to_a_subscription_as_a_subscription_reset() {
   assert_eq!(change.recovers_at, None);
 }
 
+/// A priority pool of one model on a first and a second key, behind a pay-as-you-go option of another model.
+const KEYS_CONFIG: &str = "\
+backends:
+  options:
+    - {id: other, label: O, type: synthetic, model: m-o, billing: payg}
+    - {id: key-1, label: K1, type: synthetic, model: m-p, billing: payg, credential: first}
+    - {id: key-2, label: K2, type: synthetic, model: m-p, billing: payg, credential: second}
+  pools:
+    - {id: keys, label: Keys, rule: priority, members: [other, key-1, key-2]}
+";
+
+#[test]
+fn a_second_key_member_returns_to_the_first_key_once_its_cooldown_passed() {
+  let fixture = Fixture::build(KEYS_CONFIG, RuntimeHooks::new());
+  fixture.hold_out("key-1", "2026-12-04T05:00:00Z");
+  let selector = fixture.selector();
+  let meta = session("keys", Some("key-2"));
+  let decide = |now: &str| decide_turn(&selector, &fixture.cfg, &meta, at(now), true).unwrap();
+  let held = decide(NOW);
+  assert!(matches!(held, TurnDecision::Keep(ref member) if member == "key-2"), "{held:?}");
+
+  let (member, change) = moved(decide("2026-12-04T05:00:00Z"));
+  assert_eq!(member, "key-1", "the member of another model listed first is passed over");
+  let change = change.expect("the return is a member change");
+  assert_eq!(change.reason, event_types::QUOTA_REASON_EARLIER_MEMBER_AVAILABLE);
+}
+
+#[test]
+fn a_member_keeps_its_place_behind_an_earlier_member_of_another_model() {
+  let fixture = Fixture::build(KEYS_CONFIG, RuntimeHooks::new());
+  let selector = fixture.selector();
+  let decision = turn(&selector, &fixture.cfg, &session("keys", Some("key-1")), true).unwrap();
+  assert!(matches!(decision, TurnDecision::Keep(ref member) if member == "key-1"), "{decision:?}");
+}
+
 #[test]
 fn a_member_on_its_overage_gives_way_to_a_subscription_as_a_subscription_reset() {
   let fixture = Fixture::new();

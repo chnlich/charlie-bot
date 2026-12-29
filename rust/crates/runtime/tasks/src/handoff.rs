@@ -229,6 +229,9 @@ pub fn turn_start_reason(
     (event_types::QUOTA_REASON_SUBSCRIPTION_RESET, _) => {
       format!("{switch}: subscription quota reset")
     }
+    (event_types::QUOTA_REASON_EARLIER_MEMBER_AVAILABLE, _) => {
+      format!("{switch}: the earlier member is available")
+    }
     (event_types::QUOTA_REASON_NEAR_EXHAUSTION, None) => {
       format!("{switch}: the member is near quota exhaustion")
     }

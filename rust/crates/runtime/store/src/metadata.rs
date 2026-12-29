@@ -510,10 +510,13 @@ pub const REQUESTER_WORDS_HEADING: &str = "Requester Words";
 /// section. The prompt gate and the delegate quote check read this one definition of "the spec carries Requester
 /// Words".
 pub fn requester_words_heading_line(task_spec: &str) -> Option<usize> {
+  heading_line(task_spec, REQUESTER_WORDS_HEADING)
+}
+
+/// The line index of the `## ` heading named `heading` in a task spec.
+pub(crate) fn heading_line(task_spec: &str, heading: &str) -> Option<usize> {
   task_spec.lines().position(|line| {
-    line
-      .strip_prefix("## ")
-      .is_some_and(|name| name.trim_end_matches([' ', '\t']) == REQUESTER_WORDS_HEADING)
+    line.strip_prefix("## ").is_some_and(|name| name.trim_end_matches([' ', '\t']) == heading)
   })
 }
 

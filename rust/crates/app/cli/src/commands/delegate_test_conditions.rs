@@ -8,7 +8,7 @@ use charliebot_cli_common::exit::CliExit;
 use charliebot_core::git;
 use charliebot_store::metadata::TaskType as StoreTaskType;
 use charliebot_store::requester_quotes::{quote_in_events, session_chat_events};
-use charliebot_store::test_conditions::{self, CurrentRef, Source, TestCondition};
+use charliebot_store::test_conditions::{self, Source};
 
 /// The `--help` text of a script-run's test conditions, interpolated into the delegate epilog.
 pub const HELP_TEXT: &str = r#"Test Conditions:
@@ -44,7 +44,7 @@ pub fn check_section(
   };
   let mut failures = Vec::new();
   for condition in &conditions {
-    if let Some(failure) = source_failure(condition, repo, home)? {
+    if let Some(failure) = source_failure(&condition.source, repo, home)? {
       failures.push(format!(
         "- line {}: {}: {failure}. Accepted forms: {}",
         condition.line,
@@ -65,11 +65,11 @@ pub fn check_section(
 
 /// The reason a condition's source fails its check, or `None` when the source holds.
 fn source_failure(
-  condition: &TestCondition<'_>,
+  source: &Source<'_>,
   repo: Option<&Path>,
   home: &Path,
 ) -> Result<Option<String>, CliExit> {
-  match &condition.source {
+  match source {
     Source::Own => Ok(None),
     Source::Requester { quote, session_id, kind } => {
       let events = session_chat_events(home, session_id)
@@ -82,10 +82,10 @@ fn source_failure(
         }
       })
     }
-    Source::Current(CurrentRef::Absolute(path)) => {
+    Source::CurrentFile(path) => {
       Ok((!Path::new(path).exists()).then(|| format!("file {path} does not exist")))
     }
-    Source::Current(CurrentRef::Branch { branch, path }) => {
+    Source::CurrentBranch { branch, path } => {
       let Some(repo) = repo else {
         return Ok(Some(format!(
           "a task without a repository cannot use {branch}:{path}; name an absolute path"
@@ -108,127 +108,61 @@ fn source_failure(
 mod tests {
   use charliebot_core::config;
   use charliebot_store::layout;
-  use tempfile::TempDir;
 
   use super::*;
 
-  const SESSION: &str = "11111111-2222-4333-8444-555555555555";
-
-  fn spec(section: &str) -> String {
-    format!(
-      "## Goal\n\nRun the synthetic check.\n\n## Test Conditions\n\n{section}\n\n## Delivery\n\n- branch\n"
-    )
-  }
-
-  fn refusal(error: CliExit) -> String {
-    error.body["error"].as_str().expect("a refusal names its error").to_string()
-  }
-
-  fn home_with_chat_log(bytes: &[u8]) -> TempDir {
+  #[test]
+  fn a_section_passes_only_when_each_source_holds() {
+    const SESSION: &str = "11111111-2222-4333-8444-555555555555";
     let home = tempfile::tempdir().expect("a temp home");
     let session_dir = config::sessions_dir_in(home.path()).join(SESSION);
     std::fs::create_dir_all(layout::data_dir(&session_dir)).expect("the data directory is created");
-    std::fs::write(layout::chat_events_path(&session_dir), bytes).expect("the chat log is written");
-    home
-  }
-
-  #[test]
-  fn a_script_run_without_the_section_is_refused_naming_it_and_none() {
-    let home = tempfile::tempdir().expect("a temp home");
-    let text = "## Goal\n\nRun it.\n";
-    let message =
-      refusal(check_section(text, StoreTaskType::ScriptRun, None, home.path()).unwrap_err());
-    assert!(message.contains("## Test Conditions"), "{message}");
-    assert!(message.contains("- (none)"), "{message}");
-  }
-
-  #[test]
-  fn an_implement_spec_without_the_section_passes() {
-    let home = tempfile::tempdir().expect("a temp home");
-    check_section("## Goal\n\nBuild it.\n", StoreTaskType::Implement, None, home.path())
-      .expect("no section, no check");
-  }
-
-  #[test]
-  fn none_alone_passes_for_a_script_run() {
-    let home = tempfile::tempdir().expect("a temp home");
-    check_section(&spec("- (none)"), StoreTaskType::ScriptRun, None, home.path())
-      .expect("none passes");
-  }
-
-  #[test]
-  fn a_malformed_line_is_refused_naming_its_line() {
-    let home = tempfile::tempdir().expect("a temp home");
-    let message = refusal(
-      check_section(&spec("- timeout of 30 seconds"), StoreTaskType::ScriptRun, None, home.path())
-        .unwrap_err(),
-    );
-    assert!(message.contains("line 7"), "{message}");
-    assert!(message.contains("names no source"), "{message}");
-    assert!(message.contains("Accepted forms"), "{message}");
-  }
-
-  #[test]
-  fn a_requester_quote_the_session_does_not_hold_is_refused_naming_its_line_and_the_forms() {
-    let home = home_with_chat_log(
+    std::fs::write(
+      layout::chat_events_path(&session_dir),
       b"{\"type\": \"user\", \"content\": \"the page timeout is 30 seconds\"}\n",
+    )
+    .expect("the chat log is written");
+    let script = home.path().join("page_load_check.py");
+    std::fs::write(&script, "print(1)\n").expect("the file is written");
+    let check = |section: &str, task_type| {
+      let spec = format!("## Goal\n\nRun it.\n\n{section}\n\n## Delivery\n\n- branch\n");
+      check_section(&spec, task_type, None, home.path())
+        .map_err(|refusal| refusal.body["error"].as_str().expect("an error text").to_string())
+    };
+
+    check("", StoreTaskType::Implement).expect("another task type needs no section");
+    let refused = check("", StoreTaskType::ScriptRun).unwrap_err();
+    assert!(
+      refused.contains("`## Test Conditions`") && refused.contains("`- (none)`"),
+      "{refused}"
     );
-    let text = spec(&format!(
-      "- timeout | requester: 「the page timeout is 60 seconds」 (session {SESSION}, user)"
-    ));
-    let message =
-      refusal(check_section(&text, StoreTaskType::ScriptRun, None, home.path()).unwrap_err());
-    assert!(message.contains("line 7"), "{message}");
-    assert!(message.contains("the page timeout is 60 seconds"), "{message}");
-    assert!(message.contains("Accepted forms"), "{message}");
-  }
 
-  #[test]
-  fn a_requester_quote_the_session_holds_passes() {
-    let home = home_with_chat_log(
-      b"{\"type\": \"user\", \"content\": \"the page timeout is 30 seconds\"}\n",
-    );
-    let text = spec(&format!(
-      "- timeout | requester: 「the page timeout is 30 seconds」 (session {SESSION}, user)"
-    ));
-    check_section(&text, StoreTaskType::ScriptRun, None, home.path())
-      .expect("the quote is in the session");
-  }
+    let quote = |words| format!("t | requester: 「{words}」 (session {SESSION}, user)");
+    let sources = [
+      ("(none)".to_string(), None),
+      (quote("the page timeout is 30 seconds"), None),
+      (quote("the page timeout is 60 seconds"), Some("60 seconds」")),
+      (format!("t | current: {}", script.display()), None),
+      (format!("t | current: {}.old", script.display()), Some("does not exist")),
+      ("t | current: main:src/check.py".to_string(), Some("a task without a repository")),
+      ("timeout of 30 seconds".to_string(), Some("names no source")),
+    ];
+    for (line, refusal) in sources {
+      let checked = check(&format!("## Test Conditions\n\n- {line}"), StoreTaskType::ScriptRun);
+      let Some(reason) = refusal else {
+        assert_eq!(checked, Ok(()), "{line}");
+        continue;
+      };
+      let error = checked.expect_err(&line);
+      for part in ["line 7", reason, "Accepted forms"] {
+        assert!(error.contains(part), "{error}");
+      }
+    }
 
-  #[test]
-  fn a_current_file_that_does_not_exist_is_refused_naming_its_line_and_the_forms() {
-    let home = tempfile::tempdir().expect("a temp home");
-    let missing = home.path().join("missing.py");
-    let text = spec(&format!("- page load | current: {}", missing.display()));
-    let message =
-      refusal(check_section(&text, StoreTaskType::ScriptRun, None, home.path()).unwrap_err());
-    assert!(message.contains("line 7"), "{message}");
-    assert!(message.contains("does not exist"), "{message}");
-    assert!(message.contains("Accepted forms"), "{message}");
-  }
-
-  #[test]
-  fn a_current_file_that_exists_passes() {
-    let home = tempfile::tempdir().expect("a temp home");
-    let present = home.path().join("page_load_check.py");
-    std::fs::write(&present, "print(1)\n").expect("the file is written");
-    let text = spec(&format!("- page load | current: {}", present.display()));
-    check_section(&text, StoreTaskType::ScriptRun, None, home.path()).expect("the file exists");
-  }
-
-  #[test]
-  fn a_branch_source_is_refused_for_a_task_without_a_repository() {
-    let home = tempfile::tempdir().expect("a temp home");
-    let message = refusal(
-      check_section(
-        &spec("- pages without a title are left out | current: main:src/page_load_check.py"),
-        StoreTaskType::ScriptRun,
-        None,
-        home.path(),
-      )
-      .unwrap_err(),
-    );
-    assert!(message.contains("line 7"), "{message}");
-    assert!(message.contains("without a repository"), "{message}");
+    let spec = "## Test Conditions\n\n- pages | current: main:src/pages.py\n";
+    let refused =
+      check_section(spec, StoreTaskType::ScriptRun, Some(home.path()), home.path()).unwrap_err();
+    let error = refused.body["error"].as_str().expect("an error text");
+    assert!(error.contains("origin/main:src/pages.py does not exist"), "{error}");
   }
 }

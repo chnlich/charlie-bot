@@ -18,7 +18,7 @@ use time::Duration;
 
 use crate::cold_read_record::cold_read_record_name;
 use crate::reply_history;
-use crate::reply_rounds::{self, CheckRecord, Round};
+use crate::reply_rounds::{self, Round};
 use crate::reply_shared::{WebReplyError, require_session};
 
 /// The event types the walk back reads: the holds, and the frequent facts whose age ends the walk.
@@ -38,10 +38,10 @@ pub(crate) async fn round(
 ) -> Result<Value, WebReplyError> {
   require_session(features, session_id).await?;
   let events = held_read_events(features, session_id, run_id).await?;
-  let records: Vec<CheckRecord> = events
+  let records: Vec<_> = events
     .iter()
     .filter(|event| is_held_read_of(event, target, run_id))
-    .map(reply_rounds::check_record_of)
+    .map(reply_rounds::event_findings)
     .collect();
   Ok(match reply_rounds::round_of(&records) {
     Round::Read { .. } => json!({"read": true, "findings": []}),
@@ -148,37 +148,34 @@ mod tests {
     body["read"].as_bool().expect("the round answers a boolean read")
   }
 
+  async fn round_of_spec(home: &Home, session_id: &str) -> (StatusCode, Value) {
+    let body = json!({"session_id": session_id, "target": SPEC});
+    home.send(Method::POST, "/api/internal/task-conditions/round", Some(body)).await
+  }
+
   #[tokio::test]
   async fn a_spec_file_is_held_twice_and_its_third_submission_posts_with_the_findings() {
     let home = Home::new();
     let sid = home.manager("session", None).await;
-    let round = json!({"session_id": sid, "target": SPEC});
-    let held = json!({
-      "session_id": sid,
-      "name": "task_conditions",
-      "target": SPEC,
-      "backend": "probe",
-      "findings": ["the page timeout is 60 seconds"],
-      "answer": "(1) the page timeout is 60 seconds",
-    });
-
-    let (status, body) =
-      home.send(Method::POST, "/api/internal/task-conditions/round", Some(round.clone())).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(read_of(&body), "a first submission is read");
-
-    let (status, _) =
-      home.send(Method::POST, "/api/internal/web/cold-read-check", Some(held.clone())).await;
-    assert_eq!(status, StatusCode::OK);
-    let (_, body) =
-      home.send(Method::POST, "/api/internal/task-conditions/round", Some(round.clone())).await;
-    assert!(read_of(&body), "one held read leads to a second read");
-
-    home.send(Method::POST, "/api/internal/web/cold-read-check", Some(held)).await;
-    let (_, body) =
-      home.send(Method::POST, "/api/internal/task-conditions/round", Some(round)).await;
-    assert!(!read_of(&body), "the third submission posts");
-    assert_eq!(body["findings"], json!(["the page timeout is 60 seconds"]));
+    // The hold of another spec file counts toward no round of this one.
+    for (target, read) in [("/synthetic/specs/other.md", true), (SPEC, true), (SPEC, false)] {
+      let held = json!({
+        "session_id": sid,
+        "name": "task_conditions",
+        "target": target,
+        "backend": "probe",
+        "findings": [format!("a finding of {target}")],
+        "answer": "(1) the answer",
+      });
+      let (status, _) =
+        home.send(Method::POST, "/api/internal/web/cold-read-check", Some(held)).await;
+      assert_eq!(status, StatusCode::OK);
+      let (status, body) = round_of_spec(&home, &sid).await;
+      assert_eq!((status, read_of(&body)), (StatusCode::OK, read), "after a hold of {target}");
+      let findings = if read { json!([]) } else { json!([format!("a finding of {SPEC}")]) };
+      assert_eq!(body["findings"], findings);
+    }
+    assert_eq!(round_of_spec(&home, "missing").await.0, StatusCode::NOT_FOUND);
   }
 
   #[tokio::test]
@@ -198,41 +195,5 @@ mod tests {
     hold("current").await.unwrap();
     hold("current").await.unwrap();
     assert!(!read().await, "the run's third submission posts");
-  }
-
-  #[tokio::test]
-  async fn a_held_read_of_another_spec_file_is_not_counted() {
-    let home = Home::new();
-    let sid = home.manager("session", None).await;
-    let other = json!({
-      "session_id": sid,
-      "name": "task_conditions",
-      "target": "/synthetic/specs/other.md",
-      "backend": "probe",
-      "findings": ["pages without a title are left out"],
-    });
-    home.send(Method::POST, "/api/internal/web/cold-read-check", Some(other)).await;
-    let (status, body) = home
-      .send(
-        Method::POST,
-        "/api/internal/task-conditions/round",
-        Some(json!({"session_id": sid, "target": SPEC})),
-      )
-      .await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(read_of(&body), "only holds of this spec file count");
-  }
-
-  #[tokio::test]
-  async fn an_unknown_session_is_refused() {
-    let home = Home::new();
-    let (status, _) = home
-      .send(
-        Method::POST,
-        "/api/internal/task-conditions/round",
-        Some(json!({"session_id": "missing", "target": SPEC})),
-      )
-      .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
   }
 }

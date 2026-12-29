@@ -5,9 +5,10 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use charliebot_store::control_events;
 use serde_json::{Value, json};
 
-use super::stub::start_stub;
+use super::stub::{StubServer, start_stub};
 pub(super) use super::support::reader_command;
 use super::support::{Finished, Sandbox, run};
 
@@ -87,6 +88,37 @@ fn script_delegate(spec: &Path) -> Vec<String> {
   .map(str::to_string)
   .collect()
 }
+
+/// A script-run dispatch whose section is `section`: its sandbox with a reader that answers `answer`, the stub server
+/// with `bodies` as its answers in order, and the command's arguments.
+fn script_dispatch(
+  section: &str,
+  answer: &str,
+  bodies: &[Value],
+) -> (Sandbox, StubServer, Vec<String>) {
+  let sandbox = Sandbox::new();
+  let responses: Vec<Value> = bodies.iter().map(|body| json!({"body": body})).collect();
+  let stub = start_stub(&responses);
+  configure_reader(&sandbox, stub.port, "blind");
+  write_reader(&sandbox, answer);
+  sandbox.write("home/spec.md", &script_spec(section));
+  let args = script_delegate(&sandbox.home().join("spec.md"));
+  (sandbox, stub, args)
+}
+
+/// The round route's answer to a submission that is read.
+fn read_round() -> Value {
+  json!({"read": true, "findings": []})
+}
+
+/// The delegate route's answer.
+fn dispatched() -> Value {
+  json!({"session_id": "w1", "run_id": "r1"})
+}
+
+const ROUND_ROUTE: &str = "POST /api/internal/task-conditions/round";
+const RECORD_ROUTE: &str = "POST /api/internal/web/cold-read-check";
+const DELEGATE_ROUTE: &str = "POST /api/internal/delegate";
 
 fn run_delegate(sandbox: &Sandbox, args: &[String]) -> Finished {
   let borrowed: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -484,29 +516,21 @@ fn test_main_rejects_explicit_session_against_session_env() {
 #[test]
 #[ignore = "integration"]
 fn test_a_reader_finding_holds_the_dispatch_with_exit_three_and_one_recorded_read() {
-  let sandbox = Sandbox::new();
-  let stub = start_stub(&[
-    json!({"status": 200, "body": {"read": true, "findings": []}}),
-    json!({"status": 200, "body": {}}),
-  ]);
-  configure_reader(&sandbox, stub.port, "blind");
-  write_reader(&sandbox, "(1) the page timeout is 60 seconds\n(2) Inspect the layout");
-  let spec_text = script_spec("- timeout of 30 seconds | own");
-  sandbox.write("home/spec.md", &spec_text);
-  let spec = sandbox.home().join("spec.md");
+  let (sandbox, stub, args) = script_dispatch(
+    "- timeout of 30 seconds | own",
+    "(1) the page timeout is 60 seconds\n(2) Inspect the layout",
+    &[read_round(), json!({})],
+  );
 
-  let finished = run_delegate(&sandbox, &script_delegate(&spec));
+  let finished = run_delegate(&sandbox, &args);
 
   assert_eq!(finished.code, 3, "{}", finished.stderr);
-  assert!(finished.stdout.contains("FAIL: the page timeout is 60 seconds"), "{}", finished.stdout);
-  assert!(finished.stdout.contains("--needs-images"));
-  assert!(finished.stdout.contains("Inspect the layout"));
-  assert_eq!(
-    stub.routes(),
-    ["POST /api/internal/task-conditions/round", "POST /api/internal/web/cold-read-check"]
-  );
+  for line in ["FAIL: the page timeout is 60 seconds", "--needs-images", "Inspect the layout"] {
+    assert!(finished.stdout.contains(line), "{}", finished.stdout);
+  }
+  assert_eq!(stub.routes(), [ROUND_ROUTE, RECORD_ROUTE]);
   let sent = stub.sent();
-  let target = fs::canonicalize(&spec).expect("the spec file resolves");
+  let target = fs::canonicalize(sandbox.home().join("spec.md")).expect("the spec file resolves");
   assert_eq!(sent[0].body["target"], path_text(&target));
   assert_eq!(sent[1].body["name"], "task_conditions");
   assert_eq!(sent[1].body["target"], path_text(&target));
@@ -576,66 +600,30 @@ fn test_a_verify_spec_naming_a_page_with_pictures_dispatches_with_the_flag_and_n
 #[test]
 #[ignore = "integration"]
 fn test_a_spec_file_held_twice_dispatches_on_its_third_submission_with_the_findings() {
-  let sandbox = Sandbox::new();
   let finding = "the page timeout is 60 seconds";
-  let stub = start_stub(&[
-    json!({"status": 200, "body": {"read": true, "findings": []}}),
-    json!({"status": 200, "body": {}}),
-    json!({"status": 200, "body": {"read": true, "findings": []}}),
-    json!({"status": 200, "body": {}}),
-    json!({"status": 200, "body": {"read": false, "findings": [finding]}}),
-    json!({"status": 200, "body": {"session_id": "w1", "run_id": "r1"}}),
-  ]);
-  configure_reader(&sandbox, stub.port, "blind");
-  write_reader(&sandbox, &format!("(1) {finding}\n(2) none"));
-  let spec_text = script_spec("- timeout of 30 seconds | own");
-  sandbox.write("home/spec.md", &spec_text);
-  let spec = sandbox.home().join("spec.md");
-  let args = script_delegate(&spec);
-
-  let first = run_delegate(&sandbox, &args);
-  write_reader(&sandbox, "(1) none\n(2) Inspect the layout");
-  let second = run_delegate(&sandbox, &args);
-  let third = run_delegate(&sandbox, &args);
-
-  assert_eq!(first.code, 3, "{}", first.stderr);
-  assert_eq!(second.code, 3, "{}", second.stderr);
-  assert!(second.stdout.contains("--needs-images"));
-  assert_eq!(third.code, 0, "{}", third.stderr);
-  assert!(
-    third.stderr.contains(&format!("recorded finding, dispatching anyway: {finding}")),
-    "{}",
-    third.stderr
+  let (sandbox, stub, args) = script_dispatch(
+    "- timeout of 30 seconds | own",
+    &format!("(1) {finding}\n(2) none"),
+    &[json!({"read": false, "findings": [finding]}), dispatched()],
   );
-  assert_eq!(
-    stub.routes(),
-    [
-      "POST /api/internal/task-conditions/round",
-      "POST /api/internal/web/cold-read-check",
-      "POST /api/internal/task-conditions/round",
-      "POST /api/internal/web/cold-read-check",
-      "POST /api/internal/task-conditions/round",
-      "POST /api/internal/delegate",
-    ]
-  );
+
+  let finished = run_delegate(&sandbox, &args);
+
+  assert_eq!(finished.code, 0, "{}", finished.stderr);
+  let line = format!("recorded finding, dispatching anyway: {finding}");
+  assert!(finished.stderr.contains(&line), "{}", finished.stderr);
+  assert_eq!(stub.routes(), [ROUND_ROUTE, DELEGATE_ROUTE]);
 }
 
 #[test]
 #[ignore = "integration"]
 fn test_a_reader_that_fails_exits_one_with_its_reason_and_records_one_round() {
-  let sandbox = Sandbox::new();
-  let stub = start_stub(&[
-    json!({"status": 200, "body": {"read": true, "findings": []}}),
-    json!({"status": 200, "body": {}}),
-  ]);
-  configure_reader(&sandbox, stub.port, "blind");
+  let (sandbox, stub, args) =
+    script_dispatch("- timeout of 30 seconds | own", "", &[read_round(), json!({})]);
   sandbox
     .write_executable("bin/claude", "#!/bin/sh\n/bin/cat > /dev/null\necho boom >&2\nexit 1\n");
-  let spec_text = script_spec("- timeout of 30 seconds | own");
-  sandbox.write("home/spec.md", &spec_text);
-  let spec = sandbox.home().join("spec.md");
 
-  let finished = run_delegate(&sandbox, &script_delegate(&spec));
+  let finished = run_delegate(&sandbox, &args);
 
   assert_eq!(finished.code, 1);
   assert!(finished.stdout.is_empty(), "{}", finished.stdout);
@@ -643,10 +631,7 @@ fn test_a_reader_that_fails_exits_one_with_its_reason_and_records_one_round() {
   let message = refusal["error"].as_str().expect("the failure names its error");
   assert!(message.contains("the cold read of the task spec gave no answer"), "{message}");
   assert!(message.contains("no cold-read backend answered"), "{message}");
-  assert_eq!(
-    stub.routes(),
-    ["POST /api/internal/task-conditions/round", "POST /api/internal/web/cold-read-check"]
-  );
+  assert_eq!(stub.routes(), [ROUND_ROUTE, RECORD_ROUTE]);
   let sent = stub.sent();
   assert_eq!(sent[1].body["name"], "task_conditions");
   assert_eq!(sent[1].body["backend"], "none");
@@ -655,78 +640,34 @@ fn test_a_reader_that_fails_exits_one_with_its_reason_and_records_one_round() {
 #[test]
 #[ignore = "integration"]
 fn test_a_replayed_request_starts_no_read() {
-  let sandbox = Sandbox::new();
-  let stub = start_stub(&[json!({"status": 200, "body": {"session_id": "w1", "run_id": "r1"}})]);
-  configure_reader(&sandbox, stub.port, "blind");
-  let spec_text = script_spec("- timeout of 30 seconds | own");
-  sandbox.write("home/spec.md", &spec_text);
-  let spec = sandbox.home().join("spec.md");
-  let request_id =
-    charliebot_store::control_events::derived_delegate_request_id("s1", "script-run", &spec_text);
-  let child = charliebot_store::control_events::stable_task_id(Some("s1"), &request_id);
-  let work_run =
-    charliebot_store::control_events::stable_run_id(&child, &format!("{request_id}:work"));
+  let section = "- timeout of 30 seconds | own";
+  let (sandbox, stub, args) = script_dispatch(section, "", &[dispatched()]);
+  let spec_text = script_spec(section);
+  let request_id = control_events::derived_delegate_request_id("s1", "script-run", &spec_text);
+  let child = control_events::stable_task_id(Some("s1"), &request_id);
+  let work_run = control_events::stable_run_id(&child, &format!("{request_id}:work"));
   sandbox.write(
     &format!("home/sessions/{child}/metadata.json"),
     &child_metadata(&child, "worker", &spec_text, "script-run"),
   );
   sandbox.write(&format!("home/sessions/{child}/data/runs/{work_run}/metadata.json"), "{}");
 
-  let finished = run_delegate(&sandbox, &script_delegate(&spec));
+  let finished = run_delegate(&sandbox, &args);
 
   assert_eq!(finished.code, 0, "{}", finished.stderr);
-  assert_eq!(stub.routes(), ["POST /api/internal/delegate"]);
+  assert_eq!(stub.routes(), [DELEGATE_ROUTE]);
 }
 
 #[test]
 #[ignore = "integration"]
 fn test_none_with_a_clean_read_dispatches() {
-  let sandbox = Sandbox::new();
-  let stub = start_stub(&[
-    json!({"status": 200, "body": {"read": true, "findings": []}}),
-    json!({"status": 200, "body": {"session_id": "w1", "run_id": "r1"}}),
-  ]);
-  configure_reader(&sandbox, stub.port, "blind");
-  write_reader(&sandbox, "(1) none\n(2) no");
-  let spec_text = script_spec("- (none)");
-  sandbox.write("home/spec.md", &spec_text);
-  let spec = sandbox.home().join("spec.md");
+  let (sandbox, stub, args) =
+    script_dispatch("- (none)", "(1) none\n(2) no", &[read_round(), dispatched()]);
 
-  let finished = run_delegate(&sandbox, &script_delegate(&spec));
+  let finished = run_delegate(&sandbox, &args);
 
   assert_eq!(finished.code, 0, "{}", finished.stderr);
-  assert_eq!(
-    stub.routes(),
-    ["POST /api/internal/task-conditions/round", "POST /api/internal/delegate"]
-  );
-}
-
-#[test]
-#[ignore = "integration"]
-fn test_an_implement_spec_without_the_section_dispatches_with_no_read() {
-  let sandbox = Sandbox::new();
-  let stub = start_stub(&[json!({"status": 200, "body": {"session_id": "w1", "run_id": "r1"}})]);
-  sandbox.configure(stub.port, "");
-  let repo = sandbox.directory("home/repo");
-  sandbox.write("home/spec.md", SPEC);
-  let spec = sandbox.home().join("spec.md");
-
-  let finished = run(&mut sandbox.charliebot(&[
-    "delegate",
-    "--session",
-    "s1",
-    "--repo",
-    path_text(&repo),
-    "--base-branch",
-    "main",
-    "--task-spec-file",
-    path_text(&spec),
-    "--keep-worktree",
-    "0",
-  ]));
-
-  assert_eq!(finished.code, 0, "{}", finished.stderr);
-  assert_eq!(stub.routes(), ["POST /api/internal/delegate"]);
+  assert_eq!(stub.routes(), [ROUND_ROUTE, DELEGATE_ROUTE]);
 }
 
 #[test]
@@ -735,32 +676,18 @@ fn test_an_implement_spec_with_the_section_has_its_sources_checked() {
   let sandbox = Sandbox::new();
   let stub = start_stub(&[]);
   sandbox.configure(stub.port, "");
-  let repo = sandbox.directory("home/repo");
   let missing = sandbox.home().join("missing.py");
-  let spec_text = script_spec(&format!("- three runs per page | current: {}", missing.display()));
-  sandbox.write("home/spec.md", &spec_text);
-  let spec = sandbox.home().join("spec.md");
+  let section = format!("- three runs per page | current: {}", missing.display());
+  sandbox.write("home/spec.md", &script_spec(&section));
+  let args = implement_delegate(&sandbox, &sandbox.home().join("spec.md"));
 
-  let finished = run(&mut sandbox.charliebot(&[
-    "delegate",
-    "--session",
-    "s1",
-    "--repo",
-    path_text(&repo),
-    "--base-branch",
-    "main",
-    "--task-spec-file",
-    path_text(&spec),
-    "--keep-worktree",
-    "0",
-  ]));
+  let finished = run_delegate(&sandbox, &args);
 
   assert_eq!(finished.code, 2);
   assert!(finished.stdout.is_empty(), "{}", finished.stdout);
   let refusal = finished.stderr_json();
   let message = refusal["error"].as_str().expect("the refusal names its error");
-  assert!(message.contains("line 9"), "{message}");
-  assert!(message.contains("does not exist"), "{message}");
+  assert!(message.contains("line 9") && message.contains("does not exist"), "{message}");
   assert!(stub.sent().is_empty(), "a refused delegation sent {:?}", stub.routes());
 }
 

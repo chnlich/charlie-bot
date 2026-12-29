@@ -29,7 +29,9 @@ use charliebot_agents::transport::spawn::{
   ChildStdin, SpawnSetup, SpawnSpec, SpawnedChild, spawn_with_setup,
 };
 use charliebot_agents::transport::unread_prompt;
-use charliebot_core::event_types;
+use charliebot_core::event_types::{
+  self, EDIT_TOOL, MULTI_EDIT_TOOL, NOTEBOOK_EDIT_TOOL, WRITE_TOOL,
+};
 use charliebot_core::headers::AUTHORIZATION;
 use charliebot_core::int_text;
 use charliebot_core::paths::HOME_ENV;
@@ -57,14 +59,6 @@ pub const MCP_CONFIG_FLAG: &str = "--mcp-config";
 pub const INSTRUCTIONS_WRITTEN_EVENT: &str = "claude_code_wrote_claude_md";
 pub const EXCLUDE_DYNAMIC_SECTIONS_FLAG: &str = "--exclude-dynamic-system-prompt-sections";
 
-/// The file-editing tools that a conditions check's run denies.
-const CONDITIONS_CHECK_WRITE_TOOLS: [&str; 4] = [
-  event_types::EDIT_TOOL,
-  event_types::MULTI_EDIT_TOOL,
-  event_types::NOTEBOOK_EDIT_TOOL,
-  event_types::WRITE_TOOL,
-];
-
 /// The `--disallowed-tools` value of one headless run kind. Every run kind disallows `Agent`, so Claude Code's own
 /// subagents stay off. A review run's list comes from `claude_launch::review_disallowed_tools`, which denies
 /// `Read` of image and PDF files unless the backend takes them.
@@ -80,7 +74,8 @@ fn headless_disallowed_tools(run_kind: RunKind, enable_review_image_reads: bool)
     // A conditions check's rules say it changes no file. This driver denies its file-editing tools; other drivers do not.
     RunKind::ConditionsCheck => {
       tools.push("ReportFindings".to_string());
-      tools.extend(CONDITIONS_CHECK_WRITE_TOOLS.iter().map(|tool| tool.to_string()));
+      tools
+        .extend([EDIT_TOOL, MULTI_EDIT_TOOL, NOTEBOOK_EDIT_TOOL, WRITE_TOOL].map(str::to_string));
     }
   }
   tools.push(AGENT_TOOL.to_string());

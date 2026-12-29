@@ -697,6 +697,8 @@ fn every_list_disallows_agent() {
     assert!(tools.split(',').any(|tool| tool == "RemoteTrigger"), "{run_kind:?}: {tools}");
     assert!(names_upload_and_notice_tools(&tools), "{run_kind:?}: {tools}");
     assert!(tools.split(',').any(|tool| tool == AGENT_TOOL), "{run_kind:?}: {tools}");
+    let denies_edits = tools.contains(",Edit,MultiEdit,NotebookEdit,Write,");
+    assert_eq!(denies_edits, run_kind == RunKind::ConditionsCheck, "{run_kind:?}: {tools}");
   }
 }
 

@@ -6,126 +6,99 @@
 //! review chain.
 
 use charliebot_store::metadata::{TaskSpec, TaskType};
+use charliebot_store::run_records::RunRecord;
 use charliebot_store::test_conditions;
 
-/// The first line of a conclusion that reports neither a mismatch nor an unlisted condition.
-pub const ALL_MATCH: &str = "CONDITIONS: all match";
-/// The first line of a conclusion whose scripts differ from a listed condition.
-pub const MISMATCH: &str = "CONDITIONS: mismatch";
-/// The first line of a conclusion whose scripts differ from no listed condition and hold an unlisted one.
-pub const UNLISTED_ONLY: &str = "CONDITIONS: unlisted only";
+/// The first lines a conclusion may begin with: the scripts match every listed condition, differ from a listed one, or
+/// differ from none and hold an unlisted one.
+const VERDICT_LINES: [&str; 3] =
+  ["CONDITIONS: all match", "CONDITIONS: mismatch", "CONDITIONS: unlisted only"];
 /// The first line of a summary whose check gave no verdict.
 pub const NOT_CHECKED: &str = "CONDITIONS: not checked";
 
-/// The verdict a conclusion's first line states.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Verdict {
-  AllMatch,
-  Mismatch,
-  UnlistedOnly,
-}
-
 /// Whether a task's work run gets a conditions check: a script-run task whose spec lists at least one test condition.
 pub fn requires_check(task: Option<&TaskSpec>) -> Result<bool, String> {
-  let Some(task) = task else {
+  let Some(task) = task.filter(|task| task.task_type == Some(TaskType::ScriptRun)) else {
     return Ok(false);
   };
-  Ok(task.task_type == Some(TaskType::ScriptRun) && test_conditions::lists_conditions(&task.goal)?)
+  Ok(test_conditions::parse(&task.goal)?.is_some_and(|conditions| !conditions.is_empty()))
 }
 
-/// The verdict that a conclusion's first line states, or `None` when that line states none of the three.
-pub fn verdict_of(conclusion: &str) -> Option<Verdict> {
-  match conclusion.lines().next()?.trim() {
-    ALL_MATCH => Some(Verdict::AllMatch),
-    MISMATCH => Some(Verdict::Mismatch),
-    UNLISTED_ONLY => Some(Verdict::UnlistedOnly),
-    _ => None,
-  }
+/// Whether a conclusion's first line states one of the three verdicts.
+pub fn states_verdict(conclusion: &str) -> bool {
+  conclusion.lines().next().is_some_and(|line| VERDICT_LINES.contains(&line.trim()))
 }
 
 /// The summary the work run completes with, given its check: every verdict completes the run, and the summary is
-/// the check's conclusion — a mismatch's table names the rows that differ. `judgment` is the verdict with the
-/// conclusion it came from, or the reason the check gave none. `fallback_note` says the check ran on the work run's
-/// backend, when it did. The completion's own gates still apply: a missing expected output reports the task blocked.
-pub fn delivery(judgment: Result<(Verdict, &str), String>, fallback_note: Option<&str>) -> String {
-  let note = fallback_note.map(|note| format!("\n\n{note}")).unwrap_or_default();
-  match judgment {
-    Ok((_, conclusion)) => format!("{conclusion}{note}"),
-    Err(reason) => format!("{NOT_CHECKED}\n{reason}{note}"),
+/// the check's conclusion — a mismatch's table names the rows that differ. `conclusion` is the conclusion that states a
+/// verdict, or the reason the check gave none. The summary says so when `check` ran on the work run's own backend. The
+/// completion's own gates still apply: a missing expected output reports the task blocked.
+pub fn delivery(
+  conclusion: Result<String, String>,
+  check: Option<&RunRecord>,
+  work_run: &RunRecord,
+) -> String {
+  let summary = conclusion.unwrap_or_else(|reason| format!("{NOT_CHECKED}\n{reason}"));
+  match check.filter(|check| check.backend == work_run.backend) {
+    None => summary,
+    Some(check) => format!(
+      "{summary}\n\nThe check ran on the work run's backend {}: no other backend was selectable.",
+      check.backend.as_deref().unwrap_or_default()
+    ),
   }
 }
 
 #[cfg(test)]
 mod tests {
-  use charliebot_store::metadata::{TaskSpec, TaskType};
+  use charliebot_store::run_records::RunKind;
 
   use super::*;
-
-  fn spec(task_type: TaskType, body: &str) -> TaskSpec {
-    TaskSpec { task_type: Some(task_type), goal: body.to_string(), ..TaskSpec::default() }
-  }
-
-  const LISTED: &str = "## Test Conditions\n\n- timeout of 30 seconds | own\n";
+  use crate::test_fixtures::run_record;
 
   #[test]
-  fn a_script_run_that_lists_a_condition_gets_a_check() {
-    assert_eq!(requires_check(Some(&spec(TaskType::ScriptRun, LISTED))), Ok(true));
-  }
-
-  #[test]
-  fn none_or_no_section_or_another_task_type_gets_no_check() {
-    assert_eq!(
-      requires_check(Some(&spec(TaskType::ScriptRun, "## Test Conditions\n\n- (none)\n"))),
-      Ok(false)
-    );
-    assert_eq!(requires_check(Some(&spec(TaskType::ScriptRun, "## Goal\n\nRun.\n"))), Ok(false));
-    assert_eq!(requires_check(Some(&spec(TaskType::Implement, LISTED))), Ok(false));
+  fn only_a_script_run_that_lists_a_condition_gets_a_check() {
+    const LISTED: &str = "## Test Conditions\n\n- timeout of 30 seconds | own\n";
+    for (task_type, goal, expected) in [
+      (TaskType::ScriptRun, LISTED, true),
+      (TaskType::ScriptRun, "## Test Conditions\n\n- (none)\n", false),
+      (TaskType::ScriptRun, "## Goal\n\nRun.\n", false),
+      (TaskType::Implement, LISTED, false),
+    ] {
+      let task =
+        TaskSpec { task_type: Some(task_type), goal: goal.to_string(), ..TaskSpec::default() };
+      assert_eq!(requires_check(Some(&task)), Ok(expected), "{goal}");
+    }
     assert_eq!(requires_check(None), Ok(false));
   }
 
   #[test]
-  fn each_first_line_states_its_verdict() {
-    assert_eq!(verdict_of("CONDITIONS: all match\n| row |"), Some(Verdict::AllMatch));
-    assert_eq!(verdict_of("  CONDITIONS: mismatch  \nrest"), Some(Verdict::Mismatch));
-    assert_eq!(verdict_of("CONDITIONS: unlisted only"), Some(Verdict::UnlistedOnly));
+  fn only_the_first_line_states_a_verdict() {
+    for (conclusion, expected) in [
+      ("CONDITIONS: all match\n| row |", true),
+      ("  CONDITIONS: mismatch  \nrest", true),
+      ("CONDITIONS: unlisted only", true),
+      ("The scripts look right.\nCONDITIONS: all match", false),
+      ("", false),
+    ] {
+      assert_eq!(states_verdict(conclusion), expected, "{conclusion}");
+    }
   }
 
   #[test]
-  fn a_first_line_that_names_no_verdict_gives_none() {
-    assert_eq!(verdict_of("The scripts look right.\nCONDITIONS: all match"), None);
-    assert_eq!(verdict_of(""), None);
-  }
-
-  #[test]
-  fn every_verdict_completes_with_the_conclusion() {
+  fn the_summary_is_the_conclusion_or_the_reason_and_names_a_check_on_the_work_backend() {
+    let run = |backend: &str| RunRecord {
+      backend: Some(backend.into()),
+      ..run_record("task", "run", RunKind::Work)
+    };
+    let verdict = "CONDITIONS: mismatch\nrow".to_string();
+    assert_eq!(delivery(Ok(verdict.clone()), Some(&run("other")), &run("work")), verdict);
     assert_eq!(
-      delivery(Ok((Verdict::AllMatch, "CONDITIONS: all match\nrows")), None),
-      "CONDITIONS: all match\nrows"
-    );
-    assert_eq!(
-      delivery(Ok((Verdict::UnlistedOnly, "CONDITIONS: unlisted only\nlist")), None),
-      "CONDITIONS: unlisted only\nlist"
-    );
-    assert_eq!(
-      delivery(Ok((Verdict::Mismatch, "CONDITIONS: mismatch\nrow")), None),
-      "CONDITIONS: mismatch\nrow"
-    );
-  }
-
-  #[test]
-  fn a_check_without_a_verdict_completes_the_work_as_not_checked() {
-    assert_eq!(
-      delivery(Err("the check run ended failed".to_string()), None),
+      delivery(Err("the check run ended failed".to_string()), None, &run("work")),
       "CONDITIONS: not checked\nthe check run ended failed"
     );
-  }
-
-  #[test]
-  fn a_fallback_to_the_work_backend_is_said_in_the_summary() {
-    let note = "The check ran on the work run's backend: no other backend was selectable.";
     assert_eq!(
-      delivery(Ok((Verdict::AllMatch, "CONDITIONS: all match")), Some(note)),
-      format!("CONDITIONS: all match\n\n{note}")
+      delivery(Ok(verdict), Some(&run("work")), &run("work")),
+      "CONDITIONS: mismatch\nrow\n\nThe check ran on the work run's backend work: no other backend was selectable."
     );
   }
 }

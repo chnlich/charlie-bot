@@ -15,7 +15,6 @@ use charliebot_store::RunRecord;
 use charliebot_store::metadata::{
   SessionMetadata, TaskProfile, TaskSpec, TaskType, requester_words_heading_line,
 };
-use charliebot_store::test_conditions;
 use std::time::Duration;
 
 use super::{
@@ -24,6 +23,7 @@ use super::{
   TASK_MANAGER_PROMPT_FILE, TaskPromptError, VERIFY_PROMPT_FILE, WORKER_KINDS, prompt_doc_path,
   short_rules,
 };
+use crate::conditions_check;
 use crate::session_archive::ArchiveMode;
 use crate::spawner_prompt::{self, TextReadError};
 use crate::{cold_read, review_text, session_archive};
@@ -412,10 +412,7 @@ pub(super) fn worker_kind_rule_segments(
     }
     // A script-run spec that lists a test condition gives its worker the rule that runs and reports the listed
     // conditions; every other worker's contract stays as it was.
-    if let Some(task) = task
-      && prompt_task_type(Some(task)) == TaskType::ScriptRun
-      && test_conditions::lists_conditions(&task.goal).map_err(anyhow::Error::msg)?
-    {
+    if conditions_check::requires_check(task).map_err(anyhow::Error::msg)? {
       let conditions =
         sections_text(repo, files.worker, &[spawner_prompt::TEST_CONDITIONS_SECTION])?;
       segments.push(segment(conditions, vec![base_source(&worker_path)]));

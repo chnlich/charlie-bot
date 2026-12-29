@@ -351,25 +351,19 @@ async fn dispatch(
     cold_read::THREAD_REPLY => {
       let text = model.text.as_deref().expect("a validated thread-reply check carries its text");
       let digest = reply::reply_sha256(text);
-      cold_read_record::record(
-        features,
-        &model.session_id,
-        CheckRecord {
-          name: cold_read::THREAD_REPLY,
-          backend: &model.backend,
-          answer: model.answer.as_deref(),
-          digest_field: cold_read::REPLY_SHA256_FIELD,
-          digest: &digest,
-          findings: Some(
-            model.findings.as_deref().expect("a validated thread-reply check carries its findings"),
-          ),
-          passed: None,
-          run: None,
-          link: None,
-          target: model.target.as_deref(),
-        },
-      )
-      .await?;
+      let check = CheckRecord {
+        target: model.target.as_deref(),
+        ..CheckRecord::with_findings(
+          cold_read::THREAD_REPLY,
+          &model.backend,
+          model.answer.as_deref(),
+          cold_read::REPLY_SHA256_FIELD,
+          &digest,
+          model.findings.as_deref().expect("a validated thread-reply check carries its findings"),
+          None,
+        )
+      };
+      cold_read_record::record(features, &model.session_id, check).await?;
       Ok(json!({ cold_read::REPLY_SHA256_FIELD: digest }))
     }
     cold_read::TASK_CONDITIONS => {

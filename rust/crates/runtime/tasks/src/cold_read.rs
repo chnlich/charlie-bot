@@ -11,8 +11,7 @@ use serde_json::Value;
 
 pub use crate::cold_read_checks::{
   ColdReadRow, PLAN_CLOSE, REPLY_SHA256_FIELD, REPORT_SHA256_FIELD, RefusalRule, TASK_CONDITIONS,
-  TASK_CONDITIONS_QUESTIONS_SECTION, TASK_CONDITIONS_SYSTEM_SECTION, THREAD_REPLY,
-  TURN_RECORD_HEADER, reply_findings, reply_probe_input,
+  THREAD_REPLY, reply_findings, reply_probe_input,
 };
 use crate::cold_read_checks::{PLAN_CLOSE_ROW, TASK_CONDITIONS_ROW, THREAD_REPLY_ROW};
 use crate::cold_read_format::ITEM_JSON;

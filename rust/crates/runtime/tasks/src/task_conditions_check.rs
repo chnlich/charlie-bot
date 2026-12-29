@@ -12,7 +12,7 @@ use charliebot_core::repo_root::RepoRoot;
 
 use crate::cold_read;
 use crate::cold_read_answer;
-use crate::cold_read_checks::{PICTURE_NEED_QUESTIONS_SECTION, TASK_CONDITIONS_SYSTEM_SECTION};
+use crate::cold_read_checks::PICTURE_NEED_QUESTIONS_SECTION;
 use crate::cold_read_probe::{FindingsRead, read_findings};
 
 /// The route that answers whether a spec file's submission is read, or posts with the findings of its held reads
@@ -51,14 +51,11 @@ pub fn findings_of_answer(answer: &str, asked: Questions) -> anyhow::Result<Vec<
 
 /// The system prompt and questions of one read, fresh from `prompts/cold_read.md`.
 fn prompt_pair(repo: &RepoRoot, asked: Questions) -> anyhow::Result<(String, String)> {
-  let (system_prompt, conditions) = cold_read::row(cold_read::TASK_CONDITIONS)
-    .expect("the task-conditions row is registered")
-    .prompt_pair(repo)?;
-  let (_, pictures) = cold_read::load_prompt_pair(
-    repo,
-    TASK_CONDITIONS_SYSTEM_SECTION,
-    PICTURE_NEED_QUESTIONS_SECTION,
-  )?;
+  let row =
+    cold_read::row(cold_read::TASK_CONDITIONS).expect("the task-conditions row is registered");
+  let (system_prompt, conditions) = row.prompt_pair(repo)?;
+  let (_, pictures) =
+    cold_read::load_prompt_pair(repo, row.system_section, PICTURE_NEED_QUESTIONS_SECTION)?;
   Ok((
     system_prompt,
     match asked {
@@ -114,10 +111,10 @@ mod tests {
 
   #[test]
   fn a_condition_hold_and_a_picture_hold_exhaust_the_same_two_rounds() {
-    use crate::reply_rounds::{CheckRecord, Round, round_of};
+    use crate::reply_rounds::{Round, round_of};
 
     let records = ["(1) skip empty pages\n(2) none", "(1) none\n(2) Inspect the layout"]
-      .map(|answer| CheckRecord { findings: findings_of_answer(answer, HOLDING).unwrap() });
+      .map(|answer| findings_of_answer(answer, HOLDING).unwrap());
     assert_eq!(round_of(&records[..1]), Round::Read { round: 2 });
     let Round::Post { findings } = round_of(&records) else {
       panic!("third submission was held");

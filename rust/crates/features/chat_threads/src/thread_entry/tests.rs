@@ -265,77 +265,28 @@ async fn concurrent_thread_reply_reuses_one_keyed_delivery_and_receipt() {
 async fn reply_preflight_requires_a_read_only_for_a_stored_other_message_in_its_target_thread() {
   let home = Home::new();
   home.thread_session("reply-preflight", origin()).await;
-  let adapter = FakeAdapter::with_thread(&[]);
-  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter;
-  home
-    .append(
+  let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[]);
+  for (id, thread, role, read_required) in
+    [("101", "t1", "operator", false), ("102", "t2", "other", false), ("103", "t1", "other", true)]
+  {
+    let block =
+      json!({"channel_id": "c1", "thread_ts": thread, "message_id": id, "sender_role": role});
+    let message = json!({"type": "user", "content": "a message", "fakechat": block});
+    home.append("reply-preflight", message).await;
+    let check = check_reply_to_thread(
+      &adapter,
+      &home.handles,
       "reply-preflight",
-      json!({
-        "type": "user",
-        "content": "message from the operator",
-        "fakechat": {"channel_id": "c1", "thread_ts": "t1", "message_id": "101", "sender_role": "operator"},
-      }),
+      "synthetic reply",
+      None,
+      None,
+      None,
     )
-    .await;
-  let operator_message = check_reply_to_thread(
-    &dyn_adapter,
-    &home.handles,
-    "reply-preflight",
-    "synthetic reply",
-    None,
-    None,
-    None,
-  )
-  .await
-  .expect("the operator-only thread check reads");
-  assert_eq!(operator_message["read_required"], false);
-
-  home
-    .append(
-      "reply-preflight",
-      json!({
-        "type": "user",
-        "content": "message from another person in another thread",
-        "fakechat": {"channel_id": "c1", "thread_ts": "t2", "message_id": "102", "sender_role": "other"},
-      }),
-    )
-    .await;
-  let other_thread = check_reply_to_thread(
-    &dyn_adapter,
-    &home.handles,
-    "reply-preflight",
-    "synthetic reply",
-    None,
-    None,
-    None,
-  )
-  .await
-  .expect("the other thread does not affect the target");
-  assert_eq!(other_thread["read_required"], false);
-
-  home
-    .append(
-      "reply-preflight",
-      json!({
-        "type": "user",
-        "content": "message from another person",
-        "fakechat": {"channel_id": "c1", "thread_ts": "t1", "message_id": "103", "sender_role": "other"},
-      }),
-    )
-    .await;
-  let other_message = check_reply_to_thread(
-    &dyn_adapter,
-    &home.handles,
-    "reply-preflight",
-    "synthetic reply",
-    None,
-    None,
-    None,
-  )
-  .await
-  .expect("the thread with another person's message needs a read");
-  assert_eq!(other_message["read_required"], true);
-  assert!(other_message["turn_text"].as_str().is_some(), "{other_message}");
+    .await
+    .expect("the preflight answers");
+    assert_eq!(check["read_required"], read_required, "{role} in {thread}: {check}");
+    assert_eq!(check["turn_text"].is_string(), read_required, "{check}");
+  }
 }
 
 #[tokio::test]
@@ -344,23 +295,22 @@ async fn the_posted_reply_carries_findings_from_its_held_thread_reply_reads() {
   home.thread_session("reply-findings", origin()).await;
   store_summon(&home, "reply-findings", "201").await;
   let text = "Synthetic reply with a finding.";
-  let digest = charliebot_core::text_repr::sha256_bytes_hex(text.as_bytes());
-  for finding in ["first finding", "second finding"] {
-    home
-      .append(
-        "reply-findings",
-        json!({
-          "type": event_types::COLD_READ_CHECK,
-          "name": "thread_reply",
-          "reply_sha256": digest,
-          "target": "fakechat:t1",
-          "findings": [finding],
-        }),
-      )
-      .await;
+  for (target, read, finding) in [
+    ("fakechat:t1", text, "first finding"),
+    ("fakechat:t2", text, "a finding in another thread"),
+    ("fakechat:t1", "Another reply.", "a finding of another reply"),
+    ("fakechat:t1", text, "second finding"),
+  ] {
+    let held = json!({
+      "type": event_types::COLD_READ_CHECK,
+      "name": "thread_reply",
+      "reply_sha256": charliebot_core::text_repr::sha256_bytes_hex(read.as_bytes()),
+      "target": target,
+      "findings": [finding],
+    });
+    home.append("reply-findings", held).await;
   }
-  let adapter = FakeAdapter::with_thread(&[("201", "summon")]);
-  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter;
+  let dyn_adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[("201", "summon")]);
   post_reply_with_request_id(
     &dyn_adapter,
     &home.handles,

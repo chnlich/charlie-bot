@@ -22,6 +22,8 @@ fn test_reply_posts_the_file_text_for_the_cwd_session_and_prints_the_readback() 
     "reply",
     "--file",
     reply.to_str().expect("a UTF-8 path"),
+    "--thread",
+    "1700000000.000100",
     "--session",
     "abc",
   ]));
@@ -34,11 +36,12 @@ fn test_reply_posts_the_file_text_for_the_cwd_session_and_prints_the_readback() 
     ["POST /api/internal/slack/reply-check", "POST /api/internal/slack/reply"]
   );
   let sent = stub.sent();
-  assert_eq!(sent[0].body["session_id"], "abc");
-  assert_eq!(sent[0].body["text"], "the answer");
+  for request in &sent {
+    assert_eq!(request.body["session_id"], "abc");
+    assert_eq!(request.body["text"], "the answer");
+    assert_eq!(request.body["thread"], "1700000000.000100");
+  }
   assert!(sent[0].body.get("pictures").is_none());
-  assert_eq!(sent[1].body["session_id"], "abc");
-  assert_eq!(sent[1].body["text"], "the answer");
   assert_eq!(sent[1].body["pictures"], json!([]));
 }
 

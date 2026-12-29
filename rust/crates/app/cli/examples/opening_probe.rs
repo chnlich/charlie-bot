@@ -375,26 +375,23 @@ fn settle(items_file: &str, turn_file: &str) -> anyhow::Result<()> {
 /// The events after the last `master_done` of a session's live log, through `turn_text`. It reads no run record, so it
 /// holds no input that waited before that event.
 fn turn(session_dir: &str) -> anyhow::Result<()> {
-  let log =
-    std::fs::read_to_string(charliebot_store::layout::chat_events_path(Path::new(session_dir)))?;
-  let events: Vec<Value> = log
-    .lines()
-    .filter(|line| !line.trim().is_empty())
-    .map(serde_json::from_str)
-    .collect::<Result<_, _>>()?;
-  let start = events
-    .iter()
-    .rposition(|event| event["type"] == charliebot_core::event_types::MASTER_DONE)
-    .map_or(0, |index| index + 1);
-  print!("{}", charliebot_tasks::session_turn::turn_text(&events[start..]));
+  let events = last_turn(&charliebot_store::layout::chat_events_path(Path::new(session_dir)))?;
+  print!("{}", charliebot_tasks::session_turn::turn_text(&events));
   Ok(())
 }
 
 /// The turn record the thread reply's cold read receives: the events of `events_file`, the ones after its last
 /// `master_done`, through `thread_reply_turn_text`.
 fn thread_turn(events_file: &str) -> anyhow::Result<()> {
+  let events = last_turn(Path::new(events_file))?;
+  print!("{}", charliebot_tasks::session_turn::thread_reply_turn_text(&events));
+  Ok(())
+}
+
+/// The events of `events_file` after its last `master_done`.
+fn last_turn(events_file: &Path) -> anyhow::Result<Vec<Value>> {
   let log = std::fs::read_to_string(events_file)?;
-  let events: Vec<Value> = log
+  let mut events: Vec<Value> = log
     .lines()
     .filter(|line| !line.trim().is_empty())
     .map(serde_json::from_str)
@@ -403,8 +400,7 @@ fn thread_turn(events_file: &str) -> anyhow::Result<()> {
     .iter()
     .rposition(|event| event["type"] == charliebot_core::event_types::MASTER_DONE)
     .map_or(0, |index| index + 1);
-  print!("{}", charliebot_tasks::session_turn::thread_reply_turn_text(&events[start..]));
-  Ok(())
+  Ok(events.split_off(start))
 }
 
 /// Check the section and its sources, then read for uncovered conditions and pictures the worker must inspect.

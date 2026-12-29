@@ -186,6 +186,8 @@ impl TaskExecutionAdapter {
     self.report_failure_to_parent(&meta.id, run, "blocked", Some(&summary)).await
   }
 
+  /// Reports `run`'s failure to its parent. Then the worker is archived if `deciding_run` (`run` when `None`) is its
+  /// last ended run and no work remains.
   pub(super) async fn report_failure_to_parent_with_decider(
     &self,
     session_id: &str,
@@ -193,30 +195,6 @@ impl TaskExecutionAdapter {
     outcome: &str,
     summary: Option<&str>,
     deciding_run: Option<&RunRecord>,
-  ) -> anyhow::Result<()> {
-    let result_refs = [run_ref(&run.id)];
-    self
-      .report_failure_to_parent_with_refs_and_decider(
-        session_id,
-        run,
-        outcome,
-        summary,
-        deciding_run,
-        &result_refs,
-      )
-      .await
-  }
-
-  /// Reports `run`'s failure to its parent with `result_refs` as the report's refs, which name `run` first. Then the
-  /// worker is archived if `deciding_run` (`run` when `None`) is its last ended run and no work remains.
-  pub(super) async fn report_failure_to_parent_with_refs_and_decider(
-    &self,
-    session_id: &str,
-    run: &RunRecord,
-    outcome: &str,
-    summary: Option<&str>,
-    deciding_run: Option<&RunRecord>,
-    result_refs: &[String],
   ) -> anyhow::Result<()> {
     let Some(meta) = self.features.store.load_meta(session_id).await? else { return Ok(()) };
     let Some(parent_id) = meta.task_parent_id.as_deref() else { return Ok(()) };
@@ -230,6 +208,7 @@ impl TaskExecutionAdapter {
         && event.get(event_types::RUN_ID).and_then(CompactValue::as_str) == Some(run.id.as_str())
     });
     let Some(source) = source else { return Ok(()) };
+    let result_refs = [run_ref(&run.id)];
     let summary = match summary {
       Some(summary) => summary.to_string(),
       None => self.worker_failure_summary(session_id, run).await?,
@@ -238,7 +217,7 @@ impl TaskExecutionAdapter {
       &self.features.store,
       session_id,
       &summary,
-      result_refs,
+      &result_refs,
       deciding_run,
     )
     .await;
@@ -257,7 +236,7 @@ impl TaskExecutionAdapter {
           source,
           outcome,
           &summary,
-          Some(result_refs),
+          Some(&result_refs),
           Some(parent_id),
         )
         .await?;

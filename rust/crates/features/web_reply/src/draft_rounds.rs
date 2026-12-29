@@ -31,10 +31,10 @@ pub(crate) async fn unread(
   }
   let digest = sha256_hex(text);
   let events = reply_history::facts_of_types(features, session_id, &[COLD_READ_CHECK]).await?;
-  let records: Vec<reply_rounds::CheckRecord> = events
+  let records: Vec<_> = events
     .iter()
     .filter(|event| is_draft_model_read(event, &digest))
-    .map(reply_rounds::check_record_of)
+    .map(reply_rounds::event_findings)
     .collect();
   Ok(json!({ "unread": matches!(reply_rounds::round_of(&records), Round::Read { .. }) }))
 }

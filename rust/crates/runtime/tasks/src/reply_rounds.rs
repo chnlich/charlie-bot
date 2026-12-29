@@ -1,10 +1,7 @@
 //! The hold rounds shared by web and thread replies. Findings on the first submission allow a second check; any other
 //! history posts with the findings of its held submissions recorded.
 
-/// One recorded submission of a reply: its findings.
-pub struct CheckRecord {
-  pub findings: Vec<String>,
-}
+use charliebot_store::CompactValue;
 
 /// What the next submission does: read in round `round`, or post with `findings` recorded.
 #[derive(Debug, PartialEq)]
@@ -13,23 +10,27 @@ pub enum Round {
   Post { findings: Vec<String> },
 }
 
-/// The round of the next submission, from the reply's recorded submissions in log order.
-pub fn round_of(records: &[CheckRecord]) -> Round {
+/// The findings that a recorded submission's event holds.
+pub fn event_findings(event: &CompactValue) -> Vec<String> {
+  let findings = event.get("findings").and_then(CompactValue::as_array).unwrap_or_default();
+  findings.iter().filter_map(CompactValue::as_str).map(str::to_string).collect()
+}
+
+/// The round of the next submission, from the findings of each recorded submission in log order.
+pub fn round_of(records: &[Vec<String>]) -> Round {
   match records {
     [] => Round::Read { round: 1 },
-    [only] if !only.findings.is_empty() => Round::Read { round: 2 },
+    [only] if !only.is_empty() => Round::Read { round: 2 },
     _ => Round::Post { findings: recorded_findings(records) },
   }
 }
 
 /// The distinct findings of a reply's recorded submissions, in log order.
-pub fn recorded_findings(records: &[CheckRecord]) -> Vec<String> {
+pub fn recorded_findings(records: &[Vec<String>]) -> Vec<String> {
   let mut findings = Vec::new();
-  for record in records {
-    for finding in &record.findings {
-      if !findings.contains(finding) {
-        findings.push(finding.clone());
-      }
+  for finding in records.iter().flatten() {
+    if !findings.contains(finding) {
+      findings.push(finding.clone());
     }
   }
   findings

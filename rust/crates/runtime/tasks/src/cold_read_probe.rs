@@ -19,10 +19,12 @@ use charliebot_agents::{backend_types, one_shot_text};
 use charliebot_core::config::CallClass;
 use charliebot_services::backend::LaunchArgs;
 use charliebot_store::metadata::UtcDateTime;
+use serde_json::{Value, json};
 use tokio::runtime::Builder;
 
 use crate::cold_read;
 use crate::cold_read_reread::{self, ReadBudget};
+use crate::reply_rounds::{UNANSWERED_READ_BACKEND, unanswered_finding};
 use crate::{cold_read_shorthand, reader_vocabulary};
 #[path = "cold_read_probe_failure.rs"]
 mod cold_read_probe_failure;
@@ -253,6 +255,29 @@ pub struct FindingsRead {
   pub backend: String,
   pub answer: String,
   pub findings: Vec<String>,
+}
+
+/// The body that records `read` with the cold-read check route, under the check `name` and its `target`. A read that gave
+/// no answer records the finding that names its reason.
+pub fn check_body(
+  session_id: &str,
+  name: &str,
+  target: &str,
+  read: &Result<FindingsRead, String>,
+) -> Value {
+  let mut body = json!({"session_id": session_id, "name": name, "target": target});
+  match read {
+    Ok(read) => {
+      body["backend"] = json!(read.backend);
+      body["findings"] = json!(read.findings);
+      body["answer"] = json!(read.answer);
+    }
+    Err(reason) => {
+      body["backend"] = json!(UNANSWERED_READ_BACKEND);
+      body["findings"] = json!([unanswered_finding(reason)]);
+    }
+  }
+  body
 }
 
 /// `read_probe` for a check whose `parse` answers its findings. `Err` carries the read's true reason, for a read that

@@ -14,8 +14,8 @@ use charliebot_store::layout;
 use charliebot_store::metadata::{TaskType as StoreTaskType, read_session_metadata};
 use charliebot_store::task_child;
 use charliebot_tasks::cold_read;
+use charliebot_tasks::cold_read_probe::check_body;
 use charliebot_tasks::page_read::COLD_READ_CHECK_PATH;
-use charliebot_tasks::reply_rounds::{UNANSWERED_READ_BACKEND, unanswered_finding};
 use charliebot_tasks::spawner_backends::{SubagentRole, may_run_without_image_reads};
 use charliebot_tasks::task_conditions_check::{self, Questions, ROUND_PATH};
 use serde_json::{Value, json};
@@ -88,7 +88,8 @@ pub fn check(lazy_host: &LazyHost, dispatch: &Dispatch<'_>) -> Result<(), CliExi
     &[],
   )?;
   if round.get("read").and_then(Value::as_bool) != Some(true) {
-    for finding in string_list(&round, "findings") {
+    let findings = round["findings"].as_array().into_iter().flatten();
+    for finding in findings.filter_map(Value::as_str) {
       eprintln!("recorded finding, dispatching anyway: {finding}");
     }
     return Ok(());
@@ -97,23 +98,19 @@ pub fn check(lazy_host: &LazyHost, dispatch: &Dispatch<'_>) -> Result<(), CliExi
     .get()
     .map_err(|error| format!("{error:#}"))
     .and_then(|host| task_conditions_check::read_spec(host, dispatch.task_spec, asked));
-  let reading = match read {
-    Ok(reading) => reading,
+  match &read {
+    Ok(reading) if reading.findings.is_empty() => return Ok(()),
     Err(reason) if !script_run => {
-      warn_unasked(&reason);
+      warn_unasked(reason);
       return Ok(());
     }
-    Err(reason) => {
-      record(session_id, &target, UNANSWERED_READ_BACKEND, None, &[unanswered_finding(&reason)])?;
-      return Err(CliExit::error(format!(
-        "the cold read of the task spec gave no answer: {reason}"
-      )));
-    }
-  };
-  if reading.findings.is_empty() {
-    return Ok(());
+    _ => {}
   }
-  record(session_id, &target, &reading.backend, Some(&reading.answer), &reading.findings)?;
+  let check = check_body(session_id, cold_read::TASK_CONDITIONS, &target, &read);
+  client::post_typed::<_, Value>(COLD_READ_CHECK_PATH, &check, None, &[])?;
+  let reading = read.map_err(|reason| {
+    CliExit::error(format!("the cold read of the task spec gave no answer: {reason}"))
+  })?;
   for finding in &reading.findings {
     println!("FAIL: {finding}");
   }
@@ -146,34 +143,4 @@ fn image_blind_candidate(lazy_host: &LazyHost, dispatch: &Dispatch<'_>) -> anyho
 fn warn_unasked(reason: &str) {
   let reason = reason.replace('\n', " ");
   eprintln!("warning: dispatching without asking whether the task needs --needs-images: {reason}");
-}
-
-/// Records one read of the spec file `target`: its backend, its answer when it gave one, and its findings.
-fn record(
-  session_id: &str,
-  target: &str,
-  backend: &str,
-  answer: Option<&str>,
-  findings: &[String],
-) -> Result<(), CliExit> {
-  let mut check = json!({
-    "session_id": session_id,
-    "name": cold_read::TASK_CONDITIONS,
-    "target": target,
-    "backend": backend,
-    "findings": findings,
-  });
-  if let Some(answer) = answer {
-    check["answer"] = json!(answer);
-  }
-  client::post_typed::<_, Value>(COLD_READ_CHECK_PATH, &check, None, &[])?;
-  Ok(())
-}
-
-fn string_list(value: &Value, field: &str) -> Vec<String> {
-  value
-    .get(field)
-    .and_then(Value::as_array)
-    .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
-    .unwrap_or_default()
 }

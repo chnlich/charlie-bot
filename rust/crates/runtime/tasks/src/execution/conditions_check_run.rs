@@ -47,17 +47,12 @@ impl TaskExecutionAdapter {
     // from them, and a run-record write drops the kept listing so the in-lock read stays current.
     let _ = store.task_state(session_id);
     let _ = store.list_run_records_sync(session_id);
-    let guard = store.control_lock().await;
-    if store.task_state(session_id)? != "open" {
-      guard.release().await?;
-      return Ok(());
-    }
-    let runs = store.list_run_records_sync(session_id)?;
     let run_id = check_run_id(session_id, &work_run.id, failed);
-    if check_is_registered(&runs, &run_id, &work_run.id, failed) {
+    let guard = store.control_lock().await;
+    let Some(runs) = self.runs_owing_check(session_id, &work_run.id, &run_id, failed)? else {
       guard.release().await?;
       return Ok(());
-    }
+    };
     let failed_backends = runs
       .iter()
       .filter(|run| is_check_of(run, &work_run.id))
@@ -85,8 +80,7 @@ impl TaskExecutionAdapter {
             failed.error.as_deref().unwrap_or("no error text"),
           ),
         };
-        let summary =
-          conditions_check::delivery(Err(reason), fallback_note(failed, work_run).as_deref());
+        let summary = conditions_check::delivery(Err(reason), failed, work_run);
         let check = failed.map(|failed| (failed, run_ref(&failed.id)));
         return self.complete_work(meta, work_run, check, &summary, source).await;
       }
@@ -104,12 +98,7 @@ impl TaskExecutionAdapter {
     };
     // The selection ran outside the lock, so the open-state and not-yet-registered checks repeat inside it.
     let guard = store.control_lock().await;
-    if store.task_state(session_id)? != "open" {
-      guard.release().await?;
-      return Ok(());
-    }
-    if check_is_registered(&store.list_run_records_sync(session_id)?, &run_id, &work_run.id, failed)
-    {
+    if self.runs_owing_check(session_id, &work_run.id, &run_id, failed)?.is_none() {
       guard.release().await?;
       return Ok(());
     }
@@ -124,6 +113,28 @@ impl TaskExecutionAdapter {
     guard.release().await?;
     self.launch(session_id, &run_id)?;
     Ok(())
+  }
+
+  /// The task's runs while the check `run_id` of the work run `work_id` is still to start: the task is open, and no
+  /// check stands in its place. Any check of the work run stands for a first check, the run of its own id for a
+  /// follow-up.
+  fn runs_owing_check(
+    &self,
+    session_id: &str,
+    work_id: &str,
+    run_id: &str,
+    failed: Option<&RunRecord>,
+  ) -> anyhow::Result<Option<Vec<RunRecord>>> {
+    let store = &self.features.store;
+    if store.task_state(session_id)? != "open" {
+      return Ok(None);
+    }
+    let runs = store.list_run_records_sync(session_id)?;
+    let registered = runs.iter().any(|run| match failed {
+      None => is_check_of(run, work_id),
+      Some(_) => run.id == run_id,
+    });
+    Ok((!registered).then_some(runs))
   }
 
   /// The context of a conditions check: the spec, the work run's report, and the log pointer.
@@ -161,14 +172,13 @@ impl TaskExecutionAdapter {
     source: EndSource,
   ) -> anyhow::Result<()> {
     let session_id = meta.id.as_str();
+    let work_run = self.work_run_of_check(session_id, check_run)?;
     // Both automatic completion and unsuccessful-worker archival require an open task.
     // A closed task's pending report is recovered separately from its durable close fact.
     // A restart between the completion and the worktree removal leaves only the removal owed.
     if source == EndSource::Recovered && self.features.store.task_state(session_id)? != "open" {
-      let work_run = self.work_run_of_check(session_id, check_run)?;
       return self.cleanup_completed_work(session_id, &work_run).await;
     }
-    let work_run = self.work_run_of_check(session_id, check_run)?;
     if later_run_follows_in_store(&self.features.store, session_id, &work_run, &[RunKind::Work])? {
       return Ok(());
     }
@@ -187,25 +197,19 @@ impl TaskExecutionAdapter {
     let succeeded = durable_outcome == RunOutcomeKind::Success.as_str();
     let conclusion = if succeeded {
       let events_log = self.features.store.run_dir(session_id, &check_run.id).join(RUN_EVENTS_NAME);
-      super::support::read_worker_summary_file(&events_log).await?
+      read_worker_summary_file(&events_log).await?
     } else {
       None
     };
-    let judgment = match (succeeded, conclusion) {
-      (true, Some(conclusion)) => match conditions_check::verdict_of(&conclusion) {
-        Some(verdict) => Ok((verdict, conclusion)),
-        None => Err(
-          "the check's conclusion does not begin with one of the three CONDITIONS lines"
-            .to_string(),
-        ),
-      },
-      (true, None) => Err("the check run wrote no conclusion".to_string()),
-      (false, _) => Err(format!("the check run ended {durable_outcome}")),
+    let conclusion = match conclusion {
+      _ if !succeeded => Err(format!("the check run ended {durable_outcome}")),
+      None => Err("the check run wrote no conclusion".to_string()),
+      Some(text) if conditions_check::states_verdict(&text) => Ok(text),
+      Some(_) => Err(
+        "the check's conclusion does not begin with one of the three CONDITIONS lines".to_string(),
+      ),
     };
-    let fallback = fallback_note(Some(check_run), &work_run);
-    let judgment =
-      judgment.as_ref().map(|(verdict, text)| (*verdict, text.as_str())).map_err(String::clone);
-    let summary = conditions_check::delivery(judgment, fallback.as_deref());
+    let summary = conditions_check::delivery(conclusion, Some(check_run), &work_run);
     // A `review:` ref names a successful run, so a check that ended any other way is cited as a plain run.
     let check_ref = if succeeded { review_ref(&check_run.id) } else { run_ref(&check_run.id) };
     self.complete_work(meta, &work_run, Some((check_run, check_ref)), &summary, source).await
@@ -296,29 +300,6 @@ fn check_run_id(session_id: &str, work_id: &str, failed: Option<&RunRecord>) -> 
   control_events::stable_run_id(session_id, &format!("conditions_check:{work_id}{after}"))
 }
 
-/// Whether the check to start is registered: for a first check any check of the work run, for a follow-up the run of
-/// its own id.
-fn check_is_registered(
-  runs: &[RunRecord],
-  run_id: &str,
-  work_id: &str,
-  failed: Option<&RunRecord>,
-) -> bool {
-  match failed {
-    None => runs.iter().any(|run| is_check_of(run, work_id)),
-    Some(_) => runs.iter().any(|run| run.id == run_id),
-  }
-}
-
-/// The note of a delivery whose check ran on the work run's own backend.
-fn fallback_note(check: Option<&RunRecord>, work_run: &RunRecord) -> Option<String> {
-  let check = check.filter(|check| check.backend == work_run.backend)?;
-  Some(format!(
-    "The check ran on the work run's backend {}: no other backend was selectable.",
-    check.backend.as_deref().unwrap_or_default()
-  ))
-}
-
 /// Whether the error that a failed run's record states is a member failure that records the member out: a refusal the
 /// shared classifier names, or a temporary provider failure, which fails over as a quota does. The text of an end that no
 /// server watched states no failure, since its stderr hint can name a rate limit that the agent had waited out.
@@ -331,23 +312,4 @@ fn records_member_out(run: &RunRecord) -> bool {
 /// Whether `run` is the conditions check of the work run `work_id`.
 fn is_check_of(run: &RunRecord, work_id: &str) -> bool {
   run.kind == RunKind::ConditionsCheck && run.review_of_run_id.as_deref() == Some(work_id)
-}
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  #[test]
-  fn a_check_is_recognized_by_its_kind_and_its_work_run() {
-    let check = RunRecord {
-      kind: RunKind::ConditionsCheck,
-      review_of_run_id: Some("w1".into()),
-      ..manager_run_record("s", "c", "", None)
-    };
-    assert!(is_check_of(&check, "w1"));
-    assert!(!is_check_of(&check, "w2"));
-    let review =
-      RunRecord { kind: RunKind::Review, review_of_run_id: Some("w1".into()), ..check.clone() };
-    assert!(!is_check_of(&review, "w1"));
-  }
 }

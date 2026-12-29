@@ -8,7 +8,7 @@ use charliebot_services::FeatureContext;
 use charliebot_session_api::Handles;
 use charliebot_store::CompactValue;
 use charliebot_tasks::cold_read::{REPLY_SHA256_FIELD, THREAD_REPLY};
-use charliebot_tasks::reply_rounds::{self, CheckRecord, Round};
+use charliebot_tasks::reply_rounds::{self, Round};
 use charliebot_tasks::session_turn;
 use serde_json::{Value, json};
 
@@ -78,8 +78,7 @@ pub(crate) async fn check_reply_to_thread(
     }
   };
 
-  let digest = sha256_bytes_hex(text.as_bytes());
-  let records = check_records(features, session_id, &digest, &key)?;
+  let records = check_records(features, session_id, text, &key)?;
   match reply_rounds::round_of(&records) {
     Round::Post { findings } => Ok(json!({
       "read_required": false,
@@ -122,16 +121,17 @@ pub(crate) fn recorded_findings_for(
   text: &str,
   target: &str,
 ) -> Result<Vec<String>, ThreadReplyError> {
-  let digest = sha256_bytes_hex(text.as_bytes());
-  Ok(reply_rounds::recorded_findings(&check_records(features, session_id, &digest, target)?))
+  Ok(reply_rounds::recorded_findings(&check_records(features, session_id, text, target)?))
 }
 
+/// The findings of each recorded read of this text in this platform thread, in log order.
 fn check_records(
   features: &FeatureContext,
   session_id: &str,
-  digest: &str,
+  text: &str,
   target: &str,
-) -> Result<Vec<CheckRecord>, ThreadReplyError> {
+) -> Result<Vec<Vec<String>>, ThreadReplyError> {
+  let digest = sha256_bytes_hex(text.as_bytes());
   let events = features.store.load_all_facts_view_sync(session_id)?;
   Ok(
     events
@@ -139,18 +139,10 @@ fn check_records(
       .filter(|event| {
         event.get("type").and_then(CompactValue::as_str) == Some(COLD_READ_CHECK)
           && event.get("name").and_then(CompactValue::as_str) == Some(THREAD_REPLY)
-          && event.get(REPLY_SHA256_FIELD).and_then(CompactValue::as_str) == Some(digest)
+          && event.get(REPLY_SHA256_FIELD).and_then(CompactValue::as_str) == Some(&digest)
           && event.get("target").and_then(CompactValue::as_str) == Some(target)
       })
-      .map(|event| CheckRecord {
-        findings: event
-          .get("findings")
-          .and_then(CompactValue::as_array)
-          .map(|findings| {
-            findings.iter().filter_map(CompactValue::as_str).map(str::to_string).collect()
-          })
-          .unwrap_or_default(),
-      })
+      .map(reply_rounds::event_findings)
       .collect(),
   )
 }

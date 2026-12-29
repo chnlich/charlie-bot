@@ -141,7 +141,13 @@ struct ExchangeCodeArgs {
 pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
   let cli: FeishuCli = cli_args::parse("charliebot feishu", args);
   match cli.command {
-    FeishuCommand::Reply(args) => reply(host, &args),
+    FeishuCommand::Reply(args) => {
+      let place = match (&args.chat, &args.thread) {
+        (Some(chat), _) => Some((CHAT, chat.as_str())),
+        (None, thread) => thread.as_deref().map(|thread| (THREAD, thread)),
+      };
+      thread_reply_cli::post_reply(host, REPLY_CHECK_PATH, REPLY_PATH, &args.reply, place, None)
+    }
     FeishuCommand::Read(args) => read(&args),
     FeishuCommand::Listen(args) => {
       listen::listen(NAME, &args.link, args.move_place, args.session.as_deref())
@@ -166,30 +172,6 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
       user_token::exchange_code(&home_dir, &args.code, &Endpoints::production())
     }
   }
-}
-
-/// The reply verb: `--thread` or `--chat` goes to the check and to the post.
-fn reply(host: &LazyHost, args: &FeishuReplyArgs) -> Result<(), CliExit> {
-  let Some(chat) = &args.chat else {
-    let thread = args.thread.as_deref();
-    return thread_reply_cli::post_thread_reply(
-      host,
-      REPLY_CHECK_PATH,
-      REPLY_PATH,
-      &args.reply,
-      thread,
-    );
-  };
-  let extra = Map::from_iter([(CHAT.to_string(), json!(chat))]);
-  thread_reply_cli::post_reply(
-    host,
-    REPLY_CHECK_PATH,
-    REPLY_PATH,
-    args.reply.session.as_deref(),
-    &args.reply.file,
-    Some(extra.clone()),
-    Some(extra),
-  )
 }
 
 fn read(args: &ReadArgs) -> Result<(), CliExit> {

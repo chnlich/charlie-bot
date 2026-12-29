@@ -77,12 +77,13 @@ struct ReadArgs {
 pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
   let cli: DiscordCli = cli_args::parse("charliebot discord", args);
   match cli.command {
-    DiscordCommand::Reply(args) => thread_reply_cli::post_thread_reply(
+    DiscordCommand::Reply(args) => thread_reply_cli::post_reply(
       host,
       REPLY_CHECK_PATH,
       REPLY_PATH,
       &args.reply,
-      args.thread.as_deref(),
+      args.thread.as_deref().map(|thread| (THREAD, thread)),
+      None,
     ),
     DiscordCommand::Read(args) => read(&args),
     DiscordCommand::Listen(args) => {

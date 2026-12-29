@@ -8,35 +8,26 @@ use charliebot_core::event_types::{
 use charliebot_services::FeatureContext;
 use charliebot_store::{CompactValue, StoreError};
 use charliebot_tasks::cold_read;
-pub(crate) use charliebot_tasks::reply_rounds::{CheckRecord, Round, recorded_findings, round_of};
+pub(crate) use charliebot_tasks::reply_rounds::{
+  Round, event_findings, recorded_findings, round_of,
+};
 
 use crate::cold_read_record;
 use crate::reply_shared::{REPLY_SHA256, WebReplyError};
 
-/// Extract the findings shared by code holds and historical reads.
-pub(crate) fn check_record_of(event: &CompactValue) -> CheckRecord {
-  CheckRecord {
-    findings: event
-      .get("findings")
-      .and_then(CompactValue::as_array)
-      .map(|values| values.iter().filter_map(CompactValue::as_str).map(str::to_string).collect())
-      .unwrap_or_default(),
-  }
-}
-
-/// The submissions recorded for this reply, oldest first: the cold-read records of this run's next reply, or of this
+/// The findings of each submission recorded for this reply, oldest first: the cold-read records of this run's next reply, or of this
 /// reply text when no run id names it. A held submission has no answer and is returned all the same.
 pub(crate) async fn check_records(
   features: &FeatureContext,
   session_id: &str,
   digest: &str,
   run_id: Option<&str>,
-) -> Result<Vec<CheckRecord>, WebReplyError> {
+) -> Result<Vec<Vec<String>>, WebReplyError> {
   let store = Arc::clone(&features.store);
   let session_id = session_id.to_string();
   let digest = digest.to_string();
   let run_id = run_id.map(str::to_string);
-  tokio::task::spawn_blocking(move || -> Result<Vec<CheckRecord>, StoreError> {
+  tokio::task::spawn_blocking(move || -> Result<Vec<Vec<String>>, StoreError> {
     let events = store.chat_facts_of_types_sync(
       &session_id,
       &[WEB_REPLY, COLD_READ_CHECK, WEB_REPLY_CHECK, WEB_ASK_CHECK],
@@ -61,7 +52,7 @@ pub(crate) async fn check_records(
         _ => unreachable!("a reply index is present exactly when a run id is present"),
       };
       if cold_read_record::cold_read_record_name(event) == Some(cold_read::REPLY) && matches {
-        records.push(check_record_of(event));
+        records.push(event_findings(event));
       }
     }
     Ok(records)

@@ -344,12 +344,6 @@ fn slack_error(body: &[u8]) -> bool {
 }
 
 fn reply(args: &SlackReplyArgs, host: &LazyHost) -> Result<(), CliExit> {
-  let mut check_extra = Map::new();
-  let mut post_extra = Map::new();
-  if let Some(thread) = &args.thread {
-    check_extra.insert(THREAD.to_string(), json!(thread));
-    post_extra.insert(THREAD.to_string(), json!(thread));
-  }
   // The server reads the pictures from this host's disk, so each path travels absolute.
   let pictures = args
     .image
@@ -362,15 +356,13 @@ fn reply(args: &SlackReplyArgs, host: &LazyHost) -> Result<(), CliExit> {
       })
     })
     .collect::<Result<Vec<String>, CliExit>>()?;
-  post_extra.insert(PICTURES.to_string(), json!(pictures));
   thread_reply_cli::post_reply(
     host,
     REPLY_CHECK_PATH,
     REPLY_PATH,
-    args.reply.session.as_deref(),
-    &args.reply.file,
-    Some(check_extra),
-    Some(post_extra),
+    &args.reply,
+    args.thread.as_deref().map(|thread| (THREAD, thread)),
+    Some((PICTURES, json!(pictures))),
   )
 }
 

@@ -33,14 +33,7 @@ pub struct ColdReadRow {
   pub refusal: RefusalRule,
 }
 
-pub const TURN_RECORD_HEADER: &str = "TURN RECORD";
-
-/// The prompt pair under `prompts/cold_read.md` that the thread reply read uses.
-const REPLY_SYSTEM_SECTION: &str = "reply_system_prompt";
-const REPLY_QUESTIONS_SECTION: &str = "reply_questions";
 pub const THREAD_REPLY: &str = event_types::THREAD_REPLY_CHECK;
-pub const TASK_CONDITIONS_SYSTEM_SECTION: &str = "task_conditions_system_prompt";
-pub const TASK_CONDITIONS_QUESTIONS_SECTION: &str = "task_conditions_questions";
 pub const TASK_CONDITIONS: &str = "task_conditions";
 /// The picture question of the dispatch read: asked alone, or after the `task_conditions` question.
 pub const PICTURE_NEED_QUESTIONS_SECTION: &str = "picture_need_questions";
@@ -51,15 +44,15 @@ pub const REPORT_SHA256_FIELD: &str = "report_sha256";
 
 pub const THREAD_REPLY_ROW: ColdReadRow = ColdReadRow {
   name: THREAD_REPLY,
-  system_section: REPLY_SYSTEM_SECTION,
-  questions_section: REPLY_QUESTIONS_SECTION,
+  system_section: "reply_system_prompt",
+  questions_section: "reply_questions",
   refusal: RefusalRule::HoldOnFindings,
 };
 
 pub const TASK_CONDITIONS_ROW: ColdReadRow = ColdReadRow {
   name: TASK_CONDITIONS,
-  system_section: TASK_CONDITIONS_SYSTEM_SECTION,
-  questions_section: TASK_CONDITIONS_QUESTIONS_SECTION,
+  system_section: "task_conditions_system_prompt",
+  questions_section: "task_conditions_questions",
   refusal: RefusalRule::HoldOnFindings,
 };
 
@@ -72,7 +65,7 @@ pub const PLAN_CLOSE_ROW: ColdReadRow = ColdReadRow {
 
 /// The whole input of a reply's cold read: the reply text, the turn record, then the question.
 pub fn reply_probe_input(text: &str, turn_text: &str, questions: &str) -> String {
-  format!("{text}\n\n{TURN_RECORD_HEADER}\n{turn_text}\n\n{questions}")
+  format!("{text}\n\nTURN RECORD\n{turn_text}\n\n{questions}")
 }
 
 /// The findings of a reply read's answer to its one question: the sentences that differ from the turn record. Each

@@ -462,6 +462,8 @@ async function waitForWarmStoredCopy(tab) {
 // session's first-screen copy, and the refresh after the reply only re-stores a copy the cache already holds
 // (`refreshCopies` skips a URL with no copy). The open scenario's reply runs on a profile copied from a warm browser,
 // where the copy is already there; the For-you offline cell starts fresh and passes the flag.
+//
+// Returns the sent message's tagged prefix, which no other message carries.
 export async function deliverReplyOnline(tabs, session, repetition, {waitForStoredCopy = false} = {}) {
   const tab = await tabs.open('reply-send', PREP_INIT);
   try {
@@ -487,7 +489,7 @@ export async function deliverReplyOnline(tabs, session, repetition, {waitForStor
       failIfNavigatedAfter(tab, sentAt);
       const report = await tab.evaluate('window.__copyRefresh ?? null');
       if (report !== null && report.refreshed >= 1) {
-        return;
+        return echo;
       }
       if (Date.now() > deadline) {
         throw new Error(`the reply's stored-copy refresh reported ${JSON.stringify(report)}, not a re-stored copy`);

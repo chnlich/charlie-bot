@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use charliebot_core::git::{
-  GIT_DIR_NAME, GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF, common_dir_args, output_within,
-  tracked_diff_args,
+  GIT_DIR_NAME, GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF, common_dir_args,
+  ignored_files_args, index_entries_args, output_within, tracked_diff_args, untracked_files_args,
 };
 use charliebot_core::paths::{PYCACHE_DIR_NAME, UV_CACHE_DIR_NAME, VENV_DIR_NAME};
 use tokio::runtime::Handle;
@@ -128,7 +128,7 @@ fn head_keeping(path: &Path, clean: bool) -> Result<HeadKeeping> {
 /// untracked-ignored files and as the collapsed `!!` entries of `status --ignored`. Each must be a cache directory,
 /// a `.venv` entry that `venv_entry_is_rebuildable` accepts, or a 0-byte `.torch-runtime.lock`.
 fn has_non_rebuildable_ignored(repo: &Path) -> Result<bool> {
-  let listed = git_output(repo, &["ls-files", "-o", "-i", "--exclude-standard", "-z"], None)?;
+  let listed = git_output(repo, &ignored_files_args(), None)?;
   let collapsed =
     git_output(repo, &["status", "--ignored=matching", "--porcelain=v1", "-z"], None)?;
   let main_venv = main_checkout(repo)?.join(VENV_DIR_NAME);
@@ -259,7 +259,7 @@ pub(crate) fn decode_error(bytes: &[u8]) -> String {
 }
 
 fn submodule_paths(repo: &Path) -> Result<HashSet<Vec<u8>>> {
-  let output = git_output(repo, &["ls-files", "--stage", "-z"], None)?;
+  let output = git_output(repo, &index_entries_args(), None)?;
   let mut result = HashSet::new();
   let entries = output.split(|byte| *byte == 0).filter(|entry| !entry.is_empty());
   for entry in entries {
@@ -297,7 +297,7 @@ fn has_dirty_submodule(repo: &Path, status: &[u8]) -> Result<bool> {
 }
 
 fn expanded_untracked_paths(repo: &Path) -> Result<Vec<PathBuf>> {
-  let listed = git_output(repo, &["ls-files", "--others", "--exclude-standard", "-z"], None)?;
+  let listed = git_output(repo, &untracked_files_args(), None)?;
   let mut candidates: HashSet<PathBuf> = HashSet::new();
   let untracked = listed.split(|byte| *byte == 0).filter(|raw| !raw.is_empty());
   for raw in untracked {

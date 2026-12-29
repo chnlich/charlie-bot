@@ -1,4 +1,5 @@
 use super::local_copy::{SourceCheckError, git_objects, output_text};
+use charliebot_core::git::unignored_files_args;
 use sha1::digest::Output;
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
@@ -30,19 +31,10 @@ pub(super) fn matches_base(
   if !tree.status.success() || tree.stdout.is_empty() {
     return Ok(false);
   }
-  let files = git_objects(
-    root,
-    &[
-      "--literal-pathspecs",
-      "ls-files",
-      "-z",
-      "--cached",
-      "--others",
-      "--exclude-standard",
-      "--",
-      path,
-    ],
-  )?;
+  let mut args = vec!["--literal-pathspecs"];
+  args.extend(unignored_files_args());
+  args.extend(["--", path]);
+  let files = git_objects(root, &args)?;
   if !files.status.success() {
     return Err(SourceCheckError::Failed(output_text(&files.stderr)?.to_owned()));
   }

@@ -1300,6 +1300,16 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::git::top_level_args`.",
   },
   OwnerRow {
+    name: "--exclude-standard",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::git::untracked_files_args`, `ignored_files_args` or `unignored_files_args`.",
+  },
+  OwnerRow {
+    name: "--stage",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::git::index_entries_args`.",
+  },
+  OwnerRow {
     name: "pre-commit",
     owner: "infra/core",
     hint: "Use `charliebot_core::git::PRE_COMMIT_HOOK`.",

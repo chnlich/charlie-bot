@@ -476,6 +476,27 @@ pub fn top_level_args() -> [&'static str; 2] {
   ["rev-parse", "--show-toplevel"]
 }
 
+/// The query for the untracked files of a checkout that no ignore rule matches. Git separates the paths with NUL.
+pub fn untracked_files_args() -> [&'static str; 4] {
+  ["ls-files", "-z", "--others", "--exclude-standard"]
+}
+
+/// The query for the untracked files of a checkout that an ignore rule matches. Git separates the paths with NUL.
+pub fn ignored_files_args() -> [&'static str; 5] {
+  ["ls-files", "-z", "--others", "--ignored", "--exclude-standard"]
+}
+
+/// The query for the tracked files and the untracked files that no ignore rule matches. Git separates the paths with
+/// NUL. A caller that limits the listing appends `--` and its paths.
+pub fn unignored_files_args() -> [&'static str; 5] {
+  ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+}
+
+/// The query for the index entries, each as `<mode> <object> <stage>\t<path>`. Git separates the entries with NUL.
+pub fn index_entries_args() -> [&'static str; 3] {
+  ["ls-files", "-z", "--stage"]
+}
+
 /// The arguments that add a worktree at `path` on a new branch `branch` started at `start`:
 /// `git worktree add --no-track -b <branch> <path> <start>`. The branch gets no upstream: each one adds a section to the
 /// repository's shared config, which every git command there parses.

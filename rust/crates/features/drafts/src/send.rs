@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 
 use crate::asked;
 use crate::error::DraftError;
-use crate::lock;
+use crate::lock::{self, LockedDraft};
 use crate::log::{self, RegisteredDraft, Sendability};
 use crate::page_close;
 
@@ -39,7 +39,7 @@ pub async fn send_draft(
 ) -> Result<SendOutcome, DraftError> {
   // A copied draft is checked, locked and recorded in the session that registered it.
   let named = session_id;
-  let lock::LockedDraft { guard, session_id, events } =
+  let LockedDraft { guard, session_id, events } =
     lock::acquire_held(features, named, draft_id).await?;
   let session_id = session_id.as_str();
   let draft = match log::sendability(events.iter(), draft_id) {
@@ -301,6 +301,7 @@ pub fn platform(
 mod tests {
   use super::*;
   use crate::api::tests::events as logged;
+  use crate::log::DraftState;
   use crate::registration::register_draft;
   use crate::test_support::{self, Reply, SyntheticPlatform};
   use charliebot_core::reply_to::{Kind, Place};
@@ -309,6 +310,7 @@ mod tests {
   use charliebot_services::draft::{AutomaticSendCheck, NewDraft, OperatorPost};
   use charliebot_tasks::task_runtime::TaskRuntime;
   use futures_util::future::BoxFuture;
+  use tempfile::TempDir;
 
   /// A check that gives the same verdict for every draft.
   struct Fixed(Verdict);
@@ -344,7 +346,7 @@ mod tests {
     tasks: Arc<TaskRuntime>,
     session: String,
     id: String,
-    _home: tempfile::TempDir,
+    _home: TempDir,
   }
 
   impl Draft {
@@ -499,7 +501,7 @@ mod tests {
     // The card keeps saying that the message may be out.
     let events = draft.features.store.load_all_facts_view_sync(&draft.session).unwrap();
     let state = log::state(events.iter(), &draft.id).map(|(_, state)| state);
-    assert!(matches!(state, Some(log::DraftState::Unknown { .. })), "{state:?}");
+    assert!(matches!(state, Some(DraftState::Unknown { .. })), "{state:?}");
   }
 
   #[tokio::test]

@@ -9,7 +9,7 @@
 //! writer reads an unconfirmed line as a fact. [`AppendSyncs::failures`] counts those rollbacks: a lock holder that
 //! read a line before the rollback learns of it from the count, and the store drops its caches of the lines.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,10 +22,10 @@ use charliebot_core::fsutil;
 use charliebot_core::logging::STORE_LOG_TARGET;
 use charliebot_core::off_worker::off_worker;
 
-use crate::StoreResult;
 use crate::lock::lock;
 #[cfg(any(test, feature = "write-faults"))]
 use crate::write_fault_types::{Write, WriteFaults};
+use crate::{StoreResult, read_set};
 
 /// The fsync outcome one drain shares with every ticket it covers.
 type SyncOutcome = Result<(), Arc<io::Error>>;
@@ -46,7 +46,10 @@ struct FileSync {
 
 #[derive(Default)]
 struct FileSyncState {
-  pending: VecDeque<Sender<SyncOutcome>>,
+  /// The waits that the next fsync answers.
+  pending: Vec<Sender<SyncOutcome>>,
+  /// The waits that the fsync under way answers. It covers every line that was registered when it began.
+  running: Vec<Sender<SyncOutcome>>,
   /// A drain thread is running and will answer `pending`.
   draining: bool,
   /// The file's length up to which every line is on disk, while `draining`.
@@ -98,7 +101,7 @@ impl AppendSyncs {
     let (sender, receiver) = channel();
     let spawn = {
       let mut state = lock(&file.state, "append sync state");
-      state.pending.push_back(sender);
+      state.pending.push(sender);
       if state.draining {
         false
       } else {
@@ -115,19 +118,24 @@ impl AppendSyncs {
       if let Err(error) =
         Builder::new().name("append-sync".to_string()).spawn(move || drain.drain())
       {
-        file.roll_back(
-          Vec::new(),
-          &io::Error::new(error.kind(), format!("no append sync thread: {error}")),
-        );
+        file.roll_back(&io::Error::new(error.kind(), format!("no append sync thread: {error}")));
       }
     }
     Ok((bytes, SyncTicket { receiver }))
   }
 
-  /// Tickets that resolve once every line appended before this call is on disk.
+  /// Tickets that resolve once every line appended before this call is on disk, or inside `Store::narrowed` every
+  /// such line of the logs that the task touched.
   pub(crate) fn barrier(&self) -> Vec<SyncTicket> {
-    let files = lock(&self.files, "append sync registry");
-    files.values().filter_map(file_barrier).collect()
+    // The registry lock is dropped first: a file's ticket waits out an append that is writing it.
+    let files = {
+      let files = lock(&self.files, "append sync registry");
+      match read_set::touched() {
+        Some(only) => only.iter().filter_map(|path| files.get(path).cloned()).collect::<Vec<_>>(),
+        None => files.values().cloned().collect(),
+      }
+    };
+    files.iter().filter_map(file_barrier).collect()
   }
 
   /// The ticket that resolves once every line appended to `path` so far has a sync result, or none when the file
@@ -164,11 +172,14 @@ impl AppendSyncs {
     let _ = off_worker(|| ticket.wait());
   }
 
-  /// The waits queued behind the sync of `path` that is under way.
+  /// The waits for the sync of `path` under way and for the ones after it.
   #[cfg(any(test, feature = "write-faults"))]
   pub(crate) fn queued(&self, path: &Path) -> usize {
     let file = lock(&self.files, "append sync registry").get(path).cloned();
-    file.map_or(0, |file| lock(&file.state, "append sync state").pending.len())
+    file.map_or(0, |file| {
+      let state = lock(&file.state, "append sync state");
+      state.pending.len() + state.running.len()
+    })
   }
 
   /// The number of rollbacks a failed fsync has caused.
@@ -192,14 +203,21 @@ fn file_len(path: &Path) -> u64 {
   std::fs::metadata(path).map_or(0, |metadata| metadata.len())
 }
 
-/// A ticket queued behind `file`'s pending appends, when its drain is still running.
+/// A ticket for `file`'s unconfirmed lines, when it has any: the fsync under way answers it when no line was appended
+/// since that fsync began, else the next one does.
 fn file_barrier(file: &Arc<FileSync>) -> Option<SyncTicket> {
+  // Every written line is registered once this lock is free.
+  let _write = lock(&file.write, "append sync write");
   let mut state = lock(&file.state, "append sync state");
-  state.draining.then(|| {
-    let (sender, receiver) = channel();
-    state.pending.push_back(sender);
-    SyncTicket { receiver }
-  })
+  let (sender, receiver) = channel();
+  if !state.pending.is_empty() {
+    state.pending.push(sender);
+  } else if !state.running.is_empty() {
+    state.running.push(sender);
+  } else {
+    return None;
+  }
+  Some(SyncTicket { receiver })
 }
 
 impl FileSync {
@@ -226,14 +244,15 @@ impl FileSync {
   /// wait works on every runtime, a single-threaded one and a synchronous `Drop` included.
   fn drain(&self) {
     loop {
-      let (batch, len, rewrites) = {
+      let (len, rewrites) = {
         let _write = lock(&self.write, "append sync write");
         let mut state = lock(&self.state, "append sync state");
         if state.pending.is_empty() {
           state.draining = false;
           return;
         }
-        (state.pending.drain(..).collect::<Vec<_>>(), file_len(&self.path), state.rewrites)
+        state.running = std::mem::take(&mut state.pending);
+        (file_len(&self.path), state.rewrites)
       };
       match self.flush() {
         Ok(()) => {
@@ -241,22 +260,23 @@ impl FileSync {
           if state.rewrites == rewrites {
             state.durable_len = len;
           }
+          let batch = std::mem::take(&mut state.running);
           drop(state);
           for sender in batch {
             let _ = sender.send(Ok(()));
           }
         }
         Err(error) => {
-          self.roll_back(batch, &error);
+          self.roll_back(&error);
           return;
         }
       }
     }
   }
 
-  /// Truncate the file to its last durable length and fail `batch` and every later ticket. Each of their lines is past
-  /// that length.
-  fn roll_back(&self, mut batch: Vec<Sender<SyncOutcome>>, error: &io::Error) {
+  /// Truncate the file to its last durable length and fail every unanswered ticket. Each of their lines is past that
+  /// length.
+  fn roll_back(&self, error: &io::Error) {
     let _write = lock(&self.write, "append sync write");
     let mut state = lock(&self.state, "append sync state");
     let durable_len = state.durable_len;
@@ -270,7 +290,8 @@ impl FileSync {
     let outcome = Err(Arc::new(io::Error::new(error.kind(), message)));
     // Counted before any answer, so a woken waiter already sees the rollback.
     self.failures.fetch_add(1, Ordering::Release);
-    batch.extend(state.pending.drain(..));
+    let mut batch = std::mem::take(&mut state.running);
+    batch.append(&mut state.pending);
     state.draining = false;
     for sender in batch {
       let _ = sender.send(outcome.clone());
@@ -296,7 +317,7 @@ mod tests {
   use super::*;
   use crate::store::test_support::make_test_store;
   use crate::write_fault_types::Hit;
-  use crate::write_faults::inject_append_sync_fault;
+  use crate::write_faults::{hold_append_syncs, inject_append_sync_fault, queued_sync_waits};
   use nix::errno::Errno;
   use serde_json::json;
   use std::sync::Arc as StdArc;
@@ -365,6 +386,69 @@ mod tests {
       .unwrap()
       .unwrap_err();
     assert!(guard.release().await.is_err());
+  }
+
+  /// A narrowed holder fails on the log it wrote or only read, while the fsync of that log fails under it.
+  #[tokio::test(flavor = "multi_thread")]
+  async fn a_narrowed_holder_fails_with_the_fsync_of_a_log_it_wrote_or_read() {
+    for writes in [true, false] {
+      let (_home, store) = make_test_store();
+      let store = StdArc::new(store);
+      let path = store.chat_events_path("worker");
+      let hold = hold_append_syncs(&store, &path);
+      let _fault = inject_append_sync_fault(&store, &path, 1, Errno::EIO as i32);
+      let writer = tokio::spawn({
+        let store = StdArc::clone(&store);
+        async move { store.append_chat_event("worker", json!({"type": "user"})).await }
+      });
+      while !hold.reached() {
+        tokio::task::yield_now().await;
+      }
+      let waits = queued_sync_waits(&store, &path);
+      let holder = tokio::spawn(store.narrowed({
+        let store = StdArc::clone(&store);
+        async move {
+          let guard = store.control_lock().await;
+          if writes {
+            store.append_chat_event_locked(&guard, "worker", json!({"type": "user"})).unwrap();
+          } else {
+            assert_eq!(store.load_chat_events_sync("worker").unwrap().len(), 1);
+          }
+          guard.release().await
+        }
+      }));
+      while queued_sync_waits(&store, &path) == waits {
+        tokio::task::yield_now().await;
+      }
+      assert!(!holder.is_finished(), "writes: {writes}");
+      drop(hold);
+      assert!(holder.await.unwrap().is_err(), "writes: {writes}");
+      writer.await.unwrap().unwrap_err();
+    }
+  }
+
+  #[test]
+  fn a_ticket_taken_while_a_covering_fsync_runs_is_answered_by_it() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("log");
+    let syncs = AppendSyncs::default();
+    let faults = StdArc::new(WriteFaults::default());
+    syncs.set_faults(StdArc::clone(&faults));
+    // It fails nothing and records each fsync of the file.
+    let fsyncs =
+      faults.install(crate::write_fault_types::Target::Sync { path: path.clone() }, 0, 0);
+    let gate = StdArc::<crate::write_fault_types::SyncGate>::default();
+    faults.gate_syncs(&path, StdArc::clone(&gate));
+    let write = || Ok(fsutil::append_line_unsynced(&path, b"line\n", 0o666).unwrap());
+    let appended = syncs.append(&path, write).unwrap().1;
+    while !gate.reached() {
+      std::thread::yield_now();
+    }
+    let barrier = syncs.barrier();
+    gate.open();
+    appended.wait().unwrap();
+    barrier.iter().for_each(|ticket| ticket.wait().unwrap());
+    assert_eq!((barrier.len(), fsyncs.hits().len()), (1, 1));
   }
 
   #[tokio::test]

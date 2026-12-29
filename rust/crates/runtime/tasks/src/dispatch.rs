@@ -132,16 +132,16 @@ impl Dispatcher {
     actor: &str,
     fields: Value,
   ) -> StoreResult<ChatEvent> {
-    self
-      .admit_input_with_admission(
-        session_id,
-        event_type,
-        content,
-        actor,
-        fields,
-        Admission { relay_from: None, on_admitted: || {} },
-      )
-      .await
+    let admit = self.admit_input_with_admission(
+      session_id,
+      event_type,
+      content,
+      actor,
+      fields,
+      Admission { relay_from: None, on_admitted: || {} },
+    );
+    // A user's own send rests only on what the admission reads. Any other input may carry what its sender decided on.
+    if event_type == event_types::USER { self.store.narrowed(admit).await } else { admit.await }
   }
 
   /// Persist one task input as `admit_input` does, calling `admission.on_admitted` only after this

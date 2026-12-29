@@ -26,6 +26,7 @@ use crate::event_types::ChatEvent;
 use crate::model_switch_events;
 use crate::project_brief;
 use crate::prompt_change::PromptScope;
+use crate::read_set;
 use crate::tree_index_rebuild_log::WalkTimes;
 use crate::tree_page_locks::PageShape;
 
@@ -1255,6 +1256,8 @@ impl Store {
   /// The list belongs to the shared task index. A reader that only compares or filters it shares the index's
   /// copy instead of cloning one entry per session on every request.
   pub fn derived_archived_ids(&self) -> StoreResult<Arc<Vec<String>>> {
+    // The list states every session's history.
+    read_set::widen();
     Ok(Arc::clone(&self.tree_index()?.derived_archived_ids))
   }
 
@@ -1505,6 +1508,7 @@ impl Store {
   pub fn history_identity(&self, session_id: &str) -> StoreResult<Option<FileIdentity>> {
     #[cfg(test)]
     self.run_identity_hook(session_id, IdentityStage::BeforeStat);
+    self.chat_events_path(session_id);
     let identity = match self.sessions_dir_handle()? {
       Some(sessions_dir) => history_identity_at(&sessions_dir, session_id)?,
       None => None,
@@ -1538,6 +1542,7 @@ impl Store {
       .map(|(session_id, path)| {
         #[cfg(test)]
         self.run_identity_hook(session_id, IdentityStage::BeforeStat);
+        self.chat_events_path(session_id);
         let identity =
           request_probe::history_stat(|| FileIdentity::read_at_cstr(&sessions_dir, path))?;
         #[cfg(test)]
@@ -1841,6 +1846,19 @@ impl Store {
   /// writes nothing. The field write is a fresh read-modify-write, so a rename that landed meanwhile is kept. Each
   /// prompt scope then swaps its reference and lands its fact. A changed parent leaves one `task_reparented` fact.
   pub async fn patch_task(
+    &self,
+    session_id: &str,
+    patch: PatchTask,
+    caller: TaskCaller,
+    guards: &dyn StructuralBlockers,
+  ) -> StoreResult<SessionMetadata> {
+    // The system caller decides its move from its own reads, so its releases wait for every log.
+    let narrow = !matches!(caller, TaskCaller::System);
+    let patched = self.patch_task_in_scope(session_id, patch, caller, guards);
+    if narrow { self.narrowed(patched).await } else { patched.await }
+  }
+
+  async fn patch_task_in_scope(
     &self,
     session_id: &str,
     patch: PatchTask,
@@ -2910,8 +2928,8 @@ fn archived_of(
   session_id: &str,
   memo: &mut HashMap<String, bool>,
 ) -> StoreResult<bool> {
-  if let Some(archived) = index.archive_by_id.get(session_id) {
-    return Ok(*archived);
+  if let Some(archived) = store.indexed_archived(index, session_id) {
+    return Ok(archived);
   }
   archived_with(index, session_id, memo, &mut |node_id| store.task_state_fast(node_id))
 }

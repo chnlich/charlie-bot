@@ -33,6 +33,7 @@ pub struct ControlGuard {
   locked: Instant,
   syncs: Arc<AppendSyncs>,
   /// [`AppendSyncs::failures`] when the lock was taken: a later count means a line this holder may have read is gone.
+  /// A holder in a read set counts from that set's start ([`ControlGuard::failures_before`]).
   failures_at_take: u64,
   /// Set by `release`, which then owns the durability wait in `drop`'s place.
   released: bool,
@@ -87,7 +88,8 @@ impl LockWaits {
 type Holder = Arc<AtomicCell<Option<&'static Location<'static>>>>;
 
 impl ControlGuard {
-  /// Release the control lock, then wait until every line appended before the release is on disk.
+  /// Release the control lock, then wait until every line appended before the release is on disk, or inside
+  /// `Store::narrowed` every such line of the logs that the operation touched.
   ///
   /// The wait covers this holder's appends and those of earlier holders, whose facts this holder may have decided on,
   /// and it runs after the lock is free. A success that follows this call rests on durable facts; a failed fsync
@@ -95,16 +97,27 @@ impl ControlGuard {
   /// log a failure.
   pub async fn release(mut self) -> StoreResult<()> {
     self.released = true;
-    let (syncs, failures_at_take) = (Arc::clone(&self.syncs), self.failures_at_take);
+    let (syncs, failures_before) = (Arc::clone(&self.syncs), self.failures_before());
     let barrier = syncs.barrier();
     drop(self);
-    off_worker(|| wait_durable(&syncs, failures_at_take, &barrier))
+    off_worker(|| wait_durable(&syncs, failures_before, &barrier))
+  }
+
+  /// Fail when a rollback has taken a line that this operation may have read. A holder calls it before a write that
+  /// stores a decision for a later operation to act on, which the failing `release` would come too late to stop.
+  pub fn check_reads(&self) -> StoreResult<()> {
+    wait_durable(&self.syncs, self.failures_before(), &[])
+  }
+
+  /// The rollback count that this holder's reads began at.
+  fn failures_before(&self) -> u64 {
+    crate::read_set::failures_at_start().unwrap_or(self.failures_at_take)
   }
 }
 
 fn wait_durable(
   syncs: &AppendSyncs,
-  failures_at_take: u64,
+  failures_before: u64,
   barrier: &[SyncTicket],
 ) -> StoreResult<()> {
   let mut failure = None;
@@ -113,9 +126,8 @@ fn wait_durable(
       failure.get_or_insert(error.to_string());
     }
   }
-  if syncs.failures() != failures_at_take {
-    failure
-      .get_or_insert_with(|| "an append sync failed while the control lock was held".to_string());
+  if syncs.failures() != failures_before {
+    failure.get_or_insert_with(|| "an append sync failed during the operation".to_string());
   }
   failure.map_or(Ok(()), |message| Err(StoreError::new(message)))
 }
@@ -131,7 +143,7 @@ impl Drop for ControlGuard {
     drop(self.held.take());
     drop(self.guard.take());
     if !self.released
-      && let Err(error) = off_worker(|| wait_durable(&self.syncs, self.failures_at_take, &barrier))
+      && let Err(error) = off_worker(|| wait_durable(&self.syncs, self.failures_before(), &barrier))
     {
       tracing::error!(
         target: STORE_LOG_TARGET,

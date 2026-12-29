@@ -22,6 +22,7 @@ use std::sync::atomic::Ordering;
 use std::thread::Builder;
 use std::time::Instant;
 
+use crate::read_set;
 use crate::task_tree::{TREE_INDEX_TTL, build_tree_index_until};
 use crate::task_tree_state::{CachedTreeIndex, TreeIndex, TreeIndexSlot};
 use crate::tree_index_flight_state::LeaderGuard;
@@ -36,6 +37,13 @@ impl Store {
   /// generation bump serves patched with the marks while the background build runs. With no snapshot, a miss is
   /// built by one leader, and every other miss waits for it and then reads the cache again.
   pub(crate) fn tree_index_until(
+    &self,
+    should_stop: &mut (impl FnMut() -> bool + Send),
+  ) -> StoreResult<Option<Arc<TreeIndex>>> {
+    read_set::untracked(|| self.current_tree_index(should_stop))
+  }
+
+  fn current_tree_index(
     &self,
     should_stop: &mut (impl FnMut() -> bool + Send),
   ) -> StoreResult<Option<Arc<TreeIndex>>> {
@@ -132,7 +140,7 @@ impl Store {
       return Ok(Some(index));
     }
     if self.task_tree_generation.load(Ordering::Acquire) != generation {
-      return self.tree_index_until(should_stop);
+      return self.current_tree_index(should_stop);
     }
     Ok(Some(built))
   }

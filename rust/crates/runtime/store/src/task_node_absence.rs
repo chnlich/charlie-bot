@@ -13,7 +13,6 @@ use std::path::Path;
 use charliebot_core::event_types;
 use memchr::memmem;
 
-use crate::layout;
 use crate::metadata::SessionMetadata;
 use crate::{Store, StoreError, StoreResult};
 
@@ -64,7 +63,7 @@ impl Store {
   /// Whether any event log of the session names a task boundary or prompt-change event. The live log goes first: a
   /// node's creation fact stands at its head, so a node answers after one short read.
   fn history_holds_task_event(&self, session_id: &str) -> StoreResult<bool> {
-    if file_holds_task_event(&layout::chat_events_path(&self.session_dir(session_id)))? {
+    if file_holds_task_event(&self.chat_events_path(session_id))? {
       return Ok(true);
     }
     for path in self.archive_paths(session_id)?.iter() {
@@ -225,6 +224,7 @@ fn trim_space(mut bytes: &[u8]) -> &[u8] {
 mod tests {
   use super::*;
   use crate::Store;
+  use crate::layout;
   use crate::metadata::TaskProfile;
 
   fn write_imported_chat(store: &Store, session_id: &str, events: &str) -> SessionMetadata {

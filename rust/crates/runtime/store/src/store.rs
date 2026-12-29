@@ -753,6 +753,8 @@ impl Store {
     &self,
     session_id: &str,
   ) -> Arc<StdMutex<Option<CachedChatEvents>>> {
+    // A cached answer names no path, so the entry counts as a touch of the log.
+    self.chat_events_path(session_id);
     self.drop_caches_after_sync_failure();
     let entry = {
       let mut cache = self.events_cache.lock().expect("event cache mutex is not poisoned");
@@ -841,7 +843,9 @@ impl Store {
 
   /// Return the directory where the live event log is stored.
   pub fn chat_events_path(&self, session_id: &str) -> PathBuf {
-    layout::chat_events_path(&self.session_dir(session_id))
+    let path = layout::chat_events_path(&self.session_dir(session_id));
+    crate::read_set::note(&path);
+    path
   }
 
   /// The startup-only fact checkpoint of the session's history ([`crate::fact_checkpoint`]).

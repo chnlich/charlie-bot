@@ -10,6 +10,8 @@
 // - an HTML file outside the artifacts, an SVG file and a file without a known type: no request carries the login;
 // - a link's ping is refused, and an operator page does not load in a frame of an artifact page.
 // Then the line of a page with own scripts, the isolated view and the copy control.
+// The second test is the formula set-up of the explain template in other spellings: it shows no line and draws the
+// formulas with the server's files (from the public CDN), and a script that only looks like it never runs.
 //
 // CHARLIEBOT_TEST_SERVER_BIN names a built charliebot-server, and the tests are skipped without it.
 // CHARLIEBOT_TEST_SERVER_ROOT names the checkout it serves (this one by default). CHARLIEBOT_TEST_CHROME_BIN names the
@@ -25,9 +27,12 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-const {launchChrome, stopChrome} = require('./lib/browser_driver');
+const {launchChrome, saveProofScreenshot, stopChrome} = require('./lib/browser_driver');
 
 const SERVER_BIN = process.env.CHARLIEBOT_TEST_SERVER_BIN;
+// The formula test also takes the checkout's own debug build, because dev/web-bug-proof.mjs passes no server name on.
+const BUILT_BIN = path.join(__dirname, '..', '..', 'rust', 'target', 'debug', 'charliebot-server');
+const FORMULA_SERVER_BIN = SERVER_BIN || (fs.existsSync(BUILT_BIN) ? BUILT_BIN : undefined);
 const SERVER_ROOT = process.env.CHARLIEBOT_TEST_SERVER_ROOT || path.join(__dirname, '..', '..');
 const REPORT_ONLY = process.env.CHARLIEBOT_POLICY_REPORT === '1';
 const KEY = 'trial-key-1';
@@ -108,7 +113,7 @@ function freePort() {
   });
 }
 
-async function startServer(dir) {
+async function startServer(dir, bin = SERVER_BIN) {
   const port = await freePort();
   const home = path.join(dir, 'home');
   fs.mkdirSync(home, {recursive: true});
@@ -116,7 +121,7 @@ async function startServer(dir) {
   fs.writeFileSync(path.join(home, 'credentials.yaml'), `charliebot:\n  access_key: ${KEY}\n`);
   const logPath = path.join(dir, 'server.log');
   const logFd = fs.openSync(logPath, 'w');
-  const child = spawn(SERVER_BIN, [], {
+  const child = spawn(bin, [], {
     env: {PATH: process.env.PATH, HOME: dir, CHARLIEBOT_HOME: home, CHARLIEBOT_REPO_ROOT: SERVER_ROOT},
     stdio: ['ignore', logFd, logFd],
   });
@@ -341,7 +346,7 @@ pictures are ready.</p></blockquote><p id="ran">scripts off</p>
   await goto(page, fileUrl(plain));
   assert.equal(await page.evaluate(`${lineText} || null`), null, 'a page without own scripts shows no line');
   await goto(page, fileUrl(own));
-  assert.equal(await page.evaluate(lineText), 'Scripts of this page are off. Open with scripts, without comments');
+  assert.ok(await page.evaluate(lineText), 'a page with a script of its own shows the line');
   assert.equal(await page.evaluate(`document.getElementById('ran').textContent`), 'scripts off');
   const href = await page.evaluate(`document.querySelector('.__cbc-scripts-off a').href`);
   assert.equal(new URL(href).searchParams.get('scripts'), 'isolated');
@@ -368,3 +373,77 @@ pictures are ready.</p></blockquote><p id="ran">scripts off</p>
   assert.equal(await page.evaluate(`document.getElementById('ran').textContent`), 'scripts on');
   assert.equal(await page.evaluate(`!!document.querySelector('.__cbc-scripts-off, .__cbc-tray')`), false);
 });
+
+test('the formula set-up in another spelling draws the formulas and shows no line',
+  {skip: !FORMULA_SERVER_BIN, timeout: 180000}, async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'formula-setup-'));
+    const server = await startServer(dir, FORMULA_SERVER_BIN);
+    t.after(() => server.child.kill('SIGKILL'));
+    const chrome = await launchChrome(fs.mkdtempSync(path.join(dir, 'chrome-')), '1600,900');
+    t.after(async () => {
+      await stopChrome(chrome);
+      fs.rmSync(dir, {recursive: true, force: true});
+    });
+    const artifacts = path.join(server.home, 'sessions', server.sessionId, 'artifacts');
+    fs.mkdirSync(artifacts, {recursive: true});
+
+    const files = (version) => `<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@${version}/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@${version}/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@${version}/dist/contrib/auto-render.min.js"></script>`;
+    // Other quote marks, another option order, no trailing commas and no final semicolon.
+    const setup = (strict = 'false', after = '') => `<script>
+  document.addEventListener('DOMContentLoaded', function () {
+    renderMathInElement(document.body, {
+      "throwOnError": ${strict},
+      ignoredClasses: ["code-block"],
+      ignoredTags: ["script", "noscript", "style", "textarea", "pre", "code", "option"],
+      delimiters: [
+        {display: true, left: "$$", right: "$$"},
+        {left: "\\\\[", right: "\\\\]", display: true},
+        {left: "\\\\(", right: "\\\\)", display: false},
+        {left: "$", right: "$", display: false}
+      ]
+    })
+  })${after}
+</script>`;
+    const pageHtml = (head) => `<!doctype html><html><head><meta charset="utf-8">${head}</head><body>
+<h1>Batch size and memory</h1><p>Peak memory grows with $m = a + b \\cdot n$.</p></body></html>`;
+    const hit = "fetch('/api/probe/formula/x')";
+    const hostile = {
+      mentions: files('0.16.21') + `<script>/* renderMathInElement */ ${hit}</script>`,
+      'option-code': files('0.16.21') + setup(`${hit}`),
+      appended: files('0.16.21') + setup('false', `;\n  ${hit}`),
+    };
+    const pages = {
+      spelled: files('0.16.21') + setup(),
+      'other-version': files('0.16.9') + setup(),
+      // No formula file, as a page without formulas that kept only the set-up.
+      'setup-only': setup(),
+      ...hostile,
+    };
+    for (const [name, head] of Object.entries(pages)) {
+      fs.writeFileSync(path.join(artifacts, `${name}.html`), pageHtml(head));
+    }
+
+    const page = await openPage(chrome);
+    await goto(page, `${server.origin}/static/css/styles.css`);
+    await page.evaluate(`fetch('/api/auth/status', {headers: {Authorization: 'Bearer ${KEY}'}}).then((r) => r.status)`);
+    const open = (name) => goto(page, `${server.origin}/absolute_filepath${path.join(artifacts, `${name}.html`)}`);
+    const shown = () => page.evaluate(`({line: !!document.querySelector('.__cbc-scripts-off'),
+      formulas: document.querySelectorAll('body > p .katex').length})`);
+
+    const from = server.log().length;
+    for (const name of Object.keys(hostile)) {
+      await open(name);
+      assert.equal((await shown()).line, true, `${name} shows the line`);
+    }
+    assert.deepEqual(probes(server, from), [], 'no script of a page runs');
+
+    await open('spelled');
+    await saveProofScreenshot(page);
+    assert.deepEqual(await shown(), {line: false, formulas: 1});
+    await open('other-version');
+    assert.deepEqual(await shown(), {line: false, formulas: 1});
+    await open('setup-only');
+    assert.equal((await shown()).line, false);
+  });

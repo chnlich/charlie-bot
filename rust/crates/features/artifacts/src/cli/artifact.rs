@@ -245,8 +245,9 @@ fn own_scripts_note(artifact: &Path) -> Result<String, CliExit> {
     return Ok(String::new());
   }
   Ok(format!(
-    "note: this page's own scripts run only in the isolated view (?scripts=isolated): {}. See \"HTML Artifacts\" in \
-     the file-server skill; a copy button uses data-cb-copy instead.\n",
+    "note: the default view does not run this page's own script: {}. The reader sees a strip at the top that says \
+     the page has buttons or charts that do not work there. Way out: a copy button uses data-cb-copy, a chart is a \
+     plain drawing (SVG or HTML). See \"HTML Artifacts\" in the file-server skill.\n",
     names.join(", ")
   ))
 }

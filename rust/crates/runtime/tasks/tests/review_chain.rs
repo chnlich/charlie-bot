@@ -33,6 +33,7 @@ use charliebot_agents::quota_ledger::QuotaLedger;
 use charliebot_agents::slot_reservation::ReservationTable;
 use charliebot_core::config::{CallClass, CallTarget, CharlieBotConfig, PoolConfig, PoolMember};
 use charliebot_core::event_types;
+use charliebot_core::repo_worktree_lock::{self, RepoWorktreeLock};
 use charliebot_services::RuntimeHooks;
 use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord};
@@ -367,12 +368,17 @@ async fn wait_for_removal(paths: &[&Path]) -> anyhow::Result<()> {
   Ok(())
 }
 
-/// Waits for the end of a removal as git records it: `git worktree remove` deletes the directory first and the
-/// registration after it, and git refuses an add at the path while the registration remains.
-async fn wait_for_worktree_unregistered(repo: &Path, worktree: &Path) -> anyhow::Result<()> {
+/// Waits for a removal to end and returns the repository's worktree lock, which the caller holds around its own add.
+/// `git worktree remove` deletes the directory, then the registration, then an emptied `.git/worktrees/`, so an add
+/// that starts once the first two are gone can lose its parent directory. The removal holds the lock until git exits.
+async fn wait_for_worktree_unregistered(
+  repo: &Path,
+  worktree: &Path,
+) -> anyhow::Result<RepoWorktreeLock> {
   let registration =
     repo.join(".git/worktrees").join(worktree.file_name().context("a worktree has a name")?);
-  wait_for_removal(&[worktree, &registration]).await
+  wait_for_removal(&[worktree, &registration]).await?;
+  Ok(repo_worktree_lock::lock(repo).await?)
 }
 
 /// A scripted agent's gate marker appears when the agent starts; *awaited* names it in the timeout error.
@@ -4868,9 +4874,10 @@ async fn checked_script_run_with_worktree(
 #[ignore = "integration"]
 async fn a_checked_script_run_removes_its_worktree() -> anyhow::Result<()> {
   let (repo, stack, worktree, worker) = checked_script_run_with_worktree(false).await?;
-  wait_for_worktree_unregistered(&repo.repo, &worktree).await?;
+  let lock = wait_for_worktree_unregistered(&repo.repo, &worktree).await?;
   // A restart between the completion and the removal leaves the directory: the boot pass removes it.
   git(&repo.repo, &["worktree", "add", &worktree.to_string_lossy(), "task/checked-script-run"])?;
+  drop(lock);
   stack
     .register(RunRecord {
       worktree_path: Some(worktree.to_string_lossy().into_owned()),
@@ -4885,7 +4892,8 @@ async fn a_checked_script_run_removes_its_worktree() -> anyhow::Result<()> {
     stack.store().record_finish_locked(&guard, &worker, "other", outcome).await?;
   }
   charliebot_tasks::recovery::reconcile_task_tree(&stack.features, &stack.adapter).await?;
-  wait_for_worktree_unregistered(&repo.repo, &worktree).await
+  wait_for_worktree_unregistered(&repo.repo, &worktree).await?;
+  Ok(())
 }
 
 #[tokio::test]

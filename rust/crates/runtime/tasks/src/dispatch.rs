@@ -33,6 +33,7 @@ mod admission;
 #[cfg(test)]
 mod admit_cost_tests;
 mod archived_relay;
+mod child_report;
 mod closed_ancestor;
 pub mod deferred_delivery;
 mod input_body;
@@ -882,9 +883,19 @@ impl Dispatcher {
     let Some(recipient) = report_input.recipient else { return Ok((ChatEvent::Null, false)) };
     let child_session_id = report_input.child_session_id;
     let epoch = self.store.prime_aggregator(recipient).await?;
+    let report_id = Self::child_report_id(child_session_id, &report_input.source_event, recipient);
     let (report, created) = {
-      let guard = self.store.control_lock().await;
-      let result = self.deliver_child_report_locked_as(&guard, report_input).await;
+      // A repeated delivery finds its report here, with no first fold of the recipient's log under the lock.
+      let (guard, stored) = self
+        .store
+        .lock_with_stored_event(recipient, Some(&report_id), || async {
+          Ok(self.store.control_lock().await)
+        })
+        .await?;
+      let result = match stored {
+        Some(existing) => Ok((existing, false)),
+        None => self.append_child_report_locked(&guard, report_input, recipient, &report_id).await,
+      };
       guard.release().await?;
       result?
     };
@@ -903,57 +914,6 @@ impl Dispatcher {
       self.wake_parent_or_retry(recipient, &report, "close_report_delivery").await;
     }
     Ok((report, created))
-  }
-
-  async fn deliver_child_report_locked_as(
-    &self,
-    guard: &ControlGuard,
-    report_input: ChildReportInput<'_>,
-  ) -> StoreResult<(ChatEvent, bool)> {
-    let ChildReportInput {
-      child_session_id,
-      source_event,
-      outcome,
-      summary,
-      result_refs,
-      recipient,
-      actor,
-      deferred,
-    } = report_input;
-    let Some(recipient) = recipient else { return Ok((ChatEvent::Null, false)) };
-    if self.store.load_meta(recipient).await?.is_none() {
-      return Err(StoreError::not_found(format!("report recipient task {recipient} not found")));
-    }
-    let source_event_id = source_event
-      .get("id")
-      .and_then(CompactValue::as_str)
-      .map_or("None".to_string(), str::to_string);
-    let report_id = charliebot_store::control_events::stable_child_report_id(
-      child_session_id,
-      &source_event_id,
-      recipient,
-    );
-    if let Some(existing) = self.store.stored_event_sync(recipient, &report_id)? {
-      return Ok((existing, false));
-    }
-    let report = charliebot_store::control_events::build_control_event(
-      event_types::CHILD_REPORT,
-      actor,
-      child_session_id,
-      Some(&report_id),
-      None,
-      [
-        (event_types::CHILD_SESSION_ID.to_string(), Value::String(child_session_id.to_string())),
-        (event_types::CHILD_EVENT_ID.to_string(), Value::String(source_event_id)),
-        ("outcome".to_string(), Value::String(outcome.to_string())),
-        ("summary".to_string(), Value::String(summary.to_string())),
-        (event_types::RESULT_REFS.to_string(), json!(result_refs.unwrap_or(&[]))),
-      ]
-      .into_iter()
-      .chain(deferred.then(deferred_delivery::deferred_field)),
-    );
-    let report = self.store.append_control_fact(guard, recipient, report).await?;
-    Ok((report, true))
   }
 
   /// Redeliver every close report absent from its recipient's durable history.

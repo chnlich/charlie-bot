@@ -1,19 +1,19 @@
 //! The archive write of a recycle: the archived lines join their ISO week's archive file through one rename. The whole
-//! file is written to a sibling and renamed over the old one, so a reader sees the old archive or the new one, never a
-//! line that is only partly written.
+//! file is written to a sibling ahead of the recycle's locks and renamed over the old one under them, so a reader sees
+//! the old archive or the new one, never a line that is only partly written.
 
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 
-use charliebot_core::fsutil;
+use charliebot_core::fsutil::StagedFile;
 
 use crate::{StoreResult, path_error};
 
-/// Append `lines`, each followed by a newline, to the archive file at `path`, creating it when absent. The file is
-/// replaced by a rename of a sibling that holds its old text and the new lines. The sibling takes the access bits that
-/// a create gives under the process umask, as the live log's rewrite does.
-pub(crate) fn append_archive_lines(path: &Path, lines: &[&str]) -> StoreResult<()> {
+/// Stage the archive file at `path` with `lines`, each followed by a newline, added to its old text (none when absent),
+/// and on disk. The sibling takes the access bits that a create gives under the process umask, as the live log's
+/// rewrite does.
+pub(crate) fn stage_archive_lines(path: &Path, lines: &[&str]) -> StoreResult<StagedFile> {
   let mut text = match fs::read_to_string(path) {
     Ok(text) => text,
     Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
@@ -23,7 +23,13 @@ pub(crate) fn append_archive_lines(path: &Path, lines: &[&str]) -> StoreResult<(
     text.push_str(line);
     text.push('\n');
   }
-  fsutil::atomic_write_text_renamed(path, &text).map_err(|error| path_error(path, error))
+  let mut staged = StagedFile::create(path).map_err(|error| path_error(path, error))?;
+  staged
+    .file
+    .write_all(text.as_bytes())
+    .and_then(|()| staged.file.sync_data())
+    .map_err(|error| path_error(path, error))?;
+  Ok(staged)
 }
 
 #[cfg(test)]

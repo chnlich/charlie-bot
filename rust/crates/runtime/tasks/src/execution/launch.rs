@@ -25,7 +25,6 @@ use charliebot_core::event_types;
 use charliebot_core::fsutil;
 use charliebot_services::hooks::ReattachHold;
 use charliebot_store::ChatEvent;
-use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events::{self, ACTOR_SYSTEM};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{
@@ -621,17 +620,14 @@ impl TaskExecutionAdapter {
       Some(parent) => Some(self.features.store.prime_aggregator(parent).await?),
       None => None,
     };
-    // Warm the shared history read outside the lock; the in-lock read answers from the warm cache.
-    let _ = self.features.store.load_all_facts_shared_sync(session_id)?;
     let (event, report, report_created) = {
-      let guard = self.features.store.control_lock().await;
-      let existing = self
+      let (guard, existing) = self
         .features
         .store
-        .load_all_facts_shared_sync(session_id)?
-        .iter()
-        .find(|fact| fact.get("id").and_then(CompactValue::as_str) == Some(event_id.as_str()))
-        .map(|event| event.as_ref().clone());
+        .lock_with_stored_event(session_id, Some(&event_id), || async {
+          Ok(self.features.store.control_lock().await)
+        })
+        .await?;
       let event = match existing {
         Some(event) => event,
         None => {
@@ -808,17 +804,15 @@ impl TaskExecutionAdapter {
     let outcome = if run.pid.is_some() { "Turn failed" } else { "Turn did not start" };
     let event_id = control_events::stable_turn_launch_event_id(run_id, reason);
     let epoch = self.features.store.prime_aggregator(session_id).await?;
-    // Warm the shared history read outside the lock; the in-lock read answers from the warm cache.
-    let _ = self.features.store.load_all_facts_shared_sync(session_id)?;
     let event = {
-      let guard = self.features.store.control_lock().await;
-      if self
+      let (guard, existing) = self
         .features
         .store
-        .load_all_facts_shared_sync(session_id)?
-        .iter()
-        .any(|event| event.get("id").and_then(CompactValue::as_str) == Some(event_id.as_str()))
-      {
+        .lock_with_stored_event(session_id, Some(&event_id), || async {
+          Ok(self.features.store.control_lock().await)
+        })
+        .await?;
+      if existing.is_some() {
         guard.release().await?;
         return Ok(());
       }

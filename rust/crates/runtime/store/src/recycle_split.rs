@@ -1,11 +1,5 @@
-//! Where a recycle splits the live log, and the scout that finds the split before the event cache lock is taken.
-//!
-//! The split needs a JSON decode of every line it archives, which takes seconds on a log of hundreds of MB, and a status
-//! read of the session waits for the cache lock. So the scout decodes first, under no cache lock. Under the lock, the
-//! recycle reads the log again and resumes from the scouted split only when the log still starts with the scouted bytes.
-//! Any other log is decoded from its first byte. `Store::use_recycle_scout` turns the scout off.
+//! Where a recycle splits the live log.
 
-use std::fs;
 use std::path::Path;
 
 use charliebot_core::{str_methods, text_repr};
@@ -40,18 +34,6 @@ pub(crate) fn split_point(
     offset += terminated.len();
   }
   Ok(offset)
-}
-
-/// The whole lines of the live log that precede its split, read with no cache lock held. Empty when the log cannot be
-/// read or split: the locked pass then reads it from the first byte and raises the error.
-pub(crate) fn scout(live_path: &Path, cutoff: UtcDateTime) -> Vec<u8> {
-  let Ok(mut raw) = fs::read(live_path) else { return Vec::new() };
-  // An append in progress can leave a partial last line, which may end inside a UTF-8 character.
-  raw.truncate(memchr::memrchr(b'\n', &raw).map_or(0, |newline| newline + 1));
-  let split =
-    std::str::from_utf8(&raw).ok().and_then(|text| split_point(text, 0, cutoff, live_path).ok());
-  raw.truncate(split.unwrap_or(0));
-  raw
 }
 
 /// Whether a non-blank line before the split point is an event older than `cutoff`. A line that is not JSON, or

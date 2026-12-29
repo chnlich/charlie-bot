@@ -1824,9 +1824,15 @@ impl TaskCompletion {
     }
     let epoch = self.store().prime_aggregator(session_id).await?;
     let (event, response) = {
-      let guard = self.store().control_lock().await;
+      let event_id = control_events::stable_input_ack_event_id(session_id, request_id);
+      let (guard, stored) = self
+        .store()
+        .lock_with_stored_event(session_id, Some(&event_id), || async {
+          Ok(self.store().control_lock().await)
+        })
+        .await?;
       self.store().load_task_meta(session_id).await?;
-      if let Some(replay) = self.replay_input_ack(session_id, request_id)? {
+      if let Some(replay) = input_ack_answer(session_id, &event_id, stored) {
         guard.release().await?;
         return Ok(replay);
       }
@@ -1892,17 +1898,8 @@ impl TaskCompletion {
 
   fn replay_input_ack(&self, session_id: &str, request_id: &str) -> StoreResult<Option<Value>> {
     let event_id = control_events::stable_input_ack_event_id(session_id, request_id);
-    let stored = self.store().stored_event_sync(session_id, &event_id)?.filter(|event| {
-      event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_INPUT_ACKNOWLEDGED)
-    });
-    Ok(stored.map(|event| {
-      json!({
-        "session_id": session_id,
-        "acknowledged_event_id": event_id,
-        (event_types::INPUT_IDS): event.get(event_types::INPUT_IDS).map(CompactValue::to_value).unwrap_or(Value::Null),
-        "already_acknowledged": [],
-      })
-    }))
+    let stored = self.store().stored_event_sync(session_id, &event_id)?;
+    Ok(input_ack_answer(session_id, &event_id, stored))
   }
 
   /// Close an ended sequence's worker child and report the sequence outcome.
@@ -2562,6 +2559,19 @@ fn evidence_from_close_request(request: &Value) -> StoreResult<CompletionEvidenc
 
 /// Whether a `task_closed` line already names `request_id`. The node's fold keeps the first such line of each request
 /// id before any dedupe, so the answer equals a scan of the raw history and reads no log.
+/// The answer of an input acknowledgement that the session already holds as `stored`.
+fn input_ack_answer(session_id: &str, event_id: &str, stored: Option<ChatEvent>) -> Option<Value> {
+  let event = stored.filter(|event| {
+    event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_INPUT_ACKNOWLEDGED)
+  })?;
+  Some(json!({
+    "session_id": session_id,
+    "acknowledged_event_id": event_id,
+    (event_types::INPUT_IDS): event.get(event_types::INPUT_IDS).map(CompactValue::to_value).unwrap_or(Value::Null),
+    "already_acknowledged": [],
+  }))
+}
+
 fn close_request_answered(store: &Store, session_id: &str, request_id: &str) -> StoreResult<bool> {
   let facts = store.node_facts(session_id)?;
   Ok(facts.task()?.first_close_by_request.contains_key(request_id))

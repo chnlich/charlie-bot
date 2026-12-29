@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use charliebot_services::RuntimeHooks;
-use charliebot_services::listener::{ListenerPlatform, scope_of_key};
+use charliebot_services::listener::ListenerPlatform;
 use charliebot_store::StoreResult;
 use charliebot_store::listener_files::{self, ListenerFile};
 use serde_json::{Map, Value, json};
@@ -17,7 +17,7 @@ fn overlay_of(
   key: &str,
   file: &ListenerFile,
 ) -> Value {
-  json!(file.overlay(name, key, scope_of_key(platform, key)))
+  json!(file.overlay(name, key, platform.scope_of_key(key)))
 }
 
 /// Every place of each session, in platform name then place key order. Each platform's listener files are read once.

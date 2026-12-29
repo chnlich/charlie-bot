@@ -11,7 +11,7 @@ use std::fmt::Display;
 use std::sync::{Arc, Mutex};
 
 use charliebot_core::event_types;
-use charliebot_services::listener::{FOLLOW_QUIET_SECONDS, ListenerPlatform, scope_of_key};
+use charliebot_services::listener::{FOLLOW_QUIET_SECONDS, ListenerPlatform};
 use charliebot_store::listener_files::{self, ListenerFile};
 use charliebot_store::listener_moved::{self, ReleasedPlace};
 use charliebot_store::metadata::SessionMetadata;
@@ -304,7 +304,7 @@ impl ElonePlaces for EloneMove {
           platform: place.platform,
           key: &place.key,
           label: &place.file.label,
-          scope: scope_of_key(place.hook.as_ref(), &place.key),
+          scope: place.hook.scope_of_key(&place.key),
           file: &place.file,
           to: successor_id,
         };

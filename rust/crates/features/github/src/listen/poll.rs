@@ -2,13 +2,13 @@
 //! listening session and ends the listening of a pull request that is over. The listener files are the only state, so a
 //! restart loses nothing and repeats nothing.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::future::Future;
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use charliebot_chat_threads::listener::arrival::BOT_ID;
+use charliebot_chat_threads::listener::attach;
 use charliebot_chat_threads::listener::sender_role::{SENDER_ROLE, SenderRole};
 use charliebot_chat_threads::thread_base::{arm_batch_trigger, armed_batch_triggers};
 use charliebot_core::config::GITHUB_APP_TOKEN_COMMAND_PATH;
@@ -17,20 +17,19 @@ use charliebot_services::Late;
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
 use charliebot_services::service_task::cancel_and_wait;
 use charliebot_session_api::Handles;
+use charliebot_store::control_events;
 use charliebot_store::listener_files::{self, ListenerFile};
-use charliebot_store::listener_moved::{self, ReleasedPlace};
 use charliebot_store::metadata::{SessionStatus, UtcDateTime};
 use charliebot_store::sidebar_state::mark_sidebar_dirty;
-use charliebot_store::{ControlGuard, control_events};
 use charliebot_tasks::github_api::{GhOutput, run_host_gh};
 use chrono::DateTime;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
-use super::news::{self, CONFLICT_KEY, Collected, News};
+use super::news::{self, CONFLICT_KEY, News};
 use super::query::{self, Batch, Read};
-use super::{NAME, PullRequestRef, WAKE_PREFIX};
+use super::{LABEL_PREFIX, NAME, PullRequestRef, WAKE_PREFIX};
 
 /// The pause between two polls.
 const POLL_INTERVAL: Duration = Duration::from_secs(60);
@@ -39,38 +38,33 @@ const POLL_INTERVAL: Duration = Duration::from_secs(60);
 /// and ends the listening.
 const END_AFTER_SECONDS: i64 = 15 * 60;
 
-/// One listened pull request.
+/// One listened pull request: its listener key, and the session that listens.
 struct Listened {
   key: String,
   pull: PullRequestRef,
-  file: ListenerFile,
+  session_id: String,
 }
 
 /// What the poll keeps between two rounds. Neither field is state of record: a new process starts over from the files.
+#[derive(Default)]
 pub struct Poller {
   /// The epoch second a rate limit lifts at; no query goes out before it.
   paused_until: i64,
-  /// Whether a stored message may still lack its wake: at the first round, and after a failed delivery.
-  rearm: bool,
-}
-
-impl Default for Poller {
-  fn default() -> Self {
-    Self { paused_until: 0, rearm: true }
-  }
+  /// Whether every stored message has its wake. Not known at the first round, nor after a failed delivery.
+  wakes_armed: bool,
 }
 
 impl Poller {
   /// One round. `run` runs `gh`. With no listened pull request it sends nothing.
-  pub async fn poll<Run, Fut>(&mut self, handles: &Arc<Handles>, run: &Run) -> Result<()>
-  where
-    Run: Fn(Vec<String>) -> Fut,
-    Fut: Future<Output = Result<GhOutput>>,
-  {
+  pub async fn poll(
+    &mut self,
+    handles: &Arc<Handles>,
+    run: &impl AsyncFn(Vec<String>) -> Result<GhOutput>,
+  ) -> Result<()> {
     let listened = listened_pulls(handles).await?;
-    if self.rearm {
-      rearm_wakes(handles, &listened).await?;
-      self.rearm = false;
+    if !self.wakes_armed {
+      arm_lost_wakes(handles, &listened).await?;
+      self.wakes_armed = true;
     }
     if listened.is_empty() || UtcDateTime::now().into_inner().unix_timestamp() < self.paused_until {
       return Ok(());
@@ -104,7 +98,7 @@ impl Poller {
           }
         };
         if let Err(error) = applied {
-          self.rearm = true;
+          self.wakes_armed = false;
           tracing::error!(
             event = "github_delivery_failed",
             place = %listened.key,
@@ -121,24 +115,23 @@ impl Poller {
 /// is delivered to it.
 async fn listened_pulls(handles: &Arc<Handles>) -> Result<Vec<Listened>> {
   let store = &handles.features.store;
-  let home = store.config().charliebot_home.clone();
+  let home = &store.config().charliebot_home;
   let mut listened = Vec::new();
-  for (key, file) in listener_files::list_listeners(&home, NAME)? {
+  for key in listener_files::listener_keys(home, NAME)? {
     let guard = store.control_lock_after_tree_index()?.await?;
-    if is_archived(handles, &file.session_id)? {
-      if listener_files::read_listener(&home, NAME, &key)?
-        .is_some_and(|current| current.session_id == file.session_id)
-      {
-        listener_files::remove_listener(&home, NAME, &key, &guard)?;
-        mark_sidebar_dirty(&file.session_id);
-        tracing::info!(event = "github_place_of_archived_session_removed", place = %key);
-      }
+    let Some(ListenerFile { session_id, .. }) = listener_files::read_listener(home, NAME, &key)?
+    else {
+      continue;
+    };
+    if is_archived(handles, &session_id)? {
+      listener_files::remove_listener(home, NAME, &key, &guard)?;
+      mark_sidebar_dirty(&session_id);
+      tracing::info!(event = "github_place_of_archived_session_removed", place = %key);
       continue;
     }
-    drop(guard);
     let pull = PullRequestRef::from_key(&key)
       .with_context(|| format!("listener key {key} names no pull request"))?;
-    listened.push(Listened { key, pull, file });
+    listened.push(Listened { key, pull, session_id });
   }
   Ok(listened)
 }
@@ -155,17 +148,13 @@ fn is_archived(handles: &Arc<Handles>, session_id: &str) -> Result<bool> {
 
 /// Arm the wake of each session that holds a pull-request message and has none: the store took the message and the
 /// process ended, or failed, before the wake was armed.
-async fn rearm_wakes(handles: &Arc<Handles>, listened: &[Listened]) -> Result<()> {
+async fn arm_lost_wakes(handles: &Arc<Handles>, listened: &[Listened]) -> Result<()> {
   let sessions: BTreeSet<&str> =
-    listened.iter().map(|listened| listened.file.session_id.as_str()).collect();
+    listened.iter().map(|listened| listened.session_id.as_str()).collect();
   for session_id in sessions {
-    let waiting = handles
-      .tasks
-      .dispatch
-      .pending_inputs(session_id)?
-      .iter()
-      .any(|event| event.to_value().get(NAME).is_some());
-    if waiting && armed_batch_triggers(WAKE_PREFIX, &handles.features, session_id).await?.is_empty()
+    let inputs = handles.tasks.dispatch.pending_inputs(session_id)?;
+    if inputs.iter().any(|event| event.get(NAME).is_some())
+      && armed_batch_triggers(WAKE_PREFIX, &handles.features, session_id).await?.is_empty()
     {
       wake(handles, session_id).await?;
     }
@@ -186,7 +175,7 @@ async fn apply(
   ours: &BTreeSet<String>,
 ) -> Result<()> {
   if deliver(handles, listened, pull, ours).await? {
-    wake(handles, &listened.file.session_id).await?;
+    wake(handles, &listened.session_id).await?;
   }
   if is_over(pull)? {
     end(handles, listened, event_types::LISTENER_REMOVED).await?;
@@ -215,69 +204,62 @@ async fn deliver(
   ours: &BTreeSet<String>,
 ) -> Result<bool> {
   let store = &handles.features.store;
-  let home = store.config().charliebot_home.clone();
-  let session_id = listened.file.session_id.as_str();
-  let pull_name =
-    format!("{}/{}#{}", listened.pull.owner, listened.pull.repo, listened.pull.number);
+  let home = &store.config().charliebot_home;
+  let session_id = listened.session_id.as_str();
   let epoch = store.prime_aggregator(session_id).await?;
-  let mut appended = Vec::new();
-  {
-    let guard = store.control_lock_after_tree_index()?.await?;
-    let Some(mut file) = listener_files::read_listener(&home, NAME, &listened.key)?
-      .filter(|file| file.session_id == session_id)
-    else {
-      return Ok(false);
-    };
-    if is_archived(handles, session_id)? {
-      return Ok(false);
-    }
-    let name = file.label.strip_prefix("GitHub ").unwrap_or(&pull_name).to_string();
-    let Collected { news, clear_conflict } = news::collect(&name, pull, &file.read_points, ours);
-    if news.is_empty() && !clear_conflict {
-      return Ok(false);
-    }
-    let received = UtcDateTime::now().to_isoformat_text();
-    let mut read_points: BTreeMap<String, String> = file.read_points.clone();
-    if clear_conflict {
-      read_points.remove(CONFLICT_KEY);
-    }
-    for item in news {
-      let event = arrival_event(session_id, &listened.key, pull, &item);
-      let event_id = event["id"].as_str().unwrap_or_default().to_string();
-      if !store.stored_event_present_sync(session_id, &event_id)? {
-        appended.push(store.append_chat_event(session_id, event).await?);
-      }
-      for key in item.items {
-        read_points.insert(key, received.clone());
-      }
-      if let Some(conflict) = item.conflict {
-        read_points.insert(CONFLICT_KEY.to_string(), conflict);
-      }
-    }
-    // A skipped duplicate may still be waiting on its sync; the read points commit only once every line on
-    // the session's log is durable, so a rolled-back fact cannot mark its news as received.
-    guard.wait_appends_durable(&store.chat_events_path(session_id)).await?;
-    file.read_points = read_points;
-    listener_files::write_listener(&home, NAME, &listened.key, &file, &guard)?;
-    guard.release().await?;
+  let guard = store.control_lock_after_tree_index()?.await?;
+  let Some(mut file) = listener_files::read_listener(home, NAME, &listened.key)?
+    .filter(|file| file.session_id == session_id)
+  else {
+    return Ok(false);
+  };
+  if is_archived(handles, session_id)? {
+    return Ok(false);
   }
+  let name = file.label.strip_prefix(LABEL_PREFIX).unwrap_or(&file.label);
+  let news = news::collect(name, pull, &file.read_points, ours);
+  // The pull request merges again, so its next conflict is news.
+  let merges_again =
+    pull["mergeable"] == "MERGEABLE" && file.read_points.remove(CONFLICT_KEY).is_some();
+  if news.is_empty() && !merges_again {
+    return Ok(false);
+  }
+  let received = UtcDateTime::now().to_isoformat_text();
+  let mut appended = Vec::new();
+  for item in news {
+    let event = arrival_event(session_id, &listened.key, pull, &item);
+    let event_id = event["id"].as_str().unwrap_or_default();
+    if !store.stored_event_present_sync(session_id, event_id)? {
+      appended.push(store.append_chat_event(session_id, event).await?);
+    }
+    file.read_points.extend(item.items.into_iter().map(|key| match key.split_once(':') {
+      Some((CONFLICT_KEY, commits)) => (CONFLICT_KEY.to_string(), commits.to_string()),
+      _ => (key, received.clone()),
+    }));
+  }
+  // A skipped duplicate may still be waiting on its sync; the read points commit only once every line on
+  // the session's log is durable, so a rolled-back fact cannot mark its news as received.
+  guard.wait_appends_durable(&store.chat_events_path(session_id)).await?;
+  listener_files::write_listener(home, NAME, &listened.key, &file, &guard)?;
+  guard.release().await?;
   for event in &appended {
     store.announce_appended_event(session_id, event, epoch).await?;
   }
   Ok(!appended.is_empty())
 }
 
-/// The `agent_message` input one message stores as. Its event id derives from the place and the item, so two pull
+/// The `agent_message` input one message stores as. Its event id derives from the place and the items, so two pull
 /// requests never share one.
 fn arrival_event(session_id: &str, key: &str, pull: &Value, item: &News) -> Value {
-  let request_id = format!("{NAME}-arrival:{key}:{}", item.id);
-  let mut block = json!({
+  let id = item.items.join(",");
+  let request_id = format!("{NAME}-arrival:{key}:{id}");
+  let block = json!({
     (event_types::LISTENER_PLACE): key,
-    "message_id": item.id,
+    "message_id": id,
     "url": pull["url"],
     (SENDER_ROLE): SenderRole::of(item.bot, false).as_str(),
+    (if item.bot { BOT_ID } else { SENDER_USER_ID }): item.writer,
   });
-  block[if item.bot { BOT_ID } else { SENDER_USER_ID }] = json!(item.writer);
   let event_id = control_events::stable_request_event_id(session_id, &request_id);
   control_events::build_control_event(
     event_types::AGENT_MESSAGE,
@@ -286,9 +268,9 @@ fn arrival_event(session_id: &str, key: &str, pull: &Value, item: &News) -> Valu
     Some(&event_id),
     Some(UtcDateTime::now()),
     [
-      ("content".to_string(), Value::String(item.text.clone())),
-      (event_types::REQUEST_ID.to_string(), Value::String(request_id)),
-      (event_types::FROM_SESSION_NAME.to_string(), Value::String(item.writer.clone())),
+      ("content".to_string(), json!(item.text)),
+      (event_types::REQUEST_ID.to_string(), json!(request_id)),
+      (event_types::FROM_SESSION_NAME.to_string(), json!(item.writer)),
       (NAME.to_string(), block),
     ],
   )
@@ -297,38 +279,7 @@ fn arrival_event(session_id: &str, key: &str, pull: &Value, item: &News) -> Valu
 /// End the listening to one pull request, with the departure line of `kind`. Unlike a removal by hand, it withdraws no
 /// waiting message and cancels no wake.
 async fn end(handles: &Arc<Handles>, listened: &Listened, kind: &'static str) -> Result<()> {
-  let store = &handles.features.store;
-  let home = store.config().charliebot_home.clone();
-  let session_id = listened.file.session_id.as_str();
-  let epoch = store.prime_aggregator(session_id).await?;
-  let appended = {
-    let guard: ControlGuard = store.control_lock().await;
-    let Some(file) = listener_files::read_listener(&home, NAME, &listened.key)?
-      .filter(|file| file.session_id == session_id)
-    else {
-      return Ok(());
-    };
-    let place = ReleasedPlace {
-      platform: NAME,
-      key: &listened.key,
-      label: &file.label,
-      scope: "pull_request",
-      kind,
-      to: None,
-    };
-    let appended =
-      listener_moved::release_waiting_inputs(store, &guard, session_id, &place, &[]).await?;
-    // The file goes only once the listener_moved record is durable.
-    guard.wait_appends_durable(&store.chat_events_path(session_id)).await?;
-    listener_files::remove_listener(&home, NAME, &listened.key, &guard)?;
-    guard.release().await?;
-    appended
-  };
-  for event in &appended {
-    store.announce_appended_event(session_id, event, epoch).await?;
-  }
-  mark_sidebar_dirty(session_id);
-  handles.tasks.completion.recheck_after_listener_left(session_id).await?;
+  attach::release(handles, &listened.session_id, NAME, &listened.key, kind, false).await?;
   Ok(())
 }
 

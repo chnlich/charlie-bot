@@ -259,22 +259,15 @@ esac
 
   /// The same call with the token command unset, as the server leaves it without the config key.
   fn run_without_token_command(&self, args: &[&str]) -> std::process::Output {
-    self.run_without_token_with(args, &[])
-  }
-
-  fn run_without_token_with(&self, args: &[&str], extra: &[(&str, &str)]) -> std::process::Output {
-    let mut command = Command::new(script());
-    command
+    Command::new(script())
       .args(args)
       .current_dir(self.root.path())
       .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()))
       .env_remove("GH_TOKEN")
       .env_remove("GITHUB_TOKEN")
-      .env_remove(TOKEN_COMMAND_VAR);
-    for (name, value) in extra {
-      command.env(name, value);
-    }
-    command.output().expect("the wrapper script runs")
+      .env_remove(TOKEN_COMMAND_VAR)
+      .output()
+      .expect("the wrapper script runs")
   }
 
   fn run_agent_gh_without_token_command(

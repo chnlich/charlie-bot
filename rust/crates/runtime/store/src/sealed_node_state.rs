@@ -8,7 +8,8 @@ use crate::Store;
 use crate::StoreResult;
 use crate::event_types::FileIdentity;
 use crate::fact_scan::VersionedFacts;
-use crate::task_tree_state::NodeFactsKey;
+use crate::run_facts::RunFacts;
+use crate::task_tree_state::{CachedNodeFacts, NodeFactsKey};
 
 impl Store {
   /// The version, facts and run facts memoized for `identity` at `archived`, when the memos hold all three. Each is
@@ -27,6 +28,17 @@ impl Store {
       .get(session_id)
       .filter(|entry| entry.key == NodeFactsKey::File(identity) && entry.archived == archived)
       .cloned()?;
+    let runs = self.memoized_run_facts(session_id, identity, &entry)?;
+    Some((version, entry.facts, runs))
+  }
+
+  /// The run facts folded with the node facts `entry`, which covers the log at `identity`.
+  pub(crate) fn memoized_run_facts(
+    &self,
+    session_id: &str,
+    identity: FileIdentity,
+    entry: &CachedNodeFacts,
+  ) -> Option<Arc<RunFacts>> {
     let listed = self
       .run_facts_memo
       .lock()
@@ -34,7 +46,7 @@ impl Store {
       .get(&entry.list_identity)
       .filter(|cached| cached.covered == entry.covered)
       .map(|cached| cached.facts);
-    let runs = listed.or_else(|| {
+    listed.or_else(|| {
       self
         .run_facts_by_session
         .lock()
@@ -42,8 +54,7 @@ impl Store {
         .get(session_id)
         .filter(|cached| cached.identity == Some(identity))
         .map(|cached| Arc::clone(&cached.facts))
-    })?;
-    Some((version, entry.facts, runs))
+    })
   }
 
   /// The state version, facts and run facts of one checkpoint fold, memoized as [`Store::checkpoint_facts_until`] does.

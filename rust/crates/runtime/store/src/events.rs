@@ -579,6 +579,8 @@ impl Store {
     for session_id in sessions {
       self.clear_chat_events_cache(&session_id);
     }
+    // A memo may have folded a rolled-back line, and a resumed read would extend it.
+    self.node_facts_cache.lock().expect("node facts cache mutex is not poisoned").clear();
     self.invalidate_tree_index_for("append_sync_failed");
     *applied = failures;
   }

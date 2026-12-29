@@ -224,16 +224,19 @@ impl Dispatcher {
     let mut restore_announcements = Vec::new();
     let event = {
       let lock_holder = self.store.control_lock_holder();
+      let lock = || async {
+        Ok(if relay_from.is_some() || event_type == event_types::AGENT_MESSAGE {
+          self.store.control_lock_after_tree_index()?.await?
+        } else if event_type == event_types::USER {
+          self.store.control_lock_for_user().await
+        } else {
+          self.store.control_lock().await
+        })
+      };
       let (guard, stored) = self
         .store
-        .lock_with_stored_event(session_id, stored_id.as_deref(), || async {
-          Ok(if relay_from.is_some() || event_type == event_types::AGENT_MESSAGE {
-            self.store.control_lock_after_tree_index()?.await?
-          } else if event_type == event_types::USER {
-            self.store.control_lock_for_user().await
-          } else {
-            self.store.control_lock().await
-          })
+        .lock_with_stored_event(session_id, stored_id.as_deref(), || {
+          self.store.lock_with_warm_state(session_id, lock)
         })
         .await?;
       lap_with("lock", lock_holder);

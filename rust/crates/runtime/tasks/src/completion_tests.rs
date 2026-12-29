@@ -947,3 +947,105 @@ async fn what_lands_while_a_restore_or_a_retry_waits_for_the_lock_decides_it() {
   guard.release().await.unwrap();
   assert_eq!(restore.await.unwrap().unwrap(), Vec::<String>::new());
 }
+
+/// What reaches a parent's log between a holder's read outside the control lock and the lock itself.
+#[derive(Clone, Copy, Debug)]
+enum Meanwhile {
+  Appended,
+  AppendedAndLoaded,
+  ReportDelivered,
+}
+
+/// A close and a send append to a session whose log can be long. Under the control lock they fold only the lines that
+/// landed since their read outside it: they parse no checkpoint, which grows with the log, and fold nothing from the
+/// log's start. A report that landed meanwhile is not appended again.
+#[tokio::test]
+async fn a_close_and_a_send_fold_only_the_appended_lines_under_the_control_lock() {
+  use Meanwhile::{Appended, AppendedAndLoaded, ReportDelivered};
+  for (close, meanwhile) in [
+    (true, Appended),
+    (true, AppendedAndLoaded),
+    (true, ReportDelivered),
+    (false, Appended),
+    (false, AppendedAndLoaded),
+  ] {
+    let home = tempfile::tempdir().unwrap();
+    let features = test_fixtures::claude_features(
+      &home.path().join("home"),
+      &test_fixtures::claude_config(None),
+    );
+    let store = &features.store;
+    let parent = test_fixtures::manager_session(&features, "long-parent", "fable", None, "c").await;
+    let worker =
+      test_fixtures::dispatched_worker_session(&features, &parent.id, "w", "w", "/tmp/x").await;
+    store.clear_chat_events_cache(&parent.id);
+    let (completion, dispatcher) =
+      TaskCompletion::with_dispatcher(std::sync::Arc::clone(&features));
+    let evidence = crate::completion_evidence::CompletionEvidence {
+      summary: "done".to_string(),
+      result_refs: vec!["none:synthetic".to_string()],
+      ..Default::default()
+    };
+    let none = HashSet::new();
+    // The close reads the parent, then takes the worker's receiving lock and the control lock. Another task holds the
+    // lock that stops the work there.
+    let (held, is_held) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let holder = tokio::spawn({
+      let (store, worker_id) = (Arc::clone(store), worker.id.clone());
+      async move {
+        let lock = (charliebot_store::RECEIVING_SESSION, worker_id.as_str());
+        let _place = if close { Some(store.place_locks([lock]).await) } else { None };
+        let _control = if close { None } else { Some(store.control_lock().await) };
+        held.send(()).unwrap();
+        released.await.unwrap();
+      }
+    });
+    is_held.await.unwrap();
+    let mut work: BoxFuture<'_, ()> = if close {
+      Box::pin(async {
+        completion
+          .close_now(&worker.id, "req", &evidence, "system", "cancelled", &none, &none)
+          .await
+          .unwrap();
+      })
+    } else {
+      Box::pin(async {
+        dispatcher
+          .admit_input(&parent.id, "user", "hello", "user", json!({"request_id": "send"}))
+          .await
+          .unwrap();
+      })
+    };
+    // Builds are held, so one poll runs up to the held lock.
+    let mut work = std::pin::pin!(charliebot_store::hold_aggregator_builds(&mut work));
+    assert!(futures_util::poll!(work.as_mut()).is_pending());
+    let close_id = charliebot_store::control_events::stable_close_event_id(&worker.id, "req");
+    let report_id =
+      charliebot_store::control_events::stable_child_report_id(&worker.id, &close_id, &parent.id);
+    let line = match meanwhile {
+      ReportDelivered => json!({"id": report_id, "type": "child_report"}),
+      _ => json!({"type": "assistant", "content": "meanwhile"}),
+    };
+    store.append_chat_event(&parent.id, line).await.unwrap();
+    if matches!(meanwhile, AppendedAndLoaded) {
+      store.load_chat_events_shared_sync(&parent.id).unwrap();
+    }
+    let before = store.history_work();
+    release.send(()).unwrap();
+    holder.await.unwrap();
+    work.await;
+    let after = store.history_work();
+    assert_eq!(
+      (after.checkpoint_parses, after.full_folds),
+      (before.checkpoint_parses, before.full_folds),
+      "close={close} {meanwhile:?}"
+    );
+    if close {
+      let reports = store.load_chat_events_sync(&parent.id).unwrap();
+      let reports =
+        reports.iter().filter(|event| event.to_value()["id"] == report_id.as_str()).count();
+      assert_eq!(reports, 1, "{meanwhile:?}");
+    }
+  }
+}

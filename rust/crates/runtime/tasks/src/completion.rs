@@ -1188,7 +1188,11 @@ impl TaskCompletion {
     };
     let (fresh_meta, close_event, report, report_created) = {
       let _target = self.store().place_locks([(RECEIVING_SESSION, session_id)]).await;
-      let guard = self.store().control_lock_after_tree_index()?.await?;
+      let lock = || async { self.store().control_lock_after_tree_index()?.await };
+      let guard = match meta.task_parent_id.as_deref() {
+        Some(parent) => self.store().lock_with_warm_state(parent, lock).await?,
+        None => lock().await?,
+      };
       if stop.is_some_and(StartupStop::is_cancelled) {
         return Ok(None);
       }

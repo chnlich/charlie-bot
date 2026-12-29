@@ -15,7 +15,7 @@ use charliebot_core::env_switch;
 use charliebot_store::layout;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::run_logs::{self, COMPRESSED_SUFFIX, RunLogKind};
-use charliebot_store::run_records::{RUN_METADATA_NAME, read_run_record_file};
+use charliebot_store::run_records::read_run_record_file;
 use time::{Duration, OffsetDateTime};
 use zstd::stream::read::Decoder;
 use zstd::stream::write::Encoder;
@@ -115,7 +115,7 @@ pub fn compact(sessions_dir: &Path, now: OffsetDateTime) -> anyhow::Result<Repor
 
 /// When the run in `run_dir` recorded its end, `None` for a run without a recorded end or without a record.
 fn recorded_end(run_dir: &Path) -> anyhow::Result<Option<OffsetDateTime>> {
-  let path = run_dir.join(RUN_METADATA_NAME);
+  let path = layout::run_metadata_path(run_dir);
   match read_run_record_file(&path) {
     Ok(record) => Ok(record.ended_at.map(UtcDateTime::into_inner)),
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -291,6 +291,7 @@ fn directory_entries(path: &Path) -> anyhow::Result<Vec<(String, PathBuf)>> {
 
 #[cfg(test)]
 mod tests {
+  use charliebot_store::run_records::RUN_METADATA_NAME;
   use charliebot_store::run_records::{RAW_LOG_NAME, RUN_EVENTS_NAME};
   use serde_json::json;
   use time::format_description::well_known::Rfc3339;

@@ -17,7 +17,7 @@ use charliebot_store::run_conclusion::{
   CONCLUSION_FILE_NAME, read_run_conclusion, write_run_conclusion,
 };
 use charliebot_store::run_logs;
-use charliebot_store::run_records::{RUN_EVENTS_NAME, RUN_METADATA_NAME, read_run_record_file};
+use charliebot_store::run_records::{RUN_EVENTS_NAME, read_run_record_file};
 
 /// What one backfill pass did.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -37,8 +37,7 @@ pub fn backfill_in_home(home: &Path) -> anyhow::Result<BackfillReport> {
   let mut report = BackfillReport::default();
   for session_dir in subdirs(&config::sessions_dir_in(home))? {
     for run_dir in subdirs(&layout::runs_dir(&session_dir))? {
-      let has_record = run_dir
-        .join(RUN_METADATA_NAME)
+      let has_record = layout::run_metadata_path(&run_dir)
         .try_exists()
         .with_context(|| format!("reading the record of run {}", run_dir.display()))?;
       if !has_record {
@@ -46,7 +45,7 @@ pub fn backfill_in_home(home: &Path) -> anyhow::Result<BackfillReport> {
         report.skipped.push(run_dir);
         continue;
       }
-      let record = read_run_record_file(&run_dir.join(RUN_METADATA_NAME))
+      let record = read_run_record_file(&layout::run_metadata_path(&run_dir))
         .with_context(|| format!("reading the record of run {}", run_dir.display()))?;
       if record.ended_at.is_none() {
         continue;

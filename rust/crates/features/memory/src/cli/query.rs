@@ -9,7 +9,7 @@ use charliebot_core::run_token::{RUN_IDENTITY_UNKNOWN_DETAIL, RUN_TOKEN_ENV};
 use charliebot_core::{config, credentials, event_types, run_token};
 use charliebot_store::chat_events::{self, LineRule, LogReadError};
 use charliebot_store::metadata::{MetadataReadError, TaskProfile};
-use charliebot_store::run_records::{RUN_METADATA_NAME, RunRecord};
+use charliebot_store::run_records::RunRecord;
 use charliebot_store::{layout, metadata, run_identity};
 use clap::builder::PossibleValuesParser;
 use clap::{ArgAction, Args};
@@ -140,7 +140,7 @@ fn run_scoped_audience(home_dir: &Path, token: &str) -> Result<String, CliExit> 
   };
   let sessions_root = config::sessions_dir_in(home_dir);
   let session_dir = sessions_root.join(&claims.session_id);
-  let run_path = layout::run_dir(&session_dir, &claims.run_id).join(RUN_METADATA_NAME);
+  let run_path = layout::run_metadata_path(&layout::run_dir(&session_dir, &claims.run_id));
   let identity = run_identity::read_run_identity_sync(&run_path)
     .map_err(|error| CliExit::error(error.to_string()))?;
   let Some(identity) = identity else {

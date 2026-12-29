@@ -673,7 +673,7 @@ pub(super) fn conclusion_in_home(home: &Path, args: &ConclusionArgs) -> Result<S
     if !path.is_dir() {
       continue;
     }
-    let metadata_path = path.join(charliebot_store::run_records::RUN_METADATA_NAME);
+    let metadata_path = layout::run_metadata_path(&path);
     if let Ok(record) = charliebot_store::run_records::read_run_record_file(&metadata_path)
       && record.ended_at.is_some()
     {

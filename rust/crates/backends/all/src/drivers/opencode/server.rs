@@ -959,7 +959,7 @@ impl OpenCodeServerPool {
       }
       for run in fs::read_dir(runs_directory)? {
         let run = run?;
-        let metadata_path = run.path().join(charliebot_store::run_records::RUN_METADATA_NAME);
+        let metadata_path = charliebot_store::layout::run_metadata_path(&run.path());
         if !metadata_path.is_file() {
           continue;
         }

@@ -13,7 +13,7 @@ use charliebot_store::metadata::{
 };
 use charliebot_store::run_records::{
   ENDED_AT_FIELD, NATIVE_SESSION_ID_FIELD, RETRY_OF_RUN_ID_FIELD, REVIEW_OF_RUN_ID_FIELD,
-  RUN_METADATA_NAME, STARTED_AT_FIELD, read_run_metadata,
+  STARTED_AT_FIELD, read_run_metadata,
 };
 use jiff::Timestamp;
 use rusqlite::{OptionalExtension, params};
@@ -91,7 +91,7 @@ fn read_runs(
   for session in sessions.values() {
     let run_root = layout::runs_dir(&root.join(&session.id));
     for directory in subdirs(&run_root)?.unwrap_or_default() {
-      let path = directory.join(RUN_METADATA_NAME);
+      let path = layout::run_metadata_path(&directory);
       let value = match read_run_metadata(&path) {
         Err(error) if error.kind() == ErrorKind::NotFound => continue,
         read => read.with_context(|| format!("reading {}", path.display()))?,

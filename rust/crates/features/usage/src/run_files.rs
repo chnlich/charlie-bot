@@ -62,7 +62,7 @@ fn remove_run_entry(
   if name.is_some_and(|name| KEPT_RUN_ENTRY_NAMES.contains(&name)) {
     bail!("{} is a kept run file, so it stays", path.display());
   }
-  let record = match read_run_record_file(&run_dir.join(RUN_METADATA_NAME)) {
+  let record = match read_run_record_file(&layout::run_metadata_path(run_dir)) {
     Ok(record) => record,
     Err(error) if error.kind() == ErrorKind::NotFound => {
       return Ok(SessionPathRemoval::Kept(RemovalGuard::NoRunRecord));

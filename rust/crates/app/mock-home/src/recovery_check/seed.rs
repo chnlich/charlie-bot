@@ -25,8 +25,8 @@ use charliebot_store::run_records::{
   ENDED_AT_FIELD, OBSERVATION_BASE_BRANCH, OBSERVATION_BRANCH_NAME, OBSERVATION_EVENTS_REF,
   OBSERVATION_MODEL, OBSERVATION_NATIVE_SESSION_ID, OBSERVATION_PROMPT_SNAPSHOT_REF,
   OBSERVATION_RAW_LOG_REF, OBSERVATION_REPO_PATH, OBSERVATION_RESULT_REF,
-  OBSERVATION_WORKTREE_PATH, RAW_LOG_NAME, RETRY_OF_RUN_ID_FIELD, REVIEW_OF_RUN_ID_FIELD,
-  RUN_METADATA_NAME, RunKind, STARTED_AT_FIELD,
+  OBSERVATION_WORKTREE_PATH, RAW_LOG_NAME, RETRY_OF_RUN_ID_FIELD, REVIEW_OF_RUN_ID_FIELD, RunKind,
+  STARTED_AT_FIELD,
 };
 use chrono::Utc;
 use serde_json::{Map, Value, json};
@@ -302,7 +302,7 @@ pub fn seed(sessions: &Path, live_runs: &Path) -> Result<()> {
           ended_at: Some(stamp(index, 3)),
         });
         session::write_json_with_newline(
-          &layout::run_dir(&session_dir, &first_run).join(RUN_METADATA_NAME),
+          &layout::run_metadata_path(&layout::run_dir(&session_dir, &first_run)),
           &record,
         )?;
         write_lines(
@@ -351,7 +351,7 @@ pub fn seed(sessions: &Path, live_runs: &Path) -> Result<()> {
       ended_at: None,
     });
     session::write_json_with_newline(
-      &layout::run_dir(&session_dir, &run_id).join(RUN_METADATA_NAME),
+      &layout::run_metadata_path(&layout::run_dir(&session_dir, &run_id)),
       &record,
     )?;
     write_lines(
@@ -392,7 +392,7 @@ fn live_runs(text: &str) -> Result<Vec<LiveRun<'_>>> {
 }
 
 fn record_path(sessions: &Path, session_id: &str, run_id: &str) -> PathBuf {
-  layout::run_dir(&sessions.join(session_id), run_id).join(RUN_METADATA_NAME)
+  layout::run_metadata_path(&layout::run_dir(&sessions.join(session_id), run_id))
 }
 
 /// Writes the process `pid` into the live run's record in `sessions`: its pid, its start time from `/proc` and a fresh

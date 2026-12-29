@@ -9,7 +9,7 @@ use charliebot_services::session_path_removal::SessionPathRemovalFn;
 use charliebot_services::worktree_removal::{WorktreeRemoval, WorktreeRemovalFn};
 use charliebot_store::layout;
 use charliebot_store::metadata::{MetadataReadError, TaskSpec, read_metadata_object};
-use charliebot_store::run_records::{RUN_METADATA_NAME, RunRecord, read_run_record_file};
+use charliebot_store::run_records::{RunRecord, read_run_record_file};
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 use tokio::runtime::Handle;
@@ -581,7 +581,7 @@ fn load_run_groups(sessions_root: &Path) -> Result<RunGroups> {
       if !observed::listed_dir(&run_path)? {
         continue;
       }
-      let metadata_path = run_path.join(RUN_METADATA_NAME);
+      let metadata_path = layout::run_metadata_path(&run_path);
       if !metadata_path.is_file() {
         // A run without a record names no worktree. A run the listing named that is gone now fails the load.
         observed::listed_dir(&run_path)?;

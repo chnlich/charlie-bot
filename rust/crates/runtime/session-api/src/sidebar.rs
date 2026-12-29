@@ -22,7 +22,6 @@ use charliebot_store::metadata::{
   SessionStatus, TASK_STATE, TaskProfile, WORK_STATE,
 };
 use charliebot_store::request_probe::{Lap, note};
-use charliebot_store::run_records::RUN_METADATA_NAME;
 use charliebot_store::sidebar_state::DerivedMapKey;
 use charliebot_store::{Store, StoreError, StoreResult};
 use serde_json::{Map, Value, json};
@@ -621,7 +620,7 @@ fn probe_signature(store: &Store, registry: &RuntimeHooks, session_id: &str) -> 
   let run_signatures: Vec<Value> = run_names
     .iter()
     .filter_map(|name| {
-      stat_signature(&layout::run_dir(&session_dir, name).join(RUN_METADATA_NAME))
+      stat_signature(&layout::run_metadata_path(&layout::run_dir(&session_dir, name)))
         .map(|signature| json!([name, signature[0], signature[1]]))
     })
     .collect();

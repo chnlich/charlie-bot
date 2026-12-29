@@ -581,7 +581,7 @@ impl Store {
 
   /// Return one run's metadata path.
   pub fn run_metadata_path(&self, session_id: &str, run_id: &str) -> PathBuf {
-    self.run_dir(session_id, run_id).join(RUN_METADATA_NAME)
+    layout::run_metadata_path(&self.run_dir(session_id, run_id))
   }
 
   /// Return one run's pinned task-spec path.

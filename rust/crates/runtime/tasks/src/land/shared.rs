@@ -159,7 +159,7 @@ impl TaskLanding {
       .map_err(|error| anyhow::anyhow!("{}: {error}", runs_dir.display()))?
     {
       let entry = entry.map_err(|error| anyhow::anyhow!("{}: {error}", runs_dir.display()))?;
-      let path = entry.path().join(run_records::RUN_METADATA_NAME);
+      let path = layout::run_metadata_path(&entry.path());
       match run_records::read_run_record_file(&path) {
         Ok(run) => runs.push(run),
         Err(error) if error.kind() == ErrorKind::NotFound => {}

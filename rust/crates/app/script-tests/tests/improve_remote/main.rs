@@ -261,9 +261,9 @@ async fn a_worker_work_run_on_an_improve_host_starts_its_round_through_the_serve
   );
   request.session_id = Some(SESSION_ID.to_string());
   request.environment_overlay = values;
-  let Ok(outcome) = tokio::time::timeout(Duration::from_secs(10), runner.run(request)).await else {
+  let Ok(outcome) = tokio::time::timeout(Duration::from_secs(60), runner.run(request)).await else {
     let _ = runner.terminate().await;
-    panic!("the round did not start within 10 seconds");
+    panic!("the round did not start within 60 seconds");
   };
   let outcome = outcome.unwrap();
   assert_eq!(

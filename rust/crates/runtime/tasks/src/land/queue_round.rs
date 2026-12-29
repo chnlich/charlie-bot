@@ -71,6 +71,7 @@ pub(super) fn stopped_record(lane: &Lane<'_>, round: &Round, state: &str) -> Lan
     queue_ref: None,
     base_before: None,
     fix_rounds: lane.prev.fix_rounds,
+    conflict_rounds: lane.prev.conflict_rounds,
     prior_write: lane.prev.prior_write.clone(),
     approved_sha: lane.prev.approved_sha.clone(),
     new_failures: None,

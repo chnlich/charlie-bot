@@ -29,7 +29,9 @@ const ABOUT: &str = "Deliver an implement task onto its base branch. The review 
      makes itself; any other moved head records review-needed (exit 10) while a fix round is left, and the server \
      queues its new review of that head. A moved head past the last fix round lands as usual, since the limit \
      bounds the reviews a chain queues, not the commit the last review leaves; the call then prints and comments \
-     `landed without a review: <files, lines>`. Each failure that the CI gate does not count is printed. Where the CI gate applies (the default \
+     `landed without a review: <files, lines>`. A rebase conflict records rebase-conflict (exit 3) and opens a \
+     conflict round, counted apart from the fix rounds; a chain has two, and the third conflict ends it \
+     landing-error. Each failure that the CI gate does not count is printed. Where the CI gate applies (the default \
      branch, when it declares a pull_request workflow and the head holds dev/required-checks.txt), push the task \
      branch, keep one draft PR, and queue the \
      write of the commit to the base. The call runs no check of its own. The queued command runs the base's \

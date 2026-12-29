@@ -134,8 +134,8 @@ finish, or ended with no verdict (skipped, or cancelled again after the landing'
 and name the state and check in `error`. \
 When `error` says that main's runs have not finished, end the run blocked with that `error`: the owner lands again once \
   they finish. On `rebase-conflict`, the base branch changed a path this branch also changed, and the landing wrote \
-  nothing; `error` names the conflicting paths and base commit. Step 9 allows resolving it as a fix round \
-  of this task: fetch, make the resolution, check the \
+  nothing; `error` names the conflicting paths and base commit. Step 9 allows resolving it as a conflict round \
+  of this task, which uses no fix round and gets its own review: fetch, make the resolution, check the \
   resolved change against the review checklist, and land again. The resolution is the task branch \
   rebased onto the base branch's `origin` ref with each named path resolved, or one commit on that \
   rebased branch that changes only the named paths; no other path changes. \

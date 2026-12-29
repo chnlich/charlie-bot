@@ -78,7 +78,8 @@ quick-edit that would alter a page stops and reports that.
 
 ## Git Conventions
 - When a change writes a stored record the live release cannot read, add a `Rollback-step: <text>` commit
-  trailer describing the recovery step, and ask for it in review.
+  trailer describing the recovery step, and ask for it in review. A change that needs no step carries no
+  trailer; the release follower counts a step that begins with the word `none` as no step.
 - Commit frequently with descriptive messages
 - Format: `type(scope): description` (feat, fix, refactor, test, docs)
 - Make atomic commits (one logical change per commit)

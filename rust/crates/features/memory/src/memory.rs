@@ -14,6 +14,7 @@ use charliebot_core::git::GIT_DIR_NAME;
 use charliebot_core::home::MEMORY_ENTRIES_DIR_NAME;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::str_repr;
+use charliebot_services::memory_hooks::memory_ref;
 use charliebot_services::turn::{DELIVERY_FULL, DELIVERY_INDEX};
 
 use crate::commit_gate;
@@ -579,7 +580,7 @@ fn selection_from_parts(
         .iter()
         .zip(texts)
         .map(|(entry, text)| MemoryEntrySource {
-          source_ref: format!("memory:{}", entry.id()),
+          source_ref: memory_ref(&entry.id()),
           delivery: DELIVERY_FULL,
           text,
         })
@@ -595,7 +596,7 @@ fn selection_from_parts(
       sources: index
         .iter()
         .map(|entry| MemoryEntrySource {
-          source_ref: format!("memory:{}", entry.id()),
+          source_ref: memory_ref(&entry.id()),
           delivery: DELIVERY_INDEX,
           text: index_line(entry),
         })

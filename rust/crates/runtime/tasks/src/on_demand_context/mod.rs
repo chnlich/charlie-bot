@@ -30,6 +30,7 @@ use std::path::PathBuf;
 
 use charliebot_core::event_types::WEB_STATUS;
 use charliebot_services::FeatureContext;
+use charliebot_services::memory_hooks::memory_ref_id;
 use charliebot_store::Store;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile};
 use serde_json::Value;
@@ -184,7 +185,7 @@ fn opened(item: &Item, read: &ToolRead) -> bool {
     // A query names a topic, or one entry as `<topic>/<slug>`.
     ToolRead::MemoryTopic(value) => {
       item.topic.as_deref() == Some(value.as_str())
-        || item.key.strip_prefix("memory:") == Some(value.as_str())
+        || memory_ref_id(&item.key) == Some(value.as_str())
     }
   }
 }

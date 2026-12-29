@@ -11,7 +11,7 @@ use anyhow::Context;
 use charliebot_core::home::{CLAUDE_CONFIG_DIR_NAME, SKILL_FILE_NAME};
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_services::backend::{AGENTS_INSTRUCTIONS_FILE_NAME, CLAUDE_INSTRUCTIONS_FILE_NAME};
-use charliebot_services::memory_hooks::MemoryEntryView;
+use charliebot_services::memory_hooks::{MemoryEntryView, memory_ref};
 use serde::Deserialize;
 
 use super::ownership::Ownership;
@@ -225,7 +225,7 @@ fn repo_doc_item(
 /// The memory entry as a catalog item.
 fn memory_item(view: &MemoryEntryView, ownership: &Ownership) -> Item {
   Item {
-    key: format!("memory:{}", view.id),
+    key: memory_ref(&view.id),
     kind: Kind::Memory,
     title: view.title.clone(),
     path: None,

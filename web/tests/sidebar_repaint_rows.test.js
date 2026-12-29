@@ -137,3 +137,104 @@ test('a row removed inline stays removed on a resize repaint', () => {
   assert.doesNotMatch(nav.innerHTML, /demo session/);
   assert.match(nav.innerHTML, /other search row/);
 });
+
+// ---------------------------------------------------------------------------
+// The bell, the plan mark and the paused-worker loader across repaints from held rows: status.js runs for real.
+// ---------------------------------------------------------------------------
+
+// A list whose marks are read from the painted markup, with a later patch of a mark's class on top of it.
+function markPage(rows) {
+  const context = loadGroups({realStatus: true});
+  const nav = listElement();
+  const patched = new Map();
+  let painted = '';
+  Object.defineProperty(nav, 'innerHTML', {
+    get: () => painted,
+    set: (html) => {
+      painted = html;
+      patched.clear();
+    },
+  });
+  const element = (id) => {
+    if (patched.has(id)) return patched.get(id);
+    const tag = painted.match(new RegExp(`<[^>]*\\sid="${id}"[^>]*>`));
+    if (!tag) return null;
+    const classes = new Set(tag[0].match(/\sclass="([^"]*)"/)[1].split(/\s+/));
+    const classList = {
+      contains: (name) => classes.has(name),
+      toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)),
+    };
+    patched.set(id, {classList, dataset: {}});
+    return patched.get(id);
+  };
+  context.document.getElementById = (id) => (id === 'session-list' ? nav : element(id));
+  context.document.querySelectorAll = () => [];
+  context.updateRelativeTimes = () => {};
+  context.setSessionPendingTriggerTrayStatus = () => {};
+  context.currentFilter = 'all';
+  const {Sidebar} = context;
+  const apply = (listed, requestSeq = Sidebar.factSeqAtRequest(), options) =>
+    Sidebar.applyListingFacts(listed, requestSeq, options);
+  apply(rows);
+  Sidebar.renderSessionList(rows, 'all');
+  const shown = (kind, id) => !element(`${kind}-${id}`).classList.contains('hidden');
+  return {
+    Sidebar,
+    apply,
+    badgeRepaint: () => context.paintWorkspaceBadges('<span></span>'),
+    merge: (listed) => context.mergeRowsIntoRenderedList(listed, []),
+    status: (answer) => {
+      context.fetch = async () => ({ok: true, json: async () => ({rows: answer})});
+      return Sidebar.pollSessionStatus();
+    },
+    marks: (id) => ['pending-trigger', 'pending-plan-approval'].map((kind) => shown(kind, id)),
+    loader: (id) => shown('worker-indicator', id),
+  };
+}
+
+const held = (id, extra = {}) => ({...SESSION, id, name: id, ...extra});
+const TRIGGER = {has_pending_trigger: true, pending_trigger_count: 1, next_trigger_at: '2026-07-30T00:00:00Z'};
+const NO_MARKS = [false, false];
+const BOTH_MARKS = [true, true];
+const A_ENDS_B_STARTS = {a: {}, b: {...TRIGGER, has_pending_plan_approval: true}};
+
+test('the badge repaint keeps the status answer marks, in either order of the two answers', async () => {
+  for (const badgeFirst of [false, true]) {
+    const page = markPage([held('a', TRIGGER), held('b')]);
+    if (badgeFirst) page.badgeRepaint();
+    await page.status(A_ENDS_B_STARTS);
+    if (!badgeFirst) page.badgeRepaint();
+    assert.deepEqual([page.marks('a'), page.marks('b')], [NO_MARKS, BOTH_MARKS], `badge first: ${badgeFirst}`);
+  }
+});
+
+test('a row refresh that merges another row keeps a plan mark a status answer showed', async () => {
+  const page = markPage([held('a'), held('b')]);
+  await page.status({a: {has_pending_plan_approval: true}});
+  page.apply([held('b', {name: 'renamed'})]);
+  page.merge([held('b', {name: 'renamed'})]);
+  assert.deepEqual(page.marks('a'), [false, true]);
+});
+
+test('a parent loader for a paused worker follows the status answer through a repaint', async () => {
+  const worker = held('w', {profile: 'worker', task_parent_id: 'p'});
+  const page = markPage([held('p'), worker]);
+  for (const [answer, paused] of [[TRIGGER, true], [{}, false]]) {
+    await page.status({w: answer});
+    assert.equal(page.loader('p'), paused);
+    page.badgeRepaint();
+    assert.equal(page.loader('p'), paused, 'after the repaint');
+  }
+});
+
+test('an older listing and a stored copy change neither mark a status answer set', async () => {
+  const page = markPage([held('a'), held('b')]);
+  const requestSeq = page.Sidebar.factSeqAtRequest();
+  await page.status(A_ENDS_B_STARTS);
+  const old = [held('a', TRIGGER), held('b')];
+  page.apply(old, requestSeq - 1);
+  // A stored copy requested after the answer still holds older rows.
+  page.apply(old, page.Sidebar.factSeqAtRequest(), {stored: true});
+  page.merge(old);
+  assert.deepEqual([page.marks('a'), page.marks('b')], [NO_MARKS, BOTH_MARKS]);
+});

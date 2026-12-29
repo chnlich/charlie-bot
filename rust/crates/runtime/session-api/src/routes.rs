@@ -518,7 +518,7 @@ fn archived_page_body(
     &features.store,
     &features.hooks,
     &page_rows,
-    SidebarFields { running: true, trigger: true, plan: false, waiting: true },
+    SidebarFields { running: true, trigger: true, plan: true, waiting: true },
     false,
   )?;
   // A context row paints no running or trigger indicator, but the reader's sidebar still reads its waiting flag.
@@ -547,7 +547,7 @@ fn archived_page_body(
         SidebarFields { running: false, trigger: false, plan: false, waiting: true },
       )
     } else {
-      (&status, SidebarFields { running: true, trigger: true, plan: false, waiting: true })
+      (&status, SidebarFields { running: true, trigger: true, plan: true, waiting: true })
     };
     apply_derived_fields(
       &mut value,
@@ -610,7 +610,7 @@ fn starred_response(features: &FeatureContext, request: &Request<Body>) -> Respo
     &features.store,
     &features.hooks,
     &listed.rows,
-    SidebarFields { running: true, trigger: true, plan: false, waiting: true },
+    SidebarFields { running: true, trigger: true, plan: true, waiting: true },
     false,
   ) {
     Ok(derived) => derived,

@@ -527,21 +527,19 @@ fn outside_owned_subtrees(row: &SessionMetadata, roots: &SharedSubtreeRoots) -> 
     && !roots.views.values().any(|members| members.contains_key(&row.id))
 }
 
-/// The chat page's row projection: running, trigger and waiting state, the run backend, and no plan badge.
+/// The chat page's row projection: running, trigger, plan and waiting state, and the run backend.
 const PAGE_PROJECTION: SidebarProjection = SidebarProjection {
   include_running: true,
   include_trigger: true,
-  include_plan: false,
   include_waiting: true,
   display_backend: true,
   include_run_backend: true,
 };
 
-/// The starred view's row projection: its route renders the run backend and no plan badge.
+/// The starred view's row projection: its route renders the run backend.
 pub const STARRED_PROJECTION: SidebarProjection = SidebarProjection {
   include_running: true,
   include_trigger: true,
-  include_plan: false,
   include_waiting: true,
   display_backend: false,
   include_run_backend: true,

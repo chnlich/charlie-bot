@@ -434,27 +434,10 @@ test('pollSessionStatus updates pending trigger indicators from the status endpo
     {sid: 'session-a', state: 'idle'},
     {sid: 'session-b', state: 'worker_only'},
   ]);
-  assert.deepEqual(pendingUpdates, [
-    {
-      sid: 'session-a',
-      status: {
-        has_unread: false,
-        has_running_tasks: false,
-        has_pending_trigger: true,
-        pending_trigger_count: 2,
-        next_trigger_at: '2026-04-02T06:00:00Z',
-      },
-    },
-    {
-      sid: 'session-b',
-      status: {
-        has_unread: true,
-        has_running_tasks: true,
-        has_pending_trigger: false,
-        pending_trigger_count: 0,
-        next_trigger_at: null,
-      },
-    },
+  // The bell takes the applied trigger fact.
+  assert.deepEqual(pendingUpdates.map(({sid, status}) => [sid, {...status}]), [
+    ['session-a', {has_pending_trigger: true, pending_trigger_count: 2, next_trigger_at: '2026-04-02T06:00:00Z'}],
+    ['session-b', {has_pending_trigger: false, pending_trigger_count: 0, next_trigger_at: ''}],
   ]);
 });
 

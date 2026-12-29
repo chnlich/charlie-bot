@@ -186,7 +186,7 @@ function fetchFilterListing(filter, {networkOnly, signal}) {
     if (!res.ok) throw new Error(`Filter fetch failed: ${res.status}`);
     const stored = isStoredResponse(res);
     return res.json().then(payload => ({
-      rows: listingRows(payload, requestSeq).map(row => keepCurrentUnread(row, requestSeq)),
+      rows: listingRows(payload, requestSeq, stored).map(row => keepCurrentUnread(row, requestSeq)),
       listing: listingScreen(payload),
       stored,
     }));
@@ -235,9 +235,9 @@ function refreshCurrentList() {
 // A listing's rows: the Workspace fetch answers with the page's column form, which expandSessionColumns restores,
 // and a filter that answers with a row array needs no expansion. The rows' facts land through the reply gate
 // at the fetch's requestSeq, before the list paints from the facts.
-function listingRows(payload, requestSeq) {
+function listingRows(payload, requestSeq, stored) {
   const rows = Array.isArray(payload) ? payload : Sidebar.expandSessionColumns(payload);
-  applyListingFacts(rows, requestSeq);
+  applyListingFacts(rows, requestSeq, {stored});
   return rows;
 }
 

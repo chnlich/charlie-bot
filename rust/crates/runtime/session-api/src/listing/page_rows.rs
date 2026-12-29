@@ -33,7 +33,6 @@ use crate::sidebar::DerivedSidebarMap;
 pub struct SidebarProjection {
   pub include_running: bool,
   pub include_trigger: bool,
-  pub include_plan: bool,
   pub include_waiting: bool,
   pub display_backend: bool,
   pub include_run_backend: bool,
@@ -115,7 +114,6 @@ impl PageRows {
 pub const LISTING_PROJECTION: SidebarProjection = SidebarProjection {
   include_running: true,
   include_trigger: true,
-  include_plan: true,
   include_waiting: true,
   display_backend: true,
   include_run_backend: false,
@@ -1017,15 +1015,13 @@ pub(super) fn apply_sidebar_fields(
       derived.and_then(|entry| entry.get(NEXT_TRIGGER_AT)).cloned().unwrap_or(Value::Null),
     );
   }
-  if projection.include_plan {
-    object.insert(
-      HAS_PENDING_PLAN_APPROVAL.to_string(),
-      derived
-        .and_then(|entry| entry.get(HAS_PENDING_PLAN_APPROVAL))
-        .cloned()
-        .unwrap_or(Value::Bool(false)),
-    );
-  }
+  object.insert(
+    HAS_PENDING_PLAN_APPROVAL.to_string(),
+    derived
+      .and_then(|entry| entry.get(HAS_PENDING_PLAN_APPROVAL))
+      .cloned()
+      .unwrap_or(Value::Bool(false)),
+  );
   if projection.include_waiting {
     insert_waiting_field(object, row);
   }

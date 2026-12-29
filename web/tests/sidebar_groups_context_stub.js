@@ -56,7 +56,8 @@ const STATUS_FAKES = {
   recordTreeShape: () => {},
 };
 
-function loadGroups() {
+// `realStatus` keeps status.js's own marks in place of the fakes.
+function loadGroups({realStatus = false} = {}) {
   const Sidebar = {state: {}};
   const context = {
     Sidebar,
@@ -95,7 +96,7 @@ function loadGroups() {
   context.escapeHtmlAttr = (value) => escapeHtml(value == null ? '' : String(value));
   context.formatBubbleTime = () => '';
   loadScripts(context, ['sidebar/owed-read.js', 'sidebar/status.js']);
-  Object.assign(context, STATUS_FAKES);
+  if (!realStatus) Object.assign(context, STATUS_FAKES);
   loadScripts(context, ['sidebar/groups.js']);
   return context;
 }

@@ -43,16 +43,18 @@ function loadFullListing(key) {
     button.disabled = true;
   }
   const requestSeq = factSeqAtRequest();
+  let stored = false;
   fetch('/api/sessions/?compact=1')
     .then(res => {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      stored = isStoredResponse(res);
       return res.json();
     })
     .then(payload => {
       // A view the reader left while the fetch was in flight takes no rows: its own load paints it.
       if (currentFilter !== 'all' || groupsState.searchListPainted) return;
       const sessions = Sidebar.expandSessionColumns(payload);
-      applyListingFacts(sessions, requestSeq);
+      applyListingFacts(sessions, requestSeq, {stored});
       Sidebar.noteQuietListingRefresh?.();
       renderSessionList(sessions, 'all',
         {workspaceBadges: groupsState.lastGroupedRenderArgs ? groupsState.lastGroupedRenderArgs.workspaceBadges : ''});

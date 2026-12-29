@@ -24,21 +24,6 @@ const renderedWorkerRows = new Set();
 // worker.
 const renderedTaskTreeRows = new Set();
 
-// The paused-worker fact per row: a worker whose Run ended with its wake-up
-// trigger still pending has no live Run and no running turn. Its own state
-// then reads idle, yet it delivers nothing until the trigger fires. The
-// wake-up trigger is a charliebot session trigger registration. The loader
-// stands in for it on every ancestor row for the whole pause. The list paint
-// records the fact from the row's own profile and has_pending_trigger. The
-// status poll's reply carries no profile, so the poll path takes the worker
-// identity from renderedWorkerRows.
-const pausedWorkerRows = new Set();
-
-function recordPausedWorkerFact(sid, isWorkerRow, hasPendingTrigger) {
-  if (isWorkerRow && hasPendingTrigger) pausedWorkerRows.add(sid);
-  else pausedWorkerRows.delete(sid);
-}
-
 function isTaskTreeRow(session) {
   return !!session && session.profile != null;
 }
@@ -49,10 +34,9 @@ function recordRenderedSessionStatus(session) {
   // it was fetched, and a grouped re-render repaints every row from the payloads it painted before. A row the page
   // holds no fact for takes its painted state as the seed the parent aggregation reads.
   if (!(session.id in ownIndicatorState)) ownIndicatorState[session.id] = getSessionIndicatorState(session);
+  seedMarkFacts(session);
   if (session && session.profile === 'worker') renderedWorkerRows.add(session.id);
   else renderedWorkerRows.delete(session.id);
-  recordPausedWorkerFact(session.id,
-      !!(session && session.profile === 'worker'), !!(session && session.has_pending_trigger));
   if (isTaskTreeRow(session)) renderedTaskTreeRows.add(session.id);
   else renderedTaskTreeRows.delete(session.id);
 }
@@ -242,8 +226,9 @@ function getSessionIndicatorState(status) {
 // row refresh, the full listing and the search answer. A reply can carry a
 // snapshot older than a fact this client already applied — a poll issued
 // before the flip, a row fetch answered before the read POST landed. Every
-// applied fact is stamped with a per-session sequence in its domain, the
-// unread mark, the waiting mark or the activity indicator. A reply captured before the domain's
+// applied fact is stamped with a per-session sequence in its domain: the
+// unread mark, the waiting mark, the activity indicator, the trigger state or
+// the plan approval mark. A reply captured before the domain's
 // newest stamp is refused in that domain. A late reply then can neither erase
 // a newer unread fact nor revert a newer indicator state, a running_changed
 // frame included. Broadcasts are ordered by their channel and always apply.
@@ -256,11 +241,14 @@ function getSessionIndicatorState(status) {
 // held row's has_unread then cannot bring back a dot a newer fact cleared.
 // The waiting mark has the same owner rule over sessionWaiting, in its own
 // domain: the listing rows and the status poll write it, and a row paints its
-// mark from the fact.
+// mark from the fact. So do the trigger state (sessionTrigger: the bell and the
+// paused-worker loader) and the plan mark (sessionPlan).
 const sessionUnread = {};
 const sessionWaiting = {};
+const sessionTrigger = {};
+const sessionPlan = {};
 let factSeq = 0;
-const factSeqByDomain = {unread: {}, indicator: {}, waiting: {}};
+const factSeqByDomain = {unread: {}, indicator: {}, waiting: {}, trigger: {}, plan: {}};
 
 function stampFactSeq(domain, sessionId) {
   factSeqByDomain[domain][sessionId] = ++factSeq;
@@ -309,17 +297,51 @@ function applyStatusCheckState(sessionId, hasUnchecked) {
 }
 Sidebar.registerWaitingCheckWriter(applyStatusCheckState);
 
+// A row or status reply in the trigger fact's shape. The compact forms leave falsy fields out.
+function triggerFactOf(row) {
+  return {
+    has_pending_trigger: !!row.has_pending_trigger,
+    pending_trigger_count: Number(row.pending_trigger_count) || 0,
+    next_trigger_at: row.next_trigger_at || '',
+  };
+}
+
+function recordTriggerFact(sessionId, row) {
+  sessionTrigger[sessionId] = triggerFactOf(row);
+  stampFactSeq('trigger', sessionId);
+}
+
+function recordPlanFact(sessionId, row) {
+  sessionPlan[sessionId] = !!row.has_pending_plan_approval;
+  stampFactSeq('plan', sessionId);
+}
+
+// A row the page holds no trigger or plan fact for gives its state as the seed. A seed takes no stamp, so any
+// reply replaces it.
+function seedMarkFacts(row) {
+  sessionTrigger[row.id] ??= triggerFactOf(row);
+  sessionPlan[row.id] ??= !!row.has_pending_plan_approval;
+}
+
 // The facts of one fetched row list, captured at requestSeq (factSeqAtRequest
 // before the fetch). Call it before the list paints. Each row carries the
 // server's has_waiting_items flag. An archived row stores no waiting fact,
-// whatever its flag holds.
-function applyListingFacts(rows, requestSeq) {
+// whatever its flag holds. A stored copy (`stored`) is older than its request, so it only seeds the trigger and
+// plan facts. A context row carries neither.
+function applyListingFacts(rows, requestSeq, {stored = false} = {}) {
   rows.forEach(row => {
     if (replyIsCurrent('unread', row.id, requestSeq)) recordUnreadFact(row.id, row.has_unread);
     if (replyIsCurrent('waiting', row.id, requestSeq)) {
       recordWaitingFact(row.id, row.status !== 'archived' && row.has_waiting_items);
     }
     if (replyIsCurrent('indicator', row.id, requestSeq)) recordActivityFact(row.id, getSessionIndicatorState(row));
+    if (row.context_only) return;
+    if (stored) {
+      seedMarkFacts(row);
+      return;
+    }
+    if (replyIsCurrent('trigger', row.id, requestSeq)) recordTriggerFact(row.id, row);
+    if (replyIsCurrent('plan', row.id, requestSeq)) recordPlanFact(row.id, row);
   });
 }
 
@@ -327,6 +349,8 @@ function applyListingFacts(rows, requestSeq) {
 function forgetSessionFacts(sessionId) {
   delete sessionUnread[sessionId];
   delete sessionWaiting[sessionId];
+  delete sessionTrigger[sessionId];
+  delete sessionPlan[sessionId];
   dropOwedReadFor(sessionId);
 }
 
@@ -403,15 +427,17 @@ function pendingTriggerTitle(count, nextTriggerAt) {
 }
 
 function renderPendingTriggerIndicator(session) {
-  const count = Number(session.pending_trigger_count) || 0;
+  seedMarkFacts(session);
+  const {pending_trigger_count: count, next_trigger_at: nextTriggerAt} = sessionTrigger[session.id];
   const click = `event.preventDefault(); event.stopPropagation(); sidebarControl('openPendingTriggers', '${session.id}')`;
   // The bell reads the sidebar count, which skips login-only watches; the paused-worker fact reads has_pending_trigger.
   return cbIcon('notification', 14, `text-amber-400 flex-shrink-0 cursor-pointer ${count > 0 ? '' : 'hidden'}`,
-    `id="pending-trigger-${session.id}" data-count="${count}" data-next-trigger-at="${escapeHtmlAttr(session.next_trigger_at || '')}" title="${escapeHtmlAttr(pendingTriggerTitle(count, session.next_trigger_at))}" onclick="${click}"`);
+    `id="pending-trigger-${session.id}" data-count="${count}" data-next-trigger-at="${escapeHtmlAttr(nextTriggerAt)}" title="${escapeHtmlAttr(pendingTriggerTitle(count, nextTriggerAt))}" onclick="${click}"`);
 }
 
 function renderPendingPlanApprovalIndicator(session) {
-  const hasPending = !!(session && session.has_pending_plan_approval);
+  seedMarkFacts(session);
+  const hasPending = sessionPlan[session.id];
   return cbIcon('plan', 14, `text-blue-400 flex-shrink-0 ${hasPending ? '' : 'hidden'}`,
     `id="pending-plan-approval-${session.id}" title="Plan awaiting approval"`);
 }
@@ -473,8 +499,8 @@ function updateSidebarHighlight(newSessionId) {
 // alone, gated by no activity state. The row's own unread paints the filled dot, otherwise an
 // unread reply anywhere below paints the subtree's hollow mark. The facts are the latest
 // applied state per row, from the fetched list (applyListingFacts), the status poll, and the running_changed
-// broadcasts; a paint only seeds a row it holds no fact for. They also include the paused-worker fact that the list
-// paint and the status poll record, and the shared unread map. The tree shape comes from the last grouped paint,
+// broadcasts; a paint only seeds a row it holds no fact for. They also include the trigger facts, which name the
+// paused workers, and the shared unread map. The tree shape comes from the last grouped paint,
 // which groups.js records here.
 const ownIndicatorState = {};
 let lastTreeChildrenOf = new Map();
@@ -519,10 +545,17 @@ function subtreeWaitingMarkShown(sid) {
   return subtreeWaiting(sid) && !lastTreeIsExpanded(sid);
 }
 
-// A paused worker anywhere below the row: the same walk as subtreeHasState,
-// over the trigger fact the list paint and the status poll record.
+// The paused-worker fact: a worker whose Run ended with its wake-up trigger (a charliebot session trigger
+// registration) still pending has no live Run and no running turn. Its own state reads idle, yet it delivers
+// nothing until the trigger fires, so the loader stands in for it on every ancestor row. The status reply carries
+// no profile, so the worker identity comes from the list paint.
+function isPausedWorker(sid) {
+  return renderedWorkerRows.has(sid) && !!sessionTrigger[sid]?.has_pending_trigger;
+}
+
+// A paused worker anywhere below the row: the same walk as subtreeHasState.
 function subtreeHasPausedWorker(sid) {
-  return treeChildIds(sid).some(child => pausedWorkerRows.has(child) || subtreeHasPausedWorker(child));
+  return treeChildIds(sid).some(child => isPausedWorker(child) || subtreeHasPausedWorker(child));
 }
 
 // The subtree stand-in sits in the same priority position as the row's own
@@ -670,19 +703,21 @@ function applySessionStatus(sid, status, requestSeq) {
   const waitingCurrent = replyIsCurrent('waiting', sid, requestSeq);
   if (waitingCurrent) {
     recordWaitingFact(sid, renderedSessionStatuses[sid] !== 'archived' && status.has_waiting_items);
-    refreshSessionIndicator(sid);
   }
-  // The paused-worker fact lands before the repaint below reads it. The poll
-  // reply carries no profile, so the worker identity comes from the list
-  // paint's renderedWorkerRows.
-  recordPausedWorkerFact(sid, renderedWorkerRows.has(sid), !!(status && status.has_pending_trigger));
+  // The trigger fact lands before the repaint below: the ancestors' loader reads it.
+  const triggerCurrent = replyIsCurrent('trigger', sid, requestSeq);
+  if (triggerCurrent) recordTriggerFact(sid, status);
+  const planCurrent = replyIsCurrent('plan', sid, requestSeq);
+  if (planCurrent) recordPlanFact(sid, status);
+  if (waitingCurrent || triggerCurrent) refreshSessionIndicator(sid);
   const indicatorCurrent = replyIsCurrent('indicator', sid, requestSeq);
   if (indicatorCurrent) globalThis.setSessionIndicator(sid, getSessionIndicatorState(status));
-  globalThis.setSessionPendingTriggerIndicator(sid, status);
-  globalThis.setSessionPendingTriggerTrayStatus(sid, status);
-  globalThis.setSessionPendingPlanApprovalIndicator(sid, status);
+  // The marks take the applied facts, which are newer than a refused reply.
+  globalThis.setSessionPendingTriggerIndicator(sid, sessionTrigger[sid]);
+  globalThis.setSessionPendingTriggerTrayStatus(sid, sessionTrigger[sid]);
+  globalThis.setSessionPendingPlanApprovalIndicator(sid, {has_pending_plan_approval: sessionPlan[sid]});
   paintDelegateCardState(sid, status);
-  return unreadCurrent && waitingCurrent && indicatorCurrent;
+  return unreadCurrent && waitingCurrent && indicatorCurrent && triggerCurrent && planCurrent;
 }
 
 // The running_changed seam. A worker row's Run ending usually means a pause.

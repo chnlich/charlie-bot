@@ -681,6 +681,37 @@ async fn the_full_and_first_screen_listings_carry_a_rows_view_time() {
   }
 }
 
+/// The first page and the starred list carry the plan flag, and a flag that changes alone gives a new body.
+#[tokio::test]
+async fn a_page_row_carries_the_plan_flag_and_follows_a_change_of_it_alone() {
+  let (_home, handles) = crate::test_support::feature_context();
+  let features = Arc::clone(&handles.features);
+  let meta =
+    crate::test_support::create_node(&features.store, "plan-row", None, TaskProfile::Manager).await;
+  let mut page = page_rows_over(vec![Arc::new(meta.clone())]);
+
+  for projection in [PAGE_PROJECTION, STARRED_PROJECTION] {
+    let memo = PageRowsMemo::default();
+    for pending in [false, true, false] {
+      let fields = Map::from_iter([(HAS_PENDING_PLAN_APPROVAL.to_string(), json!(pending))]);
+      page.derived = Arc::new(HashMap::from([(meta.id.clone(), Arc::new(fields))]));
+      let text = page_json_text(
+        &features.store,
+        &page,
+        None,
+        PageRowsScope::FirstScreen { active: None },
+        &memo,
+        projection,
+        RowSchema::Page,
+        None,
+      )
+      .unwrap();
+      let cell = page_rows_of(text.as_str())[0].get(HAS_PENDING_PLAN_APPROVAL).cloned();
+      assert_eq!(cell, pending.then(|| json!(true)));
+    }
+  }
+}
+
 /// The page's own form of a row's time and defaults.
 #[test]
 fn a_page_row_time_is_epoch_minutes_and_an_idle_work_state_stays_out() {

@@ -1,7 +1,8 @@
 // ---------------------------------------------------------------------------
 // The sidebar's Waiting on you marks in a headless Chrome: a row shows at most one, through the first paint, each fold
 // and each live change. The page runs the real sidebar scripts and styles, paints the list from made-up listing rows,
-// and takes a live change the way the Status view's done boxes report it.
+// and takes a live change the way the Status view's done boxes report it. The bell and the plan mark run on the same
+// page: a status answer, then a badge repaint from the held rows.
 //
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. launchChrome throws when it is unset or names no file.
 // ---------------------------------------------------------------------------
@@ -58,6 +59,8 @@ window.BACKEND_OPTIONS = {};
 window.BACKEND_LABELS = {};
 window.BACKEND_POOLS = [];
 window.registerStatusPollHold = () => {};
+window.currentFilter = 'all';
+window.setSessionPendingTriggerTrayStatus = () => {};
 ${iconTableScript()}
 </script>
 ${scripts}
@@ -70,6 +73,12 @@ window.painted = true;
 </body></html>`;
 }
 
+// The server's rows after the listing: the first row's trigger ended, the second got one and a plan to approve.
+const BELL = {has_pending_trigger: true, pending_trigger_count: 1, next_trigger_at: '2026-04-03T10:00:00Z'};
+const MARK_ROWS = [row('export', 'Export tool', BELL), row('search', 'Search page')];
+const SERVER_MARKS = {export: {}, search: {...BELL, has_pending_plan_approval: true}};
+
+let releaseCron = null;
 let profileDir = null;
 let chrome = null;
 let server = null;
@@ -81,6 +90,10 @@ before(async () => {
     if (req.url === '/') {
       res.writeHead(200, {'content-type': 'text/html; charset=utf-8'});
       res.end(pageHtml());
+    } else if (req.url === '/api/cron/tasks') {
+      releaseCron = () => res.writeHead(200, {'content-type': 'application/json'}).end('[]');
+    } else if (req.url.startsWith('/api/sessions/status')) {
+      res.writeHead(200, {'content-type': 'application/json'}).end(JSON.stringify({rows: SERVER_MARKS}));
     } else if (SCRIPTS.includes(name)) {
       res.writeHead(200, {'content-type': 'application/javascript; charset=utf-8'});
       res.end(readStatic(name));
@@ -153,3 +166,26 @@ test('the waiting mark and its text follow each fold and each live change', {tim
     assert.deepEqual(await marksOf(page, 'both'), [], 'nothing waits');
   });
 });
+
+test('a cron answer that lands after the status answer leaves the bell and the plan mark as the server has them',
+  {timeout: 120000}, async () => {
+    await withPage(async (page) => {
+      await page.evaluate(`
+        const listed = ${JSON.stringify(MARK_ROWS)};
+        Sidebar.applyListingFacts(listed, Sidebar.factSeqAtRequest());
+        Sidebar.renderSessionList(listed, 'all');
+        window.badges = fetch('/api/cron/tasks').then(() => paintWorkspaceBadges('<span></span>'));
+        Sidebar.pollSessionStatus();`);
+      await until(() => page.evaluate(`!document.getElementById('pending-plan-approval-search')
+        .classList.contains('hidden')`), 'the status answer to paint');
+      await until(() => releaseCron !== null, 'the cron request');
+      releaseCron();
+      await page.evaluate('window.badges');
+      await saveProofScreenshot(page);
+      for (const [id, server] of Object.entries(SERVER_MARKS)) {
+        const shown = await page.evaluate(`['pending-trigger-${id}', 'pending-plan-approval-${id}']
+          .map((mark) => getComputedStyle(document.getElementById(mark)).display !== 'none')`);
+        assert.deepEqual(shown, [!!server.has_pending_trigger, !!server.has_pending_plan_approval], id);
+      }
+    });
+  });

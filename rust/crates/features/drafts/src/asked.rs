@@ -6,30 +6,19 @@ use charliebot_core::event_types;
 use charliebot_services::FeatureContext;
 use charliebot_services::draft::RegisteredDraft;
 use charliebot_store::control_events::{ACTOR_FIELD, ACTOR_USER, SOURCE_SESSION_ID_FIELD};
-use serde::Serialize;
 use serde_json::Value;
 
+use crate::asked_message::{MESSAGE_CHARS, Message};
+use crate::asked_seen;
 use crate::error::DraftError;
 use crate::log;
 
 /// The messages the cold read gets on each side of the named one.
 const AROUND: usize = 4;
-/// The most characters of one surrounding message. The named message is whole.
-const AROUND_CHARS: usize = 4000;
 /// The mark of a text that an agent wrote and the operator reviewed, so its words are not the operator's own.
 const REVIEWED_MARK: &str = "[AI reply, reviewed by";
 /// The `input_mode` of speech.
 const TALK_MODE: &str = "talk";
-
-/// One message of the conversation around the named one.
-#[derive(Debug, Serialize)]
-pub struct Message {
-  /// `operator`, `session` (what this session wrote), `draft card` or `someone else`.
-  pub from: &'static str,
-  pub text: String,
-  /// Whether this is the message the draft names.
-  pub named: bool,
-}
 
 /// The operator's words in `event`, or `None` when the event is not the operator's own message in `session_id`. A
 /// message counts when it was typed on the web page, or is a chat message whose sender the server recorded as the
@@ -67,16 +56,35 @@ pub fn operator_message(
   session_id: &str,
   event: u64,
 ) -> Result<(), DraftError> {
-  conversation(features, session_id, event).map(|_| ())
+  let (events, named) = named_event(features, session_id, event)?;
+  operator_words(&events[named], session_id).map(|_| ()).ok_or_else(|| refusal(session_id, event))
 }
 
-/// The named message of the operator and up to [`AROUND`] messages on each side of it, in log order. `event` is the
-/// message's global event index.
-pub fn conversation(
+/// The named message of the operator and up to [`AROUND`] messages on each side of it, in log order. Directly before
+/// the named message stands what the operator was looking at (`asked_seen`). `event` is the message's global event
+/// index, and `replaces` the id of the card that the new draft replaces.
+pub async fn conversation(
   features: &FeatureContext,
   session_id: &str,
   event: u64,
+  replaces: Option<&str>,
 ) -> Result<Vec<Message>, DraftError> {
+  let (events, named) = named_event(features, session_id, event)?;
+  let (mut messages, at) =
+    conversation_of(&events, session_id, named).ok_or_else(|| refusal(session_id, event))?;
+  let words = &messages[at].text;
+  let seen =
+    asked_seen::messages(&events[..named], &events[named], words, session_id, replaces).await;
+  messages.splice(at..at, seen);
+  Ok(messages)
+}
+
+/// The session's events and the place in them of the event with the global index `event`.
+fn named_event(
+  features: &FeatureContext,
+  session_id: &str,
+  event: u64,
+) -> Result<(Vec<Value>, usize), DraftError> {
   let start = usize::try_from(event).map_err(|_| refusal(session_id, event))?;
   let (found, _) = features
     .store
@@ -86,17 +94,24 @@ pub fn conversation(
   else {
     return Err(refusal(session_id, event));
   };
-  conversation_of(&events(features, session_id)?, session_id, &id)
-    .ok_or_else(|| refusal(session_id, event))
+  let events = events(features, session_id)?;
+  let named = events.iter().position(|event| event.get("id") == Some(&id));
+  named.map(|named| (events, named)).ok_or_else(|| refusal(session_id, event))
 }
 
-fn conversation_of(events: &[Value], session_id: &str, id: &Value) -> Option<Vec<Message>> {
+/// The messages around the event at `named`, and the place of its own message in them. `None` when that event is not
+/// the operator's own message.
+fn conversation_of(
+  events: &[Value],
+  session_id: &str,
+  named: usize,
+) -> Option<(Vec<Message>, usize)> {
   let mut messages = Vec::new();
-  let mut named = None;
-  for event in events {
-    if event.get("id") == Some(id) {
+  let mut at = 0;
+  for (index, event) in events.iter().enumerate() {
+    if index == named {
       let text = operator_words(event, session_id)?.to_string();
-      named = Some(messages.len());
+      at = messages.len();
       messages.push(Message { from: "operator", text, named: true });
       continue;
     }
@@ -109,24 +124,24 @@ fn conversation_of(events: &[Value], session_id: &str, id: &Value) -> Option<Vec
         }
       }
       Some(event_types::ASSISTANT) => ("session", assistant_text(event)),
-      Some(event_types::DRAFT_REGISTERED) => ("draft card", log_text(event, log::BODY).to_string()),
+      Some(
+        event_types::WEB_REPLY
+        | event_types::SLACK_REPLY
+        | event_types::DISCORD_REPLY
+        | event_types::FEISHU_REPLY,
+      ) => ("session", content()),
+      Some(event_types::DRAFT_REGISTERED) => {
+        ("draft card", log::value_text(event, log::BODY).to_string())
+      }
       _ => continue,
     };
     if !text.trim().is_empty() {
-      messages.push(Message {
-        from,
-        text: text.chars().take(AROUND_CHARS).collect(),
-        named: false,
-      });
+      messages.push(Message::other(from, &text, MESSAGE_CHARS));
     }
   }
-  let named = named?;
-  messages.truncate(named + AROUND + 1);
-  Some(messages.split_off(named.saturating_sub(AROUND)))
-}
-
-fn log_text<'a>(event: &'a Value, field: &str) -> &'a str {
-  event.get(field).and_then(Value::as_str).unwrap_or_default()
+  messages.truncate(at + AROUND + 1);
+  let first = at.saturating_sub(AROUND);
+  Some((messages.split_off(first), at - first))
 }
 
 // Slack opens the same group conversation in any recipient order.
@@ -154,18 +169,18 @@ pub fn sent_before(
   let same: Vec<&str> = events
     .iter()
     .filter(|event| {
-      log_text(event, "type") == event_types::DRAFT_REGISTERED
-        && log_text(event, log::PLATFORM) == draft.platform
+      log::value_text(event, "type") == event_types::DRAFT_REGISTERED
+        && log::value_text(event, log::PLATFORM) == draft.platform
         && destination(&event[log::TARGET]) == place
-        && log_text(event, log::SHA256) == draft.sha256
+        && log::value_text(event, log::SHA256) == draft.sha256
     })
-    .map(|event| log_text(event, log::DRAFT_ID))
+    .map(|event| log::value_text(event, log::DRAFT_ID))
     .collect();
   let out = events.iter().any(|event| {
-    same.contains(&log_text(event, log::DRAFT_ID))
-      && match log_text(event, "type") {
+    same.contains(&log::value_text(event, log::DRAFT_ID))
+      && match log::value_text(event, "type") {
         event_types::DRAFT_SENT => true,
-        event_types::DRAFT_FAILED => log_text(event, log::OUTCOME) == "unknown",
+        event_types::DRAFT_FAILED => log::value_text(event, log::OUTCOME) == "unknown",
         _ => false,
       }
   });

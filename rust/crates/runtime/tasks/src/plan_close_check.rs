@@ -66,13 +66,22 @@ pub fn read_close(
 /// The text of an HTML page as the close read sees it: every visible text node, one line per block element, folded
 /// blocks included, and the `script`, `style` and `svg` subtrees left out.
 pub fn html_text(source: &str) -> anyhow::Result<String> {
+  page_text(source, false)
+}
+
+/// [`html_text`] with each link as `[label](<address>)`.
+pub fn html_text_with_addresses(source: &str) -> anyhow::Result<String> {
+  page_text(source, true)
+}
+
+fn page_text(source: &str, addresses: bool) -> anyhow::Result<String> {
   let mut text = String::new();
-  collect_text(&parse_dom(source)?, 0, &mut text);
+  collect_text(&parse_dom(source)?, 0, addresses, &mut text);
   Ok(text.trim().to_string())
 }
 
-/// Appends the page text of `element`'s subtree.
-fn collect_text(nodes: &[Element], element: usize, text: &mut String) {
+/// Appends the page text of `element`'s subtree. With `addresses`, a link keeps its address.
+fn collect_text(nodes: &[Element], element: usize, addresses: bool, text: &mut String) {
   for child in &nodes[element].children {
     match child {
       Child::Text(chunk) => text.push_str(chunk),
@@ -81,10 +90,19 @@ fn collect_text(nodes: &[Element], element: usize, text: &mut String) {
         if matches!(tag, "script" | "style" | "svg") {
           continue;
         }
+        if addresses
+          && tag == "a"
+          && let Some(Some(address)) = nodes[*index].attrs.get("href")
+        {
+          let mut label = String::new();
+          collect_text(nodes, *index, addresses, &mut label);
+          text.push_str(&format!("[{}](<{address}>)", label.trim()));
+          continue;
+        }
         if cold_read::ends_line(tag) {
           cold_read::end_line(text);
         }
-        collect_text(nodes, *index, text);
+        collect_text(nodes, *index, addresses, text);
         if cold_read::ends_line(tag) {
           cold_read::end_line(text);
         }

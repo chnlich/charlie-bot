@@ -83,6 +83,7 @@ pub fn register_draft(
         (draft_register::PLATFORM): platform,
         (draft_register::TARGET): target,
         (draft_register::ASKED_BY): event,
+        (draft_register::REPLACES): replaces,
       }),
       None,
       &[],

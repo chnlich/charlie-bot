@@ -26,10 +26,12 @@ struct AskedBody {
   platform: String,
   target: Map<String, Value>,
   asked_by: u64,
+  /// The id of the card that the new draft replaces.
+  replaces: Option<String>,
 }
 
-/// Answers the words and the surrounding messages of the event a draft names, for the draft's cold read. An event
-/// that is not the operator's own message in the calling session is refused.
+/// Answers the words of the event a draft names, the messages around it and what the operator was looking at, for the
+/// draft's cold read. An event that is not the operator's own message in the calling session is refused.
 pub async fn route(
   State(features): State<Arc<FeatureContext>>,
   request: Request<Body>,
@@ -58,10 +60,12 @@ pub async fn route(
     Ok(target) => target,
     Err(error) => return error_response(DraftError::Invalid(error)),
   };
-  let conversation = match asked::conversation(&features, &model.session_id, model.asked_by) {
-    Ok(conversation) => conversation,
-    Err(error) => return error_response(error),
-  };
+  let replaces = model.replaces.as_deref();
+  let conversation =
+    match asked::conversation(&features, &model.session_id, model.asked_by, replaces).await {
+      Ok(conversation) => conversation,
+      Err(error) => return error_response(error),
+    };
   let name = platform.display(&target, "").await.target;
   let place = format!("{name} ({})", platform.target_label(&target));
   responses::json(StatusCode::OK, &json!({"place": place, "messages": conversation}))

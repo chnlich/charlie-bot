@@ -24,7 +24,7 @@ use std::pin::Pin;
 use std::process::{ExitStatus, Output};
 use std::task::Poll;
 use std::thread::Builder;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use charliebot_core::cgroup::{
   PROCS_FILE_NAME, SELF_OOM_SCORE_ADJ_PATH, SESSION_CGROUP_OOM_SCORE_ADJ,
@@ -39,7 +39,6 @@ use tokio::io::unix::AsyncFd;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, Interest, ReadBuf};
 use tokio::sync::watch::{Receiver, Sender};
 use tokio::sync::{oneshot, watch};
-use tokio::time::Instant;
 
 use super::cgroup::{self, SessionCgroup, SessionCgroupConfig};
 use super::identity::{self, ProcessIdentity};
@@ -1171,7 +1170,10 @@ pub(crate) async fn wait_until_stopped(child: &mut AgentChild) -> io::Result<()>
     if Instant::now() >= deadline {
       return Err(io::Error::new(ErrorKind::TimedOut, "spawn gate child did not stop within 30 s"));
     }
-    tokio::time::sleep(Duration::from_millis(5)).await;
+    // A blocking task holds a paused test clock still, so this sleep takes 5 ms of real time without spinning.
+    tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(5)))
+      .await
+      .map_err(io::Error::other)?;
   }
 }
 
@@ -1364,6 +1366,19 @@ mod tests {
       .collect::<Vec<_>>();
     assert_eq!(ids, [pid, pid]);
     assert_eq!(fs::read(&stderr).unwrap(), b"err\n");
+  }
+
+  #[tokio::test(start_paused = true)]
+  #[ignore = "integration"]
+  async fn a_slow_child_stops_within_the_limit_under_a_paused_clock() {
+    let root = tempfile::tempdir().unwrap();
+    let command = spec("/bin/sh", &["-c", "/bin/sleep 0.2; kill -STOP $$"], root.path());
+    let mut spawned = spawn_one_shot(&command, Some(Signal::SIGKILL)).await.unwrap();
+    let mut guard = ProcessGroupGuard::new(spawned.child.id().unwrap());
+
+    wait_until_stopped(&mut spawned.child).await.unwrap();
+
+    stop_child(&mut spawned.child, &mut guard).await;
   }
 
   #[tokio::test]

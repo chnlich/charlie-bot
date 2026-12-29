@@ -405,9 +405,11 @@ mod tests {
         "read -r initial\n",
         ": > \"$WAIT_MARKER\"\n",
         "read -r late\n",
-        "printf '%s\\n' '{\"type\":\"result\",\"result\":\"first\",\"usage\":{}}'\n",
+        // The post-result clock starts at the first result, so every process start comes before it, and one write
+        // carries the result and the replay.
         "uuid=$(printf '%s' \"$late\" | sed -n 's/.*\"uuid\":\"\\([^\"]*\\)\".*/\\1/p')\n",
-        "printf '{\"type\":\"user\",\"isReplay\":true,\"uuid\":\"%s\",\"message\":{\"role\":\"user\"}}\\n' \"$uuid\"\n",
+        "printf '%s\\n{\"type\":\"user\",\"isReplay\":true,\"uuid\":\"%s\",\"message\":{\"role\":\"user\"}}\\n' \\\n",
+        "  '{\"type\":\"result\",\"result\":\"first\",\"usage\":{}}' \"$uuid\"\n",
         "sleep 0.35\n",
         "printf '%s\\n' '{\"type\":\"result\",\"result\":\"second\",\"usage\":{}}'\n",
       ),

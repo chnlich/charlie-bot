@@ -1,0 +1,230 @@
+{# The two curves of the token usage page: tokens and cost at API price over one range. The script draws them from
+   DATA.curves, which the page's main script defines, so it runs on DOMContentLoaded. #}
+<style>
+  .curves { margin:0 0 12px }
+  .curveBar { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin:0 0 10px }
+  .curveBar .seg { display:inline-flex; border:1px solid var(--bd); border-radius:8px; overflow:hidden; background:var(--panel) }
+  .curveBar .seg button { border:0; background:none; color:var(--tx); font:inherit; font-size:13px; padding:0 16px;
+    min-height:36px; cursor:pointer }
+  .curveBar .seg button[aria-pressed="true"] { background:var(--series-1); color:#fff; font-weight:600 }
+  .curveBar .seg button:focus-visible { outline:2px solid var(--acc); outline-offset:-4px }
+  .curveBar .span { color:var(--mut); font-size:12.5px }
+  .curveGrid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px }
+  .curveGrid .card { padding:14px 16px; min-width:0 }
+  .curveGrid h3 { font-size:13px; margin:0 }
+  .curveGrid h3 span { font-weight:400; color:var(--mut) }
+  .curveTotal { font-size:26px; font-weight:650; margin:2px 0 4px; font-variant-numeric:tabular-nums }
+  .curvePlot { position:relative }
+  .curvePlot svg { display:block; width:100%; height:220px; touch-action:pan-y; cursor:crosshair }
+  .curvePlot svg:focus { outline:none }
+  .curvePlot svg:focus-visible { outline:2px solid var(--acc); outline-offset:2px }
+  .curvePlot text { font-size:11px; fill:var(--mut) }
+  .curveTip { position:absolute; top:0; pointer-events:none; background:var(--panel); border:1px solid var(--bd);
+    border-radius:8px; box-shadow:0 6px 22px rgba(0,0,0,.16); padding:5px 9px; font-size:12px; white-space:nowrap }
+  .curveTip b { display:block; font-size:14px }
+  .curveNote { color:var(--mut); font-size:12px; margin:6px 0 0 }
+  .curveTable > summary { cursor:pointer; color:var(--acc); font-size:13px; padding:8px 0 }
+  .curveTable > div { max-height:320px; overflow:auto }
+  .curveTable table.data th, .curveTable table.data td { padding:4px 6px }
+  @media (max-width:760px) { .curveGrid { grid-template-columns:minmax(0,1fr) } }
+</style>
+<section class="curves" id="curves" hidden>
+  <div class="curveBar">
+    <div class="seg" role="group" aria-label="Range of both curves">
+      <button type="button" data-range="day" aria-pressed="false">Day</button>
+      <button type="button" data-range="week" aria-pressed="true">Week</button>
+      <button type="button" data-range="month" aria-pressed="false">Month</button>
+    </div>
+    <span class="span" id="curve-span"></span>
+  </div>
+  <div class="curveGrid">
+    <section class="card" data-curve="tokens">
+      <h3>Tokens <span>&middot; total, input and output</span></h3>
+      <div class="curveTotal"></div>
+      <div class="curvePlot"></div>
+      <div class="curveNotes"></div>
+    </section>
+    <section class="card" data-curve="usd">
+      <h3>Cost at API price <span>&middot; list-price equivalent</span></h3>
+      <div class="curveTotal"></div>
+      <div class="curvePlot"></div>
+      <div class="curveNotes"></div>
+    </section>
+  </div>
+  <details class="curveTable">
+    <summary>The curves&rsquo; figures as a table</summary>
+    <div><table class="data"><thead><tr><th>Time</th><th>Total tokens</th><th>Output</th><th>API price</th></tr></thead>
+      <tbody></tbody></table></div>
+  </details>
+</section>
+{% if ctx.rows %}<p class="curveNote" id="curves-none" hidden>No curves yet: the ledger holds no capture of this host.</p>{% endif %}
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const root = document.getElementById('curves');
+  if (!DATA.curves) {
+    const none = document.getElementById('curves-none');
+    if (none) none.hidden = false;
+    return;
+  }
+  root.hidden = false;
+  const SVG = 'http://www.w3.org/2000/svg';
+  const ink = SERIES[0];
+  const el = (name, attrs, text) => {
+    const node = document.createElementNS(SVG, name);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  const html = (name, text) => {
+    const node = document.createElement(name);
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  const money = n => '$' + n.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  const axis = {tokens: v => compact(v), usd: v => '$' + compact(+v.toFixed(2))};
+  let range;
+
+  // The smallest step of 1, 2, 2.5 or 5 times a power of ten that covers `max` in at most four steps.
+  const stepFor = max => {
+    const base = 10 ** Math.floor(Math.log10(max / 4));
+    return [1, 2, 2.5, 5, 10].map(k => k * base).find(step => max / step <= 4);
+  };
+
+  function draw(card) {
+    const key = card.dataset.curve;
+    const values = range[key];
+    const plot = card.querySelector('.curvePlot');
+    const W = plot.clientWidth, H = 220, L = 46, R = 8, T = 10, B = 24;
+    const max = Math.max(0, ...values.filter(v => v !== null)) || 1;
+    const step = stepFor(max);
+    const top = Math.ceil(max / step) * step;
+    const x = i => L + (W - L - R) * i / (values.length - 1);
+    const y = v => T + (H - T - B) * (1 - v / top);
+    const svg = el('svg', {viewBox: `0 0 ${W} ${H}`, tabindex: 0, role: 'img',
+      'aria-label': `${card.querySelector('h3').textContent}. Arrow keys step through the times.`});
+    for (let i = 0; i * step <= top * 1.0001; i++) {
+      const v = i * step;
+      svg.append(el('line', {x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: i ? 'var(--grid)' : 'var(--mut2)'}),
+        el('text', {x: L - 6, y: y(v) + 4, 'text-anchor': 'end'}, v ? axis[key](v) : key === 'usd' ? '$0' : '0'));
+    }
+    let lastRight = -Infinity;
+    for (const [i, label] of range.ticks) {
+      const half = label.length * 3.2;
+      const centre = Math.min(Math.max(x(i), half), W - half);
+      svg.append(el('line', {x1: x(i), x2: x(i), y1: H - B, y2: H - B + 4, stroke: 'var(--mut2)'}));
+      if (centre - half < lastRight + 6) continue;
+      lastRight = centre + half;
+      svg.append(el('text', {x: centre, y: H - 6, 'text-anchor': 'middle'}, label));
+    }
+    // One line and area per run of known points, so an unknown time stays blank.
+    let run = [];
+    const flush = () => {
+      if (run.length === 1) svg.append(el('circle', {cx: x(run[0]), cy: y(values[run[0]]), r: 2, fill: ink}));
+      if (run.length > 1) {
+        const points = run.map(i => `${x(i).toFixed(1)},${y(values[i]).toFixed(1)}`).join(' ');
+        svg.append(el('polygon', {points: `${x(run[0])},${y(0)} ${points} ${x(run[run.length - 1])},${y(0)}`,
+          fill: ink, opacity: .1}),
+          el('polyline', {points, fill: 'none', stroke: ink, 'stroke-width': 2, 'stroke-linejoin': 'round'}));
+      }
+      run = [];
+    };
+    values.forEach((v, i) => { if (v === null) flush(); else run.push(i); });
+    flush();
+    const cursor = el('line', {y1: T, y2: H - B, stroke: 'var(--mut)', visibility: 'hidden'});
+    const dot = el('circle', {r: 4.5, fill: ink, stroke: 'var(--panel)', 'stroke-width': 2, visibility: 'hidden'});
+    svg.append(cursor, dot);
+    const tip = html('div');
+    tip.className = 'curveTip';
+    tip.hidden = true;
+
+    let at = null;
+    const hide = () => {
+      at = null;
+      tip.hidden = true;
+      cursor.setAttribute('visibility', 'hidden');
+      dot.setAttribute('visibility', 'hidden');
+    };
+    const show = i => {
+      at = i;
+      const v = values[i];
+      const figure = v === null ? 'No records' : key === 'usd' ? money(v) : compact(v) + ' tokens';
+      tip.replaceChildren(html('b', figure), html('span', range.labels[i]));
+      if (key === 'tokens' && v !== null) tip.append(html('br'), html('span', compact(range.output[i]) + ' output'));
+      tip.hidden = false;
+      cursor.setAttribute('x1', x(i));
+      cursor.setAttribute('x2', x(i));
+      cursor.setAttribute('visibility', 'visible');
+      dot.setAttribute('visibility', v === null ? 'hidden' : 'visible');
+      dot.setAttribute('cx', x(i));
+      dot.setAttribute('cy', y(v || 0));
+      // Beside the cursor, on the side with room, and never past the card's plot.
+      const left = x(i) + 10 + tip.offsetWidth <= W ? x(i) + 10 : x(i) - 10 - tip.offsetWidth;
+      tip.style.left = Math.max(0, left) + 'px';
+    };
+    const point = event => {
+      const box = svg.getBoundingClientRect();
+      const i = Math.round((event.clientX - box.left - L) / (W - L - R) * (values.length - 1));
+      show(Math.min(Math.max(i, 0), values.length - 1));
+    };
+    svg.addEventListener('pointermove', point);
+    svg.addEventListener('pointerdown', point);
+    // A finger lifting also leaves the plot, and its figure stays until a tap elsewhere.
+    svg.addEventListener('pointerleave', event => { if (event.pointerType === 'mouse') hide(); });
+    svg.addEventListener('focus', () => { if (at === null) show(values.length - 1); });
+    svg.addEventListener('blur', hide);
+    svg.addEventListener('keydown', event => {
+      const to = {ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: values.length - 1}[event.key];
+      if (event.key === 'Escape') hide();
+      if (to === undefined) return;
+      event.preventDefault();
+      show(Math.min(Math.max(to, 0), values.length - 1));
+    });
+    plot.replaceChildren(svg, tip);
+  }
+
+  function table() {
+    const body = root.querySelector('.curveTable tbody');
+    body.replaceChildren(...range.labels.map((label, i) => {
+      const row = html('tr');
+      const known = range.tokens[i] !== null;
+      row.append(html('td', label), ...(known
+        ? [html('td', fmt(range.tokens[i])), html('td', fmt(range.output[i])), html('td', money(range.usd[i]))]
+        : [html('td', 'No records'), html('td'), html('td')]));
+      return row;
+    }));
+  }
+
+  function select(key) {
+    range = DATA.curves.find(r => r.key === key);
+    for (const button of root.querySelectorAll('[data-range]'))
+      button.setAttribute('aria-pressed', String(button.dataset.range === key));
+    document.getElementById('curve-span').textContent = range.span;
+    for (const card of root.querySelectorAll('[data-curve]')) {
+      const usd = card.dataset.curve === 'usd';
+      card.querySelector('.curveTotal').textContent = usd ? range.usd_total : range.tokens_total;
+      card.querySelector('.curveNotes').replaceChildren(...(usd ? range.cost_notes : range.token_notes).map(note => {
+        const line = html('p', note);
+        line.className = 'curveNote';
+        return line;
+      }));
+      draw(card);
+    }
+    table();
+  }
+
+  for (const button of root.querySelectorAll('[data-range]'))
+    button.addEventListener('click', () => select(button.dataset.range));
+  select('week');
+  let width = root.clientWidth;
+  new ResizeObserver(() => {
+    if (root.clientWidth === width) return;
+    width = root.clientWidth;
+    root.querySelectorAll('[data-curve]').forEach(draw);
+  }).observe(root);
+  // A tap outside a plot closes the figure a touch opened.
+  document.addEventListener('pointerdown', event => {
+    if (!event.target.closest('.curvePlot') && document.activeElement?.closest('.curvePlot'))
+      document.activeElement.blur();
+  });
+});
+</script>

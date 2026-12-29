@@ -20,13 +20,14 @@ use time::format_description::well_known::Rfc3339;
 
 use crate::calendar::Week;
 use crate::count::Count;
+use crate::curves::Curves;
 use crate::ledger::{LedgerRow, PageSnapshot, UsageLedger, parse_capture_time};
 use crate::list_usd::{Unlisted, UsdFigure, UsdMap, WindowUsd};
 use crate::sql::{self, PAGE_SNAPSHOT_KEY};
 
 /// The format tag of the stored value. A change to the stored fields, or to how a figure is computed from the rows,
 /// takes a new tag, so a value an earlier build stored is computed again.
-const FORMAT: &str = "2";
+const FORMAT: &str = "3";
 
 static PRICES: LazyLock<String> = LazyLock::new(|| sha256_hex(&list_price::table_text()));
 
@@ -235,6 +236,7 @@ struct Value {
   last_capture: Option<String>,
   /// The windows' figures: all time, last week, the week before it, and this week to date.
   usd: [UsdValue; 4],
+  curves: Option<Curves>,
   rows_priced: u64,
 }
 
@@ -329,6 +331,7 @@ fn encode(host: &str, snapshot: &PageSnapshot) -> anyhow::Result<String> {
     same_span_output: snapshot.same_span_output,
     last_capture: snapshot.last_capture.map(|moment| moment.format(&Rfc3339)).transpose()?,
     usd: [&usd.all, &usd.week, &usd.previous, &usd.to_date].map(UsdValue::of),
+    curves: snapshot.curves.clone(),
     rows_priced: snapshot.rows_priced,
   };
   Ok(serde_json::to_string(&value)?)
@@ -363,6 +366,7 @@ fn decode(host: &str, text: &str) -> anyhow::Result<Stored> {
         previous: previous.map()?,
         to_date: to_date.map()?,
       },
+      curves: value.curves,
       rows_priced: value.rows_priced,
     },
   })
@@ -426,7 +430,8 @@ mod tests {
     let path = dir.path().join("ledger.sqlite3");
     add_row(&path, "claude:a");
 
-    store_edited(&path, "format", "0");
+    // The format an earlier build stored, without curves.
+    store_edited(&path, "format", "2");
     assert_eq!(source(&path), SnapshotSource::Computed);
 
     store_edited(&path, "prices", "other");

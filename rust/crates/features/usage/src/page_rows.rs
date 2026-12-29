@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::count::Count;
 use crate::ledger::{LedgerAccount, LedgerRow};
 use crate::list_usd::{UsdFigure, UsdMap};
+use crate::model_name::{canonical_model, model_leaf};
 use crate::run_fields::{CHARLIE_BOT_SOURCE, backend_source};
 
 /// One model's usage over every ledger part that names it. `accounts` ranks the (card · account) sub-rows by total,
@@ -263,28 +264,6 @@ pub(crate) fn backend_page_source<'a>(
   })
 }
 
-/// The last `/` segment minus a trailing ` (provider)` suffix, with its case kept.
-pub(crate) fn model_leaf(model: &str) -> &str {
-  let leaf = model.rsplit('/').next().expect("rsplit yields at least one piece");
-  let Some(inner) = leaf.strip_suffix(')') else {
-    return leaf;
-  };
-  let Some(open) = inner.rfind('(') else {
-    return leaf;
-  };
-  if inner[open + 1..].contains(')') {
-    return leaf;
-  }
-  leaf[..open].trim_end()
-}
-
-/// The name a model's rows group on: the model leaf's full case fold. The fold covers Unicode's `CaseFolding`
-/// table, so names whose letters the upper-then-lower round trip spells differently
-/// (`ı` stays itself, `ẞ` folds to `ss`) group on their folded spelling.
-pub(crate) fn canonical_model(model: &str) -> String {
-  caseless::default_case_fold_str(model_leaf(model))
-}
-
 /// A count in K, M or B with at most two decimals (`1.23M`, `456K`), else the count with comma groups.
 pub(crate) fn compact(count: Count) -> String {
   let value = count.as_f64();
@@ -371,24 +350,6 @@ mod tests {
     assert_eq!(group_thousands(Count::Int(999)), "999");
     assert_eq!(group_thousands(Count::Int(-1_234)), "-1,234");
     assert_eq!(group_thousands(Count::Real(-1_500.5)), "-1,500");
-  }
-
-  #[test]
-  fn canonical_model_casefolds_the_leaf() {
-    assert_eq!(canonical_model("zai-org/GLM-5.3-Flash"), "glm-5.3-flash");
-    assert_eq!(canonical_model("Kimi-K3 (amd-kimi-k3)"), "kimi-k3");
-    assert_eq!(canonical_model("a/b/ß-Model"), "ss-model");
-    assert_eq!(canonical_model("ẞ-Model"), "ss-model");
-    assert_eq!(canonical_model("ı-Model"), "ı-model");
-    assert_eq!(canonical_model("ST-Model"), canonical_model("ﬅ-Model"));
-  }
-
-  #[test]
-  fn model_leaf_drops_the_path_and_the_provider_suffix() {
-    assert_eq!(model_leaf("zai-org/GLM-5.3-Flash"), "GLM-5.3-Flash");
-    assert_eq!(model_leaf("Kimi-K3 (amd-kimi-k3)"), "Kimi-K3");
-    assert_eq!(model_leaf("a (b) (c)"), "a (b)");
-    assert_eq!(model_leaf("claude-fable-5-1"), "claude-fable-5-1");
   }
 
   #[test]

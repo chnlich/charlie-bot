@@ -28,11 +28,14 @@ use time::OffsetDateTime;
 use crate::calendar::{self, Week};
 use crate::capture::host_name;
 use crate::count::Count;
+use crate::curves::Curves;
+use crate::curves_view;
 use crate::first_screen::{self, FirstScreen};
 use crate::ledger::{LedgerRow, UsageLedger, default_ledger_path};
 use crate::list_usd::{Listed, Unlisted, WindowUsd};
+use crate::model_name::canonical_model;
 use crate::page_memo::{PageInputs, PageMemo, exception};
-use crate::page_rows::{self, PageRow, canonical_model, compact, group_thousands};
+use crate::page_rows::{self, PageRow, compact, group_thousands};
 use crate::page_snapshot::{self, SnapshotSource};
 use crate::run_fields::CHARLIE_BOT_SOURCE;
 use crate::usd::{self, UsdWeeks};
@@ -134,6 +137,7 @@ pub(crate) struct LedgerRead {
   pub earlier_outputs: Vec<Count>,
   pub same_span_output: Count,
   pub usd: WindowUsd,
+  pub curves: Option<Curves>,
   pub native_starts: BTreeMap<String, String>,
   pub last_capture: Option<OffsetDateTime>,
   pub elapsed: Duration,
@@ -179,6 +183,7 @@ fn read_in_ledger(
     earlier_outputs: snapshot.earlier_outputs,
     same_span_output: snapshot.same_span_output,
     usd: snapshot.usd,
+    curves: snapshot.curves,
     native_starts: snapshot.native_starts,
     last_capture: snapshot.last_capture,
     elapsed: started.elapsed(),
@@ -273,7 +278,12 @@ pub(crate) fn token_usage_context(
   Ok(json!({
     "ctx": ctx,
     "payload": text_repr::json_dumps(
-      &json!({"rows": rows, "week": week_rows, "to_date": to_date_rows}),
+      &json!({
+        "rows": rows,
+        "week": week_rows,
+        "to_date": to_date_rows,
+        "curves": read.curves.as_ref().map(curves_view::context).transpose()?,
+      }),
       &PAYLOAD_JSON,
     ),
     "window": [window_first, window_last],

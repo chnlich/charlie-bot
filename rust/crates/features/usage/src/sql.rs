@@ -245,11 +245,11 @@ pub fn model_rows_sql() -> String {
 
 /// Every counted row, unsummed, for the list-price figures of the page. A request is priced on its own, so the rows
 /// are read one by one. The columns are record id, source, model, account, ts, the four token counts, the 1-hour part
-/// of the cache writes (NULL when the split is unknown) and the input and output counts.
+/// of the cache writes (NULL when the split is unknown), the input and output counts and the capture stamp.
 pub fn priced_rows_sql() -> String {
   format!(
     "SELECT u.record_id, u.source, u.model, u.account, u.ts, u.in_fresh, u.cache_write, u.cache_write_1h, u.cache_read, \
-     u.in_unsplit, u.output FROM usage u WHERE {COUNTED_ROW}"
+     u.in_unsplit, u.output, u.captured_at FROM usage u WHERE {COUNTED_ROW}"
   )
 }
 

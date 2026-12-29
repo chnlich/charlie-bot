@@ -75,11 +75,7 @@ where
     args.extend(["-f".to_string(), format!("{name}={value}")]);
   }
   let output = run(args).await?;
-  let (head, body) = split_response(&output.stdout).with_context(|| {
-    format!("gh api {endpoint} printed no HTTP response: {}", output.stderr.trim())
-  })?;
-  let status =
-    status_code(head).with_context(|| format!("gh api {endpoint} printed no HTTP status line"))?;
+  let (status, head, body) = reply_of(endpoint, &output)?;
   if let Some(reset) = rate_limit_reset(endpoint, head, status)? {
     return Ok(WriteOutcome::RateLimited { reset });
   }
@@ -157,17 +153,13 @@ pub enum GraphOutcome {
 
 /// One GraphQL query through `run`. GitHub answers a failed field inside a 200 reply, so the reply's `errors` come back
 /// with its data; a reply with errors and no data is an error.
-pub async fn graphql<Run, Fut>(run: &Run, query: &str) -> anyhow::Result<GraphOutcome>
-where
-  Run: Fn(Vec<String>) -> Fut,
-  Fut: Future<Output = anyhow::Result<GhOutput>>,
-{
+pub async fn graphql(
+  run: &impl AsyncFn(Vec<String>) -> anyhow::Result<GhOutput>,
+  query: &str,
+) -> anyhow::Result<GraphOutcome> {
   let args = ["api", "-i", "graphql", "-f", &format!("query={query}")].map(str::to_string);
   let output = run(args.to_vec()).await?;
-  let (head, body) = split_response(&output.stdout).with_context(|| {
-    format!("gh api graphql printed no HTTP response: {}", output.stderr.trim())
-  })?;
-  let status = status_code(head).context("gh api graphql printed no HTTP status line")?;
+  let (status, head, body) = reply_of("graphql", &output)?;
   if let Some(reset) = rate_limit_reset("graphql", head, status)? {
     return Ok(GraphOutcome::RateLimited { reset });
   }
@@ -276,11 +268,7 @@ where
 /// The outcome of one finished `gh api -i` call. A response with no HTTP status line is an error that carries
 /// gh's stderr.
 fn outcome(endpoint: &str, output: GhOutput) -> anyhow::Result<RestOutcome> {
-  let (head, body) = split_response(&output.stdout).with_context(|| {
-    format!("gh api {endpoint} printed no HTTP response: {}", output.stderr.trim())
-  })?;
-  let status =
-    status_code(head).with_context(|| format!("gh api {endpoint} printed no HTTP status line"))?;
+  let (status, head, body) = reply_of(endpoint, &output)?;
   if let Some(reset) = rate_limit_reset(endpoint, head, status)? {
     return Ok(RestOutcome::RateLimited { reset });
   }
@@ -293,6 +281,16 @@ fn outcome(endpoint: &str, output: GhOutput) -> anyhow::Result<RestOutcome> {
     304 => Ok(RestOutcome::NotModified),
     _ => bail!("gh api {endpoint} answered HTTP {status}: {}", output.stderr.trim()),
   }
+}
+
+/// The status, the header block and the body of one finished `gh api -i` call.
+fn reply_of<'a>(endpoint: &str, output: &'a GhOutput) -> anyhow::Result<(u16, &'a str, &'a [u8])> {
+  let (head, body) = split_response(&output.stdout).with_context(|| {
+    format!("gh api {endpoint} printed no HTTP response: {}", output.stderr.trim())
+  })?;
+  let status =
+    status_code(head).with_context(|| format!("gh api {endpoint} printed no HTTP status line"))?;
+  Ok((status, head, body))
 }
 
 /// The epoch second that a secondary limit lifts at: `Retry-After` seconds after the reply.

@@ -2154,12 +2154,11 @@ impl TaskCompletion {
       }
       let request_value = request.to_value();
       let evidence = evidence_from_close_request(&request_value)?;
-      // The wait for the user is silent: no blocked notice, which would start a run and void the request.
-      if user_finished::request_waits(self.store(), session_id, evidence.user_finished)? {
-        continue;
-      }
-      // The wait for a listened pull request is silent too; the server rechecks when the last one leaves.
-      if listener_hold::reason(&self.features, session_id)?.is_some() {
+      // The wait for the user, and for a listened pull request, is silent: no blocked notice, which would start a run
+      // and void the request. The server rechecks when the last pull request leaves.
+      if user_finished::request_waits(self.store(), session_id, evidence.user_finished)?
+        || listener_hold::reason(&self.features, session_id)?.is_some()
+      {
         continue;
       }
       let run = self.store().read_run_sync(session_id, run_id)?;

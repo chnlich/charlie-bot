@@ -1,24 +1,20 @@
 //! What a session that listens to a pull request reads: the GitHub part and the shared listener rules in its
 //! instructions, and the line that opens each GitHub message in the turn prompt.
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use charliebot_chat_threads::listener::sender_role::{SENDER_ROLE, SenderRole, role_line};
-use charliebot_chat_threads::thread_entry::shared_reply_segment;
+use charliebot_chat_threads::thread_entry::listener_segments;
 use charliebot_core::RepoRoot;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_core::run_kind::RunKind;
 use charliebot_core::text_repr::one_line_text;
 use charliebot_services::Late;
-use charliebot_services::turn::{
-  DELIVERY_FULL, PromptSource, RuleSegment, SCOPE_BASE, TurnContribution,
-};
+use charliebot_services::turn::{RuleSegment, TurnContribution};
 use charliebot_session_api::Handles;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::listener_files;
 use charliebot_store::metadata::SessionMetadata;
-use charliebot_tasks::prompts::prompt_doc_path;
-use charliebot_tasks::spawner_prompt::read_text;
 use serde_json::Value;
 
 use super::NAME;
@@ -61,20 +57,7 @@ impl TurnContribution for GithubTurn {
     if kind != RunKind::ManagerTurn.as_str() || !self.reads_github(&meta.id)? {
       return Ok(Vec::new());
     }
-    let source = PromptSource {
-      scope: SCOPE_BASE.to_string(),
-      source_ref: prompt_doc_path(PART_DOC),
-      source_session_id: None,
-    };
-    let part = RuleSegment {
-      text: read_text(&repo.served_path(&prompt_doc_path(PART_DOC)))
-        .map_err(|error| anyhow!("{PART_DOC}: {error:?}"))?
-        .trim_end()
-        .to_string(),
-      sources: vec![source],
-      delivery: DELIVERY_FULL.to_string(),
-    };
-    Ok(vec![part, shared_reply_segment(repo)?])
+    listener_segments(repo, PART_DOC)
   }
 
   fn input_preamble(&self, _meta: &SessionMetadata, input_event: &Value) -> Option<String> {

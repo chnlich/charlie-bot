@@ -938,7 +938,8 @@ pub trait ListenerPlatform: Send + Sync {
     false
   }
 
-  /// The scope of the place the listener file `key` names: a thread of a channel, or the whole channel.
+  /// The scope of the place the listener file `key` names: `thread` for a key that reads back as a thread's origin, and
+  /// `channel` for the whole channel.
   fn scope_of_key(&self, key: &str) -> &'static str {
     if (self.place().origin_of_key)(key).is_some() { "thread" } else { "channel" }
   }

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use charliebot_core::event_types;
 use charliebot_services::FeatureContext;
-use charliebot_services::listener::{ListenerPlatform, ResolvedPlace, scope_of_key};
+use charliebot_services::listener::{ListenerPlatform, ResolvedPlace};
 use charliebot_session_api::Handles;
 use charliebot_session_api::listener_move::{self, PlaceMove};
 use charliebot_store::listener_files::{self, AttachedListener, ListenerFile};
@@ -74,59 +74,9 @@ fn withdrawn_inputs_of_place(
   )
 }
 
-/// The scope of the place `key` names on `name`: a thread of a channel, or the whole channel.
-fn scope_of(
-  features: &FeatureContext,
-  name: &str,
-  key: &str,
-) -> Result<&'static str, ThreadReplyError> {
-  Ok(scope_of_key(listener_hook(features, name)?.as_ref(), key))
-}
-
 /// The session's name, which the events that name a session show.
 async fn name_of(store: &Store, session_id: &str) -> Result<String, ThreadReplyError> {
   Ok(store.get_session(session_id).await?.map(|meta| meta.name).unwrap_or_default())
-}
-
-/// One listener place a session holds: its platform, its file key and the label the page shows for it.
-struct Held<'a> {
-  platform: &'a str,
-  key: &'a str,
-  label: &'a str,
-}
-
-/// Take a listener off its session under the control guard: the place's waiting messages stop being pending in the
-/// session, its file goes, and the `listener_moved` record names the departure (`kind`). Returns the count of messages
-/// withdrawn.
-async fn release_listener(
-  handles: &Handles,
-  guard: &ControlGuard,
-  session_id: &str,
-  epoch: u64,
-  held: &Held<'_>,
-  kind: &'static str,
-) -> Result<usize, ThreadReplyError> {
-  let features = &handles.features;
-  let waiting = withdrawn_inputs_of_place(handles, session_id, held.platform, held.key)?;
-  let place = ReleasedPlace {
-    platform: held.platform,
-    key: held.key,
-    label: held.label,
-    scope: scope_of(features, held.platform, held.key)?,
-    kind,
-    to: None,
-  };
-  let appended =
-    listener_moved::release_waiting_inputs(&features.store, guard, session_id, &place, &waiting)
-      .await?;
-  for event in &appended {
-    features.store.announce_appended_event(session_id, event, epoch).await?;
-  }
-  // The file goes only once the listener_moved record is durable: a rolled-back record would leave the
-  // withdrawn inputs pending with no listener left to move them again.
-  guard.wait_appends_durable(&features.store.chat_events_path(session_id)).await?;
-  listener_files::remove_listener(&home_of(features)?, held.platform, held.key, guard)?;
-  Ok(waiting.len())
 }
 
 /// Append one listener `system` event to the session under the control guard, and announce it.
@@ -142,34 +92,19 @@ async fn listener_event(
   Ok(())
 }
 
-/// The nearest manager above the worker session `session_id`, or the session itself when it is no worker.
+/// The manager above the worker session `session_id`, or the session itself when it is no worker.
 async fn manager_of(store: &Store, session_id: &str) -> Result<String, ThreadReplyError> {
-  let mut id = session_id.to_string();
-  loop {
-    let meta = store.load_task_meta(&id).await?;
-    if meta.profile != TaskProfile::Worker {
-      return Ok(id);
-    }
-    id = meta.task_parent_id.ok_or_else(|| {
-      ThreadReplyError::refused(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        format!("worker {session_id} has no manager above it to listen for it"),
-      )
-    })?;
+  let meta = store.load_task_meta(session_id).await?;
+  if meta.profile != TaskProfile::Worker {
+    return Ok(meta.id);
   }
-}
-
-/// Complete what waited for the pull requests of `session_id`, once a place of a platform that holds the archive left
-/// it.
-async fn recheck_after_left(
-  handles: &Arc<Handles>,
-  platform: &dyn ListenerPlatform,
-  session_id: &str,
-) -> Result<(), ThreadReplyError> {
-  if platform.holds_archive() {
-    handles.tasks.completion.recheck_after_listener_left(session_id).await?;
-  }
-  Ok(())
+  // No worker has a worker above it: the store refuses that at a creation and at a move.
+  meta.task_parent_id.ok_or_else(|| {
+    ThreadReplyError::refused(
+      StatusCode::UNPROCESSABLE_ENTITY,
+      format!("worker {session_id} has no manager above it to listen for it"),
+    )
+  })
 }
 
 /// Attach the place `link` names to `session_id` (`PUT .../listener`). A place another session holds moves only with
@@ -222,7 +157,7 @@ pub async fn attach(
     });
   }
 
-  let scope = scope_of(features, name, &place.key)?;
+  let scope = platform.scope_of_key(&place.key);
   let (moved_from, moved) = match holder {
     Some(file) => {
       let moved =
@@ -262,7 +197,9 @@ pub async fn attach(
 
   if let Some(from) = &moved_from {
     listener_move::cancel_idle_wake(handles, from, name, platform.wake_prefix()).await?;
-    recheck_after_left(handles, platform.as_ref(), from).await?;
+    if platform.holds_archive() {
+      handles.tasks.completion.recheck_after_listener_left(from).await?;
+    }
   }
   mark_sidebar_dirty(session_id);
   if let Some(from) = &moved_from {
@@ -297,20 +234,63 @@ pub async fn remove(
   if listener_files::check_plain_key(key).is_err() {
     return Err(not_held());
   }
-  let home = home_of(features)?;
-  let epoch = features.store.prime_aggregator(session_id).await?;
-  let guard = features.store.control_lock().await;
-  let file = listener_files::read_listener(&home, name, key)?
+  release(handles, session_id, name, key, event_types::LISTENER_REMOVED, true)
+    .await?
+    .map(|withdrawn| json!({"withdrawn_messages": withdrawn}))
+    .ok_or_else(not_held)
+}
+
+/// Take the place `key` of `platform` off `session_id`: the `listener_moved` record names the departure (`kind`), the
+/// place's file goes, and what waited for a place that holds the archive completes. With `withdraw`, the place's
+/// waiting messages stop being pending in the session, and the platform's wake is cancelled unless another place has a
+/// waiting message. Returns the count of messages withdrawn, or None when the session does not hold the place.
+pub async fn release(
+  handles: &Arc<Handles>,
+  session_id: &str,
+  platform: &str,
+  key: &str,
+  kind: &'static str,
+  withdraw: bool,
+) -> Result<Option<usize>, ThreadReplyError> {
+  let store = &handles.features.store;
+  let hook = listener_hook(&handles.features, platform)?;
+  let home = home_of(&handles.features)?;
+  let epoch = store.prime_aggregator(session_id).await?;
+  let guard = store.control_lock().await;
+  let Some(file) = listener_files::read_listener(&home, platform, key)?
     .filter(|file| file.session_id == session_id)
-    .ok_or_else(not_held)?;
-  let held = Held { platform: name, key, label: &file.label };
-  let withdrawn =
-    release_listener(handles, &guard, session_id, epoch, &held, event_types::LISTENER_REMOVED)
-      .await?;
+  else {
+    return Ok(None);
+  };
+  let waiting = if withdraw {
+    withdrawn_inputs_of_place(handles, session_id, platform, key)?
+  } else {
+    Vec::new()
+  };
+  let place = ReleasedPlace {
+    platform,
+    key,
+    label: &file.label,
+    scope: hook.scope_of_key(key),
+    kind,
+    to: None,
+  };
+  let appended =
+    listener_moved::release_waiting_inputs(store, &guard, session_id, &place, &waiting).await?;
+  // The file goes only once the listener_moved record is durable: a rolled-back record would leave the
+  // withdrawn inputs pending with no listener left to move them again.
+  guard.wait_appends_durable(&store.chat_events_path(session_id)).await?;
+  listener_files::remove_listener(&home, platform, key, &guard)?;
   guard.release().await?;
-  let prefix = listener_hook(features, name)?.wake_prefix();
-  listener_move::cancel_idle_wake(handles, session_id, name, prefix).await?;
+  for event in &appended {
+    store.announce_appended_event(session_id, event, epoch).await?;
+  }
+  if withdraw {
+    listener_move::cancel_idle_wake(handles, session_id, platform, hook.wake_prefix()).await?;
+  }
   mark_sidebar_dirty(session_id);
-  recheck_after_left(handles, listener_hook(features, name)?.as_ref(), session_id).await?;
-  Ok(json!({"withdrawn_messages": withdrawn}))
+  if hook.holds_archive() {
+    handles.tasks.completion.recheck_after_listener_left(session_id).await?;
+  }
+  Ok(Some(waiting.len()))
 }

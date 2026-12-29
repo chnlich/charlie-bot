@@ -7,7 +7,6 @@
 use charliebot_core::github_rest::WEB_HOST;
 use charliebot_services::listener::{ListenerPlace, ListenerPlatform, ResolvedPlace};
 use futures_util::future::BoxFuture;
-use serde_json::Value;
 
 mod news;
 pub mod poll;
@@ -22,6 +21,9 @@ pub const NAME: &str = charliebot_core::event_types::GITHUB_PLATFORM_KEY;
 
 /// The label prefix of the session's armed wake for its pull-request messages.
 pub const WAKE_PREFIX: &str = "github-follow";
+
+/// What a place's label puts before `<owner>/<repo>#<number>`.
+const LABEL_PREFIX: &str = "GitHub ";
 
 /// One pull request, as its link or its listener key names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,25 +73,13 @@ impl PullRequestRef {
   }
 }
 
-fn no_key(_origin: &Value) -> Option<String> {
-  None
-}
-
-fn no_origin(_key: &str) -> Option<Value> {
-  None
-}
-
-fn no_thread_origin(_key: &str, _thread: &str) -> Option<Value> {
-  None
-}
-
 /// A pull request is no thread: no summons names it, so every place function answers none.
 static PLACE: ListenerPlace = ListenerPlace {
-  key_of: no_key,
-  channel_key_of: no_key,
-  thread_of: no_key,
-  origin_of_key: no_origin,
-  thread_origin_in_channel: no_thread_origin,
+  key_of: |_| None,
+  channel_key_of: |_| None,
+  thread_of: |_| None,
+  origin_of_key: |_| None,
+  thread_origin_in_channel: |_, _| None,
 };
 
 /// The listener hook of GitHub. It reads nothing from GitHub at an attach: the link names the pull request, and the
@@ -114,7 +104,7 @@ impl ListenerPlatform for GithubListener {
       Some(Ok(ResolvedPlace {
         key: pull.key(),
         read_key: String::new(),
-        label: format!("GitHub {}/{}#{}", pull.owner, pull.repo, pull.number),
+        label: format!("{LABEL_PREFIX}{}/{}#{}", pull.owner, pull.repo, pull.number),
         newest: None,
       }))
     })

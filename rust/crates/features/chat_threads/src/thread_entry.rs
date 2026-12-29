@@ -211,13 +211,13 @@ pub fn thread_reply_contract(
   })
 }
 
-/// The shared listener rules as one rule segment: the red line and the reply format, the text every platform's contract
-/// ends with. A listener with no thread of its own carries it beside its own part, and prompt assembly keeps it once.
-pub fn shared_reply_segment(repo: &RepoRoot) -> anyhow::Result<RuleSegment> {
-  Ok(thread_reply_segment(
-    shared_text(repo)?,
-    vec![prompt_doc_path(REDLINE_DOC), prompt_doc_path(REPLY_FORMAT_DOC)],
-  ))
+/// The rule segments of a listener with no thread of its own: its part, the repo doc `part_doc`, then the shared one.
+pub fn listener_segments(repo: &RepoRoot, part_doc: &str) -> anyhow::Result<Vec<RuleSegment>> {
+  Ok(thread_reply_segments(ThreadReplyContract {
+    platform_text: load_prompt_doc(repo, part_doc, "the repo checkout most likely predates it")?,
+    shared_text: shared_text(repo)?,
+    scope_source: prompt_doc_path(part_doc),
+  }))
 }
 
 fn shared_text(repo: &RepoRoot) -> anyhow::Result<String> {
@@ -234,8 +234,11 @@ fn shared_text(repo: &RepoRoot) -> anyhow::Result<String> {
   Ok(format!("{red_line}\n{reply_format}"))
 }
 
-fn thread_reply_segment(text: String, refs: Vec<String>) -> RuleSegment {
-  RuleSegment {
+/// The contract as two full rule segments: the platform's, then the shared one. Prompt assembly keeps identical text
+/// once, so a session on two platforms reads the shared text once. The sources name the scope doc file actually read and
+/// the two repo docs, so the prompt-source audit reaches each file (`thread_reply_segments`).
+pub fn thread_reply_segments(contract: ThreadReplyContract) -> Vec<RuleSegment> {
+  let segment = |text: String, refs: Vec<String>| RuleSegment {
     text,
     sources: refs
       .into_iter()
@@ -246,16 +249,10 @@ fn thread_reply_segment(text: String, refs: Vec<String>) -> RuleSegment {
       })
       .collect(),
     delivery: DELIVERY_FULL.to_string(),
-  }
-}
-
-/// The contract as two full rule segments: the platform's, then the shared one. Prompt assembly keeps identical text
-/// once, so a session on two platforms reads the shared text once. The sources name the scope doc file actually read and
-/// the two repo docs, so the prompt-source audit reaches each file (`thread_reply_segments`).
-pub fn thread_reply_segments(contract: ThreadReplyContract) -> Vec<RuleSegment> {
+  };
   vec![
-    thread_reply_segment(contract.platform_text, vec![contract.scope_source]),
-    thread_reply_segment(
+    segment(contract.platform_text, vec![contract.scope_source]),
+    segment(
       contract.shared_text,
       vec![prompt_doc_path(REDLINE_DOC), prompt_doc_path(REPLY_FORMAT_DOC)],
     ),

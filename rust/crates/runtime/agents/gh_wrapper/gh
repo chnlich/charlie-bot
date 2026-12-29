@@ -751,23 +751,17 @@ same_repo() {
   [ "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')" ]
 }
 
-# Set `method` to the HTTP method of this gh api call: -X/--method, else POST when fields are given, else GET.
-api_call_method() {
-  method=$api_method
-  if [ -z "$method" ] && [ "$api_fields" -eq 1 ]; then
-    method=POST
-  fi
-  if [ -z "$method" ]; then
-    method=GET
-  fi
-}
-
 classify "$@"
 
 # The gh api endpoint with its host and leading slash removed, so a REST path
 # and an absolute URL name the same resource.
 path=
 api_merge_path=
+# creates_pull names the form of a call that creates a pull request: pr or api. It is empty for every other call.
+creates_pull=
+case $cmd:$action in
+  pr:create|pr:new) creates_pull=pr ;;
+esac
 if [ "$cmd" = api ]; then
   path=$api_path
   case $path in
@@ -777,40 +771,29 @@ if [ "$cmd" = api ]; then
       ;;
   esac
   path=${path#/}
-fi
-
-# creates_pull names the form of a call that creates a pull request: pr or api. It is empty for every other call.
-creates_pull=
-case $cmd in
-  pr)
-    case $action in
-      create|new) creates_pull=pr ;;
-    esac
-    ;;
-  api)
-    if [ "$path" = graphql ]; then
-      if [ "$(graphql_call_kind)" = mutation ]; then
-        create_doc=$api_query
-        if [ "$api_query_file" -eq 1 ]; then
-          create_doc=$(cat -- "$api_query" 2>/dev/null || true)
-        fi
-        case $create_doc in
-          *createPullRequest*) creates_pull=api ;;
-        esac
-      fi
-    else
-      api_call_method
-      case $method in
-        [Pp][Oo][Ss][Tt])
-          case ${path%%[?#]*} in
-            repos/*/*/*/*) ;;
-            repos/*/*/pulls) creates_pull=api ;;
-          esac
-          ;;
-      esac
+  if [ "$path" = graphql ]; then
+    graphql_kind=$(graphql_call_kind)
+    graphql_doc=$api_query
+    if [ "$graphql_kind" = mutation ] && [ "$api_query_file" -eq 1 ]; then
+      graphql_doc=$(cat -- "$api_query" 2>/dev/null || true)
     fi
-    ;;
-esac
+    case $graphql_kind:$graphql_doc in
+      mutation:*createPullRequest*) creates_pull=api ;;
+    esac
+  else
+    method=$api_method
+    if [ -z "$method" ] && [ "$api_fields" -eq 1 ]; then
+      method=POST
+    fi
+    if [ -z "$method" ]; then
+      method=GET
+    fi
+    case $method:${path%%[?#]*} in
+      *:repos/*/*/*/*) ;;
+      [Pp][Oo][Ss][Tt]:repos/*/*/pulls) creates_pull=api ;;
+    esac
+  fi
+fi
 
 listen_failed() {
   printf 'gh-wrapper: listening to the pull request did not start; run: charliebot github listen %s\n' "$1" >&2
@@ -819,9 +802,7 @@ listen_failed() {
 # Start the session's listening to the pull request at $1. The call has a short time limit and sees no GitHub token.
 # CharlieBot's own pull requests start none.
 listen_to_pull() {
-  listen_charlie=$(charliebot_repo 2>/dev/null) || listen_charlie=
-  listen_repo=$(github_owner_repo "$1") || listen_repo=
-  if [ -n "$listen_charlie" ] && same_repo "$listen_charlie" "$listen_repo"; then
+  if charlie=$(charliebot_repo 2>/dev/null) && same_repo "$charlie" "$(github_owner_repo "$1")"; then
     return 0
   fi
   env -u GH_TOKEN timeout 15 charliebot github listen "$1" >/dev/null 2>&1 || listen_failed "$1"
@@ -917,20 +898,14 @@ case $cmd in
     esac
     ;;
   api)
-    api_call_method
     # The GraphQL document's operation decides for every method: a query passes, a mutation is a write, and a
     # subscription or an unreadable document is refused with the operation type it read.
     if [ "$path" = graphql ]; then
-      graphql_kind=$(graphql_call_kind)
       case $graphql_kind in
         query) ;;
         mutation)
           is_text=1
-          graphql_gate_doc=$api_query
-          if [ "$api_query_file" -eq 1 ]; then
-            graphql_gate_doc=$(cat -- "$api_query" 2>/dev/null || true)
-          fi
-          case $graphql_gate_doc in
+          case $graphql_doc in
             *mergePullRequest*|*createCommitStatus*) refuse_gate 'this GraphQL merge or commit status write' ;;
           esac
           ;;

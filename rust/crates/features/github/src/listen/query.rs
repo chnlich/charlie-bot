@@ -5,9 +5,8 @@
 //! count one request for each of the 100 possible reviews, so the second query asks for the existing reviews alone.
 
 use std::collections::HashMap;
-use std::future::Future;
 
-use anyhow::{Context, bail};
+use anyhow::{Context, Error, Result, bail, ensure};
 use charliebot_tasks::github_api::{GhOutput, GraphOutcome, graphql};
 use serde_json::{Value, json};
 
@@ -19,48 +18,37 @@ pub const BATCH: usize = 20;
 /// The most ids GitHub's `nodes` query takes.
 const NODE_IDS: usize = 100;
 
-const AUTHOR: &str = "author { login __typename }";
-const ACTOR: &str = "actor { login __typename }";
-const PAGE: &str = "pageInfo { hasNextPage endCursor }";
+const TIMELINE: &str = "timelineItems";
 
-fn review_comment_fields() -> String {
-  format!("{PAGE} nodes {{ id body path line originalLine url createdAt {AUTHOR} }}")
-}
+// The fields of one item of each connection.
+const REVIEW: &str = "id state body url submittedAt author { login __typename }";
+const REVIEW_COMMENT: &str =
+  "id body path line originalLine url createdAt author { login __typename }";
+const COMMENT: &str = "id body url createdAt author { login __typename }";
+const CHECK: &str = "__typename ... on CheckRun { id name conclusion completedAt detailsUrl } \
+  ... on StatusContext { id context state createdAt targetUrl }";
+const EVENT: &str = "__typename ... on MergedEvent { id createdAt actor { login __typename } } \
+  ... on ClosedEvent { id createdAt actor { login __typename } }";
 
-fn review_fields() -> String {
-  format!("{PAGE} nodes {{ id state body url submittedAt {AUTHOR} }}")
-}
-
-fn comment_fields() -> String {
-  format!("{PAGE} nodes {{ id body url createdAt {AUTHOR} }}")
-}
-
-fn context_fields() -> String {
+/// One page of `connection` with the fields `item` of each item: the page after the cursor `after`, or the first for
+/// null.
+fn page(connection: &str, after: &Value, item: &str) -> String {
+  let types = if connection == TIMELINE { ", itemTypes: [MERGED_EVENT, CLOSED_EVENT]" } else { "" };
   format!(
-    "{PAGE} nodes {{ __typename ... on CheckRun {{ id name conclusion completedAt detailsUrl }} \
-     ... on StatusContext {{ id context state createdAt targetUrl }} }}"
+    "{connection}(first: 100, after: {after}{types}) \
+     {{ pageInfo {{ hasNextPage endCursor }} nodes {{ {item} }} }}"
   )
 }
-
-fn timeline_fields() -> String {
-  format!(
-    "{PAGE} nodes {{ __typename ... on MergedEvent {{ id createdAt {ACTOR} }} \
-     ... on ClosedEvent {{ id createdAt {ACTOR} }} }}"
-  )
-}
-
-const TIMELINE_TYPES: &str = "itemTypes: [MERGED_EVENT, CLOSED_EVENT]";
 
 fn batch_query(pulls: &[PullRequestRef]) -> String {
+  let first = |connection, item| page(connection, &Value::Null, item);
   let fragment = format!(
-    "fragment P on PullRequest {{ id number title url state mergedAt closedAt mergeable headRefOid baseRefOid \
-     baseRefName reviews(first: 100) {{ {} }} comments(first: 100) {{ {} }} \
-     commits(last: 1) {{ nodes {{ commit {{ id statusCheckRollup {{ contexts(first: 100) {{ {} }} }} }} }} }} \
-     timelineItems(first: 100, {TIMELINE_TYPES}) {{ {} }} }}",
-    review_fields(),
-    comment_fields(),
-    context_fields(),
-    timeline_fields(),
+    "fragment P on PullRequest {{ id title url state mergedAt closedAt mergeable headRefOid baseRefOid baseRefName \
+     {} {} {} commits(last: 1) {{ nodes {{ commit {{ statusCheckRollup {{ id {} }} }} }} }} }}",
+    first("reviews", REVIEW),
+    first("comments", COMMENT),
+    first(TIMELINE, EVENT),
+    first("contexts", CHECK),
   );
   let repositories: Vec<String> = pulls
     .iter()
@@ -75,14 +63,6 @@ fn batch_query(pulls: &[PullRequestRef]) -> String {
     })
     .collect();
   format!("query {{ viewer {{ login }} {} }} {fragment}", repositories.join(" "))
-}
-
-fn review_comments_query(reviews: &[String]) -> String {
-  format!(
-    "query {{ nodes(ids: {}) {{ ... on PullRequestReview {{ id comments(first: 100) {{ {} }} }} }} }}",
-    json!(reviews),
-    review_comment_fields()
-  )
 }
 
 /// What one pull request of a batch came back as.
@@ -108,42 +88,31 @@ pub enum Batch {
 }
 
 /// Reads `pulls`, at most `BATCH` of them.
-pub async fn read<Run, Fut>(run: &Run, pulls: &[PullRequestRef]) -> anyhow::Result<Batch>
-where
-  Run: Fn(Vec<String>) -> Fut,
-  Fut: Future<Output = anyhow::Result<GhOutput>>,
-{
+pub async fn read(
+  run: &impl AsyncFn(Vec<String>) -> Result<GhOutput>,
+  pulls: &[PullRequestRef],
+) -> Result<Batch> {
   let (mut data, errors) = match graphql(run, &batch_query(pulls)).await? {
     GraphOutcome::Body { data, errors } => (data, errors),
     GraphOutcome::RateLimited { reset } => return Ok(Batch::RateLimited { reset }),
   };
-  let mut failed: HashMap<String, (bool, String)> = HashMap::new();
-  for error in &errors {
-    let Some(alias) = error["path"][0].as_str() else {
-      bail!("the pull-request query failed: {error}");
-    };
-    let not_found = error["type"] == "NOT_FOUND";
-    let entry = failed.entry(alias.to_string()).or_insert((not_found, error.to_string()));
-    entry.0 &= not_found;
+  if let Some(error) = errors.iter().find(|error| !error["path"][0].is_string()) {
+    bail!("the pull-request query failed: {error}");
   }
   let viewer =
     data["viewer"]["login"].as_str().context("the query answered no viewer login")?.to_string();
   let mut reads = Vec::with_capacity(pulls.len());
   for index in 0..pulls.len() {
     let alias = format!("p{index}");
-    reads.push(match failed.get(&alias) {
-      Some((true, _)) => Read::NotFound,
-      Some((false, error)) => Read::Failed(error.clone()),
-      None => {
-        let mut pull = data[&alias]["pullRequest"].take();
-        if pull.is_object() {
-          match complete(run, &mut pull).await {
-            Ok(()) => Read::Found(Box::new(pull)),
-            Err(error) => Read::Failed(format!("{error:#}")),
-          }
-        } else {
-          Read::Failed("the query answered no pull request and no error".to_string())
-        }
+    let failed: Vec<&Value> = errors.iter().filter(|error| error["path"][0] == alias).collect();
+    reads.push(if let Some(first) = failed.first() {
+      let missing = failed.iter().all(|error| error["type"] == "NOT_FOUND");
+      if missing { Read::NotFound } else { Read::Failed(first.to_string()) }
+    } else {
+      let mut pull = data[&alias]["pullRequest"].take();
+      match complete(run, &mut pull).await {
+        Ok(()) => Read::Found(Box::new(pull)),
+        Err(error) => Read::Failed(format!("{error:#}")),
       }
     });
   }
@@ -154,42 +123,27 @@ where
 }
 
 /// Reads the later pages of every connection of `pull` that holds more than one.
-async fn complete<Run, Fut>(run: &Run, pull: &mut Value) -> anyhow::Result<()>
-where
-  Run: Fn(Vec<String>) -> Fut,
-  Fut: Future<Output = anyhow::Result<GhOutput>>,
-{
-  let id = pull["id"].as_str().context("a pull request has no id")?.to_string();
-  let on_pull = |connection: &str, arguments: &str, fields: String| {
-    (id.clone(), "PullRequest", connection.to_string(), arguments.to_string(), fields)
-  };
-  for (node, kind, connection, arguments, fields) in [
-    on_pull("reviews", "", review_fields()),
-    on_pull("comments", "", comment_fields()),
-    on_pull("timelineItems", TIMELINE_TYPES, timeline_fields()),
-  ] {
-    let target = &mut pull[&connection];
-    extend(run, target, &node, kind, &connection, &arguments, &fields).await?;
+async fn complete(
+  run: &impl AsyncFn(Vec<String>) -> Result<GhOutput>,
+  pull: &mut Value,
+) -> Result<()> {
+  ensure!(pull.is_object(), "the query answered no pull request and no error");
+  for (connection, item) in [("reviews", REVIEW), ("comments", COMMENT), (TIMELINE, EVENT)] {
+    later_pages(run, pull, "PullRequest", connection, item).await?;
   }
-  let commit = &mut pull["commits"]["nodes"][0]["commit"];
-  if commit["statusCheckRollup"].is_object() {
-    let id = commit["id"].as_str().context("the head commit has no id")?.to_string();
-    extend_contexts(run, &mut commit["statusCheckRollup"]["contexts"], &id).await?;
+  if let Some(rollup) = pull.pointer_mut("/commits/nodes/0/commit/statusCheckRollup") {
+    later_pages(run, rollup, "StatusCheckRollup", "contexts", CHECK).await?;
   }
   Ok(())
 }
 
-/// The first page of one review's inline comments, or why it could not be read.
-type FirstPage = Result<Value, String>;
-
 /// Gives each review of the found pull requests its `comments` connection. A pull request with a review whose comments
 /// could not be read becomes `Read::Failed`: news it delivered without them would be recorded as read. Returns the
 /// reset time when a rate limit refused the comments query.
-async fn add_review_comments<Run, Fut>(run: &Run, reads: &mut [Read]) -> Option<i64>
-where
-  Run: Fn(Vec<String>) -> Fut,
-  Fut: Future<Output = anyhow::Result<GhOutput>>,
-{
+async fn add_review_comments(
+  run: &impl AsyncFn(Vec<String>) -> Result<GhOutput>,
+  reads: &mut [Read],
+) -> Option<i64> {
   let reviews: Vec<String> = reads
     .iter()
     .filter_map(|read| match read {
@@ -199,29 +153,32 @@ where
     .flatten()
     .filter_map(|review| review["id"].as_str().map(str::to_string))
     .collect();
-  let mut pages: HashMap<String, FirstPage> = HashMap::new();
+  // The first page of each review's comments, or why it could not be read.
+  let mut pages: HashMap<String, Result<Value, String>> = HashMap::new();
   for asked in reviews.chunks(NODE_IDS) {
-    match graphql(run, &review_comments_query(asked)).await {
-      Ok(GraphOutcome::Body { mut data, errors }) => {
-        for node in data["nodes"].as_array_mut().into_iter().flatten() {
-          if let Some(id) = node["id"].as_str().map(str::to_string) {
-            pages.insert(id, Ok(node["comments"].take()));
-          }
-        }
-        // An error names its review by the index of the asked id. One that names none fails every asked review.
-        for error in errors {
-          let index = error["path"][1].as_u64().filter(|_| error["path"][0] == "nodes");
-          let failed = match index.and_then(|index| asked.get(index as usize)) {
-            Some(id) => std::slice::from_ref(id),
-            None => asked,
-          };
-          pages.extend(failed.iter().map(|id| (id.clone(), Err(error.to_string()))));
-        }
-      }
+    let query = format!(
+      "query {{ nodes(ids: {}) {{ ... on PullRequestReview {{ id {} }} }} }}",
+      json!(asked),
+      page("comments", &Value::Null, REVIEW_COMMENT)
+    );
+    let (mut data, errors) = match graphql(run, &query).await {
+      Ok(GraphOutcome::Body { data, errors }) => (data, errors),
       Ok(GraphOutcome::RateLimited { reset }) => return Some(reset),
-      Err(error) => {
-        pages.extend(asked.iter().map(|id| (id.clone(), Err(format!("{error:#}")))));
+      Err(error) => (Value::Null, vec![json!(format!("{error:#}"))]),
+    };
+    for node in data["nodes"].as_array_mut().into_iter().flatten() {
+      if let Some(id) = node["id"].as_str().map(str::to_string) {
+        pages.insert(id, Ok(node["comments"].take()));
       }
+    }
+    // An error names its review by the index of the asked id. One that names none fails every asked review.
+    for error in errors {
+      let index = error["path"][1].as_u64().filter(|_| error["path"][0] == "nodes");
+      let failed = match index.and_then(|index| asked.get(index as usize)) {
+        Some(id) => std::slice::from_ref(id),
+        None => asked,
+      };
+      pages.extend(failed.iter().map(|id| (id.clone(), Err(error.to_string()))));
     }
   }
   for read in reads {
@@ -235,98 +192,44 @@ where
 }
 
 /// Puts into each review of `pull` its comments from `pages`, with their later pages.
-async fn fill_review_comments<Run, Fut>(
-  run: &Run,
+async fn fill_review_comments(
+  run: &impl AsyncFn(Vec<String>) -> Result<GhOutput>,
   pull: &mut Value,
-  pages: &HashMap<String, FirstPage>,
-) -> anyhow::Result<()>
-where
-  Run: Fn(Vec<String>) -> Fut,
-  Fut: Future<Output = anyhow::Result<GhOutput>>,
-{
-  let reviews = pull["reviews"]["nodes"].as_array_mut().context("reviews has no nodes")?;
-  for review in reviews {
-    let id = review["id"].as_str().context("a review has no id")?.to_string();
-    let mut comments = match pages.get(&id) {
-      Some(Ok(comments)) if comments["nodes"].is_array() => comments.clone(),
-      Some(Err(error)) => bail!("the comments of review {id} failed: {error}"),
-      _ => bail!("the comments query answered no comments for review {id}"),
-    };
-    extend(run, &mut comments, &id, "PullRequestReview", "comments", "", &review_comment_fields())
-      .await?;
-    review["comments"] = comments;
+  pages: &HashMap<String, Result<Value, String>>,
+) -> Result<()> {
+  for review in pull["reviews"]["nodes"].as_array_mut().context("reviews has no nodes")? {
+    let first = review["id"].as_str().and_then(|id| pages.get(id)).cloned();
+    let first = first.context("the comments query left out a review")?.map_err(Error::msg)?;
+    ensure!(first["nodes"].is_array(), "the comments query answered no comments for a review");
+    review["comments"] = first;
+    later_pages(run, review, "PullRequestReview", "comments", REVIEW_COMMENT).await?;
   }
   Ok(())
 }
 
-/// The later pages of `target`, the connection `connection` of the node `node`, appended to its nodes.
-async fn extend<Run, Fut>(
-  run: &Run,
-  target: &mut Value,
-  node: &str,
+/// Appends the later pages of `connection` to `node`, a GitHub object of the type `kind` that carries its `id`.
+async fn later_pages(
+  run: &impl AsyncFn(Vec<String>) -> Result<GhOutput>,
+  node: &mut Value,
   kind: &str,
   connection: &str,
-  arguments: &str,
-  fields: &str,
-) -> anyhow::Result<()>
-where
-  Run: Fn(Vec<String>) -> Fut,
-  Fut: Future<Output = anyhow::Result<GhOutput>>,
-{
-  pages(run, target, |cursor| {
-    format!(
-      "query {{ node(id: {}) {{ ... on {kind} {{ {connection}(first: 100, after: {cursor}, {arguments}) \
-       {{ {fields} }} }} }} }}",
-      json!(node)
-    )
-  }, &["node", connection])
-  .await
-}
-
-/// The later pages of the head commit's checks.
-async fn extend_contexts<Run, Fut>(
-  run: &Run,
-  target: &mut Value,
-  commit: &str,
-) -> anyhow::Result<()>
-where
-  Run: Fn(Vec<String>) -> Fut,
-  Fut: Future<Output = anyhow::Result<GhOutput>>,
-{
-  let fields = context_fields();
-  pages(run, target, |cursor| {
-    format!(
-      "query {{ node(id: {}) {{ ... on Commit {{ statusCheckRollup {{ contexts(first: 100, after: {cursor}) \
-       {{ {fields} }} }} }} }} }}",
-      json!(commit)
-    )
-  }, &["node", "statusCheckRollup", "contexts"])
-  .await
-}
-
-async fn pages<Run, Fut>(
-  run: &Run,
-  target: &mut Value,
-  query: impl Fn(Value) -> String,
-  path: &[&str],
-) -> anyhow::Result<()>
-where
-  Run: Fn(Vec<String>) -> Fut,
-  Fut: Future<Output = anyhow::Result<GhOutput>>,
-{
+  item: &str,
+) -> Result<()> {
+  let id = node["id"].clone();
+  let target = &mut node[connection];
   while target["pageInfo"]["hasNextPage"] == true {
-    let cursor = target["pageInfo"]["endCursor"].clone();
-    let GraphOutcome::Body { data, errors } = graphql(run, &query(cursor)).await? else {
+    let page = page(connection, &target["pageInfo"]["endCursor"], item);
+    let query = format!("query {{ node(id: {id}) {{ ... on {kind} {{ {page} }} }} }}");
+    let GraphOutcome::Body { mut data, errors } = graphql(run, &query).await? else {
       bail!("a rate limit stopped a later page");
     };
     if !errors.is_empty() {
       bail!("a later page failed: {}", Value::Array(errors));
     }
-    let mut page = path.iter().fold(data, |mut value, key| value[*key].take());
-    let added = page["nodes"].as_array_mut().context("a later page has no nodes")?;
-    let added = std::mem::take(added);
-    target["nodes"].as_array_mut().context("a connection has no nodes")?.extend(added);
-    target["pageInfo"] = page["pageInfo"].take();
+    let mut later = data["node"][connection].take();
+    let added = later["nodes"].as_array_mut().context("a later page has no nodes")?;
+    target["nodes"].as_array_mut().context("a connection has no nodes")?.append(added);
+    target["pageInfo"] = later["pageInfo"].take();
   }
   Ok(())
 }

@@ -15,18 +15,13 @@ pub const CONFLICT_KEY: &str = "conflict";
 const BODY_LIMIT: usize = 4_000;
 
 /// The check conclusions and status states that are a failed check.
-const FAILED_CONCLUSIONS: [&str; 3] = ["FAILURE", "TIMED_OUT", "STARTUP_FAILURE"];
-const FAILED_STATES: [&str; 2] = ["ERROR", "FAILURE"];
+const FAILED_CHECK: [&str; 4] = ["FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ERROR"];
 
 /// One message for the session.
-#[derive(Debug, PartialEq, Eq)]
 pub struct News {
-  /// The item keys the message gives the session.
+  /// The item keys the message gives the session, which also name the message inside its pull request. A conflict has
+  /// one, `conflict:<head and base commits>`.
   pub items: Vec<String>,
-  /// The value the message stores under `CONFLICT_KEY`, for a conflict.
-  pub conflict: Option<String>,
-  /// What names the message inside its pull request, for its event id.
-  pub id: String,
   /// Who wrote it, as the page names them.
   pub writer: String,
   /// Whether a bot, a check or a fact wrote it rather than a person.
@@ -37,28 +32,14 @@ pub struct News {
   at: String,
 }
 
-/// The news of one read, and whether the stored conflict mark goes: the read says the pull request merges again.
-pub struct Collected {
-  pub news: Vec<News>,
-  pub clear_conflict: bool,
-}
-
 /// A login as the our-accounts rule compares it: lower case, without an App's `[bot]` suffix.
 pub fn login_key(login: &str) -> String {
   login.trim().trim_end_matches("[bot]").to_ascii_lowercase()
 }
 
-struct Author {
-  login: String,
-  bot: bool,
-}
-
-fn author_of(value: &Value) -> Author {
-  Author {
-    // A deleted account reads as GitHub's `ghost`.
-    login: value["login"].as_str().unwrap_or("ghost").to_string(),
-    bot: value["__typename"] == "Bot",
-  }
+/// The login of an author or actor. A deleted account reads as GitHub's `ghost`.
+fn login_of(author: &Value) -> &str {
+  author["login"].as_str().unwrap_or("ghost")
 }
 
 fn text_of<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -76,6 +57,11 @@ fn nodes(connection: &Value) -> &[Value] {
   connection["nodes"].as_array().map_or(&[], Vec::as_slice)
 }
 
+/// The seconds of the time an event of the timeline happened at.
+fn seconds_of(event: &Value) -> i64 {
+  DateTime::parse_from_rfc3339(text_of(event, "createdAt")).map_or(0, |at| at.timestamp())
+}
+
 /// The news of `pull` (one `PullRequest` of the query, every page read) for a session that received `read_points`.
 /// `ours` holds the login keys of our own accounts. `name` is `<owner>/<repo>#<number>`.
 pub fn collect(
@@ -83,7 +69,7 @@ pub fn collect(
   pull: &Value,
   read_points: &BTreeMap<String, String>,
   ours: &BTreeSet<String>,
-) -> Collected {
+) -> Vec<News> {
   let state = text_of(pull, "state");
   let suffix = match state {
     "MERGED" => " (merged)",
@@ -95,14 +81,15 @@ pub fn collect(
     text_of(pull, "title").replace(['\n', '\r'], " "),
     text_of(pull, "url")
   );
-  let new = |id: &str| !read_points.contains_key(id);
-  let mine = |author: &Author| ours.contains(&login_key(&author.login));
+  // An item the session has not received, by another account than ours.
+  let fresh = |item: &Value, author: &str| {
+    !read_points.contains_key(text_of(item, "id"))
+      && !ours.contains(&login_key(login_of(&item[author])))
+  };
   let mut news = Vec::new();
   let mut push = |items: Vec<String>, writer: &str, bot: bool, at: &str, body: String| {
     news.push(News {
-      id: items.join(","),
       items,
-      conflict: None,
       writer: one_line_text(writer),
       bot,
       text: format!("{header}\n{body}"),
@@ -114,62 +101,50 @@ pub fn collect(
     if review["state"] == "PENDING" {
       continue;
     }
-    let author = author_of(&review["author"]);
+    let bot = review["author"]["__typename"] == "Bot";
     let mut items = Vec::new();
-    let mut findings = Vec::new();
-    for comment in nodes(&review["comments"]) {
-      let id = text_of(comment, "id");
-      if !new(id) || mine(&author_of(&comment["author"])) {
-        continue;
-      }
+    let mut parts = Vec::new();
+    for comment in nodes(&review["comments"]).iter().filter(|comment| fresh(comment, "author")) {
       let line = comment["line"].as_u64().or_else(|| comment["originalLine"].as_u64());
-      let place = match line {
-        Some(line) => format!("{}:{line}", text_of(comment, "path")),
-        None => text_of(comment, "path").to_string(),
-      };
-      items.push(id.to_string());
-      findings.push(format!(
-        "**Review finding** on `{place}`: {}\n{}",
+      let line = line.map(|line| format!(":{line}")).unwrap_or_default();
+      items.push(text_of(comment, "id").to_string());
+      parts.push(format!(
+        "**Review finding** on `{}{line}`: {}\n{}",
+        text_of(comment, "path"),
         cut(text_of(comment, "body")),
         text_of(comment, "url")
       ));
     }
-    let id = text_of(review, "id");
     let body = text_of(review, "body").trim();
     let verdict = match text_of(review, "state") {
-      "APPROVED" => Some("approved"),
-      "CHANGES_REQUESTED" => Some("changes requested"),
-      _ => None,
+      "APPROVED" => " (approved)",
+      "CHANGES_REQUESTED" => " (changes requested)",
+      _ => "",
     };
     // A bot's summary enters only beside its inline findings.
-    let says_something = !body.is_empty() || verdict.is_some();
-    let takes_review =
-      new(id) && !mine(&author) && if author.bot { !findings.is_empty() } else { says_something };
-    let mut parts = Vec::new();
-    if takes_review && says_something {
-      let verdict = verdict.map(|verdict| format!(" ({verdict})")).unwrap_or_default();
-      let body = if body.is_empty() { String::new() } else { format!(": {}", cut(body)) };
-      parts.push(format!("**Review**{verdict}{body}\n{}", text_of(review, "url")));
+    let says_something = !body.is_empty() || !verdict.is_empty();
+    if fresh(review, "author") && if bot { !items.is_empty() } else { says_something } {
+      items.insert(0, text_of(review, "id").to_string());
+      if says_something {
+        let body = if body.is_empty() { String::new() } else { format!(": {}", cut(body)) };
+        parts.insert(0, format!("**Review**{verdict}{body}\n{}", text_of(review, "url")));
+      }
     }
-    if takes_review {
-      items.insert(0, id.to_string());
-    }
-    parts.extend(findings);
     if !items.is_empty() {
-      push(items, &author.login, author.bot, text_of(review, "submittedAt"), parts.join("\n"));
+      let writer = login_of(&review["author"]);
+      push(items, writer, bot, text_of(review, "submittedAt"), parts.join("\n"));
     }
   }
 
   for comment in nodes(&pull["comments"]) {
-    let author = author_of(&comment["author"]);
-    let id = text_of(comment, "id");
     // A bot's comment has no inline finding.
-    if !new(id) || author.bot || mine(&author) {
+    if comment["author"]["__typename"] == "Bot" || !fresh(comment, "author") {
       continue;
     }
     let body =
       format!("**Comment**: {}\n{}", cut(text_of(comment, "body")), text_of(comment, "url"));
-    push(vec![id.to_string()], &author.login, false, text_of(comment, "createdAt"), body);
+    let items = vec![text_of(comment, "id").to_string()];
+    push(items, login_of(&comment["author"]), false, text_of(comment, "createdAt"), body);
   }
 
   let rollup = &pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"];
@@ -177,18 +152,18 @@ pub fn collect(
   let mut lines = Vec::new();
   let mut latest = "";
   for check in nodes(&rollup["contexts"]) {
-    let (failed, name, at, url) = if check["__typename"] == "CheckRun" {
-      let failed = FAILED_CONCLUSIONS.contains(&text_of(check, "conclusion"));
-      (failed, text_of(check, "name"), text_of(check, "completedAt"), text_of(check, "detailsUrl"))
+    let (verdict, name, at, url) = if check["__typename"] == "CheckRun" {
+      ("conclusion", "name", "completedAt", "detailsUrl")
     } else {
-      let failed = FAILED_STATES.contains(&text_of(check, "state"));
-      (failed, text_of(check, "context"), text_of(check, "createdAt"), text_of(check, "targetUrl"))
+      ("state", "context", "createdAt", "targetUrl")
     };
+    let at = text_of(check, at);
     // A rerun can keep the id, so the time joins it.
     let key = format!("{}@{at}", text_of(check, "id"));
-    if failed && new(&key) {
+    if FAILED_CHECK.contains(&text_of(check, verdict)) && !read_points.contains_key(&key) {
       items.push(key);
-      lines.push(format!("**Check failed**: {}\n{url}", one_line_text(name)));
+      let name = one_line_text(text_of(check, name));
+      lines.push(format!("**Check failed**: {name}\n{}", text_of(check, url)));
       latest = latest.max(at);
     }
   }
@@ -197,47 +172,35 @@ pub fn collect(
   }
 
   let timeline = nodes(&pull["timelineItems"]);
-  let merged_at = timeline
-    .iter()
-    .find(|event| event["__typename"] == "MergedEvent")
-    .map(|event| text_of(event, "createdAt"));
-  for event in timeline {
-    let merged = event["__typename"] == "MergedEvent";
-    let id = text_of(event, "id");
-    let at = text_of(event, "createdAt");
-    let actor = author_of(&event[ACTOR_FIELD]);
-    // GitHub can record a close beside the merge; the merge is the one message of both.
-    let beside_merge = !merged && merged_at.is_some_and(|merged_at| same_moment(at, merged_at));
-    if !new(id) || beside_merge || mine(&actor) {
+  let is_merge = |event: &Value| event["__typename"] == "MergedEvent";
+  let merged_at = timeline.iter().find(|event| is_merge(event)).map(seconds_of);
+  for event in timeline.iter().filter(|event| fresh(event, ACTOR_FIELD)) {
+    // GitHub can record a close within a few seconds of the merge; the merge is the one message of both.
+    let what = if is_merge(event) {
+      "**Merged**"
+    } else if merged_at.is_some_and(|merged_at| seconds_of(event).abs_diff(merged_at) <= 5) {
       continue;
-    }
-    let what = if merged { "**Merged**" } else { "**Closed** without merging" };
-    let body = format!("{what} by {}", one_line_text(&actor.login));
-    push(vec![id.to_string()], &actor.login, true, at, body);
+    } else {
+      "**Closed** without merging"
+    };
+    let actor = login_of(&event[ACTOR_FIELD]);
+    let body = format!("{what} by {}", one_line_text(actor));
+    let items = vec![text_of(event, "id").to_string()];
+    push(items, actor, true, text_of(event, "createdAt"), body);
   }
 
-  let conflict = read_points.contains_key(CONFLICT_KEY);
-  let mergeable = text_of(pull, "mergeable");
-  if state == "OPEN" && mergeable == "CONFLICTING" && !conflict {
-    let commits = format!("{} {}", text_of(pull, "headRefOid"), text_of(pull, "baseRefOid"));
+  if state == "OPEN"
+    && pull["mergeable"] == "CONFLICTING"
+    && !read_points.contains_key(CONFLICT_KEY)
+  {
+    let (head, base) = (text_of(pull, "headRefOid"), text_of(pull, "baseRefOid"));
     let body = format!(
       "**Merge conflict**: the branch conflicts with its base `{}`",
       one_line_text(text_of(pull, "baseRefName"))
     );
-    push(Vec::new(), "GitHub", true, "~", body);
-    let last = news.last_mut().expect("the conflict was just pushed");
-    last.id = format!("conflict:{commits}");
-    last.conflict = Some(commits);
+    // A conflict has no time; `~` sorts it last.
+    push(vec![format!("{CONFLICT_KEY}:{head} {base}")], "GitHub", true, "~", body);
   }
   news.sort_by(|a, b| a.at.cmp(&b.at));
-  Collected { news, clear_conflict: conflict && mergeable == "MERGEABLE" }
-}
-
-/// Whether two GitHub times are within a few seconds of each other.
-fn same_moment(a: &str, b: &str) -> bool {
-  let parse = |text: &str| DateTime::parse_from_rfc3339(text).ok();
-  match (parse(a), parse(b)) {
-    (Some(a), Some(b)) => (a - b).num_seconds().abs() <= 5,
-    _ => a == b,
-  }
+  news
 }

@@ -64,34 +64,20 @@ fn selected_answer(
   before: usize,
   limit: usize,
 ) -> StoreResult<Bytes> {
-  // The walk marks each page's pick-ups, and the hold makes all its pages read the run records once.
-  let _runs = store.hold_session_run_lists(session_id);
   let answer = if worker {
     let transcript = worker_transcript::load_worker_transcript(store, session_id)?;
     walk_selected(before, FROM_USER_ANSWER_MAX_BYTES, |cursor| {
       let (messages, next_before, has_more) = transcript.projection.slice_before(cursor, limit);
       let kept: Vec<Value> = messages.into_iter().filter(is_user_or_summon_message).collect();
-      Ok((with_pickups(store, session_id, kept)?, next_before, has_more))
+      Ok((kept, next_before, has_more))
     })?
   } else {
     let live_events = store.dialog_live_event_count(session_id)?;
     walk_selected(before, FROM_USER_ANSWER_MAX_BYTES, |cursor| {
-      let (messages, next_before, has_more) =
-        dialog_page(store, session_id, archive_offset, live_events, cursor, limit)?;
-      Ok((with_pickups(store, session_id, messages)?, next_before, has_more))
+      dialog_page(store, session_id, archive_offset, live_events, cursor, limit)
     })?
   };
   Ok(answer.into_body())
-}
-
-/// `messages` with the pick-up times that the run records give ([`Store::insert_pickups`]).
-fn with_pickups(store: &Store, session_id: &str, messages: Vec<Value>) -> StoreResult<Vec<Value>> {
-  let mut page = json!({"messages": messages});
-  store.insert_pickups(session_id, &mut page, &["messages"])?;
-  match page["messages"].take() {
-    Value::Array(messages) => Ok(messages),
-    other => unreachable!("insert_pickups keeps the message array, got {other}"),
-  }
 }
 
 /// The dialog's messages of the page that ends at or before `before`, with the page's first index and whether older

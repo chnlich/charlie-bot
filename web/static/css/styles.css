@@ -263,6 +263,18 @@
   .bubble-time-row:has(> .round-buttons) { flex-wrap: wrap; row-gap: 0.25rem; }
   .bubble-time-row:has(> .round-buttons) > span { white-space: nowrap; }
 }
+/* A For-you web reply that holds a chat post (chat/for-you-also.js): the "Also in <Platform>" buttons sit beside the
+   time, and an opened post stands below the time row. The row wraps at every width, so two platforms' buttons never
+   push the round's buttons out of the bubble. */
+.bubble-time-row:has(> .also-in) { flex-wrap: wrap; gap: 0.25rem 0.75rem; }
+.bubble-time-row:has(> .also-in) > span { white-space: nowrap; }
+.bubble-time-row > .also-in { display: flex; flex-wrap: wrap; column-gap: 0.75rem; min-width: 0; margin-right: auto; }
+.bubble-time-row:has(> .also-in) > .round-buttons { margin-left: auto; }
+.also-in-toggle { min-height: 24px; font-size: 0.6875rem; color: #cbd5e1; text-decoration: underline; }
+.also-in-toggle:hover, .also-in-toggle[aria-expanded="true"] { color: #fff; }
+.also-in-panel { margin-top: 0.5rem; padding-top: 0.5rem; border-top: 1px solid rgba(148, 163, 184, 0.45); }
+.also-in-post + .also-in-post { margin-top: 0.75rem; }
+.also-in-post > :first-child { flex-wrap: wrap; }
 /* A labelled separator row (chat/rendering.js, the run_end row) keeps its label and the
    fold control on one line. The chat list clips horizontal overflow (#messages), and a
    phone is narrower than that line, so the controls past the right edge had no visible

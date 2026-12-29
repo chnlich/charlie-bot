@@ -92,8 +92,9 @@
   // For-you placement hung on the shared reply node, so a round keeps the one
   // group its separator hosts. The separator's own group sits on the
   // separator node, never inside a reply's bubble, and is never stripped.
-  function stripBubbleRoundButtons(entry) {
+  function stripForYouAdditions(entry) {
     if (!entry.node) return;
+    Chat.AlsoIn.strip(entry);
     const timeRow = entry.node.querySelector('.bubble-time-row');
     const group = timeRow && timeRow.querySelector('.round-buttons');
     if (group) group.remove();
@@ -542,7 +543,7 @@
       if (!open) return wrap;
 
       seg.entries.forEach((entry) => {
-        stripBubbleRoundButtons(entry);
+        stripForYouAdditions(entry);
         wrap.appendChild(entry.node);
       });
       seg.foldGroups.forEach((group) => Chat.installTurnFold(wrap, group.map((entry) => entry.node), seg.key));
@@ -575,7 +576,7 @@
       const frag = document.createElement('div');
       frag.className = 'turn-flat';
       seg.entries.forEach((entry) => {
-        stripBubbleRoundButtons(entry);
+        stripForYouAdditions(entry);
         frag.appendChild(entry.node);
       });
       return frag;

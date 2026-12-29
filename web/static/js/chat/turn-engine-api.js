@@ -100,7 +100,9 @@
       const worker = registered.forYouRules.isWorker();
       const sentinel = worker ? null : document.getElementById('load-more-sentinel');
       if (sentinel) children.push(sentinel);
-      const shown = registered.forYouRules.items(this.forYouHead.concat(this.entries));
+      const all = this.forYouHead.concat(this.entries);
+      // A chat post that repeats a web reply has no row: the reply holds it (chat/for-you-also.js).
+      const {rows: shown, postsOf} = Chat.AlsoIn.fold(registered.forYouRules.items(all), all);
       // A worker's For you shows none of the counted rows — its replies and
       // errors live in Everything — and the view cannot page older history
       // (session-older.js refuses it). Its spec reads the whole loaded
@@ -122,10 +124,11 @@
       // older pages remain, and the pagination sentinel alone reports the reading.
       const unread = !worker && !shown.length && this.hasMoreOlder;
       if (!worker && !shown.length && !unread) children.push(this.forYouEmptyNode());
-      const roundEnds = registered.forYouRules.roundButtonRows(this.forYouHead.concat(this.entries));
+      const roundEnds = registered.forYouRules.roundButtonRows(all);
       for (const entry of shown) {
         if (dividerAbove && entry === dividerAbove) children.push(this.newSinceDividerNode(newSince));
         children.push(this.forYouEntryNode(entry));
+        Chat.AlsoIn.attach(entry, postsOf.get(entry), this.sessionId);
         const roundEnd = roundEnds.get(entry);
         if (!roundEnd) continue;
         this.attachRoundButtons(entry, roundEnd);
@@ -378,8 +381,11 @@
     // edge, or the first message when the list starts below the edge.
     captureForYouAnchor() {
       const cTop = this.container.getBoundingClientRect().top;
+      // A post about to fold into its web reply cannot hold the reader's place.
+      const folding = new Set([...Chat.AlsoIn.folds(this.forYouHead.concat(this.entries)).keys()]
+        .map((entry) => String(entry.msg.id)));
       const nodes = [...this.container.querySelectorAll('[data-message-id]')]
-        .filter((node) => this.hasLayoutBox(node));
+        .filter((node) => this.hasLayoutBox(node) && !folding.has(node.dataset.messageId));
       let pick = nodes[0] || null;
       for (const node of nodes) {
         if (node.getBoundingClientRect().top <= cTop + 1) pick = node;
@@ -569,6 +575,8 @@
         if (seg && seg.kind === 'turn' && !this.effectiveOpen(seg)) this.setOverride(seg.key, true);
         else if (seg) this.renderAnchorSegmentSync(target);
       }
+      // A folded post's id lands on the web reply that holds it.
+      if (this.view === VIEW_FOR_YOU) target.id = Chat.AlsoIn.holderId(this.container, target.id) ?? target.id;
       const el = this.container.querySelector(this.anchorSelector(target));
       if (!el) return null;
       target.offset = this.container.clientHeight - el.getBoundingClientRect().height;

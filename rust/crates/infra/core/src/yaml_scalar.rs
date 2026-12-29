@@ -176,6 +176,31 @@ fn write_folded(
   folded
 }
 
+/// The escape for a character that cannot appear directly in a double-quoted scalar: the ESCAPE_REPLACEMENTS form, or
+/// `\xXX`, `\uXXXX` or `\UXXXXXXXX` for a character without one.
+pub fn double_quoted_escape(ch: char) -> String {
+  match ch {
+    '\0' => "\\0".to_string(),
+    '\u{7}' => "\\a".to_string(),
+    '\u{8}' => "\\b".to_string(),
+    '\t' => "\\t".to_string(),
+    '\n' => "\\n".to_string(),
+    '\u{b}' => "\\v".to_string(),
+    '\u{c}' => "\\f".to_string(),
+    '\r' => "\\r".to_string(),
+    '\u{1b}' => "\\e".to_string(),
+    '"' => "\\\"".to_string(),
+    '\\' => "\\\\".to_string(),
+    '\u{85}' => "\\N".to_string(),
+    '\u{a0}' => "\\_".to_string(),
+    '\u{2028}' => "\\L".to_string(),
+    '\u{2029}' => "\\P".to_string(),
+    _ if ch as u32 <= 0xff => format!("\\x{:02X}", ch as u32),
+    _ if ch as u32 <= 0xffff => format!("\\u{:04X}", ch as u32),
+    _ => format!("\\U{:08X}", ch as u32),
+  }
+}
+
 /// `Emitter.write_double_quoted`: the ESCAPE_REPLACEMENTS forms, then `\xXX`, `\uXXXX` and
 /// `\UXXXXXXXX` for everything the writer does not print literally. Folding is the emitter's
 /// escaped-space behavior and stays unimplemented; the values CharlieBot writes are one line.
@@ -192,34 +217,7 @@ fn dump_double_quoted(value: &str, allow_unicode: bool) -> String {
       quoted.push(ch);
       continue;
     }
-    let replacement = match ch {
-      '\0' => "\\0".to_string(),
-      '\u{7}' => "\\a".to_string(),
-      '\u{8}' => "\\b".to_string(),
-      '\t' => "\\t".to_string(),
-      '\n' => "\\n".to_string(),
-      '\u{b}' => "\\v".to_string(),
-      '\u{c}' => "\\f".to_string(),
-      '\r' => "\\r".to_string(),
-      '\u{1b}' => "\\e".to_string(),
-      '"' => "\\\"".to_string(),
-      '\\' => "\\\\".to_string(),
-      '\u{85}' => "\\N".to_string(),
-      '\u{a0}' => "\\_".to_string(),
-      '\u{2028}' => "\\L".to_string(),
-      '\u{2029}' => "\\P".to_string(),
-      other => {
-        let code = other as u32;
-        if code <= 0xFF {
-          format!("\\x{code:02X}")
-        } else if code <= 0xFFFF {
-          format!("\\u{code:04X}")
-        } else {
-          format!("\\U{code:08X}")
-        }
-      }
-    };
-    quoted.push_str(&replacement);
+    quoted.push_str(&double_quoted_escape(ch));
   }
   quoted.push('"');
   quoted

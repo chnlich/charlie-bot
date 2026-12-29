@@ -64,18 +64,10 @@ pub(super) fn select(
       if release == current || rollback.as_deref() == Some(release) {
         continue;
       }
-      if log.scan.has_ipc_entry()
-        || !age::unchanged_longer_than(inputs.now, unchanged_hours, log.scan.newest_nanos)
-      {
+      if !age::is_idle_tree(&log.scan, inputs.now, unchanged_hours) {
         continue;
       }
-      candidates.push(Candidate {
-        path: log.path,
-        bytes: log.scan.bytes,
-        root: real_root.clone(),
-        uv_cache: None,
-        devin_session: None,
-      });
+      candidates.push(Candidate::of_tree(log.path, &log.scan, &real_root));
     }
   }
   Ok(ClassScan { candidates, kept: Vec::new(), skipped: Vec::new(), expired: false })

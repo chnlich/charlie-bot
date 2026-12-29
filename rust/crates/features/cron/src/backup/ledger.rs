@@ -3,10 +3,10 @@
 //! [`crate::backup::ResticSettings::restore_paths`] renames the staged copy into the ledger's place on restore.
 
 use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+use charliebot_agents::transport::rotation;
 use charliebot_core::home::default_ledger_path;
 use charliebot_store::sqlite_copy::consistent_copy;
 
@@ -103,9 +103,5 @@ pub fn adopt(home: &Path, target: &Path) -> anyhow::Result<()> {
 
 /// `path` removed when it exists; a missing path is already the wanted state.
 fn remove_if_present(path: &Path) -> anyhow::Result<()> {
-  match fs::remove_file(path) {
-    Ok(()) => Ok(()),
-    Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-    Err(error) => Err(error).with_context(|| format!("removing {}", path.display())),
-  }
+  rotation::remove_if_present(path).with_context(|| format!("removing {}", path.display()))
 }

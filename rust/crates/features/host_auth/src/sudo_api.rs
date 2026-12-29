@@ -235,6 +235,26 @@ fn visible(
   Ok(shown.into_iter().map(|(_, record)| record).collect())
 }
 
+/// Refuses a caller who may not take the user's step `action`.
+fn require_user_step(
+  headers: &HeaderMap,
+  features: &FeatureContext,
+  action: &str,
+) -> Result<(), Box<Response>> {
+  match resolve_caller(headers, features)?.user_step_refusal(action) {
+    Some(refusal) => Err(Box::new(refused(StatusCode::FORBIDDEN, &refusal))),
+    None => Ok(()),
+  }
+}
+
+/// The profile home that holds request `id`. An id of the wrong form is refused as a missing request.
+fn request_home(id: &str) -> Result<PathBuf, Box<Response>> {
+  if !is_valid_id(id) {
+    return Err(Box::new(refused(StatusCode::NOT_FOUND, "no such sudo request")));
+  }
+  home().map_err(|error| Box::new(failure(error)))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApproveBody {
@@ -251,12 +271,8 @@ async fn approve(
   body: Bytes,
 ) -> Response {
   let features = &state.features;
-  let caller = match resolve_caller(&headers, features) {
-    Ok(caller) => caller,
-    Err(response) => return response,
-  };
-  if let Some(refusal) = caller.user_step_refusal("approving a sudo request") {
-    return refused(StatusCode::FORBIDDEN, &refusal);
+  if let Err(response) = require_user_step(&headers, features, "approving a sudo request") {
+    return *response;
   }
   let body: ApproveBody = match serde_json::from_slice(&body) {
     Ok(body) => body,
@@ -274,12 +290,9 @@ async fn approve(
       "the password is empty or holds a line break or a NUL byte",
     );
   }
-  if !is_valid_id(&id) {
-    return refused(StatusCode::NOT_FOUND, "no such sudo request");
-  }
-  let home = match home() {
+  let home = match request_home(&id) {
     Ok(home) => home,
-    Err(error) => return failure(error),
+    Err(response) => return *response,
   };
   match start_execution(
     features,
@@ -415,12 +428,8 @@ async fn reject(
   body: Bytes,
 ) -> Response {
   let features = &state.features;
-  let caller = match resolve_caller(&headers, features) {
-    Ok(caller) => caller,
-    Err(response) => return response,
-  };
-  if let Some(refusal) = caller.user_step_refusal("rejecting a sudo request") {
-    return refused(StatusCode::FORBIDDEN, &refusal);
+  if let Err(response) = require_user_step(&headers, features, "rejecting a sudo request") {
+    return *response;
   }
   let body: RejectBody = if body.is_empty() {
     RejectBody::default()
@@ -432,12 +441,9 @@ async fn reject(
       }
     }
   };
-  if !is_valid_id(&id) {
-    return refused(StatusCode::NOT_FOUND, "no such sudo request");
-  }
-  let home = match home() {
+  let home = match request_home(&id) {
     Ok(home) => home,
-    Err(error) => return failure(error),
+    Err(response) => return *response,
   };
   match reject_locked(features, &state.dispatch, &home, &id, body.reason.as_deref()).await {
     Ok(Ok(record)) => responses::json(StatusCode::OK, &json!(record)),

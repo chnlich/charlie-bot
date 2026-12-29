@@ -27,18 +27,15 @@ pub(crate) async fn record_check(
   cold_read_record::record(
     features,
     session_id,
-    CheckRecord {
-      name: cold_read::OPENING,
+    CheckRecord::with_findings(
+      cold_read::OPENING,
       backend,
       answer,
-      digest_field: ITEM_SHA256,
-      digest: &digest,
-      findings: Some(findings),
-      passed: None,
-      run: None,
-      link: item.link.as_deref(),
-      target: None,
-    },
+      ITEM_SHA256,
+      &digest,
+      findings,
+      item.link.as_deref(),
+    ),
   )
   .await?;
   Ok(json!({ITEM_SHA256: digest}))

@@ -3,6 +3,7 @@
 //! Scalar style follows the YAML resolver and block-context scalar analysis. Quoted scalars use the escape table and
 //! width-80 folding rules, and floating-point numbers use the `represent_float` spelling.
 
+use charliebot_core::yaml_scalar::double_quoted_escape;
 use std::sync::OnceLock;
 
 use charliebot_core::text_repr;
@@ -194,30 +195,6 @@ fn requires_double_quoted_escape(ch: char) -> bool {
     || !((' '..='~').contains(&ch)
       || ('\u{a0}'..='\u{d7ff}').contains(&ch)
       || ('\u{e000}'..='\u{fffd}').contains(&ch))
-}
-
-/// The escape for a character that cannot appear directly in a double-quoted scalar.
-fn double_quoted_escape(ch: char) -> String {
-  match ch {
-    '\0' => "\\0".to_string(),
-    '\u{7}' => "\\a".to_string(),
-    '\u{8}' => "\\b".to_string(),
-    '\t' => "\\t".to_string(),
-    '\n' => "\\n".to_string(),
-    '\u{b}' => "\\v".to_string(),
-    '\u{c}' => "\\f".to_string(),
-    '\r' => "\\r".to_string(),
-    '\u{1b}' => "\\e".to_string(),
-    '"' => "\\\"".to_string(),
-    '\\' => "\\\\".to_string(),
-    '\u{85}' => "\\N".to_string(),
-    '\u{a0}' => "\\_".to_string(),
-    '\u{2028}' => "\\L".to_string(),
-    '\u{2029}' => "\\P".to_string(),
-    _ if ch as u32 <= 0xff => format!("\\x{:02X}", ch as u32),
-    _ if ch as u32 <= 0xffff => format!("\\u{:04X}", ch as u32),
-    _ => format!("\\U{:08X}", ch as u32),
-  }
 }
 
 /// The plain-scalar writer. Plain text holds no line break, so a fold happens only at a single space, and only once the

@@ -28,7 +28,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { killGroup, spawnChrome } from './chrome-pipe.mjs';
-import { gateProbeStatus, refuseNonAppPage, renderedPageFacts } from './live-page-facts.mjs';
+import { gateProbeStatus, pngSize, refuseNonAppPage, renderedPageFacts } from './live-page-facts.mjs';
 import { installAccessKey, installLiveReadGuard } from './live-read-guard.mjs';
 import { freezePage } from './ux-freeze.mjs';
 import { applyInputProfile, checkInputProfile, INPUT_BROWSER_ARGS, WINDOW_SIZES } from './ux-input-profile.mjs';
@@ -199,15 +199,6 @@ function openDriverPage(cdp, { origin, key }) {
 // the view's URL.
 export async function checkAppPage(send, url, status) {
   refuseNonAppPage(status, await renderedPageFacts(send), await gateProbeStatus(url));
-}
-
-// The IHDR width and height of a PNG buffer.
-function pngSize(buffer) {
-  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  if (!buffer.subarray(0, 8).equals(signature) || buffer.subarray(12, 16).toString('latin1') !== 'IHDR') {
-    throw new Error('the browser returned no PNG capture');
-  }
-  return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
 }
 
 // Captures the view at one size. The profile is applied before the view loads, and the check reads the loaded page.

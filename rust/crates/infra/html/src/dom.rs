@@ -101,21 +101,32 @@ pub fn descendants(nodes: &[Element], element: usize) -> Vec<usize> {
   result
 }
 
-/// Whether a `details` that folds at open lies between `element` and its ancestor `up_to`, or among all of its
+/// Whether an element that `matches` accepts lies between `element` and its ancestor `up_to`, or among all of its
 /// ancestors when `up_to` is `None`.
-pub fn folded_ancestor(nodes: &[Element], element: usize, up_to: Option<usize>) -> bool {
+pub fn has_ancestor(
+  nodes: &[Element],
+  element: usize,
+  up_to: Option<usize>,
+  matches: impl Fn(&Element) -> bool,
+) -> bool {
   let mut ancestor = nodes[element].parent;
   while let Some(index) = ancestor {
     if Some(index) == up_to {
       return false;
     }
-    let node = &nodes[index];
-    if folds_at_open(&node.tag, node.attrs.keys().map(String::as_str)) {
+    if matches(&nodes[index]) {
       return true;
     }
-    ancestor = node.parent;
+    ancestor = nodes[index].parent;
   }
   false
+}
+
+/// Whether a `details` that folds at open is such an ancestor of `element`.
+pub fn folded_ancestor(nodes: &[Element], element: usize, up_to: Option<usize>) -> bool {
+  has_ancestor(nodes, element, up_to, |node| {
+    folds_at_open(&node.tag, node.attrs.keys().map(String::as_str))
+  })
 }
 
 pub fn find(nodes: &[Element], element: usize, tag: &str, classes: &[&str]) -> Vec<usize> {

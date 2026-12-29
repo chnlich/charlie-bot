@@ -101,6 +101,31 @@ pub struct CheckRecord<'a> {
   pub target: Option<&'a str>,
 }
 
+impl<'a> CheckRecord<'a> {
+  pub(crate) fn with_findings(
+    name: &'a str,
+    backend: &'a str,
+    answer: Option<&'a str>,
+    digest_field: &'a str,
+    digest: &'a str,
+    findings: &'a [String],
+    link: Option<&'a str>,
+  ) -> Self {
+    Self {
+      name,
+      backend,
+      answer,
+      digest_field,
+      digest,
+      findings: Some(findings),
+      passed: None,
+      run: None,
+      link,
+      target: None,
+    }
+  }
+}
+
 /// Record one `cold_read_check` event and name its check.
 pub async fn record(
   features: &FeatureContext,

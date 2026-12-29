@@ -53,18 +53,15 @@ pub(crate) async fn record_check(
   cold_read_record::record(
     features,
     session_id,
-    cold_read_record::CheckRecord {
-      name: cold_read::DRAFT,
+    cold_read_record::CheckRecord::with_findings(
+      cold_read::DRAFT,
       backend,
-      answer: Some(answer),
-      digest_field: DRAFT_SHA256,
-      digest: &digest,
-      findings: Some(findings),
-      passed: None,
-      run: None,
-      link: None,
-      target: None,
-    },
+      Some(answer),
+      DRAFT_SHA256,
+      &digest,
+      findings,
+      None,
+    ),
   )
   .await?;
   Ok(json!({ DRAFT_SHA256: digest }))

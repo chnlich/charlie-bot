@@ -9,7 +9,7 @@ use charliebot_store::run_logs::RunLogKind;
 use charliebot_store::run_records::{MIDTURN_INPUT_FIFO_NAME, MIDTURN_INPUT_LOG_NAME};
 
 /// Removes `path` if present, propagating any non-NotFound I/O error.
-fn remove_if_present(path: &Path) -> io::Result<()> {
+pub fn remove_if_present(path: &Path) -> io::Result<()> {
   match fs::remove_file(path) {
     Ok(()) => Ok(()),
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),

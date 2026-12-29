@@ -52,18 +52,15 @@ pub(crate) async fn record_check(
   cold_read_record::record(
     features,
     session_id,
-    CheckRecord {
-      name: cold_read::NOW,
+    CheckRecord::with_findings(
+      cold_read::NOW,
       backend,
-      answer: Some(answer),
-      digest_field: NOW_SHA256,
-      digest: &digest,
-      findings: Some(&findings),
-      passed: None,
-      run: None,
-      link: None,
-      target: None,
-    },
+      Some(answer),
+      NOW_SHA256,
+      &digest,
+      &findings,
+      None,
+    ),
   )
   .await
   .map_err(WebReplyError::Failed)?;

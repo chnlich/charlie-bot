@@ -3,6 +3,7 @@
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use charliebot_services::usage::file_signature;
 use charliebot_store::run_logs::compressed_path;
@@ -16,12 +17,21 @@ pub(crate) struct RunStamp {
 
 impl RunStamp {
   pub fn read(path: &Path) -> io::Result<Option<Self>> {
-    match fs::metadata(path) {
+    Self::read_counted(path, &AtomicU64::new(0))
+  }
+
+  /// [`Self::read`] that adds each stat call it makes to `stat_calls`.
+  pub fn read_counted(path: &Path, stat_calls: &AtomicU64) -> io::Result<Option<Self>> {
+    let stat = |path: &Path| {
+      stat_calls.fetch_add(1, Ordering::Relaxed);
+      fs::metadata(path)
+    };
+    match stat(path) {
       Ok(metadata) => return Ok(Some(Self { stat: file_signature(&metadata), compressed: false })),
       Err(error) if error.kind() == ErrorKind::NotFound => {}
       Err(error) => return Err(error),
     }
-    match fs::metadata(compressed_path(path)) {
+    match stat(&compressed_path(path)) {
       Ok(metadata) => Ok(Some(Self { stat: file_signature(&metadata), compressed: true })),
       Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
       Err(error) => Err(error),

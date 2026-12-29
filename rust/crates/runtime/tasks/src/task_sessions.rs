@@ -1,6 +1,7 @@
 //! Task run creation helpers.
 
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_store::control_events::stable_run_id;
 use charliebot_store::run_records::{
   RetryRunFields, RunKind, RunRecord, run_not_found_in_task_text,
 };
@@ -16,6 +17,10 @@ pub async fn create_retry(
   backend: Option<&str>,
   input_event_ids: Option<Vec<String>>,
 ) -> StoreResult<RunRecord> {
+  // Read ahead of the lock what `create_retry_locked` reads from files; it reads again and decides.
+  let _ = store.task_state(session_id);
+  let _ = store.read_run_sync(session_id, original_run_id);
+  let _ = store.read_run_sync(session_id, &stable_run_id(session_id, request_id));
   let guard = store.control_lock().await;
   create_retry_locked(
     &guard,

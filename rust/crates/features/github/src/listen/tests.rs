@@ -700,3 +700,70 @@ async fn an_operator_archive_is_immediate_and_the_next_poll_removes_the_place() 
 
   assert_eq!((home.places("s1").len(), home.messages("s1").len()), (0, 0));
 }
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_session_archived_while_a_poll_waits_for_the_lock_is_delivered_nothing() {
+  let home = Home::listening(vec![pull(1)]).await;
+  let news = json!([comment("IC_1", "colleague", "a question")]);
+  home.gh().pulls.insert(1, pull_with(1, "comments", news));
+  let events = home.events("s1").len();
+
+  let guard = home.features.store.control_lock().await;
+  tokio::join!(home.poll(), async {
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let event = charliebot_store::control_events::archived_close_event(
+      "s1",
+      "synthetic-archive",
+      "archived by the user",
+      None,
+      None,
+      None,
+      charliebot_store::control_events::ACTOR_USER,
+      &[],
+      &[],
+    );
+    home.features.store.append_control_fact(&guard, "s1", event).await.unwrap();
+    home.features.store.invalidate_tree_index();
+    guard.release().await.unwrap();
+  });
+
+  assert!(home.places("s1").is_empty());
+  assert_eq!(home.events("s1").len(), events + 1, "only the archive fact");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_session_archived_between_a_deliverys_read_ahead_and_its_lock_is_delivered_nothing() {
+  let home = Home::listening(vec![pull(1)]).await;
+  let news = json!([comment("IC_1", "colleague", "a question")]);
+  home.gh().pulls.insert(1, pull_with(1, "comments", news));
+  let events = home.events("s1").len();
+
+  let guard = home.features.store.control_lock().await;
+  tokio::join!(home.poll(), async {
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    // The poll's listing waits for the lock. The lock is first come, first served, so this take follows the listing and
+    // precedes the delivery, which reads ahead while the test holds it.
+    guard.release().await.unwrap();
+    let guard = home.features.store.control_lock().await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let event = charliebot_store::control_events::archived_close_event(
+      "s1",
+      "synthetic-archive",
+      "archived by the user",
+      None,
+      None,
+      None,
+      charliebot_store::control_events::ACTOR_USER,
+      &[],
+      &[],
+    );
+    home.features.store.append_control_fact(&guard, "s1", event).await.unwrap();
+    home.features.store.invalidate_tree_index();
+    guard.release().await.unwrap();
+  });
+
+  assert_eq!(home.gh().calls, 1, "the pull request was listed and fetched");
+  assert_eq!(home.events("s1").len(), events + 1, "only the archive fact");
+}

@@ -802,8 +802,12 @@ async fn send_reply(
     });
     let epoch = features.store.prime_aggregator(session_id).await?;
     let event = {
-      let guard = features.store.control_lock().await;
-      let stored = features.store.stored_event_sync(session_id, event_id)?;
+      let (guard, stored) = features
+        .store
+        .lock_with_stored_event(session_id, Some(event_id), || async {
+          Ok(features.store.control_lock().await)
+        })
+        .await?;
       if let Some(existing) = charliebot_store::control_events::replay_request_event(
         stored.iter(),
         event_id,
@@ -887,8 +891,12 @@ async fn persist_request_event(
   let event_id = charliebot_store::control_events::stable_request_event_id(session_id, request_id);
   let epoch = features.store.prime_aggregator(session_id).await?;
   let event = {
-    let guard = features.store.control_lock().await;
-    let stored = features.store.stored_event_sync(session_id, &event_id)?;
+    let (guard, stored) = features
+      .store
+      .lock_with_stored_event(session_id, Some(&event_id), || async {
+        Ok(features.store.control_lock().await)
+      })
+      .await?;
     let request_fields = Value::Object(fields.clone());
     if let Some(existing) = charliebot_store::control_events::replay_request_event(
       stored.iter(),

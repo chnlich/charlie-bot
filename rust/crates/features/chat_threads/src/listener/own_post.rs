@@ -20,6 +20,7 @@ pub async fn record_post(
   session_id: &str,
 ) -> Result<(), ThreadReplyError> {
   let home = home_of(features)?;
+  let _ = listener_posts::posted_by(&home, platform.name, key);
   let guard = features.store.control_lock().await;
   listener_posts::record_post(&home, platform.name, key, session_id, &guard)?;
   Ok(())

@@ -103,3 +103,41 @@ async fn a_stored_goal_and_a_worker_keep_their_status_untouched() {
   assert_eq!(status_events(&home, &manager).len(), 1, "only the explicit set recorded an event");
   assert!(status_events(&home, &worker).is_empty());
 }
+
+/// A confirmation and a Goal seed read the stored status ahead of the lock; the one stored under it decides.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_status_stored_while_a_confirmation_or_seed_waits_is_kept() {
+  for seeds in [false, true] {
+    let home = Home::new();
+    let sid = manager_with_task(&home, "session", "## Goal\n\nShip it.").await;
+    if !seeds {
+      set_status(&home.features, &sid, r#"{"goal": "Ship the panel"}"#).await.unwrap();
+    }
+    let meta = home.meta(&sid).await;
+
+    let guard = home.features.store.control_lock().await;
+    let write = tokio::spawn({
+      let (features, sid) = (Arc::clone(&home.features), sid.clone());
+      async move {
+        if seeds {
+          seed_goal(&features, &meta).await.unwrap();
+        } else {
+          confirm_status(&features, &sid).await.unwrap();
+        }
+      }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let values = Map::from_iter([(
+      STATUS_FIELD.to_string(),
+      json!({"goal": "Ship the drawer", "keep_improving": false, "waiting": [], "remaining": [],
+        "updated_at": "2026-01-01T00:00:00Z"}),
+    )]);
+    let store = &home.features.store;
+    store.update_task_slot_fields_locked(&guard, &sid, OWNER, values).await.unwrap();
+    guard.release().await.unwrap();
+    write.await.unwrap();
+
+    assert_eq!(stored(&home, &sid).await["goal"], "Ship the drawer", "seeds: {seeds}");
+  }
+}

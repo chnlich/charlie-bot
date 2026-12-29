@@ -118,6 +118,10 @@ async fn listened_pulls(handles: &Arc<Handles>) -> Result<Vec<Listened>> {
   let home = &store.config().charliebot_home;
   let mut listened = Vec::new();
   for key in listener_files::listener_keys(home, NAME)? {
+    // Read ahead of the lock what is read again under it, which decides.
+    if let Ok(Some(file)) = listener_files::read_listener(home, NAME, &key) {
+      let _ = is_archived(handles, &file.session_id);
+    }
     let guard = store.control_lock_after_tree_index()?.await?;
     let Some(ListenerFile { session_id, .. }) = listener_files::read_listener(home, NAME, &key)?
     else {
@@ -207,6 +211,9 @@ async fn deliver(
   let home = &store.config().charliebot_home;
   let session_id = listened.session_id.as_str();
   let epoch = store.prime_aggregator(session_id).await?;
+  let _ = listener_files::read_listener(home, NAME, &listened.key);
+  let _ = is_archived(handles, session_id);
+  let _ = store.warm_node_state(session_id);
   let guard = store.control_lock_after_tree_index()?.await?;
   let Some(mut file) = listener_files::read_listener(home, NAME, &listened.key)?
     .filter(|file| file.session_id == session_id)

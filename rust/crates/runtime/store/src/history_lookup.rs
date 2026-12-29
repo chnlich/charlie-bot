@@ -40,6 +40,33 @@ pub enum SuffixEvent {
 }
 
 impl Store {
+  /// Resolve a replay before taking the lock. A concurrent append can supply a missing id,
+  /// but cannot displace the first match. A rewrite requires another unlocked lookup.
+  pub async fn lock_with_stored_event<F>(
+    &self,
+    session_id: &str,
+    id: Option<&str>,
+    lock: impl Fn() -> F,
+  ) -> StoreResult<(crate::ControlGuard, Option<ChatEvent>)>
+  where
+    F: Future<Output = StoreResult<crate::ControlGuard>>,
+  {
+    let Some(id) = id else { return Ok((lock().await?, None)) };
+    loop {
+      let version = self.chat_history_version_sync(session_id);
+      let stored = self.stored_event_sync(session_id, id);
+      let guard = lock().await?;
+      let (Ok(version), Ok(stored)) = (version, stored) else {
+        return Ok((guard, self.stored_event_sync(session_id, id)?));
+      };
+      match self.chat_event_by_id_since_sync(session_id, id, &version)? {
+        SuffixEvent::Absent => return Ok((guard, stored)),
+        SuffixEvent::Found(event) => return Ok((guard, stored.or(Some(event)))),
+        SuffixEvent::Unreadable => guard.release().await?,
+      }
+    }
+  }
+
   /// Return selected events in their first-occurrence history order through the task facts' event-id index.
   pub fn chat_events_by_ids_in_history_order_sync(
     &self,
@@ -515,6 +542,24 @@ mod tests {
   use crate::event_types::stored_form;
   use crate::metadata::{TaskProfile, UtcDateTime};
   use crate::task_tree::tests::{create_node, make_store};
+
+  #[tokio::test]
+  async fn replay_sees_an_event_appended_before_lock_acquisition() {
+    let home = tempfile::tempdir().unwrap();
+    let store = make_store(home.path());
+    let node = create_node(&store, "suffix", None, TaskProfile::Manager).await;
+    let (guard, stored) = store
+      .lock_with_stored_event(&node.id, Some("race"), || async {
+        store
+          .append_chat_event(&node.id, json!({"type":"assistant","id":"race","content":"new"}))
+          .await?;
+        Ok(store.control_lock().await)
+      })
+      .await
+      .unwrap();
+    assert_eq!(stored.unwrap()["content"], "new");
+    guard.release().await.unwrap();
+  }
 
   #[tokio::test]
   async fn history_lookups_match_the_archive_prefix_and_live_log() {

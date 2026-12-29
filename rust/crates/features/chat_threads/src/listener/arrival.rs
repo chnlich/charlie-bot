@@ -178,6 +178,7 @@ pub async fn advance_read_point(
   to: &str,
 ) -> Result<bool, ThreadReplyError> {
   let home = home_of(features)?;
+  let _ = holding_file(features, platform, origin);
   let guard = features.store.control_lock().await;
   let Some((target, mut file)) =
     holding_file(features, platform, origin)?.filter(|(_, file)| file.session_id == session_id)
@@ -230,10 +231,12 @@ pub async fn claim_thread_for_mention(
 ) -> Result<(), ThreadReplyError> {
   let (key, thread) = thread_place(platform, origin)?;
   let home = home_of(features)?;
-  let guard = features.store.control_lock().await;
   let channel_key = (platform.listener.channel_key_of)(origin).ok_or_else(|| {
     ThreadReplyError::failure(format!("the {} origin carries no channel key", platform.name))
   })?;
+  let _ = listener_files::read_listener(&home, platform.name, &key);
+  let _ = listener_files::read_listener(&home, platform.name, &channel_key);
+  let guard = features.store.control_lock().await;
   if platform.id_key.bare(mention_id) == thread
     && let Some(mut channel) = listener_files::read_listener(&home, platform.name, &channel_key)?
     && channel.session_id != session_id
@@ -338,6 +341,9 @@ pub async fn land(
     (None, None)
   };
   let epoch = features.store.prime_aggregator(&target.session_id).await?;
+  // Read ahead of the lock what the locked part reads: the listener file and the event index.
+  let _ = listener_files::read_listener(&home, platform.name, &target.key);
+  let _ = features.store.warm_node_state(&target.session_id);
   let stored = {
     let guard = features.store.control_lock().await;
     let Some(mut file) = listener_files::read_listener(&home, platform.name, &target.key)? else {

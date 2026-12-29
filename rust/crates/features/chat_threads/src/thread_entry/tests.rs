@@ -3847,3 +3847,142 @@ async fn an_ack_succeeds_in_a_clone_whose_history_holds_a_finished_turn() {
 
   assert_eq!(readback, json!({"acked": 1, "read_point_id": "99"}));
 }
+
+/// The writes that read a listener file ahead of the control lock and decide on the file read under it.
+#[derive(Clone, Copy, Debug)]
+enum PlaceWrite {
+  Ack,
+  Claim,
+  Release,
+  Attach,
+  Land,
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_place_taken_while_a_write_waits_for_the_lock_stays_with_its_taker() {
+  use PlaceWrite::{Ack, Attach, Claim, Land, Release};
+  for write in [Ack, Claim, Release, Attach, Land] {
+    let home = Home::new();
+    let origin = fake_origin("c1", "t1");
+    home.thread_session("s1", origin.clone()).await;
+    home.thread_session("s2", fake_origin("c1", "t2")).await;
+    if matches!(write, PlaceWrite::Attach) {
+      home.unlisten(&origin).await;
+    }
+    let lists = arrival::home_of(&home.features).unwrap();
+    let key = fake_listener_key(&origin).unwrap();
+
+    let guard = home.features.store.control_lock().await;
+    let task = tokio::spawn({
+      let (features, handles) = (Arc::clone(&home.features), Arc::clone(&home.handles));
+      let (origin, key) = (origin.clone(), key.clone());
+      async move {
+        match write {
+          PlaceWrite::Ack => {
+            let held =
+              arrival::advance_read_point(&features, &FAKECHAT, &origin, "s1", "100").await;
+            assert!(!held.unwrap());
+          }
+          PlaceWrite::Claim => {
+            arrival::claim_thread_for_mention(&FAKECHAT, &features, "s1", &origin, "fake", "100")
+              .await
+              .unwrap();
+          }
+          PlaceWrite::Release => {
+            let kind = event_types::LISTENER_REMOVED;
+            let released = attach::release(&handles, "s1", "fakechat", &key, kind, true).await;
+            assert_eq!(released.unwrap(), None);
+          }
+          PlaceWrite::Attach => {
+            let link = "fakechat:c1-t1";
+            let refused =
+              attach::attach(&handles, "s1", link, Some("fakechat"), false, false).await;
+            assert_eq!(refused.expect_err("the place is held").status, StatusCode::CONFLICT);
+          }
+          PlaceWrite::Land => {
+            let fake = FakeAdapter::with_thread(&[("100", "hello")]);
+            let message = fake.thread.lock().unwrap()[0].clone();
+            let adapter: Arc<dyn ThreadAdapter> = fake;
+            let target = arrival::Target {
+              session_id: "s1".to_string(),
+              key,
+              read_key: "t1".to_string(),
+              thread: true,
+            };
+            let landed =
+              arrival::land(&adapter, &features, &target, &origin, &message, false).await;
+            assert!(landed.unwrap().is_none());
+          }
+        }
+      }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let taken = ListenerFile {
+      session_id: "s2".to_string(),
+      label: "fake".to_string(),
+      read_points: BTreeMap::new(),
+    };
+    listener_files::write_listener(&lists, "fakechat", &key, &taken, &guard).unwrap();
+    guard.release().await.unwrap();
+    task.await.unwrap();
+
+    let file = listener_files::read_listener(&lists, "fakechat", &key).unwrap().unwrap();
+    assert_eq!((file.session_id.as_str(), file.read_points.len()), ("s2", 0), "{write:?}");
+  }
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_request_event_stored_while_its_write_waits_for_the_lock_is_replayed() {
+  let home = Home::new();
+  home.thread_session("s1", fake_origin("c1", "t1")).await;
+  let event_id = charliebot_store::control_events::stable_request_event_id("s1", "request-1");
+
+  let guard = home.features.store.control_lock().await;
+  let write = tokio::spawn({
+    let features = Arc::clone(&home.features);
+    async move {
+      persist_request_event(&features, "s1", "request-1", "system", "notice", Map::new()).await
+    }
+  });
+  tokio::time::sleep(Duration::from_millis(300)).await;
+  let event =
+    json!({"id": event_id, "request_id": "request-1", "type": "system", "content": "notice"});
+  home.features.store.append_chat_event_locked(&guard, "s1", event).unwrap();
+  guard.release().await.unwrap();
+  write.await.unwrap().unwrap();
+
+  let stored = home.events("s1").into_iter().filter(|event| event["id"] == event_id.as_str());
+  assert_eq!(stored.count(), 1);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_session_archived_while_an_inbound_record_waits_for_the_lock_takes_none() {
+  let home = Home::new();
+  home.thread_session("s1", fake_origin("c1", "t1")).await;
+
+  let guard = home.features.store.control_lock().await;
+  let record = tokio::spawn({
+    let features = Arc::clone(&home.features);
+    async move { crate::archive_policy::record_inbound(&features, "s1").await }
+  });
+  tokio::time::sleep(Duration::from_millis(300)).await;
+  let event = charliebot_store::control_events::archived_close_event(
+    "s1",
+    "synthetic-archive",
+    "archived by the user",
+    None,
+    None,
+    None,
+    charliebot_store::control_events::ACTOR_USER,
+    &[],
+    &[],
+  );
+  home.features.store.append_control_fact(&guard, "s1", event).await.unwrap();
+  home.features.store.invalidate_tree_index();
+  guard.release().await.unwrap();
+
+  assert!(!record.await.unwrap().unwrap());
+}

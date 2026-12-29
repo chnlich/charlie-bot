@@ -45,6 +45,7 @@ pub async fn write_binding_policy(
   session_id: &str,
 ) -> StoreResult<Option<SessionMetadata>> {
   let config = features.config.get().map_err(config_error)?;
+  let _ = features.store.read_metadata_fresh(session_id);
   let guard = features.store.control_lock().await;
   session_archive::write_fields_locked(
     &features.store,
@@ -62,6 +63,8 @@ pub async fn write_binding_policy(
 /// makes the follow skip rather than writing activity into a closed subtree.
 pub async fn record_inbound(features: &FeatureContext, session_id: &str) -> StoreResult<bool> {
   session_archive::checkpoint(session_archive::point::FOLLOW_BEFORE_ADMISSION, session_id).await;
+  let _ = features.store.read_metadata_fresh(session_id);
+  let _ = features.store.archived_of_fresh(session_id);
   let guard = features.store.control_lock().await;
   let meta = features
     .store

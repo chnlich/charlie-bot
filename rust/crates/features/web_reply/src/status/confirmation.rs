@@ -28,6 +28,8 @@ pub(super) async fn stamp(
   features: &FeatureContext,
   session_id: &str,
 ) -> Result<Option<WebStatus>, WebReplyError> {
+  // Read ahead of the lock; the read under it decides.
+  let _ = features.store.read_metadata_fresh(session_id);
   let guard = features.store.control_lock().await;
   let meta = features
     .store

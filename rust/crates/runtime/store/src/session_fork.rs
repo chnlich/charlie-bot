@@ -151,6 +151,7 @@ impl Store {
     };
     let waiting = callbacks.places.waiting_place_inputs(&source.id)?;
     let prepared = self.prepare_history_spawn(&spec, &waiting).await?;
+    self.read_ahead_replacement(source);
     let guard = self.control_lock_after_tree_index()?.await?;
     let fresh = self.read_metadata_fresh(&source.id)?.ok_or_else(session_not_found)?;
     let waiting = callbacks.places.waiting_place_inputs(&source.id)?;
@@ -167,6 +168,15 @@ impl Store {
     }
     guard.release().await?;
     result
+  }
+
+  /// Read, before the control lock, the run records and node states that `replace_source` reads from files under it.
+  /// The locked part reads again and decides.
+  fn read_ahead_replacement(&self, source: &SessionMetadata) {
+    let _ = self.elone_blockers(source);
+    for descendant_id in self.descendant_ids(&source.id).unwrap_or_default() {
+      let _ = self.node_state(&descendant_id);
+    }
   }
 
   async fn replace_source(
@@ -918,5 +928,68 @@ pub(crate) mod tests {
     let clone = store.fork_session(&source.id, None, None).await.unwrap();
 
     assert_eq!(store.task_state(&clone.id).unwrap(), "open");
+  }
+
+  /// A creation and an elone read their parent and source ahead of the control lock; what lands before they take it
+  /// decides.
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn what_lands_while_a_create_or_an_elone_waits_for_the_lock_decides_it() {
+    let home = tempfile::tempdir().unwrap();
+    let store = std::sync::Arc::new(make_store(home.path()));
+    let parent = create_node(&store, "parent", None, TaskProfile::Manager).await;
+    let source = create_node(&store, "source", None, TaskProfile::Manager).await;
+
+    // The parent is archived while a child's creation waits.
+    let guard = store.control_lock().await;
+    let create = tokio::spawn({
+      let (store, id) = (std::sync::Arc::clone(&store), parent.id.clone());
+      async move {
+        let request = CreateTask {
+          request_id: "child".to_string(),
+          task_parent_id: Some(id),
+          profile: TaskProfile::Manager,
+          task: None,
+          name: None,
+          backend: None,
+          group: None,
+          session_id: None,
+        };
+        store.create_task(request, TaskCaller::Operator, Map::new()).await
+      }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let event = archived_close_event(
+      &parent.id,
+      "waits",
+      "archived by the user",
+      None,
+      None,
+      None,
+      ACTOR_USER,
+      &[],
+      &[],
+    );
+    store.append_control_fact(&guard, &parent.id, event).await.unwrap();
+    store.invalidate_tree_index();
+    guard.release().await.unwrap();
+    let refused = create.await.unwrap();
+    assert!(matches!(refused, Err(StoreError::Conflict(_))), "{refused:?}");
+
+    // A run starts on the source while its elone waits.
+    let guard = store.control_lock().await;
+    let elone = tokio::spawn({
+      let (store, id) = (std::sync::Arc::clone(&store), source.id.clone());
+      async move { elone(&store, &id).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let run = serde_json::from_value(serde_json::json!({
+      "id": "run-1", "session_id": source.id, "kind": "manager_turn"
+    }))
+    .unwrap();
+    store.register_run_locked(&guard, &source.id, run, None).await.unwrap();
+    guard.release().await.unwrap();
+    let refused = elone.await.unwrap();
+    assert!(matches!(refused, Err(StoreError::Conflict(_))), "{refused:?}");
   }
 }

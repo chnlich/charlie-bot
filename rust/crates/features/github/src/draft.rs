@@ -2,8 +2,8 @@
 //!
 //! The token command comes from the core config's `github.user_token_command`, so no repository content names the
 //! operator's host. A pull request opens with `draft: true`. A comment goes to the issues comments endpoint. A verdict
-//! goes out only while its pull request is open at the commit that the card names. The sender never retries and never
-//! falls back to another account.
+//! goes out only while its pull request is open at the commit that the card names. One that rests on the operator's words
+//! also needs a commit that is older than those words. The sender never retries and never falls back to another account.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,6 +12,7 @@ use charliebot_compat::http_client::{self, Settings};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::config::GITHUB_USER_TOKEN_COMMAND_PATH;
 use charliebot_core::github_rest;
+use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_services::draft::{
   DraftContext, DraftDisplay, DraftPart, DraftPlatform, DraftPlatformFactory, DraftSendFailure,
   DraftSent,
@@ -35,11 +36,11 @@ pub struct GithubDraftPlatform {
 
 impl GithubDraftPlatform {
   /// The platform built from the live host config, with a fresh HTTP client.
-  pub fn from_context(context: &DraftContext) -> anyhow::Result<Self> {
+  fn from_context(context: &DraftContext, api_base: &str) -> anyhow::Result<Self> {
     let config = context.config.get()?;
     let token_command = config.github.user_token_command.clone();
     let http = http_client::client(&Settings::from_env())?;
-    Ok(Self::with_client(http, github_rest::API_BASE.to_string(), token_command))
+    Ok(Self::with_client(http, api_base.to_string(), token_command))
   }
 
   /// The platform built over an injected client and base URL.
@@ -138,23 +139,12 @@ impl GithubDraftPlatform {
     token: &str,
   ) -> Result<(), String> {
     let path = format!("repos/{repo}/pulls/{number}");
-    let unread = |error: String| format!("GET {path}: {error}");
-    let response = self
-      .request(Method::GET, &path, token)
-      .send()
-      .await
-      .map_err(|error| unread(error.to_string()))?;
-    let status = response.status();
-    if !status.is_success() {
-      return Err(unread(format!("HTTP {status}")));
-    }
-    let bytes = response.bytes().await.map_err(|error| unread(error.to_string()))?;
-    let pull: Value = serde_json::from_slice(&bytes).map_err(|error| unread(error.to_string()))?;
-    let state = pull["state"].as_str().ok_or_else(|| unread("no state".to_string()))?;
+    let pull = self.read(&path, token).await?;
+    let state = pull["state"].as_str().ok_or_else(|| format!("GET {path}: no state"))?;
     let head = pull
       .pointer("/head/sha")
       .and_then(Value::as_str)
-      .ok_or_else(|| unread("no head".to_string()))?;
+      .ok_or_else(|| format!("GET {path}: no head"))?;
     let head_moved = !head.eq_ignore_ascii_case(commit);
     if state == "open" && !head_moved {
       return Ok(());
@@ -169,6 +159,51 @@ impl GithubDraftPlatform {
       (false, true) => format!("the pull request is {state}, and {moved}"),
       (false, false) => format!("the pull request is {state}"),
     })
+  }
+
+  /// Refuses a verdict whose commit is not older than `asked_at`, the time of the operator's words: the operator cannot
+  /// have meant a commit that was made after them. A date that cannot be read refuses too.
+  async fn require_older_commit(
+    &self,
+    target: &Value,
+    asked_at: UtcDateTime,
+  ) -> Result<(), String> {
+    let Target::Review { repo, commit, .. } = Target::parse(target)? else {
+      return Err("the target is no review verdict".to_string());
+    };
+    let short = target::short_commit(&commit);
+    let unread = |error: String| format!("the date of commit {short} cannot be read: {error}");
+    let token = self.operator_token().await.map_err(|failure| unread(failure.detail))?;
+    let path = format!("repos/{repo}/git/commits/{commit}");
+    let answer = self.read(&path, &token).await.map_err(unread)?;
+    let date = answer
+      .pointer("/committer/date")
+      .and_then(Value::as_str)
+      .ok_or_else(|| unread(format!("GET {path}: no committer date")))?;
+    let made_at = UtcDateTime::parse(date).map_err(|error| unread(format!("{date}: {error}")))?;
+    if made_at.into_inner() < asked_at.into_inner() {
+      return Ok(());
+    }
+    let (made_at, asked_at) = (made_at.to_str(), asked_at.to_str());
+    Err(format!(
+      "commit {short} is from {made_at}, not older than the operator's words of {asked_at}"
+    ))
+  }
+
+  /// The JSON answer of one GET of `path`. The error names the request.
+  async fn read(&self, path: &str, token: &str) -> Result<Value, String> {
+    let unread = |error: String| format!("GET {path}: {error}");
+    let response = self
+      .request(Method::GET, path, token)
+      .send()
+      .await
+      .map_err(|error| unread(error.to_string()))?;
+    let status = response.status();
+    if !status.is_success() {
+      return Err(unread(format!("HTTP {status}")));
+    }
+    let bytes = response.bytes().await.map_err(|error| unread(error.to_string()))?;
+    serde_json::from_slice(&bytes).map_err(|error| unread(error.to_string()))
   }
 
   /// The token the host's token command prints, from one run of that command.
@@ -196,9 +231,29 @@ impl DraftPlatform for GithubDraftPlatform {
     target::target_label(target)
   }
 
-  /// A target that does not parse is no comment, so only the operator may try it.
+  /// A target that does not parse is no comment, so it is kept for the operator.
   fn operator_only(&self, target: &Value) -> bool {
     Target::parse(target).map_or(true, |target| target.operator_only())
+  }
+
+  fn asked_hold<'a>(
+    &'a self,
+    target: &'a Value,
+    asked_at: UtcDateTime,
+    reading: BoxFuture<'a, Result<String, String>>,
+  ) -> BoxFuture<'a, Option<String>> {
+    Box::pin(async move {
+      let answer = match reading.await {
+        Ok(answer) => answer,
+        Err(reason) => return Some(reason),
+      };
+      if let Err(reason) =
+        Target::parse(target).and_then(|card| crate::verdict_line::check(&card, &answer))
+      {
+        return Some(format!("the operator's words do not give this verdict: {reason}"));
+      }
+      self.require_older_commit(target, asked_at).await.err()
+    })
   }
 
   fn check_body(&self, target: &Value, body: &str) -> Result<(), String> {
@@ -232,8 +287,13 @@ impl DraftPlatform for GithubDraftPlatform {
 
 /// The factory the GitHub package registers under the platform name `github`.
 pub fn platform_factory() -> DraftPlatformFactory {
-  Arc::new(|context: &DraftContext| {
-    let platform = GithubDraftPlatform::from_context(context)?;
+  platform_factory_over(github_rest::API_BASE.to_string())
+}
+
+/// The factory whose sender calls `api_base`: production uses [`github_rest::API_BASE`], and the tests name a stub.
+pub(crate) fn platform_factory_over(api_base: String) -> DraftPlatformFactory {
+  Arc::new(move |context: &DraftContext| {
+    let platform = GithubDraftPlatform::from_context(context, &api_base)?;
     Ok(Arc::new(platform) as Arc<dyn DraftPlatform>)
   })
 }

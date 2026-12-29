@@ -1,11 +1,12 @@
 //! The draft routes: the internal one the CLI registers through, and the ones that send and withdraw a registered
-//! draft. The card's
-//! read route is mounted here from `view`.
+//! draft. The card's read route is mounted here from `view`.
 //!
 //! Each route reads the request and the caller, calls the shared registration or send path, and maps its error to a
 //! status. Registration validates the platform target and appends `draft_registered`. A send derives sendability from
-//! the log under the draft's lock. Operators may send any registered draft; sessions may send only bodies starting
-//! with the shared auto-reply prefix, to a target that the platform does not keep for the operator. It appends `draft_sent` or `draft_failed`; only an operator send wakes the session.
+//! the log under the draft's lock. Operators may send any registered draft. Sessions may send a draft that rests on the
+//! operator's own words (`asked_by`), or a body that starts with the shared auto-reply prefix to a target that the
+//! platform does not keep for the operator. It appends `draft_sent` or `draft_failed`; only an operator send wakes the
+//! session.
 
 use std::sync::Arc;
 
@@ -14,6 +15,7 @@ use axum::body::Body;
 use axum::extract::{FromRef, Path, State};
 use axum::http::{Request, StatusCode};
 use axum::response::Response;
+use charliebot_agents::backend_pool::BackendPool;
 use charliebot_cli_common::draft::{
   ASKED_PATH, READ_PATH, REGISTER_PATH, SEND_PATH, WITHDRAW_PATH,
 };
@@ -51,6 +53,7 @@ pub const ROUTE_PATTERNS: &[&str] =
 pub struct DraftsRouteState {
   features: Arc<FeatureContext>,
   dispatch: Arc<Dispatcher>,
+  pool: Arc<BackendPool>,
 }
 
 impl FromRef<DraftsRouteState> for Arc<FeatureContext> {
@@ -59,21 +62,23 @@ impl FromRef<DraftsRouteState> for Arc<FeatureContext> {
   }
 }
 
-impl FromRef<DraftsRouteState> for Arc<Dispatcher> {
-  fn from_ref(state: &DraftsRouteState) -> Self {
-    Arc::clone(&state.dispatch)
-  }
-}
-
 /// The draft routes over the feature context and the dispatcher.
-pub fn routes(features: &Arc<FeatureContext>, dispatch: &Arc<Dispatcher>) -> Router {
+pub fn routes(
+  features: &Arc<FeatureContext>,
+  dispatch: &Arc<Dispatcher>,
+  pool: &Arc<BackendPool>,
+) -> Router {
   Router::new()
     .route(REGISTER_PATH, post_only(register))
     .route(SEND_PATH, post_only(send))
     .route(ASKED_PATH, post_only(asked_route::route))
     .route(WITHDRAW_PATH, post_only(withdraw))
     .route(READ_PATH, get_only(view::route))
-    .with_state(DraftsRouteState { features: Arc::clone(features), dispatch: Arc::clone(dispatch) })
+    .with_state(DraftsRouteState {
+      features: Arc::clone(features),
+      dispatch: Arc::clone(dispatch),
+      pool: Arc::clone(pool),
+    })
 }
 
 /// The body of the register route. `target` is the platform's target object, and `replaces` names the draft the new one
@@ -138,7 +143,7 @@ struct SendBody {
 
 async fn send(
   State(features): State<Arc<FeatureContext>>,
-  State(dispatch): State<Arc<Dispatcher>>,
+  State(state): State<DraftsRouteState>,
   Path((session_id, draft_id)): Path<(String, String)>,
   request: Request<Body>,
 ) -> Response {
@@ -167,7 +172,7 @@ async fn send(
     },
   };
   let origin = Origin::Caller { caller: &caller, answers: answers.as_deref() };
-  match send_draft(&features, &dispatch, &session_id, &draft_id, origin).await {
+  match send_draft(&features, &state.dispatch, &state.pool, &session_id, &draft_id, origin).await {
     Ok(SendOutcome::Sent(sent)) => {
       responses::json(StatusCode::OK, &json!({(log::SENDER): sent.sender, (log::URL): sent.url}))
     }
@@ -238,7 +243,7 @@ pub(crate) mod tests {
   use charliebot_tasks::task_runtime::TaskRuntime;
 
   pub(crate) fn service(tasks: &TaskRuntime) -> Router {
-    routes(&tasks.features, &tasks.dispatch)
+    routes(&tasks.features, &tasks.dispatch, &tasks.pool)
   }
 
   pub(crate) fn register_request(
@@ -732,72 +737,6 @@ pub(crate) mod tests {
       assert_eq!(status, StatusCode::OK);
     }
     assert_eq!(platform.calls().len(), 3);
-  }
-
-  /// The operator's own decision: the auto-reply prefix, a copied session and a replacement give no agent a send.
-  #[tokio::test]
-  async fn only_the_operator_sends_a_decision_whatever_its_body_starts_with() {
-    let platform = SyntheticPlatform::scripted(Vec::new());
-    let (_home, features, tasks) = test_support::home(Arc::clone(&platform));
-    let session = test_support::create_session(&features, "draft-decision").await;
-    let decision = || json!({"channel": "C1", "decision": true});
-    let register = async |target: Value, body: &str, replaces: Option<&str>| {
-      let request = register_request(&session, target, body, replaces);
-      let (status, value) = answer(service(&tasks).oneshot(request).await.unwrap()).await;
-      assert_eq!(status, StatusCode::OK, "{value}");
-      value["draft_id"].as_str().unwrap().to_string()
-    };
-    let text = format!("{AI_AUTO_REPLY_PREFIX} looks right");
-    let comment = register(json!({"channel": "C1"}), &text, None).await;
-    let with_text = register(decision(), &text, Some(&comment)).await;
-    let without_text = register(decision(), "", None).await;
-    let copy = features.store.fork_session(&session, None, None).await.unwrap().id;
-    let runs = [
-      (&session, agent_authorization(&features, &session, "run-source").await),
-      (&copy, agent_authorization(&features, &copy, "run-copy").await),
-    ];
-
-    for draft_id in [&with_text, &without_text] {
-      for (named, _) in &runs {
-        for (_, authorization) in &runs {
-          let request = send_request(named, draft_id, Some(authorization));
-          let (status, value) = answer(service(&tasks).oneshot(request).await.unwrap()).await;
-          assert_eq!(status, StatusCode::FORBIDDEN, "{value}");
-        }
-      }
-    }
-    assert!(platform.calls().is_empty(), "no agent send reaches the platform");
-    assert!(
-      events(&features, &session).iter().all(|event| event["type"] != event_types::DRAFT_SENT)
-    );
-
-    let clicked =
-      service(&tasks).oneshot(send_request(&copy, &with_text, None)).await.unwrap().status();
-    assert_eq!(clicked, StatusCode::OK);
-    assert_eq!(platform.calls().len(), 1);
-  }
-
-  #[tokio::test]
-  async fn a_decision_cannot_rest_on_the_operators_words_in_chat() {
-    let (_home, features, tasks) = test_support::home(SyntheticPlatform::scripted(Vec::new()));
-    let session = test_support::create_session(&features, "draft-decision-asked").await;
-    let payload = json!({
-      "session_id": session, "platform": "synthetic",
-      "target": {"channel": "C1", "decision": true},
-      "body": format!("{AI_AUTO_REPLY_PREFIX} looks right"), "asked_by": 0,
-    });
-    let request = HttpRequest::post(REGISTER_PATH)
-      .header(header::CONTENT_TYPE, "application/json")
-      .body(Body::from(payload.to_string()))
-      .unwrap();
-    let (status, value) = answer(service(&tasks).oneshot(request).await.unwrap()).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(value["detail"].as_str().unwrap().contains("only the operator's click"), "{value}");
-    assert!(
-      events(&features, &session)
-        .iter()
-        .all(|event| event["type"] != event_types::DRAFT_REGISTERED)
-    );
   }
 
   #[tokio::test]

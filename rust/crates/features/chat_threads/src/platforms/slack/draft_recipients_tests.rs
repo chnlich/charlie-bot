@@ -19,7 +19,7 @@ use charliebot_core::config::CallClass;
 use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_services::child_env::AgentBaseEnvironment;
 use charliebot_services::{RuntimeHooks, StartupStop};
-use charliebot_tasks::cold_read_draft::draft_prompt_pair;
+use charliebot_tasks::cold_read_draft::{Request, draft_prompt_pair};
 use charliebot_tasks::cold_read_probe::text_probe_prompt;
 use serde_json::{Deserializer, Value, json};
 use tempfile::TempDir;
@@ -284,7 +284,12 @@ fn an_asked_message_is_sent_when_the_read_finds_the_words_ask_for_it() {
     ran.routes.last().map(String::as_str),
     Some("/api/sessions/synthetic-session/drafts/d1/send")
   );
-  assert!(ran.prompt.contains("say the build is green"), "{}", ran.prompt);
+  let words = asked_words();
+  let host = host_over(ran.home.path().to_path_buf(), String::new(), String::new());
+  let request = Some(Request::Message(&words));
+  let (_, questions) = draft_prompt_pair(&host.repo_root, &[], request).unwrap();
+  assert!(questions.contains("say the build is green") && questions.contains("#synthetic-room"));
+  assert_eq!(ran.prompt, text_probe_prompt(&host, AUTO_BODY, &questions).unwrap());
 }
 
 #[test]

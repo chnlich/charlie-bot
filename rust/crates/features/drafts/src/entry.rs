@@ -13,7 +13,10 @@ use crate::turn_contribution::DraftsTurnContribution;
 pub fn register(registry: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Result<(), HookError> {
   let router_tasks = tasks.clone();
   registry.router_patterns(
-    move |features| api::routes(features, &router_tasks.get().dispatch),
+    move |features| {
+      let tasks = router_tasks.get();
+      api::routes(features, &tasks.dispatch, &tasks.pool)
+    },
     api::ROUTE_PATTERNS,
   )?;
   registry.register_draft_ops(Arc::new(DraftsOps { tasks: tasks.clone() }))?;

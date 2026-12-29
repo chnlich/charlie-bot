@@ -12,6 +12,7 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::credentials::Credentials;
 use charliebot_core::hot_reload::HotReload;
 use charliebot_core::reply_to::ReplyTo;
+use charliebot_core::utc_datetime::UtcDateTime;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
@@ -139,10 +140,21 @@ pub trait DraftPlatform: Send + Sync {
   /// The target's one-line label for the draft card.
   fn target_label(&self, target: &Value) -> String;
 
-  /// Whether only the operator's click may send to `target`, whatever the body starts with. Such a draft is the
-  /// operator's own decision, so no agent and no automatic check may send it.
+  /// Whether a draft to `target` is the operator's own decision. It waits for the operator's click, or goes out on the
+  /// operator's own words that `asked_by` names, whatever the body starts with. No automatic check may send it.
   fn operator_only(&self, _target: &Value) -> bool {
     false
+  }
+
+  /// Why a draft to an [`operator_only`](Self::operator_only) target waits for the click although it rests on the
+  /// operator's own message of `asked_at`; `None` when it may go out. A platform that has such targets overrides this.
+  fn asked_hold<'a>(
+    &'a self,
+    _target: &'a Value,
+    _asked_at: UtcDateTime,
+    _reading: BoxFuture<'a, Result<String, String>>,
+  ) -> BoxFuture<'a, Option<String>> {
+    Box::pin(async { Some("the platform cannot check this decision".to_string()) })
   }
 
   /// Refuses a body that `target` cannot take. A platform that has a target without a text overrides this.
@@ -243,9 +255,10 @@ pub struct NewDraft {
 
 /// Who asks for a send, and so what the send path checks before the platform send.
 pub enum Origin<'a> {
-  /// An operator or an agent asks through the send route. An agent may send only a body that starts with the shared
-  /// auto-reply prefix, to a target that is not [`DraftPlatform::operator_only`]. A draft that stores `asked_by` rests on that message of the operator. For any other, the
-  /// platform's [`DraftPlatform::check_answer`] decides the send with `answers`.
+  /// An operator or an agent asks through the send route. An agent may send a draft that stores `asked_by`, which rests
+  /// on that message of the operator. Any other draft needs a body that starts with the shared auto-reply prefix and a
+  /// target that is not [`DraftPlatform::operator_only`], and the platform's [`DraftPlatform::check_answer`] decides
+  /// the send with `answers`.
   Caller { caller: &'a CallerIdentity, answers: Option<&'a str> },
   /// The program starts the send of a draft that has a `reply_to`. The check decides whether the draft goes out.
   Automatic(&'a dyn AutomaticSendCheck),

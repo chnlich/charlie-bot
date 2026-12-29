@@ -2,8 +2,10 @@
 //! program starts, the platform send, and the record of its outcome.
 //!
 //! The send route and the program's automatic send both run through [`send_draft`]. A target that the platform keeps for
-//! the operator goes out on the operator's click alone. A caller's send checks that the caller may send the body. An automatic send checks, through the [`AutomaticSendCheck`] the program passes in, that
-//! the draft still belongs out. Only a send that the program starts can carry that check.
+//! the operator waits for the operator's click, or goes out on the operator's own words that `asked_by` names. A
+//! caller's send checks that the caller may send the body. An automatic send checks, through the
+//! [`AutomaticSendCheck`] the program passes in, that the draft still belongs out. Only a send that the program starts
+//! can carry that check.
 
 use std::sync::Arc;
 
@@ -33,6 +35,7 @@ use crate::page_close;
 pub async fn send_draft(
   features: &Arc<FeatureContext>,
   dispatch: &Arc<Dispatcher>,
+  pool: &Arc<charliebot_agents::backend_pool::BackendPool>,
   session_id: &str,
   draft_id: &str,
   origin: Origin<'_>,
@@ -62,21 +65,23 @@ pub async fn send_draft(
     }
   };
   let platform = platform(features, &draft.platform)?;
+  let operator_only = platform.operator_only(&draft.target);
   let clicked = matches!(&origin, Origin::Caller { caller, .. } if caller.is_operator());
-  if !clicked && platform.operator_only(&draft.target) {
+  let on_words = matches!(&origin, Origin::Caller { .. }) && draft.asked_by.is_some();
+  if operator_only && !clicked && !on_words {
     return Err(DraftError::NotPermitted(user_step_refusal(&format!(
       "sending a {}",
       platform.target_label(&draft.target)
     ))));
   }
-  // Held through the post, so that two drafts of one body to one place cannot both go out.
+  // Held through the post, so that two drafts of one body to one place, or of one decision, cannot both go out.
   let mut place_guard = None;
   let (verdict, wake) = match origin {
     Origin::Caller { caller, answers } => {
       if caller.is_operator() {
         (Verdict::Send, true)
       } else {
-        if !draft.body.starts_with(AI_AUTO_REPLY_PREFIX) {
+        if !operator_only && !draft.body.starts_with(AI_AUTO_REPLY_PREFIX) {
           return Err(DraftError::NotPermitted(user_step_refusal(&format!(
             "sending a draft whose body does not start with {AI_AUTO_REPLY_PREFIX}"
           ))));
@@ -87,12 +92,29 @@ pub async fn send_draft(
               "only session {session_id} may send a draft that rests on its operator's message"
             )));
           }
-          asked::operator_message(features, session_id, asked_by)?;
-          place_guard = Some(lock::acquire(session_id, &asked::place_key(&draft)).await);
-          match asked::sent_before(features, session_id, &draft)? {
-            Some(reason) => (Verdict::Hold(reason), false),
-            None => (Verdict::Send, false),
-          }
+          let asked_at = asked::operator_message(features, session_id, asked_by)?;
+          let key = asked::once_key(&draft, operator_only);
+          place_guard = Some(lock::acquire(session_id, &key).await);
+          let hold = match asked::sent_before(features, session_id, &draft, operator_only)? {
+            None if operator_only => match asked_at {
+              Some(asked_at) => {
+                let replaces = events
+                  .iter()
+                  .find(|event| log::text(event, log::DRAFT_ID) == draft_id)
+                  .map(|event| log::text(event, log::REPLACES))
+                  .filter(|id| !id.is_empty());
+                let messages =
+                  asked::conversation(features, session_id, asked_by, replaces, Some(draft_id))
+                    .await?;
+                let read =
+                  crate::decision::read(features, pool, &draft.body, json!({"messages": messages}));
+                platform.asked_hold(&draft.target, asked_at, Box::pin(read)).await
+              }
+              None => Some("the time of the operator's message cannot be read".to_string()),
+            },
+            sent => sent,
+          };
+          (hold.map_or(Verdict::Send, Verdict::Hold), false)
         } else {
           match platform.check_answer(&draft.target, answers).await.map_err(DraftError::Invalid)? {
             AnswerVerdict::Send => (Verdict::Send, false),
@@ -381,7 +403,15 @@ mod tests {
     }
 
     async fn send(&self, origin: Origin<'_>) -> Result<SendOutcome, DraftError> {
-      send_draft(&self.features, &self.tasks.dispatch, &self.session, &self.id, origin).await
+      send_draft(
+        &self.features,
+        &self.tasks.dispatch,
+        &self.tasks.pool,
+        &self.session,
+        &self.id,
+        origin,
+      )
+      .await
     }
 
     async fn send_checked(&self, verdict: Verdict) -> Result<SendOutcome, DraftError> {

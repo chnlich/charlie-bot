@@ -214,8 +214,8 @@ pub const CLONE_START: &str = "clone_start";
 /// The agent registered a message or publication. Its card carries the full body, and the operator approves it unless
 /// its body starts with `[AI auto reply]`.
 pub const DRAFT_REGISTERED: &str = "draft_registered";
-/// A send went out, by the operator's click or by an agent's `[AI auto reply]` send. Only the operator's send wakes the
-/// session that registered the draft.
+/// A send went out, by the operator's click, by an agent's `[AI auto reply]` send, or by an agent's send of a review
+/// verdict that the operator's own words give. Only the operator's click wakes the session that registered the draft.
 pub const DRAFT_SENT: &str = "draft_sent";
 /// A send failed. `outcome` reads `rejected` or `unknown`. The auto-reply handler sends again a draft that it registered
 /// and that is still unsent, within its send window; no other path sends a failed draft again by itself.

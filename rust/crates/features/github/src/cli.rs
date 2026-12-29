@@ -1,10 +1,11 @@
 //! The `github` verbs: `draft` registers a pull request, a comment or a review verdict in the operator's name.
 //!
 //! The command validates the target and reads the body before anything is sent, so an unparseable target registers
-//! nothing. The body's cold read runs before the card registers. A body starting with `[AI auto reply]` is sent after
+//! nothing. The server reads a verdict on the operator's words at send time. A body starting with `[AI auto reply]` is sent after
 //! registration, unless it registers at its third submission after two held reads; other bodies wait for the operator's
-//! click. A verdict waits for the click whatever its text starts with, and an approval needs no text. The server sends
-//! the body from the operator's own GitHub account.
+//! click. A verdict waits for the click whatever its text starts with, or is sent on the operator's own words that
+//! `--asked-by` names, when the cold read finds this verdict in them. An approval needs no text. The server sends the
+//! body from the operator's own GitHub account.
 
 use std::ffi::OsString;
 
@@ -19,8 +20,12 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::target::{Target, Verdict};
 
-/// Why a verdict whose text starts with the auto-reply prefix is not sent by this command.
-const VERDICT_HOLD_REASON: &str = "a review verdict goes out only on the operator's click";
+/// Why a verdict whose text starts with the auto-reply prefix, and that names no words of the operator, is not sent by
+/// this command.
+const VERDICT_HOLD_REASON: &str = concat!(
+  "a review verdict waits for the operator's click, ",
+  "or goes out on their own words that --asked-by EVENT names"
+);
 
 #[derive(Parser)]
 #[command(name = "github", about = "CharlieBot GitHub verbs")]
@@ -32,7 +37,7 @@ struct GithubCli {
 #[derive(Subcommand)]
 enum GithubCommand {
   /// A pull request, comment or review verdict in the operator's name; `[AI auto reply]` sends a comment without a
-  /// click unless its cold read held it, and only the operator's click sends a verdict
+  /// click unless its cold read held it, and `--asked-by` sends a verdict that the operator gave in the chat
   Draft(DraftCommand),
   /// Add a pull request link to the places this session listens to; `--move` takes it from the session that holds it
   Listen(ListenArgs),
@@ -64,7 +69,8 @@ struct DraftArgs {
   /// Pull-request or issue number for a comment, or pull-request number for a verdict
   #[arg(long, value_name = "N")]
   number: Option<u64>,
-  /// The operator's verdict on the pull request, sent only by their click and only while --commit is still its head
+  /// The operator's verdict on the pull request. It waits for their click, or goes out on their own words that
+  /// `--asked-by` names, and only while --commit is still the head
   #[arg(long, value_name = "VERDICT", requires = "number", requires = "commit")]
   review: Option<Verdict>,
   /// Full id of the commit that was read, for a verdict
@@ -73,6 +79,11 @@ struct DraftArgs {
   /// File holding the body, or - to read stdin; `--review approve` may leave it out
   #[arg(long, required_unless_present = "review")]
   file: Option<String>,
+  /// The number of this session's event (`charliebot session dialog --from user` prints it) in which the operator gave
+  /// this verdict. It is sent without a click when the cold read finds the verdict in those words and the commit is
+  /// older than them
+  #[arg(long, value_name = "EVENT", requires = "review")]
+  asked_by: Option<u64>,
   /// Draft id this one replaces, whose card loses its button
   #[arg(long, value_name = "DRAFT_ID")]
   replaces: Option<String>,
@@ -93,16 +104,21 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
   }
 }
 
-/// The GitHub draft registration. The body's cold read runs before the card registers.
+/// The GitHub draft registration. The server reads a verdict on the operator's words at send time.
 fn draft(args: &DraftArgs, host: &LazyHost) -> Result<(), CliExit> {
   let (target, body) = prepare_draft(args)?;
-  let operator_only = target.operator_only().then_some(VERDICT_HOLD_REASON);
+  let decision = target.operator_only().then_some(VERDICT_HOLD_REASON);
   cold_read_draft_card::register_draft(
     host,
     "github",
     target.to_value(),
     body,
-    DraftRefs { replaces: args.replaces.as_deref(), operator_only, ..DraftRefs::default() },
+    DraftRefs {
+      replaces: args.replaces.as_deref(),
+      answers: None,
+      asked_by: args.asked_by,
+      decision,
+    },
     |_| Ok(Vec::new()),
   )
 }
@@ -162,6 +178,7 @@ mod tests {
       review: None,
       commit: None,
       file: None,
+      asked_by: None,
       replaces: None,
     }
   }
@@ -244,6 +261,7 @@ mod tests {
     assert!(parsed(&["--review", "approve"]).is_err());
     assert!(parsed(&["--commit", COMMIT, "--file", "-"]).is_err());
     assert!(parsed(&[]).is_err());
+    assert!(parsed(&["--file", "-", "--asked-by", "4"]).is_err());
   }
 
   #[test]

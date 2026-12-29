@@ -1,11 +1,12 @@
 //! A draft that the operator asked for in the chat of its session: which message counts as the operator's own, the
-//! messages around it for the cold read, and the refusal to send one body to one place twice.
+//! messages around it for the cold read, and the refusal to send one body to one place, or one decision, twice.
 
 use charliebot_agents::one_shot::assistant_text;
 use charliebot_core::event_types;
 use charliebot_services::FeatureContext;
 use charliebot_services::draft::RegisteredDraft;
 use charliebot_store::control_events::{ACTOR_FIELD, ACTOR_USER, SOURCE_SESSION_ID_FIELD};
+use charliebot_store::metadata::UtcDateTime;
 use serde_json::Value;
 
 use crate::asked_message::{MESSAGE_CHARS, Message};
@@ -50,14 +51,17 @@ fn refusal(session_id: &str, event: u64) -> DraftError {
   ))
 }
 
-/// Refuses an `event` that is not the operator's own message in `session_id`.
+/// The time of `event`, or `None` when the log holds no readable one. Refuses an event that is not the operator's own
+/// message in `session_id`.
 pub fn operator_message(
   features: &FeatureContext,
   session_id: &str,
   event: u64,
-) -> Result<(), DraftError> {
+) -> Result<Option<UtcDateTime>, DraftError> {
   let (events, named) = named_event(features, session_id, event)?;
-  operator_words(&events[named], session_id).map(|_| ()).ok_or_else(|| refusal(session_id, event))
+  let named = &events[named];
+  operator_words(named, session_id).ok_or_else(|| refusal(session_id, event))?;
+  Ok(UtcDateTime::parse(log::value_text(named, "timestamp")).ok())
 }
 
 /// The named message of the operator and up to [`AROUND`] messages on each side of it, in log order. Directly before
@@ -68,10 +72,11 @@ pub async fn conversation(
   session_id: &str,
   event: u64,
   replaces: Option<&str>,
+  current: Option<&str>,
 ) -> Result<Vec<Message>, DraftError> {
   let (events, named) = named_event(features, session_id, event)?;
-  let (mut messages, at) =
-    conversation_of(&events, session_id, named).ok_or_else(|| refusal(session_id, event))?;
+  let (mut messages, at) = conversation_of(&events, session_id, named, current)
+    .ok_or_else(|| refusal(session_id, event))?;
   let words = &messages[at].text;
   let seen =
     asked_seen::messages(&events[..named], &events[named], words, session_id, replaces).await;
@@ -105,6 +110,7 @@ fn conversation_of(
   events: &[Value],
   session_id: &str,
   named: usize,
+  current: Option<&str>,
 ) -> Option<(Vec<Message>, usize)> {
   let mut messages = Vec::new();
   let mut at = 0;
@@ -131,6 +137,9 @@ fn conversation_of(
         | event_types::FEISHU_REPLY,
       ) => ("session", content()),
       Some(event_types::DRAFT_REGISTERED) => {
+        if current == Some(log::value_text(event, log::DRAFT_ID)) {
+          continue;
+        }
         ("draft card", log::value_text(event, log::BODY).to_string())
       }
       _ => continue,
@@ -144,35 +153,43 @@ fn conversation_of(
   Some((messages.split_off(first), at - first))
 }
 
-// Slack opens the same group conversation in any recipient order.
+// Slack opens the same group conversation in any recipient order, and GitHub reads a repository name in any letter case.
 fn destination(target: &Value) -> Value {
   let mut place = target.clone();
   if let Some(users) = place.get_mut("users").and_then(Value::as_array_mut) {
     users.sort_unstable_by(|a, b| a.as_str().cmp(&b.as_str()));
   }
+  if let Some(Value::String(repo)) = place.get_mut("repo") {
+    repo.make_ascii_lowercase();
+  }
   place
 }
 
-/// The lock key of one body to one place.
-pub fn place_key(draft: &RegisteredDraft) -> String {
-  format!("{}:{}:{}", draft.platform, destination(&draft.target), draft.sha256)
+/// What goes out once on the operator's words, which is also its lock key: one body to one place, or, for a target that
+/// is the operator's own decision (`operator_only`), that decision with any body.
+pub fn once_key(draft: &RegisteredDraft, operator_only: bool) -> String {
+  key_of(&draft.platform, &draft.target, (!operator_only).then_some(draft.sha256.as_str()))
 }
 
-/// Why `draft` must not go out again: a draft of the same body to the same place was sent, or may have been.
+fn key_of(platform: &str, target: &Value, sha256: Option<&str>) -> String {
+  format!("{platform}:{}:{}", destination(target), sha256.unwrap_or("any body"))
+}
+
+/// Why `draft` must not go out again: a draft with the same [`once_key`] was sent, or may have been.
 pub fn sent_before(
   features: &FeatureContext,
   session_id: &str,
   draft: &RegisteredDraft,
+  operator_only: bool,
 ) -> Result<Option<String>, DraftError> {
   let events = events(features, session_id)?;
-  let place = destination(&draft.target);
+  let key = once_key(draft, operator_only);
   let same: Vec<&str> = events
     .iter()
     .filter(|event| {
+      let sha256 = (!operator_only).then(|| log::value_text(event, log::SHA256));
       log::value_text(event, "type") == event_types::DRAFT_REGISTERED
-        && log::value_text(event, log::PLATFORM) == draft.platform
-        && destination(&event[log::TARGET]) == place
-        && log::value_text(event, log::SHA256) == draft.sha256
+        && key_of(log::value_text(event, log::PLATFORM), &event[log::TARGET], sha256) == key
     })
     .map(|event| log::value_text(event, log::DRAFT_ID))
     .collect();
@@ -184,5 +201,6 @@ pub fn sent_before(
         _ => false,
       }
   });
-  Ok(out.then(|| "the same text was already sent to this place, or may have been".to_string()))
+  let same = if operator_only { "this decision was" } else { "the same text was" };
+  Ok(out.then(|| format!("{same} already sent to this place, or may have been")))
 }

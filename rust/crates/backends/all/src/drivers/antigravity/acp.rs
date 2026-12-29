@@ -6,7 +6,7 @@
 use charliebot_agents::acp::codec::{AcpDialect, DialectOutput};
 use charliebot_agents::event_builders::make_error_event;
 use charliebot_agents::provider_refusal::bare_answer_refusal;
-use charliebot_services::acp_update::update_kind;
+use charliebot_services::acp_update::{AGENT_MESSAGE_CHUNK, chunk_text, update_kind};
 use charliebot_services::acp_usage::Usage;
 use serde_json::Value;
 
@@ -15,10 +15,10 @@ pub struct AntigravityDialect;
 
 impl AcpDialect for AntigravityDialect {
   fn update(&mut self, update: &Value) -> Option<DialectOutput> {
-    if update_kind(update) != Some("agent_message_chunk") {
+    if update_kind(update) != Some(AGENT_MESSAGE_CHUNK) {
       return None;
     }
-    let text = update.pointer("/content/text").and_then(Value::as_str)?;
+    let text = chunk_text(update)?;
     let trimmed = text.trim();
     if !trimmed.starts_with('⚠') || bare_answer_refusal(trimmed).is_none() {
       return None;

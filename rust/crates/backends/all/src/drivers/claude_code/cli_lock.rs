@@ -242,7 +242,10 @@ fn read_owner(owner: &Path) -> anyhow::Result<Option<String>> {
 /// The owner record the CLI writes for the process `pid` whose start time is `proc_start`. Its domain fields name this
 /// host's pid namespace. `parentPid` is the parent of the process that writes the record.
 pub(super) fn owner_record(pid: u32, proc_start: &str) -> anyhow::Result<String> {
-  let host = fs::read_to_string("/proc/sys/kernel/hostname").context("reading the hostname")?;
+  let host = charliebot_core::hostname::os_name()
+    .context("reading the hostname")?
+    .into_string()
+    .map_err(|name| anyhow::anyhow!("the hostname is not UTF-8: {name:?}"))?;
   let namespace = pid_namespace()?;
   let born_ms = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs_f64() * 1000.0;
   Ok(
@@ -250,7 +253,7 @@ pub(super) fn owner_record(pid: u32, proc_start: &str) -> anyhow::Result<String>
       "pid": pid,
       "procStart": proc_start,
       "pidDomain": pid_domain()?,
-      "pidSpace": format!("{}#{namespace}", host.trim()),
+      "pidSpace": format!("{host}#{namespace}"),
       "lockBirthtimeMs": born_ms,
       "legacyLockBirthtimeMs": born_ms,
       "parentPid": std::os::unix::process::parent_id(),

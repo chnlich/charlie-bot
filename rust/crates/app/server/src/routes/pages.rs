@@ -892,11 +892,12 @@ fn page_response(body: Bytes, compressed: Option<PageCompressed>, status: Status
 }
 
 fn hostname() -> Result<String, Failure> {
-  nix::unistd::gethostname().map_err(|error| failure("OSError", error))?.into_string().map_err(
-    |name| {
+  charliebot_core::hostname::os_name()
+    .map_err(|error| failure("OSError", error))?
+    .into_string()
+    .map_err(|name| {
       failure("UnicodeDecodeError", format!("host name is not UTF-8: {}", name.to_string_lossy()))
-    },
-  )
+    })
 }
 
 fn failure(kind: &str, detail: impl ToString) -> Failure {

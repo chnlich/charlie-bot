@@ -5,11 +5,12 @@
 
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use charliebot_core::ssh;
 use tokio::process::Command;
 
 use super::decision::SourceKind;
+use super::fixed_text::Unread;
 use super::job_access::{LogAccess, directories, log};
 use super::job_ids::{MAX_JOB_IDS, job_ids};
 use super::job_parse::{JobStatus, parse_log_open, parse_status};
@@ -26,6 +27,8 @@ const SSH_TIMEOUT: Duration = Duration::from_secs(30);
 /// The exit status that ssh gives when its own connection fails, as opposed to the remote
 /// command's.
 const SSH_FAILED: i32 = 255;
+/// The exit status of `timeout` when it ends the remote open at its limit.
+const TIMED_OUT: i32 = 124;
 /// The most items of one log stream the writer reads. The earliest lines go first.
 const MAX_LOG_ITEMS: usize = 8;
 const NANOS_PER_SECOND: i128 = 1_000_000_000;
@@ -50,9 +53,35 @@ pub struct JobSource {
   ssh: String,
 }
 
-/// One remote command's outcome: whether it exited zero, and what it wrote.
+/// What the job source gives for one burst.
+#[derive(Default)]
+pub struct JobMaterial {
+  pub items: Vec<Item>,
+  /// The jobs that a failed read left unread, each id once.
+  pub unread: Vec<(String, Unread)>,
+}
+
+impl JobMaterial {
+  /// Records what of job `id` was not read. A job with no status read on one host stays that way.
+  fn note_unread(&mut self, id: &str, unread: Unread) {
+    match self.unread.iter_mut().find(|(job, _)| job == id) {
+      Some((_, held)) if unread == Unread::StatusAndLog => *held = unread,
+      Some(_) => {}
+      None => self.unread.push((id.to_string(), unread)),
+    }
+  }
+}
+
+/// One reading of a job on one host: the items it gave, and the read that failed, if one did.
+struct Reading {
+  items: Vec<Item>,
+  failed: Option<(Unread, anyhow::Error)>,
+}
+
+/// One remote command's outcome: how it exited, and what it wrote.
 struct Remote {
   success: bool,
+  code: Option<i32>,
   stdout: String,
   stderr: String,
 }
@@ -67,12 +96,16 @@ impl JobSource {
   }
 
   /// The job material for the jobs `text` names, read at `time`: each host's status of a job, and
-  /// each log that every user can read. Each item is dated `as_of`. Empty when no host is
-  /// configured, when the burst names no job, when no host knows a job, or when a read fails. A
-  /// failed read is logged with its host and error, and the burst then gets no job material at all.
-  pub async fn material(&self, text: &str, time: JobTime, as_of: SlackTs) -> Vec<Item> {
+  /// each log that every user can read. Each item is dated `as_of`. No item when no host is
+  /// configured, when the burst names no job or when no host knows a job.
+  ///
+  /// A failed read of a job is read again, once in the whole burst, so that a dead host cannot use
+  /// up the time in which a reply may go out. A read that stays failed is in `unread`. When it is a
+  /// status read, or when a status answer is refused, the burst gets no job item at all.
+  pub async fn material(&self, text: &str, time: JobTime, as_of: SlackTs) -> JobMaterial {
+    let mut material = JobMaterial::default();
     if self.hosts.is_empty() {
-      return Vec::new();
+      return material;
     }
     let ids = job_ids(text);
     if ids.len() > MAX_JOB_IDS {
@@ -87,48 +120,89 @@ impl JobSource {
       JobTime::Live => None,
       JobTime::Backfill(ts) => Some(i128::from(ts.as_micros()) * 1_000),
     };
-    let mut items = Vec::new();
+    let mut second_read_left = true;
     for id in ids.iter().take(MAX_JOB_IDS) {
       for host in &self.hosts {
-        match self.lookup(host, id, cutoff_ns, as_of).await {
-          Ok(found) => items.extend(found),
+        let mut reading = self.lookup(host, id, cutoff_ns, as_of).await;
+        if let Ok(Reading { items, failed: Some((unread, error)) }) = &reading
+          && second_read_left
+        {
+          second_read_left = false;
+          read_failed(host, id, error, false);
+          let again = self.lookup(host, id, cutoff_ns, as_of).await;
+          match &again {
+            Ok(Reading { failed: Some((_, error)), .. }) => read_failed(host, id, error, true),
+            Ok(_) => {}
+            // A refused answer ends the burst's job items below, and the first failure stands.
+            Err(_) => material.note_unread(id, *unread),
+          }
+          // A status that the first reading gave stays when the second one fails on the status.
+          let status_lost = !items.is_empty()
+            && matches!(&again, Ok(Reading { failed: Some((Unread::StatusAndLog, _)), .. }));
+          if !status_lost {
+            reading = again;
+          }
+        } else if let Ok(Reading { failed: Some((_, error)), .. }) = &reading {
+          read_failed(host, id, error, false);
+        }
+        match reading {
+          Ok(Reading { items, failed }) => {
+            if let Some((unread, _)) = failed {
+              material.note_unread(id, unread);
+              if unread == Unread::StatusAndLog {
+                material.items.clear();
+                return material;
+              }
+            }
+            material.items.extend(items);
+          }
           Err(error) => {
             tracing::warn!(
-              event = "slack_auto_reply_job_read_failed",
+              event = "slack_auto_reply_job_status_refused",
               host = %host,
               job = %id,
               error = %format!("{error:#}"),
-              "a job read failed, so the burst goes to the operator"
+              "a job status answer is refused, so the burst gets no job item"
             );
-            return Vec::new();
+            material.items.clear();
+            return material;
           }
         }
       }
     }
-    items
+    material
   }
 
-  /// The job material one host gives for job `id`, dated `as_of`. `cutoff_ns` is the message's time
-  /// for a backfill, None when live.
+  /// One reading of job `id` on one host, its items dated `as_of`. `cutoff_ns` is the message's
+  /// time for a backfill, None when live. An error is a status answer that cannot be read.
   async fn lookup(
     &self,
     host: &str,
     id: &str,
     cutoff_ns: Option<i128>,
     as_of: SlackTs,
-  ) -> Result<Vec<Item>> {
-    let answer = self.run(host, &status_command(id)).await?;
-    if !answer.success {
-      bail!("the status command exited non-zero: {}", answer.stderr.trim());
-    }
+  ) -> Result<Reading> {
+    let mut reading = Reading { items: Vec::new(), failed: None };
+    let answer = match self.run(host, &status_command(id)).await {
+      Ok(answer) if answer.success => answer,
+      Ok(answer) => {
+        let error = anyhow!("the status command exited non-zero: {}", answer.stderr.trim());
+        reading.failed = Some((Unread::StatusAndLog, error));
+        return Ok(reading);
+      }
+      Err(error) => {
+        reading.failed = Some((Unread::StatusAndLog, error));
+        return Ok(reading);
+      }
+    };
     let status = parse_status(&answer.stdout, id)?;
     let Some(job) = status.status else {
-      return Ok(Vec::new());
+      return Ok(reading);
     };
     if cutoff_ns.is_some_and(|cutoff| !ended_before(&job, cutoff)) {
-      return Ok(Vec::new());
+      return Ok(reading);
     }
-    let mut items = vec![status_item(host, id, &job, as_of)];
+    reading.items.push(status_item(host, id, &job, as_of));
     let mut read: Vec<String> = Vec::new();
     for (stream, path) in [("stdout", status.stdout_path), ("stderr", status.stderr_path)] {
       let Some(path) = path else {
@@ -138,16 +212,22 @@ impl JobSource {
       if read.contains(&path) {
         continue;
       }
-      if let Some(text) = self.log_tail(host, id, stream, &path, cutoff_ns).await? {
-        items.extend(log_items(host, id, stream, &text, as_of));
+      match self.log_tail(host, id, stream, &path, cutoff_ns).await {
+        Ok(Some(text)) => reading.items.extend(log_items(host, id, stream, &text, as_of)),
+        Ok(None) => {}
+        Err(error) => {
+          reading.failed = Some((Unread::Log, error));
+          break;
+        }
       }
       read.push(path);
     }
-    Ok(items)
+    Ok(reading)
   }
 
-  /// The last lines of one log stream, when every user can read the log. None otherwise: the
-  /// refusal or the unreadable answer is logged with its reason, and the status may still be used.
+  /// The last lines of one log stream, when every user can read the log. None when the log is
+  /// refused: the refusal or the unreadable answer is logged with its reason. An error is a failed
+  /// read: ssh, the directory commands or the open's time limit.
   async fn log_tail(
     &self,
     host: &str,
@@ -172,7 +252,7 @@ impl JobSource {
     let mode = self.run(host, &directory_mode_command(&dirs)).await?;
     let list = self.run(host, &directory_access_command(&dirs)).await?;
     if !mode.success || !list.success {
-      return Ok(no_log(host, id, stream, "the directory mode or access list command failed"));
+      bail!("the directory mode or access list command failed");
     }
     match directories(&mode.stdout, &list.stdout, &dirs) {
       Ok(None) => {}
@@ -182,6 +262,9 @@ impl JobSource {
     // The one open holds the log on a descriptor, and every check of the log below reads that
     // descriptor. The open answers only when the descriptor's real path is the checked one.
     let opened = self.run(host, &open_command(real)).await?;
+    if opened.code == Some(TIMED_OUT) {
+      bail!("the log open did not end within its limit");
+    }
     if !opened.success {
       return Ok(no_log(host, id, stream, "the log open did not finish or was refused"));
     }
@@ -213,7 +296,7 @@ impl JobSource {
   }
 
   /// Runs one fixed remote command on `host` over ssh, without a prompt and within `SSH_TIMEOUT`.
-  /// An ssh failure, such as no connection or a program that does not start, is an error. A
+  /// An ssh failure, such as no connection, a signal or a program that does not start, is an error. A
   /// non-zero exit of the remote command is in the result.
   async fn run(&self, host: &str, remote: &str) -> Result<Remote> {
     // The arguments after the program name: ssh's options, the host and the remote command.
@@ -224,11 +307,13 @@ impl JobSource {
       .with_context(|| format!("ssh to {host} did not finish within {}s", SSH_TIMEOUT.as_secs()))?
       .with_context(|| format!("start {}", self.ssh))?;
     let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    if output.status.code() == Some(SSH_FAILED) {
-      bail!("ssh to {host} failed: {}", stderr.trim());
+    let code = output.status.code();
+    if code.is_none_or(|code| code == SSH_FAILED) {
+      bail!("ssh to {host} failed ({}): {}", output.status, stderr.trim());
     }
     Ok(Remote {
       success: output.status.success(),
+      code,
       stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
       stderr,
     })
@@ -251,6 +336,18 @@ fn ended_before(job: &JobStatus, cutoff_ns: i128) -> bool {
 /// `ns` ends at least `CLOCK_MARGIN_NS` before the message.
 fn settled_before(ns: i128, cutoff_ns: i128) -> bool {
   second_end(ns) + CLOCK_MARGIN_NS <= cutoff_ns
+}
+
+/// Logs one failed read of a job. `second_read` says that it was the burst's one second read.
+fn read_failed(host: &str, id: &str, error: &anyhow::Error, second_read: bool) {
+  tracing::warn!(
+    event = "slack_auto_reply_job_read_failed",
+    host = %host,
+    job = %id,
+    error = %format!("{error:#}"),
+    second_read,
+    "a job read failed"
+  );
 }
 
 /// Logs why one log stream is left out, and returns None for it.

@@ -15,6 +15,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
+use charliebot_shell_harness::write_executable;
 use tempfile::{Builder, TempDir};
 
 const SSH: &str = r##"#!/bin/sh
@@ -27,6 +28,20 @@ printf '%s\t%s\n' "$host" "$remote" >> "$root/calls.log"
 if [ ! -d "$root/$host" ]; then
   echo "ssh: Could not resolve hostname $host" >&2
   exit 255
+fi
+# A read that the host is set to fail ends with the given status, as often as set.
+case "$remote" in
+  "{ date"*) read=status ;;
+  "timeout "*) read=open ;;
+  *) read=other ;;
+esac
+fail="$root/$host/fail-$read"
+if [ -f "$fail" ]; then
+  read -r left code < "$fail"
+  if [ "$left" -gt 0 ]; then
+    echo "$((left - 1)) $code" > "$fail"
+    exit "$code"
+  fi
 fi
 HOST_DIR="$root/$host" TZ=UTC PATH="$root/bin:$PATH" sh -c "$remote" > "$root/last.out"
 status=$?
@@ -115,10 +130,10 @@ impl FakeCluster {
     set_mode(root.path(), 0o755);
     let bin = root.path().join("bin");
     fs::create_dir(&bin).expect("a bin directory");
-    write_script(&root.path().join("ssh"), SSH);
-    write_script(&bin.join("sacct"), SACCT);
-    write_script(&bin.join("scontrol"), SCONTROL);
-    write_script(&bin.join("getfacl"), GETFACL);
+    write_executable(&root.path().join("ssh"), SSH);
+    write_executable(&bin.join("sacct"), SACCT);
+    write_executable(&bin.join("scontrol"), SCONTROL);
+    write_executable(&bin.join("getfacl"), GETFACL);
     FakeCluster { root }
   }
 
@@ -157,6 +172,13 @@ impl FakeCluster {
   pub fn path(&self, name: &str) -> PathBuf {
     self.root.path().join(name)
   }
+}
+
+/// A remote command that a fake host can be set to fail.
+#[derive(Clone, Copy)]
+pub enum FakeRead {
+  Status,
+  LogOpen,
 }
 
 /// One host of a fake cluster: the fixtures its stubs read.
@@ -203,6 +225,15 @@ impl FakeHost {
     fs::write(self.dir.join("race"), log.as_os_str().as_bytes()).expect("a race fixture");
     fs::write(self.dir.join("race-target"), target.as_os_str().as_bytes())
       .expect("a race target fixture");
+  }
+
+  /// Makes the next `times` runs of `read` end with exit status `code` before the remote command.
+  pub fn fail_reads(&self, read: FakeRead, times: u32, code: i32) {
+    let name = match read {
+      FakeRead::Status => "fail-status",
+      FakeRead::LogOpen => "fail-open",
+    };
+    fs::write(self.dir.join(name), format!("{times} {code}\n")).expect("a failure fixture");
   }
 
   /// Writes a log of this host under `logs/`, readable by other users and last changed at the
@@ -265,9 +296,4 @@ pub fn set_mtime(path: &Path, secs: u64) {
     .expect("open for the mtime")
     .set_modified(UNIX_EPOCH + Duration::from_secs(secs))
     .expect("set the mtime");
-}
-
-fn write_script(path: &Path, body: &str) {
-  fs::write(path, body).expect("a stub script");
-  set_mode(path, 0o755);
 }

@@ -21,9 +21,9 @@ use super::{
   scripted_host, serve_github, serve_slack, sources_world, writer_call,
 };
 use crate::platforms::slack::auto_reply::decision::{Decision, Kind, SourceKind};
-use crate::platforms::slack::auto_reply::fixed_text::{self, Language};
+use crate::platforms::slack::auto_reply::fixed_text::{self, Language, Unread};
 use crate::platforms::slack::auto_reply::job_fake::{
-  FakeCluster, FakeHost, forged_header_file, set_mode, set_mtime,
+  FakeCluster, FakeHost, FakeRead, forged_header_file, set_mode, set_mtime,
 };
 use crate::platforms::slack::auto_reply::message::MessageRef;
 use crate::platforms::slack::auto_reply::pipeline::Timing;
@@ -802,4 +802,89 @@ async fn a_message_from_a_guest_or_in_a_channel_shared_with_another_company_star
     assert!(matches!(decision.kind, Kind::External), "{name}");
     assert!(cluster.calls().is_none(), "{name}: no ssh process starts");
   }
+}
+
+/// The reply of an answer that says job `JOB` was left `unread`, with the burst left to the operator.
+fn unread_reply(answer: &str, unread: Unread) -> String {
+  let sentence = fixed_text::job_unread(Language::English, JOB, unread);
+  let rest = fixed_text::rest_over(Language::English, OPERATOR_NAME);
+  fixed_text::marked(&format!("{answer}\n{sentence}\n{rest}"), OPERATOR_NAME)
+}
+
+fn status_reads(cluster: &FakeCluster) -> usize {
+  remote_calls(cluster).lines().filter(|line| line.contains("sacct -a -j")).count()
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_log_read_that_fails_once_is_read_again_and_the_reply_says_nothing_of_it() {
+  const ANSWER: &str = "Job 1234567 completed.";
+  let cluster = FakeCluster::in_shared_tmp();
+  let host = cluster.host(CLUSTER_A);
+  finished_job(&host, JOB, ENDED_BEFORE, &log_text(CLUSTER_A));
+  host.fail_reads(FakeRead::LogOpen, 1, 255);
+  let script = job_script(LOG_MARK, ANSWER);
+  let (decision, calls) =
+    decide_job_burst(&job_question(JOB), script, &[CLUSTER_A], &cluster.ssh()).await;
+
+  assert!(matches!(decision.kind, Kind::Answer), "{:?}", decision.skip_reason);
+  assert_eq!(decision.reply, Some(fixed_text::marked(ANSWER, OPERATOR_NAME)));
+  assert!(writer_call(&calls).prompt.contains(LOG_MARK));
+  assert_eq!(status_reads(&cluster), 2);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_log_read_that_fails_twice_keeps_the_status_and_the_reply_says_the_log_was_not_read() {
+  const ANSWER: &str = "Job 1234567 completed.";
+  // Exit 124 is the remote open ending at its time limit.
+  for code in [255, 124] {
+    let cluster = FakeCluster::in_shared_tmp();
+    let host = cluster.host(CLUSTER_A);
+    finished_job(&host, JOB, ENDED_BEFORE, &log_text(CLUSTER_A));
+    host.fail_reads(FakeRead::LogOpen, 9, code);
+    let script = job_script(STATUS_MARK, ANSWER);
+    let (decision, calls) =
+      decide_job_burst(&job_question(JOB), script, &[CLUSTER_A], &cluster.ssh()).await;
+
+    assert!(matches!(decision.kind, Kind::NeedsOperator), "{code}");
+    assert_eq!(decision.reply, Some(unread_reply(ANSWER, Unread::Log)), "{code}");
+    assert_eq!(items_of_kind(&material_of(&calls), "job_status").len(), 1, "{code}");
+    assert_absent(&calls, LOG_MARK);
+    assert_eq!(status_reads(&cluster), 2, "{code}: one second read");
+  }
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_status_read_that_fails_twice_gives_no_job_fact_and_the_reply_says_so() {
+  let cluster = FakeCluster::in_shared_tmp();
+  let host = cluster.host(CLUSTER_A);
+  finished_job(&host, JOB, ENDED_BEFORE, &log_text(CLUSTER_A));
+  host.fail_reads(FakeRead::Status, 9, 1);
+  let script = public_script();
+  let (decision, calls) =
+    decide_job_burst(&job_question(JOB), script, &[CLUSTER_A], &cluster.ssh()).await;
+
+  assert!(matches!(decision.kind, Kind::NeedsOperator));
+  let answer = "The release notes are in the test wiki.";
+  assert_eq!(decision.reply, Some(unread_reply(answer, Unread::StatusAndLog)));
+  assert_no_job_facts(&decision, &calls);
+  assert_eq!(status_reads(&cluster), 2);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_log_refused_by_its_access_rule_is_not_read_again_and_adds_no_sentence() {
+  const ANSWER: &str = "Job 1234567 completed.";
+  let cluster = FakeCluster::in_shared_tmp();
+  let host = cluster.host(CLUSTER_A);
+  let log = finished_job(&host, JOB, ENDED_BEFORE, &log_text(CLUSTER_A));
+  set_mode(&log, 0o600);
+  let script = job_script(STATUS_MARK, ANSWER);
+  let (decision, _) =
+    decide_job_burst(&job_question(JOB), script, &[CLUSTER_A], &cluster.ssh()).await;
+
+  assert_eq!(decision.reply, Some(fixed_text::marked(ANSWER, OPERATOR_NAME)));
+  assert_eq!(status_reads(&cluster), 1);
 }

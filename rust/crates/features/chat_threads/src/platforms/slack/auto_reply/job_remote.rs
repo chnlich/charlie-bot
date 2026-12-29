@@ -166,12 +166,13 @@ fn quoted_words(words: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
-  use std::fs::{self, Permissions};
-  use std::os::unix::fs::{PermissionsExt, symlink};
+  use std::fs;
+  use std::os::unix::fs::symlink;
   use std::path::Path;
   use std::process::Command;
   use std::time::{Duration, Instant};
 
+  use charliebot_shell_harness::write_executable;
   use tempfile::TempDir;
 
   use super::{
@@ -270,8 +271,7 @@ mod tests {
   fn bin_without_access_lists() -> TempDir {
     let bin = tempfile::tempdir().expect("a scratch bin");
     let getfacl = bin.path().join("getfacl");
-    fs::write(&getfacl, "#!/bin/sh\nexit 0\n").expect("a getfacl stub");
-    fs::set_permissions(&getfacl, Permissions::from_mode(0o755)).expect("an executable stub");
+    write_executable(&getfacl, "#!/bin/sh\nexit 0\n");
     bin
   }
 
@@ -368,8 +368,7 @@ mod tests {
       let fixture = bin.path().join(format!("{name}.out"));
       fs::write(&fixture, answer).expect("an answer fixture");
       let stub = bin.path().join(name);
-      fs::write(&stub, format!("#!/bin/sh\ncat '{}'\n", fixture.display())).expect("a stub");
-      fs::set_permissions(&stub, Permissions::from_mode(0o755)).expect("an executable stub");
+      write_executable(&stub, format!("#!/bin/sh\ncat '{}'\n", fixture.display()));
     }
     let (code, stdout, _) = run_locally(&status_command(id), bin.path());
     assert_eq!(code, Some(0), "{stdout:?}");

@@ -43,6 +43,25 @@ pub fn rest_over(language: Language, operator: &str) -> String {
   }
 }
 
+/// What a failed read of a job left unread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unread {
+  Log,
+  StatusAndLog,
+}
+
+/// The sentence that says what of job `id` was not read.
+pub fn job_unread(language: Language, id: &str, unread: Unread) -> String {
+  match (language, unread) {
+    (Language::Chinese, Unread::Log) => format!("任务 {id} 的日志这次没有读到。"),
+    (Language::Chinese, Unread::StatusAndLog) => format!("任务 {id} 的状态和日志这次没有读到。"),
+    (Language::English, Unread::Log) => format!("I could not read the log of job {id} this time."),
+    (Language::English, Unread::StatusAndLog) => {
+      format!("I could not read the status or the log of job {id} this time.")
+    }
+  }
+}
+
 /// The sentence that says the answer is being looked up and will follow in the same place.
 pub fn checking(language: Language) -> &'static str {
   match language {
@@ -80,7 +99,9 @@ fn is_kana_or_hangul(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-  use super::{Language, checking, hand_over, is_ai_reply, language_of, marked, rest_over};
+  use super::{
+    Language, Unread, checking, hand_over, is_ai_reply, job_unread, language_of, marked, rest_over,
+  };
 
   #[test]
   fn a_message_is_chinese_only_with_han_and_no_kana_or_hangul() {
@@ -101,6 +122,19 @@ mod tests {
     assert_eq!(
       rest_over(Language::Chinese, "Op Test"),
       "其余的需要 Op Test 处理，我已经转给 Op Test 了。"
+    );
+    assert_eq!(job_unread(Language::Chinese, "17", Unread::Log), "任务 17 的日志这次没有读到。");
+    assert_eq!(
+      job_unread(Language::Chinese, "17", Unread::StatusAndLog),
+      "任务 17 的状态和日志这次没有读到。"
+    );
+    assert_eq!(
+      job_unread(Language::English, "17", Unread::Log),
+      "I could not read the log of job 17 this time."
+    );
+    assert_eq!(
+      job_unread(Language::English, "17", Unread::StatusAndLog),
+      "I could not read the status or the log of job 17 this time."
     );
     assert_eq!(checking(Language::Chinese), "我在查，查到了会在这里回复。");
     assert_eq!(checking(Language::English), "I am looking into it and will post the answer here.");

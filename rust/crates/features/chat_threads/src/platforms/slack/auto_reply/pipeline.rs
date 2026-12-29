@@ -28,12 +28,12 @@ use super::burst_read::{self, Burst};
 use super::calls::{self, Choice, ModelKind, OperatorName, Refused, Verdict};
 use super::citations::{self, Names};
 use super::decision::{Decision, Kind, SkipReason, Source, SourceKind};
-use super::fixed_text::{self, Language};
+use super::fixed_text::{self, Language, Unread};
 use super::found_files::FoundFiles;
 use super::github::{
   GITHUB_API_BASE, GithubReader, Hit, README, RepoFile, Repository, linked_issues, owner,
 };
-use super::job_source::{JobSource, JobTime};
+use super::job_source::{JobMaterial, JobSource, JobTime};
 use super::material::{self, Item, Material, Newer, Rendered};
 use super::message::{self, MessageRef};
 use super::passages;
@@ -308,13 +308,13 @@ impl<'a> Pipeline<'a> {
     // A message that needs a job's status or log reads the job source first, and the job items
     // join the other sources. With no job item, the other sources still answer, and the record
     // keeps `job_info_missing`.
-    let job_items = if classified.needs_job_info {
+    let jobs = if classified.needs_job_info {
       self.jobs.material(&burst_text, timing.job_time(burst.last.ts), as_of).await
     } else {
-      Vec::new()
+      JobMaterial::default()
     };
-    let job_info_missing = classified.needs_job_info && job_items.is_empty();
-    for item in job_items {
+    let job_info_missing = classified.needs_job_info && jobs.items.is_empty();
+    for item in jobs.items {
       material.admit(item);
     }
 
@@ -333,17 +333,20 @@ impl<'a> Pipeline<'a> {
       self.admit_issues(&mut material, &lookup).await?;
       self.admit_links(&mut material, &lookup, &burst_text).await?;
     }
-    let decision = self.answer(&burst_text, language, &material, &names, started).await?;
+    let decision =
+      self.answer(&burst_text, language, &material, &jobs.unread, &names, started).await?;
     Ok(Decision { job_info_missing, ..decision })
   }
 
   /// The decision on a message whose sources are read: the writer's reply when it rests on a source
-  /// and the checker passes it, and the hand-over otherwise.
+  /// and the checker passes it, and the hand-over otherwise. A reply that goes out says which jobs
+  /// of `unread` it could not read, and then the burst also waits for the operator.
   async fn answer(
     &self,
     message: &str,
     language: Language,
     material: &Material,
+    unread: &[(String, Unread)],
     names: &Names,
     started: Instant,
   ) -> Result<Decision> {
@@ -381,14 +384,16 @@ impl<'a> Pipeline<'a> {
       newer_source_kinds: newer,
       elapsed: started.elapsed(),
     };
-    if !left_for_operator {
+    if !left_for_operator && unread.is_empty() {
       return Ok(answered);
     }
     // The answered part goes out, and the burst still waits for the operator.
-    let rest = fixed_text::rest_over(language, &self.operator_name);
+    let mut lines = vec![reply];
+    lines.extend(unread.iter().map(|(job, what)| fixed_text::job_unread(language, job, *what)));
+    lines.push(fixed_text::rest_over(language, &self.operator_name));
     Ok(Decision {
       kind: Kind::NeedsOperator,
-      reply: Some(self.marked(&format!("{reply}\n{rest}"))),
+      reply: Some(self.marked(&lines.join("\n"))),
       skip_reason: Some(SkipReason::NeedsOperator),
       ..answered
     })

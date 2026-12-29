@@ -82,7 +82,8 @@
 #   - exit 3, the new version did not go live: scripts/release.sh or scripts/switch-server.sh exit status 1, 2 or
 #     3 (the two refusals and the install failures that may clear, above, excepted), a caller refusal, or a commit in
 #     live..target with a message line that starts `Rollback-step: ` (the refusal names the commit and the required
-#     step);
+#     step). A change that needs no step carries no such line; a step text that begins with the word `none`, in any
+#     letter case, counts as no step, and the log names its commit once per target;
 #   - exit 4, missing switch log, unexpected failure while the target serves, or a recorded run died during the
 #     switch (switch-server.sh exit 4). Its readback, scripts/switch/readback.sh, proves every recorded run was
 #     taken over before it exits 0. Exit 5 is also 4: the new release serves and a check failed. A switch of an
@@ -362,7 +363,7 @@ read_failed() {
 # green or not.
 select_target() {
   TARGET=""; WHY=""; READ_FAIL=""; FATAL=""
-  ROLLBACK=""
+  ROLLBACK="" NONE_STEPS=""
   local live green sha commits paths messages excluded
   local -A EXCLUDED=()
   if [ "$DRY_RUN" = 0 ]; then
@@ -406,12 +407,20 @@ select_target() {
     # The whole body, not git's trailers: a squash merge puts more paragraphs after the step.
     messages=$(git -C "$RUNTIME" log --format='%x01%H%n%B' "$live..$sha") \
       || { read_failed "git log Rollback-step"; return; }
-    ROLLBACK=$(awk '
+    # Two lines: the commits whose step is the word `none`, then the newest real step.
+    { read -r NONE_STEPS; IFS= read -r ROLLBACK; } <<< "$(awk '
+      function end_step(    text) {
+        text = tolower(substr(step, length(commit) + 2))
+        sub(/^[ \t]+/, "", text)
+        if (text !~ /^none([^a-z0-9_]|$)/) { if (!real) real = step }
+        else if (!seen[commit]++) none = none " " commit
+        step = ""
+      }
       step && /^[ \t]+[^ \t]/ { sub(/^[ \t]+/, " "); step = step $0; next }  # a wrapped step
-      step { exit }
+      step { end_step() }
       /^\001/ { commit = substr($0, 2) }
       /^Rollback-step: / { step = commit " " substr($0, 16) }
-      END { if (step) print step }' <<< "$messages")
+      END { if (step) end_step(); print substr(none, 2); print real }' <<< "$messages")"
     TARGET=$sha
     return
   done <<< "$commits"
@@ -795,6 +804,8 @@ PENDING=""
 PENDING_MS=0
 LOOPS_BEFORE=""
 LAST_NOTE=""
+# The targets whose passed-over `none` steps the log already names.
+declare -A NONE_SAID=()
 # note TEXT: says TEXT when it differs from the previous note.
 note() {
   [ "$1" = "$LAST_NOTE" ] || say "$1"
@@ -888,6 +899,10 @@ while :; do
     note "waiting: $WHY"
     pause "$POLL_S"
     continue
+  fi
+  if [ -n "$NONE_STEPS" ] && [ -z "${NONE_SAID[$TARGET]:-}" ]; then
+    say "target $TARGET: passed over the Rollback-step \`none\` of $NONE_STEPS"
+    NONE_SAID[$TARGET]=1
   fi
   [ -z "$ROLLBACK" ] || finish 3 "cannot switch to $TARGET: Rollback-step $ROLLBACK"
   # Planned waits come before the busy check, so their time never counts as a busy hold.

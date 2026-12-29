@@ -759,6 +759,55 @@ fn rollback_step_on_an_intermediate_commit_refuses_the_switch() {
 
 #[ignore = "integration"]
 #[test]
+fn a_rollback_step_of_none_does_not_stop_the_switch() {
+  // The recorded message of e4716da8e7, on one line and wrapped, and `none` in another letter case.
+  for step in [
+    "none beyond a server start, which recomputes the stored page snapshot.",
+    "none beyond a server start, which\n  recomputes the stored page snapshot.",
+    "None.",
+  ] {
+    let mut world = World::new();
+    let commit =
+      world.land_green(&format!("feat(x): curves\n\nRollback-step: {step}"), "rust/a.rs");
+    let follower = world.start("f", &[]);
+    follower.says(PASSED);
+    follower.terminate();
+    let output = follower.output_at_end();
+    assert_eq!(world.switches(), [format!("rust {commit}")], "{step}: {output}");
+    let named = format!("passed over the Rollback-step `none` of {commit}");
+    assert_eq!(output.matches(&named).count(), 1, "{step}: {output}");
+  }
+}
+
+#[ignore = "integration"]
+#[test]
+fn a_real_step_beside_a_none_step_still_refuses_the_switch() {
+  const NONE: &str = "fix(x): a\n\nRollback-step: none";
+  const REAL: &str = "fix(x): b\n\nRollback-step: restore records";
+  // Older then newer, and both lines in one message.
+  let both = "fix(x): c\n\nRollback-step: none\nRollback-step: restore records";
+  let nonempty = "fix(x): d\n\nRollback-step: nonempty table: run X";
+  for (messages, real, step) in [
+    (vec![NONE, REAL], 1, "restore records"),
+    (vec![REAL, NONE], 0, "restore records"),
+    (vec![both], 0, "restore records"),
+    (vec![nonempty], 0, "nonempty table: run X"),
+  ] {
+    let mut world = World::new();
+    let commits: Vec<String> = messages
+      .iter()
+      .enumerate()
+      .map(|(i, message)| world.land_green(message, &format!("rust/{i}.rs")))
+      .collect();
+    let (code, last) = world.start("f", &[]).end();
+    assert_eq!(code, 3, "{messages:?}: {last}");
+    assert!(last.contains(&format!("Rollback-step {} {step}", commits[real])), "{last}");
+    assert!(world.switches().is_empty());
+  }
+}
+
+#[ignore = "integration"]
+#[test]
 fn exclude_from_skips_the_commit_and_every_commit_that_holds_it() {
   let mut world = World::new();
   let oldest = world.land_green("fix(x): one", "rust/a.rs");

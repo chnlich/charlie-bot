@@ -281,6 +281,10 @@ document.addEventListener('DOMContentLoaded', () => {
       } else if (!bars && atLeast(i)) {
         tip.append(html('br'), html('span', `At least ${money(floor[i])} at the lowest rate`));
       }
+      if (key === 'usd' && range.converted && range.converted[i] > 0) {
+        const mark = range.converted_at_least[i] ? '\u2265' : '';
+        tip.append(html('br'), html('span', `${mark}${money(range.converted[i])} of it converted, not paid`));
+      }
       tip.hidden = false;
       if (bars) {
         lit.setAttribute('x', x(i) - slot / 2);

@@ -33,12 +33,12 @@ use crate::curves_view;
 use crate::first_screen::{self, FirstScreen};
 use crate::ledger::{LedgerRow, UsageLedger, default_ledger_path};
 use crate::list_usd::{Listed, Unlisted, WindowUsd};
-use crate::model_name::canonical_model;
 use crate::page_memo::{PageInputs, PageMemo, exception};
 use crate::page_rows::{self, PageRow, compact, group_thousands};
 use crate::page_snapshot::{self, SnapshotSource};
 use crate::run_fields::CHARLIE_BOT_SOURCE;
 use crate::usd::{self, UsdWeeks};
+use charliebot_core::model_name::canonical_model;
 
 const TEMPLATE: &str = "token_usage.html";
 

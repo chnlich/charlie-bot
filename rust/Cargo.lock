@@ -883,6 +883,7 @@ version = "0.1.0"
 dependencies = [
  "aho-corasick",
  "base64 0.22.1",
+ "caseless",
  "charliebot-core",
  "charliebot-shell-harness",
  "fancy-regex",
@@ -1663,7 +1664,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
- "caseless",
  "charliebot-agents",
  "charliebot-backends",
  "charliebot-compat",

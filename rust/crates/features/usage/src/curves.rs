@@ -1,11 +1,11 @@
 //! The usage page's two charts: total tokens and list-price USD per time bucket, over the last 24 hours and 7 days by
 //! hour, and per calendar day, week and month, all ending at the ledger's last capture. `list_usd::price_page` feeds
-//! every counted row to the `Builder`, so the charts count and price rows as the page's windows do. A model that the
-//! page's cost rule leaves out (no list price, or input that is not split) is out of the cost of the buckets that hold
-//! such a row, and only of those. A row the page lists apart adds its lowest price that fits to a sum of its own beside
-//! the exact cost.
+//! every counted row to the `Builder`, so the charts count and price rows as the page's windows do. A model with no
+//! list price, or no rate for a kind of token it used, is out of the cost of the buckets that hold such a row, and only
+//! of those. A row the page lists apart, and a row whose input is not split, adds its lowest price that fits to a sum of
+//! its own beside the exact cost. Each bucket also says how much of its cost is free or self-hosted use.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
 use jiff::civil::Date;
@@ -14,9 +14,10 @@ use jiff::{Span, Timestamp};
 use serde::{Deserialize, Serialize};
 
 use charliebot_core::instance_zone::zone;
+use charliebot_core::list_price;
+use charliebot_core::model_name::{canonical_model, model_leaf};
 
 use crate::calendar::Week;
-use crate::model_name::{canonical_model, model_leaf};
 use crate::record_id::{self, MASTER_PREFIX};
 
 pub(crate) const HOUR_SECONDS: i64 = 3600;
@@ -45,8 +46,13 @@ pub(crate) struct Point {
   pub tokens: i64,
   pub output: i64,
   pub usd: f64,
-  /// The rows the page lists apart, each at the lowest price that fits. It is beside `usd`, not part of it.
+  /// The rows the page lists apart or whose input is not split, each at the lowest price that fits. It is beside `usd`,
+  /// not part of it.
   pub floor: f64,
+  /// The part of `usd` and `floor` that is free or self-hosted use.
+  pub converted: f64,
+  /// The part of `converted` that is in `floor`.
+  pub converted_floor: f64,
 }
 
 /// What one reason leaves out of a range's cost.
@@ -76,8 +82,10 @@ pub(crate) struct Curve {
   pub points: Vec<Option<Point>>,
   /// Left out of the cost for want of a list price.
   pub no_price: LeftOut,
-  /// Left out of the cost because the input is not split.
-  pub unsplit: LeftOut,
+  /// Left out of the cost because a priced model has no rate for a kind of token, by that kind.
+  pub no_rate: BTreeMap<String, LeftOut>,
+  /// The models whose free or self-hosted use is in the cost.
+  pub converted_models: BTreeSet<String>,
   /// The rows in the points' `floor`.
   pub listed_rows: i64,
   /// The tokens of rows that hold a whole run, which sit in the bucket of the run's one stamp.
@@ -94,12 +102,13 @@ pub(crate) struct Curves {
   pub first_capture: Option<i64>,
 }
 
-/// What a counted row adds to the cost: its figure, its lowest price that fits because the page lists it apart, or no price
-/// at all.
+/// What a counted row adds to the cost: its figure, its lowest price that fits, or nothing for want of a list price or
+/// of the rate for one kind of token.
 pub(crate) enum Cost {
   Usd(f64),
   Listed(f64),
   NoPrice,
+  NoRate(&'static str),
 }
 
 /// The fields of a counted row that a chart reads.
@@ -109,7 +118,6 @@ pub(crate) struct CurveRow<'a> {
   pub ts: &'a str,
   pub tokens: i64,
   pub output: i64,
-  pub unsplit: bool,
 }
 
 /// One model's figures in one fine bucket.
@@ -118,9 +126,11 @@ struct Cell {
   tokens: i64,
   usd: f64,
   floor: f64,
+  converted: f64,
+  converted_floor: f64,
   listed_rows: i64,
   no_price: bool,
-  unsplit: bool,
+  no_rate: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -132,6 +142,8 @@ struct Bucket {
 
 struct Model {
   name: String,
+  /// The name of the spelling whose use is converted, when one is.
+  converted_name: Option<String>,
   cells: Vec<Cell>,
 }
 
@@ -170,18 +182,32 @@ impl Fine {
     }
     let model = self.models.entry(key).or_insert_with(|| Model {
       name: model_leaf(row.model).to_string(),
+      converted_name: None,
       cells: vec![Cell::default(); count],
     });
     let cell = &mut model.cells[bucket];
     cell.tokens += row.tokens;
-    cell.unsplit |= row.unsplit;
+    let converted = list_price::is_converted(row.model);
+    if converted && model.converted_name.is_none() {
+      model.converted_name = Some(model_leaf(row.model).to_string());
+    }
     match cost {
-      Cost::Usd(usd) => cell.usd += usd,
+      Cost::Usd(usd) => {
+        cell.usd += usd;
+        if converted {
+          cell.converted += usd;
+        }
+      }
       Cost::Listed(usd) => {
         cell.floor += usd;
         cell.listed_rows += 1;
+        if converted {
+          cell.converted += usd;
+          cell.converted_floor += usd;
+        }
       }
       Cost::NoPrice => cell.no_price = true,
+      Cost::NoRate(kind) => cell.no_rate = Some(kind),
     }
   }
 
@@ -199,7 +225,8 @@ impl Fine {
       points: Vec::with_capacity(edges.len() - 1),
       edges: Vec::new(),
       no_price: LeftOut::default(),
-      unsplit: LeftOut::default(),
+      no_rate: BTreeMap::new(),
+      converted_models: BTreeSet::new(),
       listed_rows: 0,
       whole_tokens: 0,
     };
@@ -217,17 +244,26 @@ impl Fine {
           sum.tokens += cell.tokens;
           sum.usd += cell.usd;
           sum.floor += cell.floor;
+          sum.converted += cell.converted;
+          sum.converted_floor += cell.converted_floor;
           sum.listed_rows += cell.listed_rows;
           sum.no_price |= cell.no_price;
-          sum.unsplit |= cell.unsplit;
+          sum.no_rate = sum.no_rate.or(cell.no_rate);
         }
         if sum.no_price {
           curve.no_price.add(index, &model.name, sum.tokens);
-        } else if sum.unsplit {
-          curve.unsplit.add(index, &model.name, sum.tokens);
+        } else if let Some(kind) = sum.no_rate {
+          curve.no_rate.entry(kind.to_string()).or_default().add(index, &model.name, sum.tokens);
         } else {
           point.usd += sum.usd;
           point.floor += sum.floor;
+          point.converted += sum.converted;
+          point.converted_floor += sum.converted_floor;
+          if sum.converted > 0.0
+            && let Some(name) = &model.converted_name
+          {
+            curve.converted_models.insert(name.clone());
+          }
           curve.listed_rows += sum.listed_rows;
         }
       }
@@ -394,7 +430,6 @@ mod tests {
         ts: &ts,
         tokens: 1,
         output: 1,
-        unsplit: false,
       };
       builder.add(&row, &Cost::Usd(1.0));
     }
@@ -439,13 +474,12 @@ mod tests {
     }
   }
 
-  /// A ledger of one-token, one-dollar rows, each `(ts, model, unsplit)`.
-  fn built(capture: &str, rows: &[(&str, &str, bool)]) -> Curves {
+  /// A ledger of one-token, one-dollar rows, each `(ts, model)`.
+  fn built(capture: &str, rows: &[(&str, &str)]) -> Curves {
     charliebot_core::instance_zone::install("America/Los_Angeles");
     let mut builder = Builder::ending(at(capture)).expect("the ranges");
-    for (ts, model, unsplit) in rows {
-      let row =
-        CurveRow { record_id: "claude:row", model, ts, tokens: 1, output: 1, unsplit: *unsplit };
+    for (ts, model) in rows {
+      let row = CurveRow { record_id: "claude:row", model, ts, tokens: 1, output: 1 };
       builder.add(&row, &Cost::Usd(1.0));
     }
     builder.finish().expect("the curves")
@@ -457,52 +491,22 @@ mod tests {
   }
 
   #[test]
-  fn a_row_of_unsplit_input_takes_its_model_out_of_its_own_bucket_only() {
-    let curves = built(
-      "2026-10-20T19:00:00Z",
-      &[
-        ("2026-08-10T12:00:00", "claude-opus-5", false),
-        ("2026-09-10T12:00:00", "claude-opus-5", true),
-        ("2026-09-11T12:00:00", "claude-opus-5", false),
-        ("2026-09-11T12:00:00", "claude-sonnet-5", false),
-        ("2026-10-10T12:00:00", "claude-opus-5", false),
-      ],
-    );
-    let [.., daily, _, monthly] = &curves.ranges[..] else { panic!("five ranges") };
-    let usd =
-      |curve: &Curve| curve.points.iter().flatten().map(|point| point.usd).collect::<Vec<_>>();
-    assert_eq!(usd(monthly), [1.0, 1.0, 1.0]);
-    assert_eq!(known(monthly), [1, 3, 1]);
-    assert_eq!(monthly.unsplit.buckets, [10]);
-    assert_eq!(monthly.unsplit.models.values().sum::<i64>(), 2);
-    // By day, only 09-10 itself lacks the model, and that day is before the 30 the chart reaches.
-    assert_eq!(daily.unsplit.buckets, Vec::<usize>::new());
-    assert_eq!(usd(daily).iter().sum::<f64>(), 1.0);
-  }
-
-  #[test]
   fn a_listed_row_adds_to_its_own_sum_and_reads_at_least_from_one_hundredth() {
     charliebot_core::instance_zone::install("America/Los_Angeles");
     let mut builder = Builder::ending(at("2026-10-20T19:00:00Z")).expect("the ranges");
-    let mut add = |ts: &str, unsplit: bool, cost: Cost| {
-      let row = CurveRow {
-        record_id: "claude:row",
-        model: "claude-opus-5",
-        ts,
-        tokens: 1,
-        output: 1,
-        unsplit,
-      };
+    let mut add = |ts: &str, cost: Cost| {
+      let row =
+        CurveRow { record_id: "claude:row", model: "claude-opus-5", ts, tokens: 1, output: 1 };
       builder.add(&row, &cost);
     };
-    // A month of listed rows only, one whose unsplit row takes the model out, one under a hundredth, and a part month.
-    add("2026-07-10T12:00:00", false, Cost::Listed(5.0));
-    add("2026-08-10T12:00:00", true, Cost::Usd(0.0));
-    add("2026-08-11T12:00:00", false, Cost::Listed(7.0));
-    add("2026-09-10T12:00:00", false, Cost::Usd(1000.0));
-    add("2026-09-11T12:00:00", false, Cost::Listed(1.0));
-    add("2026-10-10T12:00:00", false, Cost::Usd(3.0));
-    add("2026-10-11T12:00:00", false, Cost::Listed(1.0));
+    // A month of listed rows only, one that a missing rate takes the model out of, one under a hundredth, and a part month.
+    add("2026-07-10T12:00:00", Cost::Listed(5.0));
+    add("2026-08-10T12:00:00", Cost::NoRate("cache write"));
+    add("2026-08-11T12:00:00", Cost::Listed(7.0));
+    add("2026-09-10T12:00:00", Cost::Usd(1000.0));
+    add("2026-09-11T12:00:00", Cost::Listed(1.0));
+    add("2026-10-10T12:00:00", Cost::Usd(3.0));
+    add("2026-10-11T12:00:00", Cost::Listed(1.0));
     let curves = builder.finish().expect("the curves");
     let monthly = &curves.ranges[4];
     let parts =
@@ -523,10 +527,7 @@ mod tests {
     // 2027-02-01 is a Monday; the records begin on Wednesday 2026-12-09.
     let curves = built(
       "2027-02-01T08:00:00Z",
-      &[
-        ("2026-12-09T20:00:00", "claude-opus-5", false),
-        ("2027-01-31T20:00:00", "claude-opus-5", false),
-      ],
+      &[("2026-12-09T20:00:00", "claude-opus-5"), ("2027-01-31T20:00:00", "claude-opus-5")],
     );
     let [.., daily, weekly, monthly] = &curves.ranges[..] else { panic!("five ranges") };
     assert_eq!(known(monthly), [1, 1, 0]);
@@ -541,7 +542,7 @@ mod tests {
 
   #[test]
   fn a_ledger_of_one_day_draws_one_bar_per_choice() {
-    let curves = built("2026-10-20T19:00:00Z", &[("2026-10-20T17:00:00", "claude-opus-5", false)]);
+    let curves = built("2026-10-20T19:00:00Z", &[("2026-10-20T17:00:00", "claude-opus-5")]);
     let context = crate::curves_view::context(&curves).expect("the context builds");
     for (range, curve) in curves.ranges.iter().enumerate().skip(2) {
       assert_eq!(known(curve), [1]);

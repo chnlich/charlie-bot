@@ -13,6 +13,8 @@
 
 use std::fmt::{self, Display, Formatter};
 
+use crate::model_name::canonical_model;
+
 /// One model's standard rates, USD per million tokens.
 #[derive(Debug)]
 pub struct ListPrice {
@@ -184,18 +186,35 @@ pub fn usd_of(model: &str, tokens: TokenCounts) -> Result<f64, PriceError> {
   }
 }
 
-/// The row of `model`, matched on its lower-case name or a known ledger alias.
+/// The row of `model`, matched on the name the usage page groups it by ([`canonical_model`]) or a known ledger alias.
 pub fn lookup(model: &str) -> Option<&'static ListPrice> {
-  let lowered = model.to_lowercase();
+  let folded = canonical_model(model);
   let name =
-    ALIASES.iter().find(|(alias, _)| *alias == lowered).map_or(lowered.as_str(), |(_, name)| *name);
+    ALIASES.iter().find(|(alias, _)| *alias == folded).map_or(folded.as_str(), |(_, name)| *name);
   LIST_PRICES.iter().find(|price| price.model == name)
 }
 
-/// The whole table and its aliases as text. Two builds that give the same text price every request alike under the same
-/// pricing code, so a caller that keeps priced figures can tell when a rate moved.
+/// Whether the use that the ledger records under `model` was free or ran on self-hosted weights. It counts at the public
+/// price of the same model, and the usage charts say how much of their cost it is.
+pub fn is_converted(model: &str) -> bool {
+  SELF_HOSTED.contains(&model) || model.ends_with("-free")
+}
+
+/// The ledger spellings of self-hosted models. The case decides: a self-hosted model goes by the name of its weights,
+/// and `glm-5.3-flash` in lower case is the vendor's paid API.
+const SELF_HOSTED: &[&str] = &[
+  "DeepSeek-V4-Flash-0731",
+  "GLM-5.2-NVFP4",
+  "GLM-5.3-Flash",
+  "zai-org/GLM-5.3-Flash",
+  "Kimi-K3",
+  "moonshotai/Kimi-K3",
+];
+
+/// The whole table, its aliases and the converted spellings as text. Two builds that give the same text price every
+/// request alike under the same pricing code, so a caller that keeps priced figures can tell when a rate moved.
 pub fn table_text() -> String {
-  format!("{LIST_PRICES:?}{ALIASES:?}")
+  format!("{LIST_PRICES:?}{ALIASES:?}{SELF_HOSTED:?}")
 }
 
 /// The model names the price table lists, in table order. A tool that needs the names the ledger owns reads them here.
@@ -218,6 +237,9 @@ const ALIASES: &[(&str, &str)] = &[
   ("gemini-3.8-flash-high", "gemini-3.8-flash"),
   ("deepseek-v4-1-flash-1017-max", "deepseek-flash"),
   ("deepseek-v4.1-flash", "deepseek-flash"),
+  ("deepseek-v4.1-flash-free", "deepseek-flash"),
+  ("glm-5.2-nvfp4", "glm-5.2"),
+  ("glm-5.3-flash-free", "glm-5.3-flash"),
   ("swe-2-flash-high", "swe-2-flash-medium"),
   ("swe-2-flash-max", "swe-2-flash-medium"),
 ];
@@ -488,6 +510,31 @@ static LIST_PRICES: &[ListPrice] = &[
     source_url: DEEPSEEK,
     read_on: READ_ON,
   },
+  // DeepSeek V4 Flash 0731 cost this flat rate until 2026-08-16 16:00 UTC, and about two thirds of its use lies before
+  // that. From then on the peak rates were 0.44 uncached input, 0.014 cache read and 1.32 output
+  // (https://web.archive.org/web/20260824171826/https://api-docs.deepseek.com/quick_start/pricing/).
+  ListPrice {
+    model: "deepseek-v4-flash-0731",
+    input: 0.14,
+    cache_read: 0.0028,
+    cache_write: None,
+    cache_write_1h: None,
+    output: 0.28,
+    long_prompt: None,
+    source_url: "https://web.archive.org/web/20260803104702/https://api-docs.deepseek.com/quick_start/pricing/",
+    read_on: "2026-12-29",
+  },
+  ListPrice {
+    model: "glm-5.2",
+    input: 1.40,
+    cache_read: 0.26,
+    cache_write: None,
+    cache_write_1h: None,
+    output: 4.40,
+    long_prompt: None,
+    source_url: ZHIPU,
+    read_on: "2026-12-29",
+  },
   ListPrice {
     model: "glm-5.3",
     input: 1.40,
@@ -522,6 +569,17 @@ static LIST_PRICES: &[ListPrice] = &[
     long_prompt: None,
     source_url: KIMI,
     read_on: LAST_READ_ON,
+  },
+  ListPrice {
+    model: "kimi-k3",
+    input: 3.00,
+    cache_read: 0.30,
+    cache_write: None,
+    cache_write_1h: None,
+    output: 15.00,
+    long_prompt: None,
+    source_url: "https://web.archive.org/web/20260909000432/https://platform.kimi.ai/docs/pricing/chat-k3",
+    read_on: "2026-12-29",
   },
   // OpenAI's Standard rates. The ledger merges OpenAI's 30-minute and 12-hour cache writes, so each row carries the
   // 30-minute rate. Each row with a long-context tier gives it for prompts over 272,000 input tokens. OpenAI's page

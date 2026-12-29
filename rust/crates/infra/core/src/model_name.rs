@@ -1,7 +1,7 @@
-//! The name a model's rows group on, shared by the page's rows and curves.
+//! The name a model goes by: the usage page groups a model's rows on it, and the price table finds its row by it.
 
 /// The last `/` segment minus a trailing ` (provider)` suffix, with its case kept.
-pub(crate) fn model_leaf(model: &str) -> &str {
+pub fn model_leaf(model: &str) -> &str {
   let leaf = model.rsplit('/').next().expect("rsplit yields at least one piece");
   let Some(inner) = leaf.strip_suffix(')') else {
     return leaf;
@@ -18,7 +18,7 @@ pub(crate) fn model_leaf(model: &str) -> &str {
 /// The name a model's rows group on: the model leaf's full case fold. The fold covers Unicode's `CaseFolding`
 /// table, so names whose letters the upper-then-lower round trip spells differently
 /// (`ı` stays itself, `ẞ` folds to `ss`) group on their folded spelling.
-pub(crate) fn canonical_model(model: &str) -> String {
+pub fn canonical_model(model: &str) -> String {
   caseless::default_case_fold_str(model_leaf(model))
 }
 

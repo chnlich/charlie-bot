@@ -44,6 +44,7 @@ pub mod logline;
 pub mod memo;
 pub mod metadata_slot;
 pub mod model_id;
+pub mod model_name;
 pub mod ndjson;
 pub mod oauth;
 pub mod off_worker;

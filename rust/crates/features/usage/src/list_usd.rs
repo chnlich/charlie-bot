@@ -176,8 +176,12 @@ impl CountedRow {
   fn feed(&self, curves: &mut Builder, placed: &Placed) {
     let cost = match placed {
       Placed::Total(Ok(usd)) => Cost::Usd(*usd),
-      Placed::Total(Err(_)) | Placed::Unpriced => Cost::NoPrice,
-      Placed::Listed(_, usd) => Cost::Listed(*usd),
+      Placed::Listed(_, usd) | Placed::Unsplit(Ok(usd)) => Cost::Listed(*usd),
+      Placed::Total(Err(error)) | Placed::Unsplit(Err(error)) => match error {
+        PriceError::NoRate { category, .. } => Cost::NoRate(category),
+        PriceError::NoRow { .. } => Cost::NoPrice,
+      },
+      Placed::Unpriced => Cost::NoPrice,
     };
     let row = CurveRow {
       record_id: &self.record_id,
@@ -185,7 +189,6 @@ impl CountedRow {
       ts: &self.ts,
       tokens: self.in_fresh + self.cache_write + self.cache_read + self.in_unsplit + self.output,
       output: self.output,
-      unsplit: self.in_unsplit > 0,
     };
     curves.add(&row, &cost);
   }
@@ -206,21 +209,25 @@ impl CountedRow {
 enum Placed {
   Total(UsdFigure),
   Listed(Why, f64),
+  /// A row whose input is not split: zero in the window's total, and on the charts its lowest price that fits.
+  Unsplit(UsdFigure),
   /// A row of a model with no list price: no USD, and listed by model name.
   Unpriced,
 }
 
 /// Places one counted row. A row of a model with no list price is `Unpriced`, whatever its input. A row whose input is
-/// unsplit adds zero. A listed row whose rate is missing is an error, so the page never shows a partial figure.
+/// unsplit is `Unsplit`, with that input priced at the cache-read rate, the lowest that fits. A listed row whose rate is missing is an error, so the page never shows a partial figure.
 fn place(row: &CountedRow, kept: &HashSet<String>) -> Placed {
   let Some(price) = list_price::lookup(&row.model) else {
     return Placed::Unpriced;
   };
+  let mut tokens = row.tokens();
   if row.in_unsplit > 0 {
-    return Placed::Total(Ok(0.0));
+    tokens.cache_read += row.in_unsplit as f64;
+    let usd = if row.is_whole() { price.base_usd(tokens) } else { price.usd(tokens) };
+    return Placed::Unsplit(usd);
   }
   let claude = price.cache_write_1h.is_some();
-  let tokens = row.tokens();
   // An unknown split is listed whether the row is whole or per call; `tokens` already reads it as zero.
   let unknown_split = claude && row.cache_write > 0 && row.cache_write_1h.is_none();
   if row.is_whole() {
@@ -306,6 +313,9 @@ pub(crate) fn price_page(
         Placed::Total(request) => {
           UsdMap::add(map.slot(&counted.source, &counted.model, &counted.account), request);
         }
+        Placed::Unsplit(_) => {
+          UsdMap::add(map.slot(&counted.source, &counted.model, &counted.account), &Ok(0.0));
+        }
         Placed::Listed(why, usd) => {
           // The group exists in the window at zero, so its row reads a figure while the listed rows stay apart.
           map.slot(&counted.source, &counted.model, &counted.account);
@@ -330,6 +340,8 @@ pub(crate) fn price_page(
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::curves::Curves;
+  use crate::first_screen::compact_usd;
 
   fn error(model: &str) -> UsdFigure {
     Err(PriceError::NoRow { model: model.to_string() })
@@ -358,6 +370,7 @@ mod tests {
       Placed::Total(Ok(_)) => Ok(()),
       Placed::Total(Err(error)) => Err(error.to_string()),
       Placed::Listed(why, _) => Err(format!("listed as {why:?}")),
+      Placed::Unsplit(_) => Err("placed as unsplit".to_string()),
       Placed::Unpriced => Err("listed as unpriced".to_string()),
     }
   }
@@ -367,6 +380,7 @@ mod tests {
       Placed::Total(Ok(usd)) => usd,
       Placed::Total(Err(error)) => panic!("expected a figure, got {error}"),
       Placed::Listed(why, _) => panic!("expected a total, got {why:?}"),
+      Placed::Unsplit(_) => panic!("expected a total, got an unsplit row"),
       Placed::Unpriced => panic!("expected a total, got an unpriced row"),
     }
   }
@@ -487,10 +501,89 @@ mod tests {
     assert!(matches!(place(&unpriced, &HashSet::new()), Placed::Unpriced));
   }
 
+  /// The charts of `rows`, one bucket each of September 2026, as the page's script gets them.
+  fn charted(rows: &[CountedRow]) -> (Curves, serde_json::Value) {
+    charliebot_core::instance_zone::install("America/Los_Angeles");
+    let end = "2026-09-20T19:00:00Z".parse().expect("a stamp");
+    let mut builder = Builder::ending(end).expect("the ranges");
+    for row in rows {
+      row.feed(&mut builder, &place(row, &HashSet::new()));
+    }
+    let curves = builder.finish().expect("the curves");
+    let context = crate::curves_view::context(&curves).expect("the context builds");
+    (curves, context)
+  }
+
+  /// One call of a million output tokens.
+  fn call(model: &str) -> CountedRow {
+    let mut call = row("claude:c", model);
+    call.ts = "2026-09-10T12:00:00".to_string();
+    call.output = 1_000_000;
+    call
+  }
+
   #[test]
-  fn a_row_of_a_priced_model_with_unsplit_input_still_adds_zero() {
+  fn only_the_moving_name_has_no_price_and_free_and_self_hosted_use_is_converted() {
+    // The ledger's spellings and each one's output rate, converted or paid.
+    let spellings = [
+      ("DeepSeek-V4-Flash-0731", 0.28, true),
+      ("GLM-5.2-NVFP4", 4.40, true),
+      ("GLM-5.3-Flash", 0.50, true),
+      ("zai-org/GLM-5.3-Flash", 0.50, true),
+      ("glm-5.3-flash", 0.50, false),
+      ("glm-5.3-flash-free", 0.50, true),
+      ("Kimi-K3", 15.00, true),
+      ("moonshotai/Kimi-K3", 15.00, true),
+      ("deepseek-v4.1-flash-free", 1.20, true),
+    ];
+    let mut rows = spellings.map(|(model, ..)| call(model)).into_iter().collect::<Vec<_>>();
+    rows.push(call("litellm/GLM-latest"));
+    // One Kimi call also has unsplit input, at the cache-read rate.
+    rows[6].in_unsplit = 1_000_000;
+    let (curves, context) = charted(&rows);
+    let total = spellings.iter().map(|(_, rate, _)| rate).sum::<f64>() + 0.30;
+    let converted = total - 0.50;
+    for (range, curve) in curves.ranges.iter().enumerate().skip(2) {
+      let points = curve.points.iter().flatten();
+      let usd = points.clone().map(|point| point.usd + point.floor).sum::<f64>();
+      assert!((usd - total).abs() < 1e-9, "range {range}: {usd}");
+      let sum = points.map(|point| point.converted).sum::<f64>();
+      assert!((sum - converted).abs() < 1e-9, "range {range}: {sum}");
+      assert_eq!(curve.no_price.models.keys().collect::<Vec<_>>(), ["GLM-latest"]);
+      assert!(curve.no_rate.is_empty());
+      assert_eq!(context[range]["usd_total"], format!("\u{2265}{}", compact_usd(total)));
+    }
+  }
+
+  #[test]
+  fn a_bucket_holds_the_exact_cost_of_a_split_row_and_the_lowest_price_of_an_unsplit_one() {
+    // Kimi K3: $3 input, $0.30 cache read, $15 output per million.
+    let mut split = call("kimi-k3");
+    split.in_fresh = 1_000_000;
+    let mut unsplit = call("kimi-k3");
+    unsplit.in_unsplit = 1_000_000;
+    let (curves, _) = charted(&[split, unsplit]);
+    let point = curves.ranges[4].points.iter().flatten().next().expect("a bucket");
+    assert!((point.usd - 18.0).abs() < 1e-9 && (point.floor - 15.3).abs() < 1e-9, "{point:?}");
+    assert_eq!(point.converted, 0.0);
+  }
+
+  #[test]
+  fn a_priced_model_that_lacks_a_rate_is_left_out_for_that_rate_and_not_as_unpriced() {
+    let mut write = call("kimi-k3");
+    write.cache_write = 10;
+    let (curves, context) = charted(&[write]);
+    let monthly = &curves.ranges[4];
+    assert!(monthly.no_price.models.is_empty());
+    assert_eq!(monthly.no_rate.keys().collect::<Vec<_>>(), ["cache write"]);
+    let note = context[4]["cost_notes"][0].as_str().expect("a note");
+    assert!(note.contains("cache-write") && !note.contains("list price"), "{note}");
+  }
+
+  #[test]
+  fn a_row_with_unsplit_input_is_placed_apart_from_the_window_total() {
     let mut priced = row("claude:u1", "claude-haiku-5-5");
     priced.in_unsplit = 5;
-    assert_eq!(total_usd(place(&priced, &HashSet::new())), 0.0);
+    assert!(matches!(place(&priced, &HashSet::new()), Placed::Unsplit(Ok(_))));
   }
 }

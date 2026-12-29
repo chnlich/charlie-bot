@@ -116,6 +116,7 @@ mod replay_window;
 pub mod reply_order;
 pub mod request_probe;
 pub mod requester_quotes;
+mod resumed_facts;
 pub mod run_conclusion;
 mod run_display_state;
 pub mod run_event_scan;

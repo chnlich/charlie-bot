@@ -40,6 +40,29 @@ pub enum SuffixEvent {
 }
 
 impl Store {
+  /// Acquire the control lock after warming the state of the session the caller will append to.
+  /// Even a single intervening line can make the next read copy all the session's facts, so a
+  /// changed history is warmed once more. A running turn appends without this lock, so the second
+  /// acquisition is kept whatever landed: waiting for a quiet log would never end.
+  pub async fn lock_with_warm_state<F>(
+    &self,
+    session_id: &str,
+    lock: impl Fn() -> F,
+  ) -> StoreResult<crate::ControlGuard>
+  where
+    F: Future<Output = StoreResult<crate::ControlGuard>>,
+  {
+    let version = self.chat_history_version_sync(session_id)?;
+    self.warm_node_state(session_id)?;
+    let guard = lock().await?;
+    if self.chat_history_version_sync(session_id)? == version {
+      return Ok(guard);
+    }
+    guard.release().await?;
+    self.warm_node_state(session_id)?;
+    lock().await
+  }
+
   /// Resolve a replay before taking the lock. A concurrent append can supply a missing id,
   /// but cannot displace the first match. A rewrite requires another unlocked lookup.
   pub async fn lock_with_stored_event<F>(
@@ -542,6 +565,30 @@ mod tests {
   use crate::event_types::stored_form;
   use crate::metadata::{TaskProfile, UtcDateTime};
   use crate::task_tree::tests::{create_node, make_store};
+
+  #[tokio::test]
+  async fn an_intervening_append_refreshes_facts_before_reacquiring_the_lock() {
+    let home = tempfile::tempdir().unwrap();
+    let store = make_store(home.path());
+    let node = create_node(&store, "refresh", None, TaskProfile::Manager).await;
+    let attempts = std::cell::Cell::new(0);
+    let guard = store
+      .lock_with_warm_state(&node.id, || async {
+        // A line lands during every acquisition, as from a running turn.
+        attempts.set(attempts.get() + 1);
+        let id = format!("race-{}", attempts.get());
+        store.append_chat_event(&node.id, json!({"type":"assistant","id":id})).await?;
+        Ok(store.control_lock().await)
+      })
+      .await
+      .unwrap();
+    assert_eq!(attempts.get(), 2);
+    // The first line was folded before the second acquisition, so the read under it folds the last line alone.
+    let before = store.history_work();
+    assert!(store.stored_event_sync(&node.id, "race-2").unwrap().is_some());
+    assert_eq!(store.history_work().folded_events, before.folded_events + 1);
+    guard.release().await.unwrap();
+  }
 
   #[tokio::test]
   async fn replay_sees_an_event_appended_before_lock_acquisition() {

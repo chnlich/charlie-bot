@@ -709,6 +709,12 @@ impl Store {
       {
         entry
       }
+      Some(entry)
+        if let Some(runs) = self.file_memo_runs(session_id, &entry, archived, live.len())? =>
+      {
+        folded_runs = Some(runs);
+        entry
+      }
       _ => {
         let Some(start) = self.covered_facts(session_id, archived, live.len(), should_stop)? else {
           return Ok(None);

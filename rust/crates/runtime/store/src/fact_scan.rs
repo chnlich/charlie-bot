@@ -152,14 +152,15 @@ pub(crate) type VersionedFacts = (u64, Arc<NodeFacts>, Arc<RunFacts>);
 /// One node's fold, ready to memoize: the facts, the run facts, the newest prompt fact of each scope and the history
 /// they cover.
 pub(crate) struct FoldedNodeFacts {
-  session_id: String,
-  identity: FileIdentity,
-  archived: usize,
-  covered: usize,
-  booking: FoldBooking,
+  pub(crate) session_id: String,
+  pub(crate) identity: FileIdentity,
+  pub(crate) archived: usize,
+  pub(crate) covered: usize,
+  pub(crate) booking: FoldBooking,
   pub(crate) facts: Arc<NodeFacts>,
   pub(crate) runs: Arc<RunFacts>,
-  prompt_changes: LivePromptChanges,
+  /// `None` when the fold started from facts that held no prompt facts, which leaves that memo as it is.
+  pub(crate) prompt_changes: Option<LivePromptChanges>,
 }
 
 /// The scans a cold read tries while a rewrite of the log keeps passing them.
@@ -485,10 +486,10 @@ impl Store {
       booking: scanned.booking,
       facts: Arc::clone(&scanned.facts),
       runs: Arc::clone(&scanned.runs),
-      prompt_changes: LivePromptChanges {
+      prompt_changes: Some(LivePromptChanges {
         subtree: scanned.prompt_changes.subtree.clone(),
         node: scanned.prompt_changes.node.clone(),
-      },
+      }),
     });
   }
 
@@ -554,8 +555,8 @@ impl Store {
     })
   }
 
-  /// The checkpoint's facts folded with the bytes past its offset, up to the log prefix that `identity` names, with no
-  /// whole-log load. `None` when no checkpoint covers that prefix, which leaves the caller's fold to load the log.
+  /// The facts of the log prefix that `identity` names, with no whole-log load: the memoized facts folded with the
+  /// lines appended since ([`Store::fold_from_memo`]), else the checkpoint's facts with the bytes past its offset. `None` when no checkpoint covers that prefix, which leaves the caller's fold to load the log.
   pub(crate) fn fold_from_checkpoint(
     &self,
     session_id: &str,
@@ -563,6 +564,9 @@ impl Store {
     archived: usize,
     should_stop: &mut impl FnMut() -> bool,
   ) -> StoreResult<Option<FoldedNodeFacts>> {
+    if let Some(folded) = self.fold_from_memo(session_id, identity, archived)? {
+      return Ok(Some(folded));
+    }
     let path = self.chat_events_path(session_id);
     let Some(parsed) = self.open_checkpoint(session_id) else { return Ok(None) };
     let marks = self.archive_marks(session_id)?;
@@ -593,7 +597,7 @@ impl Store {
       booking: FoldBooking::Suffix { events: tail.len() as u64 },
       facts: Arc::new(facts),
       runs: Arc::new(runs),
-      prompt_changes,
+      prompt_changes: Some(prompt_changes),
     }))
   }
 
@@ -631,11 +635,13 @@ impl Store {
       .lock()
       .expect("run facts by session mutex is not poisoned")
       .insert(session_id.to_string(), CachedRunFactsAt { identity: Some(identity), facts: runs });
-    self
-      .sealed_prompt_changes
-      .lock()
-      .expect("sealed prompt changes mutex is not poisoned")
-      .insert(session_id.to_string(), SealedPromptChanges { identity, changes: prompt_changes });
+    if let Some(changes) = prompt_changes {
+      self
+        .sealed_prompt_changes
+        .lock()
+        .expect("sealed prompt changes mutex is not poisoned")
+        .insert(session_id.to_string(), SealedPromptChanges { identity, changes });
+    }
     version
   }
 }
@@ -697,7 +703,7 @@ fn log_large_scan(
 
 /// One line as the scan keeps it: the full event, a chat-content line's stand-in, or `None` where a full read skips the
 /// line.
-fn scan_line(raw: &[u8], keys: &ParseKeys) -> Option<CompactValue> {
+pub(crate) fn scan_line(raw: &[u8], keys: &ParseKeys) -> Option<CompactValue> {
   ndjson::parse_text_line(raw, |text| {
     let mut deserializer = serde_json::Deserializer::from_str(text);
     let head = HeadSeed.deserialize(&mut deserializer).ok()?;

@@ -11,19 +11,23 @@ use charliebot_core::auto_reply_row::RowReason;
 use charliebot_core::event_types;
 use charliebot_core::reply_to::{Kind, Place, ReplyTo, from_stored};
 use charliebot_services::draft::DraftFailureOutcome;
+use serde::Deserialize;
 use serde_json::Value;
 
 /// The key of one decided burst: its channel and the Slack time of the last message the decision covered. Two bursts
-/// of one thread have different keys, so an action on one row never reaches another row of that thread.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// of one thread have different keys, so an action on one row never reaches another row of that thread. The Done route
+/// takes it as its body.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MessageKey {
   pub channel: String,
   pub ts: String,
 }
 
-/// Why a message needs the operator. The variants sort in the list's order.
+/// The state of a message on the list. The variants sort in the list's order, and those up to `Undecided` need the
+/// operator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum NeedsKind {
+pub enum State {
   /// The AI holds the question for the operator.
   NeedsOperator,
   /// The message is sensitive, so the AI sent no reply.
@@ -32,12 +36,6 @@ pub enum NeedsKind {
   External,
   /// No reply could be written for the message within an hour, so the operator answers it.
   Undecided,
-}
-
-/// The state of a message on the list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum State {
-  NeedsOperator(NeedsKind),
   /// An answer is drafted and no send has gone out.
   DraftToSend,
   /// An answer draft was sent.
@@ -51,7 +49,6 @@ pub enum State {
 pub struct Draft {
   pub draft_id: String,
   pub body: String,
-  pub sent: bool,
   /// Whether a send of this draft ever ended without a known result, so that Slack may hold the message. A later
   /// refusal does not clear it.
   pub may_be_out: bool,
@@ -82,19 +79,8 @@ pub struct Message {
 impl Message {
   /// Whether the operator must still look at this message: it needs the operator and no `auto_reply_seen` marks it.
   pub fn is_unhandled_needs_you(&self) -> bool {
-    matches!(self.state, State::NeedsOperator(_)) && !self.handled
+    self.state <= State::Undecided && !self.handled
   }
-}
-
-/// A message's latest record: a registered reply draft or a skip, whichever came last in the log.
-enum Current {
-  Draft { reply_to: ReplyTo, draft_id: String, body: String, thread: Option<String> },
-  Skipped { record_ts: String, reason: RowReason, asker: String, text: String, place: Place },
-}
-
-fn row_reason(name: &str) -> anyhow::Result<RowReason> {
-  RowReason::from_stored(name)
-    .with_context(|| format!("auto_reply_skipped names an unknown reason: {name}"))
 }
 
 fn text_field<'a>(event: &'a Value, field: &str) -> anyhow::Result<&'a str> {
@@ -108,18 +94,11 @@ fn event_type(event: &Value) -> &str {
   event.get("type").and_then(Value::as_str).unwrap_or("unknown")
 }
 
-/// The Slack times of the messages a skip's decision covered.
-fn covered_field(event: &Value) -> anyhow::Result<Vec<String>> {
-  let covered = event.get("covered").context("an auto_reply_skipped event has no covered list")?;
-  serde_json::from_value(covered.clone())
-    .context("an auto_reply_skipped event has a malformed covered list")
-}
-
-/// The Slack time that keys a record's row: the latest among the messages its decision covered, which is the last
-/// message of the burst. The handler keys the record's Done mark by that message, so a later burst in the same thread
-/// has a mark of its own.
-fn mark_of(covered: &[String]) -> anyhow::Result<String> {
-  let mut latest: Option<(f64, &String)> = None;
+/// The latest among the Slack times of the messages a record's decision covered, in seconds and as stored: the burst's
+/// last message, which keys the record's row. The handler keys the record's Done mark by that message, so a later burst
+/// in the same thread has a mark of its own.
+fn last_covered(covered: &[String]) -> anyhow::Result<(f64, String)> {
+  let mut latest = None;
   for ts in covered {
     let secs = ts
       .parse::<f64>()
@@ -128,7 +107,7 @@ fn mark_of(covered: &[String]) -> anyhow::Result<String> {
       latest = Some((secs, ts));
     }
   }
-  latest.map(|(_, ts)| ts.clone()).context("a record covers no message")
+  latest.map(|(secs, ts)| (secs, ts.clone())).context("a record covers no message")
 }
 
 /// The Slack thread a draft's reply posts into, read from the draft's `target`: the `ts` of the thread parent. A target
@@ -146,7 +125,7 @@ fn draft_thread(event: &Value) -> anyhow::Result<Option<String>> {
 }
 
 /// The messages to the operator in `events`, the log of one session, in list order: needs the operator (`needs_operator`,
-/// then `sensitive`, then `external`), drafts to send, answered, and no reply. Each group lists its newest message first.
+/// `sensitive`, `external`, `undecided`), drafts to send, answered, and no reply. Each state lists its newest message first.
 /// Each decided burst appears once, with the state of its last record; a record keys its burst by the channel and the
 /// last message it covered, so a later record of the same burst replaces the earlier one and a later burst of the same
 /// thread keeps its own row. A seen mark reads as the handler's log reads it: it closes the row whose key it names.
@@ -155,7 +134,7 @@ pub fn derive(events: &[Value]) -> anyhow::Result<Vec<Message>> {
   let mut withdrawn = HashSet::new();
   let mut may_be_out = HashSet::new();
   let mut seen = HashSet::new();
-  let mut current: BTreeMap<MessageKey, Current> = BTreeMap::new();
+  let mut current: BTreeMap<MessageKey, Message> = BTreeMap::new();
   for event in events {
     match event_type(event) {
       event_types::DRAFT_REGISTERED => {
@@ -164,391 +143,203 @@ pub fn derive(events: &[Value]) -> anyhow::Result<Vec<Message>> {
         };
         let reply_to: ReplyTo =
           from_stored(reply_to).context("a draft_registered event carries a malformed reply_to")?;
-        let key = MessageKey { channel: reply_to.channel.clone(), ts: mark_of(&reply_to.covered)? };
-        let draft_id = text_field(event, DRAFT_ID)?.to_string();
-        let body = text_field(event, "body")?.to_string();
-        let thread = draft_thread(event)?;
-        current.insert(key, Current::Draft { reply_to, draft_id, body, thread });
-      }
-      event_types::AUTO_REPLY_SKIPPED => {
-        let channel = text_field(event, "channel")?.to_string();
-        let reason = row_reason(text_field(event, "reason")?)?;
-        let place = serde_json::from_value(event.get("place").cloned().unwrap_or(Value::Null))
-          .context("an auto_reply_skipped event has no valid place")?;
-        let asker = text_field(event, "asker")?.to_string();
-        let text = text_field(event, "text")?.to_string();
-        let covered = covered_field(event)?;
-        let record_ts = text_field(event, "ts")?.to_string();
-        let key = MessageKey { channel, ts: mark_of(&covered)? };
-        current.insert(key, Current::Skipped { record_ts, reason, asker, text, place });
-      }
-      event_types::DRAFT_SENT => {
-        sent.insert(text_field(event, DRAFT_ID)?.to_string());
-      }
-      event_types::DRAFT_FAILED => {
-        if text_field(event, "outcome")? == DraftFailureOutcome::Unknown.as_str() {
-          may_be_out.insert(text_field(event, DRAFT_ID)?.to_string());
-        }
-      }
-      event_types::DRAFT_WITHDRAWN => {
-        withdrawn.insert(text_field(event, DRAFT_ID)?.to_string());
-      }
-      event_types::AUTO_REPLY_SEEN => {
-        seen.insert(MessageKey {
-          channel: text_field(event, "channel")?.to_string(),
-          ts: text_field(event, "ts")?.to_string(),
-        });
-      }
-      _ => {}
-    }
-  }
-  let mut messages = Vec::with_capacity(current.len());
-  for (key, record) in current {
-    let handled = seen.contains(&key);
-    let slack_ts = key
-      .ts
-      .parse::<f64>()
-      .with_context(|| format!("message {} has no Slack timestamp", key.ts))?;
-    let message = match record {
-      Current::Draft { reply_to, draft_id, body, thread } => {
-        let was_sent = sent.contains(&draft_id);
-        let is_withdrawn = withdrawn.contains(&draft_id);
-        let state = match (reply_to.kind, was_sent) {
-          (Kind::NeedsOperator, _) => State::NeedsOperator(NeedsKind::NeedsOperator),
-          (Kind::Answer, true) => State::Answered,
-          (Kind::Answer, false) if is_withdrawn => State::NoReply,
-          (Kind::Answer, false) => State::DraftToSend,
-        };
-        let may_be_out = may_be_out.contains(&draft_id);
-        let draft = Draft { draft_id, body, sent: was_sent, may_be_out, thread };
-        Message {
-          key,
+        let (slack_ts, ts) = last_covered(&reply_to.covered)?;
+        let key = MessageKey { channel: reply_to.channel, ts };
+        let message = Message {
+          key: key.clone(),
           record_ts: reply_to.ts,
           asker: reply_to.asker,
           text: reply_to.text,
           place: reply_to.place,
           sources: reply_to.sources,
-          state,
-          draft: (!is_withdrawn).then_some(draft),
-          handled,
+          state: match reply_to.kind {
+            Kind::NeedsOperator => State::NeedsOperator,
+            Kind::Answer => State::DraftToSend,
+          },
+          draft: Some(Draft {
+            draft_id: text_field(event, DRAFT_ID)?.to_string(),
+            body: text_field(event, "body")?.to_string(),
+            may_be_out: false,
+            thread: draft_thread(event)?,
+          }),
+          handled: false,
           slack_ts,
-        }
-      }
-      Current::Skipped { record_ts, reason, asker, text, place } => {
-        let state = match reason {
-          RowReason::Sensitive => State::NeedsOperator(NeedsKind::Sensitive),
-          RowReason::External => State::NeedsOperator(NeedsKind::External),
-          RowReason::Undecided => State::NeedsOperator(NeedsKind::Undecided),
-          RowReason::NoReply => State::NoReply,
         };
-        Message {
-          key,
-          record_ts,
-          asker,
-          text,
-          place,
+        current.insert(key, message);
+      }
+      event_types::AUTO_REPLY_SKIPPED => {
+        let covered =
+          event.get("covered").context("an auto_reply_skipped event has no covered list")?;
+        let covered = Vec::deserialize(covered)
+          .context("an auto_reply_skipped event has a malformed covered list")?;
+        let (slack_ts, ts) = last_covered(&covered)?;
+        let key = MessageKey { channel: text_field(event, "channel")?.to_string(), ts };
+        let reason = text_field(event, "reason")?;
+        let message = Message {
+          key: key.clone(),
+          record_ts: text_field(event, "ts")?.to_string(),
+          asker: text_field(event, "asker")?.to_string(),
+          text: text_field(event, "text")?.to_string(),
+          place: Place::deserialize(event.get("place").unwrap_or(&Value::Null))
+            .context("an auto_reply_skipped event has no valid place")?,
           sources: Vec::new(),
-          state,
+          state: match RowReason::from_stored(reason) {
+            Some(RowReason::Sensitive) => State::Sensitive,
+            Some(RowReason::External) => State::External,
+            Some(RowReason::Undecided) => State::Undecided,
+            Some(RowReason::NoReply) => State::NoReply,
+            None => bail!("auto_reply_skipped names an unknown reason: {reason}"),
+          },
           draft: None,
-          handled,
+          handled: false,
           slack_ts,
+        };
+        current.insert(key, message);
+      }
+      event_types::DRAFT_SENT => {
+        sent.insert(text_field(event, DRAFT_ID)?);
+      }
+      event_types::DRAFT_FAILED => {
+        if text_field(event, "outcome")? == DraftFailureOutcome::Unknown.as_str() {
+          may_be_out.insert(text_field(event, DRAFT_ID)?);
         }
       }
-    };
-    messages.push(message);
+      event_types::DRAFT_WITHDRAWN => {
+        withdrawn.insert(text_field(event, DRAFT_ID)?);
+      }
+      event_types::AUTO_REPLY_SEEN => {
+        seen.insert((text_field(event, "channel")?, text_field(event, "ts")?));
+      }
+      _ => {}
+    }
   }
-  messages.sort_by(|a, b| {
-    list_rank(a.state).cmp(&list_rank(b.state)).then_with(|| b.slack_ts.total_cmp(&a.slack_ts))
-  });
+  let mut messages: Vec<Message> = current.into_values().collect();
+  for message in &mut messages {
+    message.handled = seen.contains(&(message.key.channel.as_str(), message.key.ts.as_str()));
+    let Some(draft) = &mut message.draft else { continue };
+    let draft_id = draft.draft_id.as_str();
+    draft.may_be_out = may_be_out.contains(draft_id);
+    let is_withdrawn = withdrawn.contains(draft_id);
+    if message.state == State::DraftToSend {
+      if sent.contains(draft_id) {
+        message.state = State::Answered;
+      } else if is_withdrawn {
+        message.state = State::NoReply;
+      }
+    }
+    if is_withdrawn {
+      message.draft = None;
+    }
+  }
+  messages.sort_by(|a, b| a.state.cmp(&b.state).then_with(|| b.slack_ts.total_cmp(&a.slack_ts)));
   Ok(messages)
-}
-
-/// The position of a state in the list: the group, then the kind within the needs-you group.
-fn list_rank(state: State) -> (u8, Option<NeedsKind>) {
-  match state {
-    State::NeedsOperator(kind) => (0, Some(kind)),
-    State::DraftToSend => (1, None),
-    State::Answered => (2, None),
-    State::NoReply => (3, None),
-  }
 }
 
 #[cfg(test)]
 mod tests {
-  use charliebot_core::event_types;
   use serde_json::json;
 
   use super::*;
-  use crate::fixtures::{
-    failed, registered, registered_to, reply_to, seen, sent, skipped, thread_registered,
-    thread_skipped,
-  };
+  use crate::fixtures::{draft, failed, in_thread, seen, sent, skipped};
 
-  fn order(messages: &[Message]) -> Vec<(String, State)> {
-    messages.iter().map(|message| (message.key.ts.clone(), message.state)).collect()
-  }
-
-  /// The listed row of the burst whose last covered message is `ts`.
-  fn row_of<'a>(messages: &'a [Message], ts: &str) -> &'a Message {
-    messages.iter().find(|message| message.key.ts == ts).expect("the burst's row is listed")
+  /// The list as text: each row's last message, its state, and what else the row carries.
+  fn listed(events: &[Value]) -> Vec<String> {
+    let row = |message: Message| {
+      let mut row = format!("{} {:?}", message.key.ts, message.state);
+      if let Some(draft) = message.draft {
+        row += &format!(" {}", draft.draft_id);
+        row += if draft.may_be_out { " may be out" } else { "" };
+        row += &draft.thread.map(|thread| format!(" in {thread}")).unwrap_or_default();
+      }
+      row + if message.handled { " done" } else { "" }
+    };
+    derive(events).unwrap().into_iter().map(row).collect()
   }
 
   #[test]
-  fn each_message_appears_once_in_group_and_kind_order() {
-    let events = vec![
-      registered("d1", reply_to("1000.1", "answer"), "[AI auto reply] one"),
-      sent("d1"),
-      registered("d2", reply_to("1000.2", "needs_operator"), "[AI auto reply] held"),
-      skipped("1000.3", "external"),
-      skipped("1000.4", "sensitive"),
-      skipped("1000.5", "no_reply"),
-      skipped("1000.8", "undecided"),
-      registered("d3", reply_to("1000.6", "answer"), "[AI auto reply] two"),
-      registered("d4", reply_to("1000.7", "needs_operator"), "[AI auto reply] held two"),
-      sent("d4"),
+  fn each_burst_is_one_row_with_the_state_of_its_last_record() {
+    let held = || in_thread(draft("d1", "needs_operator", &["1000.5"]));
+    let answer = || draft("d1", "answer", &["1000.1"]);
+    let withdrawn = json!({"type": event_types::DRAFT_WITHDRAWN, "draft_id": "d1"});
+    let ordinary =
+      json!({"type": event_types::DRAFT_REGISTERED, "draft_id": "d1", "reply_to": null});
+    let cases: [(&str, Vec<Value>, &[&str]); 11] = [
+      (
+        "the groups in order, the newest message first",
+        vec![
+          draft("d1", "answer", &["1000.1"]),
+          sent("d1"),
+          draft("d2", "needs_operator", &["1000.2"]),
+          skipped("external", &["1000.3"]),
+          skipped("sensitive", &["1000.4"]),
+          skipped("no_reply", &["1000.5"]),
+          skipped("undecided", &["1000.8"]),
+          draft("d3", "answer", &["1000.6"]),
+          draft("d4", "needs_operator", &["1000.7"]),
+          sent("d4"),
+        ],
+        &[
+          "1000.7 NeedsOperator d4",
+          "1000.2 NeedsOperator d2",
+          "1000.4 Sensitive",
+          "1000.3 External",
+          "1000.8 Undecided",
+          "1000.6 DraftToSend d3",
+          "1000.1 Answered d1",
+          "1000.5 NoReply",
+        ],
+      ),
+      ("a draft that answers no message", vec![ordinary], &[]),
+      (
+        "a draft after a skip of the same burst",
+        vec![skipped("no_reply", &["1000.1"]), answer(), sent("d1")],
+        &["1000.1 Answered d1"],
+      ),
+      (
+        "a skip after a draft of the same burst",
+        vec![answer(), sent("d1"), skipped("no_reply", &["1000.1"])],
+        &["1000.1 NoReply"],
+      ),
+      (
+        "a burst of several messages is keyed by its last",
+        vec![draft("d1", "answer", &["1000.3", "1000.1"])],
+        &["1000.3 DraftToSend d1"],
+      ),
+      (
+        "a later burst of a thread leaves the open row",
+        vec![held(), sent("d1"), in_thread(skipped("no_reply", &["1000.9"]))],
+        &["1000.5 NeedsOperator d1 in 1000.0", "1000.9 NoReply"],
+      ),
+      (
+        "a mark closes the burst it names, and the thread parent's time names none",
+        vec![held(), in_thread(skipped("sensitive", &["1000.9"])), seen("1000.0"), seen("1000.9")],
+        &["1000.5 NeedsOperator d1 in 1000.0", "1000.9 Sensitive done"],
+      ),
+      ("a withdrawn draft", vec![answer(), withdrawn], &["1000.1 NoReply"]),
+      (
+        "a refused send posted nothing",
+        vec![answer(), failed("d1", "rejected")],
+        &["1000.1 DraftToSend d1"],
+      ),
+      (
+        "a later refusal says nothing about the send with an unknown result",
+        vec![answer(), failed("d1", "unknown"), failed("d1", "rejected")],
+        &["1000.1 DraftToSend d1 may be out"],
+      ),
+      (
+        "a send that worked after one with an unknown result",
+        vec![answer(), failed("d1", "unknown"), sent("d1")],
+        &["1000.1 Answered d1 may be out"],
+      ),
     ];
-
-    let messages = derive(&events).unwrap();
-
-    assert_eq!(
-      order(&messages),
-      vec![
-        ("1000.7".to_string(), State::NeedsOperator(NeedsKind::NeedsOperator)),
-        ("1000.2".to_string(), State::NeedsOperator(NeedsKind::NeedsOperator)),
-        ("1000.4".to_string(), State::NeedsOperator(NeedsKind::Sensitive)),
-        ("1000.3".to_string(), State::NeedsOperator(NeedsKind::External)),
-        ("1000.8".to_string(), State::NeedsOperator(NeedsKind::Undecided)),
-        ("1000.6".to_string(), State::DraftToSend),
-        ("1000.1".to_string(), State::Answered),
-        ("1000.5".to_string(), State::NoReply),
-      ]
-    );
-  }
-
-  #[test]
-  fn a_draft_without_reply_to_is_not_a_list_message() {
-    let events = vec![json!({
-      "type": event_types::DRAFT_REGISTERED, "draft_id": "d1", "body": "an ordinary draft",
-      "reply_to": null,
-    })];
-
-    assert!(derive(&events).unwrap().is_empty());
-  }
-
-  #[test]
-  fn the_last_record_of_a_message_decides_its_state() {
-    let events = vec![
-      registered("d1", reply_to("1000.1", "needs_operator"), "[AI auto reply] held"),
-      skipped("1000.1", "no_reply"),
-    ];
-
-    let messages = derive(&events).unwrap();
-
-    assert_eq!(order(&messages), vec![("1000.1".to_string(), State::NoReply)]);
-  }
-
-  #[test]
-  fn seen_marks_a_message_handled_but_keeps_its_group() {
-    let events = vec![
-      registered("d1", reply_to("1000.1", "needs_operator"), "[AI auto reply] held"),
-      seen("1000.1"),
-    ];
-
-    let messages = derive(&events).unwrap();
-
-    assert!(messages[0].handled);
-    assert_eq!(messages[0].state, State::NeedsOperator(NeedsKind::NeedsOperator));
-    assert!(!messages[0].is_unhandled_needs_you());
-  }
-
-  #[test]
-  fn each_burst_of_a_thread_is_a_row_a_seen_mark_closes_by_its_last_message() {
-    let first = thread_registered("d1", "1000.0", &["1000.5"], "answer", "[AI auto reply] first");
-    let later = thread_registered("d2", "1000.0", &["1000.6"], "answer", "[AI auto reply] later");
-
-    let messages = derive(&[first.clone(), later.clone()]).unwrap();
-    assert_eq!(messages.len(), 2, "two bursts of one thread are two rows");
-    assert_eq!(row_of(&messages, "1000.5").key.ts, "1000.5");
-    assert_eq!(row_of(&messages, "1000.6").key.ts, "1000.6");
-
-    let parent_marked = derive(&[first.clone(), later.clone(), seen("1000.0")]).unwrap();
-    assert!(
-      parent_marked.iter().all(|message| !message.handled),
-      "a mark under the thread parent is no burst's mark"
-    );
-
-    let earlier_marked = derive(&[first.clone(), later.clone(), seen("1000.5")]).unwrap();
-    assert!(row_of(&earlier_marked, "1000.5").handled, "the first burst's own mark closes its row");
-    assert!(!row_of(&earlier_marked, "1000.6").handled);
-
-    let own_mark = derive(&[first, later, seen("1000.6")]).unwrap();
-    assert!(row_of(&own_mark, "1000.6").handled);
-    assert!(!row_of(&own_mark, "1000.5").handled, "the later burst's mark leaves the first open");
-  }
-
-  #[test]
-  fn a_later_no_reply_burst_of_a_thread_leaves_the_earlier_needs_operator_row_open() {
-    let events = vec![
-      thread_registered("d1", "1000.0", &["1000.5"], "needs_operator", "[AI auto reply] held"),
-      sent("d1"),
-      thread_skipped("1000.0", &["1000.9"], "no_reply"),
-    ];
-
-    let messages = derive(&events).unwrap();
-
-    assert_eq!(messages.len(), 2, "the no-reply burst does not close the held row");
-    let held = row_of(&messages, "1000.5");
-    assert_eq!(held.state, State::NeedsOperator(NeedsKind::NeedsOperator));
-    assert!(!held.handled);
-    assert!(held.is_unhandled_needs_you());
-    assert_eq!(row_of(&messages, "1000.9").state, State::NoReply);
-  }
-
-  #[test]
-  fn a_later_no_reply_burst_of_a_thread_leaves_the_earlier_held_rows_open() {
-    for (reason, kind) in [
-      ("sensitive", NeedsKind::Sensitive),
-      ("external", NeedsKind::External),
-      ("undecided", NeedsKind::Undecided),
-    ] {
-      let events = vec![
-        thread_skipped("1000.0", &["1000.5"], reason),
-        thread_skipped("1000.0", &["1000.9"], "no_reply"),
-      ];
-
-      let messages = derive(&events).unwrap();
-
-      assert_eq!(messages.len(), 2, "{reason}");
-      let held = row_of(&messages, "1000.5");
-      assert_eq!(held.state, State::NeedsOperator(kind), "{reason}");
-      assert!(held.is_unhandled_needs_you(), "{reason}");
+    for (name, events, rows) in cases {
+      assert_eq!(listed(&events), rows, "{name}");
     }
   }
 
   #[test]
-  fn a_later_no_reply_burst_of_a_thread_leaves_the_earlier_unsent_draft_listed() {
-    let events = vec![
-      thread_registered("d1", "1000.0", &["1000.5"], "answer", "[AI auto reply] one"),
-      thread_skipped("1000.0", &["1000.9"], "no_reply"),
-    ];
-
-    let messages = derive(&events).unwrap();
-
-    assert_eq!(messages.len(), 2);
-    let draft = row_of(&messages, "1000.5");
-    assert_eq!(draft.state, State::DraftToSend);
-    assert!(draft.draft.is_some());
-    assert_eq!(row_of(&messages, "1000.9").state, State::NoReply);
-  }
-
-  #[test]
-  fn a_new_record_of_the_same_burst_replaces_the_earlier_one() {
-    let skipped_then_drafted = vec![
-      thread_skipped("1000.0", &["1000.5"], "no_reply"),
-      thread_registered("d1", "1000.0", &["1000.5"], "answer", "[AI auto reply] one"),
-      sent("d1"),
-    ];
-    let messages = derive(&skipped_then_drafted).unwrap();
-    assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].key.ts, "1000.5");
-    assert_eq!(messages[0].state, State::Answered);
-    assert!(messages[0].draft.is_some());
-
-    let drafted_then_skipped = vec![
-      thread_registered("d1", "1000.0", &["1000.5"], "answer", "[AI auto reply] one"),
-      sent("d1"),
-      thread_skipped("1000.0", &["1000.5"], "no_reply"),
-    ];
-    let messages = derive(&drafted_then_skipped).unwrap();
-    assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].key.ts, "1000.5");
-    assert_eq!(messages[0].state, State::NoReply);
-  }
-
-  #[test]
-  fn a_top_level_burst_gives_the_row_of_its_last_message() {
-    let reply = json!({
-      "channel": "D1", "ts": "1000.2", "asker": "Colleague", "text": "a question",
-      "place": "dm", "kind": "needs_operator", "sources": [], "covered": ["1000.1", "1000.2"],
-    });
-    let events = vec![registered("d1", reply, "[AI auto reply] held"), sent("d1")];
-
-    let messages = derive(&events).unwrap();
-
-    assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0].key.ts, "1000.2");
-    assert_eq!(messages[0].state, State::NeedsOperator(NeedsKind::NeedsOperator));
-  }
-
-  #[test]
-  fn a_draft_carries_the_thread_its_target_names() {
-    let channel_reply = |ts: &str| {
-      json!({
-        "channel": "C1", "ts": ts, "asker": "Colleague", "text": "a question",
-        "place": "public_channel", "kind": "answer", "sources": [], "covered": [ts],
-      })
-    };
-    let events = vec![
-      registered_to(
-        "d1",
-        channel_reply("1000.5"),
-        "[AI auto reply] in the thread",
-        json!({"channel": "C1", "thread": "1000.0"}),
-      ),
-      registered_to(
-        "d2",
-        channel_reply("2000.5"),
-        "[AI auto reply] at the top",
-        json!({"channel": "C1", "thread": null}),
-      ),
-    ];
-
-    let messages = derive(&events).unwrap();
-    let thread_of = |ts: &str| {
-      let listed = messages.iter().find(|message| message.key.ts == ts);
-      let message = listed.expect("the message is listed");
-      message.draft.as_ref().expect("the message has a draft").thread.clone()
-    };
-
-    assert_eq!(thread_of("1000.5"), Some("1000.0".to_string()));
-    assert_eq!(thread_of("2000.5"), None);
-  }
-
-  #[test]
-  fn a_draft_row_with_an_unknown_send_result_may_be_out() {
-    let events = vec![
-      registered("d1", reply_to("1000.1", "answer"), "[AI auto reply] one"),
-      failed("d1", "unknown"),
-    ];
-
-    let messages = derive(&events).unwrap();
-
-    assert_eq!(messages[0].state, State::DraftToSend);
-    assert!(messages[0].draft.as_ref().expect("the row has its draft").may_be_out);
-  }
-
-  #[test]
-  fn an_unknown_result_outlasts_a_refusal_until_the_draft_is_sent() {
-    let mut events = vec![
-      registered("d1", reply_to("1000.1", "answer"), "[AI auto reply] one"),
-      failed("d1", "rejected"),
-    ];
-    let may_be_out =
-      |events: &[Value]| derive(events).unwrap()[0].draft.as_ref().unwrap().may_be_out;
-    assert!(!may_be_out(&events), "a refusal alone posted nothing");
-
-    events.push(failed("d1", "unknown"));
-    events.push(failed("d1", "rejected"));
-    assert!(may_be_out(&events), "a later refusal says nothing about the earlier post");
-
-    events.push(sent("d1"));
-    assert_eq!(derive(&events).unwrap()[0].state, State::Answered);
-  }
-
-  #[test]
   fn an_unknown_skip_reason_fails_the_derivation() {
-    let error = derive(&[skipped("1000.1", "bored")]).unwrap_err();
-
+    let error = derive(&[skipped("bored", &["1000.1"])]).unwrap_err();
     assert!(error.to_string().contains("unknown reason: bored"), "{error:#}");
   }
 }

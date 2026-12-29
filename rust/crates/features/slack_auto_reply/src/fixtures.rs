@@ -1,48 +1,38 @@
-//! The log events the derivation and the reminder read, as tests write them into a session's log.
+//! The log events the derivation and the reminder read, as tests write them into a session's log. Each burst is in the
+//! direct message `D1`, and [`in_thread`] moves it into the thread `1000.0`.
 
 use charliebot_core::event_types;
 use serde_json::{Value, json};
 
-pub(crate) fn registered(draft_id: &str, reply_to: Value, body: &str) -> Value {
-  registered_to(draft_id, reply_to, body, json!({"users": ["U1"]}))
-}
-
-/// A registration whose draft targets `target`, the shape the draft route writes.
-pub(crate) fn registered_to(draft_id: &str, reply_to: Value, body: &str, target: Value) -> Value {
+/// A registered draft whose decision covered the messages `covered`. `kind` is `answer` or `needs_operator`.
+pub(crate) fn draft(draft_id: &str, kind: &str, covered: &[&str]) -> Value {
   json!({
-    "type": event_types::DRAFT_REGISTERED,
-    "draft_id": draft_id,
-    "target": target,
-    "body": body,
-    "reply_to": reply_to,
+    "type": event_types::DRAFT_REGISTERED, "draft_id": draft_id, "target": {"users": ["U1"]},
+    "body": "[AI auto reply] the reply",
+    "reply_to": {
+      "channel": "D1", "ts": covered.last(), "asker": "Colleague", "text": "a question",
+      "place": "dm", "kind": kind, "sources": ["https://example.test/doc"], "covered": covered,
+    },
   })
 }
 
-pub(crate) fn reply_to(ts: &str, kind: &str) -> Value {
+/// The row of a burst that got no draft.
+pub(crate) fn skipped(reason: &str, covered: &[&str]) -> Value {
   json!({
-    "channel": "D1", "ts": ts, "asker": "Colleague", "text": "a question",
-    "place": "dm", "kind": kind, "sources": ["https://example.test/doc"], "covered": [ts],
+    "type": event_types::AUTO_REPLY_SKIPPED, "channel": "D1", "ts": covered.last(),
+    "asker": "Colleague", "text": "a question", "place": "dm", "reason": reason, "covered": covered,
   })
 }
 
-/// A draft registration of a burst inside the thread `parent`: the record's `ts` is the parent's time, `covered` the
-/// burst's own messages, and the target names the thread the draft's reply posts into.
-pub(crate) fn thread_registered(
-  draft_id: &str,
-  parent: &str,
-  covered: &[&str],
-  kind: &str,
-  body: &str,
-) -> Value {
-  registered_to(
-    draft_id,
-    json!({
-      "channel": "D1", "ts": parent, "asker": "Colleague", "text": "a question",
-      "place": "dm", "kind": kind, "sources": [], "covered": covered,
-    }),
-    body,
-    json!({"channel": "D1", "thread": parent}),
-  )
+/// `event` for a burst inside a thread: its record is dated by the thread's parent, and a draft posts into the thread.
+pub(crate) fn in_thread(mut event: Value) -> Value {
+  if event["type"] == event_types::DRAFT_REGISTERED {
+    event["reply_to"]["ts"] = json!("1000.0");
+    event["target"] = json!({"channel": "D1", "thread": "1000.0"});
+  } else {
+    event["ts"] = json!("1000.0");
+  }
+  event
 }
 
 pub(crate) fn sent(draft_id: &str) -> Value {
@@ -54,21 +44,6 @@ pub(crate) fn failed(draft_id: &str, outcome: &str) -> Value {
   json!({
     "type": event_types::DRAFT_FAILED, "draft_id": draft_id, "error": "timed out",
     "outcome": outcome,
-  })
-}
-
-pub(crate) fn skipped(ts: &str, reason: &str) -> Value {
-  json!({
-    "type": event_types::AUTO_REPLY_SKIPPED, "channel": "D1", "ts": ts, "asker": "Colleague",
-    "text": "a question", "place": "dm", "reason": reason, "covered": [ts],
-  })
-}
-
-/// A skipped row of a burst inside the thread `parent`: `ts` is the parent's time, `covered` the burst's messages.
-pub(crate) fn thread_skipped(parent: &str, covered: &[&str], reason: &str) -> Value {
-  json!({
-    "type": event_types::AUTO_REPLY_SKIPPED, "channel": "D1", "ts": parent, "asker": "Colleague",
-    "text": "a question", "place": "dm", "reason": reason, "covered": covered,
   })
 }
 

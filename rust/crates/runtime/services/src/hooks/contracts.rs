@@ -184,7 +184,7 @@ pub type PageGenreFn = fn(page: &Path) -> Option<&'static str>;
 
 /// One derived Waiting on you item of an open session, as `features/cron` reports it and `features/web_reply` lists
 /// it beside the stored items. The registry carries the row between the two features.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct OpenWaitingRow {
   pub session_id: String,
   pub text: String,

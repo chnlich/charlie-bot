@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
-use charliebot_core::git::{HEADS_REF_PREFIX, command_in};
+use charliebot_core::git::{HEADS_REF_PREFIX, command_in, heads_ref};
 
 /// The `file://` scheme that a remote URL may carry before a local path.
 const FILE_URL_PREFIX: &str = "file://";
@@ -57,7 +57,7 @@ pub fn refusal(repo: &Path, destinations: &[&str]) -> anyhow::Result<Option<Stri
     checked_out
       .iter()
       .find(|branch| {
-        let name = format!("{HEADS_REF_PREFIX}{branch}");
+        let name = heads_ref(branch);
         patterns.iter().any(|pattern| glob_matches(pattern, &name))
       })
       .map(|branch| refusal_text(repo, branch)),
@@ -90,11 +90,7 @@ pub fn head_branch(dir: &Path) -> anyhow::Result<Option<String>> {
 
 /// The full ref name that a destination names: a `refs/` name as written, and a branch name as a `refs/heads/` name.
 fn full_ref(destination: &str) -> String {
-  if destination.starts_with("refs/") {
-    destination.to_string()
-  } else {
-    format!("{HEADS_REF_PREFIX}{destination}")
-  }
+  if destination.starts_with("refs/") { destination.to_string() } else { heads_ref(destination) }
 }
 
 /// Whether `pattern` names `name`: the same text, or a pattern with one `*`, which stands for any text.

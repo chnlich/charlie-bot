@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::Duration;
 
-use charliebot_core::git::{GIT_DIR_NAME, REMOTE_NAME, program_command_in};
+use charliebot_core::git::{GIT_DIR_NAME, REMOTE_NAME, program_command_in, remote_ref};
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_tasks::fetch_retry::{FETCH_RETRY_PAUSE, retry_contended_fetch};
 
@@ -63,8 +63,9 @@ pub(crate) fn stale_reason(
   let head = git(&root, &["rev-parse", "HEAD"])?;
   let mut references = Vec::new();
   for branch in DEFAULT_BRANCHES {
-    if let Some(sha) = reference(&root, &format!("refs/remotes/{REMOTE_NAME}/{branch}"))? {
-      references.push((format!("{REMOTE_NAME}/{branch}"), sha));
+    let tracked = remote_ref(branch);
+    if let Some(sha) = reference(&root, &format!("refs/remotes/{tracked}"))? {
+      references.push((tracked, sha));
     }
   }
   if let Some(sha) = reference(&root, "@{u}")? {

@@ -91,10 +91,11 @@ fn source_failure(
           "a task without a repository cannot use {branch}:{path}; name an absolute path"
         )));
       };
-      let origin_ref = format!("origin/{branch}:{path}");
-      let found = git::output(repo, &["cat-file", "-e", &origin_ref], &[]).map_err(|error| {
-        CliExit::error(format!("check {origin_ref} in {}: {error}", repo.display()))
-      })?;
+      let origin_ref = format!("{}:{path}", git::remote_ref(branch));
+      let found =
+        git::output(repo, &git::object_exists_args(&origin_ref), &[]).map_err(|error| {
+          CliExit::error(format!("check {origin_ref} in {}: {error}", repo.display()))
+        })?;
       Ok(
         (!found.status.success())
           .then(|| format!("{origin_ref} does not exist on the repository's origin")),

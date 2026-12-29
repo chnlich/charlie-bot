@@ -23,7 +23,9 @@ use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
-use charliebot_core::git::{GIT_DIR_NAME, worktree_add_detached_args, worktree_prune_args};
+use charliebot_core::git::{
+  GIT_DIR_NAME, object_exists_args, worktree_add_detached_args, worktree_prune_args,
+};
 use charliebot_core::repo_worktree_lock;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
@@ -71,7 +73,7 @@ pub(super) enum Verdict {
 /// The script that `base_ref` declares for the check, or None when it declares none.
 pub(super) async fn declared(worktree: &Path, base_ref: &str) -> anyhow::Result<Option<String>> {
   let spec = format!("{base_ref}:{PRE_LAND_CHECK}");
-  if !git::git_stdout(worktree, &["cat-file", "-e", &spec], GIT_READ_TIMEOUT, "git cat-file")
+  if !git::git_stdout(worktree, &object_exists_args(&spec), GIT_READ_TIMEOUT, "git cat-file")
     .await
     .0
   {

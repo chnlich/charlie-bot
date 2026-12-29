@@ -3,7 +3,9 @@ use super::local_copy::{
 };
 use crate::fetch_retry::{FETCH_RETRY_PAUSE, retry_contended_fetch};
 use crate::task_spec_headings::{SOURCE_FILES, is_heading};
-use charliebot_core::git::{REMOTE_NAME, heads_ref, remote_url_key, strip_remote_ref};
+use charliebot_core::git::{
+  REMOTE_NAME, heads_ref, object_exists_args, remote_url_key, strip_remote_ref,
+};
 use charliebot_core::paths;
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -182,7 +184,7 @@ pub(super) fn check_relative(
     })
     .collect::<Vec<_>>()
     .join("/");
-  if !git_objects(repo, &["cat-file", "-e", &format!("{reference}:{name}")])?.status.success() {
+  if !git_objects(repo, &object_exists_args(&format!("{reference}:{name}")))?.status.success() {
     return Err(if entry.contains(':') {
       refused(entry)
     } else {

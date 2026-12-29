@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 
 use anyhow::{Context as _, Result};
 use charliebot_cli_common::exit::CliExit;
-use charliebot_core::git::GIT_PROGRAM;
+use charliebot_core::git::{GIT_PROGRAM, object_exists_args};
 use charliebot_core::paths;
 use regex::Regex;
 
@@ -68,8 +68,7 @@ fn commit_has_path(clone: &Path, commit: &str, path: &str) -> Result<bool> {
   let status = Command::new(GIT_PROGRAM)
     .arg("-C")
     .arg(clone)
-    .args(["cat-file", "-e"])
-    .arg(format!("{commit}:{path}"))
+    .args(object_exists_args(&format!("{commit}:{path}")))
     .stderr(Stdio::null())
     .status()
     .context("run git cat-file")?;

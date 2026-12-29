@@ -7,7 +7,7 @@ use charliebot_store::control_events::ACTOR_FIELD;
 use serde_json::json;
 
 use crate::error::DraftError;
-use crate::lock;
+use crate::lock::{self, LockedDraft};
 use crate::log::{self, DraftState};
 
 /// Withdraws one unsent draft. A draft that is withdrawn already stays as it is.
@@ -17,7 +17,7 @@ pub async fn withdraw_draft(
   draft_id: &str,
   actor: &str,
 ) -> Result<(), DraftError> {
-  let lock::LockedDraft { guard: _guard, session_id, events } =
+  let LockedDraft { guard: _guard, session_id, events } =
     lock::acquire_held(features, session_id, draft_id).await?;
   let session_id = session_id.as_str();
   match log::state(events.iter(), draft_id) {

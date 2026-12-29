@@ -4,8 +4,8 @@
 //! A turn reads one paged history or thread. With no open rows there is no conversation read.
 //! A restart begins a fresh round.
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::{Mutex, OnceLock};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Mutex;
 
 use anyhow::Result;
 use charliebot_core::auto_reply_row::RowReason;
@@ -89,15 +89,13 @@ async fn mark(run: &Run<'_>, record: &Record, news: &mut Vec<String>) -> Result<
 
 type Turns = VecDeque<(Key, Option<SlackTs>)>;
 
-fn queues() -> &'static Mutex<HashMap<String, Turns>> {
-  static QUEUES: OnceLock<Mutex<HashMap<String, Turns>>> = OnceLock::new();
-  QUEUES.get_or_init(|| Mutex::new(HashMap::new()))
-}
+/// The waiting turns of each session.
+static QUEUES: Mutex<BTreeMap<String, Turns>> = Mutex::new(BTreeMap::new());
 
 /// Each round takes a snapshot so new arrivals cannot displace a waiting row. Pop before
 /// the read so a refused read or deleted message consumes its turn even on irregular runs.
 fn turn<'r>(session: &str, open: &[&'r Record]) -> Option<(&'r Record, Option<SlackTs>)> {
-  let mut queues = queues().lock().expect("the turn queue is not poisoned");
+  let mut queues = QUEUES.lock().expect("the turn queue is not poisoned");
   let mut turns = queues.remove(session).unwrap_or_default();
   while let Some((key, root)) = turns.pop_front() {
     if let Some(record) = open.iter().find(|record| record.key() == key) {
@@ -141,7 +139,7 @@ async fn reacted(run: &Run<'_>, record: &Record, root: Option<SlackTs>) -> Resul
   // History omits replies. A missing covered message may belong to any covered parent.
   // Give those threads their own turns at the end of this round.
   if root.is_none() && found < record.covered.len() && !parents.is_empty() {
-    let mut queues = queues().lock().expect("the turn queue is not poisoned");
+    let mut queues = QUEUES.lock().expect("the turn queue is not poisoned");
     let turns = queues.entry(run.session.to_owned()).or_default();
     turns.extend(parents.into_iter().map(|ts| (record.key(), Some(ts))));
   }
@@ -180,7 +178,7 @@ fn may_be_answered(posts: &[Value], record: &Record) -> Result<bool> {
   let thread_row = is_thread_row(record);
   let direct = place::direct(record.place);
   for post in posts {
-    if post.pointer("/channel/id").and_then(Value::as_str) != Some(record.channel.as_str())
+    if message::channel_id(post) != Some(record.channel.as_str())
       || message::ts(post)? <= record.last()
     {
       continue;

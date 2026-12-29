@@ -62,6 +62,11 @@ pub fn permalink_thread(hit: &Value) -> Result<Option<SlackTs>> {
   Ok(root)
 }
 
+/// The channel of a search match.
+pub fn channel_id(hit: &Value) -> Option<&str> {
+  hit.pointer("/channel/id").and_then(Value::as_str)
+}
+
 /// The user who sent the message.
 pub fn user(message: &Value) -> Option<&str> {
   message.get("user").and_then(Value::as_str)

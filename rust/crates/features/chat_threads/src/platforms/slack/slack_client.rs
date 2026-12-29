@@ -616,8 +616,8 @@ fn page_members(payload: &Value) -> Result<&[Value]> {
     .context(format!("{CONVERSATIONS_MEMBERS} response has no members list"))
 }
 
-/// The cursor of the next `conversations.members` page, or `None` after the last one.
-fn next_cursor(payload: &Value) -> Option<String> {
+/// The cursor of a paged method's next page, or `None` after the last one.
+pub(crate) fn next_cursor(payload: &Value) -> Option<String> {
   payload
     .pointer("/response_metadata/next_cursor")
     .and_then(Value::as_str)

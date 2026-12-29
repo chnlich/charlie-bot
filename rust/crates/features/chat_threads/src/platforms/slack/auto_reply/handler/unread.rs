@@ -5,15 +5,15 @@ use anyhow::{Context, Result};
 use charliebot_core::auto_reply_row::RowReason;
 use serde_json::Value;
 
-use super::super::burst::{MessageGone, burst_end, burst_start};
+use super::super::burst::{MessageGone, run_of};
 use super::super::message;
 use super::super::ts::SlackTs;
+use super::asker::display_name;
 use super::context::Run;
 use super::guard;
-use super::log;
+use super::log::{self, SkippedRow};
 use super::place;
 use super::policy::{IGNORE_AFTER_SECS, NO_REPLY_ROW_AFTER_SECS};
-use super::row::{RowOf, display_name, write_row_as};
 
 /// The row of a burst that Slack would not let the run read for an hour. The row takes the trigger message's channel,
 /// record time, asker and text, and covers the burst's triggers. A read error within the hour, or for a burst outside
@@ -49,7 +49,7 @@ pub(super) async fn row(
   }
   let covered: Vec<SlackTs> =
     triggers.into_iter().filter(|ts| log.covering(channel, *ts).is_none()).collect();
-  let row = RowOf { channel, ts, user, text: message::text(trigger)?, place, covered: &covered };
+  let text = message::text(trigger)?;
   // The user object the row names its asker by tells a bot user: another app's bot post reaches the unread row the
   // same way when its search hit carries no bot fields, and gets no row.
   let profile = run.pipeline.slack().user(user).await?;
@@ -62,7 +62,10 @@ pub(super) async fn row(
     error = %format!("{error:#}"),
     "the burst could not be read for an hour; the operator gets a row"
   );
-  write_row_as(run, row, RowReason::Undecided, &display_name(user, &profile)?).await?;
+  let asker = &display_name(user, &profile)?;
+  let reason = RowReason::Undecided;
+  let row = SkippedRow { channel, ts, asker, text, place, reason, covered: &covered };
+  log::write_skipped(run.features, run.session, row).await?;
   Ok(Some(format!("{channel} {ts}: no reply could be written")))
 }
 
@@ -73,9 +76,7 @@ fn burst_triggers(triggers: &[Value], trigger: &Value, channel: &str) -> Result<
   let user = message::user(trigger);
   let mut own = Vec::new();
   for hit in triggers {
-    if hit.pointer("/channel/id").and_then(Value::as_str) == Some(channel)
-      && message::user(hit) == user
-    {
+    if message::channel_id(hit) == Some(channel) && message::user(hit) == user {
       own.push((message::ts(hit)?, message::permalink_thread(hit)?));
     }
   }
@@ -87,7 +88,5 @@ fn burst_triggers(triggers: &[Value], trigger: &Value, channel: &str) -> Result<
   let here = place(message::permalink_thread(trigger)?);
   let times: Vec<SlackTs> =
     own.iter().filter(|(_, root)| place(*root) == here).map(|(ts, _)| *ts).collect();
-  let hit =
-    times.iter().position(|ts| *ts == at).context("the trigger is not among the triggers")?;
-  Ok(times[burst_start(&times, hit)..=burst_end(&times, hit)].to_vec())
+  Ok(run_of(&times, at).context("the trigger is not among the triggers")?.to_vec())
 }

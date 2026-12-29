@@ -6,6 +6,7 @@
 //! From 35 minutes until the hour, a pending decision can send an interim sentence once the audience
 //! is internal and the classifier has established that the sender needs a reply.
 
+mod asker;
 mod bot;
 mod context;
 mod gate;
@@ -15,7 +16,6 @@ mod log;
 mod place;
 mod policy;
 mod posts;
-mod row;
 mod seen;
 mod sessions;
 #[cfg(test)]
@@ -112,7 +112,7 @@ struct Status;
 
 impl AutoReplyStatus for Status {
   fn automatic(&self, features: &FeatureContext, session: &str) -> Result<AutomaticState> {
-    let enabled = sessions::handler_sessions(features)?.iter().any(|bound| bound == session);
+    let enabled = sessions::is_bound(features, session)?;
     let cfg = features.config.get()?;
     Ok(AutomaticState { enabled, places: config::auto_send_places(&cfg) })
   }

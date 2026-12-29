@@ -3,13 +3,11 @@
 //! the run's first automatic post, because every automatic post passes the daily count first. So the snapshot holds
 //! only the posts that were there before the run, and the run's own automatic posts are counted from `note_posted`.
 
-use anyhow::{Result, anyhow};
-use chrono_tz::Tz;
+use anyhow::Result;
 use serde_json::Value;
 
 use super::super::backfill::Range;
-use super::super::reader::SearchSort;
-use super::super::ts::SlackTs;
+use super::super::ts::{self, SlackTs};
 use super::context::Run;
 
 /// The operator's posts are searched back to the last day, or to the start of the local day when that is earlier, so
@@ -26,26 +24,13 @@ pub(super) async fn operator_posts<'r>(run: &'r Run<'_>) -> Result<&'r [Value]> 
 async fn search(run: &Run<'_>) -> Result<Vec<Value>> {
   let start = run.now.minus_secs(POSTS_BACK_SECS).min(local_day_start(run)?);
   let range = Range::between(start, run.now.plus_secs(1))?;
-  let query = format!("from:<@{}> {}", run.pipeline.operator_id(), range.search_dates()?);
-  let mut posts = Vec::new();
-  let mut page = 1;
-  loop {
-    let (matches, pages) = run.pipeline.slack().search(&query, SearchSort::Timestamp, page).await?;
-    posts.extend(matches);
-    if page >= pages {
-      return Ok(posts);
-    }
-    page += 1;
-  }
+  let query = format!("from:<@{}> {}", run.pipeline.operator_id(), range.search_dates);
+  run.pipeline.slack().search_all(&query).await
 }
 
 /// The start of the run's local day, in the config's timezone.
 pub(super) fn local_day_start(run: &Run<'_>) -> Result<SlackTs> {
-  let cfg = run.features.config.get()?;
-  let tz: Tz = cfg
-    .timezone
-    .parse()
-    .map_err(|error| anyhow!("timezone {} is not known: {error}", cfg.timezone))?;
+  let tz = ts::timezone(&*run.features.config.get()?)?;
   SlackTs::start_of_day(run.now.local_date(tz)?, tz)
 }
 

@@ -13,7 +13,7 @@ use serde_json::Value;
 use super::ts::SlackTs;
 use crate::platforms::slack::slack_client::{
   AUTH_TEST, CHAT_GET_PERMALINK, CONVERSATIONS_HISTORY, CONVERSATIONS_INFO, CONVERSATIONS_REPLIES,
-  SEARCH_MESSAGES, USERS_INFO, checked_payload,
+  SEARCH_MESSAGES, USERS_INFO, checked_payload, next_cursor,
 };
 
 pub const READ_METHODS: [&str; 7] = [
@@ -34,25 +34,6 @@ const SEARCH_PAGE_SIZE: &str = "100";
 pub struct Operator {
   pub user_id: String,
   pub team_id: String,
-}
-
-/// The order of a Slack search's matches. Both orders are descending.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SearchSort {
-  /// Slack's relevance score: the best match first.
-  Score,
-  /// The message time: the newest match first.
-  Timestamp,
-}
-
-impl SearchSort {
-  /// The value of Slack's `sort` parameter for this order.
-  fn param(self) -> &'static str {
-    match self {
-      SearchSort::Score => "score",
-      SearchSort::Timestamp => "timestamp",
-    }
-  }
 }
 
 pub struct SlackReader {
@@ -132,14 +113,22 @@ impl SlackReader {
       .await
   }
 
+  /// Every search match for `query`, the newest first.
+  pub async fn search_all(&self, query: &str) -> Result<Vec<Value>> {
+    let mut found = Vec::new();
+    for page in 1.. {
+      let (matches, pages) = self.search(query, "timestamp", page).await?;
+      found.extend(matches);
+      if page >= pages {
+        break;
+      }
+    }
+    Ok(found)
+  }
+
   /// One page of search matches for `query`, the first by `sort` (`timestamp` or `score`) first,
   /// with the number of pages the search has.
-  pub async fn search(
-    &self,
-    query: &str,
-    sort: SearchSort,
-    page: u64,
-  ) -> Result<(Vec<Value>, u64)> {
+  pub async fn search(&self, query: &str, sort: &str, page: u64) -> Result<(Vec<Value>, u64)> {
     let payload = self
       .get(
         SEARCH_MESSAGES,
@@ -147,7 +136,7 @@ impl SlackReader {
           ("query", query.to_string()),
           ("count", SEARCH_PAGE_SIZE.to_string()),
           ("page", page.to_string()),
-          ("sort", sort.param().to_string()),
+          ("sort", sort.to_string()),
           ("sort_dir", "desc".to_string()),
         ],
       )
@@ -174,12 +163,7 @@ impl SlackReader {
         .and_then(Value::as_array)
         .with_context(|| format!("{method} response has no messages list"))?;
       messages.extend(page.iter().cloned());
-      let cursor = payload
-        .pointer("/response_metadata/next_cursor")
-        .and_then(Value::as_str)
-        .filter(|cursor| !cursor.is_empty())
-        .map(str::to_string);
-      let Some(cursor) = cursor else {
+      let Some(cursor) = next_cursor(&payload) else {
         return Ok(messages);
       };
       query.retain(|(name, _)| *name != "cursor");
@@ -199,7 +183,7 @@ impl SlackReader {
     if response.status() == StatusCode::TOO_MANY_REQUESTS {
       // Slack names the wait in Retry-After. The read waits it out once; a second 429 fails the read, and so does a wait
       // longer than MAX_RETRY_AFTER: the run ends, and the next run reads the burst again.
-      let wait = checked_wait(method, retry_after(response.headers(), method)?)?;
+      let wait = retry_after(response.headers(), method)?;
       tracing::warn!(
         event = "slack_read_rate_limited",
         method,
@@ -228,18 +212,8 @@ fn text_field(payload: &Value, method: &str, field: &str) -> Result<String> {
 /// The longest wait a 429 read takes. A longer Retry-After fails the read at once.
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 
-/// The wait a 429 read takes: the Retry-After it names, when that is at most `MAX_RETRY_AFTER`.
-fn checked_wait(method: &str, wait: Duration) -> Result<Duration> {
-  if wait > MAX_RETRY_AFTER {
-    bail!(
-      "{method} answered 429 with Retry-After {} seconds; the read does not wait that long",
-      wait.as_secs()
-    );
-  }
-  Ok(wait)
-}
-
-/// The wait that a 429 names in its `Retry-After` header: a whole number of seconds, as Slack sends it.
+/// The wait that a 429 names in its `Retry-After` header: a whole number of seconds, as Slack sends it, and at most
+/// `MAX_RETRY_AFTER`.
 fn retry_after(headers: &HeaderMap, method: &str) -> Result<Duration> {
   let value = headers
     .get(RETRY_AFTER)
@@ -250,7 +224,13 @@ fn retry_after(headers: &HeaderMap, method: &str) -> Result<Duration> {
     .trim()
     .parse()
     .with_context(|| format!("{method} sent Retry-After {value:?}, not a number of seconds"))?;
-  Ok(Duration::from_secs(seconds))
+  let wait = Duration::from_secs(seconds);
+  if wait > MAX_RETRY_AFTER {
+    bail!(
+      "{method} answered 429 with Retry-After {seconds} seconds; the read does not wait that long"
+    );
+  }
+  Ok(wait)
 }
 
 #[cfg(test)]
@@ -259,25 +239,20 @@ mod tests {
 
   use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 
-  use super::{READ_METHODS, SlackReader, checked_wait, retry_after};
+  use super::{READ_METHODS, SlackReader, retry_after};
   use crate::platforms::slack::slack_client::{CHAT_POST_MESSAGE, REACTIONS_ADD};
 
   #[test]
-  fn a_429_waits_out_a_retry_after_of_a_minute_or_less_and_fails_a_longer_one() {
-    let method = "conversations.replies";
-    assert_eq!(checked_wait(method, Duration::from_secs(5)).unwrap(), Duration::from_secs(5));
-    assert_eq!(checked_wait(method, Duration::from_secs(60)).unwrap(), Duration::from_secs(60));
-    let error = checked_wait(method, Duration::from_secs(600)).unwrap_err();
+  fn retry_after_is_the_seconds_a_429_names_up_to_a_minute_and_nothing_else() {
+    let wait = |header: &'static str| {
+      let headers = HeaderMap::from_iter([(RETRY_AFTER, HeaderValue::from_static(header))]);
+      retry_after(&headers, "conversations.replies")
+    };
+    assert_eq!(wait("7").unwrap(), Duration::from_secs(7));
+    assert_eq!(wait("60").unwrap(), Duration::from_secs(60));
+    let error = wait("600").unwrap_err();
     assert!(format!("{error:#}").contains("600"), "{error:#}");
-  }
-
-  #[test]
-  fn retry_after_is_the_seconds_a_429_names_and_nothing_else() {
-    let mut headers = HeaderMap::new();
-    headers.insert(RETRY_AFTER, HeaderValue::from_static("7"));
-    assert_eq!(retry_after(&headers, "conversations.replies").unwrap(), Duration::from_secs(7));
-    headers.insert(RETRY_AFTER, HeaderValue::from_static("Wed, 21 Oct 2026 07:28:00 GMT"));
-    assert!(retry_after(&headers, "conversations.replies").is_err());
+    assert!(wait("Wed, 21 Oct 2026 07:28:00 GMT").is_err());
     assert!(retry_after(&HeaderMap::new(), "conversations.replies").is_err());
   }
 

@@ -2284,6 +2284,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_html::draft_card::DRAFT_FRAGMENT_PREFIX`.",
   },
   OwnerRow {
+    name: "$CHARLIEBOT_HOME",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::home::DISPLAY_HOME`, the profile home as a message or a task spec writes it.",
+  },
+  OwnerRow {
     name: "cron:",
     owner: "runtime/store",
     hint: "Build and read a cron fire's ids through `charliebot_store::cron_ids`.",

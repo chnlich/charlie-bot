@@ -5,13 +5,14 @@ use std::fs;
 use std::path::Path;
 
 use charliebot_cli_common::exit::CliExit;
+use charliebot_core::home::DISPLAY_HOME;
 use serde_json::Value;
 
 /// The first page `spec` names that holds `<img` or `data:image`. A page is an absolute `.html` or `.htm` path, written
 /// from `/` or from `$CHARLIEBOT_HOME`, as a whole list line or a token of the text. A file that cannot be read is
 /// passed over.
 pub fn page_with_pictures(spec: &str, home: &Path) -> Option<String> {
-  let spec = spec.replace("$CHARLIEBOT_HOME", &home.to_string_lossy());
+  let spec = spec.replace(DISPLAY_HOME, &home.to_string_lossy());
   // A list line keeps a path with spaces whole.
   let list_entries = spec.lines().filter_map(|line| line.trim().strip_prefix("- "));
   let tokens =

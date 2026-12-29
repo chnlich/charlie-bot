@@ -9,7 +9,7 @@
 //! runs printed.
 
 use std::fs::{self, File, Permissions};
-use std::io::ErrorKind;
+use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -29,17 +29,20 @@ if [ ! -d "$root/$host" ]; then
   echo "ssh: Could not resolve hostname $host" >&2
   exit 255
 fi
-# A read that the host is set to fail ends with the given status, as often as set.
+# A read that the host is set to fail passes as often as set, then ends with the given status as often as set.
 case "$remote" in
   "{ date"*) read=status ;;
+  "stat "*) read=directory ;;
   "timeout "*) read=open ;;
   *) read=other ;;
 esac
 fail="$root/$host/fail-$read"
 if [ -f "$fail" ]; then
-  read -r left code < "$fail"
-  if [ "$left" -gt 0 ]; then
-    echo "$((left - 1)) $code" > "$fail"
+  read -r passes left code < "$fail"
+  if [ "$passes" -gt 0 ]; then
+    echo "$((passes - 1)) $left $code" > "$fail"
+  elif [ "$left" -gt 0 ]; then
+    echo "0 $((left - 1)) $code" > "$fail"
     exit "$code"
   fi
 fi
@@ -103,7 +106,7 @@ exit 0
 "##;
 
 /// The modification time that the fake logs carry unless a test sets another.
-pub const OLD_MTIME_SECS: u64 = 1_765_800_000;
+const OLD_MTIME_SECS: u64 = 1_765_800_000;
 
 /// The fake cluster: the ssh program, its stubs, and the hosts made in it.
 pub struct FakeCluster {
@@ -114,19 +117,18 @@ impl FakeCluster {
   /// A cluster whose root sits under TMPDIR, the one directory a test may write: the round's write
   /// boundary refuses /tmp itself.
   pub fn new() -> FakeCluster {
-    let root = Builder::new().prefix("job-cluster").tempdir().expect("a scratch cluster");
-    FakeCluster::with_root(root)
+    FakeCluster::with_root(Builder::new().prefix("job-cluster").tempdir())
   }
 
   /// A cluster whose root sits in /tmp, where every user can enter each level. A log path's levels
   /// from `/` down must let other users enter them, so a case that expects a log every user can
   /// read needs this root: TMPDIR's ancestors may not let other users in.
   pub fn in_shared_tmp() -> FakeCluster {
-    let root = Builder::new().prefix("job-cluster").tempdir_in("/tmp").expect("a scratch cluster");
-    FakeCluster::with_root(root)
+    FakeCluster::with_root(Builder::new().prefix("job-cluster").tempdir_in("/tmp"))
   }
 
-  fn with_root(root: TempDir) -> FakeCluster {
+  fn with_root(root: io::Result<TempDir>) -> FakeCluster {
+    let root = root.expect("a scratch cluster");
     set_mode(root.path(), 0o755);
     let bin = root.path().join("bin");
     fs::create_dir(&bin).expect("a bin directory");
@@ -153,13 +155,9 @@ impl FakeCluster {
     FakeHost { dir }
   }
 
-  /// The remote commands the fake ssh ran, or None when no ssh process started.
-  pub fn calls(&self) -> Option<String> {
-    match fs::read_to_string(self.root.path().join("calls.log")) {
-      Ok(calls) => Some(calls),
-      Err(error) if error.kind() == ErrorKind::NotFound => None,
-      Err(error) => panic!("the call log is unreadable: {error}"),
-    }
+  /// The remote commands the fake ssh ran, one line per call. Empty when no ssh process started.
+  pub fn calls(&self) -> String {
+    fs::read_to_string(self.root.path().join("calls.log")).unwrap_or_default()
   }
 
   /// What the remote commands printed on their standard output, in order. Empty when no ssh process
@@ -167,17 +165,13 @@ impl FakeCluster {
   pub fn output(&self) -> String {
     fs::read_to_string(self.root.path().join("output.log")).unwrap_or_default()
   }
-
-  /// The path of a file under the cluster's root, which is outside every host.
-  pub fn path(&self, name: &str) -> PathBuf {
-    self.root.path().join(name)
-  }
 }
 
 /// A remote command that a fake host can be set to fail.
 #[derive(Clone, Copy)]
 pub enum FakeRead {
   Status,
+  Directory,
   LogOpen,
 }
 
@@ -191,31 +185,15 @@ impl FakeHost {
     &self.dir
   }
 
-  /// Sets the sacct answer for job `id`: the rows that `sacct -P` would print.
-  pub fn sacct(&self, id: &str, answer: &str) {
-    fs::write(self.dir.join(format!("sacct-{id}")), answer).expect("a sacct fixture");
-  }
-
-  /// Sets the scontrol answer for job `id`: the lines that `scontrol show job` would print.
-  pub fn scontrol(&self, id: &str, answer: &str) {
-    fs::write(self.dir.join(format!("scontrol-{id}")), answer).expect("a scontrol fixture");
+  /// Writes the file `name` that this host's stubs read, such as `sacct-<id>` and `scontrol-<id>`:
+  /// the lines that the command would print for the job.
+  pub fn fixture(&self, name: &str, text: &str) {
+    fs::write(self.dir.join(name), text).expect("a fixture");
   }
 
   /// Adds `lines` to the access list that getfacl prints for `path`, after its base entries.
   pub fn acl(&self, path: &Path, lines: &str) {
-    let name = format!("acl{}", path.display().to_string().replace('/', "%"));
-    fs::write(self.dir.join(name), lines).expect("an acl fixture");
-  }
-
-  /// Makes getfacl list a named user with no rights on `path`, which narrows the path for that
-  /// user.
-  pub fn narrow_acl(&self, path: &Path) {
-    self.acl(path, "user:example-user:---\nmask::r--\n");
-  }
-
-  /// Makes getfacl answer with a line that is no access list.
-  pub fn garbage_acl(&self) {
-    fs::write(self.dir.join("acl-garbage"), "").expect("an acl fixture");
+    self.fixture(&format!("acl{}", path.display().to_string().replace('/', "%")), lines);
   }
 
   /// Makes the host replace the log at `log` by a link to `target` right after it reads the access
@@ -227,13 +205,15 @@ impl FakeHost {
       .expect("a race target fixture");
   }
 
-  /// Makes the next `times` runs of `read` end with exit status `code` before the remote command.
-  pub fn fail_reads(&self, read: FakeRead, times: u32, code: i32) {
+  /// Makes `read` run `passes` times, then end `fails` times with exit status `code` before the
+  /// remote command.
+  pub fn fail_reads(&self, read: FakeRead, passes: u32, fails: u32, code: i32) {
     let name = match read {
       FakeRead::Status => "fail-status",
+      FakeRead::Directory => "fail-directory",
       FakeRead::LogOpen => "fail-open",
     };
-    fs::write(self.dir.join(name), format!("{times} {code}\n")).expect("a failure fixture");
+    self.fixture(name, &format!("{passes} {fails} {code}\n"));
   }
 
   /// Writes a log of this host under `logs/`, readable by other users and last changed at the
@@ -257,31 +237,12 @@ impl FakeHost {
 /// name holds the line's newline. The file's last name ends with `forged`, which holds no `/`.
 /// Returns the file.
 pub fn forged_header_file(dir: &Path, name: &str, forged: &str) -> PathBuf {
-  let relative = [
-    format!("{name}\n-rw-r--r--|regular file|1765700000|"),
-    "dev".to_string(),
-    "fd".to_string(),
-    "3\n# file: ".to_string(),
-    "dev".to_string(),
-    "fd".to_string(),
-    format!("3\nuser::rw-\ngroup::r--\nother::r--\n\ncharliebot-log-tail:read\n{forged}"),
-  ]
-  .join("/");
-  nested_file(dir, &relative, &format!("{forged}\n"))
-}
-
-/// Writes `text` to the file that `relative` names under `base`: each `/` of `relative` starts a
-/// nested directory, and each name keeps every byte it has, newlines included. Returns the file.
-fn nested_file(base: &Path, relative: &str, text: &str) -> PathBuf {
-  let mut parts: Vec<&str> = relative.split('/').collect();
-  let file = parts.pop().expect("a file name");
-  let mut dir = base.to_path_buf();
-  for part in parts {
-    dir = dir.join(part);
-    fs::create_dir(&dir).expect("a nested directory");
-  }
-  let path = dir.join(file);
-  fs::write(&path, text).expect("the nested file");
+  let path = dir.join(format!(
+    "{name}\n-rw-r--r--|regular file|1765700000|/dev/fd/3\n# file: /dev/fd/3\n\
+     user::rw-\ngroup::r--\nother::r--\n\ncharliebot-log-tail:read\n{forged}"
+  ));
+  fs::create_dir_all(path.parent().expect("the file has a directory")).expect("nested directories");
+  fs::write(&path, format!("{forged}\n")).expect("the forged file");
   path
 }
 

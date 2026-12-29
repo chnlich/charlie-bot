@@ -33,7 +33,7 @@ use super::found_files::FoundFiles;
 use super::github::{
   GITHUB_API_BASE, GithubReader, Hit, README, RepoFile, Repository, linked_issues, owner,
 };
-use super::job_source::{JobMaterial, JobSource, JobTime};
+use super::job_source::{JobMaterial, JobSource};
 use super::material::{self, Item, Material, Newer, Rendered};
 use super::message::{self, MessageRef};
 use super::passages;
@@ -86,8 +86,8 @@ pub struct Pipeline<'a> {
 }
 
 /// What a decision is made for. A live decision reads the job material as it is now. A backfill
-/// answers as the job stood when the burst's last message was sent, which is the cutoff of the
-/// backfill rule in `job_source`.
+/// answers as the job stood when the burst's last message was sent, which is the cutoff of
+/// `JobSource::material`.
 #[derive(Clone, Copy, Debug)]
 pub enum Timing {
   /// The cron handler's decision, made on the burst as it stands now.
@@ -97,10 +97,10 @@ pub enum Timing {
 }
 
 impl Timing {
-  fn job_time(self, last: SlackTs) -> JobTime {
+  fn job_cutoff(self, last: SlackTs) -> Option<SlackTs> {
     match self {
-      Timing::Live => JobTime::Live,
-      Timing::Backfill => JobTime::Backfill(last),
+      Timing::Live => None,
+      Timing::Backfill => Some(last),
     }
   }
 }
@@ -309,7 +309,7 @@ impl<'a> Pipeline<'a> {
     // join the other sources. With no job item, the other sources still answer, and the record
     // keeps `job_info_missing`.
     let jobs = if classified.needs_job_info {
-      self.jobs.material(&burst_text, timing.job_time(burst.last.ts), as_of).await
+      self.jobs.material(&burst_text, timing.job_cutoff(burst.last.ts), as_of).await
     } else {
       JobMaterial::default()
     };

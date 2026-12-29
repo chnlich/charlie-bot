@@ -501,6 +501,54 @@ exec /usr/bin/git "$@"
     }
   }
 
+  /// `fetch_branch` runs again only while another process holds the tracking ref, against a `git` stand-in whose
+  /// fetches fail with a given stderr for the first calls.
+  #[test]
+  fn only_a_contended_tracking_ref_is_fetched_again() {
+    let _guard = remote_hang_lock();
+    let contended = "error: cannot lock ref 'refs/remotes/origin/main': is at 3516fd598055b8dc8cb082c9afb443ad04e8dd75 \
+                     but expected 1be3017e7339a9a684c43ebafa397a0cd390fa62";
+    let refused = "git@host: Permission denied (publickey).";
+    let tip = "1".repeat(40);
+    for (stderr, failures, succeeds, fetches) in
+      [(contended, 1, true, 2), (contended, 9, false, 3), (refused, 9, false, 1)]
+    {
+      let dir = tempfile::tempdir().expect("a temporary directory");
+      let root = dir.path();
+      let script = format!(
+        r#"[ "$2" = '{root}' ] || exec /usr/bin/git "$@"
+case "$3" in
+  config) echo origin-url ;;
+  ls-remote) printf '{tip}\trefs/heads/main\n' ;;
+  rev-parse) exit 1 ;;
+  fetch)
+    echo >> '{root}/fetches'
+    [ "$(wc -l < '{root}/fetches')" -gt {failures} ] && exit 0
+    cat '{root}/stderr' >&2
+    exit 1 ;;
+esac
+"#,
+        root = root.display(),
+      );
+      std::fs::write(root.join("stderr"), stderr).expect("write the fetch's stderr");
+      // The script goes in with `-c`: a parallel test's git call may still run it after this directory is gone.
+      charliebot_core::git::set_git_program_override("/bin/sh", &["-c", &script, "git"]);
+      let fetched = normalize::fetch_branch(
+        root,
+        "main",
+        std::time::Duration::from_secs(10),
+        std::time::Duration::ZERO,
+      );
+      charliebot_core::git::clear_git_program_override();
+      match fetched {
+        Ok(found) => assert!(succeeds && found.as_deref() == Some(tip.as_str()), "{found:?}"),
+        Err(error) => assert!(!succeeds && error.to_string().contains(stderr), "{error}"),
+      }
+      let log = std::fs::read_to_string(root.join("fetches")).expect("the fetch log");
+      assert_eq!(log.lines().count(), fetches, "{stderr}");
+    }
+  }
+
   /// A remote that never answers fails the check's remote call at its limit, naming the call and
   /// the bound, and the killed call leaves no process behind.
   #[test]
@@ -510,8 +558,9 @@ exec /usr/bin/git "$@"
     let remote = HangingRemote::new();
     for verb in ["ls-remote", "fetch"] {
       remote.hang(verb);
-      let error = normalize::fetch_branch(&remote.repo, "main", HUNG_REMOTE_LIMIT)
-        .expect_err("a silent remote fails the check");
+      let error =
+        normalize::fetch_branch(&remote.repo, "main", HUNG_REMOTE_LIMIT, std::time::Duration::ZERO)
+          .expect_err("a silent remote fails the check");
       let SourceCheckError::Failed(message) = &error else {
         panic!("expected a failure, got {error}")
       };

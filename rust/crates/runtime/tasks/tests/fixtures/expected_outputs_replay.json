@@ -42,7 +42,7 @@
       "conclusion": "The remote could not be checked.",
       "expected_outcome": "blocked",
       "expected_summary_prefix": "The remote could not be checked.",
-      "expected_summary_contains": "checking expected outputs failed: git fetch failed"
+      "expected_summary_contains": "checking expected outputs failed: git ls-remote failed"
     },
     {
       "name": "A2.4",

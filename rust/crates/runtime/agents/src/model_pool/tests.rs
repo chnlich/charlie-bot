@@ -416,9 +416,7 @@ fn moved(decision: TurnDecision) -> (String, Option<MemberChange>) {
   match decision {
     TurnDecision::Move { member, change, .. } => (member, change),
     TurnDecision::Keep(member) => panic!("expected a move, the session kept {member}"),
-    TurnDecision::Exhausted(ExhaustedTurn { message, .. }) => {
-      panic!("expected a move, the turn is exhausted: {message}")
-    }
+    TurnDecision::Exhausted(message) => panic!("expected a move, the turn is exhausted: {message}"),
   }
 }
 
@@ -505,7 +503,7 @@ fn a_turn_with_no_selectable_member_ends_with_one_line_per_member() {
   fixture.hold_out("payg", "2026-12-04T07:00:00Z");
   let selector = fixture.selector();
   let decision = turn(&selector, &fixture.cfg, &session("auto", Some("sub-a")), true).unwrap();
-  let TurnDecision::Exhausted(ExhaustedTurn { message, .. }) = decision else {
+  let TurnDecision::Exhausted(message) = decision else {
     panic!("expected exhaustion, got {decision:?}")
   };
   assert_eq!(
@@ -562,7 +560,7 @@ fn a_model_session_resolves_to_itself_and_refuses_when_held_out() {
 
   fixture.hold_out("sub-b", "2026-12-04T05:00:00Z");
   let decision = turn(&selector, &fixture.cfg, &session("sub-b", None), true).unwrap();
-  let TurnDecision::Exhausted(ExhaustedTurn { message, .. }) = decision else {
+  let TurnDecision::Exhausted(message) = decision else {
     panic!("a held-out model refuses the turn")
   };
   assert!(message.starts_with("pool 'sub-b' has no selectable member:\n- sub-b"), "{message}");
@@ -624,7 +622,7 @@ fn a_round_with_no_member_whose_login_clears_the_floor_is_refused_at_selection()
   let fixture = Fixture::with_token_life();
   let selector = fixture.selector();
   let decision = turn(&selector, &fixture.cfg, &round_session("short-only", None), true).unwrap();
-  let TurnDecision::Exhausted(ExhaustedTurn { message, .. }) = decision else {
+  let TurnDecision::Exhausted(message) = decision else {
     panic!("expected exhaustion, got {decision:?}")
   };
   assert_eq!(
@@ -674,7 +672,7 @@ fn a_round_on_a_pool_with_no_member_kind_is_refused_at_selection() {
   let fixture = Fixture::with_token_life();
   let selector = fixture.selector();
   let decision = turn(&selector, &fixture.cfg, &round_session("bare", None), true).unwrap();
-  let TurnDecision::Exhausted(ExhaustedTurn { message, .. }) = decision else {
+  let TurnDecision::Exhausted(message) = decision else {
     panic!("expected exhaustion, got {decision:?}")
   };
   assert!(message.contains("kindless"), "{message}");
@@ -762,7 +760,7 @@ async fn turn_after_read(utilization: f64, age: i64, found: OnDemand) -> (String
   );
   let member = match turn(&fixture.selector(), &fixture.cfg, &meta, true).unwrap() {
     TurnDecision::Keep(member) | TurnDecision::Move { member, .. } => member,
-    TurnDecision::Exhausted(ExhaustedTurn { message, .. }) => panic!("{message}"),
+    TurnDecision::Exhausted(message) => panic!("{message}"),
   };
   (member, READS.with(std::cell::Cell::get))
 }

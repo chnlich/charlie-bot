@@ -1,7 +1,6 @@
 //! The manager-run adapter that connects durable task inputs to the existing master queue.
 
 mod after_run;
-mod backend_text;
 mod blocked_report;
 mod conditions_check_run;
 mod context;
@@ -32,7 +31,7 @@ mod wake;
 mod worker_finalize;
 mod worker_follow;
 
-use quota_fallback::Route;
+use quota_fallback::{Route, TurnState};
 
 pub use disk::{FreeDiskProbe, free_disk_gib, is_out_of_space_error};
 #[cfg(test)]
@@ -58,7 +57,7 @@ use std::sync::{Arc, Mutex};
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::foreground::{SESSION_CGROUP_ENV, session_cgroup_dir};
 use charliebot_agents::launch_loop;
-use charliebot_agents::model_pool::{self, ExhaustedTurn, TurnStart};
+use charliebot_agents::model_pool::{self, TurnStart};
 use charliebot_core::cgroup::system_cgroup_base_dir;
 use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
@@ -243,7 +242,7 @@ impl TaskExecutionAdapter {
     let mut switch_intent: Option<(SessionMetadata, Value)> = None;
     // An Auto set with no selectable member ends the turn here, after the end of this lock. The flag marks a single-model
     // worker, whose failure goes to its parent; a pool-bound worker keeps the turn's own error.
-    let mut exhausted_turn: Option<(String, ExhaustedTurn, bool)> = None;
+    let mut exhausted_turn: Option<(String, String, bool)> = None;
     // A turn start that changes an Auto session's member records its event: a worker's under the control lock, and a
     // manager's after its handoff is assembled. The turn start loads no log and waits for no aggregator build, which
     // feeds the whole live log.
@@ -349,7 +348,7 @@ impl TaskExecutionAdapter {
                 .map_err(|error| StoreError::new(format!("{error:#}")))?;
             }
           } else if !recorded.is_empty()
-            && !backend_text::is_own(
+            && !quota_fallback::is_own(
               &cfg,
               &model_pool::session_backend_id_or_default(&cfg, &meta)
                 .map_err(|error| StoreError::invalid(error.to_string()))?,
@@ -415,7 +414,7 @@ impl TaskExecutionAdapter {
           {
             TurnStart::Kept => (None, None),
             TurnStart::Changed(change) => (Some(change), None),
-            TurnStart::Exhausted(exhausted) => (None, Some(exhausted)),
+            TurnStart::Exhausted(message) => (None, Some(message)),
           },
         };
         lap("member");
@@ -480,10 +479,10 @@ impl TaskExecutionAdapter {
             );
           }
         }
-        if let Some(exhausted) = exhausted {
+        if let Some(message) = exhausted {
           let single_model_worker =
             meta.profile == TaskProfile::Worker && cfg.backends.pool(&meta.backend).is_none();
-          exhausted_turn = Some((run_id.clone(), exhausted, single_model_worker));
+          exhausted_turn = Some((run_id.clone(), message, single_model_worker));
         }
       }
       if exhausted_turn.is_none() {
@@ -520,7 +519,7 @@ impl TaskExecutionAdapter {
       .await?;
     }
     if launch_run_id.is_none() && exhausted_turn.is_none() {
-      self.note_worker_start(session_id).await;
+      self.note_own_backend(session_id, TurnState::Runs).await;
     }
     lap("record");
     if let Some(fallback) = &fallback
@@ -532,10 +531,9 @@ impl TaskExecutionAdapter {
         .await
         .map_err(|error| StoreError::new(format!("{error:#}")))?;
     }
-    if let Some((run_id, exhausted, single_model_worker)) = exhausted_turn {
+    if let Some((run_id, message, single_model_worker)) = exhausted_turn {
       // The turn ends with this one error and its input is consumed: the retry the user would resend has no member
       // to run on either. The run lands terminal first, so no reader mistakes it for one waiting to launch.
-      let message = exhausted.message.clone();
       let mut outcome = RunOutcome::new(RunOutcomeKind::Failed);
       outcome.error = Some(message.clone());
       self.dispatch.finish_run(session_id, &run_id, outcome).await?;
@@ -572,7 +570,7 @@ impl TaskExecutionAdapter {
           .map_err(|error| StoreError::new(format!("{error:#}")))?;
       }
       // The lock is released, so a slow owner message delays no other write.
-      model_alert::note_exhausted(&self.features, self.quota_now(), exhausted).await;
+      self.note_own_backend(session_id, TurnState::Failed).await;
       return Ok(Some(run_id));
     }
     if let Some(key) = scheduled {
@@ -895,7 +893,7 @@ impl DispatchExecutor for TaskExecutionAdapter {
 
   fn run_succeeded(&self, session_id: &str, backend: Option<&str>) {
     if let Some(backend) = backend {
-      model_alert::note_answered(&self.features, backend);
+      self.note_answered(backend);
     }
     // The run's end stands whether or not the marker write lands, so a failure is logged and the finish goes on.
     if let Err(error) = self.clear_upstream_refusal(session_id) {

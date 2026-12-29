@@ -91,17 +91,6 @@ test(=the_index_build_runs_beside_the_port_open_and_the_first_request_joins_it)
 '''
 priority = 80
 
-# These tests run first and alone, so that no long test shares the runner with them. The improve test gives its round 60
-# seconds to start, and runs for about a second. The dialog walk gives its CLI process 20 seconds and takes about 9 of
-# them alone; beside the reply test with four busy threads per core it passes the limit.
-[[profile.integration.overrides]]
-filter = '''
-test(=a_worker_work_run_on_an_improve_host_starts_its_round_through_the_server_launch) or
-test(=session::test_dialog_from_user_over_real_routes_prints_the_page_walk_in_at_most_five_requests)
-'''
-priority = 100
-threads-required = "num-test-threads"
-
 # The profile the unit-test time check uses for each isolated round. One test thread keeps selected tests serial;
 # fail-fast stays off so every selected test has a JUnit row even when a test fails.
 [profile.check]

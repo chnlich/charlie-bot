@@ -471,9 +471,10 @@ fn test_dialog_from_user_prints_the_same_dialog_from_a_server_without_the_filter
   assert_eq!(stub.routes().len(), 3);
 }
 
-/// Events in the dialog log of the real-server test: 200,200 events, so the page walk of 200-event pages takes 1,001
-/// requests. Each thousandth event is a user message and each thousandth-plus-500 a platform summon; the rest are replies.
-const DIALOG_LOG_EVENTS: usize = 240_200;
+/// Events in the dialog log of the real-server test. The bootstrap holds the newest 20,000 of these 44,000 events, so the
+/// page walk of 200-event pages takes 120 requests for the rest. Each thousandth event is a user message and each
+/// thousandth-plus-500 a platform summon; the rest are replies.
+const DIALOG_LOG_EVENTS: usize = 44_000;
 
 fn dialog_log_event(index: usize) -> Value {
   let mut event = match index % 1000 {
@@ -555,7 +556,7 @@ async fn test_dialog_from_user_over_real_routes_prints_the_page_walk_in_at_most_
 
   assert_eq!(answered.code, 0, "{}", answered.stderr);
   assert_eq!(walked.code, 0, "{}", walked.stderr);
-  assert!(walk_events > 1_000, "the page walk takes {walk_events} events requests");
+  assert!(walk_events > 100, "the page walk takes {walk_events} events requests");
   assert_eq!(answered.stdout, walked.stdout, "the answer prints the page walk's dialog");
   assert!(answered.stdout.contains("## user"), "the dialog holds user messages");
   assert!(answer_requests <= 5, "the call took {answer_requests} requests");

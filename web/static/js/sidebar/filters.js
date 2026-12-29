@@ -153,7 +153,7 @@ function switchSidebarFilter(filter) {
     const memoryVersion = workspaceInvalidations;
     return Promise.all([fetchFilterListing(filter, {networkOnly: false, signal}), loadWorkspaceBadges(signal)])
       .then(([listing, workspaceBadges]) => {
-        if (currentFilter !== filter || !listingMayPaint(generation)) return;
+        if (currentFilter !== filter || !listingMayPaint(generation) || outgrownListing(listing, filter)) return;
         workspaceMemoryVersion = memoryVersion;
         workspaceBadgesStale = false;
         paintListing(listing, filter, {workspaceBadges});
@@ -170,27 +170,52 @@ function switchSidebarFilter(filter) {
 
 // One view's listing from its list route: `rows` and `stored`, which says a stored copy answered it. Rows the page
 // recorded an unread fact for after this request began keep that fact: the reply gate (status.js replyIsCurrent)
-// refuses the older answer. `networkOnly` asks the worker for the network answer (last-state.js).
+// refuses the older answer. `networkOnly` asks the worker for the network answer (last-state.js). While a group is
+// expanded the Workspace reads the full listing, so no first-screen list drops the rows "Show all" brought in.
 function fetchFilterListing(filter, {networkOnly, signal}) {
   const registeredFilter = getSidebarFilter(filter);
   if (!registeredFilter) throw new Error('Unknown sidebar filter: ' + filter);
   const requestSeq = factSeqAtRequest();
-  const headers = networkOnly ? networkOnlyHeaders() : {};
+  const full = filter === 'all' && Sidebar.anyGroupExpanded();
   // The open session's own row stays painted after the switch, whatever its rank in the list. The shell's stored
   // listing is keyed by this same URL, so the page's session comes from the URL when the page has not opened it yet.
   const activeSessionId = typeof SESSION_ID !== 'undefined' && SESSION_ID
     ? SESSION_ID
     : new URL(location.href).searchParams.get('session');
-  const url = filter === 'all' ? workspaceListingUrl(activeSessionId) : registeredFilter.url;
-  return fetch(url, {headers, signal}).then(res => {
+  let url = registeredFilter.url;
+  if (filter === 'all') url = full ? FULL_LISTING_URL : workspaceListingUrl(activeSessionId);
+  const request = full && !networkOnly
+    ? fetchNetworkFirst(url, signal)
+    : fetch(url, {headers: networkOnly ? networkOnlyHeaders() : {}, signal});
+  return request.then(res => {
     if (!res.ok) throw new Error(`Filter fetch failed: ${res.status}`);
     const stored = isStoredResponse(res);
     return res.json().then(payload => ({
       rows: listingRows(payload, requestSeq, stored).map(row => keepCurrentUnread(row, requestSeq)),
       listing: listingScreen(payload),
       stored,
+      full,
     }));
   });
+}
+
+const FULL_LISTING_URL = '/api/sessions/?compact=1';
+
+// The server's answer, or the worker's stored copy when the server gives none: a request that fails, or a gateway
+// error in front of a server that is down.
+function fetchNetworkFirst(url, signal) {
+  const stored = () => fetch(url, {signal});
+  return fetch(url, {headers: networkOnlyHeaders(), signal}).then(
+      res => (res.status >= 500 ? stored() : res),
+      err => {
+        if (err.name !== 'TypeError') throw err;
+        return stored();
+      });
+}
+
+// A first-screen listing that was requested before a group was expanded would drop the rows the expansion brought in.
+function outgrownListing(result, filter) {
+  return filter === 'all' && !result.full && Sidebar.anyGroupExpanded();
 }
 
 function keepCurrentUnread(row, requestSeq) {
@@ -221,7 +246,7 @@ function refreshCurrentList() {
     if (result.stored) throw new Error('the list refresh was answered from a copy');
     // A view the reader left, or a search that started during the refresh, leaves the list to its own owner; the
     // refresh retries and proves the copy current once the list is on screen again.
-    if (currentFilter !== filter || !listingMayPaint(generation)) {
+    if (currentFilter !== filter || !listingMayPaint(generation) || outgrownListing(result, filter)) {
       throw new Error('the list changed during its refresh');
     }
     if (filter === 'all') {
@@ -695,6 +720,12 @@ async function toggleSessionStar(id, currentlyStarred) {
     showToast(err.message, true, {aboveComposer: true});
   }
 }
+
+// The Workspace's "Show all" (groups-render.js): the full listing, painted only while `wanted()` still holds.
+registerSidebarControl('showFullListing', (wanted, paintOptions) =>
+  fetchFilterListing('all', {networkOnly: false}).then(listing => {
+    if (wanted()) paintListing(listing, 'all', paintOptions());
+  }));
 
 // The session rows' star button (groups.js).
 registerSidebarControl('toggleSessionStar', toggleSessionStar);

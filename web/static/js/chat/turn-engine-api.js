@@ -118,7 +118,10 @@
         const card = registered.forYouRules.summaryCard();
         if (card) children.push(card);
       }
-      else if (!shown.length) children.push(this.forYouEmptyNode());
+      // "Nothing for you" and "No new replies" are findings about the whole history: an empty list says neither while
+      // older pages remain, and the pagination sentinel alone reports the reading.
+      const unread = !worker && !shown.length && this.hasMoreOlder;
+      if (!worker && !shown.length && !unread) children.push(this.forYouEmptyNode());
       const roundEnds = registered.forYouRules.roundButtonRows(this.forYouHead.concat(this.entries));
       for (const entry of shown) {
         if (dividerAbove && entry === dividerAbove) children.push(this.newSinceDividerNode(newSince));
@@ -127,7 +130,7 @@
         if (!roundEnd) continue;
         this.attachRoundButtons(entry, roundEnd);
       }
-      if (newSince && newSince.kind === 'line') children.push(this.newSinceLineNode());
+      if (newSince && newSince.kind === 'line' && !unread) children.push(this.newSinceLineNode());
       children.push(this.forYouHolderNode());
       setChildren(this.container, children);
       if (shown.length && !this.forYouFirstRowReported) {

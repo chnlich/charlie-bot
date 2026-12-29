@@ -74,6 +74,8 @@ function sessionBootstrap(store) {
     bootstrap.new_since_seen_count = store.returning.newCount;
     bootstrap.has_more = true;
   }
+  // The cursor of the oldest event the first screen holds, where a suite serves older pages.
+  if (store.oldestOrdinal !== undefined) bootstrap.oldest_message_ordinal = store.oldestOrdinal;
   // The pending triggers the bootstrap carries. A store that leaves the field undefined ships no key, as a page without
   // the field does.
   if (store.bootstrapTriggers !== undefined) bootstrap.pending_triggers = store.bootstrapTriggers;

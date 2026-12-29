@@ -63,22 +63,22 @@ function initScrollPagination() {
 // scrollTop: a freshly mounted engine has not written its bottom pin yet.
 // The turn engine calls this after every projection, so the two flags are read
 // before any layout size. Returns the load's promise, or null when the rule
-// does not hold.
-function fillIfShort(container, isContinuation) {
+// does not hold. `fillLimit` is the page size of this fill: a chain that stays short in For you passes a doubled one.
+function fillIfShort(container, isContinuation, fillLimit = OLDER_PAGE_LIMIT) {
   if (!viewState.sessionHasMore || viewState.sessionLoadingMore) return null;
   const viewport = container.clientHeight;
   if (viewport === 0 || container.scrollHeight > viewport + 80) return null;
-  return loadOlderIfNeeded(container, isContinuation);
+  return loadOlderIfNeeded(container, isContinuation, fillLimit);
 }
 
 Chat.registerProjectionCheck((container) => { fillIfShort(container, false); });
 const OLDER_PAGE_IDLE_TIMEOUT_MS = 10000;
-// An ordinary page asks for 40 events. A seek's page may ask for the whole gap
-// it still must cover, capped at the events route's page size
-// (session-api detail.rs EVENTS_PAGE_MAX_LIMIT): the "new since" seek sizes
-// each request to the rows still missing, so a deep open lands in a request or
-// two instead of a hundred 40-event pages. The cap matches the server's; a
-// larger ask clamps there too.
+// A scroll's page and a chain's first fill ask for 40 events. In For you, which shows few of a session's events, each
+// further fill of a list still short asks for twice as many, so the requests grow with the logarithm of the distance to
+// the next shown row. A seek's page may ask for the whole gap it still must cover, capped at the events route's page
+// size (session-api detail.rs EVENTS_PAGE_MAX_LIMIT): the "new since" seek sizes each request to the rows still
+// missing, so a deep open lands in a request or two instead of a hundred 40-event pages. The cap matches the server's;
+// a larger ask clamps there too.
 const OLDER_PAGE_LIMIT = 40;
 const OLDER_SEEK_PAGE_MAX = 16384;
 
@@ -215,8 +215,8 @@ if (typeof Chat.registerOlderSeek === 'function') {
 
 // `isContinuation` marks a call that continues a chain. Any other call (a user
 // gesture, a click on the failed sentinel, a fresh fill) starts a burst and
-// resets the trigger-zone counter.
-async function loadOlderIfNeeded(container, isContinuation) {
+// resets the trigger-zone counter. `fillLimit` is set by the fill check alone.
+async function loadOlderIfNeeded(container, isContinuation, fillLimit) {
   if (!isContinuation) viewState.triggerZoneFillCount = 0;
   const engine = Chat.activeTurnEngineFor(container);
   if (engine && engine.view === 'foryou' && Chat.ForYou.isWorker()) {
@@ -242,11 +242,11 @@ async function loadOlderIfNeeded(container, isContinuation) {
   stopOlderPageRetry();
   viewState.sessionLoadingMore = flight;
   ensureSentinel(container, 'loading');
-  // A seek's page covers the gap its limitFor names; every other page is the ordinary 40.
+  // A seek's page covers the gap its limitFor names; a fill's page has the fill's size; every other page is 40.
   const seek = pendingOlderSeek();
   const limit = seek && typeof seek.limitFor === 'function'
     ? olderSeekLimit(seek, viewState.sessionOlderBeforeCursor)
-    : OLDER_PAGE_LIMIT;
+    : (fillLimit || OLDER_PAGE_LIMIT);
   const url = '/api/sessions/' + SESSION_ID + '/events?before=' + viewState.sessionOlderBeforeCursor + '&limit=' + limit;
   const abortCtrl = new AbortController();
   const timeout = setTimeout(() => abortCtrl.abort(), OLDER_PAGE_IDLE_TIMEOUT_MS);
@@ -323,6 +323,9 @@ async function loadOlderIfNeeded(container, isContinuation) {
           engine.writeScrollTop(Math.max(0, scrollTopBeforeRemoval - removedHeight));
         }
       }
+      // For you holds its empty row back while history remains. A last page that adds no message projects nothing
+      // by itself, so the end of history projects here.
+      if (!viewState.sessionHasMore) engine.reproject('prepend');
       // A page that merges entirely into the leading pending segment shifts
       // nothing. A viewport parked at scrollTop 0 then stays there, where no
       // scroll event can ever fire and pagination stalls. Lift by 1px so the
@@ -406,7 +409,9 @@ async function loadOlderIfNeeded(container, isContinuation) {
       await loadOlderIfNeeded(container, true);
       return;
     }
-    const fill = fillIfShort(container, true);
+    const grows = fillLimit && engine && engine.view === 'foryou';
+    const fill = fillIfShort(container, true,
+      grows ? Math.min(fillLimit * 2, OLDER_SEEK_PAGE_MAX) : OLDER_PAGE_LIMIT);
     if (fill) {
       await fill;
     } else if (container.clientHeight > 0 && container.scrollTop <= 80) {

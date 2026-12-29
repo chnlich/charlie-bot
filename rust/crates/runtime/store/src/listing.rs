@@ -823,6 +823,8 @@ mod tests {
     assert_eq!(store.listing_corpus.checks.load(Ordering::Relaxed), 2, "one build, one check");
   }
 
+  mod parallel_check;
+
   /// The directory is listed again only after the root signature moves. A signature inside the clock window is not kept:
   /// a change in the same tick leaves it as it was.
   #[tokio::test]

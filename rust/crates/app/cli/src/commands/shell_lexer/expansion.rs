@@ -5,6 +5,7 @@
 pub(super) struct Marks {
   pub(super) expanded: bool,
   pub(super) sites: Vec<usize>,
+  pub(super) substitutions: Vec<usize>,
 }
 
 /// Whether `character` starts a shell expansion before `next`.

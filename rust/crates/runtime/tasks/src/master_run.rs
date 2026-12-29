@@ -1,6 +1,5 @@
 //! Manager turn process execution and recovery.
 
-use std::fmt::{Display, Formatter};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,6 +11,7 @@ use charliebot_agents::backend_types;
 use charliebot_agents::launch_loop::{self, ProcessResult, RunProcess};
 use charliebot_agents::model_pool::unresolved;
 use charliebot_agents::runner::{AgentRunner, RunRequest};
+use charliebot_agents::start_gate::StartRefusedByStop;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_agents::transport::{cursor, follow, identity, recovery};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
@@ -43,8 +43,11 @@ use crate::run_support::{
   subprocess_buffer_bytes,
 };
 use live_record::LiveRecord;
+use stop_return::hold_back_run;
+pub(crate) use stop_return::{TurnCancelled, TurnLetGo, is_stop_return};
 
 mod live_record;
+mod stop_return;
 mod turn_launch;
 mod watchdog;
 use crate::spawner_backends;
@@ -930,30 +933,6 @@ impl RunProcess for SurvivorProcess<'_> {
   }
 }
 
-#[derive(Debug)]
-pub(crate) struct TurnCancelled;
-
-impl Display for TurnCancelled {
-  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
-    formatter.write_str("manager turn cancelled")
-  }
-}
-
-impl std::error::Error for TurnCancelled {}
-
-/// The error a covered cancellation leaves on its turn. The process keeps running in its detached transport, and the
-/// next boot's reconcile settles the run, so the launch path records no failure for it.
-#[derive(Debug)]
-pub(crate) struct TurnLetGo;
-
-impl Display for TurnLetGo {
-  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
-    formatter.write_str("manager turn let go at shutdown; its process keeps running")
-  }
-}
-
-impl std::error::Error for TurnLetGo {}
-
 /// Runs the run's process as a new process of the run. `continuation` is the prompt that a turn-end block sends to the
 /// same conversation; `None` sends the run's own prompt.
 pub(crate) async fn run_cc(
@@ -1055,6 +1034,14 @@ pub(crate) async fn run_cc(
   let mut failure = None;
   let mut refusal_resets_at = None;
   if let Err(error) = launches {
+    // The stop refused an agent start: the turn has no end. Its run records none, and the next boot launches it.
+    if error.downcast_ref::<StartRefusedByStop>().is_some() {
+      // A continuation of a re-attached turn has no launcher to clear the ended process's identity, and the refused
+      // start has already rotated that process's logs away.
+      hold_back_run(&features.store, &session_id, &process.item.task_run.run_id).await?;
+      tracing::info!(target: "charliebot_tasks", session = %session_id, error = %error, "master_cc_launch_stopped");
+      return Err(error);
+    }
     if error.downcast_ref::<TurnCancelled>().is_some() {
       charliebot_services::midturn_delivery::release_run(&process.item.task_run.run_id);
       let covered = cancelled.lock().expect("cancel state mutex is not poisoned").unwrap_or(false);
@@ -1651,6 +1638,13 @@ pub(crate) async fn resume_cc(
           }
         }
         Err(error) => {
+          if error.downcast_ref::<StartRefusedByStop>().is_some() {
+            // No launcher clears a re-attached run. The refused relay has already rotated the old process's logs away,
+            // so the next boot launches the run instead of draining that process.
+            hold_back_run(&features.store, &session_id, &resume_run_id).await?;
+            tracing::info!(target: "charliebot_tasks", session = %metadata.id, error = %error, "master_cc_resume_launch_stopped");
+            return Err(error);
+          }
           if error.downcast_ref::<TurnCancelled>().is_some() {
             // The relayed turn already ended its process: a covered one was let go, an uncovered one terminated.
             let covered = survivor

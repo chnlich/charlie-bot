@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context;
+use charliebot_agents::start_gate::StartRefusedByStop;
 use charliebot_core::config::BackendOption;
 use charliebot_services::backend::Env;
 use charliebot_services::hooks::ReattachHold;
@@ -201,6 +202,12 @@ impl TaskExecutionAdapter {
     let session_id = resume.meta.id.as_str();
     let run_id = resume.run.id.as_str();
     let process_result = worker.resume(Arc::clone(&resume.is_alive)).await;
+    // The stop refused a relay's start: the run has no end, and the next boot launches it.
+    if let Err(error) = &process_result
+      && error.downcast_ref::<StartRefusedByStop>().is_some()
+    {
+      return self.clear_refused_start(session_id, run_id, error).await;
+    }
     if self.features.store.run_has_terminal_outcome(session_id, run_id)? {
       return Ok(());
     }

@@ -35,7 +35,7 @@ use crate::execution::{
 };
 use crate::later_run::{EndSource, replay_skips};
 use crate::master_queue::SessionCallbacks;
-use crate::master_run::{self, TurnCancelled, TurnLetGo};
+use crate::master_run::{self, is_stop_return};
 use crate::master_state::{
   MasterResumeRecord, MasterResumeRequest, ResumeLiveness, TaskRunBinding, TaskSpawnCallback,
 };
@@ -689,9 +689,7 @@ pub(super) fn track_manager_follow(
     match result {
       Ok(Ok(_)) => {}
       Ok(Err(error)) => {
-        if error.downcast_ref::<TurnLetGo>().is_none()
-          && error.downcast_ref::<TurnCancelled>().is_none()
-        {
+        if !is_stop_return(&error) {
           land_manager_resume_failure(&adapter, &session_id, &run_id, &error).await;
         }
         if is_out_of_space_error(error.as_ref()) {

@@ -9,8 +9,6 @@ use jiff::civil::Date;
 use jiff::{Span, Timestamp};
 use serde_json::Value;
 
-use crate::calendar::Week;
-
 #[derive(Clone, Debug)]
 pub struct ScanOptions {
   pub days: u32,
@@ -27,13 +25,11 @@ pub enum ScanOutput {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Window {
-  pub days: u32,
   pub start: Timestamp,
   pub end: Timestamp,
   pub lookback_start: Timestamp,
-  pub start_date: Date,
   pub end_date: Date,
-  pub last_date: Date,
+  /// The window's calendar days in order, never empty.
   pub dates: Vec<String>,
 }
 
@@ -45,41 +41,24 @@ impl Window {
     let zone = zone()?;
     let end_date = now.to_zoned(zone.clone()).date();
     let start_date = end_date.checked_sub(Span::new().days(i64::from(days)))?;
-    let last_date = end_date.checked_sub(Span::new().days(1))?;
-    let start = start_date.at(0, 0, 0, 0).to_zoned(zone.clone())?.timestamp();
-    let end = end_date.at(0, 0, 0, 0).to_zoned(zone)?.timestamp();
+    let start = start_date.to_zoned(zone.clone())?.timestamp();
+    let end = end_date.to_zoned(zone)?.timestamp();
     let lookback_start = start.checked_sub(Span::new().hours(25))?;
-    let dates = (0..days)
-      .map(|offset| {
-        start_date.checked_add(Span::new().days(i64::from(offset))).map(|date| date.to_string())
-      })
-      .collect::<Result<Vec<_>, _>>()?;
-    Ok(Self { days, start, end, lookback_start, start_date, end_date, last_date, dates })
+    let dates = start_date
+      .series(Span::new().days(1))
+      .take_while(|date| *date < end_date)
+      .map(|date| date.to_string())
+      .collect();
+    Ok(Self { start, end, lookback_start, end_date, dates })
+  }
+
+  pub(crate) fn contains(&self, at: Timestamp) -> bool {
+    self.start <= at && at < self.end
   }
 
   pub(crate) fn date_of(&self, timestamp: Timestamp) -> anyhow::Result<String> {
     Ok(timestamp.to_zoned(zone()?).date().to_string())
   }
-
-  pub(crate) fn start_utc(&self) -> String {
-    Week::utc_text(self.start)
-  }
-
-  pub(crate) fn end_utc(&self) -> String {
-    Week::utc_text(self.end)
-  }
-
-  pub(crate) fn lookback_utc(&self) -> String {
-    Week::utc_text(self.lookback_start)
-  }
-}
-
-pub(crate) struct Analysis {
-  pub totals: Value,
-  pub scheduled: Value,
-  pub patterns: Value,
-  pub rates: Value,
-  pub guardrails: Value,
 }
 
 #[derive(Clone)]
@@ -106,6 +85,26 @@ pub(crate) struct RunMeta {
   pub review_of: Option<String>,
   pub native_session_id: Option<String>,
   pub directory: PathBuf,
+}
+
+#[cfg(test)]
+impl RunMeta {
+  /// A manager turn with one input and no recorded times.
+  pub fn for_test(directory: &std::path::Path) -> Self {
+    Self {
+      id: "run".to_string(),
+      session_id: "session".to_string(),
+      kind: RunKind::ManagerTurn,
+      input_count: 1,
+      started_at: None,
+      ended_at: None,
+      exit_code: None,
+      retry_of: None,
+      review_of: None,
+      native_session_id: None,
+      directory: directory.to_path_buf(),
+    }
+  }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -144,7 +143,7 @@ impl UsageCall {
   }
 
   pub fn is_in_window(&self, window: &Window) -> bool {
-    self.timestamp >= window.start && self.timestamp < window.end
+    window.contains(self.timestamp)
   }
 }
 
@@ -166,38 +165,26 @@ pub(crate) fn price_parts(
   if in_unsplit > 0.0 {
     return Ok((CostParts::default(), true));
   }
-  let total = if whole { price.base_usd(tokens)? } else { price.usd(tokens)? };
-  let tier = if whole {
-    None
-  } else {
-    price
-      .long_prompt
-      .as_ref()
-      .filter(|tier| tokens.input + tokens.cache_read + tokens.cache_write > tier.above_tokens)
-  };
-  let input_rate = tier.map_or(price.input, |tier| tier.input);
-  let cache_read_rate = tier.map_or(price.cache_read, |tier| tier.cache_read);
-  let write_5m_rate = tier.and_then(|tier| tier.cache_write).or(price.cache_write).unwrap_or(0.0);
-  let write_1h_rate =
-    tier.and_then(|tier| tier.cache_write_1h).or(price.cache_write_1h).unwrap_or(0.0);
-  let output_rate = tier.map_or(price.output, |tier| tier.output);
-  let write_1h = tokens.cache_write_1h;
-  let parts = CostParts {
-    fresh: tokens.input * input_rate / 1_000_000.0,
-    cache_read: tokens.cache_read * cache_read_rate / 1_000_000.0,
-    cache_write: ((tokens.cache_write - write_1h) * write_5m_rate + write_1h * write_1h_rate)
-      / 1_000_000.0,
-    output: tokens.output * output_rate / 1_000_000.0,
-  };
-  let delta = (parts.total() - total).abs();
-  if delta > 0.000_001_f64.max(total.abs() * 1.0e-9) {
-    bail!("the token-kind prices for {model} do not sum to the row price");
+  let [fresh, cache_read, cache_write, output] = price.usd_by_kind(tokens, whole)?;
+  Ok((CostParts { fresh, cache_read, cache_write, output }, true))
+}
+
+/// The list cost of the calls under each key. A call without a key counts under none.
+pub(crate) fn costs_by<'a>(
+  calls: &[&'a UsageCall],
+  key: impl Fn(&'a UsageCall) -> Option<&'a str>,
+) -> BTreeMap<&'a str, f64> {
+  let mut costs = BTreeMap::new();
+  for call in calls {
+    if let Some(key) = key(call) {
+      *costs.entry(key).or_default() += call.usd();
+    }
   }
-  Ok((parts, true))
+  costs
 }
 
 pub(crate) fn run_in_window(run: &RunMeta, window: &Window) -> bool {
-  run.started_at.or(run.ended_at).is_some_and(|time| time >= window.start && time < window.end)
+  run.started_at.or(run.ended_at).is_some_and(|at| window.contains(at))
 }
 
 /// Whether a run's span reaches the window, so its run log can hold a call in it.
@@ -223,11 +210,6 @@ pub(crate) fn median(values: &[f64]) -> f64 {
 
 pub(crate) fn ratio(numerator: f64, denominator: f64) -> Option<f64> {
   (denominator > 0.0).then_some(numerator / denominator)
-}
-
-pub(crate) fn ratio_value(numerator: f64, denominator: f64, metric: &str) -> Option<f64> {
-  let multiplier = if metric.contains("per 100") { 100.0 } else { 1.0 };
-  ratio(numerator * multiplier, denominator)
 }
 
 pub(crate) fn percentage(numerator: f64, denominator: f64) -> f64 {

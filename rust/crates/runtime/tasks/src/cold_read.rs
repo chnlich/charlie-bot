@@ -10,8 +10,7 @@ use charliebot_html::{BLOCK_TAGS, EventKind, folds_at_open, parse_with};
 use serde_json::Value;
 
 pub use crate::cold_read_checks::{
-  ColdReadRow, PLAN_CLOSE, PLAN_CLOSE_QUESTIONS_SECTION, PLAN_CLOSE_SYSTEM_SECTION,
-  REPLY_SHA256_FIELD, REPORT_SHA256_FIELD, RefusalRule, TASK_CONDITIONS,
+  ColdReadRow, PLAN_CLOSE, REPLY_SHA256_FIELD, REPORT_SHA256_FIELD, RefusalRule, TASK_CONDITIONS,
   TASK_CONDITIONS_QUESTIONS_SECTION, TASK_CONDITIONS_SYSTEM_SECTION, THREAD_REPLY,
   TURN_RECORD_HEADER, reply_findings, reply_probe_input,
 };
@@ -213,12 +212,12 @@ const LINE_END_TAGS: &[&str] = &["br", "head"];
 
 /// Whether a visible-text line ends at this element. Each block element and each line-end element begins and ends its
 /// own line, so text joined across inline elements stays on one line.
-fn ends_line(tag: &str) -> bool {
+pub(crate) fn ends_line(tag: &str) -> bool {
   BLOCK_TAGS.contains(&tag) || LINE_END_TAGS.contains(&tag)
 }
 
 /// Ends the visible text's current line, unless it is already at a line start.
-fn end_line(text: &mut String) {
+pub(crate) fn end_line(text: &mut String) {
   if !text.is_empty() && !text.ends_with('\n') {
     text.push('\n');
   }

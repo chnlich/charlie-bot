@@ -44,8 +44,6 @@ pub const TASK_CONDITIONS_QUESTIONS_SECTION: &str = "task_conditions_questions";
 pub const TASK_CONDITIONS: &str = "task_conditions";
 /// The picture question of the dispatch read: asked alone, or after the `task_conditions` question.
 pub const PICTURE_NEED_QUESTIONS_SECTION: &str = "picture_need_questions";
-pub const PLAN_CLOSE_SYSTEM_SECTION: &str = "plan_close_system_prompt";
-pub const PLAN_CLOSE_QUESTIONS_SECTION: &str = "plan_close_questions";
 pub const PLAN_CLOSE: &str = "plan_close";
 pub const REPLY_SHA256_FIELD: &str = "reply_sha256";
 /// The digest field a `plan_close` record carries: the SHA-256 of the report file's bytes.
@@ -67,8 +65,8 @@ pub const TASK_CONDITIONS_ROW: ColdReadRow = ColdReadRow {
 
 pub const PLAN_CLOSE_ROW: ColdReadRow = ColdReadRow {
   name: PLAN_CLOSE,
-  system_section: PLAN_CLOSE_SYSTEM_SECTION,
-  questions_section: PLAN_CLOSE_QUESTIONS_SECTION,
+  system_section: "plan_close_system_prompt",
+  questions_section: "plan_close_questions",
   refusal: RefusalRule::HoldOnFindings,
 };
 

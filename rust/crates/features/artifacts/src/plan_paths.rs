@@ -4,7 +4,7 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 
-use charliebot_core::paths;
+use charliebot_core::{paths, posix_path};
 use charliebot_store::layout::ARTIFACTS_DIR_NAME;
 
 /// Whether a path exists. A missing path, or one whose parent is not a directory, is absent. Any other failure to
@@ -27,6 +27,27 @@ pub fn resolve_plan_file(session_dir: &Path, file: &str) -> (PathBuf, Option<Pat
   let candidate = paths::realpath(&resolved_session_dir.join(file));
   let relative = candidate.strip_prefix(&resolved_session_dir).ok().map(Path::to_path_buf);
   (candidate, relative)
+}
+
+/// The resolved path and the bytes of the session file `file`: it must resolve inside the session directory, exist and
+/// be non-empty. The error is the refusal, which calls the file `name`.
+pub fn read_session_file(
+  session_dir: &Path,
+  file: &str,
+  name: &str,
+) -> Result<(PathBuf, Vec<u8>), String> {
+  let (path, relative) = resolve_plan_file(session_dir, &posix_path::normpath(file));
+  if relative.is_none() {
+    return Err(format!("{name} resolves outside the session directory"));
+  }
+  match fs::read(&path) {
+    Ok(bytes) if bytes.is_empty() => Err(format!("{name} is empty")),
+    Ok(bytes) => Ok((path, bytes)),
+    Err(error) if error.kind() == ErrorKind::NotFound => {
+      Err(format!("{name} not found inside the session directory"))
+    }
+    Err(error) => Err(format!("read {file}: {error}")),
+  }
 }
 
 /// A child-relative path for an artifact outside the parent session. It is the path below the sessions directory

@@ -3,7 +3,8 @@
 
 use axum::http::StatusCode;
 use charliebot_core::event_types::{AGENT_MESSAGE, EventFields, NUDGE_OF, USER, WEB_REPLY};
-use charliebot_store::StoreError;
+use charliebot_services::FeatureContext;
+use charliebot_store::{SESSION_NOT_FOUND_DETAIL, StoreError};
 
 /// A refused web reply or status write, or a failure the route answers as an unhandled exception.
 #[derive(Debug)]
@@ -31,6 +32,19 @@ impl From<anyhow::Error> for WebReplyError {
   fn from(error: anyhow::Error) -> Self {
     Self::Failed(error)
   }
+}
+
+/// Refuses an unknown session with 404.
+pub(crate) async fn require_session(
+  features: &FeatureContext,
+  session_id: &str,
+) -> Result<(), WebReplyError> {
+  features
+    .store
+    .get_session(session_id)
+    .await?
+    .map(|_| ())
+    .ok_or_else(|| WebReplyError::refused(StatusCode::NOT_FOUND, SESSION_NOT_FOUND_DETAIL))
 }
 
 /// The nudge's `nudge_of`: the user message an audit nudge was posted for, or `None` for any other event.

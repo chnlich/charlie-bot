@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::client;
-use charliebot_cli_common::exit::{CliExit, HELD_EXIT_CODE};
+use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::json_out;
 use charliebot_cli_common::resolve;
 use charliebot_cli_common::route;
@@ -22,7 +22,6 @@ use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use super::plan_close::Gate;
 use super::{plan_close, plan_opening};
 use crate::api;
 use crate::plan_diff;
@@ -235,44 +234,23 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
         close_as: args.close_as.as_str(),
         report: args.report.as_deref(),
       };
-      let covered = if close_as == PlanCloseMode::Completed {
-        covered_plan(&session_id, plan_id)?
-      } else {
-        None
-      };
-      let Some(plan) = covered else {
-        register(&session_id, api::PLAN_CLOSE_PATH, None, &request, move |plans| {
-          readback_close(plans, plan_id, close_as)
-        })?;
-        return Ok(());
-      };
-      match plan_close::gate(host, &session_id, &plan, args.report.as_deref())? {
-        Gate::Held { findings } => {
-          for finding in &findings {
-            println!("{finding}");
-          }
-          return Err(CliExit::contract(
-            json!({"error": concat!(
-              "the plan stays open: its close read holds it; ",
-              "revise the delivery or the plan and run the command again"
-            )}),
-            HELD_EXIT_CODE,
-          ));
-        }
-        Gate::Unanswered { reason } => {
-          return Err(CliExit::error(format!("the plan-close read gave no answer: {reason}")));
-        }
-        Gate::Proceed { findings } => {
-          register(&session_id, api::PLAN_CLOSE_PATH, None, &request, move |plans| {
-            readback_close(plans, plan_id, close_as)
-          })?;
-          if !findings.is_empty() {
-            for finding in &findings {
-              println!("{finding}");
-            }
-            println!("Name each finding above in your reply to the user.");
-          }
-        }
+      let mut findings = Vec::new();
+      if close_as == PlanCloseMode::Completed
+        && let Some(plan) = readback_plan(&session_id, |plans| {
+          let plan = plans::require_plan(plans, plan_id).ok()?;
+          plan_close_gate::covered_open(plan).then(|| plan.clone())
+        })?
+      {
+        findings = plan_close::gate(host, &session_id, &plan, args.report.as_deref())?;
+      }
+      register(&session_id, api::PLAN_CLOSE_PATH, None, &request, move |plans| {
+        readback_close(plans, plan_id, close_as)
+      })?;
+      for finding in &findings {
+        println!("{finding}");
+      }
+      if !findings.is_empty() {
+        println!("Name each finding above in your reply to the user.");
       }
     }
   }
@@ -443,19 +421,6 @@ fn readback_approve(plans: &[Value], plan_id: Option<i64>) -> Option<Value> {
     [plan] => Some(readback_verdict(plan)),
     [] | [_, _, ..] => None,
   }
-}
-
-/// The registry entry of plan `plan_id` when it is a covered open plan, else `None`: the plan-close read runs only
-/// for it. A plan the listing does not hold answers `None`, and the close post reports it.
-fn covered_plan(session_id: &str, plan_id: i64) -> Result<Option<Value>, CliExit> {
-  let Some(plans) = listing_plans(session_id)? else { return Ok(None) };
-  Ok(
-    plans
-      .iter()
-      .find(|plan| plan.get("id").and_then(Value::as_i64) == Some(plan_id))
-      .filter(|plan| plan_close_gate::covered_open(plan))
-      .cloned(),
-  )
 }
 
 fn readback_close(plans: &[Value], plan_id: i64, close_as: PlanCloseMode) -> Option<Value> {

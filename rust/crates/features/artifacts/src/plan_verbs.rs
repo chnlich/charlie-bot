@@ -23,17 +23,7 @@ use crate::artifact_check;
 use crate::plan_close_verify;
 use crate::plan_diff;
 use crate::plan_paths;
-use crate::plans::{self, EscapedError, PLANS_FILE, PlanCloseMode};
-
-/// How a verb fails, as its route answers it.
-#[derive(Debug)]
-pub(crate) enum VerbError {
-  /// A refusal of the verb: the route answers 400 with the message as `detail`.
-  Refused(String),
-  /// An exception that is not a `ValueError`: the unhandled-exception 500. The kind names the exception class the
-  /// route reports.
-  Failed { kind: &'static str, detail: String },
-}
+use crate::plans::{self, EscapedError, PLANS_FILE, PlanCloseMode, VerbError};
 
 /// The per-session locks of the verbs. A session's lock is made by its first verb and kept.
 #[derive(Default)]
@@ -178,9 +168,7 @@ pub(crate) async fn close(
   let session = session_id.to_string();
   let plan = mutate(features, locks, session_id, move |plans| {
     let plan = &plans[require_plan(plans, &changed)?];
-    plan_close_verify::check_close(&store, &session, plan, close_as, report.as_deref())
-      .map_err(escaped)?
-      .map_err(VerbError::Refused)?;
+    plan_close_verify::check_close(&store, &session, plan, close_as, report.as_deref())?;
     close_plan(plans, &changed, close_as)
   })
   .await?;

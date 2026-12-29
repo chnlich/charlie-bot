@@ -130,6 +130,16 @@ impl Display for EscapedError {
   }
 }
 
+/// How a verb fails, as its route answers it.
+#[derive(Debug)]
+pub(crate) enum VerbError {
+  /// A refusal of the verb: the route answers 400 with the message as `detail`.
+  Refused(String),
+  /// An exception that is not a `ValueError`: the unhandled-exception 500. The kind names the exception class the
+  /// route reports.
+  Failed { kind: &'static str, detail: String },
+}
+
 /// The display state of a projected plan.
 pub fn derive_state_str(plan: &Map<String, Value>) -> Result<&'static str, String> {
   let has_versions =

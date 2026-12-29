@@ -286,8 +286,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::plan_verbs::{Amendment, SessionLocks, VerbError, amend, present};
-    use crate::plans::PLANS_FILE;
+    use crate::plan_verbs::{Amendment, SessionLocks, amend, present};
+    use crate::plans::{PLANS_FILE, VerbError};
     use crate::test_support::{plan_session, write_plan_artifact};
 
     fn amendment(note: &str) -> Amendment {

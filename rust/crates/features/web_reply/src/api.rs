@@ -385,19 +385,19 @@ async fn dispatch(
       .await
     }
     cold_read::PLAN_CLOSE => {
-      plan_close_rounds::record(
-        features,
-        &model.session_id,
-        model.target.as_deref().expect("a validated plan-close check carries its target"),
-        &model.backend,
-        model.answer.as_deref(),
-        model.findings.as_deref().expect("a validated plan-close check carries its findings"),
-        model
-          .report_sha256
-          .as_deref()
-          .expect("a validated plan-close check carries its report digest"),
-      )
-      .await
+      let check = CheckRecord {
+        name: cold_read::PLAN_CLOSE,
+        backend: &model.backend,
+        answer: model.answer.as_deref(),
+        digest_field: cold_read::REPORT_SHA256_FIELD,
+        digest: model.report_sha256.as_deref().expect("a validated plan-close check has a digest"),
+        findings: model.findings.as_deref(),
+        passed: None,
+        run: None,
+        link: None,
+        target: model.target.as_deref(),
+      };
+      plan_close_rounds::record(features, &model.session_id, check).await
     }
     cold_read::PAGE => {
       page_read::record_check(

@@ -48,12 +48,12 @@ fn script_spec(section: &str) -> String {
 
 /// Write a config that routes each call through the `reader` option, a `cc-claude` member, and the worker's call
 /// through `worker`: `blind`, a member that cannot read images, or `reader`.
-fn configure_reader(sandbox: &Sandbox, port: u16, worker: &str) {
+pub(super) fn configure_reader(sandbox: &Sandbox, port: u16, worker: &str) {
   let mut extra = String::from(
     "backends:\n  pools:\n    - {id: reader-pool, label: Reader, members: [reader]}\n  calls:\n",
   );
   extra += &format!("    worker: {worker}\n");
-  for call in ["improve", "verify", "review", "cold_read", "probe", "autoname", "triage"] {
+  for call in ["improve", "verify", "review", "cold_read", "judge", "probe", "autoname", "triage"] {
     extra += &format!("    {call}: reader-pool\n");
   }
   extra += "  options:\n    - {id: reader, label: reader, type: cc-claude, billing: payg, model: reader-test}\n    - {id: blind, \
@@ -62,7 +62,7 @@ fn configure_reader(sandbox: &Sandbox, port: u16, worker: &str) {
 }
 
 /// The stub agent CLI that answers the cold read with `answer`, one plain line on stdout.
-fn write_reader(sandbox: &Sandbox, answer: &str) {
+pub(super) fn write_reader(sandbox: &Sandbox, answer: &str) {
   sandbox.write_executable(
     "bin/claude",
     &format!("#!/bin/sh\n/bin/cat > /dev/null\nprintf '%s\\n' '{answer}'\n"),
@@ -71,7 +71,7 @@ fn write_reader(sandbox: &Sandbox, answer: &str) {
 
 /// Run `charliebot` with the sandbox's `bin/` as its whole `PATH`, so the stub agent CLI answers the read, and the
 /// checkout as its prompt tree.
-fn reader_command(sandbox: &Sandbox, args: &[&str]) -> Command {
+pub(super) fn reader_command(sandbox: &Sandbox, args: &[&str]) -> Command {
   let mut command = sandbox.charliebot(args);
   command.env("PATH", sandbox.root().join("bin")).env("CHARLIEBOT_REPO_ROOT", CHECKOUT);
   command

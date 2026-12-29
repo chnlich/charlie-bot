@@ -18,6 +18,9 @@
 //! left alone until that round ends. The login of a round's review is not in that set, so a
 //! renewal can revoke the review token that a round holds; the round's launcher sends it the new
 //! one (`dev/improve/review-login.sh`).
+//!
+//! While a keyed placement renews a login, it holds that login's lock in [`RenewalLocks`](super::renewal_locks::RenewalLocks). A start
+//! that chose the login waits for the lock before it launches its process.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -35,11 +38,13 @@ use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::utc_datetime::UtcDateTime;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
+use tokio::sync::OwnedMutexGuard;
 
 use super::claude_accounts::{self, LESS_THAN_ROUND_MINIMUM, token_expiry};
 use super::cli_lock::{CliLock, Take};
 use super::cli_reason;
 use super::login_dirs::{self, CREDENTIALS_FILE};
+use super::renewal_locks::RenewalLocks;
 use super::time_stamps::to_utc_datetime;
 
 /// The program that renews a login: the `claude` on the server's PATH, the binary the login's sessions run.
@@ -270,6 +275,7 @@ pub fn renew_short_logins(
   cfg: &CharlieBotConfig,
   now: UtcDateTime,
   renewal: &CliRenewal,
+  locks: &RenewalLocks,
   in_use: &BTreeSet<String>,
 ) -> anyhow::Result<Vec<(String, Renewal)>> {
   let mut outcomes = Vec::new();
@@ -287,7 +293,10 @@ pub fn renew_short_logins(
     }
     let account = claude_accounts::account_by_label(cfg, Some(short.label.as_str()))?
       .with_context(|| format!("login {:?} is not in accounts.claude", short.label))?;
+    let lock = locks.of(&short.label);
+    let renewing = lock.blocking_write();
     let outcome = renewal.renew(&Path::new(&account.config_dir).join(CREDENTIALS_FILE), now);
+    drop(renewing);
     match &outcome {
       Renewal::Renewed(_) => {
         tracing::info!(target: AGENTS_LOG_TARGET, account = %short.label, "claude_login_renewed")
@@ -305,14 +314,19 @@ pub fn renew_short_logins(
 }
 
 /// Renews the short logins before a keyed placement reads their token life, leaving out the logins
-/// that a live keyed round uses (`in_use`). The renewals run on a blocking thread.
+/// that a live keyed round uses (`in_use`). The renewals run on a blocking thread, which holds the
+/// caller's keyed-placement guard until they end, also when the caller is dropped, and then returns
+/// it.
 pub async fn renew_for_keyed_placement(
+  renewal: Arc<CliRenewal>,
+  locks: Arc<RenewalLocks>,
   cfg: Arc<CharlieBotConfig>,
   in_use: BTreeSet<String>,
   now: UtcDateTime,
-) -> anyhow::Result<()> {
+  keyed_placement: OwnedMutexGuard<()>,
+) -> anyhow::Result<OwnedMutexGuard<()>> {
   tokio::task::spawn_blocking(move || {
-    renew_short_logins(&cfg, now, &CliRenewal::default(), &in_use).map(|_| ())
+    renew_short_logins(&cfg, now, &renewal, &locks, &in_use).map(|_| keyed_placement)
   })
   .await
   .context("the token renewal task failed")?

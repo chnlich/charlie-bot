@@ -32,6 +32,8 @@ async fn gated_final_stdout_child_waits_until_spawn_callback_finishes() {
     root.path().join("cgroups"),
   );
   request.gate_child_until_on_spawn();
+  let login = Arc::new(tokio::sync::RwLock::new(()));
+  request.spawn_lock = Some(Arc::clone(&login));
   let (callback_entered, callback_entered_rx) = oneshot::channel();
   let (callback_release, callback_release_rx) = oneshot::channel();
   let callback_entered = Arc::new(Mutex::new(Some(callback_entered)));
@@ -67,6 +69,7 @@ async fn gated_final_stdout_child_waits_until_spawn_callback_finishes() {
     panic!("spawn callback did not start: {callback_started:?}");
   }
   assert!(!marker.exists());
+  assert!(login.try_write().is_err(), "renewal must wait until the gate opens");
   callback_release.send(()).expect("spawn callback is waiting");
   let outcome = match tokio::time::timeout(Duration::from_secs(30), &mut run).await {
     Ok(Ok(Ok(outcome))) => outcome,
@@ -79,5 +82,6 @@ async fn gated_final_stdout_child_waits_until_spawn_callback_finishes() {
   };
 
   assert!(marker.exists());
+  assert!(login.try_write().is_ok());
   assert_eq!(outcome.exit_code, Some(0));
 }

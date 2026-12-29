@@ -29,7 +29,7 @@ use super::claude_idle_worker;
 use super::claude_pool::{self, BoundPool, Exhaustion, PlaceRequest, Placement};
 use super::claude_relay::RelayWatch;
 use super::claude_side_fork::ClaudeSideFork;
-use super::token_renewal;
+use super::token_renewal::{self, CliRenewal};
 use super::{
   EXCLUDE_DYNAMIC_SECTIONS_FLAG, claude_account_session, claude_accounts, claude_metadata,
   claude_pinned, claude_relay, fallback_notice::ClaudeFallbackDetector, login_dirs,
@@ -181,6 +181,8 @@ pub struct ClaudeCodeLifecycle {
   no_pool: ClaudeCliLifecycle,
   state: Arc<ClaudeAccountState>,
   pool: BoundPool,
+  /// Renews the short logins before a keyed placement.
+  renewal: Arc<CliRenewal>,
 }
 
 impl ClaudeCodeLifecycle {
@@ -189,7 +191,7 @@ impl ClaudeCodeLifecycle {
   }
 
   pub fn with_state(state: Arc<ClaudeAccountState>) -> Self {
-    Self { no_pool: ClaudeCliLifecycle, state, pool: BoundPool::default() }
+    Self { no_pool: ClaudeCliLifecycle, state, pool: BoundPool::default(), renewal: Arc::default() }
   }
 
   /// Bind the process-wide backend pool the lifecycle reads its accounts from. The wiring calls this once, after it
@@ -301,6 +303,15 @@ impl ClaudeCodeLifecycle {
     Ok(None)
   }
 
+  /// `launch`, once no renewal of its login runs. A keyed placement may be renewing the login that
+  /// this start chose, and the start's process must not come up in that time.
+  async fn after_renewal(&self, launch: Launch) -> Launch {
+    if let Some(label) = launch.account_label.as_deref() {
+      self.state.renewal_locks.wait(label).await;
+    }
+    launch
+  }
+
   fn pooled_state(launch: &Launch) -> Option<&PooledLaunch> {
     launch.private.as_ref()?.downcast_ref::<PooledLaunch>()
   }
@@ -314,19 +325,33 @@ impl ClaudeCodeLifecycle {
     // The launch promotes the pending hold that the session's dispatch wrote under its own key.
     let session_key =
       session_hold_key(&ctx.session_meta.lock().expect("launch metadata mutex is not poisoned").id);
-    // The in-use snapshot, the renewal and the reservation take `pool_choice` together, as
-    // `place_turn` does, so a keyed placement that starts after this one sees the login it
-    // reserves.
-    let pool_choice = self.state.pool_choice.lock().await;
+    // Keyed placements take turns from the in-use snapshot to the reservation, so each one sees the
+    // logins that the ones before it reserved.
+    let mut keyed_placement = match keyed {
+      true => Some(Arc::clone(&self.state.keyed_placement).lock_owned().await),
+      false => None,
+    };
     // The logins that live keyed rounds use: a renewal leaves them out, and a refusal names the
     // short ones among them.
     let in_use = claude_pool::keyed_logins_in_use(&pool.reservations())
       .map_err(|error| refused(error, MemberFailure::Other, None))?;
-    if keyed {
-      token_renewal::renew_for_keyed_placement(ctx.cfg.clone(), in_use.clone(), now)
+    if let Some(turn) = keyed_placement.take() {
+      let renewal = Arc::clone(&self.renewal);
+      keyed_placement = Some(
+        token_renewal::renew_for_keyed_placement(
+          renewal,
+          Arc::clone(&self.state.renewal_locks),
+          ctx.cfg.clone(),
+          in_use.clone(),
+          now,
+          turn,
+        )
         .await
-        .map_err(|error| refused(error, MemberFailure::Other, None))?;
+        .map_err(|error| refused(error, MemberFailure::Other, None))?,
+      );
     }
+    // Taken after the renewals, so no other start waits for them.
+    let pool_choice = self.state.pool_choice.lock().await;
     let request = PlaceRequest {
       pending_hold_key: Some(session_key),
       ..PlaceRequest::new(&run_key, keyed, now)
@@ -343,6 +368,7 @@ impl ClaudeCodeLifecycle {
       }
     };
     drop(pool_choice);
+    drop(keyed_placement);
     // A run that stays on this host continues its conversation on the login it is placed on. The transcript moves
     // there from the login that holds it. A keyed round keeps its transcript on the improve host, so it resumes the
     // held id where it is placed.
@@ -428,7 +454,7 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
       if !claude_accounts::is_pooled(&ctx.option, &ctx.cfg) {
         return self.no_pool.place(ctx).await;
       }
-      match ctx.kind {
+      let launch = match ctx.kind {
         // A resumed survivor continues on the login its option names; placement moves its transcript there if needed.
         LaunchKind::Turn if ctx.resumed => {
           let pool = self.bound_pool()?;
@@ -463,7 +489,8 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
             .map_err(|error| refused(error, MemberFailure::Other, None))
         }
         LaunchKind::Task => self.place_task(ctx).await,
-      }
+      };
+      Ok(self.after_renewal(launch?).await)
     })
   }
 
@@ -623,7 +650,7 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
       claude_account_session::record_selected_account(ctx, &placement.account.label)
         .await
         .map_err(|error| refused(error, MemberFailure::Other, None))?;
-      self
+      let launch = self
         .pooled_launch(
           ctx,
           placement,
@@ -632,7 +659,8 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
           relays,
           pooled.used.clone(),
         )
-        .map_err(|error| refused(error, MemberFailure::Other, None))
+        .map_err(|error| refused(error, MemberFailure::Other, None))?;
+      Ok(self.after_renewal(launch).await)
     })
   }
 

@@ -95,7 +95,7 @@ impl Fixture {
     in_use: &BTreeSet<String>,
   ) -> Vec<(String, Renewal)> {
     let renewal = CliRenewal::with_program(self.program.clone().into_os_string());
-    renew_short_logins(&self.cfg, now, &renewal, in_use).unwrap()
+    renew_short_logins(&self.cfg, now, &renewal, &RenewalLocks::default(), in_use).unwrap()
   }
 
   fn short_logins(&self, now: UtcDateTime) -> Vec<ShortTokenLogin> {

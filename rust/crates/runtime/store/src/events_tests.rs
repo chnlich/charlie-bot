@@ -442,54 +442,100 @@ async fn cold_events_fill_on_a_thread_keeps_an_append_exactly_once() {
   }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn one_forced_concurrent_append_during_a_cold_read_lands_once_in_cache_and_file() {
-  let (_home, store) = make_test_store();
-  let store = Arc::new(store);
-  let session_id = "synthetic-same-session";
-  let path = store.chat_events_path(session_id);
-  std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-  std::fs::write(&path, b"").unwrap();
+/// A read hook that reports each log read and holds it until the returned sender releases one.
+fn hold_log_reads(store: &Store) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
   let (entered_tx, entered_rx) = mpsc::channel();
-  let (release_tx, release_rx) = mpsc::channel();
-  let release_rx = Arc::new(Mutex::new(release_rx));
+  let (release_tx, release_rx) = mpsc::channel::<()>();
+  let release_rx = Mutex::new(release_rx);
   *store.event_read_hook.lock().unwrap() = Some(Arc::new(move || {
     entered_tx.send(()).unwrap();
-    release_rx.lock().unwrap().recv().unwrap();
+    let _ = release_rx.lock().unwrap().recv_timeout(Duration::from_secs(10));
   }));
+  (entered_rx, release_tx)
+}
 
-  let reader_store = Arc::clone(&store);
-  let reader =
-    tokio::task::spawn_blocking(move || reader_store.load_chat_events_shared_sync(session_id));
-  let entered = entered_rx.recv_timeout(Duration::from_secs(1)).is_ok();
-  if !entered {
-    let _ = release_tx.send(());
-    reader.await.unwrap().unwrap();
-    panic!("cold read did not reach its file-read hook");
+fn line_ids(path: &std::path::Path) -> Vec<String> {
+  std::fs::read_to_string(path)
+    .unwrap()
+    .lines()
+    .map(|line| serde_json::from_str::<Value>(line).unwrap()["id"].as_str().unwrap().to_string())
+    .collect()
+}
+
+fn cached_ids(store: &Store, session_id: &str) -> Vec<String> {
+  let events = store.cached_chat_events(session_id).expect("the load published the cache");
+  events
+    .iter()
+    .map(|event| event.get("id").and_then(CompactValue::as_str).unwrap().to_string())
+    .collect()
+}
+
+/// A whole-log read of a long log takes a minute on a loaded host. An append to that session and the control-lock
+/// writes queued behind it finish while the read runs, and the cache then holds each line of the file once. The log
+/// ends without a newline in one case, where the append writes the separator first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn appends_do_not_wait_for_a_whole_log_read_and_land_once_in_the_cache() {
+  for seed in ["{\"id\": \"seed\"}\n", "{\"id\": \"seed\"}"] {
+    let (_home, store) = make_test_store();
+    let store = Arc::new(store);
+    let path = store.chat_events_path("synthetic-slow");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, seed).unwrap();
+    let (entered, release) = hold_log_reads(&store);
+    let reader_store = Arc::clone(&store);
+    let reader = tokio::task::spawn_blocking(move || {
+      reader_store
+        .load_chat_events_shared_with_extent_sync("synthetic-slow")
+        .map(|(_, extent)| extent)
+    });
+    entered.recv_timeout(Duration::from_secs(5)).expect("the read starts");
+
+    let writer = Arc::clone(&store);
+    let writes = tokio::spawn(async move {
+      for (session, id) in
+        [("synthetic-slow", "first"), ("synthetic-other", "other"), ("synthetic-slow", "second")]
+      {
+        let guard = writer.control_lock().await;
+        writer
+          .persist_and_broadcast_locked(&guard, session, json!({"id": id, "type": "user"}))
+          .await
+          .unwrap();
+        guard.release().await.unwrap();
+      }
+    });
+    tokio::time::timeout(Duration::from_secs(1), writes)
+      .await
+      .expect("the writes waited for the read")
+      .unwrap();
+    release.send(()).unwrap();
+
+    assert_eq!(reader.await.unwrap().unwrap(), 3, "seed={seed:?}");
+    assert_eq!(cached_ids(&store, "synthetic-slow"), line_ids(&path), "seed={seed:?}");
+    assert_eq!(store.get_chat_event_count_sync("synthetic-slow").unwrap(), 3);
   }
+}
 
-  let (started_tx, started_rx) = mpsc::channel();
-  let append_store = Arc::clone(&store);
-  let append = tokio::spawn(async move {
-    started_tx.send(()).unwrap();
-    append_store.append_chat_event(session_id, json!({"id": "appended", "type": "user"})).await
+/// A log replaced while a load parses it is read again, so the cache never holds the replaced lines.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_load_reads_again_when_the_log_was_replaced_under_it() {
+  let (_home, store) = make_test_store();
+  let store = Arc::new(store);
+  let path = store.chat_events_path("synthetic-replaced");
+  std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+  std::fs::write(&path, "{\"id\": \"old\"}\n").unwrap();
+  let (entered, release) = hold_log_reads(&store);
+  let reader_store = Arc::clone(&store);
+  let reader = tokio::task::spawn_blocking(move || {
+    reader_store.load_chat_events_shared_sync("synthetic-replaced").map(|_| ())
   });
-  started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-  release_tx.send(()).unwrap();
+  entered.recv_timeout(Duration::from_secs(5)).expect("the read starts");
+  charliebot_core::fsutil::atomic_write_text(&path, "{\"id\": \"new\"}\n").unwrap();
+  release.send(()).unwrap();
+  entered.recv_timeout(Duration::from_secs(5)).expect("the load reads the new log");
+  release.send(()).unwrap();
   reader.await.unwrap().unwrap();
-  append.await.unwrap().unwrap();
 
-  let cached = store.load_chat_events_shared_sync(session_id).unwrap();
-  let file_events = ndjson::read_file_compact(&path).unwrap();
-  assert_eq!(cached.len(), 1, "one append lands once in the cache");
-  assert_eq!(file_events.len(), 1, "one append lands once in the file");
-  assert_eq!(cached[0]["id"].as_str(), Some("appended"));
-  assert_eq!(file_events[0]["id"].as_str(), Some("appended"));
-  assert_eq!(
-    cached[0]["id"].to_value(),
-    file_events[0]["id"].to_value(),
-    "cache and file order agree"
-  );
+  assert_eq!(cached_ids(&store, "synthetic-replaced"), ["new"]);
 }
 
 #[tokio::test]
@@ -1721,4 +1767,20 @@ mod parity {
     std::fs::write(&path, lines("b", 500)).unwrap();
     assert_eq!(count(), 500, "replaced");
   }
+}
+
+#[tokio::test]
+async fn a_cold_input_counts_only_its_prefix_after_release() {
+  let (_home, store) = make_test_store();
+  let id = "synthetic-deferred";
+  let path = store.chat_events_path(id);
+  fs::create_dir_all(path.parent().unwrap()).unwrap();
+  fs::write(&path, b"{}\nmalformed").unwrap();
+  let guard = store.control_lock().await;
+  let finish = store.append_input(&guard, id, json!({"type": "user"})).await.unwrap();
+  assert_eq!(store.event_read_caches.lock().unwrap().count_bytes_read, 0);
+  guard.release().await.unwrap();
+  store.append_chat_event(id, json!({"type": "user"})).await.unwrap();
+  fsutil::atomic_write_text(&path, "{}\n").unwrap();
+  assert_eq!(finish().unwrap()["event_index"].as_u64(), Some(2));
 }

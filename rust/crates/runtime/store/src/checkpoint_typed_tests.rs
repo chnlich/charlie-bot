@@ -25,16 +25,17 @@ async fn append(store: &Store, id: &str, range: std::ops::Range<usize>) {
 fn assert_checkpoint_equals_full_read(store: &Store, id: &str) {
   store.clear_chat_events_cache(id);
   let archived = store.read_archive_offset(id).unwrap();
-  let answer = |cached: Option<&CachedChatEvents>| {
-    store.typed_history_from_checkpoint(id, cached, archived, &TYPES).unwrap().unwrap()
+  let answer = || {
+    let captured = store.capture_typed(id).unwrap();
+    assert_eq!(captured.archive_offset, archived);
+    store.typed_history_from_checkpoint(id, &captured, &TYPES).unwrap().unwrap()
   };
-  let cold = values(answer(None).iter());
+  let cold = values(answer().iter());
   let full = store.load_all_facts_view_sync(id).unwrap();
   let expected = values(full.iter().filter(|event| has_type(event, &TYPES)));
   assert_eq!(cold, expected);
   // The full read filled the cache.
-  let entry = store.events_cache_entry(id);
-  assert_eq!(values(answer(entry.lock().unwrap().as_ref()).iter()), expected);
+  assert_eq!(values(answer().iter()), expected);
 }
 
 #[tokio::test]
@@ -60,8 +61,8 @@ async fn a_checkpoint_answers_a_typed_read_as_the_logs_do_and_not_after_the_hist
     .unwrap()
     .unwrap();
   store.clear_chat_events_cache(id);
-  let archived = store.read_archive_offset(id).unwrap();
-  assert!(store.typed_history_from_checkpoint(id, None, archived, &TYPES).unwrap().is_none());
+  let captured = store.capture_typed(id).unwrap();
+  assert!(store.typed_history_from_checkpoint(id, &captured, &TYPES).unwrap().is_none());
 }
 
 #[tokio::test]

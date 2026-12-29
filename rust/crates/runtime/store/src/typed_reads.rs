@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use charliebot_core::fsutil::FileBytes;
 use charliebot_core::io_ledger;
 use charliebot_core::logging::STORE_LOG_TARGET;
 use charliebot_core::off_worker::off_worker;
@@ -17,7 +18,6 @@ use crate::events::ChatEventHistory;
 use crate::file_scan::{open_fact_file, type_head_verdict};
 use crate::lock::lock;
 use crate::ndjson;
-use crate::store::CachedChatEvents;
 use crate::{ChatEvent, CompactValue, SharedChatEvent, Store, StoreResult};
 
 /// The wall time from which a by-type history read is logged.
@@ -36,10 +36,9 @@ impl Store {
     session_id: &str,
     types: &[&str],
   ) -> StoreResult<Arc<Vec<SharedChatEvent>>> {
-    let cache_entry = self.events_cache_entry(session_id);
-    let cache = lock(&cache_entry, "session event cache mutex");
     io_ledger::measured(TYPED_READ_CATEGORY, || {
-      Ok(Arc::new(self.typed_live_events(session_id, cache.as_ref(), types)?))
+      let live = self.capture_typed(session_id)?;
+      Ok(Arc::new(typed_live_events(&live, types)))
     })
   }
 
@@ -55,19 +54,15 @@ impl Store {
 
   fn typed_facts_view(&self, session_id: &str, types: &[&str]) -> StoreResult<ChatEventHistory> {
     let started = Instant::now();
-    let cache_entry = self.events_cache_entry(session_id);
-    let cache = lock(&cache_entry, "session event cache mutex");
-    let offset = self.read_archive_offset(session_id)?;
+    let captured = self.capture_typed(session_id)?;
+    let offset = captured.archive_offset;
     if let Some(history) =
-      off_worker(|| self.typed_history_from_checkpoint(session_id, cache.as_ref(), offset, types))?
+      off_worker(|| self.typed_history_from_checkpoint(session_id, &captured, types))?
     {
-      drop(cache);
       self.log_slow_typed_read(session_id, types, started, true)?;
       return Ok(history);
     }
-    let live = Arc::new(self.typed_live_events(session_id, cache.as_ref(), types)?);
-    // The archive scan below needs no lock, as in [`Store::load_all_facts_view_sync`].
-    drop(cache);
+    let live = Arc::new(typed_live_events(&captured, types));
     let mut remaining = offset;
     let mut archived = Vec::new();
     if remaining > 0 {
@@ -125,21 +120,33 @@ impl Store {
     Ok(())
   }
 
-  fn typed_live_events(
-    &self,
-    session_id: &str,
-    cached: Option<&CachedChatEvents>,
-    types: &[&str],
-  ) -> StoreResult<Vec<SharedChatEvent>> {
-    if let Some(cached) = cached {
-      return Ok(
-        cached.events.iter().filter(|event| has_type(event, types)).map(Arc::clone).collect(),
-      );
-    }
-    let mut events = Vec::new();
-    off_worker(|| scan_typed(&self.chat_events_path(session_id), types, usize::MAX, &mut events))?;
-    Ok(events)
+  /// What a by-type read takes under one hold of the session's event-cache lock, which a recycle holds while it moves
+  /// lines. The scan runs after the lock is released, so no append waits for it.
+  pub(crate) fn capture_typed(&self, session_id: &str) -> StoreResult<TypedCapture> {
+    let cache_entry = self.events_cache_entry(session_id);
+    let cache = lock(&cache_entry, "session event cache mutex");
+    let cached = cache.as_ref().map(|cached| Arc::clone(&cached.events));
+    let log = open_fact_file(&self.chat_events_path(session_id))?;
+    Ok(TypedCapture { cached, log, archive_offset: self.read_archive_offset(session_id)? })
   }
+}
+
+/// The live history of one by-type read: the cached events, the log's bytes as they stood, and the archive offset.
+pub(crate) struct TypedCapture {
+  pub(crate) cached: Option<Arc<Vec<SharedChatEvent>>>,
+  pub(crate) log: Option<FileBytes>,
+  pub(crate) archive_offset: usize,
+}
+
+fn typed_live_events(captured: &TypedCapture, types: &[&str]) -> Vec<SharedChatEvent> {
+  if let Some(cached) = &captured.cached {
+    return cached.iter().filter(|event| has_type(event, types)).map(Arc::clone).collect();
+  }
+  let mut events = Vec::new();
+  if let Some(log) = &captured.log {
+    off_worker(|| scan_typed_lines(log, types, usize::MAX, &mut events));
+  }
+  events
 }
 
 pub(crate) fn has_type(event: &ChatEvent, types: &[&str]) -> bool {

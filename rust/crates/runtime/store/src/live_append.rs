@@ -9,12 +9,14 @@ use std::sync::Arc;
 
 use charliebot_core::event_types;
 use serde_json::Value;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::aggregator::MessageAggregator;
 use crate::aggregator_hold;
+use crate::compact::CompactValue;
 use crate::event_types::ChatEvent;
 use crate::history_version::ChatHistoryVersion;
+use crate::live_load::LoadedHistory;
 use crate::lock::lock;
 use crate::{ControlGuard, Store, StoreError, StoreResult};
 
@@ -64,9 +66,8 @@ where
 ///
 /// With a live aggregator, the aggregator feeds the event. Without one, the caller does not wait for a cold build,
 /// which reads the whole live log: the event's own frames go to the session's subscribers. A build starts in the
-/// background only over a warm event cache. A build over a cold cache holds the cache lock for its whole log read, and
-/// the turn start's appends take that lock under the control lock; the next caller that primes the aggregator builds it.
-/// The build reads the event from the log, so a subscriber can receive its message twice, and the page keeps the first
+/// background for a user message, and for another input only over a warm event cache; a cold cache leaves that build to
+/// the next caller that primes the aggregator. The build reads the event from the log, so a subscriber can receive its message twice, and the page keeps the first
 /// one of each message id.
 pub async fn announce_without_cold_build(
   store: &Arc<Store>,
@@ -77,16 +78,22 @@ pub async fn announce_without_cold_build(
   if let Some(epoch) = live_epoch {
     return store.announce_appended_event(session_id, event, epoch).await;
   }
-  let _event_guard = store.event_lock(session_id).await;
+  let (_event_guard, history) = store
+    .event_lock_with_history(session_id, |store| store.live_aggregator(session_id).is_some())
+    .await?;
   let mut event = event.clone();
   store.stamp_event_index(session_id, &mut event)?;
   if let Some(aggregator) = store.live_aggregator(session_id)
-    && !store.build_fed(session_id, &event).await?
+    && !store.build_fed(session_id, &event, &history.expect("a live aggregator keeps the history"))
   {
     return store.feed_and_broadcast(session_id, &event, &aggregator).await;
   }
   store.broadcast_alone(session_id, &event).await?;
-  if store.live_aggregator(session_id).is_none() && store.holds_cached_history(session_id) {
+  // A user send has a page watching, and the running turn's appends reach it only through a live aggregator.
+  let watched = event.get("type").and_then(CompactValue::as_str) == Some(event_types::USER);
+  if store.live_aggregator(session_id).is_none()
+    && (watched || store.holds_cached_history(session_id))
+  {
     start_aggregator_build(store, session_id);
   }
   Ok(())
@@ -125,13 +132,32 @@ impl Store {
 
   /// Whether the build that published the session's live aggregator fed `event`: the event's place in the live log is
   /// below the events that the build had fed at its publish. The caller holds the event lock.
-  async fn build_fed(&self, session_id: &str, event: &ChatEvent) -> StoreResult<bool> {
-    let (events, _) = self.load_chat_events_shared_async(session_id).await?;
-    let position = events.iter().rposition(|stored| stored.get("id") == event.get("id"));
+  fn build_fed(&self, session_id: &str, event: &ChatEvent, history: &LoadedHistory) -> bool {
+    let position = history.events.iter().rposition(|stored| stored.get("id") == event.get("id"));
     let fed = lock(&self.session_events.build_fed_events, "build fed events mutex")
       .get(session_id)
       .copied();
-    Ok(position.zip(fed).is_some_and(|(position, fed)| position < fed))
+    position.zip(fed).is_some_and(|(position, fed)| position < fed)
+  }
+
+  /// The session's event lock, with its cached history when `needed` answers true under the lock. A cold history loads
+  /// while the lock is free, so no append waits for the lock across a whole-log read.
+  pub(crate) async fn event_lock_with_history(
+    &self,
+    session_id: &str,
+    needed: impl Fn(&Self) -> bool,
+  ) -> StoreResult<(OwnedMutexGuard<()>, Option<LoadedHistory>)> {
+    loop {
+      let guard = self.event_lock(session_id).await;
+      if !needed(self) {
+        return Ok((guard, None));
+      }
+      if let Some(history) = self.cached_history(session_id) {
+        return Ok((guard, Some(history)));
+      }
+      drop(guard);
+      self.load_chat_events_shared_async(session_id).await?;
+    }
   }
 
   /// Feed the log's events from position `loaded` on into `aggregator`, then publish it as the session's live aggregator.
@@ -144,11 +170,11 @@ impl Store {
     loaded: usize,
     mut aggregator: MessageAggregator,
   ) -> StoreResult<Option<Arc<Mutex<MessageAggregator>>>> {
-    let _event_guard = self.event_lock(session_id).await;
+    let (_event_guard, history) = self.event_lock_with_history(session_id, |_| true).await?;
     if self.epoch(session_id) != epoch {
       return Ok(None);
     }
-    let (events, indices) = self.load_chat_events_shared_async(session_id).await?;
+    let LoadedHistory { events, indices, .. } = history.expect("the history was asked for above");
     if events.len() < loaded {
       return Err(StoreError::new(format!(
         "the chat log of {session_id} shrank during its aggregator build"
@@ -362,7 +388,7 @@ mod tests {
       .await
       .unwrap();
 
-    store.load_chat_events_shared_sync("cold").unwrap();
+    store.clear_chat_events_cache("cold");
     announce_without_cold_build(store, "cold", &event, None).await.unwrap();
     gated
       .reached
@@ -389,7 +415,7 @@ mod tests {
     let read_by_build = append().await;
     store.prime_aggregator("cold").await.unwrap();
     let after_build = append().await;
-    assert!(store.build_fed("cold", &read_by_build).await.unwrap());
-    assert!(!store.build_fed("cold", &after_build).await.unwrap());
+    assert!(store.build_fed("cold", &read_by_build, &store.cached_history("cold").unwrap()));
+    assert!(!store.build_fed("cold", &after_build, &store.cached_history("cold").unwrap()));
   }
 }

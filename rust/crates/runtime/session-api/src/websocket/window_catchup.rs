@@ -3,9 +3,45 @@
 
 use std::sync::Arc;
 
+use charliebot_store::metadata::TaskProfile;
 use charliebot_store::{ReplayWindow, Store, StoreResult};
 
 use crate::route_support::blocking_store;
+
+/// Load the log that the catch-up will replay whole, before the caller takes the session's event lock: the appends
+/// that take that lock under the control lock then do not wait for the read. A catch-up that replays a window, or none,
+/// loads nothing here. A failure is logged and left to the catch-up, which reads the same log and reports it.
+pub(super) async fn load_before_event_lock(store: &Arc<Store>, session_id: &str, cursor: i128) {
+  if let Err(error) = load_whole_log(store, session_id, cursor).await {
+    tracing::warn!(session_id, error = %error, "session_ws_early_load_failed");
+  }
+}
+
+async fn load_whole_log(store: &Arc<Store>, session_id: &str, cursor: i128) -> StoreResult<()> {
+  // A worker's catch-up replays its run transcript, not this log.
+  let meta = store.get_session(session_id).await?;
+  if !meta.is_some_and(|meta| meta.profile != TaskProfile::Worker) {
+    return Ok(());
+  }
+  let Ok(position) = usize::try_from(cursor) else { return Ok(()) };
+  let window_store = Arc::clone(store);
+  let window_session_id = session_id.to_string();
+  let whole = blocking_store(move || {
+    if window_store.holds_cached_history(&window_session_id) {
+      return Ok(false);
+    }
+    let count = window_store.get_chat_event_count_sync(&window_session_id)?;
+    Ok(
+      position < count
+        && window_store.cold_replay_window(&window_session_id, position, count)?.is_none(),
+    )
+  })
+  .await?;
+  if whole {
+    store.cache_chat_events(session_id).await?;
+  }
+  Ok(())
+}
 
 /// The window to replay, or `None` when the caller replays the cached log.
 pub(super) async fn load_window(
@@ -17,14 +53,8 @@ pub(super) async fn load_window(
   let Ok(position) = usize::try_from(cursor) else { return Ok(None) };
   let window_store = Arc::clone(store);
   let window_session_id = session_id.to_string();
-  let window =
-    blocking_store(move || window_store.cold_replay_window(&window_session_id, position, count))
-      .await?;
-  if window.is_some() {
-    // The page's next reads and the appends to come find the log cached, and nobody waits for the read here.
-    store.cache_chat_events_in_background(session_id);
-  }
-  Ok(window)
+  // A window leaves the log uncached: a later reader that needs the whole log loads it then.
+  blocking_store(move || window_store.cold_replay_window(&window_session_id, position, count)).await
 }
 
 #[cfg(test)]

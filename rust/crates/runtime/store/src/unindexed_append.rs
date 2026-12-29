@@ -6,6 +6,7 @@
 
 use serde_json::Value;
 
+use crate::chat_history_append::Stamp;
 use crate::{Store, StoreResult};
 
 impl Store {
@@ -20,7 +21,7 @@ impl Store {
       return Ok(());
     }
     let (_, ticket) = self
-      .append_chat_event_checked(session_id, &mut event, false, |_| Ok(true))?
+      .append_chat_event_checked(session_id, &mut event, Stamp::Skip, |_| Ok(true))?
       .expect("an unguarded append always writes");
     self.wait_append_sync(ticket)
   }

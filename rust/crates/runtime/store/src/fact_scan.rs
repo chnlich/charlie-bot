@@ -162,6 +162,9 @@ pub(crate) struct FoldedNodeFacts {
   prompt_changes: LivePromptChanges,
 }
 
+/// The scans a cold read tries while a rewrite of the log keeps passing them.
+const COLD_SCAN_ATTEMPTS: usize = 3;
+
 impl Store {
   /// Scan and fold a session's history outside its session lock. A full scan reads its archived events, then its live
   /// log. A scan that a checkpoint resumes reads only the checkpoint's tail. `None` when the session has no live log, or
@@ -330,27 +333,33 @@ impl Store {
     }))
   }
 
-  /// The cold node read's fold scans and seals the live log and its archive under the session's event-cache lock. A
-  /// whole-log load and every append hold that lock too, so no append lands between the scan and its seal. If another
-  /// reader already warmed the cache before the lock was taken, it returns the warm snapshot, so the caller folds from
-  /// it.
+  /// The cold node read's fold scans the live log and its archive, joined to a scan of the same history in flight, and
+  /// seals the result while the log is unchanged. The session's event-cache lock is held only to take the log's
+  /// identity, so no append waits for the scan; the snapshot answers the history at that identity. If another reader
+  /// already warmed the cache, it returns the warm snapshot, so the caller folds from it.
   pub(crate) fn scan_cold_snapshot(&self, session_id: &str) -> StoreResult<ColdSnapshot> {
-    let cache_entry = self.events_cache_entry(session_id);
-    let cache = lock(&cache_entry, "session event cache mutex");
-    if let Some(cached) = cache.as_ref() {
-      return Ok(ColdSnapshot::Warm((
-        cached.generation,
-        Arc::clone(&cached.identity),
-        Arc::clone(&cached.events),
-      )));
+    for _ in 0..COLD_SCAN_ATTEMPTS {
+      let cache_entry = self.events_cache_entry(session_id);
+      let identity = {
+        let cache = lock(&cache_entry, "session event cache mutex");
+        if let Some(cached) = cache.as_ref() {
+          return Ok(ColdSnapshot::Warm((
+            cached.generation,
+            Arc::clone(&cached.identity),
+            Arc::clone(&cached.events),
+          )));
+        }
+        FileIdentity::read(&self.chat_events_path(session_id))?
+      };
+      let Some(identity) = identity else { break };
+      if let Some(scanned) = self.scan_live_facts_shared(session_id, identity)? {
+        self.seal_scanned_facts(session_id, &scanned)?;
+        return Ok(ColdSnapshot::Scanned(scanned));
+      }
     }
-    let Some(scanned) = self.scan_live_facts(session_id)? else {
-      return Err(StoreError::new(format!(
-        "{session_id}: a cold read found no live log, or the history changed"
-      )));
-    };
-    self.insert_scanned_facts(session_id, &scanned);
-    Ok(ColdSnapshot::Scanned(scanned))
+    Err(StoreError::new(format!(
+      "{session_id}: a cold read found no live log, or the history changed"
+    )))
   }
 
   /// The cold node-facts read of a session with a live log scans the log and seals it as one snapshot. When another

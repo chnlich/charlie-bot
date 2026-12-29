@@ -23,16 +23,17 @@ impl Store {
   /// cold cache stays cold: only the lines of the turn and the `master_done` before them are parsed.
   pub fn load_live_turn_sync(&self, session_id: &str) -> StoreResult<Vec<SharedChatEvent>> {
     let cache_entry = self.events_cache_entry(session_id);
-    // Every append holds this lock, so the walk meets no half-written line.
-    let cache = lock(&cache_entry, "session event cache mutex");
-    if let Some(cached) = cache.as_ref() {
-      let start = cached.events.iter().rposition(ends_turn).map_or(0, |index| index + 1);
-      return Ok(cached.events[start..].to_vec());
-    }
+    let bytes = {
+      // Every append holds this lock, so the bytes taken under it end on a whole line.
+      let cache = lock(&cache_entry, "session event cache mutex");
+      if let Some(cached) = cache.as_ref() {
+        let start = cached.events.iter().rposition(ends_turn).map_or(0, |index| index + 1);
+        return Ok(cached.events[start..].to_vec());
+      }
+      open_fact_file(&self.chat_events_path(session_id))?
+    };
+    let Some(bytes) = bytes else { return Ok(Vec::new()) };
     off_worker(|| {
-      let Some(bytes) = open_fact_file(&self.chat_events_path(session_id))? else {
-        return Ok(Vec::new());
-      };
       let mut lines = ReverseFactLines::new(&bytes, 0, bytes.len() as u64);
       let mut turn = Vec::new();
       while let Some(line) = lines.next_line() {

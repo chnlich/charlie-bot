@@ -367,6 +367,15 @@ impl Store {
       }
       Err(error) => return Err(crate::path_error(path, error)),
     };
+    self.line_index_for_file(path, stamp, file)
+  }
+
+  pub(crate) fn line_index_for_file(
+    &self,
+    path: &Path,
+    stamp: StampedSignature,
+    file: File,
+  ) -> StoreResult<LineIndex> {
     let size = stamp.signature.size;
     let metadata = file.metadata().map_err(|error| crate::path_error(path, error))?;
     let base =

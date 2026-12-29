@@ -142,11 +142,8 @@ impl Store {
   }
 
   /// Whether the session's live event cache holds parsed events, so a caller can fold from memory instead of reading
-  /// the log. The check mirrors `live_history`'s warm branch: a session whose history an index load marks reads cold.
+  /// the log. The check mirrors `live_history`'s warm branch.
   pub fn has_cached_live_events(&self, session_id: &str) -> bool {
-    if self.loading_marks.of(session_id).is_some() {
-      return false;
-    }
     let cache_entry = self.events_cache_entry(session_id);
     let cache = lock(&cache_entry, "session event cache mutex");
     cache.is_some()

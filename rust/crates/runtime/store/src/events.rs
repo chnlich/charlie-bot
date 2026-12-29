@@ -4,12 +4,14 @@ use std::io::ErrorKind;
 use std::ops::Range;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use charliebot_core::event_types;
 #[cfg(test)]
 use charliebot_core::fsutil;
+use charliebot_core::logging::STORE_LOG_TARGET;
 use serde_json::Value;
 
 #[cfg(test)]
@@ -137,11 +139,9 @@ impl Store {
     &self,
     session_id: &str,
   ) -> StoreResult<LiveEventSnapshot> {
-    let cache_entry = self.events_cache_entry(session_id);
-    let mut cache = lock(&cache_entry, "session event cache mutex");
-    let (events, _) = self.load_chat_events_shared_locked(session_id, &mut cache)?;
-    let cached = cache.as_ref().expect("event cache entry was loaded above");
-    Ok((cached.generation, Arc::clone(&cached.identity), events))
+    let history = self.load_history_until(session_id, &mut || false)?;
+    let history = history.expect("a load that no stop request ends returns the history");
+    Ok((history.generation, history.identity, history.events))
   }
 
   /// Load the live events for a recovery fold, checking cancellation between physical NDJSON lines.
@@ -151,15 +151,11 @@ impl Store {
     session_id: &str,
     should_stop: &mut impl FnMut() -> bool,
   ) -> StoreResult<Option<LiveEventSnapshot>> {
-    let cache_entry = self.events_cache_entry(session_id);
-    let mut cache = lock(&cache_entry, "session event cache mutex");
-    let Some((events, _)) =
-      self.load_chat_events_shared_locked_until(session_id, &mut cache, should_stop)?
-    else {
-      return Ok(None);
-    };
-    let cached = cache.as_ref().expect("event cache entry was loaded above");
-    Ok(Some((cached.generation, Arc::clone(&cached.identity), events)))
+    Ok(
+      self
+        .load_history_until(session_id, should_stop)?
+        .map(|history| (history.generation, history.identity, history.events)),
+    )
   }
 
   /// The cached live events, or the log file's identity while the cache is cold. This read does not fill the cache, so
@@ -169,10 +165,7 @@ impl Store {
   /// appended before the read.
   pub(crate) fn live_history(&self, session_id: &str) -> StoreResult<LiveHistory> {
     let cache_entry = self.events_cache_entry(session_id);
-    let cache = match self.loading_marks.lock_unless_loading(session_id, &cache_entry) {
-      Ok(cache) => cache,
-      Err(identity) => return Ok(LiveHistory::Cold(Some(identity))),
-    };
+    let cache = lock_for_status(session_id, &cache_entry);
     match cache.as_ref() {
       Some(cached) => {
         #[cfg(test)]
@@ -192,10 +185,7 @@ impl Store {
 
   /// Whether [`Store::live_history`] would answer [`LiveHistory::Cached`]. This read stats no file and adds no cache
   /// entry, so the index build asks it for every session.
-  pub(crate) fn holds_cached_history(&self, session_id: &str) -> bool {
-    if self.loading_marks.of(session_id).is_some() {
-      return false;
-    }
+  pub fn holds_cached_history(&self, session_id: &str) -> bool {
     let entry = lock(&self.events_cache, "event cache mutex").get(session_id).cloned();
     entry.is_some_and(|entry| lock(&entry, "session event cache mutex").is_some())
   }
@@ -275,10 +265,15 @@ impl Store {
     &self,
     session_id: &str,
   ) -> StoreResult<(Arc<Vec<SharedChatEvent>>, usize)> {
-    let cache_entry = self.events_cache_entry(session_id);
-    let mut cache = lock(&cache_entry, "session event cache mutex");
-    let (live, _) = self.load_chat_events_shared_locked(session_id, &mut cache)?;
-    Ok((live, self.read_archive_offset(session_id)?))
+    // The offset is read under the lock that finds the history cached, which a recycle holds while it moves lines.
+    loop {
+      self.load_history_until(session_id, &mut || false)?;
+      let cache_entry = self.events_cache_entry(session_id);
+      let cache = lock(&cache_entry, "session event cache mutex");
+      if let Some(cached) = cache.as_ref() {
+        return Ok((Arc::clone(&cached.events), self.read_archive_offset(session_id)?));
+      }
+    }
   }
 
   /// Read archived facts and the live events, sharing the live cache when no archive is present.
@@ -793,6 +788,29 @@ impl Store {
     );
     Ok(paths)
   }
+}
+
+/// A status read that waited this long for the cache lock writes one `status_read_lock_wait` line.
+const LOGGED_LOCK_WAIT: Duration = Duration::from_millis(500);
+
+/// The session's cache lock for a status read, with the wait noted on the read.
+pub(crate) fn lock_for_status<'a, T>(session_id: &str, entry: &'a Mutex<T>) -> MutexGuard<'a, T> {
+  if let Ok(guard) = entry.try_lock() {
+    return guard;
+  }
+  let started = Instant::now();
+  let guard = lock(entry, "session event cache mutex");
+  let waited = started.elapsed();
+  request_probe::note(|probe| *probe.status_lock_wait.get_or_insert_default() += waited);
+  if waited >= LOGGED_LOCK_WAIT {
+    tracing::info!(
+      target: STORE_LOG_TARGET,
+      session = %session_id,
+      wait_ms = waited.as_millis() as u64,
+      "status_read_lock_wait"
+    );
+  }
+  guard
 }
 
 /// Visit one NDJSON file's lines whose type is in `types`, newest first, from byte `end` back to byte `floor`.

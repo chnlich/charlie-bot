@@ -1,4 +1,5 @@
-//! Mark open rows whose last covered message is up to a week old when the operator posts an answer or reacts to a covered message.
+//! Mark open rows whose last covered message is up to a week old when an answer is posted in the operator's name
+//! (`operator_answer::is_answer`) or the operator reacts to a covered message.
 //! After the search answers are marked, each run takes one turn from the session's in-memory queue.
 //! A turn reads one paged history or thread. With no open rows there is no conversation read.
 //! A restart begins a fresh round.
@@ -11,6 +12,7 @@ use charliebot_core::auto_reply_row::RowReason;
 use serde_json::Value;
 
 use super::super::message;
+use super::super::operator_answer;
 use super::super::ts::SlackTs;
 use super::context::Run;
 use super::guard;
@@ -22,7 +24,7 @@ use super::posts;
 /// root, which can be older by any amount.
 const SEEN_WITHIN_SECS: i64 = 7 * 24 * 3600;
 
-/// Marks each open row the operator has answered, and returns one news line per mark written.
+/// Marks each open row that has an answer, and returns one news line per mark written.
 pub async fn run(run: &Run<'_>) -> Result<Vec<String>> {
   let log = log::read(run.features, run.session)?;
   let open = open_records(&log, run.now);
@@ -169,34 +171,31 @@ fn is_thread_row(record: &Record) -> bool {
 }
 
 /// Whether one of the operator's posts answers the row: a post in the row's channel, later than the row's last covered
-/// message, that is not an AI reply, and that stands where the send check looks for an answer. A top-level row is
-/// answered at the top level of the conversation or in a thread that one of the burst's own messages began; a post in
-/// any other thread is no answer. A thread row's record `ts` is the thread's root, which the burst does not cover; a
-/// post in that thread answers it, and so does a top-level post of a direct message or group direct message. The later
-/// asker messages do not reopen a row.
+/// message, that stands where the send check looks for an answer and that `operator_answer::is_answer` takes. A
+/// top-level row is answered at the top level of the conversation or in a thread that one of the burst's own messages
+/// began; a post in any other thread is no answer. A thread row's record `ts` is the thread's root, which the burst does
+/// not cover; a post in that thread answers it, and so does a top-level post of a direct message or group direct
+/// message. The later asker messages do not reopen a row.
 fn may_be_answered(posts: &[Value], record: &Record) -> Result<bool> {
   let thread_row = is_thread_row(record);
   let direct = place::direct(record.place);
   for post in posts {
     if post.pointer("/channel/id").and_then(Value::as_str) != Some(record.channel.as_str())
       || message::ts(post)? <= record.last()
-      || is_ai(post)?
     {
       continue;
     }
     let root = message::search_reference(&record.channel, post)?.thread_ts;
-    let answers = match root {
-      None => !thread_row || direct,
-      Some(root) if thread_row => root == record.ts,
-      Some(root) => record.covered.contains(&root),
+    let (in_place, in_own_thread) = match root {
+      None => (!thread_row || direct, false),
+      Some(root) => {
+        let own = if thread_row { root == record.ts } else { record.covered.contains(&root) };
+        (own, own)
+      }
     };
-    if answers {
+    if in_place && operator_answer::is_answer(message::text(post)?, in_own_thread) {
       return Ok(true);
     }
   }
   Ok(false)
-}
-
-fn is_ai(message: &Value) -> Result<bool> {
-  Ok(super::super::fixed_text::is_ai_reply(message::text(message)?))
 }

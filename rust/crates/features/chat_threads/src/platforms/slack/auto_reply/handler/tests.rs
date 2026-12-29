@@ -2831,3 +2831,92 @@ async fn a_row_whose_last_covered_message_is_over_a_week_old_is_left_alone() {
   harness.run().await;
   assert!(!harness.log().is_seen(&key));
 }
+
+/// An agent session's own reply in the operator's name.
+const AGENT_REPLY: &str = "[AI auto reply] The notes are on the test wiki.";
+
+fn push(harness: &Harness, message: Value) {
+  harness.slack.world.lock().expect("the world is not poisoned").messages.push(message);
+}
+
+fn assert_answered_without_a_draft(harness: &Harness) {
+  assert_eq!(harness.count(DRAFT_REGISTERED), 0, "no draft for an answered burst");
+  assert!(harness.posted().is_empty(), "no reply and no interim sentence");
+  assert_eq!(harness.count(AUTO_REPLY_SKIPPED), 1, "the burst gets one row");
+  assert_eq!(harness.count(AUTO_REPLY_SEEN), 1, "the row is not open");
+}
+
+#[tokio::test]
+async fn an_agent_reply_in_a_dm_thread_answers_its_burst() {
+  let conversation = place(PLAIN_DM, DM_CHANNEL, None);
+  let root = ts_ago(3600);
+  let mut slack = Slack::with_asks(Vec::new());
+  let world = slack.world.get_mut().expect("the world is not poisoned");
+  world.messages.push(operator_post(DM_CHANNEL, 3600, "the build notes"));
+  slack.add_ask(thread_ask(DM_CHANNEL, &conversation, 1860, &root, "where are the notes?"));
+  let world = slack.world.get_mut().expect("the world is not poisoned");
+  world.messages.push(thread_reply(DM_CHANNEL, &ts_ago(1320), &root, OPERATOR, AGENT_REPLY));
+  let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
+  harness.run().await;
+  assert_answered_without_a_draft(&harness);
+}
+
+#[tokio::test]
+async fn an_agent_reply_in_the_thread_of_a_top_level_message_answers_its_burst() {
+  let slack = Slack::with_asks(vec![mention(1860)]);
+  slack.world.lock().expect("the world is not poisoned").messages.push(thread_reply(
+    PUBLIC_CHANNEL,
+    &ts_ago(1320),
+    &ts_ago(1860),
+    OPERATOR,
+    AGENT_REPLY,
+  ));
+  let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
+  harness.run().await;
+  assert_answered_without_a_draft(&harness);
+}
+
+#[tokio::test]
+async fn an_agent_post_at_the_top_level_leaves_a_held_draft_and_an_open_row() {
+  let slack = Slack::with_asks(vec![dm_question(1860)]);
+  slack.world.lock().expect("the world is not poisoned").messages.push(operator_post(
+    DM_CHANNEL,
+    1320,
+    AGENT_REPLY,
+  ));
+  let harness = Harness::start(Some(&["dm"]), true, slack).await;
+  harness.run().await;
+  harness.run().await;
+  assert_eq!(harness.count(DRAFT_REGISTERED), 1);
+  assert_eq!(harness.count(AUTO_REPLY_HELD), 1, "the send check holds the draft");
+  assert!(harness.posted().is_empty());
+  assert_eq!(harness.count(AUTO_REPLY_SEEN), 0, "the row stays open");
+}
+
+#[tokio::test]
+async fn an_agent_reply_closes_a_row_that_the_automatic_reply_leaves_open() {
+  let slack = Slack::with_asks(vec![mention(1860)]);
+  let root = ts_ago(1860);
+  // An interim sentence already in the burst's thread stops no decision.
+  let interim = fixed_text::marked(fixed_text::checking(Language::English), OPERATOR_NAME);
+  slack.world.lock().expect("the world is not poisoned").messages.push(thread_reply(
+    PUBLIC_CHANNEL,
+    &ts_ago(100),
+    &root,
+    OPERATOR,
+    &interim,
+  ));
+  let none: &[&str] = &[];
+  let harness = Harness::start_with(Script::needs_operator(), Some(none), true, slack).await;
+  harness.run().await;
+  assert_eq!(harness.count(DRAFT_REGISTERED), 1, "the burst is decided");
+  push(
+    &harness,
+    thread_reply(PUBLIC_CHANNEL, &ts_ago(90), &root, OPERATOR, &marked("I passed it on.")),
+  );
+  harness.run().await;
+  assert_eq!(harness.count(AUTO_REPLY_SEEN), 0, "the automatic reply's own posts close no row");
+  push(&harness, thread_reply(PUBLIC_CHANNEL, &ts_ago(80), &root, OPERATOR, AGENT_REPLY));
+  harness.run().await;
+  assert_eq!(harness.count(AUTO_REPLY_SEEN), 1, "the agent's reply closes the row");
+}

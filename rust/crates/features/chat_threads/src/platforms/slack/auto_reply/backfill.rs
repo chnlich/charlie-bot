@@ -178,9 +178,16 @@ async fn decide_trigger(
     bail!("the burst moved between its reads: it now ends at {}", decided.burst.last.ts);
   }
   let burst = &decided.burst;
-  let answer =
-    operator_answer::first_answer(pipeline.slack(), pipeline.operator_id(), burst, burst, direct)
-      .await?;
+  // The record measures how soon the operator answers in person, so agent sessions' replies are left out.
+  let answer = operator_answer::first_answer(
+    pipeline.slack(),
+    pipeline.operator_id(),
+    burst,
+    burst,
+    direct,
+    false,
+  )
+  .await?;
   let link = pipeline.slack().permalink(&channel, last.ts).await?;
   Ok(Outcome::Written(Box::new(Record {
     place: Place {

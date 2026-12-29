@@ -11,6 +11,7 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use charliebot_core::event_types::{INPUT_DELIVERED, INPUT_EVENT_ID, RUN_ID};
+use charliebot_core::io_ledger;
 use charliebot_core::logging::STORE_LOG_TARGET;
 use charliebot_core::off_worker::off_worker;
 
@@ -24,6 +25,7 @@ pub use crate::history_version::ChatHistoryVersion;
 use crate::lock::lock;
 use crate::request_probe;
 use crate::scan_memo::FactFilter;
+use crate::typed_reads::TYPED_READ_CATEGORY;
 use crate::{Store, StoreError, StoreResult};
 
 /// What a read of one event in the history since a version found.
@@ -303,6 +305,18 @@ impl Store {
     bare: &[&str],
     filter: FactFilter,
   ) -> StoreResult<Vec<ChatEvent>> {
+    io_ledger::measured(TYPED_READ_CATEGORY, || {
+      self.chat_facts_unaccounted(session_id, types, bare, filter)
+    })
+  }
+
+  fn chat_facts_unaccounted(
+    &self,
+    session_id: &str,
+    types: &[&str],
+    bare: &[&str],
+    filter: FactFilter,
+  ) -> StoreResult<Vec<ChatEvent>> {
     if types.is_empty() {
       return Err(StoreError::new("a history fact lookup needs at least one event type"));
     }
@@ -310,7 +324,7 @@ impl Store {
     if let Some(events) =
       off_worker(|| self.facts_from_checkpoint(session_id, types, bare, filter, true))?
     {
-      self.log_slow_typed_read(session_id, types, started)?;
+      self.log_slow_typed_read(session_id, types, started, true)?;
       return Ok(events);
     }
     let archives = self.archive_paths(session_id)?;
@@ -329,7 +343,7 @@ impl Store {
     visit_archive_prefix(archive_offset, scans, |event| events.push(event));
     let live = self.scan_memo.scan(&self.chat_events_path(session_id), types, filter)?;
     events.extend(chronological(live).into_iter().map(|(_, event)| event));
-    self.log_slow_typed_read(session_id, types, started)?;
+    self.log_slow_typed_read(session_id, types, started, false)?;
     Ok(events)
   }
 

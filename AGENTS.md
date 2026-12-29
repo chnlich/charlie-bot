@@ -47,6 +47,9 @@ quick-edit that would alter a page stops and reports that.
   (`run.sh` for any command, `cargo-slot.sh` for Cargo; see its README). With no charliebot CLI on `PATH` (a build host)
   or the key unset, run them directly from the worktree. This fallback covers compiles and tests only.
 - Rust tests: `cargo test --workspace --locked` from `rust/`; it skips the `#[ignore = "integration"]` tests.
+  Run a crate's ignored tests with `cargo nextest run --locked --profile improve-round --run-ignored all --workspace
+  -E 'package(=<crate>)'`: one process for each test, as in CI (the profile leaves some tests to CI,
+  `rust/.config/nextest.toml`).
   `dev/check-pre-land.sh` (static checks, fmt, structure tests) runs in `charliebot land` before it writes main.
   Frontend tests: `node --test` from `web/`.
 - When the runner exits 86 or 87, end the run and report the blocker with the link it prints.

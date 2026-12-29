@@ -22,11 +22,5 @@ damage: a token, a lost response, a dry run, a path escape. Do not record a comm
 A test that needs an agent CLI puts a stub in the sandbox's `bin/` directory, so no test starts a real one. A test that
 reads a shipped prompt or template reads it from the checkout through `support::CHECKOUT`.
 
-From `rust/`:
-
-```sh
-cargo-slot.sh test -p charliebot-cli --locked --test cli_contract -- --include-ignored
-```
-
 The tests carry `#[ignore = "integration"]` because each one launches the binary, so `cargo test --workspace --locked`
-skips them. Run them with `--include-ignored`, as above.
+skips them. Run them with the command for ignored tests in `AGENTS.md`, "Test and Verification".

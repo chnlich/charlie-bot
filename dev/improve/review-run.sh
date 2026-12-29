@@ -34,6 +34,11 @@
 # review-events.ndjson and review.status. start clears those reader copies
 # before a later review.
 #
+# A renewal of the subscription login revokes the token a running review holds. When the review's own event stream
+# ends with an authentication failure, it wrote no verdict and review/login then holds another token than at its
+# start, the run form runs it once more under the same order and head. It waits up to REVIEW_LOGIN_WAIT_SECONDS for
+# that token. review.log says so, and the order's records hold the run that ended last.
+#
 # A run form killed before writing review.status leaves no status record. The
 # keeper records its exit status in <scratch>/job.exit. wait writes
 # review-<n>-ended.txt with the order, head, start and end times, exit status
@@ -58,9 +63,18 @@ readonly STOP_POLLS=50
 # How long start waits for the pull request's three head readings to agree, and the pause between two readings.
 readonly HEAD_AGREE_SECONDS=60
 readonly HEAD_AGREE_PAUSE_SECONDS=2
+# How long the run form waits, after an authentication failure, for review/login to hold a new token. The launcher
+# delivers a renewed one within about a minute (review-login.sh).
+readonly REVIEW_LOGIN_WAIT_SECONDS=60
+
 # The signal that stopped the review, and the child's pid. The stop trap sets the first; run_review sets the second.
 review_signal=
 review_child=
+# How the last run of the child ended. run_child sets all three; auth_failure is empty unless the run ended with no
+# verdict on an authentication failure.
+exit_status=
+cause=
+auth_failure=
 # The head readings of the agreement loop: the gh view that agreed (with its body), the pull request's headRefOid,
 # the tip of its head branch, refs/pull/<PR>/head and the head branch's name. head_readings sets them on every call.
 head_view=
@@ -80,6 +94,7 @@ source "$script_dir/git-remote.sh"
 # review-record.sh defines review_order, record_job_exit, record_job_end and
 # utc_now, which write review records.
 source "$script_dir/review-record.sh"
+source "$script_dir/review-relogin.sh"
 
 fail() {
   printf '%s %s\n' "$STDERR_PREFIX" "$*" >&2
@@ -150,18 +165,18 @@ keep_codex_rollout() {
   cp -- "$rollout" "$evidence/review-codex/sessions/${rollout##*/}"
 }
 
-# run_review <scratch> <evidence> <order> <head>: run the review and record
-# how it ended.
-run_review() {
-  local scratch=$1 evidence=$2 order=$3 head=$4 child_status=0 exit_status cause oom_before oom_after error_line kept rollout_error
-  kept=$evidence/review-$order
-  trap 'stop_review TERM' TERM
-  trap 'stop_review INT' INT
-  trap 'stop_review HUP' HUP
-  printf '%s\n' "$$" >"$scratch/review.pid"
-  cd -- "$scratch"
+# stopped_end: record a stop signal as the review's end.
+stopped_end() {
+  exit_status=$((128 + $(kill -l "$review_signal")))
+  cause="stopped by SIG$review_signal before the review ended"
+}
+
+# run_child <scratch>: run the review's child once, in the current directory, and set exit_status, cause and
+# auth_failure from its end.
+run_child() {
+  local scratch=$1 child_status=0 oom_before oom_after error_line
+  auth_failure=
   oom_before=$(oom_kills)
-  git_limits_export
   # Monitor mode gives the child a process group of its own, so a stop reaches every process the review started.
   set -m
   charliebot backend run --launch "$IMPROVE_LAUNCH_DIR/review" --task-file "$scratch/task.md" \
@@ -178,8 +193,7 @@ run_review() {
   done
   if [[ -n $review_signal ]]; then
     stop_group
-    exit_status=$((128 + $(kill -l "$review_signal")))
-    cause="stopped by SIG$review_signal before the review ended"
+    stopped_end
   elif (( child_status > 128 )); then
     exit_status=$child_status
     oom_after=$(oom_kills)
@@ -193,11 +207,57 @@ run_review() {
     cause='verdict written'
   else
     exit_status=$child_status
-    if (( child_status == 0 )); then
+    if [[ -z $(tr -d ' \t\r\n' <"$scratch/verdict.txt") ]]; then
+      auth_failure=$(review_auth_failure "$scratch/events.ndjson")
+    fi
+    if [[ -n $auth_failure ]]; then
+      cause=$auth_failure
+    elif (( child_status == 0 )); then
       cause='empty verdict: the review exited 0 with no final text'
     else
       error_line=$(grep '^{"error": ' "$scratch/review.err" | tail -n 1 || true)
       cause=${error_line:-"exit $child_status with no error line on stderr"}
+    fi
+  fi
+}
+
+# await_new_login <token>: wait until review/login holds another token than <token>. Returns 1 when it still does not
+# after REVIEW_LOGIN_WAIT_SECONDS, and when a stop signal arrives.
+await_new_login() {
+  local held=$1 current deadline=$(( SECONDS + REVIEW_LOGIN_WAIT_SECONDS ))
+  while [[ -z $review_signal ]]; do
+    current=$(review_login_current)
+    [[ -n $current && $current != "$held" ]] && return 0
+    (( SECONDS < deadline )) || return 1
+    # A trapped signal ends the wait builtin at once, and a signal to the whole group may end the sleep itself.
+    sleep 1 &
+    wait "$!" || true
+  done
+  return 1
+}
+
+# run_review <scratch> <evidence> <order> <head>: run the review, once more when a renewed login cut it off, and record
+# how it ended.
+run_review() {
+  local scratch=$1 evidence=$2 order=$3 head=$4 held kept rollout_error
+  kept=$evidence/review-$order
+  trap 'stop_review TERM' TERM
+  trap 'stop_review INT' INT
+  trap 'stop_review HUP' HUP
+  printf '%s\n' "$$" >"$scratch/review.pid"
+  cd -- "$scratch"
+  git_limits_export
+  held=$(review_login_current)
+  run_child "$scratch"
+  # A review that holds no token of the launch cannot have lost it to a renewal.
+  if [[ -n $auth_failure && -n $held ]]; then
+    if await_new_login "$held" && [[ -z $review_signal ]]; then
+      printf '%s review %s runs again: it ended with an %s and the review login was renewed since it started\n' \
+        "$STDERR_PREFIX" "$order" "$auth_failure" >&2
+      rm -f -- "$scratch/events.ndjson"
+      run_child "$scratch"
+    elif [[ -n $review_signal ]]; then
+      stopped_end
     fi
   fi
   if [[ -e $scratch/events.ndjson ]]; then

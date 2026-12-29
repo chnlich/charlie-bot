@@ -499,6 +499,8 @@ reports no issues; otherwise it reports findings.
 
 A verdict with findings is acted on: the round fixes every finding on the same branch, pushes the fix, runs the
 freshness step on the fixed head and reruns this same review once on that head — a round runs at most two reviews.
+A review that the launcher repeats by itself, because a renewal of its login cut it off, keeps its order and does
+not count against the two.
 When the rerun reports findings, the round leaves the pull request open: its verdict comment names the head and the
 open findings, and Step 2 adopts the pull request in the next round. A review that cannot run or fails leaves the
 pull request open too, and the round reports the reason in its final message. A head

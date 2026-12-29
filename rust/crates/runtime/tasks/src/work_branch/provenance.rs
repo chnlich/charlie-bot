@@ -12,13 +12,12 @@
 //!   the new tip. So a fast-forward onto a commit the run made on another branch marks one, and a fast-forward onto a
 //!   commit the target holds marks none. A rebase that fast-forwards replays nothing, so it marks nothing.
 //! - A rebase replays the branch's commits onto the base it names, so the run's commits start after that base.
-//! - Any other move that drops the branch's history, a reset or `branch -f`, leaves the run no commit before it: its
-//!   commits start after the new tip, and the branch no longer holds the commits it inherited.
+//! - When a reset or `branch -f` drops history, a tip the target holds clears the run's count and becomes its new
+//!   start point. Otherwise the run owns `target..tip`, including rebuilt commits or a commit restored after an amend.
 //!
-//! The count is `start..tip`, the commits from the start point to the tip. The start point is the creation point,
-//! moved to the base of each rebase that replays commits and to the new tip of each drop. A fast-forward, including
-//! a fast-forward rebase, leaves it where it is. The count is zero unless the run has marked a commit since its last
-//! drop.
+//! The count is `start..tip`. The start point is the creation point, moved to the base of each rebase that replays
+//! commits, and by each drop to the new tip or to the target. A fast-forward, including a fast-forward rebase, leaves
+//! it where it is. The count is zero unless the run has marked a commit since its last drop onto a tip the target holds.
 //!
 //! Known limit: the count over-counts. It takes every commit past the start point, not only the commits the run
 //! marked. So once the run has marked a commit, the base's commits that a fast-forward brought onto the branch count
@@ -38,22 +37,23 @@ pub(crate) struct OwnCommits {
   /// The commits from the start point to the tip, or zero when the run made none since its last drop. It can include
   /// the base's commits, so it can exceed the run's own: see the known limit in the module doc.
   pub(crate) count: i64,
-  /// Whether a reset dropped the branch's earlier history, so the commits it started with are no longer on the branch.
+  /// Whether a reset onto a commit the target holds dropped the branch's earlier history, so the commits it started with are no longer on the branch.
   pub(crate) reset: bool,
 }
 
 /// What one reflog entry did to the branch.
 #[derive(Debug, PartialEq, Eq)]
 enum Move {
-  /// A commit, cherry-pick or revert the run made, or a fast-forward that is not a rebase and whose new tip the target
-  /// does not hold.
+  /// A commit, cherry-pick or revert the run made, or a move other than a rebase to a new tip the target does not
+  /// hold.
   Made,
   /// A move that keeps the branch's previous history and marks no commit: a no-op, a fast-forward onto a tip the target
   /// holds, or a fast-forward rebase.
   Kept,
-  /// A rebase that replayed the branch's commits onto `onto`.
+  /// The run's commits start after `onto`: a rebase replayed them onto it, or a move dropped the branch's history for a
+  /// tip that `onto`, the target, does not hold.
   Rebased { onto: String },
-  /// A move that dropped the branch's previous history and put the branch at `sha`.
+  /// A move that dropped the branch's previous history and put the branch at `sha`, which the target holds.
   Reset { sha: String },
 }
 
@@ -138,7 +138,7 @@ pub(crate) async fn held_commits_after(
 }
 
 /// The creation point and the moves that followed it, read from the branch's reflog. `target` decides whether a
-/// fast-forward marks a commit: one whose new tip the target holds marks none.
+/// fast-forward or a drop marks a commit: one whose new tip the target holds marks none.
 async fn read_moves(
   repo: &Path,
   branch: &str,
@@ -164,8 +164,11 @@ async fn read_moves(
         format!("the rebase entry {subject:?} of branch {branch} names no base")
       })?;
       Move::Rebased { onto: onto.to_string() }
-    } else {
+    } else if is_ancestor(repo, sha, target).await? {
       Move::Reset { sha: sha.clone() }
+    } else {
+      moves.push(Move::Rebased { onto: target.to_string() });
+      Move::Made
     };
     moves.push(mv);
     previous = sha.as_str();
@@ -364,6 +367,21 @@ mod tests {
     let own = own_commits(&repo, "work", &tip, "main").await.expect("the own commits are read");
     assert_eq!(own.count, 0);
     assert!(own.reset, "the reset dropped the run's commit");
+  }
+
+  #[tokio::test]
+  #[ignore = "integration"]
+  async fn an_amend_taken_back_by_a_reset_counts_the_run_commit() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let (repo, _base) = repo_with_work_branch(root.path());
+    git(&repo, &["switch", "-q", "work"]);
+    let made = commit(&repo, "run.txt");
+    git(&repo, &["commit", "-q", "--amend", "-m", "amended"]);
+    git(&repo, &["reset", "-q", "--hard", &made]);
+
+    let own = own_commits(&repo, "work", &made, "main").await.expect("the own commits are read");
+    assert_eq!(own.count, 1, "the commit the reset restored is the run's own");
+    assert!(!own.reset);
   }
 
   #[tokio::test]

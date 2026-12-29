@@ -36,6 +36,7 @@ use charliebot_core::text_repr;
 use charliebot_services::backend::LaunchRefused;
 use charliebot_services::sequence::QuotaFailure;
 use charliebot_store::metadata::{SessionMetadata, TaskType, UtcDateTime};
+use charliebot_store::read_set;
 use charliebot_store::run_records::{
   self, OBSERVATION_BASE_BRANCH, OBSERVATION_BRANCH_NAME, OBSERVATION_NATIVE_SESSION_ID,
   OBSERVATION_REPO_PATH, OBSERVATION_WORKTREE_PATH, RunKind, RunOutcomeKind, RunRecord,
@@ -204,7 +205,9 @@ impl TaskExecutionAdapter {
       let option = spawn_option.clone();
       let session_id = spawn_session.clone();
       let run_id = spawn_run.clone();
-      Box::pin(async move {
+      // The turn's own task records the process, outside the launch's read set.
+      let store = Arc::clone(&features.store);
+      Box::pin(store.narrowed(async move {
         let pid_start =
           pid_start.ok_or_else(|| anyhow!("run {run_id} spawned without a pinned pid_start"))?;
         features.store.record_launch(&session_id, &run_id, pid, &pid_start).await?;
@@ -219,7 +222,7 @@ impl TaskExecutionAdapter {
           )
           .await?;
         Ok(())
-      })
+      }))
     });
     let on_task_finish = self.manager_finish_recorder(
       meta,
@@ -230,7 +233,7 @@ impl TaskExecutionAdapter {
       Arc::clone(&callbacks.persist_and_broadcast),
     );
     let env = self.child_env(session_id, run_id, meta.name.as_str(), run)?;
-    queue
+    let turn = queue
       .run_message(MasterTurnRequest {
         cfg: Arc::new(cfg.clone()),
         session_meta: meta.clone(),
@@ -251,7 +254,10 @@ impl TaskExecutionAdapter {
         uploaded_files: (!uploaded_files.is_empty()).then_some(uploaded_files),
         extra_env: Some(env),
       })
-      .await?;
+      .await;
+    // The turn has run. What follows is no part of its start.
+    read_set::end();
+    turn?;
     Ok(())
   }
 
@@ -464,6 +470,8 @@ impl TaskExecutionAdapter {
     if process_result.is_err() {
       worker.terminate().await?;
     }
+    // The agent has run. The end of the run is no part of its start.
+    read_set::end();
     self.end_worker_run(meta, run, option, process_result, None, EndSource::Observed).await
   }
 

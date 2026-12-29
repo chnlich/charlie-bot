@@ -1600,6 +1600,26 @@ fn add_tree_node(
   index.archive_by_id.insert(session_id, archived);
 }
 
+#[tokio::test]
+async fn a_move_counts_the_root_log_at_the_ancestor_hop_limit() {
+  let home = tempfile::tempdir().unwrap();
+  let store = make_store(home.path());
+  let mut index = empty_tree_index();
+  let mut parent = None;
+  for depth in 0..=TASK_ANCESTOR_HOP_LIMIT {
+    add_tree_node(&mut index, depth.to_string(), parent, SessionStatus::Active, false);
+    parent = Some(depth.to_string());
+  }
+  let root = store.chat_events_path("0");
+  let moved = (TASK_ANCESTOR_HOP_LIMIT - 1).to_string();
+  store
+    .narrowed(async {
+      assert_eq!(descendant_ids(&store, &index, &moved).unwrap().len(), 1);
+      assert!(read_set::touched().unwrap().contains(&root));
+    })
+    .await;
+}
+
 // Archived descendants do not count toward the 1000-node subtree cap.
 #[test]
 fn subtree_walk_keeps_more_than_a_thousand_archived_descendants() {

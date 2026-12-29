@@ -29,7 +29,7 @@ impl Dispatcher {
     // Detach this batch before reading inputs so a later report can arm its own deadline.
     let hold =
       self.report_holds.lock().expect("report hold map is not poisoned").remove(session_id);
-    let result = self.dispatch_inputs(session_id).await;
+    let result = self.store.narrowed(self.dispatch_inputs(session_id)).await;
     if let Some(done) = hold
       && result.is_ok()
     {

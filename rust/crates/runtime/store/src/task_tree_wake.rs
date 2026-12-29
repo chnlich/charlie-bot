@@ -4,12 +4,14 @@ use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
 use crate::metadata::SessionStatus;
+use crate::read_set;
 use crate::task_tree::{NodeReads, TASK_DESCENDANT_NODE_LIMIT};
 use crate::{Store, StoreError, StoreResult, TaskTreeSnapshot};
 
 impl TaskTreeSnapshot {
   /// Whether this snapshot judges the node archived, counting an archived ancestor as the tree page does.
   pub fn archived(&self, session_id: &str) -> StoreResult<bool> {
+    read_set::widen();
     self
       .index
       .archive_by_id

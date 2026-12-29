@@ -453,6 +453,8 @@ impl TaskExecutionAdapter {
             run
           };
           let task_spec = canonical_task_spec_text(meta.task.as_ref())?;
+          // The record stores what the reads decided, and a later start launches it without reading again.
+          guard.check_reads()?;
           self
             .features
             .store
@@ -501,7 +503,12 @@ impl TaskExecutionAdapter {
           scheduled = Some(key);
         }
       }
-      guard.release().await?;
+      if let Err(error) = guard.release().await {
+        if let Some(key) = &scheduled {
+          self.release_launch(key);
+        }
+        return Err(error);
+      }
       break;
     }
     drop(run_lists);

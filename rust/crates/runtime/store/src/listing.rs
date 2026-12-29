@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 
 use crate::archive_cursor::ArchiveCursor;
 use crate::metadata::{SessionMetadata, SessionStatus, TaskProfile, UtcDateTime};
+use crate::read_set;
 use crate::store::{CachedListing, CachedSortedListing, CachedSubtreeRoots};
 use crate::{Store, StoreResult, request_probe};
 
@@ -425,6 +426,7 @@ impl Store {
       return Ok(());
     }
     let index = self.tree_index()?;
+    read_set::widen();
     for row in rows {
       if active_worker(row) && index.archive_by_id.get(&row.id) == Some(&true) {
         Arc::make_mut(row).status = SessionStatus::Archived;

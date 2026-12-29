@@ -27,6 +27,7 @@ use charliebot_services::hooks::ReattachHold;
 use charliebot_store::ChatEvent;
 use charliebot_store::control_events::{self, ACTOR_SYSTEM};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
+use charliebot_store::read_set;
 use charliebot_store::run_records::{
   self, OBSERVATION_EVENTS_REF, OBSERVATION_PROMPT_SNAPSHOT_REF, RunKind, RunOutcome,
   RunOutcomeKind, RunRecord,
@@ -297,7 +298,7 @@ impl TaskExecutionAdapter {
     let adapter = self.clone();
     let mut timer = LaunchTimer::start();
     // The task's own removal of its entry takes this lock, so it cannot run before the insert below.
-    let task = tokio::spawn(async move {
+    let task = tokio::spawn(read_set::inherit(async move {
       // This launch decides the run's hold again: a run still held is noted once more when the decision holds it.
       adapter
         .launches
@@ -362,7 +363,7 @@ impl TaskExecutionAdapter {
       if let Some(sender) = state.settlements.remove(&key) {
         let _ = sender.send(Some(settlement));
       }
-    });
+    }));
     state.tasks.insert(key, task);
   }
 

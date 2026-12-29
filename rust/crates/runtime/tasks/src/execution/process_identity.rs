@@ -13,6 +13,7 @@ use charliebot_agents::transport::identity::{self, ProcessIdentity};
 use charliebot_agents::transport::kill::kill_owned_group_escalating_for_identity;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::metadata::{ThreadMetadata, UtcDateTime};
+use charliebot_store::read_set;
 use futures_util::future::BoxFuture;
 
 use crate::dispatch::note_run_liveness;
@@ -37,6 +38,8 @@ pub(super) fn record_spawned_process(
       let pid = thread.pid.ok_or_else(|| anyhow!("run {run_id} spawned without a pid"))?;
       let run = features.store.record_launch(&session_id, &run_id, pid, pid_start).await?;
       note_run_liveness(&features.store, &session_id, &run).await;
+      // The agent has started: a release during its run is no part of the start.
+      read_set::end();
       Ok(())
     }) as BoxFuture<'static, anyhow::Result<()>>
   })

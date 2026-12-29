@@ -32,7 +32,7 @@ use crate::fork_kind::{self, FORK_KIND};
 use crate::fork_question;
 use crate::fork_resolved;
 use crate::headless_render::{self, RendererSlot};
-use crate::page_layout::{self, PAGE_HEIGHT, PAGE_LAYOUT, TAG_STRUCTURE};
+use crate::page_layout::{self, PAGE_HEIGHT, PAGE_LAYOUT, PageLoad, TAG_STRUCTURE};
 use crate::requester_opening::{self, REQUESTER_OPENING};
 use crate::sitrep_check;
 use crate::sitrep_one_place;
@@ -392,7 +392,7 @@ struct Context<'a> {
   repo_root: Option<&'a RepoRoot>,
   home: &'a Path,
   nodes: Vec<Element>,
-  load: page_layout::PageLoad<'a>,
+  load: PageLoad<'a>,
 }
 
 #[derive(Clone)]
@@ -430,7 +430,7 @@ pub(crate) fn run_assertions_sync_with_user_text(
     Vec::new()
   };
   let nodes = parse_dom(&source)?;
-  let load = page_layout::PageLoad::new(renderer, chrome_bin, artifact);
+  let load = PageLoad::new(renderer, chrome_bin, artifact);
   let context = Context { genre, artifact, repo_root, home, nodes, load };
   let mut outcomes = Vec::new();
   for name in names {
@@ -1782,7 +1782,7 @@ mod tests {
       repo_root: None,
       home: Path::new(""),
       nodes,
-      load: page_layout::PageLoad::new(headless_render::server_renderer(), "", Path::new("")),
+      load: PageLoad::new(headless_render::server_renderer(), "", Path::new("")),
     }
   }
 

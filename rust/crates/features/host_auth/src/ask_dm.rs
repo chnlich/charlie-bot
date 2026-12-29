@@ -14,7 +14,7 @@ use charliebot_compat::session_links::session_page_path;
 use charliebot_core::config::HOST_AUTH_SECTION_KEY;
 use charliebot_services::FeatureContext;
 use charliebot_services::host_row::{HostLoginRow, LoginWait};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use time::{Duration, OffsetDateTime};
 
 use crate::attention::RowState;
@@ -150,7 +150,7 @@ fn end_and_refresh(
 fn host_entry<'s>(
   state: &'s mut State,
   alias: &str,
-) -> anyhow::Result<Option<&'s mut serde_json::Map<String, Value>>> {
+) -> anyhow::Result<Option<&'s mut Map<String, Value>>> {
   let hosts =
     state.get_mut("hosts").and_then(Value::as_array_mut).context("hosts array in state")?;
   Ok(

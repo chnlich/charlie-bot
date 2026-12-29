@@ -17,7 +17,7 @@ use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
 use crate::calendar::Week;
-use crate::curves;
+use crate::curves::{Builder, Cost, CurveRow};
 use crate::record_id::{self, RUN_PREFIX};
 use crate::sql::{self, KEEP_WHOLE_PREFIX};
 
@@ -187,13 +187,13 @@ impl CountedRow {
     record_id::is_whole(&self.record_id)
   }
 
-  fn feed(&self, curves: &mut curves::Builder, placed: &Placed) {
+  fn feed(&self, curves: &mut Builder, placed: &Placed) {
     let cost = match placed {
-      Placed::Total(Ok(usd)) => curves::Cost::Usd(*usd),
-      Placed::Total(Err(_)) | Placed::Unpriced => curves::Cost::NoPrice,
-      Placed::Listed(..) => curves::Cost::Listed,
+      Placed::Total(Ok(usd)) => Cost::Usd(*usd),
+      Placed::Total(Err(_)) | Placed::Unpriced => Cost::NoPrice,
+      Placed::Listed(..) => Cost::Listed,
     };
-    let row = curves::CurveRow {
+    let row = CurveRow {
       record_id: &self.record_id,
       model: &self.model,
       ts: &self.ts,
@@ -285,7 +285,7 @@ pub(crate) fn price_page(
   week: &Week,
   previous: &Week,
   to_date: &Week,
-  mut curves: Option<&mut curves::Builder>,
+  mut curves: Option<&mut Builder>,
 ) -> anyhow::Result<(WindowUsd, u64)> {
   let windows = [
     Bounds { lo: None, hi: None },

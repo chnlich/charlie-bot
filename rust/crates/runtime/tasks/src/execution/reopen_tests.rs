@@ -246,7 +246,9 @@ async fn reopened_worker_resumes_its_conversation_on_the_same_member() {
 #[ignore = "integration"]
 #[tokio::test]
 async fn reopened_worker_on_another_member_starts_fresh_with_the_handoff_reason() {
-  let (native_id, reset) = claude_continuation(&option("fable-b", MODEL), true, true).await;
+  let mut other_login = option("fable-b", MODEL);
+  other_login.type_fields.insert("account".into(), "other-login".into());
+  let (native_id, reset) = claude_continuation(&other_login, true, true).await;
   assert_eq!(native_id, None);
   assert_eq!(reset.as_deref(), Some(backend_switch_reset_reason("fable", "fable-b").as_str()));
 }

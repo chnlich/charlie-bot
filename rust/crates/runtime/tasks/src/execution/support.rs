@@ -8,7 +8,7 @@ use crate::git::BaseBranchResolutionError;
 use crate::review;
 use anyhow::Context;
 use charliebot_agents::quota_ledger::CooldownReason;
-use charliebot_core::config::BackendOption;
+use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::compact::CompactValue;
@@ -153,8 +153,8 @@ pub(crate) fn canonical_task_spec_text(task: Option<&TaskSpec>) -> StoreResult<O
 pub(super) fn native_anchor_matches(
   meta: &SessionMetadata,
   prompt_hash: &str,
-  backend: &str,
-  model: &str,
+  cfg: &CharlieBotConfig,
+  option: &BackendOption,
   reloads_instructions: bool,
 ) -> bool {
   native_continuation_matches(
@@ -163,16 +163,8 @@ pub(super) fn native_anchor_matches(
     meta.native_backend.as_deref(),
     meta.native_model.as_deref(),
     prompt_hash,
-    &BackendOption {
-      id: backend.to_string(),
-      label: backend.to_string(),
-      model: model.to_string(),
-      prompt_overlay: None,
-      billing: None,
-      backend_type: String::new(),
-      type_fields: Default::default(),
-      visible: true,
-    },
+    cfg,
+    option,
     reloads_instructions,
   )
 }

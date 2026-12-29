@@ -42,6 +42,10 @@ pub const BACKENDS_OPTIONS_KEY: &str = "options";
 pub const BACKENDS_POOLS_KEY: &str = "pools";
 pub const BACKENDS_CALLS_KEY: &str = "calls";
 
+/// The `credential` key of a `backends.options[]` entry: the `credentials.yaml` section whose `api_key` authenticates
+/// the entry. The option schemas and the CLI's readers import this name instead of each spelling it.
+pub const CREDENTIAL_KEY: &str = "credential";
+
 /// One `backends.options[]` entry: the fields every backend type shares, plus its type's own fields.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BackendOption {
@@ -70,6 +74,20 @@ pub struct BackendOption {
 }
 
 impl BackendOption {
+  /// Whether a native conversation that ran on `other` can continue on this entry: both have the same backend type,
+  /// model and type fields apart from the credential. The other type fields name the conversation store, the account
+  /// login and the endpoint; the id, label, visibility, billing and prompt overlay do not.
+  pub fn shares_conversation_with(&self, other: &BackendOption) -> bool {
+    let without_credential = |option: &BackendOption| {
+      let mut fields = option.type_fields.clone();
+      fields.remove(CREDENTIAL_KEY);
+      fields
+    };
+    self.backend_type == other.backend_type
+      && self.model == other.model
+      && without_credential(self) == without_credential(other)
+  }
+
   /// The option's configured model, or the refusal for an option that leaves it empty.
   ///
   /// `subject` names what needs the model, and the refusal reads `<subject> '<id>' has no default model`.

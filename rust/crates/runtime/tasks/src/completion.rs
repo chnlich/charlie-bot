@@ -32,6 +32,7 @@ use crate::initiator_notice;
 use crate::midturn_delivery;
 use crate::plan_close_gate;
 use crate::report_runs;
+use crate::restore_chain;
 use crate::unsaved_work;
 use crate::worker_processes;
 use crate::{
@@ -68,7 +69,6 @@ pub const TRIGGER_RETRY_CLOSING: &str = "The server did not run these inputs aga
    scheduler runs a cron task fire once more, unless its task has run since the fire. A fire whose id ends in \":retry\" \
    was that retry, and it does not run again. Decide whether to run the other inputs again or to leave them.";
 type DeliveryRunOutcomes = (HashMap<String, RunRecord>, HashMap<String, Option<String>>);
-const RESTORE_CHAIN_HOP_LIMIT: usize = 1000;
 
 /// The archive authority that `archive_task` decided: the operator, an agent caller with the task id of its session, or
 /// the server's TTL archive scanner.
@@ -1732,6 +1732,7 @@ impl TaskCompletion {
     request_id: &str,
     reason: &str,
   ) -> StoreResult<Vec<String>> {
+    let _ = restore_chain::read_ahead(self.store(), session_id).await;
     let (restored, announcements) = {
       let guard = self.store().control_lock().await;
       let outcome =
@@ -1754,28 +1755,7 @@ impl TaskCompletion {
     actor: &str,
     reason: &str,
   ) -> StoreResult<RestoreOutcome> {
-    let mut chain = Vec::new();
-    let mut current = session_id.to_string();
-    let mut seen = HashSet::new();
-    loop {
-      let meta = self.store().load_task_meta(&current).await?;
-      if self.store().task_state(&current)? == "open" {
-        break;
-      }
-      chain.push(current.clone());
-      if meta.task_parent_id.is_none()
-        || meta.task_parent_id.as_ref().is_some_and(|parent| seen.contains(parent))
-      {
-        break;
-      }
-      seen.insert(current);
-      current = meta.task_parent_id.expect("parent id is present after the prior check");
-      if chain.len() > RESTORE_CHAIN_HOP_LIMIT {
-        return Err(StoreError::conflict(vec![format!(
-          "ancestor chain of {session_id} exceeds {RESTORE_CHAIN_HOP_LIMIT} hops"
-        )]));
-      }
-    }
+    let chain = restore_chain::closed_chain(self.store(), session_id).await?;
     if chain.is_empty() {
       return Ok((Vec::new(), Vec::new()));
     }
@@ -1783,19 +1763,7 @@ impl TaskCompletion {
     let mut announcements = Vec::new();
     let root_first = chain.into_iter().rev();
     for node_id in root_first {
-      // The newest lifecycle fact says whether this request already reopened the node; the newest close is the one that
-      // the reopen answers. The walk stops at that close, so it does not read the archives of a long history.
-      let mut latest_lifecycle = None;
-      let last_close = self.store().newest_chat_fact_sync(
-        &node_id,
-        &[event_types::TASK_CLOSED, event_types::TASK_REOPENED],
-        |event| {
-          let closed =
-            event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_CLOSED);
-          latest_lifecycle.get_or_insert_with(|| event.clone());
-          closed.then_some(event)
-        },
-      )?;
+      let (latest_lifecycle, last_close) = restore_chain::newest_lifecycle(self.store(), &node_id)?;
       if latest_lifecycle.is_some_and(|event| {
         event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_REOPENED)
           && event.get(event_types::REQUEST_ID).and_then(CompactValue::as_str) == Some(request_id)

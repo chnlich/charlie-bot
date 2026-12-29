@@ -66,7 +66,7 @@ pub(crate) mod page_answer;
 mod prepared;
 pub(super) mod seed;
 mod stored;
-use prepared::{PreparedStatus, StatusSources};
+use prepared::PreparedStatus;
 
 use self::item_identity::{assign_since, refuse_scattered_additions};
 use self::stored::{STATUS_FIELD, StatusDescendant, payload_of, stored_status};
@@ -802,6 +802,8 @@ async fn prepare_status(
   patch: &StatusPatch,
   scan_context: &ScanContext,
 ) -> Result<PreparedStatus, WebReplyError> {
+  #[cfg(test)]
+  prepared::note_check(features, session_id);
   let meta = features
     .store
     .read_metadata_fresh(session_id)?
@@ -964,16 +966,14 @@ pub async fn set_status(
   {
     return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, error));
   }
-  let seen = StatusSources::read(features, session_id)?;
-  let prepared = prepare_status(features, session_id, &patch, &scan_context).await;
-  let guard = features.store.control_lock_after_tree_index()?.await?;
-  let prepared = match prepared {
-    Ok(checked) if seen.still_holds(features, session_id, &patch, &checked)? => {
-      reply::refuse_dead_links(scanned_texts(&patch), &scan_context)?;
-      checked
-    }
-    _ => prepare_status(features, session_id, &patch, &scan_context).await?,
-  };
+  // A Goal write appends its event under the lock, which stamps the event's index from the live log; a cold cache
+  // would read the log whole there.
+  if patch.goal.is_some() {
+    let _ = features.store.prime_aggregator(session_id).await;
+  }
+  let check = || prepare_status(features, session_id, &patch, &scan_context);
+  let (guard, prepared) = prepared::check_then_lock(features, session_id, check).await?;
+  reply::refuse_dead_links(scanned_texts(&patch), &scan_context)?;
   let PreparedStatus { status, payload, changed, goal_in_patch, goal_changed, missing } = prepared;
   let values = Map::from_iter([(STATUS_FIELD.to_string(), payload.clone())]);
   let written =

@@ -3450,3 +3450,120 @@ async fn a_set_merges_onto_a_status_stored_while_it_waited_for_the_control_lock(
 
   assert_eq!(stored(&home, &sid).await["goal"], "Ship the drawer");
 }
+
+// -------------------------------------------------------------------------
+// the checks run before the control lock
+// -------------------------------------------------------------------------
+
+/// Whether the control lock was held at each run of the session's status checks.
+fn check_runs(session_id: &str) -> Vec<bool> {
+  let checks = prepared::CHECKS.lock().unwrap();
+  checks.iter().filter(|(id, _)| id == session_id).map(|(_, locked)| *locked).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration"]
+async fn a_waiting_set_over_a_large_cold_log_runs_no_check_under_the_control_lock() {
+  let home = Home::new();
+  let sid = home.manager("large-log", None).await;
+  check_waiting_item(&home, &sid, "Pick a layout").await;
+  let line = json!({"type": "assistant", "id": "bulk", "message": {"content": "x".repeat(400)}});
+  let mut log = std::fs::OpenOptions::new()
+    .append(true)
+    .open(home.features.store.chat_events_path(&sid))
+    .expect("the log opens");
+  std::io::Write::write_all(&mut log, format!("{line}\n").repeat(100_000).as_bytes())
+    .expect("the log grows");
+  home.features.store.clear_chat_events_cache(&sid);
+  let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+  let probe = tokio::spawn({
+    let (store, done) = (Arc::clone(&home.features.store), Arc::clone(&done));
+    async move {
+      let mut longest = Duration::ZERO;
+      while !done.load(std::sync::atomic::Ordering::SeqCst) {
+        let queued = std::time::Instant::now();
+        drop(store.control_lock().await);
+        longest = longest.max(queued.elapsed());
+        tokio::time::sleep(Duration::from_millis(1)).await;
+      }
+      longest
+    }
+  });
+  let before = check_runs(&sid).len();
+
+  let patch = json!({"waiting": [waiting_item(&home, "Pick a layout")]}).to_string();
+  set_status(&home.features, &sid, &patch).await.expect("the set stores");
+
+  done.store(true, std::sync::atomic::Ordering::SeqCst);
+  assert_eq!(check_runs(&sid)[before..], [false]);
+  let longest = probe.await.unwrap();
+  assert!(longest < Duration::from_millis(100), "the lock was held {longest:?}");
+}
+
+/// What lands between a set's checks and its take of the control lock.
+#[derive(Clone, Copy, Debug)]
+enum Between {
+  Input,
+  SecondSet,
+  OwnOutput,
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn what_lands_between_the_checks_and_the_lock_decides_the_set() {
+  for between in [Between::Input, Between::SecondSet, Between::OwnOutput] {
+    let home = Home::new();
+    let sid = home.manager(&format!("between-{between:?}"), None).await;
+    let item = waiting_item(&home, "Decide the layout");
+    store_one_item(&home, &sid, &item).await;
+    append_settle_record(&home, &sid, &item, "2026-01-01T00:00:05Z").await;
+    let (before, events) = (check_runs(&sid).len(), status_events(&home, &sid).len());
+
+    let guard = home.features.store.control_lock().await;
+    let patch = json!({"waiting": [item]}).to_string();
+    let set = tokio::spawn({
+      let (features, sid) = (Arc::clone(&home.features), sid.clone());
+      async move { set_status(&features, &sid, &patch).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    match between {
+      // The input makes the settle record stale, so the kept item needs a new cold read.
+      Between::Input => {
+        home.launch_run(&sid, "run-1", &["u1"], "2026-01-01T00:00:10Z");
+        home
+          .append(&sid, json!({"type": "user", "id": "u1", "content": "What now?", "timestamp": "2026-01-01T00:00:09Z"}))
+          .await;
+      }
+      Between::SecondSet => {
+        let mut status = stored(&home, &sid).await;
+        status["goal"] = json!("Ship the drawer");
+        let values = Map::from_iter([(STATUS_FIELD.to_string(), status)]);
+        let store = &home.features.store;
+        store.update_task_slot_fields_locked(&guard, &sid, OWNER, values).await.unwrap();
+      }
+      Between::OwnOutput => {
+        home.append(&sid, json!({"type": "assistant", "message": {"content": "working"}})).await;
+      }
+    }
+    guard.release().await.unwrap();
+    let answer = set.await.unwrap();
+
+    let runs = check_runs(&sid)[before..].to_vec();
+    assert!(runs.iter().all(|locked| !locked), "{between:?} {runs:?}");
+    match between {
+      Between::Input => {
+        let detail = detail(answer.expect_err("the input is seen"));
+        assert!(detail.contains("was kept"), "{detail}");
+        assert_eq!(status_events(&home, &sid).len(), events, "nothing is stored");
+      }
+      Between::SecondSet => {
+        assert_eq!(answer.expect("the set stores")["goal"], "Ship the drawer");
+        assert_eq!(runs.len(), 2, "the second set is seen");
+      }
+      Between::OwnOutput => {
+        answer.expect("the set stores");
+        assert_eq!(runs.len(), 1, "the turn's own output starts no second round");
+      }
+    }
+  }
+}

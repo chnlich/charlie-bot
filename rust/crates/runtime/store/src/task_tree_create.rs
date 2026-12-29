@@ -146,6 +146,7 @@ impl Store {
     }
     if let Some(parent_id) = request.task_parent_id.as_deref() {
       let _ = self.tree_index();
+      let _ = self.read_metadata_fresh(parent_id);
       let _ = self.task_state(parent_id);
       let _ = self.require_open_ancestry(parent_id);
     }

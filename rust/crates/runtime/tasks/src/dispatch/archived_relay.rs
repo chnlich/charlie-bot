@@ -154,6 +154,12 @@ impl Dispatcher {
     sender: Option<&str>,
     reason: &str,
   ) -> StoreResult<Vec<String>> {
+    // The sender's check reads the states of the nodes between the two, so it is read ahead too.
+    let open = self.store.task_state(session_id).is_ok_and(|state| state == "open");
+    if let Some(sender) = sender.filter(|_| !open) {
+      let _ = check_session_reopen(&self.store, sender, session_id, false).await;
+    }
+    let _ = crate::restore_chain::read_ahead(&self.store, session_id).await;
     let (restored, announcements) = {
       let guard = if sender.is_some() {
         self.store.control_lock_after_tree_index()?.await?

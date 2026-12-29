@@ -23,6 +23,9 @@ pub async fn seed_goal(features: &FeatureContext, meta: &SessionMetadata) -> any
   if stored_status(meta).map_err(failure)?.is_some_and(|status| status.goal.is_some()) {
     return Ok(());
   }
+  // The event's append under the lock stamps its index from the live log, which a cold cache would read whole.
+  let _ = features.store.prime_aggregator(&meta.id).await;
+  let _ = features.store.read_metadata_fresh(&meta.id);
   let guard = features.store.control_lock().await;
   let fresh = features.store.load_task_meta(&meta.id).await?;
   if fresh.profile != TaskProfile::Manager {

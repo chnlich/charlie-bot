@@ -886,3 +886,66 @@ async fn an_agent_archive_holds_a_covered_open_plan_until_it_settles() {
   let refused = completion.archive_own_task(&own, "own-archive", &evidence, &run.id).await;
   assert_held(refused.unwrap_err(), &own);
 }
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn what_lands_while_a_restore_or_a_retry_waits_for_the_lock_decides_it() {
+  let home = tempfile::tempdir().unwrap();
+  let features =
+    test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
+  let tasks = crate::test_support::task_runtime_over(Arc::clone(&features));
+  let completion = Arc::clone(&tasks.completion);
+  let store = Arc::clone(&features.store);
+  let meta =
+    test_fixtures::manager_session(&features, "waits", "fable", None, "claude-waits").await;
+  add_runs(&features, &meta, 1).await;
+  let run_id = format!("{}-synthetic-run-000", meta.id);
+  let archive = |guard| {
+    let (store, id) = (Arc::clone(&store), meta.id.clone());
+    async move {
+      let event = charliebot_store::control_events::archived_close_event(
+        &id,
+        "synthetic-archive",
+        "archived by the user",
+        None,
+        None,
+        None,
+        charliebot_store::control_events::ACTOR_USER,
+        &[],
+        &[],
+      );
+      store.append_control_fact(guard, &id, event).await.unwrap();
+      store.invalidate_tree_index();
+    }
+  };
+
+  // A retry that waits while the task is archived is refused.
+  let guard = store.control_lock().await;
+  let retry = tokio::spawn({
+    let (features, id, run_id) = (Arc::clone(&features), meta.id.clone(), run_id.clone());
+    async move {
+      let cfg = features.config.get().unwrap();
+      let store = &features.store;
+      crate::task_sessions::create_retry(store, &cfg, &id, "retry-1", &run_id, None, None).await
+    }
+  });
+  tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+  archive(&guard).await;
+  guard.release().await.unwrap();
+  let refused = retry.await.unwrap();
+  assert!(matches!(refused, Err(StoreError::Conflict(_))), "{refused:?}");
+
+  // A restore that waits while another request reopens the task reopens nothing.
+  let guard = store.control_lock().await;
+  let restore = tokio::spawn({
+    let (completion, id) = (Arc::clone(&completion), meta.id.clone());
+    async move { completion.restore_chain(&id, "restore-second", "second").await }
+  });
+  tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+  completion
+    .restore_chain_locked(&guard, &meta.id, "restore-first", "user", "first")
+    .await
+    .unwrap();
+  guard.release().await.unwrap();
+  assert_eq!(restore.await.unwrap().unwrap(), Vec::<String>::new());
+}

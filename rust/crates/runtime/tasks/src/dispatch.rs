@@ -38,6 +38,7 @@ pub mod deferred_delivery;
 mod input_body;
 mod message_sent;
 mod page_answer;
+mod read_ahead;
 mod report_hold;
 mod wake_retry;
 
@@ -208,6 +209,10 @@ impl Dispatcher {
 
     // The node state folds before the lock and loads no log, so the reads under the lock answer from the memo.
     self.store.warm_node_state(session_id)?;
+    self.read_ahead_admission(session_id, event_type, relay_from, &fields).await;
+    let stored_id = (fields.request_id.as_deref())
+      .map(|id| charliebot_store::control_events::stable_request_event_id(session_id, id))
+      .or_else(|| fields.input_id.clone());
     lap("load");
     let live_epoch = self.store.live_aggregator_epoch(session_id);
     crate::session_archive::checkpoint(
@@ -218,13 +223,18 @@ impl Dispatcher {
     let mut restore_announcements = Vec::new();
     let event = {
       let lock_holder = self.store.control_lock_holder();
-      let guard = if relay_from.is_some() || event_type == event_types::AGENT_MESSAGE {
-        self.store.control_lock_after_tree_index()?.await?
-      } else if event_type == event_types::USER {
-        self.store.control_lock_for_user().await
-      } else {
-        self.store.control_lock().await
-      };
+      let (guard, stored) = self
+        .store
+        .lock_with_stored_event(session_id, stored_id.as_deref(), || async {
+          Ok(if relay_from.is_some() || event_type == event_types::AGENT_MESSAGE {
+            self.store.control_lock_after_tree_index()?.await?
+          } else if event_type == event_types::USER {
+            self.store.control_lock_for_user().await
+          } else {
+            self.store.control_lock().await
+          })
+        })
+        .await?;
       lap_with("lock", lock_holder);
       let meta = self.store.load_task_meta(session_id).await?;
       let state = self.store.node_state(session_id)?;
@@ -238,7 +248,7 @@ impl Dispatcher {
       if let Some(request_id) = fields.request_id.as_deref() {
         let stable_id =
           charliebot_store::control_events::stable_request_event_id(session_id, request_id);
-        let stored = self.store.stored_event_sync(session_id, &stable_id)?;
+
         let extra_fields = Value::Object(fields.extra_fields.clone());
         if let Some(existing) = charliebot_store::control_events::replay_request_event(
           stored.iter(),
@@ -252,9 +262,7 @@ impl Dispatcher {
           return Ok(existing.into());
         }
         event_id = Some(stable_id);
-      } else if let Some(input_id) = fields.input_id.as_deref()
-        && let Some(existing) = self.store.stored_event_sync(session_id, input_id)?
-      {
+      } else if let Some(existing) = stored {
         guard.release().await?;
         return Ok(existing);
       }

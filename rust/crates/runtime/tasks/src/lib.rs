@@ -113,6 +113,7 @@ pub mod reply_deadline;
 pub mod reply_rounds;
 mod report_excerpt;
 mod report_runs;
+mod restore_chain;
 mod resume_refusal;
 mod resumed_inputs;
 pub mod retired_branches;

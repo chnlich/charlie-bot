@@ -137,6 +137,7 @@ pub async fn attach(
   }
   let home = home_of(features)?;
   let epoch = store.prime_aggregator(session_id).await?;
+  let _ = listener_files::read_listener(&home, name, &place.key);
   let guard = store.control_lock().await;
   let holder = listener_files::read_listener(&home, name, &place.key)?;
   if let Some(file) = holder.as_ref().filter(|file| file.session_id == session_id) {
@@ -256,6 +257,7 @@ pub async fn release(
   let hook = listener_hook(&handles.features, platform)?;
   let home = home_of(&handles.features)?;
   let epoch = store.prime_aggregator(session_id).await?;
+  let _ = listener_files::read_listener(&home, platform, key);
   let guard = store.control_lock().await;
   let Some(file) = listener_files::read_listener(&home, platform, key)?
     .filter(|file| file.session_id == session_id)

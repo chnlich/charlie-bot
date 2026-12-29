@@ -27,7 +27,7 @@ pub fn map_until<T: Sync, R: Send>(
   should_stop: &(dyn Fn() -> bool + Sync),
   job: impl Fn(&T) -> R + Sync,
 ) -> Option<Vec<R>> {
-  claim_until(items, (0..items.len()).collect(), should_stop, &|work| work(), job)
+  claim_until(workers(), items, (0..items.len()).collect(), should_stop, &|work| work(), job)
 }
 
 /// [`map_until`] with `around` run once on each thread that takes items, around that thread's whole share. It calls
@@ -38,7 +38,7 @@ pub fn map_until_around<T: Sync, R: Send>(
   around: &(dyn Fn(&mut dyn FnMut()) + Sync),
   job: impl Fn(&T) -> R + Sync,
 ) -> Option<Vec<R>> {
-  claim_until(items, (0..items.len()).collect(), should_stop, around, job)
+  claim_until(workers(), items, (0..items.len()).collect(), should_stop, around, job)
 }
 
 /// [`map_until`] with the items claimed in descending `costs` order, each cost the item's expected work.
@@ -54,7 +54,15 @@ pub fn map_until_costliest_first<T: Sync, R: Send>(
   assert_eq!(items.len(), costs.len(), "every walk item has its cost");
   let mut claim_order: Vec<usize> = (0..items.len()).collect();
   claim_order.sort_by_key(|&index| Reverse(costs[index]));
-  claim_until(items, claim_order, should_stop, &|work| work(), job)
+  claim_until(workers(), items, claim_order, should_stop, &|work| work(), job)
+}
+
+/// Like [`map`] for repeated requests that can reuse the process's initial worker count.
+/// On Linux, querying available parallelism can read every ancestor cgroup's CPU limit.
+pub fn map_repeated<T: Sync, R: Send>(items: &[T], job: impl Fn(&T) -> R + Sync) -> Vec<R> {
+  static COUNT: std::sync::LazyLock<usize> = std::sync::LazyLock::new(workers);
+  claim_until(*COUNT, items, (0..items.len()).collect(), &|| false, &|work| work(), job)
+    .expect("a walk without a stop request maps every item")
 }
 
 /// The threads a parallel walk splits across: the available cores, at most [`WORKERS`].
@@ -64,13 +72,13 @@ fn workers() -> usize {
 
 /// `job` applied to each item, claimed in `claim_order` and returned in the items' order.
 fn claim_until<T: Sync, R: Send>(
+  workers: usize,
   items: &[T],
   claim_order: Vec<usize>,
   should_stop: &(dyn Fn() -> bool + Sync),
   around: &(dyn Fn(&mut dyn FnMut()) + Sync),
   job: impl Fn(&T) -> R + Sync,
 ) -> Option<Vec<R>> {
-  let workers = workers();
   if items.len() < MIN_ITEMS || workers < 2 {
     let mut results = Vec::with_capacity(items.len());
     around(&mut || {

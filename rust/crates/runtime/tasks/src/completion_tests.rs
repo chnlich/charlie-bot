@@ -1,6 +1,8 @@
+use charliebot_core::test_support::{RecordedEvents, install_events};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use super::{ArchiveAuthority, CLOSED_EVENT_ID_FIELD, STOPPED_RUNS_FIELD, TaskCompletion};
 use charliebot_core::config::CharlieBotConfig;
@@ -1047,5 +1049,77 @@ async fn a_close_and_a_send_fold_only_the_appended_lines_under_the_control_lock(
         reports.iter().filter(|event| event.to_value()["id"] == report_id.as_str()).count();
       assert_eq!(reports, 1, "{meanwhile:?}");
     }
+  }
+}
+
+/// A close whose hold waits on a facts cache past the limit says so in its `slow_control_lock` line, with the split of
+/// the holder's thread.
+#[tokio::test]
+async fn a_slow_close_hold_logs_the_step_that_took_its_time_and_the_thread_split() {
+  // Short, so the test stays inside the unit-test time limit.
+  const LIMIT: Duration = Duration::from_millis(20);
+  let events = RecordedEvents::default();
+  let _capture = install_events(Arc::new(events.clone()));
+  let home = tempfile::tempdir().unwrap();
+  let features =
+    test_fixtures::claude_features(&home.path().join("home"), &test_fixtures::claude_config(None));
+  let store = &features.store;
+  let parent = test_fixtures::manager_session(&features, "slow-parent", "fable", None, "c").await;
+  let worker =
+    test_fixtures::dispatched_worker_session(&features, &parent.id, "w", "w", "/tmp/x").await;
+  let (completion, _dispatcher) = TaskCompletion::with_dispatcher(Arc::clone(&features));
+  let evidence = crate::completion_evidence::CompletionEvidence {
+    summary: "done".to_string(),
+    result_refs: vec!["none:synthetic".to_string()],
+    ..Default::default()
+  };
+  let none = HashSet::new();
+  store.set_slow_control_lock_limit_for_test(LIMIT);
+  let control = store.control_lock().await;
+  let mut work = Box::pin(completion.close_now(
+    &worker.id,
+    "req",
+    &evidence,
+    "system",
+    "cancelled",
+    &none,
+    &none,
+  ));
+  // Builds are held, so one poll runs up to the held control lock, past the reads that the close makes before it.
+  let mut work = std::pin::pin!(charliebot_store::hold_aggregator_builds(&mut work));
+  assert!(futures_util::poll!(work.as_mut()).is_pending());
+  let (held, is_held) = std::sync::mpsc::channel();
+  let (release, released) = std::sync::mpsc::channel::<()>();
+  let holder = std::thread::spawn({
+    let store = Arc::clone(store);
+    move || {
+      let _cache = store.hold_node_facts_cache_for_test();
+      held.send(()).unwrap();
+      released.recv().unwrap();
+      std::thread::sleep(LIMIT * 2);
+    }
+  });
+  is_held.recv().unwrap();
+  control.release().await.unwrap();
+  release.send(()).unwrap();
+  work.await.unwrap();
+  holder.join().unwrap();
+
+  // A loaded host can push another hold past the short limit, so the step picks the line.
+  let lines = events
+    .events()
+    .into_iter()
+    .filter(|line| line.get("message").is_some_and(|name| name == "slow_control_lock"))
+    .collect::<Vec<_>>();
+  let waited = lines
+    .iter()
+    .filter(|line| line["hold_steps"].starts_with("\"facts_cache_mutex_wait="))
+    .collect::<Vec<_>>();
+  assert_eq!(waited.len(), 1, "{lines:?}");
+  let line = waited[0];
+  assert!(line["location"].contains("completion.rs"), "{line:?}");
+  assert_eq!(line["hold_split"], "\"complete\"");
+  for field in ["hold_cpu_ms", "hold_run_queue_ms", "hold_blocked_ms"] {
+    assert!(line.contains_key(field), "{line:?}");
   }
 }

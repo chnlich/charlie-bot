@@ -3916,3 +3916,16 @@ async fn a_parent_closed_after_the_create_was_prepared_gets_no_child() {
   assert!(matches!(refused, StoreError::Conflict(_)), "{refused}");
   assert!(store.read_metadata_fresh("child").unwrap().is_none());
 }
+
+/// A failed fsync clears the facts cache from any thread, so the clear can fall between the two reads of one run-facts
+/// read, which then reads the facts again.
+#[tokio::test]
+async fn a_run_facts_read_survives_a_facts_cache_clear_between_its_two_reads() {
+  let home = tempfile::tempdir().unwrap();
+  let store = make_store(home.path());
+  let node = create_node(&store, "cleared", None, TaskProfile::Manager).await;
+  *store.facts_reread_hook.lock().unwrap() =
+    Some(|store| store.node_facts_cache.lock().unwrap().clear());
+  store.run_facts(&node.id).unwrap();
+  assert!(store.facts_reread_hook.lock().unwrap().is_none(), "the clear ran");
+}

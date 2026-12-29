@@ -26,6 +26,7 @@ use crate::event_state::EventReadCaches;
 use crate::event_types::SharedChatEvent;
 use crate::held_inputs::HeldInputs;
 use crate::held_run_lists::HeldRunLists;
+use crate::hold_timing::FactsMutex;
 use crate::hooks::{EventRenderers, RuntimeEventHooks};
 use crate::layout;
 use crate::listing_corpus_state::{
@@ -442,7 +443,7 @@ pub struct Store {
   /// The bound that tests set in place of the constant; zero means the constant.
   #[cfg(test)]
   pub(crate) event_cache_test_bound: std::sync::atomic::AtomicUsize,
-  pub(crate) node_facts_cache: StdMutex<HashMap<String, CachedNodeFacts>>,
+  pub(crate) node_facts_cache: FactsMutex<HashMap<String, CachedNodeFacts>>,
   /// Each searched session's linked page paths ([`Store::linked_pages`]), and nothing else of its facts.
   pub(crate) linked_pages_memo: StdMutex<HashMap<String, LinkedPagesMemo>>,
   /// The sessions whose artifact pages the page search lists, and the one walk of the sessions directory that fills
@@ -450,10 +451,10 @@ pub struct Store {
   pub(crate) artifact_sessions: Arc<StdMutex<ArtifactSessions>>,
   /// Serializes that walk; a caller that arrives while it runs waits for it here.
   pub(crate) artifact_walk: Arc<StdMutex<()>>,
-  pub(crate) run_facts_memo: StdMutex<RunFactsMemo>,
+  pub(crate) run_facts_memo: FactsMutex<RunFactsMemo>,
   pub(crate) event_read_caches: StdMutex<EventReadCaches>,
-  pub(crate) node_state_cache: StdMutex<HashMap<String, CachedNodeState>>,
-  pub(crate) task_state_tail_cache: StdMutex<HashMap<String, CachedTaskStateTail>>,
+  pub(crate) node_state_cache: FactsMutex<HashMap<String, CachedNodeState>>,
+  pub(crate) task_state_tail_cache: FactsMutex<HashMap<String, CachedTaskStateTail>>,
   pub(crate) task_state_tail_reads: AtomicU64,
   /// The boot pass's lifecycle verdicts; `None` outside a pass.
   pub(crate) boot_lifecycle: StdMutex<Option<BootLifecyclePass>>,
@@ -462,9 +463,9 @@ pub struct Store {
   /// Each session's run-record generation, the key of its activity verdict.
   pub(crate) session_records_gen: SessionRecordsGen,
   /// The outcomes memo: each node's run facts keyed by the history identity they were folded from.
-  pub(crate) run_facts_by_session: StdMutex<HashMap<String, CachedRunFactsAt>>,
+  pub(crate) run_facts_by_session: FactsMutex<HashMap<String, CachedRunFactsAt>>,
   /// Each boot-scanned node's newest live `prompt_changed` fact of each scope, keyed by the log identity scanned.
-  pub(crate) sealed_prompt_changes: StdMutex<HashMap<String, SealedPromptChanges>>,
+  pub(crate) sealed_prompt_changes: FactsMutex<HashMap<String, SealedPromptChanges>>,
   /// Chat-history walks that read a node's facts from its files without caching them.
   pub(crate) history_fact_walks: AtomicU64,
   /// Archive files that those walks opened and read backward.
@@ -501,6 +502,9 @@ pub struct Store {
   pub(crate) metadata_stat_hook: StdMutex<Option<MetadataStatHook>>,
   #[cfg(any(test, feature = "test-hooks"))]
   pub(crate) event_read_hook: StdMutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+  /// Runs once between the fold of a run-facts read and its read of the fold's memo.
+  #[cfg(test)]
+  pub(crate) facts_reread_hook: StdMutex<Option<fn(&Store)>>,
   #[cfg(test)]
   pub(crate) identity_hook: StdMutex<Option<IdentityHook>>,
   #[cfg(test)]
@@ -596,6 +600,7 @@ impl Store {
     let new_session_backend = cfg.backends.new_session_backend();
     let store_id = Uuid::new_v4();
     let append_syncs = Arc::new(AppendSyncs::default());
+    let control = ControlLock::new(store_id, Arc::clone(&append_syncs));
     let store = Self {
       cfg,
       new_session_backend: StdMutex::new(new_session_backend),
@@ -630,20 +635,20 @@ impl Store {
       event_cache_ledger: Arc::new(StdMutex::new(EventCacheLedger::default())),
       #[cfg(test)]
       event_cache_test_bound: std::sync::atomic::AtomicUsize::new(0),
-      node_facts_cache: StdMutex::new(HashMap::new()),
+      node_facts_cache: FactsMutex::new(HashMap::new(), control.hold_steps()),
       linked_pages_memo: StdMutex::new(HashMap::new()),
       artifact_sessions: Arc::default(),
       artifact_walk: Arc::default(),
-      run_facts_memo: StdMutex::new(RunFactsMemo::default()),
+      run_facts_memo: FactsMutex::new(RunFactsMemo::default(), control.hold_steps()),
       event_read_caches: StdMutex::new(EventReadCaches::default()),
-      node_state_cache: StdMutex::new(HashMap::new()),
-      task_state_tail_cache: StdMutex::new(HashMap::new()),
+      node_state_cache: FactsMutex::new(HashMap::new(), control.hold_steps()),
+      task_state_tail_cache: FactsMutex::new(HashMap::new(), control.hold_steps()),
       task_state_tail_reads: AtomicU64::new(0),
       boot_lifecycle: StdMutex::new(None),
       activity_cache: StdMutex::new(HashMap::new()),
       session_records_gen: SessionRecordsGen::default(),
-      run_facts_by_session: StdMutex::new(HashMap::new()),
-      sealed_prompt_changes: StdMutex::new(HashMap::new()),
+      run_facts_by_session: FactsMutex::new(HashMap::new(), control.hold_steps()),
+      sealed_prompt_changes: FactsMutex::new(HashMap::new(), control.hold_steps()),
       history_fact_walks: AtomicU64::new(0),
       history_fact_walk_archives: AtomicU64::new(0),
       history_fact_walk_archive_bytes: AtomicU64::new(0),
@@ -670,12 +675,14 @@ impl Store {
       #[cfg(any(test, feature = "test-hooks"))]
       event_read_hook: StdMutex::new(None),
       #[cfg(test)]
+      facts_reread_hook: StdMutex::new(None),
+      #[cfg(test)]
       identity_hook: StdMutex::new(None),
       #[cfg(test)]
       tree_rows_hook: StdMutex::new(None),
       #[cfg(test)]
       tree_index_metadata_reads: AtomicU64::new(0),
-      control: ControlLock::new(store_id, Arc::clone(&append_syncs)),
+      control,
       append_syncs,
       sync_failures_applied: StdMutex::new(0),
       records_generation: AtomicU64::new(0),

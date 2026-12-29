@@ -22,6 +22,7 @@ pub use crate::history_change::HistoryChangeCheck;
 use crate::history_change::{LiveChange, live_change};
 use crate::history_version::ArchiveIdentity;
 pub use crate::history_version::ChatHistoryVersion;
+use crate::hold_timing::Step;
 use crate::lock::lock;
 use crate::request_probe;
 use crate::scan_memo::FactFilter;
@@ -123,6 +124,7 @@ impl Store {
     session_id: &str,
     event_id: &str,
   ) -> StoreResult<Option<ChatEvent>> {
+    let _step = self.hold_step(Step::EventLookup);
     let facts = self.node_facts(session_id)?;
     match facts.task() {
       Ok(task) => match task.events_by_id.find_event(event_id) {
@@ -146,6 +148,7 @@ impl Store {
   /// index. The index names every event id, so the answer parses no archive. A caller that needs the event's content
   /// asks `stored_event_sync`.
   pub fn contains_event_id_sync(&self, session_id: &str, event_id: &str) -> StoreResult<bool> {
+    let _step = self.hold_step(Step::EventLookup);
     let facts = self.node_facts(session_id)?;
     Ok(facts.task()?.events_by_id.contains_key(event_id))
   }
@@ -156,6 +159,7 @@ impl Store {
   /// facts do not fold gives `stored_event_sync`'s answer: it warns and scans the files, where `contains_event_id_sync`
   /// would fail.
   pub fn stored_event_present_sync(&self, session_id: &str, event_id: &str) -> StoreResult<bool> {
+    let _step = self.hold_step(Step::EventLookup);
     let facts = self.node_facts(session_id)?;
     match facts.task() {
       Ok(task) => Ok(task.events_by_id.contains_key(event_id)),
@@ -428,6 +432,7 @@ impl Store {
     target_id: &str,
     version: &ChatHistoryVersion,
   ) -> StoreResult<SuffixEvent> {
+    let _step = self.hold_step(Step::EventLookup);
     let current = self.chat_history_version_sync(session_id)?;
     if current.archive_offset != version.archive_offset || current.archives != version.archives {
       return Ok(SuffixEvent::Unreadable);

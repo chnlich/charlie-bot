@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use charliebot_core::logging::STORE_LOG_TARGET;
 use charliebot_core::off_worker::off_worker;
+use charliebot_core::thread_usage::{ThreadMark, ThreadUsage};
 use charliebot_core::timefmt::duration_millis;
 use crossbeam_utils::atomic::AtomicCell;
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -13,6 +14,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::append_sync::{AppendSyncs, SyncTicket};
+use crate::hold_timing::HoldSteps;
 use crate::lock_order::{Held, LockOrder, Rank};
 use crate::{StoreError, StoreResult};
 
@@ -30,7 +32,13 @@ pub struct ControlGuard {
   holder: Holder,
   taken_at: &'static Location<'static>,
   wait: Duration,
+  /// The position that held the lock when the wait began.
+  wait_holder: Option<&'static Location<'static>>,
   locked: Instant,
+  /// The thread's totals when it took the lock.
+  mark: ThreadMark,
+  steps: Arc<HoldSteps>,
+  slow_limit: Duration,
   syncs: Arc<AppendSyncs>,
   /// [`AppendSyncs::failures`] when the lock was taken: a later count means a line this holder may have read is gone.
   /// A holder in a read set counts from that set's start ([`ControlGuard::failures_before`]).
@@ -139,6 +147,9 @@ impl Drop for ControlGuard {
   fn drop(&mut self) {
     let hold = self.locked.elapsed();
     let barrier = if self.released { Vec::new() } else { self.syncs.barrier() };
+    let slow =
+      (self.wait > self.slow_limit || hold > self.slow_limit).then(|| SlowHold::read(self, hold));
+    self.steps.end();
     self.holder.store(None);
     drop(self.held.take());
     drop(self.guard.take());
@@ -147,20 +158,53 @@ impl Drop for ControlGuard {
     {
       tracing::error!(
         target: STORE_LOG_TARGET,
-        location = format!("{}:{}", self.taken_at.file(), self.taken_at.line()),
+        location = position(self.taken_at),
         "a control guard dropped without release: {error}"
       );
     }
-    if self.wait > SLOW_CONTROL_LOCK || hold > SLOW_CONTROL_LOCK {
-      tracing::warn!(
-        target: STORE_LOG_TARGET,
-        location = format!("{}:{}", self.taken_at.file(), self.taken_at.line()),
-        wait_ms = duration_millis(self.wait),
-        hold_ms = duration_millis(hold),
-        "slow_control_lock"
-      );
+    if let Some(slow) = slow {
+      slow.log(self, hold);
     }
   }
+}
+
+/// The readings of a slow wait or hold, taken while the lock is still held.
+struct SlowHold {
+  /// `None` when the hold changed threads: one thread's numbers are then not the whole hold's.
+  usage: Option<ThreadUsage>,
+  steps: String,
+}
+
+impl SlowHold {
+  fn read(guard: &ControlGuard, hold: Duration) -> Self {
+    let usage = guard.mark.usage().filter(|_| !guard.steps.thread_changed());
+    Self { usage, steps: guard.steps.slowest(hold) }
+  }
+
+  /// The split holds one thread's numbers. While a hold awaits on that thread, other tasks' processor time counts in
+  /// it too, and a move away and back between two steps goes unseen.
+  fn log(self, guard: &ControlGuard, hold: Duration) {
+    let usage = self.usage;
+    tracing::warn!(
+      target: STORE_LOG_TARGET,
+      location = position(guard.taken_at),
+      wait_ms = duration_millis(guard.wait),
+      hold_ms = duration_millis(hold),
+      wait_holder = guard.wait_holder.filter(|_| guard.wait > guard.slow_limit).map(position),
+      hold_split = if usage.is_some() { "complete" } else { "incomplete_thread_changed" },
+      hold_cpu_ms = usage.map(|usage| duration_millis(usage.cpu)),
+      hold_run_queue_ms = usage.map(|usage| duration_millis(usage.run_queue)),
+      hold_blocked_ms = usage.map(|usage| duration_millis(usage.blocked())),
+      hold_disk_read_kb = usage.map(|usage| usage.disk_read_bytes / 1024),
+      hold_major_faults = usage.map(|usage| usage.major_faults),
+      hold_steps = self.steps,
+      "slow_control_lock"
+    );
+  }
+}
+
+fn position(caller: &Location<'_>) -> String {
+  format!("{}:{}", caller.file(), caller.line())
 }
 
 pub(crate) struct ControlLock {
@@ -174,6 +218,9 @@ pub(crate) struct ControlLock {
   /// The user sends that wait for `mutex`. An ordinary caller that gets the lock while this is above zero gives it up
   /// once, to the sends queued by then.
   users_waiting: Arc<AtomicUsize>,
+  steps: Arc<HoldSteps>,
+  /// [`SLOW_CONTROL_LOCK`], which a test lowers.
+  slow_limit: AtomicCell<Duration>,
 }
 
 /// One user send's entry in [`ControlLock::users_waiting`], removed on drop so an abandoned wait leaves no count.
@@ -201,8 +248,20 @@ impl ControlLock {
       turn: Arc::default(),
       users_waiting: Arc::default(),
       order: Arc::default(),
+      steps: Arc::default(),
+      slow_limit: AtomicCell::new(SLOW_CONTROL_LOCK),
       syncs,
     }
+  }
+
+  /// The step counters of the hold that runs now.
+  pub(crate) fn hold_steps(&self) -> &Arc<HoldSteps> {
+    &self.steps
+  }
+
+  #[cfg(any(test, feature = "test-hooks"))]
+  pub(crate) fn set_slow_limit(&self, limit: Duration) {
+    self.slow_limit.store(limit);
   }
 
   /// The record of the locks held, which the control, run and metadata locks share.
@@ -240,12 +299,13 @@ impl ControlLock {
       (self.store_id, Arc::clone(&self.mutex), Arc::clone(&self.holder));
     let syncs = Arc::clone(&self.syncs);
     let order = Arc::clone(&self.order);
+    let (steps, slow_limit) = (Arc::clone(&self.steps), self.slow_limit.load());
     let (turn, users_waiting) = (Arc::clone(&self.turn), Arc::clone(&self.users_waiting));
     async move {
       order.check(Rank::Control);
       let registration = Arc::new(Mutex::new(())).try_lock_owned().expect("private mutex");
       let queued = Instant::now();
-      let ahead = LOCK_WAITS.try_with(|_| holder.load()).ok();
+      let wait_holder = holder.load();
       let guard = if for_user {
         let _wait = UserWait::enter(users_waiting);
         mutex.lock_owned().await
@@ -264,16 +324,20 @@ impl ControlLock {
       let locked = Instant::now();
       holder.store(Some(caller));
       let wait = locked - queued;
-      if let Some(ahead) = ahead {
-        LOCK_WAITS.with(|cell| LockWaits::add(cell, wait, ahead));
-      }
+      // Outside a [`LockWaits::scope`] there is nothing to add to.
+      let _ = LOCK_WAITS.try_with(|cell| LockWaits::add(cell, wait, wait_holder));
+      steps.begin();
       ControlGuard {
         registration,
         store_id,
         holder,
         taken_at: caller,
         wait,
+        wait_holder,
         locked,
+        mark: ThreadMark::new(),
+        steps,
+        slow_limit,
         failures_at_take: syncs.failures(),
         syncs,
         released: false,
@@ -285,7 +349,7 @@ impl ControlLock {
 
   /// The source position that holds the lock now, as `<file>:<line>`.
   pub(crate) fn holder(&self) -> Option<String> {
-    self.holder.load().map(|caller| format!("{}:{}", caller.file(), caller.line()))
+    self.holder.load().map(position)
   }
 
   pub(crate) fn validate(&self, guard: &ControlGuard) -> Result<(), String> {
@@ -408,5 +472,40 @@ mod tests {
       assert!(line["location"].contains(&format!("{}:{position}", file!())), "{line:?}");
       assert_eq!((line["wait_ms"].as_str(), line["hold_ms"].as_str()), (wait_ms, hold_ms));
     }
+    assert!(!lines[0].contains_key("wait_holder"), "{lines:?}");
+    assert!(lines[1]["wait_holder"].contains(&format!("{}:{holder_line}", file!())), "{lines:?}");
+  }
+
+  /// One thread's numbers are not the hold's when the guard ends on another thread.
+  #[tokio::test]
+  async fn a_hold_that_changes_threads_logs_an_incomplete_split() {
+    let events = RecordedEvents::default();
+    let _capture = install_events(Arc::new(events.clone()));
+    let control = ControlLock::new(Uuid::nil(), Arc::default());
+    control.set_slow_limit(Duration::ZERO);
+    for moved in [false, true] {
+      let guard = control.lock().await;
+      if moved {
+        let events = events.clone();
+        std::thread::spawn(move || {
+          let _capture = install_events(Arc::new(events));
+          drop(guard);
+        })
+        .join()
+        .unwrap();
+      } else {
+        drop(guard);
+      }
+    }
+    let splits = events
+      .events()
+      .into_iter()
+      .filter(|line| line.get("message").is_some_and(|name| name == "slow_control_lock"))
+      .map(|line| (line["hold_split"].clone(), line.contains_key("hold_cpu_ms")))
+      .collect::<Vec<_>>();
+    assert_eq!(
+      splits,
+      [("\"complete\"".to_string(), true), ("\"incomplete_thread_changed\"".to_string(), false)]
+    );
   }
 }

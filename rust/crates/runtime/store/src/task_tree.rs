@@ -23,6 +23,7 @@ use uuid::Uuid;
 use crate::chat_event_type::{ChatEventType, UnnamedPass, log_unnamed};
 use crate::compact::CompactValue;
 use crate::event_types::ChatEvent;
+use crate::hold_timing::Step;
 use crate::model_switch_events;
 use crate::project_brief;
 use crate::prompt_change::PromptScope;
@@ -527,6 +528,7 @@ impl Store {
 
   /// Read all durable facts and fold the task lifecycle and input boundary.
   pub fn facts_of(&self, session_id: &str) -> StoreResult<TaskFacts> {
+    let _step = self.hold_step(Step::FactsFold);
     Ok(self.node_facts(session_id)?.task()?.clone())
   }
 
@@ -564,16 +566,26 @@ impl Store {
     session_id: &str,
     should_stop: &mut impl FnMut() -> bool,
   ) -> StoreResult<Option<Arc<RunFacts>>> {
-    if self.node_facts_until(session_id, should_stop)?.is_none() {
-      return Ok(None);
-    }
-    let node_entry = self
-      .node_facts_cache
-      .lock()
-      .expect("node facts cache mutex is not poisoned")
-      .get(session_id)
-      .cloned()
-      .expect("a node facts read stores its covered history");
+    let _step = self.hold_step(Step::FactsFold);
+    let node_entry = loop {
+      if self.node_facts_until(session_id, should_stop)?.is_none() {
+        return Ok(None);
+      }
+      #[cfg(test)]
+      if let Some(hook) = self.facts_reread_hook.lock().expect("facts reread hook").take() {
+        hook(self);
+      }
+      // A failed fsync clears the cache (`drop_caches_after_sync_failure`), also between the fold above and this read.
+      let entry = self
+        .node_facts_cache
+        .lock()
+        .expect("node facts cache mutex is not poisoned")
+        .get(session_id)
+        .cloned();
+      if let Some(entry) = entry {
+        break entry;
+      }
+    };
     let archived = node_entry.archived;
     let (identity, live) = match self.live_history(session_id)? {
       LiveHistory::Cached { identity, events, .. } => (identity, events),
@@ -637,6 +649,7 @@ impl Store {
     session_id: &str,
     should_stop: &mut impl FnMut() -> bool,
   ) -> StoreResult<Option<Arc<NodeFacts>>> {
+    let _step = self.hold_step(Step::FactsFold);
     if should_stop() {
       return Ok(None);
     }
@@ -684,6 +697,7 @@ impl Store {
     live: &Arc<Vec<SharedChatEvent>>,
     should_stop: &mut impl FnMut() -> bool,
   ) -> StoreResult<Option<Arc<NodeFacts>>> {
+    let _step = self.hold_step(Step::FactsFold);
     if should_stop() {
       return Ok(None);
     }
@@ -837,6 +851,7 @@ impl Store {
   /// the log's identity. Otherwise the log is scanned as one snapshot and sealed, which parses no chat content and
   /// keeps no history; the cache stays cold.
   fn node_state_versioned(&self, session_id: &str) -> StoreResult<(u64, Arc<NodeState>)> {
+    let _step = self.hold_step(Step::FactsFold);
     let (generation, list_identity, live) = match self.live_history(session_id)? {
       LiveHistory::Cached { generation, identity, events, .. } => (generation, identity, events),
       LiveHistory::Cold(identity) => {
@@ -887,6 +902,7 @@ impl Store {
     list_identity: Arc<()>,
     live: &Arc<Vec<SharedChatEvent>>,
   ) -> StoreResult<(u64, Arc<NodeState>)> {
+    let _step = self.hold_step(Step::FactsFold);
     let archived = self.read_archive_offset(session_id)?;
     let current = NodeStateKey::Cached { generation, covered: live.len() };
     let previous = self
@@ -1069,6 +1085,7 @@ impl Store {
     identity: Option<FileIdentity>,
     use_sealed_recovery_state: bool,
   ) -> StoreResult<TaskState> {
+    let _step = self.hold_step(Step::FactsFold);
     if let Some(cached) = self
       .task_state_tail_cache
       .lock()
@@ -2323,6 +2340,7 @@ impl Store {
     session_id: &str,
     identity: Option<FileIdentity>,
   ) -> StoreResult<Arc<RunFacts>> {
+    let _step = self.hold_step(Step::FactsFold);
     let cached = self
       .run_facts_by_session
       .lock()

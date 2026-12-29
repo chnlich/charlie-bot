@@ -13,6 +13,7 @@ use std::sync::Arc;
 use crate::event_types::{FileIdentity, SharedChatEvent};
 use crate::events::LiveHistory;
 use crate::events::lock_for_status;
+use crate::hold_timing::Step;
 use crate::log_prefix::ArchiveMark;
 use crate::task_tree_state::{LatestClose, NodeFacts, NodeFactsKey};
 use crate::waiting_clicks::ClickRecord;
@@ -72,6 +73,7 @@ impl Store {
   /// The exact fact fold from the current memo or checkpoint, scanning an unsealed archive once to create that
   /// checkpoint.
   fn status_facts(&self, session_id: &str) -> StoreResult<Arc<NodeFacts>> {
+    let _step = self.hold_step(Step::FactsFold);
     let StatusCapture { history, identity, archived, archive_marks } =
       self.status_capture(session_id)?;
     if archive_marks.as_ref().is_some_and(Vec::is_empty) {

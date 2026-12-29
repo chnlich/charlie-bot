@@ -37,6 +37,7 @@ use crate::control_events::REPORT_TO_FIELD;
 use crate::event_types::{FileIdentity, SharedChatEvent};
 use crate::events::{LiveEventSnapshot, WHOLE_LOG_LOGGED_BYTES};
 use crate::fact_checkpoint::{CheckpointFile, CheckpointFold, FactCheckpoint, ParsedCheckpoint};
+use crate::hold_timing::Step;
 use crate::lock::lock;
 use crate::log_prefix::ArchiveMark;
 use crate::ndjson;
@@ -564,6 +565,7 @@ impl Store {
     archived: usize,
     should_stop: &mut impl FnMut() -> bool,
   ) -> StoreResult<Option<FoldedNodeFacts>> {
+    let _step = self.hold_step(Step::FactsFold);
     if let Some(folded) = self.fold_from_memo(session_id, identity, archived)? {
       return Ok(Some(folded));
     }

@@ -3,7 +3,10 @@
 //! Blocked time is what remains: a disk read, a page fault or a lock. The disk bytes and major faults the thread
 //! caused tell the first two from the third.
 
+use std::fs::File;
 use std::ops::AddAssign;
+use std::os::unix::fs::FileExt;
+use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
 use nix::sys::resource::{UsageWho, getrusage};
@@ -31,18 +34,9 @@ impl ThreadUsage {
 
   /// What the calling thread spends in `section`.
   pub fn of(section: impl FnOnce()) -> Self {
-    let before = Self::now();
-    let started = Instant::now();
+    let mark = ThreadMark::new();
     section();
-    let wall = started.elapsed();
-    let after = Self::now();
-    Self {
-      wall,
-      cpu: after.cpu.saturating_sub(before.cpu),
-      run_queue: after.run_queue.saturating_sub(before.run_queue),
-      disk_read_bytes: after.disk_read_bytes - before.disk_read_bytes,
-      major_faults: after.major_faults - before.major_faults,
-    }
+    mark.usage().expect("the section returns on the thread that called it")
   }
 
   /// The calling thread's totals since it started, without a wall time.
@@ -61,6 +55,43 @@ impl ThreadUsage {
   }
 }
 
+/// A thread's totals at one moment, for a section that does not fit a closure.
+#[derive(Clone, Copy, Debug)]
+pub struct ThreadMark {
+  thread: ThreadId,
+  started: Instant,
+  before: ThreadUsage,
+}
+
+impl ThreadMark {
+  /// The calling thread's totals now.
+  #[expect(
+    clippy::new_without_default,
+    reason = "a mark is a reading of this moment, not a default value"
+  )]
+  pub fn new() -> Self {
+    let thread = thread::current().id();
+    let before = ThreadUsage::now();
+    Self { thread, started: Instant::now(), before }
+  }
+
+  /// What the thread spent since the mark. `None` on another thread, whose totals do not compare with the mark's.
+  pub fn usage(&self) -> Option<ThreadUsage> {
+    if thread::current().id() != self.thread {
+      return None;
+    }
+    let wall = self.started.elapsed();
+    let after = ThreadUsage::now();
+    Some(ThreadUsage {
+      wall,
+      cpu: after.cpu.saturating_sub(self.before.cpu),
+      run_queue: after.run_queue.saturating_sub(self.before.run_queue),
+      disk_read_bytes: after.disk_read_bytes - self.before.disk_read_bytes,
+      major_faults: after.major_faults - self.before.major_faults,
+    })
+  }
+}
+
 impl AddAssign for ThreadUsage {
   fn add_assign(&mut self, other: Self) {
     self.wall += other.wall;
@@ -71,8 +102,18 @@ impl AddAssign for ThreadUsage {
   }
 }
 
+thread_local! {
+  /// The thread's own `schedstat`, kept open so that a reading costs one read and no path walk.
+  static SCHEDSTAT: Option<File> = File::open("/proc/thread-self/schedstat").ok();
+}
+
 /// The second field of the thread's `schedstat`: nanoseconds spent waiting on a run queue.
 fn run_queue_wait() -> Option<Duration> {
-  let text = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
-  text.split_whitespace().nth(1)?.parse().ok().map(Duration::from_nanos)
+  SCHEDSTAT.with(|file| {
+    // Three numbers of at most 20 digits each.
+    let mut text = [0; 64];
+    let len = file.as_ref()?.read_at(&mut text, 0).ok()?;
+    let text = std::str::from_utf8(&text[..len]).ok()?;
+    text.split_whitespace().nth(1)?.parse().ok().map(Duration::from_nanos)
+  })
 }

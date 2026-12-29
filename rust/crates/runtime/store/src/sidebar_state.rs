@@ -15,6 +15,8 @@ use crate::metadata::SessionMetadata;
 /// The key is spelled in `metadata`, so this module re-exports it rather than defining a second copy.
 pub use crate::metadata::HAS_PENDING_PLAN_APPROVAL;
 pub const HAS_WAITING_ITEMS: &str = "has_waiting_items";
+/// The stored status's improvement mark, under one name in the record and in a sidebar row.
+pub const KEEP_IMPROVING: &str = "keep_improving";
 pub const TASK_TREE_ACTIVITY: &str = "task_tree_activity";
 /// The listener overlay of a session row: a list of `{label, scope}`, one for each place it listens to. Absent when it
 /// listens to none.

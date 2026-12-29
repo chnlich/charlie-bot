@@ -579,7 +579,7 @@ function renderSessionItem(s, filter, options = {}) {
         renderPendingPlanApprovalIndicator(s),
         ...sessionRowBadges.map(render => render(s)),
       ]),
-      ...(s.status === 'archived' ? [] : [renderWaitingMarks(s)]),
+      ...(s.status === 'archived' ? [] : [renderStatusFlagMarks(s)]),
   ].join('\n    ');
   // A tree row with child tasks leads with the chevron that expands them. A
   // worker row draws the worker glyph instead, never a chevron. Any other row,

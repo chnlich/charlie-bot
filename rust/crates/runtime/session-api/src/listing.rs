@@ -25,7 +25,9 @@ use charliebot_store::metadata::{
   WORK_STATE,
 };
 use charliebot_store::request_probe::{self, Lap, timed};
-use charliebot_store::sidebar_state::{HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS};
+use charliebot_store::sidebar_state::{
+  HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, KEEP_IMPROVING,
+};
 use charliebot_store::{SharedSubtreeRoots, Store, StoreResult};
 use page_rows::{
   CHANNEL_PLATFORM, ID_FIELD, PageRowText, PageRows, PageRowsScope, RowInputs, RowSchema,
@@ -817,8 +819,11 @@ pub const SEARCH_FIELDS: [&str; 29] = [
   CHANNEL_PLATFORM,
 ];
 
+/// The fields only some rows carry. A search answer has their columns when one of its rows does.
+const SPARSE_SEARCH_FIELDS: [&str; 2] = [TASK_STATE, KEEP_IMPROVING];
+
 /// The search answer's rows in the sidebar's column form, with [`SEARCH_FIELDS`] as its columns, plus a `task_state`
-/// column when a row carries that field.
+/// and a `keep_improving` column when a row carries that field.
 ///
 /// Each row takes the listing's row pipeline, so a search row carries the fields the same session's listing row does.
 /// The sidebar decodes the text with the expander its listing uses. The flags and the status are written as
@@ -833,17 +838,17 @@ pub(crate) fn search_columns_text(
   let mut texts = Vec::with_capacity(rows.len());
   for row in row_inputs(store, rows, derived, sequence_fields, LISTING_PROJECTION)? {
     let mut value = render_row(store, &row, LISTING_PROJECTION)?;
-    value
-      .as_object_mut()
-      .expect("a listing row is an object")
-      .retain(|field, _| SEARCH_FIELDS.contains(&field.as_str()) || field == TASK_STATE);
+    value.as_object_mut().expect("a listing row is an object").retain(|field, _| {
+      SEARCH_FIELDS.contains(&field.as_str()) || SPARSE_SEARCH_FIELDS.contains(&field.as_str())
+    });
     compact_page_fields(&mut value, &row.meta);
     texts.push(Arc::new(PageRowText::of(value)));
   }
   let mut columns = SEARCH_FIELDS.to_vec();
-  if rows.iter().any(|row| derived.get(&row.id).is_some_and(|entry| entry.contains_key(TASK_STATE)))
-  {
-    columns.push(TASK_STATE);
+  for field in SPARSE_SEARCH_FIELDS {
+    if rows.iter().any(|row| derived.get(&row.id).is_some_and(|entry| entry.contains_key(field))) {
+      columns.push(field);
+    }
   }
   Ok(page_columns_text(&texts, None, Some(&columns)))
 }

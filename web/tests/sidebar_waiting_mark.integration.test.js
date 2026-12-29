@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// The sidebar's Waiting on you marks in a headless Chrome: a row shows at most one, through the first paint, each fold
+// The sidebar's Waiting on you marks and improvement marks in a headless Chrome: a row shows at most one, through the first paint, each fold
 // and each live change. The page runs the real sidebar scripts and styles, paints the list from made-up listing rows,
 // and takes a live change the way the Status view's done boxes report it. The bell and the plan mark run on the same
 // page: a status answer, then a badge repaint from the held rows.
@@ -78,6 +78,17 @@ const BELL = {has_pending_trigger: true, pending_trigger_count: 1, next_trigger_
 const MARK_ROWS = [row('export', 'Export tool', BELL), row('search', 'Search page')];
 const SERVER_MARKS = {export: {}, search: {...BELL, has_pending_plan_approval: true}};
 
+// The improving rows: `mine` improves itself, `parent` has an improving grandchild, `pair` improves itself over an
+// improving child, `gone`'s only improving child is archived.
+const keeps = {keep_improving: true};
+const KEEP_ROWS = [
+  row('mine', 'Project E', keeps), row('parent', 'Project F'), row('mid', 'Child of F', {task_parent_id: 'parent'}),
+  row('leaf', 'Grandchild of F', {task_parent_id: 'mid', ...keeps}),
+  row('pair', 'Project G', keeps), row('pair-child', 'Child of G', {task_parent_id: 'pair', ...keeps}),
+  row('gone', 'Project H'), row('gone-child', 'Child of H', {task_parent_id: 'gone', status: 'archived', ...keeps}),
+];
+
+let statusRows = SERVER_MARKS;
 let releaseCron = null;
 let profileDir = null;
 let chrome = null;
@@ -93,7 +104,7 @@ before(async () => {
     } else if (req.url === '/api/cron/tasks') {
       releaseCron = () => res.writeHead(200, {'content-type': 'application/json'}).end('[]');
     } else if (req.url.startsWith('/api/sessions/status')) {
-      res.writeHead(200, {'content-type': 'application/json'}).end(JSON.stringify({rows: SERVER_MARKS}));
+      res.writeHead(200, {'content-type': 'application/json'}).end(JSON.stringify({rows: statusRows}));
     } else if (SCRIPTS.includes(name)) {
       res.writeHead(200, {'content-type': 'application/javascript; charset=utf-8'});
       res.end(readStatic(name));
@@ -187,5 +198,51 @@ test('a cron answer that lands after the status answer leaves the bell and the p
           .map((mark) => getComputedStyle(document.getElementById(mark)).display !== 'none')`);
         assert.deepEqual(shown, [!!server.has_pending_trigger, !!server.has_pending_plan_approval], id);
       }
+    });
+  });
+
+const OWN_KEEP = [['own', 'Keeps improving', 'Keeps improving']];
+const BELOW_KEEP = [['below', 'Keeps improving in a session below', 'Keeps improving in a session below']];
+
+const keepMarksOf = (page, id) => page.evaluate(`['keep-marker', 'keep-subtree-marker']
+  .map((kind) => [kind, document.getElementById(kind + '-${id}')])
+  .filter(([, el]) => el && getComputedStyle(el).display !== 'none')
+  .map(([kind, el]) => [kind === 'keep-marker' ? 'own' : 'below', el.title, el.getAttribute('aria-label')])`);
+
+test('the improvement mark follows the row, its fold, a search paint, the status answer and a badge repaint',
+  {timeout: 120000}, async () => {
+    await withPage(async (page) => {
+      await page.evaluate(`
+        window.listed = ${JSON.stringify(KEEP_ROWS)};
+        window.before = Sidebar.factSeqAtRequest();
+        Sidebar.applyListingFacts(listed, before);
+        Sidebar.renderSessionList(listed, 'all');`);
+      await saveProofScreenshot(page);
+      assert.deepEqual(await keepMarksOf(page, 'mine'), OWN_KEEP);
+      assert.deepEqual(await keepMarksOf(page, 'parent'), BELOW_KEEP, 'folded, a grandchild improves');
+      assert.deepEqual(await keepMarksOf(page, 'pair'), OWN_KEEP, 'its own mark wins');
+      assert.deepEqual(await keepMarksOf(page, 'gone'), [], 'an archived child passes none up');
+      await toggle(page, 'parent');
+      assert.deepEqual(await keepMarksOf(page, 'parent'), [], 'expanded');
+      assert.deepEqual(await keepMarksOf(page, 'mid'), BELOW_KEEP);
+      await toggle(page, 'parent');
+      assert.deepEqual(await keepMarksOf(page, 'parent'), BELOW_KEEP, 'folded again');
+
+      const repaint = () => page.evaluate(`paintWorkspaceBadges('<span></span>')`);
+      // A status answer leaves a false flag out, so each row here turns off or on by the answer alone.
+      statusRows = {mine: {}, parent: keeps};
+      await page.evaluate('Sidebar.pollSessionStatus()');
+      for (const when of ['the status answer', 'a badge repaint']) {
+        assert.deepEqual(await keepMarksOf(page, 'mine'), [], `off after ${when}`);
+        assert.deepEqual(await keepMarksOf(page, 'parent'), OWN_KEEP, `on after ${when}`);
+        await repaint();
+      }
+      await page.evaluate('Sidebar.applyListingFacts(listed, before)');
+      await repaint();
+      assert.deepEqual(await keepMarksOf(page, 'mine'), [], 'an older reply brings no mark back');
+      assert.deepEqual(await keepMarksOf(page, 'parent'), OWN_KEEP);
+
+      await page.evaluate(`Sidebar.renderSessionList(listed.filter((r) => r.id === 'parent'), 'search')`);
+      assert.deepEqual(await keepMarksOf(page, 'parent'), OWN_KEEP, 'a search row');
     });
   });

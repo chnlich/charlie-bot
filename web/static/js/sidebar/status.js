@@ -241,14 +241,16 @@ function getSessionIndicatorState(status) {
 // held row's has_unread then cannot bring back a dot a newer fact cleared.
 // The waiting mark has the same owner rule over sessionWaiting, in its own
 // domain: the listing rows and the status poll write it, and a row paints its
-// mark from the fact. So do the trigger state (sessionTrigger: the bell and the
+// mark from the fact. The improvement mark is the same over
+// sessionKeepImproving. So do the trigger state (sessionTrigger: the bell and the
 // paused-worker loader) and the plan mark (sessionPlan).
 const sessionUnread = {};
 const sessionWaiting = {};
+const sessionKeepImproving = {};
 const sessionTrigger = {};
 const sessionPlan = {};
 let factSeq = 0;
-const factSeqByDomain = {unread: {}, indicator: {}, waiting: {}, trigger: {}, plan: {}};
+const factSeqByDomain = {unread: {}, indicator: {}, waiting: {}, keepImproving: {}, trigger: {}, plan: {}};
 
 function stampFactSeq(domain, sessionId) {
   factSeqByDomain[domain][sessionId] = ++factSeq;
@@ -281,6 +283,28 @@ function recordWaitingFact(sessionId, hasWaiting) {
   stampFactSeq('waiting', sessionId);
   if (hasWaiting && sessionId === SESSION_ID) globalThis.Chat?.loadStatusPanel?.();
   Sidebar.queueQuietRecheck?.();
+}
+
+// The improvement fact: the session's stored status keeps improving.
+function recordKeepImprovingFact(sessionId, keeps) {
+  sessionKeepImproving[sessionId] = !!keeps;
+  stampFactSeq('keepImproving', sessionId);
+}
+
+// The two status flags a listing row and a status reply carry, each in its own domain. A reply leaves a false flag
+// out, and an archived row holds neither fact, whatever its reply holds.
+const STATUS_FLAGS = [
+  {domain: 'waiting', field: 'has_waiting_items', facts: sessionWaiting, record: recordWaitingFact},
+  {domain: 'keepImproving', field: 'keep_improving', facts: sessionKeepImproving, record: recordKeepImprovingFact},
+];
+
+// Applies a reply's flags in the domains where it is current. Returns whether each domain took it.
+function applyStatusFlags(sessionId, reply, archived, requestSeq) {
+  return STATUS_FLAGS.map(({domain, field, record}) => {
+    const current = replyIsCurrent(domain, sessionId, requestSeq);
+    if (current) record(sessionId, !archived && reply[field]);
+    return current;
+  });
 }
 
 // The activity fact: the row's own state (idle | thinking | worker_only | waiting). Only the fact writers below set it.
@@ -331,15 +355,16 @@ function seedListingFacts(row) {
     sessionUnread[row.id] = !!row.has_unread;
     if (row.has_unread && row.id === SESSION_ID) oweDisplayedRead(row.id, null);
   }
-  sessionWaiting[row.id] ??= row.status !== 'archived' && !!row.has_waiting_items;
+  STATUS_FLAGS.forEach(({facts, field}) => {
+    facts[row.id] ??= row.status !== 'archived' && !!row[field];
+  });
   ownIndicatorState[row.id] ??= getSessionIndicatorState(row);
   if (!row.context_only) seedMarkFacts(row);
 }
 
 // The facts of one fetched row list, captured at requestSeq (factSeqAtRequest
 // before the fetch). Call it before the list paints. Each row carries the
-// server's has_waiting_items flag. An archived row stores no waiting fact,
-// whatever its flag holds. A stored copy (`stored`) is older than its request, so it only seeds the facts the page
+// server's status flags (STATUS_FLAGS). A stored copy (`stored`) is older than its request, so it only seeds the facts the page
 // does not hold. A context row carries no trigger or plan fact.
 function applyListingFacts(rows, requestSeq, {stored = false} = {}) {
   rows.forEach(row => {
@@ -348,9 +373,7 @@ function applyListingFacts(rows, requestSeq, {stored = false} = {}) {
       return;
     }
     if (replyIsCurrent('unread', row.id, requestSeq)) recordUnreadFact(row.id, row.has_unread);
-    if (replyIsCurrent('waiting', row.id, requestSeq)) {
-      recordWaitingFact(row.id, row.status !== 'archived' && row.has_waiting_items);
-    }
+    applyStatusFlags(row.id, row, row.status === 'archived', requestSeq);
     if (replyIsCurrent('indicator', row.id, requestSeq)) recordActivityFact(row.id, getSessionIndicatorState(row));
     if (row.context_only) return;
     if (replyIsCurrent('trigger', row.id, requestSeq)) recordTriggerFact(row.id, row);
@@ -361,7 +384,7 @@ function applyListingFacts(rows, requestSeq, {stored = false} = {}) {
 // A removed row's facts leave with it.
 function forgetSessionFacts(sessionId) {
   delete sessionUnread[sessionId];
-  delete sessionWaiting[sessionId];
+  STATUS_FLAGS.forEach(({facts}) => delete facts[sessionId]);
   delete sessionTrigger[sessionId];
   delete sessionPlan[sessionId];
   dropOwedReadFor(sessionId);
@@ -460,7 +483,7 @@ function renderPendingPlanApprovalIndicator(session) {
 // solid one wins, and its text also names the wait below. Each mark's look is its class string
 // below and its exclamation-mark icon, so a later change of look edits these
 // strings only.
-// Both marks start hidden. paintSessionIndicator shows them from the facts.
+// The subtree mark starts hidden. paintSessionIndicator shows it from the facts.
 const WAITING_MARK_TITLE = 'Waiting on you';
 const WAITING_SUBTREE_MARK_TITLE = 'Waiting on you in a session below';
 const WAITING_BOTH_MARK_TITLE = 'Waiting on you, here and in a session below';
@@ -470,18 +493,35 @@ const WAITING_SUBTREE_MARK_CLASS = 'inline-flex items-center justify-center flex
   + 'rounded-[5px] border-2 border-orange-400 bg-transparent text-orange-500 text-xs font-extrabold leading-none '
   + 'select-none';
 
+// The improvement marks follow the waiting marks' rule with one icon: emerald for the row's own fact, gray for a
+// session below a folded row. A row shows at most one, and its own wins.
+const KEEP_MARK_TITLE = 'Keeps improving';
+const KEEP_SUBTREE_MARK_TITLE = 'Keeps improving in a session below';
+const KEEP_MARK_CLASS = 'inline-flex flex-shrink-0 text-emerald-400';
+const KEEP_SUBTREE_MARK_CLASS = 'inline-flex flex-shrink-0 text-slate-400';
+
 // A mark's hover text and accessible name. A span takes an accessible name only with a role.
-function waitingMarkText(text) {
+function markText(text) {
   return `role="img" title="${text}" aria-label="${text}"`;
 }
 
-function renderWaitingMarks(session) {
-  const hidden = sessionWaiting[session.id] ? '' : ' hidden';
-  const own = `<span id="waiting-marker-${session.id}" ${waitingMarkText(WAITING_MARK_TITLE)}`
-    + ` class="${WAITING_MARK_CLASS}${hidden}">${cbIcon('waiting-on-you', 12)}</span>`;
-  const subtree = `<span id="waiting-subtree-marker-${session.id}" ${waitingMarkText(WAITING_SUBTREE_MARK_TITLE)}`
-    + ` class="${WAITING_SUBTREE_MARK_CLASS} hidden">${cbIcon('waiting-on-you', 12)}</span>`;
-  return own + subtree;
+// A row's pair of marks: its own, shown when the fact holds, and the subtree's.
+function renderMarkPair(sessionId, hasOwn, {id, title, className}, subtree, icon) {
+  const span = (mark, hidden) => `<span id="${mark.id}-${sessionId}" ${markText(mark.title)}`
+    + ` class="${mark.className}${hidden ? ' hidden' : ''}">${icon}</span>`;
+  return span({id, title, className}, !hasOwn) + span(subtree, true);
+}
+
+// The marks the status flags draw, in row order.
+function renderStatusFlagMarks(session) {
+  return renderMarkPair(session.id, sessionWaiting[session.id],
+    {id: 'waiting-marker', title: WAITING_MARK_TITLE, className: WAITING_MARK_CLASS},
+    {id: 'waiting-subtree-marker', title: WAITING_SUBTREE_MARK_TITLE, className: WAITING_SUBTREE_MARK_CLASS},
+    cbIcon('waiting-on-you', 12))
+    + renderMarkPair(session.id, sessionKeepImproving[session.id],
+      {id: 'keep-marker', title: KEEP_MARK_TITLE, className: KEEP_MARK_CLASS},
+      {id: 'keep-subtree-marker', title: KEEP_SUBTREE_MARK_TITLE, className: KEEP_SUBTREE_MARK_CLASS},
+      cbIcon('keep-improving', 14));
 }
 
 // Only the session rows carry the row tints. The list's own id
@@ -546,16 +586,22 @@ function subtreeUnread(sid) {
   return treeChildIds(sid).some(child => !!sessionUnread[child] || subtreeUnread(child));
 }
 
-// The waiting facts below the row, at any depth. An archived row's fact is
+// Whether a row below, at any depth, holds the fact. An archived row's fact is
 // false, so it adds nothing and passes nothing up.
-function subtreeWaiting(sid) {
-  return treeChildIds(sid).some(child => !!sessionWaiting[child] || subtreeWaiting(child));
+function subtreeHasFact(facts, sid) {
+  return treeChildIds(sid).some(child => !!facts[child] || subtreeHasFact(facts, child));
 }
 
-// The subtree waiting mark shows on a folded row with a listed row below that
-// holds the fact. Expanding the row hides it, and folding it again shows it.
-function subtreeWaitingMarkShown(sid) {
-  return subtreeWaiting(sid) && !lastTreeIsExpanded(sid);
+// A subtree mark shows on a folded row with a listed row below that holds the
+// fact. Expanding the row hides it, and folding it again shows it.
+function subtreeMarkShown(facts, sid) {
+  return subtreeHasFact(facts, sid) && !lastTreeIsExpanded(sid);
+}
+
+// Toggles a row's pair of marks: at most one shows, and the row's own wins.
+function paintMarkPair(sid, ownId, subtreeId, hasOwn, below) {
+  document.getElementById(ownId + '-' + sid)?.classList.toggle('hidden', !hasOwn);
+  document.getElementById(subtreeId + '-' + sid)?.classList.toggle('hidden', hasOwn || !below);
 }
 
 // The paused-worker fact: a worker whose Run ended with its wake-up trigger (a charliebot session trigger
@@ -614,16 +660,16 @@ function paintSessionIndicator(sid) {
   if (dot) dot.classList.toggle('hidden', !ownUnread(sid));
   if (subtreeMark) subtreeMark.classList.toggle('hidden',
       ownUnread(sid) || !subtreeUnread(sid));
-  // The waiting marks read the waiting facts alone, as the unread dot does.
+  // The waiting and improvement marks read their own facts alone, as the unread dot does.
+  const below = subtreeMarkShown(sessionWaiting, sid);
+  paintMarkPair(sid, 'waiting-marker', 'waiting-subtree-marker', ownWaiting(sid), below);
   const waitingMark = document.getElementById('waiting-marker-' + sid);
-  const waitingSubtreeMark = document.getElementById('waiting-subtree-marker-' + sid);
-  const below = subtreeWaitingMarkShown(sid);
   if (waitingMark) {
-    waitingMark.classList.toggle('hidden', !ownWaiting(sid));
     waitingMark.title = below ? WAITING_BOTH_MARK_TITLE : WAITING_MARK_TITLE;
     waitingMark.ariaLabel = waitingMark.title;
   }
-  if (waitingSubtreeMark) waitingSubtreeMark.classList.toggle('hidden', ownWaiting(sid) || !below);
+  paintMarkPair(sid, 'keep-marker', 'keep-subtree-marker', !!sessionKeepImproving[sid],
+    subtreeMarkShown(sessionKeepImproving, sid));
 }
 
 // Repaint one row and every ancestor whose loader or subtree mark may have
@@ -712,17 +758,14 @@ function applySessionStatus(sid, status, requestSeq) {
   // running_changed frame the page already rendered.
   const unreadCurrent = replyIsCurrent('unread', sid, requestSeq);
   if (unreadCurrent) recordUnreadFact(sid, status.has_unread);
-  // The waiting fact repaints the row and its ancestors: their subtree marks read it.
-  const waitingCurrent = replyIsCurrent('waiting', sid, requestSeq);
-  if (waitingCurrent) {
-    recordWaitingFact(sid, renderedSessionStatuses[sid] !== 'archived' && status.has_waiting_items);
-  }
+  // The status flags repaint the row and its ancestors: their subtree marks read them.
+  const flagsCurrent = applyStatusFlags(sid, status, renderedSessionStatuses[sid] === 'archived', requestSeq);
   // The trigger fact lands before the repaint below: the ancestors' loader reads it.
   const triggerCurrent = replyIsCurrent('trigger', sid, requestSeq);
   if (triggerCurrent) recordTriggerFact(sid, status);
   const planCurrent = replyIsCurrent('plan', sid, requestSeq);
   if (planCurrent) recordPlanFact(sid, status);
-  if (waitingCurrent || triggerCurrent) refreshSessionIndicator(sid);
+  if (flagsCurrent.some(Boolean) || triggerCurrent) refreshSessionIndicator(sid);
   const indicatorCurrent = replyIsCurrent('indicator', sid, requestSeq);
   if (indicatorCurrent) globalThis.setSessionIndicator(sid, getSessionIndicatorState(status));
   // The marks take the applied facts, which are newer than a refused reply.
@@ -730,7 +773,7 @@ function applySessionStatus(sid, status, requestSeq) {
   globalThis.setSessionPendingTriggerTrayStatus(sid, sessionTrigger[sid]);
   globalThis.setSessionPendingPlanApprovalIndicator(sid, {has_pending_plan_approval: sessionPlan[sid]});
   paintDelegateCardState(sid, status);
-  return unreadCurrent && waitingCurrent && indicatorCurrent && triggerCurrent && planCurrent;
+  return unreadCurrent && flagsCurrent.every(Boolean) && indicatorCurrent && triggerCurrent && planCurrent;
 }
 
 // The running_changed seam. A worker row's Run ending usually means a pause.
@@ -845,7 +888,7 @@ const API = {
   updateSidebarSessionName,
   getSessionIndicatorState,
   renderSessionIndicators,
-  renderWaitingMarks,
+  renderStatusFlagMarks,
   recordUnreadFact,
   applyListingFacts,
   forgetSessionFacts,

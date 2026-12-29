@@ -560,6 +560,69 @@ mod tests {
     assert_eq!(row.expect("the manager is listed")["has_waiting_items"], json!(false));
   }
 
+  /// `keep_improving` reaches the status poll and every listing shape while the status stores true, and leaves them when
+  /// it stores false. It moves beside the waiting flag, not with it.
+  #[tokio::test]
+  async fn the_status_poll_and_every_listing_shape_carry_the_improvement_mark() {
+    let home = Home::new();
+    let sid = home.manager("zqx-improving", None).await;
+    let archived = home.manager("zqx-archived", None).await;
+    let store = &home.features.store;
+    store.star_session(&sid).await.expect("the session stars");
+
+    let token =
+      session_api_get(&home, &format!("/api/sessions/status?ids={sid}")).await["token"].clone();
+    let mut token = token.as_str().expect("a poll names its state").to_string();
+    for marked in [true, false] {
+      for id in [&sid, &archived] {
+        let (status, body) = home
+          .send(
+            Method::POST,
+            "/api/internal/web/status",
+            Some(json!({"session_id": id, "text": json!({"keep_improving": marked}).to_string()})),
+          )
+          .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+      }
+      if marked {
+        store.archive_session(&archived).await.expect("the session archives");
+      }
+      let expected = json!(marked);
+      let read =
+        |row: &serde_json::Value| row.get("keep_improving").cloned().unwrap_or(json!(false));
+
+      let poll =
+        session_api_get(&home, &format!("/api/sessions/status?ids={sid}&since={token}")).await;
+      assert_eq!(read(&poll["rows"][&sid]), expected, "delta poll");
+      assert_eq!(poll["rows"][&sid]["has_waiting_items"], json!(false));
+      token = poll["token"].as_str().expect("a poll names its state").to_string();
+
+      for uri in [
+        "/api/sessions/".to_string(),
+        format!("/api/sessions/?ids={sid}"),
+        "/api/sessions/?compact=1".to_string(),
+        "/api/sessions/?compact=move".to_string(),
+        "/api/sessions/starred".to_string(),
+        format!("/api/sessions/starred?ids={sid}"),
+        "/api/sessions/archived".to_string(),
+        "/api/sessions/search?q=zqx".to_string(),
+      ] {
+        let body = session_api_get(&home, &uri).await;
+        let rows = body.get("sessions").unwrap_or(&body);
+        // A row array names each row's fields; a column object holds one array for each field, or none.
+        let cells: Vec<serde_json::Value> = match rows.as_array() {
+          Some(rows) => rows.iter().map(&read).collect(),
+          None => match rows.get("keep_improving").and_then(serde_json::Value::as_array) {
+            Some(column) => column.iter().map(|cell| json!(cell.as_bool() == Some(true))).collect(),
+            None => vec![json!(false)],
+          },
+        };
+        assert!(!cells.is_empty(), "{uri} answers a row");
+        assert_eq!(cells.contains(&json!(true)), marked, "{uri}: {body}");
+      }
+    }
+  }
+
   #[test]
   fn a_session_field_write_keeps_remaining_and_refuses_the_trial_form() {
     let stored = json!({

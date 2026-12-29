@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, DirBuilder, File, Permissions};
-use std::io::{self, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -51,7 +51,7 @@ fn same_user(stream: &UnixStream) -> io::Result<()> {
     Ok(())
   } else {
     Err(io::Error::new(
-      io::ErrorKind::PermissionDenied,
+      ErrorKind::PermissionDenied,
       "the other end of the socket runs as another user",
     ))
   }
@@ -85,7 +85,7 @@ pub(crate) fn reply(mut stream: UnixStream, reply: impl FnOnce() -> Reply) -> io
 
 pub(crate) fn fetch(home: &Path) -> Result<Reply, FetchError> {
   let failed = |error: io::Error| match error.kind() {
-    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => FetchError::NotRunning,
+    ErrorKind::NotFound | ErrorKind::ConnectionRefused => FetchError::NotRunning,
     _ => FetchError::Failed(error.to_string()),
   };
   let (path, _handle) = short_path(&home.join(RUN_STATE_DIR_NAME), SOCKET_NAME).map_err(failed)?;

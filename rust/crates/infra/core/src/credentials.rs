@@ -10,6 +10,7 @@ mod onepassword;
 mod store;
 
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::{Display, Formatter};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -19,6 +20,7 @@ use crate::config::{CREDENTIALS_FILENAME, ConfigError};
 use crate::yaml_scalar::dump_scalar;
 use crate::{fsutil, paths};
 
+use channel::FetchError;
 pub use channel::SOCKET_NAME;
 pub use document::{
   ACCESS_KEY_FIELD, API_KEY_FIELD, BOT_TOKEN_FIELD, CredentialValue, REDACTED, REFERENCE_PREFIX,
@@ -46,8 +48,8 @@ pub struct Unreadable {
   pub cause: Cause,
 }
 
-impl std::fmt::Display for Unreadable {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for Unreadable {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
     let Unreadable { section, key, reference, cause } = self;
     write!(formatter, "credentials.{section}.{key}: ")?;
     match cause {
@@ -253,8 +255,8 @@ fn from_server(
   loop {
     let values = match channel::fetch(home) {
       Ok(reply) => reply.values,
-      Err(channel::FetchError::NotRunning) => return Ok((document, Err(Cause::ServerNotRunning))),
-      Err(channel::FetchError::Failed(reason)) => {
+      Err(FetchError::NotRunning) => return Ok((document, Err(Cause::ServerNotRunning))),
+      Err(FetchError::Failed(reason)) => {
         return Ok((document, Err(Cause::Server(reason))));
       }
     };

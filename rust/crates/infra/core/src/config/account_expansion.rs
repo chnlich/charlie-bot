@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use serde_json::Value as Json;
+use serde_yaml::Value;
 
 use super::error::ConfigError;
 use super::option::{
@@ -82,8 +83,7 @@ pub(super) fn expand(
   };
   for (index, option) in written.into_iter().enumerate() {
     let entry = WrittenEntry { index, id: option.id.clone() };
-    let names_no_account =
-      option.type_fields.get(ACCOUNT_KEY).is_none_or(serde_yaml::Value::is_null);
+    let names_no_account = option.type_fields.get(ACCOUNT_KEY).is_none_or(Value::is_null);
     if option.backend_type != backend_types::CC_CLAUDE || !names_no_account || logins.is_empty() {
       expansion.entries.0.insert(option.id.clone(), entry);
       expansion.options.push(option);

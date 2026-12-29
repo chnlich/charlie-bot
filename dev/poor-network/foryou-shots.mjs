@@ -5,7 +5,8 @@
 //   switch: a click on the large target's row; the For-you view shows the rows the bootstrap's older_for_you carries.
 //   retry: the same switch with every older-page request for the target failed; the page holds its retry state at the
 //     top of the message list, where the page draws it.
-//   offline: the large target opened online, then reopened with the network off; its For-you rows come from the copy.
+//   offline: the large target opened online, then reopened with the network off; its For-you rows come from the copy,
+//     the message sent in that online open included.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -126,7 +127,9 @@ async function retryShot(ctx, size, target, file) {
 async function offlineShot(ctx, size, target, file) {
   const name = `shot-offline-${size.width}`;
   return withLink(ctx, name, [], async ({ tabs }) => {
-    await deliverReplyOnline(tabs, target, `shot-${size.width}`, { waitForStoredCopy: true });
+    // The offline page must show this message. The target's seed marker is no test of that: each offline shot adds a
+    // turn, so the marker leaves the stored first screen, and an offline page loads no older rows.
+    const sent = await deliverReplyOnline(tabs, target, `shot-${size.width}`, { waitForStoredCopy: true });
     const tab = await tabs.open(name);
     await setViewport(tab, size);
     await tabs.show(tab);
@@ -135,27 +138,32 @@ async function offlineShot(ctx, size, target, file) {
     });
     await tabs.navigate(tab, `/?session=${target.id}`);
     const shownMarker = `(document.getElementById('messages')?.textContent || '')`
-      + `.includes(${JSON.stringify(target.marker)}) ? true : null`;
+      + `.includes(${JSON.stringify(sent)}) ? true : null`;
     const shown = await pollFor(() => tab.evaluate(shownMarker), SHOT_SHOW_TIMEOUT_MS);
     if (shown === null) {
-      throw new Error(`${name}: the offline reopen did not show the For-you rows within ${SHOT_SHOW_TIMEOUT_MS} ms`);
+      throw new Error(`${name}: the offline reopen did not show ${sent} within ${SHOT_SHOW_TIMEOUT_MS} ms`);
     }
     await sleep(SHOT_SETTLE_MS);
     return capture(tab, file);
   });
 }
 
-// Writes the For-you states at every size into `dir`, one PNG per state and size, and returns the paths. Each size's
-// three states run in order, and each state's failure stops the run with its message.
+// Writes the For-you states at every size into `dir`, one PNG per state and size, and returns the paths. The offline
+// shots run last: each adds a turn to the target, and a few turns push the seed marker, which the switch and retry shots
+// wait for, out of the first screen. Each state's failure stops the run with its message.
 export async function forYouShots(ctx, dir) {
   fs.mkdirSync(dir, { recursive: true });
   const target = ctx.sessions.foryou.large;
   const written = [];
+  const shoot = async (state, shot, size) => {
+    written.push(await shot(ctx, size, target, path.join(dir, `${state}-${size.width}x${size.height}.png`)));
+  };
   for (const size of SHOT_SIZES) {
-    const tag = `${size.width}x${size.height}`;
-    written.push(await switchShot(ctx, size, target, path.join(dir, `switch-${tag}.png`)));
-    written.push(await retryShot(ctx, size, target, path.join(dir, `retry-${tag}.png`)));
-    written.push(await offlineShot(ctx, size, target, path.join(dir, `offline-${tag}.png`)));
+    await shoot('switch', switchShot, size);
+    await shoot('retry', retryShot, size);
+  }
+  for (const size of SHOT_SIZES) {
+    await shoot('offline', offlineShot, size);
   }
   return written;
 }

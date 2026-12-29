@@ -32,11 +32,16 @@ pub const LOOP_FAILURE_ERROR_PREFIX: &str = "Improve loop failed: ";
 /// The event types the newest-first judgments read: every other type is skipped unparsed.
 const CANDIDATE_TYPES: [&str; 5] = [RESULT, ASSISTANT, ASSISTANT_ERROR, ERROR, RATE_LIMIT_EVENT];
 
-/// The first entry of the report section whose heading `is_heading` accepts: its line number, and its text after `- `.
-pub(crate) fn first_entry(text: &str, is_heading: fn(&str) -> bool) -> Option<(usize, &str)> {
+/// The first non-empty line of the report section whose heading `is_heading` accepts: its line number, and its text.
+pub(crate) fn first_line(text: &str, is_heading: fn(&str) -> bool) -> Option<(usize, &str)> {
   let mut lines = text.lines().map(str::trim).enumerate();
   lines.find(|(_, line)| is_heading(line))?;
-  let (index, line) = lines.find(|(_, line)| !line.is_empty())?;
+  lines.find(|(_, line)| !line.is_empty())
+}
+
+/// The first entry of the report section whose heading `is_heading` accepts: its line number, and its text after `- `.
+pub(crate) fn first_entry(text: &str, is_heading: fn(&str) -> bool) -> Option<(usize, &str)> {
+  let (index, line) = first_line(text, is_heading)?;
   Some((index, line.strip_prefix("- ")?.trim()))
 }
 

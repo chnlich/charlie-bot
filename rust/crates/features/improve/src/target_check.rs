@@ -14,7 +14,7 @@ use charliebot_store::run_records::{RunOutcomeKind, RunRecord};
 use charliebot_tasks::{git, prompts, spawner_prompt, worker_blocker};
 
 use crate::command::{self, LoopStatus};
-use crate::judgment::{first_entry, iteration_blocker, starts_with_word};
+use crate::judgment::{first_entry, first_line, iteration_blocker, starts_with_word};
 use crate::launch::{Launcher, Pin, register_iteration_run, render_report_section};
 use crate::outside_stop::{Followed, STOPPED_AGAIN_REASON};
 use crate::round::{self, Chain};
@@ -35,9 +35,13 @@ pub(crate) fn check_request_id(loop_id: i64, iteration: i64) -> String {
   format!("improve:{loop_id}:check:{iteration}")
 }
 
+fn is_target_heading(line: &str) -> bool {
+  line == "### Target"
+}
+
 /// The line number of the first entry of the report's `### Target` section, when that entry is `- met`.
 fn met_entry(text: &str) -> Option<usize> {
-  let (index, entry) = first_entry(text, |heading| heading == "### Target")?;
+  let (index, entry) = first_entry(text, is_target_heading)?;
   starts_with_word(entry, "met").then_some(index)
 }
 
@@ -50,7 +54,22 @@ fn read_report(path: &Path) -> Option<String> {
   std::fs::read_to_string(path).inspect_err(unreadable).ok()
 }
 
-/// Whether the report at `path` says that the target is met. A report that does not exist says nothing.
+/// Whether a round's report says that the target is met. A round words its verdict freely, so the first word of the
+/// `### Target` section counts in any case, with or without a list mark or bold. A wrong start costs one check run.
+fn round_says_met(text: &str) -> bool {
+  first_line(text, is_target_heading).is_some_and(|(_, line)| {
+    let verdict = line.trim_start_matches(['-', '*', ' ']).to_ascii_lowercase();
+    starts_with_word(&verdict, "met")
+  })
+}
+
+/// Whether the round's report at `path` asks for a target check. A report that does not exist asks for none.
+pub(crate) fn round_reports_met(path: &Path) -> bool {
+  read_report(path).is_some_and(|text| round_says_met(&text))
+}
+
+/// Whether the check's report at `path` confirms the target, by the strict entry `- met`: this verdict ends the loop. A
+/// report that does not exist says nothing.
 pub fn reports_met(path: &Path) -> bool {
   read_report(path).is_some_and(|text| met_entry(&text).is_some())
 }
@@ -202,4 +221,30 @@ async fn judge(
     return Ok(CheckEnd::NotConfirmed);
   }
   Ok(CheckEnd::Confirmed(report))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn a_round_starts_a_check_on_common_forms_of_met() {
+    let report = |line: &str| format!("## Iter 1\n### Target\n\n{line}\n");
+    for line in ["- met", "- Met", "**Met.**", "- **Met**: 1.8 s", "* met"] {
+      assert!(round_says_met(&report(line)), "{line}");
+    }
+    for line in [
+      "- not met",
+      "- **Not met",
+      "**Not met.**",
+      "**Outcome 1 met: ...**",
+      "Metrics are below",
+      "",
+    ] {
+      assert!(!round_says_met(&report(line)), "{line}");
+    }
+    assert!(!round_says_met("## Iter 1\n- met\n"));
+    // The check's own verdict stays strict.
+    assert_eq!(met_entry(&report("**Met.**")), None);
+  }
 }

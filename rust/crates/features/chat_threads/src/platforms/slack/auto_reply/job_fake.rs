@@ -122,7 +122,8 @@ impl FakeCluster {
 
   /// A cluster whose root sits in /tmp, where every user can enter each level. A log path's levels
   /// from `/` down must let other users enter them, so a case that expects a log every user can
-  /// read needs this root: TMPDIR's ancestors may not let other users in.
+  /// read needs this root: TMPDIR's ancestors may not let other users in. The round's write boundary
+  /// refuses this place, so a test that calls this goes in a `boundary_refused` module.
   pub fn in_shared_tmp() -> FakeCluster {
     FakeCluster::with_root(Builder::new().prefix("job-cluster").tempdir_in("/tmp"))
   }

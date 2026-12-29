@@ -109,9 +109,9 @@ path = "junit.xml"
 # - writing under /proc: the round's own OOM score raise;
 # - writing in /tmp outside the round's two directories. The round's TMPDIR is long, so the socket paths of a
 #   --tree-root serve trial and of the switch's listener handoff pass the 108-byte unix socket limit.
-# A refused test of charliebot-script-tests sits in a `boundary_refused` module of its binary, and a new one goes there.
-# The other crates' refused tests are named below. A round never starts an excluded test, and no test checks its
-# environment to pass. The integration profile does not inherit this filter, so Integration runs every ignored test.
+# A refused test of charliebot-script-tests or charliebot-chat-threads sits in a `boundary_refused` module of its binary,
+# and a new one goes there. The other crates' refused tests are named below. A round never starts an excluded test, and
+# no test checks its environment to pass. The integration profile does not inherit this filter, so Integration runs every ignored test.
 [profile.improve-round]
 inherits = "integration"
 # Improve rounds can use every CPU on the build host.

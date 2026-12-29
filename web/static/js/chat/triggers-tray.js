@@ -77,11 +77,11 @@
     return n + ' pending trigger' + (n === 1 ? '' : 's');
   }
 
-  // "fires at MM/DD HH:mm (in ...)" for a pure delay. "fires when <targets>
-  // exit(s) · at the latest MM/DD HH:mm (in ...)" for a watched trigger. GitHub
+  // "fires at Oct 17, 2:43 PM (in ...)" for a pure delay. "fires when <targets>
+  // exit(s) · at the latest Oct 17, 2:43 PM (in ...)" for a watched trigger. GitHub
   // targets finish testing rather than exit.
   function trayConditionHtml(tr) {
-    const when = dateClockMDHM(new Date(tr.fire_at)) + ' ' + relTimeSpan(tr.fire_at);
+    const when = formatTimeLabel(tr.fire_at) + ' ' + relTimeSpan(tr.fire_at);
     const targets = tr.watch_targets || [];
     if (!targets.length) return 'fires at ' + when;
     const one = targets.length === 1;
@@ -156,8 +156,9 @@
     return html + chevronSvg(false, 'ml-auto sm:ml-0') + '</div>';
   }
 
-  // The expanded header keeps its count and its chevron inside the card, which clips overflow. Below sm: the header
-  // has no room for the relative time beside them, so only the fire time shows, as in the collapsed row.
+  // The expanded header keeps its count and its chevron inside the card, which clips overflow: a long fire time wraps.
+  // Below sm: the header has no room for the relative time beside them, so only the fire time shows, as in the
+  // collapsed row.
   function trayExpandedHtml() {
     const next = trayTriggers[0];
     const rows = trayTriggers.map((tr, i) => trayRowHtml(tr, i === trayTriggers.length - 1)).join('');
@@ -166,7 +167,7 @@
       + ' role="button" title="Hide pending triggers" onclick="togglePendingTriggersTray(false)">'
       + bellSvg()
       + '<span class="text-amber-300 font-medium whitespace-nowrap">' + escapeHtml(pendingTriggerCountLabel(trayTriggers.length)) + '</span>'
-      + '<span class="text-slate-500 whitespace-nowrap">· next '
+      + '<span class="text-slate-500 min-w-0">· next '
       + '<span class="text-slate-200">' + escapeHtml(nextFireTime(new Date(next.fire_at))) + '</span>'
       + '<span class="hidden sm:inline"> ' + relTimeSpan(next.fire_at) + '</span></span>'
       + chevronSvg(true)

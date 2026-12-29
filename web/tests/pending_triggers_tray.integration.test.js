@@ -114,7 +114,7 @@ test('collapsed tray shows the next trigger line, target, message and +N more', 
   const html = tray.innerHTML;
   assert.match(html, /Next trigger/);
   // The earliest trigger leads, in the viewer's local clock.
-  assert.ok(html.includes(context.clockTimeHM(new context.Date(at(3, 52)))), html);
+  assert.ok(html.includes(context.nextFireTime(new context.Date(at(3, 52)))), html);
   assert.match(html, /\(in 3h 52m\)/);
   assert.match(html, /pid 12345/);
   assert.match(html, /tests finished: confirm the push landed on origin\/main, then deploy/);
@@ -167,7 +167,7 @@ test('below sm the collapsed row wraps the message onto its own second line', as
   for (const marker of [
     '<svg class="cb-icon text-amber-400 flex-shrink-0" width="16" height="16"',
     '>Next trigger<',
-    '>' + context.clockTimeHM(new context.Date(at(3, 52))) + '<',
+    '>' + context.nextFireTime(new context.Date(at(3, 52))) + '<',
   ]) {
     const at0 = html.indexOf(marker);
     assert.ok(at0 > -1 && at0 < msgStart, `${marker} belongs to line 1`);

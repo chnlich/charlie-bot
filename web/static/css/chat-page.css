@@ -202,7 +202,7 @@ body.chat-page span.text-slate-500 { color: #94a3b8; }
   body.chat-page #pending-triggers-tray .tray-border[role="button"] > .text-slate-400.truncate {
     order: 0;
     flex: 1 1 0;
-    min-width: 3rem;
+    min-width: 0;
     flex-basis: auto;
     overflow: hidden;
     text-overflow: ellipsis;

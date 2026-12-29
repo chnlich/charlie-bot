@@ -16,7 +16,7 @@ use time::format_description::well_known::Rfc3339;
 use crate::cache_write_1h_column;
 use crate::calendar::{self, Week};
 use crate::count::Count;
-use crate::curves::{self, Curves};
+use crate::curves::{Builder, Curves};
 use crate::list_usd::{self, WindowUsd};
 use crate::record_id::{CALL_PREFIX, RUN_PREFIX};
 use crate::sql;
@@ -589,7 +589,7 @@ impl UsageLedger {
     let last_capture = self.last_captured_row_at(host)?;
     let as_of = last_capture.map(calendar::instant_of).transpose()?;
     let to_date = this_week.to_date(as_of);
-    let mut curves = as_of.map(curves::Builder::ending).transpose()?;
+    let mut curves = as_of.map(Builder::ending).transpose()?;
     let (usd, rows_priced) =
       list_usd::price_page(&self.conn, &week, &previous, &to_date, curves.as_mut())?;
     let mut earlier = previous;
@@ -612,7 +612,7 @@ impl UsageLedger {
       same_span_output,
       last_capture,
       usd,
-      curves: curves.map(curves::Builder::finish).transpose()?,
+      curves: curves.map(Builder::finish).transpose()?,
       rows_priced,
     })
   }

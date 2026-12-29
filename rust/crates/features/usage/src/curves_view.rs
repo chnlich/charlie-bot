@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use jiff::civil::{Time, Weekday};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, Zoned};
 use serde_json::{Value, json};
@@ -47,7 +48,7 @@ fn range_context(
     let day = from.strftime("%a %b %-d").to_string();
     let partial = index + 1 == curve.points.len();
     labels.push(if daily {
-      if index == 0 && from.time() != jiff::civil::Time::MIN {
+      if index == 0 && from.time() != Time::MIN {
         format!("{day}, from {}", clock(from))
       } else if partial {
         format!("{day}, to {}", clock(to))
@@ -76,8 +77,7 @@ fn range_context(
     let tick = match key {
       "day" => (from.hour() % 6 == 0).then(|| clock(from)),
       "week" => (from.hour() == 0).then(|| from.strftime("%a %-d").to_string()),
-      _ => (from.weekday() == jiff::civil::Weekday::Monday)
-        .then(|| from.strftime("%b %-d").to_string()),
+      _ => (from.weekday() == Weekday::Monday).then(|| from.strftime("%b %-d").to_string()),
     };
     if let Some(tick) = tick {
       ticks.push(json!([index, tick]));

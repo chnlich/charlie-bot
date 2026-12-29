@@ -74,7 +74,8 @@ use charliebot_store::trigger_files::{
 use charliebot_store::{CreateTask, RunKind, RunRecord, TaskCaller};
 use charliebot_tasks::completion::CANCELLED_TRIGGERS_FIELD;
 use charliebot_tasks::completion::{
-  ArchiveAuthority, PendingTriggerCancel, PendingTriggerCancelOutcome,
+  ArchiveAuthority, CompletionEvidence, PendingTriggerCancel, PendingTriggerCancelOutcome,
+  SequenceCloseOutcome,
 };
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
@@ -2857,6 +2858,16 @@ async fn cancelling_a_worker_cancels_its_pending_triggers_and_a_fire_resumes_not
     manager.load_trigger(SESSION_ID, &other_trigger.id).await.expect("read manager trigger"),
     other_before
   );
+
+  // The close of an ended sequence cancels its task's triggers in the same way.
+  let evidence = CompletionEvidence::default();
+  tasks
+    .completion
+    .close_sequence_child(SESSION_ID, "close", SequenceCloseOutcome::Failed, &evidence)
+    .await
+    .expect("close the sequence's task");
+  let closed = manager.load_trigger(SESSION_ID, &other_trigger.id).await.expect("read trigger");
+  assert_eq!(closed.status, TriggerStatus::Cancelled);
 }
 
 #[tokio::test]

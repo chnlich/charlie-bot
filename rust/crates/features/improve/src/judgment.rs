@@ -32,27 +32,25 @@ pub const LOOP_FAILURE_ERROR_PREFIX: &str = "Improve loop failed: ";
 /// The event types the newest-first judgments read: every other type is skipped unparsed.
 const CANDIDATE_TYPES: [&str; 5] = [RESULT, ASSISTANT, ASSISTANT_ERROR, ERROR, RATE_LIMIT_EVENT];
 
-/// Whether the report's `### Commits` section lists `none` as its first entry.
-pub fn commits_section_first_none(text: &str) -> bool {
-  let lines: Vec<&str> = text.lines().collect();
-  let Some(heading) = lines.iter().position(|line| line.trim().starts_with("### Commits")) else {
-    return false;
-  };
-  for entry in &lines[heading + 1..] {
-    let stripped = entry.trim();
-    if stripped.is_empty() {
-      continue;
-    }
-    return stripped.strip_prefix("- ").is_some_and(|rest| starts_with_word_none(rest.trim()));
-  }
-  false
+/// The first entry of the report section whose heading `is_heading` accepts: its line number, and its text after `- `.
+pub(crate) fn first_entry(text: &str, is_heading: fn(&str) -> bool) -> Option<(usize, &str)> {
+  let mut lines = text.lines().map(str::trim).enumerate();
+  lines.find(|(_, line)| is_heading(line))?;
+  let (index, line) = lines.find(|(_, line)| !line.is_empty())?;
+  Some((index, line.strip_prefix("- ")?.trim()))
 }
 
-/// A leading `none` followed by a non-word character or the end.
-fn starts_with_word_none(text: &str) -> bool {
+/// Whether `text` starts with `word`, followed by a non-word character or the end.
+pub(crate) fn starts_with_word(text: &str, word: &str) -> bool {
   text
-    .strip_prefix("none")
+    .strip_prefix(word)
     .is_some_and(|rest| rest.chars().next().is_none_or(|next| !str_methods::is_word_char(next)))
+}
+
+/// Whether the report's `### Commits` section lists `none` as its first entry.
+pub fn commits_section_first_none(text: &str) -> bool {
+  first_entry(text, |heading| heading.starts_with("### Commits"))
+    .is_some_and(|(_, entry)| starts_with_word(entry, "none"))
 }
 
 /// The outcome of one iteration report check. An `Invalid` report carries the fixed reason code its summary and log

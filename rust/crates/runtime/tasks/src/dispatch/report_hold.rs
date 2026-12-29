@@ -12,7 +12,7 @@ use std::time::Duration;
 use charliebot_core::event_types;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::SessionMetadata;
-use charliebot_store::{ChatEvent, StoreError, StoreResult};
+use charliebot_store::{ChatEvent, StoreResult};
 use serde_json::Value;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -92,8 +92,7 @@ impl Dispatcher {
   }
 
   /// Whether `report`'s wake waits: the parent is idle, another direct child still runs, and no
-  /// sequence drives the parent. The decisive checks run before the controller
-  /// scan, which can read a sequence's files.
+  /// sequence drives the parent.
   async fn report_hold_applies(&self, parent_id: &str, report: &ChatEvent) -> StoreResult<bool> {
     if self.session_has_consuming_run(parent_id)? {
       return Ok(false);
@@ -109,20 +108,10 @@ impl Dispatcher {
     Ok(!self.sequence_driven(&parent_meta).await?)
   }
 
-  /// Whether a sequence controller drives `meta`: it owns the session, holds its trigger inputs,
-  /// or one of its runs is a sequence step.
+  /// Whether a sequence controller drives `meta`: it owns the session, or one of its runs is a sequence step.
   async fn sequence_driven(&self, meta: &SessionMetadata) -> StoreResult<bool> {
     if self.features.hooks.sequence_owns_session(meta) {
       return Ok(true);
-    }
-    let cfg = self.features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
-    for controller in self.features.hooks.sequence_controllers() {
-      if controller
-        .holds_trigger_inputs(&cfg, meta)
-        .map_err(|error| StoreError::new(format!("{error:#}")))?
-      {
-        return Ok(true);
-      }
     }
     Ok(self.store.list_run_records_sync(&meta.id)?.iter().any(|run| run.sequence_ref.is_some()))
   }

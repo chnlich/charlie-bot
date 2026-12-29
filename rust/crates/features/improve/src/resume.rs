@@ -403,7 +403,7 @@ async fn resume_point(
     let text =
       std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
     if let Some(fallback) = text.strip_prefix(RUNNER_FALLBACK_REPORT_MARKER) {
-      summaries.push(target_check::with_check_report(fallback, &loop_dir, iteration)?);
+      summaries.push(fallback.to_string());
       continue;
     }
     let index = (iteration - 1) as usize;
@@ -422,7 +422,7 @@ async fn resume_point(
         &path,
       )
     };
-    summaries.push(target_check::with_check_report(&summary, &loop_dir, iteration)?);
+    summaries.push(summary + &target_check::check_summary(&loop_dir, iteration));
   }
   Ok(Resume {
     taken_over: true,

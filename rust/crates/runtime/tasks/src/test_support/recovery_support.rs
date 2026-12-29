@@ -2,7 +2,7 @@
 //! Fixtures of the startup-recovery tests (`tests/recovery.rs`): the task-execution stack over a temporary home, the
 //! scripted `/bin/sh` backend, a fault seam on the run-finish completion, and a capture of the node pass's log events.
 
-use super::file_triggers::FilePendingTriggers;
+use super::NoPendingTriggers;
 use super::process_guard::ProcessGroupGuard;
 pub use super::synthetic_outputs::task_spec_markdown;
 use super::synthetic_outputs::write_synthetic_conclusion;
@@ -954,8 +954,7 @@ impl Stack {
       run_completion,
     ));
     completion.set_dispatcher(Arc::clone(&dispatch));
-    let pending_triggers: Arc<dyn PendingTriggerCancel> =
-      Arc::new(FilePendingTriggers(Arc::clone(&features)));
+    let pending_triggers: Arc<dyn PendingTriggerCancel> = Arc::new(NoPendingTriggers);
     completion.set_trigger_owner(pending_triggers);
     let free_gib: Arc<Mutex<Option<f64>>> = Arc::new(Mutex::new(None));
     let probe_gib = Arc::clone(&free_gib);

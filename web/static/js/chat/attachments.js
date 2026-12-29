@@ -107,9 +107,9 @@ function userTextBodyHtml(text) {
 // data-folded is "true", and the one control shows whenever the clamp hides some of the text. The control opens the
 // clamp and folds it again, the way the child report's control does. Every text starts clamped and undecided, and
 // the list's observer decides it when the text enters the list, before the frame that paints it.
-function renderUserTextHtml(text) {
+function renderUserTextHtml(bodyHtml) {
   return '<div class="user-msg-fold" data-folded="true" data-overflows="false">'
-    + `<div class="user-msg-clamp whitespace-pre-wrap">${userTextBodyHtml(text)}</div>`
+    + `<div class="user-msg-clamp whitespace-pre-wrap">${bodyHtml}</div>`
     + `<button type="button" class="user-msg-more" aria-expanded="false"`
       + ` onclick="const fold=this.closest('.user-msg-fold');const open=fold.dataset.folded==='true';`
       + `fold.dataset.folded=String(!open);this.setAttribute('aria-expanded',String(open))">`
@@ -203,7 +203,7 @@ function renderUserMessageBubble(content, inputMode, timestamp, uploadedFiles, r
     ? '<div class="text-[10px] mt-1"><span id="message-delivery-' + escapeHtmlAttr(requestId)
       + '" class="text-slate-100">' + escapeHtml(deliveryStatus) + '</span></div>'
     : '';
-  const textHtml = normalized.content ? renderUserTextHtml(normalized.content) : '';
+  const textHtml = normalized.content ? renderUserTextHtml(userTextBodyHtml(normalized.content)) : '';
   const attachmentsHtml = renderUserAttachments(normalized.uploadedFiles, Boolean(textHtml));
   return userBubbleHtml((inputModeBadges.has(inputMode)
       ? '<span class="text-xs text-blue-200 block mb-1">' + inputModeBadges.get(inputMode) + '</span>'
@@ -215,9 +215,9 @@ function renderUserMessageBubble(content, inputMode, timestamp, uploadedFiles, r
 }
 
 // The user's own message from a chat platform: `headerHtml` (badge, writer, kind) over the text, which folds as a typed
-// message does. The text is the platform's own, so no attachment list is split out of it.
-function renderUserArrivalBubble(headerHtml, text, timestamp) {
-  return userBubbleHtml(headerHtml + renderUserTextHtml(text) + userBubbleTimeHtml(timestamp));
+// message does. `bodyHtml` is the platform's own text, so no attachment list is split out of it.
+function renderUserArrivalBubble(headerHtml, bodyHtml, timestamp) {
+  return userBubbleHtml(headerHtml + renderUserTextHtml(bodyHtml) + userBubbleTimeHtml(timestamp));
 }
 
 Chat.wire({
@@ -225,6 +225,7 @@ Chat.wire({
   renderUserArrivalBubble,
   formatBubbleTime,
 }, {
+  userTextBodyHtml,
   normalizeUserMessage,
   registerInputMode,
   fitUserMessageClamps,

@@ -77,6 +77,8 @@ const NEWS = {
   cut: `${HEADER}\n${finding('**Cut finding.**\n\nVisible text.\n~~~html\n<!-- hidden-json -->\n~~~\n<!-- open comment {"a": 1\n[cut; the link has the rest]')}`,
   hostile: `${HEADER}\n${finding(HOSTILE_BODY)}`,
   quoted: `${HEADER}\n${finding('**The filter misses `<!--` markers.**\n\n~~~js\nconst open = "<!--";\n~~~\n\nEscape them.')}`,
+  nested: `${HEADER}\n${finding(['Nested blocks.', '', '> ~~~markdown', '> ![q](/pwned-quote.png)', '> ~~~', '',
+    '- item', '  - inner', '', '    ~~~md', '    ![l](/pwned-list.png)', '    ~~~'].join('\n'))}`,
   plain: `${HEADER}\n**Comment**: please rename this. It reads wrong\n${PULL}#issuecomment-9`,
 };
 
@@ -210,6 +212,16 @@ test('nothing in a hostile body takes effect', async () => {
   assert.equal(await count(page, '.code-header button[onclick*="renderMarkdown"]'), 0);
   assert.equal(await page.evaluate('window.pwned'), undefined);
   assert.deepEqual(requested.filter((url) => url.includes('pwned') && !url.includes('session=')), []);
+});
+
+test('a markdown block in a quote or a list has no Render button', async () => {
+  const page = await openCard('nested');
+  await openAll(page);
+  await saveProofScreenshot(page);
+  assert.equal(await count(page, 'blockquote .code-block, li .code-block'), 2);
+  assert.equal(await count(page, '.code-header button[onclick*="renderMarkdown"]'), 0);
+  assert.equal(await count(page, 'img'), 0);
+  assert.deepEqual(requested.filter((url) => url.includes('pwned-')), []);
 });
 
 test('a body with no Markdown names its first sentence', async () => {

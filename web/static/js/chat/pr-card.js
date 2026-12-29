@@ -78,13 +78,12 @@
       if (['p', 'div', 'table', 'tr', 'ul', 'ol', 'blockquote', 'dl', 'pre'].includes(name)) return '\n\n';
       return ' ';
     };
-    // Odd segments of the split are code. A `markdown` fence loses its language, so it gets no Render button, which
-    // would parse the outside text again past the checks of safeHtml.
+    // The split alternates prose with code and its two fence captures; tags are rewritten in the prose alone.
     const parts = text.split(CODE_SPLIT);
     let out = '';
     for (let i = 0; i < parts.length; i += 4) {
       out += parts[i].replace(TAG, convert);
-      if (parts[i + 1] !== undefined) out += parts[i + 1].replace(/^( {0,3}(?:`{3,}|~{3,}))[ \t]*(?:markdown|md)\b/i, '$1text');
+      if (parts[i + 1] !== undefined) out += parts[i + 1];
     }
     return out;
   }
@@ -205,11 +204,13 @@
   }
 
   // The renderer escapes raw HTML and builds every tag itself, with escaped attribute values, so these rewrites see
-  // the whole of its links, images and form fields.
+  // the whole of its links, images, form fields and buttons. A `markdown` code block's Render button goes, because a
+  // click would parse the outside text again past these checks.
   function safeHtml(markdown) {
     return renderProseMarkdown(markdown)
       .replace(/<img src="[^"]*" alt="([^"]*)"[^>]*>/g, '$1')
       .replace(/<input\b[^>]*>/g, '')
+      .replace(/<button\b[^>]*onclick="renderMarkdown\(this\)"[^>]*>Render<\/button>/g, '')
       .replace(/<a href="(?!https?:|mailto:)[^"]*"/gi, '<a');
   }
 

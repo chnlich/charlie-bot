@@ -846,6 +846,10 @@ body { overscroll-behavior: none; }
    mobile rule owns the reservation through 964 px. */
 #pending-triggers-tray.tray-reserved { min-height: 50px; }
 
+/* A link in a received Slack message (js/chat/slack-text.js). On the user's own blue bubble it takes the text's color. */
+.platform-link { color: #60a5fa; text-decoration: underline; }
+.user-msg-bubble .platform-link { color: inherit; }
+
 /* A pull request message's card (js/chat/pr-card.js). */
 .pr-card { max-width: min(90%, 37rem); overflow-wrap: anywhere; background: #1e293b; border: 1px solid #475569; border-radius: 1rem; border-bottom-left-radius: 0.375rem; padding: 0.75rem 1rem 0.625rem; font-size: 0.875rem; color: #e2e8f0; }
 .pr-head { display: flex; flex-wrap: wrap; align-items: center; column-gap: 0.375rem; row-gap: 0.25rem; font-size: 0.75rem; color: #94a3b8; margin-bottom: 0.25rem; }

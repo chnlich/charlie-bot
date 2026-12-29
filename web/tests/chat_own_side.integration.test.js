@@ -41,6 +41,30 @@ store.messages.push(
   arrival('auto-reply', 'slack', 'other', '[AI auto reply] Done.'),
   row('separator', 's1', '', {event_index: 20, thinking_seconds: 4}),
 );
+// Slack's own form of a message, the text the page shows and its links as [text, target].
+const URL_A = 'https://e.com/a?x=1&y=2';
+const FORMS = [
+  ['labelled', 'see <https://e.com/doc|the doc> now', 'see the doc now', [['the doc', 'https://e.com/doc']]],
+  ['bare', 'see <https://e.com/doc> or https://e.com/typed', 'see https://e.com/doc or https://e.com/typed',
+    [['https://e.com/doc', 'https://e.com/doc']]],
+  ['escaped', '<https://e.com/a?x=1&amp;y=2|https://e.com/a?x=1&amp;y=2>', URL_A, [[URL_A, URL_A]]],
+  ['two', '<https://e.com/1|one> &amp; <mailto:sam@e.com|two>', 'one & two',
+    [['one', 'https://e.com/1'], ['two', 'mailto:sam@e.com']]],
+  ['markup', '<https://e.com/q?"onmouseover="x|&lt;img src=x&gt; "quoted">', '<img src=x> "quoted"',
+    [['<img src=x> "quoted"', 'https://e.com/q?"onmouseover="x']]],
+  ['script', '<javascript:alert(1)|x>', '<javascript:alert(1)|x>', []],
+  ['ordinary', 'a &lt; b &amp;&amp; c &gt; d, &lt;https://e.com&gt; &amp;lt;', 'a < b && c > d, <https://e.com> &lt;', []],
+  ['mention', 'ask <@U100> about <https://e.com|it>', 'ask @someone about it', [['it', 'https://e.com']]],
+];
+const forms = createChatStore('slack-form');
+forms.profile = 'manager';
+for (const [name, content] of FORMS) {
+  forms.messages.push(arrival(`own-${name}`, 'slack', 'operator', content),
+    arrival(`other-${name}`, 'slack', 'other', content));
+}
+forms.messages.push(arrival('discord-form', 'discord', 'operator', '<https://e.com|x> &amp;'),
+  arrival('feishu-form', 'feishu', 'other', '<https://e.com|x> &amp;'));
+
 const live = arrival('live-own', 'slack', 'operator', 'A message that arrives while the page is open.');
 
 let server = null;
@@ -51,7 +75,7 @@ before(async () => {
   profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'own-side-'));
   chrome = await launchChrome(profileDir, '1280,900');
   server = http.createServer((req, res) => {
-    if (answerChatRequest(req, res, store)) return;
+    if (answerChatRequest(req, res, store) || answerChatRequest(req, res, forms)) return;
     res.writeHead(404);
     res.end();
   });
@@ -146,4 +170,38 @@ test('an own bubble\'s badge and small text read on the blue, and a phone width 
       const box = bubble.getBoundingClientRect();
       return box.left < 0 || box.right > window.innerWidth || bubble.scrollWidth > bubble.clientWidth;
     }).length`), 0);
+});
+
+// The text of one message's body and its links.
+const shown = (id) => `(() => {
+  const row = document.querySelector('#messages [data-message-id="${id}"]');
+  const body = row.querySelector('.whitespace-pre-wrap');
+  return {text: body.textContent, elements: body.querySelectorAll('*').length,
+    links: Array.from(body.querySelectorAll('a'), (a) => [a.textContent, a.getAttribute('href')])};
+})()`;
+
+test('a Slack message shows its links and escapes as Slack does, and other platforms keep their text', async () => {
+  const {page} = await openChatPage(chrome.cdp, `http://127.0.0.1:${server.address().port}`, forms.sessionId);
+  await until(() => page.evaluate('document.querySelector(\'[data-message-id="feishu-form"]\') !== null'),
+    'the history to paint');
+  await saveProofScreenshot(page);
+  const check = async (view) => {
+    for (const [name, , text, links] of FORMS) {
+      for (const id of [`own-${name}`, `other-${name}`]) {
+        assert.deepEqual(await page.evaluate(shown(id)), {text, elements: links.length, links}, `${id} in ${view}`);
+      }
+    }
+    for (const id of ['discord-form', 'feishu-form']) {
+      assert.deepEqual(await page.evaluate(shown(id)), {text: '<https://e.com|x> &amp;', elements: 0, links: []}, id);
+    }
+  };
+  await check('For you');
+  await page.evaluate('document.querySelector(\'[data-chat-view-option="everything"]\').click()');
+  await until(() => page.evaluate('document.querySelector(\'[data-message-id="own-mention"]\') !== null'),
+    'Everything to paint');
+  await check('Everything');
+  assert.equal(await page.evaluate(`(() => {
+    const link = document.querySelector('[data-message-id="own-labelled"] .platform-link');
+    return getComputedStyle(link).color === getComputedStyle(link.parentElement).color;
+  })()`), true, 'a link on the own bubble reads in the text color');
 });

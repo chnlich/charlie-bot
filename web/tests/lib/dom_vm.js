@@ -6,7 +6,7 @@
 //   stub lacks throws inside the vm and fails the loading test. addEventListener
 //   records handlers on `_listeners`; tests that dispatch nothing pay nothing
 //   for the record.
-// - FakeElement: the render collectors' element. Its innerHTML is the
+// - FakeElement: the render tests' element. Its innerHTML is the
 //   concatenation of its own literal string content plus its children's
 //   innerHTML, which mirrors both `renderMessagesIntoContainer` (wholesale
 //   `.innerHTML =`) and `_appendRenderedMessage` (discrete child appends)

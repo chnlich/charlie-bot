@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const test = require('node:test');
 const { loadRendererContext, paint } = require('./marked_renderer_harness');
-const { LIVE_CHAT_ROOT, largestAssistantDraft, liveChatFiles } = require('./stream_collector_common');
+const { LIVE_CHAT_ROOT, largestAssistantDraft, liveChatFiles } = require('./live_chat_corpus');
 const { mulberry32 } = require('./mulberry32');
 
 // The pre-incremental streaming render: lex the whole draft, record the code
@@ -134,7 +134,7 @@ test('the largest on-disk draft paints identically on every step of its replay',
   // checkouts) has nothing to replay, so the subtest skips instead of failing.
   // A root that exists but holds no chat file has nothing either: another
   // process's transient directory under the same HOME leaves such a root.
-  // t.skip() only marks the subtest skipped; without the return the collector
+  // t.skip() only marks the subtest skipped; without the return the code
   // below still walks the corpus and the suite fails instead.
   if (!fs.existsSync(LIVE_CHAT_ROOT)) return t.skip(`no live chat corpus at ${LIVE_CHAT_ROOT} on this host`);
   if (liveChatFiles().length === 0) return t.skip(`no chat file under ${LIVE_CHAT_ROOT} on this host`);
@@ -166,7 +166,7 @@ test('the frozen prefix actually advances: the incremental path re-lexes a shrin
 });
 
 test('a draft ending on a closed block matches marked.parse on every paint', async () => {
-  // The collector's final-frame parity shape: no unterminated fence at the
+  // The final-frame parity shape: no unterminated fence at the
   // end, so the streaming render and the full parse agree byte for byte.
   const context = await loadRendererContext({
     getLanguage: () => null,

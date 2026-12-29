@@ -1,6 +1,5 @@
 // ---------------------------------------------------------------------------
-// Marked harness shared by the chat markdown vm tests and the stream
-// collectors. It loads the page's vendored marked build and renderer — import
+// Marked harness shared by the chat markdown vm tests. It loads the page's vendored marked build and renderer — import
 // them instead of restating them.
 // ---------------------------------------------------------------------------
 const vm = require('node:vm');
@@ -8,9 +7,9 @@ const vm = require('node:vm');
 const { runIconModule, FOR_YOU_RULE, loadScripts, readVendorScript } = require('./lib/static_sources');
 const { buildRendererContext } = require('./renderer_vm_context');
 
-// The marked build the page serves. A collector passes its CHECKOUT's web/ directory.
-function readMarked(webRoot) {
-  return readVendorScript('marked', webRoot);
+// The marked build the page serves.
+function readMarked() {
+  return readVendorScript('marked');
 }
 
 // Load the REAL markdown-renderer.js against the REAL marked in a shared vm

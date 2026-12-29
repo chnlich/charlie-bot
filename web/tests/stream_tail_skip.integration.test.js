@@ -110,7 +110,7 @@ test('a throwing parse clears the recorder so later renders never skip', async (
   // recorder window, so a parse that throws mid-render must leave it null.
   const { buildStreamHarness } = require('./stream_render_harness');
   const markedSrc = readMarked();
-  const h = buildStreamHarness(markedSrc, {});
+  const h = buildStreamHarness(markedSrc);
   h.context.hljs.highlightAuto = () => { throw new Error('boom'); };
   // A completed bare block (auto path, throws) followed by an open fence.
   assert.throws(() => h.showStreaming({ content: '```\nsha\n```\n\n```js\nx = 1' }));

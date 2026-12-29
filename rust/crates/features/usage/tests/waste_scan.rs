@@ -54,11 +54,14 @@ fn a_scan_finds_every_pattern_attributes_each_call_and_compares_a_baseline() -> 
   let counts = [
     ("C", 1),
     ("D", 1),
+    ("D_worker", 1),
     ("D1", 1),
     ("E", 1),
     ("F", 1),
     ("G", 1),
     ("H", 1),
+    // The worker session's work run and its review run each poll once.
+    ("H_worker", 2),
     ("K", 2),
     ("L", 1),
     ("M", 2),
@@ -76,6 +79,11 @@ fn a_scan_finds_every_pattern_attributes_each_call_and_compares_a_baseline() -> 
   assert_usd(&snapshot["patterns"]["K"]["list_usd"], small_call);
   assert_usd(&snapshot["patterns"]["L"]["list_usd"], small_call);
   assert_usd(&snapshot["patterns"]["F"]["list_usd"], quiet_usd());
+  // Each rate divides by its own group's ledger calls: four of the manager, one of the worker.
+  for (rate, value) in [("D", 25.0), ("D_worker", 100.0), ("H", 25.0), ("H_worker", 200.0)] {
+    assert_eq!(snapshot["rates"][rate]["value"], value, "{rate}");
+  }
+  assert!(markdown.contains("- D_worker: 1 events"), "{markdown}");
   let roles = snapshot["totals"]["top_roles"].to_string();
   assert!(roles.contains("\"manager_turn\"") && roles.contains("\"work:implement\""), "{roles}");
   assert!(!markdown.contains("Calling session and descendants:"));
@@ -87,7 +95,7 @@ fn a_scan_finds_every_pattern_attributes_each_call_and_compares_a_baseline() -> 
   baseline["rates"]["F"]["daily"] = json!([{"value": 0.25}, {"value": 0.75}, {"value": null}]);
   let path = fixture.home.join("baseline.json");
   fs::write(&path, serde_json::to_vec(&baseline)?)?;
-  let diff = &scan(&fixture.home, Some(path))?.0["baseline_diff"];
+  let diff = &scan(&fixture.home, Some(path.clone()))?.0["baseline_diff"];
   let expected = json!({
     "baseline_value": 0.5, "current_value": 1.0, "delta": 0.5, "delta_pct": 100.0,
     "baseline_daily_min": 0.25, "baseline_daily_max": 0.75,
@@ -98,6 +106,68 @@ fn a_scan_finds_every_pattern_attributes_each_call_and_compares_a_baseline() -> 
   assert_eq!(diff["rates"]["H"]["beyond_spread"], false);
   assert_eq!(diff["guardrails"]["error_runs"]["regression"], true);
   assert_eq!(diff["guardrails"]["retry_runs"]["regression"], false);
+
+  // A baseline can include worker rates while still using all calls for managers.
+  baseline["rates"]["D"]["metric"] = json!(">=10K tool outputs per 100 calls");
+  baseline["rates"]["H"]["metric"] = json!("polling calls per 100 calls");
+  fs::write(&path, serde_json::to_vec(&baseline)?)?;
+  let mixed = scan(&fixture.home, Some(path.clone()))?.0;
+  for rate in ["D", "H"] {
+    let diff = &mixed["baseline_diff"]["rates"][rate];
+    assert_eq!(diff["comparable"], false);
+    assert!(diff.get("delta").is_none());
+  }
+
+  // The old form has no worker figures, and its D and H rates divided by all calls.
+  let rates = baseline["rates"].as_object_mut().context("the rates are an object")?;
+  rates.remove("D_worker");
+  rates.remove("H_worker");
+  fs::write(&path, serde_json::to_vec(&baseline)?)?;
+  let (old_form, markdown) = scan(&fixture.home, Some(path))?;
+  for rate in ["D", "D_worker", "H", "H_worker"] {
+    let diff = &old_form["baseline_diff"]["rates"][rate];
+    assert_eq!(diff["comparable"], false, "{rate}");
+    assert!(diff.get("delta").is_none(), "{diff}");
+    assert!(
+      markdown.contains(&format!(
+        "- {rate}: {:.4}; no comparable baseline.",
+        old_form["rates"][rate]["value"].as_f64().context("the rate has a value")?
+      )),
+      "{markdown}"
+    );
+  }
+  Ok(())
+}
+
+#[test]
+fn another_workers_compaction_does_not_end_a_carried_output() -> Result<()> {
+  let fixture = fixture()?;
+  let home = &fixture.home;
+  for run in [CHILD_RUN, REVIEW_RUN] {
+    let path = layout::run_dir(&session_dir(home, CHILD_SESSION), run).join(RUN_METADATA_NAME);
+    update(&path, "native_session_id", json!("shared"))?;
+  }
+  let other = "a0000000-0000-4000-8000-000000000003";
+  let at = after(fixture.base, 90)?;
+  let run = write_run(
+    home,
+    other,
+    "b0000000-0000-4000-8000-000000000004",
+    RunKind::Work,
+    at,
+    1,
+    json!({"native_session_id": "shared"}),
+  )?;
+  fs::write(
+    layout::metadata_path(&session_dir(home, other)),
+    serde_json::to_vec(&json!({"id": other, "profile": "worker"}))?,
+  )?;
+  let boundary =
+    json!({"type": "system", "subtype": "compact_boundary", "written_at": at.to_string()});
+  append(&run, "", &[boundary])?;
+  let snapshot = scan(home, None)?.0;
+  assert_eq!(snapshot["guardrails"]["compactions"], 2);
+  assert_eq!(snapshot["patterns"]["D_worker"]["count"], 1);
   Ok(())
 }
 
@@ -267,12 +337,14 @@ fn fixture() -> Result<Fixture> {
   let held = vec![bash(status, "Nothing was stored (exit=3)", false), read("third.txt")];
   let retried = vec![bash(status, "updated_at", false), read("fourth.txt")];
   let failed = vec![bash("sleep 60; run task", "failed", true)];
+  let mut worker_tools = failed.clone();
+  worker_tools.push(("Bash", "command", "cat build.log", "x".repeat(10_000), true));
   let calls: [Call; 5] = [
     (&root, ".1", "call-1", 0, [1_000, 50_000, 0], first_tools),
     (&root, ".3", "call-2", 120, [0, 60_000, 0], held),
     (&root, "", "call-3", 123, [0, 0, 50_000], retried),
     (&root, "", "call-4", 126, [0, 0, 50_000], vec![read("fifth.txt")]),
-    (&child, "", "call-worker", 60, [1_000, 0, 0], failed.clone()),
+    (&child, "", "call-worker", 60, [1_000, 0, 0], worker_tools),
   ];
   fs::create_dir_all(home.join("usage"))?;
   let mut ledger = UsageLedger::open(home.join("usage").join("ledger.sqlite3"))?;
@@ -297,7 +369,7 @@ fn fixture() -> Result<Fixture> {
     json!({"type": "system", "subtype": "compact_boundary", "written_at": compacted});
   append(&root, ".3", &[compaction])?;
   // This call is in no ledger row, and its run ends in an error although it exits with 0.
-  let (uses, results) = call_events("call-review", after(base, 120)?, [10, 0, 0], &failed);
+  let (uses, results) = call_events("call-review", after(base, 120)?, [0, 0, 10_000], &failed);
   append(&review, "", &uses)?;
   append(&review, "", &[results, json!({"type": "result", "is_error": true})])?;
   for (run, part) in [(&root, ".1"), (&child, "")] {

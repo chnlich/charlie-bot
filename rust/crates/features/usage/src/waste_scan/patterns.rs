@@ -31,7 +31,10 @@ struct ObservedCall<'a> {
   counts: TokenCounts,
   usd: f64,
   prompt_tokens: f64,
+  /// A sub-agent call inside a run, which is no part of its run's sequence.
   subagent: bool,
+  /// A call of a worker-profile session. Only D and H read these sequences, under their own ids.
+  worker: bool,
   tools: &'a [ToolUse],
   /// The context of its native session: a compaction or a sharply shorter prompt starts the next.
   segment: usize,
@@ -149,15 +152,18 @@ struct Findings<'a> {
 
 impl<'a> Findings<'a> {
   fn new() -> Self {
-    let patterns = ["E", "D", "D1", "H", "G", "F", "P", "Q", "C", "K", "L", "M"];
+    let patterns =
+      ["E", "D", "D_worker", "D1", "H", "H_worker", "G", "F", "P", "Q", "C", "K", "L", "M"];
     let rates = [
       ("E", "extra USD per >=1h resume"),
       ("C", "median new manager start-prompt tokens"),
       ("D1", "memo cost share in >50K-character contexts"),
-      ("D", ">=10K tool outputs per 100 calls"),
+      ("D", ">=10K tool outputs per 100 manager calls"),
+      ("D_worker", ">=10K tool outputs per 100 worker calls"),
       ("F", "no-action manager turns per manager turn"),
       ("G", "held status/reply retries per manager turn"),
-      ("H", "polling calls per 100 calls"),
+      ("H", "polling calls per 100 manager calls"),
+      ("H_worker", "polling calls per 100 worker calls"),
     ];
     Self {
       patterns: patterns.into_iter().map(|id| (id, Vec::new())).collect(),
@@ -190,20 +196,28 @@ pub(crate) fn analyze(
   let window_runs = data.runs.values().filter(|run| run_in_window(run, window)).collect::<Vec<_>>();
   let run_costs = costs_by(&calls, |call| call.run_id.as_deref());
   let mut found = Findings::new();
-  let mut compactions = HashMap::<&str, Vec<Timestamp>>::new();
+  let mut compactions = HashMap::<(Option<&str>, &str), Vec<Timestamp>>::new();
   for log in logs {
-    compactions.entry(native_key_of(log.run)).or_default().extend(&log.compactions);
+    let native = native_key_of(log.run);
+    // Preserve the manager scan's native-session boundaries.
+    compactions.entry((None, native)).or_default().extend(&log.compactions);
+    if is_worker(data, &log.run.session_id) {
+      let key = (Some(log.run.session_id.as_str()), native);
+      compactions.entry(key).or_default().extend(&log.compactions);
+    }
   }
-  let mut sequences = BTreeMap::<&str, Vec<ObservedCall>>::new();
+  // A worker's sequence is keyed by its session too, so two workers never share one.
+  let mut sequences = BTreeMap::<(Option<&str>, &str), Vec<ObservedCall>>::new();
   let mut by_run = HashMap::<&str, Vec<&ObservedCall>>::new();
   for call in &observed {
     by_run.entry(&call.log.run.id).or_default().push(call);
     if !call.subagent {
-      sequences.entry(native_key_of(call.log.run)).or_default().push(call.clone());
+      let session = call.worker.then_some(call.log.run.session_id.as_str());
+      sequences.entry((session, native_key_of(call.log.run))).or_default().push(call.clone());
     }
   }
-  for (native_key, sequence) in &mut sequences {
-    assign_segments(sequence, &compactions[native_key]);
+  for (key, sequence) in &mut sequences {
+    assign_segments(sequence, &compactions[key]);
     scan_sequence(sequence, window, &mut found);
   }
   let mut scheduled = Table::default();
@@ -269,10 +283,24 @@ pub(crate) fn analyze(
       found.waste("M", call.log.run, call.usd, detail);
     }
   }
+  // A call without a session belongs to neither group.
   for day in &window.dates {
-    let count = calls.iter().filter(|call| call.day == *day).count() as f64;
-    found.rate("D", day, 0.0, count);
-    found.rate("H", day, 0.0, count);
+    let (mut manager_calls, mut worker_calls) = (0.0, 0.0);
+    for call in calls.iter().filter(|call| call.day == *day) {
+      match call.session_id.as_deref() {
+        Some(session) if is_worker(data, session) => worker_calls += 1.0,
+        Some(_) => manager_calls += 1.0,
+        None => {}
+      }
+    }
+    for (id, count) in [
+      ("D", manager_calls),
+      ("H", manager_calls),
+      ("D_worker", worker_calls),
+      ("H_worker", worker_calls),
+    ] {
+      found.rate(id, day, 0.0, count);
+    }
   }
   let runs_of = |kind: RunKind| window_runs.iter().filter(move |run| run.kind == kind);
   let implementation_runs = runs_of(RunKind::Work)
@@ -328,8 +356,7 @@ fn observed_calls<'a>(
     .collect::<HashMap<_, _>>();
   let mut observed = Vec::new();
   for log in logs {
-    let session = data.sessions.get(&log.run.session_id);
-    let is_worker = session.is_some_and(|item| item.profile == TaskProfile::Worker.as_str());
+    let worker = is_worker(data, &log.run.session_id);
     for logged in &log.calls {
       let ledger = ledger_by_call.get(logged.id.as_str());
       let timestamp = logged.timestamp.or(ledger.map(|call| call.timestamp)).or(log.run.started_at);
@@ -353,7 +380,8 @@ fn observed_calls<'a>(
         counts,
         usd: parts.total(),
         prompt_tokens: counts.input + counts.cache_read + counts.cache_write,
-        subagent: logged.subagent || is_worker,
+        subagent: logged.subagent,
+        worker,
         tools: &logged.tools,
         segment: 0,
       });
@@ -361,6 +389,11 @@ fn observed_calls<'a>(
   }
   observed.sort_by(|left, right| left.timestamp.cmp(&right.timestamp).then(left.id.cmp(right.id)));
   Ok(observed)
+}
+
+fn is_worker(data: &ExtractedData, session_id: &str) -> bool {
+  let session = data.sessions.get(session_id);
+  session.is_some_and(|item| item.profile == TaskProfile::Worker.as_str())
 }
 
 fn native_key_of(run: &RunMeta) -> &str {
@@ -389,8 +422,10 @@ fn scan_sequence<'a>(sequence: &[ObservedCall<'a>], window: &Window, found: &mut
       continue;
     }
     let run = call.log.run;
+    let worker = call.worker;
     let previous = index.checked_sub(1).map(|previous| &sequence[previous]);
-    if let Some(previous) = previous
+    if !worker
+      && let Some(previous) = previous
       && let Some(rewritten) = idle_rewrite_tokens(
         call.timestamp.as_second() - previous.timestamp.as_second(),
         previous.prompt_tokens,
@@ -406,7 +441,7 @@ fn scan_sequence<'a>(sequence: &[ObservedCall<'a>], window: &Window, found: &mut
     }
     let first_run_call = previous.is_none_or(|previous| previous.log.run.id != run.id);
     // A call without recorded usage (a Codex run-log item) has no start prompt to measure.
-    if run.kind == RunKind::ManagerTurn && first_run_call && call.prompt_tokens > 0.0 {
+    if !worker && run.kind == RunKind::ManagerTurn && first_run_call && call.prompt_tokens > 0.0 {
       let prompt_tokens = fixed_start_prompt_tokens(
         call.prompt_tokens,
         call.counts.cache_read,
@@ -420,8 +455,9 @@ fn scan_sequence<'a>(sequence: &[ObservedCall<'a>], window: &Window, found: &mut
     if call.tools.iter().flat_map(|tool| &tool.classes).any(|class| {
       matches!(class, ToolClass::Sleep | ToolClass::CiPolling | ToolClass::QueuePolling)
     }) {
-      found.waste("H", run, call.usd, "sleep, CI, or queue polling call");
-      found.rate("H", &call.day, 1.0, 0.0);
+      let id = if worker { "H_worker" } else { "H" };
+      found.waste(id, run, call.usd, "sleep, CI, or queue polling call");
+      found.rate(id, &call.day, 1.0, 0.0);
     }
     for tool in call.tools {
       let Some(result) = tool.result.as_ref().filter(|result| result.chars > 0) else { continue };
@@ -430,8 +466,12 @@ fn scan_sequence<'a>(sequence: &[ObservedCall<'a>], window: &Window, found: &mut
       if chars >= 10_000 && carried_calls > 0 {
         let detail =
           format!("{chars}-character tool output carried through {carried_calls} later calls");
-        found.waste("D", run, carry_usd, detail);
-        found.rate("D", &call.day, 1.0, 0.0);
+        let id = if worker { "D_worker" } else { "D" };
+        found.waste(id, run, carry_usd, detail);
+        found.rate(id, &call.day, 1.0, 0.0);
+      }
+      if worker {
+        continue;
       }
       let memo_read = tool.classes.contains(&ToolClass::MemoRead);
       if memo_read {

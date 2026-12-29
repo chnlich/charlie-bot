@@ -24,6 +24,16 @@ pub(crate) fn compare(
     baseline["guardrails"].as_object().context("baseline has no guardrails object")?;
   let mut rates = Map::new();
   for (name, current) in entries(current_rates) {
+    // A baseline without the worker figures divided its D and H rates by the calls of all runs.
+    let group_rate = matches!(name.as_str(), "D" | "D_worker" | "H" | "H_worker");
+    if group_rate
+      && (!baseline_rates.contains_key(&format!("{}_worker", &name[..1]))
+        || baseline["rates"][name]["metric"] != current["metric"])
+    {
+      let current_value = &current["value"];
+      rates.insert(name.clone(), json!({"current_value": current_value, "comparable": false}));
+      continue;
+    }
     let old = baseline_rates.get(name).with_context(|| format!("baseline has no rate {name}"))?;
     let (baseline_value, old_min, old_max) = rate_values(old, name, "baseline")?;
     let (current_value, new_min, new_max) = rate_values(current, name, "current")?;
@@ -145,7 +155,8 @@ pub(crate) fn markdown(snapshot: &Value) -> anyhow::Result<String> {
   lines.extend([String::new(), "## Waste Patterns".to_string()]);
   lines.push(
     "F excludes E costs. Setting or cancelling a trigger counts as an outward action \
-     unless only scheduled triggers started the turn."
+     unless only scheduled triggers started the turn. D and H count managers; D_worker and \
+     H_worker count workers."
       .to_string(),
   );
   let session = |row: &Value| {
@@ -169,6 +180,10 @@ pub(crate) fn markdown(snapshot: &Value) -> anyhow::Result<String> {
     let diff = &snapshot["baseline_diff"]["rates"][id];
     if diff.is_null() {
       lines.push(format!("- {id}: {current}."));
+      continue;
+    }
+    if diff["comparable"] == false {
+      lines.push(format!("- {id}: {current}; no comparable baseline."));
       continue;
     }
     lines.push(format!(
@@ -379,8 +394,8 @@ mod tests {
         "calling_session_7d_usd": 1.0,
         "gemini": gemini::totals(&[], &["2026-01-01".to_string()], Some(100.0)),
       },
-      "patterns": object("E D D1 H G F P Q C K L M", json!({"count": 1})),
-      "rates": object("E C D1 D F G H", json!({"value": 1.0})),
+      "patterns": object("E D D_worker D1 H H_worker G F P Q C K L M", json!({"count": 1})),
+      "rates": object("E C D1 D D_worker F G H H_worker", json!({"value": 1.0})),
       "guardrails": object(guardrails, json!(1)),
       "baseline_diff": {"guardrails": object(guardrails, json!({"regression": true}))},
       "scheduled": vec![json!({}); 60],

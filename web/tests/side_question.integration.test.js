@@ -17,6 +17,7 @@ const ANSWERS = {
     usage: {cache_read: 192602, cache_write: 3400, input: 7, output: 90}}],
   miss: [200, {answer: 'Cold.', cost_usd: null, cache_hit: false,
     usage: {cache_read: 0, cache_write: 5000, input: 7, output: 9}}],
+  unsplit: [200, {answer: 'Running.', cost_usd: null, cache_hit: null, usage: null}],
   cold: [409, {reason: 'cache_expired', detail: 'Its cache has expired.'}],
 };
 
@@ -217,6 +218,12 @@ test('a refusal offers the question, and a cache miss is marked', async () => {
     await ask(page, 'again?');
     assert.equal(await page.evaluate(`${PANE}.querySelector('.sq-usage span').classList.contains('sq-miss')`), true);
     assert.deepEqual(asked.at(-1).earlier, []);
+    // Tokens that could not be separated show no number and no cost.
+    nextAnswer = 'unsplit';
+    await ask(page, 'and now?');
+    const last = `[...${PANE}.querySelectorAll('.sq-usage span')].at(-1)`;
+    assert.doesNotMatch(await page.evaluate(`${last}.textContent`), /\d|\$/);
+    assert.equal(await page.evaluate(`${last}.classList.contains('sq-miss')`), false);
   });
 });
 

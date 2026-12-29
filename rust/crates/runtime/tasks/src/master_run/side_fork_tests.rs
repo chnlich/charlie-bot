@@ -5,11 +5,14 @@ use charliebot_agents::launch_loop::ChildEnvPolicy;
 use charliebot_backends::drivers::claude_code::claude_lifecycle::{
   ClaudeCliLifecycle, ClaudeCodeLifecycle,
 };
+use charliebot_backends::drivers::codex::CodexHost;
 use charliebot_backends::drivers::{anthropic_compatible, openai_compatible};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::run_token::RUN_TOKEN_ENV;
 use charliebot_services::backend::{BackendLifecycle, SideForkRequest};
 use charliebot_services::{RuntimeHooks, test_home};
+
+use std::os::unix::fs::PermissionsExt;
 
 use super::*;
 use crate::master_state::MasterResumeRecord;
@@ -256,4 +259,143 @@ async fn a_reattached_run_publishes_the_conversation_its_log_names() {
 
   let live = tasks.queue.conversations.live(&meta.id).unwrap();
   assert_eq!(live.native_id.as_deref(), Some(CC_SESSION_ID));
+}
+
+/// The Codex fork reads the thread's prompt cache only with the manager turn's model, effort and prefix flags and its
+/// login. The differences named here are the whole of them: the fork and persistence words, the guards that keep every
+/// tool from acting in place of the turn's, and the run's own credentials and cgroup in the environment.
+#[tokio::test]
+async fn the_codex_side_fork_launches_as_the_manager_turn_does_except_for_the_named_differences() {
+  const THREAD_ID: &str = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
+  let root = tempfile::tempdir().unwrap();
+  let bin = root.path().join("bin");
+  std::fs::create_dir_all(&bin).unwrap();
+  std::fs::write(bin.join("codex"), "#!/bin/sh\n").unwrap();
+  std::fs::set_permissions(bin.join("codex"), std::fs::Permissions::from_mode(0o755)).unwrap();
+  let login = root.path().join("login-b");
+  let day = login.join("sessions/2026/10/18");
+  std::fs::create_dir_all(&day).unwrap();
+  std::fs::write(day.join(format!("rollout-2026-10-18T10-00-00-{THREAD_ID}.jsonl")), "{}\n")
+    .unwrap();
+  let config = format!(
+    "backends:\n  options:\n    - {{id: cx, label: C, type: codex, model: gpt-6.3-astra, model_reasoning_effort: low, \
+     account: b}}\naccounts:\n  codex:\n    - {{label: b, config_dir: '{}'}}\n",
+    login.display()
+  );
+  let host = CodexHost { home: root.path().to_path_buf(), path: bin.display().to_string() };
+  let home = root.path().join("home");
+  let features = test_fixtures::features_with(&home, &home, &config, |hooks| {
+    charliebot_backends::drivers::codex::register_with_host(hooks, &host)
+  });
+  let tasks = crate::test_support::task_runtime_over(Arc::clone(&features));
+  let queue = Arc::clone(&tasks.queue);
+  let meta =
+    test_fixtures::manager_session(&features, "codex_side_fork", "cx", None, THREAD_ID).await;
+  let cfg = features.config.get().unwrap();
+  let option = cfg.get_backend_option("cx").unwrap().clone();
+  let mut item = test_fixtures::work_item(&queue, &features, meta.clone());
+  item.extra_env = Some(Env::from([
+    (launch_loop::SESSION_ID_ENV.to_string(), meta.id.clone()),
+    (RUN_TOKEN_ENV.to_string(), "synthetic-token".to_string()),
+    (SESSION_CGROUP_ENV.to_string(), "/synthetic/cgroup".to_string()),
+    (CHARLIEBOT_HOME_ENV.to_string(), cfg.charliebot_home.to_string_lossy().into_owned()),
+  ]));
+  let ctx = turn_launch_context(
+    Arc::clone(&queue) as Arc<dyn RunTracking>,
+    &item,
+    option.clone(),
+    root.path().join("session"),
+    Some(THREAD_ID.to_string()),
+  )
+  .unwrap();
+  let lifecycle = features.hooks.lifecycle_for(&option.backend_type).unwrap();
+  let launch = lifecycle.place(&ctx).await.unwrap();
+  let (extra_flags, resume_session_id) =
+    build_extra_flags(&features, &option, &launch, &item).unwrap();
+  let launch_args = LaunchArgs {
+    extra_flags,
+    resume_session_id,
+    cgroup_session_id: Some(meta.id.clone()),
+    manager_turn: true,
+    ..Default::default()
+  };
+  let turn =
+    backend_types::build_backend(Arc::clone(&features.hooks), &option, &cfg, launch_args).unwrap();
+  let base = agent_environment::spawn_base_environment(&features).unwrap().values;
+  let turn_env = turn
+    .backend
+    .prepare_env(launch_loop::build_child_env(
+      &base,
+      &features.hooks,
+      ChildEnvPolicy::RegisteredEdits,
+      Some(&meta.id),
+      &build_master_env(&item),
+    ))
+    .unwrap();
+  let turn_argv = turn.backend.build_command(&item.user_content).unwrap();
+
+  let side = lifecycle
+    .side_fork()
+    .unwrap()
+    .command(SideForkRequest {
+      registry: Arc::clone(&features.hooks),
+      cfg: &cfg,
+      option: &option,
+      account_label: Some("b"),
+      session_id: &meta.id,
+      native_id: THREAD_ID,
+      base_env: &base,
+      last_request_at: None,
+    })
+    .unwrap()
+    .unwrap();
+
+  // Up to the thread id the fork sends the turn's flags, less the sandbox bypass.
+  let id_at = turn_argv.iter().position(|value| value == THREAD_ID).unwrap();
+  let mut shared = turn_argv[..id_at].to_vec();
+  shared.retain(|value| value != "--dangerously-bypass-approvals-and-sandbox");
+  let resume_at = shared.iter().position(|value| value == "resume").unwrap();
+  shared[resume_at] = "fork".to_string();
+  assert_eq!(side.argv[..shared.len()], shared[..]);
+  let added = &side.argv[shared.len()..];
+  // Every guard word, so that a change to what a fork may do shows here.
+  assert_eq!(
+    added,
+    [
+      "--config",
+      r#"web_search="disabled""#,
+      "--disable",
+      "image_generation",
+      "--ignore-user-config",
+      "--ignore-rules",
+      "--config",
+      r#"sandbox_mode="read-only""#,
+      "--config",
+      r#"approval_policy="never""#,
+      "--disable",
+      "code_mode_host",
+      "--disable",
+      "apps",
+      "--disable",
+      "goals",
+      "--disable",
+      "multi_agent",
+      "--disable",
+      "skill_mcp_dependency_install",
+      "--enable",
+      "hooks",
+      "--config",
+      r#"hooks.PreToolUse=[{matcher="*",hooks=[{type="command",command="echo 'Side question: no tool runs here.' >&2; exit 2"}]}]"#,
+      "--dangerously-bypass-hook-trust",
+      "--ephemeral",
+      THREAD_ID,
+      "-",
+    ]
+  );
+  // The fork carries the login, and no run token or cgroup, so it cannot act on CharlieBot.
+  assert_eq!(side.env["CODEX_HOME"], login.display().to_string());
+  let mut expected_env = turn_env;
+  expected_env.remove(RUN_TOKEN_ENV);
+  expected_env.remove(SESSION_CGROUP_ENV);
+  assert_eq!(side.env, expected_env);
 }

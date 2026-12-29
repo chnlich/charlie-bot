@@ -665,20 +665,32 @@ pub struct SideUsage {
 #[derive(Debug)]
 pub struct SideAnswer {
   pub answer: String,
-  pub usage: SideUsage,
-  /// The list price of the call, or `None` for a model without one.
+  /// The question's own tokens, or `None` when the backend cannot separate them from the conversation's.
+  pub usage: Option<SideUsage>,
+  /// The list price of the call, or `None` for a model without one and for an answer without `usage`.
   pub cost_usd: Option<f64>,
 }
 
-/// One backend's fork of a live conversation: it reads and changes nothing, and leaves the conversation as it was.
+/// One backend's fork of a live conversation: it changes nothing, and leaves the conversation as it was. One value
+/// serves one question, so `command` may keep what `answer` needs.
 pub trait SideFork: Send + Sync {
   /// The fork process, or the reason there is none.
   fn command(
     &self,
     request: SideForkRequest<'_>,
   ) -> anyhow::Result<Result<SideCommand, SideRefusal>>;
+  /// The sentences of the question's preamble that say what the fork can do.
+  fn tools_note(&self) -> &'static str;
   /// The login `option` pins its conversations to, or `None` when it runs on whichever login holds them.
   fn pinned_login(&self, option: &BackendOption) -> anyhow::Result<Option<String>>;
+  /// The login that holds the conversation `option` runs, given the one the session records.
+  fn held_login(
+    &self,
+    option: &BackendOption,
+    recorded: Option<String>,
+  ) -> anyhow::Result<Option<String>>;
+  /// Whether the running turns record this backend's requests. When not, `recorded_request` alone proves one.
+  fn records_requests(&self) -> bool;
   /// The newest model request of the conversation `native_id` that `option` runs, read from disk. `None` when the
   /// files cannot prove its login or its model. `base_env` is the environment an agent process starts from.
   fn recorded_request(
@@ -688,6 +700,8 @@ pub trait SideFork: Send + Sync {
     native_id: &str,
     base_env: &Env,
   ) -> anyhow::Result<Option<RecordedRequest>>;
+  /// How long a prompt cache lives after its last request.
+  fn cache_ttl(&self) -> Duration;
   /// Whether a prompt cache whose last request ran at `last_request_at` has expired.
   fn cache_expired(&self, last_request_at: Option<UtcDateTime>) -> bool;
   /// The answer in the finished process's stdout.

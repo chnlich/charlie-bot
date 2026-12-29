@@ -15,6 +15,7 @@ mod read_ahead;
 pub mod resolver;
 mod review_views;
 mod rollout;
+mod side_fork;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -29,5 +30,6 @@ pub use host::{CodexHost, codex_home};
 pub use options::CodexOptions;
 pub use resolver::{CodexSessionHost, CodexUsageResolver};
 pub use review_views::REVIEW_VIEWS;
+pub use side_fork::CodexSideFork;
 pub use translate::FILE_WRITE;
 pub use usage_logs::{USAGE_SOURCE, session_id};

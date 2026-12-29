@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::{Context, bail};
 use charliebot_agents::agent_environment;
@@ -102,8 +103,24 @@ impl SideFork for ClaudeSideFork {
     Ok(Ok(SideCommand { argv, env }))
   }
 
+  fn tools_note(&self) -> &'static str {
+    "Only the Read tool works here: change nothing, run nothing, and leave the main task alone."
+  }
+
   fn pinned_login(&self, option: &BackendOption) -> anyhow::Result<Option<String>> {
     options::account(&option.type_fields).map_err(anyhow::Error::msg)
+  }
+
+  fn held_login(
+    &self,
+    _option: &BackendOption,
+    recorded: Option<String>,
+  ) -> anyhow::Result<Option<String>> {
+    Ok(recorded)
+  }
+
+  fn records_requests(&self) -> bool {
+    true
   }
 
   fn recorded_request(
@@ -123,6 +140,10 @@ impl SideFork for ClaudeSideFork {
         claude_recorded_request::read_without_login(&cli_config_dir(base_env)?, native_id)
       }
     }
+  }
+
+  fn cache_ttl(&self) -> Duration {
+    claude_compaction::CACHE_TTL
   }
 
   fn cache_expired(&self, last_request_at: Option<UtcDateTime>) -> bool {
@@ -219,7 +240,7 @@ fn parse_answer(stdout: &str, model: &str) -> anyhow::Result<SideAnswer> {
   usage.output = result["usage"]["output_tokens"].as_u64().context("the result has no output")?;
   let counts = order.iter().map(|id| requests[id]).collect::<Vec<_>>();
   let cost_usd = price(model, &counts, usage.output as f64);
-  Ok(SideAnswer { answer, usage, cost_usd })
+  Ok(SideAnswer { answer, usage: Some(usage), cost_usd })
 }
 
 /// The list price of the call: each request at its own tier, with the call's output priced at the last one's.
@@ -253,7 +274,10 @@ mod tests {
     let parsed = parse_answer(&stdout, "no-such-model").unwrap();
 
     assert_eq!(parsed.answer, "hi");
-    assert_eq!(parsed.usage, SideUsage { cache_read: 300, cache_write: 20, input: 4, output: 40 });
+    assert_eq!(
+      parsed.usage,
+      Some(SideUsage { cache_read: 300, cache_write: 20, input: 4, output: 40 })
+    );
     assert_eq!(parsed.cost_usd, None);
   }
 
@@ -272,7 +296,10 @@ mod tests {
 
     let parsed = parse_answer(&stdout, "gemini-4-hydrogen").unwrap();
 
-    assert_eq!(parsed.usage, SideUsage { cache_read: 90, cache_write: 0, input: 7, output: 5 });
+    assert_eq!(
+      parsed.usage,
+      Some(SideUsage { cache_read: 90, cache_write: 0, input: 7, output: 5 })
+    );
     assert!(parsed.cost_usd.is_some_and(|cost| cost > 0.0));
   }
 

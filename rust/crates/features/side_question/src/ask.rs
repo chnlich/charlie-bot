@@ -1,7 +1,7 @@
 //! The route: which conversation a session works in, the refusals that start no process, and the answer.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::extract::{Path, State};
 use axum::response::Response;
@@ -11,7 +11,7 @@ use charliebot_compat::extract::ValidatedJson;
 use charliebot_compat::responses;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::logging::AGENTS_LOG_TARGET;
-use charliebot_services::backend::{SideAnswer, SideForkRequest, SideRefusal};
+use charliebot_services::backend::{SideAnswer, SideFork, SideForkRequest, SideRefusal};
 use charliebot_services::usage::{SNAPSHOT_CACHE_READ_TOKENS, SNAPSHOT_CACHE_WRITE_TOKENS};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_tasks::master_state::RequestIdentity;
@@ -25,11 +25,10 @@ use crate::process;
 
 /// The text every side question starts with.
 const PREAMBLE: &str = "This is a side question, asked beside the main task, which goes on. Answer it briefly, in \
-the language of the question. Only the Read tool works here: change nothing, run nothing, and leave the main task \
-alone.";
+the language of the question.";
 
-pub(super) const LIVE_CALL: &str = "If the conversation ends with a tool result marked [Tool call interrupted: \
-the session ended before this call's result was recorded...], the call is still running in the main task. \
+pub(super) const LIVE_CALL: &str = "If the conversation ends with a tool result that reads aborted, or one marked \
+[Tool call interrupted: the session ended before this call's result was recorded...], the call is still running in the main task. \
 Only this copy lacks its result.";
 
 /// One earlier question and answer of the same pane.
@@ -54,7 +53,7 @@ pub enum Refusal {
   NotManager,
   NotSupported,
   NoConversation,
-  CacheExpired,
+  CacheExpired(Duration),
   AccountOrModelChanged,
   Unverified,
 }
@@ -65,31 +64,38 @@ impl Refusal {
       Refusal::NotManager => "not_manager",
       Refusal::NotSupported => "not_supported",
       Refusal::NoConversation => "no_conversation",
-      Refusal::CacheExpired => "cache_expired",
+      Refusal::CacheExpired(_) => "cache_expired",
       Refusal::Unverified => "request_unverified",
       Refusal::AccountOrModelChanged => "account_or_model_changed",
     }
   }
 
-  fn detail(self) -> &'static str {
-    match self {
+  fn detail(self) -> String {
+    let text = match self {
       Refusal::NotManager => "Side questions work in manager sessions only.",
       Refusal::NotSupported => "This session's backend cannot reuse its cache for a side question.",
       Refusal::NoConversation => "This session has no conversation to ask beside yet.",
-      Refusal::CacheExpired => "The last request was over an hour ago, so its cache has expired.",
+      Refusal::CacheExpired(ttl) => {
+        let limit = match ttl.as_secs() {
+          3600 => "an hour".to_string(),
+          seconds => format!("{} minutes", seconds / 60),
+        };
+        return format!("The last request was over {limit} ago, so its cache has expired.");
+      }
       Refusal::AccountOrModelChanged => {
         "The account or model changed, so the last request's cache cannot be reused."
       }
       Refusal::Unverified => "Wait for a main chat response to verify the account and model.",
-    }
+    };
+    text.to_string()
   }
 }
 
-impl From<SideRefusal> for Refusal {
-  fn from(refusal: SideRefusal) -> Self {
+impl Refusal {
+  fn of(refusal: SideRefusal, fork: &dyn SideFork) -> Self {
     match refusal {
       SideRefusal::NoConversation => Refusal::NoConversation,
-      SideRefusal::CacheExpired => Refusal::CacheExpired,
+      SideRefusal::CacheExpired => Refusal::CacheExpired(fork.cache_ttl()),
     }
   }
 }
@@ -131,8 +137,8 @@ fn conversation(
 }
 
 /// The prompt of one question: the preamble, what the pane asked before, the quoted text and the question.
-fn prompt(request: &SideQuestion, running: bool) -> String {
-  let mut text = PREAMBLE.to_string();
+fn prompt(request: &SideQuestion, tools_note: &str, running: bool) -> String {
+  let mut text = format!("{PREAMBLE} {tools_note}");
   if running {
     text.push(' ');
     text.push_str(LIVE_CALL);
@@ -182,24 +188,24 @@ async fn ask(
   ) else {
     return Ok(Outcome::Refused(Refusal::NoConversation));
   };
+  let account_label = fork.held_login(&option, conversation.account_label)?;
   // A prompt cache serves only the login and model that wrote it.
   if current.model != option.model
     || (!conversation.running
-      && fork
-        .pinned_login(&current)?
-        .is_some_and(|login| conversation.account_label.as_ref() != Some(&login)))
+      && fork.pinned_login(&current)?.is_some_and(|login| account_label.as_ref() != Some(&login)))
   {
     return Ok(Outcome::Refused(Refusal::AccountOrModelChanged));
   }
   let base_env = agent_environment::spawn_base_environment(features)?.values;
   let mut last_request_at = tasks.queue.last_request_at(&meta.id, meta)?;
-  let last = match tasks.queue.conversations.last_request(&meta.id) {
+  let queued = fork.records_requests().then(|| tasks.queue.conversations.last_request(&meta.id));
+  let last = match queued.flatten() {
     Some(last) => last,
-    // A restart empties the queue's record, so the backend's files answer for it.
+    // The queue holds none after a restart, or for this backend ever, so the backend's files answer.
     None => {
       // The session log's time is never older than the last request, so an expiry it shows holds for any login.
       if !conversation.running && fork.cache_expired(last_request_at) {
-        return Ok(Outcome::Refused(Refusal::CacheExpired));
+        return Ok(Outcome::Refused(Refusal::CacheExpired(fork.cache_ttl())));
       }
       let Some(recorded) = fork.recorded_request(&cfg, &option, &native_id, &base_env)? else {
         return Ok(Outcome::Refused(Refusal::Unverified));
@@ -209,40 +215,41 @@ async fn ask(
       RequestIdentity { account_label: recorded.account_label, model: recorded.model }
     }
   };
-  if last.model != option.model || last.account_label != conversation.account_label {
+  if last.model != option.model || last.account_label != account_label {
     return Ok(Outcome::Refused(Refusal::AccountOrModelChanged));
   }
   let command = match fork.command(SideForkRequest {
     registry: Arc::clone(&features.hooks),
     cfg: &cfg,
     option: &option,
-    account_label: conversation.account_label.as_deref(),
+    account_label: account_label.as_deref(),
     session_id: &meta.id,
     native_id: &native_id,
     base_env: &base_env,
     last_request_at,
   })? {
     Ok(command) => command,
-    Err(refusal) => return Ok(Outcome::Refused(refusal.into())),
+    Err(refusal) => return Ok(Outcome::Refused(Refusal::of(refusal, fork.as_ref()))),
   };
   let started = Instant::now();
   let stdout = process::run(
     command,
     cfg.sessions_dir().join(&meta.id),
-    prompt(request, conversation.running),
+    prompt(request, fork.tools_note(), conversation.running),
     SessionCgroupConfig::from_config(&cfg),
     process::TIMEOUT,
   )
   .await?;
   let answer = fork.answer(&stdout, &option.model)?;
-  log(meta, &option, conversation.account_label.as_deref(), &answer, started);
+  log(meta, &option, account_label.as_deref(), &answer, started);
   Ok(Outcome::Answered(answer))
 }
 
-/// Whether at least half of the call's input tokens came from the cache.
-fn cache_hit(answer: &SideAnswer) -> bool {
-  let usage = answer.usage;
-  usage.cache_read * 2 >= usage.cache_read + usage.cache_write + usage.input
+/// Whether at least half of the call's input tokens came from the cache. `None` for an answer without its own usage.
+fn cache_hit(answer: &SideAnswer) -> Option<bool> {
+  answer
+    .usage
+    .map(|usage| usage.cache_read * 2 >= usage.cache_read + usage.cache_write + usage.input)
 }
 
 fn log(
@@ -261,10 +268,10 @@ fn log(
         session = %meta.id,
         model = %option.model,
         account,
-        cache_read = usage.cache_read,
-        cache_write = usage.cache_write,
-        input = usage.input,
-        output = usage.output,
+        cache_read = usage.map(|usage| usage.cache_read),
+        cache_write = usage.map(|usage| usage.cache_write),
+        input = usage.map(|usage| usage.input),
+        output = usage.map(|usage| usage.output),
         cost_usd = answer.cost_usd,
         duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         cache_hit = hit,
@@ -272,19 +279,21 @@ fn log(
       )
     };
   }
-  if hit { line!(info) } else { line!(warn) }
+  if hit == Some(false) { line!(warn) } else { line!(info) }
 }
 
 fn body(answer: &SideAnswer) -> Value {
-  let usage = answer.usage;
-  json!({
-    "answer": answer.answer,
-    "usage": {
+  let usage = answer.usage.map(|usage| {
+    json!({
       (SNAPSHOT_CACHE_READ_TOKENS): usage.cache_read,
       (SNAPSHOT_CACHE_WRITE_TOKENS): usage.cache_write,
       "input": usage.input,
       "output": usage.output,
-    },
+    })
+  });
+  json!({
+    "answer": answer.answer,
+    "usage": usage,
     "cost_usd": answer.cost_usd,
     "cache_hit": cache_hit(answer),
   })

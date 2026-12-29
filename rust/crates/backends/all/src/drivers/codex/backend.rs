@@ -255,7 +255,16 @@ impl CodexBackend {
     Ok(command)
   }
 
-  fn prepare_env(&self, mut env: Env) -> anyhow::Result<Env> {
+  /// `codex exec fork` with the manager turn's model, effort and prefix flags, less the sandbox bypass.
+  pub(super) fn exec_fork_head(&self) -> Vec<String> {
+    let mut command = vec![self.codex_bin.clone(), "exec".to_string(), "fork".to_string()];
+    command.extend(self.exec_args());
+    command.retain(|flag| flag != "--dangerously-bypass-approvals-and-sandbox");
+    command.extend(self.extra_flags.iter().cloned());
+    command
+  }
+
+  pub(super) fn prepare_env(&self, mut env: Env) -> anyhow::Result<Env> {
     prepend_path_dir(&mut env, &self.user_local_bin);
     if let Some(home) = &self.login_home {
       let home = home

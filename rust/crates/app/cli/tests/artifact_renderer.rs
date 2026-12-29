@@ -97,6 +97,8 @@ fn run_check(page_source: &str, remove_probe_on_measurement: bool) -> CheckRun {
     .env("CHARLIEBOT_REPO_ROOT", harness::repo_root())
     .env("HOME", temporary.path().join("user-home"))
     .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+    // The CLI makes its renderer files under TMPDIR, so they stay where this test run may write.
+    .env("TMPDIR", std::env::temp_dir())
     .stdin(Stdio::null())
     .stdout(Stdio::from(File::create(&stdout_path).unwrap()))
     .stderr(Stdio::from(File::create(&stderr_path).unwrap()))

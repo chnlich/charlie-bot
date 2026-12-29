@@ -390,7 +390,7 @@ covers doc tests, which nextest does not run. The round's profile home
 directly in the clone, reaching no other host — the round uses neither the remote-run runner (`dev/remote-run/`) nor
 an ssh connection. The helper runs the builds with four build jobs at nice level 19, so the host's CPU stays with the
 other owners' builds. A test that fails inside the write boundary because the boundary refuses a path is reported
-as not run, with the refused path named; the pull request's CI result decides for that test, and the round reports it
+as not run, with the refused path named; main's CI run decides for that test, and the round reports it
 neither as passed nor as a round defect.
 
 When the topic changes a file that a page loads (a style sheet, script or template under `web/`), run every browser

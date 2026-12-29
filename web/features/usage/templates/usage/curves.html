@@ -27,6 +27,8 @@
     border-radius:8px; box-shadow:0 6px 22px rgba(0,0,0,.16); padding:5px 9px; font-size:12px; white-space:nowrap }
   .curveTip b { display:block; font-size:14px }
   .curveNote { color:var(--mut); font-size:12px; margin:6px 0 0 }
+  /* The note stands where the charts would, so it keeps their gap to the content below. */
+  #curves-none { margin-bottom:12px }
   .curveKey { display:flex; flex-wrap:wrap; gap:2px 16px }
   .curveKey i { display:inline-block; width:11px; height:11px; margin-right:5px; border-radius:2px; vertical-align:-1px;
     background:var(--series-1) }
@@ -70,7 +72,7 @@
       <tbody></tbody></table></div>
   </details>
 </section>
-{% if ctx.rows %}<p class="curveNote" id="curves-none" hidden>No charts yet: the ledger holds no capture of this host.</p>{% endif %}
+{% if ctx.rows %}<p class="curveNote" id="curves-none" hidden>No token or cost charts yet: the ledger holds no capture of this host.</p>{% endif %}
 <script>
 document.addEventListener('DOMContentLoaded', () => {
   const root = document.getElementById('curves');

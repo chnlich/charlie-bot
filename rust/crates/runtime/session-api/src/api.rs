@@ -3,6 +3,7 @@
 //! `{session_id}` parameter is filled by the caller.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -35,6 +36,18 @@ pub const SESSIONS_SEARCH_TEXT_QUERY: &str = "q";
 pub const SESSIONS_SEARCH_PHASE_QUERY: &str = "phase";
 pub const SESSIONS_SEARCH_TITLES_PHASE: &str = "titles";
 pub const SESSIONS_SEARCH_FIND_QUERY: &str = "find";
+/// How long the server searches chat text for a [`FindAnswer`]. It then answers with what it has.
+pub const FIND_CHAT_SEARCH_LIMIT: Duration = Duration::from_secs(15);
+
+/// Why a [`FindAnswer`] lacks some or all chat text.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum ChatLeftOut {
+  /// Another chat-text search was reading, so this one read nothing.
+  Busy,
+  /// The time limit ended the search after `searched` of the `total` open sessions' chat files.
+  TimeLimit { searched: usize, total: usize },
+}
 
 /// One session of a [`FindAnswer`].
 #[derive(Debug, Serialize, Deserialize)]
@@ -57,6 +70,9 @@ pub struct FindAnswer {
   pub total: usize,
   /// The search stopped at its cap, so more sessions than `total` may match.
   pub more: bool,
+  /// Set when the chat-text search did not cover every open session.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub left_out: Option<ChatLeftOut>,
 }
 
 /// The per-session routes: a write, a read, a fork or a detail, each with its `{session_id}` parameter.

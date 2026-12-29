@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::api::{FindAnswer, FindMatch};
 use crate::find;
 use crate::route_support::{blocking_store, store_error};
+use crate::search::SearchRun;
 use crate::sidebar::{self, SEARCH_ROW_FIELDS};
 
 pub(super) async fn find_search(
@@ -28,11 +29,15 @@ pub(super) async fn find_search(
   }
   let store = Arc::clone(&features.store);
   let registry = Arc::clone(&features.hooks);
+  let run = SearchRun::find();
+  let _caller = run.caller_guard();
   let answer = blocking_store(move || -> StoreResult<FindAnswer> {
     let found = if titles_phase {
       find::find_names_and_goals(&store, &query)?
     } else {
-      find::find_chat_text(&store, &query)?
+      let found = find::find_chat_text(&store, &query, &run);
+      run.log_if_stopped();
+      found?
     };
     let mut rows: Vec<_> = found.rows.iter().map(|row| Arc::clone(&row.meta)).collect();
     store.mark_archived_workers(&mut rows)?;
@@ -62,7 +67,7 @@ pub(super) async fn find_search(
         }
       })
       .collect();
-    Ok(FindAnswer { matches, total: found.total, more: found.more })
+    Ok(FindAnswer { matches, total: found.total, more: found.more, left_out: found.left_out })
   })
   .await;
   match answer {

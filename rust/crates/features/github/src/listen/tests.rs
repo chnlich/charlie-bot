@@ -740,13 +740,16 @@ async fn a_session_archived_between_a_deliverys_read_ahead_and_its_lock_is_deliv
   home.gh().pulls.insert(1, pull_with(1, "comments", news));
   let events = home.events("s1").len();
 
-  let guard = home.features.store.control_lock().await;
-  tokio::join!(home.poll(), async {
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    // The poll's listing waits for the lock. The lock is first come, first served, so this take follows the listing and
-    // precedes the delivery, which reads ahead while the test holds it.
-    guard.release().await.unwrap();
-    let guard = home.features.store.control_lock().await;
+  let (taken, mut held) = tokio::sync::mpsc::channel(1);
+  // The listing is over when `gh` runs, so a lock taken here precedes the delivery, which reads ahead while the test
+  // holds it.
+  let run = async |args: Vec<String>| {
+    taken.send(home.features.store.control_lock().await).await.unwrap();
+    Ok(home.gh().answer(&args))
+  };
+  let mut poller = Poller::default();
+  tokio::join!(async { poller.poll(&home.handles, &run).await.unwrap() }, async {
+    let guard = held.recv().await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     let event = charliebot_store::control_events::archived_close_event(
       "s1",

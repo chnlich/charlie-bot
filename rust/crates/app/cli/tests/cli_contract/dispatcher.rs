@@ -1,6 +1,8 @@
 //! The dispatcher: `charliebot --help` exits 0 and lists each subcommand a caller can run, and a command whose reader
 //! closed its pipe still ends as it would with a reader.
 
+use std::fs::Permissions;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 
@@ -60,7 +62,7 @@ fn test_a_command_completes_its_change_with_a_closed_stderr() {
   sandbox.write("wt/.trash/charliebot-task-a/locked/file", "content");
   sandbox.write("wt/.trash/charliebot-task-b/diff.txt", "content");
   let locked = sandbox.root().join("wt/.trash/charliebot-task-a/locked");
-  std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+  std::fs::set_permissions(&locked, Permissions::from_mode(0o500)).unwrap();
 
   // `gc-trash` reports the entry it cannot delete on stderr, between two deletions.
   let (reader, writer) = std::io::pipe().expect("a pipe");
@@ -71,7 +73,7 @@ fn test_a_command_completes_its_change_with_a_closed_stderr() {
     .stderr(writer)
     .status()
     .expect("the CLI runs");
-  std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+  std::fs::set_permissions(&locked, Permissions::from_mode(0o700)).unwrap();
 
   assert_eq!(status.code(), Some(1));
   assert!(!sandbox.root().join("wt/.trash/charliebot-task-b").exists());
@@ -102,7 +104,7 @@ fn test_a_listener_launcher_starts_its_program_with_a_closed_stdout() {
 fn test_checked_write_keeps_its_failure_status() {
   let sandbox = Sandbox::new();
   let (input, mut writer) = std::io::pipe().unwrap();
-  std::io::Write::write_all(&mut writer, b"answer\n").unwrap();
+  Write::write_all(&mut writer, b"answer\n").unwrap();
   drop(writer);
   let (code, stderr) =
     run_with_closed_stdout(sandbox.charliebot(&["release-helper", "redact-stdin"]).stdin(input));

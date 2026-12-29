@@ -22,7 +22,7 @@ use charliebot_store::Store;
 use charliebot_store::listener_files::{self, ListenerFile};
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile};
 use charliebot_store::sidebar_state::mark_sidebar_dirty;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
@@ -283,7 +283,7 @@ async fn the_workspace_and_threads_lists_overlap_on_waiting_paths() {
       .update_slot_fields(
         id,
         "web_reply",
-        serde_json::Map::from_iter([("web_status".into(), json!({"waiting": items}))]),
+        Map::from_iter([("web_status".into(), json!({"waiting": items}))]),
       )
       .await
   };

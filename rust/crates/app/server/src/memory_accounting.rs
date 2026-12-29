@@ -20,6 +20,7 @@ use charliebot_store::Store;
 use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
+use charliebot_core::io_ledger::Totals;
 use charliebot_core::{env_switch, io_ledger};
 
 /// The switch. Unset, `1` and `true` leave the log on; `0` and `false` (any case) turn it off. Any other value stops the
@@ -43,7 +44,7 @@ pub fn start(store: Arc<Store>, enabled: bool) -> Option<JoinHandle<()>> {
 async fn read_on_interval(store: Arc<Store>) {
   let mut ticker = tokio::time::interval(READING_INTERVAL);
   ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
-  let mut reads_logged = io_ledger::Totals::default();
+  let mut reads_logged = Totals::default();
   loop {
     ticker.tick().await;
     let reads = io_ledger::totals();

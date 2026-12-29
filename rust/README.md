@@ -80,7 +80,8 @@ adds `error`.
 - The Rust suite is `cargo test --workspace --locked` from `rust/`; CI runs the same suite through
   `cargo nextest run --locked --profile ci`. The suite skips the `#[ignore = "integration"]` tests:
   `dev/check-pre-land.sh` runs the static checks, `cargo fmt --check`, and the structure tests with the ignored tests
-  included, and `charliebot land` runs that script on a head before it writes main.
+  included, and `charliebot land` runs that script on a head before it writes main. For another crate's ignored
+  tests, use the command in `AGENTS.md`, "Test and Verification".
 - The frontend JavaScript tests are `node --test` from `web/`, as CI does.
 - The agent environment on the agent host refuses the toolchains that `dev/remote-run/README.md` lists.
 - When the runner exits 86 or 87, end the run and report the blocker with the link it prints.

@@ -157,6 +157,14 @@ mod harness {
       "its probe page is a temporary file that headless Chrome loads from disk, so no server sends it",
     ),
     (
+      "rust/crates/features/artifacts/src/layout_probe.rs",
+      "the script of the probe page that headless Chrome loads from disk, so no server sends it",
+    ),
+    (
+      "rust/crates/infra/html/src/tag_balance.rs",
+      "its failure messages name the tags of a page that a writer sends, and it builds no page",
+    ),
+    (
       "rust/crates/features/artifacts/src/plan_verbs.rs",
       "a goal section's text, wrapped as a paragraph, is the input of the text diff that a refusal prints",
     ),

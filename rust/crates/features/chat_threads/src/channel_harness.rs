@@ -142,6 +142,7 @@ impl ChannelHome {
     hooks
       .install_package(spec.package, |hooks| (spec.register)(hooks, &late_handles))
       .expect("the platform package registers");
+    hooks.page_gate(|_, _, _| Ok(Vec::new())).expect("the page gate registers");
     // The idle close reads a session's plans and web status; these homes store neither.
     charliebot_tasks::test_support::plan_registry::register(&mut hooks)
       .expect("the plan registry reader registers");

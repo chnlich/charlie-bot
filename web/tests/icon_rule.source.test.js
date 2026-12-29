@@ -24,6 +24,7 @@ const DIAGRAM_REASON = 'a data diagram in a prompt template: a chart of frames, 
 const CHART_REASON = 'the concurrency chart\'s SVG: a data chart, not an icon';
 const FIGURE_REASON = 'the artifact chart figure\'s SVG: a data chart, not an icon';
 const FIXTURE_REASON = 'an artifact check fixture: the SVG or flow text the check reads';
+const TAG_FIXTURE_REASON = 'tag-structure test data: markup whose tags the check pairs, not an icon';
 const COLD_READ_FIXTURE_REASON = 'cold-read sanitizer test data: markup the sanitizer reads, not an icon';
 const PROVIDER_WARNING_REASON = 'a provider\'s quota warning sign the cold-read probe matches: text the probe reads, not an icon';
 const CHAT_TEXT_REASON = '▸ or ↳ text that a chat message carries: text sent to the chat, not drawn as an icon';
@@ -164,6 +165,10 @@ const EXCEPTIONS = [
     ['<figure><svg class=\\"wide\\"', FIXTURE_REASON],
     ['<svg class=\\"narrow\\" viewBox=', FIXTURE_REASON],
     ['<svg viewBox=\\"0 0 200 20\\">', FIXTURE_REASON],
+  ]),
+  ...byFile('rust/crates/infra/html/src/tag_balance.rs', [
+    ['assert_eq!(fault("<svg><rect x=\\"1\\"/><g><path/></g></svg><s', TAG_FIXTURE_REASON],
+    ['"<template><div></section></template><!-- </div> --><svg><![', TAG_FIXTURE_REASON],
   ]),
   ...byFile('rust/crates/features/artifacts/src/claim_labels_tests.rs', [
     ['<figure><svg><text>a</text></svg>', FIXTURE_REASON],

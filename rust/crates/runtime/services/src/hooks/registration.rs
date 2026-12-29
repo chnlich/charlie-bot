@@ -16,6 +16,7 @@ use super::runtime_hooks::{
 };
 use crate::child_env::Env;
 use crate::draft::DraftPlatformFactory;
+use crate::page_gate::PageGateFn;
 use crate::route_claims::RouteClaims;
 use crate::sequence::{SequenceBinding, SequenceController};
 use crate::sidebar::SidebarContribution;
@@ -492,6 +493,21 @@ impl RuntimeHooks {
       .next()
       .copied()
       .ok_or_else(|| anyhow::anyhow!("the static wiring registers no fork assertions"))
+  }
+
+  /// The registration of the page delivery gate.
+  pub fn page_gate(&mut self, gate: PageGateFn) -> Result<(), HookError> {
+    self.page_gate.insert_single("page_gate", gate)
+  }
+
+  /// The registered page gate; a host with none fails rather than delivering a page unchecked.
+  pub fn page_gate_runner(&self) -> anyhow::Result<PageGateFn> {
+    self
+      .page_gate
+      .values()
+      .next()
+      .copied()
+      .ok_or_else(|| anyhow::anyhow!("the static wiring registers no page gate"))
   }
 
   /// The registration of the user DM hook.

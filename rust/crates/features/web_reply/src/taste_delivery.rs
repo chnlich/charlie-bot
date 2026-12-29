@@ -16,6 +16,7 @@ use charliebot_cli_common::response::field;
 use charliebot_compat::file_urls;
 use charliebot_core::event_types;
 use charliebot_core::release_start::release_started_at;
+use charliebot_services::page_gate;
 use charliebot_services::{FeatureContext, RuntimeHooks};
 use serde_json::Value;
 
@@ -36,6 +37,24 @@ pub fn unchecked_taste_reason(
     session_id,
     text,
   )
+}
+
+/// The reason `text` may not be recorded because a page it links renders broken, or `None` when every page it links
+/// passes the page gate.
+pub(crate) async fn broken_page_reason(
+  features: &FeatureContext,
+  text: &str,
+) -> anyhow::Result<Option<String>> {
+  let mut pages = Vec::new();
+  for link in file_urls::scan_link_targets(text) {
+    pages.extend(file_urls::host_file(Some(link.target.as_str())).map_err(anyhow::Error::msg)?);
+  }
+  if pages.is_empty() {
+    return Ok(None);
+  }
+  let gate = features.hooks.page_gate_runner()?;
+  let chrome_bin = features.config.get()?.headless_chrome_bin.clone();
+  tokio::task::spawn_blocking(move || page_gate::refusal(gate, &chrome_bin, true, &pages)).await?
 }
 
 /// The start of the running release, which the page cutover of a status set judges the submitted pages against: a page

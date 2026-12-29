@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::ops::RangeInclusive;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::LazyLock;
 
 use anyhow::{Context as AnyhowContext, anyhow, bail};
@@ -32,7 +32,7 @@ use crate::fork_kind::{self, FORK_KIND};
 use crate::fork_question;
 use crate::fork_resolved;
 use crate::headless_render::{self, RendererSlot};
-use crate::height_report;
+use crate::page_layout::{self, PAGE_HEIGHT, PAGE_LAYOUT, TAG_STRUCTURE};
 use crate::requester_opening::{self, REQUESTER_OPENING};
 use crate::sitrep_check;
 use crate::sitrep_one_place;
@@ -56,7 +56,6 @@ const FORK_EXPLAINER: &str = "fork-explainer";
 const FORK_COUNTS: &str = "fork-counts";
 const RENDER_PATH: &str = "render-path";
 const GOAL_SECTION: &str = "goal-section";
-const PAGE_HEIGHT: &str = "page-height";
 const ORDINAL_NAMED: &str = "ordinal-named";
 const BYTE_INTEGRITY: &str = "byte-integrity";
 const SESSION_LINKED: &str = user_text_checks::SESSION_LINKED;
@@ -168,6 +167,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
     Genre::Plan => &[
       TASTE_CITED,
       BYTE_INTEGRITY,
+      TAG_STRUCTURE,
       STYLE_VERBATIM,
       HEAD_TEXT,
       claim_labels::CLAIM_LABELS,
@@ -185,6 +185,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       FORK_KIND,
       GOAL_SECTION,
       PAGE_HEIGHT,
+      PAGE_LAYOUT,
       ORDINAL_NAMED,
       SESSION_LINKED,
       LINK_RENDERABLE,
@@ -194,6 +195,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
     Genre::Understanding => &[
       TASTE_CITED,
       BYTE_INTEGRITY,
+      TAG_STRUCTURE,
       STYLE_VERBATIM,
       HEAD_TEXT,
       claim_labels::CLAIM_LABELS,
@@ -207,6 +209,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       FORK_DEMOS,
       FORK_EXPLAINER,
       PAGE_HEIGHT,
+      PAGE_LAYOUT,
       ORDINAL_NAMED,
       TRACKING_ISSUE,
       crate::user_view::NAME,
@@ -218,6 +221,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
     Genre::Sitrep => &[
       TASTE_CITED,
       BYTE_INTEGRITY,
+      TAG_STRUCTURE,
       STYLE_VERBATIM,
       HEAD_TEXT,
       claim_labels::CLAIM_LABELS,
@@ -231,6 +235,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       sitrep_check::NO_RAW_URL,
       sitrep_one_place::ONE_PLACE,
       PAGE_HEIGHT,
+      PAGE_LAYOUT,
       ORDINAL_NAMED,
       SESSION_LINKED,
       LINK_RENDERABLE,
@@ -240,6 +245,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
     Genre::Debug => &[
       TASTE_CITED,
       BYTE_INTEGRITY,
+      TAG_STRUCTURE,
       STYLE_VERBATIM,
       HEAD_TEXT,
       claim_labels::CLAIM_LABELS,
@@ -251,6 +257,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       FORK_OPTIONS,
       FORK_DEMOS,
       PAGE_HEIGHT,
+      PAGE_LAYOUT,
       ORDINAL_NAMED,
       SESSION_LINKED,
       LINK_RENDERABLE,
@@ -260,6 +267,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
     Genre::Explain => &[
       TASTE_CITED,
       BYTE_INTEGRITY,
+      TAG_STRUCTURE,
       STYLE_VERBATIM,
       HEAD_TEXT,
       claim_labels::CLAIM_LABELS,
@@ -275,6 +283,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       FORK_OPTIONS,
       FORK_DEMOS,
       PAGE_HEIGHT,
+      PAGE_LAYOUT,
       ORDINAL_NAMED,
       SESSION_LINKED,
       LINK_RENDERABLE,
@@ -284,6 +293,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
     Genre::Waiting => &[
       TASTE_CITED,
       BYTE_INTEGRITY,
+      TAG_STRUCTURE,
       STYLE_VERBATIM,
       HEAD_TEXT,
       claim_labels::CLAIM_LABELS,
@@ -294,6 +304,7 @@ fn assertion_set(genre: Genre) -> &'static [&'static str] {
       FORK_DEMOS,
       FORK_EXPLAINER,
       PAGE_HEIGHT,
+      PAGE_LAYOUT,
       ORDINAL_NAMED,
       SESSION_LINKED,
       LINK_RENDERABLE,
@@ -378,11 +389,10 @@ pub use crate::assertion_outcome::AssertionOutcome;
 struct Context<'a> {
   genre: Genre,
   artifact: &'a Path,
-  chrome_bin: &'a str,
-  renderer: &'a RendererSlot,
   repo_root: Option<&'a RepoRoot>,
   home: &'a Path,
   nodes: Vec<Element>,
+  load: page_layout::PageLoad<'a>,
 }
 
 #[derive(Clone)]
@@ -420,7 +430,8 @@ pub(crate) fn run_assertions_sync_with_user_text(
     Vec::new()
   };
   let nodes = parse_dom(&source)?;
-  let context = Context { genre, artifact, chrome_bin, renderer, repo_root, home, nodes };
+  let load = page_layout::PageLoad::new(renderer, chrome_bin, artifact);
+  let context = Context { genre, artifact, repo_root, home, nodes, load };
   let mut outcomes = Vec::new();
   for name in names {
     // taste-cited and fork-resolved-shape run in the assertion run, which holds the taste hooks.
@@ -470,7 +481,9 @@ pub(crate) fn run_assertions_sync_with_user_text(
       }
       RENDER_PATH => check_render_path,
       GOAL_SECTION => check_goal_section,
-      PAGE_HEIGHT => check_page_height,
+      PAGE_HEIGHT => |context| context.load.height(),
+      PAGE_LAYOUT => |context| context.load.layout(),
+      TAG_STRUCTURE => |context| page_layout::check_tags(context.artifact),
       ORDINAL_NAMED => check_ordinal_named,
       DRAFT_CARD => |context| Ok(draft_card_check::check(&context.nodes)),
       crate::user_view::NAME => |context| Ok(crate::user_view::check(&context.nodes)),
@@ -1289,27 +1302,6 @@ fn check_goal_section(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutc
   Ok(vec![outcome(GOAL_SECTION, true, "Problem / Goal section present")])
 }
 
-fn check_page_height(context: &Context<'_>) -> anyhow::Result<Vec<AssertionOutcome>> {
-  let detail = if context.chrome_bin.is_empty() {
-    "not measured: headless_chrome_bin is not configured".to_owned()
-  } else {
-    let chrome_bin = PathBuf::from(context.chrome_bin);
-    if !chrome_bin.exists() {
-      format!(
-        "not measured: configured headless_chrome_bin path does not exist: {}",
-        chrome_bin.display()
-      )
-    } else {
-      height_report::detail(height_report::measure(
-        context.renderer,
-        &chrome_bin,
-        context.artifact,
-      )?)
-    }
-  };
-  Ok(vec![outcome(PAGE_HEIGHT, true, detail)])
-}
-
 fn decimal_integer(text: &str) -> Result<String, String> {
   let mut digits = String::with_capacity(text.len());
   for character in text.chars() {
@@ -1787,11 +1779,10 @@ mod tests {
     Context {
       genre,
       artifact: Path::new(""),
-      chrome_bin: "",
-      renderer: headless_render::server_renderer(),
       repo_root: None,
       home: Path::new(""),
       nodes,
+      load: page_layout::PageLoad::new(headless_render::server_renderer(), "", Path::new("")),
     }
   }
 
@@ -2214,6 +2205,8 @@ mod tests {
             claim_labels::CLAIM_LABELS,
             VOCABULARY_RULE_TERM,
             PROSE_DASH,
+            TAG_STRUCTURE,
+            PAGE_LAYOUT,
           ]
           .contains(&outcome.name.as_str())
         })
@@ -2282,7 +2275,7 @@ mod tests {
     let chrome = stub_chrome(directory.path(), 800);
     let page = repo_root().join(PLAN_TEMPLATE_PATH);
     let outcomes = run_plan(&page, chrome.to_str().unwrap());
-    assert_eq!(outcomes.len(), 22);
+    assert_eq!(outcomes.len(), 24);
     assert!(outcomes.iter().all(|outcome| outcome.passed), "{outcomes:#?}");
   }
 
@@ -2989,6 +2982,7 @@ mod tests {
       names,
       [
         BYTE_INTEGRITY,
+        TAG_STRUCTURE,
         STYLE_VERBATIM,
         HEAD_TEXT,
         claim_labels::CLAIM_LABELS,
@@ -2998,6 +2992,7 @@ mod tests {
         FORK_DEMOS,
         FORK_EXPLAINER,
         PAGE_HEIGHT,
+        PAGE_LAYOUT,
         ORDINAL_NAMED,
         SESSION_LINKED,
         LINK_RENDERABLE,
@@ -3371,7 +3366,7 @@ mod tests {
     let template = repo_root().join("prompts/explain_template.html");
     let home = fixtures::home_with_opening_words(&fs::read_to_string(&template).unwrap());
     let outcomes = run_assertions_in_home(Genre::Explain, &template, home.path()).unwrap();
-    assert_eq!(outcomes.len(), 20, "{outcomes:#?}");
+    assert_eq!(outcomes.len(), 22, "{outcomes:#?}");
     assert!(outcomes.iter().all(|outcome| outcome.passed), "{outcomes:#?}");
   }
 

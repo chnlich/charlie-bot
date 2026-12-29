@@ -116,6 +116,7 @@ impl RuntimeHooks {
       draft_ops: HookTable::new("drafts service"),
       auto_reply_status: HookTable::new("auto-reply status reader"),
       fork_assertions: HookTable::new("fork assertions"),
+      page_gate: HookTable::new("page gate"),
       memory_entries: HookTable::new("memory entries reader"),
       held_runs: HookTable::new("held run reader"),
       taste_hooks: HookTable::new("taste hooks"),

@@ -650,7 +650,7 @@ async fn send_reply(
   let mut early_picture_ids = None;
   if opens_dm {
     file_links::assert_operator_dm_links(text, &scan_context)?;
-    file_links::assert_linked_pages_read(features, session_id, text, &scan_context)?;
+    file_links::assert_linked_pages_read(features, session_id, text, &scan_context).await?;
     early_picture_ids = Some(pictures::upload(adapter, pictures).await?);
     let start = ReplyStart {
       session_id,
@@ -670,7 +670,7 @@ async fn send_reply(
   }
   let address = adapter.address_of(&reply_target.origin);
   assert_no_file_server_links(adapter.as_ref(), &address, text, Some(&scan_context)).await?;
-  file_links::assert_linked_pages_read(features, session_id, text, &scan_context)?;
+  file_links::assert_linked_pages_read(features, session_id, text, &scan_context).await?;
   steps.mark("links");
 
   let chat_events = load_chat_events(features, session_id).await?;

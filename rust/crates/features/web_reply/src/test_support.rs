@@ -496,6 +496,7 @@ impl Home {
     registry
       .install_package("tests.taste", register_taste_hooks)
       .expect("the taste hooks register");
+    registry.page_gate(|_, _, _| Ok(Vec::new())).expect("the page gate registers");
     registry
       .install_package("tests.memory_entries", register_memory_entries)
       .expect("the memory entries reader registers");

@@ -48,8 +48,8 @@ impl WrapArgs {
   }
 }
 
-/// The stdout line of one `artifact wrap` run.
-pub(super) fn run(args: &WrapArgs, argv: &[OsString]) -> Result<String, CliExit> {
+/// The page one `artifact wrap` run writes.
+pub(super) fn run(args: &WrapArgs, argv: &[OsString]) -> Result<PathBuf, CliExit> {
   let fragment_arg = PathBuf::from(&args.fragment);
   let fragment = resolve_path(&fragment_arg).map_err(|error| CliExit::error(error.to_string()))?;
   if !fragment.is_file() {
@@ -62,17 +62,8 @@ pub(super) fn run(args: &WrapArgs, argv: &[OsString]) -> Result<String, CliExit>
     .map_err(|error| CliExit::error(error.to_string()))?;
   let vendor = home.join("vendor").join("katex").join("katex.min.js");
   let node = [OsString::from("node")];
-  let written = wrap_fragment(
-    args.genre,
-    &fragment,
-    &output,
-    args.math_enabled(argv),
-    &vendor,
-    &repo_root,
-    &node,
-  )
-  .map_err(CliExit::error)?;
-  Ok(format!("wrote {}\n", written.display()))
+  wrap_fragment(args.genre, &fragment, &output, args.math_enabled(argv), &vendor, &repo_root, &node)
+    .map_err(CliExit::error)
 }
 
 fn wrap_fragment(

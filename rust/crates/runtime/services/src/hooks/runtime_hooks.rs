@@ -19,6 +19,7 @@ use crate::held_run_hooks::HeldRunsReader;
 use crate::host_row::{AttentionRow, Finding, HostLoginRow, LoginWait, RowState};
 use crate::lost_turn::LostTurn;
 use crate::memory_hooks::MemoryEntriesReader;
+use crate::page_gate::PageGateFn;
 use crate::runtime_services::RuntimeServices;
 use crate::sequence::SequenceController;
 use crate::session_news::SessionNews;
@@ -225,6 +226,8 @@ pub struct RuntimeHooks {
   pub(crate) auto_reply_status: HookTable<Arc<dyn AutoReplyStatus>>,
   /// The one fork-assertion runner of a page, which `features/artifacts` registers.
   pub(crate) fork_assertions: HookTable<ForkAssertionsFn>,
+  /// The one delivery gate of a page's markup and layout, which `features/artifacts` registers.
+  pub(crate) page_gate: HookTable<PageGateFn>,
   /// The one memory-entry reader, which `app/wiring` registers for the on-demand context engine.
   pub(crate) memory_entries: HookTable<Arc<dyn MemoryEntriesReader>>,
   /// The one held-run reader, which `runtime/tasks` registers for the pending-wake check.

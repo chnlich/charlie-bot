@@ -41,6 +41,7 @@ use tokio::runtime::{Builder, Runtime};
 use super::chart::{self, ChartArgs};
 use super::kept_read::{self, ProbeResult};
 use super::wrap::WrapArgs;
+use crate::page_layout;
 use crate::view_policy;
 use crate::{artifact_check, taste_gate};
 
@@ -55,11 +56,15 @@ struct ArtifactCli {
 enum ArtifactCommand {
   /// Run a genre's assertions and applicable read on a local file
   ///
+  /// Every genre's set holds `tag-structure` (tags pair up), `page-layout` (fits 1920 and 411 px) and `page-height`.
+  ///
   /// A check whose read is refused its record because its run has ended (a check run by a trigger job after the
   /// worker's turn ended) prints the report, keeps the read, and exits 1. Rerun the same check in the woken turn: it
   /// records the kept read without a cold read.
   Check(CheckArgs),
   /// Assemble a genre page from a content fragment
+  ///
+  /// Exits 1 when the written page fails `tag-structure` or `page-layout`; the page stays.
   ///
   /// Waiting genre: a page for a draft card holds the link that the draft command prints, with `class="draft-card"`,
   /// outside every fold. The card shows the message, its target and the send button, so the page repeats none of them.
@@ -133,7 +138,7 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
         std::process::exit(output.exit);
       }
     },
-    ArtifactCommand::Wrap(wrap_args) => run_wrap(&matches, &wrap_args, args),
+    ArtifactCommand::Wrap(wrap_args) => run_wrap(&matches, &wrap_args, args, host),
     ArtifactCommand::Chart(chart_args) => {
       print!("{}", chart::run(&chart_args)?);
       flush_stdout()
@@ -144,11 +149,19 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
 /// The `artifact wrap` verb's dispatch: the fragment it reads and the page it writes are durable files, so neither
 /// may sit on shared tmpfs scratch outside the profile home. Then the fragment is assembled and the written path
 /// printed.
-fn run_wrap(matches: &ArgMatches, args: &WrapArgs, argv: &[OsString]) -> Result<(), CliExit> {
+fn run_wrap(
+  matches: &ArgMatches,
+  args: &WrapArgs,
+  argv: &[OsString],
+  lazy_host: &LazyHost,
+) -> Result<(), CliExit> {
   let home = charliebot_home_or_exit()?;
   refuse_wrap_tmpfs(matches, home.as_path())?;
-  print!("{}", super::wrap::run(args, argv)?);
-  flush_stdout()
+  let written = super::wrap::run(args, argv)?;
+  println!("wrote {}", written.display());
+  flush_stdout()?;
+  let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  page_layout::refuse_broken_page(&written, &host.cfg.headless_chrome_bin)
 }
 
 /// The tmpfs refusal of `artifact wrap`: `fragment` and `output` are the wrap subcommand's two path arguments.

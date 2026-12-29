@@ -5,6 +5,7 @@
 use axum::http::StatusCode;
 use charliebot_compat::file_urls::{self, FileLink, FileLinkForm, ScanContext};
 use charliebot_services::FeatureContext;
+use charliebot_services::page_gate;
 use serde_json::Value;
 
 use crate::thread_base::{LinkAudience, ThreadAdapter, ThreadReplyError};
@@ -47,9 +48,10 @@ pub(super) fn assert_operator_dm_links(
   refuse_findings(&findings, &LinkAudience::OperatorAndBot)
 }
 
-/// Refuse the reply when a file-server link of `text` names a page that no cold read has read. It runs after the link
+/// Refuse the reply when a file-server link of `text` names a page that fails the page gate or that no cold read has
+/// read. It runs after the link
 /// check, so a file-server link that reaches it is in a place that only the operator and the bot read.
-pub(super) fn assert_linked_pages_read(
+pub(super) async fn assert_linked_pages_read(
   features: &FeatureContext,
   session_id: &str,
   text: &str,
@@ -57,6 +59,24 @@ pub(super) fn assert_linked_pages_read(
 ) -> Result<(), ThreadReplyError> {
   let findings =
     file_urls::scan_file_links(text, Some(scan_context)).map_err(ThreadReplyError::failure)?;
+  let pages = findings
+    .iter()
+    .filter(|finding| finding.form == FileLinkForm::Canonical)
+    .map(|finding| finding.path.clone().expect("a canonical link names a path"))
+    .collect::<Vec<_>>();
+  if !pages.is_empty() {
+    let gate = features.hooks.page_gate_runner().map_err(ThreadReplyError::failure)?;
+    let chrome_bin =
+      features.config.get().map_err(ThreadReplyError::failure)?.headless_chrome_bin.clone();
+    let broken =
+      tokio::task::spawn_blocking(move || page_gate::refusal(gate, &chrome_bin, true, &pages))
+        .await
+        .map_err(ThreadReplyError::failure)?
+        .map_err(ThreadReplyError::failure)?;
+    if let Some(reason) = broken {
+      return Err(ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, reason));
+    }
+  }
   let taste = features.hooks.taste_hooks().map_err(ThreadReplyError::failure)?;
   for finding in findings.iter().filter(|finding| finding.form == FileLinkForm::Canonical) {
     let page = finding.path.as_ref().expect("a canonical link names a path");

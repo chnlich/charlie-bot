@@ -579,6 +579,7 @@ impl Home {
     registry
       .install_package("features.taste", charliebot_taste::register)
       .expect("the taste package registers");
+    registry.page_gate(|_, _, _| Ok(Vec::new())).expect("the page gate registers");
     registry
       .install_package("src.runtime.backend_pool", backend_pool::register)
       .expect("the backend pool metadata slot registers");

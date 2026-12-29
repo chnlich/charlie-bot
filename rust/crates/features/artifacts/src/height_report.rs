@@ -1,6 +1,7 @@
 //! The page-height check. The probe loads a page at the probe width in headless Chrome and writes a marker with the
 //! page's height. The report reads the marker against the 2000 px soft target. A page over the target reports `ok` with
-//! its overage and its tallest open blocks, so no height blocks a share, a plan registration or a status set.
+//! its overage and its tallest open blocks, so no height blocks a share, a plan registration or a status set. The same
+//! page load then runs the layout probe of `layout_probe`, which adds its faults to the marker.
 
 use std::fs;
 use std::path::Path;
@@ -11,6 +12,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::headless_render::RendererSlot;
+use crate::layout_probe::{self, LayoutFault};
 
 /// The height a page should stay within, in CSS pixels. A taller page still passes, and the report names the overage.
 const PAGE_HEIGHT_TARGET: i32 = 2000;
@@ -19,8 +21,9 @@ const PAGE_PROBE_WIDTH_PX: usize = 1280;
 /// The number of open blocks the report names for a page over the target, tallest first.
 const TALLEST_BLOCK_COUNT: usize = 3;
 
-/// The probe page. It writes the `page-height` marker once the artifact loads: the plain height at or under the target,
-/// and otherwise a JSON report with the height and the tallest open top-level blocks. A block is open when no closed
+/// The probe page. It writes the `page-height` marker once the artifact loads: the plain height for a page at or under
+/// the target with no layout fault, and otherwise a JSON report with the height, the tallest open top-level blocks and
+/// the layout faults. A block is open when no closed
 /// `details` holds it. Its label is the nearest preceding `h2` number, when there is one, with its tag and first class.
 ///
 /// The script precedes the iframe, and the iframe's `onload` attribute binds the handler when the parser creates the
@@ -37,9 +40,12 @@ const PAGE_PROBE_TEMPLATE: &str = r##"<!doctype html>
     const height = doc.documentElement.scrollHeight;
     const marker = document.createElement('pre');
     marker.id = 'page-height';
-    marker.textContent = height > {target} ? JSON.stringify({height, top: tallestOpenBlocks(doc)}) : String(height);
+    const top = height > {target} ? tallestOpenBlocks(doc) : [];
+    const layout = layoutFaults(frame);
+    marker.textContent = height > {target} || layout.length ? JSON.stringify({height, top, layout}) : String(height);
     document.body.appendChild(marker);
   }
+{layout_probe}
   function tallestOpenBlocks(doc) {
     const heads = [...doc.querySelectorAll('h2')];
     const candidates = [...doc.querySelectorAll('main > *, section > *, .card, table, div.fork')]
@@ -72,6 +78,8 @@ const PAGE_PROBE_TEMPLATE: &str = r##"<!doctype html>
 struct HeightReport {
   height: i32,
   top: Vec<OpenBlock>,
+  #[serde(default)]
+  layout: Vec<LayoutFault>,
 }
 
 /// One open top-level block: its label and its height in CSS pixels.
@@ -105,6 +113,7 @@ pub(crate) fn measure(
 /// The probe page that loads the artifact at `artifact_uri`.
 fn probe_page(artifact_uri: &Url) -> String {
   PAGE_PROBE_TEMPLATE
+    .replace("{layout_probe}", &layout_probe::probe_script())
     .replace("{width}", &PAGE_PROBE_WIDTH_PX.to_string())
     .replace("{target}", &PAGE_HEIGHT_TARGET.to_string())
     .replace("{top}", &TALLEST_BLOCK_COUNT.to_string())
@@ -121,14 +130,22 @@ fn render_probe(
   Ok(renderer.render_marker(chrome_bin, probe_uri.as_str()))
 }
 
+/// What one page load measured.
+pub(crate) struct Measured {
+  height: i32,
+  top: Vec<OpenBlock>,
+  pub(crate) layout: Vec<LayoutFault>,
+}
+
 /// The outcome detail of the page-height check for a measurement. A height at or under the target reports the target.
 /// A height over it names the overage and the tallest open blocks, which the report omits when the probe found none.
-/// A page that could not be measured, or whose marker does not parse, reports why.
-pub(crate) fn detail(measured: Result<String, String>) -> String {
-  let (height, top) = match measured.and_then(|raw| parse_marker(&raw)) {
-    Ok(parsed) => parsed,
+/// A page that could not be measured reports why.
+pub(crate) fn detail(measured: &Result<Measured, String>) -> String {
+  let Measured { height, top, .. } = match measured {
+    Ok(measured) => measured,
     Err(message) => return format!("not measured: {message}"),
   };
+  let height = *height;
   if height <= PAGE_HEIGHT_TARGET {
     return format!("{height} px (target {PAGE_HEIGHT_TARGET})");
   }
@@ -147,17 +164,19 @@ pub(crate) fn detail(measured: Result<String, String>) -> String {
   format!("{overage} (tallest open: {tallest})")
 }
 
-/// The height and its open blocks from a marker: the JSON report when the marker starts with `{`, else the plain height.
-fn parse_marker(raw: &str) -> Result<(i32, Vec<OpenBlock>), String> {
+/// The measurement in a marker: the JSON report when the marker starts with `{`, else the plain height. The error is
+/// the renderer's, or says why the marker does not parse.
+pub(crate) fn parse_marker(marker: Result<String, String>) -> Result<Measured, String> {
+  let raw = marker?;
   if raw.starts_with('{') {
-    let report: HeightReport = serde_json::from_str(raw)
+    let report: HeightReport = serde_json::from_str(&raw)
       .map_err(|error| format!("the page-height report is not valid JSON: {error}"))?;
-    return Ok((report.height, report.top));
+    return Ok(Measured { height: report.height, top: report.top, layout: report.layout });
   }
   let height = raw
     .parse::<i32>()
     .map_err(|error| format!("the page-height marker is not a pixel count: {error}"))?;
-  Ok((height, Vec::new()))
+  Ok(Measured { height, top: Vec::new(), layout: Vec::new() })
 }
 
 #[cfg(test)]
@@ -168,10 +187,14 @@ mod tests {
 
   use super::*;
 
+  fn detail_of(marker: Result<String, String>) -> String {
+    detail(&parse_marker(marker))
+  }
+
   #[test]
   fn a_height_at_or_under_the_target_reports_the_target() {
-    assert_eq!(detail(Ok("2000".to_owned())), "2000 px (target 2000)");
-    assert_eq!(detail(Ok("1967".to_owned())), "1967 px (target 2000)");
+    assert_eq!(detail_of(Ok("2000".to_owned())), "2000 px (target 2000)");
+    assert_eq!(detail_of(Ok("1967".to_owned())), "1967 px (target 2000)");
   }
 
   #[test]
@@ -181,7 +204,7 @@ mod tests {
       r#"{"label":"2 · table","px":640},{"label":"3 · p","px":120}]}"#
     );
     assert_eq!(
-      detail(Ok(report.to_owned())),
+      detail_of(Ok(report.to_owned())),
       concat!(
         "2600 px: 600 px over the 2000 px soft target; fold secondary material if open blocks remain ",
         "(tallest open: 5 · div.fork 812 px, 2 · table 640 px, 3 · p 120 px)"
@@ -193,18 +216,18 @@ mod tests {
   fn a_plain_height_over_the_target_omits_the_tallest_open_blocks() {
     let overage =
       "2600 px: 600 px over the 2000 px soft target; fold secondary material if open blocks remain";
-    assert_eq!(detail(Ok("2600".to_owned())), overage);
-    assert_eq!(detail(Ok(r#"{"height":2600,"top":[]}"#.to_owned())), overage);
+    assert_eq!(detail_of(Ok("2600".to_owned())), overage);
+    assert_eq!(detail_of(Ok(r#"{"height":2600,"top":[]}"#.to_owned())), overage);
   }
 
   #[test]
   fn a_failed_measurement_or_an_unreadable_marker_reports_why_it_is_not_measured() {
     assert_eq!(
-      detail(Err("headless renderer timed out".to_owned())),
+      detail_of(Err("headless renderer timed out".to_owned())),
       "not measured: headless renderer timed out"
     );
     assert!(
-      detail(Ok("tall".to_owned()))
+      detail_of(Ok("tall".to_owned()))
         .starts_with("not measured: the page-height marker is not a pixel count")
     );
   }

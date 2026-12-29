@@ -27,7 +27,7 @@ use crate::reply_holds;
 use crate::reply_locked::{self, LockedOutcome};
 use crate::reply_rounds::{self, Round};
 use crate::reply_shared::WebReplyError;
-use crate::taste_delivery::unchecked_taste_reason;
+use crate::taste_delivery::{broken_page_reason, unchecked_taste_reason};
 
 #[cfg(test)]
 pub async fn post_web_reply(
@@ -112,6 +112,11 @@ async fn post_phases(
   {
     let reason = format!("{}{reason}", reply_holds::BOUNDARY_REFUSAL);
     tracing::info!(session = %session_id, reason = %reason, "web_reply_taste_refused");
+    return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, reason));
+  }
+  if let Some(reason) = broken_page_reason(features, text).await? {
+    let reason = format!("{}{reason}", reply_holds::BOUNDARY_REFUSAL);
+    tracing::info!(session = %session_id, reason = %reason, "web_reply_page_refused");
     return Err(WebReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, reason));
   }
   let mut wording = reply_holds::wording_of(features, text)?;

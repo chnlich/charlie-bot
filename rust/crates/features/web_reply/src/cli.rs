@@ -1,12 +1,12 @@
 //! The `web` verbs: record a web reply, print the For-you layer, and set, confirm or
 //! show the session status.
 //!
-//! `status set` runs the fork assertions of each unread item's linked page, and refuses an unread item whose `text`
+//! `status set` runs the fork assertions and the page gate on each unread item's linked page, and refuses an unread item whose `text`
 //! or `context` reads as optional or as proceeding by default. It then cold-reads a changed Now line and each unread
 //! Waiting on you item, then cold-reads the kept items and the Remaining list against the turn's record before it
 //! stores anything. The Now read also quotes each report claim in the Now line, and the claim is checked against this
 //! session's report sources (`now_claim`). Each probe goes to the light backends in pool rotation, and each answer is
-//! recorded with one `cold-read-check` event named by its registry row. When a page fails its fork assertions, an item
+//! recorded with one `cold-read-check` event named by its registry row. When a page fails them, an item
 //! reads as optional, Now has findings, a report claim has no source, or any item, kept list or Remaining list was
 //! read, the status is not stored: the verb exits 3 so the caller revises and runs it again.
 
@@ -530,22 +530,24 @@ fn waiting_page_links(text: &str) -> Result<Vec<PathBuf>, CliExit> {
 }
 
 /// The gate before the cold reads: every unread item's host-served page runs the fork assertions of its genre, taken
-/// from the page's file-name prefix. A failing page stops the command before any item is read.
+/// from the page's file-name prefix, and the page gate. A failing page stops the command before any item is read.
 fn gate_fork_assertions(host: &CliHost, unread: &[Value]) -> Result<(), CliExit> {
   let run = host.registry.fork_assertions_runner().map_err(anyhow_exit)?;
+  let gate = host.registry.page_gate_runner().map_err(anyhow_exit)?;
   for item in unread {
     let Some(path) =
       file_urls::host_file(item.get("link").and_then(Value::as_str)).map_err(CliExit::error)?
     else {
       continue;
     };
-    let Some(failures) = run(&path, &host.cfg.charliebot_home).map_err(anyhow_exit)? else {
+    let Some(mut failures) = run(&path, &host.cfg.charliebot_home).map_err(anyhow_exit)? else {
       continue;
     };
+    failures.extend(gate(&path, &host.cfg.headless_chrome_bin, false).map_err(anyhow_exit)?);
     if failures.is_empty() {
       continue;
     }
-    println!("page {} fails its fork assertions:", path.display());
+    println!("page {} fails its assertions:", path.display());
     for (name, detail) in failures {
       println!("FAIL {name}: {detail}");
     }

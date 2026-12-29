@@ -19,6 +19,7 @@ use charliebot_core::proc_status;
 use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr;
+use charliebot_services::page_gate;
 use charliebot_store::metadata::TaskProfile;
 use clap::{CommandFactory, FromArgMatches, Parser};
 use serde::Deserialize;
@@ -120,6 +121,14 @@ fn check_artifact(
     .check_shorthand_page(&page, &host.cfg.charliebot_home)
     .map_err(|error| CliExit::error(format!("{error:#}")))?;
   if let Some(reason) = gloss {
+    return Err(CliExit::error(reason));
+  }
+  let gate =
+    host.registry.page_gate_runner().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let broken =
+    page_gate::refusal(gate, &host.cfg.headless_chrome_bin, false, std::slice::from_ref(&page))
+      .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  if let Some(reason) = broken {
     return Err(CliExit::error(reason));
   }
   let home = &host.cfg.charliebot_home;

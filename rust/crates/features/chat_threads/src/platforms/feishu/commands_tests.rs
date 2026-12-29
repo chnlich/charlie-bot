@@ -1,4 +1,5 @@
 use super::*;
+use crate::channel_service::ReplyBot;
 use crate::platforms::feishu::adapter::composite_id;
 use crate::platforms::feishu::test_support::{Answer, Home, Recorded, Stub, serve};
 use crate::thread_entry::ThreadDetail;

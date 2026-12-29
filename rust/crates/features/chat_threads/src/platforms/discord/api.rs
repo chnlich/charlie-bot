@@ -4,14 +4,11 @@
 
 use std::sync::Arc;
 
-use crate::channel_service::{self, CheckBody, reply_response};
+use crate::channel_service::{CheckBody, check_reply, post_reply, reply_response};
 use axum::Router;
 use axum::extract::State;
-use axum::http::HeaderMap;
 use axum::response::Response;
-use charliebot_cli_common::channel_verb::{
-  READ_LIMIT_DEFAULT, READ_LIMIT_MAX, READ_LIMIT_MIN, ReplyBody,
-};
+use charliebot_cli_common::channel_verb::{READ_LIMIT_DEFAULT, READ_LIMIT_MAX, READ_LIMIT_MIN};
 use charliebot_compat::extract::{ValidatedJson, between_non_null};
 use charliebot_compat::routing::post_only;
 use charliebot_session_api::Handles;
@@ -48,8 +45,8 @@ pub fn routes(handles: &Arc<Handles>) -> Router {
 /// The route table with the REST base `base_url`. The tests point it at a loopback fake.
 pub fn routes_at(handles: &Arc<Handles>, base_url: &str) -> Router {
   Router::new()
-    .route(REPLY_PATH, post_only(post_reply))
-    .route(REPLY_CHECK_PATH, post_only(check_reply))
+    .route(REPLY_PATH, post_only(post_reply::<Bot>))
+    .route(REPLY_CHECK_PATH, post_only(check_reply::<Bot>))
     .route(READ_PATH, post_only(post_read))
     .route(CHECK_PATH, post_only(post_check))
     .with_state(Bot::new(Arc::clone(handles), base_url))
@@ -58,62 +55,6 @@ pub fn routes_at(handles: &Arc<Handles>, base_url: &str) -> Router {
 /// Whether a path is one of the Discord routes, whatever the method (the trailing-slash redirect asks this).
 pub fn matches(path: &str) -> bool {
   matches!(path, REPLY_PATH | REPLY_CHECK_PATH | READ_PATH | CHECK_PATH)
-}
-
-async fn check_reply(
-  State(bot): State<Bot>,
-  headers: HeaderMap,
-  ValidatedJson(body): ValidatedJson<ReplyBody>,
-) -> Response {
-  let features = Arc::clone(&bot.handles.features);
-  let adapter = bot.adapter();
-  let handles = Arc::clone(&bot.handles);
-  channel_service::check_reply_response(
-    &features,
-    &headers,
-    body,
-    "discord reply",
-    move |session_id, text, thread, request_id| async move {
-      crate::thread_entry::check_reply_to_thread(
-        &adapter,
-        &handles,
-        &session_id,
-        &text,
-        thread.as_deref(),
-        request_id.as_deref(),
-      )
-      .await
-    },
-  )
-  .await
-}
-
-/// `POST /api/internal/discord/reply`: checks the thread is fresh, then posts the text to it.
-async fn post_reply(
-  State(bot): State<Bot>,
-  headers: HeaderMap,
-  ValidatedJson(body): ValidatedJson<ReplyBody>,
-) -> Response {
-  let features = Arc::clone(&bot.handles.features);
-  channel_service::post_reply_response(
-    &features,
-    &headers,
-    body,
-    "discord reply",
-    move |session_id, text, thread, request_id, run_started_at, agent_session| async move {
-      bot
-        .post_reply_with_caller_context(
-          &session_id,
-          &text,
-          thread.as_deref(),
-          request_id.as_deref(),
-          run_started_at.as_deref(),
-          agent_session.as_deref(),
-        )
-        .await
-    },
-  )
-  .await
 }
 
 /// `POST /api/internal/discord/read`: the session's own thread, or the channel the link names.

@@ -13,6 +13,7 @@ use charliebot_services::{FeatureContext, service_names};
 use charliebot_store::metadata::SessionMetadata;
 use futures_util::future::BoxFuture;
 
+use crate::channel_service::ReplyBot;
 use crate::driver::ChannelDriver;
 #[cfg(test)]
 use crate::driver::OriginFixture;

@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use crate::channel_service::ReplyBot;
 use crate::listener::own_post;
 use crate::listener::sender_role::{BOT_NAME, SenderRole};
 use crate::summon::{self, FEISHU_NAMESPACE, namespaced_uuid};
@@ -601,43 +602,21 @@ fn message_type_of(item: &Value) -> anyhow::Result<&str> {
   item.get("msg_type").and_then(Value::as_str).context("a message has no msg_type")
 }
 
-impl Bot {
-  /// The adapter the wrappers hand the shared core.
-  pub(crate) fn adapter(&self) -> Arc<dyn ThreadAdapter> {
-    Arc::new(FeishuThreadAdapter::new(self.clone()))
+impl ReplyBot for Bot {
+  const VERB: &'static str = "feishu reply";
+
+  fn handles(&self) -> &Arc<Handles> {
+    &self.handles
   }
 
-  /// The `post_reply` entry point: it posts `text` into the session's Feishu thread and returns the readback the CLI
-  /// prints.
-  pub async fn post_reply_with_caller_context(
-    &self,
-    session_id: &str,
-    text: &str,
-    thread: Option<&str>,
-    request_id: Option<&str>,
-    run_started_at: Option<&str>,
-    agent_session: Option<&str>,
-  ) -> Result<Value, ThreadReplyError> {
-    let readback = thread_entry::post_reply_to_thread(
-      &self.adapter(),
-      &self.handles,
-      session_id,
-      text,
-      thread,
-      request_id,
-      run_started_at,
-      &[],
-      agent_session,
-    )
-    .await?;
-    self.record_thread_id(session_id, thread).await?;
-    Ok(readback)
+  fn adapter(&self) -> Arc<dyn ThreadAdapter> {
+    Arc::new(FeishuThreadAdapter::new(self.clone()))
   }
 
   /// The recording of the thread id on the session's origin once the thread exists. The first reply creates the thread,
   /// and the origin carries no thread id until then. A reply to a different listener thread leaves the stored origin
   /// as it is.
-  async fn record_thread_id(
+  async fn after_reply(
     &self,
     session_id: &str,
     reply_thread: Option<&str>,

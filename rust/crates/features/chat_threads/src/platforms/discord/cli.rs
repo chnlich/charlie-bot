@@ -77,27 +77,19 @@ struct ReadArgs {
 pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
   let cli: DiscordCli = cli_args::parse("charliebot discord", args);
   match cli.command {
-    DiscordCommand::Reply(args) => reply(&args, host),
+    DiscordCommand::Reply(args) => thread_reply_cli::post_thread_reply(
+      host,
+      REPLY_CHECK_PATH,
+      REPLY_PATH,
+      &args.reply,
+      args.thread.as_deref(),
+    ),
     DiscordCommand::Read(args) => read(&args),
     DiscordCommand::Listen(args) => {
       listen::listen(NAME, &args.link, args.move_place, args.session.as_deref())
     }
     DiscordCommand::Check => check(),
   }
-}
-
-fn reply(args: &DiscordReplyArgs, host: &LazyHost) -> Result<(), CliExit> {
-  let extra =
-    args.thread.as_ref().map(|thread| Map::from_iter([(THREAD.to_string(), json!(thread))]));
-  thread_reply_cli::post_reply(
-    host,
-    REPLY_CHECK_PATH,
-    REPLY_PATH,
-    args.reply.session.as_deref(),
-    &args.reply.file,
-    extra.clone(),
-    extra,
-  )
 }
 
 fn read(args: &ReadArgs) -> Result<(), CliExit> {

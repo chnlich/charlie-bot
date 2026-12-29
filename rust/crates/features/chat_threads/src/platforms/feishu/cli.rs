@@ -135,7 +135,13 @@ struct ExchangeCodeArgs {
 pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
   let cli: FeishuCli = cli_args::parse("charliebot feishu", args);
   match cli.command {
-    FeishuCommand::Reply(args) => reply(&args, host),
+    FeishuCommand::Reply(args) => thread_reply_cli::post_thread_reply(
+      host,
+      REPLY_CHECK_PATH,
+      REPLY_PATH,
+      &args.reply,
+      args.thread.as_deref(),
+    ),
     FeishuCommand::Read(args) => read(&args),
     FeishuCommand::Listen(args) => {
       listen::listen(NAME, &args.link, args.move_place, args.session.as_deref())
@@ -160,20 +166,6 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
       user_token::exchange_code(&home_dir, &args.code, &Endpoints::production())
     }
   }
-}
-
-fn reply(args: &FeishuReplyArgs, host: &LazyHost) -> Result<(), CliExit> {
-  let extra =
-    args.thread.as_ref().map(|thread| Map::from_iter([(THREAD.to_string(), json!(thread))]));
-  thread_reply_cli::post_reply(
-    host,
-    REPLY_CHECK_PATH,
-    REPLY_PATH,
-    args.reply.session.as_deref(),
-    &args.reply.file,
-    extra.clone(),
-    extra,
-  )
 }
 
 fn read(args: &ReadArgs) -> Result<(), CliExit> {

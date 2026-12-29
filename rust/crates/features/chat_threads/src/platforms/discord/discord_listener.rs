@@ -4,6 +4,7 @@
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use crate::channel_service::ReplyBot;
 use crate::listener::catch_up_retry::CatchUpRetry;
 use crate::listener::own_post;
 use crate::listener::sender_role::SenderRole;
@@ -111,38 +112,21 @@ impl Bot {
     Ok(self.handles.features.config.get()?)
   }
 
-  /// The adapter the wrappers hand the shared core.
-  pub(crate) fn adapter(&self) -> Arc<dyn ThreadAdapter> {
-    Arc::new(DiscordThreadAdapter::new(self.clone()))
-  }
-
   /// The readback the CLI prints from posting `text` to the session's Discord thread (`post_reply`).
   pub async fn post_reply(&self, session_id: &str, text: &str) -> Result<Value, ThreadReplyError> {
     self.post_reply_with_caller_context(session_id, text, None, None, None, None).await
   }
+}
 
-  /// A reply posted bound to the verified caller's run request.
-  pub async fn post_reply_with_caller_context(
-    &self,
-    session_id: &str,
-    text: &str,
-    thread: Option<&str>,
-    request_id: Option<&str>,
-    run_started_at: Option<&str>,
-    agent_session: Option<&str>,
-  ) -> Result<Value, ThreadReplyError> {
-    thread_entry::post_reply_to_thread(
-      &self.adapter(),
-      &self.handles,
-      session_id,
-      text,
-      thread,
-      request_id,
-      run_started_at,
-      &[],
-      agent_session,
-    )
-    .await
+impl ReplyBot for Bot {
+  const VERB: &'static str = "discord reply";
+
+  fn handles(&self) -> &Arc<Handles> {
+    &self.handles
+  }
+
+  fn adapter(&self) -> Arc<dyn ThreadAdapter> {
+    Arc::new(DiscordThreadAdapter::new(self.clone()))
   }
 }
 

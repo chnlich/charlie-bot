@@ -8,10 +8,15 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use charliebot_services::FeatureContext;
 use charliebot_session_api::Handles;
+use charliebot_store::CompactValue;
 use serde_json::{Value, json};
 
-use crate::thread_entry::{ThreadAdapter, ThreadReplyError, ack_messages};
+use crate::listener::reply_list;
+use crate::thread_base::ThreadPlatform;
+use crate::thread_entry::{self, ThreadAdapter, ThreadReplyError, ThreadSession, ack_messages};
+use crate::thread_message::ThreadMessage;
 
 /// The reply field that counts the unread messages the window leaves out.
 pub const MORE_UNREAD: &str = "more_unread";
@@ -42,6 +47,85 @@ pub const UNREAD: &str = "unread";
 
 /// The reply field that marks the message a pending summon answers.
 pub const SUMMON: &str = "summon";
+
+/// The session's pending summons' mention ids on `platform`; `read_mention` reads the platform's mention value as its id.
+pub(crate) async fn pending_summon_ids(
+  platform: &ThreadPlatform,
+  features: &FeatureContext,
+  session_id: &str,
+  read_mention: impl Fn(&CompactValue) -> anyhow::Result<String>,
+) -> Result<HashSet<String>, ThreadReplyError> {
+  let events = thread_entry::load_chat_events(features, session_id).await?;
+  thread_entry::pending_summon_mention_ids(
+    platform,
+    &features.store,
+    session_id,
+    &events,
+    read_mention,
+  )
+  .map_err(ThreadReplyError::failure)
+}
+
+/// What a read of the session's own thread answers from.
+pub(crate) struct OwnThread<'a, M> {
+  pub session: &'a ThreadSession,
+  /// The thread's messages, oldest first.
+  pub messages: &'a [M],
+  /// `messages` in the shape the unread rule judges.
+  pub judged: &'a [ThreadMessage],
+  /// The message that rides first, outside the window's count.
+  pub lead: Option<&'a M>,
+  /// The session's read point before the ack.
+  pub read_point: Option<&'a str>,
+  pub limit: usize,
+}
+
+/// The readback of the session's own thread: the window's views with its unread messages acked, the read point and the
+/// unread count left out. `view` builds the platform's view from a message, its unread flag and its summon flag.
+pub(crate) async fn read_own_window<A, M>(
+  adapter: &Arc<A>,
+  handles: &Arc<Handles>,
+  read: OwnThread<'_, M>,
+  pending: impl Future<Output = Result<HashSet<String>, ThreadReplyError>>,
+  message_id: impl Fn(&M) -> &str,
+  view: impl Fn(&M, bool, bool) -> Value,
+) -> Result<Value, ThreadReplyError>
+where
+  A: ThreadAdapter + 'static,
+{
+  let OwnThread { session, messages, judged, lead, read_point, limit } = read;
+  let platform = adapter.platform();
+  let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
+  let unread_ids =
+    reply_list::read_unread_ids(&dyn_adapter, handles, &session.meta, &session.origin, judged)
+      .await?;
+  let pending = pending.await?;
+  let thread = (platform.listener.thread_of)(&session.origin).ok_or_else(|| {
+    ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.display_name))
+  })?;
+  let window = read_window(
+    adapter,
+    handles,
+    &session.meta.id,
+    &thread,
+    ThreadRead { messages, unread_ids: &unread_ids, pending: &pending, read_point, limit },
+    &message_id,
+  )
+  .await?;
+  let mut views = Vec::new();
+  if let Some(lead) = lead {
+    views.push(view(lead, false, pending.contains(message_id(lead))));
+  }
+  views.extend(messages[window.first..window.last].iter().map(|message| {
+    let id = message_id(message);
+    view(message, unread_ids.contains(id), pending.contains(id))
+  }));
+  Ok(json!({
+    (MESSAGES): views,
+    (platform.read_point_key()): window.read_point,
+    (MORE_UNREAD): window.more_unread,
+  }))
+}
 
 /// The thread listing a read answers from, and the state that picks its window.
 pub struct ThreadRead<'a, M> {

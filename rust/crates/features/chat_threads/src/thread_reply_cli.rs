@@ -3,6 +3,7 @@
 use std::io::Write;
 
 use charliebot_agents::cli_host::LazyHost;
+use charliebot_cli_common::channel_verb::{ReplyArgs, THREAD};
 use charliebot_cli_common::client;
 use charliebot_cli_common::exit::{CliExit, HELD_EXIT_CODE, charliebot_home_or_exit};
 use charliebot_cli_common::fields::{SESSION_ID, TEXT};
@@ -31,6 +32,27 @@ struct ReplySubmission<'a> {
   text: &'a str,
   check_extra: Option<&'a Map<String, Value>>,
   post_extra: Option<&'a Map<String, Value>>,
+}
+
+/// The `reply` verb of a channel whose reply names at most the thread it answers: `--thread` goes to the check and to the
+/// post.
+pub(crate) fn post_thread_reply(
+  host: &LazyHost,
+  check_endpoint: &str,
+  post_endpoint: &str,
+  reply: &ReplyArgs,
+  thread: Option<&str>,
+) -> Result<(), CliExit> {
+  let extra = thread.map(|thread| Map::from_iter([(THREAD.to_string(), json!(thread))]));
+  post_reply(
+    host,
+    check_endpoint,
+    post_endpoint,
+    reply.session.as_deref(),
+    &reply.file,
+    extra.clone(),
+    extra,
+  )
 }
 
 /// The common command path for Feishu, Slack and Discord thread replies.

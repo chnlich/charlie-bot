@@ -253,39 +253,12 @@ impl SlackClient {
     channel: &str,
     oldest: &str,
   ) -> Result<Vec<Value>> {
-    let mut messages = Vec::new();
-    let mut cursor = None;
-    loop {
-      let mut url = Url::parse(&format!("{}{CONVERSATIONS_HISTORY}", self.api_base))?;
-      {
-        let mut query = url.query_pairs_mut();
-        query
-          .append_pair(CHANNEL, channel)
-          .append_pair("oldest", oldest)
-          .append_pair("limit", "200");
-        if let Some(cursor) = cursor.as_deref() {
-          query.append_pair("cursor", cursor);
-        }
-      }
-      let response = self.request_url(Method::GET, url.as_str(), &self.bot_token).send().await?;
-      let payload = checked_payload(response, CONVERSATIONS_HISTORY).await?;
-      messages.extend(
-        payload
-          .get("messages")
-          .and_then(Value::as_array)
-          .context(format!("{CONVERSATIONS_HISTORY} response has no messages list"))?
-          .iter()
-          .cloned(),
-      );
-      cursor = payload
-        .pointer("/response_metadata/next_cursor")
-        .and_then(Value::as_str)
-        .filter(|cursor| !cursor.is_empty())
-        .map(str::to_string);
-      if cursor.is_none() {
-        return Ok(messages);
-      }
-    }
+    self
+      .message_pages(
+        CONVERSATIONS_HISTORY,
+        &[(CHANNEL, channel), ("oldest", oldest), ("limit", "200")],
+      )
+      .await
   }
 
   /// One thread's messages, in Slack order.
@@ -294,28 +267,39 @@ impl SlackClient {
     channel: &str,
     thread_ts: &str,
   ) -> Result<Vec<Value>> {
+    self
+      .message_pages(
+        CONVERSATIONS_REPLIES,
+        &[
+          (CHANNEL, channel),
+          ("ts", thread_ts),
+          ("include_all_metadata", "true"),
+          ("limit", "100"),
+        ],
+      )
+      .await
+  }
+
+  /// Every `messages` entry of the `method` read, page by page in cursor order.
+  async fn message_pages(&self, method: &str, params: &[(&str, &str)]) -> Result<Vec<Value>> {
     let mut messages = Vec::new();
     let mut cursor = None;
     loop {
-      let mut url = Url::parse(&format!("{}{CONVERSATIONS_REPLIES}", self.api_base))?;
+      let mut url = Url::parse(&format!("{}{method}", self.api_base))?;
       {
         let mut query = url.query_pairs_mut();
-        query
-          .append_pair(CHANNEL, channel)
-          .append_pair("ts", thread_ts)
-          .append_pair("include_all_metadata", "true")
-          .append_pair("limit", "100");
+        query.extend_pairs(params);
         if let Some(cursor) = cursor.as_deref() {
           query.append_pair("cursor", cursor);
         }
       }
       let response = self.request_url(Method::GET, url.as_str(), &self.bot_token).send().await?;
-      let payload = checked_payload(response, CONVERSATIONS_REPLIES).await?;
+      let payload = checked_payload(response, method).await?;
       messages.extend(
         payload
           .get("messages")
           .and_then(Value::as_array)
-          .context(format!("{CONVERSATIONS_REPLIES} response has no messages list"))?
+          .context(format!("{method} response has no messages list"))?
           .iter()
           .cloned(),
       );

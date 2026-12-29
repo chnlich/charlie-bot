@@ -1,16 +1,19 @@
 //! The shared service of the chat channels: the `Service` lifecycle over the entrypoint tasks (one gateway listener
-//! task plus the boot backfill task), and the answer a refused thread entry gets on the internal routes. A channel's
-//! crate keeps its configuration gate and route paths. The lifecycle, the task bookkeeping and the answer shape live
-//! here.
+//! task plus the boot backfill task), the reply routes, and the answer a refused thread entry gets on the internal
+//! routes. A channel's crate keeps its configuration gate and route paths. The lifecycle, the task bookkeeping, the
+//! reply routes and the answer shape live here.
 
 use std::future::Future;
 use std::marker::PhantomData;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use charliebot_cli_common::channel_verb::ReplyBody;
+use charliebot_compat::extract::ValidatedJson;
 use charliebot_compat::responses;
+use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
 use charliebot_services::service_task::cancel_and_wait;
 use charliebot_services::{FeatureContext, Late, caller};
@@ -22,7 +25,7 @@ use tokio::task::JoinHandle;
 
 use crate::backfill::run_backfill;
 use crate::driver::ChannelDriver;
-use crate::thread_entry::{ThreadDetail, ThreadReplyError, spawn_logged};
+use crate::thread_entry::{self, ThreadAdapter, ThreadDetail, ThreadReplyError, spawn_logged};
 
 /// One chat channel's entrypoint tasks: the gateway listener and the boot backfill.
 ///
@@ -132,57 +135,120 @@ pub fn reply_response(result: Result<Value, ThreadReplyError>) -> Response {
   }
 }
 
-/// The answer of a channel's reply route: takes the validated [`ReplyBody`], resolves the caller's
-/// reply context under `verb`, calls `post` with `(session_id, text, thread, request_id, run_started_at,
-/// agent_session)` (the last is the calling agent's own session, None for another caller), and answers through
-/// [`reply_response`]. The Discord and Feishu reply routes share this request flow and answer shape, so the handler
-/// body lives here.
-pub async fn post_reply_response<F, Fut>(
+/// The caller of a channel's reply route, the request id it answers and when its run started, resolved under `verb`.
+#[allow(clippy::result_large_err)]
+pub(crate) fn reply_caller(
   features: &FeatureContext,
   headers: &HeaderMap,
-  ReplyBody { session_id, text, thread }: ReplyBody,
   verb: &str,
-  post: F,
-) -> Response
-where
-  F: FnOnce(String, String, Option<String>, Option<String>, Option<String>, Option<String>) -> Fut,
-  Fut: Future<Output = Result<Value, ThreadReplyError>>,
-{
-  let identity = match caller::resolve_caller(headers, features) {
-    Ok(identity) => identity,
-    Err(response) => return response,
-  };
+  session_id: &str,
+  text: &str,
+) -> Result<(CallerIdentity, Option<String>, Option<String>), Response> {
+  let identity = caller::resolve_caller(headers, features)?;
   let (request_id, run_started_at) =
-    match identity.reply_context(&features.store, verb, &session_id, &text) {
-      Ok(context) => context,
-      Err(response) => return response,
-    };
-  let agent_session = identity.session_id().map(str::to_string);
-  reply_response(post(session_id, text, thread, request_id, run_started_at, agent_session).await)
+    identity.reply_context(&features.store, verb, session_id, text)?;
+  Ok((identity, request_id, run_started_at))
 }
 
-/// The answer of a reply's read check: resolve the same caller context as the post route, then ask whether a current-turn
+/// What one channel supplies to the reply routes, [`check_reply`] and [`post_reply`].
+pub trait ReplyBot: Clone + Send + Sync + 'static {
+  /// The CLI verb the caller's reply context is resolved under.
+  const VERB: &'static str;
+
+  fn handles(&self) -> &Arc<Handles>;
+
+  /// A fresh adapter for one request.
+  fn adapter(&self) -> Arc<dyn ThreadAdapter>;
+
+  /// What the channel records after a reply to `thread` is posted.
+  fn after_reply(
+    &self,
+    _session_id: &str,
+    _thread: Option<&str>,
+  ) -> impl Future<Output = Result<(), ThreadReplyError>> + Send {
+    async { Ok(()) }
+  }
+
+  /// Post `text` into the session's thread, bound to the verified caller's run request, and return the readback the CLI
+  /// prints. `agent_session` is the calling agent's own session, None for another caller.
+  fn post_reply_with_caller_context(
+    &self,
+    session_id: &str,
+    text: &str,
+    thread: Option<&str>,
+    request_id: Option<&str>,
+    run_started_at: Option<&str>,
+    agent_session: Option<&str>,
+  ) -> impl Future<Output = Result<Value, ThreadReplyError>> + Send {
+    async move {
+      let readback = thread_entry::post_reply_to_thread(
+        &self.adapter(),
+        self.handles(),
+        session_id,
+        text,
+        thread,
+        request_id,
+        run_started_at,
+        &[],
+        agent_session,
+      )
+      .await?;
+      self.after_reply(session_id, thread).await?;
+      Ok(readback)
+    }
+  }
+}
+
+/// A channel's reply route: checks the thread is fresh, then posts the text to it.
+pub(crate) async fn post_reply<B: ReplyBot>(
+  State(bot): State<B>,
+  headers: HeaderMap,
+  ValidatedJson(ReplyBody { session_id, text, thread }): ValidatedJson<ReplyBody>,
+) -> Response {
+  let features = &bot.handles().features;
+  let (identity, request_id, run_started_at) =
+    match reply_caller(features, &headers, B::VERB, &session_id, &text) {
+      Ok(caller) => caller,
+      Err(response) => return response,
+    };
+  reply_response(
+    bot
+      .post_reply_with_caller_context(
+        &session_id,
+        &text,
+        thread.as_deref(),
+        request_id.as_deref(),
+        run_started_at.as_deref(),
+        identity.session_id(),
+      )
+      .await,
+  )
+}
+
+/// A channel's reply read check: resolves the same caller context as the post route, then asks whether a current-turn
 /// read is required before the reply is sent.
-pub async fn check_reply_response<F, Fut>(
-  features: &FeatureContext,
-  headers: &HeaderMap,
-  ReplyBody { session_id, text, thread }: ReplyBody,
-  verb: &str,
-  check: F,
-) -> Response
-where
-  F: FnOnce(String, String, Option<String>, Option<String>) -> Fut,
-  Fut: Future<Output = Result<Value, ThreadReplyError>>,
-{
-  let identity = match caller::resolve_caller(headers, features) {
-    Ok(identity) => identity,
-    Err(response) => return response,
-  };
-  let (request_id, _) = match identity.reply_context(&features.store, verb, &session_id, &text) {
-    Ok(context) => context,
-    Err(response) => return response,
-  };
-  reply_response(check(session_id, text, thread, request_id).await)
+pub(crate) async fn check_reply<B: ReplyBot>(
+  State(bot): State<B>,
+  headers: HeaderMap,
+  ValidatedJson(ReplyBody { session_id, text, thread }): ValidatedJson<ReplyBody>,
+) -> Response {
+  let handles = bot.handles();
+  let (_, request_id, _) =
+    match reply_caller(&handles.features, &headers, B::VERB, &session_id, &text) {
+      Ok(caller) => caller,
+      Err(response) => return response,
+    };
+  reply_response(
+    thread_entry::check_reply_to_thread(
+      &bot.adapter(),
+      handles,
+      &session_id,
+      &text,
+      thread.as_deref(),
+      request_id.as_deref(),
+    )
+    .await,
+  )
 }
 
 /// The check route's request model: the request carries no fields. The Discord and Feishu routes mount the same check

@@ -8,6 +8,7 @@ use indexmap::IndexMap;
 use serde_json::{Value, json};
 
 use crate::channel_harness::ChannelHome;
+use crate::channel_service::ReplyBot;
 use crate::listener::operator_dm_scenarios::{
   DmFixture, Posted, Sender, launch, operator_dm_scenarios, send, started,
 };

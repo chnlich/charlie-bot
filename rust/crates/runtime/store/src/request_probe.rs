@@ -2,7 +2,7 @@
 //!
 //! [`collect`] arms a record on the calling thread and returns it with the work's result. The sites that wait or
 //! compute add to it through [`Lap`] and [`note`], which do nothing on a thread with no armed record. Work another
-//! thread does for the request is not recorded.
+//! thread does for the request is not recorded, except the metadata reads of a session list check.
 
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
@@ -56,7 +56,8 @@ pub struct RequestProbe {
   pub metas_assembly: Option<Duration>,
   /// Listing the sessions directory.
   pub metas_dir_list: Option<Duration>,
-  /// Stat calls on metadata files.
+  /// Stat calls on metadata files. This and the two fields below are sums over the threads of a session list check,
+  /// so they can exceed the wall time around them.
   pub metas_stat: Option<Duration>,
   /// Reading metadata files.
   pub metas_read: Option<Duration>,
@@ -123,12 +124,27 @@ thread_local! {
   static ACTIVE: RefCell<Option<RequestProbe>> = const { RefCell::new(None) };
 }
 
-/// Run `work` with a record armed on this thread. A `work` that panics leaves the record armed until the thread's
-/// next `collect` replaces it.
+/// Run `work` with a fresh record armed on this thread, then re-arm the record it held before. A `work` that panics
+/// leaves the fresh record armed until the thread's next `collect` replaces it.
 pub fn collect<T>(work: impl FnOnce() -> T) -> (T, RequestProbe) {
-  ACTIVE.set(Some(RequestProbe::default()));
+  let outer = ACTIVE.replace(Some(RequestProbe::default()));
   let result = work();
-  (result, ACTIVE.take().unwrap_or_default())
+  (result, ACTIVE.replace(outer).unwrap_or_default())
+}
+
+impl RequestProbe {
+  /// Add the metadata stat, read and cache lock wait times that `part` recorded.
+  pub(crate) fn add_metadata_reads(&mut self, part: &RequestProbe) {
+    for (own, added) in [
+      (&mut self.metas_stat, part.metas_stat),
+      (&mut self.metas_read, part.metas_read),
+      (&mut self.metas_cache_lock_wait, part.metas_cache_lock_wait),
+    ] {
+      if let Some(added) = added {
+        *own.get_or_insert_default() += added;
+      }
+    }
+  }
 }
 
 /// Whether this thread holds an armed record.

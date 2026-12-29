@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use charliebot_core::io_ledger;
 use charliebot_core::logging::STORE_LOG_TARGET;
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
+use charliebot_core::parallel_walk;
 
 use crate::listing_corpus_state::{
   CHECK_INTERVAL, CachedMetadata, CheckFlight, Listed, METADATA_CACHE_TTL, claim,
@@ -32,6 +33,11 @@ use crate::{Store, StoreError, StoreResult};
 
 /// A check that runs at least this long logs its phases at info level.
 const SLOW_CHECK: Duration = Duration::from_secs(1);
+
+/// Whether a check takes the cache entry as it is, with no look at the disk: an archived or a young one.
+fn answers(entry: &CachedMetadata) -> bool {
+  entry.value.status == SessionStatus::Archived || entry.at.elapsed() < METADATA_CACHE_TTL
+}
 
 impl Store {
   /// Apply a write of `session_id` to the metadata cache and the known names as one step, so a running check cannot
@@ -130,9 +136,9 @@ impl Store {
           target: STORE_LOG_TARGET,
           total_ms = took.as_millis(),
           dir_list_ms = millis(probe.metas_dir_list),
-          stat_ms = millis(probe.metas_stat),
-          read_ms = millis(probe.metas_read),
-          cache_lock_wait_ms = millis(probe.metas_cache_lock_wait),
+          stat_sum_ms = millis(probe.metas_stat),
+          read_sum_ms = millis(probe.metas_read),
+          cache_lock_wait_sum_ms = millis(probe.metas_cache_lock_wait),
           "session_list_check"
         )
       };
@@ -176,10 +182,7 @@ impl Store {
         hook();
       }
     }
-    let mut changed = false;
-    for session_id in listed.iter() {
-      changed |= self.revalidate_listed(session_id);
-    }
+    let mut changed = self.revalidate_due(&listed);
     let mut names: BTreeSet<Arc<str>> =
       listed.iter().map(|name| Arc::from(name.as_str())).collect();
     let mut state = self.listing_corpus.lock();
@@ -246,18 +249,32 @@ impl Store {
     Ok(names)
   }
 
-  /// Bring one listed session's cache entry up to date and report whether the list changed. An archived entry and a
-  /// young one stay as they are. An entry written while this reads keeps the written value.
+  /// [`Store::revalidate_listed`] for each listed session whose cache entry does not answer by itself, side by side
+  /// when enough are due ([`parallel_walk`]), and report whether the list changed. The threads' stat, read and lock
+  /// wait times are added to this thread's probe record.
+  fn revalidate_due(&self, listed: &[String]) -> bool {
+    let due: Vec<&String> = listed
+      .iter()
+      .filter(|id| !self.timed_metadata_cache().get(id.as_str()).is_some_and(answers))
+      .collect();
+    let walked = parallel_walk::map(&due, |session_id| {
+      request_probe::collect(|| self.revalidate_listed(session_id))
+    });
+    let mut changed = false;
+    for (moved, probe) in walked {
+      changed |= moved;
+      request_probe::note(|own| own.add_metadata_reads(&probe));
+    }
+    changed
+  }
+
+  /// Bring one listed session's cache entry up to date and report whether the list changed. An entry that answers by
+  /// itself ([`answers`]) stays as it is. An entry written while this reads keeps the written value.
   fn revalidate_listed(&self, session_id: &str) -> bool {
     let held = {
       let cache = self.timed_metadata_cache();
       match cache.get(session_id) {
-        Some(entry)
-          if entry.value.status == SessionStatus::Archived
-            || entry.at.elapsed() < METADATA_CACHE_TTL =>
-        {
-          return false;
-        }
+        Some(entry) if answers(entry) => return false,
         entry => entry.map(|entry| (Arc::clone(&entry.identity), entry.signature)),
       }
     };

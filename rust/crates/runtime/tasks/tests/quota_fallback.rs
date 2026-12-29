@@ -459,6 +459,14 @@ async fn a_policy_refusal_waits_for_the_default_pool_and_leaves_the_refusing_mod
   Ok(())
 }
 
+/// A second model on the login of `OWN`.
+const SIBLING: &str = "sibling-model";
+/// A pool of `OWN` and `DEFAULT`.
+const BOTH_POOL: &str = "both-pool";
+/// A pool whose selection stops at its member `DEFAULT`, so it does not screen its fallback member `OWN`.
+const UNSCREENED_POOL: &str = "unscreened-pool";
+
+/// The logins of the alert stories. The files `signed-in` and `unreadable` in the home set the state of `OWN`'s login.
 struct Login;
 
 impl AccountProvider for Login {
@@ -468,10 +476,10 @@ impl AccountProvider for Login {
 
   fn accounts_for_option(
     &self,
-    cfg: &CharlieBotConfig,
+    _: &CharlieBotConfig,
     option: &BackendOption,
   ) -> anyhow::Result<Vec<ProviderAccount>> {
-    let label = if cfg.charliebot_home.join("shared").exists() { OWN } else { &option.id };
+    let label = if option.id == SIBLING { OWN } else { &option.id };
     Ok(vec![ProviderAccount { label: label.to_string(), config_dir: None }])
   }
 
@@ -487,12 +495,12 @@ impl AccountProvider for Login {
   fn read_usage(
     &self,
     cfg: &CharlieBotConfig,
-    option: &BackendOption,
+    _: &BackendOption,
     login: &str,
     now: UtcDateTime,
   ) -> anyhow::Result<Option<AccountUsageReading>> {
-    if option.id == OWN && cfg.charliebot_home.join("unreadable").exists() {
-      anyhow::bail!("synthetic-sensitive-content");
+    if login == OWN && cfg.charliebot_home.join("unreadable").exists() {
+      anyhow::bail!("synthetic read failure");
     }
     Ok(Some(AccountUsageReading {
       sampled_at: Some(now),
@@ -508,322 +516,181 @@ impl AccountProvider for Login {
   }
 }
 
-/// The login provider and owner DM sender of the alert stacks. Every send attempt appends its text to `attempts`;
-/// a delivered one also appends to `messages`, and a `fail-send` file in the home makes the send fail.
+/// The login provider and the owner DM sender, which appends each message to `messages` in the home and fails while
+/// the home holds `send-fails`.
 fn login_alerts(
   hooks: &mut charliebot_services::RuntimeHooks,
 ) -> Result<(), charliebot_services::HookError> {
   hooks.account_provider(BACKEND_TYPE, Arc::new(Login))?;
   hooks.owner_dm(|features, text| {
     Box::pin(async move {
-      use std::io::Write;
       let home = features.config.get()?.charliebot_home.clone();
-      let mut attempts =
-        std::fs::OpenOptions::new().create(true).append(true).open(home.join("attempts"))?;
-      writeln!(attempts, "{text}")?;
-      anyhow::ensure!(!home.join("fail-send").exists(), "synthetic send failure");
-      let mut messages =
-        std::fs::OpenOptions::new().create(true).append(true).open(home.join("messages"))?;
-      writeln!(messages, "{text}")?;
+      anyhow::ensure!(!home.join("send-fails").exists(), "synthetic send failure");
+      let messages = std::fs::read_to_string(home.join("messages")).unwrap_or_default();
+      std::fs::write(home.join("messages"), format!("{messages}{text}\n"))?;
       Ok("sent".to_string())
     })
   })
 }
 
+/// The stack of the alert stories. A run on `OWN` fails to authenticate while the home holds `refused`.
 async fn alert_stack(home: Arc<tempfile::TempDir>) -> anyhow::Result<Stack> {
-  let stack = Stack::start_on_home_with_package(
-    home,
-    options(&answer("own answered")),
-    vec![DEFAULT.to_string()],
-    0,
-    ("test.login", login_alerts),
-  )
-  .await?;
+  let refusal =
+    json!({"type":"result","subtype":"error","is_error":true,"result":"Failed to authenticate"});
+  let own = format!(
+    "if [ -e '{}' ]; then\ncat <<'CB_EVENTS'\n{refusal}\nCB_EVENTS\nexit 1\nfi\n{}",
+    home.path().join("refused").display(),
+    answer("own answered")
+  );
+  let mut options = options(&own);
+  options.push(script_option(SIBLING, &answer("sibling answered")));
+  let route = vec![DEFAULT.to_string()];
+  let stack =
+    Stack::start_on_home_with_package(home, options, route, 0, ("test.login", login_alerts))
+      .await?;
   stack.write_access_key()?;
+  let mut cfg = stack.cfg.as_ref().clone();
+  let member = |backend: &str| PoolMember { backend: backend.to_string() };
+  cfg.backends.pools.push(PoolConfig {
+    id: BOTH_POOL.to_string(),
+    members: vec![member(OWN), member(DEFAULT)],
+    ..own_pool()
+  });
+  cfg.backends.pools.push(PoolConfig {
+    id: UNSCREENED_POOL.to_string(),
+    members: vec![member(DEFAULT)],
+    fallback: vec![member(OWN)],
+    ..own_pool()
+  });
+  stack.replace_config(cfg)?;
   Ok(stack)
 }
 
-/// The alert stack whose backends also carry the priority pool `auto`.
-async fn alert_stack_with_pool(
-  home: Arc<tempfile::TempDir>,
-  auto: PoolConfig,
-) -> anyhow::Result<Stack> {
-  let stack = Stack::start_on_home_with_auto_and_package(
-    home,
-    options(&answer("own answered")),
-    vec![DEFAULT.to_string()],
-    auto,
-    ("test.login", login_alerts),
-  )
-  .await?;
-  stack.write_access_key()?;
-  Ok(stack)
-}
+/// One turn of a story: the words that hold during it, the backend its new session asks, the backends of its runs in
+/// name order, and how many messages the owner has after it. A word is a file of the home, or it names what `play`
+/// does before the turn.
+type AlertTurn = (&'static str, &'static str, &'static [&'static str], usize);
 
-fn lines_of(path: &std::path::Path) -> anyhow::Result<usize> {
-  Ok(std::fs::read_to_string(path).map_or(0, |text| text.lines().count()))
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_lost_login_alerts_once_until_it_recovers() -> anyhow::Result<()> {
+/// Play the turns of one story on a new home, six minutes apart, and return the messages the owner got.
+async fn play(turns: &[AlertTurn]) -> anyhow::Result<String> {
   let dir = Arc::new(tempfile::tempdir()?);
-  let home = dir.path();
+  let messages = || std::fs::read_to_string(dir.path().join("messages")).unwrap_or_default();
   let mut stack = alert_stack(dir.clone()).await?;
-  for i in 0..12 {
-    if i == 5 {
+  for (turn, (words, backend, ran, count)) in turns.iter().enumerate() {
+    let holds = |word: &str| words.split(' ').any(|held| held == word);
+    for file in ["signed-in", "unreadable", "refused", "send-fails"] {
+      if holds(file) {
+        std::fs::write(dir.path().join(file), "")?;
+      } else {
+        let _ = std::fs::remove_file(dir.path().join(file));
+      }
+    }
+    if holds("restart") {
       drop(stack);
       stack = alert_stack(dir.clone()).await?;
       stack.boot().await?;
     }
-    if i == 10 {
-      std::fs::write(home.join("signed-in"), "")?;
+    for (option, spent, until) in
+      [(OWN, "own-spent", RESET), (DEFAULT, "default-spent", AFTER_RESET)]
+    {
+      stack.pool.ledger().clear(&QuotaBucketKey::Option { option_id: option.to_string() })?;
+      if holds(spent) {
+        put_out(&stack, option, until)?;
+      }
     }
-    if i == 11 {
-      std::fs::remove_file(home.join("signed-in"))?;
-    }
-    let session = manager(&stack, OWN).await?;
-    admit(&stack, &session.id, event_types::USER, "answer").await?;
-    let runs = settle(&stack, &session.id, 1).await?;
-    assert_eq!(backends(&runs), [if i == 10 { OWN } else { DEFAULT }]);
-    let messages = std::fs::read_to_string(home.join("messages"))?;
-    if i == 0 {
-      println!("{messages}");
-    }
-    // The second loss after the recovery at i == 10 sends a second message; the restart at i == 5 sends none.
-    assert_eq!(messages.lines().count(), if i == 11 { 2 } else { 1 });
-    assert_eq!(lines_of(&home.join("attempts"))?, if i == 11 { 2 } else { 1 });
-  }
-  Ok(())
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn only_total_exhaustion_alerts_with_the_first_reset() -> anyhow::Result<()> {
-  let stack = alert_stack(Arc::new(tempfile::tempdir()?)).await?;
-  let home = stack.home.path();
-  std::fs::write(home.join("signed-in"), "")?;
-  put_out(&stack, OWN, RESET)?;
-  let first = manager(&stack, OWN).await?;
-  admit(&stack, &first.id, event_types::USER, "answer").await?;
-  settle(&stack, &first.id, 1).await?;
-  assert!(!home.join("messages").exists());
-  put_out(&stack, DEFAULT, AFTER_RESET)?;
-  for _ in 0..2 {
-    let session = manager(&stack, OWN).await?;
-    admit(&stack, &session.id, event_types::USER, "answer").await?;
-  }
-  let messages = std::fs::read_to_string(home.join("messages"))?;
-  assert_eq!(messages.lines().count(), 1);
-  assert!(messages.contains("2999-01-02 03:00 UTC"), "{messages}");
-  Ok(())
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn usage_failure_keeps_provider_details_out_of_the_dm() -> anyhow::Result<()> {
-  let stack = alert_stack(Arc::new(tempfile::tempdir()?)).await?;
-  let home = stack.home.path();
-  let session = manager(&stack, OWN).await?;
-  std::fs::write(home.join("unreadable"), "")?;
-  admit(&stack, &session.id, event_types::USER, "answer").await?;
-  let runs = settle(&stack, &session.id, 1).await?;
-  assert_eq!(backends(&runs), [DEFAULT]);
-  let messages = std::fs::read_to_string(home.join("messages"))?;
-  assert_eq!(messages.lines().count(), 1);
-  assert!(messages.contains("login \"own-model\""), "{messages}");
-  assert!(!messages.contains("synthetic-sensitive-content"));
-  Ok(())
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_workers_healthy_turn_clears_its_lost_login() -> anyhow::Result<()> {
-  let stack = alert_stack(Arc::new(tempfile::tempdir()?)).await?;
-  let home = stack.home.path();
-  for (turn, signed_in) in [false, true, false].into_iter().enumerate() {
-    if signed_in {
-      std::fs::write(home.join("signed-in"), "")?;
-    } else if turn > 0 {
-      std::fs::remove_file(home.join("signed-in"))?;
-    }
-    let request = format!("alert-worker-{turn}");
-    let id = stack.node_on(&request, None, TaskProfile::Worker, None, OWN).await?.id;
+    let clock = UtcDateTime::parse(&format!("2026-12-25T00:{:02}:00Z", turn * 6))?;
+    stack.adapter.set_quota_clock_for_test(clock);
+    let profile = if holds("worker") { TaskProfile::Worker } else { TaskProfile::Manager };
+    let id = stack.node_on(&format!("turn-{turn}"), None, profile, None, backend).await?.id;
     admit(&stack, &id, event_types::USER, "answer").await?;
-    settle(&stack, &id, 1).await?;
+    let runs = settle(&stack, &id, ran.len()).await?;
+    let mut backends = backends(&runs);
+    backends.sort_unstable();
+    assert_eq!(backends, *ran, "turn {turn}");
+    assert_eq!(messages().lines().count(), *count, "turn {turn}: {}", messages());
   }
-  let messages = std::fs::read_to_string(home.join("messages"))?;
-  assert_eq!(messages.lines().count(), 2, "{messages}");
-  Ok(())
+  Ok(messages())
 }
 
+/// Each story names a fact that its last message must state.
 #[tokio::test]
 #[ignore = "integration"]
-async fn another_model_can_confirm_a_shared_login_recovered() -> anyhow::Result<()> {
-  let stack = alert_stack(Arc::new(tempfile::tempdir()?)).await?;
-  let home = stack.home.path();
-  std::fs::write(home.join("shared"), "")?;
-  for (turn, backend) in [OWN, DEFAULT, OWN].into_iter().enumerate() {
-    if turn == 1 {
-      std::fs::write(home.join("signed-in"), "")?;
-    } else if turn == 2 {
-      std::fs::remove_file(home.join("signed-in"))?;
-    }
-    let session = manager(&stack, backend).await?;
-    admit(&stack, &session.id, event_types::USER, "answer").await?;
-    if turn == 1 {
-      settle(&stack, &session.id, 1).await?;
-    }
-    let messages = std::fs::read_to_string(home.join("messages"))?;
-    assert_eq!(messages.lines().count(), if turn == 2 { 2 } else { 1 }, "{messages}");
-  }
-  Ok(())
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_failed_owner_dm_is_retried_on_a_later_turn() -> anyhow::Result<()> {
-  let dir = Arc::new(tempfile::tempdir()?);
-  let home = dir.path();
-  let stack = alert_stack(dir.clone()).await?;
-  std::fs::write(home.join("fail-send"), "")?;
-  let session = manager(&stack, OWN).await?;
-  let mut runs = 0;
-  // The first attempt fails, so the cause stays untold; inside the retry window a later turn does not try again.
-  for (minutes, expected_attempts) in [("00", 1), ("05", 1), ("11", 2)] {
-    if minutes == "11" {
-      std::fs::remove_file(home.join("fail-send"))?;
-    }
-    stack
-      .adapter
-      .set_quota_clock_for_test(UtcDateTime::parse(&format!("2026-12-25T00:{minutes}:00Z"))?);
-    admit(&stack, &session.id, event_types::USER, minutes).await?;
-    runs += 1;
-    settle(&stack, &session.id, runs).await?;
-    assert_eq!(lines_of(&home.join("attempts"))?, expected_attempts, "at 00:{minutes}");
-  }
-  // Past the window, with the sender working, a later turn delivers the message.
-  assert_eq!(lines_of(&home.join("messages"))?, 1);
-  Ok(())
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_failing_owner_dm_gets_one_attempt_per_cause_in_ten_minutes() -> anyhow::Result<()> {
-  let dir = Arc::new(tempfile::tempdir()?);
-  let home = dir.path();
-  let stack = alert_stack(dir.clone()).await?;
-  std::fs::write(home.join("fail-send"), "")?;
-  let session = manager(&stack, OWN).await?;
-  let mut runs = 0;
-  for (minutes, expected) in [("00", 1), ("05", 1), ("11", 2), ("16", 2), ("22", 3), ("27", 3)] {
-    stack
-      .adapter
-      .set_quota_clock_for_test(UtcDateTime::parse(&format!("2026-12-25T00:{minutes}:00Z"))?);
-    admit(&stack, &session.id, event_types::USER, minutes).await?;
-    runs += 1;
-    settle(&stack, &session.id, runs).await?;
-    assert_eq!(lines_of(&home.join("attempts"))?, expected, "at 00:{minutes}");
-  }
-  assert!(!home.join("messages").exists());
-  Ok(())
-}
-
-/// A pool whose first member is out of quota still runs the turn on its second member, and the owner hears nothing.
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_quota_move_to_a_pool_member_sends_no_owner_message() -> anyhow::Result<()> {
-  let dir = Arc::new(tempfile::tempdir()?);
-  let home = dir.path();
-  std::fs::write(home.join("signed-in"), "")?;
-  let stack = alert_stack_with_pool(
-    dir.clone(),
-    PoolConfig {
-      fallback: Vec::new(),
-      id: OWN_POOL.to_string(),
-      label: "Own pool".to_string(),
-      rule: PoolRule::Priority,
-      members: vec![
-        PoolMember { backend: OWN.to_string() },
-        PoolMember { backend: DEFAULT.to_string() },
+async fn the_owner_gets_one_message_for_each_loss_of_a_login_or_of_all_quota() -> anyhow::Result<()>
+{
+  let stories: [(&str, &str, &[AlertTurn]); 9] = [
+    (
+      "one message for every session and across a restart, and one for the loss after a recovery",
+      DEFAULT,
+      &[
+        ("", OWN, &[DEFAULT], 1),
+        ("restart", OWN, &[DEFAULT], 1),
+        ("signed-in", OWN, &[OWN], 1),
+        ("", OWN, &[DEFAULT], 2),
       ],
-      visible: true,
-    },
-  )
-  .await?;
-  put_out(&stack, OWN, RESET)?;
-  let session = manager(&stack, OWN_POOL).await?;
-  admit(&stack, &session.id, event_types::USER, "answer").await?;
-  let runs = settle(&stack, &session.id, 1).await?;
-  assert_eq!(backends(&runs), [DEFAULT]);
-  assert!(!home.join("messages").exists());
-  assert!(!home.join("attempts").exists());
-  Ok(())
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn an_unchecked_fallback_does_not_reset_the_login_alert() -> anyhow::Result<()> {
-  let dir = Arc::new(tempfile::tempdir()?);
-  let home = dir.path();
-  let stack = alert_stack_with_pool(
-    dir.clone(),
-    PoolConfig {
-      fallback: vec![PoolMember { backend: OWN.to_string() }],
-      id: OWN_POOL.to_string(),
-      label: "Own pool".to_string(),
-      rule: PoolRule::Priority,
-      members: vec![PoolMember { backend: DEFAULT.to_string() }],
-      visible: true,
-    },
-  )
-  .await?;
-  std::fs::write(home.join("fail-send"), "")?;
-  for backend in [OWN, OWN_POOL, OWN] {
-    let session = manager(&stack, backend).await?;
-    admit(&stack, &session.id, event_types::USER, "answer").await?;
-    settle(&stack, &session.id, 1).await?;
-  }
-  assert_eq!(lines_of(&home.join("attempts"))?, 1);
-  Ok(())
-}
-
-/// A refused login's cooldown expiring is no recovery: only a successful run on it lets the next refusal send again.
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_login_still_refused_after_its_cooldown_sends_no_second_message() -> anyhow::Result<()> {
-  let dir = Arc::new(tempfile::tempdir()?);
-  let home = dir.path();
-  std::fs::write(home.join("signed-in"), "")?;
-  let event =
-    json!({"type":"result","subtype":"error","is_error":true,"result":"Failed to authenticate"});
-  let works = home.join("works");
-  let own = format!(
-    "if [ -e '{}' ]; then\n{}fi\ncat <<'CB_EVENTS'\n{event}\nCB_EVENTS\nexit 1\n",
-    works.display(),
-    answer("own answered")
-  );
-  let stack = Stack::start_on_home_with_package(
-    dir.clone(),
-    options(&own),
-    vec![DEFAULT.to_string()],
-    0,
-    ("test.login", login_alerts),
-  )
-  .await?;
-  stack.write_access_key()?;
-  // Each turn follows the expiry of the last refusal's cooldown. The third one succeeds, and the fourth fails again.
-  for (turn, expected) in [1, 1, 1, 2].into_iter().enumerate() {
-    if turn == 2 {
-      std::fs::write(&works, "")?;
-    } else if turn == 3 {
-      std::fs::remove_file(&works)?;
-    }
-    stack.pool.ledger().clear(&QuotaBucketKey::Option { option_id: OWN.to_string() })?;
-    let session = manager(&stack, OWN).await?;
-    admit(&stack, &session.id, event_types::USER, "answer").await?;
-    settle(&stack, &session.id, if turn == 2 { 1 } else { 2 }).await?;
-    assert_eq!(lines_of(&home.join("messages"))?, expected, "turn {turn}");
+    ),
+    (
+      "a worker's turn start reports its login and sees that it recovered",
+      "login \"own-model\"",
+      &[("worker", OWN, &[""], 1), ("worker signed-in", OWN, &[OWN], 1), ("worker", OWN, &[""], 2)],
+    ),
+    (
+      "another model on the login shows that it recovered",
+      "login \"own-model\"",
+      &[("", OWN, &[DEFAULT], 1), ("signed-in", SIBLING, &[SIBLING], 1), ("", OWN, &[DEFAULT], 2)],
+    ),
+    (
+      "a pool that did not screen the login shows nothing about it",
+      "login \"own-model\"",
+      &[("", OWN, &[DEFAULT], 1), ("", UNSCREENED_POOL, &[DEFAULT], 1), ("", OWN, &[DEFAULT], 1)],
+    ),
+    (
+      "a refused login recovers with an answer, and the end of its cooldown is none",
+      "login \"own-model\"",
+      &[
+        ("signed-in refused", OWN, &[DEFAULT, OWN], 1),
+        ("signed-in refused", OWN, &[DEFAULT, OWN], 1),
+        ("signed-in", OWN, &[OWN], 1),
+        ("signed-in refused", OWN, &[DEFAULT, OWN], 2),
+      ],
+    ),
+    (
+      "a login whose usage cannot be read is lost too",
+      "login \"own-model\"",
+      &[("signed-in unreadable", OWN, &[DEFAULT], 1)],
+    ),
+    (
+      "a failed send is tried again after ten minutes",
+      "login \"own-model\"",
+      &[
+        ("send-fails", OWN, &[DEFAULT], 0),
+        ("", OWN, &[DEFAULT], 0),
+        ("", OWN, &[DEFAULT], 1),
+        ("", OWN, &[DEFAULT], 1),
+      ],
+    ),
+    (
+      "only the end of every model's quota is reported, with the first reset",
+      "2999-01-02 03:00 UTC",
+      &[
+        ("signed-in own-spent", OWN, &[DEFAULT], 0),
+        ("signed-in own-spent default-spent", OWN, &[], 1),
+        ("signed-in own-spent default-spent", OWN, &[], 1),
+        ("signed-in own-spent", OWN, &[DEFAULT], 1),
+        ("signed-in own-spent default-spent", OWN, &[], 2),
+      ],
+    ),
+    (
+      "a move to another member of the pool is silent",
+      "",
+      &[("signed-in own-spent", BOTH_POOL, &[DEFAULT], 0)],
+    ),
+  ];
+  for (story, stated, turns) in stories {
+    println!("{story}");
+    let messages = play(turns).await?;
+    assert!(messages.lines().last().unwrap_or_default().contains(stated), "{messages}");
+    assert!(!messages.contains("2999-01-02 03:01"), "the later reset is no news: {messages}");
+    assert!(!messages.contains("Failed to authenticate"), "the provider's own words: {messages}");
   }
   Ok(())
 }

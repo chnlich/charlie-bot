@@ -47,11 +47,7 @@ pub fn register_with_host(registry: &mut RuntimeHooks, host: CliHost) -> Result<
       usage_resolver: None,
       usage: Usage::None,
     },
-  )?;
-  registry.legacy_keys(&[
-    ("credentials: gemini_api_key", "gemini.api_key"),
-    ("credentials: gemini_model", "gemini.model"),
-  ])
+  )
 }
 
 #[cfg(test)]

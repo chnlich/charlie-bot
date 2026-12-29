@@ -23,7 +23,7 @@ pub struct DiscordConfig {
 }
 
 pub fn section() -> ConfigSection {
-  ConfigSection { key: NAME, legacy_keys: &[], parse: parse_section, dump: dump_section }
+  ConfigSection { key: NAME, parse: parse_section, dump: dump_section }
 }
 
 /// The bot token in the `discord` section of `credentials.yaml`, or `None` when the file leaves it unset.

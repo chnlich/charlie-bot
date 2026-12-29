@@ -29,7 +29,6 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   )?;
   registry.config_section(ConfigSection {
     key: "publish",
-    legacy_keys: &[("publish_dir", "publish.dir"), ("public_base_url", "publish.public_base_url")],
     parse: cli::publish::raw_section,
     dump: cli::publish::dump_section,
   })?;

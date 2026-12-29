@@ -2,7 +2,7 @@ use std::path::Path;
 
 use super::error::ConfigError;
 
-pub(super) const SERVER_PORT_KEY: &str = "server.port";
+const SERVER_PORT_KEY: &str = "server.port";
 
 /// Replace the existing server port line before a release helper starts the server.
 pub fn update_server_port(path: &Path, port: u16) -> Result<(), ConfigError> {

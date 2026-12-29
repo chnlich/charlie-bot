@@ -115,21 +115,15 @@ receiver is `RuntimeHooks`, and every method returns `Result<(), HookError>` unl
 
 ### Config sections
 
-- Rust: `config_section(section: ConfigSection)`, where `ConfigSection { key, legacy_keys, parse, dump }`,
+- Rust: `config_section(section: ConfigSection)`, where `ConfigSection { key, parse, dump }`,
   `parse: fn(&serde_yaml::Value) -> Result<SectionValue, String>` and
   `dump: fn(&SectionValue) -> Result<serde_json::Value, String>`. The parsed value is read with
   `CharlieBotConfig::section::<T>(key)`, which panics on an unregistered key or a type mismatch. An absent section
   parses from an empty mapping, and a parse failure fails the config load.
 - A section whose model serde reads whole declares `impl SectionModel for T { const KEY: &'static str = ...; }` and
-  builds with `ConfigSection::of::<T>(legacy_keys)`, which parses from the model's YAML and dumps the model as JSON. A
+  builds with `ConfigSection::of::<T>(&[])`, which parses from the model's YAML and dumps the model as JSON. A
   section that inspects its raw YAML first declares its own `parse`.
 - Example: `registry.config_section(ConfigSection::of::<FeishuConfig>(&[]))?;`
-
-### Legacy config keys
-
-- Rust: `legacy_keys(&[(&'static str, &'static str)])`. A key that moved reports its new location and fails the load.
-  A `credentials: ` prefix names a path in `credentials.yaml`.
-- Example: `registry.legacy_keys(&[("credentials: gemini_api_key", "gemini.api_key")])?;`
 
 ### Backend option models
 

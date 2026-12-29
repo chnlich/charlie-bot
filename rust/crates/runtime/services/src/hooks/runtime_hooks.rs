@@ -146,9 +146,6 @@ pub struct RuntimeHooks {
   pub(crate) config_checks: HookTable<CheckFn>,
   pub(crate) config_notices: HookTable<ConfigNoticeFn>,
   pub(crate) config_sections: HookTable<ConfigSection>,
-  /// Every retired top-level key that packages registered, keyed by the retired name: the keys of
-  /// registered sections and the keys registered on their own.
-  pub(crate) config_legacy_keys: HookTable<&'static str>,
   pub(crate) diff_roots: HookTable<DiffRootFn>,
   pub(crate) template_globals: HookTable<TemplateGlobalRegistration>,
   pub(crate) home_cards: Vec<HomeCard>,
@@ -313,7 +310,6 @@ impl RuntimeHooks {
   pub fn config_schema(&self) -> ConfigSchema {
     ConfigSchema {
       sections: self.config_sections.values().copied().collect(),
-      legacy_keys: self.config_legacy_keys.pairs().map(|(old, new)| (old, *new)).collect(),
       backend_types: self
         .backend_types
         .values()
@@ -432,21 +428,9 @@ impl RuntimeHooks {
     Ok(())
   }
 
-  /// The registration of a config section's parser and its legacy keys (`config_registry.register_config_section`).
+  /// The registration of a config section's parser (`config_registry.register_config_section`).
   pub fn config_section(&mut self, section: ConfigSection) -> Result<(), HookError> {
-    self.config_sections.insert(section.key, section)?;
-    self.legacy_keys(section.legacy_keys)
-  }
-
-  /// The registration of retired top-level keys that no section owns (`config_registry.register_legacy_keys`).
-  pub fn legacy_keys(
-    &mut self,
-    legacy_keys: &[(&'static str, &'static str)],
-  ) -> Result<(), HookError> {
-    for &(old, new) in legacy_keys {
-      self.config_legacy_keys.insert(old, new)?;
-    }
-    Ok(())
+    self.config_sections.insert(section.key, section)
   }
 
   /// The registration of a backend type's `backends.options[]` field schema: its type-specific fields in declaration

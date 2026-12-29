@@ -72,7 +72,6 @@ impl RuntimeHooks {
       config_notices: HookTable::new("config notice"),
       config_checks: HookTable::new("config check"),
       config_sections: HookTable::new("config section"),
-      config_legacy_keys: HookTable::new("legacy config key"),
       diff_roots: HookTable::new("diff root"),
       template_globals: HookTable::new("template global"),
       home_cards: Vec::new(),

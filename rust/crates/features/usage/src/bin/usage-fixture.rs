@@ -164,7 +164,6 @@ fn fill_ledger(path: &Path) -> anyhow::Result<()> {
 fn capture(home: &Path, ledger_path: &Path) -> anyhow::Result<Value> {
   let schema = ConfigSchema {
     sections: Vec::new(),
-    legacy_keys: Vec::new(),
     backend_types: vec![
       backend_types::CHARLIE_CODE,
       backend_types::CODEX,

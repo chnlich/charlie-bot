@@ -4,16 +4,13 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use charliebot_core::config::{CODE_SERVER_BIN_PATH, ConfigSection, SectionModel};
+use charliebot_core::config::{ConfigSection, SectionModel};
 use charliebot_core::int_text;
 use charliebot_core::paths;
 use charliebot_core::repo_root::CONFIGS_DIR_NAME;
 use charliebot_core::text_repr;
 use serde::{Deserialize, Serialize};
 use serde_yaml::Value;
-
-const LEGACY_KEYS: &[(&str, &str)] =
-  &[("code_server_bin", CODE_SERVER_BIN_PATH), ("code_server_config", "code_server.config")];
 
 /// The `code_server:` section of the config file.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -45,7 +42,7 @@ impl SectionModel for CodeServerConfig {
 }
 
 pub(crate) fn section() -> ConfigSection {
-  ConfigSection::of::<CodeServerConfig>(LEGACY_KEYS)
+  ConfigSection::of::<CodeServerConfig>(&[])
 }
 
 /// `code_server_config_path`: `config` with `~` expanded, as given when absolute, else under the repository.

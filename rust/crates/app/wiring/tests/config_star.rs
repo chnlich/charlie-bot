@@ -218,8 +218,7 @@ fn a_broken_config_star_is_refused_with_the_place_of_the_fault() {
 }
 
 fn load_core(home: &Path) -> Result<CharlieBotConfig, ConfigError> {
-  let schema =
-    ConfigSchema { sections: Vec::new(), legacy_keys: Vec::new(), backend_types: vec![] };
+  let schema = ConfigSchema { sections: Vec::new(), backend_types: vec![] };
   load_config(home, &schema)
 }
 

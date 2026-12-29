@@ -10,9 +10,7 @@
 # the default disk-cleanup task has a class to run on a fresh instance.
 # Edit per host, and never commit your filled-in config.yaml.
 #
-# Unknown keys fail startup — at the top level and inside every section.
-# Keys from the old flat layout fail startup too: the error names each retired
-# key and the section key it moved to (e.g. server_port -> server.port).
+# Unknown keys fail startup — at the top level and inside every section; the error names the key.
 # Config fragments: only $CHARLIEBOT_HOME/config.d/cron.d/ holds fragment files
 # (one cron job per file); any other yaml under config.d/ fails startup.
 # `charliebot config get <key>` prints a key's value wherever it lives.

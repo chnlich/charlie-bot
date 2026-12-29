@@ -682,7 +682,6 @@ pub fn host_probe_count(home: &Path, alias: &str) -> usize {
 fn register_host_auth_stub(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.config_section(ConfigSection {
     key: HOST_AUTH_SECTION_KEY,
-    legacy_keys: &[],
     parse: parse_host_auth,
     dump: dump_host_auth,
   })?;

@@ -370,7 +370,6 @@ fn fixture_with(home: &Path, options: &str) -> (CharlieBotConfig, RuntimeHooks) 
   fs::write(home.join("config.yaml"), format!("{BASE_OPTIONS}{options}")).unwrap();
   let schema = ConfigSchema {
     sections: Vec::new(),
-    legacy_keys: Vec::new(),
     backend_types: vec!["charlie-code", "codex", "cc-claude", "opencode", "devin"],
   };
   let config = config::load_config(home, &schema).unwrap();
@@ -390,11 +389,7 @@ fn claude_fixture(home: &Path) -> (CharlieBotConfig, RuntimeHooks) {
     format!("backends:\n  options:\n{}", option("claude-main", "cc-claude", "vendor/claude-model")),
   )
   .unwrap();
-  let schema = ConfigSchema {
-    sections: Vec::new(),
-    legacy_keys: Vec::new(),
-    backend_types: vec!["cc-claude"],
-  };
+  let schema = ConfigSchema { sections: Vec::new(), backend_types: vec!["cc-claude"] };
   let config = config::load_config(home, &schema).unwrap();
   CODEX_ROOT.with(|root| *root.borrow_mut() = Some(home.join("cli/codex")));
   READS.with(|reads| reads.borrow_mut().clear());
@@ -1769,11 +1764,7 @@ fn capture_runs_attributes_a_pool_sessions_runs_to_the_members_they_ran_on() {
     ),
   )
   .unwrap();
-  let schema = ConfigSchema {
-    sections: Vec::new(),
-    legacy_keys: Vec::new(),
-    backend_types: vec!["charlie-code"],
-  };
+  let schema = ConfigSchema { sections: Vec::new(), backend_types: vec!["charlie-code"] };
   let config = config::load_config(&home, &schema).unwrap();
   let mut registry = RuntimeHooks::new();
   registry.install_package("usage-fixture", register_sources).unwrap();

@@ -153,11 +153,7 @@ fn router(
 fn config(yaml: &str) -> Arc<HotReload<CharlieBotConfig>> {
   let home = tempfile::tempdir().expect("a temporary home");
   std::fs::write(home.path().join("config.yaml"), yaml).expect("the config file");
-  let schema = ConfigSchema {
-    sections: Vec::new(),
-    legacy_keys: Vec::new(),
-    backend_types: vec!["cc-openai-compatible"],
-  };
+  let schema = ConfigSchema { sections: Vec::new(), backend_types: vec!["cc-openai-compatible"] };
   let loaded = load_config(home.path(), &schema).expect("the test config loads");
   Arc::new(HotReload::new(
     home.path().join("config.yaml"),

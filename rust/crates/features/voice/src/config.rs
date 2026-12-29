@@ -175,12 +175,7 @@ impl VoiceSettings {
 pub(crate) const VOICE_SECTION_KEY: &str = "voice";
 
 pub(crate) fn section() -> ConfigSection {
-  ConfigSection {
-    key: VOICE_SECTION_KEY,
-    legacy_keys: &[],
-    parse: parse_settings,
-    dump: dump_settings,
-  }
+  ConfigSection { key: VOICE_SECTION_KEY, parse: parse_settings, dump: dump_settings }
 }
 
 /// The section as its model dumps it (`charliebot config get voice`).

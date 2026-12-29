@@ -1182,11 +1182,8 @@ fn keyed_member_kind_rules_admit_a_pool_with_an_accepted_member() {
     ),
   )
   .unwrap();
-  let schema = ConfigSchema {
-    sections: Vec::new(),
-    legacy_keys: Vec::new(),
-    backend_types: vec!["cc-claude", "gemini", "devin"],
-  };
+  let schema =
+    ConfigSchema { sections: Vec::new(), backend_types: vec!["cc-claude", "gemini", "devin"] };
   let mut cfg = load_config(home.path(), &schema).unwrap();
 
   for backend in ["claude", "mixed"] {
@@ -1228,11 +1225,7 @@ fn an_improve_review_member_without_a_launcher_kind_refuses_an_improve_host_roun
     ),
   )
   .unwrap();
-  let schema = ConfigSchema {
-    sections: Vec::new(),
-    legacy_keys: Vec::new(),
-    backend_types: vec!["cc-claude", "gemini"],
-  };
+  let schema = ConfigSchema { sections: Vec::new(), backend_types: vec!["cc-claude", "gemini"] };
   let cfg = load_config(home.path(), &schema).unwrap();
 
   assert_eq!(

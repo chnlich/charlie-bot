@@ -210,11 +210,7 @@ mod tests {
   }
 
   fn schema() -> ConfigSchema {
-    ConfigSchema {
-      sections: Vec::new(),
-      legacy_keys: Vec::new(),
-      backend_types: vec![backend_types::CC_CLAUDE],
-    }
+    ConfigSchema { sections: Vec::new(), backend_types: vec![backend_types::CC_CLAUDE] }
   }
 
   fn with_option(accounts_yaml: &str) -> String {
@@ -286,12 +282,5 @@ mod tests {
       "accounts:\n  claude:\n    - {label: a, config_dir: /synthetic/a}\n  unsupported: {}\n";
     let error = load(&with_option(config)).unwrap_err().to_string();
     assert!(error.contains("unsupported"), "{error}");
-  }
-
-  #[test]
-  fn the_retired_top_level_claude_keys_still_name_their_new_location() {
-    let error =
-      load("claude_accounts:\n  - {label: a, config_dir: /synthetic/a}\n").unwrap_err().to_string();
-    assert!(error.contains("claude_accounts -> accounts.claude"), "{error}");
   }
 }

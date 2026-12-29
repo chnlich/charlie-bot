@@ -9,13 +9,6 @@ use charliebot_core::credentials::{CredentialValue, Credentials};
 use charliebot_core::reply_to::Place;
 use serde::{Deserialize, Serialize};
 
-const LEGACY_KEYS: &[(&str, &str)] = &[
-  ("slack_allowed_user_ids", "slack.allowed_user_ids"),
-  ("credentials: slack_bot_token", "slack.bot_token"),
-  ("credentials: slack_app_token", "slack.app_token"),
-  ("credentials: slack_user_token", "slack.user_token"),
-];
-
 /// The Slack user ids of the operators: a mention or thread message from a listed id may start or continue a session, and
 /// the operator's presence in a channel or thread decides whether the bot replies there. Unknown keys fail the load, so a
 /// retired key (`colleague_user_ids`) must leave the config before the server reads it.
@@ -102,7 +95,7 @@ impl SectionModel for SlackConfig {
 
 /// The registered `slack:` config section.
 pub(crate) fn section() -> ConfigSection {
-  ConfigSection::of::<SlackConfig>(LEGACY_KEYS)
+  ConfigSection::of::<SlackConfig>(&[])
 }
 
 #[cfg(test)]

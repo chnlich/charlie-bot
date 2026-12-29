@@ -300,7 +300,6 @@ impl Fixture {
     std::fs::write(home.path().join("config.yaml"), config).unwrap();
     let schema = ConfigSchema {
       sections: Vec::new(),
-      legacy_keys: Vec::new(),
       backend_types: vec!["synthetic", LIFE_TYPE, USAGE_TYPE],
     };
     let cfg = load_config(home.path(), &schema).unwrap();

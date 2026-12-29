@@ -72,8 +72,7 @@ mod tests {
   fn config(yaml: &str) -> CharlieBotConfig {
     let dir = tempfile::tempdir().expect("a temporary home is available");
     fs::write(dir.path().join(CONFIG_FILENAME), yaml).expect("the config writes");
-    let schema =
-      ConfigSchema { sections: Vec::new(), legacy_keys: Vec::new(), backend_types: vec!["codex"] };
+    let schema = ConfigSchema { sections: Vec::new(), backend_types: vec!["codex"] };
     load_config(dir.path(), &schema).expect("the config loads")
   }
 

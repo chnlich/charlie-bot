@@ -54,8 +54,7 @@ mod tests {
   fn load(yaml: &str) -> Result<CharlieBotConfig, String> {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join(CONFIG_FILENAME), yaml).unwrap();
-    let schema =
-      ConfigSchema { sections: Vec::new(), legacy_keys: Vec::new(), backend_types: Vec::new() };
+    let schema = ConfigSchema { sections: Vec::new(), backend_types: Vec::new() };
     load_config(home.path(), &schema).map_err(|error| error.to_string())
   }
 

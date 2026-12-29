@@ -122,12 +122,7 @@ pub fn login_bound_to<'a>(logins: &'a [BrowserLoginConfig], alias: &str) -> Opti
 }
 
 pub fn section() -> ConfigSection {
-  ConfigSection {
-    key: HOST_AUTH_SECTION_KEY,
-    legacy_keys: &[],
-    parse: parse_section,
-    dump: dump_section,
-  }
+  ConfigSection { key: HOST_AUTH_SECTION_KEY, parse: parse_section, dump: dump_section }
 }
 
 /// The section rendered as its model dumps it (`charliebot config get host_auth`).

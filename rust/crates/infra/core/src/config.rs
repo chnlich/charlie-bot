@@ -5,7 +5,7 @@
 //! A section a package registered ([`ConfigSchema::sections`]) parses with the package's own parser, and
 //! the type-specific fields of a backend option stay raw until their backend type's package parses
 //! them. The schema comes from the registered packages (`charliebot-services` builds it). The checks
-//! that run before validation (stray `config.d/*.yaml` files, retired keys, a `charliebot_home` key)
+//! that run before validation (stray `config.d/*.yaml` files, a `charliebot_home` key)
 //! and their messages follow `load_config`.
 
 use std::any::Any;
@@ -31,7 +31,6 @@ pub use account_expansion::{BackendEntries, expanded_ids_of_document};
 pub use error::ConfigError;
 pub use retired_branches::RetiredBranches;
 pub use section_error::{SectionError, parse_section_value};
-use server_port::SERVER_PORT_KEY;
 pub use server_port::update_server_port;
 pub mod source;
 pub use source::{CONFIG_FILENAME, read_yaml_document};
@@ -62,9 +61,6 @@ pub const CONFIG_D_DIR_NAME: &str = "config.d";
 /// The `config.d` subdirectory that holds the scheduled job files, one YAML file per job.
 pub const CRON_D_DIR_NAME: &str = "cron.d";
 
-/// A legacy-key value under this prefix names a `credentials.yaml` key path (`CREDENTIALS_PREFIX`).
-pub const CREDENTIALS_PREFIX: &str = "credentials: ";
-
 /// The `api_base` key of a `backends.options[]` entry: the upstream endpoint several backend types read. They import
 /// this name instead of each spelling it.
 pub const API_BASE_KEY: &str = "api_base";
@@ -80,9 +76,6 @@ pub const PROXY_URL_KEY: &str = "proxy_url";
 /// The `extra_body` key of a `backends.options[]` entry: the request-body fields the backend adds to the top level of
 /// every request it sends. The option schemas import this name instead of each spelling it.
 pub const EXTRA_BODY_KEY: &str = "extra_body";
-
-/// Retired keys under `backends:`, replaced by `backends.pools` and `backends.calls`.
-const RETIRED_BACKENDS_KEYS: &[&str] = &["preference", "worker_default", "auto", "pool"];
 
 // The top-level field and section names `CharlieBotConfig` declares; `charliebot config get` matches on them too.
 pub const CHARLIEBOT_HOME_KEY: &str = "charliebot_home";
@@ -107,40 +100,6 @@ pub const TOP_LEVEL_CONFIG_FIELD_NAMES: &[&str] = &[
   LINEAR_KEY,
 ];
 
-/// `CORE_LEGACY_KEYS`: the retired top-level keys the core config names, each with its new location.
-const CORE_LEGACY_KEYS: &[(&str, &str)] = &[
-  ("server_host", "server.host"),
-  ("server_port", SERVER_PORT_KEY),
-  ("subprocess_buffer_limit_mb", "server.subprocess_buffer_limit_mb"),
-  ("workspace_dirs", "paths.workspace_dirs"),
-  ("project_dirs", "paths.workspace_dirs"),
-  ("worktree_dir", "paths.worktree_dir"),
-  ("backend_options", "backends.options"),
-  ("model_preference", "backends.pools"),
-  ("claude_accounts", "accounts.claude"),
-  ("claude_compaction", "accounts.claude_compaction"),
-  ("home_services", "ui.home_services"),
-  ("credentials: charliebot_access_key", "charliebot.access_key"),
-  ("credentials: moonshot_api_key", "moonshot.api_key"),
-  ("credentials: aigw_api_key", "aigw.api_key"),
-  ("credentials: linear_api_key", "linear.api_key"),
-  ("credentials: feishu_app_id", "feishu.app_id"),
-  ("credentials: feishu_app_secret", "feishu.app_secret"),
-  ("credentials: feishu_refresh_token", "feishu.refresh_token"),
-  ("credentials: feishu_user_access_token", "feishu.user_access_token"),
-  ("credentials: google_client_id", "google.client_id"),
-  ("credentials: google_client_secret", "google.client_secret"),
-  ("credentials: google_refresh_token", "google.refresh_token"),
-  ("credentials: google_docs_client_id", "google.client_id"),
-  ("credentials: google_docs_client_secret", "google.client_secret"),
-  ("credentials: google_docs_refresh_token", "google.refresh_token"),
-  ("credentials: google_docs_default_folder_id", "google.docs_default_folder_id"),
-  ("credentials: twitter_api_key", "twitter.api_key"),
-  ("credentials: twitter_api_secret", "twitter.api_secret"),
-  ("credentials: twitter_access_token", "twitter.access_token"),
-  ("credentials: twitter_access_token_secret", "twitter.access_token_secret"),
-];
-
 /// A parsed package section: the value its parser returned. [`CharlieBotConfig::section`] downcasts it.
 pub type SectionValue = Arc<dyn Any + Send + Sync>;
 
@@ -150,8 +109,6 @@ pub type SectionValue = Arc<dyn Any + Send + Sync>;
 #[derive(Clone, Copy)]
 pub struct ConfigSection {
   pub key: &'static str,
-  /// The retired top-level keys this section replaced, each with its new location.
-  pub legacy_keys: &'static [(&'static str, &'static str)],
   pub parse: fn(&Value) -> Result<SectionValue, SectionError>,
   /// Renders the parsed section as the configuration model dumps it. `charliebot config get <key>`
   /// prints this, so a section's defaults appear the same as the server's own model holds them.
@@ -167,12 +124,10 @@ pub trait SectionModel: Serialize + DeserializeOwned + Send + Sync + 'static {
 }
 
 impl ConfigSection {
-  /// The section that `T` models, replacing the retired top-level keys `legacy_keys` names.
+  /// The section that `T` models.
   ///
   /// The parse error carries the path inside the section; the reader names [`SectionModel::KEY`] before it.
-  pub fn of<T: SectionModel>(
-    legacy_keys: &'static [(&'static str, &'static str)],
-  ) -> ConfigSection {
+  pub fn of<T: SectionModel>(_: &[(); 0]) -> ConfigSection {
     fn parse<T: SectionModel>(raw: &Value) -> Result<SectionValue, SectionError> {
       let model: T = parse_section_value(raw.clone())?;
       Ok(Arc::new(model))
@@ -183,7 +138,7 @@ impl ConfigSection {
         .ok_or_else(|| format!("the {} section holds an unexpected value", T::KEY))?;
       serde_json::to_value(model).map_err(|error| error.to_string())
     }
-    ConfigSection { key: T::KEY, legacy_keys, parse: parse::<T>, dump: dump::<T> }
+    ConfigSection { key: T::KEY, parse: parse::<T>, dump: dump::<T> }
   }
 }
 
@@ -245,8 +200,6 @@ impl OptionField {
 #[derive(Clone, Default)]
 pub struct ConfigSchema {
   pub sections: Vec<ConfigSection>,
-  /// Retired top-level keys that no section owns.
-  pub legacy_keys: Vec<(&'static str, &'static str)>,
   /// The registered backend type names.
   pub backend_types: Vec<&'static str>,
 }
@@ -1059,27 +1012,11 @@ impl CharlieBotConfig {
   }
 }
 
-/// The retired top-level key `key` moved to, as the loader prints it, or `None` for a live key.
-///
-/// A structure key maps to its dotted location; a secret maps to `credentials.yaml <key path>`. The schema's
-/// legacy keys include every package section's keys.
-fn legacy_destination(key: &str, schema: &ConfigSchema) -> Option<String> {
-  let legacy: Vec<(&str, &str)> =
-    CORE_LEGACY_KEYS.iter().copied().chain(schema.legacy_keys.iter().copied()).collect();
-  let lookup =
-    |name: &str| legacy.iter().find(|(old, _)| *old == name).map(|(_, new)| new.to_string());
-  if let Some(new) = lookup(key) {
-    return Some(new);
-  }
-  lookup(&format!("{CREDENTIALS_PREFIX}{key}")).map(|new| format!("credentials.yaml {new}"))
-}
-
 /// Load the home's configuration file against the registered packages' `schema`.
 ///
-/// Before validation: any `*.yaml` file directly under `config.d/`, any retired top-level key (core or
-/// package-registered), a retired `backends:` key, and a `charliebot_home` key each refuse the file. A
-/// missing or empty file loads as the schema defaults. Each registered section is parsed; a parse error
-/// fails the load.
+/// Before validation: any `*.yaml` file directly under `config.d/` and a `charliebot_home` key each refuse the file.
+/// An unknown key refuses it too, and the error names the key. A missing or empty file loads as the schema defaults.
+/// Each registered section is parsed; a parse error fails the load.
 pub fn load_config(home: &Path, schema: &ConfigSchema) -> Result<CharlieBotConfig, ConfigError> {
   load_config_file(home, &config_path(home), schema)
 }
@@ -1138,35 +1075,6 @@ fn load_document(
   }
 
   let data = read()?;
-
-  let legacy_hits: Vec<(String, String)> = data
-    .keys()
-    .filter_map(Value::as_str)
-    .filter_map(|key| legacy_destination(key, schema).map(|new| (key.to_string(), new)))
-    .collect();
-  if !legacy_hits.is_empty() {
-    let lines: Vec<String> =
-      legacy_hits.iter().map(|(key, new)| format!("  {key} -> {new}")).collect();
-    return Err(ConfigError(format!(
-      "{config_path_text} still uses retired top-level keys; move each one:\n{}",
-      lines.join("\n")
-    )));
-  }
-
-  if let Some(Value::Mapping(backends)) = data.get(BACKENDS_KEY) {
-    let retired: Vec<String> = RETIRED_BACKENDS_KEYS
-      .iter()
-      .filter(|key| backends.contains_key(**key))
-      .map(|key| format!("{BACKENDS_KEY}.{key}"))
-      .collect();
-    if !retired.is_empty() {
-      return Err(ConfigError(format!(
-        "{config_path_text} still uses retired keys ({}); declare each set as a backends.pools entry (id, label, \
-         members) and name each call class in backends.calls",
-        retired.join(", ")
-      )));
-    }
-  }
 
   if data.contains_key(CHARLIEBOT_HOME_KEY) {
     return Err(ConfigError(format!(
@@ -1781,8 +1689,7 @@ mod tests {
       yaml_to_json(value)
     }
     ConfigSchema {
-      sections: vec![ConfigSection { key: "voice", legacy_keys: &[], parse: raw, dump }],
-      legacy_keys: Vec::new(),
+      sections: vec![ConfigSection { key: "voice", parse: raw, dump }],
       backend_types: vec!["cc-claude", "codex"],
     }
   }
@@ -2033,16 +1940,6 @@ voice: {}
   }
 
   #[test]
-  fn retired_keys_name_their_new_location() {
-    let home = home_with("server_port: 1\ncharliebot_access_key: k\n");
-    let error = load(&home).unwrap_err().to_string();
-    assert!(
-      error.ends_with("still uses retired top-level keys; move each one:\n  server_port -> server.port\n  charliebot_access_key -> credentials.yaml charliebot.access_key"),
-      "{error}"
-    );
-  }
-
-  #[test]
   fn backend_entries_need_a_registered_type_and_a_model() {
     let home = home_with("backends:\n  options:\n    - {id: x, label: X, type: nope, model: m}\n");
     let error = load(&home).unwrap_err().to_string();
@@ -2146,29 +2043,6 @@ voice: {}
 
   fn billing_of(cfg: &CharlieBotConfig, id: &str) -> Option<PoolBilling> {
     cfg.get_backend_option(id).and_then(|option| option.billing)
-  }
-
-  #[test]
-  fn the_retired_keys_fail_loading_naming_the_pools_form() {
-    let home = home_with(&format!("{TWO_OPTIONS}  pool: [a]\n"));
-    let error = load(&home).unwrap_err().to_string();
-    assert!(
-      error.contains("backends.pool")
-        && error.contains("backends.pools")
-        && error.contains("backends.calls"),
-      "{error}"
-    );
-
-    let home = home_with(&format!(
-      "{TWO_OPTIONS}  auto:\n    label: Auto\n    members:\n      - {{backend: a, billing: subscription}}\n"
-    ));
-    let error = load(&home).unwrap_err().to_string();
-    assert!(
-      error.contains("backends.auto")
-        && error.contains("backends.pools")
-        && error.contains("backends.calls"),
-      "{error}"
-    );
   }
 
   #[test]
@@ -2458,7 +2332,6 @@ voice: {}
     ));
     let schema = ConfigSchema {
       sections: Vec::new(),
-      legacy_keys: Vec::new(),
       backend_types: vec!["cc-claude", "cc-openai-compatible", "cc-anthropic-compatible"],
     };
     let cfg = load_config(home.path(), &schema).unwrap();

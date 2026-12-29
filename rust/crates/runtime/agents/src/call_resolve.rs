@@ -378,7 +378,6 @@ mod tests {
     std::fs::write(home.path().join("config.yaml"), yaml).unwrap();
     let schema = ConfigSchema {
       sections: Vec::new(),
-      legacy_keys: Vec::new(),
       backend_types: vec![
         "synthetic",
         charliebot_core::backend_types::CC_CLAUDE,

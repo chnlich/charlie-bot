@@ -12,7 +12,8 @@
 //! is refused on every route. Credentials compare in constant time.
 //!
 //! A WebSocket upgrade takes the key as its `token` query parameter, and an `Origin` it sends must be this
-//! server's own address.
+//! server's own address. A route registered for an extension instead takes only a `chrome-extension` origin, and its
+//! handler admits the peer by its first message.
 
 use std::sync::Arc;
 
@@ -219,6 +220,16 @@ pub fn websocket_origin_allowed(headers: &HeaderMap, public_url: Option<&str>) -
       .get(header::HOST)
       .and_then(|host| host.to_str().ok())
       .is_some_and(|host| origin == format!("https://{host}").as_str())
+}
+
+/// The origin check of an extension's WebSocket: a browser extension and nothing else. A browser names a web page's own
+/// origin, which no page can change, so every page is refused.
+pub fn extension_origin_allowed(headers: &HeaderMap) -> bool {
+  let mut origins = headers.get_all(header::ORIGIN).iter();
+  let (Some(origin), None) = (origins.next(), origins.next()) else {
+    return false;
+  };
+  origin.as_bytes().starts_with(b"chrome-extension://")
 }
 
 /// The WebSocket token check: the `token` query parameter must equal the key.

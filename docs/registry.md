@@ -52,7 +52,8 @@ receiver is `RuntimeHooks`, and every method returns `Result<(), HookError>` unl
 
 - Rust: `websocket(pattern: &'static str, handler: WebSocketHandler)`. A `*` matches one non-empty decoded path segment.
   `WebSocketRequest` carries the decoded path, captured segments, raw query string, and axum upgrade. The server checks
-  WebSocket auth before it calls the handler. A repeated pattern fails and names both packages.
+  WebSocket auth before it calls the handler. `extension_websocket` registers a route for a browser extension: the server
+  takes only a `chrome-extension` `Origin`, and the handler admits the peer by its first message. A repeated pattern fails and names both packages.
 - Example: `registry.websocket("/ws/voice/*", preview)?;`
 
 ### Services

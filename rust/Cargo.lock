@@ -689,6 +689,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "charliebot-browser"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "charliebot-cli-common",
+ "charliebot-compat",
+ "charliebot-core",
+ "charliebot-services",
+ "charliebot-store",
+ "clap",
+ "flate2",
+ "futures-util",
+ "hmac",
+ "http 1.5.0",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tracing",
+]
+
+[[package]]
 name = "charliebot-chat-threads"
 version = "0.1.0"
 dependencies = [
@@ -740,6 +766,7 @@ dependencies = [
  "charliebot-artifacts",
  "charliebot-backend-check",
  "charliebot-backends",
+ "charliebot-browser",
  "charliebot-chat-threads",
  "charliebot-cli-common",
  "charliebot-compat",
@@ -1302,6 +1329,7 @@ dependencies = [
  "brotli",
  "bytes",
  "charliebot-agents",
+ "charliebot-browser",
  "charliebot-cli-common",
  "charliebot-compat",
  "charliebot-config-star",
@@ -1810,6 +1838,7 @@ dependencies = [
  "charliebot-agents",
  "charliebot-artifacts",
  "charliebot-backends",
+ "charliebot-browser",
  "charliebot-chat-threads",
  "charliebot-code-server",
  "charliebot-config-star",

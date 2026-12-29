@@ -68,6 +68,7 @@ oxc_span = "=0.160.0"
 sha2.workspace = true
 
 [dev-dependencies]
+charliebot-browser.workspace = true
 # The shutdown test's SlowStop service implements the registry's Service trait, whose start and stop return
 # anyhow::Result; no server module outside `#[cfg(test)]` names anyhow.
 anyhow.workspace = true

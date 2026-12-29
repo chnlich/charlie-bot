@@ -2,7 +2,7 @@
 
 pub use crate::hooks::{
   CheckFn, DiffRootFn, FileView, PathClaim, PathMatch, Phase, RouterBuilder, RouterRegistration,
-  ScheduledHandlerFn, Service, ServiceContext, StartupCheckFn, WebSocketHandler, WebSocketMatch,
-  WebSocketRequest,
+  ScheduledHandlerFn, Service, ServiceContext, StartupCheckFn, WebSocketAdmission,
+  WebSocketHandler, WebSocketMatch, WebSocketRequest,
 };
 pub use crate::service_task::cancel_and_wait;

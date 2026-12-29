@@ -108,6 +108,7 @@ mod tests {
   /// directory, so `package_directory` may resolve them to a path no checkout has.
   const PAGE_PACKAGES_WITH_FRONTEND_FILES: &[&str] = &[
     "features.artifacts",
+    charliebot_browser::PACKAGE,
     "features.chat_threads",
     "features.code_server",
     "features.cron",

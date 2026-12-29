@@ -20,6 +20,7 @@ charliebot-artifacts.workspace = true
 charliebot-disk-sweep.workspace = true
 charliebot-chat-threads.workspace = true
 charliebot-backends.workspace = true
+charliebot-browser.workspace = true
 charliebot-backend-check.workspace = true
 charliebot-cli-common.workspace = true
 charliebot-compat.workspace = true

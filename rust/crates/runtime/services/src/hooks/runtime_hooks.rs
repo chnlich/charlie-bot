@@ -136,7 +136,7 @@ pub struct RuntimeHooks {
   /// The one colleague gate, which a chat platform's crate registers through the wiring; absent means no gate.
   pub(crate) colleague_gate: Option<Arc<dyn ColleagueGate>>,
   pub(crate) routers: Vec<RouterRegistration>,
-  pub(crate) websocket_routes: HookTable<WebSocketHandler>,
+  pub(crate) websocket_routes: HookTable<(WebSocketHandler, WebSocketAdmission)>,
   pub(crate) services: HookTable<Arc<dyn Service>>,
   pub(crate) file_views: HookTable<Arc<dyn FileView>>,
   pub(crate) startup_checks: HookTable<StartupCheckFn>,
@@ -892,6 +892,16 @@ pub type RouterBuilder = Arc<dyn Fn(&Arc<FeatureContext>) -> Router + Send + Syn
 /// One WebSocket handler. The gate supplies the same feature context used to build package routers.
 pub type WebSocketHandler =
   fn(Arc<FeatureContext>, WebSocketRequest) -> BoxFuture<'static, Response>;
+
+/// What the server checks before it calls a WebSocket handler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WebSocketAdmission {
+  /// The server's own `Origin`, when sent, and the access key as the `token` query parameter.
+  AccessKey,
+  /// A browser extension's `Origin` alone. The handler admits the peer by the first message, so no credential is part
+  /// of the URL.
+  Extension,
+}
 
 /// One registered router.
 pub struct RouterRegistration {

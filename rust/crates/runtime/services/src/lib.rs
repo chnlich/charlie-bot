@@ -71,4 +71,4 @@ pub use hooks::{AutoReplyStatus, DraftOps, HookError, RuntimeHooks, registration
 pub use late::Late;
 pub use runtime_services::RuntimeServices;
 pub use startup_stop::StartupStop;
-pub use websocket::{WebSocketHandler, WebSocketMatch, WebSocketRequest};
+pub use websocket::{WebSocketAdmission, WebSocketHandler, WebSocketMatch, WebSocketRequest};

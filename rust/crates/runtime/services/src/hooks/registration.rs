@@ -12,7 +12,8 @@ use super::runtime_hooks::{
   BackendLifecycle, BackendTypeRegistration, BoundNextFireFn, BoundRoundReaders, ConfigNoticeFn,
   FeatureContext, FileView, HostLoginsFn, HostProbeFn, LostTriggerFn, OpenWaitingItemsFn,
   OwnerDmFn, RouterRegistration, RuntimeHooks, ScheduledHandlerFn, Service, StartupCheckFn, StepFn,
-  TemplateGlobalFn, TemplateGlobalRegistration, TurnContribution, UserDmFn, WebSocketHandler,
+  TemplateGlobalFn, TemplateGlobalRegistration, TurnContribution, UserDmFn, WebSocketAdmission,
+  WebSocketHandler,
 };
 use crate::child_env::Env;
 use crate::draft::DraftPlatformFactory;
@@ -245,6 +246,8 @@ pub struct WebSocketMatch {
   pub handler: WebSocketHandler,
   /// The decoded segments captured by `*`, in pattern order.
   pub segments: Vec<String>,
+  /// What the server checks before the handler runs.
+  pub admission: WebSocketAdmission,
 }
 
 impl RouterRegistration {
@@ -290,13 +293,23 @@ impl RuntimeHooks {
     pattern: &'static str,
     handler: WebSocketHandler,
   ) -> Result<(), HookError> {
-    self.websocket_routes.insert(pattern, handler)
+    self.websocket_routes.insert(pattern, (handler, WebSocketAdmission::AccessKey))
+  }
+
+  /// The registration of a WebSocket route for a browser extension, which holds no access key: see
+  /// [`WebSocketAdmission::Extension`].
+  pub fn extension_websocket(
+    &mut self,
+    pattern: &'static str,
+    handler: WebSocketHandler,
+  ) -> Result<(), HookError> {
+    self.websocket_routes.insert(pattern, (handler, WebSocketAdmission::Extension))
   }
 
   /// The first registered handler whose pattern matches `path`, with captured segments in pattern order.
   pub fn websocket_match(&self, path: &str) -> Option<WebSocketMatch> {
     let path_segments: Vec<&str> = path.split('/').collect();
-    self.websocket_routes.pairs().find_map(|(pattern, handler)| {
+    self.websocket_routes.pairs().find_map(|(pattern, (handler, admission))| {
       let pattern_segments: Vec<&str> = pattern.split('/').collect();
       if pattern_segments.len() != path_segments.len() {
         return None;
@@ -313,7 +326,7 @@ impl RuntimeHooks {
           return None;
         }
       }
-      Some(WebSocketMatch { handler: *handler, segments })
+      Some(WebSocketMatch { handler: *handler, segments, admission: *admission })
     })
   }
 

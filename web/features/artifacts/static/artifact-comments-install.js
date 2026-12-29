@@ -181,7 +181,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     function installScriptsOffLine() {
       var line = document.createElement('div');
       line.className = UI_CLASS + ' ' + GLOBAL_PREFIX + '-scripts-off';
-      line.appendChild(document.createTextNode('Scripts of this page are off. '));
+      line.appendChild(document.createTextNode('This page has buttons or charts that do not work in this view. '));
       var url = new URL(window.location.href);
       url.searchParams.set('scripts', 'isolated');
       url.hash = '';
@@ -189,8 +189,9 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       link.href = url.href;
       link.target = '_blank';
       link.rel = 'noopener';
-      link.textContent = 'Open with scripts, without comments';
+      link.textContent = 'Open the working copy';
       line.appendChild(link);
+      line.appendChild(document.createTextNode(' (you cannot comment there)'));
       document.documentElement.insertBefore(line, document.body);
       var measure = function() {
         document.documentElement.style.setProperty('--cbc-line-h', line.offsetHeight + 'px');

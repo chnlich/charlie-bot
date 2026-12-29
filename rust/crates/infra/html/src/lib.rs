@@ -12,6 +12,7 @@ mod heading;
 mod page_assembly;
 mod parser;
 pub mod script_policy;
+mod script_spelling;
 
 pub use comment::comment_close;
 pub use elements::{BLOCK_TAGS, VOID_TAGS};

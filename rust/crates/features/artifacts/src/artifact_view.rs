@@ -106,8 +106,13 @@ async fn serve(
   {
     return Ok(Some(html_response(html, ISOLATED_POLICY)));
   }
-  let own_scripts = script_policy::own_scripts(&html, view_policy::math_scripts())
-    .map_or(true, |names| !names.is_empty());
+  // A page that does not parse goes out as it is, with the strip.
+  let (html, own_scripts) = match script_policy::read_scripts(&html, view_policy::math_scripts())
+    .map(|page| (page.html.into_owned(), !page.own.is_empty()))
+  {
+    Ok(read) => read,
+    Err(_) => (html, true),
+  };
   let (comment_version, artifact_version) = asset_versions(features)?;
   let icon_script = artifact_icon_script(features)?;
   let metadata = features

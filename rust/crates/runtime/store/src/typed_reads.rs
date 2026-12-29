@@ -8,6 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use charliebot_core::io_ledger;
 use charliebot_core::logging::STORE_LOG_TARGET;
 use charliebot_core::off_worker::off_worker;
 use memchr::memchr_iter;
@@ -25,6 +26,9 @@ const SLOW_TYPED_READ: Duration = Duration::from_millis(500);
 /// The bytes of a line's head that [`type_head_verdict`] reads.
 const HEAD_BYTES: usize = 256;
 
+/// The `read_accounting` category of a by-type history read, from the checkpoint or from the logs.
+pub(crate) const TYPED_READ_CATEGORY: &str = "typed_history";
+
 impl Store {
   /// The live log's events whose type is in `types`, in log order: [`Store::load_chat_events_shared_sync`] filtered.
   pub fn load_typed_events_sync(
@@ -34,7 +38,9 @@ impl Store {
   ) -> StoreResult<Arc<Vec<SharedChatEvent>>> {
     let cache_entry = self.events_cache_entry(session_id);
     let cache = lock(&cache_entry, "session event cache mutex");
-    Ok(Arc::new(self.typed_live_events(session_id, cache.as_ref(), types)?))
+    io_ledger::measured(TYPED_READ_CATEGORY, || {
+      Ok(Arc::new(self.typed_live_events(session_id, cache.as_ref(), types)?))
+    })
   }
 
   /// The archived and live events whose type is in `types`, in log order: [`Store::load_all_facts_view_sync`]
@@ -44,6 +50,10 @@ impl Store {
     session_id: &str,
     types: &[&str],
   ) -> StoreResult<ChatEventHistory> {
+    io_ledger::measured(TYPED_READ_CATEGORY, || self.typed_facts_view(session_id, types))
+  }
+
+  fn typed_facts_view(&self, session_id: &str, types: &[&str]) -> StoreResult<ChatEventHistory> {
     let started = Instant::now();
     let cache_entry = self.events_cache_entry(session_id);
     let cache = lock(&cache_entry, "session event cache mutex");
@@ -52,7 +62,7 @@ impl Store {
       off_worker(|| self.typed_history_from_checkpoint(session_id, cache.as_ref(), offset, types))?
     {
       drop(cache);
-      self.log_slow_typed_read(session_id, types, started)?;
+      self.log_slow_typed_read(session_id, types, started, true)?;
       return Ok(history);
     }
     let live = Arc::new(self.typed_live_events(session_id, cache.as_ref(), types)?);
@@ -81,17 +91,19 @@ impl Store {
         Ok(())
       })?;
     }
-    self.log_slow_typed_read(session_id, types, started)?;
+    self.log_slow_typed_read(session_id, types, started, false)?;
     Ok(ChatEventHistory { archived, live })
   }
 
   /// Logs a by-type read of a session's archived and live logs that took [`SLOW_TYPED_READ`] or more, with the bytes of
-  /// both, so a slow request that reads by type names the session and the history it read.
+  /// both, so a slow request that reads by type names the session and its history. The sizes are the files', not the
+  /// bytes read: with `checkpoint` set, the fact checkpoint answered and the covered logs were not read.
   pub(crate) fn log_slow_typed_read(
     &self,
     session_id: &str,
     types: &[&str],
     started: Instant,
+    checkpoint: bool,
   ) -> StoreResult<()> {
     let elapsed = started.elapsed();
     if elapsed < SLOW_TYPED_READ {
@@ -103,6 +115,7 @@ impl Store {
       target: STORE_LOG_TARGET,
       session = %session_id,
       types = ?types,
+      checkpoint,
       live_bytes = bytes(&self.chat_events_path(session_id)),
       archives = archives.len(),
       archive_bytes = archives.iter().map(|path| bytes(path)).sum::<u64>(),

@@ -1,24 +1,19 @@
 ---
 name: shared-browser
-description: Use when a website task needs a real browser with the user's own presence, such as a site's sign-in, payment
-  or bot check, or when a site refuses the server's browser. `charliebot browser` works in the Chrome window that the
-  user's computer shares with the agent.
+description: Use the user's shared Chrome window when a site needs them in person (a phone approval, a CAPTCHA,
+  a passkey or a face check) or refuses the server's browser.
 ---
 
-# Shared browser
+For commands and results, see `charliebot browser --help`.
+The user adds this server to the extension from "Connect Chrome" (`/browser/connect`).
 
-`charliebot browser --help` lists the verbs and the words that end a wait. The user adds this server to the extension
-from the "Connect Chrome" page (`/browser/connect`); on `OFFLINE`, ask the user to check that Chrome and the extension
-run.
+- Hand over only the step the user must do in person, such as approving a phone prompt. Do the rest yourself.
+  In `ask`, say what to do on the page. The instance's own rules decide who enters sign-in names, passwords and codes.
+- Get separate approval before the click that commits a payment, a submission or a message to others.
+- Let each site's checks see the browser as it is. Report any site that refuses the agent.
 
-- Hand the user only the step that needs them in person, such as a sign-in or a code, and do the rest yourself. The `ask`
-  text says what to do on the page.
-- A payment, a submission and a message to others keep their own approval: get it before the click that commits it.
-- Let each site's checks see the browser as it is. A site that refuses the agent is a finding to report.
-
-The ending words ask this of you:
-
-- `LOOK`: take a `shot` and see where the page is; run `wait` again when the user is not finished.
-- `CLOSED`: `open` the address again and look, since the user may have finished.
-- `STOPPED`: the user stopped the agents. Report it and leave the browser alone until the user says to go on.
-- `OFFLINE` and `TIME_LIMIT`: tell the user what waits for them, and go on when they are back.
+- On `LOOK`, check a `shot` for completion before resuming.
+- On `CLOSED`, reopen the address to see whether the user finished.
+- On `STOPPED`, report the stop and leave the browser alone until the user says to continue.
+- On `OFFLINE` or `TIME_LIMIT`, tell the user what remains and resume when they return.
+  On `OFFLINE`, ask them to check that Chrome and the extension are running.

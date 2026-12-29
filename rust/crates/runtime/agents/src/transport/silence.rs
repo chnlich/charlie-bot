@@ -262,14 +262,18 @@ fn new_devin_session(
   })
 }
 
-struct TurnWatchSpec<'a> {
-  transport: TransportKind,
-  raw_log: &'a Path,
-  store: Option<PathBuf>,
-  native_session_id: Option<&'a str>,
-  working_directory: &'a Path,
-  model: Option<&'a str>,
-  started_at: SystemTime,
+/// The turn that [`turn_watch`] watches.
+pub struct TurnWatchSpec<'a> {
+  pub transport: TransportKind,
+  pub raw_log: &'a Path,
+  pub store: Option<PathBuf>,
+  pub native_session_id: Option<&'a str>,
+  pub working_directory: &'a Path,
+  pub model: Option<&'a str>,
+  pub started_at: SystemTime,
+  /// Exclude the matching sessions that exist now from the new-session lookup: true at launch. A run reattached after
+  /// restart passes false, since no launch-time snapshot survives, and matches sessions created since `started_at`.
+  pub snapshot_existing: bool,
 }
 
 fn find_new_devin_session(
@@ -322,61 +326,10 @@ fn find_new_devin_session(
   }
 }
 
-/// The silence rule of a turn of `transport`. A RawLog or Serve turn is watched on its raw log. A FinalStdout turn is
-/// watched on its session rows in `store`, using its native id or, for a new session, its unique directory/model/start
-/// match until the store creates the session row. Existing matching sessions are excluded from the launch snapshot.
-pub fn turn_watch(
-  transport: TransportKind,
-  raw_log: &Path,
-  store: Option<PathBuf>,
-  native_session_id: Option<&str>,
-  working_directory: &Path,
-  model: Option<&str>,
-  started_at: SystemTime,
-) -> Result<Option<Arc<SilenceWatch>>> {
-  turn_watch_with_session_snapshot(
-    TurnWatchSpec {
-      transport,
-      raw_log,
-      store,
-      native_session_id,
-      working_directory,
-      model,
-      started_at,
-    },
-    true,
-  )
-}
-
-/// The silence rule for a run reattached after restart. With no stored native id, identify its Devin session from
-/// sessions created since the run's recorded start, since a launch-time session snapshot cannot survive a restart.
-pub fn reattached_turn_watch(
-  transport: TransportKind,
-  raw_log: &Path,
-  store: Option<PathBuf>,
-  native_session_id: Option<&str>,
-  working_directory: &Path,
-  model: Option<&str>,
-  started_at: SystemTime,
-) -> Result<Option<Arc<SilenceWatch>>> {
-  turn_watch_with_session_snapshot(
-    TurnWatchSpec {
-      transport,
-      raw_log,
-      store,
-      native_session_id,
-      working_directory,
-      model,
-      started_at,
-    },
-    false,
-  )
-}
-
-fn turn_watch_with_session_snapshot(
-  spec: TurnWatchSpec<'_>,
-  snapshot_existing: bool,
-) -> Result<Option<Arc<SilenceWatch>>> {
+/// The silence rule of a turn of `spec.transport`. A RawLog or Serve turn is watched on its raw log. A FinalStdout turn
+/// is watched on its session rows in `spec.store`, using its native id or, for a new session, its unique
+/// directory/model/start match until the store creates the session row.
+pub fn turn_watch(spec: TurnWatchSpec<'_>) -> Result<Option<Arc<SilenceWatch>>> {
   let TurnWatchSpec {
     transport,
     raw_log,
@@ -385,6 +338,7 @@ fn turn_watch_with_session_snapshot(
     working_directory,
     model,
     started_at,
+    snapshot_existing,
   } = spec;
   let source = match transport {
     TransportKind::RawLog | TransportKind::Serve => {

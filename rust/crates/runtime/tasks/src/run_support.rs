@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, anyhow};
 use charliebot_agents::runner::EventFn;
-use charliebot_agents::transport::silence::SilenceWatch;
+use charliebot_agents::transport::silence::{SilenceWatch, TurnWatchSpec, turn_watch};
 use charliebot_agents::transport::spawn;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_services::RuntimeHooks;
@@ -103,15 +103,16 @@ pub(crate) fn resumed_turn_watch(
   };
   let store = backend.session_store()?;
   let model = backend.session_store_model().map(str::to_string);
-  charliebot_agents::transport::silence::reattached_turn_watch(
+  turn_watch(TurnWatchSpec {
     transport,
-    &run_dir.join(RAW_LOG_NAME),
+    raw_log: &run_dir.join(RAW_LOG_NAME),
     store,
     native_session_id,
     working_directory,
-    model.as_deref(),
+    model: model.as_deref(),
     started_at,
-  )
+    snapshot_existing: false,
+  })
 }
 
 /// The `extra_flags` a lifecycle put into a launch's backend arguments; empty when it put none.

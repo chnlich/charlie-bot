@@ -661,12 +661,8 @@ impl TaskExecutionAdapter {
       }
       ReviewGate::Spawn { work_run, runs: _, existing } => (work_run, existing),
     };
-    let run_id = self
-      .register_review_attempt(&guard, session_id, &work_run, &existing, None, prepared)
-      .await?;
-    guard.release().await?;
-    self.launch(session_id, &run_id)?;
-    self.start_selected_integration(session_id, &run_id)?;
+    let run_id =
+      self.launch_review_attempt(guard, session_id, &work_run, &existing, None, prepared).await?;
     Ok(ReviewSpawnOutcome::Pending(run_id))
   }
 

@@ -235,39 +235,59 @@ fn a_turn_is_watched_on_the_source_its_transport_writes() {
   let store = Some(session_store(root.path()));
   let now = SystemTime::now();
   assert!(
-    turn_watch(TransportKind::RawLog, &raw, None, None, Path::new("/work"), None, now)
-      .unwrap()
-      .is_some()
+    turn_watch(TurnWatchSpec {
+      transport: TransportKind::RawLog,
+      raw_log: &raw,
+      store: None,
+      native_session_id: None,
+      working_directory: Path::new("/work"),
+      model: None,
+      started_at: now,
+      snapshot_existing: true
+    })
+    .unwrap()
+    .is_some()
   );
   assert!(
-    turn_watch(TransportKind::Serve, &raw, None, None, Path::new("/work"), None, now)
-      .unwrap()
-      .is_some()
+    turn_watch(TurnWatchSpec {
+      transport: TransportKind::Serve,
+      raw_log: &raw,
+      store: None,
+      native_session_id: None,
+      working_directory: Path::new("/work"),
+      model: None,
+      started_at: now,
+      snapshot_existing: true
+    })
+    .unwrap()
+    .is_some()
   );
   assert!(
-    turn_watch(
-      TransportKind::FinalStdout,
-      &raw,
-      store.clone(),
-      None,
-      Path::new("/work"),
-      Some("m"),
-      now
-    )
+    turn_watch(TurnWatchSpec {
+      transport: TransportKind::FinalStdout,
+      raw_log: &raw,
+      store: store.clone(),
+      native_session_id: None,
+      working_directory: Path::new("/work"),
+      model: Some("m"),
+      started_at: now,
+      snapshot_existing: true
+    })
     .unwrap()
     .is_some(),
     "a new Devin session is watched by its store identity"
   );
   assert!(
-    turn_watch(
-      TransportKind::FinalStdout,
-      &raw,
+    turn_watch(TurnWatchSpec {
+      transport: TransportKind::FinalStdout,
+      raw_log: &raw,
       store,
-      Some("luck-sunstone"),
-      Path::new("/work"),
-      None,
-      now
-    )
+      native_session_id: Some("luck-sunstone"),
+      working_directory: Path::new("/work"),
+      model: None,
+      started_at: now,
+      snapshot_existing: true
+    })
     .unwrap()
     .is_some()
   );
@@ -278,15 +298,16 @@ fn a_new_devin_session_is_resolved_then_progress_is_read_fresh() {
   let root = tempfile::tempdir().unwrap();
   let database = session_store(root.path());
   let start = UNIX_EPOCH + Duration::from_secs(1_000_000);
-  let watch = turn_watch(
-    TransportKind::FinalStdout,
-    &root.path().join("empty.raw"),
-    Some(database.clone()),
-    None,
-    Path::new("/work"),
-    Some("m"),
-    start,
-  )
+  let watch = turn_watch(TurnWatchSpec {
+    transport: TransportKind::FinalStdout,
+    raw_log: &root.path().join("empty.raw"),
+    store: Some(database.clone()),
+    native_session_id: None,
+    working_directory: Path::new("/work"),
+    model: Some("m"),
+    started_at: start,
+    snapshot_existing: true,
+  })
   .unwrap()
   .unwrap();
   let connection = Connection::open(&database).unwrap();
@@ -326,15 +347,16 @@ fn a_reattached_devin_turn_resolves_the_session_created_before_restart() {
     .execute("INSERT INTO message_nodes (session_id, node_id, created_at) VALUES ('resume-session', 1, 1000030)", [])
     .unwrap();
 
-  let watch = reattached_turn_watch(
-    TransportKind::FinalStdout,
-    &root.path().join("empty.raw"),
-    Some(database),
-    None,
-    Path::new("/work"),
-    Some("m"),
-    start,
-  )
+  let watch = turn_watch(TurnWatchSpec {
+    transport: TransportKind::FinalStdout,
+    raw_log: &root.path().join("empty.raw"),
+    store: Some(database),
+    native_session_id: None,
+    working_directory: Path::new("/work"),
+    model: Some("m"),
+    started_at: start,
+    snapshot_existing: false,
+  })
   .unwrap()
   .unwrap();
 
@@ -353,15 +375,16 @@ fn new_devin_session_lookup_excludes_sessions_present_at_launch() {
       [],
     )
     .unwrap();
-  let watch = turn_watch(
-    TransportKind::FinalStdout,
-    &root.path().join("empty.raw"),
-    Some(database.clone()),
-    None,
-    Path::new("/work"),
-    Some("m"),
-    start,
-  )
+  let watch = turn_watch(TurnWatchSpec {
+    transport: TransportKind::FinalStdout,
+    raw_log: &root.path().join("empty.raw"),
+    store: Some(database.clone()),
+    native_session_id: None,
+    working_directory: Path::new("/work"),
+    model: Some("m"),
+    started_at: start,
+    snapshot_existing: true,
+  })
   .unwrap()
   .unwrap();
   connection

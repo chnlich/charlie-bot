@@ -523,52 +523,8 @@ impl Store {
   }
 
   /// Read one archive's parsed events. The directory and file stats ride the archive memos, which hold 16 entries.
-  /// An unreadable file logs and contributes nothing.
-  pub(crate) fn read_archive_file(
-    &self,
-    path: &Path,
-    session_id: &str,
-  ) -> Arc<Vec<SharedChatEvent>> {
-    let stamp = match request_probe::history_stat(|| stamped_signature_of(path)) {
-      Ok(stamp) => stamp,
-      Err(error) => {
-        tracing::debug!(session_id, path = %path.display(), error = %error, "archive_read_failed");
-        return Arc::new(Vec::new());
-      }
-    };
-    if let Some(events) = lock(&self.event_read_caches, "event read cache mutex")
-      .archive_events
-      .fresh(&path.to_path_buf(), stamp.signature)
-    {
-      return events;
-    }
-    #[cfg(test)]
-    {
-      lock(&self.event_read_caches, "event read cache mutex").archive_file_reads += 1;
-    }
-    request_probe::note(|probe| probe.history_reads += 1);
-    #[cfg(test)]
-    if let Some(hook) = lock(&self.event_read_hook, "event read hook mutex").clone() {
-      hook();
-    }
-    match ndjson::read_file_compact(path) {
-      Ok(events) => {
-        let events = Arc::new(events.into_iter().map(Arc::new).collect());
-        lock(&self.event_read_caches, "event read cache mutex").archive_events.record_settled(
-          path.to_path_buf(),
-          stamp,
-          Arc::clone(&events),
-        );
-        events
-      }
-      Err(error) => {
-        tracing::debug!(session_id, path = %path.display(), error = %error, "archive_read_failed");
-        Arc::new(Vec::new())
-      }
-    }
-  }
-
-  /// Read one archive file while allowing recovery to discard a cold read when startup is stopped.
+  /// An unreadable file logs and contributes nothing. `None` when `should_stop` interrupts, so recovery discards a
+  /// cold read when startup is stopped.
   fn read_archive_file_until(
     &self,
     path: &Path,
@@ -596,6 +552,10 @@ impl Store {
       lock(&self.event_read_caches, "event read cache mutex").archive_file_reads += 1;
     }
     request_probe::note(|probe| probe.history_reads += 1);
+    #[cfg(test)]
+    if let Some(hook) = lock(&self.event_read_hook, "event read hook mutex").clone() {
+      hook();
+    }
     match ndjson::read_file_compact_until(path, should_stop) {
       Ok(Some(events)) => {
         let events = Arc::new(events.into_iter().map(Arc::new).collect());
@@ -628,20 +588,8 @@ impl Store {
       if start > 0 && end <= archived {
         return self.load_archive_range_from_newest(session_id, start, end, archived);
       }
-      let mut events = Vec::new();
-      let mut pos = 0usize;
-      for path in self.archive_paths(session_id)?.iter() {
-        let file_events = self.read_archive_file(path, session_id);
-        let file_end = pos + file_events.len();
-        if pos < end && file_end > start {
-          events.extend(file_events[start.max(pos) - pos..end.min(file_end) - pos].iter().cloned());
-        }
-        pos = file_end;
-        if pos >= end {
-          break;
-        }
-      }
-      Ok(events)
+      let events = self.load_archive_range_until(session_id, start, end, &mut || false)?;
+      Ok(events.expect("a read that no stop request ends returns the range"))
     })
   }
 

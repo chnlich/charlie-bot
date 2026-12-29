@@ -8,12 +8,15 @@
 //! change (`log_back`). A request for an older page reads the missing part before it, and every request reads only the
 //! lines a log gained since. A log that was last written before the page is never opened.
 //!
+//! A log that vanishes between the listing and its read is left out: a session directory that is still being made
+//! is listed under its staging name and then renamed.
+//!
 //! Each log has its own locks, so a request waits for another request only on a log both still have to read. At most
 //! `READ_THREADS` large reads run at a time across requests.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, ErrorKind, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
@@ -27,7 +30,7 @@ use axum::extract::{RawQuery, State};
 use axum::response::Response;
 use charliebot_compat::urlquote::query_value;
 use charliebot_compat::{file_urls, responses, routing};
-use charliebot_core::{event_types, page_answer_message, paths};
+use charliebot_core::{event_types, io_ledger, page_answer_message, paths};
 use charliebot_services::FeatureContext;
 use charliebot_store::chat_events;
 use http::StatusCode;
@@ -137,7 +140,7 @@ impl PageAnswers {
       .with_context(|| format!("could not stat {}", page.display()))?;
     let logs = logs_written_since(sessions_dir, changed)?;
     let changed = Timestamp::try_from(changed).context("the page's change time is out of range")?;
-    let slots: Vec<_> = {
+    let mut slots: Vec<_> = {
       let mut index = self.logs.lock().expect("page answers mutex is not poisoned");
       logs
         .into_iter()
@@ -155,7 +158,7 @@ impl PageAnswers {
         })
         .collect()
     };
-    self.read_behind(&slots, changed)?;
+    self.read_behind(&mut slots, changed)?;
     let mut last: BTreeMap<String, (Timestamp, String)> = BTreeMap::new();
     for (_, slot, _) in &slots {
       let log = slot.log();
@@ -176,23 +179,29 @@ impl PageAnswers {
   /// Reads each log of which the index does not hold everything up to its length and back to `changed`.
   fn read_behind(
     &self,
-    slots: &[(PathBuf, Arc<Slot>, u64)],
+    slots: &mut [(PathBuf, Arc<Slot>, u64)],
     changed: Timestamp,
   ) -> anyhow::Result<()> {
-    let behind: Vec<_> =
-      slots.iter().filter(|(_, slot, len)| !slot.is_read(*len, changed)).collect();
+    let mut behind: Vec<_> =
+      slots.iter_mut().filter(|(_, slot, len)| !slot.is_read(*len, changed)).collect();
     if behind.is_empty() {
       return Ok(());
     }
     let share = behind.len().div_ceil(READ_THREADS);
+    let category = io_ledger::current();
     std::thread::scope(|scope| {
       let readers: Vec<_> = behind
-        .chunks(share)
+        .chunks_mut(share)
         .map(|chunk| {
           scope.spawn(move || {
-            chunk.iter().try_for_each(|(path, slot, len)| {
-              self.read_back(path, slot, *len, changed)?;
-              self.read_on(path, slot, *len)
+            io_ledger::inherit(category, || {
+              chunk.iter_mut().try_for_each(|(path, slot, len)| {
+                if !self.read_back(path, slot, *len, changed)? || !self.read_on(path, slot, *len)? {
+                  // Drop cached answers for this request without disturbing concurrent readers.
+                  *slot = Arc::default();
+                }
+                Ok(())
+              })
             })
           })
         })
@@ -202,26 +211,26 @@ impl PageAnswers {
   }
 
   /// Reads the part of a log that answers since `changed` need and the index does not hold yet, from its end on the
-  /// first read and from the start of the held part after that.
+  /// first read and from the start of the held part after that. False when the log has vanished.
   fn read_back(
     &self,
     path: &Path,
     slot: &Slot,
     len: u64,
     changed: Timestamp,
-  ) -> anyhow::Result<()> {
+  ) -> anyhow::Result<bool> {
     let covered = || slot.log().as_ref().map(|log| (log.since <= changed, log.start));
     if covered().is_some_and(|(covered, _)| covered) {
-      return Ok(());
+      return Ok(true);
     }
     let _back = slot.back.lock().expect("a log's mutex is not poisoned");
     let end = match covered() {
-      Some((true, _)) => return Ok(()),
+      Some((true, _)) => return Ok(true),
       Some((false, start)) => start,
       None => len,
     };
     let _turn = self.turns.take(end);
-    let file = File::open(path).with_context(|| format!("could not open {}", path.display()))?;
+    let Some(file) = open_log(path)? else { return Ok(false) };
     let header = Finder::new(page_answer_message::HEADER_PREFIX);
     let mut messages = Vec::new();
     let Walk { start, end, since, read } = log_back::walk_back(&file, end, changed, |line| {
@@ -238,19 +247,18 @@ impl PageAnswers {
       }
       None => *held = Some(Log { start, since, consumed: end, messages }),
     }
-    Ok(())
+    Ok(true)
   }
 
   /// Adds the page answers of the complete lines after the held part. A line still being written stays unread.
-  fn read_on(&self, path: &Path, slot: &Slot, len: u64) -> anyhow::Result<()> {
+  fn read_on(&self, path: &Path, slot: &Slot, len: u64) -> anyhow::Result<bool> {
     let _front = slot.front.lock().expect("a log's mutex is not poisoned");
     let mut consumed = slot.log().as_ref().expect("the log was read back first").consumed;
     if consumed >= len {
-      return Ok(());
+      return Ok(true);
     }
     let _turn = self.turns.take(len - consumed);
-    let mut file =
-      File::open(path).with_context(|| format!("could not open {}", path.display()))?;
+    let Some(mut file) = open_log(path)? else { return Ok(false) };
     file.seek(SeekFrom::Start(consumed))?;
     let mut reader = BufReader::with_capacity(1 << 20, file);
     let header = Finder::new(page_answer_message::HEADER_PREFIX);
@@ -272,12 +280,20 @@ impl PageAnswers {
     let log = held.as_mut().expect("the log was read back first");
     log.consumed = consumed;
     log.messages.append(&mut messages);
-    Ok(())
+    Ok(true)
   }
 
   fn count_read(&self, _bytes: u64) {
     #[cfg(test)]
     self.bytes_read.fetch_add(_bytes, Ordering::Relaxed);
+  }
+}
+
+/// The log opened for reading, or `None` when it has vanished.
+fn open_log(path: &Path) -> anyhow::Result<Option<File>> {
+  match File::open(path) {
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+    file => file.map(Some).with_context(|| format!("could not open {}", path.display())),
   }
 }
 
@@ -308,8 +324,10 @@ fn logs_written_since(
     for path in chat_events::session_log_paths(&session_dir)
       .with_context(|| format!("could not list the logs of {}", session_dir.display()))?
     {
-      let metadata =
-        fs::metadata(&path).with_context(|| format!("could not stat {}", path.display()))?;
+      let metadata = match fs::metadata(&path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => continue,
+        metadata => metadata.with_context(|| format!("could not stat {}", path.display()))?,
+      };
       if metadata.modified()? >= since {
         logs.push((path, metadata.ino(), metadata.len()));
       }
@@ -371,7 +389,8 @@ async fn page_answers(State(state): State<Routes>, RawQuery(query): RawQuery) ->
     if artifact_session_id(&sessions_dir, &page).is_none() || !page.is_file() {
       return Ok(None);
     }
-    state.answers.last_answers(&sessions_dir, &page).map(Some)
+    io_ledger::measured("page_answers", || state.answers.last_answers(&sessions_dir, &page))
+      .map(Some)
   })
   .await
   .map_err(anyhow::Error::from)

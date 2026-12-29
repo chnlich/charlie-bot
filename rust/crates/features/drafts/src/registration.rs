@@ -55,12 +55,15 @@ pub async fn register_draft(
   }
   let platform = platform(features, &draft.platform)?;
   let target = platform.validate_target(&draft.target).map_err(DraftError::Invalid)?;
-  if draft.body.trim().is_empty() {
-    return Err(DraftError::Invalid("draft body is empty".to_string()));
-  }
+  platform.check_body(&target, &draft.body).map_err(DraftError::Invalid)?;
   let target_label = platform.target_label(&target);
   let sha256 = sha256_hex(&draft.body);
   if let Some(asked_by) = draft.asked_by {
+    if platform.operator_only(&target) {
+      return Err(DraftError::Invalid(format!(
+        "asked_by lets an agent send a draft, and only the operator's click sends a {target_label}"
+      )));
+    }
     if !draft.body.starts_with(AI_AUTO_REPLY_PREFIX) {
       return Err(DraftError::Invalid(format!(
         "asked_by applies only to a body that starts with {AI_AUTO_REPLY_PREFIX}"

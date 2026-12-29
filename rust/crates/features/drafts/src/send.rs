@@ -1,8 +1,8 @@
 //! The one send path of a registered draft: the sendability check under the draft's lock, the check of a send that the
 //! program starts, the platform send, and the record of its outcome.
 //!
-//! The send route and the program's automatic send both run through [`send_draft`]. A caller's send checks that the
-//! caller may send the body. An automatic send checks, through the [`AutomaticSendCheck`] the program passes in, that
+//! The send route and the program's automatic send both run through [`send_draft`]. A target that the platform keeps for
+//! the operator goes out on the operator's click alone. A caller's send checks that the caller may send the body. An automatic send checks, through the [`AutomaticSendCheck`] the program passes in, that
 //! the draft still belongs out. Only a send that the program starts can carry that check.
 
 use std::sync::Arc;
@@ -62,6 +62,13 @@ pub async fn send_draft(
     }
   };
   let platform = platform(features, &draft.platform)?;
+  let clicked = matches!(&origin, Origin::Caller { caller, .. } if caller.is_operator());
+  if !clicked && platform.operator_only(&draft.target) {
+    return Err(DraftError::NotPermitted(user_step_refusal(&format!(
+      "sending a {}",
+      platform.target_label(&draft.target)
+    ))));
+  }
   // Held through the post, so that two drafts of one body to one place cannot both go out.
   let mut place_guard = None;
   let (verdict, wake) = match origin {
@@ -342,13 +349,21 @@ mod tests {
 
   impl Draft {
     async fn of(platform: Arc<SyntheticPlatform>, reply_to: Option<ReplyTo>) -> Self {
+      Self::to(json!({"channel": "C1"}), platform, reply_to).await
+    }
+
+    async fn to(
+      target: Value,
+      platform: Arc<SyntheticPlatform>,
+      reply_to: Option<ReplyTo>,
+    ) -> Self {
       let (home, features, tasks) = test_support::home(Arc::clone(&platform));
       let session = test_support::create_session(&features, "send").await;
       let draft = NewDraft {
         asked_by: None,
         session_id: session.clone(),
         platform: "synthetic".to_string(),
-        target: json!({"channel": "C1"}),
+        target,
         body: format!("{AI_AUTO_REPLY_PREFIX} the reply"),
         replaces: None,
         reply_to,
@@ -393,6 +408,15 @@ mod tests {
     assert!(matches!(again, Err(DraftError::AlreadySent(_))), "a sent draft is not sent again");
     assert_eq!(draft.posts(), 1);
     assert_eq!(draft.logged(event_types::DRAFT_SENT).len(), 1);
+  }
+
+  #[tokio::test]
+  async fn an_automatic_send_of_the_operators_decision_is_refused() {
+    let target = json!({"channel": "C1", "decision": true});
+    let draft = Draft::to(target, SyntheticPlatform::scripted(Vec::new()), Some(reply_to())).await;
+    let refused = draft.send_checked(Verdict::Send).await;
+    assert!(matches!(refused, Err(DraftError::NotPermitted(_))), "{refused:?}");
+    assert_eq!(draft.posts(), 0);
   }
 
   #[tokio::test]

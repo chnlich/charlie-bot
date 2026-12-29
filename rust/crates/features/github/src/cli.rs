@@ -1,10 +1,10 @@
-//! The `github` verbs: `draft` registers a pull request or comment in the operator's name.
+//! The `github` verbs: `draft` registers a pull request, a comment or a review verdict in the operator's name.
 //!
 //! The command validates the target and reads the body before anything is sent, so an unparseable target registers
 //! nothing. The body's cold read runs before the card registers. A body starting with `[AI auto reply]` is sent after
 //! registration, unless it registers at its third submission after two held reads; other bodies wait for the operator's
-//! click. The server sends the body from the operator's own GitHub
-//! account.
+//! click. A verdict waits for the click whatever its text starts with, and an approval needs no text. The server sends
+//! the body from the operator's own GitHub account.
 
 use std::ffi::OsString;
 
@@ -16,9 +16,11 @@ use charliebot_cli_common::files;
 use charliebot_cli_common::listen::{self, ListenArgs};
 use charliebot_tasks::cold_read_draft_card::{self, DraftRefs};
 use clap::{Args, Parser, Subcommand};
-use serde_json::Value;
 
-use crate::target::Target;
+use crate::target::{Target, Verdict};
+
+/// Why a verdict whose text starts with the auto-reply prefix is not sent by this command.
+const VERDICT_HOLD_REASON: &str = "a review verdict goes out only on the operator's click";
 
 #[derive(Parser)]
 #[command(name = "github", about = "CharlieBot GitHub verbs")]
@@ -29,8 +31,8 @@ struct GithubCli {
 
 #[derive(Subcommand)]
 enum GithubCommand {
-  /// A pull request or comment in the operator's name; `[AI auto reply]` sends without a click unless its cold read
-  /// held it
+  /// A pull request, comment or review verdict in the operator's name; `[AI auto reply]` sends a comment without a
+  /// click unless its cold read held it, and only the operator's click sends a verdict
   Draft(DraftCommand),
   /// Add a pull request link to the places this session listens to; `--move` takes it from the session that holds it
   Listen(ListenArgs),
@@ -59,12 +61,18 @@ struct DraftArgs {
   /// Pull-request base branch
   #[arg(long)]
   base: Option<String>,
-  /// Pull-request or issue number for a comment
+  /// Pull-request or issue number for a comment, or pull-request number for a verdict
   #[arg(long, value_name = "N")]
   number: Option<u64>,
-  /// File holding the body, or - to read stdin
-  #[arg(long)]
-  file: String,
+  /// The operator's verdict on the pull request, sent only by their click and only while --commit is still its head
+  #[arg(long, value_name = "VERDICT", requires = "number", requires = "commit")]
+  review: Option<Verdict>,
+  /// Full id of the commit that was read, for a verdict
+  #[arg(long, value_name = "SHA", requires = "review")]
+  commit: Option<String>,
+  /// File holding the body, or - to read stdin; `--review approve` may leave it out
+  #[arg(long, required_unless_present = "review")]
+  file: Option<String>,
   /// Draft id this one replaces, whose card loses its button
   #[arg(long, value_name = "DRAFT_ID")]
   replaces: Option<String>,
@@ -88,25 +96,32 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
 /// The GitHub draft registration. The body's cold read runs before the card registers.
 fn draft(args: &DraftArgs, host: &LazyHost) -> Result<(), CliExit> {
   let (target, body) = prepare_draft(args)?;
+  let operator_only = target.operator_only().then_some(VERDICT_HOLD_REASON);
   cold_read_draft_card::register_draft(
     host,
     "github",
-    target,
+    target.to_value(),
     body,
-    DraftRefs { replaces: args.replaces.as_deref(), ..DraftRefs::default() },
+    DraftRefs { replaces: args.replaces.as_deref(), operator_only, ..DraftRefs::default() },
     |_| Ok(Vec::new()),
   )
 }
 
 /// The validated target and the body, with no network call.
-fn prepare_draft(args: &DraftArgs) -> Result<(Value, String), CliExit> {
+fn prepare_draft(args: &DraftArgs) -> Result<(Target, String), CliExit> {
   let target = if let Some(number) = args.number {
     if args.title.is_some() || args.head.is_some() || args.base.is_some() {
       return Err(CliExit::usage(
-        "--number names a comment; --title, --head and --base belong to a pull request",
+        "--number names a comment or a verdict; --title, --head and --base belong to a new pull request",
       ));
     }
-    Target::comment(&args.repo, number)
+    match (args.review, &args.commit) {
+      (Some(verdict), Some(commit)) => Target::review(&args.repo, number, verdict, commit),
+      (None, None) => Target::comment(&args.repo, number),
+      (Some(_), None) | (None, Some(_)) => {
+        return Err(CliExit::usage("--review and --commit belong together"));
+      }
+    }
   } else {
     let (Some(title), Some(head), Some(base)) = (&args.title, &args.head, &args.base) else {
       return Err(CliExit::usage(
@@ -115,8 +130,15 @@ fn prepare_draft(args: &DraftArgs) -> Result<(Value, String), CliExit> {
     };
     Target::draft_pull_request(&args.repo, title, head, base)
   };
-  let target = target.map(|target| target.to_value()).map_err(CliExit::usage)?;
-  let body = files::read_exact_text(&args.file)?;
+  let target = target.map_err(CliExit::usage)?;
+  let body = match &args.file {
+    Some(file) => files::read_exact_text(file)?,
+    None => String::new(),
+  };
+  // The server answers an empty comment or pull request.
+  if args.review.is_some() {
+    target.check_body(&body).map_err(CliExit::usage)?;
+  }
   Ok((target, body))
 }
 
@@ -137,7 +159,9 @@ mod tests {
       head: None,
       base: None,
       number: None,
-      file: String::new(),
+      review: None,
+      commit: None,
+      file: None,
       replaces: None,
     }
   }
@@ -149,7 +173,7 @@ mod tests {
   }
 
   fn with_body(mut args: DraftArgs, dir: &TempDir) -> DraftArgs {
-    args.file = dir.path().join("body.txt").to_str().unwrap().to_string();
+    args.file = Some(dir.path().join("body.txt").to_str().unwrap().to_string());
     args
   }
 
@@ -168,7 +192,7 @@ mod tests {
     let (target, body) = prepare_draft(&args).unwrap();
 
     assert_eq!(
-      target,
+      target.to_value(),
       json!({"repo": "owner/repo", "title": "A title", "head": "feature", "base": "main"})
     );
     assert_eq!(body, "the body");
@@ -182,7 +206,44 @@ mod tests {
 
     let (target, _) = prepare_draft(&args).unwrap();
 
-    assert_eq!(target, json!({"repo": "owner/repo", "number": 12}));
+    assert_eq!(target.to_value(), json!({"repo": "owner/repo", "number": 12}));
+  }
+
+  const COMMIT: &str = "f7bb785ac7f6a4fbd85db831e6ddd0e544ce427c";
+
+  fn parsed(args: &[&str]) -> Result<DraftArgs, clap::Error> {
+    let line = ["github", "draft", "--repo", "owner/repo", "--number", "12"];
+    let cli = GithubCli::try_parse_from(line.iter().chain(args))?;
+    let GithubCommand::Draft(DraftCommand { register: Some(args), .. }) = cli.command else {
+      panic!("the line registers a draft")
+    };
+    Ok(args)
+  }
+
+  #[test]
+  fn an_approval_needs_no_text_and_a_request_for_changes_does() {
+    let args = parsed(&["--review", "approve", "--commit", COMMIT]).unwrap();
+    let (target, body) = prepare_draft(&args).unwrap();
+    assert_eq!(
+      target.to_value(),
+      json!({"repo": "owner/repo", "number": 12, "review": "approve", "commit": COMMIT})
+    );
+    assert_eq!(body, "");
+
+    let line = ["--review", "request-changes", "--commit", COMMIT];
+    let error = prepare_draft(&parsed(&line).unwrap()).unwrap_err();
+    assert_eq!(error.code, 2);
+    assert!(error_text(&error).contains("needs a text"), "{}", error_text(&error));
+
+    let blank = with_body(parsed(&line).unwrap(), &body_file(" \n"));
+    assert_eq!(prepare_draft(&blank).unwrap_err().code, 2);
+  }
+
+  #[test]
+  fn a_verdict_names_its_commit_and_a_comment_still_needs_its_file() {
+    assert!(parsed(&["--review", "approve"]).is_err());
+    assert!(parsed(&["--commit", COMMIT, "--file", "-"]).is_err());
+    assert!(parsed(&[]).is_err());
   }
 
   #[test]
@@ -225,7 +286,7 @@ mod tests {
   fn a_missing_body_exits_two_before_registering() {
     let mut args = draft_args();
     args.number = Some(1);
-    args.file = "/no/such/body".to_string();
+    args.file = Some("/no/such/body".to_string());
 
     let error = prepare_draft(&args).unwrap_err();
 

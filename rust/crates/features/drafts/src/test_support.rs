@@ -14,7 +14,7 @@ use charliebot_services::backend::{
 };
 use charliebot_services::draft::{
   AnswerVerdict, DraftContext, DraftFailureOutcome, DraftPlatform, DraftPlatformFactory,
-  DraftSendFailure, DraftSent, Held,
+  DraftSendFailure, DraftSent, EMPTY_BODY, Held,
 };
 use charliebot_services::hooks::PageAnswerClose;
 use charliebot_services::taste_hooks::{ApproverAnswer, PageForksReader};
@@ -82,7 +82,8 @@ pub struct Call {
 }
 
 /// A platform that records every send and answers the scripted replies in order. An unscripted send succeeds.
-/// Its agent-send check gives the held verdict when one is set, and sends otherwise.
+/// Its agent-send check gives the held verdict when one is set, and sends otherwise. A target with `decision: true` is
+/// the operator's own decision: only their click sends it, and it needs no text.
 #[derive(Default)]
 pub struct SyntheticPlatform {
   calls: Mutex<Vec<Call>>,
@@ -127,9 +128,24 @@ impl DraftPlatform for SyntheticPlatform {
 
   fn validate_target(&self, target: &Value) -> Result<Value, String> {
     match target.get("channel").and_then(Value::as_str) {
-      Some(channel) if !channel.is_empty() => Ok(json!({"channel": channel})),
+      Some(channel) if !channel.is_empty() => Ok(if self.operator_only(target) {
+        json!({"channel": channel, "decision": true})
+      } else {
+        json!({"channel": channel})
+      }),
       _ => Err("target.channel must be a non-empty string".to_string()),
     }
+  }
+
+  fn operator_only(&self, target: &Value) -> bool {
+    target.get("decision") == Some(&json!(true))
+  }
+
+  fn check_body(&self, target: &Value, body: &str) -> Result<(), String> {
+    if body.trim().is_empty() && !self.operator_only(target) {
+      return Err(EMPTY_BODY.to_string());
+    }
+    Ok(())
   }
 
   fn target_label(&self, target: &Value) -> String {

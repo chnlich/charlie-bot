@@ -104,6 +104,7 @@ pub(crate) async fn display(reader: NameReader, target: &Value, body: &str) -> D
     platform_name: PLATFORM_NAME.to_string(),
     target: target_name,
     title: None,
+    action: None,
     target_url: Some(target_url),
     parts: names.parts(body).await,
   }

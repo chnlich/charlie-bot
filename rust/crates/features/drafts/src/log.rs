@@ -52,6 +52,8 @@ pub enum Sendability {
 pub enum DraftState {
   Sendable,
   Sent {
+    #[serde(skip)]
+    sender: String,
     sent_at: String,
     url: String,
   },
@@ -90,6 +92,7 @@ pub fn state<'a>(
       }
       Some(event_types::DRAFT_SENT) if text(event, DRAFT_ID) == draft_id => {
         sent = Some(DraftState::Sent {
+          sender: text(event, SENDER).to_string(),
           sent_at: text(event, SENT_AT).to_string(),
           url: text(event, URL).to_string(),
         });

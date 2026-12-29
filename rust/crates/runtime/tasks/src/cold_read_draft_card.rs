@@ -54,10 +54,14 @@ pub struct DraftRefs<'a> {
   pub answers: Option<&'a str>,
   /// The event number of the operator's message that asks for an auto-reply body.
   pub asked_by: Option<u64>,
+  /// Why only the operator's click sends this draft, for a target that takes no send from an agent. An auto-reply body
+  /// then waits on its card too.
+  pub operator_only: Option<&'a str>,
 }
 
 /// Registers a draft card after its cold read. `platform` names the draft platform, and `target` and `body` are the
-/// validated target and the body. An auto-reply body names one of `refs.answers` and `refs.asked_by`. `recipients` gives the people
+/// validated target and the body. A body without a text, which the platform's command allows only where the target takes
+/// one, is not read. An auto-reply body names one of `refs.answers` and `refs.asked_by`. `recipients` gives the people
 /// who receive the body, empty when the target is not people; it runs only when the body is read. A held body prints
 /// its findings and exits 3 without registering.
 pub fn register_draft(
@@ -68,7 +72,7 @@ pub fn register_draft(
   refs: DraftRefs<'_>,
   recipients: impl FnOnce(&CliHost) -> anyhow::Result<Vec<Recipient>>,
 ) -> Result<(), CliExit> {
-  let DraftRefs { replaces, answers, asked_by } = refs;
+  let DraftRefs { replaces, answers, asked_by, operator_only } = refs;
   let session_id = resolve::resolve_from_env(None)?;
   // The server refuses an event that is not the operator's own message before anything else runs.
   let request = match asked_by {
@@ -85,7 +89,7 @@ pub fn register_draft(
     )?),
     None => None,
   };
-  let read_needed = read_needed(&session_id, &body)?;
+  let read_needed = !body.trim().is_empty() && read_needed(&session_id, &body)?;
   // Why a draft that no read judged, or that the read did not find asked for, waits for the click.
   let mut wait = (!read_needed).then(|| UNREAD_HOLD_REASON.to_string());
   let mut not_read = None;
@@ -120,7 +124,7 @@ pub fn register_draft(
     }
     return Err(CliExit::contract(json!({"error": HELD_MESSAGE}), HELD_EXIT_CODE));
   }
-  let wait = not_read.or(wait);
+  let wait = operator_only.map(str::to_string).or(not_read).or(wait);
   let (asked_by, auto_reply) = match &wait {
     Some(reason) => (None, AutoReply::Hold { reason }),
     None => (asked_by, AutoReply::Send { answers }),

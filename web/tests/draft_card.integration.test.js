@@ -263,6 +263,32 @@ for (const route of ['/page', '/chat']) {
   });
 }
 
+for (const route of ['/page', '/chat']) {
+  test(`${route}: a verdict card names its decision, commit and pull request, and says when it has no text`, async () => {
+    await withPage(async (page, served) => {
+      const verdict = {
+        platform_name: 'GitHub', target: 'o/r#12', target_url: 'https://github.com/o/r/pull/12', action: 'Approve',
+        title: 'Approve at commit f7bb785a', body: '', parts: [{kind: 'text', text: 'This approval has no text.'}],
+      };
+      served.drafts.d1 = {state: 'sendable', ...verdict};
+      await reload(page);
+      assert.equal(await inCard(page, "root.querySelector('.t').textContent"), verdict.title);
+      assert.equal(await inCard(page, "root.querySelector('.to a').href"), verdict.target_url);
+      assert.equal(await inCard(page, "root.querySelector('.m').textContent"), 'This approval has no text.');
+      assert.equal(await inCard(page, "root.querySelector('.k')"), null);
+      assert.equal(await inCard(page, "root.querySelector('.s').textContent"), 'Approve as me');
+      const detail = "the pull request's head is now ba6c0503, and this card is for f7bb785a";
+      served.replies.push({status: 502, draft: {state: 'failed', detail, ...verdict}, body: {detail}});
+      await press(page, '.s');
+      await lineIs(page, /^Not sent: the pull request's head is now ba6c0503.*Nothing was posted\.$/);
+      served.replies.push({status: 200, draft: {state: "sendable", ...verdict}, body: {sender: "reviewer", url: verdict.target_url}});
+      await press(page, ".s");
+      await lineIs(page, /^Sent /);
+      assert.equal(await inCard(page, "root.querySelector('.by').textContent"), "as reviewer");
+    }, {route});
+  });
+}
+
 test('/chat: the withdrawal line makes the card read its state again', async () => {
   await withPage(async (page, served) => {
     served.drafts.d1 = {state: 'withdrawn'};

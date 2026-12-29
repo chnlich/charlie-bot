@@ -25,6 +25,56 @@ fn draft_command_child() {
   }
 }
 
+/// An approval without a text registers with no cold read, and one whose text starts with the auto-reply prefix is not
+/// sent by the command.
+#[test]
+#[ignore = "integration"]
+fn a_verdict_registers_a_card_and_sends_nothing() {
+  let home = tempfile::tempdir().unwrap();
+  let body = home.path().join("body.txt");
+  std::fs::write(&body, "[AI auto reply] Fine.").unwrap();
+  let commit = "f7bb785ac7f6a4fbd85db831e6ddd0e544ce427c";
+  let line = format!("draft --repo owner/repo --number 1 --review approve --commit {commit}");
+  let registered = json!({"draft_id": "d1", "card": "synthetic-card"});
+  for (args, replies) in [
+    (line.clone(), vec![registered.clone()]),
+    (format!("{line} --file {}", body.display()), vec![json!({"unread": false}), registered]),
+  ] {
+    let last = replies.len() - 1;
+    let (output, server) = run_command(home.path(), &args, &replies);
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    for _ in 0..last {
+      assert!(server.next_request().starts_with("POST /api/internal/web/draft/unread "));
+    }
+    let request = server.next_request();
+    assert!(request.starts_with("POST /api/internal/drafts "), "{request}");
+    assert!(server.no_request(), "the command sent the draft");
+  }
+}
+
+fn run_command(
+  home: &std::path::Path,
+  args: &str,
+  replies: &[Value],
+) -> (std::process::Output, LoopbackServer) {
+  let server = LoopbackServer::start(
+    replies.iter().map(|reply| (200, reply.to_string().into_bytes())).collect(),
+  );
+  let port = server.base().rsplit(':').next().unwrap();
+  std::fs::write(home.join("config.yaml"), format!("server:\n  port: {port}\n")).unwrap();
+  let module = module_path!().split_once("::").unwrap().1;
+  let output = Command::new(std::env::current_exe().unwrap())
+    .args(["--exact", &format!("{module}::draft_command_child"), "--nocapture"])
+    .env_clear()
+    .env("CHARLIEBOT_HOME", home)
+    .env("HOME", home)
+    .env(SESSION_ID_ENV, "synthetic-session")
+    .env(ARGS_ENV, args)
+    .output()
+    .unwrap();
+  (output, server)
+}
+
 #[test]
 #[ignore = "integration"]
 fn a_third_submission_of_an_auto_reply_registers_a_card_and_sends_nothing() {
@@ -32,22 +82,8 @@ fn a_third_submission_of_an_auto_reply_registers_a_card_and_sends_nothing() {
   let body = home.path().join("body.txt");
   std::fs::write(&body, "[AI auto reply] The build is green.").unwrap();
   let replies = [json!({"unread": false}), json!({"draft_id": "d1", "card": "synthetic-card"})];
-  let server = LoopbackServer::start(
-    replies.iter().map(|reply| (200, reply.to_string().into_bytes())).collect(),
-  );
-  let port = server.base().rsplit(':').next().unwrap();
-  std::fs::write(home.path().join("config.yaml"), format!("server:\n  port: {port}\n")).unwrap();
-
-  let module = module_path!().split_once("::").unwrap().1;
-  let output = Command::new(std::env::current_exe().unwrap())
-    .args(["--exact", &format!("{module}::draft_command_child"), "--nocapture"])
-    .env_clear()
-    .env("CHARLIEBOT_HOME", home.path())
-    .env("HOME", home.path())
-    .env(SESSION_ID_ENV, "synthetic-session")
-    .env(ARGS_ENV, format!("draft --repo owner/repo --number 1 --file {}", body.display()))
-    .output()
-    .unwrap();
+  let args = format!("draft --repo owner/repo --number 1 --file {}", body.display());
+  let (output, server) = run_command(home.path(), &args, &replies);
 
   let stdout = String::from_utf8_lossy(&output.stdout);
   assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));

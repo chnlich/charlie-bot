@@ -199,6 +199,8 @@ External mutations (Feishu, Slack, Discord, GitHub, Linear, `publish.command`), 
   A held draft (exit 3) registers nothing: revise the body and submit it again; the third submission registers it, and an `[AI auto reply]` one then waits for the click.
   Withdraw a registered draft (`charliebot slack draft withdraw`, `charliebot github draft withdraw`) as soon as the
   user decides against it or newer facts overtake it.
+- A review verdict (approve, request changes) in the user's name goes through `charliebot github draft` too, and only
+  the user's click sends it.
 - Other Slack writes use the bot token; other GitHub writes use `gh`.
 - Bot-identity writes into a Slack or Discord thread the bot joined, Linear comments on the user's own tickets, and
   shared-document edits proceed directly.

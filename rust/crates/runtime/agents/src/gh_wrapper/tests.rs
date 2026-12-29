@@ -6,6 +6,7 @@ use super::*;
 
 mod gate;
 mod listen;
+mod verdict;
 
 /// The wrapper script of this checkout, as the tests run it for real.
 fn script() -> PathBuf {
@@ -362,7 +363,7 @@ fn text_writes_mint_an_app_token_for_their_target() {
     (vec!["issue", "new", "-R", "o/r", "--title", "t"], "o/r"),
     (vec!["pr", "edit", "-R", "o/r", "12", "--body", "b"], "o/r"),
     (vec!["pr", "comment", "-R", "o/r", "12", "--body-file", "f"], "o/r"),
-    (vec!["pr", "review", "-R", "o/r", "12", "--approve"], "o/r"),
+    (vec!["pr", "review", "12", "--comment", "-R", "o/r", "-b", "--approve"], "o/r"),
     (vec!["pr", "close", "-R", "o/r", "12", "-c", "done"], "o/r"),
     (vec!["pr", "close", "-R", "o/r", "12", "--comment=done"], "o/r"),
     (vec!["pr", "reopen", "-R", "o/r", "12", "-c", "reopening"], "o/r"),

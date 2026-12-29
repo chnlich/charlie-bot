@@ -39,6 +39,7 @@
     white-space:pre-wrap;overflow-wrap:anywhere}
   .replaced .m,.replaced .t,.withdrawn .m,.withdrawn .t{opacity:.6}
   .men{color:var(--men);background:var(--menbg);border-radius:4px;padding:0 3px;font-weight:550}
+  .m.none{color:var(--mut);font-style:italic}
   a{color:var(--men)}
   .f{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:12px 16px 14px}
   button{font:600 14px/1 inherit;font-family:inherit;border-radius:8px;min-height:40px;padding:0 18px;cursor:pointer}
@@ -98,7 +99,9 @@
       case 'sent':
         return 'Sent ' + escapeHtml(sentTime(view.sent_at)) + ' ' + linkHtml(view.url, 'Open in ' + view.platform_name);
       case 'failed':
-        return escapeHtml(view.platform_name + ' refused it: ' + view.detail + '. Nothing was posted.');
+        // The server itself refuses a decision whose target has changed, so the line names no refuser.
+        return escapeHtml(view.action ? 'Not sent: ' + view.detail + '. Nothing was posted.'
+          : view.platform_name + ' refused it: ' + view.detail + '. Nothing was posted.');
       case 'unknown':
         return escapeHtml(view.platform_name + ' did not answer. Check ' + view.target + ' before you send again.')
           + (view.target_url ? ' ' + linkHtml(view.target_url, 'Open ' + view.target) : '');
@@ -179,19 +182,23 @@
       const chip = CHIPS[state] ? '<span class="chip ' + state + '">' + CHIPS[state] + '</span>' : '';
       const line = stateLine(view, state);
       const offered = sendOffered();
-      const button = offered && BUTTONS[state]
-        ? '<button type="button" class="s"' + (this.sending ? ' disabled' : '') + '>' + BUTTONS[state] + '</button>'
+      const label = view.action && state === 'sendable' ? view.action + ' as me' : BUTTONS[state];
+      const button = offered && label
+        ? '<button type="button" class="s"' + (this.sending ? ' disabled' : '') + '>' + escapeHtml(label) + '</button>'
         : '';
+      const target = view.action ? escapeHtml(view.platform_name + ' · ') + linkHtml(view.target_url, view.target)
+        : escapeHtml(view.platform_name + ' · ' + view.target);
+      const text = view.body.trim() !== '';
       const openTab = !offered && BUTTONS[state]
         ? '<a class="o" href="' + escapeHtml(location.href) + '" target="_blank" rel="noopener">Open in tab</a>'
         : '';
       this.root.innerHTML = '<style>' + STYLE + '</style><div class="c ' + this.theme + ' ' + state + '">'
-        + '<div class="h"><span class="to">' + escapeHtml(view.platform_name + ' · ' + view.target) + '</span>'
+        + '<div class="h"><span class="to">' + target + '</span>'
         + (view.author ? '<span class="by">as ' + escapeHtml(view.author) + '</span>' : '') + chip + '</div>'
         + (view.title ? '<div class="t">' + escapeHtml(view.title) + '</div>' : '')
-        + '<div class="m">' + view.parts.map(partHtml).join('') + '</div>'
+        + '<div class="m' + (text ? '' : ' none') + '">' + view.parts.map(partHtml).join('') + '</div>'
         + '<div class="f">' + (line ? '<span class="l ' + state + '">' + line + '</span>' : '') + button + openTab
-        + (state === 'replaced' ? '' : '<button type="button" class="k">Copy</button>') + '</div></div>';
+        + (state === 'replaced' || !text ? '' : '<button type="button" class="k">Copy</button>') + '</div></div>';
       if (this.follower) this.root.appendChild(this.follower.host);
       const send = this.root.querySelector('.s');
       if (send) send.addEventListener('click', (event) => this.send(event));
@@ -232,6 +239,7 @@
       // The log holds no result for a send that the server refused before the platform, or whose answer was lost.
       if (this.view.state === 'sendable' || (!view && this.view.state !== 'sent')) {
         if (res && res.ok && body.url) {
+          if (this.view.action) this.view.author = body.sender;
           this.view = {...this.view, state: 'sent', url: body.url, sent_at: new Date().toISOString()};
         } else if (!res || res.status >= 500) {
           this.view = {...this.view, state: 'unknown', detail: body.detail || 'no answer'};

@@ -29,7 +29,9 @@ use tokio::task::JoinHandle;
 use crate::backfill::run_backfill;
 use crate::driver::ChannelDriver;
 use crate::reply_event::MESSAGE_ID;
-use crate::thread_entry::{self, ThreadAdapter, ThreadDetail, ThreadReplyError, spawn_logged};
+use crate::thread_entry::{
+  self, Request, ThreadAdapter, ThreadDetail, ThreadReplyError, spawn_logged,
+};
 
 /// One chat channel's entrypoint tasks: the gateway listener and the boot backfill.
 ///
@@ -237,7 +239,7 @@ pub trait ReplyBot: Clone + Send + Sync + 'static {
   /// thread (`thread_entry::post_new_message`), then record what follows a reply in that thread.
   fn post_new_message_with_caller_context(
     &self,
-    request: thread_entry::Request<'_>,
+    request: Request<'_>,
     chat: &str,
   ) -> impl Future<Output = Result<Value, ThreadReplyError>> + Send {
     async move {
@@ -275,7 +277,7 @@ pub(crate) async fn post_reply<B: ReplyBot>(
       Ok(caller) => caller,
       Err(response) => return response,
     };
-  let request = thread_entry::Request {
+  let request = Request {
     session_id: &session_id,
     text: &text,
     request_id: request_id.as_deref(),

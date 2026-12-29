@@ -57,6 +57,9 @@ pub(super) async fn repair_unfinished_moves(
     return Ok(kept);
   };
   for (session_dir, scan) in session_dirs.iter().zip(scans) {
+    // A session with no cut move awaits nothing here. Without this yield, a runtime with one worker would
+    // not run the signal task until the loop ends.
+    tokio::task::yield_now().await;
     if stop.is_cancelled() {
       break;
     }

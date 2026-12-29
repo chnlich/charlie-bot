@@ -219,6 +219,7 @@ impl Guard<'_, '_> {
         words: argv[index + 1..].to_vec(),
         expansions: quoted[index + 1..].to_vec(),
         expansion_sites: vec![Vec::new(); argv.len() - index - 1],
+        substitutions: Vec::new(),
         redirects: Vec::new(),
         stdin: command.stdin.clone(),
         heredoc_expansions: command.heredoc_expansions,

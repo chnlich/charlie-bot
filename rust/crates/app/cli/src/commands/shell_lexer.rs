@@ -71,6 +71,9 @@ pub struct Command {
   /// The byte offset in each word of every expansion the local shell runs, quoted or not: a `$` that no escape or
   /// single quote makes text, or the `SUBSTITUTION` of a `$(...)` or backtick. Parallel to `words`.
   pub expansion_sites: Vec<Vec<usize>>,
+  /// The scope id of each `$(...)` and backtick substitution that a word holds. The commands of such a substitution
+  /// hand their output to this command.
+  pub substitutions: Vec<usize>,
   pub redirects: Vec<Redirect>,
   /// The text on the command's stdin: its heredoc body, or its here-string. A `<<-` body has its leading tabs removed.
   pub stdin: Option<String>,
@@ -158,6 +161,7 @@ struct Simple {
   words: Vec<String>,
   expansions: Vec<bool>,
   expansion_sites: Vec<Vec<usize>>,
+  substitutions: Vec<usize>,
   redirects: Vec<Redirect>,
   stdin: Option<String>,
   heredoc_expansions: bool,
@@ -211,6 +215,8 @@ struct Reader {
   /// The subshells the list being read runs in, outermost first, and the id the next one takes.
   scope: Vec<usize>,
   next_scope_id: usize,
+  /// The scope id of the substitution that closed last, until the word that holds it takes it.
+  closed_scope: Option<usize>,
   /// The expansions of the word being built. A nested list reads its own words, so each descent clears the marks and
   /// restores them after.
   marks: Marks,
@@ -246,6 +252,7 @@ impl Reader {
       arms: Arms::default(),
       scope: Vec::new(),
       next_scope_id: 1,
+      closed_scope: None,
       marks: Marks::default(),
       piped_pending: false,
       unsure_bodies: false,
@@ -313,6 +320,17 @@ impl Reader {
     result
   }
 
+  /// Reads a substitution that the word being built holds, and marks its scope on the word.
+  fn substitution(
+    &mut self,
+    inner: impl FnOnce(&mut Self) -> Result<(), String>,
+  ) -> Result<(), String> {
+    self.closed_scope = None;
+    self.nested_flag(inner)?;
+    self.marks.substitutions.extend(self.closed_scope.take());
+    Ok(())
+  }
+
   /// Reads commands until `close`, which is consumed, or to the end of the text when `close` is `None`. `close` is `)`
   /// inside `$(...)` and a backtick inside a backtick substitution. A substitution runs in a scope of its own, and the
   /// list restores the `case` state, the operand, the pending pipe mark and the scope it found.
@@ -322,11 +340,10 @@ impl Reader {
     let outer_piped = mem::take(&mut self.piped_pending);
     let outer_depth = self.scope.len();
     let outer_heredocs = self.heredocs.len();
-    if close.is_some() {
-      let scope = self.fresh_scope_id();
-      self.scope.push(scope);
-    }
+    let substitution = close.map(|_| self.fresh_scope_id());
+    self.scope.extend(substitution);
     let result = self.read_commands(close);
+    self.closed_scope = substitution.or(self.closed_scope);
     self.unsure_bodies |= close.is_some() && self.heredocs.len() > outer_heredocs;
     self.scope.truncate(outer_depth);
     self.arms = outer_arms;
@@ -407,12 +424,12 @@ impl Reader {
           }
           self.mark_site(&word);
           placeholder(&mut word);
-          self.nested_flag(|reader| reader.read_list(Some('`')))?;
+          self.substitution(|reader| reader.read_list(Some('`')))?;
         }
         '$' if self.peek() == Some('(') => {
           self.mark_site(&word);
           placeholder(&mut word);
-          self.nested_flag(|reader| reader.read_dollar_paren())?;
+          self.substitution(|reader| reader.read_dollar_paren())?;
         }
         '$' if self.peek() == Some('{') => {
           let text = self.nested_flag(|reader| reader.read_parameter_expansion())?;
@@ -639,6 +656,7 @@ impl Reader {
         words: finished.words,
         expansions: finished.expansions,
         expansion_sites: finished.expansion_sites,
+        substitutions: finished.substitutions,
         redirects: finished.redirects,
         stdin: finished.stdin,
         heredoc_expansions: finished.heredoc_expansions,
@@ -657,6 +675,7 @@ impl Reader {
     let Some(finished) = word.take() else {
       return;
     };
+    words.substitutions.extend(marks.substitutions);
     match mem::replace(&mut self.operand, Operand::Word) {
       Operand::Redirect(operator) => {
         words.redirects.push(Redirect { operator, target: finished });
@@ -883,7 +902,7 @@ impl Reader {
           self.mark_site(word);
           placeholder(word);
           self.marks.expanded |= expansion_starts('$', self.peek());
-          self.nested_flag(|reader| reader.read_dollar_paren())?;
+          self.substitution(|reader| reader.read_dollar_paren())?;
         }
         Some('$') if self.peek() == Some('{') => {
           self.marks.expanded |= expansion_starts('$', self.peek());
@@ -902,7 +921,7 @@ impl Reader {
           self.mark_site(word);
           placeholder(word);
           self.marks.expanded |= expansion_starts('`', self.peek());
-          self.nested_flag(|reader| reader.read_list(Some('`')))?;
+          self.substitution(|reader| reader.read_list(Some('`')))?;
         }
         Some(character) => push(word, character),
       }

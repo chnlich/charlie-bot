@@ -293,6 +293,7 @@ impl Guard {
         words: tail_words.to_vec(),
         expansions: vec![false; tail_words.len()],
         expansion_sites: vec![Vec::new(); tail_words.len()],
+        substitutions: Vec::new(),
         redirects: entry.command.redirects.clone(),
         stdin: entry.command.stdin.clone(),
         heredoc_expansions: entry.command.heredoc_expansions,

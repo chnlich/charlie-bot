@@ -1,24 +1,19 @@
 //! Refuses new non-hidden home-directory entries named by guarded tool calls. A shell command passes an entry that it
-//! names only as an argument of a program that reads.
+//! only reads: one that it names, itself or through a variable, in arguments of programs that read.
 
 use std::io::ErrorKind;
 use std::path::Path;
 
 use charliebot_core::event_types;
 use charliebot_core::paths;
-use charliebot_core::ssh::SSH_PROGRAM;
 use regex::Regex;
 use serde_json::Value;
 
-use super::command::{self, base_name, ssh_call};
 use crate::commands::hook_io;
 use crate::commands::shell_lexer;
 
-/// The programs that only read their arguments. `is_reader` drops the calls whose options write or run a program.
-const READERS: &[&str] = &[
-  "ls", "cat", "head", "tail", "stat", "file", "wc", "du", "readlink", "realpath", "rg", "grep",
-  "egrep", "fgrep", "sort", "test", "[", "[[",
-];
+mod reads;
+use reads::top_entry;
 
 pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
   let tool = event.get(event_types::TOOL_NAME).and_then(Value::as_str).unwrap_or("");
@@ -93,6 +88,7 @@ fn check(input: &str, home: &str, is_shell: bool) -> Result<Option<String>, Stri
       continue;
     }
     let mut quote = previous.filter(|character| *character == '\'' || *character == '"');
+    let surrounding = quote.is_none().then(|| open_quote(&input[..found.start()])).flatten();
     let mut quoted = quote.is_some();
     let mut path = found.as_str().to_string();
     let mut first_segment = true;
@@ -107,6 +103,13 @@ fn check(input: &str, home: &str, is_shell: bool) -> Result<Option<String>, Stri
           quote = None;
           continue;
         }
+      } else if Some(character) == surrounding
+        && characters
+          .clone()
+          .next()
+          .is_none_or(|next| next.is_whitespace() || ";|&)<>".contains(next))
+      {
+        break;
       } else if character == '\'' || character == '"' {
         quote = Some(character);
         quoted = true;
@@ -143,7 +146,7 @@ fn check(input: &str, home: &str, is_shell: bool) -> Result<Option<String>, Stri
       (first_word, reason)
     };
     if let Some(reason) = reason
-      && !only_read(input, home, judged)
+      && !reads::only_read(input, home, judged)
     {
       return Ok(Some(reason));
     }
@@ -151,118 +154,17 @@ fn check(input: &str, home: &str, is_shell: bool) -> Result<Option<String>, Stri
   Ok(None)
 }
 
-/// The spellings of the home directory that start a path below it.
-fn home_prefixes(home: &str) -> [String; 4] {
-  let absolute = format!("{}/", home.trim_end_matches('/'));
-  ["~/".to_string(), "$HOME/".to_string(), "${HOME}/".to_string(), absolute]
-}
-
-/// The name of the top-level home entry that `path` lies in.
-fn top_entry<'a>(path: &'a str, home: &str) -> Option<&'a str> {
-  let rest = home_prefixes(home).iter().find_map(|prefix| path.strip_prefix(prefix.as_str()))?;
-  Some(rest.split_once('/').map_or(rest, |(first, _)| first))
-}
-
-/// Whether `text` names the entry of `path` in arguments of readers and nowhere else. `$_` hands a reader's argument to
-/// the next command, so a text that holds it does not pass.
-fn only_read(text: &str, home: &str, path: &str) -> bool {
-  let Some(name) = top_entry(path, home) else {
-    return false;
-  };
-  let entry = Entry { paths: home_prefixes(home).map(|prefix| prefix + name), name };
-  let mut read = false;
-  !text.contains("$_") && !text.contains("${_") && entry.has_no_other_use(text, &mut read) && read
-}
-
-struct Entry<'a> {
-  /// The entry under each spelling of the home directory.
-  paths: [String; 4],
-  name: &'a str,
-}
-
-impl Entry<'_> {
-  /// Whether `word` holds a path to the entry, or is a relative path that starts at it, as after `cd ~`.
-  fn named_by(&self, word: &str) -> bool {
-    let ends_name =
-      |rest: &str| !rest.starts_with(|c: char| c.is_alphanumeric() || "-_.".contains(c));
-    let relative = word.trim_start_matches("./").strip_prefix(self.name);
-    relative.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-      || self
-        .paths
-        .iter()
-        .any(|path| word.match_indices(path).any(|(at, _)| ends_name(&word[at + path.len()..])))
+/// The quote that is still open at the end of `before`, as in a search pattern that holds a path after other text.
+fn open_quote(before: &str) -> Option<char> {
+  if shell_lexer::commands(before).is_ok() {
+    return None;
   }
-
-  /// Whether every command of `text` that names the entry is a reader, with `read` set when one does. A shell's or
-  /// `ssh`'s command text is read the same way. A command in a subshell or substitution, or one with a later pipe into
-  /// another program, can hand its output to a writer, so none of its words count as read. A text that does not parse
-  /// is another use.
-  fn has_no_other_use(&self, text: &str, read: &mut bool) -> bool {
-    let Ok(commands) = shell_lexer::commands(text) else {
-      return false;
-    };
-    let invocations: Result<Vec<_>, _> =
-      commands.iter().map(|one| command::unwrap(&one.words)).collect();
-    let Ok(invocations) = invocations else {
-      return false;
-    };
-    commands.iter().zip(&invocations).enumerate().all(|(at, (one, invocation))| {
-      if one.redirects.iter().any(|redirect| self.named_by(&redirect.target))
-        || one.stdin.as_deref().is_some_and(|stdin| self.named_by(stdin))
-      {
-        return false;
-      }
-      let argv = invocation.argv.as_slice();
-      let flows = !one.scope.is_empty()
-        || commands
-          .iter()
-          .zip(&invocations)
-          .skip(at + 1)
-          .any(|(later, next)| later.piped && !is_reader(&next.argv));
-      let mut others: Vec<&String> = one.words.iter().collect();
-      if !flows && one.words.ends_with(argv) {
-        if is_reader(argv) {
-          *read |= argv.iter().any(|word| self.named_by(word));
-          others.truncate(one.words.len() - argv.len());
-        } else if argv.first().is_some_and(|name| base_name(name) == SSH_PROGRAM) {
-          if let Ok(Some((_, remote))) = ssh_call(&argv[1..]) {
-            if !self.has_no_other_use(&remote.join(" "), read) {
-              return false;
-            }
-            others.retain(|word| !remote.contains(word));
-          }
-        } else if let Some(script) = command::nested_text(argv) {
-          if !self.has_no_other_use(&script, read) {
-            return false;
-          }
-          others.retain(|word| **word != script);
-        }
-      }
-      !others.into_iter().any(|word| self.named_by(word))
-    })
-  }
-}
-
-/// Whether the words call a reader without an option that writes a file or runs a program.
-fn is_reader(argv: &[String]) -> bool {
-  let Some(name) = argv.first().map(|word| base_name(word)) else {
-    return false;
-  };
-  let has_flag = |short: char, long: &[&str]| {
-    argv[1..].iter().any(|arg| match arg.strip_prefix("--") {
-      Some(option) => long.iter().any(|prefix| option.starts_with(prefix)),
-      None => arg.starts_with('-') && arg.contains(short),
-    })
-  };
-  let writes = match name {
-    "file" => has_flag('C', &["comp"]),
-    "sort" => has_flag('o', &["o", "compress"]),
-    "rg" => argv
+  ['\'', '"'].into_iter().find(|quote| {
+    // The path can also stand in `$(...)` or `(...)` groups that are still open.
+    ["", ")", "))"]
       .iter()
-      .any(|arg| arg == "--pre" || arg.starts_with("--pre=") || arg.starts_with("--hostname-bin")),
-    _ => false,
-  };
-  READERS.contains(&name) && !writes
+      .any(|close| shell_lexer::commands(&format!("{before}{quote}{close}")).is_ok())
+  })
 }
 
 fn is_shell_expansion_start(character: char) -> bool {

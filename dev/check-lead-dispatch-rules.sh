@@ -7,8 +7,9 @@
 # The contracts, each stated across the rule files:
 # - the lead authors the judgment, conclusions and text of an understanding page or a plan; a worker carries the
 #   reading and the independent verification, never the writing;
-# - a task that hits the understanding row of the Artifact Genres table gets its page at any size: below the reading
-#   threshold the page is short and does not wait, with no independent reader round before dispatch;
+# - a task that hits the understanding row of the Artifact Genres table gets its page before dispatch, at any size and
+#   from any origin: below the reading threshold the page is short and does not wait, with no independent reader round
+#   before dispatch;
 # - each choice inside a delegation spec is precedent-checked while the spec is written, and the spec goes out with
 #   settled choices only, as rule text alone with no gate in the dispatch command.
 #
@@ -79,7 +80,7 @@ check_root() {  # <root>
     "their acceptance criteria are the master's own, never a worker's" || status=1
   forbid "${text[$improve]}" "$improve" 'write acceptance criteria for each lever' || status=1
 
-  # Contract 2: understanding-scale work gets its page at any size; below the threshold the page is written before
+  # Contract 2: understanding-scale work gets its page at any size and from any origin; below the threshold the page is written before
   # dispatch, does not wait for its approver (this node on the cron route), gets no independent reader round before
   # dispatch, and is shared after dispatch. The threshold itself stays numerically unchanged.
   require "${text[$master]}" "$master" \
@@ -88,7 +89,10 @@ check_root() {  # <root>
     'A task that hits the understanding row gets its page whether or not its direction is explicit' || status=1
   forbid "${text[$master]}" "$master" 'differ materially above the' || status=1
   require "${text[$workflows]}" "$workflows" \
-    "The trigger decides the page's existence, not the work's size" || status=1
+    "The trigger decides the page's existence, whatever the work's size" || status=1
+  require "${text[$workflows]}" "$workflows" \
+    "and wherever the work comes from, a repair, a finding's fix, a tool for the line's own use or the next step of a \
+running line included: work that hits the understanding row gets its page before it is dispatched" || status=1
   require "${text[$workflows]}" "$workflows" \
     'below the reading threshold the page is short and does not wait' || status=1
   require "${text[$cron]}" "$cron" \
@@ -208,6 +212,14 @@ self_test() {
   sed -i "/hits the understanding row/d" "$cron"
   expect 'an understanding-scale task below the threshold without a page fails' "$self_test_dir" 1 \
     'differ materially' || status=1
+  restore
+
+  # Contract 2 reverted: the lead-in stops naming where the work comes from. The case edits the squeezed text, so the
+  # clause is found however it wraps.
+  squeeze "$self_test_dir/pristine/prompts/manager_workflows.md" |
+    sed 's/ and wherever the work comes from, .* line included:/:/' > "$workflows"
+  expect 'a lead-in without the origins of the work fails' "$self_test_dir" 1 \
+    'and wherever the work comes from' || status=1
   restore
 
   # Contract 2 reverted: an explicit direction or an ambiguity may skip the page of understanding-row work.

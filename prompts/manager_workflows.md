@@ -2,8 +2,9 @@
 
 ## Artifact Genres
 
-The trigger decides the page's existence, not the work's size: work that hits the understanding row gets its page, and
-below the reading threshold the page is short and does not wait.
+The trigger decides the page's existence, whatever the work's size and wherever the work comes from, a repair, a
+finding's fix, a tool for the line's own use or the next step of a running line included: work that hits the understanding
+row gets its page before it is dispatched, and below the reading threshold the page is short and does not wait.
 
 | Genre | When | Deliverable | What follows |
 |---|---|---|---|

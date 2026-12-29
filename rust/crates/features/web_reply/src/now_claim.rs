@@ -387,15 +387,13 @@ fn pending_trigger_count(session_id: &str) -> Result<usize, CliExit> {
 
 #[cfg(test)]
 mod tests {
+  use crate::test_support::{running_run, session_api_get};
   use std::fs;
 
-  use axum::body::Body;
   use charliebot_core::event_types::TASK_CLOSED;
   use charliebot_store::metadata::UtcDateTime;
   use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus, WatchTarget};
-  use http::{Request, StatusCode};
   use serde_json::json;
-  use tower::ServiceExt;
 
   use super::*;
   use crate::test_support::Home;
@@ -403,24 +401,6 @@ mod tests {
   /// Closes the task of `session_id` through the event the close route writes.
   async fn close_task(home: &Home, session_id: &str) {
     home.append(session_id, json!({"type": TASK_CLOSED, "outcome": "completed"})).await;
-  }
-
-  /// Records a run of `session_id` whose process is this test's own, so the run reads as running.
-  fn running_run(home: &Home, session_id: &str) {
-    let process = charliebot_core::proc_identity::read_pid_stat(std::process::id())
-      .expect("the test process exists");
-    let run_path = home.features.store.run_metadata_path(session_id, "run-live");
-    fs::create_dir_all(run_path.parent().expect("the run directory")).expect("the run directory");
-    let run = json!({
-      "id": "run-live",
-      "session_id": session_id,
-      "kind": "work",
-      "input_event_ids": [],
-      "started_at": UtcDateTime::now().to_str(),
-      "pid": std::process::id(),
-      "pid_start": process.pid_start,
-    });
-    fs::write(run_path, run.to_string()).expect("the run record");
   }
 
   /// Writes one Pending trigger for `session_id`, as the trigger tool writes it.
@@ -449,19 +429,6 @@ mod tests {
       serde_json::to_string(&record).expect("the trigger serializes"),
     )
     .expect("the trigger record");
-  }
-
-  /// The body of one GET of the session routes, which `Home::send` does not serve.
-  async fn session_api_get(home: &Home, uri: &str) -> Value {
-    let request = Request::builder().uri(uri).body(Body::empty()).expect("the request builds");
-    let response = charliebot_session_api::routes(&home.handles)
-      .oneshot(request)
-      .await
-      .expect("the router is infallible");
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes =
-      axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
-    serde_json::from_slice(&bytes).expect("the body is JSON")
   }
 
   /// The rows of one tree page of `parent`, as the session routes answer them.

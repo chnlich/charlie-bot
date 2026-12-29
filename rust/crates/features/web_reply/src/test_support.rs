@@ -721,3 +721,33 @@ pub fn user_event_with_id(id: &str, content: &str) -> Value {
 pub fn id_of(event: &Value) -> &str {
   event["id"].as_str().expect("an appended event carries its id")
 }
+
+/// Records a run of `session_id` whose process is this test's own, so the run reads as running.
+pub(crate) fn running_run(home: &Home, session_id: &str) {
+  let process = charliebot_core::proc_identity::read_pid_stat(std::process::id())
+    .expect("the test process exists");
+  let run_path = home.features.store.run_metadata_path(session_id, "run-live");
+  fs::create_dir_all(run_path.parent().expect("the run directory")).expect("the run directory");
+  let run = json!({
+    "id": "run-live",
+    "session_id": session_id,
+    "kind": "work",
+    "input_event_ids": [],
+    "started_at": UtcDateTime::now().to_str(),
+    "pid": std::process::id(),
+    "pid_start": process.pid_start,
+  });
+  fs::write(run_path, run.to_string()).expect("the run record");
+}
+
+/// The body of one GET of the session routes, which `Home::send` does not serve.
+pub(crate) async fn session_api_get(home: &Home, uri: &str) -> Value {
+  let request = Request::builder().uri(uri).body(Body::empty()).expect("the request builds");
+  let response = charliebot_session_api::routes(&home.handles)
+    .oneshot(request)
+    .await
+    .expect("the router is infallible");
+  assert_eq!(response.status(), StatusCode::OK);
+  let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
+  serde_json::from_slice(&bytes).expect("the body is JSON")
+}

@@ -8,7 +8,8 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 use super::stub::start_stub;
-use super::support::{CHECKOUT, Finished, Sandbox, run};
+pub(super) use super::support::reader_command;
+use super::support::{Finished, Sandbox, run};
 
 /// The task spec the readback fixtures send. A child's recorded goal is this text, so the readback matches the child.
 /// The spec names a host path, because a repo-less implement with no path is refused at dispatch.
@@ -67,14 +68,6 @@ pub(super) fn write_reader(sandbox: &Sandbox, answer: &str) {
     "bin/claude",
     &format!("#!/bin/sh\n/bin/cat > /dev/null\nprintf '%s\\n' '{answer}'\n"),
   );
-}
-
-/// Run `charliebot` with the sandbox's `bin/` as its whole `PATH`, so the stub agent CLI answers the read, and the
-/// checkout as its prompt tree.
-pub(super) fn reader_command(sandbox: &Sandbox, args: &[&str]) -> Command {
-  let mut command = sandbox.charliebot(args);
-  command.env("PATH", sandbox.root().join("bin")).env("CHARLIEBOT_REPO_ROOT", CHECKOUT);
-  command
 }
 
 /// The `delegate` arguments of a script-run dispatch of the spec at `spec`, in session `s1`.

@@ -243,18 +243,11 @@ fn display(run: &[String]) -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::test_support::failures;
   use charliebot_html::dom::parse_dom;
 
   fn run(body: &str) -> Vec<AssertionOutcome> {
     check_one_place(&parse_dom(&format!("<html><body>{body}</body></html>")).unwrap())
-  }
-
-  fn failures(outcomes: &[AssertionOutcome]) -> Vec<String> {
-    outcomes
-      .iter()
-      .filter(|outcome| !outcome.passed)
-      .map(|outcome| outcome.detail.clone())
-      .collect()
   }
 
   #[test]

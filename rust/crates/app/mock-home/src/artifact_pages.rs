@@ -103,7 +103,7 @@ pub(crate) fn assert_page_of(genre: &str, html: &str) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
   use std::fs;
   use std::path::{Path, PathBuf};
 
@@ -131,7 +131,7 @@ mod tests {
   use crate::{DATA_VERSION, Shape};
 
   /// The registry the artifact checks run through: the taste package supplies the `taste-cited` check.
-  fn checks_registry() -> RuntimeHooks {
+  pub(crate) fn checks_registry() -> RuntimeHooks {
     let mut registry = RuntimeHooks::new();
     registry
       .install_package("features.taste", charliebot_taste::register)

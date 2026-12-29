@@ -720,7 +720,7 @@ fn device_text(value: Option<&Value>) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
   use std::fmt::Debug;
   use std::future::Future;
   use std::path::{Path, PathBuf};
@@ -905,7 +905,7 @@ mod tests {
     cfg.sessions_dir().join(SESSION_ID).join("voice")
   }
 
-  fn files_under(directory: &Path) -> Vec<PathBuf> {
+  pub(crate) fn files_under(directory: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(directory) else {
       return Vec::new();
     };

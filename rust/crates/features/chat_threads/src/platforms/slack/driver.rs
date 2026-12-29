@@ -166,17 +166,9 @@ mod tests {
 
 #[cfg(test)]
 mod gate_tests {
-  use charliebot_core::credentials::load_credentials;
-  use tempfile::TempDir;
+  use crate::unit_fixtures::credentials;
 
   use super::*;
-
-  fn credentials(text: &str) -> (TempDir, Credentials) {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("credentials.yaml"), text).unwrap();
-    let credentials = load_credentials(dir.path()).unwrap();
-    (dir, credentials)
-  }
 
   #[test]
   fn the_entrypoint_requires_both_tokens_and_at_least_one_allowed_user() {

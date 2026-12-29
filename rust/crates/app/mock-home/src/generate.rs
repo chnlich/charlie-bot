@@ -432,24 +432,15 @@ fn write_home(
 
 #[cfg(test)]
 mod tests {
+  use crate::artifact_pages::tests::checks_registry;
   use charliebot_artifacts::artifact_check::run_assertions_with_chrome;
   use charliebot_artifacts::cli::plan::{self as plan_cli, DiffArgs};
   use charliebot_artifacts::plans::{self, PLANS_FILE};
   use charliebot_core::artifact_genre::Genre;
   use charliebot_core::repo_root::RepoRoot;
-  use charliebot_services::RuntimeHooks;
   use tokio::runtime::Builder;
 
   use super::*;
-
-  /// The registry the artifact checks run through: the taste package supplies the `taste-cited` check.
-  fn checks_registry() -> RuntimeHooks {
-    let mut registry = RuntimeHooks::new();
-    registry
-      .install_package("features.taste", charliebot_taste::register)
-      .expect("the taste package registers");
-    registry
-  }
 
   /// A stamp in the form `stamp` writes, `second` seconds into one minute.
   fn at(second: u32) -> String {

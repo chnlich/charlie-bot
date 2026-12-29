@@ -242,11 +242,11 @@ of the user; write `kill -TERM -- -\"$pgid\"` (the signal, then `--`, then the n
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
   use super::*;
 
   /// Writes each `@` as `-`, so that a test source holds no refused form. The refused forms are built at run time.
-  fn fixture(template: &str) -> String {
+  pub(crate) fn fixture(template: &str) -> String {
     template.replace('@', "-")
   }
 

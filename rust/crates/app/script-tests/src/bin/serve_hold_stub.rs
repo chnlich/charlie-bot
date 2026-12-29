@@ -4,7 +4,6 @@
 //! With `SERVE_HOLD_READY_FILE` set, it logs `server_ready` once that file exists, so a test decides which of the
 //! trial's polls see a server that is still starting. Without it, the stand-in is ready at once.
 
-use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::fd::FromRawFd;
@@ -12,10 +11,13 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use charliebot_core::config::{CONFIG_D_DIR_NAME, CRON_D_DIR_NAME};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::paging;
 use serde_json::json;
+
+#[path = "../trial_cron.rs"]
+mod trial_cron;
+use trial_cron::cron_tasks;
 
 const READY_FILE_ENV: &str = "SERVE_HOLD_READY_FILE";
 const READY_FILE_WAIT: Duration = Duration::from_secs(60);
@@ -58,17 +60,4 @@ fn wait_for_file(path: &Path) {
     assert!(Instant::now() < deadline, "{} never appeared", path.display());
     thread::sleep(Duration::from_millis(10));
   }
-}
-
-/// The trial home's cron tasks as the started server lists them: one disabled entry per task file.
-fn cron_tasks(home: &Path) -> String {
-  let mut tasks = Vec::new();
-  for entry in fs::read_dir(home.join(CONFIG_D_DIR_NAME).join(CRON_D_DIR_NAME))
-    .expect("the cron task directory")
-  {
-    let path = entry.expect("a cron task entry").path();
-    let name = path.file_stem().expect("a task name").to_string_lossy().into_owned();
-    tasks.push(json!({"name": name, "enabled": false}));
-  }
-  serde_json::to_string(&tasks).expect("the task list")
 }

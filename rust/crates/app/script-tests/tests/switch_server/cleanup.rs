@@ -8,7 +8,6 @@
 #[allow(dead_code)]
 mod hold;
 
-use std::fs;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -18,7 +17,7 @@ use charliebot_shell_harness::Sandbox;
 
 use crate::Pane;
 use crate::world::World;
-use hold::HeldTest;
+use hold::{HeldTest, remove_killed_test_root};
 
 /// How long a held test waits to be killed. The check kills it long before this.
 const HOLD_WAIT: Duration = Duration::from_secs(60);
@@ -125,13 +124,6 @@ fn hold_a_pane_subprocess_entry() {
 struct Held {
   root: PathBuf,
   pids: Vec<u32>,
-}
-
-/// A test process killed with SIGKILL never drops its sandbox, so its root stays on disk. The check removes it.
-fn remove_killed_test_root(root: &Path) {
-  if let Err(error) = fs::remove_dir_all(root) {
-    eprintln!("cannot remove the killed test's root {}: {error}", root.display());
-  }
 }
 
 impl Held {

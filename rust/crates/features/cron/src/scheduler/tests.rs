@@ -28,6 +28,7 @@ use crate::checkout_freshness::tests::{advance_origin, checkout_head, origin_and
 use crate::config::{ScheduledTaskConfig, StepConfig, TaskMode};
 use crate::fire_runs::FireRuns;
 use crate::fire_timing::TickTiming;
+use crate::test_support::pending_inputs;
 use crate::test_support::{
   AUTO_POOL_ID, FakeGit, GIT_PROGRAM_LOCK, LOW_DISK_FLOOR_GIB, auto_manager, bound_round_leaf,
   feature_context, feature_context_on_home, feature_context_with_auto,
@@ -1807,11 +1808,6 @@ async fn held_worker_task(
     .find(|task| task.name == name)
     .expect("the written task loads");
   (task, node)
-}
-
-/// The pending inputs of `session_id`, which a prompt fire queues there.
-fn pending_inputs(tasks: &Arc<TaskRuntime>, session_id: &str) -> Vec<CompactValue> {
-  tasks.dispatch.pending_inputs(session_id).unwrap()
 }
 
 /// The number of rounds a node has started, each one a worker session bound under it.

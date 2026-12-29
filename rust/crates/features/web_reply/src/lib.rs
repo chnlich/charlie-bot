@@ -71,17 +71,16 @@ mod test_support;
 
 #[cfg(test)]
 mod tests {
-  use axum::body::Body;
   use charliebot_core::event_types;
   use charliebot_services::RuntimeHooks;
   use charliebot_store::SESSION_NOT_FOUND_DETAIL;
-  use http::{Method, Request, StatusCode};
-  use serde_json::{Map, Value, json};
-  use tower::ServiceExt;
+  use http::{Method, StatusCode};
+  use serde_json::{Map, json};
 
   use super::*;
   use crate::status_record::validate_session_fields;
   use crate::test_support::Home;
+  use crate::test_support::session_api_get;
 
   #[test]
   fn registers_one_router_that_claims_the_web_reply_paths_only() {
@@ -462,19 +461,6 @@ mod tests {
     let code_findings = body["code_findings"].as_array().unwrap();
     assert_eq!(code_findings.len(), 1);
     assert!(code_findings[0].as_str().unwrap().contains("读回"));
-  }
-
-  /// The session-api routes of `home`, answered for one GET request.
-  async fn session_api_get(home: &Home, uri: &str) -> Value {
-    let request = Request::builder().uri(uri).body(Body::empty()).expect("the request builds");
-    let response = charliebot_session_api::routes(&home.handles)
-      .oneshot(request)
-      .await
-      .expect("the router is infallible");
-    assert_eq!(response.status(), StatusCode::OK);
-    let bytes =
-      axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
-    serde_json::from_slice(&bytes).expect("the body is JSON")
   }
 
   /// The status poll answers each row's `has_waiting_items`: the session stores a Waiting on you item that no click

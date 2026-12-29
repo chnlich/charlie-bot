@@ -19,6 +19,7 @@ use time::OffsetDateTime;
 
 use crate::fire_runs::FireRuns;
 use crate::scheduler::CronScheduler;
+use crate::test_support::pending_inputs;
 use crate::test_support::{
   auto_manager, feature_context_with_auto, install_execution, write_prompted_task,
 };
@@ -27,11 +28,6 @@ use charliebot_store::cron_ids::{RETRY_SUFFIX, parse_firing_ref};
 use charliebot_tasks::task_runtime::TaskRuntime;
 
 const TASK: &str = "trigger-retry";
-
-/// The trigger inputs of `session_id` that are queued and not yet claimed.
-fn pending_inputs(tasks: &Arc<TaskRuntime>, session_id: &str) -> Vec<CompactValue> {
-  tasks.dispatch.pending_inputs(session_id).unwrap()
-}
 
 /// The persisted events of `session_id` whose type is `event_type`.
 fn events_of_type(

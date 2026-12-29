@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use axum::Router;
 use charliebot_agents::backend_pool::build_pool;
 use charliebot_services::{FeatureContext, HookError, RuntimeHooks};
 use charliebot_session_api::build_handles;
@@ -35,4 +36,14 @@ pub fn fill_late(features: &Arc<FeatureContext>, late: &LateObjects) {
   late.tasks.set(Arc::clone(&handles.tasks));
   late.triggers.set(Arc::clone(&handles.triggers));
   late.handles.set(handles);
+}
+
+/// The routes the installed packages serve over `features`.
+#[allow(dead_code)] // Each test binary that includes this module uses a subset of these items.
+pub fn router(features: &Arc<FeatureContext>) -> Router {
+  features
+    .hooks
+    .routers()
+    .iter()
+    .fold(Router::new(), |router, route| router.merge((route.build)(features)))
 }

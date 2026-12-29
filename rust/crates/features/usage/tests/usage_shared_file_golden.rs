@@ -1,3 +1,6 @@
+mod support;
+use support::decode_hex;
+
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -131,18 +134,4 @@ fn sql_value(value: rusqlite::types::Value) -> Value {
       Value::Array(value.into_iter().map(|byte| json!(byte)).collect())
     }
   }
-}
-
-fn decode_hex(value: &str) -> Vec<u8> {
-  value
-    .as_bytes()
-    .as_chunks::<2>()
-    .0
-    .iter()
-    .map(|pair| {
-      let high = charliebot_core::str_methods::hex_value(char::from(pair[0])).unwrap();
-      let low = charliebot_core::str_methods::hex_value(char::from(pair[1])).unwrap();
-      (high << 4) | low
-    })
-    .collect()
 }

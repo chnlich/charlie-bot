@@ -255,6 +255,7 @@ pub(crate) mod fixtures {
 mod tests {
   use super::fixtures::{SESSION, WORDS, home_with_event, opening_block};
   use super::*;
+  use crate::test_support::failures;
   use charliebot_html::dom::parse_dom;
 
   fn page(main: &str) -> String {
@@ -265,15 +266,6 @@ mod tests {
 
   fn run(source: &str, home: &Path) -> Vec<AssertionOutcome> {
     check(&parse_dom(source).expect("the page parses"), home).expect("the check runs")
-  }
-
-  /// The detail of each failing outcome.
-  fn failures(outcomes: &[AssertionOutcome]) -> Vec<String> {
-    outcomes
-      .iter()
-      .filter(|outcome| !outcome.passed)
-      .map(|outcome| outcome.detail.clone())
-      .collect()
   }
 
   #[test]

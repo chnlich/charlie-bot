@@ -7,34 +7,17 @@
 mod support;
 
 use std::fs;
-use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use charliebot_mock_home::check::{CheckOutcome, check};
 use charliebot_mock_home::usage_ledger::{weeks_to_last_calendar_week, write_shifted_to};
 use charliebot_mock_home::{
   DATA_VERSION, DEFAULT_SEED, DataVersion, Language, Shape, generate::generate,
 };
-use support::Server;
+use support::{Server, get};
 use tempfile::Builder;
 
 const SESSIONS: usize = 3;
-const READ_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// A GET of `path` on the server, as HTTP/1.0 so the answer carries no chunked framing. Returns the status and body.
-fn get(server: &Server, path: &str) -> (u16, String) {
-  let mut stream =
-    TcpStream::connect(("127.0.0.1", server.port())).expect("the server accepts a connection");
-  stream.set_read_timeout(Some(READ_TIMEOUT)).expect("the read timeout is set");
-  write!(stream, "GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").expect("the request is sent");
-  let mut response = String::new();
-  stream.read_to_string(&mut response).expect("the response is read");
-  let (head, body) = response.split_once("\r\n\r\n").expect("the response has a head");
-  let status = head.split_whitespace().nth(1).expect("the status line has a code");
-  (status.parse().expect("the status code is a number"), body.to_owned())
-}
 
 // The check starts a server and waits for its readiness, so it runs in the integration tier with the minified check.
 #[test]

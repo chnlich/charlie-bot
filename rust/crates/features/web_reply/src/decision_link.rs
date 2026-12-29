@@ -157,20 +157,11 @@ fn is_draft_card(link: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-  use std::path::Path;
-
   use super::*;
-
-  /// The genre of a page by its file-name prefix, as `features/artifacts` reads it.
-  fn genre_of(page: &Path) -> Option<&'static str> {
-    let name = page.file_name()?.to_str()?;
-    ["waiting", "plan", "understanding", "debug", "sitrep", "explain"]
-      .into_iter()
-      .find(|genre| name.starts_with(&format!("{genre}_")))
-  }
+  use crate::test_support::read_page_genre_fixture;
 
   fn refusal(link: &str) -> String {
-    judge_link(Some(link), genre_of).expect_err("the link is refused")
+    judge_link(Some(link), read_page_genre_fixture).expect_err("the link is refused")
   }
 
   #[test]
@@ -178,7 +169,7 @@ mod tests {
     for genre in DECISION_GENRES {
       let link =
         format!("/absolute_filepath/srv/charliebot/sessions/s1/artifacts/{genre}_topic_v1.html");
-      assert_eq!(judge_link(Some(&link), genre_of), Ok(()), "{link}");
+      assert_eq!(judge_link(Some(&link), read_page_genre_fixture), Ok(()), "{link}");
     }
   }
 
@@ -207,7 +198,7 @@ mod tests {
   #[test]
   fn the_host_auth_links_stay_as_they_are() {
     for link in ["/host-auth#login:rancher", "/host-auth#sudo:sr_a1b2c3d4e5f6"] {
-      assert_eq!(judge_link(Some(link), genre_of), Ok(()), "{link}");
+      assert_eq!(judge_link(Some(link), read_page_genre_fixture), Ok(()), "{link}");
     }
   }
 
@@ -236,6 +227,6 @@ mod tests {
 
   #[test]
   fn an_item_with_no_link_is_refused() {
-    assert_eq!(judge_link(None, genre_of), Err("has no link".to_string()));
+    assert_eq!(judge_link(None, read_page_genre_fixture), Err("has no link".to_string()));
   }
 }

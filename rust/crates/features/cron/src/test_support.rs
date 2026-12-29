@@ -23,6 +23,7 @@ use charliebot_services::hooks::HostRowReaders;
 use charliebot_services::host_row::{Finding, HostLoginRow, RowState};
 use charliebot_services::test_home::{ConfigLoader, features_with_config_reload};
 use charliebot_services::{HookError, RuntimeHooks};
+use charliebot_store::CompactValue;
 use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, TaskSpec};
 use charliebot_store::run_records::RunRecord;
 use charliebot_store::{CreateTask, TaskCaller};
@@ -1058,4 +1059,9 @@ pub async fn install_execution(tasks: &TaskRuntime) {
   )
   .unwrap();
   tasks.dispatch.set_executor(None);
+}
+
+/// The trigger inputs that are pending in `session_id`.
+pub(crate) fn pending_inputs(tasks: &Arc<TaskRuntime>, session_id: &str) -> Vec<CompactValue> {
+  tasks.dispatch.pending_inputs(session_id).unwrap()
 }

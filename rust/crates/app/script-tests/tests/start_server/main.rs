@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 mod hold;
 
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox, write_executable};
-use hold::HeldTest;
+use hold::{HeldTest, remove_killed_test_root};
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
@@ -196,13 +196,6 @@ fn hold_the_launcher_group_subprocess_entry() {
   );
   hold::write_marker(&marker, &text);
   thread::sleep(HOLD_WAIT);
-}
-
-/// A test process killed with SIGKILL never drops its sandbox, so its root stays on disk. The check removes it.
-fn remove_killed_test_root(root: &Path) {
-  if let Err(error) = fs::remove_dir_all(root) {
-    eprintln!("cannot remove the killed test's root {}: {error}", root.display());
-  }
 }
 
 #[test]

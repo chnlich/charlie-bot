@@ -88,15 +88,6 @@ impl Server {
     Server { _home: home, features }
   }
 
-  fn app(&self) -> Router {
-    self
-      .features
-      .hooks
-      .routers()
-      .iter()
-      .fold(Router::new(), |router, route| router.merge((route.build)(&self.features)))
-  }
-
   /// The chat events the session holds, as the raw log text.
   fn events(&self) -> String {
     fs::read_to_string(self.features.store.session_dir(SESSION_ID).join("data/chat_events.jsonl"))
@@ -144,7 +135,7 @@ fn waiting_text(text: &str, context: &str) -> String {
 #[tokio::test]
 async fn a_status_set_refuses_a_bare_id_in_a_waiting_context_and_in_now() {
   let server = Server::new(None);
-  let app = server.app();
+  let app = support::router(&server.features);
 
   let (status, body) = post(
     &app,
@@ -169,7 +160,7 @@ async fn a_status_set_refuses_a_bare_id_in_a_waiting_context_and_in_now() {
 #[tokio::test]
 async fn a_status_text_glossed_with_the_wrong_date_names_the_expected_date() {
   let server = Server::new(None);
-  let app = server.app();
+  let app = support::router(&server.features);
   let now = json!({"now": "按 T978（10-18：中英混写要打回）推进"}).to_string();
 
   let (status, body) =
@@ -187,7 +178,7 @@ async fn a_status_text_glossed_with_the_wrong_date_names_the_expected_date() {
 #[tokio::test]
 async fn a_reply_with_a_bare_id_is_held_by_the_check_and_a_glossed_one_passes() {
   let server = Server::new(None);
-  let app = server.app();
+  let app = support::router(&server.features);
 
   let (status, body) =
     post(&app, REPLY_UNREAD, json!({"session_id": SESSION_ID, "text": "推翻 T636 的做法"})).await;
@@ -226,7 +217,7 @@ async fn an_unchanged_waiting_item_with_a_bare_id_passes_the_status_unread() {
     "updated_at": "2026-12-05T00:00:00Z",
   });
   let server = Server::new(Some(stored));
-  let app = server.app();
+  let app = support::router(&server.features);
 
   let (status, body) = post(
     &app,
@@ -256,7 +247,7 @@ async fn an_unchanged_waiting_item_stored_after_the_release_started_passes_the_s
     "updated_at": "2026-12-10T03:00:00Z",
   });
   let server = Server::new(Some(stored));
-  let app = server.app();
+  let app = support::router(&server.features);
 
   let (status, body) = post(
     &app,
@@ -286,7 +277,7 @@ async fn an_edited_waiting_item_with_a_bare_id_is_refused_by_the_status_unread()
     "updated_at": "2026-12-10T03:00:00Z",
   });
   let server = Server::new(Some(stored));
-  let app = server.app();
+  let app = support::router(&server.features);
 
   let (status, body) = post(
     &app,
@@ -305,7 +296,7 @@ async fn an_edited_waiting_item_with_a_bare_id_is_refused_by_the_status_unread()
 #[tokio::test]
 async fn a_posted_reply_with_a_bare_id_is_refused_and_leaves_no_event() {
   let server = Server::new(None);
-  let app = server.app();
+  let app = support::router(&server.features);
 
   let (status, body) =
     post(&app, REPLY_POST, json!({"session_id": SESSION_ID, "text": "推翻 T636 的做法"})).await;
@@ -328,7 +319,7 @@ async fn an_unchanged_now_with_a_bare_id_passes_and_a_changed_one_is_refused() {
     "updated_at": "2026-12-10T03:00:00Z",
   });
   let server = Server::new(Some(stored));
-  let app = server.app();
+  let app = support::router(&server.features);
 
   let (status, body) = post(
     &app,

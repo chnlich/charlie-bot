@@ -3,7 +3,8 @@
 //! the server. `chrome` is the headless Chrome that the browser checks drive against the server.
 
 use std::fs::{self, File};
-use std::net::{Ipv4Addr, TcpListener};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -21,6 +22,9 @@ const SERVER_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How many lines of the server's log a failing check prints.
 const LOG_TAIL_LINES: usize = 60;
+
+/// How long a `get` waits for its answer.
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The `backends` section of a check that names no backend of its own: one Claude option, which opens new sessions.
 pub const DEFAULT_BACKENDS: &str = "backends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      model: claude-fable-5-1\n    - id: claude-opus\n      label: Synthetic Opus\n      type: cc-claude\n      model: claude-opus-5\n    - id: claude-fable\n      label: Synthetic Fable\n      type: cc-claude\n      model: claude-fable-5-1\n  calls:\n    new_session: claude-synthetic\n";
@@ -153,4 +157,17 @@ impl Drop for Server {
       eprintln!("the end of the server's log:\n{}", tail.join("\n"));
     }
   }
+}
+
+/// A GET of `path` on the server, as HTTP/1.0 so the answer carries no chunked framing. Returns the status and body.
+pub fn get(server: &Server, path: &str) -> (u16, String) {
+  let mut stream =
+    TcpStream::connect(("127.0.0.1", server.port())).expect("the server accepts a connection");
+  stream.set_read_timeout(Some(READ_TIMEOUT)).expect("the read timeout is set");
+  write!(stream, "GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").expect("the request is sent");
+  let mut response = String::new();
+  stream.read_to_string(&mut response).expect("the response is read");
+  let (head, body) = response.split_once("\r\n\r\n").expect("the response has a head");
+  let status = head.split_whitespace().nth(1).expect("the status line has a code");
+  (status.parse().expect("the status code is a number"), body.to_owned())
 }

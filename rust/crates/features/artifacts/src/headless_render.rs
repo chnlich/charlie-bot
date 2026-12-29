@@ -900,7 +900,7 @@ fn charliebot_whitespace(character: char) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
   use std::fs;
   use std::net::TcpListener;
   use std::os::unix::process::CommandExt;
@@ -1067,7 +1067,7 @@ mod tests {
   }
 
   /// The owner that names a process by its pid and start tick, read while the process runs.
-  fn owner_of(pid: u32) -> RendererOwner {
+  pub(super) fn owner_of(pid: u32) -> RendererOwner {
     let fields = parse_stat_fields(&read_stat_text(pid).expect("the owner has a stat"))
       .expect("the owner stat parses");
     RendererOwner { pid, pid_start: fields.start_tick.to_string() }

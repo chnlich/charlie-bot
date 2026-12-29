@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use crate::thread_entry::NO_REPLY_NOTICE;
 use crate::thread_entry::reply_check::{THREAD_REPLY_ENTRY, check_thread_reply};
+use crate::unit_fixtures::long_ago;
 use axum::Router;
 use axum::extract::State;
 use axum::extract::ws::{
@@ -311,7 +312,7 @@ async fn test_identify_carries_token_and_intents() {
 
 #[tokio::test]
 async fn test_heartbeat_carries_the_last_seq() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   let mut script = GatewayScript {
     interval_ms: 60_000,
     after_identify: vec![ready(7)],
@@ -431,7 +432,7 @@ async fn assert_gateway_op_ends_connection_and_reconnects(op: u64) {
   reconnect_backoff_after_drop(&mut idle, false);
   assert_eq!(idle.delay(), Duration::from_secs(32));
 
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   let first = GatewayScript {
     interval_ms: 60_000,
     after_identify: vec![json!({"op": op})],
@@ -561,7 +562,7 @@ async fn test_ready_runs_the_backfill_per_connection() {
 
 #[tokio::test]
 async fn test_message_create_reaches_the_handler_and_survives_its_errors() {
-  let home = Home::new_without_thread_runtime(true).await;
+  let home = Home::new(true).await;
   let failed = json!({
     "id": "900000000000000060", "guild_id": GUILD, "channel_id": "900000000000000061",
     "author": {"id": ALLOWED_USER}, "type": 0, "content": "<@600000000000000001> ignored",
@@ -1010,11 +1011,6 @@ async fn test_archived_session_skips_an_unmentioned_message() {
   );
   let manager = home.handles.triggers.clone();
   assert!(manager.list_triggers(&sid).await.unwrap().is_empty());
-}
-
-/// A fixed timestamp far enough back that a `ttl` session with it as its only activity is due at once.
-fn long_ago() -> UtcDateTime {
-  UtcDateTime::parse("2020-01-01T00:00:00Z").expect("the fixed timestamp parses")
 }
 
 #[tokio::test]

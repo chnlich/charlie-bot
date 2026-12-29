@@ -49,15 +49,6 @@ impl Server {
     Server { _home: home, home: home_path, features, tasks }
   }
 
-  fn app(&self) -> Router {
-    self
-      .features
-      .hooks
-      .routers()
-      .iter()
-      .fold(Router::new(), |router, route| router.merge((route.build)(&self.features)))
-  }
-
   fn store(&self) -> &Store {
     &self.features.store
   }
@@ -244,7 +235,7 @@ async fn a_complete_page_answer_closes_the_linked_takeoff_item() {
   fs::create_dir_all(&pages).expect("the pages directory is created");
   let page = write_page(&pages, "plan_v1.html", &[("1", false)]);
   let item_id = linked_session(&server, "s-answer", &page, "takeoff");
-  let app = server.app();
+  let app = support::router(&server.features);
 
   assert!(sidebar_waiting(&app, "s-answer").await, "the row starts with the waiting flag");
   let status = get_status(&app, "s-answer").await;
@@ -266,7 +257,7 @@ async fn a_partial_answer_a_comment_and_a_comment_on_the_last_question_close_not
   fs::create_dir_all(&pages).expect("the pages directory is created");
   let page = write_page(&pages, "plan_v1.html", &[("1", false), ("2", false), ("3", false)]);
   let item_id = linked_session(&server, "s-partial", &page, "takeoff");
-  let app = server.app();
+  let app = support::router(&server.features);
 
   // Two of three questions picked.
   let partial = answer_message(&page, &[("Q1", "a"), ("Q2", "b")]);
@@ -300,7 +291,7 @@ async fn a_question_added_to_the_page_after_load_keeps_the_item_open() {
   fs::create_dir_all(&pages).expect("the pages directory is created");
   let page = write_page(&pages, "plan_v1.html", &[("1", false), ("2", false)]);
   let item_id = linked_session(&server, "s-grown", &page, "takeoff");
-  let app = server.app();
+  let app = support::router(&server.features);
 
   // The page gains a third question on disk; the answer still picks only the two the user saw.
   write_page(&pages, "plan_v1.html", &[("1", false), ("2", false), ("3", false)]);
@@ -330,7 +321,7 @@ async fn two_takeoff_items_on_one_page_both_close_and_a_review_item_stays_open()
     waiting_item("Do the thing", Some("ctx-d"), Some(&link), "user_action"),
   ];
   add_session(&server, "s-two", Some(status_with(items)));
-  let app = server.app();
+  let app = support::router(&server.features);
 
   let content = answer_message(&page, &[("Q1", "Keep it")]);
   assert_eq!(post_message(&app, "s-two", &content, "req-two").await.status(), StatusCode::ACCEPTED);
@@ -355,7 +346,7 @@ async fn an_answer_to_another_sessions_page_closes_nothing() {
   // The receiving session stores no item on the page; another session's item links it.
   add_session(&server, "s-empty", None);
   linked_session(&server, "s-owner", &page, "takeoff");
-  let app = server.app();
+  let app = support::router(&server.features);
 
   let content = answer_message(&page, &[("Q1", "Keep it")]);
   assert_eq!(
@@ -376,7 +367,7 @@ async fn a_missing_or_unparsable_page_stores_the_message_and_closes_nothing() {
   fs::create_dir_all(&pages).expect("the pages directory is created");
   let missing = pages.join("gone_v1.html");
   let item_id = linked_session(&server, "s-missing", &missing, "takeoff");
-  let app = server.app();
+  let app = support::router(&server.features);
 
   let content = answer_message(&missing, &[("Q1", "Keep it")]);
   let response = post_message(&app, "s-missing", &content, "req-missing").await;
@@ -407,7 +398,7 @@ async fn a_page_with_no_open_question_closes_nothing() {
   fs::create_dir_all(&pages).expect("the pages directory is created");
   let page = write_page(&pages, "plan_v1.html", &[("1", true)]);
   let item_id = linked_session(&server, "s-settled", &page, "takeoff");
-  let app = server.app();
+  let app = support::router(&server.features);
 
   let content = answer_message(&page, &[("Q1", "Keep it")]);
   assert_eq!(
@@ -428,7 +419,7 @@ async fn a_client_sent_answered_items_field_closes_nothing() {
   fs::create_dir_all(&pages).expect("the pages directory is created");
   let page = write_page(&pages, "plan_v1.html", &[("1", false)]);
   let item_id = linked_session(&server, "s-inject", &page, "takeoff");
-  let app = server.app();
+  let app = support::router(&server.features);
 
   // `answered_items` is a core event field only the server writes: an admission whose fields carry it is refused
   // before anything stores, so a forged field can never close an item.
@@ -453,7 +444,7 @@ async fn a_retried_request_id_stores_one_event_and_closes_once() {
   fs::create_dir_all(&pages).expect("the pages directory is created");
   let page = write_page(&pages, "plan_v1.html", &[("1", false)]);
   let item_id = linked_session(&server, "s-retry", &page, "takeoff");
-  let app = server.app();
+  let app = support::router(&server.features);
 
   let content = answer_message(&page, &[("Q1", "Keep it")]);
   for _ in 0..2 {
@@ -484,7 +475,7 @@ async fn a_closing_answer_sends_the_subtree_notice_and_a_partial_one_does_not() 
   fs::create_dir_all(&pages).expect("the pages directory is created");
   let page = write_page(&pages, "plan_v1.html", &[("1", false), ("2", false)]);
   let item_id = linked_session(&server, "s-notice", &page, "takeoff");
-  let app = server.app();
+  let app = support::router(&server.features);
 
   let mut subscription = server.store().subscribe(&session_channel("s-notice"));
   // A partial answer closes nothing, so no notice follows it.
@@ -528,7 +519,7 @@ async fn a_restored_item_reopens_only_when_its_fields_change() {
   let item = waiting_item("Pick a store", Some("the page asks"), Some(&link), "takeoff");
   add_session(&server, "s-reopen", Some(status_with(vec![item])));
   let item_id = item_id_of("Pick a store", Some("the page asks"), Some(&link));
-  let app = server.app();
+  let app = support::router(&server.features);
 
   let content = answer_message(&page, &[("Q1", "Keep it")]);
   assert_eq!(
@@ -566,7 +557,7 @@ async fn the_facts_fold_and_the_answer_record_agree_with_the_status_read() {
   fs::create_dir_all(&pages).expect("the pages directory is created");
   let page = write_page(&pages, "plan_v1.html", &[("1", false)]);
   let item_id = linked_session(&server, "s-facts", &page, "takeoff");
-  let app = server.app();
+  let app = support::router(&server.features);
 
   let content = answer_message(&page, &[("Q1", "Keep it")]);
   assert_eq!(
@@ -604,7 +595,7 @@ async fn answer_and_read(
   page: &Path,
   item_ids: &[String; 2],
 ) -> [bool; 2] {
-  let app = server.app();
+  let app = support::router(&server.features);
   let content = answer_message(page, &[("Q1", "Keep it")]);
   let response = post_message(&app, session_id, &content, "req-card").await;
   assert_eq!(response.status(), StatusCode::ACCEPTED, "the message is admitted");

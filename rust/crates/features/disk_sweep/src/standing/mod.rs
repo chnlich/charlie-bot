@@ -46,7 +46,7 @@ mod scripts_dirs;
 mod session_files;
 pub(crate) mod summary;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod tmp;
 mod transcripts;
 mod types;

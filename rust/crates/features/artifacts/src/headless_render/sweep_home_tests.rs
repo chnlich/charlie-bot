@@ -4,16 +4,9 @@ use std::process::Child;
 
 use charliebot_core::proc_identity::{parse_stat_fields, read_stat_text};
 
+use super::tests::owner_of;
 use super::*;
-use crate::renderer_owner::RendererOwner;
 use crate::test_support::chrome_program;
-
-/// The owner that names a process by its pid and start tick, read while the process runs.
-fn owner_of(pid: u32) -> RendererOwner {
-  let fields = parse_stat_fields(&read_stat_text(pid).expect("the owner has a stat"))
-    .expect("the owner stat parses");
-  RendererOwner { pid, pid_start: fields.start_tick.to_string() }
-}
 
 /// A renderer that another home started, orphaned: its browser runs and the owner its profile names has ended.
 struct ForeignRenderer {

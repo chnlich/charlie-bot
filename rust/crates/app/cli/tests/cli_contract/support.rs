@@ -169,3 +169,11 @@ fn wait_bounded(child: &mut Child) -> Option<ExitStatus> {
     std::thread::sleep(Duration::from_millis(10));
   }
 }
+
+/// Run `charliebot` with the sandbox's `bin/` as its whole `PATH`, so the stub agent CLI answers the read, and the
+/// checkout as its prompt tree.
+pub fn reader_command(sandbox: &Sandbox, args: &[&str]) -> Command {
+  let mut command = sandbox.charliebot(args);
+  command.env("PATH", sandbox.root().join("bin")).env("CHARLIEBOT_REPO_ROOT", CHECKOUT);
+  command
+}

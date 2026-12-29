@@ -25,6 +25,7 @@ use crate::config::ScheduledTaskConfig;
 use crate::fire_runs::FireRuns;
 use crate::rounds::{round_task_spec, scheduled_step_prompt};
 use crate::scheduler::CronScheduler;
+use crate::test_support::pending_inputs;
 use crate::test_support::{
   GIT_PROGRAM_LOCK, HELD_ROUND_GOAL, KEYED_BACKEND_ID, NON_KEYED_BACKEND_ID, archive_task,
   auto_session, bound_delegate, bound_round_leaf, feature_context,
@@ -176,11 +177,6 @@ async fn tick_minutes_after_start(tasks: &Arc<TaskRuntime>, minutes: i64) {
   let scheduler = CronScheduler::new(Arc::clone(tasks), FireRuns::default());
   scheduler.tick_at(Utc::now() + chrono::Duration::minutes(minutes)).await.unwrap();
   scheduler.wait_for_handlers().await;
-}
-
-/// The trigger inputs that are pending in `session_id`.
-fn pending_inputs(tasks: &Arc<TaskRuntime>, session_id: &str) -> Vec<CompactValue> {
-  tasks.dispatch.pending_inputs(session_id).unwrap()
 }
 
 /// The events of `session_id` of one type.

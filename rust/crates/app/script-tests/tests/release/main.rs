@@ -12,6 +12,7 @@ mod shipped_prompts;
 #[path = "../common/star.rs"]
 mod star;
 mod world;
+use shared_world::git;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::{CString, OsStr, OsString};
@@ -6091,13 +6092,4 @@ fn test_trial_default_tree_refuses_an_existing_unwritable_tree_and_names_its_pat
   assert_eq!(run.code, 2, "{}", run.describe());
   let refusal = format!("already exists: {} (owned by {})", tree.display(), owner.stdout.trim());
   assert!(run.stderr.contains(&refusal), "{}", run.describe());
-}
-
-/// A git command in `cwd` with the fixture's identity. A failing command fails the test.
-fn git(env: &Env, cwd: &Path, args: &[&str]) -> String {
-  let mut command = harness::command("git", env);
-  command.arg("-C").arg(cwd).args(args);
-  let run = harness::run(&mut command);
-  assert_eq!(run.code, 0, "git {args:?} in {}: {}", cwd.display(), run.describe());
-  run.stdout.trim().to_string()
 }

@@ -3,14 +3,12 @@
 //! home, and a recording executor stands where the agent launch would go. No agent starts.
 
 use std::collections::HashSet;
-use std::ffi::OsString;
 use std::fs;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::http::StatusCode;
 use charliebot_agents::backend_pool::build_pool;
-use charliebot_core::RepoRoot;
 use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
@@ -43,6 +41,7 @@ use crate::listener::{arrival, attach};
 use crate::session_line::LinkForm;
 use crate::test_support::post_reply_with_request_id;
 use crate::thread_base::{ThreadReplyError, batch_delay_seconds};
+use crate::unit_fixtures::{checkout, long_ago};
 use charliebot_core::config::{
   CallClass, CallTarget, PoolBilling, PoolConfig, PoolMember, RoutingConfig,
 };
@@ -1115,17 +1114,6 @@ async fn settle(done: impl Fn() -> bool) {
     tokio::time::sleep(Duration::from_millis(5)).await;
   }
   panic!("the background work did not finish");
-}
-
-/// The reply-contract fixture: a synthetic checkout whose `prompts/` holds the given docs.
-fn checkout(docs: &[(&str, &str)]) -> (TempDir, RepoRoot) {
-  let dir = tempfile::tempdir().unwrap();
-  fs::create_dir(dir.path().join("prompts")).unwrap();
-  for (name, text) in docs {
-    fs::write(dir.path().join("prompts").join(name), text).unwrap();
-  }
-  let repo = RepoRoot::new(Some(OsString::from(dir.path()))).unwrap();
-  (dir, repo)
 }
 
 fn all_docs(scope_text: &str) -> Vec<(&str, &str)> {
@@ -3327,11 +3315,6 @@ async fn accept_summon_runs_the_thread_on_the_pool_the_router_names() {
   assert_eq!(meta.backend, "pool");
   assert_eq!(meta.extra("route"), Some(&json!({"backends": ["pool"], "reason": "no preference"})));
   settle(|| home.launches().len() == 1 && adapter.acks.lock().unwrap().len() == 1).await;
-}
-
-/// A date far enough in the past that a `ttl` session with it as its only activity is due at once.
-fn long_ago() -> UtcDateTime {
-  UtcDateTime::parse("2020-01-01T00:00:00Z").expect("the fixed timestamp parses")
 }
 
 fn live_run(session_id: &str, run_id: &str) -> RunRecord {

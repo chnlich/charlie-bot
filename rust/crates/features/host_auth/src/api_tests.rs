@@ -38,7 +38,7 @@ fn repo_root() -> &'static Path {
 }
 
 /// A stub the config's commands point at: one executable shell script under the home.
-fn write_script(home: &Path, name: &str, body: &str) -> String {
+pub(crate) fn write_script(home: &Path, name: &str, body: &str) -> String {
   let path = home.join(name);
   charliebot_shell_harness::write_executable(&path, format!("#!/bin/sh\n{body}"));
   path.to_str().expect("the temp path is UTF-8").to_string()

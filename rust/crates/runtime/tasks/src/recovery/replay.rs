@@ -8,7 +8,9 @@ use std::time::Instant;
 
 use anyhow::{Context, anyhow, bail};
 use charliebot_agents::runs::run_alive_probe;
+use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_agents::transport::run_gate;
+use charliebot_agents::transport::turn_weight;
 use charliebot_agents::transport::{identity, recovery as transport_recovery};
 use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
@@ -587,6 +589,7 @@ pub(super) async fn resume_run_checked(
     Ok(option) => option,
     Err(error) => {
       adapter.land_resume_refusal(&meta, &run, &error, &is_alive).await?;
+      turn_weight::reset(&SessionCgroupConfig::from_config(&cfg), session_id);
       return Ok(false);
     }
   };

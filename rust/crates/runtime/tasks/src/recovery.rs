@@ -18,7 +18,9 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_agents::transport::identity;
+use charliebot_agents::transport::turn_weight;
 use charliebot_core::event_types;
 use charliebot_services::StartupStop;
 use charliebot_services::hooks::FeatureContext;
@@ -871,6 +873,7 @@ async fn reconcile_node_state(
     }
     if runs.stop_requested(&run.id, None) {
       store.reconcile_stop_request(session_id, &run.id).await?;
+      turn_weight::reset(&SessionCgroupConfig::from_config(&*features.config.get()?), session_id);
       steps.end("reconcile_stop_request");
     }
   }

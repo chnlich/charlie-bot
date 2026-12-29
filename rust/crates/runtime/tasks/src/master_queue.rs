@@ -7,6 +7,8 @@ use crate::completion::TaskCompletion;
 use anyhow::{Context, anyhow};
 use charliebot_agents::agent_environment;
 use charliebot_agents::backend_pool::BackendPool;
+use charliebot_agents::transport::cgroup::SessionCgroupConfig;
+use charliebot_agents::transport::turn_weight::TurnWeight;
 use charliebot_agents::usage::SessionUsage;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
@@ -504,6 +506,8 @@ impl MasterQueue {
     last_cc_session_id: &mut Option<String>,
     last_account_label: &mut Option<String>,
   ) -> anyhow::Result<()> {
+    // Held to the turn's end; every way out of this function but a let-go writes the session's weight back.
+    let weight = turn_weight_of(session_id, item)?;
     // A re-attach is queued while its run is live, so the run can end before the item dequeues. An ended run has
     // nothing to resume: the item writes no checkpoint, `master_done` or message, and its waiter gets no turn.
     if item.resume_record.is_some()
@@ -543,6 +547,7 @@ impl MasterQueue {
       if result.let_go || result.cancelled {
         arm_idle_after_round(self, item, session_id, ran_backend).await;
         if result.let_go {
+          weight.keep();
           return Err(TurnLetGo.into());
         }
         return Err(TurnCancelled.into());
@@ -642,6 +647,7 @@ impl MasterQueue {
         }
       }
     };
+    drop(weight);
     // The turn is over, failed or not. Each contribution settles it while the run is still running, so
     // its inputs are still the turn's (`after_turn_end`).
     let turn_metadata = item.session_metadata();
@@ -735,6 +741,18 @@ impl MasterQueue {
     }
     Ok(())
   }
+}
+
+/// The turn's hold on its session cgroup's cpu weight, raised when an input of the turn is a message of the user.
+fn turn_weight_of(session_id: &str, item: &WorkItem) -> anyhow::Result<TurnWeight> {
+  let from_user = item
+    .callbacks
+    .features
+    .store
+    .chat_events_by_ids_in_history_order_sync(session_id, &item.user_event_ids)?
+    .iter()
+    .any(|event| event_types::operator_message_text(event).is_some());
+  Ok(TurnWeight::begin(&SessionCgroupConfig::from_config(&item.cfg), session_id, from_user))
 }
 
 /// Construct callbacks over the existing session store and an injected task-tree activity read.

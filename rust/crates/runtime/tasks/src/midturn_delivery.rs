@@ -11,7 +11,9 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use charliebot_agents::backend_types::{self, BuiltBackend};
+use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_agents::transport::spawn::open_fifo_writer;
+use charliebot_agents::transport::turn_weight;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_core::text_repr::field_text;
@@ -23,6 +25,7 @@ use charliebot_services::midturn_delivery::{
 use charliebot_store::ChatEvent;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::SessionMetadata;
+use charliebot_store::metadata::TaskProfile;
 use charliebot_store::run_records::{MIDTURN_INPUT_FIFO_NAME, RunKind, RunRecord};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
@@ -134,6 +137,17 @@ pub async fn offer(
     }
   }
   let offered = offer_write(&run.id, inputs).await?;
+  let user_joined = pending.iter().any(|event| {
+    event
+      .get("id")
+      .and_then(CompactValue::as_str)
+      .is_some_and(|id| offered.iter().any(|sent| sent == id))
+      && event_types::operator_message_text(event).is_some()
+  });
+  if meta.profile == TaskProfile::Manager && user_joined {
+    let config = SessionCgroupConfig::from_config(&*features.config.get()?);
+    turn_weight::raise(&config, &meta.id);
+  }
   if let Some((_, marker)) = on_demand_marker.filter(|(id, _)| offered.contains(id)) {
     crate::on_demand_context::record_midturn_delivery(&features.store, &meta.id, &run.id, &marker)?;
   }

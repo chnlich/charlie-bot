@@ -12,19 +12,11 @@ use charliebot_store::{ChatEvent, CreateTask, TaskCaller};
 use charliebot_tasks::completion::ArchiveAuthority;
 use charliebot_tasks::dispatch::deferred_delivery;
 use charliebot_tasks::routes;
+use charliebot_tasks::test_support::recovery_support::stack_serving as stack_with;
 use recovery_support::{
   BACKEND_ID, BACKEND_TYPE, Scripts, Stack, post_internal_with_key, result_script, settle_until,
 };
 use serde_json::{Map, Value, json};
-
-/// A stack whose one backend option serves `scripts` in launch order, with the operator's access key on disk.
-async fn stack_with(scripts: &Scripts) -> anyhow::Result<Stack> {
-  let stack =
-    Stack::start_with(vec![scripts.option(BACKEND_ID, BACKEND_TYPE)], vec![BACKEND_ID.to_string()])
-      .await?;
-  stack.write_access_key()?;
-  Ok(stack)
-}
 
 /// A task node created under the operator's caller.
 async fn node(

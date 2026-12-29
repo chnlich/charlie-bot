@@ -1,5 +1,4 @@
-use charliebot_agents::quota_ledger::QuotaLedger;
-use charliebot_agents::slot_reservation::ReservationTable;
+pub(crate) use crate::test_support::test_pool;
 use charliebot_backends::drivers::claude_code::EXCLUDE_DYNAMIC_SECTIONS_FLAG;
 use charliebot_backends::drivers::claude_code::claude_compaction::{
   CompactionOutcome, CompactionRun,
@@ -51,16 +50,6 @@ impl UsageResolver for SyntheticUsageResolver {
 
 fn register_synthetic_usage(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.usage_resolver("synthetic_usage", Arc::new(|_host| Arc::new(SyntheticUsageResolver)))
-}
-
-/// A pool on a fresh home; these tests never record a member out, so the home needs no state file.
-pub(crate) fn test_pool() -> Arc<BackendPool> {
-  let home = tempfile::tempdir().unwrap();
-  Arc::new(BackendPool::new(
-    Arc::new(RuntimeHooks::new()),
-    Arc::new(QuotaLedger::open(home.path())),
-    Arc::new(ReservationTable::new(true)),
-  ))
 }
 
 fn context_features(home: &Path) -> Arc<FeatureContext> {

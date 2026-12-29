@@ -1,3 +1,4 @@
+use crate::test_fixtures::git;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -8,20 +9,6 @@ use serde_json::json;
 use super::landing_for_work;
 use crate::land::{LandingRecord, STATE_LANDED, now_rfc3339, write_landing_record};
 use crate::land_queue::wake_cgroup::test_config;
-
-fn git(dir: &Path, args: &[&str]) -> String {
-  let output = Command::new("git")
-    .arg("-C")
-    .arg(dir)
-    .args(["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test"])
-    .args(args)
-    .env("GIT_CONFIG_GLOBAL", "/dev/null")
-    .env("GIT_CONFIG_NOSYSTEM", "1")
-    .output()
-    .expect("git runs");
-  assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
-  String::from_utf8(output.stdout).expect("git prints UTF-8").trim().to_string()
-}
 
 fn commit(repo: &Path, file: &str, content: &str) {
   fs::write(repo.join(file), content).expect("the file is written");

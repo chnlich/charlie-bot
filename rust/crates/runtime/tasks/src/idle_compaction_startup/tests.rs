@@ -1,3 +1,4 @@
+use crate::test_support::minutes_ago;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -33,11 +34,6 @@ fn runs() -> Runs {
 
 fn run_count(runs: &Runs) -> usize {
   runs.lock().unwrap().len()
-}
-
-/// The instant `minutes` before now: the last request of a session restarted that long after it.
-fn minutes_ago(minutes: i64) -> UtcDateTime {
-  UtcDateTime::from(UtcDateTime::now().into_inner() - time::Duration::minutes(minutes))
 }
 
 /// The task objects over `features`, whose compaction runner records each run instead of starting Claude.

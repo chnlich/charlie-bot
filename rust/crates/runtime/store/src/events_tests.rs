@@ -7,6 +7,7 @@ use crate::events_lines::{
 };
 use crate::read_memos::file_signature;
 use crate::store::test_support::make_test_store;
+use crate::test_doubles::InertHooks;
 use memchr::memchr_iter;
 use serde_json::json;
 use std::io::{Read, Seek, SeekFrom};
@@ -798,7 +799,6 @@ mod parity {
   use crate::hooks::EmptyRuntimeEventHooks;
   use crate::metadata::TaskProfile;
   use crate::read_memos::{clock_ns, pinned_clock};
-  use crate::store::test_support::{BindingMover, SequenceArchive};
   use crate::{
     AccountLabelKeeper, AnchorFieldReconciler, SequenceListingFields, StoreHooks, StoreResult,
   };
@@ -885,8 +885,8 @@ mod parity {
         anchor_reconciler: Some(Arc::new(Anchors)),
         sequence_listing: Some(Arc::new(Listing)),
         runtime_events: Some(Arc::new(EmptyRuntimeEventHooks)),
-        sequence_archive: Some(Arc::new(SequenceArchive)),
-        sequence_binding_mover: Some(Arc::new(BindingMover)),
+        sequence_archive: Some(Arc::new(InertHooks)),
+        sequence_binding_mover: Some(Arc::new(InertHooks)),
       },
     )
     .unwrap()

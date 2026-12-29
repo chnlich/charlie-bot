@@ -1,9 +1,13 @@
+mod fakes;
 use charliebot_agents::transport::cgroup::use_fake_cgroup_hierarchy;
 use charliebot_core::cgroup::{
   CPU_WEIGHT_FILE_NAME, agents_slice_dir, session_cgroup_path, use_test_cgroup_base_dir,
 };
+use charliebot_store::test_doubles::{CopySessionAnchor, InertHooks};
+use charliebot_tasks::test_support::recovery_support::manager_turn_record;
+use fakes::FallbackLifecycle;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,7 +22,6 @@ use charliebot_agents::cli_base::CliHost;
 use charliebot_agents::quota_ledger::QuotaLedger;
 use charliebot_agents::slot_reservation::ReservationTable;
 use charliebot_agents::test_final_stdout;
-use charliebot_backends::drivers::claude_code::fallback_notice::ClaudeFallbackDetector;
 use charliebot_core::accounts::AccountsConfig;
 use charliebot_core::config::CREDENTIALS_FILENAME;
 use charliebot_core::config::CallClass;
@@ -38,7 +41,7 @@ use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::ReviewImageReads;
 use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendLifecycle, BackendTraits, BackendTypeRegistration, Env,
-  FallbackDetector, LaunchArgs, ResumeStyle, Translate, TransportKind,
+  LaunchArgs, ResumeStyle, Translate, TransportKind,
 };
 use charliebot_services::caller::{self};
 use charliebot_services::caller_identity::CallerIdentity;
@@ -56,9 +59,8 @@ use charliebot_store::metadata::{
 };
 use charliebot_store::run_records;
 use charliebot_store::{
-  AccountLabelKeeper, AnchorFieldReconciler, CreateTask, EmptyRuntimeEventHooks, RunKind,
-  RunOutcomeKind, RunRecord, SequenceArchiveHook, SequenceBindingMover, SequenceListingFields,
-  Store, StoreHookFuture, StoreHooks, StoreResult, TaskCaller,
+  CreateTask, EmptyRuntimeEventHooks, RunKind, RunOutcomeKind, RunRecord, Store, StoreHooks,
+  TaskCaller,
 };
 use charliebot_tasks::master_queue::MasterQueue;
 use charliebot_tasks::master_queue::{
@@ -115,76 +117,6 @@ struct GoldenCase {
   session_id: String,
   persisted: Vec<Value>,
   mark_unread: Vec<String>,
-}
-
-#[derive(Default)]
-struct TestHooks;
-
-impl AccountLabelKeeper for TestHooks {
-  fn record_account_label(
-    &self,
-    _meta: &mut SessionMetadata,
-    _label: Option<&str>,
-  ) -> StoreResult<bool> {
-    Ok(false)
-  }
-
-  fn account_label(&self, _meta: &SessionMetadata) -> Option<String> {
-    None
-  }
-}
-
-impl AnchorFieldReconciler for TestHooks {
-  fn reconcile(&self, disk: &SessionMetadata, attempted: &mut SessionMetadata) -> StoreResult<()> {
-    attempted.cc_session_id = disk.cc_session_id.clone();
-    attempted.cc_session_started_at = disk.cc_session_started_at;
-    attempted.native_backend = disk.native_backend.clone();
-    Ok(())
-  }
-}
-
-impl SequenceArchiveHook for TestHooks {
-  fn on_archive<'a>(&'a self, _session_id: &'a str) -> StoreHookFuture<'a, ()> {
-    Box::pin(async { Ok(()) })
-  }
-}
-
-impl SequenceBindingMover for TestHooks {
-  fn move_bindings<'a>(
-    &'a self,
-    _source_session_id: &'a str,
-    _new_session_id: &'a str,
-  ) -> StoreHookFuture<'a, bool> {
-    Box::pin(async { Ok(false) })
-  }
-}
-
-impl SequenceListingFields for TestHooks {
-  fn owns_session(&self, _meta: &SessionMetadata) -> bool {
-    false
-  }
-
-  fn listing_fields(
-    &self,
-    _session_ids: &[String],
-    _now: UtcDateTime,
-  ) -> StoreResult<HashMap<String, Map<String, Value>>> {
-    Ok(HashMap::new())
-  }
-
-  fn sequence_subtree_roots(
-    &self,
-    _metas: &[Arc<SessionMetadata>],
-  ) -> StoreResult<HashMap<String, String>> {
-    Ok(HashMap::new())
-  }
-
-  fn view_subtree_roots(
-    &self,
-    _metas: &[Arc<SessionMetadata>],
-  ) -> StoreResult<HashMap<String, HashMap<String, String>>> {
-    Ok(HashMap::new())
-  }
 }
 
 struct ScriptFactory;
@@ -285,17 +217,6 @@ impl Translate for FailingTranslate {
       anyhow::bail!("synthetic translator failure");
     }
     Ok(vec![raw])
-  }
-}
-
-/// The lifecycle of `fallback_script`: the real Claude Code detector, so a turn's events exercise the detection a
-/// cc-claude process's events do.
-struct FallbackLifecycle;
-
-impl BackendLifecycle for FallbackLifecycle {
-  fn fallback_detector(&self, option: &BackendOption) -> Option<Box<dyn FallbackDetector>> {
-    ClaudeFallbackDetector::new(option)
-      .map(|detector| Box::new(detector) as Box<dyn FallbackDetector>)
   }
 }
 
@@ -687,13 +608,13 @@ fn config_with_features_from_config_and_agent_path(
     "golden_credentials_reload_failed",
     Box::new(move || load_credentials(&credential_home)),
   );
-  let test_hooks = Arc::new(TestHooks);
+  let test_hooks = Arc::new(InertHooks);
   let store = Store::new(
     (*cfg).clone(),
     registry.metadata_slots(),
     StoreHooks {
       account_labels: Some(test_hooks.clone()),
-      anchor_reconciler: Some(test_hooks.clone()),
+      anchor_reconciler: Some(Arc::new(CopySessionAnchor)),
       sequence_listing: Some(test_hooks.clone()),
       sequence_archive: Some(test_hooks.clone()),
       sequence_binding_mover: Some(test_hooks),
@@ -1069,17 +990,6 @@ async fn run_manager_turn_for(
     })
     .await?;
   Ok(())
-}
-
-fn manager_turn_record(session_id: &str, run_id: &str) -> RunRecord {
-  serde_json::from_value(json!({
-    "id": run_id,
-    "session_id": session_id,
-    "kind": "manager_turn",
-    "input_event_ids": [],
-    "started_at": UtcDateTime::now().to_str(),
-  }))
-  .expect("the run record deserializes")
 }
 
 /// A manager launch that the store refuses for a stop request ends its turn as a stop: the refusal records the run as

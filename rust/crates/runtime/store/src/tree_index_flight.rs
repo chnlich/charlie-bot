@@ -265,6 +265,7 @@ fn owed_tree_marks(slot: &TreeIndexSlot) -> HashSet<String> {
 
 #[cfg(test)]
 mod tests {
+  use crate::store::test_support::wait_until;
   use std::collections::HashSet;
   use std::path::Path;
   use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -280,17 +281,6 @@ mod tests {
   use crate::task_tree_state::TreeIndex;
   use crate::tree_index_flight_state::USE_TREE_INDEX_SINGLE_FLIGHT;
   use crate::{Store, StoreError, StoreResult};
-
-  /// The longest a test waits for another thread to reach a point.
-  const PATIENCE: Duration = Duration::from_secs(10);
-
-  fn wait_until(what: &str, condition: impl Fn() -> bool) {
-    let deadline = Instant::now() + PATIENCE;
-    while !condition() {
-      assert!(Instant::now() < deadline, "timed out waiting for {what}");
-      std::thread::sleep(Duration::from_millis(1));
-    }
-  }
 
   /// Join a thread, failing rather than hanging when it has not finished.
   fn join_within<T>(handle: JoinHandle<T>) -> std::thread::Result<T> {

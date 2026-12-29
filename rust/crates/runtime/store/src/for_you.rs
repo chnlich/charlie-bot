@@ -208,6 +208,7 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+  use crate::store::test_support::write_manager_session;
   use std::sync::Arc;
 
   use charliebot_core::event_types::{AGENT_MESSAGE, BACKEND_SWITCHED, MASTER_DONE, RUN_END, USER};
@@ -343,14 +344,6 @@ mod tests {
     fn drop_session_runtime_state(&self, session_id: &str) {
       EmptyRuntimeEventHooks.drop_session_runtime_state(session_id)
     }
-  }
-
-  /// A manager session's metadata file, written as the session store reads it, so its events append.
-  fn write_manager_session(store: &Store, session_id: &str) {
-    let metadata = SessionMetadata::new(session_id, "synthetic", TaskProfile::Manager);
-    let path = store.metadata_path(session_id);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, metadata.to_json_string(&[], true)).unwrap();
   }
 
   #[tokio::test]

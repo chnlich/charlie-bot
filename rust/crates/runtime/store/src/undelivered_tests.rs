@@ -133,7 +133,7 @@ fn page_load(events: &[Value]) -> Vec<Value> {
 }
 
 /// The frames of the live feed, in the order the append path broadcasts them.
-fn live_frames(events: &[Value]) -> Vec<Value> {
+pub(crate) fn live_frames(events: &[Value]) -> Vec<Value> {
   let mut aggregator =
     MessageAggregator::with_renderers(0, false, renderers(), BackendsConfig::default());
   events
@@ -144,7 +144,7 @@ fn live_frames(events: &[Value]) -> Vec<Value> {
 }
 
 /// The messages of the live feed: each frame applied in the order the append path broadcasts it.
-fn live_messages(events: &[Value]) -> Vec<Value> {
+pub(crate) fn live_messages(events: &[Value]) -> Vec<Value> {
   let mut messages: Vec<Value> = Vec::new();
   for frame in live_frames(events) {
     match frame["type"].as_str() {
@@ -165,7 +165,7 @@ fn live_messages(events: &[Value]) -> Vec<Value> {
   messages
 }
 
-fn moved_ids(events: &[Value]) -> Vec<Value> {
+pub(crate) fn moved_ids(events: &[Value]) -> Vec<Value> {
   live_frames(events)
     .iter()
     .filter(|frame| frame["type"] == "message_move")
@@ -178,7 +178,7 @@ fn placed_rows(messages: &[Value]) -> Vec<Value> {
   messages.iter().filter(|message| message["role"] != "assistant").cloned().collect()
 }
 
-fn for_you_ids(messages: &[Value]) -> Vec<Value> {
+pub(crate) fn for_you_ids(messages: &[Value]) -> Vec<Value> {
   messages
     .iter()
     .filter(|message| is_for_you_row(message))

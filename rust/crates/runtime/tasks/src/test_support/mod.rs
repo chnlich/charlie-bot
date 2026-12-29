@@ -7,10 +7,17 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use charliebot_agents::backend_pool::build_pool;
+use axum::body::to_bytes;
+use axum::http::StatusCode;
+use axum::response::Response;
+use charliebot_agents::backend_pool::{BackendPool, build_pool};
+use charliebot_agents::quota_ledger::QuotaLedger;
+use charliebot_agents::slot_reservation::ReservationTable;
 use charliebot_agents::usage::SessionUsage;
-use charliebot_services::FeatureContext;
+use charliebot_services::{FeatureContext, RuntimeHooks};
+use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
+use serde_json::Value;
 
 use crate::completion::{PendingTriggerCancel, PendingTriggerCancelOutcome};
 use crate::task_runtime::TaskRuntime;
@@ -106,4 +113,42 @@ pub fn write_access_key_file(
 ) -> anyhow::Result<()> {
   std::fs::write(cfg.credentials_file(), "charliebot:\n  access_key: synthetic-access-key\n")?;
   Ok(())
+}
+
+/// A pool on a fresh home; these tests never record a member out, so the home needs no state file.
+pub fn test_pool() -> Arc<BackendPool> {
+  let home = tempfile::tempdir().unwrap();
+  Arc::new(BackendPool::new(
+    Arc::new(RuntimeHooks::new()),
+    Arc::new(QuotaLedger::open(home.path())),
+    Arc::new(ReservationTable::new(true)),
+  ))
+}
+
+/// The instant `minutes` before now: the last request of a session restarted that long after it.
+pub fn minutes_ago(minutes: i64) -> UtcDateTime {
+  UtcDateTime::from(UtcDateTime::now().into_inner() - time::Duration::minutes(minutes))
+}
+
+/// `value` as UTF-16 little-endian JSON bytes with a byte-order mark.
+pub fn utf16le_json(value: &str) -> Vec<u8> {
+  let mut bytes = vec![0xFF, 0xFE];
+  for unit in value.encode_utf16() {
+    bytes.extend_from_slice(&unit.to_le_bytes());
+  }
+  bytes
+}
+
+/// The body of `response` as JSON.
+pub async fn response_json(response: Response) -> Value {
+  let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+  serde_json::from_slice(&bytes).unwrap()
+}
+
+/// Asserts that `response` is a 422 whose first error has `error_type` at `location`.
+pub async fn assert_validation(response: Response, error_type: &str, location: Value) {
+  assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+  let body = response_json(response).await;
+  assert_eq!(body["detail"][0]["type"], error_type);
+  assert_eq!(body["detail"][0]["loc"], location);
 }

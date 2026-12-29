@@ -14,6 +14,7 @@ use charliebot_core::slot::QuotaBucketKey;
 use charliebot_store::run_records::RunOutcome;
 use charliebot_tasks::review::ReviewScope;
 use charliebot_tasks::review::ReviewerBackendDecision;
+use charliebot_tasks::test_support::recovery_support::result_script;
 use serde_json::Map;
 use std::collections::HashSet;
 use std::fs;
@@ -75,11 +76,6 @@ fn test_pool() -> BackendPool {
     Arc::new(QuotaLedger::open(home.path())),
     Arc::new(ReservationTable::new(true)),
   )
-}
-
-fn result_script(summary: &str) -> String {
-  let event = json!({"type": "result", "subtype": "success", "result": summary});
-  format!("printf '%s\\n' '{}'", serde_json::to_string(&event).expect("JSON event serializes"))
 }
 
 /// `result_script` after one call of the configured model, a model notice, and one call of the substitute.

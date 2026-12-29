@@ -1,6 +1,7 @@
 //! Fixtures for the manager turn and idle compaction tests: a cc-claude session in a real store.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use charliebot_agents::gh_wrapper::stub_environment;
@@ -325,4 +326,19 @@ pub fn stored_form(event: &charliebot_store::ChatEvent) -> charliebot_store::Cha
   let mut event = event.clone();
   event.remove(charliebot_core::event_types::EVENT_INDEX);
   event
+}
+
+/// Runs git in `dir` with a fixed identity and no host configuration, and returns the trimmed stdout.
+pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
+  let output = Command::new("git")
+    .arg("-C")
+    .arg(dir)
+    .args(["-c", "user.name=Synthetic", "-c", "user.email=synthetic@example.test"])
+    .args(args)
+    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+    .env("GIT_CONFIG_NOSYSTEM", "1")
+    .output()
+    .expect("git runs");
+  assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+  String::from_utf8(output.stdout).expect("git prints UTF-8").trim().to_string()
 }

@@ -5,7 +5,7 @@
 //! Each test builds a task tree in its own temporary home and reads it through `charliebot_store`. The prompt
 //! references are written the way the store's prompt-change path writes them. No agent CLI and no server starts.
 
-use std::collections::HashMap;
+use charliebot_store::test_doubles::{CopySessionAnchor, InertHooks};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,13 +16,11 @@ use charliebot_core::config::{
 };
 use charliebot_services::RuntimeHooks;
 use charliebot_store::metadata::{
-  ColdReadSpec, SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime,
+  ColdReadSpec, SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType,
 };
 use charliebot_store::run_records::SNAPSHOT_FILENAME;
 use charliebot_store::{
-  AccountLabelKeeper, AnchorFieldReconciler, CreateTask, EmptyRuntimeEventHooks, PatchTask,
-  RunRecord, SequenceArchiveHook, SequenceBindingMover, SequenceListingFields, Store,
-  StoreHookFuture, StoreHooks, StoreResult, StructuralBlockers, TaskCaller,
+  CreateTask, EmptyRuntimeEventHooks, PatchTask, RunRecord, Store, StoreHooks, TaskCaller,
 };
 use charliebot_tasks::prompts::{
   CoherentSnapshot, PARENT_GOAL_LABEL, PromptEnv, PromptSnapshot, RuleInputs, SessionGoals,
@@ -38,75 +36,6 @@ const BACKEND_ID: &str = "golden";
 /// The own Goal line of a manager that stores no Goal: the not-set state and the `web status set` that stores it.
 const MANAGER_GOAL_NOT_SET: &str = "This session's Goal: not set — store it in this turn with `charliebot web status \
                                     set`, as one sentence with the result and the completion condition";
-
-struct NoHooks;
-
-impl AccountLabelKeeper for NoHooks {
-  fn record_account_label(
-    &self,
-    _meta: &mut SessionMetadata,
-    _label: Option<&str>,
-  ) -> StoreResult<bool> {
-    Ok(false)
-  }
-
-  fn account_label(&self, _meta: &SessionMetadata) -> Option<String> {
-    None
-  }
-}
-
-impl AnchorFieldReconciler for NoHooks {
-  fn reconcile(&self, disk: &SessionMetadata, attempted: &mut SessionMetadata) -> StoreResult<()> {
-    attempted.cc_session_id = disk.cc_session_id.clone();
-    attempted.cc_session_started_at = disk.cc_session_started_at;
-    attempted.native_backend = disk.native_backend.clone();
-    Ok(())
-  }
-}
-
-impl SequenceArchiveHook for NoHooks {
-  fn on_archive<'a>(&'a self, _session_id: &'a str) -> StoreHookFuture<'a, ()> {
-    Box::pin(async { Ok(()) })
-  }
-}
-
-impl SequenceBindingMover for NoHooks {
-  fn move_bindings<'a>(
-    &'a self,
-    _source_session_id: &'a str,
-    _new_session_id: &'a str,
-  ) -> StoreHookFuture<'a, bool> {
-    Box::pin(async { Ok(false) })
-  }
-}
-
-impl SequenceListingFields for NoHooks {
-  fn owns_session(&self, _meta: &SessionMetadata) -> bool {
-    false
-  }
-
-  fn listing_fields(
-    &self,
-    _session_ids: &[String],
-    _now: UtcDateTime,
-  ) -> StoreResult<HashMap<String, Map<String, Value>>> {
-    Ok(HashMap::new())
-  }
-
-  fn sequence_subtree_roots(
-    &self,
-    _metas: &[Arc<SessionMetadata>],
-  ) -> StoreResult<HashMap<String, String>> {
-    Ok(HashMap::new())
-  }
-
-  fn view_subtree_roots(
-    &self,
-    _metas: &[Arc<SessionMetadata>],
-  ) -> StoreResult<HashMap<String, HashMap<String, String>>> {
-    Ok(HashMap::new())
-  }
-}
 
 fn config(home: &Path) -> CharlieBotConfig {
   CharlieBotConfig {
@@ -198,11 +127,11 @@ impl Harness {
       .install_package("charliebot.web_reply", charliebot_web_reply::register)
       .expect("web_reply registers");
     let hooks = StoreHooks {
-      account_labels: Some(Arc::new(NoHooks)),
-      anchor_reconciler: Some(Arc::new(NoHooks)),
-      sequence_listing: Some(Arc::new(NoHooks)),
-      sequence_archive: Some(Arc::new(NoHooks)),
-      sequence_binding_mover: Some(Arc::new(NoHooks)),
+      account_labels: Some(Arc::new(InertHooks)),
+      anchor_reconciler: Some(Arc::new(CopySessionAnchor)),
+      sequence_listing: Some(Arc::new(InertHooks)),
+      sequence_archive: Some(Arc::new(InertHooks)),
+      sequence_binding_mover: Some(Arc::new(InertHooks)),
       runtime_events: Some(Arc::new(EmptyRuntimeEventHooks)),
     };
     let store = Store::new(cfg.clone(), registry.metadata_slots(), hooks)
@@ -220,11 +149,11 @@ impl Harness {
   /// Opens a store over the same home. Its metadata cache starts empty, so it reads the files this harness wrote.
   fn reopen_store(&mut self) {
     let hooks = StoreHooks {
-      account_labels: Some(Arc::new(NoHooks)),
-      anchor_reconciler: Some(Arc::new(NoHooks)),
-      sequence_listing: Some(Arc::new(NoHooks)),
-      sequence_archive: Some(Arc::new(NoHooks)),
-      sequence_binding_mover: Some(Arc::new(NoHooks)),
+      account_labels: Some(Arc::new(InertHooks)),
+      anchor_reconciler: Some(Arc::new(CopySessionAnchor)),
+      sequence_listing: Some(Arc::new(InertHooks)),
+      sequence_archive: Some(Arc::new(InertHooks)),
+      sequence_binding_mover: Some(Arc::new(InertHooks)),
       runtime_events: Some(Arc::new(EmptyRuntimeEventHooks)),
     };
     self.store =
@@ -923,19 +852,6 @@ async fn three_levels_with_both_scopes_prove_inheritance_and_ordering() {
   );
 }
 
-/// The structural guards a reparent reads: no node in these trees holds a pending input or an owed report.
-struct NoGuards;
-
-impl StructuralBlockers for NoGuards {
-  fn pending_input_blockers(&self, _session_id: &str) -> StoreResult<Vec<String>> {
-    Ok(Vec::new())
-  }
-
-  fn undelivered_report_blockers(&self, _session_id: &str) -> StoreResult<Vec<String>> {
-    Ok(Vec::new())
-  }
-}
-
 /// An agent reparent keeps each moved session's instructions word for word. The move of `moved` drops the rule of
 /// `holder`, which the store carries onto `moved`; the move of `wanderer` drops no rule, and its hash moves only with
 /// the parent that its goal block cites.
@@ -971,7 +887,7 @@ async fn an_agent_reparent_keeps_each_moved_prompt_word_for_word() {
   let leaf_before = harness.snapshot_for(&leaf.id, "work").await;
   harness
     .store
-    .patch_task(&moved.id, move_under(&target), agent(), &NoGuards)
+    .patch_task(&moved.id, move_under(&target), agent(), &InertHooks)
     .await
     .expect("the carried move lands");
   let moved_after = harness.snapshot_for(&moved.id, "manager_turn").await;
@@ -988,7 +904,7 @@ async fn an_agent_reparent_keeps_each_moved_prompt_word_for_word() {
   let wanderer_before = harness.snapshot_for(&wanderer.id, "manager_turn").await;
   harness
     .store
-    .patch_task(&wanderer.id, move_under(&spare), agent(), &NoGuards)
+    .patch_task(&wanderer.id, move_under(&spare), agent(), &InertHooks)
     .await
     .expect("the plain move lands");
   let wanderer_after = harness.snapshot_for(&wanderer.id, "manager_turn").await;
@@ -1011,7 +927,7 @@ async fn a_project_brief_reaches_its_session_and_every_session_below() {
 
   harness
     .store
-    .patch_task(&lead.id, write, TaskCaller::Agent { session_id: lead.id.clone() }, &NoGuards)
+    .patch_task(&lead.id, write, TaskCaller::Agent { session_id: lead.id.clone() }, &InertHooks)
     .await
     .expect("the brief is written");
 

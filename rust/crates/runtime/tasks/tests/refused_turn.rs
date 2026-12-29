@@ -11,6 +11,7 @@
 // the boot future these tests await inline (see review_chain.rs).
 #![recursion_limit = "256"]
 
+use charliebot_tasks::test_support::recovery_support::script_run_spec as worker_spec;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,12 +25,12 @@ use charliebot_services::backend::{
 };
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::control_events::{self, ACTOR_USER};
-use charliebot_store::metadata::{TaskProfile, TaskSpec, TaskType, UtcDateTime};
+use charliebot_store::metadata::{TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord};
 use charliebot_tasks::completion::RUN_NOT_RERUN_CLOSING;
 use charliebot_tasks::test_support::recovery_support::{
   BACKEND_ID, Stack, last_child_report, script_option, scripted_type, settle_until,
-  stage_raw_error, synthetic_run, task_spec_markdown,
+  stage_raw_error, synthetic_run,
 };
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -463,15 +464,6 @@ async fn f6m_a_resumed_pool_turn_that_moves_to_the_next_member_notifies_no_one()
   .await?;
   assert!(run_error_notices(&stack, &parent, &child, &run_id)?.is_empty());
   Ok(())
-}
-
-/// The task spec of a script-run worker.
-fn worker_spec() -> TaskSpec {
-  TaskSpec {
-    goal: task_spec_markdown("synthetic worker task"),
-    task_type: Some(TaskType::ScriptRun),
-    ..TaskSpec::default()
-  }
 }
 
 /// E8: a worker whose pool has every member out at turn start ends its turn with the exhausted error. Its parent hears

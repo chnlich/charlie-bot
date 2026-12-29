@@ -1,8 +1,9 @@
+use crate::store::test_support::write_manager_session as write_test_session;
 use std::sync::{Arc, mpsc};
 
 use super::*;
 use crate::hooks::{EmptyRuntimeEventHooks, EventRenderer, RuntimeEventHooks};
-use crate::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
+use crate::metadata::UtcDateTime;
 use crate::store::test_support::{
   TestStoreBuilder, assistant_event, assistant_text_event, make_test_store,
   make_test_store_with_runtime, open_test_store, pool_failover_backends,
@@ -186,13 +187,6 @@ impl RuntimeEventHooks for FeatureEventHook {
   fn mark_sidebar_dirty(&self, _session_id: &str) {}
 
   fn drop_session_runtime_state(&self, _session_id: &str) {}
-}
-
-fn write_test_session(store: &Store, session_id: &str) {
-  let metadata = SessionMetadata::new(session_id, "synthetic", TaskProfile::Manager);
-  let path = store.metadata_path(session_id);
-  std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-  std::fs::write(path, metadata.to_json_string(&[], true)).unwrap();
 }
 
 #[tokio::test]

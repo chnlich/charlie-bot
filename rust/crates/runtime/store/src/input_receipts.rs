@@ -138,11 +138,10 @@ pub(crate) fn master_done_input_event_ids<T: EventFields>(event: &T) -> Vec<Stri
 #[cfg(test)]
 pub(crate) mod tests {
   use super::*;
-  use crate::aggregator::MessageAggregator;
-  use crate::for_you::is_for_you_row;
   use crate::hooks::EventRenderers;
   use crate::projection::events_to_messages;
   use crate::store::test_support::compact_events;
+  use crate::undelivered_tests::{for_you_ids, live_messages, moved_ids};
   use charliebot_core::config::BackendsConfig;
   use charliebot_core::event_types::SEPARATOR_ROLE;
 
@@ -255,52 +254,6 @@ pub(crate) mod tests {
 
   fn position_of(messages: &[Value], id: &str) -> usize {
     messages.iter().position(|message| message["id"] == id).unwrap()
-  }
-
-  /// The frames of the live feed for the events, in the order the append path broadcasts them.
-  fn live_frames(events: &[Value]) -> Vec<Value> {
-    let mut aggregator = MessageAggregator::with_renderers(
-      0,
-      false,
-      EventRenderers::default(),
-      BackendsConfig::default(),
-    );
-    events
-      .iter()
-      .enumerate()
-      .flat_map(|(index, event)| aggregator.feed_at_absolute(event, index).unwrap())
-      .collect()
-  }
-
-  /// The messages of the live feed: each frame applied in the order the append path broadcasts it.
-  fn live_messages(events: &[Value]) -> Vec<Value> {
-    let mut messages: Vec<Value> = Vec::new();
-    for frame in live_frames(events) {
-      match frame["type"].as_str() {
-        Some("message") => messages.push(frame["message"].clone()),
-        Some("message_update") => {
-          let id = &frame["message"]["id"];
-          let position = messages.iter().rposition(|message| &message["id"] == id).unwrap();
-          messages[position] = frame["message"].clone();
-        }
-        Some("message_move") => {
-          let position = messages.iter().rposition(|message| message["id"] == frame["id"]).unwrap();
-          let moved = messages.remove(position);
-          messages.push(moved);
-        }
-        _ => {}
-      }
-    }
-    messages
-  }
-
-  /// The ids that the live feed moves to the end of its list, in frame order.
-  fn moved_ids(events: &[Value]) -> Vec<Value> {
-    live_frames(events)
-      .iter()
-      .filter(|frame| frame["type"] == "message_move")
-      .map(|frame| frame["id"].clone())
-      .collect()
   }
 
   fn message<'a>(messages: &'a [Value], id: &str) -> &'a Value {
@@ -476,14 +429,6 @@ pub(crate) mod tests {
 
   fn separator_position(messages: &[Value]) -> usize {
     messages.iter().position(|message| message["role"] == SEPARATOR_ROLE).unwrap()
-  }
-
-  fn for_you_ids(messages: &[Value]) -> Vec<Value> {
-    messages
-      .iter()
-      .filter(|message| is_for_you_row(message))
-      .map(|message| message["id"].clone())
-      .collect()
   }
 
   /// The user rows and the separator, in order: the rows whose placement this change decides.

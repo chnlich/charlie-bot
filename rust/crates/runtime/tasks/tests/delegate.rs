@@ -9,6 +9,9 @@
 mod process_guard;
 mod recovery_support;
 
+use charliebot_tasks::test_support::recovery_support::{
+  body_text as text, stack_with_pool as stack_with,
+};
 use std::path::Path;
 
 use axum::http::StatusCode;
@@ -25,9 +28,9 @@ use charliebot_tasks::existing_pr_landing::EXISTING_PR_ROUTE;
 use charliebot_tasks::routes;
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
-  BACKEND_ID, BACKEND_TYPE, DECLARED_POOL_ID, Scripts, Stack, cold_read_body,
-  init_repo_with_origin, post_delegate, post_delegate_as, post_internal_with_key, result_script,
-  settle_until, synthetic_git, task_spec_markdown, write_sitrep,
+  BACKEND_ID, DECLARED_POOL_ID, Scripts, Stack, cold_read_body, init_repo_with_origin,
+  post_delegate, post_delegate_as, post_internal_with_key, result_script, settle_until,
+  synthetic_git, task_spec_markdown, write_sitrep,
 };
 use serde_json::{Map, Value, json};
 
@@ -36,15 +39,6 @@ const HANG: &str = "sleep 30";
 
 /// The backend options the pool cases route between: the first is the session's and the first pool member.
 const OPTIONS: [&str; 3] = ["opus", "codex-o3", "kimi-k2.5"];
-
-/// A stack whose backend options are `ids`, each serving `scripts` in launch order, with the operator's access key on
-/// disk and a pool named `pool` whose members are `pool`.
-async fn stack_with(scripts: &Scripts, ids: &[&str], pool: &[&str]) -> anyhow::Result<Stack> {
-  let options = ids.iter().map(|id| scripts.option(id, BACKEND_TYPE)).collect();
-  let stack = Stack::start_with(options, pool.iter().map(|id| id.to_string()).collect()).await?;
-  stack.write_access_key()?;
-  Ok(stack)
-}
 
 /// A task node on `backend`, created under the operator's caller.
 async fn node(
@@ -132,16 +126,6 @@ fn install_router(stack: &Stack, answer: &str) -> anyhow::Result<()> {
     command: vec!["/bin/sh".to_string(), path.display().to_string()],
   });
   stack.replace_config(cfg)
-}
-
-/// A string field of a response body.
-fn text(body: &Value, key: &str) -> anyhow::Result<String> {
-  Ok(
-    body[key]
-      .as_str()
-      .ok_or_else(|| anyhow::anyhow!("the body names no {key}: {body}"))?
-      .to_string(),
-  )
 }
 
 /// The stored session `session_id`.

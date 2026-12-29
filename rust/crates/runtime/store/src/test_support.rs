@@ -2,6 +2,11 @@
 //! [`TestStoreBuilder`], the one place that loads a test home and opens a store on it.
 
 use super::*;
+use crate::aggregator::MessageAggregator;
+use crate::metadata::TaskProfile;
+use crate::test_doubles::InertHooks;
+use charliebot_core::config::BackendsConfig;
+use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use serde_json::json;
 
 use crate::hooks::EmptyRuntimeEventHooks;
@@ -75,63 +80,13 @@ impl AccountLabelKeeper for AccountLabels {
   }
 }
 
-struct AnchorReconciler;
+pub(crate) struct AnchorReconciler;
 
 impl AnchorFieldReconciler for AnchorReconciler {
   fn reconcile(&self, disk: &SessionMetadata, attempted: &mut SessionMetadata) -> StoreResult<()> {
     attempted.cc_session_id.clone_from(&disk.cc_session_id);
     attempted.native_backend.clone_from(&disk.native_backend);
     Ok(())
-  }
-}
-
-struct SequenceListing;
-
-impl SequenceListingFields for SequenceListing {
-  fn owns_session(&self, _meta: &SessionMetadata) -> bool {
-    false
-  }
-
-  fn listing_fields(
-    &self,
-    _session_ids: &[String],
-    _now: UtcDateTime,
-  ) -> StoreResult<HashMap<String, Map<String, Value>>> {
-    Ok(HashMap::new())
-  }
-
-  fn sequence_subtree_roots(
-    &self,
-    _metas: &[Arc<SessionMetadata>],
-  ) -> StoreResult<HashMap<String, String>> {
-    Ok(HashMap::new())
-  }
-
-  fn view_subtree_roots(
-    &self,
-    _metas: &[Arc<SessionMetadata>],
-  ) -> StoreResult<HashMap<String, HashMap<String, String>>> {
-    Ok(HashMap::new())
-  }
-}
-
-pub(crate) struct SequenceArchive;
-
-impl SequenceArchiveHook for SequenceArchive {
-  fn on_archive<'a>(&'a self, _session_id: &'a str) -> StoreHookFuture<'a, ()> {
-    Box::pin(async { Ok(()) })
-  }
-}
-
-pub(crate) struct BindingMover;
-
-impl SequenceBindingMover for BindingMover {
-  fn move_bindings<'a>(
-    &'a self,
-    _source_session_id: &'a str,
-    _new_session_id: &'a str,
-  ) -> StoreHookFuture<'a, bool> {
-    Box::pin(async { Ok(false) })
   }
 }
 
@@ -232,10 +187,10 @@ fn default_hooks(runtime_events: Arc<dyn RuntimeEventHooks>) -> StoreHooks {
   StoreHooks {
     account_labels: Some(Arc::new(AccountLabels)),
     anchor_reconciler: Some(Arc::new(AnchorReconciler)),
-    sequence_listing: Some(Arc::new(SequenceListing)),
+    sequence_listing: Some(Arc::new(InertHooks)),
     runtime_events: Some(runtime_events),
-    sequence_archive: Some(Arc::new(SequenceArchive)),
-    sequence_binding_mover: Some(Arc::new(BindingMover)),
+    sequence_archive: Some(Arc::new(InertHooks)),
+    sequence_binding_mover: Some(Arc::new(InertHooks)),
   }
 }
 
@@ -257,4 +212,45 @@ pub(crate) fn open_test_store(
   runtime_events: Arc<dyn RuntimeEventHooks>,
 ) -> StoreResult<Store> {
   TestStoreBuilder::new(home).runtime_events(runtime_events).build()
+}
+
+/// Every frame of the events, through a fresh aggregator and its final flush.
+pub(crate) fn frames_of(events: &[Value]) -> Vec<Value> {
+  let mut aggregator = MessageAggregator::new(0, false, BackendsConfig::default());
+  let mut frames = Vec::new();
+  for event in events {
+    frames.extend(aggregator.feed(event).unwrap());
+  }
+  frames.extend(aggregator.flush_pending());
+  frames
+}
+
+/// Two slots of a `probe` owner on the session file.
+pub(crate) fn probe_slots() -> Vec<MetadataSlot> {
+  vec![MetadataSlot {
+    owner: "probe",
+    on: MetadataFile::Session,
+    after: Some("group"),
+    fields: vec![
+      SlotField { name: "probe_note", default: Value::Null },
+      SlotField { name: "probe_count", default: json!(0) },
+    ],
+  }]
+}
+
+/// A manager session's metadata file, written as the session store reads it, so its events append.
+pub(crate) fn write_manager_session(store: &Store, session_id: &str) {
+  let metadata = SessionMetadata::new(session_id, "synthetic", TaskProfile::Manager);
+  let path = store.metadata_path(session_id);
+  std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+  std::fs::write(path, metadata.to_json_string(&[], true)).unwrap();
+}
+
+/// Spins until `condition` holds, and panics with `what` after 10 s.
+pub(crate) fn wait_until(what: &str, condition: impl Fn() -> bool) {
+  let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+  while !condition() {
+    assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
+    std::thread::sleep(std::time::Duration::from_millis(1));
+  }
 }

@@ -24,6 +24,8 @@ fn fold_task_facts(events: &[Value]) -> StoreResult<TaskFacts> {
 }
 
 use crate::control_events;
+use crate::store::test_support::AnchorReconciler;
+use crate::test_doubles::{InertHooks, MovedBindings};
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -43,11 +45,8 @@ use super::*;
 use crate::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType};
 use crate::page_links::FoldSession;
 use crate::run_records::{RunKind, RunOutcome, RunOutcomeKind, RunRecord};
-use crate::store::test_support::{SequenceArchive, TestStoreBuilder};
-use crate::store::{
-  AccountLabelKeeper, AnchorFieldReconciler, SequenceArchiveHook, SequenceBindingMover,
-  SequenceListingFields, StoreHookFuture, StoreHooks,
-};
+use crate::store::test_support::TestStoreBuilder;
+use crate::store::{AccountLabelKeeper, SequenceArchiveHook, StoreHooks};
 use crate::streaming::{SIDEBAR_CHANNEL, Subscription};
 use crate::tree_index_renew::TREE_INDEX_SWEEP_SLICES;
 
@@ -85,54 +84,6 @@ impl AccountLabelKeeper for TestAccountLabels {
   }
 }
 
-struct TestAnchorReconciler;
-
-impl AnchorFieldReconciler for TestAnchorReconciler {
-  fn reconcile(&self, disk: &SessionMetadata, attempted: &mut SessionMetadata) -> StoreResult<()> {
-    attempted.cc_session_id.clone_from(&disk.cc_session_id);
-    attempted.native_backend.clone_from(&disk.native_backend);
-    Ok(())
-  }
-}
-
-struct TestSequenceListing;
-
-impl SequenceListingFields for TestSequenceListing {
-  fn owns_session(&self, _meta: &SessionMetadata) -> bool {
-    false
-  }
-
-  fn listing_fields(
-    &self,
-    _ids: &[String],
-    _now: UtcDateTime,
-  ) -> StoreResult<HashMap<String, Map<String, Value>>> {
-    Ok(HashMap::new())
-  }
-
-  fn sequence_subtree_roots(
-    &self,
-    _metas: &[Arc<SessionMetadata>],
-  ) -> StoreResult<HashMap<String, String>> {
-    Ok(HashMap::new())
-  }
-
-  fn view_subtree_roots(
-    &self,
-    _metas: &[Arc<SessionMetadata>],
-  ) -> StoreResult<HashMap<String, HashMap<String, String>>> {
-    Ok(HashMap::new())
-  }
-}
-
-struct TestSequenceBindingMover;
-
-impl SequenceBindingMover for TestSequenceBindingMover {
-  fn move_bindings<'a>(&'a self, _source: &'a str, _new: &'a str) -> StoreHookFuture<'a, bool> {
-    Box::pin(async { Ok(true) })
-  }
-}
-
 fn slots() -> Vec<MetadataSlot> {
   vec![
     MetadataSlot {
@@ -151,18 +102,18 @@ fn slots() -> Vec<MetadataSlot> {
 }
 
 pub(crate) fn make_store(home: &Path) -> Store {
-  make_store_with_archive(home, Arc::new(SequenceArchive))
+  make_store_with_archive(home, Arc::new(InertHooks))
 }
 
 fn make_store_with_archive(home: &Path, sequence_archive: Arc<dyn SequenceArchiveHook>) -> Store {
   fs::create_dir_all(home).unwrap();
   let hooks = StoreHooks {
     account_labels: Some(Arc::new(TestAccountLabels)),
-    anchor_reconciler: Some(Arc::new(TestAnchorReconciler)),
-    sequence_listing: Some(Arc::new(TestSequenceListing)),
+    anchor_reconciler: Some(Arc::new(AnchorReconciler)),
+    sequence_listing: Some(Arc::new(InertHooks)),
     runtime_events: Some(Arc::new(EmptyRuntimeEventHooks)),
     sequence_archive: Some(sequence_archive),
-    sequence_binding_mover: Some(Arc::new(TestSequenceBindingMover)),
+    sequence_binding_mover: Some(Arc::new(MovedBindings)),
   };
   TestStoreBuilder::new(home).slots(slots()).hooks(hooks).build().unwrap()
 }

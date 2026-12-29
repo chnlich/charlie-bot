@@ -1,3 +1,4 @@
+use super::head_gate::tests::{check_list as head_check_list, workflow_list as head_workflow_list};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fs;
@@ -1738,30 +1739,6 @@ fn head_check_answer(args: &[String], done: bool) -> (GhOutput, bool) {
   }
   let stdout = format!("HTTP/2.0 200 OK\r\netag: {etag}\r\n\r\n{body}").into_bytes();
   (GhOutput { success: true, stdout, stderr: String::new() }, false)
-}
-
-/// The check list of a head with one `rust-test` check, which concludes once `done`.
-fn head_check_list(done: bool) -> String {
-  let (status, conclusion, completed_at) = if done {
-    ("completed", json!("success"), json!("2026-12-16T00:30:00Z"))
-  } else {
-    ("in_progress", Value::Null, Value::Null)
-  };
-  json!({ "check_runs": [{
-    "id": 21, "name": "rust-test", "status": status, "conclusion": conclusion, "completed_at": completed_at,
-    "html_url": "https://runs/rust-test", "started_at": "2026-12-16T00:00:00Z", "check_suite": { "id": 11 }
-  }] })
-  .to_string()
-}
-
-/// The workflow run of that check, which concludes with it.
-fn head_workflow_list(done: bool) -> String {
-  let conclusion = if done { json!("success") } else { Value::Null };
-  json!({ "workflow_runs": [{
-    "id": 100, "check_suite_id": 11, "event": "pull_request", "conclusion": conclusion,
-    "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/100/jobs"
-  }] })
-  .to_string()
 }
 
 /// A head's wait for its checks reads them every `check_poll`, which is 30 s in production. Each read after the first

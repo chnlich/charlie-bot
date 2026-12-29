@@ -489,7 +489,7 @@ pub(crate) async fn judge_pr_head<R: LandRemote>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
   use std::cell::{Cell, RefCell};
   use std::path::Path;
   use std::time::Duration;
@@ -613,7 +613,7 @@ mod tests {
     GhOutput { success: true, stdout, stderr: String::new() }
   }
 
-  fn check_list(done: bool) -> String {
+  pub(in crate::land) fn check_list(done: bool) -> String {
     let (status, conclusion, completed_at) = if done {
       ("completed", json!("success"), json!("2026-12-16T00:30:00Z"))
     } else {
@@ -626,7 +626,7 @@ mod tests {
     .to_string()
   }
 
-  fn workflow_list(done: bool) -> String {
+  pub(in crate::land) fn workflow_list(done: bool) -> String {
     let conclusion = if done { json!("success") } else { Value::Null };
     json!({ "workflow_runs": [{
       "id": 100, "check_suite_id": 11, "event": "pull_request", "conclusion": conclusion,

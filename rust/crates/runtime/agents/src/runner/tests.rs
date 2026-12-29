@@ -1311,12 +1311,6 @@ impl AgentBackend for ShellBackend {
     None
   }
   fn translator(&self) -> Box<dyn charliebot_services::backend::Translate> {
-    struct Identity;
-    impl charliebot_services::backend::Translate for Identity {
-      fn translate(&mut self, raw: Value) -> anyhow::Result<Vec<Value>> {
-        Ok(vec![raw])
-      }
-    }
     Box::new(Identity)
   }
   fn transport(&self) -> TransportKind {
@@ -1355,12 +1349,6 @@ impl AgentBackend for StdinPromptShell {
     Some(prompt.to_string())
   }
   fn translator(&self) -> Box<dyn charliebot_services::backend::Translate> {
-    struct Identity;
-    impl charliebot_services::backend::Translate for Identity {
-      fn translate(&mut self, raw: Value) -> anyhow::Result<Vec<Value>> {
-        Ok(vec![raw])
-      }
-    }
     Box::new(Identity)
   }
   fn transport(&self) -> TransportKind {
@@ -1428,4 +1416,13 @@ async fn a_plain_prompt_larger_than_the_pipe_buffer_arrives_whole_past_a_runtime
   let (exit_code, read) = run_stdin_waiting_cli_past_a_runtime_stall(&prompt).await;
   assert_eq!(exit_code, Some(0));
   assert_eq!(read, prompt.as_bytes());
+}
+
+/// A translator that passes each raw event through.
+struct Identity;
+
+impl charliebot_services::backend::Translate for Identity {
+  fn translate(&mut self, raw: Value) -> anyhow::Result<Vec<Value>> {
+    Ok(vec![raw])
+  }
 }

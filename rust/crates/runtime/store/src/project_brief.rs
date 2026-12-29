@@ -181,19 +181,8 @@ mod tests {
   use super::*;
   use crate::session_fork::tests::elone;
   use crate::task_tree::tests::{archive_node, create_node, make_store};
-  use crate::{PatchTask, StructuralBlockers, TaskCaller};
-
-  struct NoGuards;
-
-  impl StructuralBlockers for NoGuards {
-    fn pending_input_blockers(&self, _session_id: &str) -> StoreResult<Vec<String>> {
-      Ok(Vec::new())
-    }
-
-    fn undelivered_report_blockers(&self, _session_id: &str) -> StoreResult<Vec<String>> {
-      Ok(Vec::new())
-    }
-  }
+  use crate::test_doubles::InertHooks;
+  use crate::{PatchTask, TaskCaller};
 
   fn brief(text: Option<&str>) -> PatchTask {
     PatchTask { subtree_prompt: Some(text.map(str::to_string)), ..PatchTask::default() }
@@ -213,7 +202,7 @@ mod tests {
     body: PatchTask,
     caller: TaskCaller,
   ) -> StoreResult<SessionMetadata> {
-    store.patch_task(&target.id, body, caller, &NoGuards).await
+    store.patch_task(&target.id, body, caller, &InertHooks).await
   }
 
   /// The text of the brief that the session holds now.

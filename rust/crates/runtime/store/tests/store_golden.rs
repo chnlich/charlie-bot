@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use charliebot_store::test_doubles::{InertHooks, MovedBindings, extend_streamed};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::process::CommandExt;
@@ -21,13 +22,12 @@ use charliebot_store::metadata::{
 };
 use charliebot_store::run_conclusion::CONCLUSION_FILE_NAME;
 use charliebot_store::run_records::terminal_outcome;
-use charliebot_store::session_fork::{CloseReportRedelivery, ElonePlaces, ReplacedSourceArchive};
+use charliebot_store::session_fork::ReplacedSourceArchive;
 use charliebot_store::{
   AccountLabelKeeper, AnchorFieldReconciler, ArchiveCursor, ControlGuard, CreateTask,
   EmptyRuntimeEventHooks, RetryRunFields, RunBlocker, RunDisplayState, RunKind, RunOrder,
-  RunOutcome, RunOutcomeKind, RunPage, RunRecord, SequenceArchiveHook, SequenceBindingMover,
-  SequenceListingFields, StopResult, Store, StoreError, StoreHookFuture, StoreHooks, StoreResult,
-  TaskCaller,
+  RunOutcome, RunOutcomeKind, RunPage, RunRecord, SequenceListingFields, StopResult, Store,
+  StoreError, StoreHookFuture, StoreHooks, TaskCaller,
 };
 use charliebot_tasks::completion::ArchiveAuthority;
 use charliebot_tasks::completion::TaskCompletion;
@@ -947,31 +947,6 @@ const FORK_CASES: [(&str, &str, Option<i64>); 9] = [
 /// The elone redelivery step with no subtree close reports to redeliver: the fixture root has no children.
 struct NoRedelivery;
 
-impl CloseReportRedelivery for NoRedelivery {
-  fn redeliver_close_reports_locked<'a>(
-    &'a self,
-    _guard: &'a ControlGuard,
-    _session_id: &'a str,
-  ) -> StoreHookFuture<'a, ()> {
-    Box::pin(async { Ok(()) })
-  }
-}
-
-impl ElonePlaces for NoRedelivery {
-  fn waiting_place_inputs(&self, _source_id: &str) -> StoreResult<HashSet<String>> {
-    Ok(HashSet::new())
-  }
-
-  fn move_places_locked<'a>(
-    &'a self,
-    _guard: &'a ControlGuard,
-    _source_id: &'a str,
-    _successor_id: &'a str,
-  ) -> StoreHookFuture<'a, ()> {
-    Box::pin(async { Ok(()) })
-  }
-}
-
 impl ReplacedSourceArchive for NoRedelivery {
   fn archive_replaced_source_locked<'a>(
     &'a self,
@@ -1066,8 +1041,8 @@ async fn fork_and_elone_write_the_same_session_files_at_every_index() {
           FORK_ROOT_ID,
           index,
           Some("synthetic"),
-          &NoRedelivery,
-          &NoRedelivery,
+          &InertHooks,
+          &InertHooks,
           &NoRedelivery,
         )
         .await
@@ -2113,7 +2088,7 @@ fn make_store_with_slots(home: &Path, slots: Vec<MetadataSlot>) -> Store {
   let account_labels: Arc<dyn AccountLabelKeeper> = Arc::new(TestAccountLabelKeeper);
   let anchor_reconciler: Arc<dyn AnchorFieldReconciler> =
     Arc::new(TestAnchorReconciler { account_labels: Arc::clone(&account_labels) });
-  let sequence_listing: Arc<dyn SequenceListingFields> = Arc::new(TestSequenceListing);
+  let sequence_listing: Arc<dyn SequenceListingFields> = Arc::new(InertHooks);
   Store::new(
     cfg,
     slots,
@@ -2122,8 +2097,8 @@ fn make_store_with_slots(home: &Path, slots: Vec<MetadataSlot>) -> Store {
       anchor_reconciler: Some(anchor_reconciler),
       sequence_listing: Some(sequence_listing),
       runtime_events: Some(Arc::new(EmptyRuntimeEventHooks)),
-      sequence_archive: Some(Arc::new(TestSequenceArchive)),
-      sequence_binding_mover: Some(Arc::new(TestSequenceBindingMover)),
+      sequence_archive: Some(Arc::new(InertHooks)),
+      sequence_binding_mover: Some(Arc::new(MovedBindings)),
     },
   )
   .unwrap()
@@ -2228,56 +2203,6 @@ impl AnchorFieldReconciler for TestAnchorReconciler {
       self.account_labels.record_account_label(attempted, label.as_deref())?;
     }
     Ok(())
-  }
-}
-
-struct TestSequenceListing;
-
-struct TestSequenceArchive;
-
-impl SequenceArchiveHook for TestSequenceArchive {
-  fn on_archive<'a>(&'a self, _session_id: &'a str) -> StoreHookFuture<'a, ()> {
-    Box::pin(async { Ok(()) })
-  }
-}
-
-struct TestSequenceBindingMover;
-
-impl SequenceBindingMover for TestSequenceBindingMover {
-  fn move_bindings<'a>(
-    &'a self,
-    _source_session_id: &'a str,
-    _new_session_id: &'a str,
-  ) -> StoreHookFuture<'a, bool> {
-    Box::pin(async { Ok(true) })
-  }
-}
-
-impl SequenceListingFields for TestSequenceListing {
-  fn owns_session(&self, _meta: &SessionMetadata) -> bool {
-    false
-  }
-
-  fn listing_fields(
-    &self,
-    _session_ids: &[String],
-    _now: UtcDateTime,
-  ) -> Result<HashMap<String, Map<String, Value>>, StoreError> {
-    Ok(HashMap::new())
-  }
-
-  fn sequence_subtree_roots(
-    &self,
-    _metas: &[Arc<SessionMetadata>],
-  ) -> Result<HashMap<String, String>, StoreError> {
-    Ok(HashMap::new())
-  }
-
-  fn view_subtree_roots(
-    &self,
-    _metas: &[Arc<SessionMetadata>],
-  ) -> Result<HashMap<String, HashMap<String, String>>, StoreError> {
-    Ok(HashMap::new())
   }
 }
 
@@ -3342,23 +3267,6 @@ fn without_repeated_snapshots(frames: &[Value]) -> Vec<Value> {
     kept.push(frame.clone());
   }
   kept
-}
-
-/// The draft text after one append frame, the way the page accumulates it. The recordings' texts are ASCII, so
-/// a UTF-16 length is its byte length.
-fn extend_streamed(held: &str, append: &str, end: Option<u64>) -> String {
-  let Some(end) = end.map(|end| end as usize) else { return format!("{held}{append}") };
-  let start = end.saturating_sub(append.len());
-  if end <= held.len() {
-    return if &held[start..end] == append { held.to_string() } else { append.to_string() };
-  }
-  if start >= held.len() {
-    return format!("{held}{append}");
-  }
-  if held[start..] != append[..held.len() - start] {
-    return append.to_string();
-  }
-  format!("{held}{}", &append[held.len() - start..])
 }
 
 /// Plain tool rows keep the frames that main produced before subagent cards existed.

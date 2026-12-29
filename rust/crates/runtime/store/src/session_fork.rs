@@ -336,6 +336,7 @@ fn log_spawn(
 
 #[cfg(test)]
 pub(crate) mod tests {
+  use crate::test_doubles::InertHooks;
   use std::fs;
   use std::path::PathBuf;
 
@@ -351,31 +352,6 @@ pub(crate) mod tests {
 
   /// A redelivery with no reports owed, for elone tests whose subtree has no undelivered close reports.
   struct NoRedelivery;
-
-  impl CloseReportRedelivery for NoRedelivery {
-    fn redeliver_close_reports_locked<'a>(
-      &'a self,
-      _guard: &'a ControlGuard,
-      _session_id: &'a str,
-    ) -> StoreHookFuture<'a, ()> {
-      Box::pin(async { Ok(()) })
-    }
-  }
-
-  impl ElonePlaces for NoRedelivery {
-    fn waiting_place_inputs(&self, _source_id: &str) -> StoreResult<HashSet<String>> {
-      Ok(HashSet::new())
-    }
-
-    fn move_places_locked<'a>(
-      &'a self,
-      _guard: &'a ControlGuard,
-      _source_id: &'a str,
-      _successor_id: &'a str,
-    ) -> StoreHookFuture<'a, ()> {
-      Box::pin(async { Ok(()) })
-    }
-  }
 
   impl ReplacedSourceArchive for NoRedelivery {
     fn archive_replaced_source_locked<'a>(
@@ -411,7 +387,7 @@ pub(crate) mod tests {
 
   /// An elone at event index 0 whose source owes no close report and listens to no place.
   pub(crate) async fn elone(store: &Store, id: &str) -> StoreResult<SessionMetadata> {
-    store.elone_session(id, 0, None, &NoRedelivery, &NoRedelivery, &NoRedelivery).await
+    store.elone_session(id, 0, None, &InertHooks, &InertHooks, &NoRedelivery).await
   }
 
   async fn create_with_goal(

@@ -1,3 +1,4 @@
+use charliebot_store::test_doubles::InertHooks;
 use std::collections::BTreeMap;
 use std::fs;
 
@@ -5,7 +6,7 @@ use charliebot_core::event_types::TASK_CLOSE_REQUESTED;
 use charliebot_core::test_support::{RecordedEvents, install_events};
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use charliebot_store::trigger_files::WatchTarget;
-use charliebot_store::{PatchTask, StoreResult, StructuralBlockers, TaskCaller};
+use charliebot_store::{PatchTask, TaskCaller};
 use charliebot_triggers::triggers::TriggerManager;
 use serde_json::json;
 use time::OffsetDateTime;
@@ -13,18 +14,6 @@ use time::format_description::well_known::Rfc3339;
 
 use super::*;
 use crate::test_support::Home;
-
-struct NoStructuralBlockers;
-
-impl StructuralBlockers for NoStructuralBlockers {
-  fn pending_input_blockers(&self, _session_id: &str) -> StoreResult<Vec<String>> {
-    Ok(Vec::new())
-  }
-
-  fn undelivered_report_blockers(&self, _session_id: &str) -> StoreResult<Vec<String>> {
-    Ok(Vec::new())
-  }
-}
 
 pub(super) fn turn(
   session_id: &str,
@@ -266,7 +255,7 @@ async fn a_reparented_child_wake_is_visible_to_tree_page_and_pending_wake() {
       &child,
       PatchTask { task_parent_id: Some(Some(new_parent.clone())), ..PatchTask::default() },
       TaskCaller::Operator,
-      &NoStructuralBlockers,
+      &InertHooks,
     )
     .await
     .expect("the child reparents");

@@ -9,6 +9,12 @@
 mod process_guard;
 mod recovery_support;
 
+mod fakes;
+use charliebot_tasks::test_support::recovery_support::{
+  body_text as text, events_script, option_bucket as bucket, stack_serving as scripted_stack,
+  stack_with_pool as cold_read_stack,
+};
+use fakes::{DEVIN_HOST, FallbackLifecycle, register_test_devin};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -27,7 +33,6 @@ use charliebot_agents::slot_selector::{SelectionContext, format_minutes};
 use charliebot_agents::test_final_stdout;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_backends::drivers::claude_code::claude_accounts::ClaudeAccountState;
-use charliebot_backends::drivers::claude_code::fallback_notice::ClaudeFallbackDetector;
 use charliebot_backends::drivers::codex::{CodexBackend, CodexOptions};
 use charliebot_core::RepoRoot;
 use charliebot_core::config::{
@@ -36,8 +41,8 @@ use charliebot_core::config::{
 use charliebot_core::event_types;
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_services::backend::{
-  AgentBackend, BackendLifecycle, BackendTraits, FallbackDetector, Launch, LaunchArgs,
-  LaunchContext, LaunchRefused, MemberFailure, ResumeStyle, ReviewImageReads,
+  AgentBackend, BackendLifecycle, BackendTraits, Launch, LaunchArgs, LaunchContext, LaunchRefused,
+  MemberFailure, ResumeStyle, ReviewImageReads,
 };
 use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_services::sequence::SequenceExecutor;
@@ -99,13 +104,6 @@ fn member_ids<'a>(cfg: &'a CharlieBotConfig, pool_id: &str) -> Vec<&'a str> {
     .iter()
     .map(|member| member.backend.as_str())
     .collect()
-}
-
-/// The option's own quota bucket as the pool's ledger holds it at this instant, if it is out.
-fn bucket(pool: &BackendPool, option: &str) -> anyhow::Result<Option<LedgerEntry>> {
-  pool
-    .ledger()
-    .active(&QuotaBucketKey::Option { option_id: option.to_string() }, UtcDateTime::now())
 }
 
 /// The instant the option's own quota bucket is out until, or `None` when the option is selectable now.
@@ -201,15 +199,6 @@ fn implement_task(repo: &Path, goal: &str) -> TaskSpec {
     needs_images: false,
     force_push_branch: None,
   }
-}
-
-/// A stack whose one backend option runs `scripts` in order, one per build, with the operator's access key on disk.
-async fn scripted_stack(scripts: &Scripts) -> anyhow::Result<Stack> {
-  let stack =
-    Stack::start_with(vec![scripts.option(BACKEND_ID, BACKEND_TYPE)], vec![BACKEND_ID.to_string()])
-      .await?;
-  stack.write_access_key()?;
-  Ok(stack)
 }
 
 async fn scripted_stack_on_home(scripts: &Scripts, home: Arc<TempDir>) -> anyhow::Result<Stack> {
@@ -5323,16 +5312,6 @@ struct ErrorEventRun {
   _root: TempDir,
 }
 
-/// A script that prints each event as one JSON line, then exits with `code`, as a worker process does.
-fn events_script(events: &[Value], code: i32) -> String {
-  let mut lines: Vec<String> = events
-    .iter()
-    .map(|event| format!("printf '%s\\n' '{}'", event.to_string().replace('\'', r"'\''")))
-    .collect();
-  lines.push(format!("exit {code}"));
-  lines.join("\n")
-}
-
 /// An `error` event as a backend writes it: a message and its content.
 fn error_event(message: &str, content: &str) -> Value {
   json!({"type": event_types::ERROR, "message": message, "content": content})
@@ -6303,15 +6282,6 @@ async fn a_named_backend_temporary_failure_after_output_does_not_retry() -> anyh
   assert_no_failover(&error).await
 }
 
-/// A stack over the option ids `ids`, each taking the scripts in launch order, with the named pool
-/// `pool`. The operator's access key is on disk, so the delegation route authorizes the call.
-async fn cold_read_stack(scripts: &Scripts, ids: &[&str], pool: &[&str]) -> anyhow::Result<Stack> {
-  let options = ids.iter().map(|id| scripts.option(id, BACKEND_TYPE)).collect();
-  let stack = Stack::start_with(options, pool.iter().map(|id| id.to_string()).collect()).await?;
-  stack.write_access_key()?;
-  Ok(stack)
-}
-
 /// A script that prints one `error` event carrying `message`, then exits with `code`: a failed attempt's evidence.
 fn error_script(message: &str, code: i32) -> String {
   format!(
@@ -6340,16 +6310,6 @@ async fn delegate_cold_read(
     post_delegate(&routes::routes(&stack.tasks), cold_read_body(manager_id, page)).await?;
   anyhow::ensure!(status == StatusCode::OK, "{response}");
   Ok((text(&response, "session_id")?, text(&response, "run_id")?))
-}
-
-/// A string field of a response body.
-fn text(body: &Value, key: &str) -> anyhow::Result<String> {
-  Ok(
-    body[key]
-      .as_str()
-      .ok_or_else(|| anyhow::anyhow!("the body names no {key}: {body}"))?
-      .to_string(),
-  )
 }
 
 /// The backends of a node's work runs, in run order.
@@ -6682,19 +6642,6 @@ fn daily_reset_error(now: OffsetDateTime) -> anyhow::Result<(String, OffsetDateT
     reset.minute(),
   );
   Ok((error, reset))
-}
-
-thread_local! {
-  /// The fake Devin host of the next `test.devin` registration. The test sets it just before registering, on the
-  /// thread that registers.
-  static DEVIN_HOST: RefCell<Option<CliHost>> = const { RefCell::new(None) };
-}
-
-fn register_test_devin(registry: &mut RuntimeHooks) -> Result<(), HookError> {
-  let host = DEVIN_HOST
-    .with(|cell| cell.borrow_mut().take())
-    .expect("the test sets the fake Devin host before registering");
-  charliebot_backends::drivers::devin::register_with_host(registry, host)
 }
 
 /// The fake `devin` binary in `dir`, with its staged-response contract.
@@ -8919,17 +8866,6 @@ const FALLBACK_BACKEND_TYPE: &str = "fallback_script";
 /// Lines 1-18 of the captured Claude Code fallback stream: a session-scope refusal fallback to
 /// `claude-opus-4-8` and the substitute's answer.
 const FALLBACK_EVENTS: &str = include_str!("fixtures/cli_fallback_events.ndjson");
-
-/// The lifecycle of `fallback_script`: the real detector, so a run's events exercise the detection a cc-claude
-/// process's events do.
-struct FallbackLifecycle;
-
-impl BackendLifecycle for FallbackLifecycle {
-  fn fallback_detector(&self, option: &BackendOption) -> Option<Box<dyn FallbackDetector>> {
-    ClaudeFallbackDetector::new(option)
-      .map(|detector| Box::new(detector) as Box<dyn FallbackDetector>)
-  }
-}
 
 fn register_fallback_backend(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.backend_type(scripted_type(

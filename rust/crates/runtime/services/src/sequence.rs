@@ -615,89 +615,16 @@ impl SequenceTree for StoreSequenceTree {
 
 #[cfg(test)]
 mod tests {
+  use charliebot_store::test_doubles::InertHooks;
   use std::collections::HashMap;
   use std::sync::Mutex;
   use std::sync::OnceLock;
 
   use charliebot_store::metadata::{SessionMetadata, TaskProfile};
-  use charliebot_store::{
-    AccountLabelKeeper, AnchorFieldReconciler, CreateTask, RunKind, RunRecord, SequenceArchiveHook,
-    SequenceBindingMover, SequenceListingFields, StoreError, StoreHookFuture, StoreHooks,
-    TaskCaller,
-  };
+  use charliebot_store::{CreateTask, RunKind, RunRecord, StoreError, StoreHooks, TaskCaller};
   use serde_json::{Map, Value};
 
   use super::*;
-
-  struct TestAccountLabels;
-
-  impl AccountLabelKeeper for TestAccountLabels {
-    fn record_account_label(
-      &self,
-      _meta: &mut SessionMetadata,
-      _label: Option<&str>,
-    ) -> Result<bool, StoreError> {
-      Ok(false)
-    }
-
-    fn account_label(&self, _meta: &SessionMetadata) -> Option<String> {
-      None
-    }
-  }
-
-  struct TestAnchorReconciler;
-
-  impl AnchorFieldReconciler for TestAnchorReconciler {
-    fn reconcile(
-      &self,
-      _disk: &SessionMetadata,
-      _attempted: &mut SessionMetadata,
-    ) -> Result<(), StoreError> {
-      Ok(())
-    }
-  }
-
-  struct TestSequenceHooks;
-
-  impl SequenceListingFields for TestSequenceHooks {
-    fn owns_session(&self, _meta: &SessionMetadata) -> bool {
-      false
-    }
-
-    fn listing_fields(
-      &self,
-      _session_ids: &[String],
-      _now: UtcDateTime,
-    ) -> StoreResult<HashMap<String, Map<String, Value>>> {
-      Ok(HashMap::new())
-    }
-
-    fn sequence_subtree_roots(
-      &self,
-      _metas: &[Arc<SessionMetadata>],
-    ) -> StoreResult<HashMap<String, String>> {
-      Ok(HashMap::new())
-    }
-
-    fn view_subtree_roots(
-      &self,
-      _metas: &[Arc<SessionMetadata>],
-    ) -> StoreResult<HashMap<String, HashMap<String, String>>> {
-      Ok(HashMap::new())
-    }
-  }
-
-  impl SequenceArchiveHook for TestSequenceHooks {
-    fn on_archive<'a>(&'a self, _session_id: &'a str) -> StoreHookFuture<'a, ()> {
-      Box::pin(async { Ok(()) })
-    }
-  }
-
-  impl SequenceBindingMover for TestSequenceHooks {
-    fn move_bindings<'a>(&'a self, _source: &'a str, _new: &'a str) -> StoreHookFuture<'a, bool> {
-      Box::pin(async { Ok(false) })
-    }
-  }
 
   struct TestSequenceRuntime;
 
@@ -975,14 +902,14 @@ mod tests {
       &charliebot_core::config::ConfigSchema::default(),
     )
     .unwrap();
-    let hooks = Arc::new(TestSequenceHooks);
+    let hooks = Arc::new(InertHooks);
     let store = Arc::new(
       Store::new(
         cfg,
         Vec::new(),
         StoreHooks {
-          account_labels: Some(Arc::new(TestAccountLabels)),
-          anchor_reconciler: Some(Arc::new(TestAnchorReconciler)),
+          account_labels: Some(Arc::new(InertHooks)),
+          anchor_reconciler: Some(Arc::new(InertHooks)),
           sequence_listing: Some(hooks.clone()),
           sequence_archive: Some(hooks.clone()),
           sequence_binding_mover: Some(hooks.clone()),

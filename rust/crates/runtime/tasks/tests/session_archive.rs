@@ -1,5 +1,7 @@
 //! The TTL archive policy: scanner deadlines, unfinished-work gates, self-archive refusal, and field validation.
 
+use charliebot_tasks::test_support::minutes_ago;
+use charliebot_tasks::test_support::recovery_support::manager_turn_record as run_record;
 use std::fs;
 use std::sync::Arc;
 
@@ -192,21 +194,6 @@ impl Harness {
 
 fn hours_ago(hours: i64) -> UtcDateTime {
   minutes_ago(hours * 60)
-}
-
-fn minutes_ago(minutes: i64) -> UtcDateTime {
-  UtcDateTime::from(UtcDateTime::now().into_inner() - time::Duration::minutes(minutes))
-}
-
-fn run_record(session_id: &str, run_id: &str) -> RunRecord {
-  serde_json::from_value(json!({
-    "id": run_id,
-    "session_id": session_id,
-    "kind": "manager_turn",
-    "input_event_ids": [],
-    "started_at": UtcDateTime::now().to_str(),
-  }))
-  .expect("the run record deserializes")
 }
 
 fn live_run(session_id: &str, run_id: &str) -> RunRecord {

@@ -4,8 +4,10 @@
 
 use super::NoPendingTriggers;
 use super::process_guard::ProcessGroupGuard;
+use super::process_guard::report_cleanup_error as report_process_scan_error;
 pub use super::synthetic_outputs::task_spec_markdown;
 use super::synthetic_outputs::write_synthetic_conclusion;
+use charliebot_store::test_doubles::{CopySessionAnchor, InertHooks};
 
 use charliebot_core::git::{REMOTE_NAME, remote_ref};
 pub use charliebot_core::test_support::LogCapture;
@@ -30,11 +32,13 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use charliebot_agents::backend_pool::{BackendPool, build_pool};
+use charliebot_agents::quota_ledger::LedgerEntry;
 use charliebot_agents::slot_reservation::herd_reservation_enabled;
 use charliebot_agents::usage::SessionUsage;
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_compat::responses::Failure;
 use charliebot_core::accounts::AccountsConfig;
+use charliebot_core::config::PoolBilling;
 use charliebot_core::config::RemoteRunConfig;
 use charliebot_core::config::{
   BackendOption, BackendsConfig, CONFIG_FILENAME, CallClass, CallTarget, CallsConfig,
@@ -48,6 +52,7 @@ use charliebot_core::hot_reload::HotReload;
 use charliebot_core::proc_identity;
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_core::run_token::{CALLER_SESSION_HEADER, SESSION_ID_ENV};
+use charliebot_core::slot::QuotaBucketKey;
 use charliebot_services::HookError;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::RuntimeServices;
@@ -75,9 +80,7 @@ use charliebot_store::metadata::{
 use charliebot_store::run_records;
 use charliebot_store::run_records::{RunKind, RunOutcome, RunOutcomeKind, RunRecord};
 use charliebot_store::{
-  AccountLabelKeeper, AnchorFieldReconciler, CreateTask, EmptyRuntimeEventHooks,
-  SequenceArchiveHook, SequenceBindingMover, SequenceListingFields, Store, StoreError,
-  StoreHookFuture, StoreHooks, StoreResult, TaskCaller,
+  CreateTask, EmptyRuntimeEventHooks, Store, StoreError, StoreHooks, StoreResult, TaskCaller,
 };
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
@@ -87,11 +90,17 @@ use tower::ServiceExt;
 
 mod controllers;
 mod disk_stacks;
+mod scripted_stacks;
 pub use controllers::*;
 use controllers::{
   probe_log_path, read_marker_at, register_loop_controller, register_probe_controller,
   write_marker_at,
 };
+pub use scripted_stacks::{stack_serving, stack_with_pool};
+
+/// The bound a wait for a session's runs uses. The integration runner shares its CPUs with the build and the other
+/// selected tests, so a state that takes milliseconds locally can take seconds there.
+const TEST_DEADLINE: Duration = Duration::from_secs(120);
 
 /// The backend type every synthetic option of these tests uses.
 pub const BACKEND_TYPE: &str = "recovery_script";
@@ -108,76 +117,6 @@ pub const WORKER_RELOAD_BACKEND_TYPE: &str = "recovery_script_worker_reload";
 
 /// The option the synthetic nodes are created with.
 pub const BACKEND_ID: &str = "fake";
-
-#[derive(Default)]
-struct TestHooks;
-
-impl AccountLabelKeeper for TestHooks {
-  fn record_account_label(
-    &self,
-    _meta: &mut SessionMetadata,
-    _label: Option<&str>,
-  ) -> StoreResult<bool> {
-    Ok(false)
-  }
-
-  fn account_label(&self, _meta: &SessionMetadata) -> Option<String> {
-    None
-  }
-}
-
-impl AnchorFieldReconciler for TestHooks {
-  fn reconcile(&self, disk: &SessionMetadata, attempted: &mut SessionMetadata) -> StoreResult<()> {
-    attempted.cc_session_id = disk.cc_session_id.clone();
-    attempted.cc_session_started_at = disk.cc_session_started_at;
-    attempted.native_backend = disk.native_backend.clone();
-    Ok(())
-  }
-}
-
-impl SequenceArchiveHook for TestHooks {
-  fn on_archive<'a>(&'a self, _session_id: &'a str) -> StoreHookFuture<'a, ()> {
-    Box::pin(async { Ok(()) })
-  }
-}
-
-impl SequenceBindingMover for TestHooks {
-  fn move_bindings<'a>(
-    &'a self,
-    _source_session_id: &'a str,
-    _new_session_id: &'a str,
-  ) -> StoreHookFuture<'a, bool> {
-    Box::pin(async { Ok(false) })
-  }
-}
-
-impl SequenceListingFields for TestHooks {
-  fn owns_session(&self, _meta: &SessionMetadata) -> bool {
-    false
-  }
-
-  fn listing_fields(
-    &self,
-    _session_ids: &[String],
-    _now: UtcDateTime,
-  ) -> StoreResult<HashMap<String, Map<String, Value>>> {
-    Ok(HashMap::new())
-  }
-
-  fn sequence_subtree_roots(
-    &self,
-    _metas: &[Arc<SessionMetadata>],
-  ) -> StoreResult<HashMap<String, String>> {
-    Ok(HashMap::new())
-  }
-
-  fn view_subtree_roots(
-    &self,
-    _metas: &[Arc<SessionMetadata>],
-  ) -> StoreResult<HashMap<String, HashMap<String, String>>> {
-    Ok(HashMap::new())
-  }
-}
 
 /// The option field of a fixed script (`script_option`).
 const SCRIPT_FIELD: &str = "script";
@@ -710,14 +649,6 @@ fn track_processes_for_sessions(
   }
 }
 
-fn report_process_scan_error(message: String) {
-  if std::thread::panicking() {
-    eprintln!("{message}");
-  } else {
-    panic!("{message}");
-  }
-}
-
 impl Stack {
   /// A stack whose only backend option is `fake`, with the given script.
   pub async fn start(script: &str) -> anyhow::Result<Stack> {
@@ -879,14 +810,14 @@ impl Stack {
     // Run-token signing reads the access key, and every agent launch of a stack signs one, so each stack has it.
     super::write_access_key_file(&cfg)?;
     let cfg = Arc::new(cfg);
-    let hooks = Arc::new(TestHooks);
+    let hooks = Arc::new(InertHooks);
     let account_labels = registry.store_hooks().account_labels;
     let store = Store::new(
       (*cfg).clone(),
       registry.metadata_slots(),
       StoreHooks {
         account_labels,
-        anchor_reconciler: Some(hooks.clone()),
+        anchor_reconciler: Some(Arc::new(CopySessionAnchor)),
         sequence_listing: Some(hooks.clone()),
         sequence_archive: Some(hooks.clone()),
         sequence_binding_mover: Some(hooks),
@@ -1669,4 +1600,86 @@ async fn post_json(
   let json = serde_json::from_slice(&bytes)
     .with_context(|| format!("{status}{failure}: {}", String::from_utf8_lossy(&bytes)))?;
   Ok((status, json))
+}
+
+/// Wait until every registered run has a terminal fact.
+pub async fn settle(stack: &Stack, session_id: &str) -> anyhow::Result<Vec<RunRecord>> {
+  let deadline = Instant::now() + TEST_DEADLINE;
+  loop {
+    let events = stack.run_events(session_id)?;
+    let runs = stack.run_records(session_id)?;
+    let open = runs
+      .iter()
+      .map(|run| run_records::terminal_outcome(&events, &run.id))
+      .collect::<charliebot_store::StoreResult<Vec<_>>>()?
+      .into_iter()
+      .any(|outcome| outcome.is_none());
+    if !open && !runs.is_empty() {
+      return Ok(runs);
+    }
+    anyhow::ensure!(Instant::now() < deadline, "the session's runs did not settle");
+    // A run settles in tens of milliseconds, and the 0.15 s unit-test budget counts this sleep's
+    // full length.
+    tokio::time::sleep(Duration::from_millis(2)).await;
+  }
+}
+
+/// A string field of a response body.
+pub fn body_text(body: &Value, key: &str) -> anyhow::Result<String> {
+  Ok(
+    body[key]
+      .as_str()
+      .ok_or_else(|| anyhow::anyhow!("the body names no {key}: {body}"))?
+      .to_string(),
+  )
+}
+
+/// A process script that prints each event as one JSON line and exits with `code`.
+pub fn events_script(events: &[Value], code: i32) -> String {
+  let mut lines: Vec<String> = events
+    .iter()
+    .map(|event| {
+      format!("printf '%s\\n' {}", charliebot_core::shell_word::quoted(&event.to_string()))
+    })
+    .collect();
+  lines.push(format!("exit {code}"));
+  lines.join("\n")
+}
+
+pub fn script_run_spec() -> TaskSpec {
+  TaskSpec {
+    goal: task_spec_markdown("synthetic worker task"),
+    task_type: Some(TaskType::ScriptRun),
+    ..TaskSpec::default()
+  }
+}
+
+/// The option's own quota bucket as the pool's ledger holds it at this instant, if it is out.
+pub fn option_bucket(pool: &BackendPool, option: &str) -> anyhow::Result<Option<LedgerEntry>> {
+  pool
+    .ledger()
+    .active(&QuotaBucketKey::Option { option_id: option.to_string() }, UtcDateTime::now())
+}
+
+/// One scripted process that prints `events` and exits with `exit_code`.
+pub fn scripted_process(events: &[Value], exit_code: i32) -> String {
+  let lines = events.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
+  format!("cat <<'CB_EVENTS'\n{lines}\nCB_EVENTS\nexit {exit_code}\n")
+}
+
+/// A scripted option billed as a subscription, the billing the Auto pool's members have.
+pub fn subscription(id: &str, script: &str) -> BackendOption {
+  BackendOption { billing: Some(PoolBilling::Subscription), ..script_option(id, script) }
+}
+
+/// A manager turn of `session_id` that started now.
+pub fn manager_turn_record(session_id: &str, run_id: &str) -> RunRecord {
+  serde_json::from_value(json!({
+    "id": run_id,
+    "session_id": session_id,
+    "kind": "manager_turn",
+    (event_types::INPUT_EVENT_IDS): [],
+    "started_at": UtcDateTime::now().to_str(),
+  }))
+  .expect("the run record deserializes")
 }

@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use charliebot_cli_common::client;
 use charliebot_cli_common::exit::CliExit;
-use charliebot_session_api::api::{self as session_routes, FindAnswer};
+use charliebot_session_api::api::{self as session_routes, ChatLeftOut, FindAnswer};
 
-/// How long the chat-text search may take before `find` leaves it out.
-const CHAT_SEARCH_LIMIT: Duration = Duration::from_secs(15);
+/// How long past the server's own limit `find` waits for the answer that limit produces.
+const ANSWER_GRACE: Duration = Duration::from_secs(5);
 /// The characters of a session name one line holds.
 const NAME_CHARS: usize = 60;
 
@@ -57,21 +57,20 @@ pub(super) fn run(text: &str) -> Result<(), CliExit> {
   let named = search(text, true)?;
   print("Name or goal matches", &named);
 
-  // The wait is bounded here, not by the transport: a search left behind ends with the process.
+  // The server ends the search at its limit and says how far it got. The wait is bounded here too, for a server that
+  // does not answer.
+  let wait = session_routes::FIND_CHAT_SEARCH_LIMIT + ANSWER_GRACE;
+  // A search left behind ends with the process, and the server stops it when the connection closes.
   let (sender, receiver) = mpsc::channel();
   let needle = text.to_string();
   thread::spawn(move || {
     // Nobody receives an answer that arrives after the limit.
     let _ = sender.send(search(&needle, false));
   });
-  let chat = match receiver.recv_timeout(CHAT_SEARCH_LIMIT) {
+  let chat = match receiver.recv_timeout(wait) {
     Ok(chat) => chat?,
     Err(RecvTimeoutError::Timeout) => {
-      println!(
-        "Chat text was left out after {} s. The first search after a server start takes about half a minute; \
-         run the same command again after that to print it.",
-        CHAT_SEARCH_LIMIT.as_secs()
-      );
+      println!("Chat text was left out: the server did not answer within {} s.", wait.as_secs());
       return Ok(());
     }
     Err(RecvTimeoutError::Disconnected) => {
@@ -79,8 +78,18 @@ pub(super) fn run(text: &str) -> Result<(), CliExit> {
     }
   };
   print("Chat text matches (open sessions)", &chat);
-  if named.total == 0 && chat.total == 0 {
-    println!("No session matches by name, goal or chat text.");
+  match chat.left_out {
+    Some(ChatLeftOut::Busy) => {
+      println!("Chat text was left out: another chat-text search is running.");
+    }
+    Some(ChatLeftOut::TimeLimit { searched, total }) => println!(
+      "Chat text was searched in {searched} of {total} open sessions before the {} s limit; the rest was left out.",
+      session_routes::FIND_CHAT_SEARCH_LIMIT.as_secs()
+    ),
+    None if named.total == 0 && chat.total == 0 => {
+      println!("No session matches by name, goal or chat text.");
+    }
+    None => {}
   }
   Ok(())
 }

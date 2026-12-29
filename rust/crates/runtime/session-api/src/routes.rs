@@ -1078,6 +1078,9 @@ async fn session_search(
   // Read the generation before the rows, so a state change during this request leaves the body this request keeps
   // stamped with a generation no later request serves.
   let generation = sidebar_state::derived_generation();
+  // The server drops this future when the caller's connection ends, which stops the search's reads.
+  let run = search::SearchRun::sidebar();
+  let _caller = run.caller_guard();
   // A repeat query whose listing memo and file check still hold answers on this thread. The corpus and the body
   // are in memory, and the checks that answer it read no file. A fresh query, or one whose check has lapsed, takes
   // the blocking path below, which reads the files the answer depends on.
@@ -1093,7 +1096,11 @@ async fn session_search(
     return search_response(&request, (*body).clone());
   }
   let (answer, derived, sequence_fields) = match blocking_store(move || {
-    let mut answer = search::search_sessions(&store, &q)?;
+    let mut answer = search::search_sessions(&store, &q, &run)?;
+    run.log_if_stopped();
+    if run.has_stopped() {
+      return Err(StoreError::new("the search's caller is gone"));
+    }
     store.mark_archived_workers(&mut answer.rows)?;
     let derived =
       sidebar::search_answer_state(&store, &registry, &answer.rows, answer.title_count, &phase)?;

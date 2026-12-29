@@ -103,16 +103,7 @@ pub fn read_lines(path: &Path, rule: LineRule) -> Result<LogLines, LogReadError>
     LineRule::PerLine => {
       charliebot_core::read_tally::note(path);
       let file = File::open(path).map_err(LogReadError::Io)?;
-      let owned_path = path.to_path_buf();
-      let mut number = 0;
-      Ok(Box::new(BufReader::new(file).lines().map(move |line| {
-        number += 1;
-        line.map(|text| LogLine { number, text }).map_err(|error| LogReadError::Line {
-          path: owned_path.clone(),
-          number,
-          error,
-        })
-      })))
+      Ok(lines_from_reader(path, file))
     }
     LineRule::Lines | LineRule::LossyLines | LineRule::Terminated | LineRule::Universal => {
       charliebot_core::read_tally::note(path);
@@ -127,6 +118,20 @@ pub fn read_lines(path: &Path, rule: LineRule) -> Result<LogLines, LogReadError>
       ))
     }
   }
+}
+
+/// Apply the per-line rule to a reader that controls its own file reads.
+pub fn lines_from_reader(path: &Path, reader: impl io::Read + 'static) -> LogLines {
+  let owned_path = path.to_path_buf();
+  let mut number = 0;
+  Box::new(BufReader::new(reader).lines().map(move |line| {
+    number += 1;
+    line.map(|text| LogLine { number, text }).map_err(|error| LogReadError::Line {
+      path: owned_path.clone(),
+      number,
+      error,
+    })
+  }))
 }
 
 /// Whether a physical line of a chat event log is blank: empty after trimming whitespace. Every per-line reader of the

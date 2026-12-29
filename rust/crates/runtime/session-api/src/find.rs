@@ -1,15 +1,18 @@
 //! The rows `session find` prints: the search's matches, one line of text each. The search owns the matching.
 
+use std::collections::BTreeSet;
 use std::fmt::Display;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use charliebot_store::chat_events::{LineRule, read_lines};
+use charliebot_store::chat_events::lines_from_reader;
 use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::{Store, StoreResult};
 use serde_json::Value;
 
+use crate::api::ChatLeftOut;
 use crate::search::{
-  self, SEARCH_RESULT_LIMIT, Scope, goals, holds, name_and_goal_group, shared_memos,
+  self, SEARCH_RESULT_LIMIT, Scope, SearchRun, goals, holds, name_and_goal_group, shared_memos,
 };
 
 /// The rows each phase answers with. `session find` prints every one, so both together bound its output.
@@ -28,6 +31,27 @@ pub(crate) struct FindRows {
   pub rows: Vec<FindRow>,
   pub total: usize,
   pub more: bool,
+  pub left_out: Option<ChatLeftOut>,
+}
+
+/// The sessions directories whose chat files a `session find` search is reading now.
+static CHAT_READING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+/// The one chat-text search of a store that may read, held while it reads.
+struct ChatReader(PathBuf);
+
+impl ChatReader {
+  /// `None` while another search of this sessions directory reads.
+  fn claim(sessions_dir: PathBuf) -> Option<Self> {
+    let mut reading = CHAT_READING.lock().unwrap_or_else(PoisonError::into_inner);
+    reading.insert(sessions_dir.clone()).then(|| Self(sessions_dir))
+  }
+}
+
+impl Drop for ChatReader {
+  fn drop(&mut self) {
+    CHAT_READING.lock().unwrap_or_else(PoisonError::into_inner).remove(&self.0);
+  }
 }
 
 /// The sessions whose name or goal holds `query`, archived ones included. It reads no chat file.
@@ -47,7 +71,7 @@ pub(crate) fn find_names_and_goals(store: &Store, query: &str) -> StoreResult<Fi
       FindRow { meta, text }
     })
     .collect();
-  Ok(FindRows { rows, total: found.len(), more: false })
+  Ok(FindRows { rows, total: found.len(), more: false, left_out: None })
 }
 
 /// The name and goal matches of `needle`, which is lowercase already: every name match, then every goal-only match.
@@ -64,35 +88,52 @@ fn name_and_goal_rows(store: &Store, needle: &str) -> StoreResult<Vec<Arc<Sessio
 }
 
 /// The sessions that only their chat text matches, in the sidebar sweep's scope and order.
-pub(crate) fn find_chat_text(store: &Store, query: &str) -> StoreResult<FindRows> {
+///
+/// One such search reads at a time. A second one answers at once, with no rows.
+pub(crate) fn find_chat_text(
+  store: &Store,
+  query: &str,
+  run: &Arc<SearchRun>,
+) -> StoreResult<FindRows> {
+  let Some(_reader) = ChatReader::claim(store.config().sessions_dir()) else {
+    let left_out = Some(ChatLeftOut::Busy);
+    return Ok(FindRows { rows: Vec::new(), total: 0, more: false, left_out });
+  };
   let needle = query.to_lowercase();
-  let found =
-    search::search_scoped(store, query, shared_memos(), SEARCH_RESULT_LIMIT, Scope::Find)?.rows;
+  let answer =
+    search::search_scoped(store, query, shared_memos(), SEARCH_RESULT_LIMIT, Scope::Find, run)?;
+  let left_out = answer
+    .partial
+    .map(|coverage| ChatLeftOut::TimeLimit { searched: coverage.searched, total: coverage.total });
+  let found = answer.rows;
   let total = found.len();
   let rows = found
     .into_iter()
     .take(FIND_CHAT_ROWS)
     .map(|meta| {
-      let text = chat_line(store, &meta.id, &needle);
+      let text = chat_line(store, &meta.id, &needle, run);
       FindRow { meta, text }
     })
     .collect();
-  Ok(FindRows { rows, total, more: total == SEARCH_RESULT_LIMIT })
+  Ok(FindRows { rows, total, more: total == SEARCH_RESULT_LIMIT, left_out })
 }
 
-/// The text around the first match in a session's chat file, or nothing when the file cannot be read.
-fn chat_line(store: &Store, session_id: &str, needle: &str) -> String {
+/// The text around the first match in a session's chat file, or nothing when the file cannot be read or the run stops.
+fn chat_line(store: &Store, session_id: &str, needle: &str, run: &Arc<SearchRun>) -> String {
   let failed = |error: &dyn Display| {
     tracing::debug!(session_id, %error, "find_read_failed");
     String::new()
   };
-  let lines = match read_lines(&store.chat_events_path(session_id), LineRule::PerLine) {
-    Ok(lines) => lines,
+  let path = store.chat_events_path(session_id);
+  let reader = match run.line_reader(&path) {
+    Ok(reader) => reader,
+    Err(_) if run.has_stopped() => return String::new(),
     Err(error) => return failed(&error),
   };
-  for line in lines {
+  for line in lines_from_reader(&path, reader) {
     let line = match line {
       Ok(line) => line,
+      Err(_) if run.has_stopped() => break,
       Err(error) => return failed(&error),
     };
     if !holds(&line.text, needle) {

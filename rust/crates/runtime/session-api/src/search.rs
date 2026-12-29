@@ -4,7 +4,7 @@ use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::ffi::CString;
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
+use std::io::{self, ErrorKind};
 use std::mem::MaybeUninit;
 use std::num::NonZeroUsize;
 use std::os::fd::AsRawFd;
@@ -21,11 +21,17 @@ use charliebot_core::timefmt;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, UtcDateTime};
 use charliebot_store::{Store, StoreResult};
 use lru::LruCache;
-use memchr::memmem::Finder;
 
 mod group;
+mod run;
+mod scan;
 mod title;
 pub(crate) use group::{Scope, goals, holds, name_and_goal_group};
+pub(crate) use run::SearchRun;
+use scan::{
+  FileSignature, WatchedFile, index_and_search_files, needle_bigrams, needle_high_bigrams,
+  needle_trigrams, scan_contents,
+};
 pub(crate) use title::search_titles;
 
 pub(crate) const SEARCH_RESULT_LIMIT: usize = 200;
@@ -46,31 +52,6 @@ const SEARCH_SWEEP_INTERVAL: Duration = Duration::from_secs(1);
 /// signature on every query, unless they name their own interval.
 #[cfg(test)]
 const SEARCH_SWEEP_INTERVAL: Duration = Duration::ZERO;
-const SEARCH_CHUNK_SIZE: usize = 1 << 18;
-/// The number of lowercase ASCII letters a trigram position may take.
-const TRIGRAM_LETTERS: u8 = 26;
-/// Every three-letter sequence's bit in one file's content index.
-const TRIGRAM_BITS: usize = 26 * 26 * 26;
-/// The bytes one file's trigram bitmap takes.
-const TRIGRAM_BYTES: usize = TRIGRAM_BITS.div_ceil(8);
-/// The bytes one file's bigram bitmap takes: one bit per pair of [`BIGRAM_SYMBOLS`].
-const BIGRAM_BYTES: usize = BIGRAM_SYMBOLS.len() * BIGRAM_SYMBOLS.len() / 8;
-/// The bytes one file's high-byte bigram bitmap takes: one bit per pair of bytes at or above 0x80.
-///
-/// A multibyte character's UTF-8 bytes all lie at or above 0x80, so every pair inside such a needle is a high-byte
-/// pair this bitmap can test. Unknown or rare multibyte text carries few of the pairs a common needle holds, so the
-/// test rules out the files a trigram cannot encode.
-const HIGH_BIGRAM_BYTES: usize = 128 * 128 / 8;
-/// The code of a byte that is neither a lowercase ASCII letter nor a [`BIGRAM_SYMBOLS`] entry.
-const CONTENT_NONE: u8 = u8::MAX;
-/// The symbols a content index's bigrams distinguish: the lowercase ASCII letters, the digits, and the punctuation
-/// text carries.
-///
-/// The trigram bitmap keeps the 26 letters alone, because a bitmap over these 64 symbols would take 32 KB per file.
-/// A bigram needs only 64 × 64 bits, so it covers the digits and symbols that a needle such as an identifier, a
-/// version number or a path holds. No letter trigram can prove such a needle absent.
-const BIGRAM_SYMBOLS: &[u8; 64] =
-  b"abcdefghijklmnopqrstuvwxyz0123456789 ._-/:,;()[]{}<>=\"'`|&#*@+%!";
 /// The files whose content indexes the memo keeps.
 ///
 /// One index's bitmaps are 4,757 bytes, so a full memo takes about 310 MB. A sweep reads up to every active session's
@@ -91,14 +72,6 @@ const SIGNATURE_BATCH_CHUNK_FLOOR: usize = 50;
 ///
 /// A dispatched chunk costs a message round trip, so only a batch long enough to pay it takes the pool.
 const SIGNATURE_BATCH_MIN_PATHS: usize = 32;
-/// The threads one content-scan batch may split across.
-///
-/// A sparse needle's first query scans nearly every active session's chat file. On the 7,160-session mock home
-/// that is 5.5 GB, which one thread spends about 0.6 s on. The scans read different files and do not depend on
-/// each other.
-const SCAN_BATCH_WORKERS: usize = 16;
-/// The fewest scans a batch runs on its own threads: starting them costs more than a short batch saves.
-const SCAN_BATCH_MIN_JOBS: usize = 32;
 /// The candidates the first sweep window reads before the route checks whether the answer's slots are full.
 ///
 /// The sweep runs newest-first, so the first window holds the newest candidates a full answer can carry. A window
@@ -108,26 +81,6 @@ const SCAN_BATCH_MIN_JOBS: usize = 32;
 const SWEEP_WINDOW_CANDIDATES: usize = 256;
 #[cfg(test)]
 const SWEEP_WINDOW_CANDIDATES: usize = 8;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct FileSignature {
-  mtime_ns: i128,
-  size: u64,
-  inode: u64,
-}
-
-/// One watched chat file: the path a content scan opens, and its path below the sessions directory,
-/// which a signature read resolves from that directory's open handle.
-///
-/// `below_sessions` is None when a store's sessions directory does not contain the path, so the read
-/// falls back to the path form.
-#[derive(Clone)]
-struct WatchedFile {
-  path: PathBuf,
-  /// The path's [`path_key`], which the content index memo is keyed by.
-  key: u64,
-  below_sessions: Option<CString>,
-}
 
 /// The key a chat file's content index is stored under.
 ///
@@ -142,21 +95,6 @@ fn path_key(path: &Path) -> u64 {
   }
   key
 }
-
-/// The content index's code per byte: the byte's position in [`BIGRAM_SYMBOLS`], its letter's position for an
-/// uppercase letter, and [`CONTENT_NONE`] for every byte the symbols do not hold.
-static CONTENT_CODES: LazyLock<[u8; 256]> = LazyLock::new(|| {
-  let mut codes = [CONTENT_NONE; 256];
-  let indexed_symbols = BIGRAM_SYMBOLS.iter().enumerate();
-  for (code, symbol) in indexed_symbols {
-    let code = code as u8;
-    codes[*symbol as usize] = code;
-    if symbol.is_ascii_lowercase() {
-      codes[symbol.to_ascii_uppercase() as usize] = code;
-    }
-  }
-  codes
-});
 
 /// One file's content index: a bit per three-letter sequence, a bit per two-symbol sequence, and a bit per pair of
 /// high bytes its text holds.
@@ -174,9 +112,6 @@ struct ContentIndexEntry {
   bigrams: Box<[u8]>,
   high_bigrams: Box<[u8]>,
 }
-
-/// One file's content index and whether the needle occurs in it, or the read that failed.
-type ContentIndexAnswer = io::Result<(Box<[u8]>, Box<[u8]>, Box<[u8]>, bool)>;
 
 /// What a file's content index says about a query.
 enum ContentVerdict {
@@ -280,11 +215,21 @@ pub(crate) struct SearchAnswer {
   pub source: Option<Arc<SearchMatch>>,
   /// How many leading `rows` are title rows. A blank query's rows all count as titles, as the title phase lists them.
   pub title_count: usize,
+  /// How far the chat sweep got, when its run stopped before the end.
+  pub partial: Option<Coverage>,
+}
+
+/// The chat files a stopped sweep had settled, out of those of every open session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Coverage {
+  pub searched: usize,
+  pub total: usize,
 }
 
 impl SearchAnswer {
   fn of_match(cached: Arc<SearchMatch>) -> Self {
-    Self { rows: cached.rows.clone(), title_count: cached.title_count, source: Some(cached) }
+    let rows = cached.rows.clone();
+    Self { rows, title_count: cached.title_count, source: Some(cached), partial: None }
   }
 }
 
@@ -504,16 +449,12 @@ pub(crate) fn shared_memos() -> &'static Mutex<SearchMemos> {
 
 /// The search answer over every session name and active-session chat content. Sessions whose name matches come first,
 /// then the sessions whose chat content matches only; each group is newest first.
-pub(crate) fn search_sessions(store: &Store, query: &str) -> StoreResult<SearchAnswer> {
-  search_sessions_with_memos(store, query, &SEARCH_MEMOS)
-}
-
-fn search_sessions_with_memos(
+pub(crate) fn search_sessions(
   store: &Store,
   query: &str,
-  memos: &Mutex<SearchMemos>,
+  run: &Arc<SearchRun>,
 ) -> StoreResult<SearchAnswer> {
-  search_sessions_with_limit(store, query, memos, SEARCH_RESULT_LIMIT)
+  search_scoped(store, query, &SEARCH_MEMOS, SEARCH_RESULT_LIMIT, Scope::Sidebar, run)
 }
 
 /// A repeat answer: the rows its match holds and the body rendered for the request's generation.
@@ -562,25 +503,17 @@ fn repeat_answer_with_memos(
   Some((cached.rows.clone(), cached.body(generation)?))
 }
 
-fn search_sessions_with_limit(
-  store: &Store,
-  query: &str,
-  memos: &Mutex<SearchMemos>,
-  result_limit: usize,
-) -> StoreResult<SearchAnswer> {
-  search_scoped(store, query, memos, result_limit, Scope::Sidebar)
-}
-
 pub(crate) fn search_scoped(
   store: &Store,
   query: &str,
   memos: &Mutex<SearchMemos>,
   result_limit: usize,
   scope: Scope,
+  run: &Arc<SearchRun>,
 ) -> StoreResult<SearchAnswer> {
   if query.trim().is_empty() {
     let rows = store.list_sessions(Some(SessionStatus::Active), None, None)?.rows;
-    return Ok(SearchAnswer { title_count: rows.len(), rows, source: None });
+    return Ok(SearchAnswer { title_count: rows.len(), rows, source: None, partial: None });
   }
 
   let needle = query.to_lowercase();
@@ -606,11 +539,11 @@ pub(crate) fn search_scoped(
       memos.lock().expect("session search memo mutex is not poisoned").repeat_sweeps += 1;
     }
     let signatures: Vec<Option<FileSignature>> =
-      file_signatures(&cached.candidates, &cached.watched, sessions_handle.as_ref())
+      file_signatures(&cached.candidates, &cached.watched, sessions_handle.as_ref(), run)
         .into_iter()
         .map(Result::ok)
         .collect();
-    if cached.signatures == signatures {
+    if !run.has_stopped() && cached.signatures == signatures {
       cached.mark_verified();
       return Ok(SearchAnswer::of_match(cached));
     }
@@ -649,6 +582,8 @@ pub(crate) fn search_scoped(
   // The cap counts only the body matches: the title rows already hold their own slots.
   let mut matched: Vec<UtcDateTime> = Vec::new();
   let mut scan_failures = 0;
+  // The candidates whose chat file the sweep has an answer for, whether from an index, a memo or a read.
+  let mut settled = 0;
 
   // The body group keeps the newest `body_limit` matches, so the sweep reads candidates newest-first and stops
   // once every unread candidate is older than the body's slot at rank `body_limit`. Such a candidate cannot
@@ -680,6 +615,9 @@ pub(crate) fn search_scoped(
       }
       None => (processed + window).min(work.newest_first.len()),
     };
+    if run.check().is_err() {
+      break;
+    }
     let matched_before = matched.len();
     let positions = &work.newest_first[processed..end];
     // A session whose name matched already answers the query, so its chat file is not read.
@@ -709,6 +647,7 @@ pub(crate) fn search_scoped(
           Some(signature) => {
             signatures[*index] = Some(signature);
             content_absent[*index] = true;
+            settled += 1;
           }
           None => unread.push(*index),
         }
@@ -720,7 +659,7 @@ pub(crate) fn search_scoped(
         unread.len();
     }
     let unread_answers =
-      unread.iter().zip(file_signatures(&work.candidates, &unread, sessions_handle.as_ref()));
+      unread.iter().zip(file_signatures(&work.candidates, &unread, sessions_handle.as_ref(), run));
     for (index, answer) in unread_answers {
       signatures[*index] = match answer {
         Ok(signature) => Some(signature),
@@ -753,7 +692,10 @@ pub(crate) fn search_scoped(
             &bigrams,
             &high_bigrams,
           ) {
-            ContentVerdict::Absent => continue,
+            ContentVerdict::Absent => {
+              settled += 1;
+              continue;
+            }
             ContentVerdict::Possible => false,
             ContentVerdict::Missing => true,
           }
@@ -771,9 +713,13 @@ pub(crate) fn search_scoped(
         if covered {
           content_hits[index] = true;
           matched.push(all[work.candidate_rows[index]].updated_at);
+          settled += 1;
           continue;
         }
-        let Some(start) = start else { continue };
+        let Some(start) = start else {
+          settled += 1;
+          continue;
+        };
         if needs_index {
           unindexed.push(index);
         }
@@ -788,7 +734,7 @@ pub(crate) fn search_scoped(
     // whose index rules the needle out leaves the scan batch here. A file the index cannot rule out is searched by
     // the pass itself and leaves it too.
     if !unindexed.is_empty() {
-      let answers = index_and_search_files(&work.candidates, &unindexed, &signatures, &needle);
+      let answers = index_and_search_files(&work.candidates, &unindexed, &signatures, &needle, run);
       let mut indexed = HashSet::new();
       for (index, answer) in answers {
         let signature = signatures[index].expect("an indexed candidate holds its signature");
@@ -814,6 +760,7 @@ pub(crate) fn search_scoped(
               matched.push(all[work.candidate_rows[index]].updated_at);
             }
             indexed.insert(index);
+            settled += 1;
           }
           Err(error) => {
             log_search_read_failed_once(memos, &all[work.candidate_rows[index]].id, &error)
@@ -831,12 +778,13 @@ pub(crate) fn search_scoped(
           scans.len();
       }
       let scan_answers =
-        scans.iter().zip(scan_contents(&work.candidates, &scans, &signatures, &needle));
+        scans.iter().zip(scan_contents(&work.candidates, &scans, &signatures, &needle, run));
       for ((index, _), answer) in scan_answers {
         let path = &work.candidates[*index].path;
         let signature = signatures[*index].expect("a scanned candidate holds its signature");
         match answer {
           Ok(true) => {
+            settled += 1;
             memos
               .lock()
               .expect("session search memo mutex is not poisoned")
@@ -844,10 +792,13 @@ pub(crate) fn search_scoped(
             content_hits[*index] = true;
             matched.push(all[work.candidate_rows[*index]].updated_at);
           }
-          Ok(false) => memos
-            .lock()
-            .expect("session search memo mutex is not poisoned")
-            .remember_root(path, &needle, signature, false),
+          Ok(false) => {
+            settled += 1;
+            memos
+              .lock()
+              .expect("session search memo mutex is not poisoned")
+              .remember_root(path, &needle, signature, false);
+          }
           Err(error) => {
             scan_failures += 1;
             log_search_read_failed_once(memos, &all[work.candidate_rows[*index]].id, &error);
@@ -878,7 +829,10 @@ pub(crate) fn search_scoped(
   bodies.sort_by_key(|left| Reverse(left.updated_at));
   bodies.truncate(body_limit);
   names.extend(bodies);
-  if scan_failures == 0 && scope == Scope::Sidebar {
+  // A stopped sweep's rows are not the query's answer, so no repeat query may be answered from them.
+  let partial = (run.has_stopped() && settled < work.candidates.len())
+    .then_some(Coverage { searched: settled, total: work.candidates.len() });
+  if scan_failures == 0 && !run.has_stopped() && scope == Scope::Sidebar {
     // The body group holds at most `body_limit` rows, so a candidate older than its last row cannot enter a full
     // result however its chat file changes. A repeat query re-checks only the candidates that could enter it. A body
     // group with a free slot can take any candidate, so it keeps watching all of them. No body slot means none can.
@@ -910,9 +864,10 @@ pub(crate) fn search_scoped(
         verified_at: Mutex::new(Instant::now()),
       },
     );
-    return Ok(SearchAnswer { rows, source: Some(source), title_count });
+    return Ok(SearchAnswer { rows, source: Some(source), title_count, partial: None });
   }
-  Ok(SearchAnswer { rows: names.into_iter().map(Arc::clone).collect(), source: None, title_count })
+  let rows = names.into_iter().map(Arc::clone).collect();
+  Ok(SearchAnswer { rows, source: None, title_count, partial })
 }
 
 /// The signatures of the selected paths, in the selection's order.
@@ -927,16 +882,25 @@ fn file_signatures(
   paths: &Arc<Vec<WatchedFile>>,
   selection: &[usize],
   sessions_dir: Option<&Arc<File>>,
+  run: &Arc<SearchRun>,
 ) -> Vec<io::Result<FileSignature>> {
   let pool = &*SIGNATURE_POOL;
-  if selection.len() < SIGNATURE_BATCH_MIN_PATHS || pool.senders.len() < 2 {
+  let parts = pool.senders.len().min(run.workers());
+  if selection.len() < SIGNATURE_BATCH_MIN_PATHS || parts < 2 {
+    let sessions_dir = sessions_dir.map(Arc::as_ref);
     return selection
       .iter()
-      .map(|index| file_signature(&paths[*index], sessions_dir.map(Arc::as_ref)))
+      .map(|index| run.check().and_then(|()| file_signature(&paths[*index], sessions_dir)))
       .collect();
   }
+  let dir = sessions_dir.map(Arc::as_ref);
+  if let Some(signatures) = run.read_on_own_threads(selection, |index| {
+    run.check().and_then(|()| file_signature(&paths[index], dir))
+  }) {
+    return signatures;
+  }
   let selection = Arc::new(selection.to_vec());
-  let chunk = selection.len().div_ceil(pool.senders.len()).max(SIGNATURE_BATCH_CHUNK_FLOOR);
+  let chunk = selection.len().div_ceil(parts).max(SIGNATURE_BATCH_CHUNK_FLOOR);
   let mut chunks: Vec<Option<Vec<io::Result<FileSignature>>>> =
     selection.chunks(chunk).map(|_| None).collect();
   let (reply, answers) = mpsc::channel();
@@ -948,6 +912,7 @@ fn file_signatures(
       paths: Arc::clone(paths),
       selection: Arc::clone(&selection),
       sessions_dir: sessions_dir.cloned(),
+      run: Arc::clone(run),
       start,
       end,
       reply: reply.clone(),
@@ -980,6 +945,7 @@ struct SignatureJob {
   paths: Arc<Vec<WatchedFile>>,
   selection: Arc<Vec<usize>>,
   sessions_dir: Option<Arc<File>>,
+  run: Arc<SearchRun>,
   start: usize,
   end: usize,
   reply: Sender<(usize, Vec<io::Result<FileSignature>>)>,
@@ -1022,7 +988,7 @@ fn signature_worker(jobs: Receiver<SignatureJob>) {
     let sessions_dir = job.sessions_dir.as_deref();
     let signatures = job.selection[job.start..job.end]
       .iter()
-      .map(|index| file_signature(&job.paths[*index], sessions_dir))
+      .map(|index| job.run.check().and_then(|()| file_signature(&job.paths[*index], sessions_dir)))
       .collect();
     // A batch that stopped waiting has no reader for this chunk.
     let _ = job.reply.send((job.start, signatures));
@@ -1093,6 +1059,10 @@ fn file_signature_at(dir: &File, relative: &CString) -> io::Result<FileSignature
 }
 
 fn log_search_read_failed_once(memos: &Mutex<SearchMemos>, session_id: &str, error: &io::Error) {
+  // A stopped run's refused read is not a failed one.
+  if error.kind() == ErrorKind::Interrupted {
+    return;
+  }
   let key = (session_id.to_string(), error.to_string());
   if memos.lock().expect("session search memo mutex is not poisoned").read_failures.insert(key) {
     tracing::debug!(session_id, error = %error, "search_read_failed");
@@ -1142,415 +1112,14 @@ fn result_cutoff(matched: &mut [UtcDateTime], limit: usize) -> Option<UtcDateTim
   Some(*cutoff)
 }
 
-/// The trigrams a lowercase ASCII needle holds. A window with any other byte contributes none.
-///
-/// Every window of the needle's own bytes is a window of any text that holds the needle. An index that lacks one
-/// of these trigrams therefore proves the needle absent. A window the index cannot encode proves nothing and is
-/// dropped.
-fn needle_trigrams(needle: &str) -> Vec<usize> {
-  if !needle.is_ascii() {
-    return Vec::new();
-  }
-  let codes = &*CONTENT_CODES;
-  let bytes = needle.as_bytes();
-  bytes
-    .windows(3)
-    .filter_map(|window| {
-      trigram_number(
-        codes[window[0] as usize],
-        codes[window[1] as usize],
-        codes[window[2] as usize],
-      )
-    })
-    .collect()
-}
-
-/// The bigrams a lowercase ASCII needle holds. A pair of letters and a pair holding a byte outside [`BIGRAM_SYMBOLS`]
-/// contribute none.
-///
-/// A bigram holds a digit or a symbol the trigram index cannot, so a needle such as an identifier or a version number
-/// becomes provable absent. A pair of letters adds nothing the trigram index does not already prove.
-fn needle_bigrams(needle: &str) -> Vec<usize> {
-  if !needle.is_ascii() {
-    return Vec::new();
-  }
-  let codes = &*CONTENT_CODES;
-  let bytes = needle.as_bytes();
-  bytes
-    .windows(2)
-    .filter_map(|window| bigram_number(codes[window[0] as usize], codes[window[1] as usize]))
-    .collect()
-}
-
-/// The high-byte bigrams a needle holds: one for each adjacent pair of bytes at or above 0x80.
-///
-/// Every multibyte character's UTF-8 bytes lie at or above 0x80, so a needle that holds one carries at least one of
-/// these pairs. The trigram and bigram indexes cannot encode it.
-///
-/// Only a needle the raw-byte scan handles gets them. The index folds ASCII only, while any other needle is scanned
-/// with Unicode lowercase folding, and that fold can produce bytes the index never saw. U+0130 lowers to `i` and
-/// U+0307, whose bytes an index built from a file that holds U+0130 lacks.
-fn needle_high_bigrams(needle: &str) -> Vec<usize> {
-  if needle.is_ascii() || !uncased_alphanumeric(needle) {
-    return Vec::new();
-  }
-  needle
-    .as_bytes()
-    .windows(2)
-    .filter_map(|window| high_bigram_number(window[0], window[1]))
-    .collect()
-}
-
-/// The bit position of three letter codes, or None when one code is not a lowercase letter.
-///
-/// Each code is checked before it enters the sum. A later code that is not a letter would still sum below
-/// [`TRIGRAM_BITS`] and alias the bit of a letter sequence the text does not hold.
-fn trigram_number(first: u8, second: u8, third: u8) -> Option<usize> {
-  if first >= TRIGRAM_LETTERS || second >= TRIGRAM_LETTERS || third >= TRIGRAM_LETTERS {
-    return None;
-  }
-  Some(first as usize * 676 + second as usize * 26 + third as usize)
-}
-
-/// The bit position of a pair of bytes at or above 0x80, or None when either byte lies below that.
-fn high_bigram_number(first: u8, second: u8) -> Option<usize> {
-  if first < 0x80 || second < 0x80 {
-    return None;
-  }
-  Some((first as usize - 0x80) * 128 + (second as usize - 0x80))
-}
-
-/// The bit position of two symbol codes, or None when a code is not a [`BIGRAM_SYMBOLS`] entry or both codes are
-/// letters.
-///
-/// A pair of letters needs no bit. The trigram index already holds every letter sequence, and giving most positions a
-/// bigram would double the first query's indexing pass for evidence the next query does not need.
-fn bigram_number(first: u8, second: u8) -> Option<usize> {
-  let symbols = BIGRAM_SYMBOLS.len() as u8;
-  if first >= symbols || second >= symbols || (first < TRIGRAM_LETTERS && second < TRIGRAM_LETTERS)
-  {
-    return None;
-  }
-  Some(first as usize * BIGRAM_SYMBOLS.len() + second as usize)
-}
-
-/// One file's content index and whether the needle occurs in it, from one pass over its bytes.
-///
-/// The needle search matches the scan's rule: both read the text with ASCII case folding, so a needle the index
-/// cleared the file for can still match here. `window` carries the last bytes of each chunk, which keeps a trigram,
-/// a bigram and a needle that span the boundary.
-fn index_and_search_file(path: &Path, needle: &str) -> ContentIndexAnswer {
-  let mut file = File::open(path)?;
-  let mut trigrams = vec![0u8; TRIGRAM_BYTES];
-  let mut bigrams = vec![0u8; BIGRAM_BYTES];
-  let mut high_bigrams = vec![0u8; HIGH_BIGRAM_BYTES];
-  let finder = Finder::new(needle.as_bytes());
-  let codes = &*CONTENT_CODES;
-  let overlap = needle.len().saturating_sub(1).max(2);
-  let mut carry: Vec<u8> = Vec::with_capacity(overlap);
-  let mut chunk = vec![0u8; SEARCH_CHUNK_SIZE];
-  let mut window: Vec<u8> = Vec::with_capacity(overlap + SEARCH_CHUNK_SIZE);
-  let mut matched = false;
-  loop {
-    let count = file.read(&mut chunk)?;
-    if count == 0 {
-      return Ok((
-        trigrams.into_boxed_slice(),
-        bigrams.into_boxed_slice(),
-        high_bigrams.into_boxed_slice(),
-        matched,
-      ));
-    }
-    window.clear();
-    window.extend_from_slice(&carry);
-    window.extend_from_slice(&chunk[..count]);
-    window.make_ascii_lowercase();
-    // One pass sets all three bitmaps: a second pass over the window would stream the whole file through memory again.
-    // The loop ends two bytes short of the window, so the last pair's bigram follows it. ASCII folding leaves the high
-    // bytes unchanged, so the high-byte pairs are the text's own.
-    let last_pair = window.len().saturating_sub(2);
-    for position in 0..last_pair {
-      let first = codes[window[position] as usize];
-      let second = codes[window[position + 1] as usize];
-      let third = codes[window[position + 2] as usize];
-      if let Some(index) = bigram_number(first, second) {
-        bigrams[index >> 3] |= 1u8 << (index & 7);
-      }
-      if let Some(index) = trigram_number(first, second, third) {
-        trigrams[index >> 3] |= 1u8 << (index & 7);
-      }
-      if let Some(index) = high_bigram_number(window[position], window[position + 1]) {
-        high_bigrams[index >> 3] |= 1u8 << (index & 7);
-      }
-    }
-    if window.len() >= 2 {
-      let first = codes[window[window.len() - 2] as usize];
-      let second = codes[window[window.len() - 1] as usize];
-      if let Some(index) = bigram_number(first, second) {
-        bigrams[index >> 3] |= 1u8 << (index & 7);
-      }
-      if let Some(index) = high_bigram_number(window[window.len() - 2], window[window.len() - 1]) {
-        high_bigrams[index >> 3] |= 1u8 << (index & 7);
-      }
-    }
-    if !matched && finder.find(&window).is_some() {
-      matched = true;
-    }
-    let keep = window.len().min(overlap);
-    carry.clear();
-    carry.extend_from_slice(&window[window.len() - keep..]);
-  }
-}
-
-/// A content index and a needle search for each named candidate, each answer carrying its candidate's index.
-///
-/// The split is why the answers come in no fixed order. The caller pairs each answer with the index it carries.
-fn index_and_search_files(
-  paths: &[WatchedFile],
-  jobs: &[usize],
-  signatures: &[Option<FileSignature>],
-  needle: &str,
-) -> Vec<(usize, ContentIndexAnswer)> {
-  let workers =
-    std::thread::available_parallelism().map_or(1, |count| count.get()).min(SCAN_BATCH_WORKERS);
-  if jobs.len() < SCAN_BATCH_MIN_JOBS || workers < 2 {
-    return jobs
-      .iter()
-      .map(|index| (*index, index_and_search_file(&paths[*index].path, needle)))
-      .collect();
-  }
-  let bins = size_balanced_bins(
-    jobs.len(),
-    |slot| signatures[jobs[slot]].map_or(0, |signature| signature.size),
-    workers,
-  );
-  let mut answers = Vec::with_capacity(jobs.len());
-  std::thread::scope(|scope| {
-    let handles: Vec<_> = bins
-      .into_iter()
-      .filter(|bin| !bin.is_empty())
-      .map(|bin| {
-        scope.spawn(move || {
-          bin
-            .into_iter()
-            .map(|slot| (jobs[slot], index_and_search_file(&paths[jobs[slot]].path, needle)))
-            .collect::<Vec<_>>()
-        })
-      })
-      .collect();
-    for handle in handles {
-      answers.extend(handle.join().expect("an index worker finishes without panic"));
-    }
-  });
-  answers
-}
-
-fn scan_content(
-  path: &Path,
-  needle: &str,
-  start: u64,
-  buffer: &mut ScanBuffer,
-) -> io::Result<bool> {
-  let mut file = File::open(path)?;
-  file.seek(SeekFrom::Start(start))?;
-  if needle.is_ascii() {
-    return scan_ascii(&mut file, needle.as_bytes(), buffer);
-  }
-  // Folding the text is the scan's expensive half. On the 7,160-session mock home, a Chinese needle spends four
-  // fifths of its user CPU in Unicode lowercase conversion and UTF-8 validation. The needle search itself spends
-  // under 1%. A needle folding cannot change reads the file's bytes directly instead.
-  if uncased_alphanumeric(needle) {
-    return scan_bytes(&mut file, needle.as_bytes(), false, buffer);
-  }
-  scan_unicode(&mut file, needle, start > 0)
-}
-
-/// Whether Unicode case folding leaves every occurrence of `needle` exactly where the raw bytes hold it.
-///
-/// Folding rewrites only cased characters, and the characters it produces are cased or combining marks: Unicode's
-/// only unconditional lowercase expansion, U+0130, yields `i` and a combining dot. A needle of uncased
-/// alphanumerics — Han characters, digits, uncased letters — is therefore present in the folded text exactly when
-/// the file's own bytes carry it. The scan then searches the bytes and skips decoding and lowering every chunk.
-fn uncased_alphanumeric(needle: &str) -> bool {
-  needle.chars().all(|c| c.is_alphanumeric() && !c.is_lowercase() && !c.is_uppercase())
-}
-
-/// The read buffer one scan worker reuses across the files it scans.
-///
-/// A query scans thousands of files, so a fresh zeroed buffer per file would cost more than the reads it holds. The
-/// buffer keeps each read's last bytes in front of the next read, so a needle that spans a chunk boundary is still
-/// one contiguous window.
-struct ScanBuffer {
-  bytes: Vec<u8>,
-}
-
-impl ScanBuffer {
-  fn new(overlap: usize) -> Self {
-    Self { bytes: vec![0_u8; overlap + SEARCH_CHUNK_SIZE] }
-  }
-}
-
-fn scan_ascii(file: &mut File, needle: &[u8], buffer: &mut ScanBuffer) -> io::Result<bool> {
-  scan_bytes(file, needle, true, buffer)
-}
-
-/// The needle searched for in each window of the file's bytes, with each window ASCII-folded when `fold_ascii`.
-fn scan_bytes(
-  file: &mut File,
-  needle: &[u8],
-  fold_ascii: bool,
-  buffer: &mut ScanBuffer,
-) -> io::Result<bool> {
-  let overlap = needle.len().saturating_sub(1);
-  // memchr's memmem is the two-way search behind the substring test, built once per scan over the windows.
-  let finder = Finder::new(needle);
-  let mut carry = 0;
-  loop {
-    let count = file.read(&mut buffer.bytes[carry..])?;
-    if count == 0 {
-      return Ok(false);
-    }
-    let filled = carry + count;
-    let window = &mut buffer.bytes[..filled];
-    if fold_ascii {
-      window.make_ascii_lowercase();
-    }
-    if finder.find(window).is_some() {
-      return Ok(true);
-    }
-    carry = filled.min(overlap);
-    buffer.bytes.copy_within(filled - carry..filled, 0);
-  }
-}
-
-fn scan_unicode(file: &mut File, needle: &str, replace_invalid: bool) -> io::Result<bool> {
-  let overlap = needle.chars().count().saturating_sub(1);
-  let mut tail = String::new();
-  let mut pending = Vec::new();
-  let mut chunk = vec![0_u8; SEARCH_CHUNK_SIZE];
-  loop {
-    let count = file.read(&mut chunk)?;
-    if count == 0 && pending.is_empty() {
-      return Ok(false);
-    }
-    pending.extend_from_slice(&chunk[..count]);
-    let decoded = match std::str::from_utf8(&pending) {
-      Ok(text) => {
-        let text = text.to_string();
-        pending.clear();
-        text
-      }
-      Err(error) if error.error_len().is_none() => {
-        let complete = std::str::from_utf8(&pending[..error.valid_up_to()])
-          .expect("valid prefix is UTF-8")
-          .to_string();
-        pending.drain(..error.valid_up_to());
-        if count == 0 {
-          if replace_invalid {
-            let suffix = String::from_utf8_lossy(&pending).into_owned();
-            pending.clear();
-            complete + &suffix
-          } else {
-            return Err(io::Error::new(ErrorKind::InvalidData, "chat events are not valid UTF-8"));
-          }
-        } else {
-          complete
-        }
-      }
-      Err(_error) if replace_invalid => {
-        let text = String::from_utf8_lossy(&pending).into_owned();
-        pending.clear();
-        text
-      }
-      Err(_) => {
-        return Err(io::Error::new(ErrorKind::InvalidData, "chat events are not valid UTF-8"));
-      }
-    };
-    let lowered = decoded.to_lowercase();
-    let mut window = std::mem::take(&mut tail);
-    window.push_str(&lowered);
-    if window.contains(needle) {
-      return Ok(true);
-    }
-    let start = window.char_indices().rev().nth(overlap).map_or(window.len(), |(index, _)| index);
-    tail = window[start..].to_string();
-    if count == 0 {
-      return Ok(false);
-    }
-  }
-}
-
-/// `jobs` split across `workers` bins so the heaviest bin holds the least bytes it can.
-///
-/// The batches' files range over four orders of magnitude, and a batch waits on its heaviest worker. A file count per
-/// worker would hand one worker a 144 MB file beside its share of the small ones.
-fn size_balanced_bins(jobs: usize, size: impl Fn(usize) -> u64, workers: usize) -> Vec<Vec<usize>> {
-  let mut order: Vec<usize> = (0..jobs).collect();
-  order.sort_by_key(|job| Reverse(size(*job)));
-  let mut bins: Vec<Vec<usize>> = (0..workers).map(|_| Vec::new()).collect();
-  let mut loads = vec![0u64; workers];
-  for job in order {
-    let lightest = (0..workers).min_by_key(|worker| loads[*worker]).expect("a worker exists");
-    loads[lightest] += size(job);
-    bins[lightest].push(job);
-  }
-  bins
-}
-
-/// The scan answer of every job, in the jobs' order.
-///
-/// A scan reads its file from the start offset to the end. The jobs touch different files, so a batch long
-/// enough to pay for them runs the jobs on their own threads. Each thread holds one read buffer for every file it
-/// scans.
-fn scan_contents(
-  paths: &[WatchedFile],
-  scans: &[(usize, u64)],
-  signatures: &[Option<FileSignature>],
-  needle: &str,
-) -> Vec<io::Result<bool>> {
-  let workers =
-    std::thread::available_parallelism().map_or(1, |count| count.get()).min(SCAN_BATCH_WORKERS);
-  if scans.len() < SCAN_BATCH_MIN_JOBS || workers < 2 {
-    let mut buffer = ScanBuffer::new(needle.len().saturating_sub(1));
-    return scans
-      .iter()
-      .map(|(index, start)| scan_content(&paths[*index].path, needle, *start, &mut buffer))
-      .collect();
-  }
-  let bins = size_balanced_bins(
-    scans.len(),
-    |slot| signatures[scans[slot].0].map_or(0, |signature| signature.size),
-    workers,
-  );
-  let mut answers: Vec<Option<io::Result<bool>>> = scans.iter().map(|_| None).collect();
-  std::thread::scope(|scope| {
-    let handles: Vec<_> = bins
-      .into_iter()
-      .filter(|bin| !bin.is_empty())
-      .map(|bin| {
-        scope.spawn(move || {
-          let mut buffer = ScanBuffer::new(needle.len().saturating_sub(1));
-          bin
-            .into_iter()
-            .map(|slot| {
-              let (index, start) = scans[slot];
-              (slot, scan_content(&paths[index].path, needle, start, &mut buffer))
-            })
-            .collect::<Vec<_>>()
-        })
-      })
-      .collect();
-    for handle in handles {
-      for (slot, answer) in handle.join().expect("a scan worker finishes without panic") {
-        answers[slot] = Some(answer);
-      }
-    }
-  });
-  answers.into_iter().map(|answer| answer.expect("every scan job answers")).collect()
-}
-
 #[cfg(test)]
 mod tests {
+  use crate::search::scan::{
+    BIGRAM_BYTES, FileSignature, HIGH_BIGRAM_BYTES, SCAN_BATCH_MIN_JOBS, SEARCH_CHUNK_SIZE,
+    ScanBuffer, TRIGRAM_BYTES, WatchedFile, index_and_search_file, needle_bigrams,
+    needle_high_bigrams, needle_trigrams, scan_ascii, scan_bytes, scan_contents,
+    uncased_alphanumeric,
+  };
   use std::collections::{HashMap, HashSet};
   use std::fs;
   use std::io::{Seek, SeekFrom, Write};
@@ -1568,20 +1137,43 @@ mod tests {
 
   use super::{
     SEARCH_CONTENT_INDEX_MEMO_LIMIT, SEARCH_FILE_MEMO_LIMIT, SEARCH_MATCH_MEMO_LIMIT,
-    search_sessions,
+    SEARCH_RESULT_LIMIT, Scope, SearchAnswer, SearchMemos, SearchRun,
   };
+
+  fn search_sessions(store: &Store, query: &str) -> StoreResult<SearchAnswer> {
+    super::search_sessions(store, query, &SearchRun::sidebar())
+  }
+
+  /// A sidebar search over `memos`, as the route runs it when its caller stays.
+  fn search_sessions_with_memos(
+    store: &Store,
+    query: &str,
+    memos: &Mutex<SearchMemos>,
+  ) -> StoreResult<SearchAnswer> {
+    search_sessions_with_limit(store, query, memos, SEARCH_RESULT_LIMIT)
+  }
+
+  fn search_sessions_with_limit(
+    store: &Store,
+    query: &str,
+    memos: &Mutex<SearchMemos>,
+    limit: usize,
+  ) -> StoreResult<SearchAnswer> {
+    super::search_scoped(store, query, memos, limit, Scope::Sidebar, &SearchRun::sidebar())
+  }
 
   #[test]
   fn ascii_scan_finds_matches_across_chunk_boundaries() {
     let mut file = tempfile::tempfile().unwrap();
-    let mut body = vec![b'x'; super::SEARCH_CHUNK_SIZE - 4];
+    let mut body = vec![b'x'; SEARCH_CHUNK_SIZE - 4];
     body.extend_from_slice(b"Boundary-Needle");
     body.extend_from_slice(b"x");
     file.write_all(&body).unwrap();
     file.seek(SeekFrom::Start(0)).unwrap();
 
     assert!(
-      super::scan_ascii(&mut file, b"boundary-needle", &mut super::ScanBuffer::new(14)).unwrap()
+      scan_ascii(&mut file, b"boundary-needle", &mut ScanBuffer::new(14), &SearchRun::sidebar())
+        .unwrap()
     );
   }
 
@@ -1590,10 +1182,13 @@ mod tests {
     let mut file = tempfile::tempfile().unwrap();
     file.write_all(b"needle at the start, then synthetic filler").unwrap();
     file.seek(SeekFrom::Start(0)).unwrap();
-    assert!(super::scan_ascii(&mut file, b"needle at", &mut super::ScanBuffer::new(8)).unwrap());
+    assert!(
+      scan_ascii(&mut file, b"needle at", &mut ScanBuffer::new(8), &SearchRun::sidebar()).unwrap()
+    );
     file.seek(SeekFrom::Start(0)).unwrap();
     assert!(
-      !super::scan_ascii(&mut file, b"absent-needle", &mut super::ScanBuffer::new(12)).unwrap()
+      !scan_ascii(&mut file, b"absent-needle", &mut ScanBuffer::new(12), &SearchRun::sidebar())
+        .unwrap()
     );
   }
 
@@ -1602,18 +1197,30 @@ mod tests {
   #[test]
   fn raw_scan_finds_a_multibyte_needle_across_a_chunk_boundary() {
     let mut file = tempfile::tempfile().unwrap();
-    let mut body = vec![b'x'; super::SEARCH_CHUNK_SIZE - 2];
+    let mut body = vec![b'x'; SEARCH_CHUNK_SIZE - 2];
     body.extend_from_slice("缓存层".as_bytes());
     file.write_all(&body).unwrap();
     file.seek(SeekFrom::Start(0)).unwrap();
     assert!(
-      super::scan_bytes(&mut file, "缓存".as_bytes(), false, &mut super::ScanBuffer::new(5))
-        .unwrap()
+      scan_bytes(
+        &mut file,
+        "缓存".as_bytes(),
+        false,
+        &mut ScanBuffer::new(5),
+        &SearchRun::sidebar()
+      )
+      .unwrap()
     );
     file.seek(SeekFrom::Start(0)).unwrap();
     assert!(
-      !super::scan_bytes(&mut file, "调度".as_bytes(), false, &mut super::ScanBuffer::new(5))
-        .unwrap()
+      !scan_bytes(
+        &mut file,
+        "调度".as_bytes(),
+        false,
+        &mut ScanBuffer::new(5),
+        &SearchRun::sidebar()
+      )
+      .unwrap()
     );
   }
 
@@ -1622,10 +1229,10 @@ mod tests {
   #[test]
   fn only_an_uncased_alphanumeric_needle_takes_the_raw_scan() {
     for needle in ["缓存", "2026", "٣٤"] {
-      assert!(super::uncased_alphanumeric(needle), "{needle}");
+      assert!(uncased_alphanumeric(needle), "{needle}");
     }
     for needle in ["Cache", "café", "ä", "\u{307}", "two words", "a-b"] {
-      assert!(!super::uncased_alphanumeric(needle), "{needle}");
+      assert!(!uncased_alphanumeric(needle), "{needle}");
     }
   }
 
@@ -1652,8 +1259,15 @@ mod tests {
     let paths = Arc::new(paths);
     let handle = Arc::new(fs::File::open(&sessions_dir).unwrap());
     let selection: Vec<usize> = (0..paths.len()).collect();
-    let batch = super::file_signatures(&paths, &selection, Some(&handle));
+    let run = SearchRun::sidebar();
+    let batch = super::file_signatures(&paths, &selection, Some(&handle), &run);
     assert_eq!(batch.len(), paths.len());
+    // A run with a time limit reads on its own threads, not the pool, and answers the same.
+    let limited = super::file_signatures(&paths, &selection, Some(&handle), &SearchRun::find());
+    let read = |answers: &[std::io::Result<FileSignature>]| {
+      answers.iter().map(|answer| answer.as_ref().ok().copied()).collect::<Vec<_>>()
+    };
+    assert_eq!(read(&limited), read(&batch));
     let indexed_answer_files = batch.iter().zip(paths.iter()).enumerate();
     for (index, (answer, file)) in indexed_answer_files {
       if index % 97 == 0 {
@@ -1679,7 +1293,7 @@ mod tests {
   fn scan_batch_answers_in_argument_order() {
     let home = tempfile::tempdir().unwrap();
     let mut paths = Vec::new();
-    for index in 0..super::SCAN_BATCH_MIN_JOBS + 13 {
+    for index in 0..SCAN_BATCH_MIN_JOBS + 13 {
       let path = home.path().join(format!("chat-{index:03}.jsonl"));
       let mut body = if index % 7 == 0 {
         format!("event {index} carries the needle\n")
@@ -1692,9 +1306,9 @@ mod tests {
       paths.push(super::watched_file(home.path(), path));
     }
     let scans: Vec<(usize, u64)> = (0..paths.len()).map(|index| (index, 0)).collect();
-    let signatures: Vec<Option<super::FileSignature>> =
+    let signatures: Vec<Option<FileSignature>> =
       paths.iter().map(|file| super::file_signature_unlogged(&file.path).ok()).collect();
-    let answers = super::scan_contents(&paths, &scans, &signatures, "needle");
+    let answers = scan_contents(&paths, &scans, &signatures, "needle", &SearchRun::sidebar());
     assert_eq!(answers.len(), paths.len());
     let indexed_answers = answers.iter().enumerate();
     for (index, answer) in indexed_answers {
@@ -1839,6 +1453,27 @@ mod tests {
   }
 
   #[test]
+  fn a_search_past_its_time_limit_reads_no_chat_file_and_memoizes_no_answer() {
+    let home = tempfile::tempdir().unwrap();
+    let store = test_store(home.path());
+    write_session(&store, "old", "one", SessionStatus::Active, "2026-01-01T00:00:00Z");
+    write_session(&store, "new", "two", SessionStatus::Active, "2026-01-02T00:00:00Z");
+    let events = store.chat_events_path("new");
+    fs::create_dir_all(events.parent().unwrap()).unwrap();
+    fs::write(events, "walrus\n").unwrap();
+    let memos = Mutex::new(SearchMemos::default());
+    let run = SearchRun::new(2, Some(std::time::Duration::ZERO));
+
+    let late =
+      super::search_scoped(&store, "walrus", &memos, SEARCH_RESULT_LIMIT, Scope::Sidebar, &run)
+        .unwrap();
+
+    assert!(late.rows.is_empty() && late.source.is_none());
+    assert_eq!(late.partial, Some(super::Coverage { searched: 0, total: 2 }));
+    assert_eq!(search_sessions_with_memos(&store, "walrus", &memos).unwrap().rows.len(), 1);
+  }
+
+  #[test]
   fn blank_search_returns_active_sessions_newest_first() {
     let home = tempfile::tempdir().unwrap();
     let store = test_store(home.path());
@@ -1890,11 +1525,9 @@ mod tests {
     }
     let memos = Mutex::new(super::SearchMemos::default());
     // The first query indexes every chat file. The second reaches the first sweep window through that index.
-    assert!(
-      super::search_sessions_with_limit(&store, "zzzq", &memos, limit).unwrap().rows.is_empty()
-    );
+    assert!(search_sessions_with_limit(&store, "zzzq", &memos, limit).unwrap().rows.is_empty());
 
-    let rows = super::search_sessions_with_limit(&store, "needle", &memos, limit).unwrap().rows;
+    let rows = search_sessions_with_limit(&store, "needle", &memos, limit).unwrap().rows;
     let ids: Vec<&str> = rows.iter().map(|meta| meta.id.as_str()).collect();
     assert_eq!(ids.len(), limit);
     assert_eq!(
@@ -1938,7 +1571,7 @@ mod tests {
     }
     let memos = Mutex::new(super::SearchMemos::default());
 
-    let rows = super::search_sessions_with_limit(&store, "needle", &memos, limit).unwrap().rows;
+    let rows = search_sessions_with_limit(&store, "needle", &memos, limit).unwrap().rows;
     let ids: Vec<&str> = rows.iter().map(|meta| meta.id.as_str()).collect();
     assert_eq!(ids.len(), limit);
     assert_eq!(ids.first().copied(), Some("name-000"), "the newest name hit leads the answer");
@@ -1969,7 +1602,7 @@ mod tests {
     let expected: Vec<&str> = all.iter().take(limit).map(|meta| meta.id.as_str()).collect();
 
     let memos = Mutex::new(super::SearchMemos::default());
-    let rows = super::search_sessions_with_limit(&store, "needle", &memos, limit).unwrap().rows;
+    let rows = search_sessions_with_limit(&store, "needle", &memos, limit).unwrap().rows;
     let ids: Vec<&str> = rows.iter().map(|meta| meta.id.as_str()).collect();
     assert_eq!(
       ids, expected,
@@ -2105,7 +1738,7 @@ mod tests {
       swept_candidates: 0,
     });
 
-    let first = super::search_sessions_with_memos(&store, "needle", &memos).unwrap();
+    let first = search_sessions_with_memos(&store, "needle", &memos).unwrap();
     first
       .source
       .expect("a fresh query names the match it built")
@@ -2160,14 +1793,14 @@ mod tests {
     fs::write(&path, "no match yet").unwrap();
     let memos = Mutex::new(super::SearchMemos::default());
 
-    assert!(super::search_sessions_with_memos(&store, "needle", &memos).unwrap().rows.is_empty());
-    assert!(super::search_sessions_with_memos(&store, "needle", &memos).unwrap().rows.is_empty());
+    assert!(search_sessions_with_memos(&store, "needle", &memos).unwrap().rows.is_empty());
+    assert!(search_sessions_with_memos(&store, "needle", &memos).unwrap().rows.is_empty());
     assert_eq!(memos.lock().unwrap().scan_calls, 1, "the repeated query does no second file scan");
 
     fs::write(&path, "no match yet; needle appears").unwrap();
-    let hit = super::search_sessions_with_memos(&store, "needle", &memos).unwrap();
+    let hit = search_sessions_with_memos(&store, "needle", &memos).unwrap();
     assert_eq!(hit.rows.iter().map(|meta| meta.id.as_str()).collect::<Vec<_>>(), ["content"]);
-    let repeat = super::search_sessions_with_memos(&store, "needle", &memos).unwrap();
+    let repeat = search_sessions_with_memos(&store, "needle", &memos).unwrap();
     assert!(
       Arc::ptr_eq(&hit.rows[0], &repeat.rows[0]),
       "the repeat query answers with the rows the memo holds"
@@ -2180,7 +1813,7 @@ mod tests {
     source.remember_body(7, Arc::new(b"needle body".to_vec()));
     assert_eq!(source.body(7).map(|body| body.to_vec()), Some(b"needle body".to_vec()));
     assert!(source.body(8).is_none(), "a moved derived-state generation drops the body");
-    assert_eq!(super::search_sessions_with_memos(&store, "eed", &memos).unwrap().rows.len(), 1);
+    assert_eq!(search_sessions_with_memos(&store, "eed", &memos).unwrap().rows.len(), 1);
     assert_eq!(
       memos.lock().unwrap().scan_calls,
       2,
@@ -2233,9 +1866,9 @@ mod tests {
       swept_candidates: 0,
     });
 
-    let first = super::search_sessions_with_memos(&store, "absentneedle", &memos).unwrap();
+    let first = search_sessions_with_memos(&store, "absentneedle", &memos).unwrap();
     assert!(first.rows.is_empty());
-    let repeat = super::search_sessions_with_memos(&store, "absentneedle", &memos).unwrap();
+    let repeat = search_sessions_with_memos(&store, "absentneedle", &memos).unwrap();
     assert!(
       Arc::ptr_eq(first.source.as_ref().unwrap(), repeat.source.as_ref().unwrap()),
       "the repeat query answers from the memo the first query built"
@@ -2286,15 +1919,13 @@ mod tests {
       swept_candidates: 0,
     });
 
-    assert!(super::search_sessions_with_memos(&store, "walrus", &memos).unwrap().rows.is_empty());
+    assert!(search_sessions_with_memos(&store, "walrus", &memos).unwrap().rows.is_empty());
     assert_eq!(
       memos.lock().unwrap().swept_candidates,
       4,
       "the first query reads every candidate's signature"
     );
-    assert!(
-      super::search_sessions_with_memos(&store, "walruskin", &memos).unwrap().rows.is_empty()
-    );
+    assert!(search_sessions_with_memos(&store, "walruskin", &memos).unwrap().rows.is_empty());
     assert_eq!(
       memos.lock().unwrap().swept_candidates,
       4,
@@ -2302,10 +1933,8 @@ mod tests {
     );
 
     let memos = Mutex::new(super::SearchMemos::default());
-    assert!(super::search_sessions_with_memos(&store, "walrus", &memos).unwrap().rows.is_empty());
-    assert!(
-      super::search_sessions_with_memos(&store, "walruskin", &memos).unwrap().rows.is_empty()
-    );
+    assert!(search_sessions_with_memos(&store, "walrus", &memos).unwrap().rows.is_empty());
+    assert!(search_sessions_with_memos(&store, "walruskin", &memos).unwrap().rows.is_empty());
     assert_eq!(
       memos.lock().unwrap().swept_candidates,
       8,
@@ -2331,7 +1960,7 @@ mod tests {
     fs::write(&path, "the quick brown fox\n").unwrap();
     let memos = Mutex::new(super::SearchMemos::default());
 
-    assert!(super::search_sessions_with_memos(&store, "walrus", &memos).unwrap().rows.is_empty());
+    assert!(search_sessions_with_memos(&store, "walrus", &memos).unwrap().rows.is_empty());
     assert_eq!(
       memos.lock().unwrap().scan_calls,
       1,
@@ -2339,11 +1968,11 @@ mod tests {
     );
 
     // "wal" is absent from the file, so this fresh query answers without reading it.
-    assert!(super::search_sessions_with_memos(&store, "walq1rus", &memos).unwrap().rows.is_empty());
+    assert!(search_sessions_with_memos(&store, "walq1rus", &memos).unwrap().rows.is_empty());
     assert_eq!(memos.lock().unwrap().scan_calls, 1, "the content index ruled the needle out");
 
     // Every trigram of this needle occurs in the file, and the query's case does not matter.
-    let rows = super::search_sessions_with_memos(&store, "BROWN", &memos).unwrap().rows;
+    let rows = search_sessions_with_memos(&store, "BROWN", &memos).unwrap().rows;
     assert_eq!(rows.iter().map(|meta| meta.id.as_str()).collect::<Vec<_>>(), ["content"]);
     assert_eq!(
       memos.lock().unwrap().scan_calls,
@@ -2369,9 +1998,9 @@ mod tests {
     fs::write(&path, "no match here\n").unwrap();
     let memos = Mutex::new(super::SearchMemos::default());
 
-    assert!(super::search_sessions_with_memos(&store, "walrus", &memos).unwrap().rows.is_empty());
+    assert!(search_sessions_with_memos(&store, "walrus", &memos).unwrap().rows.is_empty());
     fs::write(&path, "no match here; walrus appears\n").unwrap();
-    let rows = super::search_sessions_with_memos(&store, "walrus", &memos).unwrap().rows;
+    let rows = search_sessions_with_memos(&store, "walrus", &memos).unwrap().rows;
     assert_eq!(rows.iter().map(|meta| meta.id.as_str()).collect::<Vec<_>>(), ["content"]);
   }
 
@@ -2379,20 +2008,20 @@ mod tests {
   #[test]
   fn a_content_index_key_collision_answers_as_a_missing_index() {
     let mut memos = super::SearchMemos::default();
-    let file = |path: &str| super::WatchedFile {
+    let file = |path: &str| WatchedFile {
       path: std::path::PathBuf::from(path),
       key: 7,
       below_sessions: None,
     };
     let first = file("/home/sessions/first/data/chat_events.jsonl");
     let second = file("/home/sessions/second/data/chat_events.jsonl");
-    let signature = super::FileSignature { mtime_ns: 1, size: 2, inode: 3 };
+    let signature = FileSignature { mtime_ns: 1, size: 2, inode: 3 };
     memos.remember_content_index(
       &first,
       signature,
-      vec![u8::MAX; super::TRIGRAM_BYTES].into_boxed_slice(),
-      vec![u8::MAX; super::BIGRAM_BYTES].into_boxed_slice(),
-      vec![u8::MAX; super::HIGH_BIGRAM_BYTES].into_boxed_slice(),
+      vec![u8::MAX; TRIGRAM_BYTES].into_boxed_slice(),
+      vec![u8::MAX; BIGRAM_BYTES].into_boxed_slice(),
+      vec![u8::MAX; HIGH_BIGRAM_BYTES].into_boxed_slice(),
     );
 
     assert!(
@@ -2411,33 +2040,18 @@ mod tests {
     );
   }
 
-  /// A non-letter in any position must name no trigram: the combined sum alone would alias another sequence's bit.
-  #[test]
-  fn a_window_with_a_non_letter_names_no_trigram() {
-    let codes = &*super::CONTENT_CODES;
-    let code = |byte: u8| codes[byte as usize];
-    assert_eq!(super::trigram_number(code(b'a'), code(b'{'), code(b'a')), None);
-    assert_eq!(super::trigram_number(code(b'a'), code(b'b'), code(b'{')), None);
-    assert_eq!(super::trigram_number(code(b'{'), code(b'b'), code(b'c')), None);
-    assert_eq!(super::trigram_number(code(b'a'), code(b'b'), code(b'c')), Some(28));
-    // The bigram index keeps the symbols the trigram index drops.
-    assert_eq!(super::bigram_number(code(b'a'), code(b'1')), Some(27));
-    assert_eq!(super::bigram_number(code(b'a'), code(b'b')), None);
-    assert_eq!(super::bigram_number(code(b'a'), code(b'\r')), None);
-  }
-
   #[test]
   fn the_content_index_holds_trigrams_across_chunk_boundaries() {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("chat.jsonl");
-    let mut body = vec![b'x'; super::SEARCH_CHUNK_SIZE - 1];
+    let mut body = vec![b'x'; SEARCH_CHUNK_SIZE - 1];
     body.extend_from_slice(b"Boundary-Needle");
     fs::write(&path, &body).unwrap();
 
     let (trigrams, bigrams, _, found) =
-      super::index_and_search_file(&path, "boundary-needle").unwrap();
+      index_and_search_file(&path, "boundary-needle", &SearchRun::sidebar()).unwrap();
     assert!(found, "the needle search reads the text with ASCII case folding");
-    for trigram in super::needle_trigrams("boundary-needle") {
+    for trigram in needle_trigrams("boundary-needle") {
       assert_ne!(
         trigrams[trigram >> 3] & (1u8 << (trigram & 7)),
         0,
@@ -2452,12 +2066,13 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("chat.jsonl");
     // A chunk boundary between the '9' and the '-' leaves the "9-" bigram to the window's carry.
-    let mut body = vec![b'x'; super::SEARCH_CHUNK_SIZE - 1];
+    let mut body = vec![b'x'; SEARCH_CHUNK_SIZE - 1];
     body.extend_from_slice(b"9-needle");
     fs::write(&path, &body).unwrap();
-    let (_, bigrams, _, found) = super::index_and_search_file(&path, "9-needle").unwrap();
+    let (_, bigrams, _, found) =
+      index_and_search_file(&path, "9-needle", &SearchRun::sidebar()).unwrap();
     assert!(found, "the needle search reads the text with ASCII case folding");
-    for bigram in super::needle_bigrams("9-needle") {
+    for bigram in needle_bigrams("9-needle") {
       assert_ne!(
         bigrams[bigram >> 3] & (1u8 << (bigram & 7)),
         0,
@@ -2471,12 +2086,13 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("chat.jsonl");
     // A chunk boundary inside "缓存" leaves its high-byte pairs to the window's carry.
-    let mut body = vec![b'x'; super::SEARCH_CHUNK_SIZE - 2];
+    let mut body = vec![b'x'; SEARCH_CHUNK_SIZE - 2];
     body.extend_from_slice("缓存".as_bytes());
     fs::write(&path, &body).unwrap();
-    let (_, _, high_bigrams, found) = super::index_and_search_file(&path, "缓存").unwrap();
+    let (_, _, high_bigrams, found) =
+      index_and_search_file(&path, "缓存", &SearchRun::sidebar()).unwrap();
     assert!(found, "a multibyte needle is found in the text's bytes");
-    for bigram in super::needle_high_bigrams("缓存") {
+    for bigram in needle_high_bigrams("缓存") {
       assert_ne!(
         high_bigrams[bigram >> 3] & (1u8 << (bigram & 7)),
         0,
@@ -2489,19 +2105,20 @@ mod tests {
   fn the_content_index_lacks_pairs_for_an_absent_needle() {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("chat.jsonl");
-    let mut body = vec![b'x'; super::SEARCH_CHUNK_SIZE - 2];
+    let mut body = vec![b'x'; SEARCH_CHUNK_SIZE - 2];
     body.extend_from_slice("缓存".as_bytes());
     fs::write(&path, &body).unwrap();
-    let (trigrams, bigrams, _, found) = super::index_and_search_file(&path, "walq1rus").unwrap();
+    let (trigrams, bigrams, _, found) =
+      index_and_search_file(&path, "walq1rus", &SearchRun::sidebar()).unwrap();
     assert!(!found);
     assert!(
-      super::needle_trigrams("walq1rus")
+      needle_trigrams("walq1rus")
         .iter()
         .any(|trigram| trigrams[trigram >> 3] & (1u8 << (trigram & 7)) == 0),
       "the index lacks a trigram of the absent needle"
     );
     assert!(
-      super::needle_bigrams("walq1rus")
+      needle_bigrams("walq1rus")
         .iter()
         .any(|bigram| bigrams[bigram >> 3] & (1u8 << (bigram & 7)) == 0),
       "the index lacks a bigram of the absent needle"
@@ -2526,18 +2143,18 @@ mod tests {
     fs::write(&path, "the quick brown fox\n").unwrap();
     let memos = Mutex::new(super::SearchMemos::default());
 
-    assert!(super::search_sessions_with_memos(&store, "缓存", &memos).unwrap().rows.is_empty());
+    assert!(search_sessions_with_memos(&store, "缓存", &memos).unwrap().rows.is_empty());
     assert_eq!(
       memos.lock().unwrap().scan_calls,
       1,
       "the first query reads the file and keeps its index"
     );
 
-    assert!(super::search_sessions_with_memos(&store, "量子", &memos).unwrap().rows.is_empty());
+    assert!(search_sessions_with_memos(&store, "量子", &memos).unwrap().rows.is_empty());
     assert_eq!(memos.lock().unwrap().scan_calls, 1, "the high-byte index ruled the needle out");
 
     fs::write(&path, "the quick brown fox 量子\n").unwrap();
-    let rows = super::search_sessions_with_memos(&store, "量子", &memos).unwrap().rows;
+    let rows = search_sessions_with_memos(&store, "量子", &memos).unwrap().rows;
     assert_eq!(rows.iter().map(|meta| meta.id.as_str()).collect::<Vec<_>>(), ["content"]);
   }
 
@@ -2559,8 +2176,8 @@ mod tests {
     fs::write(&path, "İstanbul\n").unwrap();
     let memos = Mutex::new(super::SearchMemos::default());
 
-    assert!(super::search_sessions_with_memos(&store, "缓存", &memos).unwrap().rows.is_empty());
-    let rows = super::search_sessions_with_memos(&store, "i\u{307}stanbul", &memos).unwrap().rows;
+    assert!(search_sessions_with_memos(&store, "缓存", &memos).unwrap().rows.is_empty());
+    let rows = search_sessions_with_memos(&store, "i\u{307}stanbul", &memos).unwrap().rows;
     assert_eq!(rows.iter().map(|meta| meta.id.as_str()).collect::<Vec<_>>(), ["content"]);
   }
 
@@ -2582,7 +2199,7 @@ mod tests {
     fs::write(&path, "the quick brown fox\n").unwrap();
     let memos = Mutex::new(super::SearchMemos::default());
 
-    assert!(super::search_sessions_with_memos(&store, "walrus", &memos).unwrap().rows.is_empty());
+    assert!(search_sessions_with_memos(&store, "walrus", &memos).unwrap().rows.is_empty());
     assert_eq!(
       memos.lock().unwrap().scan_calls,
       1,
@@ -2590,10 +2207,10 @@ mod tests {
     );
 
     // Every trigram of "qu1ck" occurs in the file. Its "1c" bigram does not, and the query answers without reading it.
-    assert!(super::search_sessions_with_memos(&store, "qu1ck", &memos).unwrap().rows.is_empty());
+    assert!(search_sessions_with_memos(&store, "qu1ck", &memos).unwrap().rows.is_empty());
     assert_eq!(memos.lock().unwrap().scan_calls, 1, "a missing bigram ruled the file out");
 
-    let rows = super::search_sessions_with_memos(&store, "brown f", &memos).unwrap().rows;
+    let rows = search_sessions_with_memos(&store, "brown f", &memos).unwrap().rows;
     assert_eq!(rows.iter().map(|meta| meta.id.as_str()).collect::<Vec<_>>(), ["content"]);
     assert_eq!(
       memos.lock().unwrap().scan_calls,
@@ -2628,12 +2245,12 @@ mod tests {
     write_session(&store, "old", "old session", SessionStatus::Active, "2026-08-01T12:00:00Z");
     write_session(&store, "newer", "newer session", SessionStatus::Active, "2026-08-03T12:00:00Z");
 
-    let rows = super::search_sessions_with_limit(&store, "walrus", &memos, 2).unwrap().rows;
+    let rows = search_sessions_with_limit(&store, "walrus", &memos, 2).unwrap().rows;
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|meta| meta.id.starts_with("hit-")));
 
     write_content("old", "{\"content\":\"walrus in the events\"}\n");
-    let rows = super::search_sessions_with_limit(&store, "walrus", &memos, 2).unwrap().rows;
+    let rows = search_sessions_with_limit(&store, "walrus", &memos, 2).unwrap().rows;
     assert_eq!(rows.len(), 2);
     assert!(
       !rows.iter().any(|meta| meta.id == "old"),
@@ -2641,7 +2258,7 @@ mod tests {
     );
 
     write_content("newer", "{\"content\":\"walrus in the events\"}\n");
-    let rows = super::search_sessions_with_limit(&store, "walrus", &memos, 2).unwrap().rows;
+    let rows = search_sessions_with_limit(&store, "walrus", &memos, 2).unwrap().rows;
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].id, "newer", "a new match in a watched candidate enters the result");
     assert!(!rows.iter().any(|meta| meta.id == "old"));

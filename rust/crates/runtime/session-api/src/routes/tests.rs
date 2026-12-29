@@ -981,6 +981,115 @@ async fn search_answer_with_state(
   (serde_json::from_slice(&body).unwrap(), state)
 }
 
+/// Sessions whose chat files are FIFOs, so a search blocks at each open until the test feeds it.
+struct FifoChats {
+  _home: crate::test_support::GatedHome,
+  features: Arc<FeatureContext>,
+  unread: Vec<std::path::PathBuf>,
+  /// The holders of the store while no search runs. A search's blocking work holds it once more until it ends.
+  idle_holders: usize,
+}
+
+impl FifoChats {
+  async fn new() -> Self {
+    let (home, handles) = crate::test_support::feature_context();
+    let features = Arc::clone(&handles.features);
+    let mut unread = Vec::new();
+    for number in 0..6 {
+      let name = format!("talk-{number}");
+      let meta =
+        crate::test_support::create_node(&features.store, &name, None, TaskProfile::Manager).await;
+      let path = features.store.chat_events_path(&meta.id);
+      std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+      let _ = std::fs::remove_file(&path);
+      let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+      // SAFETY: `name` is a live C string.
+      assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+      unread.push(path);
+    }
+    let idle_holders = Arc::strong_count(&features.store);
+    Self { _home: home, features, unread, idle_holders }
+  }
+
+  /// A writer on a file a search is waiting to read, or `None` once no search runs.
+  async fn reader(&mut self) -> Option<std::fs::File> {
+    let waited_from = std::time::Instant::now();
+    loop {
+      let open = |path: &std::path::PathBuf| {
+        use std::os::unix::fs::OpenOptionsExt;
+        OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(path).ok()
+      };
+      let waiting = self.unread.iter().enumerate().find_map(|(at, path)| Some((at, open(path)?)));
+      if let Some((at, writer)) = waiting {
+        self.unread.remove(at);
+        return Some(writer);
+      }
+      if Arc::strong_count(&self.features.store) == self.idle_holders {
+        return None;
+      }
+      assert!(waited_from.elapsed().as_secs() < 5, "a search neither opens a chat file nor ends");
+      tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+  }
+
+  /// The writer on the first file the search just spawned opens.
+  async fn first_reader(&mut self) -> std::fs::File {
+    // Until the search takes the store, `reader` sees no search running.
+    while Arc::strong_count(&self.features.store) == self.idle_holders {
+      tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    self.reader().await.expect("the search opens a chat file")
+  }
+
+  /// Feed `first` and every file a search opens after it. Returns how many it opened after `first`.
+  async fn drain(&mut self, first: std::fs::File) -> usize {
+    let mut writer = first;
+    let mut later = 0;
+    loop {
+      // A stopped search may close its end before this write, which then fails.
+      let _ = std::io::Write::write_all(&mut writer, b"filler\n");
+      drop(writer);
+      match self.reader().await {
+        Some(next) => writer = next,
+        None => return later,
+      }
+      later += 1;
+    }
+  }
+
+  fn search(&self, uri: &'static str) -> tokio::task::JoinHandle<Value> {
+    let features = Arc::clone(&self.features);
+    tokio::spawn(async move { search_answer(&features, uri).await })
+  }
+}
+
+#[tokio::test]
+async fn a_chat_search_reads_no_further_file_once_its_caller_is_gone() {
+  for uri in ["/api/sessions/search?q=zqxgone&find=true", "/api/sessions/search?q=zqxgone"] {
+    let mut chats = FifoChats::new().await;
+    let search = chats.search(uri);
+    let reading = chats.first_reader().await;
+    search.abort();
+    assert!(search.await.unwrap_err().is_cancelled());
+    assert_eq!(chats.drain(reading).await, 0, "{uri}");
+  }
+}
+
+#[tokio::test]
+async fn a_second_find_reads_no_chat_file_while_one_is_reading() {
+  let mut chats = FifoChats::new().await;
+  let first = chats.search("/api/sessions/search?q=zqxfirst&find=true");
+  let reading = chats.first_reader().await;
+  let second = chats.search("/api/sessions/search?q=zqxsecond&find=true");
+  let second = tokio::time::timeout(std::time::Duration::from_secs(5), second).await;
+  // Feed the first search to its end before any assertion, so a failure leaves no blocked thread behind.
+  let later = chats.drain(reading).await;
+  first.await.unwrap();
+  let second = second.expect("the second search answers while the first one reads").unwrap();
+  assert_eq!(second["left_out"]["reason"], json!("busy"));
+  assert_eq!(later, 5, "every other file was read once, by the first search");
+}
+
 /// Each row of a search answer's column body, keyed by the row's name: the row's cell in every column.
 fn search_rows_by_name(body: &Value) -> BTreeMap<String, Value> {
   let columns = body.as_object().expect("the search answer is a column object");

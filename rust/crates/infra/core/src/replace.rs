@@ -2,9 +2,11 @@
 //!
 //! On ext4 a rename onto an existing file starts the new data's flush and can take close to a second on a busy disk.
 //! An exchange (`RENAME_EXCHANGE`) starts none: the target changes in one step and the sibling holds the old content.
-//! One background thread per process syncs the new content, a batch of files with one call, and then deletes the old. A process that stops first leaves
-//! the sibling, which keeps the old content readable after a power loss ([`read_json_replaced`]). The next replacement
-//! of that file removes it.
+//! One background thread per process syncs the new content of each file by itself (`fdatasync`, so that no other data of
+//! the disk is written out for it) and then deletes that file's old content. A process that stops first leaves the
+//! sibling, which keeps the old content readable after a power loss ([`read_json_replaced`]). The next replacement of
+//! that file removes it. A process ends only when each of its threads has left the kernel, so an exit can wait for the
+//! one sync that runs at that moment; [`stop_background_syncs`] starts no further one.
 //!
 //! A new file is queued for the same sync, without old content. A file that is created and replaced before its first
 //! sync can lose both contents, only in a power loss within the seconds until that sync. This is accepted: a plain
@@ -15,18 +17,17 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::fs::{self, File, Metadata};
+use std::fs::{self, File};
 use std::io::{self, ErrorKind};
 use std::mem;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex, Once};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
 use nix::errno::Errno;
 use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
-use nix::unistd::syncfs;
 
 /// How long the sync thread lets replacements collect before it syncs, so that the writes of one step of a turn share
 /// one sync for each file.
@@ -57,6 +58,15 @@ struct Queue {
 
 static QUEUE: LazyLock<Mutex<Queue>> = LazyLock::new(Mutex::default);
 static QUEUED: Condvar = Condvar::new();
+static STOPPED: AtomicBool = AtomicBool::new(false);
+/// Set by a test, to have a stop arrive while the sync thread looks a file up.
+#[cfg(test)]
+static STOP_AFTER_METADATA: AtomicBool = AtomicBool::new(false);
+
+/// Start no further background sync in this process, whose stop has begun. What still waits for one keeps its sibling.
+pub fn stop_background_syncs() {
+  STOPPED.store(true, Ordering::SeqCst);
+}
 
 fn queue() -> std::sync::MutexGuard<'static, Queue> {
   QUEUE.lock().expect("the replacement queue mutex is not poisoned")
@@ -70,7 +80,7 @@ pub(crate) fn swap_in(sibling: &Path, path: &Path, newest: File) -> io::Result<(
       Ok(()) => {
         write_step("exchange");
         #[cfg(feature = "test-support")]
-        EXCHANGES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        EXCHANGES.fetch_add(1, Ordering::SeqCst);
         enqueue(path, Some(sibling.to_path_buf()), newest);
         return Ok(());
       }
@@ -132,59 +142,62 @@ fn sync_replaced_files() {
 
 fn merge_wait() -> Duration {
   #[cfg(feature = "test-support")]
-  if SKIP_MERGE_WAIT.load(std::sync::atomic::Ordering::SeqCst) {
+  if SKIP_MERGE_WAIT.load(Ordering::SeqCst) {
     return Duration::ZERO;
   }
   MERGE_WAIT
 }
 
-/// Sync the newest content of each path of `batch`, then delete the content it replaced. The files of one file system
-/// share one sync: `syncfs` for several, which also writes out the other dirty data of that file system, and
-/// `fdatasync` for one. A failed sync keeps every sibling it covered.
+/// For each path of `batch`, sync its newest content and only then delete the content that it replaced. A failed sync
+/// keeps the siblings of its own file.
 fn sync_then_delete(batch: HashMap<PathBuf, Unsynced>) {
   #[cfg(feature = "test-support")]
   let _gate = hold_background_syncs();
-  let mut file_systems: HashMap<u64, Vec<(PathBuf, Unsynced, Metadata)>> = HashMap::new();
-  for (path, mut unsynced) in batch {
+  for (path, Unsynced { mut newest, old }) in batch {
+    if STOPPED.load(Ordering::SeqCst) {
+      return;
+    }
     // The content at the path now replaced every queued sibling, whichever order two writers of the file queued in.
     if let Ok(current) = File::open(&path) {
-      unsynced.newest = current;
+      newest = current;
     }
-    match unsynced.newest.metadata() {
-      Ok(metadata) => {
-        file_systems.entry(metadata.dev()).or_default().push((path, unsynced, metadata))
-      }
+    let metadata = newest.metadata();
+    #[cfg(test)]
+    if STOP_AFTER_METADATA.load(Ordering::SeqCst) {
+      stop_background_syncs();
+    }
+    // Opening the file or reading its metadata can block across a stop request.
+    if STOPPED.load(Ordering::SeqCst) {
+      return;
+    }
+    let synced = metadata.and_then(|metadata| newest.sync_data().map(|()| metadata));
+    let metadata = match synced {
+      Ok(metadata) => metadata,
       Err(error) => {
-        tracing::error!(path = %path.display(), error = %error, "replaced_file_sync_failed")
-      }
-    }
-  }
-  for files in file_systems.into_values() {
-    let (path, Unsynced { newest, .. }, _) = &files[0];
-    let synced =
-      if files.len() == 1 { newest.sync_data() } else { syncfs(newest).map_err(io::Error::from) };
-    if let Err(error) = synced {
-      tracing::error!(path = %path.display(), files = files.len(), error = %error, "replaced_file_sync_failed");
-      continue;
-    }
-    #[cfg(feature = "test-support")]
-    SYNCS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    write_step("synced");
-    for (path, Unsynced { old, .. }, metadata) in files {
-      // A new file replaced nothing, so its directory is not listed.
-      if old.is_empty() {
+        tracing::error!(path = %path.display(), error = %error, "replaced_file_sync_failed");
         continue;
       }
-      for old in &old {
-        remove_sibling(old);
-        write_step("deleted");
-      }
-      // Leftovers of a stopped process: older than the synced content, so it has replaced them.
-      let Ok(synced) = metadata.modified() else { continue };
-      for (modified, sibling) in siblings(&path) {
-        if modified < synced && modified.elapsed().is_ok_and(|age| age > LEFTOVER_AGE) {
-          remove_sibling(&sibling);
-        }
+    };
+    #[cfg(feature = "test-support")]
+    SYNCS.fetch_add(1, Ordering::SeqCst);
+    write_step("synced");
+    #[cfg(feature = "test-support")]
+    if !old.is_empty() {
+      REPLACED_SYNCS.fetch_add(1, Ordering::SeqCst);
+    }
+    // A new file replaced nothing, so its directory is not listed.
+    if old.is_empty() {
+      continue;
+    }
+    for old in &old {
+      remove_sibling(old);
+      write_step("deleted");
+    }
+    // Leftovers of a stopped process: older than the synced content, so it has replaced them.
+    let Ok(synced) = metadata.modified() else { continue };
+    for (modified, sibling) in siblings(&path) {
+      if modified < synced && modified.elapsed().is_ok_and(|age| age > LEFTOVER_AGE) {
+        remove_sibling(&sibling);
       }
     }
   }
@@ -298,16 +311,18 @@ thread_local! {
 #[cfg(feature = "test-support")]
 static SYNC_GATE: Mutex<()> = Mutex::new(());
 #[cfg(feature = "test-support")]
-static SKIP_MERGE_WAIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SKIP_MERGE_WAIT: AtomicBool = AtomicBool::new(false);
 #[cfg(feature = "test-support")]
 static SYNCS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(feature = "test-support")]
+static REPLACED_SYNCS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 #[cfg(feature = "test-support")]
 static EXCHANGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The replacements by exchange this process has made.
 #[cfg(feature = "test-support")]
 pub fn exchanged_replacements() -> usize {
-  EXCHANGES.load(std::sync::atomic::Ordering::SeqCst)
+  EXCHANGES.load(Ordering::SeqCst)
 }
 
 /// Make this thread's exchanges answer `EINVAL`, as a file system without the exchange does.
@@ -329,13 +344,19 @@ pub fn hold_background_syncs() -> HeldSyncs {
 /// Start each background sync of this process as soon as a replacement is queued, for a test that waits for it.
 #[cfg(feature = "test-support")]
 pub fn skip_merge_wait() {
-  SKIP_MERGE_WAIT.store(true, std::sync::atomic::Ordering::SeqCst);
+  SKIP_MERGE_WAIT.store(true, Ordering::SeqCst);
 }
 
 /// The background syncs this process has completed.
 #[cfg(feature = "test-support")]
 pub fn background_syncs() -> usize {
-  SYNCS.load(std::sync::atomic::Ordering::SeqCst)
+  SYNCS.load(Ordering::SeqCst)
+}
+
+/// The background syncs of files that replaced a content, one for each such file of a batch.
+#[cfg(feature = "test-support")]
+pub fn replaced_file_syncs() -> usize {
+  REPLACED_SYNCS.load(Ordering::SeqCst)
 }
 
 /// Block until no replacement waits for its sync.
@@ -438,6 +459,7 @@ mod tests {
   /// Run in a child: replace `state.json` as the variables say, and then be gone.
   const CHILD_DIR: &str = "CHARLIEBOT_REPLACE_TEST_DIR";
   const CHILD_REFUSED: &str = "CHARLIEBOT_REPLACE_TEST_REFUSED";
+  const CHILD_STOPPED: &str = "CHARLIEBOT_REPLACE_TEST_STOPPED";
   const CHILD_TEST: &str = "replace::tests::the_replacing_child";
 
   #[test]
@@ -447,12 +469,19 @@ mod tests {
     refuse_exchange(std::env::var_os(CHILD_REFUSED).is_some());
     skip_merge_wait();
     let replacements = std::env::var("CHARLIEBOT_REPLACE_TEST_COUNT").unwrap().parse().unwrap();
-    if std::env::var_os("CHARLIEBOT_FSUTIL_KILL_AT").is_none() {
-      // Never released: the child ends before any sync.
-      mem::forget(hold_background_syncs());
-    }
+    let held = std::env::var_os("CHARLIEBOT_FSUTIL_KILL_AT").is_none().then(hold_background_syncs);
     for version in 1..=replacements {
       atomic_write_text(&path, &document(version)).expect("the replacement lands");
+    }
+    if std::env::var_os(CHILD_STOPPED).is_some() {
+      STOP_AFTER_METADATA.store(true, Ordering::SeqCst);
+      drop(held);
+      wait_for_background_syncs();
+      assert!(STOPPED.load(Ordering::SeqCst));
+      assert_eq!(background_syncs(), 0, "a stop starts no sync");
+    } else {
+      // Never released: the child ends before any sync.
+      mem::forget(held);
     }
     if std::env::var_os("CHARLIEBOT_FSUTIL_KILL_AT").is_some() {
       wait_for_background_syncs();
@@ -506,6 +535,46 @@ mod tests {
     run_child(directory.path(), false, 3, None);
     assert_eq!(read(&path), document(3));
     assert_eq!(sibling_texts(directory.path()), [document(0), document(1), document(2)]);
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn a_stop_starts_no_further_sync_and_keeps_the_replaced_content() {
+    let directory = tempfile::tempdir().expect("the test directory is created");
+    let path = directory.path().join("state.json");
+    fs::write(&path, document(0)).expect("the old content is written");
+    let status = Command::new(std::env::current_exe().expect("the test binary path is known"))
+      .args(["--exact", CHILD_TEST])
+      .env(CHILD_DIR, directory.path())
+      .env("CHARLIEBOT_REPLACE_TEST_COUNT", "1")
+      .env(CHILD_STOPPED, "1")
+      .status()
+      .expect("the child runs");
+    assert!(status.success(), "{status}");
+    assert_eq!(sibling_texts(directory.path()), [document(0)]);
+  }
+
+  #[test]
+  fn a_failed_sync_keeps_only_the_replaced_content_of_its_own_file() {
+    let directory = tempfile::tempdir().expect("the test directory is created");
+    let mut batch = HashMap::new();
+    let mut entry = |name: &str| {
+      let path = directory.path().join(name);
+      let old = directory.path().join(format!(".{name}.{:032}.tmp", 1));
+      fs::write(&old, name).expect("the replaced content is written");
+      let newest = File::create(&path).expect("the new content is written");
+      batch.insert(path.clone(), Unsynced { newest, old: vec![old] });
+      path
+    };
+    let failing = entry("failing");
+    for name in ["a", "b", "c", "d"] {
+      entry(name);
+    }
+    // `fdatasync` of a character device answers EINVAL.
+    fs::remove_file(&failing).expect("the new content is removed");
+    std::os::unix::fs::symlink("/dev/null", &failing).expect("the failing target is linked");
+    sync_then_delete(batch);
+    assert_eq!(sibling_texts(directory.path()), ["failing"]);
   }
 
   #[test]

@@ -40,7 +40,7 @@ use charliebot_core::config::{
 };
 use charliebot_core::event_types;
 use charliebot_core::fsutil::{
-  background_syncs, exchanged_replacements, wait_for_background_syncs,
+  background_syncs, exchanged_replacements, replaced_file_syncs, wait_for_background_syncs,
 };
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_services::backend::{
@@ -471,7 +471,7 @@ async fn a_work_run_from_a_task_branch_starts_there_and_lands_on_main() -> anyho
   let run = RunRecord { base_branch: None, ..work_run(&worker.id, "run-work", Some(&repo)) };
   register_run(&stack, run, "## Goal\n\ncontinue the task branch\n").await?;
   // One worker turn and the manager turn its report starts.
-  let (replacements, syncs) = (exchanged_replacements(), background_syncs());
+  let before = (exchanged_replacements(), background_syncs(), replaced_file_syncs());
   stack.adapter.launch(&worker.id, "run-work")?;
 
   assert_eq!(stack.wait_terminal(&worker.id, "run-work").await?, RunOutcomeKind::Success);
@@ -491,9 +491,12 @@ async fn a_work_run_from_a_task_branch_starts_there_and_lands_on_main() -> anyho
     .await?;
   settle_node(&stack, &manager.id).await?;
   wait_for_background_syncs();
-  let (replacements, syncs) = (exchanged_replacements() - replacements, background_syncs() - syncs);
-  println!("one agent turn: {replacements} replacements, {syncs} background syncs");
-  assert!(syncs <= 12 && syncs < replacements, "{replacements} replacements, {syncs} syncs");
+  let replacements = exchanged_replacements() - before.0;
+  let (syncs, merged) = (background_syncs() - before.1, replaced_file_syncs() - before.2);
+  println!(
+    "one agent turn: {replacements} replacements, {syncs} background syncs, {merged} of them of replaced files"
+  );
+  assert!(merged < replacements, "{replacements} replacements, {merged} syncs of replaced files");
   Ok(())
 }
 

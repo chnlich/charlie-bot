@@ -11,6 +11,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use charliebot_core::event_types::STOP_STEP_SLOW_EVENT;
+use charliebot_core::fsutil::stop_background_syncs;
 use charliebot_services::lifespan::{SLOW_STOP_STEP, STOP_BUDGET, bounded_by};
 use nix::sys::signal::Signal;
 use tokio::runtime::Runtime;
@@ -40,6 +41,7 @@ impl StopRequest {
   /// The request for a signal that arrived now: its deadline is the stop budget from this instant.
   pub fn arrived(signal: Signal) -> Self {
     tracing::info!(signal = %signal, "server_stop_started");
+    stop_background_syncs();
     Self { signal, deadline: Instant::now() + STOP_BUDGET }
   }
 }

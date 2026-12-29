@@ -19,9 +19,12 @@ use crate::replace::{self, remove_sibling, write_step};
 #[cfg(feature = "test-support")]
 pub use crate::replace::{
   background_syncs, clear_synced_write_steps, exchanged_replacements, hold_background_syncs,
-  refuse_exchange, skip_merge_wait, synced_write_steps, wait_for_background_syncs,
+  refuse_exchange, replaced_file_syncs, skip_merge_wait, synced_write_steps,
+  wait_for_background_syncs,
 };
-pub use crate::replace::{is_sibling_name, read_json_replaced, sibling_target_name};
+pub use crate::replace::{
+  is_sibling_name, read_json_replaced, sibling_target_name, stop_background_syncs,
+};
 
 /// `path` written with `text` through a uniquely named sibling `.<name>.<uuid hex>.tmp`, swapped in by one rename
 /// step. A reader then sees the old content or the new, never a partial write. The sibling is removed when any step

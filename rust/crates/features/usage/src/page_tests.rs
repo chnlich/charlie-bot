@@ -1513,9 +1513,9 @@ fn the_curves_sum_to_the_rows_of_their_range() {
     "/logs/cc.jsonl",
     "sig-cc",
     &[
-      // The rolling month starts at 10:30 PDT and the rolling day at 10:30 PST.
-      call("before-month", priced, "2026-10-05T17:29:59Z"),
-      call("month-start", priced, "2026-10-05T17:30:00Z"),
+      // The month starts at midnight PDT and the rolling day at 10:30 PST.
+      call("before-month", priced, "2026-10-06T06:59:59Z"),
+      call("month-start", priced, "2026-10-06T07:00:00Z"),
       call("day-start", priced, "2026-11-03T18:30:00Z"),
       // 01:30 PDT and, an hour later, 01:30 PST on the day of the fall change.
       call("pdt", priced, "2026-11-01T08:30:00Z"),
@@ -1561,7 +1561,7 @@ fn the_curves_sum_to_the_rows_of_their_range() {
       "the curve's cost",
     );
     if let Some(hours) = hours {
-      assert_eq!(curve.points.len(), hours + 1);
+      assert_eq!(curve.points.len(), hours);
       assert_eq!(curve.edges[0], at("2026-11-04T18:30:00Z").as_second() - hours as i64 * 3600);
       assert_eq!(curve.no_price.get("no-such-model"), Some(&115));
     }
@@ -1577,12 +1577,12 @@ fn the_curves_sum_to_the_rows_of_their_range() {
   assert_eq!(week.points[pdt].expect("a known hour").tokens, 115);
   assert_eq!(week.points[pst].expect("a known hour").tokens, 115);
   // The day of the change is 25 hours, and the two sides of a midnight are two days.
-  assert_eq!(month.edges[0], at("2026-10-05T17:30:00Z").as_second());
-  assert_eq!(month.points.len(), 31);
+  assert_eq!(month.edges[0], at("2026-10-06T07:00:00Z").as_second());
+  assert_eq!(month.points.len(), 30);
   assert!(month.edges.windows(2).any(|day| day[1] - day[0] == 25 * 3600));
-  assert_eq!(month.points[27].expect("11-01").tokens, 3 * 115);
-  assert_eq!(month.points[28].expect("11-02").tokens, 115);
-  assert_eq!(month.points[0].expect("10-05").tokens, 115);
+  assert_eq!(month.points[26].expect("11-01").tokens, 3 * 115);
+  assert_eq!(month.points[27].expect("11-02").tokens, 115);
+  assert_eq!(month.points[0].expect("10-06").tokens, 115);
 
   // A ledger whose first record lies inside the ranges: the hours before it are unknown, not zero.
   let late = tempfile::tempdir().expect("a temporary home");

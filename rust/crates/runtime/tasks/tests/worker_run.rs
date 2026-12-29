@@ -31,8 +31,7 @@ use charliebot_backends::drivers::claude_code::fallback_notice::ClaudeFallbackDe
 use charliebot_backends::drivers::codex::{CodexBackend, CodexOptions};
 use charliebot_core::RepoRoot;
 use charliebot_core::config::{
-  BackendOption, CallClass, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember, PoolRule,
-  RoutingConfig,
+  BackendOption, CallClass, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember, RoutingConfig,
 };
 use charliebot_core::event_types;
 use charliebot_core::slot::QuotaBucketKey;
@@ -68,7 +67,7 @@ use futures_util::future::BoxFuture;
 use nix::sys::signal::Signal;
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
-  BACKEND_ID, BACKEND_TYPE, IMPROVE_KIND_BACKEND_TYPE, ROTATION_POOL_ID, Scripts, Stack,
+  BACKEND_ID, BACKEND_TYPE, DECLARED_POOL_ID, IMPROVE_KIND_BACKEND_TYPE, Scripts, Stack,
   TOKEN_FIELD, WORKER_RELOAD_BACKEND_TYPE, cold_read_body, init_repo_with_origin,
   last_child_report, post_delegate, result_script, scripted_type, settle_until, synthetic_git,
   synthetic_run, task_spec_markdown, write_sitrep,
@@ -80,7 +79,7 @@ use time::{Duration as TimeDuration, OffsetDateTime};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
-/// The id of the priority pool that the Auto sessions of the failover tests run on.
+/// The id of the pool that the Auto sessions of the failover tests run on.
 const AUTO_POOL_ID: &str = "auto";
 /// A task branch that a dispatch names as the start of a later task. Its name carries the task-branch prefix.
 const TASK_BRANCH: &str = "charliebot/task-1797030682-5aa9e482";
@@ -3452,7 +3451,7 @@ async fn a_route_naming_the_pool_keeps_the_pool_id_on_the_child() -> anyhow::Res
   let scripts = Scripts::new(vec![result_script("pool work done")]);
   let (stack, manager) = delegating_manager(&scripts, &["fake", "fake2"]).await?;
   let router_dir = tempfile::tempdir()?;
-  install_router(&stack, router_dir.path(), &router_order_body(&[ROTATION_POOL_ID]), &[])?;
+  install_router(&stack, router_dir.path(), &router_order_body(&[DECLARED_POOL_ID]), &[])?;
 
   let (status, delegated) =
     post_delegate(&routes::routes(&stack.tasks), quick_edit_body(&manager)).await?;
@@ -3460,12 +3459,12 @@ async fn a_route_naming_the_pool_keeps_the_pool_id_on_the_child() -> anyhow::Res
   let child_id = text(&delegated, "session_id")?;
   let meta = stack.store().load_task_meta(&child_id).await?;
   assert_eq!(
-    meta.backend, ROTATION_POOL_ID,
+    meta.backend, DECLARED_POOL_ID,
     "the child keeps the pool id and its first turn selects the member"
   );
   assert_eq!(
     meta.extra("route").and_then(|route| route.get("backends")),
-    Some(&json!([ROTATION_POOL_ID]))
+    Some(&json!([DECLARED_POOL_ID]))
   );
   Ok(())
 }
@@ -3477,7 +3476,7 @@ fn option_entries(options: &[BackendOption]) -> String {
     .map(|option| {
       let token = option.type_fields.get(TOKEN_FIELD).and_then(|value| value.as_str()).expect("a scripted option has its token");
       format!(
-        "    - id: {id}\n      label: {id}\n      type: {BACKEND_TYPE}\n      model: {model}\n      {TOKEN_FIELD}: {token}\n",
+        "    - id: {id}\n      label: {id}\n      type: {BACKEND_TYPE}\n      model: {model}\n      billing: payg\n      {TOKEN_FIELD}: {token}\n",
         id = option.id,
         model = option.model,
       )
@@ -3571,23 +3570,24 @@ async fn assert_child_keeps_pool_and_member(
   Ok(())
 }
 
-/// The `backends` of a home that names the rotate pool `light` over `fake` and `fake2`, with its `calls`.
-const LIGHT_POOL_BACKENDS: &str = "  pools:\n    - {id: light, label: Light, rule: rotate, members: [fake, fake2]}\n  calls:\n    worker: light\n    review: light\n    verify: light\n";
+/// The `backends` of a home that names the pool `light` over `fake` and `fake2`, with its `calls`.
+const LIGHT_POOL_BACKENDS: &str = "  pools:\n    - {id: light, label: Light, members: [fake, fake2]}\n  calls:\n    worker: light\n    review: light\n    verify: light\n";
 
-/// The `backends` of a home whose rotate pool `auto` holds `fake`, `fake2` and `fake3`, with `calls.verify` naming it.
-/// On a rotate pool the position order makes a member exclusion visible: the first selection starts at `fake`.
-const AUTO_VERIFY_BACKENDS: &str = "  pools:\n    - {id: auto, label: Auto, rule: rotate, members: [fake, fake2, fake3]}\n  calls:\n    verify: auto\n";
+/// The `backends` of a home whose pool `auto` holds `fake`, `fake2` and `fake3`, with
+/// `calls.verify` naming it. On a pool the position order makes a member exclusion visible: the
+/// first selection starts at `fake`.
+const AUTO_VERIFY_BACKENDS: &str = "  pools:\n    - {id: auto, label: Auto, members: [fake, fake2, fake3]}\n  calls:\n    verify: auto\n";
 
 /// The `backends` of a home with a work pool (`fake`, `fake2`) and a disjoint review pool (`fake3`, `fake4`), and
 /// `calls.review` naming the review pool.
-const SPLIT_POOL_BACKENDS: &str = "  pools:\n    - {id: workpool, label: Work, rule: rotate, members: [fake, fake2]}\n    - {id: reviewpool, label: Review, rule: rotate, members: [fake3, fake4]}\n  calls:\n    review: reviewpool\n";
+const SPLIT_POOL_BACKENDS: &str = "  pools:\n    - {id: workpool, label: Work, members: [fake, fake2]}\n    - {id: reviewpool, label: Review, members: [fake3, fake4]}\n  calls:\n    review: reviewpool\n";
 
 /// The `backends` of a home whose review pool holds `fake`, the first work-pool member, beside `fake3`.
-const OVERLAPPING_POOL_BACKENDS: &str = "  pools:\n    - {id: workpool, label: Work, rule: rotate, members: [fake, fake2]}\n    - {id: reviewpool, label: Review, rule: rotate, members: [fake, fake3]}\n  calls:\n    review: reviewpool\n";
+const OVERLAPPING_POOL_BACKENDS: &str = "  pools:\n    - {id: workpool, label: Work, members: [fake, fake2]}\n    - {id: reviewpool, label: Review, members: [fake, fake3]}\n  calls:\n    review: reviewpool\n";
 
 /// The `backends` of a home with one work pool and no `calls.review` key.
 const ROUTE_ONLY_BACKENDS: &str =
-  "  pools:\n    - {id: workpool, label: Work, rule: rotate, members: [fake, fake2]}\n";
+  "  pools:\n    - {id: workpool, label: Work, members: [fake, fake2]}\n";
 
 /// A router whose `run_on: light` answers the pool `light`: the routine delegation's work run launches on one member
 /// of `light`.
@@ -3835,7 +3835,7 @@ async fn every_backend_unavailable_returns_400_with_recovery_times() -> anyhow::
   let scripts = Scripts::new(vec![result_script("unused")]);
   let (stack, manager) = delegating_manager(&scripts, &["fake", "fake2"]).await?;
   let router_dir = tempfile::tempdir()?;
-  install_router(&stack, router_dir.path(), &router_order_body(&[ROTATION_POOL_ID]), &[])?;
+  install_router(&stack, router_dir.path(), &router_order_body(&[DECLARED_POOL_ID]), &[])?;
   stack.pool.record_member_failure(
     &*stack.features.config.get()?,
     "fake",
@@ -3990,7 +3990,7 @@ async fn routed_verify_delegation_persists_the_route_and_excludes_its_session_ba
   assert_eq!(request["session_backend"], "fake", "the manager's backend, which the router sees");
   assert_eq!(
     request["candidates"],
-    json!([{"id": "fake2", "cooling_until": null}, {"id": ROTATION_POOL_ID, "cooling_until": null}])
+    json!([{"id": "fake2", "cooling_until": null}, {"id": DECLARED_POOL_ID, "cooling_until": null}])
   );
   assert_eq!(std::fs::read_to_string(calls)?, "started\n");
   assert_eq!(stack.wait_terminal(child_id, run_id).await?, RunOutcomeKind::Success);
@@ -4012,7 +4012,7 @@ async fn a_router_failure_takes_the_pool_and_records_the_failure() -> anyhow::Re
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
   let meta = stack.store().load_task_meta(&child_id).await?;
-  assert_eq!(meta.backend, ROTATION_POOL_ID, "the child keeps the pool id");
+  assert_eq!(meta.backend, DECLARED_POOL_ID, "the child keeps the pool id");
   assert_eq!(
     meta.extra(model_pool::POOL_MEMBER_FIELD),
     Some(&json!("fake")),
@@ -4039,7 +4039,7 @@ async fn a_verify_router_failure_takes_the_verify_selection() -> anyhow::Result<
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
   let meta = stack.store().load_task_meta(&child_id).await?;
-  assert_eq!(meta.backend, ROTATION_POOL_ID, "the child keeps the pool id");
+  assert_eq!(meta.backend, DECLARED_POOL_ID, "the child keeps the pool id");
   assert_eq!(
     meta.extra(model_pool::POOL_MEMBER_FIELD),
     Some(&json!("fake2")),
@@ -4071,7 +4071,7 @@ async fn an_unrouted_quick_edit_takes_the_pool_and_records_why() -> anyhow::Resu
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
   let meta = stack.store().load_task_meta(&child_id).await?;
-  assert_eq!(meta.backend, ROTATION_POOL_ID, "the child keeps the pool id");
+  assert_eq!(meta.backend, DECLARED_POOL_ID, "the child keeps the pool id");
   assert_eq!(
     meta.extra(model_pool::POOL_MEMBER_FIELD),
     Some(&json!("fake")),
@@ -4103,7 +4103,7 @@ async fn an_unrouted_verify_takes_the_verify_selection_and_records_why() -> anyh
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
   let meta = stack.store().load_task_meta(&child_id).await?;
-  assert_eq!(meta.backend, ROTATION_POOL_ID, "the child keeps the pool id");
+  assert_eq!(meta.backend, DECLARED_POOL_ID, "the child keeps the pool id");
   assert_eq!(
     meta.extra(model_pool::POOL_MEMBER_FIELD),
     Some(&json!("fake2")),
@@ -4132,7 +4132,7 @@ async fn interrupted_worker_run(
 ) -> anyhow::Result<(String, String)> {
   let (session_backend, member) = match form {
     WorkerForm::Direct => ("fake2", None),
-    WorkerForm::Pool => (ROTATION_POOL_ID, Some("fake2")),
+    WorkerForm::Pool => (DECLARED_POOL_ID, Some("fake2")),
   };
   let worker = stack
     .store()
@@ -4228,7 +4228,7 @@ async fn quota_failure_fails_over_to_the_next_member(task_type: TaskType) -> any
     "the retry's launch names the feedback it answers"
   );
   let meta = stack.store().load_task_meta(&worker).await?;
-  assert_eq!(meta.backend, ROTATION_POOL_ID, "the session keeps its pool");
+  assert_eq!(meta.backend, DECLARED_POOL_ID, "the session keeps its pool");
   assert_eq!(
     meta.extra(model_pool::POOL_MEMBER_FIELD),
     Some(&json!("fake3")),
@@ -4283,7 +4283,8 @@ async fn quota_failure_on_a_verify_pool_node_fails_over_to_the_next_member() -> 
   quota_failure_fails_over_to_the_next_member(TaskType::Verify).await
 }
 
-/// A stack whose config holds the rotate pool `auto` over `fake`, `fake2` and `fake3`, with `calls.verify: auto`.
+/// A stack whose config holds the pool `auto` over `fake`, `fake2` and `fake3`, with `calls.verify:
+/// auto`.
 async fn auto_verify_stack(scripts: &Scripts) -> anyhow::Result<Stack> {
   let options = ["fake", "fake2", "fake3"].map(|id| scripts.option(id, BACKEND_TYPE)).to_vec();
   let stack = Stack::start_with(options.clone(), Vec::new()).await?;
@@ -4416,8 +4417,8 @@ async fn a_verify_quota_switch_leaves_the_initiating_sessions_member_out() -> an
   Ok(())
 }
 
-/// A priority pool's delegations take the declared subscription member while no reset or reading separates the options:
-/// two quick edits delegated from one Auto session both run on `fake`.
+/// A pool's delegations take the declared subscription member while no reset or reading separates
+/// the options: two quick edits delegated from one Auto session both run on `fake`.
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_priority_pool_delegation_keeps_the_declared_subscription_member_without_a_reset()
@@ -4431,14 +4432,8 @@ async fn a_priority_pool_delegation_keeps_the_declared_subscription_member_witho
     .to_vec();
   let members =
     ["fake", "fake2"].map(|backend| PoolMember { backend: backend.to_string() }).to_vec();
-  let auto = PoolConfig {
-    fallback: Vec::new(),
-    id: AUTO_POOL_ID.to_string(),
-    label: "Auto".to_string(),
-    rule: PoolRule::Priority,
-    members,
-    visible: true,
-  };
+  let auto =
+    PoolConfig { id: AUTO_POOL_ID.to_string(), label: "Auto".to_string(), members, visible: true };
   let stack = Stack::start_with_auto(options, Vec::new(), auto).await?;
   stack.write_access_key()?;
   let parent = auto_manager_on_member(&stack, "fake").await?;
@@ -4515,7 +4510,7 @@ async fn quota_failover_of_a_pool_session_ignores_the_route_and_writes_one_syste
     "the session's own pool picks the next member"
   );
   let meta = stack.store().load_task_meta(&worker).await?;
-  assert_eq!(meta.backend, ROTATION_POOL_ID);
+  assert_eq!(meta.backend, DECLARED_POOL_ID);
   assert_eq!(meta.extra(model_pool::POOL_MEMBER_FIELD), Some(&json!("fake3")));
   let switches = stack
     .store()
@@ -4526,7 +4521,7 @@ async fn quota_failover_of_a_pool_session_ignores_the_route_and_writes_one_syste
   assert_eq!(switches.len(), 1, "one quota failover event is persisted: {switches:?}");
   assert_eq!(switches[0]["from"], "fake2");
   assert_eq!(switches[0]["to"], "fake3");
-  assert_eq!(switches[0]["set"], ROTATION_POOL_ID);
+  assert_eq!(switches[0]["set"], DECLARED_POOL_ID);
   assert_eq!(switches[0]["recovers_at"], "2030-01-02T03:04+00:00");
   assert_eq!(stack.wait_terminal(&worker, &retry.id).await?, RunOutcomeKind::Success);
   Ok(())
@@ -4732,7 +4727,7 @@ async fn a_pool_child_out_at_turn_start_sends_its_parent_no_report() -> anyhow::
   let scripts = Scripts::new(vec![result_script("unused")]);
   let stack = failover_stack(&scripts).await?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
-  let worker = worker_on(&stack, &manager.id, ROTATION_POOL_ID, TaskType::QuickEdit).await?;
+  let worker = worker_on(&stack, &manager.id, DECLARED_POOL_ID, TaskType::QuickEdit).await?;
   let resets_at = UtcDateTime::parse("2030-01-02T03:04:00+00:00").expect("a fixed instant parses");
   for member in ["fake2", "fake3"] {
     stack.pool.record_member_failure(
@@ -4956,7 +4951,7 @@ async fn a_bound_round_note_reaches_each_failover_retry_once() -> anyhow::Result
         profile: TaskProfile::Worker,
         task: Some(task),
         name: None,
-        backend: Some(ROTATION_POOL_ID.to_string()),
+        backend: Some(DECLARED_POOL_ID.to_string()),
         group: None,
         session_id: None,
       },
@@ -4967,7 +4962,7 @@ async fn a_bound_round_note_reaches_each_failover_retry_once() -> anyhow::Result
   let backends = Arc::clone(&stack.pool);
   let first = backends
     .selector(&stack.cfg)
-    .select(ROTATION_POOL_ID, &SelectionContext::new(UtcDateTime::now()))?
+    .select(DECLARED_POOL_ID, &SelectionContext::new(UtcDateTime::now()))?
     .choice
     .expect("the pool selects a first member")
     .option
@@ -5054,8 +5049,8 @@ fn write_run_events(stack: &Stack, worker: &str, run: &str) -> anyhow::Result<()
 
 /// Test ③: a worker that inherits an Auto session's pool id fails over within Auto when its run ends on quota. The
 /// worker takes the first Auto member; that member cools, the node moves to the next Auto member and not to the
-/// rotation pool, and the switch record sits in the worker's own chat with the handoff summary from the run's events
-/// log.
+/// pool, and the switch record sits in the worker's own chat with the handoff summary from the
+/// run's events log.
 #[tokio::test]
 #[ignore = "integration"]
 async fn an_inherited_worker_fails_over_to_the_next_auto_member() -> anyhow::Result<()> {
@@ -5070,14 +5065,8 @@ async fn an_inherited_worker_fails_over_to_the_next_auto_member() -> anyhow::Res
     .to_vec();
   let members =
     ["fake", "fake2", "fake3"].map(|backend| PoolMember { backend: backend.to_string() }).to_vec();
-  let auto = PoolConfig {
-    fallback: Vec::new(),
-    id: AUTO_POOL_ID.to_string(),
-    label: "Auto".to_string(),
-    rule: PoolRule::Priority,
-    members,
-    visible: true,
-  };
+  let auto =
+    PoolConfig { id: AUTO_POOL_ID.to_string(), label: "Auto".to_string(), members, visible: true };
   let stack = Stack::start_with_auto(options, Vec::new(), auto).await?;
   stack.write_access_key()?;
   let parent = stack
@@ -5212,14 +5201,14 @@ async fn a_delegation_naming_a_pool_keeps_the_pool_and_runs_on_its_member() -> a
     "session_id": manager,
     "description": task_spec_markdown("run the quick edit"),
     "task_type": "quick-edit",
-    "backend": ROTATION_POOL_ID,
+    "backend": DECLARED_POOL_ID,
   });
   let (status, delegated) = post_delegate(&routes::routes(&stack.tasks), body).await?;
   assert_eq!(status, StatusCode::OK, "{delegated}");
   let child_id = text(&delegated, "session_id")?;
   let run_id = text(&delegated, "run_id")?;
   let meta = stack.store().load_task_meta(&child_id).await?;
-  assert_eq!(meta.backend, ROTATION_POOL_ID, "the child keeps the pool id the request named");
+  assert_eq!(meta.backend, DECLARED_POOL_ID, "the child keeps the pool id the request named");
   assert_eq!(
     meta.extra(model_pool::POOL_MEMBER_FIELD),
     Some(&json!("fake")),
@@ -5354,31 +5343,22 @@ fn claude_error_result(api_error_status: Value, result: &str) -> Value {
   json!({"type": event_types::RESULT, "is_error": true, "api_error_status": api_error_status, "result": result})
 }
 
-/// Where an error-event worker's first run is chosen: a named backend, the rotate pool `ROTATION_POOL_ID`, or the
-/// priority pool `AUTO_POOL_ID`. Each pool holds `fake` and `fake2`, in that order.
+/// Where an error-event worker's first run is chosen: a named backend, or the pool
+/// `DECLARED_POOL_ID`, which holds `fake` and `fake2`, in that order.
 #[derive(Clone, Copy)]
 enum ErrorEventPool {
   Named,
-  Rotate,
-  Priority,
-}
-
-/// Launch a rotate-pool or named worker's first run, as `launch_error_event_worker_on` does.
-async fn launch_error_event_worker(
-  first_events: &[Value],
-  pool_chosen: bool,
-) -> anyhow::Result<ErrorEventRun> {
-  let pool = if pool_chosen { ErrorEventPool::Rotate } else { ErrorEventPool::Named };
-  launch_error_event_worker_on(first_events, pool).await
+  Declared,
 }
 
 /// Launch an implement worker's first run, which prints `first_events` and exits 1, and wait for it to end. A
 /// pool-chosen worker takes the pool's first member; a named worker takes `fake`. The retry on the next member prints
 /// one assistant line and exits 1, and the manager's turn after the failure report prints one result.
-async fn launch_error_event_worker_on(
+async fn launch_error_event_worker(
   first_events: &[Value],
-  pool: ErrorEventPool,
+  pool_chosen: bool,
 ) -> anyhow::Result<ErrorEventRun> {
+  let pool = if pool_chosen { ErrorEventPool::Declared } else { ErrorEventPool::Named };
   let retry_events = [
     json!({"type": event_types::ASSISTANT, "message": {"content": [{"type": "text", "text": "retry stopped"}]}}),
   ];
@@ -5413,34 +5393,12 @@ async fn launch_scripted_worker(
     .map(|id| BackendOption { model: "fake-model".to_string(), ..scripts.option(id, BACKEND_TYPE) })
     .to_vec();
   options.push(scripts.option(PARENT_BACKEND, BACKEND_TYPE));
-  let stack = match pool {
-    ErrorEventPool::Named | ErrorEventPool::Rotate => {
-      Stack::start_with(options, vec!["fake".to_string(), "fake2".to_string()]).await?
-    }
-    ErrorEventPool::Priority => {
-      let options = options
-        .into_iter()
-        .map(|option| BackendOption { billing: Some(PoolBilling::Subscription), ..option })
-        .collect();
-      let members =
-        ["fake", "fake2"].map(|backend| PoolMember { backend: backend.to_string() }).to_vec();
-      let auto = PoolConfig {
-        fallback: Vec::new(),
-        id: AUTO_POOL_ID.to_string(),
-        label: "Auto".to_string(),
-        rule: PoolRule::Priority,
-        members,
-        visible: true,
-      };
-      Stack::start_with_auto(options, Vec::new(), auto).await?
-    }
-  };
+  let stack = Stack::start_with(options, vec!["fake".to_string(), "fake2".to_string()]).await?;
   stack.write_access_key()?;
   let manager = stack.node_on("root", None, TaskProfile::Manager, None, PARENT_BACKEND).await?;
   let pool_id = match pool {
     ErrorEventPool::Named => None,
-    ErrorEventPool::Rotate => Some(ROTATION_POOL_ID),
-    ErrorEventPool::Priority => Some(AUTO_POOL_ID),
+    ErrorEventPool::Declared => Some(DECLARED_POOL_ID),
   };
   let (session_backend, first_backend) = match pool_id {
     Some(pool_id) => {
@@ -5631,8 +5589,8 @@ fn assert_no_member_cooled(error: &ErrorEventRun) -> anyhow::Result<()> {
       .stack
       .cfg
       .backends
-      .pool(ROTATION_POOL_ID)
-      .expect("the rotation pool")
+      .pool(DECLARED_POOL_ID)
+      .expect("the pool")
       .members
       .iter()
       .all(|member| cooled_until(&pool, &member.backend).unwrap().is_none()),
@@ -6183,20 +6141,10 @@ async fn claude_result_429_fails_over_on_the_worker_path() -> anyhow::Result<()>
 const AIGW_SPENT_QUOTA: &str =
   "API Error: 402 litellm.BadRequestError: OpenAIException - Insufficient Balance";
 
-// A spent quota in an errored result fails over on a priority pool.
+// A spent quota in an errored result fails over on a pool.
 #[tokio::test]
 #[ignore = "integration"]
-async fn claude_result_spent_quota_fails_over_on_a_priority_pool() -> anyhow::Result<()> {
-  let event = claude_error_result(json!(402), AIGW_SPENT_QUOTA);
-  let error = launch_error_event_worker_on(&[event], ErrorEventPool::Priority).await?;
-  assert_result_logged(&error, AIGW_SPENT_QUOTA)?;
-  assert_failover_to_next_member(&error).await
-}
-
-// A spent quota in an errored result fails over on a rotate pool.
-#[tokio::test]
-#[ignore = "integration"]
-async fn claude_result_spent_quota_fails_over_on_a_rotate_pool() -> anyhow::Result<()> {
+async fn claude_result_spent_quota_fails_over_on_a_pool() -> anyhow::Result<()> {
   let error =
     launch_error_event_worker(&[claude_error_result(json!(402), AIGW_SPENT_QUOTA)], true).await?;
   assert_result_logged(&error, AIGW_SPENT_QUOTA)?;
@@ -6355,8 +6303,8 @@ async fn a_named_backend_temporary_failure_after_output_does_not_retry() -> anyh
   assert_no_failover(&error).await
 }
 
-/// A stack over the option ids `ids`, each taking the scripts in launch order, with `pool` as the rotation. The
-/// operator's access key is on disk, so the delegation route authorizes the call.
+/// A stack over the option ids `ids`, each taking the scripts in launch order, with the named pool
+/// `pool`. The operator's access key is on disk, so the delegation route authorizes the call.
 async fn cold_read_stack(scripts: &Scripts, ids: &[&str], pool: &[&str]) -> anyhow::Result<Stack> {
   let options = ids.iter().map(|id| scripts.option(id, BACKEND_TYPE)).collect();
   let stack = Stack::start_with(options, pool.iter().map(|id| id.to_string()).collect()).await?;
@@ -6877,12 +6825,12 @@ async fn launch_error_worker_on(
     let pool = Arc::clone(&stack.pool);
     let member = pool
       .selector(&stack.cfg)
-      .select(ROTATION_POOL_ID, &SelectionContext::new(UtcDateTime::now()))?
+      .select(DECLARED_POOL_ID, &SelectionContext::new(UtcDateTime::now()))?
       .choice
       .expect("the pool selects a first member")
       .option
       .id;
-    (ROTATION_POOL_ID.to_string(), member)
+    (DECLARED_POOL_ID.to_string(), member)
   } else {
     ("devin".to_string(), "devin".to_string())
   };
@@ -7156,7 +7104,7 @@ async fn a_subscription_devin_rate_limit_keeps_the_member_out_until_the_stated_c
   let held = selector.member_state_reason("devin", &SelectionContext::new(now))?;
   assert!(held.starts_with("quota_error, recovers at "), "{held}");
   let next = selector
-    .peek(ROTATION_POOL_ID, &SelectionContext::new(now))?
+    .peek(DECLARED_POOL_ID, &SelectionContext::new(now))?
     .choice
     .expect("another member runs");
   assert_eq!(next.option.id, "fake2");

@@ -44,7 +44,7 @@ use crate::listener::{arrival, attach};
 use crate::session_line::LinkForm;
 use crate::thread_base::{ThreadReplyError, batch_delay_seconds};
 use charliebot_core::config::{
-  CallClass, CallTarget, PoolBilling, PoolConfig, PoolMember, PoolRule, RoutingConfig,
+  CallClass, CallTarget, PoolBilling, PoolConfig, PoolMember, RoutingConfig,
 };
 use charliebot_services::listener::{ListenerPlatform, ResolvedPlace};
 use charliebot_store::ChatEvent;
@@ -528,8 +528,8 @@ impl Home {
     Self::build(Some(command))
   }
 
-  /// The same home with the priority pool `auto` over the synthetic backends and `calls.thread` naming it, for the
-  /// unrouted-thread cases.
+  /// The same home with the pool `auto` over the synthetic backends and `calls.thread` naming it,
+  /// for the unrouted-thread cases.
   fn with_auto() -> Self {
     Self::build_with(None, true)
   }
@@ -607,10 +607,8 @@ impl Home {
       visible: true,
     });
     loaded.backends.pools.push(PoolConfig {
-      fallback: Vec::new(),
       id: "pool".to_string(),
       label: "Pool".to_string(),
-      rule: PoolRule::Rotate,
       members: vec![PoolMember { backend: "synthetic-fakechat".to_string() }],
       visible: true,
     });
@@ -633,10 +631,8 @@ impl Home {
     }
     if auto {
       loaded.backends.pools.push(PoolConfig {
-        fallback: Vec::new(),
         id: "auto".to_string(),
         label: "Auto".to_string(),
-        rule: PoolRule::Priority,
         members: vec![
           PoolMember { backend: "synthetic-fakechat".to_string() },
           PoolMember { backend: "synthetic-strong".to_string() },
@@ -3212,11 +3208,7 @@ async fn accept_summon_routes_the_full_thread_before_creating_the_session() {
   assert_eq!(input["role"], "thread");
   assert_eq!(input["text"], "u:  first \nu: second\nline");
   assert!(input["session_backend"].is_null(), "a thread has no session backend");
-  assert_eq!(
-    input["candidates"].as_array().unwrap().len(),
-    3,
-    "the two options and the rotation pool"
-  );
+  assert_eq!(input["candidates"].as_array().unwrap().len(), 3, "the two options and the pool");
   settle(|| home.launches().len() == 1 && adapter.acks.lock().unwrap().len() == 1).await;
 }
 

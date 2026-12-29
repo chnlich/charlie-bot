@@ -684,7 +684,7 @@ mod tests {
 
   use super::*;
   use crate::test_support::{GatedHome, create_node, feature_context};
-  use charliebot_core::config::{BackendOption, CallsConfig, PoolConfig, PoolMember, PoolRule};
+  use charliebot_core::config::{BackendOption, CallsConfig, PoolConfig, PoolMember};
 
   /// A run reads `Pool → Member` only when it launched on a member of the session's pool. A run whose backend is no
   /// member of the session's pool keeps its own backend's label, so a run from before a backend switch stays truthful.
@@ -705,10 +705,8 @@ mod tests {
       routing: None,
       options: vec![option("member-a", "CC · Member A"), option("single-a", "CC · Single A")],
       pools: vec![PoolConfig {
-        fallback: Vec::new(),
         id: "pool-a".to_string(),
         label: "Pool A".to_string(),
-        rule: PoolRule::Rotate,
         members: vec![PoolMember { backend: "member-a".to_string() }],
         visible: true,
       }],

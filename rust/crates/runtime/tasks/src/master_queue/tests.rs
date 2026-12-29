@@ -1,6 +1,5 @@
 use charliebot_agents::quota_ledger::QuotaLedger;
 use charliebot_agents::slot_reservation::ReservationTable;
-use charliebot_agents::slot_selector::RotationPositions;
 use charliebot_backends::drivers::claude_code::EXCLUDE_DYNAMIC_SECTIONS_FLAG;
 use charliebot_backends::drivers::claude_code::claude_compaction::{
   CompactionOutcome, CompactionRun,
@@ -61,7 +60,6 @@ pub(crate) fn test_pool() -> Arc<BackendPool> {
     Arc::new(RuntimeHooks::new()),
     Arc::new(QuotaLedger::open(home.path())),
     Arc::new(ReservationTable::new(true)),
-    Arc::new(RotationPositions::default()),
   ))
 }
 
@@ -862,7 +860,7 @@ const FABLE_POOL: &str = "claude-fable-5-2";
 /// `claude-fable-5-2`.
 pub(crate) fn pool_config(account_dir: &Path, opus_members: &str) -> String {
   format!(
-    "backends:\n  options:\n    - id: {POOL_MEMBER}\n      label: Opus ext 4\n      type: cc-claude\n      model: claude-opus-5-1\n      account: acct-a\n    - id: {OTHER_POOL_MEMBER}\n      label: Fable ext 1\n      type: cc-claude\n      model: claude-fable-5-1\n      account: acct-a\n  pools:\n    - {{id: {OPUS_POOL}, label: Opus, rule: rotate, members: {opus_members}}}\n    - {{id: {MIXED_POOL}, label: Human communication, rule: rotate, members: [{POOL_MEMBER}]}}\n    - {{id: {FABLE_POOL}, label: Fable, rule: rotate, members: [{OTHER_POOL_MEMBER}]}}\naccounts:\n  claude:\n    - label: acct-a\n      config_dir: '{}'\n",
+    "backends:\n  options:\n    - id: {POOL_MEMBER}\n      label: Opus ext 4\n      type: cc-claude\n      billing: payg\n      model: claude-opus-5-1\n      account: acct-a\n    - id: {OTHER_POOL_MEMBER}\n      label: Fable ext 1\n      type: cc-claude\n      billing: payg\n      model: claude-fable-5-1\n      account: acct-a\n  pools:\n    - {{id: {OPUS_POOL}, label: Opus, members: {opus_members}}}\n    - {{id: {MIXED_POOL}, label: Human communication, members: [{POOL_MEMBER}]}}\n    - {{id: {FABLE_POOL}, label: Fable, members: [{OTHER_POOL_MEMBER}]}}\naccounts:\n  claude:\n    - label: acct-a\n      config_dir: '{}'\n",
     account_dir.display()
   )
 }

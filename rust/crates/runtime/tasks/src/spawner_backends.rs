@@ -78,10 +78,10 @@ pub fn resolve_backend_option(
 }
 
 /// Resolve the option one run launches on from the backend id its record names. An option id resolves as
-/// [`resolve_backend_option`] does. A pool id resolves to the member the pool's selection picks now, read without
-/// moving a rotate position: the record keeps the pool id and no member, so this is the member a new turn of the pool
-/// takes. The member's own model is the model the run runs on, since a pool's members may run different models, so a
-/// member with no default model is refused.
+/// [`resolve_backend_option`] does. A pool id resolves to the member the pool's selection picks
+/// now: the record keeps the pool id and no member, so this is the member a new turn of the pool
+/// takes. The member's own model is the model the run runs on, since a pool's members may run
+/// different models, so a member with no default model is refused.
 pub fn resolve_run_option(
   cfg: &CharlieBotConfig,
   pool: &BackendPool,
@@ -122,7 +122,7 @@ pub fn resolve_reattached_run_option(
   };
   let recorded = charliebot_agents::model_pool::recorded_member_id(meta);
   let Some(member_id) =
-    recorded.filter(|member| pool_config.all_members().any(|listed| listed.backend == *member))
+    recorded.filter(|member| pool_config.members.iter().any(|listed| listed.backend == *member))
   else {
     tracing::warn!(
       target: "charliebot_tasks",
@@ -192,7 +192,7 @@ pub(crate) fn failover_pool_id(
       if let Some(route_pool) = route.as_ref().and_then(|route| {
         route.backends.iter().find(|backend| {
           cfg.backends.pool(backend).is_some_and(|pool| {
-            pool.all_members().any(|member| member.backend.as_str() == failed_backend)
+            pool.members.iter().any(|member| member.backend.as_str() == failed_backend)
           })
         })
       }) {
@@ -311,7 +311,7 @@ pub fn class_selected_backend(
     cfg
       .backends
       .pool(pool_id)
-      .is_some_and(|pool| pool.all_members().any(|member| member.backend == backend))
+      .is_some_and(|pool| pool.members.iter().any(|member| member.backend == backend))
   });
   SubagentBackend {
     session_backend: pool_id.map_or_else(|| backend.clone(), str::to_string),
@@ -463,7 +463,7 @@ mod tests {
     );
   }
 
-  /// The id of the priority pool that the pool-session tests name.
+  /// The id of the pool that the pool-session tests name.
   const POOL_ID: &str = "auto";
 
   #[test]
@@ -550,7 +550,6 @@ mod tests {
       Arc::clone(&registry),
       Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home.path())),
       Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
-      Arc::new(charliebot_agents::slot_selector::RotationPositions::default()),
     );
     let session = store
       .create_task(
@@ -632,36 +631,11 @@ mod tests {
     }
   }
 
-  #[test]
-  fn a_reattached_run_keeps_its_recorded_fallback_member() {
-    let mut cfg = pool_config();
-    let mut spare = cfg.backends.options[0].clone();
-    spare.id = "spare".to_string();
-    cfg.backends.options.push(spare);
-    cfg.backends.pools[0].fallback =
-      vec![charliebot_core::config::PoolMember { backend: "spare".to_string() }];
-    let mut meta = pool_session();
-    meta.set_extra(charliebot_agents::model_pool::POOL_MEMBER_FIELD, serde_json::json!("spare"));
-    let home = tempfile::tempdir().unwrap();
-    let pool = BackendPool::new(
-      std::sync::Arc::new(charliebot_services::RuntimeHooks::new()),
-      std::sync::Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home.path())),
-      std::sync::Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
-      std::sync::Arc::new(charliebot_agents::slot_selector::RotationPositions::default()),
-    );
-
-    let option = resolve_reattached_run_option(&cfg, &pool, &meta, POOL_ID, None, "run").unwrap();
-
-    assert_eq!(option.id, "spare");
-  }
-
   fn pool_config() -> CharlieBotConfig {
     let mut cfg = test_config();
     cfg.backends.pools.push(charliebot_core::config::PoolConfig {
-      fallback: Vec::new(),
       id: POOL_ID.to_string(),
       label: "Auto".to_string(),
-      rule: charliebot_core::config::PoolRule::Priority,
       members: vec![charliebot_core::config::PoolMember { backend: "synthetic".to_string() }],
       visible: true,
     });

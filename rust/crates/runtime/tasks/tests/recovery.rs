@@ -29,7 +29,6 @@ use charliebot_agents::model_pool;
 use charliebot_agents::transport::identity;
 use charliebot_core::config::{
   BackendOption, CallClass, CallTarget, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember,
-  PoolRule,
 };
 use charliebot_core::event_types;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
@@ -58,10 +57,9 @@ use charliebot_tasks::master_state::{
 use charliebot_tasks::recovery::{self, PassCounters};
 use process_guard::ProcessGroupGuard;
 use recovery_support::{
-  BACKEND_ID, BACKEND_TYPE, LOOP_KIND, LogCapture, LoopClose, LoopMarker, PROBE_KIND,
-  ROTATION_POOL_ID, Scripts, Stack, SyntheticRepo, cold_read_spec, implement_spec,
-  last_child_report, script_option, scripted_type, stage_raw_error, synthetic_run,
-  task_spec_markdown,
+  BACKEND_ID, BACKEND_TYPE, DECLARED_POOL_ID, LOOP_KIND, LogCapture, LoopClose, LoopMarker,
+  PROBE_KIND, Scripts, Stack, SyntheticRepo, cold_read_spec, implement_spec, last_child_report,
+  script_option, scripted_type, stage_raw_error, synthetic_run, task_spec_markdown,
 };
 use serde_json::{Map, Value, json};
 use tower::ServiceExt;
@@ -685,10 +683,10 @@ async fn a_restart_resumes_a_live_run_recorded_on_a_pool_id() -> anyhow::Result<
   let guard = ProcessGroupGuard::new();
   let stack = Stack::start("exit 0").await?;
   let worker = stack
-    .node_on("worker", None, TaskProfile::Worker, Some(script_run_spec()), ROTATION_POOL_ID)
+    .node_on("worker", None, TaskProfile::Worker, Some(script_run_spec()), DECLARED_POOL_ID)
     .await?;
   let pool_run = RunRecord {
-    backend: Some(ROTATION_POOL_ID.to_string()),
+    backend: Some(DECLARED_POOL_ID.to_string()),
     ..queued_run(&worker.id, "run-pool", RunKind::Work)
   };
   stack.register(pool_run).await?;
@@ -992,11 +990,11 @@ async fn a_reattach_hold_follows_the_recorded_member_not_the_present_pick() -> a
   )
   .await?;
   let worker = stack
-    .node_on("worker", None, TaskProfile::Worker, Some(script_run_spec()), ROTATION_POOL_ID)
+    .node_on("worker", None, TaskProfile::Worker, Some(script_run_spec()), DECLARED_POOL_ID)
     .await?;
   model_pool::set_current_member(&stack.features, &worker.id, "recorded-member").await?;
   let pool_run = RunRecord {
-    backend: Some(ROTATION_POOL_ID.to_string()),
+    backend: Some(DECLARED_POOL_ID.to_string()),
     ..queued_run(&worker.id, "run-mixed", RunKind::Work)
   };
   stack.register(pool_run).await?;
@@ -2296,7 +2294,7 @@ fn events_script(events: &[Value], code: i32) -> String {
   lines.join("\n")
 }
 
-/// The priority pool a pool-chosen ending case runs its worker on.
+/// The pool a pool-chosen ending case runs its worker on.
 const AUTO_POOL_ID: &str = "auto";
 
 /// The node an ending case runs on: a script-run worker under a manager, pool-chosen or named.
@@ -2314,10 +2312,8 @@ async fn ending_worker(
   let route = vec!["fake".to_string(), "fake2".to_string()];
   let stack = if pool_chosen {
     let auto = PoolConfig {
-      fallback: Vec::new(),
       id: AUTO_POOL_ID.to_string(),
       label: "Auto".to_string(),
-      rule: PoolRule::Priority,
       members: ["fake", "fake2"]
         .map(|backend| PoolMember { backend: backend.to_string() })
         .to_vec(),
@@ -3975,10 +3971,8 @@ async fn a_review_rerun_after_restart_keeps_the_calls_review_pool() -> anyhow::R
 /// `calls.review` naming the review pool.
 fn split_pool_config(mut cfg: CharlieBotConfig) -> CharlieBotConfig {
   let pool = |id: &str, members: &[&str]| PoolConfig {
-    fallback: Vec::new(),
     id: id.to_string(),
     label: id.to_string(),
-    rule: PoolRule::Rotate,
     members: members.iter().map(|backend| PoolMember { backend: backend.to_string() }).collect(),
     visible: true,
   };
@@ -5327,7 +5321,7 @@ async fn restart_replay_sends_no_run_error_notice() -> anyhow::Result<()> {
 const UNLISTED_BACKEND: &str = "unlisted-backend";
 
 /// Run a manager turn through the queue with no backend option. The queue resolves the session's backend and refuses the
-/// turn when it cannot: an unlisted id, or the rotation pool with no member recorded.
+/// turn when it cannot: an unlisted id, or the pool with no member recorded.
 async fn refuse_manager_turn(
   stack: &Stack,
   manager: &SessionMetadata,
@@ -5420,7 +5414,7 @@ async fn child_manager_refusal_notifies_the_parent_once() -> anyhow::Result<()> 
 async fn root_manager_refusal_sends_no_notice() -> anyhow::Result<()> {
   let stack = Stack::start("exit 0").await?;
   stack.write_access_key()?;
-  let root = stack.node_on("root", None, TaskProfile::Manager, None, ROTATION_POOL_ID).await?;
+  let root = stack.node_on("root", None, TaskProfile::Manager, None, DECLARED_POOL_ID).await?;
 
   refuse_manager_turn(&stack, &root, "refused-root-run").await?;
   let events = stack.run_event_values(&root.id)?;
@@ -5438,7 +5432,7 @@ async fn restart_replay_of_a_refused_child_run_keeps_one_notice() -> anyhow::Res
   stack.write_access_key()?;
   let parent = stack.node("parent", None, TaskProfile::Manager, None).await?;
   let child =
-    stack.node_on("child", Some(&parent.id), TaskProfile::Manager, None, ROTATION_POOL_ID).await?;
+    stack.node_on("child", Some(&parent.id), TaskProfile::Manager, None, DECLARED_POOL_ID).await?;
   let run_id = "refused-child-run";
   refuse_manager_turn(&stack, &child, run_id).await?;
   stack.record_terminal(&child.id, run_id, RunOutcomeKind::Failed).await?;

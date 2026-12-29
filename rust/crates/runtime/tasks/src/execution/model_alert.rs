@@ -245,18 +245,12 @@ fn recovered(cfg: &CharlieBotConfig, alert: &Alert, asked: &[Asked<'_>]) -> bool
       return skip.code != reason
         && (access_reason(skip).is_some() || skip.code == event_types::QUOTA_REASON_QUOTA_ERROR);
     }
-    chosen.is_some_and(|chosen| {
-      is_own(cfg, backend, &slot.option_id)
+    chosen.is_some()
+      && is_own(cfg, backend, &slot.option_id)
         // An option-wide skip leaves its individual logins untested.
         && !skipped.iter().any(|skip| {
           skip.slot.option_id == slot.option_id && skip.slot.account_label.is_none()
         })
-        // A primary choice stops selection before the fallback members are screened.
-        && cfg.backends.pool(backend).is_none_or(|pool| {
-          pool.members.iter().any(|member| member.backend == slot.option_id)
-            || pool.fallback.iter().any(|member| member.backend == chosen.option.id)
-        })
-    })
   })
 }
 

@@ -54,7 +54,7 @@ const MAX_SLACK_MATCHES: usize = 3;
 const MAX_ISSUE_MATCHES: usize = 3;
 
 /// The model side of a pipeline: the config that names each call's backend, the registry that builds it, the child
-/// environment, and the pool that rotates the members.
+/// environment, and the pool that selects a member.
 pub struct Backends<'a> {
   pub cfg: &'a CharlieBotConfig,
   pub registry: Arc<RuntimeHooks>,

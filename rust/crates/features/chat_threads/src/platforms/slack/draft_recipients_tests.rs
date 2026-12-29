@@ -10,7 +10,6 @@ use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_agents::quota_ledger::QuotaLedger;
 use charliebot_agents::slot_reservation::ReservationTable;
-use charliebot_agents::slot_selector::RotationPositions;
 use charliebot_agents::test_scripted::{
   Responder, ScriptRecord, TOOL_LESS_TYPE, register_scripted_types, scripted_config,
 };
@@ -60,7 +59,6 @@ fn host_over(home: PathBuf, slack: String, answer: String) -> CliHost {
     Arc::clone(&registry),
     Arc::new(QuotaLedger::open(&home)),
     Arc::new(ReservationTable::new(true)),
-    Arc::new(RotationPositions::default()),
   ));
   CliHost {
     cfg,

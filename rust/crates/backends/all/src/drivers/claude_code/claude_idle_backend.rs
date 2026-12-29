@@ -27,9 +27,7 @@ pub fn backend_unchanged(
 #[cfg(test)]
 mod tests {
   use charliebot_agents::model_pool::POOL_MEMBER_FIELD;
-  use charliebot_core::config::{
-    BackendOption, CharlieBotConfig, PoolConfig, PoolMember, PoolRule,
-  };
+  use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolConfig, PoolMember};
   use charliebot_core::test_support::synthetic_config;
   use charliebot_store::metadata::{SessionMetadata, TaskProfile};
   use serde_json::json;
@@ -61,10 +59,8 @@ mod tests {
 
   fn pool(id: &str, members: &[&str]) -> PoolConfig {
     PoolConfig {
-      fallback: Vec::new(),
       id: id.to_string(),
       label: id.to_string(),
-      rule: PoolRule::Rotate,
       members: members.iter().map(|member| PoolMember { backend: member.to_string() }).collect(),
       visible: true,
     }

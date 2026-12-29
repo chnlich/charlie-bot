@@ -30,10 +30,7 @@ use charliebot_agents::backend_pool::{BackendPool, BackendRoute};
 use charliebot_agents::model_pool::POOL_MEMBER_FIELD;
 use charliebot_agents::quota_ledger::QuotaLedger;
 use charliebot_agents::slot_reservation::ReservationTable;
-use charliebot_agents::slot_selector::RotationPositions;
-use charliebot_core::config::{
-  CallClass, CallTarget, CharlieBotConfig, PoolConfig, PoolMember, PoolRule,
-};
+use charliebot_core::config::{CallClass, CallTarget, CharlieBotConfig, PoolConfig, PoolMember};
 use charliebot_core::event_types;
 use charliebot_services::RuntimeHooks;
 use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime};
@@ -77,7 +74,6 @@ fn test_pool() -> BackendPool {
     Arc::new(hooks),
     Arc::new(QuotaLedger::open(home.path())),
     Arc::new(ReservationTable::new(true)),
-    Arc::new(RotationPositions::default()),
   )
 }
 
@@ -3874,18 +3870,14 @@ async fn continued_review_quota_failure_fails_over_to_next_pool_member() -> anyh
   let mut cfg = (*stack.cfg).clone();
   cfg.backends.pools.extend([
     PoolConfig {
-      fallback: Vec::new(),
       id: "writerpool".to_string(),
       label: "Writer".to_string(),
-      rule: PoolRule::Rotate,
       members: vec![PoolMember { backend: "fake".to_string() }],
       visible: true,
     },
     PoolConfig {
-      fallback: Vec::new(),
       id: "reviewpool".to_string(),
       label: "Review".to_string(),
-      rule: PoolRule::Rotate,
       members: vec![
         PoolMember { backend: "fake2".to_string() },
         PoolMember { backend: "fake3".to_string() },
@@ -4032,18 +4024,14 @@ async fn continued_review_quota_failure_uses_calls_review_pool_when_worker_uses_
   let mut cfg = (*stack.cfg).clone();
   cfg.backends.pools = vec![
     PoolConfig {
-      fallback: Vec::new(),
       id: "workpool".to_string(),
       label: "Work".to_string(),
-      rule: PoolRule::Rotate,
       members: vec![PoolMember { backend: "fake".to_string() }],
       visible: true,
     },
     PoolConfig {
-      fallback: Vec::new(),
       id: "reviewpool".to_string(),
       label: "Review".to_string(),
-      rule: PoolRule::Rotate,
       members: vec![
         PoolMember { backend: "fake2".to_string() },
         PoolMember { backend: "fake3".to_string() },
@@ -4406,18 +4394,14 @@ async fn a_continued_review_quota_failure_skips_a_member_that_cannot_read_images
   let mut cfg = (*stack.cfg).clone();
   cfg.backends.pools = vec![
     PoolConfig {
-      fallback: Vec::new(),
       id: "workpool".to_string(),
       label: "Work".to_string(),
-      rule: PoolRule::Rotate,
       members: vec![PoolMember { backend: "fake".to_string() }],
       visible: true,
     },
     PoolConfig {
-      fallback: Vec::new(),
       id: "reviewpool".to_string(),
       label: "Review".to_string(),
-      rule: PoolRule::Rotate,
       members: vec![
         PoolMember { backend: "fake2".to_string() },
         PoolMember { backend: "blind".to_string() },

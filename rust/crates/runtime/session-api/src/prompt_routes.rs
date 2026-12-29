@@ -146,15 +146,14 @@ mod tests {
   use super::*;
   use crate::test_support::{answer, feature_context_with_auto};
 
-  /// A model `synthetic-a` and the rotate pool `auto` whose only member it is.
+  /// A model `synthetic-a` and the pool `auto` whose only member it is.
   const CONFIG: &str = "\
 backends:
   options:
-    - {id: synthetic-a, label: Synthetic A, type: synthetic, model: model-a}
+    - {id: synthetic-a, label: Synthetic A, type: synthetic, billing: payg, model: model-a}
   pools:
     - id: auto
       label: Auto
-      rule: rotate
       members: [synthetic-a]
 ";
 
@@ -261,9 +260,13 @@ backends:
     let (pool_status, pool) = preview(&handles, &session_ids[1]).await;
     assert_eq!(model_status, StatusCode::BAD_REQUEST, "{model}");
     assert_eq!(pool_status, StatusCode::BAD_REQUEST, "{pool}");
-    for body in [&model, &pool] {
+    // The pool's line names its member's billing; a model is no pool member.
+    for (body, line) in [
+      (&model, "- synthetic-a: quota_error"),
+      (&pool, "- synthetic-a (pay-as-you-go): quota_error"),
+    ] {
       let detail = body["detail"].as_str().unwrap_or_default();
-      assert!(detail.contains("- synthetic-a: quota_error"), "{detail}");
+      assert!(detail.contains(line), "{detail}");
     }
   }
 }

@@ -38,7 +38,7 @@ This crate owns the process transport below the agent backends and the launch ma
 - `agent_environment`, `from_process_environment`, and the root `build_backend` export
 - `backend_pool::{QUOTA_ERROR_PATTERNS, is_quota_error, BackendPool}`
 - `quota_ledger::{QuotaLedger, CooldownReason, LedgerEntry, DEFAULT_COOLDOWN}`
-- `slot_selector::{SlotSelector, SelectionContext, Selection, RotationPositions}`
+- `slot_selector::{SlotSelector, SelectionContext, Selection}`
 - `backend_pool::{backend_pool, pre_recovery_step, register}`
 - `backend_pool::METADATA_OWNER`
 - `pre_recovery_step`, `session_cgroup_step`, `register_runtime`

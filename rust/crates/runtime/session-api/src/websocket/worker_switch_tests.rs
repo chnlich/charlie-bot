@@ -17,10 +17,10 @@ use super::tests::write_session;
 const SWITCH_CONFIG: &str = concat!(
   "backends:\n",
   "  options:\n",
-  "    - {id: synthetic-a, label: Synthetic A, type: synthetic, model: model-a}\n",
-  "    - {id: synthetic-b, label: Synthetic B, type: synthetic, model: model-b}\n",
+  "    - {id: synthetic-a, label: Synthetic A, type: synthetic, billing: payg, model: model-a}\n",
+  "    - {id: synthetic-b, label: Synthetic B, type: synthetic, billing: payg, model: model-b}\n",
   "  pools:\n",
-  "    - {id: synthetic-pool, label: Synthetic Pool, rule: rotate, members: [synthetic-a, synthetic-b]}\n",
+  "    - {id: synthetic-pool, label: Synthetic Pool, members: [synthetic-a, synthetic-b]}\n",
   "  calls:\n",
   "    new_session: synthetic-a\n",
 );

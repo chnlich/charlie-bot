@@ -984,15 +984,18 @@ mod tests {
     .unwrap();
   }
 
-  /// The live `config.yaml`: the codex options, and the rotate pools the rules may name over them.
+  /// The live `config.yaml`: the codex options, and the pools the rules may name over them.
   fn write_config(home: &TestHome) {
     let options: String = STRONG
       .iter()
-      .map(|id| format!("    - {{id: {id}, label: {id}, type: codex, model: synthetic-model}}\n"))
+      .map(|id| {
+        format!(
+          "    - {{id: {id}, label: {id}, type: codex, billing: payg, model: synthetic-model}}\n"
+        )
+      })
       .collect();
     let members = STRONG.join(", ");
-    let item =
-      |id: &str| format!("    - {{id: {id}, label: {id}, rule: rotate, members: [{members}]}}\n");
+    let item = |id: &str| format!("    - {{id: {id}, label: {id}, members: [{members}]}}\n");
     let pools = format!("  pools:\n{}{}", item(POOL), item(DELTA));
     std::fs::write(
       home.home.join("config.yaml"),
@@ -1144,7 +1147,11 @@ mod tests {
       // The config declares the pools {POOL, DELTA} and none named `pool`, so `run_on: pool` names no id.
       let options: String = STRONG
         .iter()
-        .map(|id| format!("    - {{id: {id}, label: {id}, type: codex, model: synthetic-model}}\n"))
+        .map(|id| {
+          format!(
+            "    - {{id: {id}, label: {id}, type: codex, billing: payg, model: synthetic-model}}\n"
+          )
+        })
         .collect();
       std::fs::write(home.home.join("config.yaml"), format!("backends:\n  options:\n{options}"))
         .unwrap();

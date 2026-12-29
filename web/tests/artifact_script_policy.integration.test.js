@@ -51,7 +51,6 @@ backends:
   pools:
     - id: pool
       label: Pool
-      rule: rotate
       members: [charlie-code-refuse]
   calls:
     new_session: charlie-code-refuse
@@ -69,6 +68,7 @@ backends:
       type: charlie-code
       model: refuse-stub
       api_base: http://127.0.0.1:9/v1
+      billing: payg
 `;
 
 // The helpers each inline attack script starts with.

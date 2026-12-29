@@ -94,7 +94,7 @@ pub fn call_target_members(
   };
   cfg.backends.check_backend_id(&id).map_err(ResolveError::Refused)?;
   let members = match cfg.backends.pool(&id) {
-    Some(pool) => pool.all_members().map(|member| member.backend.clone()).collect(),
+    Some(pool) => pool.members.iter().map(|member| member.backend.clone()).collect(),
     None => vec![id.clone()],
   };
   Ok((id, members))
@@ -159,7 +159,7 @@ mod tests {
 
   use crate::quota_ledger::{CooldownReason, QuotaLedger};
   use crate::slot_reservation::ReservationTable;
-  use crate::slot_selector::{KEYED_MIN_TOKEN_TTL_SECONDS, RotationPositions};
+  use crate::slot_selector::KEYED_MIN_TOKEN_TTL_SECONDS;
 
   /// The factory of the test types, which no test launches.
   struct Unlaunched;
@@ -284,11 +284,11 @@ mod tests {
         } else {
           "cc-claude"
         };
-        format!("    - {{id: {id}, label: L, type: {kind}, model: m}}\n")
+        format!("    - {{id: {id}, label: L, type: {kind}, billing: payg, model: m}}\n")
       })
       .collect::<String>();
     load(&format!(
-      "backends:\n  options:\n{options}  pools:\n    - {{id: rev, label: Rev, rule: rotate, members: [{}]}}\n  calls:\n    review: rev\n    improve_review: rev\n",
+      "backends:\n  options:\n{options}  pools:\n    - {{id: rev, label: Rev, members: [{}]}}\n  calls:\n    review: rev\n    improve_review: rev\n",
       members.join(", ")
     ))
   }
@@ -310,7 +310,6 @@ mod tests {
       Arc::new(registry),
       Arc::new(QuotaLedger::open(home.path())),
       Arc::new(ReservationTable::new(true)),
-      Arc::new(RotationPositions::default()),
     );
     resolve_call(&cfg, &selector, class, author)
       .map(|choice| choice.option.id)
@@ -353,7 +352,6 @@ mod tests {
       Arc::new(synthetic_registry()),
       Arc::clone(ledger),
       Arc::new(ReservationTable::new(true)),
-      Arc::new(RotationPositions::default()),
     )
   }
 
@@ -398,7 +396,7 @@ mod tests {
   #[test]
   fn improve_review_excludes_author_first_and_falls_back_when_no_other_is_selectable() {
     let (home, cfg) = load(
-      "backends:\n  options:\n    - {id: a, label: A, type: cc-claude, model: m}\n    - {id: b, label: B, type: cc-claude, model: m}\n  pools:\n    - {id: rev, label: Rev, rule: rotate, members: [a, b]}\n  calls:\n    improve_review: rev\n",
+      "backends:\n  options:\n    - {id: a, label: A, type: cc-claude, billing: payg, model: m}\n    - {id: b, label: B, type: cc-claude, billing: payg, model: m}\n  pools:\n    - {id: rev, label: Rev, members: [a, b]}\n  calls:\n    improve_review: rev\n",
     );
     let ledger = Arc::new(QuotaLedger::open(home.path()));
     let selector = selector_over(&cfg, &ledger);
@@ -418,7 +416,7 @@ mod tests {
   #[test]
   fn review_calls_resolve_only_to_an_option_whose_review_runs_read_images() {
     let (home, cfg) = load(
-      "backends:\n  options:\n    - {id: blind, label: B, type: cc-claude, model: m, enable_review_image_reads: false}\n    - {id: reader, label: R, type: cc-claude, model: m}\n  pools:\n    - {id: rev, label: Rev, rule: rotate, members: [blind, reader]}\n  calls:\n    worker: rev\n    review: rev\n    improve_review: rev\n",
+      "backends:\n  options:\n    - {id: blind, label: B, type: cc-claude, billing: payg, model: m, enable_review_image_reads: false}\n    - {id: reader, label: R, type: cc-claude, billing: payg, model: m}\n  pools:\n    - {id: rev, label: Rev, members: [blind, reader]}\n  calls:\n    worker: rev\n    review: rev\n    improve_review: rev\n",
     );
     let selector = selector_over(&cfg, &Arc::new(QuotaLedger::open(home.path())));
 
@@ -437,7 +435,7 @@ mod tests {
   #[test]
   fn improve_review_never_resolves_to_a_member_without_a_member_kind() {
     let (home, cfg) = load(
-      "backends:\n  options:\n    - {id: swe, label: S, type: devin, model: m}\n    - {id: claude, label: C, type: cc-claude, model: m}\n  pools:\n    - {id: rev, label: Rev, rule: rotate, members: [swe, claude]}\n  calls:\n    improve_review: rev\n",
+      "backends:\n  options:\n    - {id: swe, label: S, type: devin, billing: payg, model: m}\n    - {id: claude, label: C, type: cc-claude, billing: payg, model: m}\n  pools:\n    - {id: rev, label: Rev, members: [swe, claude]}\n  calls:\n    improve_review: rev\n",
     );
     let selector = selector_over(&cfg, &Arc::new(QuotaLedger::open(home.path())));
 
@@ -454,10 +452,10 @@ mod tests {
     let (home, cfg) = load(
       "backends:
   options:
-    - {id: blind, label: B, type: synthetic, model: b, enable_review_image_reads: false}
-    - {id: reader, label: R, type: synthetic, model: r}
+    - {id: blind, label: B, type: synthetic, billing: payg, model: b, enable_review_image_reads: false}
+    - {id: reader, label: R, type: synthetic, billing: payg, model: r}
   pools:
-    - {id: work, label: Work, rule: rotate, members: [blind, reader]}
+    - {id: work, label: Work, members: [blind, reader]}
   calls:
     worker: work
 ",
@@ -467,7 +465,6 @@ mod tests {
       Arc::new(synthetic_registry()),
       Arc::clone(&ledger),
       Arc::new(ReservationTable::new(true)),
-      Arc::new(RotationPositions::default()),
     );
     let mut meta = SessionMetadata::new("child", "Child", TaskProfile::Worker);
     meta.backend = "work".to_string();
@@ -486,7 +483,7 @@ mod tests {
   #[test]
   fn improve_review_refuses_a_target_with_no_member_kind() {
     let (home, single) = load(
-      "backends:\n  options:\n    - {id: swe, label: S, type: devin, model: m}\n  calls:\n    improve_review: swe\n",
+      "backends:\n  options:\n    - {id: swe, label: S, type: devin, billing: payg, model: m}\n  calls:\n    improve_review: swe\n",
     );
     let selector = selector_over(&single, &Arc::new(QuotaLedger::open(home.path())));
     match resolve_call(&single, &selector, CallClass::ImproveReview, None) {
@@ -497,7 +494,7 @@ mod tests {
     }
 
     let (home, pooled) = load(
-      "backends:\n  options:\n    - {id: swe, label: S, type: devin, model: m}\n    - {id: gem, label: G, type: gemini, model: m}\n  pools:\n    - {id: bare, label: Bare, rule: rotate, members: [swe, gem]}\n  calls:\n    improve_review: bare\n",
+      "backends:\n  options:\n    - {id: swe, label: S, type: devin, billing: payg, model: m}\n    - {id: gem, label: G, type: gemini, billing: payg, model: m}\n  pools:\n    - {id: bare, label: Bare, members: [swe, gem]}\n  calls:\n    improve_review: bare\n",
     );
     let selector = selector_over(&pooled, &Arc::new(QuotaLedger::open(home.path())));
     match resolve_call(&pooled, &selector, CallClass::ImproveReview, None) {
@@ -512,7 +509,7 @@ mod tests {
   #[test]
   fn session_call_target_refuses_without_a_session_and_resolves_with_one() {
     let (home, cfg) = load(
-      "backends:\n  options:\n    - {id: a, label: A, type: synthetic, model: m}\n  calls:\n    review: session\n",
+      "backends:\n  options:\n    - {id: a, label: A, type: synthetic, billing: payg, model: m}\n  calls:\n    review: session\n",
     );
     let selector = selector_over(&cfg, &Arc::new(QuotaLedger::open(home.path())));
 
@@ -530,8 +527,9 @@ mod tests {
   /// rather than falling back.
   #[test]
   fn each_new_call_class_refuses_its_unset_key_by_name() {
-    let (home, cfg) =
-      load("backends:\n  options:\n    - {id: a, label: A, type: synthetic, model: m}\n");
+    let (home, cfg) = load(
+      "backends:\n  options:\n    - {id: a, label: A, type: synthetic, billing: payg, model: m}\n",
+    );
     let selector = selector_over(&cfg, &Arc::new(QuotaLedger::open(home.path())));
 
     for class in
@@ -547,11 +545,11 @@ mod tests {
   }
 
   /// A pool target gives its members in config order, so a caller that needs a member's own key reads them in the order
-  /// the priority rule reads them. A target naming one option gives that option alone.
+  /// the selection reads them. A target naming one option gives that option alone.
   #[test]
   fn call_target_members_reads_a_pools_members_in_config_order() {
     let (_home, cfg) = load(
-      "backends:\n  options:\n    - {id: a, label: A, type: synthetic, model: m, billing: payg}\n    - {id: b, label: B, type: synthetic, model: m, billing: payg}\n    - {id: c, label: C, type: synthetic, model: m}\n  pools:\n    - {id: pool, label: Pool, rule: priority, members: [b, a]}\n  calls:\n    probe: pool\n    review: c\n",
+      "backends:\n  options:\n    - {id: a, label: A, type: synthetic, model: m, billing: payg}\n    - {id: b, label: B, type: synthetic, model: m, billing: payg}\n    - {id: c, label: C, type: synthetic, billing: payg, model: m}\n  pools:\n    - {id: pool, label: Pool, members: [b, a]}\n  calls:\n    probe: pool\n    review: c\n",
     );
 
     let (target, members) = call_target_members(&cfg, CallClass::Probe).unwrap();

@@ -163,15 +163,18 @@ fn rules_text(url: &str) -> String {
   )
 }
 
-/// The live `config.yaml`: the backend options the rules may name, and the rotate pool `POOL` over them.
+/// The live `config.yaml`: the backend options the rules may name, and the pool `POOL` over them.
 fn write_config(home: &Path) {
   let options: String = STRONG
     .iter()
-    .map(|id| format!("    - {{id: {id}, label: {id}, type: codex, model: synthetic-model}}\n"))
+    .map(|id| {
+      format!(
+        "    - {{id: {id}, label: {id}, type: codex, billing: payg, model: synthetic-model}}\n"
+      )
+    })
     .collect();
   let members = STRONG.join(", ");
-  let pools =
-    format!("  pools:\n    - {{id: {POOL}, label: {POOL}, rule: rotate, members: [{members}]}}\n");
+  let pools = format!("  pools:\n    - {{id: {POOL}, label: {POOL}, members: [{members}]}}\n");
   std::fs::write(home.join("config.yaml"), format!("backends:\n  options:\n{options}{pools}"))
     .unwrap();
 }

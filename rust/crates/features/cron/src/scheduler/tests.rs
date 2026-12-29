@@ -1508,7 +1508,7 @@ async fn a_pool_fire_runs_on_the_member_the_pool_selects() {
   assert_eq!(
     run.backend.as_deref(),
     Some("member-a"),
-    "the priority pool picks its first selectable member"
+    "the pool picks its first selectable member"
   );
   let leaf = features.store.get_session(&leaf_id).await.unwrap().unwrap();
   assert_eq!(leaf.backend, AUTO_POOL_ID, "the child keeps the pool id");

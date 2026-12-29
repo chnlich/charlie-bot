@@ -340,7 +340,7 @@ mod tests {
   use super::*;
   use charliebot_agents::quota_ledger::QuotaLedger;
   use charliebot_agents::slot_reservation::ReservationTable;
-  use charliebot_agents::slot_selector::{RotationPositions, SelectionContext};
+  use charliebot_agents::slot_selector::SelectionContext;
   use charliebot_core::config::{
     BackendOption, BackendsConfig, PathsConfig, RoutingConfig, Sections, ServerConfig, UiConfig,
   };
@@ -350,7 +350,7 @@ mod tests {
   use std::path::PathBuf;
   use std::sync::Mutex;
 
-  use crate::test_support::recovery_support::ROTATION_POOL_ID;
+  use crate::test_support::recovery_support::DECLARED_POOL_ID;
 
   /// A pool whose availability owner reads the empty state of `home` and persists to it.
   fn test_pool(home: &std::path::Path) -> Arc<BackendPool> {
@@ -358,11 +358,10 @@ mod tests {
       Arc::new(RuntimeHooks::new()),
       Arc::new(QuotaLedger::open(home)),
       Arc::new(ReservationTable::new(true)),
-      Arc::new(RotationPositions::default()),
     ))
   }
 
-  /// The option a selection of `backend_id` runs on now, read without moving the rotation.
+  /// The option a selection of `backend_id` runs on now, read without reserving a slot.
   fn select_id(pool: &BackendPool, cfg: &CharlieBotConfig, backend_id: &str) -> String {
     let ctx = SelectionContext::new(UtcDateTime::now());
     pool
@@ -419,11 +418,11 @@ mod tests {
         entries: Default::default(),
         routing,
         options,
-        pools: crate::test_support::recovery_support::rotation_pools(
+        pools: crate::test_support::recovery_support::declared_pools(
           ids.map(str::to_string).to_vec(),
         )
         .0,
-        calls: crate::test_support::recovery_support::rotation_pools(
+        calls: crate::test_support::recovery_support::declared_pools(
           ids.map(str::to_string).to_vec(),
         )
         .1,
@@ -486,7 +485,7 @@ mod tests {
       .member_state_reason("light-a", &SelectionContext::new(UtcDateTime::now()))
       .unwrap();
     assert!(state.starts_with("access_refused"), "the refused backend is recorded out: {state}");
-    assert_eq!(select_id(&pool, &cfg, ROTATION_POOL_ID), "light-b");
+    assert_eq!(select_id(&pool, &cfg, DECLARED_POOL_ID), "light-b");
   }
 
   #[tokio::test]
@@ -514,7 +513,7 @@ mod tests {
 
     assert_eq!(*calls.lock().unwrap(), ["light-a".to_string(), "light-b".to_string()]);
     assert_eq!(generated, Some(("Synthetic title".to_string(), Some("Research".to_string()))));
-    assert_eq!(select_id(&pool, &cfg, ROTATION_POOL_ID), "light-b");
+    assert_eq!(select_id(&pool, &cfg, DECLARED_POOL_ID), "light-b");
   }
 
   #[test]

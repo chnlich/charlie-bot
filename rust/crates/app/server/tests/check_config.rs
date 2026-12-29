@@ -108,7 +108,7 @@ fn check_config_is_read_only_and_does_not_take_the_home_writer_fence() {
   fs::create_dir_all(home.join("state")).unwrap();
   fs::write(
     home.join("config.yaml"),
-    "server:\n  enable_local_work_guard: false\nbackends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      model: claude-fable-5-1\n  calls:\n    new_session: claude-synthetic\n",
+    "server:\n  enable_local_work_guard: false\nbackends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      billing: payg\n      model: claude-fable-5-1\n  calls:\n    new_session: claude-synthetic\n",
   )
   .unwrap();
   fs::write(home.join("credentials.yaml"), "").unwrap();
@@ -139,7 +139,7 @@ fn check_config_is_read_only_and_does_not_take_the_home_writer_fence() {
 
   fs::write(
     home.join("config.yaml"),
-    "backends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      model: claude-fable-5-1\nunknown_check_key: true\n",
+    "backends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      billing: payg\n      model: claude-fable-5-1\nunknown_check_key: true\n",
   )
   .unwrap();
   let before = snapshot_tree(&home);
@@ -154,7 +154,7 @@ fn check_config_is_read_only_and_does_not_take_the_home_writer_fence() {
   {
     fs::write(
       home.join("config.yaml"),
-      format!("backends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      model: claude-fable-5-1\n{retired}"),
+      format!("backends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      billing: payg\n      model: claude-fable-5-1\n{retired}"),
     )
     .unwrap();
     let before = snapshot_tree(&home);
@@ -168,7 +168,7 @@ fn check_config_is_read_only_and_does_not_take_the_home_writer_fence() {
   // A config with no new-session target refuses the start, and the error names the key.
   fs::write(
     home.join("config.yaml"),
-    "backends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      model: claude-fable-5-1\n",
+    "backends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      billing: payg\n      model: claude-fable-5-1\n",
   )
   .unwrap();
   let before = snapshot_tree(&home);
@@ -180,7 +180,7 @@ fn check_config_is_read_only_and_does_not_take_the_home_writer_fence() {
 
   fs::write(
     home.join("config.yaml"),
-    "backends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      model: claude-fable-5-1\n",
+    "backends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      billing: payg\n      model: claude-fable-5-1\n",
   )
   .unwrap();
   let before = snapshot_tree(&home);
@@ -289,7 +289,7 @@ fn the_local_work_guard_starts_on_a_home_without_a_runner_section() {
   fs::write(home.join("credentials.yaml"), "").unwrap();
   write_run_log_compaction_task(&home);
   // The live config's keys: no `remote_run:` section and no guard switch, so the guard runs on its default.
-  let backends = "backends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      model: claude-fable-5-1\n  calls:\n    new_session: claude-synthetic\n";
+  let backends = "backends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      billing: payg\n      model: claude-fable-5-1\n  calls:\n    new_session: claude-synthetic\n";
   fs::write(home.join("config.yaml"), backends).unwrap();
 
   let output = run_server(&home, &["--check-config"], true, &server_bin_dir);
@@ -304,27 +304,21 @@ const LIVE_BACKENDS: &str = r#"backends:
   pools:
   - id: auto
     label: Auto
-    rule: priority
     members: [claude-opus-5, devin-swe2-flash, claude-code-gemini-4-argon, codex-gpt-sol, claude-code-glm53-flash]
   - id: light
     label: Light
-    rule: rotate
     members: [claude-code-deepseek-flash, claude-haiku, claude-code-glm53-flash]
   - id: implement
     label: Implement
-    rule: rotate
     members: [claude-code-deepseek-flash, claude-code-glm53-flash, claude-haiku]
   - id: review
     label: Review
-    rule: rotate
     members: [claude-code-kimi-k3.1-pro, claude-code-glm53, claude-code-gemini-4-argon]
   - id: verify
     label: Verify
-    rule: rotate
     members: [claude-code-gemini-3.8-flash, claude-code-deepseek-flash, claude-code-glm53-flash]
   - id: cold-read
     label: Cold read
-    rule: rotate
     members: [claude-haiku, claude-code-gemini-3.8-flash, claude-code-deepseek-flash]
   calls:
     worker: implement
@@ -343,11 +337,11 @@ const LIVE_BACKENDS: &str = r#"backends:
     - {id: claude-code-gemini-4-argon, label: Gemini 4 Argon, type: cc-claude, model: gemini-4-argon, billing: payg}
     - {id: codex-gpt-sol, label: GPT Sol, type: codex, model: gpt-sol, billing: payg}
     - {id: claude-code-glm53-flash, label: GLM 5.3 Flash, type: cc-claude, model: glm-5.3-flash, billing: payg}
-    - {id: claude-code-deepseek-flash, label: DeepSeek Flash, type: cc-claude, model: deepseek-flash}
-    - {id: claude-haiku, label: Haiku, type: cc-claude, model: claude-haiku-5-5}
-    - {id: claude-code-kimi-k3.1-pro, label: Kimi K3.1 Pro, type: cc-claude, model: kimi-k3.1-pro}
-    - {id: claude-code-glm53, label: GLM 5.3, type: cc-claude, model: glm-5.3}
-    - {id: claude-code-gemini-3.8-flash, label: Gemini 3.8 Flash, type: cc-claude, model: gemini-3.8-flash}
+    - {id: claude-code-deepseek-flash, label: DeepSeek Flash, type: cc-claude, billing: payg, model: deepseek-flash}
+    - {id: claude-haiku, label: Haiku, type: cc-claude, billing: payg, model: claude-haiku-5-5}
+    - {id: claude-code-kimi-k3.1-pro, label: Kimi K3.1 Pro, type: cc-claude, billing: payg, model: kimi-k3.1-pro}
+    - {id: claude-code-glm53, label: GLM 5.3, type: cc-claude, billing: payg, model: glm-5.3}
+    - {id: claude-code-gemini-3.8-flash, label: Gemini 3.8 Flash, type: cc-claude, billing: payg, model: gemini-3.8-flash}
 "#;
 
 #[test]
@@ -418,8 +412,8 @@ fn a_mapping_pool_member_fails_check_config_through_the_ordinary_member_error() 
   fs::write(
     home.join("config.yaml"),
     "backends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      model: \
-     claude-fable-5-1\n      billing: subscription\n  pools:\n    - id: auto\n      label: Auto\n      rule: \
-     priority\n      members:\n      - {backend: claude-synthetic, billing: subscription}\n",
+     claude-fable-5-1\n      billing: subscription\n  pools:\n    - id: auto\n      label: Auto\n      \
+     members:\n      - {backend: claude-synthetic, billing: subscription}\n",
   )
   .unwrap();
 
@@ -441,11 +435,10 @@ fn a_mapping_pool_member_fails_check_config_through_the_ordinary_member_error() 
 const VISIBILITY_BACKENDS: &str = r#"backends:
   options:
     - {id: claude-synthetic, label: Synthetic, type: cc-claude, model: claude-fable-5-1, billing: subscription, visible: false}
-    - {id: codex-synthetic, label: Codex, type: codex, model: codex-synthetic}
+    - {id: codex-synthetic, label: Codex, type: codex, billing: payg, model: codex-synthetic}
   pools:
     - id: auto
       label: Auto
-      rule: priority
       visible: false
       members: [claude-synthetic]
   calls:
@@ -609,7 +602,7 @@ fn check_config_runs_through_a_release_link_and_takes_the_agent_path_entry_from_
   write_run_log_compaction_task(&home);
   fs::write(
     home.join("config.yaml"),
-    "backends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      model: claude-fable-5-1\n  calls:\n    new_session: claude-synthetic\n",
+    "backends:\n  options:\n    - id: claude-synthetic\n      label: Synthetic\n      type: cc-claude\n      billing: payg\n      model: claude-fable-5-1\n  calls:\n    new_session: claude-synthetic\n",
   )
   .unwrap();
   let releases = temporary.path().join("releases");

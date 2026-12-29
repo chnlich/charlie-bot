@@ -9,14 +9,14 @@
 use std::fs;
 use std::time::{Duration, Instant};
 
-use charliebot_core::config::{PoolBilling, PoolConfig, PoolMember, PoolRule};
+use charliebot_core::config::{PoolBilling, PoolConfig, PoolMember};
 use charliebot_core::event_types;
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType};
 use charliebot_store::run_records::{LAUNCH_TEXT_FILENAME, SNAPSHOT_FILENAME};
 use charliebot_tasks::session_anchors;
 use charliebot_tasks::test_support::recovery_support::{
-  BACKEND_ID, BACKEND_TYPE, FIXED_INSTRUCTIONS_BACKEND_TYPE, ROTATION_POOL_ID, Scripts, Stack,
+  BACKEND_ID, BACKEND_TYPE, DECLARED_POOL_ID, FIXED_INSTRUCTIONS_BACKEND_TYPE, Scripts, Stack,
   result_script,
 };
 use charliebot_web_reply::status::set_status;
@@ -230,8 +230,9 @@ async fn a_changed_own_goal_starts_a_fresh_conversation_on_a_backend_that_keeps_
   Ok(())
 }
 
-/// A manager on the pool `ROTATION_POOL_ID`, whose one member is the fixture's backend, after its first turn launched.
-/// Returns the stack, its scripted launches, the session id and the first turn's run id.
+/// A manager on the pool `DECLARED_POOL_ID`, whose one member is the fixture's backend, after its
+/// first turn launched. Returns the stack, its scripted launches, the session id and the first
+/// turn's run id.
 async fn pool_manager_after_first_turn(
   backend_type: &str,
 ) -> anyhow::Result<(Stack, Scripts, String, String)> {
@@ -245,7 +246,7 @@ async fn pool_manager_after_first_turn(
   .await?;
   stack.write_access_key()?;
   let manager = stack
-    .node_on("manager", None, TaskProfile::Manager, Some(manager_task()), ROTATION_POOL_ID)
+    .node_on("manager", None, TaskProfile::Manager, Some(manager_task()), DECLARED_POOL_ID)
     .await?;
   let (first_run, _) = run_turn(&stack, &manager.id, "start the work", &[]).await?;
   Ok((stack, scripts, manager.id, first_run))
@@ -280,7 +281,7 @@ async fn a_native_backend_now_a_pool_id_hands_its_previous_turn_to_the_fresh_con
 -> anyhow::Result<()> {
   let (stack, _scripts, manager_id, first_run) =
     pool_manager_after_first_turn(BACKEND_TYPE).await?;
-  hold_native_anchor(&stack, &manager_id, "held-hash", ROTATION_POOL_ID)?;
+  hold_native_anchor(&stack, &manager_id, "held-hash", DECLARED_POOL_ID)?;
   let (_, prompt) =
     run_turn(&stack, &manager_id, "continue the work", std::slice::from_ref(&first_run)).await?;
 
@@ -303,7 +304,7 @@ async fn a_user_switch_into_the_pool_keeps_the_plain_reset_note() -> anyhow::Res
     .store()
     .persist_and_broadcast(
       &manager_id,
-      json!({"type": event_types::BACKEND_SWITCHED, "from": "retired-member", "to": ROTATION_POOL_ID}),
+      json!({"type": event_types::BACKEND_SWITCHED, "from": "retired-member", "to": DECLARED_POOL_ID}),
     )
     .await?;
   hold_native_anchor(&stack, &manager_id, "held-hash", "retired-member")?;
@@ -335,10 +336,8 @@ async fn a_user_switch_to_the_same_conversation_on_another_credential_resumes_it
     option
   };
   let pool = PoolConfig {
-    fallback: Vec::new(),
     id: OWN_POOL.to_string(),
     label: "Own".to_string(),
-    rule: PoolRule::Priority,
     members: vec![PoolMember { backend: OWN.to_string() }],
     visible: true,
   };

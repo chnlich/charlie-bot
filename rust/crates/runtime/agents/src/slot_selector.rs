@@ -4,21 +4,21 @@
 //! expands each member into its slots. A slot is one option paired with one login of the option's provider, or the
 //! option alone when the option draws on no login. It then drops the slots the caller excludes, the logins whose
 //! credentials are absent, the buckets the [`QuotaLedger`] holds out, the logins short of the keyed token life, and the
-//! slots whose usage is spent. The rule of the pool picks one slot from the rest.
+//! slots whose usage is spent. It picks one slot from the rest.
 //!
-//! A priority pool takes subscription slots first, the healthy tier before the near-full one, then the login the weekly
-//! score ranks first across every member. Ordered pools rank only the first member in that tier.
-//! Pay-as-you-go slots follow in declared order when no subscription slot is
-//! selectable or when every subscription slot is in the overflow tier. A login whose run keeps on its overage past a
-//! rejection is a pay-as-you-go slot until the rejected window resets, in the process that recorded the rejection. A
-//! rotate pool walks its members from a position it keeps in memory.
+//! A pool takes subscription slots first, the healthy tier before the near-full one, then the login
+//! the weekly score ranks first across every member. Pay-as-you-go slots follow in declared order
+//! when no subscription slot is selectable or when every subscription slot is in the overflow tier.
+//! A login whose run keeps on its overage past a rejection is a pay-as-you-go slot until the
+//! rejected window resets, in the process that recorded the rejection. A backend id that names one
+//! option takes its best login: a subscription login before an overage one, then the best tier,
+//! then the weekly score.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use anyhow::anyhow;
 use charliebot_core::config::{
-  BackendOption, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember, PoolRule,
+  BackendOption, CharlieBotConfig, PoolBilling, PoolConfig, PoolMember,
 };
 use charliebot_core::event_types::QUOTA_REASON_QUOTA_ERROR;
 use charliebot_core::logging::AGENTS_LOG_TARGET;
@@ -163,24 +163,20 @@ pub struct Selection {
   pub skipped: Vec<Skip>,
 }
 
-/// One pool as the selection reads it: its id, its rule and its members in config order.
+/// One pool as the selection reads it: its id and its members in config order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelPool {
   pub id: String,
-  pub rule: PoolRule,
   pub members: Vec<PoolMember>,
-  primary_count: usize,
+  /// The id names one option, not a `backends.pools` entry: the selection ranks that option's own
+  /// logins.
+  single_model: bool,
 }
 
 impl ModelPool {
   /// The pool a `backends.pools` entry configures.
   pub fn from_config(pool: &PoolConfig) -> Self {
-    Self {
-      id: pool.id.clone(),
-      rule: pool.rule,
-      members: pool.all_members().cloned().collect(),
-      primary_count: pool.members.len(),
-    }
+    Self { id: pool.id.clone(), members: pool.members.clone(), single_model: false }
   }
 
   /// The member that names the option `backend_id`, when the pool lists it.
@@ -189,7 +185,8 @@ impl ModelPool {
   }
 }
 
-/// The candidate set for a backend id: its configured pool, or the one option it names as a one-member rotate pool.
+/// The candidate set for a backend id: its configured pool, or the one option it names as a
+/// one-member pool.
 pub fn selection_pool_for_id(cfg: &CharlieBotConfig, id: &str) -> anyhow::Result<ModelPool> {
   cfg.backends.check_backend_id(id).map_err(anyhow::Error::msg)?;
   if let Some(pool) = cfg.backends.pool(id) {
@@ -200,47 +197,23 @@ pub fn selection_pool_for_id(cfg: &CharlieBotConfig, id: &str) -> anyhow::Result
     .ok_or_else(|| anyhow!("backend '{id}' names no backends.options entry"))?;
   Ok(ModelPool {
     id: id.to_string(),
-    rule: PoolRule::Rotate,
-    primary_count: 1,
     members: vec![PoolMember { backend: option.id.clone() }],
+    single_model: true,
   })
 }
 
-/// The position of each rotate pool's walk, kept in process memory. A restart or a new CLI process starts every rotate
-/// pool at its first member.
-#[derive(Default)]
-pub struct RotationPositions {
-  positions: Mutex<HashMap<String, usize>>,
-}
-
-impl RotationPositions {
-  /// The position the rotate pool `pool_id` starts its next walk from.
-  pub fn position(&self, pool_id: &str) -> usize {
-    let positions = self.positions.lock().expect("rotation position mutex is not poisoned");
-    positions.get(pool_id).copied().unwrap_or(0)
-  }
-
-  fn set(&self, pool_id: &str, next: usize) {
-    let mut positions = self.positions.lock().expect("rotation position mutex is not poisoned");
-    positions.insert(pool_id.to_string(), next);
-  }
-}
-
 /// The selector over the process-wide owners: the config, the registry whose providers expand the slots, the quota
-/// ledger, the reservation table and the rotation positions.
+/// ledger and the reservation table.
 pub struct SlotSelector<'a> {
   cfg: &'a CharlieBotConfig,
   registry: Arc<RuntimeHooks>,
   ledger: Arc<QuotaLedger>,
   reservations: Arc<ReservationTable>,
-  positions: Arc<RotationPositions>,
 }
 
-/// One slot that passed every filter, with what its rule ranks it by.
+/// One slot that passed every filter, with what the selection ranks it by.
 struct Candidate {
   slot: Slot,
-  /// The option's place in the pool's member list.
-  member: usize,
   /// Whether the option is a subscription.
   subscription: bool,
   /// The billing the run would draw on, as [`Choice::billing`] states it.
@@ -253,12 +226,11 @@ struct Candidate {
   reading: Option<AccountUsageReading>,
 }
 
-/// One selection's pool, the slots that passed, the slots that did not, and the rotate position it starts from.
+/// One selection's pool, the slots that passed and the slots that did not.
 struct Plan {
   pool: ModelPool,
   candidates: Vec<Candidate>,
   skipped: Vec<Skip>,
-  start: usize,
 }
 
 impl<'a> SlotSelector<'a> {
@@ -268,9 +240,8 @@ impl<'a> SlotSelector<'a> {
     registry: Arc<RuntimeHooks>,
     ledger: Arc<QuotaLedger>,
     reservations: Arc<ReservationTable>,
-    positions: Arc<RotationPositions>,
   ) -> Self {
-    Self { cfg, registry, ledger, reservations, positions }
+    Self { cfg, registry, ledger, reservations }
   }
 
   /// The quota ledger this selector reads and writes.
@@ -350,15 +321,12 @@ impl<'a> SlotSelector<'a> {
     Ok(buckets)
   }
 
-  /// The slot a call on `backend_id` runs on, moving the rotate position past it. Under the selection lock, a selection
+  /// The slot a call on `backend_id` runs on. Under the selection lock, a selection
   /// with a pending-hold key writes that key's pending hold on the slot it takes, so the next selection reads it.
   pub fn select(&self, backend_id: &str, ctx: &SelectionContext) -> anyhow::Result<Selection> {
     let _selecting = self.reservations.lock_selection();
     let plan = self.plan(backend_id, ctx)?;
-    let (picked, next) = choose(&plan, ctx);
-    if let Some(next) = next {
-      self.positions.set(&plan.pool.id, next);
-    }
+    let picked = choose(&plan, ctx);
     if let (Some(index), Some(key)) = (picked, ctx.pending_hold_key.as_deref()) {
       self.hold_pending(&plan.candidates[index].slot, key, ctx.now)?;
     }
@@ -383,10 +351,10 @@ impl<'a> SlotSelector<'a> {
     Ok(())
   }
 
-  /// The slot the next call on `backend_id` would run on, without moving any position.
+  /// The slot the next call on `backend_id` would run on, without writing a pending hold.
   pub fn peek(&self, backend_id: &str, ctx: &SelectionContext) -> anyhow::Result<Selection> {
     let plan = self.plan(backend_id, ctx)?;
-    let (picked, _) = choose(&plan, ctx);
+    let picked = choose(&plan, ctx);
     Ok(self.selection(&plan, picked))
   }
 
@@ -416,12 +384,11 @@ impl<'a> SlotSelector<'a> {
       .members
       .iter()
       .map(|member| {
-        let label = match (plan.pool.rule, self.billing(&member.backend)) {
-          (PoolRule::Priority | PoolRule::Ordered, Some(billing)) => {
-            format!(" ({})", billing_label(billing))
-          }
-          (PoolRule::Priority | PoolRule::Ordered, None) | (PoolRule::Rotate, _) => String::new(),
-        };
+        // A single model is no pool member, so its line names no billing.
+        let label = self
+          .billing(&member.backend)
+          .filter(|_| !plan.pool.single_model)
+          .map_or_else(String::new, |billing| format!(" ({})", billing_label(billing)));
         let state = member_state(&plan.skipped, &member.backend)
           .unwrap_or_else(|| "not selectable".to_string());
         format!("- {}{label}: {state}", member.backend)
@@ -643,11 +610,7 @@ impl<'a> SlotSelector<'a> {
       .transpose()?;
     let mut candidates = Vec::new();
     let mut skipped = Vec::new();
-    let indexed_members = pool.members.iter().enumerate();
-    for (member, pool_member) in indexed_members {
-      if member == pool.primary_count && !candidates.is_empty() {
-        break;
-      }
+    for pool_member in &pool.members {
       let option = self.option(&pool_member.backend)?;
       if ctx.same_option.as_ref().is_some_and(|same| same != &option.id) {
         continue;
@@ -675,17 +638,13 @@ impl<'a> SlotSelector<'a> {
         }
       };
       for slot in slots {
-        match self.screen(member, option, slot, ctx)? {
+        match self.screen(option, slot, ctx)? {
           Ok(candidate) => candidates.push(candidate),
           Err(skip) => skipped.push(skip),
         }
       }
     }
-    let start = match pool.rule {
-      PoolRule::Rotate => self.positions.position(&pool.id),
-      PoolRule::Priority | PoolRule::Ordered => 0,
-    };
-    Ok(Plan { pool, candidates, skipped, start })
+    Ok(Plan { pool, candidates, skipped })
   }
 
   /// The slots of an option: one per login its provider lists, or the option alone when it lists none.
@@ -726,7 +685,6 @@ impl<'a> SlotSelector<'a> {
   /// Keep the slot when every filter passes, or name the reason it is left out.
   fn screen(
     &self,
-    member: usize,
     option: &BackendOption,
     slot: Slot,
     ctx: &SelectionContext,
@@ -786,7 +744,6 @@ impl<'a> SlotSelector<'a> {
     if let Some(resets_at) = overage {
       return Ok(Ok(Candidate {
         slot,
-        member,
         subscription: false,
         billing: Some(PoolBilling::Payg),
         tier: Tier::Overflow,
@@ -821,32 +778,21 @@ impl<'a> SlotSelector<'a> {
       reserved,
       reading,
       slot,
-      member,
     }))
   }
 }
 
-/// The candidate a pool's rule takes, with the rotate position it moves to. `None` when no candidate is selectable.
-fn choose(plan: &Plan, ctx: &SelectionContext) -> (Option<usize>, Option<usize>) {
-  match plan.pool.rule {
-    PoolRule::Priority | PoolRule::Ordered => (choose_by_tier(plan, ctx), None),
-    PoolRule::Rotate => {
-      let count = plan.pool.primary_count;
-      if plan.candidates.first().is_some_and(|candidate| candidate.member >= count) {
-        let picked = choose_rotate(&plan.candidates, plan.pool.members.len(), count, ctx);
-        return (picked.map(|(index, _)| index), None);
-      }
-      match choose_rotate(&plan.candidates, count, plan.start, ctx) {
-        Some((index, member)) => (Some(index), Some((member + 1) % count)),
-        None => (None, None),
-      }
-    }
+/// The candidate the selection takes. `None` when no candidate is selectable.
+fn choose(plan: &Plan, ctx: &SelectionContext) -> Option<usize> {
+  if plan.pool.single_model {
+    choose_single(&plan.candidates, ctx)
+  } else {
+    choose_by_tier(&plan.candidates, ctx)
   }
 }
 
-/// Candidates follow member order. Pay-as-you-go precedes overflow for both billing rules.
-fn choose_by_tier(plan: &Plan, ctx: &SelectionContext) -> Option<usize> {
-  let candidates = &plan.candidates;
+/// A pool's pick. Candidates follow member order. Pay-as-you-go precedes overflow.
+fn choose_by_tier(candidates: &[Candidate], ctx: &SelectionContext) -> Option<usize> {
   let payg = candidates.iter().position(|candidate| !candidate.subscription);
   let subscriptions = candidates
     .iter()
@@ -859,51 +805,24 @@ fn choose_by_tier(plan: &Plan, ctx: &SelectionContext) -> Option<usize> {
   if tier == Tier::Overflow && payg.is_some() {
     return payg;
   }
-  let mut in_tier = subscriptions
+  let in_tier = subscriptions
     .iter()
     .filter(|(_, candidate)| candidate.tier == tier)
     .map(|(index, _)| *index)
     .collect::<Vec<_>>();
-  if plan.pool.rule == PoolRule::Ordered {
-    let first = candidates[in_tier[0]].member;
-    in_tier.retain(|&index| candidates[index].member == first);
-  }
   pick_login(candidates, &in_tier, ctx)
 }
 
-/// A rotate pool's pick: the first member from `start` with a selectable slot, its best login in its best tier. The
-/// result names the candidate and the member it belongs to.
-fn choose_rotate(
-  candidates: &[Candidate],
-  count: usize,
-  start: usize,
-  ctx: &SelectionContext,
-) -> Option<(usize, usize)> {
-  if count == 0 {
-    return None;
+/// A single model's pick: its best login in its best tier. Its option needs no billing.
+fn choose_single(candidates: &[Candidate], ctx: &SelectionContext) -> Option<usize> {
+  let mut logins = (0..candidates.len()).collect::<Vec<_>>();
+  // An overage login bills as pay-as-you-go, so a subscription login always takes precedence.
+  if logins.iter().any(|&index| candidates[index].subscription) {
+    logins.retain(|&index| candidates[index].subscription);
   }
-  let rotation = (0..count).map(|offset| (start + offset) % count);
-  for member in rotation {
-    let mut logins = candidates
-      .iter()
-      .enumerate()
-      .filter(|(_, candidate)| candidate.member == member)
-      .map(|(index, _)| index)
-      .collect::<Vec<_>>();
-    // An overage login bills as pay-as-you-go, so a subscription login of the same member always takes precedence.
-    if logins.iter().any(|&index| candidates[index].subscription) {
-      logins.retain(|&index| candidates[index].subscription);
-    }
-    let Some(tier) = logins.iter().map(|&index| candidates[index].tier).min() else {
-      continue;
-    };
-    let in_tier =
-      logins.into_iter().filter(|&index| candidates[index].tier == tier).collect::<Vec<_>>();
-    if let Some(index) = pick_login(candidates, &in_tier, ctx) {
-      return Some((index, member));
-    }
-  }
-  None
+  let tier = logins.iter().map(|&index| candidates[index].tier).min()?;
+  logins.retain(|&index| candidates[index].tier == tier);
+  pick_login(candidates, &logins, ctx)
 }
 
 /// The login a same-option ranking picks among `logins`, by [`rank`] over their weekly scores.

@@ -50,13 +50,13 @@ fn script_spec(section: &str) -> String {
 /// through `worker`: `blind`, a member that cannot read images, or `reader`.
 fn configure_reader(sandbox: &Sandbox, port: u16, worker: &str) {
   let mut extra = String::from(
-    "backends:\n  pools:\n    - {id: reader-pool, label: Reader, rule: rotate, members: [reader]}\n  calls:\n",
+    "backends:\n  pools:\n    - {id: reader-pool, label: Reader, members: [reader]}\n  calls:\n",
   );
   extra += &format!("    worker: {worker}\n");
   for call in ["improve", "verify", "review", "cold_read", "probe", "autoname", "triage"] {
     extra += &format!("    {call}: reader-pool\n");
   }
-  extra += "  options:\n    - {id: reader, label: reader, type: cc-claude, model: reader-test}\n    - {id: blind, \
+  extra += "  options:\n    - {id: reader, label: reader, type: cc-claude, billing: payg, model: reader-test}\n    - {id: blind, \
             label: blind, type: charlie-code, model: blind-test}\n";
   sandbox.configure(port, &extra);
 }

@@ -38,12 +38,14 @@ pub const IS_API_ERROR_MESSAGE: &str = "is_api_error_message";
 pub const TOOL_INPUT_FILE_PATH: &str = "file_path";
 /// The `input` key of a `NotebookEdit` call: the path of the notebook it edits, where a file tool names `file_path`.
 pub const TOOL_INPUT_NOTEBOOK_PATH: &str = "notebook_path";
-/// The tool name of a shell call in the events log that the Claude Code, Codex and charlie_code backends write.
-/// Devin's events carry `exec` for the same call. Hook matchers, tool-input readers and the store's tool rows name the
-/// shell tool through it.
+/// The tool name of a shell call in the events log that the Claude Code, Codex and charlie_code backends write. Devin's
+/// events carry `exec` and Antigravity's `run_command` for the same call. Hook matchers, tool-input readers and the
+/// store's tool rows name the shell tool through it.
 pub const SHELL_TOOL: &str = "Bash";
 /// The Devin tool that runs a shell command. Its hook events carry no `cwd`, so the hook reads the project directory.
 pub const DEVIN_SHELL_TOOL: &str = "exec";
+/// The Antigravity tool that runs a shell command.
+pub const ANTIGRAVITY_SHELL_TOOL: &str = "run_command";
 /// The Devin tool that writes a whole file. Its `tool_input` names the file through `TOOL_INPUT_FILE_PATH`.
 pub const DEVIN_WRITE_TOOL: &str = "write";
 /// The Devin tool that replaces a string in a file. Its `tool_input` names the file through `TOOL_INPUT_FILE_PATH`.

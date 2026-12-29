@@ -27,9 +27,6 @@ pub const SECRET_MASK_COMMAND: &str = "charliebot secret-mask";
 /// `SECRET_MASK_COMMAND` answering in the shape Devin reads.
 pub const DEVIN_SECRET_MASK_COMMAND: &str = "charliebot secret-mask --devin";
 
-/// The agy tool that runs a shell command.
-const AGY_RUN_COMMAND: &str = "run_command";
-
 /// The answer to one hook event, as JSON for the hook's stdout. `None` lets the event pass without an answer.
 ///
 /// `session_cgroup_set` says whether the launch set `CHARLIEBOT_SESSION_CGROUP`. Only the agy answer reads it: the agy
@@ -52,13 +49,15 @@ pub fn answer(event: &Value, session_cgroup_set: bool) -> Result<Option<Value>, 
 /// unchanged.
 fn agy_answer(tool_call: &Value, session_cgroup_set: bool) -> Result<Value, String> {
   let unchanged = json!({"decision": "allow"});
-  if !session_cgroup_set || tool_call.get("name").and_then(Value::as_str) != Some(AGY_RUN_COMMAND) {
+  if !session_cgroup_set
+    || tool_call.get("name").and_then(Value::as_str) != Some(event_types::ANTIGRAVITY_SHELL_TOOL)
+  {
     return Ok(unchanged);
   }
-  let command = tool_call
-    .pointer("/args/CommandLine")
-    .and_then(Value::as_str)
-    .ok_or_else(|| format!("{AGY_RUN_COMMAND} carries no string CommandLine"))?;
+  let command =
+    tool_call.pointer("/args/CommandLine").and_then(Value::as_str).ok_or_else(|| {
+      format!("{} carries no string CommandLine", event_types::ANTIGRAVITY_SHELL_TOOL)
+    })?;
   Ok(json!({"decision": "allow", "overwrite": {"CommandLine": call_command(command)}}))
 }
 
@@ -174,13 +173,19 @@ mod tests {
 
   #[test]
   fn the_agy_answer_is_a_no_op_without_the_session_cgroup() {
-    let event = json!({"toolCall": {"name": "run_command", "args": {"CommandLine": "sleep 20"}}});
+    let event = json!({"toolCall": {
+      "name": event_types::ANTIGRAVITY_SHELL_TOOL,
+      "args": {"CommandLine": "sleep 20"}
+    }});
     assert_eq!(answer(&event, false).unwrap(), Some(json!({"decision": "allow"})));
   }
 
   #[test]
   fn the_agy_answer_rewrites_the_command_line_with_the_session_cgroup() {
-    let event = json!({"toolCall": {"name": "run_command", "args": {"CommandLine": "sleep 20"}}});
+    let event = json!({"toolCall": {
+      "name": event_types::ANTIGRAVITY_SHELL_TOOL,
+      "args": {"CommandLine": "sleep 20"}
+    }});
     let answer = answer(&event, true).unwrap().unwrap();
     assert_eq!(answer["decision"], json!("allow"));
     assert_eq!(answer["overwrite"]["CommandLine"], json!(call_command("sleep 20")));
@@ -194,7 +199,7 @@ mod tests {
 
   #[test]
   fn an_agy_run_command_without_a_command_line_is_an_error() {
-    let event = json!({"toolCall": {"name": "run_command", "args": {}}});
+    let event = json!({"toolCall": {"name": event_types::ANTIGRAVITY_SHELL_TOOL, "args": {}}});
     assert!(answer(&event, true).is_err());
   }
 

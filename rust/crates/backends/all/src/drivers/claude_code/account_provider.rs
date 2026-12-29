@@ -23,7 +23,9 @@ use futures_util::future::BoxFuture;
 use crate::drivers::claude_code::claude_accounts::{self, ClaudeAccountState};
 use crate::drivers::claude_code::claude_metadata;
 use crate::drivers::claude_code::login_dirs::ClaudeHost;
-use crate::drivers::claude_code::login_windows::{account_bucket, login_windows};
+use crate::drivers::claude_code::login_windows::{
+  account_bucket, login_windows, states_no_five_hour_limit,
+};
 use crate::drivers::claude_code::usage_quota::QuotaAccounts;
 use crate::drivers::claude_code::{login_dirs, options};
 
@@ -162,6 +164,10 @@ impl AccountProvider for ClaudeAccounts {
   /// The login's five-hour window takes the herd reservation.
   fn reserves_five_hour_headroom(&self) -> bool {
     true
+  }
+
+  fn states_no_five_hour_limit(&self, label: &str) -> bool {
+    states_no_five_hour_limit(&self.state, label)
   }
 
   fn account_env(&self, cfg: &CharlieBotConfig, label: &str) -> anyhow::Result<Env> {

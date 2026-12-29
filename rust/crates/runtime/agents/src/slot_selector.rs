@@ -755,7 +755,12 @@ impl<'a> SlotSelector<'a> {
     }
     let reserved = match (&provider, buckets.first()) {
       (Some(provider), Some(bucket))
-        if !ctx.ignore_reservations && provider.reserves_five_hour_headroom() =>
+        if !ctx.ignore_reservations
+          && provider.reserves_five_hour_headroom()
+          && !slot
+            .account_label
+            .as_deref()
+            .is_some_and(|label| provider.states_no_five_hour_limit(label)) =>
       {
         self.reservations.reserved_headroom_excluding(bucket, ctx.pending_hold_key.as_deref(), now)
       }

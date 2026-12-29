@@ -14,7 +14,8 @@ use serde_json::{Map, Value, json};
 use time::OffsetDateTime;
 
 /// 1% of a login's 7-day limit is worth about this many percent of its 5-hour limit. A login's quota left is the smaller
-/// of its 5-hour remainder and this many times its 7-day remainder.
+/// of its 5-hour remainder and this many times its 7-day remainder. A login without a 5-hour limit has no such
+/// conversion: its quota left is its 7-day remainder.
 pub(crate) const FIVE_HOUR_PER_SEVEN_DAY: f64 = 9.0;
 
 /// The quota line: the overall percent left (`None` when no Claude login has a reading), the earliest reset that adds
@@ -66,10 +67,11 @@ pub(crate) fn emitted(providers: &Map<String, Value>, now: UtcDateTime) -> anyho
   Ok(read(providers, now)?.map_or(Value::Null, |quota| quota.to_json()))
 }
 
-/// A login's account-wide 5-hour and 7-day readings, with the reset of each.
+/// A login's account-wide 5-hour and 7-day readings, with the reset of each. `five_used` and `five_reset` are `None`
+/// for a login without a 5-hour limit.
 struct Login<'a> {
   name: &'a str,
-  five_used: f64,
+  five_used: Option<f64>,
   five_reset: Option<i64>,
   seven_used: f64,
   seven_reset: Option<i64>,
@@ -138,25 +140,24 @@ pub(crate) fn read(
   Ok(Some(Quota { percent: Some(percent), next, unread }))
 }
 
-/// One login's readings, or `None` when its account-wide 5-hour or 7-day window has no number (the login is unread).
+/// One login's readings, or `None` when the login is unread: no account-wide 7-day number, or an account-wide 5-hour
+/// window listed without one. An entry that lists no account-wide 5-hour window states that the login has no such limit.
 fn login<'a>(name: &'a str, data: &Map<String, Value>) -> anyhow::Result<Option<Login<'a>>> {
   let windows = data.get(PANEL_WINDOWS).and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
-  let (Some(five), Some(seven)) = (
-    account_window(windows, FIVE_HOUR_WINDOW_MINUTES as i64),
-    account_window(windows, WEEKLY_WINDOW_MINUTES),
-  ) else {
+  let Some(seven) = account_window(windows, WEEKLY_WINDOW_MINUTES) else {
     return Ok(None);
   };
-  let (Some(five_used), Some(seven_used)) = (used(five), used(seven)) else {
+  let Some(seven_used) = used(seven) else {
     return Ok(None);
   };
-  Ok(Some(Login {
-    name,
-    five_used,
-    five_reset: reset(five)?,
-    seven_used,
-    seven_reset: reset(seven)?,
-  }))
+  let (five_used, five_reset) = match account_window(windows, FIVE_HOUR_WINDOW_MINUTES as i64) {
+    Some(five) => match used(five) {
+      Some(five_used) => (Some(five_used), reset(five)?),
+      None => return Ok(None),
+    },
+    None => (None, None),
+  };
+  Ok(Some(Login { name, five_used, five_reset, seven_used, seven_reset: reset(seven)? }))
 }
 
 /// The first window of the given length that has no scope label, so it is account-wide.
@@ -192,9 +193,14 @@ fn is_expired(window: &Value) -> bool {
   window.get(PANEL_EXPIRED) == Some(&Value::Bool(true))
 }
 
-/// The quota left of a login: the smaller of its 5-hour remainder and its 7-day remainder in 5-hour units.
-fn left(five_used: f64, seven_used: f64) -> f64 {
-  (100.0 - five_used).min(FIVE_HOUR_PER_SEVEN_DAY * (100.0 - seven_used)).max(0.0)
+/// The quota left of a login: the smaller of its 5-hour remainder and its 7-day remainder in 5-hour units. Without a
+/// 5-hour limit it is the 7-day remainder.
+fn left(five_used: Option<f64>, seven_used: f64) -> f64 {
+  match five_used {
+    Some(five_used) => (100.0 - five_used).min(FIVE_HOUR_PER_SEVEN_DAY * (100.0 - seven_used)),
+    None => 100.0 - seven_used,
+  }
+  .max(0.0)
 }
 
 /// The resets of a login that restore quota, one event per moment. At a moment, a window whose reset lies at or
@@ -209,8 +215,11 @@ fn reset_events<'a>(login: &Login<'a>, left_now: f64, now_ms: i64) -> Vec<Event<
   moments
     .into_iter()
     .filter_map(|at_ms| {
-      let five_used =
-        if login.five_reset.is_some_and(|reset| reset <= at_ms) { 0.0 } else { login.five_used };
+      let five_used = if login.five_reset.is_some_and(|reset| reset <= at_ms) {
+        Some(0.0)
+      } else {
+        login.five_used
+      };
       let seven_used =
         if login.seven_reset.is_some_and(|reset| reset <= at_ms) { 0.0 } else { login.seven_used };
       (left(five_used, seven_used) > left_now).then_some(Event { at_ms, who: login.name })
@@ -314,12 +323,12 @@ mod tests {
     // it holds now, so it is no event. At the 7-day reset the 5-hour window is unused already: 100 left.
     let login = Login {
       name: "north",
-      five_used: 50.0,
+      five_used: Some(50.0),
       five_reset: Some(millis_of(IN_30_MIN)),
       seven_used: 95.0,
       seven_reset: Some(millis_of(IN_3_DAYS)),
     };
-    let events = reset_events(&login, left(50.0, 95.0), millis_of(NOW));
+    let events = reset_events(&login, left(Some(50.0), 95.0), millis_of(NOW));
     assert_eq!(
       events.iter().map(|event| (event.at_ms, event.who)).collect::<Vec<_>>(),
       vec![(millis_of(IN_3_DAYS), "north")]

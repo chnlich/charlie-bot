@@ -46,7 +46,9 @@ use super::claude_accounts::{self, ClaudeAccountState};
 use super::claude_pool;
 use super::login_dirs::{CREDENTIALS_FILE, ClaudeHost};
 use super::token_renewal::{CliRenewal, Renewal};
-use crate::drivers::claude_code::login_windows::{account_bucket, login_windows};
+use crate::drivers::claude_code::login_windows::{
+  account_bucket, login_windows, response_states_no_five_hour_limit, states_no_five_hour_limit,
+};
 use crate::drivers::claude_code::usage_outage::UsageOutage;
 use crate::shared::quota::{PanelAccount, QuotaRound};
 use charliebot_agents::hold_release;
@@ -546,10 +548,12 @@ impl QuotaRound for ClaudeQuotaAccount {
     {
       entry.insert(PANEL_LOGIN_REQUIRED.to_string(), Value::String(login_dir));
     }
-    let reserved = self
-      .state
-      .reservations()
-      .map_or(0, |table| table.reserved_count(&account_bucket(&self.label, ALL_MODELS), now));
+    let reserved = match self.state.reservations() {
+      Some(table) if !states_no_five_hour_limit(&self.state, &self.label) => {
+        table.reserved_count(&account_bucket(&self.label, ALL_MODELS), now)
+      }
+      _ => 0,
+    };
     if reserved > 0 {
       // Each run that holds headroom reserves 5% of the login's five-hour window.
       entry.insert(PANEL_RESERVED_PCT.to_string(), json!(reserved * 5));
@@ -787,6 +791,10 @@ pub fn transform_response(
   let raw = raw.as_object().context("the usage response is not a JSON object")?;
   let mut windows = Vec::new();
   for (camel, snake, window_minutes) in CLAUDE_WINDOW_FIELDS {
+    if window_minutes == FIVE_HOUR_WINDOW_MINUTES as i64 && response_states_no_five_hour_limit(raw)
+    {
+      continue;
+    }
     windows.push(plan_window(raw, camel, snake, window_minutes)?);
   }
   windows.extend(scoped_windows(raw, account, quota)?);

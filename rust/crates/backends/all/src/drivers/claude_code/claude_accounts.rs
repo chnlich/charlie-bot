@@ -71,6 +71,8 @@ struct PanelReading {
 #[derive(Default)]
 struct Readings {
   event: HashMap<String, RateLimitReading>,
+  // Partial events can omit a limit that an earlier event established after the panel sample.
+  live_five_hour: HashMap<String, (UtcDateTime, QuotaWindowReading)>,
   panel: HashMap<String, PanelReading>,
   login_notified: HashSet<String>,
 }
@@ -300,12 +302,16 @@ pub fn observe_rate_limit(
   }
   let utilization = values.into_iter().reduce(f64::max).unwrap_or(1.0);
   let reading = RateLimitReading { at: moment, utilization, five_hour, windows };
-  state
-    .readings
-    .lock()
-    .expect("Claude account state is not poisoned")
-    .event
-    .insert(label.to_string(), reading.clone());
+  let mut readings = state.readings.lock().expect("Claude account state is not poisoned");
+  if let Some(window) = reading.windows.iter().find(|window| {
+    window.scope == ALL_MODELS
+      && window.window_minutes.map(u64::from) == Some(FIVE_HOUR_WINDOW_MINUTES)
+      && window.resets_at.is_none_or(|reset| reset > moment)
+  }) {
+    readings.live_five_hour.insert(label.to_string(), (moment, window.clone()));
+  }
+  readings.event.insert(label.to_string(), reading.clone());
+  drop(readings);
   state.changed.notify_one();
   Some(reading)
 }
@@ -367,6 +373,16 @@ pub fn observations(state: &ClaudeAccountState, label: &str) -> Option<(UtcDateT
   let readings = state.readings.lock().expect("Claude account state is not poisoned");
   let panel = readings.panel.get(label)?;
   Some((panel.at, panel.windows.clone()))
+}
+
+pub(super) fn five_hour_since_panel(
+  state: &ClaudeAccountState,
+  label: &str,
+  sampled_at: UtcDateTime,
+) -> Option<QuotaWindowReading> {
+  let readings = state.readings.lock().expect("Claude account state is not poisoned");
+  let (at, window) = readings.live_five_hour.get(label)?;
+  (*at > sampled_at).then(|| window.clone())
 }
 
 /// The newest rate-limit event observed for `label`, if any.

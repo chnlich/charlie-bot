@@ -8,6 +8,8 @@ use time::format_description::well_known::Rfc3339;
 
 use super::*;
 use crate::drivers::claude_code::test_support;
+use charliebot_agents::slot_scoring::Tier;
+use charliebot_agents::slot_selector::SelectionContext;
 
 #[test]
 fn backoff_starts_at_sixty_seconds_doubles_and_caps_at_thirty_minutes() {
@@ -448,4 +450,118 @@ fn retry_after_reads_delta_seconds_and_an_rfc_2822_date() {
   assert_eq!(retry_after(Some("Fri, 04 Dec 2026 09:00:00 GMT"), now), Some(Duration::ZERO));
   assert_eq!(retry_after(Some("soon"), now), None);
   assert_eq!(retry_after(None, now), None);
+}
+
+/// The usage response of an account without a five-hour limit: no five-hour field and no `session` entry in `limits`.
+fn no_five_hour_limit_response() -> Value {
+  json!({
+    "five_hour": null,
+    "seven_day": {"utilization": 58.0, "resets_at": "2027-01-04T00:48:00+00:00"},
+    "limits": [
+      {"kind": "weekly_all", "group": "weekly", "percent": 58, "resets_at": "2027-01-04T00:48:00+00:00", "scope": null},
+      {"kind": "weekly_scoped", "group": "weekly", "percent": 0, "resets_at": "2027-01-04T00:48:00+00:00",
+       "scope": {"model": {"display_name": "Fable"}}},
+    ],
+  })
+}
+
+/// The account-wide five-hour window the panel stores for `raw`, when it stores one.
+fn stored_five_hour(raw: &Value) -> Option<Value> {
+  let usage = transform_response(raw, "main", &QuotaState::default()).unwrap();
+  usage[PANEL_WINDOWS]
+    .as_array()
+    .unwrap()
+    .iter()
+    .find(|window| window[PANEL_WINDOW_MINUTES] == 300 && window.get(PANEL_SCOPE_LABEL).is_none())
+    .cloned()
+}
+
+#[test]
+fn only_a_response_that_states_no_five_hour_limit_stores_no_five_hour_window() {
+  let without = no_five_hour_limit_response();
+  assert_eq!(stored_five_hour(&without), None);
+  let mut absent_field = without.clone();
+  absent_field.as_object_mut().unwrap().remove("five_hour");
+  assert_eq!(stored_five_hour(&absent_field), None);
+
+  let session = json!({"kind": "session", "group": "session", "percent": 0, "scope": null});
+  let mut idle = without.clone();
+  idle["limits"].as_array_mut().unwrap().push(session);
+  assert_eq!(stored_five_hour(&idle).unwrap()[PANEL_UTILIZATION], Value::Null);
+  idle["five_hour"] = json!({"utilization": 0, "resets_at": null});
+  assert_eq!(stored_five_hour(&idle).unwrap()[PANEL_UTILIZATION], json!(0.0));
+
+  let mut no_list = without;
+  no_list.as_object_mut().unwrap().remove("limits");
+  assert_eq!(stored_five_hour(&no_list).unwrap()[PANEL_UTILIZATION], Value::Null);
+}
+
+#[test]
+fn a_login_without_a_five_hour_limit_takes_no_reservation_until_an_event_states_a_five_hour_window()
+{
+  let root = tempfile::tempdir().unwrap();
+  let dir = root.path().join("north");
+  fs::create_dir_all(&dir).unwrap();
+  fs::write(dir.join(CREDENTIALS_FILE), r#"{"claudeAiOauth":{"accessToken":"synthetic"}}"#)
+    .unwrap();
+  let fixture = test_support::pool_fixture(
+    &root.path().join("home"),
+    &test_support::claude_config(&[("north", &dir)]),
+  )
+  .unwrap();
+  let account = ClaudeQuotaAccount::new(
+    "north",
+    dir.join(CREDENTIALS_FILE),
+    Arc::clone(&fixture.state),
+    Arc::new(QuotaLedger::open(root.path())),
+    Arc::new(test_support::quota_http()),
+  );
+  let mut entry =
+    transform_response(&no_five_hour_limit_response(), "north", &QuotaState::default()).unwrap();
+  entry.insert(PANEL_FETCHED_AT.to_string(), json!("2026-12-29T23:00:00+00:00"));
+  account.restore(&entry).unwrap();
+  let now = UtcDateTime::parse("2026-12-29T23:00:04+00:00").unwrap();
+  // Twenty runs hold the whole of a five-hour window.
+  let bucket = account_bucket("north", ALL_MODELS);
+  let _holds: Vec<_> = (0..20)
+    .map(|run| {
+      let key = format!("run-{run}");
+      fixture.pool.reservations().reserve_promoting(&bucket, &key, false, None, now)
+    })
+    .collect();
+  let option = fixture.cfg.backends.options[0].id.clone();
+  let tier = || {
+    let selector = fixture.pool.selector(&fixture.cfg);
+    selector.peek(&option, &SelectionContext::new(now)).unwrap().choice.unwrap().tier
+  };
+  let reserved = || {
+    let mut emitted = entry.clone();
+    account.annotate(&mut emitted, now).unwrap();
+    emitted.get(PANEL_RESERVED_PCT).cloned()
+  };
+
+  assert_eq!(tier(), Tier::Healthy);
+  assert_eq!(reserved(), None);
+
+  claude_accounts::observe_rate_limit(
+    &fixture.state,
+    "north",
+    &json!({"unifiedWindows": {"five_hour": {"utilization": 0.10}}}),
+    Some(UtcDateTime::parse("2026-12-29T23:00:01+00:00").unwrap()),
+  );
+  assert_eq!(tier(), Tier::Overflow);
+  assert_eq!(reserved(), Some(json!(100)));
+
+  claude_accounts::observe_rate_limit(
+    &fixture.state,
+    "north",
+    &json!({"unifiedWindows": {"seven_day": {"utilization": 0.58}}}),
+    Some(UtcDateTime::parse("2026-12-29T23:00:02+00:00").unwrap()),
+  );
+  assert_eq!(tier(), Tier::Overflow);
+  assert_eq!(reserved(), Some(json!(100)));
+
+  entry.insert(PANEL_FETCHED_AT.to_string(), json!("2026-12-29T23:00:03+00:00"));
+  account.restore(&entry).unwrap();
+  assert_eq!(tier(), Tier::Healthy);
 }

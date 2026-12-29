@@ -72,7 +72,7 @@ fn render(
   }
   let quota = quota_line::read(providers, now).map_err(|error| format!("{error:#}"))?;
   Ok(Some(InitialStrip {
-    summary: summary_row(providers, quota.as_ref())?,
+    summary: summary_row(providers, quota.as_ref(), now)?,
     payload: payload_json(providers, quota.as_ref())?,
   }))
 }
@@ -144,7 +144,12 @@ struct Segment<'a> {
 }
 
 /// The summary row: one segment per provider, tightest reading first (`_buildSummaryRow`).
-fn summary_row(providers: &Map<String, Value>, quota: Option<&Quota>) -> Result<String, String> {
+fn summary_row(
+  providers: &Map<String, Value>,
+  quota: Option<&Quota>,
+  now: UtcDateTime,
+) -> Result<String, String> {
+  let now_ms = (now.into_inner().unix_timestamp_nanos() / 1_000_000) as i64;
   let mut html = String::from(r#"<div class="flex items-center gap-1.5" data-field="summary">"#);
   for (index, segment) in summary_segments(providers, quota)?.iter().enumerate() {
     if index > 0 {
@@ -156,7 +161,7 @@ fn summary_row(providers: &Map<String, Value>, quota: Option<&Quota>) -> Result<
     ));
     html.push_str(&provider_pill(segment.data)?);
     match &segment.body {
-      Body::Quota(quota) => quota_html(&mut html, quota)?,
+      Body::Quota(quota) => quota_html(&mut html, quota, now_ms)?,
       Body::Pool(pool) => pool_html(&mut html, pool)?,
       Body::Account { reading, count } => {
         let name = text(segment.data, "account").unwrap_or(segment.key.as_str());
@@ -339,11 +344,13 @@ fn pool_html(html: &mut String, pool: &Pool<'_>) -> Result<(), String> {
   Ok(())
 }
 
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
 /// `_appendQuotaBar`: the Claude logins' overall quota left as one bar, or "no data" when no login is readable. The fill
 /// runs from the left to the quota left, and the earliest reset's clock time stands at the right end. The statement
 /// carries the full reading for the hover text and the accessible name.
-fn quota_html(html: &mut String, quota: &Quota) -> Result<(), String> {
-  let statement = quota_statement(quota)?;
+fn quota_html(html: &mut String, quota: &Quota, now_ms: i64) -> Result<(), String> {
+  let statement = quota_statement(quota, now_ms)?;
   let statement = escape(&statement, EscapeContext::QuotedAttribute);
   let Some(percent) = quota.percent else {
     html.push_str(&format!(
@@ -358,9 +365,9 @@ fn quota_html(html: &mut String, quota: &Quota) -> Result<(), String> {
   html.push_str(&format!(
     r#"<span class="quota-fill quota-{tone}" style="width:{percent}%"></span>"#
   ));
-  html.push_str(&format!(r#"<span class="quota-pct">{percent}%</span>"#));
+  html.push_str(&format!(r#"<span class="quota-pct">{percent}% left</span>"#));
   if let Some(next) = &quota.next {
-    html.push_str(&format!(r#"<span class="quota-at">{}</span>"#, clock_text(next.at_ms)?));
+    html.push_str(&format!(r#"<span class="quota-at">{}</span>"#, clock_text(next.at_ms, now_ms)?));
   }
   html.push_str("</span>");
   Ok(())
@@ -368,7 +375,7 @@ fn quota_html(html: &mut String, quota: &Quota) -> Result<(), String> {
 
 /// The bar's statement in English, as `ext_usage.js` writes it: the percent left, the earliest reset with its clock time
 /// and the login or logins that reset then, and the logins without a reading. The statement ends with a period.
-fn quota_statement(quota: &Quota) -> Result<String, String> {
+fn quota_statement(quota: &Quota, now_ms: i64) -> Result<String, String> {
   let mut statement = match quota.percent {
     Some(percent) => format!("{percent}% left"),
     None => "no data".to_string(),
@@ -377,7 +384,7 @@ fn quota_statement(quota: &Quota) -> Result<String, String> {
     let verb = if next.who.len() > 1 { "reset" } else { "resets" };
     statement.push_str(&format!(
       " until {}, when {} {verb}",
-      clock_text(next.at_ms)?,
+      clock_text(next.at_ms, now_ms)?,
       next.who.join(", ")
     ));
   }
@@ -388,12 +395,17 @@ fn quota_statement(quota: &Quota) -> Result<String, String> {
   Ok(statement)
 }
 
-/// The HH:MM of an epoch-millisecond instant in the instance zone, the zone the server's first paint shows.
-fn clock_text(at_ms: i64) -> Result<String, String> {
+/// The HH:MM of an epoch-millisecond instant in the instance zone, the zone the server's first paint shows. An instant
+/// 24 hours or more ahead of `now_ms` is preceded by its weekday, since a bare clock reads as today.
+fn clock_text(at_ms: i64, now_ms: i64) -> Result<String, String> {
   let zone = instance_zone::zone().map_err(|error| error.to_string())?;
   let moment = Timestamp::from_millisecond(at_ms).map_err(|error| error.to_string())?;
   let zoned = moment.to_zoned(zone);
-  Ok(format!("{:02}:{:02}", zoned.hour(), zoned.minute()))
+  let clock = format!("{:02}:{:02}", zoned.hour(), zoned.minute());
+  if at_ms - now_ms < DAY_MS {
+    return Ok(clock);
+  }
+  Ok(format!("{} {clock}", zoned.strftime("%a")))
 }
 
 /// `_isHealthyLogin`: a live reading that no refusal, whole-login cooldown, near-full window or 5-hour-plus-reserved
@@ -622,7 +634,7 @@ mod tests {
       ])),
     }));
 
-    assert_eq!(visible(&summary), "Claude65%16:30");
+    assert_eq!(visible(&summary), "Claude65% left16:30");
     assert!(summary.contains(r#"data-summary-account="claude:pool""#));
     assert!(summary.contains(
       r#"aria-label="65% left until 16:30, when north, south reset." title="65% left until 16:30, when north, south reset.""#
@@ -641,7 +653,7 @@ mod tests {
       ])),
     }));
 
-    assert_eq!(visible(&summary), "Claude45%16:30");
+    assert_eq!(visible(&summary), "Claude45% left16:30");
     assert!(summary.contains(r#"title="45% left until 16:30, when north resets.""#));
   }
 
@@ -659,7 +671,7 @@ mod tests {
     let now = UtcDateTime::parse("2026-12-17T23:56:00Z").unwrap();
     let summary = render(providers.as_object().unwrap(), now).unwrap().expect("providers").summary;
 
-    assert_eq!(visible(&summary), "Claude26%19:00");
+    assert_eq!(visible(&summary), "Claude26% left19:00");
     assert!(summary.contains(r#"title="26% left until 19:00, when ext-4 resets.""#));
     assert!(!summary.contains('≈'));
   }
@@ -674,7 +686,7 @@ mod tests {
       ])),
     }));
 
-    assert_eq!(visible(&summary), "Claude70%");
+    assert_eq!(visible(&summary), "Claude70% left");
     assert!(summary.contains(r#"title="70% left.""#));
     assert!(!summary.contains("quota-at"));
   }
@@ -868,11 +880,11 @@ mod tests {
 
     // 70% left; the 5-hour reset at 2999-01-01T00:00Z (16:00 Pacific) adds the 30 points used.
     let first = initial_strip(&panel, now).unwrap().expect("the panel holds a provider");
-    assert_eq!(visible(&first.summary), "Claude70%16:00");
+    assert_eq!(visible(&first.summary), "Claude70% leftMon 16:00");
 
     panel.record_fetch(account.as_ref(), Some(reading(95.0)));
     let second = initial_strip(&panel, now).unwrap().expect("the panel holds a provider");
-    assert_eq!(visible(&second.summary), "Claude5%16:00");
+    assert_eq!(visible(&second.summary), "Claude5% leftMon 16:00");
     assert!(
       second.payload.contains("95.0"),
       "the payload carries the new reading: {}",
@@ -939,7 +951,7 @@ mod tests {
       !first.contains("<link rel=\"stylesheet\""),
       "populated panel does not emit an external link"
     );
-    assert!(visible(&first).contains("Claude70%"), "first render shows 70% left");
+    assert!(visible(&first).contains("Claude70% left"), "first render shows 70% left");
     assert!(first.contains("30.0"), "first render payload carries 30.0");
 
     panel().record_fetch(account.as_ref(), Some(reading(95.0)));

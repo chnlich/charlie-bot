@@ -119,6 +119,12 @@ pub trait AccountProvider: Send + Sync {
     false
   }
 
+  /// Whether the newest reading of `label` states that the login has no 5-hour window at all, so it takes no herd
+  /// reservation. An unread login states nothing.
+  fn states_no_five_hour_limit(&self, _label: &str) -> bool {
+    false
+  }
+
   /// The login label that a session's metadata records for this provider's runs, when the provider keeps one. The pool
   /// keeps a session on that login while the option still lists it.
   fn recorded_label(&self, _meta: &SessionMetadata) -> Option<String> {

@@ -908,7 +908,7 @@ test('the Claude quota bar paints the server quota: fill, tone, percent, earlies
   const part = (cls) => bar.children.find((c) => c.classList.contains(cls));
   assert.ok(part('quota-fill').classList.contains('quota-warn'), 'more than 10 and at most 50 left is the warn tone');
   assert.equal(part('quota-fill').style.width, '34%');
-  assert.equal(part('quota-pct').textContent, '34%');
+  assert.equal(part('quota-pct').textContent, '34% left');
   assert.match(part('quota-at').textContent, /^\d\d:\d\d$/, 'the earliest reset is a sure time, with no \u2248');
   assert.equal(part('quota-add'), undefined, 'the bar draws no reset share');
 });
@@ -928,7 +928,7 @@ test('the quota bar paints 0% with its reset clock, and 100% with no known reset
   let bar = _field(strip.children[0], 'summary-quota');
   assert.ok(part(bar, 'quota-fill').classList.contains('quota-critical'), 'at most 10 left is the critical tone');
   assert.equal(part(bar, 'quota-fill').style.width, '0%');
-  assert.equal(part(bar, 'quota-pct').textContent, '0%');
+  assert.equal(part(bar, 'quota-pct').textContent, '0% left');
   assert.match(part(bar, 'quota-at').textContent, /^\d\d:\d\d$/);
   assert.match(bar.title, /^0% left until \d\d:\d\d, when ext-1 resets\.$/);
 
@@ -980,6 +980,12 @@ test('the client paints each shared quota-bar case with the percent, clock and h
   _inPacificZone(() => {
     const { context, strip } = loadExtUsageScript();
     for (const kase of QUOTA_BAR_CASES) {
+      // The clock's weekday depends on how far ahead the reset lies, so each case is painted at its own moment.
+      context.Date = class extends Date {
+        static now() {
+          return Date.parse(kase.now);
+        }
+      };
       context.renderExtUsage({ providers: kase.providers, quota: kase.quota });
       const bar = _field(strip.children[0], 'summary-quota');
       assert.equal(_quotaPart(bar, 'quota-pct').textContent, kase.bar.pct, `${kase.name}: percent`);
@@ -997,7 +1003,7 @@ test('a login that runs out before its reset leaves the bar the percent left and
     const reported = QUOTA_BAR_CASES.find((kase) => kase.name.startsWith('a run-out forecast'));
     context.renderExtUsage({ providers: reported.providers, quota: reported.quota });
     const bar = _field(strip.children[0], 'summary-quota');
-    assert.equal(_quotaPart(bar, 'quota-pct').textContent, '26%', 'the overall percent left now');
+    assert.equal(_quotaPart(bar, 'quota-pct').textContent, '26% left', 'the overall percent left now');
     assert.equal(_quotaPart(bar, 'quota-at').textContent, '19:00', 'the earliest reset, as an exact time');
     assert.ok(!bar.title.includes('\u2248'), 'the hover carries no forecast mark');
     assert.match(bar.title, /when ext-4 resets\.$/, 'the hover names the login that resets');

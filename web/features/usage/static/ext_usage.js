@@ -629,14 +629,21 @@ function _appendPoolReading(seg, pool) {
   seg.appendChild(label);
 }
 
+// The earliest reset's clock time in the browser's zone. A reset 24 hours or more ahead is preceded by its weekday,
+// since a bare clock reads as today.
+function _formatResetClock(ms) {
+  const clock = _formatLocalHM(ms);
+  if (ms - Date.now() < 86400000) return clock;
+  return new Date(ms).toLocaleDateString('en-US', {weekday: 'short'}) + ' ' + clock;
+}
+
 // The bar's statement in English, the words its hover text and label carry. The server's first paint writes the same.
-// The earliest reset's clock time is in the browser's zone.
 function _quotaStatement(quota) {
   let statement = quota.percent === null ? 'no data' : quota.percent + '% left';
   if (quota.next) {
     const next = quota.next;
     const verb = next.who.length > 1 ? 'reset' : 'resets';
-    statement += ' until ' + _formatLocalHM(next.at_ms) + ', when ' + next.who.join(', ') + ' ' + verb;
+    statement += ' until ' + _formatResetClock(next.at_ms) + ', when ' + next.who.join(', ') + ' ' + verb;
   }
   if (quota.unread.length > 0) statement += '; ' + quota.unread.join(', ') + ' unread';
   return statement + '.';
@@ -664,11 +671,11 @@ function _appendQuotaBar(seg, quota) {
   fill.style.width = quota.percent + '%';
   bar.appendChild(fill);
   const pct = _el('span', 'quota-pct');
-  pct.textContent = quota.percent + '%';
+  pct.textContent = quota.percent + '% left';
   bar.appendChild(pct);
   if (quota.next) {
     const at = _el('span', 'quota-at');
-    at.textContent = _formatLocalHM(quota.next.at_ms);
+    at.textContent = _formatResetClock(quota.next.at_ms);
     bar.appendChild(at);
   }
   seg.appendChild(bar);

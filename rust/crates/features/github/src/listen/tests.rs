@@ -14,6 +14,7 @@ use charliebot_core::run_token::RunTokenClaims;
 use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_services::turn::TurnContribution;
 use charliebot_services::{FeatureContext, Late, RuntimeHooks, test_home};
+use charliebot_session_api::listener_move::EloneMove;
 use charliebot_session_api::{Handles, build_handles};
 use charliebot_store::listener_files;
 use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec};
@@ -21,6 +22,7 @@ use charliebot_store::run_records::{RunOutcome, RunOutcomeKind};
 use charliebot_store::{CreateTask, TaskCaller};
 use charliebot_tasks::completion::CompletionEvidence;
 use charliebot_tasks::github_api::GhOutput;
+use charliebot_tasks::session_archive::{interleave, point};
 use charliebot_tasks::test_support::recovery_support::synthetic_run;
 use chrono::{Duration, Utc};
 use http::StatusCode;
@@ -323,6 +325,21 @@ impl Home {
     self.features.store.record_launch("s1", run_id, pid, &start).await.unwrap();
   }
 
+  /// The elone of the session's whole history, by the steps of the route. Returns the successor's id.
+  async fn elone(&self, session_id: &str) -> String {
+    let places = EloneMove::new(Arc::clone(&self.handles));
+    let _locks = places.lock_places(session_id).await.unwrap();
+    let tasks = &self.handles.tasks;
+    let index = i64::try_from(self.events(session_id).len()).unwrap() - 1;
+    let elone = self
+      .features
+      .store
+      .elone_session(session_id, index, None, &places, &*tasks.dispatch, &*tasks.completion)
+      .await;
+    places.finish().await.unwrap();
+    elone.unwrap().id
+  }
+
   /// Archives `s1` as `caller` and returns the answer.
   async fn archive(&self, caller: CallerIdentity, evidence: CompletionEvidence) -> (usize, Value) {
     let completion = &self.handles.tasks.completion;
@@ -554,6 +571,32 @@ async fn a_message_is_stored_once_and_keeps_its_wake_over_a_lost_write_and_a_mov
   let moved = home.messages("s2").len();
   home.poll().await;
   assert_eq!(home.messages("s2").len(), moved, "the file moved with what was received");
+}
+
+/// An elone between the poll's store and its wake: the successor alone holds the message and the wake.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_elone_before_the_polls_wake_leaves_the_message_to_the_successor() {
+  let home = Arc::new(Home::new());
+  home.session("s-elone", TaskProfile::Manager, None).await;
+  let link = "https://github.com/acme/widgets/pull/1";
+  attach::attach(&home.handles, "s-elone", link, Some(NAME), false, false).await.unwrap();
+  let state = pull_with(1, "comments", json!([comment("IC_1", "colleague", "a question")]));
+  home.gh().pulls.insert(1, state);
+  let (done, successor) = tokio::sync::oneshot::channel();
+  interleave::hold(point::FOLLOW_STORED, "s-elone", {
+    let home = Arc::clone(&home);
+    move || Box::pin(async move { done.send(home.elone("s-elone").await).unwrap() })
+  });
+
+  home.poll().await;
+
+  let next = successor.await.expect("the elone ran");
+  let dispatch = &home.handles.tasks.dispatch;
+  assert_eq!(dispatch.pending_inputs("s-elone").unwrap().len(), 0);
+  assert_eq!(home.messages(&next).len(), 1);
+  let wakes = |id| armed_batch_triggers(WAKE_PREFIX, &home.features, id);
+  assert_eq!(wakes("s-elone").await.unwrap().len(), 0);
+  assert_eq!(wakes(&next).await.unwrap().len(), 1);
 }
 
 #[tokio::test]

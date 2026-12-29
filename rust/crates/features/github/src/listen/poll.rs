@@ -22,6 +22,7 @@ use charliebot_store::listener_files::{self, ListenerFile};
 use charliebot_store::metadata::{SessionStatus, UtcDateTime};
 use charliebot_store::sidebar_state::mark_sidebar_dirty;
 use charliebot_tasks::github_api::{GhOutput, run_host_gh};
+use charliebot_tasks::session_archive;
 use chrono::DateTime;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -180,6 +181,7 @@ async fn apply(
   ours: &BTreeSet<String>,
 ) -> Result<()> {
   if deliver(handles, listened, pull, ours).await? {
+    session_archive::checkpoint(session_archive::point::FOLLOW_STORED, &listened.session_id).await;
     wake(handles, &listened.session_id).await?;
   }
   if is_over(pull)? {

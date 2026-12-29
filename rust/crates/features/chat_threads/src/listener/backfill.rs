@@ -78,6 +78,28 @@ pub async fn land_taken(
     .await
 }
 
+/// `land_taken` for a place that can move while the message is on its way, as an elone moves it: a message `target` no
+/// longer takes lands in the session that holds the place then, and `target` follows it there.
+async fn land_following(
+  adapter: &Arc<dyn ThreadAdapter>,
+  features: &Arc<FeatureContext>,
+  target: &mut Target,
+  origin: &Value,
+  message: &ThreadMessage,
+  mention_id: Option<&str>,
+) -> Result<Option<ChatEvent>, ThreadReplyError> {
+  loop {
+    let landed = land_taken(adapter, features, target, origin, message, mention_id).await?;
+    if landed.is_some() || !arrival::has_moved(features, adapter.platform(), origin, target)? {
+      return Ok(landed);
+    }
+    let Some(now) = arrival::resolve(features, adapter.platform(), origin)? else {
+      return Ok(None);
+    };
+    *target = now;
+  }
+}
+
 /// Land one chat message that reached a listened place: the listener `resolve` finds for `origin` (the thread's, else
 /// the channel's) takes it, and the session's wake is armed once it is stored. `mention_id` is the id of the message a
 /// reopen's mention request names, which lands as a mention. Returns the session that took it, or None when no listened
@@ -92,10 +114,10 @@ pub async fn accept_arrival(
 ) -> Result<Option<String>, ThreadReplyError> {
   let features = &handles.features;
   let platform = adapter.platform();
-  let Some(target) = arrival::resolve(features, platform, origin)? else {
+  let Some(mut target) = arrival::resolve(features, platform, origin)? else {
     return Ok(None);
   };
-  if land_taken(adapter, features, &target, origin, message, mention_id).await?.is_none() {
+  if land_following(adapter, features, &mut target, origin, message, mention_id).await?.is_none() {
     return Ok(None);
   }
   let log_fields = adapter.log_fields(&adapter.address_of(origin));
@@ -122,7 +144,8 @@ pub async fn catch_up_thread(
 }
 
 /// Catch the thread `origin` names up into the listener `target` names: read the thread, land the messages above its
-/// read point that the listener takes, and arm the session's wake at the batch they form. A channel listener's thread
+/// read point that the listener takes, and arm the session's wake at the batch they form. A place that moves during the
+/// catch-up takes the rest of the batch and the wake in the session that holds it then. A channel listener's thread
 /// with no read point is bounded by the listening start (`listening_start`). Returns the count of messages landed. An
 /// archived session and a thread outside the window land nothing. `mention_id` is the id of the message a reopen's
 /// mention request names: the read stores it as a mention, and every other message as a plain arrival.
@@ -139,7 +162,9 @@ pub async fn catch_up_target(
   let Some(meta) = features.store.get_session(session_id).await? else {
     return Ok(0);
   };
-  let archived = archived_for_follow(features, &meta).await?;
+  // A session that an elone archived no longer holds the place, and the batch follows the place.
+  let archived = archived_for_follow(features, &meta).await?
+    && !arrival::has_moved(features, platform, origin, target)?;
   // An archived session's operator-DM place still reads its thread: the operator's unread messages reopen it below.
   // Every other place keeps the archived skip.
   if archived && !adapter.is_operator_dm(&adapter.address_of(origin)).await? {
@@ -187,7 +212,9 @@ pub async fn catch_up_target(
     })
     .await?;
   }
-  if !archive_policy::record_inbound(features, session_id).await? {
+  if !archive_policy::record_inbound(features, session_id).await?
+    && !arrival::has_moved(features, platform, origin, target)?
+  {
     for message in &unread {
       skip_log::log(platform, session_id, &target.key, &message.id, Refusal::SessionArchived);
     }
@@ -195,27 +222,28 @@ pub async fn catch_up_target(
     tracing::info!(%event, session = session_id, thread = %log_fields);
     return Ok(0);
   }
-  let landed = land_all(adapter, features, target, origin, &unread, mention_id).await?;
+  let mut target = target.clone();
+  let landed = land_all(adapter, features, &mut target, origin, &unread, mention_id).await?;
   if landed > 0 {
-    arm_follow_trigger(platform, handles, session_id, &log_fields).await?;
+    arm_follow_trigger(platform, handles, &target.session_id, &log_fields).await?;
   }
   Ok(landed)
 }
 
 /// Land each message into the target, in order, and count the ones stored. `mention_id` names the one message the
-/// reopen's mention request carries, which lands as a mention; every other lands as a plain arrival.
-pub async fn land_all(
+/// reopen's mention request carries, which lands as a mention; every other lands as a plain arrival. `target` follows
+/// the place when it moves (`land_following`).
+async fn land_all(
   adapter: &Arc<dyn ThreadAdapter>,
   features: &Arc<FeatureContext>,
-  target: &Target,
+  target: &mut Target,
   origin: &Value,
   messages: &[ThreadMessage],
   mention_id: Option<&str>,
 ) -> Result<usize, ThreadReplyError> {
   let mut landed = 0;
   for message in messages {
-    let mention = mention_id == Some(message.id.as_str());
-    if arrival::land(adapter, features, target, origin, message, mention).await?.is_some() {
+    if land_following(adapter, features, target, origin, message, mention_id).await?.is_some() {
       landed += 1;
     }
   }

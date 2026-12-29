@@ -16,6 +16,7 @@ use charliebot_store::CompactValue;
 use charliebot_store::listener_files::{self, ListenerFile};
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::{ChatEvent, PlaceGuard, control_events};
+use charliebot_tasks::session_archive;
 use serde_json::{Map, Value, json};
 
 use crate::listener::catch_up_hold;
@@ -430,6 +431,7 @@ pub async fn land(
     stored
   };
   if let Some(event) = &stored {
+    session_archive::checkpoint(session_archive::point::FOLLOW_STORED, &target.session_id).await;
     features.store.announce_appended_event(&target.session_id, event, epoch).await?;
   }
   Ok(stored)

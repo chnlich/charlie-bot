@@ -29,6 +29,6 @@ serde_json.workspace = true
 charliebot-agents = { workspace = true, features = ["test-support"] }
 charliebot-cli-common = { workspace = true, features = ["test-support"] }
 charliebot-core = { workspace = true, features = ["test-support"] }
-charliebot-tasks = { workspace = true, features = ["test-fixtures"] }
+charliebot-tasks = { workspace = true, features = ["test-fixtures", "test-interleave"] }
 charliebot-shell-harness.workspace = true
 tempfile.workspace = true

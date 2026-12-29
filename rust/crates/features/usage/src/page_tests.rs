@@ -1496,7 +1496,7 @@ fn the_stored_snapshot_renders_the_page_a_computation_renders() {
   assert_eq!(build().1, SnapshotSource::Computed, "a new row drops the stored snapshot");
 }
 
-/// The buckets of each curve sum to what a direct query of the rows gives, across the fall clock change and the zone's
+/// The buckets of each chart sum to what a direct query of the rows gives, across the fall clock change and the zone's
 /// midnights. A model with no list price counts in the tokens and not in the cost, and a ledger that starts inside a
 /// range leaves the time before it blank.
 #[test]
@@ -1513,7 +1513,11 @@ fn the_curves_sum_to_the_rows_of_their_range() {
     "/logs/cc.jsonl",
     "sig-cc",
     &[
-      // The month starts at midnight PDT and the rolling day at 10:30 PST.
+      // The weekly and monthly charts reach back to records of the spring and summer.
+      call("march", priced, "2026-03-20T12:00:00Z"),
+      call("june-end", priced, "2026-07-01T06:59:59Z"),
+      call("july-start", priced, "2026-07-01T07:00:00Z"),
+      // The daily chart starts at midnight PDT and the rolling day at 10:30 PST.
       call("before-month", priced, "2026-10-06T06:59:59Z"),
       call("month-start", priced, "2026-10-06T07:00:00Z"),
       call("day-start", priced, "2026-11-03T18:30:00Z"),
@@ -1541,32 +1545,37 @@ fn the_curves_sum_to_the_rows_of_their_range() {
     cache_read: 5.0,
     output: 100.0,
   });
-  for (curve, hours) in curves.ranges.iter().zip([Some(24), Some(168), None]) {
+  for (range, curve) in curves.ranges.iter().enumerate() {
     let bound = |second: i64| Week::utc_text(Timestamp::from_second(second).expect("an instant"));
-    let (lo, hi) = (bound(curve.edges[0]), bound(*curve.edges.last().expect("an end")));
-    let (tokens, priced_rows): (i64, i64) = ledger
-      .connection()
-      .query_row(
-        "SELECT COALESCE(SUM(in_fresh + cache_write + cache_read + in_unsplit + output), 0), \
-         COALESCE(SUM(model = ?3), 0) FROM usage WHERE ts >= ?1 AND ts < ?2",
-        params![lo, hi, priced],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-      )
-      .expect("the rows sum");
-    let points = curve.points.iter().flatten().collect::<Vec<_>>();
-    assert_eq!(points.iter().map(|point| point.tokens).sum::<i64>(), tokens);
-    assert_usd(
-      points.iter().map(|point| point.usd).sum(),
-      one.clone().expect("the call prices") * priced_rows as f64,
-      "the curve's cost",
-    );
-    if let Some(hours) = hours {
+    for (pair, point) in curve.edges.windows(2).zip(&curve.points) {
+      let (tokens, rows, priced_rows): (i64, i64, i64) = ledger
+        .connection()
+        .query_row(
+          "SELECT COALESCE(SUM(in_fresh + cache_write + cache_read + in_unsplit + output), 0), \
+           COUNT(*), COALESCE(SUM(model = ?3), 0) FROM usage WHERE ts >= ?1 AND ts < ?2",
+          params![bound(pair[0]), bound(pair[1]), priced],
+          |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("the rows sum");
+      let Some(point) = point else {
+        assert_eq!(rows, 0, "range {range}: a period before the first record holds no row");
+        continue;
+      };
+      assert_eq!(point.tokens, tokens, "range {range} from {}", bound(pair[0]));
+      assert_usd(
+        point.usd,
+        one.clone().expect("the call prices") * priced_rows as f64,
+        "the bucket's cost",
+      );
+    }
+    if range < 2 {
+      let hours = [24, 168][range];
       assert_eq!(curve.points.len(), hours);
       assert_eq!(curve.edges[0], at("2026-11-04T18:30:00Z").as_second() - hours as i64 * 3600);
-      assert_eq!(curve.no_price.get("no-such-model"), Some(&115));
+      assert_eq!(curve.no_price.models.get("no-such-model"), Some(&115));
     }
   }
-  let [_, week, month] = &curves.ranges[..] else { panic!("three ranges") };
+  let [_, week, month, ..] = &curves.ranges[..] else { panic!("five ranges") };
   // Each 01:30 has its own hour.
   let hour_of = |ts: &str| {
     let second = at(ts).as_second();

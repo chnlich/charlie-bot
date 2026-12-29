@@ -1,10 +1,13 @@
-//! The usage page's two curves: total tokens and list-price USD per time bucket, over the last 24 hours and 7 days by
-//! hour and the last 30 calendar days by day, all ending at the ledger's last capture. `list_usd::price_page` feeds
-//! every counted row to the `Builder`, so the curves count and price rows as the page's windows do. A model that the page's cost rule
-//! leaves out of a window (no list price, or input that is not split) is out of every cost bucket of that range.
+//! The usage page's two charts: total tokens and list-price USD per time bucket, over the last 24 hours and 7 days by
+//! hour, and per calendar day, week and month, all ending at the ledger's last capture. `list_usd::price_page` feeds
+//! every counted row to the `Builder`, so the charts count and price rows as the page's windows do. A model that the
+//! page's cost rule leaves out (no list price, or input that is not split) is out of the cost of the buckets that hold
+//! such a row, and only of those.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
 
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -17,9 +20,23 @@ use crate::record_id::{self, MASTER_PREFIX};
 
 pub(crate) const HOUR_SECONDS: i64 = 3600;
 
-/// Switch order, with the key, duration and whether the unit is a day.
-pub(crate) const RANGES: [(&str, usize, bool); 3] =
-  [("day", 24, false), ("week", 168, false), ("month", 30, true)];
+/// The length of one bucket. All but the hour are calendar periods of the instance zone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+  Hour,
+  Day,
+  Week,
+  Month,
+}
+
+/// Switch order, with the key, bucket and bucket count.
+pub(crate) const RANGES: [(&str, Step, usize); 5] = [
+  ("day", Step::Hour, 24),
+  ("week", Step::Hour, 168),
+  ("daily", Step::Day, 30),
+  ("weekly", Step::Week, 26),
+  ("monthly", Step::Month, 12),
+];
 
 /// One bucket's figures.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -29,6 +46,24 @@ pub(crate) struct Point {
   pub usd: f64,
 }
 
+/// What one reason leaves out of a range's cost.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct LeftOut {
+  /// The tokens of each model left out, in the buckets that leave it out.
+  pub models: BTreeMap<String, i64>,
+  /// The indices of those buckets, in order.
+  pub buckets: Vec<usize>,
+}
+
+impl LeftOut {
+  fn add(&mut self, bucket: usize, model: &str, tokens: i64) {
+    *self.models.entry(model.to_string()).or_default() += tokens;
+    if self.buckets.last() != Some(&bucket) {
+      self.buckets.push(bucket);
+    }
+  }
+}
+
 /// One range as the snapshot stores it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Curve {
@@ -36,10 +71,10 @@ pub(crate) struct Curve {
   pub edges: Vec<i64>,
   /// `None` for a bucket that ends before the first record: the ledger does not know it.
   pub points: Vec<Option<Point>>,
-  /// The tokens of each model the cost leaves out for want of a list price.
-  pub no_price: BTreeMap<String, i64>,
-  /// The tokens of each model the cost leaves out because its input is not split.
-  pub unsplit: BTreeMap<String, i64>,
+  /// Left out of the cost for want of a list price.
+  pub no_price: LeftOut,
+  /// Left out of the cost because the input is not split.
+  pub unsplit: LeftOut,
   /// The rows the page lists apart from every cost total.
   pub listed_rows: i64,
   /// The tokens of rows that hold a whole run, which sit in the bucket of the run's one stamp.
@@ -48,7 +83,7 @@ pub(crate) struct Curve {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Curves {
-  /// Day, week and month.
+  /// One per entry of `RANGES`.
   pub ranges: Vec<Curve>,
   /// The earliest record and the ledger's first capture, in epoch seconds. Rows stamped before the first capture come
   /// from the logs that still existed then.
@@ -63,7 +98,7 @@ pub(crate) enum Cost {
   NoPrice,
 }
 
-/// The fields of a counted row that a curve reads.
+/// The fields of a counted row that a chart reads.
 pub(crate) struct CurveRow<'a> {
   pub record_id: &'a str,
   pub model: &'a str,
@@ -73,28 +108,130 @@ pub(crate) struct CurveRow<'a> {
   pub unsplit: bool,
 }
 
-struct ModelAcc {
-  name: String,
+/// One model's figures in one fine bucket.
+#[derive(Clone, Copy, Default)]
+struct Cell {
   tokens: i64,
-  usd: Vec<f64>,
+  usd: f64,
   no_price: bool,
   unsplit: bool,
 }
 
-struct RangeAcc {
-  edges: Vec<i64>,
-  /// The edges as the UTC text a row's `ts` compares against.
-  edge_texts: Vec<String>,
-  points: Vec<Point>,
-  models: HashMap<usize, ModelAcc>,
+#[derive(Clone, Copy, Default)]
+struct Bucket {
+  tokens: i64,
+  output: i64,
   listed_rows: i64,
   whole_tokens: i64,
 }
 
+struct Model {
+  name: String,
+  cells: Vec<Cell>,
+}
+
+/// The fine buckets that the ranges add up: the hours of the longest hourly range, or the calendar days of the longest
+/// calendar range.
+struct Fine {
+  edges: Vec<i64>,
+  /// The edges as the UTC text a row's `ts` compares against.
+  edge_texts: Vec<String>,
+  buckets: Vec<Bucket>,
+  models: HashMap<usize, Model>,
+}
+
+impl Fine {
+  fn new(edges: Vec<i64>) -> anyhow::Result<Fine> {
+    let edge_texts = edges
+      .iter()
+      .map(|edge| Ok(Week::utc_text(Timestamp::from_second(*edge)?)))
+      .collect::<anyhow::Result<Vec<_>>>()?;
+    let buckets = vec![Bucket::default(); edges.len() - 1];
+    Ok(Fine { edges, edge_texts, buckets, models: HashMap::new() })
+  }
+
+  fn add(&mut self, row: &CurveRow, cost: &Cost, key: usize, whole: bool) {
+    let count = self.buckets.len();
+    let above = self.edge_texts.partition_point(|edge| edge.as_str() <= row.ts);
+    if above == 0 || above > count {
+      return;
+    }
+    let bucket = above - 1;
+    let sum = &mut self.buckets[bucket];
+    sum.tokens += row.tokens;
+    sum.output += row.output;
+    if whole {
+      sum.whole_tokens += row.tokens;
+    }
+    let model = self.models.entry(key).or_insert_with(|| Model {
+      name: model_leaf(row.model).to_string(),
+      cells: vec![Cell::default(); count],
+    });
+    let cell = &mut model.cells[bucket];
+    cell.tokens += row.tokens;
+    cell.unsplit |= row.unsplit;
+    match cost {
+      Cost::Usd(usd) => cell.usd += usd,
+      Cost::Listed => sum.listed_rows += 1,
+      Cost::NoPrice => cell.no_price = true,
+    }
+  }
+
+  /// The fine buckets that start in `[from, to)`.
+  fn within(&self, from: i64, to: i64) -> Range<usize> {
+    let starts = &self.edges[..self.buckets.len()];
+    starts.partition_point(|start| *start < from)..starts.partition_point(|start| *start < to)
+  }
+
+  /// The range of the buckets between `edges`, each of which starts a fine bucket or ends the last one.
+  fn curve(&self, edges: Vec<i64>, first_record: Option<i64>) -> Curve {
+    let mut models = self.models.values().collect::<Vec<_>>();
+    models.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut curve = Curve {
+      points: Vec::with_capacity(edges.len() - 1),
+      edges: Vec::new(),
+      no_price: LeftOut::default(),
+      unsplit: LeftOut::default(),
+      listed_rows: 0,
+      whole_tokens: 0,
+    };
+    for (index, pair) in edges.windows(2).enumerate() {
+      let within = self.within(pair[0], pair[1]);
+      let mut point = Point::default();
+      for bucket in &self.buckets[within.clone()] {
+        point.tokens += bucket.tokens;
+        point.output += bucket.output;
+        curve.listed_rows += bucket.listed_rows;
+        curve.whole_tokens += bucket.whole_tokens;
+      }
+      for model in &models {
+        let mut sum = Cell::default();
+        for cell in &model.cells[within.clone()] {
+          sum.tokens += cell.tokens;
+          sum.usd += cell.usd;
+          sum.no_price |= cell.no_price;
+          sum.unsplit |= cell.unsplit;
+        }
+        if sum.no_price {
+          curve.no_price.add(index, &model.name, sum.tokens);
+        } else if sum.unsplit {
+          curve.unsplit.add(index, &model.name, sum.tokens);
+        } else {
+          point.usd += sum.usd;
+        }
+      }
+      curve.points.push(first_record.is_some_and(|first| pair[1] > first).then_some(point));
+    }
+    curve.edges = edges;
+    curve
+  }
+}
+
 pub(crate) struct Builder {
-  ranges: Vec<RangeAcc>,
-  /// The earliest of the ranges' first edges, so an older row costs one comparison.
-  oldest: String,
+  /// The borders of each range of `RANGES`.
+  ranges: Vec<Vec<i64>>,
+  hours: Fine,
+  days: Fine,
   /// A number per model spelling, one number for the spellings the page merges into one row.
   spellings: HashMap<String, usize>,
   canonical: HashMap<String, usize>,
@@ -108,26 +245,31 @@ impl Builder {
     let zone = zone()?;
     let ranges = RANGES
       .iter()
-      .map(|(_, count, daily)| {
-        let edges = edges(end, &zone, *count, *daily)?;
-        let edge_texts = edges
-          .iter()
-          .map(|edge| Ok(Week::utc_text(Timestamp::from_second(*edge)?)))
-          .collect::<anyhow::Result<Vec<_>>>()?;
-        Ok(RangeAcc {
-          points: vec![Point::default(); edges.len() - 1],
-          edges,
-          edge_texts,
-          models: HashMap::new(),
-          listed_rows: 0,
-          whole_tokens: 0,
-        })
-      })
+      .map(|(_, step, count)| edges(end, &zone, *step, *count))
       .collect::<anyhow::Result<Vec<_>>>()?;
-    let oldest = ranges.iter().map(|range| &range.edge_texts[0]).min().cloned().unwrap_or_default();
+    let longest = |hourly: bool| {
+      RANGES
+        .iter()
+        .zip(&ranges)
+        .filter(|((_, step, _), _)| (*step == Step::Hour) == hourly)
+        .map(|(_, edges)| edges)
+        .min_by_key(|edges| edges[0])
+        .expect("RANGES holds hourly and calendar ranges")
+    };
+    let hours = Fine::new(longest(true).clone())?;
+    let start = Timestamp::from_second(longest(false)[0])?.to_zoned(zone.clone()).date();
+    let today = end.to_zoned(zone.clone()).date();
+    let mut days = Vec::new();
+    let mut day = start;
+    while day <= today {
+      days.push(midnight(day, &zone)?);
+      day = day.tomorrow()?;
+    }
+    days.push(end.as_second());
     Ok(Builder {
       ranges,
-      oldest,
+      hours,
+      days: Fine::new(days)?,
       spellings: HashMap::new(),
       canonical: HashMap::new(),
       first_record: None,
@@ -141,7 +283,8 @@ impl Builder {
 
   pub(crate) fn add(&mut self, row: &CurveRow, cost: &Cost) {
     keep_earliest(&mut self.first_record, row.ts);
-    if row.ts < self.oldest.as_str() {
+    // The days reach further back than the hours, so an older row costs one comparison.
+    if row.ts < self.days.edge_texts[0].as_str() {
       return;
     }
     let key = match self.spellings.get(row.model) {
@@ -154,71 +297,21 @@ impl Builder {
       }
     };
     let whole = record_id::is_whole(row.record_id) || row.record_id.starts_with(MASTER_PREFIX);
-    for range in &mut self.ranges {
-      let count = range.points.len();
-      let above = range.edge_texts.partition_point(|edge| edge.as_str() <= row.ts);
-      if above == 0 || above > count {
-        continue;
-      }
-      let bucket = above - 1;
-      range.points[bucket].tokens += row.tokens;
-      range.points[bucket].output += row.output;
-      if whole {
-        range.whole_tokens += row.tokens;
-      }
-      let model = range.models.entry(key).or_insert_with(|| ModelAcc {
-        name: model_leaf(row.model).to_string(),
-        tokens: 0,
-        usd: vec![0.0; count],
-        no_price: false,
-        unsplit: false,
-      });
-      model.tokens += row.tokens;
-      model.unsplit |= row.unsplit;
-      match cost {
-        Cost::Usd(usd) => model.usd[bucket] += usd,
-        Cost::Listed => range.listed_rows += 1,
-        Cost::NoPrice => model.no_price = true,
-      }
+    self.days.add(row, cost, key, whole);
+    if row.ts >= self.hours.edge_texts[0].as_str() {
+      self.hours.add(row, cost, key, whole);
     }
   }
 
   pub(crate) fn finish(self) -> anyhow::Result<Curves> {
     let first_record = self.first_record.as_deref().map(epoch_of).transpose()?;
     let first_capture = self.first_capture.as_deref().map(epoch_of).transpose()?;
-    let ranges = self
-      .ranges
-      .into_iter()
-      .map(|mut range| {
-        let mut no_price = BTreeMap::new();
-        let mut unsplit = BTreeMap::new();
-        for model in range.models.into_values() {
-          if model.no_price {
-            *no_price.entry(model.name).or_default() += model.tokens;
-          } else if model.unsplit {
-            *unsplit.entry(model.name).or_default() += model.tokens;
-          } else {
-            for (point, usd) in range.points.iter_mut().zip(model.usd) {
-              point.usd += usd;
-            }
-          }
-        }
-        let points = range
-          .points
-          .into_iter()
-          .enumerate()
-          .map(|(bucket, point)| {
-            first_record.is_some_and(|first| range.edges[bucket + 1] > first).then_some(point)
-          })
-          .collect();
-        Curve {
-          edges: range.edges,
-          points,
-          no_price,
-          unsplit,
-          listed_rows: range.listed_rows,
-          whole_tokens: range.whole_tokens,
-        }
+    let ranges = RANGES
+      .iter()
+      .zip(self.ranges)
+      .map(|((_, step, _), edges)| {
+        let fine = if *step == Step::Hour { &self.hours } else { &self.days };
+        fine.curve(edges, first_record)
       })
       .collect();
     Ok(Curves { ranges, first_record, first_capture })
@@ -238,18 +331,31 @@ fn epoch_of(stamp: &str) -> anyhow::Result<i64> {
   Ok(format!("{second}Z").parse::<Timestamp>()?.as_second())
 }
 
+fn midnight(day: Date, zone: &TimeZone) -> anyhow::Result<i64> {
+  Ok(day.at(0, 0, 0, 0).to_zoned(zone.clone())?.timestamp().as_second())
+}
+
 /// The bucket borders up to `end`. An hourly bucket is one elapsed hour counted back from `end`, so each one is whole.
-/// A daily bucket is a calendar day of `zone`, so the last one holds the day of `end` so far.
-fn edges(end: Timestamp, zone: &TimeZone, count: usize, daily: bool) -> anyhow::Result<Vec<i64>> {
+/// Every other bucket is a calendar period of `zone`, so the last one holds the period of `end` so far.
+fn edges(end: Timestamp, zone: &TimeZone, step: Step, count: usize) -> anyhow::Result<Vec<i64>> {
   let second = end.as_second();
-  if !daily {
-    return Ok((0..=count as i64).rev().map(|back| second - back * HOUR_SECONDS).collect());
-  }
   let today = end.to_zoned(zone.clone()).date();
+  let current = match step {
+    Step::Hour => {
+      return Ok((0..=count as i64).rev().map(|back| second - back * HOUR_SECONDS).collect());
+    }
+    Step::Day => today,
+    Step::Week => Week::containing(end)?.monday,
+    Step::Month => today.first_of_month(),
+  };
   let mut edges = Vec::with_capacity(count + 1);
   for back in (0..count as i64).rev() {
-    let day = today.checked_sub(Span::new().days(back))?;
-    edges.push(day.at(0, 0, 0, 0).to_zoned(zone.clone())?.timestamp().as_second());
+    let span = match step {
+      Step::Week => Span::new().weeks(back),
+      Step::Month => Span::new().months(back),
+      _ => Span::new().days(back),
+    };
+    edges.push(midnight(current.checked_sub(span)?, zone)?);
   }
   edges.push(second);
   Ok(edges)
@@ -297,7 +403,7 @@ mod tests {
       ("2026-12-29T08:00:00Z", 0),
     ] {
       let curves = steady(capture);
-      let [day, week, month] = &curves.ranges[..] else { panic!("three ranges") };
+      let [day, week, month, ..] = &curves.ranges[..] else { panic!("five ranges") };
       assert_eq!(tokens(day), vec![6; 24], "{capture}");
       assert_eq!(tokens(week), vec![6; 168], "{capture}");
       let mut days = vec![24 * 6; 29];
@@ -312,13 +418,98 @@ mod tests {
     for (capture, changed_day_hours) in [("2026-11-08T20:01:00Z", 25), ("2027-03-21T20:01:00Z", 23)]
     {
       let curves = steady(capture);
-      let [_, week, month] = &curves.ranges[..] else { panic!("three ranges") };
+      let [_, week, month, ..] = &curves.ranges[..] else { panic!("five ranges") };
       assert_eq!(tokens(week), vec![6; 168], "{capture}");
       let days = tokens(month);
       assert_eq!(days.len(), 30);
       assert_eq!(days[22], changed_day_hours * 6, "{capture}");
       assert_eq!(days[21], 24 * 6);
       assert_eq!(days[23], 24 * 6);
+    }
+  }
+
+  /// A ledger of one-token, one-dollar rows, each `(ts, model, unsplit)`.
+  fn built(capture: &str, rows: &[(&str, &str, bool)]) -> Curves {
+    charliebot_core::instance_zone::install("America/Los_Angeles");
+    let mut builder = Builder::ending(at(capture)).expect("the ranges");
+    for (ts, model, unsplit) in rows {
+      let row =
+        CurveRow { record_id: "claude:row", model, ts, tokens: 1, output: 1, unsplit: *unsplit };
+      builder.add(&row, &Cost::Usd(1.0));
+    }
+    builder.finish().expect("the curves")
+  }
+
+  /// The tokens of the periods the ledger knows.
+  fn known(curve: &Curve) -> Vec<i64> {
+    curve.points.iter().flatten().map(|point| point.tokens).collect()
+  }
+
+  #[test]
+  fn a_row_of_unsplit_input_takes_its_model_out_of_its_own_bucket_only() {
+    let curves = built(
+      "2026-10-20T19:00:00Z",
+      &[
+        ("2026-08-10T12:00:00", "claude-opus-5", false),
+        ("2026-09-10T12:00:00", "claude-opus-5", true),
+        ("2026-09-11T12:00:00", "claude-opus-5", false),
+        ("2026-09-11T12:00:00", "claude-sonnet-5", false),
+        ("2026-10-10T12:00:00", "claude-opus-5", false),
+      ],
+    );
+    let [.., daily, _, monthly] = &curves.ranges[..] else { panic!("five ranges") };
+    let usd =
+      |curve: &Curve| curve.points.iter().flatten().map(|point| point.usd).collect::<Vec<_>>();
+    assert_eq!(usd(monthly), [1.0, 1.0, 1.0]);
+    assert_eq!(known(monthly), [1, 3, 1]);
+    assert_eq!(monthly.unsplit.buckets, [10]);
+    assert_eq!(monthly.unsplit.models.values().sum::<i64>(), 2);
+    // By day, only 09-10 itself lacks the model, and that day is before the 30 the chart reaches.
+    assert_eq!(daily.unsplit.buckets, Vec::<usize>::new());
+    assert_eq!(usd(daily).iter().sum::<f64>(), 1.0);
+  }
+
+  #[test]
+  fn records_that_begin_inside_a_period_and_a_capture_at_a_monday_and_month_midnight() {
+    // 2027-02-01 is a Monday; the records begin on Wednesday 2026-12-09.
+    let curves = built(
+      "2027-02-01T08:00:00Z",
+      &[
+        ("2026-12-09T20:00:00", "claude-opus-5", false),
+        ("2027-01-31T20:00:00", "claude-opus-5", false),
+      ],
+    );
+    let [.., daily, weekly, monthly] = &curves.ranges[..] else { panic!("five ranges") };
+    assert_eq!(known(monthly), [1, 1, 0]);
+    assert_eq!(known(weekly), [1, 0, 0, 0, 0, 0, 0, 1, 0]);
+    assert_eq!((known(daily).len(), known(daily).iter().sum::<i64>()), (30, 1));
+    let context = crate::curves_view::context(&curves).expect("the context builds");
+    let marks = |range: usize| context[range]["marks"].clone();
+    assert_eq!(marks(4), serde_json::json!(["from 9", null, "so far"]));
+    assert_eq!(marks(3)[0], "from Dec 9");
+    assert_eq!(marks(3)[8], "so far");
+  }
+
+  #[test]
+  fn a_ledger_of_one_day_draws_one_bar_per_choice() {
+    let curves = built("2026-10-20T19:00:00Z", &[("2026-10-20T17:00:00", "claude-opus-5", false)]);
+    let context = crate::curves_view::context(&curves).expect("the context builds");
+    for (range, curve) in curves.ranges.iter().enumerate().skip(2) {
+      assert_eq!(known(curve), [1]);
+      assert_eq!(context[range]["tokens"], serde_json::json!([1]));
+      assert_eq!(context[range]["marks"].as_array().map(Vec::len), Some(1));
+    }
+  }
+
+  #[test]
+  fn weeks_across_a_daylight_saving_change_start_at_local_midnight() {
+    // The clocks fell back on 2026-11-01 and sprang forward on 2027-03-14.
+    for (capture, hours) in [("2026-11-04T20:00:00Z", 169), ("2027-03-17T20:00:00Z", 167)] {
+      let curves = steady(capture);
+      let weekly = &curves.ranges[3];
+      let count = weekly.points.len();
+      assert_eq!(weekly.edges[count - 1] - weekly.edges[count - 2], hours * HOUR_SECONDS);
+      assert_eq!(weekly.points[count - 2].expect("a known week").tokens, hours * 6);
     }
   }
 }

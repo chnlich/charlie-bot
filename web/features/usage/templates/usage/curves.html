@@ -1,11 +1,14 @@
-{# The two curves of the token usage page: tokens and cost at API price over one range. The script draws them from
-   DATA.curves, which the page's main script defines, so it runs on DOMContentLoaded. #}
+{# The two charts of the token usage page: tokens and cost at API price over one range, as hourly lines or as one bar per
+   day, week or month. The script draws them from DATA.curves, which the page's main script defines, so it runs on
+   DOMContentLoaded. #}
 <style>
   .curves { margin:0 0 12px }
   .curveBar { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin:0 0 10px }
   .curveBar .seg { display:inline-flex; border:1px solid var(--bd); border-radius:8px; overflow:hidden; background:var(--panel) }
-  .curveBar .seg button { border:0; background:none; color:var(--tx); font:inherit; font-size:13px; padding:0 16px;
-    min-height:36px; cursor:pointer }
+  .curveBar .seg button { border:0; background:none; color:var(--tx); font:inherit; font-size:13px; padding:0 14px;
+    min-height:36px; cursor:pointer; white-space:nowrap }
+  /* The divider between the hourly lines and the bar charts. */
+  .curveBar .seg button[data-range="daily"] { border-left:1px solid var(--bd) }
   .curveBar .seg button[aria-pressed="true"] { background:var(--series-1); color:#fff; font-weight:600 }
   .curveBar .seg button:focus-visible { outline:2px solid var(--acc); outline-offset:-4px }
   .curveBar .span { color:var(--mut); font-size:12.5px }
@@ -19,6 +22,7 @@
   .curvePlot svg:focus { outline:none }
   .curvePlot svg:focus-visible { outline:2px solid var(--acc); outline-offset:2px }
   .curvePlot text { font-size:11px; fill:var(--mut) }
+  .curvePlot text.barFigure { fill:var(--tx) }
   .curveTip { position:absolute; top:0; pointer-events:none; background:var(--panel); border:1px solid var(--bd);
     border-radius:8px; box-shadow:0 6px 22px rgba(0,0,0,.16); padding:5px 9px; font-size:12px; white-space:nowrap }
   .curveTip b { display:block; font-size:14px }
@@ -26,14 +30,19 @@
   .curveTable > summary { cursor:pointer; color:var(--acc); font-size:13px; padding:8px 0 }
   .curveTable > div { max-height:320px; overflow:auto }
   .curveTable table.data th, .curveTable table.data td { padding:4px 6px }
-  @media (max-width:760px) { .curveGrid { grid-template-columns:minmax(0,1fr) } }
+  @media (max-width:760px) {
+    .curveGrid { grid-template-columns:minmax(0,1fr) }
+    .curveBar .seg button { padding:0 9px }
+  }
 </style>
 <section class="curves" id="curves" hidden>
   <div class="curveBar">
-    <div class="seg" role="group" aria-label="Range of both curves">
-      <button type="button" data-range="day" aria-pressed="false">Day</button>
-      <button type="button" data-range="week" aria-pressed="true">Week</button>
-      <button type="button" data-range="month" aria-pressed="false">Month</button>
+    <div class="seg" role="group" aria-label="Time step of both charts">
+      <button type="button" data-range="day" aria-pressed="false">24 hours</button>
+      <button type="button" data-range="week" aria-pressed="true">7 days</button>
+      <button type="button" data-range="daily" aria-pressed="false">Daily</button>
+      <button type="button" data-range="weekly" aria-pressed="false">Weekly</button>
+      <button type="button" data-range="monthly" aria-pressed="false">Monthly</button>
     </div>
     <span class="span" id="curve-span"></span>
   </div>
@@ -52,12 +61,12 @@
     </section>
   </div>
   <details class="curveTable">
-    <summary>The curves&rsquo; figures as a table</summary>
+    <summary>The charts&rsquo; figures as a table</summary>
     <div><table class="data"><thead><tr><th>Time</th><th>Total tokens</th><th>Output</th><th>API price</th></tr></thead>
       <tbody></tbody></table></div>
   </details>
 </section>
-{% if ctx.rows %}<p class="curveNote" id="curves-none" hidden>No curves yet: the ledger holds no capture of this host.</p>{% endif %}
+{% if ctx.rows %}<p class="curveNote" id="curves-none" hidden>No charts yet: the ledger holds no capture of this host.</p>{% endif %}
 <script>
 document.addEventListener('DOMContentLoaded', () => {
   const root = document.getElementById('curves');
@@ -82,6 +91,12 @@ document.addEventListener('DOMContentLoaded', () => {
   };
   const money = n => '$' + n.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
   const axis = {tokens: v => compact(v), usd: v => '$' + compact(+v.toFixed(2))};
+  // The figure above a bar, at three digits so that neighbours fit.
+  const short = n => {
+    const unit = [[1e9, 'B'], [1e6, 'M'], [1e3, 'K']].find(([size]) => n >= size) || [1, ''];
+    return +(n / unit[0]).toPrecision(3) + unit[1];
+  };
+  const barFigure = {tokens: v => short(v), usd: v => '$' + short(v)};
   let range;
 
   // The smallest step of 1, 2, 2.5 or 5 times a power of ten that covers `max` in at most four steps.
@@ -93,20 +108,35 @@ document.addEventListener('DOMContentLoaded', () => {
   function draw(card) {
     const key = card.dataset.curve;
     const values = range[key];
+    const count = values.length;
+    const bars = range.bars;
     const plot = card.querySelector('.curvePlot');
-    const W = plot.clientWidth, H = 220, L = 46, R = 8, T = 10, B = 24;
+    // Bars keep room above the tallest one for its figure, and below the axis for the words of a part period.
+    const W = plot.clientWidth, H = 220, L = 46, R = 8, T = bars ? 16 : 10, B = bars ? 38 : 24;
     const max = Math.max(0, ...values.filter(v => v !== null)) || 1;
     const step = stepFor(max);
     const top = Math.ceil(max / step) * step;
-    const x = i => L + (W - L - R) * i / (values.length - 1);
+    const slot = (W - L - R) / Math.max(count, 1);
+    // A point stands at its bucket's start, a bar in the middle of its slot.
+    const x = i => bars ? L + slot * (i + .5) : L + (W - L - R) * i / (count - 1);
     const y = v => T + (H - T - B) * (1 - v / top);
+    const barWidth = Math.max(1, Math.min(34, slot - 2));
     const svg = el('svg', {viewBox: `0 0 ${W} ${H}`, tabindex: 0, role: 'img',
       'aria-label': `${card.querySelector('h3').textContent}. Arrow keys step through the times.`});
+    plot.replaceChildren(svg);
     for (let i = 0; i * step <= top * 1.0001; i++) {
       const v = i * step;
       svg.append(el('line', {x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: i ? 'var(--grid)' : 'var(--mut2)'}),
         el('text', {x: L - 6, y: y(v) + 4, 'text-anchor': 'end'}, v ? axis[key](v) : key === 'usd' ? '$0' : '0'));
     }
+    // A text centred on `at`, moved in where it would leave the plot's card.
+    const centred = (at, baseline, words, attrs = {}) => {
+      const node = el('text', {x: at, y: baseline, 'text-anchor': 'middle', ...attrs}, words);
+      svg.append(node);
+      const half = node.getComputedTextLength() / 2;
+      node.setAttribute('x', Math.min(Math.max(at, half), W - half));
+      return node;
+    };
     let lastRight = -Infinity;
     for (const [i, label] of range.ticks) {
       const half = label.length * 3.2;
@@ -114,78 +144,110 @@ document.addEventListener('DOMContentLoaded', () => {
       svg.append(el('line', {x1: x(i), x2: x(i), y1: H - B, y2: H - B + 4, stroke: 'var(--mut2)'}));
       if (centre - half < lastRight + 6) continue;
       lastRight = centre + half;
-      svg.append(el('text', {x: centre, y: H - 6, 'text-anchor': 'middle'}, label));
+      svg.append(el('text', {x: centre, y: H - B + 18, 'text-anchor': 'middle'}, label));
     }
-    const line = (ids, dashes) => el('polyline', {points: ids.map(i => `${x(i).toFixed(1)},${y(values[i]).toFixed(1)}`)
-      .join(' '), fill: 'none', stroke: ink, 'stroke-width': 2, 'stroke-linejoin': 'round', ...dashes});
-    // One line and area per run of known points, so an unknown time stays blank.
-    let run = [];
-    const flush = () => {
-      if (run.length === 1) svg.append(el('circle', {cx: x(run[0]), cy: y(values[run[0]]), r: 2, fill: ink}));
-      if (run.length > 1) {
-        const points = run.map(i => `${x(i).toFixed(1)},${y(values[i]).toFixed(1)}`).join(' ');
-        svg.append(el('polygon', {points: `${x(run[0])},${y(0)} ${points} ${x(run[run.length - 1])},${y(0)}`,
-          fill: ink, opacity: .1}));
-        // The segment into a time that is still running is dashed.
-        const dashed = range.partial && run[run.length - 1] === values.length - 1;
-        const solid = dashed ? run.slice(0, -1) : run;
-        if (solid.length > 1) svg.append(line(solid));
-        if (dashed) svg.append(line(run.slice(-2), {'stroke-dasharray': '3 4'}));
-      }
-      run = [];
-    };
-    values.forEach((v, i) => { if (v === null) flush(); else run.push(i); });
-    flush();
+    // The slot under the pointer or the arrow keys.
+    const lit = el('rect', {y: T, width: slot, height: H - T - B, fill: 'var(--mut)', opacity: .12,
+      visibility: 'hidden'});
     const cursor = el('line', {y1: T, y2: H - B, stroke: 'var(--mut)', visibility: 'hidden'});
     const dot = el('circle', {r: 4.5, fill: ink, stroke: 'var(--panel)', 'stroke-width': 2, visibility: 'hidden'});
-    svg.append(cursor, dot);
+
+    function drawBars() {
+      const hatch = `curve-hatch-${key}`;
+      const pattern = el('pattern', {id: hatch, width: 7, height: 7, patternUnits: 'userSpaceOnUse',
+        patternTransform: 'rotate(45)'});
+      pattern.append(el('rect', {width: 7, height: 7, fill: 'var(--panel)'}),
+        el('rect', {width: 4, height: 7, fill: ink}));
+      svg.append(pattern, lit);
+      values.forEach((v, i) => {
+        const height = y(0) - y(v), radius = Math.min(4, height, barWidth / 2);
+        const part = range.marks[i] !== null;
+        svg.append(el('path', {
+          d: `M${x(i) - barWidth / 2},${y(0)}v${radius - height}q0,${-radius} ${radius},${-radius}` +
+            `h${barWidth - 2 * radius}q${radius},0 ${radius},${radius}v${height - radius}z`,
+          fill: part ? `url(#${hatch})` : ink, ...(part ? {stroke: ink} : {})}));
+        if (part) centred(x(i), H - 5, range.marks[i]);
+      });
+      // Every bar's figure, or none when two of them would touch.
+      const figures = values.map((v, i) => centred(x(i), y(v) - 4, barFigure[key](v), {class: 'barFigure'}));
+      const boxes = figures.map(node => node.getBBox());
+      if (boxes.some((box, i) => i && box.x < boxes[i - 1].x + boxes[i - 1].width + 2))
+        figures.forEach(node => node.remove());
+    }
+
+    function drawLines() {
+      const line = ids => el('polyline', {points: ids.map(i => `${x(i).toFixed(1)},${y(values[i]).toFixed(1)}`)
+        .join(' '), fill: 'none', stroke: ink, 'stroke-width': 2, 'stroke-linejoin': 'round'});
+      // One line and area per run of known points, so an unknown time stays blank.
+      let run = [];
+      const flush = () => {
+        if (run.length === 1) svg.append(el('circle', {cx: x(run[0]), cy: y(values[run[0]]), r: 2, fill: ink}));
+        if (run.length > 1) {
+          const points = run.map(i => `${x(i).toFixed(1)},${y(values[i]).toFixed(1)}`).join(' ');
+          svg.append(el('polygon', {points: `${x(run[0])},${y(0)} ${points} ${x(run[run.length - 1])},${y(0)}`,
+            fill: ink, opacity: .1}), line(run));
+        }
+        run = [];
+      };
+      values.forEach((v, i) => { if (v === null) flush(); else run.push(i); });
+      flush();
+      svg.append(cursor, dot);
+    }
+
+    if (bars) drawBars(); else drawLines();
     const tip = html('div');
     tip.className = 'curveTip';
     tip.hidden = true;
+    plot.append(tip);
 
     let at = null;
     const hide = () => {
       at = null;
       tip.hidden = true;
-      cursor.setAttribute('visibility', 'hidden');
-      dot.setAttribute('visibility', 'hidden');
+      for (const mark of [lit, cursor, dot]) mark.setAttribute('visibility', 'hidden');
     };
     const show = i => {
+      if (!count) return;
       at = i;
       const v = values[i];
       const figure = v === null ? 'No records' : key === 'usd' ? money(v) : compact(v) + ' tokens';
       tip.replaceChildren(html('b', figure), html('span', range.labels[i]));
       if (key === 'tokens' && v !== null) tip.append(html('br'), html('span', compact(range.output[i]) + ' output'));
       tip.hidden = false;
-      cursor.setAttribute('x1', x(i));
-      cursor.setAttribute('x2', x(i));
-      cursor.setAttribute('visibility', 'visible');
-      dot.setAttribute('visibility', v === null ? 'hidden' : 'visible');
-      dot.setAttribute('cx', x(i));
-      dot.setAttribute('cy', y(v || 0));
-      // Beside the cursor, on the side with room, and never past the card's plot.
-      const left = x(i) + 10 + tip.offsetWidth <= W ? x(i) + 10 : x(i) - 10 - tip.offsetWidth;
-      tip.style.left = Math.max(0, left) + 'px';
+      if (bars) {
+        lit.setAttribute('x', x(i) - slot / 2);
+        lit.setAttribute('visibility', 'visible');
+      } else {
+        cursor.setAttribute('x1', x(i));
+        cursor.setAttribute('x2', x(i));
+        cursor.setAttribute('visibility', 'visible');
+        dot.setAttribute('visibility', v === null ? 'hidden' : 'visible');
+        dot.setAttribute('cx', x(i));
+        dot.setAttribute('cy', y(v || 0));
+      }
+      // Beside the point or bar, on the side with room, and never past the card's plot.
+      const gap = bars ? barWidth / 2 + 6 : 10;
+      const left = x(i) + gap + tip.offsetWidth <= W ? x(i) + gap : x(i) - gap - tip.offsetWidth;
+      tip.style.left = Math.max(0, Math.min(left, W - tip.offsetWidth)) + 'px';
     };
     const point = event => {
-      const box = svg.getBoundingClientRect();
-      const i = Math.round((event.clientX - box.left - L) / (W - L - R) * (values.length - 1));
-      show(Math.min(Math.max(i, 0), values.length - 1));
+      const px = event.clientX - svg.getBoundingClientRect().left - L;
+      const i = bars ? Math.floor(px / slot) : Math.round(px / (W - L - R) * (count - 1));
+      show(Math.min(Math.max(i, 0), count - 1));
     };
     svg.addEventListener('pointermove', point);
     svg.addEventListener('pointerdown', point);
     // A finger lifting also leaves the plot, and its figure stays until a tap elsewhere.
     svg.addEventListener('pointerleave', event => { if (event.pointerType === 'mouse') hide(); });
-    svg.addEventListener('focus', () => { if (at === null) show(values.length - 1); });
+    svg.addEventListener('focus', () => { if (at === null) show(count - 1); });
     svg.addEventListener('blur', hide);
     svg.addEventListener('keydown', event => {
-      const to = {ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: values.length - 1}[event.key];
+      const to = {ArrowLeft: at - 1, ArrowRight: at + 1, Home: 0, End: count - 1}[event.key];
       if (event.key === 'Escape') hide();
       if (to === undefined) return;
       event.preventDefault();
-      show(Math.min(Math.max(to, 0), values.length - 1));
+      show(Math.min(Math.max(to, 0), count - 1));
     });
-    plot.replaceChildren(svg, tip);
   }
 
   function table() {

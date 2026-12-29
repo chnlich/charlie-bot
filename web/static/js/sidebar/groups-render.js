@@ -9,9 +9,9 @@
     renderRowActionButton, renderSettingsButton, renderArchiveButton, renderNewChildButton, sessionRowBadges,
     sessionRowLines, sessionRowNotes, renderSessionRowShell, sessionRowTitleBadges, SEARCH_MATCH_LIMIT,
     registerGroupPreviewLimitExemption, registerSessionRowBadge, registerSessionRowTitleBadge,
-    registerSessionRowLine, registerSessionRowNote, registerSessionMenuItems, registerGroupMenuItem,
+    registerSessionRowLine, registerSessionRowNote, registerSessionMenuItems,
     resetGroupLimitState, toggleSessionGroup, rowsChangeMembership, sessionMenuItemSources,
-    groupMenuItems, filterPillClass, starButtonOnclick, expandSessionGroup
+    filterPillClass, starButtonOnclick, expandSessionGroup
   } = Sidebar.groupsParts;
 function renderGroupLimitToggle(key, expanded) {
   const safeKey = escapeHtmlAttr(key);
@@ -763,7 +763,6 @@ const GLOBALS = {
   registerSessionRowLine,
   registerSessionRowNote,
   registerSessionMenuItems,
-  registerGroupMenuItem,
   renderEmptyNote,
   renderSearchNote,
   paintWorkspaceBadges,
@@ -787,7 +786,6 @@ const SIDEBAR_ONLY = {
   sessionMenuItemSources,
   sessionBackendLabel,
   renderBackendLabel,
-  groupMenuItems,
   filterPillClass,
   starButtonOnclick,
   removeSessionFromRenderedList,

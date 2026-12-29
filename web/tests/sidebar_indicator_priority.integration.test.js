@@ -39,7 +39,8 @@ test('a parent shows the gear for a running descendant; without unread facts no 
 
   assert.deepEqual(shown('p'), {...IDLE_ICONS, gear: true}, 'the root stands in for the running grandchild');
   assert.deepEqual(shown('c'), {...IDLE_ICONS, gear: true}, 'the middle node too');
-  assert.equal(context.Sidebar.effectiveIndicatorState('p'), 'worker_only');
+  context.Sidebar.refreshSessionIndicator('p');
+  assert.deepEqual(shown('p'), {...IDLE_ICONS, gear: true}, 'a repaint from the recorded states draws the same gear');
 });
 
 test('an expanded parent keeps the gear: expansion never changes the icon', () => {
@@ -50,7 +51,8 @@ test('an expanded parent keeps the gear: expansion never changes the icon', () =
   context.Sidebar.expandTreeNode('p');
 
   assert.deepEqual(shown('p'), {...IDLE_ICONS, gear: true});
-  assert.equal(context.Sidebar.effectiveIndicatorState('p'), 'worker_only');
+  context.Sidebar.refreshSessionIndicator('p');
+  assert.deepEqual(shown('p'), {...IDLE_ICONS, gear: true}, 'a repaint from the recorded states draws the same gear');
   context.Sidebar.toggleTreeNode('p');
   assert.deepEqual(shown('p'), {...IDLE_ICONS, gear: true}, 'collapsing again changes nothing');
 });
@@ -514,7 +516,8 @@ test('a childless legacy row keeps main’s behavior: its own state and unread f
   assert.equal(/\bhidden\b/.test(dotClass), false);
   assert.equal(context.Sidebar.ownUnread('solo'), true);
   assert.equal(context.Sidebar.subtreeUnread('solo'), false);
-  assert.equal(context.Sidebar.effectiveIndicatorState('solo'), 'idle');
+  context.Sidebar.refreshSessionIndicator('solo');
+  assert.deepEqual(shown('solo'), {...IDLE_ICONS, dot: true}, 'a repaint from the recorded states draws no activity icon');
   context.setSessionIndicator('solo', 'worker_only');
   assert.deepEqual(shown('solo'), {...IDLE_ICONS, gear: true, dot: true},
       'repaint: the legacy gear and the own dot show together');

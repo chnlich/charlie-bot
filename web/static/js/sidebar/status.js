@@ -537,12 +537,6 @@ function subtreeStandInState(sid) {
   return 'idle';
 }
 
-function effectiveIndicatorState(sid) {
-  const own = ownIndicatorState[sid] || 'idle';
-  if (own !== 'idle') return own;
-  return subtreeStandInState(sid);
-}
-
 // The split the two unread marks read: the dot is the row's own fact. The
 // subtree mark is the subtree's. One row's own unread outranks its subtree's.
 function ownUnread(sid) {
@@ -815,7 +809,6 @@ const API = {
   setSessionIndicator,
   refreshSessionIndicator,
   refreshTreeIndicators,
-  effectiveIndicatorState,
   ownUnread,
   ownWaiting,
   subtreeUnread,

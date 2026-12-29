@@ -492,21 +492,6 @@ test('selecting another version resets the toggle to the new version default', a
 });
 
 // ---------------------------------------------------------------------------
-// stateBadgeClass
-// ---------------------------------------------------------------------------
-
-test('stateBadgeClass maps derived state strings to badge classes', () => {
-  const {planPanel} = loadPlanPanelScript();
-  assert.match(planPanel.stateBadgeClass('approved'), /bg-green-900/);
-  assert.match(planPanel.stateBadgeClass('awaiting approval'), /bg-blue-900/);
-  assert.match(planPanel.stateBadgeClass('in flight'), /bg-slate-700/);
-  assert.match(planPanel.stateBadgeClass('approved \u00B7 awaiting clean verify'), /bg-green-900/);
-  assert.match(planPanel.stateBadgeClass('superseded'), /bg-gray-700/);
-  assert.match(planPanel.stateBadgeClass('abandoned'), /bg-gray-700/);
-  assert.match(planPanel.stateBadgeClass('unknown state'), /bg-gray-700/);
-});
-
-// ---------------------------------------------------------------------------
 // ensureLoaded / ready — session-keyed load (SPA switch safety)
 // ---------------------------------------------------------------------------
 

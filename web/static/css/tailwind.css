@@ -1462,11 +1462,6 @@ video {
   background-color: rgb(37 99 235 / 0.2);
 }
 
-.bg-blue-900 {
-  --tw-bg-opacity: 1;
-  background-color: rgb(30 58 138 / var(--tw-bg-opacity, 1));
-}
-
 .bg-blue-900\/60 {
   background-color: rgb(30 58 138 / 0.6);
 }
@@ -1512,11 +1507,6 @@ video {
 
 .bg-green-500\/10 {
   background-color: rgb(34 197 94 / 0.1);
-}
-
-.bg-green-900 {
-  --tw-bg-opacity: 1;
-  background-color: rgb(20 83 45 / var(--tw-bg-opacity, 1));
 }
 
 .bg-indigo-900 {

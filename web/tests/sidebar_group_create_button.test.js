@@ -76,10 +76,6 @@ test('the "(No group)" header renders no create button', () => {
 test('a named group header\u2019s Settings gear reads the group name and builds the menu items', async () => {
   const {context, nav} = buildContext();
   loadScripts(context, ['sidebar/session-actions.js', 'sidebar/session-menus.js']);
-  // A package's registered item leads the menu and receives the group name.
-  const calls = [];
-  context.registerGroupMenuItem({label: 'Package item', onSelect: (name) => calls.push(['package', name])});
-
   context.renderSessionList([sessionRow('s1', 'alpha')], 'all');
 
   const gear = nav.innerHTML.match(/<button[^>]*title="Settings"[^>]*>[\s\S]*?<\/button>/);
@@ -117,16 +113,14 @@ test('a named group header\u2019s Settings gear reads the group name and builds 
   };
   const items = [...captured.items];
   assert.deepEqual(items.filter((item) => !item.separator).map((item) => item.label),
-    ['Package item', 'Rename group', 'Delete group']);
-  assert.deepEqual(items.map((item) => !!item.separator), [false, false, true, false],
+    ['Rename group', 'Delete group'], 'a group header offers no New scheduled task');
+  assert.deepEqual(items.map((item) => !!item.separator), [false, true, false],
     'the separator sits before Delete group');
-  assert.equal(items[3].danger, true, 'Delete group keeps its danger styling');
+  assert.equal(items[2].danger, true, 'Delete group keeps its danger styling');
   const click = {preventDefault() {}, stopPropagation() {}};
   items[0].onSelect(click);
-  items[1].onSelect(click);
-  items[3].onSelect(click);
+  items[2].onSelect(click);
   await new Promise(setImmediate);
-  assert.deepEqual(calls, [['package', 'alpha']]);
   assert.deepEqual(posts, [
     ['/api/sessions/groups/rename', JSON.stringify({old_name: 'alpha', new_name: 'beta'})],
     ['/api/sessions/groups/delete', JSON.stringify({group: 'alpha'})],

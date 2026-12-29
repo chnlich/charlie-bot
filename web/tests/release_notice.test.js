@@ -156,7 +156,7 @@ test('the feature and protocol kinds keep the strip and hide the mark', () => {
   assert.equal(banner.dataset.kind, 'feature');
   assert.match(page.main.style.height, /calc\(var\(--app-h,100dvh\) - 32px\)/);
 
-  page.context.hideReleaseNotice();
+  page.context.hideReleaseUpdateMark();
   assert.equal(page.mark.style.visibility, 'hidden', 'hiding leaves the mark hidden');
 });
 

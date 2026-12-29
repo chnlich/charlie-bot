@@ -3,9 +3,9 @@
   const {
     viewState, stopThinking, teardownActiveSessionView, buildEmptySessionBootstrap, scheduleLazySessionDataLoad,
     cancelOlderPageRetry, switchSession, pollActiveSessionView, openSession,
-    renderSessionView, openMountOptions, setWorkerTranscriptMode, setInputAreaVisible, transcriptTarget,
+    openMountOptions, setWorkerTranscriptMode, setInputAreaVisible, transcriptTarget,
     cancelTranscriptTarget, initScrollPagination, stopActiveSessionViewPolling,
-    ensureActiveSessionViewPolling, startThinking, resumeThinkingIfMidThought, updateThinkingTime, cancelMaster,
+    startThinking, resumeThinkingIfMidThought, updateThinkingTime, cancelMaster,
     switchBackend, loadOlderIfNeeded, pollAfterTurn
   } = Sidebar.sessionViewParts;
 // ---------------------------------------------------------------------------
@@ -171,7 +171,6 @@ const API = {
   scheduleLazySessionDataLoad,
   switchSession,
   openSession,
-  renderSessionView,
   openMountOptions,
   setWorkerTranscriptMode,
   setInputAreaVisible,
@@ -184,12 +183,10 @@ const API = {
   createSessionInGroup,
   renderNoActiveSessionView,
   stopActiveSessionViewPolling,
-  ensureActiveSessionViewPolling,
   pollActiveSessionView,
   pollAfterTurn,
   startThinking,
   resumeThinkingIfMidThought,
-  stopThinking,
   updateThinkingTime,
   cancelMaster,
 };

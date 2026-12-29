@@ -53,7 +53,7 @@ function loadCron(fetch, {readyState = 'complete', sessionId = 'other-session', 
   // The server names the instance zone on the timezone input; a new task starts in it.
   const elements = {'cron-timezone': createElement({dataset: {defaultTimezone: 'America/Los_Angeles'}})};
   const registered = {
-    workspaceBadges: [], rowBadges: [], rowLines: [], menuItems: [], groupMenuItems: [], previewLimitExemptions: [],
+    workspaceBadges: [], rowBadges: [], rowLines: [], menuItems: [], previewLimitExemptions: [],
     taskContextSections: [],
   };
   const repaints = [];
@@ -96,7 +96,6 @@ function loadCron(fetch, {readyState = 'complete', sessionId = 'other-session', 
     registerSessionRowBadge: (render) => registered.rowBadges.push(render),
     registerSessionRowLine: (render) => registered.rowLines.push(render),
     registerSessionMenuItems: (source) => registered.menuItems.push(source),
-    registerGroupMenuItem: (item) => registered.groupMenuItems.push(item),
     registerGroupPreviewLimitExemption: (predicate) => registered.previewLimitExemptions.push(predicate),
     registerTaskContextSection: (load) => registered.taskContextSections.push(load),
   };
@@ -382,7 +381,6 @@ test('a bound row offers Edit schedule…, an unbound manager row offers Add sch
   assert.deepEqual(Array.from(menu.items({scheduleTask: 'weekly', profile: 'manager'}, 's1'), (item) => item.label), ['Edit schedule…']);
   assert.deepEqual(Array.from(menu.items({scheduleTask: '', profile: 'manager'}, 'm1'), (item) => item.label), ['Add schedule…']);
   assert.equal(menu.items({scheduleTask: '', profile: 'worker'}, 'w1').length, 0);
-  assert.equal(registered.groupMenuItems.length, 0, 'a group header offers no New scheduled task');
 });
 
 test('Edit schedule… saves only Schedule, Timezone and Enabled, for a prompt, steps or handler task alike', async () => {

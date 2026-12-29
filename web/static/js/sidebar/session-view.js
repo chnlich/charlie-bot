@@ -476,6 +476,8 @@ function buildEmptySessionBootstrap(session) {
 
   registerBackendSwitcher(switchBackend);
 
+  Sidebar.wire({ensureActiveSessionViewPolling, stopThinking});
+
   Sidebar.sessionViewParts = {
     viewState, stopThinking, teardownActiveSessionView, resumeThinkingIfMidThought,
     ensureActiveSessionViewPolling, scheduleLazySessionDataLoad, setWorkerTranscriptMode, setInputAreaVisible, workerAcceptsInput,

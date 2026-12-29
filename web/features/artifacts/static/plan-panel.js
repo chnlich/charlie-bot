@@ -186,22 +186,6 @@ const planPanel = (() => {
     return files ? buildStandaloneUrl(files.file, sessionId, sessionsRoot, files.diffFile) : null;
   }
 
-  // Full literal class strings: Tailwind's content scan only generates
-  // classes it sees as complete tokens, so these stay whole literals, never
-  // `bg-${color}-900`-style fragments.
-  var STATE_BADGE_APPROVED = 'bg-green-900 text-green-300';
-  var STATE_BADGE_NEUTRAL = 'bg-gray-700 text-gray-400';
-
-  function stateBadgeClass(stateStr) {
-    var s = String(stateStr || '');
-    if (s === 'approved') return STATE_BADGE_APPROVED;
-    if (s === 'awaiting approval') return 'bg-blue-900 text-blue-300';
-    if (s === 'in flight') return 'bg-slate-700 text-slate-300';
-    if (s.indexOf('approved') === 0) return STATE_BADGE_APPROVED;
-    if (s === 'superseded' || s === 'abandoned') return STATE_BADGE_NEUTRAL;
-    return STATE_BADGE_NEUTRAL;
-  }
-
   // -- DOM helpers --------------------------------------------------------
 
   function _getEl(id) {
@@ -754,7 +738,6 @@ const planPanel = (() => {
     buildIframeUrlFromVersion,
     buildStandaloneUrl,
     buildStandaloneUrlFromVersion,
-    stateBadgeClass,
     currentSessionId: _currentSessionId,
   };
 })();

@@ -46,7 +46,6 @@
 //                                 web/static/js/chat/rendering.js (a button on each separator line)
 //     registerBackendSwitcher     web/static/js/session-header.js (what posts a pick of the header's backend switch)
 //     registerCodeHighlightFlush  web/static/js/markdown-renderer.js (the flush that markdown-render.js registers)
-//     registerGroupMenuItem       web/static/js/sidebar/groups.js (an item of a group header's menu)
 //     registerSessionMenuItems    web/static/js/sidebar/groups.js (items of a session row's Settings menu)
 //     registerSessionRowBadge     web/static/js/sidebar/groups.js (a badge after a session row's indicators)
 //     registerSessionRowLine      web/static/js/sidebar/groups.js (a line in place of a session row's time line)

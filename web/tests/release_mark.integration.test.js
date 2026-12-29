@@ -191,7 +191,7 @@ for (const size of WINDOW_SIZES) {
       assert.notDeepEqual(crowded.texts, before.texts,
         'the crowded state itself changes the row, so its own baseline is recorded');
       await shot(page, size, 'crowded');
-      await page.evaluate(`hideReleaseNotice()`);
+      await page.evaluate(`hideReleaseUpdateMark()`);
       const crowdedHidden = await page.evaluate(MEASURE);
       assert.equal(crowdedHidden.markVisibility, 'hidden');
       assert.deepEqual({...crowdedHidden, markVisibility: null}, {...crowded, markVisibility: null},
@@ -201,7 +201,7 @@ for (const size of WINDOW_SIZES) {
       // and show then hide returns the page to exactly what it measured before the notice.
       await page.evaluate(`Chat.setModelSwitch(null)`);
       await page.evaluate(`showReleaseNotice('update', {peer_version: 'v4', script_path: null})`);
-      await page.evaluate(`hideReleaseNotice()`);
+      await page.evaluate(`hideReleaseUpdateMark()`);
       const restored = await page.evaluate(MEASURE);
       assert.equal(restored.markVisibility, 'hidden');
       assert.deepEqual({...restored, markVisibility: null}, {...before, markVisibility: null},

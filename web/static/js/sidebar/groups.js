@@ -98,17 +98,15 @@ function updateGroupLimitDom(key, expanded) {
   });
 }
 // ---------------------------------------------------------------------------
-// Session-row and group-menu registrations
+// Session-row registrations
 // ---------------------------------------------------------------------------
-// A package adds to the session rows and to the group header menu through
-// these entries when its script loads. Each entry checks its argument and
-// rejects a duplicate.
+// A package adds to the session rows through these entries when its script
+// loads. Each entry checks its argument and rejects a duplicate.
 const sessionRowBadges = [];
 const sessionRowTitleBadges = [];
 const sessionRowLines = [];
 const sessionRowNotes = [];
 const sessionMenuItemSources = [];
-const groupMenuItems = [];
 const groupPreviewLimitExemptions = [];
 
 // A preview limit exemption: predicate(s) answers true for a root row that
@@ -180,18 +178,6 @@ function renderSessionMenuAttrs(s) {
     .flatMap(source => Object.entries(source.rowAttrs ? source.rowAttrs(s) : {}))
     .map(([key, value]) => `\n          data-${key.replace(/[A-Z]/g, c => '-' + c.toLowerCase())}="${escapeHtmlAttr(value)}"`)
     .join('');
-}
-
-// A group header menu item: onSelect(groupName). The registered items lead
-// the menu, in registration order.
-function registerGroupMenuItem(item) {
-  if (!item || !item.label || typeof item.onSelect !== 'function') {
-    throw new Error('Invalid group menu item registration');
-  }
-  if (groupMenuItems.some(known => known.label === item.label)) {
-    throw new Error('Duplicate group menu item: ' + item.label);
-  }
-  groupMenuItems.push(item);
 }
 
 // The expand chevron draws the collapsed disclosure icon; an expanded one
@@ -456,8 +442,8 @@ function renderBackendLabel(label, extraClass = '') {
     renderRowActionButton, renderSettingsButton, renderArchiveButton, renderNewChildButton, sessionRowBadges,
     sessionRowLines, sessionRowNotes, renderSessionRowShell, sessionRowTitleBadges, SEARCH_MATCH_LIMIT,
     registerGroupPreviewLimitExemption, registerSessionRowBadge, registerSessionRowTitleBadge,
-    registerSessionRowLine, registerSessionRowNote, registerSessionMenuItems, registerGroupMenuItem,
+    registerSessionRowLine, registerSessionRowNote, registerSessionMenuItems,
     resetGroupLimitState, toggleSessionGroup, rowsChangeMembership, sessionMenuItemSources,
-    groupMenuItems, filterPillClass, starButtonOnclick, expandSessionGroup
+    filterPillClass, starButtonOnclick, expandSessionGroup
   };
 })();

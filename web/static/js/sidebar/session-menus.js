@@ -111,12 +111,10 @@ function openArchivedRowMenu(anchor, sessionId) {
 }
 
 // The named group header's Settings menu: the gear reads the group name off
-// its own data attribute at click time (no module-level state). The registered
-// items lead the menu (registerGroupMenuItem).
+// its own data attribute at click time (no module-level state).
 function openGroupHeaderMenu(anchor) {
   const groupName = anchor.dataset.groupName;
   openRowMenu(anchor, [
-    ...Sidebar.groupMenuItems.map(item => ({label: item.label, onSelect: () => item.onSelect(groupName)})),
     {label: 'Rename group', onSelect: () => renameGroup(groupName)},
     {separator: true},
     {label: 'Delete group', danger: true, onSelect: () => deleteGroup(groupName)},

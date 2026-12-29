@@ -598,6 +598,8 @@ function paintSessionView(data, {stored = false, opened = false} = {}) {
   fillIfShort(container, false);
 }
 
+  Sidebar.wire({renderSessionView});
+
   Object.assign(Sidebar.sessionViewParts, {
     switchSession, openSession, renderSessionView, openMountOptions
   });

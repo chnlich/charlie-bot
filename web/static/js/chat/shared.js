@@ -20,11 +20,6 @@ function isModelSwitchNotice(msg) {
     && Array.isArray(msg.served_models) && msg.served_models.length > 0;
 }
 
-// The pending-trigger bell's body, read from the icon table (icons.js): the sidebar row's bell
-// (sidebar/status.js) still wraps this body in its own svg element. The tray draws the bell through
-// cbIcon directly.
-const PENDING_TRIGGER_BELL_SVG_PATH = globalThis.CB_ICON_TABLE.notification.shapes;
-
 // The disclosure mark for a control's state: chevron-right while its body is hidden, chevron-down
 // while it is open. The state picks the key, so no CSS turns the glyph.
 function disclosureIcon(open, size, cls = '') {
@@ -552,7 +547,6 @@ const GLOBALS = {
   PAGE_REQUEST_RETRY_MAX_MS,
 };
 const CHAT_ONLY = {
-  PENDING_TRIGGER_BELL_SVG_PATH,
   SEPARATOR_ROLE,
   platformLabel,
   platformBadgeHtml,

@@ -38,16 +38,7 @@ function holdReleaseNoticeSpace() {
   const {banner, main} = releaseNoticeElements();
   if (!banner) return;
   if (!main) throw new Error('the release notice has no app layout to make room for it');
-  if (main.dataset.releaseNoticeHeight === undefined) main.dataset.releaseNoticeHeight = main.style.height;
   main.style.height = `calc(var(--app-h,100dvh) - ${banner.offsetHeight}px)`;
-}
-
-function releaseNoticeSpaceRelease() {
-  const {main} = releaseNoticeElements();
-  if (!main) throw new Error('the release notice has no app layout to restore');
-  if (main.dataset.releaseNoticeHeight === undefined) return;
-  main.style.height = main.dataset.releaseNoticeHeight;
-  delete main.dataset.releaseNoticeHeight;
 }
 
 // The detail of the update the mark is showing, kept for a view that removes the mark's place.
@@ -130,14 +121,6 @@ function showReleaseNotice(kind, detail) {
 
   document.body.insertBefore(banner, document.body.firstChild);
   holdReleaseNoticeSpace();
-}
-
-function hideReleaseNotice() {
-  hideReleaseUpdateMark();
-  const existing = document.getElementById(RELEASE_NOTICE_ID);
-  if (!existing) return;
-  existing.remove();
-  releaseNoticeSpaceRelease();
 }
 
 window.addEventListener('resize', holdReleaseNoticeSpace);

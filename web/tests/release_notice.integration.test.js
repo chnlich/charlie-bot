@@ -68,6 +68,15 @@ const LAYOUT = `(() => {
   };
 })()`;
 
+// The page offers no dismissal, so the test takes the strip and the mark off itself before the next state.
+const CLEAR_NOTICE = `(() => {
+  hideReleaseUpdateMark();
+  const banner = document.getElementById('charliebot-release-notice');
+  if (!banner) return;
+  banner.remove();
+  document.querySelector('body > .flex:not(.fixed)').style.height = '';
+})()`;
+
 for (const size of WINDOW_SIZES) {
   test(`every release-notice state fits the ${size.width}x${size.height} window beside the chat column`, async () => {
     const page = await openPage(chrome.cdp, `${fixture.base}/?session=session-under-test`, size);
@@ -114,7 +123,7 @@ for (const size of WINDOW_SIZES) {
               Buffer.from(data, 'base64'));
           }
         }
-        await page.evaluate(`hideReleaseNotice()`);
+        await page.evaluate(CLEAR_NOTICE);
         const cleared = await page.evaluate(LAYOUT);
         assert.equal(cleared.present, false, `hiding the ${state.kind} state removes its strip`);
         assert.equal(cleared.mark.visibility, 'hidden', `hiding the ${state.kind} state hides the mark`);

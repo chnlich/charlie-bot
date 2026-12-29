@@ -22,12 +22,12 @@
 // Each PNG is written as <out prefix>-<WIDTH>x<HEIGHT>.png. The command exits 0 when every size passes, 1 when a size
 // fails (the message names the view, the size and the reason), and 2 on a usage error.
 
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { killGroup, spawnChrome } from './chrome-pipe.mjs';
 import { gateProbeStatus, refuseNonAppPage, renderedPageFacts } from './live-page-facts.mjs';
 import { installAccessKey, installLiveReadGuard } from './live-read-guard.mjs';
 import { freezePage } from './ux-freeze.mjs';
@@ -47,59 +47,6 @@ function sizeName({ width, height }) {
 
 function describeReadings(readings) {
   return Object.entries(readings).map(([query, value]) => `${query} ${value}`).join(', ');
-}
-
-// The DevTools protocol over the browser's pipes: one JSON message per NUL-terminated frame in each direction.
-class Cdp {
-  constructor(writable, readable) {
-    this.nextId = 1;
-    this.pending = new Map();
-    this.listeners = new Map();
-    this.failure = null;
-    this.buffer = '';
-    this.writable = writable;
-    readable.setEncoding('utf8');
-    readable.on('data', (chunk) => this.receive(chunk));
-  }
-
-  receive(chunk) {
-    this.buffer += chunk;
-    for (let end = this.buffer.indexOf('\0'); end >= 0; end = this.buffer.indexOf('\0')) {
-      const message = JSON.parse(this.buffer.slice(0, end));
-      this.buffer = this.buffer.slice(end + 1);
-      if (message.id === undefined) {
-        this.listeners.get(message.method)?.(message);
-        continue;
-      }
-      const waiter = this.pending.get(message.id);
-      this.pending.delete(message.id);
-      if (message.error) waiter.reject(new Error(`${waiter.method}: ${message.error.message}`));
-      else waiter.resolve(message.result ?? {});
-    }
-  }
-
-  // Rejects the calls in flight, and every later call, with the reason the browser stopped answering.
-  fail(error) {
-    this.failure ??= error;
-    for (const waiter of this.pending.values()) waiter.reject(error);
-    this.pending.clear();
-  }
-
-  send(method, params = {}, sessionId = undefined) {
-    if (this.failure) return Promise.reject(this.failure);
-    const id = this.nextId;
-    this.nextId += 1;
-    const message = sessionId ? { id, method, params, sessionId } : { id, method, params };
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject, method });
-      this.writable.write(`${JSON.stringify(message)}\0`);
-    });
-  }
-
-  // Sets the one listener of an event method; it receives each event message of that method, with its sessionId.
-  on(method, listener) {
-    this.listeners.set(method, listener);
-  }
 }
 
 // The pinned Chrome that IMPROVE_BROWSER names. A value that names no executable file fails the run before any browser
@@ -137,30 +84,13 @@ export async function launchChrome(binary = pinnedBrowser()) {
   };
 }
 
-// Kills the browser's process group. A group that has already ended is not an error.
-function killGroup(pid) {
-  try {
-    process.kill(-pid, 'SIGKILL');
-  } catch (error) {
-    if (error.code !== 'ESRCH') throw error;
-  }
-}
-
 // Starts the Chrome at BINARY on PROFILE, a user-data directory that the caller owns, with the launch arguments of the
 // input profile. close() shuts the browser down through the protocol, so the profile is written to disk, and it leaves
 // PROFILE in place: a second launch on PROFILE is a warm profile.
 export async function launchChromeOnProfile(binary, profile) {
-  const child = spawn(binary, [
-    '--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
-    '--disable-background-networking', '--disable-component-update', '--disable-sync', '--metrics-recording-only',
-    '--password-store=basic', '--use-mock-keychain', ...INPUT_BROWSER_ARGS,
-    `--user-data-dir=${profile}`, '--remote-debugging-pipe', 'about:blank',
-  ], { detached: true, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
-  const exited = new Promise((resolve) => {
-    child.once('exit', resolve);
-    child.once('error', resolve);
+  const { child, exited, cdp } = spawnChrome(binary, {
+    profile, extraArgs: INPUT_BROWSER_ARGS, output: 'ignore', env: process.env,
   });
-  const cdp = new Cdp(child.stdio[3], child.stdio[4]);
   child.once('exit', (code, signal) => cdp.fail(new Error(`the browser exited (${code ?? signal})`)));
   child.once('error', (error) => cdp.fail(error));
   child.stdio[3].on('error', (error) => cdp.fail(error));

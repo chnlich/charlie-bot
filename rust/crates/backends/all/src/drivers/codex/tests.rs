@@ -16,7 +16,7 @@ use charliebot_agents::quota_ledger::{CooldownReason, QuotaLedger};
 use charliebot_agents::runner::{AgentRunner, RunRequest};
 use charliebot_agents::slot_reservation::ReservationTable;
 use charliebot_agents::slot_scoring;
-use charliebot_agents::slot_selector::{RotationPositions, SelectionContext};
+use charliebot_agents::slot_selector::SelectionContext;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::hot_reload::HotReload;
@@ -155,7 +155,7 @@ impl TwoLogins {
         "    - {{id: sub, label: Sub, type: codex, model: m, billing: subscription, account: second}}\n",
         "    - {{id: payg, label: Payg, type: codex, model: m, billing: payg}}\n",
         "  pools:\n",
-        "    - {{id: pool, label: Pool, rule: priority, members: [sub, payg]}}\n",
+        "    - {{id: pool, label: Pool, members: [sub, payg]}}\n",
         "accounts:\n",
         "  codex:\n",
         "    - {{label: second, config_dir: '{}'}}\n",
@@ -270,7 +270,6 @@ fn a_pool_takes_the_second_logins_subscription_while_it_has_allowance() {
     Arc::clone(&host.registry),
     Arc::new(QuotaLedger::open(pool_dir.path())),
     Arc::new(ReservationTable::new(true)),
-    Arc::new(RotationPositions::default()),
   );
   let selector = pool.selector(&host.cfg);
   let picked = |id: &str| {
@@ -308,7 +307,6 @@ fn a_pool_takes_the_second_logins_subscription_while_it_has_allowance() {
     Arc::clone(&host.registry),
     Arc::new(QuotaLedger::open(fresh_dir.path())),
     Arc::new(ReservationTable::new(true)),
-    Arc::new(RotationPositions::default()),
   );
   std::fs::remove_dir_all(host.second_home().join("sessions")).unwrap();
   write_plan_rollout(&host.second_home(), windows(100.0));
@@ -392,7 +390,6 @@ fn a_weekly_only_login_is_ranked_on_its_week_and_left_once_the_week_is_spent() {
     Arc::clone(&host.registry),
     Arc::new(QuotaLedger::open(pool_dir.path())),
     Arc::new(ReservationTable::new(true)),
-    Arc::new(RotationPositions::default()),
   );
   let picked = || {
     let context = SelectionContext::new(UtcDateTime::now());

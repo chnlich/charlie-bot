@@ -9,7 +9,7 @@
 //! jobs only reserve never moves the session. A member that cannot run now is replaced, and the replacement is
 //! recorded as a [`MemberChange`].
 
-use charliebot_core::config::{CharlieBotConfig, PoolBilling, PoolRule};
+use charliebot_core::config::{CharlieBotConfig, PoolBilling};
 use charliebot_core::event_types;
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
@@ -143,11 +143,10 @@ fn validate_pool_member(values: &mut Map<String, Value>) -> Option<String> {
 /// Choose the member for a turn that is about to dispatch, record it, and return the change to log.
 ///
 /// A model id resolves to itself. A pool session with no recorded member, or whose member cannot run now, gets a fresh
-/// selection. The first assignment records the member without a change event. A rotate pool's session otherwise keeps
-/// its member. Priority and ordered pools move a pay-as-you-go session to an available subscription, else to an earlier
-/// pay-as-you-go member that shares its conversation.
-/// They move a near-full or exhausted member to a healthy subscription when available.
-/// With no selectable member the turn ends with an error listing every member.
+/// selection. The first assignment records the member without a change event. A pool moves a
+/// pay-as-you-go session to an available subscription, else to an earlier pay-as-you-go member that
+/// shares its conversation. It moves a near-full or exhausted member to a healthy subscription when
+/// available. With no selectable member the turn ends with an error listing every member.
 pub async fn start_turn(
   features: &FeatureContext,
   pool: &BackendPool,
@@ -222,9 +221,9 @@ pub async fn refresh_before_move(
   Ok(())
 }
 
-/// The member a turn of the session runs on, as the turn start decides it, read without recording anything or moving
-/// a rotation position. `None` when no member is selectable: the turn then ends with the exhausted error and runs
-/// nothing.
+/// The member a turn of the session runs on, as the turn start decides it, read without recording
+/// anything. `None` when no member is selectable: the turn then ends with the exhausted error and
+/// runs nothing.
 pub fn turn_member(
   pool: &BackendPool,
   cfg: &CharlieBotConfig,
@@ -286,12 +285,15 @@ fn decide_turn(
   if let Some(current) = &current
     && let Some(own) = selector.peek(current, &own_ctx)?.choice
   {
-    return match pool.rule {
-      PoolRule::Rotate => Ok(TurnDecision::Keep(current.clone())),
-      PoolRule::Priority | PoolRule::Ordered => {
-        decide_keep_or_switch(selector, &ctx, &pool, current, &own, current_slot.as_ref(), advance)
-      }
-    };
+    return decide_keep_or_switch(
+      selector,
+      &ctx,
+      &pool,
+      current,
+      &own,
+      current_slot.as_ref(),
+      advance,
+    );
   }
   decide_fresh(selector, &ctx, &meta.backend, current.as_deref(), current_slot.as_ref(), advance)
 }
@@ -376,8 +378,8 @@ fn decide_fresh(
   Ok(TurnDecision::Move { member: choice.option.id, change, switch })
 }
 
-/// Priority and ordered pools compare the pool's choice with the current member's best slot.
-/// A move takes its new member through `select` when the turn advances the rotation.
+/// Compare the pool's choice with the current member's best slot. A move takes its new member
+/// through `select` when the turn advances.
 fn decide_keep_or_switch(
   selector: &SlotSelector<'_>,
   ctx: &SelectionContext,
@@ -422,7 +424,7 @@ fn decide_keep_or_switch(
   } else {
     return Ok(TurnDecision::Keep(current.to_string()));
   };
-  // Another turn can move the rotation between `peek` and `select`, so a move records the choice `select` takes.
+  // Another turn can take a slot between `peek` and `select`, so a move records the choice `select` takes.
   let selection =
     if advance { selector.select(pool_id, ctx)? } else { selector.peek(pool_id, ctx)? };
   let Some(moved) = selection.choice else {
@@ -526,7 +528,7 @@ pub fn current_member_id(cfg: &CharlieBotConfig, meta: &SessionMetadata) -> anyh
       backend_id
     )
   })?;
-  if pool.all_members().all(|pool_member| pool_member.backend != member) {
+  if pool.members.iter().all(|pool_member| pool_member.backend != member) {
     return Err(anyhow::anyhow!(
       "session backend '{}' records {POOL_MEMBER_FIELD} '{member}', which {} backends.pools no longer lists",
       backend_id,

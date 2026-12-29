@@ -10,7 +10,7 @@ use axum::http::{Method, Request, StatusCode, header};
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::quota_ledger::{CooldownReason, LedgerEntry, QuotaLedger};
 use charliebot_agents::slot_reservation::ReservationTable;
-use charliebot_agents::slot_selector::{RotationPositions, SelectionContext};
+use charliebot_agents::slot_selector::SelectionContext;
 use charliebot_core::event_types;
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_improve::command::{ImproveState, LoopStatus, Reservation};
@@ -53,7 +53,6 @@ fn test_pool() -> BackendPool {
     Arc::new(RuntimeHooks::new()),
     Arc::new(QuotaLedger::open(home.path())),
     Arc::new(ReservationTable::new(true)),
-    Arc::new(RotationPositions::default()),
   )
 }
 
@@ -1541,7 +1540,7 @@ async fn an_improve_request_naming_a_pool_launches_on_its_member() -> anyhow::Re
     "base_branch": "main",
     "goal": "optimize",
     "iterations": 1,
-    "backend": recovery_support::ROTATION_POOL_ID,
+    "backend": recovery_support::DECLARED_POOL_ID,
   });
   let request = Request::builder()
     .method(Method::POST)
@@ -1557,7 +1556,7 @@ async fn an_improve_request_naming_a_pool_launches_on_its_member() -> anyhow::Re
   let child = stack.store().require_session(&child_id).await?;
   assert_eq!(
     child.backend,
-    recovery_support::ROTATION_POOL_ID,
+    recovery_support::DECLARED_POOL_ID,
     "the child keeps the pool id the request named"
   );
 

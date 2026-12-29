@@ -81,9 +81,7 @@ options = [
     "pools": [{
       "id": "pool-one",
       "label": "Pool",
-      "rule": "priority",
       "members": ["claude-one"],
-      "fallback": [],
       "visible": True,
     }],
     "calls": {"new_session": "claude-one", "web_search": "claude-anthropic"},

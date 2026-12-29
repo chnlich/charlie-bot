@@ -138,7 +138,7 @@ impl SequenceBindingMover for BindingMover {
 /// The backends of the quota-failover render tests: a pool whose members run different models, a second login of one
 /// of them, and a member that names no model.
 pub(crate) fn pool_failover_backends() -> charliebot_core::config::BackendsConfig {
-  use charliebot_core::config::{BackendOption, CallsConfig, PoolConfig, PoolMember, PoolRule};
+  use charliebot_core::config::{BackendOption, CallsConfig, PoolConfig, PoolMember};
   let option = |id: &str, label: &str, model: &str| BackendOption {
     id: id.to_string(),
     label: label.to_string(),
@@ -159,10 +159,8 @@ pub(crate) fn pool_failover_backends() -> charliebot_core::config::BackendsConfi
       option("nomodel", "No model", ""),
     ],
     pools: vec![PoolConfig {
-      fallback: Vec::new(),
       id: "mixed".to_string(),
       label: "Mixed".to_string(),
-      rule: PoolRule::Rotate,
       members: vec![
         PoolMember { backend: "opus".to_string() },
         PoolMember { backend: "swe".to_string() },

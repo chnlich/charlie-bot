@@ -5,10 +5,11 @@
 //! or `context` reads as optional or as proceeding by default. It then cold-reads a changed Now line and each unread
 //! Waiting on you item, then cold-reads the kept items and the Remaining list against the turn's record before it
 //! stores anything. The Now read also quotes each report claim in the Now line, and the claim is checked against this
-//! session's report sources (`now_claim`). Each probe goes to the light backends in pool rotation, and each answer is
-//! recorded with one `cold-read-check` event named by its registry row. When a page fails them, an item
-//! reads as optional, Now has findings, a report claim has no source, or any item, kept list or Remaining list was
-//! read, the status is not stored: the verb exits 3 so the caller revises and runs it again.
+//! session's report sources (`now_claim`). Each probe goes to a selected light backend, and each
+//! answer is recorded with one `cold-read-check` event named by its registry row. When a page fails
+//! them, an item reads as optional, Now has findings, a report claim has no source, or any item,
+//! kept list or Remaining list was read, the status is not stored: the verb exits 3 so the caller
+//! revises and runs it again.
 
 use std::ffi::OsString;
 use std::io::Write;

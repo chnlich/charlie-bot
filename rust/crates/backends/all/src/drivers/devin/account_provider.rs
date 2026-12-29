@@ -122,7 +122,7 @@ mod tests {
   use charliebot_agents::cli_base::CliHost;
   use charliebot_agents::quota_ledger::{CooldownReason, QuotaLedger};
   use charliebot_agents::slot_reservation::ReservationTable;
-  use charliebot_agents::slot_selector::{RotationPositions, SelectionContext, SlotSelector};
+  use charliebot_agents::slot_selector::{SelectionContext, SlotSelector};
   use charliebot_core::slot::Slot;
   use charliebot_core::test_support::synthetic_config;
   use charliebot_services::RuntimeHooks;
@@ -213,7 +213,6 @@ mod tests {
       Arc::new(registry),
       Arc::new(QuotaLedger::open(home)),
       Arc::new(ReservationTable::new(true)),
-      Arc::new(RotationPositions::default()),
     )
   }
 

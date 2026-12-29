@@ -961,8 +961,8 @@ mod tests {
 
   fn label_config() -> CharlieBotConfig {
     use charliebot_core::config::{
-      BackendOption, BackendsConfig, CallsConfig, PathsConfig, PoolConfig, PoolMember, PoolRule,
-      Sections, ServerConfig, UiConfig,
+      BackendOption, BackendsConfig, CallsConfig, PathsConfig, PoolConfig, PoolMember, Sections,
+      ServerConfig, UiConfig,
     };
     CharlieBotConfig {
       charliebot_home: std::path::PathBuf::from("/synthetic/home"),
@@ -1003,10 +1003,8 @@ mod tests {
           visible: true,
         }],
         pools: vec![PoolConfig {
-          fallback: Vec::new(),
           id: "auto".to_string(),
           label: "Auto".to_string(),
-          rule: PoolRule::Priority,
           members: vec![PoolMember { backend: "claude-opus-5".to_string() }],
           visible: true,
         }],

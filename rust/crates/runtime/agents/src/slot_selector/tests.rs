@@ -334,7 +334,6 @@ struct Fixture {
   registry: Arc<RuntimeHooks>,
   ledger: Arc<QuotaLedger>,
   reservations: Arc<ReservationTable>,
-  positions: Arc<RotationPositions>,
 }
 
 impl Fixture {
@@ -351,7 +350,6 @@ impl Fixture {
       registry: Arc::new(registry),
       ledger,
       reservations: Arc::new(ReservationTable::new(true)),
-      positions: Arc::new(RotationPositions::default()),
       home,
     }
   }
@@ -362,7 +360,6 @@ impl Fixture {
       Arc::clone(&self.registry),
       Arc::clone(&self.ledger),
       Arc::clone(&self.reservations),
-      Arc::clone(&self.positions),
     )
   }
 
@@ -371,7 +368,6 @@ impl Fixture {
       Arc::clone(&self.registry),
       Arc::clone(&self.ledger),
       Arc::clone(&self.reservations),
-      Arc::clone(&self.positions),
     )
   }
 
@@ -797,7 +793,6 @@ fn a_legacy_option_cooldown_on_disk_does_not_block_account_pool_slots() {
     Arc::clone(&fixture.registry),
     ledger,
     Arc::clone(&fixture.reservations),
-    Arc::clone(&fixture.positions),
   );
 
   assert_eq!(
@@ -991,7 +986,6 @@ fn one_shot_selection_keeps_the_login_slot_and_applies_its_environment() {
     Arc::clone(&fixture.registry),
     Arc::clone(&fixture.ledger),
     Arc::clone(&fixture.reservations),
-    Arc::clone(&fixture.positions),
   ));
   let target = CallTarget::Backend("haiku".to_string());
   let choices = crate::backend_pool::one_shot_members(&fixture.cfg, pool, "probe", Some(&target))
@@ -1024,23 +1018,15 @@ backends:
   pools:
     - id: cheap
       label: Cheap
-      rule: priority
       members: [haiku, payg-1, payg-2, payg-3]
     - id: auto
       label: Auto
-      rule: priority
       members: [payg-1, haiku]
     - id: duo
       label: Duo
-      rule: priority
       members: [haiku, codex-a]
-    - id: spin
-      label: Spin
-      rule: rotate
-      members: [haiku, payg-1, payg-2]
     - id: haikus
       label: Haikus
-      rule: priority
       members: [haiku]
 ";
 
@@ -1133,6 +1119,15 @@ fn an_unkeyed_run_takes_a_healthy_login_whatever_its_token_life() {
   );
   let selection = fixture.selector().select("cheap", &fixture.ctx()).unwrap();
   assert_eq!(chosen(&selection), Some(sub_slot("haiku", "main")));
+}
+
+#[test]
+fn a_call_that_names_a_model_without_billing_runs_on_that_model() {
+  let fixture = Fixture::new(
+    "backends:\n  options:\n    - {id: bare, label: Bare, type: fake-payg, model: model-bare}\n",
+  );
+  let selection = fixture.selector().select("bare", &fixture.ctx()).unwrap();
+  assert_eq!(chosen(&selection), Some(payg_slot("bare")));
 }
 
 #[test]
@@ -1381,7 +1376,6 @@ fn switching_the_herd_reservation_off_zeroes_its_five_hour_headroom() {
     Arc::clone(&fixture.registry),
     Arc::clone(&fixture.ledger),
     Arc::new(off),
-    Arc::clone(&fixture.positions),
   );
   let choice = selector.select("haikus", &fixture.ctx()).unwrap().choice.unwrap();
   assert_eq!(choice.tier, Tier::NearFull);
@@ -1468,39 +1462,6 @@ fn a_login_without_credentials_is_left_out_with_no_recovery() {
   assert_eq!(chosen(&selection), Some(payg_slot("payg-1")));
   assert_eq!(selection.skipped[0].reason, "credentials absent");
   assert_eq!(selection.skipped[0].recovers_at, None);
-}
-
-#[test]
-fn a_rotate_pool_advances_on_select_and_holds_on_peek() {
-  let fixture = Fixture::new(HAIKU_AND_PAYG);
-  logins("haiku", &["main"]);
-  let selector = fixture.selector();
-  let ctx = fixture.ctx();
-  assert_eq!(chosen(&selector.peek("spin", &ctx).unwrap()), Some(sub_slot("haiku", "main")));
-  assert_eq!(
-    chosen(&selector.peek("spin", &ctx).unwrap()),
-    Some(sub_slot("haiku", "main")),
-    "peek moves nothing"
-  );
-  assert_eq!(chosen(&selector.select("spin", &ctx).unwrap()), Some(sub_slot("haiku", "main")));
-  assert_eq!(chosen(&selector.select("spin", &ctx).unwrap()), Some(payg_slot("payg-1")));
-  assert_eq!(chosen(&selector.select("spin", &ctx).unwrap()), Some(payg_slot("payg-2")));
-  assert_eq!(
-    chosen(&selector.select("spin", &ctx).unwrap()),
-    Some(sub_slot("haiku", "main")),
-    "the walk wraps"
-  );
-}
-
-#[test]
-fn a_rotate_pool_skips_a_member_with_no_selectable_slot() {
-  let fixture = Fixture::new(HAIKU_AND_PAYG);
-  logins("haiku", &["main"]);
-  fixture.record_out("main", "*", CooldownReason::QuotaError, Some("2026-12-04T06:00:00Z"));
-  let selector = fixture.selector();
-  let ctx = fixture.ctx();
-  assert_eq!(chosen(&selector.select("spin", &ctx).unwrap()), Some(payg_slot("payg-1")));
-  assert_eq!(chosen(&selector.select("spin", &ctx).unwrap()), Some(payg_slot("payg-2")));
 }
 
 #[test]
@@ -1814,94 +1775,4 @@ fn a_newer_reading_returns_an_overage_login_to_subscription_billing() {
   set_reading("haiku", "main", sampled_reading(0.5, "2026-12-04T03:30:00Z"));
   let choice = fixture.selector().select("haiku", &fixture.ctx()).unwrap().choice.unwrap();
   assert_eq!(choice.billing, Some(PoolBilling::Subscription));
-}
-
-fn ordered_fixture() -> Fixture {
-  Fixture::new(&HAIKU_AND_PAYG.replace(
-    "  pools:",
-    "    - {id: third, label: Third, type: fake-sub, model: m, billing: subscription}
-  pools:
-    - {id: by-list, label: List, rule: ordered, members: [haiku, codex-a, third, payg-1]}
-    - {id: by-score, label: Score, rule: priority, members: [haiku, codex-a, third, payg-1]}",
-  ))
-}
-
-#[test]
-fn ordered_limits_weekly_ranking_to_the_first_selectable_member() {
-  let fixture = ordered_fixture();
-  logins("haiku", &["main", "ext-1"]);
-  logins("codex-a", &["main"]);
-  for (option, label, reset) in [
-    ("haiku", "main", "2026-12-11T03:00:00Z"),
-    ("haiku", "ext-1", "2026-12-07T03:00:00Z"),
-    ("codex-a", "main", "2026-12-04T23:00:00Z"),
-  ] {
-    set_reading(option, label, reading(&[(0.10, Some(10_080), Some(reset))], None));
-  }
-  let pick = |id| chosen(&fixture.selector().select(id, &fixture.ctx()).unwrap());
-  assert_eq!(pick("by-score"), Some(sub_slot("codex-a", "main")));
-  assert_eq!(pick("by-list"), Some(sub_slot("haiku", "ext-1")));
-}
-
-#[test]
-fn ordered_uses_member_order_within_the_best_tier_then_falls_back_to_payg() {
-  let fixture = ordered_fixture();
-  set_reservations(true);
-  for option in ["haiku", "codex-a", "third"] {
-    logins(option, &["main"]);
-  }
-  let usage = |option, used| {
-    set_reading(option, "main", reading(&[(used, Some(300), Some("2026-12-04T05:00:00Z"))], None));
-  };
-  let pick = || chosen(&fixture.selector().select("by-list", &fixture.ctx()).unwrap());
-  usage("codex-a", 0.2);
-  usage("third", 0.1);
-  let _hold =
-    fixture.reservations.reserve_promoting(&main_login_key(), "run-1", false, None, at(NOW));
-  for used in [1.0, 0.91, 0.96] {
-    usage("haiku", used);
-    assert_eq!(pick(), Some(sub_slot("codex-a", "main")));
-  }
-  usage("haiku", 1.0);
-  usage("codex-a", 1.0);
-  assert_eq!(pick(), Some(sub_slot("third", "main")));
-  usage("third", 1.0);
-  assert_eq!(pick(), Some(payg_slot("payg-1")));
-  usage("haiku", 0.96);
-  assert_eq!(pick(), Some(payg_slot("payg-1")));
-}
-
-#[test]
-fn ordered_uses_a_primary_payg_before_a_fallback_subscription() {
-  let fixture = Fixture::new(&HAIKU_AND_PAYG.replace(
-    "rule: rotate\n      members: [haiku, payg-1, payg-2]",
-    "rule: ordered\n      members: [payg-1]\n      fallback: [haiku, payg-2]",
-  ));
-  logins("haiku", &["main"]);
-  let pick = |ctx: &SelectionContext| chosen(&fixture.selector().select("spin", ctx).unwrap());
-  assert_eq!(pick(&fixture.ctx()), Some(payg_slot("payg-1")));
-  assert_eq!(pick(&fixture.ctx().excluding(&["payg-1".into()])), Some(sub_slot("haiku", "main")));
-}
-
-#[test]
-fn fallback_preserves_rotation_and_reports_recovery() {
-  let fixture = Fixture::new(&HAIKU_AND_PAYG.replace(
-    "members: [haiku, payg-1, payg-2]",
-    "members: [payg-1, payg-2]\n      fallback: [haiku]",
-  ));
-  logins("haiku", &["main"]);
-  let selector = fixture.selector();
-  let pick = |ctx: &SelectionContext| chosen(&selector.select("spin", ctx).unwrap());
-  for id in ["payg-1", "payg-2", "payg-1", "payg-2"] {
-    assert_eq!(pick(&fixture.ctx()), Some(payg_slot(id)));
-  }
-  assert_eq!(pick(&fixture.ctx().excluding(&["payg-1".into()])), Some(payg_slot("payg-2")));
-  assert_eq!(pick(&fixture.ctx()), Some(payg_slot("payg-1")));
-  let excluded = fixture.ctx().excluding(&["payg-1".into(), "payg-2".into()]);
-  assert_eq!(pick(&excluded), Some(sub_slot("haiku", "main")));
-  assert_eq!(pick(&fixture.ctx()), Some(payg_slot("payg-2")));
-  let reset = "2026-12-04T06:00:00Z";
-  fixture.record_out("main", "*", CooldownReason::QuotaError, Some(reset));
-  assert_eq!(selector.cooling_until("spin", &excluded).unwrap(), Some(at(reset)));
-  assert!(selector.exhausted_message("spin", &excluded).unwrap().contains("haiku"));
 }

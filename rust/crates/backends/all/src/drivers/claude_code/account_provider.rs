@@ -289,10 +289,10 @@ mod tests {
   fn a_pool_of_single_login_options_passes_the_config_check() {
     let config = "backends:
   pools:
-    - {id: pool, label: Pool, rule: rotate, members: [opt-a, opt-b]}
+    - {id: pool, label: Pool, members: [opt-a, opt-b]}
   options:
-    - {id: opt-a, label: A, type: cc-claude, model: claude-fable-5-1, account: account-a}
-    - {id: opt-b, label: B, type: cc-claude, model: claude-fable-5-1, account: account-b}
+    - {id: opt-a, label: A, type: cc-claude, billing: payg, model: claude-fable-5-1, account: account-a}
+    - {id: opt-b, label: B, type: cc-claude, billing: payg, model: claude-fable-5-1, account: account-b}
 accounts:
   claude:
     - {label: account-a, config_dir: /synthetic/a}

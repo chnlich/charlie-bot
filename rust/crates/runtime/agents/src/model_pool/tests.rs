@@ -21,7 +21,7 @@ use super::*;
 use crate::backend_pool::BackendPool;
 use crate::quota_ledger::{CooldownReason, QuotaLedger, REASON_TOKEN_SHORT};
 use crate::slot_reservation::{ReservationHandle, ReservationTable};
-use crate::slot_selector::{REASON_NO_MEMBER_KIND, REASON_UNREADABLE, RotationPositions};
+use crate::slot_selector::{REASON_NO_MEMBER_KIND, REASON_UNREADABLE};
 
 const NOW: &str = "2026-12-04T03:00:00Z";
 
@@ -36,10 +36,10 @@ backends:
     - {id: short-c, label: C, type: cc-claude, model: m-c, billing: subscription}
     - {id: kindless, label: K, type: synthetic, model: m-k, billing: subscription}
   pools:
-    - {id: round, label: Round, rule: priority, members: [short-a, long-b]}
-    - {id: short-only, label: Short, rule: priority, members: [short-a, short-c]}
-    - {id: mixed, label: Mixed, rule: priority, members: [kindless, long-b]}
-    - {id: bare, label: Bare, rule: priority, members: [kindless]}
+    - {id: round, label: Round, members: [short-a, long-b]}
+    - {id: short-only, label: Short, members: [short-a, short-c]}
+    - {id: mixed, label: Mixed, members: [kindless, long-b]}
+    - {id: bare, label: Bare, members: [kindless]}
 ";
 
 /// The option type whose one login carries the access-token life `TOKEN_LIFE` names for its option. It is a type with
@@ -49,7 +49,7 @@ const LIFE_TYPE: &str = charliebot_core::backend_types::CC_CLAUDE;
 /// The access-token life, in seconds, of each `life` option's login.
 const TOKEN_LIFE: &[(&str, i64)] = &[("short-a", 3_600), ("long-b", 86_400), ("short-c", 7_200)];
 
-/// Two subscriptions and one pay-as-you-go option, in a priority pool, a rotate pool, and a priority pool that lists
+/// Two subscriptions and one pay-as-you-go option, in one pool, and in a pool that lists
 /// the pay-as-you-go option first.
 const CONFIG: &str = "\
 backends:
@@ -58,9 +58,8 @@ backends:
     - {id: sub-b, label: B, type: synthetic, model: m-b, billing: subscription}
     - {id: payg, label: P, type: synthetic, model: m-p, billing: payg}
   pools:
-    - {id: auto, label: Auto, rule: priority, members: [sub-a, sub-b, payg]}
-    - {id: rot, label: Rot, rule: rotate, members: [sub-a, sub-b]}
-    - {id: cheap, label: Cheap, rule: priority, members: [payg, sub-a]}
+    - {id: auto, label: Auto, members: [sub-a, sub-b, payg]}
+    - {id: cheap, label: Cheap, members: [payg, sub-a]}
 ";
 
 /// Each `life` option holds one login, named after the option, whose access token lives `TOKEN_LIFE` seconds.
@@ -133,14 +132,14 @@ fn register_token_life(registry: &mut RuntimeHooks) -> Result<(), HookError> {
 /// five-hour headroom, so a test's holds on a login's bucket count toward its headroom.
 const USAGE_TYPE: &str = "fake-usage";
 
-/// Two subscription options on `USAGE_TYPE` logins in a priority pool.
+/// Two subscription options on `USAGE_TYPE` logins in a pool.
 const USAGE_CONFIG: &str = "\
 backends:
   options:
     - {id: crowded, label: Crowded, type: fake-usage, model: m-crowded, billing: subscription}
     - {id: spare, label: Spare, type: fake-usage, model: m-spare, billing: subscription}
   pools:
-    - {id: stay, label: Stay, rule: priority, members: [crowded, spare]}
+    - {id: stay, label: Stay, members: [crowded, spare]}
 ";
 
 thread_local! {
@@ -274,7 +273,6 @@ struct Fixture {
   cfg: CharlieBotConfig,
   registry: Arc<RuntimeHooks>,
   ledger: Arc<QuotaLedger>,
-  positions: Arc<RotationPositions>,
   reservations: Arc<ReservationTable>,
 }
 
@@ -311,7 +309,6 @@ impl Fixture {
       _home: home,
       cfg,
       registry: Arc::new(registry),
-      positions: Arc::new(RotationPositions::default()),
       reservations: Arc::new(ReservationTable::new(true)),
     }
   }
@@ -322,7 +319,6 @@ impl Fixture {
       Arc::clone(&self.registry),
       Arc::clone(&self.ledger),
       Arc::clone(&self.reservations),
-      Arc::clone(&self.positions),
     )
   }
 
@@ -466,7 +462,7 @@ fn a_pay_as_you_go_member_moves_to_a_subscription_as_a_subscription_reset() {
   assert_eq!(change.recovers_at, None);
 }
 
-/// A priority pool of one model on a first and a second key, behind a pay-as-you-go option of another model.
+/// A pool of one model on a first and a second key, behind a pay-as-you-go option of another model.
 const KEYS_CONFIG: &str = "\
 backends:
   options:
@@ -474,7 +470,7 @@ backends:
     - {id: key-1, label: K1, type: synthetic, model: m-p, billing: payg, credential: first}
     - {id: key-2, label: K2, type: synthetic, model: m-p, billing: payg, credential: second}
   pools:
-    - {id: keys, label: Keys, rule: priority, members: [other, key-1, key-2]}
+    - {id: keys, label: Keys, members: [other, key-1, key-2]}
 ";
 
 #[test]
@@ -546,42 +542,6 @@ fn a_turn_with_no_selectable_member_ends_with_one_line_per_member() {
     "pool 'auto' has no selectable member:\n- sub-a (subscription): quota_error, recovers at 2026-12-04T05:00+00:00 \
      (rate limit)\n- sub-b (subscription): quota_error, recovers at 2026-12-04T06:00+00:00 (rate limit)\n- payg \
      (pay-as-you-go): quota_error, recovers at 2026-12-04T07:00+00:00 (rate limit)"
-  );
-}
-
-#[test]
-fn a_rotate_session_keeps_its_member_while_it_is_selectable() {
-  let fixture = Fixture::new();
-  let selector = fixture.selector();
-  let decision = turn(&selector, &fixture.cfg, &session("rot", Some("sub-b")), true).unwrap();
-  assert!(matches!(decision, TurnDecision::Keep(ref member) if member == "sub-b"), "{decision:?}");
-  assert_eq!(fixture.positions.position("rot"), 0, "a kept member moves no rotation position");
-}
-
-#[test]
-fn a_rotate_session_moves_to_the_next_selectable_member_when_its_member_is_held_out() {
-  let fixture = Fixture::new();
-  fixture.hold_out("sub-a", "2026-12-04T05:00:00Z");
-  let selector = fixture.selector();
-  let (member, change) =
-    moved(turn(&selector, &fixture.cfg, &session("rot", Some("sub-a")), true).unwrap());
-  assert_eq!(member, "sub-b");
-  assert_eq!(change.expect("the held-out member changes").from, "sub-a");
-}
-
-#[test]
-fn a_fresh_rotate_turn_advances_the_rotation_only_when_it_starts() {
-  let fixture = Fixture::new();
-  let selector = fixture.selector();
-  let _ = turn(&selector, &fixture.cfg, &session("rot", None), false).unwrap();
-  assert_eq!(fixture.positions.position("rot"), 0, "a read of the turn moves no rotation position");
-
-  let (member, _) = moved(turn(&selector, &fixture.cfg, &session("rot", None), true).unwrap());
-  assert_eq!(member, "sub-a");
-  assert_eq!(
-    fixture.positions.position("rot"),
-    1,
-    "a started turn moves the walk past the member it takes"
   );
 }
 
@@ -786,7 +746,6 @@ async fn turn_after_read(utilization: f64, age: i64, found: OnDemand) -> (String
     Arc::clone(&fixture.registry),
     Arc::clone(&fixture.ledger),
     Arc::clone(&fixture.reservations),
-    Arc::clone(&fixture.positions),
   );
   let meta = session("stay", Some("crowded"));
   tokio::join!(
@@ -817,16 +776,4 @@ async fn a_move_off_an_old_reading_is_decided_on_one_fresh_read_of_the_login() {
       "stored {stored} read {age}s ago"
     );
   }
-}
-
-#[test]
-fn ordered_keeps_a_healthy_later_member_until_it_runs_out() {
-  let fixture =
-    Fixture::build(&CONFIG.replace("rule: priority", "rule: ordered"), RuntimeHooks::new());
-  let selector = fixture.selector();
-  let current = session("auto", Some("sub-b"));
-  let decide = || turn(&selector, &fixture.cfg, &current, true).unwrap();
-  assert!(matches!(decide(), TurnDecision::Keep(member) if member == "sub-b"));
-  fixture.hold_out("sub-b", "2026-12-04T05:00:00Z");
-  assert_eq!(moved(decide()).0, "sub-a");
 }

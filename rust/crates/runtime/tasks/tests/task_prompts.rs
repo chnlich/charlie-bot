@@ -136,11 +136,11 @@ fn config(home: &Path) -> CharlieBotConfig {
     },
     backends: BackendsConfig {
       entries: Default::default(),
-      pools: charliebot_tasks::test_support::recovery_support::rotation_pools(vec![
+      pools: charliebot_tasks::test_support::recovery_support::declared_pools(vec![
         BACKEND_ID.to_string(),
       ])
       .0,
-      calls: charliebot_tasks::test_support::recovery_support::rotation_pools(vec![
+      calls: charliebot_tasks::test_support::recovery_support::declared_pools(vec![
         BACKEND_ID.to_string(),
       ])
       .1,

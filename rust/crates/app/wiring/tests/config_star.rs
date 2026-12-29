@@ -126,7 +126,7 @@ backends:
     - {id: claude-low, label: Low, type: cc-claude, model: m, effort: low, billing: subscription}
     - {id: claude-high, label: High, type: cc-claude, model: m, effort: high, billing: subscription}
   pools:
-    - {id: both, label: Both, rule: priority, members: [claude-low, claude-high]}
+    - {id: both, label: Both, members: [claude-low, claude-high]}
   calls:
     new_session: claude-low
     worker: both
@@ -149,7 +149,7 @@ options = [claude("low", "Low"), claude("high", "High")]
   "server": {"port": 18000},
   "backends": {
     "options": options,
-    "pools": [{"id": "both", "label": "Both", "rule": "priority", "members": [o["id"] for o in options]}],
+    "pools": [{"id": "both", "label": "Both", "members": [o["id"] for o in options]}],
     "calls": {"new_session": "claude-low", "worker": "both"},
   },
 }
@@ -184,6 +184,16 @@ fn a_broken_config_star_is_refused_with_the_place_of_the_fault() {
       "backends.options[1].effort: \"lwo\" is not one of low, medium, high, xhigh, max",
     ),
     ("\"label\": \"Both\", ", "", "backends.pools[0].label: required field is missing"),
+    (
+      "\"label\": \"Both\", ",
+      "\"label\": \"Both\", \"rule\": \"priority\", ",
+      "backends.pools[0].rule: unknown field",
+    ),
+    (
+      "\"label\": \"Both\", ",
+      "\"label\": \"Both\", \"fallback\": [], ",
+      "backends.pools[0].fallback: unknown field",
+    ),
     (
       "[o[\"id\"] for o in options]",
       "[\"claude-low\", \"claude-low\"]",

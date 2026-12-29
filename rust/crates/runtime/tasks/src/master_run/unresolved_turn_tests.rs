@@ -23,7 +23,6 @@ async fn an_unresolved_pool_turn_logs_each_member_with_the_reason_the_selector_r
     "  pools:\n",
     "    - id: human-communication\n",
     "      label: Human communication\n",
-    "      rule: priority\n",
     "      members: [alpha-opus, beta-haiku]\n",
   );
   let tasks = test_fixtures::claude_tasks(home.path(), config);

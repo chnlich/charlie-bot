@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use charliebot_agents::quota_ledger::CooldownReason;
-use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolConfig, PoolMember, PoolRule};
+use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolConfig, PoolMember};
 use charliebot_core::event_types;
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_services::account_usage::{
@@ -66,16 +66,14 @@ fn options(own_script: &str) -> Vec<charliebot_core::config::BackendOption> {
 
 fn own_pool() -> PoolConfig {
   PoolConfig {
-    fallback: Vec::new(),
     id: OWN_POOL.to_string(),
     label: "Own pool".to_string(),
-    rule: PoolRule::Priority,
     members: vec![PoolMember { backend: OWN.to_string() }],
     visible: true,
   }
 }
 
-/// The default manager pool is the rotate list's first member, `DEFAULT`.
+/// The default manager pool is the declared pool's first member, `DEFAULT`.
 async fn stack(own_script: &str) -> anyhow::Result<Stack> {
   stack_with(&answer("default answered"), own_script).await
 }
@@ -463,8 +461,6 @@ async fn a_policy_refusal_waits_for_the_default_pool_and_leaves_the_refusing_mod
 const SIBLING: &str = "sibling-model";
 /// A pool of `OWN` and `DEFAULT`.
 const BOTH_POOL: &str = "both-pool";
-/// A pool whose selection stops at its member `DEFAULT`, so it does not screen its fallback member `OWN`.
-const UNSCREENED_POOL: &str = "unscreened-pool";
 
 /// The logins of the alert stories. The files `signed-in` and `unreadable` in the home set the state of `OWN`'s login.
 struct Login;
@@ -556,12 +552,6 @@ async fn alert_stack(home: Arc<tempfile::TempDir>) -> anyhow::Result<Stack> {
     members: vec![member(OWN), member(DEFAULT)],
     ..own_pool()
   });
-  cfg.backends.pools.push(PoolConfig {
-    id: UNSCREENED_POOL.to_string(),
-    members: vec![member(DEFAULT)],
-    fallback: vec![member(OWN)],
-    ..own_pool()
-  });
   stack.replace_config(cfg)?;
   Ok(stack)
 }
@@ -617,7 +607,7 @@ async fn play(turns: &[AlertTurn]) -> anyhow::Result<String> {
 #[ignore = "integration"]
 async fn the_owner_gets_one_message_for_each_loss_of_a_login_or_of_all_quota() -> anyhow::Result<()>
 {
-  let stories: [(&str, &str, &[AlertTurn]); 9] = [
+  let stories: [(&str, &str, &[AlertTurn]); 8] = [
     (
       "one message for every session and across a restart, and one for the loss after a recovery",
       DEFAULT,
@@ -637,11 +627,6 @@ async fn the_owner_gets_one_message_for_each_loss_of_a_login_or_of_all_quota() -
       "another model on the login shows that it recovered",
       "login \"own-model\"",
       &[("", OWN, &[DEFAULT], 1), ("signed-in", SIBLING, &[SIBLING], 1), ("", OWN, &[DEFAULT], 2)],
-    ),
-    (
-      "a pool that did not screen the login shows nothing about it",
-      "login \"own-model\"",
-      &[("", OWN, &[DEFAULT], 1), ("", UNSCREENED_POOL, &[DEFAULT], 1), ("", OWN, &[DEFAULT], 1)],
     ),
     (
       "a refused login recovers with an answer, and the end of its cooldown is none",

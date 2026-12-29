@@ -1,6 +1,6 @@
 //! A `cc-claude` entry of `backends.options` that names no `account`, on a host whose `accounts.claude` lists logins,
-//! stands for one option per login plus a priority pool of them. The loader replaces such an entry with these, so every
-//! reader of `BackendsConfig` sees plain options and pools.
+//! stands for one option per login plus a pool of them. The loader replaces such an entry with
+//! these, so every reader of `BackendsConfig` sees plain options and pools.
 //!
 //! An *entry* is one item of the written `backends.options` list. An *expanded option* is one the loader makes from an
 //! entry. The entry's own id names the pool.
@@ -13,7 +13,7 @@ use super::error::ConfigError;
 use super::option::{
   BACKENDS_KEY, BACKENDS_OPTIONS_KEY, BackendOption, OPTION_ID_KEY, OPTION_TYPE_KEY,
 };
-use super::pool::{PoolConfig, PoolMember, PoolRule};
+use super::pool::{PoolConfig, PoolMember};
 use crate::accounts::{ACCOUNT_KEY, ACCOUNTS_SECTION_KEY, ClaudeAccount};
 use crate::backend_types;
 
@@ -93,7 +93,7 @@ pub(super) fn expand(
       |reason: String| ConfigError(format!("{config_path}: {}: {reason}", entry.location()));
     if option.billing.is_none() {
       return Err(refuse(format!(
-        "billing is missing; an entry without {ACCOUNT_KEY} runs as a priority pool of the logins in \
+        "billing is missing; an entry without {ACCOUNT_KEY} runs as a pool of the logins in \
          {ACCOUNTS_SECTION_KEY}.claude, which needs billing: subscription or payg"
       )));
     }
@@ -127,9 +127,7 @@ pub(super) fn expand(
     expansion.pools.push(PoolConfig {
       id: option.id.clone(),
       label: option.label,
-      rule: PoolRule::Priority,
       members: members.iter().map(|id| PoolMember { backend: id.clone() }).collect(),
-      fallback: Vec::new(),
       visible: option.visible,
     });
     expansion.groups.insert(option.id.clone(), members);
@@ -164,7 +162,7 @@ pub fn expanded_ids_of_document(document: &Json) -> Vec<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-  use crate::config::{CharlieBotConfig, ConfigError, ConfigSchema, PoolRule, load_config};
+  use crate::config::{CharlieBotConfig, ConfigError, ConfigSchema, load_config};
 
   const LOGINS: &str = "accounts:
   claude:
@@ -202,8 +200,8 @@ mod tests {
     - {id: opus-c, label: Opus · c, type: cc-claude, model: m, billing: subscription, effort: high, account: c, visible: false}
     - {id: fixed, label: Fixed, type: cc-claude, model: m, billing: payg, account: b}
   pools:
-    - {id: mixed, label: Mixed, rule: priority, members: [fixed, opus-a, opus-b, opus-c]}
-    - {id: opus, label: Opus, rule: priority, members: [opus-a, opus-b, opus-c]}
+    - {id: mixed, label: Mixed, members: [fixed, opus-a, opus-b, opus-c]}
+    - {id: opus, label: Opus, members: [opus-a, opus-b, opus-c]}
   calls: {worker: opus, review: opus-c, new_session: mixed}
 ",
     )
@@ -212,7 +210,6 @@ mod tests {
     assert_eq!(short.backends.pools, long.backends.pools);
     assert_eq!(short.backends.calls, long.backends.calls);
     assert_eq!(short.backends.picker_entries(), long.backends.picker_entries());
-    assert_eq!(short.backends.pools[0].rule, PoolRule::Priority);
   }
 
   #[test]
@@ -233,12 +230,12 @@ mod tests {
       ),
       (
         setting.to_string(),
-        "  pools:\n    - {id: opus-c, label: P, rule: rotate, members: [first]}\n",
+        "  pools:\n    - {id: opus-c, label: P, members: [first]}\n",
         vec!["backends.options[1] id 'opus'", "'opus-c'", "backends.pools[0]"],
       ),
       (
         setting.to_string(),
-        "  pools:\n    - {id: opus, label: P, rule: rotate, members: [first]}\n",
+        "  pools:\n    - {id: opus, label: P, members: [first]}\n",
         vec!["backends.options[1] id 'opus': the entry runs as a pool", "backends.pools[0]"],
       ),
       (

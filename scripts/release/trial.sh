@@ -575,12 +575,10 @@ backends:
   pools:
     - id: pool
       label: Pool
-      rule: rotate
       members:
         - charlie-code-release-trial
     - id: mock-backend
       label: Synthetic test group · Mock CLI · Mock model 10.5 (mock-backend)
-      rule: rotate
       members:
         - charlie-code-release-refuse
   calls:
@@ -597,12 +595,14 @@ backends:
     command: ["/bin/sh", "$TRIAL_ROUTER_STUB"]
   options:
 $(trial_probe_option charlie-code-release-trial "Release trial" "$TRIAL_MODEL")
+      billing: payg
 $STAND_IN_OPTION_LINES
     - id: charlie-code-release-refuse
       label: Release refusing endpoint
       type: charlie-code
       model: refuse-stub
       api_base: http://127.0.0.1:9/v1
+      billing: payg
 EOF
 chmod 600 "$TRIAL_CB_HOME/config.yaml"
 trial_talk_config "$TRIAL_CB_HOME/config.yaml"

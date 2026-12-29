@@ -46,7 +46,7 @@ fn pool_session_reads_the_window_of_the_member_its_latest_run_launched_on() {
   let home = tempfile::tempdir().unwrap();
   std::fs::write(
     home.path().join("config.yaml"),
-    "backends:\n  options:\n    - id: gateway\n      label: Gateway\n      billing: payg\n      type: cc-anthropic-compatible\n      model: synthetic-gateway-model\n      api_base: https://gateway.synthetic.example\n      context_window: 409600\n  pools:\n    - id: synthetic-pool\n      label: Synthetic pool\n      rule: priority\n      members: [gateway]\n",
+    "backends:\n  options:\n    - id: gateway\n      label: Gateway\n      billing: payg\n      type: cc-anthropic-compatible\n      model: synthetic-gateway-model\n      api_base: https://gateway.synthetic.example\n      context_window: 409600\n  pools:\n    - id: synthetic-pool\n      label: Synthetic pool\n      members: [gateway]\n",
   )
   .unwrap();
   let (usage_owner, store) = owner_over(home.path(), Arc::clone(&registry));

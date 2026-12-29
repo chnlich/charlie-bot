@@ -36,7 +36,6 @@ backends:
   pools:
     - id: auto
       label: Auto
-      rule: priority
       members:
         - synthetic-a
         - synthetic-b
@@ -112,7 +111,7 @@ async fn a_session_on_a_plain_option_lists_the_pools_when_pools_are_configured()
   assert_eq!(backend["switchable_backends"], json!(["synthetic-a", "synthetic-b", "auto"]));
 }
 
-/// A config with two pools: the priority pool `auto` and the rotate pool `light`.
+/// A config with two pools: the pool `auto` and the pool `light`.
 const TWO_POOLS_CONFIG: &str = "\
 backends:
   options:
@@ -121,13 +120,11 @@ backends:
   pools:
     - id: auto
       label: Auto
-      rule: priority
       members:
         - synthetic-a
         - synthetic-b
     - id: light
       label: Light
-      rule: rotate
       members: [synthetic-b]
 ";
 
@@ -155,13 +152,11 @@ backends:
   pools:
     - id: auto
       label: Auto
-      rule: priority
       members:
         - synthetic-a
         - synthetic-b
     - id: light
       label: Light
-      rule: rotate
       visible: false
       members: [synthetic-b]
 ";

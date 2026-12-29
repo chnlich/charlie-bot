@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use axum::http::StatusCode;
 use charliebot_core::config::{
   BackendOption, CONFIG_FILENAME, CharlieBotConfig, ConfigSection, GithubConfig,
-  HOST_AUTH_SECTION_KEY, HostAuthConfig, PoolBilling, PoolConfig, PoolMember, PoolRule,
-  SectionError, SectionValue, parse_section_value,
+  HOST_AUTH_SECTION_KEY, HostAuthConfig, PoolBilling, PoolConfig, PoolMember, SectionError,
+  SectionValue, parse_section_value,
 };
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::hot_reload::HotReload;
@@ -27,7 +27,7 @@ use charliebot_store::metadata::{SessionMetadata, TaskApprover, TaskProfile, Tas
 use charliebot_store::run_records::RunRecord;
 use charliebot_store::{CreateTask, TaskCaller};
 use charliebot_tasks::task_runtime::TaskRuntime;
-use charliebot_tasks::test_support::recovery_support::rotation_pools;
+use charliebot_tasks::test_support::recovery_support::declared_pools;
 use charliebot_tasks::test_support::{served_checkout, task_runtime_over};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
@@ -54,7 +54,7 @@ static ABORTED_FIRST_STARTED: OnceLock<Notify> = OnceLock::new();
 /// The gates of `gated_synthetic_handler`, by the gate name a task passes in its `handler_args`.
 static HANDLER_GATES: Mutex<BTreeMap<String, Arc<HandlerGate>>> = Mutex::new(BTreeMap::new());
 
-/// The id of the priority pool that the Auto-style tests of this crate name.
+/// The id of the pool that the Auto-style tests of this crate name.
 pub const AUTO_POOL_ID: &str = "auto";
 /// The `cc-claude` option of the login-host fixtures. A keyed round runs only on a member kind that the improve launcher
 /// accepts, so a keyed task's session must hold this option.
@@ -65,13 +65,11 @@ pub const NON_KEYED_BACKEND_ID: &str = "gemini";
 /// server's proxy route, so no keyed round may run on it.
 pub const PROXY_BACKEND_ID: &str = "proxy";
 
-/// The priority pool `auto` over `members`, each billed as a subscription, in config order.
+/// The pool `auto` over `members`, each billed as a subscription, in config order.
 fn auto_pool(members: &[&str]) -> PoolConfig {
   PoolConfig {
-    fallback: Vec::new(),
     id: AUTO_POOL_ID.to_string(),
     label: "Auto".to_string(),
-    rule: PoolRule::Priority,
     members: members.iter().map(|id| PoolMember { backend: id.to_string() }).collect(),
     visible: true,
   }
@@ -96,8 +94,8 @@ pub fn feature_context_with_extra_backends(
   feature_context_with_entries(&entries, None, &[])
 }
 
-/// A feature context whose `backends.pools` holds the priority pool `auto` over `members`, each a synthetic backend
-/// option in config order.
+/// A feature context whose `backends.pools` holds the pool `auto` over `members`, each a synthetic
+/// backend option in config order.
 pub fn feature_context_with_auto(members: &[&str]) -> (TempDir, Arc<TaskRuntime>) {
   feature_context_with_auto_login_hosts(members, &[])
 }
@@ -176,7 +174,7 @@ pub async fn auto_manager(
 }
 
 /// A feature context with one backend option per entry, each `(id, type fields)` of the synthetic type. The declared
-/// rotation pool `pool` holds every entry, and the call classes name it. `auto` adds one more pool.
+/// pool `pool` holds every entry, and the call classes name it. `auto` adds one more pool.
 /// A feature context whose repo root is the checkout, so the session templates of the fires resolve.
 fn feature_context_with_entries(
   entries: &[(&str, &str, Mapping)],
@@ -342,7 +340,7 @@ fn feature_context_at(
       id: id.to_string(),
       label: id.to_string(),
       prompt_overlay: None,
-      // The members of the Auto fixtures are subscriptions; the other fixtures' options never reach a priority pool.
+      // The members of the Auto fixtures are subscriptions; the other fixtures' options never reach a pool.
       billing: Some(PoolBilling::Subscription),
       model: format!("{id}-model"),
       backend_type: backend_type.to_string(),
@@ -350,8 +348,8 @@ fn feature_context_at(
       visible: true,
     });
   }
-  let (rotation, calls) = rotation_pools(entries.iter().map(|(id, _, _)| id.to_string()).collect());
-  cfg.backends.pools = rotation;
+  let (pools, calls) = declared_pools(entries.iter().map(|(id, _, _)| id.to_string()).collect());
+  cfg.backends.pools = pools;
   cfg.backends.calls = calls;
   cfg.backends.pools.extend(auto);
   std::fs::write(cfg.credentials_file(), "charliebot:\n  access_key: synthetic-access-key\n")

@@ -23,7 +23,7 @@ pub struct CliHost {
   /// from the running release when it holds them.
   pub repo_root: RepoRoot,
   pub base_env: AgentBaseEnvironment,
-  /// The rotation position and cooldowns every backend call of this process shares.
+  /// The reservations and cooldowns every backend call of this process shares.
   pub pool: Arc<BackendPool>,
   /// The stop that one-shot agent starts of this process check. No server stop reaches a CLI process, so the
   /// composition root leaves it unset.

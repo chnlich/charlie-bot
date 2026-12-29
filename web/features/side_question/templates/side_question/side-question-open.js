@@ -42,7 +42,11 @@
     const was = !rowButton.classList.contains('hidden') && !rowButton.disabled;
     rowButton.classList.toggle('hidden', !shown);
     rowButton.disabled = shown && !usable;
-    rowButton.querySelector('span').textContent = rowButton.disabled ? 'Ask aside · not on this model' : 'Ask aside';
+    // The name and the reason have their own spans so that a phone row can stack them.
+    rowButton.querySelector('span').innerHTML = rowButton.disabled
+      ? '<span class="ask-aside-name">Ask aside</span><span class="ask-aside-sep"> · </span>'
+        + '<span class="ask-aside-why">not on this model</span>'
+      : 'Ask aside';
     if (!usable) selectionButton.classList.add('hidden');
     else if (!was) placeSelectionButton();
   }

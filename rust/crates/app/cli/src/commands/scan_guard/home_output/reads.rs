@@ -7,8 +7,8 @@ use charliebot_core::git::{GIT_PROGRAM, merge_base_args};
 use charliebot_core::ssh::SSH_PROGRAM;
 use regex::Regex;
 
-use super::super::command::{self, KEYWORDS, base_name, ssh_call};
-use crate::commands::shell_lexer::{self, Command};
+use super::super::command::{self, Invocation, KEYWORDS, base_name, ssh_call};
+use crate::commands::shell_lexer::{self, Bodies, Command};
 
 /// The programs that only read their arguments. `is_reader` drops the calls whose options write or run a program.
 const READERS: &[&str] = &[
@@ -55,7 +55,7 @@ struct Entry<'a> {
 /// The commands of one text, with what decides where each one's output goes.
 struct Script {
   commands: Vec<Command>,
-  invocations: Vec<command::Invocation>,
+  invocations: Vec<Invocation>,
   /// The scope ids that are substitutions of a word. Another scope is a subshell.
   substitutions: HashSet<usize>,
   /// For each command, the commands that close the compound commands around it.
@@ -67,7 +67,7 @@ struct Script {
 
 impl Script {
   fn read(text: &str) -> Option<Self> {
-    let lexed = shell_lexer::lex(text, 1, shell_lexer::Bodies::Data).ok()?;
+    let lexed = shell_lexer::lex(text, 1, Bodies::Data).ok()?;
     let commands = lexed.commands;
     let invocations =
       commands.iter().map(|one| command::unwrap(&one.words)).collect::<Result<Vec<_>, _>>().ok()?;
@@ -316,7 +316,7 @@ impl Entry<'_> {
 }
 
 /// Whether the word at `index` is a command name without a `/`, which the shell finds on `PATH`, so it names no path.
-fn runs_from_path(one: &Command, invocation: &command::Invocation, index: usize) -> bool {
+fn runs_from_path(one: &Command, invocation: &Invocation, index: usize) -> bool {
   let argv = invocation.argv.as_slice();
   !argv.is_empty()
     && one.words.ends_with(argv)

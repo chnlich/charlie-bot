@@ -156,19 +156,13 @@ pub fn register_draft(
 
 /// Reads a decision on the server, including an approval without a comment.
 pub fn read_decision(host: &CliHost, body: &str, request: &Value) -> Result<String, String> {
-  let empty = body.trim().is_empty();
-  let reading = read_draft(
-    host,
-    if empty { NO_TEXT } else { body },
-    |_| Ok(Vec::new()),
-    Some(Request::Verdict(request)),
-  )
-  .map_err(|error| format!("the cold read could not run: {}", error.body))?;
+  let reading = read_draft(host, body, |_| Ok(Vec::new()), Some(Request::Verdict(request)))
+    .map_err(|error| format!("the cold read could not run: {}", error.body))?;
   let answer = reading.request.ok_or("the cold read gave no decision")?;
   if !answer.passed {
     return Err(format!("this text does not pass as what the operator asked for: {}", answer.text));
   }
-  if !empty && !reading.findings.is_empty() {
+  if !body.trim().is_empty() && !reading.findings.is_empty() {
     return Err(reading.findings.join("\n"));
   }
   Ok(answer.text)
@@ -233,8 +227,10 @@ fn read_draft(
   let asked = !recipients.is_empty();
   let parse = |answer: &str| cold_read_draft::draft_findings(answer, asked, request.is_some());
   let (system_prompt, questions) =
-    cold_read_draft::draft_prompt_pair(&checkout, &recipients, request).map_err(anyhow_exit)?;
-  let probe_prompt = text_probe_prompt(host, body, &questions).map_err(anyhow_exit)?;
+    cold_read_draft::draft_prompt_pair(&checkout, body, &recipients, request)
+      .map_err(anyhow_exit)?;
+  let piped = if body.trim().is_empty() { NO_TEXT } else { body };
+  let probe_prompt = text_probe_prompt(host, piped, &questions).map_err(anyhow_exit)?;
   let probe = read_probe(host, CallClass::ColdRead, &probe_prompt, &system_prompt, parse)
     .map_err(anyhow_exit)?;
   let (Some(backend), Some(answer)) = (probe.backend_id, probe.answer) else {

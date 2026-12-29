@@ -21,6 +21,7 @@ test-fixtures = ["charliebot-core/test-support", "charliebot-store/test-hooks", 
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
+caseless.workspace = true
 charliebot-agents.workspace = true
 charliebot-backend-check.workspace = true
 charliebot-cli-common.workspace = true
@@ -55,6 +56,7 @@ time.workspace = true
 tokio.workspace = true
 tower = { workspace = true, optional = true }
 tracing.workspace = true
+unicode-normalization.workspace = true
 url.workspace = true
 uuid.workspace = true
 

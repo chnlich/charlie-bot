@@ -97,6 +97,8 @@ One more question applies to this draft: answer it too, beginning with (8). The 
 - they are a bare `approve` after a message that recommended to request changes, so they can mean either;
 - a later message of the user takes the verdict back.
 Last, compare the piped text with what the user asked for or was shown. Close with the line `PASS` on its own when it adds nothing to that and leaves out no comment that the user asked for. `(no text)` always goes with an approval: it passes unless the user asked for a comment on the pull request that they approve. Leave a leading tag `[AI auto reply]` or `[AI reply, reviewed by <name>]` out of this comparison. Write no `PASS` otherwise, and also when you are not sure.
+<!-- section: draft_not_shown -->
+The piped text repeats a text that the user saw or wrote. `not_shown` in the REQUEST block lists its parts, addresses and mentions that a program found nowhere in the messages up to the user's words. Begin the answer to (8) with one line for each entry, starting with `-`: the entry, then the user's own words that ask for it, in quotation marks, or `not asked`. An entry that is not asked for is a finding, also when it is small, true or helpful; so is a part or a mention of the text that the user approved and that the piped text leaves out. A mention that stands where that text writes the person's name, or that the user was told about, is no finding. With a finding, write no `PASS`.
 <!-- section: now_system_prompt -->
 You are a careful cold reader. Read the status line cold.
 <!-- section: now_questions -->

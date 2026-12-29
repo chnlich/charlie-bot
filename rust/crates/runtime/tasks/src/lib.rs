@@ -30,6 +30,7 @@ mod cold_read_input;
 pub mod cold_read_judge_vote;
 mod cold_read_lines;
 pub mod cold_read_links;
+mod cold_read_not_shown;
 pub mod cold_read_opening;
 pub mod cold_read_opening_terms;
 pub mod cold_read_optional;

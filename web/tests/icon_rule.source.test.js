@@ -283,6 +283,11 @@ const EXCEPTIONS = [
     ['"1. ▸ \\"Keep the phone status toggle sticky while scrolling\\"\\n",', CHAT_TEXT_REASON],
     ['"   ↳ 这一条为什么要改？先说明理由再动手。"', CHAT_TEXT_REASON],
   ]),
+  ...byFile('rust/crates/runtime/tasks/src/cold_read_not_shown.rs', [
+    ['[-*•▸↳]', CHAT_TEXT_REASON],
+    ['1. ▸ The cache is full', CHAT_TEXT_REASON],
+    ['↳ Then restart it', CHAT_TEXT_REASON],
+  ]),
   ...byFile('rust/crates/infra/core/src/page_answer_message.rs', [
     ['line.split_once(". ▸ ")', CHAT_TEXT_REASON],
     ['line.strip_prefix("   ↳ ")', CHAT_TEXT_REASON],

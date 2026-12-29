@@ -167,7 +167,7 @@ fn user(display: &str, real: &str) -> (u16, Value) {
 /// The prompt of a draft read with no recipients.
 fn prompt_without_recipients(home: &Path) -> String {
   let host = host_over(home.to_path_buf(), String::new(), String::new());
-  let (_, questions) = draft_prompt_pair(&host.repo_root, &[], None).unwrap();
+  let (_, questions) = draft_prompt_pair(&host.repo_root, BODY, &[], None).unwrap();
   text_probe_prompt(&host, BODY, &questions).unwrap()
 }
 
@@ -287,7 +287,7 @@ fn an_asked_message_is_sent_when_the_read_finds_the_words_ask_for_it() {
   let words = asked_words();
   let host = host_over(ran.home.path().to_path_buf(), String::new(), String::new());
   let request = Some(Request::Message(&words));
-  let (_, questions) = draft_prompt_pair(&host.repo_root, &[], request).unwrap();
+  let (_, questions) = draft_prompt_pair(&host.repo_root, AUTO_BODY, &[], request).unwrap();
   assert!(questions.contains("say the build is green") && questions.contains("#synthetic-room"));
   assert_eq!(ran.prompt, text_probe_prompt(&host, AUTO_BODY, &questions).unwrap());
 }

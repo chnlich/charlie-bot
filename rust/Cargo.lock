@@ -1528,6 +1528,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "caseless",
  "charliebot-agents",
  "charliebot-backend-check",
  "charliebot-backends",
@@ -1567,6 +1568,7 @@ dependencies = [
  "tokio",
  "tower",
  "tracing",
+ "unicode-normalization",
  "url",
  "uuid",
  "zstd 0.13.4",

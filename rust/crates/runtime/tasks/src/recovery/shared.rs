@@ -19,7 +19,7 @@ use charliebot_services::sequence::{
 };
 use charliebot_store::ChatEvent;
 use charliebot_store::metadata::UtcDateTime;
-use charliebot_store::{HistoryWork, Store, StoreResult};
+use charliebot_store::{HistoryWork, ScannedLiveFacts, Store, StoreError, StoreResult};
 use futures_util::future::BoxFuture;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -82,6 +82,15 @@ where
   })
   .await
   .context("a startup walk batch task failed")
+}
+
+/// What a kept node's pass starts from: its run listing and its live log's facts.
+pub(super) fn scan_node(
+  store: &Store,
+  session_id: &str,
+) -> Result<Option<ScannedLiveFacts>, StoreError> {
+  store.list_run_records_sync(session_id)?;
+  store.scan_live_facts(session_id)
 }
 
 pub(super) async fn reconcile_node_until_stopped<T>(

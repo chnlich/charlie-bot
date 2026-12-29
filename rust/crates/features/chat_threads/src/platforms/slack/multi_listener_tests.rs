@@ -2,7 +2,8 @@
 //! returns to its own place, a call that no one place answers posts nothing, and the places move, wake, catch up and
 //! reopen apart. Each case drives the intake and the reply path on the fake platform.
 
-use std::path::Path;
+use std::fs::Permissions;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,17 +11,19 @@ use axum::http::StatusCode;
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_core::RepoRoot;
 use charliebot_core::config::BackendsConfig;
+use charliebot_core::home::boot_recovery_marker_path;
 use charliebot_core::test_support::LogCapture;
 use charliebot_services::Late;
 use charliebot_services::turn::{CheckResult, TurnContribution, TurnInput};
 use charliebot_store::aggregator::MessageAggregator;
+use charliebot_store::listener_files;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{RunOutcome, RunOutcomeKind};
 use charliebot_store::{CreateTask, PatchTask, RECEIVING_SESSION, TaskCaller, write_faults};
 use charliebot_tasks::completion::ArchiveAuthority;
 use charliebot_tasks::master_state::PersistAndBroadcastFn;
 use charliebot_tasks::master_trigger::{TriggerMasterRequest, trigger_master};
-use charliebot_tasks::recovery::{PassCounters, reconcile_node};
+use charliebot_tasks::recovery::reconcile_task_tree;
 use charliebot_tasks::task_input_prompt::compose_input_prompt;
 use serde_json::{Map, Value, json};
 
@@ -1251,53 +1254,311 @@ fn occupy_with(home: &ChannelHome, session_id: &str, run_id: &str) {
   home.launch_run(session_id, run_id, &[], &UtcDateTime::now().to_str());
 }
 
-/// The writes of a listener move, in order, and where the message is pending after a server dies before the named one.
-/// A cut before the record leaves the message pending in both sessions, so none is lost. Main does the same for the
-/// same crash: two logs cannot take one append.
+/// The next server start: the whole recovery pass, the move repair included.
+async fn restart(home: &ChannelHome) {
+  reconcile_task_tree(&home.features, &home.handles.tasks.adapter)
+    .await
+    .expect("the start-up pass");
+}
+
+/// A second start directly after the first appends nothing to either session and leaves each listener file.
+async fn assert_restart_changes_nothing(
+  home: &ChannelHome,
+  sessions: [&str; 2],
+  keys: &[String],
+  cut: &str,
+) {
+  let stored = || {
+    let files: Vec<_> =
+      keys.iter().map(|key| home.listener(&SLACK, key).expect("the file").session_id).collect();
+    (sessions.map(|session_id| home.events(session_id).len()), files)
+  };
+  let before = stored();
+  restart(home).await;
+  assert_eq!(stored(), before, "{cut}");
+}
+
+/// Makes the Slack listener directory read-only until the returned permissions are set again.
+fn freeze_listener_files(home: &ChannelHome) -> (PathBuf, Permissions) {
+  let dir = crate::listener::arrival::home_of(&home.features)
+    .expect("the home resolves")
+    .join("listeners/slack");
+  let writable = std::fs::metadata(&dir).expect("the platform directory").permissions();
+  let mut read_only = writable.clone();
+  read_only.set_readonly(true);
+  std::fs::set_permissions(&dir, read_only).expect("the directory turns read-only");
+  (dir, writable)
+}
+
+/// One write of an attach with `move`, the session that answers the waiting message after a server dies before it and
+/// starts again (exactly one, whichever write the death cut), and whether an upstream refusal made the start skip the
+/// source.
+async fn check_cut_move(cut: &str, holder: &str, refused: bool) {
+  let api = FakeApi::start(&[]).await;
+  let place = Place::channel(FIRST);
+  let home = listening(&api, &[&place]).await;
+  home.plain_session("s-next").await;
+  take(&home, &api, &place.message(&recent_ts(1), "hello").0).await;
+  let store = &home.features.store;
+  let frozen = (cut == "the listener file").then(|| freeze_listener_files(&home));
+  let fault = match cut {
+    "the copy" => Some(("agent_message", "s-next")),
+    "the listener_moved record" => Some(("listener_moved", SESSION)),
+    "the arrival record" => Some(("system", "s-next")),
+    _ => None,
+  }
+  .map(|(kind, id)| write_faults::inject_chat_append_fault(store, kind, &[id], 1, 28));
+
+  attach::attach(&home.handles, "s-next", &place.link(), Some("slack"), true, false)
+    .await
+    .expect_err("the move is cut");
+
+  drop(fault);
+  if let Some((dir, writable)) = frozen {
+    std::fs::set_permissions(&dir, writable).expect("the directory turns writable");
+  }
+  if refused {
+    let marker =
+      json!({"pass_started_at": UtcDateTime::now().to_str(), "refused_sessions": [SESSION]});
+    let home_dir = crate::listener::arrival::home_of(&home.features).expect("the home resolves");
+    let path = boot_recovery_marker_path(&home_dir);
+    std::fs::create_dir_all(path.parent().expect("a state directory")).expect("creates");
+    std::fs::write(path, marker.to_string()).expect("writes");
+  }
+
+  let cut = format!("{cut}, refused: {refused}");
+  let before = home.launches().len();
+  restart(&home).await;
+  let expected = (usize::from(holder == SESSION), usize::from(holder != SESSION));
+  assert_eq!((pending(&home, SESSION), pending(&home, "s-next")), expected, "{cut}");
+  // The start offers the holder alone a round; a source that kept the message was offered it at the arrival.
+  let offered = home.launches().split_off(before);
+  assert!(offered.iter().all(|(session_id, _)| session_id == holder), "{cut}");
+  assert!(holder == SESSION || !offered.is_empty(), "{cut}");
+  assert_eq!(home.listener(&SLACK, &place.key()).expect("the file").session_id, holder, "{cut}");
+  assert_restart_changes_nothing(&home, [SESSION, "s-next"], &[place.key()], &cut).await;
+  if holder != SESSION {
+    // A round takes the message, then the place goes back and brings the next one there.
+    home.receive_pending("s-next");
+    move_to(&home, SESSION, &place.link(), "slack").await;
+    take(&home, &api, &place.message(&recent_ts(2), "again").0).await;
+    assert_eq!((pending(&home, SESSION), pending(&home, "s-next")), (1, 0), "{cut}");
+    home.receive_pending(SESSION);
+    assert_eq!((pending(&home, SESSION), pending(&home, "s-next")), (0, 0), "{cut}");
+  }
+}
+
 #[tokio::test]
-async fn a_move_cut_between_two_writes_loses_no_message() {
-  for (cut, holder, counts) in [
-    ("the copy", SESSION, (1, 0)),
-    ("the listener_moved record", SESSION, (1, 1)),
-    ("the listener file", SESSION, (0, 1)),
-  ] {
+async fn after_a_move_cut_before_its_record_one_session_answers_the_message() {
+  for (cut, holder) in [("the copy", SESSION), ("the listener_moved record", "s-next")] {
+    check_cut_move(cut, holder, false).await;
+  }
+}
+
+#[tokio::test]
+async fn after_a_cut_move_from_a_refused_source_the_new_session_answers() {
+  check_cut_move("the listener_moved record", "s-next", true).await;
+}
+
+#[tokio::test]
+async fn after_a_move_cut_after_its_record_one_session_answers_the_message() {
+  for cut in ["the listener file", "the arrival record"] {
+    check_cut_move(cut, "s-next", false).await;
+  }
+}
+
+#[tokio::test]
+async fn a_start_finishes_a_move_cut_between_copies_of_one_place() {
+  let api = FakeApi::start(&[]).await;
+  let place = Place::channel(FIRST);
+  let home = listening(&api, &[&place]).await;
+  home.plain_session("s-next").await;
+  for (index, text) in [(1, "first"), (2, "second")] {
+    take(&home, &api, &place.message(&recent_ts(index), text).0).await;
+  }
+  let store = &home.features.store;
+  let waiting = home.handles.tasks.dispatch.all_pending_inputs(SESSION).unwrap();
+  assert_eq!(waiting.len(), 2);
+  let guard = store.control_lock().await;
+  charliebot_store::listener_moved::copy_waiting_inputs(
+    store,
+    &guard,
+    "s-next",
+    &[waiting[0].to_value()],
+  )
+  .unwrap();
+  guard.release().await.unwrap();
+  let before = home.launches().len();
+  restart(&home).await;
+  assert_eq!((pending(&home, SESSION), pending(&home, "s-next")), (0, 2));
+  assert_eq!(home.listener(&SLACK, &place.key()).unwrap().session_id, "s-next");
+  let offered = home.launches().split_off(before);
+  assert_eq!(offered.len(), 1);
+  assert_eq!(offered[0].0, "s-next");
+  assert_restart_changes_nothing(&home, [SESSION, "s-next"], &[place.key()], "second copy").await;
+}
+
+/// How many times the message `hello` waits for a turn of the session. The elone's own inputs wait beside it.
+fn waiting(home: &ChannelHome, session_id: &str) -> usize {
+  let inputs = home.handles.tasks.dispatch.pending_inputs(session_id).expect("the inputs read");
+  inputs.iter().filter(|input| input.to_value()["content"] == "hello").count()
+}
+
+/// The same table for an elone: the successor answers once, in the message's thread, unless no copy reached the disk.
+async fn check_cut_elone(profile: TaskProfile, two_places: bool, cut: &str) {
+  let root = "1700000000.000100";
+  let thread = Place { channel: FIRST, root: Some(root.to_string()) };
+  let other = Place::channel(SECOND);
+  let label = format!("{profile:?}, two places: {two_places}, {cut}");
+  let api = FakeApi::start(&[]).await;
+  let home = thread_listening(&api, root, profile).await;
+  let mut places = vec![&thread];
+  if two_places {
+    attach_place(&home, &api, SESSION, &other, false).await;
+    places.push(&other);
+  }
+  let sent = recent_ts(1);
+  for (place, ts) in places.iter().zip([sent.clone(), recent_ts(2)]) {
+    take(&home, &api, &place.message(&ts, "hello").0).await;
+  }
+  let keys: Vec<String> = places.iter().map(|place| place.key()).collect();
+  let old_file = home.listener(&SLACK, keys.last().expect("a place")).expect("the file");
+  let store = &home.features.store;
+  let frozen = (cut == "the copy").then(|| freeze_listener_files(&home));
+  let fault = (cut == "the listener_moved record")
+    .then(|| write_faults::inject_chat_append_fault(store, "listener_moved", &[SESSION], 1, 28));
+
+  let (status, body) = home.elone(SESSION, home.events(SESSION).len() - 1).await;
+
+  drop(fault);
+  if let Some((dir, writable)) = frozen {
+    std::fs::set_permissions(&dir, writable).expect("the directory turns writable");
+  }
+  // A death after the last record leaves a file that still names the source.
+  let after_records = cut.ends_with("listener file");
+  assert_eq!(status.is_success(), after_records, "{label}: {body}");
+  if after_records {
+    let guard = store.control_lock().await;
+    let dir = crate::listener::arrival::home_of(&home.features).expect("the home resolves");
+    let key = keys.last().expect("a place");
+    listener_files::write_listener(&dir, SLACK.name, key, &old_file, &guard).expect("writes");
+  }
+
+  // Only the cut before any copy leaves the message and its places with the source.
+  let successor = home.replaced(SESSION).await.0;
+  let before = home.launches().len();
+  restart(&home).await;
+
+  let holder = home.listener(&SLACK, &keys[0]).expect("the file").session_id;
+  for key in &keys {
+    assert_eq!(home.listener(&SLACK, key).expect("the file").session_id, holder, "{label}");
+  }
+  assert_eq!(holder == SESSION, cut == "the copy", "{label}");
+  if holder == SESSION {
+    assert_eq!(waiting(&home, SESSION), places.len(), "{label}");
+    assert_eq!(successor.map_or(0, |next| waiting(&home, &next)), 0, "{label}");
+    return;
+  }
+  let held = (waiting(&home, SESSION), waiting(&home, &holder));
+  assert_eq!(held, (0, places.len()), "{label}");
+  assert!(home.launches().split_off(before).iter().all(|(id, _)| *id == holder), "{label}");
+  assert!(runs_given(&home, &holder, "hello") >= 1, "{label}");
+  assert_restart_changes_nothing(&home, [SESSION, &holder], &keys, &label).await;
+  if !two_places {
+    receive(&home, &holder, "hello");
+    api.set_thread_messages(vec![
+      json!({"ts": root, "user": "U_ALLOWED", "text": "root"}),
+      json!({"ts": sent, "user": "U_ALLOWED", "text": "hello"}),
+    ]);
+    thread_entry::post_reply_to_thread(
+      &slack_adapter(&home, &api),
+      &home.handles,
+      &holder,
+      "the answer",
+      None,
+      None,
+      None,
+      &[],
+      None,
+    )
+    .await
+    .expect("the successor answers");
+    assert_eq!(api.posts().last().expect("a post")["thread_ts"], json!(root), "{label}");
+    assert!(home.owner_dms().is_empty(), "{label}");
+  }
+}
+
+#[tokio::test]
+async fn after_a_manager_elone_cut_before_its_record_one_session_answers_in_the_thread() {
+  for cut in ["the copy", "the listener_moved record"] {
+    check_cut_elone(TaskProfile::Manager, false, cut).await;
+  }
+}
+
+#[tokio::test]
+async fn after_a_manager_elone_cut_after_its_record_one_session_answers_in_the_thread() {
+  check_cut_elone(TaskProfile::Manager, false, "the listener file").await;
+}
+
+#[tokio::test]
+async fn after_an_elone_cut_between_two_places_one_session_holds_both() {
+  check_cut_elone(TaskProfile::Manager, true, "the second listener file").await;
+}
+
+#[tokio::test]
+async fn after_a_worker_elone_cut_before_its_record_one_session_answers_in_the_thread() {
+  for cut in ["the copy", "the listener_moved record"] {
+    check_cut_elone(TaskProfile::Worker, false, cut).await;
+  }
+}
+
+#[tokio::test]
+async fn after_a_worker_elone_cut_after_its_record_one_session_answers_in_the_thread() {
+  check_cut_elone(TaskProfile::Worker, false, "the listener file").await;
+}
+
+/// A pending input that the listener file's session never had is no copy of a move, and a successor that can run no turn
+/// takes no place over.
+#[tokio::test]
+async fn a_start_leaves_a_place_that_no_cut_move_reaches() {
+  for closed_target in [false, true] {
     let api = FakeApi::start(&[]).await;
     let place = Place::channel(FIRST);
     let home = listening(&api, &[&place]).await;
     home.plain_session("s-next").await;
     take(&home, &api, &place.message(&recent_ts(1), "hello").0).await;
     let store = &home.features.store;
-    let dir = crate::listener::arrival::home_of(&home.features)
-      .expect("the home resolves")
-      .join("listeners/slack");
-    let writable = std::fs::metadata(&dir).expect("the platform directory").permissions();
-    let fault = match cut {
-      "the copy" => Some(("agent_message", "s-next")),
-      "the listener_moved record" => Some(("listener_moved", SESSION)),
-      _ => {
-        let mut read_only = writable.clone();
-        read_only.set_readonly(true);
-        std::fs::set_permissions(&dir, read_only).expect("the directory turns read-only");
-        None
-      }
-    }
-    .map(|(kind, id)| write_faults::inject_chat_append_fault(store, kind, &[id], 1, 28));
-
-    attach::attach(&home.handles, "s-next", &place.link(), Some("slack"), true, false)
-      .await
-      .expect_err("the move is cut");
-
-    drop(fault);
-    std::fs::set_permissions(&dir, writable).expect("the directory turns writable");
-    for session_id in [SESSION, "s-next"] {
-      let mut counters = PassCounters::default();
-      let adapter = &home.handles.tasks.adapter;
-      reconcile_node(&home.features, adapter, session_id, &mut counters, None, None)
+    if closed_target {
+      let fault =
+        write_faults::inject_chat_append_fault(store, "listener_moved", &[SESSION], 1, 28);
+      attach::attach(&home.handles, "s-next", &place.link(), Some("slack"), true, false)
         .await
-        .expect("the start-up pass");
+        .expect_err("the move is cut");
+      drop(fault);
+      let completion = &home.handles.tasks.completion;
+      completion
+        .archive_subtree("s-next", None, "done", &[], &[], &ArchiveAuthority::Operator)
+        .await
+        .expect("the archive");
+    } else {
+      // The file names a session that never held the message.
+      let guard = store.control_lock().await;
+      let dir = crate::listener::arrival::home_of(&home.features).expect("the home resolves");
+      let mut file = home.listener(&SLACK, &place.key()).expect("the file");
+      file.session_id = "s-next".to_string();
+      listener_files::write_listener(&dir, SLACK.name, &place.key(), &file, &guard)
+        .expect("writes");
     }
-    assert_eq!(home.listener(&SLACK, &place.key()).expect("the file").session_id, holder, "{cut}");
-    assert_eq!((pending(&home, SESSION), pending(&home, "s-next")), counts, "{cut}");
+    let holder = home.listener(&SLACK, &place.key()).expect("the file").session_id;
+    let events = home.events(SESSION).len();
+
+    restart(&home).await;
+
+    assert_eq!(home.listener(&SLACK, &place.key()).expect("the file").session_id, holder);
+    assert!(
+      home.events(SESSION)[events..].iter().all(|event| event["type"] != "listener_moved"),
+      "closed target: {closed_target}"
+    );
   }
 }
 

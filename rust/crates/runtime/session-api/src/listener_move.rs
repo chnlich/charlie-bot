@@ -4,7 +4,8 @@
 //! The caller holds the place's lock over the whole transfer, so no message arrives for the place and nothing else
 //! changes its listener file. The waiting messages are copied into the new session; once the copies are on disk,
 //! [`settle`] records `listener_moved` in the old session, and once that record is on disk it changes the session the
-//! listener file names (the label and read points stay) and records the new session's side. No step waits for the disk
+//! listener file names (the label and read points stay) and records the new session's side
+//! (`listener_moved::repoint`). No step waits for the disk
 //! under the control lock, and between the copies and the record an [`InputHold`] keeps every round from claiming a moved
 //! message. An event is announced only once it is on disk. The wakes are cancelled and armed with the control lock free,
 //! since the trigger manager takes its own locks. The wake of the session that takes a place is armed while the caller
@@ -15,18 +16,17 @@ use std::fmt::Display;
 use std::sync::{Arc, Mutex};
 
 use charliebot_core::event_types;
-use charliebot_services::listener::{FOLLOW_QUIET_SECONDS, ListenerPlatform};
-use charliebot_store::held_inputs::InputHold;
+use charliebot_services::listener::FOLLOW_QUIET_SECONDS;
 use charliebot_store::listener_files::{self, ListenerFile};
-use charliebot_store::listener_moved::{self, ReleasedPlace};
-use charliebot_store::metadata::SessionMetadata;
+use charliebot_store::listener_moved::{self, Departure};
 use charliebot_store::session_fork::ElonePlaces;
 use charliebot_store::sidebar_state::mark_sidebar_dirty;
 use charliebot_store::{
   ChatEvent, ControlGuard, PlaceGuard, RECEIVING_SESSION, Store, StoreError, StoreHookFuture,
   StoreResult,
 };
-use serde_json::{Value, json};
+use charliebot_tasks::listener_inputs::{self, held_places, waiting_by_place};
+use serde_json::Value;
 
 use crate::Handles;
 
@@ -40,23 +40,6 @@ pub struct PlaceMove<'a> {
   /// The listener file the place holds now, naming the session it moves from.
   pub file: &'a ListenerFile,
   pub to: &'a str,
-}
-
-/// A place on its way out of the session its listener file names: what its `listener_moved` record says, and what the
-/// file becomes.
-pub struct Departure {
-  pub platform: String,
-  pub key: String,
-  /// The file as the transfer found it.
-  pub file: ListenerFile,
-  pub label: String,
-  pub scope: String,
-  /// The departure the record names (one of the `event_types::LISTENER_*` kinds).
-  pub kind: &'static str,
-  /// The session that takes the place, with its name; `None` removes the file.
-  pub to: Option<(String, String)>,
-  /// The waiting inputs that leave with the place, held back from every claim until this drops.
-  pub inputs: InputHold,
 }
 
 /// Events appended by a transfer, each with its session and the epoch its announcement takes.
@@ -80,7 +63,7 @@ async fn copy_place(
     label: place.label.to_string(),
     scope: place.scope.to_string(),
     kind: event_types::LISTENER_MOVED_AWAY,
-    to: Some((place.to.to_string(), session_name(handles, place.to).await?)),
+    to: Some((place.to.to_string(), store.session_name(place.to).await?)),
     inputs,
   };
   let appended = copies.into_iter().map(|event| (place.to.to_string(), event, epoch)).collect();
@@ -124,54 +107,14 @@ pub async fn settle(
     }
     let from = &departure.file.session_id;
     let epoch = store.prime_aggregator(from).await?;
-    let place = ReleasedPlace {
-      platform: &departure.platform,
-      key: &departure.key,
-      label: &departure.label,
-      scope: &departure.scope,
-      kind: departure.kind,
-      to: departure.to.as_ref().map(|(id, name)| (id.as_str(), name.as_str())),
-    };
-    let record =
-      listener_moved::record_release(store, &guard, from, &place, &departure.inputs.ids)?;
+    let record = departure.record(store, &guard, &departure.inputs.ids)?;
     records.push((from.clone(), record, epoch));
     recorded.push(departure);
   }
   guard.release().await?;
   announce(store, records).await?;
 
-  let home = &store.config().charliebot_home;
-  let guard = store.control_lock().await;
-  let mut arrivals = Appended::new();
-  for departure in recorded {
-    let (platform, key) = (&departure.platform, &departure.key);
-    let Some((to, _)) = &departure.to else {
-      listener_files::remove_listener(home, platform, key, &guard)?;
-      continue;
-    };
-    let from = &departure.file.session_id;
-    let file = ListenerFile {
-      session_id: to.clone(),
-      label: departure.label.clone(),
-      read_points: departure.file.read_points.clone(),
-    };
-    listener_files::write_listener(home, platform, key, &file, &guard)?;
-    let arrival = json!({
-      "type": event_types::SYSTEM,
-      "subtype": event_types::LISTENER_SUBTYPE,
-      event_types::LISTENER_KIND: event_types::LISTENER_MOVED_HERE,
-      event_types::LISTENER_LABEL: departure.label,
-      event_types::LISTENER_SCOPE: departure.scope,
-      event_types::LISTENER_COUNT: departure.inputs.ids.len(),
-      event_types::FROM_SESSION_ID: from,
-      event_types::LISTENER_FROM_SESSION_NAME: session_name(handles, from).await?,
-    });
-    let epoch = store.prime_aggregator(to).await?;
-    let event = store.append_chat_event_locked(&guard, to, arrival)?;
-    arrivals.push((to.clone(), event, epoch));
-  }
-  guard.release().await?;
-  announce(store, arrivals).await
+  listener_moved::repoint(store, &recorded).await
 }
 
 async fn announce(store: &Store, appended: Appended) -> StoreResult<()> {
@@ -179,11 +122,6 @@ async fn announce(store: &Store, appended: Appended) -> StoreResult<()> {
     store.announce_appended_event(&session_id, &event, epoch).await?;
   }
   Ok(())
-}
-
-async fn session_name(handles: &Handles, session_id: &str) -> StoreResult<String> {
-  let meta = handles.features.store.get_session(session_id).await?;
-  Ok(meta.map(|meta| meta.name).unwrap_or_default())
 }
 
 /// Whether `session_id` has an armed wake whose label starts with `prefix`.
@@ -232,86 +170,6 @@ fn store_error(error: impl Display) -> StoreError {
   StoreError::new(error.to_string())
 }
 
-/// One place a session holds, with its platform's hook.
-struct Held {
-  platform: &'static str,
-  hook: Arc<dyn ListenerPlatform>,
-  key: String,
-  file: ListenerFile,
-}
-
-/// Every place `session_id` holds, on every registered platform.
-fn held_places(handles: &Handles, session_id: &str) -> StoreResult<Vec<Held>> {
-  let features = &handles.features;
-  let home = features.config.get().map_err(store_error)?.charliebot_home.clone();
-  let mut held = Vec::new();
-  for (platform, hook) in features.hooks.listener_platforms() {
-    for (key, file) in listener_files::listeners_of_session(&home, platform, session_id)? {
-      held.push(Held { platform, hook: Arc::clone(&hook), key, file });
-    }
-  }
-  Ok(held)
-}
-
-/// The keys that may name the place of an input's platform `block`, the thread's before its channel's. A listener
-/// arrival names its place. A summons names none: its block spells the keys (Feishu), or lacks a field of them and the
-/// session's stored origin of that thread spells them (Slack, Discord). A Discord block's channel id may be the thread
-/// itself, so only the thread id is compared.
-fn place_keys(
-  hook: &dyn ListenerPlatform,
-  block: &Value,
-  session: Option<&SessionMetadata>,
-) -> Vec<String> {
-  if let Some(key) = block.get(event_types::LISTENER_PLACE).and_then(Value::as_str) {
-    return vec![key.to_string()];
-  }
-  let place = hook.place();
-  let keys_of = |origin: &Value| -> Vec<String> {
-    [(place.key_of)(origin), (place.channel_key_of)(origin)].into_iter().flatten().collect()
-  };
-  let keys = keys_of(block);
-  if !keys.is_empty() {
-    return keys;
-  }
-  let thread = (place.thread_of)(block);
-  session
-    .and_then(|meta| meta.extra(hook.origin_field()))
-    .filter(|origin| thread.is_some() && (place.thread_of)(origin) == thread)
-    .map(keys_of)
-    .unwrap_or_default()
-}
-
-/// The session's waiting inputs of each held place, by its index in `held`. Each returned input names its place in its
-/// platform block, so the session it moves to finds it again without the source's stored origin.
-fn waiting_by_place(
-  handles: &Handles,
-  session_id: &str,
-  held: &[Held],
-) -> StoreResult<BTreeMap<usize, Vec<Value>>> {
-  let mut by_place: BTreeMap<usize, Vec<Value>> = BTreeMap::new();
-  if held.is_empty() {
-    return Ok(by_place);
-  }
-  let session = handles.features.store.get_session_cached_or_read_sync(session_id)?;
-  for input in handles.tasks.dispatch.all_pending_inputs(session_id)? {
-    let mut input = input.to_value();
-    let found = held.iter().enumerate().find_map(|(index, place)| {
-      let block = input.get(place.platform)?;
-      let keys = place_keys(place.hook.as_ref(), block, session.as_deref());
-      // The thread's own place is preferred over its channel's.
-      let own = keys.iter().find(|key| {
-        held.iter().any(|other| other.platform == place.platform && other.key == **key)
-      })?;
-      (*own == place.key).then_some((index, place))
-    });
-    if let Some((index, place)) = found {
-      input[place.platform][event_types::LISTENER_PLACE] = json!(place.key);
-      by_place.entry(index).or_default().push(input);
-    }
-  }
-  Ok(by_place)
-}
-
 /// The waiting inputs of the place `key` on `platform` that `session_id` holds.
 pub fn waiting_inputs_of_place(
   handles: &Handles,
@@ -319,10 +177,13 @@ pub fn waiting_inputs_of_place(
   platform: &str,
   key: &str,
 ) -> StoreResult<Vec<Value>> {
-  let held = held_places(handles, session_id)?;
-  let index = held.iter().position(|place| place.platform == platform && place.key == key);
-  let mut by_place = waiting_by_place(handles, session_id, &held)?;
-  Ok(index.and_then(|index| by_place.remove(&index)).unwrap_or_default())
+  listener_inputs::waiting_inputs_of_place(
+    &handles.features,
+    &handles.tasks.dispatch,
+    session_id,
+    platform,
+    key,
+  )
 }
 
 /// What an elone has copied so far: the two sessions, the places' departures and the copies.
@@ -351,7 +212,7 @@ impl EloneMove {
   /// place into the source, which holds no place of the source yet.
   pub async fn lock_places(&self, source_id: &str) -> StoreResult<PlaceGuard> {
     loop {
-      let held = held_places(&self.handles, source_id)?;
+      let held = held_places(&self.handles.features, source_id)?;
       let guard = self
         .handles
         .features
@@ -364,7 +225,7 @@ impl EloneMove {
         )
         .await;
       // A place that reached the source while the locks were awaited needs its lock too.
-      if held_places(&self.handles, source_id)?
+      if held_places(&self.handles.features, source_id)?
         .iter()
         .all(|now| held.iter().any(|place| place.platform == now.platform && place.key == now.key))
       {
@@ -414,9 +275,9 @@ impl EloneMove {
 
 impl ElonePlaces for EloneMove {
   fn waiting_place_inputs(&self, source_id: &str) -> StoreResult<HashSet<String>> {
-    let held = held_places(&self.handles, source_id)?;
+    let held = held_places(&self.handles.features, source_id)?;
     Ok(
-      waiting_by_place(&self.handles, source_id, &held)?
+      waiting_by_place(&self.handles.features, &self.handles.tasks.dispatch, source_id, &held)?
         .into_values()
         .flatten()
         .filter_map(|input| input.get("id").and_then(Value::as_str).map(str::to_string))
@@ -433,8 +294,9 @@ impl ElonePlaces for EloneMove {
     Box::pin(async move {
       let handles = &self.handles;
       let store = &handles.features.store;
-      let held = held_places(handles, source_id)?;
-      let mut waiting = waiting_by_place(handles, source_id, &held)?;
+      let held = held_places(&handles.features, source_id)?;
+      let mut waiting =
+        waiting_by_place(&handles.features, &handles.tasks.dispatch, source_id, &held)?;
       let mut moved = Moved {
         source: source_id.to_string(),
         successor: successor_id.to_string(),

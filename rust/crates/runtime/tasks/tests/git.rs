@@ -1287,3 +1287,145 @@ fn worktree_dir_name_replaces_slashes() {
   // Worktree names resolve through git_worktree_dir_name.
   assert_eq!(git_worktree_dir_name("charliebot/task-equal"), "charliebot-task-equal");
 }
+
+// --- checkout outside the repository lock ------------------------------------------------------
+
+/// Route every `*.md` checkout of the fixture's worktrees through a smudge filter that acts on the worktree's name: a
+/// `held` one waits for `release`, a `broken` one fails and a `hung` one never ends.
+fn install_checkout_filter(repo: &RepoFixture) {
+  let script = format!(
+    "case \"$PWD\" in\n  *held) : > '{tmp}/holding'; while [ ! -e '{tmp}/release' ]; do sleep 0.01; done ;;\n  \
+     *broken) exit 1 ;;\n  *hung) exec sleep 30 ;;\nesac\nexec cat\n",
+    tmp = repo.tmp().display()
+  );
+  let filter = repo.tmp().join("filter.sh");
+  fs::write(&filter, script).expect("filter script is written");
+  let smudge = format!("sh '{}'", filter.display());
+  git(&repo.main_checkout, &["config", "filter.probe.smudge", &smudge]);
+  git(&repo.main_checkout, &["config", "filter.probe.required", "true"]);
+  fs::write(repo.main_checkout.join(".git/info/attributes"), "*.md filter=probe\n")
+    .expect("attributes are written");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_held_checkout_does_not_block_another_add() {
+  let _guard = GIT_TEST_LOCK.lock().await;
+  let repo = RepoFixture::create();
+  install_checkout_filter(&repo);
+  let (main, held_path) = (repo.main_checkout.clone(), repo.tmp().join("wt-held"));
+  let held =
+    tokio::spawn(
+      async move { git_create_worktree(&main, "feature", "held", &held_path, None).await },
+    );
+  while !repo.tmp().join("holding").exists() {
+    assert!(!held.is_finished(), "the first add ended before its checkout was held");
+    tokio::time::sleep(Duration::from_millis(10)).await;
+  }
+
+  let other = repo.tmp().join("wt-other");
+  let second = tokio::time::timeout(
+    Duration::from_secs(5),
+    git_create_worktree(&repo.main_checkout, "feature", "other", &other, None),
+  )
+  .await;
+  fs::write(repo.tmp().join("release"), "").expect("the checkout is released");
+
+  second
+    .expect("the second add does not wait for the first checkout")
+    .expect("the second add succeeds");
+  held.await.expect("the first add does not panic").expect("the first add succeeds");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_failed_or_timed_out_checkout_leaves_nothing() {
+  let _guard = GIT_TEST_LOCK.lock().await;
+  let repo = RepoFixture::create();
+  install_checkout_filter(&repo);
+  let cases = [("broken", "git checkout failed"), ("hung", "git checkout timed out after 0.3s")];
+  for (name, expected) in cases {
+    let _limit =
+      (name == "hung").then(|| charliebot_tasks::git::override_git_checkout_timeout(HUNG_LIMIT));
+    let wt_path = repo.tmp().join(name);
+
+    let error = git_create_worktree(&repo.main_checkout, "feature", name, &wt_path, None)
+      .await
+      .expect_err("the checkout fails");
+
+    assert!(error.to_string().contains(expected), "{error:#}");
+    assert!(!wt_path.exists());
+    assert_eq!(git_out(&repo.main_checkout, &["branch", "--list", name]), "");
+    let records = git_out(&repo.main_checkout, &["worktree", "list", "--porcelain"]);
+    assert!(!records.contains(&wt_path.display().to_string()), "{records}");
+  }
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_created_worktree_matches_a_plain_add() {
+  let _guard = GIT_TEST_LOCK.lock().await;
+  let repo = RepoFixture::create();
+  let log = repo.tmp().join("hook.log");
+  let hooks = repo.main_checkout.join(".git/hooks");
+  let hook = hooks.join("post-checkout");
+  fs::write(
+    &hook,
+    format!("#!/bin/sh\necho \"$PWD $* ${{GIT_DIR-unset}}\" >> '{}'\n", log.display()),
+  )
+  .expect("hook is written");
+  fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+    .expect("hook is executable");
+  git(&repo.main_checkout, &["config", "core.hooksPath", &hooks.display().to_string()]);
+  let plain = repo.tmp().canonicalize().expect("the root resolves").join("plain");
+  let ours = plain.with_file_name("ours");
+  let plain_text = plain.display().to_string();
+  git(
+    &repo.main_checkout,
+    &["worktree", "add", "--no-track", "-b", "plain", &plain_text, "origin/feature"],
+  );
+
+  git_create_worktree(&repo.main_checkout, "feature", "ours", &ours, None)
+    .await
+    .expect("the add succeeds");
+
+  for (wt, branch) in [(&plain, "plain"), (&ours, "ours")] {
+    assert_eq!(git_out(wt, &["status", "--porcelain"]), "");
+    assert_eq!(git_out(wt, &["rev-parse", "--abbrev-ref", "HEAD"]), branch);
+    assert!(!run_git(wt, &["rev-parse", "--abbrev-ref", "@{upstream}"]).status.success());
+  }
+  assert_eq!(worktree_head(&ours), worktree_head(&plain));
+  assert_eq!(git_out(&ours, &["ls-files", "--stage"]), git_out(&plain, &["ls-files", "--stage"]));
+  let head = worktree_head(&ours);
+  let none = "0".repeat(40);
+  let line = |wt: &Path| format!("{} {none} {head} 1 unset\n", wt.display());
+  assert_eq!(
+    fs::read_to_string(&log).expect("the hooks ran"),
+    format!("{}{}", line(&plain), line(&ours))
+  );
+}
+
+/// A stopped attempt leaves a record with no files. An attach at the path writes them.
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_attach_replaces_an_unfinished_checkout() {
+  let _guard = GIT_TEST_LOCK.lock().await;
+  let repo = RepoFixture::create();
+  let wt_path = repo.tmp().join("wt");
+  let wt_text = wt_path.display().to_string();
+  git(&repo.main_checkout, &["worktree", "add", "--no-checkout", "-b", "task", &wt_text]);
+  assert!(charliebot_tasks::git::checkout_is_unfinished(&wt_path));
+  fs::write(wt_path.join("notes"), "keep").expect("user file is written");
+  assert!(!charliebot_tasks::git::checkout_is_unfinished(&wt_path));
+  fs::remove_file(wt_path.join("notes")).expect("user file is removed");
+  git_attach_worktree(&repo.main_checkout, "task", &wt_path).await.expect("the attach succeeds");
+  assert!(wt_path.join("README.md").is_file());
+
+  fs::write(repo.main_checkout.join(".git/worktrees/wt/charliebot-checkout-pending"), "")
+    .expect("marker is written");
+
+  git_attach_worktree(&repo.main_checkout, "task", &wt_path).await.expect("the attach succeeds");
+
+  assert!(wt_path.join("README.md").is_file());
+  assert_eq!(git_out(&wt_path, &["status", "--porcelain"]), "");
+}

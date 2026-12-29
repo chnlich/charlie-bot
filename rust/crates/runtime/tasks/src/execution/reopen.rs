@@ -143,7 +143,11 @@ impl TaskExecutionAdapter {
     run: &RunRecord,
     branch: &str,
   ) -> anyhow::Result<PathBuf> {
-    if let Some(path) = run.worktree_path.as_deref().map(PathBuf::from).filter(|path| path.is_dir())
+    if let Some(path) = run
+      .worktree_path
+      .as_deref()
+      .map(PathBuf::from)
+      .filter(|path| path.is_dir() && !git::checkout_is_unfinished(path))
     {
       return path.canonicalize().with_context(|| format!("resolving worktree {}", path.display()));
     }

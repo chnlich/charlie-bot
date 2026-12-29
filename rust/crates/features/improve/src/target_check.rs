@@ -126,7 +126,7 @@ pub(crate) async fn run_check(
     Some(run) => {
       // A crash after cleanup can leave a withheld launch queued before the loop records its end.
       if run.pid.is_none()
-        && !worktree.try_exists()?
+        && (!worktree.try_exists()? || git::checkout_is_unfinished(&worktree))
         && tree.terminal_outcome_of(spec.child_id, &run_id).await?.is_none()
       {
         git::git_add_detached_worktree(repo, pin.work_branch, &worktree).await?;

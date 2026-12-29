@@ -29,9 +29,7 @@ use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
-use charliebot_core::git::{
-  GIT_DIR_NAME, object_exists_args, worktree_add_detached_args, worktree_prune_args,
-};
+use charliebot_core::git::{GIT_DIR_NAME, object_exists_args, worktree_prune_args};
 use charliebot_core::home::state_dir;
 use charliebot_core::repo_worktree_lock;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
@@ -394,21 +392,13 @@ async fn check_out(target: &Target, tree: &Path, deadline: Instant) -> anyhow::R
   if tree.exists() {
     std::fs::remove_dir_all(tree).with_context(|| format!("cannot remove {}", tree.display()))?;
   }
-  let Some(_lock) = repo_worktree_lock::lock_by(repo, deadline).await? else {
+  let Some(lock) = repo_worktree_lock::lock_by(repo, deadline).await? else {
     return Ok(false);
   };
   let (ok, _, err) =
     git::git_stdout(repo, &worktree_prune_args(), GIT_WRITE_TIMEOUT, "git worktree prune").await;
   anyhow::ensure!(ok, "git worktree prune failed in {}: {err}", repo.display());
-  let path = tree.display().to_string();
-  let (ok, _, err) = git::git_stdout(
-    repo,
-    &worktree_add_detached_args(&path, sha),
-    GIT_WRITE_TIMEOUT,
-    "git worktree add",
-  )
-  .await;
-  anyhow::ensure!(ok, "git worktree add --detach {path} {sha} failed: {err}");
+  git::git_add_detached_releasing(lock, repo, tree, sha).await?;
   Ok(true)
 }
 

@@ -9,7 +9,7 @@ use std::process::{Command, Stdio, exit};
 use anyhow::{Context as _, Result};
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::git::{GIT_PROGRAM, heads_ref, worktree_remove_forced_args};
-use charliebot_core::repo_worktree_lock;
+use charliebot_core::repo_worktree_lock::{self, SetAside};
 
 use super::common::exact;
 
@@ -29,14 +29,22 @@ pub fn remove(args: &[OsString]) -> Result<(), CliExit> {
 /// The first git step that failed, named as the log names it, or `None` when both steps passed.
 fn remove_worktree_and_branch(repo: &str, worktree: &str, branch: &str) -> Result<Option<String>> {
   if !worktree.is_empty() && Path::new(worktree).exists() {
-    let _lock = repo_worktree_lock::lock_blocking(Path::new(repo), repo_worktree_lock::WAIT)?;
+    let lock = repo_worktree_lock::lock_blocking(Path::new(repo), repo_worktree_lock::WAIT)?;
+    let aside = SetAside::take(Path::new(worktree))?;
     let status = Command::new(GIT_PROGRAM)
       .args(["-C", repo])
       .args(worktree_remove_forced_args(worktree))
       .status()
       .context("run git worktree remove")?;
     if !status.success() {
+      if let Some(aside) = aside {
+        aside.restore().with_context(|| format!("put {worktree} back"))?;
+      }
       return Ok(Some(format!("git worktree remove {worktree}")));
+    }
+    drop(lock);
+    if let Some(aside) = aside {
+      aside.delete()?;
     }
   }
   if !branch.is_empty() && branch_exists(repo, branch)? {

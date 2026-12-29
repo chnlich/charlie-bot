@@ -5,8 +5,7 @@
 
 use std::path::Path;
 
-use anyhow::Context;
-
+use super::checkout::{CheckoutRemoval, checkout_pending, finish_checkout, run_worktree_git};
 use super::*;
 
 /// Create a git worktree and fail loudly if git reports an error.
@@ -28,13 +27,18 @@ pub async fn git_create_worktree(
 
 /// Attach a worktree at `wt_path` to the existing local branch `branch_name`. Git prunes first: the registration of a
 /// worktree whose directory is gone would make git refuse the branch as checked out elsewhere. The branch keeps its
-/// commits; nothing is reset.
+/// commits; nothing is reset. A worktree that a stopped attempt left unfinished at the path is replaced.
 pub async fn git_attach_worktree(
   repo_path: &Path,
   branch_name: &str,
   wt_path: &Path,
 ) -> anyhow::Result<()> {
-  let _lock = repo_worktree_lock::lock(repo_path).await?;
+  let lock = repo_worktree_lock::lock(repo_path).await?;
+  let abandoned = if checkout_pending(wt_path) {
+    Some(CheckoutRemoval::take_abandoned(repo_path, wt_path).await?)
+  } else {
+    None
+  };
   run_worktree_git(
     repo_path,
     &worktree_prune_args(),
@@ -42,8 +46,13 @@ pub async fn git_attach_worktree(
   )
   .await?;
   let wt_text = wt_path.display().to_string();
-  let add = worktree_add_existing_branch_args(&wt_text, branch_name);
-  run_worktree_git(repo_path, &add, &format!("attaching {branch_name} at {wt_text}")).await
+  let add = no_checkout(&worktree_add_existing_branch_args(&wt_text, branch_name));
+  run_worktree_git(repo_path, &add, &format!("attaching {branch_name} at {wt_text}")).await?;
+  let finished = finish_checkout(repo_path, lock, wt_path, None).await;
+  if let Some(abandoned) = abandoned {
+    abandoned.delete().await?;
+  }
+  finished
 }
 
 /// Create a throwaway worktree at `wt_path` with a detached HEAD on `rev`: what is committed there reaches no branch.
@@ -53,27 +62,42 @@ pub async fn git_add_detached_worktree(
   rev: &str,
   wt_path: &Path,
 ) -> anyhow::Result<()> {
-  let wt_text = wt_path.display().to_string();
-  let _lock = repo_worktree_lock::lock(repo_path).await?;
-  remove_detached(repo_path, wt_path).await?;
-  let add = worktree_add_detached_args(&wt_text, rev);
-  run_worktree_git(repo_path, &add, &format!("adding {wt_text}")).await
+  let lock = repo_worktree_lock::lock(repo_path).await?;
+  let old = remove_detached(repo_path, wt_path).await?;
+  let added = git_add_detached_releasing(lock, repo_path, wt_path, rev).await;
+  if let Some(old) = old {
+    delete_set_aside(old).await?;
+  }
+  added
 }
 
 /// Remove a throwaway worktree with everything in it. An absent one is left as it is.
 pub async fn git_remove_detached_worktree(repo_path: &Path, wt_path: &Path) -> anyhow::Result<()> {
-  let _lock = repo_worktree_lock::lock(repo_path).await?;
-  remove_detached(repo_path, wt_path).await
+  let lock = repo_worktree_lock::lock(repo_path).await?;
+  let old = remove_detached(repo_path, wt_path).await?;
+  drop(lock);
+  if let Some(old) = old {
+    delete_set_aside(old).await?;
+  }
+  Ok(())
 }
 
-/// [`git_remove_detached_worktree`] for a caller that holds the repository's worktree lock.
-async fn remove_detached(repo_path: &Path, wt_path: &Path) -> anyhow::Result<()> {
+/// Drop the record of a throwaway worktree, for a caller that holds the repository's worktree lock. It returns the
+/// files, for the caller to delete after the release.
+async fn remove_detached(repo_path: &Path, wt_path: &Path) -> anyhow::Result<Option<SetAside>> {
   let wt_text = wt_path.display().to_string();
-  if wt_path.exists() {
+  let aside = SetAside::take(wt_path)?;
+  if aside.is_some() {
     let remove = worktree_remove_forced_args(&wt_text);
-    run_worktree_git(repo_path, &remove, &format!("removing {wt_text}")).await?;
+    if let Err(error) = run_worktree_git(repo_path, &remove, &format!("removing {wt_text}")).await {
+      if let Some(aside) = aside {
+        aside.restore().with_context(|| format!("cannot put {wt_text} back"))?;
+      }
+      return Err(error);
+    }
   }
-  run_worktree_git(repo_path, &worktree_prune_args(), &format!("pruning after {wt_text}")).await
+  run_worktree_git(repo_path, &worktree_prune_args(), &format!("pruning after {wt_text}")).await?;
+  Ok(aside)
 }
 
 /// Whether the worktree still reads the tip of `work_branch` with no changed and no untracked file.
@@ -100,26 +124,6 @@ async fn local_branch_exists(repo_path: &Path, branch_name: &str) -> anyhow::Res
   }
 }
 
-/// Run one git command of a worktree operation, failing with `what` in the error when git refuses it.
-async fn run_worktree_git(repo_path: &Path, args: &[&str], what: &str) -> anyhow::Result<()> {
-  let proc = match git_proc_bytes(repo_path, args, subprocess_git_write_timeout()).await {
-    Ok(proc) => proc,
-    Err(GitProcError::TimedOut) => {
-      anyhow::bail!(
-        "git worktree command timed out after {}s while {what}",
-        secs_text(subprocess_git_write_timeout())
-      )
-    }
-    Err(GitProcError::Spawn(error)) => {
-      anyhow::bail!("git worktree command failed to spawn while {what}: {error}")
-    }
-  };
-  if proc.returncode != 0 {
-    anyhow::bail!("git worktree command failed while {what}: {}", trimmed(&proc.stderr));
-  }
-  Ok(())
-}
-
 /// Create the worktree of `branch_name` at the start point that `resolution` names. A caller that must judge the
 /// resolution before the worktree exists resolves the base first, then calls this.
 pub async fn git_add_worktree(
@@ -131,7 +135,7 @@ pub async fn git_add_worktree(
   let base_branch = resolution.canonical.as_str();
   let start_point = resolution.start_point.clone();
   // Held across the retries, so no other add that CharlieBot runs creates the branch between two attempts.
-  let _lock = repo_worktree_lock::lock(repo_path).await?;
+  let lock = repo_worktree_lock::lock(repo_path).await?;
   // The tip of a branch that an attempt of this call creates; `None` when the branch exists already.
   let created_tip = if local_branch_exists(repo_path, branch_name).await? {
     None
@@ -142,7 +146,11 @@ pub async fn git_add_worktree(
   loop {
     let outcome = git_proc_bytes(
       repo_path,
-      &worktree_add_new_branch_args(branch_name, &wt_path.display().to_string(), &start_point),
+      &no_checkout(&worktree_add_new_branch_args(
+        branch_name,
+        &wt_path.display().to_string(),
+        &start_point,
+      )),
       subprocess_git_write_timeout(),
     )
     .await;
@@ -214,6 +222,8 @@ pub async fn git_add_worktree(
     }
     attempt += 1;
   }
+  let branch = created_tip.as_deref().map(|tip| (branch_name, tip));
+  finish_checkout(repo_path, lock, wt_path, branch).await?;
   tracing::info!(
     target: "charliebot_tasks",
     repo = %repo_path.display(),
@@ -225,4 +235,11 @@ pub async fn git_add_worktree(
     "git_worktree_created"
   );
   Ok(())
+}
+
+/// The arguments of a `git worktree add` that writes no file: [`finish_checkout`] writes them.
+fn no_checkout<'a>(add: &[&'a str]) -> Vec<&'a str> {
+  let mut args = add.to_vec();
+  args.insert(2, "--no-checkout");
+  args
 }

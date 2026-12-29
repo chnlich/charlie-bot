@@ -729,16 +729,17 @@ async fn create_worktree(
   // A restart can find the worktree before the first save replaced origin/<branch> with the plain name.
   // Recover that name locally even when the branch needs attaching again and origin is unreachable.
   let resumed_base = || strip_remote_ref(&base).unwrap_or(&base).to_string();
-  let canonical = if taken_over && wt_path.join(GIT_DIR_NAME).exists() {
-    resumed_base()
-  } else if taken_over && git::git_rev_parse(resolved_repo, &state.work_branch).await.is_some() {
-    git::git_attach_worktree(resolved_repo, &state.work_branch, wt_path).await?;
-    resumed_base()
-  } else {
-    git::git_create_worktree(resolved_repo, &base, &state.work_branch, wt_path, None)
-      .await?
-      .canonical
-  };
+  let canonical =
+    if taken_over && wt_path.join(GIT_DIR_NAME).exists() && !git::checkout_is_unfinished(wt_path) {
+      resumed_base()
+    } else if taken_over && git::git_rev_parse(resolved_repo, &state.work_branch).await.is_some() {
+      git::git_attach_worktree(resolved_repo, &state.work_branch, wt_path).await?;
+      resumed_base()
+    } else {
+      git::git_create_worktree(resolved_repo, &base, &state.work_branch, wt_path, None)
+        .await?
+        .canonical
+    };
   crash_point::pause("state_save", 0).await;
   // The git calls awaited: a stop may have been written meanwhile. The state is read again with no await before the
   // write, so the save keeps that status.

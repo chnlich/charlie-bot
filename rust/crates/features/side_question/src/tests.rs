@@ -47,8 +47,24 @@ impl SideFork for Fake {
     }))
   }
 
+  fn tools_note(&self) -> &'static str {
+    "No tools."
+  }
+
   fn pinned_login(&self, _option: &BackendOption) -> anyhow::Result<Option<String>> {
     Ok(None)
+  }
+
+  fn held_login(
+    &self,
+    _option: &BackendOption,
+    recorded: Option<String>,
+  ) -> anyhow::Result<Option<String>> {
+    Ok(recorded)
+  }
+
+  fn records_requests(&self) -> bool {
+    true
   }
 
   fn recorded_request(
@@ -61,6 +77,10 @@ impl SideFork for Fake {
     Ok(None)
   }
 
+  fn cache_ttl(&self) -> Duration {
+    Duration::from_secs(3600)
+  }
+
   fn cache_expired(&self, _last_request_at: Option<UtcDateTime>) -> bool {
     false
   }
@@ -68,7 +88,7 @@ impl SideFork for Fake {
   fn answer(&self, stdout: &str, _model: &str) -> anyhow::Result<SideAnswer> {
     Ok(SideAnswer {
       answer: stdout.to_string(),
-      usage: SideUsage { cache_read: 90, cache_write: 5, input: 5, output: 3 },
+      usage: Some(SideUsage { cache_read: 90, cache_write: 5, input: 5, output: 3 }),
       cost_usd: None,
     })
   }

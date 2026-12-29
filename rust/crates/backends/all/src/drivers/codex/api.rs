@@ -48,7 +48,7 @@ pub fn register_with_host(registry: &mut RuntimeHooks, host: &CodexHost) -> Resu
       option_model: |fields| options::parse(fields).map(|_| ()),
       schema: options::SCHEMA,
       factory: Arc::new(CodexFactory::new(host.clone())),
-      lifecycle: Some(Arc::new(CodexLifecycle::new(codex_home(host)))),
+      lifecycle: Some(Arc::new(CodexLifecycle::new(host.clone()))),
       translate_fallback: false,
       account_provider: Some(Arc::new(CodexAccounts::new(codex_home(host)))),
       usage_resolver: Some(Arc::new(move |usage_host| {

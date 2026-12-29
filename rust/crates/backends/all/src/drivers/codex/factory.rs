@@ -11,6 +11,7 @@ use super::backend::CodexBackend;
 use super::host::{CodexHost, codex_home};
 use super::logins;
 use super::options;
+use crate::shared::cli_driver::CliBackend;
 
 /// The factory of one codex backend per launch, with the codex binary resolved from the package's host.
 pub struct CodexFactory {
@@ -23,13 +24,14 @@ impl CodexFactory {
   }
 }
 
-impl BackendFactory for CodexFactory {
-  fn build(
+impl CodexFactory {
+  /// The backend of one launch, unboxed for a caller that needs what only codex has.
+  pub(super) fn driver(
     &self,
     option: Option<&BackendOption>,
     cfg: &CharlieBotConfig,
     launch: LaunchArgs,
-  ) -> anyhow::Result<Box<dyn AgentBackend>> {
+  ) -> anyhow::Result<CodexBackend> {
     let option = option.context("the codex backend type needs its backends.options entry")?;
     let model = option.required_model("backend").map_err(anyhow::Error::msg)?;
     let fields = options::parse(&option.type_fields).map_err(anyhow::Error::msg)?;
@@ -39,7 +41,7 @@ impl BackendFactory for CodexFactory {
     };
     let local_bin = user_local_bin(&self.host.home);
     let codex_bin = resolve_binary("codex", &self.host.path, &local_bin)?;
-    Ok(Box::new(CodexBackend::from_launch(
+    let backend = CodexBackend::from_launch(
       codex_bin,
       &local_bin,
       &model,
@@ -47,7 +49,20 @@ impl BackendFactory for CodexFactory {
       login_home,
       launch,
       SessionCgroupConfig::from_config(cfg),
-    )?))
+    )?;
+    Ok(backend.into_driver())
+  }
+}
+
+impl BackendFactory for CodexFactory {
+  fn build(
+    &self,
+    option: Option<&BackendOption>,
+    cfg: &CharlieBotConfig,
+    launch: LaunchArgs,
+  ) -> anyhow::Result<Box<dyn AgentBackend>> {
+    let transport_dir = launch.log_dir.clone();
+    Ok(Box::new(CliBackend::new(self.driver(option, cfg, launch)?, transport_dir)))
   }
 }
 

@@ -1,21 +1,23 @@
 //! The codex lifecycle: a resumed thread continues from its rollout file under the codex sessions directory, so the
 //! conversation is held on this host while such a file exists.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::Arc;
 
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_services::backend::BackendLifecycle;
+use charliebot_services::backend::{BackendLifecycle, SideFork};
 
-use crate::drivers::codex::{logins, rollout};
+use crate::drivers::codex::host::{CodexHost, codex_home};
+use crate::drivers::codex::{logins, rollout, side_fork};
 
 /// The codex lifecycle over the homes that hold the rollout files.
 pub struct CodexLifecycle {
-  default_home: PathBuf,
+  host: CodexHost,
 }
 
 impl CodexLifecycle {
-  pub fn new(default_home: PathBuf) -> Self {
-    Self { default_home }
+  pub fn new(host: CodexHost) -> Self {
+    Self { host }
   }
 
   /// Whether a rollout file of thread `native_id` exists under the sessions directory of `home`.
@@ -32,13 +34,17 @@ impl CodexLifecycle {
 }
 
 impl BackendLifecycle for CodexLifecycle {
+  fn side_fork(&self) -> Option<Arc<dyn SideFork>> {
+    Some(side_fork::side_fork(&self.host))
+  }
+
   fn holds_native_conversation(
     &self,
     cfg: &CharlieBotConfig,
     option: &BackendOption,
     native_id: &str,
   ) -> anyhow::Result<bool> {
-    Self::holds(&logins::option_login(cfg, option, &self.default_home)?.home, native_id)
+    Self::holds(&logins::option_login(cfg, option, &codex_home(&self.host))?.home, native_id)
   }
 }
 

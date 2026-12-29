@@ -60,6 +60,7 @@
   }
 
   function usageLine(entry) {
+    if (entry.usage === null) return 'The tokens could not be separated from the main task\u2019s.';
     const count = (value) => value.toLocaleString('en-US');
     const parts = [count(entry.usage.cache_read) + ' from cache',
       count(entry.usage.cache_write + entry.usage.input) + ' new'];
@@ -82,7 +83,7 @@
     body.innerHTML = renderProseMarkdown(entry.answer);
     postProcessRenderedMessages(body);
     const usage = el('div', 'sq-usage');
-    usage.appendChild(el('span', entry.cache_hit ? '' : 'sq-miss', usageLine(entry)));
+    usage.appendChild(el('span', entry.cache_hit === false ? 'sq-miss' : '', usageLine(entry)));
     usage.appendChild(button('Put in message box', () => putInMessageBox(entry)));
     node.appendChild(body);
     node.appendChild(usage);

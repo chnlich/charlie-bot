@@ -70,7 +70,7 @@ pub async fn run(
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
     // A result event carries the CLI's own reason, so the caller reads it from the output.
-    if stdout.contains("\"type\":\"result\"") {
+    if stdout.contains("\"type\":\"result\"") || stdout.contains("\"type\":\"turn.failed\"") {
       return Ok(stdout.into_owned());
     }
     bail!("the fork exited with {}: {}", output.status, stderr.trim());

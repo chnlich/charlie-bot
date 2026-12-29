@@ -1,14 +1,17 @@
-//! The route after a restart: the queue's record is empty, so the Claude Code transcripts prove the last request.
+//! The route where the queue's record holds nothing, so the backend's files prove the last request: the Claude
+//! backend's transcripts after a restart, and the Codex backend's rollouts always.
 
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
 use axum::body::{Body, to_bytes};
+use charliebot_backends::drivers::codex::CodexHost;
 use charliebot_backends::drivers::{anthropic_compatible, openai_compatible};
 use charliebot_services::backend::{CLAUDE_ACCOUNT_FIELD, Env};
 use charliebot_services::{RuntimeHooks, test_home};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
+use charliebot_tasks::master_state::{RequestIdentity, RunTracking};
 use charliebot_tasks::task_runtime::TaskRuntime;
 use charliebot_tasks::test_support::task_runtime_over;
 use http::Request;
@@ -118,20 +121,20 @@ impl Home {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, rows.join("\n") + "\n").unwrap();
   }
+}
 
-  /// `answered`, or the reason of the refusal.
-  async fn ask(&self) -> String {
-    let request = Request::post("/api/sessions/s/side-question")
-      .header("content-type", "application/json")
-      .body(Body::from(json!({"question": "why?"}).to_string()))
-      .unwrap();
-    let response = crate::entry::routes(Arc::clone(&self.tasks)).oneshot(request).await.unwrap();
-    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-    let body: Value = serde_json::from_slice(&body).unwrap();
-    match body["answer"].as_str() {
-      Some(_) => "answered".to_string(),
-      None => body["reason"].as_str().unwrap_or_else(|| panic!("{body}")).to_string(),
-    }
+/// `answered`, or the reason of the refusal.
+async fn ask(tasks: &Arc<TaskRuntime>) -> String {
+  let request = Request::post("/api/sessions/s/side-question")
+    .header("content-type", "application/json")
+    .body(Body::from(json!({"question": "why?"}).to_string()))
+    .unwrap();
+  let response = crate::entry::routes(Arc::clone(tasks)).oneshot(request).await.unwrap();
+  let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+  let body: Value = serde_json::from_slice(&body).unwrap();
+  match body["answer"].as_str() {
+    Some(_) => "answered".to_string(),
+    None => body["reason"].as_str().unwrap_or_else(|| panic!("{body}")).to_string(),
   }
 }
 
@@ -145,7 +148,7 @@ async fn after_restart(pooled: bool, logged: i64, on_a: &[&str], on_b: &[&str]) 
       home.transcript(login, rows);
     }
   }
-  home.ask().await
+  ask(&home.tasks).await
 }
 
 #[tokio::test]
@@ -215,7 +218,7 @@ async fn an_endpoint_option_is_refused_only_for_what_its_transcript_shows() {
         let rows = rows.iter().map(String::as_str).collect::<Vec<_>>();
         home.transcript(".claude", &rows);
       }
-      assert_eq!(home.ask().await, want, "{backend}: {rows:?}");
+      assert_eq!(ask(&home.tasks).await, want, "{backend}: {rows:?}");
     }
   }
 }
@@ -226,4 +229,112 @@ async fn the_button_shows_for_the_endpoint_options() {
   let ids = crate::entry::side_question_options(&home.tasks.features).unwrap();
   let ids = serde_json::to_value(ids).unwrap();
   assert_eq!(ids, json!(["fable", ENDPOINT_TYPES[0], ENDPOINT_TYPES[1]]));
+}
+
+const THREAD_ID: &str = "0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
+
+/// A home with three Codex options, on two logins and two models, and a `codex` that answers every side question.
+struct CodexHome {
+  dir: TempDir,
+  tasks: Arc<TaskRuntime>,
+}
+
+impl CodexHome {
+  fn new() -> Self {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let codex = root.join("bin/codex");
+    fs::create_dir_all(codex.parent().unwrap()).unwrap();
+    let answer =
+      json!({"type": "item.completed", "item": {"type": "agent_message", "text": "answer"}});
+    let done = json!({"type": "turn.completed",
+      "usage": {"input_tokens": 210, "cached_input_tokens": 190, "output_tokens": 3}});
+    fs::write(&codex, format!("#!/bin/sh\ncat >/dev/null\necho '{answer}'\necho '{done}'\n"))
+      .unwrap();
+    fs::set_permissions(&codex, Permissions::from_mode(0o755)).unwrap();
+
+    let config = format!(
+      "server:\n  session_memory_max_mb: 0\n  session_tasks_max: 0\nbackends:\n  options:\n    - {{id: main, label: M, \
+       type: codex, model: gpt-6.3-astra}}\n    - {{id: other-login, label: O, type: codex, model: gpt-6.3-astra, \
+       account: b}}\n    - {{id: other-model, label: N, type: codex, model: gpt-6-luna}}\naccounts:\n  codex:\n    - \
+       {{label: b, config_dir: '{}'}}\n",
+      root.join("b").display()
+    );
+    fs::write(root.join("config.yaml"), config).unwrap();
+    let bin = root.join("bin").display().to_string();
+    let env = Env::from([("PATH".to_string(), format!("{bin}:/bin:/usr/bin"))]);
+    let mut registry = RuntimeHooks::new();
+    let host = CodexHost { home: root.to_path_buf(), path: bin };
+    charliebot_backends::drivers::codex::register_with_host(&mut registry, &host).unwrap();
+    let features = test_home::features_at(root, root, env, Arc::new(registry));
+    let tasks = task_runtime_over(features);
+    Self { dir, tasks }
+  }
+
+  /// An idle manager session on option `backend`, whose conversation the option `main` ran `minutes` ago.
+  async fn session(&self, backend: &str, minutes: i64) {
+    let mut meta = SessionMetadata::new("s", "S", TaskProfile::Manager);
+    meta.backend = backend.to_string();
+    meta.native_backend = Some("main".to_string());
+    meta.cc_session_id = Some(THREAD_ID.to_string());
+    let slots = self.tasks.features.hooks.metadata_slots();
+    let path = self.tasks.features.store.metadata_path("s");
+    fs::create_dir_all(path.parent().unwrap().join("data")).unwrap();
+    fs::write(path, meta.to_json_string(&slots, true)).unwrap();
+    let event = json!({"type": "assistant", "timestamp": ago(minutes)});
+    self.tasks.features.store.append_chat_event("s", event).await.unwrap();
+  }
+
+  fn rollout(&self, minutes: i64) -> std::path::PathBuf {
+    let usage = json!({"input_tokens": 100, "cached_input_tokens": 0, "output_tokens": 1});
+    let rows = [
+      json!({"type": "turn_context", "payload": {"model": "gpt-6.3-astra"}}),
+      json!({"type": "event_msg", "timestamp": ago(minutes), "payload": {"type": "token_count",
+        "info": {"total_token_usage": usage, "last_token_usage": usage}}}),
+    ];
+    let path = self
+      .dir
+      .path()
+      .join(format!(".codex/sessions/2026/10/18/rollout-2026-10-18T10-00-00-{THREAD_ID}.jsonl"));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, rows.map(|row| row.to_string() + "\n").concat()).unwrap();
+    path
+  }
+}
+
+async fn codex_after_restart(backend: &str, minutes: i64, held: bool) -> String {
+  let home = CodexHome::new();
+  home.session(backend, minutes).await;
+  if held {
+    home.rollout(minutes);
+  }
+  ask(&home.tasks).await
+}
+
+#[tokio::test]
+async fn a_codex_conversation_is_answered_from_its_rollout_which_stays_as_it_was() {
+  let home = CodexHome::new();
+  home.session("main", 5).await;
+  let rollout = home.rollout(5);
+  let before = fs::read(&rollout).unwrap();
+  // A request that an earlier backend of the session recorded does not describe the thread.
+  let tracking: &dyn RunTracking = home.tasks.queue.as_ref();
+  tracking.record_request("s", RequestIdentity { account_label: None, model: MODEL.to_string() });
+
+  assert_eq!(ask(&home.tasks).await, "answered");
+  assert_eq!(fs::read(&rollout).unwrap(), before);
+}
+
+#[tokio::test]
+async fn a_codex_question_is_refused_by_the_rules_of_every_backend() {
+  assert_eq!(codex_after_restart("other-login", 5, true).await, "account_or_model_changed");
+  assert_eq!(codex_after_restart("other-model", 5, true).await, "account_or_model_changed");
+  assert_eq!(codex_after_restart("main", 120, true).await, "cache_expired");
+  assert_eq!(codex_after_restart("main", 5, false).await, "request_unverified");
+}
+
+#[test]
+fn the_button_shows_for_the_codex_options() {
+  let options = crate::entry::side_question_options(&CodexHome::new().tasks.features).unwrap();
+  assert_eq!(options.to_string(), r#"["main", "other-login", "other-model"]"#);
 }

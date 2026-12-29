@@ -416,7 +416,8 @@ function isKnownRole(role) {
 
 // The text of a message that a turn row takes its title from.
 function messageRowText(msg) {
-  return isKnownRole(msg.role) ? Chat.messageFieldText(msg) : UNKNOWN_ROLE_LINE;
+  if (!isKnownRole(msg.role)) return UNKNOWN_ROLE_LINE;
+  return summonPlatformOf(msg) === 'slack' ? Chat.slackPlainText(msg.content) : Chat.messageFieldText(msg);
 }
 
 function unknownRoleHtml(msg) {
@@ -514,7 +515,8 @@ function renderMessage(msg, sessionId) {
       + inboundWriterHtml(msg, summonPlatform, 'font-semibold min-w-0 break-words', '')
       + '<span>' + inboundUpdateLabel(msg, summonPlatform) + '</span></div>';
     return openMessageWrapper('flex justify-end', msg)
-      + renderUserArrivalBubble(header, mentionNamesText(msg.content, summonPlatform), msg.timestamp) + '</div>';
+      + renderUserArrivalBubble(header, summonPlatform === 'slack' ? Chat.slackTextHtml(msg.content)
+        : Chat.userTextBodyHtml(mentionNamesText(msg.content, summonPlatform)), msg.timestamp) + '</div>';
   }
   if (summonPlatform) {
     const open = openMessageWrapper('flex justify-start', msg);
@@ -528,7 +530,8 @@ function renderMessage(msg, sessionId) {
       + head
       + '<span>' + inboundUpdateLabel(msg, summonPlatform) + '</span></div>'
       + '<div class="whitespace-pre-wrap break-words">'
-      + escapeHtml(Chat.withoutClosedComments(mentionNamesText(msg.content, summonPlatform)))
+      + (summonPlatform === 'slack' ? Chat.slackTextHtml(Chat.withoutClosedComments(String(msg.content)))
+        : escapeHtml(Chat.withoutClosedComments(mentionNamesText(msg.content, summonPlatform))))
       + '</div>' + timeDiv() + '</div></div>';
   }
   // A web_status change and a cold read of a waiting item read as a system line. The For you view folds both instead.

@@ -1,11 +1,13 @@
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::http::header::{AUTHORIZATION, HeaderValue};
 use charliebot_core::config::CREDENTIALS_FILENAME;
 use charliebot_core::run_token::{self, RunTokenClaims};
 use charliebot_core::test_support::EventSink;
 use charliebot_store::{
-  AGENT_CREATE_SCOPE_REFUSAL, AGENT_REPARENT_SCOPE_REFUSAL, SIDEBAR_CHANNEL, session_channel,
+  AGENT_CREATE_SCOPE_REFUSAL, AGENT_REPARENT_SCOPE_REFUSAL, RunRecord, SIDEBAR_CHANNEL,
+  session_channel,
 };
 use tracing::Event;
 use tracing::field::{Field, Visit};
@@ -1061,4 +1063,61 @@ async fn the_backend_id_auto_is_refused_when_no_pool_names_it() {
       .contains("valid ids: ['synthetic-a', 'synthetic-b']"),
     "{detail}"
   );
+}
+
+/// A user's move through `PATCH /api/sessions/{id}` stays quick while other sessions' record writes are slow and queued
+/// on the control lock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "integration"]
+async fn a_move_is_answered_within_two_seconds_behind_slow_record_writes() {
+  const WRITERS: usize = 10;
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
+  let parent = create_node(&features.store, "parent", None, TaskProfile::Manager).await;
+  let moved = create_node(&features.store, "moved", None, TaskProfile::Manager).await;
+  let writer = create_node(&features.store, "writer", None, TaskProfile::Manager).await;
+  let run: RunRecord =
+    serde_json::from_value(json!({"id": "synthetic-run", "session_id": writer.id, "kind": "work"}))
+      .unwrap();
+  let guard = features.store.control_lock().await;
+  features.store.register_run_locked(&guard, &writer.id, run, None).await.unwrap();
+  guard.release().await.unwrap();
+
+  charliebot_store::write_faults::slow_run_record_writes(
+    &features.store,
+    Duration::from_millis(400),
+  );
+  let writers: Vec<_> = (0..WRITERS)
+    .map(|_| {
+      let store = Arc::clone(&features.store);
+      let writer_id = writer.id.clone();
+      tokio::spawn(async move {
+        loop {
+          let fields = Map::from_iter([("model".to_string(), json!("synthetic"))]);
+          store.record_observation(&writer_id, "synthetic-run", fields).await.unwrap();
+        }
+      })
+    })
+    .collect();
+  tokio::time::sleep(Duration::from_millis(200)).await;
+
+  let (headers, body) = json_request(json!({"task_parent_id": parent.id}));
+  let started = Instant::now();
+  let (status, detail) = answer(
+    patch_session(
+      State(features),
+      State(SessionRouteState(Arc::clone(&handles))),
+      AxumPath(moved.id),
+      headers,
+      body,
+    )
+    .await,
+  )
+  .await;
+  let elapsed = started.elapsed();
+  writers.iter().for_each(tokio::task::JoinHandle::abort);
+  println!("move answered in {} ms", elapsed.as_millis());
+  assert_eq!(status, StatusCode::OK, "body: {detail}");
+  assert_eq!(detail["task_parent_id"], json!(parent.id));
+  assert!(elapsed < Duration::from_secs(2), "the move took {elapsed:?}");
 }

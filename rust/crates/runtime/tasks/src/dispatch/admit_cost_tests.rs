@@ -87,6 +87,6 @@ async fn a_send_to_a_receiver_with_archives_loads_no_history() {
   // The steps that the log line of a slow send names.
   assert_eq!(
     laps.steps().collect::<Vec<_>>(),
-    ["load", "lock", "state", "replay", "append", "announce"]
+    ["load", "lock", "state", "replay", "append", "durable", "announce"]
   );
 }

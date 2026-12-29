@@ -9,6 +9,7 @@
 
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -43,6 +44,11 @@ pub fn inject_run_record_write_fault(
   store.write_faults.install(Target::RunRecord { only_finished }, times, errno)
 }
 
+/// Make every later run-record write on `store` take `delay` longer, as a write on a stalled disk does.
+pub fn slow_run_record_writes(store: &Store, delay: Duration) {
+  store.write_faults.set_run_record_delay(delay);
+}
+
 /// Fail the data sync of appended lines at `path` `times` times with `errno`. The appended lines stay in the
 /// file's page cache unconfirmed, as they would after a real fsync failure.
 pub fn inject_append_sync_fault(
@@ -69,6 +75,7 @@ impl Store {
 
   /// Fail a run-record write that an installed fault matches, before the record or its directory is touched.
   pub(crate) fn fail_run_record_write(&self, run: &RunRecord, path: &Path) -> StoreResult<()> {
+    std::thread::sleep(self.write_faults.run_record_delay());
     injected(self.write_faults.decide(&Write::RunRecord { finished: run.ended_at.is_some() }), path)
   }
 }

@@ -21,7 +21,7 @@ use charliebot_compat::routing::post_only;
 
 use charliebot_core::config::CallClass;
 use charliebot_core::event_types;
-use charliebot_core::step_laps::{lap, lap_with, time_steps};
+use charliebot_core::step_laps::{lap, lap_with};
 use charliebot_services::FeatureContext;
 use charliebot_services::caller::{self};
 use charliebot_services::caller_identity::CallerIdentity;
@@ -43,6 +43,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::chat_cancel;
+use crate::chat_send;
 use crate::completion::{self, CompletionEvidence};
 use crate::delegate_replay;
 use crate::delegate_sources;
@@ -1190,61 +1191,29 @@ async fn send_message(
   } else {
     control_events::ACTOR_AGENT
   };
-  // The admitted input and its dispatch run to their end: a caller that leaves does not leave the input undispatched.
-  let admit_and_dispatch = {
-    let dispatch = Arc::clone(&runtime.dispatch);
-    let session_id = session_id.clone();
-    let content = request.content.clone();
-    async move {
-      let started = Instant::now();
-      let (admitted, admit_steps) =
-        time_steps(dispatch.admit_input(&session_id, event_type, &content, actor, fields)).await;
-      let admitted = admitted?;
-      let admit_ms = started.elapsed().as_millis() as u64;
-      let (decision, dispatch_steps) = time_steps(async {
-        let decision = dispatch.dispatch_pending(&session_id).await;
-        lap("remaining");
-        decision
-      })
-      .await;
-      tracing::info!(
-        target: "charliebot_tasks",
-        session = %session_id,
-        admit_ms,
-        %admit_steps,
-        dispatch_ms = started.elapsed().as_millis() as u64 - admit_ms,
-        %dispatch_steps,
-        "chat_message_dispatched"
-      );
-      Ok::<_, StoreError>((admitted, decision))
-    }
-  };
-  let (admitted, dispatched) = match detached_run::run_to_end(admit_and_dispatch).await {
+  let (admitted, dispatched) = match chat_send::admit_and_dispatch(
+    Arc::clone(&runtime.dispatch),
+    session_id.clone(),
+    request.request_id.clone(),
+    request.content.clone(),
+    event_type,
+    actor,
+    fields,
+  )
+  .await
+  {
     Ok(pair) => pair,
     Err(error) => return task_http_error(error),
   };
   let mut dispatch_error = None;
   let decision = match dispatched {
-    Ok(decision) => decision,
-    Err(
-      error @ (StoreError::Conflict(_)
-      | StoreError::Forbidden(_)
-      | StoreError::Invalid(_)
-      | StoreError::NotFound(_)),
-    ) => {
-      let message = error.to_string();
-      tracing::warn!(
-        target: "charliebot_tasks",
-        session = %session_id,
-        request_id = %request.request_id,
-        input_event_id = %admitted.get("id").and_then(CompactValue::as_str).expect("admitted input event has an id"),
-        error = %message,
-        "send_message_dispatch_failed"
-      );
-      dispatch_error = Some(message);
+    Some(Ok(decision)) => decision,
+    Some(Err(error)) if chat_send::is_refusal(&error) => {
+      dispatch_error = Some(error.to_string());
       json!({"launch": false})
     }
-    Err(error) => return task_http_error(error),
+    Some(Err(error)) => return task_http_error(error),
+    None => chat_send::still_dispatching(),
   };
   tracing::info!(
     target: "charliebot_tasks",
@@ -1730,6 +1699,8 @@ mod tests {
   use super::*;
 
   mod send_cost;
+
+  mod send_latency;
 
   mod test_conditions_contract;
 

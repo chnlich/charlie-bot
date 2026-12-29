@@ -95,6 +95,10 @@ pub struct Dispatcher {
 }
 
 impl Dispatcher {
+  pub(crate) fn store(&self) -> &Store {
+    &self.store
+  }
+
   /// Build a dispatcher whose executor can be installed by the execution stage.
   pub fn new(
     store: Arc<Store>,
@@ -216,6 +220,8 @@ impl Dispatcher {
       let lock_holder = self.store.control_lock_holder();
       let guard = if relay_from.is_some() || event_type == event_types::AGENT_MESSAGE {
         self.store.control_lock_after_tree_index()?.await?
+      } else if event_type == event_types::USER {
+        self.store.control_lock_for_user().await
       } else {
         self.store.control_lock().await
       };
@@ -317,12 +323,14 @@ impl Dispatcher {
       // broadcast makes the browser refetch the list that must read the lifted value.
       if event_type == event_types::USER {
         self.lift_user_message_node(session_id, &event).await?;
+        lap("lift");
       }
       let appended = self.store.append_control_fact(&guard, session_id, event).await?;
+      lap("append");
       guard.release().await?;
+      lap("durable");
       appended
     };
-    lap("append");
     on_admitted();
     closed_items.notify(&self.features, session_id).await;
     for (node_id, reopened, reopen_epoch) in restore_announcements {

@@ -1565,6 +1565,12 @@ impl Store {
     self.control.lock()
   }
 
+  /// [`Store::control_lock`] ahead of every queued ordinary caller, for the write a user's send waits on.
+  #[track_caller]
+  pub fn control_lock_for_user(&self) -> impl Future<Output = ControlGuard> + Send + use<> {
+    self.control.lock_for_user()
+  }
+
   /// The source position that holds the control lock now, which a caller about to wait for the lock logs.
   pub fn control_lock_holder(&self) -> Option<String> {
     self.control.holder()

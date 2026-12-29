@@ -20,8 +20,18 @@ impl Store {
   pub fn control_lock_after_tree_index(
     &self,
   ) -> StoreResult<impl Future<Output = StoreResult<ControlGuard>> + Send + '_> {
+    self.control_lock_after_tree_index_as(false)
+  }
+
+  /// [`Store::control_lock_after_tree_index`], ahead of the queued ordinary callers when `for_user`, as
+  /// [`Store::control_lock_for_user`] is.
+  #[track_caller]
+  pub(crate) fn control_lock_after_tree_index_as(
+    &self,
+    for_user: bool,
+  ) -> StoreResult<impl Future<Output = StoreResult<ControlGuard>> + Send + '_> {
     let _ = self.tree_index();
-    let first = self.control_lock();
+    let first = self.control.lock_as(for_user);
     Ok(async move {
       let mut guard = first.await;
       for _ in 0..TREE_INDEX_WARM_RETRIES {
@@ -30,7 +40,7 @@ impl Store {
         }
         guard.release().await?;
         let warm_failed = self.tree_index().is_err();
-        guard = self.control_lock().await;
+        guard = self.control.lock_as(for_user).await;
         if warm_failed {
           break;
         }

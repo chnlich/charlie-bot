@@ -1453,7 +1453,7 @@ async fn the_bootstrap_route_names_the_untrimmed_wire_size() {
 /// the log the way the routes do, and the store's own tests cover the append. Each line takes the id and the log
 /// time that the store's append fills in when the event leaves them out. The store caches a log once a read loads it,
 /// and only its own appends update that cache, so a fixture is written before the test first loads the log.
-fn append_all(features: &FeatureContext, session_id: &str, events: Vec<Value>) {
+pub(crate) fn append_all(features: &FeatureContext, session_id: &str, events: Vec<Value>) {
   let mut lines = Vec::new();
   for mut event in events {
     let object = event.as_object_mut().expect("a fixture event is a JSON object");

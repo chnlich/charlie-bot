@@ -1186,6 +1186,7 @@ async fn note_run_liveness_inner(
   session_id: &str,
   run: &RunRecord,
 ) -> StoreResult<()> {
+  store.note_live_run(session_id, run);
   if let Some(backend) = run.backend.as_deref() {
     store.note_run_backend(session_id, backend);
   }

@@ -372,14 +372,15 @@ async fn session_events(
     };
     let (messages, next_before, has_more) =
       transcript.projection.slice_before(to_index(before), limit);
-    return responses::fast_json(
-      StatusCode::OK,
-      &json!({
-        "messages": messages,
-        (api::HAS_MORE_FIELD): has_more,
-        (api::NEXT_BEFORE_FIELD): next_before,
-      }),
-    );
+    let mut page = json!({
+      "messages": messages,
+      (api::HAS_MORE_FIELD): has_more,
+      (api::NEXT_BEFORE_FIELD): next_before,
+    });
+    if let Err(error) = features.store.insert_pickups(&session_id, &mut page, &["messages"]) {
+      return store_error(error);
+    }
+    return responses::fast_json(StatusCode::OK, &page);
   }
 
   // A session reads its page from the live log, whose identity names the lines behind the answer. A session whose log
@@ -441,6 +442,7 @@ fn events_range_page(
     (api::NEXT_BEFORE_FIELD): start,
   });
   store.insert_mention_names(session_id, &mut page, &["messages"])?;
+  store.insert_pickups(session_id, &mut page, &["messages"])?;
   Ok(page)
 }
 
@@ -944,7 +946,7 @@ fn to_index(value: i64) -> usize {
 
 #[cfg(test)]
 #[path = "detail_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 #[path = "model_switch_tests.rs"]

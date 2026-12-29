@@ -361,25 +361,8 @@ pub(crate) mod tests {
     );
   }
 
-  fn register_request_with_reply_to(session_id: &str, reply_to: Value) -> HttpRequest<Body> {
-    let payload = json!({
-      "session_id": session_id,
-      "platform": "synthetic",
-      "target": {"channel": "C1"},
-      "body": "[AI auto reply] Here is the answer.",
-      "replaces": null,
-      "reply_to": reply_to,
-    });
-    HttpRequest::builder()
-      .method("POST")
-      .uri(REGISTER_PATH)
-      .header(header::CONTENT_TYPE, "application/json")
-      .body(Body::from(payload.to_string()))
-      .unwrap()
-  }
-
   #[tokio::test]
-  async fn a_draft_with_reply_to_stores_the_asking_message_on_its_event() {
+  async fn a_draft_stores_the_message_it_answers_and_a_malformed_one_registers_nothing() {
     let (_home, features, tasks) = test_support::home(SyntheticPlatform::scripted(Vec::new()));
     let session = test_support::create_session(&features, "draft-reply-to").await;
     let reply_to = json!({
@@ -387,68 +370,33 @@ pub(crate) mod tests {
       "place": "dm", "kind": "answer", "sources": ["https://example.test/gpu-plan"],
       "covered": ["1700000000.000100"],
     });
-
-    let (status, _) = answer(
-      service(&tasks)
-        .oneshot(register_request_with_reply_to(&session, reply_to.clone()))
-        .await
-        .unwrap(),
-    )
-    .await;
-
-    assert_eq!(status, StatusCode::OK);
-    let stored = events(&features, &session);
-    let registered =
-      stored.iter().find(|event| event["type"] == event_types::DRAFT_REGISTERED).unwrap();
-    assert_eq!(registered["reply_to"], reply_to);
-  }
-
-  #[tokio::test]
-  async fn a_reply_to_with_a_non_http_source_registers_nothing() {
-    let (_home, features, tasks) = test_support::home(SyntheticPlatform::scripted(Vec::new()));
-    let session = test_support::create_session(&features, "draft-reply-to-bad").await;
-    let reply_to = json!({
-      "channel": "C1", "ts": "1700000000.000100", "asker": "Colleague A", "text": "hi",
-      "place": "dm", "kind": "answer", "sources": ["javascript:alert(1)"],
-      "covered": ["1700000000.000100"],
-    });
-
-    let (status, value) = answer(
-      service(&tasks).oneshot(register_request_with_reply_to(&session, reply_to)).await.unwrap(),
-    )
-    .await;
-
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(value["detail"].as_str().unwrap().contains("not an http link"), "{value}");
-    assert!(
-      events(&features, &session)
-        .iter()
-        .all(|event| event["type"] != event_types::DRAFT_REGISTERED)
-    );
-  }
-
-  #[tokio::test]
-  async fn a_reply_to_with_an_unknown_field_registers_nothing() {
-    let (_home, features, tasks) = test_support::home(SyntheticPlatform::scripted(Vec::new()));
-    let session = test_support::create_session(&features, "draft-reply-to-unknown").await;
-    let reply_to = json!({
-      "channel": "C1", "ts": "1700000000.000100", "asker": "Colleague A", "text": "hi",
-      "place": "dm", "kind": "answer", "sources": [], "covered": ["1700000000.000100"],
-      "future_field": true,
-    });
-
-    let (status, value) = answer(
-      service(&tasks).oneshot(register_request_with_reply_to(&session, reply_to)).await.unwrap(),
-    )
-    .await;
-
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(value["detail"][0]["type"], "extra_forbidden", "{value}");
-    assert!(
-      events(&features, &session)
-        .iter()
-        .all(|event| event["type"] != event_types::DRAFT_REGISTERED)
-    );
+    for (field, value, refusal) in [
+      ("sources", json!(["javascript:alert(1)"]), Some("not an http link")),
+      ("future_field", json!(true), Some("extra_forbidden")),
+      ("place", json!("dm"), None),
+    ] {
+      let mut sent = reply_to.clone();
+      sent[field] = value;
+      let payload = json!({
+        "session_id": session, "platform": "synthetic", "target": {"channel": "C1"},
+        "body": "[AI auto reply] Here is the answer.", "reply_to": sent,
+      });
+      let request = HttpRequest::post(REGISTER_PATH)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(payload.to_string()))
+        .unwrap();
+      let (status, answered) = answer(service(&tasks).oneshot(request).await.unwrap()).await;
+      let stored = events(&features, &session);
+      let registered = stored.iter().find(|event| event["type"] == event_types::DRAFT_REGISTERED);
+      if let Some(refusal) = refusal {
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{field}");
+        assert!(answered["detail"].to_string().contains(refusal), "{answered}");
+        assert!(registered.is_none(), "{field}");
+      } else {
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(registered.unwrap()["reply_to"], reply_to);
+      }
+    }
   }
 
   #[tokio::test]

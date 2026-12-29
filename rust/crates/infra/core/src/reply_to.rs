@@ -101,34 +101,25 @@ mod tests {
   use super::*;
 
   #[test]
-  fn a_reply_to_with_a_non_http_source_is_refused() {
-    let value = json!({
-      "channel": "C1", "ts": "1.2", "asker": "Colleague A", "text": "hi", "place": "dm",
-      "kind": "answer", "sources": ["file:///etc/passwd"], "covered": ["1.2"],
-    });
-    let reply_to: ReplyTo = serde_json::from_value(value).unwrap();
-    let error = reply_to.validate().unwrap_err();
-    assert!(error.contains("not an http link"), "{error}");
-  }
-
-  #[test]
-  fn a_reply_to_with_a_non_numeric_ts_is_refused() {
-    let value = json!({
-      "channel": "C1", "ts": "yesterday", "asker": "Colleague A", "text": "hi", "place": "dm",
-      "kind": "answer", "sources": [], "covered": ["1.2"],
-    });
-    let reply_to: ReplyTo = serde_json::from_value(value).unwrap();
-    let error = reply_to.validate().unwrap_err();
-    assert!(error.contains("not a Slack timestamp"), "{error}");
-  }
-
-  #[test]
-  fn an_unknown_place_is_refused_by_the_schema() {
-    let value = json!({
-      "channel": "C1", "ts": "1.2", "asker": "Colleague A", "text": "hi", "place": "moon",
-      "kind": "answer", "sources": [], "covered": ["1.2"],
-    });
-    assert!(serde_json::from_value::<ReplyTo>(value).is_err());
+  fn a_malformed_reply_to_is_refused() {
+    for (field, value, refusal) in [
+      ("sources", json!(["file:///etc/passwd"]), "not an http link"),
+      ("ts", json!("yesterday"), "reply_to.ts is not a Slack timestamp"),
+      ("covered", json!(["yesterday"]), "reply_to.covered entry is not a Slack timestamp"),
+      ("covered", json!([]), "reply_to.covered is empty"),
+      ("asker", json!(" "), "reply_to.asker is empty"),
+      ("place", json!("moon"), "unknown variant `moon`"),
+      ("future_field", json!(1), "unknown field `future_field`"),
+    ] {
+      let mut sent = json!({
+        "channel": "C1", "ts": "1.2", "asker": "Colleague A", "text": "hi", "place": "dm",
+        "kind": "answer", "sources": [], "covered": ["1.2"],
+      });
+      sent[field] = value;
+      let parsed = serde_json::from_value::<ReplyTo>(sent).map_err(|error| error.to_string());
+      let error = parsed.and_then(|reply_to| reply_to.validate()).unwrap_err();
+      assert!(error.contains(refusal), "{field}: {error}");
+    }
   }
 
   #[test]
@@ -146,15 +137,6 @@ mod tests {
     assert_eq!(written["channel"], "C1");
     assert_eq!(written["covered"], json!(["1.2"]));
     assert_eq!(serde_json::from_value::<ReplyTo>(written).unwrap(), reply_to);
-  }
-
-  #[test]
-  fn the_register_route_schema_still_refuses_an_unknown_field() {
-    let value = json!({
-      "channel": "C1", "ts": "1.2", "asker": "Colleague A", "text": "hi", "place": "dm",
-      "kind": "answer", "sources": [], "covered": ["1.2"], "future_field": 1,
-    });
-    assert!(serde_json::from_value::<ReplyTo>(value).is_err());
   }
 
   #[test]

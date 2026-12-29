@@ -81,27 +81,19 @@
   </div>
   {% endmacro %}
 
-  {% if groups.needs %}
-  <h2>Needs you ({{ groups.needs|length }})</h2>
-  {% for item in groups.needs %}{{ row(item, 'needs') }}{% endfor %}
+  {% for group, title in [('needs', 'Needs you'), ('drafts', 'Drafts to send'), ('answered', 'Answered')] -%}
+    {% if groups[group] %}
+  <h2>{{ title }} ({{ groups[group]|length }})</h2>
+  {% for item in groups[group] %}{{ row(item, group) }}{% endfor %}
   {% endif %}
 
-  {% if groups.drafts %}
-  <h2>Drafts to send ({{ groups.drafts|length }})</h2>
-  {% for item in groups.drafts %}{{ row(item, 'drafts') }}{% endfor %}
-  {% endif %}
-
-  {% if groups.answered %}
-  <h2>Answered ({{ groups.answered|length }})</h2>
-  {% for item in groups.answered %}{{ row(item, 'answered') }}{% endfor %}
-  {% endif %}
-
+  {% endfor -%}
   {% if rules %}
   <h2>Remembered ({{ rules|length }})</h2>
   <div id="remembered">
     {% for rule in rules %}
-    <div class="row" data-rule="{{ rule.text }}"><span>{{ rule.text }}</span>
-      <button data-action="remove" data-rule="{{ rule.text }}">Remove</button></div>
+    <div class="row" data-rule="{{ rule }}"><span>{{ rule }}</span>
+      <button data-action="remove" data-rule="{{ rule }}">Remove</button></div>
     {% endfor %}
   </div>
   {% else %}
@@ -117,21 +109,13 @@
   </details>
   {% endif %}
 
-  {% if not groups.needs and not groups.drafts and not groups.answered and not groups.no_reply %}
+  {% if not groups %}
   <p class="empty">No Slack messages to you in this session.</p>
   {% endif %}
 </main>
 <script>
 (function () {
-  const body = document.body;
-  const session = body.dataset.session;
-  const paths = {
-    register: body.dataset.registerPath,
-    seen: body.dataset.seenPath,
-    rules: body.dataset.rulesPath,
-    remove: body.dataset.removePath,
-    sendTemplate: body.dataset.sendTemplate,
-  };
+  const { session, registerPath, seenPath, rulesPath, removePath, sendTemplate } = document.body.dataset;
   const remembered = document.getElementById('remembered');
 
   async function post(url, payload) {
@@ -154,12 +138,8 @@
   // refusal throws. A server error is unknown unless it says that Slack refused the post, because the server can fail
   // after Slack took the message.
   async function send(url) {
-    let answer;
-    try {
-      answer = await post(url);
-    } catch {
-      return false;
-    }
+    const answer = await post(url).catch(() => null);
+    if (!answer) return false;
     const { response, data } = answer;
     if (response.ok) return true;
     if (data.outcome === 'unknown' || (response.status >= 500 && data.outcome !== 'rejected')) return false;
@@ -184,12 +164,6 @@
     const result = row.querySelector('.result');
     result.textContent = message;
     result.classList.toggle('bad', failed);
-  }
-
-  function targetOf(row) {
-    const target = { channel: row.dataset.channel };
-    if (row.dataset.thread) target.thread = row.dataset.thread;
-    return target;
   }
 
   function addRemembered(rule) {
@@ -222,13 +196,14 @@
     button.disabled = true;
     try {
       setResult(row, 'Posting the sentence to Slack…', false);
-      const draft = await call(paths.register, {
+      const draft = await call(registerPath, {
         session_id: session,
         platform: 'slack',
-        target: targetOf(row),
+        // A direct message names no thread, and JSON leaves an undefined field out.
+        target: { channel: row.dataset.channel, thread: row.dataset.thread || undefined },
         body: sentence,
       });
-      if (!await send(paths.sendTemplate.replace('{draft_id}', draft.draft_id))) {
+      if (!await send(sendTemplate.replace('{draft_id}', draft.draft_id))) {
         // The warning stays until a send succeeds: a later refusal says nothing about this post.
         setResult(row, '', false);
         unknown.hidden = false;
@@ -239,17 +214,14 @@
       button.textContent = 'Send correction';
       area.value = '';
       setResult(row, 'Posted. Checking whether a rule comes out of it…', false);
-      const outcome = await call(paths.rules, { sentence: sentence });
-      if (outcome.outcome === 'written') {
-        addRemembered(outcome.rule);
-        setResult(row, 'Posted. Remembered: ' + outcome.rule, false);
-      } else if (outcome.outcome === 'already_there') {
-        setResult(row, 'Posted. Already remembered: ' + outcome.rule, false);
-      } else if (outcome.outcome === 'rejected') {
-        setResult(row, 'Posted. Not remembered: ' + outcome.reason, false);
-      } else {
-        setResult(row, 'Posted. No rule came out of it.', false);
-      }
+      const outcome = await call(rulesPath, { sentence: sentence });
+      if (outcome.outcome === 'written') addRemembered(outcome.rule);
+      const learned = {
+        written: 'Remembered: ' + outcome.rule,
+        already_there: 'Already remembered: ' + outcome.rule,
+        rejected: 'Not remembered: ' + outcome.reason,
+      }[outcome.outcome] ?? 'No rule came out of it.';
+      setResult(row, 'Posted. ' + learned, false);
     } finally {
       button.disabled = false;
     }
@@ -269,7 +241,7 @@
           break;
         }
         case 'done':
-          await call(paths.seen, { channel: row.dataset.channel, ts: row.dataset.ts });
+          await call(seenPath, { channel: row.dataset.channel, ts: row.dataset.ts });
           location.reload();
           break;
         case 'send':
@@ -286,7 +258,7 @@
           await correct(row, button);
           break;
         case 'remove':
-          await call(paths.remove, { rule: button.dataset.rule });
+          await call(removePath, { rule: button.dataset.rule });
           row.remove();
           break;
       }

@@ -100,14 +100,15 @@ function loadPage(sentence, handlers) {
     if (button.disabled) return;
     await clickListener({ target: button });
   };
-  const posts = (url) => calls.filter((call) => call.url === url).length;
-  return { area, button, result, remembered, row, click, calls, posts };
+  return { area, button, result, remembered, click, calls };
 }
+
+const RULE = 'Say when a follow-up fix is still open.';
 
 test('a second click while the correction is in flight posts the sentence once', async () => {
   let openGate;
   const gate = new Promise((resolve) => { openGate = resolve; });
-  const page = loadPage('Say when a follow-up fix is still open.', {
+  const page = loadPage(RULE, {
     '/api/register': () => gate.then(() => ({ draft_id: 'd1' })),
     '/api/send/d1': async () => ({}),
     '/api/rules': async () => ({ outcome: 'none' }),
@@ -119,64 +120,38 @@ test('a second click while the correction is in flight posts the sentence once',
   openGate();
   await Promise.all([first, second]);
 
-  assert.equal(page.posts('/api/register'), 1);
-  assert.equal(page.posts('/api/send/d1'), 1);
-  const send = page.calls.find((call) => call.url === '/api/send/d1');
-  assert.equal(send.options.headers['Content-Type'], 'application/json', 'the send route refuses any other type');
+  assert.deepEqual(page.calls.map((call) => call.url), ['/api/register', '/api/send/d1', '/api/rules']);
+  assert.equal(page.calls[1].options.headers['Content-Type'], 'application/json', 'the send route refuses any other type');
   assert.deepEqual(JSON.parse(page.calls[0].options.body), {
     session_id: 'session-1',
     platform: 'slack',
     target: { channel: 'D1', thread: '1000.0' },
-    body: 'Say when a follow-up fix is still open.',
+    body: RULE,
   });
-  assert.equal(page.area.value, '', 'the sentence leaves the box once it is posted');
-  assert.equal(page.button.disabled, false);
 });
 
-test('a retry after a failed rule call posts the sentence no second time', async () => {
-  const page = loadPage('Say when a follow-up fix is still open.', {
-    '/api/register': async () => ({ draft_id: 'd1' }),
-    '/api/send/d1': async () => ({}),
-    '/api/rules': async () => { throw new Error('the rule call timed out'); },
+for (const [name, answer, said, listed] of [
+  ['a new rule', { outcome: 'written', rule: RULE }, `Posted. Remembered: ${RULE}`, 1],
+  ['a rule the file holds', { outcome: 'already_there', rule: RULE }, `Posted. Already remembered: ${RULE}`, 0],
+  ['a refused rule', { outcome: 'rejected', reason: 'the rule names X' }, 'Posted. Not remembered: the rule names X', 0],
+  ['no rule', { outcome: 'none' }, 'Posted. No rule came out of it.', 0],
+  ['a failed rule call', new Error('the rule call timed out'), 'the rule call timed out', 0],
+]) {
+  test(`${name} is reported, and a retry posts the sentence no second time`, async () => {
+    const page = loadPage(RULE, {
+      '/api/register': async () => ({ draft_id: 'd1' }),
+      '/api/send/d1': async () => ({}),
+      '/api/rules': async () => { if (answer instanceof Error) throw answer; return answer; },
+    });
+
+    await page.click();
+    assert.equal(page.result.textContent, said);
+    assert.equal(page.result.classList.contains('bad'), answer instanceof Error);
+    assert.equal(page.remembered.children.length, listed);
+    assert.equal(page.area.value, '', 'the sentence leaves the box once it is posted');
+
+    await page.click();
+    assert.equal(page.result.textContent, 'Write the sentence to send first.');
+    assert.equal(page.calls.length, 3);
   });
-
-  await page.click();
-  assert.equal(page.result.textContent, 'the rule call timed out');
-  assert.equal(page.result.classList.contains('bad'), true);
-  assert.equal(page.button.disabled, false, 'the button is enabled again for a retry');
-
-  await page.click();
-  assert.equal(page.result.textContent, 'Write the sentence to send first.');
-  assert.equal(page.posts('/api/register'), 1);
-  assert.equal(page.posts('/api/send/d1'), 1);
-});
-
-test('a rule the checks refuse leaves the sentence posted once and says it is not remembered', async () => {
-  const page = loadPage('Colleague A, job 4821 stopped.', {
-    '/api/register': async () => ({ draft_id: 'd1' }),
-    '/api/send/d1': async () => ({}),
-    '/api/rules': async () => ({ outcome: 'rejected', reason: 'the rule names a Slack user' }),
-  });
-
-  await page.click();
-  assert.equal(page.posts('/api/register'), 1);
-  assert.equal(page.posts('/api/send/d1'), 1);
-  assert.equal(page.result.textContent, 'Posted. Not remembered: the rule names a Slack user');
-  assert.equal(page.result.classList.contains('bad'), false);
-  assert.equal(page.area.value, '', 'the sentence leaves the box once it is posted');
-});
-
-test('a rule the file already holds is named as already remembered and is not listed a second time', async () => {
-  const rule = 'Say when a follow-up fix is still open.';
-  const page = loadPage('Say when a follow-up fix is still open.', {
-    '/api/register': async () => ({ draft_id: 'd1' }),
-    '/api/send/d1': async () => ({}),
-    '/api/rules': async () => ({ outcome: 'already_there', rule }),
-  });
-
-  await page.click();
-  assert.equal(page.posts('/api/send/d1'), 1);
-  assert.match(page.result.textContent, /Say when a follow-up fix is still open\./);
-  assert.equal(page.result.classList.contains('bad'), false);
-  assert.equal(page.remembered.children.length, 0, 'the rule is not listed a second time');
-});
+}

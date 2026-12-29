@@ -70,8 +70,8 @@ use self::item_identity::{assign_since, refuse_scattered_additions};
 use self::stored::{STATUS_FIELD, StatusDescendant, payload_of, stored_status};
 
 pub use self::stored::OWNER;
+pub use charliebot_services::hooks::OpenWaitingRow as OpenWaitingItem;
 pub(crate) use confirmation::notify_pages;
-pub use derived_waiting::OpenWaitingItem;
 
 /// The status items in the order a set lists them and the status line names them.
 const ITEMS: [&str; 5] = [GOAL_FIELD, NOW_FIELD, WAITING_FIELD, REMAINING_FIELD, KEEP_IMPROVING];
@@ -1086,18 +1086,6 @@ fn read_status_tree(
   Ok((StatusTree { children, open, statuses, closed }, subtree_read))
 }
 
-/// The derived Waiting on you items that the registry's readers give: those held by a session in `holders`, or all of
-/// them when `holders` is `None`. The status read lists them through this function, and no stored status holds them.
-/// The readers and the row of a reader that fails are in `derived_waiting`.
-async fn derived_items(
-  features: &FeatureContext,
-  read_session: &str,
-  holders: Option<&HashSet<String>>,
-  timing: Option<&mut ReadTiming>,
-) -> Result<Vec<OpenWaitingItem>, WebReplyError> {
-  derived_waiting::items(features, read_session, holders, timing).await
-}
-
 /// A derived item as the status read returns it: its holder, its text and the fields a stored item carries.
 fn derived_payload(item: &OpenWaitingItem) -> Value {
   json!({
@@ -1149,7 +1137,7 @@ pub async fn read_status(
   timing.lap("tree");
   let mut holders = HashSet::from([session_id.to_string()]);
   holders.extend(tree.open.iter().cloned());
-  let derived = derived_items(features, session_id, Some(&holders), Some(&mut timing)).await?;
+  let derived = derived_waiting::items(features, session_id, &holders, Some(&mut timing)).await?;
   let mut rows: Vec<(UtcDateTime, Value)> = Vec::new();
   for descendant in &tree.statuses {
     if descendant.status.waiting.is_empty() && descendant.status.remaining.is_empty() {

@@ -81,7 +81,7 @@ pub(crate) async fn open_items(
   let mut stored = tokio::task::spawn_blocking(move || stored_items(&store)).await??;
   let mut holders = stored.open.clone();
   holders.insert(read_session.to_string());
-  let derived = derived_waiting::items(features, read_session, Some(&holders), None)
+  let derived = derived_waiting::items(features, read_session, &holders, None)
     .await
     .map_err(super::stored::failure)?;
   let mut derived: Vec<Value> = derived

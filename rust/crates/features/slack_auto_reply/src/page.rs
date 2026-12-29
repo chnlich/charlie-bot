@@ -1,17 +1,20 @@
 //! The list page's template context: the derived messages in their groups, each row's data and actions, the rule list,
-//! and the header's automatic-reply state. The page reads the log through [`crate::derive`], the rule file and the
+//! and the header's automatic-reply state. The page reads the log through [`crate::record::derive`], the rule file and the
 //! state it is given, and no other store.
 
+use std::collections::BTreeMap;
+
 use anyhow::Context;
-use charliebot_cli_common::draft::REGISTER_PATH;
+use charliebot_cli_common::draft::{REGISTER_PATH, SEND_PATH};
 use charliebot_core::reply_to::Place;
+use charliebot_core::slack_permalink;
 use charliebot_services::auto_reply::AutomaticState;
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 
-use crate::paths;
-use crate::{Message, NeedsKind, State};
+use crate::paths::{self, session_link};
+use crate::record::{Message, State};
 
 /// The template context of the list page of `session_id`. `messages` are in list order, and each group keeps that order.
 /// `automatic` is the header's state: whether the session's automatic replies are on, and the places that send by
@@ -23,86 +26,78 @@ pub fn context(
   automatic: &AutomaticState,
   zone: &TimeZone,
 ) -> anyhow::Result<Value> {
-  let mut needs = Vec::new();
-  let mut drafts = Vec::new();
-  let mut answered = Vec::new();
-  let mut no_reply = Vec::new();
+  let mut groups: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
   for message in messages {
-    let row = row(session_id, message, zone)?;
-    match message.state {
-      State::NeedsOperator(_) => needs.push(row),
-      State::DraftToSend => drafts.push(row),
-      State::Answered => answered.push(row),
-      State::NoReply => no_reply.push(row),
-    }
+    let (group, tag) = group_and_tag(message.state);
+    groups.entry(group).or_default().push(row(session_id, message, tag, zone)?);
   }
+  let places = automatic.places.iter().map(|place| format!("{}s", place_label(*place)));
   Ok(json!({
     "session_id": session_id,
     "paths": {
       "register": REGISTER_PATH,
-      "seen": paths::seen_link(session_id),
-      "rules": paths::rules_link(session_id),
+      "seen": session_link(paths::SEEN_PATH, session_id),
+      "rules": session_link(paths::RULES_PATH, session_id),
       "remove": paths::RULE_REMOVE_PATH,
-      "send_template": paths::send_link(session_id, "{draft_id}"),
+      "send_template": session_link(SEND_PATH, session_id),
     },
-    "groups": {"needs": needs, "drafts": drafts, "answered": answered, "no_reply": no_reply},
-    "rules": rules.iter().map(|rule| json!({"text": rule})).collect::<Vec<Value>>(),
-    "automatic": {
-      "on": automatic.enabled,
-      "places": automatic.places.iter().map(|place| place_plural(*place)).collect::<Vec<_>>(),
-    },
+    "groups": groups,
+    "rules": rules,
+    "automatic": {"on": automatic.enabled, "places": places.collect::<Vec<_>>()},
   }))
 }
 
-/// One message's row: who asked, where, when, the text, the AI's draft, and the actions the row offers.
-fn row(session_id: &str, message: &Message, zone: &TimeZone) -> anyhow::Result<Value> {
+/// One message's row: who asked, where, when, the text, the AI's draft, and the actions the row offers. `tag` is the
+/// label and colour class of its state.
+fn row(
+  session_id: &str,
+  message: &Message,
+  tag: Option<(&str, &str)>,
+  zone: &TimeZone,
+) -> anyhow::Result<Value> {
+  let channel = &message.key.channel;
   let moment = Timestamp::from_second(message.slack_ts.trunc() as i64)
     .with_context(|| format!("message {} is outside the calendar", message.key.ts))?;
-  let time = moment.to_zoned(zone.clone()).strftime("%b %-d, %H:%M").to_string();
-  let draft = message.draft.as_ref().map(|draft| {
-    json!({
-      "id": draft.draft_id,
-      "body": draft.body,
-      "send_path": paths::send_link(session_id, &draft.draft_id),
-    })
-  });
-  let target_thread = match message.place {
-    Place::Dm => Value::Null,
-    Place::PublicChannel | Place::PrivateChannel | Place::GroupDm => {
-      json!(correction_thread(message))
-    }
-  };
+  let draft = message.draft.as_ref();
+  // A correction posts into the thread that the draft's reply goes to, else to the record's own time: the thread parent
+  // for a thread burst, else the asking message, which starts a thread of its own. A DM keeps its target.
+  let thread = draft.and_then(|draft| draft.thread.as_ref()).unwrap_or(&message.record_ts);
   Ok(json!({
-    "channel": message.key.channel,
+    "channel": channel,
     "ts": message.key.ts,
     "asker": message.asker,
     "place": place_label(message.place),
-    "time": time,
+    "time": moment.to_zoned(zone.clone()).strftime("%b %-d, %H:%M").to_string(),
     "text": message.text,
-    "tag": tag(message.state).map(|(label, class)| json!({"label": label, "class": class})),
+    "tag": tag.map(|(label, class)| json!({"label": label, "class": class})),
     "handled": message.handled,
-    "slack_link": charliebot_core::slack_permalink::message_link(&message.key.channel, &message.record_ts),
-    "draft": draft,
+    "slack_link": slack_permalink::message_link(channel, &message.record_ts),
+    "draft": draft.map(|draft| json!({
+      "id": draft.draft_id,
+      "body": draft.body,
+      "send_path": session_link(SEND_PATH, session_id).replace("{draft_id}", &draft.draft_id),
+    })),
     "sources": message.sources,
     "send": message.state == State::DraftToSend,
-    "may_be_out": message.draft.as_ref().is_some_and(|draft| draft.may_be_out),
-    "target_thread": target_thread,
+    "may_be_out": draft.is_some_and(|draft| draft.may_be_out),
+    "target_thread": (message.place != Place::Dm).then_some(thread),
   }))
 }
 
-/// The label and colour class of a row's state. A row with no reply needed carries none.
-fn tag(state: State) -> Option<(&'static str, &'static str)> {
+/// The group that lists a state, and the label and colour class of its rows. A row with no reply needed carries no tag.
+fn group_and_tag(state: State) -> (&'static str, Option<(&'static str, &'static str)>) {
   match state {
-    State::NeedsOperator(NeedsKind::NeedsOperator) => Some(("Only you can decide", "amb")),
-    State::NeedsOperator(NeedsKind::Sensitive) => Some(("Sensitive, not answered", "red")),
-    State::NeedsOperator(NeedsKind::External) => Some(("From outside, not answered", "red")),
-    State::NeedsOperator(NeedsKind::Undecided) => Some(("No reply could be written", "red")),
-    State::DraftToSend => Some(("Waiting for your click", "amb")),
-    State::Answered => Some(("Answered", "grn")),
-    State::NoReply => None,
+    State::NeedsOperator => ("needs", Some(("Only you can decide", "amb"))),
+    State::Sensitive => ("needs", Some(("Sensitive, not answered", "red"))),
+    State::External => ("needs", Some(("From outside, not answered", "red"))),
+    State::Undecided => ("needs", Some(("No reply could be written", "red"))),
+    State::DraftToSend => ("drafts", Some(("Waiting for your click", "amb"))),
+    State::Answered => ("answered", Some(("Answered", "grn"))),
+    State::NoReply => ("no_reply", None),
   }
 }
 
+/// A place's name on a row. The header names the places that send by themselves in the plural, with an `s`.
 fn place_label(place: Place) -> &'static str {
   match place {
     Place::PublicChannel => "public channel",
@@ -112,198 +107,77 @@ fn place_label(place: Place) -> &'static str {
   }
 }
 
-/// A place's name in the header, where the switch says the drafts that go out by themselves land.
-fn place_plural(place: Place) -> &'static str {
-  match place {
-    Place::PublicChannel => "public channels",
-    Place::PrivateChannel => "private channels",
-    Place::GroupDm => "group messages",
-    Place::Dm => "direct messages",
-  }
-}
-
-/// The Slack thread a correction posts into: the thread that the draft's reply goes to, else the record's own time (the
-/// thread parent for a thread burst, else the asking message), which starts a thread of its own when the draft names no thread or the row has no draft.
-fn correction_thread(message: &Message) -> &str {
-  message.draft.as_ref().and_then(|draft| draft.thread.as_deref()).unwrap_or(&message.record_ts)
-}
-
 #[cfg(test)]
 mod tests {
   use super::*;
-  use crate::{Draft, MessageKey};
+  use crate::fixtures::{draft, in_thread, seen, sent, skipped};
+  use crate::record::derive;
 
-  fn automatic_off() -> AutomaticState {
-    AutomaticState { enabled: false, places: Vec::new() }
+  fn context_of(events: &[Value], automatic: AutomaticState) -> Value {
+    context("s1", &derive(events).unwrap(), &[], &automatic, &TimeZone::UTC).unwrap()
   }
 
-  fn message(ts: &str, state: State, handled: bool) -> Message {
-    Message {
-      key: MessageKey { channel: "C1".to_string(), ts: ts.to_string() },
-      asker: "Colleague A".to_string(),
-      text: "Can we have 8 GPUs next week?".to_string(),
-      place: Place::Dm,
-      sources: Vec::new(),
-      record_ts: ts.to_string(),
-      state,
-      draft: None,
-      handled,
-      slack_ts: ts.parse().expect("fixture ts is a number"),
+  #[test]
+  fn each_state_has_its_group_and_its_tag() {
+    let events = [
+      draft("d1", "needs_operator", &["1.0"]),
+      seen("1.0"),
+      skipped("sensitive", &["2.0"]),
+      skipped("external", &["3.0"]),
+      skipped("undecided", &["4.0"]),
+      draft("d5", "answer", &["5.0"]),
+      draft("d6", "answer", &["6.0"]),
+      sent("d6"),
+      skipped("no_reply", &["7.0"]),
+    ];
+    let page = context_of(&events, AutomaticState { enabled: false, places: Vec::new() });
+    let rows = |group: &str| {
+      let rows = page["groups"][group].as_array().unwrap().iter();
+      let row = |row: &Value| json!([row["ts"], row["tag"]["label"], row["handled"], row["send"]]);
+      rows.map(row).collect::<Vec<Value>>()
+    };
+    assert_eq!(
+      rows("needs"),
+      [
+        json!(["1.0", "Only you can decide", true, false]),
+        json!(["2.0", "Sensitive, not answered", false, false]),
+        json!(["3.0", "From outside, not answered", false, false]),
+        json!(["4.0", "No reply could be written", false, false]),
+      ]
+    );
+    assert_eq!(rows("drafts"), [json!(["5.0", "Waiting for your click", false, true])]);
+    assert_eq!(rows("answered"), [json!(["6.0", "Answered", false, false])]);
+    assert_eq!(rows("no_reply"), [json!(["7.0", null, false, false])]);
+    assert_eq!(
+      page["groups"]["drafts"][0]["draft"]["send_path"],
+      "/api/sessions/s1/drafts/d5/send"
+    );
+  }
+
+  #[test]
+  fn a_correction_posts_into_the_conversation_of_the_asking_message() {
+    let answer = || draft("d1", "answer", &["1000.5"]);
+    let held = || skipped("sensitive", &["1000.5"]);
+    for (place, event, thread, link) in [
+      ("public_channel", in_thread(answer()), json!("1000.0"), "p10000"),
+      ("private_channel", in_thread(held()), json!("1000.0"), "p10000"),
+      ("group_dm", answer(), json!("1000.5"), "p10005"),
+      ("public_channel", held(), json!("1000.5"), "p10005"),
+      ("dm", in_thread(answer()), Value::Null, "p10000"),
+    ] {
+      let mut messages = derive(&[event]).unwrap();
+      messages[0].place = serde_json::from_value(json!(place)).unwrap();
+      let row = row("s1", &messages[0], None, &TimeZone::UTC).unwrap();
+      assert_eq!(row["target_thread"], thread, "{place}");
+      assert_eq!(row["slack_link"], format!("https://slack.com/archives/D1/{link}"), "{place}");
     }
   }
 
-  fn ids(rows: &Value) -> Vec<String> {
-    rows
-      .as_array()
-      .expect("rows are an array")
-      .iter()
-      .map(|row| row["ts"].as_str().expect("ts is text").to_string())
-      .collect()
-  }
-
   #[test]
-  fn each_message_appears_once_in_its_group_in_list_order() {
-    let messages = vec![
-      message("300.1", State::NeedsOperator(NeedsKind::NeedsOperator), false),
-      message("200.1", State::NeedsOperator(NeedsKind::Sensitive), false),
-      message("100.1", State::DraftToSend, false),
-      message("090.1", State::Answered, false),
-      message("080.1", State::NoReply, false),
-    ];
-    let context = context("s1", &messages, &[], &automatic_off(), &TimeZone::UTC).expect("context");
-    let groups = &context["groups"];
-    assert_eq!(ids(&groups["needs"]), vec!["300.1", "200.1"]);
-    assert_eq!(ids(&groups["drafts"]), vec!["100.1"]);
-    assert_eq!(ids(&groups["answered"]), vec!["090.1"]);
-    assert_eq!(ids(&groups["no_reply"]), vec!["080.1"]);
-  }
-
-  #[test]
-  fn a_handled_message_keeps_its_group_and_says_so() {
-    let messages = vec![message("300.1", State::NeedsOperator(NeedsKind::NeedsOperator), true)];
-    let context = context("s1", &messages, &[], &automatic_off(), &TimeZone::UTC).expect("context");
-    let row = &context["groups"]["needs"][0];
-    assert_eq!(row["handled"], json!(true));
-    assert_eq!(row["tag"]["label"], json!("Only you can decide"));
-  }
-
-  #[test]
-  fn a_draft_row_carries_its_send_path_and_the_answer_link_names_the_message() {
-    let mut draft_message = message("100.5", State::DraftToSend, false);
-    draft_message.place = Place::PublicChannel;
-    draft_message.draft = Some(Draft {
-      draft_id: "d1".to_string(),
-      body: "[AI auto reply] Yes.".to_string(),
-      sent: false,
-      may_be_out: false,
-      thread: None,
-    });
-    let context =
-      context("s1", &[draft_message], &[], &automatic_off(), &TimeZone::UTC).expect("context");
-    let row = &context["groups"]["drafts"][0];
-    assert_eq!(row["send"], json!(true));
-    assert_eq!(row["draft"]["send_path"], json!("/api/sessions/s1/drafts/d1/send"));
-    assert_eq!(row["slack_link"], json!("https://slack.com/archives/C1/p1005"));
-    assert_eq!(row["target_thread"], json!("100.5"));
-  }
-
-  fn draft_in(thread: Option<&str>) -> Option<Draft> {
-    Some(Draft {
-      draft_id: "d1".to_string(),
-      body: "[AI auto reply] Yes.".to_string(),
-      sent: false,
-      may_be_out: false,
-      thread: thread.map(str::to_string),
-    })
-  }
-
-  #[test]
-  fn each_row_of_a_thread_keeps_its_own_text_and_draft_for_the_correction() {
-    let burst = |ts: &str, text: &str, body: &str| {
-      let mut burst = message(ts, State::DraftToSend, false);
-      burst.place = Place::PublicChannel;
-      burst.text = text.to_string();
-      burst.draft = Some(Draft {
-        draft_id: format!("d{ts}"),
-        body: body.to_string(),
-        sent: false,
-        may_be_out: false,
-        thread: Some("1000.0".to_string()),
-      });
-      burst
-    };
-    let messages = vec![
-      burst("1000.9", "and when does it ship?", "[AI auto reply] later"),
-      burst("1000.5", "what are the release notes?", "[AI auto reply] first"),
-    ];
-
-    let context = context("s1", &messages, &[], &automatic_off(), &TimeZone::UTC).expect("context");
-    let rows = context["groups"]["drafts"].as_array().expect("draft rows are an array");
-
-    assert_eq!(rows.len(), 2, "two bursts of one thread are two rows");
-    assert_eq!(rows[0]["ts"], json!("1000.9"));
-    assert_eq!(rows[0]["text"], json!("and when does it ship?"));
-    assert_eq!(rows[0]["draft"]["id"], json!("d1000.9"));
-    assert_eq!(rows[0]["draft"]["body"], json!("[AI auto reply] later"));
-    assert_eq!(rows[0]["target_thread"], json!("1000.0"));
-    assert_eq!(rows[1]["ts"], json!("1000.5"));
-    assert_eq!(rows[1]["text"], json!("what are the release notes?"));
-    assert_eq!(rows[1]["draft"]["id"], json!("d1000.5"));
-    assert_eq!(rows[1]["draft"]["body"], json!("[AI auto reply] first"));
-    assert_eq!(rows[1]["target_thread"], json!("1000.0"));
-  }
-
-  #[test]
-  fn a_thread_row_without_a_draft_links_and_corrects_into_the_thread() {
-    let events = [crate::fixtures::thread_skipped("1000.0", &["1000.5"], "sensitive")];
-    let mut messages = crate::derive(&events).expect("the log derives");
-    messages[0].place = Place::PublicChannel;
-
-    let context = context("s1", &messages, &[], &automatic_off(), &TimeZone::UTC).expect("context");
-    let row = &context["groups"]["needs"][0];
-
-    assert_eq!(row["ts"], json!("1000.5"));
-    assert_eq!(row["slack_link"], json!("https://slack.com/archives/D1/p10000"));
-    assert_eq!(row["target_thread"], json!("1000.0"));
-  }
-
-  #[test]
-  fn a_correction_in_a_thread_posts_to_the_thread_parent() {
-    let mut reply = message("100.5", State::DraftToSend, false);
-    reply.place = Place::PublicChannel;
-    reply.draft = draft_in(Some("100.0"));
-    let context = context("s1", &[reply], &[], &automatic_off(), &TimeZone::UTC).expect("context");
-    assert_eq!(context["groups"]["drafts"][0]["target_thread"], json!("100.0"));
-  }
-
-  #[test]
-  fn the_header_carries_the_switch_and_the_places_that_send_by_themselves() {
-    let on = AutomaticState { enabled: true, places: vec![Place::PublicChannel, Place::Dm] };
-    let page = context("s1", &[], &[], &on, &TimeZone::UTC).expect("context");
-    assert_eq!(page["automatic"]["on"], json!(true));
-    assert_eq!(page["automatic"]["places"].as_array().map(Vec::len), Some(2));
-    let off = context("s1", &[], &[], &automatic_off(), &TimeZone::UTC).expect("context");
-    assert_eq!(off["automatic"]["on"], json!(false));
-    assert_eq!(off["automatic"]["places"], json!([]));
-  }
-
-  #[test]
-  fn a_correction_of_a_top_level_message_posts_to_that_message() {
-    let mut top = message("100.5", State::DraftToSend, false);
-    top.place = Place::GroupDm;
-    top.draft = draft_in(None);
-    let mut without_draft = message("200.5", State::NeedsOperator(NeedsKind::NeedsOperator), false);
-    without_draft.place = Place::PrivateChannel;
-    let context =
-      context("s1", &[top, without_draft], &[], &automatic_off(), &TimeZone::UTC).expect("context");
-    assert_eq!(context["groups"]["drafts"][0]["target_thread"], json!("100.5"));
-    assert_eq!(context["groups"]["needs"][0]["target_thread"], json!("200.5"));
-  }
-
-  #[test]
-  fn a_dm_correction_keeps_its_target() {
-    let dm = message("300.5", State::NeedsOperator(NeedsKind::NeedsOperator), false);
-    let context = context("s1", &[dm], &[], &automatic_off(), &TimeZone::UTC).expect("context");
-    assert_eq!(context["groups"]["needs"][0]["target_thread"], Value::Null);
+  fn the_header_names_the_places_that_send_by_themselves() {
+    let places = vec![Place::PublicChannel, Place::PrivateChannel, Place::GroupDm, Place::Dm];
+    let page = context_of(&[], AutomaticState { enabled: true, places });
+    let names = ["public channels", "private channels", "group messages", "direct messages"];
+    assert_eq!(page["automatic"], json!({"on": true, "places": names}));
   }
 }

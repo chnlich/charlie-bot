@@ -1,8 +1,8 @@
 'use strict';
-// Stream-draft harness: loads the checkout's usage.js (+ markdown-renderer.js)
+// Stream-draft harness: loads the repo's usage.js (+ markdown-renderer.js)
 // in a node vm against a stub DOM, a virtual clock, and a manual timer queue. So
 // render scheduling replays deterministically. markedSource selects the marked
-// build (collector: the page's CDN build; tests: a fake). stats().frames records
+// build (the page's vendored one or a fake). stats().frames records
 // every painted frame's HTML.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -32,18 +32,11 @@ const CUTTING_MARKED_SRC =
   '[{ type: "paragraph", raw: l, text: l }, { type: "space", raw: "\\n" }]), ' +
   'parser: (tokens) => tokens.map((t) => t.type === "space" ? "" : `<p>${t.text}</p>`).join("") };';
 
-// CHECKOUT overrides the code under test (the replay collectors' A/B protocol);
-// the default is this harness's own repo root so behavior tests exercise their
-// own checkout.
-const CHECKOUT = process.env.CHECKOUT || path.join(__dirname, '..', '..');
-const CHECKOUT_WEB = path.join(CHECKOUT, 'web');
-const read = (name) => fs.readFileSync(path.join(CHECKOUT, 'web/static/js', name), 'utf8');
+const read = (name) => fs.readFileSync(path.join(__dirname, '..', 'static', 'js', name), 'utf8');
 
-function buildStreamHarness(markedSource, options = {}) {
-  let virtualNow = 0, paintMs = 0, nextTimerId = 1, htmlStore = '';
+function buildStreamHarness(markedSource) {
+  let virtualNow = 0, nextTimerId = 1, htmlStore = '';
   const timers = new Map(), elements = new Map(), frames = [];
-  const idleQueue = [];
-  let nextIdleId = 1;
   // An element keeps its classes, as a DOM does: usage.js reads `contains` before it writes a class.
   const mkEl = () => {
     const classes = new Set();
@@ -92,26 +85,14 @@ function buildStreamHarness(markedSource, options = {}) {
       return id;
     },
     clearTimeout(id) { timers.delete(id); },
-    // Idle callbacks queue outside the timer map: replayDraft flushes them
-    // once after load (the page's idle pre-warm), so they never land inside a
-    // timed paint. Tests that never flush simply never run them.
-    requestIdleCallback(fn) {
-      idleQueue.push(fn);
-      return nextIdleId++;
-    },
+    // The page's idle pre-warm never runs here.
+    requestIdleCallback: () => 1,
     cancelIdleCallback() {},
   };
-  // options.hljsSource loads the page's real highlight.js build; without it the
-  // stub keeps the replay collector's metric on the marked-parse cost alone.
-  if (!options.hljsSource) {
-    context.hljs = hljsStub;
-  }
+  context.hljs = hljsStub;
   vm.createContext(context);
-  if (options.hljsSource) {
-    vm.runInContext(options.hljsSource, context, { filename: 'highlight.min.js' });
-  }
   vm.runInContext(markedSource, context, { filename: 'marked.js' });
-  // The checkout's page load order: math-scanner.js defines the mathSpan
+  // The page's load order: math-scanner.js defines the mathSpan
   // global the renderer's math tokenizer reads.
   vm.runInContext(read('math-scanner.js'), context, { filename: 'math-scanner.js' });
   for (const part of scriptParts('markdown-renderer.js')) {
@@ -128,30 +109,21 @@ function buildStreamHarness(markedSource, options = {}) {
     get() { return htmlStore === '' ? null : {}; },
   });
 
-  const origShow = context.showStreaming;
-  const showStreaming = (draft) => {
-    const t0 = performance.now();
-    origShow(draft);
-    paintMs += performance.now() - t0;
-  };
   const advance = (ms) => {
     virtualNow += ms;
     for (const [id, timer] of Array.from(timers)) {
       if (timer.due <= virtualNow) {
         timers.delete(id);
-        const t0 = performance.now();
         timer.fn();
-        paintMs += performance.now() - t0;
       }
     }
   };
-  const flushIdle = () => {
-    while (idleQueue.length) {
-      const fn = idleQueue.shift();
-      fn();
-    }
+  return {
+    context,
+    showStreaming: context.showStreaming,
+    advance,
+    stats: () => ({ timerCount: timers.size, frames }),
   };
-  return { context, showStreaming, advance, flushIdle, stats: () => ({ paintMs, timerCount: timers.size, frames }) };
 }
 
-module.exports = { buildStreamHarness, CHECKOUT_WEB, FAKE_MARKED_SRC, CUTTING_MARKED_SRC };
+module.exports = { buildStreamHarness, FAKE_MARKED_SRC, CUTTING_MARKED_SRC };

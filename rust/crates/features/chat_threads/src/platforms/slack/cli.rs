@@ -163,8 +163,10 @@ struct DraftArgs {
   /// or `--asked-by`
   #[arg(long, value_name = "TS", conflicts_with = "asked_by")]
   answers: Option<String>,
-  /// The number of this session's event (`charliebot session dialog --from user` prints it) in which the operator asked for this message: typed on the web page, or posted by
-  /// the operator in a chat place. The `[AI auto reply]` body is then sent without a click, to any channel, thread or
+  /// The number of this session's event (`charliebot session dialog --from user` prints it) in which the operator asked
+  /// for this message: typed on the web page, or posted by the operator in a chat place. A comment on a page and an
+  /// answer to a Waiting on you item count as such a message. The page is read as it stood then: send the message
+  /// before you change that page. The `[AI auto reply]` body is then sent without a click, to any channel, thread or
   /// person, when the cold read finds that those words ask for it
   #[arg(long, value_name = "EVENT")]
   asked_by: Option<u64>,

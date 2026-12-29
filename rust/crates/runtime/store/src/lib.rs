@@ -236,4 +236,4 @@ pub use task_tree::{
 };
 pub use task_tree_create::StagedTaskNode;
 pub use tree_index_hold::hold_tree_index_age;
-pub use waiting_clicks::ClickRecord;
+pub use waiting_clicks::{ClickRecord, clicked_items};

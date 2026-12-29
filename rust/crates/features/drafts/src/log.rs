@@ -164,6 +164,11 @@ pub fn text<'a>(event: &'a ChatEvent, field: &str) -> &'a str {
   event.get(field).and_then(CompactValue::as_str).unwrap_or_default()
 }
 
+/// [`text`] for an event in its JSON form.
+pub fn value_text<'a>(event: &'a Value, field: &str) -> &'a str {
+  event.get(field).and_then(Value::as_str).unwrap_or_default()
+}
+
 /// One `draft_registered` event's send-side fields.
 fn registered_draft(event: &ChatEvent) -> RegisteredDraft {
   RegisteredDraft {

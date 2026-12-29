@@ -20,7 +20,8 @@ pub const SEND_PATH: &str = "/api/sessions/{session_id}/drafts/{draft_id}/send";
 /// The route that withdraws an unsent draft.
 pub const WITHDRAW_PATH: &str = "/api/sessions/{session_id}/drafts/{draft_id}/withdraw";
 
-/// The route that answers whether an event is the operator's own message, with the messages around it.
+/// The route that answers whether an event is the operator's own message, with the messages around it and
+/// what the operator was looking at.
 pub const ASKED_PATH: &str = "/api/internal/drafts/asked-by";
 
 /// The registration payload's field names that belong to the draft alone. The session field comes from `crate::fields`.

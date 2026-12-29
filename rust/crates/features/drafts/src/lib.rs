@@ -9,7 +9,9 @@
 
 mod api;
 mod asked;
+mod asked_message;
 mod asked_route;
+mod asked_seen;
 mod card;
 #[cfg(test)]
 mod card_tests;

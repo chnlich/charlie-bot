@@ -20,8 +20,21 @@ pub fn valid_item_id(id: &str) -> bool {
   id.len() == 16 && id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+/// One item of the Waiting on you list that a `web_status` event stores. An absent context or link is empty.
+pub struct StoredItem<'a> {
+  pub id: String,
+  pub text: &'a str,
+  pub context: &'a str,
+  pub link: &'a str,
+}
+
 /// The item ids of the Waiting on you list that a `web_status` event stores. An event with no list names no item.
 pub(crate) fn web_status_item_ids(event: &ChatEvent) -> Vec<String> {
+  web_status_items(event).into_iter().map(|item| item.id).collect()
+}
+
+/// The Waiting on you list that a `web_status` event stores, in list order. An event with no list holds no item.
+pub fn web_status_items(event: &ChatEvent) -> Vec<StoredItem<'_>> {
   let items =
     event.get(WEB_STATUS).and_then(|status| status.get("waiting")).and_then(CompactValue::as_array);
   items
@@ -31,7 +44,7 @@ pub(crate) fn web_status_item_ids(event: &ChatEvent) -> Vec<String> {
       let text = item.get("text").and_then(CompactValue::as_str)?;
       let context = item.get("context").and_then(CompactValue::as_str).unwrap_or_default();
       let link = item.get("link").and_then(CompactValue::as_str).unwrap_or_default();
-      Some(item_id(text, context, link))
+      Some(StoredItem { id: item_id(text, context, link), text, context, link })
     })
     .collect()
 }

@@ -113,11 +113,27 @@ pub(crate) fn status_waiting_clicks(
   let Some(content) = event.get("content").and_then(CompactValue::as_str) else {
     return Ok(Vec::new());
   };
-  let mut lines = content.lines();
-  if lines.next() != Some(HEADER) {
+  let clicks = clicked_items(content, session_id);
+  if clicks.is_empty() {
     return Ok(Vec::new());
   }
   let timestamp = event.get("timestamp").and_then(CompactValue::as_str);
+  let at = timestamp.map(parse_message_time).transpose()?;
+  Ok(
+    clicks
+      .into_iter()
+      .map(|(item_id, label)| ClickRecord { item_id, label: label.to_string(), at })
+      .collect(),
+  )
+}
+
+/// The item id and the button label of each click in the status click message `content` that names an item of
+/// `session_id`, in message order. Any other text names none.
+pub fn clicked_items<'a>(content: &'a str, session_id: &str) -> Vec<(String, &'a str)> {
+  let mut lines = content.lines();
+  if lines.next() != Some(HEADER) {
+    return Vec::new();
+  }
   let mut clicks = Vec::new();
   // The item id of the click line just read, while its answer line is the next line.
   let mut awaiting: Option<String> = None;
@@ -127,14 +143,13 @@ pub(crate) fn status_waiting_clicks(
     } else if let Some(answer) = line.trim_start().strip_prefix(ANSWER_MARK) {
       let label = answer.trim();
       if let Some(item_id) = awaiting.take().filter(|_| !label.is_empty()) {
-        let at = timestamp.map(parse_message_time).transpose()?;
-        clicks.push(ClickRecord { item_id, label: label.to_string(), at });
+        clicks.push((item_id, label));
       }
     } else {
       awaiting = None;
     }
   }
-  Ok(clicks)
+  clicks
 }
 
 /// The text after the `N. ▸ ` marker of a click line, or `None` when the line is not a click line.

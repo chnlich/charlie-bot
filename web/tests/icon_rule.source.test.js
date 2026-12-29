@@ -290,6 +290,11 @@ const EXCEPTIONS = [
     ['2. ▸ Q2 \\"head\\"\\n   \\"quoted\\n   ↳ first', CHAT_TEXT_REASON],
     ['entry("Section › Q3", "c"),', BREADCRUMB_REASON],
   ]),
+  ...byFile('rust/crates/features/chat_threads/src/platforms/slack/asked_tests.rs', [
+    ['1. ▸ Draft\\n   ↳ send it', CHAT_TEXT_REASON],
+    ['1. ▸ Waiting on you · session {session} · item {item}', CHAT_TEXT_REASON],
+    ['   ↳ Reply\\n   ↳ send it', CHAT_TEXT_REASON],
+  ]),
   ...byFile('rust/crates/features/artifacts/src/page_answers_tests.rs', [
     ['content.push_str(&format!("\\n{}. ▸ {question}\\n   ↳ {answer}", index + 1));', CHAT_TEXT_REASON],
     ['("Heading › Q1 \\"x\\"", "a comment")', BREADCRUMB_REASON],

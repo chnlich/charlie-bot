@@ -9,11 +9,14 @@
     border-color: #64748b; background: #1e293b; color: #f1f5f9; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5); }
   #ask-aside:disabled { border-color: #334155; color: #64748b; cursor: default; }
   #ask-aside.hidden, #ask-aside-selection.hidden { display: none; }
-  /* A phone row has no room for the whole disabled label, which would take a row of its own: the icon and the
-     reason stay. While the model switch line shows, the label stays whole and wraps, which leaves the line its width. */
+  /* A phone row has no room for the whole disabled label, which would take a row of its own: a shorter one that
+     keeps the name stands in. While the model switch line shows, the label stays whole and wraps, which leaves the
+     line its width. */
+  #ask-aside .ask-aside-short { display: none; }
   @media (max-width: 440px) {
     #model-switch.hidden ~ #ask-aside:disabled { padding-inline: 3px; gap: 4px; }
-    #model-switch.hidden ~ #ask-aside:disabled .ask-aside-name { display: none; }
+    #model-switch.hidden ~ #ask-aside:disabled .ask-aside-long { display: none; }
+    #model-switch.hidden ~ #ask-aside:disabled .ask-aside-short { display: inline; }
   }
 </style>
 <script>const SIDE_QUESTION_OPTIONS = {{ side_question_options()|tojson }};</script>

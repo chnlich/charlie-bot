@@ -42,12 +42,11 @@
     const was = !rowButton.classList.contains('hidden') && !rowButton.disabled;
     rowButton.classList.toggle('hidden', !shown);
     rowButton.disabled = shown && !usable;
-    // The name has its own span so that a phone row can leave it out; the accessible name keeps it.
+    // A phone row has its own shorter wording of the disabled label; CSS shows one of the two.
     rowButton.querySelector('span').innerHTML = rowButton.disabled
-      ? '<span class="ask-aside-name">Ask aside · </span>not on this model'
+      ? '<span class="ask-aside-long">Ask aside · not on this model</span>'
+        + '<span class="ask-aside-short">No aside on this model</span>'
       : 'Ask aside';
-    if (rowButton.disabled) rowButton.setAttribute('aria-label', 'Ask aside · not on this model');
-    else rowButton.removeAttribute('aria-label');
     if (!usable) selectionButton.classList.add('hidden');
     else if (!was) placeSelectionButton();
   }

@@ -22,6 +22,7 @@ use charliebot_store::metadata::UtcDateTime;
 use serde_json::{Value, json};
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
+use tokio::sync::RwLock;
 
 use super::claude_accounts::{ClaudeAccountState, ShortTokenLogin};
 use super::claude_pool;
@@ -119,7 +120,7 @@ impl RelayWatch {
 }
 
 impl LaunchWatchTrait for RelayWatch {
-  fn spawn_lock(&self) -> Option<Arc<tokio::sync::RwLock<()>>> {
+  fn spawn_lock(&self) -> Option<Arc<RwLock<()>>> {
     Some(self.state.renewal_locks.of(&self.label))
   }
 

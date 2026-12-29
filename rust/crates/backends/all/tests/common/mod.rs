@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use charliebot_core::accounts::AccountsConfig;
 use charliebot_core::config::{
   BackendsConfig, CallsConfig, CharlieBotConfig, PathsConfig, RemoteRunConfig, Sections,
-  ServerConfig, TelegramConfig, UiConfig,
+  ServerConfig, UiConfig,
 };
 
 /// The main-module configuration, served on `port`.
@@ -44,7 +44,6 @@ pub fn main_module(port: u16) -> CharlieBotConfig {
       calls: CallsConfig::default(),
     },
     ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
-    telegram: TelegramConfig { chat_id: None },
     remote_run: RemoteRunConfig::default(),
     github: Default::default(),
     linear: Default::default(),

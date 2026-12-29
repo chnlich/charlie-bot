@@ -568,7 +568,7 @@ mod tests {
   use crate::slot_selector::SelectionContext;
   use charliebot_core::config::{
     BackendOption, BackendsConfig, CallsConfig, PathsConfig, PoolConfig, PoolMember, PoolRule,
-    Sections, ServerConfig, TelegramConfig, UiConfig,
+    Sections, ServerConfig, UiConfig,
   };
   use charliebot_core::event_types::{QUOTA_REASON_ACCESS_REFUSED, QUOTA_REASON_QUOTA_ERROR};
   use charliebot_core::slot::QuotaBucketKey;
@@ -637,7 +637,6 @@ mod tests {
         calls: CallsConfig::default(),
       },
       ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
-      telegram: TelegramConfig { chat_id: None },
       remote_run: charliebot_core::config::RemoteRunConfig::default(),
       github: Default::default(),
       linear: Default::default(),

@@ -1,7 +1,7 @@
 //! The scan-guard hooks' verdicts depend on their own config section only. A host_auth row that fails rule R1h makes
-//! the full config load fail, and no hook refuses a command for it: the ssh GPU guard, the tmpfs guard and the worktree
-//! guard still decide each command from their own rules. Each case runs the built `charliebot scan-guard` with a
-//! synthetic `CHARLIEBOT_HOME`. Hosts, logins and the working directory are synthetic.
+//! the full config load fail, and no hook refuses a command for it: the tmpfs guard and the worktree guard still decide
+//! each command from their own rules. Each case runs the built `charliebot scan-guard` with a synthetic
+//! `CHARLIEBOT_HOME`. Hosts, logins and the working directory are synthetic.
 
 use std::fs;
 use std::io::Write;
@@ -14,14 +14,6 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const CWD: &str = "/home/synthetic/worktree";
-const POOL_HOST: &str = "gpu-node-01";
-const OTHER_HOST: &str = "cpu-node-02";
-const REFUSAL: &str = "Submit GPU jobs through the cluster queue.";
-
-/// The `ssh_gpu_guard:` section with one pool host. Its own rules are valid.
-const GUARD_SECTION: &str =
-  "ssh_gpu_guard:\n  hosts: [gpu-node-01]\n  refusal: Submit GPU jobs through the cluster queue.\n";
-
 /// A `host_auth:` section whose readback is an ssh call to a Tailscale check-mode host with no open master, which fails
 /// rule R1h at the full load.
 const HOST_AUTH_R1H: &str = r#"host_auth:
@@ -44,7 +36,7 @@ fn home_with(config: &str) -> TempDir {
 /// The error the full config load gives `home`. The load must fail for the fixture to test anything.
 fn full_load_error(home: &Path) -> String {
   let output = Command::new(env!("CARGO_BIN_EXE_charliebot"))
-    .args(["config", "get", "ssh_gpu_guard"])
+    .args(["config", "get", "host_auth"])
     .env("CHARLIEBOT_HOME", home)
     .output()
     .expect("the charliebot binary runs");
@@ -87,8 +79,8 @@ fn hook_reason(home: &Path, command: &str) -> Option<String> {
 }
 
 #[test]
-fn a_host_auth_defect_refuses_no_command_of_the_ssh_guard_or_the_tmpfs_guard() {
-  let home = home_with(&format!("{HOST_AUTH_R1H}{GUARD_SECTION}"));
+fn a_host_auth_defect_refuses_no_command_of_the_tmpfs_guard() {
+  let home = home_with(HOST_AUTH_R1H);
   let load_error = full_load_error(home.path());
   assert!(
     load_error.contains("browser_logins[0].readback_command") && load_error.contains("R1h"),
@@ -96,10 +88,6 @@ fn a_host_auth_defect_refuses_no_command_of_the_ssh_guard_or_the_tmpfs_guard() {
   );
 
   assert_eq!(hook_reason(home.path(), "ls -la"), None);
-  assert_eq!(hook_reason(home.path(), &format!("ssh {OTHER_HOST} uptime")), None);
-  let reason = hook_reason(home.path(), &format!("ssh {POOL_HOST} 'torchrun train.py'"))
-    .expect("a GPU launch on the pool host is still refused");
-  assert!(reason.contains(POOL_HOST) && reason.contains(REFUSAL), "{reason}");
   let reason = hook_reason(home.path(), "UV_CACHE_DIR=/tmp/synthetic-cache uv sync")
     .expect("a cache under a tmpfs root is still refused");
   assert!(reason.contains("/tmp/synthetic-cache"), "{reason}");
@@ -117,18 +105,9 @@ fn the_worktree_root_is_read_from_the_paths_section_alone() {
 
 #[test]
 fn an_omitted_paths_section_names_the_default_worktree_root() {
-  let home = home_with("ssh_gpu_guard:\n  hosts: []\n");
+  let home = home_with("");
   let default_root = paths::expanduser("~/worktrees");
   let reason = hook_reason(home.path(), "git worktree add /synthetic/elsewhere/wt")
     .expect("a worktree outside the default root is refused");
   assert!(reason.contains(&default_root), "{reason}");
-}
-
-#[test]
-fn a_defect_in_the_ssh_guard_section_refuses_an_ssh_command_and_no_other() {
-  let home = home_with("ssh_gpu_guard:\n  hosts: [gpu-node-01]\n");
-  let reason = hook_reason(home.path(), &format!("ssh {POOL_HOST} uptime"))
-    .expect("an ssh command under a defective guard section is refused");
-  assert!(reason.contains("refusal is required"), "{reason}");
-  assert_eq!(hook_reason(home.path(), "ls -la"), None);
 }

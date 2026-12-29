@@ -34,16 +34,8 @@ pub fn synthetic_host() -> ClaudeHost {
 
 /// The claude backend of `launch` with no model or effort, the default flags and no session cgroup.
 pub fn default_backend(launch: LaunchArgs) -> ClaudeCodeBackend {
-  ClaudeCodeBackend::from_launch(
-    None,
-    None,
-    false,
-    false,
-    None,
-    launch,
-    SessionCgroupConfig::disabled(),
-  )
-  .unwrap()
+  ClaudeCodeBackend::from_launch(None, None, false, None, launch, SessionCgroupConfig::disabled())
+    .unwrap()
 }
 
 /// A cached HTTP client for quota tests that do not send requests through its production endpoints.

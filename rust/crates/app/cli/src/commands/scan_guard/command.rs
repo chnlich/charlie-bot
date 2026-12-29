@@ -1,5 +1,5 @@
 //! Reads the words of one simple command for the scan guards: the environment it sets, the command it runs after
-//! its wrappers, the shell text it runs, and the ssh calls it makes. The ssh GPU guard, the tmpfs environment guard and
+//! its wrappers, the shell text it runs, and the ssh calls it makes. The tmpfs environment guard and
 //! the worktree guard share these readings, and the walk that tracks each command's directory.
 
 use std::collections::HashMap;
@@ -448,12 +448,6 @@ pub(crate) fn ssh_call(args: &[String]) -> Result<Option<(String, Vec<String>)>,
   }
   let mut words = positional.into_iter();
   Ok(words.next().map(|destination| (destination, words.collect())))
-}
-
-/// The host of an ssh destination: `user@host`, with `[...]` around an IPv6 address removed.
-pub(super) fn ssh_host(destination: &str) -> &str {
-  let host = destination.rsplit_once('@').map_or(destination, |(_, host)| host);
-  host.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')).unwrap_or(host)
 }
 
 /// Calls `visit` on each simple command of `text`, with the directory the command runs in, starting from `dir`. The

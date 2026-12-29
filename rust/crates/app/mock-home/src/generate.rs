@@ -438,7 +438,6 @@ mod tests {
   use charliebot_core::artifact_genre::Genre;
   use charliebot_core::repo_root::RepoRoot;
   use charliebot_services::RuntimeHooks;
-  use charliebot_user_text_checks::UserTextChecksConfig;
   use tokio::runtime::Builder;
 
   use super::*;
@@ -624,7 +623,6 @@ mod tests {
           String::new(),
           RepoRoot::new(Some(repo_root.clone().into_os_string()))
             .expect("the checkout is a valid repo root"),
-          UserTextChecksConfig::default(),
           dir.path().to_path_buf(),
           None,
           &registry,

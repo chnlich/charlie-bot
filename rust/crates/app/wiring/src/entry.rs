@@ -38,7 +38,6 @@ pub fn register_all() -> Result<Wired, HookError> {
   package(hooks_ref, "runtime.triggers", |hooks| {
     charliebot_triggers::register(hooks, &late.triggers)
   })?;
-  package(hooks_ref, "features.user_text_checks", charliebot_user_text_checks::register)?;
   package(hooks_ref, charliebot_artifacts::PACKAGE, charliebot_artifacts::register)?;
   package(
     hooks_ref,

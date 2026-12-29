@@ -11,7 +11,7 @@ use charliebot_backends::drivers::codex::CodexHost;
 use charliebot_backends::drivers::codex::factory::CodexFactory;
 use charliebot_core::config::{
   BackendOption, BackendsConfig, CharlieBotConfig, GithubConfig, PathsConfig, Sections,
-  ServerConfig, TelegramConfig, UiConfig,
+  ServerConfig, UiConfig,
 };
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{BackendFactory, Env, LaunchArgs};
@@ -286,7 +286,6 @@ fn main_config() -> CharlieBotConfig {
       calls: charliebot_core::config::CallsConfig::default(),
     },
     ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
-    telegram: TelegramConfig { chat_id: None },
     remote_run: charliebot_core::config::RemoteRunConfig::default(),
     github: GithubConfig::default(),
     linear: Default::default(),

@@ -6,7 +6,6 @@ mod claude_account_session;
 pub use account_provider::ClaudeAccounts;
 pub mod claude_accounts;
 pub mod claude_compaction;
-pub mod claude_config;
 mod claude_debug_log;
 pub mod claude_idle_backend;
 mod claude_idle_compacted;

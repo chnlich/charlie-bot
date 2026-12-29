@@ -18,7 +18,7 @@ use crate::route_paths::{
 };
 use crate::sidebar::WebReplySidebar;
 use crate::turn_contribution::WebReplyTurnContribution;
-use crate::{api, config, status_record};
+use crate::{api, status_record};
 
 /// `register`: the `/api/internal` router, then the turn and sidebar contributions, then the
 /// web-reply status field of each session.
@@ -28,7 +28,6 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.turn_contribution(event_types::WEB_REPLY, Arc::new(WebReplyTurnContribution))?;
   registry.sidebar_contribution(event_types::WEB_REPLY, Arc::new(WebReplySidebar))?;
   registry.service(Arc::new(LoginMarks::default()))?;
-  registry.config_section(config::section())?;
   registry.status_holds(status_record::status_holds)?;
   registry.session_news(crate::session_news::reader())?;
   registry.register_page_answer_close(crate::status::page_answer::close())?;

@@ -2,26 +2,20 @@ use std::fs;
 use std::path::Path;
 
 use charliebot_compat::file_urls;
-use charliebot_services::RuntimeHooks;
 use tempfile::TempDir;
 use uuid::Uuid;
 
 use super::*;
 
-fn loaded_checks(config_text: &str) -> (TempDir, UserTextChecks) {
+fn loaded_checks() -> (TempDir, UserTextChecks) {
   let home = tempfile::tempdir().expect("the synthetic home exists");
-  let sessions = home.path().join("sessions");
-  fs::create_dir(&sessions).expect("the sessions directory exists");
-  fs::write(home.path().join("config.yaml"), config_text).expect("the synthetic config writes");
-  let mut registry = RuntimeHooks::new();
-  registry
-    .install_package("tests.user_text_checks", register)
-    .expect("the user text checks package registers");
-  let config = registry.load_config(home.path()).expect("the synthetic config loads");
-  let checks =
-    UserTextChecks::new(config.section::<UserTextChecksConfig>(CONFIG_SECTION), home.path())
-      .expect("the checker reads the synthetic session directories");
+  fs::create_dir(home.path().join("sessions")).expect("the sessions directory exists");
+  let checks = checks_for(&home);
   (home, checks)
+}
+
+fn checks_for(home: &TempDir) -> UserTextChecks {
+  UserTextChecks::new(home.path()).expect("the checker reads the synthetic session directories")
 }
 
 fn add_session(home: &TempDir, id: &str) {
@@ -42,67 +36,11 @@ fn count_named(violations: &[TextViolation], name: &str) -> usize {
 }
 
 #[test]
-fn config_loader_accepts_the_section_and_empty_patterns_match_nothing() {
-  let (home, checks) = loaded_checks("user_text_checks: {}\n");
-
-  assert!(violations(&checks, &home, "internal id zz123").is_empty());
-}
-
-#[test]
-fn invalid_pattern_refuses_config_load_with_the_pattern_named() {
-  let home = tempfile::tempdir().expect("the synthetic home exists");
-  fs::write(home.path().join("config.yaml"), "user_text_checks:\n  internal_id_patterns: ['[']\n")
-    .expect("the synthetic config writes");
-  let mut registry = RuntimeHooks::new();
-  registry
-    .install_package("tests.user_text_checks", register)
-    .expect("the user text checks package registers");
-
-  let error = registry
-    .load_config(home.path())
-    .expect_err("the invalid pattern fails config load")
-    .to_string();
-
-  assert!(error.contains("pattern \"[\""), "{error}");
-}
-
-#[test]
-fn tracker_id_needs_a_linear_id_within_40_characters() {
-  let (home, checks) = loaded_checks("user_text_checks:\n  internal_id_patterns: ['zz\\d{3}']\n");
-  for (text, expected) in [
-    (format!("ABC-12{}zz123", " ".repeat(40)), 0),
-    (format!("ABC-12{}zz123", " ".repeat(41)), 1),
-    (format!("zz123{}ABC-12", " ".repeat(40)), 0),
-    (format!("zz123{}ABC-12", " ".repeat(41)), 1),
-  ] {
-    let count = count_named(&violations(&checks, &home, &text), TRACKER_ID_NEARBY);
-    assert_eq!(count, expected, "{text}");
-  }
-}
-
-#[test]
-fn page_tracker_blocks_include_table_rows_code_spans_and_pre_text() {
-  let (home, checks) = loaded_checks("user_text_checks:\n  internal_id_patterns: ['zz\\d{3}']\n");
-  let at_40 = format!("<table><tr><td>ABC-12</td><td>{}zz123</td></tr></table>", " ".repeat(40));
-  let at_41 = format!("<table><tr><td>ABC-12</td><td>{}zz123</td></tr></table>", " ".repeat(41));
-  let with_code = "<p><code>zz234</code></p><pre>zz345</pre>";
-
-  assert_eq!(count_named(&checks.check_page(&at_40).unwrap(), TRACKER_ID_NEARBY), 0);
-  assert_eq!(count_named(&checks.check_page(&at_41).unwrap(), TRACKER_ID_NEARBY), 1);
-  let hits = checks.check_page(with_code).unwrap();
-  assert_eq!(count_named(&hits, TRACKER_ID_NEARBY), 2);
-  assert!(
-    hits.iter().all(|hit| hit.block.as_deref().is_some_and(|block| block.contains(&hit.snippet)))
-  );
-  assert!(home.path().join("sessions").is_dir());
-}
-
-#[test]
 fn session_ids_skip_links_urls_paths_and_long_code_but_check_bare_code() {
-  let (home, _) = loaded_checks("");
+  let (home, _) = loaded_checks();
   let id = Uuid::new_v4().to_string();
   add_session(&home, &id);
-  let checks = UserTextChecks::new(&UserTextChecksConfig::default(), home.path()).unwrap();
+  let checks = checks_for(&home);
   let cases = [
     (format!("[job · {}](https://example.invalid/?session={id})", &id[..8]), 0),
     (format!("[job · {}](https://example.invalid/?session={id}#reply)", &id[..8]), 0),
@@ -122,10 +60,10 @@ fn session_ids_skip_links_urls_paths_and_long_code_but_check_bare_code() {
 
 #[test]
 fn a_session_id_in_a_link_target_or_a_closed_fold_passes_and_an_open_body_id_fails() {
-  let (home, _) = loaded_checks("");
+  let (home, _) = loaded_checks();
   let id = Uuid::new_v4().to_string();
   add_session(&home, &id);
-  let checks = UserTextChecks::new(&UserTextChecksConfig::default(), home.path()).unwrap();
+  let checks = checks_for(&home);
   let short = &id[..8];
   let target_only =
     format!(r#"<p>Done, see <a href="https://example.invalid/?session={id}">the review</a>.</p>"#);
@@ -140,29 +78,11 @@ fn a_session_id_in_a_link_target_or_a_closed_fold_passes_and_an_open_body_id_fai
 }
 
 #[test]
-fn an_internal_id_in_a_link_target_or_a_closed_fold_needs_no_linear_id() {
-  let (home, checks) = loaded_checks("user_text_checks:\n  internal_id_patterns: ['zz\\d{3}']\n");
-  let folded_end = "<p>Done.</p><details><summary>Sources</summary><p>zz123</p></details>";
-  let open_end = "<p>Done.</p><details open><summary>Sources</summary><p>zz123</p></details>";
-
-  assert_eq!(count_named(&checks.check_page(folded_end).unwrap(), TRACKER_ID_NEARBY), 0);
-  assert_eq!(count_named(&checks.check_page(open_end).unwrap(), TRACKER_ID_NEARBY), 1);
-  assert_eq!(
-    count_named(
-      &violations(&checks, &home, "the run is [the run](https://example.invalid/run/zz123)"),
-      TRACKER_ID_NEARBY
-    ),
-    0
-  );
-  assert_eq!(count_named(&violations(&checks, &home, "the run is zz123"), TRACKER_ID_NEARBY), 1);
-}
-
-#[test]
 fn session_ids_in_pre_and_exact_page_code_follow_the_exemptions() {
-  let (home, _) = loaded_checks("");
+  let (home, _) = loaded_checks();
   let id = Uuid::new_v4().to_string();
   add_session(&home, &id);
-  let checks = UserTextChecks::new(&UserTextChecksConfig::default(), home.path()).unwrap();
+  let checks = checks_for(&home);
   let pre = format!("<pre>{id}</pre>");
   let bare_code = format!("<p><code>{id}</code></p>");
   let linked = format!(r#"<p><a href="https://example.invalid/?session={id}">{id}</a></p>"#);
@@ -174,10 +94,10 @@ fn session_ids_in_pre_and_exact_page_code_follow_the_exemptions() {
 
 #[test]
 fn session_ids_beside_non_ascii_whitespace_get_the_ascii_verdicts() {
-  let (home, _) = loaded_checks("");
+  let (home, _) = loaded_checks();
   let id = Uuid::new_v4().to_string();
   add_session(&home, &id);
-  let checks = UserTextChecks::new(&UserTextChecksConfig::default(), home.path()).unwrap();
+  let checks = checks_for(&home);
   let short = &id[..8];
   for separator in [" ", "\u{3000}"] {
     let before = format!("<b>Goal</b>{separator}{short}");
@@ -196,12 +116,12 @@ fn session_ids_beside_non_ascii_whitespace_get_the_ascii_verdicts() {
 
 #[test]
 fn ambiguous_short_prefix_is_not_a_session_id() {
-  let (home, _) = loaded_checks("");
+  let (home, _) = loaded_checks();
   let first = Uuid::from_u128(0xdeadbeef000000000000000000000001).to_string();
   let second = Uuid::from_u128(0xdeadbeef000000000000000000000002).to_string();
   add_session(&home, &first);
   add_session(&home, &second);
-  let checks = UserTextChecks::new(&UserTextChecksConfig::default(), home.path()).unwrap();
+  let checks = checks_for(&home);
 
   assert_eq!(count_named(&violations(&checks, &home, "deadbeef"), SESSION_LINKED), 0);
 }
@@ -285,7 +205,7 @@ fn link_single_renderability_owner() {
     fs::write(&path, "source text").expect("the mapped non-page file writes");
     links.push(file_server_link("https://public.example", &path));
   }
-  let (_, checks) = loaded_checks("");
+  let (_, checks) = loaded_checks();
   let html = links.iter().map(|link| format!("<a href=\"{link}\">source</a>")).collect::<String>();
   let reply = links.iter().map(|link| format!("[source]({link})")).collect::<Vec<_>>().join(" ");
 
@@ -295,7 +215,7 @@ fn link_single_renderability_owner() {
 
 #[test]
 fn page_fragment_links_pass_only_when_the_page_holds_their_target() {
-  let (_, checks) = loaded_checks("");
+  let (_, checks) = loaded_checks();
   let linked = r##"<nav><a href="#s1">1</a></nav><section id="s1"><p>x</p></section>"##;
   assert_eq!(count_named(&checks.check_page(linked).unwrap(), LINK_RENDERABLE), 0);
   for dangling in [r##"<a href="#missing">x</a>"##, r##"<p id="">x</p><a href="#">x</a>"##] {
@@ -309,7 +229,7 @@ fn page_fragment_links_pass_only_when_the_page_holds_their_target() {
 
 #[test]
 fn code_examples_do_not_make_reply_urls_into_links() {
-  let (home, checks) = loaded_checks("");
+  let (home, checks) = loaded_checks();
   let directory = tempfile::tempdir().expect("the linked page directory exists");
   let path = directory.path().join("data.md");
   fs::write(&path, "source text").expect("the mapped non-page file writes");
@@ -322,25 +242,18 @@ fn code_examples_do_not_make_reply_urls_into_links() {
 
 #[test]
 fn page_scripts_and_styles_are_not_user_text() {
-  let (home, _) = loaded_checks("user_text_checks:\n  internal_id_patterns: ['zz\\d{3}']\n");
+  let (home, _) = loaded_checks();
   let id = Uuid::new_v4().to_string();
   add_session(&home, &id);
-  let mut registry = RuntimeHooks::new();
-  registry.install_package("tests.user_text_checks", register).unwrap();
-  let config = registry.load_config(home.path()).unwrap();
-  let checks =
-    UserTextChecks::new(config.section::<UserTextChecksConfig>(CONFIG_SECTION), home.path())
-      .unwrap();
-  let html = format!(
-    "<script>const id = '{id}'; const run = 'zz123';</script><style>/* {id} zz123 */</style><p>visible</p>"
-  );
+  let checks = checks_for(&home);
+  let html = format!("<script>const id = '{id}';</script><style>/* {id} */</style><p>visible</p>");
 
   assert!(checks.check_page(&html).unwrap().is_empty());
 }
 
 #[test]
 fn bare_commit_hash_in_reply_is_flagged() {
-  let (home, checks) = loaded_checks("");
+  let (home, checks) = loaded_checks();
   let bare_hash = "已合并 a6799847a。";
   let v = violations(&checks, &home, bare_hash);
   assert_eq!(count_named(&v, COMMIT_NAMED), 1);
@@ -363,7 +276,7 @@ fn bare_commit_hash_in_reply_is_flagged() {
 
 #[test]
 fn rule_defined_agent_terms_in_reply_are_flagged() {
-  let (home, checks) = loaded_checks("");
+  let (home, checks) = loaded_checks();
   let text = "合入后我把提交和 lab-b 读回要求交给主线安装。";
   let v = violations(&checks, &home, text);
   assert_eq!(count_named(&v, VOCABULARY_RULE_TERM), 2); // "读回" and "主线"
@@ -378,7 +291,7 @@ fn rule_defined_agent_terms_in_reply_are_flagged() {
 
 #[test]
 fn known_terms_and_ordinary_english_agent_terms_pass_but_the_fixed_rule_term_is_refused() {
-  let (home, checks) = loaded_checks("");
+  let (home, checks) = loaded_checks();
   let known = "我们用 take off 起飞，2-node 和 KL divergence，线上 online 没有问题。";
   assert_eq!(count_named(&violations(&checks, &home, known), VOCABULARY_RULE_TERM), 0);
   let rule_term = "Waiting on you, not an online line.";
@@ -389,7 +302,7 @@ fn known_terms_and_ordinary_english_agent_terms_pass_but_the_fixed_rule_term_is_
 
 #[test]
 fn rule_terms_and_em_dashes_in_page_prose_fail_but_code_quotes_and_urls_pass() {
-  let (_, checks) = loaded_checks("");
+  let (_, checks) = loaded_checks();
   let term = "<p>这次取舍写进了说明。</p>";
   let dash = "<p>第一步完成——继续下一步。</p>";
   let asked = "<blockquote class=\"asked\">取舍—— 原样引用。</blockquote>";
@@ -408,7 +321,7 @@ fn rule_terms_and_em_dashes_in_page_prose_fail_but_code_quotes_and_urls_pass() {
 
 #[test]
 fn em_dashes_in_reply_prose_fail_but_code_targets_urls_and_quotes_pass() {
-  let (home, checks) = loaded_checks("");
+  let (home, checks) = loaded_checks();
   let prose = "第一步完成——继续。再—停。";
   assert_eq!(count_named(&violations(&checks, &home, prose), PROSE_DASH), 2);
 

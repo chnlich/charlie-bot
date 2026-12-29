@@ -38,7 +38,6 @@ impl BackendFactory for OpenAiCompatibleFactory {
       &proxy_base_url,
       &auth_token,
       &model,
-      crate::drivers::claude_code::claude_config::enable_subagents(cfg),
       config_dir,
       cfg.server.port,
       launch,

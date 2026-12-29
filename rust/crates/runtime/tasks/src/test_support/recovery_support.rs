@@ -39,7 +39,7 @@ use charliebot_core::config::RemoteRunConfig;
 use charliebot_core::config::{
   BackendOption, BackendsConfig, CONFIG_FILENAME, CallClass, CallTarget, CallsConfig,
   CharlieBotConfig, PathsConfig, PoolConfig, PoolMember, PoolRule, Sections, ServerConfig,
-  TelegramConfig, UiConfig,
+  UiConfig,
 };
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::event_types;
@@ -572,7 +572,6 @@ fn config(
     },
     backends: BackendsConfig { entries: Default::default(), routing: None, options, pools, calls },
     ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
-    telegram: TelegramConfig { chat_id: None },
     remote_run: RemoteRunConfig::default(),
     github: Default::default(),
     linear: Default::default(),

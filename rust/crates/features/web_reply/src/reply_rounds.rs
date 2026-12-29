@@ -115,7 +115,7 @@ mod tests {
   #[test]
   fn code_refusal_keeps_known_terms_out_but_refuses_child_session_from_the_real_vocabulary() {
     use charliebot_tasks::reader_vocabulary;
-    use charliebot_user_text_checks::{UserTextChecks, UserTextChecksConfig, VOCABULARY_RULE_TERM};
+    use charliebot_user_text_checks::{UserTextChecks, VOCABULARY_RULE_TERM};
 
     let home = Home::new();
     let config = home.features.config.get().expect("the config loads");
@@ -130,11 +130,7 @@ mod tests {
     assert!(vocabulary.agent_work_terms.iter().any(|term| term == "子会话"));
     assert!(vocabulary.known_terms.iter().any(|term| term == "起飞"));
 
-    let checks = UserTextChecks::new(
-      config.section::<UserTextChecksConfig>(charliebot_user_text_checks::CONFIG_SECTION),
-      &config.charliebot_home,
-    )
-    .expect("the reply checks load");
+    let checks = UserTextChecks::new(&config.charliebot_home).expect("the reply checks load");
     for reply in ["The 2-node path is ready.", "KL divergence is measured.", "起飞 is familiar."]
     {
       let findings = checks.check_reply(reply).expect("the code-side reply check runs");

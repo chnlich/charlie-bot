@@ -6,21 +6,6 @@ use charliebot_compat::file_urls;
 
 use crate::markup::MarkdownLink;
 
-pub(crate) fn within_linear_window(
-  block: &str,
-  internal: &Range<usize>,
-  linear: &Range<usize>,
-) -> bool {
-  let gap = if linear.end <= internal.start {
-    block[linear.end..internal.start].chars().count()
-  } else if internal.end <= linear.start {
-    block[internal.end..linear.start].chars().count()
-  } else {
-    0
-  };
-  gap <= 40
-}
-
 pub(crate) fn line_blocks(text: &str) -> Vec<(usize, &str)> {
   let mut offset = 0;
   text

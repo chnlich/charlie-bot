@@ -189,16 +189,6 @@ options = [
     }},
   },
   "linear": {"write_language": "en"},
-  "telegram": {"chat_id": "1"},
-  "claude_code": {"enable_subagents": False},
-  "delegate": {"origin_reading_entries": ["synthetic queue add"]},
-  "ssh_gpu_guard": {"hosts": ["synthetic-gpu"], "launchers": ["torchrun"], "refusal": "use the launcher"},
   "session_archive": {"ttl_minutes": 60},
   "chat_threads": {"archive_mode": "ttl"},
-  "web_reply": {"basis_checks": {
-    "require_waiting_basis": True,
-    "reply_basis_phrases": ["verified"],
-    "reply_marker_rules": [{"triggers": ["deploy"], "required_prefix": "Checked:"}],
-  }},
-  "user_text_checks": {"internal_id_patterns": ["T\\d+"]},
 }

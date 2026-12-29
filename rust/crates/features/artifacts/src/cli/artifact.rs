@@ -677,9 +677,6 @@ mod tests {
 
   pub(super) fn test_host(home: &Path, repo_root: &Path) -> CliHost {
     let mut registry = RuntimeHooks::new();
-    registry
-      .install_package("features.user_text_checks", charliebot_user_text_checks::register)
-      .unwrap();
     registry.install_package("tests.taste", register_recording_taste).unwrap();
     registry.install_package(crate::PACKAGE, crate::register).unwrap();
     let cfg = registry.load_config(home).unwrap();
@@ -787,11 +784,10 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let chrome = crate::test_support::chrome_program(home.path(), json!([{"exit": 0}]));
     crate::headless_render::set_test_height(&chrome, "2600");
-    let mut config = format!("headless_chrome_bin: {}\n", chrome.display());
-    config.push_str("user_text_checks:\n  internal_id_patterns: ['zz\\d{3}']\n");
+    let config = format!("headless_chrome_bin: {}\n", chrome.display());
     std::fs::write(home.path().join("config.yaml"), config).unwrap();
     let artifact = home.path().join("page.html");
-    std::fs::write(&artifact, plan_page("The internal id is zz123.")).unwrap();
+    std::fs::write(&artifact, plan_page("The harbor work—the review—is done.")).unwrap();
     let args = CheckArgs {
       file: artifact.display().to_string(),
       genre: Genre::Plan,
@@ -815,11 +811,11 @@ mod tests {
     let line = output
       .stdout
       .lines()
-      .find(|line| line.starts_with("FAIL tracker-id-nearby:"))
-      .expect("the CLI prints the tracker-id failure");
-    assert!(line.contains(r#"snippet "zz123""#), "{line}");
-    assert!(line.contains(r#"block "The internal id is zz123."#), "{line}");
-    assert!(line.contains("or write the Linear id right next to it"), "{line}");
+      .find(|line| line.starts_with("FAIL prose-dash:"))
+      .expect("the CLI prints the prose-dash failure");
+    assert!(line.contains("snippet \"—\""), "{line}");
+    assert!(line.contains(r#"block "The harbor work"#), "{line}");
+    assert!(line.contains("replace the em-dash"), "{line}");
   }
 
   #[test]

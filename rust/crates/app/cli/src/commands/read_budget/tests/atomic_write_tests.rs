@@ -21,7 +21,6 @@ fn a_failed_state_write_keeps_the_previous_state() {
       &mut Cursor::new(serde_json::to_string(&event).unwrap().into_bytes()),
       Path::new(&run_dir),
       false,
-      false,
       &SecretMask::default(),
       &mut output,
     );

@@ -57,13 +57,6 @@ pub const MCP_CONFIG_FLAG: &str = "--mcp-config";
 pub const INSTRUCTIONS_WRITTEN_EVENT: &str = "claude_code_wrote_claude_md";
 pub const EXCLUDE_DYNAMIC_SECTIONS_FLAG: &str = "--exclude-dynamic-system-prompt-sections";
 
-/// The run kinds that receive Claude Code's `Agent` tool when subagents are enabled are the manager turn, work runs
-/// and improve iterations. Work runs are implement, quick-edit, script-run, verify, cold read and unstepped cron
-/// tasks. Review, scheduled steps, one-shot runs and compaction never receive it.
-fn receives_agent_tool(run_kind: RunKind) -> bool {
-  matches!(run_kind, RunKind::ManagerTurn | RunKind::Work | RunKind::Iteration)
-}
-
 /// The file-editing tools that a conditions check's run denies.
 const CONDITIONS_CHECK_WRITE_TOOLS: [&str; 4] = [
   event_types::EDIT_TOOL,
@@ -72,14 +65,10 @@ const CONDITIONS_CHECK_WRITE_TOOLS: [&str; 4] = [
   event_types::WRITE_TOOL,
 ];
 
-/// The `--disallowed-tools` value of one headless run kind. `Agent` is disallowed unless `enable_subagents` is set
-/// and the run kind receives it. A review run's list comes from `claude_launch::review_disallowed_tools`, which denies
+/// The `--disallowed-tools` value of one headless run kind. Every run kind disallows `Agent`, so Claude Code's own
+/// subagents stay off. A review run's list comes from `claude_launch::review_disallowed_tools`, which denies
 /// `Read` of image and PDF files unless the backend takes them.
-fn headless_disallowed_tools(
-  run_kind: RunKind,
-  enable_subagents: bool,
-  enable_review_image_reads: bool,
-) -> String {
+fn headless_disallowed_tools(run_kind: RunKind, enable_review_image_reads: bool) -> String {
   let mut tools = vec![HEADLESS_DISALLOWED_TOOLS.to_string()];
   match run_kind {
     RunKind::Review => {
@@ -94,9 +83,7 @@ fn headless_disallowed_tools(
       tools.extend(CONDITIONS_CHECK_WRITE_TOOLS.iter().map(|tool| tool.to_string()));
     }
   }
-  if !(enable_subagents && receives_agent_tool(run_kind)) {
-    tools.push(AGENT_TOOL.to_string());
-  }
+  tools.push(AGENT_TOOL.to_string());
   tools.join(",")
 }
 
@@ -111,11 +98,7 @@ fn disallow_tool(command: &mut [String], tool: &str) {
   value.push_str(tool);
 }
 
-fn headless_command(
-  run_kind: RunKind,
-  enable_subagents: bool,
-  enable_review_image_reads: bool,
-) -> Vec<String> {
+fn headless_command(run_kind: RunKind, enable_review_image_reads: bool) -> Vec<String> {
   vec![
     "claude".to_string(),
     "-p".to_string(),
@@ -124,15 +107,14 @@ fn headless_command(
     "--verbose".to_string(),
     SKIP_PERMISSIONS_FLAG.to_string(),
     DISALLOWED_TOOLS_FLAG.to_string(),
-    headless_disallowed_tools(run_kind, enable_subagents, enable_review_image_reads),
+    headless_disallowed_tools(run_kind, enable_review_image_reads),
   ]
 }
 
 /// The `--disallowed-tools` value the headless command carries, for the setup check (`setup_check::setup_step`).
-/// It is the work run's list with the subagent switch on, which leaves `Agent` allowed. The errors name the flag
-/// and `BASE_COMMAND` in their text.
+/// It is the work run's list. The errors name the flag and `BASE_COMMAND` in their text.
 pub fn base_disallowed_tools() -> Result<String, String> {
-  let command = headless_command(RunKind::Work, true, options::ENABLE_REVIEW_IMAGE_READS_DEFAULT);
+  let command = headless_command(RunKind::Work, options::ENABLE_REVIEW_IMAGE_READS_DEFAULT);
   let index = command
     .iter()
     .position(|value| value == DISALLOWED_TOOLS_FLAG)
@@ -252,7 +234,6 @@ pub struct ClaudeCodeBackend {
   model: Option<String>,
   effort: Option<String>,
   fast_mode: bool,
-  enable_subagents: bool,
   /// Whether a review run may read image and PDF files: the backend option's `enable_review_image_reads`.
   enable_review_image_reads: bool,
   use_pre_tool_use_guards: bool,
@@ -284,7 +265,6 @@ impl ClaudeCodeBackend {
     model: Option<String>,
     effort: Option<String>,
     fast_mode: bool,
-    enable_subagents: bool,
     claude_config_dir: Option<String>,
     launch: LaunchArgs,
     cgroup_config: SessionCgroupConfig,
@@ -339,7 +319,6 @@ impl ClaudeCodeBackend {
       model,
       effort: effort.filter(|value| !value.is_empty()),
       fast_mode,
-      enable_subagents,
       enable_review_image_reads: options::ENABLE_REVIEW_IMAGE_READS_DEFAULT,
       use_pre_tool_use_guards,
       run_kind,
@@ -373,8 +352,7 @@ impl ClaudeCodeBackend {
 
   /// Build the Claude command used by the raw-log runner.
   pub fn build_command(&self, _prompt: &str) -> anyhow::Result<Vec<String>> {
-    let mut command =
-      headless_command(self.run_kind, self.enable_subagents, self.enable_review_image_reads);
+    let mut command = headless_command(self.run_kind, self.enable_review_image_reads);
     if let Some(run_dir) = &self.debug_run_dir {
       command.extend(claude_debug_log::debug_file_flags(run_dir));
     }
@@ -385,13 +363,11 @@ impl ClaudeCodeBackend {
       command.extend(["--model".to_string(), model.clone()]);
     }
     command.extend(self.effort_flags());
-    let agent_tool = self.enable_subagents && receives_agent_tool(self.run_kind);
     let mut settings = match self.use_pre_tool_use_guards {
       true => claude_launch::headless_claude_settings(
         self.run_kind,
         self.cgroup_session_id.as_deref(),
         self.run_id.as_deref(),
-        agent_tool,
         self.can_delegate,
       )?,
       false => claude_launch::headless_claude_settings_without_guards(
@@ -746,7 +722,7 @@ pub struct AnthropicEndpointBackend {
 impl AnthropicEndpointBackend {
   /// The backend for `model` at `base_url`, authenticated with `auth_token`. `server_port` is the port of the
   /// CharlieBot server that serves the web search MCP tool. `effort` is the `--effort` level the command carries when
-  /// it is set, and `enable_subagents` is the `claude_code.enable_subagents` switch. `launch` carries the per-launch
+  /// it is set. `launch` carries the per-launch
   /// arguments of [`ClaudeCodeBackend`], such as the session id and the instructions file.
   #[allow(clippy::too_many_arguments)]
   pub fn new(
@@ -755,7 +731,6 @@ impl AnthropicEndpointBackend {
     model: String,
     context_window: Option<u64>,
     effort: Option<String>,
-    enable_subagents: bool,
     claude_config_dir: Option<String>,
     server_port: u16,
     launch: LaunchArgs,
@@ -765,7 +740,6 @@ impl AnthropicEndpointBackend {
       None,
       effort,
       false,
-      enable_subagents,
       claude_config_dir,
       launch,
       cgroup_config,

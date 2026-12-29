@@ -342,8 +342,7 @@ mod tests {
   use charliebot_agents::slot_reservation::ReservationTable;
   use charliebot_agents::slot_selector::{RotationPositions, SelectionContext};
   use charliebot_core::config::{
-    BackendOption, BackendsConfig, PathsConfig, RoutingConfig, Sections, ServerConfig,
-    TelegramConfig, UiConfig,
+    BackendOption, BackendsConfig, PathsConfig, RoutingConfig, Sections, ServerConfig, UiConfig,
   };
   use charliebot_services::RuntimeHooks;
   use charliebot_store::metadata::UtcDateTime;
@@ -430,7 +429,6 @@ mod tests {
         .1,
       },
       ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
-      telegram: TelegramConfig { chat_id: None },
       remote_run: charliebot_core::config::RemoteRunConfig::default(),
       github: Default::default(),
       linear: Default::default(),

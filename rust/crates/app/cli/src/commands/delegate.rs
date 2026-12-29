@@ -33,8 +33,6 @@ use serde_json::{Map, Value, json};
 
 #[path = "delegate_delivery.rs"]
 mod delegate_delivery;
-#[path = "delegate_origin_check.rs"]
-mod delegate_origin_check;
 
 use charliebot_tasks::delegate_sources::{self, SourceCheckError};
 use charliebot_tasks::task_spec_headings::{
@@ -365,9 +363,6 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
   if cli.repo.is_none() && task_type_kind == StoreTaskType::Implement {
     delegate_sources::check_repo_less_implement(&task_spec, &profile.paths.workspace_dirs)
       .map_err(source_check_exit)?;
-  }
-  if cli.repo.is_some() {
-    delegate_origin_check::check_task_spec(&task_spec, &home)?;
   }
   validate_requester_words(&task_spec, &home)?;
   delegate_test_conditions::check_section(

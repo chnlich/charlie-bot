@@ -1,7 +1,7 @@
 //! `config.yaml` loading: the typed configuration model.
 //!
-//! The file is a mapping of sections. The core sections (`server`, `paths`, `backends`, `ui`,
-//! `telegram`) and `headless_chrome_bin` parse into the structs below, each refusing unknown keys.
+//! The file is a mapping of sections. The core sections (`server`, `paths`, `backends`, `ui`)
+//! and `headless_chrome_bin` parse into the structs below, each refusing unknown keys.
 //! A section a package registered ([`ConfigSchema::sections`]) parses with the package's own parser, and
 //! the type-specific fields of a backend option stay raw until their backend type's package parses
 //! them. The schema comes from the registered packages (`charliebot-services` builds it). The checks
@@ -94,7 +94,6 @@ pub const HEADLESS_CHROME_BIN_KEY: &str = "headless_chrome_bin";
 pub const SERVER_KEY: &str = "server";
 pub const PATHS_KEY: &str = "paths";
 pub const UI_KEY: &str = "ui";
-pub const TELEGRAM_KEY: &str = "telegram";
 pub const GITHUB_KEY: &str = "github";
 
 /// The top-level names `CharlieBotConfig` declares as fields.
@@ -106,7 +105,6 @@ pub const TOP_LEVEL_CONFIG_FIELD_NAMES: &[&str] = &[
   PATHS_KEY,
   BACKENDS_KEY,
   UI_KEY,
-  TELEGRAM_KEY,
   REMOTE_RUN_KEY,
   GITHUB_KEY,
   ACCOUNTS_SECTION_KEY,
@@ -126,8 +124,6 @@ const CORE_LEGACY_KEYS: &[(&str, &str)] = &[
   ("claude_accounts", "accounts.claude"),
   ("claude_compaction", "accounts.claude_compaction"),
   ("home_services", "ui.home_services"),
-  ("telegram_chat_id", "telegram.chat_id"),
-  ("credentials: telegram_bot_token", "telegram.bot_token"),
   ("credentials: charliebot_access_key", "charliebot.access_key"),
   ("credentials: moonshot_api_key", "moonshot.api_key"),
   ("credentials: aigw_api_key", "aigw.api_key"),
@@ -837,16 +833,6 @@ pub struct UiConfig {
   pub known_terms: Vec<String>,
 }
 
-/// `telegram:` section. No code reads it since the cron Telegram alert was removed; it still parses so existing configs
-/// load.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct TelegramConfig {
-  /// Unread since the cron Telegram alert was removed.
-  #[serde(default)]
-  pub chat_id: Option<String>,
-}
-
 /// The `config.yaml` path of [`GithubConfig::user_token_command`], as the config check and the errors name it.
 pub const GITHUB_USER_TOKEN_COMMAND_PATH: &str = "github.user_token_command";
 
@@ -1009,7 +995,6 @@ pub struct CharlieBotConfig {
   pub paths: PathsConfig,
   pub backends: BackendsConfig,
   pub ui: UiConfig,
-  pub telegram: TelegramConfig,
   pub remote_run: RemoteRunConfig,
   pub github: GithubConfig,
   /// The Linear write language the host sets: the `linear:` section.
@@ -1294,9 +1279,6 @@ fn load_document(
     paths: paths_config,
     backends,
     ui,
-    telegram: typed_section(&config_path_text, TELEGRAM_KEY, section(TELEGRAM_KEY), || {
-      TelegramConfig { chat_id: None }
-    })?,
     remote_run: typed_section(
       &config_path_text,
       REMOTE_RUN_KEY,

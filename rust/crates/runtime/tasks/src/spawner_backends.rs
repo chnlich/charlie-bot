@@ -684,9 +684,7 @@ mod tests {
   }
 
   fn test_config() -> CharlieBotConfig {
-    use charliebot_core::config::{
-      BackendsConfig, PathsConfig, ServerConfig, TelegramConfig, UiConfig,
-    };
+    use charliebot_core::config::{BackendsConfig, PathsConfig, ServerConfig, UiConfig};
     use std::path::PathBuf;
 
     CharlieBotConfig {
@@ -731,7 +729,6 @@ mod tests {
         }],
       },
       ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
-      telegram: TelegramConfig { chat_id: None },
       remote_run: charliebot_core::config::RemoteRunConfig::default(),
       github: Default::default(),
       linear: Default::default(),

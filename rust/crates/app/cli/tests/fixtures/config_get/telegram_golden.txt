@@ -1,5 +1,0 @@
-# Expected `charliebot config get telegram` output.
-# Base commit: f2b57d3f8
-# The home is config.yaml beside this file; every value in it is synthetic.
-#
-{"chat_id": null}

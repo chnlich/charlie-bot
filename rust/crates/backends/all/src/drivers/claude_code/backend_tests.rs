@@ -29,7 +29,6 @@ fn a_claude_code_manager_turn_carries_no_devin_preamble_rule() {
     Some("claude-fable-5-1".to_string()),
     None,
     true,
-    false,
     None,
     LaunchArgs {
       cgroup_session_id: Some("manager-session".to_string()),
@@ -51,7 +50,6 @@ fn command_has_headless_settings_and_stdin_prompt() {
     Some("claude-fable-5-1".to_string()),
     Some("high".to_string()),
     true,
-    false,
     None,
     LaunchArgs {
       extra_flags: vec!["--resume".to_string(), "resume-id".to_string()],
@@ -90,7 +88,6 @@ fn manager_turn_settings_install_six_compaction_context_slots_and_the_read_budge
     None,
     None,
     false,
-    true,
     None,
     LaunchArgs {
       cgroup_session_id: Some("manager-session".to_string()),
@@ -128,7 +125,8 @@ fn manager_turn_settings_install_six_compaction_context_slots_and_the_read_budge
     .map(|slot| format!("charliebot compaction-context --session manager-session --slot {slot}"))
     .collect();
   assert_eq!(commands, expected);
-  let read_budget_command = "charliebot read-budget --session manager-session --run manager-run --agent-tool --can-delegate";
+  let read_budget_command =
+    "charliebot read-budget --session manager-session --run manager-run --can-delegate";
   assert_eq!(
     settings["hooks"]["PreToolUse"],
     serde_json::json!([{
@@ -155,7 +153,6 @@ fn manager_turn_settings_require_the_charliebot_run_id() {
     Some("manager-session"),
     None,
     false,
-    false,
   )
   .unwrap_err();
   assert!(error.to_string().contains("require a CharlieBot run id"), "{error}");
@@ -180,7 +177,6 @@ fn headless_settings_install_guards_by_run_kind() {
       Some("manager-session"),
       Some("manager-run"),
       false,
-      false,
     )
     .unwrap();
     assert_eq!(settings["hooks"]["PreToolUse"], both, "{run_kind:?}");
@@ -199,7 +195,6 @@ fn headless_settings_install_guards_by_run_kind() {
     RunKind::ScheduledStep,
     Some("scheduled-session"),
     Some("scheduled-run"),
-    false,
     false,
   )
   .unwrap();
@@ -225,7 +220,7 @@ fn every_run_without_the_read_budget_hook_carries_the_secret_mask_hook() {
   let mask = serde_json::json!([{"matcher": "*", "hooks": [{"type": "command", "command": "charliebot secret-mask"}]}]);
   for run_kind in [RunKind::Work, RunKind::Review, RunKind::Iteration, RunKind::ScheduledStep] {
     let guarded =
-      claude_launch::headless_claude_settings(run_kind, Some("worker-session"), None, false, false)
+      claude_launch::headless_claude_settings(run_kind, Some("worker-session"), None, false)
         .unwrap();
     assert_eq!(guarded["hooks"]["PostToolUse"], mask, "{run_kind:?}");
   }
@@ -244,7 +239,7 @@ fn every_run_without_the_read_budget_hook_carries_the_secret_mask_hook() {
 fn worker_settings_share_the_manager_compaction_context_hook_and_need_no_run_id() {
   for run_kind in [RunKind::Work, RunKind::Review, RunKind::Iteration, RunKind::ScheduledStep] {
     let guarded =
-      claude_launch::headless_claude_settings(run_kind, Some("worker-session"), None, false, false)
+      claude_launch::headless_claude_settings(run_kind, Some("worker-session"), None, false)
         .unwrap();
     let unguarded = claude_launch::headless_claude_settings_without_guards(
       run_kind,
@@ -280,7 +275,6 @@ fn anthropic_endpoint_sets_the_endpoint_and_pins_every_model_variable_without_a_
     "synthetic/model-1".to_string(),
     Some(409_600),
     None,
-    false,
     None,
     8123,
     LaunchArgs {
@@ -332,7 +326,6 @@ fn prepare_env_strips_an_inherited_cc_anthropic_compatible_worker_env() {
   let backend = ClaudeCodeBackend::from_launch(
     Some("claude-opus-4-8".to_string()),
     None,
-    false,
     false,
     None,
     LaunchArgs::default(),
@@ -436,7 +429,6 @@ fn haiku_backend(claude_config_dir: Option<String>) -> ClaudeCodeBackend {
     Some("claude-haiku-5-5".to_string()),
     None,
     false,
-    false,
     claude_config_dir,
     LaunchArgs::default(),
     zero_limits(),
@@ -452,7 +444,6 @@ fn endpoint_env_overrides_every_inherited_gateway_variable() {
     "synthetic/model-1".to_string(),
     None,
     None,
-    false,
     None,
     8123,
     LaunchArgs::default(),
@@ -597,7 +588,6 @@ fn a_cc_claude_one_shot_runs_at_the_effort_its_option_states() {
       Some("claude-sonnet-5-6".to_string()),
       effort.map(str::to_string),
       false,
-      false,
       None,
       LaunchArgs::default(),
       zero_limits(),
@@ -677,10 +667,9 @@ fn claude_code_commands_carry_the_headless_and_one_shot_tool_lists() {
   );
 }
 
-/// The switch's rule, name by name: one-shot, compaction, review and scheduled-step lists always disallow `Agent`.
-/// The manager turn, work runs and improve iterations disallow it only with the switch off.
+/// Claude Code's own subagents stay off: the one-shot, compaction and every run kind's list disallow `Agent`.
 #[test]
-fn only_the_manager_work_and_iteration_lists_lose_agent_with_the_switch_on() {
+fn every_list_disallows_agent() {
   let one_shot = one_shot_argv(&[], "/synthetic/system.txt");
   let names_upload_and_notice_tools = |tools: &str| {
     ["PublishPlugin", "SavePlugin", "PushNotification"]
@@ -702,20 +691,12 @@ fn only_the_manager_work_and_iteration_lists_lose_agent_with_the_switch_on() {
     "the compaction list: {compaction_tools}"
   );
 
-  for enable_subagents in [false, true] {
-    for run_kind in RunKind::ALL {
-      let command = headless_command(run_kind, enable_subagents, true);
-      let tools = disallowed_tools_value(&command);
-      assert!(tools.split(',').any(|tool| tool == "RemoteTrigger"), "{run_kind:?}: {tools}");
-      assert!(names_upload_and_notice_tools(&tools), "{run_kind:?}: {tools}");
-      let switch_opens = enable_subagents
-        && matches!(run_kind, RunKind::ManagerTurn | RunKind::Work | RunKind::Iteration);
-      assert_eq!(
-        tools.split(',').any(|tool| tool == AGENT_TOOL),
-        !switch_opens,
-        "{run_kind:?} with enable_subagents {enable_subagents}: {tools}"
-      );
-    }
+  for run_kind in RunKind::ALL {
+    let command = headless_command(run_kind, true);
+    let tools = disallowed_tools_value(&command);
+    assert!(tools.split(',').any(|tool| tool == "RemoteTrigger"), "{run_kind:?}: {tools}");
+    assert!(names_upload_and_notice_tools(&tools), "{run_kind:?}: {tools}");
+    assert!(tools.split(',').any(|tool| tool == AGENT_TOOL), "{run_kind:?}: {tools}");
   }
 }
 
@@ -723,7 +704,7 @@ fn only_the_manager_work_and_iteration_lists_lose_agent_with_the_switch_on() {
 /// list. No other run kind carries a `Read` rule, whatever the review switch says.
 #[test]
 fn only_the_review_list_denies_reading_image_and_pdf_files() {
-  let review = disallowed_tools_value(&headless_command(RunKind::Review, false, false));
+  let review = disallowed_tools_value(&headless_command(RunKind::Review, false));
   let rest =
     review.split(',').filter(|tool| !tool.starts_with("Read(")).collect::<Vec<_>>().join(",");
   assert_eq!(rest, format!("{HEADLESS_DISALLOWED_TOOLS},{SKILL_TOOL},{AGENT_TOOL}"));
@@ -731,7 +712,7 @@ fn only_the_review_list_denies_reading_image_and_pdf_files() {
   for run_kind in [RunKind::ManagerTurn, RunKind::Work, RunKind::Iteration, RunKind::ScheduledStep]
   {
     assert!(
-      !disallowed_tools_value(&headless_command(run_kind, false, true)).contains("Read("),
+      !disallowed_tools_value(&headless_command(run_kind, true)).contains("Read("),
       "{run_kind:?}"
     );
   }
@@ -745,7 +726,6 @@ fn endpoint_backend_disallows_the_built_in_web_search_in_both_commands() {
     "synthetic/model-1".to_string(),
     None,
     None,
-    false,
     None,
     8123,
     LaunchArgs {
@@ -759,7 +739,7 @@ fn endpoint_backend_disallows_the_built_in_web_search_in_both_commands() {
   let session = backend.build_command("prompt").unwrap();
   assert_eq!(
     disallowed_tools_value(&session),
-    format!("{},{}", headless_disallowed_tools(RunKind::Work, false, true), TOOL_NAME)
+    format!("{},{}", headless_disallowed_tools(RunKind::Work, true), TOOL_NAME)
   );
   let one_shot = backend.one_shot_command("/synthetic/system.txt");
   assert_eq!(
@@ -776,7 +756,6 @@ fn endpoint_backend_mounts_the_server_web_search_with_the_run_token_variable() {
     "synthetic/model-1".to_string(),
     None,
     None,
-    false,
     None,
     18498,
     LaunchArgs {

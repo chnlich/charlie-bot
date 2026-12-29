@@ -7,8 +7,7 @@ use std::sync::Arc;
 
 use charliebot_core::RepoRoot;
 use charliebot_core::config::{
-  BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig,
-  TelegramConfig, UiConfig,
+  BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig, UiConfig,
 };
 use charliebot_core::home::PROMPT_BODIES_DIR_NAME;
 use charliebot_core::text_repr::sha256_hex;
@@ -134,7 +133,6 @@ fn config(home: &Path) -> CharlieBotConfig {
       calls: charliebot_core::config::CallsConfig::default(),
     },
     ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
-    telegram: TelegramConfig { chat_id: None },
     remote_run: charliebot_core::config::RemoteRunConfig::default(),
     github: Default::default(),
     linear: Default::default(),

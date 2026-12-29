@@ -52,8 +52,6 @@ mod tests {
   use std::fs;
   use std::path::Path;
 
-  use charliebot_user_text_checks::UserTextChecksConfig;
-
   use super::*;
   use charliebot_core::artifact_genre::Genre;
 
@@ -76,7 +74,6 @@ mod tests {
       "",
       &RendererSlot::new(),
       None,
-      &UserTextChecksConfig::default(),
       Path::new(""),
       Some(vec![TRACKING_ISSUE.to_owned()]),
     )

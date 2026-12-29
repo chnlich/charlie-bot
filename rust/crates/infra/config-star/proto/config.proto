@@ -47,22 +47,10 @@ message Config {
   DiskSweep disk_sweep = 18;
   // The language of the Linear text this instance writes.
   Linear linear = 19;
-  // Unread; it still parses so that old configs load.
-  Telegram telegram = 20;
-  // The Claude Code backend's switches.
-  ClaudeCode claude_code = 21;
-  // Command texts that read a worker's task branch from origin.
-  Delegate delegate = 22;
-  // GPU hosts that refuse direct ssh launches.
-  SshGpuGuard ssh_gpu_guard = 23;
   // How long an idle session lives before it is archived.
   SessionArchive session_archive = 24;
   // The archive policy of chat-thread sessions.
   ChatThreads chat_threads = 25;
-  // The opt-in text-basis checks of web replies.
-  WebReply web_reply = 26;
-  // The patterns of internal ids that user text may not carry.
-  UserTextChecks user_text_checks = 27;
 }
 
 message Server {
@@ -421,30 +409,6 @@ message Linear {
   string write_language = 1 [(buf.validate.field).string = {in: ["en"]}];
 }
 
-message Telegram {
-  // Unread.
-  string chat_id = 1;
-}
-
-message ClaudeCode {
-  // Whether runs get Claude Code's own subagents.
-  bool enable_subagents = 1;
-}
-
-message Delegate {
-  // Command texts that read the task branch from origin.
-  repeated string origin_reading_entries = 1;
-}
-
-message SshGpuGuard {
-  // The GPU hosts.
-  repeated string hosts = 1;
-  // The launchers that are refused on them.
-  repeated string launchers = 2;
-  // The text the refusal shows.
-  string refusal = 3;
-}
-
 message SessionArchive {
   // The idle minutes before a session is archived.
   uint64 ttl_minutes = 1;
@@ -453,28 +417,4 @@ message SessionArchive {
 message ChatThreads {
   // How chat-thread sessions are archived.
   string archive_mode = 1 [(buf.validate.field).string = {in: ["self", "ttl"]}];
-}
-
-message WebReply {
-  message MarkerRule {
-    // The phrases that trigger the rule.
-    repeated string triggers = 1 [(buf.validate.field).required = true];
-    // The prefix the reply must then carry.
-    string required_prefix = 2 [(buf.validate.field).required = true];
-  }
-  message BasisChecks {
-    // Whether a waiting item must cite a basis.
-    bool require_waiting_basis = 1;
-    // Reply phrases that need a basis reference.
-    repeated string reply_basis_phrases = 2;
-    // The marker rules.
-    repeated MarkerRule reply_marker_rules = 3;
-  }
-  // The basis checks.
-  BasisChecks basis_checks = 1;
-}
-
-message UserTextChecks {
-  // The regexes of internal ids.
-  repeated string internal_id_patterns = 1;
 }

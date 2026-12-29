@@ -7,9 +7,7 @@ use axum::http::StatusCode;
 use charliebot_core::off_worker::off_worker;
 use charliebot_services::FeatureContext;
 use charliebot_tasks::cold_read_advice;
-use charliebot_user_text_checks::{
-  self as user_text_checks, TextViolation, UserTextChecks, UserTextChecksConfig,
-};
+use charliebot_user_text_checks::{self as user_text_checks, TextViolation, UserTextChecks};
 
 use crate::reply_shared::WebReplyError;
 use crate::shorthand_gloss;
@@ -43,10 +41,7 @@ pub(crate) fn wording_of(
 ) -> Result<Vec<String>, WebReplyError> {
   off_worker(|| {
     let config = features.config.get().map_err(|error| WebReplyError::Failed(error.into()))?;
-    let checks = UserTextChecks::new(
-      config.section::<UserTextChecksConfig>(user_text_checks::CONFIG_SECTION),
-      &config.charliebot_home,
-    )?;
+    let checks = UserTextChecks::new(&config.charliebot_home)?;
     let code = code_findings(&checks.check_reply(text)?);
     let gloss = shorthand_gloss::reply_findings(features, text)?;
     Ok(union(code, gloss))

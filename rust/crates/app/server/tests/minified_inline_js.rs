@@ -3,9 +3,11 @@
 //! the same error classes and page errors, and show the same DOM and text once the clocks, the spinners' animation
 //! delays and the inline script bodies are left out. A class attribute counts as its set of names, and the empty style
 //! attribute of #messages counts as none (support/dom.rs), since a toast that a load shows and hides leaves that one.
-//! The scripts with a `src` load the same sources as a set: the page's loader appends them in the order their fetches
-//! finish, so their order in the DOM is not the switch's. Each page's inline scripts must also differ between the two
-//! servers, which shows that the switch changed what the server served.
+//! The scripts with a `src` compare as a sorted list: the page's loader appends them in the order their fetches
+//! finish, so their order in the DOM is not the switch's. The loader runs a feature script from a `blob:` address that
+//! differs on every load, so such an address compares only as `blob:`, and the paths of the script files that the page
+//! fetched compare beside the list. Each page's inline scripts must also differ between the two servers, which shows
+//! that the switch changed what the server served.
 //!
 //! A task that fires between a pair's two loads puts a `Last:` line on one row only, so each home holds the seeded cron
 //! tasks on a schedule that has no fire during the run (`seed_unfired_tasks`).
@@ -378,17 +380,27 @@ fn load_page(browser: &mut Browser, base: &str, path: &str) -> PageView {
   PageView::new(browser.events(), browser.session(), base, state)
 }
 
-/// The page's document with each inline script's text removed, the sorted sources of the scripts with a `src`, the text
-/// of the inline scripts, the title and the body text. The scripts with a `src` leave the document, and their sources
-/// are reported as a sorted list.
+/// The page's document with each inline script's text removed, the sources of the scripts with a `src`, the text of the
+/// inline scripts, the title and the body text. The scripts with a `src` leave the document, and their sources are
+/// reported as one sorted list: each `blob:` address as `blob:` alone, so the list still counts those scripts, and each
+/// address as written otherwise. The list also names the path of each `.js` file that the page fetched, from its
+/// resource timing entries, which says which files the `blob:` scripts ran. Chrome keeps 250 such entries by default,
+/// so the script fails on a full buffer rather than report a partial list.
 const PAGE_STATE_SCRIPT: &str = r#"(() => {
   const copy = document.documentElement.cloneNode(true);
   const scripts = [];
   document.querySelectorAll('script').forEach((script) => scripts.push(script.textContent));
   const sources = [];
   copy.querySelectorAll('script[src]').forEach((script) => {
-    sources.push(script.getAttribute('src'));
+    const src = script.getAttribute('src');
+    sources.push(src.startsWith('blob:') ? 'blob:' : src);
     script.remove();
+  });
+  const resources = performance.getEntriesByType('resource');
+  if (resources.length >= 250) throw new Error('the resource timing buffer is full');
+  resources.forEach((entry) => {
+    const path = new URL(entry.name).pathname;
+    if (entry.initiatorType === 'fetch' && path.endsWith('.js')) sources.push('fetched ' + path);
   });
   copy.querySelectorAll('script').forEach((script) => {
     script.textContent = '';

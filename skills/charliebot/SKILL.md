@@ -157,7 +157,9 @@ A script-run spec carries `## Test Conditions`: one line per result condition wi
   lives in the server process, and the next boot takes over each loop a dead server left mid-run — records the new
   pid, keeps the lock, follows the live iteration or reads its recorded end — and marks `interrupted`, telling its
   owner, a loop it cannot take over (`rust/crates/features/improve/src/resume.rs`). Before a host reboot, record the
-  live runs; after it, report the interrupted ones and check which to resume.
+  live runs; after it, a worker, review or improve run the reboot cut continues by itself once in its own task,
+  worktree and conversation. A run already stopped when the reboot came, and a continuation the reboot cuts again,
+  still fail and report; check those reports and resume what they name.
 - For CLC run end conditions, resume, context reset, landing or review, read the charlie-code `README.md`.
 
 ### Long-running remote commands and triggers

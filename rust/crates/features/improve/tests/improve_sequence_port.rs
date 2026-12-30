@@ -1722,8 +1722,7 @@ async fn a_user_stop_of_a_held_iteration_ends_the_loop_as_stopped() -> anyhow::R
 /// A script whose iteration holds its process until a signal ends it, after its session id is on
 /// record.
 fn holding_iteration() -> String {
-  let init = json!({"type": "system", "subtype": "init", "session_id": "native-iteration"});
-  format!("printf '%s\\n' '{init}'; sleep 30")
+  holding_iteration_for(30)
 }
 
 /// Sends SIGTERM to a run's process group from outside CharlieBot, as a stray signal does.
@@ -1843,6 +1842,80 @@ async fn a_second_outside_sigterm_of_a_continued_iteration_closes_the_loop() -> 
   );
   assert_eq!(harness.final_reports().len(), 1);
   assert_eq!(child_close_facts(&harness.events(&harness.child.id)).len(), 1);
+  assert!(harness.stack.run_records(&harness.child.id)?.iter().any(|run| run.id == continuation));
+  Ok(())
+}
+
+/// A script whose iteration holds its process for `seconds` after its session id is on record.
+fn holding_iteration_for(seconds: u32) -> String {
+  let init = json!({"type": "system", "subtype": "init", "session_id": "native-iteration"});
+  format!("printf '%s\\n' '{init}'; sleep {seconds}")
+}
+
+/// Backdates a run's launch to before the pinned boot, the record a launch of the boot before the
+/// reboot leaves after the next boot.
+fn backdate_run_start(harness: &LoopHarness, run_id: &str) -> anyhow::Result<()> {
+  let path = harness.stack.store().run_metadata_path(&harness.child.id, run_id);
+  let mut record: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+  record["started_at"] = Value::String("2019-06-01T00:00:00Z".to_string());
+  std::fs::write(&path, serde_json::to_string(&record)?)?;
+  Ok(())
+}
+
+/// Sends SIGKILL to a run's process group, as the host's reboot ends every process of the boot.
+fn kill_from_outside(pid: u32) {
+  // SAFETY: a negative pid addresses the process group that the scripted run leads, and no other
+  // group.
+  unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+}
+
+/// An iteration whose process the host's reboot cut continues once in the same loop: the drain
+/// records the unseen end, the continuation runs as the iteration, and the loop stays open. The
+/// pinned boot time of the test seam stands in for the reboot; the iteration's record is
+/// backdated before it, which is how a launch of the boot before the reboot reads after the next
+/// boot. The drain's liveness verdict reads the record, so the process is killed only after the
+/// drain recorded the run's end, as the reboot's kill came before the next boot's drain.
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_iteration_a_reboot_cut_continues_once_and_the_loop_stays_open() -> anyhow::Result<()> {
+  charliebot_core::proc_identity::set_host_boot_time_override(
+    UtcDateTime::parse("2020-01-01T00:00:00Z").expect("the pinned boot parses").into_inner(),
+  );
+  let harness = LoopHarness::new(
+    &[],
+    &[],
+    vec![holding_iteration(), recovery_support::result_script("continued words")],
+  )
+  .await?;
+  let task = harness.start_loop(1);
+  let (stopped, pid) = first_iteration_with_pid(&harness).await?;
+  backdate_run_start(&harness, &stopped)?;
+  harness.stack.node_pass(&harness.child.id).await?;
+  harness.stack.wait_terminal(&harness.child.id, &stopped).await?;
+  kill_from_outside(pid);
+  let (continuation, _) = continuation_with_pid(&harness, &stopped).await?;
+  harness.finish_loop(task).await;
+
+  assert_eq!(
+    harness.stack.run_records(&harness.child.id)?.len(),
+    2,
+    "one continuation, no second iteration"
+  );
+  assert_eq!(harness.scripts.builds().len(), 2, "the continuation is the second build");
+  let reports = harness.iteration_reports();
+  assert_eq!(
+    reports.iter().map(|event| event["outcome"].as_str()).collect::<Vec<_>>(),
+    [Some("success")],
+    "the continuation's outcome is the iteration's"
+  );
+  let state =
+    command::require_loop_state(&harness.stack.cfg, &harness.manager.id, harness.state.loop_id)?;
+  assert!(
+    matches!(state.status, LoopStatus::Blocked | LoopStatus::Completed),
+    "{:?}",
+    state.status
+  );
+  assert_eq!(harness.final_reports().len(), 1);
   assert!(harness.stack.run_records(&harness.child.id)?.iter().any(|run| run.id == continuation));
   Ok(())
 }

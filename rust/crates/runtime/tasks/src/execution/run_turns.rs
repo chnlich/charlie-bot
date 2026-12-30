@@ -381,7 +381,8 @@ impl TaskExecutionAdapter {
       prompt = format!("{note}\n\n{prompt}");
     }
     if outside_stop::is_continuation(session_id, run) {
-      prompt = format!("{}\n\n{prompt}", outside_stop::CONTINUATION_NOTE);
+      let note = outside_stop::continuation_note(&self.features.store, session_id, run)?;
+      prompt = format!("{note}\n\n{prompt}");
     }
     drop(facts);
     self.persist_launch_text(session_id, run_id, &prompt)?;
@@ -524,12 +525,12 @@ impl TaskExecutionAdapter {
     self.pause_at_run_end_for_test(&run.id, RunEndPoint::AfterFinish).await;
     // Read after the finish: the finish keeps the stored pid, so a stop requested between the
     // process end and the finish is in the facts this read sees. A stop requested after the finish
-    // is recorded by `request_stop` for a SIGTERM-ended run, and `continue_outside_stop` checks it
-    // under the lock.
-    let outside_stop = self.ended_from_outside(meta, run, option, exit_code).await?;
+    // is recorded by `request_stop` for a run that may still continue, and `continue_outside_stop`
+    // checks it under the lock.
     let fresh = self.features.store.read_run_sync(&meta.id, &run.id)?.ok_or_else(|| {
       StoreError::not_found(run_records::run_not_found_in_task_text(&run.id, &meta.id))
     })?;
+    let outside_stop = self.outside_end(meta, run, option, exit_code, source, &fresh).await?;
     self.after_worker_run(meta, &fresh, &durable, outside_stop, source).await
   }
 

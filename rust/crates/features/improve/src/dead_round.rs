@@ -6,14 +6,14 @@ use charliebot_services::sequence::SequenceTree;
 use charliebot_store::aggregator::run_tool_call_count;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::run_event_scan::visit_events_from_end;
-use charliebot_store::run_records::{RUN_EVENTS_NAME, RunOutcomeKind, RunRecord};
+use charliebot_store::run_records::{self, RUN_EVENTS_NAME, RunOutcomeKind, RunRecord};
 use charliebot_tasks::execution::TaskExecutionAdapter;
 use serde_json::Value;
 
 /// Whether the failed round `run` did nothing. A user stop or a restart ends a run `interrupted`, and an outside
-/// SIGTERM is not the run's own failure, so none of those is a dead round. Neither is a continuation, which follows
-/// an outside stop (`run` is not `run_id`), nor a run that an earlier server launched (`registered` has a pid) and
-/// may have died with that server.
+/// stop — a SIGTERM or the host's reboot — is not the run's own failure, so none of those is a dead round. Neither
+/// is a continuation, which follows an outside stop (`run` is not `run_id`), nor a run that an earlier server
+/// launched (`registered` has a pid) and may have died with that server.
 pub(crate) fn is_dead_round(
   tree: &dyn SequenceTree,
   child_id: &str,
@@ -27,6 +27,7 @@ pub(crate) fn is_dead_round(
     || run.id != run_id
     || outcome != RunOutcomeKind::Failed.as_str()
     || TaskExecutionAdapter::ended_by_sigterm(run)
+    || reboot_cut(run)
   {
     return Ok(false);
   }
@@ -39,6 +40,17 @@ pub(crate) fn is_dead_round(
         .then_some(())
     })?;
   Ok(call.is_none())
+}
+
+/// Whether the run's recorded end is a host reboot's cut: an unwatched end on a run launched before the current
+/// boot.
+fn reboot_cut(run: &RunRecord) -> bool {
+  if !run_records::unwatched_end(run) {
+    return false;
+  }
+  charliebot_core::proc_identity::read_host_boot_time()
+    .map(|boot| run_records::ended_by_host_reboot(run, boot))
+    .unwrap_or(false)
 }
 
 /// What the current round's attempts have used up.

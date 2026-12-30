@@ -59,7 +59,7 @@ use crate::judgment::{
 use crate::landing;
 use crate::launch::{Launcher, Pin, register_iteration_run, render_report_section};
 pub use crate::launch::{LoopSpec, SEQUENCE_KIND, loop_owner_ref};
-use crate::outside_stop::{Followed, STOPPED_AGAIN_REASON};
+use crate::outside_stop::{Followed, stopped_again_reason};
 use crate::reentry::{Resume, UNCOUNTED_REASON, deliver_final_report};
 use crate::round::{self, Chain};
 use crate::target_check::{self, CheckEnd};
@@ -477,7 +477,7 @@ async fn run_loop(
         progress.blocked = Some((iteration, reason, String::new()));
         break;
       }
-      Some(Followed::StoppedAgain { run }) => {
+      Some(Followed::StoppedAgain { run, first, again }) => {
         // A second outside stop of the iteration ends the loop as failed, with the failure
         // reported as for any blocker.
         progress.completed_iterations = iteration;
@@ -488,7 +488,7 @@ async fn run_loop(
           iteration,
           RunOutcomeKind::Failed.as_str(),
         )?;
-        progress.blocked = Some((iteration, STOPPED_AGAIN_REASON.to_string(), summary));
+        progress.blocked = Some((iteration, stopped_again_reason(first, again), summary));
         break;
       }
     };

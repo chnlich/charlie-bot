@@ -20,9 +20,10 @@ use crate::run_support::read_stderr_tail;
 /// The most characters of error text a run record keeps.
 const RUN_ERROR_MAX_CHARS: usize = 2000;
 
-/// The opening of the error that `unwatched_end_error` writes. A reader tells by it that the text states how the run
-/// was found, not why its process ended.
-pub const UNWATCHED_END: &str = "The agent process ended while no server watched it";
+/// The opening of the error that `unwatched_end_error` writes, re-exported from the store that
+/// classifies run records by it. A reader tells by it that the text states how the run was found,
+/// not why its process ended.
+pub use charliebot_store::run_records::UNWATCHED_END;
 
 /// The error text of a worker run that ended with `process_error` and `exit_code`. The error that raised the end is
 /// the text; otherwise a non-zero exit takes the failure its events and stderr name. A clean exit records none. A

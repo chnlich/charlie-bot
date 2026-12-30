@@ -910,7 +910,18 @@ impl DispatchExecutor for TaskExecutionAdapter {
     pending_inputs: &'a [ChatEvent],
     launch_run_id: Option<&'a str>,
   ) -> BoxFuture<'a, StoreResult<Option<String>>> {
-    Box::pin(async move { self.call(session_id, pending_inputs, launch_run_id).await })
+    Box::pin(async move {
+      // The inputs stay pending for the continuation or for the dispatch that ends the cut run.
+      if launch_run_id.is_none() {
+        let runs = self.features.store.list_run_records_sync(session_id)?;
+        for run in &runs {
+          if self.owes_reboot_continuation(session_id, run, &runs)? {
+            return Ok(None);
+          }
+        }
+      }
+      self.call(session_id, pending_inputs, launch_run_id).await
+    })
   }
 
   fn run_succeeded(&self, session_id: &str, backend: Option<&str>) {

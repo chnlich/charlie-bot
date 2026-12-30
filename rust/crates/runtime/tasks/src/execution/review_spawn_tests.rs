@@ -619,7 +619,7 @@ async fn a_recovered_failed_review_starts_no_follow_up_while_a_later_run_is_queu
   drop(guard);
   fixture
     .adapter()
-    .after_worker_run_inner(&fixture.meta, &failed, "failed", false, EndSource::Recovered)
+    .after_worker_run_inner(&fixture.meta, &failed, "failed", None, EndSource::Recovered)
     .await
     .unwrap();
   assert_eq!(
@@ -1059,7 +1059,7 @@ async fn a_recovered_success_with_no_reviewer_reports_blocked_once() {
   fixture.exhaust_work_backend();
   fixture
     .adapter()
-    .after_worker_run_inner(&fixture.meta, &fixture.work, "success", false, EndSource::Recovered)
+    .after_worker_run_inner(&fixture.meta, &fixture.work, "success", None, EndSource::Recovered)
     .await
     .unwrap();
   let reports = fixture.child_reports();
@@ -1081,7 +1081,7 @@ async fn a_recovered_success_with_no_reviewer_holds_its_report_while_a_later_run
   drop(guard);
   fixture
     .adapter()
-    .after_worker_run_inner(&fixture.meta, &fixture.work, "success", false, EndSource::Recovered)
+    .after_worker_run_inner(&fixture.meta, &fixture.work, "success", None, EndSource::Recovered)
     .await
     .unwrap();
   assert!(
@@ -1101,7 +1101,7 @@ async fn a_recovered_success_with_no_reviewer_is_not_held_by_a_later_failed_run(
   fixture.register_run_finished(later, Some("failed")).await;
   fixture
     .adapter()
-    .after_worker_run_inner(&fixture.meta, &fixture.work, "success", false, EndSource::Recovered)
+    .after_worker_run_inner(&fixture.meta, &fixture.work, "success", None, EndSource::Recovered)
     .await
     .unwrap();
   let reports = fixture.child_reports();

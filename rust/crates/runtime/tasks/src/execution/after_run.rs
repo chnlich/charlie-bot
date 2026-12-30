@@ -37,7 +37,9 @@ use charliebot_store::control_events::{self};
 use charliebot_store::metadata::{
   COLD_READ_PAGE_PATH_FIELD, SessionMetadata, TaskType, UtcDateTime,
 };
-use charliebot_store::run_records::{self, RunFacts, RunKind, RunOutcomeKind, RunRecord};
+use charliebot_store::run_records::{
+  self, OutsideStop, RunFacts, RunKind, RunOutcomeKind, RunRecord,
+};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
@@ -112,14 +114,14 @@ fn covering_review(
 }
 
 impl TaskExecutionAdapter {
-  /// `outside_stop` says the run's process ended by a SIGTERM that CharlieBot did not send (see
+  /// `outside_stop` names the outside end the run's process took, when it took one (see
   /// `outside_stop`).
   pub(crate) async fn after_worker_run(
     &self,
     meta: &SessionMetadata,
     run: &RunRecord,
     durable_outcome: &str,
-    outside_stop: bool,
+    outside_stop: Option<OutsideStop>,
     source: EndSource,
   ) -> anyhow::Result<()> {
     let result =
@@ -149,7 +151,7 @@ impl TaskExecutionAdapter {
       .store
       .read_run_sync(session_id, run_id)?
       .ok_or_else(|| anyhow!(run_records::run_not_found_in_task_text(run_id, session_id)))?;
-    self.after_worker_run(&meta, &run, outcome, false, EndSource::Observed).await
+    self.after_worker_run(&meta, &run, outcome, None, EndSource::Observed).await
   }
 
   #[cfg(feature = "test-hooks")]
@@ -194,7 +196,7 @@ impl TaskExecutionAdapter {
     meta: &SessionMetadata,
     run: &RunRecord,
     durable_outcome: &str,
-    outside_stop: bool,
+    outside_stop: Option<OutsideStop>,
     source: EndSource,
   ) -> anyhow::Result<()> {
     let session_id = meta.id.as_str();
@@ -212,7 +214,7 @@ impl TaskExecutionAdapter {
       };
       // A continued run leaves the owner's end step for its continuation's end, which the owner
       // awaits.
-      if outside_stop
+      if outside_stop.is_some()
         && controller.continues_outside_stop()
         && self.continue_outside_stop(meta, run).await?
       {
@@ -225,19 +227,15 @@ impl TaskExecutionAdapter {
       return Ok(());
     }
 
-    if outside_stop {
+    if let Some(stop) = outside_stop {
       if self.continue_outside_stop(meta, run).await? {
         return Ok(());
       }
       if outside_stop::is_continuation(session_id, run) {
-        self
-          .report_failure_to_parent(
-            session_id,
-            run,
-            durable_outcome,
-            Some(outside_stop::SECOND_STOP_SUMMARY),
-          )
-          .await?;
+        let first =
+          outside_stop::continued_stop(&self.features.store, session_id, run)?.unwrap_or(stop);
+        let summary = outside_stop::second_stop_summary(first, stop);
+        self.report_failure_to_parent(session_id, run, durable_outcome, Some(&summary)).await?;
         return Ok(());
       }
     }

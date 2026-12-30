@@ -747,7 +747,7 @@ impl TaskExecutionAdapter {
         let durable = self
           .terminal_outcome(session_id, run_id)?
           .unwrap_or_else(|| RunOutcomeKind::Failed.as_str().to_string());
-        self.after_worker_run(meta, &run, &durable, false, EndSource::Recovered).await?;
+        self.after_worker_run(meta, &run, &durable, None, EndSource::Recovered).await?;
       }
       Ok::<(), anyhow::Error>(())
     }

@@ -49,7 +49,10 @@ pub use charliebot_core::run_kind::RunKind;
 
 mod finish;
 mod newest_runs;
+mod outside_stop;
 mod stop_requests;
+
+pub use outside_stop::{OutsideStop, UNWATCHED_END, ended_by_host_reboot, unwatched_end};
 
 pub use crate::layout::THREADS_DIR_NAME;
 pub const RUN_METADATA_NAME: &str = METADATA_FILE_NAME;

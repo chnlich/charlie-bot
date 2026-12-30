@@ -16,7 +16,7 @@ use charliebot_tasks::{git, prompts, spawner_prompt, worker_blocker};
 use crate::command::{self, LoopStatus};
 use crate::judgment::{first_entry, first_line, iteration_blocker, starts_with_word};
 use crate::launch::{Launcher, Pin, register_iteration_run, render_report_section};
-use crate::outside_stop::{Followed, STOPPED_AGAIN_REASON};
+use crate::outside_stop::{Followed, stopped_again_reason};
 use crate::round::{self, Chain};
 
 /// The check report of one iteration under a loop directory.
@@ -168,8 +168,8 @@ pub(crate) async fn run_check(
       judge(launcher, &pin, iteration, &run, &outcome, check_report_path(&loop_dir, iteration))
         .await?
     }
-    Some(Followed::StoppedAgain { .. }) => {
-      CheckEnd::Blocked { status: LoopStatus::Failed, reason: STOPPED_AGAIN_REASON.to_string() }
+    Some(Followed::StoppedAgain { first, again, .. }) => {
+      CheckEnd::Blocked { status: LoopStatus::Failed, reason: stopped_again_reason(first, again) }
     }
     Some(Followed::Withheld { run_id, reason }) => CheckEnd::Withheld { run_id, reason },
     Some(Followed::Exhausted { reason }) => {

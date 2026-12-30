@@ -1,30 +1,53 @@
-//! An iteration that an outside SIGTERM ends continues once, in the same loop, task, worktree and
-//! conversation. The runtime starts the continuation; the loop awaits it here and judges it as the
-//! iteration, so the iteration counts once and the loop stays open. A continuation that an outside
-//! SIGTERM ends again ends the loop.
+//! An iteration that an outside stop ends — a SIGTERM from outside CharlieBot or the host's
+//! reboot — continues once, in the same loop, task, worktree and conversation. The runtime starts
+//! the continuation; the loop awaits it here and judges it as the iteration, so the iteration
+//! counts once and the loop stays open. A continuation that an outside stop ends again ends the
+//! loop.
 
 use anyhow::Context;
+use charliebot_core::proc_identity;
 use charliebot_store::RunRecord;
-use charliebot_store::run_records::RunOutcomeKind;
+use charliebot_store::run_records::{self, OutsideStop, RunOutcomeKind};
 use charliebot_tasks::execution::TaskExecutionAdapter;
 
 use crate::launch::Launcher;
 
-/// The reason a loop ends with when an iteration's continuation was stopped from outside again.
-pub(crate) const STOPPED_AGAIN_REASON: &str = "the iteration was stopped from outside CharlieBot \
-  by SIGTERM, and its continuation was stopped the same way";
+/// The reason a loop ends with when an iteration's continuation was stopped from outside again,
+/// naming the cause of the first stop and of the second.
+pub(crate) fn stopped_again_reason(first: OutsideStop, again: OutsideStop) -> String {
+  fn cause(stop: OutsideStop) -> &'static str {
+    match stop {
+      OutsideStop::Sigterm => "stopped from outside CharlieBot by SIGTERM",
+      OutsideStop::Reboot => "cut by a host reboot",
+    }
+  }
+  format!("the iteration was {}; its continuation was {} again", cause(first), cause(again))
+}
 
 /// What an iteration's launch comes to once its outside-stop continuation, when one was started,
 /// has settled.
 pub(crate) enum Followed {
   /// The run the loop judges and its outcome: the iteration's own run, or its continuation's.
   Judged { run: RunRecord, outcome: String },
-  /// The continuation was stopped from outside again.
-  StoppedAgain { run: RunRecord },
+  /// The continuation was stopped from outside again; `first` and `again` name each stop's cause.
+  StoppedAgain { run: RunRecord, first: OutsideStop, again: OutsideStop },
   /// A launch was withheld before a process started.
   Withheld { run_id: String, reason: String },
   /// No backend member can take the iteration's next run.
   Exhausted { reason: String },
+}
+
+/// The outside end a finished run's record names: a SIGTERM exit code, or an unwatched end on a
+/// run launched before the current boot. `None` for every other record.
+fn stop_cause(run: &RunRecord) -> Option<OutsideStop> {
+  if run.exit_code.is_some_and(|code| run_records::SIGTERM_EXIT_CODES.contains(&code)) {
+    return Some(OutsideStop::Sigterm);
+  }
+  if !run_records::unwatched_end(run) {
+    return None;
+  }
+  let boot = proc_identity::read_host_boot_time().ok()?;
+  run_records::ended_by_host_reboot(run, boot).then_some(OutsideStop::Reboot)
 }
 
 /// Launches `run`, or follows it when it was launched before, and then the continuation of a run that
@@ -49,12 +72,16 @@ pub(crate) async fn settle(
   if matches!(followed, Followed::Judged { .. })
     && tree.read_run_sync(spec.child_id, &continuation_id)?.is_some()
   {
+    let first = match &followed {
+      Followed::Judged { run, .. } => stop_cause(run),
+      _ => None,
+    };
     followed = match launch(launcher, &continuation_id, None).await? {
-      Followed::Judged { run, outcome }
-        if outcome == RunOutcomeKind::Failed.as_str()
-          && TaskExecutionAdapter::ended_by_sigterm(&run) =>
-      {
-        Followed::StoppedAgain { run }
+      Followed::Judged { run, outcome } if outcome == RunOutcomeKind::Failed.as_str() => {
+        match stop_cause(&run) {
+          Some(again) => Followed::StoppedAgain { run, first: first.unwrap_or(again), again },
+          None => Followed::Judged { run, outcome },
+        }
       }
       settled => settled,
     };

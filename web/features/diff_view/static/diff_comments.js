@@ -127,7 +127,9 @@
          lines meet at their edges, so a press belongs to the line it covers. A 21 px line box draws
          the 24 px row. The number column widens by the box's own width, so a four-digit number keeps
          its whole text beside it. Side by side the width runs 4em to 5.4em; line by line it runs
-         7.5em to 8.85em with 1.7em of left padding. The code's left padding follows it in both.
+         7.5em to 8.85em with 1.5em of left padding: the two 3.5em numbers must fit beside the padding,
+         the borders and the cell's 1 px default padding, or the new number wraps under the next row.
+         The code's left padding follows the width in both.
          Diff2html gives each side of a side-by-side view its own table, so these widths reach every
          diff table and both sides stay level line by line. */
       `
@@ -138,7 +140,7 @@
       .d2h-diff-table .d2h-code-side-linenumber { width: 5.4em; }
       .d2h-diff-table .d2h-code-line { padding-left: 9.35em; padding-right: 8em;
         width: calc(100% - 17.35em); }
-      .d2h-diff-table .d2h-code-linenumber { width: 8.85em; padding-left: 1.7em; }
+      .d2h-diff-table .d2h-code-linenumber { width: 8.85em; padding-left: 1.5em; }
       .${PREFIX}-line > .d2h-code-linenumber,
       .${PREFIX}-line > .d2h-code-side-linenumber { height: 24px; }
       .${PREFIX}-add {

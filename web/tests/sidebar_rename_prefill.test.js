@@ -16,7 +16,7 @@ const {loadGroups} = require('./sidebar_groups_context_stub');
 // DOM below covers exactly what startRename touches: getElementById,
 // getBoundingClientRect, querySelector, querySelectorAll, classList, style
 // (the field's and the name's), focus, select, and the field's computed left
-// padding (px-3, 12px).
+// padding (12px from px-3, 4px for a field on a row).
 function loadModals(dom, fetchImpl) {
   const Sidebar = {};
   const context = {
@@ -24,7 +24,7 @@ function loadModals(dom, fetchImpl) {
     Chat: {registerSeparatorButton: () => {}},
     globalThis: null,
     document: dom.document,
-    getComputedStyle: () => ({paddingLeft: '12px'}),
+    getComputedStyle: (el) => ({paddingLeft: el.classList.contains('on-row') ? '4px' : '12px'}),
     console: {error: () => {}},
     setTimeout: () => 0,
     fetch: fetchImpl || (() => Promise.resolve({ok: true})),
@@ -49,10 +49,16 @@ function fakeRect(width) {
 function makeDom({rowWidth = 220, rowName = 'demo session', fullName = rowName, headerName = 'demo session',
   headerHeight = 28, withRow = true, buttons = []}) {
   const bodyClasses = new Set();
+  const inputClasses = new Set();
   const input = {
     value: '',
     style: {},
-    classList: {add() {}, remove() {}, contains: () => false},
+    classList: {
+      add() {},
+      remove() {},
+      toggle(name, on) { on ? inputClasses.add(name) : inputClasses.delete(name); },
+      contains: (name) => inputClasses.has(name),
+    },
     focus() {},
     select() {},
   };
@@ -171,18 +177,18 @@ test('a refused rename leaves the row and header on their names and shows the st
 });
 
 test('the field ends 4 px before the leftmost row button that has a box', () => {
-  // The name's box starts at 50 and its field padding is 12 px, so the field starts at 38. The first button with a
+  // The name's box starts at 50 and the row field's padding is 4 px, so the field starts at 46. The first button with a
   // box starts at 120; the zero-width button before it does not count.
   const dom = makeDom({rowWidth: 220, buttons: [{left: 0, width: 0}, {left: 150, width: 24}, {left: 120, width: 24}]});
   clickRename(dom);
-  assert.equal(dom.input.style.left, '38px');
-  assert.equal(dom.input.style.width, '78px');
+  assert.equal(dom.input.style.left, '46px');
+  assert.equal(dom.input.style.width, '70px');
 });
 
 test('a row with no button that has a box runs the field to its right edge less 4 px', () => {
   const dom = makeDom({rowWidth: 220, buttons: [{left: 0, width: 0}]});
   clickRename(dom);
-  assert.equal(dom.input.style.width, '228px');
+  assert.equal(dom.input.style.width, '220px');
 });
 
 test('the row name is hidden and the page is renaming while the field is open', () => {

@@ -6,9 +6,9 @@ let renameNameEl = null;
 let sessionActionModalState = null;
 
 // While the field is open it replaces the row's name line. The row's name text is hidden, because the field stops
-// short of a button the row keeps, and the name's text between the two would otherwise show. The row also takes the
-// page body takes the `renaming` class, which removes a pointer device's row hover buttons (sidebar-interactions.css),
-// so the field has the whole name line. The body holds the class because the list re-renders rows while it is open.
+// short of a button the row keeps, and the name's text between the two would otherwise show. The page body takes the
+// `renaming` class, which removes a pointer device's row hover buttons (sidebar-interactions.css), so the field has
+// the whole name line. The body holds the class because the list re-renders rows while the field is open.
 function hideRenameName(nameEl) {
   renameNameEl = nameEl;
   document.body.classList.add('renaming');
@@ -45,6 +45,8 @@ function startRename(e, id) {
   // below it.
   input.style.top = valueRect.top + 'px';
   input.style.height = valueRect.height + 'px';
+  // A field on a row takes its own padding and focus ring (sidebar-interactions.css); the header's field keeps both.
+  input.classList.toggle('on-row', linkUsable);
   if (linkUsable) {
     // The field's text starts at the name's left edge, so the field's own left padding is taken off its box.
     // The field ends 4 px short of the row's leftmost button that has a box (the starred star, or the touch layout's

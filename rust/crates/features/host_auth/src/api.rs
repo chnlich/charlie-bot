@@ -313,7 +313,7 @@ async fn browser_login_start(
       Ok(redirect) => redirect,
       Err(error) => unusable_link(&name, &error),
     },
-    Ok(StartAnswer::SignedIn) => match check_end_of(&features, login) {
+    Ok(StartAnswer::SignedIn) => match check_end_of(&features, &logins, login) {
       Ok(end) => already_signed_in::response(&login.name, &login.label, end.as_deref()),
       Err(error) => failure(error),
     },
@@ -327,11 +327,12 @@ async fn browser_login_start(
 /// [`rows::pending_check_end`] of `login`, from the current state and config.
 fn check_end_of(
   features: &FeatureContext,
+  logins: &[BrowserLoginConfig],
   login: &BrowserLoginConfig,
 ) -> anyhow::Result<Option<String>> {
   let state = host_auth::read_state(&host_auth::default_state_path()?)?;
   let check_hosts = load_check_hosts(features)?;
-  rows::pending_check_end(&state, login, &check_hosts, timestamps::utc_now())
+  rows::pending_check_end(&state, logins, login, &check_hosts, timestamps::utc_now())
 }
 
 /// `POST /api/host-auth/logins/{name}/input`: write the body's `value` to the login that waits for it, once. The value

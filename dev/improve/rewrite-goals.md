@@ -6,7 +6,9 @@ this file.
 
 Terms:
 
-- An improve line is a direction's long-running session. Its hourly task and its rewrite scan run in it.
+- An improve line is the session that a direction's hourly task binds: the `session_id` of `improve-<direction>.yaml`
+  in the cron task directory of the profile home (`$CHARLIEBOT_HOME/config.d/cron.d`). A rewrite scan can run under
+  another session.
 - A goal line is a child of an improve line that works on one rewrite goal.
 - A goal ends when it is met, missed or dropped.
 
@@ -15,7 +17,9 @@ Terms:
 A direction holds an open rewrite goal when its improve line has a direct child whose name starts with `Rewrite goal`
 and that is not archived. Every such child counts, whatever its origin: a goal line moved in from another line holds the
 slot too.
+The children counted are those of the improve line, whatever session runs the scan.
 Count the children across every page of the server's session tree.
+When the task file that names the improve line cannot be read, the run stops with an error that names that file.
 When the session tree cannot be read, the run stops with an error that names the failed read.
 A failed read is never a reading that the direction holds no open rewrite goal.
 When the direction holds an open rewrite goal, its improve line opens no goal line.
@@ -27,6 +31,9 @@ A rewrite scan sends no message. Its record begins with the line `Rewrite scan r
 - When the direction holds an open rewrite goal, the record names that goal line, and the scan ranks no candidate.
 - When a candidate qualifies, the record gives that candidate, with the fields that the direction's Scan part lists.
 - When no candidate qualifies, the record names the nearest candidate and the criterion it misses.
+
+A record that gives a candidate reaches the improve line, which opens the goal line: a session other than the improve
+line that receives such a record passes it to the improve line.
 
 When the production source in the direction's Metric part cannot be read, or holds no reading in the window, the scan
 stops with an error that names the source. An unreadable or empty source is never a reading of no candidate.

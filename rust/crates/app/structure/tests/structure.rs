@@ -2786,6 +2786,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::systemd::RUN_BINARY`.",
   },
   OwnerRow {
+    name: "systemctl",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::systemd::CONTROL_BINARY`.",
+  },
+  OwnerRow {
     name: "projects",
     owner: "backends/all",
     hint: "Use `charliebot_backends::drivers::claude_code::login_dirs::PROJECTS_DIR_NAME`.",

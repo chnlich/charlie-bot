@@ -12,7 +12,7 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use charliebot_core::systemd::RUN_BINARY;
+use charliebot_core::systemd::{CONTROL_BINARY, RUN_BINARY};
 use tempfile::NamedTempFile;
 use wait_timeout::ChildExt;
 
@@ -129,7 +129,7 @@ impl Sandbox {
       .replace("{memory_swap_max}", setting("MemorySwapMax"))
       .replace("{cpu_weight}", setting("CPUWeight"))
       .replace("{io_weight}", setting("IOWeight"));
-    self.stub("systemctl", &systemctl);
+    self.stub(CONTROL_BINARY, &systemctl);
     self.stub(RUN_BINARY, SYSTEMD_RUN);
   }
 

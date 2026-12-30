@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
-use charliebot_core::home::SKILLS_DIR_NAME;
+use charliebot_core::home::{MEMORY_DIR_NAME, MEMORY_ENTRIES_DIR_NAME, SKILLS_DIR_NAME};
 use charliebot_core::{config, git};
 use charliebot_tasks::prompts::PROMPTS_DIR_NAME;
 use regex::Regex;
@@ -50,7 +50,7 @@ where
   }
 
   let mut files = rule_files(repo, &before)?;
-  files.extend(memory_files(&home.join("memory"), &before)?);
+  files.extend(memory_files(&home.join(MEMORY_DIR_NAME), &before)?);
   let records = record_lines(&files).join("\n");
   let window_events: BTreeSet<&str> =
     messages.iter().filter_map(|(_, message)| event_id(message)).collect();
@@ -119,10 +119,10 @@ fn rule_files(repo: &Path, before: &str) -> anyhow::Result<Vec<(String, String)>
 /// directory has no history and is read as it is.
 fn memory_files(memory: &Path, before: &str) -> anyhow::Result<Vec<(String, String)>> {
   let files = if memory.join(git::GIT_DIR_NAME).exists() {
-    files_at(memory, "HEAD", before, &["entries"], |_| true)?
+    files_at(memory, "HEAD", before, &[MEMORY_ENTRIES_DIR_NAME], |_| true)?
   } else {
     let mut paths = Vec::new();
-    markdown_paths(&memory.join("entries"), &mut paths)?;
+    markdown_paths(&memory.join(MEMORY_ENTRIES_DIR_NAME), &mut paths)?;
     paths.sort();
     paths
       .into_iter()
@@ -134,7 +134,7 @@ fn memory_files(memory: &Path, before: &str) -> anyhow::Result<Vec<(String, Stri
       })
       .collect::<anyhow::Result<_>>()?
   };
-  Ok(files.into_iter().map(|(path, text)| (format!("memory/{path}"), text)).collect())
+  Ok(files.into_iter().map(|(path, text)| (format!("{MEMORY_DIR_NAME}/{path}"), text)).collect())
 }
 
 fn markdown_paths(dir: &Path, paths: &mut Vec<PathBuf>) -> anyhow::Result<()> {
@@ -166,7 +166,7 @@ fn record_lines(files: &[(String, String)]) -> Vec<String> {
       from = found.start() + 1;
     }
     starts.push(text.len() + 1);
-    let prefix = if path.starts_with("memory/") { 'M' } else { 'R' };
+    let prefix = if Path::new(path).starts_with(MEMORY_DIR_NAME) { 'M' } else { 'R' };
     let mut heading = false;
     for pair in starts.windows(2) {
       let paragraph = collapse(&text[pair[0].min(text.len())..(pair[1] - 1).min(text.len())]);

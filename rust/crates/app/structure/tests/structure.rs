@@ -2248,6 +2248,16 @@ const PATH_ARGUMENT_OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::home::SKILLS_DIR_NAME`.",
   },
+  OwnerRow {
+    name: "memory",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::home::MEMORY_DIR_NAME`.",
+  },
+  OwnerRow {
+    name: "entries",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::home::memory_entries_dir` or `MEMORY_ENTRIES_DIR_NAME`.",
+  },
 ];
 
 /// Plain names that only an exact literal match catches. The path matcher reads a plain word as a path segment, so a

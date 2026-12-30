@@ -45,6 +45,7 @@ mod wake_retry;
 
 pub(crate) use admission::Admission;
 pub use archived_relay::check_session_reopen;
+pub use wake_retry::{WAKE_RETRY_EVERY, WAKE_RETRY_LOG_EVERY};
 
 /// The time a user message's node is lifted to.
 fn user_input_time(event: &Value) -> StoreResult<UtcDateTime> {

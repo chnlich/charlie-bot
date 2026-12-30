@@ -13,10 +13,11 @@ use tokio::time::Instant;
 
 use super::Dispatcher;
 
-/// The pause between a failed parent-wake dispatch and the next one.
-const WAKE_RETRY_EVERY: Duration = Duration::from_secs(60);
-/// The least pause between two logged retries of one parent wake, counted from the first failure.
-const WAKE_RETRY_LOG_EVERY: Duration = Duration::from_secs(60 * 60);
+/// The pause between a failed wake and the next try, for a parent wake here and a trigger's wake in
+/// `charliebot-triggers`.
+pub const WAKE_RETRY_EVERY: Duration = Duration::from_secs(60);
+/// The least pause between two logged failures of one wake.
+pub const WAKE_RETRY_LOG_EVERY: Duration = Duration::from_secs(60 * 60);
 
 impl Dispatcher {
   /// `wake_parent` for a caller that goes on after the report is stored: a failure is logged under `wake` and

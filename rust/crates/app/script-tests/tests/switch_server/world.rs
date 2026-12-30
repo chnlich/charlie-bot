@@ -1846,6 +1846,31 @@ preflight
     fs::write(run_dir.join("metadata.json"), record.to_string()).expect("the retry's run record");
   }
 
+  /// The record of a review run: `review_of` the work run it reviews and `retry_of` the run it retries (null for
+  /// neither), with `started_at` and `ended_at` its stamps (null while unset). No outcome fact.
+  pub fn seed_review_run(
+    &self,
+    run_id: &str,
+    review_of: Option<&str>,
+    retry_of: Option<&str>,
+    started_at: Option<&str>,
+    ended_at: Option<&str>,
+  ) {
+    let run_dir = self.home.join("sessions").join(SESSION).join("data/runs").join(run_id);
+    fs::create_dir_all(&run_dir).expect("the review's run directory");
+    let record = json!({
+      "id": run_id,
+      "session_id": SESSION,
+      "kind": "review",
+      "review_of_run_id": review_of,
+      "retry_of_run_id": retry_of,
+      "backend": "claude-haiku",
+      "started_at": started_at,
+      "ended_at": ended_at,
+    });
+    fs::write(run_dir.join("metadata.json"), record.to_string()).expect("the review's run record");
+  }
+
   /// A run's exit code, stdout and stderr, with the newest switch log.
   pub fn report(&self, run: &Run) -> String {
     let mut logs: Vec<PathBuf> = fs::read_dir(&self.logs)

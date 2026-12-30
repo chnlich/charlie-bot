@@ -2680,6 +2680,291 @@ fn test_adoption_judges_a_run_that_ended_after_the_stop_by_the_refusal_its_recor
   }
 }
 
+// ---- a refused review the server followed with a new review of the same work -------------------------------------
+
+/// The recorded 2026-12-30 case's stamps: the refused review ran 16:10:30.886858–16:10:35.623777Z, and the server's
+/// new review of the same work started 16:10:42.451676Z.
+const REFUSED_REVIEW_STARTED: &str = "2026-12-30T16:10:30.886858Z";
+const REFUSED_REVIEW_ENDED: &str = "2026-12-30T16:10:35.623777Z";
+const FOLLOW_REVIEW_STARTED: &str = "2026-12-30T16:10:42.451676Z";
+/// A review of the same work that started while the refused review still ran.
+const EARLY_REVIEW_STARTED: &str = "2026-12-30T16:10:33.000000Z";
+/// The recorded refusal's error text.
+const OUT_OF_CREDITS: &str =
+  "Your workspace is out of credits. Ask your workspace owner to refill in order to continue.";
+
+/// A review run a case seeds beside the failed review.
+#[derive(Debug)]
+struct ReviewSeed {
+  /// Its run id, which a verdict names as the successor.
+  id: &'static str,
+  /// Its `review_of_run_id`: the work run it reviews.
+  review_of: Option<&'static str>,
+  /// Its `retry_of_run_id`: the run it retries.
+  retry_of: Option<&'static str>,
+  /// Its `started_at` and `ended_at` stamps (null while unset).
+  started_at: Option<&'static str>,
+  ended_at: Option<&'static str>,
+  /// The outcome its `run_finished` fact records, when the case gives it one.
+  outcome: Option<&'static str>,
+}
+
+impl ReviewSeed {
+  /// A review of `work` that started at `started` and has not ended.
+  fn started(id: &'static str, work: &'static str, started: &'static str) -> Self {
+    Self {
+      id,
+      review_of: Some(work),
+      retry_of: None,
+      started_at: Some(started),
+      ended_at: None,
+      outcome: None,
+    }
+  }
+
+  /// A review of `work` that started at `started` and ended at `ended`.
+  fn ended(
+    id: &'static str,
+    work: &'static str,
+    started: &'static str,
+    ended: &'static str,
+  ) -> Self {
+    Self { ended_at: Some(ended), ..Self::started(id, work, started) }
+  }
+
+  /// A review of `work` that never started.
+  fn unstarted(id: &'static str, work: &'static str) -> Self {
+    Self {
+      id,
+      review_of: Some(work),
+      retry_of: None,
+      started_at: None,
+      ended_at: None,
+      outcome: None,
+    }
+  }
+
+  /// A review that names `run` as its retry, started at `started`, reviewing no work run, still running.
+  fn retry(id: &'static str, run: &'static str, started: &'static str) -> Self {
+    Self {
+      id,
+      review_of: None,
+      retry_of: Some(run),
+      started_at: Some(started),
+      ended_at: None,
+      outcome: None,
+    }
+  }
+}
+
+/// A refused review's case: the failed review's error, work run, start and end, the review runs the session holds
+/// beside it, and the `own-failure` kind and successor that account for it.
+#[derive(Debug)]
+struct ReviewRefusalCase {
+  /// The failed review's stored `error` text; none states no refusal.
+  error: Option<&'static str>,
+  /// The failed review's `review_of_run_id`: the work run it reviews (null when it names none).
+  review_of: Option<&'static str>,
+  /// The failed review's `started_at` and `ended_at` stamps.
+  started_at: &'static str,
+  ended_at: &'static str,
+  /// The review runs seeded beside the failed one.
+  reviews: Vec<ReviewSeed>,
+  /// The `own-failure` kind and successor that account for the failed review.
+  verdict: Option<(&'static str, &'static str)>,
+}
+
+static REVIEW_REFUSAL_CASES: LazyLock<Vec<ReviewRefusalCase>> = LazyLock::new(|| {
+  vec![
+    // The recorded 2026-12-30 case: the provider refused the review on a spent workspace, and the server started a
+    // new review of the same work on another login before the readback judged.
+    ReviewRefusalCase {
+      error: Some(OUT_OF_CREDITS),
+      review_of: Some("run-work"),
+      started_at: REFUSED_REVIEW_STARTED,
+      ended_at: REFUSED_REVIEW_ENDED,
+      reviews: vec![ReviewSeed::started("run-follow", "run-work", FOLLOW_REVIEW_STARTED)],
+      verdict: Some(("quota", "run-follow")),
+    },
+    // A refused review that nothing followed stays unaccounted.
+    ReviewRefusalCase {
+      error: Some(OUT_OF_CREDITS),
+      review_of: Some("run-work"),
+      started_at: REFUSED_REVIEW_STARTED,
+      ended_at: REFUSED_REVIEW_ENDED,
+      reviews: vec![],
+      verdict: None,
+    },
+    // A review of the same work that started before the refused review ended is no successor.
+    ReviewRefusalCase {
+      error: Some(OUT_OF_CREDITS),
+      review_of: Some("run-work"),
+      started_at: REFUSED_REVIEW_STARTED,
+      ended_at: REFUSED_REVIEW_ENDED,
+      reviews: vec![ReviewSeed::started("run-early", "run-work", EARLY_REVIEW_STARTED)],
+      verdict: None,
+    },
+    // A review of another work run is no successor.
+    ReviewRefusalCase {
+      error: Some(OUT_OF_CREDITS),
+      review_of: Some("run-work"),
+      started_at: REFUSED_REVIEW_STARTED,
+      ended_at: REFUSED_REVIEW_ENDED,
+      reviews: vec![ReviewSeed::started("run-other", "run-other-work", FOLLOW_REVIEW_STARTED)],
+      verdict: None,
+    },
+    // A review of the same work that never started is no successor.
+    ReviewRefusalCase {
+      error: Some(OUT_OF_CREDITS),
+      review_of: Some("run-work"),
+      started_at: REFUSED_REVIEW_STARTED,
+      ended_at: REFUSED_REVIEW_ENDED,
+      reviews: vec![ReviewSeed::unstarted("run-queued", "run-work")],
+      verdict: None,
+    },
+    // A connection error states no refusal, so the later review accounts for nothing.
+    ReviewRefusalCase {
+      error: Some("APIConnectionError: Connection error."),
+      review_of: Some("run-work"),
+      started_at: REFUSED_REVIEW_STARTED,
+      ended_at: REFUSED_REVIEW_ENDED,
+      reviews: vec![ReviewSeed::started("run-follow", "run-work", FOLLOW_REVIEW_STARTED)],
+      verdict: None,
+    },
+    // A failure that records no error states no refusal either.
+    ReviewRefusalCase {
+      error: None,
+      review_of: Some("run-work"),
+      started_at: REFUSED_REVIEW_STARTED,
+      ended_at: REFUSED_REVIEW_ENDED,
+      reviews: vec![ReviewSeed::started("run-follow", "run-work", FOLLOW_REVIEW_STARTED)],
+      verdict: None,
+    },
+    // A review that names the failed run as its retry counts as it did before; it reviews no work run, so only the
+    // retry rule can account for it.
+    ReviewRefusalCase {
+      error: Some(OUT_OF_CREDITS),
+      review_of: Some("run-work"),
+      started_at: REFUSED_REVIEW_STARTED,
+      ended_at: REFUSED_REVIEW_ENDED,
+      reviews: vec![ReviewSeed::retry("run-retry", "run-ended", FOLLOW_REVIEW_STARTED)],
+      verdict: Some(("quota", "run-retry")),
+    },
+    // A review that started as the refused review ended is at the window's edge and counts.
+    ReviewRefusalCase {
+      error: Some(OUT_OF_CREDITS),
+      review_of: Some("run-work"),
+      started_at: REFUSED_REVIEW_STARTED,
+      ended_at: REFUSED_REVIEW_ENDED,
+      reviews: vec![ReviewSeed::started("run-edge", "run-work", REFUSED_REVIEW_ENDED)],
+      verdict: Some(("quota", "run-edge")),
+    },
+    // Of several reviews that qualify, the one that started first is the successor, whatever its own outcome.
+    ReviewRefusalCase {
+      error: Some(OUT_OF_CREDITS),
+      review_of: Some("run-work"),
+      started_at: REFUSED_REVIEW_STARTED,
+      ended_at: REFUSED_REVIEW_ENDED,
+      reviews: vec![
+        ReviewSeed::started("run-later", "run-work", "2026-12-30T16:10:50.000000Z"),
+        ReviewSeed {
+          outcome: Some("failed"),
+          ..ReviewSeed::ended(
+            "run-first",
+            "run-work",
+            FOLLOW_REVIEW_STARTED,
+            "2026-12-30T16:11:00.000000Z",
+          )
+        },
+      ],
+      verdict: Some(("quota", "run-first")),
+    },
+    // A refused review that names no work run has no review successor.
+    ReviewRefusalCase {
+      error: Some(OUT_OF_CREDITS),
+      review_of: None,
+      started_at: REFUSED_REVIEW_STARTED,
+      ended_at: REFUSED_REVIEW_ENDED,
+      reviews: vec![ReviewSeed::started("run-follow", "run-work", FOLLOW_REVIEW_STARTED)],
+      verdict: None,
+    },
+  ]
+});
+
+/// Seeds `run-ended` as the failed review of `case`, with its error text, failed outcome and the review runs it lists.
+fn seed_review_refusal_case(world: &World, case: &ReviewRefusalCase) {
+  world.seed_review_run(
+    "run-ended",
+    case.review_of,
+    None,
+    Some(case.started_at),
+    Some(case.ended_at),
+  );
+  world.set_run_error("run-ended", "review", case.error);
+  world.record_outcome("run-ended", "failed");
+  for review in &case.reviews {
+    world.seed_review_run(
+      review.id,
+      review.review_of,
+      review.retry_of,
+      review.started_at,
+      review.ended_at,
+    );
+    if let Some(outcome) = review.outcome {
+      world.record_outcome(review.id, outcome);
+    }
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_prior_switch_judges_a_refused_review_by_the_review_that_followed_it() {
+  for case in REVIEW_REFUSAL_CASES.iter() {
+    let world = World::new();
+    seed_review_refusal_case(&world, case);
+    world.seed_prior_switch(&[], &["run-ended"]);
+    world.seed_new_server_log(&[]);
+    let running = format!("rust {}", world.old_sha);
+
+    let run = world.stubbed_preflight(&running, "rust", &world.rust_sha);
+
+    let (code, verdict) = match case.verdict {
+      Some((kind, successor)) => (
+        0,
+        format!(
+          "check A: run run-ended ended on its own failure, failure kind {kind}, successor run {successor}"
+        ),
+      ),
+      None => (1, "unaccounted: run-ended;".to_string()),
+    };
+    assert_eq!(run.code, code, "{case:?}: {}", world.report(&run));
+    assert!(run.stdout.contains(&verdict), "{case:?}: {}", world.report(&run));
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_adoption_judges_a_refused_review_by_the_review_that_followed_it() {
+  for case in REVIEW_REFUSAL_CASES.iter() {
+    let mut world = World::new();
+    world.seed_live_run("run-ended", Some("claude-opus"));
+    let runs_file = world.scanned_runs_file();
+    world.live[0].kill().expect("kill the run's process");
+    world.live[0].wait().expect("reap the run's process");
+    world.seed_switch_stop("2026-11-26 17:27:00.000");
+    seed_review_refusal_case(&world, case);
+
+    let run = world.adopted(&runs_file, "");
+
+    assert_eq!(run.code, 0, "{case:?}: {}", run.describe());
+    let verdict = match case.verdict {
+      Some((kind, successor)) => format!("failure kind {kind}, successor run {successor}"),
+      None => "readback: run run-ended died during the switch: outcome failed".to_string(),
+    };
+    assert!(run.stdout.contains(&verdict), "{case:?}: {}", run.describe());
+  }
+}
+
 // ---- the readback's wait for the outcome of a run that ended during the switch ------------------------------------
 
 /// Seeds a worker run, scans it while its process still runs, and kills the process, so the run ended with no outcome

@@ -584,8 +584,9 @@ wait_ready() {
 }
 
 # own_failure SESSION RUN: `KIND SUCCESSOR` when the run ended failed on its provider's refusal and its session
-# continued in a retry, or when it is a conditions check, which has no retry (SUCCESSOR `none`), as `home-helper
-# own-failure` states the rule; empty for any other run. The readback and check A both call it, so the two apply one rule.
+# continued in a retry — or, for a refused review, in the session's later review of the same work — or when it is a
+# conditions check, which has no retry (SUCCESSOR `none`), as `home-helper own-failure` states the rule; empty for any
+# other run. The readback and check A both call it, so the two apply one rule.
 own_failure() {
   home_helper own-failure "$1" "$2"
 }

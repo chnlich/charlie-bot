@@ -1,6 +1,7 @@
 //! `home-helper`: the profile-home reads of the switch — the port, the access key's file, one run's process liveness,
-//! the outcome a run recorded, the quota end that accounts for a run which failed over, the end recorded before the
-//! old server stopped, and the interruption after that stop whose session a later run carried on.
+//! the outcome a run recorded, the refusal that accounts for a run which failed over or was followed by a new review,
+//! the end recorded before the old server stopped, and the interruption after that stop whose session a later run
+//! carried on.
 //! The live-run scan lives in `scan.rs`. The reads share the same session layout.
 
 use std::ffi::OsString;
@@ -25,7 +26,8 @@ use charliebot_store::chat_events::{self, LineRule, LogReadError};
 use charliebot_store::layout;
 use charliebot_store::run_logs::{self, RUN_EVENTS_NAME};
 use charliebot_store::run_records::{
-  ENDED_AT_FIELD, RETRY_OF_RUN_ID_FIELD, RunOutcomeKind, STARTED_AT_FIELD, read_run_metadata,
+  ENDED_AT_FIELD, RETRY_OF_RUN_ID_FIELD, REVIEW_OF_RUN_ID_FIELD, RunOutcomeKind, STARTED_AT_FIELD,
+  read_run_metadata,
 };
 use charliebot_tasks::UNWATCHED_END;
 use serde_json::{Map, Value};
@@ -184,10 +186,12 @@ fn run_facts(session: &Path, run_id: &str) -> Result<RunFacts, CliExit> {
 ///
 /// The readback and check A of the switch both apply this rule to a run that ended during the switch. It reads only the
 /// run's recorded facts. The outcome must be `failed`. [`refusal_kind`] names the refusal. The successor is the one run
-/// of the session that names the run as its retry and has started. A conditions check is never retried: its end completes
-/// its task or starts another check that does not name it as a retry, so its successor is `none`. Any other run with no successor, and any run with no refusal, is
-/// empty, and the switch counts it as died. A run with no record of its own has no recorded failure either, so it is
-/// empty too.
+/// of the session that names the run as its retry and has started — or, for a refused review, the session's earliest
+/// review of the same work run that started at or after the failed review's recorded end, whose own outcome does not
+/// matter ([`followed_review`]). A conditions check is never retried: its end completes its task or starts another
+/// check that does not name it as a retry, so its successor is `none`. Any other run with no successor, and any run
+/// with no refusal, is empty, and the switch counts it as died. A run with no record of its own has no recorded
+/// failure either, so it is empty too.
 fn own_failure(args: &[OsString]) -> Result<(), CliExit> {
   let [home, session_id, run_id] = exact::<3>(args)?;
   let session = config::sessions_dir_in(Path::new(&home)).join(&session_id);
@@ -211,10 +215,19 @@ fn accounted_failure(
   let Some(kind) = refusal_kind(session, run_id, &record)? else {
     return Ok(None);
   };
-  if record.get("kind").and_then(Value::as_str) == Some(RunKind::ConditionsCheck.as_str()) {
+  let run_kind = record.get("kind").and_then(Value::as_str);
+  if run_kind == Some(RunKind::ConditionsCheck.as_str()) {
     return Ok(Some((kind, "none".to_string())));
   }
-  Ok(successor_run(session, run_id)?.map(|(successor, _)| (kind, successor)))
+  if let Some((successor, _)) = successor_run(session, run_id)? {
+    return Ok(Some((kind, successor)));
+  }
+  if run_kind == Some(RunKind::Review.as_str())
+    && let Some(successor) = followed_review(session, run_id, &record)?
+  {
+    return Ok(Some((kind, successor)));
+  }
+  Ok(None)
 }
 
 /// The refusal that ended a failed run: the class that the server's classifier gives the run record's `error`, else
@@ -395,7 +408,8 @@ fn quota_rejected(session: &Path, run_id: &str) -> Result<bool, CliExit> {
 
 /// The one run of the session that names `run_id` as its retry and has started, with its `started_at` stamp. Two or
 /// more such runs name no successor: the switch cannot tell which of them carries the work on, so the run counts as
-/// died.
+/// died. This is the retry leg of the successor rule; a refused review's successor can also be the session's later
+/// review of the same work run, which [`followed_review`] finds.
 fn successor_run(session: &Path, run_id: &str) -> Result<Option<(String, String)>, CliExit> {
   let mut successors = Vec::new();
   for entry in fs::read_dir(layout::runs_dir(session)).map_err(failed)? {
@@ -419,6 +433,53 @@ fn successor_run(session: &Path, run_id: &str) -> Result<Option<(String, String)
     [only] => Some(only.clone()),
     _ => None,
   })
+}
+
+/// The successor a refused review's rule accepts beside a retry: the earliest-started review run of the session that
+/// reviews the same work run and started at or after the failed review's recorded end. The followed review's own
+/// outcome does not matter. `None` when the failed review names no work run or recorded no end, or when no review
+/// started in that window.
+fn followed_review(
+  session: &Path,
+  run_id: &str,
+  record: &Value,
+) -> Result<Option<String>, CliExit> {
+  let Some(review_of) = record.get(REVIEW_OF_RUN_ID_FIELD).and_then(Value::as_str) else {
+    return Ok(None);
+  };
+  let Some(ended_at) = record.get(ENDED_AT_FIELD).and_then(Value::as_str) else {
+    return Ok(None);
+  };
+  let ended = UtcDateTime::parse(ended_at)
+    .map_err(|error| failed(format!("ended_at {ended_at} of run {run_id}: {error}")))?;
+  let mut successors = Vec::new();
+  for entry in fs::read_dir(layout::runs_dir(session)).map_err(failed)? {
+    let entry = entry.map_err(failed)?;
+    let name = entry.file_name().to_string_lossy().into_owned();
+    if name == run_id {
+      continue;
+    }
+    let metadata_path = layout::run_metadata_path(&entry.path());
+    if !metadata_path.is_file() {
+      continue;
+    }
+    let metadata = read_run_metadata(&metadata_path)
+      .map_err(|error| failed(metadata_read_failure(&metadata_path, error)))?;
+    if metadata.get("kind").and_then(Value::as_str) != Some(RunKind::Review.as_str())
+      || metadata.get(REVIEW_OF_RUN_ID_FIELD).and_then(Value::as_str) != Some(review_of)
+    {
+      continue;
+    }
+    let Some(started_at) = metadata.get(STARTED_AT_FIELD).and_then(Value::as_str) else {
+      continue;
+    };
+    let started = UtcDateTime::parse(started_at)
+      .map_err(|error| failed(format!("started_at {started_at} of run {name}: {error}")))?;
+    if started >= ended {
+      successors.push((started, name));
+    }
+  }
+  Ok(successors.into_iter().min().map(|(_, name)| name))
 }
 
 /// The complete live lines after `consumed`, with `consumed` advanced past them. A line still being written has no

@@ -307,6 +307,24 @@ test("an artifact page's sent answers are read with GET, and other methods are r
   assert.equal(guard.refused, 4);
 });
 
+test("a draft card's read is a GET, and its send and withdraw routes and every POST are refused", async () => {
+  const read = `${ORIGIN}/api/sessions/${SESSION}/drafts/0f8b2c4e-1a3d-4e5f-9a7b-6c5d4e3f2a1b`;
+  const { guard, answered } = await answerAll([
+    paused('GET', read),
+    paused('GET', `${read}/send`),
+    paused('GET', `${read}/withdraw`),
+    paused('GET', `${ORIGIN}/api/sessions/${SESSION}/drafts/asked-by`),
+    paused('POST', read),
+    paused('POST', `${read}/send`),
+    paused('POST', `${read}/withdraw`),
+  ]);
+  assert.deepEqual(answered.map((call) => call.method), [
+    'Fetch.continueRequest',
+    ...Array(6).fill('Fetch.failRequest'),
+  ]);
+  assert.equal(guard.refused, 6);
+});
+
 test('the query string does not change whether a path matches the table', async () => {
   const { guard, answered } = await answerAll([
     paused('GET', `${ORIGIN}/api/sessions/${SESSION}/events?before=3`),

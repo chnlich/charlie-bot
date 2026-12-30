@@ -1,6 +1,6 @@
-//! The `HOW:` line of an item's cold read (`prompts/cold_read.md`, question 8): whether the linked page of a decision
-//! that puts a change into use says how that change works. The item rounds read it from the stored answer, so it needs
-//! no field of its own.
+//! The `HOW:` line of an item's cold read (`prompts/cold_read.md`, question 8): whether the linked
+//! page of a decision with an option that puts a change into use says how that change works. The
+//! item rounds read it from the stored answer, so it needs no field of its own.
 
 use charliebot_tasks::cold_read_answer;
 

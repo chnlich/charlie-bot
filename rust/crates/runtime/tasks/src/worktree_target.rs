@@ -10,6 +10,7 @@
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::Context;
 use charliebot_core::event_types;
@@ -78,7 +79,7 @@ fn move_rust_target_aside(worktree: &Path) -> anyhow::Result<Vec<PathBuf>> {
 #[cfg(test)]
 type Pause = (PathBuf, std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
 #[cfg(test)]
-static PAUSE: std::sync::Mutex<Option<Pause>> = std::sync::Mutex::new(None);
+static PAUSE: Mutex<Option<Pause>> = Mutex::new(None);
 
 /// Holds the deletion of the paused worktree's directories, for a test.
 #[cfg(test)]
@@ -96,7 +97,7 @@ fn pause_deletion(moved: &[PathBuf]) {
 /// Delete the directories that [`move_rust_target_aside`] returned. One deletion runs at a time, so two ends of one
 /// worktree's runs do not delete the same directory together.
 fn delete_moved(moved: &[PathBuf]) -> anyhow::Result<()> {
-  static DELETING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+  static DELETING: Mutex<()> = Mutex::new(());
   let _deleting = DELETING.lock().expect("build directory deletion mutex is not poisoned");
   #[cfg(test)]
   pause_deletion(moved);

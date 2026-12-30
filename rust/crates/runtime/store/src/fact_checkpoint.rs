@@ -29,6 +29,7 @@ use std::sync::Arc;
 use charliebot_core::fsutil;
 use charliebot_core::fsutil::FileBytes;
 use charliebot_core::text_repr::{self, JsonStyle};
+use imbl::HashMap;
 use serde_json::{Map, Value, json};
 
 use crate::StoreResult;
@@ -458,19 +459,19 @@ fn task_facts_from_value(value: &Value) -> Option<TaskCheckpointFacts> {
     .as_object()?
     .iter()
     .map(|(run_id, outcome)| outcome.as_str().map(|outcome| (run_id.clone(), outcome.to_string())))
-    .collect::<Option<imbl::HashMap<_, _>>>()?;
+    .collect::<Option<HashMap<_, _>>>()?;
   let run_finish_positions = field("run_finish_positions")?
     .as_object()?
     .iter()
     .map(|(run_id, position)| usize_of(position).map(|position| (run_id.clone(), position)))
-    .collect::<Option<imbl::HashMap<_, _>>>()?;
+    .collect::<Option<HashMap<_, _>>>()?;
   let first_close_by_request = field("first_close_by_request")?
     .as_object()?
     .iter()
     .map(|(request_id, event)| {
       event.as_object().map(|_| (request_id.clone(), Arc::new(ChatEvent::from_value(event))))
     })
-    .collect::<Option<imbl::HashMap<_, _>>>()?;
+    .collect::<Option<HashMap<_, _>>>()?;
   let delivered_reports = field("delivered_reports")?
     .as_array()?
     .iter()
@@ -583,7 +584,7 @@ fn run_facts_from_value(value: &Value) -> Option<RunFacts> {
       };
       Some((run_id.clone(), outcome))
     })
-    .collect::<Option<imbl::HashMap<_, _>>>()?;
+    .collect::<Option<HashMap<_, _>>>()?;
   let stop_requests = object
     .get("stop_requests")?
     .as_object()?
@@ -600,7 +601,7 @@ fn run_facts_from_value(value: &Value) -> Option<RunFacts> {
         .collect::<Option<HashSet<_>>>()?;
       Some((run_id.clone(), ids))
     })
-    .collect::<Option<imbl::HashMap<_, _>>>()?;
+    .collect::<Option<HashMap<_, _>>>()?;
   Some(RunFacts {
     outcomes,
     stop_requests,

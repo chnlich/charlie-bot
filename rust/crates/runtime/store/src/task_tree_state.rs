@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use charliebot_core::fsutil::FileBytes;
 use charliebot_core::text_repr::sha256_hex;
+use imbl::Vector;
 use memchr::memmem::Finder;
 
 use crate::compact::{CompactValue, ParseKeys};
@@ -33,7 +34,7 @@ pub struct TaskFacts {
   pub run_outcome_string_none_ids: imbl::HashSet<String>,
   pub run_finish_positions: imbl::HashMap<String, usize>,
   pub confirmed_input_ids: imbl::HashSet<String>,
-  pub input_candidates: imbl::Vector<SharedChatEvent>,
+  pub input_candidates: Vector<SharedChatEvent>,
   pub imported_pending_ids: HashSet<String>,
   pub boundary_index: Option<usize>,
   pub boundary_open: bool,
@@ -87,7 +88,7 @@ impl TaskFacts {
 #[derive(Clone, Debug, Default)]
 pub struct EventIdIndex {
   pub(crate) by_hash: imbl::HashMap<u64, EventIdBucket>,
-  ordered: imbl::Vector<SharedChatEvent>,
+  ordered: Vector<SharedChatEvent>,
   /// The checkpoint's covered events, unparsed until a reader asks for them by reference.
   prefix: Option<Arc<PrefixIndex>>,
   /// The prefix's events, parsed on the first reference-based read.
@@ -245,7 +246,7 @@ impl EventIdIndex {
   pub(crate) fn from_prefix(index: Arc<PrefixIndex>) -> Self {
     Self {
       by_hash: imbl::HashMap::new(),
-      ordered: imbl::Vector::new(),
+      ordered: Vector::new(),
       prefix: Some(index),
       materialized: OnceLock::new(),
     }

@@ -8,7 +8,7 @@ use std::process::{Command, Stdio, exit};
 
 use anyhow::{Context as _, Result};
 use charliebot_cli_common::exit::CliExit;
-use charliebot_core::git::{GIT_PROGRAM, heads_ref, worktree_remove_forced_args};
+use charliebot_core::git::{GIT_PROGRAM, heads_ref, ref_exists_args, worktree_remove_forced_args};
 use charliebot_core::repo_worktree_lock::{self, SetAside};
 
 use super::common::exact;
@@ -62,8 +62,8 @@ fn remove_worktree_and_branch(repo: &str, worktree: &str, branch: &str) -> Resul
 
 fn branch_exists(repo: &str, branch: &str) -> Result<bool> {
   let status = Command::new(GIT_PROGRAM)
-    .args(["-C", repo, "show-ref", "--verify", "--quiet"])
-    .arg(heads_ref(branch))
+    .args(["-C", repo])
+    .args(ref_exists_args(&heads_ref(branch)))
     .status()
     .context("run git show-ref")?;
   Ok(status.success())

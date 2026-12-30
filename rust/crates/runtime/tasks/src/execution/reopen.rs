@@ -8,7 +8,7 @@ use crate::land::{names_landed_commit, read_landing_record};
 use anyhow::{Context, anyhow, bail};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
-use charliebot_core::git::{ancestry_args, heads_ref};
+use charliebot_core::git::ancestry_args;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{SessionMetadata, TaskType};
@@ -120,7 +120,7 @@ impl TaskExecutionAdapter {
     repo_path: &Path,
     branch: &str,
   ) -> anyhow::Result<bool> {
-    if !branch_exists(repo_path, branch).await? {
+    if !git::local_branch_exists(repo_path, branch).await? {
       return Ok(false);
     }
     let Some(record) = read_landing_record(&self.features.store.session_dir(&meta.id))? else {
@@ -180,30 +180,6 @@ async fn is_ancestor_or_same(
     1 => Ok(false),
     code => bail!(
       "git merge-base --is-ancestor {ancestor} {descendant} exited {code} in {}: {}",
-      repo_path.display(),
-      git::trimmed(&proc.stderr)
-    ),
-  }
-}
-
-/// Whether the local branch *branch* exists. Git exits 1 for a missing ref, and any other failure is an error, so a git
-/// failure never reads as a deleted branch.
-pub(super) async fn branch_exists(repo_path: &Path, branch: &str) -> anyhow::Result<bool> {
-  let reference = heads_ref(branch);
-  let proc = git::git_proc_bytes(
-    repo_path,
-    &["rev-parse", "--verify", "--quiet", reference.as_str()],
-    git::SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
-  )
-  .await
-  .map_err(|error| {
-    anyhow!("git rev-parse {reference} failed in {}: {}", repo_path.display(), error.text())
-  })?;
-  match proc.returncode {
-    0 => Ok(true),
-    1 => Ok(false),
-    code => bail!(
-      "git rev-parse {reference} exited {code} in {}: {}",
       repo_path.display(),
       git::trimmed(&proc.stderr)
     ),

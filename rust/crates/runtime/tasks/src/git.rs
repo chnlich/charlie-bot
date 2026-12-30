@@ -16,8 +16,9 @@ use anyhow::Context as _;
 
 use charliebot_core::git::{GIT_DIR_NAME, REMOTE_NAME, heads_ref, remote_ref, strip_remote_ref};
 use charliebot_core::git::{
-  ancestry_args, object_exists_args, worktree_add_detached_args, worktree_add_existing_branch_args,
-  worktree_add_new_branch_args, worktree_prune_args, worktree_remove_forced_args,
+  ancestry_args, object_exists_args, ref_exists_args, worktree_add_detached_args,
+  worktree_add_existing_branch_args, worktree_add_new_branch_args, worktree_prune_args,
+  worktree_remove_forced_args,
 };
 use charliebot_core::paths;
 use charliebot_core::repo_worktree_lock::{self, RepoWorktreeLock, SetAside};
@@ -41,6 +42,7 @@ mod checkout;
 pub(crate) use checkout::git_add_detached_releasing;
 mod worktree_add;
 pub use checkout::checkout_is_unfinished;
+pub(crate) use worktree_add::local_branch_exists;
 pub use worktree_add::{
   git_add_detached_worktree, git_add_worktree, git_attach_worktree, git_create_worktree,
   git_remove_detached_worktree, git_worktree_unchanged,

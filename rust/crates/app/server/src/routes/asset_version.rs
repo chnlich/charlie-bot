@@ -11,8 +11,13 @@ pub(super) const ASSET_VERSION_HEADER: HeaderName = HeaderName::from_static("x-a
 pub(super) fn stamp_asset_version(response: &mut Response, templating: &Templating) {
   let version =
     templating.static_asset_version().expect("the static asset version reads the served trees");
+  set_asset_version(response, &version);
+}
+
+/// Names `version` as the static asset version of an answer's file.
+pub(super) fn set_asset_version(response: &mut Response, version: &str) {
   response.headers_mut().insert(
     ASSET_VERSION_HEADER,
-    HeaderValue::from_str(&version).expect("a static asset version is a header value"),
+    HeaderValue::from_str(version).expect("a static asset version is a header value"),
   );
 }

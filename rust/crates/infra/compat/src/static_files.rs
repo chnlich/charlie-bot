@@ -121,6 +121,11 @@ impl StaticDirectory {
   pub fn bundled(path: PathBuf) -> StaticDirectory {
     StaticDirectory { path, etag: EtagSource::Bytes, checked: AtomicBool::new(false) }
   }
+
+  /// The served directory as the caller named it.
+  pub fn path(&self) -> &Path {
+    &self.path
+  }
 }
 
 /// Serve `route_path` (the decoded path below the directory, starting with `/`).
@@ -166,6 +171,79 @@ pub fn serve(
   file_response(&full_path, &metadata, mime_types, served.etag, method, headers)
 }
 
+/// One file's bytes held in memory, with the content tag a bundled directory gives those bytes.
+#[derive(Clone)]
+pub struct HeldFile {
+  pub bytes: Bytes,
+  etag: String,
+}
+
+impl HeldFile {
+  pub fn new(bytes: Bytes) -> HeldFile {
+    let etag = format!("\"{:x}\"", Md5::digest(&bytes));
+    HeldFile { bytes, etag }
+  }
+}
+
+/// Serve a file held in memory under `name`, with its `.br` sibling when there is one, as [`serve`] serves a bundled
+/// file: the same type, tag, `304`, `HEAD` and brotli answers. It names no modification time and takes no `Range`.
+pub fn serve_held(
+  name: &Path,
+  plain: &HeldFile,
+  brotli: Option<&HeldFile>,
+  mime_types: &MimeTypes,
+  method: &Method,
+  headers: &HeaderMap,
+) -> Response {
+  let coded = brotli.filter(|_| accepts_brotli(headers) && !headers.contains_key(header::RANGE));
+  let (file, name) = match coded {
+    Some(file) => (file, brotli_sibling(name)),
+    None => (plain, name.to_path_buf()),
+  };
+  let guessed = mime_types.guess_type(&paths::display(&name)).unwrap_or(TEXT_PLAIN);
+  let file_headers = FileHeaders {
+    content_type: mimetypes::with_utf8_charset(guessed),
+    size: file.bytes.len() as u64,
+    last_modified: None,
+    etag: file.etag.clone(),
+    content_encoding: coded.map(|_| "br"),
+    vary_accept_encoding: brotli.is_some(),
+  };
+  if is_not_modified(&file_headers, headers) {
+    return not_modified(&file_headers);
+  }
+  let body =
+    if method == Method::HEAD { Body::empty() } else { streamed_body(file.bytes.clone(), true) };
+  let mut response = file_headers
+    .apply(Response::builder().status(StatusCode::OK))
+    .body(body)
+    .expect("a file response builds");
+  file_headers.apply_vary(&mut response);
+  response
+}
+
+fn not_modified(file_headers: &FileHeaders) -> Response {
+  let mut response = Response::builder()
+    .status(StatusCode::NOT_MODIFIED)
+    .header(header::ETAG, &file_headers.etag)
+    .body(Body::empty())
+    .expect("a 304 response builds");
+  file_headers.apply_vary(&mut response);
+  response
+}
+
+fn accepts_brotli(headers: &HeaderMap) -> bool {
+  header_text(headers, &header::ACCEPT_ENCODING)
+    .split(',')
+    .any(|name| name.trim().split(';').next().is_some_and(|name| name.trim() == "br"))
+}
+
+fn brotli_sibling(path: &Path) -> PathBuf {
+  let mut brotli = path.as_os_str().to_os_string();
+  brotli.push(".br");
+  PathBuf::from(brotli)
+}
+
 /// The 500 a mount answers while its directory is missing or not a directory.
 fn directory_failure(directory: &Path) -> Option<Response> {
   match std::fs::metadata(directory) {
@@ -188,7 +266,8 @@ fn directory_failure(directory: &Path) -> Option<Response> {
 struct FileHeaders {
   content_type: String,
   size: u64,
-  last_modified: String,
+  /// `None` for a file held in memory, which has no file time.
+  last_modified: Option<String>,
   etag: String,
   /// The transport encoding the body carries, `Some` for a precompressed form.
   content_encoding: Option<&'static str>,
@@ -213,7 +292,7 @@ impl FileHeaders {
     Ok(FileHeaders {
       content_type,
       size: metadata.size(),
-      last_modified: timefmt::http_date(mtime.floor() as i64),
+      last_modified: Some(timefmt::http_date(mtime.floor() as i64)),
       etag,
       content_encoding,
       vary_accept_encoding: false,
@@ -221,12 +300,14 @@ impl FileHeaders {
   }
 
   fn apply(&self, builder: Builder) -> Builder {
-    let builder = builder
+    let mut builder = builder
       .header(header::CONTENT_TYPE, &self.content_type)
-      .header(header::ACCEPT_RANGES, "bytes")
       .header(header::CONTENT_LENGTH, self.size)
-      .header(header::LAST_MODIFIED, &self.last_modified)
       .header(header::ETAG, &self.etag);
+    if let Some(last_modified) = &self.last_modified {
+      builder =
+        builder.header(header::ACCEPT_RANGES, "bytes").header(header::LAST_MODIFIED, last_modified);
+    }
     if let Some(encoding) = self.content_encoding {
       builder.header(header::CONTENT_ENCODING, encoding)
     } else {
@@ -250,16 +331,10 @@ fn precompressed(
   metadata: &Metadata,
   headers: &HeaderMap,
 ) -> (PathBuf, Metadata, Option<&'static str>, bool) {
-  let accepts = header_text(headers, &header::ACCEPT_ENCODING);
-  if !accepts
-    .split(',')
-    .any(|name| name.trim().split(';').next().is_some_and(|name| name.trim() == "br"))
-  {
+  if !accepts_brotli(headers) {
     return (path.to_path_buf(), metadata.clone(), None, false);
   }
-  let mut brotli = path.as_os_str().to_os_string();
-  brotli.push(".br");
-  let brotli_path = PathBuf::from(brotli);
+  let brotli_path = brotli_sibling(path);
   match std::fs::metadata(&brotli_path) {
     Ok(sibling) if sibling.is_file() && !headers.contains_key(&header::RANGE) => {
       (brotli_path, sibling, Some("br"), true)
@@ -289,13 +364,7 @@ fn file_response(
     file_headers.vary_accept_encoding = true;
   }
   if is_not_modified(&file_headers, headers) {
-    let mut response = Response::builder()
-      .status(StatusCode::NOT_MODIFIED)
-      .header(header::ETAG, &file_headers.etag)
-      .body(Body::empty())
-      .expect("a 304 response builds");
-    file_headers.apply_vary(&mut response);
-    return response;
+    return not_modified(&file_headers);
   }
   let head_only = method == Method::HEAD;
   let range = headers.get(header::RANGE).map(|_| header_text(headers, &header::RANGE));
@@ -304,7 +373,7 @@ fn file_response(
     (None, _) => false,
     (Some(_), None) => true,
     (Some(_), Some(if_range)) => {
-      *if_range == file_headers.last_modified || *if_range == file_headers.etag
+      Some(if_range) == file_headers.last_modified.as_ref() || *if_range == file_headers.etag
     }
   };
   if !use_range {
@@ -379,7 +448,7 @@ fn is_not_modified(file_headers: &FileHeaders, request: &HeaderMap) -> bool {
   }
   match (
     parse_http_date(&header_text(request, &header::IF_MODIFIED_SINCE)),
-    parse_http_date(&file_headers.last_modified),
+    file_headers.last_modified.as_deref().and_then(parse_http_date),
   ) {
     (Some(since), Some(modified)) => since >= modified,
     (None, _) | (_, None) => false,

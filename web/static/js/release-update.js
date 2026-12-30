@@ -83,6 +83,7 @@ function composerUpdateWouldLoseState() {
       (typeof uploadsInFlight !== 'undefined' && uploadsInFlight > 0) ||
       (typeof inputWorkInFlight !== 'undefined' && inputWorkInFlight.size > 0) ||
       (typeof uploadedFiles !== 'undefined' && uploadedFiles.length > 0) ||
+      (typeof heldAttachmentCount === 'function' && heldAttachmentCount() > 0) ||
       (typeof heldComposerActions !== 'undefined' && heldComposerActions.length > 0) ||
       (typeof pendingUserRequestIds !== 'undefined' && pendingUserRequestIds.size > 0) ||
       (typeof switching !== 'undefined' && switching) ||

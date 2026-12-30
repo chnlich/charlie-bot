@@ -35,7 +35,7 @@ use charliebot_compat::{jinja, responses};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::credentials::Credentials;
 use charliebot_core::env_switch;
-use charliebot_core::{git, text_repr, timefmt};
+use charliebot_core::{git, posix_path, text_repr, timefmt};
 use ignore::WalkBuilder;
 use minijinja::{Environment, Error, ErrorKind, Value};
 use serde_json::json;
@@ -53,6 +53,8 @@ use page_compression::{PageCompressed, page_compressed};
 mod minified_inline_script;
 pub use minified_inline_script::{InlineJsLookup, InlineJsRow};
 mod page_compression;
+mod released_files;
+pub use released_files::{AssetVersion, ReleasedFile};
 
 /// A zero-argument template global: the name and the value the call returns.
 ///
@@ -107,6 +109,8 @@ pub struct Templating {
   /// The cached `git_version()` value, computed at the first render that asks for it.
   git_version: OnceLock<String>,
   asset_digest: Mutex<AssetDigestState>,
+  /// What has been read from git to serve the static files of earlier releases.
+  released: tokio::sync::Mutex<released_files::History>,
   /// The template source list and the watch revision it read.
   sources: Mutex<Option<SourceCache>>,
   /// The last compiled environment, kept while its template sources and globals still hold their value.
@@ -230,6 +234,7 @@ impl Templating {
       names_checked: AtomicBool::new(false),
       git_version: OnceLock::new(),
       asset_digest: Mutex::new(AssetDigestState::default()),
+      released: tokio::sync::Mutex::default(),
       sources: Mutex::new(None),
       render_cache: Mutex::new(None),
       render_memo: Mutex::new(Vec::new()),
@@ -262,6 +267,27 @@ impl Templating {
   pub fn static_asset_version(&self) -> io::Result<String> {
     let git_part = self.git_version().replace(" \u{b7} ", "-").replace(' ', "-");
     Ok(format!("{git_part}-{}", self.asset_tree_digest()?))
+  }
+
+  /// The file below the static mount `directory` as the release `asked` names served it; `None` when git cannot give
+  /// exactly that: no such commit in the running release's history, other static files at it, or no such file there.
+  pub async fn released_file(
+    &self,
+    asked: &AssetVersion,
+    directory: &Path,
+    below: &str,
+  ) -> Option<ReleasedFile> {
+    let mount = directory.strip_prefix(&self.web_root).ok()?.to_str()?;
+    let path = format!("{mount}/{}", posix_path::normpath(below.trim_start_matches('/')));
+    let head = self.git_version().split(' ').next().filter(|sha| !sha.is_empty())?;
+    let mut history = self.released.lock().await;
+    match history.file(&self.repo_root, head, asked, &path).await {
+      Ok(file) => file,
+      Err(error) => {
+        tracing::warn!(error = format!("{error:#}"), "released_static_file_failed");
+        None
+      }
+    }
   }
 
   /// The validated icons for the current static-tree revision.
@@ -320,15 +346,8 @@ impl Templating {
       }
       digests.insert(rel.clone(), Sha1::digest(std::fs::read(&paths[rel])?).into());
     }
-    let mut combined = Sha1::new();
-    for (rel, _, _) in &pairs {
-      combined.update(rel.as_bytes());
-      combined.update(b"\0");
-      combined.update(digests[rel]);
-    }
-    let value: String =
-      combined.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>()[..12]
-        .to_string();
+    let value =
+      released_files::tree_digest(pairs.iter().map(|(rel, _, _)| (rel.as_str(), digests[rel])));
     *state = AssetDigestState {
       revision: Some(revision),
       signature: pairs,

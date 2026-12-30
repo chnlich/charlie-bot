@@ -232,11 +232,14 @@ fn session_usage_response(
   session_id: &str,
 ) -> StoreResult<Response> {
   let meta = features.store.require_session_sync(session_id)?;
+  let (usage, active_run_id) = live_state::session_usage(usage_owner, &features.store, &meta)?;
+  // Read again: the fold can take seconds while the page stays usable, and the page applies this
+  // answer's backend and ratings as the current ones.
+  let meta = features.store.require_session_sync(session_id)?;
   let cfg = match features.config.get() {
     Ok(cfg) => cfg,
     Err(error) => return Ok(responses::internal_error("RuntimeError", error.to_string())),
   };
-  let (usage, active_run_id) = live_state::session_usage(usage_owner, &features.store, &meta)?;
   let mut payload = Map::new();
   payload.insert("session".to_string(), listed_session_metadata(&features.store, &meta)?);
   payload.insert("usage".to_string(), usage);

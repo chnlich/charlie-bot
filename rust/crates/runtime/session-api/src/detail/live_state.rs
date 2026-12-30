@@ -4,7 +4,12 @@
 //!
 //! The state changes without the message tail changing, so the payload memos read it per request and compare it by
 //! value: a memo serves its body only while the state it was built with still holds.
+//!
+//! The payload's usage is null while folding it would take a whole long log: the server has just
+//! started and the warm-up has not reached the session, or the session is one the warm-up skips. A
+//! page asks `GET /api/sessions/{id}/usage` after every open, and that route reads the log.
 
+use std::fs;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -19,6 +24,7 @@ use charliebot_store::{StoreError, StoreResult};
 use charliebot_triggers::triggers::list_unended_session_triggers_sync;
 use serde_json::{Map, Value};
 
+use crate::long_log_warmup::LONG_LOG_BYTES;
 use crate::page_phases::PagePhases;
 use crate::worker_transcript;
 
@@ -57,7 +63,11 @@ pub fn live_state(
   features: &FeatureContext,
   meta: &SessionMetadata,
 ) -> StoreResult<LiveState> {
-  let (usage, _active_run_id) = session_usage(usage_owner, &features.store, meta)?;
+  let usage = if usage_needs_long_read(usage_owner, &features.store, meta, LONG_LOG_BYTES) {
+    Value::Null
+  } else {
+    session_usage(usage_owner, &features.store, meta)?.0
+  };
   let triggers = request_probe::timed(
     |p| &mut p.live_triggers,
     || list_unended_session_triggers_sync(features, &meta.id),
@@ -67,6 +77,19 @@ pub fn live_state(
     usage,
     pending_triggers: pending_triggers_value(pending_sorted(triggers)).map_err(json_error)?,
   })
+}
+
+/// Whether the session's usage is not yet folded and its live log holds `min_bytes` or more. A
+/// worker's usage comes from its transcript, which the payload reads anyway.
+pub(super) fn usage_needs_long_read(
+  owner: &SessionUsage,
+  store: &Store,
+  meta: &SessionMetadata,
+  min_bytes: u64,
+) -> bool {
+  meta.profile != TaskProfile::Worker
+    && !owner.has_kept_fold(&meta.id)
+    && fs::metadata(store.chat_events_path(&meta.id)).is_ok_and(|log| log.len() >= min_bytes)
 }
 
 /// [`live_state`] with its lap and the laps of its parts recorded in `phases`.

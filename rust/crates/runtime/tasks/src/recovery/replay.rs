@@ -30,6 +30,8 @@ use super::shared::{
 };
 use crate::conditions_check;
 use crate::dispatch::{self};
+#[cfg(feature = "test-hooks")]
+use crate::execution::RunEndPoint;
 use crate::execution::{
   ResumeWait, ReviewSpawnOutcome, TaskExecutionAdapter, WorkerResume, is_out_of_space_error,
   replayed_reboot_cut,
@@ -95,9 +97,7 @@ pub async fn replay_followups(
     return Ok(());
   };
   #[cfg(feature = "test-hooks")]
-  adapter
-    .pause_at_run_end_for_test(session_id, crate::execution::RunEndPoint::ReplayBeforeFacts)
-    .await;
+  adapter.pause_at_run_end_for_test(session_id, RunEndPoint::ReplayBeforeFacts).await;
   // Every run's outcome comes from this snapshot, taken where `_replay_followups` loads its event
   // list. A follow-up that lands a later run's fact does not change that run's replay.
   let Some(node_facts) = (match stop {

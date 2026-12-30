@@ -19,6 +19,7 @@ use super::super::fixed_text::{self, Language};
 use super::super::message::{self, MessageRef};
 use super::super::operator_answer;
 use super::super::ts::SlackTs;
+use super::bot;
 use super::context::Run;
 use super::place;
 use super::policy::{AUTOMATIC_PER_DAY, INTERIM_AFTER_SECS, SEND_WITHIN_SECS};
@@ -33,8 +34,8 @@ pub struct AutoSend<'r, 'a> {
   /// Set when the check returns a send. A send that finds the draft already posted returns the same outcome as one
   /// that posts it, so the caller counts a post only when this is set.
   returned_send: AtomicBool,
-  /// Set when no later run can lift the check's hold: the draft's message is gone or its text changed, or the operator
-  /// answered its burst. The send path then records the draft as held, so no later run reads Slack for it. Every other
+  /// Set when no later run can lift the check's hold: the draft's message is gone or its text changed, or its burst was
+  /// answered. The send path then records the draft as held, so no later run reads Slack for it. Every other
   /// hold depends on the switches or the day's count, which a later run reads again.
   settled: AtomicBool,
 }
@@ -67,9 +68,11 @@ impl<'r, 'a> AutoSend<'r, 'a> {
     let Some(burst) = anchor_of(run, reply_to, thread_of(&draft.target)?).await? else {
       return Ok(self.settled_hold("the message is gone or its text changed"));
     };
+    let bot = Some(bot::user_id(run).await?);
     let posts =
-      operator_answer::posts_after(slack, operator, &burst, &burst, direct, |_| Ok(true)).await?;
-    if let Some(post) = posts.iter().find(|post| is_posted_body(&post.text, &draft.body)) {
+      operator_answer::posts_after(slack, operator, bot, &burst, &burst, direct, |_| Ok(true))
+        .await?;
+    if let Some(post) = posts.operator.iter().find(|post| is_posted_body(&post.text, &draft.body)) {
       let url = slack.permalink(&reply_to.channel, post.ts).await?;
       return Ok(Verdict::AlreadyPosted(DraftSent { sender: operator.to_string(), url }));
     }
@@ -80,9 +83,10 @@ impl<'r, 'a> AutoSend<'r, 'a> {
     }
     let operator_name = run.pipeline.operator_display_name();
     if operator_answer::reacted(operator, &burst)?
-      || posts.iter().any(|post| !is_interim(&post.text, operator_name))
+      || posts.bot_answered
+      || posts.operator.iter().any(|post| !is_interim(&post.text, operator_name))
     {
-      return Ok(self.settled_hold("the operator answered after the burst"));
+      return Ok(self.settled_hold("the burst was answered"));
     }
     let today = automatic_today(run, &reply_to.channel).await?;
     if today >= AUTOMATIC_PER_DAY {
@@ -146,8 +150,8 @@ pub async fn post_interim(
 }
 
 /// Whether the interim sentence may go out now: the place allows automatic sends, the burst still reads as it did, the
-/// operator has put no emoji on it, no post of the operator would hold the answer in `AutoSend::verdict`, the sentence is
-/// not already posted, and the conversation has room under the daily cap. The sentence does not count toward the cap.
+/// operator has put no emoji on it, no post of the operator or of the bot would hold the answer in
+/// `AutoSend::verdict`, the sentence is not already posted, and the conversation has room under the daily cap. The sentence does not count toward the cap.
 async fn interim_may_post(run: &Run<'_>, burst: &Burst, place: Place) -> Result<bool> {
   if !automatic_allowed(run, place)? {
     return Ok(false);
@@ -173,6 +177,7 @@ async fn interim_may_post(run: &Run<'_>, burst: &Burst, place: Place) -> Result<
   let posts = operator_answer::posts_after(
     slack,
     run.pipeline.operator_id(),
+    Some(bot::user_id(run).await?),
     &fresh,
     &fresh,
     place::direct(place),
@@ -187,7 +192,7 @@ async fn interim_may_post(run: &Run<'_>, burst: &Burst, place: Place) -> Result<
     },
   )
   .await?;
-  Ok(posts.is_empty() && !cap_reached(run, &burst.channel).await?)
+  Ok(!posts.bot_answered && posts.operator.is_empty() && !cap_reached(run, &burst.channel).await?)
 }
 
 /// The burst of a draft as Slack holds it now, read from the draft's last covered message in the draft's thread when it

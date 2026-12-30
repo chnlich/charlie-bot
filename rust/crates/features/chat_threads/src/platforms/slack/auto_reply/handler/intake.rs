@@ -189,11 +189,11 @@ async fn decide_and_write(
     if covered_since(run, before, burst)? {
       return Ok(None);
     }
-    // The operator's answer is the answer in Slack, so the row wants no reply and is marked seen. It covers the burst's
-    // messages, so no later run reads them again.
+    // The burst has its answer in Slack, so the row wants no reply and is marked seen. It covers the burst's messages,
+    // so no later run reads them again.
     write_row(run, burst, place, RowReason::NoReply).await?;
     log::write_seen(run.features, run.session, &record_key(burst)).await?;
-    return Ok(news_line(burst, "answered by the operator"));
+    return Ok(news_line(burst, "already answered"));
   }
   let language = fixed_text::language_of(&burst.text()?);
   let Some(decided) = decide_with_interim(run, burst, place, language, news).await? else {
@@ -203,7 +203,7 @@ async fn decide_and_write(
   if read_again.last.ts != burst.last.ts {
     bail!("the burst moved between its reads: it now ends at {}", read_again.last.ts);
   }
-  // The operator may have answered while the decision ran; such a burst gets neither a draft nor a record. An emoji
+  // An answer may have arrived while the decision ran; such a burst gets neither a draft nor a record. An emoji
   // shows only in a new read of the burst. A burst whose message is gone by now gets neither too.
   let fresh =
     match burst_read::read(slack, &burst.last, run.now, direct, run.pipeline.operator_id()).await {
@@ -229,16 +229,22 @@ async fn decide_and_write(
   }
 }
 
-/// Whether `burst` is answered in the operator's name, by a post after it (`operator_answer::is_answer`) or by an emoji
-/// of the operator's on a message of `read`, the newest read of the burst. `direct` says the burst's channel is a direct
-/// message or a group direct message.
+/// Whether `burst` is answered, by a post after it (`operator_answer::answered_by_post`) or by an emoji of the
+/// operator's on a message of `read`, the newest read of the burst. `direct` says the burst's channel is a direct message
+/// or a group direct message.
 async fn answered(run: &Run<'_>, burst: &Burst, read: &Burst, direct: bool) -> Result<bool> {
-  let operator = run.pipeline.operator_id();
+  let (slack, operator) = (run.pipeline.slack(), run.pipeline.operator_id());
   Ok(
     operator_answer::reacted(operator, read)?
-      || operator_answer::first_answer(run.pipeline.slack(), operator, burst, read, direct, true)
-        .await?
-        .is_some(),
+      || operator_answer::answered_by_post(
+        slack,
+        operator,
+        bot::user_id(run).await?,
+        burst,
+        read,
+        direct,
+      )
+      .await?,
   )
 }
 

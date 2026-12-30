@@ -2141,6 +2141,182 @@ async fn a_replay_before_the_continuation_exists_leaves_the_cut_run_to_it() -> a
   Ok(())
 }
 
+/// Cut the record back to what it holds between the finish's terminal fact and its record write, while
+/// the drain holds the end; replay the node; then put the record back.
+async fn replay_before_the_record_write(
+  stack: &Stack,
+  session_id: &str,
+  run_id: &str,
+) -> anyhow::Result<()> {
+  let path = stack.store().run_metadata_path(session_id, run_id);
+  let finished = std::fs::read_to_string(&path)?;
+  let mut record: Value = serde_json::from_str(&finished)?;
+  for field in ["ended_at", "exit_code", "error"] {
+    record[field] = Value::Null;
+  }
+  std::fs::write(&path, serde_json::to_string(&record)?)?;
+  stack.node_pass(session_id).await?;
+  let after = stack.store().read_run_sync(session_id, run_id)?.expect("the cut run is recorded");
+  assert!(after.ended_at.is_none(), "the replay leaves the record to the drain's end");
+  std::fs::write(&path, finished)?;
+  Ok(())
+}
+
+/// Start a node pass, hold its replay before it reads the facts, and let the drain go on to `until`.
+/// A replay that listed the records before this point holds a list from before the finish.
+async fn replay_across_the_finish(
+  stack: &Stack,
+  session_id: &str,
+  run_id: &str,
+  until: impl AsyncFnOnce() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+  let finish = stack.adapter.hold_run_end_for_test(run_id, RunEndPoint::BeforeFinish);
+  let replay = stack.adapter.hold_run_end_for_test(session_id, RunEndPoint::ReplayBeforeFacts);
+  let pass = stack.node_pass(session_id);
+  let steps = async {
+    tokio::time::timeout(Duration::from_secs(30), replay.reached.notified()).await?;
+    tokio::time::timeout(Duration::from_secs(30), finish.reached.notified()).await?;
+    finish.released.notify_one();
+    until().await?;
+    replay.released.notify_one();
+    anyhow::Ok(())
+  };
+  tokio::try_join!(pass, steps)?;
+  Ok(())
+}
+
+/// The cut run has its one continuation, the parent holds no report and the task is open.
+fn assert_continued_and_unreported(
+  stack: &Stack,
+  manager_id: &str,
+  worker_id: &str,
+) -> anyhow::Result<()> {
+  let reports = child_reports(stack, manager_id)?;
+  assert!(reports.is_empty(), "the cut run is not reported: {reports:?}");
+  assert_eq!(stack.store().list_run_records_sync(worker_id)?.len(), 2, "one continuation");
+  assert_eq!(stack.store().task_state(worker_id)?, "open");
+  Ok(())
+}
+
+/// Track the live continuation of `run-cut`, so the test's end kills its process.
+async fn track_continuation(
+  stack: &Stack,
+  worker_id: &str,
+  guard: &ProcessGroupGuard,
+) -> anyhow::Result<()> {
+  let id = TaskExecutionAdapter::outside_stop_continuation_id(worker_id, "run-cut");
+  settle_until(|| {
+    Ok(stack.store().read_run_sync(worker_id, &id)?.is_some_and(|run| run.pid.is_some()))
+  })
+  .await?;
+  let pid = stack.store().read_run_sync(worker_id, &id)?.and_then(|run| run.pid);
+  guard.track(pid.expect("the continuation records its pid"));
+  Ok(())
+}
+
+/// The replay reads the drain's terminal fact before the drain wrote the record.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_replay_between_the_fact_and_the_record_leaves_the_cut_run_to_its_end()
+-> anyhow::Result<()> {
+  pin_reboot_boot();
+  let stack = Stack::start("sleep 30").await?;
+  let guard = ProcessGroupGuard::new();
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker =
+    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run_spec())).await?;
+  let run = reboot_cut_record(&worker.id, "run-cut", RunKind::Work)?;
+  let gate = hold_cut_end_after_finish(&stack, run).await?;
+  replay_before_the_record_write(&stack, &worker.id, "run-cut").await?;
+  assert!(child_reports(&stack, &manager.id)?.is_empty());
+  assert_eq!(stack.store().task_state(&worker.id)?, "open");
+  gate.released.notify_one();
+  track_continuation(&stack, &worker.id, &guard).await?;
+  settle_until(|| Ok(!stack.adapter.run_end_open_for_test(&worker.id, "run-cut"))).await?;
+  assert_continued_and_unreported(&stack, &manager.id, &worker.id)
+}
+
+/// The replay starts before the drain's finish and reads its facts after the continuation exists. The continuation
+/// declared a blocker, so it has finished and reports only at its end: no later run holds the cut run's report back.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_replay_across_the_finish_and_the_continuation_reports_nothing() -> anyhow::Result<()> {
+  pin_reboot_boot();
+  let stack = Stack::start(&result_script("resumed")).await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker =
+    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run_spec())).await?;
+  launch_reboot_cut_run(&stack, reboot_cut_record(&worker.id, "run-cut", RunKind::Work)?).await?;
+  let continued = TaskExecutionAdapter::outside_stop_continuation_id(&worker.id, "run-cut");
+  let start = stack.adapter.hold_run_end_for_test(&continued, RunEndPoint::BeforeFinish);
+  let end = stack.adapter.hold_run_end_for_test(&continued, RunEndPoint::AfterFinish);
+  replay_across_the_finish(&stack, &worker.id, "run-cut", async || {
+    tokio::time::timeout(Duration::from_secs(30), start.reached.notified()).await?;
+    std::fs::write(
+      stack
+        .store()
+        .run_dir(&worker.id, &continued)
+        .join(charliebot_store::run_conclusion::REPORT_FILE_NAME),
+      "BLOCKED: approve the login\n",
+    )?;
+    start.released.notify_one();
+    tokio::time::timeout(Duration::from_secs(30), end.reached.notified()).await?;
+    settle_until(|| Ok(!stack.adapter.run_end_open_for_test(&worker.id, "run-cut"))).await
+  })
+  .await?;
+  assert_continued_and_unreported(&stack, &manager.id, &worker.id)?;
+  end.released.notify_one();
+  settle_until(|| Ok(!stack.adapter.run_end_open_for_test(&worker.id, &continued))).await?;
+  let reports = child_reports(&stack, &manager.id)?;
+  assert_eq!(reports.len(), 1, "only the continuation reports: {reports:?}");
+  assert_eq!(reports[0]["outcome"], "blocked", "{reports:?}");
+  Ok(())
+}
+
+/// The replay reads a cut continuation's terminal fact before the drain wrote the record.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_replay_between_the_fact_and_the_record_of_a_cut_continuation_names_the_reboot()
+-> anyhow::Result<()> {
+  pin_reboot_boot();
+  let stack = Stack::start(&result_script("never")).await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker =
+    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run_spec())).await?;
+  let run = cut_continuation_record(&worker.id, "run-cut", RunKind::Work)?;
+  let run_id = run.id.clone();
+  let gate = hold_cut_end_after_finish(&stack, run).await?;
+  replay_before_the_record_write(&stack, &worker.id, &run_id).await?;
+  assert!(child_reports(&stack, &manager.id)?.is_empty());
+  gate.released.notify_one();
+  settle_until(|| Ok(!stack.adapter.run_end_open_for_test(&worker.id, &run_id))).await?;
+  assert_one_reboot_report(&stack, &manager.id)
+}
+
+/// The replay starts before a cut continuation's finish and reads its facts before the drain reports.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_replay_across_the_finish_of_a_cut_continuation_names_the_reboot() -> anyhow::Result<()> {
+  pin_reboot_boot();
+  let stack = Stack::start(&result_script("never")).await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker =
+    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run_spec())).await?;
+  let run = cut_continuation_record(&worker.id, "run-cut", RunKind::Work)?;
+  let run_id = run.id.clone();
+  launch_reboot_cut_run(&stack, run).await?;
+  let end = stack.adapter.hold_run_end_for_test(&run_id, RunEndPoint::AfterFinish);
+  replay_across_the_finish(&stack, &worker.id, &run_id, async || {
+    tokio::time::timeout(Duration::from_secs(30), end.reached.notified()).await?;
+    Ok(())
+  })
+  .await?;
+  assert!(child_reports(&stack, &manager.id)?.is_empty(), "the replay leaves the open end alone");
+  end.released.notify_one();
+  settle_until(|| Ok(!stack.adapter.run_end_open_for_test(&worker.id, &run_id))).await?;
+  assert_one_reboot_report(&stack, &manager.id)
+}
+
 /// A run launched after the boot whose process ended unseen keeps today's behavior: it fails with
 /// `UNWATCHED_END` and nothing continues it.
 #[tokio::test]
@@ -2314,8 +2490,8 @@ fn assert_one_reboot_report(stack: &Stack, manager_id: &str) -> anyhow::Result<(
   Ok(())
 }
 
-/// Replay the node while the drain holds the cut continuation's end, then let the drain's end send
-/// its own report: the parent holds one report, and it names the reboot.
+/// Replay the node while the drain holds the cut continuation's end: the replay leaves the run to that
+/// end, and the parent then holds one report, which names the reboot.
 async fn replay_inside_the_held_end(
   stack: &Stack,
   manager_id: &str,
@@ -2324,7 +2500,7 @@ async fn replay_inside_the_held_end(
   let (session_id, run_id) = (run.session_id.clone(), run.id.clone());
   let gate = hold_cut_end_after_finish(stack, run).await?;
   stack.node_pass(&session_id).await?;
-  assert_one_reboot_report(stack, manager_id)?;
+  assert!(child_reports(stack, manager_id)?.is_empty(), "the replay leaves the open end alone");
   gate.released.notify_one();
   settle_until(|| Ok(!stack.adapter.run_end_open_for_test(&session_id, &run_id))).await?;
   assert_one_reboot_report(stack, manager_id)
@@ -5222,6 +5398,8 @@ async fn restart_while_a_later_review_is_live_reports_only_the_later_review() ->
     RunOutcomeKind::Success
   );
 
+  settle_until(|| Ok(!stack.adapter.run_end_open_for_test(&worker.id, "review-live"))).await?;
+
   for _ in 0..2 {
     stack.node_pass(&worker.id).await?;
     let reports = child_reports(&stack, &manager.id)?;
@@ -6468,13 +6646,12 @@ async fn recovery_asks_the_owning_controller_and_counts_one_follow_up() -> anyho
   stack.launch(&child.id, "step-live", 999_999, "1-424000").await?;
 
   let mut counters = PassCounters::default();
-  let runs = stack.features.store.list_run_records_sync(&child.id)?;
   recovery::replay_followups(
     &stack.features,
     &stack.adapter,
     &child.id,
     &mut counters,
-    &runs,
+    || stack.features.store.list_run_records_sync(&child.id),
     None,
     None,
   )
@@ -6564,13 +6741,12 @@ async fn replay_pass(
 ) -> anyhow::Result<LogCapture> {
   let log = LogCapture::default();
   let _guard = log.install();
-  let runs = stack.features.store.list_run_records_sync(session_id)?;
   recovery::replay_followups(
     &stack.features,
     &stack.adapter,
     session_id,
     counters,
-    &runs,
+    || stack.features.store.list_run_records_sync(session_id),
     None,
     None,
   )

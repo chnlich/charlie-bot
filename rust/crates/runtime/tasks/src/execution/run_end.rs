@@ -3,6 +3,7 @@
 //! terminal fact waits until no end of the run is open, so the outcome it judges has its
 //! continuation beside it.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use super::model::*;
@@ -32,6 +33,13 @@ impl TaskExecutionAdapter {
     let mut state = self.launches.lock().expect("task execution launch state is not poisoned");
     *state.ends_open.entry(key.clone()).or_insert(0) += 1;
     RunEndGuard { launches: Arc::clone(&self.launches), key }
+  }
+
+  /// The session's runs with an open end. A replay takes this set between its read of the outcomes and its listing of
+  /// the records: a run outside it, with an outcome read before, has nothing left to write in this process's end of it.
+  pub(crate) fn open_run_ends(&self, session_id: &str) -> HashSet<String> {
+    let state = self.launches.lock().expect("task execution launch state is not poisoned");
+    state.ends_open.keys().filter(|key| key.0 == session_id).map(|key| key.1.clone()).collect()
   }
 
   /// Whether an end of the run is open.

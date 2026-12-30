@@ -70,12 +70,14 @@ pub(crate) struct LaunchState {
 
 /// Test hook (feature `test-hooks`): the points of a run's end that a gate can hold. `BeforeFinish`
 /// lies between the process end and the finish; `AfterFinish` lies between the finish and the
-/// outside-stop decision.
+/// outside-stop decision. `ReplayBeforeFacts` holds no end: it holds a session's follow-up replay
+/// before the replay reads its facts.
 #[cfg(feature = "test-hooks")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RunEndPoint {
   BeforeFinish,
   AfterFinish,
+  ReplayBeforeFacts,
 }
 
 /// Test hook (feature `test-hooks`): holds a run's end at a point (see `RunEndPoint`), so a test

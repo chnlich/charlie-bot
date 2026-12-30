@@ -329,15 +329,13 @@ pub(crate) async fn reconcile_node_launch(
   completed_before: Option<UtcDateTime>,
   steps: &mut PassSteps<'_>,
 ) -> anyhow::Result<()> {
-  let run_records = features.store.list_run_records_sync(session_id)?;
-  steps.end("list_run_records");
   // The replay takes the startup stop, so a stop request ends it.
   replay_followups(
     features,
     adapter,
     session_id,
     counters,
-    &run_records,
+    || features.store.list_run_records_sync(session_id),
     completed_before,
     Some(&features.services.startup_stop),
   )

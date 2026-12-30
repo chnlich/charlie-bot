@@ -219,8 +219,8 @@ impl TaskExecutionAdapter {
 
   /// Whether a reboot-cut run still owes its continuation: its end is open in this process and no
   /// retry of it in `runs` exists yet. A drain's follow writes the finish before it starts the
-  /// continuation, so in that window replay leaves the run to its own end, and dispatch starts no
-  /// run that would share the worktree with the continuation.
+  /// continuation, so in that window dispatch starts no run that would share the worktree with the
+  /// continuation.
   pub(crate) fn owes_reboot_continuation(
     &self,
     session_id: &str,
@@ -334,7 +334,7 @@ impl TaskExecutionAdapter {
   }
 
   /// Arms the gate of one run's end at `point`. The end waits at the gate until the test notifies
-  /// `released`.
+  /// `released`. `ReplayBeforeFacts` takes the session id in place of a run id.
   pub fn hold_run_end_for_test(&self, run_id: &str, point: RunEndPoint) -> Arc<RunEndGate> {
     let gate = Arc::new(RunEndGate::default());
     self
@@ -347,7 +347,7 @@ impl TaskExecutionAdapter {
   }
 
   /// Waits at the gate armed for `run_id` at `point`, when one is armed; the gate is used once.
-  pub(super) async fn pause_at_run_end_for_test(&self, run_id: &str, point: RunEndPoint) {
+  pub(crate) async fn pause_at_run_end_for_test(&self, run_id: &str, point: RunEndPoint) {
     let gate = self
       .launches
       .lock()

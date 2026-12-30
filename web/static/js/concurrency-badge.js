@@ -162,7 +162,7 @@
     const running = Number(data.running) || 0;
     const manager = Number(data.manager) || 0;
     const worker = Number(data.worker) || 0;
-    count.textContent = `${running} running`;
+    count.innerHTML = `${running}<span class="cb-word"> running</span>`;
     badge.dataset.running = String(running);
     const breakdown = `${turns(manager)} · ${runs(worker)}`;
     badge.setAttribute('aria-label', `${running} running. ${breakdown}`);

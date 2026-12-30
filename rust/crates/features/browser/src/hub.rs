@@ -5,7 +5,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::{oneshot, watch};
 use tokio::time::{Instant, timeout};
 
 use crate::command::Command;
@@ -40,7 +41,7 @@ pub(crate) type Sites = HashMap<String, Option<String>>;
 
 struct Link {
   id: u64,
-  send: mpsc::UnboundedSender<String>,
+  send: UnboundedSender<String>,
 }
 
 struct State {
@@ -105,7 +106,7 @@ impl Hub {
 
   /// Take a new connection that states `sites`, when a command is running or a recent one left a tab open. It replaces
   /// an older connection. `None` refuses it for now. Either way the extension runs, so a stop is over.
-  pub(crate) fn attach(&self, sites: Sites) -> Option<(u64, mpsc::UnboundedReceiver<String>)> {
+  pub(crate) fn attach(&self, sites: Sites) -> Option<(u64, UnboundedReceiver<String>)> {
     let (send, receive) = mpsc::unbounded_channel();
     let mut state = self.lock();
     state.stopped = false;

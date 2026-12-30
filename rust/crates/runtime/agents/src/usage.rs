@@ -585,8 +585,8 @@ impl SessionUsage {
   }
 
   /// Whether this owner holds the session's fold. With it, the fold reads the log's appended bytes
-  /// alone, and without it the whole log. A backend usage resolver reads the session's events beside
-  /// the fold, kept or not.
+  /// alone, and without it the whole log. A backend usage resolver reads the session's events
+  /// beside the fold, kept or not.
   pub fn has_kept_fold(&self, session_id: &str) -> bool {
     let memo = self.facts_memo.lock().expect("usage facts memo mutex is not poisoned");
     memo.iter().any(|entry| entry.session_id == session_id)

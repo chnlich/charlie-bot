@@ -87,6 +87,7 @@ use charliebot_backend_check::{Vocabulary, gate};
 use charliebot_core::git::{
   COMMIT_MSG_HOOK, PRE_COMMIT_HOOK, PRE_PUSH_HOOK, object_exists_args, remote_ref,
 };
+use charliebot_core::github_rest::{issue_comments_path, pull_path, pulls_path};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::pages::WEB_DIR_NAME;
@@ -1745,7 +1746,7 @@ async fn ensure_draft_pr(
       &ctx.worktree,
       &[
         "api",
-        &format!("repos/{repo}/pulls/{}", pr.number),
+        &pull_path(repo, pr.number),
         "-X",
         "PATCH",
         "-f",
@@ -1769,7 +1770,7 @@ async fn create_draft_pr(
     &ctx.worktree,
     &[
       "api",
-      &format!("repos/{repo}/pulls"),
+      &pulls_path(repo),
       "-X",
       "POST",
       "-f",
@@ -1822,7 +1823,7 @@ async fn close_task_prs(ctx: &TaskLanding, published: &str, sha: &str) -> anyhow
   // Each PR is read by its number, since the pull list can lag behind a close.
   let mut left = Vec::new();
   for pr in &open {
-    let endpoint = format!("repos/{}/pulls/{}", ctx.repo, pr.number);
+    let endpoint = pull_path(&ctx.repo, pr.number);
     let read = gh_json(&ctx.worktree, &["api", &endpoint]).await?;
     let state = read["state"].as_str().with_context(|| format!("{endpoint} answered no state"))?;
     if state == "open" {
@@ -1845,10 +1846,10 @@ async fn close_task_prs(ctx: &TaskLanding, published: &str, sha: &str) -> anyhow
 
 async fn comment_and_close(ctx: &TaskLanding, number: i64, comment: &str) -> anyhow::Result<()> {
   let repo = &ctx.repo;
-  let comments = format!("repos/{repo}/issues/{number}/comments");
+  let comments = issue_comments_path(repo, number);
   let body = format!("body={comment}");
   gh_stdout(&ctx.worktree, &["api", &comments, "-X", "POST", "-f", &body]).await?;
-  let pull = format!("repos/{repo}/pulls/{number}");
+  let pull = pull_path(repo, number);
   gh_stdout(&ctx.worktree, &["api", &pull, "-X", "PATCH", "-f", "state=closed"]).await?;
   Ok(())
 }
@@ -1859,7 +1860,7 @@ async fn open_task_prs(ctx: &TaskLanding, repo: &str) -> anyhow::Result<Vec<Open
     &ctx.worktree,
     &[
       "api",
-      &format!("repos/{repo}/pulls"),
+      &pulls_path(repo),
       "-X",
       "GET",
       "-f",

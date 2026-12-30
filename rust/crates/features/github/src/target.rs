@@ -6,7 +6,7 @@
 //! target again when it writes the event. Both sides share one rule: `Target::parse` reads the object once and names
 //! the kind, so the label and the HTTP request work from the named kind.
 
-use charliebot_core::github_rest::WEB_BASE;
+use charliebot_core::github_rest::{self, WEB_BASE};
 use charliebot_services::draft::{DraftDisplay, DraftPart, EMPTY_BODY};
 use serde_json::{Value, json};
 
@@ -256,17 +256,17 @@ impl Target {
   pub fn request(&self, body: &str) -> (String, Value) {
     match self {
       Target::Comment { repo, number } => {
-        (format!("repos/{repo}/issues/{number}/comments"), json!({"body": body}))
+        (github_rest::issue_comments_path(repo, number), json!({"body": body}))
       }
       Target::Review { repo, number, verdict, commit } => {
         let mut payload = json!({"event": verdict.event(), "commit_id": commit});
         if !body.trim().is_empty() {
           payload["body"] = json!(body);
         }
-        (format!("repos/{repo}/pulls/{number}/reviews"), payload)
+        (format!("{}/reviews", github_rest::pull_path(repo, number)), payload)
       }
       Target::DraftPullRequest { repo, title, head, base } => (
-        format!("repos/{repo}/pulls"),
+        github_rest::pulls_path(repo),
         json!({(TITLE): title, (HEAD): head, (BASE): base, "body": body, "draft": true}),
       ),
     }

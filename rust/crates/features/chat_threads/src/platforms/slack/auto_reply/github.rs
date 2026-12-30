@@ -222,7 +222,7 @@ impl GithubReader {
   /// Where pull request `number` of `full_name` stands, or None when GitHub shows no pull request
   /// by that number.
   pub async fn pull_status(&self, full_name: &str, number: u64) -> Result<Option<PullStatus>> {
-    let Some(pull) = self.get(&format!("repos/{full_name}/pulls/{number}"), &[]).await? else {
+    let Some(pull) = self.get(&github_rest::pull_path(full_name, number), &[]).await? else {
       return Ok(None);
     };
     if pull.get("merged_at").and_then(Value::as_str).is_some() {
@@ -238,7 +238,7 @@ impl GithubReader {
   /// The pull requests of `full_name` opened after pull request `number`, newest first, as (number,
   /// body). The scan reads at most PULL_PAGES pages, so a later pull request past them is not seen.
   pub async fn pulls_after(&self, full_name: &str, number: u64) -> Result<Vec<(u64, String)>> {
-    let path = format!("repos/{full_name}/pulls");
+    let path = github_rest::pulls_path(full_name);
     let mut later = Vec::new();
     for page in 1..=PULL_PAGES {
       let query = [

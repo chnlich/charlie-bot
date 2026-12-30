@@ -7,6 +7,7 @@
 use std::future::Future;
 
 use anyhow::Context as _;
+use charliebot_core::github_rest::pull_path;
 use charliebot_core::text_repr::string_field;
 use serde_json::Value;
 
@@ -76,7 +77,7 @@ where
   Run: Fn(Vec<String>) -> Fut,
   Fut: Future<Output = anyhow::Result<GhOutput>>,
 {
-  let endpoint = format!("repos/{repo}/pulls/{number}");
+  let endpoint = pull_path(repo, number);
   let pull = match cached_get(run, cache, &endpoint).await? {
     CachedRead::Body(pull) => pull,
     CachedRead::RateLimited { reset } => return Ok(Read::RateLimited { reset }),

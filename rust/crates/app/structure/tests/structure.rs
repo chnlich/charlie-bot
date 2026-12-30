@@ -2890,6 +2890,21 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::slack_permalink::message_link`, which builds a Slack message's permalink.",
   },
   OwnerRow {
+    name: "repos/{repo}/pulls",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::github_rest::pulls_path`.",
+  },
+  OwnerRow {
+    name: "repos/{repo}/pulls/{number}",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::github_rest::pull_path`.",
+  },
+  OwnerRow {
+    name: "repos/{repo}/issues/{number}/comments",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::github_rest::issue_comments_path`.",
+  },
+  OwnerRow {
     name: "application/vnd.github+json",
     owner: "infra/core",
     hint: "Use `charliebot_core::github_rest::ACCEPT_JSON`, the Accept media type of a GitHub REST JSON call.",

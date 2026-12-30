@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use charliebot_core::github_rest::pull_path;
 use serde_json::Value;
 
 use crate::github_api::{GhOutput, RestOutcome, rest_get, run_gh};
@@ -48,7 +49,7 @@ where
   Run: Fn(Vec<String>) -> Fut,
   Fut: Future<Output = anyhow::Result<GhOutput>>,
 {
-  let endpoint = format!("repos/{repo}/pulls/{pr}");
+  let endpoint = pull_path(repo, pr);
   match rest_get(run, &endpoint, None).await? {
     RestOutcome::Body { mut value, .. } => {
       Ok(value.pointer_mut(pointer).map(Value::take).unwrap_or_default())

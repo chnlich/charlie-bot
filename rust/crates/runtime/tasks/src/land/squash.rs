@@ -21,6 +21,7 @@
 use std::path::Path;
 
 use charliebot_core::git::remote_ref;
+use charliebot_core::github_rest::pull_path;
 use serde_json::Value;
 
 use super::history;
@@ -100,7 +101,7 @@ pub(crate) async fn squash_queued<R: LandRemote>(
 /// The title and body of a draft PR, as GitHub holds them. An empty body may read as null, which is an empty body here.
 pub(crate) async fn read_pr_text(worktree: &Path, pr_url: &str) -> anyhow::Result<ResolvedPrText> {
   let (repo, number) = parse_pr_url(pr_url)?;
-  let pr = gh_json(worktree, &["api", &format!("repos/{repo}/pulls/{number}")]).await?;
+  let pr = gh_json(worktree, &["api", &pull_path(&repo, number)]).await?;
   let title = match &pr["title"] {
     Value::String(title) if !title.trim().is_empty() => title.clone(),
     _ => anyhow::bail!("gh printed no title for {pr_url}"),

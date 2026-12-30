@@ -1,7 +1,9 @@
 //! The timing of a scheduler tick, and the delay of each fire the tick decides.
 //!
 //! Regular ticks run on a grid of minutes: a tick wakes `WAKE_OFFSET_SECS` after each minute, and the next tick wakes one
-//! period after the last wake target. A tick that overruns its period skips the wake target it missed. A fire's delay
+//! period after the last wake target. A tick that overruns its period skips the wake target it missed. A moment between
+//! two wake targets, such as a midpoint that `pacing` gives an extra fire, is reached by the tick of the later one; a
+//! moment in the period of a skipped wake target is reached by no tick. A fire's delay
 //! is the time from its due time to the moment its outcome is written. That time has five stretches, and each one has a
 //! cause the server log names:
 //!
@@ -68,17 +70,11 @@ impl TickTiming {
     self.woke_at
   }
 
-  /// The extra wake between regular ticks checks only midpoints.
-  pub(crate) fn midpoint_only(&self) -> bool {
-    self.wake_target.timestamp().rem_euclid(TICK_SECONDS) == TICK_SECONDS / 2 + WAKE_OFFSET_SECS
-      && self.started_at.is_some()
-  }
-
-  /// Whether this tick is the first to see `moment`: it lies after the wake target one period back, and not before the
-  /// scheduler's start.
+  /// Whether `moment` lies in the period that ends at this tick's wake target, and not before the scheduler's start.
+  /// The periods of consecutive ticks do not overlap, so at most one tick reaches a moment, however late it wakes.
   pub(crate) fn reaches(&self, moment: DateTime<Utc>) -> bool {
-    moment > self.wake_target - Duration::seconds(TICK_SECONDS / 2)
-      && moment <= self.woke_at
+    moment > self.wake_target - Duration::seconds(TICK_SECONDS)
+      && moment <= self.wake_target
       && self.started_at.is_none_or(|started| moment >= started)
   }
 
@@ -111,11 +107,6 @@ pub(crate) fn next_wake(previous: Option<DateTime<Utc>>, now: DateTime<Utc>) -> 
   let minute = secs - secs.rem_euclid(TICK_SECONDS) + TICK_SECONDS;
   DateTime::from_timestamp(minute + WAKE_OFFSET_SECS, 0)
     .expect("a minute of the current clock fits the clock's range")
-}
-
-/// A midpoint between consecutive cron minutes falls before the next regular tick.
-pub(crate) fn midpoint_wake(regular: DateTime<Utc>) -> DateTime<Utc> {
-  regular - Duration::seconds(TICK_SECONDS / 2)
 }
 
 /// Sleeps until `target`. A target already past returns at once.

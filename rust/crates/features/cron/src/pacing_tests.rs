@@ -20,6 +20,7 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 
 use crate::fire_runs::FireRuns;
+use crate::fire_timing::TickTiming;
 use crate::scheduler::CronScheduler;
 use crate::task_slots::update_task_slot;
 use crate::test_support::{
@@ -70,6 +71,16 @@ impl Line {
       name,
       &json!({"cron": "7 * * * *", "timezone": "UTC", "enabled": true, "mode": "worker",
         "session_id": session_id}),
+    );
+  }
+
+  /// Gives the paced task the schedule `cron`.
+  fn cron(&self, cron: &str) {
+    write_prompted_task(
+      &self.home(),
+      TASK,
+      &json!({"cron": cron, "timezone": "UTC", "enabled": true, "mode": "worker",
+        "session_id": self.child}),
     );
   }
 
@@ -372,26 +383,33 @@ async fn a_tight_quota_refuses_a_bound_round_that_the_user_did_not_ask_for() {
 }
 
 #[tokio::test]
-async fn consecutive_cron_minutes_have_a_half_minute_fire() {
+async fn an_odd_interval_fires_its_half_minute_midpoint_at_the_next_tick() {
   let line = Line::new().await;
-  write_prompted_task(
-    &line.home(),
-    TASK,
-    &json!({"cron": "* * * * *", "timezone": "UTC", "enabled": true, "mode": "worker",
-      "session_id": line.child}),
-  );
+  line.cron("*/3 * * * *");
+
+  let fired = line.fired_minutes(coming_hour(), 6, Line::ample).await;
+
+  // The midpoints 01:30 and 04:30 fire at the ticks of minutes 2 and 5.
+  assert_eq!(fired, [(0, 0), (0, 2), (0, 3), (0, 5)]);
+}
+
+#[tokio::test]
+async fn an_every_minute_task_gets_no_extra_fire_even_from_a_late_tick() {
+  let line = Line::new().await;
+  line.cron("* * * * *");
   let start = coming_hour();
   line.ample(start);
   line.tick(start).await;
   assert_eq!(line.take_inputs(&line.child).await.len(), 1);
-  let regular = crate::fire_timing::next_wake(Some(start), start);
-  let next = crate::fire_timing::midpoint_wake(regular);
-  assert_eq!(next, start + Duration::seconds(30));
+
+  // The next tick wakes after the midpoint of the minute it woke in.
+  let wake = start + Duration::minutes(1);
   let scheduler = CronScheduler::new(Arc::clone(&line.tasks), FireRuns::default());
-  let timing = crate::fire_timing::TickTiming::new(next, next, Some(start));
-  scheduler.tick_woken(timing).await.unwrap();
+  let late = TickTiming::new(wake, wake + Duration::seconds(40), Some(start));
+  scheduler.tick_woken(late).await.unwrap();
   scheduler.wait_for_ticks().await;
   assert_eq!(line.take_inputs(&line.child).await.len(), 1);
-  line.tick(start + Duration::minutes(1)).await;
+  line.tick(wake + Duration::minutes(1)).await;
   assert_eq!(line.take_inputs(&line.child).await.len(), 1);
+  assert_eq!(line.events(&line.child, event_types::SCHEDULED_TRIGGER).len(), 3);
 }

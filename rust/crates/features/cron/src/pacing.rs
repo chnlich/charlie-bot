@@ -28,7 +28,9 @@ pub(crate) fn tight_hold(
 }
 
 /// The extra fire that this tick reaches: the midpoint of the cron times around the tick's clock, when the task is
-/// covered and the quota ample. A midpoint before this tick's minute or before the scheduler's start is not caught up.
+/// covered and the quota ample. The first tick at or after a midpoint reaches it, and the fire's due time stays the
+/// midpoint. A midpoint before the scheduler's start or in a skipped tick's period is not caught up, and a task that
+/// runs every minute has none: its next cron time is due at the tick that would reach it.
 pub(crate) fn extra_fire(
   features: &FeatureContext,
   cfg: &CharlieBotConfig,

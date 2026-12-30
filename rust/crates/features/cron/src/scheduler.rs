@@ -45,7 +45,6 @@ mod broken_files;
 mod cut_runs;
 mod failure_wake;
 mod handler_run;
-mod midpoint;
 mod session_notice;
 mod wake_input;
 
@@ -98,7 +97,6 @@ impl CronScheduler {
     let started_at = Utc::now();
     let mut wake_target = next_wake(None, started_at);
     loop {
-      self.tick_midpoint(wake_target, started_at).await;
       sleep_until(wake_target).await;
       if let Err(error) = self.tick_woken(TickTiming::woken(wake_target, started_at)).await {
         tracing::error!(error = %chain_text(&self.features, &error), "scheduler_tick_error");
@@ -139,10 +137,6 @@ impl CronScheduler {
     self.fire_runs.reap_finished().await;
     let cfg = self.features.config.get()?;
     let snapshot = loader::load_snapshot(&self.features, &cfg)?;
-    if timing.midpoint_only() {
-      self.start_midpoint_ticks(snapshot.tasks, &cfg, timing);
-      return Ok(());
-    }
     for error in &snapshot.errors {
       tracing::warn!(task = %error.name, error = %error.error, "scheduler_invalid_task_skipped");
     }
@@ -200,8 +194,7 @@ impl CronScheduler {
     let scheduler = self.clone();
     let wake = timing.woke_at().to_rfc3339();
     let started = self.fire_runs.start_tick(name.clone(), wake, async move {
-      if !timing.midpoint_only()
-        && let Err(error) = trigger_retry::admit_due(&scheduler.features, &scheduler.tasks.dispatch, &task, &timing).await
+      if let Err(error) = trigger_retry::admit_due(&scheduler.features, &scheduler.tasks.dispatch, &task, &timing).await
       {
         tracing::error!(task = %task.name, error = %format!("{error:#}"), "scheduler_retry_error");
       }
@@ -410,9 +403,6 @@ impl CronScheduler {
     let timezone = task.timezone.parse::<Tz>()?;
     let now = timing.woke_at().with_timezone(&timezone);
     let last_cron = task_slot_string(&session, &task.name, LAST_SCHEDULED_CRON);
-    if timing.midpoint_only() && last_cron.as_deref() != Some(task.cron.as_str()) {
-      return Ok(());
-    }
     if last_cron.as_deref().is_some_and(|previous| previous != task.cron) {
       update_task_slot(
         &self.features,
@@ -437,9 +427,6 @@ impl CronScheduler {
       None => now - Duration::seconds(TICK_SECONDS),
     };
     let mut due = CronExpression::parse(&task.cron)?.next_after(base)?;
-    if timing.midpoint_only() && (first_sight || due <= now) {
-      return Ok(());
-    }
     if first_sight {
       // The catch-up starting point. A run due now keeps the time it is due from, so it stays due.
       let start = if due > now { now } else { base };

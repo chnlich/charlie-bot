@@ -13,6 +13,8 @@ use std::io::{self, ErrorKind};
 use std::num::ParseIntError;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
+#[cfg(feature = "test-hooks")]
+use std::sync::Mutex;
 
 use nix::sys::resource::{UsageWho, getrusage};
 use procfs::process::Process;
@@ -326,8 +328,31 @@ pub fn is_process_gone(error: &io::Error) -> bool {
   error.kind() == ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
 }
 
+// Test hook (`test-hooks` feature, dev-dependency only): an installed boot time answers every read, so a test of a
+// run's boot interval does not depend on the uptime of its host. Production builds read `/proc/stat`.
+#[cfg(feature = "test-hooks")]
+static HOST_BOOT_TIME_OVERRIDE: Mutex<Option<OffsetDateTime>> = Mutex::new(None);
+
+/// Installs the boot time `read_host_boot_time` answers until `clear_host_boot_time_override` runs.
+#[cfg(feature = "test-hooks")]
+pub fn set_host_boot_time_override(boot: OffsetDateTime) {
+  *HOST_BOOT_TIME_OVERRIDE.lock().expect("host boot time override is not poisoned") = Some(boot);
+}
+
+/// Restores the `/proc/stat` read of `read_host_boot_time`.
+#[cfg(feature = "test-hooks")]
+pub fn clear_host_boot_time_override() {
+  *HOST_BOOT_TIME_OVERRIDE.lock().expect("host boot time override is not poisoned") = None;
+}
+
 /// The host boot time from `/proc/stat`'s `btime` line.
 pub fn read_host_boot_time() -> io::Result<OffsetDateTime> {
+  #[cfg(feature = "test-hooks")]
+  if let Some(boot) =
+    *HOST_BOOT_TIME_OVERRIDE.lock().expect("host boot time override is not poisoned")
+  {
+    return Ok(boot);
+  }
   let seconds = i64::try_from(KernelStats::current().map_err(io::Error::other)?.btime)
     .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
   OffsetDateTime::from_unix_timestamp(seconds)

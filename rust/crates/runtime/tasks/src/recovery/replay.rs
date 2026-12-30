@@ -172,6 +172,10 @@ pub async fn replay_followups(
     if meta.profile != TaskProfile::Worker && run.kind != RunKind::ManagerTurn {
       continue;
     }
+    // The drain's own end continues this run; a replay before that would report it to the parent.
+    if adapter.owes_reboot_continuation(session_id, run, run_records)? {
+      continue;
+    }
     if served_by_completed_pass(
       completed_before,
       run,
@@ -250,7 +254,7 @@ pub async fn replay_followups(
         && crate::worker_blocker::read_report(&store.run_dir(session_id, &run.id))?.is_some()
       {
         completion.after_run_finished(session_id, &run.id).await?;
-        adapter.after_worker_run(&meta, run, outcome.as_str(), false, EndSource::Recovered).await?;
+        adapter.after_worker_run(&meta, run, outcome.as_str(), None, EndSource::Recovered).await?;
         continue;
       }
       if task_type == Some(TaskType::ColdRead) {
@@ -288,7 +292,7 @@ pub async fn replay_followups(
           && review_facts.owes_review(task_facts.task_state == "open", run)
         {
           adapter
-            .after_worker_run(&meta, run, outcome.as_str(), false, EndSource::Recovered)
+            .after_worker_run(&meta, run, outcome.as_str(), None, EndSource::Recovered)
             .await?;
         }
         // A registered review, a failed one included, takes its own follow-up in the review branch below.
@@ -324,10 +328,10 @@ pub async fn replay_followups(
       }) {
         continue;
       }
-      adapter.after_worker_run(&meta, run, outcome.as_str(), false, EndSource::Recovered).await?;
+      adapter.after_worker_run(&meta, run, outcome.as_str(), None, EndSource::Recovered).await?;
     } else if run.kind == RunKind::ConditionsCheck {
       counters.followups += 1;
-      adapter.after_worker_run(&meta, run, outcome.as_str(), false, EndSource::Recovered).await?;
+      adapter.after_worker_run(&meta, run, outcome.as_str(), None, EndSource::Recovered).await?;
     } else if run.kind == RunKind::Review {
       counters.followups += 1;
       let failover_retry_id = TaskExecutionAdapter::failover_retry_id(session_id, &run.id);

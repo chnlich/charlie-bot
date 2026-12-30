@@ -53,7 +53,7 @@ use charliebot_store::write_faults::{self, Hit};
 use charliebot_store::{CreateTask, PatchTask, TaskCaller, control_events};
 use charliebot_tasks::UNWATCHED_END;
 use charliebot_tasks::completion::ArchiveAuthority;
-use charliebot_tasks::execution::{TaskExecutionAdapter, is_out_of_space_error};
+use charliebot_tasks::execution::{RunEndPoint, TaskExecutionAdapter, is_out_of_space_error};
 use charliebot_tasks::master_state::{
   MasterTurnRequest, TaskFinishCallback, TaskRunBinding, TaskSpawnCallback,
 };
@@ -1769,6 +1769,510 @@ async fn final_stdout_recovery_without_a_wait_status_records_the_unseen_end() ->
   let error = run.error.expect("the unseen end records an error");
   assert!(error.starts_with(UNWATCHED_END), "{error}");
   assert!(!error.contains("exited -1"), "{error}");
+  Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Reboot-cut runs
+// ---------------------------------------------------------------------------
+
+/// The host boot time the reboot tests pin through the test seam. It stays far in the past, so a
+/// run that launches now is always after it and every other test's liveness verdict is unchanged.
+const REBOOT_TEST_BOOT: &str = "2020-01-01T00:00:00Z";
+/// The launch time of a run the reboot cut: before the pinned boot, so its unseen end is the
+/// reboot's.
+const REBOOT_TEST_STARTED: &str = "2019-06-01T00:00:00Z";
+
+/// Pin the boot time `read_host_boot_time` answers for the rest of this test process. The pinned
+/// value is fixed, so parallel tests that never set it read the same past boot and judge every
+/// run they launch as current-boot, exactly as the host's real boot does.
+fn pin_reboot_boot() {
+  charliebot_core::proc_identity::set_host_boot_time_override(
+    UtcDateTime::parse(REBOOT_TEST_BOOT).expect("the pinned boot parses").into_inner(),
+  );
+}
+
+/// A run record launched before the pinned boot.
+fn reboot_cut_record(session_id: &str, run_id: &str, kind: RunKind) -> anyhow::Result<RunRecord> {
+  Ok(RunRecord {
+    started_at: Some(UtcDateTime::parse(REBOOT_TEST_STARTED)?),
+    ..queued_run(session_id, run_id, kind)
+  })
+}
+
+/// Persist `run`, record its dead pid as the reboot left it, and stage a raw log that holds no
+/// result: the shape the drain of a reboot-cut run reads.
+async fn launch_reboot_cut_run(stack: &Stack, run: RunRecord) -> anyhow::Result<RunRecord> {
+  let session_id = run.session_id.clone();
+  let run_id = run.id.clone();
+  stack.register(run).await?;
+  stack.launch(&session_id, &run_id, DEAD_PID, DEAD_PID_START).await?;
+  let run_dir = stack.store().run_dir(&session_id, &run_id);
+  std::fs::create_dir_all(&run_dir)?;
+  std::fs::write(
+    run_dir.join(RAW_LOG_NAME),
+    "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"working\"}]}}\n",
+  )?;
+  Ok(stack.store().read_run_sync(&session_id, &run_id)?.expect("the launched run is recorded"))
+}
+
+/// The run whose record names `stopped` in `retry_of_run_id`: the outside stop's continuation.
+fn continuation_of_run(
+  stack: &Stack,
+  session_id: &str,
+  stopped: &str,
+) -> anyhow::Result<RunRecord> {
+  stack
+    .store()
+    .list_run_records_sync(session_id)?
+    .into_iter()
+    .find(|run| run.retry_of_run_id.as_deref() == Some(stopped))
+    .with_context(|| format!("run {stopped} has no continuation"))
+}
+
+/// Backdate a run's `started_at` to the reboot era, as a second reboot leaves it: the record then
+/// names a launch before the pinned boot, so the next drain reads its end as the reboot's.
+fn backdate_started_at(stack: &Stack, session_id: &str, run_id: &str) -> anyhow::Result<()> {
+  let path = stack.store().run_metadata_path(session_id, run_id);
+  let mut record: Value = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
+  record["started_at"] = Value::String(REBOOT_TEST_STARTED.to_string());
+  std::fs::write(&path, serde_json::to_string(&record)?)?;
+  Ok(())
+}
+
+/// The launch text a run persisted when its launch composed its prompt.
+fn launch_text(stack: &Stack, session_id: &str, run_id: &str) -> anyhow::Result<String> {
+  Ok(std::fs::read_to_string(
+    stack.store().run_dir(session_id, run_id).join(run_records::LAUNCH_TEXT_FILENAME),
+  )?)
+}
+
+/// A worker run the host's reboot cut continues once in its own task, worktree and conversation:
+/// the drain records the unseen end, the continuation launches with the reboot note, and the
+/// parent gets the continuation's outcome, never a failure for the cut run.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_reboot_cut_work_run_continues_once_in_its_task() -> anyhow::Result<()> {
+  pin_reboot_boot();
+  let stack = Stack::start(&result_script("resumed")).await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker =
+    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run_spec())).await?;
+  launch_reboot_cut_run(&stack, reboot_cut_record(&worker.id, "run-cut", RunKind::Work)?).await?;
+
+  stack.node_pass(&worker.id).await?;
+  assert_eq!(stack.wait_terminal(&worker.id, "run-cut").await?, RunOutcomeKind::Failed);
+  let cut = stack.store().read_run_sync(&worker.id, "run-cut")?.expect("the cut run is recorded");
+  assert!(
+    cut.error.expect("the unseen end records an error").starts_with(UNWATCHED_END),
+    "the drained end keeps the unwatched-end text"
+  );
+
+  settle_until(|| {
+    Ok(
+      stack
+        .store()
+        .list_run_records_sync(&worker.id)?
+        .iter()
+        .any(|run| run.retry_of_run_id.as_deref() == Some("run-cut")),
+    )
+  })
+  .await?;
+  let continued = continuation_of_run(&stack, &worker.id, "run-cut")?;
+  assert_eq!(
+    continued.id,
+    TaskExecutionAdapter::outside_stop_continuation_id(&worker.id, "run-cut"),
+    "the continuation id is the outside stop's"
+  );
+  assert_eq!(
+    stack.wait_terminal(&worker.id, &continued.id).await?,
+    RunOutcomeKind::Success,
+    "{}",
+    continued.error.as_deref().unwrap_or_default()
+  );
+  assert_eq!(
+    stack.store().list_run_records_sync(&worker.id)?.len(),
+    2,
+    "one continuation, no more"
+  );
+
+  settle_until(|| Ok(!child_reports(&stack, &manager.id)?.is_empty())).await?;
+  let reports = child_reports(&stack, &manager.id)?;
+  assert!(
+    !reports.iter().any(|report| report["outcome"] == "failed"),
+    "the parent gets no failure report for the cut run: {reports:?}"
+  );
+  assert!(
+    launch_text(&stack, &worker.id, &continued.id)?.contains("rebooted"),
+    "the continuation's prompt states the reboot"
+  );
+  Ok(())
+}
+
+/// A review run the host's reboot cut continues once: the continuation is the review of the same
+/// head, and no second review of it runs.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_reboot_cut_review_run_continues_and_reviews_the_head_once() -> anyhow::Result<()> {
+  pin_reboot_boot();
+  let repo = SyntheticRepo::create()?;
+  let stack = Stack::start(&result_script("reviewed")).await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack
+    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_spec(&repo.repo)))
+    .await?;
+  let (branch, worktree) = worktree(&repo, &stack, &worker.id, "run-work")?;
+  commit_work(&worktree)?;
+  repo.publish_worktree(&worktree)?;
+  record_landing(&stack, &worker.id, &repo, &branch)?;
+  finished_work_run(&stack, &worker.id, "run-work", &repo, &branch, &worktree, None).await?;
+
+  let review_id = control_events::stable_run_id(&worker.id, "review:run-work:1");
+  let review = RunRecord {
+    review_of_run_id: Some("run-work".to_string()),
+    repo_path: Some(repo.repo.to_string_lossy().into_owned()),
+    base_branch: Some("main".to_string()),
+    branch_name: Some(branch.clone()),
+    worktree_path: Some(worktree.to_string_lossy().into_owned()),
+    work_commits: Some(1),
+    ..reboot_cut_record(&worker.id, &review_id, RunKind::Review)?
+  };
+  launch_reboot_cut_run(&stack, review).await?;
+
+  stack.node_pass(&worker.id).await?;
+  assert_eq!(stack.wait_terminal(&worker.id, &review_id).await?, RunOutcomeKind::Failed);
+
+  settle_until(|| {
+    Ok(
+      stack
+        .store()
+        .list_run_records_sync(&worker.id)?
+        .iter()
+        .any(|run| run.retry_of_run_id.as_deref() == Some(review_id.as_str())),
+    )
+  })
+  .await?;
+  let continued = continuation_of_run(&stack, &worker.id, &review_id)?;
+  assert_eq!(continued.kind, RunKind::Review);
+  assert_eq!(continued.review_of_run_id.as_deref(), Some("run-work"));
+  let outcome = stack.wait_terminal(&worker.id, &continued.id).await?;
+  let continued =
+    stack.store().read_run_sync(&worker.id, &continued.id)?.expect("the continuation is recorded");
+  assert_eq!(outcome, RunOutcomeKind::Success, "{}", continued.error.as_deref().unwrap_or(""));
+
+  settle_until(|| Ok(!child_reports(&stack, &manager.id)?.is_empty())).await?;
+  stack.node_pass(&worker.id).await?;
+  let reviews = run_ids_of_kind(&stack, &worker.id, RunKind::Review)?;
+  assert_eq!(
+    reviews.len(),
+    2,
+    "the cut review and its continuation are the only reviews of the head: {reviews:?}"
+  );
+  Ok(())
+}
+
+/// A trigger that fires while the reboot-cut run waits for its drain goes to the continuation, which
+/// carries the trigger's text: one run goes on, not two.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_reboot_cut_run_takes_a_pending_trigger_into_its_continuation() -> anyhow::Result<()> {
+  pin_reboot_boot();
+  let stack = Stack::start(&result_script("resumed")).await?;
+  let worker = stack.node("worker", None, TaskProfile::Worker, Some(script_run_spec())).await?;
+  let trigger = stack
+    .dispatch
+    .admit_input(
+      &worker.id,
+      event_types::SCHEDULED_TRIGGER,
+      "the trigger fired: check the deploy",
+      "system",
+      json!({}),
+    )
+    .await?;
+  let trigger_id = trigger["id"].as_str().expect("an admitted input has an id").to_string();
+  let cut = reboot_cut_record(&worker.id, "run-cut", RunKind::Work)?;
+  stack.register(cut).await?;
+  stack.launch(&worker.id, "run-cut", DEAD_PID, DEAD_PID_START).await?;
+  let run_dir = stack.store().run_dir(&worker.id, "run-cut");
+  std::fs::create_dir_all(&run_dir)?;
+  std::fs::write(
+    run_dir.join(RAW_LOG_NAME),
+    "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"working\"}]}}\n",
+  )?;
+
+  stack.node_pass(&worker.id).await?;
+  assert_eq!(stack.wait_terminal(&worker.id, "run-cut").await?, RunOutcomeKind::Failed);
+
+  settle_until(|| {
+    Ok(
+      stack
+        .store()
+        .list_run_records_sync(&worker.id)?
+        .iter()
+        .any(|run| run.retry_of_run_id.as_deref() == Some("run-cut")),
+    )
+  })
+  .await?;
+  let continued = continuation_of_run(&stack, &worker.id, "run-cut")?;
+  assert_eq!(stack.wait_terminal(&worker.id, &continued.id).await?, RunOutcomeKind::Success);
+
+  let continued =
+    stack.store().read_run_sync(&worker.id, &continued.id)?.expect("the continuation is recorded");
+  assert!(
+    continued.input_event_ids.contains(&trigger_id),
+    "the continuation carries the trigger's input: {:?}",
+    continued.input_event_ids
+  );
+  assert!(
+    launch_text(&stack, &worker.id, &continued.id)?.contains("the trigger fired"),
+    "the continuation's prompt carries the trigger's text"
+  );
+  assert_eq!(stack.store().list_run_records_sync(&worker.id)?.len(), 2, "one run goes on, not two");
+  Ok(())
+}
+
+/// A stop request recorded for the cut run before the drain keeps its end final: the run ends
+/// interrupted and nothing continues it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_reboot_cut_run_with_a_stop_request_is_not_continued() -> anyhow::Result<()> {
+  pin_reboot_boot();
+  let stack = Stack::start(&result_script("never")).await?;
+  let worker = stack.node("worker", None, TaskProfile::Worker, Some(script_run_spec())).await?;
+  launch_reboot_cut_run(&stack, reboot_cut_record(&worker.id, "run-cut", RunKind::Work)?).await?;
+  stack.store().request_stop(&worker.id, "run-cut", "operator-stop").await?;
+
+  stack.node_pass(&worker.id).await?;
+  assert_eq!(stack.wait_terminal(&worker.id, "run-cut").await?, RunOutcomeKind::Interrupted);
+
+  settle_until(|| {
+    Ok(
+      stack
+        .store()
+        .list_run_records_sync(&worker.id)?
+        .iter()
+        .all(|run| run.retry_of_run_id.is_none()),
+    )
+  })
+  .await?;
+  assert_eq!(stack.store().list_run_records_sync(&worker.id)?.len(), 1);
+  Ok(())
+}
+
+/// A stop request that lands after the drain's finish and before the continuation starts is
+/// honored: the cut run stays failed and no continuation exists.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_stop_between_the_drain_and_the_continuation_is_honored() -> anyhow::Result<()> {
+  pin_reboot_boot();
+  let stack = Stack::start(&result_script("never")).await?;
+  let worker = stack.node("worker", None, TaskProfile::Worker, Some(script_run_spec())).await?;
+  launch_reboot_cut_run(&stack, reboot_cut_record(&worker.id, "run-cut", RunKind::Work)?).await?;
+
+  let gate = stack.adapter.hold_run_end_for_test("run-cut", RunEndPoint::AfterFinish);
+  stack.node_pass(&worker.id).await?;
+  tokio::time::timeout(Duration::from_secs(30), gate.reached.notified()).await?;
+  let stop = stack.store().request_stop(&worker.id, "run-cut", "operator-stop").await?;
+  assert!(stop.stop_requested, "a stop after the finish is recorded while no continuation exists");
+  assert_eq!(stop.outcome, Some(RunOutcomeKind::Failed));
+  gate.released.notify_one();
+  assert_eq!(stack.wait_terminal(&worker.id, "run-cut").await?, RunOutcomeKind::Failed);
+
+  settle_until(|| {
+    Ok(
+      stack
+        .store()
+        .list_run_records_sync(&worker.id)?
+        .iter()
+        .all(|run| run.retry_of_run_id.is_none()),
+    )
+  })
+  .await?;
+  assert_eq!(stack.store().list_run_records_sync(&worker.id)?.len(), 1);
+  Ok(())
+}
+
+/// The boot pass replays a node while the drain's follow is still between the cut run's finish and its
+/// continuation: the replay must not report the cut run, and no second run takes the pending input.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_replay_before_the_continuation_exists_leaves_the_cut_run_to_it() -> anyhow::Result<()> {
+  pin_reboot_boot();
+  let stack = Stack::start(&result_script("resumed")).await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker =
+    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run_spec())).await?;
+  launch_reboot_cut_run(&stack, reboot_cut_record(&worker.id, "run-cut", RunKind::Work)?).await?;
+
+  let gate = stack.adapter.hold_run_end_for_test("run-cut", RunEndPoint::AfterFinish);
+  stack.node_pass(&worker.id).await?;
+  tokio::time::timeout(Duration::from_secs(30), gate.reached.notified()).await?;
+  stack
+    .dispatch
+    .admit_input(
+      &worker.id,
+      event_types::SCHEDULED_TRIGGER,
+      "the trigger fired: check the deploy",
+      "system",
+      json!({}),
+    )
+    .await?;
+  stack.dispatch.dispatch_pending(&worker.id).await?;
+  stack.node_pass(&worker.id).await?;
+  let reports = child_reports(&stack, &manager.id)?;
+  let runs = stack.store().list_run_records_sync(&worker.id)?;
+  let state = stack.store().task_state(&worker.id)?;
+  gate.released.notify_one();
+  assert!(reports.is_empty(), "no report before the continuation: {reports:?} state={state}");
+  assert_eq!(runs.len(), 1, "no other run starts");
+  assert_eq!(state, "open");
+  settle_until(|| {
+    Ok(
+      stack
+        .store()
+        .list_run_records_sync(&worker.id)?
+        .iter()
+        .any(|run| run.retry_of_run_id.as_deref() == Some("run-cut")),
+    )
+  })
+  .await?;
+  Ok(())
+}
+
+/// A run launched after the boot whose process ended unseen keeps today's behavior: it fails with
+/// `UNWATCHED_END` and nothing continues it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_unseen_end_after_the_boot_is_not_continued() -> anyhow::Result<()> {
+  pin_reboot_boot();
+  let stack = Stack::start(&result_script("never")).await?;
+  let worker = stack.node("worker", None, TaskProfile::Worker, Some(script_run_spec())).await?;
+  stack.queue_run(&worker.id, "run-unseen", RunKind::Work).await?;
+  stack.launch(&worker.id, "run-unseen", DEAD_PID, DEAD_PID_START).await?;
+  let run_dir = stack.store().run_dir(&worker.id, "run-unseen");
+  std::fs::create_dir_all(&run_dir)?;
+  std::fs::write(
+    run_dir.join(RAW_LOG_NAME),
+    "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"working\"}]}}\n",
+  )?;
+
+  stack.node_pass(&worker.id).await?;
+  assert_eq!(stack.wait_terminal(&worker.id, "run-unseen").await?, RunOutcomeKind::Failed);
+  let run = stack.store().read_run_sync(&worker.id, "run-unseen")?.expect("the run is recorded");
+  assert!(run.error.expect("the unseen end records an error").starts_with(UNWATCHED_END));
+
+  settle_until(|| {
+    Ok(
+      stack
+        .store()
+        .list_run_records_sync(&worker.id)?
+        .iter()
+        .all(|run| run.retry_of_run_id.is_none()),
+    )
+  })
+  .await?;
+  assert_eq!(stack.store().list_run_records_sync(&worker.id)?.len(), 1);
+  Ok(())
+}
+
+/// A run with no launch time whose process ended unseen is not a reboot's: it fails with
+/// `UNWATCHED_END` and nothing continues it.
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_unseen_end_without_a_launch_time_is_not_continued() -> anyhow::Result<()> {
+  pin_reboot_boot();
+  let stack = Stack::start(&result_script("never")).await?;
+  let worker = stack.node("worker", None, TaskProfile::Worker, Some(script_run_spec())).await?;
+  let record = RunRecord {
+    pid: Some(DEAD_PID),
+    pid_start: Some(DEAD_PID_START.to_string()),
+    ..queued_work(&worker.id, "run-no-start")
+  };
+  stack.register(record).await?;
+  let run_dir = stack.store().run_dir(&worker.id, "run-no-start");
+  std::fs::create_dir_all(&run_dir)?;
+  std::fs::write(
+    run_dir.join(RAW_LOG_NAME),
+    "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"working\"}]}}\n",
+  )?;
+
+  stack.node_pass(&worker.id).await?;
+  assert_eq!(stack.wait_terminal(&worker.id, "run-no-start").await?, RunOutcomeKind::Failed);
+
+  settle_until(|| {
+    Ok(
+      stack
+        .store()
+        .list_run_records_sync(&worker.id)?
+        .iter()
+        .all(|run| run.retry_of_run_id.is_none()),
+    )
+  })
+  .await?;
+  assert_eq!(stack.store().list_run_records_sync(&worker.id)?.len(), 1);
+  Ok(())
+}
+
+/// A continuation that a second reboot cuts is not continued again: it ends failed, and the
+/// parent's report names the reboot.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_second_reboot_cut_of_a_continuation_ends_failed_naming_the_reboot() -> anyhow::Result<()>
+{
+  pin_reboot_boot();
+  let stack = Stack::start("sleep 30").await?;
+  let guard = ProcessGroupGuard::new();
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker =
+    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run_spec())).await?;
+  launch_reboot_cut_run(&stack, reboot_cut_record(&worker.id, "run-cut", RunKind::Work)?).await?;
+
+  stack.node_pass(&worker.id).await?;
+  assert_eq!(stack.wait_terminal(&worker.id, "run-cut").await?, RunOutcomeKind::Failed);
+  settle_until(|| {
+    Ok(
+      stack
+        .store()
+        .list_run_records_sync(&worker.id)?
+        .iter()
+        .any(|run| run.retry_of_run_id.as_deref() == Some("run-cut")),
+    )
+  })
+  .await?;
+  let continued = continuation_of_run(&stack, &worker.id, "run-cut")?;
+  settle_until(|| {
+    Ok(stack.store().read_run_sync(&worker.id, &continued.id)?.is_some_and(|run| run.pid.is_some()))
+  })
+  .await?;
+  let pid = stack
+    .store()
+    .read_run_sync(&worker.id, &continued.id)?
+    .and_then(|run| run.pid)
+    .expect("the continuation records its pid");
+  guard.track(pid);
+
+  // While the continuation runs, the task stays open and the parent hears no failure.
+  assert_eq!(stack.store().task_state(&worker.id)?, "open");
+  assert!(child_reports(&stack, &manager.id)?.is_empty());
+  assert_eq!(stack.store().list_run_records_sync(&worker.id)?.len(), 2);
+
+  // The second reboot: the continuation's launch predates the pinned boot, so the next drain
+  // reads its end as the reboot's.
+  backdate_started_at(&stack, &worker.id, &continued.id)?;
+  stack.node_pass(&worker.id).await?;
+  assert_eq!(stack.wait_terminal(&worker.id, &continued.id).await?, RunOutcomeKind::Failed);
+
+  settle_until(|| Ok(!child_reports(&stack, &manager.id)?.is_empty())).await?;
+  assert_eq!(
+    stack.store().list_run_records_sync(&worker.id)?.len(),
+    2,
+    "a continuation is never continued again"
+  );
+  let reports = child_reports(&stack, &manager.id)?;
+  assert_eq!(reports.len(), 1, "{reports:?}");
+  assert_eq!(reports[0]["outcome"], "failed");
+  let summary = reports[0]["summary"].as_str().unwrap_or_default();
+  assert!(summary.contains("reboot"), "{summary}");
   Ok(())
 }
 

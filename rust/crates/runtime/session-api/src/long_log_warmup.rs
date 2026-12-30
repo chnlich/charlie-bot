@@ -1,9 +1,10 @@
 //! The server-start read of the long live logs.
 //!
-//! A bootstrap needs a session's line count and its usage fold, and both cover the whole live log. A log of hundreds of
-//! megabytes takes seconds to read once its pages left the page cache, and the first request after a restart would pay
-//! it. This service reads each long log once, in the background. The store and the usage owner keep both results in
-//! memory and extend them by the appended bytes, so a later request reads the log's end alone.
+//! A bootstrap needs a session's line count, and its usage route needs the usage fold. Both cover the whole live log.
+//! A log of hundreds of megabytes takes seconds to read once its pages left the page cache, and the first request
+//! after a restart would pay it. This service reads each long log once, in the background. The store and the usage
+//! owner keep both results in memory and extend them by the appended bytes, so a later request reads the log's end
+//! alone. A bootstrap that finds no fold for a long log leaves the usage out and does not wait for the fold.
 
 use std::cmp::Reverse;
 use std::fs;

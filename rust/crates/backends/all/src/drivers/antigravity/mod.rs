@@ -8,6 +8,7 @@ mod antigravity_cli;
 mod api;
 mod envelope;
 pub mod factory;
+mod logins;
 mod options;
 mod usage_quota;
 

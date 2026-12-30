@@ -3,7 +3,7 @@
 //! one session (`charliebot_agents::acp`). agy's output goes to the raw log, which the follower translates line by line,
 //! and its input is the run's named pipe.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, bail};
@@ -12,7 +12,9 @@ use charliebot_agents::acp::handshake::SessionSetup;
 use charliebot_agents::cli_base::{
   SKIP_PERMISSIONS_FLAG, framed_prompt, prepend_path_dir, strip_google_api_keys,
 };
-use charliebot_agents::foreground::agy_hooks::{agy_hooks_path, ensure_cap_hook};
+use charliebot_agents::foreground::agy_hooks::{
+  agy_hooks_path, agy_hooks_path_in, ensure_cap_hook,
+};
 use charliebot_services::backend::{Env, LaunchArgs, MidturnTranslate, Translate, TransportKind};
 use charliebot_services::midturn_delivery::{DeliveryState, ExitedProbe, RUN_ID_KWARG};
 use futures_util::future::BoxFuture;
@@ -23,11 +25,18 @@ use crate::drivers::antigravity::acp::AntigravityDialect;
 use crate::shared::cli_driver::CliDriver;
 use crate::shared::gated_run_lifecycle::open_acp_turn;
 
+/// The env var that makes agy keep its OAuth token in `<gemini dir>/antigravity-cli/` as a file. An
+/// `accounts.antigravity` login's spawn sets it, so the token lands where `agy usage` and the credentials check read
+/// it; the default login's keyring entry already serves `~/.gemini`.
+pub(crate) const FORCE_FILE_TOKEN_STORAGE: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
+
 /// The `agy acp` backend of one launch.
 pub struct AntigravityBackend {
   agy_bin: String,
   user_local_bin: String,
   model: String,
+  /// The `--gemini-dir` an `accounts.antigravity` login takes; `None` runs on the default `~/.gemini`.
+  gemini_dir: Option<PathBuf>,
   instructions_content: Option<String>,
   resume_session_id: Option<String>,
   extra_flags: Vec<String>,
@@ -42,6 +51,7 @@ impl AntigravityBackend {
     agy_bin: String,
     user_local_bin: String,
     model: &str,
+    gemini_dir: Option<PathBuf>,
     launch: LaunchArgs,
   ) -> anyhow::Result<Self> {
     let midturn_run_id = match launch.backend_kwargs.get(RUN_ID_KWARG) {
@@ -57,6 +67,7 @@ impl AntigravityBackend {
       agy_bin,
       user_local_bin,
       model: model.to_string(),
+      gemini_dir,
       instructions_content: launch.instructions_content.filter(|content| !content.is_empty()),
       resume_session_id: launch.resume_session_id.filter(|id| !id.is_empty()),
       extra_flags: launch.extra_flags,
@@ -66,28 +77,40 @@ impl AntigravityBackend {
     })
   }
 
-  /// The ACP command: `agy acp` with the permission flag that the turn's tool calls need, then the configured flags.
+  /// The ACP command: `agy acp` with the permission flag that the turn's tool calls need, the login's gemini dir when
+  /// the option names one, then the configured flags.
   fn argv(&self) -> Vec<String> {
     let mut command =
       vec![self.agy_bin.clone(), "acp".to_string(), SKIP_PERMISSIONS_FLAG.to_string()];
+    if let Some(dir) = &self.gemini_dir {
+      command.push("--gemini-dir".to_string());
+      command.push(dir.to_string_lossy().into_owned());
+    }
     command.extend(self.extra_flags.iter().cloned());
     command
   }
 
-  /// The child env: the Google API keys stripped, so the CLI bills through its OAuth login, and the user-local bin on
-  /// PATH.
+  /// The child env: the Google API keys stripped, so the CLI bills through its OAuth login, the user-local bin on
+  /// PATH, and file token storage for an extra login, whose token the spawn keeps in its gemini dir.
   fn launch_env(&self, env: Env) -> Env {
     let mut env = strip_google_api_keys(&env);
     prepend_path_dir(&mut env, &self.user_local_bin);
+    if self.gemini_dir.is_some() {
+      env.insert(FORCE_FILE_TOKEN_STORAGE.to_string(), "1".to_string());
+    }
     env
   }
 }
 
 impl CliDriver for AntigravityBackend {
-  /// Ensure the global foreground-cap hook before each launch. agy reads its hook file at each launch and takes no
-  /// per-launch hook argument, so the cap's entry lives in the user-level file.
+  /// Ensure the foreground-cap hook of the login's gemini dir before each launch. agy reads its hook file at each
+  /// launch and takes no per-launch hook argument, so the cap's entry lives in the user-level file of the gemini dir
+  /// the spawn's `--gemini-dir` names.
   fn prepare_transport(&self, _log_dir: &Path) -> anyhow::Result<()> {
-    let hooks_path = agy_hooks_path()?;
+    let hooks_path = match &self.gemini_dir {
+      Some(dir) => agy_hooks_path_in(dir),
+      None => agy_hooks_path()?,
+    };
     ensure_cap_hook(&hooks_path)
       .with_context(|| format!("ensuring the foreground cap hook in {}", hooks_path.display()))?;
     Ok(())
@@ -164,10 +187,15 @@ mod tests {
   use super::*;
 
   fn backend(launch: LaunchArgs) -> AntigravityBackend {
+    backend_on(None, launch)
+  }
+
+  fn backend_on(gemini_dir: Option<PathBuf>, launch: LaunchArgs) -> AntigravityBackend {
     AntigravityBackend::from_launch(
       "/opt/agy".to_string(),
       "/home/u/.local/bin".to_string(),
       "m",
+      gemini_dir,
       launch,
     )
     .unwrap()
@@ -180,6 +208,31 @@ mod tests {
         .command("hello", None)
         .unwrap();
     assert_eq!(argv, ["/opt/agy", "acp", SKIP_PERMISSIONS_FLAG, "--verbose"]);
+  }
+
+  #[test]
+  fn an_extra_login_passes_its_gemini_dir_and_forces_file_token_storage() {
+    let dir = PathBuf::from("/synthetic/.gemini-two");
+    let backend = backend_on(Some(dir.clone()), LaunchArgs::default());
+    assert_eq!(
+      backend.command("hello", None).unwrap(),
+      ["/opt/agy", "acp", SKIP_PERMISSIONS_FLAG, "--gemini-dir", "/synthetic/.gemini-two"]
+    );
+    let env = backend.launch_env(Env::new());
+    assert_eq!(env.get(FORCE_FILE_TOKEN_STORAGE).map(String::as_str), Some("1"));
+    let default_env = backend_on(None, LaunchArgs::default()).launch_env(Env::new());
+    assert!(!default_env.contains_key(FORCE_FILE_TOKEN_STORAGE));
+  }
+
+  #[test]
+  fn an_extra_login_ensures_the_cap_hook_in_its_own_gemini_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = backend_on(Some(dir.path().to_path_buf()), LaunchArgs::default());
+    backend.prepare_transport(dir.path()).unwrap();
+    let hooks = dir.path().join("config/hooks.json");
+    assert!(hooks.is_file(), "{}", hooks.display());
+    let text = std::fs::read_to_string(&hooks).unwrap();
+    assert!(text.contains("charliebot-foreground-cap"), "{text}");
   }
 
   #[test]

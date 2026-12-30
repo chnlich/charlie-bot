@@ -1,12 +1,16 @@
-//! Antigravity's CLI quota account and the shared model-group readings used by Auto.
+//! Antigravity's CLI quota accounts and the shared model-group readings used by Auto. One account per login: the
+//! default `~/.gemini` and each `accounts.antigravity` entry, whose `agy usage` poll runs under a shadow HOME.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
 use charliebot_agents::cli_base::CliHost;
 use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolBilling};
+use charliebot_core::paths::HOME_ENV;
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_services::usage::{
   FIVE_HOUR_WINDOW_MINUTES, PANEL_FETCHED_AT, PANEL_PROVIDER, PANEL_RESETS_AT, PANEL_STATUS_ROWS,
@@ -16,8 +20,11 @@ use charliebot_services::usage::{
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use tokio::process::Command;
+use tokio::time::timeout;
 
+use super::antigravity_cli::FORCE_FILE_TOKEN_STORAGE;
 use super::envelope;
+use super::logins::{self, Login};
 use super::options::TYPE_NAME;
 use crate::shared::quota::{CachedQuotaState, PanelAccount, QuotaRound};
 
@@ -47,30 +54,36 @@ pub struct AntigravityReading {
 /// The state shared by the panel account and the registered model readers.
 pub type AntigravityQuotaState = CachedQuotaState<AntigravityReading>;
 
-/// The CLI account that reads `/usage` without opening a model turn.
+/// The CLI account of one login that reads `/usage` without opening a model turn.
 pub struct AntigravityQuotaAccount {
   host: CliHost,
+  login: Login,
   state: Arc<AntigravityQuotaState>,
 }
 
 impl AntigravityQuotaAccount {
-  pub fn new(host: CliHost, state: Arc<AntigravityQuotaState>) -> Self {
-    Self { host, state }
+  pub fn new(host: CliHost, login: Login, state: Arc<AntigravityQuotaState>) -> Self {
+    Self { host, login, state }
   }
 
-  fn set_models(&self, cfg: &CharlieBotConfig) {
-    let mut models: Vec<String> = cfg
-      .backends
-      .options
-      .iter()
-      .filter(|option| {
-        option.backend_type == TYPE_NAME && option.billing == Some(PoolBilling::Subscription)
-      })
-      .map(|option| option.model.clone())
-      .collect();
+  /// The models the subscription options of this login name, sorted and deduplicated.
+  fn configured_models(
+    cfg: &CharlieBotConfig,
+    login: &Login,
+    default_dir: &Path,
+  ) -> anyhow::Result<Vec<String>> {
+    let mut models = Vec::new();
+    for option in &cfg.backends.options {
+      if option.backend_type != TYPE_NAME || option.billing != Some(PoolBilling::Subscription) {
+        continue;
+      }
+      if logins::option_login(cfg, option, default_dir)?.label == login.label {
+        models.push(option.model.clone());
+      }
+    }
     models.sort();
     models.dedup();
-    self.state.lock().reading.configured_models = models;
+    Ok(models)
   }
 
   async fn read_round(&self) -> anyhow::Result<Option<Map<String, Value>>> {
@@ -92,17 +105,45 @@ impl AntigravityQuotaAccount {
   }
 
   async fn fetch_usage(&self, models: &[String]) -> anyhow::Result<ParsedUsage> {
+    // An extra login fails fast when its token file is absent: `agy usage` would only report the same absence
+    // through a slower spawn. The default login's token may live in the keyring, so it is never pre-checked.
+    if !self.login.is_default() && !self.login.token_path().is_file() {
+      bail!(
+        "Antigravity login {:?} has no OAuth token at {}",
+        self.login.label,
+        self.login.token_path().display()
+      );
+    }
     let agy = self.host.resolve_binary("agy")?;
-    let output = Command::new(agy)
-      .args(["-p", "/usage", "--output-format", "json"])
+    // `agy usage` takes no `--gemini-dir`, so an extra login polls under a scratch HOME whose `.gemini` symlinks to
+    // its gemini dir. The real HOME is never touched, and no token is copied.
+    let shadow = if self.login.is_default() {
+      None
+    } else {
+      Some(shadow_home(&self.login.gemini_dir).context("preparing the usage poll's HOME")?)
+    };
+    let mut command = Command::new(agy);
+    command
+      .args(["usage", "--json"])
       .stdin(Stdio::null())
       .stdout(Stdio::piped())
-      .stderr(Stdio::null())
-      .output()
+      .stderr(Stdio::piped())
+      .kill_on_drop(true);
+    if let Some(shadow) = &shadow {
+      command.env(HOME_ENV, shadow.path()).env(FORCE_FILE_TOKEN_STORAGE, "1");
+    }
+    let output = timeout(Duration::from_secs(30), command.output())
       .await
+      .context("the Antigravity usage command timed out")?
       .context("running the Antigravity usage command")?;
     if !output.status.success() {
-      bail!("Antigravity usage command exited with {}", output.status);
+      let stderr = String::from_utf8_lossy(&output.stderr);
+      let stderr = &stderr[..stderr.floor_char_boundary(256.min(stderr.len()))];
+      bail!(
+        "Antigravity usage command exited with {}{}",
+        output.status,
+        if stderr.trim().is_empty() { String::new() } else { format!(": {}", stderr.trim()) }
+      );
     }
     let response: Value =
       serde_json::from_slice(&output.stdout).context("parsing the Antigravity usage response")?;
@@ -111,9 +152,21 @@ impl AntigravityQuotaAccount {
   }
 }
 
+/// A scratch HOME whose `.gemini` is a symlink to the login's gemini dir, so `agy usage` reads that login's state.
+/// The caller holds the returned dir for the command's life.
+fn shadow_home(gemini_dir: &Path) -> std::io::Result<tempfile::TempDir> {
+  let shadow = tempfile::tempdir()?;
+  std::os::unix::fs::symlink(gemini_dir, shadow.path().join(".gemini"))?;
+  Ok(shadow)
+}
+
 impl QuotaRound for AntigravityQuotaAccount {
   const PROVIDER: &'static str = PROVIDER;
   const PROVIDER_LABEL: &'static str = PROVIDER_LABEL;
+
+  fn label(&self) -> &str {
+    &self.login.label
+  }
 
   fn last_error(&self) -> String {
     self.state.last_error()
@@ -127,13 +180,12 @@ impl QuotaRound for AntigravityQuotaAccount {
     let sampled =
       entry.get(PANEL_FETCHED_AT).and_then(Value::as_str).map(UtcDateTime::parse).transpose()?;
     let state = self.state.lock();
-    let group_error =
-      state.last_error.starts_with("Antigravity model ") && !entry.contains_key("error");
+    let has_error = !state.last_error.is_empty() && !entry.contains_key("error");
     *entry = mark_expired_windows(entry, sampled, now);
-    if group_error {
+    if has_error {
       entry.insert(
         PANEL_STATUS_ROWS.to_string(),
-        json!([{ "name": "Antigravity", "state": "error", "message": state.last_error }]),
+        json!([{ "name": PROVIDER_LABEL, "state": "error", "message": state.last_error }]),
       );
     }
     Ok(())
@@ -151,14 +203,35 @@ impl AntigravityQuotaState {
   }
 }
 
-/// The source implementation registers the CLI quota account.
+/// The quota state of every login, keyed by the login itself, so a config reload keeps each login's cached reading.
+#[derive(Default)]
+pub struct AntigravityQuotaStates {
+  states: Mutex<HashMap<Login, Arc<AntigravityQuotaState>>>,
+}
+
+impl AntigravityQuotaStates {
+  /// The state of the login, created on first use.
+  pub fn state(&self, login: &Login) -> Arc<AntigravityQuotaState> {
+    Arc::clone(
+      self
+        .states
+        .lock()
+        .expect("the quota states are not poisoned")
+        .entry(login.clone())
+        .or_default(),
+    )
+  }
+}
+
+/// The source implementation registers one CLI quota account per login that a subscription option names.
 pub struct AntigravityUsageSource {
-  account: Arc<PanelAccount<AntigravityQuotaAccount>>,
+  host: CliHost,
+  states: Arc<AntigravityQuotaStates>,
 }
 
 impl AntigravityUsageSource {
-  pub fn new(account: Arc<PanelAccount<AntigravityQuotaAccount>>) -> Self {
-    Self { account }
+  pub fn new(host: CliHost, states: Arc<AntigravityQuotaStates>) -> Self {
+    Self { host, states }
   }
 }
 
@@ -168,24 +241,36 @@ impl UsageSourceImpl for AntigravityUsageSource {
   }
 
   fn quota_accounts(&self, cfg: &CharlieBotConfig) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>> {
-    self.account.0.set_models(cfg);
-    if self.account.0.state.lock().reading.configured_models.is_empty() {
-      return Ok(Vec::new());
+    let default_dir = logins::default_home(&self.host);
+    let mut accounts = Vec::new();
+    for login in logins::all(cfg, default_dir.clone()) {
+      let models = AntigravityQuotaAccount::configured_models(cfg, &login, &default_dir)?;
+      if models.is_empty() {
+        continue;
+      }
+      let state = self.states.state(&login);
+      state.lock().reading.configured_models = models;
+      accounts.push(Arc::new(PanelAccount(AntigravityQuotaAccount::new(
+        self.host.clone(),
+        login,
+        state,
+      ))) as Arc<dyn QuotaAccount>);
     }
-    Ok(vec![Arc::clone(&self.account) as Arc<dyn QuotaAccount>])
+    Ok(accounts)
   }
 }
 
 /// The model's reading for the account provider: `None` for a non-subscription option, or a model whose group no
-/// successful response has read yet.
+/// successful response of the login has read yet.
 pub(crate) fn model_reading(
-  state: &AntigravityQuotaState,
+  states: &AntigravityQuotaStates,
+  login: &Login,
   option: &BackendOption,
 ) -> Option<ModelReading> {
   if option.billing != Some(PoolBilling::Subscription) {
     return None;
   }
-  state.lock().reading.readings.get(&option.model).cloned()
+  states.state(login).lock().reading.readings.get(&option.model).cloned()
 }
 
 fn parse_usage(
@@ -396,18 +481,68 @@ mod tests {
   }
 
   #[test]
-  fn a_group_matching_error_is_visible_with_the_previous_reading() {
+  fn a_poll_error_is_visible_with_the_previous_reading() {
     let state = Arc::new(AntigravityQuotaState::default());
-    state.lock().last_error = "Antigravity model \"unknown\" matched no quota group".into();
+    state.lock().last_error = "Antigravity usage command exited with exit status: 1".into();
     let host = CliHost { path: String::new(), home: std::path::PathBuf::new() };
-    let account = PanelAccount(AntigravityQuotaAccount::new(host, state));
+    let login = Login { label: "main".into(), gemini_dir: std::path::PathBuf::new() };
+    let account = PanelAccount(AntigravityQuotaAccount::new(host, login, state));
     let entry = Map::from_iter([(PANEL_WINDOWS.to_string(), json!([]))]);
     let mut marked = entry.clone();
     account.annotate(&mut marked, UtcDateTime::now()).unwrap();
     assert_eq!(marked[PANEL_WINDOWS], json!([]));
     assert_eq!(
       marked[PANEL_STATUS_ROWS][0]["message"],
-      "Antigravity model \"unknown\" matched no quota group"
+      "Antigravity usage command exited with exit status: 1"
     );
+    assert_eq!(marked[PANEL_STATUS_ROWS][0]["state"], "error");
+  }
+
+  #[tokio::test]
+  async fn an_extra_login_without_its_token_fails_before_spawning_agy() {
+    let host = CliHost { path: String::new(), home: std::path::PathBuf::new() };
+    let login = Login {
+      label: "second".into(),
+      gemini_dir: std::path::PathBuf::from("/synthetic/missing-gemini"),
+    };
+    let account =
+      AntigravityQuotaAccount::new(host, login, Arc::new(AntigravityQuotaState::default()));
+    let error = account.fetch_usage(&["m".to_string()]).await.unwrap_err();
+    assert!(error.to_string().contains("no OAuth token"), "{error}");
+  }
+
+  #[test]
+  fn quota_accounts_cover_each_login_that_a_subscription_option_names() {
+    let host = CliHost { path: String::new(), home: "/synthetic/home".into() };
+    let source = AntigravityUsageSource::new(host, Arc::new(AntigravityQuotaStates::default()));
+    let mut cfg = charliebot_core::test_support::synthetic_config("/synthetic/home");
+    let subscription = |id: &str, model: &str| {
+      crate::shared::test_support::backend_option(
+        id,
+        TYPE_NAME,
+        model,
+        Some(PoolBilling::Subscription),
+      )
+    };
+    let mut on_second = subscription("agy-second", "gemini-3-pro");
+    on_second.type_fields.insert(serde_yaml::Value::String("account".into()), "second".into());
+    cfg.backends.options = vec![
+      subscription("agy-main", "gemini-3-pro"),
+      on_second,
+      crate::shared::test_support::backend_option(
+        "agy-payg",
+        TYPE_NAME,
+        "gemini-3-flash",
+        Some(PoolBilling::Payg),
+      ),
+    ];
+    cfg.accounts.antigravity = vec![charliebot_core::accounts::AntigravityAccount {
+      label: "second".into(),
+      config_dir: "/synthetic/gemini-two".into(),
+    }];
+
+    let accounts = source.quota_accounts(&cfg).unwrap();
+    let labels: Vec<String> = accounts.iter().map(|account| account.label().to_string()).collect();
+    assert_eq!(labels, vec!["main".to_string(), "second".to_string()]);
   }
 }

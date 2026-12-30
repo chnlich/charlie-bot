@@ -50,6 +50,7 @@ options = [
   ),
   option("opencode-one", "opencode", model = "synthetic/model", context_limit = 1000),
   option("devin-one", "devin", data_home = "/synthetic/devin"),
+  option("agy-one", "antigravity", account = "agy-second"),
 ]
 
 {
@@ -89,6 +90,7 @@ options = [
   "accounts": {
     "claude": [{"label": "first", "config_dir": "/synthetic/claude"}],
     "codex": [{"label": "second", "config_dir": "/synthetic/codex"}],
+    "antigravity": [{"label": "agy-second", "config_dir": "/synthetic/gemini"}],
     "claude_compaction": {
       "relay_tokens": 1000,
       "expired_cache_tokens": 1000,

@@ -253,6 +253,22 @@ options chooses between logins (`rust/crates/runtime/agents/src/slot_selector.rs
 
 ---
 
+## Antigravity Logins
+
+An `antigravity` option runs on the default `~/.gemini` login unless its `account` names an `accounts.antigravity`
+entry, whose `config_dir` is that login's gemini dir.
+
+- `accounts.antigravity` in the host configuration lists `label` and `config_dir` pairs; `main` and `~/.gemini` are
+  reserved for the default login.
+- A named login's `agy acp` spawn adds `--gemini-dir <config_dir>` and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`; its token
+  is `<config_dir>/antigravity-cli/antigravity-oauth-token` and its hooks `<config_dir>/config/hooks.json`.
+- `scripts/sync-skills.sh` adds each login's `<config_dir>/antigravity-cli/skills/` as a skills target on the default
+  home.
+- Quota polls run `agy usage --json` per login; an extra login polls under a scratch HOME whose `.gemini` symlinks to
+  its gemini dir. A login without its token file is skipped by the slot selector.
+
+---
+
 ## Usage Accounting
 
 Panel math, run records and transcript forensics live in `usage-accounting.md` in this directory. A change that adds or

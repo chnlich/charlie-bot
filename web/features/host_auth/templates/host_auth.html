@@ -80,7 +80,7 @@
   .live, .last { font-size:12.5px }
   .live a { display:block; font-size:12px; overflow-wrap:anywhere }
   .k { color:var(--mut); font-size:11.5px; font-weight:620; text-transform:uppercase; letter-spacing:.4px }
-  pre { font-family:var(--mono); font-size:11.5px; color:var(--mut); white-space:pre-wrap; word-break:break-all;
+  pre { font-family:var(--mono); font-size:11.5px; color:var(--mut); white-space:pre-wrap; overflow-wrap:anywhere;
     margin:6px 0 0 }
   /* A field the row does not carry is an empty element, and an empty element takes no room. */
   [data-f]:empty, pre:empty { display:none }
@@ -158,7 +158,7 @@
   .badge.failed, .badge.interrupted { color:var(--bad); border-color:var(--bad) }
   .ticket { font-size:11.5px; font-weight:620; border-radius:6px; padding:2px 8px; color:var(--tx);
     background:rgba(210,153,34,.18); border:1px solid var(--warn) }
-  .sudo pre.cmd { font-family:var(--mono); font-size:12.5px; color:var(--tx); white-space:pre-wrap; word-break:break-all;
+  .sudo pre.cmd { font-family:var(--mono); font-size:12.5px; color:var(--tx); white-space:pre-wrap; overflow-wrap:anywhere;
     background:var(--panel2); border:1px solid var(--bd); border-radius:8px; padding:9px 11px; margin:0 0 10px }
   .facts-list { display:grid; grid-template-columns:max-content 1fr; gap:4px 14px; margin:0 0 10px; font-size:12.5px }
   .facts-list dt { color:var(--mut); font-weight:620 }
@@ -179,7 +179,7 @@
   details.history[open] summary { border-bottom:1px solid var(--bd); color:var(--tx) }
   .history-item { border-bottom:1px solid var(--bd); padding:10px 0 }
   .history-item:last-child { border-bottom:0 }
-  .history-item pre { font-family:var(--mono); font-size:11.5px; color:var(--mut); white-space:pre-wrap; word-break:break-all;
+  .history-item pre { font-family:var(--mono); font-size:11.5px; color:var(--mut); white-space:pre-wrap; overflow-wrap:anywhere;
     margin:6px 0 0 }
   @media (min-width: 1200px) {
     .sudo .facts-list { grid-template-columns:max-content 1fr max-content 1fr }

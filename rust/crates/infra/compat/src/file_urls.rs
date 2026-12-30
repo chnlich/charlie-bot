@@ -506,9 +506,10 @@ fn local_path_target(
     let Some(context) = context else {
       return Ok(None);
     };
-    let joined = match path.strip_prefix("~/") {
-      Some(rest) => context.user_home.join(rest),
-      None => context.session_dir.join(&path),
+    let joined = if path.starts_with("~/") {
+      paths::expanduser_under(&path, Some(&context.user_home)).expect("a home is supplied")
+    } else {
+      context.session_dir.join(&path)
     };
     return Ok(Some(paths::realpath(&joined)));
   }

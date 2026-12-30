@@ -42,16 +42,16 @@ pub fn ended_by_host_reboot(run: &RunRecord, host_boot_time: OffsetDateTime) -> 
   unwatched_end(run) && run.started_at.is_some_and(|started| started.into_inner() <= host_boot_time)
 }
 
-/// Whether a run's recorded end is a cut by the reboot that started the current boot. The boot time is
-/// read only for an unwatched end, and a boot time that cannot be read answers false.
+/// Whether a run's recorded end is a cut by the reboot that started the current boot. The boot time
+/// is read only for an unwatched end, and a boot time that cannot be read answers false.
 pub fn recorded_reboot_cut(run: &RunRecord) -> bool {
   unwatched_end(run)
     && proc_identity::read_host_boot_time().is_ok_and(|boot| ended_by_host_reboot(run, boot))
 }
 
 /// The outside end a finished run's record names: a SIGTERM exit code, or a reboot cut
-/// (`recorded_reboot_cut`). `None` for every other record. A record cannot tell a requested stop from
-/// an outside SIGTERM, so callers read it only where an outside stop is already established.
+/// (`recorded_reboot_cut`). `None` for every other record. A record cannot tell a requested stop
+/// from an outside SIGTERM, so callers read it only where an outside stop is already established.
 pub fn recorded_outside_stop(run: &RunRecord) -> Option<OutsideStop> {
   if run.exit_code.is_some_and(|code| SIGTERM_EXIT_CODES.contains(&code)) {
     return Some(OutsideStop::Sigterm);

@@ -192,12 +192,18 @@ const pageScriptProgress = new Map();
 
 // A same-origin feature script answers with the server's asset version. A page on another version never runs the
 // script: the version mismatch is diagnosed, the page offers its update notice, and the feature waits for the user's
-// update. A file on another origin names no version the page can check, so it has no response here.
+// update. A file on another origin names no version the page can check, so it has no response here. A current
+// response gives its body. An error with scriptRefused says the server answered and this page may not run its answer;
+// any other error is a server that did not serve the file.
 function checkPageScriptRelease(path, response) {
-  if (!response) return;
-  if (!response.ok) throw new Error('the page script did not load: ' + path);
+  if (!response) return null;
+  if (!response.ok) {
+    const failure = new Error('the page script did not load: ' + path);
+    failure.scriptRefused = response.status < 500;
+    throw failure;
+  }
   const peerVersion = response.headers.get('X-Asset-Version');
-  if (peerVersion === STATIC_ASSET_VERSION) return;
+  if (peerVersion === STATIC_ASSET_VERSION) return response.blob();
   const detail = {
     cause: 'feature_version',
     page_version: STATIC_ASSET_VERSION,
@@ -206,7 +212,9 @@ function checkPageScriptRelease(path, response) {
   };
   document.dispatchEvent(new CustomEvent('charliebot:version-mismatch', {detail}));
   showReleaseNotice('feature', detail);
-  throw new Error('the page runs another release; the script waits for its update: ' + path);
+  const refusal = new Error('the page runs another release; the script waits for its update: ' + path);
+  refusal.scriptRefused = true;
+  throw refusal;
 }
 
 // The download of every same-origin file starts at the call, so a group costs one round trip, not one per file. The
@@ -225,19 +233,26 @@ function loadPageScripts(key, paths, {after, downloadTogether = true} = {}) {
       return response;
     };
     const started = downloadTogether ? rest.map(download) : [];
-    const loadOne = (path, index) => (started[index] || download(path)).then((response) => {
-      checkPageScriptRelease(path, response);
-      return new Promise((resolve, reject) => {
+    const loadOne = (path, index) => (started[index] || download(path))
+      .then((response) => checkPageScriptRelease(path, response))
+      .then((blob) => new Promise((resolve, reject) => {
         const script = document.createElement('script');
-        script.src = pageAssetUrl(path);
+        // A second request could reach a different release. Run the very response whose version we checked.
+        script.src = blob ? URL.createObjectURL(blob) : pageAssetUrl(path);
+        const release = () => {
+          if (blob) URL.revokeObjectURL(script.src);
+        };
         script.onload = () => {
+          release();
           pageScriptProgress.set(key, start + index + 1);
           resolve();
         };
-        script.onerror = () => reject(new Error('the page script did not load: ' + path));
+        script.onerror = () => {
+          release();
+          reject(new Error('the page script did not load: ' + path));
+        };
         document.head.appendChild(script);
-      });
-    });
+      }));
     const loading = rest.reduce(
       (previous, path, index) => previous.then(() => loadOne(path, index)),
       Promise.resolve(after),

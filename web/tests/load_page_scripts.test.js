@@ -28,7 +28,7 @@ function buildContext() {
     serverRelease: 'v1',
     fetch: (url) => {
       fetched.push(url);
-      return Promise.resolve({ok: true, headers: {get: () => context.serverRelease}});
+      return Promise.resolve({ok: true, blob: async () => ({url}), headers: {get: () => context.serverRelease}});
     },
     reloadPastStoredShell: (cause) => reloads.push({cause, path: 'main'}),
     reloadAfterRefreshingShell: (cause) => reloads.push({cause, path: 'refresh'}),
@@ -45,7 +45,10 @@ function buildContext() {
       dispatchEvent(event) { mismatchEvents.push(event); return true; },
     },
     CustomEvent,
-    URL,
+    URL: class extends URL {
+      static createObjectURL(blob) { return blob.url; }
+      static revokeObjectURL() {}
+    },
     location: {href: 'http://localhost/?session=a'},
     // markdown-renderer.js defines this before utils.js runs on the page; the math renderer's own download is the
     // one registration here.
@@ -110,6 +113,19 @@ test('the files of a group download together, and each runs after the one before
   context.loadPageScripts('background', ['/c.js', '/d.js'], {downloadTogether: false});
   await settle();
   assert.deepEqual(fetched.slice(2), ['/c.js?v=v1'], 'a load nobody waits for takes one file at a time');
+});
+
+test('the script runs the checked bytes without requesting the URL again', async () => {
+  const {context, appended} = buildContext();
+  const revoked = [];
+  context.URL.createObjectURL = (blob) => 'blob:' + blob.url;
+  context.URL.revokeObjectURL = (url) => revoked.push(url);
+  const loading = context.loadPageScripts('feature', ['/a.js']);
+  await settle();
+  assert.equal(appended[0].src, 'blob:/a.js?v=v1');
+  appended[0].onload();
+  await loading;
+  assert.deepEqual(revoked, ['blob:/a.js?v=v1']);
 });
 
 test('a feature script from another release never runs, reports the mismatch and shows the feature notice', async () => {

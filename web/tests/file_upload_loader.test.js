@@ -72,6 +72,13 @@ function loadPage() {
     console: {error: (message) => errors.push(message), warn() {}},
     showToast: (message, warning) => toasts.push({message, warning}),
   };
+  const pageEvents = new Map();
+  context.document.addEventListener = (name, listener) => pageEvents.set(name, listener);
+  context.window = {addEventListener: (name, listener) => pageEvents.set(name, listener)};
+  // The retry waits run only when a test fires them.
+  const timers = [];
+  context.setTimeout = (run, delay) => timers.push({run, delay});
+  context.clearTimeout = (id) => { if (id) timers[id - 1].run = () => {}; };
   context.globalThis = context;
   vm.createContext(context);
   vm.runInContext(readLoader(), context, {filename: 'templates/js/file-upload.js'});
@@ -80,7 +87,7 @@ function loadPage() {
     loadScripts(context, ['chat/displayed-session.js', 'file-upload.js']);
   };
   return {
-    context, calls, toasts, errors, uploads, input, attributes, classes, land,
+    context, calls, toasts, errors, uploads, input, attributes, classes, land, timers, pageEvents,
     resolveLoad: () => resolveLoad(),
     rejectLoad: (error) => rejectLoad(error),
   };
@@ -199,18 +206,63 @@ test('an image paste cancels the paste and starts the download while it travels'
   assert.equal(rig.context.blockIfUploadsInFlight(), true, 'the screenshot waits behind the gate');
 });
 
-test('a failed download releases the held work and the next trigger retries', async () => {
+test('a download the server did not answer keeps the file, the gate and the retry', async () => {
   const rig = loadPage();
-  rig.context.handleFiles({files: [{name: 'a.txt'}]});
-  assert.equal(rig.context.blockIfUploadsInFlight(), true);
+  pasteImages(rig, [png('kept')]);
+  await flush();
+  for (let attempt = 0; attempt < 7; attempt += 1) {
+    rig.rejectLoad(new Error('offline'));
+    await flush();
+    rig.timers.at(-1).run();
+    await flush();
+  }
+  assert.equal(rig.context.blockIfUploadsInFlight(), true, 'the message still waits for its attachment');
+  assert.match(rig.toasts.at(-1).message, /waiting for the connection/);
+  assert.equal(rig.context.heldAttachmentCount(), 1, 'an update would lose it');
+  assert.ok(Math.max(...rig.timers.map((timer) => timer.delay)) <= 30000);
+  await landModule(rig);
+  assert.deepEqual(await contents(rig.uploads), ['kept']);
+});
+
+test('a refused script keeps the file held and lets text be sent', async () => {
+  const rig = loadPage();
+  rig.context.handleFiles({files: [new File(['a'], 'a.txt')]});
+  await flush();
+  rig.rejectLoad(Object.assign(new Error('another release'), {scriptRefused: true}));
+  await flush();
+  assert.equal(rig.context.blockIfUploadsInFlight(), false);
+  assert.equal(rig.context.heldAttachmentCount(), 1);
+  rig.pageEvents.get('online')();
+  await landModule(rig);
+  assert.deepEqual(await contents(rig.uploads), ['a']);
+});
+
+test('pastes made across failed downloads attach together, each once and in order', async () => {
+  const rig = loadPage();
+  pasteImages(rig, [png('first')]);
   await flush();
   rig.rejectLoad(new Error('offline'));
   await flush();
-  assert.equal(rig.context.blockIfUploadsInFlight(), false, 'a module that will not arrive must not lock the composer');
-  assert.match(rig.errors[0], /did not load/);
-  rig.context.handleFiles({files: []});
+  pasteImages(rig, [png('second')]);
   await flush();
-  assert.equal(rig.calls.length, 2, 'the next action retries the download');
+  assert.equal(rig.calls.length, 2, 'attaching something else tries again at once');
+  await landModule(rig);
+  rig.pageEvents.get('charliebot:client-socket-open')();
+  assert.deepEqual(await contents(rig.uploads), ['first', 'second']);
+});
+
+test('a held file attaches only in the session it was attached to', async () => {
+  const rig = loadPage();
+  pasteImages(rig, [png('mine')]);
+  await flush();
+  rig.context.SESSION_ID = 'sess-2';
+  assert.equal(rig.context.blockIfUploadsInFlight(), false, 'the other session is free to send');
+  await landModule(rig);
+  assert.deepEqual(await contents(rig.uploads), []);
+  rig.context.SESSION_ID = 'sess-1';
+  rig.context.setDisplayedSession('sess-1', 'worker');
+  rig.pageEvents.get('charliebot:session-data-load')?.();
+  assert.deepEqual(await contents(rig.uploads), ['mine']);
 });
 
 test('the module defines the same names when it lands', () => {
@@ -256,21 +308,6 @@ test('pastes and picks made before the module lands attach in order under distin
   assert.deepEqual(await contents(rig.uploads), ['first', 'picked', 'second']);
   // The upload route overwrites a file of the same name.
   assert.equal(new Set(rig.uploads.map((file) => file.name)).size, 3);
-});
-
-test('a failed download tells the user once about waiting files, and the next paste retries', async () => {
-  const rig = loadPage();
-  pasteImages(rig, [png('lost')]);
-  pasteImages(rig, [png('lost too')]);
-  await flush();
-  rig.rejectLoad(new Error('offline'));
-  await flush();
-  assert.equal(rig.toasts.length, 1);
-  assert.equal(rig.toasts[0].warning, true);
-  pasteImages(rig, [png('retried')]);
-  await landModule(rig);
-  assert.equal(rig.calls.length, 2);
-  assert.deepEqual(await contents(rig.uploads), ['retried']);
 });
 
 test('a failed download with no file waiting shows no toast', async () => {

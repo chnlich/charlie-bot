@@ -69,7 +69,7 @@ pub(crate) fn composed_app_with_mounts(
 
 /// [`composed_app_with_mounts`] over the checkout at `repo_root`.
 #[cfg(test)]
-fn composed_app_at_with_mounts(
+pub(crate) fn composed_app_at_with_mounts(
   home: &Path,
   repo_root: &Path,
   static_mounts: Vec<StaticMount>,

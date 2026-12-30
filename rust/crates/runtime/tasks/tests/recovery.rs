@@ -53,7 +53,9 @@ use charliebot_store::write_faults::{self, Hit};
 use charliebot_store::{CreateTask, PatchTask, TaskCaller, control_events};
 use charliebot_tasks::UNWATCHED_END;
 use charliebot_tasks::completion::ArchiveAuthority;
-use charliebot_tasks::execution::{RunEndPoint, TaskExecutionAdapter, is_out_of_space_error};
+use charliebot_tasks::execution::{
+  RunEndGate, RunEndPoint, TaskExecutionAdapter, is_out_of_space_error,
+};
 use charliebot_tasks::master_state::{
   MasterTurnRequest, TaskFinishCallback, TaskRunBinding, TaskSpawnCallback,
 };
@@ -2274,6 +2276,140 @@ async fn a_second_reboot_cut_of_a_continuation_ends_failed_naming_the_reboot() -
   let summary = reports[0]["summary"].as_str().unwrap_or_default();
   assert!(summary.contains("reboot"), "{summary}");
   Ok(())
+}
+
+/// The record of the continuation of a reboot-cut run `stopped`, which a second reboot cut too.
+fn cut_continuation_record(
+  session_id: &str,
+  stopped: &str,
+  kind: RunKind,
+) -> anyhow::Result<RunRecord> {
+  let id = TaskExecutionAdapter::outside_stop_continuation_id(session_id, stopped);
+  Ok(RunRecord {
+    retry_of_run_id: Some(stopped.to_string()),
+    ..reboot_cut_record(session_id, &id, kind)?
+  })
+}
+
+/// Drain the cut continuation `run` and hold its end between the finish and the report.
+async fn hold_cut_end_after_finish(
+  stack: &Stack,
+  run: RunRecord,
+) -> anyhow::Result<Arc<RunEndGate>> {
+  let (session_id, run_id) = (run.session_id.clone(), run.id.clone());
+  launch_reboot_cut_run(stack, run).await?;
+  let gate = stack.adapter.hold_run_end_for_test(&run_id, RunEndPoint::AfterFinish);
+  stack.node_pass(&session_id).await?;
+  tokio::time::timeout(Duration::from_secs(30), gate.reached.notified()).await?;
+  Ok(gate)
+}
+
+/// The parent holds one report, a failure whose summary names the reboot.
+fn assert_one_reboot_report(stack: &Stack, manager_id: &str) -> anyhow::Result<()> {
+  let reports = child_reports(stack, manager_id)?;
+  assert_eq!(reports.len(), 1, "{reports:?}");
+  assert_eq!(reports[0]["outcome"], "failed");
+  let summary = reports[0]["summary"].as_str().unwrap_or_default();
+  assert!(summary.contains("reboot"), "{summary}");
+  Ok(())
+}
+
+/// Replay the node while the drain holds the cut continuation's end, then let the drain's end send
+/// its own report: the parent holds one report, and it names the reboot.
+async fn replay_inside_the_held_end(
+  stack: &Stack,
+  manager_id: &str,
+  run: RunRecord,
+) -> anyhow::Result<()> {
+  let (session_id, run_id) = (run.session_id.clone(), run.id.clone());
+  let gate = hold_cut_end_after_finish(stack, run).await?;
+  stack.node_pass(&session_id).await?;
+  assert_one_reboot_report(stack, manager_id)?;
+  gate.released.notify_one();
+  settle_until(|| Ok(!stack.adapter.run_end_open_for_test(&session_id, &run_id))).await?;
+  assert_one_reboot_report(stack, manager_id)
+}
+
+/// A replay that runs before the drain's end reports a cut continuation names the reboot.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_replay_before_the_drain_reports_a_cut_continuation_names_the_reboot()
+-> anyhow::Result<()> {
+  pin_reboot_boot();
+  let stack = Stack::start(&result_script("never")).await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker =
+    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run_spec())).await?;
+  let run = cut_continuation_record(&worker.id, "run-cut", RunKind::Work)?;
+  replay_inside_the_held_end(&stack, &manager.id, run).await
+}
+
+/// The same replay of a cut review continuation names the reboot and starts no further review.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_replay_before_the_drain_reports_a_cut_review_continuation_names_the_reboot()
+-> anyhow::Result<()> {
+  pin_reboot_boot();
+  let repo = SyntheticRepo::create()?;
+  let stack = Stack::start(&result_script("never")).await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let worker = stack
+    .node("worker", Some(&manager.id), TaskProfile::Worker, Some(implement_spec(&repo.repo)))
+    .await?;
+  let (branch, worktree) = worktree(&repo, &stack, &worker.id, "run-work")?;
+  commit_work(&worktree)?;
+  repo.publish_worktree(&worktree)?;
+  record_landing(&stack, &worker.id, &repo, &branch)?;
+  finished_work_run(&stack, &worker.id, "run-work", &repo, &branch, &worktree, None).await?;
+  // The head's first review, which the first reboot cut, and its continuation.
+  let first_id = control_events::stable_run_id(&worker.id, "review:run-work:1");
+  let reviews_the_head = |record: RunRecord| RunRecord {
+    review_of_run_id: Some("run-work".to_string()),
+    repo_path: Some(repo.repo.to_string_lossy().into_owned()),
+    base_branch: Some("main".to_string()),
+    branch_name: Some(branch.clone()),
+    worktree_path: Some(worktree.to_string_lossy().into_owned()),
+    work_commits: Some(1),
+    ..record
+  };
+  let first = RunRecord {
+    started_at: Some(UtcDateTime::parse("2019-05-01T00:00:00Z")?),
+    ..queued_run(&worker.id, &first_id, RunKind::Review)
+  };
+  stack.register(reviews_the_head(first)).await?;
+  let mut cut = RunOutcome::new(RunOutcomeKind::Failed);
+  cut.exit_code = Some(-1);
+  cut.error = Some(UNWATCHED_END.to_string());
+  stack.store().record_finish(&worker.id, &first_id, cut).await?;
+  let continued =
+    reviews_the_head(cut_continuation_record(&worker.id, &first_id, RunKind::Review)?);
+  replay_inside_the_held_end(&stack, &manager.id, continued).await?;
+  assert_eq!(run_ids_of_kind(&stack, &worker.id, RunKind::Review)?.len(), 2);
+  Ok(())
+}
+
+/// A server that restarts after a cut continuation's finish and before its report sends the report
+/// from the next boot's replay, which names the reboot.
+#[test]
+#[ignore = "integration"]
+fn a_restart_before_a_cut_continuation_is_reported_names_the_reboot() -> anyhow::Result<()> {
+  pin_reboot_boot();
+  let runtime = followed_server_runtime()?;
+  let (stack, manager_id) = runtime.block_on(async {
+    let stack = Stack::start(&result_script("never")).await?;
+    let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+    let worker =
+      stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run_spec())).await?;
+    let run = cut_continuation_record(&worker.id, "run-cut", RunKind::Work)?;
+    hold_cut_end_after_finish(&stack, run).await?;
+    assert!(child_reports(&stack, &manager.id)?.is_empty());
+    anyhow::Ok((stack, manager.id))
+  })?;
+  restart_server(runtime, &stack)?;
+
+  let runtime = followed_server_runtime()?;
+  let (next, _) = boot_again(&runtime, &stack)?;
+  assert_one_reboot_report(&next, &manager_id)
 }
 
 /// A drained worker run whose end fails out of space is handed to the end-landing retry. The pass does not wait for the

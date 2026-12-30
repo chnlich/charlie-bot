@@ -38,15 +38,16 @@ pub use disk::{FreeDiskProbe, free_disk_gib, is_out_of_space_error};
 #[cfg(test)]
 use disk::{free_disk_gib_from_statvfs, nearest_existing_ancestor};
 pub use launch_types::LaunchSettlement;
+pub(crate) use outside_stop::replayed_reboot_cut;
 pub use wake::{apply_sequence_wake_duties, native_continuation_matches};
 
-#[cfg(feature = "test-hooks")]
-pub use model::RunEndPoint;
 use model::*;
 pub(crate) use model::{DeferredLanding, ReviewSpawnOutcome};
 pub use model::{
   RUN_END_LANDING_RETRY_INTERVAL, TaskExecutionAdapter, closed_task_stop_request_id,
 };
+#[cfg(feature = "test-hooks")]
+pub use model::{RunEndGate, RunEndPoint};
 pub(crate) use support::canonical_task_spec_text;
 use support::*;
 pub(crate) use worker_follow::{ResumeWait, WorkerResume};

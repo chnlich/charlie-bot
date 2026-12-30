@@ -25,7 +25,7 @@
             data-panel-styles="/static/css/concurrency-badge-panel.css?v={{ static_asset_version|urlencode }}"
             aria-haspopup="dialog" aria-expanded="false" aria-controls="concurrency-panel"
             aria-label="0 running">
-      {{ icon('dot', 7, 'cb-dot', 'aria-hidden="true"') }}<span id="concurrency-count">0 running</span>
+      {{ icon('dot', 7, 'cb-dot', 'aria-hidden="true"') }}<span id="concurrency-count">0<span class="cb-word"> running</span></span>
     </button>
     <span id="concurrency-tip" class="cb-tip" role="tooltip" hidden></span>
     <div id="concurrency-panel" class="cb-panel" role="dialog" aria-label="Concurrent agents" hidden>

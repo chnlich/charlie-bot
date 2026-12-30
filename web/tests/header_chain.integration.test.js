@@ -456,7 +456,7 @@ for (const scenario of DESKTOP_CASES) {
         assert.deepEqual(await page.evaluate('window.opened'), ['plans'], 'the early Plans tap opens Plans once');
         const lefts = [];
         for (const count of [0, 27, 999]) {
-          lefts.push(await page.evaluate(`document.getElementById("concurrency-count").textContent = "${count} running";`
+          lefts.push(await page.evaluate(`document.getElementById("concurrency-count").firstChild.nodeValue = "${count}";`
             + ` ${JSON.stringify(TAB_IDS)}.map((id) => document.getElementById(id).getBoundingClientRect().x)`));
         }
         for (const [i, id] of TAB_IDS.entries()) {

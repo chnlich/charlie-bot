@@ -67,8 +67,8 @@ pub const DEFAULT_ACCOUNT_LABEL: &str = "main";
 /// The default Codex home, which `accounts.codex` cannot list.
 const CODEX_DEFAULT_DIR: &str = "~/.codex";
 
-/// The name of the per-user gemini directory under HOME. It is the default Antigravity login's directory, which
-/// `accounts.antigravity` cannot list.
+/// The name of the per-user gemini directory under HOME. It is the default Antigravity
+/// login's directory, which `accounts.antigravity` cannot list.
 pub const GEMINI_DIR_NAME: &str = ".gemini";
 
 /// The compaction thresholds of a master session, in context tokens: a reading at or above a threshold starts that

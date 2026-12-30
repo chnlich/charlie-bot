@@ -3,7 +3,7 @@
 
 use std::fmt::{Debug, Formatter};
 use std::fs::{File, OpenOptions, Permissions};
-use std::io::{self, BufWriter, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufWriter, ErrorKind, IntoInnerError, Read, Seek, SeekFrom, Write};
 use std::num::NonZeroU64;
 use std::ops::Deref;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -155,7 +155,7 @@ pub fn atomic_write_stream_exchanged<E: From<std::io::Error>>(
   let result: Result<(), E> = (|| {
     let mut stream = BufWriter::new(File::create(&temporary)?);
     write(&mut stream)?;
-    let file = stream.into_inner().map_err(io::IntoInnerError::into_error)?;
+    let file = stream.into_inner().map_err(IntoInnerError::into_error)?;
     write_step("written");
     replace::swap_in(&temporary, path, file)?;
     Ok(())

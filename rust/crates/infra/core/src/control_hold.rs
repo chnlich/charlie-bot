@@ -15,13 +15,14 @@ use std::thread::{self, ThreadId};
 
 use nix::errno::Errno;
 use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
+use tokio::task::Id;
 
 use crate::logging::STORE_LOG_TARGET;
 
 /// The task that holds a lock, or the thread for code that no task runs.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Owner {
-  Task(tokio::task::Id),
+  Task(Id),
   Thread(ThreadId),
 }
 

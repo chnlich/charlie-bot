@@ -39,6 +39,7 @@ use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType, 
 use charliebot_store::run_records::{self, RunKind, RunOutcomeKind, RunRecord};
 use charliebot_store::{PatchTask, TaskCaller, control_events};
 use charliebot_tasks::conditions_check;
+use charliebot_tasks::execution::RunEndPoint;
 use charliebot_tasks::land::{
   LANDING_FILE_NAME, LandingRecord, STATE_CI_TIMEOUT, STATE_LANDED, STATE_REVIEW_NEEDED,
   read_landing_record,
@@ -4791,10 +4792,31 @@ async fn checked_script_run_with_worktree(
   Ok((repo, stack, worktree, worker.id))
 }
 
+/// Waits until no end of the session's runs is still open in this process: the state a restart
+/// leaves, where a recovery pass replays every ended run.
+async fn settle_open_run_ends(stack: &Stack, session_id: &str) -> anyhow::Result<()> {
+  let deadline = Instant::now() + TEST_DEADLINE;
+  loop {
+    let open = stack
+      .run_records(session_id)?
+      .iter()
+      .any(|run| stack.adapter.run_end_open_for_test(session_id, &run.id));
+    if !open {
+      return Ok(());
+    }
+    anyhow::ensure!(Instant::now() < deadline, "a run end stayed open past the test deadline");
+    tokio::time::sleep(Duration::from_millis(20)).await;
+  }
+}
+
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_checked_script_run_removes_its_worktree() -> anyhow::Result<()> {
   let (repo, stack, worktree, worker) = checked_script_run_with_worktree(false).await?;
+  // A restart finds no run end open in the old process: the passes below replay the check run's
+  // follow-up only once its end has finished. The wait comes before the worktree lock: the end's
+  // own prune still needs that lock after the directory is gone.
+  settle_open_run_ends(&stack, &worker).await?;
   let lock = wait_for_worktree_unregistered(&repo.repo, &worktree).await?;
   // A restart between the completion and the removal leaves the directory: the boot pass removes it.
   git(&repo.repo, &["worktree", "add", &worktree.to_string_lossy(), "task/checked-script-run"])?;
@@ -4812,6 +4834,95 @@ async fn a_checked_script_run_removes_its_worktree() -> anyhow::Result<()> {
     let outcome = RunOutcome::new(RunOutcomeKind::Success);
     stack.store().record_finish_locked(guard, &worker, "other", outcome).await?;
   }
+  charliebot_tasks::recovery::reconcile_task_tree(&stack.features, &stack.adapter).await?;
+  wait_for_worktree_unregistered(&repo.repo, &worktree).await?;
+  Ok(())
+}
+
+/// `a_checked_script_run_removes_its_worktree`'s losing order, forced: the check run's end still
+/// open while two recovery passes run. A pass leaves a run whose end is open to that end, so both
+/// passes skip the check run and nothing removes the re-added worktree; once the end closes, the
+/// next pass removes it. The check's gate script holds its process until released; the end gate
+/// holds its end between the finish and the follow-up, and `after_worker_run_for_test` lands the
+/// follow-up the live end owes while the end stays open, as the live end's own `after_worker_run`
+/// does before it returns.
+#[tokio::test]
+#[ignore = "integration"]
+async fn an_open_run_end_skips_the_replay_removal_until_it_closes() -> anyhow::Result<()> {
+  let control = tempfile::tempdir()?;
+  let repo = SyntheticRepo::create()?;
+  let stack = Stack::start_with(
+    vec![
+      script_option("fake", &result_script("scripts ran")),
+      script_option("fake2", &gate_script(control.path(), MATCHING)),
+    ],
+    vec!["fake2".to_string()],
+  )
+  .await?;
+  let manager = stack.node("manager", None, TaskProfile::Manager, None).await?;
+  let script_run = TaskSpec {
+    task_type: Some(TaskType::ScriptRun),
+    ..implement_task(LISTED_SPEC, Some(&repo.repo))
+  };
+  let worker =
+    stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run)).await?;
+  stack.dispatch.set_executor(None);
+  let branch = "task/checked-script-run";
+  let worktree = Path::new(&stack.cfg.paths.worktree_dir).join(branch.replace('/', "-"));
+  repo.add_worktree(&worktree, branch)?;
+  let record = RunRecord {
+    backend: Some("fake".to_string()),
+    model: Some("fake-model".to_string()),
+    repo_path: Some(repo.repo.to_string_lossy().into_owned()),
+    base_branch: Some("main".to_string()),
+    branch_name: Some(branch.to_string()),
+    worktree_path: Some(worktree.to_string_lossy().into_owned()),
+    ..synthetic_run(&worker.id, "run-work", RunKind::Work)
+  };
+  stack.register_with_task_spec(record, LISTED_SPEC).await?;
+  stack.adapter.launch(&worker.id, "run-work")?;
+
+  let deadline = Instant::now() + TEST_DEADLINE;
+  let check = loop {
+    if let Some(run) = check_runs(&stack, &worker.id)?.into_iter().next() {
+      break run;
+    }
+    anyhow::ensure!(Instant::now() < deadline, "the conditions check never registered");
+    tokio::time::sleep(Duration::from_millis(20)).await;
+  };
+  wait_for_file(&control.path().join("started-1"), "the check run's start marker").await?;
+  let gate = stack.adapter.hold_run_end_for_test(&check.id, RunEndPoint::AfterFinish);
+  fs::write(control.path().join("release-1"), "release")?;
+  tokio::time::timeout(TEST_DEADLINE, gate.reached.notified())
+    .await
+    .context("the check run's end never reached its gate")?;
+
+  stack.adapter.after_worker_run_for_test(&worker.id, &check.id, "success").await?;
+  assert_eq!(stack.store().task_state(&worker.id)?, "completed");
+  assert!(stack.adapter.run_end_open_for_test(&worker.id, &check.id));
+  let lock = wait_for_worktree_unregistered(&repo.repo, &worktree).await?;
+
+  git(&repo.repo, &["worktree", "add", &worktree.to_string_lossy(), "task/checked-script-run"])?;
+  drop(lock);
+  stack
+    .register(RunRecord {
+      worktree_path: Some(worktree.to_string_lossy().into_owned()),
+      ..synthetic_run(&worker.id, "other", RunKind::Work)
+    })
+    .await?;
+  charliebot_tasks::recovery::reconcile_task_tree(&stack.features, &stack.adapter).await?;
+  assert!(worktree.is_dir(), "another run still owns the checkout");
+  {
+    let guard = stack.store().control_lock().await;
+    let outcome = RunOutcome::new(RunOutcomeKind::Success);
+    stack.store().record_finish_locked(guard, &worker.id, "other", outcome).await?;
+  }
+  charliebot_tasks::recovery::reconcile_task_tree(&stack.features, &stack.adapter).await?;
+  assert!(worktree.exists(), "an open run end let a recovery pass remove the delivered worktree");
+  assert!(stack.adapter.run_end_open_for_test(&worker.id, &check.id));
+
+  gate.released.notify_one();
+  settle_open_run_ends(&stack, &worker.id).await?;
   charliebot_tasks::recovery::reconcile_task_tree(&stack.features, &stack.adapter).await?;
   wait_for_worktree_unregistered(&repo.repo, &worktree).await?;
   Ok(())

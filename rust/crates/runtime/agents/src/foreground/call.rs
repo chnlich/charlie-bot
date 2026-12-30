@@ -19,7 +19,7 @@ use charliebot_core::cgroup::{
   PROCS_FILE_NAME, agents_slice_dir, session_cgroup_path, system_cgroup_base_dir,
 };
 use charliebot_core::secret_mask::SecretMask;
-use charliebot_core::systemd::RUN_BINARY;
+use charliebot_core::systemd::{CONTROL_BINARY, RUN_BINARY};
 
 use super::deadline::{DEADLINE_EXIT_CODE, deadline_error_text};
 use super::exit_notes::{EXIT_NOTES_ENV, ExitNotes};
@@ -284,7 +284,7 @@ fn finish_idle(unit: &str, call_dir: &Path) -> io::Result<()> {
 /// Stop the guard unit of a call that ended before its deadline. A stop that fails while the unit still runs is an
 /// error; one that fails on a unit systemd already unloaded is not, because the guard ended on its own.
 fn stop_guard(unit: &str) -> io::Result<()> {
-  let output = user_manager_client("systemctl").args(["--user", "stop", unit]).output()?;
+  let output = user_manager_client(CONTROL_BINARY).args(["--user", "stop", unit]).output()?;
   if output.status.success() || !guard_active(unit) {
     return Ok(());
   }
@@ -296,7 +296,7 @@ fn stop_guard(unit: &str) -> io::Result<()> {
 
 /// Whether the guard unit still runs. A unit systemd already unloaded answers no.
 fn guard_active(unit: &str) -> bool {
-  user_manager_client("systemctl")
+  user_manager_client(CONTROL_BINARY)
     .args(["--user", "is-active", "--quiet", unit])
     .output()
     .is_ok_and(|output| output.status.success())

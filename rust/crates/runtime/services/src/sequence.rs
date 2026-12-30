@@ -292,7 +292,7 @@ pub trait SequenceDispatch: Send + Sync {
 /// A restore's result: the restored ids, topmost first, and one
 /// `(node, event, epoch)` announcement per `task_reopened` fact the call wrote. The caller sends each announcement
 /// with its epoch after it releases the control lock.
-pub type RestoreOutcome = (Vec<String>, Vec<(String, ChatEvent, u64)>);
+pub type RestoreOutcome = (Vec<String>, Vec<(String, ChatEvent, Option<u64>)>);
 
 /// Completion calls exposed to sequence controllers.
 pub trait SequenceCompletion: Send + Sync {

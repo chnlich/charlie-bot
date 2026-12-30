@@ -24,6 +24,7 @@ use charliebot_store::run_records::{self, RunDisplayState, RunKind, RunOutcomeKi
 use charliebot_store::session_fork::ReplacedSourceArchive;
 use charliebot_store::{
   ControlGuard, RECEIVING_SESSION, Store, StoreError, StoreHookFuture, StoreResult, layout,
+  live_append,
 };
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
@@ -717,21 +718,17 @@ impl TaskCompletion {
       (subtree, meta.task_parent_id.clone())
     };
 
-    let mut epochs = HashMap::new();
-    for sid in &subtree {
-      epochs.insert(sid.clone(), store.prime_aggregator(sid).await?);
+    // The first build of an aggregator reads the whole log, so the builds run before the lock.
+    for sid in subtree.iter().chain(&parent_id) {
+      store.prime_aggregator(sid).await?;
     }
     for sid in &subtree {
       self.features.hooks.disarm_idle_compaction(sid);
     }
     session_archive::checkpoint(session_archive::point::ARCHIVE_BEFORE_COMMIT, session_id).await;
-    let mut parent_epoch = match parent_id.as_deref() {
-      Some(parent_id) => Some(store.prime_aggregator(parent_id).await?),
-      None => None,
-    };
-
     let mut archived: Vec<String> = Vec::new();
-    let mut announcements: Vec<(String, ChatEvent, u64)> = Vec::new();
+    let parent_epoch;
+    let mut announcements: Vec<(String, ChatEvent, Option<u64>)> = Vec::new();
     let mut report = ChatEvent::Null;
     let mut report_created = false;
     let bindings = read_bindings()?;
@@ -766,24 +763,13 @@ impl TaskCompletion {
         return Err(StoreError::conflict(sorted_unique(blockers)));
       }
       parent_id.clone_from(&target_meta.task_parent_id);
-      if let Some(parent) = parent_id.as_deref()
-        && !epochs.contains_key(parent)
-      {
-        parent_epoch = Some(store.prime_aggregator(parent).await?);
-      }
+      parent_epoch = parent_id.as_deref().and_then(|parent| store.live_aggregator_epoch(parent));
       for sid in &subtree {
         if store.task_state(sid)? != "open" {
           continue;
         }
         let is_target = sid == session_id;
-        let epoch = match epochs.get(sid) {
-          Some(epoch) => *epoch,
-          None => {
-            let epoch = store.prime_aggregator(sid).await?;
-            epochs.insert(sid.clone(), epoch);
-            epoch
-          }
-        };
+        let epoch = store.live_aggregator_epoch(sid);
         let (close_event, delivered_report, created) = self
           .append_closed(
             &guard,
@@ -818,10 +804,16 @@ impl TaskCompletion {
     }
 
     for (sid, event, epoch) in announcements {
-      store.announce_appended_event(&sid, &event, epoch).await?;
+      live_append::announce_without_cold_build(&self.features.store, &sid, &event, epoch).await?;
     }
-    if report_created && let (Some(parent_id), Some(epoch)) = (parent_id.as_deref(), parent_epoch) {
-      store.announce_appended_event(parent_id, &report, epoch).await?;
+    if report_created && let Some(parent_id) = parent_id.as_deref() {
+      live_append::announce_without_cold_build(
+        &self.features.store,
+        parent_id,
+        &report,
+        parent_epoch,
+      )
+      .await?;
     }
     if report_created
       && let Some(parent_id) = parent_id.as_deref()
@@ -1753,7 +1745,8 @@ impl TaskCompletion {
       outcome
     };
     for (node_id, event, epoch) in announcements {
-      self.store().announce_appended_event(&node_id, &event, epoch).await?;
+      live_append::announce_without_cold_build(&self.features.store, &node_id, &event, epoch)
+        .await?;
     }
     Ok(restored)
   }
@@ -1799,7 +1792,7 @@ impl TaskCompletion {
           ("reason".to_string(), json!(reason)),
         ],
       );
-      let epoch = self.store().prime_aggregator(&node_id).await?;
+      let epoch = self.store().live_aggregator_epoch(&node_id);
       let event = self.store().append_control_fact(guard, &node_id, event).await?;
       restored.push(node_id.clone());
       announcements.push((node_id, event, epoch));

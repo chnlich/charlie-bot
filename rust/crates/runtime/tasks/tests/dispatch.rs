@@ -15,6 +15,7 @@ use charliebot_store::metadata::{
 use charliebot_store::run_records::{
   self, RunKind, RunOutcome, RunOutcomeKind, RunRecord, SequenceRef,
 };
+use charliebot_store::write_faults;
 use charliebot_store::{ChatEvent, CreateTask, StoreError, StoreResult, TaskCaller};
 use charliebot_tasks::completion::ArchiveAuthority;
 use charliebot_tasks::completion::TaskCompletion;
@@ -23,7 +24,7 @@ use charliebot_tasks::dispatch::{
   unprocessed_input_blocker,
 };
 use charliebot_tasks::execution::TaskExecutionAdapter;
-use charliebot_tasks::master_queue::{MasterQueue, PersistAndBroadcastFn};
+use charliebot_tasks::master_queue::MasterQueue;
 use charliebot_tasks::master_trigger::{TriggerMasterRequest, trigger_master};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
@@ -1350,43 +1351,36 @@ async fn a_finished_manager_turn_persists_its_observation_before_master_done_and
     type_fields: serde_yaml::Mapping::new(),
     visible: true,
   };
-  // The run's raw log is set by the observation, so each master_done records whether it came after it.
-  let raw_log_at_master_done = Arc::new(Mutex::new(Vec::new()));
-  let persist_done: PersistAndBroadcastFn = {
-    let store = Arc::clone(&harness.store);
-    let raw_log_at_master_done = Arc::clone(&raw_log_at_master_done);
-    Arc::new(move |session_id: String, event: Value| {
-      let store = Arc::clone(&store);
-      let raw_log_at_master_done = Arc::clone(&raw_log_at_master_done);
-      Box::pin(async move {
-        let run = store.read_run_sync(&session_id, "run-turn")?.expect("the run is registered");
-        raw_log_at_master_done.lock().unwrap().push(run.raw_log_ref);
-        store.persist_and_broadcast(&session_id, event).await?;
-        Ok(())
-      })
-    })
-  };
   let on_finish = adapter.manager_finish_recorder(
     &task,
     "run-turn",
     &option,
     PathBuf::from("raw-log.jsonl"),
     None,
-    persist_done,
   );
+  // The observation sets the run's raw log, so a `master_done` that cannot be appended leaves it set.
+  let _fault = write_faults::inject_chat_append_fault(
+    &harness.store,
+    event_types::MASTER_DONE,
+    &[&task.id],
+    1,
+    libc::EIO,
+  );
+  let finish = || {
+    on_finish(
+      Some("native-session".to_string()),
+      0,
+      Map::new(),
+      make_master_done_event(0, false),
+      None,
+    )
+  };
+  assert!(finish().await.is_err());
+  let run =
+    harness.store.read_run_sync(&task.id, "run-turn").unwrap().expect("the run is registered");
+  assert_eq!(run.raw_log_ref.as_deref(), Some("raw-log.jsonl"));
 
-  let handled = on_finish(
-    Some("native-session".to_string()),
-    0,
-    Map::new(),
-    make_master_done_event(0, false),
-    None,
-  )
-  .await
-  .unwrap();
-
-  assert!(handled);
-  assert_eq!(*raw_log_at_master_done.lock().unwrap(), [Some("raw-log.jsonl".to_string())]);
+  assert!(finish().await.unwrap());
   let order = harness
     .store
     .load_all_facts(&task.id)
@@ -1397,9 +1391,6 @@ async fn a_finished_manager_turn_persists_its_observation_before_master_done_and
     .map(str::to_string)
     .collect::<Vec<_>>();
   assert_eq!(order, ["master_done", "run_finished"]);
-  let run =
-    harness.store.read_run_sync(&task.id, "run-turn").unwrap().expect("the run is registered");
-  assert_eq!(run.raw_log_ref.as_deref(), Some("raw-log.jsonl"));
 }
 
 #[tokio::test]
@@ -1434,29 +1425,12 @@ async fn a_turn_end_that_lands_while_the_recorder_waits_is_not_written_twice() {
     type_fields: serde_yaml::Mapping::new(),
     visible: true,
   };
-  // The run's raw log is set by the observation, so each master_done records whether it came after it.
-  let raw_log_at_master_done = Arc::new(Mutex::new(Vec::new()));
-  let persist_done: PersistAndBroadcastFn = {
-    let store = Arc::clone(&harness.store);
-    let raw_log_at_master_done = Arc::clone(&raw_log_at_master_done);
-    Arc::new(move |session_id: String, event: Value| {
-      let store = Arc::clone(&store);
-      let raw_log_at_master_done = Arc::clone(&raw_log_at_master_done);
-      Box::pin(async move {
-        let run = store.read_run_sync(&session_id, "run-turn")?.expect("the run is registered");
-        raw_log_at_master_done.lock().unwrap().push(run.raw_log_ref);
-        store.persist_and_broadcast(&session_id, event).await?;
-        Ok(())
-      })
-    })
-  };
   let on_finish = adapter.manager_finish_recorder(
     &task,
     "run-turn",
     &option,
     PathBuf::from("raw-log.jsonl"),
     None,
-    persist_done,
   );
 
   let guard = harness.store.control_lock().await;
@@ -1475,7 +1449,9 @@ async fn a_turn_end_that_lands_while_the_recorder_waits_is_not_written_twice() {
   guard.release().await.unwrap();
   finish.await.unwrap().unwrap();
 
-  assert!(raw_log_at_master_done.lock().unwrap().is_empty(), "no second turn end is written");
+  let facts = harness.store.load_all_facts(&task.id).unwrap();
+  let ends = facts.iter().filter(|event| event["type"] == "master_done").count();
+  assert_eq!(ends, 1, "no second turn end is written");
 }
 
 #[tokio::test]

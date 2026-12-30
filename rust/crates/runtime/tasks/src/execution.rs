@@ -76,7 +76,7 @@ use charliebot_store::run_records::{
   self, OBSERVATION_EVENTS_REF, OBSERVATION_MODEL, OBSERVATION_NATIVE_SESSION_ID,
   OBSERVATION_RAW_LOG_REF, OBSERVATION_RESULT_REF, RunKind, RunOutcome, RunOutcomeKind, RunRecord,
 };
-use charliebot_store::{StoreError, StoreResult};
+use charliebot_store::{ControlGuard, StoreError, StoreResult};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
@@ -87,9 +87,7 @@ use crate::dispatch::{DispatchExecutor, Dispatcher};
 use crate::git;
 use crate::handoff::{self};
 use crate::kept_worktree_detach;
-use crate::master_queue::{
-  MasterQueue, PersistAndBroadcastFn, SessionCallbacks, TaskTreeActivityFn,
-};
+use crate::master_queue::{MasterQueue, SessionCallbacks, TaskTreeActivityFn};
 use crate::master_state::TaskFinishCallback;
 use crate::push_guard_env;
 use crate::run_error;
@@ -683,7 +681,6 @@ impl TaskExecutionAdapter {
     option: &BackendOption,
     raw_log: PathBuf,
     ended_at: Option<UtcDateTime>,
-    persist_done: PersistAndBroadcastFn,
   ) -> TaskFinishCallback {
     let features = Arc::clone(&self.features);
     let dispatch = Arc::clone(&self.dispatch);
@@ -696,7 +693,6 @@ impl TaskExecutionAdapter {
       let features = Arc::clone(&features);
       let dispatch = Arc::clone(&dispatch);
       let adapter = adapter.clone();
-      let persist_done = Arc::clone(&persist_done);
       let session_id = session_id.clone();
       let run_id = run_id.clone();
       let option = option.clone();
@@ -769,13 +765,23 @@ impl TaskExecutionAdapter {
           if features.store.history_identity(&session_id)? != seen {
             recorded = turn_end()?;
           }
-          if features.store.run_has_terminal_outcome(&session_id, &run_id)? {
-            if recorded.is_empty() {
-              features
-                .store
-                .defer_append_syncs(&guard, persist_done(session_id.clone(), done_event))
-                .await??;
+          // The turn end is appended under the lock and announced after its release.
+          let live_epoch = features.store.live_aggregator_epoch(&session_id);
+          let append_done = |guard: &ControlGuard| {
+            recorded
+              .is_empty()
+              .then(|| features.store.append_chat_event_locked(guard, &session_id, done_event))
+              .transpose()
+          };
+          let announce_done = async |done: Option<ChatEvent>| match done {
+            Some(done) => {
+              let store = &features.store;
+              live_append::announce_without_cold_build(store, &session_id, &done, live_epoch).await
             }
+            None => Ok(()),
+          };
+          if features.store.run_has_terminal_outcome(&session_id, &run_id)? {
+            let done = append_done(&guard)?;
             tracing::info!(
               target: "charliebot_tasks",
               session_id,
@@ -783,6 +789,7 @@ impl TaskExecutionAdapter {
               "manager_finish_already_recorded"
             );
             guard.release().await?;
+            announce_done(done).await?;
             return Ok(true);
           }
           let stop_requested = features.store.run_stop_requested(&session_id, &run_id)?;
@@ -797,14 +804,10 @@ impl TaskExecutionAdapter {
           outcome.exit_code = Some(exit_code);
           outcome.ended_at = ended_at;
           outcome.error = run_error_text;
-          if recorded.is_empty() {
-            features
-              .store
-              .defer_append_syncs(&guard, persist_done(session_id.clone(), done_event))
-              .await??;
-          }
+          let done = append_done(&guard)?;
           features.store.record_finish_locked(guard, &session_id, &run_id, outcome.clone()).await?;
           drop(run_lock);
+          announce_done(done).await?;
 
           dispatch.finish_run(&session_id, &run_id, outcome).await?;
           // The failed run's terminal fact is durable, so the retry this switch registers points at a finished run.

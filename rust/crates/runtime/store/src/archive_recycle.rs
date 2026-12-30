@@ -1,6 +1,6 @@
 //! The recycle that moves a session's oldest live events into its archive and advances `archive_offset`.
 //!
-//! A send holds the control lock while it waits for its session's event, metadata and event cache locks, so a recycle
+//! A send holds the control lock while it waits for its session's metadata and event cache locks, so a recycle
 //! that held them over a long log would stall every session. It therefore reads, splits and stages both new files
 //! under its own recycle lock, which no holder of the control lock takes. The locked part copies the lines appended
 //! since the read, renames the staged files and moves `archive_offset`.
@@ -100,6 +100,30 @@ struct PreparedRecycle {
 }
 
 impl Store {
+  /// An append can skip the event lock. Check for its pending rollback under the cache lock,
+  /// then release both locks a control holder needs before waiting for the sync.
+  pub(crate) async fn with_settled_log<T>(
+    &self,
+    session_id: &str,
+    publish: impl FnOnce(&mut Option<CachedChatEvents>) -> StoreResult<T>,
+  ) -> StoreResult<T> {
+    let _event = self.event_lock(session_id).await;
+    let path = self.chat_events_path(session_id);
+    loop {
+      let ticket = {
+        let _metadata = self.lock_for(session_id).await;
+        let entry = self.events_cache_entry(session_id);
+        let mut cache = lock(&entry, "session event cache mutex");
+        let Some(ticket) = self.append_syncs.pending_for(&path) else {
+          return publish(&mut cache);
+        };
+        ticket
+      };
+      // A failed sync has rolled back its lines by the time the ticket resolves.
+      let _ = off_worker(|| ticket.wait());
+    }
+  }
+
   /// Archive the oldest consecutive events before `cutoff` and advance metadata `archive_offset`.
   ///
   /// The live log is decoded as strict UTF-8 before any write. Invalid
@@ -123,15 +147,11 @@ impl Store {
       };
       #[cfg(test)]
       pause_recycle(RecycleStep::Prepared);
-      let published = {
-        // Lock order: the event lock, the metadata lock, then the event cache lock. Only sync code takes the cache
-        // lock, so no await runs while it is held.
-        let _event_guard = self.event_lock(session_id).await;
-        let _metadata_guard = self.lock_for(session_id).await;
-        let cache_entry = self.events_cache_entry(session_id);
-        let mut cache = lock(&cache_entry, "session event cache mutex");
-        self.publish_recycle(session_id, &mut cache, &mut prepared)
-      };
+      let published = self
+        .with_settled_log(session_id, |cache| {
+          self.publish_recycle(session_id, cache, &mut prepared)
+        })
+        .await;
       match published {
         Ok((true, _old_cache)) => {
           #[cfg(test)]
@@ -226,9 +246,6 @@ impl Store {
     prepared: &mut PreparedRecycle,
   ) -> StoreResult<(bool, Option<CachedChatEvents>)> {
     let live_path = self.chat_events_path(session_id);
-    // The cache lock already excludes new appends. Lines still waiting on their sync get their result first, so a
-    // failed sync's rollback lands before the tail is read and no rollback can hit the file the rewrite replaces.
-    self.append_syncs.settle(&live_path);
     let previous_identity = FileIdentity::read(&live_path)?;
     if self.append_syncs.failures() != prepared.sync_failures
       || !FileIdentity::keeps_prefix_of(previous_identity, Some(prepared.identity))
@@ -352,6 +369,33 @@ mod tests {
   use crate::write_faults::{Hit, inject_append_sync_fault};
   use nix::errno::Errno;
 
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn recycle_leaves_metadata_and_cache_free_while_an_append_syncs() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Arc::new(make_store(home.path()));
+    let sid = "pending";
+    seed_recycle_fixture(&store, sid);
+    let path = store.chat_events_path(sid);
+    let hold = crate::write_faults::hold_append_syncs(&store, &path);
+    let guard = store.control_lock().await;
+    store.append_chat_event_locked(&guard, sid, json!({"type": "user"})).unwrap();
+    let queued = store.append_syncs.queued(&path);
+    let recycle = tokio::spawn({
+      let store = Arc::clone(&store);
+      async move { store.with_settled_log(sid, |_| Ok(())).await }
+    });
+    while store.append_syncs.queued(&path) == queued {
+      tokio::task::yield_now().await;
+    }
+    let metadata = store.lock_for(sid).await;
+    assert!(store.events_cache_entry(sid).try_lock().is_ok());
+    assert!(!recycle.is_finished());
+    drop(metadata);
+    drop(hold);
+    guard.release().await.unwrap();
+    recycle.await.unwrap().unwrap();
+  }
+
   /// A log rewritten after the read is read again, so a line that no longer precedes the cutoff
   /// stays live.
   #[tokio::test]
@@ -413,7 +457,7 @@ mod tests {
       let guard = store.control_lock().await;
       let event =
         json!({"id": id, "type": "user", "content": id, "timestamp": "2026-03-01T00:00:00+00:00"});
-      store.persist_and_broadcast_locked(&guard, session_id, event).await.unwrap();
+      store.append_chat_event_locked(&guard, session_id, event).unwrap();
       guard.release().await.unwrap();
     });
   }

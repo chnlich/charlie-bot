@@ -272,6 +272,8 @@ pub async fn release(
   let home = home_of(&handles.features)?;
   let place_lock = store.place_locks([(platform, key)]).await;
   let _ = listener_files::read_listener(&home, platform, key);
+  // The departure record appends under the lock, which stamps its index from the live log.
+  store.prime_aggregator(session_id).await?;
   let guard = store.control_lock().await;
   let Some(file) = listener_files::read_listener(&home, platform, key)?
     .filter(|file| file.session_id == session_id)

@@ -72,6 +72,16 @@ pub fn check_disk_wait() {
   }
 }
 
+/// Report a wait for a session's event lock or aggregator build lock by a task that holds the control lock. Another task
+/// holds those across an fsync or a whole-log read, so every session would wait for it. A holder appends under the lock
+/// and announces after `ControlGuard::release`.
+pub fn check_session_lock_wait() {
+  if held() {
+    tracing::error!(target: STORE_LOG_TARGET, "session_lock_wait_under_control_lock");
+    debug_assert!(false, "waited for a session lock while holding the control lock");
+  }
+}
+
 /// `std::fs::rename`, which reports a holder of the control lock that replaces an existing target. A holder's rename
 /// first asks the kernel to refuse an existing target, so the check costs no further disk call unless it reports.
 pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {

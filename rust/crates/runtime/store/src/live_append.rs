@@ -2,64 +2,22 @@
 //! built aggregator.
 //!
 //! A build reads the log, feeds the events it read, and then publishes its aggregator under the session's event lock
-//! after it feeds the events appended since its read. An append holds the same lock from its write to its announce. So
-//! an append lands either before the catch-up, which feeds it, or after the publish, which its announce feeds.
+//! after it feeds the events appended since its read. An ordinary append holds the same lock from its write to its
+//! announce, so it lands either before the catch-up, which feeds it, or after the publish, which its announce feeds. An
+//! append under the control lock announces later, and [`announce_without_cold_build`] skips an event the build fed.
 
 use std::sync::Arc;
 
 use charliebot_core::event_types;
-use serde_json::Value;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::aggregator::MessageAggregator;
 use crate::aggregator_hold;
 use crate::compact::CompactValue;
 use crate::event_types::ChatEvent;
-use crate::history_version::ChatHistoryVersion;
 use crate::live_load::LoadedHistory;
 use crate::lock::lock;
-use crate::{ControlGuard, Store, StoreError, StoreResult};
-
-/// Append `event` if the history still matches `expected`, then feed it to the session's live aggregator. The caller
-/// holds the control lock: the append's data sync defers to the guard's [`crate::ControlGuard::release`], so the lock is
-/// not held across the fsync.
-///
-/// Without a live aggregator, the event's own frames go to the session's subscribers and a build starts in the
-/// background, so the caller does not wait for a cold build. A subscriber can then receive the message twice, and the
-/// page keeps the first one of each message id.
-pub async fn append_and_announce_if_history_unchanged_locked<F>(
-  store: &Arc<Store>,
-  guard: &ControlGuard,
-  session_id: &str,
-  event: Value,
-  expected: &ChatHistoryVersion,
-  is_relevant: F,
-) -> StoreResult<Option<ChatEvent>>
-where
-  F: FnMut(&ChatEvent) -> bool,
-{
-  let _event_guard = store.event_lock(session_id).await;
-  let Some(mut event) = store.append_chat_event_if_history_unchanged_locked(
-    guard,
-    session_id,
-    event,
-    expected,
-    is_relevant,
-  )?
-  else {
-    return Ok(None);
-  };
-  store.stamp_event_index(session_id, &mut event)?;
-  match store.live_aggregator(session_id) {
-    Some(aggregator) => store.feed_and_broadcast(session_id, &event, &aggregator).await?,
-    None => {
-      // The build may read the event from the log as history, which it publishes to no one.
-      store.broadcast_alone(session_id, &event).await?;
-      start_aggregator_build(store, session_id);
-    }
-  }
-  Ok(Some(event))
-}
+use crate::{Store, StoreError, StoreResult};
 
 /// Announce `event`, which the caller appended under the control lock. `live_epoch` is the answer that
 /// [`Store::live_aggregator_epoch`] gave before the append.
@@ -210,7 +168,7 @@ mod tests {
 
   use serde_json::json;
 
-  use super::{announce_without_cold_build, append_and_announce_if_history_unchanged_locked};
+  use super::announce_without_cold_build;
   use crate::hooks::{EventRenderer, RuntimeEventHooks};
   use crate::store::test_support::make_test_store_with_runtime;
   use crate::streaming::session_channel;
@@ -284,17 +242,13 @@ mod tests {
     Gated { store: Arc::new(store), _home: home, reached, release, counted }
   }
 
-  /// Append `event` to the session `cold` under the control lock, with no history change since the version read.
+  /// Append `event` to the session `cold` under the control lock and announce it after the release.
   async fn append_unchanged(store: &Arc<Store>, event: serde_json::Value) {
     let guard = store.control_lock().await;
-    let version = store.chat_history_version_sync("cold").unwrap();
-    append_and_announce_if_history_unchanged_locked(store, &guard, "cold", event, &version, |_| {
-      true
-    })
-    .await
-    .unwrap()
-    .expect("the append lands while nothing else changed the history");
+    let live_epoch = store.live_aggregator_epoch("cold");
+    let event = store.append_chat_event_locked(&guard, "cold", event).unwrap();
     guard.release().await.unwrap();
+    announce_without_cold_build(store, "cold", &event, live_epoch).await.unwrap();
   }
 
   /// Append one `counted_event` to the session `cold` through the live append path, as a reply post does.

@@ -10,7 +10,7 @@
 use charliebot_core::event_types;
 use charliebot_store::control_events::{ACTOR_AGENT, ACTOR_SERVER, ACTOR_SYSTEM, ACTOR_USER};
 use charliebot_store::metadata::TaskProfile;
-use charliebot_store::{ChatEvent, Store, StoreError, StoreResult};
+use charliebot_store::{ChatEvent, Store, StoreError, StoreResult, live_append};
 use serde_json::{Map, Value};
 
 use crate::dispatch::{Admission, Dispatcher, deferred_delivery};
@@ -183,7 +183,7 @@ impl Dispatcher {
       out
     };
     for (node_id, event, epoch) in announcements {
-      self.store.announce_appended_event(&node_id, &event, epoch).await?;
+      live_append::announce_without_cold_build(&self.store, &node_id, &event, epoch).await?;
     }
     Ok(restored)
   }

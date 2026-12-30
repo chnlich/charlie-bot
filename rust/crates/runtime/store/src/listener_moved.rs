@@ -17,12 +17,14 @@
 //! changes only once the record is on disk ([`repoint`]). A server death in between leaves the move cut, and the next
 //! start finishes it (`charliebot_tasks::recovery`).
 
+use std::sync::Arc;
+
 use charliebot_core::event_types;
 use serde_json::{Value, json};
 
 use crate::held_inputs::InputHold;
 use crate::listener_files::{self, ListenerFile};
-use crate::{ChatEvent, ControlGuard, Store, StoreError, StoreResult};
+use crate::{ChatEvent, ControlGuard, Store, StoreError, StoreResult, live_append};
 
 /// A place on its way out of the session its listener file names: what its `listener_moved` record says, and what the
 /// file becomes.
@@ -67,8 +69,12 @@ impl Departure {
 
 /// Change the listener file of each departure whose record is on disk, and record its arrival in the session that
 /// takes the place. The caller holds the places' locks and no control guard.
-pub async fn repoint(store: &Store, departures: &[&Departure]) -> StoreResult<()> {
+pub async fn repoint(store: &Arc<Store>, departures: &[&Departure]) -> StoreResult<()> {
   let home = &store.config().charliebot_home;
+  // The first build reads the whole log, so it runs before the lock.
+  for (to, _) in departures.iter().filter_map(|departure| departure.to.as_ref()) {
+    store.prime_aggregator(to).await?;
+  }
   let guard = store.control_lock().await;
   let mut arrivals = Vec::new();
   for departure in departures {
@@ -94,13 +100,13 @@ pub async fn repoint(store: &Store, departures: &[&Departure]) -> StoreResult<()
       event_types::FROM_SESSION_ID: from,
       event_types::LISTENER_FROM_SESSION_NAME: store.session_name(from).await?,
     });
-    let epoch = store.prime_aggregator(to).await?;
+    let epoch = store.live_aggregator_epoch(to);
     let event = store.append_chat_event_locked(&guard, to, arrival)?;
     arrivals.push((to.clone(), event, epoch));
   }
   guard.release().await?;
   for (session_id, event, epoch) in arrivals {
-    store.announce_appended_event(&session_id, &event, epoch).await?;
+    live_append::announce_without_cold_build(store, &session_id, &event, epoch).await?;
   }
   Ok(())
 }

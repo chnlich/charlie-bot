@@ -21,7 +21,6 @@ use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{RunOutcome, RunOutcomeKind};
 use charliebot_store::{CreateTask, PatchTask, RECEIVING_SESSION, TaskCaller, write_faults};
 use charliebot_tasks::completion::ArchiveAuthority;
-use charliebot_tasks::master_state::PersistAndBroadcastFn;
 use charliebot_tasks::master_trigger::{TriggerMasterRequest, trigger_master};
 use charliebot_tasks::recovery::reconcile_task_tree;
 use charliebot_tasks::task_input_prompt::compose_input_prompt;
@@ -1138,14 +1137,6 @@ async fn run_slow_op(home: &ChannelHome, op: SlowOp, link: &str) {
     }
     SlowOp::ManagerTurnEnd => {
       let meta = home.meta(SESSION).await;
-      let store = Arc::clone(&home.features.store);
-      let persist: PersistAndBroadcastFn = Arc::new(move |session_id: String, event: Value| {
-        let store = Arc::clone(&store);
-        Box::pin(async move {
-          store.append_chat_event(&session_id, event).await?;
-          Ok(())
-        })
-      });
       let option = home.features.config.get().unwrap().backends.options.last().unwrap().clone();
       let recorder = tasks.adapter.manager_finish_recorder(
         &meta,
@@ -1153,7 +1144,6 @@ async fn run_slow_op(home: &ChannelHome, op: SlowOp, link: &str) {
         &option,
         "raw-log.jsonl".into(),
         None,
-        persist,
       );
       let done = json!({"type": "master_done", "run_id": "slow-run"});
       recorder(None, 0, Map::new(), done, None).await.expect("the turn ends");

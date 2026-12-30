@@ -8,7 +8,7 @@ use axum::body::Body;
 use axum::http::{Method, Request};
 use charliebot_agents::model_pool::POOL_MEMBER_FIELD;
 use charliebot_core::event_types::COLD_READ_CHECK;
-use charliebot_store::{ChatEvent, CreateTask, Subscription, TaskCaller};
+use charliebot_store::{ChatEvent, CreateTask, Subscription, TaskCaller, write_faults};
 use serde_json::json;
 
 use super::confirmation::SUBTREE_NOTICE_TYPE;
@@ -3506,6 +3506,11 @@ async fn a_waiting_set_over_a_large_cold_log_runs_no_check_under_the_control_loc
   assert_eq!(locked, 0, "reads of the log under the control lock, of {}", reads.len());
 }
 
+/// The sets of the session whose checks stood off the control lock.
+fn judged(session_id: &str) -> usize {
+  prepared::JUDGED.lock().unwrap().iter().filter(|id| *id == session_id).count()
+}
+
 /// What lands between a set's checks and its take of the control lock.
 #[derive(Clone, Copy, Debug)]
 enum Between {
@@ -3524,6 +3529,7 @@ async fn what_lands_between_the_checks_and_the_lock_decides_the_set() {
     store_one_item(&home, &sid, &item).await;
     append_settle_record(&home, &sid, &item, "2026-01-01T00:00:05Z").await;
     let (before, events) = (check_runs(&sid).len(), status_events(&home, &sid).len());
+    let judged_before = judged(&sid);
 
     // Another writer's task: the guard's holder here must not also wait for an append's fsync.
     let append = async |event: Value| {
@@ -3538,8 +3544,8 @@ async fn what_lands_between_the_checks_and_the_lock_decides_the_set() {
       let (features, sid) = (Arc::clone(&home.features), sid.clone());
       async move { set_status(&features, &sid, &patch).await }
     });
-    // The checks have begun, so each change below lands after what they rest on was read.
-    while check_runs(&sid).len() == before {
+    // The set has judged the log off the lock, so each change below lands where only the check under it sees it.
+    while judged(&sid) == judged_before {
       assert!(!set.is_finished(), "{between:?}: the set ended with no check");
       tokio::time::sleep(Duration::from_millis(1)).await;
     }
@@ -3581,5 +3587,204 @@ async fn what_lands_between_the_checks_and_the_lock_decides_the_set() {
         assert_eq!(runs.len(), 1, "the turn's own output starts no second round");
       }
     }
+  }
+}
+
+// -------------------------------------------------------------------------
+// the control lock and the session's event lock
+// -------------------------------------------------------------------------
+
+/// The writes that append an event under the control lock.
+#[derive(Clone, Copy, Debug)]
+enum LockedWrite {
+  GoalSet,
+  Reply,
+  Seed,
+}
+
+const LOCKED_WRITES: [LockedWrite; 3] =
+  [LockedWrite::GoalSet, LockedWrite::Reply, LockedWrite::Seed];
+
+impl LockedWrite {
+  fn event_type(self) -> &'static str {
+    match self {
+      Self::Reply => "web_reply",
+      Self::GoalSet | Self::Seed => WEB_STATUS,
+    }
+  }
+
+  /// A manager session with a live aggregator, as an open page leaves it.
+  async fn session(self, home: &Home) -> String {
+    let task = TaskSpec { goal: "## Goal\n\nShip the panel.".to_string(), ..TaskSpec::default() };
+    let request = CreateTask {
+      request_id: format!("locked-{self:?}"),
+      task_parent_id: None,
+      profile: TaskProfile::Manager,
+      task: Some(task),
+      name: Some(format!("{self:?}")),
+      backend: None,
+      group: None,
+      session_id: None,
+    };
+    let store = &home.features.store;
+    let sid = store.create_task(request, TaskCaller::Operator, Map::new()).await.unwrap().id;
+    home.append(&sid, json!({"type": "user", "content": "Start."})).await;
+    home.features.store.prime_aggregator(&sid).await.unwrap();
+    sid
+  }
+
+  fn start(self, home: &Home, sid: &str) -> tokio::task::JoinHandle<Result<(), String>> {
+    let (features, sid) = (Arc::clone(&home.features), sid.to_string());
+    let store = Arc::clone(&features.store);
+    tokio::spawn(async move {
+      match self {
+        Self::GoalSet => set_status(&features, &sid, r#"{"goal": "Ship the drawer"}"#)
+          .await
+          .map(drop)
+          .map_err(|error| format!("{error:?}")),
+        Self::Reply => crate::reply_post::post_web_reply(&features, &sid, "Done.", None)
+          .await
+          .map(drop)
+          .map_err(|error| format!("{error:?}")),
+        Self::Seed => {
+          let meta = store.get_session(&sid).await.unwrap().unwrap();
+          crate::status::seed::seed_goal(&features, &meta)
+            .await
+            .map_err(|error| format!("{error:#}"))
+        }
+      }
+    })
+  }
+
+  fn logged(self, home: &Home, sid: &str) -> Vec<Value> {
+    let events = home.features.store.load_all_facts(sid).unwrap();
+    events.iter().map(ChatEvent::to_value).filter(|e| e["type"] == self.event_type()).collect()
+  }
+}
+
+/// Wait until `done` holds. The deadline only ends a test whose code never gets there.
+async fn until(what: &str, done: impl Fn() -> bool) {
+  tokio::time::timeout(Duration::from_secs(20), async {
+    while !done() {
+      tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+  })
+  .await
+  .unwrap_or_else(|_| panic!("never: {what}"));
+}
+
+/// Wait until the write has appended its event and given the control lock up.
+async fn appended_and_unlocked(home: &Home, sid: &str, write: LockedWrite) {
+  until(&format!("{write:?} appends and frees the control lock"), || {
+    !write.logged(home, sid).is_empty() && home.features.store.control_lock_holder().is_none()
+  })
+  .await;
+}
+
+/// Who holds the session's event lock while the write runs.
+#[derive(Clone, Copy, Debug)]
+enum EventLockHolder {
+  /// An ordinary append that waits for its fsync.
+  Fsync,
+  PageLoad,
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "integration"]
+async fn a_write_frees_the_control_lock_while_another_task_holds_the_event_lock() {
+  for holder in [EventLockHolder::Fsync, EventLockHolder::PageLoad] {
+    for write in LOCKED_WRITES {
+      let home = Home::new();
+      let sid = write.session(&home).await;
+      let store = Arc::clone(&home.features.store);
+      let (finish_load, load_finished) = tokio::sync::oneshot::channel::<()>();
+      let (hold, other) = match holder {
+        EventLockHolder::Fsync => {
+          let hold = write_faults::hold_append_syncs(&store, &store.chat_events_path(&sid));
+          let other = tokio::spawn({
+            let (store, sid) = (Arc::clone(&store), sid.clone());
+            async move {
+              let event = json!({"type": "assistant", "content": "working"});
+              store.persist_and_broadcast(&sid, event).await.unwrap();
+            }
+          });
+          until("the append waits for its fsync", || hold.reached()).await;
+          (Some(hold), other)
+        }
+        EventLockHolder::PageLoad => {
+          let (started, loading) = tokio::sync::oneshot::channel();
+          let other = tokio::spawn({
+            let (store, sid) = (Arc::clone(&store), sid.clone());
+            async move {
+              store
+                .subscribe_session_before_load(&sid, || async move {
+                  started.send(()).unwrap();
+                  load_finished.await.unwrap();
+                })
+                .await;
+            }
+          });
+          loading.await.unwrap();
+          (None, other)
+        }
+      };
+
+      let running = write.start(&home, &sid);
+      appended_and_unlocked(&home, &sid, write).await;
+
+      drop(hold);
+      let _ = finish_load.send(());
+      other.await.unwrap();
+      running.await.unwrap().unwrap_or_else(|error| panic!("{write:?}, {holder:?}: {error}"));
+    }
+  }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "integration"]
+async fn a_subscriber_between_the_append_and_the_announce_gets_the_event_once() {
+  for write in LOCKED_WRITES {
+    let home = Home::new();
+    let sid = write.session(&home).await;
+    let store = Arc::clone(&home.features.store);
+    let hold = write_faults::hold_append_syncs(&store, &store.chat_events_path(&sid));
+    let running = write.start(&home, &sid);
+    appended_and_unlocked(&home, &sid, write).await;
+    let id = write.logged(&home, &sid)[0]["id"].as_str().unwrap().to_string();
+
+    let (mut page, loaded) =
+      store.subscribe_session_before_load(&sid, || async { write.logged(&home, &sid).len() }).await;
+    assert_eq!(loaded, 1, "{write:?}: the page's load holds the event once");
+    assert!(!running.is_finished(), "{write:?}: the caller waits for the fsync");
+    drop(hold);
+    running.await.unwrap().unwrap();
+
+    let frames = drain(&mut page).await;
+    let carries = frames.iter().filter(|frame| frame.to_string().contains(&id)).count();
+    assert!(carries > 0, "{write:?}: the announce reaches the page: {frames:?}");
+    // The page keys its message list by id, so every message frame of the event names the same message.
+    let messages = frames
+      .iter()
+      .filter_map(|frame| frame["message"]["id"].as_str())
+      .filter(|message| *message != id)
+      .count();
+    assert_eq!(messages, 0, "{write:?}: {frames:?}");
+  }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "integration"]
+async fn a_write_whose_fsync_fails_answers_an_error_and_announces_nothing() {
+  for write in LOCKED_WRITES {
+    let home = Home::new();
+    let sid = write.session(&home).await;
+    let store = Arc::clone(&home.features.store);
+    let mut page = home.subscribe(&sid);
+    let path = store.chat_events_path(&sid);
+    let _fault = write_faults::inject_append_sync_fault(&store, &path, 1, 5 /* EIO */);
+
+    assert!(write.start(&home, &sid).await.unwrap().is_err(), "{write:?}");
+    let frames = drain(&mut page).await;
+    assert!(frames.is_empty(), "{write:?}: {frames:?}");
   }
 }

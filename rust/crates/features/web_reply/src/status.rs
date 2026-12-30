@@ -23,7 +23,7 @@ use charliebot_core::str_methods;
 use charliebot_core::text_repr::{JsonStyle, json_dumps};
 use charliebot_services::FeatureContext;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, UtcDateTime};
-use charliebot_store::{ClickRecord, SESSION_NOT_FOUND_DETAIL, Store};
+use charliebot_store::{ClickRecord, SESSION_NOT_FOUND_DETAIL, Store, live_append};
 use charliebot_tasks::{cold_read, reader_vocabulary, session_turn};
 use charliebot_user_text_checks as user_text_checks;
 use serde_json::{Map, Value, json};
@@ -1000,8 +1000,11 @@ pub async fn set_status(
   if goal_in_patch {
     // Keep a Goal write's event in the control-lock transaction so the startup sweep can distinguish a manager's
     // same-text Goal from the older seed copy before it clears the stored value.
-    features.store.persist_and_broadcast_locked(&guard, session_id, event).await?;
+    let live_epoch = features.store.live_aggregator_epoch(session_id);
+    let event = features.store.append_chat_event_locked(&guard, session_id, event)?;
     guard.release().await?;
+    live_append::announce_without_cold_build(&features.store, session_id, &event, live_epoch)
+      .await?;
   } else {
     guard.release().await?;
     features.store.persist_and_broadcast(session_id, event).await?;

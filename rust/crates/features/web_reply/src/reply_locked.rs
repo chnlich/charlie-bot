@@ -68,22 +68,23 @@ pub(super) async fn check_and_append(
       "The running turn changed while checking the reply; retry the reply",
     ));
   }
-  let appended = live_append::append_and_announce_if_history_unchanged_locked(
-    &features.store,
+  let live_epoch = features.store.live_aggregator_epoch(session_id);
+  let appended = features.store.append_chat_event_if_history_unchanged_locked(
     &guard,
     session_id,
     event,
     &checked_version,
     history_relevance::relevance(session_id, request_id),
-  )
-  .await?;
-  if appended.is_none() {
+  )?;
+  let Some(appended) = appended else {
     let outcome = locked_replay(features, session_id, text, request_id, &checked_version)?;
     guard.release().await?;
     return Ok(outcome);
-  }
+  };
   timing.lap("append");
   guard.release().await?;
+  live_append::announce_without_cold_build(&features.store, session_id, &appended, live_epoch)
+    .await?;
   Ok(LockedOutcome::Posted)
 }
 

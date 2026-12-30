@@ -5,7 +5,7 @@
 use charliebot_core::event_types::{WEB_STATUS, WEB_STATUS_CHANGED};
 use charliebot_services::FeatureContext;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
-use charliebot_store::task_goal;
+use charliebot_store::{live_append, task_goal};
 use serde_json::{Map, json};
 
 use super::label;
@@ -55,19 +55,18 @@ pub async fn seed_goal(features: &FeatureContext, meta: &SessionMetadata) -> any
   let payload = payload_of(&status);
   let values = Map::from_iter([(STATUS_FIELD.to_string(), payload.clone())]);
   features.store.update_task_slot_fields_locked(&guard, &meta.id, OWNER, values).await?;
-  features
-    .store
-    .persist_and_broadcast_locked(
-      &guard,
-      &meta.id,
-      json!({
-        "type": WEB_STATUS,
-        "content": format!("Status updated: {}", label(GOAL_FIELD)),
-        WEB_STATUS: payload,
-        WEB_STATUS_CHANGED: [GOAL_FIELD],
-      }),
-    )
-    .await?;
+  let live_epoch = features.store.live_aggregator_epoch(&meta.id);
+  let event = features.store.append_chat_event_locked(
+    &guard,
+    &meta.id,
+    json!({
+      "type": WEB_STATUS,
+      "content": format!("Status updated: {}", label(GOAL_FIELD)),
+      WEB_STATUS: payload,
+      WEB_STATUS_CHANGED: [GOAL_FIELD],
+    }),
+  )?;
   guard.release().await?;
+  live_append::announce_without_cold_build(&features.store, &meta.id, &event, live_epoch).await?;
   Ok(())
 }

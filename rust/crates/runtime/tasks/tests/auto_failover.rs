@@ -28,7 +28,6 @@ use charliebot_store::run_records::{self, RunKind, RunOutcomeKind};
 use charliebot_store::session_fork::HISTORY_LOCATION_NOTE;
 use charliebot_store::{CreateTask, RunRecord, TaskCaller};
 use charliebot_tasks::handoff;
-use charliebot_tasks::master_queue::PersistAndBroadcastFn;
 use charliebot_tasks::master_run::{
   FINISH_ERROR_MESSAGE, FINISH_FAILURE_REASON, FINISH_QUOTA_EXHAUSTED,
 };
@@ -744,18 +743,7 @@ async fn a_refused_launch_with_quota_exhausted_switches_the_turn() -> anyhow::Re
     stack.cfg.get_backend_option(MEMBER_A).expect("the member is a configured option").clone();
   let raw_log = stack.store().run_dir(&session.id, &run.id).join(run_records::RAW_LOG_NAME);
   std::fs::create_dir_all(raw_log.parent().expect("the raw log has a directory"))?;
-  let persist_done: PersistAndBroadcastFn = {
-    let store = Arc::clone(&stack.features.store);
-    Arc::new(move |session_id: String, event: Value| {
-      let store = Arc::clone(&store);
-      Box::pin(async move {
-        store.persist_and_broadcast(&session_id, event).await?;
-        Ok(())
-      }) as futures_util::future::BoxFuture<'static, anyhow::Result<()>>
-    })
-  };
-  let recorder =
-    stack.adapter.manager_finish_recorder(&meta, &run.id, &option, raw_log, None, persist_done);
+  let recorder = stack.adapter.manager_finish_recorder(&meta, &run.id, &option, raw_log, None);
   let extras = Map::from_iter([
     (FINISH_QUOTA_EXHAUSTED.to_string(), json!(true)),
     (FINISH_ERROR_MESSAGE.to_string(), json!("Claude account pool has no available account")),

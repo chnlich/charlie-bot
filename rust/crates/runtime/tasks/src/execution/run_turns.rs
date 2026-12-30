@@ -230,7 +230,6 @@ impl TaskExecutionAdapter {
       option,
       run_dir.join(run_records::RAW_LOG_NAME),
       None,
-      Arc::clone(&callbacks.persist_and_broadcast),
     );
     let env = self.child_env(session_id, run_id, meta.name.as_str(), run)?;
     let turn = queue

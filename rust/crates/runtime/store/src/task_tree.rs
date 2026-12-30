@@ -21,6 +21,7 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::chat_event_type::{ChatEventType, UnnamedPass, log_unnamed};
+use crate::chat_history_append::Stamp;
 use crate::compact::CompactValue;
 use crate::event_types::ChatEvent;
 use crate::hold_timing::Step;
@@ -2254,7 +2255,7 @@ impl Store {
         tracing::error!(session_id, "deliver_to_successor_origin_missing");
         return Ok(None);
       };
-      let _session_guard = self.lock_for(&tail.id).await;
+      let session_guard = self.lock_for(&tail.id).await;
       let Some(fresh_tail) = self.read_metadata_fresh(&tail.id)? else {
         tracing::error!(session_id, tail_id = %tail.id, "deliver_to_successor_tail_missing");
         return Ok(None);
@@ -2272,7 +2273,11 @@ impl Store {
           .ok_or_else(|| StoreError::new("successor event must be a JSON object"))?
           .insert("origin_session_id".to_string(), Value::String(session_id.to_string()));
       }
-      self.append_chat_event(&fresh_tail.id, event).await?;
+      let (_, ticket) = self
+        .append_chat_event_checked(&fresh_tail.id, &mut event, Stamp::Skip, |_| Ok(true))?
+        .expect("an unguarded append always writes");
+      drop(session_guard);
+      self.wait_append_sync(ticket)?;
       return Ok(Some(fresh_tail.id));
     }
     Err(StoreError::new(format!(

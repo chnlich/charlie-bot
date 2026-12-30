@@ -31,8 +31,15 @@ where
   F: Future<Output = Result<PreparedStatus, WebReplyError>>,
 {
   for _ in 0..STATUS_CHECK_ROUNDS {
-    let seen = StatusSources::read(features, session_id)?;
+    let mut seen = StatusSources::read(features, session_id)?;
     let checked = check().await;
+    // The first call reads the appended lines before the lock, so the call under it reads only what landed while it
+    // waited. It does not repeat off the lock: a running turn appends without end.
+    if !seen.still_holds(features, session_id)? {
+      continue;
+    }
+    #[cfg(test)]
+    JUDGED.lock().unwrap().push(session_id.to_string());
     let guard = features.store.control_lock_after_tree_index()?.await?;
     if seen.still_holds(features, session_id)? {
       return Ok((guard, checked?));
@@ -48,6 +55,10 @@ where
 /// Each run of the checks: its session, and whether the control lock was held by [`check_then_lock`] then.
 #[cfg(test)]
 pub(super) static CHECKS: Mutex<Vec<(String, bool)>> = Mutex::new(Vec::new());
+
+/// The session of each run whose checks stood off the lock.
+#[cfg(test)]
+pub(super) static JUDGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 #[cfg(test)]
 pub(super) fn note_check(features: &FeatureContext, session_id: &str) {
@@ -73,11 +84,12 @@ impl StatusSources {
     })
   }
 
-  /// Whether the checks still stand under the control lock: the same stored metadata and run records, and no appended
+  /// Whether the checks still stand: the same stored metadata and run records, and no appended
   /// event that can change a check ([`history_relevance`], which leaves out the running turn's own output). A linked
-  /// plan or a pending request can change in this window, as it can right after the store.
+  /// plan or a pending request can change in this window, as it can right after the store. A history that stands moves
+  /// the snapshot up to it, so the next call judges only later events.
   fn still_holds(
-    &self,
+    &mut self,
     features: &FeatureContext,
     session_id: &str,
   ) -> Result<bool, WebReplyError> {
@@ -89,7 +101,9 @@ impl StatusSources {
     let relevant = history_relevance::relevance(session_id, None);
     let check =
       features.store.check_history_change_since_sync(session_id, &self.history, relevant)?;
-    Ok(matches!(check, HistoryChangeCheck::Unchanged(_)))
+    let HistoryChangeCheck::Unchanged(version) = check else { return Ok(false) };
+    self.history = version;
+    Ok(true)
   }
 }
 

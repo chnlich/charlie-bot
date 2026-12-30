@@ -621,14 +621,8 @@ pub(super) async fn enqueue_manager_resume(
   let callbacks: SessionCallbacks = adapter.turn_callbacks();
   let on_task_spawn =
     resume_spawn_callback(Arc::clone(&adapter.features), session_id.to_string(), run.id.clone());
-  let on_task_finish = adapter.manager_finish_recorder(
-    meta,
-    &run.id,
-    option,
-    raw_log.clone(),
-    ended_at,
-    Arc::clone(&callbacks.persist_and_broadcast),
-  );
+  let on_task_finish =
+    adapter.manager_finish_recorder(meta, &run.id, option, raw_log.clone(), ended_at);
   let cfg = adapter.features.config.get().context("reading the configuration for a re-attach")?;
   let extra_env = adapter.child_env(session_id, &run.id, &meta.name, run)?;
   let receiver = adapter

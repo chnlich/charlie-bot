@@ -3929,3 +3929,26 @@ async fn a_run_facts_read_survives_a_facts_cache_clear_between_its_two_reads() {
   store.run_facts(&node.id).unwrap();
   assert!(store.facts_reread_hook.lock().unwrap().is_none(), "the clear ran");
 }
+
+/// A delivery waits for its fsync with the successor's metadata lock free: a control holder that writes the session's
+/// metadata does not wait for the disk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delivery_to_a_successor_frees_the_metadata_lock_before_its_fsync() {
+  let home = tempfile::tempdir().unwrap();
+  let store = std::sync::Arc::new(make_store(home.path()));
+  let node = create_node(&store, "delivery-lock", None, TaskProfile::Manager).await;
+  let hold = crate::write_faults::hold_append_syncs(&store, &store.chat_events_path(&node.id));
+  let delivery = tokio::spawn({
+    let (store, id) = (std::sync::Arc::clone(&store), node.id.clone());
+    async move { store.deliver_to_successor(&id, serde_json::json!({"type": "system"})).await }
+  });
+  while !hold.reached() {
+    tokio::task::yield_now().await;
+  }
+
+  let deadline = std::time::Duration::from_secs(20);
+  tokio::time::timeout(deadline, store.lock_for(&node.id)).await.expect("the lock is free");
+  assert!(!delivery.is_finished(), "the delivery waits for its fsync");
+  drop(hold);
+  assert_eq!(delivery.await.unwrap().unwrap(), Some(node.id));
+}

@@ -346,7 +346,8 @@ impl Dispatcher {
     on_admitted();
     closed_items.notify(&self.features, session_id).await;
     for (node_id, reopened, reopen_epoch) in restore_announcements {
-      self.store.announce_appended_event(&node_id, &reopened, reopen_epoch).await?;
+      live_append::announce_without_cold_build(&self.store, &node_id, &reopened, reopen_epoch)
+        .await?;
     }
     live_append::announce_without_cold_build(&self.store, session_id, &event, live_epoch).await?;
     lap("announce");

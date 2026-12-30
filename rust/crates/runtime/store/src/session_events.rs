@@ -1,3 +1,4 @@
+use charliebot_core::control_hold::check_session_lock_wait;
 use charliebot_core::off_worker::off_worker;
 use std::collections::HashMap;
 use std::future::Future;
@@ -11,7 +12,6 @@ use charliebot_core::event_types;
 use crate::aggregator::MessageAggregator;
 use crate::aggregator_hold;
 use crate::chat_event_type::UnnamedPass;
-use crate::control::ControlGuard;
 use crate::event_types::ChatEvent;
 use crate::live_load::LoadedHistory;
 use crate::lock::lock;
@@ -34,26 +34,6 @@ impl Store {
     // snapshot. So no build can insert between this check and the append.
     let (event, aggregator) = {
       let mut event = self.append_chat_event(session_id, event).await?;
-      self.stamp_event_index(session_id, &mut event)?;
-      (event, self.live_aggregator(session_id))
-    };
-    if let Some(aggregator) = aggregator {
-      self.feed_and_broadcast(session_id, &event, &aggregator).await?;
-    }
-    Ok(event)
-  }
-
-  /// [`Store::persist_and_broadcast`] while the caller holds the control lock: the append's data sync defers to the
-  /// guard's [`ControlGuard::release`], so the lock is not held across the fsync.
-  pub async fn persist_and_broadcast_locked(
-    &self,
-    guard: &ControlGuard,
-    session_id: &str,
-    event: Value,
-  ) -> StoreResult<ChatEvent> {
-    let _event_guard = self.event_lock(session_id).await;
-    let (event, aggregator) = {
-      let mut event = self.append_chat_event_locked(guard, session_id, event)?;
       self.stamp_event_index(session_id, &mut event)?;
       (event, self.live_aggregator(session_id))
     };
@@ -341,6 +321,7 @@ impl Store {
     loop {
       let epoch = self.epoch(session_id);
       let lock = async_lock_for(&self.session_events.init_locks, session_id);
+      check_session_lock_wait();
       let _init_guard = lock.lock().await;
       if let Some(aggregator) = self
         .session_events
@@ -424,7 +405,9 @@ impl Store {
   }
 
   /// The session's event lock. Each append-and-broadcast, subscription and recycle publish holds it, so they run in order.
+  /// A holder of the control lock never takes it.
   pub(crate) async fn event_lock(&self, session_id: &str) -> OwnedMutexGuard<()> {
+    check_session_lock_wait();
     let lock = async_lock_for(&self.session_events.event_locks, session_id);
     lock.lock_owned().await
   }

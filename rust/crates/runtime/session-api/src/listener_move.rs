@@ -23,7 +23,7 @@ use charliebot_store::session_fork::ElonePlaces;
 use charliebot_store::sidebar_state::mark_sidebar_dirty;
 use charliebot_store::{
   ChatEvent, ControlGuard, PlaceGuard, RECEIVING_SESSION, Store, StoreError, StoreHookFuture,
-  StoreResult,
+  StoreResult, live_append,
 };
 use charliebot_tasks::listener_inputs::{self, held_places, waiting_by_place};
 use serde_json::Value;
@@ -42,8 +42,8 @@ pub struct PlaceMove<'a> {
   pub to: &'a str,
 }
 
-/// Events appended by a transfer, each with its session and the epoch its announcement takes.
-type Appended = Vec<(String, ChatEvent, u64)>;
+/// Events appended by a transfer, each with its session and the live epoch its announcement takes.
+type Appended = Vec<(String, ChatEvent, Option<u64>)>;
 
 /// Copy one place's `waiting` inputs into the session that takes it.
 async fn copy_place(
@@ -54,7 +54,7 @@ async fn copy_place(
 ) -> StoreResult<(Departure, Appended)> {
   let store = &handles.features.store;
   let inputs = store.hold_inputs(waiting)?;
-  let epoch = store.prime_aggregator(place.to).await?;
+  let epoch = store.live_aggregator_epoch(place.to);
   let copies = listener_moved::copy_waiting_inputs(store, guard, place.to, waiting)?;
   let departure = Departure {
     platform: place.platform.to_string(),
@@ -74,6 +74,10 @@ async fn copy_place(
 /// guard.
 pub async fn move_place(handles: &Handles, place: &PlaceMove<'_>) -> StoreResult<usize> {
   let store = &handles.features.store;
+  // The first build reads the whole log, so it runs before the lock.
+  for session_id in [place.to, &place.file.session_id] {
+    store.prime_aggregator(session_id).await?;
+  }
   let guard = store.control_lock().await;
   let waiting =
     waiting_inputs_of_place(handles, &place.file.session_id, place.platform, place.key)?;
@@ -106,7 +110,7 @@ pub async fn settle(
       }
     }
     let from = &departure.file.session_id;
-    let epoch = store.prime_aggregator(from).await?;
+    let epoch = store.live_aggregator_epoch(from);
     let record = departure.record(store, &guard, &departure.inputs.ids)?;
     records.push((from.clone(), record, epoch));
     recorded.push(departure);
@@ -117,9 +121,9 @@ pub async fn settle(
   listener_moved::repoint(store, &recorded).await
 }
 
-async fn announce(store: &Store, appended: Appended) -> StoreResult<()> {
+async fn announce(store: &Arc<Store>, appended: Appended) -> StoreResult<()> {
   for (session_id, event, epoch) in appended {
-    store.announce_appended_event(&session_id, &event, epoch).await?;
+    live_append::announce_without_cold_build(store, &session_id, &event, epoch).await?;
   }
   Ok(())
 }
@@ -253,6 +257,7 @@ impl EloneMove {
       }
     }
     announce(store, durable).await?;
+    store.prime_aggregator(&source).await?;
     settle(handles, store.control_lock().await, &departures).await?;
     mark_sidebar_dirty(&source);
     mark_sidebar_dirty(&successor);

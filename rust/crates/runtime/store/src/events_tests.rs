@@ -502,8 +502,7 @@ async fn appends_do_not_wait_for_a_whole_log_read_and_land_once_in_the_cache() {
       {
         let guard = writer.control_lock().await;
         writer
-          .persist_and_broadcast_locked(&guard, session, json!({"id": id, "type": "user"}))
-          .await
+          .append_chat_event_locked(&guard, session, json!({"id": id, "type": "user"}))
           .unwrap();
         guard.release().await.unwrap();
       }

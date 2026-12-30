@@ -93,27 +93,23 @@ impl Store {
          {offset}"
       )));
     }
-    let _old_cache = {
-      // The lock order of a recycle's publish.
-      let _event_guard = self.event_lock(session_id).await;
-      let _metadata_guard = self.lock_for(session_id).await;
-      let cache_entry = self.events_cache_entry(session_id);
-      let mut cache = lock(&cache_entry, "session event cache mutex");
-      self.append_syncs.settle(&live_path);
-      self.restore_live_log(&live_path, &old, moved)?;
-      #[cfg(test)]
-      pause_recycle(RecycleStep::RepairRewritten);
-      let old_cache = cache.take();
-      lock(&self.event_cache_ledger, "event cache ledger mutex").forget(session_id);
-      let updated =
-        self.mutate_fresh_locked(session_id, false, true, |meta: &mut SessionMetadata| {
-          meta.archive_offset = archived as i64;
-          Ok(true)
-        });
-      self.note_history_change();
-      updated?;
-      old_cache
-    };
+    let _old_cache = self
+      .with_settled_log(session_id, |cache| {
+        self.restore_live_log(&live_path, &old, moved)?;
+        #[cfg(test)]
+        pause_recycle(RecycleStep::RepairRewritten);
+        let old_cache = cache.take();
+        lock(&self.event_cache_ledger, "event cache ledger mutex").forget(session_id);
+        let updated =
+          self.mutate_fresh_locked(session_id, false, true, |meta: &mut SessionMetadata| {
+            meta.archive_offset = archived as i64;
+            Ok(true)
+          });
+        self.note_history_change();
+        updated?;
+        Ok(old_cache)
+      })
+      .await?;
     #[cfg(test)]
     pause_recycle(RecycleStep::RepairCounted);
     off_worker(|| self.end_recycle(session_id))

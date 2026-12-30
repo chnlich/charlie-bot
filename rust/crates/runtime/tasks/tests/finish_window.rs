@@ -14,7 +14,7 @@ use charliebot_tasks::completion::ArchiveAuthority;
 use charliebot_tasks::test_support::recovery_support::{
   BACKEND_ID, Scripts, Stack, result_script, script_run_spec, settle_until,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Map, json};
 
 /// A pid no process has, so a launch recorded on it reads as dead.
 const DEAD_PID: u32 = 4_194_303;
@@ -328,25 +328,9 @@ async fn cut_at(
     stack.queue_run(&session.id, RUN, RunKind::ManagerTurn).await?;
     stack.claim(&session.id, RUN).await?;
     stack.launch(&session.id, RUN, DEAD_PID, "synthetic").await?;
-    let persist: charliebot_tasks::master_state::PersistAndBroadcastFn = {
-      let features = Arc::clone(&stack.features);
-      Arc::new(move |session_id: String, event: Value| {
-        let features = Arc::clone(&features);
-        Box::pin(async move {
-          features.store.append_chat_event(&session_id, event).await?;
-          Ok(())
-        })
-      })
-    };
     let option = stack.features.config.get()?.backends.options[0].clone();
-    let recorder = stack.adapter.manager_finish_recorder(
-      &session,
-      RUN,
-      &option,
-      "raw-log.jsonl".into(),
-      None,
-      persist,
-    );
+    let recorder =
+      stack.adapter.manager_finish_recorder(&session, RUN, &option, "raw-log.jsonl".into(), None);
     let _fault = match cut {
       "turn end: master_done" => Some(write_faults::inject_chat_append_fault(
         store,

@@ -451,17 +451,6 @@ mod tests {
     assert_eq!((barrier.len(), fsyncs.hits().len()), (1, 1));
   }
 
-  #[tokio::test]
-  async fn a_deferred_callback_append_reports_its_sync_failure_at_release() {
-    let (_home, store) = make_test_store();
-    let path = store.chat_events_path("worker");
-    let _fault = inject_append_sync_fault(&store, &path, 1, Errno::EIO as i32);
-    let guard = store.control_lock().await;
-    let append = store.append_chat_event("worker", json!({"type": "user"}));
-    store.defer_append_syncs(&guard, append).await.unwrap().unwrap();
-    assert!(guard.release().await.is_err());
-  }
-
   /// A sync still running when the file is replaced measured the old file: it must not restore that length over the
   /// replacement's baseline, or a later rollback would keep lines no sync confirmed.
   #[test]

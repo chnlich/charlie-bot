@@ -22,11 +22,6 @@ use crate::metadata::UtcDateTime;
 use crate::read_memos::{FileSignature, ends_with_newline, file_signature, stamped_file_signature};
 use crate::{Store, StoreError, StoreResult};
 
-tokio::task_local! {
-  /// Set while [`Store::defer_append_syncs`] runs: the holder's release waits the syncs.
-  static DEFER_SYNC: ();
-}
-
 pub(crate) enum Stamp<'a> {
   Now,
   Skip,
@@ -76,18 +71,6 @@ impl Store {
     Ok(event)
   }
 
-  /// Run `appends` under the caller's guard with the data sync of each append deferred to
-  /// [`ControlGuard::release`], as the `_locked` appends defer theirs. It serves an append that goes through a caller's
-  /// callback; the caller releases the guard before it reports success.
-  pub async fn defer_append_syncs<F: Future>(
-    &self,
-    guard: &ControlGuard,
-    appends: F,
-  ) -> StoreResult<F::Output> {
-    self.require_control_guard(guard)?;
-    Ok(DEFER_SYNC.scope((), appends).await)
-  }
-
   /// Append one event while the caller holds the tree-wide control lock. The call returns before the line is on disk,
   /// so the lock is not held across the fsync; the caller releases the guard with [`ControlGuard::release`] before it
   /// reports success.
@@ -128,9 +111,6 @@ impl Store {
 
   /// Wait for a deferred append's data sync off the async workers, as the write's own sync used to run.
   pub(crate) fn wait_append_sync(&self, ticket: SyncTicket) -> StoreResult<()> {
-    if DEFER_SYNC.try_with(|()| ()).is_ok() {
-      return Ok(());
-    }
     off_worker(|| ticket.wait()).map_err(|error| StoreError::new(error.to_string()))
   }
 

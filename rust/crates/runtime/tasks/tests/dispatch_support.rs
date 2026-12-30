@@ -132,7 +132,7 @@ impl ScriptedCompletion {
           None,
           payload,
         );
-        let epoch = self.store.prime_aggregator(&node_id).await?;
+        let epoch = self.store.live_aggregator_epoch(&node_id);
         let event = self.store.append_control_fact(guard, &node_id, event).await?;
         restored.push(node_id.clone());
         announcements.push((node_id, event, epoch));
@@ -184,7 +184,13 @@ impl SequenceCompletion for ScriptedCompletion {
         .await?;
       drop(guard);
       for (node_id, event, epoch) in announcements {
-        self.store.announce_appended_event(&node_id, &event, epoch).await?;
+        charliebot_store::live_append::announce_without_cold_build(
+          &self.store,
+          &node_id,
+          &event,
+          epoch,
+        )
+        .await?;
       }
       Ok(restored)
     })

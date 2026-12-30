@@ -1364,6 +1364,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::paths::PYCACHE_DIR_NAME`.",
   },
+  OwnerRow {
+    name: ".gemini",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::accounts::GEMINI_DIR_NAME`.",
+  },
   OwnerRow { name: ".ssh", owner: "infra/core", hint: "Use `charliebot_core::ssh::ssh_dir`." },
   OwnerRow {
     name: "proc/pressure",

@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use charliebot_agents::cli_base::CliHost;
-use charliebot_core::accounts::{ACCOUNT_KEY, DEFAULT_ACCOUNT_LABEL};
+use charliebot_core::accounts::{ACCOUNT_KEY, DEFAULT_ACCOUNT_LABEL, GEMINI_DIR_NAME};
 use charliebot_core::backend_types;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 
@@ -19,8 +19,6 @@ pub fn file_token_storage_env() -> [(String, String); 1] {
   [(FORCE_FILE_TOKEN_STORAGE.into(), "1".into())]
 }
 
-/// The name of the per-user gemini directory under HOME.
-pub const GEMINI_DIR_NAME: &str = ".gemini";
 /// The CLI-data directory under the gemini dir that holds the OAuth token and the skills.
 const CLI_DIR_NAME: &str = "antigravity-cli";
 /// The OAuth token file under `<gemini dir>/antigravity-cli/`.

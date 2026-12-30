@@ -1,8 +1,7 @@
 # Explaining to the User
 
-Style for explaining a system, a diagnosis, or a change to the person who asked. The master prompt keeps the async
-read-back rule and the pointers. The page length and folding rules live in skill file-server (Page Opening,
-Height and Folding).
+Style for explaining a system, a diagnosis, or a change to the person who asked. A page also follows skill file-server
+(Show It Working; Page Opening, Height and Folding).
 
 ## Vocabulary
 
@@ -51,28 +50,15 @@ English words of the agent-work list (node, line, divergence) and `起飞` are n
   above, stands without a bracket. A term from the user's earlier messages takes a gloss like any other term, unless the
   page quotes it as the user's own words or the reader knows it from the list above.
 - A gloss lives in the sentence of the term's first occurrence, as a parenthetical or a colon clause; the gloss of a
-  shorthand is the bracket that Naming states. It re-hints in half a sentence when the term recurs far away. In a page's
+  shorthand is the bracket that Naming states. In a page's
   opening, 「」 and “” quote marks hold the user's words, verbatim, from this session or a session the opening links. Any
   other quoted span needs a gloss at its first occurrence, or the opening check refuses it; a fork's option label stands
   as quoted, since its own option line defines it. A term the page presents as the user's own quoted words stands as
-  quoted; any other quoted term takes a gloss like any other term. A definition list or table elsewhere on the page
-  moves the gloss away from its reader.
+  quoted; any other quoted term takes a gloss like any other term.
 
-## Why Before What
+## Order and Reasons
 
-The reader wants the reason first and the mechanism second, at every scale: the goal of the subsystem, the reason a rule
-exists, the reason a line reads the way it does.
-
-- Give each claim its reason in the same breath, so no rule reads as arbitrary; carry the reason down to the smallest
-  level — a constant, a fallback branch, and a comment each have a motive worth one clause.
-- Start from a problem the reader already feels, then derive the requirement.
-
-## Order
-
-- Order sections by cause, so each reason arrives before the thing it explains; restructure when the keystone turns up
-  late, so it lands where it is first needed.
-- Let each step name what it takes from the step before.
-- Open each section with its conclusion before the mechanism, so a reader can stop once the answer is clear.
+Open with the conclusion, and give each claim its reason beside it, from what the reader wants or has said.
 
 ## Evidence Detail
 
@@ -81,17 +67,12 @@ exists, the reason a line reads the way it does.
   `prompts/web_reply.md`, and its labels follow the reply's language. Treat a repeated question as a missing answer, and
   read the source for it. Correct a superseded claim in place, in one sentence.
 - Use real data or N/A for each value, keep column names stable, and state whether each measured result is good or bad.
-- Name the branch and revision for version-specific code, and the branch and commit in a merge or push report.
+- Name the branch and commit in a merge or push report.
 - Name the clickable link of each delivered artifact in the reply, with its key content.
-- Compute the failing case and show the numbers; give each key mechanism one real data example small enough to check by
-  hand.
 - A deliverable reshaping an enumerated list shows the full item-to-product mapping.
 - A negative or exhaustive claim names the known positive its probe matched first.
 - Read code at one revision: choose it from the question's subject before reading (the line of the project that the
   session group names, the revision a run executed, or the branch work lands on), and name the branch and revision when
   the answer is about version-specific code.
 - In a review handoff, include a CharlieBot diff-viewer link for the exact range beside the PR link.
-
-## Naming Detail
-
 - A document that compares three or more variants gives every member a content name, inherited ones included.

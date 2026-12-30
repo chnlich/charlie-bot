@@ -18,7 +18,7 @@ Genre packs, one file per genre. Load the matching file at its writing moment:
 - Sharing articles: [genres/sharing-articles.md](genres/sharing-articles.md)
 - Coordination messages: [genres/coordination-messages.md](genres/coordination-messages.md)
 - Text a model reads (prompts, skills, task specs, memory entries): [genres/model-text.md](genres/model-text.md)
-- Explaining to the user (why before what, order, evidence detail): [genres/explaining.md](genres/explaining.md)
+- Explaining to the user (vocabulary, order, evidence): [genres/explaining.md](genres/explaining.md)
 - Texts the user signs or submits (review of a person, self-review, form, recommendation): [genres/signed-texts.md](genres/signed-texts.md)
 
 ## One fact, one surface

@@ -65,8 +65,8 @@ Generated HTML artifacts (reports, plans, dashboards) must satisfy:
 - A full document with doctype, html, and body tags.
 - Self-contained: inline CSS and JS. External resources come only from `cdn.jsdelivr.net` or `unpkg.com`.
 - Paths stay in workspace form and people are named by role.
-- Self-explanatory: a reader with no prior conversation or project background understands the page on the first read. The
-  page's language follows the user's artifact-language preference; the templates stay English.
+- Self-explanatory: a reader with no background understands the page on the first read. The page's
+  language follows the user's artifact-language preference; the templates stay English.
 - Every statement sentence carries one label, in the page's language: a fact is its own source link
   (`<a class="lb fact" href="...">Fact · source</a>`) or carries a local-source marker
   (`<span class="lb fact dl-local">Fact · path or command</span>`); an inference reads `Inference · basis: ...`; a guess
@@ -87,7 +87,6 @@ Generated HTML artifacts (reports, plans, dashboards) must satisfy:
   A copy button is `<button data-cb-copy="ID">`, which copies the element with that id as rich and plain text.
 - Sandboxing: chat embeds render sandboxed through srcdoc; the plan panel viewer runs same-origin for its in-frame
   comment tray.
-- Visually polished, and denser than markdown. Several artifacts per response are supported.
 
 ### Explain Follow-Ups
 
@@ -116,11 +115,28 @@ the most useful first:
 
 Where the data does not exist, one line on the page says so. An addition that the conclusion does not need goes in a fold.
 
+### Show It Working
+
+The reader stops at a result, a rule or a question about something that the page has not yet shown working.
+
+- Set the scene first: the conclusion and what is asked of the reader, what the thing is for and who uses it, and the
+  problem that set this off, with why it matters.
+- Follow one real case with named actors and values, small enough to check by hand: "jobs 4 and 7 both ask for
+  the last free GPU". Say who does what, in order, one thing per step, before the first result, rule or question that
+  rests on it.
+- Carry that case to the end: how it runs now, how it runs after the change, where it fails and, beside each question,
+  what each option does to it.
+- Keep the main line light: a count, a formula, an exception or a second case comes after the walk, and only when the
+  conclusion or a choice needs it. The rest folds or stays out.
+- Say each name and each measure, where it first appears, by what it does in the case: who is cut off by which limit,
+  what is compared with what and which way is good. Where the plain description serves, use it alone.
+- Give each step its reason beside it, from what the reader wants or has said. State a risk with its remedy.
+- One paragraph, table or figure carries one point; a change of structure is drawn as now beside after.
+
 ### Page Opening, Height and Folding
 
 - Answer at the length of the question. A request to understand something gets its explain page
-  (Artifact Genres in `prompts/manager_workflows.md`), and the chat reply stays short, with the depth on the page. The
-  session status stays outside the answer's length.
+  (Artifact Genres in `prompts/manager_workflows.md`), and the chat reply stays short, with the depth on the page.
 - On a debug, explain, or understanding page, open `main` with the requester's words: one `blockquote.asked` that holds
   their words verbatim, a `data-kind` that names the kind of event holding them (`user`, `agent`, `scheduled`, or
   `thread`), and a link to that session. Follow it with one plain restatement of the request. Keep this opening outside

@@ -13,7 +13,7 @@ use serde_json::Value;
 
 /// The page with each card link replaced by the card's target, title and text as the draft read route gives them.
 pub(crate) fn with_messages(page: &str) -> Result<String, CliExit> {
-  let nodes = parse_dom(page).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let nodes = parse_dom(page).map_err(CliExit::error_chain)?;
   replace_cards(page, &nodes, |link| {
     let path = fill(READ_PATH, &[&link.session_id, &link.draft_id]);
     let view: Value = client::get(&path, None)?;

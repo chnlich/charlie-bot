@@ -53,14 +53,12 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   // lines, one or more per session, would bury the output in the switch log.
   logging::init_warnings();
   let [home] = exact::<1>(args)?;
-  let registry =
-    charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let config =
-    registry.load_config(Path::new(&home)).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let registry = charliebot_wiring::hooks().map_err(CliExit::error_chain)?;
+  let config = registry.load_config(Path::new(&home)).map_err(CliExit::error_chain)?;
   let registry = Arc::new(registry);
   let open = || -> Result<Arc<Store>, CliExit> {
     let store = Store::new(config.clone(), registry.metadata_slots(), registry.store_hooks())
-      .map_err(|error| CliExit::error(format!("{error:#}")))?;
+      .map_err(CliExit::error_chain)?;
     Ok(Arc::new(store))
   };
   if let Err(error) = read_pace::start(Path::new(&home), READS_PER_S) {
@@ -68,9 +66,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   }
   read_tally::start();
   let store = open()?;
-  let counts = store
-    .prewarm_fact_checkpoints(|| false)
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let counts = store.prewarm_fact_checkpoints(|| false).map_err(CliExit::error_chain)?;
   store.stop_checkpoint_writes();
   let back_run = std::env::var_os("CHARLIEBOT_SWITCH_BACK_RUN").is_some_and(|value| value == "1");
   let (groups, cut) = if back_run {

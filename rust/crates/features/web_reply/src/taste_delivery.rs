@@ -99,8 +99,7 @@ pub(crate) fn waiting_refusal(
     waiting_pages(field(current, event_types::WEB_STATUS)?.get(WAITING_FIELD))?
   };
   let gated = gated_waiting_pages(submitted, &stored, released, modified_on_disk);
-  check_taste_pages(registry, home, session_id, &gated)
-    .map_err(|error| CliExit::error(format!("{error:#}")))
+  check_taste_pages(registry, home, session_id, &gated).map_err(CliExit::error_chain)
 }
 
 /// The host files that the items of a `waiting` list link, in list order. A missing or null list names no page.

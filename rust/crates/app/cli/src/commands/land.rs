@@ -129,7 +129,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     review: Default::default(),
     logging_only_confirmed: matches.get_flag("confirm-logging-only-web-change"),
   };
-  options.validate().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  options.validate().map_err(CliExit::error_chain)?;
   if let Some(path) = matches.get_one::<String>("body-file") {
     let body = std::fs::read_to_string(path).map_err(|error| {
       CliExit::error(format!("cannot read --body-file {}: {error}", Path::new(path).display()))
@@ -142,8 +142,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let task = matches.get_one::<String>("task").map(String::as_str);
   let session_id = resolve::resolve_from_env(task)?;
   let home = charliebot_home_or_exit()?;
-  let registry =
-    charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let registry = charliebot_wiring::hooks().map_err(CliExit::error_chain)?;
   if let Some(token) = options.caller_run_token.as_deref() {
     refuse_ended_run(&registry, &home, token)?;
   }

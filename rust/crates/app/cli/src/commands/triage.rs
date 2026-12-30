@@ -55,22 +55,21 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
 }
 
 fn scan_command(args: ScanArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
-  let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let host = lazy_host.get().map_err(CliExit::error_chain)?;
   let home = charliebot_home_or_exit()?;
-  let log_dir = log_dir_from_environment(&host.base_env.values)
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let log_dir = log_dir_from_environment(&host.base_env.values).map_err(CliExit::error_chain)?;
   let options = match args.cron.as_deref() {
     Some(task) => {
       let session_id = resolve::resolve_from_env(None)?;
       ScanOptions::for_cron(home.clone(), log_dir.clone(), &session_id, task)
-        .map_err(|error| CliExit::error(format!("{error:#}")))?
+        .map_err(CliExit::error_chain)?
     }
     None => {
       ScanOptions::new(home.clone(), log_dir.clone(), args.since.as_deref(), args.until.as_deref())
         .map_err(CliExit::usage)?
     }
   };
-  preflight(&host.cfg, &log_dir).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  preflight(&host.cfg, &log_dir).map_err(CliExit::error_chain)?;
   let window = serde_json::json!({
     "window": {
       "since": options.since.to_string(),
@@ -91,9 +90,7 @@ fn scan_command(args: ScanArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
     FAILURE_TRIAGE_JUDGE,
     FAILURE_TRIAGE_BLOCKERS,
   ));
-  let rows = runtime
-    .block_on(scan(&options, &judge))
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let rows = runtime.block_on(scan(&options, &judge)).map_err(CliExit::error_chain)?;
   for row in rows {
     let value = serde_json::to_value(&row).map_err(|error| CliExit::error(error.to_string()))?;
     print!("{}", json_out::render(&value, None));

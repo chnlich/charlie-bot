@@ -257,7 +257,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
     return Ok(());
   }
 
-  let host = lazy_host.get().map_err(anyhow_exit)?;
+  let host = lazy_host.get().map_err(CliExit::error_chain)?;
   if !unread.is_empty() {
     gate_fork_assertions(host, unread)?;
     gate_optional_items(host, unread)?;
@@ -284,22 +284,22 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
     let (system_prompt, questions) = cold_read::row(cold_read::ASK)
       .expect("the ask row is registered")
       .prompt_pair(&host.repo_root)
-      .map_err(anyhow_exit)?;
-    let boundaries =
-      cold_read_boundaries::action_boundaries_block(&host.repo_root).map_err(anyhow_exit)?;
+      .map_err(CliExit::error_chain)?;
+    let boundaries = cold_read_boundaries::action_boundaries_block(&host.repo_root)
+      .map_err(CliExit::error_chain)?;
     let vocabulary = reader_vocabulary::load(
       &host.repo_root,
       host.cfg.ui.user_name.as_deref(),
       &host.cfg.ui.known_terms,
     )
-    .map_err(anyhow_exit)?;
+    .map_err(CliExit::error_chain)?;
     for item in unread {
       let link = item.get("link").and_then(Value::as_str);
       let linked_page = match file_urls::host_file(link).map_err(CliExit::error)? {
         None => None,
         Some(path) => Some(draft_card_read::with_messages(&files::read_text_mode(&path)?)?),
       };
-      let rule = cold_read_shorthand::item_rule(host, item).map_err(anyhow_exit)?;
+      let rule = cold_read_shorthand::item_rule(host, item).map_err(CliExit::error_chain)?;
       let probe_prompt = cold_read::ask_probe_input(
         item,
         linked_page.as_deref(),
@@ -308,7 +308,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
         &boundaries,
         &questions,
       )
-      .map_err(anyhow_exit)?;
+      .map_err(CliExit::error_chain)?;
       let codes_capped = unread_result
         .get("codes_capped_links")
         .and_then(Value::as_array)
@@ -316,7 +316,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
       let probe = read_probe(host, CallClass::ColdRead, &probe_prompt, &system_prompt, |answer| {
         ask_rounds::holds(item, answer, &vocabulary.known_terms, codes_capped)
       })
-      .map_err(anyhow_exit)?;
+      .map_err(CliExit::error_chain)?;
       let Some(backend) = probe.backend_id else {
         for (backend, error) in &probe.attempts {
           eprintln!("attempt {backend} failed: {error}");
@@ -330,7 +330,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
         probe.answer.expect("a successful ask probe has the answering backend's response");
       ask_holds.extend(
         ask_rounds::holds(item, &answer, &vocabulary.known_terms, codes_capped)
-          .map_err(anyhow_exit)?,
+          .map_err(CliExit::error_chain)?,
       );
       let check = ColdReadCheck {
         session_id: &session_id,
@@ -353,13 +353,13 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
     let (system_prompt, questions) = cold_read::row(cold_read::SETTLE)
       .expect("the settle row is registered")
       .prompt_pair(&host.repo_root)
-      .map_err(anyhow_exit)?;
+      .map_err(CliExit::error_chain)?;
     let probe_prompt = match &remaining {
       Some(remaining_list) => {
         let (_, remaining_questions) = cold_read::row(cold_read::REMAINING)
           .expect("the remaining row is registered")
           .prompt_pair(&host.repo_root)
-          .map_err(anyhow_exit)?;
+          .map_err(CliExit::error_chain)?;
         cold_read::settle_probe_input_with_remaining(
           &Value::Array(settle.clone()),
           &turn_text,
@@ -386,7 +386,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
         block_on(cold_read::run_probe(host, CallClass::ColdRead, &probe_prompt, &system_prompt))
       }
     }
-    .map_err(anyhow_exit)?;
+    .map_err(CliExit::error_chain)?;
     let Some(backend) = probe.backend_id else {
       for (backend, error) in &probe.attempts {
         eprintln!("attempt {backend} failed: {error}");
@@ -423,7 +423,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
     let (system_prompt, questions) = cold_read::row(cold_read::REMAINING)
       .expect("the remaining row is registered")
       .prompt_pair(&host.repo_root)
-      .map_err(anyhow_exit)?;
+      .map_err(CliExit::error_chain)?;
     let probe_prompt = cold_read::remaining_probe_input(
       &json!(remaining_list),
       previous_remaining.as_ref().map(|previous| json!(previous)).as_ref(),
@@ -434,7 +434,7 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
     );
     let probe =
       remaining_rounds::read_remaining_probe(host, CallClass::Probe, &probe_prompt, &system_prompt)
-        .map_err(anyhow_exit)?;
+        .map_err(CliExit::error_chain)?;
     let Some(backend) = probe.backend_id else {
       for (backend, error) in &probe.attempts {
         eprintln!("attempt {backend} failed: {error}");
@@ -495,7 +495,7 @@ fn post_remaining_check(
   };
   let mut recorded: Value = client::post_typed(COLD_READ_CHECK_PATH, &check, None, &[])?;
   serde_json::from_value(recorded[remaining_rounds::HOLDS_FIELD].take()).map_err(|error| {
-    anyhow_exit(anyhow::anyhow!(
+    CliExit::error_chain(anyhow::anyhow!(
       "the server's answer to the Remaining read carries no hold lines: {error}"
     ))
   })
@@ -514,7 +514,7 @@ fn gate_taste_delivery(
     return Ok(());
   }
   let released = taste_delivery::release_start()?;
-  let host = lazy_host.get().map_err(anyhow_exit)?;
+  let host = lazy_host.get().map_err(CliExit::error_chain)?;
   if let Some(reason) = taste_delivery::waiting_refusal(
     &host.registry,
     &host.cfg.charliebot_home,
@@ -539,18 +539,20 @@ fn waiting_page_links(text: &str) -> Result<Vec<PathBuf>, CliExit> {
 /// The gate before the cold reads: every unread item's host-served page runs the fork assertions of its genre, taken
 /// from the page's file-name prefix, and the page gate. A failing page stops the command before any item is read.
 fn gate_fork_assertions(host: &CliHost, unread: &[Value]) -> Result<(), CliExit> {
-  let run = host.registry.fork_assertions_runner().map_err(anyhow_exit)?;
-  let gate = host.registry.page_gate_runner().map_err(anyhow_exit)?;
+  let run = host.registry.fork_assertions_runner().map_err(CliExit::error_chain)?;
+  let gate = host.registry.page_gate_runner().map_err(CliExit::error_chain)?;
   for item in unread {
     let Some(path) =
       file_urls::host_file(item.get("link").and_then(Value::as_str)).map_err(CliExit::error)?
     else {
       continue;
     };
-    let Some(mut failures) = run(&path, &host.cfg.charliebot_home).map_err(anyhow_exit)? else {
+    let Some(mut failures) = run(&path, &host.cfg.charliebot_home).map_err(CliExit::error_chain)?
+    else {
       continue;
     };
-    failures.extend(gate(&path, &host.cfg.headless_chrome_bin, false).map_err(anyhow_exit)?);
+    failures
+      .extend(gate(&path, &host.cfg.headless_chrome_bin, false).map_err(CliExit::error_chain)?);
     if failures.is_empty() {
       continue;
     }
@@ -574,7 +576,7 @@ fn gate_optional_items(host: &CliHost, unread: &[Value]) -> Result<(), CliExit> 
       |budget| block_on(cold_read_optional::probe(host, item, budget)),
       cold_read_optional::findings,
     )
-    .map_err(anyhow_exit)?;
+    .map_err(CliExit::error_chain)?;
     let Some(answer) = probe.answer else {
       for (backend, error) in &probe.attempts {
         eprintln!("attempt {backend} failed: {error}");
@@ -584,7 +586,7 @@ fn gate_optional_items(host: &CliHost, unread: &[Value]) -> Result<(), CliExit> 
       }
       std::process::exit(1);
     };
-    for phrase in cold_read_optional::findings(&answer).map_err(anyhow_exit)? {
+    for phrase in cold_read_optional::findings(&answer).map_err(CliExit::error_chain)? {
       findings.push(cold_read_optional::finding_line(&text, &phrase));
     }
   }
@@ -819,10 +821,6 @@ fn or_not_set(value: &Value) -> String {
 
 fn list(value: &Value) -> Result<&Vec<Value>, CliExit> {
   value.as_array().ok_or_else(|| CliExit::error("the response carries a field that is not a list"))
-}
-
-fn anyhow_exit(error: anyhow::Error) -> CliExit {
-  CliExit::error(format!("{error:#}"))
 }
 
 #[cfg(test)]

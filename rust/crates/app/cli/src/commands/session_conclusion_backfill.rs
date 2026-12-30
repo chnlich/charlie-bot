@@ -70,7 +70,7 @@ pub fn backfill_in_home(home: &Path) -> anyhow::Result<BackfillReport> {
 /// The `session conclusion-backfill` verb: run the pass, then print each unrecoverable run and the counts.
 pub fn run() -> Result<(), CliExit> {
   let home = charliebot_home_or_exit()?;
-  let report = backfill_in_home(&home).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let report = backfill_in_home(&home).map_err(CliExit::error_chain)?;
   print!("{}", backfill_output(&report));
   Ok(())
 }

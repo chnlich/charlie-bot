@@ -126,8 +126,7 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
 /// `backend check`: print each site that no exemption keeps, one per line, and exit 1 when one is printed. The sites
 /// come from the same scan the gates run (`charliebot_backend_check::gate`).
 fn check_command(args: CheckArgs) -> Result<(), CliExit> {
-  let registry =
-    charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let registry = charliebot_wiring::hooks().map_err(CliExit::error_chain)?;
   let home = charliebot_home_or_exit()?;
   let (repo, hits) = if args.staged {
     staged_sites(&registry, &home)?
@@ -163,16 +162,12 @@ fn scanned_sites(
     }
     (repo, paths)
   } else {
-    let repo =
-      gate::named_repo(&named, home).map_err(|error| CliExit::error(format!("{error:#}")))?;
+    let repo = gate::named_repo(&named, home).map_err(CliExit::error_chain)?;
     (repo, named)
   };
-  let roots =
-    gate::roots(repo.as_deref(), home).map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let vocab = Vocabulary::load(registry, home, repo.as_deref())
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let hits = gate::open_hits(&vocab, &roots, &paths)
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let roots = gate::roots(repo.as_deref(), home).map_err(CliExit::error_chain)?;
+  let vocab = Vocabulary::load(registry, home, repo.as_deref()).map_err(CliExit::error_chain)?;
+  let hits = gate::open_hits(&vocab, &roots, &paths).map_err(CliExit::error_chain)?;
   Ok((roots.repo, hits))
 }
 
@@ -184,13 +179,12 @@ fn staged_sites(
 ) -> Result<(Option<PathBuf>, Vec<Hit>), CliExit> {
   let repo = working_tree()?
     .ok_or_else(|| CliExit::usage("--staged runs inside the memory store's git work tree"))?;
-  let roots = gate::roots(Some(repo.as_path()), home)
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let vocab = Vocabulary::load(registry, home, Some(repo.as_path()))
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let roots = gate::roots(Some(repo.as_path()), home).map_err(CliExit::error_chain)?;
+  let vocab =
+    Vocabulary::load(registry, home, Some(repo.as_path())).map_err(CliExit::error_chain)?;
   let hits =
     gate::staged_hits(&vocab, &roots, &repo, charliebot_core::home::MEMORY_ENTRIES_DIR_NAME)
-      .map_err(|error| CliExit::error(format!("{error:#}")))?;
+      .map_err(CliExit::error_chain)?;
   Ok((roots.repo, hits))
 }
 
@@ -198,7 +192,7 @@ fn staged_sites(
 fn working_tree() -> Result<Option<PathBuf>, CliExit> {
   let cwd = std::env::current_dir()
     .map_err(|error| CliExit::error(format!("cannot read the working directory: {error}")))?;
-  gate::work_tree(&cwd).map_err(|error| CliExit::error(format!("{error:#}")))
+  gate::work_tree(&cwd).map_err(CliExit::error_chain)
 }
 
 /// The resolve answer the server returns: `{"option": <record>, "claude_config_dir"?: <dir>}`.
@@ -289,7 +283,7 @@ fn reason_of(error: &CliExit) -> String {
 }
 
 fn run_command(args: RunArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
-  let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let host = lazy_host.get().map_err(CliExit::error_chain)?;
   let prompt = files::read_required_text_file("--task-file", &args.task_file)?;
   if let Some(system_file) = &args.one_shot {
     let system = files::read_required_text_file("--one-shot", system_file)?;
@@ -334,7 +328,7 @@ fn run_command(args: RunArgs, lazy_host: &LazyHost) -> Result<(), CliExit> {
       claude_config_dir.as_deref(),
       &events_path,
     ))
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+    .map_err(CliExit::error_chain)?;
   let session = report.session_id.as_deref().unwrap_or("none");
   eprintln!("backend run: {} ({}) session {session}", option.id, option.backend_type);
   match report.exit_code {
@@ -381,7 +375,7 @@ fn one_shot_command(
     claude_config_dir.as_deref(),
   ));
   eprintln!("backend run: {} ({}) session none", option.id, option.backend_type);
-  let answer = answer.map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let answer = answer.map_err(CliExit::error_chain)?;
   if answer.is_empty() {
     return Err(CliExit::error(format!("the one-shot of {} ended with no text", option.id)));
   }

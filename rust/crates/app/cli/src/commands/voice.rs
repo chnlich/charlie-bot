@@ -40,7 +40,7 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
 }
 
 fn transcribe(file: &Path, lazy_host: &LazyHost) -> Result<(), CliExit> {
-  let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let host = lazy_host.get().map_err(CliExit::error_chain)?;
   let home = charliebot_home_or_exit()?;
   let credentials =
     credentials::load_credentials(&home).map_err(|error| CliExit::error(error.to_string()))?;

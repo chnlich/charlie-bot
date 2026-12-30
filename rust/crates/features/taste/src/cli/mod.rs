@@ -129,8 +129,7 @@ fn add(args: &AddArgs) -> Result<(), CliExit> {
     .map_err(|error| CliExit::error(format!("{}: {error}", args.file.display())))?;
   let value: Value = serde_json::from_str(&text)
     .map_err(|error| CliExit::error(format!("{}: invalid JSON: {error}", args.file.display())))?;
-  let id =
-    store::add_row(&store_dir()?, &value).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let id = store::add_row(&store_dir()?, &value).map_err(CliExit::error_chain)?;
   println!("{id}");
   Ok(())
 }
@@ -153,13 +152,11 @@ fn mark(args: &MarkArgs) -> Result<(), CliExit> {
     }
     (Some(_), false, None) => return Err(CliExit::error("--covered-by needs a non-empty entry")),
   };
-  store::add_mark(&store_dir()?, &args.id, status)
-    .map_err(|error| CliExit::error(format!("{error:#}")))
+  store::add_mark(&store_dir()?, &args.id, status).map_err(CliExit::error_chain)
 }
 
 fn query(args: &QueryArgs) -> Result<(), CliExit> {
-  let store =
-    store::load_store(&store_dir()?).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let store = store::load_store(&store_dir()?).map_err(CliExit::error_chain)?;
   for line in query_lines(&store, args)? {
     println!("{line}");
   }
@@ -209,9 +206,7 @@ fn query_lines(store: &Store, args: &QueryArgs) -> Result<Vec<String>, CliExit> 
 }
 
 fn index() -> Result<(), CliExit> {
-  let text = store::load_store(&store_dir()?)
-    .map_err(|error| CliExit::error(format!("{error:#}")))?
-    .index_text();
+  let text = store::load_store(&store_dir()?).map_err(CliExit::error_chain)?.index_text();
   // Exactly the injected segment: no trailing newline the contribution does not carry.
   print!("{text}");
   Ok(())
@@ -237,7 +232,7 @@ where
   let home_dir = charliebot_home_or_exit()?;
   let sessions_root = config::sessions_dir_in(&home_dir);
   let candidates = candidates::collect(&sessions_root, since, &sources, read_plans)
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+    .map_err(CliExit::error_chain)?;
   for candidate in candidates {
     println!(
       "{}",
@@ -264,7 +259,7 @@ where
     .unwrap_or_else(|| PathBuf::from("."));
   let home_dir = charliebot_home_or_exit()?;
   let text = repeat_input::render(&home_dir, &repo, since, until, read_plans)
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+    .map_err(CliExit::error_chain)?;
   println!("{text}");
   Ok(())
 }

@@ -47,9 +47,9 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let cwd = std::env::current_dir()
     .map_err(|error| CliExit::error(format!("cannot read the working directory: {error}")))?;
   let root = gate::work_tree(&cwd)
-    .map_err(|error| CliExit::error(format!("{error:#}")))?
+    .map_err(CliExit::error_chain)?
     .ok_or_else(|| CliExit::usage("kill-check runs inside a git work tree"))?;
-  let refusals = scan_repo(&root).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let refusals = scan_repo(&root).map_err(CliExit::error_chain)?;
   for refusal in &refusals {
     eprintln!("{refusal}");
   }

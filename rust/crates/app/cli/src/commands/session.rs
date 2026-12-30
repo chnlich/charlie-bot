@@ -695,8 +695,7 @@ pub(super) fn conclusion_in_home(home: &Path, args: &ConclusionArgs) -> Result<S
 }
 
 fn extract_run_conclusion(run_dir: &Path) -> Result<Option<String>, CliExit> {
-  charliebot_store::run_conclusion::read_run_conclusion(run_dir)
-    .map_err(|error| CliExit::error(format!("{error:#}")))
+  charliebot_store::run_conclusion::read_run_conclusion(run_dir).map_err(CliExit::error_chain)
 }
 
 fn print_conclusion(text: &str) {

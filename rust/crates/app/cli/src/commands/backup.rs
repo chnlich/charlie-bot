@@ -44,15 +44,15 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
   let cli =
     BackupCli::from_arg_matches(&matches).expect("try_get_matches_from validated the arguments");
   let BackupVerb::Restore { snapshot, target, path } = cli.verb;
-  let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let host = lazy_host.get().map_err(CliExit::error_chain)?;
   let cfg = &host.cfg;
   let settings = cfg
     .section::<BackupConfig>(NAME)
     .settings(&cfg.charliebot_home)
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+    .map_err(CliExit::error_chain)?;
   let restored = settings
     .restore_paths(&cfg.charliebot_home, &snapshot, &target, &path)
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+    .map_err(CliExit::error_chain)?;
   println!("Restored snapshot {} from {} into {}", restored.id, restored.time, target.display());
   Ok(())
 }

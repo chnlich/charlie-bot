@@ -97,10 +97,8 @@ fn working_dir() -> Result<PathBuf, CliExit> {
 fn owner_of(session_id: String, worktree: &Path) -> Result<Owner, CliExit> {
   let home = charliebot_home_or_exit()?;
   let session_dir = config::sessions_dir_in(&home).join(&session_id);
-  let registry =
-    charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let profile =
-    registry.load_config(&home).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let registry = charliebot_wiring::hooks().map_err(CliExit::error_chain)?;
+  let profile = registry.load_config(&home).map_err(CliExit::error_chain)?;
   Ok(Owner {
     session_id,
     session_dir,
@@ -119,7 +117,7 @@ fn refuse_caller(session: Option<&str>) -> Result<(), CliExit> {
   let token = caller_run_token()?;
   landing_caller::refuse_caller(&home, token.as_deref(), session)
     .map(|_| ())
-    .map_err(|error| CliExit::error(format!("{error:#}")))
+    .map_err(CliExit::error_chain)
 }
 
 fn pr_arg(matches: &ArgMatches) -> Result<u64, CliExit> {
@@ -260,8 +258,7 @@ fn queue_error(error: anyhow::Error, what: &str) -> CliExit {
 fn run_landing(session_id: &str, sha: &str) -> Result<(), CliExit> {
   let home = charliebot_home_or_exit()?;
   let caller = caller_run_token()?;
-  let registry =
-    charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let registry = charliebot_wiring::hooks().map_err(CliExit::error_chain)?;
   let outcome = runtime()?.block_on(charliebot_tasks::land::run_queued(
     &registry,
     &home,
@@ -356,7 +353,7 @@ fn pr_merge(args: &[OsString]) -> Result<(), CliExit> {
       Cadence::PRODUCTION,
       order,
     ))
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+    .map_err(CliExit::error_chain)?;
   match gate {
     MergeGate::Held => Ok(()),
     MergeGate::Ran(0) => Ok(()),

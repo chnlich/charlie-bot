@@ -36,7 +36,7 @@ pub fn gate(
   report: Option<&str>,
 ) -> Result<Vec<String>, CliExit> {
   let report = report.ok_or_else(|| CliExit::usage(plan_close_verify::missing_report(plan)))?;
-  let host = lazy_host.get().map_err(anyhow_exit)?;
+  let host = lazy_host.get().map_err(CliExit::error_chain)?;
   let sessions_dir = host.cfg.sessions_dir();
   let session_dir = sessions_dir.join(session_id);
   let (report_path, report_bytes) =
@@ -47,11 +47,11 @@ pub fn gate(
     read_session_file(&session_dir, plan_file, &format!("plan version {plan_file}"))
       .map_err(CliExit::error)?;
   let plan_source = String::from_utf8_lossy(&plan_bytes);
-  let plan_text = plan_close_check::html_text(&plan_source).map_err(anyhow_exit)?;
+  let plan_text = plan_close_check::html_text(&plan_source).map_err(CliExit::error_chain)?;
   let plan_dir = Path::new(plan_file).parent().unwrap_or_else(|| Path::new(""));
   let understanding_texts =
     understanding_texts(&sessions_dir, &session_dir, plan_dir, &plan_source)
-      .map_err(anyhow_exit)?;
+      .map_err(CliExit::error_chain)?;
   let read = plan_close_check::read_close(host, &plan_text, &understanding_texts, &report_text);
   let (backend, answer, findings) = match &read {
     Ok(read) => (read.backend.as_str(), Some(&read.answer), read.findings.clone()),
@@ -96,7 +96,7 @@ fn file_text(path: &Path, bytes: &[u8]) -> Result<String, CliExit> {
     extension.eq_ignore_ascii_case("html") || extension.eq_ignore_ascii_case("htm")
   });
   if is_html {
-    plan_close_check::html_text(&source).map_err(anyhow_exit)
+    plan_close_check::html_text(&source).map_err(CliExit::error_chain)
   } else {
     Ok(source.into_owned())
   }
@@ -201,10 +201,6 @@ fn scan_names(text: &str) -> Vec<String> {
     rest = &rest[at + prefix.len()..];
   }
   names
-}
-
-fn anyhow_exit(error: anyhow::Error) -> CliExit {
-  CliExit::error(format!("{error:#}"))
 }
 
 #[cfg(test)]

@@ -139,7 +139,7 @@ fn rerun_exit(path: &Path) -> CliExit {
 
 /// The session that holds `artifact`, or `None` for a page outside every session.
 fn holding_session(home: &Path, artifact: &Path) -> Result<Option<String>, CliExit> {
-  page_read::owning_session(home, artifact).map_err(|error| CliExit::error(format!("{error:#}")))
+  page_read::owning_session(home, artifact).map_err(CliExit::error_chain)
 }
 
 /// The kept read's file: the page's sha256 under the holding session's data directory.

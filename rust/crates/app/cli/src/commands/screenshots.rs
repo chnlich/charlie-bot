@@ -153,7 +153,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
         Some(record) => web_screenshots::check_view_in_record(&line, &record),
         None => web_screenshots::check_view_resolves(&line, &web_screenshots::live_status),
       };
-      judged.map_err(|error| CliExit::error(format!("{error:#}")))
+      judged.map_err(CliExit::error_chain)
     }
   }
 }
@@ -173,10 +173,7 @@ fn check(options: CheckOptions) -> Result<(), CliExit> {
   }
   let worktree = std::env::current_dir()
     .map_err(|error| CliExit::error(format!("cannot read the working directory: {error}")))?;
-  let runtime = Builder::new_current_thread()
-    .enable_all()
-    .build()
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let runtime = Builder::new_current_thread().enable_all().build().map_err(CliExit::error_chain)?;
   let base = options.base.as_deref();
   let pages =
     runtime.block_on(web_screenshots::web_page_paths(&worktree, base, &options.head, &changed));
@@ -207,7 +204,7 @@ fn classify(
       pages,
       options.confirm_logging_only_web_change,
     ))
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+    .map_err(CliExit::error_chain)?;
   if !pages.is_empty() {
     print!("{}", web_change_lines(pages, exempt));
   }
@@ -249,7 +246,7 @@ fn check_round(
       pages,
       options.confirm_logging_only_web_change,
     ))
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+    .map_err(CliExit::error_chain)?;
   if !exempt {
     let pr_body = options.pr_body.as_deref().ok_or_else(|| {
       CliExit::error("the changed paths alter a web page, so this check needs --pr-body naming the pull request body")
@@ -272,10 +269,9 @@ fn check_round(
         )
       })?;
       let home = charliebot_home_or_exit()?;
-      let registry =
-        charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
+      let registry = charliebot_wiring::hooks().map_err(CliExit::error_chain)?;
       web_screenshots::declared_reads_for_round(&registry, &home, review_backend)
-        .map_err(|error| CliExit::error(format!("{error:#}")))?
+        .map_err(CliExit::error_chain)?
     };
     web_screenshots::judge_round(
       dir,
@@ -284,7 +280,7 @@ fn check_round(
       options.live_sessions.as_deref(),
       format,
     )
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+    .map_err(CliExit::error_chain)?;
   }
   print!("{}", web_change_lines(pages, exempt));
   Ok(())
@@ -318,12 +314,11 @@ fn check_landing(
     return Ok(());
   }
   let home = charliebot_home_or_exit()?;
-  let registry =
-    charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let cfg = registry.load_config(&home).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let registry = charliebot_wiring::hooks().map_err(CliExit::error_chain)?;
+  let cfg = registry.load_config(&home).map_err(CliExit::error_chain)?;
   runtime
     .block_on(web_screenshots::judge_landing(worktree, base, head, pages, &check, &registry, &cfg))
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+    .map_err(CliExit::error_chain)?;
   println!("web page change: {} path(s)", pages.len());
   Ok(())
 }

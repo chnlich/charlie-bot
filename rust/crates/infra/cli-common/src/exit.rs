@@ -42,8 +42,8 @@ impl CliExit {
     CliExit { code: 1, body: json!({ "error": message.into() }) }
   }
 
-  /// An exit-1 failure that names the whole cause chain of `error`, such as an `anyhow::Error`: the alternate format
-  /// joins each cause with `: `.
+  /// An exit-1 failure that names the whole cause chain of `error`, such as an
+  /// `anyhow::Error`: the alternate format joins each cause with `: `.
   pub fn error_chain(error: impl Display) -> CliExit {
     CliExit::error(format!("{error:#}"))
   }

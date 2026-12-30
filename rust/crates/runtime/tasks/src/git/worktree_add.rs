@@ -110,8 +110,8 @@ pub async fn git_worktree_unchanged(wt_path: &Path, work_branch: &str) -> anyhow
   Ok(status.is_empty() && git_rev_parse(wt_path, "HEAD").await == Some(tip))
 }
 
-/// Whether the local branch exists. Git exits 1 for a missing ref, and any other failure is an error, so a git failure
-/// never reads as an absent branch.
+/// Whether the local branch exists. Git exits 1 for a missing ref, and any other failure is an
+/// error, so a git failure never reads as an absent branch.
 pub(crate) async fn local_branch_exists(
   repo_path: &Path,
   branch_name: &str,

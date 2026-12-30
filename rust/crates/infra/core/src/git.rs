@@ -515,9 +515,9 @@ pub fn head_branch_or_error_args() -> [&'static str; 3] {
   ["symbolic-ref", "--short", "HEAD"]
 }
 
-/// The arguments that test whether the ref `reference` exists: `git show-ref --verify --quiet <reference>`. `reference`
-/// is a full ref name, such as the one `heads_ref` gives. The test prints nothing and answers in its exit status: 0
-/// when the ref exists, 1 when it does not.
+/// The arguments that test whether the ref `reference` exists: `git show-ref --verify --quiet
+/// <reference>`. `reference` is a full ref name, such as the one `heads_ref` gives. The test
+/// prints nothing and answers in its exit status: 0 when the ref exists, 1 when it does not.
 pub fn ref_exists_args(reference: &str) -> [&str; 4] {
   ["show-ref", "--verify", "--quiet", reference]
 }

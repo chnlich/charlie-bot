@@ -636,6 +636,16 @@ async fn a_burst_is_due_thirty_minutes_after_its_last_message() {
 }
 
 #[tokio::test]
+async fn a_colleagues_question_posted_by_an_app_gets_a_reply() {
+  let (mut post, hit) = mention(3000);
+  post["app_id"] = json!("A_TEST_APP");
+  post["app_attribution"] = json!({"type": "mcp"});
+  let harness = Harness::start(DEFAULT_PLACES, true, Slack::with_asks(vec![(post, hit)])).await;
+  harness.run().await;
+  assert_eq!(harness.count(DRAFT_REGISTERED), 1);
+}
+
+#[tokio::test]
 async fn two_messages_fifteen_minutes_apart_get_one_reply_due_after_the_second() {
   let slack = Slack::with_asks(vec![
     dm_text(2800, "what are the release notes?"),
@@ -710,10 +720,11 @@ async fn post_interim_in_one_run(harness: &Harness, agos: &[i64]) {
       ts: ts_ago(ago).parse().expect("the ts parses"),
       thread_ts: None,
     };
-    let burst = burst_read::read(pipeline.slack(), &reference, run.now, false)
-      .await
-      .expect("the burst reads")
-      .expect("the message is a person's");
+    let burst =
+      burst_read::read(pipeline.slack(), &reference, run.now, false, pipeline.operator_id())
+        .await
+        .expect("the burst reads")
+        .expect("the message is a person's");
     gate::post_interim(&run, &burst, ReplyPlace::PublicChannel, Language::English)
       .await
       .expect("the interim check runs");

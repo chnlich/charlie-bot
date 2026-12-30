@@ -81,7 +81,7 @@ pub fn text(message: &Value) -> Result<&str> {
 pub fn speaker(message: &Value) -> Result<&str> {
   match user(message) {
     Some(user) => Ok(user),
-    None if is_bot(message) => Ok("bot"),
+    None if is_bot(message, &[]) => Ok("bot"),
     None => bail!("Slack message names no user and is not a bot's post"),
   }
 }
@@ -110,10 +110,9 @@ pub fn flag(object: &Value, name: &str) -> Result<bool> {
     .with_context(|| format!("Slack object has no boolean {name}"))
 }
 
-/// Whether no person typed the message: a bot's or an app's post (`bot_marker`), or the `bot_message` subtype.
-pub fn is_bot(message: &Value) -> bool {
-  bot_marker(message).is_some()
-    || message.get("subtype").and_then(Value::as_str) == Some("bot_message")
+/// Whether the message counts as a bot's given the operator accounts.
+pub fn is_bot(message: &Value, operators: &[&str]) -> bool {
+  bot_marker(message, operators).is_some()
 }
 
 /// Whether a conversation object is a direct message or a group direct message. Slack's search matches carry the
@@ -159,9 +158,16 @@ mod tests {
 
   #[test]
   fn a_bot_post_is_recognised_by_its_bot_id_or_subtype() {
-    assert!(is_bot(&json!({"bot_id": "B_TEST", "text": "x"})));
-    assert!(is_bot(&json!({"subtype": "bot_message"})));
-    assert!(!is_bot(&json!({"user": "U_TEST", "text": "x"})));
+    assert!(is_bot(&json!({"bot_id": "B_TEST", "text": "x"}), &[]));
+    assert!(is_bot(&json!({"subtype": "bot_message"}), &[]));
+    assert!(!is_bot(&json!({"user": "U_TEST", "text": "x"}), &[]));
+  }
+
+  #[test]
+  fn an_apps_post_is_a_bots_only_in_the_operators_account() {
+    let post = |user| json!({"user": user, "app_id": "A_TEST", "app_attribution": {"type": "mcp"}});
+    assert!(is_bot(&post("U_OPERATOR"), &["U_OPERATOR"]));
+    assert!(!is_bot(&post("U_COLLEAGUE"), &["U_OPERATOR"]));
   }
 
   #[test]

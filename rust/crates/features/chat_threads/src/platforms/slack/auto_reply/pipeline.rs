@@ -213,7 +213,9 @@ impl<'a> Pipeline<'a> {
     reply_due: Option<&Notify>,
     authors: &Authors,
   ) -> Result<Option<Decided>> {
-    let Some(burst) = burst_read::read(&self.slack, reference, as_of, direct).await? else {
+    let Some(burst) =
+      burst_read::read(&self.slack, reference, as_of, direct, self.operator_id()).await?
+    else {
       return Ok(None);
     };
     let decision = self.decide_burst(&burst, as_of, timing, reply_due, authors).await?;
@@ -731,7 +733,7 @@ fn conversation(burst: &Burst, operator: &str) -> Result<Material> {
     let text = message::text(conversation_message)?;
     let ai_reply = fixed_text::is_ai_reply(text);
     let by_operator = message::user(conversation_message) == Some(operator);
-    let not_typed = ai_reply || (by_operator && message::is_bot(conversation_message));
+    let not_typed = ai_reply || (by_operator && message::is_bot(conversation_message, &[operator]));
     let speaker =
       if by_operator && !not_typed { "operator" } else { message::speaker(conversation_message)? };
     material.admit(Item {

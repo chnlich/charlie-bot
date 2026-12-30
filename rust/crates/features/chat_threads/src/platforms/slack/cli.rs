@@ -265,7 +265,7 @@ fn label_thread_replies(home_dir: &Path, url: &str, body: Vec<u8>) -> Result<Vec
     serde_json::from_slice(&body).map_err(|error| CliExit::error(error.to_string()))?;
   if let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) {
     for message in messages.iter_mut() {
-      let bot = bot_marker(message).is_some();
+      let bot = bot_marker(message, &slack.allowed_user_ids).is_some();
       let operator = message
         .get(USER)
         .and_then(Value::as_str)
@@ -1032,7 +1032,7 @@ mod tests {
       "slack:\n  allowed_user_ids: [U_ALLOWED]\n",
     )
     .expect("config file");
-    let body = br#"{"ok":true,"messages":[{"ts":"1","user":"U_ALLOWED"},{"ts":"2","user":"U_COLLEAGUE"},{"ts":"3","user":"U_OTHER"},{"ts":"4","user":"U_ALLOWED","app_id":"A_TEST","mcp_app":{},"app_attribution":{"type":"mcp"}}]}"#;
+    let body = br#"{"ok":true,"messages":[{"ts":"1","user":"U_ALLOWED"},{"ts":"2","user":"U_COLLEAGUE"},{"ts":"3","user":"U_OTHER"},{"ts":"4","user":"U_ALLOWED","app_id":"A_TEST","mcp_app":{},"app_attribution":{"type":"mcp"}},{"ts":"5","user":"U_COLLEAGUE","app_id":"A_TEST","mcp_app":{},"app_attribution":{"type":"mcp"}},{"ts":"6","user":"U_COLLEAGUE","app_id":"A_TEST","bot_id":"B_TEST"},{"ts":"7","user":"U_ALLOWED","subtype":"bot_message"}]}"#;
     let url = "https://slack.com/api/conversations.replies?channel=C_TEST&ts=1";
 
     let labeled = label_thread_replies(home.path(), url, body.to_vec()).expect("replies label");
@@ -1044,7 +1044,7 @@ mod tests {
       .iter()
       .map(|message| message["role"].as_str().expect("a role"))
       .collect();
-    assert_eq!(roles, ["operator", "other", "other", "bot"]);
+    assert_eq!(roles, ["operator", "other", "other", "bot", "other", "bot", "bot"]);
     let other_url = "https://slack.com/api/conversations.info?channel=C_TEST";
     assert_eq!(
       label_thread_replies(home.path(), other_url, body.to_vec()).expect("other responses pass"),

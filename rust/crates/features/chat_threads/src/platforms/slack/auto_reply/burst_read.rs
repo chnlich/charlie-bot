@@ -84,6 +84,7 @@ pub async fn read(
   reference: &MessageRef,
   as_of: SlackTs,
   direct: bool,
+  operator: &str,
 ) -> Result<Option<Burst>> {
   if reference.ts > as_of {
     bail!("message {} is after its as-of time {as_of}", reference.ts);
@@ -91,7 +92,7 @@ pub async fn read(
   let mut span = TRACE_WINDOW_SECS;
   loop {
     let start = reference.thread_ts.unwrap_or(reference.ts).minus_secs(span);
-    let burst = read_within(slack, reference, &(start..=as_of), direct).await?;
+    let burst = read_within(slack, reference, &(start..=as_of), direct, operator).await?;
     let first = burst.as_ref().and_then(|burst| burst.messages.keys().next().copied());
     match first.filter(|first| first.within_secs_after(start, WAIT_SECS)) {
       None => return Ok(burst),
@@ -108,19 +109,20 @@ async fn read_within(
   reference: &MessageRef,
   window: &RangeInclusive<SlackTs>,
   direct: bool,
+  operator: &str,
 ) -> Result<Option<Burst>> {
   let channel = reference.channel.as_str();
   let Some(root) = reference.thread_ts else {
     let top = top_level(slack, channel, window).await?;
-    let Some(asker) = asker_of(find(&top, reference.ts)?)? else { return Ok(None) };
-    return top_level_burst(slack, channel, asker, reference.ts, &top, window)
+    let Some(asker) = asker_of(find(&top, reference.ts)?, operator)? else { return Ok(None) };
+    return top_level_burst(slack, channel, asker, reference.ts, &top, window, operator)
       .await?
       .context("the top-level message is not in its own top-level burst")
       .map(Some);
   };
   let full = keyed(slack.thread(channel, root).await?)?;
-  let Some(asker) = asker_of(find(&full, reference.ts)?)? else { return Ok(None) };
-  let root_is_askers = is_asker_post(find(&full, root)?, asker);
+  let Some(asker) = asker_of(find(&full, reference.ts)?, operator)? else { return Ok(None) };
+  let root_is_askers = is_asker_post(find(&full, root)?, asker, operator);
   // A thread burst of a direct message reads the top level of the same window into its context; a channel's burst keeps
   // the thread alone.
   let mut context = Messages::new();
@@ -128,7 +130,7 @@ async fn read_within(
     let top = top_level(slack, channel, window).await?;
     if root_is_askers
       && let Some(burst) =
-        top_level_burst(slack, channel, asker, reference.ts, &top, window).await?
+        top_level_burst(slack, channel, asker, reference.ts, &top, window, operator).await?
     {
       return Ok(Some(burst));
     }
@@ -138,7 +140,7 @@ async fn read_within(
   }
   let thread = within(&full, window);
   // The thread's parent is not a reply, so it is in the context and not in the burst.
-  let replies = asker_posts(thread.iter().filter(|(ts, _)| **ts != root), asker);
+  let replies = asker_posts(thread.iter().filter(|(ts, _)| **ts != root), asker, operator);
   let messages = run_around(replies, reference.ts)
     .context("the reference is not among its asker's replies in the thread")?;
   context.extend(thread);
@@ -154,10 +156,11 @@ pub async fn read_settled(
   reference: &MessageRef,
   first_as_of: SlackTs,
   direct: bool,
+  operator: &str,
 ) -> Result<Option<Burst>> {
   let mut as_of = first_as_of;
   loop {
-    match read(slack, reference, as_of, direct).await? {
+    match read(slack, reference, as_of, direct, operator).await? {
       Some(burst) if as_of.within_secs_after(burst.last.ts, WAIT_SECS) => {
         as_of = burst.last.ts.plus_secs(WAIT_SECS);
       }
@@ -179,10 +182,11 @@ async fn top_level_burst(
   anchor: SlackTs,
   top: &Messages,
   window: &RangeInclusive<SlackTs>,
+  operator: &str,
 ) -> Result<Option<Burst>> {
   // Each post in the set, with its thread.
   let mut threads: BTreeMap<SlackTs, Messages> = BTreeMap::new();
-  for (root, post) in asker_posts(top, asker) {
+  for (root, post) in asker_posts(top, asker, operator) {
     let mut thread = Messages::new();
     if message::has_replies(&post) {
       thread = within(&keyed(slack.thread(channel, root).await?)?, window);
@@ -191,7 +195,7 @@ async fn top_level_burst(
     threads.insert(root, thread);
   }
   loop {
-    let posts = asker_posts(threads.values().flatten(), asker);
+    let posts = asker_posts(threads.values().flatten(), asker, operator);
     let Some(messages) = run_around(posts, anchor) else { return Ok(None) };
     let before = threads.len();
     threads.retain(|root, _| messages.contains_key(root));
@@ -244,8 +248,8 @@ fn find(messages: &Messages, ts: SlackTs) -> Result<&Value> {
 }
 
 /// Who sent `message`, or None for a bot's post.
-fn asker_of(message: &Value) -> Result<Option<&str>> {
-  if message::is_bot(message) {
+fn asker_of<'a>(message: &'a Value, operator: &str) -> Result<Option<&'a str>> {
+  if message::is_bot(message, &[operator]) {
     return Ok(None);
   }
   message::user(message).context("the message names no user").map(Some)
@@ -255,11 +259,12 @@ fn asker_of(message: &Value) -> Result<Option<&str>> {
 fn asker_posts<'a>(
   messages: impl IntoIterator<Item = (&'a SlackTs, &'a Value)>,
   asker: &str,
+  operator: &str,
 ) -> Messages {
-  let own = messages.into_iter().filter(|(_, message)| is_asker_post(message, asker));
+  let own = messages.into_iter().filter(|(_, message)| is_asker_post(message, asker, operator));
   own.map(|(ts, message)| (*ts, message.clone())).collect()
 }
 
-fn is_asker_post(message: &Value, asker: &str) -> bool {
-  message::user(message) == Some(asker) && !message::is_bot(message)
+fn is_asker_post(message: &Value, asker: &str, operator: &str) -> bool {
+  message::user(message) == Some(asker) && !message::is_bot(message, &[operator])
 }

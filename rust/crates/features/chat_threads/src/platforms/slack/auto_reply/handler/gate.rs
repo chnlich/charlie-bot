@@ -153,7 +153,9 @@ async fn interim_may_post(run: &Run<'_>, burst: &Burst, place: Place) -> Result<
     return Ok(false);
   }
   let slack = run.pipeline.slack();
-  let Some(fresh) = burst_read::read(slack, &burst.last, run.now, place::direct(place)).await?
+  let Some(fresh) =
+    burst_read::read(slack, &burst.last, run.now, place::direct(place), run.pipeline.operator_id())
+      .await?
   else {
     return Ok(false);
   };
@@ -200,7 +202,15 @@ async fn anchor_of(
   let last = last_covered(reply_to)?;
   let reference = MessageRef { channel: reply_to.channel.clone(), ts: last, thread_ts: thread };
   let direct = place::direct(reply_to.place);
-  match burst_read::read(run.pipeline.slack(), &reference, run.now, direct).await {
+  match burst_read::read(
+    run.pipeline.slack(),
+    &reference,
+    run.now,
+    direct,
+    run.pipeline.operator_id(),
+  )
+  .await
+  {
     Ok(Some(burst)) if burst.last.ts == last && burst.text()? == reply_to.text => Ok(Some(burst)),
     Err(error) if !error.is::<MessageGone>() => Err(error),
     _ => Ok(None),

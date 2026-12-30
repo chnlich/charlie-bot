@@ -622,12 +622,22 @@ pub(crate) enum MemberCheck {
   MissingMpimScope,
 }
 
-/// The id that marks a message no person typed: its `bot_id`, or, for a message that an app posted in a person's
-/// account (it carries no `bot_id`), the app's id. None for a message a person typed.
-pub(crate) fn bot_marker(message: &Value) -> Option<String> {
+/// Keep explicit bot posts and unattributed app posts marked. An app posting for a known
+/// person counts as that person unless the account belongs to an operator.
+pub(crate) fn bot_marker(message: &Value, operators: &[impl AsRef<str>]) -> Option<String> {
   let id = |field: &str| message.get(field).and_then(Value::as_str).map(str::to_string);
-  id(BOT_ID).or_else(|| id("app_id")).or_else(|| {
-    message.get("app_attribution").filter(|value| !value.is_null()).map(|_| "app".to_string())
+  id(BOT_ID).or_else(|| {
+    if message.get("subtype").and_then(Value::as_str) == Some("bot_message") {
+      return Some("bot_message".to_string());
+    }
+    if let Some(user) = message.get(USER).and_then(Value::as_str)
+      && !operators.iter().any(|operator| operator.as_ref() == user)
+    {
+      return None;
+    }
+    id("app_id").or_else(|| {
+      message.get("app_attribution").filter(|value| !value.is_null()).map(|_| "app".to_string())
+    })
   })
 }
 

@@ -46,7 +46,7 @@ pub async fn check(
           ts: answered,
           thread_ts: (root != answered).then_some(root),
         };
-        let mut others = sibling_threads(reader, &reference, asked, &top, true).await?;
+        let mut others = sibling_threads(reader, &reference, asked, &top, true, &operator).await?;
         others.remove(&root);
         messages.extend(top);
         for other in others {
@@ -63,7 +63,7 @@ pub async fn check(
       if let Some(asked) = asked {
         let reference = MessageRef { channel: channel.to_string(), ts: answered, thread_ts: None };
         // A top-level message's burst reads the same in a channel and in a direct message.
-        threads = sibling_threads(reader, &reference, asked, &top, false).await?;
+        threads = sibling_threads(reader, &reference, asked, &top, false, &operator).await?;
         threads.insert(answered);
       }
       let mut messages = top;
@@ -127,6 +127,7 @@ async fn sibling_threads(
   asked: &Value,
   top: &[Value],
   direct: bool,
+  operator: &str,
 ) -> Result<BTreeSet<SlackTs>> {
   let mut roots = BTreeSet::new();
   let Some(asker) = message::user(asked) else {
@@ -138,7 +139,7 @@ async fn sibling_threads(
       roots.insert(ts);
     }
   }
-  if let Some(burst) = burst_read::read(reader, reference, reference.ts, direct).await? {
+  if let Some(burst) = burst_read::read(reader, reference, reference.ts, direct, operator).await? {
     for (ts, message) in &burst.messages {
       if *ts < reference.ts && has_thread(message)? {
         roots.insert(*ts);

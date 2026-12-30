@@ -21,6 +21,7 @@ use serde_json::{Map, Value, json};
 
 use crate::platforms::slack::colleague::speaks_to_operator;
 use crate::platforms::slack::config::{NAME, SlackConfig};
+use crate::platforms::slack::listener_platform::operator_ids;
 use crate::platforms::slack::metadata::STORED_THREAD_TS;
 use crate::platforms::slack::slack_client::{
   MemberCheck, SlackClient, TEXT, THREAD_TS, USER, bot_marker, bot_name,
@@ -165,6 +166,7 @@ impl ThreadAdapter for SlackThreadAdapter {
               object_text(address, STORED_THREAD_TS),
             )
             .await?,
+          &operator_ids(&self.features)?,
         )?,
       };
       Ok(thread.iter().any(|message| is_own_keyed_post(identity, message, post_key)))
@@ -182,6 +184,7 @@ impl ThreadAdapter for SlackThreadAdapter {
       let channel = object_text(address, "channel_id");
       let thread = thread_messages_of(
         client.get_thread_replies(channel, object_text(address, STORED_THREAD_TS)).await?,
+        &operator_ids(&self.features)?,
       )?;
       for message in thread.iter().filter(|message| is_own_keyed_post(identity, message, post_key))
       {
@@ -235,6 +238,7 @@ impl ThreadAdapter for SlackThreadAdapter {
           object_text(origin, STORED_THREAD_TS),
         )
         .await?;
+      let operators = operator_ids(&self.features)?;
       messages
         .iter()
         .filter(|message| is_new_message_subtype(message.get("subtype").and_then(Value::as_str)))
@@ -257,7 +261,7 @@ impl ThreadAdapter for SlackThreadAdapter {
             text,
             created_at: None,
             metadata: message.get("metadata").cloned(),
-            bot_id: bot_marker(message),
+            bot_id: bot_marker(message, &operators),
           })
         })
         .collect()
@@ -461,7 +465,7 @@ fn object_text<'a>(object: &'a Value, field: &str) -> &'a str {
 }
 
 /// The thread messages of a `conversations.replies` listing, in the order Slack returns them.
-fn thread_messages_of(messages: Vec<Value>) -> Result<Vec<ThreadMessage>> {
+fn thread_messages_of(messages: Vec<Value>, operators: &[String]) -> Result<Vec<ThreadMessage>> {
   messages
     .into_iter()
     .map(|message| -> Result<ThreadMessage> {
@@ -476,7 +480,7 @@ fn thread_messages_of(messages: Vec<Value>) -> Result<Vec<ThreadMessage>> {
         text: message.get(TEXT).and_then(Value::as_str).unwrap_or_default().to_string(),
         created_at: None,
         metadata: message.get("metadata").cloned(),
-        bot_id: bot_marker(&message),
+        bot_id: bot_marker(&message, operators),
       })
     })
     .collect()

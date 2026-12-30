@@ -107,6 +107,7 @@ pub fn check_option_accounts(cfg: &CharlieBotConfig) -> Result<(), String> {
 mod tests {
   use charliebot_core::accounts::AntigravityAccount;
   use charliebot_core::test_support::synthetic_config;
+  use serde_yaml::Value;
 
   use super::*;
   use crate::shared::test_support::backend_option;
@@ -120,7 +121,7 @@ mod tests {
   fn option_with_account(id: &str, account: Option<&str>) -> BackendOption {
     let mut option = backend_option(id, options::TYPE_NAME, "gemini-3-pro", None);
     if let Some(account) = account {
-      option.type_fields.insert(serde_yaml::Value::String(ACCOUNT_KEY.to_string()), account.into());
+      option.type_fields.insert(Value::String(ACCOUNT_KEY.to_string()), account.into());
     }
     option
   }

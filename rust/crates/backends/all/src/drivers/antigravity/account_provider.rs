@@ -146,6 +146,7 @@ mod tests {
   use charliebot_core::test_support::synthetic_config;
   use charliebot_services::usage::WEEKLY_WINDOW_MINUTES;
   use serde_json::{Map, json};
+  use serde_yaml::Value;
 
   use super::*;
   use crate::drivers::antigravity::usage_quota::ModelReading;
@@ -187,7 +188,7 @@ mod tests {
   /// An option that runs on the `accounts.antigravity` login `account` names.
   fn option_on(id: &str, model: &str, account: &str) -> BackendOption {
     let mut option = option(id, model, Some(PoolBilling::Subscription));
-    option.type_fields.insert(serde_yaml::Value::String("account".into()), account.into());
+    option.type_fields.insert(Value::String("account".into()), account.into());
     option
   }
 

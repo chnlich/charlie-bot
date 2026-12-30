@@ -21,12 +21,12 @@ impl TriggerManager {
 
   /// The test builder with the held sessions turned on or off, at the given silence and reconnect
   /// limits.
-  fn with_held_session(mut self, enabled: bool, timing: held_session::HeldTiming) -> Self {
+  fn with_held_session(mut self, enabled: bool, timing: HeldTiming) -> Self {
     self.held = self.held_for_tests(enabled, timing);
     self
   }
 
-  fn held_for_tests(&self, enabled: bool, timing: held_session::HeldTiming) -> HeldSessions {
+  fn held_for_tests(&self, enabled: bool, timing: HeldTiming) -> HeldSessions {
     HeldSessions::new(
       enabled,
       held_ssh_argv(self.probe_programs.ssh.clone()),
@@ -49,10 +49,12 @@ use self::queueing_dispatch as install_dispatcher;
 use crate::held_session::tests::end_sleeper;
 use charliebot_tasks::test_support::{assert_validation, response_json, utf16le_json};
 use std::collections::HashMap;
+use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, Weak};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime};
 
 use axum::Router;
@@ -74,16 +76,23 @@ use charliebot_store::metadata::{
 use charliebot_store::trigger_files::{
   self, PendingTrigger, REMOTE_PID_KIND, SLURM_JOB_KIND, TriggerStatus, WatchTarget,
 };
-use charliebot_store::{CreateTask, RunKind, RunRecord, TaskCaller};
+use charliebot_store::{
+  ChatEvent, CreateTask, RunKind, RunRecord, StoreError, StoreResult, TaskCaller,
+};
 use charliebot_tasks::completion::CANCELLED_TRIGGERS_FIELD;
 use charliebot_tasks::completion::{
   ArchiveAuthority, CompletionEvidence, PendingTriggerCancel, PendingTriggerCancelOutcome,
   SequenceCloseOutcome,
 };
+use charliebot_tasks::dispatch::{DispatchExecutor, Dispatcher};
+use charliebot_tasks::master_trigger::TriggerMasterRequest;
+use charliebot_tasks::task_runtime::TaskRuntime;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
+use tempfile::TempDir;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep, timeout};
 use tower::ServiceExt;
 
@@ -101,8 +110,10 @@ use super::probe::{
 use super::target_labels::still_alive_label;
 use super::watch_targets::wait_groups;
 use super::{MAX_TRIGGER_DELAY_SECONDS, MAX_WATCH_WAIT_SECONDS, deadline_after, routes};
-use crate::end_record::{self, EndSource, RemoteTargetEnd, SLURM_TERMINAL_STATES};
-use crate::held_session::{self, HeldEnd, HeldSessions, HeldTarget, PRODUCTION_TIMING};
+use crate::end_record::{
+  self, EndSource, PidProbeRead, RemoteTargetEnd, SLURM_TERMINAL_STATES, SacctProbePrefix,
+};
+use crate::held_session::{HeldEnd, HeldSessions, HeldTarget, HeldTiming, PRODUCTION_TIMING};
 use crate::trigger_index::{TriggerFileIdentity, TriggerIndex};
 
 #[test]
@@ -138,19 +149,19 @@ fn sacct_availability_searches_once_per_program_for_the_process() {
   assert!(!program_available_on_path("synthetic-sacct-missing", Some(path_value)));
   let executable = home.path().join("synthetic-sacct");
   std::fs::write(&executable, "").unwrap();
-  std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+  std::fs::set_permissions(&executable, Permissions::from_mode(0o755)).unwrap();
   assert!(!program_available_on_path("synthetic-sacct-missing", Some(path_value)));
   assert_eq!(PROGRAM_SEARCHES.load(Ordering::Relaxed), before + 1);
   let other = tempfile::tempdir().unwrap();
   let other_executable = other.path().join("synthetic-sacct");
   std::fs::write(&other_executable, "").unwrap();
-  std::fs::set_permissions(&other_executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+  std::fs::set_permissions(&other_executable, Permissions::from_mode(0o755)).unwrap();
   assert!(program_available_on_path("synthetic-sacct", Some(other.path().as_os_str())));
   assert_eq!(PROGRAM_SEARCHES.load(Ordering::Relaxed), before + 2);
 }
 
 /// The feature context over an isolated home with no hooks registered.
-fn feature_context() -> (tempfile::TempDir, Arc<FeatureContext>) {
+fn feature_context() -> (TempDir, Arc<FeatureContext>) {
   let home = tempfile::tempdir().expect("temporary home");
   std::fs::write(
     home.path().join(CREDENTIALS_FILENAME),
@@ -163,15 +174,13 @@ fn feature_context() -> (tempfile::TempDir, Arc<FeatureContext>) {
 }
 
 /// The task objects over `features`, built as the server builds them.
-fn tasks_over(features: &Arc<FeatureContext>) -> Arc<charliebot_tasks::task_runtime::TaskRuntime> {
+fn tasks_over(features: &Arc<FeatureContext>) -> Arc<TaskRuntime> {
   charliebot_tasks::test_support::task_runtime_over(Arc::clone(features))
 }
 
 /// The dispatcher of the task objects built over `features`, with no executor: an admitted input
 /// queues and no run starts, so a fired trigger reads as delivered to the queue.
-fn queueing_dispatch(
-  features: &Arc<FeatureContext>,
-) -> Arc<charliebot_tasks::dispatch::Dispatcher> {
+fn queueing_dispatch(features: &Arc<FeatureContext>) -> Arc<Dispatcher> {
   let dispatch = Arc::clone(&tasks_over(features).dispatch);
   dispatch.set_executor(None);
   dispatch
@@ -184,7 +193,7 @@ fn manager_over(features: &Arc<FeatureContext>) -> Arc<TriggerManager> {
 
 /// The pending-trigger owner the task objects read through. The manager dispatches through those
 /// objects, so the server sets it after they are built; the test sets it the same way.
-struct LateCancel(std::sync::OnceLock<Arc<TriggerManager>>);
+struct LateCancel(OnceLock<Arc<TriggerManager>>);
 
 impl PendingTriggerCancel for LateCancel {
   fn cancel_pending<'a>(
@@ -473,8 +482,7 @@ fn exit_read_command_hands_the_remote_shell_the_same_path() {
     std::fs::write(&path, format!("{name}-status\n")).expect("write exit file");
     let command = end_record::exit_read_command(path.to_str().expect("UTF-8 path"))
       .expect("path has no NUL byte");
-    let output =
-      std::process::Command::new("sh").arg("-c").arg(&command).output().expect("sh runs");
+    let output = Command::new("sh").arg("-c").arg(&command).output().expect("sh runs");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(
       end_record::exit_read(&stdout).code.as_deref(),
@@ -489,7 +497,7 @@ fn exit_read_command_hands_the_remote_shell_the_same_path() {
 #[ignore = "integration"]
 fn open_pidfd_opens_a_live_process_and_reports_a_reaped_one_as_esrch() {
   assert!(open_pidfd(i64::from(std::process::id())).is_ok());
-  let mut child = std::process::Command::new("true").spawn().expect("true starts");
+  let mut child = Command::new("true").spawn().expect("true starts");
   let pid = i64::from(child.id());
   child.wait().expect("true exits");
   let error = open_pidfd(pid).expect_err("a reaped process has no pidfd");
@@ -663,11 +671,7 @@ async fn a_boot_walk_keeps_the_waiter_a_live_create_registered() {
 
 /// How many pending inputs of `session_id` a trigger delivered. Each delivery admits the trigger's
 /// id as the input id, which the admitted event keeps as its `id`.
-fn trigger_inputs(
-  dispatch: &charliebot_tasks::dispatch::Dispatcher,
-  session_id: &str,
-  trigger_id: &str,
-) -> usize {
+fn trigger_inputs(dispatch: &Dispatcher, session_id: &str, trigger_id: &str) -> usize {
   dispatch
     .pending_inputs(session_id)
     .expect("read the pending inputs")
@@ -702,9 +706,9 @@ async fn wait_for_wake(manager: &TriggerManager, session_id: &str, trigger_id: &
 /// ids are kept, so a test counts the launches of each input.
 struct RecordingLaunch {
   features: Arc<FeatureContext>,
-  dispatch: Weak<charliebot_tasks::dispatch::Dispatcher>,
+  dispatch: Weak<Dispatcher>,
   /// Serializes the launches, so each reads the pending inputs that the earlier launches left.
-  gate: tokio::sync::Mutex<()>,
+  gate: Mutex<()>,
   claims: StdMutex<Vec<String>>,
 }
 
@@ -714,22 +718,20 @@ impl RecordingLaunch {
   }
 }
 
-impl charliebot_tasks::dispatch::DispatchExecutor for RecordingLaunch {
+impl DispatchExecutor for RecordingLaunch {
   fn launch<'a>(
     &'a self,
     session_id: &'a str,
-    _pending_inputs: &'a [charliebot_store::ChatEvent],
+    _pending_inputs: &'a [ChatEvent],
     launch_run_id: Option<&'a str>,
-  ) -> BoxFuture<'a, charliebot_store::StoreResult<Option<String>>> {
+  ) -> BoxFuture<'a, StoreResult<Option<String>>> {
     Box::pin(async move {
       let _gate = self.gate.lock().await;
       let dispatch = self.dispatch.upgrade().expect("the dispatcher outlives its executor");
       let (run_id, batch) = match launch_run_id {
         Some(run_id) => {
           let run = self.features.store.read_run_sync(session_id, run_id)?.ok_or_else(|| {
-            charliebot_store::StoreError::new(format!(
-              "run {run_id} is not recorded for {session_id}"
-            ))
+            StoreError::new(format!("run {run_id} is not recorded for {session_id}"))
           })?;
           if run.pid.is_some() {
             return Ok(None);
@@ -761,7 +763,7 @@ impl charliebot_tasks::dispatch::DispatchExecutor for RecordingLaunch {
       };
       let pid = std::process::id();
       let pid_start = charliebot_core::proc_identity::read_pid_stat(pid)
-        .ok_or_else(|| charliebot_store::StoreError::new("this test process has no stat file"))?
+        .ok_or_else(|| StoreError::new("this test process has no stat file"))?
         .pid_start;
       self.features.store.record_launch(session_id, &run_id, pid, &pid_start).await?;
       self.claims.lock().expect("the claim record is not poisoned").extend(batch);
@@ -810,20 +812,18 @@ fn queued_run(session_id: &str, run_id: &str) -> RunRecord {
 
 /// A dispatcher over `features` that launches through a [`RecordingLaunch`], and the recorder it
 /// installs.
-fn recording_dispatch(
-  features: &Arc<FeatureContext>,
-) -> (Arc<charliebot_tasks::dispatch::Dispatcher>, Arc<RecordingLaunch>) {
+fn recording_dispatch(features: &Arc<FeatureContext>) -> (Arc<Dispatcher>, Arc<RecordingLaunch>) {
   record_launches(features, Arc::clone(&tasks_over(features).dispatch))
 }
 
 fn record_launches(
   features: &Arc<FeatureContext>,
-  dispatch: Arc<charliebot_tasks::dispatch::Dispatcher>,
-) -> (Arc<charliebot_tasks::dispatch::Dispatcher>, Arc<RecordingLaunch>) {
+  dispatch: Arc<Dispatcher>,
+) -> (Arc<Dispatcher>, Arc<RecordingLaunch>) {
   let recorder = Arc::new(RecordingLaunch {
     features: Arc::clone(features),
     dispatch: Arc::downgrade(&dispatch),
-    gate: tokio::sync::Mutex::new(()),
+    gate: Mutex::new(()),
     claims: StdMutex::new(Vec::new()),
   });
   dispatch.set_executor(Some(recorder.clone()));
@@ -960,17 +960,17 @@ struct FlakyLaunch {
   failures: usize,
 }
 
-impl charliebot_tasks::dispatch::DispatchExecutor for FlakyLaunch {
+impl DispatchExecutor for FlakyLaunch {
   fn launch<'a>(
     &'a self,
     _session_id: &'a str,
-    _pending_inputs: &'a [charliebot_store::ChatEvent],
+    _pending_inputs: &'a [ChatEvent],
     _launch_run_id: Option<&'a str>,
-  ) -> BoxFuture<'a, charliebot_store::StoreResult<Option<String>>> {
+  ) -> BoxFuture<'a, StoreResult<Option<String>>> {
     let call = self.calls.fetch_add(1, Ordering::SeqCst);
     Box::pin(async move {
       if call < self.failures {
-        return Err(charliebot_store::StoreError::new("synthetic launch failure"));
+        return Err(StoreError::new("synthetic launch failure"));
       }
       Ok(None)
     })
@@ -980,7 +980,7 @@ impl charliebot_tasks::dispatch::DispatchExecutor for FlakyLaunch {
 /// A due trigger armed over a launch that fails `failures` times, on the test clock.
 async fn flaky_wake(
   failures: usize,
-) -> (tempfile::TempDir, Arc<FeatureContext>, Arc<TriggerManager>, Arc<FlakyLaunch>) {
+) -> (TempDir, Arc<FeatureContext>, Arc<TriggerManager>, Arc<FlakyLaunch>) {
   let (home, features) = feature_context();
   add_task_node(&features, SESSION_ID).await;
   let launch = Arc::new(FlakyLaunch { calls: AtomicUsize::new(0), failures });
@@ -1088,7 +1088,7 @@ async fn an_unreadable_run_record_holds_back_only_its_own_session() -> anyhow::R
   Ok(())
 }
 
-fn copy_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
   std::fs::create_dir_all(to)?;
   for entry in std::fs::read_dir(from)? {
     let entry = entry?;
@@ -1463,7 +1463,7 @@ fn wait_for_command_name(pid: u32, name: &str) {
 async fn local_pid_that_has_ended_and_been_reaped_is_refused_before_it_is_saved() {
   let (_home, features) = feature_context();
   let manager = manager_over(&features);
-  let mut child = std::process::Command::new("true").spawn().expect("true starts");
+  let mut child = Command::new("true").spawn().expect("true starts");
   let pid = child.id();
   child.wait().expect("reap the child");
   let error = watch_local_pid(&manager, pid).await.expect_err("a reaped pid is refused");
@@ -1481,8 +1481,7 @@ async fn local_pid_that_has_ended_and_been_reaped_is_refused_before_it_is_saved(
 async fn local_pid_that_is_an_unreaped_zombie_is_refused_before_it_is_saved() {
   let (_home, features) = feature_context();
   let manager = manager_over(&features);
-  let mut child =
-    std::process::Command::new("sh").args(["-c", "exit 0"]).spawn().expect("sh starts");
+  let mut child = Command::new("sh").args(["-c", "exit 0"]).spawn().expect("sh starts");
   let pid = child.id();
   wait_for_zombie(pid);
   let error = watch_local_pid(&manager, pid).await.expect_err("a zombie pid is refused");
@@ -1500,12 +1499,12 @@ async fn local_pid_that_is_a_launcher_wrapper_is_refused_before_it_is_saved() {
   let manager = manager_over(&features);
   // Made a process-group leader, `setsid` forks its job and waits for it, so the pid keeps the
   // `setsid` command name.
-  let mut child = std::process::Command::new("setsid")
+  let mut child = Command::new("setsid")
     .args(["-w", "sh", "-c", "read -r release"])
     .process_group(0)
-    .stdin(std::process::Stdio::piped())
-    .stdout(std::process::Stdio::null())
-    .stderr(std::process::Stdio::null())
+    .stdin(Stdio::piped())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
     .spawn()
     .expect("setsid starts");
   let pid = child.id();
@@ -1530,13 +1529,12 @@ async fn live_local_pids_of_each_launch_shape_are_accepted() {
     ("nohup", vec!["sleep", "600"], "sleep"),
     ("bash", vec!["-c", "read -r release"], "bash"),
   ] {
-    let stdin =
-      if program == "bash" { std::process::Stdio::piped() } else { std::process::Stdio::null() };
-    let child = std::process::Command::new(program)
+    let stdin = if program == "bash" { Stdio::piped() } else { Stdio::null() };
+    let child = Command::new(program)
       .args(args)
       .stdin(stdin)
-      .stdout(std::process::Stdio::null())
-      .stderr(std::process::Stdio::null())
+      .stdout(Stdio::null())
+      .stderr(Stdio::null())
       .spawn()
       .expect("the launch starts");
     launches.push((child, settled_name));
@@ -1559,11 +1557,11 @@ async fn live_local_pids_of_each_launch_shape_are_accepted() {
 async fn live_sh_held_wrapper_pid_is_accepted() {
   let (_home, features) = feature_context();
   let manager = manager_over(&features);
-  let mut child = std::process::Command::new("sh")
+  let mut child = Command::new("sh")
     .args(["-c", "read -r release"])
-    .stdin(std::process::Stdio::piped())
-    .stdout(std::process::Stdio::null())
-    .stderr(std::process::Stdio::null())
+    .stdin(Stdio::piped())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
     .spawn()
     .expect("the held shell starts");
   let pid = child.id();
@@ -1581,8 +1579,7 @@ async fn live_sh_held_wrapper_pid_is_accepted() {
 /// Runs one probe command through the local shell, as the remote shell would, and returns its
 /// stdout.
 fn run_probe_shell(command: &str) -> String {
-  let output =
-    std::process::Command::new("sh").arg("-c").arg(command).output().expect("sh runs the probe");
+  let output = Command::new("sh").arg("-c").arg(command).output().expect("sh runs the probe");
   String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
@@ -1614,7 +1611,7 @@ fn remote_probe_and_readback_answer_alive_dead_and_zombie_dead() {
   );
   end_sleeper(sleeper);
 
-  let mut reaped = std::process::Command::new("true").spawn().expect("true starts");
+  let mut reaped = Command::new("true").spawn().expect("true starts");
   let gone = reaped.id();
   reaped.wait().expect("reap the child");
   assert_eq!(
@@ -1627,8 +1624,7 @@ fn remote_probe_and_readback_answer_alive_dead_and_zombie_dead() {
   );
 
   // `kill -0` succeeds for a zombie, so only the state check tells it from a live process.
-  let mut zombie =
-    std::process::Command::new("sh").args(["-c", "exit 0"]).spawn().expect("sh starts");
+  let mut zombie = Command::new("sh").args(["-c", "exit 0"]).spawn().expect("sh starts");
   let unreaped = zombie.id();
   wait_for_zombie(unreaped);
   assert_eq!(
@@ -1656,7 +1652,7 @@ fn remote_probe_and_readback_fail_closed_when_process_state_is_unavailable() {
     pid_start: None,
   };
   for command in [pid_probe_command(&target, None, None), pid_readback_command(pid, None)] {
-    let output = std::process::Command::new("/bin/sh")
+    let output = Command::new("/bin/sh")
       .arg("-c")
       .arg(command)
       .env("PATH", "")
@@ -1686,7 +1682,7 @@ async fn remote_finished_label_reads_the_exit_file_over_ssh() {
     pid_start: None,
   };
   let (finish, end) = manager
-    .remote_finish(&target, "synthetic-trigger", &dead_probe(), time::OffsetDateTime::now_utc())
+    .remote_finish(&target, "synthetic-trigger", &dead_probe(), OffsetDateTime::now_utc())
     .await;
   assert_eq!(finish.label, "synthetic-host:41: exit 7, log /synthetic/remote log");
   assert_eq!(end.end_at, None, "a static-output fake prints no date or mtime line");
@@ -1711,7 +1707,7 @@ async fn remote_finished_label_names_a_missing_exit_file() {
     pid_start: None,
   };
   let (finish, _) = manager
-    .remote_finish(&target, "synthetic-trigger", &dead_probe(), time::OffsetDateTime::now_utc())
+    .remote_finish(&target, "synthetic-trigger", &dead_probe(), OffsetDateTime::now_utc())
     .await;
   assert_eq!(finish.label, "synthetic-host:41: exit file missing");
 }
@@ -1730,7 +1726,7 @@ async fn remote_finished_label_without_exit_metadata_is_bare() {
     pid_start: None,
   };
   let (finish, end) = manager
-    .remote_finish(&target, "synthetic-trigger", &dead_probe(), time::OffsetDateTime::now_utc())
+    .remote_finish(&target, "synthetic-trigger", &dead_probe(), OffsetDateTime::now_utc())
     .await;
   assert_eq!(finish.label, "synthetic-host:41");
   assert_eq!(end.end_at, None, "a pid-only target without an end file records no end");
@@ -1741,7 +1737,7 @@ fn dead_probe() -> PidProbeOutcome {
   PidProbeOutcome {
     status: ProbeStatus::Dead,
     raw: String::new(),
-    read: end_record::PidProbeRead { now_ns: None, end_ns: None },
+    read: PidProbeRead { now_ns: None, end_ns: None },
     local_mid_ns: None,
   }
 }
@@ -1786,8 +1782,8 @@ fn held_pid(pid: i64) -> HeldTarget {
   HeldTarget::Pid { host: "synthetic-host".to_string(), pid }
 }
 
-fn spawn_sleeper() -> std::process::Child {
-  std::process::Command::new("sleep").arg("600").spawn().expect("spawn a live sleeper")
+fn spawn_sleeper() -> Child {
+  Command::new("sleep").arg("600").spawn().expect("spawn a live sleeper")
 }
 
 #[test]
@@ -1895,10 +1891,8 @@ async fn held_end_wakes_a_slurm_wait_before_its_interval_probe() {
 #[ignore = "integration"]
 async fn silent_held_session_is_killed_and_reconnects() {
   let (home, features) = feature_context();
-  let timing = held_session::HeldTiming {
-    silence: Duration::from_millis(300),
-    reconnect_pause: Duration::from_millis(50),
-  };
+  let timing =
+    HeldTiming { silence: Duration::from_millis(300), reconnect_pause: Duration::from_millis(50) };
   let manager = fake_probe_manager(
     Arc::clone(&features),
     home.path(),
@@ -2285,7 +2279,7 @@ fn a_held_reason_fires_only_a_job_that_still_waits() {
     states: HashMap::new(),
     reasons: HashMap::from([(1, "JobHeldUser".to_string())]),
     error: None,
-    prefix: end_record::SacctProbePrefix { now_ns: None, zone_seconds: None },
+    prefix: SacctProbePrefix { now_ns: None, zone_seconds: None },
     local_mid_ns: None,
   };
   assert_eq!(reading.held_reason(1, "PENDING"), Some("JobHeldUser"));
@@ -2557,7 +2551,7 @@ async fn fire_admits_one_durable_scheduled_input_before_stamping_fired() {
 
 /// Signs a run token for run `run_id` of session `session_id` with the synthetic access key.
 fn run_token(session_id: &str, run_id: &str) -> String {
-  let claims = charliebot_core::run_token::RunTokenClaims {
+  let claims = RunTokenClaims {
     session_id: session_id.to_string(),
     run_id: run_id.to_string(),
     agent: "synthetic".to_string(),
@@ -2627,8 +2621,7 @@ async fn master_wake_reuses_an_existing_stable_input() {
     )
     .await
     .expect("persist existing wake");
-  let mut request =
-    charliebot_tasks::master_trigger::TriggerMasterRequest::new(SESSION_ID, "summon prompt");
+  let mut request = TriggerMasterRequest::new(SESSION_ID, "summon prompt");
   request.input_id = Some("synthetic-existing-wake");
   request.from_session = Some(SESSION_ID);
   request.from_session_name = Some("Synthetic");
@@ -2763,7 +2756,7 @@ async fn cancelling_a_worker_cancels_its_pending_triggers_and_a_fire_resumes_not
   let (_home, features) = feature_context();
   add_task_node(&features, SESSION_ID).await;
   queueing_dispatch(&features);
-  let late = Arc::new(LateCancel(std::sync::OnceLock::new()));
+  let late = Arc::new(LateCancel(OnceLock::new()));
   let tasks =
     charliebot_tasks::test_support::task_runtime_with_triggers(Arc::clone(&features), late.clone());
   let manager = Arc::new(TriggerManager::new(Arc::clone(&features), Arc::clone(&tasks.dispatch)));
@@ -3767,7 +3760,7 @@ fn scripted_end_line() -> String {
   format!("{}.500000000", SCRIPTED_END_NS / 1_000_000_000)
 }
 
-fn sequence(entries: serde_json::Value) -> Value {
+fn sequence(entries: Value) -> Value {
   json!({ "sequence": entries })
 }
 

@@ -1,9 +1,12 @@
-use std::fs;
+use std::fs::{self, File, Permissions};
 use std::os::unix::fs::PermissionsExt;
 
-use charliebot_services::backend::{FinalStdoutOutcome, RemoteLaunch};
+use charliebot_services::backend::{FinalStdoutOutcome, RemoteLaunch, Translate};
 use charliebot_shell_harness::write_executable;
+use rusqlite::Connection;
 use serde_json::json;
+use tokio::runtime::Builder;
+use tokio::time::Instant;
 
 mod gated_final_stdout;
 mod midturn_stdin;
@@ -29,7 +32,7 @@ async fn raw_log_runner_writes_instructions_follows_events_and_records_exit() {
     resume_session_id: None,
     cgroup_session_id: None,
     remote_launch: None,
-    backend_kwargs: serde_json::Map::new(),
+    backend_kwargs: Map::new(),
     manager_turn: false,
   };
   // This test uses a tiny AgentBackend so the child is an explicit /bin/sh process.
@@ -80,7 +83,7 @@ async fn gated_child_waits_until_spawn_callback_finishes() {
       resume_session_id: None,
       cgroup_session_id: None,
       remote_launch: None,
-      backend_kwargs: serde_json::Map::new(),
+      backend_kwargs: Map::new(),
       manager_turn: false,
     },
   );
@@ -165,10 +168,10 @@ async fn gated_child_waits_for_a_command_that_is_not_executable_yet() {
   let root = tempfile::tempdir().unwrap();
   let target = root.path().join("claude");
   write_executable(&target, UPGRADED_CLI);
-  fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+  fs::set_permissions(&target, Permissions::from_mode(0o644)).unwrap();
 
   assert_gated_child_waits_for(root.path(), target.clone(), move || {
-    fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&target, Permissions::from_mode(0o755)).unwrap();
   })
   .await;
 }
@@ -197,7 +200,7 @@ async fn assert_gated_child_waits_for(
       resume_session_id: None,
       cgroup_session_id: None,
       remote_launch: None,
-      backend_kwargs: serde_json::Map::new(),
+      backend_kwargs: Map::new(),
       manager_turn: false,
     },
   );
@@ -265,7 +268,7 @@ async fn a_launch_dropped_in_its_spawn_callback_kills_the_gated_child() {
       resume_session_id: None,
       cgroup_session_id: None,
       remote_launch: None,
-      backend_kwargs: serde_json::Map::new(),
+      backend_kwargs: Map::new(),
       manager_turn: false,
     },
   );
@@ -321,11 +324,7 @@ fn a_launch_dropped_while_its_child_spawns_kills_the_gated_child() {
   use tokio::sync::oneshot;
 
   // One blocking thread, which the backend fills, so the launch's spawn waits in the pool's queue.
-  let runtime = tokio::runtime::Builder::new_current_thread()
-    .enable_all()
-    .max_blocking_threads(1)
-    .build()
-    .unwrap();
+  let runtime = Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
   runtime.block_on(async {
     let root = tempfile::tempdir().unwrap();
     let marker = root.path().join("backend-started");
@@ -348,7 +347,7 @@ fn a_launch_dropped_while_its_child_spawns_kills_the_gated_child() {
         resume_session_id: None,
         cgroup_session_id: None,
         remote_launch: None,
-        backend_kwargs: serde_json::Map::new(),
+        backend_kwargs: Map::new(),
         manager_turn: false,
       },
     );
@@ -390,15 +389,11 @@ fn a_launch_dropped_while_its_child_spawns_kills_the_gated_child() {
 /// stopped one keeps state `T`.
 async fn assert_gated_child_killed(child: &ProcessIdentity, marker: &Path) {
   let pid_start = child.pid_start.as_deref().expect("the gated child has a stat line");
-  let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+  let deadline = Instant::now() + Duration::from_secs(1);
   while let Some(stat) = identity::read_pid_stat(child.pid)
     .filter(|stat| stat.pid_start == pid_start && !stat.has_ended())
   {
-    assert!(
-      tokio::time::Instant::now() < deadline,
-      "the gated child is still in state {}",
-      stat.state
-    );
+    assert!(Instant::now() < deadline, "the gated child is still in state {}", stat.state);
     tokio::time::sleep(Duration::from_millis(10)).await;
   }
   assert!(!marker.exists(), "the agent command never ran");
@@ -425,7 +420,7 @@ async fn run_instructions_are_written_in_the_log_dir_without_touching_the_worktr
       resume_session_id: None,
       cgroup_session_id: None,
       remote_launch: None,
-      backend_kwargs: serde_json::Map::new(),
+      backend_kwargs: Map::new(),
       manager_turn: false,
     },
   );
@@ -463,7 +458,7 @@ async fn stderr_outcome_is_the_last_64_kilobytes() {
       resume_session_id: None,
       cgroup_session_id: None,
       remote_launch: None,
-      backend_kwargs: serde_json::Map::new(),
+      backend_kwargs: Map::new(),
       manager_turn: false,
     },
   );
@@ -498,7 +493,7 @@ async fn a_child_that_hangs_after_result_returns_process_diagnostics() {
       resume_session_id: None,
       cgroup_session_id: None,
       remote_launch: None,
-      backend_kwargs: serde_json::Map::new(),
+      backend_kwargs: Map::new(),
       manager_turn: false,
     },
   );
@@ -548,7 +543,7 @@ async fn capture_keeps_stdout_and_stderr_in_write_order() {
 #[ignore = "integration"]
 async fn fds_field_keeps_the_first_200_lines() {
   // This test process holds 250 descriptors, so `ls` lists more entries than the field keeps.
-  let held: Vec<fs::File> = (0..250).map(|_| fs::File::open("/dev/null").unwrap()).collect();
+  let held: Vec<File> = (0..250).map(|_| File::open("/dev/null").unwrap()).collect();
   let diagnostics = capture_process_diagnostics(std::process::id()).await;
   assert_eq!(diagnostics["fds"].as_str().unwrap().lines().count(), 200);
   drop(held);
@@ -602,7 +597,7 @@ async fn outcome_reports_a_session_cgroup_memory_kill_from_the_injected_base() {
       instructions_file: None,
       resume_session_id: None,
       remote_launch: None,
-      backend_kwargs: serde_json::Map::new(),
+      backend_kwargs: Map::new(),
       manager_turn: false,
     },
   );
@@ -620,9 +615,9 @@ async fn outcome_reports_a_session_cgroup_memory_kill_from_the_injected_base() {
 
 /// Waits until the runner holds the spawned child, failing after 30 s.
 async fn wait_for_active_child(runner: &AgentRunner) {
-  let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+  let deadline = Instant::now() + Duration::from_secs(30);
   while runner.active.lock().expect("active process lock poisoned").is_none() {
-    assert!(tokio::time::Instant::now() < deadline, "runner never acquired the child within 30 s");
+    assert!(Instant::now() < deadline, "runner never acquired the child within 30 s");
     tokio::time::sleep(Duration::from_millis(5)).await;
   }
 }
@@ -643,7 +638,7 @@ async fn terminate_signals_the_child_group_and_waits_for_exit() {
       resume_session_id: None,
       cgroup_session_id: None,
       remote_launch: None,
-      backend_kwargs: serde_json::Map::new(),
+      backend_kwargs: Map::new(),
       manager_turn: false,
     },
   ));
@@ -686,7 +681,7 @@ async fn refused_uploads_end_the_run_with_one_error_event_and_no_process() {
       resume_session_id: None,
       cgroup_session_id: None,
       remote_launch: None,
-      backend_kwargs: serde_json::Map::new(),
+      backend_kwargs: Map::new(),
       manager_turn: false,
     },
   );
@@ -737,7 +732,7 @@ async fn detach_stops_following_without_signalling_the_child() {
       resume_session_id: None,
       cgroup_session_id: None,
       remote_launch: None,
-      backend_kwargs: serde_json::Map::new(),
+      backend_kwargs: Map::new(),
       manager_turn: false,
     },
   ));
@@ -793,7 +788,7 @@ async fn final_stdout_run_emits_the_backend_events_before_its_guard_error() {
       resume_session_id: None,
       cgroup_session_id: None,
       remote_launch: None,
-      backend_kwargs: serde_json::Map::new(),
+      backend_kwargs: Map::new(),
       manager_turn: false,
     },
   );
@@ -841,7 +836,7 @@ async fn final_stdout_run_records_the_exit_code_its_backend_chose() {
       resume_session_id: None,
       cgroup_session_id: None,
       remote_launch: None,
-      backend_kwargs: serde_json::Map::new(),
+      backend_kwargs: Map::new(),
       manager_turn: false,
     },
   );
@@ -877,7 +872,7 @@ async fn final_stdout_capture_preserves_normal_and_signal_exit_codes() {
         resume_session_id: None,
         cgroup_session_id: None,
         remote_launch: None,
-        backend_kwargs: serde_json::Map::new(),
+        backend_kwargs: Map::new(),
         manager_turn: false,
       },
     );
@@ -910,7 +905,7 @@ async fn final_stdout_stop_preserves_the_signal_exit_code() {
       resume_session_id: None,
       cgroup_session_id: None,
       remote_launch: None,
-      backend_kwargs: serde_json::Map::new(),
+      backend_kwargs: Map::new(),
       manager_turn: false,
     },
   ));
@@ -994,7 +989,7 @@ async fn a_spawn_whose_path_resolves_another_gh_is_refused() {
       resume_session_id: None,
       cgroup_session_id: None,
       remote_launch: None,
-      backend_kwargs: serde_json::Map::new(),
+      backend_kwargs: Map::new(),
       manager_turn: false,
     },
   );
@@ -1042,7 +1037,7 @@ async fn a_backend_that_prepends_a_gh_directory_keeps_the_wrapper_first() {
       resume_session_id: None,
       cgroup_session_id: None,
       remote_launch: None,
-      backend_kwargs: serde_json::Map::new(),
+      backend_kwargs: Map::new(),
       manager_turn: false,
     },
   );
@@ -1086,7 +1081,7 @@ async fn a_spawn_whose_path_resolves_the_wrapper_starts() {
       resume_session_id: None,
       cgroup_session_id: None,
       remote_launch: None,
-      backend_kwargs: serde_json::Map::new(),
+      backend_kwargs: Map::new(),
       manager_turn: false,
     },
   );
@@ -1138,7 +1133,7 @@ async fn a_round_on_another_host_starts_through_the_improve_launcher() {
       instructions_file: None,
       resume_session_id: None,
       cgroup_session_id: None,
-      backend_kwargs: serde_json::Map::new(),
+      backend_kwargs: Map::new(),
       manager_turn: false,
     },
   );
@@ -1254,7 +1249,7 @@ impl AgentBackend for FinalStdoutShell {
   }
   fn prepare_transport(&mut self, log_dir: &Path) -> anyhow::Result<()> {
     let session_store = log_dir.join("test-sessions.db");
-    let connection = rusqlite::Connection::open(&session_store)?;
+    let connection = Connection::open(&session_store)?;
     connection.execute_batch(
       "CREATE TABLE sessions (
         id TEXT PRIMARY KEY,
@@ -1275,7 +1270,7 @@ impl AgentBackend for FinalStdoutShell {
   fn stdin_prompt(&self, _: &str) -> Option<String> {
     None
   }
-  fn translator(&self) -> Box<dyn charliebot_services::backend::Translate> {
+  fn translator(&self) -> Box<dyn Translate> {
     unreachable!("a final-stdout run reads no translator")
   }
   fn transport(&self) -> TransportKind {
@@ -1339,7 +1334,7 @@ impl AgentBackend for ShellBackend {
   fn stdin_prompt(&self, _: &str) -> Option<String> {
     None
   }
-  fn translator(&self) -> Box<dyn charliebot_services::backend::Translate> {
+  fn translator(&self) -> Box<dyn Translate> {
     Box::new(Identity)
   }
   fn transport(&self) -> TransportKind {
@@ -1377,7 +1372,7 @@ impl AgentBackend for StdinPromptShell {
   fn stdin_prompt(&self, prompt: &str) -> Option<String> {
     Some(prompt.to_string())
   }
-  fn translator(&self) -> Box<dyn charliebot_services::backend::Translate> {
+  fn translator(&self) -> Box<dyn Translate> {
     Box::new(Identity)
   }
   fn transport(&self) -> TransportKind {
@@ -1405,7 +1400,7 @@ async fn run_stdin_waiting_cli_past_a_runtime_stall(prompt: &str) -> (Option<i32
       resume_session_id: None,
       cgroup_session_id: None,
       remote_launch: None,
-      backend_kwargs: serde_json::Map::new(),
+      backend_kwargs: Map::new(),
       manager_turn: false,
     },
   );
@@ -1450,7 +1445,7 @@ async fn a_plain_prompt_larger_than_the_pipe_buffer_arrives_whole_past_a_runtime
 /// A translator that passes each raw event through.
 struct Identity;
 
-impl charliebot_services::backend::Translate for Identity {
+impl Translate for Identity {
   fn translate(&mut self, raw: Value) -> anyhow::Result<Vec<Value>> {
     Ok(vec![raw])
   }

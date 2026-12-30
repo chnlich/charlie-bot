@@ -120,6 +120,28 @@ async fn allowed_user_creates_session_and_persists_agent_message() {
   );
 }
 
+/// A message that an app posted in the operator's account carries no `bot_id`, and is not the operator's own words.
+#[tokio::test]
+async fn an_app_posted_mention_in_the_operators_account_lands_as_a_bots() {
+  let home = Home::new();
+  let api = FakeApi::start(&[]).await;
+  let mut event = mention();
+  event["app_id"] = json!("A_TEST");
+  event["app_attribution"] = json!({"type": "mcp"});
+
+  let session =
+    handle_app_mention(&event, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
+
+  let events = home.features.store.load_chat_events_sync(&session.unwrap()).unwrap();
+  let summon = events
+    .iter()
+    .map(ChatEvent::to_value)
+    .find(|event| event.get("slack").is_some())
+    .expect("the Slack mention is persisted");
+  assert_eq!(summon["slack"]["sender_role"], "bot");
+  assert_eq!(summon["slack"]["bot_id"], "A_TEST");
+}
+
 #[tokio::test]
 #[ignore = "integration"]
 async fn duplicate_mention_reuses_one_summon_and_ack() {
@@ -479,6 +501,8 @@ async fn read_thread_over_the_real_client_returns_every_message_with_its_author(
     json!({"type": "message", "user": "U_ALLOWED", "ts": "1700000000.000200", "text": "hi"}),
     json!({"type": "message", "subtype": "bot_message", "bot_id": "B_TEST", "ts": "1700000000.000300", "text": "bot"}),
     json!({"type": "message", "user": "U_OTHER", "ts": "1700000000.000400", "text": "lurker"}),
+    json!({"type": "message", "user": "U_ALLOWED", "ts": "1700000000.000500", "text": "sent by an app",
+      "app_id": "A_TEST", "app_attribution": {"type": "mcp"}}),
   ]);
   let adapter =
     SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client));
@@ -515,6 +539,15 @@ async fn read_thread_over_the_real_client_returns_every_message_with_its_author(
         created_at: None,
         metadata: None,
         bot_id: None,
+      },
+      ThreadMessage {
+        author_name: None,
+        id: "1700000000.000500".to_string(),
+        user: Some("U_ALLOWED".to_string()),
+        text: "sent by an app".to_string(),
+        created_at: None,
+        metadata: None,
+        bot_id: Some("A_TEST".to_string()),
       },
     ]
   );

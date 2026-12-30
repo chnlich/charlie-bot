@@ -19,10 +19,11 @@ use crate::platforms::slack::config::{NAME, SlackConfig};
 use crate::platforms::slack::listener_intake;
 use crate::platforms::slack::metadata::STORED_THREAD_TS;
 pub use crate::platforms::slack::slack_client::SlackClient;
-use crate::platforms::slack::slack_client::{CHANNEL, TEXT, THREAD_TS, USER};
+use crate::platforms::slack::slack_client::{CHANNEL, TEXT, THREAD_TS, USER, bot_marker};
 use crate::platforms::slack::thread_adapter::SlackThreadAdapter;
 pub use crate::platforms::slack::thread_adapter::summon_session_id;
 use crate::platforms::slack::thread_contract::SLACK;
+use charliebot_core::event_types::BOT_ID;
 
 const APP_MENTION_CHECK: &str = "app_mention handler";
 
@@ -102,14 +103,18 @@ async fn accept_app_mention(
   }
   let label = format!("Slack {}", client.conversation_label(channel_id).await);
   let origin = json!({"team_id": team_id, "channel_id": channel_id, (STORED_THREAD_TS): thread_ts});
-  let block = json!({
+  let mut block = json!({
     "channel_id": channel_id,
     (STORED_THREAD_TS): thread_ts,
     "mention_ts": mention_ts,
     (SENDER_USER_ID): user,
   });
+  let app = bot_marker(event);
+  if let Some(app) = &app {
+    block[BOT_ID] = json!(app);
+  }
   let content = thread_entry::summon_content(&SLACK, event.get(TEXT).and_then(Value::as_str));
-  let role = SenderRole::of(false, is_operator);
+  let role = SenderRole::of(app.is_some(), is_operator);
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(&handles.features), Arc::clone(client)));
   let sender = adapter

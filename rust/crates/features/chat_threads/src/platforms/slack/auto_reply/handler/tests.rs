@@ -233,6 +233,30 @@ impl Slack {
       .collect()
   }
 
+  /// The send tool: the message posts as `post` stores it, with the fields Slack puts on an app's post.
+  fn mcp_send(&self, body: &str) -> Value {
+    let call: Value = serde_json::from_str(body).expect("the call is JSON");
+    let arguments = &call["params"]["arguments"];
+    let post = json!({"channel": arguments["channel_id"], "text": arguments["message"], "thread_ts": arguments["thread_ts"]});
+    let answer = self.post(&post.to_string());
+    if let Some(sent) = self.posted.lock().expect("the post log is not poisoned").last_mut() {
+      sent["app_id"] = json!("A_TEST_APP");
+    }
+    if let Some(sent) =
+      self.world().messages.iter_mut().rfind(|message| message["ts"] == answer["ts"])
+    {
+      sent["app_id"] = json!("A_TEST_APP");
+    }
+    let result = if answer["ok"] == true {
+      let context =
+        json!({"message_context": {"message_ts": answer["ts"], "channel_id": answer["channel"]}});
+      json!({"content": [{"type": "text", "text": context.to_string()}]})
+    } else {
+      json!({"isError": true, "content": [{"type": "text", "text": answer["error"]}]})
+    };
+    json!({"jsonrpc": "2.0", "id": call["id"], "result": result})
+  }
+
   fn post(&self, body: &str) -> Value {
     let post: Value = serde_json::from_str(body).expect("the post body is JSON");
     let channel = post["channel"].as_str().expect("the post names its channel").to_string();
@@ -267,6 +291,9 @@ async fn handle(
   let method = uri.path().trim_start_matches("/api/").to_string();
   if method == "chat.postMessage" {
     return Json(slack.post(&body)).into_response();
+  }
+  if method == "mcp" {
+    return Json(slack.mcp_send(&body)).into_response();
   }
   slack.world().requests.lock().expect("the log").push(method.clone());
   slack.inject_once_registered();
@@ -413,7 +440,10 @@ impl Harness {
       .expect("the scripted backend registers");
     hooks.config_section(config::section()).expect("the slack section registers");
     hooks
-      .draft_platform(config::NAME, draft::platform_factory_over(base.clone()))
+      .draft_platform(
+        config::NAME,
+        draft::platform_factory_over(base.clone(), format!("{base}mcp")),
+      )
       .expect("the draft platform registers");
     hooks.set_api_base_override(config::NAME, base).expect("the API base registers");
     hooks.handler_sessions(bound_sessions).expect("the binding reader registers");

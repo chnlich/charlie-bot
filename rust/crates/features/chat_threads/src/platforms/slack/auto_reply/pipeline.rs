@@ -723,24 +723,23 @@ fn place_of(channel: &Value) -> &'static str {
 }
 
 /// The messages of the burst's conversation as the first items of its material. The operator's own posts are labelled
-/// `operator`, so the models read them as the operator's words. An AI reply in the operator's name is not the
-/// operator's word, and keeps the sender's id.
+/// `operator`, so the models read them as the operator's words. An AI reply or an app's post in the operator's name is
+/// not the operator's word, and keeps the sender's id.
 fn conversation(burst: &Burst, operator: &str) -> Result<Material> {
   let mut material = Material::default();
   for (time, conversation_message) in &burst.context {
     let text = message::text(conversation_message)?;
     let ai_reply = fixed_text::is_ai_reply(text);
-    let speaker = if message::user(conversation_message) == Some(operator) && !ai_reply {
-      "operator"
-    } else {
-      message::speaker(conversation_message)?
-    };
+    let by_operator = message::user(conversation_message) == Some(operator);
+    let not_typed = ai_reply || (by_operator && message::is_bot(conversation_message));
+    let speaker =
+      if by_operator && !not_typed { "operator" } else { message::speaker(conversation_message)? };
     material.admit(Item {
       kind: SourceKind::Conversation,
       text: format!("{speaker}: {text}"),
       link: None,
       time: *time,
-      context_only: ai_reply,
+      context_only: not_typed,
       host: None,
     });
   }

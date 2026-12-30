@@ -23,7 +23,7 @@ use crate::platforms::slack::colleague::speaks_to_operator;
 use crate::platforms::slack::config::{NAME, SlackConfig};
 use crate::platforms::slack::metadata::STORED_THREAD_TS;
 use crate::platforms::slack::slack_client::{
-  MemberCheck, SlackClient, TEXT, THREAD_TS, USER, bot_name,
+  MemberCheck, SlackClient, TEXT, THREAD_TS, USER, bot_marker, bot_name,
 };
 use crate::platforms::slack::thread_contract::SLACK;
 
@@ -257,7 +257,7 @@ impl ThreadAdapter for SlackThreadAdapter {
             text,
             created_at: None,
             metadata: message.get("metadata").cloned(),
-            bot_id: message.get(BOT_ID).and_then(Value::as_str).map(str::to_string),
+            bot_id: bot_marker(message),
           })
         })
         .collect()
@@ -476,7 +476,7 @@ fn thread_messages_of(messages: Vec<Value>) -> Result<Vec<ThreadMessage>> {
         text: message.get(TEXT).and_then(Value::as_str).unwrap_or_default().to_string(),
         created_at: None,
         metadata: message.get("metadata").cloned(),
-        bot_id: message.get(BOT_ID).and_then(Value::as_str).map(str::to_string),
+        bot_id: bot_marker(&message),
       })
     })
     .collect()

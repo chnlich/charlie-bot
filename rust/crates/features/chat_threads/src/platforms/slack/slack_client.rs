@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail};
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_compat::mimetypes_table::{APPLICATION_JSON, APPLICATION_OCTET_STREAM};
 use charliebot_core::credentials::{BOT_TOKEN_FIELD, CredentialValue, Unreadable};
+use charliebot_core::event_types::BOT_ID;
 use charliebot_core::headers::FORM_URLENCODED;
 use charliebot_core::text_repr;
 use charliebot_services::FeatureContext;
@@ -619,6 +620,15 @@ pub(crate) enum MemberCheck {
   Member,
   NotMember,
   MissingMpimScope,
+}
+
+/// The id that marks a message no person typed: its `bot_id`, or, for a message that an app posted in a person's
+/// account (it carries no `bot_id`), the app's id. None for a message a person typed.
+pub(crate) fn bot_marker(message: &Value) -> Option<String> {
+  let id = |field: &str| message.get(field).and_then(Value::as_str).map(str::to_string);
+  id(BOT_ID).or_else(|| id("app_id")).or_else(|| {
+    message.get("app_attribution").filter(|value| !value.is_null()).map(|_| "app".to_string())
+  })
 }
 
 /// The name that a bot's message carries in its payload: `bot_profile.name`, else `username`. None when the payload

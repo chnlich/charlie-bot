@@ -426,20 +426,43 @@ async fn a_clock_only_trigger_holds_no_wake_on_a_marked_line() {
   }
 }
 
-#[tokio::test]
-async fn a_watched_trigger_and_an_unmarked_clock_only_trigger_hold_the_wake() {
-  for direct in PATHS {
-    for depth in 0..=2 {
-      let (home, root, owner) = marked_line(depth).await;
-      add_watched_trigger(&home, &owner).await;
-      assert_eq!(answer_on(&home, &web_turn(&root), direct).await, CheckResult::Pass);
-
-      let (home, root, owner) = marked_line(depth).await;
-      mark(&home, &root, false).await;
-      add_clock_trigger(&home, &owner, 3600).await;
-      assert_eq!(answer_on(&home, &web_turn(&root), direct).await, CheckResult::Pass);
-    }
+async fn a_watched_trigger_holds_the_wake(direct: bool) {
+  for depth in 0..=2 {
+    let (home, root, owner) = marked_line(depth).await;
+    add_watched_trigger(&home, &owner).await;
+    let answer = answer_on(&home, &web_turn(&root), direct).await;
+    assert_eq!(answer, CheckResult::Pass, "depth {depth}");
   }
+}
+
+async fn an_unmarked_clock_only_trigger_holds_the_wake(direct: bool) {
+  for depth in 0..=2 {
+    let (home, root, owner) = marked_line(depth).await;
+    mark(&home, &root, false).await;
+    add_clock_trigger(&home, &owner, 3600).await;
+    let answer = answer_on(&home, &web_turn(&root), direct).await;
+    assert_eq!(answer, CheckResult::Pass, "depth {depth}");
+  }
+}
+
+#[tokio::test]
+async fn a_watched_trigger_holds_the_wake_on_the_direct_path() {
+  a_watched_trigger_holds_the_wake(true).await;
+}
+
+#[tokio::test]
+async fn a_watched_trigger_holds_the_wake_on_the_legacy_path() {
+  a_watched_trigger_holds_the_wake(false).await;
+}
+
+#[tokio::test]
+async fn an_unmarked_clock_only_trigger_holds_the_wake_on_the_direct_path() {
+  an_unmarked_clock_only_trigger_holds_the_wake(true).await;
+}
+
+#[tokio::test]
+async fn an_unmarked_clock_only_trigger_holds_the_wake_on_the_legacy_path() {
+  an_unmarked_clock_only_trigger_holds_the_wake(false).await;
 }
 
 #[tokio::test]

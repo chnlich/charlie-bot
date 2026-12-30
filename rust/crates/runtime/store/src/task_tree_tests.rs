@@ -3809,10 +3809,21 @@ async fn the_parallel_state_walk_gives_the_serial_index_verdicts() {
   let home = tempfile::tempdir().unwrap();
   let store = make_store(home.path());
   let root = create_node(&store, "walk-root", None, TaskProfile::Manager).await;
+  // The walk reads only what is on disk, so the children are copies of one created node's metadata and log: a
+  // `create_task` for each of them costs most of this test's time.
+  let template = create_node(&store, "walk-child", Some(&root.id), TaskProfile::Worker).await;
+  let template_log = fs::read(store.chat_events_path(&template.id)).unwrap();
+  let slots = slots();
   for index in 0..parallel_walk::MIN_ITEMS + 6 {
-    let node =
-      create_node(&store, &format!("walk-child-{index:02}"), Some(&root.id), TaskProfile::Worker)
-        .await;
+    let mut node = template.clone();
+    if index > 0 {
+      node.id = format!("walk-child-{index:02}");
+      node.name = node.id.clone();
+      let log = store.chat_events_path(&node.id);
+      fs::create_dir_all(log.parent().unwrap()).unwrap();
+      fs::write(store.metadata_path(&node.id), node.to_json_string(&slots, true)).unwrap();
+      fs::write(log, &template_log).unwrap();
+    }
     if index < 10 {
       append(&store, &node.id, json!({"type": "task_closed", "outcome": "completed"})).await;
     } else if index < 15 {

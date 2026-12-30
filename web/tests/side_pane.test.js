@@ -10,8 +10,17 @@ const {readStatic} = require('./lib/static_sources');
 function loadPane() {
   const context = vm.createContext({
     URL,
-    window: {location: new URL('http://pane.test/?session=open')},
-    document: {addEventListener() {}, getElementById: () => ({addEventListener() {}})},
+    window: {
+      location: new URL('http://pane.test/?session=open'),
+      addEventListener() {},
+      matchMedia: () => ({matches: true, addEventListener() {}}),
+    },
+    MutationObserver: class { observe() {} },
+    document: {
+      addEventListener() {},
+      documentElement: {classList: {toggle() {}}},
+      getElementById: () => ({addEventListener() {}}),
+    },
   });
   for (const name of ['artifact-link.js', 'utils.js', 'side-pane-open.js', 'side-pane.js']) vm.runInContext(readStatic(name), context);
   return context.SidePane;

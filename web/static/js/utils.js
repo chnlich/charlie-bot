@@ -194,8 +194,9 @@ const pageScriptProgress = new Map();
 // script: the version mismatch is diagnosed, the page offers its update notice, and the feature waits for the user's
 // update. A file on another origin names no version the page can check, so it has no response here. A current
 // response gives its body. An error with scriptRefused says the server answered and this page may not run its answer;
-// any other error is a server that did not serve the file.
-function checkPageScriptRelease(path, response) {
+// any other error is a server that did not serve the file. A `quiet` load, one the reader did not ask for, refuses
+// with no diagnosis and no notice.
+function checkPageScriptRelease(path, response, quiet) {
   if (!response) return null;
   if (!response.ok) {
     const failure = new Error('the page script did not load: ' + path);
@@ -204,14 +205,16 @@ function checkPageScriptRelease(path, response) {
   }
   const peerVersion = response.headers.get('X-Asset-Version');
   if (peerVersion === STATIC_ASSET_VERSION) return response.blob();
-  const detail = {
-    cause: 'feature_version',
-    page_version: STATIC_ASSET_VERSION,
-    peer_version: peerVersion,
-    script_path: new URL(path, location.href).pathname,
-  };
-  document.dispatchEvent(new CustomEvent('charliebot:version-mismatch', {detail}));
-  showReleaseNotice('feature', detail);
+  if (!quiet) {
+    const detail = {
+      cause: 'feature_version',
+      page_version: STATIC_ASSET_VERSION,
+      peer_version: peerVersion,
+      script_path: new URL(path, location.href).pathname,
+    };
+    document.dispatchEvent(new CustomEvent('charliebot:version-mismatch', {detail}));
+    showReleaseNotice('feature', detail);
+  }
   const refusal = new Error('the page runs another release; the script waits for its update: ' + path);
   refusal.scriptRefused = true;
   throw refusal;
@@ -221,7 +224,7 @@ function checkPageScriptRelease(path, response) {
 // files are still checked and run one at a time, in order. `after` holds the first run, not the downloads: a caller
 // passes the stylesheet that must apply before its script draws. A load nobody waits for passes
 // `downloadTogether: false`: one file at a time leaves the rest of the link to the requests the reader does wait for.
-function loadPageScripts(key, paths, {after, downloadTogether = true} = {}) {
+function loadPageScripts(key, paths, {after, downloadTogether = true, quiet = false} = {}) {
   if (!pageScriptLoads.has(key)) {
     const start = pageScriptProgress.get(key) || 0;
     const rest = paths.slice(start);
@@ -234,7 +237,7 @@ function loadPageScripts(key, paths, {after, downloadTogether = true} = {}) {
     };
     const started = downloadTogether ? rest.map(download) : [];
     const loadOne = (path, index) => (started[index] || download(path))
-      .then((response) => checkPageScriptRelease(path, response))
+      .then((response) => checkPageScriptRelease(path, response, quiet))
       .then((blob) => new Promise((resolve, reject) => {
         const script = document.createElement('script');
         // A second request could reach a different release. Run the very response whose version we checked.

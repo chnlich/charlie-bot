@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_core::git::{
-  ancestry_args, common_dir_args, head_branch_or_error_args, heads_ref, ref_exists_args,
-  resolve_args, worktree_add_existing_branch_args,
+  ancestry_args, common_dir_args, head_branch_or_error_args, heads_ref, object_id_args,
+  ref_exists_args, resolve_args, short_id_args, worktree_add_existing_branch_args,
 };
 use charliebot_core::repo_worktree_lock;
 use charliebot_core::{home::MEMORY_ENTRIES_DIR_NAME, paths, str_methods, text_repr};
@@ -191,7 +191,7 @@ fn base_branch(memory_dir: &Path) -> ProposalResult<String> {
 fn ensure_branch(memory_dir: &Path, base: &str) -> ProposalResult<()> {
   let result = run_git(memory_dir, &ref_exists_args(&heads_ref(PROPOSAL_BRANCH)))?;
   if !result.success {
-    let base_sha = git(memory_dir, &["rev-parse", base])?;
+    let base_sha = git(memory_dir, &object_id_args(&[base]))?;
     git(memory_dir, &["branch", PROPOSAL_BRANCH, base_sha.trim()])?;
   }
   Ok(())
@@ -298,7 +298,7 @@ fn status(memory_dir: &Path) -> ProposalResult<Vec<(String, String)>> {
       memory_dir.display()
     )));
   }
-  let head = git(memory_dir, &["rev-parse", PROPOSAL_BRANCH])?;
+  let head = git(memory_dir, &object_id_args(&[PROPOSAL_BRANCH]))?;
   let head = head.trim().to_string();
   let ahead = ahead_count(memory_dir, &base)?;
   let opened = if ahead > 0 {
@@ -569,7 +569,7 @@ pub(super) fn commit(
       committing.stderr.trim()
     )));
   }
-  let sha = git(&worktree, &["rev-parse", "HEAD"])?;
+  let sha = git(&worktree, &object_id_args(&["HEAD"]))?;
   Ok(Committed { sha: sha.trim().to_string(), warnings, body_lines })
 }
 
@@ -604,7 +604,7 @@ fn land(memory_dir: &Path, sha: &str) -> ProposalResult<Vec<(String, String)>> {
     )));
   }
   lint_tree(memory_dir, commit_sha)?;
-  let old_base = git(memory_dir, &["rev-parse", &base])?;
+  let old_base = git(memory_dir, &object_id_args(&[&base]))?;
   let old_base = old_base.trim().to_string();
   git(memory_dir, &["merge", "--ff-only", commit_sha])?;
   let range = format!("{old_base}..{commit_sha}");
@@ -613,9 +613,9 @@ fn land(memory_dir: &Path, sha: &str) -> ProposalResult<Vec<(String, String)>> {
   let remaining_range = format!("{commit_sha}..{PROPOSAL_BRANCH}");
   let remaining = git(memory_dir, &["rev-list", "--count", &remaining_range])?;
   let remaining = remaining.trim().to_string();
-  let old_base_short = git(memory_dir, &["rev-parse", "--short", &old_base])?;
+  let old_base_short = git(memory_dir, &short_id_args(&old_base))?;
   let old_base_short = old_base_short.trim();
-  let commit_short = git(memory_dir, &["rev-parse", "--short", commit_sha])?;
+  let commit_short = git(memory_dir, &short_id_args(commit_sha))?;
   let commit_short = commit_short.trim();
   Ok(vec![
     ("landed".to_string(), format!("{old_base_short}..{commit_short}")),

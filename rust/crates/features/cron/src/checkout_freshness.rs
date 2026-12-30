@@ -8,7 +8,7 @@ use std::process::Output;
 use std::time::Duration;
 
 use charliebot_core::git::{
-  GIT_DIR_NAME, REMOTE_NAME, program_command_in, remote_ref, resolve_args,
+  GIT_DIR_NAME, REMOTE_NAME, object_id_args, program_command_in, remote_ref, resolve_args,
 };
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_tasks::fetch_retry::{FETCH_RETRY_PAUSE, retry_contended_fetch};
@@ -62,7 +62,7 @@ pub(crate) fn stale_reason(
   retry_contended_fetch(pause, || git_output(&root, &["fetch", "--quiet", REMOTE_NAME]))
     .and_then(stdout_of)
     .map_err(|error| format!("fetch origin of {}: {error}", root.display()))?;
-  let head = git(&root, &["rev-parse", "HEAD"])?;
+  let head = git(&root, &object_id_args(&["HEAD"]))?;
   let mut references = Vec::new();
   for branch in DEFAULT_BRANCHES {
     let tracked = remote_ref(branch);

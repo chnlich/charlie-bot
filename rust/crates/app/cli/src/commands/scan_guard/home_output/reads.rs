@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use charliebot_core::git::{GIT_PROGRAM, merge_base_args};
+use charliebot_core::git::{GIT_PROGRAM, merge_base_args, object_id_args};
 use charliebot_core::ssh::SSH_PROGRAM;
 use regex::Regex;
 
@@ -425,7 +425,6 @@ fn is_read_only_git(argv: &[String]) -> bool {
     "show",
     "status",
     "diff",
-    "rev-parse",
     "rev-list",
     "cat-file",
     "ls-files",
@@ -436,10 +435,12 @@ fn is_read_only_git(argv: &[String]) -> bool {
     "for-each-ref",
   ];
   let merge_base = merge_base_args("", "")[0];
-  subcommand.is_some_and(|subcommand| READS.contains(&subcommand) || subcommand == merge_base)
-    && !words.any(|word| {
-      ["--out", "--op", "--ext", "--textc", "-O"].iter().any(|option| word.starts_with(option))
-    })
+  let rev_parse = object_id_args(&[])[0];
+  subcommand.is_some_and(|subcommand| {
+    READS.contains(&subcommand) || subcommand == merge_base || subcommand == rev_parse
+  }) && !words.any(|word| {
+    ["--out", "--op", "--ext", "--textc", "-O"].iter().any(|option| word.starts_with(option))
+  })
 }
 
 /// Whether the words call a reader without an option that writes a file or runs a program.

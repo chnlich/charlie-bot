@@ -18,7 +18,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use charliebot_core::git::{heads_ref, strip_remote_ref};
+use charliebot_core::git::{head_abbrev_args, heads_ref, object_id_args, strip_remote_ref};
 
 use crate::git;
 
@@ -94,11 +94,11 @@ pub(crate) async fn no_commit_reason(
   let no_commit = format!(
     "the work run made no commit on {branch}: its tip {tip} is not a commit the run made, so the branch adds no commit"
   );
-  let head = read(worktree, &["rev-parse", "HEAD"]).await?;
+  let head = read(worktree, &object_id_args(&["HEAD"])).await?;
   if head == tip {
     return Ok(no_commit);
   }
-  let head_branch = read(worktree, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
+  let head_branch = read(worktree, &head_abbrev_args()).await?;
   let on = if head_branch == "HEAD" {
     "a detached HEAD".to_string()
   } else {

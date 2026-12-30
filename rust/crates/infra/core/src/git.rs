@@ -430,7 +430,7 @@ async fn output_of(
 
 /// The short HEAD sha.
 pub fn head_sha(repo_root: &Path, timeout: Duration) -> Option<String> {
-  run(repo_root, &["rev-parse", "--short", "HEAD"], timeout)
+  run(repo_root, &short_id_args("HEAD"), timeout)
 }
 
 /// Whether git accepts `reference` as a ref name, by `git check-ref-format <reference>`. The name is checked without a
@@ -531,6 +531,28 @@ pub const VERIFY_OPTION: &str = "--verify";
 /// nothing.
 pub fn resolve_args(name: &str) -> [&str; 4] {
   ["rev-parse", VERIFY_OPTION, "--quiet", name]
+}
+
+/// The arguments that print the object id of each of `revisions`, one per line: `git rev-parse
+/// <revision>...`. A revision that names nothing exits nonzero with the reason on stderr.
+pub fn object_id_args<'a>(revisions: &[&'a str]) -> Vec<&'a str> {
+  [&["rev-parse"], revisions].concat()
+}
+
+/// The arguments that print the short object id of `revision`: `git rev-parse --short <revision>`.
+pub fn short_id_args(revision: &str) -> [&str; 3] {
+  ["rev-parse", "--short", revision]
+}
+
+/// The query for the short name of the branch `HEAD` is on, as `git rev-parse --abbrev-ref HEAD`.
+/// Unlike `head_branch_args`, a detached `HEAD` exits 0 and prints `HEAD`.
+pub fn head_abbrev_args() -> [&'static str; 3] {
+  ["rev-parse", "--abbrev-ref", "HEAD"]
+}
+
+/// The query that prints `true` or `false`: whether the repository's history is cut.
+pub fn shallow_repository_args() -> [&'static str; 2] {
+  ["rev-parse", "--is-shallow-repository"]
 }
 
 /// The arguments that add a worktree at `path` on a new branch `branch` started at `start`:

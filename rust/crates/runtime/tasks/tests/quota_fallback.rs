@@ -13,14 +13,17 @@ use charliebot_services::account_usage::{
   AccountProvider, AccountUsageReading, ProviderAccount, option_bucket,
 };
 use charliebot_services::backend::Env;
+use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::LAUNCH_TEXT_FILENAME;
 use charliebot_store::run_records::{self, RunRecord};
-use charliebot_store::{CreateTask, TaskCaller, control_events};
+use charliebot_store::{CreateTask, StoreResult, TaskCaller, control_events};
 use charliebot_tasks::test_support::recovery_support::{
   BACKEND_TYPE, Stack, script_option, settle_until,
 };
 use serde_json::{Map, Value, json};
+use tempfile::TempDir;
+use uuid::Uuid;
 
 /// The default manager pool: `backends.calls.new_session` names it.
 const DEFAULT: &str = "default-model";
@@ -53,14 +56,11 @@ fn policy_refusal() -> String {
   format!("cat <<'CB_EVENTS'\n{event}\nCB_EVENTS\nexit 1\n")
 }
 
-fn options_with(
-  default_script: &str,
-  own_script: &str,
-) -> Vec<charliebot_core::config::BackendOption> {
+fn options_with(default_script: &str, own_script: &str) -> Vec<BackendOption> {
   vec![script_option(DEFAULT, default_script), script_option(OWN, own_script)]
 }
 
-fn options(own_script: &str) -> Vec<charliebot_core::config::BackendOption> {
+fn options(own_script: &str) -> Vec<BackendOption> {
   options_with(&answer("default answered"), own_script)
 }
 
@@ -95,7 +95,7 @@ async fn manager(stack: &Stack, backend: &str) -> anyhow::Result<SessionMetadata
       .store()
       .create_task(
         CreateTask {
-          request_id: format!("quota-manager-{}", uuid::Uuid::new_v4()),
+          request_id: format!("quota-manager-{}", Uuid::new_v4()),
           task_parent_id: None,
           profile: TaskProfile::Manager,
           task: None,
@@ -148,7 +148,7 @@ async fn settle(stack: &Stack, session_id: &str, count: usize) -> anyhow::Result
     let done = runs
       .iter()
       .map(|run| run_records::terminal_outcome(&events, &run.id))
-      .collect::<charliebot_store::StoreResult<Vec<_>>>()?
+      .collect::<StoreResult<Vec<_>>>()?
       .into_iter()
       .all(|outcome| outcome.is_some());
     if done && runs.len() >= count {
@@ -514,9 +514,7 @@ impl AccountProvider for Login {
 
 /// The login provider and the owner DM sender, which appends each message to `messages` in the home and fails while
 /// the home holds `send-fails`.
-fn login_alerts(
-  hooks: &mut charliebot_services::RuntimeHooks,
-) -> Result<(), charliebot_services::HookError> {
+fn login_alerts(hooks: &mut RuntimeHooks) -> Result<(), HookError> {
   hooks.account_provider(BACKEND_TYPE, Arc::new(Login))?;
   hooks.owner_dm(|features, text| {
     Box::pin(async move {
@@ -530,7 +528,7 @@ fn login_alerts(
 }
 
 /// The stack of the alert stories. A run on `OWN` fails to authenticate while the home holds `refused`.
-async fn alert_stack(home: Arc<tempfile::TempDir>) -> anyhow::Result<Stack> {
+async fn alert_stack(home: Arc<TempDir>) -> anyhow::Result<Stack> {
   let refusal =
     json!({"type":"result","subtype":"error","is_error":true,"result":"Failed to authenticate"});
   let own = format!(

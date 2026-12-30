@@ -126,12 +126,14 @@ pub(super) fn with_verdict_runs(
 
 #[cfg(test)]
 mod tests {
-  use std::collections::HashMap;
+  use std::collections::{BTreeMap, HashMap};
   use std::path::Path;
+  use std::time::Duration;
 
   use super::*;
+  use crate::land::ci_gate::{PagedRead, RunsRead, WorkflowJobs};
   use crate::land::failure_key::JobFailures;
-  use crate::land::shared::ResolvedPrText;
+  use crate::land::shared::{CommitText, PrMerge, ResolvedPrText};
 
   const CHECK: &str = "rust-test";
 
@@ -163,19 +165,11 @@ mod tests {
   struct Runs(HashMap<String, Vec<ObservedRun>>);
 
   impl LandRemote for Runs {
-    async fn observed_runs(
-      &self,
-      _ctx: &TaskLanding,
-      sha: &str,
-    ) -> anyhow::Result<ci_gate::RunsRead> {
-      Ok(ci_gate::RunsRead::Runs(self.0.get(sha).cloned().unwrap_or_default()))
+    async fn observed_runs(&self, _ctx: &TaskLanding, sha: &str) -> anyhow::Result<RunsRead> {
+      Ok(RunsRead::Runs(self.0.get(sha).cloned().unwrap_or_default()))
     }
 
-    async fn run_jobs(
-      &self,
-      _ctx: &TaskLanding,
-      _jobs_url: &str,
-    ) -> anyhow::Result<ci_gate::PagedRead> {
+    async fn run_jobs(&self, _ctx: &TaskLanding, _jobs_url: &str) -> anyhow::Result<PagedRead> {
       unreachable!("the verdict walk reads no jobs")
     }
 
@@ -183,7 +177,7 @@ mod tests {
       &self,
       _ctx: &TaskLanding,
       _run: &ObservedRun,
-    ) -> anyhow::Result<ci_gate::PagedRead> {
+    ) -> anyhow::Result<PagedRead> {
       unreachable!("the verdict walk reads no annotation")
     }
 
@@ -225,8 +219,8 @@ mod tests {
       _ctx: &TaskLanding,
       _pr_url: &str,
       _sha: &str,
-      _text: &crate::land::shared::CommitText,
-    ) -> anyhow::Result<crate::land::shared::PrMerge> {
+      _text: &CommitText,
+    ) -> anyhow::Result<PrMerge> {
       anyhow::bail!("this remote merges no pull request")
     }
 
@@ -244,11 +238,11 @@ mod tests {
   }
 
   fn expectation() -> Expectation {
-    let workflow = ci_gate::WorkflowJobs {
+    let workflow = WorkflowJobs {
       path: ".github/workflows/ci.yml".to_string(),
       events: vec!["push".to_string()],
       jobs: vec![CHECK.to_string()],
-      needs: std::collections::BTreeMap::new(),
+      needs: BTreeMap::new(),
     };
     Expectation::of(&[CHECK.to_string()], &[workflow]).expect("the expectation")
   }
@@ -256,7 +250,7 @@ mod tests {
   /// A clock that started now, so the runs, which started before it, cost no jobs read.
   fn clock() -> WatchClock {
     let pushed_at = crate::land::shared::now_rfc3339();
-    WatchClock::start(&pushed_at, std::time::Duration::from_millis(5), ci_gate::TIMEOUT_SECS)
+    WatchClock::start(&pushed_at, Duration::from_millis(5), ci_gate::TIMEOUT_SECS)
       .expect("the clock")
   }
 

@@ -63,13 +63,13 @@ async fn a_required_check_waits_past_the_not_started_bound_while_its_run_has_sta
     vec![replayed_runs(&ctx, &sha, waiting).await, replayed_runs(&ctx, &sha, green).await],
   );
   let since = seconds_ago(700);
-  let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
+  let watch = Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
 
   let gate =
     head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
 
   assert!(
-    matches!(gate, head_gate::HeadGate::Clear { .. }),
+    matches!(gate, HeadGate::Clear { .. }),
     "the head waits for its running check and then clears"
   );
   assert_eq!(remote.reads_of(&sha), 2, "the head is read until its running check settles");
@@ -87,12 +87,12 @@ async fn a_required_check_no_job_of_its_run_registered_is_not_started_past_the_b
   let remote = QueueRemote::new(&outside);
   remote.script(&sha, vec![replayed_runs(&ctx, &sha, idle).await]);
   let since = seconds_ago(700);
-  let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
+  let watch = Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
 
   let gate =
     head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
 
-  let head_gate::HeadGate::Unsettled { not_started, named, .. } = gate else {
+  let HeadGate::Unsettled { not_started, named, .. } = gate else {
     panic!("a check no job of its run registered is unsettled once the bound passes");
   };
   assert!(not_started, "{named}");
@@ -114,12 +114,12 @@ async fn a_required_check_that_a_concluded_run_never_registered_is_not_started_b
   let remote = QueueRemote::new(&outside);
   remote.script(&sha, vec![replayed_runs(&ctx, &sha, upstream_failed).await]);
   let since = seconds_ago(NOT_STARTED_SECS + 100);
-  let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
+  let watch = Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
 
   let gate =
     head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
 
-  let head_gate::HeadGate::Unsettled { not_started, named, .. } = gate else {
+  let HeadGate::Unsettled { not_started, named, .. } = gate else {
     panic!("a required check that its concluded run never registered is unsettled");
   };
   assert!(not_started, "{named}");
@@ -146,14 +146,11 @@ async fn a_required_check_registered_and_passing_after_twenty_five_minutes_passe
     vec![replayed_runs(&ctx, &sha, registered).await, replayed_runs(&ctx, &sha, green).await],
   );
   let since = seconds_ago(1500);
-  let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
+  let watch = Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
 
   let gate =
     head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
 
-  assert!(
-    matches!(gate, head_gate::HeadGate::Clear { .. }),
-    "a registered, passing check clears the head"
-  );
+  assert!(matches!(gate, HeadGate::Clear { .. }), "a registered, passing check clears the head");
   assert_eq!(remote.reads_of(&sha), 2, "the head waits for the check it has not registered yet");
 }

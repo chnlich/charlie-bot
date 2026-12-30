@@ -2,6 +2,8 @@
 //! moved head's review that ended without a verdict. The launches are held at the start (`let_go_launches`), so a
 //! registered review stays queued and no backend runs.
 
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
@@ -15,6 +17,7 @@ use charliebot_store::metadata::{SessionMetadata, TaskSpec, TaskType};
 use charliebot_store::run_records::{RUN_EVENTS_NAME, RunKind, RunRecord};
 use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus, write_trigger};
 use serde_json::json;
+use tempfile::TempDir;
 
 use super::UtcDateTime;
 use crate::land::review_rebase::{ReviewCheck, check_review_head};
@@ -25,6 +28,7 @@ use crate::land::{
 use crate::landing_caller::ReviewStart;
 use crate::later_run::EndSource;
 use crate::prompts::PromptSnapshot;
+use crate::task_runtime::TaskRuntime;
 use crate::test_fixtures;
 use crate::work_commits::first_review_run_id;
 
@@ -39,8 +43,8 @@ const HEAD_VERDICT: &str =
 const FOLLOW_UP: &str = "BLOCKED again: the disk floor still refuses.";
 
 struct Fixture {
-  _home: tempfile::TempDir,
-  tasks: Arc<crate::task_runtime::TaskRuntime>,
+  _home: TempDir,
+  tasks: Arc<TaskRuntime>,
   /// The task that the work session reports to.
   parent_id: String,
   meta: SessionMetadata,
@@ -85,7 +89,7 @@ impl Fixture {
       .expect("the quota failure records");
   }
 
-  fn session_dir(&self) -> std::path::PathBuf {
+  fn session_dir(&self) -> PathBuf {
     self.tasks.features.store.session_dir(&self.meta.id)
   }
 
@@ -1183,7 +1187,7 @@ async fn a_replayed_failed_review_with_a_succeeded_sibling_sends_nothing() {
 
 /// A repository whose `origin` holds `main`, with the branch `task` one commit past it in its own worktree.
 struct Repo {
-  root: tempfile::TempDir,
+  root: TempDir,
 }
 
 impl Repo {
@@ -1204,11 +1208,11 @@ impl Repo {
     repo
   }
 
-  fn path(&self) -> std::path::PathBuf {
+  fn path(&self) -> PathBuf {
     self.root.path().join("repo")
   }
 
-  fn worktree(&self) -> std::path::PathBuf {
+  fn worktree(&self) -> PathBuf {
     self.root.path().join("worktree")
   }
 
@@ -1222,13 +1226,13 @@ impl Repo {
   }
 }
 
-fn git(cwd: &std::path::Path, args: &[&str]) -> String {
-  let output = std::process::Command::new("git").arg("-C").arg(cwd).args(args).output().unwrap();
+fn git(cwd: &Path, args: &[&str]) -> String {
+  let output = Command::new("git").arg("-C").arg(cwd).args(args).output().unwrap();
   assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
   String::from_utf8(output.stdout).unwrap().trim().to_string()
 }
 
-fn commit_file(cwd: &std::path::Path, name: &str, text: &str) {
+fn commit_file(cwd: &Path, name: &str, text: &str) {
   std::fs::write(cwd.join(name), text).unwrap();
   git(cwd, &["add", name]);
   git(cwd, &["commit", "-q", "-m", text]);

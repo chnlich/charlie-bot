@@ -8,8 +8,9 @@
 use std::collections::HashSet;
 
 use charliebot_core::event_types::{
-  EventFields, INPUT_DELIVERED, INPUT_EVENT_ID, INPUT_EVENT_IDS, RUN_ID, is_truthy,
+  EventFields, INPUT_DELIVERED, INPUT_EVENT_ID, INPUT_EVENT_IDS, RUN_ID,
 };
+use charliebot_core::text_repr::is_truthy;
 use serde_json::{Value, json};
 
 use crate::event_text::event_str;

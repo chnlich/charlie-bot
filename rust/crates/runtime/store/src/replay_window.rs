@@ -16,7 +16,8 @@ use crate::event_types::{ChatEvent, SharedChatEvent, event_index_of};
 use crate::run_text::assistant_row_text;
 use crate::{Store, StoreResult};
 use charliebot_core::continued_text::continues_text;
-use charliebot_core::event_types::{self, EventFields, is_truthy};
+use charliebot_core::event_types::{self, EventFields};
+use charliebot_core::text_repr::is_truthy;
 
 const ENABLE_REPLAY_WINDOW: bool = true;
 /// The events below the cursor that the first read covers. Each further read covers four times as many.

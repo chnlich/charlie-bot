@@ -247,11 +247,11 @@ async fn serve_socket_mode(
       .then(|| {
         envelope
           .get("payload")
-          .filter(|payload| is_truthy(payload))
+          .filter(|payload| is_truthy(*payload))
           .and_then(|payload| payload.get("event"))
       })
       .flatten();
-    let Some(inner) = inner.filter(|event| is_truthy(event)) else {
+    let Some(inner) = inner.filter(|event| is_truthy(*event)) else {
       continue;
     };
     // The workspace id of every event is the payload's top-level `team_id`: Slack documents it as the workspace the

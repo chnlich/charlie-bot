@@ -16,13 +16,13 @@ use std::collections::BTreeMap;
 
 use charliebot_core::event_types::{self, EventFields};
 use charliebot_core::logging::STORE_LOG_TARGET;
+use charliebot_core::text_repr::is_truthy;
 
 use crate::run_logs;
 
 /// Whether a record is a legacy session marker with no event type.
 pub fn is_untyped_session_marker<E: EventFields>(event: &E) -> bool {
-  event.field("type").is_none_or(E::is_null)
-    && event.field("session_id").is_some_and(event_types::is_truthy)
+  event.field("type").is_none_or(E::is_null) && event.field("session_id").is_some_and(is_truthy)
 }
 
 /// The stored `type` of a chat record.

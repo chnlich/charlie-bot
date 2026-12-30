@@ -42,7 +42,7 @@ pub fn get<'a>(value: &'a Value, key: &str) -> ValueResult<Option<&'a Value>> {
 pub fn get_or_empty(value: &Value, key: &str) -> ValueResult<Value> {
   Ok(
     get(value, key)?
-      .filter(|member| is_truthy(member))
+      .filter(|member| is_truthy(*member))
       .cloned()
       .unwrap_or_else(|| Value::Object(Map::new())),
   )
@@ -62,7 +62,7 @@ pub fn iterate(value: &Value) -> ValueResult<Vec<Value>> {
 
 /// The items of a member that may be absent: a missing or falsy member has none.
 pub fn iterate_member(members: Option<&Value>) -> ValueResult<Vec<Value>> {
-  match members.filter(|member| is_truthy(member)) {
+  match members.filter(|member| is_truthy(*member)) {
     Some(member) => iterate(member),
     None => Ok(Vec::new()),
   }

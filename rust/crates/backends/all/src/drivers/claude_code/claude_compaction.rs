@@ -337,7 +337,7 @@ pub fn judge(
   if returncode != 0 || result.get(IS_ERROR).and_then(Value::as_bool) == Some(true) {
     let detail = result
       .get("result")
-      .filter(|value| is_truthy(value))
+      .filter(|value| is_truthy(*value))
       .map_or_else(String::new, |value| {
         value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string())
       })

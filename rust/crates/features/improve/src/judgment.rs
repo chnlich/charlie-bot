@@ -237,7 +237,7 @@ pub fn quota_blocker_match(event: &Value) -> anyhow::Result<Option<String>> {
     if status == RATE_LIMIT_STATUS_REJECTED && overage != Some(&Value::Bool(true)) {
       let rate_type = info
         .and_then(|info| info.get(RATE_LIMIT_TYPE))
-        .filter(|value| is_truthy(value))
+        .filter(|value| is_truthy(*value))
         .map_or_else(|| "rate limit".to_string(), value_str);
       return Ok(Some(format!("rate-limit rejection ({rate_type})")));
     }

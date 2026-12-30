@@ -625,26 +625,6 @@ impl EventFields for Value {
   }
 }
 
-/// The truth value of a JSON value: `None`, `False`, zero, and empty strings, arrays and objects are false.
-pub fn is_truthy(value: &impl EventFields) -> bool {
-  if value.is_null() {
-    return false;
-  }
-  if let Some(flag) = value.as_bool_field() {
-    return flag;
-  }
-  if let Some(number) = value.as_f64_field() {
-    return number != 0.0;
-  }
-  if let Some(text) = value.as_str_field() {
-    return !text.is_empty();
-  }
-  if let Some(items) = value.array_items() {
-    return !items.is_empty();
-  }
-  value.object_len().is_some_and(|len| len > 0)
-}
-
 /// Return whether an event is a real user message rather than a tool-result echo.
 pub fn is_real_user_message(event: &impl EventFields) -> bool {
   event.field("type").and_then(EventFields::as_str_field) == Some(USER)

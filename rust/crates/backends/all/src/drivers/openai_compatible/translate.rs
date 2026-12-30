@@ -46,7 +46,7 @@ pub fn anthropic_to_openai_chat_request(
     _ => return value_error("messages must be a list"),
   };
   let mut system_parts = Vec::new();
-  if let Some(system) = get(payload, "system")?.filter(|system| is_truthy(system)) {
+  if let Some(system) = get(payload, "system")?.filter(|system| is_truthy(*system)) {
     system_parts.push(blocks_to_text(system, "system")?);
   }
   let mut converted_messages = Vec::new();
@@ -143,7 +143,7 @@ fn image_block_to_openai_part(block: &Map<String, Value>, label: &str) -> ValueR
       value_str(source.get("type"), "None")
     ));
   }
-  let media_type = source.get("media_type").filter(|media_type| is_truthy(media_type));
+  let media_type = source.get("media_type").filter(|media_type| is_truthy(*media_type));
   let data = source.get("data").and_then(Value::as_str);
   let (Some(media_type), Some(data)) = (media_type, data) else {
     return value_error(format!("{label} source missing media_type or data"));
@@ -211,7 +211,7 @@ fn convert_user_message(message: &Map<String, Value>) -> ValueResult<Vec<Value>>
       Some("image") => user_parts.push(image_block_to_openai_part(block, "user image")?),
       Some(event_types::TOOL_RESULT) => {
         flush_user_parts(&mut converted, &mut user_parts);
-        let Some(tool_use_id) = block.get(event_types::TOOL_USE_ID).filter(|id| is_truthy(id))
+        let Some(tool_use_id) = block.get(event_types::TOOL_USE_ID).filter(|id| is_truthy(*id))
         else {
           return value_error("tool_result block missing tool_use_id");
         };
@@ -254,8 +254,8 @@ fn convert_assistant_message(message: &Map<String, Value>) -> ValueResult<Value>
     match block.get("type").and_then(Value::as_str) {
       Some("text") => text.push_str(&value_str(block.get("text"), "")),
       Some(event_types::TOOL_USE) => {
-        let id = block.get("id").filter(|id| is_truthy(id));
-        let name = block.get("name").filter(|name| is_truthy(name));
+        let id = block.get("id").filter(|id| is_truthy(*id));
+        let name = block.get("name").filter(|name| is_truthy(*name));
         let (Some(id), Some(name)) = (id, name) else {
           return value_error("tool_use block missing id or name");
         };
@@ -296,13 +296,13 @@ fn convert_tools(tools: &Value) -> ValueResult<Vec<Value>> {
   let mut converted = Vec::new();
   for raw in iterate(tools)? {
     let tool = require_dict(&raw, "tool")?;
-    if let Some(kind) = tool.get("type").filter(|kind| is_truthy(kind)) {
+    if let Some(kind) = tool.get("type").filter(|kind| is_truthy(*kind)) {
       return value_error(format!(
         "unsupported Anthropic built-in tool type: {}",
         text_repr::value_str(kind)
       ));
     }
-    let name = tool.get("name").filter(|name| is_truthy(name));
+    let name = tool.get("name").filter(|name| is_truthy(*name));
     let input_schema = tool.get("input_schema").filter(|schema| !schema.is_null());
     let (Some(name), Some(input_schema)) = (name, input_schema) else {
       return value_error("tool missing name or input_schema");
@@ -325,7 +325,7 @@ fn convert_tool_choice(choice: &Map<String, Value>) -> ValueResult<Value> {
   match choice.get("type").and_then(Value::as_str) {
     Some("auto") => Ok(json!("auto")),
     Some("any") => Ok(json!("required")),
-    Some("tool") => match choice.get("name").filter(|name| is_truthy(name)) {
+    Some("tool") => match choice.get("name").filter(|name| is_truthy(*name)) {
       Some(name) => Ok(json!({"type": "function", "function": {"name": name}})),
       None => value_error("tool_choice type 'tool' missing name"),
     },
@@ -352,7 +352,7 @@ fn stop_reason(finish_reason: Option<&Value>) -> Value {
 /// Anthropic counts them beside `input_tokens`, so they move to the cache read. The upstream reports no cache write.
 /// The field names are the event usage fields that `charliebot_core::event_types` owns.
 pub fn usage_from_openai(usage: Option<&Value>) -> ValueResult<Value> {
-  let usage = usage.filter(|usage| is_truthy(usage)).cloned().unwrap_or_else(|| json!({}));
+  let usage = usage.filter(|usage| is_truthy(*usage)).cloned().unwrap_or_else(|| json!({}));
   let prompt = get(&usage, "prompt_tokens")?.cloned().unwrap_or_else(|| json!(0));
   let cached = usage["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0);
   let input = prompt.as_u64().map_or(prompt, |prompt| json!(prompt.saturating_sub(cached)));
@@ -375,24 +375,24 @@ pub fn openai_chat_response_to_anthropic(
   response: &Value,
   requested_model: &str,
 ) -> ValueResult<Value> {
-  let choices = match get(response, "choices")?.filter(|choices| is_truthy(choices)) {
+  let choices = match get(response, "choices")?.filter(|choices| is_truthy(*choices)) {
     Some(choices) => choices,
     None => return value_error("OpenAI response missing choices"),
   };
   let choice = first_item(choices)?;
   let message = get_or_empty(&choice, "message")?;
   let mut content_blocks = Vec::new();
-  if let Some(content) = get(&message, "content")?.filter(|content| is_truthy(content)) {
+  if let Some(content) = get(&message, "content")?.filter(|content| is_truthy(*content)) {
     content_blocks.push(json!({"type": "text", "text": content}));
   }
   for tool_call in iterate_member(get(&message, "tool_calls")?)? {
     let function = get_or_empty(&tool_call, "function")?;
-    let tool_id = get(&tool_call, "id")?.filter(|id| is_truthy(id));
-    let name = get(&function, "name")?.filter(|name| is_truthy(name));
+    let tool_id = get(&tool_call, "id")?.filter(|id| is_truthy(*id));
+    let name = get(&function, "name")?.filter(|name| is_truthy(*name));
     let (Some(tool_id), Some(name)) = (tool_id, name) else {
       return value_error("OpenAI tool_call missing id or function.name");
     };
-    let arguments = get(&function, "arguments")?.filter(|arguments| is_truthy(arguments)).cloned();
+    let arguments = get(&function, "arguments")?.filter(|arguments| is_truthy(*arguments)).cloned();
     let input = match arguments.unwrap_or_else(|| json!("{}")) {
       Value::String(text) => loads_text(&text)?,
       other => {
@@ -413,11 +413,11 @@ pub fn openai_chat_response_to_anthropic(
   }
 
   let id = get(response, "id")?
-    .filter(|id| is_truthy(id))
+    .filter(|id| is_truthy(*id))
     .cloned()
     .unwrap_or_else(|| json!(new_message_id()));
   let model = get(response, "model")?
-    .filter(|model| is_truthy(model))
+    .filter(|model| is_truthy(*model))
     .cloned()
     .unwrap_or_else(|| json!(requested_model));
   let reason = stop_reason(get(&choice, "finish_reason")?);
@@ -500,12 +500,13 @@ impl OpenAiChatStream {
   /// `finish_events` reports.
   pub fn events_for_chunk(&mut self, chunk: &Value) -> ValueResult<Vec<Event>> {
     let mut events = Vec::new();
-    if let Some(usage) = get(chunk, "usage")?.filter(|usage| is_truthy(usage)) {
+    if let Some(usage) = get(chunk, "usage")?.filter(|usage| is_truthy(*usage)) {
       self.usage = usage.clone();
     }
     for choice in iterate_member(get(chunk, "choices")?)? {
       let delta = get_or_empty(&choice, "delta")?;
-      if let Some(content) = get(&delta, "content")?.filter(|content| is_truthy(content)).cloned() {
+      if let Some(content) = get(&delta, "content")?.filter(|content| is_truthy(*content)).cloned()
+      {
         let index = self.open_text_block(&mut events);
         events.push((
           "content_block_delta",
@@ -515,7 +516,7 @@ impl OpenAiChatStream {
       for tool_call in iterate_member(get(&delta, "tool_calls")?)? {
         self.tool_delta(&tool_call, &mut events)?;
       }
-      if let Some(reason) = get(&choice, "finish_reason")?.filter(|reason| is_truthy(reason)) {
+      if let Some(reason) = get(&choice, "finish_reason")?.filter(|reason| is_truthy(*reason)) {
         self.finish_reason = Some(reason.clone());
       }
     }
@@ -622,7 +623,7 @@ impl OpenAiChatStream {
     if matches!(call_index, Value::Array(_) | Value::Object(_)) {
       return raised("TypeError", format!("unhashable type: '{}'", type_name(&call_index)));
     }
-    let tool_id = get(tool_call, "id")?.filter(|id| is_truthy(id)).cloned();
+    let tool_id = get(tool_call, "id")?.filter(|id| is_truthy(*id)).cloned();
     let mut position = self.tool_calls.iter().position(|call| call.call_index == call_index);
     if let Some(current_position) = position
       && tool_id.as_ref().is_some_and(|tool_id| tool_id != &self.tool_calls[current_position].id)
@@ -633,7 +634,7 @@ impl OpenAiChatStream {
     let position = match position {
       Some(position) => position,
       None => {
-        let name = get(&function, "name")?.filter(|name| is_truthy(name)).cloned();
+        let name = get(&function, "name")?.filter(|name| is_truthy(*name)).cloned();
         let (Some(tool_id), Some(name)) = (tool_id, name) else {
           return value_error("first streaming tool_call delta missing id or function.name");
         };

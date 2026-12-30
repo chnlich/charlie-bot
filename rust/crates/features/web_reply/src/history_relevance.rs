@@ -8,8 +8,9 @@ use charliebot_core::event_types::{
   FILE_HISTORY_SNAPSHOT, FILE_WRITE, LAST_PROMPT, LISTENER_SUBTYPE, MESSAGE_SENT, MODE,
   OBSERVATION, PARENT_TOOL_USE_ID, PERMISSION_MODE, PR_LINK, QUEUE_OPERATION, RATE_LIMIT_EVENT,
   SESSION, SESSION_ATTACHED, SYSTEM, THINKING, THOUGHT, TOOL_PROGRESS, TOOL_RESULT, TOOL_USE,
-  UPLOADED_FILES, USER, is_truthy,
+  UPLOADED_FILES, USER,
 };
+use charliebot_core::text_repr::is_truthy;
 use charliebot_store::control_events;
 use charliebot_store::{ChatEvent, CompactValue};
 

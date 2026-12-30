@@ -1,8 +1,9 @@
 use charliebot_core::config::{BackendsConfig, LabelStyle};
 use charliebot_core::continued_text::continues_text;
-use charliebot_core::event_types::{self, EventFields, is_truthy};
+use charliebot_core::event_types::{self, EventFields};
 use charliebot_core::int_text;
 use charliebot_core::model_id;
+use charliebot_core::text_repr::is_truthy;
 use serde_json::{Value, json};
 
 use crate::arrival_role::assign_sender_role;

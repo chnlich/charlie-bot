@@ -860,8 +860,8 @@ fn pending_input_value(event: &Value) -> StoreResult<Value> {
   };
   let text = event
     .get("content")
-    .filter(|value| text_repr::is_truthy(value))
-    .or_else(|| event.get("summary").filter(|value| text_repr::is_truthy(value)))
+    .filter(|value| text_repr::is_truthy(*value))
+    .or_else(|| event.get("summary").filter(|value| text_repr::is_truthy(*value)))
     .map_or_else(String::new, |value| text_repr::field_text(Some(value)));
   Ok(json!({
     "id": text_repr::field_text(event.get("id")),

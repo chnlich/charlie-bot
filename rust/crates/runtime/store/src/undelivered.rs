@@ -13,9 +13,8 @@
 
 use std::collections::HashSet;
 
-use charliebot_core::event_types::{
-  EventFields, INPUT_EVENT_ID, RUN_ID, SESSION_ATTACHED, SYSTEM, is_truthy,
-};
+use charliebot_core::event_types::{EventFields, INPUT_EVENT_ID, RUN_ID, SESSION_ATTACHED, SYSTEM};
+use charliebot_core::text_repr::is_truthy;
 use serde_json::{Value, json};
 
 use crate::chat_event_type::is_untyped_session_marker;

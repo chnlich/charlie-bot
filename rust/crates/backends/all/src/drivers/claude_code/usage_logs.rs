@@ -188,7 +188,7 @@ pub fn read_transcript(path: &Path, account: &str) -> anyhow::Result<(String, Ve
     let Some(Value::Object(usage)) = message.get("usage") else {
       continue;
     };
-    let Some(model) = message.get("model").filter(|model| is_truthy(model)) else {
+    let Some(model) = message.get("model").filter(|model| is_truthy(*model)) else {
       continue;
     };
     let model = value_str(model);
@@ -254,7 +254,7 @@ fn parse_marker_line(raw: &[u8], path: &Path) -> anyhow::Result<Option<Map<Strin
 fn usage_key(message: &Map<String, Value>, line: &Map<String, Value>) -> String {
   let candidates: [Option<&Value>; 3] =
     [message.get("id"), line.get("requestId"), line.get("uuid")];
-  match candidates.into_iter().flatten().find(|value| is_truthy(value)) {
+  match candidates.into_iter().flatten().find(|value| is_truthy(*value)) {
     Some(value) => value_str(value),
     None => line.get("uuid").map_or_else(|| "None".to_string(), value_str),
   }

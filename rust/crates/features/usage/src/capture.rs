@@ -584,7 +584,7 @@ fn master_records(
     let object = as_object(line, "master event")?;
     if is_type(object, "context") {
       // The last truthy model wins, so a non-string model before a string one is never read as a name.
-      if let Some(named) = object.get("model").filter(|named| is_truthy(named)) {
+      if let Some(named) = object.get("model").filter(|named| is_truthy(*named)) {
         model = Some(named);
       }
     } else if is_type(object, RESULT) {

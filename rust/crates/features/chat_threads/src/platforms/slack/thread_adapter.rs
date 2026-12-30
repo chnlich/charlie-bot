@@ -251,7 +251,7 @@ impl ThreadAdapter for SlackThreadAdapter {
           let user = message.get(USER).and_then(Value::as_str).map(str::to_string);
           let text = message
             .get(TEXT)
-            .filter(|value| is_truthy(value))
+            .filter(|value| is_truthy(*value))
             .map(charliebot_core::text_repr::value_str)
             .unwrap_or_default();
           Ok(ThreadMessage {

@@ -56,7 +56,7 @@ use crate::backend_retry;
 use crate::backend_retry::RetryCounters;
 use crate::completion::TaskCompletion;
 use crate::midturn_delivery::FreshTranslate;
-use crate::rate_wait;
+use crate::rate_wait::{self, Target};
 use crate::run_support::{
   StreamEvent, extra_flags_of, read_stderr_tail, stream_event_channel, subprocess_buffer_bytes,
 };
@@ -1215,7 +1215,7 @@ struct RunSink {
   failure_messages: Mutex<Vec<String>>,
   /// Whether the current attempt has produced output a rerun would repeat.
   produced_output: AtomicBool,
-  wait_cooling: Option<rate_wait::Target>,
+  wait_cooling: Option<Target>,
 }
 
 impl RunSink {

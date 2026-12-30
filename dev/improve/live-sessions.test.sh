@@ -21,8 +21,8 @@ export TREE_DIR=$TMP_ROOT/tree
 mkdir -p -- "$HOME/bin" "$STUB_DIR" "$TREE_DIR"
 
 # The stub charliebot. `session tree` serves the fixture page of the root and cursor it names. It fails the
-# continuation page of $FAIL_ROOT as $FAIL_MODE says: `once` fails the first such call, `always` each such call, and
-# `other` each such call with another error. `lost-once` and `lost-always` do the same with a lost answer, and
+# continuation page of $FAIL_ROOT as $FAIL_MODE says: `six` fails the first six such calls, `always` each such call, and
+# `other` each such call with another error. `lost-once` and `lost-always` fail with a lost answer, and
 # `unavailable` fails every call with `server_unavailable`. The CLI prints a failure on stderr, and so does the stub. Any other
 # command, `screenshots` included, is an error, so a walk that checked sessions one by one would fail its case.
 cat >"$HOME/bin/charliebot" <<'EOF'
@@ -45,7 +45,7 @@ case "${1-}:${2-}" in
     done
     if [[ -n $cursor && $parent == "$FAIL_ROOT" ]]; then
       case $FAIL_MODE in
-        once) if [[ ! -e $STUB_DIR/failed ]]; then : >"$STUB_DIR/failed"; fail=repaginate; fi ;;
+        six) echo >>"$STUB_DIR/failed"; (( $(wc -l <"$STUB_DIR/failed") > 6 )) || fail=repaginate ;;
         always) fail=repaginate ;;
         other) fail=other ;;
         lost-once) if [[ ! -e $STUB_DIR/failed ]]; then : >"$STUB_DIR/failed"; fail=outcome_unknown; fi ;;
@@ -100,17 +100,16 @@ ROOT_PAGE='session tree --include-archived --limit 500'
 case_name=
 exit_status=0
 
-# Runs the walk and the record in a fresh shell under the launcher's `set -euo pipefail`, with IMPROVE_LAUNCH_PARALLEL set
-# to $1 (1 for the parallel walk, 0 for the serial one) and the stub failing the continuation page of $2 as $3 says. The
-# shell's status is in exit_status, its stderr in $TMP_ROOT/stderr, and the record in $TMP_ROOT/record.tsv when one is
-# written. The walks the record made, from live_sessions_walks, are in $TMP_ROOT/record.tsv.walks, also on failure.
+# Runs the record in a fresh shell under the launcher's `set -euo pipefail`, with IMPROVE_LAUNCH_PARALLEL set to $1 (1 for
+# the parallel walk, 0 for the serial one) and the stub failing the continuation page of $2 as $3 says. The waits between
+# tries are cut in the sourced file. The shell's status is in exit_status, its stderr in $TMP_ROOT/stderr, and the record
+# in $TMP_ROOT/record.tsv when one is written.
 walk_fixture() {  # walk_fixture <switch value> <fail root> <fail mode>
-  rm -f -- "$STUB_LOG" "$STUB_DIR/failed" "$TMP_ROOT/record.tsv" "$TMP_ROOT/record.tsv.walks"
+  rm -f -- "$STUB_LOG" "$STUB_DIR/failed" "$TMP_ROOT/record.tsv"
   exit_status=0
   IMPROVE_LAUNCH_PARALLEL=$1 FAIL_ROOT=$2 FAIL_MODE=$3 \
-    bash -c 'set -euo pipefail; source "$1"; status=0; live_sessions_record "$2" || status=$?
-      printf "%s\n" "$live_sessions_walks" >"$2.walks"; exit "$status"' _ "$MODULE" \
-    "$TMP_ROOT/record.tsv" 2>"$TMP_ROOT/stderr" || exit_status=$?
+    bash -c 'set -euo pipefail; source "$1"; TREE_READ_PAUSE_SECONDS=0.1 TREE_READ_SPAN_SECONDS=1
+      live_sessions_record "$2"' _ "$MODULE" "$TMP_ROOT/record.tsv" 2>"$TMP_ROOT/stderr" || exit_status=$?
 }
 
 fail_case() {  # fail_case <what is wrong>
@@ -124,96 +123,70 @@ calls_of() {
   awk -v want="$1" '$0 == want { n++ } END { print n + 0 }' "$STUB_LOG"
 }
 
-# A continuation page of A's children answers the re-paginate error once. The walk starts again from the roots with
-# empty state, so the record lists each session once, in walk order, and the roots are listed on both walks. B has no
-# children and is listed like the others.
-check_repaginate_once_restarts_and_writes_record() {
-  local want records
-  case_name=repaginate-once
-  walk_fixture 1 A once
-  (( exit_status == 0 )) || fail_case "the walk exited $exit_status, want 0"
-  want=$'A\tSession A\nB\tSession B\nC\tSession C\nA1\tSession A1\nA2\tSession A2\nA3\tSession A3\nC1\tSession C1'
-  records=$(tail -n +2 -- "$TMP_ROOT/record.tsv")
-  [[ $(head -n 1 -- "$TMP_ROOT/record.tsv") == read_at$'\t'* ]] \
-    || fail_case "the record does not open with its read time"
-  [[ $records == "$want" ]] || fail_case "the record holds the wrong sessions:
-$records"
-  if grep -q '^screenshots' -- "$STUB_LOG"; then fail_case "the walk checked a session with a screenshots call"; fi
-  (( $(calls_of "$ROOT_PAGE") == 2 )) || fail_case "the roots were listed $(calls_of "$ROOT_PAGE") times, want 2"
-  walks=$(cat -- "$TMP_ROOT/record.tsv.walks")
-  (( walks == 2 )) || fail_case "the record made $walks walks, want 2"
-  if ! grep -qF -- "restarting from the roots" "$TMP_ROOT/stderr"; then fail_case "the restart is not named"; fi
-  printf 'ok %s: the walk restarts from the roots and writes the record\n' "$case_name"
-}
+WANT=$'A\tSession A\nB\tSession B\nC\tSession C\nA1\tSession A1\nA2\tSession A2\nA3\tSession A3\nC1\tSession C1'
 
-# The continuation page answers the re-paginate error on every walk. After five walks the walk fails, naming the
-# error and the attempt count, and writes no record.
-check_repaginate_on_every_walk_fails_after_the_bound() {
-  case_name=repaginate-always
-  walk_fixture 1 A always
-  (( exit_status == 1 )) || fail_case "the walk exited $exit_status, want 1"
-  [[ ! -e $TMP_ROOT/record.tsv ]] || fail_case "a record was written"
-  if ! grep -qF -- "the task tree changed during pagination on the last of" "$TMP_ROOT/stderr"; then
-    fail_case "the failure does not name the error"
-  fi
-  if ! grep -qF -- "on the last of 5 walks" "$TMP_ROOT/stderr"; then
-    fail_case "the failure does not name the attempt count"
-  fi
-  (( $(calls_of "$ROOT_PAGE") == 5 )) || fail_case "the roots were listed $(calls_of "$ROOT_PAGE") times, want 5"
-  walks=$(cat -- "$TMP_ROOT/record.tsv.walks")
-  (( walks == 5 )) || fail_case "the failed record made $walks walks, want 5"
-  printf 'ok %s: five walks, then a failure that names the error and the count\n' "$case_name"
-}
-
-# Another error fails the walk at once, with the server's error in the failure text, and the roots are listed once.
-check_other_error_fails_without_restart() {
-  local walk_status=0
-  case_name=other-error
-  walk_fixture 1 A other
-  (( exit_status == 1 )) || fail_case "the walk exited $exit_status, want 1"
-  [[ ! -e $TMP_ROOT/record.tsv ]] || fail_case "a record was written"
-  if ! grep -qF -- "charliebot session tree failed; no record was written" "$TMP_ROOT/stderr"; then
-    fail_case "the failure is not named"
-  fi
-  if ! grep -qF -- "malformed tree page cursor" "$TMP_ROOT/stderr"; then
-    fail_case "the server's error is not in the failure text"
-  fi
-  if grep -qF -- "restarting from the roots" "$TMP_ROOT/stderr"; then fail_case "the walk restarted"; fi
-  (( $(calls_of "$ROOT_PAGE") == 1 )) || fail_case "the roots were listed $(calls_of "$ROOT_PAGE") times, want 1"
-  FAIL_ROOT=A FAIL_MODE=other bash -c '
-    set -uo pipefail
-    source "$1"
-    declare -a walked=()
-    live_sessions_walk walked
-  ' _ "$MODULE" 2>"$TMP_ROOT/walk.stderr" || walk_status=$?
-  (( walk_status == 1 )) || fail_case "the other error returned walk status $walk_status, want 1"
-  printf 'ok %s: another error fails at once, with no restart\n' "$case_name"
-}
-
-# A lost answer restarts the walk as the re-paginate error does, on both walks: one lost answer gives the complete list
-# once, a lost answer on every walk ends the record with its name, and server_unavailable ends it after one call.
-check_lost_answer_restarts_and_server_unavailable_does_not() {
-  local switch want
-  want=$'A\tSession A\nB\tSession B\nC\tSession C\nA1\tSession A1\nA2\tSession A2\nA3\tSession A3\nC1\tSession C1'
+# A continuation page of A's children answers the re-paginate error six times, then its page. Only A's listing is read
+# again: the record lists each session once, in walk order, and the roots and C are listed once. One lost answer is
+# read again the same way.
+check_refused_page_reads_only_its_listing_again() {
+  local switch mode tries
   for switch in 1 0; do
-    case_name="lost-once (IMPROVE_LAUNCH_PARALLEL=$switch)"
-    walk_fixture "$switch" A lost-once
-    (( exit_status == 0 )) || fail_case "the walk exited $exit_status, want 0"
-    [[ $(tail -n +2 -- "$TMP_ROOT/record.tsv") == "$want" ]] || fail_case "the record holds the wrong sessions"
+    for mode in six:7 lost-once:2; do
+      tries=${mode#*:} mode=${mode%:*}
+      case_name="$mode (IMPROVE_LAUNCH_PARALLEL=$switch)"
+      walk_fixture "$switch" A "$mode"
+      (( exit_status == 0 )) || fail_case "the walk exited $exit_status, want 0"
+      [[ $(head -n 1 -- "$TMP_ROOT/record.tsv") == read_at$'\t'* ]] \
+        || fail_case "the record does not open with its read time"
+      [[ $(tail -n +2 -- "$TMP_ROOT/record.tsv") == "$WANT" ]] || fail_case "the record holds the wrong sessions"
+      (( $(calls_of "$ROOT_PAGE") == 1 )) || fail_case "the roots were listed $(calls_of "$ROOT_PAGE") times, want 1"
+      (( $(calls_of "$ROOT_PAGE --root C") == 1 )) || fail_case "C was not listed once"
+      (( $(calls_of "$ROOT_PAGE --root A") == tries )) \
+        || fail_case "A was listed $(calls_of "$ROOT_PAGE --root A") times, want $tries"
+    done
+  done
+  printf 'ok refused-page: only the failed listing is read again\n'
+}
 
-    case_name="lost-always (IMPROVE_LAUNCH_PARALLEL=$switch)"
-    walk_fixture "$switch" A lost-always
+# A listing that never recovers, after either answer, ends the record with the reason, the parent and the tries, and
+# writes no record.
+check_listing_that_never_recovers_fails() {
+  local switch mode reason
+  for switch in 1 0; do
+    for mode in always lost-always; do
+      case_name="$mode (IMPROVE_LAUNCH_PARALLEL=$switch)"
+      walk_fixture "$switch" A "$mode"
+      (( exit_status == 1 )) || fail_case "the walk exited $exit_status, want 1"
+      [[ ! -e $TMP_ROOT/record.tsv ]] || fail_case "a record was written"
+      reason='task tree changed during pagination'
+      [[ $mode == always ]] || reason='outcome_unknown, effect none'
+      grep -qE -- "$reason.* the listing of A failed on all [0-9]+ tries; no record was written" "$TMP_ROOT/stderr" \
+        || fail_case "the failure does not name the reason, the parent and the tries"
+    done
+  done
+  printf 'ok never-recovers: the walk fails within its bound and writes no record\n'
+}
+
+# Another error, a server rejection or server_unavailable, fails the walk at once with the server's error in the text.
+check_other_error_fails_at_once() {
+  local switch
+  for switch in 1 0; do
+    case_name="other-error (IMPROVE_LAUNCH_PARALLEL=$switch)"
+    walk_fixture "$switch" A other
     (( exit_status == 1 )) || fail_case "the walk exited $exit_status, want 1"
     [[ ! -e $TMP_ROOT/record.tsv ]] || fail_case "a record was written"
-    grep -qF -- 'outcome_unknown, effect none) on the last of 5 walks' "$TMP_ROOT/stderr" \
-      || fail_case "the reason is not named"
+    grep -qF -- "charliebot session tree failed; no record was written" "$TMP_ROOT/stderr" \
+      || fail_case "the failure is not named"
+    grep -qF -- "malformed tree page cursor" "$TMP_ROOT/stderr" \
+      || fail_case "the server's error is not in the failure text"
+    (( $(calls_of "$ROOT_PAGE --root A") == 1 )) || fail_case "A was read again"
 
     case_name="server-unavailable (IMPROVE_LAUNCH_PARALLEL=$switch)"
     walk_fixture "$switch" none unavailable
     (( exit_status == 1 )) || fail_case "the walk exited $exit_status, want 1"
     (( $(wc -l <"$STUB_LOG") == 1 )) || fail_case "the tree was read $(wc -l <"$STUB_LOG") times, want 1"
   done
-  printf 'ok lost-answer: the walk restarts within its bound, and server_unavailable ends it at once\n'
+  printf 'ok other-error: another error fails at once\n'
 }
 
 # The serial walk writes the parallel walk's record of the fixture tree, so the switch changes no output. The failure
@@ -285,10 +258,9 @@ check_logging_only_confirmation_exempts_the_view_lines() {
   printf 'ok %s: the confirmation exempts it, and without it the change is judged\n' "$case_name"
 }
 
-check_repaginate_once_restarts_and_writes_record
-check_repaginate_on_every_walk_fails_after_the_bound
-check_other_error_fails_without_restart
-check_lost_answer_restarts_and_server_unavailable_does_not
+check_refused_page_reads_only_its_listing_again
+check_listing_that_never_recovers_fails
+check_other_error_fails_at_once
 check_serial_walk_matches_parallel_walk
 check_view_lines_select_each_view_line
 check_protected_path_without_a_page_is_no_web_change

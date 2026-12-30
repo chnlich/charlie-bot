@@ -89,9 +89,12 @@
       /* A side-by-side pane scrolls its own table sideways when a line is wider than the pane, so the table
          can stand wider than the window. The gap strip belongs to the visible pane, not to the table. The
          controls stick to the pane's left edge and the count to its right, or a wide line would push them
-         past the edge and hide them. Both stick at the strip's 8 px side padding, not on the pane's border. */
+         past the edge and hide them. In a side-by-side pane both stick at the strip's 8 px side padding, not on the
+         pane's border. A line-by-line strip's count follows its buttons and is not sticky, so those buttons stick at 0
+         to cover less of it. */
       `
-      .cbdx-gap-controls { position: sticky; left: 8px; display: flex; align-items: center; gap: 6px; }
+      .cbdx-gap-controls { position: sticky; left: 0; display: flex; align-items: center; gap: 6px; }
+      .d2h-file-side-diff .cbdx-gap-controls { left: 8px; }
       .cbdx-expand { display: inline-flex; align-items: center; min-height: 24px; border: 1px solid #cbd5e1;
         border-radius: 6px; padding: 2px 8px; background: white; color: #334155; font: 12px system-ui, sans-serif;
         cursor: pointer; }

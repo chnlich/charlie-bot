@@ -162,11 +162,15 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+  use std::path::Path;
   use std::sync::atomic::{AtomicUsize, Ordering};
+  use std::sync::mpsc::{Receiver, Sender};
   use std::sync::{Arc, Mutex as StdMutex, mpsc};
   use std::time::Duration;
 
-  use serde_json::json;
+  use serde_json::{Value, json};
+  use tempfile::TempDir;
+  use tokio::task::JoinHandle;
 
   use super::announce_without_cold_build;
   use crate::hooks::{EventRenderer, RuntimeEventHooks};
@@ -177,17 +181,13 @@ mod tests {
   /// Renderers for two test event types. A `gate_event` holds the first aggregator feed that reaches it until the test
   /// releases it, and a `counted_event` counts each feed that reaches it.
   struct GateHooks {
-    reached: StdMutex<mpsc::Sender<()>>,
-    release: Arc<StdMutex<Option<mpsc::Receiver<()>>>>,
+    reached: StdMutex<Sender<()>>,
+    release: Arc<StdMutex<Option<Receiver<()>>>>,
     counted: Arc<AtomicUsize>,
   }
 
   impl RuntimeEventHooks for GateHooks {
-    fn copy_on_fork(
-      &self,
-      _parent_dir: &std::path::Path,
-      _child_dir: &std::path::Path,
-    ) -> StoreResult<()> {
+    fn copy_on_fork(&self, _parent_dir: &Path, _child_dir: &Path) -> StoreResult<()> {
       Ok(())
     }
 
@@ -198,7 +198,7 @@ mod tests {
     fn event_renderers(&self) -> StoreResult<Vec<(String, Arc<dyn EventRenderer>)>> {
       let reached = self.reached.lock().unwrap().clone();
       let release = Arc::clone(&self.release);
-      let gate: Arc<dyn EventRenderer> = Arc::new(move |_: &serde_json::Value| {
+      let gate: Arc<dyn EventRenderer> = Arc::new(move |_: &Value| {
         if let Some(release) = release.lock().unwrap().take() {
           reached.send(()).unwrap();
           release.recv().unwrap();
@@ -206,7 +206,7 @@ mod tests {
         Ok(None)
       });
       let counted = Arc::clone(&self.counted);
-      let count: Arc<dyn EventRenderer> = Arc::new(move |_: &serde_json::Value| {
+      let count: Arc<dyn EventRenderer> = Arc::new(move |_: &Value| {
         counted.fetch_add(1, Ordering::SeqCst);
         Ok(None)
       });
@@ -221,9 +221,9 @@ mod tests {
   /// A store whose session `cold` holds a log that ends in the gate event, and no aggregator yet.
   struct Gated {
     store: Arc<Store>,
-    _home: tempfile::TempDir,
-    reached: mpsc::Receiver<()>,
-    release: mpsc::Sender<()>,
+    _home: TempDir,
+    reached: Receiver<()>,
+    release: Sender<()>,
     counted: Arc<AtomicUsize>,
   }
 
@@ -243,7 +243,7 @@ mod tests {
   }
 
   /// Append `event` to the session `cold` under the control lock and announce it after the release.
-  async fn append_unchanged(store: &Arc<Store>, event: serde_json::Value) {
+  async fn append_unchanged(store: &Arc<Store>, event: Value) {
     let guard = store.control_lock().await;
     let live_epoch = store.live_aggregator_epoch("cold");
     let event = store.append_chat_event_locked(&guard, "cold", event).unwrap();
@@ -257,7 +257,7 @@ mod tests {
   }
 
   /// Start the cold build of `cold` and wait until it is held at the gate event.
-  async fn held_build(gated: &Gated) -> tokio::task::JoinHandle<crate::StoreResult<()>> {
+  async fn held_build(gated: &Gated) -> JoinHandle<StoreResult<()>> {
     let store = Arc::clone(&gated.store);
     let build = tokio::spawn(async move { store.prime_aggregator("cold").await.map(|_| ()) });
     gated

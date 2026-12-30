@@ -6,6 +6,10 @@
 //! the record. Items are identified by their linked page, so an edited text does not restart the count, and the count
 //! covers the reads since the user's last message.
 //!
+//! A read whose `HOW:` line says `missing` holds the item too, and that hold has no cap: the item is read at each
+//! submission until a read of its own text says `shown` or `no change` on that line. A read past the cap of the other
+//! findings holds only by that line.
+//!
 //! The Now line shares the window. A read of the Now holds it when its findings list anything, and two held reads
 //! store the set, which then lists the findings (`now_rounds`). A claim refusal is not a finding, so it holds nothing
 //! here. Each submission counts as one read, replayed or fresh. A stored Now starts the Now count again, as a user
@@ -23,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::cold_read_record;
+use crate::how_line::{self, How};
 use crate::reply_history;
 use crate::reply_shared::WebReplyError;
 use crate::status_record::{NOW_FIELD, NOW_SHA256};
@@ -59,11 +64,13 @@ pub(crate) struct NowRound {
 }
 
 /// One read: the digest of the text it read, what it judged, and whether it holds: an item read listed codes or names
-/// no kind, and a Now read has findings. A Now read keeps the answer it gave, for a replay.
+/// no kind, and a Now read has findings. An item read also keeps whether its `HOW:` line says `missing`, `None` for an
+/// answer without the line. A Now read keeps the answer it gave, for a replay.
 pub(crate) struct AskRead {
   digest: String,
   subject: Subject,
   held: bool,
+  how_missing: Option<bool>,
   replay: Option<Replay>,
 }
 
@@ -124,13 +131,12 @@ fn log_of(events: &[CompactValue]) -> AskLog {
           .get("findings")
           .and_then(CompactValue::as_array)
           .is_some_and(|findings| !findings.is_empty());
-        let named_kind = event
-          .get(waiting_kind::ANSWER_FIELD)
-          .and_then(CompactValue::as_str)
-          .and_then(waiting_kind::judged_kind)
-          .is_some();
+        let answer = event.get(waiting_kind::ANSWER_FIELD).and_then(CompactValue::as_str);
+        let named_kind = answer.and_then(waiting_kind::judged_kind).is_some();
         let held = listed_codes || !named_kind;
-        if !held {
+        let how_missing =
+          answer.and_then(how_line::how_of).map(|how| matches!(how, How::Missing(_)));
+        if !held && how_missing != Some(true) {
           accepted.insert(digest.to_string());
         }
         window.push(AskRead {
@@ -139,6 +145,7 @@ fn log_of(events: &[CompactValue]) -> AskLog {
             event.get("link").and_then(CompactValue::as_str).map(str::to_string),
           ),
           held,
+          how_missing,
           replay: None,
         });
       }
@@ -158,6 +165,7 @@ fn log_of(events: &[CompactValue]) -> AskLog {
             event.get("link").and_then(CompactValue::as_str).map(str::to_string),
           ),
           held,
+          how_missing: None,
           replay: None,
         });
       }
@@ -181,6 +189,7 @@ fn now_read_of(event: &CompactValue) -> Option<AskRead> {
     digest: digest.to_string(),
     subject: Subject::Now,
     held: listed,
+    how_missing: None,
     replay: answer
       .zip(backend)
       .map(|(answer, backend)| Replay { answer: answer.to_string(), backend: backend.to_string() }),
@@ -236,15 +245,34 @@ fn unexplained_codes(item: &Value, answer: &str, known: &[String]) -> anyhow::Re
   )
 }
 
-/// The hold lines of an item's read: one for each unexplained code that its CODES line lists.
-pub(crate) fn holds(item: &Value, answer: &str, known: &[String]) -> anyhow::Result<Vec<String>> {
+/// The hold lines of an item's read: one for each unexplained code that its CODES line lists, unless `codes_capped`
+/// says the item's code holds are spent, then one for a `HOW: missing` line. An answer without a readable `CODES:` or
+/// `HOW:` line is a reader fault.
+pub(crate) fn holds(
+  item: &Value,
+  answer: &str,
+  known: &[String],
+  codes_capped: bool,
+) -> anyhow::Result<Vec<String>> {
   let text = item.get("text").and_then(Value::as_str).context("a waiting item has no text")?;
-  Ok(
-    unexplained_codes(item, answer, known)?
-      .iter()
-      .map(|code| format!("FAIL Waiting on you ({text}): {}", cold_read_advice::finding_of(code)))
-      .collect(),
-  )
+  let codes = unexplained_codes(item, answer, known)?;
+  let how = how_line::how_of(answer).with_context(|| {
+    format!("the cold-read answer has no readable `HOW:` line; the answer:\n{answer}")
+  })?;
+  let mut lines: Vec<String> = codes
+    .iter()
+    .filter(|_| !codes_capped)
+    .map(|code| format!("FAIL Waiting on you ({text}): {}", cold_read_advice::finding_of(code)))
+    .collect();
+  if let How::Missing(parts) = how {
+    lines.push(format!(
+      "FAIL Waiting on you ({text}): the linked page does not say how the change works, missing {}. Write it as page \
+       text open on the linked page, before the options: NOW what happens today, AFTER what happens with the change, \
+       WHY that gives the result, EXAMPLE one case followed through both.",
+      parts.join(", ")
+    ));
+  }
+  Ok(lines)
 }
 
 /// The findings an item read records: the finding of each unexplained code that an ask read's
@@ -262,11 +290,27 @@ pub(crate) fn recorded_findings(
   Ok(Some(codes.iter().map(|code| cold_read_advice::finding_of(code)).collect()))
 }
 
+/// The held code and kind reads of the window for the item of `link`.
+fn item_held(log: &AskLog, link: Option<&str>) -> usize {
+  log.window.iter().filter(|read| read.is_item_of(link) && read.held).count()
+}
+
+/// Whether the item of `link` has had its two held code and kind reads, so a further read holds nothing for them.
+pub(crate) fn codes_capped(log: &AskLog, link: Option<&str>) -> bool {
+  item_held(log, link) >= 2
+}
+
 /// Whether the item with the digest `digest` and the link `link` needs a cold read now.
 pub(crate) fn needs_read(log: &AskLog, digest: &str, link: Option<&str>) -> bool {
   let own: Vec<&AskRead> = log.window.iter().filter(|read| read.is_item_of(link)).collect();
-  let holds = own.iter().filter(|read| read.held).count();
-  match holds {
+  // Items that share a page share its link, so a sibling's read does not stand for this text. A text with no verdict of
+  // its own takes any missing one on the link.
+  let how_missing =
+    own.iter().rev().filter(|read| read.digest == digest).find_map(|read| read.how_missing);
+  if how_missing.unwrap_or_else(|| own.iter().any(|read| read.how_missing == Some(true))) {
+    return true;
+  }
+  match item_held(log, link) {
     0 => !log.accepted.contains(digest),
     1 => !own.last().is_some_and(|read| !read.held && read.digest == digest),
     _ => false,
@@ -316,6 +360,119 @@ mod tests {
       "type": USER,
       "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "ok"}]},
     }))
+  }
+
+  /// An ask read that names a kind and closes its answer with `how_line`.
+  fn how_read(digest: &str, link: &str, findings: &[&str], how_line: &str) -> CompactValue {
+    CompactValue::from_value(&json!({
+      "type": COLD_READ_CHECK,
+      "name": cold_read::ASK,
+      "item_sha256": digest,
+      "link": link,
+      "findings": findings,
+      "answer": format!("Clear.\nKIND: takeoff\n{how_line}"),
+    }))
+  }
+
+  #[test]
+  fn a_missing_how_line_holds_and_the_line_names_the_missing_parts() {
+    let item = json!({"text": "Approve the release"});
+    let lines =
+      holds(&item, "CODES: none\nHOW: missing WHY, EXAMPLE", &[], false).expect("the answer reads");
+
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("missing WHY, EXAMPLE") && lines[0].contains("before the options"));
+    for passing in ["HOW: shown", "HOW: no change"] {
+      let answer = format!("CODES: none\n{passing}");
+      assert!(holds(&item, &answer, &[], false).expect("the answer reads").is_empty());
+    }
+    assert!(holds(&item, "CODES: none", &[], false).is_err(), "no HOW line is a reader fault");
+  }
+
+  #[test]
+  fn a_read_past_the_code_cap_holds_only_by_its_how_line() {
+    let item = json!({"text": "Approve the release"});
+
+    assert!(
+      holds(&item, "CODES: F12\nHOW: shown", &[], true).expect("the answer reads").is_empty()
+    );
+    let lines = holds(&item, "CODES: F12\nHOW: missing NOW", &[], true).expect("the answer reads");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("missing NOW"), "{lines:?}");
+  }
+
+  #[test]
+  fn a_missing_how_line_is_read_again_past_the_code_cap_until_it_passes() {
+    let finding = "F12 stands without a gloss or a readable name";
+    let link = "file:///a.html";
+    let held = || how_read("a", link, &[finding], "HOW: missing WHY");
+    let log = log_of(&[held(), held()]);
+
+    assert!(codes_capped(&log, Some(link)));
+    assert!(needs_read(&log, "a", Some(link)));
+    assert!(needs_read(&log_of(&[held(), held(), held()]), "a", Some(link)));
+    let passed = log_of(&[held(), held(), how_read("a", link, &[finding], "HOW: shown")]);
+    assert!(!needs_read(&passed, "a", Some(link)));
+    let unmarked = log_of(&[held(), held(), read("a", link, &[])]);
+    assert!(needs_read(&unmarked, "a", Some(link)), "a read without the line clears nothing");
+  }
+
+  #[test]
+  fn a_sibling_item_on_the_same_page_does_not_release_a_missing_how_line() {
+    let finding = "F12 stands without a gloss or a readable name";
+    let link = "file:///a.html";
+    let log = log_of(&[
+      how_read("a", link, &[finding], "HOW: missing WHY"),
+      how_read("b", link, &[finding], "HOW: no change"),
+    ]);
+
+    assert!(codes_capped(&log, Some(link)));
+    assert!(needs_read(&log, "a", Some(link)));
+    assert!(needs_read(&log, "edited", Some(link)), "an edited text is read again too");
+    assert!(!needs_read(&log, "b", Some(link)));
+  }
+
+  #[test]
+  fn reads_held_only_by_their_how_line_leave_the_code_cap_unspent() {
+    let link = "file:///a.html";
+    let how_only = || how_read("a", link, &[], "HOW: missing WHY");
+    let log = log_of(&[how_only(), how_only()]);
+
+    assert!(!codes_capped(&log, Some(link)));
+    assert!(needs_read(&log, "a", Some(link)));
+  }
+
+  #[tokio::test]
+  async fn a_set_is_refused_at_every_submission_until_a_read_says_the_change_is_shown() {
+    use crate::status::{record_item_check, set_status, unread_waiting};
+    use crate::test_support::Home;
+
+    let home = Home::new();
+    let sid = home.manager("session", None).await;
+    let item = json!({
+      "text": "Pick the option",
+      "context": "Options: batch the writes or keep.",
+      "link": home.decision_link(),
+      "kind": "takeoff",
+    });
+    let body = json!({"waiting": [item]}).to_string();
+
+    for submission in 1..=4 {
+      let unread = unread_waiting(&home.features, &sid, &body).await.expect("the unread query");
+      assert_eq!(unread["unread"].as_array().map(Vec::len), Some(1), "submission {submission}");
+      let answer = "CODES: F12\nKIND: takeoff\nHOW: missing WHY";
+      record_item_check(&home.features, &sid, cold_read::ASK, &item, "synthetic-haiku", answer)
+        .await
+        .expect("the held read records");
+      set_status(&home.features, &sid, &body).await.expect_err("the server refuses the set");
+    }
+    let unread = unread_waiting(&home.features, &sid, &body).await.expect("the unread query");
+    assert_eq!(unread["codes_capped_links"], json!([item["link"]]));
+    let answer = "CODES: none\nKIND: takeoff\nHOW: shown";
+    record_item_check(&home.features, &sid, cold_read::ASK, &item, "synthetic-haiku", answer)
+      .await
+      .expect("the passing read records");
+    set_status(&home.features, &sid, &body).await.expect("the repaired item stores");
   }
 
   #[test]

@@ -137,6 +137,11 @@ Where the data does not exist, one line on the page says so. An addition that th
   takes the figures of "Result Pages". On a debug, explain, understanding, or fix-selection page about a problem, the
   conclusion says first, in plain words, whether an existing mechanism is broken, with what that does to the user, or a
   capability is missing. A broken mechanism stays outside every fold.
+- A page that asks the user to decide on a change that something will work differently after (a merge, a design, a
+  setting, a method, a rule text) shows open, before the options, how it works now, how it works after, why that gives
+  the result, and one example followed through both; one explanation may serve several choices. A page that asks for
+  a login, a credential or access grant, a purchase, a message to send, a budget, a test run or a fact only the user
+  has puts no change into use and needs none of this.
 - Use folding alone for an overage, and keep all page text and the template style verbatim. When a draft is over 2000 px,
   fold its secondary material; the three tallest open blocks that `charliebot artifact check` names are the first
   candidates. When only the required content stays open, stop folding, even above 2000 px. `charliebot artifact check`

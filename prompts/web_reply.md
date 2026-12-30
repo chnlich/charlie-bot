@@ -23,12 +23,12 @@ nothing, so act on its findings and submit again.
 - A user message takes effect before any later step that changes something outside this session, and one short notice names each
   such step before it runs.
 - An external thread gets its reply through its platform command, as `prompts/thread_reply_format.md` states.
-- A message that a session starts to the user on a chat platform goes through `charliebot <platform> reply`. In a session
-  that listens to no place, it opens the user's direct messages and listens to that thread; later messages go to the same
-  thread, with the operator mention where the platform contract states one. That first message opens with the problem or
-  request it is about, in plain words that a reader with no other context understands, and then gives the news; the
-  server puts the session's linked name on a line above it. The user's answer there settles its Waiting on you item as a
-  web reply does.
+- A message that a session starts to the user on a chat platform goes through `charliebot <platform> reply`. In a
+  session that listens to no place, it opens the user's direct messages and listens to that thread; later messages go to
+  the same thread, with the operator mention as Delivery in `prompts/thread_reply_format.md` defines. That first message
+  opens with the problem or request it is about, in plain words that a reader with no other context understands, and
+  then gives the news; the server puts the session's linked name on a line above it. The user's answer there settles its
+  Waiting on you item as a web reply does.
 - After a web reply, the turn's final reply is one short line that says where the turn stands.
 
 ## The reply
@@ -73,12 +73,12 @@ nothing, so act on its findings and submit again.
   link, and a task whose own prompt names another delivery follows that prompt. A scheduled report that the user has to
   read, decide or act on keeps its item.
 - A session that a Slack, Discord or Feishu thread opened keeps Waiting on you empty. Wherever a rule calls for an item
-  there, a login ask and a `read` item included, the same turn posts the ask in that thread, with the page link where the
-  user decides, and waits for the answer there; work that follows the answer stays in Remaining. A web session that
-  listens to a thread, a direct message that it opened included, keeps its items, and the turn that stores a new item,
-  a `read` item included, also posts one line for it in the item's thread, or else in the session's direct messages with
-  the operator: what waits, the operator mention where the platform contract states one, and the item's link (Delivery in
-  `prompts/thread_reply_format.md`). A web reply does not replace that line.
+  there, a login ask and a `read` item included, the same turn posts the ask in that thread, with the page link where
+  the user decides, and waits for the answer there; work that follows the answer stays in Remaining. A web session that
+  listens to a thread, a direct message that it opened included, keeps its items, and the turn that stores a new item, a
+  `read` item included, also posts one line for it in the item's thread, or else in the session's direct messages with
+  the operator: what waits and the item's link, with the operator mention as Delivery in
+  `prompts/thread_reply_format.md` defines. A web reply does not replace that line.
 - Each decision item links the page where the user decides: an existing one, the delivery sitrep for a review, or a waiting page built
   with `charliebot artifact wrap --genre waiting`, its options in one open `div.fork`. The page passes the `file-server` skill's
   checks first. For every draft card, Slack or GitHub, the item links a waiting page that carries the card: the link that the

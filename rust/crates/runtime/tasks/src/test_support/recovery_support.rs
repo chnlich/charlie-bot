@@ -505,6 +505,7 @@ fn config(
       workspace_dirs: Vec::new(),
       worktree_dir: home.join("worktrees").display().to_string(),
       scratch_dir: home.join("scripts").display().to_string(),
+      secret_files: Vec::new(),
     },
     backends: BackendsConfig { entries: Default::default(), routing: None, options, pools, calls },
     ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },

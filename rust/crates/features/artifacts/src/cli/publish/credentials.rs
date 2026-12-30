@@ -18,10 +18,10 @@ static PRIVATE_KEY: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"-----BEGIN (?:[A-Za-z0-9_-]+ )*PRIVATE KEY-----").unwrap());
 
 pub(super) fn check(home: &Path, artifact: &Path, resolved: &Path) -> Result<(), CliExit> {
-  let mask = SecretMask::load(home).map_err(|_| {
+  let mask = SecretMask::load(home).map_err(|error| {
+    let artifact = artifact.display();
     CliExit::error(format!(
-      "cannot publish {}: {CREDENTIALS_FILENAME} is unreadable or malformed",
-      artifact.display()
+      "cannot publish {artifact}: a secrets file is unreadable or malformed: {error}"
     ))
   })?;
   if let Some(entry) = mask.uncovered().first() {
@@ -43,7 +43,7 @@ pub(super) fn check(home: &Path, artifact: &Path, resolved: &Path) -> Result<(),
   let bytes =
     fs::read(resolved).map_err(|error| refuse(&format!("cannot read artifact: {error}")))?;
   if let Some(entry) = mask.entry_in(name.as_bytes()).or_else(|| mask.entry_in(&bytes)) {
-    return Err(refuse(&format!("contains {CREDENTIALS_FILENAME} entry {entry}")));
+    return Err(refuse(&format!("contains {entry}")));
   }
   if PRIVATE_KEY.is_match(&bytes) {
     return Err(refuse("contains a PEM private key header"));

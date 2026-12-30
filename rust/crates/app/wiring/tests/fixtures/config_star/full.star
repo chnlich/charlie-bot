@@ -75,6 +75,7 @@ options = [
     "workspace_dirs": ["~/workspace"],
     "worktree_dir": "~/worktrees",
     "scratch_dir": "~/scripts",
+    "secret_files": ["/synthetic/netrc"],
   },
   "backends": {
     "routing": {"command": ["synthetic-router"]},

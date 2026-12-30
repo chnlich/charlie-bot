@@ -360,6 +360,10 @@ pub struct PathsConfig {
   /// rule holds that folder.
   #[serde(default = "default_scratch_dir")]
   pub scratch_dir: String,
+  /// The files whose secrets are masked in agent tool output and that `charliebot secret run` reads
+  /// (`crate::secret_mask`). Each path is kept as written, since it names the file's secrets; `~` expands at each read.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub secret_files: Vec<String>,
 }
 
 impl SectionModel for PathsConfig {
@@ -1263,6 +1267,7 @@ fn default_paths() -> PathsConfig {
     workspace_dirs: default_workspace_dirs(),
     worktree_dir: default_worktree_dir(),
     scratch_dir: default_scratch_dir(),
+    secret_files: Vec::new(),
   }
 }
 

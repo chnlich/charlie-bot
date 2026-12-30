@@ -101,6 +101,7 @@ impl Fixture {
         workspace_dirs: Vec::new(),
         worktree_dir: "/synthetic/worktrees".to_string(),
         scratch_dir: "/synthetic/scripts".to_string(),
+        secret_files: Vec::new(),
       },
       backends: BackendsConfig {
         entries: Default::default(),

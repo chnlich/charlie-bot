@@ -219,6 +219,9 @@ stay YAML.
   `scripts/start-server.sh` starts on neither file while the check fails, unless a `config.star` only lacks a
   credential or program.
 - A program outside the repository reads a value with `charliebot config get <key>` and never parses the file.
+- To give a program a stored secret, run `charliebot secret run --env NAME=SECRET -- PROGRAM` in place of reading the
+  file that holds it; `SECRET` is `section.key` or `PATH#ENTRY`, as its mask text writes it. A value that a program
+  splits or encodes is not masked.
 - To go back, write the same content to `config.yaml`, then delete `config.star`.
 
 ---

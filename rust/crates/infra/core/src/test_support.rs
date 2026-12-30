@@ -223,6 +223,7 @@ pub fn synthetic_config(home: impl Into<PathBuf>) -> CharlieBotConfig {
       workspace_dirs: Vec::new(),
       worktree_dir: "/synthetic/worktrees".to_string(),
       scratch_dir: "/synthetic/scripts".to_string(),
+      secret_files: Vec::new(),
     },
     backends: BackendsConfig::default(),
     ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },

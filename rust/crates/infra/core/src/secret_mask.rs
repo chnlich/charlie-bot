@@ -1,24 +1,30 @@
-//! The mask over the secret values of `credentials.yaml` in agent tool output.
+//! The mask over stored secret values in agent tool output.
 //!
-//! A masked value is a text whose key name ends in `key`, `token`, `secret` or `password` and which has
-//! `MIN_SECRET_CHARS` characters or more. Each occurrence becomes `<masked: credentials.yaml section.key>`, the value's
-//! mask text. The file is read at each load, so a new or changed value counts at once.
+//! The values are those of `credentials.yaml` under a key name that ends in `key`, `token`, `secret` or `password`,
+//! and the secrets of the files that the host configuration lists ([`files`]). A value of `MIN_SECRET_CHARS`
+//! characters or more is masked. Each occurrence becomes the value's mask text, `<masked: credentials.yaml
+//! section.key>` or `<masked: PATH#ENTRY>`. The files are read at each load, so a new or changed value counts at once.
 
-use std::path::Path;
+mod files;
+
+use std::path::{Path, PathBuf};
 
 use aho_corasick::{AhoCorasick, MatchKind};
 
 use crate::config::{CREDENTIALS_FILENAME, ConfigError};
 use crate::credentials::{Unreadable, load_credentials};
+use crate::paths::realpath;
+use files::is_secret_name;
+pub use files::{FileSecret, Listed, load_listed};
 
 /// A shorter value is left readable: it is a setting or a placeholder, and masking it would hit ordinary text.
 const MIN_SECRET_CHARS: usize = 16;
 
 /// The fixed text that every mask text starts with.
-pub const MASK_PREFIX: &str = "<masked: credentials.yaml ";
+pub const MASK_PREFIX: &str = "<masked: ";
 
-/// The key-name endings that mark a secret. Descriptions, model names, client ids and folder ids end in none of them.
-const SECRET_KEY_ENDINGS: [&str; 4] = ["key", "token", "secret", "password"];
+/// The start of the mask text of a `credentials.yaml` value.
+const CREDENTIALS_PREFIX: &str = "<masked: credentials.yaml ";
 
 struct Secret {
   value: Vec<u8>,
@@ -33,35 +39,46 @@ pub struct SecretMask {
   matcher: Option<AhoCorasick>,
   /// The secret entries that are references without a value, so their values are not covered.
   uncovered: Vec<Unreadable>,
+  /// The listed secret files.
+  files: Vec<PathBuf>,
 }
 
 impl SecretMask {
-  /// The mask of `<home>/credentials.yaml`. A missing file masks nothing. The error of an unreadable or malformed file
-  /// names the file alone: a parser's message can quote the file's content.
+  /// The complete mask of the profile at `home`: an error when a source of secrets cannot be read.
   pub fn load(home: &Path) -> Result<Self, ConfigError> {
-    let credentials = load_credentials(home).map_err(|_| {
-      ConfigError(format!(
-        "secret mask: cannot read {}, so no value is masked",
+    match Self::load_partial(home) {
+      (mask, None) => Ok(mask),
+      (_, Some(error)) => Err(error),
+    }
+  }
+
+  /// The mask over every source that can be read, and the error that names each one that cannot. A missing
+  /// `credentials.yaml` masks nothing. The error names files alone: a parser's message can quote the file's content.
+  pub fn load_partial(home: &Path) -> (Self, Option<ConfigError>) {
+    let mut faults = Vec::new();
+    let mut secrets = Vec::new();
+    let mut uncovered = Vec::new();
+    match load_credentials(home) {
+      Ok(credentials) => {
+        uncovered =
+          credentials.unreadable().filter(|entry| is_secret_name(&entry.key)).cloned().collect();
+        secrets.extend(
+          credentials.text_entries().filter(|(_, key, _)| is_secret_name(key)).filter_map(
+            |(section, key, text)| secret(text, format!("{CREDENTIALS_PREFIX}{section}.{key}>")),
+          ),
+        );
+      }
+      Err(_) => faults.push(format!(
+        "secret mask: cannot read {}, so its values are not masked",
         home.join(CREDENTIALS_FILENAME).display()
-      ))
-    })?;
-    let is_secret_name = |key: &str| {
-      let name = key.to_ascii_lowercase();
-      SECRET_KEY_ENDINGS.iter().any(|ending| name.ends_with(ending))
-    };
-    let uncovered =
-      credentials.unreadable().filter(|entry| is_secret_name(&entry.key)).cloned().collect();
-    let secrets: Vec<Secret> = credentials
-      .text_entries()
-      .filter_map(|(section, key, text)| {
-        // A YAML block scalar ends in a line end that the printed value need not carry.
-        let value = text.trim_end_matches('\n');
-        (is_secret_name(key) && value.chars().count() >= MIN_SECRET_CHARS).then(|| Secret {
-          value: value.as_bytes().to_vec(),
-          mask: format!("{MASK_PREFIX}{section}.{key}>"),
-        })
-      })
-      .collect();
+      )),
+    }
+    let listed = load_listed(home);
+    for found in &listed.secrets {
+      let mask = format!("{MASK_PREFIX}{}>", found.name);
+      secrets.extend(found.patterns.iter().filter_map(|text| secret(text, mask.clone())));
+    }
+    faults.extend(listed.faults);
     // Leftmost-longest, so a value that holds another one wins.
     let matcher = (!secrets.is_empty())
       .then(|| {
@@ -70,8 +87,19 @@ impl SecretMask {
           .build(secrets.iter().map(|secret| &secret.value))
       })
       .transpose()
-      .map_err(|_| ConfigError("secret mask: cannot build the matcher".to_string()))?;
-    Ok(Self { secrets, matcher, uncovered })
+      .unwrap_or_else(|_| {
+        secrets.clear();
+        faults.push("secret mask: cannot build the matcher, so no value is masked".to_string());
+        None
+      });
+    let error = (!faults.is_empty()).then(|| ConfigError(faults.join("; ")));
+    (Self { secrets, matcher, uncovered, files: listed.files }, error)
+  }
+
+  /// Whether `path` is one of the listed secret files.
+  pub fn lists(&self, path: &Path) -> bool {
+    let target = realpath(path);
+    self.files.iter().any(|file| realpath(file) == target)
   }
 
   /// The secret entries this mask cannot cover, each with its reason.
@@ -89,11 +117,10 @@ impl SecretMask {
     self.secrets.iter().map(|secret| secret.mask.as_str())
   }
 
-  /// The `section.key` of a value that `bytes` hold, or `None` when they hold none.
-  pub fn entry_in(&self, bytes: &[u8]) -> Option<&str> {
+  /// The description of a value that `bytes` hold ([`describe`]), or `None` when they hold none.
+  pub fn entry_in(&self, bytes: &[u8]) -> Option<String> {
     let found = self.matcher.as_ref()?.find(bytes)?;
-    let mask = &self.secrets[found.pattern().as_usize()].mask;
-    mask.strip_prefix(MASK_PREFIX)?.strip_suffix('>')
+    Some(describe(&self.secrets[found.pattern().as_usize()].mask))
   }
 
   /// `bytes` with each value masked, or `None` when they hold none.
@@ -145,13 +172,34 @@ impl SecretMask {
   }
 }
 
+/// `text` as a value to mask, or `None` when it is too short.
+fn secret(text: &str, mask: String) -> Option<Secret> {
+  // A YAML block scalar ends in a line end that the printed value need not carry.
+  let value = text.trim_end_matches('\n');
+  (value.chars().count() >= MIN_SECRET_CHARS)
+    .then(|| Secret { value: value.as_bytes().to_vec(), mask })
+}
+
+/// What a mask text stands for: `credentials.yaml entry section.key` or `secret PATH#ENTRY`.
+pub fn describe(mask: &str) -> String {
+  let inner = |prefix| mask.strip_prefix(prefix).and_then(|rest: &str| rest.strip_suffix('>'));
+  match inner(CREDENTIALS_PREFIX) {
+    Some(entry) => format!("{CREDENTIALS_FILENAME} entry {entry}"),
+    None => format!("secret {}", inner(MASK_PREFIX).unwrap_or(mask)),
+  }
+}
+
 /// Each text in `text` that has the form of a mask text, whether or not a stored value has that name now.
 pub fn mask_form_texts(text: &str) -> impl Iterator<Item = &str> {
   text.match_indices(MASK_PREFIX).filter_map(move |(start, _)| {
-    let rest = &text[start + MASK_PREFIX.len()..];
+    let rest = &text[start..];
     let end = rest.find(['>', '\n'])?;
-    (rest[end..].starts_with('>') && rest[..end].contains('.'))
-      .then(|| &text[start..=start + MASK_PREFIX.len() + end])
+    let found = rest.get(..=end).filter(|found| found.ends_with('>'))?;
+    let named = match found.strip_prefix(CREDENTIALS_PREFIX) {
+      Some(entry) => entry.contains('.'),
+      None => found.contains('#'),
+    };
+    named.then_some(found)
   })
 }
 

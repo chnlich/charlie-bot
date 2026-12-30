@@ -78,6 +78,11 @@ paths:
   workspace_dirs:
     - ~/workspace
   worktree_dir: ~/worktrees
+  # secret_files (optional, default empty): files whose secrets agent tool output masks and
+  # `charliebot secret run` hands to a program by name; `~` expands. Forms: JSON or KEY=value env (values of keys
+  # ending in key, token, secret or password), netrc (passwords), a PEM or OpenSSH private key, or one line of text.
+  # secret_files:
+  #   - ~/.netrc
 
 # Backends: the model-switch options, the named pools of members, and the call classes that name them.
 backends:

@@ -138,7 +138,7 @@ fn faults(home: &Path, document: &Value, search_path: Option<&OsStr>) -> Faults 
 /// `text` with every secret of `<home>/credentials.yaml` masked.
 pub fn mask(home: &Path, text: String) -> String {
   // A file that does not load has no value to mask, and the checks quote none of it.
-  let Ok(mask) = SecretMask::load(home) else { return text };
+  let (mask, _) = SecretMask::load_partial(home);
   match mask.mask_bytes(text.as_bytes()) {
     Some(masked) => String::from_utf8_lossy(&masked).into_owned(),
     None => text,

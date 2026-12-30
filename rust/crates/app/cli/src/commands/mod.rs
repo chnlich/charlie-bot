@@ -36,6 +36,7 @@ pub mod router;
 pub mod scan_guard;
 pub mod scan_run;
 pub mod screenshots;
+pub mod secret;
 pub mod secret_mask;
 pub mod session;
 pub mod session_brief;

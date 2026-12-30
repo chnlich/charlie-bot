@@ -91,6 +91,8 @@ message Paths {
   string worktree_dir = 2;
   // The directory of scratch folders that the disk sweep reads.
   string scratch_dir = 3;
+  // The files whose secrets are masked in agent tool output and named by `charliebot secret run`.
+  repeated string secret_files = 4;
 }
 
 message Backends {

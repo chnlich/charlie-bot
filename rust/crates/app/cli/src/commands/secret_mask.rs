@@ -45,7 +45,14 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     .expect("try_get_matches_from validated the arguments");
   let home = home::charliebot_home_dir()
     .map_err(|error| CliExit::usage(format!("could not resolve the CharlieBot home: {error}")))?;
-  let mask = SecretMask::load(&home).map_err(|error| CliExit::usage(error.to_string()))?;
+  let (mask, fault) = SecretMask::load_partial(&home);
+  if let Some(error) = fault {
+    // With a value to mask, the answer matters more than the status: a failed hook's answer is dropped.
+    if mask.is_empty() {
+      return Err(CliExit::usage(error.to_string()));
+    }
+    eprintln!("secret-mask: {error}");
+  }
   report_uncovered("secret-mask", &mask);
   run(&mut std::io::stdin().lock(), &mask, cli.devin, &mut std::io::stdout().lock())
 }
@@ -70,13 +77,13 @@ fn run(
   Ok(())
 }
 
-/// The mask of the profile at `home`, for a caller that goes on without one: a broken credentials file is reported
-/// under `command` and masks nothing, since it is often what the agent is there to repair.
+/// The mask of the profile at `home`, for a caller that goes on without a complete one: a source that cannot be read
+/// is reported under `command` and masks nothing, since it is often what the agent is there to repair.
 pub fn load_or_report(command: &str, home: &Path) -> SecretMask {
-  let mask = SecretMask::load(home).unwrap_or_else(|error| {
+  let (mask, fault) = SecretMask::load_partial(home);
+  if let Some(error) = fault {
     eprintln!("{command}: {error}");
-    SecretMask::default()
-  });
+  }
   report_uncovered(command, &mask);
   mask
 }

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::process::exit;
 use std::time::Duration;
 
-use crate::commands::secret_mask::report_uncovered;
+use crate::commands::secret_mask::load_or_report;
 use charliebot_agents::foreground::call::{
   CallSpec, GUARD_SUBCOMMAND, call_id_from_cgroup, is_guard_start_failure, run_call,
 };
@@ -110,15 +110,14 @@ pub fn call_main(args: &[OsString]) {
       refuse(&format!("foreground-call: cannot locate the charliebot executable: {error}"))
     }
   };
-  let mask = home::charliebot_home_dir()
-    .map_err(|error| error.to_string())
-    .and_then(|home| SecretMask::load(&home).map_err(|error| error.to_string()))
-    .unwrap_or_else(|error| {
-      // The command still runs: a broken credentials file is often what the agent is there to repair.
+  // The command runs with whatever can be masked: a broken secrets file is often what the agent is there to repair.
+  let mask = match home::charliebot_home_dir() {
+    Ok(home) => load_or_report("foreground-call", &home),
+    Err(error) => {
       eprintln!("foreground-call: {error}");
       SecretMask::default()
-    });
-  report_uncovered("foreground-call", &mask);
+    }
+  };
   let spec = CallSpec {
     mask,
     parent: call_parent_dir(session_cgroup),

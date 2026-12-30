@@ -33,7 +33,7 @@ const UNNOTED: [&str; 17] = [
 ];
 
 /// The command words that take a verb word after them.
-const VERB_GROUPS: [&str; 28] = [
+const VERB_GROUPS: [&str; 29] = [
   "artifact",
   "backend",
   "backup",
@@ -52,6 +52,7 @@ const VERB_GROUPS: [&str; 28] = [
   "memory",
   "plan",
   "screenshots",
+  "secret",
   "session",
   "session trigger",
   "slack",

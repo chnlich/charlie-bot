@@ -19,7 +19,7 @@ use std::path::Path;
 use charliebot_core::config::CREDENTIALS_FILENAME;
 use charliebot_core::event_types;
 use charliebot_core::paths::realpath;
-use charliebot_core::secret_mask::{MASK_PREFIX, SecretMask, mask_form_texts};
+use charliebot_core::secret_mask::{MASK_PREFIX, SecretMask, describe, mask_form_texts};
 use serde_json::Value;
 
 use super::metadata_write::{self, Roots, WriteRule, process_roots, resolve};
@@ -54,7 +54,7 @@ pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
         }
         let entry = guard.added(&target, command, "")?;
         Some(format!(
-          "scan-guard refuses this command: its text holds the mask of the {CREDENTIALS_FILENAME} entry `{entry}` and \
+          "scan-guard refuses this command: its text holds the mask of the {entry} and \
            it writes the existing file {target}. Tool output shows that mask in place of the stored value, so writing \
            it replaces the value with the mask text. Change only the other lines, with a small edit whose old and new \
            text leave the masked line out or an in-place command such as `sed -i` that holds no mask text. When the \
@@ -132,28 +132,27 @@ struct Guard {
 }
 
 impl Guard {
-  /// The entry, `section.key`, of a counted mask text that `new` holds more of than `old`, for a write to the absolute
-  /// path `target`.
+  /// The description of a counted mask text that `new` holds more of than `old`, for a write to the absolute path
+  /// `target`.
   fn added(&self, target: &str, new: &str, old: &str) -> Option<String> {
     let adds = |mask: &&str| new.matches(*mask).count() > old.matches(*mask).count();
-    let credentials = self.roots.store.join(CREDENTIALS_FILENAME);
-    let mask = if realpath(Path::new(target)) == realpath(&credentials) {
+    let target = Path::new(target);
+    let load = || secret_mask::load_or_report("scan-guard", &self.roots.store);
+    let mask = if realpath(target) == realpath(&self.roots.store.join(CREDENTIALS_FILENAME))
+      || self.mask.get_or_init(load).lists(target)
+    {
       mask_form_texts(new).find(adds)
     } else {
-      self
-        .mask
-        .get_or_init(|| secret_mask::load_or_report("scan-guard", &self.roots.store))
-        .mask_texts()
-        .find(adds)
+      self.mask.get_or_init(load).mask_texts().find(adds)
     }?;
-    Some(mask.trim_start_matches(MASK_PREFIX).trim_end_matches('>').to_string())
+    Some(describe(mask))
   }
 
   /// The refusal for a file tool or a patch that adds a mask text to the file at `target`, or `None`.
   fn refused(&self, target: &str, new: &str, old: &str) -> Option<String> {
     let entry = self.added(target, new, old)?;
     Some(format!(
-      "scan-guard refuses this write: it adds the mask of the {CREDENTIALS_FILENAME} entry `{entry}` to {target}. Tool \
+      "scan-guard refuses this write: it adds the mask of the {entry} to {target}. Tool \
        output shows that mask in place of the stored value, so writing it replaces the value with the mask text. Keep \
        the line that holds the value out of your change: edit only the lines around it with a small edit whose old and \
        new text leave that line out, or run a shell command that changes the other lines in place, such as `sed -i`, \

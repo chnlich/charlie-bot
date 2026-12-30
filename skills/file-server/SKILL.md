@@ -176,10 +176,12 @@ answers the eight questions of `prompts/cold_read.md`.
 
 ### Source Check
 
-The Source Check judges the facts the user may rely on; the cold read judges readability. A plan page takes the verify
-round of the plan-approval skill in place of this check. The fact-check worker reads
-`$CHARLIEBOT_REPO_ROOT/prompts/source_check.md` itself: its task spec holds only the page, the hand-over message and the
-sources, and its other sections point to that file.
+The Source Check judges what the user acts on first (the main conclusion, the headline numbers, the decisions and next
+steps), then the other facts; the cold read judges readability. A plan page takes the verify round of the plan-approval
+skill in place of this check. The fact-check worker reads `$CHARLIEBOT_REPO_ROOT/prompts/source_check.md` itself and
+finds the evidence itself: its task spec holds only the page, the hand-over message, the session that made the page and
+each source file that another rule requires (such as the form of a signed text), and its other sections point to that
+file.
 
 - An understanding page, or a page with an open fork or a proposed option or acceptance criterion, is shared only after a
   separate read-only fact-check worker checks it and the author folds the findings in. Correct each claim, or give its
@@ -187,6 +189,9 @@ sources, and its other sections point to that file.
   check the rewritten premises before sharing.
 - Any other page starts its check in the same turn as its cold read, before sharing. The author corrects the page in
   place with the findings of both.
+- A later change to the conclusion, a headline number or a decision that does not come from these findings starts the
+  check again.
+- One header meta chip of the checked page names the model that checked it and the number of claims corrected.
 
 ### Taste Check
 

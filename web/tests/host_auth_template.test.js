@@ -116,6 +116,10 @@ function renderSudoCard(record) {
 }
 
 function allText(node) {
+  // append() takes plain strings as text, as the DOM does.
+  if (typeof node === 'string') {
+    return node;
+  }
   return [node.textContent, ...node.children.map(allText)].join('\n');
 }
 

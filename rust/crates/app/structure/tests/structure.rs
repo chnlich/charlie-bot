@@ -2039,6 +2039,12 @@ const OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow { name: "image/vnd.microsoft.icon", owner: "infra/compat", hint: MIME_HINT },
   OwnerRow { name: "image/webp", owner: "infra/compat", hint: MIME_HINT },
   OwnerRow {
+    name: "text/event-stream",
+    owner: "infra/compat",
+    hint: "Use `charliebot_compat::compression::TEXT_EVENT_STREAM`; the transport skip list, the server's identity \
+           responder and Slack's MCP client read it.",
+  },
+  OwnerRow {
     name: "text/html",
     owner: "infra/compat",
     hint: "Use `charliebot_compat::mimetypes_table::TEXT_HTML`; the auth gate's login-page check and Slack's \

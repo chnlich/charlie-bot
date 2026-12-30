@@ -6,6 +6,7 @@
 use std::fmt::Display;
 use std::time::Duration;
 
+use charliebot_compat::compression::TEXT_EVENT_STREAM;
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_services::draft::DraftSendFailure;
 use http::header;
@@ -15,7 +16,6 @@ use serde_json::{Value, json};
 use super::auto_reply::ts::SlackTs;
 
 const TOOL: &str = "slack_send_message";
-const EVENT_STREAM: &str = "text/event-stream";
 const REQUEST_ID: u64 = 1;
 
 /// The longest message the tool takes: its description limits each text element to 5000 characters.
@@ -73,7 +73,7 @@ pub(crate) async fn send_message(
     .post(url)
     .bearer_auth(token)
     .header(header::CONTENT_TYPE, APPLICATION_JSON)
-    .header(header::ACCEPT, format!("{APPLICATION_JSON}, {EVENT_STREAM}"))
+    .header(header::ACCEPT, format!("{APPLICATION_JSON}, {TEXT_EVENT_STREAM}"))
     .timeout(timeout)
     .body(serde_json::to_vec(&call).expect("a JSON payload serializes"))
     .send()
@@ -90,7 +90,7 @@ pub(crate) async fn send_message(
     .headers()
     .get(header::CONTENT_TYPE)
     .and_then(|value| value.to_str().ok())
-    .is_some_and(|value| value.starts_with(EVENT_STREAM));
+    .is_some_and(|value| value.starts_with(TEXT_EVENT_STREAM));
   let body = response.bytes().await.map_err(unknown)?;
   let body = String::from_utf8_lossy(&body);
   let answer = if streamed { event_answer(&body) } else { serde_json::from_str(&body).ok() };

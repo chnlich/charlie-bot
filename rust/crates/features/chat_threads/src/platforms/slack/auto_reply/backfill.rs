@@ -174,16 +174,10 @@ async fn decide_trigger(
     bail!("the burst moved between its reads: it now ends at {}", decided.burst.last.ts);
   }
   let burst = &decided.burst;
-  // The record measures how soon the operator answers in person, so agent sessions' replies are left out.
-  let answer = operator_answer::first_answer(
-    pipeline.slack(),
-    pipeline.operator_id(),
-    burst,
-    burst,
-    direct,
-    false,
-  )
-  .await?;
+  // The record measures how soon the operator answers in person.
+  let answer =
+    operator_answer::first_answer(pipeline.slack(), pipeline.operator_id(), burst, burst, direct)
+      .await?;
   let link = pipeline.slack().permalink(channel, last.ts).await?;
   let mut decision = serde_json::to_value(decided.decision)?;
   decision["elapsed_ms"] = json!(elapsed.as_millis());

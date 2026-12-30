@@ -2081,3 +2081,78 @@ async fn an_agent_reply_closes_a_row_that_the_automatic_reply_leaves_open() {
   harness.run().await;
   assert_eq!(harness.count(AUTO_REPLY_SEEN), 1, "the agent's reply closes the row");
 }
+
+/// The own bot's post in the thread of `root`, sent `ago` seconds before the run.
+fn bot_reply(channel: &str, ago: i64, root: &str) -> Value {
+  thread_reply(channel, &ts_ago(ago), root, BOT_USER, "The notes are on the test wiki.")
+}
+
+#[tokio::test]
+async fn the_bots_answer_in_its_own_group_dm_thread_answers_the_persons_messages() {
+  let root = ts_ago(4000);
+  let text = format!("<@{BOT_USER}> and the date?");
+  let slack = Slack::with_asks(vec![thread_ask(GROUP, 1916, &root, &text)]);
+  slack.push(message(GROUP, &root, BOT_USER, "The release is planned."));
+  slack.push(bot_reply(GROUP, 1860, &root));
+  let harness = Harness::start(Some(&["group_dm"]), true, slack).await;
+  harness.run().await;
+  assert_eq!(harness.count(DRAFT_REGISTERED), 0);
+  assert!(harness.posted().is_empty());
+  assert_eq!(harness.count(AUTO_REPLY_SEEN), 1, "the burst's row is not open");
+  assert_eq!(harness.reads_in_runs(1).await, 0);
+}
+
+#[tokio::test]
+async fn the_bots_answer_in_the_thread_of_a_top_level_question_answers_it() {
+  let slack = Slack::with_asks(vec![mention(1860)]);
+  slack.push(bot_reply(PUBLIC_CHANNEL, 1800, &ts_ago(1860)));
+  let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
+  harness.run().await;
+  assert_eq!(harness.count(DRAFT_REGISTERED), 0);
+  assert!(harness.posted().is_empty());
+  assert_eq!(harness.count(AUTO_REPLY_SEEN), 1);
+}
+
+#[tokio::test]
+async fn a_bot_answer_that_arrives_before_a_post_goes_out_stops_it() {
+  for during_decision in [true, false] {
+    let harness = Harness::start(DEFAULT_PLACES, true, Slack::with_asks(vec![mention(1860)])).await;
+    let answer = |world: &mut SlackWorld| {
+      world.messages.push(bot_reply(PUBLIC_CHANNEL, 90, &ts_ago(1860)));
+    };
+    if during_decision {
+      harness.inject_during_decision(answer);
+    } else {
+      harness.inject_before_send(answer);
+    }
+    harness.run().await;
+    assert_eq!(harness.count(DRAFT_REGISTERED), usize::from(!during_decision));
+    assert!(harness.posted().is_empty(), "during the decision: {during_decision}");
+  }
+  // The interim sentence, asked for outside a run's decision.
+  let slack = Slack::with_asks(vec![mention(2101)]);
+  slack.push(bot_reply(PUBLIC_CHANNEL, 90, &ts_ago(2101)));
+  let harness = Harness::start(DEFAULT_PLACES, true, slack).await;
+  post_interim_in_one_run(&harness, &[2101]).await;
+  assert!(harness.posted().is_empty());
+}
+
+#[tokio::test]
+async fn a_bot_post_that_answers_nothing_leaves_the_question_its_decision() {
+  let root = ts_ago(4000);
+  let in_thread = || vec![thread_ask(GROUP, 1860, &root, &question())];
+  let other_app = thread_reply(GROUP, &ts_ago(1800), &root, OTHER_BOT, "a notice from a bot");
+  for (what, post) in [
+    ("before the last message", bot_reply(GROUP, 1900, &root)),
+    ("at the top level", message(GROUP, &ts_ago(1800), BOT_USER, "a notice from the bot")),
+    ("of another app's bot", other_app),
+  ] {
+    let slack = Slack::with_asks(in_thread());
+    slack.push(message(GROUP, &root, OTHER_PERSON, "a thread about the release"));
+    slack.push(post);
+    let harness = Harness::start(Some(&["group_dm"]), true, slack).await;
+    harness.run().await;
+    assert_eq!(harness.count(DRAFT_REGISTERED), 1, "{what}");
+    assert_eq!(harness.posted().len(), 1, "{what}");
+  }
+}

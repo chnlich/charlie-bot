@@ -320,6 +320,19 @@ async function refusalDetail(res, failedLabel) {
   return detail;
 }
 
+// The request behind a user's action. A refusal and a network failure both throw with the action named: fetch's own
+// text ("Failed to fetch") does not say which action failed.
+async function actionFetch(url, options, failedLabel) {
+  let res;
+  try {
+    res = await fetch(url, options);
+  } catch (err) {
+    throw new Error(`${failedLabel}: network error · ${err.message}`);
+  }
+  if (!res.ok) throw new Error(await refusalDetail(res, failedLabel));
+  return res;
+}
+
 // ---------------------------------------------------------------------------
 // The reader's language for the page's one localized label
 // ---------------------------------------------------------------------------

@@ -56,12 +56,11 @@ async function createSessionNode(taskParentId, group) {
   const backendSel = document.getElementById('new-session-backend');
   // An empty picker (no visible entry) names no backend, and the server takes its default.
   const backend = backendSel?.value || undefined;
-  const res = await fetch('/api/sessions/', {
+  const res = await actionFetch('/api/sessions/', {
     method: 'POST',
     headers: JSON_HEADERS,
     body: JSON.stringify(taskCreateBody(taskParentId, backend, group)),
-  });
-  if (!res.ok) throw new Error(await refusalDetail(res, 'Create session failed'));
+  }, 'Create session failed');
   return res.json();
 }
 

@@ -97,12 +97,11 @@ async function commitRename() {
   if (!newName || !renameSessionId) return;
 
   try {
-    const res = await fetch(`/api/sessions/${renameSessionId}`, {
+    await actionFetch(`/api/sessions/${renameSessionId}`, {
       method: 'PATCH',
       headers: JSON_HEADERS,
       body: JSON.stringify({ name: newName }),
-    });
-    if (!res.ok) throw new Error(await refusalDetail(res, 'Rename failed'));
+    }, 'Rename failed');
     // Update DOM — the sidebar row, and through the displayed-session module
     // the header and tab title when this is the displayed session. A rename
     // never changes which session is displayed. A refused rename leaves the

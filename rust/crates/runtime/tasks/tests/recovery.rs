@@ -2401,7 +2401,13 @@ fn a_restart_before_a_cut_continuation_is_reported_names_the_reboot() -> anyhow:
     let worker =
       stack.node("worker", Some(&manager.id), TaskProfile::Worker, Some(script_run_spec())).await?;
     let run = cut_continuation_record(&worker.id, "run-cut", RunKind::Work)?;
-    hold_cut_end_after_finish(&stack, run).await?;
+    let run_id = run.id.clone();
+    launch_reboot_cut_run(&stack, run).await?;
+    // The finish is on record and no end is open: no node pass ran, so nothing has reported.
+    let mut cut = RunOutcome::new(RunOutcomeKind::Failed);
+    cut.exit_code = Some(-1);
+    cut.error = Some(UNWATCHED_END.to_string());
+    stack.store().record_finish(&worker.id, &run_id, cut).await?;
     assert!(child_reports(&stack, &manager.id)?.is_empty());
     anyhow::Ok((stack, manager.id))
   })?;

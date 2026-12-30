@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::fs::File;
 use std::fs::OpenOptions;
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -1048,6 +1047,7 @@ impl FifoChats {
 
   /// Feed `first` and every file a search opens after it. Returns how many it opened after `first`.
   async fn drain(&mut self, first: File) -> usize {
+    use std::io::Write;
     let mut writer = first;
     let mut later = 0;
     loop {

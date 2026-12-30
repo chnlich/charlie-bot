@@ -14,7 +14,10 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 
-use charliebot_core::git::{GIT_DIR_NAME, REMOTE_NAME, heads_ref, remote_ref, strip_remote_ref};
+use charliebot_core::git::{
+  GIT_DIR_NAME, REMOTE_NAME, head_abbrev_args, heads_ref, remote_ref, shallow_repository_args,
+  strip_remote_ref,
+};
 use charliebot_core::git::{
   ancestry_args, object_exists_args, ref_exists_args, resolve_args, worktree_add_detached_args,
   worktree_add_existing_branch_args, worktree_add_new_branch_args, worktree_prune_args,
@@ -295,23 +298,18 @@ pub fn git_worktree_dir_name(branch_name: &str) -> String {
 
 /// Get the current branch of the repo.
 pub async fn git_current_branch(repo_path: &Path) -> anyhow::Result<String> {
-  let proc = match git_proc_bytes(
-    repo_path,
-    &["rev-parse", "--abbrev-ref", "HEAD"],
-    SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
-  )
-  .await
-  {
-    Ok(proc) => proc,
-    Err(GitProcError::TimedOut) => {
-      anyhow::bail!(
-        "git rev-parse timed out after {}s in {}",
-        secs_text(SUBPROCESS_GIT_READ_TIMEOUT_ASYNC),
-        repo_path.display()
-      )
-    }
-    Err(GitProcError::Spawn(error)) => anyhow::bail!("git rev-parse failed: {error}"),
-  };
+  let proc =
+    match git_proc_bytes(repo_path, &head_abbrev_args(), SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await {
+      Ok(proc) => proc,
+      Err(GitProcError::TimedOut) => {
+        anyhow::bail!(
+          "git rev-parse timed out after {}s in {}",
+          secs_text(SUBPROCESS_GIT_READ_TIMEOUT_ASYNC),
+          repo_path.display()
+        )
+      }
+      Err(GitProcError::Spawn(error)) => anyhow::bail!("git rev-parse failed: {error}"),
+    };
   if proc.returncode != 0 {
     let error_message = trimmed(&proc.stderr);
     if error_message.contains("unknown revision") {
@@ -651,7 +649,7 @@ async fn unpublished_branch_resolution(
 async fn is_shallow_repository(repo_path: &Path) -> bool {
   let (ok, out, _) = git_stdout(
     repo_path,
-    &["rev-parse", "--is-shallow-repository"],
+    &shallow_repository_args(),
     SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
     "git rev-parse",
   )

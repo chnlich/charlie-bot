@@ -1673,6 +1673,12 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::git::ref_name_is_valid`.",
   },
   OwnerRow {
+    name: "rev-parse",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::git::object_id_args`, `short_id_args`, `resolve_args` or another of its \
+           `rev-parse` argument functions.",
+  },
+  OwnerRow {
     name: "merge-base",
     owner: "infra/core",
     hint: "Use `charliebot_core::git::merge_base_args` or `charliebot_core::git::ancestry_args`.",

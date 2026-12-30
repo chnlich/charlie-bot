@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use axum::response::Response;
 use charliebot_compat::responses;
-use charliebot_core::git::{merge_base_args, object_exists_args, output_within};
+use charliebot_core::git::{merge_base_args, object_exists_args, object_id_args, output_within};
 use charliebot_core::str_methods::universal_newlines;
 use http::StatusCode;
 use serde_json::json;
@@ -127,8 +127,7 @@ fn quoted(args: &[&str]) -> String {
 /// Each ref's full commit SHA, in order, from one `rev-parse` call.
 pub(crate) async fn resolve_commits(repo: &Path, refs: &[&str]) -> Result<Vec<String>, Response> {
   let specs: Vec<String> = refs.iter().map(|reference| format!("{reference}^{{commit}}")).collect();
-  let mut args = vec!["rev-parse"];
-  args.extend(specs.iter().map(String::as_str));
+  let args = object_id_args(&specs.iter().map(String::as_str).collect::<Vec<_>>());
   let stdout = run(repo, &args, READ_TIMEOUT, "git rev-parse failed").await?;
   Ok(stdout.split_whitespace().map(str::to_string).collect())
 }

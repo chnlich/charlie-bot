@@ -302,6 +302,7 @@ impl FileSync {
 impl SyncTicket {
   /// Wait until an fsync covering this ticket completes. Blocks the calling thread; async callers run it inside
   /// `off_worker`.
+  #[track_caller]
   pub(crate) fn wait(&self) -> io::Result<()> {
     check_disk_wait();
     match self.receiver.recv() {

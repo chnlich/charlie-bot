@@ -9,6 +9,7 @@
 //! hands to one is not seen.
 
 use std::io;
+use std::panic::Location;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::thread::{self, ThreadId};
@@ -32,63 +33,85 @@ impl Owner {
   }
 }
 
-/// One entry for each held control lock.
-static HOLDERS: Mutex<Vec<Owner>> = Mutex::new(Vec::new());
+/// A source position: the one that took a lock, or the one that waits.
+pub type Position = &'static Location<'static>;
 
-fn holders() -> MutexGuard<'static, Vec<Owner>> {
+/// One entry for each held control lock: its owner and the position that took it.
+static HOLDERS: Mutex<Vec<(Owner, Position)>> = Mutex::new(Vec::new());
+
+fn holders() -> MutexGuard<'static, Vec<(Owner, Position)>> {
   HOLDERS.lock().expect("the control holder mutex is not poisoned")
 }
 
-fn held() -> bool {
-  holders().contains(&Owner::current())
+/// Where the current owner took a control lock, or `None` when it holds none.
+fn held() -> Option<Position> {
+  let current = Owner::current();
+  holders().iter().find(|(owner, _)| *owner == current).map(|(_, taken_at)| *taken_at)
 }
 
 /// Records that the current task holds a control lock until this drops, on whichever task it drops.
-pub struct ControlHold(Owner);
+pub struct ControlHold(Owner, Position);
 
 impl ControlHold {
-  pub fn enter() -> Self {
+  /// `taken_at` is the position that took the lock, which a report names.
+  pub fn enter(taken_at: Position) -> Self {
     let owner = Owner::current();
-    holders().push(owner);
-    Self(owner)
+    holders().push((owner, taken_at));
+    Self(owner, taken_at)
   }
 }
 
 impl Drop for ControlHold {
   fn drop(&mut self) {
     let mut holders = holders();
-    let at =
-      holders.iter().position(|owner| *owner == self.0).expect("a held control lock is listed");
+    let at = holders
+      .iter()
+      .position(|(owner, taken_at)| *owner == self.0 && std::ptr::eq(*taken_at, self.1))
+      .expect("a held control lock is listed");
     holders.swap_remove(at);
   }
 }
 
 /// Report a wait for the disk by a task that holds the control lock. A holder releases the lock first
-/// (`ControlGuard::release` waits once the lock is free). The operation goes on in a release build.
+/// (`ControlGuard::release` waits once the lock is free). The operation goes on in a release build. The report names
+/// the caller as the position that waits; the writers of this crate pass that on to their own callers.
+#[track_caller]
 pub fn check_disk_wait() {
-  if held() {
-    tracing::error!(target: STORE_LOG_TARGET, "disk_wait_under_control_lock");
-    debug_assert!(false, "waited for an fsync while holding the control lock");
+  check_disk_wait_at(Location::caller());
+}
+
+pub(crate) fn check_disk_wait_at(waits_at: Position) {
+  if let Some(taken_at) = held() {
+    tracing::error!(target: STORE_LOG_TARGET, %taken_at, %waits_at, "disk_wait_under_control_lock");
+    debug_assert!(
+      false,
+      "waited for an fsync while holding the control lock taken at {taken_at}, waiting at {waits_at}"
+    );
   }
 }
 
 /// Report a wait for a session's event lock or aggregator build lock by a task that holds the control lock. Another task
 /// holds those across an fsync or a whole-log read, so every session would wait for it. A holder appends under the lock
 /// and announces after `ControlGuard::release`.
+#[track_caller]
 pub fn check_session_lock_wait() {
-  if held() {
-    tracing::error!(target: STORE_LOG_TARGET, "session_lock_wait_under_control_lock");
-    debug_assert!(false, "waited for a session lock while holding the control lock");
+  if let Some(taken_at) = held() {
+    let waits_at = Location::caller();
+    tracing::error!(target: STORE_LOG_TARGET, %taken_at, %waits_at, "session_lock_wait_under_control_lock");
+    debug_assert!(
+      false,
+      "waited for a session lock while holding the control lock taken at {taken_at}, waiting at {waits_at}"
+    );
   }
 }
 
 /// `std::fs::rename`, which reports a holder of the control lock that replaces an existing target. A holder's rename
 /// first asks the kernel to refuse an existing target, so the check costs no further disk call unless it reports.
-pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {
-  if held() {
+pub(crate) fn rename(from: &Path, to: &Path, waits_at: Position) -> io::Result<()> {
+  if held().is_some() {
     match renameat2(AT_FDCWD, from, AT_FDCWD, to, RenameFlags::RENAME_NOREPLACE) {
       Ok(()) => return Ok(()),
-      Err(Errno::EEXIST) => check_disk_wait(),
+      Err(Errno::EEXIST) => check_disk_wait_at(waits_at),
       // A file system without the flag cannot tell a new target from an existing one without a further call.
       Err(Errno::EINVAL | Errno::ENOSYS | Errno::EOPNOTSUPP) => {}
       Err(errno) => return Err(errno.into()),

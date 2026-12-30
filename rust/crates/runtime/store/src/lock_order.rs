@@ -11,9 +11,10 @@
 //! finds it, and writes an error line in a release build.
 
 use std::collections::HashMap;
+use std::panic::Location;
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, Weak};
 
-use charliebot_core::control_hold::{ControlHold, Owner};
+use charliebot_core::control_hold::{ControlHold, Owner, Position};
 use charliebot_core::logging::STORE_LOG_TARGET;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
@@ -54,14 +55,20 @@ impl LockOrder {
   }
 
   /// Record that the current task holds a `rank` lock until the returned entry drops.
+  #[track_caller]
   pub(crate) fn hold(self: &Arc<Self>, rank: Rank) -> Held {
-    self.enter(rank, None)
+    self.enter(rank, None, Location::caller())
   }
 
-  fn enter(self: &Arc<Self>, rank: Rank, run: Option<RunKey>) -> Held {
+  /// [`LockOrder::hold`] of the control lock, which the disk-wait report names by the position that took it.
+  pub(crate) fn hold_control(self: &Arc<Self>, taken_at: Position) -> Held {
+    self.enter(Rank::Control, None, taken_at)
+  }
+
+  fn enter(self: &Arc<Self>, rank: Rank, run: Option<RunKey>, taken_at: Position) -> Held {
     let owner = Owner::current();
     self.held().entry(owner).or_default().push(HeldLock { rank, run: run.clone() });
-    let control = (rank == Rank::Control).then(ControlHold::enter);
+    let control = (rank == Rank::Control).then(|| ControlHold::enter(taken_at));
     Held { order: Arc::clone(self), owner, rank, run, _control: control }
   }
 
@@ -143,7 +150,7 @@ pub struct RunGuard {
 impl RunGuard {
   /// The proof for `guard`, the taken lock of the run that `key` names, recorded in `order`.
   pub(crate) fn new(order: &Arc<LockOrder>, key: RunKey, guard: OwnedMutexGuard<()>) -> Self {
-    Self { _held: order.enter(Rank::Run, Some(key)), _guard: guard }
+    Self { _held: order.enter(Rank::Run, Some(key), Location::caller()), _guard: guard }
   }
 }
 
@@ -348,10 +355,24 @@ mod tests {
         false
       }
       Err(panic) => {
-        let message = panic.downcast_ref::<&str>().expect("an assertion message");
+        let message = panic.downcast_ref::<String>().expect("an assertion message");
         assert!(message.contains("holding the control lock"), "{}: {message}", writer.name);
         true
       }
+    }
+  }
+
+  #[tokio::test]
+  async fn a_disk_wait_report_names_the_position_that_took_the_lock_and_the_one_that_waits() {
+    let (home, store) = make_test_store();
+    let path = home.path().join("record");
+    let (_guard, taken) = (store.control_lock().await, line!());
+    let waits = line!() + 1;
+    let report = catch_unwind(|| fsutil::atomic_write_text_synced(&path, "new")).unwrap_err();
+    let report = report.downcast_ref::<String>().expect("an assertion message");
+    for (role, line) in [("taken", taken), ("waiting", waits)] {
+      let position = format!("{role} at {}:{line}:", file!());
+      assert!(report.contains(&position), "{position} in {report}");
     }
   }
 

@@ -33,7 +33,7 @@ use nix::fcntl::{AT_FDCWD, RenameFlags, renameat2};
 #[cfg(feature = "test-support")]
 use nix::sys::signal::Signal;
 
-use crate::control_hold::check_disk_wait;
+use crate::control_hold::{self, Position, check_disk_wait_at};
 
 /// How long the sync thread lets replacements collect before it syncs, so that the writes of one step of a turn share
 /// one sync for each file.
@@ -78,33 +78,62 @@ fn queue() -> MutexGuard<'static, Queue> {
   QUEUE.lock().expect("the replacement queue mutex is not poisoned")
 }
 
-/// Publish `sibling`, whose open descriptor is `newest`, as `path`. A missing target and a file system without the
-/// exchange take the plain rename.
-pub(crate) fn swap_in(sibling: &Path, path: &Path, newest: File) -> io::Result<()> {
-  if fs::symlink_metadata(path).is_ok_and(|target| !target.is_dir()) {
-    match exchange(sibling, path) {
-      Ok(()) => {
-        write_step("exchange");
-        #[cfg(feature = "test-support")]
-        EXCHANGES.fetch_add(1, Ordering::SeqCst);
-        enqueue(path, Some(sibling.to_path_buf()), newest);
-        return Ok(());
-      }
+/// Publish `sibling`, whose open descriptor is `newest`, as `path`. A target that exists is exchanged with, also one
+/// that another writer creates during the call. A file system without the exchange takes the plain rename.
+pub(crate) fn swap_in(
+  sibling: &Path,
+  path: &Path,
+  newest: File,
+  waits_at: Position,
+) -> io::Result<()> {
+  loop {
+    match fs::symlink_metadata(path) {
+      Ok(target) if !target.is_dir() => match exchange(sibling, path) {
+        Ok(()) => {
+          write_step("exchange");
+          #[cfg(feature = "test-support")]
+          EXCHANGES.fetch_add(1, Ordering::SeqCst);
+          enqueue(path, Some(sibling.to_path_buf()), newest);
+          return Ok(());
+        }
+        Err(errno) if unsupported(errno) => {
+          check_disk_wait_at(waits_at);
+          fs::rename(sibling, path)?;
+          write_step("rename-over");
+          return Ok(());
+        }
+        // The target is gone since the check: the write is of a new file.
+        Err(Errno::ENOENT) => {}
+        Err(errno) => return Err(errno.into()),
+      },
+      // A plain rename could overwrite a file that took the directory's place.
+      Ok(_) => return Err(Errno::EISDIR.into()),
+      Err(error) if error.kind() == ErrorKind::NotFound => {}
+      Err(error) => return Err(error),
+    }
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_NEW_RENAME.take() {
+      hook();
+    }
+    match renameat2(AT_FDCWD, sibling, AT_FDCWD, path, RenameFlags::RENAME_NOREPLACE) {
+      Ok(()) => break,
+      // Another writer created the target since the lookup: look again, and exchange with it.
+      Err(Errno::EEXIST) => {}
       Err(errno) if unsupported(errno) => {
-        check_disk_wait();
-        fs::rename(sibling, path)?;
-        write_step("rename-over");
-        return Ok(());
+        control_hold::rename(sibling, path, waits_at)?;
+        break;
       }
-      // The target is gone since the check: the write is of a new file.
-      Err(Errno::ENOENT) => {}
       Err(errno) => return Err(errno.into()),
     }
   }
-  // Another writer can create the target after the metadata lookup or a failed exchange.
-  crate::control_hold::rename(sibling, path)?;
   enqueue(path, None, newest);
   Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+  /// Set by a test, to run code between the lookup that finds no target and the rename.
+  static BEFORE_NEW_RENAME: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
 }
 
 fn exchange(sibling: &Path, path: &Path) -> Result<(), Errno> {
@@ -383,12 +412,14 @@ pub fn wait_for_background_syncs() {
 #[cfg(test)]
 mod tests {
   use std::cell::Cell;
+  use std::panic::Location;
   use std::process::Command;
 
   use serde_json::Value;
   use tempfile::TempDir;
 
   use super::*;
+  use crate::control_hold::ControlHold;
   use crate::fsutil::atomic_write_text;
 
   fn document(version: u32) -> String {
@@ -427,6 +458,29 @@ mod tests {
       fs::write(directory.path().join(name), text).expect("a sibling is written");
     }
     (directory, path)
+  }
+
+  /// Two stores' readers can create one record. The holder of the control lock that loses that race exchanges with the
+  /// other writer's file, so it starts no flush, and that content stays readable until the new one is synced.
+  #[test]
+  fn a_holder_exchanges_with_a_target_that_appears_after_its_lookup() {
+    skip_merge_wait();
+    let directory = tempfile::tempdir().expect("the test directory is created");
+    let path = directory.path().join("state.json");
+    let held_syncs = hold_background_syncs();
+    let other = path.clone();
+    BEFORE_NEW_RENAME.set(Some(Box::new(move || {
+      fs::write(other, document(1)).expect("the other writer creates the target");
+    })));
+    {
+      let _hold = ControlHold::enter(Location::caller());
+      atomic_write_text(&path, &document(2)).expect("the holder's write lands");
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), document(2));
+    assert_eq!(sibling_texts(directory.path()), [document(1)]);
+    drop(held_syncs);
+    wait_for_background_syncs();
+    assert_eq!(sibling_texts(directory.path()), Vec::<String>::new());
   }
 
   #[test]

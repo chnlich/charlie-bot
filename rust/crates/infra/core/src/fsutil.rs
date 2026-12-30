@@ -7,6 +7,7 @@ use std::io::{self, BufWriter, ErrorKind, IntoInnerError, Read, Seek, SeekFrom, 
 use std::num::NonZeroU64;
 use std::ops::Deref;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::panic::Location;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -15,7 +16,7 @@ use nix::fcntl::{Flock, FlockArg};
 use nix::unistd::SysconfVar;
 use uuid::Uuid;
 
-use crate::control_hold::{self, check_disk_wait};
+use crate::control_hold::{self, check_disk_wait, check_disk_wait_at};
 use crate::replace::{self, remove_sibling, write_step};
 #[cfg(feature = "test-support")]
 pub use crate::replace::{
@@ -42,8 +43,9 @@ impl StagedFile {
     Ok(Self { file, temporary, target: target.to_path_buf() })
   }
 
+  #[track_caller]
   pub fn publish(&mut self) -> std::io::Result<()> {
-    control_hold::rename(&self.temporary, &self.target)
+    control_hold::rename(&self.temporary, &self.target, Location::caller())
   }
 }
 
@@ -62,13 +64,15 @@ impl Drop for StagedFile {
 /// the new content and only then deletes the old one (`crate::replace`). Until that sync a power loss can leave the
 /// target empty, cut short or zero-filled, so a file written here is read through [`read_json_replaced`], or its
 /// loss costs nothing. A file with another reader takes [`atomic_write_text_renamed`].
+#[track_caller]
 pub fn atomic_write_text(path: &Path, text: &str) -> std::io::Result<()> {
+  let waits_at = Location::caller();
   let temporary = sibling_of(path);
   let result = (|| {
     let mut file = File::create(&temporary)?;
     file.write_all(text.as_bytes())?;
     write_step("written");
-    replace::swap_in(&temporary, path, file)
+    replace::swap_in(&temporary, path, file, waits_at)
   })();
   if result.is_err() {
     remove_sibling(&temporary);
@@ -79,6 +83,7 @@ pub fn atomic_write_text(path: &Path, text: &str) -> std::io::Result<()> {
 /// [`atomic_write_text`] with a plain rename onto the target, which ext4 answers by starting the new data's flush
 /// (auto_da_alloc). The rename of a busy disk can take close to a second, so a caller that holds a lock that others
 /// wait on uses [`atomic_write_text`].
+#[track_caller]
 pub fn atomic_write_text_renamed(path: &Path, text: &str) -> std::io::Result<()> {
   write_sibling_then_rename(path, text, false)
 }
@@ -86,6 +91,7 @@ pub fn atomic_write_text_renamed(path: &Path, text: &str) -> std::io::Result<()>
 /// [`atomic_write_text`] with an fsync of the sibling before a plain rename. A rename over a fresh file does not force
 /// its data to disk on ext4 (auto_da_alloc covers only a rename that replaces an existing file). The file can therefore
 /// read back empty after a power loss unless the sync comes first.
+#[track_caller]
 pub fn atomic_write_text_synced(path: &Path, text: &str) -> std::io::Result<()> {
   write_sibling_then_rename(path, text, true)
 }
@@ -96,13 +102,16 @@ fn sibling_of(path: &Path) -> PathBuf {
   path.with_file_name(format!(".{name}.{}.tmp", Uuid::now_v7().simple()))
 }
 
+#[track_caller]
 fn write_sibling_then_rename(path: &Path, text: &str, sync: bool) -> std::io::Result<()> {
+  // A closure has its own caller position, so the writer's is read here.
+  let waits_at = Location::caller();
   let temporary = sibling_of(path);
   let result = (|| {
     let mut file = File::create(&temporary)?;
     file.write_all(text.as_bytes())?;
     if sync {
-      check_disk_wait();
+      check_disk_wait_at(waits_at);
       file.sync_all()?;
       write_step("sync");
     }
@@ -112,7 +121,7 @@ fn write_sibling_then_rename(path: &Path, text: &str, sync: bool) -> std::io::Re
       std::fs::rename(&temporary, path)?;
       write_step("rename");
     } else {
-      control_hold::rename(&temporary, path)?;
+      control_hold::rename(&temporary, path, waits_at)?;
     }
     Ok(())
   })();
@@ -125,17 +134,19 @@ fn write_sibling_then_rename(path: &Path, text: &str, sync: bool) -> std::io::Re
 /// Stream `write`'s bytes into `path` through a uniquely named sibling, swapped in by `rename` as
 /// [`atomic_write_text`] does. The payload never has to exist as one buffer, and a failing `write` leaves the old
 /// content and no sibling behind. The error type is the caller's, so a refusal from `write` passes through unchanged.
+#[track_caller]
 pub fn atomic_write_stream<E: From<std::io::Error>>(
   path: &Path,
   write: impl FnOnce(&mut BufWriter<File>) -> Result<(), E>,
 ) -> Result<(), E> {
+  let waits_at = Location::caller();
   let temporary = sibling_of(path);
   let result: Result<(), E> = (|| {
     let mut stream = BufWriter::new(File::create(&temporary)?);
     write(&mut stream)?;
     stream.flush()?;
     drop(stream);
-    control_hold::rename(&temporary, path)?;
+    control_hold::rename(&temporary, path, waits_at)?;
     Ok(())
   })();
   if result.is_err() {
@@ -147,17 +158,19 @@ pub fn atomic_write_stream<E: From<std::io::Error>>(
 /// [`atomic_write_stream`] swapped in as [`atomic_write_text`] does, so the call waits for no disk and a holder of the
 /// control lock can make it. It takes that function's rule for readers: the file's loss after a power loss costs
 /// nothing.
+#[track_caller]
 pub fn atomic_write_stream_exchanged<E: From<std::io::Error>>(
   path: &Path,
   write: impl FnOnce(&mut BufWriter<File>) -> Result<(), E>,
 ) -> Result<(), E> {
+  let waits_at = Location::caller();
   let temporary = sibling_of(path);
   let result: Result<(), E> = (|| {
     let mut stream = BufWriter::new(File::create(&temporary)?);
     write(&mut stream)?;
     let file = stream.into_inner().map_err(IntoInnerError::into_error)?;
     write_step("written");
-    replace::swap_in(&temporary, path, file)?;
+    replace::swap_in(&temporary, path, file, waits_at)?;
     Ok(())
   })();
   if result.is_err() {
@@ -170,7 +183,9 @@ pub fn atomic_write_stream_exchanged<E: From<std::io::Error>>(
 /// fsynced, and swapped in by `rename`. The directory is fsynced after the swap, so the new file survives a power loss.
 /// The sibling is removed when a step before the swap fails. Callers that hold owner-only data pass `0o600`, so the
 /// file never sits at a wider mode.
+#[track_caller]
 pub fn atomic_write_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+  let waits_at = Location::caller();
   let directory =
     path.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
   let temporary = sibling_of(path);
@@ -179,7 +194,7 @@ pub fn atomic_write_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Resul
     file.write_all(bytes)?;
     // The creating umask can clear bits that `mode` sets, so the mode is applied to the open file.
     file.set_permissions(Permissions::from_mode(mode))?;
-    check_disk_wait();
+    check_disk_wait_at(waits_at);
     file.sync_all()?;
     drop(file);
     std::fs::rename(&temporary, path)?;
@@ -195,11 +210,13 @@ pub fn atomic_write_mode(path: &Path, bytes: &[u8], mode: u32) -> std::io::Resul
 /// access bits `mode` before `build` runs, so a builder that creates or truncates it keeps `mode`: owner-only data
 /// passes `0o600`. The sibling is then swapped in by `rename` as [`atomic_write_text`] does, and removed when a step
 /// before the swap fails.
+#[track_caller]
 pub fn atomic_build_mode<E: From<std::io::Error>>(
   path: &Path,
   mode: u32,
   build: impl FnOnce(&Path) -> Result<(), E>,
 ) -> Result<(), E> {
+  let waits_at = Location::caller();
   let temporary = sibling_of(path);
   let result: Result<(), E> = (|| {
     let file = OpenOptions::new().write(true).create_new(true).mode(mode).open(&temporary)?;
@@ -207,7 +224,7 @@ pub fn atomic_build_mode<E: From<std::io::Error>>(
     file.set_permissions(Permissions::from_mode(mode))?;
     drop(file);
     build(&temporary)?;
-    control_hold::rename(&temporary, path)?;
+    control_hold::rename(&temporary, path, waits_at)?;
     Ok(())
   })();
   if result.is_err() {
@@ -227,6 +244,7 @@ pub fn atomic_build_mode<E: From<std::io::Error>>(
 /// and the original error. A failed truncation is reported with both failures and the offset where the torn tail
 /// starts. A process killed mid-write can still leave a partial line; the newline rule puts the next record on a line
 /// of its own.
+#[track_caller]
 pub fn append_line(path: &Path, line: &[u8], mode: u32) -> std::io::Result<usize> {
   append_line_inner(path, line, mode, true)
     .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
@@ -243,6 +261,7 @@ pub fn append_line_unsynced(path: &Path, line: &[u8], mode: u32) -> std::io::Res
 /// Sync the data of the file at `path` to disk. An fsync on any descriptor of the file covers every write to it,
 /// including writes other processes made, so a caller that deferred its appends' syncs can confirm them all with one
 /// call. The error names the file.
+#[track_caller]
 pub fn sync_data(path: &Path) -> std::io::Result<()> {
   check_disk_wait();
   File::open(path)
@@ -252,6 +271,7 @@ pub fn sync_data(path: &Path) -> std::io::Result<()> {
 
 /// Truncate the file at `path` to `len` bytes under its exclusive lock, and sync the new length. A `len` past the
 /// file's end is an error, never an extension: `set_len` would fill the gap with NUL bytes.
+#[track_caller]
 pub fn truncate_locked(path: &Path, len: u64) -> std::io::Result<()> {
   let file = OpenOptions::new().write(true).open(path)?;
   let file =
@@ -268,6 +288,7 @@ pub fn truncate_locked(path: &Path, len: u64) -> std::io::Result<()> {
   file.sync_data()
 }
 
+#[track_caller]
 fn append_line_inner(path: &Path, line: &[u8], mode: u32, sync: bool) -> std::io::Result<usize> {
   let file = OpenOptions::new().create(true).read(true).append(true).mode(mode).open(path)?;
   let mut file =

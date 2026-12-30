@@ -113,6 +113,7 @@ impl ControlGuard {
 
   /// Fail when a rollback has taken a line that this operation may have read. A holder calls it before a write that
   /// stores a decision for a later operation to act on, which the failing `release` would come too late to stop.
+  #[track_caller]
   pub fn check_reads(&self) -> StoreResult<()> {
     wait_durable(&self.syncs, self.failures_before(), &[])
   }
@@ -123,6 +124,7 @@ impl ControlGuard {
   }
 }
 
+#[track_caller]
 fn wait_durable(
   syncs: &AppendSyncs,
   failures_before: u64,
@@ -333,7 +335,7 @@ impl ControlLock {
         failures_at_take: syncs.failures(),
         syncs,
         released: false,
-        held: Some(order.hold(Rank::Control)),
+        held: Some(order.hold_control(caller)),
         guard: Some(guard),
       }
     }

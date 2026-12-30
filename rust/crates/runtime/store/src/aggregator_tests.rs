@@ -1330,3 +1330,15 @@ fn a_model_fallback_message_passes_on_the_stored_fields_of_each_shape() {
     ]
   );
 }
+
+/// For you pairs a stale-thread refusal with its reply by the thread the row names.
+#[test]
+fn a_refusal_row_keeps_the_thread_its_record_names() {
+  let refusal =
+    |id: &str| json!({"type": "assistant_error", "id": id, "content": "stale_thread: unread"});
+  let mut named = refusal("new");
+  named["thread"] = json!("1700000000.000100");
+  let frames = frames_of(&[named, refusal("old")]);
+  let threads: Vec<&Value> = frames.iter().map(|frame| &frame["message"]["thread"]).collect();
+  assert_eq!(threads, [&json!("1700000000.000100"), &Value::Null]);
+}

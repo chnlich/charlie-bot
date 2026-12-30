@@ -903,10 +903,15 @@ fn render_builtin<E: EventFields>(
       "role": event_types::SEPARATOR_ROLE,
       event_types::THINKING_SECONDS: event.field(event_types::THINKING_SECONDS).map(EventFields::to_owned_value).unwrap_or(Value::Null),
     }),
-    ChatEventType::AssistantError => json!({
-      "role": "system",
-      "content": format!("Error: {}", event.field("content").map_or_else(String::new, event_str)),
-    }),
+    ChatEventType::AssistantError => {
+      let text = event.field("content").map_or_else(String::new, event_str);
+      let mut message = json!({"role": "system", "content": format!("Error: {text}")});
+      // A reply gate's refusal names the thread the reply was going to; For you pairs a later reply with it.
+      if let Some(thread) = event.field("thread") {
+        message["thread"] = thread.to_owned_value();
+      }
+      message
+    }
     ChatEventType::Error => {
       let content = event
         .field("content")

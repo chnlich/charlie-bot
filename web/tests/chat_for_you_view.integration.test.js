@@ -245,6 +245,33 @@ test('For you shows only the user, web reply, notice and error rows, in order', 
   assert.deepEqual(rowsOf(rig.root), FIXTURE_ROWS);
 });
 
+// A stale-thread refusal leaves For you once a reply reached the thread it names, on the page load and on the live
+// append; otherwise it stays as a plain line, and Everything keeps the record.
+test('a stale-thread refusal leaves For you only after a reply to its own thread', () => {
+  const at = (n) => ({event_index: n});
+  const refusal = eMsg('system', 'x', 'Error: stale_thread: agent text', {...at(1), thread: 'T1'});
+  const oldRecord = {...refusal, thread: undefined};
+  const other = eMsg('system', 'o', 'Error: operator_absent: not present', {...at(2), thread: 'T1'});
+  const reply = (thread) => eMsg('thread_reply', 'r', 'answer', {...at(3), platform: 'slack', thread});
+  const row = (rig, id) => rig.engine.forYouHead.concat(rig.root.children)
+    .find((el) => el.dataset?.messageId === id);
+  const cases = [
+    ['reply to the refused thread', refusal, 'T1', null],
+    ['reply to another thread', refusal, 'T2', /Reply not sent/],
+    ['record without a thread', oldRecord, 'T1', /A reply was held/],
+  ];
+  for (const [name, before, thread, line] of cases) {
+    const live = forYouRig([before, other]);
+    live.engine.appendMessage(reply(thread));
+    for (const rig of [live, forYouRig([before, other, reply(thread)])]) {
+      assert.ok(row(rig, 'o'), `${name}: another refusal stays`);
+      if (line) assert.match(row(rig, 'x').textContent, line, name);
+      else assert.equal(row(rig, 'x'), undefined, name);
+    }
+    assert.equal(live.engine.entries[0].msg.content, refusal.content, name);
+  }
+});
+
 // The page draws no model switch row: the view row's line names the last switch. A notice without the model names says
 // that a message waits, so it stays a row, in For you and in Everything.
 const WAITING_NOTICE = 'Auto is out of quota. This message waits and runs at 2030-01-01 00:00 UTC.';

@@ -664,6 +664,7 @@ async fn reply_gate_refuses_the_stale_thread_and_records_only_the_refusal() {
     "the refusal is the session's one new record"
   );
   assert_eq!(events_after.last().unwrap()["type"], charliebot_core::event_types::ASSISTANT_ERROR);
+  assert_eq!(events_after.last().unwrap()["thread"], TS, "For you pairs the reply by this thread");
 }
 
 /// The reported failure end to end: another person started the thread, and the operator's `@` summoned the

@@ -13,11 +13,16 @@ use serde_json::{Value, json};
 use crate::thread_base::ThreadPlatform;
 use crate::thread_event::REPLY_THREAD;
 
-/// The chat line the platform's reply event renders as: its role `thread_reply`, the platform's name, and the reply's
-/// content (`reply_line`). An event without content renders empty content.
+/// The chat line the platform's reply event renders as: its role `thread_reply`, the platform's name, the reply's
+/// content and, when the event records it, the thread it went to. An event without content renders empty content.
 pub fn reply_line(platform: &ThreadPlatform, event: &Value) -> Value {
   let content = event.get("content").map(text_repr::value_str).unwrap_or_default();
-  json!({"role": THREAD_REPLY_ROLE, "platform": platform.name, "content": content})
+  let mut line = json!({"role": THREAD_REPLY_ROLE, "platform": platform.name, "content": content});
+  if let Some(thread) = event.get(platform.reply_event_type).and_then(|sent| sent.get(REPLY_THREAD))
+  {
+    line[REPLY_THREAD] = thread.clone();
+  }
+  line
 }
 
 /// The reply receipt a stored thread reply answers with: the posted flag, the text, the operator-only note, the
@@ -72,4 +77,17 @@ pub fn operator_only_note(links: &[String]) -> Option<String> {
     "Application-route links stay as written; the operator alone can open them: {}",
     links.join(", ")
   ))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  /// For you pairs a stale-thread refusal with the reply to the same thread, so the line names the thread.
+  #[test]
+  fn a_reply_line_names_the_thread_the_reply_went_to() {
+    let platform = &crate::platforms::slack::thread_contract::SLACK;
+    let event = json!({"content": "answer", "slack_reply": {"thread": "1700000000.000100"}});
+    assert_eq!(reply_line(platform, &event)["thread"], "1700000000.000100");
+  }
 }

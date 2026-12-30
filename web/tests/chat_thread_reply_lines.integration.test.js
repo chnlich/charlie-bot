@@ -83,3 +83,26 @@ test('a thread reply card shows each single-newline line on its own line', async
   })()`), [2, 0, 0, 1]);
   assert.equal((await text('bubble')).trim(), 'one two');
 });
+
+test('For you drops a stale-thread refusal once its reply went out, and rewords the others', async () => {
+  const refusal = (id, n, thread) => row('system', id, 'Error: stale_thread: the thread holds 1 message(s)',
+    {event_index: n, thread});
+  const summon = (id, n, text) => row('agent_message', id, text,
+    {event_index: n, from_session_name: 'Sam', slack: {thread_ts: `${n}00.1`}});
+  store.profile = 'manager';
+  store.messages.splice(0, store.messages.length,
+    refusal('old-refusal', 0, undefined),
+    summon('first', 1, 'Please check the nightly export.'),
+    refusal('sent-refusal', 2, '100.1'),
+    row('thread_reply', 'answer', 'The export finished.', {event_index: 3, platform: 'slack', thread: '100.1'}),
+    summon('second', 4, 'Please check the weekly export too.'),
+    refusal('unsent-refusal', 5, '400.1'),
+  );
+  const {page} = await openChatPage(chrome.cdp, `http://127.0.0.1:${server.address().port}`, store.sessionId);
+  await until(() => page.evaluate('document.querySelector(\'[data-message-id="answer"]\') !== null'), 'the reply');
+  await saveProofScreenshot(page);
+  const text = (id) => page.evaluate(`document.querySelector('[data-message-id="${id}"]')?.innerText ?? null`);
+  assert.equal(await text('sent-refusal'), null);
+  assert.match(await text('unsent-refusal'), /Reply not sent/);
+  assert.match(await text('old-refusal'), /A reply was held/);
+});

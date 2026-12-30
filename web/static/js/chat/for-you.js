@@ -120,6 +120,31 @@ let emptyRow = null;
 let emptyRowLine = null;
 let emptyRowNamesComposer = null;
 
+// The reply gate's stale-thread refusal (chat_threads listener/reply.rs). The record's text is written to the agent, so
+// For you drops the row once a reply went to the thread the record names, and until then says so in the reader's words.
+// A record that names no thread cannot be paired, so its line claims neither outcome.
+const STALE_THREAD_PREFIX = FOR_YOU_RULE.error.prefix + 'stale_thread:';
+const UNSENT_REPLY_TEXT = 'Reply not sent: the thread has new messages. The agent will read them first.';
+const HELD_REPLY_TEXT = 'A reply was held because the thread had new messages. The agent reads them before replying.';
+const rewordedEntries = new WeakMap();
+
+// `shown` with each stale-thread refusal dropped or reworded. The reworded row is an entry of its own, so Everything
+// keeps the record's text.
+function settleRefusals(shown, entries) {
+  return shown.flatMap((entry) => {
+    const msg = entry.msg;
+    if (!isErrorRow(msg) || !msg.content.startsWith(STALE_THREAD_PREFIX)) return [entry];
+    const sent = msg.thread && entries.some(({msg: reply}) => reply.role === FOR_YOU_RULE.thread.reply_role
+      && reply.thread === msg.thread && reply.event_index > msg.event_index);
+    if (sent) return [];
+    if (!rewordedEntries.has(msg)) {
+      const content = msg.thread ? UNSENT_REPLY_TEXT : HELD_REPLY_TEXT;
+      rewordedEntries.set(msg, {msg: {...msg, content}, node: null, ready: false});
+    }
+    return [rewordedEntries.get(msg)];
+  });
+}
+
 // The store's entries that For you shows, in order. A worker session shows the user's messages, its refused
 // sends' rows and its model fallback notices that name no models.
 function items(entries) {
@@ -131,7 +156,7 @@ function items(entries) {
     return ordered.filter((entry) => entry.msg.role === 'user' || entry.msg.role === 'model_fallback_notice'
       || isRefusedSendRow(entry.msg));
   }
-  return ordered.filter((entry) => showsInForYou(entry.msg));
+  return settleRefusals(ordered.filter((entry) => showsInForYou(entry.msg)), ordered);
 }
 
 // The round-end message of every agent reply in a completed round, keyed by the

@@ -31,8 +31,7 @@ use charliebot_core::fsutil;
 use charliebot_core::model_id;
 use charliebot_core::paths;
 use charliebot_core::proc_identity;
-use charliebot_core::text_repr::is_truthy;
-use charliebot_services::account_usage::{ALL_MODELS, QuotaWindowReading};
+use charliebot_services::account_usage::{ALL_MODELS, QuotaWindowReading, window_scope};
 use charliebot_services::backend::{IMPROVE_TOKEN_MIN_SECONDS, LaunchContext};
 use charliebot_services::usage::{self, FIVE_HOUR_WINDOW_MINUTES};
 use charliebot_store::metadata::UtcDateTime;
@@ -409,18 +408,8 @@ pub fn observe_usage_panel(state: &ClaudeAccountState, label: &str, usage_data: 
 }
 
 fn panel_scope_matches(window: &Value, family: &str) -> bool {
-  let scope = window.get(usage::PANEL_SCOPE_LABEL);
-  if !scope.is_some_and(is_truthy) {
-    return true;
-  }
-  let scope = scope
-    .and_then(Value::as_str)
-    .map_or_else(
-      || scope.expect("the early return above leaves the label present").to_string(),
-      str::to_string,
-    )
-    .to_lowercase();
-  family_scope_matches(&scope, family)
+  let scope = window_scope(window);
+  scope == ALL_MODELS || family_scope_matches(&scope, family)
 }
 
 fn live_windows<'a>(
@@ -492,7 +481,7 @@ pub fn latest_reading(
   };
   if !live_windows(panel, Some(model), moment)
     .iter()
-    .any(|window| window.get(usage::PANEL_SCOPE_LABEL).is_some_and(is_truthy))
+    .any(|window| window_scope(window) != ALL_MODELS)
   {
     return general;
   }

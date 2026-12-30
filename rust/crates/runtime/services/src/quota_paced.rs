@@ -19,9 +19,10 @@ use charliebot_store::{Store, layout};
 use serde_json::{Map, Value};
 use time::Duration;
 
+use crate::account_usage::account_window;
 use crate::usage::{
   CLAUDE_PROVIDER_ID, FIVE_HOUR_WINDOW_MINUTES, PANEL_FETCHED_AT, PANEL_RESETS_AT,
-  PANEL_SCOPE_LABEL, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOWS, WEEKLY_WINDOW_MINUTES,
+  PANEL_UTILIZATION, PANEL_WINDOWS, WEEKLY_WINDOW_MINUTES,
 };
 
 /// A reading older than this leaves its login out.
@@ -260,14 +261,6 @@ fn pace_of(
   let weekly_pace = mean(&paces);
   let five_hour_left = mean(&five_hour);
   Ok(QuotaPace::new(weekly_pace, five_hour_left, mean(&week_left)))
-}
-
-/// The account-wide window of `minutes`: the first of that length with no scope label.
-fn account_window(windows: &[Value], minutes: i64) -> Option<&Value> {
-  windows.iter().find(|window| {
-    window.get(PANEL_SCOPE_LABEL).and_then(Value::as_str).is_none_or(str::is_empty)
-      && window.get(PANEL_WINDOW_MINUTES).and_then(Value::as_i64) == Some(minutes)
-  })
 }
 
 fn reset(window: &Value) -> anyhow::Result<Option<UtcDateTime>> {

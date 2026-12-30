@@ -23,7 +23,7 @@ use charliebot_core::headers::bearer_value;
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_core::text_repr::is_truthy;
 use charliebot_core::timefmt::utc_now_iso;
-use charliebot_services::account_usage::ALL_MODELS;
+use charliebot_services::account_usage::{ALL_MODELS, label_scope};
 use charliebot_services::usage::{
   CLAUDE_PROVIDER_ID, FIVE_HOUR_WINDOW_MINUTES, FetchOutcome, PANEL_COOLDOWNS, PANEL_FETCHED_AT,
   PANEL_LOGIN_REQUIRED, PANEL_PROVIDER, PANEL_RESERVED_PCT, PANEL_RESETS_AT, PANEL_SCOPE_LABEL,
@@ -455,10 +455,7 @@ impl ClaudeQuotaAccount {
     let mut overlaid = false;
     for window in windows.iter_mut().filter_map(Value::as_object_mut) {
       let minutes = window.get(PANEL_WINDOW_MINUTES).and_then(Value::as_i64);
-      let scope = window
-        .get(PANEL_SCOPE_LABEL)
-        .and_then(Value::as_str)
-        .map_or_else(|| ALL_MODELS.to_string(), str::to_lowercase);
+      let scope = label_scope(window.get(PANEL_SCOPE_LABEL));
       let live = event.windows.iter().find(|live| {
         live.window_minutes.map(i64::from) == minutes && live.scope.to_lowercase() == scope
       });

@@ -4,8 +4,7 @@
 //! module removes each `<!-- ... -->` that stands outside a tag and outside the text of an element the browser takes
 //! whole. That text keeps its bytes: a script or a stylesheet, a text area, a title, a preformatted block, and the
 //! elements whose text is not markup (`xmp`, `iframe`, `noembed`, `noframes`, `plaintext`). A script and a stylesheet
-//! already travel in their served form, the build's minified script text and the stylesheet file as it stands, so the
-//! strip reads them as opaque text.
+//! already travel in their served form from the template loader, so the strip reads them as opaque text.
 //!
 //! The strip is textual and keeps every other byte. A tag keeps its attributes, which may spell `<!--`, and a `<!--`
 //! that never closes keeps the bytes after it, because only the author knows where that text ends.

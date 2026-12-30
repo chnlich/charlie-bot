@@ -26,6 +26,7 @@ use flate2::{Compress, Compression as DeflateLevel, Crc, FlushCompress, Status};
 use http::{HeaderMap, StatusCode, header};
 use zstd::stream::write::Encoder;
 
+use crate::brotli_form;
 use crate::mimetypes_table::{
   APPLICATION_GZIP, APPLICATION_JSON, APPLICATION_MSWORD, APPLICATION_PDF,
   APPLICATION_VND_MS_POWERPOINT, APPLICATION_X_7Z_COMPRESSED, APPLICATION_ZIP, FONT_WOFF,
@@ -428,21 +429,29 @@ const GZIP_HEADER: [u8; 10] = [0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0
 /// member's end and drop the rest. The head's stream therefore ends with a full flush, which resets the deflate
 /// history and ends the block. The tail's deflate — built from a fresh deflator — decodes after it in the same
 /// member. A zstd stream carries frames, and a decoder reads the frames in turn, so the tail travels as its own
-/// frame. The boundary costs the matches that crossed it. On the mock home's chat page (version 2) a 371,088-byte
+/// frame. A brotli decoder stops at the first end marker, so the head and the tail join into one stream. The
+/// boundary costs the matches that crossed it. On the mock home's chat page (version 2) a 371,088-byte
 /// body's gzip form grows from 93,988 to 94,881 bytes when the tail splits off.
 pub struct PageTail {
   tail: Vec<u8>,
   deflate: Vec<u8>,
   crc: Crc,
   zstd: Option<Vec<u8>>,
+  brotli: Option<Vec<u8>>,
 }
 
 impl PageTail {
-  /// The compressed forms of `tail`'s bytes, with the zstd form built at its first request.
+  /// The compressed forms of `tail`'s bytes, with zstd built on first use and brotli by [`PageTail::build_brotli`].
   pub fn new(tail: &[u8]) -> PageTail {
     let mut crc = Crc::new();
     crc.update(tail);
-    PageTail { tail: tail.to_vec(), deflate: deflate_of(tail, GZIP_TAIL_LEVEL), crc, zstd: None }
+    PageTail {
+      tail: tail.to_vec(),
+      deflate: deflate_of(tail, GZIP_TAIL_LEVEL),
+      crc,
+      zstd: None,
+      brotli: None,
+    }
   }
 
   /// Whether this entry holds the forms of `tail`'s bytes.
@@ -485,6 +494,21 @@ impl PageTail {
     let mut out = zstd::encode_all(head, ZSTD_HEAD_LEVEL).expect("a zstd frame builds");
     out.extend_from_slice(tail);
     out
+  }
+
+  /// Builds the tail's brotli form. It takes hundreds of milliseconds on a chat page tail, so call it outside any
+  /// lock a request takes.
+  pub fn build_brotli(&mut self) {
+    self.brotli = Some(brotli_form::page_tail(&self.tail));
+  }
+
+  /// The brotli stream carrying `head` and this tail, `None` until [`PageTail::build_brotli`] has run. The two travel
+  /// in one stream, because a decoder stops at its first end marker.
+  pub fn brotli(&self, head: &[u8]) -> Option<Vec<u8>> {
+    let tail = self.brotli.as_ref()?;
+    let mut out = brotli_form::page_head(head);
+    out.extend_from_slice(tail);
+    Some(out)
   }
 }
 
@@ -760,6 +784,18 @@ mod tests {
       let mut decoded = String::new();
       GzDecoder::new(member.as_slice()).read_to_string(&mut decoded).expect("the member decodes");
       assert_eq!(decoded.as_bytes(), [head, PAGE_TAIL.as_bytes()].concat());
+    }
+  }
+
+  #[test]
+  fn a_brotli_tail_decodes_after_different_heads_in_one_stream() {
+    let mut tail = PageTail::new(PAGE_TAIL.as_bytes());
+    tail.build_brotli();
+    for head in [Vec::new(), b"<html><body>".to_vec(), large_head()] {
+      let stream = tail.brotli(&head).expect("the form is built");
+      let mut decoded = Vec::new();
+      brotli::BrotliDecompress(&mut stream.as_slice(), &mut decoded).expect("one stream decodes");
+      assert_eq!(decoded, [head.as_slice(), PAGE_TAIL.as_bytes()].concat());
     }
   }
 

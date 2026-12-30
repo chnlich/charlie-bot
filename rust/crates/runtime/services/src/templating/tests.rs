@@ -247,7 +247,7 @@ async fn a_local_stylesheet_link_renders_inline() {
   let css = root.path().join("web").join("static").join("css");
   fs::create_dir_all(&templates).unwrap();
   fs::create_dir_all(&css).unwrap();
-  fs::write(css.join("page.css"), ".chat{display:flex}").unwrap();
+  fs::write(css.join("page.css"), "/* a layout note */\n.chat{display:flex}").unwrap();
   fs::write(
     templates.join("linked.html"),
     concat!(
@@ -268,7 +268,7 @@ async fn a_local_stylesheet_link_renders_inline() {
   assert_eq!(
     body,
     concat!(
-      "<style>.chat{display:flex}</style>\n",
+      "<style>\n.chat{display:flex}</style>\n",
       "<link rel=\"stylesheet\" href=\"https://cdn.example.com/x.css\">\n",
       "<link rel=\"stylesheet\" media=\"print\" href=\"/static/css/page.css\">\n",
       "<link rel=\"stylesheet\" href=\"/static/css/absent.css\">",
@@ -276,10 +276,9 @@ async fn a_local_stylesheet_link_renders_inline() {
   );
 }
 
-/// A page that inlines a script or a stylesheet carries the file's bytes as they stand. Without the build's table, the
-/// engine serves each `.js` include unchanged, and a stylesheet is never rewritten.
+/// Stylesheet notes leave the inline copy even when the loader has no minified script table.
 #[tokio::test]
-async fn an_inlined_script_or_stylesheet_is_served_as_its_source_stands() {
+async fn an_included_stylesheet_drops_notes_and_an_unminified_script_keeps_them() {
   let root = template_root();
   let templates = root.path().join("web").join("templates");
   let scripts = root.path().join("web").join("static").join("js");
@@ -308,7 +307,7 @@ async fn an_inlined_script_or_stylesheet_is_served_as_its_source_stands() {
     body,
     concat!(
       "<script>// a note\n  let url = 'https://example.com'; // gone</script>",
-      "<style>/* a note */\n.chat{display:flex}</style>",
+      "<style>\n.chat{display:flex}</style>",
     )
   );
 }

@@ -60,7 +60,7 @@ pub async fn check(spec: &TaskSpec, server: Option<(&Store, &str)>) -> Result<()
     .map(heads_ref);
   let references: Vec<&str> = entries
     .iter()
-    .filter_map(|entry| entry.strip_prefix("ref:"))
+    .filter_map(|entry| expected_outputs::git_reference(entry))
     .filter(|reference| granted.as_deref() != Some(*reference))
     .collect();
   let mut pushes = spec_push_targets::branches(&spec.goal);

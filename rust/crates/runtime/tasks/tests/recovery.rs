@@ -12,18 +12,38 @@ mod recovery_support;
 #[path = "recovery/stop_begun.rs"]
 mod stop_begun;
 
+use axum::Router;
+use charliebot_agents::transport::cgroup::SessionCgroupConfig;
+use charliebot_agents::transport::spawn::SpawnSpec;
+use charliebot_services::HookError;
+use charliebot_services::RuntimeHooks;
+use charliebot_services::backend::ReviewImageReads;
+use charliebot_store::Store;
 use charliebot_tasks::test_support::recovery_support::{
   events_script, result_script, script_run_spec,
 };
 use std::any::Any;
+use std::collections::HashMap;
 use std::collections::HashSet;
+use std::fs::File;
+use std::fs::OpenOptions;
+use std::io::ErrorKind;
+use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Child;
 use std::process::Command;
+use std::process::Stdio;
+use std::sync::MutexGuard;
+use std::sync::PoisonError;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
+use tempfile::TempDir;
+use time::OffsetDateTime;
+use tokio::runtime::Builder;
+use tokio::runtime::Runtime;
 
 use anyhow::Context;
 use axum::body::{Body, to_bytes};
@@ -91,8 +111,8 @@ async fn captured_run(
   node: &SessionMetadata,
   kind: RunKind,
   guard: &ProcessGroupGuard,
-) -> anyhow::Result<std::process::Child> {
-  use charliebot_agents::transport::{cgroup, final_stdout, spawn};
+) -> anyhow::Result<Child> {
+  use charliebot_agents::transport::final_stdout;
   let run_id = "captured";
   stack
     .register(RunRecord {
@@ -109,7 +129,7 @@ async fn captured_run(
       "input_tokens": 10, "output_tokens": 23, "cache_read_input_tokens": 3
     }}
   ]);
-  let spec = spawn::SpawnSpec::new(
+  let spec = SpawnSpec::new(
     "/bin/sh",
     vec![
       "-c".into(),
@@ -120,9 +140,9 @@ async fn captured_run(
       .into(),
     ],
     Some(directory.clone()),
-    std::collections::HashMap::new(),
+    HashMap::new(),
     None,
-    cgroup::SessionCgroupConfig::disabled(),
+    SessionCgroupConfig::disabled(),
   );
   final_stdout::prepare(&spec, &directory, &LaunchArgs::default(), None)?;
   let child = Command::new(std::env::current_exe()?)
@@ -131,8 +151,8 @@ async fn captured_run(
     .env(CHARLIEBOT_HOME_ENV, stack.home.path())
     .current_dir(&directory)
     .process_group(0)
-    .stdout(std::process::Stdio::null())
-    .stderr(std::process::Stdio::inherit())
+    .stdout(Stdio::null())
+    .stderr(Stdio::inherit())
     .spawn()?;
   guard.track(child.id());
   let pin = identity::pin_process_identity(child.id());
@@ -270,7 +290,7 @@ async fn final_stdout_stop_of_an_adopted_run_ends_its_process() -> anyhow::Resul
 }
 
 /// One JSON request to the delegated-worker route, authenticated as the synthetic operator.
-async fn post_delegate(router: &axum::Router, body: Value) -> anyhow::Result<(StatusCode, Value)> {
+async fn post_delegate(router: &Router, body: Value) -> anyhow::Result<(StatusCode, Value)> {
   let response = router
     .clone()
     .oneshot(
@@ -334,12 +354,12 @@ fn prompt_facts(stack: &Stack, session_id: &str) -> anyhow::Result<Vec<Value>> {
 }
 
 /// Stage a raw log whose last write is `age` before now, carrying one successful result line.
-fn stage_raw_result(run_dir: &std::path::Path, age: Duration) -> anyhow::Result<SystemTime> {
+fn stage_raw_result(run_dir: &Path, age: Duration) -> anyhow::Result<SystemTime> {
   std::fs::create_dir_all(run_dir)?;
   let path = run_dir.join(RAW_LOG_NAME);
   std::fs::write(&path, "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"staged\"}\n")?;
   let stamped = SystemTime::now() - age;
-  std::fs::OpenOptions::new().write(true).open(&path)?.set_modified(stamped)?;
+  OpenOptions::new().write(true).open(&path)?.set_modified(stamped)?;
   Ok(stamped)
 }
 
@@ -886,7 +906,7 @@ fn environ_login(pid: u32) -> String {
 /// to `home`, and returns once that login reads back from its environment. `spawn` returns before the kernel finishes
 /// the exec: until the new image's environment is laid out, `/proc/<pid>/environ` reads empty, so a pass that reads the
 /// login at once sees none.
-async fn spawn_login_sleep(login: &str, home: &Path) -> anyhow::Result<std::process::Child> {
+async fn spawn_login_sleep(login: &str, home: &Path) -> anyhow::Result<Child> {
   let child = Command::new("/bin/sleep")
     .arg("30")
     .env("CLAUDE_CONFIG_DIR", login)
@@ -912,18 +932,16 @@ impl BackendLifecycle for ReattachLifecycle {
   }
 }
 
-fn register_reattach_pool(
-  registry: &mut charliebot_services::RuntimeHooks,
-) -> Result<(), charliebot_services::HookError> {
+fn register_reattach_pool(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   register_pooled_type(registry, "reattach_pool", Arc::new(ReattachLifecycle))
 }
 
 /// Registers a pooled backend type with the re-attach fixture's traits and `lifecycle`.
 fn register_pooled_type(
-  registry: &mut charliebot_services::RuntimeHooks,
+  registry: &mut RuntimeHooks,
   type_name: &'static str,
   lifecycle: Arc<dyn BackendLifecycle>,
-) -> Result<(), charliebot_services::HookError> {
+) -> Result<(), HookError> {
   registry.backend_type(scripted_type(
     type_name,
     BackendTraits {
@@ -935,7 +953,7 @@ fn register_pooled_type(
       compact_hint: None,
       resume_reloads_instructions: true,
       worker_resume_reloads_instructions: false,
-      review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+      review_image_reads: ReviewImageReads::None,
     },
     Some(lifecycle),
   ))
@@ -963,9 +981,7 @@ impl BackendLifecycle for MixedLifecycle {
   }
 }
 
-fn register_mixed_pool(
-  registry: &mut charliebot_services::RuntimeHooks,
-) -> Result<(), charliebot_services::HookError> {
+fn register_mixed_pool(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   register_pooled_type(registry, "mixed_pool", Arc::new(MixedLifecycle))
 }
 
@@ -1145,8 +1161,8 @@ static TRANSLATE_HOLD: Hold = Hold::new();
 /// behind, so each one resets the hold under this lock before its run starts.
 static TRANSLATE_HOLD_TESTS: Mutex<()> = Mutex::new(());
 
-fn lock_translate_hold() -> std::sync::MutexGuard<'static, ()> {
-  let serial = TRANSLATE_HOLD_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+fn lock_translate_hold() -> MutexGuard<'static, ()> {
+  let serial = TRANSLATE_HOLD_TESTS.lock().unwrap_or_else(PoisonError::into_inner);
   TRANSLATE_HOLD.reset();
   serial
 }
@@ -1250,7 +1266,7 @@ fn held_type(type_name: &'static str, factory: HeldFactory) -> BackendTypeRegist
       compact_hint: None,
       resume_reloads_instructions: true,
       worker_resume_reloads_instructions: false,
-      review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+      review_image_reads: ReviewImageReads::None,
     },
     option_model: |_| Ok(()),
     factory: Arc::new(factory),
@@ -1259,9 +1275,7 @@ fn held_type(type_name: &'static str, factory: HeldFactory) -> BackendTypeRegist
   }
 }
 
-fn register_held_types(
-  registry: &mut charliebot_services::RuntimeHooks,
-) -> Result<(), charliebot_services::HookError> {
+fn register_held_types(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.backend_type(held_type(
     HELD_BUILD_TYPE,
     HeldFactory { hold: &BUILD_HOLD, point: HoldPoint::Build },
@@ -1277,8 +1291,8 @@ fn register_held_types(
 }
 
 /// The server's runtime (`charliebot-server` `run_server`).
-fn server_runtime() -> anyhow::Result<tokio::runtime::Runtime> {
-  Ok(tokio::runtime::Builder::new_multi_thread().enable_all().build()?)
+fn server_runtime() -> anyhow::Result<Runtime> {
+  Ok(Builder::new_multi_thread().enable_all().build()?)
 }
 
 /// Release `hold` once the let-go has aborted the launches (`launches_let_go_for_test`). The let-go waits for a held
@@ -1358,11 +1372,7 @@ async fn dispatched_worker(
 /// let-go step and the runtime's drop. The hold is released once the let-go has aborted the launches, which the let-go's
 /// own wait on a held launch needs. The released launch sees the abort only at an await that is not yet ready, so the
 /// cancelled startup stop is what keeps it from starting its agent when every await up to the start is ready.
-fn stop_server(
-  runtime: tokio::runtime::Runtime,
-  stack: &Stack,
-  hold: &'static Hold,
-) -> anyhow::Result<()> {
+fn stop_server(runtime: Runtime, stack: &Stack, hold: &'static Hold) -> anyhow::Result<()> {
   stack.features.services.startup_stop.cancel();
   let releaser = release_after_let_go(hold, stack.adapter.clone());
   runtime.block_on(recovery::let_go_step(Arc::clone(&stack.adapter)))?;
@@ -1593,7 +1603,7 @@ async fn boot_reconcile_repairs_a_half_written_end_record_from_the_raw_log() -> 
   let run =
     stack.store().read_run_sync(&worker.id, "run-half-written")?.expect("the run is recorded");
   let ended_at = run.ended_at.expect("the boot pass fills the end time");
-  let expected = time::OffsetDateTime::from(raw_mtime);
+  let expected = OffsetDateTime::from(raw_mtime);
   let delta = ended_at.into_inner() - expected;
   assert!(
     delta.abs() < time::Duration::seconds(1),
@@ -1680,7 +1690,7 @@ async fn a_drained_worker_run_lands_its_result_and_raw_end_time() -> anyhow::Res
   let run =
     stack.store().read_run_sync(&worker.id, "run-drained")?.expect("the drained run is recorded");
   let ended_at = run.ended_at.expect("the drain lands an end time").into_inner();
-  assert!((ended_at - time::OffsetDateTime::from(raw_mtime)).abs() < time::Duration::seconds(1));
+  assert!((ended_at - OffsetDateTime::from(raw_mtime)).abs() < time::Duration::seconds(1));
   assert_eq!(
     run_records::terminal_outcome(&stack.run_events(&worker.id)?, "run-drained")?,
     Some(RunOutcomeKind::Success)
@@ -1736,7 +1746,7 @@ async fn a_drained_run_without_a_result_records_that_its_process_ended_unseen() 
 #[ignore = "integration"]
 async fn final_stdout_recovery_without_a_wait_status_records_the_unseen_end() -> anyhow::Result<()>
 {
-  use charliebot_agents::transport::{cgroup, final_stdout, spawn};
+  use charliebot_agents::transport::final_stdout;
   let mut option = script_option("capture", "exit 0");
   option.type_fields.insert("final_stdout".into(), true.into());
   let stack = Stack::start_with(
@@ -1755,13 +1765,13 @@ async fn final_stdout_recovery_without_a_wait_status_records_the_unseen_end() ->
   stack.launch(&node.id, "captured", DEAD_PID, DEAD_PID_START).await?;
   let directory = stack.store().run_dir(&node.id, "captured");
   std::fs::create_dir_all(&directory)?;
-  let spec = spawn::SpawnSpec::new(
+  let spec = SpawnSpec::new(
     "/bin/true",
     Vec::new(),
     Some(directory.clone()),
-    std::collections::HashMap::new(),
+    HashMap::new(),
     None,
-    cgroup::SessionCgroupConfig::disabled(),
+    SessionCgroupConfig::disabled(),
   );
   final_stdout::prepare(&spec, &directory, &LaunchArgs::default(), None)?;
 
@@ -2725,7 +2735,7 @@ struct RelaunchedRun {
 
 async fn relaunched_run(
   dir: &Path,
-  home: Arc<tempfile::TempDir>,
+  home: Arc<TempDir>,
   output: &Path,
   tail: &str,
 ) -> anyhow::Result<RelaunchedRun> {
@@ -2810,22 +2820,19 @@ fn running_descendants(stack: &Stack, session_id: &str) -> anyhow::Result<usize>
 /// The runtime of a server that a restart stops while it follows a relaunched process. It is single-threaded, so no
 /// task is in a poll while `restart_server` drops it. A multi-threaded drop can stop the process watcher under a follow
 /// that another worker thread still polls, and that follow then ends the replacement as a failed run.
-fn followed_server_runtime() -> anyhow::Result<tokio::runtime::Runtime> {
-  Ok(tokio::runtime::Builder::new_current_thread().enable_all().build()?)
+fn followed_server_runtime() -> anyhow::Result<Runtime> {
+  Ok(Builder::new_current_thread().enable_all().build()?)
 }
 
 /// Stop the server the way a restart does: the let-go step, then the runtime's drop.
-fn restart_server(runtime: tokio::runtime::Runtime, stack: &Stack) -> anyhow::Result<()> {
+fn restart_server(runtime: Runtime, stack: &Stack) -> anyhow::Result<()> {
   runtime.block_on(recovery::let_go_step(Arc::clone(&stack.adapter)))?;
   drop(runtime);
   Ok(())
 }
 
 /// Boot a new server on the stack's home, as the next start does.
-fn boot_again(
-  runtime: &tokio::runtime::Runtime,
-  stack: &Stack,
-) -> anyhow::Result<(Stack, PassCounters)> {
+fn boot_again(runtime: &Runtime, stack: &Stack) -> anyhow::Result<(Stack, PassCounters)> {
   runtime.block_on(async {
     let options = stack.cfg.backends.options.clone();
     let next =
@@ -3247,7 +3254,7 @@ async fn run_ending_entry(
 }
 
 /// Wait for the re-attached process to end, and fail when the end handling leaves it running.
-fn wait_for_child(child: &mut std::process::Child) -> anyhow::Result<()> {
+fn wait_for_child(child: &mut Child) -> anyhow::Result<()> {
   let deadline = Instant::now() + TEST_DEADLINE;
   loop {
     if child.try_wait()?.is_some() {
@@ -3381,7 +3388,7 @@ async fn a_worker_run_ends_the_same_way_through_every_entry_on_a_pool_node() -> 
       let run = stack.store().read_run_sync(&worker_id, &run_id)?.expect("the run is recorded");
       let ended_at = run.ended_at.expect("the drain lands an end time").into_inner();
       assert!(
-        (ended_at - time::OffsetDateTime::from(staged)).abs() < time::Duration::seconds(1),
+        (ended_at - OffsetDateTime::from(staged)).abs() < time::Duration::seconds(1),
         "the drained run's end time is the raw log's last write"
       );
     }
@@ -3983,7 +3990,7 @@ async fn wait_for_run(
   session_id: &str,
   run_id: &str,
 ) -> anyhow::Result<RunOutcomeKind> {
-  let deadline = std::time::Instant::now() + TEST_DEADLINE;
+  let deadline = Instant::now() + TEST_DEADLINE;
   let mut tracked = false;
   loop {
     let run = stack
@@ -3998,7 +4005,7 @@ async fn wait_for_run(
       return Ok(outcome);
     }
     anyhow::ensure!(
-      std::time::Instant::now() < deadline,
+      Instant::now() < deadline,
       "run {run_id} did not finish before the test deadline"
     );
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -4509,7 +4516,7 @@ async fn recovery_open_task_landing_unchanged() -> anyhow::Result<()> {
 /// server that is not ready: its boot pass defers the landing read. Returns the stack, the manager's and the worker's
 /// ids, the repo and the landed branch.
 async fn worker_landing_before_ready(
-  home: Arc<tempfile::TempDir>,
+  home: Arc<TempDir>,
 ) -> anyhow::Result<(Stack, String, String, SyntheticRepo, String)> {
   let repo = SyntheticRepo::create()?;
   let options = vec![script_option(BACKEND_ID, "exit 0")];
@@ -6535,7 +6542,7 @@ fn stop_requests(stack: &Stack, session_id: &str, run_id: &str) -> anyhow::Resul
 /// Wait until every run of the manager has a terminal fact: the turns that the child reports woke have ended, so the
 /// test's stack drops with no process of its own in flight.
 async fn settle_manager(stack: &Stack, manager_id: &str) -> anyhow::Result<()> {
-  let deadline = std::time::Instant::now() + TEST_DEADLINE;
+  let deadline = Instant::now() + TEST_DEADLINE;
   loop {
     let events = stack.run_events(manager_id)?;
     let mut open = false;
@@ -6547,7 +6554,7 @@ async fn settle_manager(stack: &Stack, manager_id: &str) -> anyhow::Result<()> {
     if !open {
       return Ok(());
     }
-    anyhow::ensure!(std::time::Instant::now() < deadline, "the manager's turns did not settle");
+    anyhow::ensure!(Instant::now() < deadline, "the manager's turns did not settle");
     tokio::time::sleep(Duration::from_millis(20)).await;
   }
 }
@@ -6985,10 +6992,10 @@ async fn startup_closes_a_loop_whose_stop_requested_iteration_ended() -> anyhow:
 }
 
 /// Wait until a child process exits and reap it. The stop's signal lands during the boot pass, so the exit follows.
-async fn wait_for_exit(child: &mut std::process::Child) -> anyhow::Result<()> {
-  let deadline = std::time::Instant::now() + TEST_DEADLINE;
+async fn wait_for_exit(child: &mut Child) -> anyhow::Result<()> {
+  let deadline = Instant::now() + TEST_DEADLINE;
   while child.try_wait()?.is_none() {
-    anyhow::ensure!(std::time::Instant::now() < deadline, "the stopped process did not exit");
+    anyhow::ensure!(Instant::now() < deadline, "the stopped process did not exit");
     tokio::time::sleep(Duration::from_millis(10)).await;
   }
   Ok(())
@@ -7175,10 +7182,10 @@ fn enospc_text() -> String {
 
 /// Poll until `condition` holds, failing at the file's deadline.
 async fn settle_until(mut condition: impl FnMut() -> anyhow::Result<bool>) -> anyhow::Result<()> {
-  let deadline = std::time::Instant::now() + TEST_DEADLINE;
+  let deadline = Instant::now() + TEST_DEADLINE;
   while !condition()? {
     anyhow::ensure!(
-      std::time::Instant::now() < deadline,
+      Instant::now() < deadline,
       "the condition did not hold before the test deadline"
     );
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -7189,10 +7196,10 @@ async fn settle_until(mut condition: impl FnMut() -> anyhow::Result<bool>) -> an
 /// Poll until `condition` holds, yielding to the runtime between polls so the tasks it waits on run. It never sleeps,
 /// so a test that waits on it has no clock in its ordering. Fails at the file's deadline.
 async fn yield_until(mut condition: impl FnMut() -> anyhow::Result<bool>) -> anyhow::Result<()> {
-  let deadline = std::time::Instant::now() + TEST_DEADLINE;
+  let deadline = Instant::now() + TEST_DEADLINE;
   while !condition()? {
     anyhow::ensure!(
-      std::time::Instant::now() < deadline,
+      Instant::now() < deadline,
       "the condition did not hold before the test deadline"
     );
     tokio::task::yield_now().await;
@@ -7297,7 +7304,7 @@ async fn boot_retry_repairs_a_half_written_end_record_after_a_follow_up_failure(
   let run =
     stack.store().read_run_sync(&worker.id, "run-half-written")?.expect("the run is recorded");
   let ended_at = run.ended_at.expect("the repair fills the end time");
-  let delta = ended_at.into_inner() - time::OffsetDateTime::from(raw_mtime);
+  let delta = ended_at.into_inner() - OffsetDateTime::from(raw_mtime);
   assert!(delta.abs() < time::Duration::seconds(1), "ended_at is the raw log's last write");
   assert_eq!(run.exit_code, Some(0));
   Ok(())
@@ -7493,7 +7500,7 @@ async fn manager_turn_master_done_enospc_retries_through_master_queue() -> anyho
   let raw_log = stack.store().run_dir(&manager.id, &run_id).join(RAW_LOG_NAME);
   let raw_mtime = std::fs::metadata(&raw_log)?.modified()?;
   let ended_at = run.ended_at.expect("the retry lands the end time").into_inner();
-  let raw_written = time::OffsetDateTime::from(raw_mtime);
+  let raw_written = OffsetDateTime::from(raw_mtime);
   let delta = ended_at - raw_written;
   assert!(
     delta.abs() < time::Duration::seconds(1),
@@ -7863,7 +7870,7 @@ async fn retry_repairs_a_half_written_end_record_from_the_raw_log() -> anyhow::R
     "the end write failed once; the retry's write landed"
   );
   let raw_log = stack.store().run_dir(&worker.id, &run_id).join(RAW_LOG_NAME);
-  let raw_written = time::OffsetDateTime::from(std::fs::metadata(&raw_log)?.modified()?);
+  let raw_written = OffsetDateTime::from(std::fs::metadata(&raw_log)?.modified()?);
   let run = stack.store().read_run_sync(&worker.id, &run_id)?.expect("the run is recorded");
   let ended_at = run.ended_at.expect("the retry lands the end time").into_inner();
   let delta = ended_at - raw_written;
@@ -7943,7 +7950,7 @@ fn backdate_durable_files(stack: &Stack, session_id: &str, before: Duration) -> 
   let stamp = SystemTime::from(pass_started_at.into_inner()) - before;
   for path in [stack.store().chat_events_path(session_id), stack.store().metadata_path(session_id)]
   {
-    std::fs::File::open(path)?.set_modified(stamp)?;
+    File::open(path)?.set_modified(stamp)?;
   }
   Ok(())
 }
@@ -8008,12 +8015,7 @@ fn recorded_marker_instant(path: &Path) -> anyhow::Result<String> {
 fn path_lexists(path: &Path) -> anyhow::Result<bool> {
   match path.symlink_metadata() {
     Ok(_) => Ok(true),
-    Err(error)
-      if matches!(
-        error.kind(),
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-      ) =>
-    {
+    Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
       Ok(false)
     }
     Err(error) => Err(error.into()),
@@ -8222,8 +8224,8 @@ async fn a_restored_session_over_replayed_closes_reopens_and_a_later_close_close
   );
   for _ in 0..2 {
     let mut log =
-      std::fs::OpenOptions::new().append(true).open(stack.store().chat_events_path(&manager.id))?;
-    std::io::Write::write_all(&mut log, format!("{first_close}\n").as_bytes())?;
+      OpenOptions::new().append(true).open(stack.store().chat_events_path(&manager.id))?;
+    Write::write_all(&mut log, format!("{first_close}\n").as_bytes())?;
   }
   stack.store().clear_chat_events_cache(&manager.id);
   assert_state_in_every_reader(&stack, &manager.id, "archived")?;
@@ -8865,7 +8867,7 @@ async fn breaking_each_skip_condition_alone_keeps_the_worker_in_full_recovery() 
     .await?;
     write_boot_marker(&stack, "2099-01-01T00:00:00+00:00")?;
     if condition == "file_after_marker" {
-      let metadata = std::fs::File::open(stack.store().metadata_path(&worker.id))?;
+      let metadata = File::open(stack.store().metadata_path(&worker.id))?;
       metadata.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(4_102_444_800))?;
     }
 
@@ -9260,9 +9262,7 @@ fn phase_count(log: &LogCapture, key: &str) -> u64 {
 }
 
 /// One boot on `home`, with its counters and the log of the boot's own thread.
-async fn boot_on(
-  home: Arc<tempfile::TempDir>,
-) -> anyhow::Result<(Stack, PassCounters, LogCapture)> {
+async fn boot_on(home: Arc<TempDir>) -> anyhow::Result<(Stack, PassCounters, LogCapture)> {
   let stack = Stack::start_on_home(
     Arc::clone(&home),
     vec![script_option(BACKEND_ID, "exit 0")],
@@ -9410,7 +9410,7 @@ async fn launched_and_finished_nodes(
 /// Rewrites one run record's stored `charliebot_home`, as a copied session store carries it. `home` names the home that
 /// launched the run; `None` removes the stamp, as a record written before the stamp existed lacks it.
 fn restamp_run_home(
-  store: &charliebot_store::Store,
+  store: &Store,
   session_id: &str,
   run_id: &str,
   home: Option<&str>,

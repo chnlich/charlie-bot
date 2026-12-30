@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use charliebot_core::git::{GIT_DIR_NAME, head_ref_args};
+use charliebot_core::git::{GIT_DIR_NAME, head_ref_args, resolve_args};
 
 use crate::git::{GitProcError, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, git_proc_bytes, trimmed};
 
@@ -31,13 +31,7 @@ async fn skip_reason(wt_path: &Path) -> Option<&'static str> {
   if let Some(reason) = gone_reason(wt_path) {
     return Some(reason);
   }
-  match git_proc_bytes(
-    wt_path,
-    &["rev-parse", "--verify", "-q", "HEAD"],
-    SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
-  )
-  .await
-  {
+  match git_proc_bytes(wt_path, &resolve_args("HEAD"), SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await {
     Ok(proc) if proc.returncode == 0 => None,
     // Exit 1 with no output: HEAD names a branch that has no commit yet, so there is nothing to detach at.
     Ok(proc) if proc.returncode == 1 => Some("HEAD has no commit yet"),

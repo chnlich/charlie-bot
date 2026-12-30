@@ -2,7 +2,7 @@
 //! after `git` and names the invocation when it changes the repository or writes a file. Each subcommand that is not
 //! listed as read-only counts as writing, so a new or unlisted subcommand is refused rather than passed.
 
-use charliebot_core::git::{GLOBAL_VALUE_OPTIONS, READ_ONLY_SUBCOMMANDS};
+use charliebot_core::git::{GLOBAL_VALUE_OPTIONS, READ_ONLY_SUBCOMMANDS, VERIFY_OPTION};
 
 /// The options of `git branch` that change a branch, each one named by its exact spelling or short letter.
 const BRANCH_WRITE_OPTIONS: &[&str] = &[
@@ -83,7 +83,7 @@ const TAG_LIST_OPTIONS: &[&str] = &[
   "--color",
   "--no-color",
   "-v",
-  "--verify",
+  VERIFY_OPTION,
 ];
 
 /// The options of `git config` that write, unset or edit a value.

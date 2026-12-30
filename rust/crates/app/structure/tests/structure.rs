@@ -1305,6 +1305,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::git::ref_exists_args`.",
   },
   OwnerRow {
+    name: "--verify",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::git::resolve_args` or `ref_exists_args`; an option list takes `VERIFY_OPTION`.",
+  },
+  OwnerRow {
     name: "symbolic-ref",
     owner: "infra/core",
     hint: "Use `charliebot_core::git::head_ref_args`, `head_branch_args` or `head_branch_or_error_args`.",

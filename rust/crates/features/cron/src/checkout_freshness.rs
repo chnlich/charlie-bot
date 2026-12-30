@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::Duration;
 
-use charliebot_core::git::{GIT_DIR_NAME, REMOTE_NAME, program_command_in, remote_ref};
+use charliebot_core::git::{
+  GIT_DIR_NAME, REMOTE_NAME, program_command_in, remote_ref, resolve_args,
+};
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_tasks::fetch_retry::{FETCH_RETRY_PAUSE, retry_contended_fetch};
 
@@ -92,7 +94,7 @@ fn checkout_root(prompt: &Path) -> Option<PathBuf> {
 /// The commit that the reference `name` names in `root`, or `None` when the reference is absent. `rev-parse --verify
 /// --quiet` exits 1 for an absent reference and names no error, so any other failure is an error.
 fn reference(root: &Path, name: &str) -> Result<Option<String>, String> {
-  let output = git_output(root, &["rev-parse", "--verify", "--quiet", name])?;
+  let output = git_output(root, &resolve_args(name))?;
   match output.status.code() {
     Some(0) => Ok(Some(String::from_utf8_lossy(&output.stdout).trim().to_string())),
     Some(1) => Ok(None),

@@ -104,8 +104,7 @@ fn files_at(
 
 fn rule_files(repo: &Path, before: &str) -> anyhow::Result<Vec<(String, String)>> {
   let origin_main = git::remote_ref("main");
-  let has_origin_main =
-    git::command_in(repo).args(["rev-parse", "--verify", "--quiet", &origin_main]).output()?;
+  let has_origin_main = git::command_in(repo).args(git::resolve_args(&origin_main)).output()?;
   let reference = if has_origin_main.status.success() { origin_main.as_str() } else { "HEAD" };
   files_at(repo, reference, before, &[PROMPTS_DIR_NAME, SKILLS_DIR_NAME], |path| {
     match path.strip_prefix(SKILLS_DIR_NAME).and_then(|rest| rest.strip_prefix('/')) {

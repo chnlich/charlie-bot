@@ -5,7 +5,7 @@ use crate::expected_outputs;
 use crate::fetch_retry::{FETCH_RETRY_PAUSE, retry_contended_fetch};
 use crate::task_spec_headings::{SOURCE_FILES, is_heading};
 use charliebot_core::git::{
-  REMOTE_NAME, heads_ref, object_exists_args, remote_url_key, strip_remote_ref,
+  REMOTE_NAME, heads_ref, object_exists_args, remote_url_key, resolve_args, strip_remote_ref,
 };
 use charliebot_core::paths;
 use std::collections::HashMap;
@@ -133,7 +133,7 @@ pub(super) fn fetch_branch(
   };
   let tracking = crate::git::origin_tracking_ref(branch);
   // A fetch costs a second round trip and its negotiation, even when it brings nothing.
-  let held = git(repo, &["rev-parse", "--verify", "--quiet", &tracking])?;
+  let held = git(repo, &resolve_args(&tracking))?;
   if held.status.success() && output_text(&held.stdout)? == tip {
     return Ok(Some(tip));
   }

@@ -43,6 +43,7 @@ use base64::Engine as _;
 use charliebot_shell_harness::{self as harness, Env, Run, Sandbox};
 use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
+use serde_json::{Map, Value, json};
 
 mod boundary_refused;
 mod cargo_slot;
@@ -488,15 +489,38 @@ fn build_log(sandbox: &Sandbox, host: &str) -> String {
   }
 }
 
+/// A copy of the workspace's `fake_program` helper named `name` in `directory`, whose `/proc/<pid>/exe` file name is
+/// `name` once it runs. The copy plays the role `name` from the `probe.json` beside it and sleeps until the test
+/// stops it or the 30 seconds end; a renamed copy of the system sleep cannot serve, because where sleep is a
+/// multicall binary the copy exits at once. The copy is a file, not a link, so `/proc/<pid>/exe` names the copy
+/// itself.
+fn sleep_copy(directory: &Path, name: &str) -> PathBuf {
+  let binary = directory.join(name);
+  harness::copy_file(&harness::built_binary("fake_program"), &binary);
+  write_sleep_probe(directory, name);
+  binary
+}
+
+/// The `probe.json` the copies read: the role `name` sleeps for 30 seconds and then exits, so the copy stays up
+/// until the test stops it or the sleep ends. Roles already in the file keep their steps.
+fn write_sleep_probe(directory: &Path, name: &str) {
+  let path = directory.join(charliebot_core::paths::PROBE_FILE_NAME);
+  let mut roles: Map<String, Value> = fs::read_to_string(&path)
+    .ok()
+    .and_then(|text| serde_json::from_str(&text).ok())
+    .unwrap_or_default();
+  roles.insert(name.to_string(), json!([{"sleep_ms": 30_000}, {"exit": 0}]));
+  fs::write(&path, Value::Object(roles).to_string()).expect("the probe steps are written");
+}
+
 /// Starts a process that keeps a build directory in use in one way: its working directory, its executable, an open file,
 /// or its command line naming the tree. Each sleeps 30 seconds.
 fn spawn_build_user(kind: &str, target: &Path, tree: &Path) -> Child {
   let spawned = match kind {
     "cwd" => Command::new("sleep").arg("30").current_dir(target).spawn(),
     "exe" => {
-      let copy = target.join("debug/sleep-copy");
-      harness::copy_file(Path::new("/bin/sleep"), &copy);
-      Command::new(&copy).arg("30").spawn()
+      let copy = sleep_copy(&target.join("debug"), "sleep-copy");
+      Command::new(&copy).spawn()
     }
     "fd" => {
       let artifact = File::open(target.join("debug/artifact")).expect("open the build artifact");
@@ -4212,15 +4236,21 @@ fn a_process_executable_inside_an_old_tree_keeps_it() {
   let sandbox = Sandbox::new();
   let root = sandbox.dir("owner-root");
   let (tree, env) = install_sweep_tree(&sandbox, "exe-tree", &owner_record("host-a", &root));
-  let executable = tree.join("sleeper");
-  charliebot_shell_harness::copy_file(Path::new("/bin/sleep"), &executable);
+  let executable = sleep_copy(&tree, "sleeper");
   set_tree_old(&tree);
+  // `exec -a` keeps the tree path out of the command line; the bare `sleeper` argv[0] then resolves on the child's
+  // PATH, whose first entry is the tree directory.
+  let path = std::env::var_os("PATH").expect("PATH is set");
+  let path =
+    std::env::join_paths(std::iter::once(tree.clone()).chain(std::env::split_paths(&path)))
+      .expect("the child PATH joins");
   let mut process = Command::new("/bin/bash")
     .arg("-c")
     .arg("exec -a sleeper \"$1\" 30")
     .arg("bash")
     .arg(&executable)
     .arg0("sleeper")
+    .env("PATH", path)
     .current_dir(sandbox.root())
     .spawn()
     .expect("start process from the tree executable");

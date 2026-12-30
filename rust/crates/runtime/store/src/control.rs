@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use charliebot_core::host_pressure::Resource;
 use charliebot_core::logging::STORE_LOG_TARGET;
 use charliebot_core::off_worker::off_worker;
 use charliebot_core::thread_usage::{ThreadMark, ThreadUsage};
@@ -37,6 +38,8 @@ pub struct ControlGuard {
   locked: Instant,
   /// The thread's totals when it took the lock.
   mark: ThreadMark,
+  /// [`Resource::stalled`] for memory when the lock was taken.
+  memory_stalled_at_take: Option<Duration>,
   steps: Arc<HoldSteps>,
   slow_limit: Duration,
   syncs: Arc<AppendSyncs>,
@@ -174,13 +177,19 @@ impl Drop for ControlGuard {
 struct SlowHold {
   /// `None` when the hold changed threads: one thread's numbers are then not the whole hold's.
   usage: Option<ThreadUsage>,
+  /// The growth of [`Resource::stalled`] for memory over the hold. It is the whole host's and an average over its busy
+  /// processors: above zero says that the kernel searched for memory, and `system` says how long this thread did.
+  memory_stall: Option<Duration>,
   steps: String,
 }
 
 impl SlowHold {
   fn read(guard: &ControlGuard, hold: Duration) -> Self {
     let usage = guard.mark.usage().filter(|_| !guard.steps.thread_changed());
-    Self { usage, steps: guard.steps.slowest(hold) }
+    let memory_stall = guard
+      .memory_stalled_at_take
+      .and_then(|at_take| Some(Resource::Memory.stalled()?.saturating_sub(at_take)));
+    Self { usage, memory_stall, steps: guard.steps.slowest(hold) }
   }
 
   /// The split holds one thread's numbers. While a hold awaits on that thread, other tasks' processor time counts in
@@ -195,10 +204,13 @@ impl SlowHold {
       wait_holder = guard.wait_holder.filter(|_| guard.wait > guard.slow_limit).map(position),
       hold_split = if usage.is_some() { "complete" } else { "incomplete_thread_changed" },
       hold_cpu_ms = usage.map(|usage| duration_millis(usage.cpu)),
+      hold_sys_ms = usage.map(|usage| duration_millis(usage.system)),
       hold_run_queue_ms = usage.map(|usage| duration_millis(usage.run_queue)),
       hold_blocked_ms = usage.map(|usage| duration_millis(usage.blocked())),
       hold_disk_read_kb = usage.map(|usage| usage.disk_read_bytes / 1024),
       hold_major_faults = usage.map(|usage| usage.major_faults),
+      hold_minor_faults = usage.map(|usage| usage.minor_faults),
+      hold_memory_stall_ms = self.memory_stall.map(duration_millis),
       hold_steps = self.steps,
       "slow_control_lock"
     );
@@ -330,6 +342,7 @@ impl ControlLock {
         wait_holder,
         locked,
         mark: ThreadMark::new(),
+        memory_stalled_at_take: Resource::Memory.stalled(),
         steps,
         slow_limit,
         failures_at_take: syncs.failures(),
@@ -470,7 +483,8 @@ mod tests {
     assert!(lines[1]["wait_holder"].contains(&format!("{}:{holder_line}", file!())), "{lines:?}");
   }
 
-  /// One thread's numbers are not the hold's when the guard ends on another thread.
+  /// One thread's numbers are not the hold's when the guard ends on another thread. The memory stall is the host's, so
+  /// the line keeps it.
   #[tokio::test]
   async fn a_hold_that_changes_threads_logs_an_incomplete_split() {
     let events = RecordedEvents::default();
@@ -495,11 +509,22 @@ mod tests {
       .events()
       .into_iter()
       .filter(|line| line.get("message").is_some_and(|name| name == "slow_control_lock"))
-      .map(|line| (line["hold_split"].clone(), line.contains_key("hold_cpu_ms")))
+      .map(|line| {
+        assert_eq!(
+          line.contains_key("hold_memory_stall_ms"),
+          Resource::Memory.stalled().is_some(),
+          "{line:?}"
+        );
+        let thread_fields = ["hold_cpu_ms", "hold_sys_ms", "hold_minor_faults"];
+        (line["hold_split"].clone(), thread_fields.map(|field| line.contains_key(field)))
+      })
       .collect::<Vec<_>>();
     assert_eq!(
       splits,
-      [("\"complete\"".to_string(), true), ("\"incomplete_thread_changed\"".to_string(), false)]
+      [
+        ("\"complete\"".to_string(), [true; 3]),
+        ("\"incomplete_thread_changed\"".to_string(), [false; 3])
+      ]
     );
   }
 }

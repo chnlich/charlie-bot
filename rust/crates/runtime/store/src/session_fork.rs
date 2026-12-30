@@ -348,7 +348,11 @@ fn log_spawn(
 pub(crate) mod tests {
   use crate::test_doubles::InertHooks;
   use std::fs;
+  use std::fs::OpenOptions;
+  use std::io::Write;
   use std::path::PathBuf;
+  use std::sync::Arc;
+  use std::time::Duration;
 
   use charliebot_core::event_types;
   use serde_json::{Map, Value, json};
@@ -515,9 +519,8 @@ pub(crate) mod tests {
     let store = make_store(home.path());
     let parent = create_node(&store, "parent", None, TaskProfile::Manager).await;
     append_user(&store, &parent.id, "ok").await;
-    let mut log =
-      fs::OpenOptions::new().append(true).open(store.chat_events_path(&parent.id)).unwrap();
-    std::io::Write::write_all(&mut log, b"{truncated\n").unwrap();
+    let mut log = OpenOptions::new().append(true).open(store.chat_events_path(&parent.id)).unwrap();
+    Write::write_all(&mut log, b"{truncated\n").unwrap();
     let logs_before = chat_logs(&store);
 
     let error = store.fork_session(&parent.id, None, None).await.unwrap_err();
@@ -536,9 +539,8 @@ pub(crate) mod tests {
     append_user(&store, &parent.id, "ok").await;
     // A valid non-ASCII line passes the UTF-8 check, and the copy keeps its raw bytes.
     let non_ascii = format!("{}\n", json!({"type": event_types::USER, "content": "中文"}));
-    let mut log =
-      fs::OpenOptions::new().append(true).open(store.chat_events_path(&parent.id)).unwrap();
-    std::io::Write::write_all(&mut log, non_ascii.as_bytes()).unwrap();
+    let mut log = OpenOptions::new().append(true).open(store.chat_events_path(&parent.id)).unwrap();
+    Write::write_all(&mut log, non_ascii.as_bytes()).unwrap();
     drop(log);
     let parent_bytes = fs::read(store.chat_events_path(&parent.id)).unwrap();
 
@@ -558,9 +560,8 @@ pub(crate) mod tests {
     // Undecodable bytes raise at fork time, and the failed fork writes no child chat log.
     let other = create_node(&store, "other", None, TaskProfile::Manager).await;
     append_user(&store, &other.id, "ok").await;
-    let mut log =
-      fs::OpenOptions::new().append(true).open(store.chat_events_path(&other.id)).unwrap();
-    std::io::Write::write_all(&mut log, b"\xff\xfe\n").unwrap();
+    let mut log = OpenOptions::new().append(true).open(store.chat_events_path(&other.id)).unwrap();
+    Write::write_all(&mut log, b"\xff\xfe\n").unwrap();
     drop(log);
     let logs_before = chat_logs(&store);
 
@@ -600,18 +601,18 @@ pub(crate) mod tests {
   #[tokio::test]
   async fn elone_restages_a_source_that_changed_before_the_control_lock() {
     let home = tempfile::tempdir().unwrap();
-    let store = std::sync::Arc::new(make_store(home.path()));
+    let store = Arc::new(make_store(home.path()));
     let source = create_node(&store, "source", None, TaskProfile::Manager).await;
     let dirs_before = session_dirs(&store).len();
 
     let guard = store.control_lock().await;
     let elone = tokio::spawn({
-      let (store, id) = (std::sync::Arc::clone(&store), source.id.clone());
+      let (store, id) = (Arc::clone(&store), source.id.clone());
       async move { elone(&store, &id).await }
     });
     // The staged child directory shows that the elone read the source and now waits for the lock.
     while session_dirs(&store).len() == dirs_before {
-      tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+      tokio::time::sleep(Duration::from_millis(5)).await;
     }
     {
       let _session_guard = store.lock_for(&source.id).await;
@@ -936,14 +937,14 @@ pub(crate) mod tests {
   #[ignore = "integration"]
   async fn what_lands_while_a_create_or_an_elone_waits_for_the_lock_decides_it() {
     let home = tempfile::tempdir().unwrap();
-    let store = std::sync::Arc::new(make_store(home.path()));
+    let store = Arc::new(make_store(home.path()));
     let parent = create_node(&store, "parent", None, TaskProfile::Manager).await;
     let source = create_node(&store, "source", None, TaskProfile::Manager).await;
 
     // The parent is archived while a child's creation waits.
     let guard = store.control_lock().await;
     let create = tokio::spawn({
-      let (store, id) = (std::sync::Arc::clone(&store), parent.id.clone());
+      let (store, id) = (Arc::clone(&store), parent.id.clone());
       async move {
         let request = CreateTask {
           request_id: "child".to_string(),
@@ -958,7 +959,7 @@ pub(crate) mod tests {
         store.create_task(request, TaskCaller::Operator, Map::new()).await
       }
     });
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
     let event = archived_close_event(
       &parent.id,
       "waits",
@@ -979,10 +980,10 @@ pub(crate) mod tests {
     // A run starts on the source while its elone waits.
     let guard = store.control_lock().await;
     let elone = tokio::spawn({
-      let (store, id) = (std::sync::Arc::clone(&store), source.id.clone());
+      let (store, id) = (Arc::clone(&store), source.id.clone());
       async move { elone(&store, &id).await }
     });
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
     let run = serde_json::from_value(serde_json::json!({
       "id": "run-1", "session_id": source.id, "kind": "manager_turn"
     }))

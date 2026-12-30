@@ -195,12 +195,15 @@ OpenAI whole-run rows: {{ u.tiered_whole.rows }} rows, {{ u.tiered_whole.usd }};
     .trend li { font-size:10.5px }
     table.data.stack thead { display:none }
     table.data.stack, table.data.stack tbody, table.data.stack tr, table.data.stack td { display:block; width:100% }
-    table.data.stack tr.mrow { margin:12px 0 0; border:1px solid var(--bd); border-radius:10px 10px 0 0; background:var(--panel); padding:6px 10px 2px }
+    table.data.stack tr.mrow { margin:12px 0 0; border:1px solid var(--bd); border-radius:10px; background:var(--panel); padding:6px 10px 2px }
+    /* An open row and its detail row draw one card. */
+    table.data.stack tr.mrow:has(+ tr.xrow:not([hidden])) { border-radius:10px 10px 0 0 }
     table.data.stack tr.sum { margin:12px 0 0; border:1px solid var(--bd); border-radius:10px; background:var(--panel2); padding:6px 10px }
     table.data.stack tr.xrow { border:1px solid var(--bd); border-top:none; border-radius:0 0 10px 10px; padding:0 10px 8px }
     table.data.stack tr.xrow > td { border:none; padding:6px 0 0 }
     table.data.stack td { border:none; text-align:left; white-space:normal; padding:2px 0 }
-    table.data.stack td::before { content:attr(data-l); display:inline-block; min-width:118px; margin-right:10px; color:var(--mut); font-size:11.5px }
+    /* The column holds the longest label in bold, "API list-price equivalent", so every value starts at one x. */
+    table.data.stack td::before { content:attr(data-l); display:inline-block; min-width:136px; margin-right:10px; color:var(--mut); font-size:11.5px }
     table.data.stack td[data-l=""]::before, table.data.stack td.mdl::before, table.data.stack td.src::before { content:none }
     /* A cell with no label reserves no gutter: an empty-state row's sentence and an expanded
        row's full-width detail cell use the whole phone width. */

@@ -443,7 +443,7 @@ fn archive(args: &ArchiveArgs) -> Result<(), CliExit> {
     .or_else(|| {
       body
         .get(event_types::REQUEST_ID)
-        .filter(|value| text_repr::is_truthy(value))
+        .filter(|value| text_repr::is_truthy(*value))
         .and_then(Value::as_str)
         .map(str::to_string)
     })

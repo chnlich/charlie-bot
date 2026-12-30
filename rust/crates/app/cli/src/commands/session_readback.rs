@@ -72,7 +72,7 @@ fn scan_task_close(
     {
       let outcome = object
         .get("outcome")
-        .filter(|outcome| text_repr::is_truthy(outcome))
+        .filter(|outcome| text_repr::is_truthy(*outcome))
         .map(text_repr::value_str)
         .unwrap_or_else(|| "completed".to_string());
       return Ok(Some(LocalClose::Closed(json!({

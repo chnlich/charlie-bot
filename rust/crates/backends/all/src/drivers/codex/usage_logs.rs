@@ -236,7 +236,7 @@ fn is_context(line: &Map<String, Value>) -> bool {
 /// The truthy `model` a record's payload names, as text.
 fn payload_model(line: &Map<String, Value>) -> anyhow::Result<Option<String>> {
   let payload = object_or_empty(line, "payload")?;
-  Ok(payload.get("model").filter(|model| is_truthy(model)).map(value_str))
+  Ok(payload.get("model").filter(|model| is_truthy(*model)).map(value_str))
 }
 
 /// The `session_id` of a record's payload, as text, when it has one.

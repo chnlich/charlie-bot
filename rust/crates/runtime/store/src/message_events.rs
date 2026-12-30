@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
-use charliebot_core::event_types::{self, EventFields, is_truthy};
+use charliebot_core::event_types::{self, EventFields};
+use charliebot_core::text_repr::is_truthy;
 use serde_json::{Value, json};
 
 use crate::chat_event_type::{ChatEventType, UnnamedPass};
@@ -45,7 +46,7 @@ pub fn normalize_user_message_event<E: EventFields>(
 /// The supported upload payloads as JSON objects.
 pub fn serialize_uploaded_files<E: EventFields>(files: Option<&E>) -> StoreResult<Vec<Value>> {
   let Some(files) = files else { return Ok(Vec::new()) };
-  if !event_types::is_truthy(files) {
+  if !is_truthy(files) {
     return Ok(Vec::new());
   }
   let files =
@@ -156,10 +157,8 @@ pub fn stable_history_projection<'a, E: EventFields>(
       if input_receipts::user_input_id(event).is_some_and(|id| received.contains(&id)) {
         continue;
       }
-      let plain = event
-        .field(event_types::PARENT_TOOL_USE_ID)
-        .filter(|value| event_types::is_truthy(*value))
-        .is_none();
+      let plain =
+        event.field(event_types::PARENT_TOOL_USE_ID).filter(|value| is_truthy(*value)).is_none();
       deferred_indices.insert(index);
       if plain {
         held_indices.insert(index);

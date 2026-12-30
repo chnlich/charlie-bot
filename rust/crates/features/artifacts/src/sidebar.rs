@@ -147,7 +147,7 @@ fn plan_references(data: &Value, parent_dir: &Path) -> anyhow::Result<Vec<Refere
     let indexed_versions = registry_list(plan.get("versions"))?.iter().enumerate();
     for (version_index, version) in indexed_versions {
       let version = attribute_dict(version)?;
-      let Some(file) = version.get("file").filter(|file| is_truthy(file)) else {
+      let Some(file) = version.get("file").filter(|file| is_truthy(*file)) else {
         continue;
       };
       let Value::String(file) = file else {

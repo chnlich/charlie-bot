@@ -594,7 +594,7 @@ fn process_text_frame(raw: &str, attachment: &PtyAttachment, relay_error: &mut O
 }
 
 fn decode_input(value: Option<&Value>) -> Result<Vec<u8>, String> {
-  let Some(value) = value.filter(|value| is_truthy(value)) else {
+  let Some(value) = value.filter(|value| is_truthy(*value)) else {
     return Ok(Vec::new());
   };
   let Some(encoded) = value.as_str() else {
@@ -611,7 +611,7 @@ fn decode_input(value: Option<&Value>) -> Result<Vec<u8>, String> {
 }
 
 fn parse_resize(value: Option<&Value>, default: i128) -> Result<i128, String> {
-  let Some(value) = value.filter(|value| is_truthy(value)) else {
+  let Some(value) = value.filter(|value| is_truthy(*value)) else {
     return Ok(default);
   };
   match value {

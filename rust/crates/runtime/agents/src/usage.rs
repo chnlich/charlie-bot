@@ -24,9 +24,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
-use charliebot_core::event_types::{self, EventFields, is_truthy};
+use charliebot_core::event_types::{self, EventFields};
 use charliebot_core::hot_reload::HotReload;
 use charliebot_core::text_repr;
+use charliebot_core::text_repr::is_truthy;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{UsageResolver, UsageResolverHost};
 use charliebot_services::usage::{

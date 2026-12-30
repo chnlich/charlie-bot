@@ -5,6 +5,7 @@
 //! fence identity record, the static-file ETag, and every record id derived from a digest. Each one follows the
 //! pinned algorithm it names rather than serde_json's own formatting.
 
+use crate::event_types::EventFields;
 use serde::Serialize;
 use serde_json::ser::Formatter as JsonFormatter;
 use serde_json::{Serializer, Value};
@@ -290,17 +291,25 @@ pub fn one_line_text(text: &str) -> String {
   bracketless.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The truth value of a loaded JSON value: `None`, `False`, `0`, `""` and the empty containers are false,
-/// and every other value is true.
-pub fn is_truthy(value: &Value) -> bool {
-  match value {
-    Value::Null => false,
-    Value::Bool(value) => *value,
-    Value::Number(value) => value.as_f64().is_some_and(|number| number != 0.0),
-    Value::String(value) => !value.is_empty(),
-    Value::Array(value) => !value.is_empty(),
-    Value::Object(value) => !value.is_empty(),
+/// The truth value of a JSON value in any representation: `None`, `False`, `0`, `""` and the empty
+/// containers are false, and every other value is true.
+pub fn is_truthy(value: &impl EventFields) -> bool {
+  if value.is_null() {
+    return false;
   }
+  if let Some(flag) = value.as_bool_field() {
+    return flag;
+  }
+  if let Some(number) = value.as_f64_field() {
+    return number != 0.0;
+  }
+  if let Some(text) = value.as_str_field() {
+    return !text.is_empty();
+  }
+  if let Some(items) = value.array_items() {
+    return !items.is_empty();
+  }
+  value.object_len().is_some_and(|len| len > 0)
 }
 
 /// The text of a loaded JSON value: strings print bare, the rest as their repr.
@@ -325,7 +334,7 @@ pub fn field_text(value: Option<&Value>) -> String {
 
 /// The text a truthy event field shows, and the empty string for an absent or falsy one.
 pub fn truthy_field_text(value: Option<&Value>) -> String {
-  value.filter(|value| is_truthy(value)).map(|value| field_text(Some(value))).unwrap_or_default()
+  value.filter(|value| is_truthy(*value)).map(|value| field_text(Some(value))).unwrap_or_default()
 }
 
 /// The string that a JSON object's field holds: `None` when the field is absent or holds a value that is not a string.

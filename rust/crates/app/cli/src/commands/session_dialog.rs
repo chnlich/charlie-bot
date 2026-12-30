@@ -232,7 +232,7 @@ pub(super) fn format_message_block(message: &Value) -> Option<String> {
   let role = text_repr::value_str(message.get("role").unwrap_or(&Value::Null));
   let timestamp = message
     .get("timestamp")
-    .filter(|timestamp| text_repr::is_truthy(timestamp))
+    .filter(|timestamp| text_repr::is_truthy(*timestamp))
     .map(text_repr::value_str)
     .unwrap_or_default();
   let event_index =

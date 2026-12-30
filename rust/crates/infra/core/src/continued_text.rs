@@ -1,7 +1,8 @@
 //! One answer stored as several `assistant` rows. A row that sets `event_types::CONTINUES_TEXT` goes on with the text
 //! of the `assistant` row before it, so a reader of an answer's text joins the two with no separator.
 
-use crate::event_types::{CONTINUES_TEXT, EventFields, is_truthy};
+use crate::event_types::{CONTINUES_TEXT, EventFields};
+use crate::text_repr::is_truthy;
 
 /// Whether an `assistant` event goes on with the text of the `assistant` row before it.
 pub fn continues_text<E: EventFields>(event: &E) -> bool {

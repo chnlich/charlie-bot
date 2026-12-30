@@ -507,8 +507,8 @@ fn fold_translated(
   match translated.get("type").and_then(Value::as_str) {
     Some(event_types::ERROR) => {
       let message =
-        translated.get("message").filter(|value| is_truthy(value)).or(translated.get("content"));
-      if let Some(message) = message.filter(|value| is_truthy(value))
+        translated.get("message").filter(|value| is_truthy(*value)).or(translated.get("content"));
+      if let Some(message) = message.filter(|value| is_truthy(*value))
         && structured_error.is_none()
       {
         *structured_error = Some(str_methods::strip(&value_str(message)).to_string());

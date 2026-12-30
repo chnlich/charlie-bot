@@ -3,10 +3,11 @@
 //! `accounts.claude` lists the Claude Code logins. Each `cc-claude` option names the one login it runs on, and a pool of
 //! options chooses between logins. `accounts.claude_compaction` holds the master session's compaction thresholds.
 //! `accounts.codex` lists the Codex logins beyond the default home `~/.codex`, whose label is `main`. A `codex` option
-//! without `account` runs on that default. The loader refuses a list whose labels or config directories repeat.
+//! without `account` runs on that default. `accounts.antigravity` lists the Antigravity logins beyond the default gemini
+//! directory `~/.gemini`, under the same rules. The loader refuses a list whose labels or config directories repeat.
 
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,16 @@ pub struct CodexAccount {
   pub config_dir: String,
 }
 
+/// One Antigravity login beyond the default gemini directory.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct AntigravityAccount {
+  /// The login's name, which the `account` of an `antigravity` option names.
+  pub label: String,
+  /// The login's gemini directory, `~` expanded: the `--gemini-dir` its `agy` runs take.
+  pub config_dir: PathBuf,
+}
+
 /// The `account` key of a `backends.options[]` entry: the label of the one login the option runs on, from
 /// `accounts.claude` for a `cc-claude` option and from `accounts.codex` for a `codex` option. The option is one
 /// account; a pool chooses between accounts by choosing among options.
@@ -55,6 +66,9 @@ pub const DEFAULT_ACCOUNT_LABEL: &str = "main";
 
 /// The default Codex home, which `accounts.codex` cannot list.
 const CODEX_DEFAULT_DIR: &str = "~/.codex";
+
+/// The default Antigravity gemini directory, which `accounts.antigravity` cannot list.
+const ANTIGRAVITY_DEFAULT_DIR: &str = "~/.gemini";
 
 /// The compaction thresholds of a master session, in context tokens: a reading at or above a threshold starts that
 /// compaction.
@@ -126,6 +140,9 @@ pub struct AccountsConfig {
   /// The Codex logins beyond `~/.codex`. A `codex` option names one of them with its `account`.
   #[serde(default)]
   pub codex: Vec<CodexAccount>,
+  /// The Antigravity logins beyond `~/.gemini`. An `antigravity` option names one of them with its `account`.
+  #[serde(default)]
+  pub antigravity: Vec<AntigravityAccount>,
 }
 
 /// Parse the raw `accounts:` mapping. An omitted key arrives as an empty mapping, which yields the defaults.
@@ -133,6 +150,9 @@ pub fn parse_accounts(raw: &Value) -> Result<AccountsConfig, SectionError> {
   let mut accounts: AccountsConfig = parse_section_value(raw.clone())?;
   for account in &mut accounts.codex {
     account.config_dir = paths::expanduser(&account.config_dir);
+  }
+  for account in &mut accounts.antigravity {
+    account.config_dir = paths::expanduser(&account.config_dir.to_string_lossy()).into();
   }
   Ok(accounts)
 }
@@ -143,7 +163,7 @@ pub fn dump_accounts(accounts: &AccountsConfig) -> Result<serde_json::Value, Str
 }
 
 /// The checks every config load runs on the accounts: labels and config directories are unique within each list, and
-/// `accounts.codex` reuses neither the default login's label nor its home.
+/// `accounts.codex` and `accounts.antigravity` reuse neither their default login's label nor its home.
 pub fn check_accounts(accounts: &AccountsConfig) -> Result<(), String> {
   let claude = &accounts.claude;
   check_unique("claude", claude.iter().map(|account| account.label.as_str()), "label")?;
@@ -152,33 +172,75 @@ pub fn check_accounts(accounts: &AccountsConfig) -> Result<(), String> {
     claude.iter().map(|account| account.config_dir.as_str()),
     CONFIG_DIR_FIELD,
   )?;
-  let codex = &accounts.codex;
-  check_unique("codex", codex.iter().map(|account| account.label.as_str()), "label")?;
+  check_extra_logins("codex", &accounts.codex, CODEX_DEFAULT_DIR)?;
+  for login in &accounts.antigravity {
+    if login.label.trim().is_empty() {
+      return Err("accounts.antigravity requires a nonempty label".into());
+    }
+    if !login.config_dir.is_absolute() {
+      return Err("accounts.antigravity requires an absolute config_dir after ~ expansion".into());
+    }
+  }
+  check_extra_logins("antigravity", &accounts.antigravity, ANTIGRAVITY_DEFAULT_DIR)?;
+  Ok(())
+}
+
+/// The checks one list of logins beyond a provider's default home shares: unique labels, unique directories compared
+/// as paths, and neither the default label nor the default home.
+fn check_extra_logins<T>(list: &str, logins: &[T], default_dir: &str) -> Result<(), String>
+where
+  T: ExtraLogin,
+{
+  check_unique(list, logins.iter().map(ExtraLogin::label), "label")?;
   // A trailing slash names the same directory, so directories compare as paths.
-  let default_dir = paths::expanduser(CODEX_DEFAULT_DIR);
-  let mut dirs = HashSet::from([Path::new(&default_dir)]);
-  for account in codex {
-    if account.label == DEFAULT_ACCOUNT_LABEL {
+  let default_home = paths::expanduser(default_dir);
+  let mut dirs = HashSet::from([Path::new(&default_home)]);
+  for login in logins {
+    if login.label() == DEFAULT_ACCOUNT_LABEL {
       return Err(format!(
-        "accounts.codex: the label '{DEFAULT_ACCOUNT_LABEL}' names the default login {CODEX_DEFAULT_DIR}"
+        "accounts.{list}: the label '{DEFAULT_ACCOUNT_LABEL}' names the default login {default_dir}"
       ));
     }
-    let dir = Path::new(&account.config_dir);
+    let dir = login.config_dir();
     if !dirs.insert(dir) {
-      return Err(if dir == Path::new(&default_dir) {
+      return Err(if dir == Path::new(&default_home) {
         format!(
-          "accounts.codex: login '{}' has the {CONFIG_DIR_FIELD} {CODEX_DEFAULT_DIR}, which is the default login",
-          account.label
+          "accounts.{list}: login '{}' has the {CONFIG_DIR_FIELD} {default_dir}, which is the default login",
+          login.label()
         )
       } else {
         format!(
-          "accounts.codex lists two logins with the same {CONFIG_DIR_FIELD} '{}'",
-          account.config_dir
+          "accounts.{list} lists two logins with the same {CONFIG_DIR_FIELD} '{}'",
+          dir.display()
         )
       });
     }
   }
   Ok(())
+}
+
+/// The label and config directory one `accounts.<provider>` entry carries.
+trait ExtraLogin {
+  fn label(&self) -> &str;
+  fn config_dir(&self) -> &Path;
+}
+
+impl ExtraLogin for CodexAccount {
+  fn label(&self) -> &str {
+    &self.label
+  }
+  fn config_dir(&self) -> &Path {
+    Path::new(&self.config_dir)
+  }
+}
+
+impl ExtraLogin for AntigravityAccount {
+  fn label(&self) -> &str {
+    &self.label
+  }
+  fn config_dir(&self) -> &Path {
+    &self.config_dir
+  }
 }
 
 /// Refuse a value that two logins of `accounts.<list>` share under `field`.
@@ -273,6 +335,40 @@ mod tests {
     ] {
       let error = load(&format!("accounts:\n  codex: [{logins}]\n")).unwrap_err().to_string();
       assert!(error.contains("accounts.codex") && error.contains(expected), "{error}");
+    }
+  }
+
+  #[test]
+  fn antigravity_logins_expand_their_home_and_refuse_repeats_and_the_default_login() {
+    let cfg =
+      load("accounts:\n  antigravity:\n    - {label: second, config_dir: ~/.gemini-second}\n")
+        .unwrap();
+    assert_eq!(
+      cfg.accounts.antigravity[0],
+      AntigravityAccount {
+        label: "second".into(),
+        config_dir: paths::expanduser("~/.gemini-second").into()
+      }
+    );
+    let mut option = load(&with_option("")).unwrap().backends.options.remove(0);
+    option.backend_type = backend_types::ANTIGRAVITY.into();
+    assert_eq!(cfg.antigravity_option_account(&option), None);
+    option.type_fields.insert(ACCOUNT_KEY.into(), "second".into());
+    assert_eq!(cfg.antigravity_option_account(&option), Some("second"));
+    option.backend_type = backend_types::CODEX.into();
+    assert_eq!(cfg.antigravity_option_account(&option), None);
+    let without = load("server:\n  port: 18499\n").unwrap();
+    assert_eq!(dump_accounts(&without.accounts).unwrap()["antigravity"], serde_json::json!([]));
+
+    for (logins, expected) in [
+      ("{label: '', config_dir: /s/a}", "nonempty label"),
+      ("{label: a, config_dir: /s/a}, {label: a, config_dir: /s/b}", "same label 'a'"),
+      ("{label: a, config_dir: /s/a}, {label: b, config_dir: /s/a/}", "same config_dir"),
+      ("{label: main, config_dir: /s/a}", "label 'main'"),
+      ("{label: a, config_dir: ~/.gemini}", "which is the default login"),
+    ] {
+      let error = load(&format!("accounts:\n  antigravity: [{logins}]\n")).unwrap_err().to_string();
+      assert!(error.contains("accounts.antigravity") && error.contains(expected), "{error}");
     }
   }
 

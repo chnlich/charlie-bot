@@ -259,7 +259,7 @@ fn register_sources(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.attribute_backend_type("devin", "Devin")?;
   registry.usage_source(UsageSource {
     name: "Antigravity",
-    id_prefixes: &["agy-"],
+    id_prefixes: &["antigravity-", "agy-"],
     ids_by_config: false,
     run_logs_only: true,
     native_cache_read: NativeCacheRead::CacheReadInputTokens,
@@ -375,7 +375,7 @@ fn fixture_with(home: &Path, options: &str) -> (CharlieBotConfig, RuntimeHooks) 
   fs::write(home.join("config.yaml"), format!("{BASE_OPTIONS}{options}")).unwrap();
   let schema = ConfigSchema {
     sections: Vec::new(),
-    backend_types: vec!["charlie-code", "codex", "cc-claude", "opencode", "devin"],
+    backend_types: vec!["charlie-code", "codex", "cc-claude", "opencode", "devin", "antigravity"],
   };
   let config = config::load_config(home, &schema).unwrap();
   CODEX_ROOT.with(|root| *root.borrow_mut() = Some(home.join("cli/codex")));
@@ -905,6 +905,55 @@ fn a_retired_id_names_its_row_by_the_prefix_its_source_registers() {
   assert_eq!(model_of("clc-kimi-k3"), "kimi-k3");
   assert_eq!(model_of("opencode-retired"), "retired");
   assert_eq!(model_of("charlie-code-retired"), "retired");
+}
+
+#[test]
+fn antigravity_options_attribute_to_the_antigravity_source_configured_or_not() {
+  // A configured `antigravity` option's id and a removed one's id both name the Antigravity source: the type of the
+  // configured one first, the `agy-` prefix of the other.
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = fixture_with(
+    &home,
+    "    - id: agy-claude-opus-second\n      label: Second\n      type: antigravity\n      model: claude-opus-4-5\n",
+  );
+  let source_of = |backend: &str| {
+    backend_verdict(backend, &config, &registry).unwrap().map(|(_, source)| source.name)
+  };
+  assert_eq!(source_of("agy-claude-opus-second"), Some("Antigravity"));
+  assert_eq!(source_of("agy-claude-opus-first"), Some("Antigravity"));
+  assert_eq!(source_of("antigravity-retired"), Some("Antigravity"));
+
+  let mut config = config;
+  for removed in [false, true] {
+    if removed {
+      config.backends.options.clear();
+    }
+    let events = events(&[
+      r#"{"type":"session_attached","session_id":"conv-1"}"#,
+      r#"{"type":"result","usage":{"input_tokens":100,"cache_read_input_tokens":40,"output_tokens":5}}"#,
+    ]);
+    write_run(
+      &home,
+      "s1",
+      "run-00",
+      "agy-claude-opus-second",
+      Some("claude-opus-4-5"),
+      Some("conv-1"),
+      &events,
+    );
+    let mut ledger = UsageLedger::in_memory().unwrap();
+    capture_round(&mut ledger, &config, &registry);
+    let rows = page_rows(&mut ledger);
+    let recorded = row(&rows, "charlie-bot", "claude-opus-4-5");
+    assert_eq!(recorded.calls, 1);
+    let id = &recorded.accounts[0].name;
+    assert_eq!(backend_verdict(id, &config, &registry).unwrap().unwrap().1.name, "Antigravity");
+    assert_eq!(
+      recorded.accounts.iter().map(|account| account.name.as_str()).collect::<Vec<_>>(),
+      ["agy-claude-opus-second"]
+    );
+  }
 }
 
 #[test]

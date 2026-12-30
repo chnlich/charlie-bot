@@ -8,15 +8,12 @@ use charliebot_services::backend::{BackendLifecycle, BackendTraits, ResumeStyle}
 use charliebot_services::usage::{NativeCacheRead, NativeInput, NativeScope, UsageSource};
 use charliebot_services::{HookError, RuntimeHooks, registration_step};
 
-use crate::drivers::antigravity::account_provider::AntigravityLogin;
+use crate::drivers::antigravity::account_provider::AntigravityAccounts;
 use crate::drivers::antigravity::factory::AntigravityFactory;
+use crate::drivers::antigravity::logins;
 use crate::drivers::antigravity::options::{self, TYPE_NAME};
-use crate::drivers::antigravity::usage_quota::{
-  AntigravityQuotaAccount, AntigravityQuotaState, AntigravityUsageSource,
-};
-use crate::shared::accounts::SingleLoginProvider;
+use crate::drivers::antigravity::usage_quota::{AntigravityQuotaStates, AntigravityUsageSource};
 use crate::shared::gated_run_lifecycle::GatedRunLifecycle;
-use crate::shared::quota::PanelAccount;
 use crate::shared::register::{TypeRegistration, Usage, default_traits, register_type};
 
 /// The ledger's source value and the usage page's card title for antigravity's usage.
@@ -32,9 +29,8 @@ pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
 
 /// [`register`] over an explicit host.
 pub fn register_with_host(registry: &mut RuntimeHooks, host: CliHost) -> Result<(), HookError> {
-  let state = Arc::new(AntigravityQuotaState::default());
-  let account =
-    Arc::new(PanelAccount(AntigravityQuotaAccount::new(host.clone(), Arc::clone(&state))));
+  registry.config_check("check_antigravity_option_accounts", logins::check_option_accounts)?;
+  let states = Arc::new(AntigravityQuotaStates::default());
   register_type(
     registry,
     TypeRegistration {
@@ -48,12 +44,10 @@ pub fn register_with_host(registry: &mut RuntimeHooks, host: CliHost) -> Result<
       },
       option_model: options::option_model,
       schema: options::SCHEMA,
-      factory: Arc::new(AntigravityFactory::new(host)),
+      factory: Arc::new(AntigravityFactory::new(host.clone())),
       lifecycle: Some(Arc::new(GatedRunLifecycle) as Arc<dyn BackendLifecycle>),
       translate_fallback: false,
-      account_provider: Some(Arc::new(SingleLoginProvider::new(AntigravityLogin::new(
-        Arc::clone(&state),
-      )))),
+      account_provider: Some(Arc::new(AntigravityAccounts::new(host.clone(), Arc::clone(&states)))),
       usage_resolver: None,
       usage: Usage::Own(UsageSource {
         name: USAGE_SOURCE,
@@ -63,7 +57,7 @@ pub fn register_with_host(registry: &mut RuntimeHooks, host: CliHost) -> Result<
         native_input: NativeInput::Exclusive,
         native_scope: NativeScope::Conversation,
         native_cache_read: NativeCacheRead::CacheReadInputTokens,
-        implementation: Some(Arc::new(AntigravityUsageSource::new(account))),
+        implementation: Some(Arc::new(AntigravityUsageSource::new(host, states))),
       }),
     },
   )

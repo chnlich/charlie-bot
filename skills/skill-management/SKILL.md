@@ -29,11 +29,12 @@ Shared and host-specific skills both sync into `~/.claude/skills/`.
 
 ### Deduplication
 
-Four sync targets cover all six CLIs:
+Four sync targets cover all six CLIs, plus one skills root per `accounts.antigravity` login:
 
 1. `~/.claude/skills/` — Claude Code
 2. `~/.agents/skills/` — Codex and Gemini (shared open standard)
-3. `~/.gemini/antigravity-cli/skills/` — Antigravity (`agy`)
+3. `~/.gemini/antigravity-cli/skills/` for Antigravity (`agy`). Each `accounts.antigravity` login's
+   `<config_dir>/antigravity-cli/skills/` joins the targets on the default home
 4. `$CHARLIEBOT_HOME/.claude/skills/` — Claude Code cwd-ancestor root: Claude Code collects `.claude/skills/` from every
    ancestor of its cwd up to `$HOME`, so this one root reaches every Claude account's masters; the per-account config
    dirs get no target, and a file visible through two roots loads once.

@@ -25,7 +25,14 @@ pub fn agy_hooks_path() -> io::Result<PathBuf> {
   let home = paths::process_home()
     .filter(|home| !home.is_empty())
     .ok_or_else(|| io::Error::other("HOME is unset, so the agy hook file cannot be located"))?;
-  Ok(PathBuf::from(home).join(".gemini/config/hooks.json"))
+  Ok(agy_hooks_path_in(&PathBuf::from(home).join(".gemini")))
+}
+
+/// The hook file of the gemini directory `dir`: `<dir>/config/hooks.json`. The `agy acp --gemini-dir` spawn of an
+/// `accounts.antigravity` login reads its hooks from there, and the default directory `~/.gemini` yields the same path
+/// [`agy_hooks_path`] gives.
+pub fn agy_hooks_path_in(dir: &Path) -> PathBuf {
+  dir.join("config/hooks.json")
 }
 
 /// The entry that the cap's agy hook carries.

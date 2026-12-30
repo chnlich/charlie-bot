@@ -963,6 +963,14 @@ impl CharlieBotConfig {
     self.accounts.codex.iter().find(|account| account.label == label)
   }
 
+  /// The optional login label of an Antigravity option.
+  pub fn antigravity_option_account<'a>(&self, option: &'a BackendOption) -> Option<&'a str> {
+    if option.backend_type != backend_types::ANTIGRAVITY {
+      return None;
+    }
+    option.type_fields.get(ACCOUNT_KEY)?.as_str()
+  }
+
   pub fn sessions_dir(&self) -> PathBuf {
     sessions_dir_in(&self.charliebot_home)
   }

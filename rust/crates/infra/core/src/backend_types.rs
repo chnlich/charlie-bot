@@ -19,3 +19,6 @@ pub const CHARLIE_CODE: &str = "charlie-code";
 
 /// The codex type.
 pub const CODEX: &str = "codex";
+
+/// The antigravity type.
+pub const ANTIGRAVITY: &str = "antigravity";

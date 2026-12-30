@@ -382,13 +382,16 @@ async fn catch_up_channel(
   Ok(landed + threads_landed)
 }
 
-fn required_text<'a>(event: &'a Value, field: &str) -> Result<&'a str, ThreadReplyError> {
+pub(super) fn required_text<'a>(
+  event: &'a Value,
+  field: &str,
+) -> Result<&'a str, ThreadReplyError> {
   event
     .get(field)
     .and_then(Value::as_str)
     .ok_or_else(|| ThreadReplyError::failure(format!("Slack event has no string {field}")))
 }
 
-fn truthy_text(value: Option<&Value>) -> Option<&str> {
+pub(super) fn truthy_text(value: Option<&Value>) -> Option<&str> {
   value.and_then(Value::as_str).filter(|text| !text.is_empty())
 }

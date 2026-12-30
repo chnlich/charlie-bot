@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::platforms::slack::colleague::{colleague_admitted, notify_handler_failure};
 use crate::platforms::slack::config::{NAME, SlackConfig};
-use crate::platforms::slack::listener_intake;
+use crate::platforms::slack::listener_intake::{self, required_text, truthy_text};
 use crate::platforms::slack::metadata::STORED_THREAD_TS;
 pub use crate::platforms::slack::slack_client::SlackClient;
 use crate::platforms::slack::slack_client::{CHANNEL, TEXT, THREAD_TS, USER, bot_marker};
@@ -316,17 +316,6 @@ fn decode_envelope(message: Message) -> Result<Value> {
     }
     Message::Close(frame) => bail!("Socket Mode closed before the next event: {frame:?}"),
   }
-}
-
-fn required_text<'a>(event: &'a Value, field: &str) -> Result<&'a str, ThreadReplyError> {
-  event
-    .get(field)
-    .and_then(Value::as_str)
-    .ok_or_else(|| ThreadReplyError::failure(format!("Slack event has no string {field}")))
-}
-
-fn truthy_text(value: Option<&Value>) -> Option<&str> {
-  value.and_then(Value::as_str).filter(|text| !text.is_empty())
 }
 
 #[cfg(test)]

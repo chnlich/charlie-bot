@@ -59,7 +59,8 @@ CharlieBot is a highly autonomous agent team that carries each goal to delivery.
 ## Browser Login Watch
 - **Browser login**: when work waits on a `host_auth.browser_logins` row, register
   `charliebot session trigger --watch login:<name> --max-wait 604800 --message "<what the login unblocks, in the user's language>"`.
-  The server shows the ask as a Waiting on you item of the watching session, so file no item yourself.
+  The server shows the ask as a Waiting on you item of the watching session, so file no item yourself. A session that a
+  Slack, Discord or Feishu thread opened keeps Waiting on you empty and posts the ask in its thread instead.
   With `host_auth.enable_slack_dm` on, the server sends one direct message per login, so leave that notification to the
   server. The user reads the `--message` text in the ask and the notification. It says what
   the login unblocks and makes sense with no other context. A registration refused because the login works means the read

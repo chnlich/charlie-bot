@@ -55,7 +55,7 @@ pub(super) fn block_record() -> Value {
   json!({
     "type": TURN_HOOKS,
     "id": "record-1",
-    "results": [{"name": PENDING_WAKE_ENTRY, "result": "block", "reason": block_reason()}],
+    "results": [{"name": PENDING_WAKE_ENTRY, "result": "block", "reason": block_reason(None)}],
   })
 }
 
@@ -115,7 +115,7 @@ pub(super) async fn add_watched_trigger(home: &Home, session_id: &str) {
 async fn a_turn_that_leaves_no_wake_is_blocked_with_the_check_text() {
   let home = Home::new();
   let root = home.manager("root", None).await;
-  assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(block_reason()));
+  assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(block_reason(None)));
 }
 
 /// A `--no-wake` message starts no turn, so a turn that claimed one was started by another input. The mark changes
@@ -128,7 +128,7 @@ async fn a_turn_that_claimed_a_no_wake_message_is_judged_as_any_other_turn() {
     vec![json!({"type": "agent_message", "id": "m1", "content": "fyi", "no_wake": true})];
   events.extend(user_turn());
   let input = turn(&root, false, 0, json!({"goal": "a goal", "waiting": []}), events);
-  assert_eq!(answer(&home, &input).await, CheckResult::Block(block_reason()));
+  assert_eq!(answer(&home, &input).await, CheckResult::Block(block_reason(None)));
   add_pending_trigger(&home, &root, "trigger-1");
   assert_eq!(answer(&home, &input).await, CheckResult::Pass);
 }
@@ -165,7 +165,7 @@ async fn a_pending_trigger_due_at_the_seven_day_watch_limit_passes() {
 /// The reason names the watch and delay limits from the trigger constants, not the four-hour trigger.
 #[test]
 fn the_block_reason_states_the_limits_from_the_trigger_constants() {
-  let reason = block_reason();
+  let reason = block_reason(None);
   let watch_days = MAX_WATCH_WAIT_SECONDS / 86_400;
   let delay_hours = MAX_TRIGGER_DELAY_SECONDS / 3_600;
   let watch_limit = format!("up to {watch_days} days ({MAX_WATCH_WAIT_SECONDS}s)");
@@ -229,7 +229,7 @@ async fn a_reparented_child_wake_is_visible_to_tree_page_and_pending_wake() {
   })
   .await;
 
-  assert_eq!(answer(&home, &web_turn(&new_parent)).await, CheckResult::Block(block_reason()));
+  assert_eq!(answer(&home, &web_turn(&new_parent)).await, CheckResult::Block(block_reason(None)));
 
   home
     .features
@@ -348,7 +348,7 @@ async fn an_open_idle_101st_child_on_the_last_page_blocks() {
   for index in 0..101 {
     home.seed_worker(&format!("child-{index:03}"), Some(&root));
   }
-  assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(block_reason()));
+  assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(block_reason(None)));
 }
 
 pub(super) async fn close_task(home: &Home, session_id: &str) {
@@ -438,7 +438,7 @@ async fn an_archived_open_child_without_running_descendant_is_skipped() {
       .expect("the tree-page subtree answers");
   assert_eq!(direct, legacy, "the direct and tree-page archived-child filters differ");
   assert!(!direct);
-  assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(block_reason()));
+  assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(block_reason(None)));
 }
 
 #[tokio::test]
@@ -449,7 +449,7 @@ async fn an_unarchived_parent_pays_for_no_descendant_activity_scan() {
   let grandchild = home.worker(&child, "grandchild").await;
   close_task(&home, &grandchild).await;
   let calls = home.features.store.task_tree_activity_call_count();
-  assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(block_reason()));
+  assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(block_reason(None)));
   assert_eq!(
     home.features.store.task_tree_activity_call_count() - calls,
     1,
@@ -476,7 +476,7 @@ async fn the_direct_check_returns_while_the_tree_rows_lock_is_held() {
   let result = tokio::time::timeout(Duration::from_secs(1), answer(&home, &web_turn(&root)))
     .await
     .expect("the check answers within one second");
-  assert_eq!(result, CheckResult::Block(block_reason()));
+  assert_eq!(result, CheckResult::Block(block_reason(None)));
   assert_eq!(home.features.store.tree_rows_lock_count(), locks);
   drop(release_send);
   holder.join().expect("the lock holder finishes");
@@ -546,7 +546,7 @@ async fn a_slow_check_logs_its_total_and_each_step_it_ran() {
       .await
       .expect("the check answers");
 
-  assert_eq!(answered, CheckResult::Block(block_reason()));
+  assert_eq!(answered, CheckResult::Block(block_reason(None)));
   let events = recorded.events();
   assert_eq!(
     logged_steps(&events),
@@ -577,7 +577,7 @@ async fn a_check_under_the_slow_threshold_logs_no_step() {
 
   assert_eq!(
     check_pending_wake(&home.features, &web_turn(&root)).await.expect("the check answers"),
-    CheckResult::Block(block_reason())
+    CheckResult::Block(block_reason(None))
   );
 
   assert!(logged_steps(&recorded.events()).is_empty());
@@ -706,4 +706,51 @@ async fn project_wake_groups_old_items_and_stopped_teams_by_lead() {
     assert!(content.contains("ship") && !content.contains("later"));
     assert!(content.contains(&charliebot_store::waiting_item_id::item_id("choose", "", "")));
   }
+}
+
+/// A stored Waiting on you item of `session_id`, as a status set before the thread rule left it.
+async fn store_waiting_item(home: &Home, session_id: &str) {
+  update_metadata(home, session_id, |meta| {
+    meta.set_extra(WEB_STATUS, json!({"waiting": [{"text": "Approve the plan"}]}))
+  })
+  .await;
+}
+
+#[tokio::test]
+async fn a_stored_item_wakes_a_web_session_and_a_thread_session_is_told_to_post_in_its_thread() {
+  let home = Home::new();
+  let thread = home.manager("thread", Some(("discord_origin", json!({"thread_id": "T000"})))).await;
+  let web = home.manager("web", None).await;
+  store_waiting_item(&home, &thread).await;
+  store_waiting_item(&home, &web).await;
+
+  assert_eq!(answer(&home, &web_turn(&web)).await, CheckResult::Pass);
+  let CheckResult::Block(reason) = answer(&home, &web_turn(&thread)).await else {
+    panic!("a thread session with no wake blocks");
+  };
+  assert_eq!(reason, block_reason(Some("discord")));
+  assert!(reason.contains("discord thread"), "{reason}");
+  assert!(reason.contains("charliebot discord reply"), "{reason}");
+  assert!(!reason.contains("Waiting on you"), "{reason}");
+}
+
+#[tokio::test]
+async fn a_marked_thread_session_is_told_to_post_each_ask_in_its_thread() {
+  let home = Home::new();
+  let thread =
+    home.manager("marked-thread", Some(("slack_origin", json!({"thread_ts": "1.0"})))).await;
+  update_metadata(&home, &thread, |meta| {
+    meta.set_extra(
+      WEB_STATUS,
+      json!({"keep_improving": true, "waiting": [{"text": "Approve the plan"}]}),
+    )
+  })
+  .await;
+
+  let CheckResult::Block(reason) = answer(&home, &web_turn(&thread)).await else {
+    panic!("a marked session with no wake blocks");
+  };
+  assert!(reason.contains("slack thread"), "{reason}");
+  assert!(reason.contains("charliebot slack reply"), "{reason}");
+  assert!(!reason.contains("Waiting on you"), "{reason}");
 }

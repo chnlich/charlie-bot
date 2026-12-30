@@ -41,10 +41,12 @@ every summoner, the operator included; the summon line and this contract set no 
   report's URL if it has one.
 - For each thread that an item belongs to, the same turn posts one line in that thread for each new or changed Waiting on
   you item, each finished operator request and each requested result: what waits or finished, the operator mention where
-  the platform contract states one, and the published page or application-route URL to act on. A same-turn post covering
-  it counts. Every other line addressed to the operator stays in the session. In a thread that the session joined while
-  it worked elsewhere, such as a direct message that it opened to the operator, this covers only a new Waiting on you
-  item and the result of what the operator asked or approved there; its other results go to the web reply.
+  the platform contract states one, and the published page or application-route URL to act on. A session that a thread
+  opened keeps Waiting on you empty, so its asks go in that thread as replies (The status in `prompts/web_reply.md`). A
+  same-turn post covering it counts. Every other line addressed to the operator stays in the session. In a thread that
+  the session joined while it worked elsewhere, such as a direct message that it opened to the operator, this covers only
+  a new Waiting on you item and the result of what the operator asked or approved there; its other results go to the web
+  reply.
 - On Slack, `--image <path>` attaches a picture of what the thread asked for; capture one when the session has none; when
   you cannot, say so and post the text alone.
 - A `stale_thread` (412) refusal posts nothing and lists unread messages: read them through the platform's contract, then

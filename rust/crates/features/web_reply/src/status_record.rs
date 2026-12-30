@@ -4,9 +4,17 @@
 //! `status.rs` sets the record. `read_stored` and `stored_goal` read it here, as a leaf that the reply's checks can
 //! reach without the status module. `entry.rs` registers `validate_session_fields` with the metadata slot of the
 //! `web_status` field, so every write to that field passes the gate.
+//!
+//! A session a chat thread opened keeps Waiting on you empty: it asks in its own thread instead. `read_stored` counts
+//! its stored items as none for every reader, and the derived-items read keeps its rows out of every status read and
+//! out of `login_marks`. The file keeps the items until the session's next status set.
+
+use std::collections::HashSet;
 
 use charliebot_core::event_types;
-use charliebot_services::hooks::StatusHolds;
+use charliebot_services::FeatureContext;
+use charliebot_services::hooks::{OpenWaitingRow, StatusHolds};
+use charliebot_services::thread_origin::platform_of;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 pub(crate) use charliebot_store::sidebar_state::{KEEP_IMPROVING, QUOTA_PACED};
 use serde::{Deserialize, Serialize};
@@ -83,13 +91,61 @@ pub(crate) fn shown_since(item: &WaitingItem, confirmed_at: Option<UtcDateTime>)
 }
 
 /// The status a session stores, or `None` before its first set. An unreadable status is an error that names the session.
+/// A session a chat thread opened counts its stored Waiting on you items as none: it asks in its own thread instead.
 pub(crate) fn read_stored(meta: &SessionMetadata) -> anyhow::Result<Option<WebStatus>> {
+  let mut status = decode_stored(meta)?;
+  if let Some(status) = status.as_mut() {
+    mask_thread_waiting(status, meta);
+  }
+  Ok(status)
+}
+
+/// The stored record with every field as the file holds it, for the one write that must keep the fields it does not
+/// own: the confirm's stamp keeps a thread session's stored items while its reads count them as none.
+pub(crate) fn read_stored_written(meta: &SessionMetadata) -> anyhow::Result<Option<WebStatus>> {
+  decode_stored(meta)
+}
+
+/// The stored record decoded as the file holds it.
+fn decode_stored(meta: &SessionMetadata) -> anyhow::Result<Option<WebStatus>> {
   match meta.extra.get(event_types::WEB_STATUS) {
     None | Some(Value::Null) => Ok(None),
     Some(value) => Ok(Some(serde_json::from_value(value.clone()).map_err(|error| {
       anyhow::anyhow!("session {} holds an unreadable web status: {error}", meta.id)
     })?)),
   }
+}
+
+/// A session a chat thread opened counts its stored Waiting on you items as none.
+pub(crate) fn mask_thread_waiting(status: &mut WebStatus, meta: &SessionMetadata) {
+  if platform_of(meta).is_some() {
+    status.waiting.clear();
+  }
+}
+
+/// The rows whose holder shows them: a session a chat thread opened asks in its own thread, so the rows it holds
+/// stay out of every status read. A holder whose metadata cannot be read keeps its rows, as before this rule.
+pub(crate) fn visible_rows(
+  features: &FeatureContext,
+  rows: Vec<OpenWaitingRow>,
+) -> Vec<OpenWaitingRow> {
+  let mut threads = HashSet::new();
+  for session_id in rows.iter().map(|row| row.session_id.as_str()).collect::<HashSet<_>>() {
+    match features.store.read_metadata_fresh(session_id) {
+      Ok(Some(meta)) if platform_of(&meta).is_some() => {
+        threads.insert(session_id.to_string());
+      }
+      Ok(_) => {}
+      Err(error) => {
+        tracing::warn!(
+          session_id,
+          error = %format!("{error:?}"),
+          "derived_waiting_holder_metadata_unreadable"
+        );
+      }
+    }
+  }
+  rows.into_iter().filter(|row| !threads.contains(&row.session_id)).collect()
 }
 
 /// The open work the session's stored status lists: whether a Waiting on you item of any kind stands, and the Remaining

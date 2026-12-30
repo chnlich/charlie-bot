@@ -12,18 +12,20 @@ use charliebot_store::session_channel;
 use charliebot_store::{Store, StoreResult};
 use serde_json::{Map, json};
 
-use super::stored::{OWNER, STATUS_FIELD, payload_of, stored_status};
+use super::stored::{OWNER, STATUS_FIELD, payload_of, stored_status_written};
 use crate::reply::WebReplyError;
-use crate::status_record::WebStatus;
+use crate::status_record::{WebStatus, mask_thread_waiting};
 
 /// The non-persisted frame a status page receives when a session of its subtree sets or confirms its status
 /// (`SUBTREE_NOTICE_TYPE`): an ancestor's page on a set or a confirm, and the session's own page on a confirm, since a
 /// set already reaches the own page as a `web_status` message.
 pub(super) const SUBTREE_NOTICE_TYPE: &str = charliebot_core::event_types::WEB_STATUS_SUBTREE;
 
-/// Store the confirmation time on the session's stored status and return the status it wrote, or `None` when the
-/// session stores no status: no item then holds a time to refresh. The read runs under the control lock, so the write
-/// keeps any status that a set stored before it.
+/// Store the confirmation time on the session's stored status and return the status as its readers see it, or `None`
+/// when the session stores no status: no item then holds a time to refresh. The write keeps every field as the file
+/// holds it, so a thread session's stored items stay until its next status set, while the returned status counts them
+/// as none as every read does. The read runs under the control lock, so the write keeps any status that a set stored
+/// before it.
 pub(super) async fn stamp(
   features: &FeatureContext,
   session_id: &str,
@@ -36,12 +38,13 @@ pub(super) async fn stamp(
     .get_session(session_id)
     .await?
     .ok_or_else(|| WebReplyError::Failed(anyhow::anyhow!("session {session_id} not found")))?;
-  let Some(mut status) = stored_status(&meta)? else {
+  let Some(mut status) = stored_status_written(&meta)? else {
     return Ok(None);
   };
   status.confirmed_at = Some(UtcDateTime::now());
   let values = Map::from_iter([(STATUS_FIELD.to_string(), payload_of(&status))]);
   features.store.update_task_slot_fields_locked(&guard, session_id, OWNER, values).await?;
+  mask_thread_waiting(&mut status, &meta);
   Ok(Some(status))
 }
 

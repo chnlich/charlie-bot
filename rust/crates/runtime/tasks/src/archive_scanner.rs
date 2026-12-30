@@ -7,6 +7,7 @@ use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_services::Late;
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
 use charliebot_services::service_task::cancel_and_wait;
+use charliebot_services::thread_origin::platform_of;
 use charliebot_store::control_events::ACTOR_SYSTEM;
 use charliebot_store::metadata::SessionStatus;
 use charliebot_store::{Store, StoreError, StoreResult};
@@ -109,23 +110,9 @@ async fn wake_to_settle(
   if settle.is_empty() || !blockers.iter().all(|blocker| settle.contains(blocker)) {
     return Ok(());
   }
-  let mut message =
-    "Your session passed its idle close date and stays open because of the work below.".to_string();
-  if !holds.plans.is_empty() {
-    message.push_str(&format!(
-      "\n\nApproved plans:\n{}\nSettle each plan with `charliebot plan close`. When a plan waits for the user, store \
-       that question as a Waiting on you item with `charliebot web status set` instead.",
-      holds.plans.join("\n")
-    ));
-  }
-  if !holds.remaining.is_empty() {
-    message.push_str(&format!(
-      "\n\nRemaining items:\n- {}\nFor each item: finish it; hand it to the user as a Waiting on you item when it needs \
-       the user; register a trigger when it waits on a job, a host or a time; or drop it from the list with \
-       `charliebot web status set` when it no longer applies.",
-      holds.remaining.join("\n- ")
-    ));
-  }
+  let platform =
+    runtime.features.store.read_metadata_fresh(session_id)?.as_ref().and_then(platform_of);
+  let message = settle_message(&holds.plans, &holds.remaining, platform);
   let input_id = format!("ttl-settle-wake-{session_id}-{}", deadline.to_str());
   let fields = json!({ (event_types::INPUT_ID): input_id });
   match runtime
@@ -140,6 +127,47 @@ async fn wake_to_settle(
   }
   runtime.dispatch.dispatch_pending(session_id).await?;
   Ok(())
+}
+
+/// The settle wake's text: the plans and Remaining items that hold the close. A session a chat thread opened posts
+/// the ask in its thread with the platform reply command where a web session stores a Waiting on you item.
+fn settle_message(
+  plans: &[String],
+  remaining: &[String],
+  platform: Option<&'static str>,
+) -> String {
+  let mut message =
+    "Your session passed its idle close date and stays open because of the work below.".to_string();
+  if !plans.is_empty() {
+    let plan_wait = match platform {
+      Some(platform) => format!(
+        "When a plan waits for the user, post the question in the session's {platform} thread with \
+         `charliebot {platform} reply` instead."
+      ),
+      None => "When a plan waits for the user, store that question as a Waiting on you item with \
+                `charliebot web status set` instead."
+        .to_string(),
+    };
+    message.push_str(&format!(
+      "\n\nApproved plans:\n{}\nSettle each plan with `charliebot plan close`. {plan_wait}",
+      plans.join("\n")
+    ));
+  }
+  if !remaining.is_empty() {
+    let remaining_wait = match platform {
+      Some(platform) => format!(
+        "post it in the session's {platform} thread with `charliebot {platform} reply` when it needs the user"
+      ),
+      None => "hand it to the user as a Waiting on you item when it needs the user".to_string(),
+    };
+    message.push_str(&format!(
+      "\n\nRemaining items:\n- {}\nFor each item: finish it; {remaining_wait}; register a trigger when it \
+       waits on a job, a host or a time; or drop it from the list with `charliebot web status set` when it no longer \
+       applies.",
+      remaining.join("\n- ")
+    ));
+  }
+  message
 }
 
 /// The service that runs the archive scanner while the server is ready.
@@ -209,5 +237,24 @@ async fn scan_loop(runtime: Arc<TaskRuntime>) {
 async fn start_held_runs(runtime: &TaskRuntime) {
   if let Err(error) = runtime.adapter.start_held_runs(UtcDateTime::now()).await {
     tracing::error!(error = %error, "held_run_pass_error");
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::settle_message;
+
+  #[test]
+  fn the_settle_wake_names_the_thread_of_a_session_a_chat_thread_opened() {
+    let plans = ["Approve the rollout".to_string()];
+    let remaining = ["Send the report".to_string()];
+    let thread = settle_message(&plans, &remaining, Some("discord"));
+    assert!(thread.contains("discord thread"), "{thread}");
+    assert!(thread.contains("charliebot discord reply"), "{thread}");
+    assert!(!thread.contains("Waiting on you"), "{thread}");
+
+    let web = settle_message(&plans, &remaining, None);
+    assert!(web.contains("Waiting on you item"), "{web}");
+    assert!(!web.contains("thread"), "{web}");
   }
 }

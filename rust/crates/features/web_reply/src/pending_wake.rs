@@ -17,6 +17,7 @@ use charliebot_core::event_types::{self, TURN_HOOKS, WEB_STATUS};
 use charliebot_services::FeatureContext;
 use charliebot_services::held_run_hooks::HeldRunReason;
 use charliebot_services::quota_paced::line_marked;
+use charliebot_services::thread_origin::platform_of;
 use charliebot_services::turn::{CheckResult, TurnInput};
 use charliebot_session_api::tree::tree_page;
 use charliebot_store::TaskTreeSnapshot;
@@ -33,7 +34,7 @@ use serde_json::Value;
 use crate::audit::web_turn_checks_apply;
 use crate::handoff::OPEN;
 use crate::pending_wake_timing::{SLOW_CHECK, StepTimes};
-use crate::status_record::WAITING_FIELD;
+use crate::status_record::{WAITING_FIELD, read_stored};
 
 /// The check's name in the turn-end check list.
 pub const PENDING_WAKE_ENTRY: &str = "pending-wake";
@@ -42,10 +43,27 @@ pub const PENDING_WAKE_ENTRY: &str = "pending-wake";
 pub const USE_DIRECT_PENDING_WAKE: &str = "USE_DIRECT_PENDING_WAKE";
 
 /// The reason of a turn's first miss: the states a line can be in when its turn ends with the task open. The wait
-/// limits come from the trigger constants, so the text follows a change to either limit.
-pub(crate) fn block_reason() -> String {
+/// limits come from the trigger constants, so the text follows a change to either limit. A session a chat thread
+/// opened asks in its thread, so its two item lines name the thread instead of Waiting on you.
+pub(crate) fn block_reason(platform: Option<&'static str>) -> String {
   let watch_days = MAX_WATCH_WAIT_SECONDS / 86_400;
   let delay_hours = MAX_TRIGGER_DELAY_SECONDS / 3_600;
+  let (wait_line, stop_line) = match platform {
+    Some(platform) => (
+      format!(
+        "post the ask in the session's {platform} thread with `charliebot {platform} reply` and wait for the \
+         answer there"
+      ),
+      format!(
+        "post in the session's {platform} thread with `charliebot {platform} reply` that the line has stopped, \
+         why, and the reply that restarts it"
+      ),
+    ),
+    None => (
+      "list each one in Waiting on you".to_string(),
+      "list one Waiting on you item that says the line has stopped, why, and the reply that restarts it".to_string(),
+    ),
+  };
   format!(
     "pending-wake check: a turn that ends with the task open leaves the line in one of these states:\n\
      - When the work can go on now, continue it in this turn or in a delegated task.\n\
@@ -54,10 +72,27 @@ pub(crate) fn block_reason() -> String {
      {watch_days} days ({MAX_WATCH_WAIT_SECONDS}s) and the server checks unfinished targets every \
      {delay_hours} hours without waking the session while they answer; a wait without a watch stays \
      within {delay_hours} hours ({MAX_TRIGGER_DELAY_SECONDS}s).\n\
-     - When a wait on the user exists, list each one in Waiting on you.\n\
+     - When a wait on the user exists, {wait_line}.\n\
      - When the work is delivered, send it with a close request.\n\
-     - When the line cannot go on, list one Waiting on you item that says the line has stopped, \
-     why, and the reply that restarts it."
+     - When the line cannot go on, {stop_line}."
+  )
+}
+
+/// The block of a miss on a marked line: the line keeps working. A session a chat thread opened posts its asks in
+/// its thread where a web session keeps its Waiting on you items listed.
+fn marked_block_reason(platform: Option<&'static str>) -> String {
+  let asks = match platform {
+    Some(platform) => {
+      format!(
+        "Post each ask in the session's {platform} thread with `charliebot {platform} reply`."
+      )
+    }
+    None => "Keep Waiting on you items listed until settled.".to_string(),
+  };
+  format!(
+    "Continue with the next useful step now. A trigger set for a time still fires at that time, \
+     and the time before it is for other work. When you have no ideas left, delegate a search \
+     for ideas. {asks}"
   )
 }
 
@@ -166,17 +201,15 @@ async fn check_pending_wake_slow_after(
       features.hooks.arm_idle()?(input.session_id.clone()).await?;
       return Ok(CheckResult::Pass);
     }
-    return Ok(CheckResult::Block(
-      "Continue with the next useful step now. A trigger set for a time still fires at that time, \
-       and the time before it is for other work. When you have no ideas left, delegate a search \
-       for ideas. Keep Waiting on you items listed until settled."
-        .into(),
-    ));
+    return Ok(CheckResult::Block(marked_block_reason(thread_platform(
+      features,
+      &input.session_id,
+    )?)));
   }
   if blocked_before(&input.turn) {
     return Ok(CheckResult::Notice(NOTICE.to_string()));
   }
-  Ok(CheckResult::Block(block_reason()))
+  Ok(CheckResult::Block(block_reason(thread_platform(features, &input.session_id)?)))
 }
 
 /// Whether `session` is marked: it or a session above it holds `keep_improving`. `session_dir` names the directory
@@ -370,16 +403,26 @@ pub(crate) fn session_metadata(
     .with_context(|| format!("session {session_id} has no metadata"))
 }
 
-/// Whether a session's metadata holds a wake: a non-empty Waiting on you list.
+/// Whether a session's metadata holds a wake: a non-empty Waiting on you list. The stored record's decode counts a
+/// session a chat thread opened's items as none. A status it cannot read holds no wake, and the read's failure is
+/// logged.
 fn dir_wake(features: &FeatureContext, session_id: &str) -> anyhow::Result<bool> {
   let meta = session_metadata(features, session_id)?;
-  let waiting = meta
-    .extra
-    .get(WEB_STATUS)
-    .and_then(|status| status.get(WAITING_FIELD))
-    .and_then(Value::as_array)
-    .is_some_and(|items| !items.is_empty());
-  Ok(waiting)
+  match read_stored(&meta) {
+    Ok(status) => Ok(status.is_some_and(|status| !status.waiting.is_empty())),
+    Err(error) => {
+      tracing::warn!(session_id, error = %format!("{error:#}"), "pending_wake_status_unreadable");
+      Ok(false)
+    }
+  }
+}
+
+/// The platform of the chat thread that opened `session_id`, or `None` for a session bound to no thread.
+fn thread_platform(
+  features: &FeatureContext,
+  session_id: &str,
+) -> anyhow::Result<Option<&'static str>> {
+  Ok(platform_of(&session_metadata(features, session_id)?))
 }
 
 /// Whether a session's triggers hold a wake: a pending one does, except that on a marked line a pending one with no

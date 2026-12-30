@@ -8,7 +8,7 @@ use charliebot_store::metadata::SessionMetadata;
 use serde_json::Value;
 
 use crate::reply::WebReplyError;
-use crate::status_record::{WebStatus, read_stored};
+use crate::status_record::{WebStatus, read_stored, read_stored_written};
 
 /// The owner the web reply package registers its metadata under.
 pub const OWNER: &str = WEB_REPLY;
@@ -34,6 +34,14 @@ pub(super) struct StatusDescendant {
 /// The status a session stores, or `None` before its first set.
 pub(super) fn stored_status(meta: &SessionMetadata) -> Result<Option<WebStatus>, WebReplyError> {
   read_stored(meta).map_err(WebReplyError::Failed)
+}
+
+/// The stored status with every field as the file holds it: the confirm's write-back keeps the items a thread
+/// session's reads count as none.
+pub(super) fn stored_status_written(
+  meta: &SessionMetadata,
+) -> Result<Option<WebStatus>, WebReplyError> {
+  read_stored_written(meta).map_err(WebReplyError::Failed)
 }
 
 /// The status error as the failure a caller outside this package reports.

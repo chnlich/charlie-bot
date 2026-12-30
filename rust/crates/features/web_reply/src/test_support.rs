@@ -282,20 +282,18 @@ fn read_derived_waiting(
 
 /// The origin slots a thread session carries; the web test only reads them, so each is a null field.
 fn register_origins(registry: &mut RuntimeHooks) -> Result<(), HookError> {
-  registry.metadata_slot(MetadataSlot {
-    owner: "slack",
-    on: MetadataFile::Session,
-    after: None,
-    fields: vec![SlotField { name: "slack_origin", default: Value::Null }],
-  })?;
-  registry.thread_origin_field("slack", "slack_origin")?;
-  registry.metadata_slot(MetadataSlot {
-    owner: "discord",
-    on: MetadataFile::Session,
-    after: None,
-    fields: vec![SlotField { name: "discord_origin", default: Value::Null }],
-  })?;
-  registry.thread_origin_field("discord", "discord_origin")
+  for (platform, field) in
+    [("slack", "slack_origin"), ("discord", "discord_origin"), ("feishu", "feishu_origin")]
+  {
+    registry.metadata_slot(MetadataSlot {
+      owner: platform,
+      on: MetadataFile::Session,
+      after: None,
+      fields: vec![SlotField { name: field, default: Value::Null }],
+    })?;
+    registry.thread_origin_field(platform, field)?;
+  }
+  Ok(())
 }
 
 /// A listener hook under the "slack" name, whose operator-DM place is every key that starts with `dm-`. The

@@ -375,6 +375,13 @@ pub trait SequenceTree: Send + Sync {
   #[track_caller]
   fn control_lock<'a>(&'a self) -> BoxFuture<'a, ControlGuard>;
 
+  /// [`Store::control_lock_with_facts`].
+  #[track_caller]
+  fn control_lock_with_facts<'a>(
+    &'a self,
+    session_ids: &'a [&'a str],
+  ) -> BoxFuture<'a, StoreResult<ControlGuard>>;
+
   fn config(&self) -> &CharlieBotConfig;
 
   fn run_dir(&self, session_id: &str, run_id: &str) -> PathBuf;
@@ -487,6 +494,14 @@ impl SequenceTree for StoreSequenceTree {
   fn control_lock<'a>(&'a self) -> BoxFuture<'a, ControlGuard> {
     // Taken outside an async block, which would report its own position as the caller.
     Box::pin(self.store.control_lock())
+  }
+
+  #[track_caller]
+  fn control_lock_with_facts<'a>(
+    &'a self,
+    session_ids: &'a [&'a str],
+  ) -> BoxFuture<'a, StoreResult<ControlGuard>> {
+    Box::pin(self.store.control_lock_with_facts(session_ids))
   }
 
   fn run_dir(&self, session_id: &str, run_id: &str) -> PathBuf {

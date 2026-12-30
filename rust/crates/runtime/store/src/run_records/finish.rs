@@ -23,7 +23,7 @@ impl Store {
     {
       return Ok(run);
     }
-    let guard = self.control_lock().await;
+    let guard = self.control_lock_with_facts(&[session_id]).await?;
     self.record_finish_locked(guard, session_id, run_id, outcome).await
   }
 }

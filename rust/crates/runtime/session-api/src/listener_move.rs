@@ -78,14 +78,15 @@ pub async fn move_place(handles: &Handles, place: &PlaceMove<'_>) -> StoreResult
   for session_id in [place.to, &place.file.session_id] {
     store.prime_aggregator(session_id).await?;
   }
-  let guard = store.control_lock().await;
+  let sources = [place.file.session_id.as_str(), place.to];
+  let guard = store.control_lock_with_facts(&sources).await?;
   let waiting =
     waiting_inputs_of_place(handles, &place.file.session_id, place.platform, place.key)?;
   let (departure, copies) = copy_place(handles, &guard, place, &waiting).await?;
   guard.release().await?;
   announce(store, copies).await?;
   let moved = departure.inputs.ids.len();
-  settle(handles, store.control_lock().await, &[departure]).await?;
+  settle(handles, store.control_lock_with_facts(&sources).await?, &[departure]).await?;
   Ok(moved)
 }
 
@@ -258,7 +259,8 @@ impl EloneMove {
     }
     announce(store, durable).await?;
     store.prime_aggregator(&source).await?;
-    settle(handles, store.control_lock().await, &departures).await?;
+    settle(handles, store.control_lock_with_facts(&[&source, &successor]).await?, &departures)
+      .await?;
     mark_sidebar_dirty(&source);
     mark_sidebar_dirty(&successor);
     let mut platforms: BTreeMap<&str, usize> = BTreeMap::new();

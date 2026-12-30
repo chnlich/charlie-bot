@@ -62,7 +62,7 @@ impl TaskExecutionAdapter {
     // landed since and answer the listing from the hold.
     let _ = store.run_facts(session_id);
     let _ = store.list_run_records_sync(session_id);
-    let guard = store.control_lock().await;
+    let guard = store.control_lock_with_facts(&[session_id]).await?;
     let runs = store.list_run_records_sync(session_id)?;
     let existing = reviews_of(&runs, work_run);
     let reading = reviews_at_head(&existing, &record.sha);
@@ -98,7 +98,7 @@ impl TaskExecutionAdapter {
     };
     // The preparation ran outside the lock, so the reading check repeats inside it: a review of the head that
     // landed meanwhile takes the reading follow-up instead of a second attempt.
-    let guard = store.control_lock().await;
+    let guard = store.control_lock_with_facts(&[session_id]).await?;
     let runs = store.list_run_records_sync(session_id)?;
     let existing = reviews_of(&runs, work_run);
     let reading = reviews_at_head(&existing, &record.sha);
@@ -412,7 +412,7 @@ impl TaskExecutionAdapter {
     let _ = store.run_facts(session_id);
     let _ = store.task_state(session_id);
     let _ = store.list_run_records_sync(session_id);
-    let guard = store.control_lock().await;
+    let guard = store.control_lock_with_facts(&[session_id]).await?;
     if store.task_state(session_id)? != "open" {
       guard.release().await?;
       return Ok(false);
@@ -433,7 +433,7 @@ impl TaskExecutionAdapter {
       PreparedReview::NoReviewer(_) => return Ok(false),
     };
     // The checks repeat inside the second lock hold: another review of the head may have landed.
-    let guard = store.control_lock().await;
+    let guard = store.control_lock_with_facts(&[session_id]).await?;
     if store.task_state(session_id)? != "open" {
       guard.release().await?;
       return Ok(false);

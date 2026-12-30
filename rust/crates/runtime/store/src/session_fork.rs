@@ -152,7 +152,7 @@ impl Store {
     let waiting = callbacks.places.waiting_place_inputs(&source.id)?;
     let prepared = self.prepare_history_spawn(&spec, &waiting).await?;
     self.read_ahead_replacement(source);
-    let guard = self.control_lock_after_tree_index()?.await?;
+    let guard = self.control_lock_after_tree_index_with_facts(&[&source.id]).await?;
     let fresh = self.read_metadata_fresh(&source.id)?.ok_or_else(session_not_found)?;
     let waiting = callbacks.places.waiting_place_inputs(&source.id)?;
     let prepared = self.settle_take_over(prepared, &spec, &fresh, &waiting).await?;
@@ -292,7 +292,7 @@ impl Store {
     };
     let waiting = places.waiting_place_inputs(parent_id)?;
     let prepared = self.prepare_history_spawn(&spec, &waiting).await?;
-    let guard = self.control_lock().await;
+    let guard = self.control_lock_with_facts(&[parent_id]).await?;
     let fresh = self.read_metadata_fresh(parent_id)?.ok_or_else(session_not_found)?;
     let waiting = places.waiting_place_inputs(parent_id)?;
     let prepared = self.settle_take_over(prepared, &spec, &fresh, &waiting).await?;

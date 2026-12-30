@@ -1,5 +1,6 @@
 //! Take the control lock for operations that read the task-tree index.
 
+use std::panic::Location;
 use std::sync::atomic::Ordering;
 
 use crate::{ControlGuard, Store, StoreResult};
@@ -30,9 +31,28 @@ impl Store {
     &self,
     for_user: bool,
   ) -> StoreResult<impl Future<Output = StoreResult<ControlGuard>> + Send + '_> {
+    Ok(self.queue_after_tree_index(Location::caller(), for_user))
+  }
+
+  /// [`Store::control_lock_after_tree_index`] through [`Store::lock_with_warm_state`], for a holder that reads the
+  /// facts of `session_ids`.
+  #[track_caller]
+  pub fn control_lock_after_tree_index_with_facts<'a>(
+    &'a self,
+    session_ids: &'a [&'a str],
+  ) -> impl Future<Output = StoreResult<ControlGuard>> + Send + 'a {
+    let caller = Location::caller();
+    self.lock_with_warm_state(session_ids, move || self.queue_after_tree_index(caller, false))
+  }
+
+  fn queue_after_tree_index(
+    &self,
+    caller: &'static Location<'static>,
+    for_user: bool,
+  ) -> impl Future<Output = StoreResult<ControlGuard>> + Send + '_ {
     let _ = self.tree_index();
-    let first = self.control.lock_as(for_user);
-    Ok(async move {
+    let first = self.control.queue(caller, for_user);
+    async move {
       let mut guard = first.await;
       for _ in 0..TREE_INDEX_WARM_RETRIES {
         if self.tree_index_ready() {
@@ -40,13 +60,13 @@ impl Store {
         }
         guard.release().await?;
         let warm_failed = self.tree_index().is_err();
-        guard = self.control.lock_as(for_user).await;
+        guard = self.control.queue(caller, for_user).await;
         if warm_failed {
           break;
         }
       }
       Ok(guard)
-    })
+    }
   }
 
   fn tree_index_ready(&self) -> bool {

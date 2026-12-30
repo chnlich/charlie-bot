@@ -142,7 +142,7 @@ async fn capture_under_control_lock(
   registry: &RuntimeHooks,
   session_id: &str,
 ) -> anyhow::Result<(CapturedView, SessionMetadata)> {
-  let guard = store.control_lock_after_tree_index()?.await?;
+  let guard = store.control_lock_after_tree_index_with_facts(&[session_id]).await?;
   let fresh = store
     .load_meta(session_id)
     .await?

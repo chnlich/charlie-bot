@@ -236,11 +236,11 @@ impl Default for TaskFacts {
   fn default() -> Self {
     Self {
       task_state: "open".to_string(),
-      run_outcomes: HashMap::new(),
-      run_outcome_string_none_ids: HashSet::new(),
-      run_finish_positions: HashMap::new(),
-      confirmed_input_ids: HashSet::new(),
-      input_candidates: Vec::new(),
+      run_outcomes: Default::default(),
+      run_outcome_string_none_ids: Default::default(),
+      run_finish_positions: Default::default(),
+      confirmed_input_ids: Default::default(),
+      input_candidates: Default::default(),
       imported_pending_ids: HashSet::new(),
       boundary_index: None,
       boundary_open: true,
@@ -248,9 +248,9 @@ impl Default for TaskFacts {
       close_requests: Vec::new(),
       page_handed_over: false,
       user_spoke_after_page: false,
-      close_request_ids: HashSet::new(),
-      first_close_by_request: HashMap::new(),
-      delivered_reports: HashSet::new(),
+      close_request_ids: Default::default(),
+      first_close_by_request: Default::default(),
+      delivered_reports: Default::default(),
       linked_pages: BTreeSet::new(),
       clicked: Vec::new(),
       model_switches: Vec::new(),
@@ -591,17 +591,12 @@ impl Store {
     let (identity, live) = match self.live_history(session_id)? {
       LiveHistory::Cached { identity, events, .. } => (identity, events),
       LiveHistory::Cold(file) => {
-        // Node facts sealed at this log identity: the outcomes memo's facts at the same identity fold the same history.
+        // Node facts sealed at this log identity: the run facts memoized with them fold the same history.
         if let Some(file) = file
           && node_entry.key == NodeFactsKey::File(file)
-          && let Some(sealed) = self
-            .run_facts_by_session
-            .lock()
-            .expect("run facts by session mutex is not poisoned")
-            .get(session_id)
-            .filter(|cached| cached.identity == Some(file))
+          && let Some(runs) = self.memoized_run_facts(session_id, file, &node_entry)
         {
-          return Ok(Some(Arc::clone(&sealed.facts)));
+          return Ok(Some(runs));
         }
         let Some((_generation, identity, events)) =
           self.live_events_with_generation_until(session_id, should_stop)?
@@ -1674,10 +1669,9 @@ impl Store {
     slot_values: Map<String, Value>,
   ) -> StoreResult<SessionMetadata> {
     let prepared = self.prepare_task_create(&request, &caller)?;
-    let guard = if request.task_parent_id.is_some() {
-      self.control_lock_after_tree_index()?.await?
-    } else {
-      self.control_lock().await
+    let guard = match request.task_parent_id.as_deref() {
+      Some(parent) => self.control_lock_after_tree_index_with_facts(&[parent]).await?,
+      None => self.control_lock().await,
     };
     let created =
       self.create_prepared_task_locked(&guard, request, caller, slot_values, prepared).await;
@@ -1918,13 +1912,29 @@ impl Store {
     self.warm_patch_blockers(index.as_deref(), session_id, &patch, guards);
     // The user waits on their own patch, a move among them, so it goes ahead of the queued agent writes.
     let for_user = matches!(caller, TaskCaller::Operator);
-    let guard = if index.is_some() {
-      self.control_lock_after_tree_index_as(for_user)?.await?
-    } else if for_user {
-      self.control_lock_for_user().await
-    } else {
-      self.control_lock().await
+    // The blockers of a structural change read every node of the moved subtree.
+    let subtree = match index
+      .as_deref()
+      .filter(|_| patch.task.is_some() || patch.profile.is_some() || patch.task_parent_id.is_some())
+    {
+      Some(index) => descendant_ids(self, index, session_id)?,
+      None => Vec::new(),
     };
+    let new_parent = patch.task_parent_id.as_ref().and_then(|parent| parent.as_deref());
+    let read = std::iter::once(session_id)
+      .chain(new_parent)
+      .chain(subtree.iter().map(String::as_str))
+      .collect::<Vec<_>>();
+    let lock = || async {
+      Ok(if index.is_some() {
+        self.control_lock_after_tree_index_as(for_user)?.await?
+      } else if for_user {
+        self.control_lock_for_user().await
+      } else {
+        self.control_lock().await
+      })
+    };
+    let guard = self.lock_with_warm_state(&read, lock).await?;
     let index = if index.is_some() { Some(self.tree_index()?) } else { None };
     let PatchTask { name, task_parent_id, profile, task, subtree_prompt, node_prompt, approver } =
       patch;
@@ -3270,7 +3280,7 @@ fn fold_task_facts_from(
             return Ok(false);
           }
           if admits_input(&prior) {
-            facts.input_candidates.push(prior);
+            facts.input_candidates.push_back(prior);
           }
         }
       }
@@ -3375,7 +3385,7 @@ fn fold_task_facts_from(
       && facts.boundary_open
       && (facts.boundary_index.is_none_or(|boundary| position > boundary) || imported)
     {
-      facts.input_candidates.push(events[index].clone());
+      facts.input_candidates.push_back(events[index].clone());
     }
   }
   facts.covered = offset + events.len();
@@ -3397,7 +3407,7 @@ fn take_back_returned_input(facts: &mut TaskFacts, event: &SharedChatEvent) {
       .iter()
       .any(|input| input.get("id").and_then(CompactValue::as_str) == Some(id))
   {
-    facts.input_candidates.push(event.clone());
+    facts.input_candidates.push_back(event.clone());
   }
 }
 

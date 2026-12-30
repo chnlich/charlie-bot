@@ -118,13 +118,11 @@ impl TaskExecutionAdapter {
       // The index warm runs before the lock so no holder builds or waits for it under
       // `control_lock`. Its failure lands on the run as the launch failure, as a failed decision
       // read does: the run never waits queued without a fact.
-      let guard = match self.features.store.control_lock_after_tree_index() {
-        Ok(lock) => match lock.await {
+      let guard =
+        match self.features.store.control_lock_after_tree_index_with_facts(&[session_id]).await {
           Ok(guard) => guard,
           Err(error) => return self.land_launch_index_failure(session_id, run_id, error).await,
-        },
-        Err(error) => return self.land_launch_index_failure(session_id, run_id, error).await,
-      };
+        };
       meta = self.features.store.load_task_meta(session_id).await?;
       run = self.features.store.read_run_sync(session_id, run_id)?.ok_or_else(|| {
         StoreError::not_found(run_records::run_not_found_in_task_text(run_id, session_id))
@@ -626,7 +624,7 @@ impl TaskExecutionAdapter {
         .features
         .store
         .lock_with_stored_event(session_id, Some(&event_id), || async {
-          Ok(self.features.store.control_lock().await)
+          self.features.store.control_lock_with_facts(&[session_id]).await
         })
         .await?;
       let event = match existing {
@@ -810,7 +808,7 @@ impl TaskExecutionAdapter {
         .features
         .store
         .lock_with_stored_event(session_id, Some(&event_id), || async {
-          Ok(self.features.store.control_lock().await)
+          self.features.store.control_lock_with_facts(&[session_id]).await
         })
         .await?;
       if existing.is_some() {

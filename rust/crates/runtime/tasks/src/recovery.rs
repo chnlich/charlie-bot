@@ -864,7 +864,7 @@ async fn reconcile_node_state(
 
   // --- 0. an interrupted prompt edit lands its missing fact ---------------
   {
-    let guard = store.control_lock().await;
+    let guard = store.control_lock_with_facts(&[session_id]).await?;
     steps.end("control_lock");
     if let Some(locked_meta) = store.load_meta(session_id).await? {
       for scope in [PromptScope::Subtree, PromptScope::Node] {

@@ -1,7 +1,6 @@
 use charliebot_services::held_run_hooks::HeldRunReason;
 use charliebot_store::metadata::TaskProfile;
 use flate2::read::GzDecoder;
-use std::collections::HashMap;
 use std::fs;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -1902,14 +1901,15 @@ async fn pending_inputs_read_run_stop_facts_from_the_shared_fold() {
     .unwrap();
   let facts = TaskFacts {
     task_state: "open".to_string(),
-    run_outcomes: HashMap::new(),
-    run_outcome_string_none_ids: HashSet::new(),
-    run_finish_positions: HashMap::new(),
-    confirmed_input_ids: HashSet::new(),
+    run_outcomes: Default::default(),
+    run_outcome_string_none_ids: Default::default(),
+    run_finish_positions: Default::default(),
+    confirmed_input_ids: Default::default(),
     input_candidates: vec![
       Arc::new(json!({"id": "held"}).into()),
       Arc::new(json!({"id": "free"}).into()),
-    ],
+    ]
+    .into(),
     imported_pending_ids: HashSet::new(),
     boundary_index: Some(0),
     boundary_open: true,
@@ -1917,9 +1917,9 @@ async fn pending_inputs_read_run_stop_facts_from_the_shared_fold() {
     close_requests: Vec::new(),
     page_handed_over: false,
     user_spoke_after_page: false,
-    close_request_ids: HashSet::new(),
-    first_close_by_request: HashMap::new(),
-    delivered_reports: HashSet::new(),
+    close_request_ids: Default::default(),
+    first_close_by_request: Default::default(),
+    delivered_reports: Default::default(),
     linked_pages: Default::default(),
     clicked: Vec::new(),
     model_switches: Vec::new(),
@@ -1938,15 +1938,16 @@ async fn pending_inputs_read_run_stop_facts_from_the_shared_fold() {
 fn pending_inputs_remove_confirmed_and_claimed_ids() {
   let mut facts = TaskFacts {
     task_state: "open".to_string(),
-    run_outcomes: HashMap::new(),
-    run_outcome_string_none_ids: HashSet::new(),
-    run_finish_positions: HashMap::new(),
-    confirmed_input_ids: HashSet::new(),
+    run_outcomes: Default::default(),
+    run_outcome_string_none_ids: Default::default(),
+    run_finish_positions: Default::default(),
+    confirmed_input_ids: Default::default(),
     input_candidates: vec![
       Arc::new(json!({"id": "confirmed"}).into()),
       Arc::new(json!({"id": "claimed"}).into()),
       Arc::new(json!({"id": "pending"}).into()),
-    ],
+    ]
+    .into(),
     imported_pending_ids: HashSet::new(),
     boundary_index: Some(0),
     boundary_open: true,
@@ -1954,9 +1955,9 @@ fn pending_inputs_remove_confirmed_and_claimed_ids() {
     close_requests: Vec::new(),
     page_handed_over: false,
     user_spoke_after_page: false,
-    close_request_ids: HashSet::new(),
-    first_close_by_request: HashMap::new(),
-    delivered_reports: HashSet::new(),
+    close_request_ids: Default::default(),
+    first_close_by_request: Default::default(),
+    delivered_reports: Default::default(),
     linked_pages: Default::default(),
     clicked: Vec::new(),
     model_switches: Vec::new(),

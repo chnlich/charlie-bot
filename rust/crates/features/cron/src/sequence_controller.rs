@@ -915,7 +915,7 @@ pub(crate) async fn deliver_boundary_report(
   let source = tree.dispatch().report_source_event(leaf_id, "scheduled firing leaf")?;
   let epoch = tree.session_events().prime_aggregator(recipient).await?;
   let (report, created) = {
-    let guard = tree.control_lock().await;
+    let guard = tree.control_lock_with_facts(&[leaf_id, recipient]).await?;
     let out = tree
       .dispatch()
       .deliver_child_report_locked(

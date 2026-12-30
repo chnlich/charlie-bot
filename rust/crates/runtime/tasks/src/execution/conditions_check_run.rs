@@ -43,12 +43,11 @@ impl TaskExecutionAdapter {
     let session_id = meta.id.as_str();
     let store = &self.features.store;
     let _run_lists = store.hold_session_run_lists(session_id);
-    // Warm the activity memo and the session's run listing outside the lock; the in-lock reads answer
-    // from them, and a run-record write drops the kept listing so the in-lock read stays current.
-    let _ = store.task_state(session_id);
+    // Warm the session's run listing outside the lock; the in-lock read answers from it, and a run-record write drops
+    // the kept listing so that read stays current.
     let _ = store.list_run_records_sync(session_id);
     let run_id = check_run_id(session_id, &work_run.id, failed);
-    let guard = store.control_lock().await;
+    let guard = store.control_lock_with_facts(&[session_id]).await?;
     let Some(runs) = self.runs_owing_check(session_id, &work_run.id, &run_id, failed)? else {
       guard.release().await?;
       return Ok(());
@@ -97,7 +96,7 @@ impl TaskExecutionAdapter {
       ..worker_run_record(session_id, &run_id, "", None)
     };
     // The selection ran outside the lock, so the open-state and not-yet-registered checks repeat inside it.
-    let guard = store.control_lock().await;
+    let guard = store.control_lock_with_facts(&[session_id]).await?;
     if self.runs_owing_check(session_id, &work_run.id, &run_id, failed)?.is_none() {
       guard.release().await?;
       return Ok(());

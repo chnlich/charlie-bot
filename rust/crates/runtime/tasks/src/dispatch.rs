@@ -224,6 +224,7 @@ impl Dispatcher {
     let mut restore_announcements = Vec::new();
     let event = {
       let lock_holder = self.store.control_lock_holder();
+      let named = [session_id];
       let lock = || async {
         Ok(if relay_from.is_some() || event_type == event_types::AGENT_MESSAGE {
           self.store.control_lock_after_tree_index()?.await?
@@ -236,7 +237,7 @@ impl Dispatcher {
       let (guard, stored) = self
         .store
         .lock_with_stored_event(session_id, stored_id.as_deref(), || {
-          self.store.lock_with_warm_state(session_id, lock)
+          self.store.lock_with_warm_state(&named, lock)
         })
         .await?;
       lap_with("lock", lock_holder);
@@ -447,7 +448,7 @@ impl Dispatcher {
       claimed.extend(run.input_event_ids);
     }
     Ok(deduplicate_pending_inputs(
-      task.input_candidates.clone(),
+      task.input_candidates.iter(),
       &task.confirmed_input_ids,
       &claimed,
     ))
@@ -518,12 +519,10 @@ impl Dispatcher {
     echoed_ids: &HashSet<String>,
   ) -> StoreResult<Vec<String>> {
     let _run_lists = self.store.hold_session_run_lists(session_id);
-    // Warm the node fold and the run listing outside the lock; the in-lock reads answer from the
-    // warm caches.
-    let _ = self.store.node_state(session_id)?;
+    // Warm the run listing outside the lock; the in-lock read answers from the held listing.
     let _ = self.store.list_run_records_sync(session_id)?;
     let _run_lock = self.store.run_lock(session_id, run_id).await;
-    let guard = self.store.control_lock().await;
+    let guard = self.store.control_lock_with_facts(&[session_id]).await?;
     let run = self
       .store
       .read_run_sync(session_id, run_id)?
@@ -908,7 +907,7 @@ impl Dispatcher {
       let (guard, stored) = self
         .store
         .lock_with_stored_event(recipient, Some(&report_id), || async {
-          Ok(self.store.control_lock().await)
+          self.store.control_lock_with_facts(&[recipient]).await
         })
         .await?;
       let result = match stored {
@@ -1236,8 +1235,8 @@ pub fn agent_provenance(caller: &CallerIdentity) -> (Option<String>, Option<Stri
 }
 
 fn deduplicate_pending_inputs<E: AsRef<CompactValue>>(
-  candidates: Vec<E>,
-  confirmed: &HashSet<String>,
+  candidates: impl IntoIterator<Item = E>,
+  confirmed: &imbl::HashSet<String>,
   claimed: &HashSet<String>,
 ) -> Vec<CompactValue> {
   let mut positions = HashMap::new();
@@ -1430,7 +1429,7 @@ mod tests {
         Arc::new(json!({"id":"other","content":"other"}).into()),
         Arc::new(json!({"id":"same","content":"last"}).into()),
       ],
-      &HashSet::new(),
+      &Default::default(),
       &HashSet::new(),
     );
     let expected = [json!({"id":"same","content":"last"}), json!({"id":"other","content":"other"})];

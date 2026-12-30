@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
+use std::panic::Location;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
@@ -29,6 +30,9 @@ use crate::scan_memo::FactFilter;
 use crate::typed_reads::TYPED_READ_CATEGORY;
 use crate::{ControlGuard, Store, StoreError, StoreResult};
 
+/// The acquisitions [`Store::lock_with_warm_state`] makes at most.
+const LOCK_ROUNDS: usize = 3;
+
 /// What a read of one event in the history since a version found.
 pub enum SuffixEvent {
   /// The event is in the history since the version.
@@ -41,27 +45,101 @@ pub enum SuffixEvent {
 }
 
 impl Store {
-  /// Acquire the control lock after warming the state of the session the caller will append to.
-  /// Even a single intervening line can make the next read copy all the session's facts, so a
-  /// changed history is warmed once more. A running turn appends without this lock, so the second
-  /// acquisition is kept whatever landed: waiting for a quiet log would never end.
+  /// Acquire the control lock with the facts of `session_ids` and of their ancestors ready, so the holder reads them
+  /// from memory. The facts are made ready before each acquisition. A memo lost in between costs another round, and
+  /// after [`LOCK_ROUNDS`] the guard is returned as it is: the holder computes under the lock. A history of a named
+  /// session that changed since the first read costs one more round, the second acquisition being kept whatever landed:
+  /// a running turn appends without this lock, so waiting for a quiet log would never end.
   pub async fn lock_with_warm_state<F>(
     &self,
-    session_id: &str,
+    session_ids: &[&str],
     lock: impl Fn() -> F,
   ) -> StoreResult<ControlGuard>
   where
     F: Future<Output = StoreResult<ControlGuard>>,
   {
-    let version = self.chat_history_version_sync(session_id)?;
-    self.warm_node_state(session_id)?;
-    let guard = lock().await?;
-    if self.chat_history_version_sync(session_id)? == version {
-      return Ok(guard);
+    let versions = || {
+      session_ids
+        .iter()
+        .map(|id| self.chat_history_version_sync(id))
+        .collect::<StoreResult<Vec<_>>>()
+    };
+    let seen = versions()?;
+    let mut ready = self.with_ancestors(session_ids);
+    let mut round = 1;
+    loop {
+      // A session whose facts do not fold has nothing to keep ready: the holder meets the error where it reads them.
+      ready.retain(|id| self.warm_node_state(id).is_ok());
+      let guard = lock().await?;
+      #[cfg(any(test, feature = "test-hooks"))]
+      {
+        let hook =
+          self.warm_lock_hook.lock().expect("warm lock hook mutex is not poisoned").clone();
+        if let Some(hook) = hook {
+          hook(self);
+        }
+      }
+      let appended = round == 1 && versions()? != seen;
+      let lost =
+        ready.iter().filter(|id| !matches!(self.facts_in_memory(id), Ok(true))).collect::<Vec<_>>();
+      if round == LOCK_ROUNDS && !lost.is_empty() {
+        tracing::warn!(target: STORE_LOG_TARGET, session_ids = ?lost, "control_lock_facts_not_in_memory");
+      }
+      if round == LOCK_ROUNDS || (!appended && lost.is_empty()) {
+        return Ok(guard);
+      }
+      guard.release().await?;
+      round += 1;
     }
-    guard.release().await?;
-    self.warm_node_state(session_id)?;
-    lock().await
+  }
+
+  /// [`Store::control_lock`] through [`Store::lock_with_warm_state`], for a holder that reads the facts of
+  /// `session_ids`. The lock records the caller's position.
+  #[track_caller]
+  pub fn control_lock_with_facts<'a>(
+    &'a self,
+    session_ids: &'a [&'a str],
+  ) -> impl Future<Output = StoreResult<ControlGuard>> + Send + 'a {
+    let caller = Location::caller();
+    self.lock_with_warm_state(session_ids, move || {
+      let lock = self.control.queue(caller, false);
+      async move { Ok(lock.await) }
+    })
+  }
+
+  #[cfg(any(test, feature = "test-hooks"))]
+  pub fn set_warm_lock_hook_for_test(&self, hook: impl Fn(&Store) + Send + Sync + 'static) {
+    *self.warm_lock_hook.lock().expect("warm lock hook mutex is not poisoned") =
+      Some(std::sync::Arc::new(hook));
+  }
+
+  /// Lose the session's memoized facts, as a failed sync does to every session.
+  #[cfg(any(test, feature = "test-hooks"))]
+  pub fn drop_node_facts_for_test(&self, session_id: &str) {
+    self
+      .node_facts_cache
+      .lock()
+      .expect("node facts cache mutex is not poisoned")
+      .remove(session_id);
+  }
+
+  /// `session_ids` and their ancestors, read from the metadata: the tree index may still be building, which a user's
+  /// send does not wait for.
+  fn with_ancestors(&self, session_ids: &[&str]) -> Vec<String> {
+    let mut all = session_ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+    let mut next = 0;
+    while next < all.len() {
+      // Metadata that cannot be read names no parent here; the holder's own read of it reports the error.
+      let parent =
+        self.read_metadata_fresh(&all[next]).ok().flatten().and_then(|meta| meta.task_parent_id);
+      if let Some(parent) = parent
+        && !all.contains(&parent)
+      {
+        all.push(parent);
+      }
+      next += 1;
+    }
+    all
   }
 
   /// Resolve a replay before taking the lock. A concurrent append can supply a missing id,
@@ -578,7 +656,7 @@ mod tests {
     let node = create_node(&store, "refresh", None, TaskProfile::Manager).await;
     let attempts = std::cell::Cell::new(0);
     let guard = store
-      .lock_with_warm_state(&node.id, || async {
+      .lock_with_warm_state(&[&node.id], || async {
         // A line lands during every acquisition, as from a running turn.
         attempts.set(attempts.get() + 1);
         let id = format!("race-{}", attempts.get());

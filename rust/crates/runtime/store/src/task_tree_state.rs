@@ -22,15 +22,18 @@ use crate::{StoreError, StoreResult};
 pub type TaskState = String;
 
 /// A fact snapshot used by tree, gate, and pending-input readers.
+///
+/// A holder of the control lock copies it to fold a newly landed line, so the collections that grow with every input,
+/// run or event are persistent ones: a copy shares them.
 #[derive(Clone, Debug)]
 pub struct TaskFacts {
   pub task_state: TaskState,
-  pub run_outcomes: HashMap<String, String>,
+  pub run_outcomes: imbl::HashMap<String, String>,
   #[doc(hidden)]
-  pub run_outcome_string_none_ids: HashSet<String>,
-  pub run_finish_positions: HashMap<String, usize>,
-  pub confirmed_input_ids: HashSet<String>,
-  pub input_candidates: Vec<SharedChatEvent>,
+  pub run_outcome_string_none_ids: imbl::HashSet<String>,
+  pub run_finish_positions: imbl::HashMap<String, usize>,
+  pub confirmed_input_ids: imbl::HashSet<String>,
+  pub input_candidates: imbl::Vector<SharedChatEvent>,
   pub imported_pending_ids: HashSet<String>,
   pub boundary_index: Option<usize>,
   pub boundary_open: bool,
@@ -42,10 +45,10 @@ pub struct TaskFacts {
   pub user_spoke_after_page: bool,
   /// The request id of every `task_close_requested` line. Unlike `close_requests`, it keeps a line whose id repeats and a
   /// line before a clone start, as a scan of the raw history does.
-  pub close_request_ids: HashSet<String>,
+  pub close_request_ids: imbl::HashSet<String>,
   /// The first `task_closed` line of each request id, over the same lines as `close_request_ids`.
-  pub first_close_by_request: HashMap<String, SharedChatEvent>,
-  pub delivered_reports: HashSet<(String, String)>,
+  pub first_close_by_request: imbl::HashMap<String, SharedChatEvent>,
+  pub delivered_reports: imbl::HashSet<(String, String)>,
   /// The session's own artifact pages that its web replies and web statuses link, as paths relative to its
   /// `artifacts` directory ([`crate::page_links`]).
   pub linked_pages: BTreeSet<String>,
@@ -83,12 +86,12 @@ impl TaskFacts {
 /// checkpoint plus a small appended tail never pays for the covered history.
 #[derive(Clone, Debug, Default)]
 pub struct EventIdIndex {
-  pub(crate) by_hash: HashMap<u64, EventIdBucket>,
-  ordered: Vec<SharedChatEvent>,
+  pub(crate) by_hash: imbl::HashMap<u64, EventIdBucket>,
+  ordered: imbl::Vector<SharedChatEvent>,
   /// The checkpoint's covered events, unparsed until a reader asks for them by reference.
   prefix: Option<Arc<PrefixIndex>>,
   /// The prefix's events, parsed on the first reference-based read.
-  materialized: OnceLock<Vec<SharedChatEvent>>,
+  materialized: OnceLock<Arc<Vec<SharedChatEvent>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -241,8 +244,8 @@ impl EventIdIndex {
   /// The index a checkpoint's covered events make, unparsed until a reference-based read asks for them.
   pub(crate) fn from_prefix(index: Arc<PrefixIndex>) -> Self {
     Self {
-      by_hash: HashMap::new(),
-      ordered: Vec::new(),
+      by_hash: imbl::HashMap::new(),
+      ordered: imbl::Vector::new(),
       prefix: Some(index),
       materialized: OnceLock::new(),
     }
@@ -335,8 +338,8 @@ impl EventIdIndex {
   /// The checkpoint's covered events in insertion order, parsed on the first reference-based read.
   fn prefix_events(&self) -> &[SharedChatEvent] {
     self.materialized.get_or_init(|| match self.prefix.as_ref() {
-      Some(prefix) => IndexSeed::parse(prefix),
-      None => Vec::new(),
+      Some(prefix) => Arc::new(IndexSeed::parse(prefix)),
+      None => Arc::default(),
     })
   }
 
@@ -368,14 +371,14 @@ impl EventIdIndex {
         {
           return false;
         }
-        self.ordered.push(event);
+        self.ordered.push_back(event);
         match &mut bucket.collisions {
           Some(collisions) => collisions.push(index),
           None => bucket.collisions = Some(vec![index]),
         }
       }
       None => {
-        self.ordered.push(event);
+        self.ordered.push_back(event);
         self.by_hash.insert(hash, EventIdBucket { first: index, collisions: None });
       }
     }

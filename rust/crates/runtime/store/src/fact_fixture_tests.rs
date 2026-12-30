@@ -1,7 +1,7 @@
 //! Fixtures that the fact-scan and prewarm tests share: the event-log writers, the checkpoint version rewrite, the two
 //! legs of a history that a boot appends to, and the comparable values of a scan's facts.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
@@ -14,8 +14,8 @@ use crate::scanned_facts::ScannedLiveFacts;
 use crate::task_tree_state::TaskFacts;
 use crate::waiting_clicks::{ClickRecord, clicked_value};
 
-pub(crate) fn sorted_strings(values: &HashSet<String>) -> Vec<String> {
-  let mut list: Vec<String> = values.iter().cloned().collect();
+pub(crate) fn sorted_strings<'a>(values: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+  let mut list: Vec<String> = values.into_iter().cloned().collect();
   list.sort();
   list
 }

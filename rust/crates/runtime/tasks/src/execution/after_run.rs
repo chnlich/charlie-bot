@@ -653,7 +653,7 @@ impl TaskExecutionAdapter {
           return Ok(ReviewSpawnOutcome::NoReviewer(reason));
         }
       };
-    let guard = store.control_lock().await;
+    let guard = store.control_lock_with_facts(&[session_id]).await?;
     let (work_run, existing) = match self.review_spawn_gate(session_id, &work_run, retry_of)? {
       ReviewGate::Done(outcome) => {
         guard.release().await?;

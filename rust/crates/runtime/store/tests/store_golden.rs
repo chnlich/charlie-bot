@@ -929,7 +929,15 @@ async fn archive_a_subtree_into_the_same_fact_bytes() {
   assert!(leaf_facts.contains("\"archived_with\": \"synthetic-archive-root\""));
   assert_eq!(
     normalized_files(&python_home),
-    normalized_files_with_expected_checkpoints(&rust_home, &["sessions/synthetic-archive-root"],)
+    normalized_files_with_expected_checkpoints(
+      &rust_home,
+      // The archive makes the facts of each node it closes ready before its lock, which checkpoints them.
+      &[
+        "sessions/synthetic-archive-leaf",
+        "sessions/synthetic-archive-mid",
+        "sessions/synthetic-archive-root",
+      ],
+    )
   );
 }
 

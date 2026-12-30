@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
-use charliebot_core::git::heads_ref;
+use charliebot_core::git::{head_ref_args, heads_ref};
 use charliebot_store::run_records::RunRecord;
 
 use crate::git;
@@ -132,7 +132,7 @@ async fn commits_after_landing(
     // A detached HEAD names no ref, so it reads as another one than the work branch.
     let (_, head_ref, _) = git::git_stdout(
       worktree,
-      &["symbolic-ref", "-q", "HEAD"],
+      &head_ref_args(),
       git::SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
       "git symbolic-ref",
     )

@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
-use charliebot_core::git::{HEADS_REF_PREFIX, command_in, heads_ref};
+use charliebot_core::git::{HEADS_REF_PREFIX, command_in, head_branch_args, heads_ref};
 
 /// The `file://` scheme that a remote URL may carry before a local path.
 const FILE_URL_PREFIX: &str = "file://";
@@ -74,7 +74,7 @@ pub fn refusal_all(repo: &Path) -> anyhow::Result<Option<String>> {
 /// The branch that `HEAD` names in the repository at `dir`, or `None` when `HEAD` is detached.
 pub fn head_branch(dir: &Path) -> anyhow::Result<Option<String>> {
   let output = command_in(dir)
-    .args(["symbolic-ref", "--quiet", "--short", "HEAD"])
+    .args(head_branch_args())
     .output()
     .with_context(|| format!("run git symbolic-ref in {}", dir.display()))?;
   match output.status.code() {

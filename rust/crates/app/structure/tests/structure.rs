@@ -1300,6 +1300,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
   },
   OwnerRow { name: ".git", owner: "infra/core", hint: "Use `charliebot_core::git::GIT_DIR_NAME`." },
   OwnerRow {
+    name: "symbolic-ref",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::git::head_ref_args`, `head_branch_args` or `head_branch_or_error_args`.",
+  },
+  OwnerRow {
     name: "--git-common-dir",
     owner: "infra/core",
     hint: "Use `charliebot_core::git::common_dir_args`.",

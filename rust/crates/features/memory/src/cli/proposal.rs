@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_core::git::{
-  ancestry_args, common_dir_args, heads_ref, worktree_add_existing_branch_args,
+  ancestry_args, common_dir_args, head_branch_or_error_args, heads_ref,
+  worktree_add_existing_branch_args,
 };
 use charliebot_core::repo_worktree_lock;
 use charliebot_core::{home::MEMORY_ENTRIES_DIR_NAME, paths, str_methods, text_repr};
@@ -177,7 +178,7 @@ fn git(cwd: &Path, args: &[&str]) -> ProposalResult<String> {
 }
 
 fn base_branch(memory_dir: &Path) -> ProposalResult<String> {
-  let result = run_git(memory_dir, &["symbolic-ref", "--short", "HEAD"])?;
+  let result = run_git(memory_dir, &head_branch_or_error_args())?;
   if !result.success {
     return Err(ProposalError::Refusal(format!(
       "the live memory checkout is not on a branch ({}); check out the base branch first",
@@ -198,7 +199,7 @@ fn ensure_branch(memory_dir: &Path, base: &str) -> ProposalResult<()> {
 }
 
 fn validate_worktree(memory_dir: &Path, worktree: &Path) -> ProposalResult<()> {
-  let head_ref = git(worktree, &["symbolic-ref", "--short", "HEAD"])?;
+  let head_ref = git(worktree, &head_branch_or_error_args())?;
   let head_ref = head_ref.trim();
   if head_ref != PROPOSAL_BRANCH {
     return Err(ProposalError::Refusal(format!(

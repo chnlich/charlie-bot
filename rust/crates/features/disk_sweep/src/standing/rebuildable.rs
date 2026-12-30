@@ -12,7 +12,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use charliebot_core::git::{GIT_DIR_NAME, GIT_DIR_OPTION, HEADS_REF_PREFIX};
+use charliebot_core::git::{GIT_DIR_NAME, GIT_DIR_OPTION, HEADS_REF_PREFIX, head_ref_args};
 use charliebot_core::paths;
 use walkdir::WalkDir;
 
@@ -179,7 +179,7 @@ fn same_name_matches(
 
 /// Whether `HEAD` names a branch. `symbolic-ref -q` exits 1 for a detached HEAD, and prints nothing.
 fn on_a_branch(repo: &Path) -> Result<bool> {
-  let output = run_git(repo, &pinned(&["symbolic-ref", "-q", "HEAD"]), None)?;
+  let output = run_git(repo, &pinned(&head_ref_args()), None)?;
   match output.status.code() {
     Some(0) => Ok(true),
     Some(1) => Ok(false),

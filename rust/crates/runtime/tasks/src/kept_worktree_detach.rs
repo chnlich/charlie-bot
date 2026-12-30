@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use charliebot_core::git::GIT_DIR_NAME;
+use charliebot_core::git::{GIT_DIR_NAME, head_ref_args};
 
 use crate::git::{GitProcError, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, git_proc_bytes, trimmed};
 
@@ -65,8 +65,7 @@ pub async fn detach_kept_worktree(wt_path: &Path, owner_id: &str) {
   // A detached HEAD holds no branch. `checkout --detach` would move nothing and still check every file of the worktree,
   // at each boot's replay of an ended review. `symbolic-ref` reads HEAD alone and exits 1 on a detached one.
   if let Ok(proc) =
-    git_proc_bytes(wt_path, &["symbolic-ref", "-q", "HEAD"], SUBPROCESS_GIT_READ_TIMEOUT_ASYNC)
-      .await
+    git_proc_bytes(wt_path, &head_ref_args(), SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await
     && proc.returncode == 1
   {
     return;

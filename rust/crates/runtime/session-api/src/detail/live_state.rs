@@ -5,9 +5,9 @@
 //! The state changes without the message tail changing, so the payload memos read it per request and compare it by
 //! value: a memo serves its body only while the state it was built with still holds.
 //!
-//! The payload's usage is null while reading it would take a whole long log: the server has just started and the
-//! warm-up has not reached the session, or the session is one the warm-up skips. A page asks
-//! `GET /api/sessions/{id}/usage` after every open, and that route reads the log.
+//! The payload's usage is null while reading it would take a whole long log: the server has just
+//! started and the warm-up has not reached the session, or the session is one the warm-up skips. A
+//! page asks `GET /api/sessions/{id}/usage` after every open, and that route reads the log.
 
 use std::fs;
 use std::sync::Arc;
@@ -79,8 +79,8 @@ pub fn live_state(
   })
 }
 
-/// Whether the session's usage is not yet folded and its live log holds `min_bytes` or more. A worker's usage comes from its transcript,
-/// which the payload reads anyway.
+/// Whether the session's usage is not yet folded and its live log holds `min_bytes` or more. A
+/// worker's usage comes from its transcript, which the payload reads anyway.
 pub(super) fn usage_needs_long_read(
   owner: &SessionUsage,
   store: &Store,

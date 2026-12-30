@@ -94,7 +94,8 @@ async fn the_bootstrap_body_carries_the_pending_triggers_the_tray_lists() {
   );
 }
 
-/// A long log that no fold covers yet leaves the usage out of the first screen, and a kept fold puts it back.
+/// A long log that no fold covers yet leaves the usage out of the first screen, and a kept fold
+/// puts it back.
 #[tokio::test]
 async fn a_long_log_without_a_kept_fold_leaves_the_usage_to_its_route() {
   let (_home, handles) = feature_context();

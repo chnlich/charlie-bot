@@ -584,8 +584,8 @@ impl SessionUsage {
     self.resolve_with_facts(session_id, meta).map(|(usage, _)| usage)
   }
 
-  /// Whether this owner holds the session's fold. With it, a resolve reads the log's appended bytes alone. Without it,
-  /// a resolve reads the whole log.
+  /// Whether this owner holds the session's fold. With it, a resolve reads the log's appended bytes
+  /// alone. Without it, a resolve reads the whole log.
   pub fn has_kept_fold(&self, session_id: &str) -> bool {
     let memo = self.facts_memo.lock().expect("usage facts memo mutex is not poisoned");
     memo.iter().any(|entry| entry.session_id == session_id)

@@ -98,14 +98,12 @@ fn prompt_file_pointers(text: &str) -> Vec<String> {
     .collect()
 }
 
-/// The path inside `clone` that `pointer` names, as git spells it. A `~/` pointer expands to `HOME`, as the loader
-/// expands it. `None` when the pointer resolves outside `clone`.
+/// The path inside `clone` that `pointer` names, as git spells it. A leading `~` expands to
+/// `HOME`, as the loader expands it. `None` when the pointer resolves outside `clone`.
 fn repo_path_of_pointer(pointer: &str, clone: &Path) -> Result<Option<String>> {
-  let mut pointer = pointer.to_string();
-  if let Some(rest) = pointer.strip_prefix("~/") {
-    let home = paths::process_home().context("HOME is unset")?;
-    pointer = format!("{}/{rest}", home.to_string_lossy());
-  }
+  let home = paths::process_home().map(PathBuf::from);
+  let expanded = paths::expanduser_under(pointer, home.as_deref()).context("HOME is unset")?;
+  let mut pointer = expanded.to_string_lossy().into_owned();
   if pointer.starts_with('/') {
     let prefix = format!("{}/", clone.to_string_lossy());
     match pointer.strip_prefix(&prefix) {

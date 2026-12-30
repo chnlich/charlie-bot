@@ -545,21 +545,15 @@ pub(crate) fn task_prompt_paths(
 /// The file a `prompt_file` pointer names: `~` expands to the home, and a relative pointer resolves in the served tree
 /// of `repo` (`RepoRoot::served_path`), so a release that holds its directory serves the file.
 pub(crate) fn resolve_path(pointer: &str, repo: &RepoRoot) -> Result<PathBuf, String> {
-  if pointer == "~" || pointer.starts_with("~/") {
-    return Ok(PathBuf::from(expand_home(pointer)?));
-  }
-  let path = PathBuf::from(pointer);
+  let path = PathBuf::from(expand_home(pointer)?);
   if path.is_absolute() { Ok(path) } else { Ok(repo.served_path(pointer)) }
 }
 
 fn expand_home(path: &str) -> Result<String, String> {
-  if path == "~" || path.starts_with("~/") {
-    let home = paths::process_home()
-      .ok_or_else(|| "HOME is not set while expanding a cron path".to_string())?;
-    let suffix = path.strip_prefix('~').expect("the path starts with a tilde");
-    return Ok(PathBuf::from(home).join(suffix.trim_start_matches('/')).display().to_string());
-  }
-  Ok(path.to_string())
+  let home = paths::process_home().map(PathBuf::from);
+  let expanded = paths::expanduser_under(path, home.as_deref())
+    .ok_or_else(|| "HOME is not set while expanding a cron path".to_string())?;
+  Ok(expanded.display().to_string())
 }
 
 /// The timezone the `local` alias names: the zone the host's `/etc/localtime` link points at, as core resolves it.

@@ -5,8 +5,10 @@
 //! read. A command that the shell lexer cannot read gives no commands.
 
 use std::ops::ControlFlow;
+use std::path::Path;
 
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
+use charliebot_core::paths;
 
 use super::command::{self as words, base_name};
 use super::params::{Params, shell_text_args};
@@ -37,15 +39,14 @@ pub(super) fn absolute(word: &str, dir: Option<&str>, home: &str) -> Option<Stri
   if word.is_empty() || word.contains(['$', SUBSTITUTION]) {
     return None;
   }
-  let joined = if let Some(rest) = word.strip_prefix('~') {
-    if !rest.is_empty() && !rest.starts_with('/') {
-      return None;
-    }
-    format!("{home}{rest}")
-  } else if word.starts_with('/') {
-    word.to_string()
+  let expanded =
+    paths::expanduser_under(word, Some(Path::new(home)))?.to_string_lossy().into_owned();
+  let joined = if expanded.starts_with('/') {
+    expanded
+  } else if expanded.starts_with('~') {
+    return None;
   } else {
-    format!("{}/{word}", dir?)
+    format!("{}/{expanded}", dir?)
   };
   joined.starts_with('/').then(|| normalize(&joined))
 }

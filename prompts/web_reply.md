@@ -88,6 +88,9 @@ nothing, so act on its findings and submit again.
   is set, a wait on the user or on a later trigger leaves time for other work; a trigger for a time alone fires but is
   not pending work. Do the next useful step now, and when no idea is left, send a session to find one. A trigger watches a job, a host or a time. The user's words arrive as
   a message and need no trigger.
+- **`optional`** marks a line that the user called optional: its scheduled work follows the Claude subscription quota,
+  with no new round while the quota is tight and one extra round between two while it is ample. Set it and clear it
+  on the user's word. It also covers the sessions below.
 
 ## The user's clicks
 

@@ -37,7 +37,7 @@ use crate::schedule::{CronExpression, isoformat_text, next_fire_iso};
 use crate::scheduler::broken_files::BrokenFiles;
 use crate::steps::{SEQUENCE_KIND, StepMember};
 use crate::task_slots::update_task_slot;
-use crate::{auto_bind, default_manager, loader, rounds, steps, trigger_retry};
+use crate::{auto_bind, default_manager, loader, pacing, rounds, steps, trigger_retry};
 use charliebot_store::cron_ids::{firing_ref, round_request_id};
 
 mod admission;
@@ -45,6 +45,7 @@ mod broken_files;
 mod cut_runs;
 mod failure_wake;
 mod handler_run;
+mod midpoint;
 mod session_notice;
 mod wake_input;
 
@@ -97,6 +98,7 @@ impl CronScheduler {
     let started_at = Utc::now();
     let mut wake_target = next_wake(None, started_at);
     loop {
+      self.tick_midpoint(wake_target, started_at).await;
       sleep_until(wake_target).await;
       if let Err(error) = self.tick_woken(TickTiming::woken(wake_target, started_at)).await {
         tracing::error!(error = %chain_text(&self.features, &error), "scheduler_tick_error");
@@ -106,7 +108,7 @@ impl CronScheduler {
   }
 
   /// A tick at its wake. A tick after the stop began fires nothing; the next start's tick sees what is due.
-  async fn tick_woken(&self, timing: TickTiming) -> anyhow::Result<()> {
+  pub(crate) async fn tick_woken(&self, timing: TickTiming) -> anyhow::Result<()> {
     if self.features.services.startup_stop.is_cancelled() {
       return Ok(());
     }
@@ -137,6 +139,10 @@ impl CronScheduler {
     self.fire_runs.reap_finished().await;
     let cfg = self.features.config.get()?;
     let snapshot = loader::load_snapshot(&self.features, &cfg)?;
+    if timing.midpoint_only() {
+      self.start_midpoint_ticks(snapshot.tasks, &cfg, timing);
+      return Ok(());
+    }
     for error in &snapshot.errors {
       tracing::warn!(task = %error.name, error = %error.error, "scheduler_invalid_task_skipped");
     }
@@ -194,7 +200,8 @@ impl CronScheduler {
     let scheduler = self.clone();
     let wake = timing.woke_at().to_rfc3339();
     let started = self.fire_runs.start_tick(name.clone(), wake, async move {
-      if let Err(error) = trigger_retry::admit_due(&scheduler.features, &scheduler.tasks.dispatch, &task, &timing).await
+      if !timing.midpoint_only()
+        && let Err(error) = trigger_retry::admit_due(&scheduler.features, &scheduler.tasks.dispatch, &task, &timing).await
       {
         tracing::error!(task = %task.name, error = %format!("{error:#}"), "scheduler_retry_error");
       }
@@ -403,6 +410,9 @@ impl CronScheduler {
     let timezone = task.timezone.parse::<Tz>()?;
     let now = timing.woke_at().with_timezone(&timezone);
     let last_cron = task_slot_string(&session, &task.name, LAST_SCHEDULED_CRON);
+    if timing.midpoint_only() && last_cron.as_deref() != Some(task.cron.as_str()) {
+      return Ok(());
+    }
     if last_cron.as_deref().is_some_and(|previous| previous != task.cron) {
       update_task_slot(
         &self.features,
@@ -426,7 +436,10 @@ impl CronScheduler {
       },
       None => now - Duration::seconds(TICK_SECONDS),
     };
-    let due = CronExpression::parse(&task.cron)?.next_after(base)?;
+    let mut due = CronExpression::parse(&task.cron)?.next_after(base)?;
+    if timing.midpoint_only() && (first_sight || due <= now) {
+      return Ok(());
+    }
     if first_sight {
       // The catch-up starting point. A run due now keeps the time it is due from, so it stays due.
       let start = if due > now { now } else { base };
@@ -439,7 +452,9 @@ impl CronScheduler {
       .await?;
     }
     if due > now {
-      return Ok(());
+      let extra = pacing::extra_fire(&self.features, cfg, task, &session.id, timezone, timing)?;
+      let Some(extra_due) = extra.filter(|_| !first_sight) else { return Ok(()) };
+      due = extra_due;
     }
     if let Some(reason) = Self::fire_backend_refusal(task, cfg, &session)? {
       fire_log::refused(&task.name, &isoformat_text(&due)?, &isoformat_text(&now)?, &reason);
@@ -516,8 +531,8 @@ impl CronScheduler {
   /// The reason a due fire of `task` does not run, or `None` when it runs. Before this check, `maybe_run` checks the
   /// backend of the bound session for a task that takes one (a handler does not), and fails such a fire rather than
   /// skipping it. An archived bound session skips it next, since its inputs are no longer read. Then the task's own
-  /// work holds it: a prompt task's trigger input and its round. A task whose `requires` list is empty holds next, and a
-  /// host that awaits login approval holds it last.
+  /// work holds it: a prompt task's trigger input and its round. A task whose `requires` list is empty holds next, then
+  /// a tight quota holds a covered prompt task, and a host that awaits login approval holds it last.
   async fn skip_reason(
     &self,
     task: &ScheduledTaskConfig,
@@ -551,6 +566,10 @@ impl CronScheduler {
         "requires {}, which this instance does not set",
         required.config_key()
       )));
+    }
+    let woke_at = timing.woke_at();
+    if let Some(reason) = pacing::tight_hold(&self.features, cfg, task, &session.id, woke_at)? {
+      return Ok(Some(reason));
     }
     fire_log::host_check_hold(&self.features, task, due, timing).await
   }

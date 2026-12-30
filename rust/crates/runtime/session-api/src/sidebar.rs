@@ -32,7 +32,7 @@ use crate::sidebar_probe;
 
 pub use charliebot_store::sidebar_state::{
   DerivedSidebarMap, HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, KEEP_IMPROVING, LISTENER_FIELD,
-  TASK_TREE_ACTIVITY,
+  OPTIONAL, TASK_TREE_ACTIVITY,
 };
 
 static SIDEBAR_SWEEP_RUNNING: AtomicBool = AtomicBool::new(false);
@@ -315,7 +315,7 @@ fn active_row_fields(
       HAS_WAITING_ITEMS.to_string(),
       snapshot.get(HAS_WAITING_ITEMS).cloned().unwrap_or(Value::Bool(false)),
     );
-    insert_keep_improving(&mut entry, snapshot.get(KEEP_IMPROVING) == Some(&Value::Bool(true)));
+    insert_marks(&mut entry, |mark| snapshot.get(mark) == Some(&Value::Bool(true)));
   }
   if let Some(work_state) = activity.and_then(|value| value.get(1)) {
     entry.insert(WORK_STATE.to_string(), work_state.clone());
@@ -329,13 +329,16 @@ fn active_row_fields(
 struct StatusFlags {
   waiting: bool,
   keep_improving: bool,
+  optional: bool,
 }
 
-/// Puts the improvement mark in a row's derived fields or its payload. Only a marked row carries the field, so a
+/// Puts the status marks in a row's derived fields or its payload. Only a marked row carries a mark's field, so a
 /// listing grows with the marked sessions alone.
-pub(crate) fn insert_keep_improving(entry: &mut Map<String, Value>, marked: bool) {
-  if marked {
-    entry.insert(KEEP_IMPROVING.to_string(), Value::Bool(true));
+pub(crate) fn insert_marks(entry: &mut Map<String, Value>, marked: impl Fn(&str) -> bool) {
+  for mark in [KEEP_IMPROVING, OPTIONAL] {
+    if marked(mark) {
+      entry.insert(mark.to_string(), Value::Bool(true));
+    }
   }
 }
 
@@ -374,7 +377,10 @@ fn archived_row_fields(
   }
   if fields.waiting {
     entry.insert(HAS_WAITING_ITEMS.to_string(), Value::Bool(flags.waiting));
-    insert_keep_improving(&mut entry, flags.keep_improving);
+    insert_marks(&mut entry, |mark| match mark {
+      KEEP_IMPROVING => flags.keep_improving,
+      _ => flags.optional,
+    });
   }
   insert_listener(&mut entry, listeners, session_id);
   entry
@@ -400,6 +406,7 @@ fn archived_status_flags(store: &Store, registry: &RuntimeHooks, session_id: &st
       match name {
         HAS_WAITING_ITEMS => flags.waiting |= value,
         KEEP_IMPROVING => flags.keep_improving |= value,
+        OPTIONAL => flags.optional |= value,
         _ => {}
       }
     }

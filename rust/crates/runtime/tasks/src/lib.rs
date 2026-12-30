@@ -98,6 +98,7 @@ mod model_text;
 pub mod native_session;
 mod no_work;
 pub mod on_demand_context;
+mod optional_gate;
 pub mod page_read;
 pub mod plan_close_check;
 pub mod plan_close_gate;

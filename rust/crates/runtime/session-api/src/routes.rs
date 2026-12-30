@@ -981,8 +981,9 @@ fn status_row_payload(
       .cloned()
       .unwrap_or(Value::Bool(false)),
   );
-  let marked = entry.and_then(|row| row.get(sidebar_state::KEEP_IMPROVING));
-  sidebar::insert_keep_improving(&mut payload, marked == Some(&Value::Bool(true)));
+  sidebar::insert_marks(&mut payload, |mark| {
+    entry.and_then(|row| row.get(mark)) == Some(&Value::Bool(true))
+  });
   if let Some(work_state) = entry.and_then(|row| row.get(WORK_STATE)) {
     payload.insert(WORK_STATE.to_string(), work_state.clone());
   }
@@ -1187,8 +1188,9 @@ fn apply_derived_fields(
         .cloned()
         .unwrap_or(Value::Bool(false)),
     );
-    let marked = derived.and_then(|row| row.get(sidebar_state::KEEP_IMPROVING));
-    sidebar::insert_keep_improving(object, marked == Some(&Value::Bool(true)));
+    sidebar::insert_marks(object, |mark| {
+      derived.and_then(|row| row.get(mark)) == Some(&Value::Bool(true))
+    });
   }
   // The listener overlay rides every listing this function serves (the archived and starred views), the way the page
   // listing's own row writer carries it.

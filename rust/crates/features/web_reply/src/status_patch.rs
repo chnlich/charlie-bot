@@ -1,15 +1,18 @@
-//! The validated patch of one status set: the improvement mark and status items the set names. `status.rs`
+//! The validated patch of one status set: the marks and status items the set names. `status.rs`
 //! parses a set into it, and the `shorthand-glossed` gate reads it. It depends only on the record's field keys, so the
 //! gate can read it without importing the status module.
 
 use crate::metadata::WaitingItem;
-use crate::status_record::{GOAL_FIELD, KEEP_IMPROVING, NOW_FIELD, REMAINING_FIELD, WAITING_FIELD};
+use crate::status_record::{
+  GOAL_FIELD, KEEP_IMPROVING, NOW_FIELD, OPTIONAL, REMAINING_FIELD, WAITING_FIELD,
+};
 
 /// The validated `StatusPatch`. An item the object leaves out is `None`; an item it names is `Some`, and a null goal
 /// or now is `Some(None)`, which clears the stored value.
 #[derive(Clone, Debug)]
 pub struct StatusPatch {
   pub(crate) keep_improving: Option<bool>,
+  pub(crate) optional: Option<bool>,
   pub(crate) goal: Option<Option<String>>,
   pub(crate) now: Option<Option<String>>,
   pub(crate) waiting: Option<Vec<WaitingItem>>,
@@ -34,6 +37,9 @@ impl StatusPatch {
     }
     if self.keep_improving.is_some() {
       named.push(KEEP_IMPROVING);
+    }
+    if self.optional.is_some() {
+      named.push(OPTIONAL);
     }
     named
   }

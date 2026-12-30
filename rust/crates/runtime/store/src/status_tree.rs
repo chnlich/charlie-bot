@@ -95,10 +95,11 @@ impl Store {
   }
 }
 
-/// The part of the task index that a status read walks: `session_id`, its ancestors and its descendants.
+/// The part of the task index that a status read walks: `session_id`, its ancestors and its
+/// descendants.
 ///
-/// The read runs on every open of a status, and `rows` holds every session. So one pass over `rows` borrows its
-/// strings, and only the nodes of the subtree are copied and sorted.
+/// The read runs on every open of a status, and `rows` holds every session. So one pass over `rows`
+/// borrows its strings, and only the nodes of the subtree are copied and sorted.
 fn subtree_index(rows: &[Arc<SessionMetadata>], session_id: &str) -> StoreResult<TreeIndex> {
   let mut by_id: HashMap<&str, &Arc<SessionMetadata>> = HashMap::with_capacity(rows.len());
   let mut child_rows: HashMap<&str, Vec<&Arc<SessionMetadata>>> = HashMap::new();

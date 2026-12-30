@@ -24,6 +24,7 @@ use crate::event_cache_ledger::EventCacheLedger;
 use crate::event_types::{ChatEvent, SharedChatEvent};
 use crate::events_indexed::note_thread_history_bytes;
 use crate::lock::lock;
+use crate::ndjson::IndexedLines;
 use crate::store::CachedChatEvents;
 use crate::{Store, StoreError, StoreResult, ndjson, path_error, request_probe};
 
@@ -97,7 +98,7 @@ fn inode_and_len(path: &Path) -> StoreResult<Option<(u64, u64)>> {
 }
 
 /// The lines of `bytes` as events with their line indices, and the line count; `None` when `should_stop` fired.
-fn parse(bytes: &[u8], should_stop: &mut dyn FnMut() -> bool) -> Option<ndjson::IndexedLines> {
+fn parse(bytes: &[u8], should_stop: &mut dyn FnMut() -> bool) -> Option<IndexedLines> {
   ndjson::parse_indexed(bytes, &mut || should_stop())
 }
 

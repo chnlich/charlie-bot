@@ -19,13 +19,15 @@ use crate::history_version::ChatHistoryVersion;
 use crate::hold_timing::Step;
 use crate::lock::lock;
 use crate::metadata::UtcDateTime;
-use crate::read_memos::{FileSignature, ends_with_newline, file_signature, stamped_file_signature};
+use crate::read_memos::{
+  FileSignature, StampedSignature, ends_with_newline, file_signature, stamped_file_signature,
+};
 use crate::{Store, StoreError, StoreResult};
 
 pub(crate) enum Stamp<'a> {
   Now,
   Skip,
-  AfterRelease(&'a mut Option<(File, crate::read_memos::StampedSignature, usize)>),
+  AfterRelease(&'a mut Option<(File, StampedSignature, usize)>),
 }
 
 impl Store {

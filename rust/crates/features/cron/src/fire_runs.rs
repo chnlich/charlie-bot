@@ -11,7 +11,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use charliebot_services::StartupStop;
 use futures_util::future::BoxFuture;
-use tokio::sync::oneshot;
+use tokio::sync::oneshot::{self, Receiver};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -302,7 +302,7 @@ impl FireRuns {
 /// The outcome of a run the caller waited on: the run's answer, or the stop's cut when the run's task ended without an
 /// answer and the stop marked it. A task that ended without an answer and that no stop cut — a panic — answers the
 /// "ended without an output" failure.
-async fn wait_output<T>(received: oneshot::Receiver<Result<T>>, cut: &RunCut) -> WaitedRun<T> {
+async fn wait_output<T>(received: Receiver<Result<T>>, cut: &RunCut) -> WaitedRun<T> {
   match received.await {
     Ok(result) => WaitedRun::Answered(result),
     Err(_) if cut.is_cut() => WaitedRun::Cut,

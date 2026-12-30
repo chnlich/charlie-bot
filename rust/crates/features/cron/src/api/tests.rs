@@ -6,6 +6,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
+use axum::response::Response;
 use charliebot_compat::responses::Failure;
 use charliebot_core::config::CREDENTIALS_FILENAME;
 use charliebot_core::event_types;
@@ -378,7 +379,7 @@ async fn a_run_now_is_refused_while_a_scheduled_fire_of_its_handler_runs() {
 }
 
 /// The detail a 503 answer carries when the stop cut the run-now's run.
-async fn stopped_detail(response: axum::response::Response) -> String {
+async fn stopped_detail(response: Response) -> String {
   let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
   serde_json::from_slice::<Value>(&bytes).unwrap()["detail"].as_str().unwrap().to_string()
 }

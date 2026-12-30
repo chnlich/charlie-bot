@@ -5,9 +5,9 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_store::metadata::UtcDateTime;
 use chrono::Utc;
 
-use super::{CronScheduler, RunError, TaskRunResult};
+use super::{CronScheduler, RUN_NOW_CUT, RUN_NOW_NOT_STARTED, RunError, TaskRunResult};
 use crate::config::ScheduledTaskConfig;
-use crate::fire_runs::{FireRunKind, Refused};
+use crate::fire_runs::{FireRunKind, Refused, WaitedRun};
 use crate::fire_timing::TickTiming;
 
 impl CronScheduler {
@@ -31,13 +31,14 @@ impl CronScheduler {
       .run_marked(&self.features.services.startup_stop, FireRunKind::Handler, name, firing, fire)
       .await
     {
-      Ok(result) => result.map_err(|error| RunError::Failed(format!("{error:#}"))),
+      Ok(WaitedRun::Answered(result)) => {
+        result.map_err(|error| RunError::Failed(format!("{error:#}")))
+      }
+      Ok(WaitedRun::Cut) => Err(RunError::Stopping(RUN_NOW_CUT.to_string())),
       Err(Refused::InFlight { firing }) => {
         Err(RunError::HandlerInFlight { task: name.to_string(), firing })
       }
-      Err(Refused::Stopping) => Err(RunError::Failed(
-        "the server is stopping, so the handler run did not start".to_string(),
-      )),
+      Err(Refused::Stopping) => Err(RunError::Stopping(RUN_NOW_NOT_STARTED.to_string())),
     }
   }
 }

@@ -41,7 +41,7 @@ use crate::config::{ScheduledTaskConfig, TaskMode};
 mod failure_wake;
 mod owner_dm;
 
-pub use failure_wake::{SCRIPTED_FAILURE_FILE, record_turns};
+pub use failure_wake::{HeldExecutor, SCRIPTED_FAILURE_FILE, hold_launches, record_turns};
 pub(crate) use owner_dm::{OWNER_DM_FAILS_FILE, owner_dms};
 
 static SLOW_HANDLER_STARTED: OnceLock<Notify> = OnceLock::new();
@@ -405,7 +405,8 @@ fn register_test_handler(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.scheduled_handler("disk_sweep", |_features, _args| {
     Box::pin(async { Ok("synthetic disk sweep result".to_string()) })
   })?;
-  registry.scheduled_handler("gated_synthetic_handler", gated_synthetic_handler)
+  registry.scheduled_handler("gated_synthetic_handler", gated_synthetic_handler)?;
+  registry.scheduled_handler("panicking_synthetic_handler", panicking_synthetic_handler)
 }
 
 /// Hangs on its first fire, so a stop aborts that fire, and returns on each later fire.
@@ -487,6 +488,14 @@ pub(crate) async fn gated_handler_started(name: &str) {
 /// Releases the fire of the gate `name` that waits, or the next one. A release sent before a fire waits keeps a permit.
 pub(crate) fn release_gated_handler(name: &str) {
   handler_gate(name).release.notify_one();
+}
+
+/// Panics inside the run, so the run's task ends without an output for a reason no stop explains.
+fn panicking_synthetic_handler(
+  _features: Arc<FeatureContext>,
+  _args: Map<String, Value>,
+) -> BoxFuture<'static, anyhow::Result<String>> {
+  Box::pin(async { panic!("the panicking synthetic handler") })
 }
 
 /// Fails with a cause under a context. The cause names the access key of this fixture's credentials file, so a test

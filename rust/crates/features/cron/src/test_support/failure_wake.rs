@@ -1,4 +1,5 @@
-//! The test doubles of the failure wake: a handler that fails on request and an executor that records turns.
+//! The test doubles of the failure wake and the dispatch: a handler that fails on request and executors that record or
+//! hold turns.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,6 +11,7 @@ use charliebot_tasks::dispatch::DispatchExecutor;
 use charliebot_tasks::task_runtime::TaskRuntime;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
+use tokio::sync::Notify;
 
 /// The memory reader is the one a real manager turn needs to start.
 pub(super) fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
@@ -96,4 +98,39 @@ pub fn record_turns(tasks: &TaskRuntime) -> RecordingExecutor {
   let recorder = RecordingExecutor::default();
   tasks.dispatch.set_executor(Some(Arc::new(recorder.clone())));
   recorder
+}
+
+/// A dispatch executor whose launch marks `started` and then never answers, so a fire's dispatch stays in flight for a
+/// test to cut. The held launch ends only when its task is aborted.
+#[derive(Clone, Default)]
+pub struct HeldExecutor {
+  started: Arc<Notify>,
+}
+
+impl HeldExecutor {
+  /// Waits until a launch has started. A start before the wait keeps its permit.
+  pub async fn started(&self) {
+    self.started.notified().await;
+  }
+}
+
+impl DispatchExecutor for HeldExecutor {
+  fn launch<'a>(
+    &'a self,
+    _session_id: &'a str,
+    _pending_inputs: &'a [ChatEvent],
+    _launch_run_id: Option<&'a str>,
+  ) -> BoxFuture<'a, StoreResult<Option<String>>> {
+    Box::pin(async move {
+      self.started.notify_one();
+      std::future::pending::<StoreResult<Option<String>>>().await
+    })
+  }
+}
+
+/// Install a [`HeldExecutor`] on `tasks` and return it, so a test holds a fire's dispatch in flight.
+pub fn hold_launches(tasks: &TaskRuntime) -> HeldExecutor {
+  let held = HeldExecutor::default();
+  tasks.dispatch.set_executor(Some(Arc::new(held.clone())));
+  held
 }

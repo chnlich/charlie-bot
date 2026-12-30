@@ -48,9 +48,9 @@ fn matches_claims_the_task_routes_and_refuses_empty_or_extra_segments() {
 use crate::fire_runs::FireRuns;
 use crate::scheduler::CronScheduler;
 use crate::test_support::{
-  child_manager, feature_context, feature_context_with_login_hosts, gated_handler_started,
-  held_handler_started, manager, release_gated_handler, release_held_handler, write_prompted_task,
-  write_task,
+  HeldExecutor, child_manager, feature_context, feature_context_with_login_hosts,
+  gated_handler_started, held_handler_started, hold_launches, manager, release_gated_handler,
+  release_held_handler, write_prompted_task, write_task,
 };
 use charliebot_store::StoreError;
 use charliebot_tasks::completion::ArchiveAuthority;
@@ -375,6 +375,132 @@ async fn a_run_now_is_refused_while_a_scheduled_fire_of_its_handler_runs() {
     results, 1,
     "the refused run-now records nothing; the scheduled fire's result is the only one"
   );
+}
+
+/// The detail a 503 answer carries when the stop cut the run-now's run.
+async fn stopped_detail(response: axum::response::Response) -> String {
+  let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+  serde_json::from_slice::<Value>(&bytes).unwrap()["detail"].as_str().unwrap().to_string()
+}
+
+/// A run-now of a handler that the stop cuts answers 503: the server stopped before the run ended, the run is not
+/// started again by itself, and the caller can ask again once the server is back.
+#[tokio::test]
+async fn a_run_now_cut_by_the_stop_answers_503() {
+  let (home, tasks) = feature_context();
+  write_task(
+    home.path(),
+    "cut-run-now",
+    &json!({
+      "cron": "0 8 * * *",
+      "handler": "gated_synthetic_handler",
+      "handler_args": {"gate": "cut-run-now"},
+      "enabled": true,
+      "timezone": "UTC"
+    }),
+  );
+  let scheduler = Arc::new(CronScheduler::new(Arc::clone(&tasks), FireRuns::default()));
+  let router = routes(&scheduler);
+  let caller = tokio::spawn({
+    let router = router.clone();
+    async move {
+      let request = Request::builder()
+        .method("POST")
+        .uri("/api/cron/tasks/cut-run-now/run")
+        .body(Body::empty())
+        .unwrap();
+      router.oneshot(request).await
+    }
+  });
+  tokio::time::timeout(Duration::from_secs(5), gated_handler_started("cut-run-now"))
+    .await
+    .expect("the handler run starts");
+
+  scheduler.fire_runs().stop(Duration::ZERO).await.unwrap();
+  let response = tokio::time::timeout(Duration::from_secs(5), caller)
+    .await
+    .expect("the cut run-now answers")
+    .unwrap()
+    .unwrap();
+
+  assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+  let detail = stopped_detail(response).await;
+  assert!(detail.contains("server stopped before the run ended"), "{detail}");
+  assert!(detail.contains("not started again"), "{detail}");
+  assert!(detail.contains("send the request again"), "{detail}");
+}
+
+/// A run-now of a prompt task whose dispatch the stop cuts answers the same 503: the run-now's work was in flight when
+/// the stop aborted the run.
+#[tokio::test]
+async fn a_detached_run_now_cut_by_the_stop_answers_503() {
+  let (home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let held: HeldExecutor = hold_launches(&tasks);
+  let node = manager(&features, "cut-prompt-node").await.unwrap();
+  write_prompted_task(
+    home.path(),
+    "cut-prompt",
+    &json!({"cron": "0 8 * * *", "session_id": node.id, "enabled": true, "timezone": "UTC"}),
+  );
+  let scheduler = Arc::new(CronScheduler::new(Arc::clone(&tasks), FireRuns::default()));
+  let router = routes(&scheduler);
+  let caller = tokio::spawn({
+    let router = router.clone();
+    async move {
+      let request = Request::builder()
+        .method("POST")
+        .uri("/api/cron/tasks/cut-prompt/run")
+        .body(Body::empty())
+        .unwrap();
+      router.oneshot(request).await
+    }
+  });
+  tokio::time::timeout(Duration::from_secs(5), held.started())
+    .await
+    .expect("the fire's dispatch starts");
+
+  scheduler.fire_runs().stop(Duration::ZERO).await.unwrap();
+  let response = tokio::time::timeout(Duration::from_secs(5), caller)
+    .await
+    .expect("the cut run-now answers")
+    .unwrap()
+    .unwrap();
+
+  assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+  let detail = stopped_detail(response).await;
+  assert!(detail.contains("server stopped before the run ended"), "{detail}");
+  assert!(detail.contains("not started again"), "{detail}");
+  assert!(detail.contains("send the request again"), "{detail}");
+}
+
+/// A run-now whose run ends without an output for a reason no stop explains — here a panic — keeps status 500.
+#[tokio::test]
+async fn a_panicking_run_now_keeps_status_500() {
+  let (home, tasks) = feature_context();
+  write_task(
+    home.path(),
+    "panicking-run-now",
+    &json!({
+      "cron": "0 8 * * *",
+      "handler": "panicking_synthetic_handler",
+      "enabled": true,
+      "timezone": "UTC"
+    }),
+  );
+  let router = routes(&scheduler_over(&tasks));
+  let request = Request::builder()
+    .method("POST")
+    .uri("/api/cron/tasks/panicking-run-now/run")
+    .body(Body::empty())
+    .unwrap();
+
+  let response = tokio::time::timeout(Duration::from_secs(5), router.oneshot(request))
+    .await
+    .expect("the panicking run-now answers")
+    .unwrap();
+
+  assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }
 
 #[tokio::test]

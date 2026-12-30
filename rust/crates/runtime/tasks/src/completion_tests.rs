@@ -8,7 +8,9 @@ use std::fs;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::{ArchiveAuthority, CLOSED_EVENT_ID_FIELD, STOPPED_RUNS_FIELD, TaskCompletion};
+use super::{
+  ArchiveAuthority, CLOSED_EVENT_ID_FIELD, CompletionEvidence, STOPPED_RUNS_FIELD, TaskCompletion,
+};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_services::sequence::{
   QuotaFailure, SequenceBinding, SequenceController, SequenceTree,
@@ -647,8 +649,8 @@ async fn write_delivered_echo(
     .unwrap();
 }
 
-fn self_archive_evidence(run_id: &str) -> super::CompletionEvidence {
-  super::CompletionEvidence {
+fn self_archive_evidence(run_id: &str) -> CompletionEvidence {
+  CompletionEvidence {
     summary: "synthetic self-archive".to_string(),
     result_refs: vec![format!("{}{run_id}", super::RUN_REF_PREFIX)],
     run_ids: vec![run_id.to_string()],
@@ -967,7 +969,7 @@ async fn a_close_and_a_send_fold_only_the_appended_lines_under_the_control_lock(
       test_fixtures::dispatched_worker_session(&features, &parent.id, "w", "w", "/tmp/x").await;
     store.clear_chat_events_cache(&parent.id);
     let (completion, dispatcher) = TaskCompletion::with_dispatcher(Arc::clone(&features));
-    let evidence = crate::completion_evidence::CompletionEvidence {
+    let evidence = CompletionEvidence {
       summary: "done".to_string(),
       result_refs: vec!["none:synthetic".to_string()],
       ..Default::default()
@@ -1052,7 +1054,7 @@ async fn a_slow_close_hold_logs_the_step_that_took_its_time_and_the_thread_split
   let worker =
     test_fixtures::dispatched_worker_session(&features, &parent.id, "w", "w", "/tmp/x").await;
   let (completion, _dispatcher) = TaskCompletion::with_dispatcher(Arc::clone(&features));
-  let evidence = crate::completion_evidence::CompletionEvidence {
+  let evidence = CompletionEvidence {
     summary: "done".to_string(),
     result_refs: vec!["none:synthetic".to_string()],
     ..Default::default()

@@ -436,27 +436,6 @@ pub async fn land(
   Ok(stored)
 }
 
-/// Store the messages of one thread that sit above its read point into the session that listens to it, one `land` each,
-/// in message order. Returns the events appended. A thread that the session does not listen to stores nothing.
-pub async fn store_messages(
-  adapter: &Arc<dyn ThreadAdapter>,
-  features: &Arc<FeatureContext>,
-  session_id: &str,
-  origin: &Value,
-  messages: &[ThreadMessage],
-) -> Result<Vec<ChatEvent>, ThreadReplyError> {
-  let Some(target) = thread_target(features, adapter.platform(), origin, session_id)? else {
-    return Ok(Vec::new());
-  };
-  let mut appended = Vec::new();
-  for message in messages {
-    if let Some(event) = land(adapter, features, &target, origin, message, false).await? {
-      appended.push(event);
-    }
-  }
-  Ok(appended)
-}
-
 /// The role of `message`'s sender on `platform`: `bot` for a bot's post, `operator` for the operator's own message, and
 /// `other` for any other person's message, which a message with no sender also is.
 pub(crate) fn sender_role(

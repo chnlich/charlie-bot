@@ -12,7 +12,9 @@ use charliebot_core::proc_identity;
 use charliebot_core::runtime_signal;
 use charliebot_store::control_events;
 use charliebot_store::metadata::{SessionMetadata, TaskType};
-use charliebot_store::run_records::{self, OutsideStop, RunKind, RunRecord, SIGTERM_EXIT_CODES};
+use charliebot_store::run_records::{
+  self, OutsideStop, RunKind, RunRecord, SIGTERM_EXIT_CODES, recorded_outside_stop,
+};
 use charliebot_store::{Store, StoreResult};
 #[cfg(feature = "test-hooks")]
 use std::sync::Arc;
@@ -35,16 +37,10 @@ pub(crate) const CONTINUATION_INPUT: &str =
 /// The summary a parent's failure report carries when a continued run is stopped from outside
 /// again, naming the cause of the first stop and of the second.
 pub(crate) fn second_stop_summary(first: OutsideStop, again: OutsideStop) -> String {
-  fn cause(stop: OutsideStop) -> &'static str {
-    match stop {
-      OutsideStop::Sigterm => "stopped from outside CharlieBot by SIGTERM",
-      OutsideStop::Reboot => "cut by a host reboot",
-    }
-  }
   format!(
     "the run {}; one continuation was tried, and the continued run was {} again",
-    cause(first),
-    cause(again)
+    first.cause(),
+    again.cause()
   )
 }
 
@@ -77,21 +73,6 @@ pub(crate) fn is_continuation(session_id: &str, run: &RunRecord) -> bool {
     .retry_of_run_id
     .as_deref()
     .is_some_and(|stopped| run.id == continuation_id(session_id, stopped))
-}
-
-/// The outside end a finished run's record names: a SIGTERM exit code, or an unwatched end on a
-/// run launched before the current boot. `None` for every other record. A record cannot tell a
-/// requested stop from an outside SIGTERM, so callers read it only where an outside stop is
-/// already established.
-pub(crate) fn recorded_outside_stop(run: &RunRecord) -> Option<OutsideStop> {
-  if run.exit_code.is_some_and(|code| SIGTERM_EXIT_CODES.contains(&code)) {
-    return Some(OutsideStop::Sigterm);
-  }
-  if !run_records::unwatched_end(run) {
-    return None;
-  }
-  let boot = proc_identity::read_host_boot_time().ok()?;
-  run_records::ended_by_host_reboot(run, boot).then_some(OutsideStop::Reboot)
 }
 
 /// The reboot cut that a finished continuation's record proves, for a replay that reports its end: the

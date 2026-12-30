@@ -5,9 +5,8 @@
 //! loop.
 
 use anyhow::Context;
-use charliebot_core::proc_identity;
 use charliebot_store::RunRecord;
-use charliebot_store::run_records::{self, OutsideStop, RunOutcomeKind};
+use charliebot_store::run_records::{OutsideStop, RunOutcomeKind, recorded_outside_stop};
 use charliebot_tasks::execution::TaskExecutionAdapter;
 
 use crate::launch::Launcher;
@@ -15,13 +14,7 @@ use crate::launch::Launcher;
 /// The reason a loop ends with when an iteration's continuation was stopped from outside again,
 /// naming the cause of the first stop and of the second.
 pub(crate) fn stopped_again_reason(first: OutsideStop, again: OutsideStop) -> String {
-  fn cause(stop: OutsideStop) -> &'static str {
-    match stop {
-      OutsideStop::Sigterm => "stopped from outside CharlieBot by SIGTERM",
-      OutsideStop::Reboot => "cut by a host reboot",
-    }
-  }
-  format!("the iteration was {}; its continuation was {} again", cause(first), cause(again))
+  format!("the iteration was {}; its continuation was {} again", first.cause(), again.cause())
 }
 
 /// What an iteration's launch comes to once its outside-stop continuation, when one was started,
@@ -35,19 +28,6 @@ pub(crate) enum Followed {
   Withheld { run_id: String, reason: String },
   /// No backend member can take the iteration's next run.
   Exhausted { reason: String },
-}
-
-/// The outside end a finished run's record names: a SIGTERM exit code, or an unwatched end on a
-/// run launched before the current boot. `None` for every other record.
-fn stop_cause(run: &RunRecord) -> Option<OutsideStop> {
-  if run.exit_code.is_some_and(|code| run_records::SIGTERM_EXIT_CODES.contains(&code)) {
-    return Some(OutsideStop::Sigterm);
-  }
-  if !run_records::unwatched_end(run) {
-    return None;
-  }
-  let boot = proc_identity::read_host_boot_time().ok()?;
-  run_records::ended_by_host_reboot(run, boot).then_some(OutsideStop::Reboot)
 }
 
 /// Launches `run`, or follows it when it was launched before, and then the continuation of a run that
@@ -73,12 +53,12 @@ pub(crate) async fn settle(
     && tree.read_run_sync(spec.child_id, &continuation_id)?.is_some()
   {
     let first = match &followed {
-      Followed::Judged { run, .. } => stop_cause(run),
+      Followed::Judged { run, .. } => recorded_outside_stop(run),
       _ => None,
     };
     followed = match launch(launcher, &continuation_id, None).await? {
       Followed::Judged { run, outcome } if outcome == RunOutcomeKind::Failed.as_str() => {
-        match stop_cause(&run) {
+        match recorded_outside_stop(&run) {
           Some(again) => Followed::StoppedAgain { run, first: first.unwrap_or(again), again },
           None => Followed::Judged { run, outcome },
         }

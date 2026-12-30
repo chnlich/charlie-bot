@@ -11,7 +11,7 @@
 //! finds it, and writes an error line in a release build.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex as StdMutex, Weak};
+use std::sync::{Arc, Mutex as StdMutex, MutexGuard, Weak};
 
 use charliebot_core::control_hold::{ControlHold, Owner};
 use charliebot_core::logging::STORE_LOG_TARGET;
@@ -72,7 +72,7 @@ impl LockOrder {
       .is_some_and(|locks| locks.iter().any(|lock| lock.run.as_ref() == Some(key)))
   }
 
-  fn held(&self) -> std::sync::MutexGuard<'_, HashMap<Owner, Vec<HeldLock>>> {
+  fn held(&self) -> MutexGuard<'_, HashMap<Owner, Vec<HeldLock>>> {
     self.0.lock().expect("lock order mutex is not poisoned")
   }
 }

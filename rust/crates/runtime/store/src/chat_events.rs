@@ -5,7 +5,7 @@
 
 use std::fmt::{self, Display, Formatter};
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, ErrorKind};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use charliebot_core::str_methods::universal_newlines;
@@ -121,7 +121,7 @@ pub fn read_lines(path: &Path, rule: LineRule) -> Result<LogLines, LogReadError>
 }
 
 /// Apply the per-line rule to a reader that controls its own file reads.
-pub fn lines_from_reader(path: &Path, reader: impl io::Read + 'static) -> LogLines {
+pub fn lines_from_reader(path: &Path, reader: impl Read + 'static) -> LogLines {
   let owned_path = path.to_path_buf();
   let mut number = 0;
   Box::new(BufReader::new(reader).lines().map(move |line| {

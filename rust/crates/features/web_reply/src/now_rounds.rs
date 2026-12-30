@@ -74,8 +74,7 @@ pub(crate) fn verdict_read(
   fresh: impl FnOnce() -> Result<NowRead, CliExit>,
 ) -> Result<NowRead, CliExit> {
   let Some(replay) = replay else { return fresh() };
-  let reading =
-    now_read::judge(&replay.answer).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let reading = now_read::judge(&replay.answer).map_err(CliExit::error_chain)?;
   Ok(NowRead::Answered(NowAnswer {
     answer: replay.answer.clone(),
     backend: replay.backend.clone(),
@@ -135,7 +134,7 @@ pub(crate) fn check_now(
   let answer = match verdict_read(round.replay.as_ref(), || {
     now_read::read(host, now, |budget, prompt, system_prompt| {
       block_on(cold_read::run_probe_within(host, CallClass::Probe, prompt, system_prompt, budget))
-        .map_err(anyhow_exit)
+        .map_err(CliExit::error_chain)
     })
   })? {
     NowRead::Answered(answer) => answer,
@@ -156,10 +155,6 @@ pub(crate) fn check_now(
     reading: NowReading { findings: holds, claims: answer.reading.claims },
     listed,
   }))
-}
-
-fn anyhow_exit(error: anyhow::Error) -> CliExit {
-  CliExit::error(format!("{error:#}"))
 }
 
 #[cfg(test)]

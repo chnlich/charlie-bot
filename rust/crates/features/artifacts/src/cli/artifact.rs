@@ -168,7 +168,7 @@ fn run_wrap(
   let written = super::wrap::run(args, argv)?;
   println!("wrote {}", written.display());
   flush_stdout()?;
-  let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let host = lazy_host.get().map_err(CliExit::error_chain)?;
   page_layout::refuse_broken_page(&written, &host.cfg.headless_chrome_bin)
 }
 
@@ -225,7 +225,7 @@ fn check(args: &CheckArgs, lazy_host: &LazyHost) -> Result<CheckOutcome, CliExit
   if !artifact.is_file() {
     return Err(CliExit::error(format!("artifact not found: {}", args.file)));
   }
-  let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let host = lazy_host.get().map_err(CliExit::error_chain)?;
   let inputs = CheckInputs::from_process(host)?;
   tmpfs::refuse(
     &[("artifact", Path::new(&args.file))],
@@ -244,7 +244,7 @@ fn close_renderer_after(outcome: Result<CheckOutcome, CliExit>) -> Result<CheckO
   };
   match outcome {
     Ok(CheckOutcome::Done(output)) if output.exit == 0 => {
-      Ok(CheckOutcome::Failed { stdout: output.stdout, exit: CliExit::error(format!("{error:#}")) })
+      Ok(CheckOutcome::Failed { stdout: output.stdout, exit: CliExit::error_chain(error) })
     }
     other => {
       tracing::error!(error = format!("{error:#}"), "headless_renderer_close_failed_after_check");
@@ -257,8 +257,8 @@ fn close_renderer_after(outcome: Result<CheckOutcome, CliExit>) -> Result<CheckO
 fn own_scripts_note(artifact: &Path) -> Result<String, CliExit> {
   let page = std::fs::read_to_string(artifact)
     .map_err(|error| CliExit::error(format!("could not read {}: {error}", artifact.display())))?;
-  let names = script_policy::own_scripts(&page, view_policy::math_scripts())
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let names =
+    script_policy::own_scripts(&page, view_policy::math_scripts()).map_err(CliExit::error_chain)?;
   if names.is_empty() {
     return Ok(String::new());
   }
@@ -289,7 +289,7 @@ fn check_with_host(
       None,
       &host.registry,
     ))
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+    .map_err(CliExit::error_chain)?;
 
   let mut stdout = String::new();
   let mut failed = 0;
@@ -425,16 +425,13 @@ fn delegate_manager_checks(
   inputs: &CheckInputs,
 ) -> Result<String, CliExit> {
   let mut started = String::new();
-  let open_forks = taste_gate::open_fork_questions(artifact)
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let settled_lines =
-    taste_gate::settled_lines(artifact).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let open_forks = taste_gate::open_fork_questions(artifact).map_err(CliExit::error_chain)?;
+  let settled_lines = taste_gate::settled_lines(artifact).map_err(CliExit::error_chain)?;
   if !open_forks.is_empty() || !settled_lines.is_empty() {
-    let taste =
-      host.registry.taste_hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
+    let taste = host.registry.taste_hooks().map_err(CliExit::error_chain)?;
     let line = taste
       .spawn_taste_check(&*host.registry, &inputs.repo_root, &inputs.home, session_id, artifact)
-      .map_err(|error| CliExit::error(format!("{error:#}")))?;
+      .map_err(CliExit::error_chain)?;
     started.push_str(&line);
   }
   if runs_cold_read(args) {
@@ -525,7 +522,7 @@ fn run_probe(
 ) -> Result<ProbeResult, CliExit> {
   let checkout = host.repo_root.clone();
   let (system_prompt, questions) =
-    cold_read::load_texts(&checkout).map_err(|error| CliExit::error(format!("{error:#}")))?;
+    cold_read::load_texts(&checkout).map_err(CliExit::error_chain)?;
   let page_bytes = std::fs::read(artifact).map_err(|error| CliExit::error(error.to_string()))?;
   let page_sha256 = cold_read::page_sha256(&page_bytes);
   let page_text = String::from_utf8(page_bytes)
@@ -536,11 +533,11 @@ fn run_probe(
     &host.repo_root,
     &page_text,
   )
-  .map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let vocabulary = reader_vocabulary::probe_block(&host.repo_root, &host.cfg.ui)
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  .map_err(CliExit::error_chain)?;
+  let vocabulary =
+    reader_vocabulary::probe_block(&host.repo_root, &host.cfg.ui).map_err(CliExit::error_chain)?;
   let prompt = cold_read::probe_input(&page_text, &vocabulary, &rule, &questions, trigger)
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+    .map_err(CliExit::error_chain)?;
   let probe = runtime
     .block_on(cold_read::run_probe_within(
       host,
@@ -549,7 +546,7 @@ fn run_probe(
       &system_prompt,
       budget,
     ))
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+    .map_err(CliExit::error_chain)?;
   Ok(ProbeResult {
     attempts: probe.attempts,
     backend_id: probe.backend_id,

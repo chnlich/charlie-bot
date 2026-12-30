@@ -764,8 +764,7 @@ fn validate_requester_words(task_spec: &str, home: &Path) -> Result<(), CliExit>
   let mut logs: BTreeMap<&str, Option<Vec<Value>>> = BTreeMap::new();
   for quote in &quotes {
     if !logs.contains_key(quote.session_id) {
-      let events = session_chat_events(home, quote.session_id)
-        .map_err(|error| CliExit::error(format!("{error:#}")))?;
+      let events = session_chat_events(home, quote.session_id).map_err(CliExit::error_chain)?;
       logs.insert(quote.session_id, events);
     }
   }

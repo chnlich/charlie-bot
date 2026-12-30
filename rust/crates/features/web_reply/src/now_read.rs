@@ -83,12 +83,12 @@ pub fn read(
   let (system_prompt, questions) = cold_read::row(cold_read::NOW)
     .expect("the Now row is registered")
     .prompt_pair(&host.repo_root)
-    .map_err(anyhow_exit)?;
-  let rule = cold_read_shorthand::text_rule(host, now).map_err(anyhow_exit)?;
+    .map_err(CliExit::error_chain)?;
+  let rule = cold_read_shorthand::text_rule(host, now).map_err(CliExit::error_chain)?;
   let vocabulary =
-    reader_vocabulary::probe_block(&host.repo_root, &host.cfg.ui).map_err(anyhow_exit)?;
-  let probe_prompt =
-    cold_read::text_probe_input(now, &vocabulary, &rule, &questions).map_err(anyhow_exit)?;
+    reader_vocabulary::probe_block(&host.repo_root, &host.cfg.ui).map_err(CliExit::error_chain)?;
+  let probe_prompt = cold_read::text_probe_input(now, &vocabulary, &rule, &questions)
+    .map_err(CliExit::error_chain)?;
   read_probe(&probe_prompt, &system_prompt, run)
 }
 
@@ -108,7 +108,7 @@ pub(crate) fn read_probe(
   match probe.answer {
     Some(answer) => {
       let backend = probe.backend_id.expect("an answered probe names its backend");
-      let reading = judge(&answer).map_err(anyhow_exit)?;
+      let reading = judge(&answer).map_err(CliExit::error_chain)?;
       Ok(NowRead::Answered(NowAnswer { answer, backend, reading }))
     }
     None => Ok(NowRead::Unanswered { attempts: probe.attempts }),
@@ -143,10 +143,6 @@ pub(crate) fn one_line(quote: &str) -> String {
     .filter(|line| !line.is_empty())
     .collect::<Vec<_>>()
     .join(" ")
-}
-
-fn anyhow_exit(error: anyhow::Error) -> CliExit {
-  CliExit::error(format!("{error:#}"))
 }
 
 #[cfg(test)]

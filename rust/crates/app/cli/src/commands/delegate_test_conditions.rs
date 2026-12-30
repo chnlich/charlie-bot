@@ -72,8 +72,7 @@ fn source_failure(
   match source {
     Source::Own => Ok(None),
     Source::Requester { quote, session_id, kind } => {
-      let events = session_chat_events(home, session_id)
-        .map_err(|error| CliExit::error(format!("{error:#}")))?;
+      let events = session_chat_events(home, session_id).map_err(CliExit::error_chain)?;
       Ok(match events {
         None => Some(format!("session {session_id} has no chat log")),
         Some(events) if quote_in_events(&events, *kind, quote) => None,

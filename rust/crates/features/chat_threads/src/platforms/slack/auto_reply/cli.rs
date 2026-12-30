@@ -38,7 +38,7 @@ struct BackfillArgs {
 
 /// Runs one auto-reply verb on the composed host.
 pub fn auto_reply(args: &AutoReplyCommand, host: &LazyHost) -> Result<(), CliExit> {
-  let host = host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let host = host.get().map_err(CliExit::error_chain)?;
   let runtime = Builder::new_current_thread()
     .enable_all()
     .build()
@@ -54,7 +54,7 @@ pub fn auto_reply(args: &AutoReplyCommand, host: &LazyHost) -> Result<(), CliExi
           &backfill_args.to,
           &backfill_args.output,
         ))
-        .map_err(|error| CliExit::error(format!("{error:#}")))?;
+        .map_err(CliExit::error_chain)?;
       println!("{summary}");
       exit_of(&summary)
     }

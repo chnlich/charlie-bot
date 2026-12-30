@@ -49,17 +49,13 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
 }
 
 fn list(lazy_host: &LazyHost) -> Result<(), CliExit> {
-  let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let host = lazy_host.get().map_err(CliExit::error_chain)?;
   let roots = SweepRoots::from_config(&host.cfg);
   let deadline = Deadline::start(Arc::new(SystemClock), roots.disk_sweep.run_deadline_seconds);
   // `List` never calls the remover; the registry supplies it because the sweep's signature takes one.
-  let remove_worktree =
-    host.registry.worktree_remover().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let remove_worktree = host.registry.worktree_remover().map_err(CliExit::error_chain)?;
   let session_remove = host.registry.session_path_remover();
-  let runtime = Builder::new_current_thread()
-    .enable_all()
-    .build()
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let runtime = Builder::new_current_thread().enable_all().build().map_err(CliExit::error_chain)?;
   let report = runtime
     .block_on(run_sweep(
       roots,
@@ -69,7 +65,7 @@ fn list(lazy_host: &LazyHost) -> Result<(), CliExit> {
       remove_worktree,
       session_remove,
     ))
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+    .map_err(CliExit::error_chain)?;
   if let Some(reason) = &report.stopped {
     return Err(CliExit::error(format!("disk-sweep list stopped: {reason}")));
   }

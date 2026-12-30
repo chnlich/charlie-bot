@@ -44,15 +44,12 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   if !sessions_dir_exists(&sessions)? {
     return Ok(());
   }
-  let registry =
-    charliebot_wiring::hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let config = registry.load_config(&home).map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let registry = charliebot_wiring::hooks().map_err(CliExit::error_chain)?;
+  let config = registry.load_config(&home).map_err(CliExit::error_chain)?;
   let registry = Arc::new(registry);
   let store = Store::new(config, registry.metadata_slots(), registry.store_hooks())
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
-  for root in
-    closed_roots(&store, &sessions).map_err(|error| CliExit::error(format!("{error:#}")))?
-  {
+    .map_err(CliExit::error_chain)?;
+  for root in closed_roots(&store, &sessions).map_err(CliExit::error_chain)? {
     println!("{root}");
   }
   Ok(())

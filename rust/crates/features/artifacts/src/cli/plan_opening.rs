@@ -13,7 +13,7 @@ use crate::plan_paths;
 /// Refuses the registration of `file` when its first section leaves a term unexplained. The refusal prints one line per
 /// term and exits 3, and nothing registers. A file outside the session directory is refused before it is read.
 pub fn gate(lazy_host: &LazyHost, session_id: &str, file: &str) -> Result<(), CliExit> {
-  let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let host = lazy_host.get().map_err(CliExit::error_chain)?;
   let session_dir = host.cfg.sessions_dir().join(session_id);
   let (candidate, relative) =
     plan_paths::resolve_plan_file(&session_dir, &posix_path::normpath(file));
@@ -21,9 +21,9 @@ pub fn gate(lazy_host: &LazyHost, session_id: &str, file: &str) -> Result<(), Cl
     return Err(CliExit::error(format!("file {file} resolves outside the session directory")));
   }
   let page = files::read_text_mode(&candidate)?;
-  let section = cold_read_opening::first_section(&page).map_err(anyhow_exit)?;
+  let section = cold_read_opening::first_section(&page).map_err(CliExit::error_chain)?;
   let verdict =
-    cold_read_opening::check_opening(host, section, &session_dir).map_err(anyhow_exit)?;
+    cold_read_opening::check_opening(host, section, &session_dir).map_err(CliExit::error_chain)?;
   let lines = cold_read_opening::refusal_lines(file, &verdict);
   if lines.is_empty() {
     return Ok(());
@@ -33,8 +33,4 @@ pub fn gate(lazy_host: &LazyHost, session_id: &str, file: &str) -> Result<(), Cl
   }
   println!("Nothing was registered.");
   std::process::exit(HELD_EXIT_CODE);
-}
-
-fn anyhow_exit(error: anyhow::Error) -> CliExit {
-  CliExit::error(format!("{error:#}"))
 }

@@ -41,7 +41,7 @@ struct TrashEntry {
 /// a usage error exits 2.
 pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
   let cli: GcTrashCli = cli_args::parse("charliebot gc-trash", args);
-  let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let host = lazy_host.get().map_err(CliExit::error_chain)?;
   let worktree_dir = paths::expanduser(&host.cfg.paths.worktree_dir);
   run(&PathBuf::from(worktree_dir).join(TRASH_DIR_NAME), cli.yes)
 }

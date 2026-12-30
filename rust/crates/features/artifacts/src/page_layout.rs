@@ -102,8 +102,8 @@ impl<'a> PageLoad<'a> {
 /// the failure names are there to read.
 pub(crate) fn refuse_broken_page(page: &Path, chrome_bin: &str) -> Result<(), CliExit> {
   // The slot closes its browser when it drops.
-  let outcomes = assertions(&RendererSlot::new(), chrome_bin, page)
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let outcomes =
+    assertions(&RendererSlot::new(), chrome_bin, page).map_err(CliExit::error_chain)?;
   let failures = outcomes
     .iter()
     .filter(|outcome| !outcome.passed)

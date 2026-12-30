@@ -99,8 +99,9 @@ where
       continue;
     }
     let page = files::read_text_mode(&path)?;
-    let section = cold_read_opening::page_opening(&page, &file_name).map_err(anyhow_exit)?;
-    let (verdict, backend, replies) = check(section, session_dir).map_err(anyhow_exit)?;
+    let section =
+      cold_read_opening::page_opening(&page, &file_name).map_err(CliExit::error_chain)?;
+    let (verdict, backend, replies) = check(section, session_dir).map_err(CliExit::error_chain)?;
     let label = path.display().to_string();
     let held = held_of(held_reads, link);
     if held >= HOLD_LIMIT {
@@ -144,10 +145,6 @@ fn record_opening(
   };
   client::post_typed::<_, Value>(COLD_READ_CHECK_PATH, &check, None, &[])?;
   Ok(())
-}
-
-fn anyhow_exit(error: anyhow::Error) -> CliExit {
-  CliExit::error(format!("{error:#}"))
 }
 
 #[cfg(test)]

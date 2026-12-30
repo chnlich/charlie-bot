@@ -59,7 +59,7 @@ struct PublishArgs {
 /// The `charliebot publish` entry point: parse the arguments and print the resulting reader URL.
 pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
   let args = parse_args(args)?;
-  let host = host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let host = host.get().map_err(CliExit::error_chain)?;
   let url = publish_parsed(&args, host)?;
   println!("{url}");
   Ok(())
@@ -118,18 +118,16 @@ fn check_artifact(
   let page = std::fs::canonicalize(artifact)
     .map_err(|error| CliExit::error(format!("{}: {error}", artifact.display())))?;
   credentials::check(&host.cfg.charliebot_home, artifact, &page)?;
-  let taste = host.registry.taste_hooks().map_err(|error| CliExit::error(format!("{error:#}")))?;
-  let gloss = taste
-    .check_shorthand_page(&page, &host.cfg.charliebot_home)
-    .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let taste = host.registry.taste_hooks().map_err(CliExit::error_chain)?;
+  let gloss =
+    taste.check_shorthand_page(&page, &host.cfg.charliebot_home).map_err(CliExit::error_chain)?;
   if let Some(reason) = gloss {
     return Err(CliExit::error(reason));
   }
-  let gate =
-    host.registry.page_gate_runner().map_err(|error| CliExit::error(format!("{error:#}")))?;
+  let gate = host.registry.page_gate_runner().map_err(CliExit::error_chain)?;
   let broken =
     page_gate::refusal(gate, &host.cfg.headless_chrome_bin, false, std::slice::from_ref(&page))
-      .map_err(|error| CliExit::error(format!("{error:#}")))?;
+      .map_err(CliExit::error_chain)?;
   if let Some(reason) = broken {
     return Err(CliExit::error(reason));
   }
@@ -142,7 +140,7 @@ fn check_artifact(
     }
     _ => taste.check_unread_page(None, home, session_id, &page),
   }
-  .map_err(|error| CliExit::error(format!("{error:#}")))?;
+  .map_err(CliExit::error_chain)?;
   match refusal {
     Some(reason) => Err(CliExit::error(reason)),
     None => Ok(()),

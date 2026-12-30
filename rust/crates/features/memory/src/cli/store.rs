@@ -60,12 +60,11 @@ fn load_topics_for_lint(path: &Path) -> Result<Result<BTreeMap<String, Topic>, S
 }
 
 pub(super) fn entry_files(root: &Path) -> Result<Vec<PathBuf>, CliExit> {
-  crate::memory::iter_entry_files(root).map_err(|error| CliExit::error(format!("{error:#}")))
+  crate::memory::iter_entry_files(root).map_err(CliExit::error_chain)
 }
 
 pub(super) fn sorted_markdown_files(directory: &Path) -> Result<Vec<PathBuf>, CliExit> {
-  crate::memory::sorted_markdown_files(directory)
-    .map_err(|error| CliExit::error(format!("{error:#}")))
+  crate::memory::sorted_markdown_files(directory).map_err(CliExit::error_chain)
 }
 
 fn entry_warnings(root: &Path, files: &[PathBuf]) -> Result<Vec<String>, CliExit> {
@@ -118,7 +117,7 @@ pub(super) fn display_width(line: &str) -> usize {
 }
 
 pub(super) fn read_text(path: &Path) -> Result<String, CliExit> {
-  crate::memory::read_text(path).map_err(|error| CliExit::error(format!("{error:#}")))
+  crate::memory::read_text(path).map_err(CliExit::error_chain)
 }
 
 #[cfg(test)]

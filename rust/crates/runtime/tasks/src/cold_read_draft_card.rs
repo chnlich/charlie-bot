@@ -121,7 +121,7 @@ pub fn register_draft(
     read_needed,
     || match lazy_host
       .get()
-      .map_err(anyhow_exit)
+      .map_err(CliExit::error_chain)
       .and_then(|host| read_draft(host, &body, recipients, request))
     {
       Ok(reading) => {
@@ -241,15 +241,15 @@ fn read_draft(
   let parse = |answer: &str| cold_read_draft::draft_findings(answer, asked, request.is_some());
   let (system_prompt, questions) =
     cold_read_draft::draft_prompt_pair(&checkout, body, &recipients, request)
-      .map_err(anyhow_exit)?;
+      .map_err(CliExit::error_chain)?;
   let piped = if body.trim().is_empty() { NO_TEXT } else { body };
-  let probe_prompt = text_probe_prompt(host, piped, &questions).map_err(anyhow_exit)?;
+  let probe_prompt = text_probe_prompt(host, piped, &questions).map_err(CliExit::error_chain)?;
   let probe = read_probe(host, CallClass::ColdRead, &probe_prompt, &system_prompt, parse)
-    .map_err(anyhow_exit)?;
+    .map_err(CliExit::error_chain)?;
   let (Some(backend), Some(answer)) = (probe.backend_id, probe.answer) else {
     return Err(CliExit::error(no_backend_message(&probe.attempts)));
   };
-  let DraftAnswer { findings, request } = parse(&answer).map_err(anyhow_exit)?;
+  let DraftAnswer { findings, request } = parse(&answer).map_err(CliExit::error_chain)?;
   Ok(DraftReading { backend, answer, findings, request })
 }
 
@@ -273,10 +273,6 @@ fn no_backend_message(attempts: &[(String, String)]) -> String {
   format!("no light backend answered the draft's cold read; attempts: [{}]", tried.join("; "))
 }
 
-fn anyhow_exit(error: anyhow::Error) -> CliExit {
-  CliExit::error(format!("{error:#}"))
-}
-
 #[cfg(test)]
 mod tests {
   use std::cell::Cell;
@@ -285,7 +281,7 @@ mod tests {
 
   fn reading(answer: &str) -> Result<DraftReading, CliExit> {
     let findings =
-      cold_read_draft::draft_findings(answer, false, false).map_err(anyhow_exit)?.findings;
+      cold_read_draft::draft_findings(answer, false, false).map_err(CliExit::error_chain)?.findings;
     Ok(DraftReading {
       backend: "probe".to_string(),
       answer: answer.to_string(),

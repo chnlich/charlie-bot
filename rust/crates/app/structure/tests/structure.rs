@@ -3103,6 +3103,16 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
 /// rules could match.
 const PHRASE_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "stopped from outside CharlieBot by SIGTERM",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::run_records::OutsideStop::cause`.",
+  },
+  OwnerRow {
+    name: "cut by a host reboot",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::run_records::OutsideStop::cause`.",
+  },
+  OwnerRow {
     name: "Session ID (optional; taken from the CHARLIEBOT_SESSION_ID the server writes into the master environment)",
     owner: "infra/cli-common",
     hint: "Use `charliebot_cli_common::resolve::SESSION_HELP`.",

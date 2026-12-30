@@ -1,8 +1,9 @@
 //! How a run record names an end that came from outside CharlieBot: a SIGTERM or the host's reboot.
 
+use charliebot_core::proc_identity;
 use time::OffsetDateTime;
 
-use super::RunRecord;
+use super::{RunRecord, SIGTERM_EXIT_CODES};
 
 /// The opening of the error text a drained run records when its process ended while no server
 /// watched it and it left no result, no failure message and no exit status of its own. A reader
@@ -18,6 +19,16 @@ pub enum OutsideStop {
   Reboot,
 }
 
+impl OutsideStop {
+  /// The participle phrase by which a report names this stop.
+  pub fn cause(self) -> &'static str {
+    match self {
+      OutsideStop::Sigterm => "stopped from outside CharlieBot by SIGTERM",
+      OutsideStop::Reboot => "cut by a host reboot",
+    }
+  }
+}
+
 /// Whether a run's recorded error is the unwatched-end text: its process ended while no server
 /// watched it, and the run left no result, no failure message and no exit status of its own.
 pub fn unwatched_end(run: &RunRecord) -> bool {
@@ -29,6 +40,25 @@ pub fn unwatched_end(run: &RunRecord) -> bool {
 /// current boot could have ended it. A run without a launch time is not a reboot's.
 pub fn ended_by_host_reboot(run: &RunRecord, host_boot_time: OffsetDateTime) -> bool {
   unwatched_end(run) && run.started_at.is_some_and(|started| started.into_inner() <= host_boot_time)
+}
+
+/// Whether a run's recorded end is an unwatched end on a run launched at or before the current boot
+/// (`ended_by_host_reboot`), so the reboot that cut it may be an earlier one. The boot time is read
+/// only for an unwatched end, and a boot time that cannot be read answers false.
+pub fn recorded_reboot_cut(run: &RunRecord) -> bool {
+  unwatched_end(run)
+    && proc_identity::read_host_boot_time().is_ok_and(|boot| ended_by_host_reboot(run, boot))
+}
+
+/// The outside end a finished run's record names: a SIGTERM exit code, or a reboot cut
+/// (`recorded_reboot_cut`). `None` for every other record. A requested stop can leave a SIGTERM
+/// exit code too, so `Sigterm` alone proves no outside stop: a caller that needs proof checks
+/// separately.
+pub fn recorded_outside_stop(run: &RunRecord) -> Option<OutsideStop> {
+  if run.exit_code.is_some_and(|code| SIGTERM_EXIT_CODES.contains(&code)) {
+    return Some(OutsideStop::Sigterm);
+  }
+  recorded_reboot_cut(run).then_some(OutsideStop::Reboot)
 }
 
 #[cfg(test)]

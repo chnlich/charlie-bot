@@ -3022,9 +3022,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   },
 ];
 
-/// The phrases that one crate owns: the response detail sentences that a route answers with, the log event names a
-/// request path writes, the hook commands that a launch registers, and the help text that several commands print. A site reads the owner's const, so a reworded phrase reaches every site at once.
-/// Each row matches its phrase whole: a phrase splits on no separator that the name rules could match.
+/// The phrases that one crate owns: the response detail sentences that a route answers with, the log
+/// event names a request path writes, the hook commands that a launch registers, and the help text
+/// that several commands print. A site reads the owner's const, so a reworded phrase reaches every
+/// site at once. Each row matches its phrase whole: a phrase splits on no separator that the name
+/// rules could match.
 const PHRASE_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
     name: "Session ID (optional; taken from the CHARLIEBOT_SESSION_ID the server writes into the master environment)",

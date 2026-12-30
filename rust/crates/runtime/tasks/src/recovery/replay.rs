@@ -32,6 +32,7 @@ use crate::conditions_check;
 use crate::dispatch::{self};
 use crate::execution::{
   ResumeWait, ReviewSpawnOutcome, TaskExecutionAdapter, WorkerResume, is_out_of_space_error,
+  replayed_reboot_cut,
 };
 use crate::later_run::{EndSource, replay_skips};
 use crate::master_queue::SessionCallbacks;
@@ -243,6 +244,14 @@ pub async fn replay_followups(
       |id| task_facts.terminal_run_outcome(id),
       |id| run_facts.stop_requested(id, None),
     )? {
+      continue;
+    }
+    // A continuation that a reboot cut reports through the chain of its live end, for every run kind.
+    if let Some(stop) = replayed_reboot_cut(store, session_id, run)? {
+      counters.followups += 1;
+      adapter
+        .after_worker_run(&meta, run, outcome.as_str(), Some(stop), EndSource::Recovered)
+        .await?;
       continue;
     }
     let task_type = meta.task.as_ref().and_then(|task| task.task_type);

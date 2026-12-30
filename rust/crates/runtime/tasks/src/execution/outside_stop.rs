@@ -94,6 +94,23 @@ pub(crate) fn recorded_outside_stop(run: &RunRecord) -> Option<OutsideStop> {
   run_records::ended_by_host_reboot(run, boot).then_some(OutsideStop::Reboot)
 }
 
+/// The reboot cut that a finished continuation's record proves, for a replay that reports its end: the
+/// report then names the reboot, as the drain's end does. A record's SIGTERM exit code proves no
+/// outside stop, and a run with a stop request keeps its plain report.
+pub(crate) fn replayed_reboot_cut(
+  store: &Store,
+  session_id: &str,
+  run: &RunRecord,
+) -> StoreResult<Option<OutsideStop>> {
+  if !is_continuation(session_id, run)
+    || recorded_outside_stop(run) != Some(OutsideStop::Reboot)
+    || store.run_stop_requested(session_id, &run.id)?
+  {
+    return Ok(None);
+  }
+  Ok(Some(OutsideStop::Reboot))
+}
+
 /// The note a continuation's prompt starts with: the cause the stopped run's record names. A
 /// record that names no outside end gets the SIGTERM note.
 pub(crate) fn continuation_note(
@@ -311,6 +328,11 @@ impl TaskExecutionAdapter {
 
 #[cfg(feature = "test-hooks")]
 impl TaskExecutionAdapter {
+  /// Whether an end of the run is open in this process.
+  pub fn run_end_open_for_test(&self, session_id: &str, run_id: &str) -> bool {
+    self.run_end_open(session_id, run_id)
+  }
+
   /// Arms the gate of one run's end at `point`. The end waits at the gate until the test notifies
   /// `released`.
   pub fn hold_run_end_for_test(&self, run_id: &str, point: RunEndPoint) -> Arc<RunEndGate> {

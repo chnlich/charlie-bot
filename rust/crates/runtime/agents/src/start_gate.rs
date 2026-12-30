@@ -6,6 +6,7 @@
 use std::fmt::{self, Display, Formatter};
 
 use charliebot_services::StartupStop;
+use tokio::sync::OwnedRwLockReadGuard;
 
 use crate::runner::RunRequest;
 
@@ -25,7 +26,7 @@ impl Display for StartRefusedByStop {
 impl std::error::Error for StartRefusedByStop {}
 
 impl RunRequest {
-  pub(crate) async fn enter_spawn(&self) -> Option<tokio::sync::OwnedRwLockReadGuard<()>> {
+  pub(crate) async fn enter_spawn(&self) -> Option<OwnedRwLockReadGuard<()>> {
     match self.spawn_lock.clone() {
       Some(lock) => Some(lock.read_owned().await),
       None => None,

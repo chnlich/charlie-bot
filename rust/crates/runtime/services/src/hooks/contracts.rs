@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use time::OffsetDateTime;
 use tokio::io::AsyncWrite;
+use tokio::sync::RwLock;
 use tokio::sync::watch::Receiver;
 
 /// A hook refused: a second entry for a single-entry hook, a duplicate name, or a backend type that a type already
@@ -711,7 +712,7 @@ pub trait SideFork: Send + Sync {
 /// Folds one process's events and exit into the decision to start a next process.
 pub trait LaunchWatch: Send {
   /// Starts share this lock through spawn. A backend can take it exclusively to update login state.
-  fn spawn_lock(&self) -> Option<Arc<tokio::sync::RwLock<()>>> {
+  fn spawn_lock(&self) -> Option<Arc<RwLock<()>>> {
     None
   }
   /// The record of one event. `true` stops the process now, at a safe relay point.

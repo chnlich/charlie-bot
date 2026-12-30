@@ -37,6 +37,7 @@ use serde_json::{Map, Value, json};
 use crate::api;
 use crate::listing::{self, CompactListingMemo, ListingForm, SessionsListMemos};
 use crate::route_support::{Query, blocking_store, store_error};
+use crate::search::SearchRun;
 use crate::shell_config;
 use crate::sidebar::SidebarFields;
 use crate::slow_request::blocking_store_logged;
@@ -1082,7 +1083,7 @@ async fn session_search(
   // stamped with a generation no later request serves.
   let generation = sidebar_state::derived_generation();
   // The server drops this future when the caller's connection ends, which stops the search's reads.
-  let run = search::SearchRun::sidebar();
+  let run = SearchRun::sidebar();
   let _caller = run.caller_guard();
   // A repeat query whose listing memo and file check still hold answers on this thread. The corpus and the body
   // are in memory, and the checks that answer it read no file. A fresh query, or one whose check has lapsed, takes

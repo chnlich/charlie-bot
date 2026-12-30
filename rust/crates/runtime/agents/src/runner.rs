@@ -27,6 +27,7 @@ use serde_json::{Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::unix::pipe::Receiver;
 use tokio::process::Command;
+use tokio::sync::RwLock;
 use tokio::sync::watch::{self, Sender};
 use tokio::task::JoinHandle;
 
@@ -76,7 +77,7 @@ pub struct RunRequest {
   pub cgroup_config: SessionCgroupConfig,
   pub on_spawn: Option<OnSpawnFn>,
   /// Shared from the final start check through the opening of the child gate.
-  pub spawn_lock: Option<Arc<tokio::sync::RwLock<()>>>,
+  pub spawn_lock: Option<Arc<RwLock<()>>>,
   /// Executable that implements the capture supervisor entry point. None uses the running server executable.
   pub final_stdout_supervisor: Option<PathBuf>,
   child_waits_for_spawn_callback: bool,

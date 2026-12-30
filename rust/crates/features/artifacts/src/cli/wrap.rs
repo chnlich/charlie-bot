@@ -450,6 +450,34 @@ mod tests {
   }
 
   #[test]
+  fn test_wrap_waiting_list_stays_in_the_column_and_reads_the_numbered_question() {
+    let home = tempfile::tempdir().unwrap();
+    let wrap = |body: &str| {
+      let source = fragment(home.path(), body);
+      let output = home.path().join("page.html");
+      wrap_fragment(
+        Genre::Waiting,
+        &source,
+        &output,
+        false,
+        &vendor(home.path()),
+        &repo_checkout(),
+        &[],
+      )
+      .unwrap();
+      fs::read_to_string(output).unwrap()
+    };
+    let fork = "<div class=\"fork\"><p class=\"q\">Background.</p>\
+       <p class=\"q\"><span class=\"fn\">1</span> Which?</p><p class=\"rec\">Keep.</p></div>";
+
+    assert!(!wrap(&format!("<main>{fork}</main>")).contains("<nav"));
+    assert!(
+      wrap(&format!("<h1>One left</h1>{fork}"))
+        .contains("<span class=\"an\">1</span><b>Which?</b>")
+    );
+  }
+
+  #[test]
   fn test_wrap_gives_a_wide_figure_a_scroll_box_in_every_genre() {
     let home = tempfile::tempdir().unwrap();
     let source = fragment(home.path(), "<p><svg viewBox=\"0 0 900 90\"><text>a</text></svg></p>");

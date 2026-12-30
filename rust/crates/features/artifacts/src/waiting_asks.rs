@@ -9,8 +9,9 @@ use charliebot_html::{EscapeContext, EventKind, escape, parse_with};
 
 use crate::artifact_check::open_forks;
 
-/// The fragment with the block after its first `h1`, or before everything when it has no `h1`. A fragment without an
-/// open fork comes back unchanged. Each fork already carries its id (`fork_ids::with_fork_ids`).
+/// The fragment with the block after its first `h1`. A fragment without an open fork or without `</h1>` comes back
+/// unchanged: only the heading marks a place inside the page column. Each fork already carries its id
+/// (`fork_ids::with_fork_ids`).
 pub(crate) fn with_waiting_asks(fragment: &str) -> Result<String, String> {
   let nodes = parse_dom(fragment).map_err(|error| format!("{error:#}"))?;
   let lines: String =
@@ -26,7 +27,9 @@ pub(crate) fn with_waiting_asks(fragment: &str) -> Result<String, String> {
     }
   })
   .map_err(|error| format!("{}: {}", error.exception, error.message))?;
-  let at = after_heading.unwrap_or(0);
+  let Some(at) = after_heading else {
+    return Ok(fragment.to_owned());
+  };
   Ok(format!("{}\n<nav class=\"asks\">\n{lines}</nav>{}", &fragment[..at], &fragment[at..]))
 }
 
@@ -34,11 +37,15 @@ pub(crate) fn with_waiting_asks(fragment: &str) -> Result<String, String> {
 fn ask_line(nodes: &[Element], fork: usize) -> String {
   let id = nodes[fork].attrs.get("id").and_then(Option::as_deref).unwrap_or_default();
   let text = |element: usize| str_methods::collapse_whitespace(&unlabelled_text(nodes, element));
-  let question = find(nodes, fork, "p", &["q"]).first().copied();
-  let number = question
-    .and_then(|question| find(nodes, question, "span", &["fn"]).first().copied())
-    .map(text)
-    .unwrap_or_default();
+  // The question is the `p.q` that carries the fork's number, which need not be the first `p.q`.
+  let questions = find(nodes, fork, "p", &["q"]);
+  let numbered = questions
+    .iter()
+    .find_map(|&q| find(nodes, q, "span", &["fn"]).first().map(|&number| (q, text(number))));
+  let (question, number) = match numbered {
+    Some((question, number)) => (Some(question), number),
+    None => (questions.first().copied(), String::new()),
+  };
   let asked = question.map(text).unwrap_or_default();
   let asked = str_methods::strip(asked.strip_prefix(&number).unwrap_or(&asked)).to_owned();
   let recommended =

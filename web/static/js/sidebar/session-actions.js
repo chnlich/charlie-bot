@@ -194,7 +194,7 @@ async function sendArchive(id) {
     await removeSessionRowInline(id);
   } catch (err) {
     console.error('Archive failed:', err);
-    showToast(err.message, true);
+    showToast(err.message, true, {aboveComposer: true});
   }
 }
 
@@ -223,7 +223,7 @@ async function unarchiveSession(id) {
     switchSidebarFilter(currentFilter);
   } catch (err) {
     console.error('Unarchive failed:', err);
-    showToast(err.message, true);
+    showToast(err.message, true, {aboveComposer: true});
   }
 }
 
@@ -341,7 +341,7 @@ function confirmDeletePermanently(sessionId) {
         await deleteSessionPermanently(sessionId);
       } catch (err) {
         console.error('Permanent delete failed:', err);
-        showToast(err.message, true);
+        showToast(err.message, true, {aboveComposer: true});
       }
     },
   });

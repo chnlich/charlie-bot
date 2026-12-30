@@ -109,7 +109,7 @@ async fn accept_app_mention(
     "mention_ts": mention_ts,
     (SENDER_USER_ID): user,
   });
-  let app = bot_marker(event);
+  let app = bot_marker(event, &slack_config.allowed_user_ids);
   if let Some(app) = &app {
     block[BOT_ID] = json!(app);
   }

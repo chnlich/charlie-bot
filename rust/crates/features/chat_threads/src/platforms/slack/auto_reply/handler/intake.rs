@@ -47,7 +47,7 @@ pub async fn decide_trigger(
   // below ask who the author is.
   if run.now.secs_since(trigger_ts) < WAIT_SECS
     || run.age_now(trigger_ts)? > IGNORE_AFTER_SECS
-    || message::is_bot(trigger)
+    || message::is_bot(trigger, &[run.pipeline.operator_id()])
   {
     return Ok(None);
   }
@@ -68,12 +68,19 @@ pub async fn decide_trigger(
   }
   let reference = message::search_reference(channel, trigger)?;
   let direct = trigger.get("channel").is_some_and(message::is_direct);
-  let burst =
-    match burst_read::read_settled(run.pipeline.slack(), &reference, run.now, direct).await {
-      Ok(Some(burst)) => burst,
-      Ok(None) => return Ok(None),
-      Err(error) => return unread::row(run, trigger, channel, trigger_ts, error).await,
-    };
+  let burst = match burst_read::read_settled(
+    run.pipeline.slack(),
+    &reference,
+    run.now,
+    direct,
+    run.pipeline.operator_id(),
+  )
+  .await
+  {
+    Ok(Some(burst)) => burst,
+    Ok(None) => return Ok(None),
+    Err(error) => return unread::row(run, trigger, channel, trigger_ts, error).await,
+  };
   run.mark_handled(&burst.channel, burst.messages.keys().copied());
   let age = run.now.secs_since(burst.last.ts);
   if !(WAIT_SECS..=IGNORE_AFTER_SECS).contains(&age) {
@@ -198,11 +205,12 @@ async fn decide_and_write(
   }
   // The operator may have answered while the decision ran; such a burst gets neither a draft nor a record. An emoji
   // shows only in a new read of the burst. A burst whose message is gone by now gets neither too.
-  let fresh = match burst_read::read(slack, &burst.last, run.now, direct).await {
-    Ok(Some(fresh)) => fresh,
-    Err(error) if !error.is::<MessageGone>() => return Err(error),
-    _ => return Ok(None),
-  };
+  let fresh =
+    match burst_read::read(slack, &burst.last, run.now, direct, run.pipeline.operator_id()).await {
+      Ok(Some(fresh)) => fresh,
+      Err(error) if !error.is::<MessageGone>() => return Err(error),
+      _ => return Ok(None),
+    };
   if answered(run, burst, &fresh, direct).await? || covered_since(run, before, burst)? {
     return Ok(None);
   }

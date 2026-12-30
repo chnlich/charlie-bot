@@ -30,6 +30,7 @@ use serde_json::{Value, json};
 
 use crate::platforms::slack::colleague::notify_handler_failure;
 use crate::platforms::slack::dm_label;
+use crate::platforms::slack::listener_platform::operator_ids;
 use crate::platforms::slack::metadata::STORED_THREAD_TS;
 use crate::platforms::slack::slack_client::{
   CHANNEL, SlackClient, TEXT, THREAD_TS, USER, bot_marker, bot_name,
@@ -48,7 +49,8 @@ pub(crate) fn is_new_message(event: &Value) -> bool {
 }
 
 /// The message as the listener sees it: its id is its ts.
-fn thread_message(event: &Value) -> Result<ThreadMessage, ThreadReplyError> {
+fn thread_message(event: &Value, handles: &Handles) -> Result<ThreadMessage, ThreadReplyError> {
+  let operators = operator_ids(&handles.features).map_err(ThreadReplyError::failure)?;
   Ok(ThreadMessage {
     author_name: bot_name(event),
     id: required_text(event, "ts")?.to_string(),
@@ -56,7 +58,7 @@ fn thread_message(event: &Value) -> Result<ThreadMessage, ThreadReplyError> {
     text: event.get(TEXT).and_then(Value::as_str).unwrap_or_default().to_string(),
     created_at: None,
     metadata: event.get("metadata").cloned(),
-    bot_id: bot_marker(event),
+    bot_id: bot_marker(event, &operators),
   })
 }
 
@@ -118,7 +120,7 @@ async fn accept_message(
     None => required_team_id(team_id)?,
   };
   let origin = message_origin(event, team_id)?;
-  let message = thread_message(event)?;
+  let message = thread_message(event, handles)?;
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(features), Arc::clone(&client)));
   let Some(target) = arrival::resolve(features, &SLACK, &origin)? else {
@@ -233,7 +235,7 @@ pub(crate) async fn handle_mention(
 ) -> Result<Option<String>, ThreadReplyError> {
   let features = &handles.features;
   let origin = message_origin(event, team_id)?;
-  let message = thread_message(event)?;
+  let message = thread_message(event, handles)?;
   let adapter: Arc<dyn ThreadAdapter> =
     Arc::new(SlackThreadAdapter::with_client(Arc::clone(features), Arc::clone(&client)));
   let Some(target) = own_thread::resolve_mention(&adapter, features, &origin, &message).await?
@@ -345,9 +347,15 @@ async fn catch_up_channel(
       && is_new_message(post)
     {
       let origin = json!({"team_id": team_id, "channel_id": channel_id, (STORED_THREAD_TS): ts});
-      if backfill::accept_arrival(adapter, handles, &origin, &thread_message(post)?, mention_id)
-        .await?
-        .is_some()
+      if backfill::accept_arrival(
+        adapter,
+        handles,
+        &origin,
+        &thread_message(post, handles)?,
+        mention_id,
+      )
+      .await?
+      .is_some()
       {
         landed += 1;
       }

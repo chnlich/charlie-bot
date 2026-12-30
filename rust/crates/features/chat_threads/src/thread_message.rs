@@ -91,7 +91,7 @@ pub struct ThreadMessage {
   pub text: String,
   pub created_at: Option<String>,
   pub metadata: Option<Value>,
-  /// The bot's id, or, where an app posted in a person's account, the app's id. None for a message a person typed.
+  /// The bot's id or a platform marker for a bot post without an id.
   pub bot_id: Option<String>,
   /// The display name the platform's own message carries for its author, or None where the message carries none. A
   /// platform without one names the author by its lookup (`ThreadAdapter::sender_label`).

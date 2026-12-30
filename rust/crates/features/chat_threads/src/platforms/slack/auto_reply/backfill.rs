@@ -147,8 +147,14 @@ async fn decide_trigger(
   let reference = message::search_reference(channel, trigger)?;
   let direct = trigger.get("channel").is_some_and(message::is_direct);
   let trace_as_of = reference.ts.plus_secs(TRACE_WINDOW_SECS);
-  let Some(found) =
-    burst_read::read_settled(pipeline.slack(), &reference, trace_as_of, direct).await?
+  let Some(found) = burst_read::read_settled(
+    pipeline.slack(),
+    &reference,
+    trace_as_of,
+    direct,
+    pipeline.operator_id(),
+  )
+  .await?
   else {
     summary.bot_posts += 1;
     return Ok(None);

@@ -303,6 +303,17 @@ fn colleague_mention() -> Value {
 
 #[tokio::test]
 async fn other_mention_in_a_thread_with_the_operator_starts_a_summon_that_records_its_sender() {
+  // Typed, then posted by an app in the colleague's account (the field names Slack sends on such a post).
+  let mut posted_by_app = colleague_mention();
+  posted_by_app["app_id"] = json!("A_TEST");
+  posted_by_app["mcp_app"] = json!({});
+  posted_by_app["app_attribution"] = json!({"type": "mcp", "name": "TestApp"});
+  for mention in [colleague_mention(), posted_by_app] {
+    assert_colleague_mention_summons(mention).await;
+  }
+}
+
+async fn assert_colleague_mention_summons(mention: Value) {
   let home = Home::new();
   let api = FakeApi::start(&[]).await;
   api.set_member_pages(&[&["U_ALLOWED"]]);
@@ -310,9 +321,7 @@ async fn other_mention_in_a_thread_with_the_operator_starts_a_summon_that_record
   let expected_id = summon_session_id("T_TEST", "C_TEST", TS);
 
   let accepted =
-    handle_app_mention(&colleague_mention(), Some(TEAM), &home.handles, Arc::clone(&api.client))
-      .await
-      .unwrap();
+    handle_app_mention(&mention, Some(TEAM), &home.handles, Arc::clone(&api.client)).await.unwrap();
 
   assert_eq!(accepted.as_deref(), Some(expected_id.as_str()));
   wait_until(|| home.launches().len() == 1).await;
@@ -503,6 +512,8 @@ async fn read_thread_over_the_real_client_returns_every_message_with_its_author(
     json!({"type": "message", "user": "U_OTHER", "ts": "1700000000.000400", "text": "lurker"}),
     json!({"type": "message", "user": "U_ALLOWED", "ts": "1700000000.000500", "text": "sent by an app",
       "app_id": "A_TEST", "app_attribution": {"type": "mcp"}}),
+    json!({"type": "message", "user": "U_OTHER", "ts": "1700000000.000600", "text": "also by an app",
+      "app_id": "A_TEST", "app_attribution": {"type": "mcp"}}),
   ]);
   let adapter =
     SlackThreadAdapter::with_client(Arc::clone(&home.features), Arc::clone(&api.client));
@@ -548,6 +559,15 @@ async fn read_thread_over_the_real_client_returns_every_message_with_its_author(
         created_at: None,
         metadata: None,
         bot_id: Some("A_TEST".to_string()),
+      },
+      ThreadMessage {
+        author_name: None,
+        id: "1700000000.000600".to_string(),
+        user: Some("U_OTHER".to_string()),
+        text: "also by an app".to_string(),
+        created_at: None,
+        metadata: None,
+        bot_id: None,
       },
     ]
   );

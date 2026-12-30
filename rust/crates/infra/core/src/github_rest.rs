@@ -31,7 +31,8 @@ pub const API_VERSION: &str = "2022-11-28";
 /// sends none. A call through the `gh` CLI carries `gh`'s own.
 pub const USER_AGENT: &str = "charliebot";
 
-/// The request path of a repository's pull requests, which a call lists or creates. `repo` is `owner/name`.
+/// The request path of a repository's pull requests, which a call lists or creates. `repo` is
+/// `owner/name`.
 pub fn pulls_path(repo: &str) -> String {
   format!("repos/{repo}/pulls")
 }

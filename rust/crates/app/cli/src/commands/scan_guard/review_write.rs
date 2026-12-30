@@ -76,7 +76,7 @@ impl Boundary {
       .unwrap_or_default();
     let outputs = entries
       .iter()
-      .filter(|entry| !entry.starts_with("ref:"))
+      .filter(|entry| expected_outputs::git_reference(entry).is_none())
       .map(|entry| normalize(entry))
       .collect();
     Ok(Self {

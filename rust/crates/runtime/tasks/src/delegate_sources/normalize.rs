@@ -1,6 +1,7 @@
 use super::local_copy::{
   SourceCheckError, git, git_objects, git_remote, local_source, output_text,
 };
+use crate::expected_outputs;
 use crate::fetch_retry::{FETCH_RETRY_PAUSE, retry_contended_fetch};
 use crate::task_spec_headings::{SOURCE_FILES, is_heading};
 use charliebot_core::git::{
@@ -332,7 +333,10 @@ pub(super) fn rewrite(
       text.push_str(raw);
       continue;
     };
-    if !(sources || outputs) || entry == "(none)" || outputs && entry.starts_with("ref:") {
+    if !(sources || outputs)
+      || entry == "(none)"
+      || outputs && expected_outputs::git_reference(entry).is_some()
+    {
       text.push_str(raw);
       continue;
     }

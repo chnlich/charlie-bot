@@ -27,6 +27,14 @@ pub const ACCEPTED_FORMS: &str = concat!(
   "ref:refs/heads/<branch> on origin, no space; or only - (none)"
 );
 
+/// What opens an entry that names a git reference and no path.
+const REF_ENTRY_PREFIX: &str = "ref:";
+
+/// The git reference that `entry` names, or `None` for an entry of another form.
+pub fn git_reference(entry: &str) -> Option<&str> {
+  entry.strip_prefix(REF_ENTRY_PREFIX)
+}
+
 /// The turn-end check that hands a worker's missing outputs back in its own turn. The turn-end hook list names it.
 pub const TURN_END_CHECK: &str = "expected-outputs";
 
@@ -102,7 +110,7 @@ fn parse_item(item: &str) -> anyhow::Result<String> {
   if item == "(none)" {
     return Ok(item.to_string());
   }
-  if let Some(reference) = item.strip_prefix("ref:") {
+  if let Some(reference) = git_reference(item) {
     if reference.chars().any(char::is_whitespace) {
       bail!(refused_line(item, "it has a space, so a note or prose follows the reference"));
     }
@@ -176,7 +184,7 @@ fn validate_entries(
   for entry in entries {
     refuse_directory(entry)?;
   }
-  if repo.is_none() && entries.iter().any(|entry| entry.starts_with("ref:")) {
+  if repo.is_none() && entries.iter().any(|entry| git_reference(entry).is_some()) {
     bail!("expected git references require --repo");
   }
   Ok(())
@@ -196,7 +204,7 @@ pub fn validate_for_task(
 ) -> anyhow::Result<Vec<String>> {
   let entries = parse(spec)?.with_context(section_format)?;
   validate_entries(&entries, repo, allowed)?;
-  for entry in entries.iter().filter(|entry| !entry.starts_with("ref:")) {
+  for entry in entries.iter().filter(|entry| git_reference(entry).is_none()) {
     refuse_worktree_path(entry, worktree_dir)?;
   }
   if task_type == TaskType::Verify
@@ -304,7 +312,7 @@ async fn origin_output(repo: &Path, args: &[&str]) -> anyhow::Result<Output> {
 pub async fn missing(entries: &[String], repo: Option<&Path>) -> anyhow::Result<Vec<Unmet>> {
   let mut unmet = Vec::new();
   for entry in entries {
-    if let Some(reference) = entry.strip_prefix("ref:") {
+    if let Some(reference) = git_reference(entry) {
       let repo = repo.context("expected git references require a task repository")?;
       let output = origin_output(
         repo,
@@ -660,7 +668,7 @@ fn check_pinned_hash(run: &RunRecord, path: &str, text: &str) -> anyhow::Result<
 /// output through this, the same entries the close checks.
 pub fn declares_path(entries: &[String], path: &str) -> bool {
   entries.iter().any(|entry| {
-    !entry.starts_with("ref:") && Pattern::new(entry).is_ok_and(|pattern| pattern.matches(path))
+    git_reference(entry).is_none() && Pattern::new(entry).is_ok_and(|pattern| pattern.matches(path))
   })
 }
 

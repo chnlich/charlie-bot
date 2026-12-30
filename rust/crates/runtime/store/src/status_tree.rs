@@ -22,30 +22,7 @@ impl Store {
     session_id: &str,
   ) -> StoreResult<(Vec<String>, Vec<SessionMetadata>, Option<SessionMetadata>)> {
     let (rows, _) = self.load_session_metas_snapshot_versioned(None)?;
-    let metas: HashMap<String, Arc<SessionMetadata>> =
-      rows.iter().map(|meta| (meta.id.clone(), Arc::clone(meta))).collect();
-    if !metas.contains_key(session_id) {
-      return Err(StoreError::not_found(format!("task {session_id} not found")));
-    }
-    let mut children: HashMap<Option<String>, Vec<String>> = HashMap::new();
-    for (id, meta) in &metas {
-      children.entry(meta.task_parent_id.clone()).or_default().push(id.clone());
-    }
-    for child_ids in children.values_mut() {
-      child_ids.sort_by(|left, right| {
-        metas[left].created_at.cmp(&metas[right].created_at).then_with(|| left.cmp(right))
-      });
-    }
-    let index = TreeIndex {
-      metas,
-      children,
-      revision: String::new(),
-      derived_archived_ids: Arc::new(Vec::new()),
-      archive_by_id: HashMap::new(),
-      build_id: 0,
-      inputs: Vec::new(),
-      structural_lines: HashMap::new(),
-    };
+    let index = subtree_index(&rows, session_id)?;
     let mut never_stop = || false;
     let mut archive_memo = HashMap::new();
     let mut task_states = self.read_status_states_ahead(&index, session_id);
@@ -116,6 +93,58 @@ impl Store {
       .filter_map(|(id, state)| state.ok().map(|state| (id.to_string(), state)))
       .collect()
   }
+}
+
+/// The part of the task index that a status read walks: `session_id`, its ancestors and its
+/// descendants.
+///
+/// The read runs on every open of a status, and `rows` holds every session. So one pass over `rows`
+/// borrows its strings, and only the nodes of the subtree are copied and sorted.
+fn subtree_index(rows: &[Arc<SessionMetadata>], session_id: &str) -> StoreResult<TreeIndex> {
+  let mut by_id: HashMap<&str, &Arc<SessionMetadata>> = HashMap::with_capacity(rows.len());
+  let mut child_rows: HashMap<&str, Vec<&Arc<SessionMetadata>>> = HashMap::new();
+  for meta in rows {
+    by_id.insert(&meta.id, meta);
+    if let Some(parent_id) = &meta.task_parent_id {
+      child_rows.entry(parent_id).or_default().push(meta);
+    }
+  }
+  let Some(&own) = by_id.get(session_id) else {
+    return Err(StoreError::not_found(format!("task {session_id} not found")));
+  };
+  let mut metas = HashMap::from([(own.id.clone(), Arc::clone(own))]);
+  let mut node = own;
+  for _ in 0..TASK_ANCESTOR_HOP_LIMIT {
+    let parent = node.task_parent_id.as_deref().and_then(|parent_id| by_id.get(parent_id));
+    let Some(&parent) = parent else { break };
+    metas.insert(parent.id.clone(), Arc::clone(parent));
+    node = parent;
+  }
+  let mut children = HashMap::new();
+  let mut stack = vec![own.id.as_str()];
+  // A relation cycle returns to a node this walk has listed. The descendant walk reports it.
+  while let Some(parent_id) = stack.pop() {
+    let Some(mut listed) = child_rows.remove(parent_id) else { continue };
+    listed.sort_by(|left, right| {
+      left.created_at.cmp(&right.created_at).then_with(|| left.id.cmp(&right.id))
+    });
+    for child in &listed {
+      metas.insert(child.id.clone(), Arc::clone(child));
+      stack.push(&child.id);
+    }
+    let child_ids = listed.iter().map(|child| child.id.clone()).collect();
+    children.insert(Some(parent_id.to_string()), child_ids);
+  }
+  Ok(TreeIndex {
+    metas,
+    children,
+    revision: String::new(),
+    derived_archived_ids: Arc::new(Vec::new()),
+    archive_by_id: HashMap::new(),
+    build_id: 0,
+    inputs: Vec::new(),
+    structural_lines: HashMap::new(),
+  })
 }
 
 #[cfg(test)]

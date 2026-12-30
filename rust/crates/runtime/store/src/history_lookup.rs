@@ -8,6 +8,8 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::panic::Location;
 use std::path::Path;
+#[cfg(any(test, feature = "test-hooks"))]
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
@@ -110,7 +112,7 @@ impl Store {
   #[cfg(any(test, feature = "test-hooks"))]
   pub fn set_warm_lock_hook_for_test(&self, hook: impl Fn(&Store) + Send + Sync + 'static) {
     *self.warm_lock_hook.lock().expect("warm lock hook mutex is not poisoned") =
-      Some(std::sync::Arc::new(hook));
+      Some(Arc::new(hook));
   }
 
   /// Lose the session's memoized facts, as a failed sync does to every session.

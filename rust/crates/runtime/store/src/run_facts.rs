@@ -3,6 +3,8 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
+use imbl::HashMap;
+
 use crate::event_types::SharedChatEvent;
 
 /// The terminal outcomes, stop requests and withheld launches folded from one node history.
@@ -10,8 +12,8 @@ use crate::event_types::SharedChatEvent;
 /// Recovery and dispatch read the same outcome and stop-request maps as the bounded run-facts memo.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RunFacts {
-  pub(crate) outcomes: imbl::HashMap<String, Option<String>>,
-  pub(crate) stop_requests: imbl::HashMap<String, HashSet<Option<String>>>,
+  pub(crate) outcomes: HashMap<String, Option<String>>,
+  pub(crate) stop_requests: HashMap<String, HashSet<Option<String>>>,
   #[cfg(test)]
   pub(crate) observed_events: usize,
 }

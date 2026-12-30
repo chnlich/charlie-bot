@@ -88,7 +88,7 @@ use charliebot_core::git::{
   COMMIT_MSG_HOOK, PRE_COMMIT_HOOK, PRE_PUSH_HOOK, object_exists_args, remote_ref,
 };
 use charliebot_core::github_rest::{issue_comments_path, pull_path, pulls_path};
-use charliebot_core::home::CHARLIEBOT_HOME_ENV;
+use charliebot_core::home::{CHARLIEBOT_HOME_ENV, SKILLS_DIR_NAME};
 use charliebot_services::RuntimeHooks;
 use charliebot_services::pages::WEB_DIR_NAME;
 use flate2::read::MultiGzDecoder;
@@ -104,6 +104,7 @@ use crate::land_queue::reexec::ReleaseReplaced;
 use crate::land_queue::{self, Cadence, Claim, EntryName, Pushed, Renewal, Site, Step};
 use crate::landing_caller::ReviewGuard;
 use crate::landing_worktree::{self, LandingWorktree};
+use crate::prompts::PROMPTS_DIR_NAME;
 use crate::review_text;
 use crate::web_screenshots::{self, ViewLine};
 use applicability::{GateApplicability, gate_applicability};
@@ -518,8 +519,10 @@ fn gunzip(name: &str, blob: &[u8]) -> anyhow::Result<Vec<u8>> {
 /// Whether *path* is a designated doc blob of the commit: `skills/**/*.md`, `prompts/**/*.md`, or a path the
 /// commit's `web/features/*/leak_scan_files.txt` manifests name.
 fn designated_doc(path: &str, manifest_paths: &BTreeSet<String>) -> bool {
-  ((path.starts_with("skills/") || path.starts_with("prompts/")) && path.ends_with(".md"))
-    || manifest_paths.contains(path)
+  let in_doc_dir = [SKILLS_DIR_NAME, PROMPTS_DIR_NAME]
+    .iter()
+    .any(|dir| path.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/')));
+  (in_doc_dir && path.ends_with(".md")) || manifest_paths.contains(path)
 }
 
 /// Reads the blob of *path* at *sha*; a read failure is an error that names both.

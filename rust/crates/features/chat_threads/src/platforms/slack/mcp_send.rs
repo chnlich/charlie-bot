@@ -3,13 +3,16 @@
 //!
 //! The outcome is `rejected` only when nothing can have been posted, and `unknown` otherwise.
 
+use std::fmt::Display;
 use std::time::Duration;
 
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_services::draft::DraftSendFailure;
 use http::header;
-use reqwest::Client;
+use reqwest::{Client, Url};
 use serde_json::{Value, json};
+
+use super::auto_reply::ts::SlackTs;
 
 const TOOL: &str = "slack_send_message";
 const EVENT_STREAM: &str = "text/event-stream";
@@ -43,11 +46,11 @@ const REFUSALS: [&str; 17] = [
   "user_not_found",
 ];
 
-fn unknown(detail: impl std::fmt::Display) -> DraftSendFailure {
+fn unknown(detail: impl Display) -> DraftSendFailure {
   DraftSendFailure::unknown(format!("{TOOL}: {detail}"))
 }
 
-fn rejected(detail: impl std::fmt::Display) -> DraftSendFailure {
+fn rejected(detail: impl Display) -> DraftSendFailure {
   DraftSendFailure::rejected(format!("{TOOL}: {detail}"))
 }
 
@@ -145,7 +148,7 @@ fn permalink(answer: &Value, channel: &str) -> Result<String, DraftSendFailure> 
     .or_else(|| texts.iter().find_map(|text| serde_json::from_str(text).ok()))
     .unwrap_or_default();
   let link = posted.get("message_link").and_then(Value::as_str).filter(|link| {
-    let Ok(url) = reqwest::Url::parse(link) else { return false };
+    let Ok(url) = Url::parse(link) else { return false };
     url.scheme() == "https"
       && url.host_str().is_some_and(|host| host == "slack.com" || host.ends_with(".slack.com"))
       && url
@@ -163,9 +166,7 @@ fn permalink(answer: &Value, channel: &str) -> Result<String, DraftSendFailure> 
       .and_then(Value::as_str)
       .filter(|value| !value.is_empty())
   };
-  let Some(ts) =
-    field("message_ts").filter(|ts| ts.parse::<super::auto_reply::ts::SlackTs>().is_ok())
-  else {
+  let Some(ts) = field("message_ts").filter(|ts| ts.parse::<SlackTs>().is_ok()) else {
     let fields: Vec<&str> =
       posted.as_object().into_iter().flatten().map(|(key, _)| key.as_str()).collect();
     return Err(unknown(format!(

@@ -11,7 +11,7 @@ use charliebot_cli_common::client;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::files;
 use charliebot_cli_common::json_out;
-use charliebot_cli_common::resolve;
+use charliebot_cli_common::resolve::{self, SESSION_HELP};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_store::metadata::{
@@ -178,10 +178,7 @@ const TASK_SPEC_REQUIRED_HEADINGS: [&str; 5] =
 #[derive(Parser)]
 #[command(name = "delegate", about = "Delegate a task to a CharlieBot worker agent", after_help = delegate_epilog())]
 struct DelegateCli {
-  #[arg(
-    long,
-    help = "Session ID (optional; taken from the CHARLIEBOT_SESSION_ID the server writes into the master environment)"
-  )]
+  #[arg(long, help = SESSION_HELP)]
   session: Option<String>,
   #[arg(long, help = "Git repo path (rules in the epilog)", conflicts_with = task_routes::DELEGATE_BOUND_TASK_FIELD)]
   repo: Option<String>,

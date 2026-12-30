@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use crate::exit::{CliExit, charliebot_home_or_exit};
 use crate::json_out;
 
+/// The help text of a `--session` flag that falls back to the server-written variable.
+pub const SESSION_HELP: &str = "Session ID (optional; taken from the CHARLIEBOT_SESSION_ID the server writes into the master environment)";
+
 /// The resolution inputs, passed in so tests exercise the rules without touching process state.
 pub struct SessionSources<'a> {
   /// The `--session` value.

@@ -874,6 +874,11 @@ const MIME_HINT: &str =
 /// stays green at every commit.
 const OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "Session ID (optional; taken from the CHARLIEBOT_SESSION_ID the server writes into the master environment)",
+    owner: "infra/cli-common",
+    hint: "Use `charliebot_cli_common::resolve::SESSION_HELP`.",
+  },
+  OwnerRow {
     name: "commondir",
     owner: "infra/core",
     hint: "Use `charliebot_core::git_dirs::common_dir_of`.",

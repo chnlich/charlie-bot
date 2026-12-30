@@ -5,18 +5,13 @@
 //! one logs at warn, at most once an hour.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use charliebot_core::logging::TRIGGERS_LOG_TARGET;
 use charliebot_store::trigger_files::PendingTrigger;
+use charliebot_tasks::dispatch::{WAKE_RETRY_EVERY, WAKE_RETRY_LOG_EVERY};
 use tokio::time::Instant;
 
 use crate::triggers::TriggerManager;
-
-/// The pause between a failed wake attempt and the next one.
-pub(crate) const WAKE_RETRY_EVERY: Duration = Duration::from_secs(60);
-/// The least pause between two logged failures of one trigger's wake.
-const WAKE_RETRY_LOG_EVERY: Duration = Duration::from_secs(60 * 60);
 
 impl TriggerManager {
   /// `wait_and_fire` until it succeeds, retrying every `WAKE_RETRY_EVERY` after each failure. Each

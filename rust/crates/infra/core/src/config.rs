@@ -39,8 +39,8 @@ use self::source::{
   config_file_name, config_path, is_star, name_config_file, read_config_document,
 };
 use crate::accounts::{
-  ACCOUNT_KEY, ACCOUNTS_SECTION_KEY, AccountsConfig, ClaudeAccount, CodexAccount, check_accounts,
-  parse_accounts,
+  ACCOUNT_KEY, ACCOUNTS_SECTION_KEY, AccountsConfig, AntigravityAccount, ClaudeAccount,
+  CodexAccount, check_accounts, parse_accounts,
 };
 use crate::backend_types;
 pub use crate::instance_zone::TIMEZONE_KEY;
@@ -961,6 +961,15 @@ impl CharlieBotConfig {
     }
     let label = option.type_fields.get(ACCOUNT_KEY)?.as_str()?;
     self.accounts.codex.iter().find(|account| account.label == label)
+  }
+
+  /// The `accounts.antigravity` login that `option` runs on, under the same rules as [`Self::codex_option_account`].
+  pub fn antigravity_option_account(&self, option: &BackendOption) -> Option<&AntigravityAccount> {
+    if option.backend_type != backend_types::ANTIGRAVITY {
+      return None;
+    }
+    let label = option.type_fields.get(ACCOUNT_KEY)?.as_str()?;
+    self.accounts.antigravity.iter().find(|account| account.label == label)
   }
 
   pub fn sessions_dir(&self) -> PathBuf {

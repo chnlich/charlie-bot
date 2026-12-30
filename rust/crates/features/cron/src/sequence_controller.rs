@@ -85,7 +85,7 @@ impl SequenceBinding for CronBinding {
             .ok_or_else(|| {
               anyhow::anyhow!("the current time is outside chrono's supported range")
             })?;
-        let cutoff = last_saturday_1am_utc(now_chrono)?;
+        let cutoff = last_saturday_1am_utc(now_chrono, instance_zone()?)?;
         if started_at < cutoff && cutoff < now {
           tracing::info!(session = %meta.id, started_at = %started_at, "scheduled_cc_session_expired");
           features.store.clear_cc_session_anchor(&meta.id).await?;
@@ -494,10 +494,14 @@ impl SequenceController for CronSequenceController {
   }
 }
 
-fn last_saturday_1am_utc(now: DateTime<Utc>) -> anyhow::Result<UtcDateTime> {
-  let timezone = charliebot_core::instance_zone::current()
+fn instance_zone() -> anyhow::Result<Tz> {
+  charliebot_core::instance_zone::current()
     .parse::<Tz>()
-    .map_err(|error| anyhow::anyhow!("the instance time zone: {error}"))?;
+    .map_err(|error| anyhow::anyhow!("the instance time zone: {error}"))
+}
+
+/// The last Saturday 01:00 of `timezone` at or before `now`.
+fn last_saturday_1am_utc(now: DateTime<Utc>, timezone: Tz) -> anyhow::Result<UtcDateTime> {
   let now_pt = now.with_timezone(&timezone);
   let days_since_saturday = (i64::from(now_pt.weekday().num_days_from_sunday()) + 1).rem_euclid(7);
   let mut saturday_1am = now_pt
@@ -1256,19 +1260,25 @@ mod tests {
 
   #[test]
   fn the_last_saturday_boundary_is_always_in_the_past() {
-    charliebot_core::instance_zone::install("America/Los_Angeles");
+    let zone = chrono_tz::America::Los_Angeles;
     // Saturday 00:14 PT: this week's 01:00 boundary is still ahead, so the last one is a week back.
     let before_one =
       DateTime::parse_from_rfc3339("2026-10-31T07:14:00Z").expect("the stamp parses").to_utc();
     assert_eq!(
-      last_saturday_1am_utc(before_one).expect("the boundary builds").into_inner().unix_timestamp(),
+      last_saturday_1am_utc(before_one, zone)
+        .expect("the boundary builds")
+        .into_inner()
+        .unix_timestamp(),
       DateTime::parse_from_rfc3339("2026-10-24T08:00:00Z").expect("the stamp parses").timestamp()
     );
     // Saturday 02:14 PT: this week's boundary has passed and is the last one.
     let after_one =
       DateTime::parse_from_rfc3339("2026-10-31T09:14:00Z").expect("the stamp parses").to_utc();
     assert_eq!(
-      last_saturday_1am_utc(after_one).expect("the boundary builds").into_inner().unix_timestamp(),
+      last_saturday_1am_utc(after_one, zone)
+        .expect("the boundary builds")
+        .into_inner()
+        .unix_timestamp(),
       DateTime::parse_from_rfc3339("2026-10-31T08:00:00Z").expect("the stamp parses").timestamp()
     );
   }

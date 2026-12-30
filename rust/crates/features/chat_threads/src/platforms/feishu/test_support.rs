@@ -17,7 +17,6 @@ use charliebot_session_api::Handles;
 use charliebot_store::TaskCaller;
 use serde_json::{Map, Value, json};
 use tokio::net::TcpListener;
-use tokio::task::JoinHandle;
 
 use crate::channel_harness::{ChannelHome, HomeSpec, record_owner_dm};
 use crate::platforms::feishu::client::FeishuClient;
@@ -50,17 +49,12 @@ impl Answer {
   }
 }
 
-/// A running stub. Dropping it stops the listener.
+/// A running stub. It serves until its test's runtime ends, not until this value drops: work that a test left running may
+/// still call it. Its port stays bound for the process, so a call to a stopped stub would connect, wait out the client's
+/// timeout, and hold the process-wide tenant token lock against every other test meanwhile.
 pub struct Stub {
   pub base_url: String,
   pub requests: Arc<Mutex<Vec<Recorded>>>,
-  task: JoinHandle<()>,
-}
-
-impl Drop for Stub {
-  fn drop(&mut self) {
-    self.task.abort();
-  }
 }
 
 /// The Feishu test home: the channel harness with the Feishu package registered, and the topic and group helpers.
@@ -162,9 +156,8 @@ pub async fn serve(handler: impl Fn(&Recorded) -> Answer + Send + Sync + 'static
   });
   let listener = bind_for_the_process();
   let address = listener.local_addr().expect("the listener has an address");
-  let task =
-    tokio::spawn(async move { axum::serve(listener, app).await.expect("the Feishu stub serves") });
-  Stub { base_url: format!("http://{address}"), requests, task }
+  tokio::spawn(async move { axum::serve(listener, app).await.expect("the Feishu stub serves") });
+  Stub { base_url: format!("http://{address}"), requests }
 }
 
 /// A loopback listener whose port no later stub of this process gets, so no later stub has this one's base URL.

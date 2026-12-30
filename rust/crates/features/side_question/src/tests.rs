@@ -3,8 +3,10 @@
 
 use std::cell::RefCell;
 use std::fs;
+use std::future::{Future, poll_fn};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::Duration;
 
 use anyhow::bail;
@@ -308,6 +310,13 @@ async fn an_answer_leaves_the_session_files_byte_identical() {
   assert_eq!(files.each_ref().map(|path| fs::read(path).unwrap()), before);
 }
 
+impl Home {
+  /// The fork's process id, once its script has written it.
+  fn fork_pid(&self) -> Option<u32> {
+    fs::read_to_string(self.marker()).unwrap_or_default().trim().parse().ok()
+  }
+}
+
 #[tokio::test]
 async fn a_cut_request_ends_the_fork_process() {
   let home = Arc::new(Home::new());
@@ -317,8 +326,8 @@ async fn a_cut_request_ends_the_fork_process() {
     let home = Arc::clone(&home);
     async move { home.ask().await }
   });
-  let pid: u32 = loop {
-    if let Ok(pid) = fs::read_to_string(home.marker()).unwrap_or_default().trim().parse() {
+  let pid = loop {
+    if let Some(pid) = home.fork_pid() {
       break pid;
     }
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -326,6 +335,39 @@ async fn a_cut_request_ends_the_fork_process() {
 
   asking.abort();
 
+  assert_ends(pid).await;
+}
+
+#[tokio::test]
+async fn a_request_cut_before_its_spawn_returned_ends_the_fork_process() {
+  let home = Home::new();
+  home.session(TaskProfile::Manager, "forkable", Some("native"));
+  home.run_script("exec sleep 30");
+  let mut asking = Box::pin(home.ask());
+  // Between two polls the request cannot learn that the spawn returned, so the fork starts unknown to it.
+  let pid = 'spawn: loop {
+    let answered = poll_fn(|cx| Poll::Ready(asking.as_mut().poll(cx).is_ready())).await;
+    assert!(!answered, "the fork runs until the request is cut");
+    // Stop waiting as soon as the child starts. Earlier route work may need another poll.
+    let next_poll = tokio::time::Instant::now() + Duration::from_millis(200);
+    loop {
+      if let Some(pid) = home.fork_pid() {
+        break 'spawn pid;
+      }
+      if tokio::time::Instant::now() >= next_poll {
+        break;
+      }
+      tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+  };
+
+  drop(asking);
+
+  assert_ends(pid).await;
+}
+
+/// Waits until the process `pid` has ended.
+async fn assert_ends(pid: u32) {
   let gone = || {
     // A killed child that nobody has waited for yet is a zombie.
     fs::read_to_string(format!("/proc/{pid}/stat"))

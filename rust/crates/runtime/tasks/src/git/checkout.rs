@@ -14,6 +14,7 @@ use std::time::Duration;
 use anyhow::anyhow;
 use charliebot_core::git::{heads_ref, program_command_in};
 use charliebot_core::git_dirs::linked_git_dir;
+use nix::fcntl::{Flock, FlockArg};
 
 use super::*;
 
@@ -100,11 +101,16 @@ pub(super) async fn finish_checkout(
   }
 }
 
+/// The lock of an open worktree directory (see `worktree_lock`), or an error when another holder has it.
+fn try_lock_directory(directory: File) -> nix::Result<Flock<File>> {
+  Flock::lock(directory, FlockArg::LockExclusiveNonblock).map_err(|(_, errno)| errno)
+}
+
 /// Mark the worktree unfinished and take its directory lock.
-fn mark_pending(wt_path: &Path) -> anyhow::Result<File> {
+fn mark_pending(wt_path: &Path) -> anyhow::Result<Flock<File>> {
   let text = wt_path.display();
   let directory = File::open(wt_path).with_context(|| format!("cannot open {text}"))?;
-  directory.try_lock().with_context(|| format!("cannot lock {text}"))?;
+  let directory = try_lock_directory(directory).with_context(|| format!("cannot lock {text}"))?;
   let git_dir = linked_git_dir(&wt_path.join(GIT_DIR_NAME))
     .with_context(|| format!("cannot find the git directory of {text}"))?;
   fs::write(git_dir.join(PENDING_MARKER_NAME), "")
@@ -179,10 +185,11 @@ impl CheckoutRemoval {
   /// repository's lock and deletes the files after its release.
   pub(super) async fn take_abandoned(repo_path: &Path, wt_path: &Path) -> anyhow::Result<Self> {
     let text = wt_path.display();
-    File::open(wt_path)
-      .with_context(|| format!("cannot open {text}"))?
-      .try_lock()
-      .with_context(|| format!("another process is still checking out {text}"))?;
+    let directory = File::open(wt_path).with_context(|| format!("cannot open {text}"))?;
+    drop(
+      try_lock_directory(directory)
+        .with_context(|| format!("another process is still checking out {text}"))?,
+    );
     Self::take(repo_path, wt_path).await
   }
 

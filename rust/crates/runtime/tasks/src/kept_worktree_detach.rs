@@ -98,12 +98,12 @@ pub async fn detach_kept_worktree(wt_path: &Path, owner_id: &str) {
 #[cfg(test)]
 mod tests {
   use std::fs;
-  use std::os::unix::fs::PermissionsExt;
   use std::path::{Path, PathBuf};
   use std::process::Output;
 
   use charliebot_core::git::GIT_DIR_NAME;
   use charliebot_core::test_support::LogCapture;
+  use charliebot_shell_harness::write_executable;
 
   use super::detach_kept_worktree;
   use crate::git::run_git;
@@ -127,8 +127,7 @@ mod tests {
     let hooks = root.join("hooks");
     fs::create_dir(&hooks).expect("hooks directory is created");
     let hook = hooks.join(name);
-    fs::write(&hook, format!("#!/bin/sh\n{}\n", hook_body(&repo))).expect("the hook is written");
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("the hook is executable");
+    write_executable(&hook, format!("#!/bin/sh\n{}\n", hook_body(&repo)));
     let hooks_path = hooks.display().to_string();
     assert!(git(&repo, &["config", "core.hooksPath", hooks_path.as_str()]).status.success());
     repo

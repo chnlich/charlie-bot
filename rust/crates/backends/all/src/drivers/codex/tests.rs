@@ -3,8 +3,6 @@
 use super::*;
 use crate::drivers::codex::usage_quota;
 use std::collections::BTreeMap;
-use std::fs::Permissions;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -29,6 +27,7 @@ use charliebot_services::backend::{
 use charliebot_services::child_env::AgentBaseEnvironment;
 use charliebot_services::usage::UsageOps;
 use charliebot_services::{HookError, RuntimeHooks};
+use charliebot_shell_harness::write_executable;
 use charliebot_store::Store;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use serde_json::{Value, json};
@@ -336,8 +335,7 @@ async fn a_run_starts_codex_under_the_home_of_its_options_login() {
     "#!/bin/sh\ncat >/dev/null\nprintf '%s' \"${{CODEX_HOME-unset}}\" > '{}'\n",
     seen.display()
   );
-  std::fs::write(bin.join("codex"), script).unwrap();
-  std::fs::set_permissions(bin.join("codex"), Permissions::from_mode(0o755)).unwrap();
+  write_executable(&bin.join("codex"), script);
 
   for (option, expected) in
     [("sub", host.second_home().display().to_string()), ("plain", "unset".to_string())]

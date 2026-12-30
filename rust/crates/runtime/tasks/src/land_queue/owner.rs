@@ -164,17 +164,16 @@ async fn run_program(
 #[cfg(test)]
 mod tests {
   use std::fs;
-  use std::os::unix::fs::PermissionsExt;
 
   use charliebot_agents::foreground::session_cgroup_dir;
+  use charliebot_shell_harness::write_executable;
 
   use super::super::wake_cgroup::test_config;
   use super::*;
 
   fn write_stub(dir: &Path, body: &str) -> PathBuf {
     let stub = dir.join("charliebot");
-    fs::write(&stub, format!("#!/bin/sh\n{body}\n")).expect("the stub is written");
-    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("the stub is executable");
+    write_executable(&stub, format!("#!/bin/sh\n{body}\n"));
     stub
   }
 

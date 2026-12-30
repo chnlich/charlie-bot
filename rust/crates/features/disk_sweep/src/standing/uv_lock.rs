@@ -4,13 +4,13 @@
 //! without waiting, and reads the link counts of what it removes again under it.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::MetadataExt;
-use std::os::unix::io::AsRawFd;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-
+use nix::errno::Errno;
+use nix::fcntl::{Flock, FlockArg};
 use walkdir::WalkDir;
 
 use super::age::{self, Step, is_gone};
@@ -19,10 +19,15 @@ use super::age::{self, Step, is_gone};
 pub(super) const LOCK_FILE_NAME: &str = ".lock";
 /// The kernel's table of file locks. Each line names a lock's holder pid and the locked file's `major:minor:inode`.
 const LOCK_TABLE: &str = "/proc/locks";
+/// The size of one read of the lock table: larger than a page, the most the kernel returns for one read. Each read
+/// starts again at a row number, so a lock released between two reads moves the later rows up and one of them is
+/// missed. `fs::read_to_string` starts with reads of a few bytes, and misses rows of locks that are held.
+const LOCK_TABLE_READ_BYTES: usize = 64 * 1024;
 
-/// An exclusive hold of a uv cache's lock. The lock is released when the hold is dropped.
+/// An exclusive hold of a uv cache's lock. Its drop unlocks the file. A close alone would not release the lock while a
+/// child that another thread has forked still holds a copy of the descriptor.
 pub(super) struct Hold {
-  _file: File,
+  _file: Flock<File>,
 }
 
 /// What the cache lock allows for one unlinked entry of the cache.
@@ -51,16 +56,15 @@ pub(super) fn admit(cache_root: &Path, path: &Path) -> Result<Admit> {
     .truncate(false)
     .open(&lock_path)
     .with_context(|| format!("opening the uv cache lock {}", lock_path.display()))?;
-  // SAFETY: flock reads only the descriptor, and `file` keeps it open for the call.
-  if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-    let error = io::Error::last_os_error();
-    if error.kind() == ErrorKind::WouldBlock {
-      return Ok(Admit::LockHeld);
+  let hold = match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
+    Ok(file) => Hold { _file: file },
+    Err((_, Errno::EWOULDBLOCK)) => return Ok(Admit::LockHeld),
+    Err((_, errno)) => {
+      return Err(errno).with_context(|| format!("locking {}", lock_path.display()));
     }
-    return Err(error).with_context(|| format!("locking {}", lock_path.display()));
-  }
+  };
   Ok(match has_second_link(path)? {
-    Step::Read(false) => Admit::Admitted(Hold { _file: file }),
+    Step::Read(false) => Admit::Admitted(hold),
     Step::Read(true) => Admit::Linked,
     Step::Gone => Admit::Gone,
     Step::Unreadable => Admit::Unreadable,
@@ -105,7 +109,7 @@ pub(super) fn holders(cache_root: &Path) -> Result<Vec<u32>> {
     Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
     Err(error) => return Err(error).with_context(|| format!("inspecting {}", lock_path.display())),
   };
-  let table = fs::read_to_string(LOCK_TABLE).with_context(|| format!("reading {LOCK_TABLE}"))?;
+  let table = lock_table().with_context(|| format!("reading {LOCK_TABLE}"))?;
   let (major, minor) = dev_numbers(metadata.dev());
   let wanted = (major, minor, metadata.ino());
   let mut pids = Vec::new();
@@ -115,6 +119,20 @@ pub(super) fn holders(cache_root: &Path) -> Result<Vec<u32>> {
     }
   }
   Ok(pids)
+}
+
+/// The text of the kernel's lock table, in reads of `LOCK_TABLE_READ_BYTES`.
+fn lock_table() -> io::Result<String> {
+  let mut file = File::open(LOCK_TABLE)?;
+  let mut table = Vec::new();
+  let mut chunk = vec![0; LOCK_TABLE_READ_BYTES];
+  loop {
+    match file.read(&mut chunk)? {
+      0 => break,
+      read => table.extend_from_slice(&chunk[..read]),
+    }
+  }
+  String::from_utf8(table).map_err(|error| io::Error::new(ErrorKind::InvalidData, error))
 }
 
 /// The holder pid of a `FLOCK` line of the lock table whose locked file is `wanted`, or `None` for any other line.

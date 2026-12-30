@@ -82,10 +82,10 @@ mod tests {
 
   /// Waits until every worker is parked and its thread sleeps. A worker that is still awake when the blocking task
   /// starts takes over the driver by itself when it parks, which hides the defect. tokio counts a park before the
-  /// thread sleeps, so the count alone lets a preempted worker through.
+  /// thread sleeps, so the count alone lets a preempted worker through. The wait has no limit: how soon a thread starts
+  /// and parks is the host's doing, and a loaded one took over a second.
   fn wait_until_all_workers_are_parked(runtime: &Runtime, workers: &Mutex<Vec<PathBuf>>) {
     let metrics = runtime.metrics();
-    let deadline = Instant::now() + Duration::from_secs(1);
     let parked = || {
       let workers = workers.lock().expect("the worker list");
       // A worker's park and unpark count is odd while it is parked.
@@ -95,7 +95,6 @@ mod tests {
         && workers.iter().all(|thread| sleeps(thread))
     };
     while !parked() {
-      assert!(Instant::now() < deadline, "the idle runtime's workers park");
       std::thread::sleep(Duration::from_millis(1));
     }
   }
@@ -114,11 +113,25 @@ mod tests {
     .await
   }
 
-  /// Measures timer lateness while a socket event holds the driver worker in a blocking receive.
-  /// Discard a sample if the block starts after the timer is due.
-  fn timer_lateness(handover_interval: Option<Duration>) -> Option<Duration> {
-    // Longer than it takes to park the workers and wake the blocking task.
-    const DUE: Duration = Duration::from_millis(15);
+  /// How late a timer fires while a socket event holds the driver worker in a blocking receive.
+  fn timer_lateness(handover_interval: Option<Duration>) -> Duration {
+    // Longer than an idle host takes to park the workers and wake the blocking task. A loaded host takes longer, so
+    // the time doubles until the block starts before the timer is due.
+    let mut due_in = Duration::from_millis(15);
+    loop {
+      if let Some(late) = blocked_timer_lateness(handover_interval, due_in) {
+        return late;
+      }
+      due_in *= 2;
+    }
+  }
+
+  /// One sample of [`timer_lateness`] with the timer due after `due_in`, or `None` when the block starts later than
+  /// that.
+  fn blocked_timer_lateness(
+    handover_interval: Option<Duration>,
+    due_in: Duration,
+  ) -> Option<Duration> {
     let (runtime, workers) = server_runtime();
     if let Some(interval) = handover_interval {
       start(runtime.handle(), interval);
@@ -135,7 +148,7 @@ mod tests {
     let (fired, timer_fired) = mpsc::channel();
     runtime.spawn(armed(
       async move {
-        let target = Instant::now() + DUE;
+        let target = Instant::now() + due_in;
         deadline.send(target).expect("the blocker waits for the deadline");
         tokio::time::sleep_until(target.into()).await;
         // The blocking task drops the receiver when it gives up.
@@ -157,7 +170,7 @@ mod tests {
       blocker_armed,
     ));
     for _ in 0..2 {
-      armed_tasks.recv_timeout(Duration::from_secs(1)).expect("both tasks are polled");
+      armed_tasks.recv().expect("both tasks are polled");
     }
     wait_until_all_workers_are_parked(&runtime, &workers);
     waker.write_all(b"x").expect("the socket takes a byte");
@@ -168,13 +181,13 @@ mod tests {
   fn a_blocked_worker_does_not_delay_another_tasks_timer() {
     // A spurious wakeup lets another worker take over the driver by itself, so the defect gets 5 tries.
     assert!(
-      (0..5).filter_map(|_| timer_lateness(None)).any(|late| late >= Duration::from_millis(20)),
+      (0..5).map(|_| timer_lateness(None)).any(|late| late >= Duration::from_millis(20)),
       "without the thread the timer waits for the block"
     );
     // A loaded host can delay the handover thread itself. Require a timely sample within five tries.
     assert!(
       (0..5)
-        .filter_map(|_| timer_lateness(Some(Duration::from_millis(5))))
+        .map(|_| timer_lateness(Some(Duration::from_millis(5))))
         .any(|late| late < Duration::from_millis(15)),
       "with the thread the timer fires less than 15 ms late"
     );

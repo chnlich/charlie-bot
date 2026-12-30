@@ -3,14 +3,15 @@ use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
-use std::os::unix::io::AsRawFd;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use charliebot_services::session_path_removal::SessionPathRemoval;
+use charliebot_shell_harness::write_executable;
 use chrono::{DateTime, TimeDelta, Utc};
+use nix::fcntl::{Flock, FlockArg};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
@@ -2774,25 +2775,10 @@ fn uv_lock_file(caches: &Path) -> PathBuf {
   lock
 }
 
-/// Takes the flock `kind` (`LOCK_SH` or `LOCK_EX`) on `file` without waiting, and asserts that it is granted.
-fn flock_or_panic(file: &File, kind: libc::c_int) {
-  // SAFETY: flock reads only the descriptor, which `file` keeps open for the call.
-  let status = unsafe { libc::flock(file.as_raw_fd(), kind | libc::LOCK_NB) };
-  assert_eq!(status, 0, "flock {kind} on {file:?}");
-}
-
-/// Waits until the flock on `lock` is free. A descriptor that a child forked from this process inherited keeps the lock
-/// until the child execs, so the release after a drop is not always at once. Gives up after ten seconds.
-fn wait_until_unlocked(lock: &Path) {
-  for _ in 0..1000 {
-    let file = File::open(lock).unwrap();
-    // SAFETY: flock reads only the descriptor, which `file` keeps open for the call.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-      return;
-    }
-    std::thread::sleep(Duration::from_millis(10));
-  }
-  panic!("the uv cache lock {} is still held after ten seconds", lock.display());
+/// Takes the flock `kind` on `lock`, which must be free. The drop of the returned value unlocks the file at once, also
+/// while a child that another test has forked still holds a copy of the descriptor.
+fn hold_lock(lock: &Path, kind: FlockArg) -> Flock<File> {
+  Flock::lock(File::open(lock).unwrap(), kind).map_err(|(_, errno)| errno).unwrap()
 }
 
 #[test]
@@ -2801,8 +2787,7 @@ fn test_a_uv_cache_whose_lock_a_process_holds_is_skipped_and_the_holder_is_named
   let caches = base.path().join("caches");
   let unlinked = unlinked_uv_file(&caches);
   // A running `uv` holds its cache's lock shared for as long as it runs; this test process stands for it.
-  let running_uv = File::open(uv_lock_file(&caches)).unwrap();
-  flock_or_panic(&running_uv, libc::LOCK_SH);
+  let _running_uv = hold_lock(&uv_lock_file(&caches), FlockArg::LockSharedNonblock);
 
   let config = rebuildable_config(&root, &caches);
   let selections = select(&config, fixed_inputs()).unwrap();
@@ -2828,15 +2813,13 @@ fn test_an_unlinked_uv_file_is_kept_while_the_cache_lock_is_held_at_delete() {
   fs::create_dir_all(&proc_root).unwrap();
   let deadline = never_expires();
   // A `uv cache prune` takes the lock exclusively after the scan and before the delete stage reaches the file.
-  let prune = File::open(&lock).unwrap();
-  flock_or_panic(&prune, libc::LOCK_EX);
+  let prune = hold_lock(&lock, FlockArg::LockExclusiveNonblock);
   let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
   let results = outcome_results(&outcome.outcomes);
   assert!(results.contains(&(unlinked.clone(), PathResult::Kept("uv-lock-held".to_string()))));
   assert!(unlinked.exists());
 
   drop(prune);
-  wait_until_unlocked(&lock);
   let outcome = apply(&selections, &context(&[], &proc_root, &deadline));
   let results = outcome_results(&outcome.outcomes);
   assert!(results.contains(&(unlinked.clone(), PathResult::Deleted)), "{results:?}");
@@ -2989,8 +2972,7 @@ fn devin_stub(base: &Path) -> String {
     "#!/bin/sh\nFAKE_DEVIN_ARGS=\"$*\" exec '{}' --exact standing::tests::fake_devin --nocapture\n",
     test_binary.display()
   );
-  fs::write(&script, body).unwrap();
-  fs::set_permissions(&script, Permissions::from_mode(0o700)).unwrap();
+  write_executable(&script, body);
   script.to_str().unwrap().to_string()
 }
 

@@ -940,6 +940,7 @@ pub(super) mod tests {
     CompressedEncoding, coded_entity_tag, entity_tag, gzip_level_one,
   };
   use charliebot_store::metadata::TaskProfile;
+  use charliebot_store::sidebar_state::register_poll;
   use charliebot_store::{CreateTask, TaskCaller};
   use flate2::read::GzDecoder;
   use http_body_util::BodyExt;
@@ -1688,6 +1689,9 @@ pub(super) mod tests {
     std::os::unix::fs::symlink(checkout_root().join("web/static"), web.join("static"))
       .expect("the static link");
     let (app, session_id) = gated_app_with_session_at(&home, repo.path()).await;
+    // Every tenth sidebar poll of the process, whichever test makes it, starts a sweep on its own thread. A sweep that
+    // the first build starts races that build's probe of the session, so the count starts here right after a tenth poll.
+    while !register_poll(false) {}
 
     let request = |path: &str| {
       Request::builder()

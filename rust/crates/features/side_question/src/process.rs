@@ -52,14 +52,21 @@ pub async fn run(
     None,
     cgroup,
   );
-  let SpawnedChild { child, prompt, .. } = spawn_with_setup(
-    &spec,
-    None,
-    ChildStdin::Prompt(question.into_bytes()),
-    SpawnSetup::ChildSideTurnTree,
-  )
-  .await?;
-  let mut guard = GroupGuard(Some(child.id().context("the fork exposed no process id")?));
+  // The spawn runs in a task of its own, so a call dropped before the spawn returns still ends the fork: the task
+  // then drops its result, and the guard with it.
+  let (SpawnedChild { child, prompt, .. }, mut guard) = tokio::spawn(async move {
+    let spawned = spawn_with_setup(
+      &spec,
+      None,
+      ChildStdin::Prompt(question.into_bytes()),
+      SpawnSetup::ChildSideTurnTree,
+    )
+    .await?;
+    let guard = GroupGuard(Some(spawned.child.id().context("the fork exposed no process id")?));
+    anyhow::Ok((spawned, guard))
+  })
+  .await
+  .context("the fork's spawn task failed")??;
   let prompt = prompt.context("the fork's spawn did not start its prompt write")?;
   let output = tokio::time::timeout(timeout, child.wait_with_output())
     .await

@@ -392,7 +392,7 @@ mod tests {
   use tokio_tungstenite::tungstenite::handshake::server::{
     ErrorResponse, Request, Response as HandshakeResponse,
   };
-  use tokio_tungstenite::tungstenite::http::StatusCode;
+  use tokio_tungstenite::tungstenite::http::{Response, StatusCode};
   use tokio_tungstenite::tungstenite::protocol::CloseFrame as TestClose;
   use tokio_tungstenite::{WebSocketStream, accept_hdr_async, client_async, connect_async};
 
@@ -746,7 +746,7 @@ mod tests {
         |_: &Request, _: HandshakeResponse| -> Result<HandshakeResponse, ErrorResponse> {
           let body = format!("refused for {KEY}");
           Err(
-            tokio_tungstenite::tungstenite::http::Response::builder()
+            Response::builder()
               .status(StatusCode::FORBIDDEN)
               .body(Some(body))
               .expect("the refusal builds"),

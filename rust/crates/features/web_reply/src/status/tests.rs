@@ -10,6 +10,7 @@ use charliebot_agents::model_pool::POOL_MEMBER_FIELD;
 use charliebot_core::event_types::COLD_READ_CHECK;
 use charliebot_store::{ChatEvent, CreateTask, Subscription, TaskCaller, write_faults};
 use serde_json::json;
+use tokio::task::JoinHandle;
 
 use super::confirmation::SUBTREE_NOTICE_TYPE;
 use super::*;
@@ -3633,7 +3634,7 @@ impl LockedWrite {
     sid
   }
 
-  fn start(self, home: &Home, sid: &str) -> tokio::task::JoinHandle<Result<(), String>> {
+  fn start(self, home: &Home, sid: &str) -> JoinHandle<Result<(), String>> {
     let (features, sid) = (Arc::clone(&home.features), sid.to_string());
     let store = Arc::clone(&features.store);
     tokio::spawn(async move {

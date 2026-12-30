@@ -25,6 +25,7 @@ use charliebot_tasks::test_support::task_runtime_over;
 use http::{Request, StatusCode};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::time::Instant;
 use tower::ServiceExt;
 
 /// What the fake fork does: its refusal, or the shell script its process runs.
@@ -349,12 +350,12 @@ async fn a_request_cut_before_its_spawn_returned_ends_the_fork_process() {
     let answered = poll_fn(|cx| Poll::Ready(asking.as_mut().poll(cx).is_ready())).await;
     assert!(!answered, "the fork runs until the request is cut");
     // Stop waiting as soon as the child starts. Earlier route work may need another poll.
-    let next_poll = tokio::time::Instant::now() + Duration::from_millis(200);
+    let next_poll = Instant::now() + Duration::from_millis(200);
     loop {
       if let Some(pid) = home.fork_pid() {
         break 'spawn pid;
       }
-      if tokio::time::Instant::now() >= next_poll {
+      if Instant::now() >= next_poll {
         break;
       }
       tokio::time::sleep(Duration::from_millis(1)).await;

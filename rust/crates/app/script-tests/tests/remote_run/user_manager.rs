@@ -119,6 +119,18 @@ fn the_only_host_that_can_take_a_user_manager_run_cleans_itself_for_it() {
   );
 }
 
+/// The words of a command: spaces end a word, except between single quotes, which are dropped.
+fn words(command: &str) -> Vec<String> {
+  let mut quoted = false;
+  command
+    .split(|c| {
+      quoted ^= c == '\'';
+      c == ' ' && !quoted
+    })
+    .map(|word| word.replace('\'', ""))
+    .collect()
+}
+
 #[test]
 #[ignore = "integration"]
 fn the_improve_check_reports_the_need_for_the_tests_that_start_a_scope_and_no_others() {
@@ -129,7 +141,7 @@ fn the_improve_check_reports_the_need_for_the_tests_that_start_a_scope_and_no_ot
     check.arg(&project).arg("").arg(working_dir);
     match command.split_once(" -c ") {
       Some((shell, script)) => check.args([shell, "-c", script]),
-      None => check.args(command.split(' ')),
+      None => check.args(words(command)),
     };
     harness::run(&mut check).code
   };
@@ -142,6 +154,23 @@ fn the_improve_check_reports_the_need_for_the_tests_that_start_a_scope_and_no_ot
     (".", "bash -c cd rust && cargo test --locked -- --ignored 2>&1 | tail -5"),
     (".", "bash dev/improve/round-memory.test.sh"),
     ("dev/improve", "./round-memory.test.sh"),
+  ];
+  let nextest = "cargo nextest run --locked --profile improve-round --run-ignored all --workspace";
+  let filtered_needs = [
+    "-E 'package(=charliebot-script-tests)'",
+    "-E 'package(=charliebot-cli) | package(=charliebot-script-tests)'",
+    "-E 'not package(=charliebot-cli)'",
+    "-E 'package(charliebot-cli)'",
+    "-E 'package(=charliebot-cli) + test(land)'",
+    "-E 'package(=charliebot-cli)' -E 'test(land)'",
+    "-E 'package(=charliebot-cli)' --filterset='test(cargo) or package(=charliebot-script-tests)'",
+    "-E 'package(=charliebot-cli)' -Epackage(=charliebot-script-tests)",
+  ];
+  let filtered_passes = [
+    "-E 'package(=charliebot-cli)'",
+    "--filterset 'package(=charliebot-cli) | package(=charliebot-server)'",
+    "--filter-expr='package(=charliebot-cli) or package(=charliebot-server)'",
+    "-E 'package(=charliebot-cli)' -E 'package(=charliebot-server)'",
   ];
   let passes = [
     ("rust", "cargo test --workspace --locked"),
@@ -158,4 +187,17 @@ fn the_improve_check_reports_the_need_for_the_tests_that_start_a_scope_and_no_ot
   for (working_dir, command) in passes {
     assert_eq!(status(working_dir, command), 0, "{command}");
   }
+  for (filters, code) in filtered_needs
+    .map(|filters| (filters, 4))
+    .into_iter()
+    .chain(filtered_passes.map(|filters| (filters, 0)))
+  {
+    // The script form puts the run's own flags after the filters, past any `|` in them.
+    let script = format!("bash -c cd rust && cargo nextest run {filters} --run-ignored all 2>&1");
+    for command in [format!("{nextest} {filters}"), script] {
+      assert_eq!(status("rust", &command), code, "{command}");
+    }
+  }
+  let named = format!("{nextest} -E 'package(=charliebot-cli)' improve_remote");
+  assert_eq!(status("rust", &named), 4, "{named}");
 }

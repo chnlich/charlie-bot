@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use charliebot_core::git::{
-  GIT_DIR_NAME, GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF, common_dir_args,
+  GIT_DIR_NAME, GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF, common_dir_args, head_ref_args,
   ignored_files_args, index_entries_args, output_within, tracked_diff_args, untracked_files_args,
 };
 use charliebot_core::paths::{PYCACHE_DIR_NAME, UV_CACHE_DIR_NAME, VENV_DIR_NAME};
@@ -95,7 +95,7 @@ fn head_keeping(path: &Path, clean: bool) -> Result<HeadKeeping> {
     _ => bail!("git rev-parse HEAD failed in {}: {}", path.display(), decode_error(&head.stderr)),
   }
   let commit = decode_error(&head.stdout);
-  let branch = run_git(path, &["symbolic-ref", "-q", "HEAD"], None)?;
+  let branch = run_git(path, &head_ref_args(), None)?;
   let own_branch = match branch.status.code() {
     Some(0) => Some(decode_error(&branch.stdout)),
     Some(1) => None,

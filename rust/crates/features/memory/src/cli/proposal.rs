@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_core::git::{
-  ancestry_args, common_dir_args, head_branch_or_error_args, heads_ref,
+  ancestry_args, common_dir_args, head_branch_or_error_args, heads_ref, ref_exists_args,
   worktree_add_existing_branch_args,
 };
 use charliebot_core::repo_worktree_lock;
@@ -189,8 +189,7 @@ fn base_branch(memory_dir: &Path) -> ProposalResult<String> {
 }
 
 fn ensure_branch(memory_dir: &Path, base: &str) -> ProposalResult<()> {
-  let result =
-    run_git(memory_dir, &["rev-parse", "--verify", "--quiet", &heads_ref(PROPOSAL_BRANCH)])?;
+  let result = run_git(memory_dir, &ref_exists_args(&heads_ref(PROPOSAL_BRANCH)))?;
   if !result.success {
     let base_sha = git(memory_dir, &["rev-parse", base])?;
     git(memory_dir, &["branch", PROPOSAL_BRANCH, base_sha.trim()])?;
@@ -292,8 +291,7 @@ fn open_proposal(memory_dir: &Path) -> ProposalResult<Vec<(String, String)>> {
 
 fn status(memory_dir: &Path) -> ProposalResult<Vec<(String, String)>> {
   let base = base_branch(memory_dir)?;
-  let missing =
-    run_git(memory_dir, &["rev-parse", "--verify", "--quiet", &heads_ref(PROPOSAL_BRANCH)])?;
+  let missing = run_git(memory_dir, &ref_exists_args(&heads_ref(PROPOSAL_BRANCH)))?;
   if !missing.success {
     return Err(ProposalError::Refusal(format!(
       "no '{PROPOSAL_BRANCH}' branch in {}; run 'charliebot memory proposal open' first",

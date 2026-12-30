@@ -14,9 +14,10 @@
 use std::fs;
 use std::io::Read;
 use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{Duration, Instant};
+use std::process::{Command, Output};
+use std::time::{Duration, Instant, SystemTime};
 
 use charliebot_tasks::git::{
   BaseBranchResolutionError, BaseResolution, git_attach_worktree, git_create_worktree,
@@ -25,8 +26,10 @@ use charliebot_tasks::git::{
 };
 use charliebot_tasks::land_queue::merge::claim_of_entry;
 use charliebot_tasks::land_queue::{Change, EntryName, Pushed, Site};
+use tempfile::TempDir;
+use tokio::sync::Mutex;
 
-static GIT_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static GIT_TEST_LOCK: Mutex<()> = Mutex::const_new(());
 
 /// The limit of a call that a test hangs on purpose.
 const HUNG_LIMIT: Duration = Duration::from_millis(300);
@@ -67,12 +70,12 @@ fn a_capture_keeps_an_event_whose_call_site_another_thread_reached_first() {
 /// commits, and the `main_checkout` working clone. Both clones start on branch `feature` at
 /// one shared commit.
 struct RepoFixture {
-  _dir: tempfile::TempDir,
+  _dir: TempDir,
   seed: PathBuf,
   main_checkout: PathBuf,
 }
 
-fn run_git(dir: &Path, args: &[&str]) -> std::process::Output {
+fn run_git(dir: &Path, args: &[&str]) -> Output {
   Command::new("git").arg("-C").arg(dir).args(args).output().expect("git is installed")
 }
 
@@ -134,7 +137,7 @@ impl RepoFixture {
 /// The origin fixture for the base-less launch: bare origin whose HEAD points at `main`,
 /// plus a clone of it (`remote_default_repo`).
 struct RemoteDefaultRepo {
-  _dir: tempfile::TempDir,
+  _dir: TempDir,
   seed: PathBuf,
   clone: PathBuf,
 }
@@ -181,7 +184,7 @@ struct FakeGitOptions {
 /// The fake git: a `/bin/sh` script written without an execute bit, wired in through the
 /// `test-hooks` program override. Counts its intercepted invocations in `calls`.
 struct FakeGit {
-  _dir: tempfile::TempDir,
+  _dir: TempDir,
   calls: PathBuf,
 }
 
@@ -286,7 +289,7 @@ impl Drop for FakeGit {
 }
 
 /// A git whose first `worktree add` creates the branch and then fails on a held lock.
-fn locked_after_branch_once(repo: &Path) -> tempfile::TempDir {
+fn locked_after_branch_once(repo: &Path) -> TempDir {
   let dir = tempfile::tempdir().expect("temporary directory is available");
   let script = format!(
     r#"case "$*" in
@@ -366,7 +369,7 @@ async fn queue_read_retries_when_a_heartbeat_moves_between_listing_and_fetch() {
   let writer = Site::new(repo.main_checkout.clone());
   let parent = worktree_head(&repo.main_checkout);
   let name = EntryName::new(1_700_000_000_000, 41, "fixtureowner");
-  let old_stamp = std::time::SystemTime::now()
+  let old_stamp = SystemTime::now()
     .duration_since(std::time::UNIX_EPOCH)
     .expect("system time follows the epoch")
     .as_secs()
@@ -1374,8 +1377,7 @@ async fn a_created_worktree_matches_a_plain_add() {
     format!("#!/bin/sh\necho \"$PWD $* ${{GIT_DIR-unset}}\" >> '{}'\n", log.display()),
   )
   .expect("hook is written");
-  fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-    .expect("hook is executable");
+  fs::set_permissions(&hook, PermissionsExt::from_mode(0o755)).expect("hook is executable");
   git(&repo.main_checkout, &["config", "core.hooksPath", &hooks.display().to_string()]);
   let plain = repo.tmp().canonicalize().expect("the root resolves").join("plain");
   let ours = plain.with_file_name("ours");

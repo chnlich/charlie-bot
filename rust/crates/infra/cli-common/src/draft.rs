@@ -1,11 +1,14 @@
 //! The draft commands' shared registration, send and withdrawal routes, the `draft withdraw` subcommand, and what a
 //! command does with a draft once it registers.
 
+use std::time::Duration;
+
 use clap::Subcommand;
 use serde_json::{Value, json};
 
 use crate::exit::CliExit;
 use crate::fields::SESSION_ID;
+use crate::wire::Method;
 use crate::{client, json_out, resolve, route};
 
 /// The internal route that registers a draft.
@@ -70,7 +73,7 @@ pub enum AfterRegister<'a> {
   /// Send it. `answers` names the message that the body answers, and the send carries it.
   Send { answers: Option<&'a str> },
   /// The server reads a decision before sending it. Allow the read its full budget.
-  ReadDecision(std::time::Duration),
+  ReadDecision(Duration),
   /// Leave a draft that could go out without a click on its card, and print `reason`.
   Hold { reason: &'a str },
 }
@@ -97,7 +100,7 @@ pub fn register(
       && endpoint != REGISTER_PATH
     {
       return client::call_typed_within(
-        crate::wire::Method::Post,
+        Method::Post,
         endpoint,
         Some(&payload),
         None,

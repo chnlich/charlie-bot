@@ -1,7 +1,5 @@
 //! The reads of an admission that run before the control lock.
 
-use charliebot_core::event_types;
-
 use super::{AdmitFields, Dispatcher};
 
 impl Dispatcher {
@@ -14,10 +12,7 @@ impl Dispatcher {
     relay_from: Option<&str>,
     fields: &AdmitFields,
   ) {
-    // A user message rewrites the node's metadata (`lift_user_message_node`).
-    if event_type == event_types::USER {
-      let _ = self.store.read_metadata_fresh(session_id);
-    }
+    let _ = self.store.load_task_meta(session_id).await;
     let Ok(task_state) = self.store.task_state(session_id) else { return };
     let reopen = self
       .reopen_for_input(session_id, &task_state, event_type, relay_from, &fields.extra_fields)

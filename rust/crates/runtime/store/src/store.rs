@@ -1139,18 +1139,23 @@ impl Store {
     Ok(saved.and_then(|meta| self.account_labels.account_label(&meta)))
   }
 
-  /// Update `updated_at` without saving a cached metadata object.
+  /// Set `updated_at`, without saving a cached metadata object; a time earlier than the stored one writes nothing. The
+  /// comparison runs under the session's metadata lock, so concurrent callers cannot move it back.
   pub async fn update_thinking_state(
     &self,
     session_id: &str,
     updated_at: UtcDateTime,
   ) -> StoreResult<()> {
     self
-      .mutate_fresh(session_id, false, true, |meta| {
-        meta.updated_at = updated_at;
-        Ok(true)
+      .mutate_fresh(session_id, false, false, |meta| {
+        let not_earlier = updated_at >= meta.updated_at;
+        if not_earlier {
+          meta.updated_at = updated_at;
+        }
+        Ok(not_earlier)
       })
-      .await?;
+      .await?
+      .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))?;
     Ok(())
   }
 

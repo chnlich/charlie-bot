@@ -2,6 +2,7 @@ mod dispatch_support;
 
 use charliebot_store::test_doubles::InertHooks;
 use charliebot_tasks::test_support::test_pool;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -16,7 +17,9 @@ use charliebot_store::run_records::{
   self, RunKind, RunOutcome, RunOutcomeKind, RunRecord, SequenceRef,
 };
 use charliebot_store::write_faults;
-use charliebot_store::{ChatEvent, CreateTask, StoreError, StoreResult, TaskCaller};
+use charliebot_store::{
+  ChatEvent, CreateTask, SIDEBAR_CHANNEL, StoreError, StoreResult, TaskCaller,
+};
 use charliebot_tasks::completion::ArchiveAuthority;
 use charliebot_tasks::completion::TaskCompletion;
 use charliebot_tasks::dispatch::{
@@ -26,6 +29,7 @@ use charliebot_tasks::dispatch::{
 use charliebot_tasks::execution::TaskExecutionAdapter;
 use charliebot_tasks::master_queue::MasterQueue;
 use charliebot_tasks::master_trigger::{TriggerMasterRequest, trigger_master};
+use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
 
@@ -1133,6 +1137,17 @@ async fn user_admission_lifts_only_the_target_node() {
   assert_eq!(updated_at_of(&harness, &middle.id).await, middle_at);
   assert_eq!(updated_at_of(&harness, &root.id).await, root_at);
 
+  // A message that carries an earlier time does not move its node back.
+  admit(
+    event_types::USER,
+    "user",
+    "late arrival",
+    json!({"input_id":"m3","timestamp":first.to_isoformat_text()}),
+  )
+  .await
+  .unwrap();
+  assert_eq!(updated_at_of(&harness, &child.id).await, second);
+
   // A message to the root lifts the root and nothing below it.
   harness
     .dispatcher
@@ -1186,30 +1201,38 @@ async fn user_admission_lifts_only_the_target_node() {
   assert_eq!(updated_at_of(&harness, &root.id).await, archived_root_at);
 }
 
-/// The append broadcasts `task_tree_changed`, so the lift must be durable by the time that append runs. The harness's
-/// anchor reconciler observes the metadata save itself: at that point the user event is still absent from the log.
+/// The lift's metadata write runs after the message is stored, with the control lock free, and a `task_tree_changed`
+/// notice follows it, so a list refetched on the append's notice is read again.
 #[tokio::test]
-async fn a_user_message_lift_is_stored_before_its_tree_changed_broadcast() {
+async fn a_user_message_lift_is_written_with_the_control_lock_free_and_announced() {
   let harness = Harness::new();
-  let root = harness.create_task("root", None, TaskProfile::Manager, "Root").await;
-  let child = harness.create_task("child", Some(&root.id), TaskProfile::Manager, "Child").await;
+  let node = harness.create_task("root", None, TaskProfile::Manager, "Root").await;
   let when = ts("2030-02-02T02:00:00Z");
   let store = Arc::clone(&harness.store);
-  let observed: Arc<Mutex<Vec<(UtcDateTime, bool)>>> = Arc::new(Mutex::new(Vec::new()));
-  let sink = Arc::clone(&observed);
+  let frames = Arc::new(Mutex::new(harness.store.subscribe(SIDEBAR_CHANNEL)));
+  let observed: Arc<Mutex<Vec<(UtcDateTime, bool, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+  let (sink, before_save) = (Arc::clone(&observed), Arc::clone(&frames));
   harness.hooks.set_session_save_observer(Some(Arc::new(move |meta: &SessionMetadata| {
     let appended = store
       .load_all_facts(&meta.id)
       .expect("the session's facts read")
       .iter()
       .any(|event| event["type"] == event_types::USER);
-    sink.lock().expect("the observation lock is not poisoned").push((meta.updated_at, appended));
+    let free = store.control_lock_holder().is_none();
+    sink.lock().expect("the observation lock is not poisoned").push((
+      meta.updated_at,
+      appended,
+      free,
+    ));
+    // Only the frames sent after the save remain.
+    let mut frames = before_save.lock().expect("the frame lock is not poisoned");
+    while frames.recv().now_or_never().flatten().is_some() {}
   })));
 
   harness
     .dispatcher
     .admit_input(
-      &child.id,
+      &node.id,
       event_types::USER,
       "my turn",
       "user",
@@ -1220,9 +1243,45 @@ async fn a_user_message_lift_is_stored_before_its_tree_changed_broadcast() {
 
   assert_eq!(
     *observed.lock().expect("the observation lock is not poisoned"),
-    vec![(when, false)],
-    "the lift must be stored before the message is appended, so the append's refetch reads it"
+    vec![(when, true, true)]
   );
+  let mut frames = frames.lock().expect("the frame lock is not poisoned");
+  let after = std::iter::from_fn(|| frames.recv().now_or_never().flatten()).collect::<Vec<_>>();
+  assert!(
+    after
+      .iter()
+      .any(|frame| frame.contains(event_types::TASK_TREE_CHANGED) && frame.contains(&node.id)),
+    "{after:?}"
+  );
+}
+
+/// The message is stored before its lift, so a lift that cannot write leaves the send successful.
+#[tokio::test]
+async fn a_failed_user_message_lift_keeps_the_stored_message_a_success() {
+  let harness = Harness::new();
+  let node = harness.create_task("root", None, TaskProfile::Manager, "Root").await;
+  let before = updated_at_of(&harness, &node.id).await;
+  let dir = harness.store.session_dir(&node.id);
+  let read_only = dir.clone();
+  harness.hooks.set_session_save_observer(Some(Arc::new(move |_: &SessionMetadata| {
+    std::fs::set_permissions(&read_only, std::fs::Permissions::from_mode(0o500)).unwrap();
+  })));
+
+  let admitted = harness
+    .dispatcher
+    .admit_input(
+      &node.id,
+      event_types::USER,
+      "my turn",
+      "user",
+      json!({"timestamp":"2030-02-02T02:00:00Z"}),
+    )
+    .await;
+  std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+  admitted.unwrap();
+  assert_eq!(updated_at_of(&harness, &node.id).await, before);
+  assert_eq!(harness.dispatcher.pending_inputs(&node.id).unwrap().len(), 1);
 }
 
 /// A user message moves only the row it was sent to; the siblings and the root rows keep their relative order.

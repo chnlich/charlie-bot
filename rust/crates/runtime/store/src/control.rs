@@ -102,16 +102,17 @@ impl ControlGuard {
   /// Release the control lock, then wait until every line appended before the release is on disk, or inside
   /// `Store::narrowed` every such line of the logs that the operation touched.
   ///
-  /// The wait covers this holder's appends and those of earlier holders, whose facts this holder may have decided on,
-  /// and it runs after the lock is free. A success that follows this call rests on durable facts; a failed fsync
-  /// reaches the caller as an error. A guard dropped without `release` waits the same way in `drop`, which can only
-  /// log a failure.
+  /// The wait covers this holder's appends and those of earlier holders, whose facts this holder may have decided on.
+  /// It and the barrier that starts it run after the lock is free: a barrier waits out the write under way on each file,
+  /// which may be an append that runs without this lock and stalls. So the wait can also cover lines that were appended
+  /// after the release, at most one sync more for each file. A success that follows this call rests on durable facts; a
+  /// failed fsync reaches the caller as an error. A guard dropped without `release` waits the same way in `drop`, which
+  /// can only log a failure.
   pub async fn release(mut self) -> StoreResult<()> {
     self.released = true;
     let (syncs, failures_before) = (Arc::clone(&self.syncs), self.failures_before());
-    let barrier = syncs.barrier();
     drop(self);
-    off_worker(|| wait_durable(&syncs, failures_before, &barrier))
+    off_worker(|| wait_durable(&syncs, failures_before, &syncs.barrier()))
   }
 
   /// Fail when a rollback has taken a line that this operation may have read. A holder calls it before a write that
@@ -151,7 +152,6 @@ impl Drop for ControlGuard {
   /// for durability here, after the lock is free.
   fn drop(&mut self) {
     let hold = self.locked.elapsed();
-    let barrier = if self.released { Vec::new() } else { self.syncs.barrier() };
     let slow =
       (self.wait > self.slow_limit || hold > self.slow_limit).then(|| SlowHold::read(self, hold));
     self.steps.end();
@@ -159,7 +159,8 @@ impl Drop for ControlGuard {
     drop(self.held.take());
     drop(self.guard.take());
     if !self.released
-      && let Err(error) = off_worker(|| wait_durable(&self.syncs, self.failures_before(), &barrier))
+      && let Err(error) =
+        off_worker(|| wait_durable(&self.syncs, self.failures_before(), &self.syncs.barrier()))
     {
       tracing::error!(
         target: STORE_LOG_TARGET,
@@ -526,5 +527,53 @@ mod tests {
         ("\"incomplete_thread_changed\"".to_string(), [false; 3])
       ]
     );
+  }
+
+  /// One session's append stalls in its write, without the control lock. A hold that ends waits for that line's barrier
+  /// with the lock already free, so another caller takes the lock before the append goes on.
+  async fn a_stalled_append_keeps_no_hold_from_being_freed(end: fn(ControlGuard)) {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("log");
+    let syncs = Arc::<AppendSyncs>::default();
+    let control = ControlLock::new(Uuid::nil(), Arc::clone(&syncs));
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
+    let went_on = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let append = std::thread::spawn({
+      let (syncs, path, went_on) = (Arc::clone(&syncs), path.clone(), Arc::clone(&went_on));
+      move || {
+        let write = || {
+          entered_tx.send(()).unwrap();
+          // The timeout only ends a failing run, in which the lock waits for this write.
+          let _ = resume_rx.recv_timeout(Duration::from_secs(10));
+          went_on.store(true, Ordering::SeqCst);
+          Ok(charliebot_core::fsutil::append_line_unsynced(&path, b"line\n", 0o666).unwrap())
+        };
+        syncs.append(&path, write).unwrap();
+      }
+    });
+    entered_rx.recv().unwrap();
+    let held = control.lock().await;
+    let ending = std::thread::spawn(move || end(held));
+    let third = control.lock().await;
+    assert!(!went_on.load(Ordering::SeqCst), "the lock stayed held while the append was stalled");
+    resume_tx.send(()).unwrap();
+    drop(third);
+    append.join().unwrap();
+    ending.join().unwrap();
+  }
+
+  #[tokio::test(flavor = "multi_thread")]
+  async fn a_release_frees_the_lock_before_it_waits_for_a_stalled_append() {
+    a_stalled_append_keeps_no_hold_from_being_freed(|guard| {
+      let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+      runtime.block_on(guard.release()).unwrap();
+    })
+    .await;
+  }
+
+  #[tokio::test(flavor = "multi_thread")]
+  async fn a_dropped_guard_frees_the_lock_before_it_waits_for_a_stalled_append() {
+    a_stalled_append_keeps_no_hold_from_being_freed(drop).await;
   }
 }

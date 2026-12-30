@@ -46,6 +46,15 @@ mod wake_retry;
 pub(crate) use admission::Admission;
 pub use archived_relay::check_session_reopen;
 
+/// The time a user message's node is lifted to.
+fn user_input_time(event: &Value) -> StoreResult<UtcDateTime> {
+  let timestamp = event
+    .get("timestamp")
+    .and_then(Value::as_str)
+    .ok_or_else(|| StoreError::new("user input event has no timestamp"))?;
+  UtcDateTime::parse(timestamp).map_err(|error| StoreError::new(error.to_string()))
+}
+
 const ADMIT_FIELDS: [&str; 8] = [
   event_types::INPUT_ID,
   event_types::REQUEST_ID,
@@ -331,17 +340,25 @@ impl Dispatcher {
       // A real user message is the one input that reorders the sidebar. It lifts only the node it
       // was sent to, to the event's time, and never backward. Rows order by updated_at, so that
       // node moves to the front of its siblings while its parent and ancestors keep their places.
-      // The lift stays after the archived-chain restore above, so a message to an archived node
-      // lifts the reopened node. It also stays before the append below, whose task_tree_changed
-      // broadcast makes the browser refetch the list that must read the lifted value.
-      if event_type == event_types::USER {
-        self.lift_user_message_node(session_id, &event).await?;
-        lap("lift");
-      }
+      // The time is read here, so a message without a usable one is refused before it is stored.
+      let lift_to =
+        if event_type == event_types::USER { Some(user_input_time(&event)?) } else { None };
       let finish = self.store.append_input(&guard, session_id, event).await?;
       lap("append");
       guard.release().await?;
       lap("durable");
+      // The lift replaces `metadata.json`, a disk write that can stall, so it runs with the control lock free. It is
+      // still after the archived-chain restore above, so a message to an archived node lifts the reopened node. The
+      // append's task_tree_changed notice may have had the browser read the old order, so a second notice follows.
+      // The message is stored by now: a failed lift is logged, because an error here would report a stored message
+      // as unsent, and the replay of a retry does not lift. The next message lifts the node.
+      if let Some(when) = lift_to {
+        match self.lift_user_message_node(session_id, when).await {
+          Ok(()) => self.store.notify_task_tree_changed(session_id).await,
+          Err(error) => tracing::error!(session_id, %error, "user_message_lift_failed"),
+        }
+        lap("lift");
+      }
       finish()?
     };
     on_admitted();
@@ -377,21 +394,9 @@ impl Dispatcher {
   }
 
   /// Lift only the node a real user message was sent to, forward only, so its parent and ancestors
-  /// keep their sidebar places. The caller runs this before the append that broadcasts the change.
-  async fn lift_user_message_node(&self, session_id: &str, event: &Value) -> StoreResult<()> {
-    let timestamp = event
-      .get("timestamp")
-      .and_then(Value::as_str)
-      .ok_or_else(|| StoreError::new("user input event has no timestamp"))?;
-    let when = UtcDateTime::parse(timestamp).map_err(|error| StoreError::new(error.to_string()))?;
-    let current = self
-      .store
-      .get_session(session_id)
-      .await?
-      .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))?;
-    if when > current.updated_at {
-      self.store.update_thinking_state(session_id, when).await?;
-    }
+  /// keep their sidebar places.
+  async fn lift_user_message_node(&self, session_id: &str, when: UtcDateTime) -> StoreResult<()> {
+    self.store.update_thinking_state(session_id, when).await?;
     self.store.refresh_tree_index_input(session_id)?;
     Ok(())
   }

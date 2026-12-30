@@ -125,7 +125,8 @@ impl AppendSyncs {
   }
 
   /// Tickets that resolve once every line appended before this call is on disk, or inside `Store::narrowed` every
-  /// such line of the logs that the task touched.
+  /// such line of the logs that the task touched. It waits out the write under way on each of those files, so a caller
+  /// frees the control lock first.
   pub(crate) fn barrier(&self) -> Vec<SyncTicket> {
     // The registry lock is dropped first: a file's ticket waits out an append that is writing it.
     let files = {
@@ -387,6 +388,35 @@ mod tests {
       .unwrap()
       .unwrap_err();
     assert!(guard.release().await.is_err());
+  }
+
+  /// The sync of an earlier holder's line fails after the later holder, which read the line, has freed the lock.
+  #[tokio::test(flavor = "multi_thread")]
+  async fn a_holder_fails_when_a_line_it_read_is_rolled_back_after_its_unlock() {
+    let (_home, store) = make_test_store();
+    let store = StdArc::new(store);
+    let path = store.chat_events_path("worker");
+    let hold = hold_append_syncs(&store, &path);
+    let _fault = inject_append_sync_fault(&store, &path, 1, Errno::EIO as i32);
+    let earlier = store.control_lock().await;
+    store.append_chat_event_locked(&earlier, "worker", json!({"type": "user"})).unwrap();
+    let earlier = tokio::spawn(earlier.release());
+    while !hold.reached() {
+      tokio::task::yield_now().await;
+    }
+    let later = store.control_lock().await;
+    assert_eq!(store.load_chat_events_sync("worker").unwrap().len(), 1);
+    let waits = queued_sync_waits(&store, &path);
+    let later = tokio::spawn(later.release());
+    while queued_sync_waits(&store, &path) == waits {
+      tokio::task::yield_now().await;
+    }
+    // Both holders have freed the lock. A dropped guard waits for the held sync too, so the gate opens first.
+    let third = store.control_lock().await;
+    drop(hold);
+    drop(third);
+    assert!(later.await.unwrap().is_err());
+    assert!(earlier.await.unwrap().is_err());
   }
 
   /// A narrowed holder fails on the log it wrote or only read, while the fsync of that log fails under it.

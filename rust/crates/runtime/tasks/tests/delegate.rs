@@ -9,10 +9,15 @@
 mod process_guard;
 mod recovery_support;
 
+use charliebot_core::config::RoutingConfig;
+use charliebot_store::compact::CompactValue;
 use charliebot_tasks::test_support::recovery_support::{
   body_text as text, stack_with_pool as stack_with,
 };
 use std::path::Path;
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::net::TcpStream;
 
 use axum::http::StatusCode;
 use charliebot_core::event_types;
@@ -122,9 +127,8 @@ fn install_router(stack: &Stack, answer: &str) -> anyhow::Result<()> {
   let path = stack.cfg.charliebot_home.join("synthetic-router.sh");
   std::fs::write(&path, format!("set -eu\ncat >/dev/null\nprintf '%s' '{answer}'\n"))?;
   let mut cfg = (*stack.cfg).clone();
-  cfg.backends.routing = Some(charliebot_core::config::RoutingConfig {
-    command: vec!["/bin/sh".to_string(), path.display().to_string()],
-  });
+  cfg.backends.routing =
+    Some(RoutingConfig { command: vec!["/bin/sh".to_string(), path.display().to_string()] });
   stack.replace_config(cfg)
 }
 
@@ -178,14 +182,12 @@ async fn assert_launched_in_pool(
     .run_events(&parent)?
     .into_iter()
     .find(|event| {
-      event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
-        == Some(event_types::TASK_DELEGATED)
-        && event.get("thread_id").and_then(charliebot_store::compact::CompactValue::as_str)
-          == Some(run_id.as_str())
+      event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_DELEGATED)
+        && event.get("thread_id").and_then(CompactValue::as_str) == Some(run_id.as_str())
     })
     .expect("the parent holds the delegation event of the launched run");
   assert_eq!(
-    delegated.get(event_types::POOL).and_then(charliebot_store::compact::CompactValue::as_str),
+    delegated.get(event_types::POOL).and_then(CompactValue::as_str),
     Some(DECLARED_POOL_ID),
     "the delegation event names the pool"
   );
@@ -773,8 +775,7 @@ async fn delegate_task_returns_403_when_manager_is_closed() -> anyhow::Result<()
   assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
   assert!(stack.store().child_ids(&manager.id)?.is_empty());
   let delegated = stack.run_events(&manager.id)?.iter().any(|event| {
-    event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
-      == Some(event_types::TASK_DELEGATED)
+    event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_DELEGATED)
   });
   assert!(!delegated, "no delegation fact was written");
   assert!(scripts.builds().is_empty());
@@ -2226,12 +2227,12 @@ async fn delegate_task_completes_when_client_disconnects_mid_route() -> anyhow::
     ),
   )?;
   let mut cfg = (*stack.cfg).clone();
-  cfg.backends.routing = Some(charliebot_core::config::RoutingConfig {
+  cfg.backends.routing = Some(RoutingConfig {
     command: vec!["/bin/sh".to_string(), router_script.display().to_string()],
   });
   stack.replace_config(cfg)?;
 
-  let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+  let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
   let addr = listener.local_addr()?;
   let router = routes::routes(&stack.tasks);
   let server = tokio::spawn(async move {
@@ -2245,7 +2246,7 @@ async fn delegate_task_completes_when_client_disconnects_mid_route() -> anyhow::
     "POST /api/internal/delegate HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer synthetic-access-key\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
     payload.len()
   );
-  let mut stream = tokio::net::TcpStream::connect(addr).await?;
+  let mut stream = TcpStream::connect(addr).await?;
   stream.write_all(http_request.as_bytes()).await?;
   stream.write_all(&payload).await?;
   stream.flush().await?;
@@ -2261,10 +2262,8 @@ async fn delegate_task_completes_when_client_disconnects_mid_route() -> anyhow::
   assert_eq!(run_of(&stack, &child_id, &run_id)?.backend.as_deref(), Some("kimi-k2.5"));
   settle_until(|| {
     Ok(stack.run_events(&manager.id)?.iter().any(|event| {
-      event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
-        == Some(event_types::TASK_DELEGATED)
-        && event.get("thread_id").and_then(charliebot_store::compact::CompactValue::as_str)
-          == Some(run_id.as_str())
+      event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_DELEGATED)
+        && event.get("thread_id").and_then(CompactValue::as_str) == Some(run_id.as_str())
     }))
   })
   .await?;
@@ -2291,7 +2290,7 @@ async fn delegate_task_completes_when_future_dropped_under_control_lock() -> any
   body["request_id"] = json!("drop-under-lock");
   let lock = stack.store().control_lock().await;
   let timed_out =
-    tokio::time::timeout(std::time::Duration::from_millis(50), post_delegate(&router, body)).await;
+    tokio::time::timeout(Duration::from_millis(50), post_delegate(&router, body)).await;
   assert!(timed_out.is_err(), "request must block on control_lock until dropped");
   assert!(
     stack.store().child_ids(&manager.id)?.is_empty(),
@@ -2304,10 +2303,8 @@ async fn delegate_task_completes_when_future_dropped_under_control_lock() -> any
   track_launch(&stack, &guard, &child_id, &run_id).await?;
   settle_until(|| {
     Ok(stack.run_events(&manager.id)?.iter().any(|event| {
-      event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
-        == Some(event_types::TASK_DELEGATED)
-        && event.get("thread_id").and_then(charliebot_store::compact::CompactValue::as_str)
-          == Some(run_id.as_str())
+      event.get("type").and_then(CompactValue::as_str) == Some(event_types::TASK_DELEGATED)
+        && event.get("thread_id").and_then(CompactValue::as_str) == Some(run_id.as_str())
     }))
   })
   .await?;

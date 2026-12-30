@@ -6,6 +6,8 @@
 //! dependency's replacement run concludes. In a workflow run that concluded `cancelled`, a job is rerun only when its
 //! annotations and those of every other cancelled job of the run show the time limit.
 
+use super::head_gate::HeadGate;
+use super::main_verdict::Watch;
 use super::*;
 
 /// The session of the landing whose cancelled integration job is rerun and passes.
@@ -130,15 +132,12 @@ async fn a_cancelled_run_without_a_lone_time_limit_reruns_nothing() {
     }
     remote.script(&sha, vec![integration_with(&required, &dependencies)]);
     let since = now_rfc3339();
-    let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
+    let watch = Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
 
     let gate =
       head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
 
-    assert!(
-      matches!(gate, head_gate::HeadGate::Unsettled { .. }),
-      "{case}: the head holds no verdict"
-    );
+    assert!(matches!(gate, HeadGate::Unsettled { .. }), "{case}: the head holds no verdict");
     assert!(remote.reruns.lock().expect("the reruns lock").is_empty(), "{case}: nothing is rerun");
     assert!(
       !remote.annotation_reads.lock().expect("the annotation reads lock").is_empty(),
@@ -163,12 +162,12 @@ async fn a_job_at_its_time_limit_again_after_its_rerun_is_unsettled_without_a_se
   listed.extend([first.clone(), again]);
   remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&first)), listed]);
   let since = now_rfc3339();
-  let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
+  let watch = Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
 
   let gate =
     head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
 
-  let head_gate::HeadGate::Unsettled { named, .. } = gate else {
+  let HeadGate::Unsettled { named, .. } = gate else {
     panic!("a job cancelled again holds no verdict");
   };
   assert!(
@@ -271,12 +270,12 @@ async fn a_counting_failure_ends_the_head_without_rerunning_a_cancelled_job() {
   remote.fails(&sha, &failing, &["x"]);
   remote.script(&sha, vec![integration_runs(&[cancelled, failing])]);
   let since = now_rfc3339();
-  let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
+  let watch = Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
 
   let gate =
     head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
 
-  let head_gate::HeadGate::Refused { new, .. } = gate else {
+  let HeadGate::Refused { new, .. } = gate else {
     panic!("a failure that counts refuses the head before any cancelled job is rerun");
   };
   let names: Vec<(String, Option<String>)> =
@@ -299,12 +298,12 @@ async fn a_rerun_github_has_not_listed_holds_the_head_only_to_the_bound() {
   let remote = QueueRemote::new(&outside);
   let cancelled = synthetic_run("rust-test", "pull_request", Some("cancelled"));
   remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&cancelled))]);
-  let watch = main_verdict::Watch { since: LONG_AGO, cadence: CADENCE, limit_secs: 60 };
+  let watch = Watch { since: LONG_AGO, cadence: CADENCE, limit_secs: 60 };
 
   let gate =
     head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
 
-  let head_gate::HeadGate::Unsettled { named, .. } = gate else {
+  let HeadGate::Unsettled { named, .. } = gate else {
     panic!("a rerun that GitHub has not listed ends the wait at the bound");
   };
   assert!(
@@ -390,12 +389,12 @@ async fn a_cancelled_matrix_shard_is_rerun_by_name_and_the_gate_clears_on_the_re
   );
   remote.script(&sha, vec![first, green]);
   let since = now_rfc3339();
-  let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
+  let watch = Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
 
   let gate =
     head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
 
-  assert!(matches!(gate, head_gate::HeadGate::Clear { .. }), "the replacement runs clear the head");
+  assert!(matches!(gate, HeadGate::Clear { .. }), "the replacement runs clear the head");
   assert_eq!(
     *remote.reruns.lock().expect("the reruns lock"),
     [shard],
@@ -430,15 +429,12 @@ async fn a_failed_aggregate_beside_a_cancelled_dependency_is_provisional() {
   );
   remote.script(&sha, vec![first, green]);
   let since = now_rfc3339();
-  let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
+  let watch = Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
 
   let gate =
     head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
 
-  assert!(
-    matches!(gate, head_gate::HeadGate::Clear { .. }),
-    "the pre-rerun failure is never judged"
-  );
+  assert!(matches!(gate, HeadGate::Clear { .. }), "the pre-rerun failure is never judged");
   assert_eq!(*remote.reruns.lock().expect("the reruns lock"), ["node-integration-selected"]);
 }
 
@@ -465,12 +461,12 @@ async fn a_workflow_run_cancelled_as_a_whole_reruns_no_dependency() {
   remote.script(&sha, vec![integration_with(&[agg], &[dep])]);
   // Neither job's annotations can be read, so the run keeps its `cancelled` conclusion.
   let since = now_rfc3339();
-  let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
+  let watch = Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
 
   let gate =
     head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
 
-  let head_gate::HeadGate::Unsettled { named, .. } = gate else {
+  let HeadGate::Unsettled { named, .. } = gate else {
     panic!("a whole-run cancellation holds no verdict");
   };
   assert!(
@@ -510,12 +506,12 @@ async fn a_dependency_rerun_cancelled_again_ends_the_head_unsettled_without_a_se
   let again = integration_with(&[agg_again], &[dep_first, dep_again, agg_first]);
   remote.script(&sha, vec![first, again]);
   let since = now_rfc3339();
-  let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
+  let watch = Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
 
   let gate =
     head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
 
-  let head_gate::HeadGate::Unsettled { named, .. } = gate else {
+  let HeadGate::Unsettled { named, .. } = gate else {
     panic!("a dependency cancelled again holds no verdict");
   };
   assert!(
@@ -553,12 +549,12 @@ async fn a_failed_aggregate_beside_a_verdictless_dependency_is_provisional_not_a
   let again = integration_with(&[agg_failed], &[dep_first, dep_again, agg_first]);
   remote.script(&sha, vec![first, again]);
   let since = now_rfc3339();
-  let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
+  let watch = Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
 
   let gate =
     head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
 
-  let head_gate::HeadGate::Unsettled { named, .. } = gate else {
+  let HeadGate::Unsettled { named, .. } = gate else {
     panic!(
       "a verdict-less dependency makes the aggregate's failure provisional, so the head is unsettled, not refused"
     );
@@ -584,12 +580,12 @@ async fn a_failed_dependency_is_not_rerun_and_its_aggregate_failure_refuses_the_
   remote.fails(&sha, &agg_failed, &["node suite fails"]);
   remote.script(&sha, vec![integration_with(&[agg_failed], &[dep_failed])]);
   let since = now_rfc3339();
-  let watch = main_verdict::Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
+  let watch = Watch { since: &since, cadence: CADENCE, limit_secs: TIMEOUT_SECS };
 
   let gate =
     head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
 
-  let head_gate::HeadGate::Refused { new, .. } = gate else {
+  let HeadGate::Refused { new, .. } = gate else {
     panic!("a failed dependency's aggregate failure is judged, not rerun");
   };
   let names: Vec<(String, Option<String>)> =

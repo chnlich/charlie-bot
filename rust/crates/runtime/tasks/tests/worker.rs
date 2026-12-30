@@ -16,6 +16,10 @@
 mod process_guard;
 
 mod fakes;
+use charliebot_agents::transport::silence::SilentTurnError;
+use charliebot_services::backend::BackendLifecycle;
+use charliebot_services::backend::MemberFailure;
+use charliebot_services::backend::ReviewImageReads;
 use fakes::{DEVIN_HOST, register_test_devin};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -27,6 +31,8 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
+use std::time::Instant;
+use tempfile::TempDir;
 
 use anyhow::Context;
 use charliebot_agents::cli_base::CliHost;
@@ -206,7 +212,7 @@ impl Translate for IdentityTranslate {
 
 fn scripted_type(
   type_name: &'static str,
-  lifecycle: Option<Arc<dyn charliebot_services::backend::BackendLifecycle>>,
+  lifecycle: Option<Arc<dyn BackendLifecycle>>,
 ) -> BackendTypeRegistration {
   BackendTypeRegistration {
     type_name,
@@ -219,7 +225,7 @@ fn scripted_type(
       compact_hint: None,
       resume_reloads_instructions: true,
       worker_resume_reloads_instructions: false,
-      review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+      review_image_reads: ReviewImageReads::None,
     },
     option_model: |_| Ok(()),
     factory: Arc::new(ScriptFactory),
@@ -249,7 +255,7 @@ fn register_scripted_claude(registry: &mut RuntimeHooks) -> Result<(), HookError
     .expect("the test sets the Claude account state before registering");
   let lifecycle = Arc::new(ClaudeCodeLifecycle::with_state(Arc::clone(&state)));
   CLAUDE_LIFECYCLE.with(|cell| *cell.borrow_mut() = Some(Arc::clone(&lifecycle)));
-  let lifecycle: Arc<dyn charliebot_services::backend::BackendLifecycle> = lifecycle;
+  let lifecycle: Arc<dyn BackendLifecycle> = lifecycle;
   registry.backend_type(scripted_type("cc-claude", Some(lifecycle)))?;
   registry.account_provider("cc-claude", Arc::new(ClaudeAccounts::new(state)))
 }
@@ -376,7 +382,7 @@ fn overloaded_result() -> Value {
 
 /// One test's directories: the charliebot home, the run's working and data directories, and the Claude config dirs.
 struct Root {
-  dir: tempfile::TempDir,
+  dir: TempDir,
 }
 
 impl Root {
@@ -600,7 +606,7 @@ impl Setup {
       instructions_content: None,
       session_meta,
       held_native_id: None,
-      run_kind: charliebot_store::run_records::RunKind::Work,
+      run_kind: RunKind::Work,
       completion: self.tasks.completion.clone(),
     })
   }
@@ -717,7 +723,7 @@ async fn test_worker_raises_pool_exhausted_when_no_account_is_left() -> anyhow::
 
   assert!(error.message.contains(POOLED), "{}", error.message);
   assert!(error.resets_at.is_some(), "the refusal names the earliest recovery");
-  assert_eq!(error.failure, charliebot_services::backend::MemberFailure::Quota);
+  assert_eq!(error.failure, MemberFailure::Quota);
   Ok(())
 }
 
@@ -1009,7 +1015,7 @@ async fn test_a_keyed_run_reattached_that_loses_its_token_ends_as_token_short() 
     task_worker.resume(Arc::new(|| false)).await.expect_err("the lost token ends the run");
   let quota =
     error.downcast_ref::<QuotaExhaustedError>().context("the run ends in a member failure")?;
-  assert_eq!(quota.failure(), charliebot_services::backend::MemberFailure::TokenShort);
+  assert_eq!(quota.failure(), MemberFailure::TokenShort);
   assert_eq!(quota.resets_at, None);
   assert_eq!(spawns.load(Ordering::SeqCst), 0, "the run follows its live process and spawns none");
   Ok(())
@@ -1034,7 +1040,7 @@ async fn test_an_unkeyed_run_reattached_that_loses_its_token_keeps_access_refuse
     task_worker.resume(Arc::new(|| false)).await.expect_err("the refused token ends the run");
   let quota =
     error.downcast_ref::<QuotaExhaustedError>().context("the run ends in a member failure")?;
-  assert_eq!(quota.failure(), charliebot_services::backend::MemberFailure::AccessRefused);
+  assert_eq!(quota.failure(), MemberFailure::AccessRefused);
   assert_eq!(spawns.load(Ordering::SeqCst), 0, "the run follows its live process and spawns none");
   Ok(())
 }
@@ -1113,17 +1119,14 @@ async fn reattach_live_pool_run(
   settle_until(|| Ok(setup.tasks.adapter.resume_follows().contains(&key))).await?;
   // The resume checks liveness before placement records the account. The process ends only after that record, so the
   // check sees the process alive and the run takes the live path.
-  let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+  let deadline = Instant::now() + Duration::from_secs(10);
   while claude_metadata::account_of(
     &store.load_meta(&session_id).await?.context("the session is stored")?,
   )
   .is_none()
   {
-    anyhow::ensure!(
-      std::time::Instant::now() < deadline,
-      "the resumed run never recorded its account"
-    );
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    anyhow::ensure!(Instant::now() < deadline, "the resumed run never recorded its account");
+    tokio::time::sleep(Duration::from_millis(20)).await;
   }
   live.kill()?;
   live.wait()?;
@@ -1437,7 +1440,7 @@ async fn test_a_temporary_529_result_writes_no_option_row() -> anyhow::Result<()
   let error = task_worker.run().await.expect_err("an overloaded login fails the run");
   let quota =
     error.downcast_ref::<QuotaExhaustedError>().context("the run ends in a quota failure")?;
-  assert_eq!(quota.failure(), charliebot_services::backend::MemberFailure::Quota);
+  assert_eq!(quota.failure(), MemberFailure::Quota);
   assert_eq!(scripts.builds().len(), 1, "a temporary failure is not relayed to another login");
   assert_eq!(quota.account_label(), None, "the overload names no login");
   let until = record_failure(&setup, None, &quota.to_string())?;
@@ -1755,9 +1758,8 @@ async fn a_reattached_silent_worker_uses_the_raw_log_budget_from_disk() -> anyho
     .await
     .expect_err("reattachment keeps the original raw-log silence budget");
 
-  let message = error
-    .downcast_ref::<charliebot_agents::transport::silence::SilentTurnError>()
-    .expect("the reattached silence ending keeps its type");
+  let message =
+    error.downcast_ref::<SilentTurnError>().expect("the reattached silence ending keeps its type");
   assert!(message.to_string().contains("silence limit"), "{message}");
   assert!(message.to_string().contains("last progress at"), "{message}");
   assert_eq!(unsafe { libc::kill(-(pid as libc::pid_t), 0) }, -1);

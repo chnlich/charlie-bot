@@ -8,4 +8,5 @@ pub mod plan;
 mod plan_close;
 mod plan_opening;
 pub mod publish;
+mod tmpfs;
 mod wrap;

@@ -2,6 +2,10 @@
 //! closed fold passes, and a sitrep statement without a label fails and names its sentence; and the refusal of a check
 //! without `--trigger`. Kept out of `artifact.rs`, whose key-file growth is capped.
 
+use std::sync::OnceLock;
+
+use tempfile::TempDir;
+
 use super::tests::test_host;
 use super::*;
 use crate::test_support::{plan_page, repo_checkout, repo_root};
@@ -119,4 +123,116 @@ fn a_check_without_a_trigger_asks_for_it_and_offers_no_way_around_the_read() {
   let error = exit.body["error"].as_str().unwrap();
   assert!(error.contains("--trigger") && error.contains("scheduled prompt"), "{error}");
   assert!(!error.contains("--assertions-only"), "{error}");
+}
+
+/// The home the check's tmpfs test composes its host over; a `LazyHost` factory is a `fn`, so the
+/// test home reaches it through this static.
+static CHECK_TMPFS_HOME: OnceLock<TempDir> = OnceLock::new();
+
+fn check_tmpfs_host() -> anyhow::Result<CliHost> {
+  let home = CHECK_TMPFS_HOME.get().expect("the check tmpfs test set its home");
+  Ok(test_host(home.path(), &repo_root()))
+}
+
+#[test]
+fn a_check_of_a_tmpfs_page_names_the_file_and_the_directory_to_write_in() {
+  let home = tempfile::tempdir().unwrap();
+  let home_display = home.path().display().to_string();
+  CHECK_TMPFS_HOME.set(home).expect("one check tmpfs test");
+  let outside = tempfile::tempdir().unwrap();
+  let page = outside.path().join("page.html");
+  std::fs::write(&page, "<p>page</p>").unwrap();
+  let args = CheckArgs {
+    file: page.display().to_string(),
+    genre: Genre::Plan,
+    trigger: None,
+    assertions_only: true,
+  };
+  let lazy_host = LazyHost::new(check_tmpfs_host);
+
+  let exit = check(&args, &lazy_host).err().expect("the tmpfs page is refused");
+
+  assert_eq!(exit.code, 2);
+  let message = exit.body["error"].as_str().unwrap();
+  assert!(
+    message.contains(&format!(
+      "artifact {} is under a tmpfs root outside the profile home",
+      page.display()
+    )),
+    "{message}"
+  );
+  assert!(
+    message
+      .contains("the file must be inside the session directory or elsewhere in the profile home"),
+    "{message}"
+  );
+  assert!(message.contains(&home_display), "{message}");
+}
+
+#[test]
+fn wrap_tmpfs_refusals_name_the_argument_and_the_directory_to_write_in() {
+  let wrap_matches = |fragment: &str, output: &str| {
+    with_infer_long_args(ArtifactCli::command())
+      .try_get_matches_from([
+        OsString::from("charliebot artifact"),
+        OsString::from("wrap"),
+        OsString::from(fragment),
+        OsString::from("--genre"),
+        OsString::from("plan"),
+        OsString::from("--output"),
+        OsString::from(output),
+      ])
+      .unwrap()
+  };
+  let home = Path::new("/home/someone/.charliebot");
+  let durable_fragment = "/home/someone/.charliebot/fragment.html";
+  let durable_page = "/home/someone/.charliebot/page.html";
+
+  let fragment_only =
+    refuse_wrap_tmpfs(&wrap_matches("/tmp/fragment.html", durable_page), home).unwrap_err();
+  assert_eq!(fragment_only.code, 2);
+  let message = fragment_only.body["error"].as_str().unwrap();
+  assert!(
+    message.contains("fragment /tmp/fragment.html is under a tmpfs root outside the profile home"),
+    "{message}"
+  );
+  assert!(
+    message
+      .contains("the file must be inside the session directory or elsewhere in the profile home"),
+    "{message}"
+  );
+  assert!(message.contains("write it in /home/someone/.charliebot"), "{message}");
+  assert!(!message.contains("--output"), "{message}");
+
+  let output_only =
+    refuse_wrap_tmpfs(&wrap_matches(durable_fragment, "/tmp/page.html"), home).unwrap_err();
+  let message = output_only.body["error"].as_str().unwrap();
+  assert!(
+    message.contains("--output /tmp/page.html is under a tmpfs root outside the profile home"),
+    "{message}"
+  );
+  assert!(!message.contains("fragment"), "{message}");
+
+  let both =
+    refuse_wrap_tmpfs(&wrap_matches("/tmp/fragment.html", "/tmp/page.html"), home).unwrap_err();
+  let message = both.body["error"].as_str().unwrap();
+  assert!(
+    message.contains(
+      "fragment /tmp/fragment.html and --output /tmp/page.html are under a tmpfs root outside the \
+       profile home"
+    ),
+    "{message}"
+  );
+  assert!(
+    message
+      .contains("the files must be inside the session directory or elsewhere in the profile home"),
+    "{message}"
+  );
+  assert!(message.contains("write them in /home/someone/.charliebot"), "{message}");
+
+  let allowed =
+    wrap_matches("/tmp/charliebot-home/fragment.html", "/tmp/charliebot-home/page.html");
+  refuse_wrap_tmpfs(&allowed, Path::new("/tmp/charliebot-home")).unwrap();
+  let durable = wrap_matches(durable_fragment, durable_page);
+  refuse_wrap_tmpfs(&durable, home).unwrap();
 }

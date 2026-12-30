@@ -41,6 +41,7 @@ use tokio::runtime::{Builder, Runtime};
 
 use super::chart::{self, ChartArgs};
 use super::kept_read::{self, ProbeResult};
+use super::tmpfs;
 use super::wrap::WrapArgs;
 use crate::page_layout;
 use crate::view_policy;
@@ -57,6 +58,9 @@ struct ArtifactCli {
 enum ArtifactCommand {
   /// Run a genre's assertions and applicable read on a local file
   ///
+  /// The file must be a durable file inside the session directory or elsewhere in the profile home; a path on
+  /// shared tmpfs scratch outside the profile home is refused.
+  ///
   /// Every genre's set holds `tag-structure` (tags pair up), `page-layout` (fits 1920 and 411 px) and `page-height`.
   ///
   /// A check whose read is refused its record because its run has ended (a check run by a trigger job after the
@@ -64,6 +68,9 @@ enum ArtifactCommand {
   /// records the kept read without a cold read.
   Check(CheckArgs),
   /// Assemble a genre page from a content fragment
+  ///
+  /// The fragment and the page must be durable files inside the session directory or elsewhere in the profile home;
+  /// a path on shared tmpfs scratch outside the profile home is refused.
   ///
   /// Exits 1 when the written page fails `tag-structure` or `page-layout`; the page stays.
   ///
@@ -165,20 +172,19 @@ fn run_wrap(
   page_layout::refuse_broken_page(&written, &host.cfg.headless_chrome_bin)
 }
 
-/// The tmpfs refusal of `artifact wrap`: `fragment` and `output` are the wrap subcommand's two path arguments.
+/// The tmpfs refusal of `artifact wrap`: `fragment` and `--output` are the wrap subcommand's two
+/// path arguments, and the refusal names each that sits on tmpfs scratch.
 fn refuse_wrap_tmpfs(matches: &ArgMatches, home: &Path) -> Result<(), CliExit> {
   let (_, wrap) = matches.subcommand().expect("the artifact command parsed a subcommand");
-  for name in ["fragment", "output"] {
-    let arg = wrap.get_one::<String>(name).expect("artifact wrap parsed its paths");
-    let path = Path::new(arg);
-    if paths::tmpfs_outside(path, &[home]) {
-      return Err(CliExit::usage(format!(
-        "{} is under a tmpfs root outside the profile home",
-        path.display()
-      )));
-    }
-  }
-  Ok(())
+  let fragment = wrap.get_one::<String>("fragment").expect("artifact wrap parsed its paths");
+  let output = wrap.get_one::<String>("output").expect("artifact wrap parsed its paths");
+  let cwd = std::env::current_dir().ok();
+  tmpfs::refuse(
+    &[("fragment", Path::new(fragment)), ("--output", Path::new(output))],
+    home,
+    caller_session().as_deref(),
+    cwd.as_deref(),
+  )
 }
 
 fn flush_stdout() -> Result<(), CliExit> {
@@ -221,12 +227,12 @@ fn check(args: &CheckArgs, lazy_host: &LazyHost) -> Result<CheckOutcome, CliExit
   }
   let host = lazy_host.get().map_err(|error| CliExit::error(format!("{error:#}")))?;
   let inputs = CheckInputs::from_process(host)?;
-  if charliebot_core::paths::tmpfs_outside(Path::new(&args.file), &[inputs.home.as_path()]) {
-    return Err(CliExit::usage(format!(
-      "artifact {} is under a tmpfs root outside the profile home",
-      args.file
-    )));
-  }
+  tmpfs::refuse(
+    &[("artifact", Path::new(&args.file))],
+    &inputs.home,
+    inputs.session_env.as_deref(),
+    Some(inputs.cwd.as_path()),
+  )?;
   close_renderer_after(check_with_host(args, &artifact, host, &inputs))
 }
 
@@ -381,15 +387,11 @@ fn resolve_path(path: &Path) -> Result<PathBuf, CliExit> {
 
 /// The server-written variable, else the cwd's name when the cwd is a session directory.
 fn session_identity(config: &CharlieBotConfig, inputs: &CheckInputs) -> Option<String> {
-  if let Some(session) = &inputs.session_env {
-    return Some(session.clone());
-  }
-  let cwd = resolve_path(&inputs.cwd).ok()?;
-  let sessions_dir = resolve_path(&config.sessions_dir()).ok()?;
-  if cwd.parent() != Some(sessions_dir.as_path()) {
-    return None;
-  }
-  cwd.file_name().map(|name| name.to_string_lossy().into_owned())
+  tmpfs::caller_session_id(
+    &config.charliebot_home,
+    inputs.session_env.as_deref(),
+    Some(inputs.cwd.as_path()),
+  )
 }
 
 /// The requesting session's `profile` from its metadata.
@@ -706,41 +708,6 @@ mod tests {
       )),
       startup_stop: StartupStop::default(),
     }
-  }
-
-  #[test]
-  fn test_wrap_refuses_a_tmpfs_fragment_or_output_outside_the_profile_home() {
-    let wrap_matches = |fragment: &str, output: &str| {
-      with_infer_long_args(ArtifactCli::command())
-        .try_get_matches_from([
-          OsString::from("charliebot artifact"),
-          OsString::from("wrap"),
-          OsString::from(fragment),
-          OsString::from("--genre"),
-          OsString::from("plan"),
-          OsString::from("--output"),
-          OsString::from(output),
-        ])
-        .unwrap()
-    };
-    let home = Path::new("/home/someone/.charliebot");
-    for (fragment, output) in [
-      ("/tmp/fragment.html", "/home/someone/.charliebot/page.html"),
-      ("/home/someone/.charliebot/fragment.html", "/tmp/page.html"),
-      ("/tmp/fragment.html", "/tmp/page.html"),
-    ] {
-      let exit = refuse_wrap_tmpfs(&wrap_matches(fragment, output), home).unwrap_err();
-      assert_eq!(exit.code, 2, "{fragment} {output}");
-      assert!(exit.body["error"].as_str().unwrap().contains("tmpfs"), "{exit:?}");
-    }
-    let allowed =
-      wrap_matches("/tmp/charliebot-home/fragment.html", "/tmp/charliebot-home/page.html");
-    refuse_wrap_tmpfs(&allowed, Path::new("/tmp/charliebot-home")).unwrap();
-    let durable = wrap_matches(
-      "/home/someone/.charliebot/fragment.html",
-      "/home/someone/.charliebot/page.html",
-    );
-    refuse_wrap_tmpfs(&durable, home).unwrap();
   }
 
   #[test]

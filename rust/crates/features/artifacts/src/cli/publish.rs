@@ -35,7 +35,8 @@ const URL_PREFIXES: [&str; 2] = ["http://", "https://"];
   after_help = "With publish.command set, arguments after -- go unchanged to its program; the directory lane takes none."
 )]
 struct PublishCli {
-  /// Path of the artifact file to publish
+  /// Path of the artifact file to publish; it must be a durable file inside the session directory or elsewhere in
+  /// the profile home — a path on shared tmpfs scratch outside the profile home is refused
   artifact: String,
 }
 
@@ -90,12 +91,13 @@ fn publish_parsed_for_session(
   host: &CliHost,
   session_id: Option<&str>,
 ) -> Result<String, CliExit> {
-  if charliebot_core::paths::tmpfs_outside(&args.artifact, &[host.cfg.charliebot_home.as_path()]) {
-    return Err(CliExit::usage(format!(
-      "artifact {} is under a tmpfs root outside the profile home",
-      args.artifact.display()
-    )));
-  }
+  let cwd = std::env::current_dir().ok();
+  super::tmpfs::refuse(
+    &[("artifact", args.artifact.as_path())],
+    &host.cfg.charliebot_home,
+    session_id,
+    cwd.as_deref(),
+  )?;
   check_artifact(host, &args.artifact, session_id)?;
   let config_path = host.cfg.config_file();
   let config = parse_config(&config_path, host.cfg.section::<Value>("publish"))?;
@@ -325,6 +327,10 @@ fn publish_through_command(
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+
+#[cfg(test)]
+#[path = "publish_tmpfs_tests.rs"]
+mod publish_tmpfs_tests;
 
 #[cfg(test)]
 #[path = "publish_unread_tests.rs"]

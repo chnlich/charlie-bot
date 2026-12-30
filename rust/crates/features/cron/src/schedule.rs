@@ -7,7 +7,9 @@
 use std::collections::HashSet;
 
 use charliebot_store::metadata::UtcDateTime;
-use chrono::{DateTime, Datelike, Duration, LocalResult, NaiveDate, Offset, TimeZone, Utc};
+use chrono::{
+  DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveTime, Offset, TimeZone, Utc,
+};
 use time::{OffsetDateTime, UtcOffset};
 
 /// The IANA zone a task names. An unknown name fails with the name in the message; the parser's own error carries
@@ -138,7 +140,7 @@ impl CronExpression {
       .take_while(|date| *date <= today)
       .filter(|date| self.date_matches(*date))
     {
-      let midnight = date.and_time(chrono::NaiveTime::MIN);
+      let midnight = date.and_time(NaiveTime::MIN);
       if date < today
         && (zone == chrono_tz::UTC
           || matches!(

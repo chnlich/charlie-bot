@@ -13,7 +13,7 @@ use axum::response::Response;
 use charliebot_compat::responses;
 use charliebot_compat::routing::get_only;
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_core::git::{GIT_DIR_NAME, REMOTE_NAME, output_within};
+use charliebot_core::git::{GIT_DIR_NAME, REMOTE_NAME, output_within, resolve_args};
 use charliebot_core::hot_reload::HotReload;
 use charliebot_core::paths;
 use charliebot_services::{FeatureContext, RuntimeHooks};
@@ -468,7 +468,7 @@ async fn resolve_range(route: &str, repo: &Path, range: &Range) -> Result<[Strin
 /// timeout answers its own error.
 async fn head_names_no_commit(repo: &Path, head: &str) -> Result<bool, Response> {
   let spec = format!("{head}^{{commit}}");
-  let args = ["rev-parse", "--verify", "--quiet", spec.as_str()];
+  let args = resolve_args(&spec);
   let output = output_within(repo, &args, None, &[], READ_TIMEOUT)
     .await
     .map_err(|error| responses::internal_error("OSError", error.to_string()))?

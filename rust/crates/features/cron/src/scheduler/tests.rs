@@ -1474,7 +1474,7 @@ async fn assert_repo_fire_prepares_a_worktree() {
   let writes: Vec<String> = calls[launch_calls.len()..]
     .iter()
     // The checkout and the hook follow the add, at the worktree's own path.
-    .filter(|call| !call.starts_with("-C ") && !call.starts_with("rev-parse --verify HEAD"))
+    .filter(|call| !call.starts_with("-C ") && !call.starts_with("rev-parse --verify --quiet HEAD"))
     .filter(|call| !call.starts_with("ls-files ") && !call.starts_with("diff "))
     .cloned()
     .collect();

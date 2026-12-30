@@ -817,7 +817,7 @@ fn fake_git_script(calls: &Path) -> String {
 case "$*" in
   "show-ref --verify --quiet refs/heads/"*)
     exit 1 ;;
-  "rev-parse --verify origin/main^{{commit}}")
+  "rev-parse --verify --quiet origin/main^{{commit}}")
     echo '{tip}'
     exit 0 ;;
 esac
@@ -831,7 +831,7 @@ case "$*" in
     mkdir -p "$7/.record" && echo "gitdir: .record" > "$7/.git" && echo ../.git > "$7/.record/gitdir" ;;
   *" reset --hard "* | *" charliebot-post-checkout "*)
     : ;;
-  "rev-parse --verify HEAD^{{commit}}")
+  "rev-parse --verify --quiet HEAD^{{commit}}")
     echo '{tip}' ;;
   "ls-files -z --others --exclude-standard" | "ls-files -z --others --ignored --exclude-standard" | \
   "ls-files -z --stage" | "diff --binary HEAD")

@@ -8,7 +8,7 @@ use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_core::git::{
   ancestry_args, common_dir_args, head_branch_or_error_args, heads_ref, ref_exists_args,
-  worktree_add_existing_branch_args,
+  resolve_args, worktree_add_existing_branch_args,
 };
 use charliebot_core::repo_worktree_lock;
 use charliebot_core::{home::MEMORY_ENTRIES_DIR_NAME, paths, str_methods, text_repr};
@@ -583,7 +583,7 @@ fn land(memory_dir: &Path, sha: &str) -> ProposalResult<Vec<(String, String)>> {
     )));
   }
   let requested_commit = format!("{sha}^{{commit}}");
-  let resolved = run_git(memory_dir, &["rev-parse", "--verify", "--quiet", &requested_commit])?;
+  let resolved = run_git(memory_dir, &resolve_args(&requested_commit))?;
   if !resolved.success {
     return Err(ProposalError::Refusal(format!(
       "'{sha}' does not resolve to a commit in {}",

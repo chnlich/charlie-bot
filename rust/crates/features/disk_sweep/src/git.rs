@@ -12,7 +12,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use charliebot_core::git::{
   GIT_DIR_NAME, GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF, common_dir_args, head_ref_args,
-  ignored_files_args, index_entries_args, output_within, tracked_diff_args, untracked_files_args,
+  ignored_files_args, index_entries_args, output_within, resolve_args, tracked_diff_args,
+  untracked_files_args,
 };
 use charliebot_core::paths::{PYCACHE_DIR_NAME, UV_CACHE_DIR_NAME, VENV_DIR_NAME};
 use tokio::runtime::Handle;
@@ -88,7 +89,7 @@ fn head_keeping_reason(path: &Path, clean: bool) -> Result<Option<&'static str>>
 }
 
 fn head_keeping(path: &Path, clean: bool) -> Result<HeadKeeping> {
-  let head = run_git(path, &["rev-parse", "--verify", "-q", "HEAD"], None)?;
+  let head = run_git(path, &resolve_args("HEAD"), None)?;
   match head.status.code() {
     Some(0) => {}
     Some(1) => return Ok(HeadKeeping::Unborn),

@@ -16,7 +16,7 @@ use anyhow::Context as _;
 
 use charliebot_core::git::{GIT_DIR_NAME, REMOTE_NAME, heads_ref, remote_ref, strip_remote_ref};
 use charliebot_core::git::{
-  ancestry_args, object_exists_args, ref_exists_args, worktree_add_detached_args,
+  ancestry_args, object_exists_args, ref_exists_args, resolve_args, worktree_add_detached_args,
   worktree_add_existing_branch_args, worktree_add_new_branch_args, worktree_prune_args,
   worktree_remove_forced_args,
 };
@@ -199,7 +199,7 @@ pub(crate) async fn git_bytes(
 pub(crate) async fn git_rev_parse_optional(repo_path: &Path, reference: &str) -> Option<String> {
   let (ok, out, _) = git_stdout(
     repo_path,
-    &["rev-parse", "--verify", "--quiet", reference],
+    &resolve_args(reference),
     SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
     "git rev-parse",
   )
@@ -331,12 +331,8 @@ pub async fn git_current_branch(repo_path: &Path) -> anyhow::Result<String> {
 /// The full commit sha *rev* resolves to, or `None` when it does not exist.
 pub async fn git_rev_parse(repo_path: &Path, rev: &str) -> Option<String> {
   let commit_object = format!("{rev}^{{commit}}");
-  match git_proc_bytes(
-    repo_path,
-    &["rev-parse", "--verify", &commit_object],
-    SUBPROCESS_GIT_READ_TIMEOUT_ASYNC,
-  )
-  .await
+  match git_proc_bytes(repo_path, &resolve_args(&commit_object), SUBPROCESS_GIT_READ_TIMEOUT_ASYNC)
+    .await
   {
     Ok(proc) if proc.returncode == 0 => {
       let out = trimmed(&proc.stdout);

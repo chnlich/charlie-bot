@@ -519,7 +519,16 @@ pub fn head_branch_or_error_args() -> [&'static str; 3] {
 /// <reference>`. `reference` is a full ref name, such as the one `heads_ref` gives. The test
 /// prints nothing and answers in its exit status: 0 when the ref exists, 1 when it does not.
 pub fn ref_exists_args(reference: &str) -> [&str; 4] {
-  ["show-ref", "--verify", "--quiet", reference]
+  ["show-ref", VERIFY_OPTION, "--quiet", reference]
+}
+
+/// The option that makes git check that a name resolves: `rev-parse --verify`, `show-ref --verify`, `tag --verify`.
+pub const VERIFY_OPTION: &str = "--verify";
+
+/// The arguments that resolve `name` to the object it names: `git rev-parse --verify --quiet <name>`. Git prints the
+/// sha and exits 0. A name that resolves to nothing exits 1 and prints nothing.
+pub fn resolve_args(name: &str) -> [&str; 4] {
+  ["rev-parse", VERIFY_OPTION, "--quiet", name]
 }
 
 /// The arguments that add a worktree at `path` on a new branch `branch` started at `start`:

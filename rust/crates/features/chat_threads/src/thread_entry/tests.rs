@@ -37,6 +37,7 @@ use tempfile::TempDir;
 use super::reply_check::{THREAD_REPLY_ENTRY, check_thread_reply, show_turn_notice};
 use super::*;
 use crate::channel_harness::RecordingExecutor;
+use crate::listener::arrival::Target;
 use crate::listener::place::ListenerPlace;
 use crate::listener::sender_role::SenderRole;
 use crate::listener::{arrival, attach};
@@ -3859,7 +3860,7 @@ async fn a_place_taken_while_a_write_waits_for_the_lock_stays_with_its_taker() {
             let fake = FakeAdapter::with_thread(&[("100", "hello")]);
             let message = fake.thread.lock().unwrap()[0].clone();
             let adapter: Arc<dyn ThreadAdapter> = fake;
-            let target = arrival::Target {
+            let target = Target {
               session_id: "s1".to_string(),
               key,
               read_key: "t1".to_string(),

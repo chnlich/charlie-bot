@@ -617,6 +617,7 @@ mod tests {
 
   use super::super::run_logs::{Action, LoggedCall, ToolResult};
   use super::*;
+  use jiff::Span;
 
   /// A call: its minute, cache-write and cache-read tokens, and its tool use as (class, result characters, outcome).
   type Call = (i64, f64, f64, Option<(ToolClass, usize, &'static str)>);
@@ -636,7 +637,7 @@ mod tests {
     LoggedCall {
       id: format!("call-{minute}"),
       model: "claude-sonnet-5-6".to_string(),
-      timestamp: Some(start + jiff::Span::new().minutes(*minute)),
+      timestamp: Some(start + Span::new().minutes(*minute)),
       counts: TokenCounts {
         cache_write: *cache_write,
         cache_read: *cache_read,

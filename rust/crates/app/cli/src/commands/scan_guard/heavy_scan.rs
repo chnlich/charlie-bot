@@ -14,6 +14,7 @@ use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
+use std::path::Path;
 
 use charliebot_core::config::SESSIONS_DIR_NAME;
 use charliebot_core::home::{CHARLIEBOT_HOME_ENV, DEFAULT_HOME_DIR_NAME, charliebot_home_dir};
@@ -130,9 +131,10 @@ impl<'a> Roots<'a> {
         }
       }
     }
-    if word == "~" || word.starts_with("~/") {
-      word = format!("{}{}", self.home, &word[1..]);
-    }
+    word = paths::expanduser_under(&word, Some(Path::new(&self.home)))
+      .expect("a home is supplied")
+      .to_string_lossy()
+      .into_owned();
     if word.contains(['$', SUBSTITUTION, '~']) {
       return None;
     }

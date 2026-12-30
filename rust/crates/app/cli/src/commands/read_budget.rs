@@ -700,7 +700,10 @@ fn resolve_token(tok: &str, base: Option<&str>) -> Option<String> {
     }
   }
   if s.starts_with("~/") {
-    s = format!("{}{}", home, &s[1..]);
+    s = paths::expanduser_under(&s, Some(Path::new(&home)))
+      .expect("a home is supplied")
+      .to_string_lossy()
+      .into_owned();
   }
   if s.contains('$') {
     return None;

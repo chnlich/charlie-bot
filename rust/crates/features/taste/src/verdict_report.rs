@@ -12,10 +12,7 @@
 //! trailer. `faults` lists every fault a report holds, each with the rule it breaks; `parse` refuses the report with
 //! its first fault, and the gate refuses the page it judges.
 
-use std::sync::LazyLock;
-
-use charliebot_tasks::verify_trailer::VERIFY_RESULT_TRAILER_PATTERN;
-use regex::Regex;
+use charliebot_tasks::verify_trailer::trailer_counts;
 
 use crate::fork_tag::{self, Kind};
 use crate::verdict_line::{self, Verdict};
@@ -40,15 +37,6 @@ const RULE_UNVERIFIABLE: &str = "each item takes a verdict word from the allowed
 const RULE_CATEGORY: &str = "the anchor names exactly one decision category: `settled-by-taste`, `omitted-taste`, `stays-with-user` or `uncovered`.";
 const RULE_COUNTS: &str = "the trailer's mismatch and approval counts equal those of the verdict lines, and `RESULT: clean` appears only when \
    no verdict line is a mismatch.";
-
-static TRAILER: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(&format!("^(?:{VERIFY_RESULT_TRAILER_PATTERN})$"))
-    .expect("the trailer pattern is a valid regex")
-});
-static COUNTS: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"^RESULT: ([0-9]+) mismatch(?:es)? \(([0-9]+) approval\)$")
-    .expect("the counts pattern is a valid regex")
-});
 
 /// One of the four decision categories the taste-match spec permits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,7 +168,7 @@ fn check(text: &str) -> Checked {
       lines.len()
     }
   };
-  let trailer_counts = trailer.as_ref().map(|(_, counts)| counts);
+  let stated_counts = trailer.map(|(_, counts)| counts);
   let mut shapes = Vec::new();
   for line in &lines[..body_end] {
     match verdict_line::shape_of(line) {
@@ -212,7 +200,7 @@ fn check(text: &str) -> Checked {
   for (line, shape) in shapes {
     let verdict = match (shape.verdict, missing) {
       (Some(verdict), _) => Some(verdict),
-      (None, 1) => match read_missing_verdict(line, &known, trailer_counts) {
+      (None, 1) => match read_missing_verdict(line, &known, stated_counts) {
         Ok(verdict) => Some(verdict),
         Err(message) => {
           faults.push(Fault::new(message, RULE_MISSING_WORD));
@@ -266,7 +254,7 @@ fn check(text: &str) -> Checked {
       text: line.to_owned(),
     });
   }
-  let counted = trailer_counts.filter(|_| all_read);
+  let counted = stated_counts.filter(|_| all_read);
   if let Some(message) = counted.and_then(|counts| count_fault(counts, &verdicts)) {
     faults.push(Fault::new(message, RULE_COUNTS));
   }
@@ -274,32 +262,32 @@ fn check(text: &str) -> Checked {
 }
 
 /// The fault that the trailer's counts make against the verdict lines, when they disagree.
-fn count_fault(trailer: &Counts, verdicts: &[Verdict]) -> Option<String> {
+fn count_fault((stated, stated_approvals): (usize, usize), verdicts: &[Verdict]) -> Option<String> {
   let mismatches = verdicts
     .iter()
     .filter(|verdict| matches!(verdict, Verdict::Mismatch | Verdict::MismatchApproval))
     .count();
   let approvals = verdicts.iter().filter(|verdict| **verdict == Verdict::MismatchApproval).count();
-  match trailer {
-    Counts::Clean if mismatches > 0 => {
-      Some(format!("RESULT: clean contradicts {mismatches} mismatch line(s)"))
-    }
-    Counts::Clean => None,
-    Counts::Counted { mismatches: stated, approvals: stated_approvals }
-      if *stated != mismatches || *stated_approvals != approvals =>
-    {
-      Some(format!(
-        "the RESULT: trailer states {stated} mismatch(es) and {stated_approvals} approval(s), but the lines hold \
-         {mismatches} and {approvals}"
-      ))
-    }
-    Counts::Counted { .. } => None,
+  if (stated, stated_approvals) == (mismatches, approvals) {
+    None
+  } else if stated == 0 {
+    // Only a clean trailer states no mismatch.
+    Some(format!("RESULT: clean contradicts {mismatches} mismatch line(s)"))
+  } else {
+    Some(format!(
+      "the RESULT: trailer states {stated} mismatch(es) and {stated_approvals} approval(s), but the lines hold \
+       {mismatches} and {approvals}"
+    ))
   }
 }
 
 /// The index of the report's last `RESULT:` trailer line and the counts it states, or `None` when it has none.
-fn find_trailer(lines: &[&str]) -> Option<(usize, Counts)> {
-  lines.iter().enumerate().rev().find_map(|(index, line)| counts(line).map(|found| (index, found)))
+fn find_trailer(lines: &[&str]) -> Option<(usize, (usize, usize))> {
+  lines
+    .iter()
+    .enumerate()
+    .rev()
+    .find_map(|(index, line)| trailer_counts(line).map(|found| (index, found)))
 }
 
 /// The first verdict line after the trailer at `at`, which the report refuses. Any other line after the trailer is a
@@ -360,37 +348,6 @@ pub fn category_name(category: Category) -> &'static str {
   }
 }
 
-/// The trailer's stated counts.
-enum Counts {
-  Clean,
-  Counted { mismatches: usize, approvals: usize },
-}
-
-impl Counts {
-  /// The mismatches and approvals the trailer states. A clean trailer states none.
-  fn stated(&self) -> (usize, usize) {
-    match self {
-      Counts::Clean => (0, 0),
-      Counts::Counted { mismatches, approvals } => (*mismatches, *approvals),
-    }
-  }
-}
-
-/// The counts a trailer line states, or `None` when the line is not the trailer.
-fn counts(line: &str) -> Option<Counts> {
-  if !TRAILER.is_match(line) {
-    return None;
-  }
-  if line == "RESULT: clean" {
-    return Some(Counts::Clean);
-  }
-  let captures = COUNTS.captures(line)?;
-  Some(Counts::Counted {
-    mismatches: captures[1].parse().ok()?,
-    approvals: captures[2].parse().ok()?,
-  })
-}
-
 /// The verdict of the one line whose verdict slot holds no verdict word, read from the trailer's count. Its verdict is
 /// confirmed when the other lines' mismatches equal the trailer's count, and a mismatch when they are one fewer. The
 /// approvals must agree, since this reading never adds an approval. `known` holds the other lines' verdicts. Without a
@@ -398,9 +355,9 @@ fn counts(line: &str) -> Option<Counts> {
 fn read_missing_verdict(
   line: &str,
   known: &[Verdict],
-  trailer: Option<&Counts>,
+  stated_counts: Option<(usize, usize)>,
 ) -> Result<Verdict, String> {
-  let Some(trailer) = trailer else {
+  let Some((stated, stated_approvals)) = stated_counts else {
     return Err(format!(
       "a verdict line omits its verdict word, and no RESULT: trailer settles it: {line}"
     ));
@@ -410,7 +367,6 @@ fn read_missing_verdict(
     .filter(|verdict| matches!(verdict, Verdict::Mismatch | Verdict::MismatchApproval))
     .count();
   let approvals = known.iter().filter(|verdict| **verdict == Verdict::MismatchApproval).count();
-  let (stated, stated_approvals) = trailer.stated();
   let fits_neither =
     || format!("the RESULT: trailer's count fits neither reading of this verdict line: {line}");
   if stated_approvals != approvals {

@@ -50,8 +50,9 @@ pub fn recorded_reboot_cut(run: &RunRecord) -> bool {
 }
 
 /// The outside end a finished run's record names: a SIGTERM exit code, or a reboot cut
-/// (`recorded_reboot_cut`). `None` for every other record. A requested stop can leave a SIGTERM exit
-/// code too, so `Sigterm` alone proves no outside stop: a caller that needs proof checks separately.
+/// (`recorded_reboot_cut`). `None` for every other record. A requested stop can leave a SIGTERM
+/// exit code too, so `Sigterm` alone proves no outside stop: a caller that needs proof checks
+/// separately.
 pub fn recorded_outside_stop(run: &RunRecord) -> Option<OutsideStop> {
   if run.exit_code.is_some_and(|code| SIGTERM_EXIT_CODES.contains(&code)) {
     return Some(OutsideStop::Sigterm);

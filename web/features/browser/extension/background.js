@@ -86,7 +86,7 @@ function dial(entry, first, onMessage, onEnd) {
 const stateOfClose = code => code === 4000 ? 'ready' : code === 4003 ? 'wrong_code' : 'unreachable';
 
 function connect(entry) {
-  if (links.has(entry.id)) return;
+  if (halted || links.has(entry.id)) return;
   const link = {ready: false};
   links.set(entry.id, link);
   const mark = async state => {
@@ -249,10 +249,12 @@ async function run(server, socket, command) {
 async function stop() {
   halted = true;
   await chrome.storage.local.set({stopped: true});
-  for (const server of [...links.keys()]) {
-    say(server, {event: 'stopped'});
-    disconnect(server);
+  // A server with no connection now, as when no agent of its has worked for a while, hears of the stop too.
+  for (const entry of await servers()) {
+    if (say(entry.id, {event: 'stopped'})) continue;
+    dial(entry, async () => ({sites: {}, stopped: await stopped()}), () => {}, () => {});
   }
+  for (const server of [...links.keys()]) disconnect(server);
   const all = await change((now, data) => {
     data.front = null;
     for (const site of Object.values(now)) {
@@ -316,6 +318,37 @@ async function send(key, tab, method, params = {}) {
 const mouse = (key, tab, type, x, y, more = {}) =>
   send(key, tab, 'Input.dispatchMouseEvent', {type, x, y, ...more});
 const LEFT = {button: 'left', buttons: 1, clickCount: 1};
+
+// Chrome on Linux brings a window to the front at a pointer press in the tab that the window shows
+// (ContentsWebView::DidGetUserInteraction), so the press goes in while the window shows an empty tab. Focus emulation
+// keeps the covered page visible to itself. Moves, releases, keys and the wheel raise nothing. One press at a time:
+// a second one must not find the tab covered and then be sent after the first uncovered it.
+let pressing = Promise.resolve();
+function mouseDown(key, tab, x, y) {
+  const done = pressing.then(() => coveredPress(key, tab, x, y));
+  pressing = done.catch(() => {});
+  return done;
+}
+
+async function coveredPress(key, tab, x, y) {
+  const down = () => mouse(key, tab, 'mousePressed', x, y, LEFT);
+  const {active, windowId} = await chrome.tabs.get(tab);
+  if (!active) return down();
+  const cover = await chrome.tabs.create({windowId, url: 'about:blank', active: false});
+  let sent;
+  try {
+    await chrome.tabs.update(cover.id, {active: true});
+    sent = down();
+    // Chrome has acted on the press once it is sent. A page that answers it with a dialog holds the reply, and the
+    // dialog needs its tab in view.
+    await Promise.race([sent.catch(() => {}), wait(1000)]);
+  } finally {
+    // A tab that the press opened stays in view.
+    if ((await chrome.tabs.get(cover.id)).active) await chrome.tabs.update(tab, {active: true});
+    await chrome.tabs.remove(cover.id);
+  }
+  await sent;
+}
 
 const KEYS = {
   Tab: 9, Enter: 13, Backspace: 8, Delete: 46, Escape: 27, PageUp: 33, PageDown: 34, End: 35, Home: 36,
@@ -392,7 +425,7 @@ const DO = {
     const tab = await tabFor(key);
     await agentActs(key);
     await mouse(key, tab, 'mouseMoved', x, y);
-    await mouse(key, tab, 'mousePressed', x, y, LEFT);
+    await mouseDown(key, tab, x, y);
     await mouse(key, tab, 'mouseReleased', x, y, {...LEFT, buttons: 0});
   },
 
@@ -400,7 +433,7 @@ const DO = {
     const tab = await tabFor(key);
     await agentActs(key);
     await mouse(key, tab, 'mouseMoved', x, y);
-    await mouse(key, tab, 'mousePressed', x, y, LEFT);
+    await mouseDown(key, tab, x, y);
     for (let i = 1; i <= 24; i++) {
       await mouse(key, tab, 'mouseMoved', x + (x2 - x) * i / 24, y + (y2 - y) * i / 24, {button: 'left', buttons: 1});
       await wait(20);
@@ -510,11 +543,25 @@ chrome.tabs.onUpdated.addListener((tab, info) => { if (info.url) moved(tab); });
 
 // A tab that a page of ours opens after an act of its server becomes the one in use while it is open. A tab that the
 // user opens stays out, by hand or from a link.
-chrome.webNavigation.onCreatedNavigationTarget.addListener(({sourceTabId, tabId}) => change(all => {
-  const key = keyOfTab(all, sourceTabId);
-  const agents = key && !all[key].asking && Date.now() - (acted[key] || 0) < 10000;
-  if (agents && !all[key].tabs.includes(tabId)) all[key].tabs.push(tabId);
-}));
+chrome.webNavigation.onCreatedNavigationTarget.addListener(async ({sourceTabId, tabId}) => {
+  const adopted = await change(all => {
+    const key = keyOfTab(all, sourceTabId);
+    const agents = key && !all[key].asking && Date.now() - (acted[key] || 0) < 10000;
+    if (!agents || all[key].tabs.includes(tabId)) return false;
+    all[key].tabs.push(tabId);
+    return true;
+  });
+  if (adopted) await gather(sourceTabId, tabId);
+});
+
+// Chrome gives the front to a popup window that a page opens, and no empty tab can cover the tab in it. So the tab moves
+// to its opener's window. The popup window closes with that, and the window manager hands the front back.
+async function gather(source, tab) {
+  const {windowId} = await chrome.tabs.get(source);
+  if ((await chrome.tabs.get(tab)).windowId === windowId) return;
+  await chrome.tabs.move(tab, {windowId, index: -1});
+  await chrome.tabs.update(tab, {active: true});
+}
 // The last tab of a site takes the site with it. Closing the tab that a step belongs to ends the step, and the other
 // tabs stay: the agent hears of it as of an act of the user, and looks.
 chrome.tabs.onRemoved.addListener(async tab => {

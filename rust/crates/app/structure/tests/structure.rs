@@ -2253,6 +2253,16 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Build a memory ref through `charliebot_services::memory_hooks::memory_ref`.",
   },
   OwnerRow {
+    name: "server_unavailable",
+    owner: "infra/cli-common",
+    hint: "Use `charliebot_cli_common::client::SERVER_UNAVAILABLE_CODE`.",
+  },
+  OwnerRow {
+    name: "outcome_unknown",
+    owner: "infra/cli-common",
+    hint: "Use `charliebot_cli_common::client::OUTCOME_UNKNOWN_CODE`.",
+  },
+  OwnerRow {
     name: "extra_forbidden",
     owner: "infra/compat",
     hint: "Answer through `charliebot_compat::extract::extra_forbidden`.",

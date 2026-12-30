@@ -50,6 +50,7 @@ use crate::watch::TreeWatch;
 
 use page_compression::{PageCompressed, page_compressed};
 
+mod inline_css;
 mod minified_inline_script;
 pub use minified_inline_script::{InlineJsLookup, InlineJsRow};
 mod page_compression;
@@ -466,8 +467,9 @@ impl Templating {
     icons: Arc<Icons>,
   ) -> Result<Environment<'static>, RenderError> {
     let loader = jinja::file_system_loader(self.loader.clone());
-    // A page's `.js` includes take the build's minified text when the switch is on; every other template, and every
-    // `.js` include with the switch off, keeps its bytes as the file has them.
+    // A page's `.js` includes take the build's minified text when the switch is on. An application stylesheet, linked or
+    // included, takes its copy without standalone notes; a vendor sheet keeps its notices. Every other template keeps
+    // its bytes as the file has them. A static file request does not read this loader.
     let minify_inline_js = self.minify_inline_js;
     let loader = move |name: &str| {
       let source = loader(name)?;
@@ -476,6 +478,7 @@ impl Templating {
         Some(lookup) if name.ends_with(".js") => {
           minified_inline_script::served(lookup, name, &text)?
         }
+        _ if name.ends_with(".css") && !name.starts_with("vendor/") => inline_css::served(&text),
         _ => text,
       };
       Ok(Some(text))

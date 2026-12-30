@@ -1,10 +1,8 @@
 //! The brotli forms of a dynamic response body, for a client whose `Accept-Encoding` names `br`.
 //!
 //! A memoized body compresses once per body version at [`MEMO_QUALITY`], and every repeat request reads the stored
-//! bytes. A body built per request, or streamed, compresses at [`FAST_QUALITY`] on every request. The chat page's body
-//! counts as built per request: the page memo keeps it, but it carries the live sidebar and bootstrap texts. A brotli
-//! stream cannot be continued after its end, so a page's shared tail cannot be built once and appended as the zstd and
-//! gzip forms are: a brotli page body compresses whole.
+//! bytes. A body built per request, or streamed, compresses at [`FAST_QUALITY`]. The chat page keeps that quality for
+//! its live data. Once a page's shared tail is compressed, only a page's head needs a fresh encoder.
 //!
 //! The qualities were measured with Node's brotli encoder (libbrotli 1.0.9, window 2^22) on the saved bodies of the
 //! mock home survey (DATA_VERSION 14):
@@ -25,6 +23,10 @@ pub const MEMO_QUALITY: u32 = 10;
 
 /// The brotli quality of a body built or streamed on each request.
 pub const FAST_QUALITY: u32 = 6;
+
+/// The quality of a page's shared tail. The scripts survive many changes of session, so the cost of the smallest form
+/// is paid once: 0.6 s on a 509 KB chat page tail, for 8 KB less than the page compressed whole at [`FAST_QUALITY`].
+const TAIL_QUALITY: u32 = 11;
 
 /// The brotli window, in bits: 2^22 bytes, the size the library uses by default.
 const LGWIN: u32 = 22;
@@ -51,12 +53,38 @@ pub fn stream_writer() -> CompressorWriter<Vec<u8>> {
 /// The brotli form of `data` at `quality`, at the window every form in this module uses. The output is deterministic
 /// for equal input and quality, so a test recompresses a served body at its table quality to check it.
 pub fn with_quality(data: &[u8], quality: u32) -> Vec<u8> {
-  let params = BrotliEncoderParams {
+  compress(data, parameters(data, quality))
+}
+
+/// A bare, appendable head writes the window header and stops on a byte boundary before the final block.
+pub(super) fn page_head(data: &[u8]) -> Vec<u8> {
+  let mut params = parameters(data, FAST_QUALITY);
+  params.appendable = true;
+  params.bare_stream = true;
+  compress(data, params)
+}
+
+/// A bare, catable tail omits the header and makes no references to the preceding head's history.
+pub(super) fn page_tail(data: &[u8]) -> Vec<u8> {
+  let mut params = parameters(data, TAIL_QUALITY);
+  params.catable = true;
+  params.bare_stream = true;
+  let mut tail = compress(data, params);
+  // Both bare streams omit the final block. ISLAST and ISLASTEMPTY close the joined stream.
+  tail.push(0x03);
+  tail
+}
+
+fn parameters(data: &[u8], quality: u32) -> BrotliEncoderParams {
+  BrotliEncoderParams {
     quality: quality as i32,
     lgwin: LGWIN as i32,
     size_hint: data.len(),
     ..Default::default()
-  };
+  }
+}
+
+fn compress(data: &[u8], params: BrotliEncoderParams) -> Vec<u8> {
   let mut out = Vec::new();
   brotli::BrotliCompress(&mut &data[..], &mut out, &params)
     .expect("compressing into a Vec cannot fail");

@@ -494,6 +494,7 @@ async fn run(
   // Work that waits for the port (the trigger walk, the deferred launches of the boot pass) starts
   // after this line.
   state.features.services.open_port();
+  routes::pages::spawn_chat_page_tail(Arc::clone(&state));
   // The checkpoint files of superseded versions go once the port is open and the first list is served. The server
   // that wrote them has stopped.
   let features = Arc::clone(&state.features);

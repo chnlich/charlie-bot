@@ -43,6 +43,9 @@ use crate::state::AppState;
 
 pub const FAMILY: Family = Family { routes, matches: |_, path| is_page_path(path) };
 
+mod tail_prewarm;
+pub(crate) use tail_prewarm::spawn_chat_page_tail;
+
 fn routes() -> Router<Arc<AppState>> {
   Router::new()
     .route("/", get_only(index))

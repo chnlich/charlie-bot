@@ -117,6 +117,7 @@ mod tests {
   use axum::extract::ws::Message;
 
   use charliebot_compat::mimetypes::MimeTypes;
+  use charliebot_core::run_token::RunTokenClaims;
   use charliebot_services::{FeatureContext, HookError, Late, RuntimeHooks, WebSocketRequest};
 
   use futures_util::StreamExt;
@@ -371,7 +372,7 @@ mod tests {
 
     let extension = "Origin: chrome-extension://abcdefgh\r\n";
     let cookie = crate::login_cookie::value(KEY);
-    let claims = charliebot_core::run_token::RunTokenClaims {
+    let claims = RunTokenClaims {
       session_id: "s".to_string(),
       run_id: "r".to_string(),
       agent: "a".to_string(),

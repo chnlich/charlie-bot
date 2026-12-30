@@ -200,7 +200,7 @@ pub fn derive(events: &[Value]) -> anyhow::Result<Vec<Message>> {
         sent.insert(text_field(event, DRAFT_ID)?);
       }
       event_types::DRAFT_FAILED => {
-        if text_field(event, "outcome")? == DraftFailureOutcome::Unknown.as_str() {
+        if DraftFailureOutcome::is_unknown(text_field(event, "outcome")?) {
           may_be_out.insert(text_field(event, DRAFT_ID)?);
         }
       }

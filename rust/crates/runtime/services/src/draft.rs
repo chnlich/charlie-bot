@@ -60,6 +60,11 @@ impl DraftFailureOutcome {
       DraftFailureOutcome::Unknown => "unknown",
     }
   }
+
+  /// Whether a `draft_failed` event's `outcome` value is [`Self::Unknown`].
+  pub fn is_unknown(value: &str) -> bool {
+    value == Self::Unknown.as_str()
+  }
 }
 
 /// Why one send failed: the text the card shows and whether the target may hold the message.

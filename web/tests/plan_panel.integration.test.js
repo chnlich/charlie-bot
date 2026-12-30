@@ -6,6 +6,9 @@
 // The check: no visible button of the Plans tab sits outside its toolbar, so a plan page's open forks draw no question
 // button under the viewer.
 //
+// The page's requests, the viewer frame's included, are answered over the DevTools pipe (lib/serve_over_cdp.js), so a
+// change of the host's network interfaces cannot abort a load.
+//
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. The test fails when it is unset or names no file.
 // CHARLIEBOT_PLANS_SHOTS names a file prefix: each case saves <prefix>_<width>px.png before it asserts.
 // ---------------------------------------------------------------------------
@@ -18,6 +21,7 @@ const {after, before, test} = require('node:test');
 
 const {openPage, until} = require('./session_page_fixture');
 const {launchChrome, stopChrome} = require('./lib/browser_driver');
+const {serveOverCdp} = require('./lib/serve_over_cdp');
 
 const WEB_DIR = path.join(__dirname, '..');
 const REPO_DIR = path.join(WEB_DIR, '..');
@@ -108,7 +112,7 @@ function reply(res, status, contentType, body) {
 
 // Serves the page at /, the session's plan registry, the plan page at the viewer's address, and the static files.
 function startServer() {
-  const server = http.createServer((req, res) => {
+  const handler = (req, res) => {
     const {pathname} = new URL(req.url, 'http://127.0.0.1');
     if (req.method !== 'GET') return reply(res, 405, 'text/plain; charset=utf-8', 'method not allowed');
     if (pathname === '/') return reply(res, 200, 'text/html; charset=utf-8', pageHtml());
@@ -120,9 +124,10 @@ function startServer() {
     if (!file) return reply(res, 404, 'text/plain; charset=utf-8', 'not found');
     const type = file.endsWith('.css') ? 'text/css; charset=utf-8' : 'application/javascript; charset=utf-8';
     return reply(res, 200, type, fs.readFileSync(file));
-  });
+  };
+  const server = http.createServer(handler);
   return new Promise((resolve) => {
-    server.listen(0, '127.0.0.1', () => resolve({server, base: `http://127.0.0.1:${server.address().port}`}));
+    server.listen(0, '127.0.0.1', () => resolve({server, handler, base: `http://127.0.0.1:${server.address().port}`}));
   });
 }
 
@@ -163,8 +168,11 @@ after(() => {
 });
 
 async function checkPlansTab({width, height}) {
-  const page = await openPage(chrome.cdp, `${fixture.base}/`, {width, height});
+  // The routing is set on the blank tab, so it holds the page's first request.
+  const page = await openPage(chrome.cdp, 'about:blank', {width, height});
   try {
+    await serveOverCdp(chrome, page, fixture.base, fixture.handler);
+    await page.send('Page.navigate', {url: `${fixture.base}/`});
     await until(async () => page.evaluate(`typeof tabs !== 'undefined' && !!tabs['chat-plans']`),
       'the Plans tab to register');
     await page.evaluate(`switchTab('chat-plans')`);

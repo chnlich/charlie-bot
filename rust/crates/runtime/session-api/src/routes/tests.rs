@@ -1,12 +1,16 @@
+use crate::test_support::GatedHome;
 use axum::extract::Path;
 use charliebot_services::FeatureContext;
 use charliebot_services::RuntimeHooks;
 use std::collections::BTreeMap;
 use std::ffi::CString;
+use std::fs::File;
 use std::fs::OpenOptions;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use std::time::Instant;
+use tokio::task::JoinHandle;
 
 use super::{StatusBody, status_memo};
 use axum::body::{Bytes, to_bytes};
@@ -983,9 +987,9 @@ async fn search_answer_with_state(
 
 /// Sessions whose chat files are FIFOs, so a search blocks at each open until the test feeds it.
 struct FifoChats {
-  _home: crate::test_support::GatedHome,
+  _home: GatedHome,
   features: Arc<FeatureContext>,
-  unread: Vec<std::path::PathBuf>,
+  unread: Vec<PathBuf>,
   /// The holders of the store while no search runs. A search's blocking work holds it once more until it ends.
   idle_holders: usize,
 }
@@ -1002,7 +1006,7 @@ impl FifoChats {
       let path = features.store.chat_events_path(&meta.id);
       std::fs::create_dir_all(path.parent().unwrap()).unwrap();
       let _ = std::fs::remove_file(&path);
-      let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+      let name = CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
       // SAFETY: `name` is a live C string.
       assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
       unread.push(path);
@@ -1012,10 +1016,10 @@ impl FifoChats {
   }
 
   /// A writer on a file a search is waiting to read, or `None` once no search runs.
-  async fn reader(&mut self) -> Option<std::fs::File> {
-    let waited_from = std::time::Instant::now();
+  async fn reader(&mut self) -> Option<File> {
+    let waited_from = Instant::now();
     loop {
-      let open = |path: &std::path::PathBuf| {
+      let open = |path: &PathBuf| {
         use std::os::unix::fs::OpenOptionsExt;
         OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(path).ok()
       };
@@ -1028,26 +1032,27 @@ impl FifoChats {
         return None;
       }
       assert!(waited_from.elapsed().as_secs() < 5, "a search neither opens a chat file nor ends");
-      tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+      tokio::time::sleep(Duration::from_millis(1)).await;
     }
   }
 
   /// The writer on the first file the search just spawned opens.
-  async fn first_reader(&mut self) -> std::fs::File {
+  async fn first_reader(&mut self) -> File {
     // Until the search takes the store, `reader` sees no search running.
     while Arc::strong_count(&self.features.store) == self.idle_holders {
-      tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+      tokio::time::sleep(Duration::from_millis(1)).await;
     }
     self.reader().await.expect("the search opens a chat file")
   }
 
   /// Feed `first` and every file a search opens after it. Returns how many it opened after `first`.
-  async fn drain(&mut self, first: std::fs::File) -> usize {
+  async fn drain(&mut self, first: File) -> usize {
+    use std::io::Write;
     let mut writer = first;
     let mut later = 0;
     loop {
       // A stopped search may close its end before this write, which then fails.
-      let _ = std::io::Write::write_all(&mut writer, b"filler\n");
+      let _ = Write::write_all(&mut writer, b"filler\n");
       drop(writer);
       match self.reader().await {
         Some(next) => writer = next,
@@ -1057,7 +1062,7 @@ impl FifoChats {
     }
   }
 
-  fn search(&self, uri: &'static str) -> tokio::task::JoinHandle<Value> {
+  fn search(&self, uri: &'static str) -> JoinHandle<Value> {
     let features = Arc::clone(&self.features);
     tokio::spawn(async move { search_answer(&features, uri).await })
   }
@@ -1081,7 +1086,7 @@ async fn a_second_find_reads_no_chat_file_while_one_is_reading() {
   let first = chats.search("/api/sessions/search?q=zqxfirst&find=true");
   let reading = chats.first_reader().await;
   let second = chats.search("/api/sessions/search?q=zqxsecond&find=true");
-  let second = tokio::time::timeout(std::time::Duration::from_secs(5), second).await;
+  let second = tokio::time::timeout(Duration::from_secs(5), second).await;
   // Feed the first search to its end before any assertion, so a failure leaves no blocked thread behind.
   let later = chats.drain(reading).await;
   first.await.unwrap();

@@ -8,15 +8,20 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use charliebot_core::RepoRoot;
+use charliebot_core::accounts::AccountsConfig;
+use charliebot_core::config::RemoteRunConfig;
 use charliebot_core::config::{
   BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig, UiConfig,
 };
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::hot_reload::HotReload;
+use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_services::child_env::AgentBaseEnvironment;
 use charliebot_services::sequence::{RestoreOutcome, SequenceCompletion};
 use charliebot_services::templating::Templating;
 use charliebot_services::{FeatureContext, HookError, RuntimeHooks, RuntimeServices, StartupStop};
+use charliebot_store::compact::CompactValue;
+use charliebot_store::metadata::TaskSpec;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{RunOutcome, RunOutcomeKind};
 use charliebot_store::{
@@ -94,27 +99,23 @@ impl ScriptedCompletion {
           .iter()
           .filter(|event| {
             matches!(
-              event.get("type").and_then(charliebot_store::compact::CompactValue::as_str),
+              event.get("type").and_then(CompactValue::as_str),
               Some("task_closed" | "task_reopened")
             )
           })
           .collect::<Vec<_>>();
         if lifecycle.last().is_some_and(|event| {
-          event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
-            == Some("task_reopened")
-            && event.get("request_id").and_then(charliebot_store::compact::CompactValue::as_str)
-              == Some(request_id)
+          event.get("type").and_then(CompactValue::as_str) == Some("task_reopened")
+            && event.get("request_id").and_then(CompactValue::as_str) == Some(request_id)
         }) {
           restored.push(node_id);
           continue;
         }
-        let last_close = history.iter().rev().find(|event| {
-          event.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
-            == Some("task_closed")
-        });
-        let close_id = last_close
-          .and_then(|event| event.get("id"))
-          .and_then(charliebot_store::compact::CompactValue::as_str);
+        let last_close = history
+          .iter()
+          .rev()
+          .find(|event| event.get("type").and_then(CompactValue::as_str) == Some("task_closed"));
+        let close_id = last_close.and_then(|event| event.get("id")).and_then(CompactValue::as_str);
         let event_scope = close_id
           .map_or_else(|| request_id.to_string(), |close_id| format!("{request_id}:{close_id}"));
         let payload = vec![
@@ -314,14 +315,11 @@ fn register_origin_slots(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   for (owner, field) in
     [("slack", "slack_origin"), ("discord", "discord_origin"), ("feishu", "feishu_origin")]
   {
-    registry.metadata_slot(charliebot_core::metadata_slot::MetadataSlot {
+    registry.metadata_slot(MetadataSlot {
       owner,
-      on: charliebot_core::metadata_slot::MetadataFile::Session,
+      on: MetadataFile::Session,
       after: None,
-      fields: vec![charliebot_core::metadata_slot::SlotField {
-        name: field,
-        default: serde_json::Value::Null,
-      }],
+      fields: vec![SlotField { name: field, default: Value::Null }],
     })?;
     registry.thread_origin_field(owner, field)?;
   }
@@ -421,10 +419,8 @@ impl Harness {
           task_parent_id: parent.map(str::to_string),
           profile,
           // A worker's task text is its Goal source, so a worker request with none gets one named by its request id.
-          task: (profile == TaskProfile::Worker).then(|| charliebot_store::metadata::TaskSpec {
-            goal: name.to_string(),
-            ..Default::default()
-          }),
+          task: (profile == TaskProfile::Worker)
+            .then(|| TaskSpec { goal: name.to_string(), ..Default::default() }),
           name: Some(name.to_string()),
           backend: Some(BACKEND_ID.to_string()),
           group: None,
@@ -593,10 +589,10 @@ pub fn config(home: &Path) -> CharlieBotConfig {
       }],
     },
     ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
-    remote_run: charliebot_core::config::RemoteRunConfig::default(),
+    remote_run: RemoteRunConfig::default(),
     github: Default::default(),
     linear: Default::default(),
-    accounts: charliebot_core::accounts::AccountsConfig::default(),
+    accounts: AccountsConfig::default(),
     sections: Sections::default(),
   }
 }

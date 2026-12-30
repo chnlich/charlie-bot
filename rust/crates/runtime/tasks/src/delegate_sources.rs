@@ -286,16 +286,19 @@ fn named_path_tokens(spec: &str) -> impl Iterator<Item = &str> {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use std::process::Command;
+  use std::sync::{Mutex, MutexGuard};
+  use std::time::Duration;
+  use tempfile::TempDir;
 
   fn run_git(dir: &Path, args: &[&str]) {
-    let status =
-      std::process::Command::new("git").args(args).current_dir(dir).status().expect("run git");
+    let status = Command::new("git").args(args).current_dir(dir).status().expect("run git");
     assert!(status.success(), "git {args:?} in {} failed", dir.display());
   }
 
   /// A temporary home whose workspace dir `workspace` holds the checkout `project`. The checkout tracks
   /// `rust/tasks/src/land_queue/owner.rs` and nothing else.
-  fn home_with_checkout() -> (tempfile::TempDir, String) {
+  fn home_with_checkout() -> (TempDir, String) {
     let home = tempfile::tempdir().expect("a temporary home");
     let checkout = home.path().join("workspace/project");
     let tracked = checkout.join("rust/tasks/src/land_queue/owner.rs");
@@ -399,13 +402,13 @@ mod tests {
   }
 
   /// Serializes the tests that hang a remote: the git program override is process-global.
-  static REMOTE_HANG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+  static REMOTE_HANG_LOCK: Mutex<()> = Mutex::new(());
 
   /// The limit of a remote call a test hangs on purpose.
-  const HUNG_REMOTE_LIMIT: std::time::Duration = std::time::Duration::from_millis(300);
+  const HUNG_REMOTE_LIMIT: Duration = Duration::from_millis(300);
 
   /// Takes the process-global remote-hang lock, ignoring a poison a failed earlier test left.
-  fn remote_hang_lock() -> std::sync::MutexGuard<'static, ()> {
+  fn remote_hang_lock() -> MutexGuard<'static, ()> {
     REMOTE_HANG_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
   }
 
@@ -413,7 +416,7 @@ mod tests {
   /// remote verb the `hang` file names and records the hung process's pid. Every other call
   /// delegates to the real git. A test holds [`REMOTE_HANG_LOCK`] for the fixture's whole life.
   struct HangingRemote {
-    _dir: tempfile::TempDir,
+    _dir: TempDir,
     repo: PathBuf,
     hang_file: PathBuf,
     pid_file: PathBuf,
@@ -476,7 +479,7 @@ exec /usr/bin/git "$@"
         if !Path::new(&format!("/proc/{pid}")).exists() {
           return;
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(20));
       }
       panic!("pid {pid} outlived the check");
     }
@@ -520,12 +523,7 @@ esac
       std::fs::write(root.join("stderr"), stderr).expect("write the fetch's stderr");
       // Inline for the reason `HangingRemote::new` gives.
       charliebot_core::git::set_git_program_override("/bin/sh", &["-c", &script, "git"]);
-      let fetched = normalize::fetch_branch(
-        root,
-        "main",
-        std::time::Duration::from_secs(10),
-        std::time::Duration::ZERO,
-      );
+      let fetched = normalize::fetch_branch(root, "main", Duration::from_secs(10), Duration::ZERO);
       charliebot_core::git::clear_git_program_override();
       match fetched {
         Ok(found) => assert!(succeeds && found.as_deref() == Some(tip.as_str()), "{found:?}"),
@@ -545,9 +543,8 @@ esac
     let remote = HangingRemote::new();
     for verb in ["ls-remote", "fetch"] {
       remote.hang(verb);
-      let error =
-        normalize::fetch_branch(&remote.repo, "main", HUNG_REMOTE_LIMIT, std::time::Duration::ZERO)
-          .expect_err("a silent remote fails the check");
+      let error = normalize::fetch_branch(&remote.repo, "main", HUNG_REMOTE_LIMIT, Duration::ZERO)
+        .expect_err("a silent remote fails the check");
       let SourceCheckError::Failed(message) = &error else {
         panic!("expected a failure, got {error}")
       };

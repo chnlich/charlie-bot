@@ -665,7 +665,9 @@ function poolPartsList(poolName, memberName) {
 }
 
 test('a 320 px pool row cuts the pool name and keeps the model name whole', {timeout: 120000}, async () => {
-  const m = await measureList(poolPartsList('Cheap manager for long running work', 'SWE-2.1 Max'), 320,
+  // The model name is short so that the pool name keeps far more than the width under which line-fit.js drops it, in
+  // any font the browser picks: the caller's locale changes that pick.
+  const m = await measureList(poolPartsList('Cheap manager for long running work', 'SWE-2.1'), 320,
     MEASURE_POOL_PARTS);
   assert.ok(m.pool.full > m.pool.shown, `the pool name is whole: ${JSON.stringify(m.pool)}`);
   assert.ok(m.member.full <= m.member.shown, `the model name is cut: ${JSON.stringify(m.member)}`);

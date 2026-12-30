@@ -265,10 +265,16 @@ mod tests {
   /// Starts the test binary again to run `root_child_process` in `mode`, with the keep switch set to `keep`. It returns
   /// the child and the root it printed.
   fn spawn_child(mode: &str, keep: Option<&str>) -> (Child, PathBuf) {
+    spawn_child_in(&env::temp_dir(), mode, keep)
+  }
+
+  /// [`spawn_child`] with `temp_dir` as the child's temporary directory, where it makes its root.
+  fn spawn_child_in(temp_dir: &Path, mode: &str, keep: Option<&str>) -> (Child, PathBuf) {
     let mut command = Command::new(env::current_exe().expect("the test binary"));
     command
       .args(["--exact", "temp_root::tests::root_child_process", "--ignored", "--nocapture"])
       .env(CHILD_MODE_ENV, mode)
+      .env("TMPDIR", temp_dir)
       .stdout(Stdio::piped())
       .stderr(Stdio::null());
     match keep {
@@ -292,11 +298,14 @@ mod tests {
   #[ignore = "integration"]
   #[test]
   fn a_root_of_a_killed_process_is_removed_and_a_live_owners_root_stays() {
-    let (mut live, live_root) = spawn_child("hold", None);
-    let (mut killed, killed_root) = spawn_child("hold", None);
+    // Every other test sweeps the shared temporary directory, and would remove the live child's root once this test kills
+    // that child. So both roots go in a directory that only this test sweeps.
+    let parent = tempfile::tempdir().expect("a private temporary directory");
+    let (mut live, live_root) = spawn_child_in(parent.path(), "hold", None);
+    let (mut killed, killed_root) = spawn_child_in(parent.path(), "hold", None);
     killed.kill().expect("kill the child helper");
     killed.wait().expect("reap the child helper");
-    let fresh = TempRoot::new(Builder::new().prefix("trigger-"));
+    let fresh = TempRoot::in_dir(Builder::new().prefix("trigger-"), parent.path());
     assert!(!killed_root.exists(), "the killed owner's root is removed: {}", killed_root.display());
     assert!(live_root.is_dir(), "the live owner's root stays: {}", live_root.display());
     drop(fresh);

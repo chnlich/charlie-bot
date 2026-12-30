@@ -4,6 +4,8 @@
 
 use std::path::Path;
 
+use charliebot_core::github_rest::issue_comments_path;
+
 use super::shared::{gh_stdout, parse_pr_url};
 
 #[cfg(test)]
@@ -35,7 +37,7 @@ pub(super) async fn announce(worktree: &Path, pr_url: Option<&str>, line: &str) 
 
 async fn post_comment(worktree: &Path, url: &str, line: &str) -> anyhow::Result<()> {
   let (repo, number) = parse_pr_url(url)?;
-  let comments = format!("repos/{repo}/issues/{number}/comments");
+  let comments = issue_comments_path(&repo, number);
   gh_stdout(worktree, &["api", &comments, "-X", "POST", "-f", &format!("body={line}")]).await?;
   Ok(())
 }

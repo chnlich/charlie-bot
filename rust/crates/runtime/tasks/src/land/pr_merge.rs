@@ -7,6 +7,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use anyhow::Context as _;
+use charliebot_core::github_rest::pull_path;
 use serde_json::Value;
 
 use super::github_retry;
@@ -54,7 +55,7 @@ where
   Run: Fn(Vec<String>) -> Fut,
   Fut: Future<Output = anyhow::Result<GhOutput>>,
 {
-  let pull = format!("repos/{repo}/pulls/{pr}");
+  let pull = pull_path(repo, pr);
   let read = match github_api::rest_get(run, &pull, None).await? {
     RestOutcome::Body { value, .. } => value,
     RestOutcome::RateLimited { reset } => return rate_limited(&pull, reset),

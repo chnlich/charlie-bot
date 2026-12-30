@@ -138,7 +138,7 @@ impl GithubDraftPlatform {
     commit: &str,
     token: &str,
   ) -> Result<(), String> {
-    let path = format!("repos/{repo}/pulls/{number}");
+    let path = github_rest::pull_path(repo, number);
     let pull = self.read(&path, token).await?;
     let state = pull["state"].as_str().ok_or_else(|| format!("GET {path}: no state"))?;
     let head = pull

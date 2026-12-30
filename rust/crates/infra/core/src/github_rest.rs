@@ -1,6 +1,8 @@
 //! GitHub's addresses and REST API: the web host, the API base, the media types and headers that each call sends, and
-//! the rate-limit headers of a reply. The GitHub feature, the Slack auto-reply reader and the landing all read them from
+//! the rate-limit headers of a reply, and the pull-request and issue-comment request paths. The GitHub feature, the Slack auto-reply reader and the landing all read them from
 //! here.
+
+use std::fmt::Display;
 
 /// The GitHub web host, as `origin` URLs, links and `gh --hostname` name it.
 pub const WEB_HOST: &str = "github.com";
@@ -27,6 +29,21 @@ pub const API_VERSION: &str = "2022-11-28";
 /// The `User-Agent` of every call that CharlieBot's own HTTP client sends to GitHub. GitHub refuses a REST call that
 /// sends none. A call through the `gh` CLI carries `gh`'s own.
 pub const USER_AGENT: &str = "charliebot";
+
+/// The request path of a repository's pull requests, which a call lists or creates. `repo` is `owner/name`.
+pub fn pulls_path(repo: &str) -> String {
+  format!("repos/{repo}/pulls")
+}
+
+/// The request path of one pull request of `repo`.
+pub fn pull_path(repo: &str, number: impl Display) -> String {
+  format!("repos/{repo}/pulls/{number}")
+}
+
+/// The request path of the comments of one issue or pull request of `repo`.
+pub fn issue_comments_path(repo: &str, number: impl Display) -> String {
+  format!("repos/{repo}/issues/{number}/comments")
+}
 
 /// The reply header that counts the requests left in the primary rate limit. A header name matches in any case.
 pub const RATE_LIMIT_REMAINING_HEADER: &str = "x-ratelimit-remaining";

@@ -4,7 +4,8 @@
 //! delays and the inline script bodies are left out. A class attribute counts as its set of names, and the empty style
 //! attribute of #messages counts as none (support/dom.rs), since a toast that a load shows and hides leaves that one.
 //! The scripts with a `src` load the same sources as a set: the page's loader appends them in the order their fetches
-//! finish, so their order in the DOM is not the switch's. Each page's inline scripts must also differ between the two
+//! finish, so their order in the DOM is not the switch's. A `blob:` source counts without its URL, which is new on each
+//! load. Each page's inline scripts must also differ between the two
 //! servers, which shows that the switch changed what the server served.
 //!
 //! A task that fires between a pair's two loads puts a `Last:` line on one row only, so each home holds the seeded cron
@@ -387,7 +388,7 @@ const PAGE_STATE_SCRIPT: &str = r#"(() => {
   document.querySelectorAll('script').forEach((script) => scripts.push(script.textContent));
   const sources = [];
   copy.querySelectorAll('script[src]').forEach((script) => {
-    sources.push(script.getAttribute('src'));
+    sources.push(script.getAttribute('src').replace(/^blob:.*/, 'blob:'));
     script.remove();
   });
   copy.querySelectorAll('script').forEach((script) => {

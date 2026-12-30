@@ -11,6 +11,7 @@ use super::tests::{
   trigger_record, write_trigger,
 };
 use super::*;
+use crate::detail::live_state::usage_needs_long_read;
 use crate::test_support::{create_node, feature_context};
 
 /// The page's first screen carries the live state (usage and pending triggers), and the memo compares that state by
@@ -91,4 +92,22 @@ async fn the_bootstrap_body_carries_the_pending_triggers_the_tray_lists() {
     json!("next"),
     "the carried list keeps fire order"
   );
+}
+
+/// A long log that no fold covers yet leaves the usage out of the first screen, and a kept fold puts it back.
+#[tokio::test]
+async fn a_long_log_without_a_kept_fold_leaves_the_usage_to_its_route() {
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
+  let meta = create_node(&features.store, "long-log-usage", None, TaskProfile::Manager).await;
+  features
+    .store
+    .append_chat_event(&meta.id, json!({"type": "user", "content": "q"}))
+    .await
+    .unwrap();
+  let needs_long_read = || usage_needs_long_read(&handles.usage, &features.store, &meta, 1);
+  assert!(needs_long_read());
+
+  handles.usage.resolve_session_usage(&meta.id, &meta).unwrap();
+  assert!(!needs_long_read(), "a kept fold reads the appended bytes alone");
 }

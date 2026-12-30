@@ -5,7 +5,7 @@ use charliebot_agents::one_shot::assistant_text;
 use charliebot_core::event_types;
 use charliebot_core::text_repr::sha256_hex;
 use charliebot_services::FeatureContext;
-use charliebot_services::draft::RegisteredDraft;
+use charliebot_services::draft::{DraftFailureOutcome, RegisteredDraft};
 use charliebot_store::control_events::{ACTOR_FIELD, ACTOR_USER, SOURCE_SESSION_ID_FIELD};
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::Value;
@@ -203,7 +203,9 @@ pub fn sent_before(
     same.contains(&log::value_text(event, log::DRAFT_ID))
       && match log::value_text(event, "type") {
         event_types::DRAFT_SENT => true,
-        event_types::DRAFT_FAILED => log::value_text(event, log::OUTCOME) == "unknown",
+        event_types::DRAFT_FAILED => {
+          DraftFailureOutcome::is_unknown(log::value_text(event, log::OUTCOME))
+        }
         _ => false,
       }
   });

@@ -106,7 +106,7 @@ pub fn state<'a>(
           && !matches!(failed, Some(DraftState::Unknown { .. })) =>
       {
         let detail = text(event, ERROR).to_string();
-        failed = Some(if text(event, OUTCOME) == DraftFailureOutcome::Unknown.as_str() {
+        failed = Some(if DraftFailureOutcome::is_unknown(text(event, OUTCOME)) {
           DraftState::Unknown { detail }
         } else {
           DraftState::Failed { detail }
@@ -161,7 +161,7 @@ pub fn may_be_out<'a>(mut events: impl Iterator<Item = &'a ChatEvent>, draft_id:
   events.any(|event| {
     event.get("type").and_then(CompactValue::as_str) == Some(event_types::DRAFT_FAILED)
       && text(event, DRAFT_ID) == draft_id
-      && text(event, OUTCOME) == DraftFailureOutcome::Unknown.as_str()
+      && DraftFailureOutcome::is_unknown(text(event, OUTCOME))
   })
 }
 

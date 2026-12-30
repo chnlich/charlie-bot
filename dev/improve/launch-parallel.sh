@@ -9,7 +9,7 @@
 # Sourced: the file defines functions and runs nothing. inflight-files.sh, inflight-owners.sh and live-sessions.sh
 # source it beside themselves, and the launch payload carries it with them. The owner lookup's parallel form reads the
 # open tasks through open-tasks.sh, which inflight-owners.sh sources beside itself and the payload carries as well.
-# The parallel live sessions walk classifies a failed page through tree-read.sh, which live-sessions.sh sources.
+# The parallel live sessions walk reads each parent through live_sessions_listing (live-sessions.sh).
 #
 # A job runs in a subshell. Bash applies errexit to that subshell only when the caller's context does not ignore it. A
 # caller that writes `|| exit 1` or `|| status=$?` on the call ignores errexit for everything the call starts, the
@@ -573,43 +573,9 @@ parallel_read_worktree_task_states() {
   done
 }
 
-# parallel_live_sessions_walk_parent <parent>: print the rows of one parent's tree, one `<child count><TAB><id><TAB><name>`
-# line per row, in page order. The parent's pages are read one after another, because each page's cursor comes from the
-# page before it. A failed page that allows another walk stops the job with its tree-read.sh status, and any other
-# failure stops it with the message that names it.
-parallel_live_sessions_walk_parent() {
-  local parent=$1
-  local cursor reply rows status
-  local -a args=()
-  cursor=
-  while :; do
-    args=(session tree --include-archived --limit 500)
-    [[ -z $parent ]] || args+=(--root "$parent")
-    [[ -z $cursor ]] || args+=(--cursor "$cursor")
-    if ! reply=$(charliebot "${args[@]}" 2>&1); then
-      status=0
-      tree_read_failure_status "$reply" || status=$?
-      if tree_read_may_restart "$status"; then exit "$status"; fi
-      printf '%s\n' "$reply" >&2
-      printf 'live sessions: charliebot session tree failed; no record was written\n' >&2
-      exit 1
-    fi
-    rows=$(jq -r '.items[] | [(.child_count | tostring), .id, .name] | @tsv' <<<"$reply") || {
-      printf 'live sessions: the tree page is not the expected JSON; no record was written\n' >&2
-      exit 1
-    }
-    [[ -z $rows ]] || printf '%s\n' "$rows"
-    cursor=$(jq -r '.next_cursor // empty' <<<"$reply") || {
-      printf 'live sessions: the tree page has no readable next_cursor; no record was written\n' >&2
-      exit 1
-    }
-    [[ -n $cursor ]] || break
-  done
-}
-
 # parallel_live_sessions_walk <array>: live_sessions_walk, breadth first and one level at a time. The parents of a level
 # are read in parallel, and their rows are taken in the level's order, so the array, the parents of the next level and
-# the first failure are the ones a one-parent-at-a-time walk gives. It returns the status of the first failing parent.
+# the first failure are the ones a one-parent-at-a-time walk gives.
 parallel_live_sessions_walk() {
   local -n found=$1
   local children id name walked_rows
@@ -617,7 +583,7 @@ parallel_live_sessions_walk() {
   local -A seen=()
   found=()
   while (( ${#level[@]} > 0 )); do
-    walked_rows=$(run_each_in_order parallel_live_sessions_walk_parent "${level[@]}") || return $?
+    walked_rows=$(run_each_in_order live_sessions_listing "${level[@]}") || return 1
     next=()
     while IFS=$'\t' read -r children id name; do
       [[ -n $id && -z ${seen[$id]+x} ]] || continue

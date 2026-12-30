@@ -471,19 +471,9 @@ fn stamp_lines(log: &str) -> Vec<StampLine> {
 /// sessions line adds its walks count after them. Any other text in it fails here.
 fn stamp_line(line: &str) -> StampLine {
   let fields: Vec<&str> = line.split('\t').collect();
-  let (step, start, end, seconds, load5) = match fields.as_slice() {
-    [step, start, end, seconds, load5] | [step, start, end, seconds, load5, _] => {
-      (*step, *start, *end, *seconds, *load5)
-    }
-    _ => panic!("a stamp line holds five or six tab-separated fields: {line:?}"),
+  let [step, start, end, seconds, load5] = fields.as_slice() else {
+    panic!("a stamp line holds five tab-separated fields: {line:?}");
   };
-  if let Some(walks) = fields.get(5) {
-    let count = walks.strip_prefix("walks=").unwrap_or_default();
-    assert!(
-      !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit()),
-      "the walks field is not walks=<count>: {line:?}"
-    );
-  }
   let value = |field: &str, name: &str| {
     field
       .strip_prefix(name)

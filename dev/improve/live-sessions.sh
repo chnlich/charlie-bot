@@ -23,81 +23,42 @@
 source "$(dirname "${BASH_SOURCE[0]}")/launch-parallel.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/tree-read.sh"
 
-# The walks allowed in all, the first one included, so four restarts at most. A walk's tree calls take 10 to 16 s on the
-# agent box. A walk that loses an answer also waits out the client's 60 s request bound. Each restart walks the tree
-# again from the roots.
-LIVE_SESSIONS_MAX_WALKS=5
+# live_sessions_listing <parent>: print `<child count><TAB><id><TAB><name>` for each row beneath <parent>, or for each
+# root when <parent> is empty.
+live_sessions_listing() {
+  tree_read_listing "$1" '[(.child_count | tostring), .id, .name]' 'live sessions' 'no record was written'
+}
 
 # live_sessions_walk <array>: fill the named array with `<session id><TAB><name>` for each session the tree lists, in
-# walk order. Each call starts from the roots with empty state: the array, the queue of parents, the seen rows and the
-# cursor. A failed page that allows another walk returns its tree-read.sh status, and any other failure returns 1 after
-# naming it.
+# walk order. A failure returns 1 after naming it.
 live_sessions_walk() {
   if launch_parallel_on; then parallel_live_sessions_walk "$1"; return; fi
   local -n found=$1
-  local parent cursor reply rows children id name status
-  local -a queue=("") args=()
+  local parent rows children id name
+  local -a queue=("")
   local -A seen=()
   found=()
   while (( ${#queue[@]} > 0 )); do
     parent=${queue[0]}
     queue=("${queue[@]:1}")
-    cursor=
-    while :; do
-      args=(session tree --include-archived --limit 500)
-      [[ -z $parent ]] || args+=(--root "$parent")
-      [[ -z $cursor ]] || args+=(--cursor "$cursor")
-      if ! reply=$(charliebot "${args[@]}" 2>&1); then
-        status=0
-        tree_read_failure_status "$reply" || status=$?
-        if tree_read_may_restart "$status"; then return "$status"; fi
-        printf '%s\n' "$reply" >&2
-        printf 'live sessions: charliebot session tree failed; no record was written\n' >&2
-        return 1
-      fi
-      rows=$(jq -r '.items[] | [(.child_count | tostring), .id, .name] | @tsv' <<<"$reply") || {
-        printf 'live sessions: the tree page is not the expected JSON; no record was written\n' >&2
-        return 1
-      }
-      while IFS=$'\t' read -r children id name; do
-        [[ -n $id && -z ${seen[$id]+x} ]] || continue
-        seen[$id]=1
-        found+=("$id"$'\t'"$name")
-        if (( children > 0 )); then queue+=("$id"); fi
-      done <<<"$rows"
-      cursor=$(jq -r '.next_cursor // empty' <<<"$reply") || {
-        printf 'live sessions: the tree page has no readable next_cursor; no record was written\n' >&2
-        return 1
-      }
-      [[ -n $cursor ]] || break
-    done
+    rows=$(live_sessions_listing "$parent") || return 1
+    while IFS=$'\t' read -r children id name; do
+      [[ -n $id && -z ${seen[$id]+x} ]] || continue
+      seen[$id]=1
+      found+=("$id"$'\t'"$name")
+      if (( children > 0 )); then queue+=("$id"); fi
+    done <<<"$rows"
   done
 }
 
 # live_sessions_record <file>: write the record of sessions the live server knows to <file>. The tree is walked from its
-# roots, including archived rows, a page of 500 at a time, and each row with children is walked in turn. A walk that may
-# start again (tree-read.sh) does so from the roots, up to LIVE_SESSIONS_MAX_WALKS walks in all.
-# On a failure the function names it and writes no file. On return, live_sessions_walks holds the walks made, the failed
-# one included, which the launch's stamp records (launch-live-record.sh).
+# roots, including archived rows, and each row with children is walked in turn. On a failure the function names it and
+# writes no file.
 live_sessions_record() {
-  local out=$1 read_at attempt=0 walk_status=0 content line reason
+  local out=$1 read_at content line
   local -a walked=()
-  while :; do
-    attempt=$((attempt + 1))
-    live_sessions_walks=$attempt
-    read_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 1
-    walk_status=0
-    live_sessions_walk walked || walk_status=$?
-    if (( walk_status == 0 )); then break; fi
-    tree_read_may_restart "$walk_status" || return 1
-    reason=$(tree_read_reason "$walk_status") || return 1
-    if (( attempt == LIVE_SESSIONS_MAX_WALKS )); then
-      printf 'live sessions: %s on the last of %s walks; no record was written\n' "$reason" "$attempt" >&2
-      return 1
-    fi
-    printf 'live sessions: %s on walk %s of %s; restarting from the roots\n' \
-      "$reason" "$attempt" "$LIVE_SESSIONS_MAX_WALKS" >&2
-  done
+  read_at=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 1
+  live_sessions_walk walked || return 1
   content="read_at"$'\t'"$read_at"$'\n'
   for line in "${walked[@]}"; do
     content+="$line"$'\n'

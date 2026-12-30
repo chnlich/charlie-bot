@@ -5,8 +5,7 @@
 #
 # The tree is read through `charliebot session tree`, as the live sessions walk reads it, from the roots down. A row
 # whose open_descendant_count is 0 has no open task beneath it, so the walk does not read that row's children. A row's
-# task_state says whether the row itself is open. A walk whose page fails in a way tree-read.sh allows starts again from
-# the roots, up to OPEN_TASKS_MAX_WALKS walks.
+# task_state says whether the row itself is open. tree-read.sh reads each listing.
 #
 # IMPROVE_LAUNCH_PARALLEL chooses the walk as it chooses the other reads (launch-parallel.sh): the parallel walk reads
 # each level's rows in parallel and prints the same ids in the same order as the serial walk.
@@ -16,42 +15,11 @@
 source "$(dirname "${BASH_SOURCE[0]}")/launch-parallel.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/tree-read.sh"
 
-OPEN_TASKS_MAX_WALKS=5
-
 # open_tasks_page <parent>: print `<id><TAB><task state><TAB><open descendant count>` for each row beneath <parent>, or
-# for each root when <parent> is empty, page by page. A failed page that allows another walk returns its tree-read.sh
-# status; any other failure returns 1 after its message.
+# for each root when <parent> is empty.
 open_tasks_page() {
-  local parent=$1
-  local cursor= reply rows status
-  local -a args=()
-  while :; do
-    args=(session tree --include-archived --limit 500)
-    [[ -z $parent ]] || args+=(--root "$parent")
-    [[ -z $cursor ]] || args+=(--cursor "$cursor")
-    if ! reply=$(charliebot "${args[@]}" 2>&1); then
-      status=0
-      tree_read_failure_status "$reply" || status=$?
-      if tree_read_may_restart "$status"; then return "$status"; fi
-      printf '%s\n' "$reply" >&2
-      printf 'cannot read the open tasks: charliebot session tree failed; no owner was read\n' >&2
-      return 1
-    fi
-    jq -e '(.items | type) == "array"' <<<"$reply" >/dev/null || {
-      printf 'cannot read the open tasks: the tree page is not the expected JSON; no owner was read\n' >&2
-      return 1
-    }
-    rows=$(jq -r '.items[] | [.id, .task_state, (.open_descendant_count | tostring)] | @tsv' <<<"$reply") || {
-      printf 'cannot read the open tasks: the tree page is not the expected JSON; no owner was read\n' >&2
-      return 1
-    }
-    [[ -z $rows ]] || printf '%s\n' "$rows"
-    cursor=$(jq -r '.next_cursor // empty' <<<"$reply") || {
-      printf 'cannot read the open tasks: the tree page has no readable next_cursor; no owner was read\n' >&2
-      return 1
-    }
-    [[ -n $cursor ]] || return 0
-  done
+  tree_read_listing "$1" '[.id, .task_state, (.open_descendant_count | tostring)]' \
+    'cannot read the open tasks' 'no owner was read'
 }
 
 # open_tasks_open <rows>: print the ids of the rows whose task is open. The rows are the lines open_tasks_page prints.
@@ -71,7 +39,7 @@ open_tasks_walk_serial() {
   while (( ${#level[@]} > 0 )); do
     rows=
     for parent in "${level[@]}"; do
-      page=$(open_tasks_page "$parent") || return $?
+      page=$(open_tasks_page "$parent") || return 1
       rows+=$page$'\n'
     done
     open_tasks_open "$rows"
@@ -84,38 +52,22 @@ open_tasks_walk_parallel() {
   local -a level=("")
   local rows
   while (( ${#level[@]} > 0 )); do
-    rows=$(run_each_in_order open_tasks_page "${level[@]}") || return $?
+    rows=$(run_each_in_order open_tasks_page "${level[@]}") || return 1
     open_tasks_open "$rows"
     mapfile -t level < <(open_tasks_descend "$rows")
   done
 }
 
-# open_task_ids: print the ids of the open tasks, one per line, in walk order. A walk that may start again (tree-read.sh)
-# does so from the roots, up to OPEN_TASKS_MAX_WALKS walks; the walk that completes is the one printed. Any other failure
+# open_task_ids: print the ids of the open tasks, one per line, in walk order. A walk that fails prints no id and
 # returns 1 after its message.
 open_task_ids() {
-  local attempt status=0 ids reason
-  for (( attempt = 1; attempt <= OPEN_TASKS_MAX_WALKS; attempt++ )); do
-    if (( attempt > 1 )); then
-      reason=$(tree_read_reason "$status") || return 1
-      printf 'cannot read the open tasks: %s; restarting from the roots\n' "$reason" >&2
-    fi
-    status=0
-    if launch_parallel_on; then
-      ids=$(open_tasks_walk_parallel) || status=$?
-    else
-      ids=$(open_tasks_walk_serial) || status=$?
-    fi
-    if (( status == 0 )); then
-      [[ -z $ids ]] || printf '%s\n' "$ids"
-      return 0
-    fi
-    tree_read_may_restart "$status" || return 1
-  done
-  reason=$(tree_read_reason "$status") || return 1
-  printf 'cannot read the open tasks: %s on the last of %d walks; no owner was read\n' \
-    "$reason" "$OPEN_TASKS_MAX_WALKS" >&2
-  return 1
+  local ids
+  if launch_parallel_on; then
+    ids=$(open_tasks_walk_parallel) || return 1
+  else
+    ids=$(open_tasks_walk_serial) || return 1
+  fi
+  [[ -z $ids ]] || printf '%s\n' "$ids"
 }
 
 # open_session_dirs <sessions>: read the open task ids on stdin, one per line, and print the session directory of each

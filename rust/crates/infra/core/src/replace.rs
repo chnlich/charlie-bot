@@ -133,7 +133,7 @@ pub(crate) fn swap_in(
 #[cfg(test)]
 thread_local! {
   /// Set by a test, to run code between the lookup that finds no target and the rename.
-  static BEFORE_NEW_RENAME: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+  static BEFORE_NEW_RENAME: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
 }
 
 fn exchange(sibling: &Path, path: &Path) -> Result<(), Errno> {

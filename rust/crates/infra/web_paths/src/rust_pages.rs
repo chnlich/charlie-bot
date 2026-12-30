@@ -112,6 +112,7 @@ mod harness {
 
   use anyhow::{Context, bail};
   use regex::Regex;
+  use tempfile::TempDir;
 
   use super::PAGE_SOURCES;
 
@@ -322,7 +323,7 @@ mod harness {
   }
 
   /// Writes each `(path, text)` under a fresh repository root and returns the root.
-  fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
+  fn tree(files: &[(&str, &str)]) -> TempDir {
     let root = tempfile::tempdir().expect("a temporary directory");
     for (path, text) in files {
       let file = root.path().join(path);

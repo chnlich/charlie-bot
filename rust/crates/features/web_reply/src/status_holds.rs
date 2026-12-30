@@ -68,7 +68,8 @@ mod tests {
   #[test]
   fn a_waiting_read_that_passes_holds_nothing_and_stores() {
     let item = json!({"text": "Approve the release"});
-    let waiting = ask_rounds::holds(&item, "CODES: none", &[]).expect("the answer reads");
+    let waiting = ask_rounds::holds(&item, "CODES: none\nHOW: no change", &[], false)
+      .expect("the answer reads");
     let holds = hold_lines(&[], &waiting, &[]);
 
     assert!(holds.is_empty(), "{holds:?}");
@@ -79,8 +80,8 @@ mod tests {
   fn a_waiting_read_holds_on_its_unknown_code_and_not_on_a_known_word() {
     let item = json!({"text": "Approve the release"});
     let known = ["take off".to_string()];
-    let waiting =
-      ask_rounds::holds(&item, "CODES: take off, F12", &known).expect("the answer reads");
+    let waiting = ask_rounds::holds(&item, "CODES: take off, F12\nHOW: no change", &known, false)
+      .expect("the answer reads");
 
     assert_eq!(waiting.len(), 1, "{waiting:?}");
     assert!(waiting[0].ends_with(": F12 stands without a gloss or a readable name"), "{waiting:?}");
@@ -93,9 +94,11 @@ mod tests {
       "context": "开：PR供人评审，合并后用golden eval测速脚本（大家做速度对比用的那套脚本）跑的代理测试启动时查到凭证就退出，合并仍由你来点。不开：我们自己的会话照样在作业里自己清凭证，别人用这个脚本时口子还在。两次独立评审都干净。现在问是因为草稿刚备好，以你名义开PR要你点。",
     });
     let listing_both =
-      ask_rounds::holds(&item, "CODES: 测速脚本, 代理测试", &[]).expect("the answer reads");
+      ask_rounds::holds(&item, "CODES: 测速脚本, 代理测试\nHOW: no change", &[], false)
+        .expect("the answer reads");
     let listing_unglossed_only =
-      ask_rounds::holds(&item, "CODES: 代理测试", &[]).expect("the answer reads");
+      ask_rounds::holds(&item, "CODES: 代理测试\nHOW: no change", &[], false)
+        .expect("the answer reads");
 
     assert_eq!(listing_both.len(), 1, "{listing_both:?}");
     assert!(
@@ -121,7 +124,8 @@ mod tests {
   #[test]
   fn a_waiting_finding_holds_with_a_line_that_names_its_item_and_finding() {
     let item = json!({"text": "Approve the release"});
-    let waiting = ask_rounds::holds(&item, "CODES: release train", &[]).expect("the answer reads");
+    let waiting = ask_rounds::holds(&item, "CODES: release train\nHOW: no change", &[], false)
+      .expect("the answer reads");
     let holds = hold_lines(&[], &waiting, &[]);
 
     assert!(!stores(&holds, true));
@@ -156,11 +160,16 @@ mod tests {
   #[test]
   fn the_gloss_line_prints_for_a_shorthand_that_a_waiting_read_holds() {
     let item = json!({"text": "Approve the release"});
-    let waiting = ask_rounds::holds(&item, "CODES: F12", &[]).expect("the answer reads");
+    let waiting =
+      ask_rounds::holds(&item, "CODES: F12\nHOW: no change", &[], false).expect("the answer reads");
 
     assert_eq!(gloss_hint(&[], &waiting), Some(GLOSS_HINT));
     assert_eq!(
-      gloss_hint(&[], &ask_rounds::holds(&item, "CODES: none", &[]).expect("the answer reads")),
+      gloss_hint(
+        &[],
+        &ask_rounds::holds(&item, "CODES: none\nHOW: no change", &[], false)
+          .expect("the answer reads")
+      ),
       None
     );
   }

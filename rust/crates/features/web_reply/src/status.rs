@@ -601,6 +601,12 @@ pub async fn unread_waiting(
       (held > 0).then(|| (link.to_string(), json!(held)))
     })
     .collect();
+  // The unread items whose code holds are spent: such an item is read again for its HOW line alone.
+  let codes_capped: Vec<&Option<String>> = unread
+    .iter()
+    .map(|item| &item.link)
+    .filter(|link| ask_rounds::codes_capped(&ask_log, link.as_deref()))
+    .collect();
   let turn = session_turn::current_turn(features, session_id)?;
   let settle = settle_items(items, &stored_waiting, &turn);
   let stored_remaining = stored.as_ref().map(|status| status.remaining.clone()).unwrap_or_default();
@@ -609,6 +615,9 @@ pub async fn unread_waiting(
   let mut answer = json!({"unread": unread});
   if !opening_held.is_empty() {
     answer["opening_held_reads"] = Value::Object(opening_held);
+  }
+  if !codes_capped.is_empty() {
+    answer["codes_capped_links"] = json!(codes_capped);
   }
   let stored_now = stored.as_ref().and_then(|status| status.now.as_deref());
   if let Some(Some(now)) = &patch.now

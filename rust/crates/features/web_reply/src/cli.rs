@@ -92,7 +92,7 @@ enum StatusCommand {
   /// A held set exits 3 and stores nothing: revise each finding it prints, then submit the file again.
   /// An ownership-held Remaining list stores on its third submission, revised or not.
   /// Now line findings and a linked page's opening findings each hold two submissions. The next one stores and lists
-  /// them. A refused Now claim holds at every count.
+  /// them. A refused Now claim holds at every count, and so does a decision page that does not say how its change works.
   Set(StatusSetArgs),
   /// Confirm that the stored status needs no change
   Confirm,
@@ -309,8 +309,12 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
         &questions,
       )
       .map_err(anyhow_exit)?;
+      let codes_capped = unread_result
+        .get("codes_capped_links")
+        .and_then(Value::as_array)
+        .is_some_and(|links| links.contains(item.get("link").unwrap_or(&Value::Null)));
       let probe = read_probe(host, CallClass::ColdRead, &probe_prompt, &system_prompt, |answer| {
-        ask_rounds::holds(item, answer, &vocabulary.known_terms)
+        ask_rounds::holds(item, answer, &vocabulary.known_terms, codes_capped)
       })
       .map_err(anyhow_exit)?;
       let Some(backend) = probe.backend_id else {
@@ -324,8 +328,10 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
       };
       let answer =
         probe.answer.expect("a successful ask probe has the answering backend's response");
-      ask_holds
-        .extend(ask_rounds::holds(item, &answer, &vocabulary.known_terms).map_err(anyhow_exit)?);
+      ask_holds.extend(
+        ask_rounds::holds(item, &answer, &vocabulary.known_terms, codes_capped)
+          .map_err(anyhow_exit)?,
+      );
       let check = ColdReadCheck {
         session_id: &session_id,
         name: cold_read::ASK,

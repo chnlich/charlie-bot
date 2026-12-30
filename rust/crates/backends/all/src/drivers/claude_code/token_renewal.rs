@@ -32,12 +32,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use charliebot_core::claude_credentials::{OAUTH_KEY, refresh_expiry};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::fsutil;
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::utc_datetime::UtcDateTime;
 use serde_json::{Value, json};
-use time::OffsetDateTime;
 use tokio::sync::OwnedMutexGuard;
 
 use super::claude_accounts::{self, LESS_THAN_ROUND_MINIMUM, token_expiry};
@@ -45,7 +45,6 @@ use super::cli_lock::{CliLock, Take};
 use super::cli_reason;
 use super::login_dirs::{self, CREDENTIALS_FILE};
 use super::renewal_locks::RenewalLocks;
-use super::time_stamps::to_utc_datetime;
 
 /// The program that renews a login: the `claude` on the server's PATH, the binary the login's sessions run.
 pub const CLI_PROGRAM: &str = "claude";
@@ -120,7 +119,11 @@ impl CliRenewal {
       return Ok(Renewal::Refused("the credentials hold no refresh token".to_string()));
     };
     // A login whose stated end is past has no period left to renew in, so the CLI is not run and the file is not written.
-    if let Some(end) = stated_login_end(&data).filter(|end| end.into_inner() <= now.into_inner()) {
+    if let Some(end) = data
+      .get(OAUTH_KEY)
+      .and_then(refresh_expiry)
+      .filter(|end| end.into_inner() <= now.into_inner())
+    {
       return Ok(Renewal::Refused(format!(
         "the login's period ended at {end}, so no renewal request was made"
       )));
@@ -190,23 +193,12 @@ fn read_output(output: &mut File) -> anyhow::Result<String> {
 }
 
 fn refresh_token_of(data: &Value) -> Option<&str> {
-  data
-    .pointer("/claudeAiOauth/refreshToken")
-    .and_then(Value::as_str)
-    .filter(|token| !token.is_empty())
-}
-
-/// The end of the login that `data` states in `refreshTokenExpiresAt`, the Unix-millisecond time when the refresh token
-/// stops working. `None` when the file states no usable end.
-fn stated_login_end(data: &Value) -> Option<UtcDateTime> {
-  let end_ms = data.pointer("/claudeAiOauth/refreshTokenExpiresAt")?.as_i64()?;
-  let seconds = OffsetDateTime::from_unix_timestamp(end_ms / 1000).ok()?;
-  Some(to_utc_datetime(seconds))
+  data.get(OAUTH_KEY)?.get("refreshToken")?.as_str().filter(|token| !token.is_empty())
 }
 
 /// The access token of `data`, when the file holds one that outlives `now`.
 fn published_access_token(data: &Value, now: UtcDateTime) -> Option<String> {
-  let oauth = data.get("claudeAiOauth")?;
+  let oauth = data.get(OAUTH_KEY)?;
   let access =
     oauth.get("accessToken").and_then(Value::as_str).filter(|token| !token.is_empty())?;
   let expires_at = token_expiry(oauth).ok()?;
@@ -217,9 +209,9 @@ fn published_access_token(data: &Value, now: UtcDateTime) -> Option<String> {
 fn mark_expired(credentials: &Path, data: &Value, now: UtcDateTime) -> anyhow::Result<()> {
   let mut marked = data.clone();
   let oauth = marked
-    .get_mut("claudeAiOauth")
+    .get_mut(OAUTH_KEY)
     .and_then(Value::as_object_mut)
-    .with_context(|| format!("{} holds no claudeAiOauth object", credentials.display()))?;
+    .with_context(|| format!("{} holds no {OAUTH_KEY} object", credentials.display()))?;
   let expired_ms = (now.into_inner().unix_timestamp() - MARKED_EXPIRED_SECS) * 1000;
   oauth.insert("expiresAt".to_string(), json!(expired_ms));
   write_json(credentials, &marked)

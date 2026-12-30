@@ -1416,6 +1416,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::home::CREDENTIALS_FILE`.",
   },
   OwnerRow {
+    name: "claudeAiOauth",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::claude_credentials::OAUTH_KEY`.",
+  },
+  OwnerRow {
     name: "credentials.yaml",
     owner: "infra/core",
     hint: "Use `charliebot_core::config::CREDENTIALS_FILENAME`.",

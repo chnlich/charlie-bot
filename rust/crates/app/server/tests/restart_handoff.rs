@@ -8,7 +8,7 @@ mod support;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -18,6 +18,10 @@ use std::time::{Duration, Instant};
 
 use charliebot_core::inherited_listener::{USE_INHERITED_LISTENER_ENV, listen_shared};
 use nix::sys::signal::{Signal, kill};
+use nix::sys::socket::sockopt::{ReuseAddr, ReusePort};
+use nix::sys::socket::{
+  AddressFamily, SockFlag, SockType, SockaddrIn, bind, getsockname, setsockopt, socket,
+};
 use nix::unistd::Pid;
 use tempfile::TempDir;
 
@@ -91,11 +95,18 @@ fn answer(mut stream: TcpStream) -> Result<(), String> {
   if answer.starts_with(b"HTTP/1.1 ") { Ok(()) } else { Err("no answer".to_string()) }
 }
 
-/// A home whose server listens on a free loopback port.
-fn home_with_port() -> (TempDir, SocketAddr) {
+/// A home whose server listens on a free loopback port, and the socket that reserves that port for the test. A server
+/// here binds the port itself and leaves it free between a stop and the next start, so without the reservation another
+/// test's socket can take it. The reservation is bound and never listens: the kernel gives its port to no other bind of
+/// port 0 and to no connection, while a server binds it and the reservation takes none of its connections.
+fn home_with_port() -> (TempDir, SocketAddr, OwnedFd) {
   let root = tempfile::tempdir().expect("a root");
-  let port =
-    TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port").local_addr().expect("addr").port();
+  let reservation =
+    socket(AddressFamily::Inet, SockType::Stream, SockFlag::SOCK_CLOEXEC, None).expect("a socket");
+  setsockopt(&reservation, ReuseAddr, &true).expect("SO_REUSEADDR");
+  setsockopt(&reservation, ReusePort, &true).expect("SO_REUSEPORT");
+  bind(reservation.as_raw_fd(), &SockaddrIn::new(127, 0, 0, 1, 0)).expect("a free port");
+  let port = getsockname::<SockaddrIn>(reservation.as_raw_fd()).expect("the port").port();
   fs::write(
     root.path().join("config.yaml"),
     format!(
@@ -105,7 +116,7 @@ fn home_with_port() -> (TempDir, SocketAddr) {
     ),
   )
   .expect("the config");
-  (root, SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+  (root, SocketAddr::from((Ipv4Addr::LOCALHOST, port)), reservation)
 }
 
 fn signal(server: &Server, signal: Signal) {
@@ -128,7 +139,7 @@ enum AtStop {
 /// failed, of those the server promised to answer. The new server then stops too, and its successor serves the socket
 /// it leaves.
 fn replace_under_connections(at_stop: AtStop, count: usize) -> Vec<String> {
-  let (root, address) = home_with_port();
+  let (root, address, _reservation) = home_with_port();
   let log = root.path().join("server.log");
   let mut old = start(root.path(), &log, None);
   let socket = listen_shared(address, 4096).expect("the holder's socket");
@@ -208,7 +219,7 @@ fn a_stalled_stopping_server_answers_the_requests_that_arrived_in_time() {
 /// Replaces a server `replacements` times, each beside a new shared socket, while four clients open connections as fast
 /// as they are answered. Returns the requests that failed.
 fn replace_under_load(replacements: usize) -> Vec<String> {
-  let (root, address) = home_with_port();
+  let (root, address, _reservation) = home_with_port();
   let log = root.path().join("server.log");
   let mut server = start(root.path(), &log, None);
   let stop = Arc::new(AtomicBool::new(false));
@@ -245,7 +256,7 @@ fn a_server_replaced_under_load_resets_no_connection() {
 /// Replaces a server twice while a client opens a connection every 50 ms, and returns the requests that failed. The
 /// first replacement stops a server that bound the port itself, the second one that serves a handed socket.
 fn replace_twice(use_shared_socket: bool) -> Vec<String> {
-  let (root, address) = home_with_port();
+  let (root, address, _reservation) = home_with_port();
   let log = root.path().join("server.log");
   let mut server = start(root.path(), &log, None);
 

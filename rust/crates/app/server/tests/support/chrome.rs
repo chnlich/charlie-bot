@@ -215,6 +215,20 @@ impl Browser {
     evaluated["result"]["value"].clone()
   }
 
+  /// Keeps reading events until `expression` is true on the page. A busy host answers a page's own fetch late, so a page
+  /// read after a fixed time alone can lack what the fetch fills.
+  #[allow(dead_code)] // Each test binary compiles this module, and not every one waits on its page.
+  pub fn wait_for(&mut self, expression: &str) {
+    let bound = Instant::now() + PAGE_LOAD_TIMEOUT;
+    while self.evaluate(expression) != Value::Bool(true) {
+      assert!(
+        Instant::now() < bound,
+        "the page did not reach {expression} within {PAGE_LOAD_TIMEOUT:?}"
+      );
+      self.cdp.settle(Duration::from_millis(50));
+    }
+  }
+
   /// The events the page sent since its last `open` began its navigation.
   pub fn events(&self) -> &VecDeque<Value> {
     &self.cdp.queued

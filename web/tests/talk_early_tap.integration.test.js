@@ -72,7 +72,7 @@ async function startServer(
     '<div id="sidebar" style="display:none"><div id="session-list"></div></div>');
   const documentGate = deferred();
   const moduleGate = deferred();
-  const moduleArrived = deferred();
+  let moduleAsked = false;
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     if (req.method === 'GET' && url.pathname === '/') {
@@ -93,7 +93,7 @@ async function startServer(
       return;
     }
     if (holdModule && url.pathname === holdModule) {
-      moduleArrived.resolve();
+      moduleAsked = true;
       moduleGate.promise.then(() => { if (!res.destroyed) answerChatRequest(req, res, store); });
       return;
     }
@@ -114,7 +114,8 @@ async function startServer(
   return {
     base,
     releaseDocument: () => documentGate.resolve(),
-    moduleArrived: moduleArrived.promise,
+    // A lost tap never asks for the module, so the wait for it is bounded and names what did not happen.
+    moduleArrived: () => until(() => moduleAsked, 'the page to ask for the held module'),
     releaseModule: () => moduleGate.resolve(),
     close: async () => {
       server.closeAllConnections();
@@ -236,10 +237,15 @@ const TRIAL_STATE = `document.getElementById('talk-trial')?.dataset.key`;
 // A page on an ordinary session. `run(page, server)` gets it before any tap.
 async function withTrialPage(size, {address = `/?session=${SESSION_ID}`, userAgent, ...serverOptions}, run) {
   const server = await startServer({parts: renderTalkParts(), ...serverOptions});
-  const {page, targetId} = await openPage(chrome, server.base, size,
-    {url: server.base + address, userAgent,
-      sessions: [{id: TRIAL_SESSION, name: 'Trial', unread: false, messages: []}]});
+  // A server left listening keeps the test file's process alive after its last test, so a failure to open the page
+  // closes it too.
+  let targetId = null;
   try {
+    const opened = await openPage(chrome, server.base, size,
+      {url: server.base + address, userAgent,
+        sessions: [{id: TRIAL_SESSION, name: 'Trial', unread: false, messages: []}]});
+    targetId = opened.targetId;
+    const {page} = opened;
     if (!serverOptions.holdDocument) {
       await until(() => page.evaluate(`document.readyState === 'complete' && typeof openTalkTab === 'function'
         && document.getElementById('btn-talk').getClientRects().length > 0`), 'the ready page with its Talk button');
@@ -248,7 +254,7 @@ async function withTrialPage(size, {address = `/?session=${SESSION_ID}`, userAge
   } finally {
     server.releaseDocument();
     server.releaseModule();
-    await chrome.cdp.send('Target.closeTarget', {targetId}).catch(() => {});
+    if (targetId !== null) await chrome.cdp.send('Target.closeTarget', {targetId}).catch(() => {});
     await server.close();
   }
 }
@@ -299,7 +305,7 @@ for (const size of SIZES) {
         server.releaseDocument();
         // The kept entry fires at the boot pass and its modules load; the client's fetch is held, so the entry is
         // still in flight when the Chat tap lands.
-        await server.moduleArrived;
+        await server.moduleArrived();
         await tapSelector(page, '#btn-chat', size.touch);
         server.releaseModule();
         await until(() => page.evaluate(`document.readyState === 'complete'`), 'the document to finish', 30000);
@@ -356,7 +362,7 @@ test('a tap on Chat while the trial talk loads leaves the microphone off', async
   const holdModule = '/static/features/talk/talk-trial-client.js';
   await withTrialPage(SIZES[0], {holdModule}, async (page, server) => {
     await tapSelector(page, '#btn-talk', false);
-    await server.moduleArrived;
+    await server.moduleArrived();
     await tapSelector(page, '#btn-chat', false);
     server.releaseModule();
     await until(() => page.evaluate(`typeof createTalkTrialClient === 'function'

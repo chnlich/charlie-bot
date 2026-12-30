@@ -104,7 +104,7 @@ static DATA_TIME: LazyLock<Regex> =
 /// A rendered `formatTimeLabel` label: "Dec 19, 1:52 PM", with the year named only outside the current one. Groups:
 /// the month, the day, and the optional year.
 static TIME_LABEL: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{1,2}), (?:(\d{4}), )?\d{1,2}:\d{2} [AP]M\b")
+  Regex::new(r"\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{1,2})\n?, (?:(\d{4})\n?, )?\d{1,2}:\d{2} [AP]M\b")
     .expect("the time-label pattern compiles")
 });
 /// What a wall-clock time label normalizes to: each text node of a `.session-time` row's label and a bare
@@ -374,6 +374,10 @@ fn session_names(sessions: &Path) -> BTreeSet<String> {
 /// Loads one page of a server in the browser, and reads what the page showed: its events, and its state after it settles.
 fn load_page(browser: &mut Browser, base: &str, path: &str) -> PageView {
   browser.open(base, path, ACCESS_KEY);
+  // The events page fills its count once its event fetch is answered.
+  if path.ends_with("/events") {
+    browser.wait_for("document.getElementById('event-count').textContent !== ''");
+  }
   let text = browser.evaluate(PAGE_STATE_SCRIPT);
   let state: Value = serde_json::from_str(text.as_str().expect("the page state is a string"))
     .expect("the page state is JSON");
@@ -723,6 +727,10 @@ fn wall_clock_session_times_compare_equal() {
   let off_text = format!("rows\nmanager {date}, 1:53 PM\nend");
   assert_ne!(on_text, off_text);
   assert_eq!(without_clocks(&on_text), without_clocks(&off_text));
+
+  // A row too narrow for one line breaks before the clock's comma.
+  let on_wrapped = format!("{date}\n, 1:52 PM");
+  assert_eq!(without_clocks(&on_wrapped), without_clocks(&format!("{date}\n, 1:53 PM")));
 }
 
 /// Two captures whose `.session-time` wall-clock labels differ only in the rendered fields — the minute, the

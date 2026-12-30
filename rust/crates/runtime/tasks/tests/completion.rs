@@ -3220,7 +3220,12 @@ async fn worker_cancel_ends_a_detached_process_in_its_real_session_cgroup() {
   );
 
   let result = h.completion.cancel_task(&worker.id, "cancel-worker", "stop", &caller).await;
-  let listed = fs::read_to_string(cgroup.join("cgroup.procs")).unwrap();
+  // A server that boots meanwhile, another test's included, removes every empty session cgroup under the real slice. The
+  // kernel removes only an empty one, so a directory that is gone lists no process.
+  let listed = match fs::read_to_string(cgroup.join("cgroup.procs")) {
+    Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+    listed => listed.unwrap(),
+  };
   let exited = detached.try_wait().unwrap();
 
   let result = result.expect("the worker cancel succeeds once its session cgroup is empty");

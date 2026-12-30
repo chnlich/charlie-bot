@@ -6,7 +6,9 @@
 /* The rename field (sidebar/modals.js) is fixed over the row being edited. On a
    phone that row sits in the fixed drawer (z-index 100), so the field takes the
    row menu's z-index to paint above the drawer instead of behind it. */
-#rename-input { z-index: 150; }
+/* The field starts its left padding before the name's text, and the row's marks end 6 px before that text,
+   so a padding of 4 px keeps the field off the last mark. */
+#rename-input { z-index: 150; padding-left: 4px; }
 /* A pointer device's row actions show on hover, over the right half of the row. While the rename field is
    open (the row's `renaming` class, sidebar/modals.js) they are gone, so the field has the whole name line
    and no action cover cuts the second line, the time and the backend. The static starred star stays in flow;

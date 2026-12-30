@@ -98,6 +98,15 @@ mod tests {
   }
 
   #[test]
+  fn helium_keeps_fresh_input_after_the_gemini_4_cutover() {
+    for model in ["gemini-helium", "gemini-helium-medium", "gemini-helium-high"] {
+      for ts in ["2027-01-12T00:00:00Z", "2027-02-01T00:00:00Z"] {
+        assert_eq!(implicit_cache_split(model, ts, 5_000, 0, 0).unwrap(), (5_000, 0), "{model}");
+      }
+    }
+  }
+
+  #[test]
   fn a_cacheable_request_with_no_usable_time_is_an_error_and_a_short_one_needs_no_time() {
     assert!(implicit_cache_split("gemini-4-neon", "", 5_000, 0, 0).is_err());
     assert_eq!(implicit_cache_split("gemini-4-neon", "", 100, 0, 0).unwrap(), (100, 0));

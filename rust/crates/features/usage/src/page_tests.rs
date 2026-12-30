@@ -1374,7 +1374,7 @@ fn list_price_equivalent_includes_ledger_aliases() {
   ];
   let context = priced_week(last, vec![]);
   assert_eq!(context["ctx"]["week"]["usd_left_out"], "0");
-  assert_usd(printed_dollars(&context["ctx"]["week"]["usd"]), 43.51, "week total rounded to cents");
+  assert_usd(printed_dollars(&context["ctx"]["week"]["usd"]), 73.51, "week total rounded to cents");
   let models = week_payload(&context);
   assert_usd(
     models["deepseek-v4-1-flash-1017-max"]["usd"].as_f64().unwrap(),
@@ -1382,8 +1382,8 @@ fn list_price_equivalent_includes_ledger_aliases() {
     "DeepSeek alias",
   );
   assert_usd(models["gemini-4-argon-high"]["usd"].as_f64().unwrap(), 24.0, "Gemini alias");
-  assert_usd(models["swe-2-max"]["usd"].as_f64().unwrap(), 0.0, "free SWE alias");
-  assert_usd(models["swe-2-1-max"]["usd"].as_f64().unwrap(), 0.0, "free SWE 2.1 alias");
+  assert_usd(models["swe-2-max"]["usd"].as_f64().unwrap(), 18.0, "SWE effort spelling");
+  assert_usd(models["swe-2-1-max"]["usd"].as_f64().unwrap(), 12.0, "SWE 2.1 effort spelling");
   assert_usd(models["gemini-4-neon-high"]["usd"].as_f64().unwrap(), 18.0, "Neon high alias");
 }
 

@@ -468,7 +468,9 @@ The review is an independent check that the topic is complete and correct, run o
 `backends.calls.improve_review` selects; the round names no model, option or agent CLI for it, and the review's
 credential reaches only the review process.
 `$IMPROVE_KIT_DIR/dev/improve/review-run.sh` is the only way a round starts a review; its header states its
-arguments. `start` builds the review input through `review-task.sh` — the review prompt, the round's settled
+arguments. `start` itself refuses a head that needs a rebase or adds a too-wide comment line, and a head its checks
+cannot decide on. A refusal uses up no review: repair the head as its message says, send it through this step and
+call `start` again. `start` builds the review input through `review-task.sh` — the review prompt, the round's settled
 items, and one line per image that the pull request body of the reviewed head names — and starts the review as a round job, so it runs in the round cgroup and outlives the call; `wait` returns
 within one tool call's limit: exit 0 when the review wrote a verdict and exited 0, exit 1 when it ended with no
 verdict or a non-zero status (or its job ended with no `review.status`), exit 3 while it still runs.

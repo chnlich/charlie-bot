@@ -6,7 +6,8 @@
 # The launcher starts its review as a round job, so the test makes a round cgroup as a round does and runs the launcher
 # under it. The review is a stub `charliebot` that the test puts first on PATH: it records its arguments, working
 # directory, cgroup and git transport, then does what FAKE_MODE names. A stub `gh` answers the head sha and body
-# that start reads, from the files GH_HEAD_FILE and GH_BODY_FILE name. The cases cover each review end, a
+# that start reads, from the files GH_HEAD_FILE and GH_BODY_FILE name, and the heads are commits of a synthetic clone
+# that start's freshness and width checks read. The cases cover those refusals, each review end, a
 # second review in one evidence directory, the repeat after a renewed login, the wait limit, an ended record, a
 # keeper group kill, a start-call group kill, and starts outside a round cgroup.
 # Test files stay under mktemp, and the round cgroup is removed on exit.
@@ -203,8 +204,41 @@ STUB
 chmod +x -- "$TMP/bin/git"
 export FAKE_REAL_GIT=$(command -v git)
 export PATH="$TMP/bin:$PATH"
-HEAD_A=1111111111111111111111111111111111111111
-HEAD_B=2222222222222222222222222222222222222222
+# The round clone and its origin. start's checks read the head and origin/main there; the git stub answers only the
+# ls-remote of the agreement read.
+export CHARLIEBOT_REPO_ROOT=$TMP/repo
+repo_git() {
+  "$FAKE_REAL_GIT" -C "$CHARLIEBOT_REPO_ROOT" -c user.name=test -c user.email=test@example.invalid "$@"
+}
+"$FAKE_REAL_GIT" init -q --bare -b main "$TMP/origin.git"
+"$FAKE_REAL_GIT" clone -q "$TMP/origin.git" "$CHARLIEBOT_REPO_ROOT" 2>/dev/null
+mkdir -p -- "$CHARLIEBOT_REPO_ROOT/rust/src"
+printf 'max_width = 100\n' >"$CHARLIEBOT_REPO_ROOT/rust/rustfmt.toml"
+repeat() {
+  local out
+  printf -v out '%*s' "$2" ''
+  printf '%s' "${out// /$1}"
+}
+# A wide line the base already holds, for the case that moves it.
+MOVED="// $(repeat 'word ' 24)"
+printf '%s\nfn a() {}\n' "$MOVED" >"$CHARLIEBOT_REPO_ROOT/rust/src/old.rs"
+repo_git add -A
+repo_git commit -qm base
+repo_git push -q origin main
+BASE=$(repo_git rev-parse HEAD)
+
+# commit_head <path> <line>...: a commit on the base that writes the lines to the path; prints its sha.
+commit_head() {
+  local path=$1
+  shift
+  repo_git checkout -q --detach "$BASE"
+  printf '%s\n' "$@" >"$CHARLIEBOT_REPO_ROOT/$path"
+  repo_git add -A
+  repo_git commit -qm "head $path"
+  repo_git rev-parse HEAD
+}
+HEAD_A=$(commit_head rust/src/a.rs 'fn one() {}')
+HEAD_B=$(commit_head rust/src/b.rs 'fn two() {}')
 HEAD_C=3333333333333333333333333333333333333333
 PR_BRANCH='improve/test/topic'
 GH_DEFAULT_BODY=$'Demo: demo-home.png\nAfter: `after.png`'
@@ -212,10 +246,6 @@ export GH_HEAD_FILE=$TMP/gh-head GH_BODY_FILE=$TMP/gh-body GH_BRANCH_FILE=$TMP/g
 printf '%s\n' "$HEAD_A" >"$GH_HEAD_FILE"
 printf '%s\n' "$GH_DEFAULT_BODY" >"$GH_BODY_FILE"
 printf '%s\n' "$PR_BRANCH" >"$GH_BRANCH_FILE"
-# The round clone whose origin the agreement read lists: the git stub answers for any directory.
-export CHARLIEBOT_REPO_ROOT=$TMP/repo
-mkdir -p -- "$CHARLIEBOT_REPO_ROOT"
-
 export IMPROVE_LAUNCH_DIR=$TMP/launch
 mkdir -p -- "$IMPROVE_LAUNCH_DIR/review"
 printf '{}\n' >"$IMPROVE_LAUNCH_DIR/review/option.json"
@@ -746,5 +776,68 @@ status=0
 grep -qF 'did not settle within 4 s' "$case_dir/start.err" || die "start ended early: $(<"$case_dir/start.err")"
 grep -qF "$SERVER_ERROR" "$case_dir/start.err" || die "the refusal lacks the git error: $(<"$case_dir/start.err")"
 [[ ! -e $scratch/review.start ]] || die 'a refused start wrote a record'
+
+# refused_case <name> <head> <stderr text>...: start refuses the head, naming each text, and leaves nothing behind.
+refused_case() {
+  local head=$2 status=0 text
+  new_case "$1" verdict
+  shift 2
+  printf '%s\n' "$head" >"$GH_HEAD_FILE"
+  "$LAUNCHER" start "$scratch" 7 "$evidence" >"$case_dir/start.out" 2>"$case_dir/start.err" || status=$?
+  (( status == 1 )) || die "start exited $status, want 1: $(<"$case_dir/start.err")"
+  for text; do
+    grep -qF -- "$text" "$case_dir/start.err" || die "the refusal lacks '$text': $(<"$case_dir/start.err")"
+  done
+  [[ -z $(ls -A "$scratch") && -z $(ls -A "$evidence") ]] || die 'a refused start wrote a file'
+}
+
+# passed_case <name> <head>: the review of the head starts and ends.
+passed_case() {
+  new_case "$1" verdict
+  printf '%s\n' "$2" >"$GH_HEAD_FILE"
+  start_review
+  wait_review 0
+}
+
+WIDE="// $(repeat 'word ' 19)abc"
+[[ ${#WIDE} == 101 ]] || die "the wide line has ${#WIDE} columns"
+wide_head=$(commit_head rust/src/a.rs 'fn one() {}' "$WIDE")
+refused_case wide-comment "$wide_head" 'rust/src/a.rs:2: 101 columns'
+passed_case exact-width "$(commit_head rust/src/a.rs "${WIDE%c}")"
+repo_git checkout -q --detach "$BASE"
+repo_git mv rust/src/old.rs rust/src/new.rs
+printf '  %s\n' "$MOVED" >"$CHARLIEBOT_REPO_ROOT/rust/src/new.rs"
+repo_git commit -qam moved
+passed_case moved-line "$(repo_git rev-parse HEAD)"
+passed_case long-url "$(commit_head rust/src/a.rs "/// See https://example.invalid/$(repeat a 90)")"
+passed_case multi-byte "$(commit_head rust/src/a.rs "// $(repeat '界 ' 40)")"
+
+# The evidence of an earlier review stays through a refusal, and the next start of a repaired head takes order 1.
+refused_case refused-then-started "$wide_head" 'wrap these added comment lines'
+printf '%s\n' "$HEAD_A" >"$GH_HEAD_FILE"
+start_review
+wait_review 0
+record_has "$evidence/review-1.status" 'review=1'
+cp -- "$evidence/review.status" "$case_dir/status.before"
+scratch=$case_dir/scratch-2
+mkdir -p -- "$scratch"
+printf '%s\n' "$wide_head" >"$GH_HEAD_FILE"
+status=0
+"$LAUNCHER" start "$scratch" 7 "$evidence" 2>"$case_dir/later.err" || status=$?
+(( status == 1 )) || die "the later start exited $status, want 1"
+cmp -s "$case_dir/status.before" "$evidence/review.status" || die 'a refusal changed the earlier review.status'
+[[ -s $evidence/review-events.ndjson && -z $(ls -A "$scratch") ]] || die 'a refusal changed the records'
+
+# origin/main moves into a file that HEAD_A adds.
+repo_git checkout -q --detach "$BASE"
+printf 'fn other() {}\n' >"$CHARLIEBOT_REPO_ROOT/rust/src/a.rs"
+repo_git add -A
+repo_git commit -qm moved-main
+repo_git push -q origin HEAD:main
+refused_case needs-rebase "$HEAD_A" 'rebase the head' 'conflict on rust/src/a.rs'
+refused_case both-faults "$wide_head" 'rebase the head' 'rust/src/a.rs:2: 101 columns'
+mv -- "$TMP/origin.git" "$TMP/origin.gone"
+refused_case cannot-decide "$HEAD_B" 'the freshness check could not decide (exit 2)' 'cannot fetch origin/main'
+mv -- "$TMP/origin.gone" "$TMP/origin.git"
 
 printf 'review-run tests: all cases pass\n'

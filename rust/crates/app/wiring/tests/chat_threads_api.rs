@@ -308,17 +308,21 @@ async fn the_workspace_and_threads_lists_overlap_on_waiting_paths() {
     .collect();
   assert!(workspace_ids.contains(&corpus.plain));
   assert!(workspace_ids.contains(&cron.id), "a cron-bound session stays in the Workspace");
-  let path =
-    HashSet::from([root.id.clone(), parent.id.clone(), leaf.id.clone(), direct.id.clone()]);
+  // `waiting-direct` is a thread session itself: its stored item counts as none, so it stays out of the Workspace
+  // and its Threads row reports no waiting items. `waiting-leaf` has no origin field, so its item keeps it and the
+  // path to it in both lists.
+  let overlap = HashSet::from([root.id.clone(), parent.id.clone(), leaf.id.clone()]);
+  let gone = overlap.iter().cloned().chain([direct.id.clone()]).collect::<HashSet<_>>();
   assert!(thread_ids.contains(&sibling.id));
   assert!(thread_ids.contains(&corpus.slack_thread));
+  assert!(thread_ids.contains(&direct.id));
   assert_eq!(threads.len(), thread_ids.len());
-  assert_eq!(&workspace_ids & &thread_ids, path);
+  assert_eq!(&workspace_ids & &thread_ids, overlap);
   assert_eq!(workspace.len(), workspace_ids.len());
-  for id in waiting {
-    assert_eq!(row_for(&workspace, id)["has_waiting_items"], true);
-    assert_eq!(row_for(&threads, id)["has_waiting_items"], true);
-  }
+  assert!(!workspace_ids.contains(&direct.id));
+  assert_eq!(row_for(&threads, &direct.id)["has_waiting_items"], false);
+  assert_eq!(row_for(&workspace, &leaf.id)["has_waiting_items"], true);
+  assert_eq!(row_for(&threads, &leaf.id)["has_waiting_items"], true);
   let get = async |uri: &str| {
     let response = send(&app, get_request(uri, false)).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -326,9 +330,10 @@ async fn the_workspace_and_threads_lists_overlap_on_waiting_paths() {
   };
   let poll = "/api/sessions/status?filter=all";
   let open = get(poll).await;
-  for id in &path {
+  for id in &overlap {
     assert!(open["rows"].get(id).is_some());
   }
+  assert!(open["rows"].get(&direct.id).is_none());
   for id in waiting {
     set_items(id, json!([])).await.unwrap().unwrap();
   }
@@ -336,9 +341,9 @@ async fn the_workspace_and_threads_lists_overlap_on_waiting_paths() {
   assert!(row_ids(&closed).is_disjoint(&thread_ids));
   let refresh =
     get("/api/sessions/?ids=waiting-root,waiting-parent,waiting-leaf,waiting-direct").await;
-  assert_eq!(serde_json::from_value::<HashSet<String>>(refresh["gone"].clone()).unwrap(), path);
+  assert_eq!(serde_json::from_value::<HashSet<String>>(refresh["gone"].clone()).unwrap(), gone);
   let closed = get(poll).await;
-  for id in &path {
+  for id in &overlap {
     assert!(closed["rows"].get(id).is_none());
   }
   assert_eq!(&workspace_ids | &thread_ids, active);

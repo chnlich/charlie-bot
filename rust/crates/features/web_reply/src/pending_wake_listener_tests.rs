@@ -65,7 +65,7 @@ fn after_block(session_id: &str) -> TurnInput {
 }
 
 fn block() -> CheckResult {
-  CheckResult::Block(block_reason())
+  CheckResult::Block(block_reason(None))
 }
 
 fn notice() -> CheckResult {

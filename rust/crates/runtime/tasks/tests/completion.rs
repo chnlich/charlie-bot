@@ -3091,6 +3091,7 @@ async fn agent_cancel_route_stops_a_live_worker_and_returns_its_outcome() {
   let mut command = Command::new("/bin/sleep");
   command.arg("60").env(CHARLIEBOT_HOME_ENV, h.base._home.path()).process_group(0);
   let mut process = command.spawn().unwrap();
+  wait_for_stub_home(&process, h.base._home.path());
   let pid = process.id();
   process_guard.track(pid);
   let pid_start = proc_identity::read_pid_stat(pid).unwrap().pid_start;
@@ -3136,24 +3137,65 @@ async fn agent_cancel_route_stops_a_live_worker_and_returns_its_outcome() {
   );
 }
 
-/// A running copy of the system sleep binary named `name`, whose `/proc/<pid>/exe` file name is `name`. The fake
+/// A running copy of the workspace's `fake_program` helper named `name`, whose `/proc/<pid>/exe` file name is `name`.
+/// The copy plays the role `name` from the `probe.json` beside it and sleeps until the test stops it; a renamed copy
+/// of the system sleep cannot serve, because where sleep is a multicall binary the copy exits at once. The fake
 /// session cgroup lists its pid, and the close's browser sweep reads that list.
 fn sleep_stub(
   directory: &Path,
   name: &str,
   home: &Path,
 ) -> (std::process::Child, std::path::PathBuf) {
-  let source = ["/bin/sleep", "/usr/bin/sleep"]
-    .iter()
-    .find(|path| Path::new(path).is_file())
-    .expect("the sleep binary exists")
-    .to_owned();
   let binary = directory.join(name);
-  charliebot_shell_harness::copy_file(Path::new(source), &binary);
-  let child = charliebot_shell_harness::spawn(
-    Command::new(&binary).arg("300").env(CHARLIEBOT_HOME_ENV, home),
+  charliebot_shell_harness::copy_file(
+    &charliebot_shell_harness::built_binary("fake_program"),
+    &binary,
   );
+  write_sleep_probe(directory, name);
+  let child = charliebot_shell_harness::spawn(Command::new(&binary).env(CHARLIEBOT_HOME_ENV, home));
+  wait_for_stub_home(&child, home);
   (child, binary)
+}
+
+/// The `probe.json` the stub copies read: the role `name` sleeps for the stub's whole run and then exits, so the
+/// stub stays up until the test stops it. Roles already in the file keep their steps.
+fn write_sleep_probe(directory: &Path, name: &str) {
+  let path = directory.join(charliebot_core::paths::PROBE_FILE_NAME);
+  let mut roles: Map<String, Value> = fs::read_to_string(&path)
+    .ok()
+    .and_then(|text| serde_json::from_str(&text).ok())
+    .unwrap_or_default();
+  roles.insert(name.to_string(), json!([{"sleep_ms": 300_000}, {"exit": 0}]));
+  fs::write(&path, Value::Object(roles).to_string()).expect("the probe steps are written");
+}
+
+/// Returns once `child`'s exec environment names `home` as its `CHARLIEBOT_HOME`. A `/proc/<pid>/environ` read just
+/// after the spawn can show the parent's environment, which under an agent run names the real home, so a stop that
+/// reads it counts the stub as another home's process. The stub's own environment shows the home once exec
+/// completes. The deadline fails the test with the pid it waited for.
+fn wait_for_stub_home(child: &std::process::Child, home: &Path) {
+  let pid = child.id();
+  let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+  loop {
+    if exec_environment_names_home(pid, home) {
+      return;
+    }
+    assert!(
+      std::time::Instant::now() < deadline,
+      "pid {pid} never showed {CHARLIEBOT_HOME_ENV}={} in its exec environment",
+      home.display()
+    );
+    std::thread::sleep(std::time::Duration::from_millis(5));
+  }
+}
+
+/// Whether `pid`'s exec environment holds `CHARLIEBOT_HOME` naming `home`. A process that is gone or still inside
+/// its exec window reads as not naming it.
+fn exec_environment_names_home(pid: u32, home: &Path) -> bool {
+  let Ok(environ) = fs::read(format!("/proc/{pid}/environ")) else { return false };
+  let mut entry = format!("{CHARLIEBOT_HOME_ENV}=").into_bytes();
+  entry.extend_from_slice(home.as_os_str().as_encoded_bytes());
+  environ.split(|byte| *byte == 0).any(|field| field == entry.as_slice())
 }
 
 #[tokio::test]
@@ -3212,6 +3254,7 @@ async fn worker_cancel_ends_a_detached_process_in_its_real_session_cgroup() {
   let mut detached = charliebot_shell_harness::spawn(
     Command::new("sleep").arg("300").env(CHARLIEBOT_HOME_ENV, h.base._home.path()).process_group(0),
   );
+  wait_for_stub_home(&detached, h.base._home.path());
   fs::write(cgroup.join("cgroup.procs"), format!("{}\n", detached.id())).unwrap();
   let before = fs::read_to_string(cgroup.join("cgroup.procs")).unwrap();
   assert!(

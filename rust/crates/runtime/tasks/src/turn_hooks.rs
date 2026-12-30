@@ -25,6 +25,7 @@ use charliebot_core::event_types::{
 use charliebot_core::text_repr::field_text;
 use charliebot_services::FeatureContext;
 use charliebot_services::colleague_gate;
+use charliebot_services::thread_origin::platform_of;
 use charliebot_services::turn::{CheckResult, TurnContribution, TurnInput};
 use charliebot_store::CompactValue;
 use charliebot_store::MessageProvenance;
@@ -186,6 +187,18 @@ fn status_checks_of(meta: &SessionMetadata) -> anyhow::Result<bool> {
       value.as_bool().with_context(|| format!("{STATUS_CHECKS} must be true or false"))
     }
   }
+}
+
+/// The turn input's status as the session's readers see it: the payload of its latest `web_status` event, with a
+/// session a chat thread opened's Waiting on you items counted as none, as the stored record's decode counts them.
+fn turn_status(meta: &SessionMetadata, status: &Value) -> Value {
+  let mut status = status.clone();
+  if platform_of(meta).is_some()
+    && let Some(items) = status.get_mut("waiting").and_then(Value::as_array_mut)
+  {
+    items.clear();
+  }
+  status
 }
 
 /// The index of the turn's last input that the running run received: the last event with a `received_at` stamp.
@@ -382,7 +395,7 @@ pub(crate) async fn checkpoint(
     exit_code,
     // Past the pending check, a block in this turn has run its continuation, and this checkpoint judges that run.
     continuation_failed: exit_code != 0 && continued_blocks(&log.turn, run_id) > 0,
-    status: log.status.clone(),
+    status: turn_status(meta, &log.status),
     status_checked_at: log.status_checked_at.clone(),
     status_checks: status_checks_of(meta)?,
     last_input_provenance: last_input_provenance(completion, &log.turn).await?,

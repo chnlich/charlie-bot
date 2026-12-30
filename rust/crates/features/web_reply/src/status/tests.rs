@@ -539,7 +539,7 @@ async fn remaining_missing_echoes_false_without_a_goal_with_remaining_after_a_cl
 }
 
 #[tokio::test]
-async fn an_operator_thread_stores_all_four_status_fields_without_a_refusal() {
+async fn an_operator_thread_stores_goal_remaining_and_now_and_keeps_waiting_empty() {
   let home = Home::new();
   let thread = home
     .manager(
@@ -550,24 +550,24 @@ async fn an_operator_thread_stores_all_four_status_fields_without_a_refusal() {
       )),
     )
     .await;
-  check_waiting_item(&home, &thread, "Pick a layout").await;
   pass_read(&home, &thread, &["Build"], Some(&[])).await;
   let text = json!({
     "goal": "Ship",
     "remaining": ["Build"],
     "now": "Running",
-    "waiting": [waiting_item(&home, "Pick a layout")],
+    "waiting": [],
   })
   .to_string();
 
   assert!(!set_echo(&home, &thread, &text).await, "a Goal with Remaining holds no reminder");
-  let stored = stored_status(&home.meta(&thread).await)
+  let record = stored_status(&home.meta(&thread).await)
     .expect("the status reads")
     .expect("a status is stored");
-  assert_eq!(stored.goal.as_deref(), Some("Ship"));
-  assert_eq!(stored.remaining, ["Build"]);
-  assert_eq!(stored.now.as_deref(), Some("Running"));
-  assert_eq!(stored.waiting.len(), 1);
+  assert_eq!(record.goal.as_deref(), Some("Ship"));
+  assert_eq!(record.remaining, ["Build"]);
+  assert_eq!(record.now.as_deref(), Some("Running"));
+  assert!(record.waiting.is_empty());
+  assert_eq!(stored(&home, &thread).await["waiting"], json!([]));
 }
 
 #[tokio::test]
@@ -795,6 +795,7 @@ mod item_ids;
 mod login_waits;
 mod question_pages;
 mod seed;
+mod thread_sessions;
 mod waiting_kind;
 
 #[tokio::test]

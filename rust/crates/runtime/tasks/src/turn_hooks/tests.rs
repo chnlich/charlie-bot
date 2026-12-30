@@ -897,3 +897,19 @@ fn a_notice_routes_to_the_contribution_that_names_its_check() {
   }
   assert!(answerers(&bound, "unlisted").next().is_none());
 }
+
+/// The turn input's status counts a session a chat thread opened's Waiting on you items as none, as the stored
+/// record's decode does; a session bound to no thread keeps them.
+#[test]
+fn a_thread_session_turn_input_counts_its_waiting_items_as_none() {
+  charliebot_services::thread_origin::register_origin_field("discord", "discord_origin");
+  let mut thread = SessionMetadata::new("s", "s", TaskProfile::Manager);
+  thread.extra.insert("discord_origin".to_string(), json!({"thread_id": "T000"}));
+  let plain = SessionMetadata::new("p", "p", TaskProfile::Manager);
+  let status = json!({"now": "Running", "waiting": [{"text": "Approve"}]});
+
+  let masked = turn_status(&thread, &status);
+  assert_eq!(masked["waiting"], json!([]));
+  assert_eq!(masked["now"], json!("Running"));
+  assert_eq!(turn_status(&plain, &status)["waiting"], json!([{"text": "Approve"}]));
+}

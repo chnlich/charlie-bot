@@ -22,6 +22,7 @@ use charliebot_core::event_types::{
 use charliebot_core::str_methods;
 use charliebot_core::text_repr::{JsonStyle, json_dumps};
 use charliebot_services::FeatureContext;
+use charliebot_services::thread_origin::platform_of;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, UtcDateTime};
 use charliebot_store::{ClickRecord, SESSION_NOT_FOUND_DETAIL, Store, live_append};
 use charliebot_tasks::{cold_read, reader_vocabulary, session_turn};
@@ -413,6 +414,23 @@ fn refuse_parent_approved_waiting(
   Ok(())
 }
 
+/// Refuse a non-empty `waiting` list on a session a chat thread opened: it asks in its own thread, so the refusal
+/// names the platform reply command that posts the ask there.
+fn refuse_thread_waiting(meta: &SessionMetadata, patch: &StatusPatch) -> Result<(), WebReplyError> {
+  let Some(platform) = platform_of(meta) else { return Ok(()) };
+  if patch.waiting.as_deref().is_some_and(|items| !items.is_empty()) {
+    return Err(WebReplyError::refused(
+      StatusCode::CONFLICT,
+      format!(
+        "Status set refused; nothing was stored: this session answers in its {platform} thread, so it cannot \
+         add Waiting on you items. Post the ask in the thread with `charliebot {platform} reply`, or leave \
+         `waiting` out or pass `\"waiting\": []`."
+      ),
+    ));
+  }
+  Ok(())
+}
+
 /// The item indexes and reasons for links the browser cannot render.
 fn page_link_refusals(items: &[WaitingItem]) -> Vec<(usize, String)> {
   items
@@ -568,6 +586,7 @@ pub async fn unread_waiting(
   let stored = stored_status(&meta)?;
   shorthand_gloss::refuse_unglossed_status(features, &patch, stored.as_ref())?;
   refuse_parent_approved_waiting(&meta, &patch)?;
+  refuse_thread_waiting(&meta, &patch)?;
   let scan_context = reply::file_link_scan_context(features, session_id)?;
   reply::refuse_dead_links(scanned_texts(&patch), &scan_context)?;
   decision_link::refuse_non_decision_links(features, patch.waiting.as_deref().unwrap_or_default())?;
@@ -826,6 +845,7 @@ async fn prepare_status(
   let stored = stored_status(&meta)?;
   shorthand_gloss::refuse_unglossed_status(features, patch, stored.as_ref())?;
   refuse_parent_approved_waiting(&meta, patch)?;
+  refuse_thread_waiting(&meta, patch)?;
   reply::refuse_dead_links(scanned_texts(patch), scan_context)?;
   decision_link::refuse_non_decision_links(features, patch.waiting.as_deref().unwrap_or_default())?;
   require_waiting_context(patch.waiting.as_deref().unwrap_or_default())?;

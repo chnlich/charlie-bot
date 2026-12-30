@@ -4,7 +4,9 @@
 //! the status module that the status read calls.
 //!
 //! A login source's rows are published to `login_marks`, and a login source that fails also gives the rows it last
-//! published, so the view agrees with the sidebar's flag.
+//! published, so the view agrees with the sidebar's flag. A session a chat thread opened shows no derived items: it
+//! asks in its own thread, so [`visible_rows`] drops its rows here and `login_marks::publish` drops them again for
+//! the flag.
 
 use std::collections::HashSet;
 
@@ -15,6 +17,7 @@ use charliebot_store::metadata::UtcDateTime;
 use crate::login_marks;
 use crate::read_timing::ReadTiming;
 use crate::reply_shared::WebReplyError;
+use crate::status_record::visible_rows;
 
 /// The derived Waiting on you items that the registry's readers give: those held by a session in `holders`. A
 /// reader that fails leaves the rows of the other readers in place and gives one row for itself (see
@@ -51,7 +54,7 @@ pub(super) async fn items(
       timing.lap(source);
     }
   }
-  Ok(items)
+  Ok(visible_rows(features, items))
 }
 
 /// The row that stands for a derived reader that failed. It is held by the session being read, so it shows on that

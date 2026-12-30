@@ -5,6 +5,7 @@
 
 use charliebot_core::event_types;
 use charliebot_services::caller_identity::CallerIdentity;
+use charliebot_services::thread_origin::platform_of;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{SessionMetadata, TaskApprover};
 use charliebot_store::{Store, StoreError, StoreResult};
@@ -26,6 +27,19 @@ pub const PENDING_UNTIL_USER_ARCHIVES: &str =
 const PAGE_STAYS_OPEN: &str = "this session handed the user a page or document, so it stays open until the user \
   finishes it; store one `read` Waiting on you item that links the page with `charliebot web status set`, end the \
   turn, and request the archive again with --user-finished once the user says they finished reading";
+
+/// [`PAGE_STAYS_OPEN`] as the session's kind reads it: a session a chat thread opened posts the page link in its
+/// thread where a web session stores a `read` Waiting on you item.
+fn page_stays_open(platform: Option<&'static str>) -> String {
+  match platform {
+    Some(platform) => format!(
+      "this session handed the user a page or document, so it stays open until the user finishes it; post the \
+       page link in the session's {platform} thread with `charliebot {platform} reply`, end the turn, and request \
+       the archive again with --user-finished once the user says they finished reading"
+    ),
+    None => PAGE_STAYS_OPEN.to_string(),
+  }
+}
 
 /// Whether the user approves the session's close.
 pub fn user_approves(meta: &SessionMetadata) -> bool {
@@ -75,9 +89,9 @@ pub(crate) fn require_user_done(
   if user_finished && !task.user_spoke_after_page {
     // The advice must name a request the server accepts.
     let advice = if covers(meta, task.page_handed_over, false)? {
-      PAGE_STAYS_OPEN
+      page_stays_open(platform_of(meta))
     } else {
-      "request the archive without the flag"
+      "request the archive without the flag".to_string()
     };
     return Err(StoreError::conflict(vec![format!(
       "--user-finished needs a message from the user after the first page or document this session handed over, \
@@ -85,7 +99,7 @@ pub(crate) fn require_user_done(
     )]));
   }
   if !user_finished && covers(meta, task.page_handed_over, false)? {
-    return Err(StoreError::conflict(vec![PAGE_STAYS_OPEN.to_string()]));
+    return Err(StoreError::conflict(vec![page_stays_open(platform_of(meta))]));
   }
   Ok(())
 }

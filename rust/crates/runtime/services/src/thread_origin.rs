@@ -1,8 +1,9 @@
 //! The thread-origin fields: the session metadata fields that name the chat thread a session answers.
 //!
 //! A chat platform package registers its origin field once, with its platform name, beside its metadata slot
-//! (`RuntimeHooks::thread_origin_field`). The thread-session test and the channel label read this one list. Only the
-//! Threads sidebar and the thread-reply checks use them; the web-session gates no longer do.
+//! (`RuntimeHooks::thread_origin_field`). The thread-session test and the channel label read this one list. The
+//! Threads sidebar, the thread-reply checks and the web reply's Waiting on you rules use them: a session a chat thread
+//! opened keeps Waiting on you empty and asks in its thread instead.
 
 use std::sync::Mutex;
 

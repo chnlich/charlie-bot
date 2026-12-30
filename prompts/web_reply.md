@@ -72,9 +72,12 @@ nothing, so act on its findings and submit again.
   decision, action or reading from them, gets no `read` item and no chat notice of its own: its web reply carries the
   link, and a task whose own prompt names another delivery follows that prompt. A scheduled report that the user has to
   read, decide or act on keeps its item.
-- In a session that listens to a Slack, Discord or Feishu thread, the turn that stores a new item, a `read` item included, also
-  posts one line for it in the item's thread, or else in the session's direct messages with the operator: what waits, the
-  operator mention where the platform contract states one, and the item's link (Delivery in
+- A session that a Slack, Discord or Feishu thread opened keeps Waiting on you empty. Wherever a rule calls for an item
+  there, a login ask and a `read` item included, the same turn posts the ask in that thread, with the page link where the
+  user decides, and waits for the answer there; work that follows the answer stays in Remaining. A web session that
+  listens to a thread, a direct message that it opened included, keeps its items, and the turn that stores a new item,
+  a `read` item included, also posts one line for it in the item's thread, or else in the session's direct messages with
+  the operator: what waits, the operator mention where the platform contract states one, and the item's link (Delivery in
   `prompts/thread_reply_format.md`). A web reply does not replace that line.
 - Each decision item links the page where the user decides: an existing one, the delivery sitrep for a review, or a waiting page built
   with `charliebot artifact wrap --genre waiting`, its options in one open `div.fork`. The page passes the `file-server` skill's

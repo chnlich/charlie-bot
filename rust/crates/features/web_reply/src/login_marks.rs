@@ -20,6 +20,7 @@ use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 
 use crate::status::notify_pages;
+use crate::status_record::visible_rows;
 
 /// The wait between two refreshes. With the page's status poll, a mark follows its ask within one minute.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
@@ -71,13 +72,15 @@ fn drawn(rows: &[OpenWaitingRow]) -> BTreeSet<(&str, Option<&str>, &str)> {
 }
 
 /// Replace the rows of `source` with what the read of `ticket` found, and tell the sidebar and the open pages what
-/// changed.
+/// changed. A session a chat thread opened holds no mark: it asks in its own thread, so its rows stay out as the
+/// status read's do.
 pub(crate) async fn publish(
   features: &FeatureContext,
   source: &'static str,
   ticket: u64,
   rows: &[OpenWaitingRow],
 ) {
+  let rows = visible_rows(features, rows.to_vec());
   let changed: BTreeSet<String> = {
     let mut homes = homes();
     let sources = homes.entry(features.store.config().charliebot_home.clone()).or_default();
@@ -87,10 +90,10 @@ pub(crate) async fn publish(
     let before = holders(sources);
     let published = sources.entry(source).or_default();
     let changed = drawn(&published.rows)
-      .symmetric_difference(&drawn(rows))
+      .symmetric_difference(&drawn(&rows))
       .map(|(session_id, ..)| session_id.to_string())
       .collect();
-    *published = Published { ticket, rows: rows.to_vec() };
+    *published = Published { ticket, rows };
     for session_id in before.symmetric_difference(&holders(sources)) {
       mark_sidebar_dirty(session_id);
     }

@@ -121,6 +121,7 @@ pub struct LandingRecord {
 pub const LANDING_FILE_NAME: &str = "landing.json";
 
 /// How a queued landing ended: its record, or no record because a newer landing call of the task owns the landing.
+#[derive(Debug)]
 pub enum QueueEnd {
   Record(Box<LandingRecord>),
   Superseded,

@@ -301,8 +301,12 @@ impl Site {
       }
       let mut fetch = vec!["fetch", "--no-write-fetch-head", "--no-tags", "--quiet", REMOTE_NAME];
       fetch.extend(refs.iter().map(|(_, name)| name.as_str()));
-      let (ok, _, err) =
-        git::git_stdout(&self.worktree, &fetch, self.read_limit, "git fetch queue").await;
+      let (ok, _, err) = crate::fetch_retry::retry_fetch(
+        crate::fetch_retry::FETCH_RETRY_PAUSE,
+        crate::fetch_retry::is_passing_fetch_failure,
+        || git::git_stdout(&self.worktree, &fetch, self.read_limit, "git fetch queue"),
+      )
+      .await;
       if !ok {
         // A timeout is not retried here: a poll of the wait reads again, and a refusal of permission ends the read.
         if matches!(push_rejection_kind(&err), PushRejection::Auth | PushRejection::Timeout) {

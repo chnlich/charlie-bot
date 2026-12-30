@@ -508,8 +508,7 @@ pub async fn resolve_base_branch(
   // unless the probe showed the tracking ref already holds exactly the probed tip.
   let local_remote_sha = git_rev_parse_optional(repo_path, &origin_tracking_ref(branch)).await;
   let remote_sha = if Some(&remote_tip) != local_remote_sha.as_ref() {
-    let (fetched, _, fetch_err) =
-      git_remote(repo_path, &["fetch", REMOTE_NAME, branch], "git fetch").await;
+    let (fetched, fetch_err) = git_fetch(repo_path, REMOTE_NAME, branch).await;
     if !fetched {
       return Err(BaseBranchResolutionError::unanswered(format!(
         "git fetch origin {branch} failed: {fetch_err}"
@@ -1035,10 +1034,10 @@ pub async fn git_worktree_prune(repo_path: &str, thread_id: &str) {
 async fn git_fetch(repo_path: &Path, remote: &str, branch: &str) -> (bool, String) {
   let args = ["fetch", remote, branch];
   let fetch = || git_remote(repo_path, &args, "git fetch");
-  // `git_remote` retries at once, which a held ref lock outlasts.
+  // `git_remote` retries at once, which a held ref lock or a half-written worktree HEAD outlasts.
   let (ok, _, err) = crate::fetch_retry::retry_fetch(
     crate::fetch_retry::FETCH_RETRY_PAUSE,
-    crate::fetch_retry::is_contended_tracking_ref,
+    crate::fetch_retry::is_passing_fetch_failure,
     fetch,
   )
   .await;

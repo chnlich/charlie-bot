@@ -56,11 +56,11 @@ async fn push_once(ctx: &TaskLanding, branch: &str, retried: bool) -> anyhow::Re
   // must not exist on origin. Without that, git falls back to the local `refs/remotes/origin/<branch>`, which still
   // holds a merged tip and makes the push fail as `stale info`.
   let lease = if tip.is_some() {
-    let (fetched, _, fetch_err) = git::git_stdout(
-      &ctx.worktree,
-      &["fetch", REMOTE_NAME, branch],
-      GIT_WRITE_TIMEOUT,
-      "git fetch task branch",
+    let fetch_args = ["fetch", REMOTE_NAME, branch];
+    let (fetched, _, fetch_err) = crate::fetch_retry::retry_fetch(
+      crate::fetch_retry::FETCH_RETRY_PAUSE,
+      crate::fetch_retry::is_passing_fetch_failure,
+      || git::git_stdout(&ctx.worktree, &fetch_args, GIT_WRITE_TIMEOUT, "git fetch task branch"),
     )
     .await;
     if !fetched {

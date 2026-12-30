@@ -21,9 +21,15 @@ impl Site {
     Self { worktree, read_limit, pushing: Default::default() }
   }
 
-  /// Runs one git read of origin. A failure is a `TransientRead` unless `read_failure` classes it as a refusal.
+  /// Runs one git read of origin, retried while it fails on a passing fetch cause. A failure is a `TransientRead`
+  /// unless `read_failure` classes it as a refusal.
   pub(super) async fn read_remote(&self, args: &[&str], label: &str) -> anyhow::Result<String> {
-    let (ok, out, err) = git::git_stdout(&self.worktree, args, self.read_limit, label).await;
+    let (ok, out, err) = crate::fetch_retry::retry_fetch(
+      crate::fetch_retry::FETCH_RETRY_PAUSE,
+      crate::fetch_retry::is_passing_fetch_failure,
+      || git::git_stdout(&self.worktree, args, self.read_limit, label),
+    )
+    .await;
     if !ok {
       return Err(read_failure(
         format!("{label} failed in {}: {err}", self.worktree.display()),

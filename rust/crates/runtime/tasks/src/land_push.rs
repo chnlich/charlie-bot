@@ -4,13 +4,13 @@
 use std::path::Path;
 use std::time::Duration;
 
-use crate::fetch_retry::is_contended_tracking_ref;
+use crate::fetch_retry::is_passing_fetch_failure;
 use crate::git;
 
 /// The passing causes of a base-branch fetch: a dead connection (`PushRejection::Transport`, so no timeout) and a
-/// contended remote-tracking ref.
+/// passing fetch failure (`fetch_retry::is_passing_fetch_failure`).
 pub(crate) fn is_passing_base_fetch_failure(stderr: &str) -> bool {
-  push_rejection_kind(stderr) == PushRejection::Transport || is_contended_tracking_ref(stderr)
+  push_rejection_kind(stderr) == PushRejection::Transport || is_passing_fetch_failure(stderr)
 }
 
 /// One push of the worktree's HEAD to `branch` under `lease`. A push that timed out or lost its connection returns at

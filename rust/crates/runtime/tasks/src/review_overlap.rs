@@ -87,7 +87,7 @@ where
 {
   let published = review_text::review_published_branch(base);
   let landing = review_text::review_landing_target(base);
-  git_read(worktree, &["fetch", REMOTE_NAME, published], "git fetch").await?;
+  fetch_published(worktree, published).await?;
   let files = git::changed_paths(worktree, &format!("{landing}...{branch}")).await?;
   if files.is_empty() {
     return Ok(Vec::new());
@@ -95,6 +95,20 @@ where
   let mut overlaps = pull_request_overlaps(run, branch, &files).await?;
   overlaps.extend(commit_overlaps(worktree, &landing, branch, &files).await?);
   Ok(overlaps)
+}
+
+/// `git fetch <remote> <published>` in `worktree`, retried while it fails on a passing fetch cause: a `git worktree
+/// add` of the same clone holds a half-written HEAD that the fetch's connectivity check reads.
+async fn fetch_published(worktree: &Path, published: &str) -> anyhow::Result<()> {
+  let args = ["fetch", REMOTE_NAME, published];
+  let (ok, _, stderr) = crate::fetch_retry::retry_fetch(
+    crate::fetch_retry::FETCH_RETRY_PAUSE,
+    crate::fetch_retry::is_passing_fetch_failure,
+    || git::git_stdout(worktree, &args, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, "git fetch"),
+  )
+  .await;
+  anyhow::ensure!(ok, "git fetch failed in {}: {stderr}", worktree.display());
+  Ok(())
 }
 
 /// Runs one read-class git command in `worktree` and returns its stdout.

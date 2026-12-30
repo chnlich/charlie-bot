@@ -2228,10 +2228,12 @@ impl DraftState for ReadyDraftState {
 }
 
 /// Drives a waiting landing until origin shows its entry for `pr` under `owner`, and returns that entry's heartbeat.
-/// The run itself stays unfinished.
+/// The run itself stays unfinished. A run that ends first panics with its end, so a landing record that ended the
+/// landing is printed.
 async fn wait_for_entry<T, F>(site: &Site, owner: &str, pr: u64, run: &mut Pin<Box<F>>) -> Beat
 where
   F: Future<Output = anyhow::Result<T>>,
+  T: std::fmt::Debug,
 {
   tokio::time::timeout(Duration::from_secs(30), async {
     loop {
@@ -2241,8 +2243,11 @@ where
       }
       tokio::select! {
         result = run.as_mut() => panic!(
-          "the landing ended before it queued: {:?}",
-          result.err().map(|error| format!("{error:#}"))
+          "the landing ended before it queued: {}",
+          match result {
+            Ok(end) => format!("{end:?}"),
+            Err(error) => format!("{error:#}"),
+          }
         ),
         _ = tokio::time::sleep(Duration::from_millis(5)) => {}
       }
@@ -3054,6 +3059,80 @@ async fn a_queued_landing_publishes_past_a_new_commit_in_the_session_worktree() 
   .await;
 }
 
+const SESSION_FETCH_RETRY_ONCE: &str = "00000000-0000-4000-8000-000000000077";
+const SESSION_FETCH_RETRY_ALWAYS: &str = "00000000-0000-4000-8000-000000000078";
+
+/// Installs the git stand-in of the worktree-add race: a `fetch origin main` whose directory is a landing scratch
+/// worktree (`*/land-worktrees/*`) fails with the two recorded stderr lines while `fails` holds a positive count,
+/// which it counts down; every other git call runs the real one. Git spawns come in two shapes — `git -C <dir> ...`
+/// and `git ...` in `<dir>` as its working directory — so the directory is read from either. The override is
+/// process-wide, so each test that installs it runs in its own process, as nextest gives it.
+fn install_worktree_head_fetch_failure(fails: &Path) {
+  let script = format!(
+    r#"dir=$PWD
+if [ "$1" = "-C" ]; then dir=$2; verb=$3; a=$4; b=$5; c=$6; else verb=$1; a=$2; b=$3; c=$4; fi
+if [ "$verb" = "fetch" ] && [ "$a" = "origin" ] && [ "$b" = "main" ] && [ -z "$c" ]; then
+  case "$dir" in
+    */land-worktrees/*)
+      n=$(cat '{fails}' 2>/dev/null || echo 0)
+      if [ "$n" -gt 0 ] 2>/dev/null; then
+        echo $((n - 1)) > '{fails}'
+        echo 'fatal: bad object worktrees/pre-land-tree/HEAD' >&2
+        echo 'error: file:///tmp/origin.git did not send all necessary objects' >&2
+        exit 1
+      fi
+      ;;
+  esac
+fi
+exec /usr/bin/git "$@"
+"#,
+    fails = fails.display()
+  );
+  charliebot_core::git::set_git_program_override("/bin/sh", &["-c", &script, "git"]);
+}
+
+/// The queued landing of `session`'s head against a green scripted remote, with `fetch origin main` in its scratch
+/// worktree failed `budget` times by the stand-in. The stand-in is cleared before the test ends.
+async fn queued_landing_with_failing_fetch(session: &str, budget: &str) -> LandingRecord {
+  let root = tempfile::tempdir().expect("temporary directory is available");
+  let (home, _work, sha) = queued_task(root.path(), session).await;
+  let ctx =
+    TaskLanding::load(&home, session, &test_config(&home)).await.expect("the task session loads");
+  let outside = task_clone(root.path(), "outside");
+  let mut remote = QueueRemote::new(&outside);
+  remote.pr_text = Some(("Fetch retry".to_string(), "Evidence.".to_string()));
+  remote.script(&sha, vec![synthetic_runs(&[])]);
+  let fails = root.path().join("fetch-fails");
+  fs::write(&fails, budget).expect("the failure budget is written");
+  install_worktree_head_fetch_failure(&fails);
+  let record = land_scripted(&home, &ctx, &sha, &remote).await;
+  charliebot_core::git::clear_git_program_override();
+  record
+}
+
+/// A `git fetch` of the landing that meets a `git worktree add`'s half-written HEAD fails once with the recorded
+/// lines and is tried again: the landing ends landed.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_landing_fetch_that_meets_a_worktree_add_is_tried_again() {
+  let record = queued_landing_with_failing_fetch(SESSION_FETCH_RETRY_ONCE, "1\n").await;
+  assert_eq!(record.state, STATE_LANDED, "the retried fetch lands: {record:?}");
+}
+
+/// The same fetch that meets the half-written HEAD on every try ends in the error with git's text, as a HEAD that
+/// stays bad does.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_landing_fetch_that_meets_a_worktree_add_on_every_try_ends_in_gits_text() {
+  let record = queued_landing_with_failing_fetch(SESSION_FETCH_RETRY_ALWAYS, "99\n").await;
+  assert_eq!(record.state, STATE_LANDING_ERROR, "the fetch's failure is recorded: {record:?}");
+  let error = record.error.expect("the record names its cause");
+  assert!(
+    error.contains("fatal: bad object worktrees/pre-land-tree/HEAD"),
+    "git's text is kept: {error}"
+  );
+}
+
 const SESSION_LATER_EDIT: &str = "00000000-0000-4000-8000-0000000000f1";
 const SESSION_REVERT_CONFLICT: &str = "00000000-0000-4000-8000-0000000000f2";
 const SESSION_DIRTY: &str = "00000000-0000-4000-8000-0000000000f3";
@@ -3534,8 +3613,7 @@ async fn a_queued_landing_runs_only_the_sha_the_landing_record_names() {
 
   let error = queued_landing(&ctx, &RuntimeHooks::new(), &home, &other, &remote, CADENCE)
     .await
-    .err()
-    .expect("a sha the record does not name is refused");
+    .expect_err("a sha the record does not name is refused");
   let text = format!("{error:#}");
   assert!(text.contains(&sha), "the refusal names the recorded head: {text}");
   assert!(text.contains(&other), "the refusal names the called sha: {text}");
@@ -3560,8 +3638,7 @@ async fn a_queued_landing_runs_only_the_sha_the_landing_record_names() {
     .expect("the second session loads");
   let error = queued_landing(&ctx2, &RuntimeHooks::new(), &home2, &sha, &remote, CADENCE)
     .await
-    .err()
-    .expect("a session with no landing record is refused");
+    .expect_err("a session with no landing record is refused");
   assert!(format!("{error:#}").contains("holds no landing record"), "{error:#}");
   assert!(scratch_worktrees(&home2).is_empty(), "no scratch worktree is made");
 }

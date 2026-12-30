@@ -4,8 +4,9 @@
 //! thread, outside a task), so reads that other tasks make during the hold stay out. A step's time excludes the steps
 //! that ran inside it. Time in no step is `rest`. A step takes no lock and makes no allocation.
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
-use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher, Hash};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LockResult, Mutex, MutexGuard, TryLockError};
 use std::thread;
@@ -35,7 +36,7 @@ pub(crate) struct HoldSteps {
 }
 
 /// A non-zero number for a task or thread id.
-fn key(id: impl std::hash::Hash) -> u64 {
+fn key(id: impl Hash) -> u64 {
   BuildHasherDefault::<DefaultHasher>::default().hash_one(id) | 1
 }
 
@@ -74,7 +75,7 @@ impl HoldSteps {
       .filter(|(_, time)| !time.is_zero())
       .collect::<Vec<_>>();
     steps.push(("rest", hold.saturating_sub(steps.iter().map(|(_, time)| *time).sum())));
-    steps.sort_by_key(|(_, time)| std::cmp::Reverse(*time));
+    steps.sort_by_key(|(_, time)| Reverse(*time));
     steps
       .iter()
       .map(|(name, time)| format!("{name}={}", time.as_millis()))

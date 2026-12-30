@@ -6,7 +6,7 @@ use charliebot_core::event_types::{
   BOT_ID, DISCORD_PLATFORM_KEY, NUDGE_OF, OPERATOR_SENDER_ROLE, SENDER_ROLE, SENDER_USER_ID,
   SLACK_PLATFORM_KEY, SUMMON_BACKLOG_PREFIX, is_auto_reply,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::StoreResult;
 use crate::hooks::RuntimeEventHooks;
@@ -48,7 +48,7 @@ pub(crate) fn assign_sender_role(
 fn legacy_role(
   hooks: &dyn RuntimeEventHooks,
   platform: &str,
-  fields: &serde_json::Map<String, Value>,
+  fields: &Map<String, Value>,
 ) -> StoreResult<Option<&'static str>> {
   if fields.contains_key(BOT_ID) {
     return Ok(Some(BOT_ROLE));

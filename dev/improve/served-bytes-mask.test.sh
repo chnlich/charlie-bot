@@ -4,7 +4,8 @@
 # cover the pass-through of unrelated bytes (including a missing final newline), the window.SESSIONS_ROOT quoted
 # value at its whitespace forms, the complete trial-tree path segment inside longer paths, file: URLs and quoted
 # values, and the segments that must stay: a prefix or suffix, a commit part that is not 12 lowercase hex digits,
-# uppercase hex, and a uid that is not decimal. The default manager session fixtures cover its masked values in the
+# uppercase hex, and a uid that is not decimal. The globalThis.SHELL_CONFIG fixtures cover the 16-digit hex value and
+# the values and names that must stay. The default manager session fixtures cover its masked values in the
 # page bootstrap and the listing, and each neighbouring value that must still differ.
 #
 #   dev/improve/served-bytes-mask.test.sh
@@ -83,6 +84,31 @@ printf '  window.SESSIONS_ROOT\t=\t"/tabbed/path";\n' >>"$FIXTURES/sessions-root
 printf '  window.SESSIONS_ROOT\t=\t<SESSIONS-ROOT>;\n' >>"$FIXTURES/sessions-root.want"
 check sessions-root
 
+echo '== served-bytes-mask: the globalThis.SHELL_CONFIG fingerprint'
+
+cat >"$FIXTURES/shell-config.in" <<'EOF'
+    globalThis.SHELL_CONFIG = "0123456789abcdef";
+globalThis.SHELL_CONFIG="fedcba9876543210";
+EOF
+cat >"$FIXTURES/shell-config.want" <<'EOF'
+    globalThis.SHELL_CONFIG = <SHELL-CONFIG>;
+globalThis.SHELL_CONFIG=<SHELL-CONFIG>;
+EOF
+check shell-config
+
+cat >"$FIXTURES/shell-config-stays.in" <<'EOF'
+globalThis.SHELL_CONFIG = "0123456789abcde";
+globalThis.SHELL_CONFIG = "0123456789abcdef0";
+globalThis.SHELL_CONFIG = "0123456789abcdeg";
+globalThis.SHELL_CONFIG = "0123456789ABCDEF";
+globalThis.OLD_SHELL_CONFIG = "0123456789abcdef";
+globalThis.SHELL_CONFIG_OLD = "0123456789abcdef";
+x.globalThis.SHELL_CONFIG = "0123456789abcdef";
+globalThis.SHELL_CONFIG == "0123456789abcdef";
+EOF
+cp -- "$FIXTURES/shell-config-stays.in" "$FIXTURES/shell-config-stays.want"
+check shell-config-stays
+
 echo '== served-bytes-mask: the trial-tree path segment'
 
 cat >"$FIXTURES/voice-recordings.in" <<'EOF'
@@ -149,13 +175,15 @@ OTHER=11111111-2222-4333-8444-555555555555
 pack_ids() {
   printf '%s' "$@" | tr -d - | perl -MMIME::Base64=encode_base64url -0777 -ne 'print encode_base64url(pack("H*", $_))'
 }
-# page <session id> <created_at> <event id> <first minute> <second delta> <second event id>: the two chat page lines
-# that carry session values, in the server's spelling. <session id> is both the open session and the first row.
+# page <session id> <created_at> <event id> <first minute> <second delta> <second event id> <first created minute>
+# <second created minute>: the two chat page lines that carry session values, in the server's spelling. <session id> is
+# both the open session and the first row. CREATED_ENCODING adds members to the `$encoded` table.
 page() {
   printf '    const SESSION_BOOTSTRAP = {"messages": [{"text": "a } \\" {"}], "session": {"created_at": "%s", ' "$2"
   printf '"created_by_event": {"event_id": "%s", "session_id": "%s"}, "id": "%s", ' "$3" "$1" "$1"
   printf '"round_ratings": {}, "updated_at": "%s"}, "usage": {"model": ""}};\n' "$2"
-  printf '    const INITIAL_SESSIONS = {"$encoded":{"id": "uuid-b64", "updated_at": "delta"},'
+  printf '    const INITIAL_SESSIONS = {"$encoded":{"id": "uuid-b64", "updated_at": "delta"%s},' "${CREATED_ENCODING:-}"
+  printf '"created_at":[%s,%s],' "$7" "$8"
   printf '"created_by_event":[{"event_id": "%s", "session_id": "%s"},{"event_id": "%s", "session_id": "%s"}],' \
     "$3" "$1" "$6" "$OTHER"
   printf '"id":"%s","updated_at":[%s,%s,-1440]};\n' "$(pack_ids "$1" "$OTHER")" "$4" "$5"
@@ -165,9 +193,9 @@ EVENT_B=bbbbbbbb-0000-4000-8000-000000000002
 EVENT_C=cccccccc-0000-4000-8000-000000000003
 T1=2026-01-01T10:00:00.000001Z
 T2=2026-01-01T10:05:00.000002Z
-# The second row's minute is 1000 in both trials: 1600 - 600 and 1605 - 605.
-page "$MANAGER" "$T1" "$EVENT_A" 1600 -600 "$EVENT_C" | "$MASK" >"$ROOT/trial-one"
-page "$MANAGER" "$T2" "$EVENT_B" 1605 -605 "$EVENT_C" | "$MASK" >"$ROOT/trial-two"
+# The second row's updated minute is 1000 in both trials: 1600 - 600 and 1605 - 605.
+page "$MANAGER" "$T1" "$EVENT_A" 1600 -600 "$EVENT_C" 1700 900 | "$MASK" >"$ROOT/trial-one"
+page "$MANAGER" "$T2" "$EVENT_B" 1605 -605 "$EVENT_C" 1706 900 | "$MASK" >"$ROOT/trial-two"
 expect_same manager-values-equal "$ROOT/trial-one" "$ROOT/trial-two"
 
 # differs <name> <page arguments>...: the masked page is not the masked page of the first trial.
@@ -175,15 +203,25 @@ differs() {
   page "${@:2}" | "$MASK" >"$ROOT/$1"
   if cmp -s -- "$ROOT/trial-one" "$ROOT/$1"; then fail "$1"; else pass "$1"; fi
 }
-differs second-row-time "$MANAGER" "$T1" "$EVENT_A" 1600 -599 "$EVENT_C"
-differs second-row-event-id "$MANAGER" "$T1" "$EVENT_A" 1600 -600 "$EVENT_B"
+differs second-row-time "$MANAGER" "$T1" "$EVENT_A" 1600 -599 "$EVENT_C" 1700 900
+differs second-row-event-id "$MANAGER" "$T1" "$EVENT_A" 1600 -600 "$EVENT_B" 1700 900
+differs second-row-created-at "$MANAGER" "$T1" "$EVENT_A" 1600 -600 "$EVENT_C" 1700 901
+# A created_at column that `$encoded` names is in a form the mask does not know, so its first cell still differs.
+CREATED_ENCODING=', "created_at": "delta"'
+page "$MANAGER" "$T1" "$EVENT_A" 1600 -600 "$EVENT_C" 1700 900 | "$MASK" >"$ROOT/encoded-one"
+page "$MANAGER" "$T1" "$EVENT_A" 1600 -600 "$EVENT_C" 1706 900 | "$MASK" >"$ROOT/encoded-two"
+if cmp -s -- "$ROOT/encoded-one" "$ROOT/encoded-two"; then fail encoded-created-at; else pass encoded-created-at; fi
+unset CREATED_ENCODING
 
 # Without the manager session the page passes through, so another session's creation time and event id still differ.
-page "$OTHER" "$T1" "$EVENT_A" 1600 -600 "$EVENT_C" >"$FIXTURES/no-manager.in"
+page "$OTHER" "$T1" "$EVENT_A" 1600 -600 "$EVENT_C" 1700 900 >"$FIXTURES/no-manager.in"
 cp -- "$FIXTURES/no-manager.in" "$FIXTURES/no-manager.want"
 check no-manager
-page "$OTHER" "$T2" "$EVENT_A" 1600 -600 "$EVENT_C" | "$MASK" >"$ROOT/other-created-at"
+page "$OTHER" "$T2" "$EVENT_A" 1600 -600 "$EVENT_C" 1700 900 | "$MASK" >"$ROOT/other-created-at"
 if cmp -s -- "$FIXTURES/no-manager.in" "$ROOT/other-created-at"; then fail other-created-at; else pass other-created-at; fi
+# The listing alone: another session's created_at cell still differs.
+page "$OTHER" "$T1" "$EVENT_A" 1600 -600 "$EVENT_C" 1706 900 | "$MASK" >"$ROOT/other-created-minute"
+if cmp -s -- "$FIXTURES/no-manager.in" "$ROOT/other-created-minute"; then fail other-created-minute; else pass other-created-minute; fi
 
 if (( failures > 0 )); then
   printf 'served-bytes-mask tests: %s failed\n' "$failures" >&2

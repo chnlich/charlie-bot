@@ -23,7 +23,7 @@ use crate::listener::reply_list::{self, newest_stored_in_thread};
 use crate::listener::thread_choice::{Holder, choose_thread};
 use crate::thread_base::{ThreadAdapter, ThreadDetail, ThreadPlatform, ThreadReplyError};
 use crate::thread_entry::step_times::StepTimes;
-use crate::thread_event::ThreadEventData;
+use crate::thread_event::{REPLY_THREAD, ThreadEventData};
 use crate::thread_message::ThreadMessage;
 
 pub use crate::listener::reply_list::stored_message_id;
@@ -111,6 +111,7 @@ pub(crate) async fn judge_reply(
         features,
         platform,
         session_id,
+        &thread_id,
         summon,
         &format!("{THREAD_READ_FAILED}: {message}"),
       )
@@ -147,7 +148,7 @@ pub async fn assert_fresh(
     let new_messages: Vec<Value> = judgment.listed.into_iter().map(|(_, view)| view).collect();
     let text =
       format!("stale_thread: the thread holds {count} message(s) this session has not read");
-    record_refusal(features, platform, session_id, summon, &text).await?;
+    record_refusal(features, platform, session_id, &thread_id, summon, &text).await?;
     let mut detail = Map::new();
     detail.insert("error".to_string(), json!("stale_thread"));
     detail.insert("new_messages".to_string(), Value::Array(new_messages));
@@ -168,6 +169,7 @@ pub async fn assert_fresh(
       features,
       platform,
       session_id,
+      &thread_id,
       summon,
       &format!("{OPERATOR_ABSENT}: {message}"),
     )
@@ -189,6 +191,7 @@ pub async fn assert_fresh(
     features,
     platform,
     session_id,
+    &thread_id,
     summon,
     &format!("{ANSWERED_MESSAGE_MISSING}: {message}"),
   )
@@ -205,16 +208,19 @@ fn named_refusal(code: &str, status: StatusCode, message: &str) -> ThreadReplyEr
 }
 
 /// Records a refusal of the gate on the session, as one `assistant_error` event whose content is `text`, and logs it.
+/// The record names `thread_id`, the thread the refused reply was going to; For you pairs a later reply with it.
 /// A reply that answers a summon also gives the record the summon's refusal request id, which `refused_reply` reads.
 /// Nothing reaches the thread. A record that fails to persist fails the call.
 async fn record_refusal(
   features: &FeatureContext,
   platform: &ThreadPlatform,
   session_id: &str,
+  thread_id: &str,
   summon: Option<&str>,
   text: &str,
 ) -> Result<(), ThreadReplyError> {
-  let mut event = json!({"type": event_types::ASSISTANT_ERROR, "content": text});
+  let mut event =
+    json!({"type": event_types::ASSISTANT_ERROR, "content": text, (REPLY_THREAD): thread_id});
   if let Some(summon) = summon {
     event[event_types::REQUEST_ID] = json!(platform.refusal_request_id(summon));
   }

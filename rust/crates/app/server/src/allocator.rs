@@ -3,6 +3,10 @@
 //! mimalloc returns freed pages to the OS, so the server's resident memory follows its live data. glibc keeps freed
 //! chunks inside its per-thread arenas: on 2026-11-17 the server held 31.5 GiB of RSS.
 //!
+//! The `no_thp` feature of `libmimalloc-sys` stops mimalloc from asking for 2 MB pages (`MADV_HUGEPAGE`): with that
+//! request, a thread that touches new memory compacts memory itself when no 2 MB block is free, also while it holds the
+//! global control lock. Unlike `MIMALLOC_ALLOW_THP=0`, the feature leaves the agents that the server starts alone.
+//!
 //! The `use-mimalloc` feature selects mimalloc and is on by default. A build with `--no-default-features` links glibc
 //! malloc, and `configure` does nothing.
 
@@ -28,3 +32,18 @@ pub fn configure() {
 
 #[cfg(not(feature = "use-mimalloc"))]
 pub fn configure() {}
+
+#[cfg(all(test, feature = "use-mimalloc", target_os = "linux"))]
+mod tests {
+  #[test]
+  fn the_heap_asks_for_no_huge_pages() {
+    let blocks: Vec<Vec<u8>> = (0..4).map(|_| vec![1; 4 << 20]).collect();
+    let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+    std::hint::black_box(&blocks);
+    let flags: Vec<&str> = smaps.lines().filter(|line| line.starts_with("VmFlags:")).collect();
+    assert!(!flags.is_empty());
+    let huge: Vec<&&str> =
+      flags.iter().filter(|line| line.split_whitespace().any(|flag| flag == "hg")).collect();
+    assert!(huge.is_empty(), "{} mappings ask for huge pages", huge.len());
+  }
+}

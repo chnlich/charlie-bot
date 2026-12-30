@@ -76,7 +76,7 @@ crossbeam-utils = "0.8"
 data-encoding = "2"
 imbl = { version = "7", features = ["serde"] }
 libc = "0.2"
-libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
+libmimalloc-sys = { version = "0.1.49", features = ["extended", "no_thp"] }
 memchr = "2"
 memmap2 = "0.9"
 mime-db = "1"

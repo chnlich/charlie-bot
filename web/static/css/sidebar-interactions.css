@@ -10,11 +10,11 @@
    so a padding of 4 px keeps the field off the last mark. */
 #rename-input { z-index: 150; padding-left: 4px; }
 /* A pointer device's row actions show on hover, over the right half of the row. While the rename field is
-   open (the row's `renaming` class, sidebar/modals.js) they are gone, so the field has the whole name line
+   open (the body's `renaming` class, sidebar/modals.js) they are gone, so the field has the whole name line
    and no action cover cuts the second line, the time and the backend. The static starred star stays in flow;
    the touch layout keeps its own buttons. */
 @media (hover: hover) {
-  .session-row.renaming > button:not(.\!opacity-100) { display: none; }
+  body.renaming .session-row > button:not(.\!opacity-100) { display: none; }
 }
 /* The Task & context dialog (index.html, sidebar/modals.js) names the session it
    was opened for in its title, and the dialog's body reads that session's task

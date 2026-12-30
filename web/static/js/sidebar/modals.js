@@ -2,25 +2,22 @@
   const Sidebar = globalThis.Sidebar;
 
 let renameSessionId = null;
-let renameRowEl = null;
 let renameNameEl = null;
 let sessionActionModalState = null;
 
 // While the field is open it replaces the row's name line. The row's name text is hidden, because the field stops
 // short of a button the row keeps, and the name's text between the two would otherwise show. The row also takes the
-// `renaming` class, which removes a pointer device's hover buttons (sidebar-interactions.css), so the field has the
-// whole name line.
-function hideRenameName(rowEl, nameEl) {
-  renameRowEl = rowEl;
+// page body takes the `renaming` class, which removes a pointer device's row hover buttons (sidebar-interactions.css),
+// so the field has the whole name line. The body holds the class because the list re-renders rows while it is open.
+function hideRenameName(nameEl) {
   renameNameEl = nameEl;
-  rowEl.classList.add('renaming');
+  document.body.classList.add('renaming');
   nameEl.style.visibility = 'hidden';
 }
 
 function showRenameName() {
-  if (renameRowEl) renameRowEl.classList.remove('renaming');
+  document.body.classList.remove('renaming');
   if (renameNameEl) renameNameEl.style.visibility = '';
-  renameRowEl = null;
   renameNameEl = null;
 }
 
@@ -53,7 +50,7 @@ function startRename(e, id) {
     // The field ends 4 px short of the row's leftmost button that has a box (the starred star, or the touch layout's
     // Settings gear), so it covers neither. The `renaming` class goes on first, so the hover buttons it removes have
     // no box here.
-    if (nameEl) hideRenameName(link, nameEl);
+    if (nameEl) hideRenameName(nameEl);
     const padLeft = parseFloat(getComputedStyle(input).paddingLeft);
     const buttonBoxes = [...link.querySelectorAll(':scope > button')]
       .map((button) => button.getBoundingClientRect())

@@ -13,7 +13,7 @@ use charliebot_cli_common::client;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::files;
 use charliebot_cli_common::json_out;
-use charliebot_cli_common::resolve;
+use charliebot_cli_common::resolve::{self, SESSION_HELP};
 use charliebot_core::config;
 use charliebot_store::layout;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -23,8 +23,6 @@ use serde_json::{Map, Value, json};
 use crate::command;
 use crate::sequence;
 use crate::wire;
-
-const SESSION_HELP: &str = "Session ID (optional; taken from the CHARLIEBOT_SESSION_ID the server writes into the master environment)";
 
 const IMPROVE_EPILOG: &str = r#"The CLI creates a live goal at loops/{loop_id}/goal.md. Each
 iteration re-reads it, so editing the file steers the remaining

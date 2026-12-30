@@ -21,7 +21,7 @@ use charliebot_cli_common::client;
 use charliebot_cli_common::exit::{CliExit, HELD_EXIT_CODE, charliebot_home_or_exit};
 use charliebot_cli_common::files;
 use charliebot_cli_common::json_out;
-use charliebot_cli_common::resolve;
+use charliebot_cli_common::resolve::{self, SESSION_HELP};
 use charliebot_cli_common::response::field;
 use charliebot_compat::file_urls;
 use charliebot_core::config::CallClass;
@@ -107,8 +107,7 @@ struct ReplyArgs {
   /// Post the reply as written and record REASON; skips the language check
   #[arg(long, value_name = "REASON")]
   keep_language: Option<String>,
-  /// Session ID (optional; taken from the CHARLIEBOT_SESSION_ID the server writes into the master environment)
-  #[arg(long)]
+  #[arg(long, help = SESSION_HELP)]
   session: Option<String>,
 }
 
@@ -132,8 +131,7 @@ struct StatusSetArgs {
   /// directory; - reads stdin
   #[arg(long)]
   file: String,
-  /// Session ID (optional; taken from the CHARLIEBOT_SESSION_ID the server writes into the master environment)
-  #[arg(long)]
+  #[arg(long, help = SESSION_HELP)]
   session: Option<String>,
 }
 

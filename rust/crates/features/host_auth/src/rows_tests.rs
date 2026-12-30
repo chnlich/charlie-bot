@@ -443,7 +443,8 @@ fn only_a_check_mode_login_names_the_end_it_can_be_renewed_after() {
       .expect("the row is listed")
   };
   let end = |host: Option<&str>, now: OffsetDateTime| {
-    pending_check_end(&state_at(now), &login(host), &check_hosts, now).expect("the record reads")
+    pending_check_end(&state_at(now), &[login(host)], &login(host), &check_hosts, now)
+      .expect("the record reads")
   };
 
   let marked = row(Some("checked"), &check_hosts, now);
@@ -464,6 +465,68 @@ fn only_a_check_mode_login_names_the_end_it_can_be_renewed_after() {
     assert_eq!(row(host, &check_hosts, now), row(host, &[], now), "{host:?}");
     assert_eq!(end(host, now), None, "{host:?}");
   }
+}
+
+/// One approval renews every check-mode login of the same lifetime, so their rows and the Start answer count from the
+/// newest one. Every other login counts from its own.
+#[test]
+fn check_mode_logins_of_one_lifetime_share_the_newest_approval() {
+  let older = "2026-12-23T00:44:14+00:00";
+  let newest = "2026-12-30T00:46:58+00:00";
+  let now = timestamps::parse("2026-12-30T00:53:00+00:00").expect("the stamp parses");
+  let week = 7 * 86400;
+  let login = |name: &str, lifetime: u64| {
+    let mut login = login_config(name, Some(lifetime));
+    login.host = Some(name.to_string());
+    login
+  };
+  let logins = [
+    login("stale", week),
+    login("fresh", week),
+    login("never", week),
+    login("longer", 2 * week),
+    login("unlisted", week),
+    login("alone", 3 * week),
+  ];
+  let check_hosts: Vec<String> =
+    ["stale", "fresh", "never", "longer", "alone"].map(str::to_string).to_vec();
+  let mut state = crate::state_file::empty_state();
+  state.insert(
+    "logins".to_string(),
+    json!({
+      "stale": {"status": "ok", "last_approved_at": older},
+      "fresh": {"status": "ok", "last_approved_at": newest},
+      "longer": {"status": "ok", "last_approved_at": older},
+      "unlisted": {"status": "ok", "last_approved_at": older},
+    }),
+  );
+  let table =
+    |check_hosts: &[String]| rows(&state, None, &logins, check_hosts, now).expect("the rows build");
+  let shared = table(&check_hosts);
+  let own = table(&[]);
+  let of = |table: &[Value], name: &str| {
+    table.iter().find(|row| row["name"] == json!(name)).expect("the row is listed").clone()
+  };
+
+  for name in ["stale", "never"] {
+    for field in ["approved_text", "expires_text", "expires_unix", "expiry_soon", "next"] {
+      assert_eq!(of(&shared, name)[field], of(&shared, "fresh")[field], "{name} {field}");
+    }
+  }
+  for name in ["longer", "unlisted", "alone"] {
+    let (mut with, mut without) = (of(&shared, name), of(&own, name));
+    // The sort position is the config's, so the whole row compares.
+    assert_eq!(with["position"].take(), without["position"].take());
+    assert_eq!(with, without, "{name}");
+  }
+  assert_eq!(of(&shared, "alone")["approved_text"], json!(NO_APPROVAL));
+
+  let end = pending_check_end(&state, &logins, &logins[0], &check_hosts, now)
+    .expect("the records read")
+    .expect("the shared approval has not ended");
+  let cell = of(&shared, "stale")["expires_text"].as_str().expect("the cell").to_string();
+  assert_eq!(cell.lines().next(), Some(end.as_str()));
+  eprintln!("RECORDED {} | {} | {end}", of(&shared, "stale")["approved_text"], cell);
 }
 
 #[test]

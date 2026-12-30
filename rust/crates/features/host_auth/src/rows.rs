@@ -246,9 +246,12 @@ pub fn rows(
   for (_, row) in &mut table {
     if let Some(login) = row.login
       && in_check_mode(login, check_hosts)
-      && renew_soon(row, now)
     {
-      row.renewable_after = row.expires_at.map(cell_time).transpose()?;
+      row.approved_at = approval_of(state, logins, check_hosts, login)?;
+      row.expires_at = expiry_of(login.lifetime_sec, row.approved_at.as_deref())?;
+      if renew_soon(row, now) {
+        row.renewable_after = row.expires_at.map(cell_time).transpose()?;
+      }
     }
   }
   table.sort_by_key(|(_, row)| table_order(row, now));
@@ -338,10 +341,42 @@ pub fn row(
   )
 }
 
+/// The approval time that the rows and the Start answer count `login`'s end from. For a Tailscale check-mode login it
+/// is the newest recorded approval among the check-mode logins of `logins` with the same lifetime, its own included.
+/// Any other login has its own.
+///
+/// Observed on 2026-12-29: after an approval on one check-mode host, a new connection to another host under the same
+/// check rule worked without an approval of its own. The config names no check rule, so an equal lifetime stands for it.
+fn approval_of(
+  state: &State,
+  logins: &[BrowserLoginConfig],
+  check_hosts: &[String],
+  login: &BrowserLoginConfig,
+) -> anyhow::Result<Option<String>> {
+  if !in_check_mode(login, check_hosts) {
+    return Ok(login_state::login_state(state, &login.name)?.last_approved_at);
+  }
+  let mut newest: Option<(OffsetDateTime, String)> = None;
+  for other in logins {
+    if !in_check_mode(other, check_hosts) || other.lifetime_sec != login.lifetime_sec {
+      continue;
+    }
+    let Some(approved) = login_state::login_state(state, &other.name)?.last_approved_at else {
+      continue;
+    };
+    let at = timestamps::parse(&approved)?;
+    if newest.as_ref().is_none_or(|(newest_at, _)| at > *newest_at) {
+      newest = Some((at, approved));
+    }
+  }
+  Ok(newest.map(|(_, approved)| approved))
+}
+
 /// The recorded approval end of a Tailscale check-mode login, as the row shows it, while that end lies ahead. `None`
 /// for any other login.
 pub(crate) fn pending_check_end(
   state: &State,
+  logins: &[BrowserLoginConfig],
   login: &BrowserLoginConfig,
   check_hosts: &[String],
   now: OffsetDateTime,
@@ -349,8 +384,8 @@ pub(crate) fn pending_check_end(
   if !in_check_mode(login, check_hosts) {
     return Ok(None);
   }
-  let record = login_state::login_state(state, &login.name)?;
-  expiry_of(login.lifetime_sec, record.last_approved_at.as_deref())?
+  let approved = approval_of(state, logins, check_hosts, login)?;
+  expiry_of(login.lifetime_sec, approved.as_deref())?
     .filter(|end| *end > now)
     .map(cell_time)
     .transpose()

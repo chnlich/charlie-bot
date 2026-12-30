@@ -11,7 +11,7 @@ use charliebot_core::event_types::{
   RESULT,
 };
 use charliebot_core::str_methods;
-use charliebot_core::text_repr::{DEFAULT_JSON, value_str};
+use charliebot_core::text_repr::{DEFAULT_JSON, is_truthy, value_str};
 use charliebot_services::sequence::SequenceTree;
 use charliebot_store::run_event_scan::NewestFirstEvents;
 use charliebot_store::run_logs;
@@ -237,7 +237,7 @@ pub fn quota_blocker_match(event: &Value) -> anyhow::Result<Option<String>> {
     if status == RATE_LIMIT_STATUS_REJECTED && overage != Some(&Value::Bool(true)) {
       let rate_type = info
         .and_then(|info| info.get(RATE_LIMIT_TYPE))
-        .filter(|value| !is_falsy(value))
+        .filter(|value| is_truthy(value))
         .map_or_else(|| "rate limit".to_string(), value_str);
       return Ok(Some(format!("rate-limit rejection ({rate_type})")));
     }
@@ -276,18 +276,6 @@ pub fn quota_blocker_match(event: &Value) -> anyhow::Result<Option<String>> {
 /// The lowercased text of an optional field. An absent field reads as `None`.
 fn lowered_str(value: Option<&Value>) -> String {
   value_str(value.unwrap_or(&Value::Null)).to_lowercase()
-}
-
-/// The falsiness of the JSON values the rate-limit info carries.
-fn is_falsy(value: &Value) -> bool {
-  match value {
-    Value::Null => true,
-    Value::Bool(flag) => !flag,
-    Value::Number(number) => number.as_f64() == Some(0.0),
-    Value::String(text) => text.is_empty(),
-    Value::Array(items) => items.is_empty(),
-    Value::Object(members) => members.is_empty(),
-  }
 }
 
 /// The text an event's fields carry, joined by newlines: the message's text blocks, and the other fields as text.

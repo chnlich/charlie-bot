@@ -1,4 +1,5 @@
-//! The `Authorization` and caller-session headers on internal-API calls.
+//! The `Authorization` and caller-session headers on internal-API calls, and the caller session
+//! the environment names.
 
 use charliebot_core::credentials;
 use charliebot_core::headers::{AUTHORIZATION, bearer_value};
@@ -38,7 +39,8 @@ pub fn internal_api_auth_headers() -> Result<Vec<(String, String)>, CliExit> {
   }
 }
 
-/// The caller-session header's value: the environment variable when it is non-empty.
+/// The session the calling process belongs to: `CHARLIEBOT_SESSION_ID` when it is non-empty.
+/// It is the caller-session header's value.
 ///
 /// The value comes from the environment variable only: it names the process the server started,
 /// while the cwd only names a directory.

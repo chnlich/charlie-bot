@@ -51,6 +51,7 @@ mod test_support;
 mod tracking_issue;
 mod user_view;
 mod view_policy;
+mod waiting_asks;
 
 pub use entry::{close_renderer, register};
 pub use package::PACKAGE;

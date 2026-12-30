@@ -37,6 +37,7 @@ pub const PAGE_SOURCES: &[&str] = &[
   "rust/crates/features/artifacts/src/figure_scroll.rs", // the scroll box of each drawn figure on a wrapped page
   "rust/crates/features/artifacts/src/plan_diff.rs", // revision marks of an artifact page (?diff=)
   "rust/crates/features/artifacts/src/table_scroll.rs", // the scroll box of each table on a wrapped page
+  "rust/crates/features/artifacts/src/waiting_asks.rs", // the open-question block of a wrapped waiting page
   "rust/crates/features/browser/src/entry.rs",          // /browser/connect
   "rust/crates/features/diff_view/src/page.rs",         // /diff
   "rust/crates/features/files/src/document.rs", // the shell of every /absolute_filepath/ page

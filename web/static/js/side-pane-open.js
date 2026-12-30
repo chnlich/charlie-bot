@@ -1,6 +1,7 @@
 // ---------------------------------------------------------------------------
 // Side pane, the part every chat page carries: which clicks open a page beside the chat, and whether the window has
-// room for it. The pane itself (side-pane.js and its stylesheet) loads with the first open.
+// room for it. The pane itself (side-pane.js and its stylesheet) loads when a page with room is idle, else with the first
+// open.
 // ---------------------------------------------------------------------------
 (function() {
   // The widths the chat and the page keep beside each other, and the room one dragged edge takes: the 6 px handle and
@@ -44,17 +45,30 @@
     return link.href;
   }
 
-  function loadSidePane() {
+  function loadSidePane({quiet = false} = {}) {
     return Promise.all([
       loadPageStyles('side-pane', ['/static/css/side-pane.css']),
-      loadPageScripts('side-pane', ['/static/js/side-pane.js']),
+      loadPageScripts('side-pane', ['/static/js/side-pane.js'], {quiet}),
     ]);
+  }
+
+  // The load ahead of the first click: once per page, settled whether it worked or not. It runs early so that a page
+  // left open across a release switch already holds the pane, which the version check would otherwise refuse.
+  let pageIdle = false;
+  let aheadLoad = null;
+
+  // Runs when the room may have changed. The class gives a card's control its "Open beside" label (artifacts.css).
+  function followRoom() {
+    const room = currentRoom() !== null;
+    document.documentElement.classList.toggle('side-pane-room', room);
+    if (room && pageIdle && !aheadLoad) aheadLoad = loadSidePane({quiet: true}).catch(() => {});
   }
 
   // Opens `target` for the displayed session once the pane's files are here, unless the session changed meanwhile.
   function openInSidePane(target) {
     const sessionId = SESSION_ID;
-    loadSidePane().then(() => {
+    // A load ahead that failed has dropped its entry by now, so this asks again.
+    Promise.resolve(aheadLoad).then(() => loadSidePane()).then(() => {
       if (SESSION_ID === sessionId) globalThis.showSidePane(target, sessionId);
     }).catch((error) => {
       console.error('side pane:', error);
@@ -76,6 +90,20 @@
     event.stopPropagation();
     openInSidePane(target);
   }, true);
+
+  window.addEventListener('resize', followRoom);
+  window.matchMedia('(hover: none)').addEventListener('change', followRoom);
+  // The sidebar's inline width changes on a drag of its edge and when the stored width is restored.
+  new MutationObserver(followRoom).observe(document.getElementById('sidebar'), {attributeFilter: ['style']});
+  followRoom();
+  // page-current ends the open's catch-up (last-state.js), so the files never compete with the first paint.
+  document.addEventListener('charliebot:page-current', () => {
+    const whenIdle = globalThis.requestIdleCallback || setTimeout;
+    whenIdle(() => {
+      pageIdle = true;
+      followRoom();
+    });
+  }, {once: true});
 
   globalThis.SidePane = {currentRoom, sidePaneRoom, sidePaneTarget, openInSidePane, MIN_CHAT, MIN_PAGE};
 })();

@@ -348,7 +348,9 @@ function lookupPlanVersionState(snapshot, planId, v) {
   });
 }
 
-var ARTIFACT_EXPAND_CONTROL = '<button type="button" data-artifact-expand onclick="toggleHtmlArtifactEmbed(this)">Expand</button>';
+// Two labels, one shown (artifacts.css): a click opens the page beside the chat or expands the card (side-pane-open.js).
+var ARTIFACT_EXPAND_CONTROL = '<button type="button" data-artifact-expand onclick="toggleHtmlArtifactEmbed(this)">'
+  + '<span class="expand-here">Expand</span><span class="expand-beside">Open beside</span></button>';
 
 function buildCompactToolbarHtml(title, absPath, controls) {
   var openInTabUrl = stampViewingSessionFragment(FILE_SERVER_PREFIX + absPath);

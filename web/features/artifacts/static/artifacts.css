@@ -55,6 +55,9 @@
 .html-artifact-toolbar a:hover,
 .html-artifact-toolbar button:hover,
 .html-artifact-modal-toolbar button:hover { text-decoration: underline; }
+.html-artifact-toolbar .expand-beside,
+.side-pane-room .html-artifact-toolbar .expand-here { display: none; }
+.side-pane-room .html-artifact-toolbar .expand-beside { display: inline; }
 .html-artifact-frame { display: block; width: 100%; }
 .html-artifact-frame-wrap {
   display: grid;

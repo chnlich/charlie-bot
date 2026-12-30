@@ -1,15 +1,21 @@
 //! The watches that use `TIMEOUT_SECS`, on a head, its base and main's walk: the time that a required check waits for a
 //! runner is not CI time, and a check that runs past the bound still ends the wait.
 
+use super::head_gate::BaseRead;
+use super::head_gate::HeadGate;
+use super::main_verdict::Watch;
+use super::watch_clock::WatchClock;
 use super::*;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 /// The queue wait of the checks below: two hours, past `TIMEOUT_SECS` and well under `QUEUE_WAIT`.
 const QUEUE_SECS: i64 = 2 * 60 * 60;
 
 /// The RFC 3339 time `secs` seconds before now.
 fn seconds_ago(secs: i64) -> String {
-  let format = time::format_description::well_known::Rfc3339;
-  (time::OffsetDateTime::now_utc() - time::Duration::seconds(secs))
+  let format = Rfc3339;
+  (OffsetDateTime::now_utc() - time::Duration::seconds(secs))
     .format(&format)
     .expect("the time formats")
 }
@@ -52,8 +58,8 @@ fn queued_then_passing(remote: &QueueRemote, event: &str, shard: bool) -> Vec<Ve
 }
 
 /// The watch of a push `pushed_secs` ago with the bound `TIMEOUT_SECS`.
-fn watch_from(since: &str) -> main_verdict::Watch<'_> {
-  main_verdict::Watch { since, cadence: CADENCE, limit_secs: TIMEOUT_SECS }
+fn watch_from(since: &str) -> Watch<'_> {
+  Watch { since, cadence: CADENCE, limit_secs: TIMEOUT_SECS }
 }
 
 /// The head watch of a check that queued two hours and passed clears the head.
@@ -67,7 +73,7 @@ async fn head_lands(shard: bool) {
   let gate = head_gate::await_head(&remote, &ctx, &sha, watch_from(&since))
     .await
     .expect("the gate reads the head");
-  assert!(matches!(gate, head_gate::HeadGate::Clear { .. }), "the queue time is not CI time");
+  assert!(matches!(gate, HeadGate::Clear { .. }), "the queue time is not CI time");
 }
 
 #[tokio::test]
@@ -91,11 +97,11 @@ async fn base_settles(shard: bool) {
   remote.script(&base, reads);
   let since = seconds_ago(QUEUE_SECS + 100);
   let watch = watch_from(&since);
-  let mut clock = watch_clock::WatchClock::start(watch.since, CADENCE.poll, watch.limit_secs)
-    .expect("the clock starts");
+  let mut clock =
+    WatchClock::start(watch.since, CADENCE.poll, watch.limit_secs).expect("the clock starts");
   let read =
     head_gate::await_base(&remote, &ctx, &base, &mut clock, watch).await.expect("the base is read");
-  assert!(matches!(read, head_gate::BaseRead::Settled(_)), "the queue time is not CI time");
+  assert!(matches!(read, BaseRead::Settled(_)), "the queue time is not CI time");
 }
 
 #[tokio::test]
@@ -133,7 +139,7 @@ async fn main_concludes(shard: bool) {
     .await
     .expect("the gate reads the head");
   assert!(
-    matches!(gate, head_gate::HeadGate::Clear { repairs: false }),
+    matches!(gate, HeadGate::Clear { repairs: false }),
     "main holds the failure once it concludes"
   );
 }
@@ -169,25 +175,23 @@ async fn a_check_that_runs_past_the_bound_ends_each_watch() {
   remote.script(&sha, vec![still_running("pull_request")]);
   let gate =
     head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
-  let head_gate::HeadGate::Unsettled { not_started: false, named, .. } = gate else {
+  let HeadGate::Unsettled { not_started: false, named, .. } = gate else {
     panic!("the head times out")
   };
   assert!(named.contains("have not finished within 5400 s"), "{named}");
 
   remote.script(&base, vec![still_running("push")]);
-  let mut clock = watch_clock::WatchClock::start(watch.since, CADENCE.poll, watch.limit_secs)
-    .expect("the clock starts");
+  let mut clock =
+    WatchClock::start(watch.since, CADENCE.poll, watch.limit_secs).expect("the clock starts");
   let read =
     head_gate::await_base(&remote, &ctx, &base, &mut clock, watch).await.expect("the base is read");
-  assert!(matches!(read, head_gate::BaseRead::Pending { .. }), "the base times out");
+  assert!(matches!(read, BaseRead::Pending { .. }), "the base times out");
 
   let failing_head = red("rust-test", "pull_request");
   remote.fails(&sha, &failing_head, &["x"]);
   remote.script(&sha, vec![synthetic_runs(std::slice::from_ref(&failing_head))]);
   let gate =
     head_gate::await_head(&remote, &ctx, &sha, watch).await.expect("the gate reads the head");
-  let head_gate::HeadGate::Unsettled { named, .. } = gate else {
-    panic!("the main walk times out")
-  };
+  let HeadGate::Unsettled { named, .. } = gate else { panic!("the main walk times out") };
   assert!(named.contains("have no comparison"), "{named}");
 }

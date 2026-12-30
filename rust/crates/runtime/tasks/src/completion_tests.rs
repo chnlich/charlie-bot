@@ -1,4 +1,8 @@
 use charliebot_core::test_support::{RecordedEvents, install_events};
+use charliebot_services::hooks::FeatureContext;
+use charliebot_store::CompactValue;
+use charliebot_store::run_records::RunOutcome;
+use charliebot_store::run_records::RunOutcomeKind;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::sync::{Arc, Mutex};
@@ -60,11 +64,7 @@ fn run_record(session_id: &str, run_id: String) -> RunRecord {
   }
 }
 
-async fn add_runs(
-  features: &charliebot_services::hooks::FeatureContext,
-  meta: &SessionMetadata,
-  count: usize,
-) {
+async fn add_runs(features: &FeatureContext, meta: &SessionMetadata, count: usize) {
   let guard = features.store.control_lock().await;
   for index in 0..count {
     let run = run_record(&meta.id, format!("{}-synthetic-run-{index:03}", meta.id));
@@ -99,7 +99,7 @@ async fn a_close_request_replay_answers_from_the_facts_as_the_raw_history_does()
   ] {
     features.store.append_chat_event(&node.id, event).await.unwrap();
   }
-  let completion = TaskCompletion::new(std::sync::Arc::clone(features));
+  let completion = TaskCompletion::new(Arc::clone(features));
   let request_ids =
     ["before-clone", "behind-a-repeated-id", "pending", "closed", "without-id", "absent"];
   let scanned: Vec<_> = request_ids
@@ -181,8 +181,7 @@ async fn delivery_outcomes_reuse_sealed_facts_for_many_runs() {
   features.store.evict_recovery_history(&child.id);
   let before: HistoryWork = features.store.history_work();
 
-  let outcomes =
-    TaskCompletion::new(std::sync::Arc::clone(features)).delivery_run_outcomes(&parent).unwrap();
+  let outcomes = TaskCompletion::new(Arc::clone(features)).delivery_run_outcomes(&parent).unwrap();
 
   let after = features.store.history_work();
   assert_eq!(outcomes.0.len(), 15);
@@ -272,7 +271,7 @@ async fn an_archive_builds_the_tree_index_before_it_takes_the_control_lock() {
     "claude-archive",
   )
   .await;
-  let completion = TaskCompletion::with_dispatcher(std::sync::Arc::clone(&tasks.features)).0;
+  let completion = TaskCompletion::with_dispatcher(Arc::clone(&tasks.features)).0;
   let held = store.control_lock().await;
   let builds = store.task_tree_index_build_count();
 
@@ -513,7 +512,7 @@ async fn restore_chain_loads_no_history_of_a_closed_node() {
   }
   let before: HistoryWork = features.store.history_work();
 
-  let completion = TaskCompletion::new(std::sync::Arc::clone(features));
+  let completion = TaskCompletion::new(Arc::clone(features));
   let guard = features.store.control_lock().await;
   let (restored, _announcements) = completion
     .restore_chain_locked(
@@ -585,7 +584,7 @@ async fn completion_blockers_check_stop_during_tree_index_build() {
     .unwrap();
   features.store.invalidate_tree_index();
   let builds_before = features.store.task_tree_index_build_count();
-  let completion = TaskCompletion::new(std::sync::Arc::clone(features));
+  let completion = TaskCompletion::new(Arc::clone(features));
   let mut checks = 0;
 
   let blockers = completion
@@ -605,11 +604,7 @@ async fn completion_blockers_check_stop_during_tree_index_build() {
 }
 
 /// A live manager turn of `session_id`: a registered run record with the test process as its launched child.
-async fn live_manager_turn(
-  features: &charliebot_services::hooks::FeatureContext,
-  session_id: &str,
-  run_id: &str,
-) -> RunRecord {
+async fn live_manager_turn(features: &FeatureContext, session_id: &str, run_id: &str) -> RunRecord {
   let guard = features.store.control_lock().await;
   let run = test_fixtures::run_record(session_id, run_id, RunKind::ManagerTurn);
   features.store.register_run_locked(&guard, session_id, run, None).await.unwrap();
@@ -620,11 +615,7 @@ async fn live_manager_turn(
   features.store.read_run_sync(session_id, run_id).unwrap().unwrap()
 }
 
-async fn append_pending_input(
-  features: &charliebot_services::hooks::FeatureContext,
-  session_id: &str,
-  input_id: &str,
-) {
+async fn append_pending_input(features: &FeatureContext, session_id: &str, input_id: &str) {
   features
     .store
     .append_chat_event(
@@ -637,7 +628,7 @@ async fn append_pending_input(
 
 /// The persisted `input_delivered` event that mid-turn delivery records for one input the live Run took.
 async fn write_delivered_echo(
-  features: &charliebot_services::hooks::FeatureContext,
+  features: &FeatureContext,
   session_id: &str,
   run_id: &str,
   input_id: &str,
@@ -703,9 +694,7 @@ async fn self_archive_excludes_the_midturn_input_the_live_run_delivered() {
     .store
     .claim_input_events_locked(&guard, &meta.id, &run.id, &["in-midturn".to_string()])
     .unwrap();
-  let mut outcome = charliebot_store::run_records::RunOutcome::new(
-    charliebot_store::run_records::RunOutcomeKind::Success,
-  );
+  let mut outcome = RunOutcome::new(RunOutcomeKind::Success);
   outcome.exit_code = Some(0);
   features.store.record_finish_locked(guard, &meta.id, &run.id, outcome).await.unwrap();
   completion.recheck_close_requests(&meta.id, &run.id).await.unwrap();
@@ -742,9 +731,7 @@ async fn self_archive_waits_when_the_run_ends_without_claiming_its_midturn_input
 
   // The run ends non-zero and never claims the delivered input: it stays pending and the task stays open.
   let guard = features.store.control_lock().await;
-  let mut outcome = charliebot_store::run_records::RunOutcome::new(
-    charliebot_store::run_records::RunOutcomeKind::Failed,
-  );
+  let mut outcome = RunOutcome::new(RunOutcomeKind::Failed);
   outcome.exit_code = Some(1);
   features.store.record_finish_locked(guard, &meta.id, &run.id, outcome).await.unwrap();
   completion.recheck_close_requests(&meta.id, &run.id).await.unwrap();
@@ -754,9 +741,7 @@ async fn self_archive_waits_when_the_run_ends_without_claiming_its_midturn_input
     .pending_inputs(&meta.id)
     .unwrap()
     .iter()
-    .filter_map(|event| {
-      event.get("id").and_then(charliebot_store::CompactValue::as_str).map(str::to_string)
-    })
+    .filter_map(|event| event.get("id").and_then(CompactValue::as_str).map(str::to_string))
     .collect::<Vec<_>>();
   assert_eq!(pending, ["in-midturn"], "the unclaimed input stays pending for the next turn");
 }
@@ -789,7 +774,7 @@ async fn self_archive_still_blocks_on_an_input_queued_for_the_next_turn() {
     .await
     .unwrap_err();
   match error {
-    charliebot_store::StoreError::Conflict(blockers) => {
+    StoreError::Conflict(blockers) => {
       let joined = blockers.join("\n");
       assert!(joined.contains("has unprocessed input: in-queued"), "{joined}");
       assert!(
@@ -929,7 +914,7 @@ async fn what_lands_while_a_restore_or_a_retry_waits_for_the_lock_decides_it() {
       crate::task_sessions::create_retry(store, &cfg, &id, "retry-1", &run_id, None, None).await
     }
   });
-  tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+  tokio::time::sleep(Duration::from_millis(300)).await;
   archive(&guard).await;
   guard.release().await.unwrap();
   let refused = retry.await.unwrap();
@@ -941,7 +926,7 @@ async fn what_lands_while_a_restore_or_a_retry_waits_for_the_lock_decides_it() {
     let (completion, id) = (Arc::clone(&completion), meta.id.clone());
     async move { completion.restore_chain(&id, "restore-second", "second").await }
   });
-  tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+  tokio::time::sleep(Duration::from_millis(300)).await;
   completion
     .restore_chain_locked(&guard, &meta.id, "restore-first", "user", "first")
     .await
@@ -981,8 +966,7 @@ async fn a_close_and_a_send_fold_only_the_appended_lines_under_the_control_lock(
     let worker =
       test_fixtures::dispatched_worker_session(&features, &parent.id, "w", "w", "/tmp/x").await;
     store.clear_chat_events_cache(&parent.id);
-    let (completion, dispatcher) =
-      TaskCompletion::with_dispatcher(std::sync::Arc::clone(&features));
+    let (completion, dispatcher) = TaskCompletion::with_dispatcher(Arc::clone(&features));
     let evidence = crate::completion_evidence::CompletionEvidence {
       summary: "done".to_string(),
       result_refs: vec!["none:synthetic".to_string()],

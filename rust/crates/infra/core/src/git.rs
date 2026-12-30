@@ -497,18 +497,20 @@ pub fn index_entries_args() -> [&'static str; 3] {
   ["ls-files", "-z", "--stage"]
 }
 
-/// The query for the full name of the branch `HEAD` is on: `git symbolic-ref -q HEAD`. It exits 1 and prints nothing
-/// on a detached `HEAD`.
+/// The query for the full name of the branch `HEAD` is on: `git symbolic-ref -q HEAD`. It exits 1 and
+/// prints nothing on a detached `HEAD`.
 pub fn head_ref_args() -> [&'static str; 3] {
   ["symbolic-ref", "-q", "HEAD"]
 }
 
-/// The query for the short name of the branch `HEAD` is on. It exits 1 and prints nothing on a detached `HEAD`.
+/// The query for the short name of the branch `HEAD` is on. It exits 1 and prints nothing on a
+/// detached `HEAD`.
 pub fn head_branch_args() -> [&'static str; 4] {
   ["symbolic-ref", "--quiet", "--short", "HEAD"]
 }
 
-/// `head_branch_args` without `--quiet`: on a detached `HEAD`, git states that on stderr, for a caller that shows it.
+/// `head_branch_args` without `--quiet`: on a detached `HEAD`, git states that on stderr, for a
+/// caller that shows it.
 pub fn head_branch_or_error_args() -> [&'static str; 3] {
   ["symbolic-ref", "--short", "HEAD"]
 }

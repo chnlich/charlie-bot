@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+#[cfg(test)]
+use std::path::Path;
 use std::path::PathBuf;
 
 use anyhow::bail;
@@ -90,7 +92,7 @@ pub(crate) struct RunMeta {
 #[cfg(test)]
 impl RunMeta {
   /// A manager turn with one input and no recorded times.
-  pub fn for_test(directory: &std::path::Path) -> Self {
+  pub fn for_test(directory: &Path) -> Self {
     Self {
       id: "run".to_string(),
       session_id: "session".to_string(),

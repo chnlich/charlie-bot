@@ -1,6 +1,7 @@
-//! GitHub's addresses and REST API: the web host, the API base, the media types and headers that each call sends, the
-//! rate-limit headers of a reply, and the pull-request and issue-comment request paths. The GitHub feature, the Slack
-//! auto-reply reader and the landing all read them from here.
+//! GitHub's addresses and REST API: the web host, the API base, the media types and headers that
+//! each call sends, the rate-limit headers of a reply, and the pull-request and issue-comment
+//! request paths. The GitHub feature, the Slack auto-reply reader and the landing all read them
+//! from here.
 
 use std::fmt::Display;
 

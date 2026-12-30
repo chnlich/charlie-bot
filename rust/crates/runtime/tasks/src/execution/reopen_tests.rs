@@ -706,5 +706,7 @@ async fn a_refused_head_record_does_not_end_a_live_branch() {
 #[tokio::test]
 async fn a_git_failure_is_an_error_not_a_missing_branch() {
   let home = tempfile::tempdir().unwrap();
-  assert!(reopen::branch_exists(&home.path().join("no-such-repo"), BRANCH).await.is_err());
+  assert!(
+    crate::git::local_branch_exists(&home.path().join("no-such-repo"), BRANCH).await.is_err()
+  );
 }

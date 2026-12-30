@@ -110,17 +110,30 @@ pub async fn git_worktree_unchanged(wt_path: &Path, work_branch: &str) -> anyhow
   Ok(status.is_empty() && git_rev_parse(wt_path, "HEAD").await == Some(tip))
 }
 
-/// Whether the local branch exists. A git that does not answer is an error, never an absent branch.
-async fn local_branch_exists(repo_path: &Path, branch_name: &str) -> anyhow::Result<bool> {
+/// Whether the local branch exists. Git exits 1 for a missing ref, and any other failure is an
+/// error, so a git failure never reads as an absent branch.
+pub(crate) async fn local_branch_exists(
+  repo_path: &Path,
+  branch_name: &str,
+) -> anyhow::Result<bool> {
   let reference = heads_ref(branch_name);
-  let args = ["show-ref", "--verify", "--quiet", &reference];
-  let proc = git_proc_bytes(repo_path, &args, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC)
-    .await
-    .map_err(|error| anyhow::anyhow!("git show-ref {reference} failed: {}", error.text()))?;
+  let args = ref_exists_args(&reference);
+  let proc =
+    git_proc_bytes(repo_path, &args, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC).await.map_err(|error| {
+      anyhow::anyhow!(
+        "git show-ref {reference} failed in {}: {}",
+        repo_path.display(),
+        error.text()
+      )
+    })?;
   match proc.returncode {
     0 => Ok(true),
     1 => Ok(false),
-    code => anyhow::bail!("git show-ref {reference} exited {code}: {}", trimmed(&proc.stderr)),
+    code => anyhow::bail!(
+      "git show-ref {reference} exited {code} in {}: {}",
+      repo_path.display(),
+      trimmed(&proc.stderr)
+    ),
   }
 }
 

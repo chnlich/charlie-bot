@@ -108,9 +108,11 @@ test('an error row renders left-aligned in the red palette with every line of it
   const timestamp = '2026-04-02T10:07:00.000Z';
   const html = context.renderMessage(
       {role: 'system', id: 'e1', content: ERROR_TEXT, timestamp}, 'sess-1');
-  for (const line of ERROR_TEXT.split('\n').filter(Boolean)) {
+  // The row drops the outer prefix; the run's own later "Error:" line is part of its text and stays.
+  for (const line of ERROR_TEXT.replace(/^Error: /, '').split('\n').filter(Boolean)) {
     assert.ok(html.includes(context.escapeHtml(line)), `the row shows "${line}"`);
   }
+  assert.ok(!html.includes('Error: Agent error:'), 'one prefix');
   assert.ok(html.includes('whitespace-pre-wrap'), 'the line breaks show');
   assert.ok(html.includes('max-h-48 overflow-y-auto'), 'a long text scrolls inside the row');
   assert.ok(html.includes('justify-start'), 'the row sits on the agent side');

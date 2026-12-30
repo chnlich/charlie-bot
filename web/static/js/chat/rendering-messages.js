@@ -172,11 +172,21 @@ function runHeaderNoteHtml(msg, runId) {
     + 'Worker never started, so this Run has no output log.</div>';
 }
 
+// The text a red error row shows. The stored text stacks one prefix per writer (the row's "Error: " over the run's
+// "Agent error: ") and dates an unwatched end (tasks/src/run_error.rs) in UTC. The page shows one prefix and the
+// reader's local time; the stored text stays as written, and so does every other character.
+function errorDisplayText(text) {
+  return String(text || '')
+    .replace(/^(?:(?:Agent error|Error): )+/, (run) => run.includes('Agent error') ? 'Agent error: ' : 'Error: ')
+    .replace(/(it last wrote output at )(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?\+00:00)/,
+        (_, lead, instant) => lead + formatBubbleTime(instant));
+}
+
 // A run's error text renders its first line. The remaining lines fold behind
 // one "N more lines" button, and that button swaps the hidden block in. A
 // dead process's hundred-line stderr stays one line until the reader opens it.
 function errorLinesToggleHtml(text) {
-  const full = String(text || '');
+  const full = errorDisplayText(text);
   if (!full.includes('\n')) return wrapWideChars(escapeHtml(full));
   const head = full.slice(0, full.indexOf('\n'));
   const rest = full.slice(head.length + 1);
@@ -490,7 +500,7 @@ function renderMessage(msg, sessionId) {
     return openMessageWrapper('flex justify-start', msg)
       + '<div class="max-w-[90%] max-h-48 overflow-y-auto bg-red-900/20 border border-red-700/30 rounded-lg px-3 py-1.5 text-xs text-red-400"'
       + titleAttr + '>'
-      + '<span class="whitespace-pre-wrap break-words">' + escapeHtml(msg.content) + '</span></div></div>';
+      + '<span class="whitespace-pre-wrap break-words">' + escapeHtml(errorDisplayText(msg.content)) + '</span></div></div>';
   }
   // A `cold_read_check` line records the audit of one check's text. A reply check's findings ride on the reply, so
   // its marker draws nothing; the legacy `web_reply_check` line draws nothing the same way.

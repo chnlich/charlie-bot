@@ -636,7 +636,8 @@ pub(crate) fn structural_line(meta: &SessionMetadata, task_state: &str, archived
   )
 }
 
-/// Whether a [`structural_line`] records its own task state as open: the field before the archive flag.
+/// Whether a [`structural_line`] records its own task state as open: the field before the archive
+/// flag.
 pub(crate) fn structural_line_is_open(line: &str) -> bool {
   line.rsplit('|').nth(1) == Some("open")
 }

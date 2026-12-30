@@ -1279,7 +1279,8 @@ mod tests {
     assert_eq!(series.first_record_at, None);
   }
 
-  /// A lookback leaves a closed task's old session unread, and no range counts a closed task's unended run.
+  /// A lookback leaves a closed task's old session unread, and no range counts a closed task's
+  /// unended run.
   #[tokio::test]
   async fn a_lookback_skips_only_closed_sessions_written_before_it() {
     let (_home, handles) = test_support::feature_context();

@@ -1,13 +1,15 @@
 //! The run spans that the history route answers from, kept per session in memory.
 //!
-//! A home holds far more run records than a request can read in time, so the process reads each session's records once
-//! and keeps only what the series needs. A later refresh reads a session again only when it is new, or its run-record
-//! generation or its task state moved. The first request that needs the runs makes the first read.
-//! A record that another process rewrites inside a known session shows after the next server start.
+//! A home holds far more run records than a request can read in time, so the process reads each
+//! session's records once and keeps only what the series needs. A later refresh reads a session
+//! again only when it is new, or its run-record generation or its task state moved. The first
+//! request that needs the runs makes the first read. A record that another process rewrites inside
+//! a known session shows after the next server start.
 //!
-//! A request with a lookback skips a closed session whose history file and runs directory were both last written before
-//! the range: each run that ended in the range appended its finish to that history. An unended run of a closed task
-//! counts nowhere, in any range. An open task's session is read whatever its age.
+//! A request with a lookback skips a closed session whose history file and runs directory were both
+//! last written before the range: each run that ended in the range appended its finish to that
+//! history. An unended run of a closed task counts nowhere, in any range. An open task's session is
+//! read whatever its age.
 
 use std::collections::HashMap;
 use std::fs;
@@ -57,7 +59,8 @@ pub(super) fn session_runs<'a>(records: impl IntoIterator<Item = &'a RunRecord>)
 enum Entry {
   /// The runs, with the run-record generation and task state they were read under.
   Read { generation: u64, open: bool, runs: SessionRuns },
-  /// A closed task's session that no request has needed: `written` is its newest write at `generation`.
+  /// A closed task's session that no request has needed: `written` is its newest write at
+  /// `generation`.
   Skipped { generation: u64, written: Option<SystemTime> },
 }
 
@@ -82,9 +85,10 @@ impl Entry {
 
 /// The runs read so far, with the inputs that key them.
 ///
-/// A committed run-record write moves the store's records generation, a session directory added or removed moves the
-/// sessions directory's mtime, and a closed or reopened task moves the tree's revision. While all three hold and no
-/// skipped session was written inside the requested range, a refresh reads nothing.
+/// A committed run-record write moves the store's records generation, a session directory added or
+/// removed moves the sessions directory's mtime, and a closed or reopened task moves the tree's
+/// revision. While all three hold and no skipped session was written inside the requested range, a
+/// refresh reads nothing.
 #[derive(Default)]
 pub(super) struct Corpus {
   sessions_dir: PathBuf,
@@ -100,14 +104,15 @@ pub(super) struct Corpus {
 
 static CORPUS: LazyLock<Mutex<Option<Corpus>>> = LazyLock::new(|| Mutex::new(None));
 
-/// The runs that may reach into the time from `since` on (`None`: all of history), as current as the store's own writes
-/// and the sessions directory. The answer may also hold older runs.
+/// The runs that may reach into the time from `since` on (`None`: all of history), as current as
+/// the store's own writes and the sessions directory. The answer may also hold older runs.
 pub(super) fn runs_since(store: &Store, since: Option<SystemTime>) -> StoreResult<RunRecords> {
   let mut corpus = CORPUS.lock().expect("the run corpus mutex is not poisoned");
   refresh(&mut corpus, store, since)
 }
 
-/// Bring `corpus` up to date for [`runs_since`] and return its runs. A failed refresh leaves `corpus` as it was.
+/// Bring `corpus` up to date for [`runs_since`] and return its runs. A failed refresh leaves
+/// `corpus` as it was.
 pub(super) fn refresh(
   corpus: &mut Option<Corpus>,
   store: &Store,

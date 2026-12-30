@@ -6,6 +6,7 @@ use std::io;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use charliebot_core::accounts::GEMINI_DIR_NAME;
 use charliebot_core::fsutil;
 use charliebot_core::hooks::{POST_TOOL_USE_HOOK_EVENT, PRE_TOOL_USE_HOOK_EVENT};
 use charliebot_core::paths;
@@ -25,7 +26,7 @@ pub fn agy_hooks_path() -> io::Result<PathBuf> {
   let home = paths::process_home()
     .filter(|home| !home.is_empty())
     .ok_or_else(|| io::Error::other("HOME is unset, so the agy hook file cannot be located"))?;
-  Ok(agy_hooks_path_in(&PathBuf::from(home).join(".gemini")))
+  Ok(agy_hooks_path_in(&PathBuf::from(home).join(GEMINI_DIR_NAME)))
 }
 
 /// The hook file of the gemini directory `dir`: `<dir>/config/hooks.json`. The `agy acp --gemini-dir` spawn of an

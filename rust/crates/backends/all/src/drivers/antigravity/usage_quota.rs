@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context, anyhow, bail};
 use charliebot_agents::cli_base::CliHost;
+use charliebot_core::accounts::GEMINI_DIR_NAME;
 use charliebot_core::config::{BackendOption, CharlieBotConfig, PoolBilling};
 use charliebot_core::paths::HOME_ENV;
 use charliebot_core::utc_datetime::UtcDateTime;
@@ -158,7 +159,7 @@ impl AntigravityQuotaAccount {
 /// The caller holds the returned dir for the command's life.
 fn shadow_home(gemini_dir: &Path) -> std::io::Result<tempfile::TempDir> {
   let shadow = tempfile::tempdir()?;
-  std::os::unix::fs::symlink(gemini_dir, shadow.path().join(".gemini"))?;
+  std::os::unix::fs::symlink(gemini_dir, shadow.path().join(GEMINI_DIR_NAME))?;
   Ok(shadow)
 }
 

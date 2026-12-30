@@ -55,8 +55,8 @@ tree_read_listing() {
       tries=$((tries + 1)) cursor= rows=
       continue
     fi
-    page=$(jq -r "if (.items | type) == \"array\" then .items[] | $row | @tsv else error(\"no items\") end" \
-      <<<"$reply") || {
+    # jq -e fails on an empty reply too, which plain jq would pass as a page with no rows.
+    jq -e '(.items | type) == "array"' <<<"$reply" >/dev/null && page=$(jq -r ".items[] | $row | @tsv" <<<"$reply") || {
       printf '%s: the tree page is not the expected JSON; %s\n' "$prefix" "$outcome" >&2
       return 1
     }

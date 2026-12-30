@@ -11,9 +11,11 @@
 //! The ledger keeps four token categories and splits cache writes by duration. `cache_write` counts every cache write,
 //! and `cache_write_1h` counts the part written with a one-hour duration; the rest were written for five minutes.
 
+mod rates;
+
 use std::fmt::{self, Display, Formatter};
 
-use crate::model_name::canonical_model;
+use crate::model_name::{canonical_model, model_leaf};
 
 /// One model's standard rates, USD per million tokens.
 #[derive(Debug)]
@@ -89,95 +91,6 @@ impl Display for PriceError {
 
 impl std::error::Error for PriceError {}
 
-/// One set of rates, the base rates or a long-prompt tier's.
-#[derive(Clone, Copy)]
-struct Rates {
-  input: f64,
-  cache_read: f64,
-  cache_write: Option<f64>,
-  cache_write_1h: Option<f64>,
-  output: f64,
-}
-
-impl Rates {
-  /// `tokens` at these rates, in millionths of a USD: input, cache read, output, five-minute and one-hour cache write.
-  /// A category the request uses with no rate is an error naming `model`.
-  fn charges(self, model: &str, tokens: &TokenCounts) -> Result<[f64; 5], PriceError> {
-    let write_5m = tokens.cache_write - tokens.cache_write_1h;
-    Ok([
-      tokens.input * self.input,
-      tokens.cache_read * self.cache_read,
-      tokens.output * self.output,
-      charge(model, "cache write", write_5m, self.cache_write)?,
-      charge(model, "one-hour cache write", tokens.cache_write_1h, self.cache_write_1h)?,
-    ])
-  }
-
-  fn usd(self, model: &str, tokens: &TokenCounts) -> Result<f64, PriceError> {
-    Ok(self.charges(model, tokens)?.iter().sum::<f64>() / 1_000_000.0)
-  }
-}
-
-/// The dollars of `tokens` at `rate`. Zero tokens need no rate; any other count needs one.
-fn charge(
-  model: &str,
-  category: &'static str,
-  tokens: f64,
-  rate: Option<f64>,
-) -> Result<f64, PriceError> {
-  match (tokens > 0.0, rate) {
-    (false, _) => Ok(0.0),
-    (true, Some(rate)) => Ok(tokens * rate),
-    (true, None) => Err(PriceError::NoRate { model: model.to_string(), category }),
-  }
-}
-
-impl ListPrice {
-  fn base(&self) -> Rates {
-    Rates {
-      input: self.input,
-      cache_read: self.cache_read,
-      cache_write: self.cache_write,
-      cache_write_1h: self.cache_write_1h,
-      output: self.output,
-    }
-  }
-
-  /// The USD of `tokens` at this row's base rates, whatever the prompt length. A whole run row holds the requests of a
-  /// run, which are not priced one by one, so it takes the base rate.
-  pub fn base_usd(&self, tokens: TokenCounts) -> Result<f64, PriceError> {
-    self.base().usd(self.model, &tokens)
-  }
-
-  /// The USD of one request's `tokens` at this row's rates. The request's prompt picks the long-prompt tier when the row
-  /// has one and the prompt is over its threshold. A category the request uses with no rate is an error.
-  pub fn usd(&self, tokens: TokenCounts) -> Result<f64, PriceError> {
-    self.request_rates(&tokens).usd(self.model, &tokens)
-  }
-
-  /// The USD of `tokens` by kind: input, cache read, cache write and output. A `whole` run row takes the rates of
-  /// [`Self::base_usd`], and one request those of [`Self::usd`].
-  pub fn usd_by_kind(&self, tokens: TokenCounts, whole: bool) -> Result<[f64; 4], PriceError> {
-    let rates = if whole { self.base() } else { self.request_rates(&tokens) };
-    let [input, cache_read, output, write_5m, write_1h] = rates.charges(self.model, &tokens)?;
-    Ok([input, cache_read, write_5m + write_1h, output].map(|charge| charge / 1_000_000.0))
-  }
-
-  fn request_rates(&self, tokens: &TokenCounts) -> Rates {
-    let prompt = tokens.input + tokens.cache_read + tokens.cache_write;
-    match &self.long_prompt {
-      Some(tier) if prompt > tier.above_tokens => Rates {
-        input: tier.input,
-        cache_read: tier.cache_read,
-        cache_write: tier.cache_write,
-        cache_write_1h: tier.cache_write_1h,
-        output: tier.output,
-      },
-      _ => self.base(),
-    }
-  }
-}
-
 /// The USD of one request of `model`. A model with no row is an error naming the model, never a zero.
 pub fn usd_of(model: &str, tokens: TokenCounts) -> Result<f64, PriceError> {
   match lookup(model) {
@@ -186,18 +99,29 @@ pub fn usd_of(model: &str, tokens: TokenCounts) -> Result<f64, PriceError> {
   }
 }
 
-/// The row of `model`, matched on the name the usage page groups it by ([`canonical_model`]) or a known ledger alias.
+/// The row of `model`, matched on the name the usage page groups it by ([`canonical_model`]), a known ledger alias,
+/// or that name minus one trailing effort suffix. An effort suffix never leaves a priced model without a price, but a
+/// new version still finds no row: `gemini-5-neon-high` and `swe-3-max` return `None`.
 pub fn lookup(model: &str) -> Option<&'static ListPrice> {
   let folded = canonical_model(model);
-  let name =
-    ALIASES.iter().find(|(alias, _)| *alias == folded).map_or(folded.as_str(), |(_, name)| *name);
+  priced(&folded).or_else(|| {
+    EFFORT_SUFFIXES.iter().filter_map(|suffix| folded.strip_suffix(suffix)).find_map(priced)
+  })
+}
+
+/// The row `name` resolves to: a ledger alias first, then the row of the name it names.
+fn priced(name: &str) -> Option<&'static ListPrice> {
+  let name = ALIASES.iter().find(|(alias, _)| *alias == name).map_or(name, |(_, name)| *name);
   LIST_PRICES.iter().find(|price| price.model == name)
 }
 
 /// Whether the use that the ledger records under `model` was free or ran on self-hosted weights. It counts at the public
-/// price of the same model, and the usage charts say how much of their cost it is.
+/// price of the same model, and the usage charts say how much of their cost it is. The provider suffix does not decide:
+/// `Kimi-K3 (amd-kimi-k3)` ran on self-hosted weights, so the checks read the model leaf, and the Devin tiers the name
+/// the usage page groups the row by.
 pub fn is_converted(model: &str) -> bool {
-  SELF_HOSTED.contains(&model) || model.ends_with("-free")
+  let name = model_leaf(model);
+  SELF_HOSTED.contains(&name) || name.ends_with("-free") || devin_free_tier(&canonical_model(model))
 }
 
 /// The ledger spellings of self-hosted models. The case decides: a self-hosted model goes by the name of its weights,
@@ -211,10 +135,23 @@ const SELF_HOSTED: &[&str] = &[
   "moonshotai/Kimi-K3",
 ];
 
-/// The whole table, its aliases and the converted spellings as text. Two builds that give the same text price every
-/// request alike under the same pricing code, so a caller that keeps priced figures can tell when a rate moved.
+/// The Devin tiers that Devin's paid plans run free, by the family each effort spelling strips to. Bare `swe-2` is the
+/// paid row and stays paid.
+const DEVIN_FREE_BASES: &[&str] = &["swe-2", "swe-2-1", "swe-2-flash"];
+
+/// Whether `name` is a Devin free tier: one of [`DEVIN_FREE_BASES`] under one trailing [`EFFORT_SUFFIXES`] suffix.
+fn devin_free_tier(name: &str) -> bool {
+  EFFORT_SUFFIXES
+    .iter()
+    .filter_map(|suffix| name.strip_suffix(suffix))
+    .any(|base| DEVIN_FREE_BASES.contains(&base))
+}
+
+/// The whole table, its aliases, the effort suffixes and the converted spellings as text. Two builds that give the
+/// same text price every request alike under the same pricing code, so a caller that keeps priced figures can tell
+/// when a rate moved.
 pub fn table_text() -> String {
-  format!("{LIST_PRICES:?}{ALIASES:?}{SELF_HOSTED:?}")
+  format!("{LIST_PRICES:?}{ALIASES:?}{SELF_HOSTED:?}{EFFORT_SUFFIXES:?}{DEVIN_FREE_BASES:?}")
 }
 
 /// The model names the price table lists, in table order. A tool that needs the names the ledger owns reads them here.
@@ -222,27 +159,20 @@ pub fn price_models() -> impl Iterator<Item = &'static str> {
   LIST_PRICES.iter().map(|price| price.model)
 }
 
-// These are model spellings, not prefix rules: a new version or effort name must be verified before it shares a rate.
+// These are model spellings, not prefix rules: a spelling that is not an effort variant must be verified before it
+// shares a rate. An effort suffix needs no entry: `lookup` strips one trailing `-low`, `-medium`, `-high`, `-xhigh` or
+// `-max` and retries, so `gemini-4-neon-high` and `swe-2-flash-max` find their base rows.
 const ALIASES: &[(&str, &str)] = &[
-  ("swe-2-medium", "swe-2-high"),
-  ("swe-2-max", "swe-2-high"),
-  ("swe-2-1-medium", "swe-2-1"),
-  ("swe-2-1-low", "swe-2-1"),
-  ("swe-2-1-high", "swe-2-1"),
-  ("swe-2-1-xhigh", "swe-2-1"),
-  ("swe-2-1-max", "swe-2-1"),
-  ("gemini-4-argon-high", "gemini-4-argon"),
-  ("gemini-4-hydrogen-high", "gemini-4-hydrogen"),
-  ("gemini-4-neon-high", "gemini-4-neon"),
-  ("gemini-3.8-flash-high", "gemini-3.8-flash"),
   ("deepseek-v4-1-flash-1017-max", "deepseek-flash"),
   ("deepseek-v4.1-flash", "deepseek-flash"),
   ("deepseek-v4.1-flash-free", "deepseek-flash"),
   ("glm-5.2-nvfp4", "glm-5.2"),
   ("glm-5.3-flash-free", "glm-5.3-flash"),
-  ("swe-2-flash-high", "swe-2-flash-medium"),
-  ("swe-2-flash-max", "swe-2-flash-medium"),
 ];
+
+/// The effort suffixes a ledger model name can carry. `lookup` and [`devin_free_tier`] read this one list, and
+/// [`table_text`] fingerprints it, so a change to it reprices the stored snapshots.
+const EFFORT_SUFFIXES: &[&str] = &["-low", "-medium", "-high", "-xhigh", "-max"];
 
 const ANTHROPIC: &str = "https://platform.claude.com/docs/en/about-claude/pricing";
 const GOOGLE: &str = "https://aistudio.google.com/docs/pricing";
@@ -343,6 +273,17 @@ static LIST_PRICES: &[ListPrice] = &[
     long_prompt: None,
     source_url: ANTHROPIC,
     read_on: READ_ON,
+  },
+  ListPrice {
+    model: "claude-opus-4-7",
+    input: 5.00,
+    cache_read: 0.50,
+    cache_write: Some(6.25),
+    cache_write_1h: Some(10.00),
+    output: 25.00,
+    long_prompt: None,
+    source_url: ANTHROPIC,
+    read_on: "2026-12-30",
   },
   ListPrice {
     model: "claude-opus-4-6",
@@ -498,6 +439,32 @@ static LIST_PRICES: &[ListPrice] = &[
     source_url: GOOGLE,
     read_on: READ_ON,
   },
+  // Google's January 2027 write charge covers Gemini 4. The caching table lists Helium's read discount
+  // without identifying Helium as a model subject to that charge.
+  ListPrice {
+    model: "gemini-helium",
+    input: 1.50,
+    cache_read: 0.075,
+    cache_write: None,
+    cache_write_1h: None,
+    output: 7.50,
+    long_prompt: None,
+    source_url: GOOGLE,
+    read_on: "2026-12-30",
+  },
+  // The Antigravity option slug. The vendor publishes no model id for it, so these rates are gemini-3.8-flash's, the
+  // assumed model: five runs of 2026-09-03 and 09-04 recorded the option type and no model, on the Gemini Flash option.
+  ListPrice {
+    model: "agy-antigravity",
+    input: 1.50,
+    cache_read: 0.15,
+    cache_write: None,
+    cache_write_1h: None,
+    output: 7.50,
+    long_prompt: None,
+    source_url: GOOGLE,
+    read_on: "2026-12-30",
+  },
   // DeepSeek's peak-hour rates, the higher of the page's two. Off-peak rates are half these and are not used.
   ListPrice {
     model: "deepseek-flash",
@@ -580,6 +547,55 @@ static LIST_PRICES: &[ListPrice] = &[
     long_prompt: None,
     source_url: "https://web.archive.org/web/20260909000432/https://platform.kimi.ai/docs/pricing/chat-k3",
     read_on: "2026-12-29",
+  },
+  // Xiaomi MiMo's overseas pay-as-you-go rate; its cache write is free for a limited time, so the row has no rate.
+  ListPrice {
+    model: "mimo-v2.6-flash",
+    input: 0.14,
+    cache_read: 0.0028,
+    cache_write: None,
+    cache_write_1h: None,
+    output: 0.28,
+    long_prompt: None,
+    source_url: "https://mimo.mi.com/docs/en-US/price/pay-as-you-go",
+    read_on: "2026-12-30",
+  },
+  // Alibaba's Singapore International rate for qwen3.8-flash; its explicit cache creation is the cache-write rate.
+  ListPrice {
+    model: "qwen3.8-flash",
+    input: 0.15,
+    cache_read: 0.016,
+    cache_write: Some(0.20),
+    cache_write_1h: None,
+    output: 0.47,
+    long_prompt: None,
+    source_url: "https://www.alibabacloud.com/help/en/model-studio/qwen3-8-flash",
+    read_on: "2026-12-30",
+  },
+  // LongCat publishes one rate for LongCat-2.5, marked limited-time; the ledger's `-free` spelling takes it.
+  ListPrice {
+    model: "longcat-2.5-preview-free",
+    input: 0.30,
+    cache_read: 0.006,
+    cache_write: None,
+    cache_write_1h: None,
+    output: 1.20,
+    long_prompt: None,
+    source_url: "https://longcat.chat/platform/docs/pricing/longcat-2.5",
+    read_on: "2026-12-30",
+  },
+  // space-bunny-free is MiniMax M3.1 Flash behind OpenRouter's stealth name, so it takes that model's pay-as-you-go
+  // rates (https://openrouter.ai/stealth/space-bunny-alpha).
+  ListPrice {
+    model: "space-bunny-free",
+    input: 0.15,
+    cache_read: 0.015,
+    cache_write: None,
+    cache_write_1h: None,
+    output: 0.60,
+    long_prompt: None,
+    source_url: "https://platform.minimax.io/docs/guides/pricing-paygo",
+    read_on: "2026-12-30",
   },
   // OpenAI's Standard rates. The ledger merges OpenAI's 30-minute and 12-hour cache writes, so each row carries the
   // 30-minute rate. Each row with a long-context tier gives it for prompts over 272,000 input tokens. OpenAI's page
@@ -861,19 +877,21 @@ static LIST_PRICES: &[ListPrice] = &[
     source_url: OPENAI,
     read_on: READ_ON,
   },
-  // SWE-2.1's base-to-max tiers are free in Devin's Teams catalog (read 2026-12-18); lightning and priority are not.
+  // SWE-2.1's list rate after the promotion; Devin publishes no cache-write rate for it. Its effort spellings are free
+  // on Devin's paid plans and count as converted use.
   ListPrice {
     model: "swe-2-1",
-    input: 0.0,
-    cache_read: 0.0,
-    cache_write: Some(0.0),
+    input: 2.00,
+    cache_read: 0.20,
+    cache_write: None,
     cache_write_1h: None,
-    output: 0.0,
+    output: 10.00,
     long_prompt: None,
     source_url: DEVIN,
-    read_on: "2026-12-18",
+    read_on: "2026-12-30",
   },
-  // SWE-2's list rate after the free period. Devin publishes no cache-write rate for SWE-2.
+  // SWE-2's list rate; Devin publishes no cache-write rate for it. Bare `swe-2` stays paid where its effort spellings
+  // are free on the paid plans.
   ListPrice {
     model: "swe-2",
     input: 3.00,
@@ -883,31 +901,19 @@ static LIST_PRICES: &[ListPrice] = &[
     output: 15.00,
     long_prompt: None,
     source_url: DEVIN,
-    read_on: LAST_READ_ON,
+    read_on: "2026-12-30",
   },
-  // SWE-2 High, Medium and Max are free in Devin's Teams catalog (read 2026-12-18); bare `swe-2` keeps its paid row.
+  // SWE-2 Flash's list rate, free with no end date on Devin's paid plans; its effort spellings count as converted use.
   ListPrice {
-    model: "swe-2-high",
-    input: 0.0,
-    cache_read: 0.0,
-    cache_write: Some(0.0),
+    model: "swe-2-flash",
+    input: 0.10,
+    cache_read: 0.01,
+    cache_write: Some(0.125),
     cache_write_1h: None,
-    output: 0.0,
+    output: 0.50,
     long_prompt: None,
     source_url: DEVIN,
-    read_on: "2026-12-18",
-  },
-  // SWE-2 Flash Medium, High and Max are free in Devin's Teams catalog (read 2026-12-18).
-  ListPrice {
-    model: "swe-2-flash-medium",
-    input: 0.0,
-    cache_read: 0.0,
-    cache_write: Some(0.0),
-    cache_write_1h: None,
-    output: 0.0,
-    long_prompt: None,
-    source_url: DEVIN,
-    read_on: "2026-12-18",
+    read_on: "2026-12-30",
   },
 ];
 

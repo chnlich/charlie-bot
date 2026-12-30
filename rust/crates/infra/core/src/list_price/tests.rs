@@ -177,14 +177,92 @@ fn a_one_hour_write_with_no_one_hour_rate_is_an_error() {
 }
 
 #[test]
-fn swe_2_flash_max_gives_the_rates_of_swe_2_flash_medium() {
-  let max = lookup("swe-2-flash-max").expect("the table prices swe-2-flash-max");
-  let medium = lookup("swe-2-flash-medium").expect("the table prices swe-2-flash-medium");
-  assert_eq!(max.model, medium.model);
-  assert_eq!(
-    (max.input, max.cache_read, max.cache_write, max.cache_write_1h, max.output),
-    (0.0, 0.0, Some(0.0), None, 0.0)
-  );
+fn the_rows_read_on_2026_12_30_hold_their_pages_rates() {
+  for (name, input, read, write, write_1h, output) in [
+    ("swe-2-flash", 0.10, 0.01, Some(0.125), None, 0.50),
+    ("swe-2-1", 2.00, 0.20, None, None, 10.00),
+    ("swe-2", 3.00, 0.30, None, None, 15.00),
+    ("gemini-helium", 1.50, 0.075, None, None, 7.50),
+    ("claude-opus-4-7", 5.00, 0.50, Some(6.25), Some(10.00), 25.00),
+    ("mimo-v2.6-flash", 0.14, 0.0028, None, None, 0.28),
+    ("qwen3.8-flash", 0.15, 0.016, Some(0.20), None, 0.47),
+    ("longcat-2.5-preview-free", 0.30, 0.006, None, None, 1.20),
+    ("space-bunny-free", 0.15, 0.015, None, None, 0.60),
+    ("agy-antigravity", 1.50, 0.15, None, None, 7.50),
+  ] {
+    let price = lookup(name).expect("the table prices the row");
+    assert_eq!(price.model, name, "{name} resolves to its own row");
+    assert_eq!(
+      (price.input, price.cache_read, price.cache_write, price.cache_write_1h, price.output),
+      (input, read, write, write_1h, output),
+      "{name}"
+    );
+    assert_eq!(price.read_on, "2026-12-30", "{name}");
+  }
+}
+
+#[test]
+fn an_effort_suffix_finds_the_base_rows_and_only_a_whole_suffix() {
+  // Each priced base finds its row through one trailing effort suffix, by the same pointer.
+  for (spelling, base) in [
+    ("claude-opus-5-5-high", "claude-opus-5-5"),
+    ("claude-opus-5-5-medium", "claude-opus-5-5"),
+    ("gemini-4-neon-low", "gemini-4-neon"),
+    ("gemini-4-neon-medium", "gemini-4-neon"),
+    ("gemini-helium-high", "gemini-helium"),
+    ("swe-2-max", "swe-2"),
+    ("swe-2-1-xhigh", "swe-2-1"),
+    ("swe-2-flash-max", "swe-2-flash"),
+    // An alias still wins over the suffix rule.
+    ("deepseek-v4-1-flash-1017-max", "deepseek-flash"),
+  ] {
+    assert!(std::ptr::eq(lookup(spelling).unwrap(), lookup(base).unwrap()), "{spelling}");
+  }
+  // A new version finds no row, and a suffix that is not a whole dash segment is not an effort suffix.
+  for name in ["gemini-5-neon-high", "swe-3-max", "gemini-4-neonhigh", "swe-2-maximal"] {
+    assert!(lookup(name).is_none(), "{name}");
+  }
+}
+
+#[test]
+fn every_ledger_spelling_has_a_row_and_prices_a_call() {
+  // The spellings the usage ledger records, each with a row whose input, cache-read and output rates are above zero
+  // and a USD figure for a call of a million tokens each of uncached input, cache read and output.
+  let call = tokens(1_000_000.0, 1_000_000.0, 0.0, 0.0, 1_000_000.0);
+  for name in [
+    "swe-2-flash-max",
+    "swe-2-1-max",
+    "swe-2-max",
+    "gemini-helium-medium",
+    "gemini-helium-high",
+    "claude-opus-4-7",
+    "claude-opus-5-5-medium",
+    "claude-opus-5-5-high",
+    "gemini-4-neon-low",
+    "Kimi-K3 (amd-kimi-k3)",
+    "agy-antigravity",
+    "space-bunny-free",
+    "longcat-2.5-preview-free",
+    "mimo-v2.6-flash",
+    "qwen3.8-flash",
+  ] {
+    let price = lookup(name).unwrap_or_else(|| panic!("{name} has a row"));
+    for rate in [price.input, price.cache_read, price.output] {
+      assert!(rate.is_finite() && rate > 0.0, "{name} rate {rate}");
+    }
+    assert!(usd_of(name, call).is_ok(), "{name} prices the call");
+  }
+}
+
+#[test]
+fn no_row_has_a_zero_input_cache_read_or_output_rate() {
+  for price in LIST_PRICES {
+    for (field, rate) in
+      [("input", price.input), ("cache read", price.cache_read), ("output", price.output)]
+    {
+      assert!(rate.is_finite() && rate > 0.0, "{} {field} rate {rate}", price.model);
+    }
+  }
 }
 
 #[test]
@@ -241,4 +319,15 @@ fn the_ledger_spelling_decides_which_use_is_converted() {
   assert!(is_converted("GLM-5.3-Flash") && is_converted("moonshotai/Kimi-K3"));
   assert!(is_converted("glm-5.3-flash-free"));
   assert!(!is_converted("glm-5.3-flash") && !is_converted("kimi-k3"));
+  // The provider suffix does not hide self-hosted weights.
+  assert!(is_converted("Kimi-K3 (amd-kimi-k3)"));
+  // Every effort spelling of the Devin tiers that the paid plans run free counts as converted; bare `swe-2` stays
+  // paid.
+  for base in ["swe-2", "swe-2-1", "swe-2-flash"] {
+    for suffix in ["low", "medium", "high", "xhigh", "max"] {
+      let spelling = format!("{base}-{suffix}");
+      assert!(is_converted(&spelling), "{spelling}");
+    }
+  }
+  assert!(!is_converted("swe-2"));
 }

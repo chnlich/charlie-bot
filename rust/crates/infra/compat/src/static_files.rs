@@ -422,8 +422,8 @@ fn file_response(
   multipart_response(&path, &file_headers, &ranges, head_only)
 }
 
-/// The `Range` header the answer honors. An `If-Range` that names neither the file's `last_modified` nor its `etag`
-/// drops the range, so the request takes the whole file.
+/// The `Range` header the answer honors. An `If-Range` that names neither the file's
+/// `last_modified` nor its `etag` drops the range, so the request takes the whole file.
 pub fn applicable_range(
   headers: &HeaderMap,
   last_modified: Option<&str>,

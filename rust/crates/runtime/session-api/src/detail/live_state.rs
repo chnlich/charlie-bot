@@ -5,7 +5,7 @@
 //! The state changes without the message tail changing, so the payload memos read it per request and compare it by
 //! value: a memo serves its body only while the state it was built with still holds.
 //!
-//! The payload's usage is null while reading it would take a whole long log: the server has just
+//! The payload's usage is null while folding it would take a whole long log: the server has just
 //! started and the warm-up has not reached the session, or the session is one the warm-up skips. A
 //! page asks `GET /api/sessions/{id}/usage` after every open, and that route reads the log.
 

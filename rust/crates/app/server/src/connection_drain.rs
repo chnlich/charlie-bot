@@ -3,12 +3,14 @@
 //! Closing a listener resets the connections in its accept queue, and axum's graceful shutdown drops an accepted
 //! connection whose first request it has not read. So [`DrainingListener`] holds the graceful shutdown back after the
 //! stop request. It first steers new connections to the other socket on the port (a switch's holder), and then accepts
-//! until the handshakes under way had their time, no queued connection is left and the first bytes of each new connection
-//! are read. A quiet port passes that within milliseconds.
+//! until the handshakes under way had their time, no queued connection is left and the first request of each new
+//! connection is answered. A quiet port passes that within milliseconds. A request that is only read is not safe yet:
+//! the server ends the requests in flight soon after the drain, and on a busy host the thread that holds one can wait
+//! longer than that for a CPU.
 //!
 //! The connections that had reached this socket by then are a finite set: the accepted ones with their first bytes
-//! unread and the ones in the queue. The drain lasts for them up to [`REACHED_BOUND`], and for later ones, which keep
-//! coming on a port with no second socket, up to [`LATER_BOUND`].
+//! unread or just read, and the ones in the queue. The drain lasts for them up to [`REACHED_BOUND`], and for later ones,
+//! which keep coming on a port with no second socket, up to [`LATER_BOUND`].
 //!
 //! The steering is a SO_REUSEPORT program that names the socket at index 1. The kernel numbers the sockets of a port in
 //! the order they started to listen, so the server is at 0 and a holder beside it at 1. With no second socket the index
@@ -33,6 +35,9 @@ use tokio::time::{Instant, sleep, timeout};
 
 /// How long after its accept a connection that sent nothing still holds the shutdown back. An older silent connection
 /// is closed at once, as an idle one is. Bytes that arrived and that the server has not read yet are not silence.
+///
+/// A request read longer than this before the stop does not hold the shutdown back either: it can be one that waits for
+/// an event, so it gets only the time of the requests in flight.
 const FIRST_BYTES_WAIT: Duration = Duration::from_millis(100);
 /// How long the drain lasts at least, for a handshake whose SYN reached this socket before the steering. A peer on
 /// this host ends one at once. A peer with a longer round trip can still be reset: the kernel does not say how many
@@ -40,7 +45,7 @@ const FIRST_BYTES_WAIT: Duration = Duration::from_millis(100);
 /// host.
 const HANDSHAKE_WAIT: Duration = Duration::from_millis(5);
 /// The longest the drain lasts for the connections that reached this socket before the stop. A busy host takes longer
-/// than [`LATER_BOUND`] to read them. This stays inside the server's `STOP_BUDGET`, which leaves the requests and the
+/// than [`LATER_BOUND`] to answer them. This stays inside the server's `STOP_BUDGET`, which leaves the requests and the
 /// services their time, and so well inside the 60 s stop budget of `scripts/switch-server.sh`.
 const REACHED_BOUND: Duration = Duration::from_secs(5);
 /// The longest the drain lasts for later connections. With no second socket, they keep reaching this one until it
@@ -58,32 +63,64 @@ pub struct DrainingListener {
   /// How many queued connections had reached the socket by the stop and are not accepted yet. `None` until the
   /// handshakes under way had their time.
   reached_queued: Option<u32>,
-  /// The connections whose first bytes are not read yet.
+  /// The connections whose first request is not answered yet.
   pending: Vec<Pending>,
 }
 
 struct Pending {
   accepted: Instant,
-  unread: Unread,
+  first_request: SharedFirstRequest,
   /// Whether the connection had reached the socket by the stop.
   reached: bool,
 }
 
-/// The socket of a connection until its first read or its drop, and `None` after. The socket is open while the lock
-/// holds a value.
-type Unread = Arc<Mutex<Option<RawFd>>>;
-
-fn lock(unread: &Unread) -> MutexGuard<'_, Option<RawFd>> {
-  unread.lock().unwrap_or_else(PoisonError::into_inner)
+/// How far the server is with the first request of a connection.
+enum FirstRequest {
+  /// Nothing is read yet from this socket, which is open while the lock holds this value.
+  Unread(RawFd),
+  /// Its first bytes were read at this time, and no byte of the answer is sent.
+  Unanswered(Instant),
+  /// The answer began, or the connection ended.
+  Done,
 }
 
-/// Whether a connection accepted at `accepted` holds the shutdown back: it is new, or bytes wait in its socket, which a
-/// server that stalled can find on a connection of any age.
-fn holds_drain(accepted: Instant, unread: &Unread) -> bool {
-  lock(unread).is_some_and(|socket| {
-    // SAFETY: the connection clears the value under this lock before it closes the socket.
-    accepted.elapsed() < FIRST_BYTES_WAIT || readable(unsafe { BorrowedFd::borrow_raw(socket) })
-  })
+type SharedFirstRequest = Arc<Mutex<FirstRequest>>;
+
+fn lock(first_request: &SharedFirstRequest) -> MutexGuard<'_, FirstRequest> {
+  first_request.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Pending {
+  /// Whether the connection holds the shutdown back: its request is read and not answered, or it is new, or bytes wait
+  /// in its socket, which a server that stalled can find on a connection of any age.
+  fn holds_drain(&self) -> bool {
+    match *lock(&self.first_request) {
+      FirstRequest::Unread(socket) => {
+        // SAFETY: the connection replaces the value under this lock before it closes the socket.
+        self.accepted.elapsed() < FIRST_BYTES_WAIT
+          || readable(unsafe { BorrowedFd::borrow_raw(socket) })
+      }
+      FirstRequest::Unanswered(_) => true,
+      FirstRequest::Done => false,
+    }
+  }
+
+  /// Whether the server read the request so long ago that it can be one that waits for an event.
+  fn read_long_ago(&self) -> bool {
+    match *lock(&self.first_request) {
+      FirstRequest::Unanswered(read) => read.elapsed() >= FIRST_BYTES_WAIT,
+      FirstRequest::Unread(_) | FirstRequest::Done => false,
+    }
+  }
+
+  /// Whether a close now would lose a request. A silent handshake and a readable EOF carry none.
+  fn owes_answer(&self) -> bool {
+    match *lock(&self.first_request) {
+      FirstRequest::Unread(socket) => has_bytes(socket),
+      FirstRequest::Unanswered(_) => true,
+      FirstRequest::Done => false,
+    }
+  }
 }
 
 impl DrainingListener {
@@ -108,28 +145,31 @@ impl DrainingListener {
   }
 
   fn track(&mut self, stream: TcpStream) -> Connection {
-    let unread: Unread = Arc::new(Mutex::new(Some(stream.as_raw_fd())));
+    let first_request = Arc::new(Mutex::new(FirstRequest::Unread(stream.as_raw_fd())));
     let reached = self.stopping_since.is_some() && self.reached_queued != Some(0);
     self.reached_queued = self.reached_queued.map(|left| left.saturating_sub(1));
-    self.pending.retain(|one| holds_drain(one.accepted, &one.unread));
-    self.pending.push(Pending { accepted: Instant::now(), unread: Arc::clone(&unread), reached });
-    Connection { stream, unread: Some(unread) }
+    self.pending.retain(Pending::holds_drain);
+    self.pending.push(Pending {
+      accepted: Instant::now(),
+      first_request: Arc::clone(&first_request),
+      reached,
+    });
+    Connection { stream, first_request }
   }
 
-  fn awaits_first_bytes(&self) -> bool {
-    self.pending.iter().any(|one| holds_drain(one.accepted, &one.unread))
+  fn awaits_answers(&self) -> bool {
+    self.pending.iter().any(Pending::holds_drain)
   }
 
-  /// Whether a connection that had reached the socket by the stop still waits for its accept or its first read.
+  /// Whether a connection that had reached the socket by the stop still waits for its accept or its first answer.
   fn owes_reached(&self) -> bool {
     self.reached_queued != Some(0)
-      || self.pending.iter().any(|one| one.reached && holds_drain(one.accepted, &one.unread))
+      || self.pending.iter().any(|one| one.reached && one.holds_drain())
   }
 
-  /// Counts only sockets with data. A silent handshake and a readable EOF carry no request.
   fn warn_of_lost_requests(&self) {
-    let unread = self.pending.iter().filter(|one| lock(&one.unread).is_some_and(has_bytes)).count();
-    let left = unread + queued_with_bytes(self.listener.as_fd());
+    let unanswered = self.pending.iter().filter(|one| one.owes_answer()).count();
+    let left = unanswered + queued_with_bytes(self.listener.as_fd());
     if left > 0 {
       tracing::warn!(left, "listener_drain_cut");
     }
@@ -149,6 +189,7 @@ impl Listener for DrainingListener {
             tracing::error!(error = %error, "listener_steering_failed");
           }
           self.stopping_since = Some(Instant::now());
+          self.pending.retain(|one| !one.read_long_ago());
           self.pending.iter_mut().for_each(|one| one.reached = true);
         }
       }
@@ -170,7 +211,7 @@ impl Listener for DrainingListener {
         if let Ok((stream, peer)) = timeout(TICK, Listener::accept(&mut self.listener)).await {
           return (self.track(stream), peer);
         }
-      } else if !handshakes && !self.awaits_first_bytes() {
+      } else if !handshakes && !self.awaits_answers() {
         break;
       } else {
         sleep(TICK).await;
@@ -269,11 +310,10 @@ fn readable(socket: BorrowedFd<'_>) -> bool {
   poll(&mut fds, PollTimeout::ZERO).is_ok_and(|ready| ready > 0)
 }
 
-/// An accepted connection that notes when its peer's first bytes or end are read.
+/// An accepted connection that notes how far the server is with its first request.
 pub struct Connection {
   stream: TcpStream,
-  /// Taken at the first read.
-  unread: Option<Unread>,
+  first_request: SharedFirstRequest,
 }
 
 impl Connection {
@@ -281,16 +321,25 @@ impl Connection {
     self.stream.local_addr()
   }
 
-  fn mark_read(&mut self) {
-    if let Some(unread) = self.unread.take() {
-      *lock(&unread) = None;
+  /// Notes the end of a read that gave the request's first bytes, or the peer's end or an error without any.
+  fn note_read(&self, got_bytes: bool) {
+    let mut first_request = lock(&self.first_request);
+    if matches!(*first_request, FirstRequest::Unread(_)) {
+      *first_request =
+        if got_bytes { FirstRequest::Unanswered(Instant::now()) } else { FirstRequest::Done };
+    }
+  }
+
+  fn note_write(&self, write: &Poll<io::Result<usize>>) {
+    if write.is_ready() {
+      *lock(&self.first_request) = FirstRequest::Done;
     }
   }
 }
 
 impl Drop for Connection {
   fn drop(&mut self) {
-    self.mark_read();
+    *lock(&self.first_request) = FirstRequest::Done;
   }
 }
 
@@ -300,9 +349,10 @@ impl AsyncRead for Connection {
     cx: &mut Context<'_>,
     buffer: &mut ReadBuf<'_>,
   ) -> Poll<io::Result<()>> {
+    let filled = buffer.filled().len();
     let read = Pin::new(&mut self.stream).poll_read(cx, buffer);
     if read.is_ready() {
-      self.mark_read();
+      self.note_read(buffer.filled().len() > filled);
     }
     read
   }
@@ -314,7 +364,9 @@ impl AsyncWrite for Connection {
     cx: &mut Context<'_>,
     buffer: &[u8],
   ) -> Poll<io::Result<usize>> {
-    Pin::new(&mut self.stream).poll_write(cx, buffer)
+    let write = Pin::new(&mut self.stream).poll_write(cx, buffer);
+    self.note_write(&write);
+    write
   }
 
   fn poll_write_vectored(
@@ -322,7 +374,9 @@ impl AsyncWrite for Connection {
     cx: &mut Context<'_>,
     buffers: &[IoSlice<'_>],
   ) -> Poll<io::Result<usize>> {
-    Pin::new(&mut self.stream).poll_write_vectored(cx, buffers)
+    let write = Pin::new(&mut self.stream).poll_write_vectored(cx, buffers);
+    self.note_write(&write);
+    write
   }
 
   fn is_write_vectored(&self) -> bool {

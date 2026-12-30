@@ -55,7 +55,7 @@ pub async fn drain_http(
   deadline: Instant,
 ) {
   let drain_started = Instant::now();
-  // An abort during the listener's drain would reset the requests it still reads.
+  // An abort during the listener's drain would reset the requests it still has to answer.
   let _ = timeout_at(deadline, listener_drained).await;
   let drained = timeout_at(bounded_by(deadline, GRACEFUL_SHUTDOWN_TIMEOUT), &mut *server).await;
   match drained {
@@ -78,17 +78,25 @@ pub async fn drain_http(
 
 #[cfg(test)]
 mod tests {
+  use std::io::Read;
   use std::sync::Arc;
 
+  use axum::Router;
+  use axum::routing::get;
   use charliebot_services::hooks::{Phase, Service, ServiceContext};
   use charliebot_services::lifespan::{Lifespan, StartupOutcome};
   use charliebot_services::startup_timing::StartupClock;
   use charliebot_services::test_home::features_over;
   use charliebot_services::{HookError, RuntimeHooks};
   use futures_util::future::BoxFuture;
+  use tokio::io::AsyncWriteExt;
+  use tokio::net::{TcpListener, TcpStream};
   use tokio::runtime::Builder;
+  use tokio::sync::oneshot;
+  use tokio::time::sleep;
 
   use super::*;
+  use crate::connection_drain::DrainingListener;
 
   /// A request that never finishes stands in for a waiting request. With paused time the drain ends exactly at the
   /// deadline, well before the graceful timeout, and aborts the server task so the request does not run on.
@@ -103,6 +111,44 @@ mod tests {
       "the drain ends at its deadline, not at the graceful timeout"
     );
     assert!(server.await.expect_err("the server task was aborted").is_cancelled());
+  }
+
+  /// A request that reached the socket by the stop is answered, also when the answer takes longer than the bound of the
+  /// requests in flight. On a busy host a worker thread that holds such a request can wait that long for a CPU. The
+  /// handler's sleep on paused time stands in for that wait.
+  #[tokio::test(start_paused = true)]
+  async fn a_drain_waits_for_the_answer_to_a_request_that_reached_the_socket_by_the_stop() {
+    let answer_after = GRACEFUL_SHUTDOWN_TIMEOUT + Duration::from_secs(1);
+    let app = Router::new().route(
+      "/",
+      get(move || async move {
+        sleep(answer_after).await;
+        "answered"
+      }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+    client.write_all(b"GET / HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n").await.unwrap();
+    let (stop, stop_receiver) = oneshot::channel();
+    let (listener, drained) = DrainingListener::new(listener, stop_receiver);
+    let (drain_sender, listener_drained) = oneshot::channel();
+    let shutdown = async move {
+      drained.await;
+      drain_sender.send(()).unwrap();
+    };
+    let mut server =
+      tokio::spawn(
+        async move { axum::serve(listener, app).with_graceful_shutdown(shutdown).await },
+      );
+
+    stop.send(()).unwrap();
+    drain_http(&mut server, listener_drained, Instant::now() + STOP_BUDGET).await;
+
+    // The process exits after the drain, so an answer counts only when it is there by now.
+    let mut answer = [0; 512];
+    let mut client = client.into_std().unwrap();
+    let length = client.read(&mut answer).expect("the answer came before the drain ended");
+    assert!(answer[..length].starts_with(b"HTTP/1.1 200 "));
   }
 
   /// A service whose stop never returns, so each stop of it takes its whole bound.

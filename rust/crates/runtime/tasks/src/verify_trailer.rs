@@ -15,13 +15,14 @@ static TRAILER_LINE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("the verify trailer pattern is a valid regex")
 });
 
-/// The mismatches and approvals that `line` states, or `None` when the whole line is not the trailer. A clean trailer
-/// states none; a counted trailer states at least one mismatch.
+/// The mismatches and approvals that `line` states, or `None` when the whole line is not the
+/// trailer. A clean trailer states none; a counted trailer states at least one mismatch.
 pub fn trailer_counts(line: &str) -> Option<(usize, usize)> {
   if !TRAILER_LINE.is_match(line) {
     return None;
   }
-  // The pattern fixes the numbers' order, and a clean trailer holds none. A number too large to parse states no counts.
+  // The pattern fixes the numbers' order, and a clean trailer holds none. A number too large to
+  // parse states no counts.
   let mut numbers = line.split(|c: char| !c.is_ascii_digit()).filter(|digits| !digits.is_empty());
   match numbers.next() {
     None => Some((0, 0)),

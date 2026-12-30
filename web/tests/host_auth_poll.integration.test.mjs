@@ -954,6 +954,8 @@ test('an approved sudo request that ends shows its result', async () => {
   await withChrome(async (chrome, fixture) => {
     const page = await openPage(chrome.cdp, fixture.url, {width: 1280, height: 900});
     await until(async () => page.evaluate(`Boolean(document.querySelector('#sudo-list input'))`), 'the request');
+    // The user approves what the card shows, so the word-by-word layout must keep the command's text.
+    assert.equal(await page.evaluate(`document.querySelector('#sudo-list pre.cmd').textContent`), SUDO_PENDING.command);
     await page.evaluate(`(() => {
       const form = document.querySelector('#sudo-list form');
       form.elements.password.value = 'secret';

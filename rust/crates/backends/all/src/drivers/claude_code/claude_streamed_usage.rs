@@ -1,7 +1,7 @@
 //! Converts Claude's streamed rate-limit event into the usage windows shared by the account selector.
 
 use charliebot_core::event_types::{RATE_LIMIT_RESETS_AT, RATE_LIMIT_TYPE};
-use charliebot_services::account_usage::{ALL_MODELS, QuotaWindowReading};
+use charliebot_services::account_usage::{QuotaWindowReading, label_scope};
 use charliebot_services::usage::{self, FIVE_HOUR_WINDOW_MINUTES, WEEKLY_WINDOW_MINUTES};
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::Value;
@@ -39,12 +39,7 @@ pub(super) fn event_windows(info: &Value) -> Vec<QuotaWindowReading> {
         .or_else(|| window.get("resets_at"))
         .and_then(streamed_reset)
         .or_else(|| (reset_name == Some(name.as_str())).then_some(root_reset).flatten());
-      let scope = window
-        .get("scope")
-        .or_else(|| window.get(usage::PANEL_SCOPE_LABEL))
-        .and_then(Value::as_str)
-        .filter(|scope| !scope.is_empty())
-        .map_or_else(|| ALL_MODELS.to_string(), str::to_lowercase);
+      let scope = label_scope(window.get("scope").or_else(|| window.get(usage::PANEL_SCOPE_LABEL)));
       Some(QuotaWindowReading {
         utilization,
         resets_at,

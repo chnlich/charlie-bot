@@ -3,10 +3,11 @@
 
 use charliebot_core::slot::QuotaBucketKey;
 use charliebot_core::utc_datetime::UtcDateTime;
-use charliebot_services::account_usage::{ALL_MODELS, QuotaWindowReading, quota_windows};
+use charliebot_services::account_usage::{
+  ALL_MODELS, QuotaWindowReading, account_window, quota_windows, window_scope,
+};
 use charliebot_services::usage::{
-  CLAUDE_PROVIDER_ID, FIVE_HOUR_WINDOW_MINUTES, PANEL_SCOPE_LABEL, PANEL_WINDOW_MINUTES,
-  WEEKLY_WINDOW_MINUTES,
+  CLAUDE_PROVIDER_ID, FIVE_HOUR_WINDOW_MINUTES, WEEKLY_WINDOW_MINUTES,
 };
 use serde_json::{Map, Value};
 
@@ -19,15 +20,6 @@ pub(crate) fn account_bucket(login: &str, scope: &str) -> QuotaBucketKey {
     account: login.to_string(),
     scope: scope.to_string(),
   }
-}
-
-/// A window's scope: the lower-cased display name of its model family (`Opus` is `opus`), or `*` for the whole login.
-fn window_scope(window: &Value) -> String {
-  window
-    .get(PANEL_SCOPE_LABEL)
-    .and_then(Value::as_str)
-    .filter(|label| !label.is_empty())
-    .map_or_else(|| ALL_MODELS.to_string(), str::to_lowercase)
 }
 
 /// Whether the login's newest reading states that it has no five-hour limit: the panel reading lists an account-wide
@@ -57,12 +49,7 @@ pub(crate) fn response_states_no_five_hour_limit(raw: &Map<String, Value>) -> bo
 }
 
 fn panel_omits_five_hour(panel: &[Value]) -> bool {
-  let lists = |minutes: i64| {
-    panel.iter().any(|window| {
-      window_scope(window) == ALL_MODELS
-        && window.get(PANEL_WINDOW_MINUTES).and_then(Value::as_i64) == Some(minutes)
-    })
-  };
+  let lists = |minutes: i64| account_window(panel, minutes).is_some();
   lists(WEEKLY_WINDOW_MINUTES) && !lists(FIVE_HOUR_WINDOW_MINUTES as i64)
 }
 

@@ -5,9 +5,10 @@
 //! recalculating it.
 
 use anyhow::{Context, anyhow};
+use charliebot_services::account_usage::account_window;
 use charliebot_services::usage::{
   CLAUDE_PROVIDER_ID, FIVE_HOUR_WINDOW_MINUTES, PANEL_EXPIRED, PANEL_PROVIDER, PANEL_RESETS_AT,
-  PANEL_SCOPE_LABEL, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOWS, WEEKLY_WINDOW_MINUTES,
+  PANEL_UTILIZATION, PANEL_WINDOWS, WEEKLY_WINDOW_MINUTES,
 };
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::{Map, Value, json};
@@ -158,14 +159,6 @@ fn login<'a>(name: &'a str, data: &Map<String, Value>) -> anyhow::Result<Option<
     None => (None, None),
   };
   Ok(Some(Login { name, five_used, five_reset, seven_used, seven_reset: reset(seven)? }))
-}
-
-/// The first window of the given length that has no scope label, so it is account-wide.
-fn account_window(windows: &[Value], minutes: i64) -> Option<&Value> {
-  windows.iter().find(|window| {
-    window.get(PANEL_SCOPE_LABEL).is_none_or(Value::is_null)
-      && window.get(PANEL_WINDOW_MINUTES).and_then(Value::as_i64) == Some(minutes)
-  })
 }
 
 /// A window's use in percent, or `None` when it has no number. An expired window reads as unused: its reset has passed

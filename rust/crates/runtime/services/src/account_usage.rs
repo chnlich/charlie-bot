@@ -18,7 +18,8 @@ use serde_json::Value;
 
 use crate::child_env::Env;
 use crate::usage::{
-  PANEL_RESETS_AT, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOW_NAME, panel_window_expired,
+  PANEL_RESETS_AT, PANEL_SCOPE_LABEL, PANEL_UTILIZATION, PANEL_WINDOW_MINUTES, PANEL_WINDOW_NAME,
+  panel_window_expired,
 };
 
 /// One login of a provider, as an option runs under it.
@@ -33,6 +34,28 @@ pub struct ProviderAccount {
 /// The scope of a login's account-wide quota: the whole login, which a window without its own model scope holds. A
 /// reading's scope and a bucket's scope must spell this value alike, or the login's quota splits.
 pub const ALL_MODELS: &str = "*";
+
+/// The scope that a window's model label names: the label in lower case (`Opus` is `opus`), or
+/// [`ALL_MODELS`] when the window states none.
+pub fn label_scope(label: Option<&Value>) -> String {
+  label
+    .and_then(Value::as_str)
+    .filter(|label| !label.is_empty())
+    .map_or_else(|| ALL_MODELS.to_string(), str::to_lowercase)
+}
+
+/// The scope of one window of a quota panel reading.
+pub fn window_scope(window: &Value) -> String {
+  label_scope(window.get(PANEL_SCOPE_LABEL))
+}
+
+/// The first account-wide window of `minutes` in a quota panel reading.
+pub fn account_window(windows: &[Value], minutes: i64) -> Option<&Value> {
+  windows.iter().find(|window| {
+    window.get(PANEL_WINDOW_MINUTES).and_then(Value::as_i64) == Some(minutes)
+      && window_scope(window) == ALL_MODELS
+  })
+}
 
 /// One quota window of a login's reading.
 #[derive(Clone, Debug, PartialEq)]
@@ -215,10 +238,7 @@ mod tests {
       json!({"utilization": 20.0, "window_name": "1mo", "resets_at": "2027-01-01T00:00:00Z"}),
       json!({"utilization": 55.0, "window_minutes": 300, "resets_at": "2026-12-04T12:00:00Z"}),
     ];
-    let normalized = quota_windows(&windows, sampled, now, |window| {
-      window.get("scope_label").and_then(Value::as_str).unwrap_or("*").to_lowercase()
-    })
-    .unwrap();
+    let normalized = quota_windows(&windows, sampled, now, window_scope).unwrap();
     let minutes = normalized.iter().map(|window| window.window_minutes).collect::<Vec<_>>();
     assert_eq!(minutes, [Some(300), Some(1440), Some(10080), None, Some(300)]);
     assert!((normalized[0].utilization - 0.40).abs() < 1e-12);
@@ -235,10 +255,7 @@ mod tests {
       json!({"utilization": 90.0, "window_minutes": 10080, "scope_label": "Opus", "resets_at": "2026-12-10T00:00:00Z"}),
       json!({"utilization": 99.0, "window_minutes": 300, "resets_at": "2026-12-04T09:30:00Z"}),
     ];
-    let normalized = quota_windows(&windows, sampled, now, |window| {
-      window.get("scope_label").and_then(Value::as_str).unwrap_or("*").to_lowercase()
-    })
-    .unwrap();
+    let normalized = quota_windows(&windows, sampled, now, window_scope).unwrap();
     assert_eq!(normalized.len(), 1, "the five-hour window reset after its sample and is dropped");
     assert_eq!(normalized[0].scope, "opus");
     assert_eq!(normalized[0].window_minutes, Some(10080));

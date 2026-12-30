@@ -222,6 +222,8 @@ pub const DRAFT_SENT: &str = "draft_sent";
 pub const DRAFT_FAILED: &str = "draft_failed";
 /// An unsent draft was withdrawn, so no caller can send it. `actor` names who withdrew it, and no session wakes.
 pub const DRAFT_WITHDRAWN: &str = "draft_withdrawn";
+/// A send held a draft for the operator's click and changed its text: `body` is what the card now shows and sends.
+pub const DRAFT_HELD: &str = "draft_held";
 /// A Slack message to the operator got no AI reply draft. `reason` reads `sensitive`, `external`, `no_reply` or
 /// `undecided` (no decision could be written within an hour). The event sits in the cron-bound session's log, and its
 /// `ts` names the thread parent of a burst that ends in a thread, else the burst's last message.
@@ -679,6 +681,15 @@ pub fn is_switch_check_request(request_id: &str, prefix: &str, session_id: &str)
 /// A draft body that starts with this prefix may be sent by its agent run, and a message that starts with it is not
 /// the operator's own text.
 pub const AI_AUTO_REPLY_PREFIX: &str = "[AI auto reply]";
+
+/// `text` without its leading [`AI_AUTO_REPLY_PREFIX`], or `text` itself when it has none.
+pub fn without_ai_auto_reply_prefix(mut text: &str) -> &str {
+  // A remaining prefix would still authorize an agent to retry the held draft.
+  while let Some(rest) = text.strip_prefix(AI_AUTO_REPLY_PREFIX) {
+    text = rest.trim_start();
+  }
+  text
+}
 
 /// Whether `text` is an auto reply that an agent wrote, not the account holder's own text.
 pub fn is_auto_reply(text: &str) -> bool {

@@ -13,6 +13,7 @@ use charliebot_agents::backend_pool::BackendPool;
 use charliebot_core::event_types::{self, AI_AUTO_REPLY_PREFIX};
 use charliebot_core::reply_to::{ReplyTo, from_stored};
 use charliebot_core::run_token::user_step_refusal;
+use charliebot_core::text_repr::sha256_hex;
 use charliebot_html::draft_card::DraftLink;
 use charliebot_services::FeatureContext;
 use charliebot_services::draft::{
@@ -115,11 +116,17 @@ pub async fn send_draft(
             },
             sent => sent,
           };
+          if hold.is_some() {
+            record_hold(features, session_id, named, &draft, platform.as_ref()).await?;
+          }
           (hold.map_or(Verdict::Send, Verdict::Hold), false)
         } else {
           match platform.check_answer(&draft.target, answers).await.map_err(DraftError::Invalid)? {
             AnswerVerdict::Send => (Verdict::Send, false),
-            AnswerVerdict::Held(held) => return Ok(SendOutcome::Held(held)),
+            AnswerVerdict::Held(held) => {
+              record_hold(features, session_id, named, &draft, platform.as_ref()).await?;
+              return Ok(SendOutcome::Held(held));
+            }
           }
         }
       }
@@ -158,6 +165,33 @@ pub async fn send_draft(
     Ok(result) => result.map(SendOutcome::Sent),
     Err(error) => Err(DraftError::Internal(error.to_string())),
   }
+}
+
+/// Records a held draft whose platform gives the click another text, in the holding session and in the copy that the
+/// send named. Without the auto-reply prefix, the draft is then the operator's to send.
+async fn record_hold(
+  features: &FeatureContext,
+  holder: &str,
+  named: &str,
+  draft: &RegisteredDraft,
+  platform: &dyn DraftPlatform,
+) -> Result<(), DraftError> {
+  let Some(body) = platform.held_body(&draft.body) else { return Ok(()) };
+  let event = json!({
+    "type": event_types::DRAFT_HELD,
+    ACTOR_FIELD: ACTOR_SYSTEM,
+    log::DRAFT_ID: draft.draft_id,
+    log::BODY: body,
+    log::SHA256: sha256_hex(body),
+  });
+  for session_id in std::iter::once(holder).chain((named != holder).then_some(named)) {
+    features
+      .store
+      .persist_and_broadcast(session_id, event.clone())
+      .await
+      .map_err(|error| DraftError::Internal(error.to_string()))?;
+  }
+  Ok(())
 }
 
 /// The two sessions of one send: `holder` registered the draft and holds its state; `named` is the session that the
@@ -502,11 +536,16 @@ mod tests {
     assert_eq!(draft.posts(), 0, "a held agent send posts nothing");
     assert_eq!(draft.platform.answer_checks(), [Some(answered.to_string())]);
     assert!(draft.logged(event_types::DRAFT_SENT).is_empty());
+    // The held draft now reads without the prefix, so no agent run may send it.
+    assert_eq!(draft.logged(event_types::DRAFT_HELD)[0]["body"], "the reply");
+    let retried = draft.send(Origin::Caller { caller: &agent, answers: Some(answered) }).await;
+    assert!(matches!(retried, Err(DraftError::NotPermitted(_))), "{retried:?}");
 
     assert!(matches!(draft.click().await, Ok(SendOutcome::Sent(_))));
     let again = draft.click().await;
     assert!(matches!(again, Err(DraftError::AlreadySent(_))), "a sent draft is not clicked again");
     assert_eq!(draft.posts(), 1, "the click posts the draft once");
+    assert_eq!(draft.platform.calls()[0].body, "the reply", "the click posts the card's text");
     assert_eq!(draft.logged(event_types::DRAFT_SENT).len(), 1);
     assert_eq!(draft.platform.answer_checks().len(), 1, "the click checks no answer");
   }

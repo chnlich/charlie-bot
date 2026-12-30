@@ -7,15 +7,15 @@ use std::sync::Arc;
 
 use charliebot_cli_common::draft::{DRAFT_ID, REPLACES};
 use charliebot_core::event_types::{
-  CLONE_START, DRAFT_FAILED, DRAFT_REGISTERED, DRAFT_SENT, DRAFT_WITHDRAWN,
+  CLONE_START, DRAFT_FAILED, DRAFT_HELD, DRAFT_REGISTERED, DRAFT_SENT, DRAFT_WITHDRAWN,
 };
 
 use crate::event_origin;
 use crate::{ChatEvent, ChatEventHistory, CompactValue, Store, StoreResult};
 
 /// The event types a draft log holds: a draft's state, and the fork markers that name its source.
-const DRAFT_LOG_TYPES: [&str; 5] =
-  [DRAFT_REGISTERED, DRAFT_SENT, DRAFT_FAILED, DRAFT_WITHDRAWN, CLONE_START];
+const DRAFT_LOG_TYPES: [&str; 6] =
+  [DRAFT_REGISTERED, DRAFT_HELD, DRAFT_SENT, DRAFT_FAILED, DRAFT_WITHDRAWN, CLONE_START];
 
 /// The logs one caller has read, by session, each holding its draft events alone.
 pub type DraftLogs = HashMap<String, Arc<ChatEventHistory>>;
@@ -49,7 +49,7 @@ impl Store {
     }
   }
 
-  /// The `draft_sent`, `draft_failed` and `draft_withdrawn` events that other sessions hold for the drafts that
+  /// The `draft_held`, `draft_sent`, `draft_failed` and `draft_withdrawn` events that other sessions hold for the drafts that
   /// `history`, the log of `session_id`, copied. A list of open drafts read from one log adds these to it.
   pub fn copied_draft_outcomes(
     &self,
@@ -75,7 +75,7 @@ impl Store {
         continue;
       }
       let outcome = |event: &&ChatEvent| {
-        matches!(kind(event), Some(DRAFT_SENT | DRAFT_FAILED | DRAFT_WITHDRAWN))
+        matches!(kind(event), Some(DRAFT_HELD | DRAFT_SENT | DRAFT_FAILED | DRAFT_WITHDRAWN))
           && text(event, DRAFT_ID) == draft_id
       };
       outcomes.extend(held.iter().filter(outcome).cloned());

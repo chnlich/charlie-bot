@@ -3,6 +3,7 @@
 
 use charliebot_agents::one_shot::assistant_text;
 use charliebot_core::event_types;
+use charliebot_core::text_repr::sha256_hex;
 use charliebot_services::FeatureContext;
 use charliebot_services::draft::RegisteredDraft;
 use charliebot_store::control_events::{ACTOR_FIELD, ACTOR_USER, SOURCE_SESSION_ID_FIELD};
@@ -168,11 +169,16 @@ fn destination(target: &Value) -> Value {
 /// What goes out once on the operator's words, which is also its lock key: one body to one place, or, for a target that
 /// is the operator's own decision (`operator_only`), that decision with any body.
 pub fn once_key(draft: &RegisteredDraft, operator_only: bool) -> String {
-  key_of(&draft.platform, &draft.target, (!operator_only).then_some(draft.sha256.as_str()))
+  key_of(&draft.platform, &draft.target, (!operator_only).then_some(draft.body.as_str()))
 }
 
-fn key_of(platform: &str, target: &Value, sha256: Option<&str>) -> String {
-  format!("{platform}:{}:{}", destination(target), sha256.unwrap_or("any body"))
+// A Slack text is the same with and without the auto-reply prefix: a held draft waits without it.
+fn key_of(platform: &str, target: &Value, body: Option<&str>) -> String {
+  let text = body.map(|body| match platform {
+    event_types::SLACK_PLATFORM_KEY => sha256_hex(event_types::without_ai_auto_reply_prefix(body)),
+    _ => sha256_hex(body),
+  });
+  format!("{platform}:{}:{}", destination(target), text.as_deref().unwrap_or("any body"))
 }
 
 /// Why `draft` must not go out again: a draft with the same [`once_key`] was sent, or may have been.
@@ -187,9 +193,9 @@ pub fn sent_before(
   let same: Vec<&str> = events
     .iter()
     .filter(|event| {
-      let sha256 = (!operator_only).then(|| log::value_text(event, log::SHA256));
+      let body = (!operator_only).then(|| log::value_text(event, log::BODY));
       log::value_text(event, "type") == event_types::DRAFT_REGISTERED
-        && key_of(log::value_text(event, log::PLATFORM), &event[log::TARGET], sha256) == key
+        && key_of(log::value_text(event, log::PLATFORM), &event[log::TARGET], body) == key
     })
     .map(|event| log::value_text(event, log::DRAFT_ID))
     .collect();

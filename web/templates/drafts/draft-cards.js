@@ -40,4 +40,5 @@
   Chat.replaceMessageRoleRenderer('draft_sent', placeholder);
   Chat.replaceMessageRoleRenderer('draft_failed', placeholder);
   Chat.replaceMessageRoleRenderer('draft_withdrawn', placeholder);
+  Chat.replaceMessageRoleRenderer('draft_held', placeholder);
 })();

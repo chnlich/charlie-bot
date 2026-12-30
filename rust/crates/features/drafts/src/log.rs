@@ -90,6 +90,9 @@ pub fn state<'a>(
           replaced_by = Some(text(event, DRAFT_ID).to_string());
         }
       }
+      Some(event_types::DRAFT_HELD) if text(event, DRAFT_ID) == draft_id => {
+        take_held_text(&mut registered, event);
+      }
       Some(event_types::DRAFT_SENT) if text(event, DRAFT_ID) == draft_id => {
         sent = Some(DraftState::Sent {
           sender: text(event, SENDER).to_string(),
@@ -136,6 +139,9 @@ pub fn sendability<'a>(events: impl Iterator<Item = &'a ChatEvent>, draft_id: &s
           replaced = true;
         }
       }
+      Some(event_types::DRAFT_HELD) if text(event, DRAFT_ID) == draft_id => {
+        take_held_text(&mut registered, event);
+      }
       Some(event_types::DRAFT_SENT) if text(event, DRAFT_ID) == draft_id => sent = true,
       Some(event_types::DRAFT_WITHDRAWN) if text(event, DRAFT_ID) == draft_id => withdrawn = true,
       _ => {}
@@ -167,6 +173,14 @@ pub fn text<'a>(event: &'a ChatEvent, field: &str) -> &'a str {
 /// [`text`] for an event in its JSON form.
 pub fn value_text<'a>(event: &'a Value, field: &str) -> &'a str {
   event.get(field).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// A hold's text takes the place of the registered one.
+fn take_held_text(registered: &mut Option<RegisteredDraft>, held: &ChatEvent) {
+  if let Some(draft) = registered {
+    draft.body = text(held, BODY).to_string();
+    draft.sha256 = text(held, SHA256).to_string();
+  }
 }
 
 /// One `draft_registered` event's send-side fields.

@@ -118,6 +118,7 @@ fn draft(args: &DraftArgs, host: &LazyHost) -> Result<(), CliExit> {
       answers: None,
       asked_by: args.asked_by,
       decision,
+      shows_sender: false,
     },
     |_| Ok(Vec::new()),
   )

@@ -1,8 +1,8 @@
-//! The chat messages the four draft events render as.
+//! The chat messages the five draft events render as.
 //!
 //! The card message carries the registered body whole: the browser shows it in full, never folded or truncated, and
 //! its button sends exactly that text. `draft_sent` and `draft_failed` carry the state the card applies to the draft
-//! it names, and so does `draft_withdrawn`.
+//! it names, and so do `draft_held` and `draft_withdrawn`.
 
 use charliebot_core::event_types;
 use serde_json::{Value, json};
@@ -46,6 +46,14 @@ pub fn draft_failed_message(event: &Value) -> Value {
     (DRAFT_ID): field(event, DRAFT_ID),
     (ERROR): field(event, ERROR),
     (OUTCOME): field(event, OUTCOME),
+  })
+}
+
+/// The chat line of one `draft_held` event. The card it names reads its new text.
+pub fn draft_held_message(event: &Value) -> Value {
+  json!({
+    "role": event_types::DRAFT_HELD,
+    (DRAFT_ID): field(event, DRAFT_ID),
   })
 }
 

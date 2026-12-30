@@ -39,6 +39,7 @@ pub(crate) enum ChatEventType {
   DraftRegistered,
   DraftSent,
   DraftWithdrawn,
+  DraftHeld,
   DiscordAck,
   WebStatusConfirmed,
   Assistant,
@@ -166,6 +167,7 @@ named_chat_event_types! {
   event_types::DRAFT_REGISTERED => DraftRegistered,
   event_types::DRAFT_SENT => DraftSent,
   event_types::DRAFT_WITHDRAWN => DraftWithdrawn,
+  event_types::DRAFT_HELD => DraftHeld,
   event_types::AUTO_REPLY_SKIPPED => AutoReplySkipped,
   event_types::AUTO_REPLY_SEEN => AutoReplySeen,
   event_types::AUTO_REPLY_HELD => AutoReplyHeld,
@@ -302,6 +304,7 @@ impl ChatEventType {
       | Self::DraftRegistered
       | Self::DraftSent
       | Self::DraftWithdrawn
+      | Self::DraftHeld
       | Self::DiscordAck
       | Self::WebStatusConfirmed
       | Self::Assistant

@@ -149,6 +149,7 @@ impl UsageFold {
           | event_types::DRAFT_REGISTERED
           | event_types::DRAFT_SENT
           | event_types::DRAFT_WITHDRAWN
+          | event_types::DRAFT_HELD
           | event_types::ERROR
           | event_types::HANDLER_RESULT
           | event_types::INPUT_DELIVERED

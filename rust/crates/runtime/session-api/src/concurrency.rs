@@ -38,7 +38,7 @@ use crate::slow_request::blocking_store_logged;
 use crate::{Handles, SessionRouteState};
 
 use history_answer::{HistoryAnswer, HistoryMemo, history_response};
-use run_corpus::{SessionRuns, all_runs};
+use run_corpus::{SessionRuns, runs_since};
 
 mod history_answer;
 mod run_corpus;
@@ -432,14 +432,19 @@ fn write_decimal(text: &mut [u8], length: &mut usize, value: i64) {
   write_bytes(text, length, &digits[index..]);
 }
 
-/// The series of one range, read from every run record.
+/// The instant before which no run needs reading for `range` at `now`: `None` reads every record.
+fn read_since(range: &str, now: UtcDateTime) -> Option<SystemTime> {
+  lookback_seconds(range).map(|seconds| (now.into_inner() - Duration::seconds(seconds)).into())
+}
+
+/// The series of one range, read from the run records.
 #[cfg(test)]
 pub(crate) fn history_series(
   store: &Store,
   range: &'static str,
   now: UtcDateTime,
 ) -> StoreResult<History> {
-  Ok(series_of(all_runs(store)?.as_slice(), range, now))
+  Ok(series_of(runs_since(store, read_since(range, now))?.as_slice(), range, now))
 }
 
 /// The instant the bucket that holds `at` ends: the one multiple of `step` after it.
@@ -459,8 +464,13 @@ fn series_of(sessions: &[SessionRuns], range: &'static str, now: UtcDateTime) ->
   let now = now.into_inner();
   let step = bucket_seconds(range);
   let to = bucket_end(now, step);
-  let first_record_at = sessions.iter().flat_map(|runs| runs.iter()).map(|run| run.start).min();
-  let from = lookback_seconds(range)
+  // Only the range that reads every record can name the first one.
+  let lookback = lookback_seconds(range);
+  let first_record_at = match lookback {
+    Some(_) => None,
+    None => sessions.iter().flat_map(|runs| runs.iter()).map(|run| run.start).min(),
+  };
+  let from = lookback
     .map_or_else(|| first_record_at.unwrap_or(to), |seconds| to - Duration::seconds(seconds));
   let buckets = bucket_peaks(&merged_spans(sessions, now), from, to, step);
   let mut peak: Option<Peak> = None;
@@ -687,7 +697,7 @@ fn history_answer_with(
   encoding: ResponseEncoding,
   compress: impl FnOnce(CompressedEncoding, &[u8]) -> Vec<u8>,
 ) -> StoreResult<HistoryAnswer> {
-  let records = all_runs(store)?;
+  let records = runs_since(store, read_since(range, now))?;
   let to = bucket_end(now.into_inner(), bucket_seconds(range));
   let mut memo = HISTORY_MEMO.lock().expect("the history memo mutex is not poisoned");
   let holds = memo.as_ref().is_some_and(|entry| {
@@ -1266,7 +1276,50 @@ mod tests {
     let series = history_series(&features.store, "24h", UtcDateTime::now()).unwrap();
     let peak = series.peak.expect("the running worker reaches a peak");
     assert_eq!((peak.running, peak.manager, peak.worker), (1, 0, 1));
-    assert_eq!(series.first_record_at, Some(peak.at));
+    assert_eq!(series.first_record_at, None);
+  }
+
+  /// A lookback leaves a closed task's old session unread, and no range counts a closed task's unended run.
+  #[tokio::test]
+  async fn a_lookback_skips_only_closed_sessions_written_before_it() {
+    let (_home, handles) = test_support::feature_context();
+    let features = Arc::clone(&handles.features);
+    let store = &features.store;
+    let open = test_support::create_node(store, "open-task", None, TaskProfile::Worker).await;
+    write_running_run(store, &open.id, "work");
+    let closed = test_support::create_node(store, "closed-task", None, TaskProfile::Worker).await;
+    write_running_run(store, &closed.id, "work");
+    let ended = store.run_metadata_path(&closed.id, "ended-run");
+    fs::create_dir_all(ended.parent().unwrap()).unwrap();
+    let record = json!({"id": "ended-run", "session_id": closed.id, "kind": "work",
+      "started_at": "2026-01-01T00:00:00Z", "ended_at": "2026-01-01T01:00:00Z"});
+    fs::write(&ended, record.to_string()).unwrap();
+    let guard = store.control_lock().await;
+    let close = charliebot_store::control_events::build_control_event(
+      charliebot_core::event_types::TASK_CLOSED,
+      "agent",
+      &closed.id,
+      None,
+      None,
+      [("outcome".to_string(), json!("completed"))],
+    );
+    store.append_control_fact(&guard, &closed.id, close).await.unwrap();
+    drop(guard);
+    for path in [store.chat_events_path(&closed.id), store.runs_root(&closed.id)] {
+      fs::File::open(path).unwrap().set_modified(UNIX_EPOCH).unwrap();
+    }
+
+    let mut corpus = None;
+    let day_ago = SystemTime::now() - std::time::Duration::from_secs(24 * 60 * 60);
+    let recent = run_corpus::refresh(&mut corpus, store, Some(day_ago)).unwrap();
+    assert_eq!(recent.len(), 1, "the old closed session is not read");
+    let all = run_corpus::refresh(&mut corpus, store, None).unwrap();
+    assert_eq!(all.len(), 2, "reading all of history reaches it");
+    assert_eq!(
+      all.iter().map(|runs| runs.len()).sum::<usize>(),
+      2,
+      "its unended run does not count"
+    );
   }
 
   /// A refresh reads only the sessions that are new or whose records moved.
@@ -1280,7 +1333,7 @@ mod tests {
     let directory = fs::File::open(store.config().sessions_dir()).unwrap();
     directory.set_modified(UNIX_EPOCH).unwrap();
     let mut corpus = None;
-    let mut refresh = || run_corpus::refresh(&mut corpus, store).unwrap();
+    let mut refresh = || run_corpus::refresh(&mut corpus, store, None).unwrap();
     let first = refresh();
     assert!(Arc::ptr_eq(&first, &refresh()), "an unchanged home keeps its runs");
 

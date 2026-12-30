@@ -1,9 +1,13 @@
 //! The run spans that the history route answers from, kept per session in memory.
 //!
 //! A home holds far more run records than a request can read in time, so the process reads each session's records once
-//! and keeps only what the series needs. A later refresh reads a session again only when it is new or its run-record
-//! generation moved. The first request that needs the runs makes the first read.
+//! and keeps only what the series needs. A later refresh reads a session again only when it is new, or its run-record
+//! generation or its task state moved. The first request that needs the runs makes the first read.
 //! A record that another process rewrites inside a known session shows after the next server start.
+//!
+//! A request with a lookback skips a closed session whose history file and runs directory were both last written before
+//! the range: each run that ended in the range appended its finish to that history. An unended run of a closed task
+//! counts nowhere, in any range. An open task's session is read whatever its age.
 
 use std::collections::HashMap;
 use std::fs;
@@ -49,81 +53,126 @@ pub(super) fn session_runs<'a>(records: impl IntoIterator<Item = &'a RunRecord>)
   runs.into()
 }
 
-/// One session's runs and the run-record generation they were read under.
-struct Entry {
-  generation: u64,
-  runs: SessionRuns,
+/// What the corpus holds of one session.
+enum Entry {
+  /// The runs, with the run-record generation and task state they were read under.
+  Read { generation: u64, open: bool, runs: SessionRuns },
+  /// A closed task's session that no request has needed: `written` is its newest write at `generation`.
+  Skipped { generation: u64, written: Option<SystemTime> },
+}
+
+impl Entry {
+  fn runs(&self) -> Option<&SessionRuns> {
+    match self {
+      Entry::Read { runs, .. } if !runs.is_empty() => Some(runs),
+      Entry::Read { .. } | Entry::Skipped { .. } => None,
+    }
+  }
+
+  /// Whether this entry still answers a request that reads back to `since`.
+  fn holds(&self, generation: u64, open: bool, since: Option<SystemTime>) -> bool {
+    match *self {
+      Entry::Read { generation: read, open: state, .. } => read == generation && state == open,
+      Entry::Skipped { generation: read, written } => {
+        read == generation && !open && since.is_some_and(|since| written < Some(since))
+      }
+    }
+  }
 }
 
 /// The runs read so far, with the inputs that key them.
 ///
-/// A committed run-record write moves the store's records generation, and a session directory added or removed moves
-/// the sessions directory's mtime. While both hold, a refresh reads nothing.
+/// A committed run-record write moves the store's records generation, a session directory added or removed moves the
+/// sessions directory's mtime, and a closed or reopened task moves the tree's revision. While all three hold and no
+/// skipped session was written inside the requested range, a refresh reads nothing.
 #[derive(Default)]
 pub(super) struct Corpus {
   sessions_dir: PathBuf,
   sessions_mtime: Option<SystemTime>,
   records_generation: u64,
+  tree_revision: String,
+  /// The newest write of any skipped session.
+  newest_skipped: Option<SystemTime>,
+  any_skipped: bool,
   sessions: HashMap<String, Entry>,
   records: RunRecords,
 }
 
 static CORPUS: LazyLock<Mutex<Option<Corpus>>> = LazyLock::new(|| Mutex::new(None));
 
-/// Every session's runs, as current as the store's own writes and the sessions directory.
-pub(super) fn all_runs(store: &Store) -> StoreResult<RunRecords> {
+/// The runs that may reach into the time from `since` on (`None`: all of history), as current as the store's own writes
+/// and the sessions directory. The answer may also hold older runs.
+pub(super) fn runs_since(store: &Store, since: Option<SystemTime>) -> StoreResult<RunRecords> {
   let mut corpus = CORPUS.lock().expect("the run corpus mutex is not poisoned");
-  refresh(&mut corpus, store)
+  refresh(&mut corpus, store, since)
 }
 
-/// Bring `corpus` up to date and return its runs. A failed refresh leaves `corpus` as it was.
-pub(super) fn refresh(corpus: &mut Option<Corpus>, store: &Store) -> StoreResult<RunRecords> {
+/// Bring `corpus` up to date for [`runs_since`] and return its runs. A failed refresh leaves `corpus` as it was.
+pub(super) fn refresh(
+  corpus: &mut Option<Corpus>,
+  store: &Store,
+  since: Option<SystemTime>,
+) -> StoreResult<RunRecords> {
   let sessions_dir = store.config().sessions_dir();
-  let sessions_mtime = sessions_directory_mtime(&sessions_dir)?;
+  let sessions_mtime = modified(&sessions_dir)?;
   // The generations are read before the files, so a write that lands during a read leaves a stale key behind.
   let records_generation = store.records_generation();
+  let tree = store.task_tree_snapshot()?;
   let held = corpus.as_ref().filter(|held| held.sessions_dir == sessions_dir);
   if let Some(held) = held
     && held.records_generation == records_generation
     && held.sessions_mtime == sessions_mtime
+    && held.tree_revision == tree.revision()
+    && (!held.any_skipped || since.is_some_and(|since| held.newest_skipped < Some(since)))
   {
     return Ok(Arc::clone(&held.records));
   }
   // A new session can share the previous directory timestamp and write its first run in that tick.
   let listed = session_ids(&sessions_dir)?;
-  let moved: Vec<(&String, u64)> = listed
+  let moved: Vec<(&String, u64, bool)> = listed
     .iter()
     .filter_map(|id| {
       let generation = store.session_records_generation(id);
+      let open = tree.is_task_open(id);
       let read = held.and_then(|held| held.sessions.get(id));
-      (read.is_none_or(|entry| entry.generation != generation)).then_some((id, generation))
+      (!read.is_some_and(|entry| entry.holds(generation, open, since)))
+        .then_some((id, generation, open))
     })
     .collect();
-  let reads = parallel_walk::map(&moved, |(id, _)| {
-    store.list_run_records_sync(id).map(|records| session_runs(&records))
+  let reads = parallel_walk::map(&moved, |&(id, generation, open)| {
+    if !open && let Some(since) = since {
+      let written = newest_write(store, id)?;
+      if written < Some(since) {
+        return Ok(Entry::Skipped { generation, written });
+      }
+    }
+    let mut records = store.list_run_records_sync(id)?;
+    records.retain(|record| open || record.ended_at.is_some());
+    Ok(Entry::Read { generation, open, runs: session_runs(&records) })
   });
   let reads = reads.into_iter().collect::<StoreResult<Vec<_>>>()?;
-  let moved: Vec<(String, u64)> =
-    moved.into_iter().map(|(id, generation)| (id.clone(), generation)).collect();
+  let moved: Vec<String> = moved.into_iter().map(|(id, _, _)| id.clone()).collect();
   let held = corpus.take().filter(|held| held.sessions_dir == sessions_dir);
   let (mut known, records) = held.map(|held| (held.sessions, held.records)).unwrap_or_default();
   let mut sessions: HashMap<String, Entry> =
     listed.into_iter().filter_map(|id| known.remove_entry(&id)).collect();
   // What is left in `known` are the removed sessions. The shared runs stay the same allocation, and the history body
   // built from them stays valid, unless some session's runs differ.
-  let mut changed = known.values().any(|entry| !entry.runs.is_empty());
-  for ((id, generation), runs) in moved.into_iter().zip(reads) {
-    let read = sessions.insert(id, Entry { generation, runs: Arc::clone(&runs) });
-    changed |= read.map_or(!runs.is_empty(), |read| read.runs != runs);
+  let mut changed = known.values().any(|entry| entry.runs().is_some());
+  for (id, entry) in moved.into_iter().zip(reads) {
+    let runs = entry.runs().cloned();
+    let read = sessions.insert(id, entry);
+    changed |= read.as_ref().and_then(Entry::runs) != runs.as_ref();
   }
+  let skipped = sessions.values().filter_map(|entry| match entry {
+    Entry::Skipped { written, .. } => Some(*written),
+    Entry::Read { .. } => None,
+  });
+  let newest_skipped = skipped.clone().max();
+  let any_skipped = newest_skipped.is_some();
+  let newest_skipped = newest_skipped.flatten();
   let records = if changed {
-    Arc::new(
-      sessions
-        .values()
-        .filter(|entry| !entry.runs.is_empty())
-        .map(|entry| Arc::clone(&entry.runs))
-        .collect(),
-    )
+    Arc::new(sessions.values().filter_map(|entry| entry.runs().cloned()).collect())
   } else {
     records
   };
@@ -131,18 +180,27 @@ pub(super) fn refresh(corpus: &mut Option<Corpus>, store: &Store) -> StoreResult
     sessions_dir,
     sessions_mtime,
     records_generation,
+    tree_revision: tree.revision().to_string(),
+    newest_skipped,
+    any_skipped,
     sessions,
     records: Arc::clone(&records),
   });
   Ok(records)
 }
 
-/// The sessions directory's mtime, or `None` when it does not exist.
-fn sessions_directory_mtime(sessions_dir: &Path) -> StoreResult<Option<SystemTime>> {
-  match fs::metadata(sessions_dir) {
-    Ok(metadata) => Ok(Some(metadata.modified().map_err(|error| path_error(sessions_dir, error))?)),
+/// When the session's history or its runs directory was last written: `None` when it holds neither.
+fn newest_write(store: &Store, session_id: &str) -> StoreResult<Option<SystemTime>> {
+  let history = modified(&store.chat_events_path(session_id))?;
+  Ok(history.max(modified(&store.runs_root(session_id))?))
+}
+
+/// The path's mtime, or `None` when it does not exist.
+fn modified(path: &Path) -> StoreResult<Option<SystemTime>> {
+  match fs::metadata(path) {
+    Ok(metadata) => Ok(Some(metadata.modified().map_err(|error| path_error(path, error))?)),
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-    Err(error) => Err(path_error(sessions_dir, error)),
+    Err(error) => Err(path_error(path, error)),
   }
 }
 

@@ -86,12 +86,11 @@ async function rateRound(sessionId, roundId, rating) {
   const roundKey = String(roundId);
   const nextRating = activeRoundRatings[roundKey] === rating ? null : rating;
   try {
-    const res = await fetch('/api/sessions/' + sessionId + '/rounds/' + encodeURIComponent(roundKey) + '/rate', {
+    const res = await actionFetch('/api/sessions/' + sessionId + '/rounds/' + encodeURIComponent(roundKey) + '/rate', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify({rating: nextRating}),
-    });
-    if (!res.ok) throw new Error(await refusalDetail(res, 'Rate round failed'));
+    }, 'Rate round failed');
     const session = await res.json();
     if (SESSION_ID !== sessionId) return;
     setActiveRoundRatings(session.round_ratings || {});

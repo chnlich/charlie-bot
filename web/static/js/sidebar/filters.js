@@ -703,8 +703,7 @@ async function toggleSessionStar(id, currentlyStarred) {
   // the flip rides the stored row too, not just the on-screen button.
   if (currentFilter === 'archived') archivedStarToggled(id, !currentlyStarred);
   try {
-    const res = await fetch(`/api/sessions/${id}/${endpoint}`, { method: 'POST' });
-    if (!res.ok) throw new Error(await refusalDetail(res, 'Star failed'));
+    await actionFetch(`/api/sessions/${id}/${endpoint}`, { method: 'POST' }, 'Star failed');
     // The quiet fold reads the stored row's star, so a landed toggle feeds it.
     Sidebar.noteSessionStarred?.(id, !currentlyStarred);
     // If viewing starred filter and we just unstarred, remove from list

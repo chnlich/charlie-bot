@@ -185,31 +185,28 @@ function unfinishedItemsHtml(body, sessionId) {
 
 async function sendArchive(id) {
   try {
-    const res = await fetch(`/api/sessions/${id}/archive`, {
+    await actionFetch(`/api/sessions/${id}/archive`, {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify({request_id: crypto.randomUUID()}),
-    });
-    if (!res.ok) throw new Error(await refusalDetail(res, 'Archive failed'));
+    }, 'Archive failed');
     document.dispatchEvent(new CustomEvent('charliebot:session-archived', {detail: {sessionId: id}}));
     await removeSessionRowInline(id);
   } catch (err) {
     console.error('Archive failed:', err);
-    showToast(err.message, true);
+    showToast(err.message, true, {aboveComposer: true});
   }
 }
 
 async function deleteSessionPermanently(sessionId) {
-  const res = await fetch(`/api/sessions/${sessionId}/permanent`, { method: 'DELETE' });
-  if (!res.ok) throw new Error(await refusalDetail(res, 'Permanent delete failed'));
+  await actionFetch(`/api/sessions/${sessionId}/permanent`, { method: 'DELETE' }, 'Permanent delete failed');
   if (currentFilter === 'archived') archivedForgetSession(sessionId);
   await removeSessionRowInline(sessionId);
 }
 
 async function unarchiveSession(id) {
   try {
-    const res = await fetch(`/api/sessions/${id}/unarchive`, { method: 'POST' });
-    if (!res.ok) throw new Error(await refusalDetail(res, 'Unarchive failed'));
+    const res = await actionFetch(`/api/sessions/${id}/unarchive`, { method: 'POST' }, 'Unarchive failed');
     document.dispatchEvent(new CustomEvent('charliebot:session-unarchived', {detail: {sessionId: id}}));
     // A task node's restore answers with the restored ids: the target plus
     // its archived ancestor chain, so the archived list drops them all. A
@@ -226,7 +223,7 @@ async function unarchiveSession(id) {
     switchSidebarFilter(currentFilter);
   } catch (err) {
     console.error('Unarchive failed:', err);
-    showToast(err.message, true);
+    showToast(err.message, true, {aboveComposer: true});
   }
 }
 
@@ -344,7 +341,7 @@ function confirmDeletePermanently(sessionId) {
         await deleteSessionPermanently(sessionId);
       } catch (err) {
         console.error('Permanent delete failed:', err);
-        showToast(err.message, true);
+        showToast(err.message, true, {aboveComposer: true});
       }
     },
   });
@@ -472,12 +469,11 @@ async function showGroupSelector(sessionId, currentGroup) {
 // The Set Group dialog closes before this request is sent, so a refusal shows in the toast above the composer.
 async function setSessionGroup(sessionId, group) {
   try {
-    const res = await fetch(`/api/sessions/${sessionId}/group`, {
+    await actionFetch(`/api/sessions/${sessionId}/group`, {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify({group}),
-    });
-    if (!res.ok) throw new Error(await refusalDetail(res, 'Set group failed'));
+    }, 'Set group failed');
     if (currentFilter === 'archived') {
       // The archived view updates the row and filter-strip counts in place.
       // A refetch would rebuild the whole paginated list.
@@ -498,12 +494,11 @@ async function renameGroup(oldName) {
   const newName = prompt(`Rename group "${oldName}" to:`, oldName);
   if (!newName || newName.trim() === '' || newName.trim() === oldName) return;
   try {
-    const res = await fetch('/api/sessions/groups/rename', {
+    await actionFetch('/api/sessions/groups/rename', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify({old_name: oldName, new_name: newName.trim()}),
-    });
-    if (!res.ok) throw new Error(await refusalDetail(res, 'Rename group failed'));
+    }, 'Rename group failed');
     switchSidebarFilter(currentFilter);
   } catch (err) {
     console.error('Rename group failed:', err);
@@ -514,12 +509,11 @@ async function renameGroup(oldName) {
 async function deleteGroup(groupName) {
   if (!confirm(`Remove group "${groupName}"? Sessions will be ungrouped.`)) return;
   try {
-    const res = await fetch('/api/sessions/groups/delete', {
+    await actionFetch('/api/sessions/groups/delete', {
       method: 'POST',
       headers: JSON_HEADERS,
       body: JSON.stringify({group: groupName}),
-    });
-    if (!res.ok) throw new Error(await refusalDetail(res, 'Delete group failed'));
+    }, 'Delete group failed');
     switchSidebarFilter(currentFilter);
   } catch (err) {
     console.error('Delete group failed:', err);

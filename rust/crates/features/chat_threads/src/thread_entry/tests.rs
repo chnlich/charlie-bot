@@ -3454,7 +3454,25 @@ fn fake_origin(channel: &str, thread: &str) -> Value {
   json!({"channel_id": channel, "thread_ts": thread})
 }
 
-/// A stored thread message of the fake platform, for `arrival::store_messages`.
+/// Land `messages` of the thread `c1-t1` in the session that listens to it, in order.
+async fn store_messages(
+  adapter: &Arc<dyn ThreadAdapter>,
+  home: &Home,
+  session_id: &str,
+  messages: &[ThreadMessage],
+) {
+  let origin = fake_origin("c1", "t1");
+  let target = arrival::thread_target(&home.features, &FAKECHAT, &origin, session_id)
+    .expect("the listener file reads")
+    .expect("the session listens to the thread");
+  for message in messages {
+    arrival::land(adapter, &home.features, &target, &origin, message, false)
+      .await
+      .expect("the arrival stores");
+  }
+}
+
+/// A stored thread message of the fake platform, for `store_messages`.
 fn fake_message(id: &str, text: &str) -> ThreadMessage {
   ThreadMessage {
     author_name: None,
@@ -3523,9 +3541,7 @@ async fn an_arrival_stores_the_bot_marker_of_a_bot_post_and_no_marker_for_a_pers
     ..fake_message("201", "alert")
   };
   let messages = [bot, fake_message("202", "person")];
-  arrival::store_messages(&adapter, &home.features, "s1", &fake_origin("c1", "t1"), &messages)
-    .await
-    .expect("the arrivals store");
+  store_messages(&adapter, &home, "s1", &messages).await;
 
   let stored = |id: &str| {
     home
@@ -3546,9 +3562,7 @@ async fn attach_refuses_a_held_place_then_moves_its_waiting_messages() {
   home.plain_session("s2").await;
   let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[]);
   let messages = [fake_message("101", "one"), fake_message("102", "two")];
-  arrival::store_messages(&adapter, &home.features, "s1", &fake_origin("c1", "t1"), &messages)
-    .await
-    .expect("the arrivals store");
+  store_messages(&adapter, &home, "s1", &messages).await;
   assert_eq!(home.arrivals("s1", "c1-t1"), 2);
 
   let refused =
@@ -3579,9 +3593,7 @@ async fn a_failed_sync_before_the_listener_move_keeps_the_file_and_the_retry_mov
   home.plain_session("s2").await;
   let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[]);
   let messages = [fake_message("101", "one"), fake_message("102", "two")];
-  arrival::store_messages(&adapter, &home.features, "s1", &fake_origin("c1", "t1"), &messages)
-    .await
-    .expect("the arrivals store");
+  store_messages(&adapter, &home, "s1", &messages).await;
 
   // The move's facts — the listener_moved record and the copied inputs — lose their fsyncs, so the
   // listener file must not change.
@@ -3653,9 +3665,7 @@ async fn the_listener_events_name_their_kind_place_scope_and_count_and_dirty_bot
 
   let adapter: Arc<dyn ThreadAdapter> = FakeAdapter::with_thread(&[]);
   let messages = [fake_message("101", "one"), fake_message("102", "two")];
-  arrival::store_messages(&adapter, &home.features, "s1", &fake_origin("c1", "t1"), &messages)
-    .await
-    .expect("the arrivals store");
+  store_messages(&adapter, &home, "s1", &messages).await;
   charliebot_store::sidebar_state::discard_dirty(&[
     "s1".to_string(),
     "s2".to_string(),

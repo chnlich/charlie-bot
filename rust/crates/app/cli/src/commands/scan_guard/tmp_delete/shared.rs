@@ -42,12 +42,11 @@ impl<'a> Host<'a> {
 
   /// `path` with a leading `~` replaced by the home directory.
   pub(super) fn absolute(&self, path: &str) -> String {
-    match path.strip_prefix('~') {
-      Some(rest) if rest.is_empty() || rest.starts_with('/') => {
-        normalize(&format!("{}{rest}", self.home))
-      }
-      _ => path.to_string(),
-    }
+    let expanded = paths::expanduser_under(path, Some(Path::new(&self.home)))
+      .expect("a home is supplied")
+      .to_string_lossy()
+      .into_owned();
+    if expanded == path { expanded } else { normalize(&expanded) }
   }
 
   pub(super) fn profile(&self) -> Option<&str> {

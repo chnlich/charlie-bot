@@ -48,8 +48,8 @@ use crate::reply_shared::ITEM_SHA256;
 use crate::shorthand_gloss;
 use crate::status_patch::StatusPatch;
 use crate::status_record::{
-  GOAL_FIELD, KEEP_IMPROVING, NOW_FIELD, REMAINING_FIELD, REMAINING_SHA256, UPDATED_AT_FIELD,
-  WAITING_FIELD, WebStatus, effective_waiting, shown_since,
+  GOAL_FIELD, KEEP_IMPROVING, NOW_FIELD, OPTIONAL, REMAINING_FIELD, REMAINING_SHA256,
+  UPDATED_AT_FIELD, WAITING_FIELD, WebStatus, effective_waiting, shown_since,
 };
 use crate::waiting_id;
 use crate::waiting_kind;
@@ -76,7 +76,8 @@ pub use charliebot_services::hooks::OpenWaitingRow as OpenWaitingItem;
 pub(crate) use confirmation::notify_pages;
 
 /// The status items in the order a set lists them and the status line names them.
-const ITEMS: [&str; 5] = [GOAL_FIELD, NOW_FIELD, WAITING_FIELD, REMAINING_FIELD, KEEP_IMPROVING];
+const ITEMS: [&str; 6] =
+  [GOAL_FIELD, NOW_FIELD, WAITING_FIELD, REMAINING_FIELD, KEEP_IMPROVING, OPTIONAL];
 
 /// The label of each item in the event's content.
 fn label(item: &str) -> &'static str {
@@ -85,6 +86,7 @@ fn label(item: &str) -> &'static str {
     NOW_FIELD => "Now",
     REMAINING_FIELD => "Remaining",
     KEEP_IMPROVING => "Keep improving",
+    OPTIONAL => "Optional",
     _ => "Waiting on you",
   }
 }
@@ -147,12 +149,16 @@ pub fn parse_patch(text: &str) -> Result<StatusPatch, WebReplyError> {
   let now = fields.get(NOW_FIELD).map(|value| nullable_text(value, NOW_FIELD, &mut problems));
   let waiting = fields.get(WAITING_FIELD).map(|value| waiting_items(value, &mut problems));
   let remaining = fields.get(REMAINING_FIELD).map(|value| remaining_items(value, &mut problems));
-  let keep_improving = fields.get(KEEP_IMPROVING).and_then(|value| {
-    if !value.is_boolean() {
-      problems.push(Problem { loc: KEEP_IMPROVING.to_string(), msg: "expected a boolean" });
-    }
-    value.as_bool()
-  });
+  let mut mark = |name: &str| {
+    fields.get(name).and_then(|value| {
+      if !value.is_boolean() {
+        problems.push(Problem { loc: name.to_string(), msg: "expected a boolean" });
+      }
+      value.as_bool()
+    })
+  };
+  let keep_improving = mark(KEEP_IMPROVING);
+  let optional = mark(OPTIONAL);
   let extra_keys = fields.keys().filter(|key| !ITEMS.contains(&key.as_str()));
   for key in extra_keys {
     problems.push(Problem { loc: key.clone(), msg: EXTRA_FORBIDDEN });
@@ -167,11 +173,11 @@ pub fn parse_patch(text: &str) -> Result<StatusPatch, WebReplyError> {
       format!("Status file is invalid: {}", summary.join("; ")),
     ));
   }
-  let patch = StatusPatch { goal, now, waiting, remaining, keep_improving };
+  let patch = StatusPatch { goal, now, waiting, remaining, keep_improving, optional };
   if patch.named().is_empty() {
     return Err(WebReplyError::refused(
       StatusCode::UNPROCESSABLE_ENTITY,
-      "Status file names no item: give goal, now, waiting, remaining or keep_improving",
+      "Status file names no item: give goal, now, waiting, remaining, keep_improving or optional",
     ));
   }
   if let Some(items) = &patch.waiting {
@@ -816,6 +822,7 @@ async fn prepare_status(
   require_waiting_context(patch.waiting.as_deref().unwrap_or_default())?;
   let base = stored.clone().unwrap_or(WebStatus {
     keep_improving: false,
+    optional: false,
     goal: None,
     now: None,
     waiting: Vec::new(),
@@ -918,9 +925,13 @@ async fn prepare_status(
   };
   let mut status = base;
   let changed = patch.named();
-  let StatusPatch { goal, now: now_item, waiting: _, remaining, keep_improving } = patch.clone();
+  let StatusPatch { goal, now: now_item, waiting: _, remaining, keep_improving, optional } =
+    patch.clone();
   if let Some(mark) = keep_improving {
     status.keep_improving = mark;
+  }
+  if let Some(mark) = optional {
+    status.optional = mark;
   }
   let goal_in_patch = goal.is_some();
   let goal_changed =
@@ -1041,6 +1052,7 @@ pub async fn confirm_status(
   let meta = reply::require_manager_session(features, session_id).await?;
   let status = stored_status(&meta)?.unwrap_or(WebStatus {
     keep_improving: false,
+    optional: false,
     goal: None,
     now: None,
     waiting: Vec::new(),

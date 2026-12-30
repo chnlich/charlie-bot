@@ -53,7 +53,7 @@ use crate::route_paths::{
 use crate::status::archived;
 use crate::status_holds;
 use crate::status_record::{
-  GOAL_FIELD, KEEP_IMPROVING, NOW_FIELD, REMAINING_FIELD, UPDATED_AT_FIELD, WAITING_FIELD,
+  GOAL_FIELD, KEEP_IMPROVING, NOW_FIELD, OPTIONAL, REMAINING_FIELD, UPDATED_AT_FIELD, WAITING_FIELD,
 };
 use crate::status_set_readback::verify_status_readback;
 use crate::taste_delivery;
@@ -122,7 +122,8 @@ struct SessionArgs {
 #[derive(Args)]
 struct StatusSetArgs {
   /// JSON object with any of these keys: goal and now (text); waiting (a list of objects with text, context, link and
-  /// kind); remaining (a list of text); keep_improving (boolean, covers descendant managers too).
+  /// kind); remaining (a list of text); keep_improving (boolean, covers descendant managers too); optional (boolean,
+  /// the scheduled work of this session and those below it follows the Claude subscription quota).
   /// An omitted key keeps its stored value. goal is one line of at most 200
   /// characters with no Markdown heading. kind is one of takeoff, user_action,
   /// review (the review of a product that affects other people or cannot be undone) or read (a page or document the
@@ -674,8 +675,10 @@ pub(crate) fn render_status(result: &Value) -> Result<String, CliExit> {
     lines.push("No status yet".to_string());
   } else {
     lines.push(format!("Goal: {}", or_not_set(field(status, GOAL_FIELD)?)));
-    if status[KEEP_IMPROVING] == true {
-      lines.push(format!("{KEEP_IMPROVING}: true"));
+    for mark in [KEEP_IMPROVING, OPTIONAL] {
+      if status[mark] == true {
+        lines.push(format!("{mark}: true"));
+      }
     }
     lines.extend(remaining_lines(field(status, REMAINING_FIELD)?)?);
     lines.push(format!(

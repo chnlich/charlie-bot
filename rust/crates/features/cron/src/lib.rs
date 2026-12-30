@@ -31,6 +31,9 @@ mod late_scheduler;
 mod loader;
 pub mod must_schedule;
 mod occurrence;
+mod pacing;
+#[cfg(test)]
+mod pacing_tests;
 #[cfg(test)]
 mod prompt_release_tests;
 mod remote_tree_sweep;

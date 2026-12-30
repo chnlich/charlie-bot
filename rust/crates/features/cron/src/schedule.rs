@@ -104,6 +104,29 @@ impl CronExpression {
     self.next_after_with_work(base).0
   }
 
+  /// The latest fire at or before `at`, or `None` when the search horizon holds none. The search widens its window
+  /// until a fire falls inside, then walks to the last one.
+  pub(crate) fn last_at_or_before<Tz: TimeZone + Clone>(
+    &self,
+    at: DateTime<Tz>,
+  ) -> anyhow::Result<Option<DateTime<Tz>>> {
+    let mut span = Duration::hours(1);
+    while span <= Duration::days(NEXT_FIRE_HORIZON_DAYS) {
+      let mut fire = self.next_after(at.clone() - span)?;
+      if fire <= at {
+        loop {
+          let next = self.next_after(fire.clone())?;
+          if next > at {
+            return Ok(Some(fire));
+          }
+          fire = next;
+        }
+      }
+      span = span * 2;
+    }
+    Ok(None)
+  }
+
   /// The next fire and the work its search did, reported on the error path too.
   fn next_after_with_work<Tz: TimeZone + Clone>(
     &self,

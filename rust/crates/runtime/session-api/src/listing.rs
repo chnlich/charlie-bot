@@ -26,7 +26,7 @@ use charliebot_store::metadata::{
 };
 use charliebot_store::request_probe::{self, Lap, timed};
 use charliebot_store::sidebar_state::{
-  HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, KEEP_IMPROVING,
+  HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, KEEP_IMPROVING, OPTIONAL,
 };
 use charliebot_store::{SharedSubtreeRoots, Store, StoreResult};
 use page_rows::{
@@ -820,10 +820,10 @@ pub const SEARCH_FIELDS: [&str; 29] = [
 ];
 
 /// The fields only some rows carry. A search answer has their columns when one of its rows does.
-const SPARSE_SEARCH_FIELDS: [&str; 2] = [TASK_STATE, KEEP_IMPROVING];
+const SPARSE_SEARCH_FIELDS: [&str; 3] = [TASK_STATE, KEEP_IMPROVING, OPTIONAL];
 
 /// The search answer's rows in the sidebar's column form, with [`SEARCH_FIELDS`] as its columns, plus a `task_state`
-/// and a `keep_improving` column when a row carries that field.
+/// and a `keep_improving` and an `optional` column when a row carries that field.
 ///
 /// Each row takes the listing's row pipeline, so a search row carries the fields the same session's listing row does.
 /// The sidebar decodes the text with the expander its listing uses. The flags and the status are written as

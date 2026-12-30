@@ -767,6 +767,16 @@ async fn delegate_bound_round(
   if let Some(reason) = binding.host_hold {
     return Err(DelegateError::Refused(StatusCode::CONFLICT, reason));
   }
+  if let Some(reason) = crate::optional_gate::bound_round_refusal(
+    features,
+    &request.session_id,
+    bound_task,
+    caller_identity,
+  )
+  .map_err(internal)?
+  {
+    return Err(DelegateError::Refused(StatusCode::CONFLICT, reason));
+  }
   // A round in flight is refused before a member of the pool is selected; the same check runs again under the lock.
   if let Some(worker) =
     (readers.round_in_flight)(features, bound_task, &request.session_id).map_err(internal)?

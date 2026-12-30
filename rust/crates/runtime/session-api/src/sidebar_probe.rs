@@ -13,7 +13,7 @@ use charliebot_store::layout;
 use charliebot_store::metadata::{HAS_PENDING_TRIGGER, NEXT_TRIGGER_AT, PENDING_TRIGGER_COUNT};
 use charliebot_store::request_probe::note;
 use charliebot_store::sidebar_state::{
-  HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, KEEP_IMPROVING, TASK_TREE_ACTIVITY,
+  HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, KEEP_IMPROVING, OPTIONAL, TASK_TREE_ACTIVITY,
 };
 use charliebot_store::{Store, StoreResult};
 use nix::time::{ClockId, clock_gettime};
@@ -153,12 +153,14 @@ fn probe_steps(
   let mut pending_plan_approval = false;
   let mut waiting_items = false;
   let mut keep_improving = false;
+  let mut optional = false;
   for contribution in registry.sidebar_contributions() {
     for (name, value) in contribution.row_flags(store, session_id) {
       match name {
         HAS_PENDING_PLAN_APPROVAL => pending_plan_approval |= value,
         HAS_WAITING_ITEMS => waiting_items |= value,
         KEEP_IMPROVING => keep_improving |= value,
+        OPTIONAL => optional |= value,
         // A contribution may name a flag that this row does not show, so other names are skipped.
         _ => {}
       }
@@ -179,6 +181,7 @@ fn probe_steps(
   snapshot.insert(HAS_PENDING_PLAN_APPROVAL.to_string(), Value::Bool(pending_plan_approval));
   snapshot.insert(HAS_WAITING_ITEMS.to_string(), Value::Bool(waiting_items));
   snapshot.insert(KEEP_IMPROVING.to_string(), Value::Bool(keep_improving));
+  snapshot.insert(OPTIONAL.to_string(), Value::Bool(optional));
   snapshot.insert(
     TASK_TREE_ACTIVITY.to_string(),
     json!([activity.has_running_tasks, activity.work_state]),

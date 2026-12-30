@@ -8,7 +8,7 @@
 use charliebot_core::event_types;
 use charliebot_services::hooks::StatusHolds;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
-pub(crate) use charliebot_store::sidebar_state::KEEP_IMPROVING;
+pub(crate) use charliebot_store::sidebar_state::{KEEP_IMPROVING, OPTIONAL};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -32,13 +32,15 @@ pub(crate) const UPDATED_AT_FIELD: &str = "updated_at";
 /// The key of the time the stored items were last confirmed: by a confirm, or by a set that stored the record.
 pub(crate) const CONFIRMED_AT_FIELD: &str = "confirmed_at";
 
-/// The session status holds the improvement mark, the items, the time the last set stored them, and the time they
+/// The session status holds the improvement and optional marks, the items, the time the last set stored them, and the time they
 /// were last confirmed. Each field serializes under the key constant of its name, so a field keeps the name of its
 /// constant.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct WebStatus {
   #[serde(default)]
   pub(crate) keep_improving: bool,
+  #[serde(default)]
+  pub(crate) optional: bool,
   pub(crate) goal: Option<String>,
   pub(crate) now: Option<String>,
   pub(crate) waiting: Vec<WaitingItem>,
@@ -131,6 +133,7 @@ fn normalize_web_status(value: &mut Value) -> bool {
   status.retain(|name, _| {
     [
       KEEP_IMPROVING,
+      OPTIONAL,
       GOAL_FIELD,
       NOW_FIELD,
       REMAINING_FIELD,
@@ -149,8 +152,10 @@ fn normalize_web_status(value: &mut Value) -> bool {
     }
     status.entry(name.to_string()).or_insert(Value::Null);
   }
-  if !status.entry(KEEP_IMPROVING).or_insert(json!(false)).is_boolean() {
-    return false;
+  for mark in [KEEP_IMPROVING, OPTIONAL] {
+    if !status.entry(mark).or_insert(json!(false)).is_boolean() {
+      return false;
+    }
   }
   let remaining = status.entry(REMAINING_FIELD.to_string()).or_insert_with(|| json!([]));
   let Some(milestones) = remaining.as_array() else { return false };

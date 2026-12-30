@@ -10,8 +10,8 @@ use serde_json::{Map, Value, json};
 use crate::login_wait;
 use crate::route_paths::STATUS_PATH;
 use crate::status_record::{
-  CONFIRMED_AT_FIELD, GOAL_FIELD, KEEP_IMPROVING, NOW_FIELD, REMAINING_FIELD, UPDATED_AT_FIELD,
-  WAITING_FIELD,
+  CONFIRMED_AT_FIELD, GOAL_FIELD, KEEP_IMPROVING, NOW_FIELD, OPTIONAL, REMAINING_FIELD,
+  UPDATED_AT_FIELD, WAITING_FIELD,
 };
 
 /// The stored-table projection of a status payload: the fields the store keeps, each waiting item reduced to the
@@ -24,6 +24,7 @@ fn stored_projection(status: &Value) -> Value {
   for name in [
     GOAL_FIELD,
     KEEP_IMPROVING,
+    OPTIONAL,
     NOW_FIELD,
     REMAINING_FIELD,
     WAITING_FIELD,

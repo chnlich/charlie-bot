@@ -16,12 +16,13 @@ use charliebot_core::env_switch;
 use charliebot_core::event_types::{self, TURN_HOOKS, WEB_STATUS};
 use charliebot_services::FeatureContext;
 use charliebot_services::held_run_hooks::HeldRunReason;
+use charliebot_services::optional_pacing::line_marked;
 use charliebot_services::turn::{CheckResult, TurnInput};
 use charliebot_session_api::tree::tree_page;
 use charliebot_store::TaskTreeSnapshot;
-use charliebot_store::metadata::{SessionMetadata, UtcDateTime, read_session_metadata};
+use charliebot_store::listener_files;
+use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
 use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus};
-use charliebot_store::{layout, listener_files};
 use charliebot_triggers::triggers::{
   MAX_TRIGGER_DELAY_SECONDS, MAX_WATCH_WAIT_SECONDS, list_session_triggers,
   list_session_triggers_sync,
@@ -187,24 +188,9 @@ pub fn covered(session_dir: impl Fn(&str) -> PathBuf, session: &str) -> anyhow::
 fn check_line(
   session_dir: impl Fn(&str) -> PathBuf,
   session: &str,
-  mut visit: impl FnMut(SessionMetadata),
+  visit: impl FnMut(SessionMetadata),
 ) -> anyhow::Result<bool> {
-  let mut seen = HashSet::new();
-  let mut next = Some(session.to_owned());
-  while let Some(id) = next {
-    anyhow::ensure!(seen.insert(id.clone()), "cycle in task ancestry at {id}");
-    let Some(meta) = read_session_metadata(&layout::metadata_path(&session_dir(&id)))
-      .map_err(|error| anyhow::anyhow!("read metadata of {id}: {error}"))?
-    else {
-      break;
-    };
-    if meta.extra.get(WEB_STATUS).is_some_and(|s| s[crate::status_record::KEEP_IMPROVING] == true) {
-      return Ok(true);
-    }
-    next = meta.task_parent_id.clone();
-    visit(meta);
-  }
-  Ok(false)
+  line_marked(session_dir, session, crate::status_record::KEEP_IMPROVING, visit)
 }
 
 /// Whether the idle check wakes `session`: the mark covers it, its task is open, no run is in

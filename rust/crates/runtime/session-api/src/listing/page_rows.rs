@@ -19,14 +19,14 @@ use charliebot_store::metadata::{
 };
 use charliebot_store::request_probe::{self, Lap, timed};
 use charliebot_store::sidebar_state::{
-  HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, KEEP_IMPROVING, LISTENER_FIELD,
+  HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, LISTENER_FIELD,
 };
 use charliebot_store::{Store, StoreResult};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::page_phases::PagePhases;
-use crate::sidebar::{DerivedSidebarMap, insert_keep_improving};
+use crate::sidebar::{DerivedSidebarMap, insert_marks};
 
 /// The fields one sidebar row renders: which derived facts it carries and whether it names the run's backend.
 #[derive(Clone, Copy)]
@@ -1045,7 +1045,8 @@ pub(super) fn apply_sidebar_fields(
 }
 
 /// The row's status flags. `has_waiting_items` is a boolean on every row: whether the session stores a Waiting on you
-/// item that no click answered, false for a row whose overlay has no entry. `keep_improving` is on a marked row alone.
+/// item that no click answered, false for a row whose overlay has no entry. `keep_improving` and `optional` are on a
+/// marked row alone.
 fn insert_status_flags(object: &mut Map<String, Value>, row: &RowInputs) {
   let waiting = row
     .derived
@@ -1054,6 +1055,7 @@ fn insert_status_flags(object: &mut Map<String, Value>, row: &RowInputs) {
     .cloned()
     .unwrap_or(Value::Bool(false));
   object.insert(HAS_WAITING_ITEMS.to_string(), waiting);
-  let marked = row.derived.as_ref().and_then(|entry| entry.get(KEEP_IMPROVING));
-  insert_keep_improving(object, marked == Some(&Value::Bool(true)));
+  insert_marks(object, |mark| {
+    row.derived.as_ref().and_then(|entry| entry.get(mark)) == Some(&Value::Bool(true))
+  });
 }

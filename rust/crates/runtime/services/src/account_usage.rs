@@ -35,8 +35,8 @@ pub struct ProviderAccount {
 /// reading's scope and a bucket's scope must spell this value alike, or the login's quota splits.
 pub const ALL_MODELS: &str = "*";
 
-/// The scope that a window's model label names: the label in lower case (`Opus` is `opus`), or [`ALL_MODELS`] when the
-/// window states none.
+/// The scope that a window's model label names: the label in lower case (`Opus` is `opus`), or
+/// [`ALL_MODELS`] when the window states none.
 pub fn label_scope(label: Option<&Value>) -> String {
   label
     .and_then(Value::as_str)

@@ -77,7 +77,7 @@ enum SlackCommand {
   /// Download a Slack-hosted file, such as a message's `url_private`, to a local path
   Download(DownloadCommand),
   /// Register a message in the operator's name; `[AI auto reply]` names the message it answers with `--answers`, or
-  /// the operator's request with `--asked-by`, and waits for the click if its cold read held it
+  /// the operator's request with `--asked-by`, and waits for the click, without the prefix, if a check held it
   Draft(DraftCommand),
   /// The auto-reply's read-only verbs, such as `backfill`, which records its decisions for past messages
   AutoReply(AutoReplyCommand),
@@ -210,6 +210,7 @@ fn draft(args: &DraftArgs, host: &LazyHost) -> Result<(), CliExit> {
       answers: answers.as_deref(),
       asked_by: args.asked_by,
       decision: None,
+      shows_sender: true,
     },
     |host| draft_recipients::recipients(host, &people),
   )

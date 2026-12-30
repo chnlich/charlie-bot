@@ -183,6 +183,11 @@ pub trait DraftPlatform: Send + Sync {
     body: &'a str,
   ) -> BoxFuture<'a, Result<DraftSent, DraftSendFailure>>;
 
+  /// The text that a held `body` waits with for the operator's click, or `None` when it waits as it is.
+  fn held_body<'a>(&self, _body: &'a str) -> Option<&'a str> {
+    None
+  }
+
   /// The check an agent's send of a body with the auto-reply prefix passes before the send. `answers` is the message the
   /// caller says the body answers; `None` when the caller names none. An `Err` refuses the send and names what is
   /// missing. A platform that the check does not apply to keeps this default and sends as today.

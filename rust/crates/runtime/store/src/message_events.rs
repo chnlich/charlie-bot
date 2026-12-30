@@ -221,6 +221,7 @@ fn interval_scan<'a, E: EventFields + 'a>(
       ChatEventType::DraftRegistered => {}
       ChatEventType::DraftSent => {}
       ChatEventType::DraftWithdrawn => {}
+      ChatEventType::DraftHeld => {}
       ChatEventType::AutoReplySkipped => {}
       ChatEventType::AutoReplySeen | ChatEventType::AutoReplyHeld => {}
       ChatEventType::DiscordAck => {}

@@ -11,6 +11,7 @@ use std::time::Duration;
 use charliebot_compat::http_client::{self, Settings};
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::credentials::Credentials;
+use charliebot_core::event_types::{AI_AUTO_REPLY_PREFIX, without_ai_auto_reply_prefix};
 use charliebot_core::hot_reload::HotReload;
 use charliebot_services::draft::{
   AnswerVerdict, DraftContext, DraftDisplay, DraftPlatform, DraftPlatformFactory, DraftSendFailure,
@@ -223,6 +224,11 @@ impl DraftPlatform for SlackDraftPlatform {
     body: &'a str,
   ) -> BoxFuture<'a, Result<DraftSent, DraftSendFailure>> {
     Box::pin(async move { self.sender.send(target, body).await })
+  }
+
+  /// Slack shows the app that sent a message, so a clicked one carries no prefix.
+  fn held_body<'a>(&self, body: &'a str) -> Option<&'a str> {
+    body.starts_with(AI_AUTO_REPLY_PREFIX).then(|| without_ai_auto_reply_prefix(body))
   }
 
   /// The operator's posts since the answered message, read with the user token. The answered message is named by its

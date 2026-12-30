@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // The draft messages of the chat. The registered draft is its card (the shared
-// module draft-card.js, drawn dark), and a later send, failure, withdrawal or
-// replacement makes that card read its state again.
+// module draft-card.js, drawn dark), and a later send, failure, hold, withdrawal
+// or replacement makes that card read its state again.
 // ---------------------------------------------------------------------------
 (function() {
   const Chat = globalThis.Chat;
@@ -14,6 +14,7 @@
     SENT: 'draft_sent',
     FAILED: 'draft_failed',
     WITHDRAWN: 'draft_withdrawn',
+    HELD: 'draft_held',
   };
 
   function draftCardHtml(msg, sessionId) {
@@ -39,6 +40,11 @@
     return '<div class="draft-outcome w-full bg-slate-700/40 border border-slate-600/30 rounded-lg px-4 py-2 text-xs text-slate-300"'
       + ' data-draft-changed="' + escapeHtmlAttr(msg.draft_id) + '">'
       + 'Draft withdrawn</div>';
+  }
+
+  // Draws nothing: the card shows the new text itself, and this node only makes it read again.
+  function draftHeldLineHtml(msg) {
+    return '<div class="hidden" data-draft-changed="' + escapeHtmlAttr(msg.draft_id) + '"></div>';
   }
 
   function queryAll(root, selector) {
@@ -72,6 +78,7 @@
   Chat.replaceMessageRoleRenderer(DRAFT_ROLE.SENT, draftSentLineHtml);
   Chat.replaceMessageRoleRenderer(DRAFT_ROLE.FAILED, draftFailedLineHtml);
   Chat.replaceMessageRoleRenderer(DRAFT_ROLE.WITHDRAWN, draftWithdrawnLineHtml);
+  Chat.replaceMessageRoleRenderer(DRAFT_ROLE.HELD, draftHeldLineHtml);
   Chat.registerMessagePostProcessor(applyDrafts);
 
   // Every draft message the loader stood in for before this file landed. The
@@ -115,6 +122,9 @@
         return;
       case DRAFT_ROLE.FAILED:
         node.outerHTML = draftFailedLineHtml(entry.msg);
+        return;
+      case DRAFT_ROLE.HELD:
+        node.outerHTML = draftHeldLineHtml(entry.msg);
         return;
       case DRAFT_ROLE.WITHDRAWN:
         node.outerHTML = draftWithdrawnLineHtml(entry.msg);

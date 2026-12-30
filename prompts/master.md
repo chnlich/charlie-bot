@@ -182,8 +182,9 @@ External mutations (Feishu, Slack, Discord, GitHub, Linear, `publish.command`), 
 
 - Drafts follow skill writing-style, genre coordination-messages.
 - A Slack message, or a GitHub comment, in the user's name is registered with `charliebot slack draft` or
-  `charliebot github draft`; the user's click is the take off. Such a Slack message or GitHub comment starts with
-  `[AI reply, reviewed by <user's name>]`, except that these start with `[AI auto reply]` and the draft command sends
+  `charliebot github draft`; the user's click is the take off. Such a GitHub comment starts with
+  `[AI reply, reviewed by <user's name>]` and such a Slack message carries no prefix (Slack shows the app that sent it),
+  except that these start with `[AI auto reply]` and the draft command sends
   them without a click:
   - a Slack message that the user asked for in the chat of this session, by its content or by the draft shown to them.
     This covers a new channel message and a direct message. Name the user's message with `--asked-by <event>`, the

@@ -4,7 +4,8 @@
 //! answers whether a submission still reads (the web reply's `draft_rounds`). A held body prints its findings and
 //! registers nothing: the command exits 3, the code a held reply exits with. The third submission registers the body
 //! without a read; an `[AI auto reply]` body then waits for the operator's click, because nothing read the text that
-//! was held.
+//! was held. Where the platform shows the app that sent a message (Slack), a body that waits for the click registers
+//! without the prefix.
 //!
 //! A message draft that names the operator's request (`asked_by`) is first checked by the server, which refuses an event that
 //! is not the operator's own message. The read then judges whether those words ask for this message. The draft stores
@@ -25,7 +26,7 @@ use charliebot_cli_common::exit::{CliExit, HELD_EXIT_CODE};
 use charliebot_cli_common::fields::SESSION_ID;
 use charliebot_cli_common::{client, resolve};
 use charliebot_core::config::CallClass;
-use charliebot_core::event_types::AI_AUTO_REPLY_PREFIX;
+use charliebot_core::event_types::{AI_AUTO_REPLY_PREFIX, without_ai_auto_reply_prefix};
 use serde_json::{Value, json};
 
 use crate::cold_read;
@@ -65,6 +66,8 @@ pub struct DraftRefs<'a> {
   pub asked_by: Option<u64>,
   /// Why a decision waits when no operator message is named.
   pub decision: Option<&'a str>,
+  /// The platform shows the app that sent a message, so a body that waits for the click drops the auto-reply prefix.
+  pub shows_sender: bool,
 }
 
 /// Registers a draft card after its cold read. `platform` names the draft platform, and `target` and `body` are the
@@ -80,7 +83,7 @@ pub fn register_draft(
   refs: DraftRefs<'_>,
   recipients: impl FnOnce(&CliHost) -> anyhow::Result<Vec<Recipient>>,
 ) -> Result<(), CliExit> {
-  let DraftRefs { replaces, answers, asked_by, decision } = refs;
+  let DraftRefs { replaces, answers, asked_by, decision, shows_sender } = refs;
   if decision.is_some() && asked_by.is_some() {
     // Only the server may decide that a reading authorizes the post.
     return draft_register::register(
@@ -151,7 +154,17 @@ pub fn register_draft(
     Some(reason) => (None, AfterRegister::Hold { reason }),
     None => (asked_by, AfterRegister::Send { answers }),
   };
+  let body = registered_body(body, shows_sender, next);
   draft_register::register(platform, target, body, replaces, asked_by, next)
+}
+
+/// The body that registers: a held one drops the auto-reply prefix where the platform shows the sending app.
+fn registered_body(body: String, shows_sender: bool, next: AfterRegister<'_>) -> String {
+  if shows_sender && matches!(next, AfterRegister::Hold { .. }) {
+    without_ai_auto_reply_prefix(&body).to_string()
+  } else {
+    body
+  }
 }
 
 /// Reads a decision on the server, including an approval without a comment.
@@ -331,6 +344,22 @@ mod tests {
         .unwrap();
 
     assert_eq!(registered, None);
+  }
+
+  #[test]
+  fn only_a_held_body_on_a_platform_that_shows_the_sender_loses_the_auto_reply_prefix() {
+    let body = "[AI auto reply] The build is green.";
+    let held = AfterRegister::Hold { reason: UNREAD_HOLD_REASON };
+
+    assert_eq!(registered_body(body.to_string(), true, held), "The build is green.");
+    let repeated = format!("{AI_AUTO_REPLY_PREFIX}\n{body}");
+    assert_eq!(registered_body(repeated.clone(), true, held), "The build is green.");
+    assert_eq!(registered_body(repeated.clone(), false, held), repeated);
+    assert_eq!(registered_body(body.to_string(), false, held), body);
+    assert_eq!(
+      registered_body(body.to_string(), true, AfterRegister::Send { answers: None }),
+      body
+    );
   }
 
   #[test]

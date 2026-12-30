@@ -298,6 +298,15 @@ test('/chat: the withdrawal line makes the card read its state again', async () 
   }, {route: '/chat'});
 });
 
+test('/chat: a hold line makes the card read its new text', async () => {
+  await withPage(async (page, served) => {
+    served.drafts.d1 = {state: 'sendable', parts: [{kind: 'text', text: 'The held text.'}]};
+    await page.evaluate("window.show({role: 'draft_held', draft_id: 'd1'})");
+    await until(async () => await inCard(page, "root.querySelector('.m').textContent") === 'The held text.',
+        'the new text');
+  }, {route: '/chat'});
+});
+
 const POST = "fetch('/api/sessions/s/drafts/d1/send',{method:'POST',headers:{'Content-Type':'application/json'}})";
 const ATTACKS = `${LINK}
 <script>${POST}</script>

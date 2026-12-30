@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use charliebot_agents::backend_pool::build_pool;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
+use charliebot_core::event_types::{AI_AUTO_REPLY_PREFIX, without_ai_auto_reply_prefix};
 use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, LaunchArgs, ResumeStyle,
   ReviewImageReads,
@@ -159,6 +160,10 @@ impl DraftPlatform for SyntheticPlatform {
 
   fn target_label(&self, target: &Value) -> String {
     format!("Channel {}", target.get("channel").and_then(Value::as_str).unwrap_or_default())
+  }
+
+  fn held_body<'a>(&self, body: &'a str) -> Option<&'a str> {
+    body.starts_with(AI_AUTO_REPLY_PREFIX).then(|| without_ai_auto_reply_prefix(body))
   }
 
   fn check_answer<'a>(

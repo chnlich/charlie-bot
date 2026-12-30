@@ -26,9 +26,8 @@ const planPanel = (() => {
   let _fetchGeneration = 0;
   let _loadPromise = null;
   let _loadPromiseSessionId = null;
-  // The session whose panel markup render() last painted. A committed load can come before the
-  // Plans tab is ever shown (a plan event or a card's first use loads the panel). The first show
-  // then finds a committed registry and a panel that still carries the template's default markup.
+  // The session whose panel markup render() last painted, null once a later commit outdates the markup.
+  // A load can commit while the Plans tab is hidden; the next show then paints from that commit.
   let _renderedSessionId = null;
 
   // -- Pure helpers (exported for testing) --------------------------------
@@ -391,7 +390,16 @@ const planPanel = (() => {
     _loadedSessionId = sid;
     // The committed registry is current: only a later network loss or failed read may stale it again.
     _stale = false;
+    _renderedSessionId = null;
     return true;
+  }
+
+  // For a commit whose reader draws nothing itself: a shown panel is painted now, a hidden one on its next show.
+  function _paintIfShown() {
+    var panel = _getEl('tab-plans');
+    if (!panel || panel.classList.contains('hidden')) return;
+    _ensureSelection();
+    render();
   }
 
   // Second writer of the cached registry, complementing _commitRegistry: this
@@ -470,18 +478,22 @@ const planPanel = (() => {
     }
     var generation = ++_fetchGeneration;
     _loadPromise = (async () => {
+      // This load can supersede a tab show's read, which then paints nothing, so a commit here paints.
+      var committed = false;
       try {
         var data = await _fetchRegistry(sid);
-        _commitRegistry(sid, data, generation);
+        committed = _commitRegistry(sid, data, generation);
       } catch (e) {
         console.error('plan-panel ensureLoaded failed:', e);
         // The empty commit keeps the previous session's rows off the panel;
         // the stale mark gives the next tab open a retry.
-        if (_commitRegistry(sid, {plans: []}, generation)) {
+        committed = _commitRegistry(sid, {plans: []}, generation);
+        if (committed) {
           _stale = true;
           if (e.name !== 'AbortError') _loadError = e.message;
         }
       }
+      if (committed) _paintIfShown();
     })();
     return _loadPromise;
   }
@@ -527,9 +539,28 @@ const planPanel = (() => {
     }
   }
 
+  // The Refresh button's check of the viewer. _loadedViewerKey records the address assigned, not a load that
+  // arrived, so a frame that lacks the page (the load was cut off, or answered with an error) is loaded again. A page
+  // that did arrive stays: a reload would drop the reader's scroll position and unsent comments.
+  function _retryViewerLoad() {
+    var iframe = _getEl('plan-viewer');
+    if (_loadedViewerKey === null || !iframe || !iframe.parentNode) return;
+    var doc = iframe.contentDocument;   // null on the browser's own error page
+    if (doc) {
+      var wanted = new URL(iframe.src, document.baseURI);
+      if (doc.location.pathname === wanted.pathname && doc.location.search === wanted.search) {
+        var navigation = doc.defaultView.performance.getEntriesByType('navigation')[0];
+        if (!navigation || navigation.responseStatus < 400) return;
+      }
+    }
+    // Re-inserting a frame loads its src afresh. Assigning the same address would only move to its fragment.
+    iframe.parentNode.insertBefore(iframe, iframe.nextSibling);
+  }
+
   async function refresh() {
     var sid = _currentSessionId();
     if (!sid) return;
+    _retryViewerLoad();
     if (!await _refetchRegistry(sid, 'plan-panel refresh failed:')) return;
     _ensureSelection();
     render();

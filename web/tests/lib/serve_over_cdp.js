@@ -5,7 +5,8 @@
 
 // Routes each request of the page under `origin` to `handler`, an http server's request listener. The handler sees the
 // method and the path with its query, and answers with writeHead and end; it may answer later or never. A request body
-// is not passed on. Tabs the page opens are not routed.
+// is not passed on. destroy() in place of end fails the request, as a cut connection does. Tabs the page opens are not
+// routed.
 async function serveOverCdp(chrome, page, origin, handler) {
   chrome.cdp.onMessage(({sessionId, method, params}) => {
     if (sessionId !== page.sessionId || method !== 'Fetch.requestPaused') return;
@@ -15,6 +16,9 @@ async function serveOverCdp(chrome, page, origin, handler) {
       writeHead(code, given = {}) {
         status = code;
         headers = given;
+      },
+      destroy() {
+        page.send('Fetch.failRequest', {requestId: params.requestId, errorReason: 'ConnectionReset'});
       },
       end(body = '') {
         page.send('Fetch.fulfillRequest', {

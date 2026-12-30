@@ -239,10 +239,13 @@ pub fn accepts_brotli(headers: &HeaderMap) -> bool {
     .any(|name| name.trim().split(';').next().is_some_and(|name| name.trim() == "br"))
 }
 
+/// What a file's name gains in the name of its brotli sibling.
+pub const BROTLI_SUFFIX: &str = ".br";
+
 /// The path of the `.br` sibling of `path`, whether or not a file is there.
 pub fn brotli_path(path: &Path) -> PathBuf {
   let mut brotli = path.as_os_str().to_os_string();
-  brotli.push(".br");
+  brotli.push(BROTLI_SUFFIX);
   PathBuf::from(brotli)
 }
 
@@ -566,7 +569,7 @@ pub fn content_range(start: u64, end: u64, size: u64) -> String {
 }
 
 /// The `Content-Range` value of a 416 answer: no byte of the file of `size` bytes satisfies the request.
-pub fn unsatisfiable_content_range(size: u64) -> String {
+fn unsatisfiable_content_range(size: u64) -> String {
   format!("bytes */{size}")
 }
 

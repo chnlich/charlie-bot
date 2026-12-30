@@ -2250,7 +2250,7 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
     name: ".br",
     owner: "infra/compat",
-    hint: "Use `charliebot_compat::static_files::brotli_path`.",
+    hint: "Use `charliebot_compat::static_files::brotli_path` or `BROTLI_SUFFIX`.",
   },
   OwnerRow {
     name: "ref:",

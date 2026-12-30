@@ -78,7 +78,7 @@ fn a_script_on_disk_is_judged() {
   let dir = tempfile::tempdir().unwrap();
   let script = dir.path().join("copy.sh");
   std::fs::write(&script, "cp -r ~/.charliebot/sessions/ID /tmp/s\n").unwrap();
-  assert!(refused(&format!("bash {}", script.display())));
+  assert!(judged(&format!("bash {}", script.display())));
 }
 
 /// Writes `script` to a file and judges `call`, in which `S` names that file.

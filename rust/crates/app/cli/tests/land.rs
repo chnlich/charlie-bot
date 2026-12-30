@@ -427,8 +427,8 @@ impl Venue {
     let stub = TASK_BRANCH_GIT_STUB
       .replace("INJECTED", call)
       .replace("TASK_BRANCH", TASK_BRANCH)
-      .replace("FAIL_MARKER", &marker.display().to_string())
       .replace("CALLS", &self.gh_state.join("task-branch-calls").display().to_string())
+      .replace("FAIL_MARKER", &marker.display().to_string())
       .replace("REAL_GIT", &real_git().display().to_string());
     charliebot_shell_harness::write_executable(&self.stub_bin.join("git"), stub);
   }

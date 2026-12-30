@@ -146,7 +146,7 @@ test('Enter on an untouched shortened field commits the full name', async () => 
   assert.equal(fetches[0].url, '/api/sessions/s1');
   assert.deepEqual(JSON.parse(fetches[0].opts.body), {name: 'Slack #docs-review 2026-11-10 12:17'});
   assert.equal(dom.nameSpan.style.visibility, '', 'the commit left the row name hidden');
-  assert.ok(!dom.rowClasses.has('renaming'), 'the commit left the hover actions on the name line');
+  assert.ok(!dom.rowClasses.has('renaming'), 'the commit left the hover actions removed');
 });
 
 test('a refused rename leaves the row and header on their names and shows the status in the toast', async () => {
@@ -191,10 +191,10 @@ test('the row name is hidden and the row is renaming while the field is open', (
   const dom = makeDom({rowName: 'demo session'});
   const context = clickRename(dom);
   assert.equal(dom.nameSpan.style.visibility, 'hidden', 'the name text shows beside the field');
-  assert.ok(dom.rowClasses.has('renaming'), 'the hover actions keep their full-row cover over the second line');
+  assert.ok(dom.rowClasses.has('renaming'), 'the hover actions keep their boxes beside the field');
   context.handleRenameKey({key: 'Escape', preventDefault() {}});
   assert.equal(dom.nameSpan.style.visibility, '');
-  assert.ok(!dom.rowClasses.has('renaming'), 'Escape left the hover actions on the name line');
+  assert.ok(!dom.rowClasses.has('renaming'), 'Escape left the hover actions removed');
 });
 
 test('hostile names round-trip exactly through the prefill', () => {

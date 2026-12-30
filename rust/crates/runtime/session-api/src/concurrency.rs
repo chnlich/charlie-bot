@@ -38,7 +38,7 @@ use crate::slow_request::blocking_store_logged;
 use crate::{Handles, SessionRouteState};
 
 use history_answer::{HistoryAnswer, HistoryMemo, history_response};
-use run_corpus::{SessionRuns, runs_since};
+use run_corpus::{SessionRuns, read_since, runs_since};
 
 mod history_answer;
 mod run_corpus;
@@ -430,11 +430,6 @@ fn write_decimal(text: &mut [u8], length: &mut usize, value: i64) {
     digits[index] = b'-';
   }
   write_bytes(text, length, &digits[index..]);
-}
-
-/// The instant before which no run needs reading for `range` at `now`: `None` reads every record.
-fn read_since(range: &str, now: UtcDateTime) -> Option<SystemTime> {
-  lookback_seconds(range).map(|seconds| (now.into_inner() - Duration::seconds(seconds)).into())
 }
 
 /// The series of one range, read from the run records.
@@ -885,7 +880,7 @@ mod tests {
   }
 
   /// One running run record: the test process stands in for the launched run, so the liveness check passes.
-  fn write_running_run(store: &Store, session_id: &str, kind: &str) {
+  pub(super) fn write_running_run(store: &Store, session_id: &str, kind: &str) {
     let pid = std::process::id();
     let pid_start =
       proc_identity::read_pid_stat(pid).expect("the test process has a proc stat").pid_start;
@@ -1277,50 +1272,6 @@ mod tests {
     let peak = series.peak.expect("the running worker reaches a peak");
     assert_eq!((peak.running, peak.manager, peak.worker), (1, 0, 1));
     assert_eq!(series.first_record_at, None);
-  }
-
-  /// A lookback leaves a closed task's old session unread, and no range counts a closed task's
-  /// unended run.
-  #[tokio::test]
-  async fn a_lookback_skips_only_closed_sessions_written_before_it() {
-    let (_home, handles) = test_support::feature_context();
-    let features = Arc::clone(&handles.features);
-    let store = &features.store;
-    let open = test_support::create_node(store, "open-task", None, TaskProfile::Worker).await;
-    write_running_run(store, &open.id, "work");
-    let closed = test_support::create_node(store, "closed-task", None, TaskProfile::Worker).await;
-    write_running_run(store, &closed.id, "work");
-    let ended = store.run_metadata_path(&closed.id, "ended-run");
-    fs::create_dir_all(ended.parent().unwrap()).unwrap();
-    let record = json!({"id": "ended-run", "session_id": closed.id, "kind": "work",
-      "started_at": "2026-01-01T00:00:00Z", "ended_at": "2026-01-01T01:00:00Z"});
-    fs::write(&ended, record.to_string()).unwrap();
-    let guard = store.control_lock().await;
-    let close = charliebot_store::control_events::build_control_event(
-      charliebot_core::event_types::TASK_CLOSED,
-      "agent",
-      &closed.id,
-      None,
-      None,
-      [("outcome".to_string(), json!("completed"))],
-    );
-    store.append_control_fact(&guard, &closed.id, close).await.unwrap();
-    drop(guard);
-    for path in [store.chat_events_path(&closed.id), store.runs_root(&closed.id)] {
-      fs::File::open(path).unwrap().set_modified(UNIX_EPOCH).unwrap();
-    }
-
-    let mut corpus = None;
-    let day_ago = SystemTime::now() - std::time::Duration::from_secs(24 * 60 * 60);
-    let recent = run_corpus::refresh(&mut corpus, store, Some(day_ago)).unwrap();
-    assert_eq!(recent.len(), 1, "the old closed session is not read");
-    let all = run_corpus::refresh(&mut corpus, store, None).unwrap();
-    assert_eq!(all.len(), 2, "reading all of history reaches it");
-    assert_eq!(
-      all.iter().map(|runs| runs.len()).sum::<usize>(),
-      2,
-      "its unended run does not count"
-    );
   }
 
   /// A refresh reads only the sessions that are new or whose records moved.

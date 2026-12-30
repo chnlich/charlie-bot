@@ -22,7 +22,9 @@ use charliebot_core::parallel_walk;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{Store, StoreResult, path_error};
-use time::OffsetDateTime;
+use time::{Duration, OffsetDateTime};
+
+use super::lookback_seconds;
 
 /// One started run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -103,6 +105,11 @@ pub(super) struct Corpus {
 }
 
 static CORPUS: LazyLock<Mutex<Option<Corpus>>> = LazyLock::new(|| Mutex::new(None));
+
+/// The instant before which no run needs reading for `range` at `now`: `None` reads every record.
+pub(super) fn read_since(range: &str, now: UtcDateTime) -> Option<SystemTime> {
+  lookback_seconds(range).map(|seconds| (now.into_inner() - Duration::seconds(seconds)).into())
+}
 
 /// The runs that may reach into the time from `since` on (`None`: all of history), as current as
 /// the store's own writes and the sessions directory. The answer may also hold older runs.
@@ -224,4 +231,60 @@ fn session_ids(sessions_dir: &Path) -> StoreResult<Vec<String>> {
     }
   }
   Ok(ids)
+}
+
+#[cfg(test)]
+mod tests {
+  use std::time::UNIX_EPOCH;
+
+  use charliebot_store::metadata::TaskProfile;
+  use serde_json::json;
+
+  use super::*;
+  use crate::concurrency::tests::write_running_run;
+  use crate::test_support;
+
+  /// A lookback leaves a closed task's old session unread, and no range counts a closed task's
+  /// unended run.
+  #[tokio::test]
+  async fn a_lookback_skips_only_closed_sessions_written_before_it() {
+    let (_home, handles) = test_support::feature_context();
+    let features = Arc::clone(&handles.features);
+    let store = &features.store;
+    let open = test_support::create_node(store, "open-task", None, TaskProfile::Worker).await;
+    write_running_run(store, &open.id, "work");
+    let closed = test_support::create_node(store, "closed-task", None, TaskProfile::Worker).await;
+    write_running_run(store, &closed.id, "work");
+    let ended = store.run_metadata_path(&closed.id, "ended-run");
+    fs::create_dir_all(ended.parent().unwrap()).unwrap();
+    let record = json!({"id": "ended-run", "session_id": closed.id, "kind": "work",
+      "started_at": "2026-01-01T00:00:00Z", "ended_at": "2026-01-01T01:00:00Z"});
+    fs::write(&ended, record.to_string()).unwrap();
+    let guard = store.control_lock().await;
+    let close = charliebot_store::control_events::build_control_event(
+      charliebot_core::event_types::TASK_CLOSED,
+      "agent",
+      &closed.id,
+      None,
+      None,
+      [("outcome".to_string(), json!("completed"))],
+    );
+    store.append_control_fact(&guard, &closed.id, close).await.unwrap();
+    drop(guard);
+    for path in [store.chat_events_path(&closed.id), store.runs_root(&closed.id)] {
+      fs::File::open(path).unwrap().set_modified(UNIX_EPOCH).unwrap();
+    }
+
+    let mut corpus = None;
+    let day_ago = SystemTime::now() - std::time::Duration::from_secs(24 * 60 * 60);
+    let recent = refresh(&mut corpus, store, Some(day_ago)).unwrap();
+    assert_eq!(recent.len(), 1, "the old closed session is not read");
+    let all = refresh(&mut corpus, store, None).unwrap();
+    assert_eq!(all.len(), 2, "reading all of history reaches it");
+    assert_eq!(
+      all.iter().map(|runs| runs.len()).sum::<usize>(),
+      2,
+      "its unended run does not count"
+    );
+  }
 }

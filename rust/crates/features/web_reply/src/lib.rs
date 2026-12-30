@@ -76,7 +76,7 @@ mod tests {
   use charliebot_services::RuntimeHooks;
   use charliebot_store::SESSION_NOT_FOUND_DETAIL;
   use http::{Method, StatusCode};
-  use serde_json::{Map, json};
+  use serde_json::{Map, Value, json};
 
   use super::*;
   use crate::status_record::validate_session_fields;
@@ -589,8 +589,7 @@ mod tests {
         store.archive_session(&archived).await.expect("the session archives");
       }
       let expected = json!(marked);
-      let read =
-        |row: &serde_json::Value| row.get("keep_improving").cloned().unwrap_or(json!(false));
+      let read = |row: &Value| row.get("keep_improving").cloned().unwrap_or(json!(false));
 
       let poll =
         session_api_get(&home, &format!("/api/sessions/status?ids={sid}&since={token}")).await;
@@ -611,9 +610,9 @@ mod tests {
         let body = session_api_get(&home, &uri).await;
         let rows = body.get("sessions").unwrap_or(&body);
         // A row array names each row's fields; a column object holds one array for each field, or none.
-        let cells: Vec<serde_json::Value> = match rows.as_array() {
+        let cells: Vec<Value> = match rows.as_array() {
           Some(rows) => rows.iter().map(&read).collect(),
-          None => match rows.get("keep_improving").and_then(serde_json::Value::as_array) {
+          None => match rows.get("keep_improving").and_then(Value::as_array) {
             Some(column) => column.iter().map(|cell| json!(cell.as_bool() == Some(true))).collect(),
             None => vec![json!(false)],
           },

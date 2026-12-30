@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use charliebot_tasks::session_archive::{interleave, point};
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
+use tokio::sync::oneshot::{self, Receiver};
 
 use crate::channel_harness::{ChannelHome, read_points};
 use crate::platforms::slack::listener_intake::{catch_up_session, handle_message};
@@ -43,7 +43,7 @@ fn message(ts: &str, root: Option<&str>, text: &str) -> Value {
 }
 
 /// Elone `session_id` when the intake reaches `at`. The receiver answers the successor's id.
-fn elone_at(home: &Arc<Home>, at: &'static str, session_id: &str) -> oneshot::Receiver<String> {
+fn elone_at(home: &Arc<Home>, at: &'static str, session_id: &str) -> Receiver<String> {
   let (done, successor) = oneshot::channel();
   let (home, source) = (Arc::clone(home), session_id.to_string());
   interleave::hold(at, session_id, move || {

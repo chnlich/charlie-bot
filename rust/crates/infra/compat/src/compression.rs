@@ -43,8 +43,8 @@ static ENTITY_TAG_HASHES: AtomicU64 = AtomicU64::new(0);
 /// smallest body a page compresses itself.
 pub const MINIMUM_DEFLATE_BYTES: usize = 1000;
 
-/// The server-sent event media type. The gzip skip list and the server's identity responder both exclude it, so the
-/// name is spelled once here.
+/// The server-sent event media type. The gzip skip list and the server's identity responder
+/// exclude it, and Slack's MCP client asks for it, so the name is spelled once here.
 pub const TEXT_EVENT_STREAM: &str = "text/event-stream";
 
 /// `_TRANSPORT_GZIP_SKIP_MEDIA_PREFIXES`: content types already entropy-coded, matched by prefix. A content type the

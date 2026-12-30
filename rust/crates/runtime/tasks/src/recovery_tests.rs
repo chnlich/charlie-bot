@@ -979,7 +979,7 @@ async fn a_declared_stop_replay_reads_the_parent_history_only_for_an_open_worker
         &tasks.adapter,
         &child_id,
         &mut PassCounters::default(),
-        &records,
+        || Ok(records.to_vec()),
         None,
         None,
       )
@@ -1324,7 +1324,7 @@ async fn a_replay_serves_runs_that_ended_before_the_last_completed_pass() {
     &adapter,
     &session_id,
     &mut served,
-    &run_records,
+    || Ok(run_records.clone()),
     Some(pass_started),
     None,
   )
@@ -1345,9 +1345,17 @@ async fn a_replay_serves_runs_that_ended_before_the_last_completed_pass() {
 
   lines.lock().expect("the line capture is not poisoned").clear();
   let mut full = PassCounters::default();
-  replay_followups(features, &adapter, &session_id, &mut full, &run_records, None, None)
-    .await
-    .expect("the full replay completes");
+  replay_followups(
+    features,
+    &adapter,
+    &session_id,
+    &mut full,
+    || Ok(run_records.clone()),
+    None,
+    None,
+  )
+  .await
+  .expect("the full replay completes");
   assert_eq!(full.followups, served.followups, "both replays count the same follow-ups");
   assert_eq!(
     captured_run_ids(&lines, "worker_delivery_awaits_review", "tasks/completion.rs").len(),
@@ -1379,7 +1387,7 @@ async fn a_replay_serves_only_runs_whose_follow_up_has_nothing_left_to_land() {
     &adapter,
     &open_worker,
     &mut open,
-    &open_records,
+    || Ok(open_records.clone()),
     Some(open_pass),
     None,
   )
@@ -1408,7 +1416,7 @@ async fn a_replay_serves_only_runs_whose_follow_up_has_nothing_left_to_land() {
     &adapter,
     &manager,
     &mut manager_replay,
-    &manager_records,
+    || Ok(manager_records.clone()),
     Some(manager_pass),
     None,
   )
@@ -2650,7 +2658,8 @@ async fn a_replay_restores_a_finish_whose_fact_was_lost() -> anyhow::Result<()> 
   let records = features.store.list_run_records_sync(&child)?;
 
   let mut counters = PassCounters::default();
-  replay_followups(features, &adapter, &child, &mut counters, &records, None, None).await?;
+  replay_followups(features, &adapter, &child, &mut counters, || Ok(records.clone()), None, None)
+    .await?;
   assert_eq!(counters.followups, 1, "the restored finish is followed up");
   assert_eq!(
     features.store.node_state(&child)?.runs.terminal_outcome(run_id)?,
@@ -2665,7 +2674,8 @@ async fn a_replay_restores_a_finish_whose_fact_was_lost() -> anyhow::Result<()> 
   );
 
   let mut again = PassCounters::default();
-  replay_followups(features, &adapter, &child, &mut again, &records, None, None).await?;
+  replay_followups(features, &adapter, &child, &mut again, || Ok(records.clone()), None, None)
+    .await?;
   assert_eq!(child_reports_of(features, &parent, &child)?, 1, "no second delivery");
   Ok(())
 }
@@ -2709,7 +2719,16 @@ async fn a_replay_restores_a_lost_master_done() -> anyhow::Result<()> {
   let records = features.store.list_run_records_sync(&session_id)?;
 
   let mut counters = PassCounters::default();
-  replay_followups(features, &adapter, &session_id, &mut counters, &records, None, None).await?;
+  replay_followups(
+    features,
+    &adapter,
+    &session_id,
+    &mut counters,
+    || Ok(records.clone()),
+    None,
+    None,
+  )
+  .await?;
   let facts = features.store.run_turn_facts_sync(
     &session_id,
     run_id,
@@ -2721,7 +2740,8 @@ async fn a_replay_restores_a_lost_master_done() -> anyhow::Result<()> {
   assert_eq!(restored.get("still_thinking").and_then(Value::as_bool), Some(false));
 
   let mut again = PassCounters::default();
-  replay_followups(features, &adapter, &session_id, &mut again, &records, None, None).await?;
+  replay_followups(features, &adapter, &session_id, &mut again, || Ok(records.clone()), None, None)
+    .await?;
   let facts = features.store.run_turn_facts_sync(
     &session_id,
     run_id,

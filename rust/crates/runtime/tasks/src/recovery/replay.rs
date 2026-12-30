@@ -17,11 +17,11 @@ use charliebot_core::event_types;
 use charliebot_services::StartupStop;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::hooks::ReattachHold;
-use charliebot_store::StoreError;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskType, UtcDateTime};
 use charliebot_store::run_records::{
   RAW_LOG_NAME, RunKind, RunOutcome, RunOutcomeKind, RunRecord, run_not_found_in_task_text,
 };
+use charliebot_store::{StoreError, StoreResult};
 use serde_json::Value;
 use tokio::sync::oneshot::Receiver;
 
@@ -66,8 +66,11 @@ pub(super) fn served_by_completed_pass(
     && (run.kind == RunKind::ManagerTurn || !task_open)
 }
 
-/// Replay from the current run-record snapshot, shared with the preceding reconcile steps when they
-/// changed no records.
+/// Replay the session's ended runs.
+///
+/// `list_runs` lists the run records. The replay calls it after it read the outcomes and the open run
+/// ends, so each record and the list are at least as new as the outcome it judges. A run whose end is
+/// open in this process is left to that end, which writes its record, continues it or reports it.
 ///
 /// Each follow-up (`task_execution._replay_followups`) is idempotent, so a repeated pass lands
 /// nothing twice: its effects carry stable ids, and a cold-read retry registers only for the newest
@@ -83,7 +86,7 @@ pub async fn replay_followups(
   adapter: &TaskExecutionAdapter,
   session_id: &str,
   counters: &mut PassCounters,
-  run_records: &[RunRecord],
+  list_runs: impl FnOnce() -> StoreResult<Vec<RunRecord>>,
   completed_before: Option<UtcDateTime>,
   stop: Option<&StartupStop>,
 ) -> anyhow::Result<()> {
@@ -91,6 +94,10 @@ pub async fn replay_followups(
   let Some(meta) = store.load_meta(session_id).await? else {
     return Ok(());
   };
+  #[cfg(feature = "test-hooks")]
+  adapter
+    .pause_at_run_end_for_test(session_id, crate::execution::RunEndPoint::ReplayBeforeFacts)
+    .await;
   // Every run's outcome comes from this snapshot, taken where `_replay_followups` loads its event
   // list. A follow-up that lands a later run's fact does not change that run's replay.
   let Some(node_facts) = (match stop {
@@ -104,6 +111,10 @@ pub async fn replay_followups(
   // each run's outcome.
   let run_facts = store.run_facts(session_id)?;
   let completion = Arc::clone(&adapter.completion);
+  // In this order: facts, open ends, records. An end opens before it writes its terminal fact and
+  // closes after its last write.
+  let open_ends = adapter.open_run_ends(session_id);
+  let run_records = &list_runs()?;
   // The snapshot is in the listing's `(started_at, id)` order, so its last run is the session's
   // newest run.
   let newest_run_id = run_records.last().map(|run| run.id.as_str());
@@ -120,6 +131,9 @@ pub async fn replay_followups(
       continue;
     }
     let outcome = task_facts.terminal_run_outcome(&run.id)?;
+    if outcome.is_some() && open_ends.contains(&run.id) {
+      continue;
+    }
     // A terminal run whose end metadata write failed gets its ended_at and exit_code re-derived
     // from the raw log.
     if let Some(outcome) = outcome
@@ -131,6 +145,13 @@ pub async fn replay_followups(
     // run did finish, so its finish is recorded again and the follow-up below replays once.
     let outcome = match outcome {
       Some(kind) => Some(kind),
+      // The run finished after the facts were read: its own end follows it up.
+      None
+        if run.ended_at.is_some()
+          && store.node_state(session_id)?.runs.terminal_outcome(&run.id)?.is_some() =>
+      {
+        continue;
+      }
       None if run.ended_at.is_some() => restore_lost_finish(features, session_id, run).await?,
       None => None,
     };
@@ -171,10 +192,6 @@ pub async fn replay_followups(
       continue;
     };
     if meta.profile != TaskProfile::Worker && run.kind != RunKind::ManagerTurn {
-      continue;
-    }
-    // The drain's own end continues this run; a replay before that would report it to the parent.
-    if adapter.owes_reboot_continuation(session_id, run, run_records)? {
       continue;
     }
     if served_by_completed_pass(
@@ -367,6 +384,7 @@ pub async fn replay_followups(
   // reached the worktree target removal, so the session's newest run gets it here.
   if let Some(newest) = run_records.last()
     && task_facts.terminal_run_outcome(&newest.id)?.is_some()
+    && !open_ends.contains(&newest.id)
     && !store.skip_foreign_run(session_id, newest)?
   {
     adapter.remove_idle_worktree_target(session_id, newest).await;

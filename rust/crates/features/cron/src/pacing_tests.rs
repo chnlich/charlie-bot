@@ -1,4 +1,4 @@
-//! Tests of the optional mark's pacing through the real scheduler, the retry and the tasks router.
+//! Tests of the quota_paced mark's pacing through the real scheduler, the retry and the tasks router.
 
 use std::sync::Arc;
 
@@ -14,7 +14,7 @@ use charliebot_store::control_events::{ACTOR_SYSTEM, ACTOR_USER};
 use charliebot_store::metadata::{LAST_SCHEDULED_RUN, UtcDateTime};
 use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_tasks::task_runtime::TaskRuntime;
-use chrono::{DateTime, Duration, SubsecRound, Timelike, Utc};
+use chrono::{DateTime, Datelike, Duration, SubsecRound, Timelike, Utc, Weekday};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -84,10 +84,10 @@ impl Line {
     );
   }
 
-  fn mark(&self, optional: bool) {
+  fn mark(&self, paced: bool) {
     let path = self.features().store.metadata_path(&self.parent);
     let mut meta: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    meta["web_status"] = json!({"optional": optional, "waiting": []});
+    meta["web_status"] = json!({"quota_paced": paced, "waiting": []});
     std::fs::write(path, meta.to_string()).unwrap();
   }
 
@@ -100,12 +100,19 @@ impl Line {
     std::fs::write(self.home().join("state/quota_readings.json"), readings.to_string()).unwrap();
   }
 
-  fn tight(&self, at: DateTime<Utc>) {
-    self.reading(at, 20, 90.0);
+  /// Stores the reading of a weekly pace of `pace` points at `at`.
+  fn pace(&self, at: DateTime<Utc>, pace: i64) {
+    self.reading(at, 50, (50 - pace) as f64);
   }
 
-  fn ample(&self, at: DateTime<Utc>) {
-    self.reading(at, 60, 10.0);
+  /// Step 0.
+  fn stopped(&self, at: DateTime<Utc>) {
+    self.reading(at, 20, 97.0);
+  }
+
+  /// Step 1/4.
+  fn quartered(&self, at: DateTime<Utc>) {
+    self.pace(at, -20);
   }
 
   async fn tick(&self, at: DateTime<Utc>) {
@@ -139,25 +146,30 @@ impl Line {
     skips.iter().map(|skip| text(skip, "reason")).collect()
   }
 
-  /// The minutes of the hour at which the ticks of `minutes` minutes from `start` fire, with the reading `set` stores
-  /// before each tick.
+  /// The minutes after `start` at which the ticks of `minutes` minutes fire, with the reading `set` stores before each
+  /// tick.
   async fn fired_minutes(
     &self,
     start: DateTime<Utc>,
     minutes: i64,
     set: impl Fn(&Self, DateTime<Utc>),
-  ) -> Vec<(u32, u32)> {
+  ) -> Vec<i64> {
     let mut fired = Vec::new();
     for minute in 0..minutes {
       let at = start + Duration::minutes(minute);
       set(self, at);
       self.tick(at).await;
       if !self.take_inputs(&self.child).await.is_empty() {
-        fired.push((at.hour() - start.hour(), at.minute()));
+        fired.push(minute);
       }
     }
     fired
   }
+}
+
+/// The differences between neighbouring minutes.
+fn gaps(fired: &[i64]) -> Vec<i64> {
+  fired.windows(2).map(|pair| pair[1] - pair[0]).collect()
 }
 
 fn text(event: &CompactValue, field: &str) -> String {
@@ -173,106 +185,147 @@ fn coming_hour() -> DateTime<Utc> {
 }
 
 #[tokio::test]
-async fn a_tight_quota_skips_a_covered_fire_alone_until_the_mark_is_cleared() {
+async fn step_0_skips_a_covered_fire_alone_until_the_mark_is_cleared() {
   let line = Line::new().await;
   let other = manager(line.features(), "paced-uncovered").await.unwrap().id;
   line.task("unpaced", &other);
   let first = coming_hour() + Duration::minutes(7);
-  line.tight(first);
+  line.stopped(first);
 
   line.tick(first).await;
 
   assert_eq!(
     line.skip_reasons(),
-    ["optional work waits: Claude quota is tight (weekly pace -70.0 points, five-hour left no \
-      limit)"]
+    ["quota-paced work waits: Claude quota step 0 (weekly pace -77.0 points, five-hour left no \
+      limit, week left 3.0%)"]
   );
   assert!(pending_inputs(&line.tasks, &line.child).is_empty(), "no input wakes the session");
   assert_eq!(pending_inputs(&line.tasks, &other).len(), 1, "the uncovered task fires");
 
   line.mark(false);
   let next = first + Duration::hours(1);
-  line.tight(next);
+  line.stopped(next);
   line.tick(next).await;
   assert_eq!(line.take_inputs(&line.child).await.len(), 1);
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn an_ample_quota_adds_one_fire_at_each_midpoint() {
-  let line = Line::new().await;
-  let start = coming_hour();
-
-  let fired = line.fired_minutes(start, 180, Line::ample).await;
-  assert_eq!(fired, [(0, 7), (0, 37), (1, 7), (1, 37), (2, 7), (2, 37)]);
-
-  // A run-now between two fires moves neither: the slot holds its time, as the run-now's clock would.
-  let run_now = start + Duration::hours(3) + Duration::minutes(20);
-  update_task_slot(
-    line.features(),
-    &line.child,
-    TASK,
-    json!({LAST_SCHEDULED_RUN: run_now.to_rfc3339()}),
-  )
-  .await
-  .unwrap();
-  let after = line.fired_minutes(run_now, 60, Line::ample).await;
-  assert_eq!(after, [(0, 37), (1, 7)]);
-
-  // A scheduler that starts right after an admitted midpoint adds no second input.
-  let midpoint = start + Duration::hours(4) + Duration::minutes(37);
-  line.ample(midpoint);
-  line.tick(midpoint).await;
-  assert_eq!(line.take_inputs(&line.child).await.len(), 1);
-  line.tick(midpoint + Duration::seconds(5)).await;
-  assert!(line.take_inputs(&line.child).await.is_empty());
-  assert_eq!(line.events(&line.child, event_types::SCHEDULED_TRIGGER).len(), 9);
+async fn each_step_fires_an_hourly_task_at_its_interval() {
+  for (pace, interval) in [(30, 15), (20, 30), (0, 60), (-10, 120), (-20, 240), (-48, 0)] {
+    let line = Line::new().await;
+    let fired = line.fired_minutes(coming_hour(), 24 * 60, |line, at| line.pace(at, pace)).await;
+    if interval == 0 {
+      assert!(fired.is_empty(), "pace {pace}: {fired:?}");
+      continue;
+    }
+    assert!(fired.len() as i64 >= 24 * 60 / interval - 1, "pace {pace}: {fired:?}");
+    assert!(gaps(&fired).iter().all(|gap| *gap == interval), "pace {pace}: {fired:?}");
+  }
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_midpoint_that_passed_before_the_quota_turned_ample_does_not_fire() {
+async fn a_step_that_changes_between_two_cron_times_takes_effect_at_the_next_time() {
   let line = Line::new().await;
   let start = coming_hour();
   let turns = start + Duration::minutes(38);
 
   let fired =
-    line
-      .fired_minutes(start, 100, |line, at| {
-        if at < turns { line.reading(at, 50, 50.0) } else { line.ample(at) }
-      })
-      .await;
+    line.fired_minutes(start, 100, |line, at| line.pace(at, if at < turns { 0 } else { 20 })).await;
 
-  assert_eq!(fired, [(0, 7), (1, 7), (1, 37)]);
+  // The half point of minute 37 passed before the step rose, and it does not fire.
+  assert_eq!(fired, [7, 67, 97]);
+
+  // A scheduler that starts right after an admitted extra time adds no second input.
+  let cron_time = start + Duration::minutes(127);
+  line.pace(cron_time, 20);
+  line.tick(cron_time).await;
+  line.take_inputs(&line.child).await;
+  let point = start + Duration::minutes(157);
+  line.pace(point, 20);
+  line.tick(point).await;
+  assert_eq!(line.take_inputs(&line.child).await.len(), 1);
+  line.tick(point + Duration::seconds(5)).await;
+  assert!(line.take_inputs(&line.child).await.is_empty());
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_normal_quota_and_no_usable_reading_leave_the_fires_as_they_are() {
+async fn an_uneven_cron_at_half_step_fires_every_other_cron_time() {
+  let line = Line::new().await;
+  line.cron("0 12 * * wed,sat");
+  let mut time = coming_hour().with_hour(12).unwrap().with_minute(0).unwrap();
+  let mut times = 0;
+  let mut fired = Vec::new();
+  while times < 6 {
+    time += Duration::days(1);
+    if !matches!(time.weekday(), Weekday::Wed | Weekday::Sat) {
+      continue;
+    }
+    line.pace(time, -10);
+    line.tick(time).await;
+    if !line.take_inputs(&line.child).await.is_empty() {
+      fired.push(times);
+    }
+    times += 1;
+  }
+
+  assert_eq!(gaps(&fired), vec![2; fired.len() - 1], "{fired:?}");
+  assert!(fired.len() >= 2, "{fired:?}");
+  assert!(!line.skip_reasons().is_empty());
+}
+
+#[tokio::test]
+async fn an_extra_time_during_a_running_round_leaves_no_event() {
+  let line = Line::new().await;
+  let fire = coming_hour() + Duration::minutes(7);
+  line.pace(fire, 20);
+  line.tick(fire).await;
+  let events = line.features().store.load_all_facts(&line.child).unwrap().len();
+
+  let half = fire + Duration::minutes(30);
+  line.pace(half, 20);
+  line.tick(half).await;
+
+  assert_eq!(line.features().store.load_all_facts(&line.child).unwrap().len(), events);
+  assert_eq!(line.take_inputs(&line.child).await.len(), 1);
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn step_1_and_no_usable_reading_leave_the_fires_as_they_are() {
   type Set = fn(&Line, DateTime<Utc>);
   let cases: [(&str, Set); 4] = [
-    ("normal", |line, at| line.reading(at, 50, 50.0)),
+    ("step 1", |line, at| line.pace(at, 0)),
     ("no readings file", |_, _| {}),
     ("unparsable file", |line, _| {
       std::fs::write(line.home().join("state/quota_readings.json"), "{").unwrap()
     }),
-    ("stale reading", |line, at| line.tight(at - Duration::hours(2))),
+    ("stale reading", |line, at| line.stopped(at - Duration::hours(2))),
   ];
   for (case, set) in cases {
     let line = Line::new().await;
     let fired = line.fired_minutes(coming_hour(), 90, set).await;
-    assert_eq!(fired, [(0, 7), (1, 7)], "{case}");
+    assert_eq!(fired, [7, 67], "{case}");
   }
 }
 
 #[tokio::test]
-async fn a_tight_quota_skips_the_retry_of_a_scheduled_fire_and_admits_that_of_a_run_now() {
-  let line = Line::new().await;
-  let fire = coming_hour() + Duration::minutes(7);
-  line.tick(fire).await;
-  let scheduler = CronScheduler::new(Arc::clone(&line.tasks), FireRuns::default());
-  for (round, retries) in [("scheduled", 0), ("run-now", 1)] {
-    if round == "run-now" {
+async fn a_retry_starts_at_step_quarter_and_at_step_0_only_that_of_a_run_now() {
+  type Set = fn(&Line, DateTime<Utc>);
+  let cases: [(&str, bool, Set, usize); 3] = [
+    ("scheduled at step 1/4", false, Line::quartered, 1),
+    ("scheduled at step 0", false, Line::stopped, 0),
+    ("run-now at step 0", true, Line::stopped, 1),
+  ];
+  for (case, run_now, set, retries) in cases {
+    let line = Line::new().await;
+    let fire = coming_hour() + Duration::minutes(7);
+    line.tick(fire).await;
+    if run_now {
+      line.take_inputs(&line.child).await;
+      let scheduler = CronScheduler::new(Arc::clone(&line.tasks), FireRuns::default());
       scheduler.run_now(TASK).await.ok().expect("the run-now is admitted");
       let slot = json!({LAST_SCHEDULED_RUN: fire.to_rfc3339()});
       update_task_slot(line.features(), &line.child, TASK, slot).await.unwrap();
@@ -281,18 +334,18 @@ async fn a_tight_quota_skips_the_retry_of_a_scheduled_fire_and_admits_that_of_a_
     line.take_inputs(&line.child).await;
     let lost = LostTurn {
       session_id: line.child.clone(),
-      run_id: format!("lost-{round}"),
+      run_id: "lost".to_string(),
       triggers: vec![trigger],
       resets_at: Some(UtcDateTime::now()),
       reason: "quota".to_string(),
     };
     trigger_retry::on_lost_turn(line.features(), lost).await.unwrap();
     let due = fire + Duration::minutes(10);
-    line.tight(due);
+    set(&line, due);
     line.tick(due).await;
-    assert_eq!(line.take_inputs(&line.child).await.len(), retries, "{round}");
+    assert_eq!(line.take_inputs(&line.child).await.len(), retries, "{case}");
+    assert_eq!(line.skip_reasons().len(), 1 - retries, "{case}");
   }
-  assert_eq!(line.skip_reasons().len(), 1, "{:?}", line.skip_reasons());
 }
 
 /// The status and body of a delegation from a turn of the covered session whose one input is of `input_type` with the
@@ -346,17 +399,23 @@ async fn delegate_from_turn(
 }
 
 #[tokio::test]
-async fn a_tight_quota_refuses_a_bound_round_that_the_user_did_not_ask_for() {
+async fn step_0_refuses_a_bound_round_that_the_user_did_not_ask_for() {
   let line = Line::new().await;
   line.task("asked", &line.child);
   line.task("run-now", &line.child);
-  line.tight(Utc::now());
+  line.quartered(Utc::now());
+  let quartered = "cron:paced:2026-11-18T02:07:00+00:00";
+  line.task("quartered", &line.child);
+  let (status, body) =
+    delegate_from_turn(&line, Some("quartered"), event_types::SCHEDULED_TRIGGER, quartered).await;
+  assert_eq!(status, StatusCode::OK, "{body}");
+  line.stopped(Utc::now());
 
   let scheduled = "cron:paced:2026-11-18T03:07:00+00:00";
   let (status, body) =
     delegate_from_turn(&line, Some(TASK), event_types::SCHEDULED_TRIGGER, scheduled).await;
   assert_eq!(status, StatusCode::CONFLICT, "{body}");
-  assert!(body["detail"].as_str().unwrap().contains("weekly pace -70.0 points"), "{body}");
+  assert!(body["detail"].as_str().unwrap().contains("weekly pace -77.0 points"), "{body}");
 
   // An ordinary delegation from a scheduled turn is not paced.
   let (status, body) = delegate_from_turn(
@@ -383,14 +442,14 @@ async fn a_tight_quota_refuses_a_bound_round_that_the_user_did_not_ask_for() {
 }
 
 #[tokio::test]
-async fn an_odd_interval_fires_its_half_minute_midpoint_at_the_next_tick() {
+async fn a_task_that_runs_every_three_minutes_fires_its_half_points_at_the_next_tick() {
   let line = Line::new().await;
   line.cron("*/3 * * * *");
 
-  let fired = line.fired_minutes(coming_hour(), 6, Line::ample).await;
+  let fired = line.fired_minutes(coming_hour(), 6, |line, at| line.pace(at, 20)).await;
 
-  // The midpoints 01:30 and 04:30 fire at the ticks of minutes 2 and 5.
-  assert_eq!(fired, [(0, 0), (0, 2), (0, 3), (0, 5)]);
+  // The half points 01:30 and 04:30 fire at the ticks of minutes 2 and 5.
+  assert_eq!(fired, [0, 2, 3, 5]);
 }
 
 #[tokio::test]
@@ -398,7 +457,7 @@ async fn an_every_minute_task_gets_no_extra_fire_even_from_a_late_tick() {
   let line = Line::new().await;
   line.cron("* * * * *");
   let start = coming_hour();
-  line.ample(start);
+  line.pace(start, 30);
   line.tick(start).await;
   assert_eq!(line.take_inputs(&line.child).await.len(), 1);
 

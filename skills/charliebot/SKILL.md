@@ -345,9 +345,9 @@ since other sessions change it.
   `timezone` (the host zone if unset). For example, `project-wake` runs daily at 09:00 in the instance zone.
   A task file with `timezone: local` always follows the host zone.
 - A fire is skipped while earlier work of the task runs, while the host awaits login approval, or while the bound
-  session is archived; the record gives the reason. A tight Claude quota skips the scheduled fires and quota-error
-  retries of a prompt task that the `optional` status mark covers (`optional work waits`). While that quota is ample,
-  a covered prompt task also fires midway between two cron times. Before each fire the server runs the backend check
+  session is archived; the record gives the reason. A prompt task that the `quota_paced` status mark covers fires more
+  or less often than its cron with the Claude quota left, down to no run; a skip and a refusal give the reason
+  (`quota-paced work waits`). Before each fire the server runs the backend check
   over the task's own prompt files (`prompt_file` and each step's `prompt_file`); a hit fails the fire and posts each
   `file:line` to the bound session. At server start the profile's prompts, skills, scripts, improve kit and memory
   entries are scanned once, and the matches go to each enabled task's bound session; scheduled runs continue.

@@ -28,7 +28,7 @@
   "plan": { "lucide": "clipboard-check" },
   "waiting-on-you": { "lucide": "exclamation-mark" },
   "keep-improving": { "lucide": "trending-up" },
-  "optional": { "lucide": "gauge" },
+  "quota-paced": { "lucide": "gauge" },
   "warning": { "lucide": "triangle-alert" },
   "stop": { "lucide": "square" },
   "scroll-bottom": { "lucide": "arrow-down" },

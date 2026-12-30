@@ -26,6 +26,7 @@ use tokio::sync::watch::Receiver;
 use crate::boundary::BoundaryNotice;
 use crate::checkout_freshness;
 use crate::config::ScheduledTaskConfig;
+use crate::earlier_work;
 use crate::error_chain::chain_text;
 use crate::fire_log::{self, HANDLER_BUSY_REASON};
 use crate::fire_runs::{FireRunKind, FireRuns};
@@ -438,10 +439,24 @@ impl CronScheduler {
       )
       .await?;
     }
-    if due > now {
-      let extra = pacing::extra_fire(&self.features, cfg, task, &session.id, timezone, timing)?;
-      let Some(extra_due) = extra.filter(|_| !first_sight) else { return Ok(()) };
-      due = extra_due;
+    let extra = due > now;
+    if extra {
+      let point = pacing::extra_fire(&self.features, cfg, task, &session.id, timezone, timing)?;
+      let Some(point) = point.filter(|_| !first_sight) else { return Ok(()) };
+      // An extra time is no occurrence of its own: while the earlier round runs, it passes with no record.
+      if earlier_work::hold_reason(
+        &self.features,
+        &self.tasks,
+        &self.fire_runs,
+        task,
+        cfg,
+        &session.id,
+      )?
+      .is_some()
+      {
+        return Ok(());
+      }
+      due = point;
     }
     if let Some(reason) = Self::fire_backend_refusal(task, cfg, &session)? {
       fire_log::refused(&task.name, &isoformat_text(&due)?, &isoformat_text(&now)?, &reason);
@@ -462,7 +477,7 @@ impl CronScheduler {
       self.resolve_admitted_occurrence(&session, task, &due_text, admitted, *timing).await?;
       return Ok(());
     }
-    if let Some(reason) = self.skip_reason(task, cfg, &session, &due_text, timing).await? {
+    if let Some(reason) = self.skip_reason(task, cfg, &session, due, extra, timing).await? {
       self.record_skip(&session.id, &task.name, &due_text, isoformat_text(&now)?, reason).await?;
       return Ok(());
     }
@@ -518,33 +533,30 @@ impl CronScheduler {
   /// The reason a due fire of `task` does not run, or `None` when it runs. Before this check, `maybe_run` checks the
   /// backend of the bound session for a task that takes one (a handler does not), and fails such a fire rather than
   /// skipping it. An archived bound session skips it next, since its inputs are no longer read. Then the task's own
-  /// work holds it: a prompt task's trigger input and its round. A task whose `requires` list is empty holds next, then
-  /// a tight quota holds a covered prompt task, and a host that awaits login approval holds it last.
+  /// work holds it (`earlier_work`). A task whose `requires` list is empty holds next, then the quota step leaves out a
+  /// covered prompt task's cron time (an `extra` time was decided by the step already), and a host that awaits login
+  /// approval holds it last.
   async fn skip_reason(
     &self,
     task: &ScheduledTaskConfig,
     cfg: &CharlieBotConfig,
     session: &SessionMetadata,
-    due: &str,
+    due: DateTime<Tz>,
+    extra: bool,
     timing: &mut TickTiming,
   ) -> anyhow::Result<Option<String>> {
     if self.features.store.task_state(&session.id)? != "open" {
       return Ok(Some(rounds::ARCHIVED_BINDING_SKIP.to_string()));
     }
-    if task.handler.is_some() && self.fire_runs.is_running(FireRunKind::Handler, &task.name) {
-      return Ok(Some("previous handler still running".to_string()));
-    }
-    if task.is_prompt()
-      && let Some(input) =
-        rounds::trigger_input_in_flight(&self.features, &self.tasks.dispatch, task, &session.id)?
-    {
-      return Ok(Some(format!("previous round still running ({input})")));
-    }
-    if let Some(retry) = trigger_retry::pending_retry(&self.features, &task.name, &session.id)? {
-      return Ok(Some(format!("previous round still running (retry {})", retry.input_id)));
-    }
-    if let Some(round) = rounds::round_in_flight(&self.features, task, &session.id, cfg)? {
-      return Ok(Some(format!("previous round still running ({round})")));
+    if let Some(reason) = earlier_work::hold_reason(
+      &self.features,
+      &self.tasks,
+      &self.fire_runs,
+      task,
+      cfg,
+      &session.id,
+    )? {
+      return Ok(Some(reason));
     }
     if let Some(required) = task.requires
       && !required.is_configured(cfg)
@@ -554,11 +566,13 @@ impl CronScheduler {
         required.config_key()
       )));
     }
-    let woke_at = timing.woke_at();
-    if let Some(reason) = pacing::tight_hold(&self.features, cfg, task, &session.id, woke_at)? {
+    if !extra
+      && let Some(reason) =
+        pacing::left_out(&self.features, cfg, task, &session.id, due, timing.woke_at())?
+    {
       return Ok(Some(reason));
     }
-    fire_log::host_check_hold(&self.features, task, due, timing).await
+    fire_log::host_check_hold(&self.features, task, &isoformat_text(&due)?, timing).await
   }
 
   /// One due fire of `task_name` used up on its bound session, with the reason it did not run recorded.

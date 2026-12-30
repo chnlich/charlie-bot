@@ -2,7 +2,7 @@
 //!
 //! Regular ticks run on a grid of minutes: a tick wakes `WAKE_OFFSET_SECS` after each minute, and the next tick wakes one
 //! period after the last wake target. A tick that overruns its period skips the wake target it missed. A moment between
-//! two wake targets, such as a midpoint that `pacing` gives an extra fire, is reached by the tick of the later one; a
+//! two wake targets, such as a point that `pacing` gives an extra fire, is reached by the tick of the later one; a
 //! moment in the period of a skipped wake target is reached by no tick. A fire's delay
 //! is the time from its due time to the moment its outcome is written. That time has five stretches, and each one has a
 //! cause the server log names:

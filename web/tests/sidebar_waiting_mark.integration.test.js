@@ -247,31 +247,31 @@ test('the improvement mark follows the row, its fold, a search paint, the status
     });
   });
 
-// The optional mark uses the same pair: each row's marks as [kind, hover text], in row order after the improvement mark.
-const optionalMarksOf = (page, id) => page.evaluate(`['keep-marker', 'optional-marker', 'optional-subtree-marker']
+// The quota_paced mark uses the same pair: each row's marks as [kind, hover text], in row order after the improvement mark.
+const quotaPacedMarksOf = (page, id) => page.evaluate(`['keep-marker', 'quota-paced-marker', 'quota-paced-subtree-marker']
   .map((kind) => [kind, document.getElementById(kind + '-${id}')])
   .filter(([, el]) => el && getComputedStyle(el).display !== 'none')
   .sort(([, a], [, b]) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1)
   .map(([kind, el]) => [kind, el.title])`);
 
-test('the optional mark sits beside the improvement mark, stands for a folded child and clears',
+test('the quota_paced mark sits beside the improvement mark, stands for a folded child and clears',
   {timeout: 120000}, async () => {
     await withPage(async (page) => {
       const rows = [
-        row('both', 'Project I', {keep_improving: true, optional: true}),
-        row('folded', 'Project J'), row('folded-child', 'Child of J', {task_parent_id: 'folded', optional: true}),
+        row('both', 'Project I', {keep_improving: true, quota_paced: true}),
+        row('folded', 'Project J'), row('folded-child', 'Child of J', {task_parent_id: 'folded', quota_paced: true}),
       ];
       await page.evaluate(`
         const listed = ${JSON.stringify(rows)};
         Sidebar.applyListingFacts(listed, Sidebar.factSeqAtRequest());
         Sidebar.renderSessionList(listed, 'all');`);
-      const own = ['optional-marker', 'Optional: paced by quota'];
-      assert.deepEqual(await optionalMarksOf(page, 'both'), [['keep-marker', 'Keeps improving'], own]);
-      assert.deepEqual(await optionalMarksOf(page, 'folded'),
-        [['optional-subtree-marker', 'Optional: paced by quota in a session below']]);
+      const own = ['quota-paced-marker', 'Runs more or less often with the quota left'];
+      assert.deepEqual(await quotaPacedMarksOf(page, 'both'), [['keep-marker', 'Keeps improving'], own]);
+      assert.deepEqual(await quotaPacedMarksOf(page, 'folded'),
+        [['quota-paced-subtree-marker', 'Runs more or less often with the quota left, in a session below']]);
       statusRows = {both: {keep_improving: true}, 'folded-child': {}};
       await page.evaluate('Sidebar.pollSessionStatus()');
-      assert.deepEqual(await optionalMarksOf(page, 'both'), [['keep-marker', 'Keeps improving']]);
-      assert.deepEqual(await optionalMarksOf(page, 'folded'), []);
+      assert.deepEqual(await quotaPacedMarksOf(page, 'both'), [['keep-marker', 'Keeps improving']]);
+      assert.deepEqual(await quotaPacedMarksOf(page, 'folded'), []);
     });
   });

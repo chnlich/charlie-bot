@@ -618,7 +618,7 @@ fn each_422_detail_reads_as_pydantic_and_the_status_module_words_it() {
     ("[1, 2]", "Status file is not a JSON object"),
     (
       "{}",
-      "Status file names no item: give goal, now, waiting, remaining, keep_improving or optional",
+      "Status file names no item: give goal, now, waiting, remaining, keep_improving or quota_paced",
     ),
     (r#"{"colour": "red"}"#, "Status file is invalid: colour: Extra inputs are not permitted"),
     (r#"{"now": true}"#, "Status file is invalid: now: Input should be a valid string"),
@@ -723,7 +723,7 @@ async fn the_status_read_lists_open_waiting_descendants_newest_first() {
     let updated_at = UtcDateTime::parse(updated_at).unwrap();
     let status = WebStatus {
       keep_improving: false,
-      optional: false,
+      quota_paced: false,
       goal: None,
       now: None,
       waiting: vec![WaitingItem {

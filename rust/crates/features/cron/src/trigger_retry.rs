@@ -9,12 +9,12 @@
 //! Before a retry is recorded or admitted, the duplicate check runs. A `--bound-task` round of the task that started at
 //! or after the fire means the turn already acted on the fire, so the retry is skipped and the skip reason is recorded.
 //! A retry input that ends on a quota error too records the fire as failed, and it is never retried again.
-//! A tight quota skips the retry of a covered session's scheduled fire too (`pacing`).
+//! Quota step 0 skips the retry of a covered session's scheduled fire too (`charliebot_services::quota_paced`).
 
 use charliebot_core::event_types;
 use charliebot_services::FeatureContext;
 use charliebot_services::lost_turn::LostTurn;
-use charliebot_services::optional_pacing::is_run_now_firing;
+use charliebot_services::quota_paced::{is_run_now_firing, stop_refusal};
 use charliebot_store::CompactValue;
 use charliebot_store::control_events::ACTOR_SYSTEM;
 use charliebot_store::metadata::{LAST_RUN_STATUS, TASK_SCHEDULE_SLOTS, UtcDateTime};
@@ -29,10 +29,10 @@ use time::Duration;
 use crate::config::ScheduledTaskConfig;
 use crate::fire_log;
 use crate::fire_timing::{FireDelay, TickTiming, parse_instant, with_sentence};
+use crate::loader;
 use crate::rounds::{ARCHIVED_BINDING_SKIP, round_task_of};
 use crate::schedule::isoformat_text;
 use crate::task_slots::update_task_slot;
-use crate::{loader, pacing};
 use charliebot_store::cron_ids::{RETRY_SUFFIX, parse_firing_ref};
 
 /// The key, in a task's entry of `TASK_SCHEDULE_SLOTS`, holding the retry that the task's session has pending, or null.
@@ -99,7 +99,7 @@ pub(crate) async fn admit_due(
   } else if features.store.task_state(session_id)? != "open" {
     record_skip(features, session_id, &task.name, &due, &decided_at, true, ARCHIVED_BINDING_SKIP)
       .await?;
-  } else if let Some(reason) = tight_hold(features, task, session_id, &due, now)? {
+  } else if let Some(reason) = stop_hold(features, task, session_id, &due, now)? {
     record_skip(features, session_id, &task.name, &due, &decided_at, true, &reason).await?;
   } else {
     let delay = FireDelay::decided(parse_instant(&due)?, Some(resume_at), timing);
@@ -119,8 +119,8 @@ pub(crate) async fn admit_due(
   update_task_slot(features, session_id, &task.name, json!({PENDING_RETRY: null})).await
 }
 
-/// Why the retry of the fire due at `due` does not start: a tight quota holds it, unless a run-now started that fire.
-fn tight_hold(
+/// Why the retry of the fire due at `due` does not start: quota step 0 holds it, unless a run-now started that fire.
+fn stop_hold(
   features: &FeatureContext,
   task: &ScheduledTaskConfig,
   session_id: &str,
@@ -130,7 +130,11 @@ fn tight_hold(
   if is_run_now_firing(due)? {
     return Ok(None);
   }
-  pacing::tight_hold(features, &*features.config.get()?, task, session_id, now)
+  if !task.is_prompt() {
+    return Ok(None);
+  }
+  let now = UtcDateTime::parse(&now.to_rfc3339())?;
+  stop_refusal(&features.store, &*features.config.get()?, session_id, now)
 }
 
 /// The retry that a task's session has pending, or `None`.

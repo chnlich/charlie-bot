@@ -247,11 +247,11 @@ function getSessionIndicatorState(status) {
 const sessionUnread = {};
 const sessionWaiting = {};
 const sessionKeepImproving = {};
-const sessionOptional = {};
+const sessionQuotaPaced = {};
 const sessionTrigger = {};
 const sessionPlan = {};
 let factSeq = 0;
-const factSeqByDomain = {unread: {}, indicator: {}, waiting: {}, keepImproving: {}, optional: {}, trigger: {}, plan: {}};
+const factSeqByDomain = {unread: {}, indicator: {}, waiting: {}, keepImproving: {}, quotaPaced: {}, trigger: {}, plan: {}};
 
 function stampFactSeq(domain, sessionId) {
   factSeqByDomain[domain][sessionId] = ++factSeq;
@@ -292,10 +292,10 @@ function recordKeepImprovingFact(sessionId, keeps) {
   stampFactSeq('keepImproving', sessionId);
 }
 
-// The optional fact: the session's stored status paces its scheduled work by the subscription quota.
-function recordOptionalFact(sessionId, optional) {
-  sessionOptional[sessionId] = !!optional;
-  stampFactSeq('optional', sessionId);
+// The quota_paced fact: the session's stored status paces its scheduled work by the subscription quota.
+function recordQuotaPacedFact(sessionId, paced) {
+  sessionQuotaPaced[sessionId] = !!paced;
+  stampFactSeq('quotaPaced', sessionId);
 }
 
 // The status flags a listing row and a status reply carry, each in its own domain. A reply leaves a false flag
@@ -303,7 +303,7 @@ function recordOptionalFact(sessionId, optional) {
 const STATUS_FLAGS = [
   {domain: 'waiting', field: 'has_waiting_items', facts: sessionWaiting, record: recordWaitingFact},
   {domain: 'keepImproving', field: 'keep_improving', facts: sessionKeepImproving, record: recordKeepImprovingFact},
-  {domain: 'optional', field: 'optional', facts: sessionOptional, record: recordOptionalFact},
+  {domain: 'quotaPaced', field: 'quota_paced', facts: sessionQuotaPaced, record: recordQuotaPacedFact},
 ];
 
 // Applies a reply's flags in the domains where it is current. Returns whether each domain took it.
@@ -508,11 +508,11 @@ const KEEP_SUBTREE_MARK_TITLE = 'Keeps improving in a session below';
 const KEEP_MARK_CLASS = 'inline-flex flex-shrink-0 text-emerald-400';
 const KEEP_SUBTREE_MARK_CLASS = 'inline-flex flex-shrink-0 text-slate-400';
 
-// The optional marks follow the same rule: gray for the row's own fact, a darker gray for a session below.
-const OPTIONAL_MARK_TITLE = 'Optional: paced by quota';
-const OPTIONAL_SUBTREE_MARK_TITLE = 'Optional: paced by quota in a session below';
-const OPTIONAL_MARK_CLASS = 'inline-flex flex-shrink-0 text-slate-400';
-const OPTIONAL_SUBTREE_MARK_CLASS = 'inline-flex flex-shrink-0 text-slate-500';
+// The quota_paced marks follow the same rule: gray for the row's own fact, a darker gray for a session below.
+const QUOTA_PACED_MARK_TITLE = 'Runs more or less often with the quota left';
+const QUOTA_PACED_SUBTREE_MARK_TITLE = 'Runs more or less often with the quota left, in a session below';
+const QUOTA_PACED_MARK_CLASS = 'inline-flex flex-shrink-0 text-slate-400';
+const QUOTA_PACED_SUBTREE_MARK_CLASS = 'inline-flex flex-shrink-0 text-slate-500';
 
 // A mark's hover text and accessible name. A span takes an accessible name only with a role.
 function markText(text) {
@@ -536,10 +536,10 @@ function renderStatusFlagMarks(session) {
       {id: 'keep-marker', title: KEEP_MARK_TITLE, className: KEEP_MARK_CLASS},
       {id: 'keep-subtree-marker', title: KEEP_SUBTREE_MARK_TITLE, className: KEEP_SUBTREE_MARK_CLASS},
       cbIcon('keep-improving', 14))
-    + renderMarkPair(session.id, sessionOptional[session.id],
-      {id: 'optional-marker', title: OPTIONAL_MARK_TITLE, className: OPTIONAL_MARK_CLASS},
-      {id: 'optional-subtree-marker', title: OPTIONAL_SUBTREE_MARK_TITLE, className: OPTIONAL_SUBTREE_MARK_CLASS},
-      cbIcon('optional', 14));
+    + renderMarkPair(session.id, sessionQuotaPaced[session.id],
+      {id: 'quota-paced-marker', title: QUOTA_PACED_MARK_TITLE, className: QUOTA_PACED_MARK_CLASS},
+      {id: 'quota-paced-subtree-marker', title: QUOTA_PACED_SUBTREE_MARK_TITLE, className: QUOTA_PACED_SUBTREE_MARK_CLASS},
+      cbIcon('quota-paced', 14));
 }
 
 // Only the session rows carry the row tints. The list's own id
@@ -678,7 +678,7 @@ function paintSessionIndicator(sid) {
   if (dot) dot.classList.toggle('hidden', !ownUnread(sid));
   if (subtreeMark) subtreeMark.classList.toggle('hidden',
       ownUnread(sid) || !subtreeUnread(sid));
-  // The waiting, improvement and optional marks read their own facts alone, as the unread dot does.
+  // The waiting, improvement and quota_paced marks read their own facts alone, as the unread dot does.
   const below = subtreeMarkShown(sessionWaiting, sid);
   paintMarkPair(sid, 'waiting-marker', 'waiting-subtree-marker', ownWaiting(sid), below);
   const waitingMark = document.getElementById('waiting-marker-' + sid);
@@ -688,8 +688,8 @@ function paintSessionIndicator(sid) {
   }
   paintMarkPair(sid, 'keep-marker', 'keep-subtree-marker', !!sessionKeepImproving[sid],
     subtreeMarkShown(sessionKeepImproving, sid));
-  paintMarkPair(sid, 'optional-marker', 'optional-subtree-marker', !!sessionOptional[sid],
-    subtreeMarkShown(sessionOptional, sid));
+  paintMarkPair(sid, 'quota-paced-marker', 'quota-paced-subtree-marker', !!sessionQuotaPaced[sid],
+    subtreeMarkShown(sessionQuotaPaced, sid));
 }
 
 // Repaint one row and every ancestor whose loader or subtree mark may have

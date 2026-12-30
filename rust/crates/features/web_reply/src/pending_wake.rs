@@ -16,7 +16,7 @@ use charliebot_core::env_switch;
 use charliebot_core::event_types::{self, TURN_HOOKS, WEB_STATUS};
 use charliebot_services::FeatureContext;
 use charliebot_services::held_run_hooks::HeldRunReason;
-use charliebot_services::optional_pacing::line_marked;
+use charliebot_services::quota_paced::line_marked;
 use charliebot_services::turn::{CheckResult, TurnInput};
 use charliebot_session_api::tree::tree_page;
 use charliebot_store::TaskTreeSnapshot;

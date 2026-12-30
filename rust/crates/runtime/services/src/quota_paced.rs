@@ -1,8 +1,9 @@
-//! The `optional` session mark and the Claude subscription quota it follows.
+//! The `quota_paced` session mark and the Claude subscription quota it follows.
 //!
 //! A session is covered when it or a session above it holds the mark in its stored web status. A covered session's
-//! scheduled work follows the quota state: the scheduler and the bound delegation both ask here. The state is computed
-//! fresh from the quota panel's stored readings on each call, so the server keeps no state for it.
+//! scheduled work runs more or less often by the quota step: the scheduler, the quota-error retry and the bound
+//! delegation all ask here. The step is computed fresh from the quota panel's stored readings on each call, so the
+//! server keeps no state for it.
 
 use std::collections::HashSet;
 use std::io::ErrorKind;
@@ -13,7 +14,7 @@ use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types::WEB_STATUS;
 use charliebot_core::home::quota_readings_path;
 use charliebot_store::metadata::{SessionMetadata, UtcDateTime, read_session_metadata};
-use charliebot_store::sidebar_state::OPTIONAL;
+use charliebot_store::sidebar_state::QUOTA_PACED;
 use charliebot_store::{Store, layout};
 use serde_json::{Map, Value};
 use time::Duration;
@@ -25,13 +26,6 @@ use crate::usage::{
 
 /// A reading older than this leaves its login out.
 const READING_MAX_AGE: Duration = Duration::HOUR;
-
-/// Tight below this weekly pace, in percentage points, or below this much of the five-hour window left, in percent.
-const TIGHT_PACE: f64 = -5.0;
-const TIGHT_FIVE_HOUR_LEFT: f64 = 30.0;
-/// Ample above this weekly pace with at least this much of the five-hour window left.
-const AMPLE_PACE: f64 = 10.0;
-const AMPLE_FIVE_HOUR_LEFT: f64 = 50.0;
 
 /// Whether `session` or a session above it holds the status mark `mark`. `session_dir` names the directory of a session
 /// id, and `visit` sees each unmarked session's metadata on the way up.
@@ -59,29 +53,127 @@ pub fn line_marked(
   Ok(false)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum QuotaState {
-  Tight,
-  Normal,
-  Ample,
+/// How often a covered session's scheduled work runs, against its cron times. The order is from least to most often, so
+/// a cap is the smaller of two steps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum QuotaStep {
+  Stop,
+  Quarter,
+  Half,
+  Cron,
+  Double,
+  Quadruple,
 }
 
-/// The quota state and its two numbers.
+impl QuotaStep {
+  /// The step of a weekly pace, in percentage points.
+  fn of_pace(pace: f64) -> Self {
+    match pace {
+      pace if pace > 25.0 => Self::Quadruple,
+      pace if pace > 10.0 => Self::Double,
+      pace if pace >= -5.0 => Self::Cron,
+      pace if pace >= -15.0 => Self::Half,
+      _ => Self::Quarter,
+    }
+  }
+
+  /// The highest step that `left` percent of the five-hour window allows.
+  fn cap(left: f64) -> Self {
+    match left {
+      left if left < 30.0 => Self::Half,
+      left if left < 50.0 => Self::Cron,
+      _ => Self::Quadruple,
+    }
+  }
+
+  /// The equal parts that the interval between two cron times is cut into. A fire starts each part.
+  pub fn parts(self) -> i32 {
+    match self {
+      Self::Double => 2,
+      Self::Quadruple => 4,
+      _ => 1,
+    }
+  }
+
+  /// Whether the cron time with this place in the schedule's sequence of times fires.
+  pub fn fires(self, ordinal: u64) -> bool {
+    match self {
+      Self::Stop => false,
+      Self::Quarter => ordinal.is_multiple_of(4),
+      Self::Half => ordinal.is_multiple_of(2),
+      Self::Cron | Self::Double | Self::Quadruple => true,
+    }
+  }
+
+  fn label(self) -> &'static str {
+    match self {
+      Self::Stop => "0",
+      Self::Quarter => "1/4",
+      Self::Half => "1/2",
+      Self::Cron => "1",
+      Self::Double => "2",
+      Self::Quadruple => "4",
+    }
+  }
+}
+
+/// The quota is nearly gone under this much of the week's quota left, or of the five-hour window left, in percent.
+const WEEK_GONE_LEFT: f64 = 5.0;
+const FIVE_HOUR_GONE_LEFT: f64 = 15.0;
+
+/// The quota step and the numbers it comes from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct QuotaPace {
-  pub state: QuotaState,
+  pub step: QuotaStep,
   /// The mean over logins of the share of the week gone minus the share used, in percentage points. `None` when no
   /// login has a usable reading.
   pub weekly_pace: Option<f64>,
   /// The mean over logins of the five-hour window left, in percent. `None` when no counted login has that limit.
   pub five_hour_left: Option<f64>,
+  /// The mean over logins of the week's quota left, in percent. `None` when no login has a usable reading.
+  pub week_left: Option<f64>,
+}
+
+impl QuotaPace {
+  /// The step of the numbers: 0 when the quota is nearly gone, else the weekly pace's step capped by the five-hour
+  /// window left. No reading is the cron times.
+  fn new(weekly_pace: Option<f64>, five_hour_left: Option<f64>, week_left: Option<f64>) -> Self {
+    let gone = week_left.is_some_and(|left| left < WEEK_GONE_LEFT)
+      || five_hour_left.is_some_and(|left| left < FIVE_HOUR_GONE_LEFT);
+    let step = weekly_pace.map_or(QuotaStep::Cron, |pace| {
+      if gone {
+        return QuotaStep::Stop;
+      }
+      let step = QuotaStep::of_pace(pace);
+      five_hour_left.map_or(step, |left| step.min(QuotaStep::cap(left)))
+    });
+    Self { step, weekly_pace, five_hour_left, week_left }
+  }
+
+  /// Why a covered session's scheduled work does not start: the step, the weekly pace and the five-hour window left,
+  /// and the week's quota left when that gives step 0.
+  pub fn waits_reason(&self) -> String {
+    let weekly = self
+      .weekly_pace
+      .map_or_else(|| "no reading".to_string(), |pace| format!("{pace:+.1} points"));
+    let five_hour =
+      self.five_hour_left.map_or_else(|| "no limit".to_string(), |left| format!("{left:.1}%"));
+    let week = self
+      .week_left
+      .filter(|left| *left < WEEK_GONE_LEFT)
+      .map_or_else(String::new, |left| format!(", week left {left:.1}%"));
+    format!(
+      "quota-paced work waits: Claude quota step {} (weekly pace {weekly}, five-hour left {five_hour}{week})",
+      self.step.label()
+    )
+  }
 }
 
 const NO_READING: QuotaPace =
-  QuotaPace { state: QuotaState::Normal, weekly_pace: None, five_hour_left: None };
+  QuotaPace { step: QuotaStep::Cron, weekly_pace: None, five_hour_left: None, week_left: None };
 
-/// The quota state at `now`, over the logins of `accounts.claude`. No readings file and no usable login are normal; a
-/// file that cannot be read is normal too, and logged.
+/// The quota pace at `now`, over the logins of `accounts.claude`. No readings file and no usable login are the cron
+/// times' step; a file that cannot be read is that step too, and logged.
 pub fn quota_pace(cfg: &CharlieBotConfig, now: UtcDateTime) -> QuotaPace {
   let path = quota_readings_path(&cfg.charliebot_home);
   let pace = match std::fs::read_to_string(&path) {
@@ -97,9 +189,8 @@ pub fn quota_pace(cfg: &CharlieBotConfig, now: UtcDateTime) -> QuotaPace {
   })
 }
 
-/// Why a covered session's scheduled work does not start at `now`: the state is tight. `None` for an uncovered session
-/// and in every other state.
-pub fn tight_refusal(
+/// Why no scheduled work of `session` starts at `now`: it is covered and the step is 0. `None` otherwise.
+pub fn stop_refusal(
   store: &Store,
   cfg: &CharlieBotConfig,
   session: &str,
@@ -109,26 +200,21 @@ pub fn tight_refusal(
     return Ok(None);
   }
   let pace = quota_pace(cfg, now);
-  let (QuotaState::Tight, Some(weekly)) = (pace.state, pace.weekly_pace) else { return Ok(None) };
-  let five_hour =
-    pace.five_hour_left.map_or_else(|| "no limit".to_string(), |left| format!("{left:.1}%"));
-  Ok(Some(format!(
-    "optional work waits: Claude quota is tight (weekly pace {weekly:+.1} points, five-hour left {five_hour})"
-  )))
+  Ok((pace.step == QuotaStep::Stop).then(|| pace.waits_reason()))
 }
 
-/// Whether the optional mark covers `session`.
+/// Whether the quota_paced mark covers `session`.
 pub fn covered(store: &Store, session: &str) -> anyhow::Result<bool> {
-  line_marked(|id| store.session_dir(id), session, OPTIONAL, |_| {})
+  line_marked(|id| store.session_dir(id), session, QUOTA_PACED, |_| {})
 }
 
-/// Whether a scheduled task's firing came from a run-now. A scheduled firing is a cron time or the midpoint of two, so
-/// it lies on a half minute; a run-now firing is the clock of its request, to the microsecond.
+/// Whether a scheduled task's firing came from a run-now. A scheduled firing is a cron time or a half or quarter point
+/// between two, so it lies on a quarter minute; a run-now firing is the clock of its request, to the microsecond.
 pub fn is_run_now_firing(firing: &str) -> anyhow::Result<bool> {
   let instant = UtcDateTime::parse(firing)
     .with_context(|| format!("the firing {firing} is not a time"))?
     .into_inner();
-  Ok(instant.nanosecond() != 0 || instant.second() % 30 != 0)
+  Ok(instant.nanosecond() != 0 || instant.second() % 15 != 0)
 }
 
 fn pace_of(
@@ -137,6 +223,7 @@ fn pace_of(
   now: UtcDateTime,
 ) -> anyhow::Result<QuotaPace> {
   let mut paces = Vec::new();
+  let mut week_left = Vec::new();
   let mut five_hour = Vec::new();
   for account in &cfg.accounts.claude {
     let Some(entry) = readings.get(&format!("{CLAUDE_PROVIDER_ID}:{}", account.label)) else {
@@ -166,26 +253,13 @@ fn pace_of(
       if to_reset > 0 { (week - to_reset).max(0) } else { to_reset.unsigned_abs() as i64 % week };
     paces.push(gone as f64 * 100.0 / week as f64 - used);
     five_hour.extend(left);
+    week_left.push(100.0 - used);
   }
   let mean =
     |values: &[f64]| (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64);
   let weekly_pace = mean(&paces);
   let five_hour_left = mean(&five_hour);
-  let state = match weekly_pace {
-    None => QuotaState::Normal,
-    Some(pace)
-      if pace < TIGHT_PACE || five_hour_left.is_some_and(|left| left < TIGHT_FIVE_HOUR_LEFT) =>
-    {
-      QuotaState::Tight
-    }
-    Some(pace)
-      if pace > AMPLE_PACE && five_hour_left.is_none_or(|left| left >= AMPLE_FIVE_HOUR_LEFT) =>
-    {
-      QuotaState::Ample
-    }
-    Some(_) => QuotaState::Normal,
-  };
-  Ok(QuotaPace { state, weekly_pace, five_hour_left })
+  Ok(QuotaPace::new(weekly_pace, five_hour_left, mean(&week_left)))
 }
 
 /// The account-wide window of `minutes`: the first of that length with no scope label.
@@ -214,5 +288,5 @@ fn used(window: &Value, now: UtcDateTime) -> anyhow::Result<Option<f64>> {
 }
 
 #[cfg(test)]
-#[path = "optional_pacing_tests.rs"]
+#[path = "quota_paced_tests.rs"]
 mod tests;

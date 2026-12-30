@@ -22,9 +22,7 @@ use charliebot_core::parallel_walk;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{Store, StoreResult, path_error};
-use time::{Duration, OffsetDateTime};
-
-use super::lookback_seconds;
+use time::OffsetDateTime;
 
 /// One started run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -105,11 +103,6 @@ pub(super) struct Corpus {
 }
 
 static CORPUS: LazyLock<Mutex<Option<Corpus>>> = LazyLock::new(|| Mutex::new(None));
-
-/// The instant before which no run needs reading for `range` at `now`: `None` reads every record.
-pub(super) fn read_since(range: &str, now: UtcDateTime) -> Option<SystemTime> {
-  lookback_seconds(range).map(|seconds| (now.into_inner() - Duration::seconds(seconds)).into())
-}
 
 /// The runs that may reach into the time from `since` on (`None`: all of history), as current as
 /// the store's own writes and the sessions directory. The answer may also hold older runs.

@@ -38,7 +38,7 @@ use crate::slow_request::blocking_store_logged;
 use crate::{Handles, SessionRouteState};
 
 use history_answer::{HistoryAnswer, HistoryMemo, history_response};
-use run_corpus::{SessionRuns, read_since, runs_since};
+use run_corpus::{SessionRuns, runs_since};
 
 mod history_answer;
 mod run_corpus;
@@ -430,6 +430,11 @@ fn write_decimal(text: &mut [u8], length: &mut usize, value: i64) {
     digits[index] = b'-';
   }
   write_bytes(text, length, &digits[index..]);
+}
+
+/// The instant before which no run needs reading for `range` at `now`: `None` reads every record.
+fn read_since(range: &str, now: UtcDateTime) -> Option<SystemTime> {
+  lookback_seconds(range).map(|seconds| (now.into_inner() - Duration::seconds(seconds)).into())
 }
 
 /// The series of one range, read from the run records.

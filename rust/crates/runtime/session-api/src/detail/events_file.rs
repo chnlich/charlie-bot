@@ -20,8 +20,8 @@ use charliebot_compat::compression::HandlerNegotiated;
 use charliebot_compat::headers::header_text;
 use charliebot_compat::static_files::{
   FILE_BODY_MEMO_ENTRIES, FILE_BODY_MEMO_MAX_BYTES, FileBodyKey, MultipartByteranges, RangeError,
-  content_range, file_identity, file_identity_etag, parse_http_date, parse_range_header,
-  unsatisfiable_content_range,
+  accepts_brotli, applicable_range, brotli_path, content_range, file_identity, file_identity_etag,
+  parse_http_date, parse_range_header, range_not_satisfiable,
 };
 use charliebot_core::headers::ACCEPT_ENCODING;
 use charliebot_core::timefmt;
@@ -138,13 +138,6 @@ fn identity_source(
   }
 }
 
-/// The `.br` sibling path of the events file.
-fn brotli_path(path: &Path) -> PathBuf {
-  let mut brotli = path.as_os_str().to_os_string();
-  brotli.push(".br");
-  PathBuf::from(brotli)
-}
-
 /// The `.br` sibling of the events file, when a regular file holds it. A request that accepts brotli takes its bytes.
 pub(super) fn brotli_sibling(path: &Path) -> StoreResult<Option<PathBuf>> {
   let brotli = brotli_path(path);
@@ -153,13 +146,6 @@ pub(super) fn brotli_sibling(path: &Path) -> StoreResult<Option<PathBuf>> {
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => Err(path_error(&brotli, error)),
   }
-}
-
-/// Whether the request's `Accept-Encoding` names `br`.
-fn accepts_brotli(headers: &HeaderMap) -> bool {
-  header_text(headers, &header::ACCEPT_ENCODING)
-    .split(',')
-    .any(|coding| coding.split(';').next().is_some_and(|name| name.trim() == "br"))
 }
 
 /// The identity answer of the selected file. Revalidation uses the fstat before any body read. An active range takes
@@ -179,28 +165,14 @@ fn identity_response(source: &IdentitySource, headers: &HeaderMap) -> StoreResul
     return Ok(response);
   }
 
-  let range = headers.get(&header::RANGE).map(|_| header_text(headers, &header::RANGE));
-  let if_range = headers.get(&header::IF_RANGE).map(|_| header_text(headers, &header::IF_RANGE));
-  let use_range = match (&range, &if_range) {
-    (None, _) => false,
-    (Some(_), None) => true,
-    (Some(_), Some(if_range)) => *if_range == last_modified || *if_range == tag,
-  };
-  if use_range {
-    let range = range.as_deref().expect("use_range implies a Range header");
-    let ranges = match parse_range_header(range, source.metadata.size()) {
+  if let Some(range) = applicable_range(headers, Some(&last_modified), &tag) {
+    let ranges = match parse_range_header(&range, source.metadata.size()) {
       Ok(ranges) => ranges,
       Err(RangeError::Malformed(message)) => {
         return Ok(charliebot_compat::responses::plain_text(StatusCode::BAD_REQUEST, message));
       }
       Err(RangeError::NotSatisfiable) => {
-        let mut response = Response::builder()
-          .status(StatusCode::RANGE_NOT_SATISFIABLE)
-          .header(header::CONTENT_RANGE, unsatisfiable_content_range(source.metadata.size()))
-          .header(header::CONTENT_LENGTH, 0)
-          .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-          .body(Body::empty())
-          .expect("a 416 response builds");
+        let mut response = range_not_satisfiable(source.metadata.size());
         apply_vary(&mut response, source);
         return Ok(response);
       }

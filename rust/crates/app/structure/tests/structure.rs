@@ -2248,6 +2248,11 @@ const PATH_ARGUMENT_OWNER_TABLE: &[OwnerRow] = &[OwnerRow {
 /// their owner, so a raw field name cannot return unnoticed.
 const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: ".br",
+    owner: "infra/compat",
+    hint: "Use `charliebot_compat::static_files::brotli_path` or `BROTLI_SUFFIX`.",
+  },
+  OwnerRow {
     name: "ref:",
     owner: "runtime/tasks",
     hint: "Use `charliebot_tasks::expected_outputs::git_reference`.",

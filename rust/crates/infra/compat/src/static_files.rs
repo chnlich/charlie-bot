@@ -197,7 +197,7 @@ pub fn serve_held(
 ) -> Response {
   let coded = brotli.filter(|_| accepts_brotli(headers) && !headers.contains_key(header::RANGE));
   let (file, name) = match coded {
-    Some(file) => (file, brotli_sibling(name)),
+    Some(file) => (file, brotli_path(name)),
     None => (plain, name.to_path_buf()),
   };
   let guessed = mime_types.guess_type(&paths::display(&name)).unwrap_or(TEXT_PLAIN);
@@ -232,15 +232,20 @@ fn not_modified(file_headers: &FileHeaders) -> Response {
   response
 }
 
-fn accepts_brotli(headers: &HeaderMap) -> bool {
+/// Whether the request's `Accept-Encoding` names `br`.
+pub fn accepts_brotli(headers: &HeaderMap) -> bool {
   header_text(headers, &header::ACCEPT_ENCODING)
     .split(',')
     .any(|name| name.trim().split(';').next().is_some_and(|name| name.trim() == "br"))
 }
 
-fn brotli_sibling(path: &Path) -> PathBuf {
+/// What a file's name gains in the name of its brotli sibling.
+pub const BROTLI_SUFFIX: &str = ".br";
+
+/// The path of the `.br` sibling of `path`, whether or not a file is there.
+pub fn brotli_path(path: &Path) -> PathBuf {
   let mut brotli = path.as_os_str().to_os_string();
-  brotli.push(".br");
+  brotli.push(BROTLI_SUFFIX);
   PathBuf::from(brotli)
 }
 
@@ -334,10 +339,10 @@ fn precompressed(
   if !accepts_brotli(headers) {
     return (path.to_path_buf(), metadata.clone(), None, false);
   }
-  let brotli_path = brotli_sibling(path);
-  match std::fs::metadata(&brotli_path) {
+  let brotli = brotli_path(path);
+  match std::fs::metadata(&brotli) {
     Ok(sibling) if sibling.is_file() && !headers.contains_key(&header::RANGE) => {
-      (brotli_path, sibling, Some("br"), true)
+      (brotli, sibling, Some("br"), true)
     }
     Ok(_) => (path.to_path_buf(), metadata.clone(), None, true),
     Err(_) => (path.to_path_buf(), metadata.clone(), None, false),
@@ -367,16 +372,9 @@ fn file_response(
     return not_modified(&file_headers);
   }
   let head_only = method == Method::HEAD;
-  let range = headers.get(header::RANGE).map(|_| header_text(headers, &header::RANGE));
-  let if_range = headers.get(header::IF_RANGE).map(|_| header_text(headers, &header::IF_RANGE));
-  let use_range = match (&range, &if_range) {
-    (None, _) => false,
-    (Some(_), None) => true,
-    (Some(_), Some(if_range)) => {
-      Some(if_range) == file_headers.last_modified.as_ref() || *if_range == file_headers.etag
-    }
-  };
-  if !use_range {
+  let Some(range) =
+    applicable_range(headers, file_headers.last_modified.as_deref(), &file_headers.etag)
+  else {
     let body = if head_only {
       Body::empty()
     } else {
@@ -393,23 +391,14 @@ fn file_response(
       .expect("a file response builds");
     file_headers.apply_vary(&mut response);
     return response;
-  }
-  let ranges = match parse_range_header(
-    range.as_deref().expect("use_range implies a Range header"),
-    file_headers.size,
-  ) {
+  };
+  let ranges = match parse_range_header(&range, file_headers.size) {
     Ok(ranges) => ranges,
     Err(RangeError::Malformed(message)) => {
       return responses::plain_text(StatusCode::BAD_REQUEST, message);
     }
     Err(RangeError::NotSatisfiable) => {
-      let mut response = Response::builder()
-        .status(StatusCode::RANGE_NOT_SATISFIABLE)
-        .header(header::CONTENT_RANGE, unsatisfiable_content_range(file_headers.size))
-        .header(header::CONTENT_LENGTH, 0)
-        .header(header::CONTENT_TYPE, mimetypes::with_utf8_charset(TEXT_PLAIN))
-        .body(Body::empty())
-        .expect("a 416 response builds");
+      let mut response = range_not_satisfiable(file_headers.size);
       file_headers.apply_vary(&mut response);
       return response;
     }
@@ -434,6 +423,34 @@ fn file_response(
     return response;
   }
   multipart_response(&path, &file_headers, &ranges, head_only)
+}
+
+/// The `Range` header the answer honors. An `If-Range` that names neither the file's
+/// `last_modified` nor its `etag` drops the range, so the request takes the whole file.
+pub fn applicable_range(
+  headers: &HeaderMap,
+  last_modified: Option<&str>,
+  etag: &str,
+) -> Option<String> {
+  headers.get(header::RANGE)?;
+  if headers.contains_key(header::IF_RANGE) {
+    let if_range = header_text(headers, &header::IF_RANGE);
+    if Some(if_range.as_str()) != last_modified && if_range != etag {
+      return None;
+    }
+  }
+  Some(header_text(headers, &header::RANGE))
+}
+
+/// The 416 for a `Range` that lies outside a file of `size` bytes.
+pub fn range_not_satisfiable(size: u64) -> Response {
+  Response::builder()
+    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+    .header(header::CONTENT_RANGE, unsatisfiable_content_range(size))
+    .header(header::CONTENT_LENGTH, 0)
+    .header(header::CONTENT_TYPE, mimetypes::with_utf8_charset(TEXT_PLAIN))
+    .body(Body::empty())
+    .expect("a 416 response builds")
 }
 
 fn is_not_modified(file_headers: &FileHeaders, request: &HeaderMap) -> bool {
@@ -552,7 +569,7 @@ pub fn content_range(start: u64, end: u64, size: u64) -> String {
 }
 
 /// The `Content-Range` value of a 416 answer: no byte of the file of `size` bytes satisfies the request.
-pub fn unsatisfiable_content_range(size: u64) -> String {
+fn unsatisfiable_content_range(size: u64) -> String {
   format!("bytes */{size}")
 }
 

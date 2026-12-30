@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, anyhow, ensure};
 use bytes::Bytes;
-use charliebot_compat::static_files::HeldFile;
+use charliebot_compat::static_files::{BROTLI_SUFFIX, HeldFile};
 use charliebot_core::git;
 use sha1::{Digest, Sha1};
 
@@ -99,7 +99,7 @@ impl History {
     let Some(tree) = self.release(repo, head, asked).await? else { return Ok(None) };
     let Some(oid) = tree.get(path) else { return Ok(None) };
     let plain = self.blob(repo, oid).await?;
-    let brotli = match tree.get(&format!("{path}.br")) {
+    let brotli = match tree.get(&format!("{path}{BROTLI_SUFFIX}")) {
       Some(oid) => Some(self.blob(repo, oid).await?),
       None => None,
     };

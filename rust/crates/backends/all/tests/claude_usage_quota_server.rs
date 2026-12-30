@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::env;
-use std::fs::{self, Permissions};
+use std::fs;
 use std::future::Future;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -31,6 +31,7 @@ use charliebot_core::test_support::{RecordedEvents, install_events};
 use charliebot_services::RuntimeHooks;
 use charliebot_services::account_usage::ALL_MODELS;
 use charliebot_services::usage::{QuotaAccount, UsageSourceImpl};
+use charliebot_shell_harness::write_executable;
 use charliebot_store::metadata::UtcDateTime;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
@@ -123,9 +124,7 @@ impl Fixture {
           .to_string()
       }
     };
-    fs::write(&stub, format!("#!/bin/sh\necho run >> '{}'\n{answer}", stub_runs.display()))
-      .unwrap();
-    fs::set_permissions(&stub, Permissions::from_mode(0o755)).unwrap();
+    write_executable(&stub, format!("#!/bin/sh\necho run >> '{}'\n{answer}", stub_runs.display()));
 
     let ledger = Arc::new(QuotaLedger::open(&root.path().join("home")));
     Self {

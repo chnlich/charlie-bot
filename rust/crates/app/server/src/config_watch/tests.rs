@@ -16,8 +16,10 @@ use charliebot_store::{CreateTask, TaskCaller};
 use futures_util::future::BoxFuture;
 use serde_json::Map;
 use tempfile::TempDir;
+use tokio::sync::RwLockReadGuard;
 
 use super::*;
+use crate::composition::PAGE_STATE;
 use crate::startup_listener_tests::{CONFIG, features_over, start_ready, wired_over};
 
 /// The DMs of every test, each with the home that sent it.
@@ -60,11 +62,14 @@ struct Home {
   outbox: Outbox,
   start: Instant,
   at_start: Vec<Notice>,
+  /// The home's session moves the sidebar generation that the page tests of this process read.
+  _page_state: RwLockReadGuard<'static, ()>,
 }
 
 impl Home {
   /// A home that starts on the `config.star` `text`, as `run_server` starts it.
   async fn start(text: &str) -> Home {
+    let page_state = PAGE_STATE.read().await;
     charliebot_core::config::source::set_config_star_evaluator(charliebot_config_star::evaluate);
     // The cron startup check reads the variable; every test sets the same value.
     // SAFETY: no test of this crate removes or changes it.
@@ -102,7 +107,7 @@ impl Home {
       Arc::clone(&wired.late.handles.get().tasks),
       Ok(record_dm),
     );
-    Home { dir, features, watcher, outbox, start, at_start }
+    Home { dir, features, watcher, outbox, start, at_start, _page_state: page_state }
   }
 
   fn write(&self, text: &str) {
@@ -347,7 +352,6 @@ async fn start_and_await_the_report(features: &Arc<FeatureContext>) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_cron_task_file_is_reported_and_stops_neither_a_start_nor_an_edit() {
-  let _page_state = crate::composition::PAGE_STATE.read().await;
   let mut home = Home::start(&star("", "")).await;
   lose_the_must_scheduled_task(home.dir.path());
   start_and_await_the_report(&home.features).await;

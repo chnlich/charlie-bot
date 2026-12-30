@@ -23,6 +23,7 @@ use serde_json::{Map, Value, json};
 
 use crate::config::ScheduledTaskConfig;
 use crate::fire_runs::FireRuns;
+use crate::fire_timing::next_wake;
 use crate::rounds::{round_task_spec, scheduled_step_prompt};
 use crate::scheduler::CronScheduler;
 use crate::test_support::pending_inputs;
@@ -170,13 +171,19 @@ async fn tick(tasks: &Arc<TaskRuntime>) {
   tick_minutes_after_start(tasks, 2).await;
 }
 
-/// Tick the scheduler `minutes` past the start. A task that runs every minute is due at a tick that is at least a
-/// minute after its last fire, so two ticks that run in sequence need minutes that differ by one.
+/// Tick the scheduler at its `minutes`th wake after now. The wakes follow the full minutes, so the fire of a task that
+/// runs every minute is on time at any second of the clock. A task that runs every minute is due at a tick that is at
+/// least a minute after its last fire, so two ticks that run in sequence need minutes that differ by one.
 async fn tick_minutes_after_start(tasks: &Arc<TaskRuntime>, minutes: i64) {
   let _features = Arc::clone(&tasks.features);
   let scheduler = CronScheduler::new(Arc::clone(tasks), FireRuns::default());
-  scheduler.tick_at(Utc::now() + chrono::Duration::minutes(minutes)).await.unwrap();
+  scheduler.tick_at(wake_after_now(minutes)).await.unwrap();
   scheduler.wait_for_handlers().await;
+}
+
+/// The scheduler's `minutes`th wake after now.
+fn wake_after_now(minutes: i64) -> DateTime<Utc> {
+  next_wake(None, Utc::now()) + chrono::Duration::minutes(minutes - 1)
 }
 
 /// The events of `session_id` of one type.
@@ -546,7 +553,7 @@ async fn a_round_queued_before_a_restart_skips_the_due_fire_on_a_fresh_scheduler
 
   // A fresh scheduler holds no state of the first one: the skip reads the persisted round only.
   CronScheduler::new(Arc::clone(&tasks), FireRuns::default())
-    .tick_at(Utc::now() + chrono::Duration::minutes(2))
+    .tick_at(wake_after_now(2))
     .await
     .unwrap();
 

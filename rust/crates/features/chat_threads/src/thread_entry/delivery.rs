@@ -2,9 +2,9 @@
 //! share. A refusal of a chunk or of the share takes the posts back as `pictures` decides, and a reply that deleted the
 //! first message of the place it started (a direct message or a new group message) also removes that place.
 
-use std::sync::Arc;
 #[cfg(feature = "test-support")]
-use std::sync::Mutex as StdMutex;
+use std::cell::Cell;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -18,9 +18,13 @@ use crate::thread_message::ThreadMessage;
 
 /// Waits between the retries of one platform call. Exhausting them logs an error, not a raise.
 const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(4)];
-/// The retry delays a test installed through `test_support::keyed_post_retry_delays_for_test`. None reads RETRY_DELAYS.
 #[cfg(feature = "test-support")]
-static TEST_RETRY_DELAYS: StdMutex<Option<[Duration; 2]>> = StdMutex::new(None);
+thread_local! {
+  /// The retry delays a test installed through `test_support::keyed_post_retry_delays_for_test`. None reads
+  /// RETRY_DELAYS. The value is per thread, so tests that share the process cannot clear each other's. A test that
+  /// installs it posts on its own thread, as the default runtime of `#[tokio::test]` does.
+  static TEST_RETRY_DELAYS: Cell<Option<[Duration; 2]>> = const { Cell::new(None) };
+}
 /// One reply's posts: where they go, what they say and the uploaded pictures that follow them.
 pub(super) struct Outgoing<'a> {
   pub address: &'a Value,
@@ -145,10 +149,7 @@ pub async fn post_with_retry(
 /// The delays between a platform's keyed-post retries: the installed test value, else RETRY_DELAYS.
 #[cfg(feature = "test-support")]
 fn keyed_post_retry_delays() -> [Duration; 2] {
-  TEST_RETRY_DELAYS
-    .lock()
-    .expect("the keyed-post retry delays are never poisoned")
-    .unwrap_or(RETRY_DELAYS)
+  TEST_RETRY_DELAYS.get().unwrap_or(RETRY_DELAYS)
 }
 
 #[cfg(not(feature = "test-support"))]
@@ -158,10 +159,10 @@ fn keyed_post_retry_delays() -> [Duration; 2] {
 
 #[cfg(feature = "test-support")]
 pub(crate) fn install_keyed_post_retry_delays(delays: [Duration; 2]) {
-  *TEST_RETRY_DELAYS.lock().expect("the keyed-post retry delays are never poisoned") = Some(delays);
+  TEST_RETRY_DELAYS.set(Some(delays));
 }
 
 #[cfg(feature = "test-support")]
 pub(crate) fn clear_keyed_post_retry_delays() {
-  *TEST_RETRY_DELAYS.lock().expect("the keyed-post retry delays are never poisoned") = None;
+  TEST_RETRY_DELAYS.set(None);
 }

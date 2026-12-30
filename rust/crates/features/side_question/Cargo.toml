@@ -23,6 +23,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 charliebot-backends.workspace = true
+charliebot-shell-harness.workspace = true
 charliebot-tasks = { workspace = true, features = ["test-fixtures"] }
 tempfile.workspace = true
 time.workspace = true

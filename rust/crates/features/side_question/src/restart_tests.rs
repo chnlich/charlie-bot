@@ -1,8 +1,7 @@
 //! The route where the queue's record holds nothing, so the backend's files prove the last request: the Claude
 //! backend's transcripts after a restart, and the Codex backend's rollouts always.
 
-use std::fs::{self, Permissions};
-use std::os::unix::fs::PermissionsExt;
+use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -11,6 +10,7 @@ use charliebot_backends::drivers::codex::CodexHost;
 use charliebot_backends::drivers::{anthropic_compatible, openai_compatible};
 use charliebot_services::backend::{CLAUDE_ACCOUNT_FIELD, Env};
 use charliebot_services::{RuntimeHooks, test_home};
+use charliebot_shell_harness::write_executable;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_tasks::master_state::{RequestIdentity, RunTracking};
 use charliebot_tasks::task_runtime::TaskRuntime;
@@ -59,8 +59,7 @@ impl Home {
     let claude = root.join("bin/claude");
     fs::create_dir_all(claude.parent().unwrap()).unwrap();
     let result = json!({"type": "result", "result": "answer", "usage": {"output_tokens": 1}});
-    fs::write(&claude, format!("#!/bin/sh\ncat >/dev/null\necho '{result}'\n")).unwrap();
-    fs::set_permissions(&claude, Permissions::from_mode(0o755)).unwrap();
+    write_executable(&claude, format!("#!/bin/sh\ncat >/dev/null\necho '{result}'\n"));
 
     let logins: String = ["a", "b"]
       .map(|login| {
@@ -290,9 +289,10 @@ impl CodexHome {
       json!({"type": "item.completed", "item": {"type": "agent_message", "text": "answer"}});
     let done = json!({"type": "turn.completed",
       "usage": {"input_tokens": 210, "cached_input_tokens": 190, "output_tokens": 3}});
-    fs::write(&codex, format!("#!/bin/sh\ncat >/dev/null\necho '{answer}'\necho '{done}'\n"))
-      .unwrap();
-    fs::set_permissions(&codex, Permissions::from_mode(0o755)).unwrap();
+    write_executable(
+      &codex,
+      format!("#!/bin/sh\ncat >/dev/null\necho '{answer}'\necho '{done}'\n"),
+    );
 
     let config = format!(
       "server:\n  session_memory_max_mb: 0\n  session_tasks_max: 0\nbackends:\n  options:\n    - {{id: main, label: M, \

@@ -12,12 +12,14 @@
 //! An add runs `git worktree add --no-checkout` under the lock and checks out after it. A removal moves the directory
 //! away ([`SetAside`]) and drops git's record under the lock, and deletes the files after it.
 
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use nix::errno::Errno;
+use nix::fcntl::{Flock, FlockArg};
 use uuid::Uuid;
 
 use crate::git::{GIT_DIR_NAME, TRASH_DIR_NAME};
@@ -31,10 +33,11 @@ pub const WAIT: Duration = Duration::from_secs(120);
 const POLL_FIRST: Duration = Duration::from_millis(1);
 const POLL_MAX: Duration = Duration::from_millis(10);
 
-/// The held lock of one repository.
+/// The held lock of one repository. Its drop unlocks the file. A close alone would not release the lock while a child
+/// that another thread has just forked still holds a copy of the descriptor.
 #[derive(Debug)]
 pub struct RepoWorktreeLock {
-  _file: File,
+  _file: Flock<File>,
 }
 
 /// The lock of the repository that holds `repo`, or an error that names the lock after [`WAIT`].
@@ -49,32 +52,38 @@ pub async fn lock(repo: &Path) -> io::Result<RepoWorktreeLock> {
 /// The lock of the repository that holds `repo`, or `None` when another holder still has it at `deadline`.
 pub async fn lock_by(repo: &Path, deadline: Instant) -> io::Result<Option<RepoWorktreeLock>> {
   let path = lock_path(repo)?;
-  let file = open(&path)?;
+  let mut file = open(&path)?;
   let mut poll = POLL_FIRST;
-  while !try_take(&file, &path)? {
+  loop {
+    match try_take(file, &path)? {
+      Ok(lock) => return Ok(Some(lock)),
+      Err(waiting) => file = waiting,
+    }
     if Instant::now() >= deadline {
       return Ok(None);
     }
     tokio::time::sleep(poll).await;
     poll = (poll * 2).min(POLL_MAX);
   }
-  Ok(Some(RepoWorktreeLock { _file: file }))
 }
 
 /// [`lock`] for a caller outside an async runtime, or in a `Drop`, with its own bound.
 pub fn lock_blocking(repo: &Path, wait: Duration) -> io::Result<RepoWorktreeLock> {
   let path = lock_path(repo)?;
-  let file = open(&path)?;
+  let mut file = open(&path)?;
   let deadline = Instant::now() + wait;
   let mut poll = POLL_FIRST;
-  while !try_take(&file, &path)? {
+  loop {
+    match try_take(file, &path)? {
+      Ok(lock) => return Ok(lock),
+      Err(waiting) => file = waiting,
+    }
     if Instant::now() >= deadline {
       return Err(still_held(&path, wait));
     }
     thread::sleep(poll);
     poll = (poll * 2).min(POLL_MAX);
   }
-  Ok(RepoWorktreeLock { _file: file })
 }
 
 /// A worktree's directory, moved into `.trash` beside it, where `charliebot gc-trash` finds one that a stopped process
@@ -168,15 +177,18 @@ fn open(path: &Path) -> io::Result<File> {
   })
 }
 
-/// Whether this call took the lock.
-fn try_take(file: &File, path: &Path) -> io::Result<bool> {
-  match file.try_lock() {
-    Ok(()) => Ok(true),
-    Err(TryLockError::WouldBlock) => Ok(false),
-    Err(TryLockError::Error(error)) => Err(io::Error::new(
-      error.kind(),
-      format!("cannot take the worktree lock {}: {error}", path.display()),
-    )),
+/// The lock when this call took it, or `file` again when another holder has the lock.
+fn try_take(file: File, path: &Path) -> io::Result<Result<RepoWorktreeLock, File>> {
+  match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
+    Ok(file) => Ok(Ok(RepoWorktreeLock { _file: file })),
+    Err((file, Errno::EWOULDBLOCK)) => Ok(Err(file)),
+    Err((_, errno)) => {
+      let error = io::Error::from(errno);
+      Err(io::Error::new(
+        error.kind(),
+        format!("cannot take the worktree lock {}: {error}", path.display()),
+      ))
+    }
   }
 }
 

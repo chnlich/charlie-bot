@@ -317,11 +317,24 @@ fn a_status_read_records_its_wait_for_the_session_cache_lock() {
   let (_home, store) = make_test_store();
   let session_id = "synthetic-lock-wait";
   let cache_entry = store.events_cache_entry(session_id);
+  let (started, reader_started) = mpsc::channel();
   std::thread::scope(|scope| {
     let held = cache_entry.lock().unwrap();
-    let reader = scope
-      .spawn(|| crate::request_probe::collect(|| store.live_history(session_id).map(|_| ())).1);
-    std::thread::sleep(Duration::from_millis(50));
+    let holders = Arc::strong_count(&cache_entry);
+    let reader = scope.spawn(|| {
+      started.send(std::fs::read_link("/proc/thread-self").unwrap()).unwrap();
+      crate::request_probe::collect(|| store.live_history(session_id).map(|_| ())).1
+    });
+    let stat = Path::new("/proc").join(reader_started.recv().unwrap()).join("stat");
+    // The reader waits for the lock once it holds the entry and its thread sleeps.
+    let waits = || {
+      let stat = std::fs::read_to_string(&stat).unwrap();
+      Arc::strong_count(&cache_entry) > holders
+        && stat.rsplit_once(") ").unwrap().1.starts_with('S')
+    };
+    while !waits() {
+      std::thread::sleep(Duration::from_millis(1));
+    }
     drop(held);
     assert!(reader.join().unwrap().status_lock_wait.is_some());
   });

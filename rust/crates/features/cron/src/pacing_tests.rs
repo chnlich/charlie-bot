@@ -417,16 +417,6 @@ async fn step_0_refuses_a_bound_round_that_the_user_did_not_ask_for() {
   assert_eq!(status, StatusCode::CONFLICT, "{body}");
   assert!(body["detail"].as_str().unwrap().contains("weekly pace -77.0 points"), "{body}");
 
-  // An ordinary delegation from a scheduled turn is not paced.
-  let (status, body) = delegate_from_turn(
-    &line,
-    None,
-    event_types::SCHEDULED_TRIGGER,
-    "cron:ordinary:2026-11-18T03:07:00+00:00",
-  )
-  .await;
-  assert_eq!(status, StatusCode::OK, "{body}");
-
   let (status, body) =
     delegate_from_turn(&line, Some("asked"), event_types::USER, "user-ask").await;
   assert_eq!(status, StatusCode::OK, "{body}");
@@ -438,6 +428,17 @@ async fn step_0_refuses_a_bound_round_that_the_user_did_not_ask_for() {
   // The user's own command starts it too.
   line.task("operator", &line.child);
   let (status, body) = bound_delegate(&line.tasks, &line.child, "operator", "").await;
+  assert_eq!(status, StatusCode::OK, "{body}");
+
+  // An ordinary delegation from a scheduled turn is not paced. It stays last: its `verify` run ends in the background
+  // with no RESULT trailer, which cools the pool's only member and refuses every later delegation.
+  let (status, body) = delegate_from_turn(
+    &line,
+    None,
+    event_types::SCHEDULED_TRIGGER,
+    "cron:ordinary:2026-11-18T03:07:00+00:00",
+  )
+  .await;
   assert_eq!(status, StatusCode::OK, "{body}");
 }
 

@@ -42,6 +42,10 @@ if [[ "$CHARLIEBOT_HOME" == "$DEFAULT_HOME" ]]; then
     "$HOME/.gemini/antigravity-cli/skills"  # Antigravity CLI (agy) global skills root
     "$CHARLIEBOT_HOME/.claude/skills"  # Claude Code ancestor root: collected from every master session cwd, whatever the account
   )
+  # Each accounts.antigravity login keeps its skills under its own gemini dir, beside the default's root above.
+  while IFS= read -r gemini_dir; do
+    TARGETS+=("$gemini_dir/antigravity-cli/skills")
+  done < <("$CHARLIEBOT_BIN" config get accounts | jq -r '(.antigravity // [])[]?.config_dir // empty')
 else
   SKIPPED_TARGETS=(
     "$HOME/.claude/skills"

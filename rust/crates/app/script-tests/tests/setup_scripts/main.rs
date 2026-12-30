@@ -10,9 +10,14 @@ use charliebot_shell_harness::{self as harness, Env, Run, Sandbox, copy_file, wr
 const RELEASE_SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
 /// A `charliebot` stand-in: it records every invocation's arguments, answers the two `config get` reads with
-/// `$FAKE_HOME`, and exits `$FAKE_EXIT` for everything else.
+/// `$FAKE_HOME`, `config get accounts` with `$FAKE_ACCOUNTS` (an empty accounts document by default), and exits
+/// `$FAKE_EXIT` for everything else.
 const FAKE_CHARLIEBOT: &str = r#"printf '%s\n' "$*" >> "${RECORD:?}"
 case " $* " in
+  *" config get accounts "*)
+    echo "${FAKE_ACCOUNTS:-'{\"antigravity\":[]}'}"
+    exit 0
+    ;;
   *" config "*)
     echo "${FAKE_HOME:?}"
     exit 0
@@ -521,4 +526,47 @@ fn sync_skills_sh_reads_both_homes_through_the_release_cli() {
   );
   // The dry run syncs into the home the CLI answered with and skips the discovery probe.
   assert!(run.stdout.contains("[dry-run]"), "{}", run.stdout);
+}
+
+#[test]
+#[ignore = "integration"]
+fn sync_skills_sh_syncs_each_accounts_antigravity_login_dir() {
+  let sandbox = Sandbox::new();
+  let record = sandbox.root().join("charliebot.record");
+  let fake_home = sandbox.dir("home");
+  let releases = install_release(&sandbox);
+  let mut env = script_environment(&sandbox, &releases, &record, &fake_home);
+  // Both home reads answer the same path, so the sync takes the default-home branch that owns the shared targets.
+  let gemini_two = sandbox.dir("gemini-two");
+  env.insert(
+    "FAKE_ACCOUNTS".to_string(),
+    format!(
+      "{{\"antigravity\":[{{\"label\":\"second\",\"config_dir\":\"{}\"}}]}}",
+      gemini_two.display()
+    ),
+  );
+  let run = run_script(&env, "scripts/sync-skills.sh", &["-n"]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  let calls = recorded(&record);
+  assert!(calls.contains(&"config get accounts".to_string()), "{calls:?}");
+  let extra = format!("{}/antigravity-cli/skills", gemini_two.display());
+  assert!(run.stdout.contains(&format!("=== Syncing to {extra} ===")), "{}", run.stdout);
+  // The default login's own root is still a target beside the extra login's.
+  assert!(run.stdout.contains(".gemini/antigravity-cli/skills"), "{}", run.stdout);
+}
+
+#[test]
+#[ignore = "integration"]
+fn sync_skills_sh_takes_no_extra_target_when_accounts_antigravity_is_empty() {
+  let sandbox = Sandbox::new();
+  let record = sandbox.root().join("charliebot.record");
+  let fake_home = sandbox.dir("home");
+  let releases = install_release(&sandbox);
+  let env = script_environment(&sandbox, &releases, &record, &fake_home);
+  let run = run_script(&env, "scripts/sync-skills.sh", &["-n"]);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  // The default fake answers an empty antigravity list: only the four default-home targets sync.
+  assert_eq!(run.stdout.matches("=== Syncing to ").count(), 4, "{}", run.stdout);
 }

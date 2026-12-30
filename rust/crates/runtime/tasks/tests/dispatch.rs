@@ -2,11 +2,17 @@ mod dispatch_support;
 
 use charliebot_store::test_doubles::InertHooks;
 use charliebot_tasks::test_support::test_pool;
+use std::collections::HashSet;
+use std::fs::{OpenOptions, Permissions};
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use charliebot_agents::event_builders::make_master_done_event;
+use charliebot_agents::usage::SessionUsage;
 use charliebot_core::config::BackendOption;
 use charliebot_core::event_types;
 use charliebot_store::metadata::{
@@ -23,7 +29,7 @@ use charliebot_store::{
 use charliebot_tasks::completion::ArchiveAuthority;
 use charliebot_tasks::completion::TaskCompletion;
 use charliebot_tasks::dispatch::{
-  DispatchExecutor, child_report_text, inputs_not_pending_conflict, note_run_liveness,
+  DispatchExecutor, Dispatcher, child_report_text, inputs_not_pending_conflict, note_run_liveness,
   unprocessed_input_blocker,
 };
 use charliebot_tasks::execution::TaskExecutionAdapter;
@@ -32,6 +38,7 @@ use charliebot_tasks::master_trigger::{TriggerMasterRequest, trigger_master};
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
+use serde_yaml::Mapping;
 
 use dispatch_support::{Harness, claim, input_fields, new_run, register_run};
 
@@ -48,7 +55,7 @@ impl DispatchExecutor for DecliningExecutor {
   }
 }
 
-struct CountingDecliningExecutor(std::sync::atomic::AtomicUsize);
+struct CountingDecliningExecutor(AtomicUsize);
 
 impl DispatchExecutor for CountingDecliningExecutor {
   fn launch<'a>(
@@ -58,7 +65,7 @@ impl DispatchExecutor for CountingDecliningExecutor {
     _launch_run_id: Option<&'a str>,
   ) -> BoxFuture<'a, StoreResult<Option<String>>> {
     Box::pin(async move {
-      self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+      self.0.fetch_add(1, Ordering::Relaxed);
       Ok(None)
     })
   }
@@ -276,7 +283,7 @@ async fn claims_are_durable_and_only_successful_owner_finish_acknowledges() {
     .finish_run(&task.id, "run-success", RunOutcome::new(RunOutcomeKind::Success))
     .await
     .unwrap();
-  assert_eq!(harness.completion.after_finish_count.load(std::sync::atomic::Ordering::Relaxed), 1);
+  assert_eq!(harness.completion.after_finish_count.load(Ordering::Relaxed), 1);
   assert!(harness.store.facts_of(&task.id).unwrap().confirmed_input_ids.contains(&input_id));
 
   harness
@@ -291,7 +298,7 @@ async fn claims_are_durable_and_only_successful_owner_finish_acknowledges() {
     .finish_run(&task.id, "run-failed", RunOutcome::new(RunOutcomeKind::Failed))
     .await
     .unwrap();
-  assert_eq!(harness.completion.after_finish_count.load(std::sync::atomic::Ordering::Relaxed), 1);
+  assert_eq!(harness.completion.after_finish_count.load(Ordering::Relaxed), 1);
   let facts = harness.store.facts_of(&task.id).unwrap();
   assert!(!facts.confirmed_input_ids.contains(&failed_id));
   assert!(
@@ -309,7 +316,7 @@ async fn blocked_post_finish_completion_does_not_undo_the_durable_success() {
   let harness = Harness::new();
   let task = harness.create_task("task", None, TaskProfile::Manager, "Task").await;
   register_run(&harness, &task.id, "run-success").await;
-  harness.completion.return_conflict.store(true, std::sync::atomic::Ordering::Relaxed);
+  harness.completion.return_conflict.store(true, Ordering::Relaxed);
 
   harness
     .dispatcher
@@ -322,7 +329,7 @@ async fn blocked_post_finish_completion_does_not_undo_the_durable_success() {
       .unwrap(),
     Some(RunOutcomeKind::Success)
   );
-  assert_eq!(harness.completion.after_finish_count.load(std::sync::atomic::Ordering::Relaxed), 1);
+  assert_eq!(harness.completion.after_finish_count.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test]
@@ -430,12 +437,12 @@ async fn reports_are_stable_recovered_and_wake_the_parent_dispatcher() {
   let child = harness.create_task("child", Some(&parent.id), TaskProfile::Worker, "Child").await;
   harness.close_task(&child.id, "close-child", Some(&parent.id)).await;
   assert_eq!(harness.dispatcher.undelivered_report_blockers(&child.id).unwrap().len(), 1);
-  let wake_count = Arc::new(CountingDecliningExecutor(std::sync::atomic::AtomicUsize::new(0)));
+  let wake_count = Arc::new(CountingDecliningExecutor(AtomicUsize::new(0)));
   harness.dispatcher.set_executor(Some(wake_count.clone()));
   let reports = harness.dispatcher.recover_pending_reports(&child.id).await.unwrap();
   assert_eq!(reports.len(), 1);
   assert_eq!(reports[0]["child_session_id"], child.id);
-  assert_eq!(wake_count.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+  assert_eq!(wake_count.0.load(Ordering::Relaxed), 1);
   assert!(harness.dispatcher.undelivered_report_blockers(&child.id).unwrap().is_empty());
   assert!(
     harness
@@ -446,7 +453,7 @@ async fn reports_are_stable_recovered_and_wake_the_parent_dispatcher() {
       .any(|event| event["type"] == event_types::CHILD_REPORT)
   );
   assert!(harness.dispatcher.recover_pending_reports(&child.id).await.unwrap().is_empty());
-  assert_eq!(wake_count.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+  assert_eq!(wake_count.0.load(Ordering::Relaxed), 1);
   assert_eq!(harness.output_for(&[("parent", &parent.id)]).as_array().unwrap().len(), 1);
 
   let report = &reports[0];
@@ -529,7 +536,7 @@ async fn acknowledging_one_child_report_leaves_the_later_report_pending_after_re
   harness.close_task(&child_b.id, "close-b", Some(&parent.id)).await;
   harness.dispatcher.recover_pending_reports(&child_b.id).await.unwrap();
 
-  let reloaded = charliebot_tasks::dispatch::Dispatcher::new(
+  let reloaded = Dispatcher::new(
     Arc::clone(&harness.store),
     Arc::clone(&harness.features),
     harness.completion.clone(),
@@ -647,8 +654,7 @@ async fn dispatch_without_executor_returns_reason_and_liveness_opens_run() {
   assert_eq!(decision["launch"], false);
   assert_eq!(decision["reason"], "execution adapters register in the next stage");
   let mut run = new_run(&worker.id, "run-live");
-  run.started_at =
-    Some(charliebot_store::metadata::UtcDateTime::parse("2026-01-02T00:00:00Z").unwrap());
+  run.started_at = Some(UtcDateTime::parse("2026-01-02T00:00:00Z").unwrap());
   note_run_liveness(&harness.store, &worker.id, &run).await;
   assert_eq!(harness.store.busy_since(&worker.id), run.started_at);
 }
@@ -850,12 +856,10 @@ async fn user_message_reopens_a_manager_after_replayed_closes() {
     .unwrap();
 
   let close_line = serde_json::to_string(&close.to_value()).unwrap();
-  let mut log = std::fs::OpenOptions::new()
-    .append(true)
-    .open(harness.store.chat_events_path(&root.id))
-    .unwrap();
+  let mut log =
+    OpenOptions::new().append(true).open(harness.store.chat_events_path(&root.id)).unwrap();
   for _ in 0..2 {
-    std::io::Write::write_all(&mut log, format!("{close_line}\n").as_bytes()).unwrap();
+    Write::write_all(&mut log, format!("{close_line}\n").as_bytes()).unwrap();
   }
   drop(log);
   harness.store.clear_chat_events_cache(&root.id);
@@ -894,7 +898,7 @@ async fn user_message_reopens_a_manager_after_replayed_closes() {
 
 /// Records the run id each launch names; it reserves nothing.
 #[derive(Default)]
-struct RecordingLaunches(std::sync::Mutex<Vec<Option<String>>>);
+struct RecordingLaunches(Mutex<Vec<Option<String>>>);
 
 impl DispatchExecutor for RecordingLaunches {
   fn launch<'a>(
@@ -1264,7 +1268,7 @@ async fn a_failed_user_message_lift_keeps_the_stored_message_a_success() {
   let dir = harness.store.session_dir(&node.id);
   let read_only = dir.clone();
   harness.hooks.set_session_save_observer(Some(Arc::new(move |_: &SessionMetadata| {
-    std::fs::set_permissions(&read_only, std::fs::Permissions::from_mode(0o500)).unwrap();
+    std::fs::set_permissions(&read_only, Permissions::from_mode(0o500)).unwrap();
   })));
 
   let admitted = harness
@@ -1277,7 +1281,7 @@ async fn a_failed_user_message_lift_keeps_the_stored_message_a_success() {
       json!({"timestamp":"2030-02-02T02:00:00Z"}),
     )
     .await;
-  std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+  std::fs::set_permissions(&dir, Permissions::from_mode(0o755)).unwrap();
 
   admitted.unwrap();
   assert_eq!(updated_at_of(&harness, &node.id).await, before);
@@ -1333,18 +1337,12 @@ async fn user_message_lifts_a_node_ahead_of_one_that_only_received_a_scheduled_t
   let base = "2032-04-05T00:00:00Z";
   harness
     .store
-    .update_thinking_state(
-      &messaged.id,
-      charliebot_store::metadata::UtcDateTime::parse("2032-04-04T22:00:00Z").unwrap(),
-    )
+    .update_thinking_state(&messaged.id, UtcDateTime::parse("2032-04-04T22:00:00Z").unwrap())
     .await
     .unwrap();
   harness
     .store
-    .update_thinking_state(
-      &scheduled.id,
-      charliebot_store::metadata::UtcDateTime::parse("2032-04-04T23:00:00Z").unwrap(),
-    )
+    .update_thinking_state(&scheduled.id, UtcDateTime::parse("2032-04-04T23:00:00Z").unwrap())
     .await
     .unwrap();
 
@@ -1371,10 +1369,7 @@ async fn user_message_lifts_a_node_ahead_of_one_that_only_received_a_scheduled_t
     .await
     .unwrap();
 
-  let listing = harness
-    .store
-    .list_sessions_readonly(charliebot_store::metadata::SessionStatus::Active)
-    .unwrap();
+  let listing = harness.store.list_sessions_readonly(SessionStatus::Active).unwrap();
   assert_eq!(listing[0].id, messaged.id);
   assert_eq!(listing[1].id, scheduled.id);
 }
@@ -1385,7 +1380,7 @@ async fn a_finished_manager_turn_persists_its_observation_before_master_done_and
   let task = harness.create_task("manager", None, TaskProfile::Manager, "Manager").await;
   register_run(&harness, &task.id, "run-turn").await;
   let pool = test_pool();
-  let usage = Arc::new(charliebot_agents::usage::SessionUsage::new(
+  let usage = Arc::new(SessionUsage::new(
     Arc::clone(&harness.features.config),
     Arc::clone(&harness.features.store),
     Arc::clone(&harness.features.hooks),
@@ -1407,7 +1402,7 @@ async fn a_finished_manager_turn_persists_its_observation_before_master_done_and
     prompt_overlay: None,
     billing: None,
     backend_type: "synthetic".to_string(),
-    type_fields: serde_yaml::Mapping::new(),
+    type_fields: Mapping::new(),
     visible: true,
   };
   let on_finish = adapter.manager_finish_recorder(
@@ -1459,7 +1454,7 @@ async fn a_turn_end_that_lands_while_the_recorder_waits_is_not_written_twice() {
   let task = harness.create_task("manager", None, TaskProfile::Manager, "Manager").await;
   register_run(&harness, &task.id, "run-turn").await;
   let pool = test_pool();
-  let usage = Arc::new(charliebot_agents::usage::SessionUsage::new(
+  let usage = Arc::new(SessionUsage::new(
     Arc::clone(&harness.features.config),
     Arc::clone(&harness.features.store),
     Arc::clone(&harness.features.hooks),
@@ -1481,7 +1476,7 @@ async fn a_turn_end_that_lands_while_the_recorder_waits_is_not_written_twice() {
     prompt_overlay: None,
     billing: None,
     backend_type: "synthetic".to_string(),
-    type_fields: serde_yaml::Mapping::new(),
+    type_fields: Mapping::new(),
     visible: true,
   };
   let on_finish = adapter.manager_finish_recorder(
@@ -1500,7 +1495,7 @@ async fn a_turn_end_that_lands_while_the_recorder_waits_is_not_written_twice() {
     make_master_done_event(0, false),
     None,
   ));
-  tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+  tokio::time::sleep(Duration::from_millis(200)).await;
   assert!(!finish.is_finished(), "the recorder waits for the control lock");
   let mut recorded = make_master_done_event(0, false);
   recorded["run_id"] = json!("run-turn");
@@ -1528,7 +1523,7 @@ async fn a_changed_batch_waits_for_its_own_run_lock_before_registration() {
       .unwrap();
   }
   let pool = test_pool();
-  let usage = Arc::new(charliebot_agents::usage::SessionUsage::new(
+  let usage = Arc::new(SessionUsage::new(
     Arc::clone(&harness.features.config),
     Arc::clone(&harness.features.store),
     Arc::clone(&harness.features.hooks),
@@ -1551,11 +1546,11 @@ async fn a_changed_batch_waits_for_its_own_run_lock_before_registration() {
   let guard = harness.store.control_lock().await;
   let session = sid.clone();
   let mut start = tokio::spawn(async move { adapter.call(&session, &pending, None).await });
-  tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+  tokio::time::sleep(Duration::from_millis(100)).await;
   harness.store.claim_input_events_locked(&guard, sid, "other", &["first".into()]).unwrap();
   guard.release().await.unwrap();
 
-  assert!(tokio::time::timeout(std::time::Duration::from_millis(200), &mut start).await.is_err());
+  assert!(tokio::time::timeout(Duration::from_millis(200), &mut start).await.is_err());
   assert_eq!(harness.store.list_run_records_sync(sid).unwrap().len(), 1);
   let guard = harness.store.control_lock().await;
   harness.store.claim_input_events_locked(&guard, sid, "other", &["second".into()]).unwrap();
@@ -1702,7 +1697,7 @@ async fn manager_finish_claims_only_echoed_pending_user_ids() {
     .unwrap()
     .iter()
     .map(|event| event["id"].as_str().unwrap().to_string())
-    .collect::<std::collections::HashSet<_>>();
+    .collect::<HashSet<_>>();
   assert_eq!(pending_ids, [queued_id.clone(), agent_id.clone()].into_iter().collect());
 
   let mut outcome = RunOutcome::new(RunOutcomeKind::Success);
@@ -1722,7 +1717,7 @@ async fn manager_finish_claims_only_echoed_pending_user_ids() {
     .unwrap()
     .iter()
     .map(|event| event["id"].as_str().unwrap().to_string())
-    .collect::<std::collections::HashSet<_>>();
+    .collect::<HashSet<_>>();
   assert_eq!(pending_ids, [queued_id, agent_id].into_iter().collect());
 }
 

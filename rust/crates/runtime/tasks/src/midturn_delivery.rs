@@ -295,7 +295,10 @@ pub fn fresh_translate(
 
 #[cfg(test)]
 mod tests {
+  use std::io::ErrorKind;
+  use std::pin::Pin;
   use std::sync::{Arc, Mutex};
+  use std::task::Poll;
 
   use charliebot_agents::backend_types;
   use charliebot_core::utc_datetime::UtcDateTime;
@@ -314,26 +317,26 @@ mod tests {
 
   impl AsyncWrite for RecordingStdin {
     fn poll_write(
-      self: std::pin::Pin<&mut Self>,
+      self: Pin<&mut Self>,
       _cx: &mut std::task::Context<'_>,
       buf: &[u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
+    ) -> Poll<std::io::Result<usize>> {
       self.0.lock().expect("recording stdin mutex is not poisoned").extend_from_slice(buf);
-      std::task::Poll::Ready(Ok(buf.len()))
+      Poll::Ready(Ok(buf.len()))
     }
 
     fn poll_flush(
-      self: std::pin::Pin<&mut Self>,
+      self: Pin<&mut Self>,
       _cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-      std::task::Poll::Ready(Ok(()))
+    ) -> Poll<std::io::Result<()>> {
+      Poll::Ready(Ok(()))
     }
 
     fn poll_shutdown(
-      self: std::pin::Pin<&mut Self>,
+      self: Pin<&mut Self>,
       _cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-      std::task::Poll::Ready(Ok(()))
+    ) -> Poll<std::io::Result<()>> {
+      Poll::Ready(Ok(()))
     }
   }
 
@@ -364,7 +367,7 @@ mod tests {
     let message_id = "22222222-2222-3333-4444-555555555553";
     let backend = {
       let launch = LaunchArgs {
-        backend_kwargs: serde_json::Map::from_iter([
+        backend_kwargs: Map::from_iter([
           ("run_kind".to_string(), json!("work")),
           ("midturn_delivery".to_string(), json!(true)),
           ("midturn_run_id".to_string(), json!(run_id)),
@@ -442,7 +445,7 @@ mod tests {
     let message_id = "22222222-2222-3333-4444-555555555552";
     let backend = {
       let launch = LaunchArgs {
-        backend_kwargs: serde_json::Map::from_iter([
+        backend_kwargs: Map::from_iter([
           ("run_kind".to_string(), json!("work")),
           ("midturn_delivery".to_string(), json!(true)),
           ("midturn_run_id".to_string(), json!(run_id)),
@@ -559,28 +562,25 @@ mod tests {
 
   impl AsyncWrite for BrokenStdin {
     fn poll_write(
-      self: std::pin::Pin<&mut Self>,
+      self: Pin<&mut Self>,
       _cx: &mut std::task::Context<'_>,
       _buf: &[u8],
-    ) -> std::task::Poll<std::io::Result<usize>> {
-      std::task::Poll::Ready(Err(std::io::Error::new(
-        std::io::ErrorKind::BrokenPipe,
-        "synthetic broken pipe",
-      )))
+    ) -> Poll<std::io::Result<usize>> {
+      Poll::Ready(Err(std::io::Error::new(ErrorKind::BrokenPipe, "synthetic broken pipe")))
     }
 
     fn poll_flush(
-      self: std::pin::Pin<&mut Self>,
+      self: Pin<&mut Self>,
       _cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-      std::task::Poll::Ready(Ok(()))
+    ) -> Poll<std::io::Result<()>> {
+      Poll::Ready(Ok(()))
     }
 
     fn poll_shutdown(
-      self: std::pin::Pin<&mut Self>,
+      self: Pin<&mut Self>,
       _cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<std::io::Result<()>> {
-      std::task::Poll::Ready(Ok(()))
+    ) -> Poll<std::io::Result<()>> {
+      Poll::Ready(Ok(()))
     }
   }
 
@@ -773,11 +773,11 @@ mod tests {
     features: &FeatureContext,
     home: &Path,
     run_id: &str,
-  ) -> (Arc<Mutex<Vec<u8>>>, Arc<claude_midturn::DeliveryState>) {
+  ) -> (Arc<Mutex<Vec<u8>>>, Arc<DeliveryState>) {
     let cfg = features.config.get().unwrap();
     let option = cfg.get_backend_option("fable").unwrap().clone();
     let launch = LaunchArgs {
-      backend_kwargs: serde_json::Map::from_iter([
+      backend_kwargs: Map::from_iter([
         ("run_kind".to_string(), json!("work")),
         ("midturn_delivery".to_string(), json!(true)),
         ("midturn_run_id".to_string(), json!(run_id)),

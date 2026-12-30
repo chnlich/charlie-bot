@@ -1,8 +1,9 @@
-//! The Slack draft platform: `auth.test` for the sending user, `conversations.open` for a DM or group DM, then
-//! `chat.postMessage` with the registered body.
+//! The Slack draft platform: `auth.test` for the sending user, `conversations.open` for a DM or group DM, then one
+//! `slack_send_message` call at Slack's MCP server with the registered body as markdown (`mcp_markdown`).
 //!
 //! Every call authenticates with `slack.user_token`. A DM or group DM opens the conversation first. A thread reply
-//! carries `thread_ts`. The sender never retries and never falls back to the bot token.
+//! carries `thread_ts`. The sender never retries and never falls back to `chat.postMessage` or the bot token. A send
+//! is `rejected` only when nothing can have been posted, and `unknown` otherwise.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,69 +28,85 @@ use crate::platforms::slack::auto_reply::ts::SlackTs;
 use crate::platforms::slack::config::NAME;
 use crate::platforms::slack::draft_display::{self, NameReader};
 use crate::platforms::slack::draft_target;
+use crate::platforms::slack::mcp_markdown;
+use crate::platforms::slack::mcp_send::{self, MESSAGE_LIMIT};
 use crate::platforms::slack::slack_client::{
-  API_BASE, AUTH_TEST, CHANNEL, CHAT_POST_MESSAGE, CONVERSATIONS_OPEN, TEXT, THREAD_TS, USERS,
+  API_BASE, AUTH_TEST, CONVERSATIONS_OPEN, THREAD_TS, USERS,
 };
-use crate::platforms::slack::token::{self, TokenKind};
+use crate::platforms::slack::token::{self, MCP_URL, TokenKind};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// The errors for which the `chat.postMessage` reference says that some aspect of the operation may have succeeded.
-const PARTIAL_SUCCESS_ERRORS: [&str; 2] = ["fatal_error", "internal_error"];
-
-/// A failure of a call before `chat.postMessage`: nothing was posted, whatever the cause.
-fn before_post(failure: DraftSendFailure) -> DraftSendFailure {
-  DraftSendFailure::rejected(failure.detail)
-}
 
 /// The Slack platform's sender, built for one send from the live credentials.
 pub struct SlackDraftSender {
   http: Client,
   api_base: String,
+  mcp_url: String,
   token: String,
   timeout: Duration,
 }
 
 impl SlackDraftSender {
   /// The sender built from the live Slack user token, over a fresh HTTP client.
-  pub fn from_context(context: &DraftContext, api_base: &str) -> anyhow::Result<Self> {
+  pub fn from_context(
+    context: &DraftContext,
+    api_base: &str,
+    mcp_url: &str,
+  ) -> anyhow::Result<Self> {
     let credentials = context.credentials.get()?;
     let token =
       crate::platforms::slack::config::require_credential(&credentials, TokenKind::User.key())?;
     let http = http_client::client(&Settings::from_env())?;
-    Ok(Self::with_client(http, api_base.to_string(), token, REQUEST_TIMEOUT))
+    Ok(Self::with_client(http, api_base.to_string(), mcp_url.to_string(), token, REQUEST_TIMEOUT))
   }
 
   /// The sender built over an injected client and base URL.
-  pub fn with_client(http: Client, api_base: String, token: String, timeout: Duration) -> Self {
-    Self { http, api_base, token, timeout }
+  pub fn with_client(
+    http: Client,
+    api_base: String,
+    mcp_url: String,
+    token: String,
+    timeout: Duration,
+  ) -> Self {
+    Self { http, api_base, mcp_url, token, timeout }
   }
 
-  /// The send of `body` to the target exactly as registered.
+  /// The send of `body` to the target, shown to readers as registered.
   ///
-  /// `auth.test` runs first, so a missing or refused user-token scope fails before a DM is opened or a message posts.
+  /// The length is checked before any call. `auth.test` runs first, so a missing or refused user-token scope fails
+  /// before a DM is opened or a message posts.
   pub async fn send(&self, target: &Value, body: &str) -> Result<DraftSent, DraftSendFailure> {
+    let message = mcp_markdown::from_mrkdwn(body);
+    let length = message.chars().count();
+    if length > MESSAGE_LIMIT {
+      return Err(DraftSendFailure::rejected(format!(
+        "the message is {length} characters as markdown, over the limit of {MESSAGE_LIMIT} characters that Slack's \
+         send tool takes"
+      )));
+    }
     read_counts::request(AUTH_TEST);
-    let auth = self.post(AUTH_TEST, json!({})).await.map_err(before_post)?;
+    let auth = self.post(AUTH_TEST, json!({})).await?;
     let sender = auth
       .get("user_id")
       .and_then(Value::as_str)
       .filter(|user| !user.is_empty())
       .ok_or_else(|| DraftSendFailure::rejected(format!("{AUTH_TEST}: no user_id")))?
       .to_string();
-    let channel = self.channel(target).await.map_err(before_post)?;
-    let mut payload = json!({(CHANNEL): channel, (TEXT): body});
+    let channel = self.channel(target).await?;
+    let mut arguments = json!({"channel_id": channel, "message": message});
     if let Some(thread) = target.get("thread").and_then(Value::as_str) {
-      payload[THREAD_TS] = json!(thread);
+      arguments[THREAD_TS] = json!(thread);
     }
-    let posted = self.post(CHAT_POST_MESSAGE, payload).await?;
-    let ts =
-      posted.get("ts").and_then(Value::as_str).filter(|ts| !ts.is_empty()).ok_or_else(|| {
-        DraftSendFailure::unknown(format!(
-          "{CHAT_POST_MESSAGE}: no ts, so the message may have gone out"
-        ))
-      })?;
-    Ok(DraftSent { sender, url: charliebot_core::slack_permalink::message_link(&channel, ts) })
+    let url = mcp_send::send_message(
+      &self.http,
+      &self.mcp_url,
+      &self.token,
+      self.timeout,
+      &channel,
+      arguments,
+    )
+    .await?;
+    Ok(DraftSent { sender, url })
   }
 
   /// The reader of the conversations this sender posts to, under the same user token.
@@ -127,7 +144,9 @@ impl SlackDraftSender {
     NameReader::new(self.http.clone(), self.api_base.clone(), self.token.clone())
   }
 
+  /// A Web API call that comes before the send, so every failure of it is a rejection: nothing was posted.
   async fn post(&self, method: &str, payload: Value) -> Result<Value, DraftSendFailure> {
+    let failed = |detail: String| DraftSendFailure::rejected(format!("{method}: {detail}"));
     let response = self
       .http
       .post(format!("{}{method}", self.api_base))
@@ -137,31 +156,17 @@ impl SlackDraftSender {
       .body(serde_json::to_vec(&payload).expect("a JSON payload serializes"))
       .send()
       .await
-      .map_err(|error| DraftSendFailure::unknown(format!("{method}: {error}")))?;
+      .map_err(|error| failed(error.to_string()))?;
     let status = response.status();
-    if status.is_server_error() {
-      return Err(DraftSendFailure::unknown(format!("{method}: HTTP {status}")));
-    }
     if !status.is_success() {
-      return Err(DraftSendFailure::rejected(format!("{method}: HTTP {status}")));
+      return Err(failed(format!("HTTP {status}")));
     }
-    let body = response
-      .bytes()
-      .await
-      .map_err(|error| DraftSendFailure::unknown(format!("{method}: {error}")))?;
-    let payload: Value = serde_json::from_slice(&body).map_err(|_| {
-      DraftSendFailure::unknown(format!(
-        "{method}: the response is not JSON, so the message may have gone out"
-      ))
-    })?;
+    let body = response.bytes().await.map_err(|error| failed(error.to_string()))?;
+    let payload: Value =
+      serde_json::from_slice(&body).map_err(|_| failed("the response is not JSON".to_string()))?;
     if payload.get("ok").and_then(Value::as_bool) != Some(true) {
       let error = payload.get("error").and_then(Value::as_str).unwrap_or("unknown_error");
-      let detail = format!("{method}: {error}");
-      return Err(if PARTIAL_SUCCESS_ERRORS.contains(&error) {
-        DraftSendFailure::unknown(detail)
-      } else {
-        DraftSendFailure::rejected(detail)
-      });
+      return Err(failed(error.to_string()));
     }
     Ok(payload)
   }
@@ -255,13 +260,14 @@ impl DraftPlatform for SlackDraftPlatform {
 
 /// The factory the Slack package registers under the platform name `slack`.
 pub fn platform_factory() -> DraftPlatformFactory {
-  platform_factory_over(API_BASE.to_string())
+  platform_factory_over(API_BASE.to_string(), MCP_URL.to_string())
 }
 
-/// The factory whose sender posts to `api_base`: production uses [`API_BASE`], and the auto-reply tests name a fake.
-pub(crate) fn platform_factory_over(api_base: String) -> DraftPlatformFactory {
+/// The factory whose sender calls `api_base` and posts through `mcp_url`: production uses [`API_BASE`] and [`MCP_URL`],
+/// and the auto-reply tests name a fake.
+pub(crate) fn platform_factory_over(api_base: String, mcp_url: String) -> DraftPlatformFactory {
   Arc::new(move |context: &DraftContext| {
-    let sender = SlackDraftSender::from_context(context, &api_base)?;
+    let sender = SlackDraftSender::from_context(context, &api_base, &mcp_url)?;
     Ok(Arc::new(SlackDraftPlatform {
       sender,
       api_base: api_base.clone(),
@@ -318,13 +324,7 @@ mod tests {
     }
 
     fn sender(&self) -> SlackDraftSender {
-      charliebot_cli_common::http::ensure_crypto_provider();
-      SlackDraftSender::with_client(
-        Client::new(),
-        self.base.clone(),
-        "synthetic-user-token".to_string(),
-        Duration::from_secs(2),
-      )
+      sender_over(self.base.clone(), Duration::from_secs(2))
     }
 
     fn requests(&self) -> Vec<(String, Value)> {
@@ -335,9 +335,35 @@ mod tests {
       self.requests().into_iter().filter(|(name, _)| name == method).map(|(_, body)| body).collect()
     }
 
+    /// The arguments of the send tool's calls. No test may reach `chat.postMessage`.
     fn posts(&self) -> Vec<Value> {
-      self.bodies("chat.postMessage")
+      assert!(self.bodies("chat.postMessage").is_empty());
+      let calls = self.bodies("mcp");
+      for call in &calls {
+        assert_eq!(call["method"], "tools/call");
+        assert_eq!(call["params"]["name"], "slack_send_message");
+      }
+      calls.into_iter().map(|call| call["params"]["arguments"].clone()).collect()
     }
+  }
+
+  fn sender_over(base: String, timeout: Duration) -> SlackDraftSender {
+    charliebot_cli_common::http::ensure_crypto_provider();
+    let mcp = format!("{base}mcp");
+    SlackDraftSender::with_client(
+      Client::new(),
+      base,
+      mcp,
+      "synthetic-user-token".to_string(),
+      timeout,
+    )
+  }
+
+  const LINK: &str = "https://synthetic.slack.com/archives/C0SYNTHETIC/p1700000000000200";
+
+  /// A tool result whose one text item is `payload`.
+  fn tool_result(payload: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": payload.to_string()}]}})
   }
 
   fn read_request(stream: &mut TcpStream) -> Option<(String, Value)> {
@@ -395,11 +421,7 @@ mod tests {
     vec![
       ("auth.test", 200, json!({"ok": true, "user_id": "U0SYNTHETIC"})),
       ("conversations.open", 200, json!({"ok": true, "channel": {"id": "D0SYNTHETIC"}})),
-      (
-        "chat.postMessage",
-        200,
-        json!({"ok": true, "channel": "C0SYNTHETIC", "ts": "1700000000.000200"}),
-      ),
+      ("mcp", 200, tool_result(json!({"message_link": LINK}))),
     ]
   }
 
@@ -416,10 +438,8 @@ mod tests {
       stub.sender().send(&json!({"channel": "C0SYNTHETIC", "thread": null}), &body).await.unwrap();
 
     assert_eq!(sent.sender, "U0SYNTHETIC");
-    assert_eq!(sent.url, "https://slack.com/archives/C0SYNTHETIC/p1700000000000200");
-    let posts = stub.posts();
-    assert_eq!(posts.len(), 1);
-    assert_eq!(posts[0], json!({"channel": "C0SYNTHETIC", "text": body}));
+    assert_eq!(sent.url, LINK);
+    assert_eq!(stub.posts(), [json!({"channel_id": "C0SYNTHETIC", "message": body})]);
     assert!(stub.bodies("conversations.open").is_empty());
   }
 
@@ -434,71 +454,110 @@ mod tests {
       .unwrap();
 
     assert_eq!(
-      stub.posts()[0],
-      json!({"channel": "C0SYNTHETIC", "text": "thread answer", "thread_ts": "1700000000.000100"})
+      stub.posts(),
+      [
+        json!({"channel_id": "C0SYNTHETIC", "message": "thread answer", "thread_ts": "1700000000.000100"})
+      ]
     );
   }
 
   #[tokio::test]
-  async fn a_dm_opens_the_conversation_first_and_posts_into_it() {
-    let stub = Stub::start(ok_answers());
+  async fn a_dm_and_a_group_dm_open_the_conversation_first_and_post_into_it() {
+    for (users, joined) in [
+      (json!(["U0SYNTHETIC"]), "U0SYNTHETIC"),
+      (json!(["U0SYNTHETIC", "U1SYNTHETIC"]), "U0SYNTHETIC,U1SYNTHETIC"),
+    ] {
+      let mut answers = ok_answers();
+      let link = LINK.replace("C0SYNTHETIC", "D0SYNTHETIC");
+      answers[2].2 = tool_result(json!({"message_link": link}));
+      let stub = Stub::start(answers);
 
-    let sent =
-      stub.sender().send(&json!({"users": ["U0SYNTHETIC"]}), "private answer").await.unwrap();
+      let sent = stub.sender().send(&json!({"users": users}), "private answer").await.unwrap();
+      assert_eq!(sent.url, link);
 
-    assert_eq!(stub.bodies("conversations.open"), [json!({"users": "U0SYNTHETIC"})]);
-    assert_eq!(stub.posts(), [json!({"channel": "D0SYNTHETIC", "text": "private answer"})]);
-    assert_eq!(sent.url, "https://slack.com/archives/D0SYNTHETIC/p1700000000000200");
+      assert_eq!(stub.bodies("conversations.open"), [json!({"users": joined})]);
+      assert_eq!(stub.posts(), [json!({"channel_id": "D0SYNTHETIC", "message": "private answer"})]);
+    }
   }
 
   #[tokio::test]
-  async fn a_group_dm_opens_the_conversation_with_every_user() {
+  async fn a_mrkdwn_body_reaches_the_tool_as_markdown() {
     let stub = Stub::start(ok_answers());
 
     stub
       .sender()
-      .send(&json!({"users": ["U0SYNTHETIC", "U1SYNTHETIC"]}), "group answer")
+      .send(
+        &json!({"channel": "C0SYNTHETIC"}),
+        "<@U0SYNTHETIC> *请看* <https://example.test/plan|计划>\n- 一\n- 二\n谢谢",
+      )
       .await
       .unwrap();
 
-    assert_eq!(stub.bodies("conversations.open"), [json!({"users": "U0SYNTHETIC,U1SYNTHETIC"})]);
-    assert_eq!(stub.posts(), [json!({"channel": "D0SYNTHETIC", "text": "group answer"})]);
+    assert_eq!(
+      stub.posts()[0]["message"],
+      "<@U0SYNTHETIC> **请看** [计划](https://example.test/plan)\n- 一\n- 二\n\n谢谢"
+    );
   }
 
   #[tokio::test]
-  async fn a_missing_chat_write_scope_is_a_rejection_and_posts_nothing() {
-    let stub = Stub::start(vec![
-      ("auth.test", 200, json!({"ok": true, "user_id": "U0SYNTHETIC"})),
-      ("chat.postMessage", 200, json!({"ok": false, "error": "missing_scope"})),
-    ]);
+  async fn a_body_over_the_tool_limit_is_refused_before_any_call() {
+    let stub = Stub::start(ok_answers());
 
     let failure = stub
       .sender()
-      .send(&json!({"channel": "C0SYNTHETIC", "thread": null}), "body")
+      .send(&json!({"channel": "C0SYNTHETIC"}), &"长".repeat(MESSAGE_LIMIT + 1))
       .await
       .unwrap_err();
 
     assert_eq!(failure.outcome, DraftFailureOutcome::Rejected);
-    assert!(failure.detail.contains("missing_scope"), "{}", failure.detail);
-    assert_eq!(stub.posts().len(), 1, "the sender never retries");
+    assert!(failure.detail.contains("5000"), "{}", failure.detail);
+    assert!(stub.requests().is_empty());
   }
 
   #[tokio::test]
-  async fn a_post_that_may_have_gone_out_is_unknown_and_a_refused_one_is_rejected() {
+  async fn a_result_with_a_message_ts_gives_the_permalink() {
+    let context = json!({"message_context": {"message_ts": "1700000000.000200"}});
+    let mut answers = ok_answers();
+    answers[2] = ("mcp", 200, tool_result(context));
+    let stub = Stub::start(answers);
+
+    let sent = stub.sender().send(&json!({"channel": "C0SYNTHETIC"}), "body").await.unwrap();
+
+    assert_eq!(sent.url, "https://slack.com/archives/C0SYNTHETIC/p1700000000000200");
+  }
+
+  #[tokio::test]
+  async fn a_send_that_may_have_gone_out_is_unknown_and_a_refused_one_is_rejected() {
     use DraftFailureOutcome::{Rejected, Unknown};
+    let error =
+      |code: i64| json!({"jsonrpc": "2.0", "id": 1, "error": {"code": code, "message": "m"}});
+    let tool_error = |text: &str| json!({"jsonrpc": "2.0", "id": 1, "result": {"isError": true, "content": [{"type": "text", "text": text}]}});
     for (status, answer, expected) in [
+      (401, json!({}), Rejected),
+      (403, json!({}), Rejected),
       (500, json!({}), Unknown),
-      (503, json!({"ok": false, "error": "service_unavailable"}), Unknown),
-      (200, json!({"ok": false, "error": "internal_error"}), Unknown),
-      (200, json!({"ok": false, "error": "fatal_error"}), Unknown),
-      (200, json!({"ok": true}), Unknown),
-      (429, json!({"ok": false, "error": "ratelimited"}), Rejected),
-      (200, json!({"ok": false, "error": "not_in_channel"}), Rejected),
+      (408, json!({}), Unknown),
+      (429, json!({}), Rejected),
+      (503, json!({}), Unknown),
+      (200, tool_error("missing_scope"), Rejected),
+      (200, tool_error("fatal_error"), Unknown),
+      (303, json!({}), Unknown),
+      (200, tool_error("posted but lookup failed: missing_scope"), Unknown),
+      (
+        200,
+        tool_result(json!({"message_link": "https://slack.com/archives/C0SYNTHETIC"})),
+        Unknown,
+      ),
+      (200, error(-32602), Rejected),
+      (200, error(-32603), Unknown),
+      (200, tool_error("An API error occurred: not_in_channel"), Rejected),
+      (200, tool_error("An API error occurred: internal_error"), Unknown),
+      (200, tool_error("the request timed out"), Unknown),
+      (200, tool_result(json!({"ok": true})), Unknown),
     ] {
-      let stub = Stub::start(vec![
-        ("auth.test", 200, json!({"ok": true, "user_id": "U0SYNTHETIC"})),
-        ("chat.postMessage", status, answer.clone()),
-      ]);
+      let mut answers = ok_answers();
+      answers[2] = ("mcp", status, answer.clone());
+      let stub = Stub::start(answers);
 
       let failure =
         stub.sender().send(&json!({"channel": "C0SYNTHETIC"}), "body").await.unwrap_err();
@@ -535,13 +594,7 @@ mod tests {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let base = format!("http://{}/api/", listener.local_addr().unwrap());
     // The listener holds the connection in its backlog and never answers.
-    charliebot_cli_common::http::ensure_crypto_provider();
-    let sender = SlackDraftSender::with_client(
-      Client::new(),
-      base,
-      "synthetic-user-token".to_string(),
-      Duration::from_millis(20),
-    );
+    let sender = sender_over(base, Duration::from_millis(20));
 
     let failure = sender.send(&json!({"channel": "C0SYNTHETIC"}), "body").await.unwrap_err();
 
@@ -564,13 +617,7 @@ mod tests {
       let mut buffer = [0_u8; 1024];
       while stream.read(&mut buffer).expect("the client closes its timed-out request") != 0 {}
     });
-    charliebot_cli_common::http::ensure_crypto_provider();
-    let sender = SlackDraftSender::with_client(
-      Client::new(),
-      base,
-      "synthetic-user-token".to_string(),
-      Duration::from_secs(2),
-    );
+    let sender = sender_over(base, Duration::from_secs(2));
     let request = tokio::spawn(async move {
       sender.send(&json!({"channel": "C0SYNTHETIC", "thread": null}), "body").await
     });
@@ -589,6 +636,7 @@ mod tests {
     let sender = SlackDraftSender::with_client(
       Client::new(),
       API_BASE.to_string(),
+      MCP_URL.to_string(),
       "synthetic-user-token".to_string(),
       REQUEST_TIMEOUT,
     );

@@ -35,7 +35,7 @@ struct Harness {
   _home: TempDir,
   features: Arc<FeatureContext>,
   tasks: Arc<TaskRuntime>,
-  /// The bodies of the `chat.postMessage` calls.
+  /// The arguments of the send tool's calls.
   posts: Arc<Mutex<Vec<Value>>>,
 }
 
@@ -49,9 +49,11 @@ impl Harness {
         Json(match uri.path().rsplit('/').next().unwrap_or_default() {
           "auth.test" => json!({"ok": true, "user_id": "U_OPERATOR"}),
           "conversations.open" => json!({"ok": true, "channel": {"id": "D1"}}),
-          "chat.postMessage" => {
-            recorded.lock().unwrap().push(serde_json::from_str(&body).unwrap());
-            json!({"ok": true, "ts": "1700000000.000200"})
+          "mcp" => {
+            let call: Value = serde_json::from_str(&body).unwrap();
+            recorded.lock().unwrap().push(call["params"]["arguments"].clone());
+            let context = json!({"message_context": {"message_ts": "1700000000.000200"}});
+            json!({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": context.to_string()}]}})
           }
           _ => json!({"ok": false, "error": "not_scripted"}),
         })
@@ -81,7 +83,12 @@ impl Harness {
     let unused = Arc::new(|_: &_| anyhow::bail!("this test calls no model"));
     register_scripted_types(&mut hooks, unused, Arc::new(ScriptRecord::default())).unwrap();
     hooks.config_section(config::section()).unwrap();
-    hooks.draft_platform(config::NAME, draft::platform_factory_over(base)).unwrap();
+    hooks
+      .draft_platform(
+        config::NAME,
+        draft::platform_factory_over(base.clone(), format!("{base}mcp")),
+      )
+      .unwrap();
     let features = features_over(home.path(), Arc::new(hooks));
     let tasks = task_runtime_over(Arc::clone(&features));
     late.set(Arc::clone(&tasks));
@@ -260,7 +267,7 @@ async fn assert_asked_message_is_sent_once(typed: bool) {
     let (status, sent) = harness.send(&session, draft["draft_id"].as_str().unwrap()).await;
     assert_eq!(status, StatusCode::OK, "{sent}");
     assert_eq!(harness.posts().len(), 1, "{target} typed={typed}: {sent}");
-    assert_eq!(harness.posts()[0]["text"], BODY);
+    assert_eq!(harness.posts()[0]["message"], BODY);
     let stored = harness.features.store.load_chat_events_sync(&session).unwrap();
     assert!(
       stored.iter().any(|stored| stored.to_value()["asked_by"] == json!(event)),

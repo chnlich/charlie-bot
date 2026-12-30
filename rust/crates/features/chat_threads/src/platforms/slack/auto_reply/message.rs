@@ -2,11 +2,11 @@
 //! is read strictly: a missing one is an error, never a default.
 
 use anyhow::{Context, Result, bail};
-use charliebot_core::event_types::BOT_ID;
 use reqwest::Url;
 use serde_json::Value;
 
 use super::ts::SlackTs;
+use crate::platforms::slack::slack_client::bot_marker;
 
 /// A message in one channel: its channel, its time and, for a thread reply, the time of its thread's parent.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,9 +110,9 @@ pub fn flag(object: &Value, name: &str) -> Result<bool> {
     .with_context(|| format!("Slack object has no boolean {name}"))
 }
 
-/// Whether a bot sent the message: a bot's post carries a `bot_id`, or the `bot_message` subtype.
+/// Whether no person typed the message: a bot's or an app's post (`bot_marker`), or the `bot_message` subtype.
 pub fn is_bot(message: &Value) -> bool {
-  message.get(BOT_ID).is_some()
+  bot_marker(message).is_some()
     || message.get("subtype").and_then(Value::as_str) == Some("bot_message")
 }
 

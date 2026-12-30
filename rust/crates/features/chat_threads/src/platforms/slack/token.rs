@@ -3,10 +3,12 @@
 use std::path::Path;
 
 use charliebot_cli_common::exit::CliExit;
+use charliebot_cli_common::request::Request;
 use charliebot_core::config::ConfigError;
 use charliebot_core::credentials::{self, Credentials};
 use charliebot_core::hot_reload::HotReload;
 use reqwest::Url;
+use serde_json::Value;
 
 use crate::platforms::slack::auto_reply::reader::SlackReader;
 use crate::platforms::slack::config;
@@ -60,6 +62,38 @@ pub const USER_READ_METHODS: [&str; 6] = [
   CONVERSATIONS_REPLIES,
   SEARCH_MESSAGES,
 ];
+
+/// Slack's MCP server, which the draft sender posts through.
+pub const MCP_URL: &str = "https://mcp.slack.com/mcp";
+
+/// The JSON-RPC methods the user token may send to [`MCP_URL`] through the CLI: the ones that list the server's tools.
+/// `tools/call` posts in the user's name, so it stays with `charliebot slack draft`.
+const USER_MCP_METHODS: [&str; 3] = ["initialize", "notifications/initialized", "tools/list"];
+
+/// Admit one user-token call of [`MCP_URL`]: a POST whose body is one JSON-RPC object with a method in
+/// [`USER_MCP_METHODS`]. The returned request carries the body as it was parsed here, so that a repeated key cannot
+/// read one way here and another way at the server. The refusal returns before any network call.
+pub fn admit_mcp(method: &str, request: Request) -> Result<Request, CliExit> {
+  let body = request.body_bytes().and_then(|body| serde_json::from_slice::<Value>(body).ok());
+  match body {
+    Some(body)
+      if method.eq_ignore_ascii_case("POST")
+        && body["jsonrpc"] == "2.0"
+        && body.get("params").is_none_or(Value::is_object)
+        && body.get("id").is_none_or(|id| id.is_string() || id.is_number())
+        && body
+          .get("method")
+          .and_then(Value::as_str)
+          .is_some_and(|name| USER_MCP_METHODS.contains(&name)) =>
+    {
+      Ok(request.body(serde_json::to_vec(&body).expect("a JSON value serializes")))
+    }
+    _ => Err(CliExit::error(format!(
+      "the user token is read-only in this CLI: at {MCP_URL} it only sends a POST of one JSON-RPC object whose method is one of {}. For a message in the user's own name use `charliebot slack draft`.",
+      USER_MCP_METHODS.join(", ")
+    ))),
+  }
+}
 
 /// The host that serves a Slack message file's `url_private` and `url_private_download`.
 pub const FILE_HOST: &str = "files.slack.com";

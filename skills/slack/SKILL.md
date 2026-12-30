@@ -17,9 +17,12 @@ Read messages, search conversations, and look up users in the configured Slack w
   `mpim:write`, `search:read`, `users:read`, `files:read`.
 - Send every Web API call through `charliebot slack request <METHOD> <URL>` (see its `--help` for flags). The command
   reads the token inside its own process, so no token appears in a command, an output or a run record.
-- `charliebot slack request` admits only read methods with `slack.user_token`. Post with `slack.bot_token`, which
+- `charliebot slack request` admits only read methods with `slack.user_token`, and at Slack's MCP server
+  only the JSON-RPC methods that list its tools. Post with `slack.bot_token`, which
   carries `files:write` and not `files:read`. A message in the operator's name goes through `charliebot slack draft`;
   `prompts/master.md` "External System Writes" says when it is sent without a click.
+  A draft requires the Slack app's MCP switch to be on. Slack marks the post "via <app>". The tool accepts up to
+  5000 characters.
   `charliebot slack download` fetches a file on Slack's file host, with either token kind.
 - CharlieBot runtime calls use app credentials.
 

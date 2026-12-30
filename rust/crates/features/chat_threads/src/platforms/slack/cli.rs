@@ -7,7 +7,8 @@
 //! limit. `ack` marks thread messages read by their ids, which releases a reply refused for them. `request` reads the
 //! token inside this process, sends one request and prints the response body. `download` reads one Slack file's bytes
 //! into a named path. The user token is read-only in this CLI. It admits only the read methods in
-//! `token::USER_READ_METHODS` and a GET of a file on Slack's file host. The bot token keeps every method. `draft`
+//! `token::USER_READ_METHODS`, the tool listing of Slack's MCP server (`token::admit_mcp`) and a GET of a file on
+//! Slack's file host. The bot token keeps every method. `draft`
 //! registers a channel post, thread reply, DM, or group DM. Its cold read runs before the card registers. For a target
 //! that is people (`--users`, or a direct message's channel id), the command reads the recipients' names
 //! (`draft_recipients`), and the cold read also holds a body that greets someone else. A body starting with `[AI auto
@@ -17,7 +18,6 @@
 //! answered message (`--answers`). Other bodies wait for the click. The server sends the body from the
 //! operator's own account.
 
-use charliebot_core::event_types::BOT_ID;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -50,7 +50,7 @@ use crate::platforms::slack::draft_answers::answers_of;
 use crate::platforms::slack::draft_recipients;
 use crate::platforms::slack::draft_target;
 use crate::platforms::slack::post_mention;
-use crate::platforms::slack::slack_client::USER;
+use crate::platforms::slack::slack_client::{USER, bot_marker};
 use crate::platforms::slack::token::{self, TokenKind};
 use crate::thread_entry::MESSAGE_IDS;
 use crate::thread_reply_cli;
@@ -265,7 +265,7 @@ fn label_thread_replies(home_dir: &Path, url: &str, body: Vec<u8>) -> Result<Vec
     serde_json::from_slice(&body).map_err(|error| CliExit::error(error.to_string()))?;
   if let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) {
     for message in messages.iter_mut() {
-      let bot = message.get(BOT_ID).is_some_and(|bot| !bot.is_null());
+      let bot = bot_marker(message).is_some();
       let operator = message
         .get(USER)
         .and_then(Value::as_str)
@@ -287,8 +287,12 @@ fn execute_request(
   token: &str,
   from_session: bool,
 ) -> Result<Vec<u8>, CliExit> {
-  let request = args.prepare()?;
-  token::admit(kind, &args.url)?;
+  let mut request = args.prepare()?;
+  if kind == TokenKind::User && args.url == token::MCP_URL {
+    request = token::admit_mcp(&args.method, request)?;
+  } else {
+    token::admit(kind, &args.url)?;
+  }
   if kind == TokenKind::Bot {
     post_mention::check(home_dir, &request)?;
     if from_session {
@@ -393,6 +397,8 @@ mod tests {
   use tempfile::TempDir;
 
   use super::*;
+
+  mod mcp;
 
   const USER_TOKEN: &str = "synthetic-user-token";
   const BOT_TOKEN: &str = "synthetic-bot-token";
@@ -1026,7 +1032,7 @@ mod tests {
       "slack:\n  allowed_user_ids: [U_ALLOWED]\n",
     )
     .expect("config file");
-    let body = br#"{"ok":true,"messages":[{"ts":"1","user":"U_ALLOWED"},{"ts":"2","user":"U_COLLEAGUE"},{"ts":"3","user":"U_OTHER"}]}"#;
+    let body = br#"{"ok":true,"messages":[{"ts":"1","user":"U_ALLOWED"},{"ts":"2","user":"U_COLLEAGUE"},{"ts":"3","user":"U_OTHER"},{"ts":"4","user":"U_ALLOWED","app_id":"A_TEST","mcp_app":{},"app_attribution":{"type":"mcp"}}]}"#;
     let url = "https://slack.com/api/conversations.replies?channel=C_TEST&ts=1";
 
     let labeled = label_thread_replies(home.path(), url, body.to_vec()).expect("replies label");
@@ -1038,7 +1044,7 @@ mod tests {
       .iter()
       .map(|message| message["role"].as_str().expect("a role"))
       .collect();
-    assert_eq!(roles, ["operator", "other", "other"]);
+    assert_eq!(roles, ["operator", "other", "other", "bot"]);
     let other_url = "https://slack.com/api/conversations.info?channel=C_TEST";
     assert_eq!(
       label_thread_replies(home.path(), other_url, body.to_vec()).expect("other responses pass"),

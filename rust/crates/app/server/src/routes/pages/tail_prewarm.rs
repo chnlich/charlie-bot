@@ -6,9 +6,11 @@
 
 use std::sync::Arc;
 
+use axum::body::to_bytes;
 use axum::http::Request;
 use charliebot_session_api::page_phases::PagePhases;
 use charliebot_session_api::shell_config;
+use tokio::runtime::Handle;
 
 use super::chat_page;
 use crate::routes::page_memos::build_brotli_tail;
@@ -36,11 +38,14 @@ fn build_tail(state: &Arc<AppState>) -> Result<(), String> {
   let (request, ()) =
     Request::builder().uri("/").body(()).expect("the request builds").into_parts();
   // An empty session name is the shell's.
-  for session in [None, Some(String::new())] {
+  let [first, second] = [None, Some(String::new())].map(|session| {
     let phases = &mut PagePhases::default();
-    chat_page(state, &request, Arc::clone(&cfg), &shell_config, session, phases)
+    let page = chat_page(state, &request, Arc::clone(&cfg), &shell_config, session, phases)
       .map_err(|failure| format!("{}: {}", failure.kind, failure.detail))?;
-  }
-  build_brotli_tail("index.html");
+    Handle::current()
+      .block_on(to_bytes(page.into_body(), usize::MAX))
+      .map_err(|error| error.to_string())
+  });
+  build_brotli_tail("index.html", &first?, &second?);
   Ok(())
 }

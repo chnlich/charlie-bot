@@ -8,8 +8,8 @@
 //!
 //! The chat page changes with the sidebar and bootstrap texts, so brotli compresses it at the fast quality. The
 //! start-up step also compresses the shared scripts at a higher quality, outside the memo's lock ([`build_brotli_tail`]).
-//! From then on a brotli request compresses only the bytes before those scripts, and no request pays the higher
-//! quality. A page without live texts uses the memo quality.
+//! From then on a brotli request compresses only the bytes before those scripts. No request pays the higher
+//! quality, and no request can replace that form. A page without live texts uses the memo quality.
 //!
 //! The rendered template is part of the key: a template, page part or template directory edited on disk renders
 //! different bytes and never matches. The chat page's two large texts compare by identity, and an entry keeps
@@ -21,8 +21,8 @@ use std::time::Instant;
 use bytes::Bytes;
 use charliebot_compat::brotli_form;
 use charliebot_compat::compression::{
-  CompressedEncoding, PageTail, ResponseEncoding, coded_entity_tag, entity_tag, gzip_memoized_body,
-  zstd_data_memo_body,
+  BrotliTail, CompressedEncoding, PageTail, ResponseEncoding, coded_entity_tag, entity_tag,
+  gzip_memoized_body, zstd_data_memo_body,
 };
 use charliebot_compat::responses::Failure;
 use charliebot_services::templating;
@@ -40,8 +40,10 @@ pub(super) const PAGE_BODY_MEMO_ENTRIES_PER_PAGE: usize = 4;
 #[derive(Default)]
 pub(super) struct PageBodyMemo {
   entries: Vec<PageBodyEntry>,
-  /// The compressed forms of each page's static tail, one entry per page, kept while the tail's bytes hold.
+  /// The gzip and zstd forms of each page's static tail, one entry per page, kept while the tail's bytes hold.
   tails: Vec<PageTailEntry>,
+  /// The brotli form of the chat page's tail, which [`build_brotli_tail`] alone writes.
+  brotli_tail: Option<BrotliTail>,
   #[cfg(test)]
   builds: usize,
 }
@@ -125,29 +127,10 @@ fn common_suffix_len(last: &[u8], new: &[u8]) -> usize {
   low
 }
 
-/// Keeps `tail` as the page's compressed tail, in place of the one it held.
-fn keep_tail<'a>(
-  name: &'static str,
-  tail: PageTail,
-  tails: &'a mut Vec<PageTailEntry>,
-) -> &'a mut PageTail {
-  let index = match tails.iter().position(|entry| entry.name == name) {
-    Some(index) => {
-      tails[index].tail = tail;
-      index
-    }
-    None => {
-      tails.push(PageTailEntry { name, tail });
-      tails.len() - 1
-    }
-  };
-  &mut tails[index].tail
-}
-
 /// The compressed form of `body`, whose kept tail is `tail`.
 ///
 /// Until two bodies share a tail, the page compresses whole. Once they do, gzip and zstd reuse the compressed tail
-/// across sessions, and so does brotli once [`build_brotli_tail`] has built its form of that tail.
+/// across sessions. A brotli chat page joins `brotli_tail` when it ends with it, whatever `tail` is.
 fn compressed_page(
   name: &'static str,
   body: &Bytes,
@@ -155,11 +138,10 @@ fn compressed_page(
   live_text: bool,
   encoding: PageEncoding,
   tails: &mut Vec<PageTailEntry>,
+  brotli_tail: Option<&BrotliTail>,
 ) -> Bytes {
-  let head = &body[..body.len() - tail.len()];
-  let held = tails.iter().position(|entry| entry.name == name && entry.tail.holds(tail));
   if encoding == PageEncoding::Brotli && live_text {
-    let joined = held.and_then(|index| tails[index].tail.brotli(head));
+    let joined = brotli_tail.and_then(|form| form.join(body));
     return Bytes::from(joined.unwrap_or_else(|| brotli_form::fast_body(body)));
   }
   if tail.is_empty() || encoding == PageEncoding::Brotli {
@@ -170,10 +152,14 @@ fn compressed_page(
       PageEncoding::Identity => unreachable!("an identity page body travels whole"),
     });
   }
-  let forms = match held {
-    Some(index) => &mut tails[index].tail,
-    None => keep_tail(name, PageTail::new(tail), tails),
-  };
+  let held = tails.iter().position(|entry| entry.name == name && entry.tail.holds(tail));
+  let index = held.unwrap_or_else(|| {
+    tails.retain(|entry| entry.name != name);
+    tails.push(PageTailEntry { name, tail: PageTail::new(tail) });
+    tails.len() - 1
+  });
+  let head = &body[..body.len() - tail.len()];
+  let forms = &mut tails[index].tail;
   Bytes::from(match encoding {
     PageEncoding::Gzip => forms.gzip(head),
     PageEncoding::Zstd => forms.zstd(head),
@@ -192,12 +178,6 @@ fn same_text(held: Option<&Arc<String>>, current: Option<&Arc<String>>) -> bool 
 }
 
 impl PageBodyMemo {
-  /// The tail of the body the page served most recently, empty when that body has none.
-  fn latest_tail(&self, name: &str) -> Bytes {
-    let latest = self.entries.iter().rev().find(|entry| entry.name == name);
-    latest.map_or_else(Bytes::new, |entry| entry.tail.clone())
-  }
-
   /// The finished page body, from the memo when every input still holds its value, recording the memo state and the
   /// substitution, build and compression laps into `phases`.
   #[allow(clippy::too_many_arguments)]
@@ -280,7 +260,7 @@ impl PageBodyMemo {
         index
       }
     };
-    let PageBodyMemo { entries, tails, .. } = self;
+    let PageBodyMemo { entries, tails, brotli_tail, .. } = self;
     let entry = entries.get_mut(index).expect("the page body entry matched or was built");
     let body = entry.body.clone();
     let tail = entry.tail.clone();
@@ -298,7 +278,9 @@ impl PageBodyMemo {
       let live_text = entry.sidebar_text.is_some() || entry.bootstrap_text.is_some();
       let compress_started = Instant::now();
       let bytes = slot
-        .get_or_insert_with(|| compressed_page(name, &body, &tail, live_text, encoding, tails))
+        .get_or_insert_with(|| {
+          compressed_page(name, &body, &tail, live_text, encoding, tails, brotli_tail.as_ref())
+        })
         .clone();
       if fresh {
         PagePhases::record_lap(phases, compress_started, |p| &mut p.compression_ms);
@@ -314,18 +296,18 @@ impl PageBodyMemo {
 static PAGE_BODY_MEMO: LazyLock<Mutex<PageBodyMemo>> =
   LazyLock::new(|| Mutex::new(PageBodyMemo::default()));
 
-/// Compresses the tail of the page's most recent body in the brotli form, when it has a tail, and keeps it for the
-/// requests that follow. The compression takes hundreds of milliseconds and runs without the memo's lock, so a page
-/// opened meanwhile does not wait for it.
-pub(super) fn build_brotli_tail(name: &'static str) {
-  let lock = || PAGE_BODY_MEMO.lock().expect("the page body memo mutex is not poisoned");
-  let tail = lock().latest_tail(name);
+/// Compresses the tail that two bodies of a page share in the brotli form, when they share one, and keeps it for the
+/// requests that follow. It reads neither the memo's bodies nor its kept tails: a request for a page with another ending
+/// can change both at any time. The compression takes hundreds of milliseconds and runs without the memo's lock, so a
+/// page opened meanwhile does not wait for it.
+pub(super) fn build_brotli_tail(name: &'static str, first: &Bytes, second: &Bytes) {
+  let tail = page_tail(name, second, Some(first), &[]);
   if tail.is_empty() {
     return;
   }
-  let mut forms = PageTail::new(&tail);
-  forms.build_brotli();
-  keep_tail(name, forms, &mut lock().tails);
+  let built = BrotliTail::new(&tail);
+  PAGE_BODY_MEMO.lock().expect("the page body memo mutex is not poisoned").brotli_tail =
+    Some(built);
 }
 
 /// The negotiated response coding's name, spelled as the `Content-Encoding` header spells it.
@@ -508,9 +490,7 @@ mod tests {
     let (_, compressed) = page(PageEncoding::Brotli);
     let fast = compressed.expect("a brotli client gets a compressed body").bytes;
     assert_eq!(fast.as_ref(), brotli_form::fast_body(&body), "no brotli tail is ready yet");
-    let mut forms = PageTail::new(&memo.latest_tail("index.html"));
-    forms.build_brotli();
-    keep_tail("index.html", forms, &mut memo.tails);
+    memo.brotli_tail = Some(BrotliTail::new(memo.tails[0].tail.bytes()));
     let later = Arc::new("{\"messages\":[1,2,3,4]}".to_string());
     let (body, compressed) = memo
       .body(
@@ -528,6 +508,41 @@ mod tests {
     brotli::BrotliDecompress(&mut stream.as_ref(), &mut decoded).expect("a brotli page decodes");
     assert_eq!(decoded, body.as_ref());
     assert_ne!(stream.as_ref(), brotli_form::fast_body(&body), "the body joins the ready tail");
+  }
+
+  #[test]
+  fn a_page_with_another_ending_leaves_the_brotli_tail_in_place() {
+    // The global memo, under a name no other test renders.
+    let name = "another_ending.html";
+    let script = |line: &str| format!("<script>{}</script>", line.repeat(1600));
+    let ending = script("const tail = 1;");
+    let template = Arc::new(format!("{}{}{ending}", index_template(), script("const head = 1;")));
+    let sidebar = Arc::new("x".repeat(4096));
+    let page = |template: &Arc<String>, message: &str, encoding| {
+      let bootstrap = Arc::new(format!("[{message}]"));
+      let values = substitutions(&sidebar, &bootstrap);
+      let (body, compressed) =
+        page_body(name, template, &values, Some(&sidebar), Some(&bootstrap), encoding, None)
+          .unwrap();
+      (body, compressed.expect("a compressing client gets a compressed body").bytes)
+    };
+    let other = Arc::new(format!("<p>no session</p>{}{ending}", index_template()));
+    let (first, _) = page(&template, "1", PageEncoding::Brotli);
+    let (second, _) = page(&template, "2", PageEncoding::Brotli);
+    // Before the build reads its two bodies, and again after it, a request brings in the other ending.
+    page(&other, "3", PageEncoding::Gzip);
+    build_brotli_tail(name, &first, &second);
+    page(&other, "5", PageEncoding::Gzip);
+
+    let (body, stream) = page(&template, "4", PageEncoding::Brotli);
+    let mut decoded = Vec::new();
+    brotli::BrotliDecompress(&mut stream.as_ref(), &mut decoded).expect("a brotli page decodes");
+    assert_eq!(decoded, body.as_ref());
+    assert_ne!(
+      stream.as_ref(),
+      brotli_form::fast_body(&body),
+      "the body still joins the ready tail"
+    );
   }
 
   #[test]

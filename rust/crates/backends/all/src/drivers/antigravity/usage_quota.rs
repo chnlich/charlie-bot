@@ -410,6 +410,9 @@ fn parse_bucket(bucket: &Value, group_name: &str) -> anyhow::Result<Value> {
 
 #[cfg(test)]
 mod tests {
+  use std::path::PathBuf;
+
+  use charliebot_core::accounts::AntigravityAccount;
   use charliebot_services::usage::{PANEL_SCOPE_LABEL, PANEL_WINDOW_NAME};
   use serde_json::json;
 
@@ -559,11 +562,9 @@ echo '{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Series 1","descr
 
   #[tokio::test]
   async fn an_extra_login_without_its_token_fails_before_spawning_agy() {
-    let host = CliHost { path: String::new(), home: std::path::PathBuf::new() };
-    let login = Login {
-      label: "second".into(),
-      gemini_dir: std::path::PathBuf::from("/synthetic/missing-gemini"),
-    };
+    let host = CliHost { path: String::new(), home: PathBuf::new() };
+    let login =
+      Login { label: "second".into(), gemini_dir: PathBuf::from("/synthetic/missing-gemini") };
     let account =
       AntigravityQuotaAccount::new(host, login, Arc::new(AntigravityQuotaState::default()));
     let error = account.fetch_usage(&["m".to_string()]).await.unwrap_err();
@@ -595,7 +596,7 @@ echo '{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Series 1","descr
         Some(PoolBilling::Payg),
       ),
     ];
-    cfg.accounts.antigravity = vec![charliebot_core::accounts::AntigravityAccount {
+    cfg.accounts.antigravity = vec![AntigravityAccount {
       label: "second".into(),
       config_dir: "/synthetic/gemini-two".into(),
     }];

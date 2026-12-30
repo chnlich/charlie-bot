@@ -98,6 +98,7 @@ mod tests {
   use crate::drivers::claude_code::claude_launch::{AUTO_COMPACT_WINDOW_ENV, PROMPT_CACHE_TTL_ENV};
   use crate::drivers::claude_code::one_shot_env_from;
   use crate::shared::test_support::backend_option;
+  use charliebot_core::config::PoolBilling;
   use charliebot_services::RuntimeHooks;
   use charliebot_services::backend::Env;
   use charliebot_store::run_records::RunKind;
@@ -155,7 +156,7 @@ mod tests {
     assert!(!super::super::claude_launch::use_short_cache(check, Some("opus"), None, &api));
     let payg = BackendOption {
       model: "claude-opus-5-6".to_string(),
-      billing: Some(charliebot_core::config::PoolBilling::Payg),
+      billing: Some(PoolBilling::Payg),
       ..option("effort: high\n")
     };
     for kind in [RunKind::Work, RunKind::ConditionsCheck] {

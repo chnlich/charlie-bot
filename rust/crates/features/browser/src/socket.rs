@@ -30,6 +30,9 @@ struct Hello {
   /// The extension only tests the code, from its settings page.
   #[serde(default)]
   probe: bool,
+  /// The user stopped the extension while it had no connection here.
+  #[serde(default)]
+  stopped: bool,
 }
 
 pub(crate) async fn serve(
@@ -57,7 +60,10 @@ async fn talk(hub: &Hub, features: &FeatureContext, mut socket: WebSocket) {
     close(socket, WRONG_CODE).await;
     return;
   }
-  let attached = if hello.probe { None } else { hub.attach(hello.sites) };
+  if hello.stopped {
+    hub.stop();
+  }
+  let attached = if hello.probe || hello.stopped { None } else { hub.attach(hello.sites) };
   let Some((id, mut outbound)) = attached else {
     close(socket, IDLE).await;
     return;

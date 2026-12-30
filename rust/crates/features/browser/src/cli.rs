@@ -27,9 +27,10 @@ const STARTING: i32 = 75;
 ///
 /// `ask` and `wait` print the word that ends the wait: LOOK (exit 0), a few seconds after the user stops, or after the
 /// page changed its address by itself. TIME_LIMIT is exit 3. OFFLINE is exit 4: that Chrome is closed, the computer is
-/// off or away, or the user stopped the extension earlier. CLOSED (the tab is gone) and STOPPED (the user pressed Cancel
-/// or the extension's icon) are exit 1. After STOPPED only the user's click on the icon starts it again. Every other
-/// command prints these words too. STILL_LOADING means that `open` returned before the page finished loading.
+/// off or away, or the server restarted after the user stopped the extension. CLOSED (the tab is gone) and STOPPED (the
+/// user pressed Cancel or the extension's icon) are exit 1. After STOPPED only the user's click on the icon starts it
+/// again. Every other command prints these words too. STILL_LOADING means that `open` returned before the page finished
+/// loading.
 ///
 /// Every command runs inside an agent run. `ask` and `wait` may also be a trigger's `--cmd`: their wait goes on after
 /// that run has ended and across a restart of the server. A later `ask` for the site ends an older wait with CLOSED.

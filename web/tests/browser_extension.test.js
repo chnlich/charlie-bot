@@ -38,6 +38,7 @@ async function extension() {
   const sockets = [];
   const down = new Set();
   const clock = {ahead: 0};
+  const pressed = [];
   const quiet = async () => {};
   const chrome = {
     storage: {
@@ -54,7 +55,7 @@ async function extension() {
     windows: {
       create: async ({url}) => {
         const id = tabs.size + 1;
-        tabs.set(id, {id, url, windowId: id, status: 'complete'});
+        tabs.set(id, {id, url, windowId: id, status: 'complete', active: true});
         return {tabs: [tabs.get(id)]};
       },
       update: async (id, change) => { if (change.focused) focused.push(id); },
@@ -62,13 +63,26 @@ async function extension() {
     },
     tabs: {
       get: async id => tabs.get(id),
-      create: async (id, url) => { tabs.set(id, {id, url, windowId: id, status: 'complete'}); },
-      update: async (id, change) => Object.assign(tabs.get(id), change),
+      // The tests open a tab with a number of their own; the extension asks for one with its options.
+      create: async (first, url) => {
+        const tab = typeof first === 'number' ? {id: first, url, windowId: first} : {id: 100 + tabs.size, ...first};
+        tabs.set(tab.id, {status: 'complete', ...tab});
+        return tabs.get(tab.id);
+      },
+      update: async (id, change) => {
+        if (change.active) {
+          for (const tab of tabs.values()) if (tab.windowId === tabs.get(id).windowId) tab.active = false;
+        }
+        return Object.assign(tabs.get(id), change);
+      },
+      move: async (id, {windowId}) => Object.assign(tabs.get(id), {windowId}),
       remove: async ids => [ids].flat().forEach(id => tabs.delete(id)),
       onUpdated: event(), onRemoved: event(),
     },
-    debugger: {attach: quiet, detach: quiet, onDetach: event(), sendCommand: async (target, method) =>
-      method === 'Runtime.evaluate' ? {result: {value: tabs.get(target.tabId).url}} : {}},
+    debugger: {attach: quiet, detach: quiet, onDetach: event(), sendCommand: async (target, method, params) => {
+      if (params.type === 'mousePressed') pressed.push({tab: target.tabId, shown: tabs.get(target.tabId).active});
+      return method === 'Runtime.evaluate' ? {result: {value: tabs.get(target.tabId).url}} : {};
+    }},
     notifications: {create: async (id, options) => { notices.push({id, ...options}); }, clear: quiet,
       onClicked: event()},
     webNavigation: {onCreatedNavigationTarget: event()},
@@ -105,7 +119,7 @@ async function extension() {
     socket.onmessage({data: JSON.stringify({id, ...command})});
     return until(() => socket.sent.find(message => message.id === id));
   };
-  return {run, tabs, focused, notices, sockets, chrome, down, clock};
+  return {run, tabs, focused, notices, sockets, chrome, down, clock, pressed};
 }
 
 test('a server reaches only the tabs that its own connection opened', async () => {
@@ -196,4 +210,59 @@ test('closing the asked tab ends the step and lets the next one forward, while t
   const used = await until(() => sockets[0].sent.find(message => message.event === 'used'));
   assert.equal(used.step, step);
   assert.ok(!sockets[0].sent.some(message => message.event === 'closed'));
+});
+
+// Chrome raises the window of a tab that is in view when a press reaches it.
+test('a press goes into a tab only while its window shows another one', async () => {
+  const {run, tabs, pressed} = await extension();
+  await run('a', {do: 'open', site: 'shop', url: 'https://shop.example/'});
+  await run('a', {do: 'click', site: 'shop', x: 1, y: 1});
+  await run('a', {do: 'drag', site: 'shop', x: 1, y: 1, x2: 9, y2: 1});
+  assert.deepEqual(pressed, [{tab: 1, shown: false}, {tab: 1, shown: false}]);
+  assert.deepEqual([...tabs.values()].map(tab => [tab.id, tab.active]), [[1, true]]);
+});
+
+test('a stop reaches every server, the one without a connection too', async () => {
+  const {chrome, sockets, down} = await extension();
+  down.add('b.example');
+  sockets[1].close();
+  await new Promise(done => setTimeout(done, 20));
+  down.clear();
+  chrome.action.onClicked.fire();
+  await until(() => sockets[2]?.sent.length);
+  assert.ok(sockets[0].sent.some(message => message.event === 'stopped'));
+  assert.equal(sockets[2].url, 'wss://b.example/ws/browser');
+  assert.equal(sockets[2].sent[0].stopped, true);
+  chrome.alarms.onAlarm.fire();
+  await new Promise(done => setTimeout(done, 20));
+  assert.equal(sockets.length, 3);
+});
+
+test("a popup that an agent's click opens moves into the window of its opener", async () => {
+  const {run, tabs, chrome} = await extension();
+  await run('a', {do: 'open', site: 'shop', url: 'https://shop.example/'});
+  await run('a', {do: 'click', site: 'shop', x: 1, y: 1});
+  await chrome.tabs.create(9, 'https://login.example/');
+  chrome.webNavigation.onCreatedNavigationTarget.fire({sourceTabId: 1, tabId: 9});
+  await until(() => tabs.get(9).windowId === 1 && tabs.get(9).active);
+});
+
+test('an alarm reading the server list when the user stops cannot reconnect', async () => {
+  const {chrome, sockets} = await extension();
+  const local = chrome.storage.local;
+  const get = local.get;
+  let resume;
+  local.get = async defaults => {
+    if (defaults.servers) {
+      local.get = get;
+      await new Promise(done => { resume = done; });
+    }
+    return get(defaults);
+  };
+  const [alarm] = chrome.alarms.onAlarm.fire();
+  await until(() => resume);
+  await Promise.all(chrome.action.onClicked.fire());
+  resume();
+  await alarm;
+  assert.equal(sockets.length, 2);
 });

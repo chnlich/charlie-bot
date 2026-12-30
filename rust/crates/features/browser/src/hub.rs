@@ -22,8 +22,6 @@ const QUIET: Duration = Duration::from_secs(6);
 const AWAY: Duration = Duration::from_secs(10 * 60);
 /// How long an open tab keeps the connection after the last command.
 const NO_AGENT: Duration = Duration::from_secs(30 * 60);
-/// How long `Stopped` still answers after the user stopped the extension. Later commands find it offline.
-const STOPPED_FOR: Duration = Duration::from_secs(5);
 
 /// The answer of one command.
 #[derive(Debug, PartialEq)]
@@ -54,7 +52,8 @@ struct State {
   sites: Sites,
   /// The step of each site that the user last acted in, and when.
   used: HashMap<String, (String, Instant)>,
-  stopped: Option<Instant>,
+  /// The user stopped the extension, and it has not connected since.
+  stopped: bool,
   busy: usize,
   last: Instant,
   linked: Instant,
@@ -87,7 +86,7 @@ impl Hub {
         answers: HashMap::new(),
         sites: HashMap::new(),
         used: HashMap::new(),
-        stopped: None,
+        stopped: false,
         busy: 0,
         last: now,
         linked: now,
@@ -105,10 +104,11 @@ impl Hub {
   }
 
   /// Take a new connection that states `sites`, when a command is running or a recent one left a tab open. It replaces
-  /// an older connection. `None` refuses it for now.
+  /// an older connection. `None` refuses it for now. Either way the extension runs, so a stop is over.
   pub(crate) fn attach(&self, sites: Sites) -> Option<(u64, mpsc::UnboundedReceiver<String>)> {
     let (send, receive) = mpsc::unbounded_channel();
     let mut state = self.lock();
+    state.stopped = false;
     if state.busy == 0 && (sites.is_empty() || state.last.elapsed() >= NO_AGENT) {
       return None;
     }
@@ -116,10 +116,15 @@ impl Hub {
     let id = state.links;
     state.link = Some(Link { id, send });
     state.sites = sites;
-    state.stopped = None;
     drop(state);
     self.notify();
     Some((id, receive))
+  }
+
+  /// Note that the user stopped the extension. Every command answers `STOPPED` until it connects again.
+  pub(crate) fn stop(&self) {
+    self.lock().stopped = true;
+    self.notify();
   }
 
   /// Whether the connection `id` is to be closed: nothing wants it, or a newer one replaced it.
@@ -127,9 +132,7 @@ impl Hub {
     let state = self.lock();
     state.link.as_ref().is_none_or(|link| link.id != id)
       || state.busy == 0
-        && (state.sites.is_empty()
-          || state.last.elapsed() >= NO_AGENT
-          || state.stopped.is_some_and(|at| at.elapsed() >= STOPPED_FOR))
+        && (state.sites.is_empty() || state.last.elapsed() >= NO_AGENT || state.stopped)
   }
 
   pub(crate) fn detach(&self, id: u64) {
@@ -162,7 +165,7 @@ impl Hub {
       Some("closed") => {
         state.sites.remove(&site);
       }
-      Some("stopped") => state.stopped = Some(Instant::now()),
+      Some("stopped") => state.stopped = true,
       _ => {
         let number = data.get("id").and_then(Value::as_u64);
         if let Some(answer) = number.and_then(|number| state.answers.remove(&number)) {
@@ -182,11 +185,7 @@ impl Hub {
   }
 
   fn busy(&self) -> Busy<'_> {
-    let mut state = self.lock();
-    if state.busy == 0 && state.stopped.is_some_and(|at| at.elapsed() >= STOPPED_FOR) {
-      state.stopped = None;
-    }
-    state.busy += 1;
+    self.lock().busy += 1;
     Busy(self)
   }
 
@@ -197,7 +196,7 @@ impl Hub {
       loop {
         {
           let state = self.lock();
-          if state.link.is_some() || state.stopped.is_some() {
+          if state.link.is_some() || state.stopped {
             return;
           }
         }
@@ -215,7 +214,7 @@ impl Hub {
     }
     let (number, link, mut answer) = {
       let mut state = self.lock();
-      if state.stopped.is_some() {
+      if state.stopped {
         return Answer::Word("STOPPED");
       }
       let Some((link, send)) = state.link.as_ref().map(|link| (link.id, link.send.clone())) else {
@@ -237,7 +236,7 @@ impl Hub {
       loop {
         {
           let state = self.lock();
-          if state.stopped.is_some() {
+          if state.stopped {
             return Err("STOPPED");
           }
           if state.link.as_ref().is_none_or(|current| current.id != link) {
@@ -283,7 +282,7 @@ impl Hub {
   async fn open_step(&self, site: &str) -> Result<String, Answer> {
     self.connected().await;
     let state = self.lock();
-    if state.stopped.is_some() {
+    if state.stopped {
       return Err(Answer::Word("STOPPED"));
     }
     if state.link.is_none() {
@@ -303,7 +302,7 @@ impl Hub {
     loop {
       {
         let mut state = self.lock();
-        if state.stopped.is_some() {
+        if state.stopped {
           return Answer::Word("STOPPED");
         }
         // A step that is no longer the site's one has ended: its tabs are gone, or a later `ask` replaced it.
@@ -374,6 +373,20 @@ mod tests {
     tokio::time::advance(QUIET).await;
     hub.take(id, json!({"event": "closed", "site": "shop"}));
     assert_eq!(wait(&hub, "two").await, Answer::Word("CLOSED"));
+  }
+
+  #[tokio::test(start_paused = true)]
+  async fn a_stop_answers_every_command_until_the_extension_connects_again() {
+    let hub = Hub::new();
+    hub.stop();
+    let start = Instant::now();
+    tokio::time::advance(AWAY).await;
+    assert_eq!(hub.run(command(Action::Text)).await, Answer::Word("STOPPED"));
+    assert_eq!(wait(&hub, "one").await, Answer::Word("STOPPED"));
+    assert_eq!(start.elapsed(), AWAY);
+    // A connection that nothing wants is refused, and still ends the stop.
+    assert!(hub.attach(HashMap::new()).is_none());
+    assert_eq!(hub.run(command(Action::Text)).await, Answer::Word("OFFLINE"));
   }
 
   #[tokio::test(start_paused = true)]

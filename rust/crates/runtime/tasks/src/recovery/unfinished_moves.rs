@@ -140,7 +140,7 @@ async fn finish_moves_into(
       .filter(|input| !cut.inputs.iter().any(|copy| copy["id"] == input["id"]))
       .collect();
     if !missing.is_empty() {
-      let guard = store.control_lock().await;
+      let guard = store.control_lock_with_facts(&[to]).await?;
       listener_moved::copy_waiting_inputs(store, &guard, to, &missing)?;
       guard.release().await?;
       cut.inputs.extend(missing);
@@ -156,7 +156,7 @@ async fn finish_moves_into(
       file: cut.file,
     };
     if !unrecorded.is_empty() {
-      let guard = store.control_lock().await;
+      let guard = store.control_lock_with_facts(&[to]).await?;
       departure.record(store, &guard, &unrecorded)?;
       guard.release().await?;
     }

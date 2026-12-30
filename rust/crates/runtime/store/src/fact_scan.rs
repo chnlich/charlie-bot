@@ -1072,8 +1072,9 @@ mod tests {
     let (sealed, folded) =
       (scanned.node_facts("synthetic").unwrap(), cold.node_facts("synthetic").unwrap());
     let (sealed, folded) = (sealed.task().unwrap(), folded.task().unwrap());
-    let values =
-      |events: &[SharedChatEvent]| events.iter().map(|event| event.to_value()).collect::<Vec<_>>();
+    fn values<'a>(events: impl IntoIterator<Item = &'a SharedChatEvent>) -> Vec<serde_json::Value> {
+      events.into_iter().map(|event| event.to_value()).collect()
+    }
     assert_eq!(sealed.task_state, folded.task_state);
     assert_eq!(sealed.run_outcomes, folded.run_outcomes);
     assert_eq!(sealed.run_finish_positions, folded.run_finish_positions);

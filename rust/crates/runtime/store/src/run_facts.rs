@@ -1,6 +1,6 @@
 //! The bounded event-history memo shared by Store and run-record readers.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
 use crate::event_types::SharedChatEvent;
@@ -10,8 +10,8 @@ use crate::event_types::SharedChatEvent;
 /// Recovery and dispatch read the same outcome and stop-request maps as the bounded run-facts memo.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RunFacts {
-  pub(crate) outcomes: HashMap<String, Option<String>>,
-  pub(crate) stop_requests: HashMap<String, HashSet<Option<String>>>,
+  pub(crate) outcomes: imbl::HashMap<String, Option<String>>,
+  pub(crate) stop_requests: imbl::HashMap<String, HashSet<Option<String>>>,
   #[cfg(test)]
   pub(crate) observed_events: usize,
 }

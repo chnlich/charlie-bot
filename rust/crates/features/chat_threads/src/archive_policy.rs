@@ -46,7 +46,7 @@ pub async fn write_binding_policy(
 ) -> StoreResult<Option<SessionMetadata>> {
   let config = features.config.get().map_err(config_error)?;
   let _ = features.store.read_metadata_fresh(session_id);
-  let guard = features.store.control_lock().await;
+  let guard = features.store.control_lock_with_facts(&[session_id]).await?;
   session_archive::write_fields_locked(
     &features.store,
     &guard,
@@ -65,7 +65,7 @@ pub async fn record_inbound(features: &FeatureContext, session_id: &str) -> Stor
   session_archive::checkpoint(session_archive::point::FOLLOW_BEFORE_ADMISSION, session_id).await;
   let _ = features.store.read_metadata_fresh(session_id);
   let _ = features.store.archived_of_fresh(session_id);
-  let guard = features.store.control_lock().await;
+  let guard = features.store.control_lock_with_facts(&[session_id]).await?;
   let meta = features
     .store
     .load_meta(session_id)

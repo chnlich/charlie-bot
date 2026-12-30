@@ -475,7 +475,7 @@ async fn persist_request_event(
     let (guard, stored) = features
       .store
       .lock_with_stored_event(session_id, Some(&event_id), || async {
-        Ok(features.store.control_lock().await)
+        features.store.control_lock_with_facts(&[session_id]).await
       })
       .await?;
     let request_fields = Value::Object(fields.clone());

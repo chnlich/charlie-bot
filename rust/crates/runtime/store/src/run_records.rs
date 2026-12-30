@@ -976,11 +976,8 @@ impl Store {
     pid: u32,
     pid_start: &str,
   ) -> StoreResult<RunRecord> {
-    // Warm the node's run facts outside the lock; the in-lock read answers from the memo while
-    // the session's history and records generations are unchanged.
-    self.node_state(session_id)?;
     let run_lock = self.run_lock(session_id, run_id).await;
-    let guard = self.control_lock().await;
+    let guard = self.control_lock_with_facts(&[session_id]).await?;
     let mut run = require_run(self, session_id, run_id)?;
     let facts = self.node_state(session_id)?;
     if facts.runs.stop_requested(run_id, None) {
@@ -1282,16 +1279,15 @@ impl Store {
     run_id: &str,
     reason: &str,
   ) -> StoreResult<StopRequest> {
-    // Warm the node's run facts and the run listing outside the lock; the in-lock reads answer
-    // from the memo and the held listing while the session's generations are unchanged.
-    self.node_state(session_id)?;
+    // Warm the run listing outside the lock; the in-lock read answers from the held listing while the session's
+    // generations are unchanged.
     let _run_lists = self.hold_session_run_lists(session_id);
     self.list_run_records_sync(session_id)?;
     let run;
     {
       // A finish in progress writes the exit code after its fact: the run lock waits for the record.
       let _run = self.run_lock(session_id, run_id).await;
-      let guard = self.control_lock().await;
+      let guard = self.control_lock_with_facts(&[session_id]).await?;
       run = require_run(self, session_id, run_id)?;
       let facts = self.node_state(session_id)?;
       if let Some(outcome) = facts.runs.terminal_outcome(run_id)? {

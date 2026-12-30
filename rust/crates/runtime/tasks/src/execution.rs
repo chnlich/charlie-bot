@@ -273,7 +273,8 @@ impl TaskExecutionAdapter {
       };
       let _run_lock = self.features.store.run_lock(session_id, &predicted).await;
       let lock_holder = self.features.store.control_lock_holder();
-      let guard = self.features.store.control_lock_after_tree_index()?.await?;
+      let guard =
+        self.features.store.control_lock_after_tree_index_with_facts(&[session_id]).await?;
       lap_with("lock", lock_holder);
       let mut meta = self.features.store.load_task_meta(session_id).await?;
       let state = self.features.store.node_state(session_id)?;
@@ -759,7 +760,7 @@ impl TaskExecutionAdapter {
           };
           let seen = features.store.history_identity(&session_id)?;
           let mut recorded = turn_end()?;
-          let guard = features.store.control_lock().await;
+          let guard = features.store.control_lock_with_facts(&[&session_id]).await?;
           // A `master_done` this run already has — durable or still syncing — is not written twice: a
           // retried finish after a rolled-back sync finds the fact gone and persists it again.
           if features.store.history_identity(&session_id)? != seen {

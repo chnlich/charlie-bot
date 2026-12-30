@@ -11,6 +11,7 @@ charliebot-cli-common.workspace = true
 charliebot-compat.workspace = true
 charliebot-core.workspace = true
 crossbeam-utils.workspace = true
+imbl.workspace = true
 lru.workspace = true
 memchr.workspace = true
 nix.workspace = true

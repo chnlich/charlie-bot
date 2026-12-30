@@ -138,7 +138,7 @@ pub async fn attach(
   let locks =
     store.place_locks([(name, place.key.as_str()), (RECEIVING_SESSION, session_id)]).await;
   let _ = listener_files::read_listener(&home, name, &place.key);
-  let guard = store.control_lock().await;
+  let guard = store.control_lock_with_facts(&[session_id]).await?;
   if was_open && is_archived(features, session_id).await? {
     return Err(ThreadReplyError::refused(
       StatusCode::CONFLICT,

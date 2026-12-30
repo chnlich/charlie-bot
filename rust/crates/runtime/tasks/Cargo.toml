@@ -37,6 +37,7 @@ flate2.workspace = true
 futures-util.workspace = true
 glob.workspace = true
 ignore.workspace = true
+imbl.workspace = true
 jieba-rs.workspace = true
 jiff.workspace = true
 libc.workspace = true

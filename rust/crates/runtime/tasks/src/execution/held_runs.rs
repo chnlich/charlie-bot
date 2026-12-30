@@ -606,7 +606,7 @@ impl TaskExecutionAdapter {
     );
     let parent_epoch = self.features.store.prime_aggregator(parent).await?;
     let (report, created) = {
-      let guard = self.features.store.control_lock().await;
+      let guard = self.features.store.control_lock_with_facts(&[session_id, parent]).await?;
       // The source id is derived from the run, so the report's stable id dedupes every later wait report of this run.
       let source = ChatEvent::from(json!({ "id": control_events::stable_run_wait_id(&run.id) }));
       let out = self

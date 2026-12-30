@@ -223,7 +223,7 @@ impl TaskExecutionAdapter {
     .await;
     let parent_epoch = self.features.store.prime_aggregator(parent_id).await?;
     let (report, report_created) = {
-      let guard = self.features.store.control_lock().await;
+      let guard = self.features.store.control_lock_with_facts(&[session_id, parent_id]).await?;
       if self.features.store.task_state(session_id)? != "open" {
         guard.release().await?;
         return Ok(());

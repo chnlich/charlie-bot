@@ -363,12 +363,11 @@ pub async fn land(
     (None, None)
   };
   let epoch = features.store.prime_aggregator(&target.session_id).await?;
-  // Read ahead of the lock what the locked part reads: the listener file and the event index.
+  // Read ahead of the lock the listener file that the locked part reads.
   let _ = listener_files::read_listener(&home, platform.name, &target.key);
-  let _ = features.store.warm_node_state(&target.session_id);
   let stored = {
     let _place = features.store.place_locks([(platform.name, target.key.as_str())]).await;
-    let guard = features.store.control_lock().await;
+    let guard = features.store.control_lock_with_facts(&[&target.session_id]).await?;
     let Some(mut file) = listener_files::read_listener(&home, platform.name, &target.key)? else {
       skip_log::log(platform, &target.session_id, &target.key, &message.id, Refusal::ListenerMoved);
       return Ok(None);

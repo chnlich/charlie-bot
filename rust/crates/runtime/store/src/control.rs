@@ -281,16 +281,8 @@ impl ControlLock {
     self.queue(Location::caller(), true)
   }
 
-  /// [`ControlLock::lock_for_user`] when `for_user`, else [`ControlLock::lock`].
-  #[track_caller]
-  pub(crate) fn lock_as(
-    &self,
-    for_user: bool,
-  ) -> impl Future<Output = ControlGuard> + Send + use<> {
-    self.queue(Location::caller(), for_user)
-  }
-
-  fn queue(
+  /// The lock for `caller`, for a wrapper that takes it later than the call that names the position.
+  pub(crate) fn queue(
     &self,
     caller: &'static Location<'static>,
     for_user: bool,

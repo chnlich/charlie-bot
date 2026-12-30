@@ -52,7 +52,7 @@ pub(super) async fn check_and_append(
   snapshot: &PostSnapshot,
   timing: &mut PostTiming,
 ) -> Result<LockedOutcome, WebReplyError> {
-  let guard = features.store.control_lock().await;
+  let guard = features.store.control_lock_with_facts(&[session_id]).await?;
   timing.lap("lock");
   let Some(checked_version) =
     reply_history::unchanged_since(&features.store, session_id, &snapshot.version, request_id)?

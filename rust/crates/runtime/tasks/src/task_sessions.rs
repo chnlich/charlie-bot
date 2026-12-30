@@ -21,7 +21,7 @@ pub async fn create_retry(
   let _ = store.task_state(session_id);
   let _ = store.read_run_sync(session_id, original_run_id);
   let _ = store.read_run_sync(session_id, &stable_run_id(session_id, request_id));
-  let guard = store.control_lock().await;
+  let guard = store.control_lock_with_facts(&[session_id]).await?;
   create_retry_locked(
     &guard,
     store,

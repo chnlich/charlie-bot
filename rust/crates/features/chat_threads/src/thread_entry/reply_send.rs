@@ -322,7 +322,7 @@ async fn send(
       let (guard, stored) = features
         .store
         .lock_with_stored_event(session_id, Some(event_id), || async {
-          Ok(features.store.control_lock().await)
+          features.store.control_lock_with_facts(&[session_id]).await
         })
         .await?;
       if let Some(existing) = charliebot_store::control_events::replay_request_event(

@@ -74,6 +74,7 @@ chrono = "0.4"
 chrono-tz = "0.10"
 crossbeam-utils = "0.8"
 data-encoding = "2"
+imbl = { version = "7", features = ["serde"] }
 libc = "0.2"
 libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
 memchr = "2"

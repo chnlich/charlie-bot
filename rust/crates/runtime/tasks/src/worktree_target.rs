@@ -147,7 +147,7 @@ impl TaskExecutionAdapter {
     let Some(worktree_path) = run.worktree_path.as_deref() else { return };
     let result: anyhow::Result<()> = async {
       let moved = {
-        let _guard = self.features.store.control_lock().await;
+        let _guard = self.features.store.control_lock_with_facts(&[session_id]).await?;
         if self.worktree_has_live_run(session_id, run, worktree_path)? {
           return Ok(());
         }

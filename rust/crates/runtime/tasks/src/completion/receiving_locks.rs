@@ -17,7 +17,11 @@ impl TaskCompletion {
     loop {
       let targets =
         store.place_locks(subtree.iter().map(|id| (RECEIVING_SESSION, id.as_str()))).await;
-      let guard = store.control_lock_after_tree_index()?.await?;
+      let guard = store
+        .control_lock_after_tree_index_with_facts(
+          &subtree.iter().map(String::as_str).collect::<Vec<_>>(),
+        )
+        .await?;
       let current = self.subtree_ids(session_id)?;
       if current == *subtree {
         return Ok((targets, guard));

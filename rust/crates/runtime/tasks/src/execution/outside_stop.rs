@@ -125,11 +125,9 @@ impl TaskExecutionAdapter {
     // is the running run. A retry that an operator registered before this lock is the run's one
     // retry, so the continuation starts none beside it.
     let _run_lists = self.features.store.hold_session_run_lists(session_id);
-    // Warm the node fold and the run listing outside the lock; the in-lock reads answer from the
-    // warm caches.
-    let _ = self.features.store.node_state(session_id)?;
+    // Warm the run listing outside the lock; the in-lock read answers from the held listing.
     let _ = self.features.store.list_run_records_sync(session_id)?;
-    let guard = self.features.store.control_lock().await;
+    let guard = self.features.store.control_lock_with_facts(&[session_id]).await?;
     if self.features.store.run_stop_requested(session_id, &run.id)?
       || self.features.store.task_state(session_id)? != "open"
       || self

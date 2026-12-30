@@ -191,6 +191,9 @@ pub(crate) struct CachedChatEvents {
   pub(crate) next_event_index: usize,
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
+type WarmLockHook = Arc<dyn Fn(&Store) + Send + Sync>;
+
 /// Work done on node histories since the store opened, read through [`Store::history_work`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct HistoryWork {
@@ -502,6 +505,9 @@ pub struct Store {
   pub(crate) metadata_stat_hook: StdMutex<Option<MetadataStatHook>>,
   #[cfg(any(test, feature = "test-hooks"))]
   pub(crate) event_read_hook: StdMutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+  /// Runs after each acquisition of [`Store::lock_with_warm_state`], before its check of the facts.
+  #[cfg(any(test, feature = "test-hooks"))]
+  pub(crate) warm_lock_hook: StdMutex<Option<WarmLockHook>>,
   /// Runs once between the fold of a run-facts read and its read of the fold's memo.
   #[cfg(test)]
   pub(crate) facts_reread_hook: StdMutex<Option<fn(&Store)>>,
@@ -674,6 +680,8 @@ impl Store {
       metadata_stat_hook: StdMutex::new(None),
       #[cfg(any(test, feature = "test-hooks"))]
       event_read_hook: StdMutex::new(None),
+      #[cfg(any(test, feature = "test-hooks"))]
+      warm_lock_hook: StdMutex::new(None),
       #[cfg(test)]
       facts_reread_hook: StdMutex::new(None),
       #[cfg(test)]

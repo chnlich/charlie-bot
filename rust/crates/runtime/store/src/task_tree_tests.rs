@@ -1731,7 +1731,7 @@ fn fact_fold_tracks_boundaries_closes_reports_and_run_positions() {
     facts.input_candidates.iter().map(|event| event["id"].as_str().unwrap()).collect::<Vec<_>>(),
     ["input-c", "report", "message"]
   );
-  assert_eq!(facts.confirmed_input_ids, HashSet::from(["input-c".to_string()]));
+  assert_eq!(facts.confirmed_input_ids, imbl::HashSet::from_iter(["input-c".to_string()]));
   assert_eq!(facts.run_outcomes["run-a"], "success");
   assert_eq!(facts.terminal_run_outcome("run-a").unwrap(), Some(RunOutcomeKind::Success));
   assert_eq!(facts.run_finish_positions["run-a"], 7);
@@ -1739,7 +1739,7 @@ fn fact_fold_tracks_boundaries_closes_reports_and_run_positions() {
   assert_eq!(facts.close_requests.len(), 1);
   assert_eq!(
     facts.delivered_reports,
-    HashSet::from([("child-a".to_string(), "event-a".to_string())])
+    imbl::HashSet::from_iter([("child-a".to_string(), "event-a".to_string())])
   );
   assert_eq!(facts.covered, events.len());
 }

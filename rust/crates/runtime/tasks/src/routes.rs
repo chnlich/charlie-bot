@@ -674,6 +674,7 @@ async fn run_delegation(
   match delegate_task_tree(
     &runtime,
     &request,
+    &child_session_id,
     &caller_identity,
     &task_spec,
     &subagent,
@@ -852,7 +853,8 @@ async fn delegate_bound_round(
   let caller = caller_identity.task_caller();
   let prepared = features.store.prepare_task_create(&create_request, &caller)?;
   lap("prepare");
-  let guard = features.store.control_lock_after_tree_index()?.await?;
+  let guard =
+    features.store.control_lock_after_tree_index_with_facts(&[&request.session_id]).await?;
   lap("lock");
   if let Some(worker) =
     (readers.round_in_flight)(features, bound_task, &request.session_id).map_err(internal)?
@@ -958,6 +960,7 @@ impl From<StoreError> for DelegateError {
 async fn delegate_task_tree(
   runtime: &TaskRuntime,
   request: &DelegateRequest,
+  child_session_id: &str,
   caller_identity: &CallerIdentity,
   task_spec: &TaskSpec,
   subagent: &SubagentBackend,
@@ -990,7 +993,11 @@ async fn delegate_task_tree(
   let prepared = features.store.prepare_task_create(&create_request, &caller)?;
   lap("prepare");
   let lock_holder = features.store.control_lock_holder();
-  let guard = features.store.control_lock_after_tree_index()?.await?;
+  let mut read = vec![request.session_id.as_str()];
+  if prepared.is_none() {
+    read.push(child_session_id);
+  }
+  let guard = features.store.control_lock_after_tree_index_with_facts(&read).await?;
   lap_with("lock", lock_holder);
   let child = features
     .store

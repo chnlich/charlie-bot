@@ -121,10 +121,14 @@ async fn listened_pulls(handles: &Arc<Handles>) -> Result<Vec<Listened>> {
   for key in listener_files::listener_keys(home, NAME)? {
     let _place = store.place_locks([(NAME, key.as_str())]).await;
     // Read ahead of the lock what is read again under it, which decides.
+    let mut read = None;
     if let Ok(Some(file)) = listener_files::read_listener(home, NAME, &key) {
       let _ = is_archived(handles, &file.session_id);
+      read = Some(file.session_id);
     }
-    let guard = store.control_lock_after_tree_index()?.await?;
+    let guard = store
+      .control_lock_after_tree_index_with_facts(&read.as_deref().into_iter().collect::<Vec<_>>())
+      .await?;
     let Some(ListenerFile { session_id, .. }) = listener_files::read_listener(home, NAME, &key)?
     else {
       continue;
@@ -217,8 +221,7 @@ async fn deliver(
   let _place = store.place_locks([(NAME, listened.key.as_str())]).await;
   let _ = listener_files::read_listener(home, NAME, &listened.key);
   let _ = is_archived(handles, session_id);
-  let _ = store.warm_node_state(session_id);
-  let guard = store.control_lock_after_tree_index()?.await?;
+  let guard = store.control_lock_after_tree_index_with_facts(&[session_id]).await?;
   let Some(mut file) = listener_files::read_listener(home, NAME, &listened.key)?
     .filter(|file| file.session_id == session_id)
   else {

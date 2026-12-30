@@ -162,9 +162,9 @@ impl Dispatcher {
     let _ = crate::restore_chain::read_ahead(&self.store, session_id).await;
     let (restored, announcements) = {
       let guard = if sender.is_some() {
-        self.store.control_lock_after_tree_index()?.await?
+        self.store.control_lock_after_tree_index_with_facts(&[session_id]).await?
       } else {
-        self.store.control_lock().await
+        self.store.control_lock_with_facts(&[session_id]).await?
       };
       let actor = match sender {
         None => ACTOR_USER,

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+use charliebot_core::home::SKILLS_DIR_NAME;
 use charliebot_core::{config, git};
 use charliebot_tasks::prompts::PROMPTS_DIR_NAME;
 use regex::Regex;
@@ -106,8 +107,8 @@ fn rule_files(repo: &Path, before: &str) -> anyhow::Result<Vec<(String, String)>
   let has_origin_main =
     git::command_in(repo).args(["rev-parse", "--verify", "--quiet", &origin_main]).output()?;
   let reference = if has_origin_main.status.success() { origin_main.as_str() } else { "HEAD" };
-  files_at(repo, reference, before, &[PROMPTS_DIR_NAME, "skills"], |path| {
-    match path.strip_prefix("skills/") {
+  files_at(repo, reference, before, &[PROMPTS_DIR_NAME, SKILLS_DIR_NAME], |path| {
+    match path.strip_prefix(SKILLS_DIR_NAME).and_then(|rest| rest.strip_prefix('/')) {
       Some(rest) => rest.split('/').next().is_some_and(|skill| RULE_SKILLS.contains(&skill)),
       None => !Path::new(path).starts_with(Path::new(PROMPTS_DIR_NAME).join("cron")),
     }

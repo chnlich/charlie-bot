@@ -8,7 +8,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use charliebot_core::home::{CLAUDE_CONFIG_DIR_NAME, SKILL_FILE_NAME};
+use charliebot_core::home::{CLAUDE_CONFIG_DIR_NAME, SKILL_FILE_NAME, SKILLS_DIR_NAME};
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_services::backend::{AGENTS_INSTRUCTIONS_FILE_NAME, CLAUDE_INSTRUCTIONS_FILE_NAME};
 use charliebot_services::memory_hooks::{MemoryEntryView, memory_ref};
@@ -23,8 +23,6 @@ pub const MODEL_TEXT: &str = "skill:writing-style/model-text";
 const REPO_DOC_NAMES: [&str; 2] = [CLAUDE_INSTRUCTIONS_FILE_NAME, AGENTS_INSTRUCTIONS_FILE_NAME];
 /// The config directories of a repository; the `skills` directory under each one holds its private skills.
 const REPO_SKILL_DIRS: [&str; 2] = [CLAUDE_CONFIG_DIR_NAME, ".agents"];
-/// The directory under the charlie-bot checkout and the profile home that holds the synced global skills.
-const SKILLS_DIR_NAME: &str = "skills";
 /// The audience that admits a memory entry to the manager.
 const MASTER_AUDIENCE: &str = "master";
 /// A repository document at most this many bytes is a redirect stub, which names another file and carries no content.

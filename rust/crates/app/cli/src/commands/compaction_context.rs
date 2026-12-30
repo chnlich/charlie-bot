@@ -641,7 +641,10 @@ fn resolved_skill_path(read: &SkillRead, home: &Path, repo: &RepoRoot) -> Option
       return Some(named);
     }
   }
-  for root in [home.join("skills"), repo.served_root("skills").join("skills")] {
+  for root in [
+    home.join(home::SKILLS_DIR_NAME),
+    repo.served_root(home::SKILLS_DIR_NAME).join(home::SKILLS_DIR_NAME),
+  ] {
     let candidate = root.join(&read.name).join(home::SKILL_FILE_NAME);
     if is_file(&candidate) {
       return Some(candidate);

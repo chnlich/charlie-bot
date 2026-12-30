@@ -10,13 +10,15 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::home::SKILLS_DIR_NAME;
+
 /// The repository directory of the cron prompts that serve CharlieBot development.
 pub const DEV_CRON_DIR: &str = "dev/cron";
 
 /// The repository directories that a release serves. A path under one of them is read from the release when the
 /// release holds that directory. `dev/improve` and `dev/cron` serve their markdown files only: the programs stay in the
 /// checkout.
-pub const SERVED_DIRS: [&str; 5] = ["web", "prompts", "skills", "dev/improve", DEV_CRON_DIR];
+pub const SERVED_DIRS: [&str; 5] = ["web", "prompts", SKILLS_DIR_NAME, "dev/improve", DEV_CRON_DIR];
 
 /// The served directory that holds the repository path `repo_path`, or `None` when no served directory holds it. A
 /// leading `./` names the same path as the path without it.

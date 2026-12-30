@@ -37,6 +37,9 @@ pub const CLAUDE_CONFIG_DIR_NAME: &str = ".claude";
 /// file is `config::CREDENTIALS_FILENAME`.
 pub const CREDENTIALS_FILE: &str = ".credentials.json";
 
+/// The directory of skills: the repository's, the profile home's and the synced global skills'.
+pub const SKILLS_DIR_NAME: &str = "skills";
+
 /// The file that holds a skill's header and body, one per skill directory under a `skills` directory: the repository's,
 /// the profile home's and the synced global skills'. The skill catalog and the compaction hook read it by this name.
 pub const SKILL_FILE_NAME: &str = "SKILL.md";

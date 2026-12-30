@@ -2237,11 +2237,18 @@ const OWNER_TABLE: &[OwnerRow] = &[
 
 /// Plain path part names that other literals also spell, as a feature id or an asset path segment. Only the whole
 /// argument of a path call (`join`, `Path::new`, `PathBuf::from`) names the directory, so only that fails.
-const PATH_ARGUMENT_OWNER_TABLE: &[OwnerRow] = &[OwnerRow {
-  name: "artifacts",
-  owner: "runtime/store",
-  hint: "Use `charliebot_store::layout::artifacts_dir` or `ARTIFACTS_DIR_NAME`.",
-}];
+const PATH_ARGUMENT_OWNER_TABLE: &[OwnerRow] = &[
+  OwnerRow {
+    name: "artifacts",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::layout::artifacts_dir` or `ARTIFACTS_DIR_NAME`.",
+  },
+  OwnerRow {
+    name: "skills",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::home::SKILLS_DIR_NAME`.",
+  },
+];
 
 /// Plain names that only an exact literal match catches. The path matcher reads a plain word as a path segment, so a
 /// config key or a reply field with no separator would slip past it. These must match an exact string literal outside

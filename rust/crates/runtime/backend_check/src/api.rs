@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use charliebot_core::home::memory_entries_dir;
+use charliebot_core::home::{SKILLS_DIR_NAME, memory_entries_dir};
 
 use crate::internals::{
   self, is_configuration, is_exempt_home_file, is_skipped_path, scan_file, test_only_files, walk,
@@ -18,7 +18,7 @@ use crate::vocabulary::Vocabulary;
 /// prompts directory's name, which `charliebot_tasks` owns and this crate cannot depend on, because `charliebot_tasks`
 /// depends on it.
 pub fn default_paths(repo: Option<&Path>, home: &Path, prompts_dir: &str) -> Vec<PathBuf> {
-  let machinery = ["improve", prompts_dir, "scripts", "skills"].map(|dir| home.join(dir));
+  let machinery = ["improve", prompts_dir, "scripts", SKILLS_DIR_NAME].map(|dir| home.join(dir));
   let profile = machinery.into_iter().chain([memory_entries_dir(home)]).filter(|dir| dir.is_dir());
   repo.map(Path::to_path_buf).into_iter().chain(profile).collect()
 }

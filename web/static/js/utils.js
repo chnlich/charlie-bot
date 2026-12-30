@@ -192,41 +192,55 @@ const pageScriptProgress = new Map();
 
 // A same-origin feature script answers with the server's asset version. A page on another version never runs the
 // script: the version mismatch is diagnosed, the page offers its update notice, and the feature waits for the user's
-// update. A file on another origin names no version the page can check.
-function checkPageScriptRelease(path) {
-  if (/^https?:\/\//.test(path)) return Promise.resolve();
-  return fetch(pageAssetUrl(path), {credentials: 'same-origin'}).then((response) => {
-    if (!response.ok) throw new Error('the page script did not load: ' + path);
-    const peerVersion = response.headers.get('X-Asset-Version');
-    if (peerVersion === STATIC_ASSET_VERSION) return;
-    const detail = {
-      cause: 'feature_version',
-      page_version: STATIC_ASSET_VERSION,
-      peer_version: peerVersion,
-      script_path: new URL(path, location.href).pathname,
-    };
-    document.dispatchEvent(new CustomEvent('charliebot:version-mismatch', {detail}));
-    showReleaseNotice('feature', detail);
-    throw new Error('the page runs another release; the script waits for its update: ' + path);
-  });
+// update. A file on another origin names no version the page can check, so it has no response here.
+function checkPageScriptRelease(path, response) {
+  if (!response) return;
+  if (!response.ok) throw new Error('the page script did not load: ' + path);
+  const peerVersion = response.headers.get('X-Asset-Version');
+  if (peerVersion === STATIC_ASSET_VERSION) return;
+  const detail = {
+    cause: 'feature_version',
+    page_version: STATIC_ASSET_VERSION,
+    peer_version: peerVersion,
+    script_path: new URL(path, location.href).pathname,
+  };
+  document.dispatchEvent(new CustomEvent('charliebot:version-mismatch', {detail}));
+  showReleaseNotice('feature', detail);
+  throw new Error('the page runs another release; the script waits for its update: ' + path);
 }
 
-function loadPageScripts(key, paths) {
+// The download of every same-origin file starts at the call, so a group costs one round trip, not one per file. The
+// files are still checked and run one at a time, in order. `after` holds the first run, not the downloads: a caller
+// passes the stylesheet that must apply before its script draws. A load nobody waits for passes
+// `downloadTogether: false`: one file at a time leaves the rest of the link to the requests the reader does wait for.
+function loadPageScripts(key, paths, {after, downloadTogether = true} = {}) {
   if (!pageScriptLoads.has(key)) {
     const start = pageScriptProgress.get(key) || 0;
-    const loadOne = (path, index) => checkPageScriptRelease(path).then(() => new Promise((resolve, reject) => {
-      const script = document.createElement('script');
-      script.src = pageAssetUrl(path);
-      script.onload = () => {
-        pageScriptProgress.set(key, start + index + 1);
-        resolve();
-      };
-      script.onerror = () => reject(new Error('the page script did not load: ' + path));
-      document.head.appendChild(script);
-    }));
-    const loading = paths.slice(start).reduce(
+    const rest = paths.slice(start);
+    const download = (path) => {
+      if (/^https?:\/\//.test(path)) return Promise.resolve(null);
+      const response = fetch(pageAssetUrl(path), {credentials: 'same-origin'});
+      // A failure is raised when the chain reaches its file. A file behind an earlier failure is never reached.
+      response.catch(() => {});
+      return response;
+    };
+    const started = downloadTogether ? rest.map(download) : [];
+    const loadOne = (path, index) => (started[index] || download(path)).then((response) => {
+      checkPageScriptRelease(path, response);
+      return new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = pageAssetUrl(path);
+        script.onload = () => {
+          pageScriptProgress.set(key, start + index + 1);
+          resolve();
+        };
+        script.onerror = () => reject(new Error('the page script did not load: ' + path));
+        document.head.appendChild(script);
+      });
+    });
+    const loading = rest.reduce(
       (previous, path, index) => previous.then(() => loadOne(path, index)),
-      Promise.resolve(),
+      Promise.resolve(after),
     );
     pageScriptLoads.set(key, loading);
     loading.catch(() => pageScriptLoads.delete(key));

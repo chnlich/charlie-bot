@@ -13,7 +13,14 @@
 #                                  a commit part that is not exactly 12 lowercase hexadecimal characters, or a uid
 #                                  that is not decimal digits is not masked.
 #
-# The third mask covers the default manager session, which each trial server creates at its start under one fixed id
+# The third mask covers the chat page's config fingerprint:
+#   globalThis.SHELL_CONFIG = "..."  a quoted value of exactly 16 lowercase hexadecimal characters becomes
+#                                    <SHELL-CONFIG>, with the whitespace around `=` kept; any other value stays.
+# It is a hash over config values that include the sessions root (rust/crates/runtime/session-api/src/shell_config.rs),
+# whose path names the side's tree. The page also shows the model tables, the access-key switch and the sessions root
+# themselves, so a change among them still differs outside the hash.
+#
+# The fourth mask covers the default manager session, which each trial server creates at its start under one fixed id
 # (default_manager_session_id, rust/crates/features/cron/src/default_manager.rs). It reads two lines of the chat page:
 #   const SESSION_BOOTSTRAP = {...};   when the `session` object's id is that id: its created_at, updated_at and
 #                                      created_by_event.event_id become <MANAGER-CREATED-AT>, <MANAGER-UPDATED-AT>
@@ -22,7 +29,9 @@
 #                                      of the first created_by_event cell becomes <MANAGER-EVENT-ID>, and the
 #                                      delta-encoded updated_at column is written as <MANAGER-UPDATED-AT>, then the
 #                                      second row's absolute epoch minute in place of its delta, then the other deltas
-#                                      as served.
+#                                      as served. The first cell of the created_at column, the minute at which the
+#                                      trial's server started the session, becomes <MANAGER-CREATED-AT> when it is a
+#                                      decimal number and `$encoded` does not name the column.
 # The same fields of every other session stay. A document that holds the session in any other form passes unchanged
 # by this mask, so the comparison fails and shows the case. No other byte changes: no other timestamp, session id,
 # event id, UUID, port, nonce, home path or build label.
@@ -88,6 +97,10 @@ sub mask_listing {
   my @edits;
   my $events = text_of($line, $columns{created_by_event});
   push @edits, [$columns{created_by_event}, $events] if $events =~ s/\A\[$manager_event/<MANAGER-EVENT-ID>/;
+  my $created = text_of($line, $columns{created_at});
+  if ($encoded !~ /"created_at":/ && $created =~ s/\A\[\K[0-9]+(?=[,\]])/<MANAGER-CREATED-AT>/) {
+    push @edits, [$columns{created_at}, $created];
+  }
   my $times = text_of($line, $columns{updated_at});
   if ($encoded =~ /"updated_at": "delta"/
       && $times =~ s{\A\[\K([0-9]+)(?:,(-?[0-9]+))?(?=[,\]])}
@@ -103,6 +116,9 @@ while (my $line = <STDIN>) {
   $line =~ s{
     (?<![A-Za-z0-9_.\$])window\.SESSIONS_ROOT([ \t]*=[ \t]*)"(?:[^"\\\n]|\\.)*"
   }{window.SESSIONS_ROOT${1}<SESSIONS-ROOT>}gx;
+  $line =~ s{
+    (?<![A-Za-z0-9_.\$])globalThis\.SHELL_CONFIG([ \t]*=[ \t]*)"[0-9a-f]{16}"
+  }{globalThis.SHELL_CONFIG${1}<SHELL-CONFIG>}gx;
   $line =~ s/(?<![A-Za-z0-9._~-])charliebot-release-trial-[0-9]+-[0-9a-f]{12}(?![A-Za-z0-9._~-])/<TRIAL-TREE>/g;
   if ($line =~ /\A[ \t]*const SESSION_BOOTSTRAP = /) {
     mask_bootstrap(\$line, $+[0]);

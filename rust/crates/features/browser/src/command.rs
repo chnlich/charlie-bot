@@ -1,5 +1,7 @@
 //! One command, as the CLI sends it to the server and the server sends it to the extension.
 
+use std::path::PathBuf;
+
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +15,7 @@ pub(crate) enum Action {
   Shot {
     /// The PNG file to write. It stays in the CLI process.
     #[serde(skip)]
-    file: std::path::PathBuf,
+    file: PathBuf,
   },
   /// Print the title, address and visible text of the tab.
   Text,

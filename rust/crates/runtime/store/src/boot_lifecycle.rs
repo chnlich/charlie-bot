@@ -362,15 +362,15 @@ fn now_ns() -> i128 {
 
 #[cfg(test)]
 mod tests {
-  use std::fs;
+  use std::fs::{self, OpenOptions};
   use std::io::Write;
-  use std::path::Path;
+  use std::path::{Path, PathBuf};
   use std::time::Duration;
 
   use charliebot_core::home::boot_skip_proof_path;
 
   use super::*;
-  use crate::boot_proof;
+  use crate::boot_proof::BootProof;
   use crate::layout;
   use crate::task_tree::tests::make_store;
 
@@ -386,11 +386,11 @@ mod tests {
   /// identity.
   fn settle(path: &Path, seconds_ago: u64) {
     let when = SystemTime::now() - Duration::from_secs(seconds_ago);
-    fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(when).unwrap();
+    OpenOptions::new().write(true).open(path).unwrap().set_modified(when).unwrap();
   }
 
   /// Write one session's live history, with an hour-old mtime so its verdict is recorded.
-  fn write_history(home: &Path, session_id: &str, lines: &str) -> std::path::PathBuf {
+  fn write_history(home: &Path, session_id: &str, lines: &str) -> PathBuf {
     let events = make_store(home).chat_events_path(session_id);
     fs::create_dir_all(events.parent().unwrap()).unwrap();
     fs::write(&events, lines).unwrap();
@@ -403,16 +403,16 @@ mod tests {
   /// lookups did.
   fn boot_read(home: &Path, session_id: &str) -> (TaskState, LifecycleCounts) {
     let store = make_store(home);
-    let proof = boot_proof::BootProof::read(home);
+    let proof = BootProof::read(home);
     store.begin_boot_lifecycle_pass(proof.lifecycle_rows());
     let state = store.task_state_fast(session_id).unwrap();
     let counts = store.boot_lifecycle_counts();
-    boot_proof::BootProof::write(home, &[], &store.end_boot_lifecycle_pass().unwrap()).unwrap();
+    BootProof::write(home, &[], &store.end_boot_lifecycle_pass().unwrap()).unwrap();
     (state, counts)
   }
 
   fn append(path: &Path, line: &str) {
-    fs::OpenOptions::new().append(true).open(path).unwrap().write_all(line.as_bytes()).unwrap();
+    OpenOptions::new().append(true).open(path).unwrap().write_all(line.as_bytes()).unwrap();
   }
 
   #[test]
@@ -634,10 +634,10 @@ mod tests {
         state: "completed".to_string(),
       },
     ];
-    boot_proof::BootProof::write(home.path(), &[], &rows).unwrap();
+    BootProof::write(home.path(), &[], &rows).unwrap();
 
     let store = make_store(home.path());
-    store.begin_boot_lifecycle_pass(boot_proof::BootProof::read(home.path()).lifecycle_rows());
+    store.begin_boot_lifecycle_pass(BootProof::read(home.path()).lifecycle_rows());
     assert_eq!(
       store.task_state_fast("visited").unwrap(),
       "completed",
@@ -674,10 +674,10 @@ mod tests {
       fingerprint: sha256_hex("live 12 34 archives"),
       state: "completed".to_string(),
     }];
-    boot_proof::BootProof::write(home.path(), &[], &rows).unwrap();
+    BootProof::write(home.path(), &[], &rows).unwrap();
 
     let store = make_store(home.path());
-    store.begin_boot_lifecycle_pass(boot_proof::BootProof::read(home.path()).lifecycle_rows());
+    store.begin_boot_lifecycle_pass(BootProof::read(home.path()).lifecycle_rows());
     let kept = store.end_boot_lifecycle_pass().unwrap();
     assert!(kept.is_empty(), "a row of the earlier digest form keeps no place in the proof");
   }
@@ -690,10 +690,10 @@ mod tests {
       fingerprint: "fp-deleted".to_string(),
       state: "open".to_string(),
     }];
-    boot_proof::BootProof::write(home.path(), &[], &rows).unwrap();
+    BootProof::write(home.path(), &[], &rows).unwrap();
 
     let store = make_store(home.path());
-    store.begin_boot_lifecycle_pass(boot_proof::BootProof::read(home.path()).lifecycle_rows());
+    store.begin_boot_lifecycle_pass(BootProof::read(home.path()).lifecycle_rows());
     let kept = store.end_boot_lifecycle_pass().unwrap();
     assert!(kept.is_empty(), "a session without a metadata file keeps no row");
   }
@@ -721,7 +721,7 @@ mod tests {
     assert_eq!(boot_read(home.path(), "closed-after-port").0, "open");
 
     let store = make_store(home.path());
-    store.begin_boot_lifecycle_pass(boot_proof::BootProof::read(home.path()).lifecycle_rows());
+    store.begin_boot_lifecycle_pass(BootProof::read(home.path()).lifecycle_rows());
     assert_eq!(
       store.task_state_fast("closed-after-port").unwrap(),
       "open",

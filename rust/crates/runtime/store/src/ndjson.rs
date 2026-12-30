@@ -1,4 +1,8 @@
+#[cfg(test)]
+use std::cell::Cell;
 use std::fs;
+#[cfg(test)]
+use std::io::ErrorKind;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -62,14 +66,14 @@ pub(crate) fn parse_text_line(
 // line once. Thread-local because tests run in parallel and the read runs on its caller's thread.
 #[cfg(test)]
 thread_local! {
-  static LINE_PARSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+  static LINE_PARSES: Cell<u64> = const { Cell::new(0) };
 }
 
 /// The lines this thread's parsers attempted since the last [`reset_line_parses`]: a test proves that a read parses
 /// only the bytes it must.
 #[cfg(test)]
 pub(crate) fn line_parses() -> u64 {
-  LINE_PARSES.with(std::cell::Cell::get)
+  LINE_PARSES.with(Cell::get)
 }
 
 /// Zero the line-parse count of this thread.
@@ -366,7 +370,7 @@ fn append_inner(path: &Path, value: &Value, sync: bool) -> StoreResult<usize> {
 pub(crate) fn count_lines(path: &Path) -> StoreResult<usize> {
   let bytes = match fs::read(path) {
     Ok(bytes) => bytes,
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(0),
     Err(error) => return Err(StoreError::new(format!("{}: {error}", path.display()))),
   };
   if bytes.is_empty() {
@@ -378,10 +382,11 @@ pub(crate) fn count_lines(path: &Path) -> StoreResult<usize> {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use tempfile::NamedTempFile;
 
   #[test]
   fn skips_bad_lines_and_parses_a_partial_final_line() {
-    let path = tempfile::NamedTempFile::new().unwrap();
+    let path = NamedTempFile::new().unwrap();
     fs::write(path.path(), b"\nnot-json\n{\"id\":1}").unwrap();
     let events = read_file_compact(path.path()).unwrap();
     assert_eq!(events.len(), 1);
@@ -440,7 +445,7 @@ mod tests {
   /// blank line skipping, and no second pass touches the lines again.
   #[test]
   fn read_file_compact_parses_each_line_once() {
-    let path = tempfile::NamedTempFile::new().unwrap();
+    let path = NamedTempFile::new().unwrap();
     std::fs::write(
       path.path(),
       concat!(
@@ -487,7 +492,7 @@ mod tests {
     ];
     let file_keys = ParseKeys::default();
     for line in lines {
-      let reference = serde_json::from_str::<serde_json::Value>(&String::from_utf8_lossy(line))
+      let reference = serde_json::from_str::<Value>(&String::from_utf8_lossy(line))
         .ok()
         .map(|value| CompactValue::from_value(&value));
       assert_eq!(parse_line_compact(line), reference, "line {line:?}");
@@ -502,7 +507,7 @@ mod tests {
   /// A long line parses whole.
   #[test]
   fn read_file_compact_parses_a_long_line_whole() {
-    let path = tempfile::NamedTempFile::new().unwrap();
+    let path = NamedTempFile::new().unwrap();
     let payload = serde_json::json!({"blob": "x".repeat(32 * 1024)});
     fs::write(path.path(), format!("{payload}\n{{\"i\": 1}}")).unwrap();
     let events = read_file_compact(path.path()).unwrap();
@@ -542,7 +547,7 @@ mod tests {
 
   #[test]
   fn cancelled_read_checks_each_line_and_returns_no_partial_values() {
-    let path = tempfile::NamedTempFile::new().unwrap();
+    let path = NamedTempFile::new().unwrap();
     std::fs::write(path.path(), b"{\"id\":1}\n{\"id\":2}\n{\"id\":3}\n").unwrap();
     LINE_PARSES.with(|count| count.set(0));
     let mut checks = 0;
@@ -561,7 +566,7 @@ mod tests {
 
   #[test]
   fn cancellation_after_the_last_line_discards_the_fully_parsed_file() {
-    let path = tempfile::NamedTempFile::new().unwrap();
+    let path = NamedTempFile::new().unwrap();
     std::fs::write(path.path(), b"{\"id\":1}\n{\"id\":2}\n{\"id\":3}\n").unwrap();
     LINE_PARSES.with(|count| count.set(0));
     let mut checks = 0;

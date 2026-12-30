@@ -499,10 +499,11 @@ fn indexed_task_state<'a>(index: &'a TreeIndex, session_id: &str) -> Option<&'a 
 #[cfg(test)]
 pub(crate) mod tests {
   use crate::test_doubles::InertHooks;
-  use std::fs;
+  use std::fs::{self, File};
   use std::sync::Barrier;
-  use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+  use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
   use std::thread;
+  use std::time::{Duration, Instant};
 
   use serde_json::{Value, json};
 
@@ -911,10 +912,10 @@ pub(crate) mod tests {
 
   /// Wait until `condition` holds, failing the test after a bound rather than hanging.
   pub(crate) fn wait_for(what: &str, condition: impl Fn() -> bool) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(10);
     while !condition() {
-      assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
-      thread::sleep(std::time::Duration::from_millis(1));
+      assert!(Instant::now() < deadline, "timed out waiting for {what}");
+      thread::sleep(Duration::from_millis(1));
     }
   }
 
@@ -937,9 +938,9 @@ pub(crate) mod tests {
     let hold_released = Arc::clone(&released);
     store.tree_index_flight.set_merge_hook(move || {
       hold_reached.store(true, AtomicOrdering::Release);
-      let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-      while !hold_released.load(AtomicOrdering::Acquire) && std::time::Instant::now() < deadline {
-        thread::sleep(std::time::Duration::from_millis(1));
+      let deadline = Instant::now() + Duration::from_secs(10);
+      while !hold_released.load(AtomicOrdering::Acquire) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(1));
       }
     });
 
@@ -1001,7 +1002,7 @@ pub(crate) mod tests {
       merged.metas[&a.id].updated_at, fresh.updated_at,
       "the non-index metadata also comes from the refresh"
     );
-    let sessions_dir = fs::File::open(store.config().sessions_dir()).unwrap();
+    let sessions_dir = File::open(store.config().sessions_dir()).unwrap();
     let input = read_tree_input(&sessions_dir, &a.id, &mut Vec::with_capacity(96)).unwrap();
     assert_eq!(
       merged.inputs,
@@ -1021,7 +1022,7 @@ pub(crate) mod tests {
     let b = create_node(&store, "parallel-b", Some(&a.id), TaskProfile::Manager).await;
     store.invalidate_tree_index();
 
-    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
     let first_reached = Arc::new(Barrier::new(2));
     let first_release = Arc::new(Barrier::new(2));
     let second_reached = Arc::new(Barrier::new(2));

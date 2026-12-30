@@ -4,11 +4,14 @@ use crate::event_types::stored_form;
 use crate::events_lines::{
   MAX_COUNT_CORES, count_lines_in_ranges, parse_live_lines, raw_line_spans,
 };
+use crate::metadata::TaskProfile;
 use crate::read_memos::file_signature;
 use crate::store::test_support::make_test_store;
 use crate::test_doubles::InertHooks;
 use memchr::memchr_iter;
 use serde_json::json;
+use std::path::Path;
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
@@ -369,8 +372,7 @@ fn a_status_read_does_not_wait_for_an_archive_parse() {
       "{\"id\": \"old\", \"type\": \"user\"}\nnot json\n{\"id\": \"later\", \"type\": \"user\"}\n",
     )
     .unwrap();
-    let mut meta =
-      SessionMetadata::new(session_id, "archived", crate::metadata::TaskProfile::Manager);
+    let mut meta = SessionMetadata::new(session_id, "archived", TaskProfile::Manager);
     meta.archive_offset = 1;
     std::fs::write(store.metadata_path(session_id), meta.to_json_string(&[], true)).unwrap();
     store.load_chat_events_shared_sync(session_id).unwrap();
@@ -448,7 +450,7 @@ async fn cold_events_fill_on_a_thread_keeps_an_append_exactly_once() {
 }
 
 /// A read hook that reports each log read and holds it until the returned sender releases one.
-fn hold_log_reads(store: &Store) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+fn hold_log_reads(store: &Store) -> (Receiver<()>, Sender<()>) {
   let (entered_tx, entered_rx) = mpsc::channel();
   let (release_tx, release_rx) = mpsc::channel::<()>();
   let release_rx = Mutex::new(release_rx);
@@ -459,7 +461,7 @@ fn hold_log_reads(store: &Store) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
   (entered_rx, release_tx)
 }
 
-fn line_ids(path: &std::path::Path) -> Vec<String> {
+fn line_ids(path: &Path) -> Vec<String> {
   std::fs::read_to_string(path)
     .unwrap()
     .lines()
@@ -617,7 +619,7 @@ mod parity {
   use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
   use serde_json::{Map, json};
   use std::collections::HashMap;
-  use std::fs::{FileTimes, OpenOptions};
+  use std::fs::{File, FileTimes, OpenOptions};
   use std::io::Write;
   use std::sync::Arc;
   use std::time::SystemTime;
@@ -714,14 +716,14 @@ mod parity {
   /// memoized, so a test that asserts a memo hit on it ages it first.
   fn settle(path: &Path) {
     let settled = SystemTime::now() - Duration::from_secs(60);
-    std::fs::File::open(path).unwrap().set_times(FileTimes::new().set_modified(settled)).unwrap();
+    File::open(path).unwrap().set_times(FileTimes::new().set_modified(settled)).unwrap();
   }
 
   /// Stamp a fixture with a mtime a minute ahead of the clock. No memo settles that signature, however long the test
   /// takes before its first read, so the same-tick rewrite keeps a signature the base memo would have served.
   fn stamp_ahead_of_the_clock(path: &Path) {
     let ahead = SystemTime::now() + Duration::from_secs(60);
-    std::fs::File::open(path).unwrap().set_times(FileTimes::new().set_modified(ahead)).unwrap();
+    File::open(path).unwrap().set_times(FileTimes::new().set_modified(ahead)).unwrap();
   }
 
   fn ids(events: &[ChatEvent]) -> Vec<String> {
@@ -1335,10 +1337,7 @@ mod parity {
       archive_dir.join("chat_events.2025-W06.jsonl"),
     )
     .unwrap();
-    std::fs::File::open(&archive_dir)
-      .unwrap()
-      .set_times(FileTimes::new().set_modified(tick))
-      .unwrap();
+    File::open(&archive_dir).unwrap().set_times(FileTimes::new().set_modified(tick)).unwrap();
 
     let names: Vec<String> = store
       .archive_paths(session_id)
@@ -1366,7 +1365,7 @@ mod parity {
     let tick = std::fs::metadata(&archive).unwrap().modified().unwrap();
     let sibling = archive_dir.join("rewrite.tmp");
     std::fs::write(&sibling, "{\"id\": \"other\"}\n").unwrap();
-    std::fs::File::open(&sibling).unwrap().set_times(FileTimes::new().set_modified(tick)).unwrap();
+    File::open(&sibling).unwrap().set_times(FileTimes::new().set_modified(tick)).unwrap();
     std::fs::rename(&sibling, &archive).unwrap();
 
     assert_eq!(shared_ids(&store.load_archive_range(session_id, 0, 1).unwrap()), ["other"]);
@@ -1390,7 +1389,7 @@ mod parity {
     let tick = std::fs::metadata(&path).unwrap().modified().unwrap();
     let sibling = path.with_file_name("rewrite.tmp");
     std::fs::write(&sibling, "a".repeat(24)).unwrap();
-    std::fs::File::open(&sibling).unwrap().set_times(FileTimes::new().set_modified(tick)).unwrap();
+    File::open(&sibling).unwrap().set_times(FileTimes::new().set_modified(tick)).unwrap();
     std::fs::rename(&sibling, &path).unwrap();
 
     assert_eq!(store.get_chat_event_count_sync(session_id).unwrap(), 1);
@@ -1495,7 +1494,7 @@ mod parity {
       starts
     };
     for ranges in [1, 2, 3, 7, MAX_COUNT_CORES] {
-      let file = std::fs::File::open(&path).unwrap();
+      let file = File::open(&path).unwrap();
       let len = u64::try_from(body.len()).unwrap();
       let (index, read) = count_lines_in_ranges(&file, len, ranges, &path).unwrap();
       assert_eq!(index.count, 10_000, "{ranges} ranges");
@@ -1509,7 +1508,7 @@ mod parity {
 
     let unterminated = format!("{body}{{\"i\": 10000}}");
     std::fs::write(&path, &unterminated).unwrap();
-    let file = std::fs::File::open(&path).unwrap();
+    let file = File::open(&path).unwrap();
     let len = u64::try_from(unterminated.len()).unwrap();
     let starts = line_starts(unterminated.as_bytes());
     for ranges in [1, 4] {

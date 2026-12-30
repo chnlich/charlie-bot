@@ -53,7 +53,8 @@ export async function installWriteGuard(send) {
 
 // The read allow table. Each row is the path of one GET that the page makes, and a row holds the path only. `{id}` is a
 // session id, which is lowercase hex and dashes, so a fixed collection word such as `status` or `tree` is no session id
-// and its GET is refused. `{file}` and `{path}` take the rest of the path. The query string is not part of the match.
+// and its GET is refused. `{draft}` is a draft id, a lowercase version 4 UUID. `{file}` and `{path}` take the rest of
+// the path. The query string is not part of the match.
 const READ_PATH_TEMPLATES = [
   '/',
   '/home',
@@ -62,6 +63,7 @@ const READ_PATH_TEMPLATES = [
   '/absolute_filepath/{path}',
   '/ws/sessions/{id}',
   '/api/sessions/{id}',
+  '/api/sessions/{id}/drafts/{draft}',
   '/api/sessions/{id}/bootstrap',
   '/api/sessions/{id}/events',
   '/api/sessions/{id}/events.jsonl',
@@ -73,7 +75,12 @@ const READ_PATH_TEMPLATES = [
   '/api/artifacts/page-answers',
 ];
 
-const TEMPLATE_PARAMETERS = { id: '[0-9a-f-]+', file: '.+', path: '.+' };
+const TEMPLATE_PARAMETERS = {
+  id: '[0-9a-f-]+',
+  draft: '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}',
+  file: '.+',
+  path: '.+',
+};
 
 // The regular expression of the paths that one template names.
 function templatePattern(template) {

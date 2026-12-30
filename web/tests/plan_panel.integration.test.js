@@ -3,8 +3,12 @@
 // (web/features/artifacts/templates/artifacts/page_tab_panels.html), plan-panel.js, view-requests, and artifact styles.
 // The viewer opens prompts/plan_template.html, which has open trade-offs (div.fork blocks without p.resolved).
 //
-// The check: no visible button of the Plans tab sits outside its toolbar, so a plan page's open forks draw no question
-// button under the viewer.
+// The checks:
+// - No visible button of the Plans tab sits outside its toolbar, so a plan page's open forks draw no question button
+//   under the viewer.
+// - A shown panel draws the plans whichever registry read commits, also when the panel's first load supersedes the
+//   read of an earlier tab show.
+// - Refresh loads the viewer again when the frame lacks the plan page, and leaves a loaded plan page in place.
 //
 // The page's requests, the viewer frame's included, are answered over the DevTools pipe (lib/serve_over_cdp.js), so a
 // change of the host's network interfaces cannot abort a load.
@@ -20,7 +24,7 @@ const path = require('node:path');
 const {after, before, test} = require('node:test');
 
 const {openPage, until} = require('./session_page_fixture');
-const {launchChrome, stopChrome} = require('./lib/browser_driver');
+const {launchChrome, saveProofScreenshot, stopChrome} = require('./lib/browser_driver');
 const {serveOverCdp} = require('./lib/serve_over_cdp');
 
 const WEB_DIR = path.join(__dirname, '..');
@@ -196,6 +200,124 @@ async function checkPlansTab({width, height}) {
     await chrome.cdp.send('Target.closeTarget', {targetId: page.targetId});
   }
 }
+
+// Opens the fixture page with `answer` ahead of the fixture's own handler, and calls `check` on it.
+async function withPage(answer, check) {
+  const page = await openPage(chrome.cdp, 'about:blank', {width: 1280, height: 800});
+  try {
+    await serveOverCdp(chrome, page, fixture.base, (req, res) => answer(req, res) || fixture.handler(req, res));
+    await page.send('Page.navigate', {url: `${fixture.base}/`});
+    await until(async () => page.evaluate(`typeof tabs !== 'undefined' && !!tabs['chat-plans']`),
+      'the Plans tab to register');
+    await check(page);
+  } finally {
+    await chrome.cdp.send('Target.closeTarget', {targetId: page.targetId});
+  }
+}
+
+const PANEL_STATE = `({
+  emptyShown: document.getElementById('plan-empty-state').getClientRects().length > 0,
+  plans: [...document.getElementById('plan-selector').options].map((option) => option.textContent),
+})`;
+const DRAWN = {emptyShown: false, plans: ['#1 Plan with open forks [awaiting approval]']};
+
+// DOMContentLoaded, and with it the panel's own first load, is held by a script after plan-panel.js. The tab is shown
+// before the script is answered, and the show's registry read is answered only once the first load has asked too, so
+// the first load supersedes it.
+async function checkSupersededTabShow({leaveTab}) {
+  let releaseScript = null;
+  const registryReplies = [];
+  const answer = (req, res) => {
+    if (req.url === '/') {
+      res.writeHead(200, {'content-type': 'text/html; charset=utf-8'});
+      res.end(pageHtml().replace('</body>', '<script src="/held.js"></script></body>'));
+    } else if (req.url === '/held.js') {
+      releaseScript = () => {
+        res.writeHead(200, {'content-type': 'application/javascript'});
+        res.end('');
+      };
+    } else if (req.url.endsWith('/plans')) {
+      registryReplies.push(() => fixture.handler(req, res));
+    } else {
+      return false;
+    }
+    return true;
+  };
+  await withPage(answer, async (page) => {
+    await until(() => releaseScript !== null, 'the held script to be asked for');
+    await page.evaluate(`switchTab('chat-plans')`);
+    await until(() => registryReplies.length === 1, "the tab show's registry read");
+    releaseScript();
+    await until(() => registryReplies.length === 2, "the panel's first registry read");
+    if (leaveTab) await page.evaluate(`document.getElementById('tab-plans').classList.add('hidden')`);
+    registryReplies.forEach((send) => send());
+    await until(async () => page.evaluate('planPanel.committedRegistry() !== null'), 'the registry to commit');
+    if (leaveTab) await page.evaluate(`switchTab('chat-plans')`);
+    await saveProofScreenshot(page);
+    assert.deepEqual(await page.evaluate(PANEL_STATE), DRAWN);
+    await until(async () => (await page.evaluate(VIEWER_STATE)) !== null, 'the plan page in the viewer');
+  });
+}
+
+test('the shown Plans tab draws the plans when the first load supersedes its read', {timeout: 120000},
+  () => checkSupersededTabShow({leaveTab: false}));
+test('a Plans tab left before the registry commits draws the plans on its next show', {timeout: 120000},
+  () => checkSupersededTabShow({leaveTab: true}));
+
+// Counts the addresses assigned to the viewer from here on, an unchanged address included.
+const WATCH_VIEWER = `
+  window.viewerAssignments = 0;
+  new MutationObserver((records) => { window.viewerAssignments += records.length; })
+    .observe(document.getElementById('plan-viewer'), {attributeFilter: ['src']});
+`;
+
+for (const [failure, fail, failed] of [
+  ['was cut off', (res) => res.destroy(), `document.getElementById('plan-viewer').contentDocument === null`],
+  ['got an error answer', (res) => {
+    res.writeHead(502, {'content-type': 'text/html'});
+    res.end('<p>bad gateway</p>');
+  }, `document.getElementById('plan-viewer').contentDocument?.body?.textContent === 'bad gateway'
+      && document.getElementById('plan-viewer').contentDocument.readyState === 'complete'`],
+]) {
+  test(`Refresh loads the plan page after its load ${failure}`, {timeout: 120000}, async () => {
+    let planLoads = 0;
+    const answer = (req, res) => {
+      if (!req.url.startsWith(PLAN_PATH) || ++planLoads > 1) return false;
+      fail(res);
+      return true;
+    };
+    await withPage(answer, async (page) => {
+      await page.evaluate(`switchTab('chat-plans')`);
+      await until(async () => page.evaluate(failed), 'the failed load in the viewer');
+      await page.evaluate('planPanel.refresh()');
+      // A new load asks for the page again. None started if the count is still 1 after a later round trip.
+      await page.evaluate(`fetch('/api/sessions/${SESSION_ID}/plans').then((r) => r.text())`);
+      await saveProofScreenshot(page);
+      assert.equal(planLoads, 2, 'Refresh did not ask for the plan page again');
+      await until(async () => (await page.evaluate(VIEWER_STATE)) !== null, 'the plan page in the viewer');
+    });
+  });
+}
+
+test('neither an automatic refresh nor Refresh navigates a loaded plan page', {timeout: 120000}, async () => {
+  let planLoads = 0;
+  const answer = (req) => {
+    if (req.url.startsWith(PLAN_PATH)) planLoads++;
+    return false;
+  };
+  await withPage(answer, async (page) => {
+    await page.evaluate(`switchTab('chat-plans')`);
+    await until(async () => (await page.evaluate(VIEWER_STATE)) !== null, 'the plan page in the viewer');
+    await page.evaluate(WATCH_VIEWER);
+    await page.evaluate(`document.getElementById('plan-viewer').contentWindow.readerState = 'kept'`);
+    await page.evaluate('planPanel.onPlanUpdated(1)');
+    await page.evaluate('planPanel.invalidate(); planPanel.onTabShown()');
+    await page.evaluate('planPanel.refresh()');
+    assert.equal(await page.evaluate('window.viewerAssignments'), 0);
+    assert.equal(await page.evaluate(`document.getElementById('plan-viewer').contentWindow.readerState`), 'kept');
+    assert.equal(planLoads, 1);
+  });
+});
 
 for (const viewport of VIEWPORTS) {
   test(`the Plans tab draws no question button for a plan page with open forks at ${viewport.width} px`,

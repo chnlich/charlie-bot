@@ -841,6 +841,7 @@ test('a committed load unstales the registry; only invalidate() (a network loss)
 test('a registry loaded before the first tab show hides the empty toolbar of a plan-less session', async () => {
   const {elements, planPanel} = loadPanelWithViewer({fetch: makeSessionFetchWithFiles({A: {plans: []}})});
   // The chat's artifact cards load the registry at page load; no show has painted the panel yet.
+  elements['tab-plans'].classList.add('hidden');   // as the template has it before a show
   await planPanel.ready();
   assert.equal(elements['plan-toolbar'].classList.contains('hidden'), false, 'template default keeps the toolbar');
 

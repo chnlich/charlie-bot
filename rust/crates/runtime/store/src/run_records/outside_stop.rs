@@ -42,8 +42,9 @@ pub fn ended_by_host_reboot(run: &RunRecord, host_boot_time: OffsetDateTime) -> 
   unwatched_end(run) && run.started_at.is_some_and(|started| started.into_inner() <= host_boot_time)
 }
 
-/// Whether a run's recorded end is a cut by the reboot that started the current boot. The boot time
-/// is read only for an unwatched end, and a boot time that cannot be read answers false.
+/// Whether a run's recorded end is an unwatched end on a run launched at or before the current boot
+/// (`ended_by_host_reboot`), so the reboot that cut it may be an earlier one. The boot time is read
+/// only for an unwatched end, and a boot time that cannot be read answers false.
 pub fn recorded_reboot_cut(run: &RunRecord) -> bool {
   unwatched_end(run)
     && proc_identity::read_host_boot_time().is_ok_and(|boot| ended_by_host_reboot(run, boot))

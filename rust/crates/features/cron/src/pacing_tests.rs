@@ -1,5 +1,6 @@
 //! Tests of the quota_paced mark's pacing through the real scheduler, the retry and the tasks router.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -61,7 +62,7 @@ impl Line {
     &self.tasks.features
   }
 
-  fn home(&self) -> std::path::PathBuf {
+  fn home(&self) -> PathBuf {
     self.features().config.get().unwrap().charliebot_home.clone()
   }
 

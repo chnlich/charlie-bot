@@ -1,7 +1,8 @@
-use charliebot_services::backend::MidturnTranslate;
+use charliebot_services::backend::{MidturnTranslate, Translate};
 use charliebot_services::midturn_delivery::{
   DeliveryState, EncodedInput, ExitedProbe, MidturnCodec, Observed,
 };
+use std::io::ErrorKind;
 use tokio::io::AsyncWrite;
 
 use super::*;
@@ -52,7 +53,7 @@ impl AgentBackend for MidturnShell {
       state.write_prompt(stdin, exited, &prompt).await
     }))
   }
-  fn translator(&self) -> Box<dyn charliebot_services::backend::Translate> {
+  fn translator(&self) -> Box<dyn Translate> {
     Box::new(MidturnTranslate(Arc::clone(&self.state)))
   }
   fn transport(&self) -> TransportKind {
@@ -86,10 +87,7 @@ impl MidturnCodec for PromptCodec {
 }
 
 /// The io kind that a mid-turn run ends with when its child exits before the initial prompt is written.
-async fn broken_pipe_kind_of_a_closed_child(
-  thread_prompt: bool,
-  prompt: &str,
-) -> std::io::ErrorKind {
+async fn broken_pipe_kind_of_a_closed_child(thread_prompt: bool, prompt: &str) -> ErrorKind {
   let root = tempfile::tempdir().unwrap();
   let cwd = root.path().join("cwd");
   fs::create_dir(&cwd).unwrap();
@@ -102,7 +100,7 @@ async fn broken_pipe_kind_of_a_closed_child(
     resume_session_id: None,
     cgroup_session_id: None,
     remote_launch: None,
-    backend_kwargs: serde_json::Map::new(),
+    backend_kwargs: Map::new(),
     manager_turn: false,
   };
   let backend: Box<dyn AgentBackend> = Box::new(MidturnShell {
@@ -128,10 +126,7 @@ async fn broken_pipe_kind_of_a_closed_child(
 #[tokio::test]
 #[ignore = "integration"]
 async fn a_mid_turn_prompt_written_after_the_child_exits_keeps_its_broken_pipe_kind() {
-  assert_eq!(
-    broken_pipe_kind_of_a_closed_child(false, "prompt").await,
-    std::io::ErrorKind::BrokenPipe
-  );
+  assert_eq!(broken_pipe_kind_of_a_closed_child(false, "prompt").await, ErrorKind::BrokenPipe);
 }
 
 /// The thread's write of a prompt past the pipe buffer is still pending when the child exits, so it meets a closed pipe
@@ -140,10 +135,7 @@ async fn a_mid_turn_prompt_written_after_the_child_exits_keeps_its_broken_pipe_k
 #[ignore = "integration"]
 async fn a_thread_written_mid_turn_prompt_keeps_its_broken_pipe_kind() {
   let prompt = "x".repeat(300_000);
-  assert_eq!(
-    broken_pipe_kind_of_a_closed_child(true, &prompt).await,
-    std::io::ErrorKind::BrokenPipe
-  );
+  assert_eq!(broken_pipe_kind_of_a_closed_child(true, &prompt).await, ErrorKind::BrokenPipe);
 }
 
 /// A mid-turn run whose CLI reads its first input line from stdin, which stays open, for up to 3 s.
@@ -176,7 +168,7 @@ async fn a_runtime_stall_at_spawn_does_not_cost_a_mid_turn_prompt_its_stdin() {
       resume_session_id: None,
       cgroup_session_id: None,
       remote_launch: None,
-      backend_kwargs: serde_json::Map::new(),
+      backend_kwargs: Map::new(),
       manager_turn: false,
     },
   );

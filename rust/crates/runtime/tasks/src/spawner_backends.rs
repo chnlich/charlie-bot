@@ -432,12 +432,20 @@ pub async fn select_verify_backend(
 #[cfg(test)]
 mod tests {
   use super::*;
+  use charliebot_agents::quota_ledger::QuotaLedger;
+  use charliebot_agents::slot_reservation::ReservationTable;
+  use charliebot_core::accounts::AccountsConfig;
+  use charliebot_core::config::{
+    CallsConfig, PoolBilling, PoolConfig, PoolMember, RemoteRunConfig,
+  };
+  use charliebot_services::RuntimeHooks;
+  use charliebot_store::metadata::TaskProfile;
+  use std::sync::Arc;
 
   #[test]
   fn a_missing_session_backend_uses_the_core_validity_error() {
     let cfg = test_config();
-    let mut meta =
-      SessionMetadata::new("unknown", "Unknown", charliebot_store::metadata::TaskProfile::Manager);
+    let mut meta = SessionMetadata::new("unknown", "Unknown", TaskProfile::Manager);
     meta.backend = "synthetic-missing".to_string();
 
     assert_eq!(
@@ -471,7 +479,7 @@ mod tests {
     let cfg = pool_config();
     let meta = pool_session();
     let home = tempfile::tempdir().unwrap();
-    let hooks = std::sync::Arc::new(charliebot_services::RuntimeHooks::new());
+    let hooks = Arc::new(RuntimeHooks::new());
     let mut config = cfg.clone();
     config.charliebot_home = home.path().to_path_buf();
     let store = Store::new(config, hooks.metadata_slots(), hooks.store_hooks()).unwrap();
@@ -507,9 +515,6 @@ mod tests {
 
   #[test]
   fn a_run_backend_that_is_neither_an_option_nor_a_pool_fails_naming_it() {
-    use charliebot_services::RuntimeHooks;
-    use std::sync::Arc;
-
     let home = tempfile::tempdir().unwrap();
     let pool =
       charliebot_agents::backend_pool::build_pool(home.path(), Arc::new(RuntimeHooks::new()), true);
@@ -521,9 +526,6 @@ mod tests {
 
   #[test]
   fn a_pool_member_with_no_default_model_fails_naming_it() {
-    use charliebot_services::RuntimeHooks;
-    use std::sync::Arc;
-
     let home = tempfile::tempdir().unwrap();
     let pool =
       charliebot_agents::backend_pool::build_pool(home.path(), Arc::new(RuntimeHooks::new()), true);
@@ -535,11 +537,8 @@ mod tests {
 
   #[tokio::test]
   async fn a_delegation_request_naming_a_pool_selects_a_member_and_keeps_the_pool_id() {
-    use charliebot_services::RuntimeHooks;
-    use charliebot_store::metadata::TaskProfile;
     use charliebot_store::{CreateTask, Store, TaskCaller};
     use serde_json::Map;
-    use std::sync::Arc;
 
     let home = tempfile::tempdir().unwrap();
     let mut cfg = pool_config();
@@ -548,8 +547,8 @@ mod tests {
     let store = Store::new(cfg.clone(), registry.metadata_slots(), registry.store_hooks()).unwrap();
     let pool = BackendPool::new(
       Arc::clone(&registry),
-      Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home.path())),
-      Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
+      Arc::new(QuotaLedger::open(home.path())),
+      Arc::new(ReservationTable::new(true)),
     );
     let session = store
       .create_task(
@@ -633,24 +632,20 @@ mod tests {
 
   fn pool_config() -> CharlieBotConfig {
     let mut cfg = test_config();
-    cfg.backends.pools.push(charliebot_core::config::PoolConfig {
+    cfg.backends.pools.push(PoolConfig {
       id: POOL_ID.to_string(),
       label: "Auto".to_string(),
-      members: vec![charliebot_core::config::PoolMember { backend: "synthetic".to_string() }],
+      members: vec![PoolMember { backend: "synthetic".to_string() }],
       visible: true,
     });
     cfg.backends.options.iter_mut().for_each(|option| {
-      option.billing = Some(charliebot_core::config::PoolBilling::Subscription);
+      option.billing = Some(PoolBilling::Subscription);
     });
     cfg
   }
 
   fn pool_session() -> SessionMetadata {
-    let mut meta = SessionMetadata::new(
-      "pool-session",
-      "Pool session",
-      charliebot_store::metadata::TaskProfile::Manager,
-    );
+    let mut meta = SessionMetadata::new("pool-session", "Pool session", TaskProfile::Manager);
     meta.backend = POOL_ID.to_string();
     meta
       .set_extra(charliebot_agents::model_pool::POOL_MEMBER_FIELD, serde_json::json!("synthetic"));
@@ -689,7 +684,7 @@ mod tests {
       backends: BackendsConfig {
         entries: Default::default(),
         pools: Vec::new(),
-        calls: charliebot_core::config::CallsConfig::default(),
+        calls: CallsConfig::default(),
         routing: None,
         options: vec![BackendOption {
           id: "synthetic".to_string(),
@@ -703,10 +698,10 @@ mod tests {
         }],
       },
       ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
-      remote_run: charliebot_core::config::RemoteRunConfig::default(),
+      remote_run: RemoteRunConfig::default(),
       github: Default::default(),
       linear: Default::default(),
-      accounts: charliebot_core::accounts::AccountsConfig::default(),
+      accounts: AccountsConfig::default(),
       sections: Default::default(),
     }
   }

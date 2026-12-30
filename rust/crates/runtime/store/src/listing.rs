@@ -513,16 +513,21 @@ impl Store {
 mod tests {
   use super::*;
   use crate::StoreHooks;
+  use crate::hooks::EmptyRuntimeEventHooks;
   use crate::metadata::TaskProfile;
   use crate::store::test_support::probe_slots as slots;
   use crate::test_doubles::InertHooks;
+  use crate::{AccountLabelKeeper, AnchorFieldReconciler, SequenceListingFields};
+  use charliebot_core::config::ConfigSchema;
   use serde_json::json;
+  use std::fs::File;
+  use std::path::Path;
   use std::sync::Arc;
   use std::sync::atomic::{AtomicUsize, Ordering};
   use std::time::{Duration, Instant};
 
   struct Labels;
-  impl crate::AccountLabelKeeper for Labels {
+  impl AccountLabelKeeper for Labels {
     fn record_account_label(
       &self,
       meta: &mut SessionMetadata,
@@ -542,7 +547,7 @@ mod tests {
   }
 
   struct Anchors;
-  impl crate::AnchorFieldReconciler for Anchors {
+  impl AnchorFieldReconciler for Anchors {
     fn reconcile(
       &self,
       disk: &SessionMetadata,
@@ -555,7 +560,7 @@ mod tests {
   }
 
   struct Sequence;
-  impl crate::SequenceListingFields for Sequence {
+  impl SequenceListingFields for Sequence {
     fn owns_session(&self, _meta: &SessionMetadata) -> bool {
       false
     }
@@ -563,7 +568,7 @@ mod tests {
       &self,
       _: &[String],
       _: UtcDateTime,
-    ) -> StoreResult<HashMap<String, serde_json::Map<String, Value>>> {
+    ) -> StoreResult<HashMap<String, Map<String, Value>>> {
       Ok(HashMap::new())
     }
     fn sequence_subtree_roots(
@@ -581,7 +586,7 @@ mod tests {
   }
 
   struct CountingSequence(Arc<AtomicUsize>);
-  impl crate::SequenceListingFields for CountingSequence {
+  impl SequenceListingFields for CountingSequence {
     fn owns_session(&self, _meta: &SessionMetadata) -> bool {
       false
     }
@@ -589,7 +594,7 @@ mod tests {
       &self,
       _: &[String],
       _: UtcDateTime,
-    ) -> StoreResult<HashMap<String, serde_json::Map<String, Value>>> {
+    ) -> StoreResult<HashMap<String, Map<String, Value>>> {
       Ok(HashMap::new())
     }
     fn sequence_subtree_roots(
@@ -608,10 +613,8 @@ mod tests {
     }
   }
 
-  fn test_store(home: &std::path::Path) -> Store {
-    let cfg =
-      charliebot_core::config::load_config(home, &charliebot_core::config::ConfigSchema::default())
-        .unwrap();
+  fn test_store(home: &Path) -> Store {
+    let cfg = charliebot_core::config::load_config(home, &ConfigSchema::default()).unwrap();
     Store::new(
       cfg,
       slots(),
@@ -619,7 +622,7 @@ mod tests {
         account_labels: Some(Arc::new(Labels)),
         anchor_reconciler: Some(Arc::new(Anchors)),
         sequence_listing: Some(Arc::new(Sequence)),
-        runtime_events: Some(Arc::new(crate::hooks::EmptyRuntimeEventHooks)),
+        runtime_events: Some(Arc::new(EmptyRuntimeEventHooks)),
         sequence_archive: Some(Arc::new(InertHooks)),
         sequence_binding_mover: Some(Arc::new(InertHooks)),
       },
@@ -627,10 +630,8 @@ mod tests {
     .unwrap()
   }
 
-  fn counting_store(home: &std::path::Path) -> (Store, Arc<AtomicUsize>) {
-    let cfg =
-      charliebot_core::config::load_config(home, &charliebot_core::config::ConfigSchema::default())
-        .unwrap();
+  fn counting_store(home: &Path) -> (Store, Arc<AtomicUsize>) {
+    let cfg = charliebot_core::config::load_config(home, &ConfigSchema::default()).unwrap();
     let builds = Arc::new(AtomicUsize::new(0));
     let store = Store::new(
       cfg,
@@ -639,7 +640,7 @@ mod tests {
         account_labels: Some(Arc::new(Labels)),
         anchor_reconciler: Some(Arc::new(Anchors)),
         sequence_listing: Some(Arc::new(CountingSequence(Arc::clone(&builds)))),
-        runtime_events: Some(Arc::new(crate::hooks::EmptyRuntimeEventHooks)),
+        runtime_events: Some(Arc::new(EmptyRuntimeEventHooks)),
         sequence_archive: Some(Arc::new(InertHooks)),
         sequence_binding_mover: Some(Arc::new(InertHooks)),
       },
@@ -775,7 +776,7 @@ mod tests {
     let store = test_store(home.path());
     write_metadata(&store, "alpha", SessionStatus::Active, "2025-02-01T00:00:00Z", None);
     write_metadata(&store, "beta", SessionStatus::Active, "2025-02-02T00:00:00Z", None);
-    let root = std::fs::File::open(store.cfg.sessions_dir()).unwrap();
+    let root = File::open(store.cfg.sessions_dir()).unwrap();
     let tick = root.metadata().unwrap().modified().unwrap();
     assert_eq!(ids(&store), ["alpha", "beta"]);
 

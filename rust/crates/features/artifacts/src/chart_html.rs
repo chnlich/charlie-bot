@@ -9,7 +9,7 @@ use charliebot_html::EscapeContext;
 use charliebot_html::dom::{Element, element_text, find, has_ancestor};
 
 use crate::chart_stats::{self, Axis, BINS, Distribution, Group, MAX_GROUPS, Rows, Spec};
-use crate::chart_words::{self, Words};
+use crate::chart_words::{self, Text, Words};
 
 /// The class of the figure element.
 pub(crate) const FIGURE_CLASS: &str = "switch-chart";
@@ -24,7 +24,7 @@ const HUES: [&str; MAX_GROUPS] =
 /// The width of one bin in a plot 100 wide.
 const BIN_WIDTH: f64 = 100.0 / BINS as f64;
 /// The views: the letter of each one's class and its button.
-const VIEWS: [(&str, chart_words::Text); 3] = [
+const VIEWS: [(&str, Text); 3] = [
   ("h", chart_words::HISTOGRAM),
   ("c", chart_words::CUMULATIVE),
   ("b", chart_words::COMPARE_GROUPS),
@@ -363,7 +363,7 @@ fn distribution_panels<'a>(
     .map(|t| (100.0 * axis.position(t), significant(t, 6)))
     .collect::<Vec<_>>();
   let log = if axis.log { words.pick(chart_words::LOG_AXIS) } else { "" };
-  let plotted = |heading: chart_words::Text, plot: String| {
+  let plotted = |heading: Text, plot: String| {
     format!(
       "<div class=\"yl\">{}</div>{plot}<div class=\"xl\">{}{log}</div>",
       words.pick(heading),

@@ -139,7 +139,7 @@ fn quote_redirect_url(url: &str) -> String {
 pub fn refuse_framing(response: &mut Response) {
   response.headers_mut().insert(
     http::header::CONTENT_SECURITY_POLICY,
-    http::HeaderValue::from_static("frame-ancestors 'none'"),
+    HeaderValue::from_static("frame-ancestors 'none'"),
   );
 }
 

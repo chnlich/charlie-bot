@@ -48,7 +48,7 @@ use crate::reply_shared::ITEM_SHA256;
 use crate::shorthand_gloss;
 use crate::status_patch::StatusPatch;
 use crate::status_record::{
-  GOAL_FIELD, KEEP_IMPROVING, NOW_FIELD, OPTIONAL, REMAINING_FIELD, REMAINING_SHA256,
+  GOAL_FIELD, KEEP_IMPROVING, NOW_FIELD, QUOTA_PACED, REMAINING_FIELD, REMAINING_SHA256,
   UPDATED_AT_FIELD, WAITING_FIELD, WebStatus, effective_waiting, shown_since,
 };
 use crate::waiting_id;
@@ -77,7 +77,7 @@ pub(crate) use confirmation::notify_pages;
 
 /// The status items in the order a set lists them and the status line names them.
 const ITEMS: [&str; 6] =
-  [GOAL_FIELD, NOW_FIELD, WAITING_FIELD, REMAINING_FIELD, KEEP_IMPROVING, OPTIONAL];
+  [GOAL_FIELD, NOW_FIELD, WAITING_FIELD, REMAINING_FIELD, KEEP_IMPROVING, QUOTA_PACED];
 
 /// The label of each item in the event's content.
 fn label(item: &str) -> &'static str {
@@ -86,7 +86,7 @@ fn label(item: &str) -> &'static str {
     NOW_FIELD => "Now",
     REMAINING_FIELD => "Remaining",
     KEEP_IMPROVING => "Keep improving",
-    OPTIONAL => "Optional",
+    QUOTA_PACED => "Quota paced",
     _ => "Waiting on you",
   }
 }
@@ -158,7 +158,7 @@ pub fn parse_patch(text: &str) -> Result<StatusPatch, WebReplyError> {
     })
   };
   let keep_improving = mark(KEEP_IMPROVING);
-  let optional = mark(OPTIONAL);
+  let quota_paced = mark(QUOTA_PACED);
   let extra_keys = fields.keys().filter(|key| !ITEMS.contains(&key.as_str()));
   for key in extra_keys {
     problems.push(Problem { loc: key.clone(), msg: EXTRA_FORBIDDEN });
@@ -173,11 +173,11 @@ pub fn parse_patch(text: &str) -> Result<StatusPatch, WebReplyError> {
       format!("Status file is invalid: {}", summary.join("; ")),
     ));
   }
-  let patch = StatusPatch { goal, now, waiting, remaining, keep_improving, optional };
+  let patch = StatusPatch { goal, now, waiting, remaining, keep_improving, quota_paced };
   if patch.named().is_empty() {
     return Err(WebReplyError::refused(
       StatusCode::UNPROCESSABLE_ENTITY,
-      "Status file names no item: give goal, now, waiting, remaining, keep_improving or optional",
+      "Status file names no item: give goal, now, waiting, remaining, keep_improving or quota_paced",
     ));
   }
   if let Some(items) = &patch.waiting {
@@ -822,7 +822,7 @@ async fn prepare_status(
   require_waiting_context(patch.waiting.as_deref().unwrap_or_default())?;
   let base = stored.clone().unwrap_or(WebStatus {
     keep_improving: false,
-    optional: false,
+    quota_paced: false,
     goal: None,
     now: None,
     waiting: Vec::new(),
@@ -925,13 +925,13 @@ async fn prepare_status(
   };
   let mut status = base;
   let changed = patch.named();
-  let StatusPatch { goal, now: now_item, waiting: _, remaining, keep_improving, optional } =
+  let StatusPatch { goal, now: now_item, waiting: _, remaining, keep_improving, quota_paced } =
     patch.clone();
   if let Some(mark) = keep_improving {
     status.keep_improving = mark;
   }
-  if let Some(mark) = optional {
-    status.optional = mark;
+  if let Some(mark) = quota_paced {
+    status.quota_paced = mark;
   }
   let goal_in_patch = goal.is_some();
   let goal_changed =
@@ -1052,7 +1052,7 @@ pub async fn confirm_status(
   let meta = reply::require_manager_session(features, session_id).await?;
   let status = stored_status(&meta)?.unwrap_or(WebStatus {
     keep_improving: false,
-    optional: false,
+    quota_paced: false,
     goal: None,
     now: None,
     waiting: Vec::new(),

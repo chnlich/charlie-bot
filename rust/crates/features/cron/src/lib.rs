@@ -16,6 +16,7 @@ mod default_manager;
 #[cfg(test)]
 mod default_manager_tests;
 pub use default_manager::default_manager_session_id;
+mod earlier_work;
 mod entry;
 pub use entry::register;
 #[cfg(test)]

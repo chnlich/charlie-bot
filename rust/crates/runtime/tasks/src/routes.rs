@@ -767,7 +767,7 @@ async fn delegate_bound_round(
   if let Some(reason) = binding.host_hold {
     return Err(DelegateError::Refused(StatusCode::CONFLICT, reason));
   }
-  if let Some(reason) = crate::optional_gate::bound_round_refusal(
+  if let Some(reason) = crate::quota_paced_gate::bound_round_refusal(
     features,
     &request.session_id,
     bound_task,

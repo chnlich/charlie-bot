@@ -1,10 +1,10 @@
-//! The bound delegation's side of the optional mark: while the quota is tight, a covered session starts a task's round
-//! only when the user asked for it.
+//! The bound delegation's side of the quota_paced mark: at quota step 0, a covered session starts a task's round only
+//! when the user asked for it.
 
 use charliebot_core::event_types;
 use charliebot_services::FeatureContext;
 use charliebot_services::caller_identity::CallerIdentity;
-use charliebot_services::optional_pacing::{is_run_now_firing, tight_refusal};
+use charliebot_services::quota_paced::{is_run_now_firing, stop_refusal};
 use charliebot_store::CompactValue;
 use charliebot_store::cron_ids::{RETRY_SUFFIX, parse_firing_ref};
 use charliebot_store::metadata::UtcDateTime;
@@ -17,7 +17,7 @@ pub(crate) fn bound_round_refusal(
   caller: &CallerIdentity,
 ) -> anyhow::Result<Option<String>> {
   let cfg = features.config.get()?;
-  let Some(reason) = tight_refusal(&features.store, &cfg, session_id, UtcDateTime::now())? else {
+  let Some(reason) = stop_refusal(&features.store, &cfg, session_id, UtcDateTime::now())? else {
     return Ok(None);
   };
   Ok((!user_asked(features, caller, bound_task)?).then_some(reason))

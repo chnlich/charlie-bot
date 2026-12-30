@@ -127,6 +127,44 @@ impl CronExpression {
     Ok(None)
   }
 
+  /// Count actual cron instants before this fire. A clock change can remove or repeat local times.
+  pub(crate) fn ordinal(&self, at: DateTime<chrono_tz::Tz>) -> u64 {
+    let zone = at.timezone();
+    let today = at.date_naive();
+    let mut count = 0;
+    for date in NaiveDate::from_ymd_opt(1970, 1, 1)
+      .expect("a valid date")
+      .iter_days()
+      .take_while(|date| *date <= today)
+      .filter(|date| self.date_matches(*date))
+    {
+      let midnight = date.and_time(chrono::NaiveTime::MIN);
+      if date < today
+        && (zone == chrono_tz::UTC
+          || matches!(
+            (zone.offset_from_local_datetime(&midnight),
+             zone.offset_from_local_datetime(&(midnight + Duration::days(1)))),
+            (LocalResult::Single(a), LocalResult::Single(b)) if a.fix() == b.fix()
+          ))
+      {
+        count += self.hour.ordered.len() * self.minute.ordered.len();
+        continue;
+      }
+      for &hour in &self.hour.ordered {
+        for &minute in &self.minute.ordered {
+          let local = date.and_hms_opt(hour, minute, 0).expect("validated cron time");
+          let before = |time: DateTime<chrono_tz::Tz>| usize::from(time < at);
+          count += match zone.from_local_datetime(&local) {
+            LocalResult::None => 0,
+            LocalResult::Single(time) => before(time),
+            LocalResult::Ambiguous(first, second) => before(first) + before(second),
+          };
+        }
+      }
+    }
+    count as u64
+  }
+
   /// The next fire and the work its search did, reported on the error path too.
   fn next_after_with_work<Tz: TimeZone + Clone>(
     &self,
@@ -295,6 +333,29 @@ mod tests {
   use chrono::{TimeZone, Timelike, Utc};
 
   use super::{CronExpression, isoformat_text, validate_schedule};
+
+  /// The three hourly fires after midnight of a New York day with a clock change each take the next ordinal. The walk
+  /// stays short: each ordinal counts from 1970, and a test this change touches has 0.1 s.
+  fn assert_hourly_ordinals_advance(month: u32, day: u32) {
+    let cron = CronExpression::parse("0 * * * *").unwrap();
+    let mut fire =
+      chrono_tz::America::New_York.with_ymd_and_hms(2026, month, day, 0, 0, 0).unwrap();
+    let start = cron.ordinal(fire);
+    for elapsed in 1..=3 {
+      fire = cron.next_after(fire).unwrap();
+      assert_eq!(cron.ordinal(fire), start + elapsed, "{fire}");
+    }
+  }
+
+  #[test]
+  fn hourly_ordinals_advance_over_a_missing_hour() {
+    assert_hourly_ordinals_advance(3, 8);
+  }
+
+  #[test]
+  fn hourly_ordinals_advance_over_a_repeated_hour() {
+    assert_hourly_ordinals_advance(11, 1);
+  }
 
   #[test]
   fn every_validator_error_names_the_value_it_rejected() {

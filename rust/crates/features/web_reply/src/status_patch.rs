@@ -4,7 +4,7 @@
 
 use crate::metadata::WaitingItem;
 use crate::status_record::{
-  GOAL_FIELD, KEEP_IMPROVING, NOW_FIELD, OPTIONAL, REMAINING_FIELD, WAITING_FIELD,
+  GOAL_FIELD, KEEP_IMPROVING, NOW_FIELD, QUOTA_PACED, REMAINING_FIELD, WAITING_FIELD,
 };
 
 /// The validated `StatusPatch`. An item the object leaves out is `None`; an item it names is `Some`, and a null goal
@@ -12,7 +12,7 @@ use crate::status_record::{
 #[derive(Clone, Debug)]
 pub struct StatusPatch {
   pub(crate) keep_improving: Option<bool>,
-  pub(crate) optional: Option<bool>,
+  pub(crate) quota_paced: Option<bool>,
   pub(crate) goal: Option<Option<String>>,
   pub(crate) now: Option<Option<String>>,
   pub(crate) waiting: Option<Vec<WaitingItem>>,
@@ -38,8 +38,8 @@ impl StatusPatch {
     if self.keep_improving.is_some() {
       named.push(KEEP_IMPROVING);
     }
-    if self.optional.is_some() {
-      named.push(OPTIONAL);
+    if self.quota_paced.is_some() {
+      named.push(QUOTA_PACED);
     }
     named
   }

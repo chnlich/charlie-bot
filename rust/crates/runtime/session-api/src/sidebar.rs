@@ -32,7 +32,7 @@ use crate::sidebar_probe;
 
 pub use charliebot_store::sidebar_state::{
   DerivedSidebarMap, HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, KEEP_IMPROVING, LISTENER_FIELD,
-  OPTIONAL, TASK_TREE_ACTIVITY,
+  QUOTA_PACED, TASK_TREE_ACTIVITY,
 };
 
 static SIDEBAR_SWEEP_RUNNING: AtomicBool = AtomicBool::new(false);
@@ -329,13 +329,13 @@ fn active_row_fields(
 struct StatusFlags {
   waiting: bool,
   keep_improving: bool,
-  optional: bool,
+  quota_paced: bool,
 }
 
 /// Puts the status marks in a row's derived fields or its payload. Only a marked row carries a mark's field, so a
 /// listing grows with the marked sessions alone.
 pub(crate) fn insert_marks(entry: &mut Map<String, Value>, marked: impl Fn(&str) -> bool) {
-  for mark in [KEEP_IMPROVING, OPTIONAL] {
+  for mark in [KEEP_IMPROVING, QUOTA_PACED] {
     if marked(mark) {
       entry.insert(mark.to_string(), Value::Bool(true));
     }
@@ -379,7 +379,7 @@ fn archived_row_fields(
     entry.insert(HAS_WAITING_ITEMS.to_string(), Value::Bool(flags.waiting));
     insert_marks(&mut entry, |mark| match mark {
       KEEP_IMPROVING => flags.keep_improving,
-      _ => flags.optional,
+      _ => flags.quota_paced,
     });
   }
   insert_listener(&mut entry, listeners, session_id);
@@ -406,7 +406,7 @@ fn archived_status_flags(store: &Store, registry: &RuntimeHooks, session_id: &st
       match name {
         HAS_WAITING_ITEMS => flags.waiting |= value,
         KEEP_IMPROVING => flags.keep_improving |= value,
-        OPTIONAL => flags.optional |= value,
+        QUOTA_PACED => flags.quota_paced |= value,
         _ => {}
       }
     }

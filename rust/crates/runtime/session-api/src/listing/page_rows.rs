@@ -1045,7 +1045,7 @@ pub(super) fn apply_sidebar_fields(
 }
 
 /// The row's status flags. `has_waiting_items` is a boolean on every row: whether the session stores a Waiting on you
-/// item that no click answered, false for a row whose overlay has no entry. `keep_improving` and `optional` are on a
+/// item that no click answered, false for a row whose overlay has no entry. `keep_improving` and `quota_paced` are on a
 /// marked row alone.
 fn insert_status_flags(object: &mut Map<String, Value>, row: &RowInputs) {
   let waiting = row

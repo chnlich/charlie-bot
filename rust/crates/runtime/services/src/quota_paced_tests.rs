@@ -58,20 +58,48 @@ fn two_logins(second_used: f64) -> QuotaPace {
 
 #[test]
 fn the_pace_and_the_five_hour_left_are_means_over_the_logins() {
-  let expected =
-    |state, weekly| QuotaPace { state, weekly_pace: Some(weekly), five_hour_left: Some(70.0) };
-  assert_eq!(two_logins(30.0), expected(QuotaState::Normal, 5.0));
-  assert_eq!(two_logins(50.0), expected(QuotaState::Normal, -5.0));
-  assert_eq!(two_logins(51.0), expected(QuotaState::Tight, -5.5));
-  assert_eq!(two_logins(10.0), expected(QuotaState::Ample, 15.0));
+  let reading = two_logins(30.0);
+  assert_eq!((reading.weekly_pace, reading.five_hour_left), (Some(5.0), Some(70.0)));
 }
 
 #[test]
-fn a_short_five_hour_window_is_tight_and_blocks_ample() {
-  let one = |used| pace(&[vec![weekly(60, 10.0), five_hour(json!(used))]], Duration::ZERO).state;
-  assert_eq!(one(50.0), QuotaState::Ample);
-  assert_eq!(one(51.0), QuotaState::Normal);
-  assert_eq!(one(71.0), QuotaState::Tight);
+fn each_pace_limit_and_each_cap_gives_its_step() {
+  use QuotaStep::{Cron, Double, Half, Quadruple, Quarter, Stop};
+  let step = |pace, five_hour, week| QuotaPace::new(Some(pace), five_hour, Some(week)).step;
+  for (pace, expected) in [
+    (25.1, Quadruple),
+    (25.0, Double),
+    (21.8, Double),
+    (10.1, Double),
+    (10.0, Cron),
+    (-5.0, Cron),
+    (-5.1, Half),
+    (-15.0, Half),
+    (-15.1, Quarter),
+    (-90.0, Quarter),
+  ] {
+    assert_eq!(step(pace, None, 50.0), expected, "pace {pace}");
+  }
+  for (five_hour, expected) in [
+    (87.4, Quadruple),
+    (50.0, Quadruple),
+    (49.9, Cron),
+    (30.0, Cron),
+    (29.9, Half),
+    (15.0, Half),
+    (14.9, Stop),
+  ] {
+    assert_eq!(step(40.0, Some(five_hour), 50.0), expected, "five-hour left {five_hour}");
+  }
+  assert_eq!(step(40.0, None, 5.0), Quadruple);
+  assert_eq!(step(40.0, None, 4.9), Stop);
+  assert_eq!(step(21.8, Some(87.4), 50.0), Double);
+  assert_eq!(step(-20.0, Some(20.0), 50.0), Quarter, "a cap never raises the step");
+
+  // The same 10% of the week gone: much of the week left still runs, nearly none stops.
+  let early = |used| pace(&[vec![weekly(10, used)]], Duration::ZERO).step;
+  assert_eq!(early(36.0), Quarter);
+  assert_eq!(early(97.0), Stop);
 }
 
 #[test]
@@ -91,7 +119,12 @@ fn a_login_without_a_five_hour_limit_counts_in_the_pace_alone() {
   let reading = pace(&[vec![weekly(60, 10.0)]], Duration::ZERO);
   assert_eq!(
     reading,
-    QuotaPace { state: QuotaState::Ample, weekly_pace: Some(50.0), five_hour_left: None }
+    QuotaPace {
+      step: QuotaStep::Quadruple,
+      weekly_pace: Some(50.0),
+      five_hour_left: None,
+      week_left: Some(90.0),
+    }
   );
   let mixed =
     pace(&[vec![weekly(60, 10.0)], vec![weekly(60, 90.0), five_hour(json!(0.0))]], Duration::ZERO);
@@ -106,11 +139,11 @@ fn unread_and_stale_logins_and_scoped_windows_stay_out() {
   scoped["scope_label"] = json!("family");
   assert_eq!(pace(&[vec![scoped]], Duration::ZERO), NO_READING);
   assert_eq!(pace(&[vec![weekly(20, 90.0)]], Duration::HOUR + Duration::SECOND), NO_READING);
-  assert_eq!(pace(&[vec![weekly(20, 90.0)]], Duration::HOUR).state, QuotaState::Tight);
+  assert_eq!(pace(&[vec![weekly(20, 90.0)]], Duration::HOUR).step, QuotaStep::Quarter);
 }
 
 #[test]
-fn no_file_and_an_unparsable_file_are_normal() {
+fn no_file_and_an_unparsable_file_leave_the_cron_times() {
   let home = tempfile::tempdir().unwrap();
   let cfg = synthetic_config(home.path());
   assert_eq!(quota_pace(&cfg, now()), NO_READING);
@@ -121,10 +154,11 @@ fn no_file_and_an_unparsable_file_are_normal() {
 }
 
 #[test]
-fn a_run_now_firing_is_off_the_half_minute_grid() {
+fn a_run_now_firing_is_off_the_quarter_minute_grid() {
   for (firing, run_now) in [
     ("2026-12-17T04:07:00-08:00", false),
     ("2026-12-17T12:08:30+00:00", false),
+    ("2026-12-17T12:08:45+00:00", false),
     ("2026-12-17T12:07:00.000123+00:00", true),
     ("2026-12-17T12:07:11+00:00", true),
   ] {

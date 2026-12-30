@@ -88,8 +88,8 @@ nothing, so act on its findings and submit again.
   is set, a wait on the user or on a later trigger leaves time for other work; a trigger for a time alone fires but is
   not pending work. Do the next useful step now, and when no idea is left, send a session to find one. A trigger watches a job, a host or a time. The user's words arrive as
   a message and need no trigger.
-- **`optional`** makes the scheduled prompt tasks of a session, and of those below it, follow the Claude subscription
-  quota (skill charliebot, Cron Tasks). Set it and clear it on the user's word.
+- **`quota_paced`** makes the scheduled prompt tasks of a session, and of those below it, run more or less often with
+  the Claude quota left, down to no run (skill charliebot, Cron Tasks). Set it and clear it on the user's word.
 
 ## The user's clicks
 

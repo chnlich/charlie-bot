@@ -9,9 +9,10 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use charliebot_core::config::{BackendsConfig, ConfigSchema};
-use charliebot_core::fsutil::is_sibling_name;
+use charliebot_core::fsutil::{atomic_write_text_renamed, is_sibling_name};
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
+use charliebot_core::paths::PROBE_FILE_NAME;
 use charliebot_core::proc_identity;
 use charliebot_core::run_token;
 use charliebot_services::RuntimeHooks;
@@ -3289,19 +3290,63 @@ fn message_aggregator_keeps_plain_tool_row_frames() {
   assert_recorded_drafts(frames, fixture["expected"].clone());
 }
 
-/// A running copy of the system sleep binary named `name`, whose `/proc/<pid>/exe` file name is `name`.
+/// A running copy of the workspace's `fake_program` helper named `name`, whose `/proc/<pid>/exe` file name is `name`.
+/// The copy plays the role `name` from the `probe.json` beside it and sleeps until the test stops it; a renamed copy
+/// of the system sleep cannot serve, because where sleep is a multicall binary the copy exits at once. The fake
+/// session cgroup lists its pid, and the delete's browser sweep reads that list.
 fn sleep_stub(directory: &Path, name: &str, home: &Path) -> (Child, PathBuf) {
-  let source = ["/bin/sleep", "/usr/bin/sleep"]
-    .iter()
-    .find(|path| Path::new(path).is_file())
-    .expect("the sleep binary exists")
-    .to_owned();
   let binary = directory.join(name);
-  charliebot_shell_harness::copy_file(Path::new(source), &binary);
-  let child = charliebot_shell_harness::spawn(
-    Command::new(&binary).arg("300").env(CHARLIEBOT_HOME_ENV, home),
+  charliebot_shell_harness::copy_file(
+    &charliebot_shell_harness::built_binary("fake_program"),
+    &binary,
   );
+  write_sleep_probe(directory, name);
+  let child = charliebot_shell_harness::spawn(Command::new(&binary).env(CHARLIEBOT_HOME_ENV, home));
+  wait_for_stub_home(&child, home);
   (child, binary)
+}
+
+/// The `probe.json` the stub copies read: the role `name` sleeps for the stub's whole run and then exits, so the
+/// stub stays up until the test stops it. Roles already in the file keep their steps, and the rename swap keeps a
+/// stub that reads the file after a later role joined from seeing a partial write.
+fn write_sleep_probe(directory: &Path, name: &str) {
+  let path = directory.join(PROBE_FILE_NAME);
+  let mut roles: Map<String, Value> = fs::read_to_string(&path)
+    .ok()
+    .and_then(|text| serde_json::from_str(&text).ok())
+    .unwrap_or_default();
+  roles.insert(name.to_string(), json!([{"sleep_ms": 300_000}, {"exit": 0}]));
+  atomic_write_text_renamed(&path, &Value::Object(roles).to_string())
+    .expect("the probe steps are written");
+}
+
+/// Returns once `child`'s exec environment names `home` as its `CHARLIEBOT_HOME`. A `/proc/<pid>/environ` read just
+/// after the spawn can show the parent's environment, which under an agent run names the real home, so a stop that
+/// reads it counts the stub as another home's process. The stub's own environment shows the home once exec
+/// completes. The deadline fails the test with the pid it waited for.
+fn wait_for_stub_home(child: &Child, home: &Path) {
+  let pid = child.id();
+  let deadline = std::time::Instant::now() + Duration::from_secs(5);
+  loop {
+    if exec_environment_names_home(pid, home) {
+      return;
+    }
+    assert!(
+      std::time::Instant::now() < deadline,
+      "pid {pid} never showed {CHARLIEBOT_HOME_ENV}={} in its exec environment",
+      home.display()
+    );
+    std::thread::sleep(Duration::from_millis(5));
+  }
+}
+
+/// Whether `pid`'s exec environment holds `CHARLIEBOT_HOME` naming `home`. A process that is gone or still inside
+/// its exec window reads as not naming it.
+fn exec_environment_names_home(pid: u32, home: &Path) -> bool {
+  let Ok(environ) = fs::read(format!("/proc/{pid}/environ")) else { return false };
+  let mut entry = format!("{CHARLIEBOT_HOME_ENV}=").into_bytes();
+  entry.extend_from_slice(home.as_os_str().as_encoded_bytes());
+  environ.split(|byte| *byte == 0).any(|field| field == entry.as_slice())
 }
 
 /// The delete runs the session's browser sweep to completion. The chrome stub in the session's fake cgroup is dead

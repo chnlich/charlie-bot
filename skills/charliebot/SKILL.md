@@ -40,7 +40,7 @@ Source code: the server and the `charliebot` CLI are `rust/crates/`.
 
 Each release is one commit on main; the manager session responsible for it runs `scripts/release.sh` and then
 `scripts/switch-server.sh rust <commit>`, whose header comments hold their contracts. A change is live when the live
-release's commit contains it. Only a release switch or the rollback in README.md (Quick start) moves the runtime
+release's commit contains it. Only a release switch, forward or back to an earlier commit, moves the runtime
 checkout, so keep it at its current commit.
 
 To put each green version of main live without starting each switch by hand, hold the follower with

@@ -330,7 +330,7 @@ the validated checkout root held in typed startup state.
 - `spawner_prompt::verify_contract_tokens`
 - `spawner_prompt::worktree_binding_tokens`
 - `spawner_prompt::read_text`, `spawner_prompt::TextReadError`
-- `verify_trailer::VERIFY_RESULT_TRAILER_PATTERN`, `verify_result_trailer_expected`
+- `verify_trailer::VERIFY_RESULT_TRAILER_PATTERN`, `verify_result_trailer_expected`, `trailer_counts`
 - `review_text::review_rules_text`
 - `review_text::review_numbered_steps`
 - `review_text::review_published_branch`

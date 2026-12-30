@@ -410,20 +410,27 @@ async fn add_clock_trigger(home: &Home, id: &str, delay_seconds: i64) -> String 
   triggers.create_trigger(id, delay_seconds, "wake", None, None, None, true).await.unwrap().id
 }
 
-#[tokio::test]
-async fn a_clock_only_trigger_holds_no_wake_on_a_marked_line() {
-  for direct in PATHS {
-    for depth in 0..=2 {
-      let (home, root, owner) = marked_line(depth).await;
-      add_clock_trigger(&home, &owner, 3600).await;
-      let first = answer_on(&home, &web_turn(&root), direct).await;
-      assert!(matches!(first, CheckResult::Block(_)), "depth {depth}, direct: {direct}");
-      assert!(!idle_path(&home, &root).exists());
-      assert_eq!(answer_on(&home, &after_block(&root), direct).await, CheckResult::Pass);
-      let check = trigger_files::read_trigger(&idle_path(&home, &root)).unwrap();
-      assert!(idle_due(&home.features, &root, check.created_at).unwrap(), "depth {depth}");
-    }
+async fn a_clock_only_trigger_holds_no_wake(direct: bool) {
+  for depth in 0..=2 {
+    let (home, root, owner) = marked_line(depth).await;
+    add_clock_trigger(&home, &owner, 3600).await;
+    let first = answer_on(&home, &web_turn(&root), direct).await;
+    assert!(matches!(first, CheckResult::Block(_)), "depth {depth}");
+    assert!(!idle_path(&home, &root).exists());
+    assert_eq!(answer_on(&home, &after_block(&root), direct).await, CheckResult::Pass);
+    let check = trigger_files::read_trigger(&idle_path(&home, &root)).unwrap();
+    assert!(idle_due(&home.features, &root, check.created_at).unwrap(), "depth {depth}");
   }
+}
+
+#[tokio::test]
+async fn a_clock_only_trigger_holds_no_wake_on_the_direct_path() {
+  a_clock_only_trigger_holds_no_wake(true).await;
+}
+
+#[tokio::test]
+async fn a_clock_only_trigger_holds_no_wake_on_the_legacy_path() {
+  a_clock_only_trigger_holds_no_wake(false).await;
 }
 
 async fn a_watched_trigger_holds_the_wake(direct: bool) {

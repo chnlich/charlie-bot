@@ -29,7 +29,7 @@ use crate::config::ScheduledTaskConfig;
 use crate::earlier_work;
 use crate::error_chain::chain_text;
 use crate::fire_log::{self, HANDLER_BUSY_REASON};
-use crate::fire_runs::{FireRunKind, FireRuns};
+use crate::fire_runs::{FireRunKind, FireRuns, Refused, WaitedRun};
 use crate::fire_timing::{
   FireDelay, TICK_SECONDS, TickTiming, next_wake, parse_instant, sleep_until, with_sentence,
 };
@@ -985,11 +985,16 @@ impl CronScheduler {
     let fire = async move {
       scheduler.execute_task(task, None, false, cfg, TickTiming::at(Utc::now())).await
     };
-    self
-      .fire_runs
-      .run_detached(&self.features.services.startup_stop, fire)
-      .await
-      .map_err(|error| RunError::Failed(format!("{error:#}")))
+    match self.fire_runs.run_detached(&self.features.services.startup_stop, fire).await {
+      Ok(WaitedRun::Answered(result)) => {
+        result.map_err(|error| RunError::Failed(format!("{error:#}")))
+      }
+      Ok(WaitedRun::Cut) => Err(RunError::Stopping(RUN_NOW_CUT.to_string())),
+      Err(Refused::Stopping) => Err(RunError::Stopping(RUN_NOW_NOT_STARTED.to_string())),
+      Err(Refused::InFlight { firing }) => {
+        unreachable!("a detached run-now marks no name in flight: {firing}")
+      }
+    }
   }
 }
 
@@ -1001,6 +1006,13 @@ pub struct TaskRunResult {
   pub thread_id: Option<String>,
 }
 
+/// The 503 details of a run-now the stop kept from starting or cut while it ran: the run did not finish, it is not
+/// started again by itself, and the caller can ask again once the server is back.
+const RUN_NOW_NOT_STARTED: &str = "the server is stopping, so the run did not start; \
+                                 send the request again once the server is back";
+const RUN_NOW_CUT: &str = "the server stopped before the run ended; the run is not started \
+                           again by itself, so send the request again once the server is back";
+
 /// Whether the manual fire could resolve its service and task.
 pub enum RunError {
   /// Scheduler service has not started.
@@ -1010,6 +1022,9 @@ pub enum RunError {
   RoundInFlight { task: String, round: String },
   /// A handler run of the task is still in flight; `firing` names the firing that run serves.
   HandlerInFlight { task: String, firing: String },
+  /// The server is stopping: the run did not start or the stop cut it in flight; `detail` says which and that the
+  /// caller can ask again once the server is back.
+  Stopping(String),
   /// The task fire failed visibly.
   Failed(String),
 }

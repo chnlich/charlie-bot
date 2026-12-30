@@ -239,7 +239,7 @@ async fn a_failed_handler_logs_and_posts_its_whole_chain() {
   assert_eq!(result["message"].as_str(), Some(chain), "the row holds the whole chain");
 }
 
-/// A run-now that arrives after the stop began starts no handler: its caller gets the stopping error, and the run binds
+/// A run-now that arrives after the stop began starts no handler: its caller gets the stopping answer, and the run binds
 /// no session, since a run that reaches the handler binds the task's session first.
 #[tokio::test]
 async fn a_run_now_after_the_stop_began_starts_no_handler() {
@@ -256,8 +256,8 @@ async fn a_run_now_after_the_stop_began_starts_no_handler() {
   let error =
     scheduler.run_now("stopped-run-now").await.err().expect("a run-now at the stop is refused");
 
-  let RunError::Failed(message) = error else { panic!("the refusal is a failed run") };
-  assert!(message.contains("stopping"), "the caller is told the server is stopping: {message}");
+  let RunError::Stopping(message) = error else { panic!("the refusal is a stopping run") };
+  assert!(message.contains("did not start"), "the caller is told the run did not start: {message}");
   assert!(!scheduler.handler_is_running("stopped-run-now"));
   let binding: Value = serde_yaml::from_str(&std::fs::read_to_string(task_path).unwrap()).unwrap();
   assert!(binding.get("session_id").is_none(), "a refused run binds no session");

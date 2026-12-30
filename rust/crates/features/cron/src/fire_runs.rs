@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -33,10 +34,12 @@ struct State {
 }
 
 /// A task the runs track. `on_abort` undoes what a scheduled run began when the stop aborts it; a run that finishes,
-/// and a detached run, has none.
+/// and a detached run, has none. `cut` tells the caller waiting on the run's output that the stop, not the run,
+/// ended it.
 struct Tracked {
   handle: JoinHandle<()>,
   on_abort: Option<BoxFuture<'static, Result<()>>>,
+  cut: RunCut,
 }
 
 /// Why a run did not start.
@@ -46,6 +49,31 @@ pub(super) enum Refused {
   Stopping,
   /// A run of the same kind under the same name is in flight; `firing` is the firing that run serves.
   InFlight { firing: String },
+}
+
+/// How a run-now's run ended for the caller that waited on it.
+pub(super) enum WaitedRun<T> {
+  /// The run answered; the result is its own, an error of the run included. A run whose task ended without an answer,
+  /// and that no stop cut, answers the "ended without an output" error.
+  Answered(Result<T>),
+  /// The stop aborted the run's task before it answered.
+  Cut,
+}
+
+/// Set when the stop aborts the run it marks, so the caller waiting on the run's output tells the cut from a failure.
+#[derive(Clone, Default)]
+pub(super) struct RunCut(Arc<AtomicBool>);
+
+impl RunCut {
+  /// Marks the run as cut by the stop.
+  fn mark(&self) {
+    self.0.store(true, Ordering::SeqCst);
+  }
+
+  /// Whether the stop cut the run.
+  fn is_cut(&self) -> bool {
+    self.0.load(Ordering::SeqCst)
+  }
 }
 
 #[derive(Clone, Default)]
@@ -63,7 +91,8 @@ impl FireRuns {
 
   /// Starts `run` as a run of `kind` under `name`, serving `firing`, unless a stop began or that run already runs. A run
   /// that already runs refuses this one, and the refusal names that run's firing. When the stop aborts the run, `on_abort`
-  /// runs once the run is gone; a run that finishes does not run it.
+  /// runs once the run is gone; a run that finishes does not run it. The returned mark tells a caller waiting on the
+  /// run's output that the stop, not the run, ended it.
   pub(super) fn start<F, U>(
     &self,
     kind: FireRunKind,
@@ -71,7 +100,7 @@ impl FireRuns {
     firing: String,
     run: F,
     on_abort: U,
-  ) -> Result<(), Refused>
+  ) -> Result<RunCut, Refused>
   where
     F: Future<Output = ()> + Send + 'static,
     U: Future<Output = Result<()>> + Send + 'static,
@@ -91,8 +120,9 @@ impl FireRuns {
       run.await;
     });
     let on_abort: BoxFuture<'static, Result<()>> = Box::pin(on_abort);
-    state.tasks.push(Tracked { handle, on_abort: Some(on_abort) });
-    Ok(())
+    let cut = RunCut::default();
+    state.tasks.push(Tracked { handle, on_abort: Some(on_abort), cut: cut.clone() });
+    Ok(cut)
   }
 
   /// Starts a task's tick work, unless its previous tick work still runs or a stop began. The tick serves the fires it
@@ -109,21 +139,21 @@ impl FireRuns {
 
   /// Runs `run` on a task of its own and waits for its output. The task outlives a caller that stops waiting, until
   /// `stop` ends it. The run does not mark its name in flight: a steps or prompt run-now uses this path, and a handler
-  /// run-now uses `run_marked`. A run asked for once the startup stop began does not start: the caller gets the stopping
-  /// error and can ask again at the next start.
+  /// run-now uses `run_marked`. A run asked for once the startup stop began does not start, so the refusal is always
+  /// [`Refused::Stopping`]; a run the stop cuts answers [`WaitedRun::Cut`].
   pub(super) async fn run_detached<T>(
     &self,
     startup_stop: &StartupStop,
     run: impl Future<Output = Result<T>> + Send + 'static,
-  ) -> Result<T>
+  ) -> Result<WaitedRun<T>, Refused>
   where
     T: Send + 'static,
   {
     let (output, received) = oneshot::channel();
-    {
+    let cut = {
       let mut state = self.0.lock().expect("scheduled fire runs mutex is not poisoned");
       if state.stopping || startup_stop.is_cancelled() {
-        bail!("the server is stopping, so the scheduled handler run did not start");
+        return Err(Refused::Stopping);
       }
       let handle = tokio::spawn(async move {
         let result = run.await;
@@ -134,14 +164,16 @@ impl FireRuns {
           tracing::info!("detached_run_caller_left");
         }
       });
-      state.tasks.push(Tracked { handle, on_abort: None });
-    }
-    received.await.map_err(|_| anyhow!("the detached run ended without an output"))?
+      let cut = RunCut::default();
+      state.tasks.push(Tracked { handle, on_abort: None, cut: cut.clone() });
+      cut
+    };
+    Ok(wait_output(received, &cut).await)
   }
 
   /// Runs `run` on a task of its own as a run of `kind` under `name`, serving `firing`, and waits for its output. The run
   /// holds its name in flight until it ends, as a scheduled fire does, so a due fire and another run of the name see it.
-  /// The outer error is a refusal, and the run starts nothing; the inner result is the run's own output.
+  /// The outer error is a refusal, and the run starts nothing; the outcome is the run's answer, or the stop's cut.
   pub(super) async fn run_marked<T>(
     &self,
     startup_stop: &StartupStop,
@@ -149,7 +181,7 @@ impl FireRuns {
     name: &str,
     firing: String,
     run: impl Future<Output = Result<T>> + Send + 'static,
-  ) -> Result<Result<T>, Refused>
+  ) -> Result<WaitedRun<T>, Refused>
   where
     T: Send + 'static,
   {
@@ -166,11 +198,8 @@ impl FireRuns {
         tracing::info!("detached_run_caller_left");
       }
     };
-    self.start(kind, name.to_string(), firing, fire, async { Ok(()) })?;
-    Ok(match received.await {
-      Ok(result) => result,
-      Err(_) => Err(anyhow!("the detached run ended without an output")),
-    })
+    let cut = self.start(kind, name.to_string(), firing, fire, async { Ok(()) })?;
+    Ok(wait_output(received, &cut).await)
   }
 
   /// Takes the runs that finished and logs each one that panicked. A panic does not fail the tick that reaps it: the
@@ -213,9 +242,10 @@ impl FireRuns {
     if !still_going.is_empty() {
       tracing::warn!(count = still_going.len(), grace = ?grace, "scheduled_handler_runs_aborted");
       for run in &still_going {
+        run.cut.mark();
         run.handle.abort();
       }
-      for Tracked { handle, on_abort } in still_going {
+      for Tracked { handle, on_abort, .. } in still_going {
         match handle.await {
           Ok(()) => {}
           Err(error) if error.is_cancelled() => {
@@ -266,6 +296,17 @@ impl FireRuns {
       .tasks
       .iter()
       .all(|run| run.handle.is_finished())
+  }
+}
+
+/// The outcome of a run the caller waited on: the run's answer, or the stop's cut when the run's task ended without an
+/// answer and the stop marked it. A task that ended without an answer and that no stop cut — a panic — answers the
+/// "ended without an output" failure.
+async fn wait_output<T>(received: oneshot::Receiver<Result<T>>, cut: &RunCut) -> WaitedRun<T> {
+  match received.await {
+    Ok(result) => WaitedRun::Answered(result),
+    Err(_) if cut.is_cut() => WaitedRun::Cut,
+    Err(_) => WaitedRun::Answered(Err(anyhow!("the detached run ended without an output"))),
   }
 }
 

@@ -284,6 +284,9 @@ async fn run_task(
       StatusCode::CONFLICT,
       &format!("scheduled task '{task}' has a handler run for {firing} still running"),
     ),
+    Err(RunError::Stopping(detail)) => {
+      responses::http_exception_with_detail(StatusCode::SERVICE_UNAVAILABLE, &detail)
+    }
     Err(RunError::Failed(error)) => responses::internal_error("RuntimeError", error),
   }
 }

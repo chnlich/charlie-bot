@@ -24,11 +24,11 @@ use std::time::{Duration, SystemTime};
 
 use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
+use charliebot_cli_common::headers::caller_session;
 use charliebot_cli_common::json_out;
 use charliebot_cli_common::resolve;
 use charliebot_core::cgroup::SessionCgroupConfig;
 use charliebot_core::config;
-use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_tasks::land::{LandState, QueueEnd};
 use charliebot_tasks::land_queue::merge::{Acquired, GitHubDraftState, MergeGate};
 use charliebot_tasks::land_queue::reexec::ReleaseReplaced;
@@ -108,11 +108,6 @@ fn owner_of(session_id: String, worktree: &Path) -> Result<Owner, CliExit> {
     program: PathBuf::from("charliebot"),
     session_cgroup: SessionCgroupConfig::from_config(&profile),
   })
-}
-
-/// `CHARLIEBOT_SESSION_ID` when the run carries one; an empty value is no session.
-fn env_session() -> Option<String> {
-  std::env::var(SESSION_ID_ENV).ok().filter(|value| !value.is_empty())
 }
 
 /// Refuse a `pr-merge` or `run --pr-merge` call that the calling run may not make (the existing-PR merge gate), before the
@@ -317,7 +312,7 @@ fn pr_merge(args: &[OsString]) -> Result<(), CliExit> {
   let pr = pr_arg(&matches)?;
   let head = matches.get_one::<String>("sha").expect("clap requires --sha");
   let merge_cmd = matches.get_one::<String>("merge-cmd").map(String::as_str);
-  let session = env_session();
+  let session = caller_session();
   refuse_caller(session.as_deref())?;
   let turn_env = std::env::var(land_queue::TURN_ENV).ok().filter(|value| !value.is_empty());
   let worktree = working_dir()?;

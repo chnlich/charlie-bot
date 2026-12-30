@@ -11,12 +11,12 @@ use std::sync::Arc;
 use charliebot_agents::cli_host::{CliHost, LazyHost};
 use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::CliExit;
+use charliebot_cli_common::headers::caller_session;
 use charliebot_core::config::{
   PUBLISH_COMMAND_PATH, SectionError, SectionValue, parse_section_value,
 };
 use charliebot_core::paths;
 use charliebot_core::proc_status;
-use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr;
 use charliebot_services::page_gate;
@@ -81,7 +81,7 @@ fn parse_args(args: &[OsString]) -> Result<PublishArgs, CliExit> {
 }
 
 fn publish_parsed(args: &PublishArgs, host: &CliHost) -> Result<String, CliExit> {
-  let session_id = std::env::var(SESSION_ID_ENV).ok().filter(|value| !value.is_empty());
+  let session_id = caller_session();
   publish_parsed_for_session(args, host, session_id.as_deref())
 }
 

@@ -18,6 +18,7 @@ use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::client;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::fields::SESSION_ID;
+use charliebot_cli_common::headers::caller_session;
 use charliebot_core::artifact_genre::Genre;
 use charliebot_core::config::{CallClass, CharlieBotConfig};
 use charliebot_core::repo_root::RepoRoot;
@@ -191,9 +192,7 @@ impl CheckInputs {
     Ok(CheckInputs {
       home: host.cfg.charliebot_home.clone(),
       cwd,
-      session_env: std::env::var(charliebot_core::run_token::SESSION_ID_ENV)
-        .ok()
-        .filter(|value| !value.is_empty()),
+      session_env: caller_session(),
       repo_root: host.repo_root.clone(),
     })
   }

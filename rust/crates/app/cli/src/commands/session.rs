@@ -32,6 +32,7 @@ use charliebot_cli_common::client;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_cli_common::fields::LIMIT;
 use charliebot_cli_common::files;
+use charliebot_cli_common::headers::caller_session;
 use charliebot_cli_common::json_out;
 use charliebot_cli_common::resolve;
 use charliebot_cli_common::response::field;
@@ -39,7 +40,6 @@ use charliebot_cli_common::route;
 use charliebot_core::config;
 use charliebot_core::event_types;
 use charliebot_core::paging;
-use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_core::text_repr;
 use charliebot_session_api::api as session_routes;
 use charliebot_store::metadata::{TaskProfile, UtcDateTime};
@@ -580,7 +580,7 @@ fn reparent(args: &ReparentArgs) -> Result<(), CliExit> {
   let home = charliebot_home_or_exit()?;
   let task_id = args.session_id.clone();
   let parent_id = args.parent.clone();
-  let caller_session_id = std::env::var(SESSION_ID_ENV).ok().filter(|value| !value.is_empty());
+  let caller_session_id = caller_session();
   let sent_at = UtcDateTime::now();
   let readback = move || {
     find_local_task_reparent(&home, &task_id, &parent_id, caller_session_id.as_deref(), sent_at)

@@ -7,6 +7,7 @@ use charliebot_core::run_token::SESSION_ID_ENV;
 use serde_json::{Value, json};
 
 use crate::exit::{CliExit, charliebot_home_or_exit};
+use crate::headers::caller_session;
 use crate::json_out;
 
 /// The help text of a `--session` flag that falls back to the server-written variable.
@@ -112,7 +113,7 @@ fn resolve_process(
   let home = charliebot_home_or_exit()?;
   let sessions_dir = config::sessions_dir_in(&home);
   let cwd = std::env::current_dir().map_err(|error| CliExit::error(error.to_string()))?;
-  let env_session = std::env::var(SESSION_ID_ENV).ok().filter(|value| !value.is_empty());
+  let env_session = caller_session();
   let resolved = resolve(SessionSources {
     arg_session,
     env_session: env_session.as_deref(),

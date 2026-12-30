@@ -537,7 +537,7 @@ fn sync_skills_sh_syncs_each_accounts_antigravity_login_dir() {
   let releases = install_release(&sandbox);
   let mut env = script_environment(&sandbox, &releases, &record, &fake_home);
   // Both home reads answer the same path, so the sync takes the default-home branch that owns the shared targets.
-  let gemini_two = std::path::PathBuf::from(&env["HOME"]).join("gemini-two");
+  let gemini_two = PathBuf::from(&env["HOME"]).join("gemini-two");
   env.insert(
     "FAKE_ACCOUNTS".to_string(),
     r#"{"antigravity":[{"label":"second","config_dir":"~/gemini-two"}]}"#.into(),

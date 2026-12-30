@@ -1,5 +1,6 @@
 //! The shared folders of a host, which no delete by pattern or by age may start at: a folder that holds the files of
-//! several sessions, and the home folder with each folder above it.
+//! several sessions, each direct child of the home folder, and the home folder with each folder above it. A whole
+//! folder, one of those that `Host::is_whole` names, may not be removed by its own name either.
 
 use std::cell::LazyCell;
 use std::path::Path;
@@ -53,10 +54,17 @@ impl<'a> Host<'a> {
     self.folders.profile.as_deref()
   }
 
-  /// Whether the absolute, normalized `folder` is shared.
+  /// Whether no recursive delete may name the absolute, normalized `folder`: the home or a folder above it, a direct
+  /// child of the home (hidden ones included), a temporary root, or the profile home or a direct child of it. A shared
+  /// folder deeper down, such as a configured root, can still be removed by its full name.
+  pub(super) fn is_whole(&self, folder: &str) -> bool {
+    self.is_whole_without_config(folder)
+      || self.profile().is_some_and(|profile| folder == profile || is_child(folder, profile))
+  }
+
+  /// Whether the absolute, normalized `folder` is shared. `path` is the operand whose delete starts there.
   pub(super) fn is_shared(&self, folder: &str, path: &str) -> bool {
-    let holds_home = folder.starts_with('/') && Path::new(&self.home).starts_with(folder);
-    if holds_home || TMP_ROOTS.contains(&folder) {
+    if self.is_whole_without_config(folder) {
       return true;
     }
     let host = &*self.folders;
@@ -71,6 +79,20 @@ impl<'a> Host<'a> {
         child == SERVER_LOGS_DIR_NAME || !child.contains('/')
       })
   }
+
+  /// The whole folders that are known without reading the host's config.
+  fn is_whole_without_config(&self, folder: &str) -> bool {
+    let holds_home = folder.starts_with('/') && Path::new(&self.home).starts_with(folder);
+    holds_home || TMP_ROOTS.contains(&folder) || is_child(folder, self.home.trim_end_matches('/'))
+  }
+}
+
+/// Whether `folder` is a direct child of `parent`.
+fn is_child(folder: &str, parent: &str) -> bool {
+  folder
+    .strip_prefix(parent)
+    .and_then(|rest| rest.strip_prefix('/'))
+    .is_some_and(|name| !name.is_empty() && !name.contains('/'))
 }
 
 fn session_child(rest: &str) -> bool {

@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use charliebot_core::home::CHARLIEBOT_HOME_ENV;
 use charliebot_core::paths::HOME_ENV;
 
 use super::command::{self as words, assignment};
@@ -26,6 +27,11 @@ impl Vars {
       self.values.insert(name.to_string(), vec![value.to_string()]);
       self.exported.insert(name.to_string());
     }
+  }
+
+  /// Whether the scope holds a value for `name`, an unfixed one of `HOME` and `CHARLIEBOT_HOME` included.
+  pub(super) fn sets(&self, name: &str) -> bool {
+    self.values.contains_key(name)
   }
 
   /// Gives `name` the values that a caller has already read.
@@ -100,7 +106,12 @@ impl Vars {
       }
       "shift" => self.params.forget(),
       "set" if set_replaces(&argv[1..]) => self.params.forget(),
-      _ => {}
+      // `NAME+=VALUE` changes the value in a way the guard does not follow, so the old one no longer stands.
+      _ => {
+        if let Some((name, _)) = first.split_once("+=") {
+          self.put(name, Vec::new());
+        }
+      }
     }
   }
 
@@ -110,6 +121,13 @@ impl Vars {
   }
 
   fn put(&mut self, name: &str, values: Vec<String>) {
+    // These two have a value before the text sets one, and a child process gets the new one. A value that the text does
+    // not fix is kept as no value, so that a later read does not fall back to the old one.
+    if [HOME_ENV, CHARLIEBOT_HOME_ENV].contains(&name) {
+      self.exported.insert(name.to_string());
+      self.values.insert(name.to_string(), values);
+      return;
+    }
     if values.is_empty() {
       self.values.remove(name);
     } else {

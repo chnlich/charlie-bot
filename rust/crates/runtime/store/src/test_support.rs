@@ -3,17 +3,22 @@
 
 use super::*;
 use crate::aggregator::MessageAggregator;
+use crate::events::ChatEvent;
 use crate::metadata::TaskProfile;
 use crate::test_doubles::InertHooks;
 use charliebot_core::config::BackendsConfig;
+use charliebot_core::config::ConfigSchema;
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use serde_json::json;
+use std::path::Path;
+use std::time::{Duration, Instant};
+use tempfile::TempDir;
 
 use crate::hooks::EmptyRuntimeEventHooks;
 
 /// Convert built JSON events to the compact parsed form the event readers take.
-pub(crate) fn compact_events(values: &[Value]) -> Vec<crate::events::ChatEvent> {
-  values.iter().map(crate::events::ChatEvent::from_value).collect()
+pub(crate) fn compact_events(values: &[Value]) -> Vec<ChatEvent> {
+  values.iter().map(ChatEvent::from_value).collect()
 }
 
 /// An assistant text event with an explicit id (`conftest.assistant_event`).
@@ -92,7 +97,7 @@ impl AnchorFieldReconciler for AnchorReconciler {
 
 /// The backends of the quota-failover render tests: a pool whose members run different models, a second login of one
 /// of them, and a member that names no model.
-pub(crate) fn pool_failover_backends() -> charliebot_core::config::BackendsConfig {
+pub(crate) fn pool_failover_backends() -> BackendsConfig {
   use charliebot_core::config::{BackendOption, CallsConfig, PoolConfig, PoolMember};
   let option = |id: &str, label: &str, model: &str| BackendOption {
     id: id.to_string(),
@@ -104,7 +109,7 @@ pub(crate) fn pool_failover_backends() -> charliebot_core::config::BackendsConfi
     type_fields: Default::default(),
     visible: true,
   };
-  charliebot_core::config::BackendsConfig {
+  BackendsConfig {
     entries: Default::default(),
     routing: None,
     options: vec![
@@ -131,14 +136,14 @@ pub(crate) fn pool_failover_backends() -> charliebot_core::config::BackendsConfi
 /// Builds a store on a test home. `new` starts from the hook set every test store uses, and each setter replaces one
 /// part of it. A test that brings its own hook implementations passes the whole set to `hooks`.
 pub(crate) struct TestStoreBuilder<'a> {
-  home: &'a std::path::Path,
+  home: &'a Path,
   slots: Vec<MetadataSlot>,
   hooks: StoreHooks,
-  backends: Option<charliebot_core::config::BackendsConfig>,
+  backends: Option<BackendsConfig>,
 }
 
 impl<'a> TestStoreBuilder<'a> {
-  pub(crate) fn new(home: &'a std::path::Path) -> Self {
+  pub(crate) fn new(home: &'a Path) -> Self {
     Self {
       home,
       slots: Vec::new(),
@@ -159,7 +164,7 @@ impl<'a> TestStoreBuilder<'a> {
 
   /// The backends config the loaded config's `backends` block is replaced with, for tests that need configured
   /// options and pools.
-  pub(crate) fn backends(mut self, backends: charliebot_core::config::BackendsConfig) -> Self {
+  pub(crate) fn backends(mut self, backends: BackendsConfig) -> Self {
     self.backends = Some(backends);
     self
   }
@@ -171,11 +176,8 @@ impl<'a> TestStoreBuilder<'a> {
 
   /// Load the home's config and open the store on it, the way a restarted process does.
   pub(crate) fn build(self) -> StoreResult<Store> {
-    let mut cfg = charliebot_core::config::load_config(
-      self.home,
-      &charliebot_core::config::ConfigSchema::default(),
-    )
-    .unwrap();
+    let mut cfg =
+      charliebot_core::config::load_config(self.home, &ConfigSchema::default()).unwrap();
     if let Some(backends) = self.backends {
       cfg.backends = backends;
     }
@@ -194,13 +196,13 @@ fn default_hooks(runtime_events: Arc<dyn RuntimeEventHooks>) -> StoreHooks {
   }
 }
 
-pub(crate) fn make_test_store() -> (tempfile::TempDir, Store) {
+pub(crate) fn make_test_store() -> (TempDir, Store) {
   make_test_store_with_runtime(Arc::new(EmptyRuntimeEventHooks))
 }
 
 pub(crate) fn make_test_store_with_runtime(
   runtime_events: Arc<dyn RuntimeEventHooks>,
-) -> (tempfile::TempDir, Store) {
+) -> (TempDir, Store) {
   let home = tempfile::tempdir().unwrap();
   let store = open_test_store(home.path(), runtime_events).unwrap();
   (home, store)
@@ -208,7 +210,7 @@ pub(crate) fn make_test_store_with_runtime(
 
 /// Open a store on an existing test home, the way a restarted process does.
 pub(crate) fn open_test_store(
-  home: &std::path::Path,
+  home: &Path,
   runtime_events: Arc<dyn RuntimeEventHooks>,
 ) -> StoreResult<Store> {
   TestStoreBuilder::new(home).runtime_events(runtime_events).build()
@@ -248,9 +250,9 @@ pub(crate) fn write_manager_session(store: &Store, session_id: &str) {
 
 /// Spins until `condition` holds, and panics with `what` after 10 s.
 pub(crate) fn wait_until(what: &str, condition: impl Fn() -> bool) {
-  let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+  let deadline = Instant::now() + Duration::from_secs(10);
   while !condition() {
-    assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
-    std::thread::sleep(std::time::Duration::from_millis(1));
+    assert!(Instant::now() < deadline, "timed out waiting for {what}");
+    std::thread::sleep(Duration::from_millis(1));
   }
 }

@@ -1,17 +1,19 @@
 use super::*;
+use crate::metadata::TaskProfile;
+use charliebot_core::config::ConfigSchema;
+use charliebot_core::metadata_slot::SlotField;
 use serde_json::json;
+use std::fs::File;
+use std::sync::Barrier;
 use std::time::Duration;
+use tokio::runtime::Builder;
 
 use crate::store::test_support::TestStoreBuilder;
 
 #[test]
 fn construction_fails_when_required_hooks_are_missing() {
   let home = tempfile::tempdir().unwrap();
-  let cfg = charliebot_core::config::load_config(
-    home.path(),
-    &charliebot_core::config::ConfigSchema::default(),
-  )
-  .unwrap();
+  let cfg = charliebot_core::config::load_config(home.path(), &ConfigSchema::default()).unwrap();
   let error = Store::new(cfg, Vec::new(), StoreHooks::default()).err().unwrap();
   assert!(error.to_string().contains("account label keeper"));
 }
@@ -24,16 +26,12 @@ async fn slot_fields_at_writes_fields_and_timestamp_together_and_keeps_a_concurr
     on: MetadataFile::Session,
     after: None,
     fields: vec![
-      charliebot_core::metadata_slot::SlotField { name: "slack_origin", default: Value::Null },
-      charliebot_core::metadata_slot::SlotField { name: "slack_fixture_ts", default: Value::Null },
+      SlotField { name: "slack_origin", default: Value::Null },
+      SlotField { name: "slack_fixture_ts", default: Value::Null },
     ],
   }];
   let store = TestStoreBuilder::new(home.path()).slots(slots.clone()).build().unwrap();
-  let meta = SessionMetadata::new(
-    "synthetic-thread",
-    "Synthetic thread",
-    crate::metadata::TaskProfile::Manager,
-  );
+  let meta = SessionMetadata::new("synthetic-thread", "Synthetic thread", TaskProfile::Manager);
   let path = store.metadata_path(&meta.id);
   fs::create_dir_all(path.parent().unwrap()).unwrap();
   fs::write(&path, meta.to_json_string(&slots, true)).unwrap();
@@ -65,8 +63,7 @@ async fn slot_fields_at_writes_fields_and_timestamp_together_and_keeps_a_concurr
 async fn expired_cache_entries_revalidate_the_disk_signature() {
   let home = tempfile::tempdir().unwrap();
   let store = TestStoreBuilder::new(home.path()).build().unwrap();
-  let mut meta =
-    SessionMetadata::new("synthetic-id", "seed", crate::metadata::TaskProfile::Manager);
+  let mut meta = SessionMetadata::new("synthetic-id", "seed", TaskProfile::Manager);
   let path = store.metadata_path(&meta.id);
   fs::create_dir_all(path.parent().unwrap()).unwrap();
   fs::write(&path, meta.to_json_string(&[], true)).unwrap();
@@ -93,8 +90,7 @@ async fn expired_cache_entries_revalidate_the_disk_signature() {
 async fn a_same_size_edit_in_the_tick_of_a_cached_read_is_read_again() {
   let home = tempfile::tempdir().unwrap();
   let store = TestStoreBuilder::new(home.path()).build().unwrap();
-  let mut meta =
-    SessionMetadata::new("synthetic-id", "seed", crate::metadata::TaskProfile::Manager);
+  let mut meta = SessionMetadata::new("synthetic-id", "seed", TaskProfile::Manager);
   let path = store.metadata_path(&meta.id);
   fs::create_dir_all(path.parent().unwrap()).unwrap();
   fs::write(&path, meta.to_json_string(&[], true)).unwrap();
@@ -103,7 +99,7 @@ async fn a_same_size_edit_in_the_tick_of_a_cached_read_is_read_again() {
 
   meta.name = "edit".to_string();
   fs::write(&path, meta.to_json_string(&[], true)).unwrap();
-  fs::File::options().write(true).open(&path).unwrap().set_modified(tick).unwrap();
+  File::options().write(true).open(&path).unwrap().set_modified(tick).unwrap();
   store.metadata_cache.lock().unwrap().get_mut(&meta.id).unwrap().at =
     Instant::now() - METADATA_CACHE_TTL - Duration::from_secs(1);
   assert_eq!(store.get_session(&meta.id).await.unwrap().unwrap().name, "edit");
@@ -113,7 +109,7 @@ async fn a_same_size_edit_in_the_tick_of_a_cached_read_is_read_again() {
 fn cached_metadata_reads_share_the_cache_allocation() {
   let home = tempfile::tempdir().unwrap();
   let store = TestStoreBuilder::new(home.path()).build().unwrap();
-  let meta = SessionMetadata::new("synthetic-id", "seed", crate::metadata::TaskProfile::Manager);
+  let meta = SessionMetadata::new("synthetic-id", "seed", TaskProfile::Manager);
   let path = store.metadata_path(&meta.id);
   fs::create_dir_all(path.parent().unwrap()).unwrap();
   fs::write(&path, meta.to_json_string(&[], true)).unwrap();
@@ -129,13 +125,13 @@ fn stalled_metadata_stat_does_not_block_other_sessions_and_keeps_a_concurrent_wr
   let home = tempfile::tempdir().unwrap();
   let store = Arc::new(TestStoreBuilder::new(home.path()).build().unwrap());
   for (id, name) in [("synthetic-a", "Session A"), ("synthetic-b", "Session B")] {
-    let meta = SessionMetadata::new(id, name, crate::metadata::TaskProfile::Manager);
+    let meta = SessionMetadata::new(id, name, TaskProfile::Manager);
     let path = store.metadata_path(id);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, meta.to_json_string(&[], true)).unwrap();
   }
 
-  let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+  let runtime = Builder::new_current_thread().enable_all().build().unwrap();
   runtime.block_on(store.get_session("synthetic-a")).unwrap().unwrap();
   runtime.block_on(store.get_session("synthetic-b")).unwrap().unwrap();
   let expired_at = Instant::now() - METADATA_CACHE_TTL - Duration::from_secs(1);
@@ -144,8 +140,8 @@ fn stalled_metadata_stat_does_not_block_other_sessions_and_keeps_a_concurrent_wr
   }
 
   let stat_path = store.metadata_path("synthetic-a");
-  let stat_entered = Arc::new(std::sync::Barrier::new(2));
-  let release_stat = Arc::new(std::sync::Barrier::new(2));
+  let stat_entered = Arc::new(Barrier::new(2));
+  let release_stat = Arc::new(Barrier::new(2));
   let hook_entered = Arc::clone(&stat_entered);
   let hook_release = Arc::clone(&release_stat);
   *store.metadata_stat_hook.lock().unwrap() = Some(Arc::new(move |path| {
@@ -157,7 +153,7 @@ fn stalled_metadata_stat_does_not_block_other_sessions_and_keeps_a_concurrent_wr
 
   let reader_store = Arc::clone(&store);
   let reader_a = std::thread::spawn(move || {
-    tokio::runtime::Builder::new_current_thread()
+    Builder::new_current_thread()
       .enable_all()
       .build()
       .unwrap()
@@ -168,7 +164,7 @@ fn stalled_metadata_stat_does_not_block_other_sessions_and_keeps_a_concurrent_wr
   let (reader_b_tx, reader_b_rx) = std::sync::mpsc::channel();
   let reader_store = Arc::clone(&store);
   let reader_b = std::thread::spawn(move || {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     reader_b_tx.send(runtime.block_on(reader_store.get_session("synthetic-b"))).unwrap();
   });
   let result_b = match reader_b_rx.recv_timeout(Duration::from_secs(1)) {

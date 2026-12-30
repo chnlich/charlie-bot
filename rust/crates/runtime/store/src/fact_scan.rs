@@ -987,7 +987,8 @@ impl<'de> DeserializeSeed<'de> for SkipKey {
 
 #[cfg(test)]
 mod tests {
-  use serde_json::json;
+  use crate::{EmptyRuntimeEventHooks, TaskFacts};
+  use serde_json::{Value, json};
 
   use super::*;
   use crate::fact_fixture_tests::{
@@ -1058,7 +1059,7 @@ mod tests {
     log.extend_from_slice(b"{\"type\": \"assistant\", \"n\": 1e400}\n{broken\n\n[1, 2]\n");
     std::fs::write(&path, log).unwrap();
 
-    let open = || open_test_store(home.path(), Arc::new(crate::EmptyRuntimeEventHooks));
+    let open = || open_test_store(home.path(), Arc::new(EmptyRuntimeEventHooks));
     let scanned = open().unwrap();
     let scan =
       scanned.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
@@ -1072,7 +1073,7 @@ mod tests {
     let (sealed, folded) =
       (scanned.node_facts("synthetic").unwrap(), cold.node_facts("synthetic").unwrap());
     let (sealed, folded) = (sealed.task().unwrap(), folded.task().unwrap());
-    fn values<'a>(events: impl IntoIterator<Item = &'a SharedChatEvent>) -> Vec<serde_json::Value> {
+    fn values<'a>(events: impl IntoIterator<Item = &'a SharedChatEvent>) -> Vec<Value> {
       events.into_iter().map(|event| event.to_value()).collect()
     }
     assert_eq!(sealed.task_state, folded.task_state);
@@ -1087,7 +1088,7 @@ mod tests {
     assert_eq!(values(&sealed.close_events), values(&folded.close_events));
     assert_eq!(values(&sealed.close_requests), values(&folded.close_requests));
     assert_eq!(sealed.delivered_reports, folded.delivered_reports);
-    let id_types = |facts: &crate::TaskFacts| {
+    let id_types = |facts: &TaskFacts| {
       facts
         .events_by_id
         .iter()
@@ -1148,7 +1149,7 @@ mod tests {
     std::fs::write(writer.metadata_path(session), meta.to_json_string(&writer.slots, true))
       .unwrap();
 
-    let open = || open_test_store(home.path(), Arc::new(crate::EmptyRuntimeEventHooks));
+    let open = || open_test_store(home.path(), Arc::new(EmptyRuntimeEventHooks));
     let (scanned, cold) = (open().unwrap(), open().unwrap());
     let scan = scanned.scan_live_facts(session).unwrap().expect("nothing writes during the scan");
     assert!(scanned.seal_scanned_facts(session, &scan).unwrap());
@@ -1160,7 +1161,7 @@ mod tests {
     assert_eq!(sealed.run_outcomes, folded.run_outcomes);
     assert_eq!(sealed.confirmed_input_ids, folded.confirmed_input_ids);
     assert_eq!(sealed.covered, folded.covered);
-    let sorted_ids = |facts: &crate::TaskFacts| {
+    let sorted_ids = |facts: &TaskFacts| {
       let mut ids = facts.events_by_id.iter().map(|(id, _)| id.to_string()).collect::<Vec<_>>();
       ids.sort();
       ids
@@ -1259,7 +1260,7 @@ mod tests {
         "content": "[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic · item 0123456789abcdef · since 2026-11-06T16:50:57Z\n   ↳ Done"
       })],
     );
-    let open = || open_test_store(home.path(), Arc::new(crate::EmptyRuntimeEventHooks)).unwrap();
+    let open = || open_test_store(home.path(), Arc::new(EmptyRuntimeEventHooks)).unwrap();
     let first = open();
     let scan = first.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
     assert_eq!(scan.read_bytes(), checkpoint_leg, "a full scan reads the whole log");
@@ -1288,7 +1289,7 @@ mod tests {
     assert_eq!(facts.clicked, [done_click("0123456789abcdef")]);
     let checkpoint = std::fs::read(writer.fact_checkpoint_path("synthetic")).unwrap();
     let header_end = checkpoint.iter().position(|byte| *byte == b'\n').unwrap();
-    let header: serde_json::Value = serde_json::from_slice(&checkpoint[..header_end]).unwrap();
+    let header: Value = serde_json::from_slice(&checkpoint[..header_end]).unwrap();
     assert_eq!(header["version"], json!(crate::layout::FACT_CHECKPOINT_VERSION));
     let full_scan = {
       std::fs::remove_file(writer.fact_checkpoint_path("synthetic")).unwrap();
@@ -1313,7 +1314,7 @@ mod tests {
           "content": "[Status · Waiting on you]\n1. ▸ Waiting on you · session synthetic · item 0123456789abcdef · since 2026-11-06T16:50:57Z\n   ↳ Done"
         })],
       );
-      let open = || open_test_store(home.path(), Arc::new(crate::EmptyRuntimeEventHooks)).unwrap();
+      let open = || open_test_store(home.path(), Arc::new(EmptyRuntimeEventHooks)).unwrap();
       open().scan_live_facts("synthetic").unwrap().expect("the initial scan writes a checkpoint");
       let checkpoint_path = writer.fact_checkpoint_path("synthetic");
       set_checkpoint_version(&checkpoint_path, old_version);
@@ -1328,7 +1329,7 @@ mod tests {
       assert_eq!(migrated.facts.task().unwrap().clicked, [done_click("0123456789abcdef")]);
       let checkpoint = std::fs::read(checkpoint_path).unwrap();
       let header_end = checkpoint.iter().position(|byte| *byte == b'\n').unwrap();
-      let header: serde_json::Value = serde_json::from_slice(&checkpoint[..header_end]).unwrap();
+      let header: Value = serde_json::from_slice(&checkpoint[..header_end]).unwrap();
       assert_eq!(header["version"], json!(crate::layout::FACT_CHECKPOINT_VERSION));
     }
   }
@@ -1351,7 +1352,7 @@ mod tests {
       })
     }));
     let log_bytes = write_events(&writer, events);
-    let open = || open_test_store(home.path(), Arc::new(crate::EmptyRuntimeEventHooks)).unwrap();
+    let open = || open_test_store(home.path(), Arc::new(EmptyRuntimeEventHooks)).unwrap();
     open().scan_live_facts("synthetic").unwrap().expect("the initial scan writes a checkpoint");
     set_checkpoint_version(&writer.fact_checkpoint_path("synthetic"), 3);
 
@@ -1378,7 +1379,7 @@ mod tests {
       &writer,
       [json!({"id": "finish-1", "type": "run_finished", "run_id": "run-1", "outcome": "success"})],
     );
-    let open = || open_test_store(home.path(), Arc::new(crate::EmptyRuntimeEventHooks)).unwrap();
+    let open = || open_test_store(home.path(), Arc::new(EmptyRuntimeEventHooks)).unwrap();
     let first = open();
     let scan = first.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
     assert!(first.seal_scanned_facts("synthetic", &scan).unwrap());
@@ -1427,7 +1428,7 @@ mod tests {
     let (home, writer) = make_test_store();
     let checkpoint_path = writer.fact_checkpoint_path("synthetic");
     let log_path = writer.chat_events_path("synthetic");
-    let open = || open_test_store(home.path(), Arc::new(crate::EmptyRuntimeEventHooks)).unwrap();
+    let open = || open_test_store(home.path(), Arc::new(EmptyRuntimeEventHooks)).unwrap();
     append_first_leg(&writer);
     let first = open();
     let scan = first.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
@@ -1515,7 +1516,7 @@ mod tests {
     std::fs::write(writer.metadata_path(session), meta.to_json_string(&writer.slots, true))
       .unwrap();
     let checkpoint_path = writer.fact_checkpoint_path(session);
-    let open = || open_test_store(home.path(), Arc::new(crate::EmptyRuntimeEventHooks)).unwrap();
+    let open = || open_test_store(home.path(), Arc::new(EmptyRuntimeEventHooks)).unwrap();
 
     let whole = std::fs::metadata(&path).unwrap().len();
     let first = open();
@@ -1552,7 +1553,7 @@ mod tests {
   fn a_cold_facts_read_answers_from_the_checkpoint_without_a_whole_log_load() {
     let (home, writer) = make_test_store();
     append_first_leg(&writer);
-    let open = || open_test_store(home.path(), Arc::new(crate::EmptyRuntimeEventHooks)).unwrap();
+    let open = || open_test_store(home.path(), Arc::new(EmptyRuntimeEventHooks)).unwrap();
     let first = open();
     let scan = first.scan_live_facts("synthetic").unwrap().expect("nothing writes during the scan");
     let _ = scan;
@@ -1582,7 +1583,7 @@ mod tests {
   #[test]
   fn a_cold_node_state_read_folds_the_checkpoint_and_its_mismatches_scan_the_log() {
     let (home, writer) = make_test_store();
-    let open = || open_test_store(home.path(), Arc::new(crate::EmptyRuntimeEventHooks)).unwrap();
+    let open = || open_test_store(home.path(), Arc::new(EmptyRuntimeEventHooks)).unwrap();
     write_events(
       &writer,
       [
@@ -1614,7 +1615,7 @@ mod tests {
     let state_value = |store: &Store| {
       let state = store.node_state("synthetic").unwrap();
       let mut task = task_value(&store.facts_of("synthetic").unwrap());
-      let id_and_type: Vec<serde_json::Value> = task["events"]
+      let id_and_type: Vec<Value> = task["events"]
         .as_array()
         .expect("the event index is an array")
         .iter()
@@ -1679,7 +1680,7 @@ mod tests {
   #[test]
   fn an_append_during_a_cold_read_is_left_out_of_its_snapshot_and_the_next_read_includes_it() {
     let (home, writer) = make_test_store();
-    let open = || open_test_store(home.path(), Arc::new(crate::EmptyRuntimeEventHooks)).unwrap();
+    let open = || open_test_store(home.path(), Arc::new(EmptyRuntimeEventHooks)).unwrap();
     write_events(
       &writer,
       [
@@ -1728,7 +1729,7 @@ mod tests {
   #[test]
   fn a_cold_run_facts_read_scans_without_loading_and_scan_cold_snapshot_yields_warm_cache() {
     let (home, writer) = make_test_store();
-    let open = || open_test_store(home.path(), Arc::new(crate::EmptyRuntimeEventHooks)).unwrap();
+    let open = || open_test_store(home.path(), Arc::new(EmptyRuntimeEventHooks)).unwrap();
     write_events(
       &writer,
       [

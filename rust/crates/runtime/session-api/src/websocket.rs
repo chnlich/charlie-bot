@@ -702,9 +702,16 @@ mod worker_switch_tests;
 
 #[cfg(test)]
 pub(super) mod tests {
+  use crate::test_support::GatedHome;
+  use charliebot_core::config::BackendsConfig;
+  use charliebot_store::ChatEvent;
+  use flate2::read::GzDecoder;
+  use serde_json::Map;
+  use std::collections::VecDeque;
   use std::io::Read;
   use std::net::SocketAddr;
   use std::sync::Arc;
+  use tokio::task::JoinHandle;
 
   use axum::Router;
   use axum::extract::ws::WebSocketUpgrade;
@@ -723,7 +730,7 @@ pub(super) mod tests {
   use super::*;
   use crate::Handles;
 
-  pub(super) fn test_context() -> (crate::test_support::GatedHome, Arc<Handles>) {
+  pub(super) fn test_context() -> (GatedHome, Arc<Handles>) {
     let permit = crate::test_support::hold_sidebar_gate();
     let home = tempfile::tempdir().expect("temporary home");
     std::fs::write(home.path().join(CREDENTIALS_FILENAME), "charliebot: {}\n")
@@ -736,10 +743,7 @@ pub(super) mod tests {
       .ready_at
       .set(std::time::Instant::now())
       .expect("the test context is ready once");
-    (
-      crate::test_support::GatedHome::hold(home, permit),
-      crate::test_support::handles_over(features),
-    )
+    (GatedHome::hold(home, permit), crate::test_support::handles_over(features))
   }
 
   pub(super) fn write_session(
@@ -920,7 +924,7 @@ pub(super) mod tests {
       ]},
     })]
     .into_iter()
-    .map(|event| SharedChatEvent::new(charliebot_store::ChatEvent::from_value(&event)))
+    .map(|event| SharedChatEvent::new(ChatEvent::from_value(&event)))
     .collect();
     let frames =
       replay_events(&features.store, Arc::new(events), |position| position, 0).await.unwrap();
@@ -978,20 +982,14 @@ pub(super) mod tests {
       json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "first "}]}}),
       json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "second"}]}}),
     ];
-    let mut live = charliebot_store::aggregator::MessageAggregator::new(
-      0,
-      true,
-      charliebot_core::config::BackendsConfig::default(),
-    );
+    let mut live = MessageAggregator::new(0, true, BackendsConfig::default());
     live.set_omit_streamed_content(true);
     let mut live_frames = Vec::new();
     for event in &values {
       live_frames.extend(live.feed(event).unwrap());
     }
-    let events: Vec<SharedChatEvent> = values
-      .iter()
-      .map(|event| SharedChatEvent::new(charliebot_store::ChatEvent::from_value(event)))
-      .collect();
+    let events: Vec<SharedChatEvent> =
+      values.iter().map(|event| SharedChatEvent::new(ChatEvent::from_value(event))).collect();
     let catchup_frames =
       replay_events(&features.store, Arc::new(events), |position| position, 0).await.unwrap();
 
@@ -1008,11 +1006,7 @@ pub(super) mod tests {
       json!({"type": "master_done", "still_thinking": false, "run_id": "r1", "backend": "b", "total_ms": 5, "id": "m1", "timestamp": "t2"}),
       json!({"type": "result", "result": "", "usage": {"input_tokens": 1}, "id": "x1", "timestamp": "t3"}),
     ];
-    let mut live = charliebot_store::aggregator::MessageAggregator::new(
-      0,
-      true,
-      charliebot_core::config::BackendsConfig::default(),
-    );
+    let mut live = MessageAggregator::new(0, true, BackendsConfig::default());
     live.set_omit_streamed_content(true);
     let mut live_frames = Vec::new();
     let indexed_values = values.iter().enumerate();
@@ -1020,10 +1014,8 @@ pub(super) mod tests {
       let deltas = live.feed_at_absolute(event, index).unwrap();
       live_frames.extend(streaming::socket_frames(event, index, deltas).unwrap());
     }
-    let events: Vec<SharedChatEvent> = values
-      .iter()
-      .map(|event| SharedChatEvent::new(charliebot_store::ChatEvent::from_value(event)))
-      .collect();
+    let events: Vec<SharedChatEvent> =
+      values.iter().map(|event| SharedChatEvent::new(ChatEvent::from_value(event))).collect();
     let catchup_frames =
       replay_events(&features.store, Arc::new(events), |position| position, 0).await.unwrap();
 
@@ -1084,7 +1076,7 @@ pub(super) mod tests {
           .broadcast_sidebar(
             "synthetic",
             "unread_changed",
-            serde_json::Map::from_iter([("has_unread".to_string(), json!(true))]),
+            Map::from_iter([("has_unread".to_string(), json!(true))]),
           )
           .await
           .unwrap();
@@ -1120,9 +1112,7 @@ pub(super) mod tests {
     .await
   }
 
-  async fn start_server(
-    features: Arc<FeatureContext>,
-  ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+  async fn start_server(features: Arc<FeatureContext>) -> (SocketAddr, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let app =
@@ -1137,7 +1127,7 @@ pub(super) mod tests {
   /// yielded, which `receive_json` hands out before reading the wire again.
   struct TestSocket {
     reader: BufReader<TcpStream>,
-    pending: std::collections::VecDeque<Value>,
+    pending: VecDeque<Value>,
   }
 
   /// A handshake on this server's web protocol, with the query's own parameters.
@@ -1168,7 +1158,7 @@ pub(super) mod tests {
         break;
       }
     }
-    TestSocket { reader, pending: std::collections::VecDeque::new() }
+    TestSocket { reader, pending: VecDeque::new() }
   }
 
   async fn send_client_frame(socket: &mut TestSocket, opcode: u8, payload: &[u8]) {
@@ -1215,9 +1205,7 @@ pub(super) mod tests {
   /// The frames one compressed catch-up batch carried: the gzip body's JSON array, member by member.
   fn expand_batch(payload: &[u8]) -> Vec<Value> {
     let mut decoded = Vec::new();
-    flate2::read::GzDecoder::new(payload)
-      .read_to_end(&mut decoded)
-      .expect("the catch-up batch inflates");
+    GzDecoder::new(payload).read_to_end(&mut decoded).expect("the catch-up batch inflates");
     serde_json::from_slice::<Vec<Value>>(&decoded).expect("the catch-up batch is a JSON array")
   }
 
@@ -1373,7 +1361,7 @@ pub(super) mod tests {
       .broadcast_sidebar(
         "synthetic",
         "running_changed",
-        serde_json::Map::from_iter([(HAS_RUNNING_TASKS.to_string(), json!(true))]),
+        Map::from_iter([(HAS_RUNNING_TASKS.to_string(), json!(true))]),
       )
       .await
       .unwrap();

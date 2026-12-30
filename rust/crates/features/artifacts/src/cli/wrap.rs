@@ -12,7 +12,7 @@ use charliebot_tasks::prompts::prompt_doc_path;
 use clap::{ArgAction, Args};
 
 use crate::artifact_check::genre_value_parser;
-use crate::{figure_scroll, fork_ids, table_scroll};
+use crate::{figure_scroll, fork_ids, table_scroll, waiting_asks};
 
 const KATEX_CDN_URL: &str = "https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.js";
 
@@ -87,7 +87,10 @@ fn wrap_fragment(
   } else {
     fragment_text
   };
-  let body = fork_ids::with_fork_ids(&body)?;
+  let mut body = fork_ids::with_fork_ids(&body)?;
+  if genre == Genre::Waiting {
+    body = waiting_asks::with_waiting_asks(&body)?;
+  }
   let body = table_scroll::with_table_scroll(&body)?;
   let body = figure_scroll::with_figure_scroll(&body)?;
   let assembled = charliebot_html::assemble_page(genre.as_str(), &template, &body)?;
@@ -406,6 +409,44 @@ mod tests {
     assert_eq!(page.matches("id=\"fork-").count(), 2);
     assert!(page.contains("<div class=\"fork\" id=\"fork-1\">"));
     assert!(page.contains("<div class=\"fork resolved\" id=\"fork-2\">"));
+  }
+
+  #[test]
+  fn test_wrap_lists_each_open_question_of_a_waiting_page_under_the_heading() {
+    let home = tempfile::tempdir().unwrap();
+    let open = |number: u8, asked: &str, rec: &str| {
+      format!(
+        "<div class=\"fork\"><p class=\"q\"><span class=\"fn\">{number}</span> {asked}</p>\
+         <p class=\"rec\">{rec}</p></div>"
+      )
+    };
+    let body = format!(
+      "<h1>Two left</h1><p>why</p>{}<div class=\"fork resolved\"><p class=\"q\"><span class=\"fn\">2</span> Old?</p>\
+       <p class=\"resolved\">Resolved: yes.</p></div>{}",
+      open(1, "A &lt; B?", "推荐：「做」<a class=\"lb fact\" href=\"#log\">事实 · 日志</a>"),
+      open(3, "Keep?", "Recommendation: 「keep」.")
+    );
+    let wrap = |genre: Genre, body: &str| {
+      let source = fragment(home.path(), body);
+      let output = home.path().join("page.html");
+      wrap_fragment(genre, &source, &output, false, &vendor(home.path()), &repo_checkout(), &[])
+        .unwrap();
+      fs::read_to_string(output).unwrap()
+    };
+
+    let page = wrap(Genre::Waiting, &body);
+    assert!(page.contains(
+      "</h1>\n<nav class=\"asks\">\n<p data-nolabel><a href=\"#fork-1\"><span class=\"an\">1</span>\
+       <b>A &lt; B?</b><span class=\"ar\">推荐：「做」</span></a></p>\n<p data-nolabel><a href=\"#fork-3\">\
+       <span class=\"an\">3</span><b>Keep?</b><span class=\"ar\">Recommendation: 「keep」.</span></a></p>\n</nav><p>why</p>"
+    ));
+
+    for genre in [Genre::Plan, Genre::Understanding] {
+      assert!(!wrap(genre, &body).contains("<nav"), "{}", genre.as_str());
+    }
+    let answered = "<h1>Done</h1><div class=\"fork resolved\"><p class=\"q\"><span class=\"fn\">1</span> Old?</p>\
+       <p class=\"resolved\">Resolved: yes.</p></div>";
+    assert!(!wrap(Genre::Waiting, answered).contains("<nav"));
   }
 
   #[test]

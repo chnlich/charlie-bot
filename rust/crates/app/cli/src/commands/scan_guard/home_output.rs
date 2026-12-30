@@ -308,6 +308,7 @@ mod tests {
       "ssh host2a 'tail -n 30 ~/charliebot_runs/20261226T212856-0ae200/log'",
       "timeout 60 ssh -o BatchMode=yes h \"bash -lc 'du -sh $HOME/new | sort -h'\"",
       "if [ -d ~/new ]; then stat ~/new/a && wc -l ~/new/a; fi",
+      "locate -l 20 ~/new/",
     ] {
       assert!(check(command, home, true).unwrap().is_none(), "{command}");
     }

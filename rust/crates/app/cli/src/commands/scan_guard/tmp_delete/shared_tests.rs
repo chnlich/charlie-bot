@@ -97,8 +97,6 @@ fn own_folders_exact_paths_and_unknown_folders_pass() {
     "D=$(mktemp -d); cd $D && find . -delete",
     "clean() { find \"$1\" -delete; }",
     "find $SCRATCH -delete",
-    "rm -rf /home/user/scripts",
-    "D=/home/user/scripts; rm -rf $D",
     "find /home/user/scripts/20260101_x -delete",
     "find /home/user/.profile/sessions/a -delete",
     "rm -rf /home/user/improve/perf/evidence/run1/*",
@@ -130,7 +128,7 @@ fn a_delete_from_home_or_above_refuses_without_config() {
   for command in [
     "rm -rf ~/scripts/20261225_x",
     "rm -rf ~/workspace/foo/target",
-    "rm -rf /home/user/work/*",
+    "rm -rf /home/user/work/out/*",
     "rm -rf /home/other/*",
     "charliebot scan-run -- find ~ -maxdepth 4 -name '*.log'",
   ] {
@@ -143,7 +141,110 @@ fn a_host_without_roots_keeps_the_fixed_folders() {
   let bare =
     || Host::new("/home/user".to_string(), || HostFolders { profile: None, roots: Vec::new() });
   assert!(refusal_on(&bare(), RECORDED, "/home/user").is_some());
-  assert!(refusal_on(&bare(), "find /home/user/scripts -delete", "/home/user").is_none());
+  assert!(refusal_on(&bare(), "find /home/user/scripts/a -delete", "/home/user").is_none());
+}
+
+#[test]
+fn a_direct_child_of_home_is_shared() {
+  for command in [
+    "find ~/tools -delete",
+    "find /home/user/.cache -mtime +1 -delete",
+    "rm -rf ~/tools/*",
+    "rm ~/.hidden/*.log",
+  ] {
+    assert!(refused(command), "{command}");
+  }
+}
+
+#[test]
+fn a_recursive_rm_of_a_whole_folder_refuses() {
+  for command in [
+    "rm -rf ~/demo",
+    "rm -rf ~/.hidden",
+    "rm -r ~",
+    "rm -R $HOME",
+    "rm --recursive ${HOME}/demo",
+    "rm --rec /home/user/demo",
+    "rm -fr /home/user/demo/",
+    "rm -vRf /home/user/./demo",
+    "rm /home/user/demo -rf",
+    "rm -f -r -- /home/user/demo",
+    "rm -rf /home/user/demo/sub/..",
+    "rm -rf /home/user",
+    "rm -rf /home",
+    "rm -rf /",
+    "rm -rf /tmp",
+    "rm -rf /tmp/",
+    "rm -rf /var/tmp",
+    "rm -rf ~/.profile",
+    "rm -rf ~/.profile/sessions",
+    "rm -rf \"$CHARLIEBOT_HOME/logs\"",
+    "cd ~ && rm -rf demo",
+    "pushd ~ && rm -rf demo",
+    "cd ~ && cd /tmp/own && cd - && rm -rf demo",
+    "HOME=/home/user; cd && rm -rf demo",
+    "cd /home/user/work/.. && rm -rf ./demo",
+    "D=~/demo; rm -rf \"$D\"",
+    "D=/home/user; rm -rf \"${D:?}/demo\"",
+    "F=-rf; rm $F ~/demo",
+    "for d in one two; do rm -rf ~/$d; done",
+    "rm -rf ~/work/a ~/demo",
+    "sudo rm -rf ~/demo",
+    "xargs rm -rf -- ~/demo",
+    "bash -c 'rm -rf ~/demo'",
+    "bash -c 'rm -rf \"$1\"' x ~/demo",
+    "echo $(rm -rf ~/demo)",
+    "cat > /tmp/w.sh <<'EOF'\nrm -rf ~/demo\nEOF\nbash /tmp/w.sh",
+    "bash <<'EOF'\nrm -rf ~/demo\nEOF",
+    "ssh host 'rm -rf ~/demo'",
+    "ssh host 'rm -rf demo'",
+    "ssh host bash -s <<'EOF'\nrm -rf \"$HOME/demo\"\nEOF",
+  ] {
+    let reason = refusal_on(&host(), command, "/home/user/work");
+    assert!(reason.is_some_and(|text| text.contains("as a whole")), "{command}");
+  }
+}
+
+#[test]
+fn a_named_path_below_a_whole_folder_and_unfixed_operands_pass() {
+  for command in [
+    "rm -rf ~/scripts/20250101_x",
+    "rm -rf /home/user/improve/perf",
+    "rm -rf /home/user/.profile/sessions/a",
+    "rm -rf /tmp/own",
+    "cd /tmp && rm -rf own",
+    "rm -rf build",
+    "rm ~/notes.txt",
+    "rm -f /home/user/notes.txt",
+    "rm --force ~/notes.txt",
+    "rm -- -r ~/notes.txt",
+    "HOME=$(mktemp -d); rm -rf \"$HOME\"",
+    "export HOME=\"$(mktemp -d)\"; bash -c 'rm -rf \"$HOME\"'",
+    "HOME=$(mktemp -d) bash -c 'rm -rf \"$HOME\"'",
+    "HOME=\"$(mktemp -d)\" bash -c 'rm -rf \"$HOME\"'",
+    "export CHARLIEBOT_HOME=$(mktemp -d); bash -c 'rm -rf \"$CHARLIEBOT_HOME\"'",
+    "HOME=/tmp/fake; rm -rf \"$HOME\"",
+    "HOME=$(mktemp -d); rm -rf ~/demo ~",
+    "export HOME=/tmp/fake; rm -rf ~/demo",
+    "D=$(mktemp -d); rm -rf \"$D\"",
+    "D=''; rm -rf \"$D\"",
+    "cd \"$D\" && rm -rf out",
+    "cd ~ && pushd /tmp/own && rm -rf out",
+    "cd ~ && popd && rm -rf out",
+    "D=~/scripts; D+=/own; rm -rf \"$D\"",
+    "cd /tmp/own && cd ~ && cd - && rm -rf out",
+    "cd ~ && cd - && rm -rf out",
+    "export HOME=$(mktemp -d); cd && rm -rf demo",
+    "export HOME=$(mktemp -d); cd ~ && rm -rf demo",
+    "HOME=/tmp/fake; cd ~ && rm -rf demo",
+    "rm -rf \"$SCRATCH\"",
+    "rm -rf ~/$(cat name)",
+    "cd ~ && ls | xargs -I{} rm -rf {}",
+    "echo 'rm -rf ~/demo'",
+    "cat > /tmp/w.sh <<'EOF'\nrm -rf ~/demo\nEOF",
+  ] {
+    assert!(!refused(command), "{command}");
+  }
 }
 
 #[test]

@@ -1,9 +1,11 @@
-//! The wildcard-delete guard: refuses a Bash command that deletes by pattern or age among files it did not name.
+//! The delete guard: refuses a Bash command that deletes files it did not name, by pattern, by age or as a whole folder.
 //!
 //! A wildcard delete under `/tmp` or `/var/tmp` removes files the command did not name:
 //! `rm -rf /tmp/*`, `find /tmp -name '*.log' -delete` and `find /tmp -exec rm {} +` each reach entries no one
 //! chose. The same delete that starts at a shared folder (see `shared`), the home folder included, reaches other
 //! sessions' files. An exact removal of a named path stays allowed — `rm -rf /tmp/synthetic-venv` deletes only what it names.
+//! A recursive `rm` of a whole folder (see `Host::is_whole`), such as the temporary root itself, is refused: that name
+//! covers files of others.
 //!
 //! The guard reads the command the way the shell does, with the same helpers as `tmp_env`: wrappers are removed,
 //! `--` tails and nested shell texts are read as the commands they run, and `cd` moves the directory that relative
@@ -22,6 +24,7 @@ use std::ops::ControlFlow;
 
 use charliebot_core::git::GIT_PROGRAM;
 use charliebot_core::home::CHARLIEBOT_HOME_ENV;
+use charliebot_core::paths::HOME_ENV;
 use charliebot_core::ssh::SSH_PROGRAM;
 
 use self::shared::{Host, TMP_ROOTS};
@@ -35,7 +38,7 @@ use crate::commands::shell_lexer::{self, Command, SUBSTITUTION};
 /// The home directory a remote shell starts in; a directory the guard cannot resolve is read as there.
 const HOME_DIR: &str = "~";
 
-/// The refusal for a Bash command that deletes by pattern or age where it must not, or `None` when the command runs.
+/// The refusal for a Bash command that deletes where it must not, or `None` when the command runs.
 /// `cwd` is the hook's working directory. A command the guard cannot read is refused.
 pub(super) fn refusal(command: &str, cwd: &str) -> Option<String> {
   refusal_on(&Host::of_process(), command, cwd)
@@ -44,19 +47,35 @@ pub(super) fn refusal(command: &str, cwd: &str) -> Option<String> {
 fn refusal_on(host: &Host<'_>, command: &str, cwd: &str) -> Option<String> {
   let mut guard = Guard { host, written: Written::default() };
   match guard.check_text(command, Shell::at(cwd), false) {
-    Ok(path) => path.map(|path| refusal_text(&path)),
+    Ok(refusal) => refusal,
     Err(error) => {
       Some(format!("tmp_delete guard could not check this command, so it refuses it: {error}"))
     }
   }
 }
 
-fn refusal_text(path: &str) -> String {
+fn pattern_refusal(path: &str) -> String {
   format!(
     "This command deletes by wildcard or age in {path}, which holds files of other sessions. Such a delete removes \
      entries the command did not name; delete the exact paths instead. For a disk clean-up, delete what \
      `charliebot disk-sweep list` selects."
   )
+}
+
+fn whole_refusal(path: &str) -> String {
+  format!(
+    "This command removes {path} as a whole. It holds files that this run did not make. List the folder on the same \
+     host, then delete by full name only what this run created."
+  )
+}
+
+/// How a command deletes its operands.
+#[derive(Clone, Copy)]
+enum Delete {
+  /// `find` with an action that deletes: each operand is a root that it deletes in.
+  Find,
+  /// `rm`, which deletes by pattern through a glob, and a whole folder with a recursive option.
+  Rm { recursive: bool },
 }
 
 /// What the guard knows of one shell scope.
@@ -67,12 +86,20 @@ struct Shell {
   dir_known: bool,
   /// Whether `dir` came from a variable, so that a relative operand is not typed out.
   dir_from_variable: bool,
+  /// `dir`, `dir_known` and `dir_from_variable` before the last `cd`, which `cd -` returns to.
+  previous: (String, bool, bool),
   vars: Vars,
 }
 
 impl Shell {
   fn at(dir: &str) -> Shell {
-    Shell { dir: dir.to_string(), dir_known: true, dir_from_variable: false, vars: Vars::default() }
+    Shell {
+      dir: dir.to_string(),
+      dir_known: true,
+      dir_from_variable: false,
+      previous: (HOME_DIR.to_string(), false, false),
+      vars: Vars::default(),
+    }
   }
 
   /// The shell of a child process: the same directory, and the exported variables.
@@ -81,13 +108,26 @@ impl Shell {
   }
 
   fn cd(&mut self, target: Option<&str>, quoted: bool, home: &str) {
-    let Some(target) = target else {
-      (self.dir, self.dir_known, self.dir_from_variable) = (HOME_DIR.to_string(), true, false);
-      return;
-    };
-    if target == "-" {
+    let before = (self.dir.clone(), self.dir_known, self.dir_from_variable);
+    let before = std::mem::replace(&mut self.previous, before);
+    if target == Some("-") {
+      (self.dir, self.dir_known, self.dir_from_variable) = before;
       return;
     }
+    // A `HOME` that the text set moves where `cd` and `cd ~` go.
+    let from_home = self
+      .vars
+      .sets(HOME_ENV)
+      .then(|| target.map_or_else(|| Some("${HOME}".to_string()), tilde_as_home))
+      .flatten();
+    let (target, quoted) = match (&from_home, target) {
+      (Some(word), _) => (word.as_str(), true),
+      (None, Some(word)) => (word, quoted),
+      (None, None) => {
+        (self.dir, self.dir_known, self.dir_from_variable) = (HOME_DIR.to_string(), true, false);
+        return;
+      }
+    };
     let values = self.vars.expand(target, quoted, home);
     let [value] = values.as_slice() else {
       (self.dir, self.dir_known) = (HOME_DIR.to_string(), false);
@@ -106,7 +146,7 @@ struct Guard<'a, 'h> {
 }
 
 impl Guard<'_, '_> {
-  /// The folder that the first refused command of `text` deletes in. `scripted` marks the text of a shell script.
+  /// The refusal for the first refused command of `text`, if any. `scripted` marks the text of a shell script.
   fn check_text(
     &mut self,
     text: &str,
@@ -135,7 +175,7 @@ impl Guard<'_, '_> {
     })
   }
 
-  /// The folder that one simple command is refused for, or `None`. `shell` takes what the command changes.
+  /// The refusal for one simple command, or `None`. `shell` takes what the command changes.
   fn check_command(
     &mut self,
     command: &Command,
@@ -174,6 +214,15 @@ impl Guard<'_, '_> {
       shell.cd(argv.get(1).map(String::as_str), quoted, home);
       return Ok(None);
     }
+    // `pushd DIR` moves as `cd DIR` does. `popd` and the other forms of `pushd` go to a directory of the stack, which
+    // the guard does not keep.
+    if name == "pushd" || name == "popd" {
+      match argv.get(1).filter(|arg| name == "pushd" && !arg.starts_with(['-', '+'])) {
+        Some(target) => shell.cd(Some(target), quoted.get(1).copied().unwrap_or(false), home),
+        None => (shell.dir, shell.dir_known) = (HOME_DIR.to_string(), false),
+      }
+      return Ok(None);
+    }
     // The arguments that a script or shell text gets from the words of this command, from position `from` on.
     let args = |from: usize| -> Vec<Vec<String>> {
       let words = argv.iter().zip(&quoted).skip(from);
@@ -194,12 +243,12 @@ impl Guard<'_, '_> {
         found = Ok(found.unwrap_or(None));
       }
       self.written.give_back(started);
-      if let Some(path) = found? {
-        return Ok(Some(path));
+      if let Some(refusal) = found? {
+        return Ok(Some(refusal));
       }
     }
     let deleted = match name {
-      "rm" => self.wildcard_rm(&argv[1..], &quoted[1..], &here, scripted),
+      "rm" => self.refused_rm(&argv[1..], &quoted[1..], &here, scripted),
       "find" => self.deleting_find(&argv[1..], &quoted[1..], &here, scripted),
       SSH_PROGRAM => self.check_ssh(&argv[1..], command.stdin.as_deref(), scripted)?,
       _ => None,
@@ -229,13 +278,18 @@ impl Guard<'_, '_> {
         background: command.background,
         line: command.line,
       };
-      if let Some(path) = self.check_command(&tail, &mut here.clone(), scripted)? {
-        return Ok(Some(path));
+      if let Some(refusal) = self.check_command(&tail, &mut here.clone(), scripted)? {
+        return Ok(Some(refusal));
       }
     }
     // A text that the outer shell expands sees every variable; `eval` runs in the outer shell itself.
     let expanded = command.expansions.iter().any(|quoted| *quoted);
-    let inner = if name == "eval" || expanded { here.clone() } else { here.child() };
+    let mut inner = if name == "eval" || expanded { here.clone() } else { here.child() };
+    // The command's own assignments reach a text that the outer shell does not expand. `quoted` covers the words after
+    // those assignments, so an expansion inside one does not count.
+    if !quoted.iter().any(|quoted| *quoted) {
+      inner.vars.set_env(&invocation.env, home);
+    }
     // The outer shell fills `$1` of a text that it expands, so its own arguments stay.
     let outer_fills = |expands: bool| expands && here.vars.params.args().is_some();
     let mut texts: Vec<(String, Shell)> =
@@ -250,13 +304,16 @@ impl Guard<'_, '_> {
       texts.push((text, shell));
     }
     for (text, inner) in texts {
-      if let Some(path) = self.check_text(&text, inner, scripted)? {
-        return Ok(Some(path));
+      if let Some(refusal) = self.check_text(&text, inner, scripted)? {
+        return Ok(Some(refusal));
       }
     }
     match command.stdin.as_deref() {
       Some(script) if words::SHELLS.contains(&name) => {
         let mut inner = if command.heredoc_expansions { here.clone() } else { here.child() };
+        if !command.heredoc_expansions {
+          inner.vars.set_env(&invocation.env, home);
+        }
         if let Some(from) = shell_text_args(argv)
           && !outer_fills(command.heredoc_expansions)
         {
@@ -301,29 +358,39 @@ impl Guard<'_, '_> {
     found
   }
 
-  /// The folder that `rm`'s operands wildcard-delete in, or `None`. Every word after `--`, and every word not shaped
-  /// like an option, is an operand; only an operand with a glob metacharacter is a delete by pattern.
-  fn wildcard_rm(
+  /// The refusal for `rm`'s operands, or `None`. Before `--`, a word shaped like an option is one, typed or held by a
+  /// variable; every other word is an operand. An option may follow its operand, so all words are read first.
+  fn refused_rm(
     &self,
     args: &[String],
     quoted: &[bool],
     shell: &Shell,
     scripted: bool,
   ) -> Option<String> {
+    let is_option = |word: &str| word.starts_with('-') && word != "-";
     let mut options_done = false;
-    args.iter().zip(quoted).find_map(|(arg, quoted)| {
-      if !options_done && arg == "--" {
-        options_done = true;
-        return None;
+    let mut recursive = false;
+    let mut operands = Vec::new();
+    for (arg, quoted) in args.iter().zip(quoted) {
+      if !options_done {
+        if arg == "--" {
+          options_done = true;
+          continue;
+        }
+        let values = shell.vars.expand(arg, *quoted, &self.host.home);
+        if is_option(arg) || (!values.is_empty() && values.iter().all(|value| is_option(value))) {
+          recursive |= is_recursive(arg) || values.iter().any(|value| is_recursive(value));
+          continue;
+        }
       }
-      if !options_done && arg.starts_with('-') && arg != "-" {
-        return None;
-      }
-      self.refused_operand(arg, *quoted, shell, scripted, true)
+      operands.push((arg, *quoted));
+    }
+    operands.into_iter().find_map(|(arg, quoted)| {
+      self.refused_operand(arg, quoted, shell, scripted, Delete::Rm { recursive })
     })
   }
 
-  /// The folder that `find` deletes in, or `None`. `find` refuses when its expression deletes — `-delete`, or
+  /// The refusal for what `find` deletes, or `None`. `find` refuses when its expression deletes — `-delete`, or
   /// `-exec`/`-execdir`/`-ok`/`-okdir` running `rm` — and one of its roots is refused. With no root operand `find`
   /// reads `.`, so the command's own directory decides.
   fn deleting_find(
@@ -365,25 +432,34 @@ impl Guard<'_, '_> {
     }
     roots
       .into_iter()
-      .find_map(|(root, quoted)| self.refused_operand(root, quoted, shell, scripted, false))
+      .find_map(|(root, quoted)| self.refused_operand(root, quoted, shell, scripted, Delete::Find))
   }
 
-  /// The folder that a delete of `word` is refused for. `pattern_only` marks `rm`, which deletes by pattern only
-  /// through a glob.
+  /// The refusal for a delete of the operand `word`, or `None`.
   fn refused_operand(
     &self,
     word: &str,
     quoted: bool,
     shell: &Shell,
     scripted: bool,
-    pattern_only: bool,
+    delete: Delete,
   ) -> Option<String> {
     if word.contains(SUBSTITUTION) {
       return None;
     }
     let variable = word.contains('$');
-    shell.vars.expand(word, quoted, &self.host.home).iter().find_map(|value| {
-      if pattern_only && !has_glob(value) {
+    // The shell reads a leading `~` from `$HOME`, which the text may have set. It never splits the result.
+    let (word, quoted) =
+      tilde_as_home(word).map_or((word.to_string(), quoted), |word| (word, true));
+    shell.vars.expand(&word, quoted, &self.host.home).iter().find_map(|value| {
+      // An `rm` operand without a glob names one thing, which is refused only as a whole folder removed recursively.
+      let exact = matches!(delete, Delete::Rm { .. }) && !has_glob(value);
+      // An empty operand names nothing; resolved, it would read as the directory itself.
+      if exact && (value.is_empty() || matches!(delete, Delete::Rm { recursive: false })) {
+        return None;
+      }
+      // `xargs -I{}` puts a name from its input in place of `{}`.
+      if value.contains("{}") {
         return None;
       }
       let anchored = value.starts_with(['/', '~']);
@@ -392,13 +468,30 @@ impl Guard<'_, '_> {
       }
       // `~` is expanded before the path is normalized, so that `~/..` names the folder above home.
       let path = resolve(&self.host.absolute(value), &self.host.absolute(&shell.dir))?;
+      if exact {
+        return self.host.is_whole(&path).then(|| whole_refusal(&path));
+      }
       let typed = !scripted && !variable && (anchored || !shell.dir_from_variable);
       if typed && under_tmp(&path) {
-        return Some(path);
+        return Some(pattern_refusal(&path));
       }
       let start = start_folder(&path);
-      self.host.is_shared(&start, &path).then_some(start)
+      self.host.is_shared(&start, &path).then(|| pattern_refusal(&start))
     })
+  }
+}
+
+/// `word` with its leading `~` written as `${HOME}`, or `None` when it has no such `~`.
+fn tilde_as_home(word: &str) -> Option<String> {
+  let rest = word.strip_prefix('~')?;
+  (rest.is_empty() || rest.starts_with('/')).then(|| format!("${{HOME}}{rest}"))
+}
+
+/// Whether an `rm` option word makes it recursive. GNU `rm` takes any unambiguous start of `--recursive`.
+fn is_recursive(word: &str) -> bool {
+  match word.strip_prefix("--") {
+    Some(long) => !long.is_empty() && "recursive".starts_with(long),
+    None => word.starts_with('-') && word.contains(['r', 'R']),
   }
 }
 
@@ -440,7 +533,7 @@ mod tests {
   fn exact_removals_under_tmpfs_pass() {
     assert!(!refused("rm -rf /tmp/synthetic-venv"));
     assert!(!refused("rm /tmp/a.log /tmp/b.log"));
-    assert!(!refused("rm -rf /tmp"));
+    assert!(refused("rm -rf /tmp"));
     assert!(!refused("find /tmp/synthetic-venv -maxdepth 2 -name python"));
     assert!(!refused("rm -rf ./scratch/*"));
     assert!(!refused("rm -rf ~/scripts/20250101_x/*"));

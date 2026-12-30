@@ -13,7 +13,7 @@ use crate::commands::shell_lexer::{self, Bodies, Command};
 /// The programs that only read their arguments. `is_reader` drops the calls whose options write or run a program.
 const READERS: &[&str] = &[
   "ls", "cat", "head", "tail", "stat", "file", "wc", "du", "readlink", "realpath", "rg", "grep",
-  "egrep", "fgrep", "sort", "test", "[", "[[", "find", "fd", "sed",
+  "egrep", "fgrep", "sort", "test", "[", "[[", "find", "fd", "sed", "locate",
 ];
 
 /// The `find` actions that write, delete or run a program.

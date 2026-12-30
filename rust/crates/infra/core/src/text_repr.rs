@@ -291,8 +291,8 @@ pub fn one_line_text(text: &str) -> String {
   bracketless.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The truth value of a JSON value in any representation: `None`, `False`, `0`, `""` and the empty containers are
-/// false, and every other value is true.
+/// The truth value of a JSON value in any representation: `None`, `False`, `0`, `""` and the empty
+/// containers are false, and every other value is true.
 pub fn is_truthy(value: &impl EventFields) -> bool {
   if value.is_null() {
     return false;

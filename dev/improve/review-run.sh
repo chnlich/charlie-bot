@@ -10,9 +10,17 @@
 # start starts a review only once the pull request's headRefOid, the tip of
 # its head branch and refs/pull/<PR>/head name one commit, which it reads
 # again for up to HEAD_AGREE_SECONDS before it
-# fails, so the recorded head is the head the review reads. It then takes
-# the head and body of the reading that agreed, assigns the next order from
-# the records in evidence, writes <scratch>/body.md, writes
+# fails, so the recorded head is the head the review reads.
+#
+# It refuses that head when freshness-check.sh, run in CHARLIEBOT_REPO_ROOT,
+# does not exit 0, or width-check.sh finds a too-wide comment line or cannot
+# decide; one refusal names both faults. A refused start exits 1, writes no
+# order or record, leaves earlier reviews' evidence as it is and does not
+# count as a review: after the repair, call start again with the same scratch
+# directory.
+#
+# It then takes the head and body of the reading that agreed, assigns the
+# next order from the records in evidence, writes <scratch>/body.md, writes
 # <scratch>/task.md through review-task.sh from that body, and records the
 # order, head and start time in <scratch>/review.start. It starts the keeper
 # with round-job.sh, so the review runs in the round cgroup. It returns after
@@ -335,6 +343,26 @@ head_readings() {
     && $head_pr == "$head_branch" && $head_pr == "$head_pull" ]]
 }
 
+# gate_head <head>: fail unless the head is fresh and its added comment lines keep the width. Both checks always run,
+# so one refusal names both faults. Only exit 0 of a check passes.
+gate_head() {
+  local head=$1 fresh=0 narrow=0 fresh_out narrow_out faults=
+  # env -C exits 125 when it cannot enter the clone, which is not the checks' exit 1.
+  fresh_out=$(env -C "$CHARLIEBOT_REPO_ROOT" "$script_dir/freshness-check.sh" "$head" 2>&1) || fresh=$?
+  narrow_out=$(env -C "$CHARLIEBOT_REPO_ROOT" "$script_dir/width-check.sh" "$head" 2>&1) || narrow=$?
+  case $fresh in
+    0) printf '%s\n' "$fresh_out" >&2 ;;
+    1) faults+=$'\n'"rebase the head $head onto origin/main:"$'\n'"$fresh_out" ;;
+    *) faults+=$'\n'"the freshness check could not decide (exit $fresh):"$'\n'"$fresh_out" ;;
+  esac
+  case $narrow in
+    0) ;;
+    1) faults+=$'\n'"wrap these added comment lines to the Rust width:"$'\n'"$narrow_out" ;;
+    *) faults+=$'\n'"the width check could not decide (exit $narrow):"$'\n'"$narrow_out" ;;
+  esac
+  [[ -z $faults ]] || fail "no review started, and none is used up; repair and call start again:$faults"
+}
+
 # start_review <scratch> <PR> <evidence>: write the task and start records,
 # then start the keeper as a round job.
 start_review() {
@@ -365,6 +393,7 @@ start_review() {
   view=$head_view
   head=$head_pr
   [[ $head =~ ^[0-9a-f]{40}$ ]] || fail "the head of PR $pr is not a full 40-character sha: $head"
+  gate_head "$head"
   order=$(review_order "$evidence")
   rm -rf -- "$evidence/review-codex"
   rm -f -- "$evidence/review.status" "$evidence/review-events.ndjson"

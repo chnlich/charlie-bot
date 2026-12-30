@@ -11,7 +11,8 @@
 
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use charliebot_core::fsutil::StagedFile;
 use charliebot_core::off_worker::off_worker;
@@ -338,7 +339,7 @@ impl Store {
       self.node_facts_of(
         session_id,
         cached.generation,
-        std::sync::Arc::clone(&cached.identity),
+        Arc::clone(&cached.identity),
         &cached.events,
         &mut never_stop,
       )?;
@@ -351,7 +352,7 @@ pub(crate) fn joined_lines(lines: &[&str]) -> String {
   lines.iter().flat_map(|line| [line, "\n"]).collect()
 }
 
-fn invalid_utf8(path: &std::path::Path, at: usize) -> StoreError {
+fn invalid_utf8(path: &Path, at: usize) -> StoreError {
   StoreError::new(format!("{}: invalid UTF-8 at byte {at}", path.display()))
 }
 

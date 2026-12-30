@@ -1,7 +1,7 @@
 //! The inputs that no round may claim for now: a listener move's, from its copy to its record.
 
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The inputs a move has copied and not yet recorded as moved.
 #[derive(Default)]
@@ -18,7 +18,7 @@ impl HeldInputs {
     self.lock().contains(id)
   }
 
-  fn lock(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+  fn lock(&self) -> MutexGuard<'_, HashSet<String>> {
     self.0.lock().expect("held input mutex is not poisoned")
   }
 }

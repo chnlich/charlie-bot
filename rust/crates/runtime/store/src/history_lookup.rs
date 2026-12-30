@@ -27,7 +27,7 @@ use crate::lock::lock;
 use crate::request_probe;
 use crate::scan_memo::FactFilter;
 use crate::typed_reads::TYPED_READ_CATEGORY;
-use crate::{Store, StoreError, StoreResult};
+use crate::{ControlGuard, Store, StoreError, StoreResult};
 
 /// What a read of one event in the history since a version found.
 pub enum SuffixEvent {
@@ -49,9 +49,9 @@ impl Store {
     &self,
     session_id: &str,
     lock: impl Fn() -> F,
-  ) -> StoreResult<crate::ControlGuard>
+  ) -> StoreResult<ControlGuard>
   where
-    F: Future<Output = StoreResult<crate::ControlGuard>>,
+    F: Future<Output = StoreResult<ControlGuard>>,
   {
     let version = self.chat_history_version_sync(session_id)?;
     self.warm_node_state(session_id)?;
@@ -71,9 +71,9 @@ impl Store {
     session_id: &str,
     id: Option<&str>,
     lock: impl Fn() -> F,
-  ) -> StoreResult<(crate::ControlGuard, Option<ChatEvent>)>
+  ) -> StoreResult<(ControlGuard, Option<ChatEvent>)>
   where
-    F: Future<Output = StoreResult<crate::ControlGuard>>,
+    F: Future<Output = StoreResult<ControlGuard>>,
   {
     let Some(id) = id else { return Ok((lock().await?, None)) };
     loop {

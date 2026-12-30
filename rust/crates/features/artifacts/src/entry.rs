@@ -5,26 +5,31 @@ use std::sync::Arc;
 
 use charliebot_core::config::ConfigSection;
 use charliebot_services::hooks::PlanAnswer;
-use charliebot_services::{HookError, RuntimeHooks};
+use charliebot_services::{HookError, Late, RuntimeHooks};
+use charliebot_tasks::task_runtime::TaskRuntime;
 
 use crate::artifact_view::ArtifactView;
 use crate::headless_render::RendererLifecycle;
 use crate::page_answers::PageAnswers;
+use crate::page_ask;
 use crate::page_layout;
 use crate::page_search::{PageSearch, ReadAhead};
 use crate::sidebar::ArtifactsSidebar;
 use crate::taste_gate::PageForks;
 use crate::{api, artifact_check, cli, headless_render, plans};
 
-/// `register`: the file view, the sessions router, the `publish:` section, then
-/// the sidebar contribution.
-pub fn register(registry: &mut RuntimeHooks) -> Result<(), HookError> {
+/// `register`: the file view, the sessions router, whose model calls run through the task runtime's backend pool, the
+/// `publish:` section, then the sidebar contribution.
+pub fn register(registry: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Result<(), HookError> {
   registry.file_view("artifacts", Arc::new(ArtifactView))?;
   let search = Arc::<PageSearch>::default();
   let routed = Arc::clone(&search);
   let answers = Arc::<PageAnswers>::default();
+  let tasks = tasks.clone();
   registry.router_patterns(
-    move |features| api::routes(features, &routed, &answers),
+    move |features| {
+      api::routes(features, &routed, &answers).merge(page_ask::routes(features, &tasks.get().pool))
+    },
     api::ROUTE_PATTERNS,
   )?;
   registry.config_section(ConfigSection {

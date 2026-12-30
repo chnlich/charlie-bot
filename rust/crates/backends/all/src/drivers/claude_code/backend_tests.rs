@@ -6,6 +6,7 @@ use crate::drivers::claude_code::test_support::{
 use crate::drivers::devin::preamble;
 use crate::shared::test_support::backend_option;
 use charliebot_core::event_types::SKILL_TOOL;
+use charliebot_core::paths::PROBE_FILE_NAME;
 
 /// The launch kwargs of a worker run `worker-run`.
 fn worker_run_kwargs() -> Map<String, Value> {
@@ -797,4 +798,40 @@ fn disallowed_tools_value(command: &[String]) -> String {
     .position(|value| value == DISALLOWED_TOOLS_FLAG)
     .expect("the flag is in the command");
   command[index + 1].clone()
+}
+
+/// A caller that drops the one-shot, as a closed comment box does, leaves no claude process running.
+#[ignore = "integration"]
+#[tokio::test]
+async fn a_dropped_one_shot_kills_the_claude_process() {
+  let root = tempfile::tempdir().unwrap();
+  let (bin, _argv, _env_file) = stage_fake_claude(root.path());
+  let started = root.path().join("started");
+  let finished = root.path().join("finished");
+  fs::write(
+    bin.join(PROBE_FILE_NAME),
+    serde_json::json!({"claude": [
+      {"append": {"path": started, "text": "x"}},
+      {"sleep_ms": 1000},
+      {"append": {"path": finished, "text": "x"}},
+      {"exit": 0},
+    ]})
+    .to_string(),
+  )
+  .unwrap();
+  let base_env = inherited_env(&bin);
+  let mut backend = haiku_backend(None);
+  let call = backend.one_shot_text(&base_env, "prompt", "system", None).unwrap();
+
+  tokio::select! {
+    result = call => panic!("the one-shot ended by itself: {result:?}"),
+    () = async {
+      while !started.exists() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+      }
+    } => {}
+  }
+  tokio::time::sleep(Duration::from_millis(1500)).await;
+
+  assert!(!finished.exists(), "the dropped one-shot's process ran on");
 }

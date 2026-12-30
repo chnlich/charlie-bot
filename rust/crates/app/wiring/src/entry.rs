@@ -38,7 +38,9 @@ pub fn register_all() -> Result<Wired, HookError> {
   package(hooks_ref, "runtime.triggers", |hooks| {
     charliebot_triggers::register(hooks, &late.triggers)
   })?;
-  package(hooks_ref, charliebot_artifacts::PACKAGE, charliebot_artifacts::register)?;
+  package(hooks_ref, charliebot_artifacts::PACKAGE, |hooks| {
+    charliebot_artifacts::register(hooks, &late.tasks)
+  })?;
   package(
     hooks_ref,
     charliebot_agents::backend_pool::PACKAGE,

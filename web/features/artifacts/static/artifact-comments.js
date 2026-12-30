@@ -329,6 +329,16 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         '.' + GLOBAL_PREFIX + '-actions button:disabled{cursor:not-allowed;opacity:.58}' +
         '.' + GLOBAL_PREFIX + '-add{background:#238636!important;border-color:#2ea043!important;color:#fff!important}' +
         '.' + GLOBAL_PREFIX + '-error{display:none;margin-top:8px;color:#ffb4ab;font-size:12px}' +
+        // Ask now's answer stands above the text field, which then shrinks to make room (artifact-comments-ask.js).
+        '.' + GLOBAL_PREFIX + '-answer{max-height:min(240px,28vh);overflow:auto;overflow-wrap:anywhere;margin-bottom:6px}' +
+        '.' + GLOBAL_PREFIX + '-answer p,.' + GLOBAL_PREFIX + '-answer ul,.' + GLOBAL_PREFIX + '-answer ol,.' +
+          GLOBAL_PREFIX + '-answer pre{margin:0 0 6px}' +
+        '.' + GLOBAL_PREFIX + '-answer ul,.' + GLOBAL_PREFIX + '-answer ol{padding-left:18px}' +
+        '.' + GLOBAL_PREFIX + '-answer a{color:#58a6ff}' +
+        '.' + GLOBAL_PREFIX + '-answer pre{white-space:pre-wrap}' +
+        '.' + GLOBAL_PREFIX + '-answer .code-header{display:none}' +
+        '.' + GLOBAL_PREFIX + '-answer-note{color:#8b949e;font-size:12px;margin-bottom:8px}' +
+        '.' + GLOBAL_PREFIX + '-popover textarea.' + GLOBAL_PREFIX + '-answered{min-height:44px;height:44px}' +
         // The page's own body scrolls, so the rail is never over the content: the body's height is the custom property
         // setRailHeight writes. Its horizontal margins and its right padding are the properties placeBody writes, and
         // they apply only while the root carries the place-body class, so the page's own box can be measured. The

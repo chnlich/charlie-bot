@@ -47,6 +47,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     }
 
     function closePopover() {
+      // A box with a question out has set cbcEndAsk (artifact-comments-ask.js).
+      if (commentState.popover && commentState.popover.cbcEndAsk) commentState.popover.cbcEndAsk();
       if (commentState.popover && commentState.popover.parentNode) commentState.popover.parentNode.removeChild(commentState.popover);
       commentState.popover = null;
     }

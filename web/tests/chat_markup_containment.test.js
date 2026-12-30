@@ -1,8 +1,13 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
 const test = require('node:test');
 
 const { createVmContext, loadScripts } = require('./lib/static_sources');
 const { buildRendererContext } = require('./renderer_vm_context');
+
+const WEB = path.join(__dirname, '..');
 
 // Load markdown-renderer.js on the shared renderer-context base, with a fake
 // marked layered on. Stubbing marked.use captures the renderer the file
@@ -186,4 +191,17 @@ test('renderer.link and renderer.image leave benign inputs untouched', () => {
 
   const img = renderer.image({ text: 'pic', href: 'https://e.com/p.png', title: 'cap' });
   assert.match(img, /<img src="https:\/\/e\.com\/p\.png" alt="pic" title="cap">/);
+});
+
+// The artifact comment box loads its own short list of these files to show a model's answer.
+test('the files the comment box loads render an answer with no tag from its text', () => {
+  const ask = fs.readFileSync(path.join(WEB, 'features', 'artifacts', 'static', 'artifact-comments-ask.js'), 'utf8');
+  const files = [...ask.match(/RENDERER_FILES = \[([^\]]*)\]/)[1].matchAll(/'([^']+)'/g)].map((match) => match[1]);
+  const context = vm.createContext({});
+  for (const file of files) vm.runInContext(fs.readFileSync(path.join(WEB, 'static', file), 'utf8'), context);
+  context.answer = '**bold** <img src=x onerror=alert(1)>\n\n```js\n"<script>"\n```';
+  const html = vm.runInContext('marked.parse(fixNestedFences(answer))', context);
+
+  assert.match(html, /<strong>bold<\/strong>/);
+  assert.doesNotMatch(html, /<img|<script/);
 });

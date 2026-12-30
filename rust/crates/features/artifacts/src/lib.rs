@@ -31,6 +31,7 @@ mod layout_probe;
 mod log_back;
 mod package;
 mod page_answers;
+mod page_ask;
 mod page_layout;
 mod page_search;
 mod plan_close_verify;

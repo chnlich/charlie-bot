@@ -5,7 +5,7 @@ use anyhow::{Context, bail};
 use charliebot_agents::cli_base::apply_proxy_env;
 use charliebot_agents::one_shot_dir::one_shot_dir;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
-use charliebot_agents::transport::kill::kill_process_group;
+use charliebot_agents::transport::kill::{KillGroupOnDrop, kill_process_group};
 use charliebot_services::backend::Env;
 use serde_json::{Map, Value, json};
 use tempfile::{Builder, TempDir};
@@ -103,6 +103,7 @@ pub(super) async fn run_one_shot(request: OpenCodeOneShotRequest) -> anyhow::Res
   let mut spawned =
     spawn_one_shot(&spec, Some(Signal::SIGKILL)).await.context("spawning the opencode one-shot")?;
   let pid = spawned.child.id().context("opencode one-shot did not expose its process id")?;
+  let mut kill_on_cancel = KillGroupOnDrop::new(pid);
   let stdout = spawned.child.stdout.take().context("opencode one-shot stdout was not piped")?;
   let stderr = spawned.child.stderr.take().context("opencode one-shot stderr was not piped")?;
   let (exit_tx, mut exit_rx) = watch::channel(None);
@@ -135,6 +136,7 @@ pub(super) async fn run_one_shot(request: OpenCodeOneShotRequest) -> anyhow::Res
     kill_process_group(pid, Signal::SIGKILL);
   }
   let exit_result = wait_child_exit(&mut exit_rx).await;
+  kill_on_cancel.disarm();
   let stderr_result = stderr_task.await.context("waiting for opencode one-shot stderr reader")?;
   drop(root);
   let text = collect_result?;

@@ -145,7 +145,7 @@ fn comment_target<'a>(session_id: &'a str, metadata: &'a SessionMetadata) -> &'a
   }
 }
 
-fn resolve_target(
+pub(crate) fn resolve_target(
   sessions_dir: &Path,
   path: &str,
   diff_param: Option<&str>,
@@ -315,6 +315,7 @@ fn inject_artifact_ui(
     "artifact-comments-blocks",
     "artifact-linked-section",
     "artifact-comments-tray",
+    "artifact-comments-ask",
     "artifact-comments-install",
   ] {
     tags.push(file(&format!("features/artifacts/{name}.js"), artifact_version));

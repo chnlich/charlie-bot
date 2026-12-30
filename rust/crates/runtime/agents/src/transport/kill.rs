@@ -56,6 +56,28 @@ pub fn kill_process_group(pid: u32, sig: Signal) -> bool {
   }
 }
 
+/// Kills a child's process group when dropped, so a caller that drops the future running a one-shot leaves no child
+/// behind. The owner disarms it once the child is reaped, because the pid can then name another process.
+pub struct KillGroupOnDrop(Option<u32>);
+
+impl KillGroupOnDrop {
+  pub fn new(pid: u32) -> KillGroupOnDrop {
+    KillGroupOnDrop(Some(pid))
+  }
+
+  pub fn disarm(&mut self) {
+    self.0 = None;
+  }
+}
+
+impl Drop for KillGroupOnDrop {
+  fn drop(&mut self) {
+    if let Some(pid) = self.0 {
+      kill_process_group(pid, Signal::SIGKILL);
+    }
+  }
+}
+
 /// Signal a process group named by a record, when the process names the server's `home`; see
 /// [`process_home::may_signal`]. A process that another home owns is left running.
 pub fn kill_owned_process_group(pid: u32, home: &Path, sig: Signal) -> bool {

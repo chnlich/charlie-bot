@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::page_answers::{self, PAGE_ANSWERS_PATH, PageAnswers};
+use crate::page_ask::PAGE_ASK_PATH;
 use crate::page_search::{self, PAGE_SEARCH_PATH, PageSearch};
 use crate::plan_verbs::{self, Amendment, SessionLocks};
 use crate::plans::{
@@ -47,6 +48,7 @@ pub(crate) const ROUTE_PATTERNS: &[&str] = &[
   PLAN_CLOSE_PATH,
   PAGE_SEARCH_PATH,
   PAGE_ANSWERS_PATH,
+  PAGE_ASK_PATH,
 ];
 
 /// The route table, built with the shared feature context.

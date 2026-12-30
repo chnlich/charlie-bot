@@ -205,7 +205,7 @@ fn features_in(home: &Path) -> Arc<FeatureContext> {
   let mut registry = RuntimeHooks::new();
   registry.install_package("tests.taste", register_taste_stub).expect("the taste stub registers");
   registry
-    .install_package(crate::PACKAGE, crate::register)
+    .install_package(crate::PACKAGE, |hooks| crate::register(hooks, &Default::default()))
     .expect("the artifacts package registers");
   test_home::features_at(home, &repo_root(), Env::new(), Arc::new(registry))
 }

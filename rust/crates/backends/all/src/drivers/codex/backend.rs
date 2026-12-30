@@ -41,7 +41,7 @@ use charliebot_agents::gh_wrapper;
 use charliebot_agents::one_shot::{assistant_text, frame_system_prompt};
 use charliebot_agents::one_shot_dir::one_shot_dir;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
-use charliebot_agents::transport::kill::kill_process_group;
+use charliebot_agents::transport::kill::{KillGroupOnDrop, kill_process_group};
 use charliebot_agents::transport::pipe_writer::AgentPipeWriter;
 use charliebot_agents::transport::spawn::{
   AgentChild, AgentPipeReader, ChildStdin, SpawnSetup, SpawnSpec, SpawnedChild, parse_backend_line,
@@ -350,6 +350,7 @@ impl CodexBackend {
         .await
         .context("spawning the codex one-shot")?;
     let pid = child.id().context("codex one-shot did not expose its process id")?;
+    let mut kill_on_cancel = KillGroupOnDrop::new(pid);
     let stdin = child.stdin.take().context("codex one-shot stdin was not piped")?;
     let stdout = child.stdout.take().context("codex one-shot stdout was not piped")?;
     let stderr = child.stderr.take().context("codex one-shot stderr was not piped")?;
@@ -382,6 +383,7 @@ impl CodexBackend {
       }
       None => collect(&mut child, stdout, &mut translator).await,
     };
+    kill_on_cancel.disarm();
     // The child has exited by now, so the writer has finished or failed on a broken pipe. That writer error is reported
     // after the child's own failure, because an early exit is what breaks the pipe.
     let stdin_result = stdin_task.await.context("waiting for the codex one-shot stdin writer")?;

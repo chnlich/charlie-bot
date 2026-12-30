@@ -261,6 +261,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
 
       actions.appendChild(cancelBtn);
       actions.appendChild(addBtn);
+      actions.appendChild(window.__cbcArtifactParts.makeAskButton(node, block, textarea, error));
       node.appendChild(textarea);
       node.appendChild(error);
       node.appendChild(actions);

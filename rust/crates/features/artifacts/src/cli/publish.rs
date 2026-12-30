@@ -470,7 +470,9 @@ mod tests {
   pub(super) fn test_host(home: &Path) -> CliHost {
     let mut registry = RuntimeHooks::new();
     registry.install_package("tests.taste", register_taste_hooks).unwrap();
-    registry.install_package(crate::PACKAGE, crate::register).unwrap();
+    registry
+      .install_package(crate::PACKAGE, |hooks| crate::register(hooks, &Default::default()))
+      .unwrap();
     let registry = Arc::new(registry);
     let cfg = registry.load_config(home).unwrap();
     CliHost {

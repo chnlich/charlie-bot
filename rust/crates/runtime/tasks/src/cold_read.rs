@@ -238,6 +238,15 @@ pub fn visible_text(page_text: &str) -> anyhow::Result<String> {
 
 /// The visible text of a page with the range of each code element in it (see `visible_text`).
 pub fn visible_page(page_text: &str) -> anyhow::Result<VisibleText> {
+  page_lines(page_text, false)
+}
+
+/// The text of a page with every `details` block open: what its reader can reach, for a reader who opened a fold.
+pub fn text_with_folds_open(page_text: &str) -> anyhow::Result<String> {
+  Ok(page_lines(page_text, true)?.text)
+}
+
+fn page_lines(page_text: &str, open_folds: bool) -> anyhow::Result<VisibleText> {
   struct Frame {
     tag: String,
     /// Whether text directly inside this element is visible.
@@ -264,7 +273,7 @@ pub fn visible_page(page_text: &str) -> anyhow::Result<VisibleText> {
       let parent_content = parent.content_visible;
       let (content_visible, summary_visible) = match tag.as_str() {
         "details" => {
-          let folded = folds_at_open(&tag, attribute_names);
+          let folded = !open_folds && folds_at_open(&tag, attribute_names);
           (parent_content && !folded, parent_content)
         }
         "summary" => {

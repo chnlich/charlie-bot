@@ -24,7 +24,7 @@ use serde_json::{Map, Value};
 use charliebot_agents::cli_base::{CapturedEvents, SKIP_PERMISSIONS_FLAG};
 use charliebot_agents::one_shot_dir::one_shot_dir;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
-use charliebot_agents::transport::kill::kill_process_group;
+use charliebot_agents::transport::kill::{KillGroupOnDrop, kill_process_group};
 use charliebot_agents::transport::spawn::{
   ChildStdin, SpawnSetup, SpawnSpec, SpawnedChild, spawn_with_setup,
 };
@@ -482,6 +482,7 @@ async fn run_one_shot_process(
   )
   .await?;
   let pid = child.id().context("claude CLI did not expose its process id")?;
+  let mut kill_on_cancel = KillGroupOnDrop::new(pid);
   let prompt_write = prompt_write.context("the claude CLI spawn did not start its prompt write")?;
   let output_future = child.wait_with_output();
   tokio::pin!(output_future);
@@ -496,6 +497,7 @@ async fn run_one_shot_process(
     },
     None => output_future.await?,
   };
+  kill_on_cancel.disarm();
   let (_, written) = prompt_write.finish().await;
   let exit_code = proc_status::code_of(output.status).expect("an exit status has a code or signal");
   if let Err(error) = written {

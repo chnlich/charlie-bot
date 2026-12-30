@@ -724,7 +724,12 @@ async fn channel_info(
   Query(query): Query<HashMap<String, String>>,
 ) -> Json<Value> {
   state.record("GET", "/api/conversations.info", json!(query));
-  Json(json!({"ok": true, "channel": {"id": query.get("channel"), "name": "synthetic-room"}}))
+  let id = query.get("channel").cloned().unwrap_or_default();
+  // A `D` id is a direct message, which Slack answers with its other member and no name.
+  if id.starts_with('D') {
+    return Json(json!({"ok": true, "channel": {"id": id, "is_im": true, "user": "U_PEER"}}));
+  }
+  Json(json!({"ok": true, "channel": {"id": id, "name": "synthetic-room"}}))
 }
 
 /// `users.info` as the workspace answers it: the bot token lacks `users:read` (`missing_scope`), and the operator's user

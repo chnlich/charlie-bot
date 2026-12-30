@@ -63,7 +63,7 @@ fn parse_link(link: &str) -> Option<(String, Option<String>)> {
   Some((channel.to_string(), thread_ts))
 }
 
-/// Read the place from Slack: the workspace id from `auth.test`, the channel's name, and the newest message in the
+/// Read the place from Slack: the workspace id from `auth.test`, the conversation's name, and the newest message in the
 /// thread
 /// or the channel. A place the bot cannot read is an error.
 async fn read_place(
@@ -75,7 +75,7 @@ async fn read_place(
   let auth = client.auth_test().await?;
   let team =
     auth.get("team_id").and_then(|team| team.as_str()).context("auth.test names no team_id")?;
-  let name = client.get_channel_name(channel).await.unwrap_or_else(|| channel.to_string());
+  let name = client.conversation_label(channel).await;
   match thread_ts {
     Some(thread_ts) => {
       let replies = client.get_thread_replies(channel, thread_ts).await?;
@@ -90,14 +90,14 @@ async fn read_place(
       Ok(ResolvedPlace {
         key: format!("{team}-{channel}-{thread_ts}"),
         read_key: thread_ts.to_string(),
-        label: format!("Slack #{name} thread {thread_ts}"),
+        label: format!("Slack {name} thread {thread_ts}"),
         newest,
       })
     }
     None => Ok(ResolvedPlace {
       key: format!("{team}-{channel}"),
       read_key: String::new(),
-      label: format!("Slack #{name}"),
+      label: format!("Slack {name}"),
       newest: client.get_channel_newest(channel).await?,
     }),
   }
@@ -105,7 +105,25 @@ async fn read_place(
 
 #[cfg(test)]
 mod tests {
-  use super::parse_link;
+  use super::{parse_link, resolve_link};
+  use crate::platforms::slack::test_support::{FakeApi, Home};
+
+  #[tokio::test]
+  async fn a_place_is_labelled_by_the_person_or_the_channel_and_by_its_id_when_no_name_reads() {
+    let fake = FakeApi::start(&[]).await;
+    fake.set_user_display_name("U_PEER", "Dana Park");
+    let label = async |fake: &FakeApi, channel: &str| {
+      // The user token reads people's names; the bot token lacks `users:read`.
+      let credentials = "slack:\n  bot_token: synthetic-bot\n  app_token: synthetic-app\n  user_token: synthetic-user\n";
+      let home = Home::with_credentials(fake, credentials);
+      let link = format!("https://ws.slack.com/archives/{channel}");
+      resolve_link(&home.features, &link).await.unwrap().unwrap().label
+    };
+    assert_eq!(label(&fake, "D0SYNTHETIC").await, "Slack DM with Dana Park");
+    assert_eq!(label(&fake, "C0SYNTHETIC").await, "Slack #synthetic-room");
+    let nameless = FakeApi::start(&[]).await;
+    assert_eq!(label(&nameless, "D0SYNTHETIC").await, "Slack #D0SYNTHETIC");
+  }
 
   #[test]
   fn a_channel_link_names_the_channel_and_a_message_link_names_its_thread() {

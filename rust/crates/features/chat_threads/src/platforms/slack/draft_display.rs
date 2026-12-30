@@ -12,7 +12,8 @@ use reqwest::{Client, Url};
 use serde_json::Value;
 
 use crate::platforms::slack::slack_client::{
-  CHANNEL, CONVERSATIONS_INFO, USER, USERGROUPS_LIST, USERS_INFO,
+  CHANNEL, CONVERSATIONS_INFO, Conversation, USER, USERGROUPS_LIST, USERS_INFO, conversation,
+  dm_with,
 };
 
 const PLATFORM_NAME: &str = "Slack";
@@ -129,12 +130,10 @@ impl Names {
   /// `#name` of a channel, or `DM with <name>` of a direct message's channel.
   async fn channel(&mut self, id: &str) -> Option<String> {
     let payload = self.reader.read(CONVERSATIONS_INFO, &[(CHANNEL, id)]).await?;
-    if let Some(user) = payload.pointer("/channel/user").and_then(Value::as_str) {
-      let person = self.user(user).await?;
-      return Some(format!("DM with {person}"));
+    match conversation(&payload)? {
+      Conversation::Dm(user) => Some(dm_with(&self.user(user).await?)),
+      Conversation::Channel(name) => Some(format!("#{name}")),
     }
-    let name = payload.pointer("/channel/name").and_then(Value::as_str)?;
-    Some(format!("#{name}"))
   }
 
   async fn group(&mut self, id: &str) -> Option<String> {

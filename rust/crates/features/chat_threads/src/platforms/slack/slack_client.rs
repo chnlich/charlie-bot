@@ -26,6 +26,26 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 // A picture's bytes take longer than a Web API call to send, so their upload takes this longer timeout.
 const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// What a `conversations.info` payload names.
+pub(crate) enum Conversation<'a> {
+  /// A direct message, by the other member's user id.
+  Dm(&'a str),
+  /// A channel, by its name.
+  Channel(&'a str),
+}
+
+pub(crate) fn conversation(payload: &Value) -> Option<Conversation<'_>> {
+  if let Some(user) = payload.pointer("/channel/user").and_then(Value::as_str) {
+    return Some(Conversation::Dm(user));
+  }
+  payload.pointer("/channel/name").and_then(Value::as_str).map(Conversation::Channel)
+}
+
+/// How a direct message with `person` is named.
+pub(crate) fn dm_with(person: &str) -> String {
+  format!("DM with {person}")
+}
+
 // The Slack Web API method names. A call site and the user-token allow-list read the name from here, so a renamed
 // method reaches the call, the call's error text and the allow-list together.
 pub(crate) const AUTH_TEST: &str = "auth.test";
@@ -397,8 +417,14 @@ impl SlackClient {
     response_json(response).await
   }
 
-  /// The cached channel name or a fresh lookup. A failed lookup is logged in the two classes the listener watches.
-  pub(crate) async fn get_channel_name(&self, channel_id: &str) -> Option<String> {
+  /// How a listener's label names a conversation: `#name` or `DM with <name>`, else `#<id>` when a name cannot be
+  /// read.
+  pub(crate) async fn conversation_label(&self, channel_id: &str) -> String {
+    self.get_conversation_name(channel_id).await.unwrap_or_else(|| format!("#{channel_id}"))
+  }
+
+  /// The cached conversation name or a fresh lookup. A failed lookup is logged in the two classes the listener watches.
+  async fn get_conversation_name(&self, channel_id: &str) -> Option<String> {
     if let Some(name) = self
       .channel_name_cache
       .lock()
@@ -408,7 +434,7 @@ impl SlackClient {
       return name.clone();
     }
 
-    let resolved = self.resolve_channel_name(channel_id).await;
+    let resolved = self.resolve_conversation_name(channel_id).await;
     let name = match resolved {
       Ok(Some(name)) => Some(name),
       Ok(None) => None,
@@ -473,7 +499,7 @@ impl SlackClient {
     Ok(name.map(str::to_string))
   }
 
-  async fn resolve_channel_name(&self, channel_id: &str) -> Result<Option<String>> {
+  async fn resolve_conversation_name(&self, channel_id: &str) -> Result<Option<String>> {
     let mut url = Url::parse(&format!("{}{CONVERSATIONS_INFO}", self.api_base))?;
     url.query_pairs_mut().append_pair(CHANNEL, channel_id);
     let response = self.request_url(Method::GET, url.as_str(), &self.bot_token).send().await?;
@@ -486,12 +512,12 @@ impl SlackClient {
       );
       return Ok(None);
     }
-    let name = payload
-      .get(CHANNEL)
-      .and_then(Value::as_object)
-      .and_then(|channel| channel.get("name"))
-      .context(format!("{CONVERSATIONS_INFO} response has no channel.name"))?;
-    Ok((!name.is_null()).then(|| text_repr::value_str(name)))
+    match conversation(&payload)
+      .with_context(|| format!("{CONVERSATIONS_INFO} response has no channel.name"))?
+    {
+      Conversation::Dm(user) => Ok(self.resolve_user_name(user).await?.as_deref().map(dm_with)),
+      Conversation::Channel(name) => Ok(Some(format!("#{name}"))),
+    }
   }
 
   /// Uploads one picture through Slack's external upload flow and returns the file id that `complete_upload` shares. The

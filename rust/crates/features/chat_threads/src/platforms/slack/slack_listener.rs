@@ -100,10 +100,7 @@ async fn accept_app_mention(
   {
     return Ok(None);
   }
-  let label = format!(
-    "Slack #{}",
-    client.get_channel_name(channel_id).await.as_deref().unwrap_or(channel_id)
-  );
+  let label = format!("Slack {}", client.conversation_label(channel_id).await);
   let origin = json!({"team_id": team_id, "channel_id": channel_id, (STORED_THREAD_TS): thread_ts});
   let block = json!({
     "channel_id": channel_id,

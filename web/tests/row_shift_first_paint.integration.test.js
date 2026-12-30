@@ -30,7 +30,9 @@
 // The late-marker case holds each file-link probe's answer until the first row has painted. Each marker then arrives
 // after that frame and before the resize, and the open list must not move by more than HALF_PX in the frames between.
 //
-// Each open loads the page into one browser, so the second open runs with the first open's caches.
+// Each open loads the page into one browser, so the second open runs with the first open's caches. The server answers
+// the page's requests over the DevTools pipe (lib/serve_over_cdp.js), so a change of the host's network interfaces
+// cannot abort a script load.
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. The test fails when it is unset or names no file.
 // ---------------------------------------------------------------------------
 const assert = require('node:assert/strict');
@@ -42,6 +44,7 @@ const {after, before, test} = require('node:test');
 
 const {answerChatRequest, createChatStore, STATIC_ASSET_VERSION} = require('./chat_page.fixture');
 const {launchChrome, stopChrome} = require('./lib/browser_driver');
+const {serveOverCdp} = require('./lib/serve_over_cdp');
 const {makePlan, makeVersion} = require('./plan_factories_stub');
 const {until} = require('./session_page_fixture');
 
@@ -338,7 +341,7 @@ function stallPlansPanel() {
 // arrivalWithResize: the sampler holds REPLAY_LEAD_FRAMES samples after the first row's. The viewport then shrinks and
 // the held module releases in that gap, so the resize is the sample REPLAY_LEAD_FRAMES after the first row (the failing
 // open's order). growRow: the resize also grows the last row that lies whole inside the list.
-async function openPage(chrome, base, chatSessionId, {holdModule = false, resize = true, act = null,
+async function openPage(chrome, {base, handler}, chatSessionId, {holdModule = false, resize = true, act = null,
   sampleMs = SAMPLE_MS, stallPanel = false, gate = null, markers = LINK_FILES.size,
   arrivalWithResize = false, growRow = false, size = SIZE} = {}) {
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
@@ -348,6 +351,7 @@ async function openPage(chrome, base, chatSessionId, {holdModule = false, resize
     const page = new Page(chrome.cdp, sessionId, targetId);
     await page.send('Page.enable');
     await page.send('Runtime.enable');
+    await serveOverCdp(chrome, page, base, handler);
     await page.send('Emulation.setDeviceMetricsOverride',
       {width: size.width, height: size.height, deviceScaleFactor: 1, mobile: size.touch});
     await page.send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 5});
@@ -554,9 +558,10 @@ function viewportMoveFailure(open, samples, first, steps) {
 // probes of a late-marker open (see answerProbe).
 async function listen(store) {
   const gate = {holding: false, held: []};
-  const server = http.createServer((req, res) => answer(store, gate, req, res));
+  const handler = (req, res) => answer(store, gate, req, res);
+  const server = http.createServer(handler);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  return {server, base: `http://127.0.0.1:${server.address().port}`, gate};
+  return {server, handler, base: `http://127.0.0.1:${server.address().port}`, gate};
 }
 
 let everything = null;
@@ -594,7 +599,7 @@ test('no row in view moves after the first row paints or on a resize (954x730 to
   const failures = [];
   try {
     for (let open = 1; open <= OPENS; open += 1) {
-      const samples = await openPage(chrome, everything.base, SESSION_ID);
+      const samples = await openPage(chrome, everything, SESSION_ID);
       const {first, steps} = viewportSteps(samples);
       // A failed open is recorded, not thrown, so the failures of every open print with the test's failure.
       if (first < 0) {
@@ -637,7 +642,7 @@ test('a file-link marker that arrives after the first row paints does not move t
     const failures = [];
     try {
       for (let open = 1; open <= FORCED_OPENS; open += 1) {
-        const samples = await openPage(chrome, everything.base, SESSION_ID, {gate: everything.gate});
+        const samples = await openPage(chrome, everything, SESSION_ID, {gate: everything.gate});
         const {first, steps} = viewportSteps(samples);
         if (first < 0) {
           failures.push(`open ${open}: no row was rendered in ${samples.length} frames`);
@@ -658,7 +663,7 @@ for (const size of [{width: 411, height: 830, touch: true}, {width: 954, height:
     const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-shift-'));
     const chrome = await launchChrome(profileDir, '1280,900');
     try {
-      const samples = await openPage(chrome, wrapping.base, WRAP_SESSION_ID,
+      const samples = await openPage(chrome, wrapping, WRAP_SESSION_ID,
         {gate: wrapping.gate, markers: WRAP_LINKS, resize: false, size});
       const {first, steps} = viewportSteps(samples);
       assert.ok(first >= 0, 'a row rendered');
@@ -678,7 +683,7 @@ test('no row moves when the artifact-cards module arrives after the first-row fr
   const failures = [];
   try {
     for (let open = 1; open <= FORCED_OPENS; open += 1) {
-      const samples = await openPage(chrome, everything.base, SESSION_ID, {holdModule: true, resize: false});
+      const samples = await openPage(chrome, everything, SESSION_ID, {holdModule: true, resize: false});
       const {first, steps} = viewportSteps(samples);
       if (first < 0) {
         failures.push(`open ${open}: no row was rendered in ${samples.length} frames`);
@@ -718,7 +723,7 @@ test('a card arrival that lands with the viewport resize moves no row in view (9
   const failures = [];
   try {
     for (let open = 1; open <= FORCED_OPENS; open += 1) {
-      const samples = await openPage(chrome, everything.base, SESSION_ID, {holdModule: true, arrivalWithResize: true});
+      const samples = await openPage(chrome, everything, SESSION_ID, {holdModule: true, arrivalWithResize: true});
       const first = samples.findIndex((s) => s.rows.length > 0);
       if (first < 0) {
         failures.push(`open ${open}: no row was rendered in ${samples.length} frames`);
@@ -757,7 +762,7 @@ test('a resize that grows a row inside the viewport is reported by the resize ju
   const failures = [];
   try {
     for (let open = 1; open <= FORCED_OPENS; open += 1) {
-      const samples = await openPage(chrome, everything.base, SESSION_ID, {growRow: true});
+      const samples = await openPage(chrome, everything, SESSION_ID, {growRow: true});
       if (resizeFrame(samples) < 0) {
         failures.push(`open ${open}: the viewport did not resize in ${samples.length} frames`);
         continue;
@@ -881,7 +886,7 @@ test('a new message moves no visible row, and each link in view keeps its link (
     const shifts = new Map();
     let heldIds = [];
     let appendFrame = -1;
-    const samples = await openPage(chrome, everything.base, SESSION_ID, {holdModule: true, resize: false,
+    const samples = await openPage(chrome, everything, SESSION_ID, {holdModule: true, resize: false,
       sampleMs: LATE_SAMPLE_MS,
       act: async (page) => {
         await until(() => page.evaluate(CARD_RENDERED), 'an off-screen card to render', SAMPLE_MS);
@@ -914,7 +919,7 @@ test('a row scrolled out of view and back shows its card, and no visible row mov
   try {
     const shifts = new Map();
     let target = null;
-    const samples = await openPage(chrome, everything.base, SESSION_ID, {holdModule: true, resize: false,
+    const samples = await openPage(chrome, everything, SESSION_ID, {holdModule: true, resize: false,
       sampleMs: LATE_SAMPLE_MS,
       act: async (page) => {
         await until(() => page.evaluate(CARD_RENDERED), 'an off-screen card to render', SAMPLE_MS);
@@ -949,7 +954,7 @@ test('a visible artifact link opens its plan, in the link state and in the card 
     const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'row-shift-'));
     const chrome = await launchChrome(profileDir, '1280,900');
     try {
-      await openPage(chrome, everything.base, SESSION_ID, {holdModule: true, resize: false,
+      await openPage(chrome, everything, SESSION_ID, {holdModule: true, resize: false,
       sampleMs: LATE_SAMPLE_MS,
         act: async (page) => {
           await until(() => page.evaluate(CARD_RENDERED), 'an off-screen card to render', SAMPLE_MS);
@@ -1003,7 +1008,7 @@ test('with loadPlansPanel never returning, a link visible at first paint stays a
     try {
       for (let open = 1; open <= FORCED_OPENS; open += 1) {
         const shifts = new Map();
-        const samples = await openPage(chrome, everything.base, SESSION_ID, {holdModule: true, resize: false,
+        const samples = await openPage(chrome, everything, SESSION_ID, {holdModule: true, resize: false,
           sampleMs: LATE_SAMPLE_MS, stallPanel: true,
           act: async (page) => {
             // An off-screen link shows its card once the arrival sweep has run. The reader then scrolls up, so the
@@ -1077,7 +1082,7 @@ test('a session that opens in For you ends its first-row frame at the list botto
   const failures = [];
   try {
     for (let open = 1; open <= OPENS; open += 1) {
-      const samples = await openPage(chrome, forYou.base, FOR_YOU_SESSION_ID);
+      const samples = await openPage(chrome, forYou, FOR_YOU_SESSION_ID);
       const rendered = samples.some((s) => s.rows.length > 0);
       assert.ok(rendered, `open ${open}: no row was rendered in ${samples.length} frames`);
       checkFirstRowGap(t, open, samples, FOR_YOU_SLACK_PX, failures);

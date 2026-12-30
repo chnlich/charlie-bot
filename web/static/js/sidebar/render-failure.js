@@ -11,8 +11,10 @@
     return Array.from(err.stack).slice(0, RENDER_STACK_MAX_CHARS).join('');
   }
 
-  // Replaces the chat area's content with the failure line, whose button runs retry. The streaming holder survives
-  // the wipe, as the switch placeholder's does.
+  // Replaces the chat area's content with the failure line, whose button runs retry. A page whose marked script did
+  // not load cannot paint by retrying: the script tag runs once and the scripts that register with marked have run
+  // without it, so the button reloads the page. The streaming holder survives the wipe, as the switch placeholder's
+  // does.
   function showRenderFailure(retry) {
     const container = document.getElementById('messages');
     if (!container) return;
@@ -29,7 +31,7 @@
     button.type = 'button';
     button.className = 'bg-slate-800 border border-slate-600 rounded text-slate-200 text-xs px-2 py-1 cursor-pointer';
     button.textContent = 'Try again';
-    button.addEventListener('click', retry);
+    button.addEventListener('click', () => (typeof marked === 'undefined' ? location.reload() : retry()));
     row.appendChild(label);
     row.appendChild(button);
     container.appendChild(row);

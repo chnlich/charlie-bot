@@ -424,6 +424,20 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray[data-cbc-mode="hidden"]{display:none!important}' +
         // No open question: neither the "No pick on 0 of N" line nor Rest as recommended shows, at every width.
         '.' + GLOBAL_PREFIX + '-tray[data-cbc-open="0"] .' + GLOBAL_PREFIX + '-tray-picks{display:none!important}' +
+        // A phone (the app's 768px phone width): the bottom strip gives the page more of the screen. The six shortcut
+        // buttons fit one row, and the open-question count wraps beside Rest as recommended.
+        '@media (max-width:768px){' +
+          '.' + GLOBAL_PREFIX + '-dock-bottom{padding:4px}' +
+          '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-stack{gap:4px}' +
+          '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-shortcuts{gap:3px}' +
+          '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-shortcut{padding:6px 4px}' +
+          '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray{padding:5px 8px}' +
+          '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray-picks{flex-wrap:nowrap;font-size:11px}' +
+          '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray-picks-label{white-space:normal;min-width:0;' +
+            'line-height:14px}' +
+          '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray-picks .' + GLOBAL_PREFIX +
+            '-tray-action{font-size:11px;padding:5px 8px}' +
+        '}' +
         '.' + GLOBAL_PREFIX + '-icon{display:inline-flex;vertical-align:middle;margin-right:5px}' +
         '.' + GLOBAL_PREFIX + '-icon:empty{display:none}' +
         '.' + GLOBAL_PREFIX + '-picks{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 4px}' +

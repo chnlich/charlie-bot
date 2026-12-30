@@ -521,6 +521,30 @@ for (const size of WINDOW_SIZES) {
   });
 }
 
+// On a phone the bottom strip with an open question takes at most a tenth of the screen until the user opens the
+// list, and the page's end scrolls clear of it.
+test('at 411x830 the folded strip covers at most 10% of the height, before and after a pick', async () => {
+  const size = WINDOW_SIZES.find((candidate) => candidate.width === 411);
+  await withPlanPage(size, async (page) => {
+    const assertSmall = async (what) => {
+      await sleep(FRAME_WAIT_MS);
+      const {cover, clear} = await page.evaluate(`(() => {
+        const top = document.querySelector('.__cbc-dock').getBoundingClientRect().top;
+        document.body.scrollTop = document.body.scrollHeight;
+        return {cover: innerHeight - top, clear: document.body.getBoundingClientRect().bottom <= top + 0.5};
+      })()`);
+      assert.ok(cover <= size.height / 10, `${what}: the strip covers ${cover} px of ${size.height}`);
+      assert.equal(clear, true, `${what}: the page's box ends above the strip`);
+      await assertControlsReceivePointer(page, what, {roots: COMMENT_UI});
+    };
+    await assertSmall('an unanswered page');
+    await page.evaluate('document.querySelector(".fork .__cbc-pick").scrollIntoView({block: "start"})');
+    await pointerClick(page, '.fork .__cbc-pick', {touch: true});
+    await waitForPendingCount(page, 1);
+    await assertSmall('one pick pending and a question open');
+  });
+});
+
 // The comment layer's rail: a right-hand column from 1360 px up, and on a hovering device a 40 px trigger strip —
 // beside the body in the side layout, inside it as right padding in the bottom strip.
 const RAIL_WIDTH = 320;

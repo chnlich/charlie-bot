@@ -3,11 +3,13 @@ mod dispatch_support;
 mod process_guard;
 
 use std::fs;
+use std::io::ErrorKind;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
@@ -19,13 +21,15 @@ use charliebot_core::run_token::{self, RunTokenClaims};
 use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::sequence::SequenceCompletion;
-use charliebot_store::control_events::{self, ACTOR_AGENT, ACTOR_SYSTEM, ACTOR_USER};
-use charliebot_store::metadata::{TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime};
+use charliebot_store::control_events::{self, ACTOR_AGENT, ACTOR_SYSTEM, ACTOR_USER, CloseFact};
+use charliebot_store::metadata::{
+  SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType, UtcDateTime,
+};
 use charliebot_store::run_records::{
-  RunKind, RunOutcome, RunOutcomeKind, RunRecord, terminal_outcome,
+  RunKind, RunOutcome, RunOutcomeKind, RunRecord, SequenceRef, terminal_outcome,
 };
 use charliebot_store::trigger_files::{self, PendingTrigger, TriggerStatus};
-use charliebot_store::{CreateTask, StoreError, StoreResult, TaskCaller, layout};
+use charliebot_store::{ChatEvent, CreateTask, Store, StoreError, StoreResult, TaskCaller, layout};
 use charliebot_tasks::completion::ArchiveAuthority;
 use charliebot_tasks::completion::{
   CompletionEvidence, LandingEvidence, PendingTriggerCancel, SequenceCloseOutcome, TaskCompletion,
@@ -40,7 +44,9 @@ use charliebot_tasks::test_support::{
 };
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value, json};
+use tokio::sync::Mutex;
 use tower::ServiceExt;
+use uuid::Uuid;
 
 use dispatch_support::{Harness, ScriptedExecutor, new_run, register_run};
 use process_guard::ProcessGroupGuard;
@@ -49,12 +55,12 @@ const ACCESS_KEY: &str = "synthetic-access-key";
 
 /// Serializes the tests in one test process that install a test cgroup base or read the real one: the base is one
 /// process-wide slot. The lock does not reach the other test processes that nextest runs beside this one.
-static CGROUP_BASE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static CGROUP_BASE_TEST_LOCK: Mutex<()> = Mutex::const_new(());
 
 /// Removes the empty session cgroup of a test that reads the real cgroup base, when the test ends, including when an
 /// assertion fails first. A cgroup that still lists a process is kept.
 struct RemoveSessionCgroup {
-  base: std::path::PathBuf,
+  base: PathBuf,
   session_id: String,
 }
 
@@ -70,7 +76,7 @@ impl DispatchExecutor for WakeCountingExecutor {
   fn launch<'a>(
     &'a self,
     _session_id: &'a str,
-    _pending_inputs: &'a [charliebot_store::ChatEvent],
+    _pending_inputs: &'a [ChatEvent],
     _launch_run_id: Option<&'a str>,
   ) -> BoxFuture<'a, StoreResult<Option<String>>> {
     Box::pin(async move {
@@ -114,7 +120,7 @@ impl CompletionHarness {
     profile: TaskProfile,
     name: &str,
     task: TaskSpec,
-  ) -> charliebot_store::metadata::SessionMetadata {
+  ) -> SessionMetadata {
     self
       .base
       .store
@@ -207,7 +213,7 @@ fn live_run(session_id: &str, run_id: &str, kind: RunKind) -> RunRecord {
 
 fn iteration_run(session_id: &str, run_id: &str) -> RunRecord {
   let mut run = live_run(session_id, run_id, RunKind::Iteration);
-  run.sequence_ref = Some(charliebot_store::run_records::SequenceRef {
+  run.sequence_ref = Some(SequenceRef {
     kind: "improve".to_string(),
     owner_ref: "improve:synthetic".to_string(),
     position: 0,
@@ -238,7 +244,7 @@ fn create_request(
   }
 }
 
-fn git(repo: &Path, args: &[&str]) -> std::process::Output {
+fn git(repo: &Path, args: &[&str]) -> Output {
   Command::new("git").arg("-C").arg(repo).args(args).output().expect("git is installed")
 }
 
@@ -791,13 +797,13 @@ impl DispatchExecutor for FlakyExecutor {
   fn launch<'a>(
     &'a self,
     _session_id: &'a str,
-    _pending_inputs: &'a [charliebot_store::ChatEvent],
+    _pending_inputs: &'a [ChatEvent],
     _launch_run_id: Option<&'a str>,
   ) -> BoxFuture<'a, StoreResult<Option<String>>> {
     let call = self.calls.fetch_add(1, Ordering::SeqCst);
     Box::pin(async move {
       if call < self.failures {
-        return Err(charliebot_store::StoreError::new("synthetic launch failure"));
+        return Err(StoreError::new("synthetic launch failure"));
       }
       Ok(None)
     })
@@ -821,12 +827,12 @@ async fn a_failed_parent_wake_is_tried_again_until_it_succeeds_or_the_server_sto
       .unwrap();
 
     // Ten retry periods after the first try.
-    tokio::time::sleep(std::time::Duration::from_secs(10 * 60 + 30)).await;
+    tokio::time::sleep(Duration::from_secs(10 * 60 + 30)).await;
     assert_eq!(executor.calls.load(Ordering::SeqCst), expected_calls);
     assert_eq!(h.dispatcher.pending_inputs(&mid.id).unwrap().len(), 1);
 
     h.features.services.startup_stop.cancel();
-    tokio::time::sleep(std::time::Duration::from_secs(10 * 60)).await;
+    tokio::time::sleep(Duration::from_secs(10 * 60)).await;
     assert_eq!(executor.calls.load(Ordering::SeqCst), expected_calls);
     tokio::time::resume();
   }
@@ -1424,7 +1430,7 @@ async fn worker_cancel_stops_queued_runs_and_keeps_manager_and_sequence_blockers
   let sequence =
     h.base.create_task("sequence", Some(&manager.id), TaskProfile::Worker, "Sequence").await;
   let mut sequence_run = new_run(&sequence.id, "sequence-run");
-  sequence_run.sequence_ref = Some(charliebot_store::run_records::SequenceRef {
+  sequence_run.sequence_ref = Some(SequenceRef {
     kind: "improve".to_string(),
     owner_ref: "improve:synthetic".to_string(),
     position: 0,
@@ -2495,7 +2501,7 @@ async fn recovered_close_report_is_deferred_only_for_the_recipients_own_close() 
   for (name, outcome, actor, archived_by, deferred) in cases {
     let child = h.base.create_task(name, Some(&root.id), TaskProfile::Worker, name).await;
     // The stored close without its report, as a crash between the two appends leaves it.
-    let close = control_events::close_event(control_events::CloseFact {
+    let close = control_events::close_event(CloseFact {
       session_id: &child.id,
       request_id: name,
       outcome,
@@ -2716,7 +2722,7 @@ async fn user_message_restores_archived_chain_and_becomes_its_only_pending_input
       events.iter().filter(|event| event["type"] == event_types::TASK_REOPENED).collect::<Vec<_>>();
     assert_eq!(reopens.len(), 1);
     assert_eq!(reopens[0]["reason"], "user message");
-    let frame = tokio::time::timeout(std::time::Duration::from_secs(1), subscription.recv())
+    let frame = tokio::time::timeout(Duration::from_secs(1), subscription.recv())
       .await
       .expect("reopen announcement arrives")
       .expect("session stream stays open");
@@ -3141,11 +3147,7 @@ async fn agent_cancel_route_stops_a_live_worker_and_returns_its_outcome() {
 /// The copy plays the role `name` from the `probe.json` beside it and sleeps until the test stops it; a renamed copy
 /// of the system sleep cannot serve, because where sleep is a multicall binary the copy exits at once. The fake
 /// session cgroup lists its pid, and the close's browser sweep reads that list.
-fn sleep_stub(
-  directory: &Path,
-  name: &str,
-  home: &Path,
-) -> (std::process::Child, std::path::PathBuf) {
+fn sleep_stub(directory: &Path, name: &str, home: &Path) -> (Child, PathBuf) {
   let binary = directory.join(name);
   charliebot_shell_harness::copy_file(
     &charliebot_shell_harness::built_binary("fake_program"),
@@ -3173,19 +3175,19 @@ fn write_sleep_probe(directory: &Path, name: &str) {
 /// after the spawn can show the parent's environment, which under an agent run names the real home, so a stop that
 /// reads it counts the stub as another home's process. The stub's own environment shows the home once exec
 /// completes. The deadline fails the test with the pid it waited for.
-fn wait_for_stub_home(child: &std::process::Child, home: &Path) {
+fn wait_for_stub_home(child: &Child, home: &Path) {
   let pid = child.id();
-  let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+  let deadline = Instant::now() + Duration::from_secs(5);
   loop {
     if exec_environment_names_home(pid, home) {
       return;
     }
     assert!(
-      std::time::Instant::now() < deadline,
+      Instant::now() < deadline,
       "pid {pid} never showed {CHARLIEBOT_HOME_ENV}={} in its exec environment",
       home.display()
     );
-    std::thread::sleep(std::time::Duration::from_millis(5));
+    std::thread::sleep(Duration::from_millis(5));
   }
 }
 
@@ -3220,9 +3222,9 @@ async fn closing_a_task_starts_the_session_browser_sweep() {
     let _base_guard = charliebot_core::cgroup::use_test_cgroup_base_dir(base);
     h.completion.cancel_task(&manager.id, "cancel-manager", "stop", &caller).await.unwrap();
     // The close does not wait for the spawned sweep: poll until its SIGKILL lands.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while browser.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
-      tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while browser.try_wait().unwrap().is_none() && Instant::now() < deadline {
+      tokio::time::sleep(Duration::from_millis(10)).await;
     }
   }
   assert!(browser.try_wait().unwrap().is_some(), "the close ended the session's chrome stub");
@@ -3241,7 +3243,7 @@ async fn worker_cancel_ends_a_detached_process_in_its_real_session_cgroup() {
   // The real cgroup base is shared by every test process on the host, and a task id is a hash of its request id. Other
   // tests cancel a "worker" under a "manager" against that base, so a fixed request id would put this test's process in
   // a cgroup their cancels empty. A fresh request id gives this test a cgroup no other test names.
-  let worker_request = format!("worker-{}", uuid::Uuid::new_v4());
+  let worker_request = format!("worker-{}", Uuid::new_v4());
   let worker =
     h.base.create_task(&worker_request, Some(&manager.id), TaskProfile::Worker, "Worker").await;
   // The host's real session cgroup under the agents slice: the detached sleep is in its own process group, so no run
@@ -3266,7 +3268,7 @@ async fn worker_cancel_ends_a_detached_process_in_its_real_session_cgroup() {
   // A server that boots meanwhile, another test's included, removes every empty session cgroup under the real slice. The
   // kernel removes only an empty one, so a directory that is gone lists no process.
   let listed = match fs::read_to_string(cgroup.join("cgroup.procs")) {
-    Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+    Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
     listed => listed.unwrap(),
   };
   let exited = detached.try_wait().unwrap();
@@ -3331,7 +3333,7 @@ async fn worker_cancel_reports_a_cgroup_it_cannot_empty_and_a_retry_finishes_the
 /// Starts each launched run as the production launch does: it registers the run record and leaves the run live. A
 /// wake therefore leaves a run that is newer than the run it woke.
 struct RunStartingExecutor {
-  store: Arc<charliebot_store::Store>,
+  store: Arc<Store>,
   next_run: AtomicUsize,
 }
 
@@ -3339,7 +3341,7 @@ impl DispatchExecutor for RunStartingExecutor {
   fn launch<'a>(
     &'a self,
     session_id: &'a str,
-    _pending_inputs: &'a [charliebot_store::ChatEvent],
+    _pending_inputs: &'a [ChatEvent],
     launch_run_id: Option<&'a str>,
   ) -> BoxFuture<'a, StoreResult<Option<String>>> {
     Box::pin(async move {

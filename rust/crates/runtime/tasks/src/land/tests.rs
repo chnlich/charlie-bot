@@ -1,7 +1,8 @@
 use super::head_gate::tests::{check_list as head_check_list, workflow_list as head_workflow_list};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fs;
+use std::future::Ready;
 
 use super::ci_gate::{
   Expectation, NO_CHECK_RUN, ObservedRun, PagedRead, RunsRead, WorkflowJobs, ci_passed_at,
@@ -16,11 +17,12 @@ use super::main_verdict::{Failed, Finding, Reds, Verdict, classify, report_ignor
 use super::notice::{SHOWN, announce};
 use super::review_gate_tests::git_in;
 use super::shared;
-use super::shared::{PR_TEXT_GENRE, parse_commit_messages};
+use super::shared::{CommitText, PR_TEXT_GENRE, PrMerge, parse_commit_messages};
 use super::watch_clock::{RateLimited, WatchClock};
 use super::*;
 use crate::github_api::{EtagCache, GhOutput};
 use serde_json::{Value, json};
+use tempfile::TempDir;
 
 fn workflow(path: &str, body: &str) -> (String, String) {
   (path.to_string(), body.to_string())
@@ -231,7 +233,7 @@ fn node_job_gh(
   sha: &str,
   report: &'static str,
   annotations: Value,
-) -> impl Fn(Vec<String>) -> std::future::Ready<anyhow::Result<GhOutput>> {
+) -> impl Fn(Vec<String>) -> Ready<anyhow::Result<GhOutput>> {
   let job = json!({
     "id": 152488760325u64,
     "name": "node-integration",
@@ -298,7 +300,7 @@ fn node_junit_artifact() -> Value {
 }
 
 /// A repository whose commit holds `NODE_WORKFLOW`, and the commit's sha.
-fn node_workflow_repo() -> (tempfile::TempDir, String) {
+fn node_workflow_repo() -> (TempDir, String) {
   let root = tempfile::tempdir().unwrap();
   git_in(root.path(), &["init", "--quiet"]);
   fs::create_dir_all(root.path().join(".github/workflows")).unwrap();
@@ -1201,10 +1203,10 @@ fn a_record_with_a_retired_field_still_reads() {
   let mut record = record(STATE_LANDED, &"a".repeat(40), "2026-11-10T01:00:00Z", 0);
   record.pushed_at = Some("2026-11-10T02:00:00Z".to_string());
   let mut text = serde_json::to_value(&record).expect("the record serializes");
-  text.as_object_mut().expect("the record is an object").insert(
-    "ci_passed_at".to_string(),
-    serde_json::Value::String("2026-11-10T03:01:00Z".to_string()),
-  );
+  text
+    .as_object_mut()
+    .expect("the record is an object")
+    .insert("ci_passed_at".to_string(), Value::String("2026-11-10T03:01:00Z".to_string()));
   std::fs::write(
     session.path().join(LANDING_FILE_NAME),
     serde_json::to_string_pretty(&text).unwrap(),
@@ -1314,7 +1316,7 @@ fn a_backend_literal_in_a_changed_file_refuses_the_landing_and_a_clean_file_pass
 /// A `gh api` runner that answers each endpoint with the body whose needle the endpoint contains.
 pub(super) fn scripted_gh(
   answers: Vec<(&'static str, Value)>,
-) -> impl Fn(Vec<String>) -> std::future::Ready<anyhow::Result<GhOutput>> {
+) -> impl Fn(Vec<String>) -> Ready<anyhow::Result<GhOutput>> {
   move |args: Vec<String>| {
     let endpoint =
       args.iter().find(|arg| answers.iter().any(|(needle, _)| arg.contains(needle))).cloned();
@@ -1595,8 +1597,8 @@ async fn repeat_polls_of_an_unchanged_check_list_are_not_counted_reads() {
   let workflow_runs = json!({ "workflow_runs": [ { "id": 100, "check_suite_id": 11, "event": "push",
     "conclusion": "success", "jobs_url": "https://api.github.com/repos/acme/widgets/actions/runs/100/jobs" } ] });
   let answers = [("check-runs", checks.to_string()), ("actions/runs", workflow_runs.to_string())];
-  let counted = std::cell::Cell::new(0);
-  let conditional = std::cell::Cell::new(0);
+  let counted = Cell::new(0);
+  let conditional = Cell::new(0);
   let run = |args: Vec<String>| {
     let (needle, body) = answers
       .iter()
@@ -1639,9 +1641,9 @@ async fn repeat_polls_of_an_unchanged_check_list_are_not_counted_reads() {
 struct OneHeadCheck {
   done_at: tokio::time::Instant,
   cache: EtagCache,
-  reads: std::cell::RefCell<Vec<tokio::time::Instant>>,
-  answered: std::cell::Cell<usize>,
-  conditional: std::cell::Cell<usize>,
+  reads: RefCell<Vec<tokio::time::Instant>>,
+  answered: Cell<usize>,
+  conditional: Cell<usize>,
 }
 
 impl LandRemote for OneHeadCheck {
@@ -1703,8 +1705,8 @@ impl LandRemote for OneHeadCheck {
     _ctx: &TaskLanding,
     _pr_url: &str,
     _sha: &str,
-    _text: &crate::land::shared::CommitText,
-  ) -> anyhow::Result<crate::land::shared::PrMerge> {
+    _text: &CommitText,
+  ) -> anyhow::Result<PrMerge> {
     anyhow::bail!("this remote merges no pull request")
   }
 
@@ -1716,11 +1718,7 @@ impl LandRemote for OneHeadCheck {
     unreachable!("the wait reads only the check runs")
   }
 
-  async fn pr_text(
-    &self,
-    _ctx: &TaskLanding,
-    _pr_url: &str,
-  ) -> anyhow::Result<super::shared::ResolvedPrText> {
+  async fn pr_text(&self, _ctx: &TaskLanding, _pr_url: &str) -> anyhow::Result<ResolvedPrText> {
     unreachable!("the wait reads only the check runs")
   }
 }
@@ -1752,9 +1750,9 @@ async fn a_head_wait_reads_its_checks_every_30_seconds_through_its_etag_cache() 
   let remote = OneHeadCheck {
     done_at: tokio::time::Instant::now() + Duration::from_secs(5 * 60),
     cache: EtagCache::default(),
-    reads: std::cell::RefCell::new(Vec::new()),
-    answered: std::cell::Cell::new(0),
-    conditional: std::cell::Cell::new(0),
+    reads: RefCell::new(Vec::new()),
+    answered: Cell::new(0),
+    conditional: Cell::new(0),
   };
   let ctx = TaskLanding::for_pull_request(Path::new("."), "acme/widgets", "main");
   let expectation = Expectation::of(
@@ -1768,11 +1766,8 @@ async fn a_head_wait_reads_its_checks_every_30_seconds_through_its_etag_cache() 
   )
   .expect("the expectation");
   let since = super::shared::now_rfc3339();
-  let watch = super::main_verdict::Watch {
-    since: &since,
-    cadence: crate::land_queue::Cadence::PRODUCTION,
-    limit_secs: super::ci_gate::TIMEOUT_SECS,
-  };
+  let watch =
+    Watch { since: &since, cadence: Cadence::PRODUCTION, limit_secs: super::ci_gate::TIMEOUT_SECS };
   let mut clock =
     WatchClock::start(watch.since, watch.cadence.poll, watch.limit_secs).expect("the clock");
   let outcome = super::head_gate::await_head_runs(
@@ -1804,7 +1799,7 @@ async fn a_head_wait_reads_its_checks_every_30_seconds_through_its_etag_cache() 
 /// run, each read is one `gh` process.
 #[tokio::test]
 async fn a_commit_without_check_runs_reads_its_workflow_runs_too() {
-  let starts = std::cell::Cell::new(0);
+  let starts = Cell::new(0);
   let run = |args: Vec<String>| {
     starts.set(starts.get() + 1);
     let check_runs = args.iter().any(|arg| arg.contains("check-runs"));
@@ -2173,7 +2168,7 @@ async fn a_rate_limit_on_marking_a_pr_ready_lets_the_landing_go_on_and_other_fai
 
 #[tokio::test(start_paused = true)]
 async fn a_rate_limit_on_the_draft_read_before_the_write_neither_waits_nor_marks() {
-  let calls = std::cell::Cell::new(0);
+  let calls = Cell::new(0);
   let run = |_args: Vec<String>| {
     calls.set(calls.get() + 1);
     let stdout = "HTTP/2.0 403 Forbidden\r\nx-ratelimit-remaining: 0\r\nx-ratelimit-reset: 4000000000\r\n\r\n{}";
@@ -2183,5 +2178,5 @@ async fn a_rate_limit_on_the_draft_read_before_the_write_neither_waits_nor_marks
   let started = tokio::time::Instant::now();
   shared::ready_if_draft(&run, "acme/widgets", 7).await.expect("the landing goes on");
   assert_eq!(calls.get(), 1, "only the draft read ran");
-  assert_eq!(started.elapsed(), std::time::Duration::ZERO);
+  assert_eq!(started.elapsed(), Duration::ZERO);
 }

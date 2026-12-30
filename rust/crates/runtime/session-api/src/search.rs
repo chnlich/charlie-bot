@@ -1122,19 +1122,22 @@ mod tests {
   };
   use charliebot_store::test_doubles::InertHooks;
   use std::collections::HashSet;
-  use std::fs;
+  use std::fs::{self, File};
   use std::io::{Seek, SeekFrom, Write};
   use std::num::NonZeroUsize;
+  use std::path::{Path, PathBuf};
   use std::sync::{Arc, Mutex};
+  use std::time::Duration;
 
+  use charliebot_core::config::ConfigSchema;
   use charliebot_store::hooks::EmptyRuntimeEventHooks;
   use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile, UtcDateTime};
   use charliebot_store::{Store, StoreHooks, StoreResult};
   use lru::LruCache;
 
   use super::{
-    SEARCH_CONTENT_INDEX_MEMO_LIMIT, SEARCH_FILE_MEMO_LIMIT, SEARCH_MATCH_MEMO_LIMIT,
-    SEARCH_RESULT_LIMIT, Scope, SearchAnswer, SearchMemos, SearchRun,
+    ContentVerdict, Coverage, SEARCH_CONTENT_INDEX_MEMO_LIMIT, SEARCH_FILE_MEMO_LIMIT,
+    SEARCH_MATCH_MEMO_LIMIT, SEARCH_RESULT_LIMIT, Scope, SearchAnswer, SearchMemos, SearchRun,
   };
 
   fn search_sessions(store: &Store, query: &str) -> StoreResult<SearchAnswer> {
@@ -1254,7 +1257,7 @@ mod tests {
       paths.push(super::watched_file(&sessions_dir, path));
     }
     let paths = Arc::new(paths);
-    let handle = Arc::new(fs::File::open(&sessions_dir).unwrap());
+    let handle = Arc::new(File::open(&sessions_dir).unwrap());
     let selection: Vec<usize> = (0..paths.len()).collect();
     let run = SearchRun::sidebar();
     let batch = super::file_signatures(&paths, &selection, Some(&handle), &run);
@@ -1317,10 +1320,8 @@ mod tests {
     }
   }
 
-  fn test_store(home: &std::path::Path) -> Store {
-    let config =
-      charliebot_core::config::load_config(home, &charliebot_core::config::ConfigSchema::default())
-        .unwrap();
+  fn test_store(home: &Path) -> Store {
+    let config = charliebot_core::config::load_config(home, &ConfigSchema::default()).unwrap();
     Store::new(
       config,
       Vec::new(),
@@ -1385,14 +1386,14 @@ mod tests {
     fs::create_dir_all(events.parent().unwrap()).unwrap();
     fs::write(events, "walrus\n").unwrap();
     let memos = Mutex::new(SearchMemos::default());
-    let run = SearchRun::new(2, Some(std::time::Duration::ZERO));
+    let run = SearchRun::new(2, Some(Duration::ZERO));
 
     let late =
       super::search_scoped(&store, "walrus", &memos, SEARCH_RESULT_LIMIT, Scope::Sidebar, &run)
         .unwrap();
 
     assert!(late.rows.is_empty() && late.source.is_none());
-    assert_eq!(late.partial, Some(super::Coverage { searched: 0, total: 2 }));
+    assert_eq!(late.partial, Some(Coverage { searched: 0, total: 2 }));
     assert_eq!(search_sessions_with_memos(&store, "walrus", &memos).unwrap().rows.len(), 1);
   }
 
@@ -1446,7 +1447,7 @@ mod tests {
     for index in 0..8 {
       content(&format!("old-{index}"), 400 + index);
     }
-    let memos = Mutex::new(super::SearchMemos::default());
+    let memos = Mutex::new(SearchMemos::default());
     // The first query indexes every chat file. The second reaches the first sweep window through that index.
     assert!(search_sessions_with_limit(&store, "zzzq", &memos, limit).unwrap().rows.is_empty());
 
@@ -1492,7 +1493,7 @@ mod tests {
       fs::create_dir_all(path.parent().unwrap()).unwrap();
       fs::write(&path, "needle in the events\n").unwrap();
     }
-    let memos = Mutex::new(super::SearchMemos::default());
+    let memos = Mutex::new(SearchMemos::default());
 
     let rows = search_sessions_with_limit(&store, "needle", &memos, limit).unwrap().rows;
     let ids: Vec<&str> = rows.iter().map(|meta| meta.id.as_str()).collect();
@@ -1524,7 +1525,7 @@ mod tests {
     let (all, _) = store.load_session_metas_snapshot_versioned(None).unwrap();
     let expected: Vec<&str> = all.iter().take(limit).map(|meta| meta.id.as_str()).collect();
 
-    let memos = Mutex::new(super::SearchMemos::default());
+    let memos = Mutex::new(SearchMemos::default());
     let rows = search_sessions_with_limit(&store, "needle", &memos, limit).unwrap().rows;
     let ids: Vec<&str> = rows.iter().map(|meta| meta.id.as_str()).collect();
     assert_eq!(
@@ -1641,7 +1642,7 @@ mod tests {
     let path = store.chat_events_path("content");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, "a needle for the repeat answer").unwrap();
-    let memos = Mutex::new(super::SearchMemos {
+    let memos = Mutex::new(SearchMemos {
       corpus_work: None,
       files: LruCache::new(
         NonZeroUsize::new(SEARCH_FILE_MEMO_LIMIT).expect("the file memo limit is nonzero"),
@@ -1654,7 +1655,7 @@ mod tests {
         NonZeroUsize::new(SEARCH_MATCH_MEMO_LIMIT).expect("the match memo limit is nonzero"),
       ),
       read_failures: HashSet::new(),
-      sweep_interval: std::time::Duration::from_secs(3600),
+      sweep_interval: Duration::from_secs(3600),
       scan_calls: 0,
       repeat_sweeps: 0,
       scanned_candidates: 0,
@@ -1693,7 +1694,7 @@ mod tests {
       super::repeat_answer_with_memos("  ", &corpus, 7, &memos).is_none(),
       "a blank query lists sessions and takes the blocking path"
     );
-    memos.lock().unwrap().sweep_interval = std::time::Duration::ZERO;
+    memos.lock().unwrap().sweep_interval = Duration::ZERO;
     assert!(
       super::repeat_answer_with_memos("needle", &corpus, 7, &memos).is_none(),
       "a lapsed file check takes the blocking path, which reads the watched signatures"
@@ -1714,7 +1715,7 @@ mod tests {
     let path = store.chat_events_path("content");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, "no match yet").unwrap();
-    let memos = Mutex::new(super::SearchMemos::default());
+    let memos = Mutex::new(SearchMemos::default());
 
     assert!(search_sessions_with_memos(&store, "needle", &memos).unwrap().rows.is_empty());
     assert!(search_sessions_with_memos(&store, "needle", &memos).unwrap().rows.is_empty());
@@ -1769,7 +1770,7 @@ mod tests {
       fs::create_dir_all(path.parent().unwrap()).unwrap();
       fs::write(&path, "no match here\n").unwrap();
     }
-    let memos = Mutex::new(super::SearchMemos {
+    let memos = Mutex::new(SearchMemos {
       corpus_work: None,
       files: LruCache::new(
         NonZeroUsize::new(SEARCH_FILE_MEMO_LIMIT).expect("the file memo limit is nonzero"),
@@ -1782,7 +1783,7 @@ mod tests {
         NonZeroUsize::new(SEARCH_MATCH_MEMO_LIMIT).expect("the match memo limit is nonzero"),
       ),
       read_failures: HashSet::new(),
-      sweep_interval: std::time::Duration::from_secs(1),
+      sweep_interval: Duration::from_secs(1),
       scan_calls: 0,
       repeat_sweeps: 0,
       scanned_candidates: 0,
@@ -1822,7 +1823,7 @@ mod tests {
       fs::create_dir_all(path.parent().unwrap()).unwrap();
       fs::write(&path, "no match here\n").unwrap();
     }
-    let memos = Mutex::new(super::SearchMemos {
+    let memos = Mutex::new(SearchMemos {
       corpus_work: None,
       files: LruCache::new(
         NonZeroUsize::new(SEARCH_FILE_MEMO_LIMIT).expect("the file memo limit is nonzero"),
@@ -1835,7 +1836,7 @@ mod tests {
         NonZeroUsize::new(SEARCH_MATCH_MEMO_LIMIT).expect("the match memo limit is nonzero"),
       ),
       read_failures: HashSet::new(),
-      sweep_interval: std::time::Duration::from_secs(1),
+      sweep_interval: Duration::from_secs(1),
       scan_calls: 0,
       repeat_sweeps: 0,
       scanned_candidates: 0,
@@ -1855,7 +1856,7 @@ mod tests {
       "the fresh query answers from the indexes alone"
     );
 
-    let memos = Mutex::new(super::SearchMemos::default());
+    let memos = Mutex::new(SearchMemos::default());
     assert!(search_sessions_with_memos(&store, "walrus", &memos).unwrap().rows.is_empty());
     assert!(search_sessions_with_memos(&store, "walruskin", &memos).unwrap().rows.is_empty());
     assert_eq!(
@@ -1881,7 +1882,7 @@ mod tests {
     let path = store.chat_events_path("content");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, "the quick brown fox\n").unwrap();
-    let memos = Mutex::new(super::SearchMemos::default());
+    let memos = Mutex::new(SearchMemos::default());
 
     assert!(search_sessions_with_memos(&store, "walrus", &memos).unwrap().rows.is_empty());
     assert_eq!(
@@ -1919,7 +1920,7 @@ mod tests {
     let path = store.chat_events_path("content");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, "no match here\n").unwrap();
-    let memos = Mutex::new(super::SearchMemos::default());
+    let memos = Mutex::new(SearchMemos::default());
 
     assert!(search_sessions_with_memos(&store, "walrus", &memos).unwrap().rows.is_empty());
     fs::write(&path, "no match here; walrus appears\n").unwrap();
@@ -1930,12 +1931,8 @@ mod tests {
   /// Two paths whose keys collide must not answer with each other's index: the entry names the file it was built for.
   #[test]
   fn a_content_index_key_collision_answers_as_a_missing_index() {
-    let mut memos = super::SearchMemos::default();
-    let file = |path: &str| WatchedFile {
-      path: std::path::PathBuf::from(path),
-      key: 7,
-      below_sessions: None,
-    };
+    let mut memos = SearchMemos::default();
+    let file = |path: &str| WatchedFile { path: PathBuf::from(path), key: 7, below_sessions: None };
     let first = file("/home/sessions/first/data/chat_events.jsonl");
     let second = file("/home/sessions/second/data/chat_events.jsonl");
     let signature = FileSignature { mtime_ns: 1, size: 2, inode: 3 };
@@ -1950,14 +1947,14 @@ mod tests {
     assert!(
       matches!(
         memos.content_verdict(&first, signature, &[0], &[0], &[0]),
-        super::ContentVerdict::Possible
+        ContentVerdict::Possible
       ),
       "the file the index was built for reads its own index"
     );
     assert!(
       matches!(
         memos.content_verdict(&second, signature, &[0], &[0], &[0]),
-        super::ContentVerdict::Missing
+        ContentVerdict::Missing
       ),
       "a colliding key answers as no index, so the file is read again"
     );
@@ -2064,7 +2061,7 @@ mod tests {
     let path = store.chat_events_path("content");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, "the quick brown fox\n").unwrap();
-    let memos = Mutex::new(super::SearchMemos::default());
+    let memos = Mutex::new(SearchMemos::default());
 
     assert!(search_sessions_with_memos(&store, "缓存", &memos).unwrap().rows.is_empty());
     assert_eq!(
@@ -2097,7 +2094,7 @@ mod tests {
     let path = store.chat_events_path("content");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, "İstanbul\n").unwrap();
-    let memos = Mutex::new(super::SearchMemos::default());
+    let memos = Mutex::new(SearchMemos::default());
 
     assert!(search_sessions_with_memos(&store, "缓存", &memos).unwrap().rows.is_empty());
     let rows = search_sessions_with_memos(&store, "i\u{307}stanbul", &memos).unwrap().rows;
@@ -2120,7 +2117,7 @@ mod tests {
     let path = store.chat_events_path("content");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, "the quick brown fox\n").unwrap();
-    let memos = Mutex::new(super::SearchMemos::default());
+    let memos = Mutex::new(SearchMemos::default());
 
     assert!(search_sessions_with_memos(&store, "walrus", &memos).unwrap().rows.is_empty());
     assert_eq!(
@@ -2148,7 +2145,7 @@ mod tests {
   fn a_full_result_watches_only_candidates_at_or_above_its_last_row() {
     let home = tempfile::tempdir().unwrap();
     let store = test_store(home.path());
-    let memos = Mutex::new(super::SearchMemos::default());
+    let memos = Mutex::new(SearchMemos::default());
     let write_content = |id: &str, content: &str| {
       let path = store.chat_events_path(id);
       fs::create_dir_all(path.parent().unwrap()).unwrap();

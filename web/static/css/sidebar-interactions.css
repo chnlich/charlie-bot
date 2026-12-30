@@ -7,20 +7,16 @@
    phone that row sits in the fixed drawer (z-index 100), so the field takes the
    row menu's z-index to paint above the drawer instead of behind it. */
 #rename-input { z-index: 150; }
-/* A pointer device's row actions carry an opaque full-row cover, which hides the text end under their
-   buttons. While the rename field is open the field replaces the row's name line, so that cover runs
-   over the row's second line — the time and the backend — and cuts it mid-glyph at the action's edge,
-   4 px past the field's end. The row's `renaming` class (sidebar/modals.js) gives the actions the name
-   line's band instead: from 4 px to 28 px of the row, its 8 px padding-top and 20 px name line less 4 px
-   at the top for a 24 px box. Every action stays visible, aligned with the field, and the second line
-   stays whole below them. The static starred star stays in flow and takes no part; the touch layout
-   paints its own buttons and keeps its 44 px boxes. */
+/* On a row the field starts its left padding before the name's text, and the row's marks end 6 px before that
+   text. A 4 px padding and a focus ring with no offset (2 px wide) keep the field off the last mark, and the ring
+   off the second line's text. */
+#rename-input.on-row { padding-left: 4px; outline-offset: 0; }
+/* A pointer device's row actions show on hover, over the right half of the row. While the rename field is
+   open (the body's `renaming` class, sidebar/modals.js) they are gone, so the field has the whole name line
+   and no action cover cuts the second line, the time and the backend. The static starred star stays in flow;
+   the touch layout keeps its own buttons. */
 @media (hover: hover) {
-  .session-row.renaming > button:not(.\!opacity-100) {
-    top: 4px;
-    bottom: auto;
-    height: 24px;
-  }
+  body.renaming .session-row > button:not(.\!opacity-100) { display: none; }
 }
 /* The Task & context dialog (index.html, sidebar/modals.js) names the session it
    was opened for in its title, and the dialog's body reads that session's task

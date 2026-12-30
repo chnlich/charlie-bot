@@ -2,25 +2,22 @@
   const Sidebar = globalThis.Sidebar;
 
 let renameSessionId = null;
-let renameRowEl = null;
 let renameNameEl = null;
 let sessionActionModalState = null;
 
-// While the field is open it replaces the row's name line. The row's name text is hidden, because a pointer device's
-// hover buttons start 4 px past the field's end and the name's text between the field and those buttons would
-// otherwise show. The row also takes the `renaming` class, which keeps the hover buttons' cover on that line
-// (sidebar-interactions.css), so they do not paint over the row's second line — the time and the backend.
-function hideRenameName(rowEl, nameEl) {
-  renameRowEl = rowEl;
+// While the field is open it replaces the row's name line. The row's name text is hidden, because the field stops
+// short of a button the row keeps, and the name's text between the two would otherwise show. The page body takes the
+// `renaming` class, which removes a pointer device's row hover buttons (sidebar-interactions.css), so the field has
+// the whole name line. The body holds the class because the list re-renders rows while the field is open.
+function hideRenameName(nameEl) {
   renameNameEl = nameEl;
-  rowEl.classList.add('renaming');
+  document.body.classList.add('renaming');
   nameEl.style.visibility = 'hidden';
 }
 
 function showRenameName() {
-  if (renameRowEl) renameRowEl.classList.remove('renaming');
+  document.body.classList.remove('renaming');
   if (renameNameEl) renameNameEl.style.visibility = '';
-  renameRowEl = null;
   renameNameEl = null;
 }
 
@@ -48,10 +45,14 @@ function startRename(e, id) {
   // below it.
   input.style.top = valueRect.top + 'px';
   input.style.height = valueRect.height + 'px';
+  // A field on a row takes its own padding and focus ring (sidebar-interactions.css); the header's field keeps both.
+  input.classList.toggle('on-row', linkUsable);
   if (linkUsable) {
     // The field's text starts at the name's left edge, so the field's own left padding is taken off its box.
-    // The field ends 4 px short of the row's leftmost button that has a box (the star or the Settings gear), so it
-    // covers neither. The touch layout gives its hidden buttons no box, so they do not count.
+    // The field ends 4 px short of the row's leftmost button that has a box (the starred star, or the touch layout's
+    // Settings gear), so it covers neither. The `renaming` class goes on first, so the hover buttons it removes have
+    // no box here.
+    if (nameEl) hideRenameName(nameEl);
     const padLeft = parseFloat(getComputedStyle(input).paddingLeft);
     const buttonBoxes = [...link.querySelectorAll(':scope > button')]
       .map((button) => button.getBoundingClientRect())
@@ -62,7 +63,6 @@ function startRename(e, id) {
     const boxLeft = valueRect.left - padLeft;
     input.style.left = boxLeft + 'px';
     input.style.width = buttonsLeft - 4 - boxLeft + 'px';
-    if (nameEl) hideRenameName(link, nameEl);
   } else {
     input.style.left = rect.left + 'px';
     input.style.width = rect.width + 'px';

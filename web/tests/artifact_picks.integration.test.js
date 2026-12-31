@@ -74,6 +74,8 @@ const PANEL_HTML = '<!doctype html><html><body>' +
   `<script>window.planPanel = {currentSessionId: () => ${JSON.stringify(LIVE)}};</script>` +
   `<iframe id="panel" src="${PAGE_PATH}#cbsession=${OWNER}&amp;cbpanel=1"></iframe>` +
   '</body></html>';
+// The same panel with its frame not displayed, as the hidden Plans tab holds a plan page.
+const HIDDEN_PANEL_PATH = `${PANEL_PATH}?hidden`;
 const PAGE_READY = 'typeof window.__cbcPageForks === "function" && !!document.querySelector(".__cbc-tray")';
 const PANEL_READY = '(() => { const frame = document.getElementById("panel"); ' +
   'const doc = frame && frame.contentDocument; return !!doc && !!doc.defaultView && ' +
@@ -98,8 +100,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // is the body the fake server answers each session fetch with. `postControl.mode` answers each message post:
 // 'answer' replies at once, 'hold' keeps each reply in postControl.held until the test calls it, and 'down' drops
 // the connection. postControl.attempts counts the posts that arrive. `stored` is the answers the server holds for the
-// page, which the page asks for as it loads. With `holdAnswers`, each of those reads waits in that array for the test to
-// call it with a status.
+// page, which the page asks for once it is first on screen. With `holdAnswers`, each of those reads waits in that array
+// for the test to call it with a status.
 function serve(sent, sourcePath, reply = {status: 202, body: {status: 'accepted'}}, pagePath = PAGE_PATH,
   sessionDetail = {name: 'Viewing session'}, postControl = {mode: 'answer', attempts: 0, held: []},
   stored = {}, holdAnswers = null) {
@@ -158,7 +160,7 @@ function serve(sent, sourcePath, reply = {status: 202, body: {status: 'accepted'
     }
     if (req.method === 'GET' && url.pathname === PANEL_PATH) {
       res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
-      res.end(PANEL_HTML);
+      res.end(url.searchParams.has('hidden') ? PANEL_HTML.replace('<iframe ', '<iframe hidden ') : PANEL_HTML);
       return;
     }
     if (req.method === 'GET' && url.pathname === '/api/artifacts/page-answers') {
@@ -523,6 +525,50 @@ const TRAY_LINE = '(() => { const line = document.querySelector(".__cbc-tray-sta
   ' return line.style.display === "none" ? null :' +
   ' [line.textContent, line.classList.contains("__cbc-tray-status-error")]; })()';
 const LOOKUP_LINE = ['Looking up the answers you sent earlier...', false];
+
+const SHOW_FRAME = 'document.getElementById("panel").hidden = false';
+const HIDE_FRAME = 'document.getElementById("panel").hidden = true';
+
+test('a plan page in a hidden panel asks for the earlier answers once, when it first comes on screen', async () => {
+  const fork = forkFixture();
+  const held = [];
+  await withPlanPage(async (page) => {
+    await sleep(FRAME_WAIT_MS);
+    assert.equal(held.length, 0, 'no read while hidden');
+    await page.evaluate(SHOW_FRAME);
+    await until(() => held.length === 1, 'the read of the shown page');
+    held[0](200);
+    await until(async () => (await inPanelFrame(page).evaluate(FIRST_ROW)).buttons[0].pressed, 'the stored answer');
+    await page.evaluate(HIDE_FRAME);
+    await sleep(FRAME_WAIT_MS);
+    await page.evaluate(SHOW_FRAME);
+    await sleep(FRAME_WAIT_MS);
+    assert.equal(held.length, 1, 'a second show reads nothing');
+  }, {url: HIDDEN_PANEL_PATH, ready: PANEL_READY, holdAnswers: held,
+    stored: {[`Q${fork.n}`]: fork.options[0].text}});
+});
+
+test('a plan page first shown offline asks for the earlier answers when the network returns', async () => {
+  const fork = forkFixture();
+  const held = [];
+  await withPlanPage(async (page) => {
+    const network = (offline) => page.send('Network.emulateNetworkConditions',
+      {offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1});
+    await page.send('Network.enable');
+    await network(true);
+    await page.evaluate(SHOW_FRAME);
+    await sleep(FRAME_WAIT_MS);
+    assert.equal(held.length, 0, 'no read while offline');
+    assert.equal(await page.evaluate(
+      'document.getElementById("panel").contentDocument.querySelector(".__cbc-tray-status").style.display'), 'none',
+    'no error line');
+    await network(false);
+    await until(() => held.length === 1, 'the read once online');
+    held[0](200);
+    await until(async () => (await inPanelFrame(page).evaluate(FIRST_ROW)).buttons[0].pressed, 'the stored answer');
+  }, {url: HIDDEN_PANEL_PATH, ready: PANEL_READY, holdAnswers: held,
+    stored: {[`Q${fork.n}`]: fork.options[0].text}});
+});
 
 test('the tray says that the earlier answers are being looked up until they arrive', async () => {
   const fork = forkFixture();

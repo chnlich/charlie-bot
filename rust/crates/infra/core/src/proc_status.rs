@@ -1,8 +1,9 @@
 //! A finished process's status as the integer its callers report, in two conventions.
 //!
-//! `code_of`: the server reports a signalled process as the negative signal number, the form `Popen.returncode` and the
-//! run records use. `shell_code_of`: a command that passes on another command's status reports a signalled one as 128
-//! plus the signal number, as a shell does. Every writer and reader spells each rule here once.
+//! `code_of`: the server reports a signalled process as the negative signal number, the form
+//! `Popen.returncode` and the run records use. `shell_code_of`: a command that passes on another
+//! command's status reports a signalled one as 128 plus the signal number, as a shell does. Every
+//! writer and reader spells each rule here once.
 
 use std::process::ExitStatus;
 
@@ -15,8 +16,8 @@ pub fn code_of(status: ExitStatus) -> Option<i32> {
   status.code().or_else(|| status.signal().map(|signal| -signal))
 }
 
-/// The exit status a shell reports for `status`: its exit code, or 128 plus the number of the signal that ended the
-/// process.
+/// The exit status a shell reports for `status`: its exit code, or 128 plus the number of the
+/// signal that ended the process.
 ///
 /// `None` only when the status carries neither, as for [`code_of`].
 pub fn shell_code_of(status: ExitStatus) -> Option<i32> {

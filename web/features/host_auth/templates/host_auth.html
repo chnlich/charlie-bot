@@ -554,6 +554,25 @@
     return card;
   }
 
+  // One request behind a button. Until it answers, `clicked` reads `busyLabel`, never narrower than before, and every
+  // one of `buttons` is disabled: a slow network shows the click and takes no second one. A failure shows in
+  // `errorLine`.
+  function hold(clicked, buttons, busyLabel, errorLine, send) {
+    const label = clicked.textContent;
+    errorLine.textContent = "";
+    clicked.style.minWidth = `${clicked.offsetWidth}px`;
+    clicked.textContent = busyLabel;
+    buttons.forEach((button) => { button.disabled = true; });
+    send()
+      .catch((failure) => {
+        errorLine.textContent = failure.message;
+      })
+      .finally(() => {
+        clicked.textContent = label;
+        buttons.forEach((button) => { button.disabled = false; });
+      });
+  }
+
   // The operator's decision: the password field (never trimmed, cleared on submit), Approve & Run, and Reject.
   function sudoDecision(record) {
     const form = element("form", "sudo-approve");
@@ -577,28 +596,18 @@
       event.preventDefault();
       const secret = password.value;
       password.value = "";
-      error.textContent = "";
-      request(`${SUDO_LIST_URL}/${record.id}/approve`, {
+      hold(approve, [approve, reject], "Approving.", error, () => request(`${SUDO_LIST_URL}/${record.id}/approve`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ password: secret, expected_sha256: record.sha256 }),
-      }, "Approve failed")
-        .then(() => loadSudo())
-        .catch((failure) => {
-          error.textContent = failure.message;
-        });
+      }, "Approve failed").then(() => loadSudo()));
     });
     reject.addEventListener("click", () => {
-      error.textContent = "";
-      request(`${SUDO_LIST_URL}/${record.id}/reject`, {
+      hold(reject, [approve, reject], "Rejecting.", error, () => request(`${SUDO_LIST_URL}/${record.id}/reject`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: "{}",
-      }, "Reject failed")
-        .then(() => loadSudo())
-        .catch((failure) => {
-          error.textContent = failure.message;
-        });
+      }, "Reject failed").then(() => loadSudo()));
     });
     return form;
   }
@@ -770,20 +779,15 @@
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       const field = form.elements.value;
-      const error = form.querySelector(".ferr");
-      error.textContent = "";
-      request(form.action, {
+      const send = form.querySelector("button");
+      hold(send, [send], "Sending.", form.querySelector(".ferr"), () => request(form.action, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ value: field.value }),
-      }, "Send failed")
-        .then(() => {
-          field.value = "";
-          follow(form.closest("tr"), 0);
-        })
-        .catch((failure) => {
-          error.textContent = failure.message;
-        });
+      }, "Send failed").then(() => {
+        field.value = "";
+        follow(form.closest("tr"), 0);
+      }));
     });
   }
 

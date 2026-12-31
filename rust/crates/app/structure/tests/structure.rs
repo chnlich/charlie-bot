@@ -2529,6 +2529,16 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_services::usage::PANEL_COOLDOWNS`.",
   },
   OwnerRow {
+    name: "BatchMode=yes",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::ssh::BATCH_MODE_OPTION`.",
+  },
+  OwnerRow {
+    name: "ConnectTimeout=10",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::ssh::connect_timeout_option`.",
+  },
+  OwnerRow {
     name: "ControlPath={}/%C",
     owner: "infra/core",
     hint: "Use `charliebot_core::ssh::control_path_option`; a reuser finds the master only under the same socket name.",

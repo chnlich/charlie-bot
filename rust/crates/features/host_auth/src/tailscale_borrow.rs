@@ -85,7 +85,7 @@ impl Borrow {
       self.program.as_str(),
       "-T",
       "-o",
-      "BatchMode=yes",
+      ssh::BATCH_MODE_OPTION,
       "-o",
       "ControlMaster=no",
       "-o",

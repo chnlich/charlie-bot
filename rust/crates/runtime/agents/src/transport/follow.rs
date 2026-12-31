@@ -29,9 +29,12 @@ pub const TAIL_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const READ_CHUNK_BYTES: usize = 64 * 1024;
 
 #[cfg(test)]
+use std::cell::Cell;
+
+#[cfg(test)]
 thread_local! {
-  static FOLLOW_METADATA_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-  static FOLLOW_EVENT_METADATA_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+  static FOLLOW_METADATA_CALLS: Cell<usize> = const { Cell::new(0) };
+  static FOLLOW_EVENT_METADATA_CALLS: Cell<usize> = const { Cell::new(0) };
 }
 
 /// An event-handler error that ended the run after its event was persisted. The follow checkpoints past that line and
@@ -374,7 +377,7 @@ fn isoformat_text(value: OffsetDateTime) -> String {
 mod tests {
   use super::*;
   use crate::transport::cursor::read_raw_cursor;
-  use std::fs;
+  use std::fs::{self, OpenOptions};
   use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
   use std::sync::{Arc, Mutex};
 
@@ -463,7 +466,7 @@ mod tests {
     });
     tokio::time::timeout(Duration::from_secs(30), partial_read_rx).await.unwrap().unwrap();
     use std::io::Write;
-    fs::OpenOptions::new().append(true).open(&raw).unwrap().write_all(b"}\n").unwrap();
+    OpenOptions::new().append(true).open(&raw).unwrap().write_all(b"}\n").unwrap();
     tokio::time::timeout(Duration::from_secs(30), task).await.unwrap().unwrap().unwrap();
     assert_eq!(events.lock().unwrap()[0]["seq"], 9);
   }
@@ -656,12 +659,7 @@ mod tests {
     let writer = tokio::spawn(async move {
       use std::io::Write;
       let append = |bytes: &[u8]| {
-        fs::OpenOptions::new()
-          .append(true)
-          .open(&raw_for_writer)
-          .unwrap()
-          .write_all(bytes)
-          .unwrap();
+        OpenOptions::new().append(true).open(&raw_for_writer).unwrap().write_all(bytes).unwrap();
       };
       // A resumed turn's CLI opens its stream with an init event, then stays silent past the post-result timeout.
       append(b"{\"type\":\"system\",\"subtype\":\"init\"}\n");

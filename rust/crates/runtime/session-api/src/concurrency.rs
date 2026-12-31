@@ -737,19 +737,22 @@ fn history_answer_with(
 
 #[cfg(test)]
 mod tests {
-  use std::fs;
+  use std::collections::BTreeMap;
+  use std::fs::{self, File};
 
   use axum::http::{Request, header};
   use charliebot_core::proc_identity;
   use charliebot_store::metadata::{SCHEDULED_TASK, SessionMetadata};
   use charliebot_store::run_records::RunRecord;
+  use flate2::read::GzDecoder;
+  use serde::{Serialize, Serializer};
+  use time::format_description::well_known::Rfc3339;
 
   use super::*;
   use crate::test_support;
 
   fn at(text: &str) -> OffsetDateTime {
-    OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339)
-      .expect("a test instant")
+    OffsetDateTime::parse(text, &Rfc3339).expect("a test instant")
   }
 
   /// The serializer's rendering, the byte contract the direct writer meets.
@@ -770,8 +773,8 @@ mod tests {
   #[derive(Clone, Copy)]
   struct ReferenceStamp(OffsetDateTime);
 
-  impl serde::Serialize for ReferenceStamp {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+  impl Serialize for ReferenceStamp {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
       let mut text = [0u8; STAMP_CHARS];
       serializer.serialize_str(stamp_text(&mut text, self.0))
     }
@@ -869,7 +872,7 @@ mod tests {
 
   /// The corpus form of `records`.
   fn sessions_of(records: &[(String, RunRecord)]) -> Vec<SessionRuns> {
-    let mut sessions: std::collections::BTreeMap<&str, Vec<&RunRecord>> = Default::default();
+    let mut sessions: BTreeMap<&str, Vec<&RunRecord>> = Default::default();
     for (session, record) in records {
       sessions.entry(session).or_default().push(record);
     }
@@ -1174,9 +1177,7 @@ mod tests {
       axum::body::to_bytes(response.into_body(), usize::MAX).await.expect("response body");
     assert!(compressed.len() < plain.len(), "the gzip form is smaller than the plain body");
     let mut decoded = Vec::new();
-    flate2::read::GzDecoder::new(&compressed[..])
-      .read_to_end(&mut decoded)
-      .expect("the gzip form decodes");
+    GzDecoder::new(&compressed[..]).read_to_end(&mut decoded).expect("the gzip form decodes");
     let body: Value = serde_json::from_slice(&decoded).expect("the decoded form is JSON");
     assert_eq!(body["range"], "7d");
     assert!(body["points"].as_array().expect("points is a list").len() > 1);
@@ -1287,7 +1288,7 @@ mod tests {
     let store = &features.store;
     let old = test_support::create_node(store, "corpus-old", None, TaskProfile::Worker).await;
     write_running_run(store, &old.id, "work");
-    let directory = fs::File::open(store.config().sessions_dir()).unwrap();
+    let directory = File::open(store.config().sessions_dir()).unwrap();
     directory.set_modified(UNIX_EPOCH).unwrap();
     let mut corpus = None;
     let mut refresh = || run_corpus::refresh(&mut corpus, store, None).unwrap();

@@ -1,11 +1,13 @@
 //! The taste hooks of the recovery stack: every text and page passes, so a status set stores its Goal without a gate.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
 use charliebot_core::RepoRoot;
 use charliebot_services::taste_hooks::{PageForksSource, TasteHooks};
 use charliebot_services::{HookError, RuntimeHooks};
+use charliebot_store::Store;
 
 struct PassingTasteHooks;
 
@@ -14,7 +16,7 @@ impl TasteHooks for PassingTasteHooks {
     Ok((true, "no citations".to_owned()))
   }
 
-  fn precedent_ids_in(&self, _text: &str) -> std::collections::BTreeSet<String> {
+  fn precedent_ids_in(&self, _text: &str) -> BTreeSet<String> {
     unreachable!("the recovery stack judges no artifact page's precedent ids")
   }
 
@@ -26,12 +28,8 @@ impl TasteHooks for PassingTasteHooks {
     Ok(None)
   }
 
-  fn library_ids_in(
-    &self,
-    _texts: &[&str],
-    _home: &Path,
-  ) -> anyhow::Result<std::collections::BTreeSet<String>> {
-    Ok(std::collections::BTreeSet::new())
+  fn library_ids_in(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<BTreeSet<String>> {
+    Ok(BTreeSet::new())
   }
 
   fn spawn_taste_check(
@@ -48,7 +46,7 @@ impl TasteHooks for PassingTasteHooks {
   fn check_delivery_page(
     &self,
     _source: &dyn PageForksSource,
-    _store: Option<&charliebot_store::Store>,
+    _store: Option<&Store>,
     _home: &Path,
     _session_id: &str,
     _page: &Path,
@@ -58,7 +56,7 @@ impl TasteHooks for PassingTasteHooks {
 
   fn check_unread_page(
     &self,
-    _store: Option<&charliebot_store::Store>,
+    _store: Option<&Store>,
     _home: &Path,
     _session_id: Option<&str>,
     _page: &Path,
@@ -69,7 +67,7 @@ impl TasteHooks for PassingTasteHooks {
   fn check_delivery_text(
     &self,
     _source: &dyn PageForksSource,
-    _store: Option<&charliebot_store::Store>,
+    _store: Option<&Store>,
     _home: &Path,
     _session_id: &str,
     _text: &str,

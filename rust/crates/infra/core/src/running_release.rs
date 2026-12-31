@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 
 use crate::release_start::{CURRENT_LINK_NAME, releases_dir};
 
-/// The name of the `charliebot` executable: the release binary in each release directory, and the program that a command
-/// line runs.
+/// The name of the `charliebot` executable: the release binary in each release directory, and the
+/// program that a command line runs.
 pub const BINARY_NAME: &str = "charliebot";
 
 /// The link through which the running process names its own executable.

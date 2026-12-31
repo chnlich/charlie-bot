@@ -122,7 +122,7 @@
   }
 
   // A network failure throws with the action named, because fetch's own text ("Failed to fetch") does not say which
-  // action failed.
+  // action failed. An error answer may come from a proxy with no JSON body, so its data is then empty.
   async function post(url, failedLabel, payload) {
     // The draft send route refuses an operator's request that does not declare JSON, with or without a body.
     const options = { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' } };
@@ -135,13 +135,24 @@
     } catch (error) {
       throw new Error(`${failedLabel}: network error · ${error.message}`);
     }
-    return { response, data: text ? JSON.parse(text) : {} };
+    let data = {};
+    try {
+      if (text) data = JSON.parse(text);
+    } catch (error) {
+      if (response.ok) throw error;
+    }
+    return { response, data };
+  }
+
+  // The line for a refused call: the route's detail, else the action and the status. HTTP/2 sends no status text.
+  function refusal(response, data, failedLabel) {
+    return new Error(data.detail || `${failedLabel}: HTTP ${response.status}`);
   }
 
   // A route's answer as JSON. A refused call throws with the route's detail.
   async function call(url, failedLabel, payload) {
     const { response, data } = await post(url, failedLabel, payload);
-    if (!response.ok) throw new Error(data.detail || response.statusText);
+    if (!response.ok) throw refusal(response, data, failedLabel);
     return data;
   }
 
@@ -154,7 +165,7 @@
     const { response, data } = answer;
     if (response.ok) return true;
     if (data.outcome === 'unknown' || (response.status >= 500 && data.outcome !== 'rejected')) return false;
-    throw new Error(data.detail || response.statusText);
+    throw refusal(response, data, 'Send failed');
   }
 
   // The line of the last failed click. It stands in that click's row, where the reader is looking: a line at the top

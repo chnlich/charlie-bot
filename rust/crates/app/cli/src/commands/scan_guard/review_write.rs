@@ -52,7 +52,7 @@ fn check(event: &Value, home: &Path, token: &str) -> Result<Option<String>, Stri
   };
   let boundary = Boundary::new(home, &caller.claims, run, worktree, caller.task.as_ref())?;
   let judge = |text: &str, dir: Option<&str>, roots: &Roots| boundary.judge(text, dir, roots);
-  let rule = WriteRule { judge: &judge, probe: None, unreadable: UNREADABLE };
+  let rule = WriteRule { judge: &judge, probe: None, unreadable: UNREADABLE, for_loops: true };
   metadata_write::refusal_with(event, &rule)
 }
 
@@ -457,6 +457,26 @@ mod tests {
     fixture.bash_allowed(&format!("cat {}/file.txt", fixture.out()));
     fixture.bash_allowed("git status");
     fixture.bash_allowed("cargo test -p charliebot-cli");
+  }
+
+  #[test]
+  fn a_for_loop_over_plain_words_writes_each_item_path() {
+    let fixture = Fixture::new("- (none)\n");
+    fixture.bash_allowed("for n in a b; do echo x > /tmp/$n.txt; done");
+    fixture.bash_allowed(&format!("for n in a b; do echo x > {}/$n.txt; done", fixture.tree()));
+    fixture.bash_allowed("for n in a b; do ( cd /tmp ); echo x > /tmp/$n/f; done");
+    fixture.bash_refused(&format!("for n in a b; do echo x > {}/$n.txt; done", fixture.out()));
+    fixture.bash_refused(&format!("for n in a b; do cd {}; echo x > $n/f; done", fixture.out()));
+    fixture.bash_refused("for n in a b; do cd /tmp; echo x > $n/f; done");
+    fixture.bash_refused("for n in a b; do echo x > $n/f; cd /tmp; done");
+    fixture.bash_refused("for n in a b; do eval 'cd /tmp'; echo x > $n/f; done");
+    fixture.bash_refused(&format!(
+      "f() {{ cd {}; }}; for n in a b; do f; echo x > $n/f; done",
+      fixture.out()
+    ));
+    fixture.bash_refused("for n in a b; do echo x > /tmp/$n.$m; done");
+    fixture.bash_refused("for n in *; do echo x > /tmp/$n; done");
+    fixture.bash_refused("for n in a b; do n=/etc/x; echo y > /tmp/$n; done");
   }
 
   #[test]

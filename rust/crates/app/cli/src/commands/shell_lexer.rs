@@ -74,6 +74,10 @@ pub struct Command {
   /// The scope id of each `$(...)` and backtick substitution that a word holds. The commands of such a substitution
   /// hand their output to this command.
   pub substitutions: Vec<usize>,
+  /// The words and redirect targets that hold a `$` the local shell reads as text: escaped or single-quoted.
+  pub literal_dollars: Vec<String>,
+  /// Whether a quoted, escaped or redirected loop keyword stands first, so that bash runs it as a command.
+  pub disguised_keyword: bool,
   pub redirects: Vec<Redirect>,
   /// The text on the command's stdin: its heredoc body, or its here-string. A `<<-` body has its leading tabs removed.
   pub stdin: Option<String>,
@@ -162,6 +166,8 @@ struct Simple {
   expansions: Vec<bool>,
   expansion_sites: Vec<Vec<usize>>,
   substitutions: Vec<usize>,
+  literal_dollars: Vec<String>,
+  disguised_keyword: bool,
   redirects: Vec<Redirect>,
   stdin: Option<String>,
   heredoc_expansions: bool,
@@ -442,10 +448,19 @@ impl Reader {
         '#' if word.is_none() => self.skip_comment(),
         '\\' => match self.bump() {
           Some('\n') | None => {}
-          Some(escaped) => push(&mut word, escaped),
+          Some(escaped) => {
+            push(&mut word, escaped);
+            self.marks.quoted = true;
+          }
         },
-        '\'' => self.read_single_quoted(&mut word)?,
-        '"' => self.read_double_quoted(&mut word)?,
+        '\'' => {
+          self.read_single_quoted(&mut word)?;
+          self.marks.quoted = true;
+        }
+        '"' => {
+          self.read_double_quoted(&mut word)?;
+          self.marks.quoted = true;
+        }
         other => push(&mut word, other),
       }
     }
@@ -657,6 +672,8 @@ impl Reader {
         expansions: finished.expansions,
         expansion_sites: finished.expansion_sites,
         substitutions: finished.substitutions,
+        literal_dollars: finished.literal_dollars,
+        disguised_keyword: finished.disguised_keyword,
         redirects: finished.redirects,
         stdin: finished.stdin,
         heredoc_expansions: finished.heredoc_expansions,
@@ -675,7 +692,8 @@ impl Reader {
     let Some(finished) = word.take() else {
       return;
     };
-    words.substitutions.extend(marks.substitutions);
+    words.literal_dollars.extend(marks.literal_dollar(&finished));
+    words.substitutions.extend(marks.substitutions.iter().copied());
     match mem::replace(&mut self.operand, Operand::Word) {
       Operand::Redirect(operator) => {
         words.redirects.push(Redirect { operator, target: finished });
@@ -708,6 +726,8 @@ impl Reader {
       self.arms.separated = false;
       return;
     }
+    words.disguised_keyword |= marks.disguises_loop_keyword(&finished, !words.redirects.is_empty())
+      && after_keywords(&words.words);
     if words.words.is_empty() {
       words.line = self.line_at(self.pos.saturating_sub(1));
     }

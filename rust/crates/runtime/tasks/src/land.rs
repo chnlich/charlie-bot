@@ -171,6 +171,7 @@ pub use record::{
 pub(crate) use record::{fix_rounds_left, write_landing_record};
 use review_gate::FirstCall;
 use review_rebase::ReviewCheck;
+pub use selected_integration::SELECTED_INTEGRATION_SCRIPT;
 pub use shared::LandOptions;
 pub(crate) use shared::now_rfc3339;
 use shared::{

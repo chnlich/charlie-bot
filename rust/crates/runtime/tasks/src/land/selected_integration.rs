@@ -57,7 +57,7 @@ use crate::compile_slots::POOL_DIR_NAME;
 use crate::git;
 
 /// The script a base declares the check with, relative to the repository root.
-const SCRIPT: &str = "dev/integration-selection/run-pre-land.mjs";
+pub const SELECTED_INTEGRATION_SCRIPT: &str = "dev/integration-selection/run-pre-land.mjs";
 const HISTORY_NAME: &str = "selected-integration-history.jsonl";
 /// The output of the session's latest run of the script, overwritten by the next one.
 const LOG_NAME: &str = "selected-integration-last.log";
@@ -161,7 +161,7 @@ pub(crate) fn start(target: Target) {
 }
 
 pub(super) async fn declared(target: &Target) -> bool {
-  let spec = format!("{}:{SCRIPT}", target.base_ref);
+  let spec = format!("{}:{SELECTED_INTEGRATION_SCRIPT}", target.base_ref);
   git::git_stdout(&target.repo, &object_exists_args(&spec), GIT_READ_TIMEOUT, "git cat-file")
     .await
     .0
@@ -342,7 +342,7 @@ async fn run_once_with_free(
   let Some(result) = read_result(&result_path)? else {
     anyhow::ensure!(
       status.success(),
-      "{SCRIPT} ended without writing {}: {}",
+      "{SELECTED_INTEGRATION_SCRIPT} ended without writing {}: {}",
       result_path.display(),
       log_tail(&log)
     );
@@ -517,7 +517,7 @@ async fn run_script(
   let log = File::create(&log_path).with_context(|| log_path.display().to_string())?;
   let mut command = std::process::Command::new(program);
   command
-    .arg(SCRIPT)
+    .arg(SELECTED_INTEGRATION_SCRIPT)
     .args(["--base", &target.base_ref, "--head", &target.sha])
     .args(["--timeout-secs", &timeout_secs.to_string()]);
   if let Some(base_tree) = script.base_tree {
@@ -542,8 +542,9 @@ async fn run_script(
       Ok(())
     });
   }
-  let child =
-    Command::from(command).spawn().with_context(|| format!("cannot run {program} {SCRIPT}"))?;
+  let child = Command::from(command)
+    .spawn()
+    .with_context(|| format!("cannot run {program} {SELECTED_INTEGRATION_SCRIPT}"))?;
   let mut running = Running { child: Some(child), locks };
   let limit = Duration::from_secs(timeout_secs) + KILL_GRACE;
   let Some(child) = running.child.as_mut() else {
@@ -551,7 +552,7 @@ async fn run_script(
   };
   match tokio::time::timeout(limit, child.wait()).await {
     Ok(status) => {
-      let status = status.with_context(|| format!("waiting for {SCRIPT}"))?;
+      let status = status.with_context(|| format!("waiting for {SELECTED_INTEGRATION_SCRIPT}"))?;
       running.child = None;
       Ok(Some(status))
     }
@@ -614,8 +615,8 @@ mod tests {
     let repo = root.join("repo");
     fs::create_dir(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]);
-    fs::create_dir_all(repo.join(SCRIPT).parent().unwrap()).unwrap();
-    commit(&repo, SCRIPT, "");
+    fs::create_dir_all(repo.join(SELECTED_INTEGRATION_SCRIPT).parent().unwrap()).unwrap();
+    commit(&repo, SELECTED_INTEGRATION_SCRIPT, "");
     git(&repo, &["switch", "-q", "-c", "work"]);
     let sha = commit(&repo, "change.txt", "change\n");
     Target {

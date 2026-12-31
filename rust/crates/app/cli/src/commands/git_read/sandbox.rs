@@ -4,6 +4,7 @@
 #![allow(unsafe_code)]
 
 use std::ffi::{CString, c_void};
+use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -38,8 +39,7 @@ struct PathBeneathAttr {
 /// Whether the file at `path` is an ELF binary.
 pub(super) fn is_elf(path: &Path) -> bool {
   let mut head = [0_u8; 4];
-  std::fs::File::open(path).and_then(|mut file| file.read_exact(&mut head)).is_ok()
-    && head == *b"\x7fELF"
+  File::open(path).and_then(|mut file| file.read_exact(&mut head)).is_ok() && head == *b"\x7fELF"
 }
 
 pub(super) fn restrict(git: &Path, read_roots: &[PathBuf]) -> io::Result<()> {

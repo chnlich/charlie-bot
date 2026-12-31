@@ -795,6 +795,48 @@ test('a plan painted before the network drops stays on the next Plans show', asy
   assert.notEqual(viewer.style.display, 'none');
 });
 
+test('a shown tab loads the committed plan page before a stale registry read returns', async () => {
+  const elements = makePanelElements();
+  const registry = {plans: [makePlan(1, [makeVersion(1, 'artifacts/plan_01.html')])]};
+  let held = false;
+  const {viewer, planPanel} = loadPanelWithViewer({elements,
+    fetch: async () => held ? new Promise(() => {}) : {ok: true, json: async () => registry}});
+  elements['tab-plans'].classList.add('hidden');
+  await planPanel.onActiveSessionChanged();
+  assert.equal(viewer.src, '');
+
+  held = true;
+  planPanel.invalidate();
+  elements['tab-plans'].classList.remove('hidden');
+  planPanel.onTabShown();
+
+  assert.ok(viewer.src.indexOf('plan_01.html') !== -1, viewer.src);
+});
+
+test('a plan address assigned offline is assigned again back online', async () => {
+  const navigator = {onLine: true};
+  const {viewer} = makeRecordingViewer();
+  const elements = makePanelElements();
+  elements['plan-offline-label'] = createElement({id: 'plan-offline-label'});
+  elements['plan-viewer'] = viewer;
+  const writes = [];
+  const assigned = Object.getOwnPropertyDescriptor(viewer, 'src');
+  Object.defineProperty(viewer, 'src', {get: assigned.get, set(v) { writes.push(v); assigned.set(v); }});
+  const {planPanel} = loadPlanPanelScript({document: makePlanDocument(elements), navigator, sessionId: 'A',
+    fetch: makeSessionFetchWithFiles({A: {plans: [makePlan(1, [makeVersion(1, 'artifacts/plan_01.html')])]}})});
+  elements['tab-plans'].classList.add('hidden');
+  await planPanel.onActiveSessionChanged();
+
+  navigator.onLine = false;
+  elements['tab-plans'].classList.remove('hidden');
+  planPanel.openPlan(1, 1);
+  const offlineWrites = writes.length;
+  navigator.onLine = true;
+  await planPanel.onTabShown();
+
+  assert.ok(writes.length > offlineWrites, 'the online paint assigns the address again');
+});
+
 test('viewer reloads on a session change even when (planId, version) is unchanged across sessions', async () => {
   const registries = {
     A: {plans: [makePlan(1, [makeVersion(1, 'artifacts/plan_01.html')])]},

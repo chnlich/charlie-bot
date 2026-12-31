@@ -287,9 +287,13 @@ const planPanel = (() => {
     var sid = _currentSessionId();
     var key = _viewerKey(_selectedPlanId, _selectedVersion, sid, _diffEnabled);
     if (key === _loadedViewerKey) return;
+    // The plan page asks the server for its stored answers, so a hidden tab leaves it unloaded; onTabShown loads it.
+    var panel = _getEl('tab-plans');
+    if (!panel || panel.classList.contains('hidden')) return;
     try {
       iframe.src = buildIframeUrlFromVersion(plan, _selectedVersion, sid, undefined, _diffEnabled);
-      _loadedViewerKey = key;
+      // An address assigned offline may never have loaded: leave it unrecorded, so the next paint assigns it again.
+      _loadedViewerKey = pageIsOffline() ? null : key;
     } catch (e) {
       console.error('plan-panel: failed to build iframe URL', e);
       iframe.src = '';
@@ -328,9 +332,7 @@ const planPanel = (() => {
 
   function render() {
     var panel = _getEl('tab-plans');
-    // A hidden tab draws nothing: the viewer's address would load the plan page, and that page asks the server for
-    // its stored answers. _renderedSessionId stays unset, so the next show paints.
-    if (!panel || panel.classList.contains('hidden')) return;
+    if (!panel) return;
     if (pageIsOffline()) {
       _paintOfflinePlanPanel();
       return;
@@ -637,12 +639,9 @@ const planPanel = (() => {
     var sid = _currentSessionId();
     var switched = (_loadedSessionId !== sid);
     if (switched) _resetForSessionChange();
-    // Offline there is no read to wait for, and a hidden switch painted nothing: paint the offline label now. A plan
-    // already painted for this session stays readable.
-    if (pageIsOffline() && _renderedSessionId !== sid) {
-      render();
-      return;
-    }
+    // Markup painted while the tab was hidden has no plan page yet. Load it before any registry read, so the shown
+    // tab does not wait for that read.
+    if (_renderedSessionId === sid) _renderViewer();
     if (!_stale && !switched) {
       if (_renderedSessionId === sid) return;
       // The registry is current but the markup is still the template's default. Paint it from the

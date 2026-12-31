@@ -9,7 +9,8 @@
 use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
-use std::thread::Builder;
+use std::thread::{self, Builder};
+use std::time::Duration;
 
 use charliebot_core::fsutil;
 use charliebot_core::io_ledger;
@@ -18,10 +19,16 @@ use charliebot_core::logging::STORE_LOG_TARGET;
 use crate::layout;
 use crate::{Store, StoreResult};
 
+/// The pause after each file the cleanup removes. A removal logs file system metadata, and a burst of removals
+/// fills the journal that every write on the host needs.
+const REMOVAL_PAUSE: Duration = Duration::from_millis(20);
+
 /// Start the thread that removes the superseded checkpoint files of `store`'s sessions. It runs once.
 pub fn spawn_remove_superseded(store: Arc<Store>) -> std::io::Result<()> {
   Builder::new().name("checkpoint-versions".to_string()).spawn(move || {
-    match io_ledger::measured("checkpoint_versions", || store.remove_superseded_fact_checkpoints()) {
+    match io_ledger::measured("checkpoint_versions", || {
+      store.remove_superseded_fact_checkpoints(|| thread::sleep(REMOVAL_PAUSE))
+    }) {
       Ok(removed) => tracing::info!(target: STORE_LOG_TARGET, removed, "superseded_fact_checkpoints_removed"),
       Err(error) => {
         tracing::error!(target: STORE_LOG_TARGET, error = %error, "superseded_fact_checkpoint_cleanup_failed")
@@ -33,12 +40,16 @@ pub fn spawn_remove_superseded(store: Arc<Store>) -> std::io::Result<()> {
 
 impl Store {
   /// Remove the superseded checkpoint files, with their temporary siblings, from each session's data directory. A session
-  /// that fails is logged, and the walk goes on with the next one. Returns the number of files removed.
-  pub(crate) fn remove_superseded_fact_checkpoints(&self) -> StoreResult<usize> {
+  /// that fails is logged, and the walk goes on with the next one. `pause` runs after each file removed. Returns the
+  /// number of files removed.
+  pub(crate) fn remove_superseded_fact_checkpoints(
+    &self,
+    mut pause: impl FnMut(),
+  ) -> StoreResult<usize> {
     let mut removed = 0;
     for session_id in self.session_dir_names_on_disk()? {
       let data = layout::data_dir(&self.session_dir(&session_id));
-      match remove_superseded_in(&data) {
+      match remove_superseded_in(&data, &mut pause) {
         Ok(count) => removed += count,
         Err(error) => tracing::error!(
           target: STORE_LOG_TARGET,
@@ -53,7 +64,7 @@ impl Store {
 }
 
 /// Remove the superseded files in one data directory. A directory that does not exist holds none.
-fn remove_superseded_in(data: &Path) -> StoreResult<usize> {
+fn remove_superseded_in(data: &Path, pause: &mut impl FnMut()) -> StoreResult<usize> {
   let entries = match std::fs::read_dir(data) {
     Ok(entries) => entries,
     Err(error) if error.kind() == ErrorKind::NotFound => return Ok(0),
@@ -67,7 +78,10 @@ fn remove_superseded_in(data: &Path) -> StoreResult<usize> {
     }
     let path = entry.path();
     match std::fs::remove_file(&path) {
-      Ok(()) => removed += 1,
+      Ok(()) => {
+        removed += 1;
+        pause();
+      }
       Err(error) if error.kind() == ErrorKind::NotFound => {}
       Err(error) => return Err(crate::path_error(&path, error)),
     }

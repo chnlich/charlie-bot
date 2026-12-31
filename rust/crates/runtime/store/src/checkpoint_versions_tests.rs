@@ -24,11 +24,37 @@ fn an_older_writer_leaves_a_newer_version_checkpoint_intact() {
   std::fs::write(&legacy, b"the old server's checkpoint").unwrap();
   std::fs::write(&temporary, b"a torn write of the old server").unwrap();
 
-  let removed = store.remove_superseded_fact_checkpoints().unwrap();
+  let removed = store.remove_superseded_fact_checkpoints(|| {}).unwrap();
   assert_eq!(removed, 3, "the legacy file, the older version and the legacy temporary sibling go");
   assert_eq!(std::fs::read(&newer).unwrap(), b"a newer release's checkpoint");
   assert!(current.exists(), "the current version's file stays");
   assert!(!older.exists());
   assert!(!legacy.exists());
   assert!(!temporary.exists());
+}
+
+#[test]
+fn the_cleanup_pauses_once_for_each_file_it_removes() {
+  let (_home, store) = make_test_store();
+  let data = layout::data_dir(&store.session_dir("synthetic"));
+  std::fs::create_dir_all(&data).unwrap();
+  std::fs::write(
+    data.join(layout::fact_checkpoint_file_name(layout::FACT_CHECKPOINT_VERSION - 1)),
+    b"an older release's checkpoint",
+  )
+  .unwrap();
+  std::fs::write(
+    data.join(layout::LEGACY_FACT_CHECKPOINT_FILE_NAME),
+    b"the old server's checkpoint",
+  )
+  .unwrap();
+
+  let mut pauses = 0;
+  let removed = store.remove_superseded_fact_checkpoints(|| pauses += 1).unwrap();
+  assert_eq!(removed, 2);
+  assert_eq!(pauses, 2, "one pause for each removed file");
+
+  let removed = store.remove_superseded_fact_checkpoints(|| pauses += 1).unwrap();
+  assert_eq!(removed, 0);
+  assert_eq!(pauses, 2, "a walk that removes nothing takes no pause");
 }

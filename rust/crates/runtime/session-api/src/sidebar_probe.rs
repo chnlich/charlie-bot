@@ -8,6 +8,7 @@
 
 use std::time::{Duration, Instant};
 
+use charliebot_core::thread_usage::thread_cpu_time;
 use charliebot_services::RuntimeHooks;
 use charliebot_store::layout;
 use charliebot_store::metadata::{HAS_PENDING_TRIGGER, NEXT_TRIGGER_AT, PENDING_TRIGGER_COUNT};
@@ -16,7 +17,6 @@ use charliebot_store::sidebar_state::{
   HAS_PENDING_PLAN_APPROVAL, HAS_WAITING_ITEMS, KEEP_IMPROVING, QUOTA_PACED, TASK_TREE_ACTIVITY,
 };
 use charliebot_store::{Store, StoreResult};
-use nix::time::{ClockId, clock_gettime};
 use serde_json::{Map, Value, json};
 
 use crate::probe_flight::{self, FlightTiming};
@@ -62,7 +62,7 @@ pub(crate) struct RowProbe {
   pub(crate) session_id: String,
   /// Wall time of the `probe_flight::shared` call.
   pub(crate) wall: Duration,
-  /// CPU time the calling thread used over the same window.
+  /// CPU time the calling thread used over the same window, so the wall time reads as work or as wait.
   pub(crate) cpu: Duration,
   /// How the call ended in the probe flight.
   pub(crate) flight: FlightTiming,
@@ -72,11 +72,6 @@ pub(crate) struct RowProbe {
   pub(crate) steps: Option<ProbeSteps>,
   /// The probe's snapshot, or its error.
   pub(crate) result: StoreResult<Map<String, Value>>,
-}
-
-/// The CPU time the calling thread has used, so a probe's wall time reads as work or as wait.
-fn thread_cpu_time() -> Duration {
-  clock_gettime(ClockId::CLOCK_THREAD_CPUTIME_ID).expect("Linux has a thread CPU clock").into()
 }
 
 /// One row's probe through the shared flight, with the timing the slow-request line reports.

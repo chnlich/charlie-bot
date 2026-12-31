@@ -4,10 +4,10 @@ use std::time::{Duration, Instant};
 
 use axum::http::Uri;
 use charliebot_core::host_pressure::{Resource, recent_averages};
+use charliebot_core::thread_usage::thread_major_faults;
 use charliebot_core::timefmt::duration_millis;
 use charliebot_store::request_probe::{self, RequestProbe};
 use charliebot_store::{StoreError, StoreResult};
-use nix::sys::resource::{UsageWho, getrusage};
 use tracing::Level;
 
 use crate::route_support::query_pairs;
@@ -45,14 +45,7 @@ where
   .map_err(|error| StoreError::new(error.to_string()))?
 }
 
-/// The major page faults this thread has taken.
-fn thread_major_faults() -> i64 {
-  getrusage(UsageWho::RUSAGE_THREAD)
-    .expect("getrusage accepts RUSAGE_THREAD on Linux")
-    .major_page_faults()
-}
-
-fn log_line(uri: &Uri, total: Duration, queue: Duration, major_faults: i64, probe: &RequestProbe) {
+fn log_line(uri: &Uri, total: Duration, queue: Duration, major_faults: u64, probe: &RequestProbe) {
   let query = query_pairs(uri)
     .filter(|(key, _)| LOGGED_QUERY_KEYS.contains(&key.as_ref()))
     .map(|(key, value)| format!("{key}={value}"))

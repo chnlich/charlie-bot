@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use charliebot_services::hooks::HostRowReaders;
-use charliebot_services::host_row::{Finding, HostLoginRow, ProbeStatus, RowState};
+use charliebot_services::host_row::{Finding, HostLoginRow, LoginRenewal, ProbeStatus, RowState};
 
 use super::{
   ACCESS_KEY, Arc, BoxFuture, CREDENTIALS_FILENAME, Duration, FeatureContext, MAX_PENDING_TRIGGERS,
@@ -34,7 +34,13 @@ fn login_row(name: &str, state: RowState) -> HostLoginRow {
     state,
     detail: "Synthetic readback".to_string(),
     approved_at: None,
+    renewal: None,
   }
+}
+
+/// A catalog row whose login still works and is due for renewal, ending at `ends_at`.
+fn due_row(name: &str, ends_at: time::OffsetDateTime) -> HostLoginRow {
+  HostLoginRow { renewal: Some(LoginRenewal::Due { ends_at }), ..login_row(name, RowState::Ok) }
 }
 
 /// Set the login rows that the stub catalog serves for the profile home `home`, replacing the earlier ones.
@@ -618,6 +624,181 @@ async fn two_login_leg(first: HostLoginRow, fire_at: UtcDateTime) -> WaitReason 
 }
 
 #[tokio::test]
+async fn a_login_watch_registration_accepts_a_login_due_for_renewal() {
+  let (home, features) = login_features();
+  add_session(&features, SESSION_ID);
+  let ends = time::OffsetDateTime::now_utc() + time::Duration::hours(60);
+  set_login_rows(home.path(), vec![due_row("okta", ends)]);
+  set_login_check(
+    home.path(),
+    "okta",
+    StubAnswer::Answer(Some((RowState::Ok, Finding::Check { exit: Some(0) }))),
+  );
+  let manager = manager_over(&features);
+
+  manager
+    .create_trigger(SESSION_ID, 3600, "wake", Some(vec![login_target("okta")]), None, None, true)
+    .await
+    .expect("a login due for renewal registers");
+}
+
+#[tokio::test]
+async fn a_login_watch_registration_refuses_a_check_mode_login_that_cannot_renew_early() {
+  let (home, features) = login_features();
+  add_session(&features, SESSION_ID);
+  let held =
+    HostLoginRow { renewal: Some(LoginRenewal::Held), ..login_row("rancher", RowState::Ok) };
+  set_login_rows(home.path(), vec![held]);
+  set_login_check(
+    home.path(),
+    "rancher",
+    StubAnswer::Answer(Some((RowState::Ok, Finding::Probe(ProbeStatus::Ok)))),
+  );
+  let manager = manager_over(&features);
+
+  let refused = manager
+    .create_trigger(SESSION_ID, 3600, "wake", Some(vec![login_target("rancher")]), None, None, true)
+    .await
+    .expect_err("a check-mode login that cannot renew early refuses");
+  assert!(refused.to_string().contains("check-mode"), "{refused}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_due_login_keeps_the_watch_until_its_login_is_renewed() {
+  let (home, features) = login_features();
+  let ends = time::OffsetDateTime::now_utc() + time::Duration::hours(60);
+  set_login_rows(home.path(), vec![due_row("okta", ends)]);
+  let mut manager = manager_value_over(&features);
+  manager.timing.login_poll = Duration::from_millis(50);
+  let trigger =
+    pending_trigger("tr-due", SESSION_ID, near_future(3600), vec![login_target("okta")]);
+  let home_path = home.path().to_path_buf();
+  let changer = tokio::spawn(async move {
+    // The login stays due for most of a second of polls, then a renewal moves its end out of the limit.
+    sleep(Duration::from_millis(300)).await;
+    sleep(Duration::from_millis(300)).await;
+    set_login_rows(&home_path, vec![login_row("okta", RowState::Ok)]);
+  });
+
+  let started = tokio::time::Instant::now();
+  let leg = timeout(Duration::from_secs(10), manager.wait_one_leg(&trigger))
+    .await
+    .expect("the leg ends")
+    .expect("the leg");
+  changer.await.expect("the row change runs");
+
+  assert!(
+    started.elapsed() >= Duration::from_millis(550),
+    "the watch ended before the renewal: {:?}",
+    started.elapsed()
+  );
+  assert_eq!(leg.outcome.reason, WaitReason::Completed);
+  assert!(
+    leg.outcome.finished.iter().any(|label| label == "login:okta"),
+    "{:?}",
+    leg.outcome.finished
+  );
+}
+
+#[tokio::test]
+async fn a_login_past_its_end_under_the_cached_ok_keeps_its_watch_and_ask() {
+  let (home, features) = login_features();
+  add_named_session(&features, "session-a", "Session A");
+  let past = time::OffsetDateTime::now_utc() - time::Duration::hours(1);
+  let overdue = HostLoginRow {
+    renewal: Some(LoginRenewal::Overdue { ends_at: past }),
+    ..login_row("okta", RowState::Ok)
+  };
+  set_login_rows(home.path(), vec![overdue]);
+  let manager = manager_over(&features);
+  save_login_watch(&manager, "session-a", "tr-over", &["okta"], "2026-12-04T09:10:00Z").await;
+
+  // The ask still derives, with the needs_user context: no path ends a watch only because the end passed.
+  let rows = derived_waiting_rows(&features).await.expect("the derived rows read");
+  assert_eq!(rows.len(), 1, "{rows:?}");
+  let context = rows[0].context.as_deref().expect("the item carries its context");
+  assert!(context.starts_with("Readback: "), "{context}");
+
+  // And the wait leg does not finish on the ok alone.
+  let mut manager = manager_value_over(&features);
+  manager.timing.login_poll = Duration::from_millis(10);
+  let trigger =
+    pending_trigger("tr-over-leg", SESSION_ID, near_future_millis(40), vec![login_target("okta")]);
+  let leg = timeout(Duration::from_secs(10), manager.wait_one_leg(&trigger))
+    .await
+    .expect("the leg ends")
+    .expect("the leg");
+  assert_eq!(leg.outcome.reason, WaitReason::Timeout);
+  assert_eq!(leg.outcome.still_alive, ["login:okta".to_string()]);
+}
+
+#[tokio::test]
+async fn a_due_login_derives_an_ask_that_names_its_end_and_the_time_left() {
+  let (home, features) = login_features();
+  add_named_session(&features, "session-a", "Session A");
+  let manager = manager_over(&features);
+  // The end sits half an hour past sixty hours from the read, so the whole hours stay sixty for most of an hour.
+  let ends =
+    time::OffsetDateTime::now_utc() + time::Duration::hours(60) + time::Duration::minutes(30);
+  set_login_rows(home.path(), vec![due_row("okta", ends)]);
+  save_login_watch(&manager, "session-a", "tr-due-ask", &["okta"], "2026-12-04T09:10:00Z").await;
+
+  let rows = derived_waiting_rows(&features).await.expect("the derived rows read");
+  assert_eq!(rows.len(), 1, "{rows:?}");
+  let row = &rows[0];
+  assert_eq!(row.session_id, "session-a");
+  assert_eq!(row.link.as_deref(), Some("/host-auth#login:okta"));
+  let context = row.context.as_deref().expect("the item carries its context");
+  assert!(context.starts_with("Still works. Ends "), "{context}");
+  assert!(context.contains("in 60 h."), "{context}");
+}
+
+#[tokio::test]
+async fn a_watch_on_a_needs_user_and_a_due_login_keeps_waiting_for_the_second() {
+  let (home, features) = login_features();
+  add_named_session(&features, "session-a", "Session A");
+  let ends = time::OffsetDateTime::now_utc() + time::Duration::hours(60);
+  let manager = manager_over(&features);
+  save_login_watch(&manager, "session-a", "tr-mixed", &["rancher", "okta"], "2026-12-04T09:10:00Z")
+    .await;
+
+  // Both ask while rancher needs the user and okta is due.
+  set_login_rows(
+    home.path(),
+    vec![login_row("rancher", RowState::NeedsUser), due_row("okta", ends)],
+  );
+  let rows = derived_waiting_rows(&features).await.expect("the derived rows read");
+  assert_eq!(rows.len(), 2, "{rows:?}");
+
+  // Rancher is approved: it reads ok and is not due, so only okta still asks.
+  set_login_rows(home.path(), vec![login_row("rancher", RowState::Ok), due_row("okta", ends)]);
+  let rows = derived_waiting_rows(&features).await.expect("the derived rows read");
+  assert_eq!(rows.len(), 1, "{rows:?}");
+  assert_eq!(rows[0].link.as_deref(), Some("/host-auth#login:okta"));
+
+  // The wait leg keeps waiting for okta alone.
+  let mut manager = manager_value_over(&features);
+  manager.timing.login_poll = Duration::from_millis(10);
+  let trigger = pending_trigger(
+    "tr-mixed-leg",
+    SESSION_ID,
+    near_future_millis(40),
+    vec![login_target("rancher"), login_target("okta")],
+  );
+  let leg = timeout(Duration::from_secs(10), manager.wait_one_leg(&trigger))
+    .await
+    .expect("the leg ends")
+    .expect("the leg");
+  assert_eq!(leg.outcome.reason, WaitReason::Timeout);
+  assert!(
+    leg.outcome.finished.iter().any(|label| label == "login:rancher"),
+    "{:?}",
+    leg.outcome.finished
+  );
+  assert_eq!(leg.outcome.still_alive, ["login:okta".to_string()]);
+}
+
+#[tokio::test]
 async fn a_login_approved_during_the_watch_stays_finished_after_its_ok_ages_out() {
   let approved = Some("2026-12-04T09:30:00+00:00".to_string());
   let aged =
@@ -625,4 +806,12 @@ async fn a_login_approved_during_the_watch_stays_finished_after_its_ok_ages_out(
   assert_eq!(two_login_leg(aged, near_future(3600)).await, WaitReason::Completed);
   let expired = HostLoginRow { approved_at: approved, ..login_row("rancher", RowState::NeedsUser) };
   assert_eq!(two_login_leg(expired, near_future_millis(40)).await, WaitReason::Timeout);
+}
+
+#[tokio::test]
+async fn a_needs_user_login_renewed_in_a_terminal_ends_its_watch_on_the_new_ok() {
+  // ok with an approval older than the watch's registration: the wait finishes on the ok alone.
+  let old = Some("2026-12-04T08:00:00+00:00".to_string());
+  let renewed = HostLoginRow { approved_at: old, ..login_row("rancher", RowState::Ok) };
+  assert_eq!(two_login_leg(renewed, near_future(3600)).await, WaitReason::Completed);
 }

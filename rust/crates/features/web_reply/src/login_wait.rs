@@ -310,6 +310,7 @@ mod tests {
       state,
       detail: String::new(),
       approved_at: approved.map(str::to_string),
+      renewal: None,
     }
   }
 

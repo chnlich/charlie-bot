@@ -63,9 +63,10 @@ CharlieBot is a highly autonomous agent team that carries each goal to delivery.
   Slack, Discord or Feishu thread opened keeps Waiting on you empty and posts the ask in its thread instead.
   With `host_auth.enable_slack_dm` on, the server sends one direct message per login, so leave that notification to the
   server. The user reads the `--message` text in the ask and the notification. It says what
-  the login unblocks and makes sense with no other context. A registration refused because the login works means the read
-  that failed needs repair. Register again if the watch ends while the row still needs the user; when the row is gone,
-  report the blocker. Never send the user a device code.
+  the login unblocks and makes sense with no other context. A login that still works but is due for renewal registers the
+  same way: its ask names the end and the time left, and the watch completes when the login is renewed. A registration
+  refused because the login works means the read that failed needs repair. Register again if the watch ends while the row
+  still asks; when the row is gone, report the blocker. Never send the user a device code.
 
 <!-- section: lessons -->
 ## Lessons

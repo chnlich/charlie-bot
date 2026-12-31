@@ -717,6 +717,7 @@ fn host_rows_stub(features: &FeatureContext) -> anyhow::Result<Vec<HostLoginRow>
         state: RowState::NeedsUser,
         detail: String::new(),
         approved_at: None,
+        renewal: None,
       })
       .collect(),
   )

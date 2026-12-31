@@ -1117,6 +1117,10 @@ async fn the_status_route_lists_every_row_once_and_its_summary_lists_are_disjoin
   assert!(rows.iter().any(|row| row["id"] == json!("host:host0")));
   let needs = body["summary"]["needs_user"].as_array().expect("the needs-user list");
   let broken = body["summary"]["broken"].as_array().expect("the broken list");
+  let due = body["summary"]["due_for_renewal"].as_array().expect("the due list");
+  for id in needs.iter().chain(broken.iter()) {
+    assert!(!due.contains(id), "no row is in two lists");
+  }
   assert!(needs.iter().all(|id| !broken.contains(id)), "no row is in both lists");
 }
 

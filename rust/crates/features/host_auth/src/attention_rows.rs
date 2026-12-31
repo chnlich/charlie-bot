@@ -9,8 +9,9 @@ use crate::host_auth::State;
 use crate::rows::config_order;
 use crate::ssh_config::SshHosts;
 
-/// The table's rows that need the user or are broken, the rows [`crate::rows::summary`] names, in config order, with no
-/// live probe.
+/// The table's rows that need the user or are broken — the rows [`crate::rows::summary`]'s `needs_user` and `broken`
+/// lists name — in config order, with no live probe. A login due for renewal still reads `ok` and stays off the home
+/// page's list.
 pub fn attention(
   state: &State,
   ssh_hosts: Option<&SshHosts>,

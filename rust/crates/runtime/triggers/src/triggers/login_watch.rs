@@ -2,18 +2,22 @@
 //!
 //! A `login:<name>` watch target names one `host_auth.browser_logins` row. Its wait leg reads the cached row catalog
 //! every [`LOGIN_WATCH_POLL`] — the same read `/host-auth` makes, which probes no host — and finishes each row that
-//! reads `ok`, or reads `unchecked` with an approval later than
+//! reads `ok` and is not due for renewal, or reads `unchecked` with an approval later than
 //! the trigger's registration. A row that leaves `browser_logins` fails the wait, because it can never recover; `broken`,
-//! `unreachable` and other `unchecked` rows keep it waiting until the deadline, as an unreachable host does. Registration
-//! runs each named row's registration check (`HostRowReaders::watch_check`) and refuses a row that does not need the user, an unknown name, and a row this
-//! session already waits on.
+//! `unreachable` and other `unchecked` rows keep it waiting until the deadline, as an unreachable host does. A login
+//! due for renewal still reads `ok`: its watch ends when a renewal moves its end out of the renew limit, and it keeps
+//! the watch — and its ask — when the end passes unrenewed under the cached `ok`. Registration
+//! runs each named row's registration check (`HostRowReaders::watch_check`) and refuses a row that does not need the
+//! user and is not due for renewal, a login bound to an ssh host that cannot be renewed early, an
+//! unknown name, and a row this session already waits on.
 //!
-//! The derived reader gives one Waiting on you item per `needs_user` row that an open session's pending `login` watch
-//! holds. A watch on one login row ranks before a watch on several, and equals rank by registration time; the ranked
-//! first watcher holds the item, and the next takes over when it closes. The item's text is the holder's trigger message;
-//! a holder that watches several logins gets `Log in to <label>`, and its message moves to a `Serves:` context line, so
-//! each row's item names its own login. Nothing is stored: the item is gone on the
-//! next read once no open watcher remains or the row stops needing the user.
+//! The derived reader gives one Waiting on you item per row that needs the user or is due for renewal and that an open
+//! session's pending `login` watch holds. A watch on one login row ranks before a watch on several, and equals rank by
+//! registration time; the ranked first watcher holds the item, and the next takes over when it closes. The item's text
+//! is the holder's trigger message; a holder that watches several logins gets `Log in to <label>`, and its message
+//! moves to a `Serves:` context line, so each row's item names its own login. A due login's context says it still
+//! works and names its end and the time left. Nothing is stored: the item is gone on the
+//! next read once no open watcher remains or the row stops asking.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -24,11 +28,12 @@ use charliebot_core::logging::TRIGGERS_LOG_TARGET;
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::OpenWaitingRow;
 use charliebot_services::host_row::{
-  Finding, HostLoginRow, LoginWait, ProbeStatus, READBACK_TIMEOUT_SEC, RowState,
+  Finding, HostLoginRow, LoginRenewal, LoginWait, ProbeStatus, READBACK_TIMEOUT_SEC, RowState,
 };
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus, WatchTarget};
 use futures_util::future::{BoxFuture, join_all};
+use time::OffsetDateTime;
 use tokio::time::sleep;
 
 use super::model::{
@@ -65,10 +70,11 @@ fn watches_login(trigger: &PendingTrigger, name: &str) -> bool {
 
 impl TriggerManager {
   /// One login wait group. Every [`LOGIN_WATCH_POLL`] the cached row catalog is read: a row that left
-  /// `browser_logins` fails the wait, and the wait completes once every row is finished in the same poll: it reads `ok`,
-  /// or it reads `unchecked` and was approved after the trigger was created (its `ok` aged out). A row that
-  /// reads `ok` and then needs the user again keeps the wait going, so every row stays watched until the leg's
-  /// deadline. The catalog read probes no host, so a read error is logged and the poll continues.
+  /// `browser_logins` fails the wait, and the wait completes once every row is finished in the same poll: it reads `ok`
+  /// and its login is not due for renewal, or it reads `unchecked` and was approved after the trigger was created (its
+  /// `ok` aged out). A row that reads `ok` and then needs the user again keeps the wait going, so every row stays
+  /// watched until the leg's deadline. The catalog read probes no host, so a read error is logged and the poll
+  /// continues.
   pub(super) async fn wait_with_login(
     &self,
     trigger: &PendingTrigger,
@@ -152,8 +158,8 @@ impl TriggerManager {
   }
 
   /// The registration check of `login` watch targets: every name must be a configured `host_auth.browser_logins`
-  /// row whose registration check still needs the user. The readbacks run concurrently, each bounded by the readback
-  /// timeout; any other answer refuses the registration.
+  /// row whose registration check still needs the user or whose login is due for renewal. The readbacks run
+  /// concurrently, each bounded by the readback timeout; any other answer refuses the registration.
   pub(super) async fn verify_login_watches(
     &self,
     targets: &[WatchTarget],
@@ -186,9 +192,16 @@ impl TriggerManager {
       }
     });
     let answers = join_all(checks).await;
+    // The verdict reads the catalog as the checks leave it: a check that flipped a row to `ok` still names its
+    // renewal.
+    let fresh = (readers.rows)(&self.features).map_err(TriggerCreateError::Failure)?;
     for answer in answers {
       let (name, found) = answer?;
-      let row = rows.iter().find(|row| row.name == name).expect("the catalog check passed");
+      let Some(row) = fresh.iter().find(|row| row.name == name) else {
+        return Err(TriggerCreateError::Verify(format!(
+          "login {name:?} is not a configured /host-auth login row"
+        )));
+      };
       let Some((state, finding)) = found else {
         return Err(TriggerCreateError::Verify(format!(
           "login {name:?} is not in the /host-auth table"
@@ -200,17 +213,20 @@ impl TriggerManager {
   }
 }
 
-/// Whether the wait is over for this row.
+/// Whether the wait is over for this row: it reads `ok` and its login is not due for renewal — a renewal, or a login
+/// that was never due — or it reads `unchecked` and was approved after the trigger was created (its `ok` aged out). An
+/// `ok` row due for renewal, or past its end under the cached `ok`, keeps the wait.
 fn login_finished(row: &HostLoginRow, watched_since: UtcDateTime) -> anyhow::Result<bool> {
   Ok(match (row.state, row.approved_at.as_deref()) {
-    (RowState::Ok, _) => true,
+    (RowState::Ok, _) => !row.asks(),
     (RowState::Unchecked, Some(approved)) => UtcDateTime::parse(approved)? > watched_since,
     _ => false,
   })
 }
 
 /// The registration rule for one readback answer: the row must read `needs_user` with a finished check or a
-/// needs-user probe. Every other answer refuses, and an answer the rule does not name is an error.
+/// needs-user probe, or read `ok` with a login due for renewal. Every other answer refuses, and an answer the rule
+/// does not name is an error.
 fn judge_login_check(
   name: &str,
   row: &HostLoginRow,
@@ -219,9 +235,16 @@ fn judge_login_check(
 ) -> Result<(), TriggerCreateError> {
   match (state, finding) {
     (RowState::NeedsUser, Finding::Check { exit: Some(_) } | Finding::Probe(_)) => Ok(()),
-    (RowState::Ok, _) => Err(TriggerCreateError::Verify(format!(
-      "login {name:?} is already valid, so it has no approval to wait for"
-    ))),
+    (RowState::Ok, _) => match row.renewal {
+      Some(LoginRenewal::Due { .. } | LoginRenewal::Overdue { .. }) => Ok(()),
+      Some(LoginRenewal::Held) => Err(TriggerCreateError::Verify(format!(
+        "login {name:?} cannot be renewed early: while its ssh host accepts connections a login gives no new approval \
+         link (a Tailscale check-mode approval has to end first)"
+      ))),
+      None => Err(TriggerCreateError::Verify(format!(
+        "login {name:?} is already valid, so it has no approval to wait for"
+      ))),
+    },
     (RowState::Broken, Finding::CannotRun) => Err(TriggerCreateError::Verify(format!(
       "login {name:?} cannot run its check: {}",
       row.detail.lines().next().unwrap_or_default()
@@ -248,8 +271,8 @@ fn judge_login_check(
   }
 }
 
-/// The derived Waiting on you items (`registry.login_waiting_items`): one per `needs_user` login row that an open
-/// session's pending `login` watch holds.
+/// The derived Waiting on you items (`registry.login_waiting_items`): one per login row that needs the user or is due
+/// for renewal and that an open session's pending `login` watch holds.
 pub(crate) fn derived_waiting_rows(
   features: &FeatureContext,
 ) -> BoxFuture<'_, anyhow::Result<Vec<OpenWaitingRow>>> {
@@ -356,25 +379,32 @@ async fn open_watchers(
   Ok(watched)
 }
 
-/// One item per `needs_user` row with an open watcher, held by the first of its ranked watchers.
+/// One item per row that needs the user or is due for renewal, with an open watcher, held by the first of its ranked
+/// watchers. A due login's context says it still works and names its end and the time left; every other row's is its
+/// readback detail.
 async fn derived_rows(features: &FeatureContext) -> anyhow::Result<Vec<OpenWaitingRow>> {
   let read_rows = features.hooks.host_row_readers()?.rows;
   let catalog = read_rows(features)?;
-  let needs_user: HashMap<&str, &HostLoginRow> = catalog
-    .iter()
-    .filter(|row| row.state == RowState::NeedsUser)
-    .map(|row| (row.name.as_str(), row))
-    .collect();
-  if needs_user.is_empty() {
+  let now = OffsetDateTime::now_utc();
+  let asks: HashMap<&str, &HostLoginRow> =
+    catalog.iter().filter(|row| row.asks()).map(|row| (row.name.as_str(), row)).collect();
+  if asks.is_empty() {
     return Ok(Vec::new());
   }
   let mut rows = Vec::new();
-  for (name, open) in open_watchers(features, |name| needs_user.contains_key(name)).await? {
+  for (name, open) in open_watchers(features, |name| asks.contains_key(name)).await? {
     let (holder, _) = &open[0];
     let mut others: Vec<&(Watcher, String)> = open[1..].iter().collect();
     others.sort_by_key(|(watcher, _)| watcher.created_at);
-    let row = needs_user[name.as_str()];
-    let mut context = format!("Readback: {}", row.detail);
+    let row = asks[name.as_str()];
+    let mut context = if matches!(row.renewal, Some(LoginRenewal::Due { .. })) {
+      match row.renewal.and_then(|renewal| renewal.ends_text(now)) {
+        Some(ends) => format!("Still works. {ends}"),
+        None => "Still works.".to_string(),
+      }
+    } else {
+      format!("Readback: {}", row.detail)
+    };
     let text = if holder.login_count > 1 {
       context.push_str(&format!("\nServes: {}", holder.message));
       format!("Log in to {}", row.label)

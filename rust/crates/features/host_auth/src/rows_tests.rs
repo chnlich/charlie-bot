@@ -128,7 +128,10 @@ fn the_status_route_summary_lists_each_row_once() {
     json!({"id": "host:c", "state": "unreachable"}),
     json!({"id": "host:d", "state": "ok"}),
   ];
-  assert_eq!(summary(&rows), json!({"needs_user": ["login:a"], "broken": ["login:b"]}));
+  assert_eq!(
+    summary(&rows, &[]),
+    json!({"needs_user": ["login:a"], "broken": ["login:b"], "due_for_renewal": []})
+  );
 }
 
 /// The table of one login named `login`, with its stored status and last approval, and the hosts in `hosts`.
@@ -332,6 +335,226 @@ fn a_login_is_soon_under_three_days_and_a_short_lived_one_in_its_last_quarter() 
     assert_eq!(row["state"], json!("ok"), "{name}");
     assert_eq!(row["state_label"] == json!("Renew soon"), soon, "{name}");
   }
+}
+
+/// One login's catalog renewal verdict: the state file holds `login`'s record under its own name with `status` and
+/// `approved` as its approval, and `check_hosts` is the Tailscale check-mode list.
+fn renewal_of(
+  login: &BrowserLoginConfig,
+  status: &str,
+  approved: Option<OffsetDateTime>,
+  check_hosts: &[String],
+  now: OffsetDateTime,
+) -> Option<LoginRenewal> {
+  let mut state = crate::state_file::empty_state();
+  let mut logins = Map::new();
+  logins.insert(
+    login.name.clone(),
+    json!({"status": status, "last_approved_at": approved.map(isoformat)}),
+  );
+  state.insert("logins".to_string(), Value::Object(logins));
+  catalog(&state, None, std::slice::from_ref(login), check_hosts, now)
+    .expect("the catalog builds")
+    .remove(0)
+    .renewal
+}
+
+#[test]
+fn the_catalog_gives_a_working_login_its_renewal_verdict() {
+  let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
+  let day = 86400i64;
+  // ends_at is the approval plus the lifetime; left is ends_at minus now. `approved` places the end `left` ahead.
+  let approved = |lifetime: i64, left: Duration| now + left - Duration::seconds(lifetime);
+  let end = |left: Duration| now + left;
+  // Due inside the page's limit: under three days for a login whose lifetime is longer, the last quarter of a short
+  // one — the boundary the page's `expiry_soon` mark and the watch registration share.
+  for (name, lifetime, left) in [
+    ("a week left of three days", 7 * day, Duration::days(3) - Duration::minutes(1)),
+    ("six hours left of a day", day, Duration::hours(6) - Duration::minutes(1)),
+  ] {
+    let login = login_config("login", Some(u64::try_from(lifetime).expect("a lifetime")));
+    assert_eq!(
+      renewal_of(&login, "ok", Some(approved(lifetime, left)), &[], now),
+      Some(LoginRenewal::Due { ends_at: end(left) }),
+      "{name}"
+    );
+  }
+  // Not due a minute past the limit, while the row needs the user, on demand, or has no end to count.
+  for (name, lifetime, left) in [
+    ("three days and a minute of a week", 7 * day, Duration::days(3) + Duration::minutes(1)),
+    ("six hours and a minute of a day", day, Duration::hours(6) + Duration::minutes(1)),
+  ] {
+    let login = login_config("login", Some(u64::try_from(lifetime).expect("a lifetime")));
+    assert_eq!(renewal_of(&login, "ok", Some(approved(lifetime, left)), &[], now), None, "{name}");
+  }
+  let week = login_config("login", Some(u64::try_from(7 * day).expect("a lifetime")));
+  let in_window = approved(7 * day, Duration::days(2));
+  assert_eq!(renewal_of(&week, "needs_user", Some(in_window), &[], now), None);
+  let mut on_demand = week.clone();
+  on_demand.on_demand = true;
+  assert_eq!(renewal_of(&on_demand, "ok", Some(in_window), &[], now), None);
+  assert_eq!(
+    renewal_of(&login_config("login", None), "ok", Some(now - Duration::days(1)), &[], now),
+    None,
+    "a login with no lifetime has no end to be due by"
+  );
+  // Past its end while the cached ok still stands.
+  assert_eq!(
+    renewal_of(&week, "ok", Some(approved(7 * day, Duration::days(-1))), &[], now),
+    Some(LoginRenewal::Overdue { ends_at: end(Duration::days(-1)) })
+  );
+}
+
+#[test]
+fn a_check_mode_login_inside_the_limit_is_held_not_due() {
+  let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
+  let mut login = login_config("login", Some(7 * 86400));
+  login.host = Some("host1".to_string());
+  let mut state = crate::state_file::empty_state();
+  state.insert(
+    "hosts".to_string(),
+    json!([{"alias": "host1", "hostname": "host1.example.internal", "status": "ok", "detail": "",
+      "last_probe_at": "2026-11-20T11:59:00+00:00"}]),
+  );
+  let check_hosts = vec!["host1".to_string()];
+  // The same host under another of its names is held too: Start gives no early link for it either.
+  let ssh_hosts =
+    crate::ssh_config::parse_hosts("Host host1 host1-alias\n  HostName host1.example.internal\n")
+      .expect("the ssh config parses");
+  let aliased = BrowserLoginConfig { host: Some("host1-alias".to_string()), ..login.clone() };
+  let mut aliased_state = state.clone();
+  aliased_state.insert(
+    "logins".to_string(),
+    json!({"login": {"status": "ok", "last_approved_at": isoformat(now - Duration::days(5))}}),
+  );
+  let row =
+    catalog(&aliased_state, Some(&ssh_hosts), std::slice::from_ref(&aliased), &check_hosts, now)
+      .expect("the catalog builds")
+      .remove(0);
+  assert_eq!(row.renewal, Some(LoginRenewal::Held), "{row:?}");
+  let mut row_of = |approved: OffsetDateTime| {
+    state.insert(
+      "logins".to_string(),
+      json!({"login": {"status": "ok", "last_approved_at": isoformat(approved)}}),
+    );
+    catalog(&state, None, std::slice::from_ref(&login), &check_hosts, now)
+      .expect("the catalog builds")
+      .remove(0)
+      .renewal
+  };
+  // Two days left of a week: inside the limit, but Tailscale gives a new link only after the approval ends.
+  assert_eq!(row_of(now - Duration::days(5)), Some(LoginRenewal::Held));
+  // Six days left: outside the limit. One day past the end: the approval has ended, so a new link is available and
+  // the login asks as an overdue one does.
+  assert_eq!(row_of(now - Duration::days(1)), None);
+  // The host probe of 11:59 is later than this end, so it read `ok` since the end.
+  assert_eq!(row_of(now - Duration::days(8)), None);
+  // An end a second ago is later than that probe: the `ok` is from before the end.
+  let ends_at = now - Duration::seconds(1);
+  assert_eq!(row_of(ends_at - Duration::days(7)), Some(LoginRenewal::Overdue { ends_at }));
+}
+
+#[test]
+fn an_ok_read_after_the_recorded_end_asks_nothing() {
+  let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
+  let login = login_config("login", Some(7 * 86400));
+  // Approved eight days ago, so the recorded end passed a day ago.
+  let row_of = |checked: OffsetDateTime| {
+    let mut state = crate::state_file::empty_state();
+    state.insert(
+      "logins".to_string(),
+      json!({"login": {"status": "ok", "last_approved_at": isoformat(now - Duration::days(8)),
+        "last_check_at": isoformat(checked)}}),
+    );
+    catalog(&state, None, std::slice::from_ref(&login), &[], now)
+      .expect("the catalog builds")
+      .remove(0)
+  };
+  // Renewed in a terminal: the check reads `ok` after the end, and the approval stays old.
+  let renewed = row_of(now - Duration::hours(1));
+  assert_eq!(renewed.renewal, None);
+  assert!(!renewed.asks());
+  // The cached `ok` from before the end keeps asking.
+  let cached = row_of(now - Duration::days(2));
+  assert_eq!(cached.renewal, Some(LoginRenewal::Overdue { ends_at: now - Duration::days(1) }));
+  assert!(cached.asks());
+}
+
+#[test]
+fn a_claude_login_is_due_by_its_credentials_end_and_a_new_far_end_clears_it() {
+  let config_dir = tempfile::tempdir().expect("the Claude config directory is created");
+  let mut login = login_config("claude-x", None);
+  login.claude_config_dir = Some(config_dir.path().to_path_buf());
+  let now = timestamps::parse("2026-12-17T18:10:00+00:00").expect("the stamp parses");
+  let credentials = config_dir.path().join(".credentials.json");
+  let state = crate::state_file::empty_state();
+  let ends_at = |left: Duration| now + left;
+  let row_of = |left: Duration| {
+    let end_ms = ends_at(left).unix_timestamp() * 1000;
+    let access_ms = (now.unix_timestamp() + 3600) * 1000;
+    std::fs::write(
+      &credentials,
+      format!(
+        r#"{{"claudeAiOauth":{{"accessToken":"synthetic","expiresAt":{access_ms},"refreshToken":"synthetic","refreshTokenExpiresAt":{end_ms}}}}}"#
+      ),
+    )
+    .expect("the credential file writes");
+    catalog(&state, None, std::slice::from_ref(&login), &[], now)
+      .expect("the catalog builds")
+      .remove(0)
+      .renewal
+  };
+  // Two days twelve hours left: due. The recorded boundary: three days and a minute is not, three days minus one
+  // minute is.
+  assert_eq!(
+    row_of(Duration::days(2) + Duration::hours(12)),
+    Some(LoginRenewal::Due { ends_at: ends_at(Duration::days(2) + Duration::hours(12)) })
+  );
+  assert_eq!(row_of(Duration::days(3) + Duration::minutes(1)), None);
+  assert_eq!(
+    row_of(Duration::days(3) - Duration::minutes(1)),
+    Some(LoginRenewal::Due { ends_at: ends_at(Duration::days(3) - Duration::minutes(1)) })
+  );
+  // A renewal that moves the end seven days out clears the verdict: the watch finishes and the ask is gone.
+  assert_eq!(row_of(Duration::days(7)), None);
+  // Past its end under the cached ok it asks as a needs_user login does.
+  assert_eq!(
+    row_of(Duration::days(-1)),
+    Some(LoginRenewal::Overdue { ends_at: ends_at(Duration::days(-1)) })
+  );
+}
+
+#[test]
+fn the_due_list_names_the_logins_due_for_renewal_for_the_status_summary() {
+  let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
+  let day = 86400i64;
+  let mut held = login_config("held", Some(u64::try_from(7 * day).expect("a lifetime")));
+  held.host = Some("host1".to_string());
+  let logins = vec![
+    login_config("due", Some(u64::try_from(7 * day).expect("a lifetime"))),
+    login_config("fine", Some(u64::try_from(7 * day).expect("a lifetime"))),
+    login_config("needs", None),
+    held,
+  ];
+  let mut state = crate::state_file::empty_state();
+  state.insert(
+    "hosts".to_string(),
+    json!([{"alias": "host1", "hostname": "host1.example.internal", "status": "ok", "detail": "",
+      "last_probe_at": "2026-11-20T11:59:00+00:00"}]),
+  );
+  let approved = isoformat(now - Duration::days(5));
+  state.insert(
+    "logins".to_string(),
+    json!({
+      "due": {"status": "ok", "last_approved_at": approved},
+      "fine": {"status": "ok", "last_approved_at": isoformat(now - Duration::days(1))},
+      "needs": {"status": "needs_user"},
+      "held": {"status": "ok", "last_approved_at": approved},
+    }),
+  );
+  let due =
+    renewal_due(&state, None, &logins, &["host1".to_string()], now).expect("the list builds");
+  assert_eq!(due, ["login:due"], "the held check-mode login is not due: {due:?}");
 }
 
 #[test]
@@ -570,11 +793,14 @@ fn a_row_on_demand_asks_nobody_and_stands_last_unless_it_is_broken() {
   let table = rows(&state, None, &logins, &[], now).expect("the rows build");
   let ids: Vec<&str> = table.iter().map(|row| row["id"].as_str().expect("the id")).collect();
   assert_eq!(ids, ["login:needs", "login:broken", "login:ok", "login:ended", "login:ending"]);
-  assert_eq!(summary(&table), json!({"needs_user": ["login:needs"], "broken": ["login:broken"]}));
+  assert_eq!(
+    summary(&table, &[]),
+    json!({"needs_user": ["login:needs"], "broken": ["login:broken"], "due_for_renewal": []})
+  );
   // The state stays what a login watch reads, both in the row and in the catalog the watch takes.
   assert_eq!(table[3]["state"], json!("needs_user"));
   assert_eq!(table[3]["on_demand"], json!(true));
-  let watched = catalog(&state, None, &logins, now).expect("the catalog builds");
+  let watched = catalog(&state, None, &logins, &[], now).expect("the catalog builds");
   assert_eq!(watched[0].state, RowState::NeedsUser);
   assert_eq!(table[4]["expiry_soon"], json!(false));
   let home: Vec<String> = crate::attention_rows::attention(&state, None, &logins, now)

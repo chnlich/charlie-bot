@@ -84,6 +84,13 @@ pub fn zone() -> Result<TimeZone, ZoneError> {
   load_iana(&current())
 }
 
+/// The `%Y-%m-%d %H:%M %Z` text of the instant `unix_seconds` names, in the instance zone.
+pub fn stamp_text(unix_seconds: i64) -> Result<String, ZoneError> {
+  let moment = Timestamp::from_second(unix_seconds)
+    .map_err(|error| ZoneError(format!("{unix_seconds} is not an instant: {error}")))?;
+  Ok(moment.to_zoned(zone()?).strftime("%Y-%m-%d %H:%M %Z").to_string())
+}
+
 /// The calendar day of the instance zone that an instant falls in (`day_of`).
 pub fn day_of(moment: Timestamp) -> Result<Date, ZoneError> {
   Ok(moment.to_zoned(zone()?).date())

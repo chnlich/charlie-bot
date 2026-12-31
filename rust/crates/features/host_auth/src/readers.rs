@@ -67,7 +67,13 @@ pub fn host_login_rows(features: &FeatureContext) -> anyhow::Result<Vec<HostLogi
   let state = host_auth::read_state(&state_path(features)?)?;
   let cfg = features.config.get()?;
   let ssh_hosts = host_auth::readable_ssh_hosts(&host_auth::ssh_config_path());
-  rows::catalog(&state, ssh_hosts.as_ref(), &config::browser_logins(&cfg)?, timestamps::utc_now())
+  rows::catalog(
+    &state,
+    ssh_hosts.as_ref(),
+    &config::browser_logins(&cfg)?,
+    &config::tailscale_check_hosts(&cfg),
+    timestamps::utc_now(),
+  )
 }
 
 /// The `/host-auth` rows that need the user or are broken, from the cached state. A read probes nothing.

@@ -149,7 +149,8 @@ pub fn status_body(
   let mut state = host_auth::load_state(state_path);
   let ssh_hosts = host_auth::readable_ssh_hosts(config_path);
   let rows = rows::rows(&state, ssh_hosts.as_ref(), logins, check_hosts, now)?;
-  let summary = rows::summary(&rows);
+  let due = rows::renewal_due(&state, ssh_hosts.as_ref(), logins, check_hosts, now)?;
+  let summary = rows::summary(&rows, &due);
   state.insert("rows".to_string(), Value::Array(rows));
   state.insert("summary".to_string(), summary);
   Ok(Value::Object(state))

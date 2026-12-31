@@ -1,11 +1,13 @@
 //! The `/host-auth` row vocabulary that `features/host_auth` owns and the other features read through the registry: a
-//! row's state, the finding of its latest check, the probe verdict an ssh host answers with, and the cached login
-//! catalog.
+//! row's state, the finding of its latest check, the probe verdict an ssh host answers with, the cached login
+//! catalog, and what a catalog row says about renewing its login.
 //!
 //! `host_auth` derives a row's state from a finding and runs every row check through one function. `features/web_reply`
 //! checks a login item through the same reader before it stores the item, and `features/cron` names the login row that
 //! a host's derived Waiting on you item targets. Those features reach the vocabulary here, not through `host_auth`. The
 //! readers that combine this vocabulary with the runtime's context belong to `registry`, so this module stays a leaf.
+
+use time::OffsetDateTime;
 
 /// The longest a readback runs before its check times out, in seconds. A write-time check waits for no longer.
 pub const READBACK_TIMEOUT_SEC: u64 = 30;
@@ -125,8 +127,35 @@ pub struct AttentionRow {
   pub detail: String,
 }
 
+/// What a catalog row says about renewing its login while the row reads `ok`: the one verdict the page's `expiry_soon`
+/// mark, the watch registration, the wait, the ask and the message share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginRenewal {
+  /// The login still works and the user can renew it now; `ends_at` is its approval end.
+  Due { ends_at: OffsetDateTime },
+  /// The approval end passed while a cached `ok` from before it still stands.
+  Overdue { ends_at: OffsetDateTime },
+  /// A login bound to an ssh host inside the renew limit: while the host accepts connections a login gives no new
+  /// link, so the login cannot be renewed early.
+  Held,
+}
+
+impl LoginRenewal {
+  /// `Ends <the end's local stamp>, in <the whole hours left> h.` for a login due for renewal, `None` for any other
+  /// verdict. A zone that does not resolve gives `None`, and the caller's text falls back to the plain readback.
+  pub fn ends_text(&self, now: OffsetDateTime) -> Option<String> {
+    let LoginRenewal::Due { ends_at } = *self else {
+      return None;
+    };
+    let hours = (ends_at - now).whole_hours().max(1);
+    let stamp = charliebot_core::instance_zone::stamp_text(ends_at.unix_timestamp()).ok()?;
+    Some(format!("Ends {stamp}, in {hours} h."))
+  }
+}
+
 /// One configured `/host-auth` login row as the cached state gives it, with no live probe: its name, the text the page shows for
-/// it, the ssh host it is bound to, its cached state and detail, and the time its login was last approved.
+/// it, the ssh host it is bound to, its cached state and detail, the time its login was last approved, and what the
+/// row says about renewing the login.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostLoginRow {
   pub name: String,
@@ -135,6 +164,19 @@ pub struct HostLoginRow {
   pub state: RowState,
   pub detail: String,
   pub approved_at: Option<String>,
+  /// The row's renewal verdict; `None` when the login is not due for renewal, cannot be renewed early, or does not
+  /// read `ok`.
+  pub renewal: Option<LoginRenewal>,
+}
+
+impl HostLoginRow {
+  /// Whether the row asks the user for its login: it reads `needs_user`, or its login is due for renewal or has
+  /// passed its end while the cached `ok` stands. An `ok` row that is not due, and one held because it cannot be
+  /// renewed early, asks nothing.
+  pub fn asks(&self) -> bool {
+    self.state == RowState::NeedsUser
+      || matches!(self.renewal, Some(LoginRenewal::Due { .. } | LoginRenewal::Overdue { .. }))
+  }
 }
 
 /// One login row that open sessions watch, whatever its state: the row's name, and the session that holds its ask with

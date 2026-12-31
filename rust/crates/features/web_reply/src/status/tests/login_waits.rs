@@ -17,6 +17,7 @@ fn login_row(name: &str, state: RowState, approved_at: Option<&str>) -> HostLogi
     state,
     detail: "Synthetic check output".to_string(),
     approved_at: approved_at.map(str::to_string),
+    renewal: None,
   }
 }
 

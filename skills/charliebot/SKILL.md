@@ -166,7 +166,9 @@ A script-run spec carries `## Test Conditions`: one line per result condition wi
 
 `charliebot session trigger --help` states the flags, the limits and the cancel semantics. What it does not say:
 
-- `--watch` also takes `login:NAME`, a `host_auth.browser_logins` row that fires when the login reads ok.
+- `--watch` also takes `login:NAME`, a `host_auth.browser_logins` row that fires when the login reads ok and is not
+  due for renewal. A login due for renewal (listed in the status `summary.due_for_renewal`) takes the same watch:
+  its ask names the end and the time left, and the watch completes when the login is renewed.
   A session that needs an `on_demand` login registers `--watch login:<name>` itself: nothing else asks for it.
 - A local `--cmd` starts in the session cgroup and outlives the run.
 - Watch messages begin `[Scheduled trigger fired | <reason>]`: `completed` (every target finished and every `--cmd`

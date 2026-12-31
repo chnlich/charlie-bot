@@ -20,6 +20,7 @@ use charliebot_core::ui_text::check_label;
 use charliebot_services::backend::CLAUDE_CONFIG_DIR_ENV;
 use regex::Regex;
 use serde_yaml::Value;
+use time::{Duration, OffsetDateTime};
 
 /// The names a start route accepts, one URL segment without separators.
 const NAME_PATTERN: &str = r"^[a-z0-9-]+$";
@@ -96,6 +97,27 @@ fn claude_login_name(label: &str) -> String {
     let encoded = label.bytes().map(|byte| format!("{byte:02x}")).collect::<String>();
     format!("claude-encoded-{encoded}")
   }
+}
+
+/// How long before its end a login is marked for renewal.
+const RENEW_BEFORE: Duration = Duration::days(3);
+
+/// Whether a login that ends at `ends_at` has not ended and has less than [`RENEW_BEFORE`] left. A login whose whole
+/// configured lifetime is no longer than that uses a quarter of its lifetime instead, so that it is not marked for its
+/// whole life.
+pub(crate) fn within_renew_limit(
+  lifetime_sec: Option<u64>,
+  ends_at: OffsetDateTime,
+  now: OffsetDateTime,
+) -> bool {
+  let lifetime =
+    lifetime_sec.and_then(|seconds| i64::try_from(seconds).ok()).map(Duration::seconds);
+  let limit = match lifetime {
+    Some(lifetime) if lifetime <= RENEW_BEFORE => lifetime / 4,
+    _ => RENEW_BEFORE,
+  };
+  let left = ends_at - now;
+  left.is_positive() && left < limit
 }
 
 /// The ssh aliases of the hosts in Tailscale's check mode, in config order.

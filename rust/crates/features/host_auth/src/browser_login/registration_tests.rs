@@ -212,7 +212,7 @@ async fn page_reads_row_checks_the_poll_and_the_watch_read_open_no_connection() 
     "Unknown"
   );
   assert_eq!(
-    rows::catalog(&state, None, logins, now).expect("the catalog")[0].state,
+    rows::catalog(&state, None, logins, &["host1".to_string()], now).expect("the catalog")[0].state,
     RowState::Unchecked
   );
   assert_eq!(listed.connections(), 0);

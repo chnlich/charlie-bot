@@ -283,6 +283,7 @@ mod tests {
       state,
       detail: String::new(),
       approved_at: None,
+      renewal: None,
     };
     set_login_rows(&home.root(), vec![login(RowState::NeedsUser)]);
     store_waiting(

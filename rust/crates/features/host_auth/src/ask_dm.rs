@@ -1,9 +1,11 @@
 //! The direct message of a login ask: one per login when an open session starts to wait for the user to log in.
 //!
-//! A login ask is a `needs_user` login row that an open session watches. The login's record keeps `ask_waited_at` from
-//! the message until the ask ends: the row reads `ok`, or no open session has waited on the row for [`ASK_END_AFTER`].
-//! A login bound to an ssh host shares that one message with the host's own: whichever goes first stands for both, and
-//! the host's `dm_status` then holds [`HOST_TOLD_BY_ASK`].
+//! A login ask is a `needs_user` login row, or one whose login is due for renewal, that an open session watches. The
+//! login's record keeps `ask_waited_at` from the message until the ask ends: the row stops asking — it reads `ok` and
+//! its login is not due — or no open session has waited on the row for [`ASK_END_AFTER`]. A login due for renewal
+//! sends a message that names the login's end rather than a session's wait. A login bound to an ssh host, which is
+//! never due, shares the `needs_user` message with the host's own: whichever goes first stands for both, and the host's `dm_status` then holds
+//! [`HOST_TOLD_BY_ASK`].
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -13,12 +15,12 @@ use charliebot_compat::host_auth_page::login_row_link;
 use charliebot_compat::session_links::session_page_path;
 use charliebot_core::config::HOST_AUTH_SECTION_KEY;
 use charliebot_services::FeatureContext;
-use charliebot_services::host_row::{HostLoginRow, LoginWait};
+use charliebot_services::host_row::{HostLoginRow, LoginRenewal, LoginWait};
 use serde_json::{Map, Value, json};
 use time::{Duration, OffsetDateTime};
 
 use crate::attention::RowState;
-use crate::config::{BrowserLoginConfig, HostAuthConfig, browser_logins};
+use crate::config::{BrowserLoginConfig, HostAuthConfig, browser_logins, tailscale_check_hosts};
 use crate::host_auth::{self, State};
 use crate::login_state;
 use crate::probe::ProbeStatus;
@@ -41,12 +43,13 @@ const LABEL_CHARS: usize = 80;
 struct Catalog<'a> {
   ssh_hosts: Option<SshHosts>,
   logins: &'a [BrowserLoginConfig],
+  check_hosts: &'a [String],
   now: OffsetDateTime,
 }
 
 impl Catalog<'_> {
   fn rows(&self, state: &State) -> anyhow::Result<Vec<HostLoginRow>> {
-    rows::catalog(state, self.ssh_hosts.as_ref(), self.logins, self.now)
+    rows::catalog(state, self.ssh_hosts.as_ref(), self.logins, self.check_hosts, self.now)
   }
 
   /// The alias that lists the state entry of the host that the row is bound to.
@@ -75,8 +78,13 @@ pub(crate) async fn ask_step(
     .into_iter()
     .map(|wait| (wait.login.clone(), wait))
     .collect();
-  let catalog =
-    Catalog { ssh_hosts: host_auth::readable_ssh_hosts(config_path), logins: &logins, now };
+  let check_hosts = tailscale_check_hosts(&cfg);
+  let catalog = Catalog {
+    ssh_hosts: host_auth::readable_ssh_hosts(config_path),
+    logins: &logins,
+    check_hosts: &check_hosts,
+    now,
+  };
   end_and_refresh(state_path, &catalog, &waits)?;
 
   let settings = cfg.section::<HostAuthConfig>(HOST_AUTH_SECTION_KEY);
@@ -88,7 +96,8 @@ pub(crate) async fn ask_step(
   let state = host_auth::read_state(state_path)?;
   let mut covered = HashSet::new();
   for row in catalog.rows(&state)? {
-    let Some(wait) = waits.get(&row.name).filter(|_| row.state == RowState::NeedsUser) else {
+    let due = matches!(row.renewal, Some(LoginRenewal::Due { .. }));
+    let Some(wait) = waits.get(&row.name).filter(|_| row.asks()) else {
       continue;
     };
     let host = catalog.host_of(&row);
@@ -100,7 +109,11 @@ pub(crate) async fn ask_step(
       continue;
     }
     if !host_message_sent(&state, host)? {
-      let text = message(user, public_url, wait, &row.label);
+      let text = if due {
+        due_message(user, public_url, &catalog, &row)
+      } else {
+        message(user, public_url, wait, &row.label)
+      };
       let sent = match features.hooks.user_dm_sender() {
         Ok(user_dm) => user_dm(features, user, &text).await,
         Err(error) => Err(error),
@@ -130,7 +143,7 @@ fn end_and_refresh(
       let Some(waited_at) = login_state::login_state(state, &row.name)?.ask_waited_at else {
         continue;
       };
-      let next = if row.state == RowState::Ok {
+      let next = if row.state == RowState::Ok && !row.asks() {
         None
       } else if waits.contains_key(&row.name) {
         Some(isoformat(catalog.now))
@@ -175,12 +188,13 @@ fn host_message_sent(state: &State, host: Option<&str>) -> anyhow::Result<bool> 
   Ok(false)
 }
 
-/// The mark of a told ask, written to the state read now and only while the ask still holds: a row that turned `ok`
-/// during the send keeps no mark. A bound host that waits, or that its own message told, is marked as told by this ask.
+/// The mark of a told ask, written to the state read now and only while the ask still holds: a row that stopped
+/// asking during the send keeps no mark. A bound host that waits, or that its own message told, is marked as told by
+/// this ask.
 fn mark_told(state_path: &Path, catalog: &Catalog<'_>, name: &str) -> anyhow::Result<()> {
   host_auth::update_state(state_path, |state| {
     let rows = catalog.rows(state)?;
-    let Some(row) = rows.iter().find(|row| row.name == name && row.state != RowState::Ok) else {
+    let Some(row) = rows.iter().find(|row| row.name == name && row.asks()) else {
       return Ok((false, ()));
     };
     login_state::change_login(state, name, |record| {
@@ -227,6 +241,17 @@ fn message(user: &str, public_url: &str, wait: &LoginWait, label: &str) -> Strin
     "<@{user}> {session} is waiting for your login.\n{}\nLog in: {login}",
     slack_text(&wait.message, MESSAGE_CHARS)
   )
+}
+
+/// The message of a login due for renewal: the login still works and names its end, not a session's wait.
+fn due_message(user: &str, public_url: &str, catalog: &Catalog<'_>, row: &HostLoginRow) -> String {
+  let login =
+    slack_link(&format!("{public_url}{}", login_row_link(&row.name)), &row.label, LABEL_CHARS);
+  let label = slack_text(&row.label, LABEL_CHARS);
+  match row.renewal.as_ref().and_then(|renewal| renewal.ends_text(catalog.now)) {
+    Some(ends) => format!("<@{user}> {label} still works. {ends}\nLog in: {login}"),
+    None => format!("<@{user}> {label} still works and is due for renewal.\nLog in: {login}"),
+  }
 }
 
 #[cfg(test)]

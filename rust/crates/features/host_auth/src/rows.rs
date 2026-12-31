@@ -12,7 +12,7 @@ use std::path::Path;
 
 use anyhow::{Context, bail};
 use charliebot_compat::host_auth_page::{LOGIN_ROW_PREFIX, login_row_id};
-use charliebot_services::host_row::HostLoginRow;
+use charliebot_services::host_row::{HostLoginRow, LoginRenewal};
 use serde_json::{Map, Value, json};
 use time::{Duration, OffsetDateTime};
 
@@ -20,7 +20,7 @@ use crate::attention::{Finding, RowState, classify_row_attention};
 use crate::browser_login::{self, LiveAttempt};
 use crate::checking::{self, CheckGuard};
 use crate::claude_row;
-use crate::config::{BrowserLoginConfig, in_check_mode};
+use crate::config::{BrowserLoginConfig, in_check_mode, within_renew_limit};
 use crate::debug_message;
 use crate::host_auth::{self, AliasNotInConfig, ProbeAnswer, State};
 use crate::label_parts::split_label;
@@ -284,27 +284,41 @@ pub(crate) fn config_order<'a>(
   Ok(table)
 }
 
-/// How long before its end a login is marked for renewal.
-const RENEW_BEFORE: Duration = Duration::days(3);
-
-/// Whether the row's login needs renewing soon: the login is not on demand, the row is otherwise available, its login has not ended, and less than
-/// [`RENEW_BEFORE`] is left. A login whose whole configured lifetime is no longer than that uses a quarter of its
-/// lifetime instead, so that it is not marked for its whole life.
+/// Whether the row's login needs renewing soon: the login is not on demand, the row is otherwise available, and its
+/// end lies within the renew limit ([`within_renew_limit`]).
 fn renew_soon(row: &Row, now: OffsetDateTime) -> bool {
   let Some(expires) = row.expires_at else {
     return false;
   };
-  let lifetime = row
-    .login
-    .and_then(|login| login.lifetime_sec)
-    .and_then(|seconds| i64::try_from(seconds).ok())
-    .map(Duration::seconds);
-  let limit = match lifetime {
-    Some(lifetime) if lifetime <= RENEW_BEFORE => lifetime / 4,
-    _ => RENEW_BEFORE,
+  let lifetime_sec = row.login.and_then(|login| login.lifetime_sec);
+  !row.on_demand() && row.state == RowState::Ok && within_renew_limit(lifetime_sec, expires, now)
+}
+
+/// What the row says about renewing its login while it reads `ok`: the one verdict the page's `expiry_soon` mark,
+/// the watch registration, the wait, the ask and the message share.
+/// A login bound to an ssh host reads [`LoginRenewal::Held`] in the renew window: its row reads `ok` because the host
+/// accepts connections, so a Start gets in without a link and renews nothing (Tailscale check mode, and an ssh login
+/// router). Any other login in the window reads [`LoginRenewal::Due`]. A login whose end passed under a cached `ok`
+/// from before that end reads [`LoginRenewal::Overdue`], a host-bound one too. A check that read `ok` after the end
+/// shows a login that works whatever end is recorded, as after a renewal in a terminal. A Claude row stores no check
+/// time: its file is read live, so its end stands. Every other row reads `None`.
+fn renewal(row: &Row, now: OffsetDateTime) -> anyhow::Result<Option<LoginRenewal>> {
+  let Some(ends_at) = row.expires_at else {
+    return Ok(None);
   };
-  let left = expires - now;
-  !row.on_demand() && row.state == RowState::Ok && left.is_positive() && left < limit
+  if row.state != RowState::Ok || row.on_demand() {
+    return Ok(None);
+  }
+  if ends_at <= now {
+    let checked_at = row.checked_at.as_deref().map(timestamps::parse).transpose()?;
+    let read_since_end = checked_at.is_some_and(|at| at > ends_at);
+    return Ok((!read_since_end).then_some(LoginRenewal::Overdue { ends_at }));
+  }
+  if !renew_soon(row, now) {
+    return Ok(None);
+  }
+  let host_bound = row.login.is_some_and(|login| login.host.is_some());
+  Ok(Some(if host_bound { LoginRenewal::Held } else { LoginRenewal::Due { ends_at } }))
 }
 
 /// The table's sort key, the rule `orderOf` in host_auth.html repeats from the row's `state`, `on_demand`,
@@ -391,8 +405,9 @@ pub(crate) fn pending_check_end(
     .transpose()
 }
 
-/// The ids of the rows that need the user and the rows that are broken. The two lists share no row.
-pub fn summary(rows: &[Value]) -> Value {
+/// The ids of the rows that need the user, the rows that are broken, and the logins due for renewal. The lists share
+/// no row: a due login still reads `ok`.
+pub fn summary(rows: &[Value], due: &[String]) -> Value {
   let ids = |wanted: fn(&Value) -> bool| {
     rows.iter().filter(|row| wanted(row)).map(|row| row["id"].clone()).collect::<Vec<Value>>()
   };
@@ -401,6 +416,7 @@ pub fn summary(rows: &[Value]) -> Value {
       asks_user(row["state"].as_str().unwrap_or_default(), row["on_demand"] == json!(true))
     }),
     (RowState::Broken.id()): ids(|row| row["state"] == json!(RowState::Broken.id())),
+    "due_for_renewal": due,
   })
 }
 
@@ -516,18 +532,26 @@ fn probe_finding(answer: &ProbeAnswer) -> anyhow::Result<Finding> {
   Ok(Finding::Probe(verdict))
 }
 
-/// The configured login rows as the cached state gives them, in config order, with no live probe.
+/// The configured login rows as the cached state gives them, in config order, with no live probe. `check_hosts` is the
+/// `host_auth.tailscale_check_hosts` list: a row on a listed alias counts its end from the newest approval of its check rule, the end the page's
+/// `renewable_after` names.
 pub fn catalog(
   state: &State,
   ssh_hosts: Option<&SshHosts>,
   logins: &[BrowserLoginConfig],
+  check_hosts: &[String],
   now: OffsetDateTime,
 ) -> anyhow::Result<Vec<HostLoginRow>> {
   let hosts = host_auth::host_entries(state)?;
   logins
     .iter()
     .map(|login| {
-      let row = login_row(state, &hosts, ssh_hosts, login, None, now)?;
+      let mut row = login_row(state, &hosts, ssh_hosts, login, None, now)?;
+      if in_check_mode(login, check_hosts) {
+        let approved = approval_of(state, logins, check_hosts, login)?;
+        row.expires_at = expiry_of(login.lifetime_sec, approved.as_deref())?;
+      }
+      let renewal = renewal(&row, now)?;
       Ok(HostLoginRow {
         name: login.name.clone(),
         label: login.label.clone(),
@@ -535,9 +559,30 @@ pub fn catalog(
         state: row.state,
         detail: row.detail,
         approved_at: row.approved_at,
+        renewal,
       })
     })
     .collect()
+}
+
+/// The ids of the login rows whose login is due for renewal or has passed its end under the cached `ok`, in config
+/// order: the `summary` list the daily check watches beside `needs_user`.
+pub fn renewal_due(
+  state: &State,
+  ssh_hosts: Option<&SshHosts>,
+  logins: &[BrowserLoginConfig],
+  check_hosts: &[String],
+  now: OffsetDateTime,
+) -> anyhow::Result<Vec<String>> {
+  Ok(
+    catalog(state, ssh_hosts, logins, check_hosts, now)?
+      .into_iter()
+      .filter(|row| {
+        matches!(row.renewal, Some(LoginRenewal::Due { .. } | LoginRenewal::Overdue { .. }))
+      })
+      .map(|row| login_row_id(&row.name))
+      .collect(),
+  )
 }
 
 /// The link probe of a login whose row shows that it needs approval. A passing check that ends the need during the probe

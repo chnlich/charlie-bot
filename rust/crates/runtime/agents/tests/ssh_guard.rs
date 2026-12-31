@@ -4,6 +4,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use charliebot_shell_harness::write_executable;
 
@@ -98,17 +99,17 @@ fn symlinked_guard_path_entry_still_runs_the_real_ssh() {
     .arg("host1")
     .spawn()
     .unwrap();
-  let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+  let deadline = Instant::now() + Duration::from_secs(15);
   let status = loop {
     if let Some(status) = child.try_wait().unwrap() {
       break status;
     }
-    if std::time::Instant::now() >= deadline {
+    if Instant::now() >= deadline {
       child.kill().unwrap();
       child.wait().unwrap();
       panic!("the guard never reached the stub through a symlinked PATH entry; it execs itself");
     }
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::thread::sleep(Duration::from_millis(20));
   };
 
   assert!(status.success(), "the guard runs the stub: {status}");

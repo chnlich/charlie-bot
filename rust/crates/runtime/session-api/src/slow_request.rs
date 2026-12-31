@@ -130,13 +130,16 @@ fn log_line(uri: &Uri, total: Duration, queue: Duration, major_faults: i64, prob
 #[cfg(test)]
 mod tests {
   use std::collections::BTreeMap;
+  use std::fmt::Debug;
   use std::sync::mpsc;
   use std::sync::{Arc, Mutex};
   use std::thread;
 
+  use axum::Router;
   use axum::body::Body;
   use axum::http::{Request, StatusCode};
   use charliebot_core::test_support::{EventSink, install_events};
+  use tokio::runtime::{Builder, Runtime};
   use tower::ServiceExt;
   use tracing::Event;
   use tracing::field::{Field, Visit};
@@ -158,7 +161,7 @@ mod tests {
       self.0.insert(field.name().to_string(), value.to_string());
     }
 
-    fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+    fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
       self.0.insert(field.name().to_string(), format!("{value:?}"));
     }
   }
@@ -174,10 +177,10 @@ mod tests {
   }
 
   /// A runtime whose blocking threads send their `slow_request` lines to `lines`.
-  fn capturing_runtime(lines: &Arc<Lines>) -> tokio::runtime::Runtime {
+  fn capturing_runtime(lines: &Arc<Lines>) -> Runtime {
     let sink = Arc::clone(lines);
     // The line is written on a blocking thread, and a capture covers the thread that installs it.
-    tokio::runtime::Builder::new_current_thread()
+    Builder::new_current_thread()
       .enable_all()
       .on_thread_start(move || std::mem::forget(install_events(sink.clone())))
       .build()
@@ -257,7 +260,7 @@ mod tests {
     let lines = Arc::new(Lines::default());
     let runtime = capturing_runtime(&lines);
     let (_home, handles) = feature_context();
-    let get = |app: axum::Router, path: &str| {
+    let get = |app: Router, path: &str| {
       let request =
         Request::get(path).header("accept-encoding", "gzip").body(Body::empty()).unwrap();
       let response = runtime.block_on(app.oneshot(request)).expect("the route answers");

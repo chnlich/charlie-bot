@@ -1367,14 +1367,16 @@ mod tests {
   use charliebot_core::run_token::RunTokenClaims;
   use charliebot_services::caller_identity::CallerIdentity;
   use charliebot_services::hooks::FeatureContext;
+  use charliebot_store::compact::CompactValue;
   use charliebot_store::metadata::TaskProfile;
   use charliebot_store::run_records::{RunKind, RunRecord};
   use charliebot_store::{CreateTask, StoreError, TaskCaller};
   use serde_json::{Map, json};
   use std::collections::HashSet;
   use std::sync::Arc;
+  use tempfile::TempDir;
 
-  async fn features() -> (tempfile::TempDir, Arc<FeatureContext>) {
+  async fn features() -> (TempDir, Arc<FeatureContext>) {
     let home = tempfile::tempdir().unwrap();
     let features = test_fixtures::claude_features(
       &home.path().join("home"),
@@ -1578,10 +1580,9 @@ mod tests {
         .load_all_facts_view_sync(&meta.id)
         .unwrap()
         .iter()
-        .filter(|event| event
-          .get("request_id")
-          .and_then(charliebot_store::compact::CompactValue::as_str)
-          == Some("browser-send-1"))
+        .filter(
+          |event| event.get("request_id").and_then(CompactValue::as_str) == Some("browser-send-1")
+        )
         .count(),
       1
     );
@@ -1680,10 +1681,9 @@ mod tests {
         .load_all_facts_view_sync(&meta.id)
         .unwrap()
         .iter()
-        .filter(|event| event
-          .get("request_id")
-          .and_then(charliebot_store::compact::CompactValue::as_str)
-          == Some("browser-race"))
+        .filter(
+          |event| event.get("request_id").and_then(CompactValue::as_str) == Some("browser-race")
+        )
         .count(),
       1
     );
@@ -1754,10 +1754,9 @@ mod tests {
     assert_eq!(
       events
         .iter()
-        .filter(|event| event
-          .get("request_id")
-          .and_then(charliebot_store::compact::CompactValue::as_str)
-          == Some("extra-fields"))
+        .filter(
+          |event| event.get("request_id").and_then(CompactValue::as_str) == Some("extra-fields")
+        )
         .count(),
       1
     );

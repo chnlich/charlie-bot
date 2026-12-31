@@ -5,6 +5,9 @@
     title's line. The file-served pages (the file browser and artifact pages) carry neither the bar nor this fragment. The counting belongs to
     rust/crates/runtime/session-api/src/concurrency.rs; the script at the end of this fragment only displays it.
 
+    Until the poll has read the count, the badge's text is a dash and its label says so: a "0" there would read as an
+    idle system. `data-running` stays "0" meanwhile, only to keep the dot grey.
+
     Every page sets `defer_concurrency_badge_poll` before including this fragment. Its badge paints from the markup
     above and starts the poll after the document, so the poller's bytes stay off the page's critical path; the page's
     own handlers call `ConcurrencyBadge` through optional chaining, so they tolerate the script arriving late.
@@ -24,8 +27,8 @@
     <button id="concurrency-badge" class="cb-badge" type="button" data-running="0"
             data-panel-styles="/static/css/concurrency-badge-panel.css?v={{ static_asset_version|urlencode }}"
             aria-haspopup="dialog" aria-expanded="false" aria-controls="concurrency-panel"
-            aria-label="0 running">
-      {{ icon('dot', 7, 'cb-dot', 'aria-hidden="true"') }}<span id="concurrency-count">0<span class="cb-word"> running</span></span>
+            aria-label="Running count not read yet">
+      {{ icon('dot', 7, 'cb-dot', 'aria-hidden="true"') }}<span id="concurrency-count">–<span class="cb-word"> running</span></span>
     </button>
     <span id="concurrency-tip" class="cb-tip" role="tooltip" hidden></span>
     <div id="concurrency-panel" class="cb-panel" role="dialog" aria-label="Concurrent agents" hidden>

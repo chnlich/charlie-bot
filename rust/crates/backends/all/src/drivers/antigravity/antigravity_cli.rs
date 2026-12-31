@@ -191,6 +191,8 @@ impl CliDriver for AntigravityBackend {
 
 #[cfg(test)]
 mod tests {
+  use std::time::Duration;
+
   use serde_json::Map;
 
   use super::*;
@@ -221,7 +223,7 @@ mod tests {
       let start = OffsetDateTime::now_utc();
       let retry = driver.retry_after(&message).unwrap();
       let end = OffsetDateTime::now_utc();
-      assert_eq!(retry.after, std::time::Duration::from_secs(seconds));
+      assert_eq!(retry.after, Duration::from_secs(seconds));
       assert!((start + retry.after..=end + retry.after).contains(&retry.resets_at));
       assert!(!retry.waited_in_run);
     }

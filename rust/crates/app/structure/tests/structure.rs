@@ -7,8 +7,8 @@
 //!
 //! The rules live beside the data each check reads. `group_of_dir` and `allowed_groups` hold the group mapping and
 //! the directions. `RUNTIME_LAYERS` holds the layer order. `module_outgoing` holds the module-graph edges.
-//! `OWNER_TABLE`, `PATH_ARGUMENT_OWNER_TABLE`, `COMMAND_OWNER_TABLE` and `SPELLING_CLASSES` hold the owned names,
-//! command lines and name classes.
+//! `OWNER_TABLE`, `PATH_ARGUMENT_OWNER_TABLE`, `COMMAND_OWNER_TABLE` and
+//! `SPELLING_CLASSES` hold the owned names, command lines and name classes.
 //! `FORMAT_TABLE` holds the file-kind writers. `POOL_MEMBER_RAW_RECORDS` and `POOL_MEMBER_FILTERS` hold the unfiltered session-record calls and the
 //! display filters. `UI_TEXT_EXEMPTIONS` lists the files whose Han, kana or Hangul letters a model or a user reads.
 
@@ -3199,8 +3199,8 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
 ];
 
 /// The phrases that one crate owns: the response detail sentences that a route answers with, the log
-/// event names a request path writes, and the help text that several commands print. A site reads the owner's const, so a reworded phrase reaches every
-/// site at once. Each row matches its phrase whole: a phrase splits on no separator that the name
+/// event names a request path writes, and the help text that several commands print. A site reads
+/// the owner's const, so a reworded phrase reaches every site at once. Each row matches its phrase whole: a phrase splits on no separator that the name
 /// rules could match.
 const PHRASE_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
@@ -3330,8 +3330,8 @@ const PHRASE_OWNER_TABLE: &[OwnerRow] = &[
   },
 ];
 
-/// The hook command lines. A row matches the bare line and the line followed by arguments, because a launch may pass
-/// flags that the phrase table's whole-literal match would let through.
+/// The hook command lines. A row matches the bare line and the line followed by arguments, because
+/// a launch may pass flags that the phrase table's whole-literal match would let through.
 const COMMAND_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
     name: "charliebot foreground-call",

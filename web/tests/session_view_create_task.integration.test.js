@@ -149,3 +149,16 @@ test('a failed create logs, shows the refusal in the page toast and leaves the c
   assert.deepEqual(h.expanded, []);
   assert.deepEqual(h.toasts, [['The task tree refused the node', true]]);
 });
+
+test('a second click while a create is pending posts nothing, and the next click after the answer posts', async () => {
+  const h = buildHarness({});
+
+  h.context.createSession();
+  h.context.createSession();
+  await settle();
+  assert.equal(h.posts.length, 1);
+
+  h.context.createSession();
+  await settle();
+  assert.equal(h.posts.length, 2);
+});

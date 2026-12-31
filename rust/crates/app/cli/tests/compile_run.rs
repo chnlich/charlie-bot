@@ -1,7 +1,7 @@
 //! `charliebot compile-run` as processes: two compiles never overlap, a leftover background process holds no lock,
 //! and the command's streams, signals and exit codes pass through.
 
-use std::fs;
+use std::fs::{self, Permissions};
 use std::io::{BufRead, BufReader};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -143,7 +143,7 @@ fn a_missing_command_is_127_and_a_command_that_cannot_run_is_126() {
   {
     if wanted == 126 {
       fs::write(&program, "not a program\n").unwrap();
-      fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).unwrap();
+      fs::set_permissions(&program, Permissions::from_mode(0o644)).unwrap();
     }
     let status = Command::new(env!("CARGO_BIN_EXE_charliebot"))
       .args(["compile-run", "--"])

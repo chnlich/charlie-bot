@@ -1,11 +1,11 @@
 //! One `http_request` event per HTTP request.
 //!
-//! The event fires once the response body has been sent or dropped. A request whose client leaves before the handler
-//! has a response also fires one, with `left=true` in place of `status` and the time until the server dropped the
-//! request as `duration_ms`. Its fields are `method`, the decoded
+//! The event fires once the response body has been sent or dropped. A request whose client leaves
+//! before the handler has a response also fires one, with `left=true` in place of `status` and the
+//! time until the server dropped the request as `duration_ms`. Its fields are `method`, the decoded
 //! `path` without the query string (the terminal WebSocket carries its credential there), `status`,
-//! `duration_ms`, `client` and `forwarded_for`. A failed request adds `error`, the failure's kind, and `detail`, the
-//! failure's text, so a render error names its cause in the access line.
+//! `duration_ms`, `client` and `forwarded_for`. A failed request adds `error`, the failure's kind,
+//! and `detail`, the failure's text, so a render error names its cause in the access line.
 //! `client` is the TCP peer address. `forwarded_for` is the first `X-Forwarded-For` address, which the
 //! Tailscale Serve proxy sets to the browser's address, and `-` when the request reaches the server directly.
 //! The layer sits outside the auth gate, so the gate's refusals are logged too.
@@ -27,8 +27,8 @@ use http_body::{Frame, SizeHint};
 use crate::connection::ConnectionInfo;
 use crate::request_path;
 
-/// The fields of one request's event, logged when dropped. It exists before the handler runs, so a request whose
-/// future is dropped mid-handler still logs.
+/// The fields of one request's event, logged when dropped. It exists before the handler runs, so a
+/// request whose future is dropped mid-handler still logs.
 struct PendingEvent {
   method: String,
   path: String,
@@ -257,7 +257,8 @@ mod tests {
     let mut client = TcpStream::connect(address).await.expect("connect");
     client.write_all(b"GET /hang HTTP/1.1\r\nHost: t\r\n\r\n").await.expect("send the request");
     drop(client);
-    // The server's libraries log events of their own, so the request's event is found by its message.
+    // The server's libraries log events of their own, so the request's event is found by its
+    // message.
     let is_access = |event: &&Recorded| event.iter().any(|(_, value)| value == "http_request");
     let logged = async {
       while !events.lock().unwrap().iter().any(|event| is_access(&event)) {

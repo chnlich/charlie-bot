@@ -1,8 +1,6 @@
 //! Private helpers and the stub scripts behind the public surface. Nothing here is re-exported from lib.rs.
 
 use std::io::Read;
-use std::os::unix::process::ExitStatusExt;
-use std::process::ExitStatus;
 
 pub(crate) const SYSTEMCTL: &str = r#"case "$*" in
   *charliebot-agents.slice*)
@@ -111,11 +109,6 @@ pub(crate) fn read_text(reader: &mut impl Read) -> String {
   let mut bytes = Vec::new();
   reader.read_to_end(&mut bytes).expect("read the command's output");
   String::from_utf8_lossy(&bytes).into_owned()
-}
-
-pub(crate) fn exit_code(status: ExitStatus) -> i32 {
-  // A command that a signal ended reports 128 plus the signal number, as a shell does.
-  status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
 }
 
 /// One setting's value from a unit file: the last assignment wins, as it does in systemd.

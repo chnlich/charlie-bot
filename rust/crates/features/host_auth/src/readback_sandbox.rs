@@ -14,7 +14,7 @@
 use std::ffi::OsString;
 use std::io::{self, PipeReader, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::CommandExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use charliebot_core::proc_identity;
+use charliebot_core::proc_status;
 use charliebot_core::ssh::SSH_PROGRAM;
 
 use crate::process_tree::{self, ROUTE_ERROR_PREFIX, SUPERVISOR_ARG};
@@ -247,10 +248,7 @@ fn run(facts: &RuleFacts, program: &str, arguments: &[OsString]) -> Outcome {
   {
     return Outcome::Failed(failure);
   }
-  let code = match status.code() {
-    Some(code) => code,
-    None => 128 + status.signal().unwrap_or(0),
-  };
+  let code = proc_status::shell_code_of(status).expect("an exit status has a code or a signal");
   Outcome::Ran { code: code as u8, output }
 }
 

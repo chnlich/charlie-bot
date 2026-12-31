@@ -11,9 +11,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use charliebot_core::RepoRoot;
+use charliebot_core::accounts::AccountsConfig;
 use charliebot_core::config::{
-  BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig, UiConfig,
+  BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, RemoteRunConfig, Sections,
+  ServerConfig, UiConfig,
 };
+use charliebot_core::test_support::LogCapture;
 use charliebot_services::RuntimeHooks;
 use charliebot_store::metadata::{
   ColdReadSpec, SessionMetadata, TaskApprover, TaskProfile, TaskSpec, TaskType,
@@ -29,6 +32,7 @@ use charliebot_tasks::prompts::{
 use charliebot_tasks::review_text;
 use charliebot_tasks::spawner_prompt::{SHARED_RULES_SECTION, WORKER_RUNTIME_GUARDS_SECTION};
 use serde_json::{Map, json};
+use serde_yaml::Mapping;
 use tempfile::TempDir;
 
 const BACKEND_ID: &str = "golden";
@@ -77,10 +81,10 @@ fn config(home: &Path) -> CharlieBotConfig {
       options: vec![backend_option(None)],
     },
     ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
-    remote_run: charliebot_core::config::RemoteRunConfig::default(),
+    remote_run: RemoteRunConfig::default(),
     github: Default::default(),
     linear: Default::default(),
-    accounts: charliebot_core::accounts::AccountsConfig::default(),
+    accounts: AccountsConfig::default(),
     sections: Sections::default(),
   }
 }
@@ -93,7 +97,7 @@ fn backend_option(prompt_overlay: Option<&str>) -> BackendOption {
     prompt_overlay: prompt_overlay.map(String::from),
     billing: None,
     backend_type: "codex".to_string(),
-    type_fields: serde_yaml::Mapping::new(),
+    type_fields: Mapping::new(),
     visible: true,
   }
 }
@@ -1110,7 +1114,7 @@ async fn an_unreadable_parent_status_degrades_the_goal_and_logs_it() {
   .expect("metadata writes");
   harness.reopen_store();
 
-  let logs = charliebot_core::test_support::LogCapture::default();
+  let logs = LogCapture::default();
   let _guard = logs.install();
   let meta =
     harness.store.load_meta(&tree.low).await.expect("metadata reads").expect("the node exists");

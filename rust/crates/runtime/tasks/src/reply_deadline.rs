@@ -270,10 +270,13 @@ fn enabled_binding(home: &Path, session_id: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+  use charliebot_store::metadata::UtcDateTime;
+  use charliebot_store::trigger_files::{PendingTrigger, TriggerStatus};
+
   use super::*;
 
   /// The fixed "today" the table tests resolve dates against: 2026-12-20.
-  fn today() -> jiff::Zoned {
+  fn today() -> Zoned {
     "2026-12-20T12:00:00[UTC]".parse().unwrap()
   }
 
@@ -369,13 +372,13 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let session_dir = config::sessions_dir_in(home.path()).join("session");
     std::fs::create_dir_all(&session_dir).unwrap();
-    let trigger = trigger_files::PendingTrigger {
+    let trigger = PendingTrigger {
       id: trigger_files::fresh_uuid(),
       session_id: "session".to_string(),
-      fire_at: charliebot_store::metadata::UtcDateTime::parse("2026-12-24T00:00:00Z").unwrap(),
+      fire_at: UtcDateTime::parse("2026-12-24T00:00:00Z").unwrap(),
       message: "check".to_string(),
-      created_at: charliebot_store::metadata::UtcDateTime::parse("2026-12-20T00:00:00Z").unwrap(),
-      status: trigger_files::TriggerStatus::Pending,
+      created_at: UtcDateTime::parse("2026-12-20T00:00:00Z").unwrap(),
+      status: TriggerStatus::Pending,
       fired_at: None,
       watch_targets: Vec::new(),
       fire_reason: None,

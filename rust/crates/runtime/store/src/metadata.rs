@@ -1096,6 +1096,9 @@ mod tests {
   use crate::store::test_support::probe_slots as sample_slots;
   use charliebot_core::metadata_slot::SlotField;
   use serde_json::json;
+  use std::collections::BTreeSet;
+  use std::path::PathBuf;
+  use tempfile::TempDir;
 
   #[test]
   fn round_ratings_preserve_order_when_set_and_readded() {
@@ -1238,9 +1241,8 @@ mod tests {
       "slack_fixture_ts",
       "slack_origin",
     ];
-    let actual_fields: std::collections::BTreeSet<&str> =
-      object.keys().map(String::as_str).collect();
-    let expected_fields: std::collections::BTreeSet<&str> = expected_fields.into_iter().collect();
+    let actual_fields: BTreeSet<&str> = object.keys().map(String::as_str).collect();
+    let expected_fields: BTreeSet<&str> = expected_fields.into_iter().collect();
     assert_eq!(actual_fields, expected_fields);
 
     let expected_defaults = [
@@ -1293,7 +1295,7 @@ mod tests {
     for (field, expected) in &expected_defaults {
       assert_eq!(&value[*field], expected, "Python SessionMetadata default for {field}");
     }
-    assert!(uuid::Uuid::parse_str(value["id"].as_str().unwrap()).is_ok());
+    assert!(Uuid::parse_str(value["id"].as_str().unwrap()).is_ok());
     UtcDateTime::parse(value["created_at"].as_str().unwrap()).unwrap();
     UtcDateTime::parse(value["updated_at"].as_str().unwrap()).unwrap();
   }
@@ -1447,7 +1449,7 @@ mod tests {
   }
 
   /// A metadata file holding `text` in a fresh temporary directory.
-  fn metadata_with(text: &[u8]) -> (tempfile::TempDir, std::path::PathBuf) {
+  fn metadata_with(text: &[u8]) -> (TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let path = dir.path().join("metadata.json");
     std::fs::write(&path, text).expect("write the metadata file");
@@ -1461,7 +1463,7 @@ mod tests {
     assert_eq!(value["profile"], "manager");
 
     let missing = super::read_metadata_value(&path.with_extension("absent")).unwrap_err();
-    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(missing.kind(), ErrorKind::NotFound);
     assert_eq!(missing.to_string(), "No such file or directory (os error 2)");
   }
 
@@ -1469,12 +1471,12 @@ mod tests {
   fn read_metadata_value_reports_bad_text_and_an_invalid_utf8_file_as_failures() {
     let (_dir, path) = metadata_with(b"{not json");
     let error = super::read_metadata_value(&path).unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
     assert_eq!(error.to_string(), "key must be a string at line 1 column 2");
 
     let (_dir, path) = metadata_with(b"\xff");
     let error = super::read_metadata_value(&path).unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
     assert_eq!(error.to_string(), "stream did not contain valid UTF-8");
   }
 

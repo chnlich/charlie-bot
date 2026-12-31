@@ -31,6 +31,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier, Mutex};
+use std::time::SystemTime;
 
 use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_core::parallel_walk;
@@ -2361,8 +2362,8 @@ async fn a_checkpoint_settles_only_the_runs_it_records_as_ended() {
   let _ = std::fs::remove_file(store.fact_checkpoint_path(&worker.id));
   store.status_task_state(&worker.id).unwrap();
   let checkpoint =
-    std::fs::OpenOptions::new().write(true).open(store.fact_checkpoint_path(&worker.id)).unwrap();
-  checkpoint.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+    OpenOptions::new().write(true).open(store.fact_checkpoint_path(&worker.id)).unwrap();
+  checkpoint.set_modified(SystemTime::UNIX_EPOCH).unwrap();
   let settled = store.settled_run_ids(&worker.id, 65);
   assert_eq!(settled.len(), 64);
   assert!(!settled.contains("r-queued"));
@@ -3789,7 +3790,7 @@ async fn a_probe_does_not_wait_for_a_whole_log_load() {
   let store = Arc::new(make_store(home.path()));
   let (started, load_started) = std::sync::mpsc::channel();
   let (release, released) = std::sync::mpsc::channel::<()>();
-  let released = std::sync::Mutex::new(released);
+  let released = Mutex::new(released);
   *store.event_read_hook.lock().unwrap() = Some(Arc::new(move || {
     started.send(()).unwrap();
     released.lock().unwrap().recv_timeout(WAIT_LIMIT).expect("the probe waited for the load");
@@ -3946,18 +3947,18 @@ async fn a_run_facts_read_survives_a_facts_cache_clear_between_its_two_reads() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_delivery_to_a_successor_frees_the_metadata_lock_before_its_fsync() {
   let home = tempfile::tempdir().unwrap();
-  let store = std::sync::Arc::new(make_store(home.path()));
+  let store = Arc::new(make_store(home.path()));
   let node = create_node(&store, "delivery-lock", None, TaskProfile::Manager).await;
   let hold = crate::write_faults::hold_append_syncs(&store, &store.chat_events_path(&node.id));
   let delivery = tokio::spawn({
-    let (store, id) = (std::sync::Arc::clone(&store), node.id.clone());
+    let (store, id) = (Arc::clone(&store), node.id.clone());
     async move { store.deliver_to_successor(&id, serde_json::json!({"type": "system"})).await }
   });
   while !hold.reached() {
     tokio::task::yield_now().await;
   }
 
-  let deadline = std::time::Duration::from_secs(20);
+  let deadline = Duration::from_secs(20);
   tokio::time::timeout(deadline, store.lock_for(&node.id)).await.expect("the lock is free");
   assert!(!delivery.is_finished(), "the delivery waits for its fsync");
   drop(hold);

@@ -1573,6 +1573,7 @@ async fn wait_for_exit(pid: u32, timeout: Duration) -> bool {
 mod tests {
   use super::*;
   use std::fs;
+  use tempfile::TempDir;
 
   use crate::store::test_support::make_test_store;
 
@@ -1640,7 +1641,7 @@ mod tests {
   }
 
   /// A run metadata file holding `text` in a fresh temporary directory.
-  fn run_metadata_with(text: &[u8]) -> (tempfile::TempDir, std::path::PathBuf) {
+  fn run_metadata_with(text: &[u8]) -> (TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let path = dir.path().join(RUN_METADATA_NAME);
     std::fs::write(&path, text).expect("write the run metadata file");
@@ -1654,11 +1655,11 @@ mod tests {
     assert_eq!(value["id"], "run-a");
 
     let missing = read_run_metadata(&dir.path().join("absent")).unwrap_err();
-    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(missing.kind(), ErrorKind::NotFound);
 
     let (_dir, bad) = run_metadata_with(b"{not json");
     let error = read_run_metadata(&bad).unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
     assert_eq!(error.to_string(), "key must be a string at line 1 column 2");
   }
 
@@ -1670,11 +1671,11 @@ mod tests {
     assert_eq!(record.kind, RunKind::Work);
 
     let missing = read_run_record_file(&dir.path().join("absent")).unwrap_err();
-    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(missing.kind(), ErrorKind::NotFound);
 
     let (_dir, bad) = run_metadata_with(b"[1]");
     let error = read_run_record_file(&bad).unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
   }
 
   #[test]
@@ -1918,7 +1919,7 @@ mod tests {
     let path = directory.path().join("events.jsonl");
     let missing = read_event_values(&path).unwrap_err();
     assert!(
-      matches!(missing, EventReadError::Io(ref error) if error.kind() == std::io::ErrorKind::NotFound)
+      matches!(missing, EventReadError::Io(ref error) if error.kind() == ErrorKind::NotFound)
     );
 
     fs::write(&path, "{\"type\":\"system\"}\n\n[1, 2]\n").unwrap();
@@ -1942,6 +1943,6 @@ mod tests {
     let lines = read_event_lines_lossy(&path).unwrap();
     assert_eq!(lines, ["{\"text\": \"ok\u{fffd}\"}", "{\"type\": \"system\"}"]);
     assert!(matches!(read_event_lines_lossy(&path.with_extension("absent")).unwrap_err(),
-      EventReadError::Io(error) if error.kind() == std::io::ErrorKind::NotFound));
+      EventReadError::Io(error) if error.kind() == ErrorKind::NotFound));
   }
 }

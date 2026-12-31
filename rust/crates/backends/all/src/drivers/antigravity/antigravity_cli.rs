@@ -15,10 +15,14 @@ use charliebot_agents::cli_base::{
 use charliebot_agents::foreground::agy_hooks::{
   agy_hooks_path, agy_hooks_path_in, ensure_cap_hook,
 };
-use charliebot_services::backend::{Env, LaunchArgs, MidturnTranslate, Translate, TransportKind};
+use charliebot_agents::provider_refusal;
+use charliebot_services::backend::{
+  Env, LaunchArgs, MidturnTranslate, RetryAfter, Translate, TransportKind,
+};
 use charliebot_services::midturn_delivery::{DeliveryState, ExitedProbe, RUN_ID_KWARG};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
+use time::OffsetDateTime;
 use tokio::io::AsyncWrite;
 
 use crate::drivers::antigravity::acp::AntigravityDialect;
@@ -172,6 +176,14 @@ impl CliDriver for AntigravityBackend {
     Box::new(MidturnTranslate(Arc::clone(&self.midturn)))
   }
 
+  fn retry_after(&self, error_text: &str) -> Option<RetryAfter> {
+    if !provider_refusal::is_spent_quota_error(error_text) {
+      return None;
+    }
+    let reset = provider_refusal::stated_reset(error_text, OffsetDateTime::now_utc())?;
+    Some(RetryAfter { after: reset.after, resets_at: reset.resets_at, waited_in_run: false })
+  }
+
   fn transport(&self) -> TransportKind {
     TransportKind::RawLog
   }
@@ -196,6 +208,25 @@ mod tests {
       launch,
     )
     .unwrap()
+  }
+
+  #[test]
+  fn only_spent_quota_with_a_stated_reset_supplies_a_retry_time() {
+    let driver = backend(LaunchArgs::default());
+    for (duration, seconds) in [("4h57m35s", 17855), ("4h57m1s", 17821), ("30s", 30)] {
+      let message = format!(
+        "⚠ 5-hour third-party usage limit reached. Switch to Gemini models or \
+         wait for your limit to reset. Resets in {duration}."
+      );
+      let start = OffsetDateTime::now_utc();
+      let retry = driver.retry_after(&message).unwrap();
+      let end = OffsetDateTime::now_utc();
+      assert_eq!(retry.after, std::time::Duration::from_secs(seconds));
+      assert!((start + retry.after..=end + retry.after).contains(&retry.resets_at));
+      assert!(!retry.waited_in_run);
+    }
+    assert!(driver.retry_after("⚠ Your AI credits balance is too low to continue.").is_none());
+    assert!(driver.retry_after("Cache refresh failed. Resets in 30s.").is_none());
   }
 
   #[test]

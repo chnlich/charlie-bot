@@ -214,6 +214,10 @@ const EXCEPTIONS = [
     ['⚠ Your AI credits balance is too low to continue.', PROVIDER_WARNING_REASON],
     ['"⚠ remember to water the plants"', PROVIDER_WARNING_REASON],
   ]),
+  ...byFile('rust/crates/backends/all/src/drivers/antigravity/antigravity_cli.rs', [
+    ['"⚠ 5-hour third-party usage limit reached.', PROVIDER_WARNING_REASON],
+    ['⚠ Your AI credits balance is too low to continue.', PROVIDER_WARNING_REASON],
+  ]),
   ...byFile('rust/crates/runtime/tasks/src/backend_retry.rs', [
     ['is_quota_end("⚠ Your AI credits balance is too low to continue."', PROVIDER_WARNING_REASON],
   ]),

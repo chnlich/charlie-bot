@@ -26,3 +26,6 @@ combines those groups' five-hour and weekly windows per login. A model that matc
 makes the poll fail with the model named in the account error, and any post-success poll error shows beside the cached
 reading as a status row until the next success. Member readings use only the last successful CLI response and the
 shared quota rule; member selection does not spawn the CLI.
+
+When `agy` refuses a turn because quota ran out, CharlieBot holds that login's model group until the reset
+stated in the refusal. If the refusal gives no reset time, the default hold is 30 minutes.

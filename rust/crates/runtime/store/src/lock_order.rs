@@ -172,6 +172,8 @@ mod tests {
   use std::io;
   use std::panic::{AssertUnwindSafe, catch_unwind};
   use std::path::Path;
+  use std::sync::Arc;
+  use std::time::Duration;
 
   use charliebot_core::fsutil::{self, StagedFile};
   use charliebot_core::off_worker::off_worker;
@@ -208,13 +210,13 @@ mod tests {
   #[ignore = "integration"]
   async fn a_finish_takes_a_stop_that_landed_while_it_waited_for_the_control_lock() {
     let (_home, store) = make_test_store();
-    let store = std::sync::Arc::new(store);
+    let store = Arc::new(store);
     let guard = store.control_lock().await;
     let run = serde_json::from_value(serde_json::json!({"id": "run-a", "session_id": "synthetic"}))
       .unwrap();
     store.register_run_locked(&guard, "synthetic", run, None).await.unwrap();
     let writer = tokio::spawn({
-      let store = std::sync::Arc::clone(&store);
+      let store = Arc::clone(&store);
       async move { store.run_lock("synthetic", "run-a").await }
     });
     tokio::task::yield_now().await;
@@ -224,12 +226,12 @@ mod tests {
 
     let guard = store.control_lock().await;
     let finish = tokio::spawn({
-      let store = std::sync::Arc::clone(&store);
+      let store = Arc::clone(&store);
       async move {
         store.record_finish("synthetic", "run-a", RunOutcome::new(RunOutcomeKind::Success)).await
       }
     });
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(!finish.is_finished(), "the finish waits for the control lock");
     store.append_stop_request_locked(&guard, "synthetic", "run-a", "synthetic-stop").await.unwrap();
     guard.release().await.unwrap();

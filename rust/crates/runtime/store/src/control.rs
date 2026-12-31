@@ -377,9 +377,12 @@ impl ControlLock {
 
 #[cfg(test)]
 mod tests {
+  use std::pin::Pin;
   use std::sync::Mutex as StdMutex;
+  use std::sync::atomic::AtomicBool;
 
   use charliebot_core::test_support::{RecordedEvents, install_events};
+  use tokio::runtime::Builder;
 
   use super::*;
 
@@ -398,17 +401,16 @@ mod tests {
     let control = ControlLock::new(Uuid::nil(), Arc::default());
     let order = Arc::new(StdMutex::new(Vec::new()));
     let holder = control.lock().await;
-    let spawn =
-      |name: &'static str, wait: std::pin::Pin<Box<dyn Future<Output = ControlGuard> + Send>>| {
-        let order = Arc::clone(&order);
-        tokio::spawn(async move {
-          let _guard = wait.await;
-          order.lock().unwrap().push(name);
-        })
-      };
+    let spawn = |name: &'static str, wait: Pin<Box<dyn Future<Output = ControlGuard> + Send>>| {
+      let order = Arc::clone(&order);
+      tokio::spawn(async move {
+        let _guard = wait.await;
+        order.lock().unwrap().push(name);
+      })
+    };
     let mut waiters = Vec::new();
     for (name, wait) in [
-      ("first", Box::pin(control.lock()) as std::pin::Pin<Box<dyn Future<Output = _> + Send>>),
+      ("first", Box::pin(control.lock()) as Pin<Box<dyn Future<Output = _> + Send>>),
       ("second", Box::pin(control.lock())),
       ("send", Box::pin(control.lock_for_user())),
     ] {
@@ -544,7 +546,7 @@ mod tests {
     let control = ControlLock::new(Uuid::nil(), Arc::clone(&syncs));
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
     let (resume_tx, resume_rx) = std::sync::mpsc::channel::<()>();
-    let went_on = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let went_on = Arc::new(AtomicBool::new(false));
     let append = std::thread::spawn({
       let (syncs, path, went_on) = (Arc::clone(&syncs), path.clone(), Arc::clone(&went_on));
       move || {
@@ -572,7 +574,7 @@ mod tests {
   #[tokio::test(flavor = "multi_thread")]
   async fn a_release_frees_the_lock_before_it_waits_for_a_stalled_append() {
     a_stalled_append_keeps_no_hold_from_being_freed(|guard| {
-      let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+      let runtime = Builder::new_current_thread().build().unwrap();
       runtime.block_on(guard.release()).unwrap();
     })
     .await;

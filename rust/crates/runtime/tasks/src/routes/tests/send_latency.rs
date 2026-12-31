@@ -2,7 +2,11 @@
 
 use std::time::Duration;
 
+use charliebot_store::ChatEvent;
+use serde_json::Map;
+
 use super::*;
+use crate::dispatch::DispatchExecutor;
 
 /// A send stays quick while another session's observation write is slow.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -23,7 +27,7 @@ async fn a_send_is_answered_within_a_second_during_a_slow_observation_write() {
   let writer = tokio::spawn({
     let store = Arc::clone(&store);
     async move {
-      let fields = serde_json::Map::from_iter([("model".to_string(), json!("synthetic"))]);
+      let fields = Map::from_iter([("model".to_string(), json!("synthetic"))]);
       store.record_observation("synthetic-writer", "synthetic-run", fields).await.unwrap();
     }
   });
@@ -48,15 +52,15 @@ async fn a_send_is_answered_within_a_second_during_a_slow_observation_write() {
 /// Fails its launch only after a send has stopped waiting for the dispatch.
 struct LateFailingExecutor;
 
-impl dispatch::DispatchExecutor for LateFailingExecutor {
+impl DispatchExecutor for LateFailingExecutor {
   fn launch<'a>(
     &'a self,
     _session_id: &'a str,
-    _pending_inputs: &'a [charliebot_store::ChatEvent],
+    _pending_inputs: &'a [ChatEvent],
     _launch_run_id: Option<&'a str>,
   ) -> BoxFuture<'a, StoreResult<Option<String>>> {
     Box::pin(async {
-      tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+      tokio::time::sleep(Duration::from_millis(1500)).await;
       Err(StoreError::conflict(vec!["run already active".to_string()]))
     })
   }
@@ -89,7 +93,7 @@ async fn a_dispatch_failure_after_the_early_answer_reaches_the_session_chat() {
     }) {
       return;
     }
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
   }
   panic!("the session chat holds no error event for the failed dispatch");
 }

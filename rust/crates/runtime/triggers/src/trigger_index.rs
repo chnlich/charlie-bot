@@ -16,6 +16,8 @@ use std::fs::Metadata;
 use std::io;
 use std::io::ErrorKind;
 use std::path::Path;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use charliebot_core::home::boot_trigger_index_path;
 use charliebot_core::home::startup_rows;
@@ -51,7 +53,7 @@ pub(crate) struct TriggerIndexRow {
 }
 
 #[cfg(test)]
-static SERVED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static SERVED: AtomicUsize = AtomicUsize::new(0);
 
 /// The rows a boot can serve, keyed by session id and then by trigger file name.
 #[derive(Debug, Default)]
@@ -98,7 +100,7 @@ impl TriggerIndex {
       self.rows.get(session_id).and_then(|files| files.get(file_name)) == Some(&identity);
     #[cfg(test)]
     if served {
-      SERVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+      SERVED.fetch_add(1, Ordering::Relaxed);
     }
     served
   }
@@ -144,13 +146,13 @@ fn parse_row(fields: &[String]) -> Option<TriggerIndexRow> {
 /// served file from a read one.
 #[cfg(test)]
 pub(crate) fn served_count() -> usize {
-  SERVED.load(std::sync::atomic::Ordering::Relaxed)
+  SERVED.load(Ordering::Relaxed)
 }
 
 /// The reset of the served-row count a test reads.
 #[cfg(test)]
 pub(crate) fn reset_served_count() {
-  SERVED.store(0, std::sync::atomic::Ordering::Relaxed);
+  SERVED.store(0, Ordering::Relaxed);
 }
 
 #[cfg(test)]

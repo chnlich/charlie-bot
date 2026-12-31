@@ -6,6 +6,7 @@ use std::fs;
 use std::sync::Arc;
 
 use charliebot_core::event_types;
+use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_core::run_token::RunTokenClaims;
 use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_services::hooks::{BoundTask, FeatureContext};
@@ -79,14 +80,11 @@ impl Harness {
       .expect("the web reply package registers");
     registry
       .install_package("test.thread_origin", |registry| {
-        registry.metadata_slot(charliebot_core::metadata_slot::MetadataSlot {
+        registry.metadata_slot(MetadataSlot {
           owner: "slack",
-          on: charliebot_core::metadata_slot::MetadataFile::Session,
+          on: MetadataFile::Session,
           after: None,
-          fields: vec![charliebot_core::metadata_slot::SlotField {
-            name: "slack_origin",
-            default: Value::Null,
-          }],
+          fields: vec![SlotField { name: "slack_origin", default: Value::Null }],
         })?;
         registry.thread_origin_field("slack", "slack_origin")
       })
@@ -426,9 +424,7 @@ fn session_archive_config_defaults_and_refuses_unknown_or_invalid_keys() {
     charliebot_tasks::test_support::empty_memory::register(&mut registry)
       .expect("the memory entries reader registers");
     registry
-      .install_package("runtime.tasks", |hooks| {
-        charliebot_tasks::register(hooks, &charliebot_services::Late::default())
-      })
+      .install_package("runtime.tasks", |hooks| charliebot_tasks::register(hooks, &Late::default()))
       .unwrap();
     let config = registry.load_config(home.path()).unwrap();
     assert_eq!(session_archive::ttl_minutes(&config), expected);
@@ -441,9 +437,7 @@ fn session_archive_config_defaults_and_refuses_unknown_or_invalid_keys() {
     charliebot_tasks::test_support::empty_memory::register(&mut registry)
       .expect("the memory entries reader registers");
     registry
-      .install_package("runtime.tasks", |hooks| {
-        charliebot_tasks::register(hooks, &charliebot_services::Late::default())
-      })
+      .install_package("runtime.tasks", |hooks| charliebot_tasks::register(hooks, &Late::default()))
       .unwrap();
     assert!(registry.load_config(home.path()).is_err(), "{body}");
   }

@@ -343,9 +343,17 @@
   const COPY_LABEL = "Copy command";
   const followers = new Map();
 
+  // A fetch that names what failed on a network error, where fetch's own text ("Failed to fetch") does not.
+  function namedFetch(url, init, failedLabel) {
+    return fetch(url, init).catch((error) => {
+      throw new Error(`${failedLabel}: network error · ${error.message}`);
+    });
+  }
+
   // One JSON request. A failed answer throws its detail, or its text when it has no JSON detail, with its HTTP status.
-  async function request(url, init = {}) {
-    const response = await fetch(url, { ...init, headers: { accept: "application/json", ...init.headers } });
+  async function request(url, init, failedLabel) {
+    const headers = { accept: "application/json", ...init.headers };
+    const response = await namedFetch(url, { ...init, headers }, failedLabel);
     if (!response.ok) {
       const isJson = response.headers.get("content-type")?.startsWith("application/json");
       const error = new Error(isJson ? (await response.json()).detail : await response.text());
@@ -559,7 +567,7 @@
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ password: secret, expected_sha256: record.sha256 }),
-      })
+      }, "Approve failed")
         .then(() => loadSudo())
         .catch((failure) => {
           error.textContent = failure.message;
@@ -571,7 +579,7 @@
         method: "POST",
         headers: { "content-type": "application/json" },
         body: "{}",
-      })
+      }, "Reject failed")
         .then(() => loadSudo())
         .catch((failure) => {
           error.textContent = failure.message;
@@ -648,7 +656,7 @@
 
   // Reads the list, and polls again while a command runs. The poll stops when no request is running.
   function loadSudo() {
-    return request(SUDO_LIST_URL).then((body) => {
+    return request(SUDO_LIST_URL, {}, "Sudo requests read failed").then((body) => {
       renderSudo(body.requests);
       if (body.requests.some((record) => record.status === "running")) {
         setTimeout(() => loadSudo().catch(fail), POLL_MS);
@@ -666,7 +674,7 @@
     const entry = { until };
     followers.set(id, entry);
     const tick = () =>
-      request(tr.dataset.rowUrl)
+      request(tr.dataset.rowUrl, {}, `Refresh ${tr.dataset.name} failed`)
         .then((row) => {
           apply(tr, row);
           if (row.busy || Date.now() < entry.until) {
@@ -692,7 +700,7 @@
   function checkRow(tr) {
     const form = tr.querySelector("form[data-check]");
     setBusy(tr, "check");
-    const checking = request(form.action, { method: "POST" });
+    const checking = request(form.action, { method: "POST" }, `Check ${tr.dataset.name} failed`);
     follow(tr, 0);
     return checking.then(
       (row) => apply(tr, row),
@@ -740,7 +748,7 @@
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ value: field.value }),
-      })
+      }, "Send failed")
         .then(() => {
           field.value = "";
           follow(form.closest("tr"), 0);
@@ -763,7 +771,7 @@
 
   // The probe runs in the background, so the page reloads once the round it started has ended, and every row shows it.
   function awaitProbe() {
-    request("/api/host-auth/status")
+    request("/api/host-auth/status", {}, "Probe failed")
       .then((body) => {
         if (body.probe_running) {
           setTimeout(awaitProbe, POLL_MS);
@@ -778,7 +786,7 @@
     event.preventDefault();
     probeButton.disabled = true;
     probeButton.textContent = "Probing.";
-    fetch(event.target.action, { method: "POST" })
+    namedFetch(event.target.action, { method: "POST" }, "Probe failed")
       .then((response) => {
         if (!response.ok) {
           throw new Error(`The probe answered ${response.status}.`);

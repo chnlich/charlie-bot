@@ -759,7 +759,7 @@ fn a_status_that_is_not_a_probe_verdict_is_refused() {
 }
 
 #[test]
-fn a_row_on_demand_asks_nobody_and_stands_last_unless_it_is_broken() {
+fn a_row_on_demand_asks_nobody_and_stands_by_its_state() {
   let now = timestamps::parse("2026-11-20T12:00:00+00:00").expect("the stamp parses");
   let on_demand = |name: &str, lifetime| {
     let mut login = login_config(name, lifetime);
@@ -768,12 +768,16 @@ fn a_row_on_demand_asks_nobody_and_stands_last_unless_it_is_broken() {
   };
   let mut renewing = on_demand("ended", None);
   renewing.host = Some("host1".to_string());
+  let mut unreachable = on_demand("unreachable", None);
+  unreachable.host = Some("host2".to_string());
   let logins = vec![
-    renewing,
     on_demand("ending", Some(7 * 86400)),
-    on_demand("broken", None),
-    login_config("needs", None),
     login_config("ok", None),
+    renewing,
+    on_demand("unchecked", None),
+    on_demand("broken", None),
+    unreachable,
+    login_config("needs", None),
   ];
   let mut state = crate::state_file::empty_state();
   state.insert(
@@ -787,12 +791,27 @@ fn a_row_on_demand_asks_nobody_and_stands_last_unless_it_is_broken() {
   );
   state.insert(
     "hosts".to_string(),
-    json!([{"alias": "host1", "hostname": "host1.example.internal", "status": "needs-okta", "detail": "",
-      "last_probe_at": "2026-11-20T11:59:00+00:00"}]),
+    json!([
+      {"alias": "host1", "hostname": "host1.example.internal", "status": "needs-okta", "detail": "",
+        "last_probe_at": "2026-11-20T11:59:00+00:00"},
+      {"alias": "host2", "hostname": "host2.example.internal", "status": "unreachable", "detail": "",
+        "last_probe_at": "2026-11-20T11:59:00+00:00"},
+    ]),
   );
   let table = rows(&state, None, &logins, &[], now).expect("the rows build");
   let ids: Vec<&str> = table.iter().map(|row| row["id"].as_str().expect("the id")).collect();
-  assert_eq!(ids, ["login:needs", "login:broken", "login:ok", "login:ended", "login:ending"]);
+  assert_eq!(
+    ids,
+    [
+      "login:needs",
+      "login:broken",
+      "login:unreachable",
+      "login:ended",
+      "login:unchecked",
+      "login:ok",
+      "login:ending",
+    ]
+  );
   assert_eq!(
     summary(&table, &[]),
     json!({"needs_user": ["login:needs"], "broken": ["login:broken"], "due_for_renewal": []})
@@ -801,8 +820,8 @@ fn a_row_on_demand_asks_nobody_and_stands_last_unless_it_is_broken() {
   assert_eq!(table[3]["state"], json!("needs_user"));
   assert_eq!(table[3]["on_demand"], json!(true));
   let watched = catalog(&state, None, &logins, &[], now).expect("the catalog builds");
-  assert_eq!(watched[0].state, RowState::NeedsUser);
-  assert_eq!(table[4]["expiry_soon"], json!(false));
+  assert_eq!(watched[2].state, RowState::NeedsUser);
+  assert_eq!(table[6]["expiry_soon"], json!(false));
   let home: Vec<String> = crate::attention_rows::attention(&state, None, &logins, now)
     .expect("the attention rows build")
     .into_iter()

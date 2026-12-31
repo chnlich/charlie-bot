@@ -86,12 +86,22 @@ test('the page orders rows as the server does, needs_user ahead of a not-checked
     row('unreachable', 'unreachable', 6),
     row('soon-late', 'ok', 7, '60', ''),
     row('soon-early', 'ok', 8, '50', ''),
-    row('demand-ended', 'needs_user', 0, '10', undefined, ''),
+    row('demand-ended', 'needs_user', 10, '10', undefined, ''),
+    row('demand-ended-first', 'needs_user', 9, '', undefined, ''),
     row('demand-broken', 'broken', 9, '', undefined, ''),
+    row('demand-unreachable', 'unreachable', 10, '', undefined, ''),
+    row('demand-unchecked', 'unchecked', 11, '', undefined, ''),
+    row('demand-ok', 'ok', 0, '10', undefined, ''),
   ].sort(compareRows);
   assert.deepEqual(sorted.map((tr) => tr.name),
-    ['needs', 'broken', 'unreachable', 'demand-broken', 'soon-early', 'soon-late', 'unchecked', 'ok-early', 'ok-late',
-      'ok-none', 'demand-ended']);
+    ['needs', 'broken', 'unreachable', 'demand-broken', 'demand-unreachable', 'soon-early', 'soon-late',
+      'demand-ended-first', 'demand-ended', 'unchecked', 'demand-unchecked', 'ok-early', 'ok-late', 'ok-none',
+      'demand-ok']);
+
+  // One available and two ended rows on demand, in config order: the ended rows stand first.
+  const recorded = [row('available', 'ok', 0, '', undefined, ''), row('ended-a', 'needs_user', 1, '', undefined, ''),
+    row('ended-b', 'needs_user', 2, '', undefined, '')].sort(compareRows);
+  assert.deepEqual(recorded.map((tr) => tr.name), ['ended-a', 'ended-b', 'available']);
 });
 
 // The sudo section's functions, evaluated against a stub document that records each element's children and text.

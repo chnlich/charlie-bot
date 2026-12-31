@@ -136,10 +136,11 @@
   /* An available row that needs renewing soon keeps the plain row's layout inside an amber edge. */
   tbody tr[data-soon] { border:1px solid var(--warn); border-left:5px solid var(--warn); border-radius:10px;
     margin:0 0 6px }
-  /* The first row of each plain group closes its own top edge. */
-  tbody tr:nth-child(1 of [data-state="ok"]:not([data-soon]):not(:where([data-on-demand]))), tbody tr:nth-child(1 of [data-state="unchecked"]:not(:where([data-on-demand]))),
-  tbody tr:nth-child(1 of [data-state="unreachable"]:not(:where([data-on-demand]))) { border-top:1px solid var(--bd); margin-top:4px }
-  /* The on-demand group is plain rows. After a card, its first row closes its own top edge. */
+  /* The first row of each plain group closes its own top edge. A row on demand that is not checked or unreachable
+     shares its group with the other rows of that state. */
+  tbody tr:nth-child(1 of [data-state="ok"]:not([data-soon]):not(:where([data-on-demand]))), tbody tr:nth-child(1 of [data-state="unchecked"]),
+  tbody tr:nth-child(1 of [data-state="unreachable"]) { border-top:1px solid var(--bd); margin-top:4px }
+  /* A row on demand that is not broken is a plain row. After a card, it closes its own top edge. */
   tbody tr:is([data-state="needs_user"]:not(:where([data-on-demand])), [data-state="broken"], [data-soon])
     + tr[data-on-demand]:not([data-state="broken"]) { border-top:1px solid var(--bd) }
   /* The sudo section sits above the host table. Each request is a card: its command in full, its facts, and the
@@ -438,15 +439,15 @@
   }
 
   // The table's order, the rule rows.rs table_order applies: a row that needs the user, then a broken or unreachable
-  // row, then a row to renew soon, earliest end first, then a row not checked, then the available rows with an expiry,
-  // earliest first, then those without one, then the rows on demand that are not broken. The config position breaks each
-  // tie.
+  // row, then a row to renew soon, earliest end first, then an ended row on demand, then a row not checked, then the
+  // available rows with an expiry, earliest first, then those without one, then the available rows on demand. The config
+  // position breaks each tie.
   function orderOf(tr) {
-    const rank = { needs_user: 0, broken: 1, unreachable: 1, unchecked: 3 }[tr.dataset.state];
+    const onDemand = tr.dataset.onDemand !== undefined;
+    const rank = { needs_user: onDemand ? 3 : 0, broken: 1, unreachable: 1, unchecked: 4 }[tr.dataset.state];
     const soon = tr.dataset.soon !== undefined;
-    const onDemand = tr.dataset.onDemand !== undefined && tr.dataset.state !== "broken";
-    const group = onDemand ? 6 : rank ?? (soon ? 2 : tr.dataset.expires ? 4 : 5);
-    const byExpiry = group === 2 || group === 4;
+    const group = rank ?? (soon ? 2 : onDemand ? 7 : tr.dataset.expires ? 5 : 6);
+    const byExpiry = group === 2 || group === 5;
     return { group, expires: byExpiry ? Number(tr.dataset.expires) : 0, position: Number(tr.dataset.position) };
   }
 

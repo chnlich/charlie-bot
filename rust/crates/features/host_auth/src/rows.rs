@@ -322,20 +322,22 @@ fn renewal(row: &Row, now: OffsetDateTime) -> anyhow::Result<Option<LoginRenewal
 }
 
 /// The table's sort key, the rule `orderOf` in host_auth.html repeats from the row's `state`, `on_demand`,
-/// `expiry_soon`, `expires_unix` and `position`. The groups are: needs the user, broken or unreachable, renew soon (which sorts by its
-/// expiry), not checked, available with an expiry (which sorts by it), available without one, on demand (every such row that is not broken).
-/// The expiry counts in whole
-/// seconds, the precision the page sorts at. The sort is stable, so config order breaks the rest of each tie.
+/// `expiry_soon`, `expires_unix` and `position`. The groups are: needs the user, broken or unreachable, renew soon (which
+/// sorts by its expiry), on demand and ended, not checked, available with an expiry (which sorts by it), available
+/// without one, on demand and available. A row on demand asks for nothing, so it needs the user in no group and never
+/// renews soon. The expiry counts in whole seconds, the precision the page sorts at. The sort is stable, so config order
+/// breaks the rest of each tie.
 fn table_order(row: &Row, now: OffsetDateTime) -> (u8, Option<i64>) {
   let expires = row.expires_at.map(OffsetDateTime::unix_timestamp);
   match row.state {
-    _ if row.on_demand() && row.state != RowState::Broken => (6, None),
+    RowState::NeedsUser if row.on_demand() => (3, None),
     RowState::NeedsUser => (0, None),
     RowState::Broken | RowState::Unreachable => (1, None),
     RowState::Ok if renew_soon(row, now) => (2, expires),
-    RowState::Unchecked => (3, None),
-    RowState::Ok if expires.is_some() => (4, expires),
-    RowState::Ok => (5, None),
+    RowState::Unchecked => (4, None),
+    RowState::Ok if row.on_demand() => (7, None),
+    RowState::Ok if expires.is_some() => (5, expires),
+    RowState::Ok => (6, None),
   }
 }
 

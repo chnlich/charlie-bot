@@ -798,14 +798,14 @@ test('a poll that turns available rows into Renew soon moves, marks and names th
   }, {rows});
 });
 
-// A row on demand stands after the available rows, and a poll that ends its approval raises no amber edge and names it
-// in no header part.
-test('a row on demand stays in the last group and asks for nothing when it ends', async () => {
+// An available row on demand stands last. A poll that ends its approval moves it above the available rows and raises no
+// amber edge and no header name; a poll that makes it available again moves it back.
+test('a row on demand moves above the available rows when it ends and asks for nothing', async () => {
   const row = (id, position, fields = {}) =>
     loginRow(id, {label_name: id, position, state_label: 'Available', ...fields});
   const rows = [
-    row('needs', 1, {state: 'needs_user', state_label: 'Needs you'}),
-    row('plain', 2),
+    row('plain-a', 1),
+    row('plain-b', 2),
     row('demand', 0, {on_demand: true, state_label: 'Available · on demand', busy: 'login'}),
   ];
   await withChrome(async (chrome, fixture) => {
@@ -814,26 +814,31 @@ test('a row on demand stays in the last group and asks for nothing when it ends'
     const shown = () => page.evaluate(`(() => {
       const tr = document.querySelector('[data-row="demand"]');
       if (!tr) return null;
+      const style = getComputedStyle(tr);
       return {
         order: [...document.querySelectorAll('tbody tr[data-row]')].map((row) => row.dataset.row),
         word: tr.querySelector('[data-f="state_label"]')?.textContent,
-        edge: getComputedStyle(tr).borderLeftWidth,
+        edge: style.borderLeftWidth,
+        top: style.borderTopWidth,
       };
     })()`);
+    const poll = async (state, stateLabel) => {
+      // A busy row is the one the page polls.
+      fixture.state.rows.set('demand', {...fixture.state.rows.get('demand'), state, state_label: stateLabel});
+      await until(async () => (await shown())?.word === stateLabel, `the poll to read ${stateLabel}`);
+    };
     await awaitLoadChecks(page, fixture.state, 2);
-    const available = {order: ['needs', 'plain', 'demand'], word: 'Available · on demand', edge: '1px'};
+    const available = {order: ['plain-a', 'plain-b', 'demand'], word: 'Available · on demand', edge: '1px', top: '0px'};
     assert.deepEqual(await shown(), available);
 
-    fixture.state.rows.set('demand', {
-      ...fixture.state.rows.get('demand'),
-      state: 'needs_user',
-      state_label: 'Ended · on demand',
-      busy: '',
-    });
-    await until(async () => (await shown())?.word === 'Ended · on demand', 'the poll to end the approval');
+    await poll('needs_user', 'Ended · on demand');
     await saveProofScreenshot(page);
-    assert.deepEqual(await shown(), {...available, word: 'Ended · on demand'});
-    assert.equal(await header(), 'Needs you (1): needs. Broken (0): none.');
+    assert.deepEqual(await shown(),
+      {order: ['demand', 'plain-a', 'plain-b'], word: 'Ended · on demand', edge: '1px', top: '1px'});
+    assert.equal(await header(), 'Needs you (0): none. Broken (0): none.');
+
+    await poll('ok', 'Available · on demand');
+    assert.deepEqual(await shown(), available);
   }, {rows});
 });
 

@@ -491,6 +491,7 @@ pub(crate) async fn judge_pr_head<R: LandRemote>(
 #[cfg(test)]
 pub(super) mod tests {
   use std::cell::{Cell, RefCell};
+  use std::collections::BTreeMap;
   use std::path::Path;
   use std::time::Duration;
 
@@ -499,8 +500,9 @@ pub(super) mod tests {
 
   use super::*;
   use crate::github_api::{EtagCache, GhOutput};
+  use crate::land::ci_gate::{PagedRead, WorkflowJobs};
   use crate::land::failure_key::JobFailures;
-  use crate::land::shared::{ResolvedPrText, now_rfc3339};
+  use crate::land::shared::{CommitText, PrMerge, ResolvedPrText, now_rfc3339};
   use crate::land_queue::Cadence;
 
   const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -527,11 +529,7 @@ pub(super) mod tests {
       ci_gate::join_runs(&run, &self.cache, "acme/widgets", sha, &[]).await
     }
 
-    async fn run_jobs(
-      &self,
-      _ctx: &TaskLanding,
-      _jobs_url: &str,
-    ) -> anyhow::Result<ci_gate::PagedRead> {
+    async fn run_jobs(&self, _ctx: &TaskLanding, _jobs_url: &str) -> anyhow::Result<PagedRead> {
       unreachable!("the check started before the push, so the wait reads no jobs")
     }
 
@@ -539,7 +537,7 @@ pub(super) mod tests {
       &self,
       _ctx: &TaskLanding,
       _run: &ObservedRun,
-    ) -> anyhow::Result<ci_gate::PagedRead> {
+    ) -> anyhow::Result<PagedRead> {
       unreachable!("the wait reads only the check runs")
     }
 
@@ -577,8 +575,8 @@ pub(super) mod tests {
       _ctx: &TaskLanding,
       _pr_url: &str,
       _sha: &str,
-      _text: &crate::land::shared::CommitText,
-    ) -> anyhow::Result<crate::land::shared::PrMerge> {
+      _text: &CommitText,
+    ) -> anyhow::Result<PrMerge> {
       anyhow::bail!("this remote merges no pull request")
     }
 
@@ -652,11 +650,11 @@ pub(super) mod tests {
     let ctx = TaskLanding::for_pull_request(Path::new("."), "acme/widgets", "main");
     let expectation = Expectation::of(
       &["rust-test".to_string()],
-      &[ci_gate::WorkflowJobs {
+      &[WorkflowJobs {
         path: ".github/workflows/ci.yml".to_string(),
         events: vec!["pull_request".to_string()],
         jobs: vec!["rust-test".to_string()],
-        needs: std::collections::BTreeMap::new(),
+        needs: BTreeMap::new(),
       }],
     )
     .expect("the expectation");

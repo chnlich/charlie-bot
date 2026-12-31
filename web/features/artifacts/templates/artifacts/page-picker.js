@@ -44,7 +44,7 @@
 
   function draw() {
     if (!rows.length) {
-      note('No page matches');
+      note(answered.trim() ? 'No page matches' : 'No pages yet');
       return;
     }
     list.innerHTML = rows.map(rowHtml).join('');

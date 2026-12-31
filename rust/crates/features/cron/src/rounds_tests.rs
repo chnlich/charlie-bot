@@ -10,11 +10,12 @@ use charliebot_core::event_types;
 use charliebot_core::test_support::LogCapture;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::hooks::HostLogin;
+use charliebot_services::hooks::ScheduledRoundLook;
 use charliebot_store::metadata::{
   FORCE_PUSH_BRANCH_FIELD, LAST_RUN_STATUS, LAST_SCHEDULED_RUN, SessionMetadata,
   TASK_SCHEDULE_SLOTS, TaskProfile,
 };
-use charliebot_store::run_records::{RunKind, RunRecord};
+use charliebot_store::run_records::{RunKind, RunOutcome, RunOutcomeKind, RunRecord};
 use charliebot_store::{CompactValue, CreateTask, TaskCaller};
 use charliebot_tasks::test_support::process_guard::ProcessGroupGuard;
 use charliebot_tasks::test_support::recovery_support::{init_repo_with_origin, synthetic_git};
@@ -24,7 +25,7 @@ use serde_json::{Map, Value, json};
 use crate::config::ScheduledTaskConfig;
 use crate::fire_runs::FireRuns;
 use crate::fire_timing::next_wake;
-use crate::rounds::{round_task_spec, scheduled_step_prompt};
+use crate::rounds::{round_in_flight_scan, round_task_spec, scheduled_step_prompt};
 use crate::scheduler::CronScheduler;
 use crate::test_support::pending_inputs;
 use crate::test_support::{
@@ -257,36 +258,12 @@ fn keyed_host_answers_ok(features: &FeatureContext) {
   );
 }
 
-/// A round of `task` that is queued in `node`: a worker leaf named by the round's request id, with a registered run
-/// that has not launched. The run is live, so the round is in flight.
-async fn queued_round(
-  tasks: &Arc<TaskRuntime>,
-  task: &ScheduledTaskConfig,
-  node: &SessionMetadata,
-) -> String {
-  let features = Arc::clone(&tasks.features);
-  let leaf = features
-    .store
-    .create_task(
-      CreateTask {
-        request_id: round_request_id(&task.name, FIRING),
-        task_parent_id: Some(node.id.clone()),
-        profile: TaskProfile::Worker,
-        task: Some(round_task_spec(task, None)),
-        name: None,
-        backend: None,
-        group: None,
-        session_id: None,
-      },
-      TaskCaller::System,
-      Map::new(),
-    )
-    .await
-    .unwrap();
-  let run = RunRecord {
+/// The queued work run a round registers on its leaf, named by `request_tag`.
+fn queued_run_record(session_id: &str, request_tag: &str) -> RunRecord {
+  RunRecord {
     charliebot_home: None,
-    id: charliebot_store::control_events::stable_run_id(&leaf.id, "synthetic-queued:work"),
-    session_id: leaf.id.clone(),
+    id: charliebot_store::control_events::stable_run_id(session_id, request_tag),
+    session_id: session_id.to_string(),
     kind: RunKind::Work,
     input_event_ids: Vec::new(),
     task_spec_hash: None,
@@ -316,9 +293,76 @@ async fn queued_round(
     result_ref: None,
     claimed_at: None,
     held_since: None,
-  };
+  }
+}
+
+/// A round of `task` that is queued in `node`: a worker leaf named by the round's request id, with a registered run
+/// that has not launched. The run is live, so the round is in flight.
+async fn queued_round(
+  tasks: &Arc<TaskRuntime>,
+  task: &ScheduledTaskConfig,
+  node: &SessionMetadata,
+) -> String {
+  let features = Arc::clone(&tasks.features);
+  let leaf = features
+    .store
+    .create_task(
+      CreateTask {
+        request_id: round_request_id(&task.name, FIRING),
+        task_parent_id: Some(node.id.clone()),
+        profile: TaskProfile::Worker,
+        task: Some(round_task_spec(task, None)),
+        name: None,
+        backend: None,
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::System,
+      Map::new(),
+    )
+    .await
+    .unwrap();
+  let run = queued_run_record(&leaf.id, "synthetic-queued:work");
   let guard = features.store.control_lock().await;
   features.store.register_run_locked(&guard, &leaf.id, run, None).await.unwrap();
+  leaf.id
+}
+
+/// A child of `node` that `task`'s round created, whose one run has ended: the round look reads its records and
+/// facts but finds no live run.
+async fn ended_round_child(
+  features: &FeatureContext,
+  node: &SessionMetadata,
+  task: &ScheduledTaskConfig,
+  firing: &str,
+) -> String {
+  let leaf = features
+    .store
+    .create_task(
+      CreateTask {
+        request_id: round_request_id(&task.name, firing),
+        task_parent_id: Some(node.id.clone()),
+        profile: TaskProfile::Worker,
+        task: Some(round_task_spec(task, None)),
+        name: None,
+        backend: None,
+        group: None,
+        session_id: None,
+      },
+      TaskCaller::System,
+      Map::new(),
+    )
+    .await
+    .unwrap();
+  let run = queued_run_record(&leaf.id, "synthetic-ended:work");
+  let run_id = run.id.clone();
+  let guard = features.store.control_lock().await;
+  features.store.register_run_locked(&guard, &leaf.id, run, None).await.unwrap();
+  features
+    .store
+    .record_finish_locked(guard, &leaf.id, &run_id, RunOutcome::new(RunOutcomeKind::Success))
+    .await
+    .unwrap();
   leaf.id
 }
 
@@ -942,6 +986,106 @@ async fn two_concurrent_bound_delegations_of_one_task_start_one_worker_and_refus
     features.store.child_ids(&node.id).unwrap(),
     vec![child.to_string()],
     "exactly one worker exists"
+  );
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_bound_delegation_reads_no_run_records_under_the_control_lock() {
+  let (_home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  install_execution(&tasks).await;
+  let node = manager(&features, "synthetic-lockreads-node").await.unwrap();
+  let task = prompt_task(&features, "synthetic-lockreads", &node.id, None);
+  // Children whose rounds have all ended: the look reads their records and facts; the lock reads none of them.
+  let mut ended_children = Vec::new();
+  for index in 0..8 {
+    ended_children
+      .push(ended_round_child(&features, &node, &task, &format!("{FIRING}-{index}")).await);
+  }
+  let processes = ProcessGroupGuard::new();
+  let _ = features.store.take_control_lock_run_read_sessions();
+  let reads_before = features.store.run_record_read_count();
+
+  let (status, body) = bound_delegate(&tasks, &node.id, "synthetic-lockreads", "").await;
+
+  assert_eq!(status, StatusCode::OK, "{body}");
+  let child = body["session_id"].as_str().expect("the delegation names its worker").to_string();
+  // The accepted round's process is tracked so the test ends even on a later failure.
+  let pid = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+    loop {
+      if let Some(pid) =
+        features.store.list_run_records_sync(&child).unwrap().first().and_then(|run| run.pid)
+      {
+        return pid;
+      }
+      tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+  })
+  .await
+  .expect("the accepted round launches its process");
+  processes.track(pid);
+  let locked_sessions = features.store.take_control_lock_run_read_sessions();
+  assert!(
+    locked_sessions.iter().all(|session| !ended_children.contains(session)),
+    "run records of the ended children were read under the control lock: {locked_sessions:?}"
+  );
+  assert!(
+    features.store.run_record_read_count() - reads_before > 0,
+    "the look read the ended children's records before the lock"
+  );
+}
+
+#[tokio::test]
+async fn a_round_created_between_the_bound_look_and_the_lock_is_refused_under_it() {
+  let (_home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let node = manager(&features, "synthetic-scan-node").await.unwrap();
+  let task = prompt_task(&features, "synthetic-scan", &node.id, None);
+  let look = round_in_flight_scan(&features, "synthetic-scan", &node.id).unwrap();
+  let ScheduledRoundLook::Clear(recheck) = look else {
+    panic!("no round is in flight at the look")
+  };
+  // Another round of the same task is created before the delegate takes the lock.
+  let leaf = queued_round(&tasks, &task, &node).await;
+  let guard =
+    features.store.control_lock_after_tree_index_with_facts(&[node.id.as_str()]).await.unwrap();
+  let worker = recheck.recheck(&features).unwrap();
+  drop(guard);
+  assert_eq!(worker.as_deref(), Some(leaf.as_str()), "the recheck refuses the second round");
+  assert_eq!(
+    features.store.child_ids(&node.id).unwrap(),
+    vec![leaf],
+    "the recheck starts no second worker"
+  );
+}
+
+#[tokio::test]
+async fn a_new_live_run_on_an_old_round_between_the_bound_look_and_the_lock_is_refused_under_it() {
+  let (_home, tasks) = feature_context();
+  let features = Arc::clone(&tasks.features);
+  let node = manager(&features, "synthetic-revived-node").await.unwrap();
+  let task = prompt_task(&features, "synthetic-revived", &node.id, None);
+  // The old round's run has ended, so the look finds no round in flight.
+  let leaf = ended_round_child(&features, &node, &task, FIRING).await;
+  let look = round_in_flight_scan(&features, "synthetic-revived", &node.id).unwrap();
+  let ScheduledRoundLook::Clear(recheck) = look else {
+    panic!("the ended round is not in flight at the look")
+  };
+  // The old round gets a new live run before the delegate takes the lock.
+  let run = queued_run_record(&leaf, "synthetic-revived:work");
+  let guard = features.store.control_lock().await;
+  features.store.register_run_locked(&guard, &leaf, run, None).await.unwrap();
+  drop(guard);
+  let guard =
+    features.store.control_lock_after_tree_index_with_facts(&[node.id.as_str()]).await.unwrap();
+  let worker = recheck.recheck(&features).unwrap();
+  drop(guard);
+  assert_eq!(worker.as_deref(), Some(leaf.as_str()), "the recheck refuses the revived round");
+  assert_eq!(
+    features.store.child_ids(&node.id).unwrap(),
+    vec![leaf],
+    "the recheck starts no second worker"
   );
 }
 

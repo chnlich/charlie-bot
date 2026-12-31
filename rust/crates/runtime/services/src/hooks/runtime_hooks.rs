@@ -597,17 +597,34 @@ pub trait ScheduledRoundStarter: Send + Sync {
   ) -> BoxFuture<'a, anyhow::Result<ScheduledRoundStart>>;
 }
 
-/// The reader of the round of `task` that a session's bound node holds in flight, as `(features, task, session)`: the
-/// worker session's id, or `None` when no round of the task runs there.
-pub type ScheduledRoundInFlightFn =
-  fn(&FeatureContext, &str, &str) -> anyhow::Result<Option<String>>;
+/// The first phase of the bound delegate's round check (`features/cron`), as `(features, task, session)`: the full
+/// look at the task's children before the control lock. `InFlight` answers the worker session directly; `Clear`
+/// hands back the recheck the caller runs while it holds the control lock, which looks again only at what can have
+/// changed the answer since.
+pub type ScheduledRoundScanFn =
+  fn(&FeatureContext, &str, &str) -> anyhow::Result<ScheduledRoundLook>;
+
+/// The bound delegate's look at a task's rounds, taken before the control lock.
+pub enum ScheduledRoundLook {
+  /// A round of the task is in flight in the named worker session.
+  InFlight(String),
+  /// No round was in flight at the look; the recheck compares what changed by the time the lock is held.
+  Clear(Box<dyn ScheduledRoundRecheck>),
+}
+
+/// The under-lock half of the bound delegate's round check: it answers the worker session a round of the task is in
+/// flight in now. A child that is new, or whose run records, facts or finishing state changed since the scan, is
+/// looked at again; every other child answers from what the scan read.
+pub trait ScheduledRoundRecheck: Send + Sync {
+  fn recheck(&self, features: &FeatureContext) -> anyhow::Result<Option<String>>;
+}
 
 /// The three readers a bound delegate reads a scheduled task through, registered together by `features/cron`.
 #[derive(Clone)]
 pub struct BoundRoundReaders {
   pub binding: ScheduledBindingFn,
   pub round: Arc<dyn ScheduledRoundStarter>,
-  pub round_in_flight: ScheduledRoundInFlightFn,
+  pub round_in_flight: ScheduledRoundScanFn,
 }
 
 /// The owner's reaction to a turn that ended on a quota error with scheduled-trigger inputs, `features/cron`'s.

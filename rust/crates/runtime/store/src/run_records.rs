@@ -615,12 +615,31 @@ impl Store {
       return Ok(held.iter().find(|run| run.id == run_id).cloned());
     }
     self.run_record_reads.fetch_add(1, Ordering::Relaxed);
+    #[cfg(any(test, feature = "test-hooks"))]
+    if self.control.holds() {
+      self
+        .control_lock_run_read_sessions
+        .lock()
+        .expect("control-lock run reads mutex is not poisoned")
+        .push(session_id.to_string());
+    }
     read_run_path(&self.run_metadata_path(session_id, run_id))
   }
 
   /// Count run-record metadata reads since the store opened.
   pub fn run_record_read_count(&self) -> u64 {
     self.run_record_reads.load(Ordering::Relaxed)
+  }
+
+  /// Take the sessions whose run-record metadata was read while the control lock was held, clearing the list.
+  #[cfg(any(test, feature = "test-hooks"))]
+  pub fn take_control_lock_run_read_sessions(&self) -> Vec<String> {
+    std::mem::take(
+      &mut *self
+        .control_lock_run_read_sessions
+        .lock()
+        .expect("control-lock run reads mutex is not poisoned"),
+    )
   }
 
   /// Hold every session's run listings until the returned hold drops: a session's first listing is kept, and its later

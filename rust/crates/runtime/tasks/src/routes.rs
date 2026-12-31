@@ -25,7 +25,7 @@ use charliebot_core::step_laps::{lap, lap_with};
 use charliebot_services::FeatureContext;
 use charliebot_services::caller::{self};
 use charliebot_services::caller_identity::CallerIdentity;
-use charliebot_services::hooks::{ScheduledKind, ScheduledRoundStart};
+use charliebot_services::hooks::{ScheduledKind, ScheduledRoundLook, ScheduledRoundStart};
 use charliebot_services::task_errors::task_http_error;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::control_events;
@@ -778,12 +778,15 @@ async fn delegate_bound_round(
   {
     return Err(DelegateError::Refused(StatusCode::CONFLICT, reason));
   }
-  // A round in flight is refused before a member of the pool is selected; the same check runs again under the lock.
-  if let Some(worker) =
-    (readers.round_in_flight)(features, bound_task, &request.session_id).map_err(internal)?
-  {
-    return Err(round_in_flight_refusal(bound_task, &worker));
-  }
+  // A round in flight is refused before a member of the pool is selected; the recheck under the lock looks again
+  // only at the children that can have changed since this look.
+  let round_recheck =
+    match (readers.round_in_flight)(features, bound_task, &request.session_id).map_err(internal)? {
+      ScheduledRoundLook::InFlight(worker) => {
+        return Err(round_in_flight_refusal(bound_task, &worker));
+      }
+      ScheduledRoundLook::Clear(recheck) => recheck,
+    };
   lap("round_in_flight");
   let mut round = match readers.round.start(features, bound_task, note).await.map_err(internal)? {
     ScheduledRoundStart::Ready(round) => round,
@@ -856,9 +859,7 @@ async fn delegate_bound_round(
   let guard =
     features.store.control_lock_after_tree_index_with_facts(&[&request.session_id]).await?;
   lap("lock");
-  if let Some(worker) =
-    (readers.round_in_flight)(features, bound_task, &request.session_id).map_err(internal)?
-  {
+  if let Some(worker) = round_recheck.recheck(features).map_err(internal)? {
     return Err(round_in_flight_refusal(bound_task, &worker));
   }
   lap("recheck_in_flight");

@@ -29,7 +29,7 @@ import { fileURLToPath } from 'node:url';
 
 import { killGroup, spawnChrome } from './chrome-pipe.mjs';
 import { gateProbeStatus, pngSize, refuseNonAppPage, renderedPageFacts } from './live-page-facts.mjs';
-import { installAccessKey, installLiveReadGuard } from './live-read-guard.mjs';
+import { installAccessKey, installCaptureGuard, installLiveReadGuard, startWriteProxy } from './live-read-guard.mjs';
 import { freezePage } from './ux-freeze.mjs';
 import { applyInputProfile, checkInputProfile, INPUT_BROWSER_ARGS, WINDOW_SIZES } from './ux-input-profile.mjs';
 
@@ -61,7 +61,8 @@ export function pinnedBrowser() {
 }
 
 // Starts the Chrome at BINARY, by default the pinned Chrome, on a fresh profile that close() removes. Resolves to a
-// browser whose openPage opens one document of a view at a time, and whose openDriverPage opens a driver's document.
+// browser whose openPage opens one document of a view at a time, and whose openDriverPage opens a driver's document
+// under the write guard.
 export async function launchChrome(binary = pinnedBrowser()) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ux-shot-'));
   let browser;
@@ -74,6 +75,7 @@ export async function launchChrome(binary = pinnedBrowser()) {
   return {
     openPage: browser.openPage,
     openDriverPage: browser.openDriverPage,
+    openUnguardedPage: browser.openUnguardedPage,
     async close() {
       try {
         await browser.close();
@@ -95,9 +97,12 @@ export async function launchChromeOnProfile(binary, profile) {
   child.once('error', (error) => cdp.fail(error));
   child.stdio[3].on('error', (error) => cdp.fail(error));
   child.stdio[4].on('error', (error) => cdp.fail(error));
+  // The write proxies of the driver's pages still open.
+  const proxies = new Set();
   const browser = {
     openPage: (target) => openPage(cdp, target),
-    openDriverPage: (target) => openDriverPage(cdp, target),
+    openDriverPage: (target) => openDriverPage(cdp, proxies, target),
+    openUnguardedPage: (target) => openUnguardedPage(cdp, target),
     async close() {
       // The browser may exit before it answers Browser.close, so the exit below decides the outcome, not the answer.
       let closeError = null;
@@ -113,6 +118,8 @@ export async function launchChromeOnProfile(binary, profile) {
       }
       child.stdio[3].destroy();
       child.stdio[4].destroy();
+      // After the browser's exit, so whatever a page sent while closing met its proxy.
+      for (const proxy of proxies) proxy.close();
     },
   };
   try {
@@ -126,8 +133,8 @@ export async function launchChromeOnProfile(binary, profile) {
 
 // Opens a target for one document of a view. `install(send)` installs the target's request guard before the view is
 // navigated and resolves to the guard's `answer(paused)`.
-async function openTarget(cdp, install) {
-  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
+async function openTarget(cdp, install, browserContextId = undefined) {
+  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank', browserContextId });
   const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
   const send = (method, params = {}) => cdp.send(method, params, sessionId);
   const loaded = new Set();
@@ -162,6 +169,10 @@ async function openTarget(cdp, install) {
     send,
     // The number of requests the target's guard has refused so far.
     refused: () => guard.refused,
+    // Those requests, each as { method, path }. On a driver's page they are the refused writes.
+    refusedRequests: () => guard.refusedRequests.map((request) => ({ ...request })),
+    // Fails each request the guard holds, so the page shows its failure state.
+    release: () => guard.release(),
     // Every response the target has received so far, as { url, status }.
     responses: () => responses.map((response) => ({ ...response })),
     // Resolves to the status the view's document answered with, once the document has loaded.
@@ -189,9 +200,36 @@ function openPage(cdp, { origin, key }) {
   return openTarget(cdp, (send) => installLiveReadGuard(send, origin, key));
 }
 
-// Opens a driver's target on a side's copy: installAccessKey sets the key and continues each request, so the copy's
-// Service Worker and its writes go through as they do for a user of that copy.
-function openDriverPage(cdp, { origin, key }) {
+// Opens a driver's target on a side's copy under installCaptureGuard, so a click writes nothing but what `writes`
+// names, each as { method, path }. The target has a browser context of its own, whose network goes through a write
+// proxy: it covers what the page's Fetch domain does not, a new tab and a request sent as the page closes included.
+async function openDriverPage(cdp, proxies, { origin, key, writes }) {
+  const proxy = await startWriteProxy(origin, writes);
+  proxies.add(proxy);
+  const { browserContextId } = await cdp.send('Target.createBrowserContext', {
+    proxyServer: proxy.url,
+    // Chrome sends loopback requests past a proxy unless this rule takes the default away.
+    proxyBypassList: '<-loopback>',
+  });
+  const page = await openTarget(cdp, (send) => installCaptureGuard(send, origin, key, writes), browserContextId);
+  return {
+    ...page,
+    refusedRequests: () => [...page.refusedRequests(), ...proxy.refusedRequests.map((request) => ({ ...request }))],
+    async close() {
+      try {
+        await page.close();
+      } finally {
+        await cdp.send('Target.disposeBrowserContext', { browserContextId });
+        proxy.close();
+        proxies.delete(proxy);
+      }
+    },
+  };
+}
+
+// Opens a target with no write guard: installAccessKey sets the key and continues each request, so the copy's Service
+// Worker and writes go through as in a user's own load. It is for the first-screen check, which measures that load.
+function openUnguardedPage(cdp, { origin, key }) {
   return openTarget(cdp, (send) => installAccessKey(send, origin, key));
 }
 

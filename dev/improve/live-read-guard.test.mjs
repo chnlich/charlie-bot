@@ -427,3 +427,10 @@ test('the read table form refuses a CORS preflight, so its page makes no cross-o
   assert.deepEqual(answered.map((call) => call.method), ['Fetch.failRequest']);
   assert.equal(guard.refused, 1);
 });
+
+test('the capture form refuses a named write that no request can match', async () => {
+  const { send } = recordingSend();
+  for (const write of [{ method: 'post', path: '/a' }, { method: 'POST', path: '/a?b=1' }, { method: 'POST' }]) {
+    await assert.rejects(installCaptureGuard(send, ORIGIN, KEY, [write]), /a named write is/);
+  }
+});

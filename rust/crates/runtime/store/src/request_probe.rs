@@ -40,7 +40,7 @@ pub struct RequestProbe {
   pub live_transcript: Option<Duration>,
   /// Folding the session's event log, or extending a kept fold by the appended bytes.
   pub live_usage_fold: Option<Duration>,
-  /// The backend's own usage resolver, the event load it reads included.
+  /// The backend's own usage resolver.
   pub live_usage_resolver: Option<Duration>,
   /// Finding the backend option whose declared window the usage reads.
   pub live_usage_window: Option<Duration>,

@@ -35,14 +35,17 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       });
     }
 
+    // A failed load stays failed until the page is reloaded: a second run of the files that did load leaves a `marked`
+    // that no longer escapes tags.
     function loadRenderer() {
-      if (!renderer) {
-        renderer = Promise.all(RENDERER_FILES.map(loadScript)).catch(function(error) {
-          renderer = null;
-          throw error;
-        });
-      }
+      if (!renderer) renderer = Promise.all(RENDERER_FILES.map(loadScript));
       return renderer;
+    }
+
+    // Fetches the renderer while a question is out, so a slow link does not add its download after the answer.
+    // showInBox waits on the same load and reports its failure.
+    function preloadRenderer() {
+      loadRenderer().catch(function() {});
     }
 
     function element(tag, className, text) {
@@ -261,6 +264,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       asks.push(ask);
       save();
       show(ask);
+      preloadRenderer();
       poll(ask);
     }
 
@@ -309,6 +313,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         if (!ask.block) return;
         asks.push(ask);
         showMark(ask);
+        if (ask.state !== 'failed') preloadRenderer();
         poll(ask);
       });
     }

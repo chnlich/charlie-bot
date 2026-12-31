@@ -666,18 +666,16 @@ check_switch() {
   code=$(api /api/sessions/ "$WORK/sessions.json" 30)
   # The session list's time is the longest that either of two server lines names for a list in the new log:
   #   - `http_request` (server/src/request_log.rs), `duration_ms`: written when the response body has been sent or
-  #     dropped. Its event exists only once the handler returned, so a caller that hangs up before that leaves none.
+  #     dropped, or, with `left=true` and no status, when a caller hung up before the handler returned.
   #   - `slow_request` (session-api/src/slow_request.rs), `total_ms`: written by the blocking thread that did the
   #     list's work, when the wait for that thread plus the work took over 1 s, whether or not the caller still waits.
-  # A hung-up list leaves neither line when that work took 1 s or less, had not started, panicked, or had not ended
-  # when this check read the log.
   line=$(grep -a -m 1 'method=GET path=/api/sessions/ status=' "$log")
   if [ -n "$line" ]; then
     status=${line#* status=}
     status=${status%% *}
   fi
   took=$(LC_ALL=C sed -nE \
-    -e 's#.* http_request +method=GET path=/api/sessions/ status=[0-9]+ duration_ms=([0-9]+).*#\1#p' \
+    -e 's#.* http_request +method=GET path=/api/sessions/ (status=[0-9]+|left=true) duration_ms=([0-9]+).*#\2#p' \
     -e 's#.* slow_request +path=/api/sessions/ .*total_ms=([0-9]+).*#\1#p' "$log" | sort -n | tail -n 1)
   # 304 is a served list too: a browser that still holds the same list can be the new server's first caller.
   [ "$code" = 200 ] && [[ -z $line || $status == 200 || $status == 304 ]] && [ -n "$took" ] \

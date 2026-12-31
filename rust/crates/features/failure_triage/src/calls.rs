@@ -57,6 +57,19 @@ static FAILURE_LINE: LazyLock<Regex> = LazyLock::new(|| {
   Regex::new(r"(?i)(error|exception|fatal)\b|\b(refused|denied|failed|not found|no such|cannot|unknown|invalid|timed out)\b")
     .expect("the failure-line expression is valid")
 });
+/// A last line that states a failure in none of [`FAILURE_LINE`]'s words: the closing notice of a killed command (the
+/// foreground deadline's, or the backend's own at its shutdown), a git conflict, a failing command, a refused `gh`
+/// request, or a `<program>: ...` complaint. It counts only as the last line: the same words earlier in an output are
+/// too often quoted text.
+static CLOSING_FAILURE: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(concat!(
+    r"^(?:charliebot foreground deadline|This command was cut off|Failing command|usage): ",
+    r"|^CONFLICT \(|\bgh: .*\(HTTP [45]\d\d\)",
+    r"|^[\w./+-]+: .*(?i:can't\b|\bmust\b|\b(?:not a|is a) directory\b|\bis not\b|\bdoes not\b",
+    r"|\bno executable\b|\bat most\b|\bneeds\b)",
+  ))
+  .expect("the closing-failure expression is valid")
+});
 /// The closing line of a Python traceback.
 static RAISED: LazyLock<Regex> = LazyLock::new(|| {
   Regex::new(r"^[\w.]*(Error|Exception|Exit|Interrupt)\b")
@@ -269,16 +282,50 @@ fn is_report(line: &str) -> bool {
       && (FAILURE_LINE.is_match(line) || FAILED_ANSWER.is_match(line)))
 }
 
+/// The state of one `gh pr checks` row: its name, state, elapsed time and link are tab-separated fields. `gh` exits 8
+/// while checks are pending and 1 when one failed, and prints `fail` for a cancelled check too.
+fn check_state(line: &str) -> Option<&str> {
+  let mut fields = line.split('\t');
+  let name = fields.next()?;
+  let state = fields.next()?;
+  let elapsed = fields.next()?;
+  if name.is_empty()
+    || !matches!(state, "pass" | "fail" | "pending" | "skipping" | "cancel")
+    || !elapsed.starts_with(|c: char| c.is_ascii_digit())
+  {
+    return None;
+  }
+  fields.next().is_none_or(|link| link.is_empty() || link.starts_with("http")).then_some(state)
+}
+
 /// The line of a failed command's output that says why: a traceback's closing line, else the first failure report, else
-/// the first line that names a failure, else the last line that holds a word.
-fn command_cause<'a>(lines: &[&'a str]) -> Option<&'a str> {
+/// the first line that names a failure. An exit 8 whose output holds a pending `gh pr checks` row is checks still
+/// running, whatever else the call printed; a `fail` row that no failure line outranks names a failed check; and an
+/// output that names no failure groups by its exit code under the fixed words. A last line that [`CLOSING_FAILURE`] matches says why itself. A
+/// result without an exit line that names no failure has no code to group by, so its last line that holds a word says
+/// why.
+fn command_cause<'a>(status: Option<&str>, lines: &[&'a str]) -> Option<&'a str> {
+  if status == Some("8") && lines.iter().any(|line| check_state(line) == Some("pending")) {
+    return Some("gh pr checks: checks are pending");
+  }
   let traceback = lines.iter().any(|line| line.starts_with("Traceback (most recent call last)"));
   let raised = traceback.then(|| lines.iter().rev().find(|line| RAISED.is_match(line))).flatten();
-  raised
+  if let Some(line) = raised
     .or_else(|| lines.iter().find(|line| is_report(line)))
     .or_else(|| lines.iter().find(|line| FAILURE_LINE.is_match(line)))
-    .or_else(|| lines.iter().rev().find(|line| line.chars().any(char::is_alphabetic)))
     .copied()
+  {
+    return Some(line);
+  }
+  let worded = |line: &&&str| line.chars().any(char::is_alphabetic);
+  let last = lines.iter().rev().find(worded).copied();
+  if status.is_none() || last.is_some_and(|line| CLOSING_FAILURE.is_match(line)) {
+    return last;
+  }
+  if lines.iter().any(|line| check_state(line) == Some("fail")) {
+    return Some("gh pr checks: a check failed");
+  }
+  last.map(|_| "the output names no failure")
 }
 
 /// The normalized message that calls group by: the line that says why, after the backend's wrapper and the exit line,
@@ -294,7 +341,8 @@ pub(crate) fn message_key(text: &str, shell: bool) -> Option<String> {
   // A refusal or a tool's own error says why on its first line. A command's output can say it anywhere.
   let output = status.is_some()
     || (shell && lines.first().is_some_and(|line| !REFUSAL_WRAPPER.is_match(line)));
-  let line = if output { command_cause(&lines) } else { lines.first().copied() }?;
+  let line =
+    if output { command_cause(status.as_deref(), &lines) } else { lines.first().copied() }?;
   if !line.chars().any(char::is_alphabetic) {
     return None;
   }

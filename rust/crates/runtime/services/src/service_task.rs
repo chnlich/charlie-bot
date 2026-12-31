@@ -1,6 +1,41 @@
-//! Stopping the one task a service stores: abort it, wait for it, and read a cancelled join as the expected end.
+//! The one background task a service stores between its start and its stop, and the cancel that
+//! ends a task: abort it, wait for it, and read a cancelled join as the expected end.
+
+use std::sync::{Mutex, MutexGuard};
 
 use tokio::task::JoinHandle;
+
+/// The slot for one task of a service. It is empty before the service starts and after it stops.
+#[derive(Default)]
+pub struct ServiceTask {
+  slot: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl ServiceTask {
+  fn slot(&self) -> MutexGuard<'_, Option<JoinHandle<()>>> {
+    self.slot.lock().expect("the service task slot is never poisoned")
+  }
+
+  /// Store the running `task`.
+  pub fn hold(&self, task: JoinHandle<()>) {
+    *self.slot() = Some(task);
+  }
+
+  /// Whether the slot holds a task that has not finished.
+  pub fn is_running(&self) -> bool {
+    self.slot().as_ref().is_some_and(|task| !task.is_finished())
+  }
+
+  /// Empty the slot and [`cancel_and_wait`] for its task. `false` means the slot was already empty.
+  pub async fn stop(&self) -> anyhow::Result<bool> {
+    let task = self.slot().take();
+    let Some(task) = task else {
+      return Ok(false);
+    };
+    cancel_and_wait(task).await?;
+    Ok(true)
+  }
+}
 
 /// Cancel `task` and wait for it. A task that ended by cancellation is the expected end, and its join error is not
 /// reported; a task that panicked is.

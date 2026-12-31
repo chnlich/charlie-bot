@@ -2,7 +2,7 @@
 //! poll loop runs for the server's lifetime, and the server's own config, registry and store feed each round.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use anyhow::Context;
 use charliebot_core::config::source::host_config_file_name;
@@ -10,13 +10,12 @@ use charliebot_core::home::quota_readings_path;
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
 use charliebot_services::service_names;
-use charliebot_services::service_task::cancel_and_wait;
+use charliebot_services::service_task::ServiceTask;
 use charliebot_services::usage::{POLL_ERROR_EVENT, QuotaAccount};
 use charliebot_store::SIDEBAR_CHANNEL;
 use charliebot_store::metadata::UtcDateTime;
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
-use tokio::task::JoinHandle;
 
 use crate::ext_usage::{PollHost, Resumed, panel_handle, poll_loop, resume};
 use crate::quota_store;
@@ -24,7 +23,7 @@ use crate::quota_store;
 /// The service's one loop task. Starting creates it, and stopping cancels and drains it.
 #[derive(Default)]
 pub struct ExtUsagePoller {
-  task: Mutex<Option<JoinHandle<()>>>,
+  task: ServiceTask,
 }
 
 impl Service for ExtUsagePoller {
@@ -56,8 +55,7 @@ impl Service for ExtUsagePoller {
           Resumed::fresh()
         }
       };
-      *self.task.lock().expect("the poller task lock is never poisoned") =
-        Some(tokio::spawn(poll_loop(panel, host, resumed)));
+      self.task.hold(tokio::spawn(poll_loop(panel, host, resumed)));
       tracing::info!("ext_usage_poller_started");
       Ok(())
     })
@@ -65,11 +63,9 @@ impl Service for ExtUsagePoller {
 
   fn stop<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
-      let task = self.task.lock().expect("the poller task lock is never poisoned").take();
-      let Some(task) = task else {
+      if !self.task.stop().await? {
         return Ok(());
-      };
-      cancel_and_wait(task).await?;
+      }
       tracing::info!("ext_usage_poller_stopped");
       Ok(())
     })
@@ -140,8 +136,8 @@ mod tests {
     poller.start(context).await.unwrap();
     tokio::task::yield_now().await;
 
-    assert!(poller.task.lock().unwrap().as_ref().is_some_and(|task| !task.is_finished()));
+    assert!(poller.task.is_running());
     poller.stop().await.unwrap();
-    assert!(poller.task.lock().unwrap().is_none());
+    assert!(!poller.task.is_running());
   }
 }

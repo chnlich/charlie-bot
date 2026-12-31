@@ -1,19 +1,18 @@
 //! The archive scanner: the service that archives each due `ttl` session as the server, once its subtree is idle.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use charliebot_core::event_types;
 use charliebot_core::utc_datetime::UtcDateTime;
 use charliebot_services::Late;
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
-use charliebot_services::service_task::cancel_and_wait;
+use charliebot_services::service_task::ServiceTask;
 use charliebot_services::thread_origin::platform_of;
 use charliebot_store::control_events::ACTOR_SYSTEM;
 use charliebot_store::metadata::SessionStatus;
 use charliebot_store::{Store, StoreError, StoreResult};
 use futures_util::future::BoxFuture;
 use serde_json::json;
-use tokio::task::JoinHandle;
 
 use crate::archive_gate;
 use crate::completion::ArchiveAuthority;
@@ -173,13 +172,13 @@ fn settle_message(
 /// The service that runs the archive scanner while the server is ready.
 pub struct SessionArchiveScanner {
   runtime: Late<TaskRuntime>,
-  task: Mutex<Option<JoinHandle<()>>>,
+  task: ServiceTask,
 }
 
 impl SessionArchiveScanner {
   /// The scanner over the task objects it archives through.
   pub fn new(runtime: Late<TaskRuntime>) -> Self {
-    Self { runtime, task: Mutex::new(None) }
+    Self { runtime, task: ServiceTask::default() }
   }
 }
 
@@ -195,8 +194,7 @@ impl Service for SessionArchiveScanner {
   fn start<'a>(&'a self, _context: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
       let runtime = self.runtime.get();
-      *self.task.lock().expect("the scanner task lock is never poisoned") =
-        Some(tokio::spawn(scan_loop(runtime)));
+      self.task.hold(tokio::spawn(scan_loop(runtime)));
       tracing::info!("session_archive_scanner_started");
       Ok(())
     })
@@ -204,10 +202,7 @@ impl Service for SessionArchiveScanner {
 
   fn stop<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
-      let task = self.task.lock().expect("the scanner task lock is never poisoned").take();
-      if let Some(task) = task {
-        cancel_and_wait(task).await?;
-      }
+      self.task.stop().await?;
       tracing::info!("session_archive_scanner_stopped");
       Ok(())
     })

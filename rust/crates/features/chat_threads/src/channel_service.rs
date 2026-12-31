@@ -5,7 +5,7 @@
 
 use std::future::Future;
 use std::marker::PhantomData;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::State;
@@ -18,13 +18,12 @@ use charliebot_core::credentials::Credentials;
 use charliebot_core::hot_reload::HotReload;
 use charliebot_services::caller_identity::CallerIdentity;
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
-use charliebot_services::service_task::cancel_and_wait;
+use charliebot_services::service_task::ServiceTask;
 use charliebot_services::{FeatureContext, Late, caller};
 use charliebot_session_api::Handles;
 use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::task::JoinHandle;
 
 use crate::backfill::run_backfill;
 use crate::driver::ChannelDriver;
@@ -42,8 +41,8 @@ use crate::thread_entry::{
 pub struct ChannelService<D: ChannelDriver> {
   channel: &'static str,
   handles: Late<Handles>,
-  listener_task: Mutex<Option<JoinHandle<()>>>,
-  backfill_task: Mutex<Option<JoinHandle<()>>>,
+  listener_task: ServiceTask,
+  backfill_task: ServiceTask,
   driver: PhantomData<fn() -> D>,
 }
 
@@ -53,8 +52,8 @@ impl<D: ChannelDriver> ChannelService<D> {
     Self {
       channel: D::NAME,
       handles,
-      listener_task: Mutex::new(None),
-      backfill_task: Mutex::new(None),
+      listener_task: ServiceTask::default(),
+      backfill_task: ServiceTask::default(),
       driver: PhantomData,
     }
   }
@@ -105,25 +104,15 @@ impl<D: ChannelDriver> ChannelService<D> {
       self.channel,
     );
     let backfill_task = spawn_logged(format!("{}-backfill", self.channel), backfill);
-    *self.listener_task.lock().expect("the listener task slot is never poisoned") =
-      Some(listener_task);
-    *self.backfill_task.lock().expect("the backfill task slot is never poisoned") =
-      Some(backfill_task);
+    self.listener_task.hold(listener_task);
+    self.backfill_task.hold(backfill_task);
     tracing::info!(event = %format!("{}_entrypoint_started", self.channel));
   }
 
   /// Cancel the listener and the backfill, and wait until both have stopped.
   async fn stop_tasks(&self) -> anyhow::Result<()> {
-    let listener =
-      self.listener_task.lock().expect("the listener task slot is never poisoned").take();
-    let backfill =
-      self.backfill_task.lock().expect("the backfill task slot is never poisoned").take();
-    if let Some(task) = listener {
-      cancel_and_wait(task).await?;
-    }
-    if let Some(task) = backfill {
-      cancel_and_wait(task).await?;
-    }
+    self.listener_task.stop().await?;
+    self.backfill_task.stop().await?;
     Ok(())
   }
 }

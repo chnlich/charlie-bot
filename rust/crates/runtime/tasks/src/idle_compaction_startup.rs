@@ -3,7 +3,7 @@
 
 use std::future::Future;
 use std::io::ErrorKind;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use anyhow::Context;
@@ -11,11 +11,10 @@ use charliebot_agents::model_pool;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_services::Late;
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
-use charliebot_services::service_task::cancel_and_wait;
+use charliebot_services::service_task::ServiceTask;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile};
 use futures_util::future::BoxFuture;
 use serde_json::Value;
-use tokio::task::JoinHandle;
 
 use crate::task_runtime::TaskRuntime;
 use crate::worker_idle_compaction;
@@ -32,13 +31,13 @@ const CHAT_LOG_SLACK: Duration = Duration::from_secs(5 * 60);
 pub struct IdleCompactionStartupService {
   runtime: Late<TaskRuntime>,
   /// The background scan that `start` spawned, which `stop` cancels when it is still running.
-  task: Mutex<Option<JoinHandle<()>>>,
+  task: ServiceTask,
 }
 
 impl IdleCompactionStartupService {
   /// The service over the task objects it arms through.
   pub fn new(runtime: Late<TaskRuntime>) -> Self {
-    Self { runtime, task: Mutex::new(None) }
+    Self { runtime, task: ServiceTask::default() }
   }
 
   /// Spawns `scan` on a background task and returns at once. A failed scan logs an error.
@@ -52,7 +51,7 @@ impl IdleCompactionStartupService {
           tracing::error!(error = ?error, "idle_compaction_startup_failed");
         }
       });
-      *self.task.lock().expect("the startup scan task lock is never poisoned") = Some(task);
+      self.task.hold(task);
       Ok(())
     })
   }
@@ -83,10 +82,7 @@ impl Service for IdleCompactionStartupService {
   /// Cancels the background scan when the server stops before it finishes.
   fn stop<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
-      let task = self.task.lock().expect("the startup scan task lock is never poisoned").take();
-      if let Some(task) = task {
-        cancel_and_wait(task).await?;
-      }
+      self.task.stop().await?;
       Ok(())
     })
   }

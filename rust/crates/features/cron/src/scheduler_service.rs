@@ -1,10 +1,9 @@
-use std::sync::Mutex;
 use std::time::Duration;
 
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
 use charliebot_services::service_names;
+use charliebot_services::service_task::ServiceTask;
 use futures_util::future::BoxFuture;
-use tokio::task::JoinHandle;
 
 use crate::late_scheduler::LateScheduler;
 use crate::must_schedule;
@@ -17,12 +16,12 @@ const FIRE_RUN_STOP_GRACE: Duration = Duration::from_secs(2);
 /// finished, and stops the loop and its fire runs.
 pub struct SchedulerService {
   scheduler: LateScheduler,
-  task: Mutex<Option<JoinHandle<()>>>,
+  task: ServiceTask,
 }
 
 impl SchedulerService {
   pub fn new(scheduler: LateScheduler) -> Self {
-    Self { scheduler, task: Mutex::new(None) }
+    Self { scheduler, task: ServiceTask::default() }
   }
 }
 
@@ -54,7 +53,7 @@ impl Service for SchedulerService {
       scheduler.fail_cut_handler_runs().await;
       let run_scheduler = self.scheduler.get();
       let task = tokio::spawn(async move { run_scheduler.loop_forever().await });
-      *self.task.lock().expect("scheduler task mutex is not poisoned") = Some(task);
+      self.task.hold(task);
       tracing::info!("scheduler_started");
       Ok(())
     })
@@ -62,18 +61,7 @@ impl Service for SchedulerService {
 
   fn stop<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
-      let task = { self.task.lock().expect("scheduler task mutex is not poisoned").take() };
-      if let Some(task) = task.as_ref() {
-        task.abort();
-      }
-      let scheduler_result: anyhow::Result<()> = if let Some(task) = task
-        && let Err(error) = task.await
-        && !error.is_cancelled()
-      {
-        Err(error.into())
-      } else {
-        Ok(())
-      };
+      let scheduler_result = self.task.stop().await;
       let handler_result = self.scheduler.get().fire_runs().stop(FIRE_RUN_STOP_GRACE).await;
       scheduler_result?;
       handler_result?;

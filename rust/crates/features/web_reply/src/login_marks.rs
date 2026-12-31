@@ -13,11 +13,10 @@ use std::time::Duration;
 
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::{OpenWaitingRow, Phase, Service, ServiceContext};
-use charliebot_services::service_task::cancel_and_wait;
+use charliebot_services::service_task::ServiceTask;
 use charliebot_store::sidebar_state::mark_sidebar_dirty;
 use futures_util::future::BoxFuture;
 use tokio::runtime::Handle;
-use tokio::task::JoinHandle;
 
 use crate::status::notify_pages;
 use crate::status_record::visible_rows;
@@ -126,7 +125,7 @@ pub async fn refresh(features: &Arc<FeatureContext>) {
 /// The service that refreshes the login asks while the server is ready.
 #[derive(Default)]
 pub(crate) struct LoginMarks {
-  task: Mutex<Option<JoinHandle<()>>>,
+  task: ServiceTask,
 }
 
 impl Service for LoginMarks {
@@ -150,17 +149,14 @@ impl Service for LoginMarks {
           tokio::time::sleep(REFRESH_INTERVAL).await;
         }
       });
-      *self.task.lock().expect("the login marks task lock is never poisoned") = Some(task);
+      self.task.hold(task);
       Ok(())
     })
   }
 
   fn stop<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
-      let task = self.task.lock().expect("the login marks task lock is never poisoned").take();
-      if let Some(task) = task {
-        cancel_and_wait(task).await?;
-      }
+      self.task.stop().await?;
       Ok(())
     })
   }

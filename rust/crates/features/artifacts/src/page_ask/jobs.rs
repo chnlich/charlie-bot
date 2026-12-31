@@ -2,7 +2,7 @@
 //! again. A finished question is kept for [`MAX_AGE`]; past [`MAX_JOBS`] the oldest finished one goes first.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -92,7 +92,7 @@ impl Jobs {
     Some(Snapshot { seconds, state: job.state.clone() })
   }
 
-  fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Job>> {
+  fn lock(&self) -> MutexGuard<'_, HashMap<String, Job>> {
     self.0.lock().expect("the page question table is not poisoned")
   }
 }

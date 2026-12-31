@@ -476,6 +476,11 @@ pub fn top_level_args() -> [&'static str; 2] {
   ["rev-parse", "--show-toplevel"]
 }
 
+/// Arguments that print the absolute git directory of the checkout.
+pub fn git_dir_args() -> [&'static str; 2] {
+  ["rev-parse", "--absolute-git-dir"]
+}
+
 /// The query for the untracked files of a checkout that no ignore rule matches. Git separates the paths with NUL.
 pub fn untracked_files_args() -> [&'static str; 4] {
   ["ls-files", "-z", "--others", "--exclude-standard"]

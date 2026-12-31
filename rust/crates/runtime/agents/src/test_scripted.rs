@@ -16,7 +16,7 @@ use charliebot_services::HookError;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, LaunchArgs,
-  ResumeStyle, ReviewImageReads, Translate, TransportKind,
+  LookupCall, LookupRequest, ResumeStyle, ReviewImageReads, Translate, TransportKind,
 };
 use futures_util::future::BoxFuture;
 use serde_json::Value;
@@ -201,6 +201,10 @@ impl BackendFactory for ScriptedFactory {
   fn one_shot_is_tool_less(&self) -> bool {
     self.responder.is_some()
   }
+
+  fn has_lookup(&self) -> bool {
+    self.responder.is_some()
+  }
 }
 
 struct ScriptedBackend {
@@ -254,6 +258,29 @@ impl AgentBackend for ScriptedBackend {
     self.record.calls.lock().expect("the script record is not poisoned").push(call.clone());
     let answer = responder(&call);
     Some(Box::pin(async move { answer }))
+  }
+
+  fn lookup<'a>(
+    &'a mut self,
+    base_env: &'a Env,
+    request: LookupRequest<'a>,
+  ) -> Option<BoxFuture<'a, anyhow::Result<String>>> {
+    let on_call = Arc::clone(&request.on_call);
+    let answer = self.one_shot_text(base_env, request.prompt, request.system, None)?;
+    Some(Box::pin(async move {
+      for (id, command, refused) in
+        [("1", "charliebot git-read /repo log -- tool.py", false), ("2", "touch /tmp/x", true)]
+      {
+        let input = serde_json::json!({"command": command});
+        on_call(LookupCall::Started {
+          id: id.to_string(),
+          tool: charliebot_core::event_types::SHELL_TOOL.to_string(),
+          input,
+        });
+        on_call(LookupCall::Ended { id: id.to_string(), refused });
+      }
+      answer.await
+    }))
   }
 }
 

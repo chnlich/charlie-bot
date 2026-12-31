@@ -1,6 +1,7 @@
-//! The tool-less call of a call class: the members of its `backends.calls` target run their native one-shot in turn.
+//! The one-shot calls of a call class: the members of its `backends.calls` target run in turn, their native tool-less
+//! one-shot for a text call and their lookup run for a lookup call.
 //!
-//! A member whose backend type has no tool-less one-shot is refused before it is built, so it runs nothing. A member
+//! A member whose backend type lacks the called capability is refused before it is built, so it runs nothing. A member
 //! whose call fails records that failure in the pool's shared cooldown when the failure classifies, and the next member
 //! runs. When no member answers, the call fails and names each member it refused or lost.
 
@@ -11,11 +12,13 @@ use anyhow::{Context, bail};
 use charliebot_core::config::{CallClass, CharlieBotConfig};
 use charliebot_core::event_types::QUOTA_REASON_TIMEOUT;
 use charliebot_services::RuntimeHooks;
-use charliebot_services::backend::{Env, LaunchArgs};
+use charliebot_services::backend::{Env, LaunchArgs, LookupRequest};
 use charliebot_store::metadata::UtcDateTime;
+use futures_util::future::BoxFuture;
+use tokio::time;
 
 use crate::backend_pool::{self, BackendPool};
-use crate::backend_types;
+use crate::backend_types::{self, BuiltBackend};
 use crate::one_shot::{NativeOneShotError, native_one_shot_text};
 use crate::provider_refusal;
 use crate::slot_environment;
@@ -47,6 +50,55 @@ pub async fn tool_less_text(
   prompt: &str,
   system: &str,
 ) -> anyhow::Result<ToolLessAnswer> {
+  let registry = &call.registry;
+  let capable = |backend_type: &str| registry.backend_type_has_tool_less_one_shot(backend_type);
+  first_answer(call, &capable, &|built, env| {
+    Box::pin(async move { native_one_shot_text(built, &env, prompt, system, call.timeout).await })
+  })
+  .await
+}
+
+/// The answer of the first member of `call.class` whose lookup run answers `request`. `call.timeout` caps the whole
+/// call, every member together; reaching it cools no member, because a long question is not a fault of its login.
+/// `request` is built again for each member.
+pub async fn lookup_text<'a>(
+  call: &ToolLessCall<'_>,
+  request: impl Fn() -> LookupRequest<'a> + Send + Sync,
+) -> Result<ToolLessAnswer, LookupError> {
+  let registry = &call.registry;
+  let capable = |backend_type: &str| registry.backend_type_has_lookup(backend_type);
+  let run =
+    |mut built: BuiltBackend, env: Env| -> BoxFuture<'_, Result<String, NativeOneShotError>> {
+      let request = request();
+      Box::pin(async move {
+        let Some(run) = built.backend.lookup(&env, request) else {
+          return Err(NativeOneShotError::other("the backend has no lookup run"));
+        };
+        run.await.map_err(|error| NativeOneShotError::other(format!("{error:#}")))
+      })
+    };
+  let members = first_answer(call, &capable, &run);
+  match time::timeout(call.timeout, members).await {
+    Ok(answer) => answer.map_err(LookupError::Failed),
+    Err(_) => Err(LookupError::TimedOut),
+  }
+}
+
+/// Why a lookup call has no answer.
+#[derive(Debug)]
+pub enum LookupError {
+  TimedOut,
+  Failed(anyhow::Error),
+}
+
+/// Runs `run` on the members of `call.class` that are `capable`, in the pool's order, until one answers.
+async fn first_answer<'r>(
+  call: &ToolLessCall<'_>,
+  capable: &(dyn Fn(&str) -> bool + Send + Sync),
+  run: &(
+     dyn Fn(BuiltBackend, Env) -> BoxFuture<'r, Result<String, NativeOneShotError>> + Send + Sync
+   ),
+) -> anyhow::Result<ToolLessAnswer> {
   let key = call.class.key();
   let target = call.cfg.backends.calls.get(call.class);
   if target.is_none() {
@@ -57,7 +109,7 @@ pub async fn tool_less_text(
   for choice in backend_pool::one_shot_members(call.cfg, Arc::clone(&call.pool), key, target) {
     let choice = choice?;
     let option_id = choice.option.id.clone();
-    if !call.registry.backend_type_has_tool_less_one_shot(&choice.option.backend_type) {
+    if !capable(&choice.option.backend_type) {
       refused.push(format!("{option_id} ({})", choice.option.backend_type));
       continue;
     }
@@ -71,7 +123,7 @@ pub async fn tool_less_text(
     let env =
       slot_environment::with_slot_env(call.base_env, &call.registry, call.cfg, &choice.slot)
         .with_context(|| format!("backend {option_id} account environment failed"))?;
-    match native_one_shot_text(built, &env, prompt, system, call.timeout).await {
+    match run(built, env).await {
       Ok(text) => return Ok(ToolLessAnswer { text, option_id }),
       Err(error) => {
         record_member_failure(call, &choice, &error)?;

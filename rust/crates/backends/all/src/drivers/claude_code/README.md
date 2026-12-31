@@ -9,6 +9,9 @@ the server's `charliebot-web` MCP tool instead, which `features/web_search` serv
 
 ## Configuration
 
+A lookup run (`claude_lookup.rs`) answers a page question: one headless run that can read and can change nothing. Its
+transcript is kept, so the usage source counts it.
+
 Claude Code's own subagents stay off: every run kind, one-shot run and compaction disallows the `Agent` tool.
 A review run also disallows `Read` of
 image and PDF files (`review_non_text_read_rules`) when its option sets `enable_review_image_reads: false`: such a Read

@@ -339,6 +339,14 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         '.' + GLOBAL_PREFIX + '-answer .code-header{display:none}' +
         '.' + GLOBAL_PREFIX + '-answer-note{color:#8b949e;font-size:12px;margin-bottom:8px}' +
         '.' + GLOBAL_PREFIX + '-popover textarea.' + GLOBAL_PREFIX + '-answered{min-height:44px;height:44px}' +
+        '.' + GLOBAL_PREFIX + '-answer-note a{color:#58a6ff}' +
+        '.' + GLOBAL_PREFIX + '-answer-note{overflow-wrap:anywhere;max-height:min(120px,16vh);overflow:auto}' +
+        '.' + GLOBAL_PREFIX + '-more{border:0;padding:0;background:none;color:#58a6ff;font:inherit;cursor:pointer}' +
+        // The mark of a passage whose question's box is closed.
+        '.' + GLOBAL_PREFIX + '-ask-mark{display:inline-block;margin-left:6px;border:0;border-radius:999px;padding:1px 9px;' +
+          'background:#1f6feb;color:#fff;font:12px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,' +
+          'sans-serif;vertical-align:baseline;cursor:pointer}' +
+        '.' + GLOBAL_PREFIX + '-ask-mark::before{content:attr(data-label)}' +
         // The page's own body scrolls, so the rail is never over the content: the body's height is the custom property
         // setRailHeight writes. Its horizontal margins and its right padding are the properties placeBody writes, and
         // they apply only while the root carries the place-body class, so the page's own box can be measured. The

@@ -186,6 +186,7 @@ release. By workflow:
 - `charliebot google` — send one authenticated Google request, list the account table, and run the consent steps
 - `charliebot linear` — send one GraphQL request to Linear
 - `charliebot voice` — transcribe an audio clip through the online transcription backend
+- `charliebot git-read` — read a repository (log, show, blame, diff, grep, ls-tree), writing no file and starting no other program
 
 **Operations**
 

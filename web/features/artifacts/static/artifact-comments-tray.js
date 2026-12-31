@@ -289,6 +289,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
 
       injectInDock(node);
       commentState.popover = node;
+      node.cbcShowAsk();
       textarea.focus();
     }
 

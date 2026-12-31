@@ -21,7 +21,7 @@ use serde_json::Value;
 
 /// The subcommand vocabulary, sorted: every registered command with a
 /// caller. A caller-less name is an unknown name here.
-const COMMANDS: [&str; 49] = [
+const COMMANDS: [&str; 50] = [
   "artifact",
   "backend",
   "backup",
@@ -39,6 +39,7 @@ const COMMANDS: [&str; 49] = [
   "foreground-cap",
   GUARD_SUBCOMMAND,
   "gc-trash",
+  "git-read",
   "github",
   "google",
   "host-auth",
@@ -164,6 +165,7 @@ fn run_subcommand(subcommand: &str, args: &[OsString], host: &LazyHost) -> Resul
       Ok(())
     }
     "gc-trash" => commands::gc_trash::main(args, host),
+    "git-read" => commands::git_read::main(args),
     "github" => charliebot_github::cli::main(args, host),
     "google" => charliebot_google::cli::main(args),
     "host-auth" => charliebot_host_auth::cli::main(args),
@@ -181,7 +183,7 @@ fn run_subcommand(subcommand: &str, args: &[OsString], host: &LazyHost) -> Resul
       Ok(())
     }
     "read-budget" => commands::read_budget::main(args),
-    "read-only-guard" => commands::read_only_guard::main(),
+    "read-only-guard" => commands::read_only_guard::main(args),
     "release-helper" => commands::release_helper::main(args),
     "router" => {
       commands::router::main(args);

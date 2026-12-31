@@ -7,6 +7,7 @@ use charliebot_agents::slot_reservation::ReservationTable;
 use charliebot_agents::test_scripted::{
   ScriptRecord, TOOL_LESS_TYPE, register_scripted_types, scripted_config,
 };
+use charliebot_core::run_token::CALLER_SESSION_HEADER;
 use charliebot_services::child_env::Env;
 use charliebot_services::{RuntimeHooks, test_home};
 use http::{Request, header};
@@ -16,6 +17,8 @@ use tower::ServiceExt;
 
 use super::*;
 use crate::test_support::repo_root;
+
+const SECRET: &str = "synthetic-secret-value-0123456789";
 
 fn files_under(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
   let mut files = Vec::new();
@@ -31,8 +34,9 @@ fn files_under(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
   files
 }
 
+/// The route's boundary: who may ask, which page is read, what the answer may show, and that nothing is written.
 #[tokio::test]
-async fn a_question_reads_only_a_page_that_the_view_serves_and_writes_nothing() {
+async fn a_question_reads_only_a_served_page_for_the_operator_and_shows_no_secret_or_dead_link() {
   let home = TempDir::new().unwrap();
   let cfg = scripted_config(
     home.path(),
@@ -40,13 +44,16 @@ async fn a_question_reads_only_a_page_that_the_view_serves_and_writes_nothing() 
     &[("cold", &["small"])],
     &[(CallClass::ColdRead, "cold")],
   );
+  fs::write(home.path().join(CREDENTIALS_FILENAME), format!("synthetic:\n  api_key: {SECRET}\n"))
+    .unwrap();
   let sessions = cfg.sessions_dir();
   let artifacts = sessions.join("s1").join("artifacts");
   fs::create_dir_all(&artifacts).unwrap();
   let page = artifacts.join("page.html");
   fs::write(
     &page,
-    "<p>Shown.</p><details><summary>More</summary><p>Folded.</p></details><script>code()</script>",
+    "<p>Shown <a href=\"tool.py\">tool</a>.</p><details><summary>More</summary><p>Folded.</p></details>\
+     <script>code()</script>",
   )
   .unwrap();
   fs::write(artifacts.join("notes.txt"), "text").unwrap();
@@ -54,14 +61,15 @@ async fn a_question_reads_only_a_page_that_the_view_serves_and_writes_nothing() 
   fs::write(&outside, "<p>secret</p>").unwrap();
   std::os::unix::fs::symlink(&outside, artifacts.join("link.html")).unwrap();
 
+  let mount = file_urls::FILE_SERVER_MOUNT;
+  let live = format!("[notes]({mount}{})", artifacts.join("notes.txt").display());
+  let reply = format!(
+    "{live} [gone]({mount}/no/such/file) [old]({mount}/no/such/file 'title') [run](javascript:alert(1)) key {SECRET}"
+  );
   let record = Arc::new(ScriptRecord::default());
   let mut hooks = RuntimeHooks::new();
-  register_scripted_types(
-    &mut hooks,
-    Arc::new(|_| Ok("the answer".to_string())),
-    Arc::clone(&record),
-  )
-  .unwrap();
+  register_scripted_types(&mut hooks, Arc::new(move |_| Ok(reply.clone())), Arc::clone(&record))
+    .unwrap();
   let hooks = Arc::new(hooks);
   let pool = Arc::new(BackendPool::new(
     Arc::clone(&hooks),
@@ -71,31 +79,61 @@ async fn a_question_reads_only_a_page_that_the_view_serves_and_writes_nothing() 
   let env = Env::from([("PATH".to_string(), "/bin:/usr/bin".to_string())]);
   let features = test_home::features_with_config(home.path(), &repo_root(), env, cfg, hooks);
   let router = routes(&features, &pool);
-  let ask = async |path: &Path, question: &str| {
-    let body = json!({"page": format!("{}{}", file_urls::FILE_SERVER_MOUNT, path.display()),
-      "quote": "Shown.", "context": "A section", "question": question});
-    let request = Request::builder()
-      .method("POST")
-      .uri(PAGE_ASK_PATH)
-      .header(header::CONTENT_TYPE, "application/json")
-      .body(Body::from(body.to_string()))
-      .unwrap();
+  let send = async |request: Request<Body>| {
     let response = router.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     (status, serde_json::from_slice::<Value>(&bytes).unwrap())
   };
+  let ask = |path: &Path, question: &str, session: Option<&str>| {
+    let body = json!({"page": format!("{mount}{}", path.display()),
+      "quote": "Shown.", "context": "A section", "question": question});
+    let mut request = Request::builder()
+      .method("POST")
+      .uri(PAGE_ASK_PATH)
+      .header(header::CONTENT_TYPE, "application/json");
+    if let Some(session) = session {
+      request = request.header(CALLER_SESSION_HEADER, session);
+    }
+    request.body(Body::from(body.to_string())).unwrap()
+  };
 
   for refused in [outside, artifacts.join("link.html"), artifacts.join("notes.txt")] {
-    assert_eq!(ask(&refused, "why?").await.0, StatusCode::BAD_REQUEST, "{}", refused.display());
+    let status = send(ask(&refused, "why?", None)).await.0;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{}", refused.display());
   }
-  assert_eq!(ask(&page, "  ").await.0, StatusCode::UNPROCESSABLE_ENTITY);
+  assert_eq!(send(ask(&page, "  ", None)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+  assert_eq!(send(ask(&page, "why?", Some("s1"))).await.0, StatusCode::FORBIDDEN);
   assert_eq!(record.calls(), []);
 
   let before = files_under(&sessions);
-  assert_eq!(ask(&page, "why?").await, (StatusCode::OK, json!({"answer": "the answer"})));
+  let (status, started) = send(ask(&page, "why?", None)).await;
+  assert_eq!(status, StatusCode::OK);
+  let read = format!("{PAGE_ASK_PATH}/{}", started["id"].as_str().unwrap());
+  let get = |session: Option<&str>, uri: &str| {
+    let mut request = Request::builder().uri(uri);
+    if let Some(session) = session {
+      request = request.header(CALLER_SESSION_HEADER, session);
+    }
+    request.body(Body::empty()).unwrap()
+  };
+  assert_eq!(send(get(Some("s1"), &read)).await.0, StatusCode::FORBIDDEN);
+  assert_eq!(send(get(None, &format!("{PAGE_ASK_PATH}/unknown"))).await.0, StatusCode::NOT_FOUND);
+  let done = loop {
+    let body = send(get(None, &read)).await.1;
+    if body["state"] != "working" {
+      break body;
+    }
+    tokio::task::yield_now().await;
+  };
+  assert_eq!(
+    done["answer"],
+    json!(format!("{live} gone old run key <masked: credentials.yaml synthetic.api_key>"))
+  );
+  // The refused call of the run is not listed.
+  assert_eq!(done["lookups"], json!([{"text": "git log tool.py"}]));
   assert_eq!(files_under(&sessions), before);
   let prompt = &record.calls()[0].prompt;
-  assert!(prompt.contains("Shown.") && prompt.contains("Folded."), "{prompt}");
+  assert!(prompt.contains("tool [tool.py]") && prompt.contains("Folded."), "{prompt}");
   assert!(!prompt.contains("code()"), "{prompt}");
 }

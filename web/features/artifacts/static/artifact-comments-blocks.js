@@ -47,10 +47,11 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     }
 
     function closePopover() {
-      // A box with a question out has set cbcEndAsk (artifact-comments-ask.js).
-      if (commentState.popover && commentState.popover.cbcEndAsk) commentState.popover.cbcEndAsk();
-      if (commentState.popover && commentState.popover.parentNode) commentState.popover.parentNode.removeChild(commentState.popover);
+      var closed = commentState.popover;
+      if (closed && closed.parentNode) closed.parentNode.removeChild(closed);
       commentState.popover = null;
+      // Ask now's part of the box puts its mark on the passage (artifact-comments-ask.js).
+      if (closed && closed.cbcOnClose) closed.cbcOnClose();
     }
 
     function setPopoverError(node, message) {
@@ -629,7 +630,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       setPopoverError, contextFor, trayStatusOf, railIsSide, placeRail, setRailHeight, setGutterBottom,
       measureCards, layoutColumn, unmarkBlockIfUnused, batchOrder, dropSent, endWithPeriod, pickEntryOf,
       pickEntryWith, notAQuestionAnswerOf, pickEntry, optionIndexOf, answerIsNotAQuestion, pageForkRecords,
-      deviceHovers, readCardGeometry, applyStoredAnswers
+      deviceHovers, readCardGeometry, applyStoredAnswers, collectCommentableBlocks
     });
 })();
 }

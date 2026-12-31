@@ -1,5 +1,11 @@
-//! `charliebot read-only-guard`: the `PreToolUse` hook of a side question's fork. It lets `Read` through and denies
-//! every other tool. Input that it cannot parse is an error, which the hook command turns into a denial.
+//! `charliebot read-only-guard`: the `PreToolUse` hook of a run that may only read. It denies each tool call but:
+//! `Read` in a side question's fork; with `--lookups`, `Read`, `Grep`, `Glob` and the Bash commands that [`lookups`]
+//! passes, in the run that answers a page question. Input that it cannot parse is an error, which the hook command
+//! turns into a denial.
+
+mod lookups;
+
+use std::ffi::OsString;
 
 use std::io::{Read, Write};
 
@@ -11,20 +17,42 @@ use super::hook_io;
 
 const DENY_REASON: &str = "Side question: read-only. Only the Read tool works here.";
 
-pub fn main() -> Result<(), CliExit> {
-  run(&mut std::io::stdin().lock(), &mut std::io::stdout().lock())
+pub fn main(args: &[OsString]) -> Result<(), CliExit> {
+  let lookups = match args {
+    [] => false,
+    [flag] if flag == "--lookups" => true,
+    _ => return Err(CliExit::usage("usage: charliebot read-only-guard [--lookups]")),
+  };
+  run(lookups, &mut std::io::stdin().lock(), &mut std::io::stdout().lock())
 }
 
-fn run(input: &mut impl Read, output: &mut impl Write) -> Result<(), CliExit> {
+fn run(lookups: bool, input: &mut impl Read, output: &mut impl Write) -> Result<(), CliExit> {
   let event = hook_io::read_event(input).map_err(CliExit::usage)?;
   let tool = event
     .get(event_types::TOOL_NAME)
     .and_then(Value::as_str)
     .ok_or_else(|| CliExit::usage("hook input must include a string tool_name".to_string()))?;
-  if tool == event_types::READ_TOOL {
+  if tool == event_types::READ_TOOL
+    || (lookups && matches!(tool, event_types::GREP_TOOL | event_types::GLOB_TOOL))
+  {
     return Ok(());
   }
-  let decision = hook_io::deny_decision(DENY_REASON);
+  let reason = if !lookups {
+    DENY_REASON.to_string()
+  } else if tool == event_types::SHELL_TOOL {
+    let command = event
+      .get(event_types::TOOL_INPUT)
+      .and_then(|input| input.get(event_types::COMMAND))
+      .and_then(Value::as_str)
+      .ok_or_else(|| CliExit::usage("hook input must include a string command".to_string()))?;
+    match lookups::check(command) {
+      Ok(()) => return Ok(()),
+      Err(reason) => format!("Lookups only: {reason}."),
+    }
+  } else {
+    "Lookups only: this tool is not one.".to_string()
+  };
+  let decision = hook_io::deny_decision(&reason);
   hook_io::write_decision(output, &decision).map_err(CliExit::usage)
 }
 
@@ -37,7 +65,7 @@ mod tests {
   /// Whether the guard answers this event with a denial, or fails (which the hook command turns into one).
   fn denies(input: &str) -> bool {
     let mut output = Vec::new();
-    match run(&mut input.as_bytes(), &mut output) {
+    match run(false, &mut input.as_bytes(), &mut output) {
       Ok(()) => String::from_utf8(output).unwrap().contains("\"deny\""),
       Err(_) => true,
     }

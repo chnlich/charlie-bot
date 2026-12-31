@@ -73,7 +73,7 @@ pub struct NativeOneShotError {
 }
 
 impl NativeOneShotError {
-  fn other(message: impl Into<String>) -> NativeOneShotError {
+  pub(crate) fn other(message: impl Into<String>) -> NativeOneShotError {
     NativeOneShotError { message: message.into(), timed_out: false }
   }
 

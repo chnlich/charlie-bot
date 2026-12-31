@@ -22,6 +22,10 @@ impl BackendFactory for ClaudeCodeFactory {
     true
   }
 
+  fn has_lookup(&self) -> bool {
+    true
+  }
+
   fn build(
     &self,
     option: Option<&BackendOption>,

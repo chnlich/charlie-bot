@@ -20,6 +20,10 @@ impl BackendFactory for AnthropicCompatibleFactory {
     true
   }
 
+  fn has_lookup(&self) -> bool {
+    true
+  }
+
   fn build(
     &self,
     option: Option<&BackendOption>,

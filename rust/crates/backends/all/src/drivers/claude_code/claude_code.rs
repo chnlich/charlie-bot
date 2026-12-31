@@ -14,7 +14,7 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use charliebot_services::backend::{
   AgentBackend, CLAUDE_INSTRUCTIONS_FILE_NAME, CLAUDE_SESSION_ID_FIELD, ContextLimits, Env,
-  LaunchArgs, Translate, TransportKind,
+  LaunchArgs, LookupRequest, Translate, TransportKind,
 };
 use charliebot_store::run_records::RunKind;
 use futures_util::future::BoxFuture;
@@ -49,6 +49,9 @@ use super::midturn_delivery::ClaudeMidturnCodec;
 use super::options;
 use charliebot_services::backend::MidturnTranslate;
 use charliebot_services::midturn_delivery::{BACKEND_KWARG, DeliveryState, RUN_ID_KWARG};
+
+#[path = "claude_lookup.rs"]
+mod lookup;
 
 pub const HEADLESS_DISALLOWED_TOOLS: &str = concat!(
   "Monitor,ScheduleWakeup,CronCreate,CronDelete,CronList,Workflow,SendMessage,ListAgents,",
@@ -542,13 +545,13 @@ fn one_shot_argv(model_args: &[String], system_file: &str) -> Vec<String> {
 /// The system prompt of one text one-shot, written to a file for `--system-prompt-file`. The file lives in its own
 /// temporary directory, apart from the one-shot's working directory, which must stay empty. The directory is removed
 /// when this guard drops, after the one-shot's process has ended.
-struct SystemPromptFile {
+pub(super) struct SystemPromptFile {
   _directory: TempDir,
-  path: String,
+  pub(super) path: String,
 }
 
 impl SystemPromptFile {
-  fn write(system: &str) -> anyhow::Result<Self> {
+  pub(super) fn write(system: &str) -> anyhow::Result<Self> {
     let directory = mkdtemp("charliebot-claude-system-")?;
     let file = directory.path().join("system-prompt.txt");
     fs::write(&file, system)
@@ -621,6 +624,17 @@ impl AgentBackend for ClaudeCodeBackend {
     timeout: Option<Duration>,
   ) -> Option<BoxFuture<'a, anyhow::Result<String>>> {
     Some(Box::pin(async move { self.run_one_shot(base_env, prompt, system, timeout).await }))
+  }
+
+  fn lookup<'a>(
+    &'a mut self,
+    base_env: &'a Env,
+    request: LookupRequest<'a>,
+  ) -> Option<BoxFuture<'a, anyhow::Result<String>>> {
+    Some(Box::pin(async move {
+      let env = self.prepare_env(base_env.clone())?;
+      self.run_lookup(env, self.one_shot_model_args(), request).await
+    }))
   }
 }
 
@@ -871,6 +885,17 @@ impl AgentBackend for AnthropicEndpointBackend {
 
   fn transport(&self) -> TransportKind {
     self.backend.transport()
+  }
+
+  fn lookup<'a>(
+    &'a mut self,
+    base_env: &'a Env,
+    request: LookupRequest<'a>,
+  ) -> Option<BoxFuture<'a, anyhow::Result<String>>> {
+    Some(Box::pin(async move {
+      let env = self.prepare_env(base_env.clone())?;
+      self.backend.run_lookup(env, self.one_shot_model_args(), request).await
+    }))
   }
 
   fn one_shot_text<'a>(

@@ -16,6 +16,7 @@ pub mod disk_sweep;
 pub mod files;
 pub mod foreground;
 pub mod gc_trash;
+pub mod git_read;
 pub(crate) mod helper_shared;
 pub mod hook_io;
 pub mod kill_check;

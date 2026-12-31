@@ -117,6 +117,14 @@ impl RuntimeHooks {
       .is_some_and(|registration| registration.factory.one_shot_is_tool_less())
   }
 
+  /// True when a registered backend type has a lookup run.
+  pub fn backend_type_has_lookup(&self, backend_type: &str) -> bool {
+    self
+      .backend_types
+      .get(backend_type)
+      .is_some_and(|registration| registration.factory.has_lookup())
+  }
+
   /// The lifecycle of `backend_type`: its registered lifecycle, or the default one. An unregistered type fails.
   pub fn lifecycle_for(&self, backend_type: &str) -> anyhow::Result<Arc<dyn BackendLifecycle>> {
     match self.backend_types.get(backend_type) {

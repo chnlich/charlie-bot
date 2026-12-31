@@ -355,6 +355,28 @@ pub trait BackendFactory: Send + Sync {
   fn one_shot_is_tool_less(&self) -> bool {
     false
   }
+
+  /// Whether this backend type has a lookup run ([`AgentBackend::lookup`]), checked before the backend is built.
+  fn has_lookup(&self) -> bool {
+    false
+  }
+}
+
+/// One lookup run: a prompt answered by an agent that may read and may not change anything.
+pub struct LookupRequest<'a> {
+  pub prompt: &'a str,
+  pub system: &'a str,
+  /// The files that hold credentials on this host, which the run must not read.
+  pub secret_files: &'a [PathBuf],
+  /// Called for each tool call of the run, in order.
+  pub on_call: Arc<dyn Fn(LookupCall) + Send + Sync>,
+}
+
+/// One step of a lookup run's tool calls.
+#[derive(Debug)]
+pub enum LookupCall {
+  Started { id: String, tool: String, input: Value },
+  Ended { id: String, refused: bool },
 }
 
 /// How the runner reads a process's output.
@@ -476,6 +498,15 @@ pub trait AgentBackend: Send {
     _prompt: &'a str,
     _system: &'a str,
     _timeout: Option<Duration>,
+  ) -> Option<BoxFuture<'a, anyhow::Result<String>>> {
+    None
+  }
+  /// The lookup run of `request`, to its final answer, or `None` when the backend has none. It runs until it answers;
+  /// dropping the future ends its process.
+  fn lookup<'a>(
+    &'a mut self,
+    _base_env: &'a Env,
+    _request: LookupRequest<'a>,
   ) -> Option<BoxFuture<'a, anyhow::Result<String>>> {
     None
   }

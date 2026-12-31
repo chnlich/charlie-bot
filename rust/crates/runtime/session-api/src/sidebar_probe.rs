@@ -62,7 +62,7 @@ pub(crate) struct RowProbe {
   pub(crate) session_id: String,
   /// Wall time of the `probe_flight::shared` call.
   pub(crate) wall: Duration,
-  /// CPU time the calling thread used over the same window, so the wall time reads as work or as wait.
+  /// CPU time the calling thread used over the same window: it shows work apart from waiting.
   pub(crate) cpu: Duration,
   /// How the call ended in the probe flight.
   pub(crate) flight: FlightTiming,

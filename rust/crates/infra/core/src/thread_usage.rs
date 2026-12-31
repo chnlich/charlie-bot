@@ -116,12 +116,12 @@ impl AddAssign for ThreadUsage {
   }
 }
 
-/// The processor time the calling thread has used, for a caller that needs no other total of [`ThreadUsage`].
+/// The processor time the calling thread has used, without the other totals of [`ThreadUsage`].
 pub fn thread_cpu_time() -> Duration {
   clock_gettime(ClockId::CLOCK_THREAD_CPUTIME_ID).expect("Linux has a thread CPU clock").into()
 }
 
-/// The major page faults the calling thread has taken, for a caller that needs no other total of [`ThreadUsage`].
+/// The major page faults the calling thread has taken, without the other totals of [`ThreadUsage`].
 pub fn thread_major_faults() -> u64 {
   thread_rusage().major_page_faults() as u64
 }

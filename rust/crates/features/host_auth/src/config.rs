@@ -25,9 +25,7 @@ const NAME_PATTERN: &str = r"^[a-z0-9-]+$";
 const CLAUDE_APPROVAL_URL_PATTERN: &str = r"https://claude\.ai/\S+";
 /// `claude auth login` asks for the code that its approval page shows.
 const CLAUDE_INPUT_PROMPT: &str = "Code from the approval page";
-/// The check that follows an approval: the credentials file holds an access token. `claude auth status` is not that
-/// check, because it can rewrite the file.
-/// The text of the pattern that follows the access token's key.
+/// The text of the access token pattern that follows the quoted key.
 const CLAUDE_TOKEN_VALUE_PATTERN: &str = r#"[[:space:]]*:[[:space:]]*"[^"]"#;
 
 /// The configured browser logins followed by each Claude account, in config order.
@@ -55,6 +53,8 @@ pub fn browser_logins(cfg: &CharlieBotConfig) -> anyhow::Result<Vec<BrowserLogin
         "login".to_string(),
       ],
       approval_url_pattern: CLAUDE_APPROVAL_URL_PATTERN.to_string(),
+      // The check that follows an approval: the credentials file holds an access token. `claude auth status` is not
+      // that check, because it can rewrite the file.
       readback_command: vec![
         "grep".to_string(),
         "-q".to_string(),

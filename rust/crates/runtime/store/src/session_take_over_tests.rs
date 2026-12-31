@@ -1,5 +1,8 @@
 //! A take-over's successor starts with the source's stored status, and an item closed on the source stays closed.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use charliebot_core::event_types;
 use serde_json::{Value, json};
 
@@ -86,21 +89,21 @@ async fn a_take_over_keeps_an_item_closed_that_the_user_closed_on_the_source() {
 #[tokio::test]
 async fn a_take_over_carries_what_the_source_stored_between_staging_and_the_lock() {
   let home = tempfile::tempdir().unwrap();
-  let store = std::sync::Arc::new(make_store(home.path()));
+  let store = Arc::new(make_store(home.path()));
   let source = create_node(&store, "source", None, TaskProfile::Manager).await;
   let dirs_before = session_dirs(&store).len();
 
   let guard = store.control_lock().await;
   let takeover = tokio::spawn({
-    let (store, id) = (std::sync::Arc::clone(&store), source.id.clone());
+    let (store, id) = (Arc::clone(&store), source.id.clone());
     async move { elone(&store, &id).await }
   });
   while session_dirs(&store).len() == dirs_before {
-    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
   }
   // Another writer's task: these appends wait for their own fsync.
   let writer = {
-    let (store, id) = (std::sync::Arc::clone(&store), source.id.clone());
+    let (store, id) = (Arc::clone(&store), source.id.clone());
     tokio::spawn(async move {
       store_status(&store, &id, stored_status()).await;
       click(&store, &id, "Done").await;

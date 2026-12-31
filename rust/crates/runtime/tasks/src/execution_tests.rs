@@ -3,7 +3,7 @@ use super::{
   native_continuation_matches, nearest_existing_ancestor,
 };
 use charliebot_core::config::BackendOption;
-use charliebot_store::control_events;
+use charliebot_store::{StoreError, control_events};
 
 #[test]
 fn out_of_space_errors_are_found_through_context_and_cause() {
@@ -18,13 +18,12 @@ fn out_of_space_errors_are_found_through_context_and_cause() {
 
 #[test]
 fn out_of_space_text_from_a_flattened_store_error_is_found() {
-  let flattened = charliebot_store::StoreError::new(format!(
+  let flattened = StoreError::new(format!(
     "/synthetic/home/sessions/node/data/runs/run-1/metadata.json: {}",
     std::io::Error::from_raw_os_error(libc::ENOSPC)
   ));
   assert!(is_out_of_space_error(&flattened));
-  let other =
-    charliebot_store::StoreError::new("/synthetic/home/sessions: Permission denied (os error 13)");
+  let other = StoreError::new("/synthetic/home/sessions: Permission denied (os error 13)");
   assert!(!is_out_of_space_error(&other));
 }
 
@@ -155,6 +154,7 @@ async fn a_running_turn_reports_the_session_busy_and_acknowledges_a_delivered_in
   use crate::test_support::task_runtime_over;
   use charliebot_services::RuntimeHooks;
   use charliebot_store::metadata::{SessionMetadata, TaskProfile};
+  use tokio::sync::Notify;
 
   let home = tempfile::tempdir().expect("temporary directory exists");
   crate::test_fixtures::write_checkout(home.path());
@@ -163,8 +163,8 @@ async fn a_running_turn_reports_the_session_busy_and_acknowledges_a_delivered_in
   let tasks = task_runtime_over(Arc::clone(&features));
 
   let queue = Arc::clone(&tasks.queue);
-  let entered = Arc::new(tokio::sync::Notify::new());
-  let release = Arc::new(tokio::sync::Notify::new());
+  let entered = Arc::new(Notify::new());
+  let release = Arc::new(Notify::new());
   let first_persist = Arc::new(AtomicBool::new(true));
   let mut callbacks = queue.session_callbacks(
     Arc::clone(&features),

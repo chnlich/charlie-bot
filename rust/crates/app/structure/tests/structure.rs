@@ -1436,6 +1436,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::served_tree::DEV_CRON_DIR`.",
   },
   OwnerRow {
+    name: "dev/integration-selection/run-pre-land.mjs",
+    owner: "runtime/tasks",
+    hint: "Use `charliebot_tasks::land::SELECTED_INTEGRATION_SCRIPT`.",
+  },
+  OwnerRow {
     name: "cron.d",
     owner: "infra/core",
     hint: "Use `charliebot_core::config::CRON_D_DIR_NAME`.",

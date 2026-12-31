@@ -10,14 +10,12 @@ use charliebot_core::config_section::load_section;
 use charliebot_core::home::charliebot_home_dir;
 use charliebot_core::remote_run_config::RemoteRunConfig;
 use charliebot_core::shell_word;
+use charliebot_tasks::land::SELECTED_INTEGRATION_SCRIPT;
 
 use crate::commands::shell_lexer;
 
 use super::checkouts::{self, Run, absolute};
 use super::command::base_name;
-
-/// The file whose presence marks the checkout this rule covers.
-const SELECTED_INTEGRATION_SCRIPT: &str = "dev/integration-selection/run-pre-land.mjs";
 
 /// The trigger lifetime the printed command asks for: two hours covers a local full compile with room to spare.
 const TRIGGER_MAX_WAIT_SECONDS: u64 = 7200;
@@ -45,6 +43,7 @@ fn refusal_with(
     }
     let Some(cargo) = cargo_compile(&run.argv) else { continue };
     let Some(root) = full_workspace_root(run, cargo.args) else { continue };
+    // Only a checkout that carries this script is under the rule.
     if !root.join(SELECTED_INTEGRATION_SCRIPT).is_file() {
       continue;
     }

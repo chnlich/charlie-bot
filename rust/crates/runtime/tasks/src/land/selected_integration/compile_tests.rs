@@ -40,8 +40,8 @@ fn target(root: &Path) -> Target {
   let repo = root.join("repo");
   fs::create_dir(&repo).unwrap();
   git(&repo, &["init", "-q", "-b", "main"]);
-  fs::create_dir_all(repo.join(SCRIPT).parent().unwrap()).unwrap();
-  commit(&repo, SCRIPT, "");
+  fs::create_dir_all(repo.join(SELECTED_INTEGRATION_SCRIPT).parent().unwrap()).unwrap();
+  commit(&repo, SELECTED_INTEGRATION_SCRIPT, "");
   git(&repo, &["switch", "-q", "-c", "work"]);
   let sha = commit(&repo, "change.txt", "change\n");
   Target {

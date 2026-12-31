@@ -656,7 +656,7 @@ async fn the_selected_tests_add_no_wait_and_only_a_confirmed_regression_stops_th
     let origin_url = format!("file://{}", root.path().join("origin.git").display());
     git_ok(&repo, &["remote", "set-url", "origin", &origin_url]);
     let pid_file = root.path().join("pid");
-    let script = repo.join("dev/integration-selection/run-pre-land.mjs");
+    let script = repo.join(SELECTED_INTEGRATION_SCRIPT);
     fs::create_dir_all(script.parent().expect("the script has a directory"))
       .expect("the script directory is created");
     let body = if regresses {

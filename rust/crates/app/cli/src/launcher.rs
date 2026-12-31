@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use crate::session_cgroup;
 use charliebot_core::proc_identity::read_pid_stat;
 use charliebot_core::process_signal;
+use charliebot_core::random_hex::random_hex;
 use charliebot_core::shell_word;
 use charliebot_core::ssh::{self, REMOTE_RUNS_DIR};
 use charliebot_core::{proc_status, text_repr, timefmt};
@@ -97,10 +98,8 @@ pub enum LaunchError {
 
 /// `mint_launch_id`: `<UTC %Y%m%dT%H%M%S>-<6 hex>`, the last part three random bytes in lowercase hex.
 pub fn mint_launch_id(started_at: OffsetDateTime) -> String {
-  let mut random = [0u8; 3];
-  getrandom::fill(&mut random).expect("the OS random source is available");
+  let hex = random_hex(3).expect("the OS random source is available");
   let stamp = timefmt::compact_utc(started_at);
-  let hex: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
   format!("{stamp}-{hex}")
 }
 

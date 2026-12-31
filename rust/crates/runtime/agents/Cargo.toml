@@ -18,7 +18,6 @@ charliebot-services.workspace = true
 charliebot-shell-harness = { workspace = true, optional = true }
 charliebot-store.workspace = true
 futures-util.workspace = true
-getrandom.workspace = true
 libc.workspace = true
 memchr.workspace = true
 mime-db.workspace = true

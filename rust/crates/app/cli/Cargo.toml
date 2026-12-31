@@ -48,7 +48,6 @@ charliebot-web-reply.workspace = true
 chrono.workspace = true
 clap.workspace = true
 fancy-regex.workspace = true
-getrandom.workspace = true
 libc.workspace = true
 nix.workspace = true
 proc-macro2.workspace = true

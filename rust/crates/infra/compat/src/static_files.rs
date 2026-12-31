@@ -19,6 +19,7 @@ use axum::body::Body;
 use axum::response::Response;
 use bytes::Bytes;
 use charliebot_core::headers::ACCEPT_ENCODING;
+use charliebot_core::random_hex::random_hex;
 use charliebot_core::{int_text, paths, posix_path, text_repr, timefmt};
 use futures_util::stream;
 use http::response::Builder;
@@ -583,7 +584,7 @@ impl MultipartByteranges {
   /// A body with a new boundary: thirteen random bytes in hex. A failed read gives the 500 answer.
   pub fn new() -> Result<Self, Box<Response>> {
     random_hex(13).map(|boundary| Self { boundary }).map_err(|error| {
-      Box::new(responses::internal_error("OSError", format!("/dev/urandom: {error}")))
+      Box::new(responses::internal_error("OSError", format!("random boundary: {error}")))
     })
   }
 
@@ -653,13 +654,6 @@ fn multipart_response(
   response.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(length));
   file_headers.apply_vary(&mut response);
   response
-}
-
-/// `count` random bytes in hex: the multipart boundary.
-pub fn random_hex(count: usize) -> std::io::Result<String> {
-  let mut bytes = vec![0u8; count];
-  Read::read_exact(&mut File::open("/dev/urandom")?, &mut bytes)?;
-  Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 /// The identity a file's bytes are memoized under: its path, mtime and size.

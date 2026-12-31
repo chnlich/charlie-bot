@@ -272,6 +272,7 @@ async fn an_unstarted_earlier_review_stands_in_for_the_report_only_while_it_is_q
   use charliebot_core::event_types;
   use charliebot_store::run_records::{RunKind, RunOutcome, RunOutcomeKind, RunRecord};
 
+  use crate::later_run::EndSource;
   use crate::test_fixtures;
   use crate::work_commits::first_review_run_id;
 
@@ -371,25 +372,13 @@ async fn an_unstarted_earlier_review_stands_in_for_the_report_only_while_it_is_q
     };
     tasks
       .adapter
-      .after_empty_review(
-        &meta.id,
-        &retry_run,
-        &work_run,
-        "head",
-        crate::later_run::EndSource::Observed,
-      )
+      .after_empty_review(&meta.id, &retry_run, &work_run, "head", EndSource::Observed)
       .await
       .unwrap();
     assert_eq!(blocked_reports(), expected, "earlier run ended: {earlier_ended}");
     tasks
       .adapter
-      .after_empty_review(
-        &meta.id,
-        &retry_run,
-        &work_run,
-        "head",
-        crate::later_run::EndSource::Observed,
-      )
+      .after_empty_review(&meta.id, &retry_run, &work_run, "head", EndSource::Observed)
       .await
       .unwrap();
     assert_eq!(
@@ -407,6 +396,7 @@ async fn a_replay_of_an_empty_review_with_a_refused_retry_sends_nothing() {
   use charliebot_core::event_types;
   use charliebot_store::run_records::{RunKind, RunOutcome, RunOutcomeKind, RunRecord};
 
+  use crate::later_run::EndSource;
   use crate::test_fixtures;
   use crate::work_commits::first_review_run_id;
 
@@ -505,13 +495,7 @@ async fn a_replay_of_an_empty_review_with_a_refused_retry_sends_nothing() {
   // The live end of the empty first review registers its one retry, whose launch is held.
   tasks
     .adapter
-    .after_empty_review(
-      &meta.id,
-      &first_run,
-      &work_run,
-      "head",
-      crate::later_run::EndSource::Observed,
-    )
+    .after_empty_review(&meta.id, &first_run, &work_run, "head", EndSource::Observed)
     .await
     .unwrap();
   let retry_id = runs()
@@ -528,13 +512,7 @@ async fn a_replay_of_an_empty_review_with_a_refused_retry_sends_nothing() {
   // The boot replay of the empty first review.
   tasks
     .adapter
-    .after_empty_review(
-      &meta.id,
-      &first_run,
-      &work_run,
-      "head",
-      crate::later_run::EndSource::Observed,
-    )
+    .after_empty_review(&meta.id, &first_run, &work_run, "head", EndSource::Observed)
     .await
     .unwrap();
   let reviews = runs().into_iter().filter(|run| run.kind == RunKind::Review).count();

@@ -5,6 +5,10 @@ use std::path::{Path, PathBuf};
 
 use charliebot_services::hooks::HostRowReaders;
 use charliebot_services::host_row::{Finding, HostLoginRow, LoginRenewal, ProbeStatus, RowState};
+use tempfile::TempDir;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+use tokio::time::Instant;
 
 use super::{
   ACCESS_KEY, Arc, BoxFuture, CREDENTIALS_FILENAME, Duration, FeatureContext, MAX_PENDING_TRIGGERS,
@@ -39,7 +43,7 @@ fn login_row(name: &str, state: RowState) -> HostLoginRow {
 }
 
 /// A catalog row whose login still works and is due for renewal, ending at `ends_at`.
-fn due_row(name: &str, ends_at: time::OffsetDateTime) -> HostLoginRow {
+fn due_row(name: &str, ends_at: OffsetDateTime) -> HostLoginRow {
   HostLoginRow { renewal: Some(LoginRenewal::Due { ends_at }), ..login_row(name, RowState::Ok) }
 }
 
@@ -86,7 +90,7 @@ fn stub_login_check<'a>(
 }
 
 /// The feature context over an isolated home whose host row readers are the login stubs.
-fn login_features() -> (tempfile::TempDir, Arc<FeatureContext>) {
+fn login_features() -> (TempDir, Arc<FeatureContext>) {
   let home = tempfile::tempdir().expect("temporary home");
   std::fs::write(
     home.path().join(CREDENTIALS_FILENAME),
@@ -150,7 +154,7 @@ fn login_target(name: &str) -> WatchTarget {
 /// time does not advance, so a test whose leg runs out at its fire time waits this long in real time.
 fn near_future_millis(millis: i64) -> UtcDateTime {
   let deadline = UtcDateTime::now().into_inner() + time::Duration::milliseconds(millis);
-  let text = deadline.format(&time::format_description::well_known::Rfc3339).expect("format");
+  let text = deadline.format(&Rfc3339).expect("format");
   UtcDateTime::parse(&text).expect("parse")
 }
 
@@ -382,7 +386,7 @@ async fn a_multi_login_watch_fires_only_when_every_row_reads_ok_in_one_poll() {
     );
   });
 
-  let started = tokio::time::Instant::now();
+  let started = Instant::now();
   let leg = timeout(Duration::from_secs(10), manager.wait_one_leg(&trigger))
     .await
     .expect("the leg ends")
@@ -627,7 +631,7 @@ async fn two_login_leg(first: HostLoginRow, fire_at: UtcDateTime) -> WaitReason 
 async fn a_login_watch_registration_accepts_a_login_due_for_renewal() {
   let (home, features) = login_features();
   add_session(&features, SESSION_ID);
-  let ends = time::OffsetDateTime::now_utc() + time::Duration::hours(60);
+  let ends = OffsetDateTime::now_utc() + time::Duration::hours(60);
   set_login_rows(home.path(), vec![due_row("okta", ends)]);
   set_login_check(
     home.path(),
@@ -666,7 +670,7 @@ async fn a_login_watch_registration_refuses_a_check_mode_login_that_cannot_renew
 #[tokio::test(start_paused = true)]
 async fn a_due_login_keeps_the_watch_until_its_login_is_renewed() {
   let (home, features) = login_features();
-  let ends = time::OffsetDateTime::now_utc() + time::Duration::hours(60);
+  let ends = OffsetDateTime::now_utc() + time::Duration::hours(60);
   set_login_rows(home.path(), vec![due_row("okta", ends)]);
   let mut manager = manager_value_over(&features);
   manager.timing.login_poll = Duration::from_millis(50);
@@ -680,7 +684,7 @@ async fn a_due_login_keeps_the_watch_until_its_login_is_renewed() {
     set_login_rows(&home_path, vec![login_row("okta", RowState::Ok)]);
   });
 
-  let started = tokio::time::Instant::now();
+  let started = Instant::now();
   let leg = timeout(Duration::from_secs(10), manager.wait_one_leg(&trigger))
     .await
     .expect("the leg ends")
@@ -704,7 +708,7 @@ async fn a_due_login_keeps_the_watch_until_its_login_is_renewed() {
 async fn a_login_past_its_end_under_the_cached_ok_keeps_its_watch_and_ask() {
   let (home, features) = login_features();
   add_named_session(&features, "session-a", "Session A");
-  let past = time::OffsetDateTime::now_utc() - time::Duration::hours(1);
+  let past = OffsetDateTime::now_utc() - time::Duration::hours(1);
   let overdue = HostLoginRow {
     renewal: Some(LoginRenewal::Overdue { ends_at: past }),
     ..login_row("okta", RowState::Ok)
@@ -738,8 +742,7 @@ async fn a_due_login_derives_an_ask_that_names_its_end_and_the_time_left() {
   add_named_session(&features, "session-a", "Session A");
   let manager = manager_over(&features);
   // The end sits half an hour past sixty hours from the read, so the whole hours stay sixty for most of an hour.
-  let ends =
-    time::OffsetDateTime::now_utc() + time::Duration::hours(60) + time::Duration::minutes(30);
+  let ends = OffsetDateTime::now_utc() + time::Duration::hours(60) + time::Duration::minutes(30);
   set_login_rows(home.path(), vec![due_row("okta", ends)]);
   save_login_watch(&manager, "session-a", "tr-due-ask", &["okta"], "2026-12-04T09:10:00Z").await;
 
@@ -757,7 +760,7 @@ async fn a_due_login_derives_an_ask_that_names_its_end_and_the_time_left() {
 async fn a_watch_on_a_needs_user_and_a_due_login_keeps_waiting_for_the_second() {
   let (home, features) = login_features();
   add_named_session(&features, "session-a", "Session A");
-  let ends = time::OffsetDateTime::now_utc() + time::Duration::hours(60);
+  let ends = OffsetDateTime::now_utc() + time::Duration::hours(60);
   let manager = manager_over(&features);
   save_login_watch(&manager, "session-a", "tr-mixed", &["rancher", "okta"], "2026-12-04T09:10:00Z")
     .await;

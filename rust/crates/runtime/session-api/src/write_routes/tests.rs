@@ -1,10 +1,11 @@
+use std::fmt::Debug;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::http::header::{AUTHORIZATION, HeaderValue};
 use charliebot_core::config::CREDENTIALS_FILENAME;
 use charliebot_core::run_token::{self, RunTokenClaims};
-use charliebot_core::test_support::EventSink;
+use charliebot_core::test_support::{CaptureGuard, EventSink};
 use charliebot_store::{
   AGENT_CREATE_SCOPE_REFUSAL, AGENT_REPARENT_SCOPE_REFUSAL, RunRecord, SIDEBAR_CHANNEL,
   session_channel,
@@ -35,7 +36,7 @@ impl EventSink for LogMessage {
 struct MessageField(String);
 
 impl Visit for MessageField {
-  fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+  fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
     if field.name() == "message" {
       self.0 = format!("{value:?}");
     }
@@ -50,7 +51,7 @@ impl Visit for MessageField {
 
 /// Captures this thread's events into the returned buffer through the shared test capture, which keeps a callsite
 /// another thread reached first enabled for this thread.
-fn capture_logs() -> (Arc<Mutex<Vec<String>>>, charliebot_core::test_support::CaptureGuard) {
+fn capture_logs() -> (Arc<Mutex<Vec<String>>>, CaptureGuard) {
   let logs = Arc::new(Mutex::new(Vec::new()));
   let guard =
     charliebot_core::test_support::install_events(Arc::new(LogMessage(Arc::clone(&logs))));
@@ -268,12 +269,8 @@ async fn backend_switch_same_target_is_quiet_and_new_target_broadcasts_and_audit
   .await;
   assert_eq!(status, StatusCode::OK);
   assert_eq!(result["backend"], "synthetic-a");
-  assert!(
-    tokio::time::timeout(std::time::Duration::from_millis(10), sidebar.recv()).await.is_err()
-  );
-  assert!(
-    tokio::time::timeout(std::time::Duration::from_millis(10), session.recv()).await.is_err()
-  );
+  assert!(tokio::time::timeout(Duration::from_millis(10), sidebar.recv()).await.is_err());
+  assert!(tokio::time::timeout(Duration::from_millis(10), session.recv()).await.is_err());
 
   let updated_at = features.store.read_metadata_fresh(&node.id).unwrap().unwrap().updated_at;
   let (headers, body) = json_request(json!({"backend": "synthetic-b"}));

@@ -8,6 +8,7 @@
 extern crate charliebot_core;
 
 use charliebot_cli::{commands, exit_note, host};
+use charliebot_core::running_release::BINARY_NAME;
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -86,7 +87,7 @@ fn main() {
   charliebot_core::config::source::set_config_star_evaluator(charliebot_config_star::evaluate);
   let mut argv = std::env::args_os();
   let program =
-    argv.next().map(|argv0| program_name(&argv0)).unwrap_or_else(|| "charliebot".to_string());
+    argv.next().map(|argv0| program_name(&argv0)).unwrap_or_else(|| BINARY_NAME.to_string());
   let args: Vec<OsString> = argv.collect();
 
   if let Some(code) = charliebot_wiring::helper_entry::run(&args) {

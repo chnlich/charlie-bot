@@ -9,6 +9,7 @@ use charliebot_chat_threads::platforms::{feishu, slack};
 use charliebot_core::gh::GH_PROGRAM;
 use charliebot_core::git::GIT_PROGRAM;
 use charliebot_core::github_rest::WEB_BASE;
+use charliebot_core::running_release::BINARY_NAME;
 use percent_encoding::percent_decode_str;
 use reqwest::Url;
 
@@ -96,7 +97,7 @@ fn check_simple(simple: &Simple) -> Result<(), String> {
   let words: Vec<&str> = simple.words.iter().map(String::as_str).collect();
   let (program, args) = words.split_first().ok_or_else(|| SYNTAX.to_string())?;
   match *program {
-    "charliebot" => charliebot(args),
+    BINARY_NAME => charliebot(args),
     GH_PROGRAM => gh(args),
     "ls" => Ok(()),
     "grep" | "head" | "tail" | "wc" if simple.piped => filter(program, args),

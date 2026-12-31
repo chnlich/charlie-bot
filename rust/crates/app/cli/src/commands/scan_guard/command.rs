@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::ops::ControlFlow;
 
+use charliebot_core::running_release::BINARY_NAME;
 use charliebot_core::systemd::RUN_BINARY;
 
 use crate::commands::shell_lexer::{self, Command};
@@ -176,7 +177,7 @@ fn unwrap_wrapper(
     }
     "env" => return env_wrapper(args, env, chdir).map(Some),
     // Every rule reads the command that `scan-run` or `compile-run` runs.
-    "charliebot" if args.first().is_some_and(|word| word == SCAN_RUN || word == COMPILE_RUN) => {
+    BINARY_NAME if args.first().is_some_and(|word| word == SCAN_RUN || word == COMPILE_RUN) => {
       from(skip_options(&args[1..], &[]), 0)
     }
     name if name == RUN_BINARY => return systemd_run(args, env).map(Some),

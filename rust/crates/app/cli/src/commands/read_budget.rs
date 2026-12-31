@@ -48,6 +48,7 @@ use charliebot_core::fsutil::{self, ExclusiveLock};
 use charliebot_core::home;
 use charliebot_core::paths;
 use charliebot_core::posix_path;
+use charliebot_core::running_release::BINARY_NAME;
 use charliebot_core::secret_mask::SecretMask;
 use charliebot_core::subagent::SUBAGENT_TOOL_NAMES;
 use charliebot_store::layout;
@@ -610,7 +611,7 @@ fn charlie_calls(command: &str) -> CharlieCalls {
 fn charliebot_args(words: &[String]) -> Option<&[String]> {
   let start = words.iter().position(|word| !is_assignment(word))?;
   let program = Path::new(&words[start]).file_name()?;
-  (program == "charliebot").then(|| &words[start + 1..])
+  (program == BINARY_NAME).then(|| &words[start + 1..])
 }
 
 /// Whether a CharlieBot call's arguments are a write verb. `--help` is not a write, whatever verb it follows.

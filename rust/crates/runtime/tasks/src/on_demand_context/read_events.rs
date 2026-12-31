@@ -11,6 +11,7 @@ use charliebot_core::event_types::{
   ASSISTANT, MESSAGE_CONTENT_POINTER, READ_TOOL, SHELL_TOOL, SKILL_TOOL, TOOL_INPUT_FILE_PATH,
   TOOL_USE,
 };
+use charliebot_core::running_release::BINARY_NAME;
 use serde_json::Value;
 
 /// The commands whose file operands the engine reads as file reads.
@@ -171,7 +172,10 @@ fn shell_memory_topics(command: &str) -> Vec<String> {
     else {
       continue;
     };
-    if !words[..query].iter().any(|word| word == "charliebot" || word.ends_with("/charliebot")) {
+    if !words[..query]
+      .iter()
+      .any(|word| word == BINARY_NAME || word.ends_with(&format!("/{BINARY_NAME}")))
+    {
       continue;
     }
     let arguments = &words[query + 2..];

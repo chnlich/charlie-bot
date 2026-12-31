@@ -20,6 +20,7 @@ use std::sync::OnceLock;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::improve_round::{self, Environment, ProcessEnvironment};
 use charliebot_core::gh::GH_PROGRAM;
+use charliebot_core::running_release::BINARY_NAME;
 use fancy_regex::{Captures, Regex};
 
 use super::hook_io::run_bash_guard;
@@ -128,7 +129,7 @@ fn trigger_cmd(words: &[String]) -> Option<&str> {
   let [program, session, trigger, arguments @ ..] = words else {
     return None;
   };
-  if base_name(program) != "charliebot" || session != "session" || trigger != "trigger" {
+  if base_name(program) != BINARY_NAME || session != "session" || trigger != "trigger" {
     return None;
   }
   let mut text = None;
@@ -238,7 +239,7 @@ fn interval_values(arguments: &[String]) -> Vec<Option<&str>> {
 
 fn is_trigger_command(command: &str) -> Result<bool, String> {
   Ok(
-    command.contains("charliebot")
+    command.contains(BINARY_NAME)
       && trigger_command_pattern().is_match(command).map_err(regex_error)?,
   )
 }

@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
+use charliebot_core::running_release::BINARY_NAME;
 use charliebot_core::ssh::SSH_PROGRAM;
 use regex::{Captures, Regex};
 
@@ -80,7 +81,7 @@ fn written_text(shell: &str) -> HashSet<String> {
     let name = name(command);
     name.is_empty()
       || TEXT_KEEPERS.contains(&name.as_str())
-      || command.words.starts_with(&["charliebot", "session", "tree"].map(String::from))
+      || command.words.starts_with(&[BINARY_NAME, "session", "tree"].map(String::from))
   };
   if !commands.iter().all(keeps_text) {
     return HashSet::new();

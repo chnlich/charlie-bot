@@ -9,6 +9,7 @@ use charliebot_compat::file_urls;
 use charliebot_core::event_types::{
   GLOB_TOOL, GREP_TOOL, READ_TOOL, SHELL_TOOL, TOOL_INPUT_FILE_PATH,
 };
+use charliebot_core::running_release::BINARY_NAME;
 use regex::{Captures, Regex};
 use serde_json::Value;
 
@@ -46,13 +47,13 @@ fn command_words(command: &str) -> String {
   }
   let words: Vec<&str> =
     command.split_whitespace().map(|word| word.trim_matches(['\'', '"'])).collect();
-  if let ["charliebot", "git-read", repository, subcommand, rest @ ..] = words.as_slice() {
+  if let [BINARY_NAME, "git-read", repository, subcommand, rest @ ..] = words.as_slice() {
     let subject =
       rest.iter().rev().find(|word| !word.starts_with('-') && word.contains(['/', '.']));
     let subject = subject.map_or_else(|| name_of(repository), |word| name_of(word));
     return cut(format!("git {subcommand} {subject}"));
   }
-  let rest = words.strip_prefix(&["charliebot"][..]).unwrap_or(&words[..]);
+  let rest = words.strip_prefix(&[BINARY_NAME][..]).unwrap_or(&words[..]);
   let shown: Vec<&str> = rest
     .iter()
     .map(|word| match word.starts_with("https://") {

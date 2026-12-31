@@ -121,8 +121,9 @@ switch combination's outcome, including 「线上样本未取：host3 开关为 
 「线上样本未取：启动端未选样」, which ends the round.
 
 With the switch on and a non-empty `live-sample-select.tsv`, the sample opens each selected page at every window
-size through the read guard (`dev/improve/live-read-guard.mjs`), which refuses each request that is not a GET; every
-refusal counts in the `refused` column of `live-sample.tsv`. A missing key, an unreadable selection, a page that does
+size through the read guard (`dev/improve/live-read-guard.mjs`), which passes the reads its header names (the app's read
+table and KaTeX's static files) and refuses every other request; every refusal counts in the `refused` column of
+`live-sample.tsv`. One picture of a run is scrolled one screen down, and the run's output names it. A missing key, an unreadable selection, a page that does
 not load as a session page, or a failed screenshot ends the round with its reason. The captures and `live-sample.tsv`
 go under `<evidence directory>/live-sample/`; the pull request body does not name them, and the top-level screenshot check
 does not read that subfolder. The access token travels only in its key file and the node process's environment; no

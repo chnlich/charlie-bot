@@ -1,5 +1,12 @@
 <!doctype html>
 <html>
 <head><meta charset="utf-8"><title>fixture artifact</title></head>
-<body><p>the fixture HTML artifact</p></body>
+<body>
+<p>the fixture HTML artifact</p>
+<div style="height: 300vh"></div>
+<script>
+// Reports where a scroll ended, as a GET the read table passes, so the test sees it at the server.
+addEventListener('scroll', () => fetch(`/static/scrolled-${Math.round(scrollY)}-${innerHeight}`), { once: true });
+</script>
+</body>
 </html>

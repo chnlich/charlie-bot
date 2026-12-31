@@ -248,6 +248,33 @@ test('a GET of another origin on the table continues with no key, and its page A
   assert.deepEqual(answered[0].params.headers, []);
 });
 
+test('a KaTeX stylesheet, script and font on cdn.jsdelivr.net continue without the key', async () => {
+  const dist = 'https://cdn.jsdelivr.net/npm/katex@0.16.21/dist';
+  const { guard, answered } = await answerAll(
+    [`${dist}/katex.min.css`, `${dist}/contrib/auto-render.min.js`, `${dist}/fonts/KaTeX_Main-Regular.woff2`]
+      .map((url) => paused('GET', url, { Authorization: 'Bearer page' })),
+  );
+  assert.deepEqual(answered.map((call) => [call.method, call.params.headers]),
+    Array(3).fill(['Fetch.continueRequest', []]));
+  assert.equal(guard.refused, 0);
+});
+
+test('a request next to the KaTeX rule is refused', async () => {
+  const file = '/npm/katex@0.16.21/dist/katex.min.js';
+  const requests = [
+    paused('GET', 'https://cdn.jsdelivr.net/npm/marked@15.0.0/dist/marked.min.js'),
+    paused('GET', 'https://cdn.jsdelivr.net/npm/katex@0.16.21/src/katex.js'),
+    paused('GET', `https://cdn.jsdelivr.net.example.com${file}`),
+    paused('GET', `http://cdn.jsdelivr.net${file}`),
+    paused('GET', `https://cdn.jsdelivr.net${file}?v=1`),
+    paused('GET', `https://cdn.jsdelivr.net${file}?`),
+    paused('POST', `https://cdn.jsdelivr.net${file}`),
+  ];
+  const { guard, answered } = await answerAll(requests);
+  assert.deepEqual(answered.map((call) => call.method), Array(requests.length).fill('Fetch.failRequest'));
+  assert.equal(guard.refused, requests.length);
+});
+
 test('a WebSocket upgrade on a session socket of the base server continues with the key', async () => {
   const { answered } = await answerAll([paused('GET', `ws://127.0.0.1:18650/ws/sessions/${SESSION}?cursor=0`)]);
   assert.equal(answered[0].method, 'Fetch.continueRequest');

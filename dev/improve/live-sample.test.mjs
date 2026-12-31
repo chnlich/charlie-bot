@@ -119,6 +119,12 @@ test('a sample captures a session page and an artifact at each size, sends only 
 
     const pngs = fs.readdirSync(out).filter((name) => name.endsWith('.png'));
     assert.equal(pngs.length, 3 * WINDOW_SIZES.length, pngs.join(', '));
+    // The session page opens first and cannot scroll, so the artifact gives the run's one scrolled picture.
+    const scrolled = output.split('\n').filter((line) => line.endsWith('(scrolled one screen down)'));
+    assert.equal(scrolled.length, 1, output);
+    assert.match(scrolled[0], /11111111-artifact-/);
+    const moves = received.filter((entry) => entry.startsWith('GET /static/scrolled-'));
+    assert.deepEqual(moves, [`GET /static/scrolled-${WINDOW_SIZES[0].height}-${WINDOW_SIZES[0].height}`]);
     assert.ok(pngs.includes(`11111111-session-${WINDOW_SIZES[0].width}x${WINDOW_SIZES[0].height}.png`), pngs.join(', '));
     assert.ok(pngs.includes(`11111111-artifact-${WINDOW_SIZES[0].width}x${WINDOW_SIZES[0].height}.png`), pngs.join(', '));
 

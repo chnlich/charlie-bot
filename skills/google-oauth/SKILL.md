@@ -31,9 +31,9 @@ version: 1.1.0
 
 ## Runtime Requests
 
-Send every Google API request through `charliebot google request` (see its `--help` for the flags), which mints the
-account's access token inside its own process, so the token never appears in a command, an output, a run record or model
-context.
+Send every Google API request through `charliebot google request` (see its `--help` for the flags). It calls only the
+hosts of its service (the Google APIs that `--help` names) and mints the account's access token inside its own process,
+so the token never appears in a command, an output, a run record or model context.
 
 Exit codes: 0 for HTTP 2xx (body on stdout); 1 for another status (redirects are not followed), a network failure or a
 token refresh failure, including a pending account; 2 for invalid arguments or an invalid account table; 3 for an

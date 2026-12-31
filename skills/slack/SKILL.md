@@ -16,7 +16,8 @@ Read messages, search conversations, and look up users in the configured Slack w
   `chat:write`, `groups:history`, `groups:read`, `im:history`, `im:read`, `im:write`, `mpim:history`, `mpim:read`,
   `mpim:write`, `search:read`, `users:read`, `files:read`.
 - Send every Web API call through `charliebot slack request <METHOD> <URL>` (see its `--help` for flags). The command
-  reads the token inside its own process, so no token appears in a command, an output or a run record.
+  calls only the hosts of its service (`--help` names them) and reads the token inside its own process, so no token
+  appears in a command, an output or a run record.
 - `charliebot slack request` admits only read methods with `slack.user_token`, and at Slack's MCP server
   only the JSON-RPC methods that list its tools. Post with `slack.bot_token`, which
   carries `files:write` and not `files:read`. A message in the operator's name goes through `charliebot slack draft`;

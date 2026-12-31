@@ -60,7 +60,7 @@ pub(crate) use crate::task_tree_state::{
 pub use crate::task_tree_state::{NodeFacts, TaskFacts, TaskState, TaskTreeActivity, TaskTreeRow};
 use crate::task_tree_state::{
   TASK_ANCESTOR_HOP_LIMIT, TreeIndexSlot, ancestor_ids, index_meta, revision_of, structural_line,
-  task_below_caller, within_caller_subtree,
+  structural_line_is_open, task_below_caller, within_caller_subtree,
 };
 use crate::trigger_files;
 use crate::waiting_clicks::{answered_item_clicks, fold_click_message};
@@ -331,6 +331,11 @@ impl TaskTreeSnapshot {
   /// The revision that binds task-tree page cursors to this snapshot.
   pub fn revision(&self) -> &str {
     &self.index.revision
+  }
+
+  /// Whether the task's own state is open. A session the index does not hold counts as open.
+  pub fn is_task_open(&self, session_id: &str) -> bool {
+    self.index.structural_lines.get(session_id).is_none_or(|line| structural_line_is_open(line))
   }
 
   /// Identifies the index build this snapshot was taken from.

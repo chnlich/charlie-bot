@@ -1,6 +1,7 @@
-use std::process::Command;
+use std::process::{Command, Output};
 
 use charliebot_shell_harness::write_executable;
+use tempfile::TempDir;
 
 use super::*;
 
@@ -139,7 +140,7 @@ fn git_in(dir: &Path, args: &[&str]) -> String {
 /// repository (`stub-owner/stub-repo`) that `CHARLIEBOT_REPO_ROOT` names. Only `git diff` in the stub git directory is
 /// stubbed; every other git call is the real one.
 struct Stubs {
-  root: tempfile::TempDir,
+  root: TempDir,
   record: PathBuf,
   token_record: PathBuf,
   bin: PathBuf,
@@ -242,7 +243,7 @@ esac
 
   /// The test process's own GitHub credentials stay out of the wrapper's environment, so a run sees only what the
   /// test sets. `extra` may replace `CHARLIEBOT_REPO_ROOT`; an empty value leaves it unset for the gate.
-  fn run(&self, args: &[&str], extra: &[(&str, &str)]) -> std::process::Output {
+  fn run(&self, args: &[&str], extra: &[(&str, &str)]) -> Output {
     let mut command = Command::new(script());
     command
       .args(args)
@@ -259,7 +260,7 @@ esac
   }
 
   /// The same call with the token command unset, as the server leaves it without the config key.
-  fn run_without_token_command(&self, args: &[&str]) -> std::process::Output {
+  fn run_without_token_command(&self, args: &[&str]) -> Output {
     Command::new(script())
       .args(args)
       .current_dir(self.root.path())
@@ -275,7 +276,7 @@ esac
     &self,
     args: &[&str],
     initial_path: &str,
-  ) -> (std::process::Output, String) {
+  ) -> (Output, String) {
     let wrapper = script();
     let mut environment = env_with(&[
       (WRAPPER_PATH_VAR, wrapper.display().to_string()),
@@ -305,7 +306,7 @@ esac
   }
 }
 
-fn stdout_of(output: &std::process::Output) -> String {
+fn stdout_of(output: &Output) -> String {
   String::from_utf8(output.stdout.clone()).unwrap()
 }
 

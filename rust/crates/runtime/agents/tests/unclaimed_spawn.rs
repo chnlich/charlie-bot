@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 use std::fs;
 use std::future::Future;
-use std::sync::mpsc;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Sender};
+use std::task::{Context, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
@@ -11,12 +13,13 @@ use charliebot_agents::transport::identity;
 use charliebot_agents::transport::kill::kill_process_group;
 use charliebot_agents::transport::spawn::{SpawnSpec, spawn_one_shot};
 use nix::sys::signal::Signal;
+use tokio::runtime::Builder;
 
 /// Wakes a test thread when the awaited spawn step has its outcome ready.
-struct OutcomeReady(mpsc::Sender<()>);
+struct OutcomeReady(Sender<()>);
 
-impl std::task::Wake for OutcomeReady {
-  fn wake(self: std::sync::Arc<Self>) {
+impl Wake for OutcomeReady {
+  fn wake(self: Arc<Self>) {
     // The test may have stopped listening; there is nobody to tell then.
     let _ = self.0.send(());
   }
@@ -35,19 +38,15 @@ fn drop_a_spawn_after_its_process_started(pdeathsig: Option<Signal>) -> u32 {
     None,
     SessionCgroupConfig::disabled(),
   );
-  let runtime = tokio::runtime::Builder::new_current_thread()
-    .enable_all()
-    .max_blocking_threads(1)
-    .build()
-    .unwrap();
+  let runtime = Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
   runtime.block_on(async {
     // Holds the only blocking thread, so that a spawn on the blocking pool cannot finish within its first poll.
     let (release, held) = mpsc::channel::<()>();
     let holder = tokio::task::spawn_blocking(move || held.recv());
     let (ready, outcome_ready) = mpsc::channel();
-    let waker = std::task::Waker::from(std::sync::Arc::new(OutcomeReady(ready)));
+    let waker = Waker::from(Arc::new(OutcomeReady(ready)));
     let mut spawn = Box::pin(spawn_one_shot(&command, pdeathsig));
-    assert!(spawn.as_mut().poll(&mut std::task::Context::from_waker(&waker)).is_pending());
+    assert!(spawn.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
     release.send(()).unwrap();
     holder.await.unwrap().unwrap();
     outcome_ready.recv_timeout(Duration::from_secs(30)).unwrap();

@@ -1,7 +1,7 @@
 //! A spawned process that its caller has not taken yet: dropping it ends the process group and reaps the process.
 
 use std::io::{self, ErrorKind};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, Receiver, Sender};
 
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use nix::sys::signal::Signal;
@@ -13,12 +13,12 @@ pub(super) struct UnclaimedSpawn<T> {
   pid: u32,
   outcome: Option<T>,
   /// Tells a thread that waits to reap the process that the caller took it.
-  claim: mpsc::Sender<()>,
+  claim: Sender<()>,
 }
 
 impl<T> UnclaimedSpawn<T> {
   /// Also returns the receiver that hears the claim, and disconnects without one once the process is reaped.
-  pub(super) fn new(pid: u32, outcome: T) -> (Self, mpsc::Receiver<()>) {
+  pub(super) fn new(pid: u32, outcome: T) -> (Self, Receiver<()>) {
     let (claim, claimed) = mpsc::channel();
     (Self { pid, outcome: Some(outcome), claim }, claimed)
   }

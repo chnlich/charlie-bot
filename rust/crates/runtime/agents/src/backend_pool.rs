@@ -563,9 +563,10 @@ mod tests {
   use crate::quota_ledger::{CooldownReason, DEFAULT_COOLDOWN, LedgerEntry, QuotaLedger};
   use crate::slot_reservation::ReservationTable;
   use crate::slot_selector::SelectionContext;
+  use charliebot_core::accounts::AccountsConfig;
   use charliebot_core::config::{
-    BackendOption, BackendsConfig, CallsConfig, PathsConfig, PoolConfig, PoolMember, Sections,
-    ServerConfig, UiConfig,
+    BackendOption, BackendsConfig, CallsConfig, PathsConfig, PoolBilling, PoolConfig, PoolMember,
+    RemoteRunConfig, RoutingConfig, Sections, ServerConfig, UiConfig,
   };
   use charliebot_core::event_types::{QUOTA_REASON_ACCESS_REFUSED, QUOTA_REASON_QUOTA_ERROR};
   use charliebot_core::slot::QuotaBucketKey;
@@ -573,6 +574,7 @@ mod tests {
   use std::fs;
   use std::path::{Path, PathBuf};
   use std::time::Duration as StdDuration;
+  use tempfile::TempDir;
   use time::Duration;
 
   /// The pool that every selection test names.
@@ -587,7 +589,7 @@ mod tests {
         label: id.to_string(),
         model: "synthetic-model".to_string(),
         prompt_overlay: None,
-        billing: Some(charliebot_core::config::PoolBilling::Payg),
+        billing: Some(PoolBilling::Payg),
         backend_type: "codex".to_string(),
         type_fields: Mapping::new(),
         visible: true,
@@ -633,10 +635,10 @@ mod tests {
         calls: CallsConfig::default(),
       },
       ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
-      remote_run: charliebot_core::config::RemoteRunConfig::default(),
+      remote_run: RemoteRunConfig::default(),
       github: Default::default(),
       linear: Default::default(),
-      accounts: charliebot_core::accounts::AccountsConfig::default(),
+      accounts: AccountsConfig::default(),
       sections: Sections::default(),
     }
   }
@@ -720,7 +722,7 @@ mod tests {
     json!({"role": "task", "text": "implement", "candidates": [], "session_backend": null})
   }
 
-  fn router_command(directory: &tempfile::TempDir, body: &str, arguments: &[&str]) -> Vec<String> {
+  fn router_command(directory: &TempDir, body: &str, arguments: &[&str]) -> Vec<String> {
     let path = directory.path().join("fake-router.sh");
     fs::write(&path, format!("set -eu\n{body}\n")).unwrap();
     let mut command = vec!["/bin/sh".to_string(), path.to_string_lossy().into_owned()];
@@ -729,7 +731,7 @@ mod tests {
   }
 
   fn configured_router(cfg: &mut CharlieBotConfig, command: Vec<String>) {
-    cfg.backends.routing = Some(charliebot_core::config::RoutingConfig { command });
+    cfg.backends.routing = Some(RoutingConfig { command });
   }
 
   #[test]

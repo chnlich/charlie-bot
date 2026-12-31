@@ -15,6 +15,7 @@ use charliebot_agents::transport::spawn::{
 use nix::sys::signal::Signal;
 use time::OffsetDateTime;
 use tokio::runtime::{Builder, Runtime};
+use tokio::time::Instant;
 
 struct ChildGroupGuard<'a> {
   child: AgentChild,
@@ -110,9 +111,9 @@ async fn child_survival_matches_parent_death_policy() {
     let boot = read_host_boot_time().unwrap();
     let started_at = OffsetDateTime::now_utc();
     let expected_alive = mode == "raw";
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(30);
     while is_run_alive(Some(pid), Some(&pid_start), Some(started_at), boot) != expected_alive
-      && tokio::time::Instant::now() < deadline
+      && Instant::now() < deadline
     {
       tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -123,9 +124,9 @@ async fn child_survival_matches_parent_death_policy() {
     assert_eq!(actually_alive, expected_alive, "{mode}");
     if expected_alive {
       kill_process_group(pid, Signal::SIGTERM);
-      let cleanup_deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+      let cleanup_deadline = Instant::now() + Duration::from_secs(30);
       while is_run_alive(Some(pid), Some(&pid_start), Some(started_at), boot)
-        && tokio::time::Instant::now() < cleanup_deadline
+        && Instant::now() < cleanup_deadline
       {
         tokio::time::sleep(Duration::from_millis(20)).await;
       }

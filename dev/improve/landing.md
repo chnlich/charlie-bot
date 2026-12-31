@@ -154,28 +154,25 @@ then run on the new document, and the page state from earlier sizes is gone. Eac
 page before its first capture there, and a page whose hover and pointer answers differ from the profile is not
 captured; the kit's screenshot driver makes this check for every view it captures. Before each capture a driver
 calls `freezePage(send)` from `dev/improve/ux-freeze.mjs`, as the kit's driver does, so two captures of one commit
-match. Every click goes through the click helper `dev/improve/ux-click-target.mjs` (`clickTarget`), which resolves
-the control's selector at the moment of each click — a click never lands on a position an earlier load or list
-recorded — and refuses a click with no box of nonzero size within the wait the driver states (`waitMs`), a box
-whose center lies outside the viewport, or a covered center; each refusal names the selector and reason, and a
-covering refusal also names the covering element. A refused click is a driver result, and the evidence records it as
-one. The round records each click's result: whether it has a visible effect, and the non-GET requests and WebSocket
-frames it sends; a control the mock home cannot exercise or that shows disabled is recorded as not clicked, with its
-reason.
+match. `element.click()` serves only to reach a screen while a script explores. Each click that the evidence or a click
+defect rests on goes through `clickTarget` (`dev/improve/ux-click-target.mjs`), which resolves the selector at the
+moment of the click and refuses a click with no box of nonzero size within the wait the driver states (`waitMs`), a box
+whose center lies outside the viewport, or a covered center; each refusal names the selector and reason, and a covering
+refusal also names the covering element. A refused click is a driver result, and the evidence records it as one. The
+round records each click's result: whether it has a visible effect, and the non-GET requests and WebSocket frames it
+sends; a control the mock home cannot exercise or that shows disabled is recorded as not clicked, with its reason.
 
-Clicks run only against a serve trial on the shared mock home, whose writes land in that trial's own copy. Two rules
-decide which writes start work:
+Clicks run only against a serve trial on the shared mock home, whose writes land in its own copy. A round's own
+script opens pages with `openDriverPage` (`dev/improve/ux-shot.mjs`), so every control of the examined screen may be
+clicked, Send and approval buttons included. A write its guard refuses is no click defect:
 
-- A WebSocket write is dropped at send time when the driver installs the kit's frame guard
-  (`dev/improve/live-read-guard.mjs`, `installWriteGuard`) before the page's first navigation — the install is the
-  driver's duty. With the guard, every frame a page sends is dropped except a session socket's `subscribe` frame; the
-  guard records each dropped frame on the page as `globalThis.__uxWriteGuard.dropped`, and the click result names
-  them.
-- An HTTP write is one non-GET request, which the driver intercepts and records.
+- A WebSocket frame other than a session socket's `subscribe` is dropped; `globalThis.__uxWriteGuard.dropped` on the
+  page lists the drops, and the click result names them.
+- The page's own non-GET request is held until `release()` fails it; one from a new tab, worker or closing page gets 403
+  at once. `refusedRequests()` lists both. Name a write the trial's copy needs at the open: `writes: [{ method, path }]`.
 
-The kit keeps no terminal socket from opening: a terminal connection starts tmux in the trial's own server, which the
-trial stops at teardown. A WebSocket is never answered with a stub, because a stub that stops the socket's reads
-freezes the page under test.
+A terminal socket may open: it starts tmux in the trial's own server, which the trial stops at teardown. A WebSocket is
+never answered with a stub, because a stub that stops the socket's reads freezes the page under test.
 
 ### Screenshots
 

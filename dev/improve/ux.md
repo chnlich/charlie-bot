@@ -48,10 +48,8 @@ A defect is one of four kinds:
 
 ## Clicks
 
-The round clicks each control on the screen it examines. The click helper, the refusals it makes and the write rules
-that every click follows are in landing.md's Web page evidence section.
-
-A refused click is never a click defect by itself.
+The round clicks each control on the screen it examines, under landing.md's rules in Web page evidence.
+Neither a refused click nor a refused write is a click defect by itself.
 
 A click defect is a control whose click has one of these results:
 

@@ -18,15 +18,26 @@
 // `refused` and fails with BlockedByClient. The table form fails it when it is paused. The capture form holds it paused
 // until `release()`, so the page shows no failed request while the capture runs (a page's on-load check is such a
 // request); `release()` then fails each held request. A request that is refused is not a read, so the server takes
-// nothing either way. The capture form has no path table because a switch captures views the table does not name
+// nothing either way. The one exception is a write that the caller of the capture form names, by method and path, which
+// continues to the base URL's origin. The capture form has no path table because a switch captures views the table does not name
 // (`/diff`, `/token-usage`, `/perfetto`); its refusals and its key rule are the same.
 // WebSocket frames are not requests, so Fetch does not pause them, and both forms keep the WebSocket layer.
 //
-// The driver installs the guard with installWriteGuard before the page's first navigation, so the guard runs before any
-// page script opens a socket. A page of a side's copy that needs the copy's Service Worker, such as the first-screen
-// check, opens with installAccessKey instead: it sets the key and continues every request with the same header rule, and
+// A page's Fetch domain does not see every request: a new tab, a worker, and a keepalive request or beacon that a page
+// sends as it closes go past it. A driver's page therefore also reaches the network only through startWriteProxy, which
+// applies the capture form's rule to whatever arrives there, and stops with the driver's process.
+//
+// Each install runs before the page's first navigation, so the guard runs before any page script opens a socket. A page
+// that must load a side's copy as a user does, Service Worker and writes included, as the first-screen check must,
+// opens with installAccessKey instead: it sets the key and continues every request with the same header rule, and
 // installs neither the WebSocket layer nor the read table. `node --test dev/improve/live-read-guard.test.mjs` runs each
 // form against a fake socket and a fake CDP session.
+
+import http from 'node:http';
+import net from 'node:net';
+
+// The frame that passes on a session socket. The page's script below names it too, since it names no module binding.
+const SUBSCRIBE_FRAME = /^\{"type":"subscribe"[,}]/;
 
 // The guard as the page runs it. The page evaluates this function's source alone, so it names no module binding.
 export function writeGuard() {
@@ -148,7 +159,8 @@ function continueWithKey(send, { requestId, request }, origin, key) {
 }
 
 // The HTTP layer of both forms: the document script, then Fetch pauses every request. `allowed(request)` says whether
-// a paused request continues; any other request is counted in `refused`. With `holdRefused` false it fails with
+// a paused request continues; any other request is listed in `refusedRequests`, as its method and path, and counted in
+// `refused`. With `holdRefused` false it fails with
 // BlockedByClient when paused; with `holdRefused` true it stays paused until `release()` fails it. A preflight
 // continues with the browser's own headers, since it carries no credential for the key to replace.
 async function installHttpGuard(send, origin, key, allowed, holdRefused) {
@@ -157,10 +169,13 @@ async function installHttpGuard(send, origin, key, allowed, holdRefused) {
   const held = [];
   const failRefused = (requestId) => send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
   const guard = {
-    refused: 0,
+    refusedRequests: [],
+    get refused() {
+      return guard.refusedRequests.length;
+    },
     async answer({ requestId, request }) {
       if (!allowed(request)) {
-        guard.refused += 1;
+        guard.refusedRequests.push({ method: request.method, path: new URL(request.url).pathname });
         if (holdRefused) held.push(requestId);
         else await failRefused(requestId);
         return;
@@ -188,15 +203,144 @@ export async function installLiveReadGuard(send, origin, key) {
   return installHttpGuard(send, origin, key, readAllowed, false);
 }
 
-// installCaptureGuard SEND ORIGIN KEY installs the capture form of the guard, with the same result as
-// installLiveReadGuard: both layers, and the HTTP layer continues every GET and HEAD of any path and holds each refused
-// request until `release()`.
-export async function installCaptureGuard(send, origin, key) {
-  await installWriteGuard(send);
-  return installHttpGuard(send, origin, key, captureAllowed, true);
+// The capture form's rule for one request: a read, a preflight, or one of the writes that the caller named, each a
+// method and the whole path, without a query string, on the base URL's origin. An entry that no request can match is
+// refused here.
+function captureRule(origin, writes) {
+  for (const { method, path } of writes) {
+    if (!/^[A-Z]+$/.test(method) || !/^\/[^?#]*$/.test(path)) {
+      throw new Error(`a named write is { method: 'POST', path: '/...' } with no query; got ${method} ${path}`);
+    }
+  }
+  return (request) => captureAllowed(request) || (serverOrigin(request.url) === origin
+    && writes.some((write) => write.method === request.method && write.path === new URL(request.url).pathname));
 }
 
-// installAccessKey SEND ORIGIN KEY installs the driver form on the page of the CDP session that SEND sends to: the
+// installCaptureGuard SEND ORIGIN KEY WRITES installs the capture form of the guard, with the same result as
+// installLiveReadGuard: both layers, and the HTTP layer continues every GET and HEAD of any path and each write that
+// WRITES names, and holds each refused request until `release()`.
+export async function installCaptureGuard(send, origin, key, writes = []) {
+  const allowed = captureRule(origin, writes);
+  await installWriteGuard(send);
+  return installHttpGuard(send, origin, key, allowed, true);
+}
+
+// The client's WebSocket frames that may reach the server: control frames, and a session socket's subscribe frame.
+// Returns a function that takes each chunk from the client and returns the bytes to pass on.
+function frameFilter(path) {
+  let buffer = Buffer.alloc(0);
+  return (chunk) => {
+    buffer = Buffer.concat([buffer, chunk]);
+    const passed = [];
+    while (buffer.length >= 2) {
+      const short = buffer[1] & 0x7f;
+      const extended = short === 126 ? 2 : short === 127 ? 8 : 0;
+      const start = 2 + extended + 4;
+      if (buffer.length < start) break;
+      const length = extended === 2 ? buffer.readUInt16BE(2) : extended === 8 ? Number(buffer.readBigUInt64BE(2)) : short;
+      if (buffer.length < start + length) break;
+      const frame = buffer.subarray(0, start + length);
+      buffer = buffer.subarray(start + length);
+      const opcode = frame[0] & 0x0f;
+      const mask = frame.subarray(start - 4, start);
+      const text = () => Buffer.from(frame.subarray(start).map((byte, i) => byte ^ mask[i % 4])).toString();
+      if (opcode >= 8 || (frame[0] === 0x81 && path.startsWith('/ws/sessions/') && SUBSCRIBE_FRAME.test(text()))) {
+        passed.push(frame);
+      }
+    }
+    return Buffer.concat(passed);
+  };
+}
+
+// Carries one CONNECT tunnel of the proxy. The browser tunnels TLS, which cannot reach the http server of a side's copy,
+// and passes as it is, and a plain WebSocket, whose client frames are filtered. Its handshake is passed on without
+// Sec-WebSocket-Extensions, so no frame is compressed.
+function tunnel(target, client, head) {
+  const { hostname, port } = new URL(`http://${target}`);
+  let pending = head;
+  let filter = null;
+  let upstream = null;
+  const connect = () => {
+    upstream = net.connect(Number(port || 80), hostname.replace(/^\[|\]$/g, ''));
+    upstream.on('error', () => client.destroy());
+    upstream.on('close', () => client.destroy());
+    upstream.pipe(client);
+  };
+  const receive = (chunk) => {
+    if (filter) {
+      upstream.write(filter(chunk));
+      return;
+    }
+    pending = Buffer.concat([pending, chunk]);
+    if (pending.length === 0) return;
+    if (pending[0] === 0x16) {
+      connect();
+      upstream.write(pending);
+      filter = (data) => data;
+      return;
+    }
+    const end = pending.indexOf('\r\n\r\n');
+    if (end < 0) return;
+    const handshake = pending.subarray(0, end).toString('latin1');
+    const request = /^GET (\S+) HTTP\/1\.1\r\n/.exec(handshake);
+    if (!request || !/\r\nupgrade: *websocket/i.test(handshake)) {
+      client.destroy();
+      return;
+    }
+    connect();
+    upstream.write(`${handshake.replace(/\r\nsec-websocket-extensions:[^\r]*/gi, '')}\r\n\r\n`, 'latin1');
+    filter = frameFilter(request[1]);
+    upstream.write(filter(pending.subarray(end + 4)));
+  };
+  client.on('error', () => client.destroy());
+  client.on('close', () => upstream?.destroy());
+  client.on('data', receive);
+  client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+  receive(Buffer.alloc(0));
+}
+
+// startWriteProxy ORIGIN WRITES starts the HTTP proxy that a driver's page reaches the network through, on a free local
+// port. It applies installCaptureGuard's rule: a refused request answers 403 and is listed in `refusedRequests`, and a
+// WebSocket carries only the frames the page's guard passes. close() ends it and every connection through it, so a
+// request sent afterwards reaches no server.
+export async function startWriteProxy(origin, writes = []) {
+  if (!origin.startsWith('http://')) throw new Error(`a driver's page opens a side's copy over http, not ${origin}`);
+  const allowed = captureRule(origin, writes);
+  const refusedRequests = [];
+  const sockets = new Set();
+  const server = http.createServer((request, response) => {
+    if (!allowed(request)) {
+      refusedRequests.push({ method: request.method, path: new URL(request.url).pathname });
+      response.writeHead(403, { connection: 'close' });
+      response.end();
+      return;
+    }
+    const { 'proxy-connection': _, ...headers } = request.headers;
+    const upstream = http.request(request.url, { method: request.method, headers }, (answer) => {
+      response.writeHead(answer.statusCode, answer.rawHeaders);
+      answer.pipe(response);
+    });
+    upstream.on('error', () => response.destroy());
+    response.on('close', () => upstream.destroy());
+    request.pipe(upstream);
+  });
+  server.on('connection', (socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+  });
+  server.on('connect', (request, client, head) => tunnel(request.url, client, head));
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    url: `http://127.0.0.1:${server.address().port}`,
+    refusedRequests,
+    close() {
+      server.close();
+      for (const socket of sockets) socket.destroy();
+    },
+  };
+}
+
+// installAccessKey SEND ORIGIN KEY installs the unguarded form on the page of the CDP session that SEND sends to: the
 // document script sets the key, and Fetch continues every request with it. The result's `answer(paused)` takes the
 // params of one Fetch.requestPaused event and resolves once the request is continued.
 export async function installAccessKey(send, origin, key) {

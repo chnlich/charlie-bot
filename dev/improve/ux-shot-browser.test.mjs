@@ -1,17 +1,22 @@
 // Tests of the improve-ux screenshot driver and of the first-screen recorder in the pinned Chrome. Each case starts
 // the Chrome that IMPROVE_BROWSER names: the screenshot cases capture a view at each size against the access gate's
-// server and read the page's answers; the first-screen cases record fixture pages and judge them. The browser-free
-// cases are in ux-shot.test.mjs. ci.yml's node-integration-support job runs this file with the pinned Chrome installed, and the
-// build host runs it through dev/remote-run/run.sh with IMPROVE_BROWSER set to its pinned Chrome.
+// server and read the page's answers; the driver-page cases count what a server receives from a page that writes; the
+// first-screen cases record fixture pages and judge them. The browser-free cases are in ux-shot.test.mjs. ci.yml's
+// node-integration-support job runs this file with the pinned Chrome installed, and the build host
+// runs it through dev/remote-run/run.sh with IMPROVE_BROWSER set to its pinned Chrome.
 //   IMPROVE_BROWSER=<pinned Chrome> node --test dev/improve/ux-shot-browser.test.mjs
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
 import { evaluate } from './live-page-facts.mjs';
+import { installWriteGuard } from './live-read-guard.mjs';
+import { clickTarget } from './ux-click-target.mjs';
 import { DESKTOP, TOUCH } from './ux-input-profile-expected.mjs';
 import { WINDOW_SIZES } from './ux-input-profile.mjs';
 import { CATCH_UP_MARKER, cacheHoldsPath, installRecorder, judge, readRecord } from './ux-first-screen.mjs';
@@ -313,7 +318,7 @@ async function withFixturePages(body) {
 
 // Records the first screen of the fixture at PATH from its first paint to the fixture bound.
 function recordFixture(browser, origin, path) {
-  return browser.openDriverPage({ origin, key: KEY }).then(async (page) => {
+  return browser.openUnguardedPage({ origin, key: KEY }).then(async (page) => {
     try {
       await installRecorder(page.send, FIXTURE_BOUND_MS);
       await page.navigate(`${origin}${path}`);
@@ -746,3 +751,146 @@ test('a profile the caller owns keeps a stored copy across two launches', { time
     fs.rmSync(profile, { recursive: true, force: true });
   }
 });
+
+// The driver's page and its writes. WRITE_PAGES' server records every request it receives as `METHOD path`, and every
+// text frame of a WebSocket as `FRAME text`.
+const BUTTON_PAGE = `<!doctype html><button id="send" onclick="send('/w/send?draft=1')">Send</button>
+<script>
+  window.failed = [];
+  const send = (path) => fetch(path, { method: 'POST', body: 'x' }).catch(() => window.failed.push(path));
+</script>`;
+
+const WRITE_PAGES = {
+  '/': BUTTON_PAGE,
+  '/worker-app': `<!doctype html><script>navigator.serviceWorker?.register('/sw.js');</script>`,
+  '/sw.js': `self.addEventListener('install', () => self.skipWaiting());
+    self.addEventListener('activate', (event) => event.waitUntil(clients.claim()));
+    self.addEventListener('message', () => fetch('/w/service-worker', { method: 'POST' }));`,
+  '/tab': `<!doctype html><script>fetch('/w/new-tab', { method: 'POST' }).catch(() => {});</script>`,
+  '/worker.js': `fetch('/w/worker', { method: 'POST' }).catch(() => {});
+    const socket = new WebSocket(location.origin.replace('http', 'ws') + '/ws/terminal');
+    socket.onopen = () => socket.send('worker-frame');`,
+};
+
+// The text of each masked client frame in CHUNK that is short enough to hold its length in one byte.
+function textFrames(chunk) {
+  const texts = [];
+  for (let at = 0; at < chunk.length; at += 6 + (chunk[at + 1] & 0x7f)) {
+    const mask = chunk.subarray(at + 2, at + 6);
+    const payload = chunk.subarray(at + 6, at + 6 + (chunk[at + 1] & 0x7f));
+    if (chunk[at] === 0x81) texts.push(Buffer.from(payload.map((byte, i) => byte ^ mask[i % 4])).toString());
+  }
+  return texts;
+}
+
+async function withWritePages(body) {
+  const received = [];
+  const sockets = new Set();
+  const server = http.createServer((request, response) => {
+    received.push(`${request.method} ${request.url}`);
+    const type = request.url.endsWith('.js') ? 'text/javascript' : 'text/html';
+    response.writeHead(200, { 'content-type': type });
+    response.end(WRITE_PAGES[request.url] ?? 'ok');
+  });
+  server.on('upgrade', (request, socket) => {
+    received.push(`UPGRADE ${request.url}`);
+    sockets.add(socket);
+    socket.on('error', () => {});
+    const accept = createHash('sha1')
+      .update(`${request.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+      .digest('base64');
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+      + `Sec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    socket.on('data', (chunk) => received.push(...textFrames(chunk).map((text) => `FRAME ${text}`)));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const browser = await launchChrome(PINNED_BROWSER);
+  try {
+    // The writes and frames the server has received, once what is under way has had time to arrive.
+    const writes = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      return received.filter((line) => !/^(GET|UPGRADE) /.test(line));
+    };
+    return await body({ browser, origin: originOf(server), writes });
+  } finally {
+    await browser.close();
+    for (const socket of sockets) socket.destroy();
+    server.close();
+    server.closeAllConnections();
+  }
+}
+
+async function driverPage(browser, origin, path, named) {
+  const page = await browser.openDriverPage({ origin, key: KEY, writes: named });
+  await page.navigate(`${origin}${path}`);
+  return page;
+}
+
+async function pressBothWays(page) {
+  await evaluate(page.send, "document.getElementById('send').click()");
+  await clickTarget(page.send, { selector: '#send', waitMs: 1000 });
+}
+
+test("a driver's page sends no write, whichever way its button is pressed, and shows the failure after release", {
+  timeout: 120000,
+}, () => withWritePages(async ({ browser, origin, writes }) => {
+  const page = await driverPage(browser, origin, '/');
+  await pressBothWays(page);
+  assert.deepEqual(await writes(), []);
+  assert.deepEqual(page.refusedRequests(), Array(2).fill({ method: 'POST', path: '/w/send' }));
+  assert.equal(await evaluate(page.send, 'window.failed.length'), 0);
+  await page.release();
+  await waitForPage(page.send, 'window.failed.length === 2');
+  await evaluate(page.send, "document.getElementById('send').click()");
+  await page.close();
+  assert.deepEqual(await writes(), []);
+}));
+
+test("a named write of a driver's page reaches the server and an unnamed one does not", {
+  timeout: 120000,
+}, () => withWritePages(async ({ browser, origin, writes }) => {
+  const page = await driverPage(browser, origin, '/', [{ method: 'POST', path: '/w/send' }]);
+  await pressBothWays(page);
+  await evaluate(page.send, "void send('/w/other')");
+  assert.deepEqual(await writes(), Array(2).fill('POST /w/send?draft=1'));
+  assert.deepEqual(page.refusedRequests(), [{ method: 'POST', path: '/w/other' }]);
+  await page.close();
+}));
+
+test("a page's Service Worker, new tab, worker and leave requests send no write past a driver's page", {
+  timeout: 120000,
+}, () => withWritePages(async ({ browser, origin, writes }) => {
+  const app = await driverPage(browser, origin, '/worker-app');
+  assert.equal(await evaluate(app.send, "'serviceWorker' in navigator"), false);
+  await app.close();
+  const page = await driverPage(browser, origin, '/');
+  await evaluate(page.send, `void (
+    window.open('/tab', '_blank', 'noopener'),
+    new Worker('/worker.js'),
+    addEventListener('pagehide', () => {
+      fetch('/w/leave', { method: 'POST', keepalive: true });
+      navigator.sendBeacon('/w/beacon', 'x');
+    }))`);
+  assert.deepEqual(await writes(), []);
+  await page.close();
+  assert.deepEqual(await writes(), []);
+}));
+
+test('a second write guard of a script keeps the subscribe frame passing and records the dropped frames', {
+  timeout: 120000,
+}, () => withWritePages(async ({ browser, origin, writes }) => {
+  const page = await browser.openDriverPage({ origin, key: KEY });
+  await installWriteGuard(page.send);
+  await page.navigate(`${origin}/`);
+  await evaluate(page.send, `void (() => {
+    const socket = new WebSocket(location.origin.replace('http', 'ws') + '/ws/sessions/s1');
+    socket.onopen = () => {
+      socket.send('{"type":"subscribe"}');
+      socket.send('{"type":"message"}');
+    };
+  })()`);
+  assert.deepEqual(await writes(), ['FRAME {"type":"subscribe"}']);
+  assert.equal(await evaluate(page.send, 'JSON.stringify(globalThis.__uxWriteGuard.dropped)'),
+    '[{"path":"/ws/sessions/s1","type":"message"}]');
+  await page.close();
+}));

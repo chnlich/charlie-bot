@@ -56,6 +56,7 @@ function loadPage(sentence, handlers) {
     return null;
   };
   const remembered = makeElement({ id: 'remembered' });
+  const title = makeElement({ id: 'remembered-title', hidden: true });
   let clickListener = null;
 
   async function fetch(url, options = {}) {
@@ -85,7 +86,7 @@ function loadPage(sentence, handlers) {
           sendTemplate: '/api/send/{draft_id}',
         },
       },
-      getElementById: (id) => ({ remembered })[id],
+      getElementById: (id) => ({ remembered, 'remembered-title': title })[id],
       addEventListener: (type, listener) => {
         if (type === 'click') clickListener = listener;
       },
@@ -100,7 +101,7 @@ function loadPage(sentence, handlers) {
     if (button.disabled) return;
     await clickListener({ target: button });
   };
-  return { area, button, result, remembered, click, calls };
+  return { area, button, result, remembered, title, click, calls };
 }
 
 const RULE = 'Say when a follow-up fix is still open.';
@@ -148,6 +149,7 @@ for (const [name, answer, said, listed] of [
     assert.equal(page.result.textContent, said);
     assert.equal(page.result.classList.contains('bad'), answer instanceof Error);
     assert.equal(page.remembered.children.length, listed);
+    assert.equal(page.title.hidden, listed === 0, 'the heading shows once a rule is listed');
     assert.equal(page.area.value, '', 'the sentence leaves the box once it is posted');
 
     await page.click();

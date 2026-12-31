@@ -53,8 +53,8 @@ pub fn browser_logins(cfg: &CharlieBotConfig) -> anyhow::Result<Vec<BrowserLogin
         "login".to_string(),
       ],
       approval_url_pattern: CLAUDE_APPROVAL_URL_PATTERN.to_string(),
-      // The check that follows an approval: the credentials file holds an access token. `claude auth status` is not
-      // that check, because it can rewrite the file.
+      // The check that follows an approval: the credentials file holds an access token. `claude auth status`
+      // is not that check, because it can rewrite the file.
       readback_command: vec![
         "grep".to_string(),
         "-q".to_string(),

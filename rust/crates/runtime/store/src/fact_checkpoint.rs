@@ -136,10 +136,10 @@ impl FactCheckpoint {
   /// them parsed. It is `None` when the bytes are not a checkpoint of this version or do not hold the sections their
   /// header names.
   pub(crate) fn sections(bytes: &[u8]) -> Option<(Self, Range<usize>, Range<usize>)> {
-    let header_end = bytes.iter().position(|byte| *byte == b'\n')?;
+    let header_end = memchr::memchr(b'\n', bytes)?;
     let checkpoint = Self::from_header(&bytes[..header_end])?;
     let facts_start = header_end + 1;
-    let facts_end = facts_start + bytes[facts_start..].iter().position(|byte| *byte == b'\n')?;
+    let facts_end = facts_start + memchr::memchr(b'\n', &bytes[facts_start..])?;
     let table_start = facts_end + 1;
     let lines_start = table_start.checked_add(usize::try_from(checkpoint.table_bytes).ok()?)?;
     let lines_end = lines_start.checked_add(usize::try_from(checkpoint.index_bytes).ok()?)?;

@@ -123,12 +123,14 @@ impl Store {
     {
       return Ok(None);
     }
-    let Some(parsed) = self.open_checkpoint(session_id) else { return Ok(None) };
+    // The event lines answer the read. The facts line beside them is left unparsed: its parse grows with the history.
+    let Some(bytes) = self.checkpoint_bytes(session_id) else { return Ok(None) };
+    let Some((checkpoint, _, lines)) = FactCheckpoint::sections(&bytes) else { return Ok(None) };
     let file = captured.log.as_deref().unwrap_or(&[]);
-    if !parsed.checkpoint.covers(file, archived, &self.archive_marks(session_id)?) {
+    if !checkpoint.covers(file, archived, &self.archive_marks(session_id)?) {
       return Ok(None);
     }
-    let lines = &parsed.prefix.bytes[parsed.prefix.lines_start..parsed.prefix.lines_end];
+    let lines = &bytes[lines];
     let mut old = Vec::new();
     let (_, live_start) = scan_typed_lines(lines, types, archived, &mut old);
     let live: Vec<SharedChatEvent> = match cached {
@@ -137,7 +139,7 @@ impl Store {
       }
       None => {
         let mut live = Vec::new();
-        let tail = &file[parsed.checkpoint.log.offset as usize..];
+        let tail = &file[checkpoint.log.offset as usize..];
         for bytes in [&lines[live_start..], tail] {
           scan_typed_lines(bytes, types, usize::MAX, &mut live);
         }

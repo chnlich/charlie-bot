@@ -497,12 +497,16 @@ impl Store {
   /// The session's checkpoint file, parsed. `None` when it is absent, unreadable or not a checkpoint of this version.
   /// The caller checks that it covers the history ([`FactCheckpoint::covers`]).
   pub(crate) fn open_checkpoint(&self, session_id: &str) -> Option<ParsedCheckpoint> {
+    let bytes = self.checkpoint_bytes(session_id)?;
+    self.history_work.checkpoint_parses.fetch_add(1, Ordering::Relaxed);
+    FactCheckpoint::parse(&Arc::new(bytes), checkpoint_line)
+  }
+
+  /// The session's checkpoint file, unparsed. `None` when there is none to read.
+  pub(crate) fn checkpoint_bytes(&self, session_id: &str) -> Option<FileBytes> {
     let path = self.fact_checkpoint_path(session_id);
     match fsutil::read_or_map_file(&path) {
-      Ok(bytes) => {
-        self.history_work.checkpoint_parses.fetch_add(1, Ordering::Relaxed);
-        FactCheckpoint::parse(&Arc::new(bytes?), checkpoint_line)
-      }
+      Ok(bytes) => bytes,
       Err(error) if error.kind() == ErrorKind::NotFound => None,
       Err(error) => {
         tracing::warn!(

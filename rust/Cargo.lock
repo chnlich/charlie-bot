@@ -1435,7 +1435,6 @@ dependencies = [
  "libc",
  "lru",
  "memchr",
- "nix 0.30.1",
  "serde",
  "serde_json",
  "tempfile",

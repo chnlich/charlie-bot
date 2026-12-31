@@ -14,7 +14,7 @@ use std::os::unix::fs::FileExt;
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
-use nix::sys::resource::{UsageWho, getrusage};
+use nix::sys::resource::{Usage, UsageWho, getrusage};
 use nix::sys::time::TimeValLike;
 use nix::time::{ClockId, clock_gettime};
 
@@ -52,13 +52,10 @@ impl ThreadUsage {
 
   /// The calling thread's totals since it started, without a wall time.
   fn now() -> Self {
-    let usage =
-      getrusage(UsageWho::RUSAGE_THREAD).expect("getrusage accepts RUSAGE_THREAD on Linux");
+    let usage = thread_rusage();
     Self {
       wall: Duration::ZERO,
-      cpu: clock_gettime(ClockId::CLOCK_THREAD_CPUTIME_ID)
-        .expect("Linux has a thread CPU clock")
-        .into(),
+      cpu: thread_cpu_time(),
       system: Duration::from_micros(usage.system_time().num_microseconds() as u64),
       run_queue: run_queue_wait().unwrap_or_default(),
       disk_read_bytes: usage.block_reads() as u64 * BLOCK_BYTES,
@@ -117,6 +114,20 @@ impl AddAssign for ThreadUsage {
     self.major_faults += other.major_faults;
     self.minor_faults += other.minor_faults;
   }
+}
+
+/// The processor time the calling thread has used, without the other totals of [`ThreadUsage`].
+pub fn thread_cpu_time() -> Duration {
+  clock_gettime(ClockId::CLOCK_THREAD_CPUTIME_ID).expect("Linux has a thread CPU clock").into()
+}
+
+/// The major page faults the calling thread has taken, without the other totals of [`ThreadUsage`].
+pub fn thread_major_faults() -> u64 {
+  thread_rusage().major_page_faults() as u64
+}
+
+fn thread_rusage() -> Usage {
+  getrusage(UsageWho::RUSAGE_THREAD).expect("getrusage accepts RUSAGE_THREAD on Linux")
 }
 
 thread_local! {

@@ -2297,11 +2297,6 @@ const PATH_ARGUMENT_OWNER_TABLE: &[OwnerRow] = &[
 /// their owner, so a raw field name cannot return unnoticed.
 const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
-    name: "not selectable",
-    owner: "runtime/agents",
-    hint: "Use `charliebot_agents::provider_refusal::NOT_SELECTABLE`.",
-  },
-  OwnerRow {
     name: ".br",
     owner: "infra/compat",
     hint: "Use `charliebot_compat::static_files::brotli_path` or `BROTLI_SUFFIX`.",
@@ -3117,6 +3112,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
 /// site at once. Each row matches its phrase whole: a phrase splits on no separator that the name
 /// rules could match.
 const PHRASE_OWNER_TABLE: &[OwnerRow] = &[
+  OwnerRow {
+    name: "not selectable",
+    owner: "runtime/agents",
+    hint: "Use `charliebot_agents::provider_refusal::NOT_SELECTABLE`.",
+  },
   OwnerRow {
     name: "stopped from outside CharlieBot by SIGTERM",
     owner: "runtime/store",

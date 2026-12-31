@@ -1473,7 +1473,6 @@ dependencies = [
  "charliebot-store",
  "charliebot-tasks",
  "http 1.5.0",
- "nix 0.30.1",
  "serde",
  "serde_json",
  "tempfile",

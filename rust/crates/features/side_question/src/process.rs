@@ -8,27 +8,14 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
-use charliebot_agents::transport::kill::kill_process_group;
+use charliebot_agents::transport::kill::KillGroupOnDrop;
 use charliebot_agents::transport::spawn::{
   ChildStdin, SpawnSetup, SpawnSpec, SpawnedChild, spawn_with_setup,
 };
 use charliebot_services::backend::SideCommand;
-use nix::sys::signal::Signal;
 
 /// The longest one side question runs.
 pub const TIMEOUT: Duration = Duration::from_secs(600);
-
-/// Ends the fork's process group when the call that owns it is dropped before the process ended: the page closed the
-/// request, or the call timed out.
-struct GroupGuard(Option<u32>);
-
-impl Drop for GroupGuard {
-  fn drop(&mut self) {
-    if let Some(pid) = self.0 {
-      kill_process_group(pid, Signal::SIGKILL);
-    }
-  }
-}
 
 /// Runs the fork to its end and returns its stdout.
 pub async fn run(
@@ -62,7 +49,7 @@ pub async fn run(
       SpawnSetup::ChildSideTurnTree,
     )
     .await?;
-    let guard = GroupGuard(Some(spawned.child.id().context("the fork exposed no process id")?));
+    let guard = KillGroupOnDrop::new(spawned.child.id().context("the fork exposed no process id")?);
     anyhow::Ok((spawned, guard))
   })
   .await
@@ -71,7 +58,7 @@ pub async fn run(
   let output = tokio::time::timeout(timeout, child.wait_with_output())
     .await
     .context("the side question ran past its time limit")??;
-  guard.0 = None;
+  guard.disarm();
   let (_, written) = prompt.finish().await;
   if !output.status.success() {
     let stderr = String::from_utf8_lossy(&output.stderr);

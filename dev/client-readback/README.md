@@ -55,7 +55,8 @@ the disconnect. For each network disconnect that has a `reconnect_at`:
   arrives after `disconnect_at` and before `reconnect_at`;
 - the wait after return is `reconnect_at` minus that arrival.
 
-The request log writes its `http_request` line when the response finishes, so
+The request log writes its `http_request` line when the response finishes or the
+client leaves before it, so
 the arrival is the line's time less its `duration_ms`. The socket's own upgrade
 (a `/ws/` path) is the reconnect itself, not a return, so the readback never
 counts it. A disconnect with no request in its gap is counted as `no-request`.

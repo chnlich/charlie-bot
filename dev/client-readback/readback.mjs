@@ -59,7 +59,7 @@ const FIELDS = {
 };
 
 // The fields of the request log's `http_request` line, in the order the server writes them.
-const REQUEST_FIELDS = ['method', 'path', 'status', 'duration_ms', 'client', 'forwarded_for', 'error'];
+const REQUEST_FIELDS = ['method', 'path', 'status', 'left', 'duration_ms', 'client', 'forwarded_for', 'error'];
 const SOCKET_PATH_PREFIX = '/ws/';
 
 const TIMESTAMP_SPAN_MS = 24; // `2026-11-05 12:16:56.557Z`, the log line's first 24 characters

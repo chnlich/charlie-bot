@@ -72,7 +72,7 @@ Logs are text lines on stdout that open with the UTC time, the level, the file a
 event name, then `key=value` fields in call order (the `logline` grammar;
 `charliebot_core::logline` writes and reads it). Every HTTP
 response logs one `http_request` line with `method`, `path`, `status`, `duration_ms` and `client`. A failed request
-adds `error`.
+adds `error`. A request whose client left before the response has `left=true` in place of `status`.
 
 ## Test
 

@@ -5,7 +5,7 @@
 //! that the client drops ends the model call.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -110,7 +110,7 @@ async fn answer(state: RouteState, body: AskBody) -> anyhow::Result<Option<Strin
 }
 
 /// The text of the HTML artifact page at `path`, under the page view's own rule.
-fn page_text(sessions_dir: &std::path::Path, path: PathBuf) -> anyhow::Result<Option<String>> {
+fn page_text(sessions_dir: &Path, path: PathBuf) -> anyhow::Result<Option<String>> {
   let path = path.to_str().context("the page path is not UTF-8")?;
   let Ok(Some((page, _))) = resolve_target(sessions_dir, path, None) else { return Ok(None) };
   let source = fs::read_to_string(&page).with_context(|| format!("reading {}", page.display()))?;

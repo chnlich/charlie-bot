@@ -11,6 +11,7 @@ use charliebot_services::child_env::Env;
 use charliebot_services::{RuntimeHooks, test_home};
 use http::{Request, header};
 use serde_json::Value;
+use tempfile::TempDir;
 use tower::ServiceExt;
 
 use super::*;
@@ -32,7 +33,7 @@ fn files_under(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 
 #[tokio::test]
 async fn a_question_reads_only_a_page_that_the_view_serves_and_writes_nothing() {
-  let home = tempfile::TempDir::new().unwrap();
+  let home = TempDir::new().unwrap();
   let cfg = scripted_config(
     home.path(),
     &[("small", TOOL_LESS_TYPE)],

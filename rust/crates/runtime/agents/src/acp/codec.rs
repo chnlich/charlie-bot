@@ -31,6 +31,7 @@ use std::time::SystemTime;
 
 pub use crate::acp::recovery::Continuation;
 use crate::acp::recovery::{CONTINUE_PROMPT, Recovery};
+use crate::acp::replayed_session;
 use crate::acp::sentence::first_sentence_complete;
 use crate::acp::{
   is_unknown_model_error, model_catalog_unavailable_message, session_loaded_models, session_update,
@@ -574,6 +575,9 @@ impl MidturnCodec for AcpCodec {
     transport_dir: &Path,
     cursor: u64,
   ) -> anyhow::Result<()> {
+    let raw_log = transport_dir.join(RAW_LOG_NAME);
+    let output = read_output_before(&raw_log, u64::MAX)?;
+    replayed_session::hold(&self.session, &output);
     let ids = logged_keys
       .iter()
       .map(|key| {
@@ -590,12 +594,11 @@ impl MidturnCodec for AcpCodec {
     }
     self.next_id = ids.iter().max().map_or(FIRST_PROMPT_ID, |max| (max + 1).max(FIRST_PROMPT_ID));
     self.outstanding = ids.iter().copied().collect();
-    let raw_log = transport_dir.join(RAW_LOG_NAME);
-    self.recovery.replay(&raw_log, &read_output_before(&raw_log, u64::MAX)?)?;
+    self.recovery.replay(&raw_log, &output)?;
     // The replayed answers take no delivery: `restore_undelivered` names the writes that still await one, because a
     // write logged after an answer before the cursor must not be claimed by that answer.
     // Output before the checkpoint was projected by the process that wrote it. Its requests and usage still count.
-    for raw in read_output_before(&transport_dir.join(RAW_LOG_NAME), cursor)? {
+    for raw in read_output_before(&raw_log, cursor)? {
       self.process(&raw, false);
     }
     // Set after the replay: the history that `session/load` sends before its response must not join the open text.

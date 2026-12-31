@@ -179,4 +179,24 @@ mod tests {
     assert_eq!(ended.signals, vec![MidturnSignal::TurnEnded { succeeded: false }]);
     assert_eq!(result_event(&ended.events)[event_types::IS_ERROR], json!(true));
   }
+
+  /// A codec rebuilt for a taken-over run holds no launch session: the raw log's `session/update` lines carry
+  /// `params.sessionId`, which the codec holds for the prompts it writes.
+  #[test]
+  fn a_taken_over_codec_takes_a_mid_turn_message_on_the_session_its_log_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let session_update = json!({"jsonrpc": "2.0", "method": "session/update",
+      "params": {"sessionId": "agy-sess", "update": {"sessionUpdate": "agent_message_chunk",
+        "content": {"type": "text", "text": "working"}}}});
+    let load_answer = json!({"jsonrpc": "2.0", "id": SESSION_ID, "result": {"modes": {}}});
+    let before = format!("{load_answer}\n{session_update}\n");
+    std::fs::write(dir.path().join(RAW_LOG_NAME), &before).unwrap();
+
+    let session: SharedSession = Arc::new(Mutex::new(None));
+    let mut codec = AcpCodec::with_dialect(session, Some(Box::new(AntigravityDialect)));
+    codec.resume(&["4".to_string()], dir.path(), before.len() as u64).unwrap();
+    let written = codec.encode_input("m1", "also this").unwrap().expect("the turn takes input");
+    let line: Value = serde_json::from_slice(&written.line).unwrap();
+    assert_eq!(line["params"]["sessionId"], "agy-sess");
+  }
 }

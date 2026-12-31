@@ -276,7 +276,7 @@ impl Translate for DevinTranslate {
 
 #[cfg(test)]
 mod tests {
-  use charliebot_agents::acp::codec::{AcpCodec, SharedSession};
+  use charliebot_agents::acp::codec::{AcpCodec, SESSION_ID, SharedSession};
   use charliebot_services::acp_usage::{FIRST_PROMPT_ID, Usage};
   use charliebot_services::midturn_delivery::{MidturnCodec, MidturnSignal};
   use charliebot_store::run_records::RAW_LOG_NAME;
@@ -867,5 +867,48 @@ mod tests {
       .observe(&json!({"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "session-1"}}))
       .unwrap();
     codec
+  }
+
+  /// A codec rebuilt for a taken-over run: no launch session, and a raw log that starts with a `session/load`
+  /// answer naming no session id while its `session/update` lines carry `params.sessionId`.
+  fn taken_over_codec() -> (tempfile::TempDir, AcpCodec) {
+    let dir = tempfile::tempdir().unwrap();
+    let session_update = |text: &str| {
+      json!({"jsonrpc": "2.0", "method": "session/update",
+        "params": {"sessionId": "devin-sess", "update": {"sessionUpdate": "agent_message_chunk",
+          "content": {"type": "text", "text": text}}}})
+    };
+    let before = [
+      json!({"jsonrpc": "2.0", "id": SESSION_ID, "result": {"modes": {}}}),
+      session_update("working"),
+      session_update("on it"),
+    ]
+    .iter()
+    .map(|line| format!("{line}\n"))
+    .collect::<String>();
+    std::fs::write(dir.path().join(RAW_LOG_NAME), &before).unwrap();
+    let session: SharedSession = Arc::new(Mutex::new(None));
+    let mut codec = AcpCodec::with_dialect(session, Some(Box::new(DevinDialect::new())));
+    codec.resume(&["4".to_string()], dir.path(), before.len() as u64).unwrap();
+    (dir, codec)
+  }
+
+  /// The retryable rejection of a taken-over run continues the session its log names.
+  #[test]
+  fn a_taken_over_codec_continues_on_the_session_its_log_names() {
+    let (_dir, mut codec) = taken_over_codec();
+    codec.observe(&empty_response(4)).unwrap();
+    let written = codec.take_system_input().unwrap().expect("a continuation is owed");
+    let line: Value = serde_json::from_slice(&written.line).unwrap();
+    assert_eq!(line["params"]["sessionId"], "devin-sess");
+  }
+
+  /// A mid-turn message of a taken-over run names the session its log holds.
+  #[test]
+  fn a_taken_over_codec_takes_a_mid_turn_message_on_the_session_its_log_names() {
+    let (_dir, mut codec) = taken_over_codec();
+    let written = codec.encode_input("m1", "also this").unwrap().expect("the turn takes input");
+    let line: Value = serde_json::from_slice(&written.line).unwrap();
+    assert_eq!(line["params"]["sessionId"], "devin-sess");
   }
 }

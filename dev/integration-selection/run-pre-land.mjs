@@ -20,7 +20,7 @@
 // would end passed or empty with such a target ends passed_partial.
 // Exit: 0 passed, passed_partial, empty, not_ready or failed_flaky_or_base_red; 1 failed_real; 124 timed_out; 2 error.
 
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync,
   writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -31,7 +31,7 @@ import { parseArgs } from 'node:util';
 
 import { coreTests, isCoreNodeFile } from './core-tests.mjs';
 import { improveSuites } from './improve-suites.mjs';
-import { droppedTargets, filterScope, RESULT_MARKER } from './pre-land-legs.mjs';
+import { droppedTargets, filterScope, RESULT_MARKER, spawnWithoutInheritedFiles } from './pre-land-legs.mjs';
 
 const selectorDirectory = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.resolve(selectorDirectory, '../..');
@@ -313,7 +313,7 @@ export function makeBaseTree(baseSha, fixedPath, run = capture) {
 // end run.sh while it stops the remote build.
 export function spawnRound(command, args, cwd, timeoutSecs) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawnWithoutInheritedFiles(command, args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let expired = false;
     let yielded;

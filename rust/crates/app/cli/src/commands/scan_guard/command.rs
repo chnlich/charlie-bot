@@ -138,6 +138,9 @@ pub(super) fn unwrap_with_env(
 /// The `charliebot` subcommand that runs a command under the heavy-scan lock.
 pub(super) const SCAN_RUN: &str = "scan-run";
 
+/// The `charliebot` subcommand that runs a command under the full-compile lock.
+pub(super) const COMPILE_RUN: &str = "compile-run";
+
 /// The words left after a wrapper and its options, or `None` when `name` is not a wrapper.
 fn unwrap_wrapper(
   name: &str,
@@ -172,8 +175,8 @@ fn unwrap_wrapper(
       from(skip_options(&args[1..], UV_RUN_ARG_OPTIONS), 0)
     }
     "env" => return env_wrapper(args, env, chdir).map(Some),
-    // Every rule reads the command that `scan-run` runs.
-    "charliebot" if args.first().is_some_and(|word| word == SCAN_RUN) => {
+    // Every rule reads the command that `scan-run` or `compile-run` runs.
+    "charliebot" if args.first().is_some_and(|word| word == SCAN_RUN || word == COMPILE_RUN) => {
       from(skip_options(&args[1..], &[]), 0)
     }
     name if name == RUN_BINARY => return systemd_run(args, env).map(Some),

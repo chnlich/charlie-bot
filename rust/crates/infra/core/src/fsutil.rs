@@ -341,6 +341,23 @@ fn roll_back_append(file: &File, before: u64, error: io::Error) -> io::Error {
   }
 }
 
+/// The nearest directory at or above `path` that exists: the file system that a write to `path` would use. A
+/// relative path with no existing ancestor lies under the working directory, which `.` names.
+pub fn nearest_existing(path: &Path) -> &Path {
+  path.ancestors().find(|ancestor| ancestor.exists()).unwrap_or(Path::new("."))
+}
+
+/// The bytes available to unprivileged writers on the file system that holds `path`.
+pub fn free_bytes(path: &Path) -> io::Result<u64> {
+  let stat = nix::sys::statvfs::statvfs(path).map_err(|error| {
+    let error = io::Error::from(error);
+    io::Error::new(error.kind(), format!("reading free space of {}: {error}", path.display()))
+  })?;
+  #[allow(clippy::useless_conversion)]
+  let free = u64::from(stat.blocks_available()).saturating_mul(u64::from(stat.fragment_size()));
+  Ok(free)
+}
+
 /// An exclusive advisory lock on a file, held until the guard drops.
 pub struct ExclusiveLock {
   _file: Flock<File>,

@@ -8,34 +8,25 @@
 //! `scan-run` command does not wait for itself. `scan-guard` refuses a heavy scan that does not run through here.
 
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
-use std::io::{self, ErrorKind, Read, Seek, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs::File;
+use std::io::{self, ErrorKind, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::commands::secret_mask::report_uncovered;
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
+use charliebot_core::compile_queue::{self, LockFailure, WAIT_BOUND};
 use charliebot_core::home::RUN_STATE_DIR_NAME;
 use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_core::secret_mask::SecretMask;
 use clap::Parser;
-use nix::errno::Errno;
-use nix::fcntl::{FcntlArg, FdFlag, Flock, FlockArg, fcntl};
+use nix::fcntl::{FcntlArg, FdFlag, Flock, fcntl};
 
 /// The exit code of a call that waited [`WAIT_BOUND`] and did not get the lock (`EX_TEMPFAIL`).
 pub const EXIT_BUSY: i32 = 75;
-
-/// How long a call waits for the lock.
-const WAIT_BOUND: Duration = Duration::from_secs(600);
-
-const POLL: Duration = Duration::from_millis(200);
-
-/// How often a waiting call names the holder again.
-const REMINDER: Duration = Duration::from_secs(60);
 
 const LOCK_FILE_NAME: &str = "heavy-scan.lock";
 
@@ -81,7 +72,8 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
 pub fn acquire(home: &Path, command: &str) -> Result<Option<Flock<File>>, CliExit> {
   let path = lock_path(home);
   let inside = std::env::var_os(HELD_ENV).is_some_and(|held| held == path.as_os_str());
-  let holder = holder_line(home, std::env::var(SESSION_ID_ENV).ok().as_deref(), command);
+  let holder =
+    holder_line(home, "scan-run", std::env::var(SESSION_ID_ENV).ok().as_deref(), command);
   acquire_within(&path, &holder, inside, WAIT_BOUND, &mut io::stderr())
 }
 
@@ -90,10 +82,15 @@ fn lock_path(home: &Path) -> PathBuf {
 }
 
 /// Who holds the lock, with the stored secret values masked. When the mask cannot load, only the program is named.
-fn holder_line(home: &Path, session: Option<&str>, command: &str) -> String {
+pub(super) fn holder_line(
+  home: &Path,
+  program: &str,
+  session: Option<&str>,
+  command: &str,
+) -> String {
   let command = match SecretMask::load(home) {
     Ok(mask) => {
-      report_uncovered("scan-run", &mask);
+      report_uncovered(program, &mask);
       mask.mask_str(command).unwrap_or_else(|| command.to_string())
     }
     Err(_) => command.split_whitespace().next().unwrap_or_default().to_string(),
@@ -113,52 +110,23 @@ fn acquire_within(
   bound: Duration,
   notices: &mut impl Write,
 ) -> Result<Option<Flock<File>>, CliExit> {
-  let fail = |error: io::Error| CliExit::error(format!("scan lock {}: {error}", path.display()));
-  if let Some(parent) = path.parent() {
-    std::fs::create_dir_all(parent).map_err(fail)?;
-  }
-  let mut file = OpenOptions::new()
-    .create(true)
-    .read(true)
-    .write(true)
-    .truncate(false)
-    .mode(0o600)
-    .open(path)
-    .map_err(fail)?;
-  let started = Instant::now();
-  let mut reminded: Option<Instant> = None;
-  loop {
-    match Flock::lock(file, FlockArg::LockExclusiveNonblock) {
-      Ok(mut lock) => {
-        lock.set_len(0).map_err(fail)?;
-        lock.rewind().map_err(fail)?;
-        lock.write_all(holder.as_bytes()).map_err(fail)?;
-        return Ok(Some(lock));
-      }
-      Err((returned, Errno::EWOULDBLOCK)) => file = returned,
-      Err((_, errno)) => return Err(fail(errno.into())),
-    }
-    if inside {
-      return Ok(None);
-    }
-    let mut current = String::new();
-    file.rewind().map_err(fail)?;
-    file.read_to_string(&mut current).map_err(fail)?;
-    if started.elapsed() >= bound {
+  let fail =
+    |error: std::io::Error| CliExit::error(format!("scan lock {}: {error}", path.display()));
+  compile_queue::acquire_within(path, holder, inside, bound, |current| {
+    // A notice that cannot be written does not stop the wait.
+    let _ = writeln!(notices, "scan-run: waiting for the heavy scan held by {current}");
+  })
+  .map_err(|failure| match failure {
+    LockFailure::Io(error) => fail(error),
+    LockFailure::Busy { holder: current, bound } => {
       let mut busy = CliExit::error(format!(
         "another heavy scan still runs after {} s; it is held by {current}. Run the command again later.",
         bound.as_secs()
       ));
       busy.code = EXIT_BUSY;
-      return Err(busy);
+      busy
     }
-    if reminded.is_none_or(|at| at.elapsed() >= REMINDER) {
-      // A notice that cannot be written does not stop the wait.
-      let _ = writeln!(notices, "scan-run: waiting for the heavy scan held by {current}");
-      reminded = Some(Instant::now());
-    }
-    std::thread::sleep(POLL.min(bound.saturating_sub(started.elapsed())));
-  }
+  })
 }
 
 #[cfg(test)]
@@ -196,7 +164,8 @@ mod tests {
       "svc:\n  api_key: abcdefghijklmnopqrstuvwx\n",
     )
     .unwrap();
-    let line = holder_line(home.path(), Some("s1"), "scan --x=abcdefghijklmnopqrstuvwx");
+    let line =
+      holder_line(home.path(), "scan-run", Some("s1"), "scan --x=abcdefghijklmnopqrstuvwx");
     assert!(!line.contains("abcdefghijklmnop"), "{line}");
     assert!(line.contains("svc.api_key"), "{line}");
   }

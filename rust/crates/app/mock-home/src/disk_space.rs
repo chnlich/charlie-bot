@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use anyhow::{Result, bail};
-use charliebot_disk_sweep::standing::records::free_bytes;
+use charliebot_core::fsutil;
 
 use crate::Shape;
 
@@ -72,14 +72,8 @@ pub(crate) fn decide(output: &Path, estimate: u64, free: u64) -> Result<()> {
 /// reserve.
 pub(crate) fn check(output: &Path, shape: Shape, sessions: usize) -> Result<()> {
   let estimate = estimated_bytes(shape, sessions)?;
-  let free = free_bytes(nearest_existing(output))?;
+  let free = fsutil::free_bytes(fsutil::nearest_existing(output))?;
   decide(output, estimate, free)
-}
-
-/// The nearest directory at or above `output` that exists: the file system that the home would be written to. A
-/// relative path with no existing ancestor lies under the working directory, which `.` names.
-fn nearest_existing(output: &Path) -> &Path {
-  output.ancestors().find(|path| path.exists()).unwrap_or(Path::new("."))
 }
 
 /// A byte count in GiB, to two decimals.
@@ -140,7 +134,7 @@ mod tests {
   fn a_run_without_room_creates_nothing_at_or_beside_its_output() {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let output = dir.path().join("missing").join("home");
-    let free = free_bytes(dir.path()).expect("the free space of the temporary directory");
+    let free = fsutil::free_bytes(dir.path()).expect("the free space of the temporary directory");
     // 100 million sessions need about 90 TiB, more than any disk of this host holds.
     let error =
       generate(&output, 100_000_000, DEFAULT_SEED, Shape::Default, Language::Mixed, DATA_VERSION)

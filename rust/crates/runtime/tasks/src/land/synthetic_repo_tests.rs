@@ -681,6 +681,9 @@ async fn the_selected_tests_add_no_wait_and_only_a_confirmed_regression_stops_th
     pre_land_script(&repo, &check);
     git_ok(&repo, &["push", "-q", "origin", "main"]);
     let (home, _work, sha) = queued_task_in(repo, root.path(), SESSION_SELECTED, |_| {}).await;
+    // The no-wait ordering this test covers is independent of the host's free build space.
+    fs::write(home.join("config.yaml"), "remote_run:\n  hosts: [build]\n")
+      .expect("the build-host configuration is written");
     let ctx = TaskLanding::load(&home, SESSION_SELECTED, &test_config(&home))
       .await
       .expect("the task session loads");

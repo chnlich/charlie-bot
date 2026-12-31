@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_core::{event_types, paths, proc_identity};
+use charliebot_core::{event_types, fsutil, paths, proc_identity};
 use charliebot_services::session_path_removal::SessionPathRemovalFn;
 use charliebot_services::worktree_removal::{WorktreeRemoval, WorktreeRemovalFn};
 use charliebot_store::layout;
@@ -373,7 +373,7 @@ pub async fn run_sweep(
       fs::create_dir_all(&records_dir).with_context(|| {
         format!("creating disk sweep records directory {}", records_dir.display())
       })?;
-      records::free_bytes(&records_dir)
+      Ok(fsutil::free_bytes(&records_dir)?)
     })
     .await?;
     let mut outcomes = Vec::new();
@@ -429,7 +429,7 @@ pub async fn run_sweep(
     }
     report.outcomes = outcomes;
     let records_dir = roots.records_dir.clone();
-    let after = on_blocking(move || records::free_bytes(&records_dir)).await?;
+    let after = on_blocking(move || Ok(fsutil::free_bytes(&records_dir)?)).await?;
     report.free = Some(FreeSpace { dir: roots.records_dir.clone(), before, after });
   }
   report.unreadable = unreadable;

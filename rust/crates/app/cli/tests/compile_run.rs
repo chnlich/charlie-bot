@@ -8,19 +8,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-/// A temporary directory on the host's root file system. `/tmp` is a small tmpfs on the host this feature serves,
-/// while the compile space check must read the file system a real build uses.
-fn root_tempdir() -> tempfile::TempDir {
-  tempfile::tempdir_in("/var/tmp")
-    .or_else(|_| tempfile::tempdir())
-    .expect("the test directory is created")
-}
+use charliebot_cli::commands::compile_run::TEST_FREE_BYTES_ENV;
+use charliebot_core::compile_queue::FULL_COMPILE_NEED_BYTES;
 
 /// `compile-run` of a shell script under the synthetic home `home`, in `cwd`, with both output streams piped.
 fn compile(home: &Path, cwd: &Path, script: &str) -> Child {
   Command::new(env!("CARGO_BIN_EXE_charliebot"))
     .args(["compile-run", "--", "sh", "-c", script])
     .env("CHARLIEBOT_HOME", home)
+    .env(TEST_FREE_BYTES_ENV, FULL_COMPILE_NEED_BYTES.to_string())
     .current_dir(cwd)
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
@@ -38,7 +34,7 @@ fn first_line(child: &mut Child) -> String {
 #[ignore = "integration"]
 fn a_second_compile_starts_after_the_first_ends_also_when_the_first_is_killed() {
   let home = tempfile::tempdir().unwrap();
-  let work = root_tempdir();
+  let work = tempfile::tempdir().unwrap();
   let log = work.path().join("order");
   let command_pid_path = work.path().join("command.pid");
   let mut first = compile(
@@ -72,7 +68,7 @@ fn a_second_compile_starts_after_the_first_ends_also_when_the_first_is_killed() 
 #[ignore = "integration"]
 fn concurrent_compile_runs_show_no_overlap() {
   let home = tempfile::tempdir().unwrap();
-  let work = root_tempdir();
+  let work = tempfile::tempdir().unwrap();
   let log = work.path().join("order");
   let script = |name: &str| {
     format!("echo start-{name} >> {0}; sleep 1; echo end-{name} >> {0}", log.display())
@@ -92,7 +88,7 @@ fn concurrent_compile_runs_show_no_overlap() {
 #[ignore = "integration"]
 fn a_command_that_leaves_a_background_process_behind_frees_the_lock_when_it_ends() {
   let home = tempfile::tempdir().unwrap();
-  let work = root_tempdir();
+  let work = tempfile::tempdir().unwrap();
   let log = work.path().join("order");
   let first =
     compile(home.path(), work.path(), "sleep 3 </dev/null >/dev/null 2>&1 & echo first-done")
@@ -110,7 +106,7 @@ fn a_command_that_leaves_a_background_process_behind_frees_the_lock_when_it_ends
 #[ignore = "integration"]
 fn output_streams_exit_codes_and_a_command_signal_pass_through() {
   let home = tempfile::tempdir().unwrap();
-  let work = root_tempdir();
+  let work = tempfile::tempdir().unwrap();
   let output = compile(home.path(), work.path(), "echo out; echo err >&2; exit 23")
     .wait_with_output()
     .unwrap();
@@ -126,7 +122,7 @@ fn output_streams_exit_codes_and_a_command_signal_pass_through() {
 #[ignore = "integration"]
 fn a_signal_to_compile_run_reaches_the_command_and_the_commands_exit_code_passes_through() {
   let home = tempfile::tempdir().unwrap();
-  let work = root_tempdir();
+  let work = tempfile::tempdir().unwrap();
   let script = "trap 'echo term-seen; exit 42' TERM; echo ready; while :; do sleep 1; done";
   let mut child = compile(home.path(), work.path(), script);
   assert_eq!(first_line(&mut child), "ready");
@@ -141,7 +137,7 @@ fn a_signal_to_compile_run_reaches_the_command_and_the_commands_exit_code_passes
 #[ignore = "integration"]
 fn a_missing_command_is_127_and_a_command_that_cannot_run_is_126() {
   let home = tempfile::tempdir().unwrap();
-  let work = root_tempdir();
+  let work = tempfile::tempdir().unwrap();
   for (program, wanted) in
     [(PathBuf::from("compile-run-missing-command"), 127), (work.path().join("not-executable"), 126)]
   {
@@ -153,6 +149,7 @@ fn a_missing_command_is_127_and_a_command_that_cannot_run_is_126() {
       .args(["compile-run", "--"])
       .arg(&program)
       .env("CHARLIEBOT_HOME", home.path())
+      .env(TEST_FREE_BYTES_ENV, FULL_COMPILE_NEED_BYTES.to_string())
       .current_dir(work.path())
       .status()
       .expect("charliebot starts");

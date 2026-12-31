@@ -35,6 +35,12 @@ static PENDING_SIGNALS: AtomicI32 = AtomicI32::new(0);
 /// SIGTERM, SIGINT and SIGHUP reach the command.
 const FORWARDED_SIGNALS: [i32; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP];
 
+/// The environment variable whose byte count replaces the free-space reading in a build with debug assertions. The
+/// release build never reads it; the process tests use it because they prove the queue and child behavior, not the
+/// host's free space.
+#[doc(hidden)]
+pub const TEST_FREE_BYTES_ENV: &str = "CHARLIEBOT_TEST_COMPILE_RUN_FREE_BYTES";
+
 #[derive(Parser)]
 #[command(
   name = "compile-run",
@@ -117,12 +123,27 @@ fn wait_for_build_space(
   let build = compile_queue::build_dir(cwd, words, &env);
   let needed = compile_queue::needed_bytes(compile_queue::reusable_size(cwd, words));
   let slots_root = compile_slots::selected_integration_root(home);
-  let free = || compile_queue::free_build_space(&build);
+  let free = || free_build_space(&build);
   let clear = || {
-    let enough = || compile_queue::free_build_space(&build).map(|free| free >= needed);
+    let enough = || free_build_space(&build).map(|free| free >= needed);
     compile_slots::clear_idle_slots_in(&slots_root, enough).map(|_| ())
   };
   wait_for_space_with(needed, deadline, free, clear)
+}
+
+/// The free bytes of the build's file system, or the debug-only test reading [`TEST_FREE_BYTES_ENV`] states. A set
+/// value that is not a byte count is an error, never a fallback to the real reading.
+fn free_build_space(build_dir: &Path) -> io::Result<u64> {
+  #[cfg(debug_assertions)]
+  if let Some(value) = std::env::var_os(TEST_FREE_BYTES_ENV) {
+    let text = value.into_string().map_err(|_| {
+      io::Error::new(ErrorKind::InvalidInput, format!("{TEST_FREE_BYTES_ENV} is not Unicode"))
+    })?;
+    return text.parse::<u64>().map_err(|error| {
+      io::Error::new(ErrorKind::InvalidInput, format!("parsing {TEST_FREE_BYTES_ENV}: {error}"))
+    });
+  }
+  compile_queue::free_build_space(build_dir)
 }
 
 /// The space wait with its readings and cleanup injected. The production command reads the build's file system and

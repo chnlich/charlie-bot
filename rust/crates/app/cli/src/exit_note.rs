@@ -5,6 +5,10 @@ use std::ffi::{OsString, c_int, c_void};
 
 use charliebot_agents::foreground::call::GUARD_SUBCOMMAND;
 use charliebot_agents::foreground::exit_notes::{EXIT_NOTES_ENV, append_note};
+use charliebot_agents::hook_commands::{
+  FOREGROUND_CALL_SUBCOMMAND, FOREGROUND_CAP_SUBCOMMAND, KILL_GUARD_SUBCOMMAND,
+  PUSH_GUARD_SUBCOMMAND, READ_ONLY_GUARD_SUBCOMMAND, SCAN_GUARD_SUBCOMMAND, WAIT_GUARD_SUBCOMMAND,
+};
 
 use crate::commands::switch_helper;
 
@@ -13,14 +17,14 @@ const UNNOTED: [&str; 18] = [
   // The operator chose another check for this one.
   "delegate",
   // Hooks and the call machinery: a block is their normal answer, and the call passes its command's code through.
-  "foreground-call",
-  "foreground-cap",
+  FOREGROUND_CALL_SUBCOMMAND,
+  FOREGROUND_CAP_SUBCOMMAND,
   GUARD_SUBCOMMAND,
-  "kill-guard",
-  "push-guard",
-  "read-only-guard",
-  "scan-guard",
-  "wait-guard",
+  KILL_GUARD_SUBCOMMAND,
+  PUSH_GUARD_SUBCOMMAND,
+  READ_ONLY_GUARD_SUBCOMMAND,
+  SCAN_GUARD_SUBCOMMAND,
+  WAIT_GUARD_SUBCOMMAND,
   // Answer yes or no by the exit code, or pass another program's code through.
   "browser",
   "discord check",

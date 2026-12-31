@@ -18,6 +18,7 @@ use charliebot_agents::foreground::{
   FOREGROUND_DEADLINE_SECS, FOREGROUND_STOP_SECS, REFUSAL_MARKER, SESSION_CGROUP_ENV,
   call_parent_dir, decode_hex,
 };
+use charliebot_agents::hook_commands::FOREGROUND_CALL_SUBCOMMAND;
 use charliebot_cli_common::client::post;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::home;
@@ -34,7 +35,7 @@ const HOOK_BLOCK_EXIT: i32 = 2;
 
 #[derive(Parser)]
 #[command(
-  name = "foreground-call",
+  name = FOREGROUND_CALL_SUBCOMMAND,
   about = "Run one agent shell command under the foreground deadline"
 )]
 struct CallCli {
@@ -89,7 +90,7 @@ pub fn cap_main() {
 /// `foreground-call`: run the command under the call cgroup and exit with the status the agent sees. The call's cgroup
 /// sits under the session cgroup the launch names, or under the user's cgroup base when the launch names none.
 pub fn call_main(args: &[OsString]) {
-  let cli = parse::<CallCli>("foreground-call", args);
+  let cli = parse::<CallCli>(FOREGROUND_CALL_SUBCOMMAND, args);
   let command = match decode_hex(&cli.cmd_hex) {
     Ok(command) => command,
     Err(error) => refuse(&format!("foreground-call: {error}")),
@@ -112,7 +113,7 @@ pub fn call_main(args: &[OsString]) {
   };
   // The command runs with whatever can be masked: a broken secrets file is often what the agent is there to repair.
   let mask = match home::charliebot_home_dir() {
-    Ok(home) => load_or_report("foreground-call", &home),
+    Ok(home) => load_or_report(FOREGROUND_CALL_SUBCOMMAND, &home),
     Err(error) => {
       eprintln!("foreground-call: {error}");
       SecretMask::default()

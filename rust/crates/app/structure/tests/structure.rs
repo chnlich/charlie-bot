@@ -7,7 +7,8 @@
 //!
 //! The rules live beside the data each check reads. `group_of_dir` and `allowed_groups` hold the group mapping and
 //! the directions. `RUNTIME_LAYERS` holds the layer order. `module_outgoing` holds the module-graph edges.
-//! `OWNER_TABLE`, `PATH_ARGUMENT_OWNER_TABLE` and `SPELLING_CLASSES` hold the owned names and name classes.
+//! `OWNER_TABLE`, `PATH_ARGUMENT_OWNER_TABLE`, `COMMAND_OWNER_TABLE` and
+//! `SPELLING_CLASSES` hold the owned names, command lines and name classes.
 //! `FORMAT_TABLE` holds the file-kind writers. `POOL_MEMBER_RAW_RECORDS` and `POOL_MEMBER_FILTERS` hold the unfiltered session-record calls and the
 //! display filters. `UI_TEXT_EXEMPTIONS` lists the files whose Han, kana or Hangul letters a model or a user reads.
 
@@ -2328,6 +2329,56 @@ const PATH_ARGUMENT_OWNER_TABLE: &[OwnerRow] = &[
 /// their owner, so a raw field name cannot return unnoticed.
 const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "foreground-call",
+    owner: "runtime/agents",
+    hint: "Use `FOREGROUND_CALL_SUBCOMMAND` or `FOREGROUND_CALL_COMMAND` in `charliebot_agents::hook_commands`.",
+  },
+  OwnerRow {
+    name: "foreground-cap",
+    owner: "runtime/agents",
+    hint: "Use `FOREGROUND_CAP_SUBCOMMAND` or `FOREGROUND_CAP_COMMAND` in `charliebot_agents::hook_commands`.",
+  },
+  OwnerRow {
+    name: "scan-guard",
+    owner: "runtime/agents",
+    hint: "Use `SCAN_GUARD_SUBCOMMAND` or `SCAN_GUARD_COMMAND` in `charliebot_agents::hook_commands`.",
+  },
+  OwnerRow {
+    name: "kill-guard",
+    owner: "runtime/agents",
+    hint: "Use `KILL_GUARD_SUBCOMMAND` or `KILL_GUARD_COMMAND` in `charliebot_agents::hook_commands`.",
+  },
+  OwnerRow {
+    name: "secret-mask",
+    owner: "runtime/agents",
+    hint: "Use `SECRET_MASK_SUBCOMMAND` or `SECRET_MASK_COMMAND` in `charliebot_agents::hook_commands`.",
+  },
+  OwnerRow {
+    name: "wait-guard",
+    owner: "runtime/agents",
+    hint: "Use `WAIT_GUARD_SUBCOMMAND` or `WAIT_GUARD_COMMAND` in `charliebot_agents::hook_commands`.",
+  },
+  OwnerRow {
+    name: "read-budget",
+    owner: "runtime/agents",
+    hint: "Use `READ_BUDGET_SUBCOMMAND` or `READ_BUDGET_COMMAND` in `charliebot_agents::hook_commands`.",
+  },
+  OwnerRow {
+    name: "read-only-guard",
+    owner: "runtime/agents",
+    hint: "Use `READ_ONLY_GUARD_SUBCOMMAND` or `READ_ONLY_GUARD_COMMAND` in `charliebot_agents::hook_commands`.",
+  },
+  OwnerRow {
+    name: "push-guard",
+    owner: "runtime/agents",
+    hint: "Use `PUSH_GUARD_SUBCOMMAND` or `PUSH_GUARD_COMMAND` in `charliebot_agents::hook_commands`.",
+  },
+  OwnerRow {
+    name: "compaction-context",
+    owner: "runtime/agents",
+    hint: "Use `COMPACTION_CONTEXT_SUBCOMMAND` or `COMPACTION_CONTEXT_COMMAND` in `charliebot_agents::hook_commands`.",
+  },
+  OwnerRow {
     name: ".br",
     owner: "infra/compat",
     hint: "Use `charliebot_compat::static_files::brotli_path` or `BROTLI_SUFFIX`.",
@@ -3148,10 +3199,9 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
 ];
 
 /// The phrases that one crate owns: the response detail sentences that a route answers with, the log
-/// event names a request path writes, the hook commands that a launch registers, and the help text
-/// that several commands print. A site reads the owner's const, so a reworded phrase reaches every
-/// site at once. Each row matches its phrase whole: a phrase splits on no separator that the name
-/// rules could match.
+/// event names a request path writes, and the help text that several commands print. A site reads
+/// the owner's const, so a reworded phrase reaches every site at once. Each row matches its phrase
+/// whole: a phrase splits on no separator that the name rules could match.
 const PHRASE_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
     name: "not selectable",
@@ -3243,16 +3293,6 @@ const PHRASE_OWNER_TABLE: &[OwnerRow] = &[
            `concat!`; every task spec section writes it when empty.",
   },
   OwnerRow {
-    name: "charliebot scan-guard",
-    owner: "runtime/agents",
-    hint: "Use `charliebot_agents::foreground::SCAN_GUARD_COMMAND`; every backend registers the scan guard hook by it.",
-  },
-  OwnerRow {
-    name: "charliebot kill-guard",
-    owner: "runtime/agents",
-    hint: "Use `charliebot_agents::foreground::KILL_GUARD_COMMAND`; every backend registers the kill guard hook by it.",
-  },
-  OwnerRow {
     name: "cold-read reader fault after {tries} reads: {reason}",
     owner: "runtime/tasks",
     hint: "Use `charliebot_tasks::cold_read_reread::reader_fault_message`; every check that ends on a reader fault \
@@ -3287,6 +3327,61 @@ const PHRASE_OWNER_TABLE: &[OwnerRow] = &[
     owner: "infra/core",
     hint: "Use `charliebot_core::event_types::REQUEST_EXCEPTION_EVENT`; every request path that logs an escaped error \
            names the event there.",
+  },
+];
+
+/// The hook command lines. A row matches the bare line and the line followed by arguments, because
+/// a launch may pass flags that the phrase table's whole-literal match would let through.
+const COMMAND_OWNER_TABLE: &[OwnerRow] = &[
+  OwnerRow {
+    name: "charliebot foreground-call",
+    owner: "runtime/agents",
+    hint: "Use `charliebot_agents::hook_commands::FOREGROUND_CALL_COMMAND`.",
+  },
+  OwnerRow {
+    name: "charliebot foreground-cap",
+    owner: "runtime/agents",
+    hint: "Use `charliebot_agents::hook_commands::FOREGROUND_CAP_COMMAND`.",
+  },
+  OwnerRow {
+    name: "charliebot scan-guard",
+    owner: "runtime/agents",
+    hint: "Use `charliebot_agents::hook_commands::SCAN_GUARD_COMMAND`.",
+  },
+  OwnerRow {
+    name: "charliebot kill-guard",
+    owner: "runtime/agents",
+    hint: "Use `charliebot_agents::hook_commands::KILL_GUARD_COMMAND`.",
+  },
+  OwnerRow {
+    name: "charliebot secret-mask",
+    owner: "runtime/agents",
+    hint: "Use `charliebot_agents::hook_commands::SECRET_MASK_COMMAND`.",
+  },
+  OwnerRow {
+    name: "charliebot wait-guard",
+    owner: "runtime/agents",
+    hint: "Use `charliebot_agents::hook_commands::WAIT_GUARD_COMMAND`.",
+  },
+  OwnerRow {
+    name: "charliebot read-budget",
+    owner: "runtime/agents",
+    hint: "Use `charliebot_agents::hook_commands::READ_BUDGET_COMMAND`.",
+  },
+  OwnerRow {
+    name: "charliebot read-only-guard",
+    owner: "runtime/agents",
+    hint: "Use `charliebot_agents::hook_commands::READ_ONLY_GUARD_COMMAND`.",
+  },
+  OwnerRow {
+    name: "charliebot push-guard",
+    owner: "runtime/agents",
+    hint: "Use `charliebot_agents::hook_commands::PUSH_GUARD_COMMAND`.",
+  },
+  OwnerRow {
+    name: "charliebot compaction-context",
+    owner: "runtime/agents",
+    hint: "Use `charliebot_agents::hook_commands::COMPACTION_CONTEXT_COMMAND`.",
   },
 ];
 
@@ -3509,6 +3604,7 @@ fn owner_failures(
   failures.extend(owner_row_failures(&sites, EXACT_LITERAL_OWNER_TABLE, matches_exact_literal));
   failures.extend(owner_row_failures(&sites, PATH_ARGUMENT_OWNER_TABLE, matches_path_argument));
   failures.extend(owner_row_failures(&phrases, PHRASE_OWNER_TABLE, matches_exact_literal));
+  failures.extend(owner_row_failures(&phrases, COMMAND_OWNER_TABLE, matches_command_line));
   for class in classes {
     let mut by_name: BTreeMap<String, Vec<&Site>> = BTreeMap::new();
     for site in &sites {
@@ -3561,6 +3657,10 @@ fn matches_path_argument(site: &Site, name: &str) -> bool {
 
 fn matches_exact_literal(site: &Site, name: &str) -> bool {
   site.value == name
+}
+
+fn matches_command_line(site: &Site, name: &str) -> bool {
+  site.value.strip_prefix(name).is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
 }
 
 fn site_failure(heading: &str, sites: &[&Site], hint: &str) -> String {

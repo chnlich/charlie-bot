@@ -14,6 +14,7 @@ use std::env::VarError;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use charliebot_agents::hook_commands::PUSH_GUARD_SUBCOMMAND;
 use charliebot_core::fsutil;
 use charliebot_core::git::{COMMIT_MSG_HOOK, PRE_COMMIT_HOOK, PRE_PUSH_HOOK};
 use charliebot_core::paths;
@@ -112,14 +113,14 @@ fn hook_text(hook: &str, cli: &Path) -> String {
     format!(
       "#!/bin/sh\n\
        # The CharlieBot pre-push wrapper of a repository work run: `charliebot push-guard` decides every ref.\n\
-       exec {cli} push-guard \"$@\"\n"
+       exec {cli} {PUSH_GUARD_SUBCOMMAND} \"$@\"\n"
     )
   } else {
     format!(
       "#!/bin/sh\n\
        # The CharlieBot {hook} wrapper of a repository work run: `charliebot push-guard --hook {hook}` forwards to \
        the repository's own hook.\n\
-       exec {cli} push-guard --hook {hook} \"$@\"\n"
+       exec {cli} {PUSH_GUARD_SUBCOMMAND} --hook {hook} \"$@\"\n"
     )
   }
 }

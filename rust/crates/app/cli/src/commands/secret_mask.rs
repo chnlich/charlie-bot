@@ -13,6 +13,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use charliebot_agents::hook_commands::{SECRET_MASK_COMMAND, SECRET_MASK_SUBCOMMAND};
 use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::home;
@@ -27,7 +28,7 @@ const UPDATED_OUTPUT_FIELD: &str = "updatedToolOutput";
 const RESPONSE_FIELD: &str = "tool_response";
 
 #[derive(Parser)]
-#[command(name = "secret-mask", about = "Mask stored secret values in a tool's output")]
+#[command(name = SECRET_MASK_SUBCOMMAND, about = "Mask stored secret values in a tool's output")]
 struct SecretMaskCli {
   /// Answer in the shape the Devin CLI reads
   #[arg(long)]
@@ -36,7 +37,7 @@ struct SecretMaskCli {
 
 pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let command = with_infer_long_args(SecretMaskCli::command());
-  let argv = std::iter::once(OsString::from("charliebot secret-mask")).chain(args.iter().cloned());
+  let argv = std::iter::once(OsString::from(SECRET_MASK_COMMAND)).chain(args.iter().cloned());
   let matches = match command.try_get_matches_from(argv) {
     Ok(matches) => matches,
     Err(error) => error.exit(),
@@ -53,7 +54,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     }
     eprintln!("secret-mask: {error}");
   }
-  report_uncovered("secret-mask", &mask);
+  report_uncovered(SECRET_MASK_SUBCOMMAND, &mask);
   run(&mut std::io::stdin().lock(), &mask, cli.devin, &mut std::io::stdout().lock())
 }
 

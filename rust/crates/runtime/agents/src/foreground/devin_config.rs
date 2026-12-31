@@ -7,16 +7,14 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
+use crate::hook_commands::{DEVIN_SECRET_MASK_COMMAND, KILL_GUARD_COMMAND, SCAN_GUARD_COMMAND};
 use charliebot_core::event_types::{DEVIN_EDIT_TOOL, DEVIN_SHELL_TOOL, DEVIN_WRITE_TOOL};
 use charliebot_core::hooks::{POST_TOOL_USE_HOOK_EVENT, PRE_TOOL_USE_HOOK_EVENT};
 use charliebot_core::paths;
 use charliebot_store::{devin_store, layout};
 use serde_json::{Map, Value, json};
 
-use super::hook::{
-  DEVIN_SECRET_MASK_COMMAND, KILL_GUARD_COMMAND, SCAN_GUARD_COMMAND, pre_tool_use_command_entry,
-  pre_tool_use_entry,
-};
+use super::hook::{pre_tool_use_command_entry, pre_tool_use_entry};
 
 /// The matcher of the scan guard: the shell tool and the two file tools, each named exactly. Devin matches a matcher as a
 /// regular-expression search, so the anchors keep it to these three names.

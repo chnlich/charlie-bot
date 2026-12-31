@@ -21,6 +21,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use charliebot_agents::hook_commands::{COMPACTION_CONTEXT_COMMAND, COMPACTION_CONTEXT_SUBCOMMAND};
 use charliebot_backends::drivers::claude_code::claude_launch;
 use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::CliExit;
@@ -53,7 +54,7 @@ const MAX_PARTS: usize = claude_launch::COMPACTION_CONTEXT_SLOTS;
 
 #[derive(Parser)]
 #[command(
-  name = "compaction-context",
+  name = COMPACTION_CONTEXT_SUBCOMMAND,
   about = "Restore read skills, and a manager session's memo note, after compaction"
 )]
 struct CompactionContextCli {
@@ -93,7 +94,7 @@ struct SkillText {
 pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let command = with_infer_long_args(CompactionContextCli::command());
   let argv =
-    std::iter::once(OsString::from("charliebot compaction-context")).chain(args.iter().cloned());
+    std::iter::once(OsString::from(COMPACTION_CONTEXT_COMMAND)).chain(args.iter().cloned());
   let matches = match command.try_get_matches_from(argv) {
     Ok(matches) => matches,
     Err(error) => error.exit(),

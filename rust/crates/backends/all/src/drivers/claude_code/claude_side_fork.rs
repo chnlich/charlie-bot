@@ -8,6 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, bail};
 use charliebot_agents::agent_environment;
 use charliebot_agents::cli_base::CapturedEvents;
+use charliebot_agents::hook_commands::READ_ONLY_GUARD_COMMAND;
 use charliebot_core::accounts::ClaudeAccount;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::event_types::{
@@ -34,10 +35,6 @@ use super::{claude_accounts, claude_compaction, claude_recorded_request, login_d
 
 /// The flags that make the resumed conversation a side fork: a new conversation id, and no transcript of its own.
 const FORK_FLAGS: [&str; 2] = ["--fork-session", "--no-session-persistence"];
-
-/// The `PreToolUse` command of a side fork: it lets `Read` through and denies every other tool. A command that fails
-/// for any reason exits 2, which Claude Code reads as a denial.
-pub const READ_ONLY_GUARD_COMMAND: &str = "charliebot read-only-guard || exit 2";
 
 /// Where the forked conversation lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,17 +169,20 @@ fn cli_config_dir(env: &Env) -> anyhow::Result<PathBuf> {
   }
 }
 
-/// Replaces the `--settings` object's `PreToolUse` hooks with the read-only guard. `disableAllHooks` is set false so a
-/// user or project setting cannot switch the guard off.
+/// Replaces the `--settings` object's `PreToolUse` hooks with the read-only guard.
+/// `disableAllHooks` is set false so a user or project setting cannot switch the guard off. The
+/// guard lets `Read` through and denies every other tool; a command that fails for any reason
+/// exits 2, which Claude Code reads as a denial.
 fn deny_all_but_read(argv: &mut [String]) -> anyhow::Result<()> {
   let index = argv.iter().position(|value| value == "--settings").context("no --settings flag")?;
   let value = argv.get_mut(index + 1).context("--settings has no value")?;
   let mut settings: Map<String, Value> = serde_json::from_str(value)?;
   settings.insert("disableAllHooks".to_string(), Value::Bool(false));
+  let guard = format!("{READ_ONLY_GUARD_COMMAND} || exit 2");
   let hooks = settings.entry("hooks").or_insert_with(|| json!({}));
   hooks.as_object_mut().context("the hook settings are not an object")?.insert(
     PRE_TOOL_USE_HOOK_EVENT.to_string(),
-    json!([{"matcher": "*", "hooks": [{"type": "command", "command": READ_ONLY_GUARD_COMMAND}]}]),
+    json!([{"matcher": "*", "hooks": [{"type": "command", "command": guard}]}]),
   );
   *value = Value::Object(settings).to_string();
   Ok(())

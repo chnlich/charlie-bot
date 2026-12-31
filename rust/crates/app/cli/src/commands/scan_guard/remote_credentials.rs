@@ -294,6 +294,8 @@ impl Guard {
         expansions: vec![false; tail_words.len()],
         expansion_sites: vec![Vec::new(); tail_words.len()],
         substitutions: Vec::new(),
+        literal_dollars: Vec::new(),
+        disguised_keyword: false,
         redirects: entry.command.redirects.clone(),
         stdin: entry.command.stdin.clone(),
         heredoc_expansions: entry.command.heredoc_expansions,

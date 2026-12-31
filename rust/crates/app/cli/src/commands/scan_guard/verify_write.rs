@@ -39,14 +39,14 @@ fn check(event: &Value, home: &Path, token: &str) -> Result<Option<String>, Stri
   if task_type != Some(TaskType::Verify) {
     return Ok(None);
   }
-  let rule = WriteRule { judge: &judge, probe: None, unreadable: UNREADABLE };
+  let rule = WriteRule { judge: &judge, probe: None, unreadable: UNREADABLE, for_loops: true };
   if let Some(reason) = metadata_write::refusal_with(event, &rule)? {
     return Ok(Some(reason));
   }
   match hook_io::bash_command(event)? {
-    Some(command) => {
-      Ok(git_refusal(command, 0).unwrap_or_else(|error| Some(format!("{UNREADABLE}: {error}"))))
-    }
+    Some(command) => Ok(git_refusal(command, 0).unwrap_or_else(|error| {
+      Some(metadata_write::unreadable_reason(UNREADABLE, command, &error))
+    })),
     None => Ok(None),
   }
 }
@@ -372,6 +372,176 @@ mod tests {
     let fixture = Fixture::verify();
     let event = Fixture::file_event("Write", "file_path", "/synthetic/anywhere");
     assert!(check(&event, &fixture.home, "forged").is_err());
+  }
+
+  #[test]
+  fn a_for_loop_over_plain_words_writes_each_item_path() {
+    let fixture = Fixture::verify();
+    for command in [
+      "for n in 11820 11821; do echo x > /tmp/pc_$n.md; done",
+      "for n in a b; do echo x > /tmp/f$n.txt; done",
+      "for n in a b; do echo x > /tmp/$n/f; done",
+      "for n in sub/dir a; do echo x > /tmp/$n/f; done",
+      "for n in a/../b; do echo x > /tmp/$n; done",
+      "for v in a b; do for i in 1 2; do echo x > /tmp/$v$i; done; done",
+      "for n in a; do echo x > /tmp/$n; done; for n in c d; do echo y > /tmp/$n; done",
+      "for n in a b; do bash -c 'n=/etc/x'; echo y > /tmp/$n; done",
+      "for n in a b; do ( n=/etc/x ); echo y > /tmp/$n; done",
+      "for n in a b; do echo x > /tmp/${n:-d}.txt; done",
+      "for n in a b; do IFS= read -r line; echo x > /tmp/$n; done",
+      // A method call in a heredoc script is no shell function definition.
+      "python3 - <<'E'\ns = open('/tmp/a').read()\nE\nfor n in a b; do echo x > /tmp/$n; done",
+      // A directory change inside a subshell, a substitution or a background job reaches no iteration.
+      "for n in a b; do ( cd /tmp ); echo x > /tmp/$n/f; done",
+      "for n in a b; do cd /tmp & echo x > /tmp/$n/f; done",
+      "for n in a b; do x=$(cd /tmp; pwd); echo y > /tmp/$n; done",
+    ] {
+      fixture.allowed(&Fixture::bash(command));
+    }
+  }
+
+  #[test]
+  fn a_for_loop_variable_the_text_sets_another_way_stays_refused() {
+    let fixture = Fixture::verify();
+    for command in [
+      // An item word that is not plain.
+      "for n in *; do echo x > /tmp/$n; done",
+      "for n in {a,b}; do echo x > /tmp/$n; done",
+      "for n in $x a; do echo x > /tmp/$n; done",
+      "for n in $(echo a); do echo x > /tmp/$n; done",
+      "for n in `echo a`; do echo x > /tmp/$n; done",
+      // A target that edits the variable or names another unknown one.
+      "for n in a b; do echo x > /tmp/${n//a/z}; done",
+      "for n in a b; do echo x > /tmp/$n.$m; done",
+      "for n; do echo x > /tmp/$n; done",
+      "for n in; do echo x > /tmp/$n; done",
+      // The loop variable set another way.
+      "for n in a b; do n=/etc/x; echo y > /tmp/$n; done",
+      "for n in a b; do n+=x; echo y > /tmp/$n; done",
+      "for n in a b; do read n; echo y > /tmp/$n; done",
+      "for n in a b; do printf -v n %s x; echo y > /tmp/$n; done",
+      "for n in a b; do eval 'n=/etc/x'; echo y > /tmp/$n; done",
+      "for n in a b; do . /tmp/f; echo y > /tmp/$n; done",
+      "for n in a; do for n in x y; do echo z > /tmp/$n; done; done",
+      "f() { n=/etc/x; }; for n in a b; do f; echo y > /tmp/$n; done",
+      "for n in a b; do g() { n=/etc/x; }; g; echo y > /tmp/$n; done",
+      "for n in a b; do trap 'n=/etc/x' DEBUG; echo y > /tmp/$n; done",
+      "for n in a b; do export n=/etc/x; echo y > /tmp/$n; done",
+      "for n in a b; do unset n; echo y > /tmp/$n; done",
+      // An array element, a nameref, an expandable `eval`, a loaded builtin or a C-style `for` reaches the
+      // variable without naming it plainly.
+      "for n in a b; do n[0]=../x; echo y > /tmp/$n; done",
+      "for n in a b; do n[i]+=x; echo y > /tmp/$n; done",
+      "for n in a b; do declare 'n[0]=../x'; echo y > /tmp/$n; done",
+      "for n in a b; do declare -n r=n; r=../x; echo y > /tmp/$n; done",
+      "for n in a b; do printf -v 'n[0]' %s ../x; echo y > /tmp/$n; done",
+      "for n in a b; do read 'n[0]' <<< x; echo y > /tmp/$n; done",
+      "for n in a b; do eval \"$c\"; echo y > /tmp/$n; done",
+      "for n in a b; do enable -f /tmp/x.so g; echo y > /tmp/$n; done",
+      "f() { n[0]=../x; }; for n in a b; do f; echo y > /tmp/$n; done",
+      "for n in a b; do for ((n=0;n<2;n++)); do echo y > /tmp/$n; done; done",
+      // An item path that leaves /tmp, and a loop body that changes directory out of it.
+      "for n in ../home/x a; do echo y > /tmp/$n; done",
+      "for n in a/../../etc b; do echo y > /tmp/$n; done",
+      "for n in a b; do cd /etc; echo y > $n/f; done",
+      // A directory change in the loop's own shell reaches every later iteration, so no item's path is proved.
+      "for n in a b; do cd /tmp; echo y > $n/f; done",
+      "for n in a b; do echo y > $n/f; cd /tmp; done",
+      "for n in a b; do pushd /tmp; echo y > $n/f; done",
+      "for n in a b; do popd; echo y > $n/f; done",
+      "for n in a b; do if true; then cd /tmp; fi; echo y > $n/f; done",
+      "for n in a b; do for m in x y; do cd /tmp; done; echo y > $n/f; done",
+      "for n in a b; do eval 'cd /tmp'; echo y > $n/f; done",
+      "for n in a b; do eval 'eval \"cd /tmp\"'; echo y > $n/f; done",
+      "for n in a b; do . /tmp/setup; echo y > $n/f; done",
+      "f() { cd /tmp; }; for n in a b; do f; echo y > $n/f; done",
+      "f() { g; }; g() { cd /tmp; }; for n in a b; do f; echo y > $n/f; done",
+      "for n in a b; do $c /tmp; echo y > $n/f; done",
+      // A literal `$n` is no reference, and a quoted item keeps its spaces.
+      "for n in /tmp/x; do echo y > '$n'; done",
+      "for n in /tmp/x; do echo y > \\$n; done",
+      "for n in /tmp/x; do echo y > \"\\${n}\"; done",
+      "for n in /tmp/x; do tee '$n'; done",
+      "for n in \" /tmp/x\"; do echo y > \"$n\"; done",
+      "for n in '' /tmp/x; do echo y > $n; done",
+      "for n in '~/x'; do echo y > \"$n\"; done",
+      "select n in /tmp/a; do echo y > $n/etc/x; done",
+      // A change the per-command reading does not follow.
+      "a(){ :; }; f() { n=x; }; for n in /tmp/a; do f; echo y > $n; done",
+      "true; f() { cd /etc; }; for n in a; do f; echo y > $n/f; done",
+      "for n in /tmp/a; do ((n=7)); echo y > $n; done",
+      "for n in /tmp/a; do let n=7; echo y > $n; done",
+      "for n in /tmp/a; do : $((n=7)); echo y > $n; done",
+      "v=n; for n in /tmp/a; do printf -v \"$v\" x; echo y > $n; done",
+      "v=n; for n in /tmp/a; do read \"$v\"; echo y > $n; done",
+      "trap 'n=x' DEBUG; for n in /tmp/a; do echo y > $n; done",
+      "declare -u n; for n in /tmp/a; do echo y > $n; done",
+      "declare -n n; for n in a; do echo y > /tmp/$n; done",
+      "IFS=a; for n in /tmp/aetc; do tee $n; done",
+      "for n in /tmp/a; do wait -p n; echo y > $n; done",
+      "for _ in /tmp/a; do true x; echo y > $_; done",
+      "for RANDOM in /tmp/a; do echo y > r$RANDOM; done",
+      "for n in /tmp/a; do true {n}>/dev/null; echo y > $n; done",
+      "for n in /tmp/a; do coproc n { :; }; echo y > $n; done",
+      "f()\n{ n=x; }\nfor n in /tmp/a; do f; echo y > $n; done",
+      // A redirect of `done` expands before the loop sets the variable.
+      "n=../etc/x; for n in a; do :; done > /tmp/$n",
+      // A reserved word that bash runs as a command neither opens nor closes a loop.
+      "for n in a b; do echo y > /tmp/$n; 'done'; n=../x; done",
+      "for n in a b; do echo y > /tmp/$n; \\done; n=../x; done",
+      "for n in a b; do echo y > /tmp/$n; >/dev/null done; n=../x; done",
+      "n=/etc/x; 'for' n in /tmp/a; echo y > $n",
+      "n=/etc/x; x=1 for n in /tmp/a; echo y > $n",
+      "for n in a b; do echo y > /tmp/$n; bash <<'E'\ndone\nE\nn=../x; done",
+      // A subshell sets the variable for its own commands, or loops around a directory change.
+      "for n in /tmp/a; do ( n=/etc/x; echo y > $n ); done",
+      "for n in /tmp/a; do ( read n <<< /etc/x; echo y > $n ); done",
+      "for n in a; do ( for m in 1 2; do echo y > $n; cd /etc; done ); done",
+      // Assignments the shell reads beside each other.
+      "for n in a; do n+=/../../etc/x m=1; echo y > /tmp/$n; done",
+      "for n in /tmp/a; do n=/etc/x m+=1; echo y > $n; done",
+      // Builtins and computed words that set the variable.
+      "for n in /tmp/a; do mapfile -t n <<< /etc/x; echo y > $n; done",
+      "for n in /tmp/a; do readarray -t n <<< /etc/x; echo y > $n; done",
+      "c=read; for n in /tmp/a; do $c n <<< /etc/x; echo y > $n; done",
+      "v=n=/etc/x; for n in /tmp/a; do export $v; echo y > $n; done",
+      "o=-v; for n in /tmp/a; do printf $o n /etc/x; echo y > $n; done",
+      "for n in /tmp/a; do exec {n[0]}>/dev/null; echo y > $n; done",
+      "f(\\\n){ n=/etc/x; }; for n in /tmp/a; do f; echo y > $n; done",
+      "for n in /tmp/a; do while true; do echo y > $n; time for a in 1; do :; done; time for b in 1; do :; done; n=/etc/x; done; done",
+      "o=-vn; for n in /tmp/a; do printf $o /etc/x; echo y > $n; done",
+      // A changed `IFS` splits an item.
+      "IFS+=p; for n in /tmp/pfoo; do tee $n; done",
+      "read IFS <<< p; for n in /tmp/pfoo; do tee $n; done",
+      "printf -v IFS p; for n in /tmp/pfoo; do tee $n; done",
+      "for IFS in p; do for n in /tmp/pfoo; do tee $n; done; done",
+      // An item that a command reads as an option, or whose base name `cp` takes.
+      "for n in --target-directory=/etc; do cp /tmp/x $n /tmp/y; done",
+      "for n in ../tmp/z; do cp /tmp/x/$n /etc/; done",
+      // A quoted target with a space is one path.
+      "cd /tmp/d1/d2/d3; for n in a; do echo y > \"/tmp/z $n/../../etc/f\"; done",
+      // An option cluster that hides the name `read`, `mapfile` or `getopts` sets.
+      "for n in /tmp/a; do read -ran <<< /etc/x; echo y > $n; done",
+      "for n in /tmp/a; do mapfile -tu 0 n <<< /etc/x; echo y > $n; done",
+      "for n in /tmp/a; do getopts -- a n -a; echo y > $n; done",
+      // A `for` with a brace body ends at no `done`.
+      "n=/etc/x; false && for n in /tmp/a; { :; }; echo y > $n",
+      "n=/etc/x; ( for n in /tmp/a; { :; } ); echo y > $n",
+      // An arithmetic context that assigns.
+      "for n in /tmp/a; do [[ n=5 -eq 0 ]]; echo y > $n; done",
+      "for n in /tmp/a; do : $[n=5]; echo y > $n; done",
+      "for n in /tmp/a; do x[n=5]=1; echo y > $n; done",
+      "for n in /tmp/a; do : ${x:n=5}; echo y > $n; done",
+      "y=n=5; for n in /tmp/a; do a[y]=1; echo y > $n; done",
+      "for n in /tmp/a; do SECONDS=n=5; echo y > $n; done",
+      // A directory change in an outer loop, or by a brace-expanded `cd`.
+      "cd /tmp; while true; do for n in a; do echo y > $n/f; done; cd /etc; done",
+      "cd /tmp; for n in a; do {cd,/etc}; echo y > $n/f; done",
+      // A `while`/`read` loop binds no plain-word list, so its variable stays unread.
+      "while read n; do echo x > /tmp/$n; done",
+    ] {
+      fixture.refused(&Fixture::bash(command));
+    }
   }
 
   #[test]

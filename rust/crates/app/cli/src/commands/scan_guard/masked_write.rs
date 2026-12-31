@@ -63,7 +63,7 @@ pub(super) fn refusal(event: &Value) -> Result<Option<String>, String> {
       };
       metadata_write::refusal_with(
         event,
-        &WriteRule { judge: &judge, probe: None, unreadable: UNREADABLE },
+        &WriteRule { judge: &judge, probe: None, unreadable: UNREADABLE, for_loops: false },
       )
     }
     event_types::APPLY_PATCH_TOOL => {

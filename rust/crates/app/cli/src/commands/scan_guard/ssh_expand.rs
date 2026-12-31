@@ -366,6 +366,8 @@ impl Guard<'_> {
         expansions: command.expansions[index + 1..].to_vec(),
         expansion_sites: command.expansion_sites[index + 1..].to_vec(),
         substitutions: Vec::new(),
+        literal_dollars: Vec::new(),
+        disguised_keyword: false,
         redirects: Vec::new(),
         stdin: command.stdin.clone(),
         heredoc_expansions: command.heredoc_expansions,

@@ -28,7 +28,7 @@ const UNREADABLE_REGISTRY_REASON: &str = "scan-guard refuses writes under a sess
 
 /// The plan write rule: every embedded script is analysed, because the guard does not know which file a script names.
 fn plan_rule() -> WriteRule<'static> {
-  WriteRule { judge: &judge, probe: None, unreadable: UNREADABLE }
+  WriteRule { judge: &judge, probe: None, unreadable: UNREADABLE, for_loops: false }
 }
 
 /// The refusal for a hook event under the plan version rule, or `None` when the call writes no registered version.

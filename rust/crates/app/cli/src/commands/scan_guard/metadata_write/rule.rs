@@ -12,11 +12,13 @@ pub type WriteJudge<'a> = dyn Fn(&str, Option<&str>, &Roots) -> Option<String> +
 pub type CheckShell<'a> = dyn Fn(&str, Option<&str>, &Roots, usize) -> Option<String> + 'a;
 
 /// What one write guard applies to every write target the traversal finds. `probe` lists the substrings an embedded
-/// script must hold to be analysed (`None` analyses every script).
+/// script must hold to be analysed (`None` analyses every script). `for_loops` reads a `for`/`select` loop over
+/// plain words once per item and judges each resulting write-target path.
 pub struct WriteRule<'a> {
   pub judge: &'a WriteJudge<'a>,
   pub probe: Option<&'a [&'a str]>,
   pub unreadable: &'static str,
+  pub for_loops: bool,
 }
 
 impl WriteRule<'_> {

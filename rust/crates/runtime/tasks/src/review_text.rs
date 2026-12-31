@@ -64,7 +64,8 @@ Each commit moves the head, and each moved head costs another independent review
 /// Where a review run may write and in which form, as the scan guard holds it (`scan_guard/review_write.rs`).
 pub const REVIEW_WRITE_RULE: &str = "A review run with an assigned worktree may write only inside that worktree, its \
 own run directory, `/tmp`, `/dev/null` and the paths the task spec declares in `## Expected Outputs`. Each write names \
-its path literally, with no variable, loop value or `$(...)` in it.";
+its path literally, with no variable or `$(...)` in it. The variable of a `for` loop over literal words may appear in \
+the path: the guard judges the path of each word.";
 
 const SCOPE_CHECK: &str = "**Scope check**: Flag any changes NOT serving the task spec's `## Goal` or requested behavior — extra flags, altered defaults,\n   \
 new parameters, behavioral changes. Workers must only do what was asked. For charlie-bot changes, a diff that hardcodes \

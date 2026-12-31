@@ -10,6 +10,7 @@ use charliebot_core::event_types;
 use charliebot_core::home::charliebot_home_dir;
 use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_core::paths;
+use charliebot_core::ssh::SSH_PROGRAM;
 use charliebot_store::run_records::RUN_TASK_SPEC_NAME;
 use serde_json::Value;
 
@@ -17,6 +18,7 @@ use super::command::{self, SHELLS, base_name, nested_text};
 use crate::commands::hook_io;
 use crate::commands::shell_lexer::{self, Command};
 
+mod for_loops;
 mod location;
 mod rule;
 mod script;
@@ -34,7 +36,12 @@ const GUARDED_FILE_NAMES: &[&str] = &[METADATA_FILE_NAME, RUN_TASK_SPEC_NAME];
 
 /// The metadata write guard's rule.
 fn metadata_rule() -> WriteRule<'static> {
-  WriteRule { judge: &guarded, probe: Some(GUARDED_FILE_NAMES), unreadable: UNREADABLE }
+  WriteRule {
+    judge: &guarded,
+    probe: Some(GUARDED_FILE_NAMES),
+    unreadable: UNREADABLE,
+    for_loops: false,
+  }
 }
 
 /// The refusal for a hook event under the metadata write rule, or `None` when the call writes nothing guarded.
@@ -123,8 +130,45 @@ fn bash(
   let dir = cwd.map(str::to_string);
   match check_text(command, dir, roots, 0, rule) {
     Ok(reason) => Ok(reason),
-    Err(_) => Ok(Some(rule.unreadable.to_string())),
+    Err(error) => Ok(Some(unreadable_reason(rule.unreadable, command, &error))),
   }
+}
+
+/// The refusal for a command the guard cannot read: what stopped the read, and — when the text itself does not
+/// lex — that bash refuses the command as well. A script sent to another host also gets the form that needs no
+/// nested quotes.
+pub(super) fn unreadable_reason(unreadable: &str, command: &str, error: &str) -> String {
+  let mut reason = format!("{unreadable}. {error}");
+  if !reason.ends_with('.') {
+    reason.push('.');
+  }
+  if shell_lexer::commands(command).is_err() {
+    reason.push_str(" Bash would refuse the command as well.");
+  }
+  if sends_script(command) {
+    reason.push_str(
+      " For a script sent to another host, `ssh <host> bash -s < <file>` or `scp` of the file needs no nested \
+       quotes.",
+    );
+  }
+  reason
+}
+
+/// Whether `command` runs a script on another host: an `ssh` call, found in the lexed commands when the text reads,
+/// else in a word scan that still finds `ssh` inside the unclosed quotes that made the text unreadable.
+fn sends_script(command: &str) -> bool {
+  if let Ok(commands) = shell_lexer::commands(command) {
+    return commands.iter().any(|command| {
+      command::unwrap(&command.words).is_ok_and(|invocation| {
+        invocation.argv.first().is_some_and(|word| base_name(word) == SSH_PROGRAM)
+      })
+    });
+  }
+  command
+    .split(|character: char| {
+      !(character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.' | '/' | ':'))
+    })
+    .any(|word| !word.is_empty() && base_name(word) == SSH_PROGRAM)
 }
 
 /// Every simple command of `text`, with `cd` tracked per scope. `Err` when the text does not lex.
@@ -137,7 +181,8 @@ fn check_text(
 ) -> Result<Option<String>, String> {
   let commands = shell_lexer::commands(text)?;
   let mut directories: HashMap<Vec<usize>, Dir> = HashMap::from([(Vec::new(), dir)]);
-  for command in &commands {
+  let loops = for_loops::Loops::new(text, &commands, rule.for_loops);
+  for (index, command) in commands.iter().enumerate() {
     for depth_index in 1..=command.scope.len() {
       let prefix = command.scope[..depth_index].to_vec();
       if !directories.contains_key(&prefix) {
@@ -146,7 +191,7 @@ fn check_text(
       }
     }
     let dir = directories.get_mut(&command.scope).expect("the scope directory exists");
-    if let Some(reason) = check_command(command, dir, roots, depth, rule)? {
+    if let Some(reason) = check_command(command, dir, roots, depth, rule, loops.at(index))? {
       return Ok(Some(reason));
     }
   }
@@ -161,16 +206,35 @@ fn check_command(
   roots: &Roots,
   depth: usize,
   rule: &WriteRule<'_>,
+  bindings: Option<&for_loops::Bindings>,
 ) -> Result<Option<String>, String> {
   let invocation = command::unwrap(&command.words)?;
   let mut command_dir = dir.clone();
   for target in &invocation.chdir {
     command_dir = cd_target(Some(target), command_dir.as_deref(), roots);
   }
+  // A rule that reads loop variables judges each write target once per item combination; nested texts and
+  // embedded scripts keep `rule`, since their own loops are read in their own texts.
+  let expanded_judge;
+  let expanded_rule;
+  let direct = match (rule.for_loops, bindings) {
+    (true, Some(bindings)) => {
+      expanded_judge =
+        for_loops::expanded_judge(rule.judge, bindings, paths::display(&roots.store));
+      expanded_rule = WriteRule {
+        judge: &*expanded_judge,
+        probe: rule.probe,
+        unreadable: rule.unreadable,
+        for_loops: rule.for_loops,
+      };
+      &expanded_rule
+    }
+    _ => rule,
+  };
   for redirect in &command.redirects {
     if redirect.operator.contains('>')
       && !fd_duplicate(&redirect.operator, &redirect.target)
-      && let Some(reason) = rule.judge(&redirect.target, command_dir.as_deref(), roots)
+      && let Some(reason) = direct.judge(&redirect.target, command_dir.as_deref(), roots)
     {
       return Ok(Some(reason));
     }
@@ -183,7 +247,13 @@ fn check_command(
     *dir = cd_target(invocation.argv.get(1).map(String::as_str), dir.as_deref(), roots);
     return Ok(None);
   }
-  if let Some(reason) = file_command(&invocation.argv, command_dir.as_deref(), roots, rule) {
+  // `cp`, `mv`, `install` and `ln` take a source's base name before the judge expands it, so an item that holds `/`
+  // stays unread for them.
+  let slashed =
+    bindings.is_some_and(|names| names.values().flatten().any(|item| item.contains('/')));
+  let file_rule =
+    if slashed && matches!(name, "cp" | "mv" | "install" | "ln") { rule } else { direct };
+  if let Some(reason) = file_command(&invocation.argv, command_dir.as_deref(), roots, file_rule) {
     return Ok(Some(reason));
   }
   if let Some(script_text) = script::script_text(&invocation.argv, command.stdin.as_deref()) {
@@ -681,5 +751,23 @@ pub(super) mod tests {
   #[test]
   fn unreadable_commands_are_refused() {
     assert!(bash("echo 'unclosed").is_some());
+  }
+
+  #[test]
+  fn an_unreadable_refusal_names_what_the_lexer_could_not_read() {
+    let reason = bash("echo 'unclosed").unwrap();
+    assert!(reason.starts_with(UNREADABLE), "{reason}");
+    assert!(reason.contains("single quote"), "{reason}");
+    assert!(reason.contains("Bash would refuse the command as well"), "{reason}");
+    // A text that lexes but fails a wrapper check names that error, without the bash note.
+    let reason = bash("env -u").unwrap();
+    assert!(reason.contains("env -u takes a name"), "{reason}");
+    assert!(!reason.contains("Bash would refuse"), "{reason}");
+    // An ssh script that does not lex gets the quote-free form.
+    let reason = bash("ssh host 'echo x").unwrap();
+    assert!(reason.contains("ssh <host> bash -s < <file>"), "{reason}");
+    assert!(reason.contains("scp"), "{reason}");
+    // A command with no ssh call earns no such hint.
+    assert!(!bash("env -u").unwrap().contains("bash -s < <file>"));
   }
 }

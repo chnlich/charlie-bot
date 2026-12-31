@@ -15,7 +15,6 @@ charliebot-core.workspace = true
 charliebot-services.workspace = true
 charliebot-store.workspace = true
 http.workspace = true
-nix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

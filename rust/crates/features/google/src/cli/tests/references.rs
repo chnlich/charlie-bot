@@ -11,7 +11,7 @@ fn a_referenced_token_is_never_sent_or_written_over() {
   let reference = "credentials.google.refresh_token";
 
   let minted = execute_request(
-    &table,
+    &credentials_path(&home),
     None,
     &request_args(&format!("{}/api", stub.base())),
     &stub.endpoints(),

@@ -63,6 +63,12 @@ pub const USER_READ_METHODS: [&str; 6] = [
   SEARCH_MESSAGES,
 ];
 
+/// The host of [`MCP_URL`].
+pub const MCP_HOST: &str = "mcp.slack.com";
+
+/// The hosts `slack request` sends a token to: the Web API and the MCP server.
+pub const HOSTS: [&str; 2] = ["slack.com", MCP_HOST];
+
 /// Slack's MCP server, which the draft sender posts through.
 pub const MCP_URL: &str = "https://mcp.slack.com/mcp";
 

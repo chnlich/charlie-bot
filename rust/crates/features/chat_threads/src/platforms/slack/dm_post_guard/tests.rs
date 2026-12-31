@@ -3,7 +3,7 @@ use std::net::TcpListener;
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 
-use charliebot_cli_common::request::RequestArgs;
+use charliebot_cli_common::request::{Hosts, RequestArgs};
 use charliebot_core::config::{CONFIG_FILENAME, CREDENTIALS_FILENAME};
 
 use crate::platforms::slack::cli::{RequestCommand, run_request_at};
@@ -81,7 +81,7 @@ fn post(
     },
     token: "bot".to_string(),
   };
-  let result = run_request_at(home.path(), &command, from_session)
+  let result = run_request_at(home.path(), &command, from_session, Hosts::loopback())
     .map_err(|error| serde_json::to_string(&error.body).unwrap());
   (result, received.try_iter().collect())
 }

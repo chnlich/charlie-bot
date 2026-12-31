@@ -32,7 +32,7 @@ use charliebot_cli_common::fields::SESSION_ID;
 use charliebot_cli_common::files;
 use charliebot_cli_common::json_out;
 use charliebot_cli_common::listen::{self, ListenArgs};
-use charliebot_cli_common::request::{self, RequestArgs};
+use charliebot_cli_common::request::{self, Hosts, Request, RequestArgs};
 use charliebot_cli_common::{headers, resolve};
 use charliebot_core::{config, credentials, home, paths};
 use charliebot_tasks::cold_read_draft_card::{self, DraftRefs};
@@ -71,6 +71,8 @@ enum SlackCommand {
   /// Add a Slack channel or thread link to the places this session listens to; `--move` takes it from the session that holds it
   Listen(ListenArgs),
   /// Send one authenticated Slack Web API request
+  ///
+  /// The command calls only the hosts of its service, over https with no port: slack.com and mcp.slack.com.
   ///
   /// With `--token bot`, a `chat.postMessage` that starts a conversation other people read must mention the operator.
   Request(RequestCommand),
@@ -238,7 +240,8 @@ fn run_request(args: &RequestCommand) -> Result<(), CliExit> {
   let kind = token_kind(&args.token);
   let home_dir =
     home::charliebot_home_dir().map_err(|_| unavailable(slack_config::NAME, kind.key(), None))?;
-  run_request_at(&home_dir, args, headers::caller_session().is_some())
+  let hosts = Hosts::https(&token::HOSTS);
+  run_request_at(&home_dir, args, headers::caller_session().is_some(), hosts)
 }
 
 /// `from_session` says that a CharlieBot session runs the command, whose post to the operator needs a listener.
@@ -246,10 +249,13 @@ pub(super) fn run_request_at(
   home_dir: &Path,
   args: &RequestCommand,
   from_session: bool,
+  hosts: Hosts,
 ) -> Result<(), CliExit> {
   let kind = token_kind(&args.token);
+  // Before the token read: a URL outside `hosts` stops here.
+  let request = args.request.prepare(hosts)?;
   let token = cli_token(home_dir, kind)?;
-  let body = execute_request(home_dir, &args.request, kind, &token, from_session)?;
+  let body = execute_request(home_dir, &args.request, request, kind, &token, from_session)?;
   request::write_stdout(&label_thread_replies(home_dir, &args.request.url, body)?)
 }
 
@@ -284,11 +290,11 @@ fn label_thread_replies(home_dir: &Path, url: &str, body: Vec<u8>) -> Result<Vec
 fn execute_request(
   home_dir: &Path,
   args: &RequestArgs,
+  mut request: Request,
   kind: TokenKind,
   token: &str,
   from_session: bool,
 ) -> Result<Vec<u8>, CliExit> {
-  let mut request = args.prepare()?;
   if kind == TokenKind::User && args.url == token::MCP_URL {
     request = token::admit_mcp(&args.method, request)?;
   } else {
@@ -316,8 +322,8 @@ fn run_download(args: &DownloadCommand) -> Result<(), CliExit> {
 
 fn run_download_at(home_dir: &Path, args: &DownloadCommand) -> Result<(), CliExit> {
   let kind = token_kind(&args.token);
-  let token = cli_token(home_dir, kind)?;
   token::admit_download(kind, &args.url)?;
+  let token = cli_token(home_dir, kind)?;
   let bytes = download::download(&args.url, &args.output, kind, &token)?;
   print!(
     "{}",
@@ -399,7 +405,11 @@ mod tests {
 
   use super::*;
 
+  mod hosts;
   mod mcp;
+  mod send;
+
+  use send::send_request;
 
   const USER_TOKEN: &str = "synthetic-user-token";
   const BOT_TOKEN: &str = "synthetic-bot-token";
@@ -536,7 +546,7 @@ mod tests {
     let (url, receiver) = stub(200, br#"{"ok":true,"user_id":"U1"}"#);
 
     let token = token::token(home.path(), token_kind("user")).unwrap();
-    let body = execute_request(
+    let body = send_request(
       home.path(),
       &arguments(&format!("{url}/auth.test"), "user").request,
       TokenKind::User,
@@ -588,7 +598,7 @@ mod tests {
     let (url, receiver) = stub(200, br#"{"ok":true}"#);
     let command = arguments(&format!("{url}/{method}"), "user");
 
-    run_request_at(home.path(), &command, false).unwrap();
+    run_request_at(home.path(), &command, false, Hosts::loopback()).unwrap();
     let request = String::from_utf8(receiver.recv_timeout(TIMEOUT).unwrap()).unwrap();
 
     assert!(request.starts_with(&format!("GET /api/{method} HTTP/1.1")), "{request}");
@@ -602,7 +612,7 @@ mod tests {
       let (url, address, receiver, server) = no_call_stub();
       let command = arguments(&format!("{url}/{method}"), "user");
 
-      let error = run_request_at(home.path(), &command, false).unwrap_err();
+      let error = run_request_at(home.path(), &command, false, Hosts::loopback()).unwrap_err();
       let text = error_text(&error);
 
       assert_eq!(error.code, 1);
@@ -631,7 +641,7 @@ mod tests {
     let (url, address, receiver, server) = no_call_stub();
     let command = arguments(&url, "user");
 
-    let error = run_request_at(home.path(), &command, false).unwrap_err();
+    let error = run_request_at(home.path(), &command, false, Hosts::loopback()).unwrap_err();
 
     assert_eq!(error.code, 1);
     assert!(error_text(&error).contains("not a Slack Web API method URL"));
@@ -645,7 +655,7 @@ mod tests {
     let (url, receiver) = stub(200, br#"{"ok":true}"#);
     let command = arguments(&format!("{url}/chat.postMessage"), "bot");
 
-    run_request_at(home.path(), &command, false).unwrap();
+    run_request_at(home.path(), &command, false, Hosts::loopback()).unwrap();
     let request = String::from_utf8(receiver.recv_timeout(TIMEOUT).unwrap()).unwrap();
 
     assert!(request.starts_with("GET /api/chat.postMessage HTTP/1.1"));
@@ -658,7 +668,7 @@ mod tests {
     let (url, receiver) = stub(200, br#"{"ok":true}"#);
 
     let token = token::token(home.path(), token_kind("bot")).unwrap();
-    execute_request(home.path(), &arguments(&url, "bot").request, TokenKind::Bot, &token, false)
+    send_request(home.path(), &arguments(&url, "bot").request, TokenKind::Bot, &token, false)
       .unwrap();
     let request = String::from_utf8(receiver.recv_timeout(TIMEOUT).unwrap()).unwrap();
 
@@ -672,7 +682,7 @@ mod tests {
     let (url, receiver) =
       stub(200, format!(r#"{{"ok":false,"error":"invalid_auth {USER_TOKEN}"}}"#).as_bytes());
 
-    let error = execute_request(
+    let error = send_request(
       home.path(),
       &arguments(&format!("{url}/search.messages"), "user").request,
       TokenKind::User,
@@ -694,7 +704,7 @@ mod tests {
     let home = credentials_home(TABLE);
     let (url, receiver) = stub(429, br#"{"error":"rate_limited"}"#);
 
-    let error = execute_request(
+    let error = send_request(
       home.path(),
       &arguments(&format!("{url}/conversations.history"), "user").request,
       TokenKind::User,
@@ -713,8 +723,13 @@ mod tests {
   fn a_missing_token_is_a_credential_failure() {
     let home = credentials_home("slack:\n  bot_token: synthetic-bot-token\n");
 
-    let error =
-      run_request_at(home.path(), &arguments("http://127.0.0.1:1/api", "user"), false).unwrap_err();
+    let error = run_request_at(
+      home.path(),
+      &arguments("http://127.0.0.1:1/api", "user"),
+      false,
+      Hosts::loopback(),
+    )
+    .unwrap_err();
 
     assert_eq!(error.code, 3);
     assert!(error_text(&error).contains("credentials.slack.user_token"));
@@ -726,7 +741,7 @@ mod tests {
     let home = credentials_home(TABLE);
     let (url, receiver) = stub(200, format!(r#"{{"ok":true,"echo":"{USER_TOKEN}"}}"#).as_bytes());
 
-    let body = execute_request(
+    let body = send_request(
       home.path(),
       &arguments(&format!("{url}/users.list"), "user").request,
       TokenKind::User,
@@ -743,7 +758,7 @@ mod tests {
   #[test]
   fn usage_errors_exit_two_without_a_token() {
     let home = credentials_home(TABLE);
-    let error = execute_request(
+    let error = send_request(
       home.path(),
       &arguments("relative/path", "user").request,
       TokenKind::User,
@@ -896,7 +911,7 @@ mod tests {
     let (url, address, receiver, server) = no_call_stub();
     let command = arguments(&format!("{url}/files-pri/T-F/image.png"), "user");
 
-    let error = run_request_at(home.path(), &command, false).unwrap_err();
+    let error = run_request_at(home.path(), &command, false, Hosts::loopback()).unwrap_err();
 
     assert_eq!(error.code, 1);
     assert!(

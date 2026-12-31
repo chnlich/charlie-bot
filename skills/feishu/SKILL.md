@@ -21,8 +21,9 @@ below.
 
 ## API Reference
 
-Send every request through `charliebot feishu request <METHOD> <URL>`; its `--help` carries the body, header and
-response flags. It adds the bearer header and prints the 2xx response body.
+Send every request through `charliebot feishu request <METHOD> <URL>`, which calls only the hosts of its service
+(open.feishu.cn, open.larksuite.com); its `--help` carries the body, header and response flags. It adds the bearer
+header and prints the 2xx response body.
 
 | Exit code | Meaning |
 |---|---|

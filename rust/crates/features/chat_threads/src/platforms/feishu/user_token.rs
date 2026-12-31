@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use charliebot_cli_common::credentials::{unavailable, unreadable};
 use charliebot_cli_common::exit::CliExit;
-use charliebot_cli_common::request::{self, HttpClient, Request, RequestArgs, Response};
+use charliebot_cli_common::request::{self, Hosts, HttpClient, Request, RequestArgs, Response};
 use charliebot_cli_common::urlencode::urlencode;
 use charliebot_compat::mimetypes_table::APPLICATION_JSON;
 use charliebot_core::config;
@@ -38,13 +38,17 @@ const TOKEN_EXPIRED_CODE: i64 = 99991663;
 /// The user-info endpoint reports the same expired token as an invalid access token.
 const INVALID_ACCESS_TOKEN_CODE: i64 = 20005;
 
-/// The endpoints the command calls. Tests point them at local stubs.
+/// The hosts `request` sends the user token to.
+pub const HOSTS: [&str; 2] = ["open.feishu.cn", "open.larksuite.com"];
+
+/// The endpoints the command calls, and the hosts `request` may call. Tests point them at local stubs.
 #[derive(Debug, Clone)]
 pub(crate) struct Endpoints {
   authorize_url: String,
   app_token_url: String,
   refresh_url: String,
   exchange_url: String,
+  hosts: Hosts,
 }
 
 impl Endpoints {
@@ -54,6 +58,7 @@ impl Endpoints {
       app_token_url: format!("{BASE_URL}{APP_TOKEN_PATH}"),
       refresh_url: format!("{BASE_URL}{REFRESH_PATH}"),
       exchange_url: format!("{BASE_URL}{EXCHANGE_PATH}"),
+      hosts: Hosts::https(&HOSTS),
     }
   }
 }
@@ -87,7 +92,7 @@ pub(crate) fn execute_request(
   args: &RequestArgs,
   endpoints: &Endpoints,
 ) -> Result<Vec<u8>, CliExit> {
-  let request = args.prepare()?;
+  let request = args.prepare(endpoints.hosts)?;
   let credentials = load(home)?;
   let access = required(&credentials, "user_access_token", home)?;
   let client = HttpClient::new()?;
@@ -310,6 +315,11 @@ mod tests {
     }
   }
 
+  /// The production endpoints with the request hosts of a test.
+  fn loopback_hosts() -> Endpoints {
+    Endpoints { hosts: Hosts::loopback(), ..Endpoints::production() }
+  }
+
   fn error_text(error: &CliExit) -> String {
     serde_json::to_string(&error.body).unwrap()
   }
@@ -338,6 +348,7 @@ mod tests {
         app_token_url: format!("{}/app-token", self.base()),
         refresh_url: format!("{}/refresh", self.base()),
         exchange_url: format!("{}/exchange", self.base()),
+        hosts: Hosts::loopback(),
       }
     }
 
@@ -413,12 +424,9 @@ mod tests {
   fn a_missing_token_is_a_credential_failure() {
     let home = credentials_home("feishu:\n  app_id: a\n  app_secret: synthetic-app-secret\n");
 
-    let error = execute_request(
-      home.path(),
-      &request_args("http://127.0.0.1:1/api"),
-      &Endpoints::production(),
-    )
-    .unwrap_err();
+    let error =
+      execute_request(home.path(), &request_args("http://127.0.0.1:1/api"), &loopback_hosts())
+        .unwrap_err();
 
     assert_eq!(error.code, 3);
     assert_no_token(&error_text(&error));
@@ -619,5 +627,33 @@ mod tests {
         .unwrap_err();
     assert_eq!(error.code, 2);
     assert_no_token(&error_text(&error));
+  }
+
+  #[test]
+  fn a_url_outside_the_hosts_is_refused_before_the_credentials_file_is_read() {
+    let home = tempfile::tempdir().unwrap();
+    for url in [
+      "https://evil.example/x",
+      "http://open.feishu.cn/x",
+      "https://open.feishu.cn:443/x",
+      "https://open.feishu.cn.evil.example/x",
+      "https://evilopen.feishu.cn/x",
+      "https://open.feishu.cn@evil.example/",
+    ] {
+      let error =
+        execute_request(home.path(), &request_args(url), &Endpoints::production()).unwrap_err();
+      assert_eq!(error.code, 2, "{url}");
+      assert!(error_text(&error).contains("only to an https URL"), "{url}");
+    }
+  }
+
+  #[test]
+  fn the_open_api_urls_are_admitted() {
+    for url in [
+      "https://open.feishu.cn/open-apis/authen/v1/user_info",
+      "https://open.larksuite.com/open-apis/authen/v1/user_info",
+    ] {
+      assert!(request_args(url).prepare(Endpoints::production().hosts).is_ok(), "{url}");
+    }
   }
 }

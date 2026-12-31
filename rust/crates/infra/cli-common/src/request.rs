@@ -5,6 +5,9 @@
 //! response printing, the exit codes and the redaction. A 2xx response prints its body on stdout and exits 0.
 //! Another status or a transport failure exits 1 with a JSON object on stderr. A usage error exits 2.
 //! The service's credential failure keeps its own code (the Linear table's 3).
+//!
+//! [`RequestArgs::prepare`] is the one way from a caller's URL to a [`Request`], and it takes the service's [`Hosts`], so
+//! a command cannot send its credential to a host it did not name.
 
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -25,6 +28,63 @@ use crate::exit::{self, CliExit};
 /// The request timeout: 30 seconds.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Where one service's `request` command may send its credential.
+#[derive(Debug, Clone, Copy)]
+pub struct Hosts(Allowed);
+
+#[derive(Debug, Clone, Copy)]
+enum Allowed {
+  Https(&'static [&'static str]),
+  #[cfg(any(test, feature = "test-support"))]
+  Loopback,
+}
+
+impl Hosts {
+  /// An https URL that names no port, on exactly one of `names`.
+  pub const fn https(names: &'static [&'static str]) -> Hosts {
+    Hosts(Allowed::Https(names))
+  }
+
+  /// The listeners of a test, `http://127.0.0.1:<port>`. Only test code builds it.
+  #[cfg(any(test, feature = "test-support"))]
+  pub const fn loopback() -> Hosts {
+    Hosts(Allowed::Loopback)
+  }
+
+  /// Refuse `parsed`, the parse of `url`, unless it is inside these hosts.
+  fn admit(self, url: &str, parsed: &Url) -> Result<(), CliExit> {
+    match self.0 {
+      Allowed::Https(names) => {
+        if parsed.scheme() == "https"
+          && !names_a_port(url, parsed)
+          && parsed.host_str().is_some_and(|host| names.contains(&host))
+        {
+          return Ok(());
+        }
+        // The URL stays out of the text: its query can carry a secret.
+        Err(CliExit::usage(format!(
+          "refused: this command sends its credential only to an https URL without a port, on one of these hosts: {}",
+          names.join(", ")
+        )))
+      }
+      #[cfg(any(test, feature = "test-support"))]
+      Allowed::Loopback => {
+        if parsed.scheme() == "http" && parsed.host_str() == Some("127.0.0.1") {
+          return Ok(());
+        }
+        Err(CliExit::usage("refused: not a loopback URL"))
+      }
+    }
+  }
+}
+
+/// Whether `url` writes a port. The parser drops a scheme's default port, so the same text is also parsed as http, which
+/// keeps `:443`.
+fn names_a_port(url: &str, parsed: &Url) -> bool {
+  let as_http = url.split_once(':').and_then(|(_, rest)| Url::parse(&format!("http:{rest}")).ok());
+  parsed.port().is_some() || as_http.is_none_or(|url| url.port().is_some())
+}
+
 /// The arguments every `<service> request` verb shares.
 #[derive(Args, Debug, Clone)]
 pub struct RequestArgs {
@@ -44,13 +104,14 @@ pub struct RequestArgs {
 }
 
 impl RequestArgs {
-  /// The request these arguments describe, with a body from `--data-file` or `--json` when either is given.
+  /// The request these arguments describe, with a body from `--data-file` or `--json` when either is given. A URL
+  /// outside `hosts` is refused.
   ///
-  /// The arguments are validated here, and the credential's bearer header is added later, so a
-  /// usage error costs no token minting.
-  pub fn prepare(&self) -> Result<Request, CliExit> {
+  /// The arguments are validated here, and the credential's bearer header is added later, so a command calls this
+  /// before it reads a credential.
+  pub fn prepare(&self, hosts: Hosts) -> Result<Request, CliExit> {
     let method = parse_method(&self.method)?;
-    let url = parse_url(&self.url)?;
+    let url = parse_url(&self.url, hosts)?;
     let headers = self.headers()?;
     let body = match (&self.data_file, &self.json) {
       (Some(path), _) => {
@@ -220,12 +281,6 @@ pub fn fetch(request: &Request, redactions: &[&str]) -> Result<Vec<u8>, CliExit>
   HttpClient::new()?.fetch(request, redactions)
 }
 
-/// The whole verb for a service whose credential is one bearer token: prepare, send, print.
-pub fn run(args: &RequestArgs, token: &str) -> Result<(), CliExit> {
-  let body = fetch(&args.prepare()?.bearer(token), &[token])?;
-  write_stdout(&body)
-}
-
 /// The successful answer written to stdout.
 pub fn write_stdout(body: &[u8]) -> Result<(), CliExit> {
   io::stdout().write_all(body).map_err(|_| CliExit::error("could not write the response"))
@@ -283,12 +338,13 @@ fn parse_method(method: &str) -> Result<Method, CliExit> {
     .map_err(|_| CliExit::usage("METHOD must be an HTTP method name"))
 }
 
-fn parse_url(url: &str) -> Result<String, CliExit> {
+fn parse_url(url: &str, hosts: Hosts) -> Result<String, CliExit> {
   let invalid = || CliExit::usage("URL must be an absolute http or https URL");
   let parsed = Url::parse(url).map_err(|_| invalid())?;
   if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
     return Err(invalid());
   }
+  hosts.admit(url, &parsed)?;
   Ok(parsed.into())
 }
 
@@ -358,7 +414,8 @@ mod tests {
     arguments.json = Some(r#"{"title":"x"}"#.to_string());
     arguments.header = vec!["Accept: application/json".to_string()];
 
-    let body = fetch(&arguments.prepare().unwrap().bearer(TOKEN), &[TOKEN]).unwrap();
+    let body =
+      fetch(&arguments.prepare(Hosts::loopback()).unwrap().bearer(TOKEN), &[TOKEN]).unwrap();
     let request =
       String::from_utf8(receiver.recv_timeout(Duration::from_secs(2)).unwrap()).unwrap();
     let lowered = request.to_ascii_lowercase();
@@ -375,7 +432,7 @@ mod tests {
   fn a_user_authorization_header_is_a_usage_error() {
     let mut arguments = args("GET", "http://127.0.0.1:1/api");
     arguments.header = vec![format!("Authorization: Bearer {TOKEN}")];
-    let error = arguments.prepare().unwrap_err();
+    let error = arguments.prepare(Hosts::loopback()).unwrap_err();
     assert_eq!(error.code, 2);
     assert!(!text(&error).contains(TOKEN));
   }
@@ -393,7 +450,7 @@ mod tests {
         header: Vec::new(),
       },
     ] {
-      let error = arguments.prepare().unwrap_err();
+      let error = arguments.prepare(Hosts::loopback()).unwrap_err();
       assert_eq!(error.code, 2);
       assert!(!text(&error).contains(TOKEN));
     }
@@ -402,7 +459,9 @@ mod tests {
   #[test]
   fn a_non_2xx_status_reports_the_redacted_body_and_exits_one() {
     let (url, receiver) = stub(401, format!("denied {TOKEN}").as_bytes());
-    let error = fetch(&args("GET", &url).prepare().unwrap().bearer(TOKEN), &[TOKEN]).unwrap_err();
+    let error =
+      fetch(&args("GET", &url).prepare(Hosts::loopback()).unwrap().bearer(TOKEN), &[TOKEN])
+        .unwrap_err();
     let _ = receiver.recv_timeout(Duration::from_secs(2));
 
     assert_eq!(error.code, 1);
@@ -415,10 +474,61 @@ mod tests {
   fn a_success_body_redacts_the_bearer_token_and_preserves_binary_bytes() {
     let response = [b"echo ".as_slice(), TOKEN.as_bytes(), b"\xff".as_slice()].concat();
     let (url, receiver) = stub(200, &response);
-    let body = fetch(&args("GET", &url).prepare().unwrap().bearer(TOKEN), &[TOKEN]).unwrap();
+    let body =
+      fetch(&args("GET", &url).prepare(Hosts::loopback()).unwrap().bearer(TOKEN), &[TOKEN])
+        .unwrap();
     let _ = receiver.recv_timeout(Duration::from_secs(2));
 
     assert_eq!(body, [b"echo [redacted]".as_slice(), b"\xff".as_slice()].concat());
     assert!(!body.windows(TOKEN.len()).any(|window| window == TOKEN.as_bytes()));
+  }
+
+  #[test]
+  fn only_an_https_url_without_a_port_on_a_named_host_is_admitted() {
+    let hosts = Hosts::https(&["slack.com"]);
+    for url in ["https://slack.com/api/auth.test", "HTTPS://SLACK.COM/x?at=a:443"] {
+      assert!(args("GET", url).prepare(hosts).is_ok(), "{url}");
+    }
+    for url in [
+      "https://evil.example/x",
+      "http://slack.com/x",
+      "https://slack.com:8443/x",
+      "https://slack.com:443/x",
+      "https://slack.com:80/x",
+      "https://slack.com.evil.example/x",
+      "https://evilslack.com/x",
+      "https://slack.com@evil.example/x",
+      "https://evil.example\\@slack.com/x",
+      "https://files.slack.com/x",
+      "https://slack.com./x",
+      "http://127.0.0.1:1/x",
+    ] {
+      let error = args("GET", url).prepare(hosts).unwrap_err();
+      assert_eq!(error.code, 2, "{url}");
+      assert!(text(&error).contains("only to an https URL"), "{url}");
+    }
+  }
+
+  #[test]
+  fn a_redirect_is_not_followed() {
+    let second = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    second.set_nonblocking(true).unwrap();
+    let location = format!("http://{}/next", second.local_addr().unwrap());
+    let first = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let url = format!("http://{}/api", first.local_addr().unwrap());
+    thread::spawn(move || {
+      let (mut stream, _) = first.accept().unwrap();
+      read_request(&mut stream);
+      let response = format!(
+        "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+      );
+      let _ = stream.write_all(response.as_bytes());
+    });
+
+    let request = args("GET", &url).prepare(Hosts::loopback()).unwrap().bearer(TOKEN);
+    let response = send(&request, &[TOKEN]).unwrap();
+
+    assert_eq!(response.status, 302);
+    assert_eq!(second.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
   }
 }

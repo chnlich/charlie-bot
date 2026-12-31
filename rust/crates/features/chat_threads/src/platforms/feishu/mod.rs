@@ -38,3 +38,4 @@ pub mod thread_contract;
 mod user_token;
 
 pub use entry::register;
+pub use user_token::HOSTS;

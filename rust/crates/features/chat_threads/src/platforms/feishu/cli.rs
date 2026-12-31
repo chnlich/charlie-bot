@@ -53,6 +53,8 @@ enum FeishuCommand {
   /// The Feishu app setup check. Exits 1 when ok is false
   Check,
   /// One authenticated Feishu Open API request, sent as the user
+  ///
+  /// The command calls only the hosts of its service, over https with no port: open.feishu.cn and open.larksuite.com.
   Request(RequestCommand),
   /// The browser URL that starts a re-authorization
   ConsentUrl(ConsentUrlArgs),

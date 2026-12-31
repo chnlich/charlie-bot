@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::CliExit;
-use charliebot_cli_common::request::{self, HttpClient, Request, RequestArgs};
+use charliebot_cli_common::request::{self, Hosts, HttpClient, Request, RequestArgs};
 use charliebot_cli_common::urlencode::urlencode;
 use charliebot_compat::urlquote::query_pairs;
 use charliebot_core::config;
@@ -30,7 +30,10 @@ use reqwest::Method;
 use serde_json::{Map, Value, json};
 use serde_yaml::{Mapping, Value as Yaml};
 
+mod hosts;
 mod references;
+
+pub use hosts::HOSTS;
 
 use references::{Unreadables, referenced_values, refuse_written_references, resolve_section};
 
@@ -44,16 +47,21 @@ const SCOPES: &str = "https://www.googleapis.com/auth/spreadsheets https://www.g
   https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/gmail.readonly \
   https://www.googleapis.com/auth/calendar";
 
-/// The two endpoints this command calls. Tests point them at local stubs.
+/// The endpoints this command calls, and the hosts `request` may call. Tests point them at local stubs.
 #[derive(Debug, Clone)]
 struct Endpoints {
   token_url: String,
   profile_url: String,
+  hosts: Hosts,
 }
 
 impl Endpoints {
   fn production() -> Endpoints {
-    Endpoints { token_url: TOKEN_URL.to_string(), profile_url: PROFILE_URL.to_string() }
+    Endpoints {
+      token_url: TOKEN_URL.to_string(),
+      profile_url: PROFILE_URL.to_string(),
+      hosts: Hosts::https(&HOSTS),
+    }
   }
 }
 
@@ -66,6 +74,10 @@ struct GoogleCli {
 
 #[derive(Subcommand)]
 enum GoogleCommand {
+  /// Send one authenticated Google API request
+  ///
+  /// The command calls only the hosts of its service, over https with no port: www, gmail, docs, sheets, slides,
+  /// drive, calendar, people and tasks under googleapis.com.
   Request(RequestCommand),
   List(ListArgs),
   ConsentUrl(ConsentUrlArgs),
@@ -124,21 +136,24 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let cli =
     GoogleCli::from_arg_matches(&matches).expect("try_get_matches_from validated the arguments");
   let endpoints = Endpoints::production();
-  let table = load_table()?;
   match cli.command {
     GoogleCommand::Request(args) => {
-      let body = execute_request(&table, args.account.as_deref(), &args.request, &endpoints)?;
+      let body =
+        execute_request(&credentials_file()?, args.account.as_deref(), &args.request, &endpoints)?;
       request::write_stdout(&body)
     }
     GoogleCommand::List(args) => {
+      let table = load_table()?;
       let output = list_output(&table, args.check, &endpoints)?;
       request::write_stdout(output.as_bytes())
     }
     GoogleCommand::ConsentUrl(args) => {
+      let table = load_table()?;
       let url = consent_url(&table, &args.name, args.email.as_deref())?;
       request::write_stdout(format!("{url}\n").as_bytes())
     }
     GoogleCommand::ExchangeCode(args) => {
+      let table = load_table()?;
       let email = add_account(
         &table,
         &args.name,
@@ -162,17 +177,19 @@ fn exchange_code_output(name: &str, email: &str) -> String {
 // The request and list verbs
 // ---------------------------------------------------------------------------
 
-/// Mint the selected account's token and send one request. The body is the 2xx response.
+/// Mint the selected account's token and send one request. The body is the 2xx response. A URL outside the hosts is
+/// refused before `credentials` is read.
 fn execute_request(
-  table: &AccountTable,
+  credentials: &Path,
   account_name: Option<&str>,
   args: &RequestArgs,
   endpoints: &Endpoints,
 ) -> Result<Vec<u8>, CliExit> {
-  let request = args.prepare()?;
-  let account = account_for(table, account_name)?;
+  let request = args.prepare(endpoints.hosts)?;
+  let table = load_table_at(credentials)?;
+  let account = account_for(&table, account_name)?;
   let client = HttpClient::new()?;
-  let token = mint_access_token(&client, table, account, &endpoints.token_url)?;
+  let token = mint_access_token(&client, &table, account, &endpoints.token_url)?;
   client.fetch(&request.bearer(&token), &[token.as_str()])
 }
 
@@ -266,9 +283,13 @@ struct AccountTable {
   unreadable: Unreadables,
 }
 
-fn load_table() -> Result<AccountTable, CliExit> {
+fn credentials_file() -> Result<PathBuf, CliExit> {
   let home = home::charliebot_home_dir().map_err(|error| CliExit::usage(error.to_string()))?;
-  load_table_at(&home.join(config::CREDENTIALS_FILENAME))
+  Ok(home.join(config::CREDENTIALS_FILENAME))
+}
+
+fn load_table() -> Result<AccountTable, CliExit> {
+  load_table_at(&credentials_file()?)
 }
 
 fn load_table_at(path: &Path) -> Result<AccountTable, CliExit> {
@@ -1143,6 +1164,7 @@ fn required_response_string(
 
 #[cfg(test)]
 mod tests {
+  mod hosts;
   mod references;
 
   use std::fs::Permissions;
@@ -1195,6 +1217,7 @@ mod tests {
       endpoints: Endpoints {
         token_url: format!("http://127.0.0.1:{}/token", held.port()),
         profile_url: format!("http://127.0.0.1:{}/profile", held.port()),
+        hosts: Hosts::loopback(),
       },
       _held: held,
     }
@@ -1226,6 +1249,7 @@ mod tests {
       Endpoints {
         token_url: format!("{}/token", self.base()),
         profile_url: format!("{}/profile", self.base()),
+        hosts: Hosts::loopback(),
       }
     }
 
@@ -1261,12 +1285,11 @@ mod tests {
   #[test]
   fn request_uses_default_account() {
     let home = credentials_home(DEFAULT_TABLE);
-    let table = table(&home);
     let stub =
       Stub::start(vec![token_response("default-access"), (200, br#"{"ok":true}"#.to_vec())]);
 
     let body = execute_request(
-      &table,
+      &credentials_path(&home),
       None,
       &request_args(&format!("{}/api", stub.base())),
       &stub.endpoints(),
@@ -1289,11 +1312,10 @@ mod tests {
     let home = credentials_home(&format!(
       "{DEFAULT_TABLE}google_account_personal:\n  refresh_token: personal-refresh\n"
     ));
-    let table = table(&home);
     let stub = Stub::start(vec![token_response("personal-access"), (200, b"{}".to_vec())]);
 
     execute_request(
-      &table,
+      &credentials_path(&home),
       Some("personal"),
       &request_args(&format!("{}/api", stub.base())),
       &stub.endpoints(),
@@ -1312,10 +1334,9 @@ mod tests {
     let home = credentials_home(&format!(
       "{DEFAULT_TABLE}google_account_personal:\n  refresh_token: personal-refresh\n"
     ));
-    let table = table(&home);
 
     let error = execute_request(
-      &table,
+      &credentials_path(&home),
       Some("missing"),
       &request_args("http://127.0.0.1:1/api"),
       &refused_endpoints(),
@@ -1331,10 +1352,9 @@ mod tests {
   #[test]
   fn empty_account_name_is_rejected() {
     let home = credentials_home(DEFAULT_TABLE);
-    let table = table(&home);
 
     let error = execute_request(
-      &table,
+      &credentials_path(&home),
       Some(""),
       &request_args("http://127.0.0.1:1/api"),
       &refused_endpoints(),
@@ -1363,10 +1383,9 @@ mod tests {
     let home = credentials_home(&format!(
       "{DEFAULT_TABLE}google_account_personal:\n  description: personal mailbox\n"
     ));
-    let table = table(&home);
 
     let error = execute_request(
-      &table,
+      &credentials_path(&home),
       Some("personal"),
       &request_args("http://127.0.0.1:1/api"),
       &refused_endpoints(),
@@ -1384,11 +1403,10 @@ mod tests {
     let home = credentials_home(&format!(
       "{DEFAULT_TABLE}google_account_personal:\n  client_id: personal-client\n  client_secret: personal-secret\n  refresh_token: personal-refresh\n"
     ));
-    let table = table(&home);
     let stub = Stub::start(vec![token_response("personal-access"), (200, b"{}".to_vec())]);
 
     let body = execute_request(
-      &table,
+      &credentials_path(&home),
       Some("personal"),
       &request_args(&format!("{}/api", stub.base())),
       &stub.endpoints(),
@@ -1624,11 +1642,10 @@ mod tests {
   #[test]
   fn a_token_refresh_failure_names_the_operation_and_keeps_the_token_out() {
     let home = credentials_home(DEFAULT_TABLE);
-    let table = table(&home);
     let stub = Stub::start(vec![(401, b"denied".to_vec())]);
 
     let error = execute_request(
-      &table,
+      &credentials_path(&home),
       None,
       &request_args(&format!("{}/api", stub.base())),
       &stub.endpoints(),

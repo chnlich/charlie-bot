@@ -22,8 +22,9 @@ the repository writes.
   product the user judges stays open until the user has approved it; a child hands over any other product itself and
   closes, after the user finishes reading when the user approves it and it handed them a page or document.
 - **A child settles what lies inside its goal**, approves its own plan after verify, and carries its line to delivery. Lines
-  that share an interface settle it with each other. This node settles what they cannot, conflicts over shared resources, and
-  decisions outside every child's goal. Decisions that only the user makes wait for the user.
+  that share an interface settle it with each other. This node settles what they cannot, conflicts over shared resources
+  that no priority queue governs, and decisions outside every child's goal. Decisions that only the user makes wait for
+  the user.
 - **Work keeps moving.** Children exist before you present a page. At each wake, dispatch every task whose dependencies have
   landed, and re-delegate what a result leaves open. One trigger can watch for a dependency in another line.
 - Summarize all lines, as a sitrep, when the user asks.

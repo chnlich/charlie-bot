@@ -808,7 +808,7 @@ async fn finish_and_recheck(h: &Harness, session_id: &str, run_id: &str, ended_a
 
 /// The user opens the session, as the read route does: the unread flag clears and the view rechecks the requests.
 async fn read_session(h: &Harness, session_id: &str) {
-  h.features.store.mark_read(session_id).await.expect("the read clears the flag");
+  h.features.store.mark_read_seen(session_id, None).await.expect("the read clears the flag");
   h.completion.recheck_newest_close_requests(session_id).await.expect("the view recheck");
 }
 
@@ -930,7 +930,7 @@ async fn a_page_posted_after_the_request_in_the_same_run_holds_the_close() {
   assert_eq!(status, 202, "no page yet: the request saves");
   web_reply(&h, &session.id, PAGE_REPLY).await;
 
-  h.features.store.mark_read(&session.id).await.unwrap();
+  h.features.store.mark_read_seen(&session.id, None).await.unwrap();
   finish_and_recheck(&h, &session.id, "run-1", UtcDateTime::now()).await;
 
   assert_eq!(h.state(&session.id).await, "open");

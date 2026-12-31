@@ -307,7 +307,7 @@ async fn mark_read_seen_stores_the_position_and_broadcasts_only_the_flag_flip() 
 
   // A read that reports no position, such as another session's stale owed read, keeps the stored one.
   store.mark_unread("synthetic").await.unwrap();
-  let meta = store.mark_read("synthetic").await.unwrap().unwrap();
+  let meta = store.mark_read_seen("synthetic", None).await.unwrap().unwrap();
   assert!(!meta.has_unread);
   assert_eq!(meta.last_seen_seq, Some(57));
 

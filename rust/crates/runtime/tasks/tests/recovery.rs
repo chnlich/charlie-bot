@@ -8161,7 +8161,7 @@ async fn boot_replay_does_not_repeat_a_close_voided_by_user_reopen() -> anyhow::
     "open",
     "the unread session waits for its view"
   );
-  stack.store().mark_read(&manager.id).await?;
+  stack.store().mark_read_seen(&manager.id, None).await?;
   stack.completion.recheck_newest_close_requests(&manager.id).await?;
   assert_eq!(stack.store().task_state(&manager.id)?, "archived");
   assert_eq!(closes_of(&stack, &manager.id)?, 1);
@@ -8204,7 +8204,7 @@ async fn a_restored_session_over_replayed_closes_reopens_and_a_later_close_close
   land_finish_alone(&stack, &manager.id, "owner-run").await?;
   stack.store().mark_unread(&manager.id).await?;
   stack.completion.recheck_close_requests(&manager.id, "owner-run").await?;
-  stack.store().mark_read(&manager.id).await?;
+  stack.store().mark_read_seen(&manager.id, None).await?;
   stack.completion.recheck_newest_close_requests(&manager.id).await?;
   assert_eq!(stack.store().task_state(&manager.id)?, "archived");
   let first_close = stack
@@ -8260,7 +8260,7 @@ async fn a_restored_session_over_replayed_closes_reopens_and_a_later_close_close
   land_finish_alone(&boot, &manager.id, "after-run").await?;
   boot.store().mark_unread(&manager.id).await?;
   boot.completion.recheck_close_requests(&manager.id, "after-run").await?;
-  boot.store().mark_read(&manager.id).await?;
+  boot.store().mark_read_seen(&manager.id, None).await?;
   boot.completion.recheck_newest_close_requests(&manager.id).await?;
   assert_eq!(
     boot.store().task_state(&manager.id)?,

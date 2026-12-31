@@ -223,7 +223,7 @@ mod tests {
       true,
       "an unread flip renders a new body"
     );
-    features.store.mark_read(&child.id).await.unwrap();
+    features.store.mark_read_seen(&child.id, None).await.unwrap();
     assert_eq!(
       rendered_page(&body())["items"][0]["has_unread"],
       false,

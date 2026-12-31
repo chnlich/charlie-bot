@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use charliebot_core::config::{
-  ConfigError, ConfigSection, SectionError, SectionValue, parse_section_value,
+  ConfigError, ConfigSection, SectionError, SectionModel, SectionValue, parse_section_value,
 };
 use charliebot_core::credentials::{BOT_TOKEN_FIELD, Credentials};
 use indexmap::IndexMap;
@@ -23,19 +23,16 @@ pub struct DiscordConfig {
 }
 
 pub fn section() -> ConfigSection {
-  ConfigSection { key: NAME, parse: parse_section, dump: dump_section }
+  ConfigSection { parse: parse_section, ..ConfigSection::of::<DiscordConfig>(&[]) }
+}
+
+impl SectionModel for DiscordConfig {
+  const KEY: &'static str = NAME;
 }
 
 /// The bot token in the `discord` section of `credentials.yaml`, which must be set.
 pub(crate) fn require_bot_token(credentials: &Credentials) -> Result<String, ConfigError> {
   credentials.require(NAME, BOT_TOKEN_FIELD)
-}
-
-/// The section's value as its model dumps it, which `charliebot config get discord` prints.
-fn dump_section(value: &SectionValue) -> Result<serde_json::Value, String> {
-  let settings =
-    value.downcast_ref::<DiscordConfig>().ok_or("the discord section holds an unexpected value")?;
-  serde_json::to_value(settings).map_err(|error| error.to_string())
 }
 
 /// The parsed section. A retired `allowed_user_ids` list fails with the message that names its successor.

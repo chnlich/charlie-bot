@@ -2980,6 +2980,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::github_rest::API_BASE`, and append the request path to it.",
   },
   OwnerRow {
+    name: "https://github.com/",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::github_rest::WEB_BASE`, the https base of a GitHub web page.",
+  },
+  OwnerRow {
     name: "github.com",
     owner: "infra/core",
     hint: "Use `charliebot_core::github_rest::WEB_HOST`, or `WEB_BASE` for the https base of a web page.",

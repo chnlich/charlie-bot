@@ -12,6 +12,10 @@
 //! sync can lose both contents, only in a power loss within the seconds until that sync. This is accepted: a plain
 //! rename becomes durable only with the next journal commit (up to 30 s later at `commit=30`), and a new file has no
 //! flush at all.
+//!
+//! The queue holds at most [`MAX_DESCRIPTORS`] files open, however slow the disk is. An entry beyond that is synced by
+//! its path. When the file is gone from there, moved away or deleted, the entry is dropped and its siblings stay. Its
+//! new content is then left to the kernel's writeback, which is accepted as for a plain rename.
 
 #[cfg(feature = "test-support")]
 use std::cell::{Cell, RefCell};
@@ -21,9 +25,7 @@ use std::fs::{self, File};
 use std::io::{self, ErrorKind};
 use std::mem;
 use std::path::{Path, PathBuf};
-#[cfg(feature = "test-support")]
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, Once};
 use std::thread::{self, Builder};
 use std::time::{Duration, SystemTime};
@@ -43,6 +45,34 @@ const MERGE_WAIT: Duration = Duration::from_secs(1);
 /// process's write that has not been swapped in yet.
 const LEFTOVER_AGE: Duration = Duration::from_secs(60);
 
+/// The files the queue keeps open, the batch being synced included: enough for the writes of a few seconds in normal
+/// running, and a sixteenth of the usual soft limit of 1024, which leaves the rest to the process.
+const MAX_DESCRIPTORS: usize = 64;
+
+/// The [`Descriptor`]s that live.
+static DESCRIPTORS: AtomicUsize = AtomicUsize::new(0);
+
+/// One of the [`MAX_DESCRIPTORS`] files the queue may keep open.
+struct Descriptor(File);
+
+impl Descriptor {
+  /// Keep `file` open if the bound has room, else close it. It never waits.
+  fn claim(file: File) -> Option<Self> {
+    DESCRIPTORS
+      .try_update(Ordering::SeqCst, Ordering::SeqCst, |held| {
+        (held < MAX_DESCRIPTORS).then_some(held + 1)
+      })
+      .ok()
+      .map(|_| Self(file))
+  }
+}
+
+impl Drop for Descriptor {
+  fn drop(&mut self) {
+    DESCRIPTORS.fetch_sub(1, Ordering::SeqCst);
+  }
+}
+
 /// Whether the kernel or the file system refused the exchange itself.
 fn unsupported(errno: Errno) -> bool {
   matches!(errno, Errno::EINVAL | Errno::ENOSYS | Errno::EOPNOTSUPP)
@@ -50,8 +80,9 @@ fn unsupported(errno: Errno) -> bool {
 
 /// The writes of one file that wait for their sync.
 struct Unsynced {
-  /// The last queued content, synced when the file has left its path: the descriptor follows a move.
-  newest: File,
+  /// The last queued content, synced when the file has left its path: the descriptor follows a move. None when the
+  /// bound had no room.
+  newest: Option<Descriptor>,
   /// The siblings that hold replaced content.
   old: Vec<PathBuf>,
 }
@@ -155,6 +186,8 @@ fn enqueue(path: &Path, old: Option<PathBuf>, newest: File) {
   let mut queue = queue();
   let mut replaced = queue.files.remove(path).map_or_else(Vec::new, |unsynced| unsynced.old);
   replaced.extend(old);
+  // The removed entry has given its descriptor back, so a file that is replaced again keeps one.
+  let newest = Descriptor::claim(newest);
   queue.files.insert(path.to_path_buf(), Unsynced { newest, old: replaced });
   QUEUED.notify_one();
 }
@@ -190,15 +223,26 @@ fn merge_wait() -> Duration {
 fn sync_then_delete(batch: HashMap<PathBuf, Unsynced>) {
   #[cfg(feature = "test-support")]
   let _gate = hold_background_syncs();
-  for (path, Unsynced { mut newest, old }) in batch {
+  for (path, Unsynced { newest, old }) in batch {
     if STOPPED.load(Ordering::SeqCst) {
       return;
     }
     // The content at the path now replaced every queued sibling, whichever order two writers of the file queued in.
-    if let Ok(current) = File::open(&path) {
-      newest = current;
-    }
-    let metadata = newest.metadata();
+    let current = File::open(&path);
+    let file = match (&current, &newest) {
+      (Ok(current), _) => current,
+      (Err(_), Some(newest)) => &newest.0,
+      // Nothing of the file is known to be synced, so its siblings stay.
+      (Err(error), None) => {
+        if error.kind() != ErrorKind::NotFound {
+          tracing::error!(path = %path.display(), error = %error, "replaced_file_sync_failed");
+        } else if !old.is_empty() {
+          tracing::warn!(path = %path.display(), "replaced_file_gone_keeps_siblings");
+        }
+        continue;
+      }
+    };
+    let metadata = file.metadata();
     #[cfg(test)]
     if STOP_AFTER_METADATA.load(Ordering::SeqCst) {
       stop_background_syncs();
@@ -207,7 +251,7 @@ fn sync_then_delete(batch: HashMap<PathBuf, Unsynced>) {
     if STOPPED.load(Ordering::SeqCst) {
       return;
     }
-    let synced = metadata.and_then(|metadata| newest.sync_data().map(|()| metadata));
+    let synced = metadata.and_then(|metadata| file.sync_data().map(|()| metadata));
     let metadata = match synced {
       Ok(metadata) => metadata,
       Err(error) => {
@@ -626,7 +670,7 @@ mod tests {
       let old = directory.path().join(format!(".{name}.{:032}.tmp", 1));
       fs::write(&old, name).expect("the replaced content is written");
       let newest = File::create(&path).expect("the new content is written");
-      batch.insert(path.clone(), Unsynced { newest, old: vec![old] });
+      batch.insert(path.clone(), Unsynced { newest: Descriptor::claim(newest), old: vec![old] });
       path
     };
     let failing = entry("failing");
@@ -638,6 +682,68 @@ mod tests {
     std::os::unix::fs::symlink("/dev/null", &failing).expect("the failing target is linked");
     sync_then_delete(batch);
     assert_eq!(sibling_texts(directory.path()), ["failing"]);
+  }
+
+  #[test]
+  fn an_entry_without_a_descriptor_keeps_its_siblings_once_its_file_is_gone() {
+    let directory = tempfile::tempdir().expect("the test directory is created");
+    let mut batch = HashMap::new();
+    for name in ["replaced-again", "moved-away", "deleted"] {
+      let path = directory.path().join(name);
+      let old = directory.path().join(format!(".{name}.{:032}.tmp", 1));
+      fs::write(&old, name).expect("the replaced content is written");
+      fs::write(&path, "new").expect("the new content is written");
+      batch.insert(path, Unsynced { newest: None, old: vec![old] });
+    }
+    let file = |name: &str| directory.path().join(name);
+    fs::write(file("newer"), "newer").expect("the newer content is written");
+    fs::rename(file("newer"), file("replaced-again")).expect("the file is replaced again");
+    fs::rename(file("moved-away"), file("elsewhere")).expect("the file is moved away");
+    fs::remove_file(file("deleted")).expect("the file is deleted");
+    sync_then_delete(batch);
+    assert_eq!(sibling_texts(directory.path()), ["deleted", "moved-away"]);
+  }
+
+  const BOUND_CHILD_DIR: &str = "CHARLIEBOT_REPLACE_TEST_BOUND_DIR";
+
+  /// Run in a child with a low limit of open files: write many files while no sync can run.
+  #[test]
+  fn the_writing_child_with_few_descriptors() {
+    let Some(directory) = std::env::var_os(BOUND_CHILD_DIR) else { return };
+    let directory = PathBuf::from(directory);
+    let files: Vec<PathBuf> = (0..2500).map(|index| directory.join(index.to_string())).collect();
+    for path in &files[..500] {
+      fs::write(path, document(0)).expect("the old content is written");
+    }
+    skip_merge_wait();
+    let held = hold_background_syncs();
+    let open = || fs::read_dir("/proc/self/fd").expect("the descriptors list").count();
+    let before = open();
+    for path in &files {
+      atomic_write_text(path, &document(1)).expect("the write lands");
+    }
+    assert!(open() <= before + MAX_DESCRIPTORS, "{} open, {before} before", open());
+    drop(held);
+    wait_for_background_syncs();
+    assert_eq!(background_syncs(), files.len());
+    for path in &files {
+      assert_eq!(fs::read_to_string(path).expect("the file reads"), document(1));
+    }
+    assert_eq!(sibling_texts(&directory), Vec::<String>::new());
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn many_writes_under_a_held_sync_stay_within_a_low_limit_of_open_files() {
+    let directory = tempfile::tempdir().expect("the test directory is created");
+    let status = Command::new("sh")
+      .args(["-c", "ulimit -Sn 128 && exec \"$0\" \"$@\""])
+      .arg(std::env::current_exe().expect("the test binary path is known"))
+      .args(["--exact", "replace::tests::the_writing_child_with_few_descriptors"])
+      .env(BOUND_CHILD_DIR, directory.path())
+      .status()
+      .expect("the child runs");
+    assert!(status.success(), "{status}");
   }
 
   #[test]

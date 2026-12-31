@@ -50,6 +50,7 @@ clap.workspace = true
 fancy-regex.workspace = true
 libc.workspace = true
 nix.workspace = true
+percent-encoding.workspace = true
 proc-macro2.workspace = true
 regex.workspace = true
 reqwest.workspace = true

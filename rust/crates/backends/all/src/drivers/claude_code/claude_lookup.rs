@@ -18,6 +18,7 @@ use charliebot_agents::transport::spawn::{
   ChildStdin, SpawnSetup, SpawnSpec, SpawnedChild, spawn_with_setup,
 };
 use charliebot_core::accounts::GEMINI_DIR_NAME;
+use charliebot_core::config::CREDENTIALS_FILENAME;
 use charliebot_core::event_types::{IS_ERROR, MESSAGE_CONTENT_POINTER, SHELL_TOOL, TOOL_USE_ID};
 use charliebot_core::home::CREDENTIALS_FILE;
 use charliebot_core::proc_status;
@@ -66,42 +67,60 @@ const ALLOWED_COMMANDS: [&str; 28] = [
   "gh search issues",
   "gh search prs",
 ];
-/// The credential files and directories under the home directory, besides the SSH keys and the Claude logins' tokens.
-/// The last three hold a key wherever they sit.
-const HOME_SECRETS: [&str; 19] = [
+/// The credential files and directories under the home directory, besides the SSH keys and the files that
+/// [`SECRET_NAMES`] names.
+const HOME_SECRETS: [&str; 20] = [
   ".aws/**",
   ".azure/**",
+  ".charliebot*/**/browser-profiles/**",
+  ".charliebot*/**/credentials*.yaml",
+  ".charliebot*/**/credentials*.yml",
   ".claude*.json",
   ".claude*/.claude.json",
-  ".codex*/auth.json",
   ".config/gcloud/**",
   ".config/gh/**",
+  ".config/google-chrome*/**",
+  ".config/hibe/token",
   ".databricks/**",
   ".databrickscfg*",
+  ".docker/.token_seed",
   ".docker/config.json",
   ".git-credentials",
   ".gnupg/**",
   ".kube/**",
-  ".local/share/opencode/auth.json",
   ".netrc",
   ".terraform.d/**",
-  "**/.env",
-  "**/*.key",
-  "**/*.pem",
+];
+/// Endings of files under the home directory that hold a key wherever they sit.
+const HOME_KEY_FILES: [&str; 3] = ["**/*.env", "**/*.key", "**/*.pem"];
+/// File names that hold a login or a token in any directory: CLI token files, and the saved logins and cookies of a
+/// browser profile. Each pattern covers the file name from its start, so source files and documents whose names merely
+/// contain such a word stay readable.
+const SECRET_NAMES: [&str; 13] = [
+  "auth.json",
+  "credentials.json",
+  "credentials.toml",
+  CREDENTIALS_FILENAME,
+  "credentials.yml",
+  CREDENTIALS_FILE,
+  "Login Data*",
+  "Cookies",
+  "Cookies-journal",
+  "cookies.sqlite*",
+  "key4.db",
+  "logins.db",
+  "logins.json",
 ];
 
-/// The `permissions.deny` rules: the credential files of the home directory and of this host's configuration, and
-/// `/proc`, whose `environ` files hold the tokens of running processes.
+/// The `permissions.deny` rules: the credential files of the home directory, of this host's configuration and, by name,
+/// of any directory, and `/proc`, whose `environ` files hold the tokens of running processes.
 fn deny_rules(secret_files: &[PathBuf]) -> Vec<String> {
-  let home = HOME_SECRETS.iter().map(|path| format!("Read(~/{path})"));
+  let home = HOME_SECRETS.iter().chain(&HOME_KEY_FILES).map(|path| format!("Read(~/{path})"));
   // A rule with a `//` prefix names an absolute path.
-  let own = [
-    format!("Read(~/{GEMINI_DIR_NAME}/**)"),
-    format!("Read(/{}/**)", ssh_dir().display()),
-    format!("Read(~/.claude*/{CREDENTIALS_FILE})"),
-  ];
+  let named = SECRET_NAMES.iter().map(|name| format!("Read(//**/{name})"));
+  let own = [format!("Read(~/{GEMINI_DIR_NAME}/**)"), format!("Read(/{}/**)", ssh_dir().display())];
   let listed = secret_files.iter().map(|path| format!("Read(/{})", path.display()));
-  home.chain(own).chain(listed).chain(["Read(//proc/**)".to_string()]).collect()
+  home.chain(named).chain(own).chain(listed).chain(["Read(//proc/**)".to_string()]).collect()
 }
 
 fn settings(secret_files: &[PathBuf]) -> Value {

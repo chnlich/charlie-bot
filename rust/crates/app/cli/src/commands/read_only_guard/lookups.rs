@@ -7,10 +7,26 @@
 
 use charliebot_core::gh::GH_PROGRAM;
 use charliebot_core::git::GIT_PROGRAM;
+use percent_encoding::percent_decode_str;
 use reqwest::Url;
 
 const SYNTAX: &str = "use one plain command with literal words: no `$`, backticks, parentheses, braces, globs, \
   backslashes or redirects to files, and quote a URL";
+
+/// The hosts of the services that `charliebot google request` serves. A wider `googleapis.com` match would admit Cloud
+/// Storage, where anyone who owns a bucket can log the path and query of each request to it: a way to send out what the
+/// run read. `www.googleapis.com` serves Storage too, under paths that [`request`] refuses.
+const GOOGLE_HOSTS: [&str; 9] = [
+  "www.googleapis.com",
+  "gmail.googleapis.com",
+  "docs.googleapis.com",
+  "sheets.googleapis.com",
+  "slides.googleapis.com",
+  "drive.googleapis.com",
+  "calendar.googleapis.com",
+  "people.googleapis.com",
+  "tasks.googleapis.com",
+];
 
 /// One simple command: its words, and whether a pipe feeds it.
 #[derive(Default)]
@@ -213,11 +229,21 @@ fn request(platform: &str, method: &str, url: &str, rest: &[&str]) -> Result<(),
   let own_host = match platform {
     "slack" => host == "slack.com",
     "feishu" => host == "open.feishu.cn" || host == "open.larksuite.com",
-    _ => host.ends_with(".googleapis.com"),
+    _ => GOOGLE_HOSTS.contains(&host),
   };
+  // Decoded and without empty segments: Google serves Storage at `///storage/...` and `//download/storage/...` too.
+  let path = percent_decode_str(parsed.path()).decode_utf8_lossy();
+  let segments: Vec<&str> = path.split('/').filter(|segment| !segment.is_empty()).collect();
+  let storage = host == "www.googleapis.com"
+    && matches!(segments[..], ["storage", ..] | ["upload" | "download", "storage", ..]);
   let overrides_method =
     parsed.query_pairs().any(|(key, _)| key.to_ascii_lowercase().contains("method"));
-  if parsed.scheme() != "https" || !own_host || parsed.port().is_some() || overrides_method {
+  if parsed.scheme() != "https"
+    || !own_host
+    || storage
+    || parsed.port().is_some()
+    || overrides_method
+  {
     return Err(format!("the URL must be an https URL of {platform}'s own API"));
   }
   Ok(())
@@ -272,6 +298,8 @@ mod tests {
       "charliebot session dialog --session abc --from=user | grep -i -m 5 'a|b' | head -n 20",
       "charliebot slack request GET 'https://slack.com/api/conversations.history?channel=C1&limit=5'",
       "charliebot google request GET https://www.googleapis.com/drive/v3/files --account work",
+      "charliebot google request GET https://docs.googleapis.com/v1/documents/abc",
+      "charliebot google request GET https://gmail.googleapis.com/gmail/v1/users/me/messages",
       "gh pr view 12 -R owner/repo --json title 2>/dev/null",
       "gh search prs 'fix it' --repo owner/repo; ls -la /tmp",
       "gh repo view https://github.com/owner/repo",
@@ -312,6 +340,12 @@ mod tests {
       "charliebot slack request GET https://slack.com/api/users.info --data-file /tmp/x",
       "charliebot feishu request GET https://evil.example/x",
       "charliebot google request GET 'https://www.googleapis.com/x?$httpMethod=DELETE'",
+      "charliebot google request GET https://storage.googleapis.com/bucket/x",
+      "charliebot google request GET https://bucket.storage.googleapis.com/x",
+      "charliebot google request GET https://www.googleapis.com/storage/v1/b/bucket/o/x",
+      "charliebot google request GET https://www.googleapis.com/download/%73torage/v1/b/bucket/o/x",
+      "charliebot google request GET https://www.googleapis.com///storage/v1/b/bucket/o",
+      "charliebot google request GET https://www.googleapis.com//download/storage/v1/b/bucket/o/x",
       "charliebot session send abc hello",
       "charliebot session dialog --sess abc",
       "charliebot memory query --dir /tmp",

@@ -1,5 +1,5 @@
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use charliebot_core::config::{BackendOption, CharlieBotConfig, ConfigSchema, load_config};
@@ -15,7 +15,9 @@ use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::{
   SessionMetadata, TaskApprover, TaskProfile, TaskSpec, UtcDateTime,
 };
+use futures_util::future::BoxFuture;
 use serde_json::json;
+use tempfile::TempDir;
 
 use super::*;
 use crate::backend_pool::BackendPool;
@@ -150,9 +152,8 @@ thread_local! {
   /// What an on-demand read of a usage option's login finds, and the reads made so far.
   static ON_DEMAND: RefCell<HashMap<String, OnDemand>> = RefCell::new(HashMap::new());
   /// The usage options whose login list cannot be read, by option id.
-  static UNREADABLE: RefCell<std::collections::HashSet<String>> =
-    RefCell::new(std::collections::HashSet::new());
-  static READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+  static UNREADABLE: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+  static READS: Cell<u32> = const { Cell::new(0) };
 }
 
 #[derive(Clone, Copy)]
@@ -216,13 +217,11 @@ impl AccountProvider for UsageLogins {
       usage.borrow().get(&option.id).map(|utilization| AccountUsageReading {
         sampled_at: Some(UtcDateTime::from(
           now.into_inner()
-            - time::Duration::seconds(
-              AGE.with(|age| age.borrow().get(&option.id).copied().unwrap_or(0)),
-            ),
+            - Duration::seconds(AGE.with(|age| age.borrow().get(&option.id).copied().unwrap_or(0))),
         )),
         windows: vec![QuotaWindowReading {
           utilization: *utilization,
-          resets_at: Some(UtcDateTime::from(now.into_inner() + time::Duration::hours(2))),
+          resets_at: Some(UtcDateTime::from(now.into_inner() + Duration::hours(2))),
           window_minutes: Some(300),
           scope: "*".to_string(),
         }],
@@ -241,7 +240,7 @@ impl AccountProvider for UsageLogins {
     &self,
     _cfg: &CharlieBotConfig,
     label: &str,
-  ) -> Option<futures_util::future::BoxFuture<'static, anyhow::Result<()>>> {
+  ) -> Option<BoxFuture<'static, anyhow::Result<()>>> {
     let option = label.strip_suffix("-login").expect("a usage login label").to_string();
     let found = ON_DEMAND.with(|reads| reads.borrow().get(&option).copied())?;
     Some(Box::pin(async move {
@@ -269,7 +268,7 @@ fn register_usage(registry: &mut RuntimeHooks) -> Result<(), HookError> {
 }
 
 struct Fixture {
-  _home: tempfile::TempDir,
+  _home: TempDir,
   cfg: CharlieBotConfig,
   registry: Arc<RuntimeHooks>,
   ledger: Arc<QuotaLedger>,
@@ -755,7 +754,7 @@ async fn turn_after_read(utilization: f64, age: i64, found: OnDemand) -> (String
     TurnDecision::Keep(member) | TurnDecision::Move { member, .. } => member,
     TurnDecision::Exhausted(message) => panic!("{message}"),
   };
-  (member, READS.with(std::cell::Cell::get))
+  (member, READS.with(Cell::get))
 }
 
 #[tokio::test(start_paused = true)]

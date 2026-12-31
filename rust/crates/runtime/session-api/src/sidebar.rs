@@ -681,6 +681,10 @@ fn stat_signature(path: &Path) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
+  use std::thread::ThreadId;
+
+  use charliebot_store::metadata::{RoundRatings, UtcDateTime};
+
   use super::*;
 
   #[test]
@@ -704,8 +708,7 @@ mod tests {
   fn a_batch_of_32_items_leaves_the_caller_thread() {
     let caller = std::thread::current().id();
     let batch: Vec<usize> = (0..32).collect();
-    let workers: Vec<std::thread::ThreadId> =
-      spread_across_threads(&batch, |_| std::thread::current().id());
+    let workers: Vec<ThreadId> = spread_across_threads(&batch, |_| std::thread::current().id());
     let distinct: HashSet<_> = workers.iter().collect();
     assert!(distinct.len() > 1, "a batch of 32 items runs on more than one thread");
     assert!(!workers.contains(&caller), "a split batch leaves the caller thread");
@@ -715,8 +718,7 @@ mod tests {
   fn a_batch_below_the_split_threshold_stays_on_the_caller_thread() {
     let caller = std::thread::current().id();
     let batch: Vec<usize> = (0..SIDEBAR_PROBE_SPLIT_MIN - 1).collect();
-    let workers: Vec<std::thread::ThreadId> =
-      spread_across_threads(&batch, |_| std::thread::current().id());
+    let workers: Vec<ThreadId> = spread_across_threads(&batch, |_| std::thread::current().id());
     assert!(
       workers.iter().all(|worker| *worker == caller),
       "a batch below the split threshold runs on the caller thread"
@@ -776,11 +778,7 @@ mod tests {
   fn sweep_corpus(prefix: &str, len: usize) -> Vec<Arc<SessionMetadata>> {
     (0..len)
       .map(|index| {
-        Arc::new(SessionMetadata::new(
-          format!("{prefix}-{index}"),
-          "session",
-          charliebot_store::metadata::TaskProfile::Manager,
-        ))
+        Arc::new(SessionMetadata::new(format!("{prefix}-{index}"), "session", TaskProfile::Manager))
       })
       .collect()
   }
@@ -844,8 +842,8 @@ mod tests {
       starred: false,
       thinking_since: None,
       run_backend: None,
-      created_at: charliebot_store::metadata::UtcDateTime::now(),
-      updated_at: charliebot_store::metadata::UtcDateTime::now(),
+      created_at: UtcDateTime::now(),
+      updated_at: UtcDateTime::now(),
       cc_session_id: None,
       cc_session_started_at: None,
       backend: String::new(),
@@ -858,7 +856,7 @@ mod tests {
       successor_session_id: None,
       schema_version: 2,
       task_parent_id: None,
-      profile: charliebot_store::metadata::TaskProfile::Manager,
+      profile: TaskProfile::Manager,
       task: None,
       created_by_event: None,
       origin_ref: None,
@@ -867,7 +865,7 @@ mod tests {
       native_prompt_hash: None,
       native_backend: None,
       native_model: None,
-      round_ratings: charliebot_store::metadata::RoundRatings::default(),
+      round_ratings: RoundRatings::default(),
       group: None,
       archive_offset: 0,
       extra: Map::new(),
@@ -898,7 +896,7 @@ mod tests {
       &features.store,
       "login-only-sidebar",
       None,
-      charliebot_store::metadata::TaskProfile::Manager,
+      TaskProfile::Manager,
     )
     .await;
     let triggers = layout::triggers_dir(&features.store.session_dir(&login_only.id));
@@ -912,7 +910,7 @@ mod tests {
       &features.store,
       "login-and-pid-sidebar",
       None,
-      charliebot_store::metadata::TaskProfile::Manager,
+      TaskProfile::Manager,
     )
     .await;
     let triggers = layout::triggers_dir(&features.store.session_dir(&mixed.id));
@@ -936,7 +934,7 @@ mod tests {
         &features.store,
         &format!("split-probe-waiting-row-{index}"),
         None,
-        charliebot_store::metadata::TaskProfile::Manager,
+        TaskProfile::Manager,
       )
       .await;
       rows.push(Arc::new(meta));

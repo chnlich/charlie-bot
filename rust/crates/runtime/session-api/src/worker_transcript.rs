@@ -550,8 +550,7 @@ fn build_summary(store: &Store, session_id: &str, inputs: SummaryInputs<'_>) -> 
     .iter()
     .rev()
     .find(|held| {
-      held.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
-        == Some(event_types::RUN_STOP_REQUESTED)
+      held.get("type").and_then(CompactValue::as_str) == Some(event_types::RUN_STOP_REQUESTED)
     })
     .map(|held| {
       let event = held.to_value();
@@ -676,10 +675,12 @@ fn client_revision(
 #[cfg(test)]
 mod tests {
   use std::fs;
+  use std::fs::OpenOptions;
 
   use charliebot_services::FeatureContext;
   use charliebot_store::metadata::TaskProfile;
   use charliebot_store::run_records::{RunOutcome, RunOutcomeKind};
+  use uuid::Uuid;
 
   use super::*;
   use crate::test_support::{GatedHome, create_node, feature_context};
@@ -718,9 +719,7 @@ mod tests {
     assert_eq!(run_backend_label(&backends, "pool-a", "single-a"), "CC · Single A");
   }
 
-  pub(super) async fn worker_context(
-    label: &str,
-  ) -> (crate::test_support::GatedHome, Arc<charliebot_services::FeatureContext>, String) {
+  pub(super) async fn worker_context(label: &str) -> (GatedHome, Arc<FeatureContext>, String) {
     let (home, handles) = feature_context();
     let features = Arc::clone(&handles.features);
     let root =
@@ -824,7 +823,7 @@ mod tests {
   #[tokio::test]
   async fn a_compressed_run_log_projects_the_same_transcript() {
     let (_home, features, session_id) =
-      worker_context(&format!("compressed-{}", uuid::Uuid::new_v4())).await;
+      worker_context(&format!("compressed-{}", Uuid::new_v4())).await;
     let store = features.store.as_ref();
     let started = UtcDateTime::parse("2026-10-17T09:00:00Z").unwrap();
     let ended = UtcDateTime::parse("2026-10-17T09:10:00Z").unwrap();
@@ -870,7 +869,7 @@ mod tests {
   #[tokio::test]
   async fn delivered_summary_has_run_rows_closing_text_and_bootstrap_links() {
     let (_home, features, session_id) =
-      worker_context(&format!("delivered-{}", uuid::Uuid::new_v4())).await;
+      worker_context(&format!("delivered-{}", Uuid::new_v4())).await;
     let store = features.store.as_ref();
     let work_started = UtcDateTime::parse("2026-10-17T09:00:00Z").unwrap();
     let work_ended = UtcDateTime::parse("2026-10-17T09:00:10.900Z").unwrap();
@@ -978,7 +977,7 @@ mod tests {
   #[tokio::test]
   async fn a_transcript_rebuild_parses_each_run_log_once_for_its_bytes() {
     let (_home, features, session_id) =
-      worker_context(&format!("run-bytes-{}", uuid::Uuid::new_v4())).await;
+      worker_context(&format!("run-bytes-{}", Uuid::new_v4())).await;
     let store = features.store.as_ref();
     let started_at = UtcDateTime::parse("2026-10-17T09:00:00Z").unwrap();
     register_run(store, run_record("run-bytes-a", &session_id, RunKind::Work, Some(started_at)))
@@ -1018,7 +1017,7 @@ mod tests {
     );
 
     use std::io::Write as _;
-    let mut log = fs::OpenOptions::new().append(true).open(&log_b).unwrap();
+    let mut log = OpenOptions::new().append(true).open(&log_b).unwrap();
     log.write_all(b"{\"type\":\"result\",\"result\":\"appended\"}\n").unwrap();
     log.flush().unwrap();
     let grown = fs::metadata(&log_b).unwrap().len();
@@ -1036,7 +1035,7 @@ mod tests {
   #[tokio::test]
   async fn worker_transcript_cache_hit_uses_the_sealed_state_without_reading_history() {
     let (_home, features, session_id) =
-      worker_context(&format!("cache-hit-{}", uuid::Uuid::new_v4())).await;
+      worker_context(&format!("cache-hit-{}", Uuid::new_v4())).await;
     let store = features.store.as_ref();
     let started_at = UtcDateTime::parse("2026-10-17T09:00:00Z").unwrap();
     register_run(store, run_record("run-cache", &session_id, RunKind::Work, Some(started_at)))
@@ -1068,7 +1067,7 @@ mod tests {
     let features = Arc::clone(&handles.features);
     let worker = create_node(
       features.store.as_ref(),
-      &format!("running-{}", uuid::Uuid::new_v4()),
+      &format!("running-{}", Uuid::new_v4()),
       None,
       TaskProfile::Worker,
     )
@@ -1125,8 +1124,7 @@ mod tests {
 
   #[tokio::test]
   async fn failed_summary_selects_the_run_cause_and_latest_stop_request() {
-    let (_home, features, session_id) =
-      worker_context(&format!("failed-{}", uuid::Uuid::new_v4())).await;
+    let (_home, features, session_id) = worker_context(&format!("failed-{}", Uuid::new_v4())).await;
     let store = features.store.as_ref();
     let started = UtcDateTime::now();
     register_run(store, run_record("run-dead", &session_id, RunKind::Work, Some(started))).await;
@@ -1207,7 +1205,7 @@ mod tests {
 
   async fn closed_delivery_context() -> (GatedHome, Arc<FeatureContext>, String) {
     let (home, features, session_id) =
-      worker_context(&format!("close-time-{}", uuid::Uuid::new_v4())).await;
+      worker_context(&format!("close-time-{}", Uuid::new_v4())).await;
     let store = features.store.as_ref();
     register_run(store, run_record("run-work", &session_id, RunKind::Work, None)).await;
     let work_ended = UtcDateTime::parse("2026-10-17T09:00:10Z").unwrap();

@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::io::{ErrorKind, Read};
 use std::sync::Arc;
 
 use charliebot_core::config::{BackendOption, CallTarget, CharlieBotConfig};
@@ -19,6 +20,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use super::*;
+use crate::backend_pool::BackendPool;
 use crate::quota_ledger::{CooldownReason, DEFAULT_COOLDOWN, QuotaLedger};
 use crate::slot_reservation::ReservationTable;
 
@@ -69,7 +71,7 @@ enum Injected {
   /// `anyhow::bail!` words, as a provider's own message.
   Words(String),
   /// An I/O error of `kind`, its text a stand-in for a path or value the class must not print.
-  Io(std::io::ErrorKind, &'static str),
+  Io(ErrorKind, &'static str),
   /// The `serde_json` error of parsing `input` as JSON under `context`, a syntax error.
   JsonSyntax { input: &'static str, context: &'static str },
   /// The `serde_json` error of parsing `input` as `u64` under `context`, a type error whose text quotes the value.
@@ -314,7 +316,7 @@ fn register_fake(registry: &mut RuntimeHooks) -> Result<(), HookError> {
         compact_hint: None,
         resume_reloads_instructions: true,
         worker_resume_reloads_instructions: false,
-        review_image_reads: charliebot_services::backend::ReviewImageReads::None,
+        review_image_reads: ReviewImageReads::None,
       },
       option_model: |_| Ok(()),
       factory: Arc::new(NoLaunch),
@@ -363,8 +365,8 @@ impl Fixture {
     )
   }
 
-  fn backend_pool(&self) -> crate::backend_pool::BackendPool {
-    crate::backend_pool::BackendPool::new(
+  fn backend_pool(&self) -> BackendPool {
+    BackendPool::new(
       Arc::clone(&self.registry),
       Arc::clone(&self.ledger),
       Arc::clone(&self.reservations),
@@ -982,7 +984,7 @@ fn a_single_login_failure_records_only_the_attempt_login_not_stale_metadata() {
 fn one_shot_selection_keeps_the_login_slot_and_applies_its_environment() {
   let fixture = Fixture::new(HAIKU_AND_PAYG);
   logins("haiku", &["main", "ext-1"]);
-  let pool = Arc::new(crate::backend_pool::BackendPool::new(
+  let pool = Arc::new(BackendPool::new(
     Arc::clone(&fixture.registry),
     Arc::clone(&fixture.ledger),
     Arc::clone(&fixture.reservations),
@@ -1626,7 +1628,7 @@ fn a_pool_with_every_member_unreadable_ends_with_the_no_selectable_member_messag
 
 #[test]
 fn the_cause_class_names_the_safe_shape_of_each_error() {
-  let missing = || std::io::Error::new(std::io::ErrorKind::NotFound, "mock-secret-path");
+  let missing = || std::io::Error::new(ErrorKind::NotFound, "mock-secret-path");
   assert_eq!(cause_class(&anyhow::Error::new(missing())), "io:NotFound");
   assert_eq!(
     cause_class(&anyhow::Error::new(missing()).context("reading mock-secret-path")),
@@ -1643,9 +1645,9 @@ fn the_cause_class_names_the_safe_shape_of_each_error() {
   assert!(!class.contains("mock-secret-value") && !class.contains("/synthetic"), "{class}");
 
   struct FailingReader;
-  impl std::io::Read for FailingReader {
+  impl Read for FailingReader {
     fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
-      Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "mock-secret"))
+      Err(std::io::Error::new(ErrorKind::PermissionDenied, "mock-secret"))
     }
   }
   let json_io = serde_json::from_reader::<_, Value>(FailingReader).unwrap_err();
@@ -1666,7 +1668,7 @@ fn an_unreadable_usage_read_reports_the_safe_class_of_its_cause() {
   let secret = "mock-secret-9f2c";
 
   for (failure, class) in [
-    (Injected::Io(std::io::ErrorKind::NotFound, secret), "io:NotFound"),
+    (Injected::Io(ErrorKind::NotFound, secret), "io:NotFound"),
     (Injected::JsonSyntax { input: "{]", context: "reading the stored usage" }, "serde:Syntax@1:2"),
     (
       Injected::JsonData {

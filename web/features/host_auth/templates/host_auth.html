@@ -555,7 +555,8 @@
   }
 
   // One request behind a button. Until it answers, `clicked` reads `busyLabel`, never narrower than before, and every
-  // one of `buttons` is disabled: a slow network shows the click and takes no second one. A failure shows in `errorLine`.
+  // one of `buttons` is disabled: a slow network shows the click and takes no second one. A failure shows in
+  // `errorLine`.
   function hold(clicked, buttons, busyLabel, errorLine, send) {
     const label = clicked.textContent;
     errorLine.textContent = "";

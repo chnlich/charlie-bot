@@ -95,8 +95,10 @@
   .pick { display:flex; flex-wrap:wrap; gap:8px; align-items:center; font-size:13px; color:var(--mut); max-width:100% }
   .pick select { font:inherit; font-size:13px; padding:6px 8px; max-width:100%; background:var(--panel2); color:var(--tx);
     border:1px solid var(--bd); border-radius:6px }
-  /* A row's debug lines sit under its controls: one line per session the page opened, and any failure. */
-  .debug-lines { font-size:12.5px; margin:4px 0 0 }
+  /* A row's debug lines sit under its controls: one line per session the page opened, and any failure. They take a row
+     of the cell to themselves, so a long line moves no button. */
+  .debug { display:contents }
+  .debug-lines { flex:0 0 100%; font-size:12.5px; margin:4px 0 0 }
   .debug-lines:empty { display:none }
   .debug-line, .debug-error { margin:4px 0 0; overflow-wrap:anywhere }
   .debug-error { color:var(--bad) }
@@ -105,7 +107,8 @@
   td[data-l="Next step"] form[data-start] .btn { background:var(--panel2); color:var(--tx); border:1px solid var(--bd) }
   .next, .busy, .live, .last { flex:1 0 100%; line-height:1.4 }
   .next { order:1 } .busy { order:2 } .live { order:3; min-width:0 } form.input { order:4; flex:1 0 100% }
-  [data-copy], form[data-start] { order:5 } form[data-check] { order:6 } .debug { order:7 } .last { order:8 }
+  [data-copy], form[data-start] { order:5 } form[data-check] { order:6 } .last { order:8 }
+  [data-debug-button], .debug-lines { order:7 }
   .live .k { display:none }
   /* The rest of a label follows the controls, so a long one delays no button. */
   .label-note { flex:1 0 100%; order:9; font-size:12px; line-height:1.4; color:var(--mut); overflow-wrap:anywhere }
@@ -343,9 +346,17 @@
   const COPY_LABEL = "Copy command";
   const followers = new Map();
 
+  // A fetch that names what failed on a network error, where fetch's own text ("Failed to fetch") does not.
+  function namedFetch(url, init, failedLabel) {
+    return fetch(url, init).catch((error) => {
+      throw new Error(`${failedLabel}: network error · ${error.message}`);
+    });
+  }
+
   // One JSON request. A failed answer throws its detail, or its text when it has no JSON detail, with its HTTP status.
-  async function request(url, init = {}) {
-    const response = await fetch(url, { ...init, headers: { accept: "application/json", ...init.headers } });
+  async function request(url, init, failedLabel) {
+    const headers = { accept: "application/json", ...init.headers };
+    const response = await namedFetch(url, { ...init, headers }, failedLabel);
     if (!response.ok) {
       const isJson = response.headers.get("content-type")?.startsWith("application/json");
       const error = new Error(isJson ? (await response.json()).detail : await response.text());
@@ -559,7 +570,7 @@
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ password: secret, expected_sha256: record.sha256 }),
-      })
+      }, "Approve failed")
         .then(() => loadSudo())
         .catch((failure) => {
           error.textContent = failure.message;
@@ -571,7 +582,7 @@
         method: "POST",
         headers: { "content-type": "application/json" },
         body: "{}",
-      })
+      }, "Reject failed")
         .then(() => loadSudo())
         .catch((failure) => {
           error.textContent = failure.message;
@@ -648,7 +659,7 @@
 
   // Reads the list, and polls again while a command runs. The poll stops when no request is running.
   function loadSudo() {
-    return request(SUDO_LIST_URL).then((body) => {
+    return request(SUDO_LIST_URL, {}, "Sudo requests read failed").then((body) => {
       renderSudo(body.requests);
       if (body.requests.some((record) => record.status === "running")) {
         setTimeout(() => loadSudo().catch(fail), POLL_MS);
@@ -661,12 +672,13 @@
     const id = tr.dataset.row;
     if (followers.has(id)) {
       followers.get(id).until = Math.max(followers.get(id).until, until);
+      followers.get(id).quiet = false;
       return;
     }
     const entry = { until };
     followers.set(id, entry);
     const tick = () =>
-      request(tr.dataset.rowUrl)
+      request(tr.dataset.rowUrl, {}, `Refresh ${tr.dataset.name} failed`)
         .then((row) => {
           apply(tr, row);
           if (row.busy || Date.now() < entry.until) {
@@ -681,7 +693,9 @@
             removeRow(tr);
             return;
           }
-          fail(error);
+          if (!entry.quiet) {
+            fail(error);
+          }
         });
     setTimeout(tick, POLL_MS);
   }
@@ -692,13 +706,19 @@
   function checkRow(tr) {
     const form = tr.querySelector("form[data-check]");
     setBusy(tr, "check");
-    const checking = request(form.action, { method: "POST" });
+    const checking = request(form.action, { method: "POST" }, `Check ${tr.dataset.name} failed`);
     follow(tr, 0);
     return checking.then(
       (row) => apply(tr, row),
       (error) => {
         if (error.status !== 404 && error.status !== 409) {
           setBusy(tr, "");
+          // The check's own error line stands: a follower read that fails after it writes nothing. A check that
+          // outlasts the read of an idle row has no follower left.
+          const follower = followers.get(tr.dataset.row);
+          if (follower) {
+            follower.quiet = true;
+          }
           throw error;
         }
         if (error.status === 404) {
@@ -740,7 +760,7 @@
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ value: field.value }),
-      })
+      }, "Send failed")
         .then(() => {
           field.value = "";
           follow(form.closest("tr"), 0);
@@ -763,7 +783,7 @@
 
   // The probe runs in the background, so the page reloads once the round it started has ended, and every row shows it.
   function awaitProbe() {
-    request("/api/host-auth/status")
+    request("/api/host-auth/status", {}, "Probe status read failed")
       .then((body) => {
         if (body.probe_running) {
           setTimeout(awaitProbe, POLL_MS);
@@ -778,7 +798,7 @@
     event.preventDefault();
     probeButton.disabled = true;
     probeButton.textContent = "Probing.";
-    fetch(event.target.action, { method: "POST" })
+    namedFetch(event.target.action, { method: "POST" }, "Probe failed")
       .then((response) => {
         if (!response.ok) {
           throw new Error(`The probe answered ${response.status}.`);

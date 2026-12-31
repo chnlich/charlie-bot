@@ -3,7 +3,8 @@
 // message. The message comes from the row's own JSON, read at the click, so it holds the row's state at that moment.
 // Each click makes a new session and its own line. Nothing is stored, so a page reload drops the lines.
 //
-// The page's `request` helper answers a JSON request and throws the server's detail on a failed one.
+// The page's `request` helper answers a JSON request and throws the server's detail on a failed one, or the given
+// label on a network error.
 function initDebugSessions(request) {
   const backendSelect = document.getElementById('debug-backend');
 
@@ -27,12 +28,14 @@ function initDebugSessions(request) {
   async function openDebugSession(row) {
     const lines = row.querySelector('[data-debug-lines]');
     lines.querySelector('.debug-error')?.remove();
-    const facts = await request(row.dataset.rowUrl);
-    const session = await request('/api/sessions/', postJson({ backend: backendSelect.value }));
+    const failed = 'Debug in new session failed';
+    const facts = await request(row.dataset.rowUrl, {}, failed);
+    const session = await request('/api/sessions/', postJson({ backend: backendSelect.value }), failed);
     addLink(lines, session);
     await request(
       `/api/chat/${encodeURIComponent(session.id)}/message`,
       postJson({ content: facts.debug_message, uploaded_files: [], request_id: crypto.randomUUID() }),
+      failed,
     );
   }
 

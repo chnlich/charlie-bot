@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use charliebot_core::cgroup::{
   PROCS_FILE_NAME, agents_slice_dir, session_cgroup_path, system_cgroup_base_dir,
 };
+use charliebot_core::random_hex::random_hex;
 use charliebot_core::secret_mask::SecretMask;
 use charliebot_core::systemd::{CONTROL_BINARY, RUN_BINARY};
 
@@ -133,10 +134,7 @@ pub fn call_id_from_cgroup(call_dir: &Path) -> io::Result<&str> {
 
 /// A random id for one call, as 16 lowercase hex digits.
 fn call_id() -> io::Result<String> {
-  let mut bytes = [0u8; 8];
-  getrandom::fill(&mut bytes)
-    .map_err(|error| io::Error::other(format!("cannot draw a call id: {error}")))?;
-  Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+  random_hex(8).map_err(|error| io::Error::other(format!("cannot draw a call id: {error}")))
 }
 
 /// A command for `program` that reaches the user manager. Agent processes disable the session bus

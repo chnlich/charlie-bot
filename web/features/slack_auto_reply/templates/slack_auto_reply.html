@@ -88,17 +88,13 @@
   {% endif %}
 
   {% endfor -%}
-  {% if rules %}
-  <h2>Remembered ({{ rules|length }})</h2>
+  <h2 id="remembered-title"{% if not rules %} hidden{% endif %}>Remembered ({{ rules|length }})</h2>
   <div id="remembered">
     {% for rule in rules %}
     <div class="row" data-rule="{{ rule }}"><span>{{ rule }}</span>
       <button data-action="remove" data-rule="{{ rule }}">Remove</button></div>
     {% endfor %}
   </div>
-  {% else %}
-  <div id="remembered"></div>
-  {% endif %}
 
   {% if groups.no_reply %}
   <details><summary>No reply needed ({{ groups.no_reply|length }}): notices, thanks and small talk</summary>
@@ -117,6 +113,13 @@
 (function () {
   const { session, registerPath, seenPath, rulesPath, removePath, sendTemplate } = document.body.dataset;
   const remembered = document.getElementById('remembered');
+  const rememberedTitle = document.getElementById('remembered-title');
+
+  // The heading counts the rows below it, so it follows each row that a click adds or removes.
+  function countRemembered() {
+    rememberedTitle.textContent = `Remembered (${remembered.children.length})`;
+    rememberedTitle.hidden = remembered.children.length === 0;
+  }
 
   async function post(url, payload) {
     // The draft send route refuses an operator's request that does not declare JSON, with or without a body.
@@ -180,6 +183,7 @@
     remove.textContent = 'Remove';
     row.append(text, ' ', remove);
     remembered.append(row);
+    countRemembered();
   }
 
   // Posts the sentence through the draft routes, sends it, then asks the server for the rule it teaches.
@@ -260,6 +264,7 @@
         case 'remove':
           await call(removePath, { rule: button.dataset.rule });
           row.remove();
+          countRemembered();
           break;
       }
     } catch (error) {

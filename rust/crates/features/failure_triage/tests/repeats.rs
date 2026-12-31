@@ -359,3 +359,71 @@ fn only_the_marker_with_its_exit_code_on_every_failed_run_skips_a_round() {
   assert_eq!(rows.len(), 1, "{rows:?}");
   assert!(rows[0].example_error.ends_with("host unreachable"), "{rows:?}");
 }
+
+/// Run ea49abd9 of the 2026-12-31 scan: a round the improve runner refused because its evidence directory already
+/// exists. The record's error is the stderr tail's last characters, mostly progress lines. The job row's example
+/// names the refusal.
+#[test]
+fn a_round_the_runner_refused_names_the_refusal_in_the_job_row() {
+  let home = Home::new();
+  fs::create_dir_all(home.session("cron")).unwrap();
+  fs::write(
+    home.session("cron").join("metadata.json"),
+    json!({"id": "cron", "task_schedule_slots": {"improve-decoupling": {}}}).to_string(),
+  )
+  .unwrap();
+  fs::create_dir_all(home.session("leaf")).unwrap();
+  fs::write(
+    home.session("leaf").join("metadata.json"),
+    json!({"id": "leaf", "task_parent_id": "cron", "created_at": "2026-11-10T01:02:00+00:00"})
+      .to_string(),
+  )
+  .unwrap();
+  let trigger = "cron:improve-decoupling:2026-11-10T01:00:00+00:00";
+  home.chat(
+    "cron",
+    json!({"id": trigger, "type": "scheduled_trigger", "timestamp": "2026-11-10T01:00:00+00:00"}),
+  );
+  home.chat(
+    "cron",
+    json!({"type": "run_finished", "run_id": "turn-1", "outcome": "success",
+      "input_event_ids": [trigger], "timestamp": "2026-11-10T01:01:00+00:00"}),
+  );
+  home.chat(
+    "leaf",
+    json!({"type": "task_created",
+      "request_id": "cron:improve-decoupling:2026-11-10T01:02:00+00:00:leaf",
+      "timestamp": "2026-11-10T01:02:00+00:00"}),
+  );
+  home.chat(
+    "leaf",
+    json!({"type": "run_finished", "run_id": "work-1", "outcome": "failed",
+      "timestamp": "2026-11-10T01:03:00+00:00"}),
+  );
+  let run_dir = home.session("leaf").join("data").join("runs").join("work-1");
+  fs::create_dir_all(&run_dir).unwrap();
+  let stderr = concat!(
+    "improve launch: review backend claude-opus-dataset (cc-claude)\n",
+    "origin/main fetched 2026-12-31T07:47:19Z into refs/improve/inflight/improve_decoupling_ at ",
+    "c5592c96d0bf0c839230bae77c2271b9b0c4c6e2\n",
+    "inflight-files: skipped draft pull request #4799 on branch charliebot/task-1794922401-7fcdd60a ",
+    "(last updated 2026-11-17T13:34:20Z): its files make no claim\n",
+    "Running as unit: improve-decoupling.scope; invocation ID: 4e2f306bce9e49a988975c4b4c1e2cb2\n",
+    "improve runner: the round's evidence directory already exists: ",
+    "/home/synthetic/improve/decoupling/evidence/20261231T0747Z\n",
+    "improve launch: exited 1 during the round end\n",
+  );
+  let trimmed = stderr.trim_end();
+  let error = &trimmed[trimmed.len() - 500..];
+  let record = json!({"id": "work-1", "kind": "work", "exit_code": 1, "error": error,
+    "ended_at": "2026-11-10T01:03:00+00:00"});
+  fs::write(run_dir.join("metadata.json"), record.to_string()).unwrap();
+  fs::write(run_dir.join("agent.stderr.log"), stderr).unwrap();
+  let rows = home.rows(&home.day(), Source::Job);
+  assert_eq!(rows.len(), 1, "{rows:?}");
+  assert_eq!(rows[0].signature, "job:improve-decoupling");
+  assert!(
+    rows[0].example_error.contains("the round's evidence directory already exists"),
+    "{rows:?}"
+  );
+}

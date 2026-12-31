@@ -26,6 +26,7 @@ mod ripgrep;
 mod row;
 mod scan;
 mod signature;
+mod tail;
 mod window;
 
 #[cfg(test)]

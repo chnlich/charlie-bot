@@ -209,7 +209,7 @@ fn the_round_end_exit_names_the_run_after_its_progress_lines() {
     "origin/main fetched 2026-12-18T06:18:58Z into refs/improve/inflight/improve_code_style_ at 61e0eb4f\n",
     "inflight-files: skipped draft pull request #4799 on branch charliebot/task-1794922401-7fcdd60a ",
     "(last updated 2026-11-17T13:34:20Z): its files make no claim\n",
-    "improve runner: the previous round still runs, so the direction clone keeps its checkout: /home/synthetic/x\n",
+    "improve runner: the launch directory /home/synthetic/x is kept: the round facts are not all in the evidence directory\n",
     "improve launch: exited 5 during the round end\n",
   );
   assert_eq!(

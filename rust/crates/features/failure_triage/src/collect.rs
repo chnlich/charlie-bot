@@ -16,7 +16,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
-use std::io::{BufReader, ErrorKind, Read, Seek, SeekFrom};
+use std::io::{BufReader, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -49,10 +49,8 @@ use crate::row::{CollectedSignature, EXAMPLE_LIMIT, Source};
 use crate::signature::{
   ExtractedCause, NoCauseShape, extract_run_cause, log_signature, normalize, run_signature,
 };
+use crate::tail::{STDERR_TAIL_BYTES, read_tail};
 use crate::window::Window;
-
-/// The bytes read from the end of a run's stderr log, matching the failure inventory's tail.
-const STDERR_TAIL_BYTES: u64 = 8_000;
 
 /// The window and the trees a scan reads.
 #[derive(Clone, Debug)]
@@ -460,22 +458,6 @@ fn reported_error(event: &Value) -> Option<String> {
     return None;
   }
   event.get("result").and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_string)
-}
-
-/// The last `max_bytes` of a file as text. A missing file reads as empty.
-fn read_tail(path: &Path, max_bytes: u64) -> Result<String> {
-  let mut file = match File::open(path) {
-    Ok(file) => file,
-    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(String::new()),
-    Err(error) => return Err(error).with_context(|| format!("reading {}", path.display())),
-  };
-  let length = file.metadata().with_context(|| format!("stating {}", path.display()))?.len();
-  file
-    .seek(SeekFrom::Start(length.saturating_sub(max_bytes)))
-    .with_context(|| format!("seeking {}", path.display()))?;
-  let mut bytes = Vec::new();
-  file.read_to_end(&mut bytes).with_context(|| format!("reading {}", path.display()))?;
-  Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn collect_logs(options: &ScanOptions, groups: &mut BTreeMap<String, Group>) -> Result<()> {

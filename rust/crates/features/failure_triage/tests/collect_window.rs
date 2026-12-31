@@ -229,8 +229,8 @@ fn a_record_error_of_only_progress_lines_names_no_cause() {
     "(last updated 2026-11-17T13:34:20Z): its files make no claim\n",
     "inflight-files: dropped the claim of branch charliebot/task-1797956641-5fafaa17 ",
     "(merged pull request #1234 at 2026-12-22T01:02:03Z): no commit of the branch is later than the merge\n",
-    "improve runner: the previous round still runs, so the direction clone keeps its checkout: ",
-    "/home/synthetic/improve/round-1\n",
+    "improve runner: the launch directory /home/synthetic/improve/launch/round-1 is kept: ",
+    "the round facts are not all in the evidence directory\n",
     "inflight-files: dropped the claim of worktree /home/synthetic/.charliebot/worktrees/charliebot-task-",
     "1797956641-5fafaa17 (branch charliebot/task-1797956641-5fafaa17; the worktree stays on disk): ",
     "no task record names it\n",
@@ -267,8 +267,8 @@ fn a_sentence_before_the_cut_progress_lines_is_the_signature() {
     "(last updated 2026-11-17T13:34:20Z): its files make no claim\n",
     "inflight-files: dropped the claim of branch charliebot/task-1797956641-5fafaa17 ",
     "(merged pull request #1234 at 2026-12-22T01:02:03Z): no commit of the branch is later than the merge\n",
-    "improve runner: the previous round still runs, so the direction clone keeps its checkout: ",
-    "/home/synthetic/improve/round-1\n",
+    "improve runner: the launch directory /home/synthetic/improve/launch/round-1 is kept: ",
+    "the round facts are not all in the evidence directory\n",
     "inflight-files: dropped the claim of worktree /home/synthetic/.charliebot/worktrees/charliebot-task-",
     "1797956641-5fafaa17 (branch charliebot/task-1797956641-5fafaa17; the worktree stays on disk): ",
     "no task record names it\n",
@@ -355,7 +355,7 @@ fn a_round_end_exit_names_a_run_whose_error_mirrors_its_progress_lines() {
     "warning: The last gc run reported the following. Please correct the root cause\n",
     "and remove .git/gc.log\n",
     "warning: There are too many unreachable loose objects; run 'git prune' to remove them.\n",
-    "improve runner: the previous round still runs, so the direction clone keeps its checkout: <path>\n",
+    "improve runner: the launch directory <path> is kept: the round facts are not all in the evidence directory\n",
     "improve launch: exited 5 during the round end",
   );
   let events_path = run_dir.join("events.jsonl");
@@ -376,6 +376,52 @@ fn a_round_end_exit_names_a_run_whose_error_mirrors_its_progress_lines() {
   assert_eq!(signatures.len(), 1, "{signatures:?}");
   assert_eq!(
     signatures[0].signature, "run:work:5:improve launch: exited <n> during the round end",
+    "{signatures:?}"
+  );
+}
+
+/// Run ea49abd9 of the 2026-12-31 scan: the runner refused the round because its evidence directory already exists,
+/// and the launch then reported its exit. The record's error is the stderr tail's last characters, cut inside the
+/// fetch line. The refusal is a failure line, so the run row names it ahead of the launch's exit, with the directory
+/// normalized.
+#[test]
+fn a_runner_refusal_names_its_reason_in_the_run_signature() {
+  let (_root, home, log_dir) = store_root();
+  let run_dir = home.join("sessions").join("triage").join("data").join("runs").join("run-h");
+  fs::create_dir_all(&run_dir).unwrap();
+  let stderr = concat!(
+    "improve launch: review backend claude-opus-dataset (cc-claude)\n",
+    "origin/main fetched 2026-12-31T07:47:19Z into refs/improve/inflight/improve_decoupling_ at ",
+    "c5592c96d0bf0c839230bae77c2271b9b0c4c6e2\n",
+    "inflight-files: skipped draft pull request #4799 on branch charliebot/task-1794922401-7fcdd60a ",
+    "(last updated 2026-11-17T13:34:20Z): its files make no claim\n",
+    "Running as unit: improve-decoupling.scope; invocation ID: 4e2f306bce9e49a988975c4b4c1e2cb2\n",
+    "improve runner: the round's evidence directory already exists: ",
+    "/home/synthetic/improve/decoupling/evidence/20261231T0747Z\n",
+    "improve launch: exited 1 during the round end\n",
+  );
+  let trimmed = stderr.trim_end();
+  let error = &trimmed[trimmed.len() - 500..];
+  assert!(error.starts_with("refs/improve/inflight/"), "{error}");
+  let events_path = run_dir.join("events.jsonl");
+  let record = serde_json::json!({
+    "id": "run-h",
+    "kind": "work",
+    "backend": "claude-sonnet-5-low-ext-5",
+    "exit_code": 1,
+    "ended_at": "2026-12-31T07:47:56.068021Z",
+    "error": error,
+    "events_ref": events_path.to_string_lossy(),
+  });
+  fs::write(run_dir.join("metadata.json"), record.to_string()).unwrap();
+  let event = serde_json::json!({"type": "error", "content": trimmed});
+  fs::write(&events_path, format!("{event}\n")).unwrap();
+  fs::write(run_dir.join("agent.stderr.log"), stderr).unwrap();
+  let signatures = scan(&home, &log_dir, "2026-12-31T00:00:00Z", "2027-01-01T00:00:00Z");
+  assert_eq!(signatures.len(), 1, "{signatures:?}");
+  assert_eq!(
+    signatures[0].signature,
+    "run:work:1:improve runner: the round's evidence directory already exists: <path> improve launch: exited <n> during the round end",
     "{signatures:?}"
   );
 }

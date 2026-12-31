@@ -27,14 +27,18 @@ use charliebot_store::metadata::{
   CREATED_AT_FIELD, EXIT_CODE_FIELD, MetadataReadError, SCHEDULED_TASK, TASK_PARENT_ID_FIELD,
   TASK_SCHEDULE_SLOTS, read_metadata_value,
 };
-use charliebot_store::run_records::{self, RunOutcomeKind, stop_requested_in_events};
+use charliebot_store::run_records::{
+  self, RunOutcomeKind, STDERR_LOG_NAME, stop_requested_in_events,
+};
 use jiff::Timestamp;
 use serde_json::Value;
 
 use crate::example::anchor;
 use crate::log_line::parse_log_line;
+use crate::record_cause::{record_error_cause, record_named_cause};
 use crate::row::{CollectedSignature, EXAMPLE_LIMIT, Source};
-use crate::signature::normalize;
+use crate::signature::{ExtractedCause, normalize};
+use crate::tail::{STDERR_TAIL_BYTES, read_tail};
 use crate::window::Window;
 
 /// The failure counts at which a streak gives a row.
@@ -149,11 +153,12 @@ fn read_event(log: &mut SessionLog, event: &Value) -> Result<()> {
   Ok(())
 }
 
-/// Add to a failed run's `error` what its record says: its error text, else its exit code. `None` when the record shows
-/// a capacity skip.
+/// Add to a failed run's `error` what its record says: the cause its error text names, the whole text when it names
+/// none, else its exit code. `None` when the record shows a capacity skip.
 fn with_record_cause(session_dir: &Path, mut fire: Fire) -> Result<Option<Fire>> {
   let Some(error) = fire.error.as_mut() else { return Ok(Some(fire)) };
-  let path = charliebot_store::layout::run_metadata_path(&run_dir(session_dir, &fire.id));
+  let dir = run_dir(session_dir, &fire.id);
+  let path = charliebot_store::layout::run_metadata_path(&dir);
   if !path.try_exists().with_context(|| format!("stating {}", path.display()))? {
     return Ok(Some(fire));
   }
@@ -167,7 +172,12 @@ fn with_record_cause(session_dir: &Path, mut fire: Fire) -> Result<Option<Fire>>
     return Ok(None);
   }
   if let Some(text) = text {
-    *error = format!("{error}: {}", text.trim());
+    let stderr = read_tail(&dir.join(STDERR_LOG_NAME), STDERR_TAIL_BYTES)?;
+    let cause = record_named_cause(text, &stderr).or_else(|| record_error_cause(text, &stderr));
+    *error = match cause {
+      Some(ExtractedCause::Cause { line, .. }) => format!("{error}: {line}"),
+      _ => format!("{error}: {}", text.trim()),
+    };
   } else if let Some(code) = code {
     *error = format!("{error} with exit code {code}");
   }

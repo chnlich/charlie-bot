@@ -195,7 +195,7 @@ struct CausePattern {
   shape: MatchShape,
 }
 
-const PATTERNS: [CausePattern; 22] = [
+const PATTERNS: [CausePattern; 23] = [
   CausePattern {
     expression: r"the previous round still runs: unit \S+sc?ope exists",
     shape: MatchShape::Fragment,
@@ -271,6 +271,9 @@ const PATTERNS: [CausePattern; 22] = [
     expression: r"(?i)(^|[^\w-])(error|failed|failure|exception|panicked)([^\w-]|$)",
     shape: MatchShape::WholeLine,
   },
+  // The improve runner's refusal, whose text can hold no class word. It reads the text without progress lines, which
+  // share the prefix, and ranks ahead of the launch's exit.
+  CausePattern { expression: r"^\s*improve runner: ", shape: MatchShape::WholeLine },
   // The launch's round-end exit. It is a fragment, so the progress lines of the same launch do not hide it.
   CausePattern {
     expression: r"(?m)^improve launch: exited \d+ during .*",
@@ -587,7 +590,8 @@ fn pattern_may_match(index: usize, text: &str, folded: &str) -> bool {
     ]),
     19 => text.contains("Error: ") || text.contains("Exception: "),
     20 => contains_any(&["error", "failed", "failure", "exception", "panicked"]),
-    21 => text.contains("improve launch: exited "),
+    21 => text.contains("improve runner: "),
+    22 => text.contains("improve launch: exited "),
     _ => unreachable!("every cause pattern has a prefilter"),
   }
 }

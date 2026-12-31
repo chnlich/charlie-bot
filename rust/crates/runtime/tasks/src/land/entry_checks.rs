@@ -47,6 +47,7 @@ pub(super) async fn queue_order<R: LandRemote>(
       repo: lane.ctx.repo_path.clone(),
       base_ref,
       sha: round.sha.clone(),
+      compile_lock: selected_integration::local_compile_lock(lane.home),
     };
     let declared = selected_integration::declared(&target).await;
     if !declared {

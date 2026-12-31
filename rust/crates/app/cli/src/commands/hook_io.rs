@@ -187,6 +187,8 @@ pub const NOTHING_RAN: &str =
 pub fn deny_decision(reason: &str) -> Value {
   let reason = if reason.contains(NOTHING_RAN) {
     reason.to_string()
+  } else if reason.ends_with('\n') {
+    format!("{reason}{NOTHING_RAN}")
   } else {
     format!("{reason} {NOTHING_RAN}")
   };
@@ -302,6 +304,11 @@ mod tests {
       assert_eq!(reason, format!("{guard_reason} {NOTHING_RAN}"));
       assert_eq!(deny_decision(reason), once);
     }
+    let multiline = deny_decision("first line\nsecond line\n");
+    assert_eq!(
+      multiline["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap(),
+      format!("first line\nsecond line\n{NOTHING_RAN}")
+    );
   }
 
   #[test]

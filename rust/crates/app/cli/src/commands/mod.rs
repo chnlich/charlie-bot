@@ -5,6 +5,7 @@ pub mod backup;
 pub mod caller_run_token;
 pub mod closed_task_roots;
 pub mod compaction_context;
+pub mod compile_run;
 pub mod config;
 pub mod delegate;
 pub mod delegate_dispatch_read;

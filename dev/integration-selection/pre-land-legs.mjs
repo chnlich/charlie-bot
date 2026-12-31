@@ -19,6 +19,84 @@ import { fileURLToPath } from 'node:url';
 import { runFilterset } from './run-filter.mjs';
 
 export const RESULT_MARKER = 'PRE_LAND_RESULT ';
+// SIGTERM cleanup has to finish inside the Rust runner's 25 s STOP_GRACE, so the TERM-to-KILL grace stays well
+// below it.
+export const PROCESS_GROUP_STOP_GRACE_MS = 10_000;
+
+// A child process must not hold the parent's inherited lock files. Node passes such open descriptors on, so each
+// command starts through a shell that closes every descriptor above stderr before `exec`; the shell keeps only the
+// standard streams that the spawn options set. The process id and process group stay the command's own.
+export function spawnWithoutInheritedFiles(command, args, options) {
+  const closeFiles = 'for entry in /proc/self/fd/*; do ' +
+    'fd=${entry##*/}; ' +
+    "case $fd in ''|*[!0-9]*|[012]) ;; *) eval \"exec $fd>&-\";; esac; " +
+    'done; exec "$@"';
+  return spawn('bash', ['-c', closeFiles, 'close-inherited-files', command, ...args], options);
+}
+
+// Watches every child process group the round starts, and on SIGTERM ends each group, waits until it is gone, and only
+// then exits. Children start through spawnWithoutInheritedFiles, so the inherited lock descriptors stay with this
+// process and the locks are released when it exits; waiting here is what keeps a compile from outliving them.
+// A process that ignores SIGTERM is killed after graceMs. The runners' synthetic scripts exercise this path.
+export function stopProcessGroupsOnSigterm({
+  graceMs = PROCESS_GROUP_STOP_GRACE_MS,
+  exit = (code) => process.exit(code),
+} = {}) {
+  const groups = new Set();
+  let stopping = false;
+  let forceSent = false;
+  let finished = false;
+
+  const groupAlive = (pid) => {
+    try {
+      process.kill(-pid, 0);
+      return true;
+    } catch (error) {
+      return error.code === 'EPERM';
+    }
+  };
+  const scan = () => {
+    for (const pid of groups) if (!groupAlive(pid)) groups.delete(pid);
+    if (stopping && groups.size === 0 && !finished) {
+      finished = true;
+      clearInterval(scanTimer);
+      if (forceTimer) clearTimeout(forceTimer);
+      exit(143);
+    }
+  };
+  const scanTimer = setInterval(scan, 50);
+  scanTimer.unref();
+  let forceTimer = null;
+
+  process.on('SIGTERM', () => {
+    if (stopping) return;
+    stopping = true;
+    scanTimer.ref();
+    forceTimer = setTimeout(() => {
+      forceSent = true;
+      for (const pid of groups) {
+        try { process.kill(-pid, 'SIGKILL'); } catch { /* The group ended first. */ }
+      }
+    }, graceMs);
+    for (const pid of groups) {
+      try { process.kill(-pid, 'SIGTERM'); } catch { /* The group ended first. */ }
+    }
+    scan();
+  });
+
+  return {
+    childStarted(child) {
+      if (!child.pid) return;
+      groups.add(child.pid);
+      child.once('close', () => setTimeout(scan, 10));
+      if (stopping) {
+        try { process.kill(-child.pid, forceSent ? 'SIGKILL' : 'SIGTERM'); } catch { /* The group ended first. */ }
+      }
+    },
+    stopRequested: () => stopping,
+  };
+}
+
 // An rdeps() filter that reaches more packages than this runs the narrow filter instead. The workspace's sets hold
 // either at most 9 packages or about 40, and a run of 40 takes most of the run budget, so no landing would see it end.
 const MAX_PACKAGES = 10;
@@ -198,11 +276,17 @@ async function main() {
   const env = { CARGO_PROFILE_DEV_DEBUG: '0', CARGO_BUILD_JOBS: '4', ...process.env };
   const result = { rustFailures: [], nodeFailures: [], shellFailures: [], narrowed: false, notRun: [], rustFilter: request.rustFilter, timedOut: false };
 
+  const groupStop = stopProcessGroupsOnSigterm();
   // Output goes to stderr, so stdout carries only the result line. The child leads its own process group, so the
   // deadline stops everything it started.
   const run = (command, args, { cwd = '.', capture = false, childEnv = env } = {}) => new Promise((resolve, reject) => {
+    if (groupStop.stopRequested()) {
+      reject(new Error('the round is stopping after SIGTERM'));
+      return;
+    }
     const stdio = ['ignore', capture ? 'pipe' : 2, 2];
-    const child = spawn(command, args, { cwd, env: childEnv, detached: true, stdio });
+    const child = spawnWithoutInheritedFiles(command, args, { cwd, env: childEnv, detached: true, stdio });
+    groupStop.childStarted(child);
     let stdout = '';
     child.stdout?.on('data', (chunk) => { stdout += chunk; });
     const timer = setTimeout(() => {
@@ -305,7 +389,10 @@ async function main() {
     if (request.onBase) shellFiles = shellFiles.filter((file) => existsSync(file));
     const shell = shellFiles.length > 0 && ((testEnv) => shellLeg(shellFiles, testEnv));
     if (!request.rustFilter && !request.rustTests?.length && files.length === 0) {
-      return shell ? withEmptyHome(env, (testEnv) => runInOrder([() => shell(testEnv)], () => result.timedOut)) : [];
+      return shell ? withEmptyHome(
+        env,
+        (testEnv) => runInOrder([() => shell(testEnv)], () => result.timedOut || groupStop.stopRequested()),
+      ) : [];
     }
     const metadata = JSON.parse(await succeed('cargo',
       ['metadata', '--locked', '--no-deps', '--format-version', '1'], { cwd: 'rust', capture: true }));
@@ -326,7 +413,7 @@ async function main() {
     return withEmptyHome(env, (testEnv) => runInOrder(
       [rust && (() => rustLeg(rust, testEnv)), files.length > 0 && (() => nodeLeg(files, testEnv)),
         shell && (() => shell(testEnv))],
-      () => result.timedOut));
+      () => result.timedOut || groupStop.stopRequested()));
   };
 
   const legs = await runLegs().catch((reason) => [{ status: 'rejected', reason }]);

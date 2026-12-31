@@ -2,10 +2,8 @@
 //! disk-sweep directory: the class, the bytes its removal freed (zero unless it was deleted), the path, and what became
 //! of it. The file records what the run did; the sweep never reads it back.
 
-use std::ffi::CString;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -91,19 +89,4 @@ pub(crate) fn write(dir: &Path, now: DateTime<Utc>, outcomes: &[PathOutcome]) ->
     .write_all(text.as_bytes())
     .with_context(|| format!("writing disk sweep record {}", path.display()))?;
   Ok(path)
-}
-
-/// The bytes available to unprivileged writers on the file system that holds `path`.
-pub fn free_bytes(path: &Path) -> Result<u64> {
-  let name = CString::new(path.as_os_str().as_bytes())
-    .with_context(|| format!("path {} holds a NUL byte", path.display()))?;
-  // SAFETY: a zeroed `statvfs` is a valid out-parameter, and `name` is a NUL-terminated path that outlives the call.
-  let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-  // SAFETY: as above; the call writes only into `stat`.
-  let status = unsafe { libc::statvfs(name.as_ptr(), &mut stat) };
-  if status != 0 {
-    return Err(std::io::Error::last_os_error())
-      .with_context(|| format!("reading free space of {}", path.display()));
-  }
-  Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
 }

@@ -1261,7 +1261,6 @@ dependencies = [
  "charliebot-compat",
  "charliebot-core",
  "charliebot-cron",
- "charliebot-disk-sweep",
  "charliebot-host-auth",
  "charliebot-html",
  "charliebot-services",

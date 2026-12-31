@@ -3,7 +3,8 @@
 The Rust `charliebot` binary: the dispatcher over the caller-bearing subcommands plus the
 runtime-owned ones (`src/commands/<name>.rs`, one file per subcommand). The shared client contract — base URL, auth
 headers, the retry/readback split, JSON output, session resolution — lives in `charliebot-cli-common`
-(`rust/crates/infra/cli-common`). This is the only CLI codebase.
+(`rust/crates/infra/cli-common`). This is the only CLI codebase. Two runtime-owned commands serialize local work
+that must not overlap: `scan-run` for heavy scans and `compile-run` for full-workspace compiles.
 
 ## Contract tests
 

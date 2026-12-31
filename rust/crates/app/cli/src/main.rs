@@ -21,13 +21,14 @@ use serde_json::Value;
 
 /// The subcommand vocabulary, sorted: every registered command with a
 /// caller. A caller-less name is an unknown name here.
-const COMMANDS: [&str; 48] = [
+const COMMANDS: [&str; 49] = [
   "artifact",
   "backend",
   "backup",
   "browser",
   "closed-task-roots",
   "compaction-context",
+  "compile-run",
   "config",
   "delegate",
   "discord",
@@ -143,6 +144,7 @@ fn run_subcommand(subcommand: &str, args: &[OsString], host: &LazyHost) -> Resul
     "browser" => charliebot_browser::cli::main(args),
     "closed-task-roots" => commands::closed_task_roots::main(args),
     "compaction-context" => commands::compaction_context::main(args),
+    "compile-run" => commands::compile_run::main(args),
     "config" => commands::config::main(args),
     "delegate" => commands::delegate::main(args, host),
     "discord" => charliebot_chat_threads::platforms::discord::cli::main(args, host),

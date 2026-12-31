@@ -9,7 +9,7 @@ use charliebot_agents::foreground::exit_notes::{EXIT_NOTES_ENV, append_note};
 use crate::commands::switch_helper;
 
 /// Commands that are never noted.
-const UNNOTED: [&str; 17] = [
+const UNNOTED: [&str; 18] = [
   // The operator chose another check for this one.
   "delegate",
   // Hooks and the call machinery: a block is their normal answer, and the call passes its command's code through.
@@ -27,6 +27,7 @@ const UNNOTED: [&str; 17] = [
   "feishu check",
   "slack check",
   "release-helper",
+  "compile-run",
   "scan-run",
   "screenshots check",
   switch_helper::SUBCOMMAND,

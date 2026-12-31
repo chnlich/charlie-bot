@@ -19,10 +19,18 @@
 //! waits for the first one's verdict. The script process inherits these locks, so they last as long as it does, also
 //! when the process that started it exits first. Making a slot also takes the repository's worktree lock
 //! (`charliebot_core::repo_worktree_lock`), which the script does not inherit.
+//!
+//! A local run (no `remote_run.hosts`) serializes its compiles through the host's full-compile lock after the session
+//! lock and before the slot locks, and waits for 30 GiB of free build space before the script. The shared lock module
+//! states the waiting bound. A run that gets no lock or space ends without a verdict, so the landing goes on.
+
+mod compile_coordination;
+#[cfg(test)]
+mod compile_tests;
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Write as _};
-use std::os::fd::{AsRawFd as _, BorrowedFd};
+use std::os::fd::BorrowedFd;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
@@ -38,7 +46,14 @@ use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
 use tokio::process::{Child, Command};
 
+pub(crate) use compile_coordination::local_compile_lock;
+use compile_coordination::{
+  FreeSpaceProbe, InheritedLock, compile_space_ready, production_free_space_probe,
+  take_compile_lock,
+};
+
 use super::shared::{GIT_READ_TIMEOUT, GIT_WRITE_TIMEOUT, now_rfc3339};
+use crate::compile_slots::POOL_DIR_NAME;
 use crate::git;
 
 /// The script a base declares the check with, relative to the repository root.
@@ -52,7 +67,6 @@ const ERROR_LOG_NAME: &str = "selected-integration-last-error.log";
 const LOG_TAIL_LINES: usize = 12;
 const LOCK_NAME: &str = "selected-integration.lock";
 /// The directory under the home's state directory that holds every repository's pool.
-const POOL_DIR_NAME: &str = "selected-integration";
 const HEAD_SLOTS: usize = 4;
 const BASE_SLOTS: usize = 2;
 /// The budget of one run, which leaves room for a build-slot wait, the rerun and the base round. A queued command
@@ -75,6 +89,8 @@ pub(crate) struct Target {
   pub(crate) repo: PathBuf,
   pub(crate) base_ref: String,
   pub(crate) sha: String,
+  /// The host's full-compile lock when the selected integration compiles locally; `None` on a host with build hosts.
+  pub(crate) compile_lock: Option<PathBuf>,
 }
 
 /// The pool that the sessions of `repo` share under the profile home `home`.
@@ -164,7 +180,12 @@ pub(super) async fn settle(target: &Target) -> RunResult {
 
 /// `settle`, with `program` running the script.
 async fn settle_with(target: &Target, program: &str) -> RunResult {
-  match run_once(target, program, RUN_BUDGET).await {
+  settle_within(target, program, RUN_BUDGET).await
+}
+
+/// `settle_with` with its budget given, for tests of a wait that loses to the budget.
+async fn settle_within(target: &Target, program: &str, budget: Duration) -> RunResult {
+  match run_once(target, program, budget).await {
     Ok(Some(result)) => result,
     Ok(None) => RunResult::not_ready(),
     Err(error) => {
@@ -240,6 +261,16 @@ async fn run_once(
   program: &str,
   budget: Duration,
 ) -> anyhow::Result<Option<RunResult>> {
+  run_once_with_free(target, program, budget, production_free_space_probe()).await
+}
+
+/// `run_once`, with the free-space reading given.
+async fn run_once_with_free(
+  target: &Target,
+  program: &str,
+  budget: Duration,
+  free_space: FreeSpaceProbe,
+) -> anyhow::Result<Option<RunResult>> {
   let result_path = result_path(target).await;
   if let Some(result) = stored_verdict(target, &result_path) {
     return Ok(Some(result));
@@ -254,6 +285,19 @@ async fn run_once(
   if let Some(result) = stored_verdict(target, &result_path) {
     return Ok(Some(result));
   }
+  // The order is a deadlock rule: session lock, compile lock, then the slot locks. A run waiting for a compile holds
+  // no slot, so an idle slot cleanup can take every slot lock without waiting for this one.
+  let compile = match &target.compile_lock {
+    Some(path) => {
+      let Some((lock, compile_deadline)) =
+        take_compile_lock(path, &target.session_dir, &target.sha, deadline).await?
+      else {
+        return Ok(None);
+      };
+      Some((lock, compile_deadline))
+    }
+    None => None,
+  };
   std::fs::create_dir_all(&target.pool_dir)
     .with_context(|| format!("cannot create {}", target.pool_dir.display()))?;
   let Some((tree, head_lock)) =
@@ -262,6 +306,11 @@ async fn run_once(
     return Ok(None);
   };
   let base_slot = take_slot(&target.pool_dir, "base-slot", BASE_SLOTS, Instant::now()).await?;
+  if let Some((_, compile_deadline)) = &compile
+    && !compile_space_ready(&target.pool_dir, &tree, *compile_deadline, &free_space).await?
+  {
+    return Ok(None);
+  }
   if !check_out(target, &tree, deadline).await? {
     return Ok(None);
   }
@@ -276,9 +325,13 @@ async fn run_once(
     }
     _ => {}
   }
-  let mut locks = vec![session_lock, head_lock];
+  let mut locks = vec![InheritedLock::File(session_lock)];
+  if let Some((lock, _)) = compile {
+    locks.push(InheritedLock::Compile(lock));
+  }
+  locks.push(InheritedLock::File(head_lock));
   let base_tree = base_slot.map(|(path, file)| {
-    locks.push(file);
+    locks.push(InheritedLock::File(file));
     path
   });
   let script = Script { tree: &tree, base_tree: base_tree.as_deref(), result_path: &result_path };
@@ -413,7 +466,7 @@ struct Script<'a> {
 /// (`stop`) and returns at once, because a landing must not wait for it.
 struct Running {
   child: Option<Child>,
-  locks: Vec<File>,
+  locks: Vec<InheritedLock>,
 }
 
 impl Drop for Running {
@@ -427,7 +480,7 @@ impl Drop for Running {
 /// Sends SIGTERM to `child` alone, which passes it on: a signal to the whole group would also end the SSH call with
 /// which `run.sh` stops its remote build. A thread then holds `locks` until the child's group is gone, and kills the
 /// group after `grace`.
-fn stop(mut child: Child, locks: Vec<File>, grace: Duration) {
+fn stop(mut child: Child, locks: Vec<InheritedLock>, grace: Duration) {
   let Some(pid) = child.id().and_then(|id| i32::try_from(id).ok()).map(Pid::from_raw) else {
     return;
   };
@@ -458,7 +511,7 @@ async fn run_script(
   program: &str,
   script: &Script<'_>,
   timeout_secs: u64,
-  locks: Vec<File>,
+  locks: Vec<InheritedLock>,
 ) -> anyhow::Result<Option<ExitStatus>> {
   let log_path = target.session_dir.join(LOG_NAME);
   let log = File::create(&log_path).with_context(|| log_path.display().to_string())?;
@@ -478,7 +531,7 @@ async fn run_script(
     .stdout(log.try_clone().with_context(|| log_path.display().to_string())?)
     .stderr(log)
     .process_group(0);
-  let lock_fds: Vec<_> = locks.iter().map(|file| file.as_raw_fd()).collect();
+  let lock_fds: Vec<_> = locks.iter().map(InheritedLock::fd).collect();
   // SAFETY: the closure only calls fcntl, which is async-signal-safe, on descriptors that `locks` keeps open past the
   // spawn.
   unsafe {
@@ -571,6 +624,7 @@ mod tests {
       repo,
       base_ref: "main".to_string(),
       sha,
+      compile_lock: None,
     }
   }
 
@@ -628,6 +682,7 @@ mod tests {
       repo: root.path().to_path_buf(),
       base_ref: "main".to_string(),
       sha: "abc".to_string(),
+      compile_lock: None,
     };
     conclude(&target, &result).unwrap();
     let line: serde_json::Value =
@@ -686,7 +741,7 @@ mod tests {
     until(|| ready.exists()).await;
     let held = root.path().join("held.lock");
     let file = lock(&held, Instant::now()).await.unwrap().unwrap();
-    stop(child, vec![file], Duration::from_millis(100));
+    stop(child, vec![InheritedLock::File(file)], Duration::from_millis(100));
     assert!(lock(&held, Instant::now()).await.unwrap().is_none());
     lock(&held, Instant::now() + Duration::from_secs(5)).await.unwrap().unwrap();
   }

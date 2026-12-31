@@ -282,6 +282,7 @@ impl TaskExecutionAdapter {
       repo,
       base_ref: remote_ref(review_text::review_published_branch(&base)),
       sha,
+      compile_lock: selected_integration::local_compile_lock(&home),
     });
     Ok(())
   }

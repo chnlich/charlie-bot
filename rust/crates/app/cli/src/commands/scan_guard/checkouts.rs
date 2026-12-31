@@ -110,6 +110,8 @@ pub(super) struct Run {
   pub argv: Vec<String>,
   pub dir: String,
   pub stages: Vec<Vec<String>>,
+  /// Whether this command runs under `charliebot compile-run`, including inside the shell text it starts.
+  pub compile_run: bool,
 }
 
 /// The process environment's value of `name`, or `None` when it is unset. The value keeps its bytes. The rules pass it to
@@ -127,6 +129,16 @@ pub(super) fn runs(
   text: &str,
   dir: &str,
   process_env: &dyn Fn(&str) -> Option<OsString>,
+) -> Result<Vec<Run>, String> {
+  runs_in(text, dir, process_env, false)
+}
+
+/// `runs`, with whether the text itself already runs under `compile-run`.
+fn runs_in(
+  text: &str,
+  dir: &str,
+  process_env: &dyn Fn(&str) -> Option<OsString>,
+  under_compile_run: bool,
 ) -> Result<Vec<Run>, String> {
   let mut found = Vec::new();
   // The variables the text assigns before each command: a bare `NAME=value` and an `export` both set them.
@@ -152,6 +164,11 @@ pub(super) fn runs(
       .collect::<Result<Vec<_>, _>>()?;
     let command_dir =
       chdir.iter().fold(here.clone(), |dir, target| tmp_env::cd_target(Some(target), &dir));
+    let compile_run = under_compile_run
+      || invocation.stages.iter().any(|stage| {
+        stage.first().is_some_and(|word| base_name(word) == "charliebot")
+          && stage.get(1).is_some_and(|word| word == words::COMPILE_RUN)
+      });
     let exports = words::export_assignments(&argv);
     assigned.extend(exports.iter().cloned());
     exported.extend(exports);
@@ -162,12 +179,12 @@ pub(super) fn runs(
     let mut env = exported.clone();
     env.extend(prefix);
     if let Some(nested) = words::nested_text(&argv) {
-      found.extend(runs(&nested, &command_dir, process_env)?);
+      found.extend(runs_in(&nested, &command_dir, process_env, compile_run)?);
     }
     if argv.first().is_some_and(|first| base_name(first) == "cd") {
       *dir = tmp_env::cd_target(argv.get(1).map(String::as_str), &here);
     }
-    found.push(Run { env, argv, dir: command_dir, stages });
+    found.push(Run { env, argv, dir: command_dir, stages, compile_run });
     Ok(ControlFlow::Continue(()))
   })?;
   Ok(found)

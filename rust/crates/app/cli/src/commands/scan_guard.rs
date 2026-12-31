@@ -29,13 +29,15 @@
 //! passes all three.
 //! A fetch or pull that would cut the history of a shared clone is refused by `shallow_fetch`, and a recursive copy of
 //! the session store or a whole session folder by `bulk_copy`.
-//! A heavy scan that runs outside `charliebot scan-run` is refused by `heavy_scan`.
+//! A heavy scan that runs outside `charliebot scan-run` is refused by `heavy_scan`, and a direct full-workspace
+//! compile of this checkout outside `charliebot compile-run` is refused by `full_compile`.
 
 mod bulk_copy;
 mod checkout_rules;
 mod checkouts;
 pub(crate) mod command;
 mod disk;
+mod full_compile;
 mod git_call;
 mod git_locks;
 mod heavy_scan;
@@ -274,6 +276,9 @@ fn text_refusal(command: &str, cwd: &str) -> Result<Option<String>, String> {
   }
   if let Some(form) = scan_forms(command, cwd)?.first() {
     return Ok(Some(form.reason().to_string()));
+  }
+  if let Some(reason) = full_compile::refusal(command, cwd) {
+    return Ok(Some(reason));
   }
   Ok(heavy_scan::refusal(command, cwd))
 }

@@ -142,6 +142,10 @@ impl ConfigSection {
   }
 }
 
+impl SectionModel for RemoteRunConfig {
+  const KEY: &'static str = REMOTE_RUN_KEY;
+}
+
 /// The value a backend option's model holds for a type-specific field the entry omits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OptionFieldDefault {

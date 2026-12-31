@@ -25,7 +25,11 @@ impl Store {
       session_id,
       identity,
       session_gen,
-      TaskTreeActivity { has_running_tasks: false, work_state: "idle".to_string() },
+      TaskTreeActivity {
+        has_running_tasks: false,
+        work_state: "idle".to_string(),
+        has_queued_start: false,
+      },
     );
   }
 }

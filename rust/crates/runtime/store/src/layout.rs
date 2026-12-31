@@ -21,7 +21,7 @@ pub const ARTIFACTS_DIR_NAME: &str = "artifacts";
 pub const CHAT_EVENTS_FILE_NAME: &str = "chat_events.jsonl";
 /// The format version of the fact checkpoint ([`crate::fact_checkpoint`]). Its file name carries the version, so a
 /// release reads only the checkpoints its own version wrote.
-pub const FACT_CHECKPOINT_VERSION: u64 = 10;
+pub const FACT_CHECKPOINT_VERSION: u64 = 11;
 /// The name a fact checkpoint had before the names carried a version. No release reads it.
 pub const LEGACY_FACT_CHECKPOINT_FILE_NAME: &str = "fact_checkpoint.json";
 const FACT_CHECKPOINT_FILE_PREFIX: &str = "fact_checkpoint.v";

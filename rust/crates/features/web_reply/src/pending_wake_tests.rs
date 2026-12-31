@@ -14,7 +14,7 @@ use time::format_description::well_known::Rfc3339;
 
 use super::*;
 use crate::test_support::Home;
-pub(super) use crate::test_support::running_run;
+pub(super) use crate::test_support::{queued_run, queued_run_of_kind, running_run, user_event};
 
 pub(super) fn turn(
   session_id: &str,
@@ -194,6 +194,104 @@ async fn a_running_worker_passes() {
   let root = home.manager("root", None).await;
   let worker = home.worker(&root, "worker").await;
   running_run(&home, &worker);
+  assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Pass);
+}
+
+/// A delegated run registers before its process starts, which can take over a minute on a loaded host. The queued
+/// run keeps the line active as a running one does, on an unmarked and on a marked line.
+#[tokio::test]
+async fn a_worker_whose_run_is_queued_to_start_passes() {
+  for marked in [false, true] {
+    let home = Home::new();
+    let root = home.manager("root", None).await;
+    if marked {
+      update_metadata(&home, &root, |meta| {
+        meta.set_extra(WEB_STATUS, json!({"keep_improving": true, "waiting": []}));
+      })
+      .await;
+    }
+    let worker = home.worker(&root, "worker").await;
+    queued_run(&home, &worker, "run-queued");
+    assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Pass, "marked: {marked}");
+  }
+}
+
+#[tokio::test]
+async fn a_grandchild_whose_run_is_queued_to_start_passes() {
+  let home = Home::new();
+  let root = home.manager("root", None).await;
+  let manager = home.child(&root, "manager").await;
+  let worker = home.worker(&manager, "worker").await;
+  queued_run(&home, &worker, "run-queued");
+  assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Pass);
+}
+
+/// A queued run that can no longer start keeps nothing active: one whose launch was withheld, one a stop request
+/// settled, one whose task closed, and one that failed.
+#[tokio::test]
+async fn a_queued_run_that_cannot_start_keeps_nothing_active() {
+  for case in ["withheld", "stopped", "closed", "failed"] {
+    let home = Home::new();
+    let root = home.manager("root", None).await;
+    let worker = home.worker(&root, "worker").await;
+    queued_run(&home, &worker, "run-queued");
+    match case {
+      "withheld" => {
+        home
+          .append(
+            &worker,
+            json!({"type": "run_launch_withheld", "run_id": "run-queued", "reason": "prompt preparation failed"}),
+          )
+          .await;
+      }
+      "stopped" => {
+        home.append(&worker, json!({"type": "run_stop_requested", "run_id": "run-queued"})).await;
+      }
+      "closed" => close_task(&home, &worker).await,
+      _ => {
+        home
+          .append(
+            &worker,
+            json!({"type": "run_finished", "run_id": "run-queued", "outcome": "failed"}),
+          )
+          .await;
+      }
+    }
+    assert_eq!(
+      answer(&home, &web_turn(&root)).await,
+      CheckResult::Block(block_reason(None)),
+      "{case}"
+    );
+    let mut events = user_turn();
+    events.push(block_record());
+    let input = turn(&root, false, 0, json!({"goal": "a goal", "waiting": []}), events);
+    assert_eq!(answer(&home, &input).await, CheckResult::Notice(NOTICE.to_string()), "{case}");
+  }
+}
+
+/// A queued manager turn with no bound input and no pending input can never start: the dispatcher skips it and the
+/// executor leaves it unlaunched, so it keeps nothing active.
+#[tokio::test]
+async fn a_void_queued_manager_turn_keeps_nothing_active() {
+  let home = Home::new();
+  let root = home.manager("root", None).await;
+  let manager = home.child(&root, "manager").await;
+  queued_run_of_kind(&home, &manager, "run-queued", "manager_turn");
+  assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Block(block_reason(None)));
+  let mut events = user_turn();
+  events.push(block_record());
+  let input = turn(&root, false, 0, json!({"goal": "a goal", "waiting": []}), events);
+  assert_eq!(answer(&home, &input).await, CheckResult::Notice(NOTICE.to_string()));
+}
+
+/// The same queued manager turn starts once a pending input gives it a turn, so it keeps the line active.
+#[tokio::test]
+async fn a_queued_manager_turn_with_a_pending_input_passes() {
+  let home = Home::new();
+  let root = home.manager("root", None).await;
+  let manager = home.child(&root, "manager").await;
+  queued_run_of_kind(&home, &manager, "run-queued", "manager_turn");
+  home.append(&manager, user_event("a message for the manager")).await;
   assert_eq!(answer(&home, &web_turn(&root)).await, CheckResult::Pass);
 }
 
@@ -706,6 +804,21 @@ async fn project_wake_groups_old_items_and_stopped_teams_by_lead() {
     assert!(content.contains("ship") && !content.contains("later"));
     assert!(content.contains(&charliebot_store::waiting_item_id::item_id("choose", "", "")));
   }
+}
+
+/// A team member whose run is queued to start is not stood still: the daily report wakes nothing.
+#[tokio::test]
+async fn project_wake_a_queued_run_keeps_the_team_active() {
+  let home = Home::new();
+  let lead = project(&home, "lead").await;
+  let child = home.child(&lead, "team").await;
+  update_metadata(&home, &child, |meta| {
+    meta.created_at = UtcDateTime::parse("2026-11-10T12:00:00Z").unwrap()
+  })
+  .await;
+  queued_run(&home, &child, "run-queued");
+  fire_project_wake(&home, 72).await;
+  assert!(home.handles.tasks.dispatch.pending_inputs(&lead).unwrap().is_empty());
 }
 
 /// A stored Waiting on you item of `session_id`, as a status set before the thread rule left it.

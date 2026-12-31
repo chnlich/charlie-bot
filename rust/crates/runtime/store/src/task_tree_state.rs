@@ -9,6 +9,7 @@ use std::time::Instant;
 use charliebot_core::fsutil::FileBytes;
 use charliebot_core::text_repr::sha256_hex;
 use imbl::Vector;
+#[cfg(test)]
 use memchr::memmem::Finder;
 
 use crate::compact::{CompactValue, ParseKeys};
@@ -201,6 +202,7 @@ impl PrefixIndex {
   }
 
   /// The indexed events whose stored line contains `text`, in history order. Only the matching lines are parsed.
+  #[cfg(test)]
   fn events_containing(&self, text: &str) -> Vec<SharedChatEvent> {
     let lines = &self.bytes[self.lines_start..self.lines_end];
     let finder = Finder::new(text);
@@ -317,6 +319,7 @@ impl EventIdIndex {
 
   /// The indexed events that can hold the string `text`, in history order: every event with it, and possibly others.
   /// A checkpoint's prefix parses only the lines that contain it. A text that JSON would write escaped takes every event.
+  #[cfg(test)]
   pub(crate) fn events_naming(&self, text: &str) -> Vec<SharedChatEvent> {
     let written_raw =
       text.bytes().all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'"' | b'\\' | b'/'));
@@ -529,11 +532,23 @@ pub(crate) struct CachedRunFactsAt {
   pub(crate) facts: Arc<RunFacts>,
 }
 
-/// The node's current running and queued work verdict.
+/// The node's current work verdict: `work_state` is the sidebar's running/waiting/idle spelling, while
+/// `has_queued_start` marks a queued run that can still start, which keeps a line active as a running one does.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TaskTreeActivity {
   pub has_running_tasks: bool,
   pub work_state: String,
+  /// Whether an unsettled queued run of the open task can still start or be reported: not foreign to this home,
+  /// not under a closed ancestor, not withheld, and for a queued manager turn with no bound input, one that pending
+  /// inputs still give a turn.
+  pub has_queued_start: bool,
+}
+
+impl TaskTreeActivity {
+  /// Whether the node's own work keeps a line active: a running task, or a queued run that can still start.
+  pub fn is_active(&self) -> bool {
+    self.has_running_tasks || self.has_queued_start
+  }
 }
 
 /// One child row of a task-tree page: the node's derived facts, read in one pass over the history.
@@ -542,6 +557,10 @@ pub struct TaskTreeRow {
   pub session_id: String,
   pub task_state: String,
   pub work_state: String,
+  /// Whether the row's own activity is active for a wake check: `work_state` running or a queued run that can start.
+  pub has_queued_start: bool,
+  /// Whether any descendant's activity is active for a wake check, judged in the same pass as the row's counts.
+  pub has_active_descendant: bool,
   pub archived: bool,
   pub child_count: usize,
   pub open_descendant_count: usize,

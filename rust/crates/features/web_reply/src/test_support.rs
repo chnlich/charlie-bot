@@ -720,6 +720,24 @@ pub fn id_of(event: &Value) -> &str {
   event["id"].as_str().expect("an appended event carries its id")
 }
 
+/// Records a run of `session_id` that is registered but not yet launched: no pid, no start, no end.
+pub(crate) fn queued_run(home: &Home, session_id: &str, run_id: &str) {
+  queued_run_of_kind(home, session_id, run_id, "work");
+}
+
+/// [`queued_run`] of the run kind `kind` names.
+pub(crate) fn queued_run_of_kind(home: &Home, session_id: &str, run_id: &str, kind: &str) {
+  let run_path = home.features.store.run_metadata_path(session_id, run_id);
+  fs::create_dir_all(run_path.parent().expect("the run directory")).expect("the run directory");
+  let run = json!({
+    "id": run_id,
+    "session_id": session_id,
+    "kind": kind,
+    "input_event_ids": [],
+  });
+  fs::write(run_path, run.to_string()).expect("the run record");
+}
+
 /// Records a run of `session_id` whose process is this test's own, so the run reads as running.
 pub(crate) fn running_run(home: &Home, session_id: &str) {
   let process = charliebot_core::proc_identity::read_pid_stat(std::process::id())

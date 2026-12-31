@@ -1945,29 +1945,27 @@ fn task_fact_event_index_checks_hash_collisions_by_event_id() {
 #[test]
 fn node_state_view_retains_one_shared_node_facts_owner() {
   let facts = Arc::new(NodeFacts::default());
-  let state = NodeState {
-    facts: Arc::clone(&facts),
-    runs: Arc::new(RunFacts::default()),
-    malformed_task_events: None,
-  };
+  let state = NodeState { facts: Arc::clone(&facts), runs: Arc::new(RunFacts::default()) };
 
   assert!(Arc::ptr_eq(&facts, &state.facts));
   assert_eq!(Arc::strong_count(&facts), 2, "the view adds one Arc owner and no RunFacts copy");
 }
 
 #[test]
-fn withheld_reason_scans_events_in_order_without_retaining_run_entries() {
+fn the_latest_withheld_fact_decides_a_runs_withheld_state() {
   let events = [
     json!({"type": "run_launch_withheld", "run_id": "run-a", "reason": "closed task"}),
     json!({"type": "run_launch_withheld", "run_id": "run-b", "reason": "other task"}),
     json!({"type": "run_launch_withheld", "run_id": "run-a", "reason": ""}),
   ];
-  let mut visited = 0;
-  let compact: Vec<ChatEvent> = events.iter().map(ChatEvent::from_value).collect();
-  let withheld = has_withheld_reason(compact.iter().inspect(|_| visited += 1), "run-a");
+  let mut facts = RunFacts::default();
+  for event in &events {
+    facts.observe(&ChatEvent::from_value(event));
+  }
 
-  assert_eq!(visited, 3, "the scan visits each event once");
-  assert!(!withheld, "the latest empty reason clears the earlier withheld state");
+  assert!(facts.withheld("run-b"), "a withheld fact with a reason marks the run");
+  assert!(!facts.withheld("run-a"), "the latest empty reason clears the earlier withheld state");
+  assert!(!facts.withheld("run-c"), "a run with no withheld fact is not withheld");
 }
 
 #[test]
@@ -2707,7 +2705,7 @@ async fn activity_of_a_node_with_fifty_runs_reads_its_history_once() {
   let home = tempfile::tempdir().unwrap();
   let store = make_store(home.path());
   let node = create_node(&store, "fifty-runs", None, TaskProfile::Manager).await;
-  // The records and facts land as files: 30 finished runs, 10 stopped queued runs and 10 queued runs.
+  // The records and facts land as files: 30 finished runs, 10 stopped queued runs and 10 queued runs that can start.
   let mut facts = String::new();
   for index in 0..50 {
     let run_id = format!("run-{index:02}");
@@ -2737,7 +2735,11 @@ async fn activity_of_a_node_with_fifty_runs_reads_its_history_once() {
   );
   assert_eq!(
     activity,
-    TaskTreeActivity { has_running_tasks: false, work_state: "waiting".to_string() }
+    TaskTreeActivity {
+      has_running_tasks: false,
+      work_state: "waiting".to_string(),
+      has_queued_start: true
+    }
   );
   assert!(store.cached_chat_events(&node.id).is_none(), "the derivation loads no cached history");
 
@@ -2869,7 +2871,11 @@ async fn a_boot_pass_eviction_keeps_the_node_state_for_the_first_sidebar_read() 
   store.evict_recovery_history(&node.id);
 
   let reads = store.history_work().file_reads;
-  let waiting = TaskTreeActivity { has_running_tasks: false, work_state: "waiting".to_string() };
+  let waiting = TaskTreeActivity {
+    has_running_tasks: false,
+    work_state: "waiting".to_string(),
+    has_queued_start: true,
+  };
   assert_eq!(store.task_tree_activity(&node.id).unwrap(), waiting);
   assert_eq!(store.task_state(&node.id).unwrap(), "open");
   assert_eq!(
@@ -2917,7 +2923,11 @@ async fn a_runless_node_is_idle_without_a_history_read() {
   let activity = store.task_tree_activity(&node.id).unwrap();
   assert_eq!(
     activity,
-    TaskTreeActivity { has_running_tasks: false, work_state: "idle".to_string() }
+    TaskTreeActivity {
+      has_running_tasks: false,
+      work_state: "idle".to_string(),
+      has_queued_start: false
+    }
   );
   assert_eq!(store.task_tree_activity(&node.id).unwrap(), activity);
   assert_eq!(history_reads(&store), before);
@@ -2936,7 +2946,11 @@ async fn an_activity_verdict_that_read_proc_is_not_memoized() {
   let pid_start = charliebot_core::proc_identity::read_pid_stat(pid).unwrap().pid_start;
   store.record_launch(&node.id, "live", pid, &pid_start).await.unwrap();
 
-  let running = TaskTreeActivity { has_running_tasks: true, work_state: "running".to_string() };
+  let running = TaskTreeActivity {
+    has_running_tasks: true,
+    work_state: "running".to_string(),
+    has_queued_start: false,
+  };
   assert_eq!(store.task_tree_activity(&node.id).unwrap(), running);
   assert!(
     !store.activity_cache.lock().unwrap().contains_key(&node.id),
@@ -3032,7 +3046,11 @@ async fn activity_answers_from_the_fact_checkpoint_and_sealed_fold() {
   let activity = store.task_tree_activity(&node.id).unwrap();
   assert_eq!(
     activity,
-    TaskTreeActivity { has_running_tasks: false, work_state: "waiting".to_string() }
+    TaskTreeActivity {
+      has_running_tasks: false,
+      work_state: "waiting".to_string(),
+      has_queued_start: true
+    }
   );
   assert_eq!(store.history_fact_walk_count(), walks_before, "the run facts walk nothing");
   assert_eq!(
@@ -3190,7 +3208,11 @@ async fn activity_walks_past_a_sealed_task_fold_error() {
   let activity = store.task_tree_activity(&node.id).unwrap();
   assert_eq!(
     activity,
-    TaskTreeActivity { has_running_tasks: false, work_state: "waiting".to_string() }
+    TaskTreeActivity {
+      has_running_tasks: false,
+      work_state: "waiting".to_string(),
+      has_queued_start: true
+    }
   );
 }
 

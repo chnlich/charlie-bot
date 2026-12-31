@@ -69,8 +69,9 @@ use crate::{ControlGuard, Store, StoreError, StoreResult};
 
 pub(crate) const TREE_INDEX_TTL: Duration = Duration::from_secs(2);
 
-// The facts a node's Run verdicts read: terminal outcomes and stop requests.
-const RUN_FACT_TYPES: &[&str] = &[event_types::RUN_FINISHED, event_types::RUN_STOP_REQUESTED];
+// The facts a node's Run verdicts read: terminal outcomes, stop requests and withheld launches.
+const RUN_FACT_TYPES: &[&str] =
+  &[event_types::RUN_FINISHED, event_types::RUN_STOP_REQUESTED, event_types::RUN_LAUNCH_WITHHELD];
 // Bound on the non-archived descendants one subtree walk may hold. Archived ones do not count.
 pub(crate) const TASK_DESCENDANT_NODE_LIMIT: usize = 1000;
 const SUCCESSOR_HOP_LIMIT: usize = 100;
@@ -166,7 +167,6 @@ pub trait StructuralBlockers: Send + Sync {
 pub struct NodeState {
   facts: Arc<NodeFacts>,
   pub runs: Arc<RunFacts>,
-  malformed_task_events: Option<Arc<Vec<SharedChatEvent>>>,
 }
 
 impl NodeState {
@@ -188,40 +188,8 @@ impl NodeState {
     run: &RunRecord,
     boot: &mut HostBoot,
   ) -> StoreResult<RunDisplayState> {
-    self.runs.display_state(run, boot, || self.withheld_reason(&run.id))
+    self.runs.display_state(run, boot, || self.runs.withheld(&run.id))
   }
-
-  /// Whether the node's history records a `run_launch_withheld` reason for `run_id`, the question that
-  /// `withheld_reason_in_events` answers for a queued run. The scan runs only when [`Self::display_state`]'s closure
-  /// asks it, so a settled run never walks the history.
-  fn withheld_reason(&self, run_id: &str) -> bool {
-    match (self.facts.task.as_ref(), self.malformed_task_events.as_deref()) {
-      (Ok(task), None) => has_withheld_reason(
-        task.events_by_id.events_naming(run_id).iter().map(|event| event.as_ref()),
-        run_id,
-      ),
-      (Err(_), Some(events)) => {
-        has_withheld_reason(events.iter().map(|event| event.as_ref()), run_id)
-      }
-      (Err(_), None) => {
-        unreachable!("an invalid task fold retains the source events for Run display-state reads")
-      }
-      (Ok(_), Some(_)) => unreachable!("valid task facts do not retain a fallback event view"),
-    }
-  }
-}
-
-fn has_withheld_reason<'a>(events: impl Iterator<Item = &'a ChatEvent>, run_id: &str) -> bool {
-  let mut withheld = None;
-  for event in events {
-    if event.get("type").and_then(CompactValue::as_str) == Some(event_types::RUN_LAUNCH_WITHHELD)
-      && event.get(event_types::RUN_ID).and_then(CompactValue::as_str) == Some(run_id)
-    {
-      withheld =
-        event.get("reason").and_then(CompactValue::as_str).filter(|reason| !reason.is_empty());
-    }
-  }
-  withheld.is_some()
 }
 
 impl Deref for NodeState {
@@ -362,7 +330,7 @@ impl TaskTreeSnapshot {
 /// the pass is seen by every read of that node or by none. Each activity verdict is keyed on its node's own
 /// run-record generation, read before the node's run records.
 pub(crate) struct NodeReads<'a> {
-  store: &'a Store,
+  pub(crate) store: &'a Store,
   identities: HashMap<String, Option<FileIdentity>>,
   states: HashMap<String, TaskState>,
   activities: HashMap<String, TaskTreeActivity>,
@@ -437,7 +405,8 @@ impl<'a> NodeReads<'a> {
     )
   }
 
-  /// The node's activity. A queued run reads this pass's task state for its gate.
+  /// The node's activity. A queued run reads this pass's task state for its gate, and a queued manager turn with no
+  /// bound input reads the memoized node state for its pending inputs.
   pub(crate) fn activity(&mut self, session_id: &str) -> StoreResult<TaskTreeActivity> {
     if let Some(activity) = self.activities.get(session_id) {
       return Ok(activity.clone());
@@ -463,6 +432,10 @@ impl<'a> NodeReads<'a> {
 
   /// Derive the activity from the run records and, when a run is unsettled, the run facts at the pass's identity.
   ///
+  /// A queued run of the open task also answers whether it can still start ([`Store::queued_run_can_start`]), which
+  /// sets `has_queued_start`. Only a queued manager turn with no bound input reads the node's pending inputs, through
+  /// the memoized node state, so every other queued run costs no history read.
+  ///
   /// Returns whether the derivation read `/proc` for a launched run's liveness. Such a verdict is not memoized.
   fn derive_activity(
     &mut self,
@@ -483,13 +456,32 @@ impl<'a> NodeReads<'a> {
     let mut boot = HostBoot::default();
     let mut running = false;
     let mut waiting = false;
+    let mut queued_start = false;
+    let mut task_open: Option<bool> = None;
+    let mut closed_ancestor: Option<bool> = None;
+    let mut turn_pending: Option<bool> = None;
     for run in runs.iter() {
-      // The activity's queued verdict reads the task-open gate below, never a withheld reason.
-      match facts.display_state(run, &mut boot, || false)? {
+      match facts.display_state(run, &mut boot, || facts.withheld(&run.id))? {
         RunDisplayState::Running => running = true,
         // Queued and withheld runs both wait on an open task. A closed task's queued run never launches.
-        RunDisplayState::Queued | RunDisplayState::Withheld => {
-          if self.task_state(session_id)? == "open" {
+        RunDisplayState::Queued => {
+          if self.node_task_open(session_id, &mut task_open)? {
+            waiting = true;
+            let closed = match closed_ancestor {
+              Some(closed) => closed,
+              None => {
+                let closed = self.has_closed_ancestor(session_id)?;
+                closed_ancestor = Some(closed);
+                closed
+              }
+            };
+            if self.store.queued_run_can_start(session_id, run, closed, &mut turn_pending)? {
+              queued_start = true;
+            }
+          }
+        }
+        RunDisplayState::Withheld => {
+          if self.node_task_open(session_id, &mut task_open)? {
             waiting = true;
           }
         }
@@ -507,8 +499,11 @@ impl<'a> NodeReads<'a> {
     } else {
       "idle"
     };
-    let activity =
-      TaskTreeActivity { has_running_tasks: running, work_state: work_state.to_string() };
+    let activity = TaskTreeActivity {
+      has_running_tasks: running,
+      work_state: work_state.to_string(),
+      has_queued_start: queued_start,
+    };
     Ok((activity, boot.was_read()))
   }
 }
@@ -864,7 +859,7 @@ impl Store {
         };
         if let Some((version, facts, runs)) = self.sealed_node_state(session_id, identity, archived)
         {
-          return Ok((version, self.node_state_from(session_id, facts, runs)?));
+          return Ok((version, self.node_state_from(facts, runs)?));
         }
         // The checkpoint answers the fold the whole log answers, and memoizes it under the log's identity, so the
         // answer needs no history read. A checkpoint that is absent, torn or stale folds nothing, and the scan below
@@ -872,7 +867,7 @@ impl Store {
         if let Some((version, facts, runs)) =
           self.checkpoint_state(session_id, identity, archived)?
         {
-          return Ok((version, self.node_state_from(session_id, facts, runs)?));
+          return Ok((version, self.node_state_from(facts, runs)?));
         }
         // The scan folds the log's snapshot and its seal memoizes the state, so a later read answers without a scan.
         return self.cold_node_state(session_id);
@@ -974,20 +969,16 @@ impl Store {
       Some(runs) => runs,
       None => self.run_facts(session_id)?,
     };
-    self.node_state_from(session_id, facts, runs)
+    self.node_state_from(facts, runs)
   }
 
-  /// A node state from the facts and run facts one fold produced. Malformed task facts keep the session's whole event
-  /// list for the state's report, which is the one history load a state read makes, and only for a malformed task.
+  /// A node state from the facts and run facts one fold produced.
   pub(crate) fn node_state_from(
     &self,
-    session_id: &str,
     facts: Arc<NodeFacts>,
     runs: Arc<RunFacts>,
   ) -> StoreResult<Arc<NodeState>> {
-    let malformed_task_events =
-      if facts.task.is_err() { Some(self.load_all_facts_shared_sync(session_id)?) } else { None };
-    Ok(Arc::new(NodeState { facts, runs, malformed_task_events }))
+    Ok(Arc::new(NodeState { facts, runs }))
   }
 
   fn cached_run_facts(&self, session_id: &str) -> Option<Arc<RunFacts>> {
@@ -1290,11 +1281,12 @@ impl Store {
     Ok(TaskTreeSnapshot { index: self.tree_index()? })
   }
 
-  /// One page of one parent's children, in the snapshot's order, with an archived row that has running work kept.
+  /// One page of one parent's children, in the snapshot's order, with an archived row that has active work kept.
   ///
-  /// An archived row stays navigable while running work lives at or below it: dropping it would sever the path to that
-  /// work in a partial client tree. The row's own work state counts, so a running leaf below a retained archived parent
-  /// keeps that parent's child page visible. The row still reports `archived`.
+  /// An archived row stays navigable while active work — running, or a queued run that can still start — lives at or
+  /// below it: dropping it would sever the path to that work in a partial client tree. The row's own work state
+  /// counts, so an active leaf below a retained archived parent keeps that parent's child page visible. The row
+  /// still reports `archived`.
   ///
   /// `after` is the `(created_at, session_id)` of the previous page's last row, and `limit` is the page size. The page
   /// computes its own rows and the one row that proves `has_more`, never the parent's whole child list. On a home whose
@@ -1375,7 +1367,8 @@ impl Store {
       if !include_archived
         && row.archived
         && row.work_state != "running"
-        && row.running_descendant_count == 0
+        && !row.has_queued_start
+        && !row.has_active_descendant
       {
         continue;
       }
@@ -1504,19 +1497,24 @@ impl Store {
     let descendants = reads.descendant_ids(index, session_id)?;
     let mut open_descendant_count = 0;
     let mut running_descendant_count = 0;
+    let mut has_active_descendant = false;
     for descendant in descendants {
       if reads.task_state(&descendant)? == "open" {
         open_descendant_count += 1;
       }
-      if reads.activity(&descendant)?.work_state == "running" {
+      let activity = reads.activity(&descendant)?;
+      if activity.work_state == "running" {
         running_descendant_count += 1;
       }
+      has_active_descendant |= activity.is_active();
     }
     let activity = reads.activity(session_id)?;
     Ok(TaskTreeRow {
       session_id: session_id.to_string(),
       task_state: reads.task_state(session_id)?,
       work_state: activity.work_state,
+      has_queued_start: activity.has_queued_start,
+      has_active_descendant,
       archived: reads.archived(index, session_id, &mut HashMap::new())?,
       child_count: index.children.get(&Some(session_id.to_string())).map_or(0, Vec::len),
       open_descendant_count,
@@ -2300,7 +2298,8 @@ impl Store {
     )))
   }
 
-  /// Derive live and waiting work for one task node, as `TaskSessions.activity_of` does.
+  /// Derive live and waiting work for one task node, as `TaskSessions.activity_of` does, with `has_queued_start`
+  /// marking a queued run that can still start.
   ///
   /// A node without runs is idle, and its derivation reads no history. Otherwise one [`Store::node_state`] read answers
   /// the task state and the facts of every run. The verdict is memoized on the run-record generation and, for a node

@@ -402,7 +402,7 @@ impl Store {
               Some(version) => version,
               None => self.next_node_state_version.fetch_add(1, Ordering::Relaxed),
             };
-          Ok((version, self.node_state_from(session_id, scanned.facts(), scanned.runs())?))
+          Ok((version, self.node_state_from(scanned.facts(), scanned.runs())?))
         }
         ColdSnapshot::Warm((generation, list_identity, live)) => {
           self.node_state_of(session_id, generation, list_identity, &live)

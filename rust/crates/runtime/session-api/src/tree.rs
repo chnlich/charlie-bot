@@ -20,6 +20,8 @@ struct SessionRow<'a> {
   task_parent_id: Option<&'a str>,
   task_state: &'a str,
   work_state: &'a str,
+  /// Whether the row's own queued run can still start, beside `work_state`'s running verdict.
+  has_queued_start: bool,
   archived: bool,
   child_count: usize,
   open_descendant_count: usize,
@@ -149,6 +151,7 @@ fn session_row<'a>(
     task_parent_id: meta.task_parent_id.as_deref(),
     task_state: &row.task_state,
     work_state: &row.work_state,
+    has_queued_start: row.has_queued_start,
     archived: row.archived,
     child_count: row.child_count,
     open_descendant_count: row.open_descendant_count,

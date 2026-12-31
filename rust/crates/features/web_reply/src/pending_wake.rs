@@ -1,10 +1,11 @@
 //! The `pending-wake` turn-end check: a web manager turn that ends with its task open leaves a wake.
 //!
-//! A running descendant, pending trigger or bound next fire keeps the line active. On a marked
-//! line a trigger with no watch target only waits for a time and keeps nothing active. Outside
-//! continuous improvement, a waiting item or chat listener also counts. A second miss on
-//! a marked line arms the trigger service's idle check, which looks at the managers above at
-//! once and at the session itself later (`triggers/idle.rs` sets the time). Other lines get the stop notice.
+//! A running descendant, a queued run that can still start, a pending trigger or a bound next fire
+//! keeps the line active. On a marked line a trigger with no watch target only waits for a time and
+//! keeps nothing active. Outside continuous improvement, a waiting item or chat listener also counts.
+//! A second miss on a marked line arms the trigger service's idle check, which looks at the managers
+//! above at once and at the session itself later (`triggers/idle.rs` sets the time). Other lines get
+//! the stop notice.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -111,6 +112,7 @@ struct TreeRow {
   id: String,
   task_state: String,
   work_state: String,
+  has_queued_start: bool,
   open_descendant_count: u64,
 }
 
@@ -227,7 +229,8 @@ fn check_line(
 }
 
 /// Whether the idle check wakes `session`: the mark covers it, its task is open, no run is in
-/// progress or has started since `created`, and it holds no wake by the marked-line rules.
+/// progress or queued to start or has started since `created`, and it holds no wake by the
+/// marked-line rules.
 pub(crate) fn idle_due(
   features: &Arc<FeatureContext>,
   session: &str,
@@ -236,7 +239,7 @@ pub(crate) fn idle_due(
   let store = &features.store;
   if !covered(|id| store.session_dir(id), session)?
     || store.task_state_fast(session)? != OPEN
-    || store.task_tree_activity(session)?.work_state == RUNNING
+    || store.task_tree_activity(session)?.is_active()
     || store
       .list_run_records_sync(session)?
       .iter()
@@ -453,7 +456,7 @@ pub(crate) fn trigger_holds_wake_sync(
 
 /// Whether an open child of `parent_id` holds a wake, matching the inclusion rule of
 /// `tree_page(include_archived=false)` without computing the page's rows. An archived parent keeps an open child only
-/// while running work lives below that child; an unarchived parent keeps every open child without scanning below it.
+/// while active work lives below that child; an unarchived parent keeps every open child without scanning below it.
 fn subtree_holds_wake_direct(
   features: &Arc<FeatureContext>,
   snapshot: &TaskTreeSnapshot,
@@ -471,10 +474,10 @@ fn subtree_holds_wake_direct(
       if features.store.task_state_fast(child_id)? != OPEN {
         continue;
       }
-      if features.store.task_tree_activity(child_id)?.work_state == RUNNING {
+      if features.store.task_tree_activity(child_id)?.is_active() {
         return Ok(None);
       }
-      if !parent_archived || snapshot.has_running_descendant(&features.store, child_id)? {
+      if !parent_archived || snapshot.has_active_descendant(&features.store, child_id)? {
         open.push(child_id.clone());
       }
     }
@@ -539,7 +542,7 @@ async fn subtree_holds_wake(
       .with_context(|| format!("the session tree page of {parent_id} does not parse"))?;
     let open_rows = page.items.into_iter().filter(|row| row.task_state == OPEN);
     for row in open_rows {
-      if row.work_state == RUNNING {
+      if row.work_state == RUNNING || row.has_queued_start {
         return Ok(true);
       }
       open.push(row);

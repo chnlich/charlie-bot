@@ -161,6 +161,7 @@ mod task_reparent;
 mod task_state_tail;
 mod task_tree;
 mod task_tree_create;
+mod task_tree_queued;
 mod task_tree_state;
 mod task_tree_wake;
 pub mod test_conditions;
@@ -223,6 +224,7 @@ pub use replay_window::ReplayWindow;
 pub use run_records::{
   RetryRunFields, RunBlocker, RunDisplayState, RunFacts, RunKind, RunOrder, RunOutcome,
   RunOutcomeKind, RunPage, RunRecord, SequenceRef, StopRequest, StopResult,
+  launch_withheld_stop_request_id,
 };
 pub use scan_memo::FactFilter;
 pub use scanned_facts::ScannedLiveFacts;

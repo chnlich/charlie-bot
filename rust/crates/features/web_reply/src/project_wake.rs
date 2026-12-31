@@ -10,7 +10,7 @@ use charliebot_triggers::triggers::TriggerManager;
 use time::Duration;
 
 use crate::handoff::OPEN;
-use crate::pending_wake::{RUNNING, session_metadata, trigger_holds_wake_sync};
+use crate::pending_wake::{session_metadata, trigger_holds_wake_sync};
 use crate::status_record::{effective_waiting, read_stored};
 
 /// The first line of the message, which the skill `project` matches by its name.
@@ -120,8 +120,8 @@ impl Report {
   ) -> anyhow::Result<bool> {
     let store = &features.store;
     let id = &meta.id;
-    let mut active = store.task_tree_activity(id)?.work_state == RUNNING
-      || trigger_holds_wake_sync(features, id, false)?;
+    let mut active =
+      store.task_tree_activity(id)?.is_active() || trigger_holds_wake_sync(features, id, false)?;
     for child in tree.child_ids(Some(id)) {
       active |= self.visit(features, tree, tree.meta(child)?, false, now)?;
     }

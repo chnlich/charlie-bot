@@ -20,9 +20,10 @@ impl TaskTreeSnapshot {
       .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))
   }
 
-  /// Whether any descendant of `session_id` is running, walking open and closed descendants and stopping at the
-  /// first running one. The pending-wake check pays for this walk only when the descendant's parent is archived.
-  pub fn has_running_descendant(&self, store: &Store, session_id: &str) -> StoreResult<bool> {
+  /// Whether any descendant of `session_id` is active — running, or holding a queued run that can still start —
+  /// walking open and closed descendants and stopping at the first active one. The pending-wake check pays for this
+  /// walk only when the descendant's parent is archived.
+  pub fn has_active_descendant(&self, store: &Store, session_id: &str) -> StoreResult<bool> {
     if !self.index.metas.contains_key(session_id) {
       return Err(StoreError::not_found(format!("task {session_id} not found")));
     }
@@ -42,7 +43,7 @@ impl TaskTreeSnapshot {
           )]));
         }
       }
-      if reads.activity(&next)?.work_state == "running" {
+      if reads.activity(&next)?.is_active() {
         return Ok(true);
       }
       stack.extend(self.child_ids(Some(&next)).iter().cloned());

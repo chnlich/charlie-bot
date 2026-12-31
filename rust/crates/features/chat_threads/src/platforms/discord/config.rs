@@ -9,6 +9,7 @@ use charliebot_core::config::{
 use charliebot_core::credentials::{BOT_TOKEN_FIELD, Credentials};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
+use serde_yaml::Value;
 
 /// The name of the `discord:` config section, and of the `discord` section of `credentials.yaml`.
 pub(crate) const NAME: &str = charliebot_core::event_types::DISCORD_PLATFORM_KEY;
@@ -36,7 +37,7 @@ pub(crate) fn require_bot_token(credentials: &Credentials) -> Result<String, Con
 }
 
 /// The parsed section. A retired `allowed_user_ids` list fails with the message that names its successor.
-fn parse_section(raw: &serde_yaml::Value) -> Result<SectionValue, SectionError> {
+fn parse_section(raw: &Value) -> Result<SectionValue, SectionError> {
   if raw.as_mapping().is_some_and(|mapping| mapping.contains_key("allowed_user_ids")) {
     return Err(
       "discord.allowed_user_ids is retired: move each allowed Discord user id into discord.allowed_users \

@@ -19,6 +19,7 @@ use charliebot_core::paths;
 use charliebot_core::ui_text::check_label;
 use charliebot_services::backend::CLAUDE_CONFIG_DIR_ENV;
 use regex::Regex;
+use serde_yaml::Value;
 
 /// The names a start route accepts, one URL segment without separators.
 const NAME_PATTERN: &str = r"^[a-z0-9-]+$";
@@ -133,7 +134,7 @@ pub fn section() -> ConfigSection {
 }
 
 /// The parsed section, with the field rules its entries carry checked.
-fn parse_section(raw: &serde_yaml::Value) -> Result<SectionValue, SectionError> {
+fn parse_section(raw: &Value) -> Result<SectionValue, SectionError> {
   let settings: HostAuthConfig = parse_section_value(raw.clone())?;
   validate(&settings)?;
   Ok(Arc::new(settings))
@@ -328,7 +329,7 @@ accounts:
 
   #[test]
   fn the_section_parses_entries_and_defaults_to_no_logins() {
-    let raw = serde_yaml::from_str::<serde_yaml::Value>(
+    let raw = serde_yaml::from_str::<Value>(
       "\
 browser_logins:
   - name: aws-sso
@@ -419,7 +420,7 @@ browser_logins:
 
   #[test]
   fn the_new_fields_default_to_the_existing_behavior() {
-    let raw = serde_yaml::from_str::<serde_yaml::Value>(
+    let raw = serde_yaml::from_str::<Value>(
       "\
 browser_logins:
   - name: sso-login

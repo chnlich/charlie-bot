@@ -1432,11 +1432,6 @@ impl Store {
     Ok(count)
   }
 
-  /// Clear the unread flag without changing activity time and notify the sidebar only after a flip.
-  pub async fn mark_read(&self, session_id: &str) -> StoreResult<Option<SessionMetadata>> {
-    self.mark_read_seen(session_id, None).await
-  }
-
   /// Remove a session directory and its empty cgroup, then clear its runtime state.
   pub async fn delete_session_permanently(&self, session_id: &str) -> StoreResult<bool> {
     let _guard = self.lock_for(session_id).await;

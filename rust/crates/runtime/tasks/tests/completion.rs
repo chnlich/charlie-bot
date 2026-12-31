@@ -3432,7 +3432,7 @@ async fn user_approved_archive_waits_for_the_view_and_closes_when_the_view_clear
   assert_eq!(blocked_notices(&h, &manager.id, "await-view"), 0);
   assert_eq!(child_report_count(&h, &parent.id), 0);
 
-  h.base.store.mark_read(&manager.id).await.unwrap();
+  h.base.store.mark_read_seen(&manager.id, None).await.unwrap();
   h.completion.recheck_newest_close_requests(&manager.id).await.unwrap();
   assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "archived");
   assert_eq!(child_report_count(&h, &parent.id), 1);
@@ -3449,7 +3449,7 @@ async fn a_user_reopen_voids_the_close_requests_saved_before_it() {
   assert_eq!(archive_from_run(&h, &manager.id, "owner-run", "before-reopen").await.0, 202);
   assert_eq!(archive_from_run(&h, &manager.id, "owner-run", "second-before-reopen").await.0, 202);
   h.finish(&manager.id, "owner-run", RunOutcomeKind::Success).await;
-  h.base.store.mark_read(&manager.id).await.unwrap();
+  h.base.store.mark_read_seen(&manager.id, None).await.unwrap();
   h.completion.recheck_newest_close_requests(&manager.id).await.unwrap();
   assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "archived");
 
@@ -3461,7 +3461,7 @@ async fn a_user_reopen_voids_the_close_requests_saved_before_it() {
   let closes_after_reopen = task_closed_count(&h, &manager.id);
 
   h.base.store.mark_unread(&manager.id).await.unwrap();
-  h.base.store.mark_read(&manager.id).await.unwrap();
+  h.base.store.mark_read_seen(&manager.id, None).await.unwrap();
   h.completion.recheck_newest_close_requests(&manager.id).await.unwrap();
   assert_eq!(
     task_closed_count(&h, &manager.id),
@@ -3557,7 +3557,7 @@ async fn a_view_before_the_run_ends_closes_the_archive_at_the_run_end() {
   h.base.store.mark_unread(&manager.id).await.unwrap();
   assert_eq!(archive_from_run(&h, &manager.id, "owner-run", "view-first").await.0, 202);
 
-  h.base.store.mark_read(&manager.id).await.unwrap();
+  h.base.store.mark_read_seen(&manager.id, None).await.unwrap();
   h.finish(&manager.id, "owner-run", RunOutcomeKind::Success).await;
 
   assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "archived");
@@ -3592,7 +3592,7 @@ async fn a_later_run_voids_a_pending_close_whatever_wakes_it() {
     assert_ne!(newest.id, "owner-run", "{label}");
     h.finish(&manager.id, &newest.id, RunOutcomeKind::Success).await;
 
-    h.base.store.mark_read(&manager.id).await.unwrap();
+    h.base.store.mark_read_seen(&manager.id, None).await.unwrap();
     h.completion.recheck_newest_close_requests(&manager.id).await.unwrap();
     assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "open", "{label}");
   }
@@ -3607,7 +3607,7 @@ async fn a_newer_run_that_finishes_first_voids_the_pending_close_at_the_owner_ru
   h.register_record(live_run(&manager.id, "owner-run", RunKind::ManagerTurn)).await;
   h.base.store.mark_unread(&manager.id).await.unwrap();
   assert_eq!(archive_from_run(&h, &manager.id, "owner-run", "overtaken").await.0, 202);
-  h.base.store.mark_read(&manager.id).await.unwrap();
+  h.base.store.mark_read_seen(&manager.id, None).await.unwrap();
   h.register_record(live_run(&manager.id, "newer-run", RunKind::ManagerTurn)).await;
   h.finish(&manager.id, "newer-run", RunOutcomeKind::Success).await;
 
@@ -3661,7 +3661,7 @@ async fn a_child_report_before_the_view_keeps_the_session_open() {
   assert_ne!(wake.id, "owner-run");
   h.finish(&manager.id, &wake.id, RunOutcomeKind::Success).await;
 
-  h.base.store.mark_read(&manager.id).await.unwrap();
+  h.base.store.mark_read_seen(&manager.id, None).await.unwrap();
   h.completion.recheck_newest_close_requests(&manager.id).await.unwrap();
   assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "open");
 }
@@ -3750,7 +3750,7 @@ async fn an_unread_thread_session_waits_for_the_user_view() {
     "unread activity holds the archive"
   );
 
-  h.base.store.mark_read(&thread).await.unwrap();
+  h.base.store.mark_read_seen(&thread, None).await.unwrap();
   h.completion.recheck_newest_close_requests(&thread).await.unwrap();
   assert_eq!(h.base.store.task_state(&thread).unwrap(), "archived");
 }
@@ -3776,7 +3776,7 @@ async fn a_read_after_an_operator_close_leaves_the_task_archived() {
     .await
     .unwrap();
 
-  h.base.store.mark_read(&manager.id).await.unwrap();
+  h.base.store.mark_read_seen(&manager.id, None).await.unwrap();
   h.completion.recheck_newest_close_requests(&manager.id).await.unwrap();
 
   assert_eq!(h.base.store.task_state(&manager.id).unwrap(), "archived");

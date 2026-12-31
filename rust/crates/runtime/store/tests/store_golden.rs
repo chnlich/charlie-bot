@@ -159,7 +159,7 @@ async fn store_operations_write_identical_files_and_read_each_others_output() {
           assert!(rust_store.mark_unread(SESSION_ID).await.unwrap().unwrap().has_unread);
         }
         "mark_read" => {
-          assert!(!rust_store.mark_read(SESSION_ID).await.unwrap().unwrap().has_unread);
+          assert!(!rust_store.mark_read_seen(SESSION_ID, None).await.unwrap().unwrap().has_unread);
         }
         "rename_session" => {
           rust_store.rename_session_at(SESSION_ID, "renamed session", fixed).await.unwrap();

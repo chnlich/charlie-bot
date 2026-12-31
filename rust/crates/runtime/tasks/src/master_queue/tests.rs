@@ -318,7 +318,7 @@ async fn queue_mark_unread_emits_one_sidebar_frame_for_a_flag_flip() {
     })
   );
 
-  let marked_read = features.store.mark_read(session_id).await.unwrap().unwrap();
+  let marked_read = features.store.mark_read_seen(session_id, None).await.unwrap().unwrap();
 
   assert!(!marked_read.has_unread);
   let frame = tokio::time::timeout(Duration::from_secs(1), sidebar.recv()).await.unwrap().unwrap();

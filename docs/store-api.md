@@ -21,7 +21,7 @@ that was checked, so a concurrent write's cached result stays current.
 - `Store::context_state(&self, session_id: &str) -> StoreResult<(Option<i64>, Option<UtcDateTime>)>` (legacy form; the agent-runtime caller moves to `SessionUsage::context_state`)
 - `Store::update_thinking_state(&self, session_id: &str, updated_at: UtcDateTime) -> StoreResult<()>`
 - `Store::mark_unread(&self, session_id: &str) -> StoreResult<Option<SessionMetadata>>`
-- `Store::mark_read(&self, session_id: &str) -> StoreResult<Option<SessionMetadata>>`
+- `Store::mark_read_seen(&self, session_id: &str, seen_seq: Option<u64>) -> StoreResult<Option<SessionMetadata>>`
 - `Store::rename_session(&self, session_id: &str, name: &str) -> StoreResult<Option<SessionMetadata>>`
 - `Store::set_group(&self, session_id: &str, group: Option<&str>) -> StoreResult<Option<SessionMetadata>>`
 - `Store::star_session(&self, session_id: &str) -> StoreResult<Option<SessionMetadata>>`; `Store::unstar_session(&self, session_id: &str) -> StoreResult<Option<SessionMetadata>>`
@@ -187,7 +187,7 @@ store identity, and each metadata write re-reads its disk row before mutation. T
 two-second index. Prompt bodies are immutable files under `prompt_bodies/<sha256>.md`; prompt-change facts point to
 those hashes. The store calls required sequence archive and binding-mover hooks for archive, subtree archive, and
 elone rebind. `archive_subtree` accepts only `TaskCaller::Operator`, and it takes the control lock itself.
-`mark_read` keeps `updated_at` and broadcasts `unread_changed` only when the unread flag flips. Permanent deletion removes
+`mark_read_seen` keeps `updated_at` and broadcasts `unread_changed` only when the unread flag flips. Permanent deletion removes
 the session directory, clears runtime state, and removes an empty session cgroup.
 `patch_task` accepts only `TaskCaller::Operator` too. Its pending-input and undelivered-report guards come through
 `StructuralBlockers`, which the task dispatcher implements: the dispatcher owns the input boundary, and the store cannot

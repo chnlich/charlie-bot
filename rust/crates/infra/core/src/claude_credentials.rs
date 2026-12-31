@@ -11,6 +11,9 @@ use crate::home::CREDENTIALS_FILE;
 use crate::text_repr::is_truthy;
 use crate::utc_datetime::UtcDateTime;
 
+/// The key of the credential file's object that holds the OAuth tokens.
+pub const OAUTH_KEY: &str = "claudeAiOauth";
+
 /// Whether a Claude login has credentials that can serve it: an access token that is valid, or an expired one that
 /// a refresh token can still renew.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,7 +37,7 @@ pub fn read_oauth(config_dir: &Path) -> io::Result<Option<Value>> {
   };
   let data = serde_json::from_str::<Value>(&contents)
     .map_err(|error| fail(ErrorKind::InvalidData, format!("are not valid JSON: {error}")))?;
-  let oauth = data.get("claudeAiOauth");
+  let oauth = data.get(OAUTH_KEY);
   Ok(oauth.filter(|oauth| oauth.get("accessToken").is_some_and(is_truthy)).cloned())
 }
 
@@ -88,7 +91,7 @@ fn has_refresh_token(oauth: &Value) -> bool {
 
 /// The refresh token's expiry in a login's `claudeAiOauth`, in the same milliseconds form as the access token's.
 /// `None` when the file states no usable expiry for it.
-fn refresh_expiry(oauth: &Value) -> Option<UtcDateTime> {
+pub fn refresh_expiry(oauth: &Value) -> Option<UtcDateTime> {
   let expires_at_ms = oauth.get("refreshTokenExpiresAt")?.as_i64()?;
   OffsetDateTime::from_unix_timestamp(expires_at_ms / 1000).ok().map(UtcDateTime::from)
 }

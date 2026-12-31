@@ -332,7 +332,7 @@ async function openSessionMovePicker(sessionId) {
 
   let rows = knownRows();
   let movedName = '';
-  // The known rows hold only a preview of each group, so only the server's answer can say that no session matches.
+  // The known rows can be a preview or an out-of-date answer, so only this open's answer can say no session matches.
   let answered = false;
   // One pick sends one PATCH: a move in flight holds the next pick until its answer lands.
   const pick = (parentId, label) => {

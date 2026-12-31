@@ -46,6 +46,9 @@ use super::pipe_writer::AgentPipeWriter;
 use super::prompt_write::{self, PromptWrite};
 
 mod child_retry;
+mod unclaimed;
+
+use unclaimed::{UnclaimedSpawn, reap_pid};
 
 const TURN_TREE_NICE: i32 = 10;
 pub const STDERR_TAIL_BYTES: usize = 64 * 1024;
@@ -291,15 +294,18 @@ pub async fn spawn_detached_files(
     stderr: ensure_fd_above_stdio(unsafe { OwnedFd::from_raw_fd(stderr.into_raw_fd()) })?,
   };
   let prepared = PreparedSpawn::new(spec, None, setup, cgroup.clone(), fds)?;
-  let (outcome, status) = spawn_prepared(prepared).await?;
-  let child =
-    AgentChild::new(outcome, ParentIo { stdin: None, stdout: None, stderr: None }, status)?;
+  // A detached process outlives its caller, so a dropped call leaves it running: no `UnclaimedSpawn` here.
+  let outcome = tokio::task::spawn_blocking(move || clone_vfork_exec(prepared))
+    .await
+    .map_err(io::Error::other)??;
+  let child = AgentChild::new(outcome, ParentIo { stdin: None, stdout: None, stderr: None }, None)?;
   if setup == SpawnSetup::ParentSideTurnTree {
     apply_turn_tree_limits(child.id().expect("spawned child has a process id"), cgroup.as_mut());
   }
   Ok(SpawnedChild { child, cgroup, prompt: None })
 }
 
+/// Spawn a child that belongs to its caller: a caller dropped before it takes the outcome leaves no process.
 async fn spawn_prepared(
   prepared: PreparedSpawn,
 ) -> io::Result<(VforkOutcome, Option<Receiver<Option<Result<libc::c_int, libc::c_int>>>>)> {
@@ -310,11 +316,13 @@ async fn spawn_prepared(
         Ok(outcome) => {
           let pid = outcome.pid;
           let (status_sender, status_receiver) = watch::channel(None);
-          if let Err(Ok((outcome, _))) = response.send(Ok((outcome, status_receiver))) {
-            report_unclaimed_parent_death_spawn(Ok(outcome));
-            return;
+          let (unclaimed, claimed) = UnclaimedSpawn::new(pid, outcome);
+          // A failed send drops `unclaimed` here, which ends the process.
+          drop(response.send(Ok((unclaimed, status_receiver))));
+          // Reap only a claimed child: an unclaimed one must keep its pid until `UnclaimedSpawn` has signalled it.
+          if claimed.recv().is_ok() {
+            reap_process(pid, status_sender);
           }
-          reap_process(pid, status_sender);
         }
         Err(error) => {
           if let Err(Err(error)) = response.send(Err(error)) {
@@ -323,34 +331,17 @@ async fn spawn_prepared(
         }
       }
     })?;
-    return result
-      .await
-      .map_err(io::Error::other)?
-      .map(|(outcome, status)| (outcome, Some(status)));
+    let (unclaimed, status) = result.await.map_err(io::Error::other)??;
+    return Ok((unclaimed.claim(), Some(status)));
   }
-  let outcome = tokio::task::spawn_blocking(move || clone_vfork_exec(prepared))
-    .await
-    .map_err(io::Error::other)??;
-  Ok((outcome, None))
-}
-
-fn report_unclaimed_parent_death_spawn(result: io::Result<VforkOutcome>) {
-  match result {
-    Ok(outcome) => {
-      let pid = outcome.pid;
-      super::kill::kill_process_group(pid, Signal::SIGKILL);
-      // SAFETY: `kill` reads no memory of ours; `pid` names the child this thread spawned.
-      if unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) } == -1 {
-        let error = io::Error::last_os_error();
-        tracing::warn!(target: AGENTS_LOG_TARGET, pid, error = %error, "unclaimed_spawn_kill_failed");
-      }
-      reap_pid(pid);
-      tracing::warn!(target: AGENTS_LOG_TARGET, pid, "parent_death_spawn_owner_gone");
-    }
-    Err(error) => {
-      tracing::warn!(target: AGENTS_LOG_TARGET, error = %error, "parent_death_spawn_error_owner_gone");
-    }
-  }
+  // Tokio drops the output of a blocking task whose caller left, and `UnclaimedSpawn` then ends the process.
+  let unclaimed = tokio::task::spawn_blocking(move || {
+    let outcome = clone_vfork_exec(prepared)?;
+    io::Result::Ok(UnclaimedSpawn::new(outcome.pid, outcome).0)
+  })
+  .await
+  .map_err(io::Error::other)??;
+  Ok((unclaimed.claim(), None))
 }
 
 struct ChildFds {
@@ -1097,24 +1088,6 @@ fn reap_process(pid: u32, sender: Sender<Option<Result<libc::c_int, libc::c_int>
     let errno = error.raw_os_error().expect("waitpid errors have an OS errno");
     tracing::error!(target: AGENTS_LOG_TARGET, pid, error = %error, "agent_child_wait_failed");
     sender.send_replace(Some(Err(errno)));
-    return;
-  }
-}
-
-fn reap_pid(pid: u32) {
-  let mut status = 0;
-  loop {
-    // SAFETY: `status` is a live local that `waitpid` writes, and a pid that names no child fails with ECHILD.
-    let result = unsafe { libc::waitpid(pid as libc::pid_t, &mut status, 0) };
-    if result == pid as libc::pid_t {
-      charliebot_core::runtime_signal::note_reaped(pid);
-      return;
-    }
-    let error = io::Error::last_os_error();
-    if error.kind() == ErrorKind::Interrupted {
-      continue;
-    }
-    tracing::warn!(target: AGENTS_LOG_TARGET, pid, error = %error, "agent_child_reap_failed");
     return;
   }
 }

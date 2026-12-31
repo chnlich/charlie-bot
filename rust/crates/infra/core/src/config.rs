@@ -118,8 +118,8 @@ pub struct ConfigSection {
 /// A config model that owns its section: the key its YAML parses from, and the key every error about it names.
 ///
 /// [`ConfigSection::of`] derives the section's parse and dump from this trait. A section that inspects its raw YAML
-/// before the model sees it, or checks the model after, declares its own `parse` and keeps the derived `dump`. A
-/// section that keeps the raw YAML as its value declares both.
+/// before the model sees it, or checks the model after, declares its own `parse` and keeps the derived `dump`.
+/// A section that keeps the raw YAML as its value declares both.
 pub trait SectionModel: Serialize + DeserializeOwned + Send + Sync + 'static {
   const KEY: &'static str;
 }

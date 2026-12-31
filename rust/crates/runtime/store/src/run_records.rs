@@ -38,9 +38,9 @@ use crate::metadata::UtcDateTime;
 use crate::path_error;
 use crate::request_probe;
 pub use crate::run_display_state::RunDisplayState;
-pub use crate::run_facts::RunFacts;
 #[cfg(test)]
 use crate::run_facts::{CachedRunFacts, RunFactsMemo};
+pub use crate::run_facts::{RunFacts, launch_withheld_stop_request_id};
 use crate::run_logs;
 pub use crate::run_record::{RunRecord, SequenceRef};
 use crate::run_stop_target::{StopTarget, stop_target, validate_stop_identity};
@@ -342,7 +342,20 @@ impl RunFacts {
         }
       }
       ChatEventType::RunHeader => {}
-      ChatEventType::RunLaunchWithheld => {}
+      ChatEventType::RunLaunchWithheld => {
+        if let Some(run_id) = event.get(event_types::RUN_ID).and_then(CompactValue::as_str) {
+          // The latest withheld fact decides, as the event scan answered: an empty reason clears it.
+          let reason = event
+            .get("reason")
+            .and_then(CompactValue::as_str)
+            .is_some_and(|reason| !reason.is_empty());
+          if reason {
+            self.withheld.insert(run_id.to_string());
+          } else {
+            self.withheld.remove(run_id);
+          }
+        }
+      }
       ChatEventType::RunStopRequested => {
         if let Some(run_id) = event.get(event_types::RUN_ID).and_then(CompactValue::as_str) {
           let request_id =
@@ -420,10 +433,10 @@ impl RunFacts {
 
   /// One run's display state, as [`Store::run_display_state`] derives it from the history these facts fold.
   ///
-  /// `withheld` answers whether the history records a `run_launch_withheld` reason for this run. Only a queued run
-  /// that no stop request settled asks it, as `runs.run_display_state` asks `withheld_reason` only on that branch.
-  /// Every settled run answers from the outcome and stop-request maps, so a node's display-state pass never walks
-  /// its history once per run.
+  /// `withheld` answers whether the history records a `run_launch_withheld` reason for this run, which
+  /// [`RunFacts::withheld`] answers from the fold. Only a queued run that no stop request settled asks it. Every
+  /// settled run answers from the outcome and stop-request maps, so a node's display-state pass never walks its
+  /// history once per run.
   pub fn display_state(
     &self,
     run: &RunRecord,

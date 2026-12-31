@@ -14,8 +14,25 @@ use crate::event_types::SharedChatEvent;
 pub struct RunFacts {
   pub(crate) outcomes: HashMap<String, Option<String>>,
   pub(crate) stop_requests: HashMap<String, HashSet<Option<String>>>,
+  /// The runs whose latest `run_launch_withheld` fact names a non-empty reason. A later withheld fact with an empty
+  /// reason removes the run, as the event scan this fold replaces answered.
+  pub(crate) withheld: HashSet<String>,
   #[cfg(test)]
   pub(crate) observed_events: usize,
+}
+
+/// The stop-request id of a run withheld for good at launch: the withhold is durable, so the run never launches
+/// again. `tasks::dispatch` writes it through `settle_withheld_run` and reads it to keep the run's inputs claimed.
+pub fn launch_withheld_stop_request_id(run_id: &str) -> String {
+  format!("launch-withheld:{run_id}")
+}
+
+impl RunFacts {
+  /// Whether the history's latest `run_launch_withheld` fact for `run_id` carries a non-empty reason: the run was
+  /// withheld and never launches.
+  pub fn withheld(&self, run_id: &str) -> bool {
+    self.withheld.contains(run_id)
+  }
 }
 
 const RUN_FACTS_MEMO_LIMIT: usize = 64;

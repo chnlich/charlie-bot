@@ -45,6 +45,9 @@ mod wake_retry;
 
 pub(crate) use admission::Admission;
 pub use archived_relay::check_session_reopen;
+/// The stop-request id of a worker run withheld for low free disk. The withhold is durable: the run
+/// never launches again, even after the disk recovers, and the parent re-dispatches the work.
+pub use charliebot_store::launch_withheld_stop_request_id;
 pub use wake_retry::{WAKE_RETRY_EVERY, WAKE_RETRY_LOG_EVERY};
 
 /// The time a user message's node is lifted to.
@@ -1186,12 +1189,6 @@ async fn note_run_liveness_inner(
     broadcast_running_changed(store, session_id, true, store.busy_since(session_id)).await?;
   }
   Ok(())
-}
-
-/// The stop-request id of a worker run withheld for low free disk. The withhold is durable: the run
-/// never launches again, even after the disk recovers, and the parent re-dispatches the work.
-pub fn launch_withheld_stop_request_id(run_id: &str) -> String {
-  format!("launch-withheld:{run_id}")
 }
 
 /// The task-tree blocker sentence for a non-empty pending batch.

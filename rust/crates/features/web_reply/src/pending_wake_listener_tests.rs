@@ -11,8 +11,8 @@ use serde_json::json;
 use time::OffsetDateTime;
 
 use super::tests::{
-  add_watched_trigger, archived_open_child_case, block_record, close_task, running_run, turn,
-  update_metadata, user_turn, web_turn,
+  add_watched_trigger, archived_open_child_case, block_record, close_task, queued_run, running_run,
+  turn, update_metadata, user_turn, web_turn,
 };
 use super::*;
 use crate::test_support::Home;
@@ -431,6 +431,14 @@ async fn a_clock_only_trigger_holds_no_wake_on_the_direct_path() {
 #[tokio::test]
 async fn a_clock_only_trigger_holds_no_wake_on_the_legacy_path() {
   a_clock_only_trigger_holds_no_wake(false).await;
+}
+
+/// A queued run below the marked line keeps the idle check from waking it: the line has not stopped.
+#[tokio::test]
+async fn a_queued_run_below_keeps_the_marked_line_from_the_idle_wake() {
+  let (home, root, owner) = marked_line(1).await;
+  queued_run(&home, &owner, "run-queued");
+  assert!(!idle_due(&home.features, &root, UtcDateTime::now()).unwrap());
 }
 
 async fn a_watched_trigger_holds_the_wake(direct: bool) {

@@ -567,7 +567,9 @@ fn run_facts_value(facts: &RunFacts) -> Value {
       Value::Array(ids.into_iter().map(|id| id.map_or(Value::Null, Value::String)).collect()),
     );
   }
-  json!({"outcomes": outcomes, "stop_requests": stop_requests})
+  let mut withheld: Vec<&String> = facts.withheld.iter().collect();
+  withheld.sort();
+  json!({"outcomes": outcomes, "stop_requests": stop_requests, "withheld": withheld})
 }
 
 fn run_facts_from_value(value: &Value) -> Option<RunFacts> {
@@ -602,9 +604,16 @@ fn run_facts_from_value(value: &Value) -> Option<RunFacts> {
       Some((run_id.clone(), ids))
     })
     .collect::<Option<HashMap<_, _>>>()?;
+  let withheld = object
+    .get("withheld")?
+    .as_array()?
+    .iter()
+    .map(|id| id.as_str().map(str::to_string))
+    .collect::<Option<HashSet<_>>>()?;
   Some(RunFacts {
     outcomes,
     stop_requests,
+    withheld,
     #[cfg(test)]
     observed_events: 0,
   })

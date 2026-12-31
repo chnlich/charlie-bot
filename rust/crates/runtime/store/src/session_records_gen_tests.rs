@@ -9,7 +9,11 @@ use crate::task_tree_state::{TaskTreeActivity, TaskTreeRow};
 use serde_json::json;
 
 fn idle() -> TaskTreeActivity {
-  TaskTreeActivity { has_running_tasks: false, work_state: "idle".to_string() }
+  TaskTreeActivity {
+    has_running_tasks: false,
+    work_state: "idle".to_string(),
+    has_queued_start: false,
+  }
 }
 
 /// Start a run on the session and finish it, so the session's run record is settled.

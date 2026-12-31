@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 use std::future::Future;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -14,13 +14,12 @@ use charliebot_services::Late;
 use charliebot_services::StartupStop;
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
 use charliebot_services::service_names;
-use charliebot_services::service_task::cancel_and_wait;
+use charliebot_services::service_task::ServiceTask;
 use charliebot_tasks::dispatch::Dispatcher;
 use charliebot_tasks::task_runtime::TaskRuntime;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
-use tokio::task::JoinHandle;
 
 use crate::ask_dm::{self, HOST_TOLD_BY_ASK};
 use crate::attention::RowState;
@@ -39,12 +38,12 @@ pub const POLL_WAKE_INTERVAL_SEC: u64 = 60;
 /// The service's one loop task. Starting creates it, and stopping cancels and drains it.
 pub struct HostAuthPoller {
   tasks: Late<TaskRuntime>,
-  task: Mutex<Option<JoinHandle<()>>>,
+  task: ServiceTask,
 }
 
 impl HostAuthPoller {
   pub fn new(tasks: Late<TaskRuntime>) -> Self {
-    Self { tasks, task: Mutex::new(None) }
+    Self { tasks, task: ServiceTask::default() }
   }
 }
 
@@ -62,8 +61,7 @@ impl Service for HostAuthPoller {
       let stop = context.features.services.startup_stop.clone();
       let features = Arc::clone(&context.features);
       let dispatch = Arc::clone(&self.tasks.get().dispatch);
-      *self.task.lock().expect("the poller task lock is never poisoned") =
-        Some(tokio::spawn(poll_loop(stop, features, dispatch)));
+      self.task.hold(tokio::spawn(poll_loop(stop, features, dispatch)));
       tracing::info!("host_auth_poller_started");
       Ok(())
     })
@@ -71,11 +69,9 @@ impl Service for HostAuthPoller {
 
   fn stop<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
-      let task = self.task.lock().expect("the poller task lock is never poisoned").take();
-      let Some(task) = task else {
+      if !self.task.stop().await? {
         return Ok(());
-      };
-      cancel_and_wait(task).await?;
+      }
       tracing::info!("host_auth_poller_stopped");
       // Also end every live browser login after the poller stops.
       browser_login::stop_all().await;
@@ -290,7 +286,7 @@ mod tests {
   use charliebot_services::{Late, RuntimeHooks, test_home};
 
   use std::collections::HashMap;
-  use std::sync::OnceLock;
+  use std::sync::{Mutex, OnceLock};
 
   use super::*;
   use crate::host_auth::{empty_state, host_entries, load_state, save_state};

@@ -9,15 +9,14 @@
 
 use std::cmp::Reverse;
 use std::fs;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 
 use charliebot_services::Late;
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
-use charliebot_services::service_task::cancel_and_wait;
+use charliebot_services::service_task::ServiceTask;
 use charliebot_store::metadata::{SessionMetadata, SessionStatus};
 use futures_util::future::BoxFuture;
-use tokio::task::JoinHandle;
 
 use crate::Handles;
 
@@ -28,12 +27,12 @@ pub(crate) const LONG_LOG_BYTES: u64 = 32 * 1024 * 1024;
 
 pub(crate) struct LongLogWarmupService {
   handles: Late<Handles>,
-  task: Mutex<Option<JoinHandle<()>>>,
+  task: ServiceTask,
 }
 
 impl LongLogWarmupService {
   pub(crate) fn new(handles: Late<Handles>) -> Self {
-    Self { handles, task: Mutex::new(None) }
+    Self { handles, task: ServiceTask::default() }
   }
 }
 
@@ -57,17 +56,14 @@ impl Service for LongLogWarmupService {
           tracing::error!(error = ?error, "long_log_warmup_failed");
         }
       });
-      *self.task.lock().expect("the warmup task lock is never poisoned") = Some(task);
+      self.task.hold(task);
       Ok(())
     })
   }
 
   fn stop<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<()>> {
     Box::pin(async move {
-      let task = self.task.lock().expect("the warmup task lock is never poisoned").take();
-      if let Some(task) = task {
-        cancel_and_wait(task).await?;
-      }
+      self.task.stop().await?;
       Ok(())
     })
   }

@@ -3,7 +3,7 @@
 //! restart loses nothing and repeats nothing.
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -15,7 +15,7 @@ use charliebot_core::config::GITHUB_APP_TOKEN_COMMAND_PATH;
 use charliebot_core::event_types::{self, SENDER_USER_ID};
 use charliebot_services::Late;
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
-use charliebot_services::service_task::cancel_and_wait;
+use charliebot_services::service_task::ServiceTask;
 use charliebot_session_api::Handles;
 use charliebot_store::control_events;
 use charliebot_store::listener_files::{self, ListenerFile};
@@ -26,7 +26,6 @@ use charliebot_tasks::session_archive;
 use chrono::DateTime;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
-use tokio::task::JoinHandle;
 
 use super::news::{self, CONFLICT_KEY, News};
 use super::query::{self, Batch, Read};
@@ -301,12 +300,12 @@ async fn end(handles: &Arc<Handles>, listened: &Listened, kind: &'static str) ->
 /// The service that polls while the server is ready.
 pub struct PullRequestPollService {
   handles: Late<Handles>,
-  task: Mutex<Option<JoinHandle<()>>>,
+  task: ServiceTask,
 }
 
 impl PullRequestPollService {
   pub fn new(handles: Late<Handles>) -> Self {
-    Self { handles, task: Mutex::new(None) }
+    Self { handles, task: ServiceTask::default() }
   }
 }
 
@@ -328,18 +327,14 @@ impl Service for PullRequestPollService {
           "{GITHUB_APP_TOKEN_COMMAND_PATH} is set and github.app_login is not: the App's posts wake the sessions that listen"
         );
       }
-      *self.task.lock().expect("the poll task lock is never poisoned") =
-        Some(tokio::spawn(poll_loop(handles)));
+      self.task.hold(tokio::spawn(poll_loop(handles)));
       Ok(())
     })
   }
 
   fn stop<'a>(&'a self) -> BoxFuture<'a, Result<()>> {
     Box::pin(async move {
-      let task = self.task.lock().expect("the poll task lock is never poisoned").take();
-      if let Some(task) = task {
-        cancel_and_wait(task).await?;
-      }
+      self.task.stop().await?;
       Ok(())
     })
   }

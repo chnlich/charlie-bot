@@ -4,7 +4,7 @@
 
 use std::fs::File;
 use std::io;
-use std::os::fd::AsRawFd as _;
+use std::os::fd::{AsRawFd as _, RawFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -120,7 +120,7 @@ pub(super) enum InheritedLock {
 }
 
 impl InheritedLock {
-  pub(super) fn fd(&self) -> std::os::fd::RawFd {
+  pub(super) fn fd(&self) -> RawFd {
     match self {
       InheritedLock::File(file) => file.as_raw_fd(),
       InheritedLock::Compile(lock) => lock.as_raw_fd(),

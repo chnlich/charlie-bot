@@ -3,6 +3,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fs;
 use std::future::Ready;
+use std::process::Command;
 
 use super::ci_gate::{
   Expectation, NO_CHECK_RUN, ObservedRun, PagedRead, RunsRead, WorkflowJobs, ci_passed_at,
@@ -23,6 +24,7 @@ use super::*;
 use crate::github_api::{EtagCache, GhOutput};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::time::Instant;
 
 fn workflow(path: &str, body: &str) -> (String, String) {
   (path.to_string(), body.to_string())
@@ -1639,17 +1641,17 @@ async fn repeat_polls_of_an_unchanged_check_list_are_not_counted_reads() {
 /// concluded. Each read goes through `join_runs` with the fake's own ETag cache, and each `gh` call is counted by whether
 /// GitHub answered it in full (`answered`) or with a 304 (`conditional`).
 struct OneHeadCheck {
-  done_at: tokio::time::Instant,
+  done_at: Instant,
   cache: EtagCache,
-  reads: RefCell<Vec<tokio::time::Instant>>,
+  reads: RefCell<Vec<Instant>>,
   answered: Cell<usize>,
   conditional: Cell<usize>,
 }
 
 impl LandRemote for OneHeadCheck {
   async fn observed_runs(&self, _ctx: &TaskLanding, sha: &str) -> anyhow::Result<RunsRead> {
-    self.reads.borrow_mut().push(tokio::time::Instant::now());
-    let done = tokio::time::Instant::now() >= self.done_at;
+    self.reads.borrow_mut().push(Instant::now());
+    let done = Instant::now() >= self.done_at;
     let run = |args: Vec<String>| {
       let (output, conditional) = head_check_answer(&args, done);
       let counter = if conditional { &self.conditional } else { &self.answered };
@@ -1667,7 +1669,7 @@ impl LandRemote for OneHeadCheck {
     &self,
     _ctx: &TaskLanding,
     _run: &ObservedRun,
-  ) -> anyhow::Result<ci_gate::PagedRead> {
+  ) -> anyhow::Result<PagedRead> {
     unreachable!("the wait reads only the check runs")
   }
 
@@ -1748,7 +1750,7 @@ fn head_check_answer(args: &[String], done: bool) -> (GhOutput, bool) {
 async fn a_head_wait_reads_its_checks_every_30_seconds_through_its_etag_cache() {
   let sha = "0123456789abcdef0123456789abcdef01234567";
   let remote = OneHeadCheck {
-    done_at: tokio::time::Instant::now() + Duration::from_secs(5 * 60),
+    done_at: Instant::now() + Duration::from_secs(5 * 60),
     cache: EtagCache::default(),
     reads: RefCell::new(Vec::new()),
     answered: Cell::new(0),
@@ -2081,7 +2083,7 @@ async fn a_workflow_read_that_git_cannot_answer_is_an_error_and_a_repository_wit
   let root = tempfile::tempdir().expect("temporary directory is available");
   let repo = root.path();
   let git = |args: &[&str]| {
-    let status = std::process::Command::new("git")
+    let status = Command::new("git")
       .args(["-c", "user.name=test", "-c", "user.email=test@example.test"])
       .args(args)
       .current_dir(repo)
@@ -2175,7 +2177,7 @@ async fn a_rate_limit_on_the_draft_read_before_the_write_neither_waits_nor_marks
     let output = GhOutput { success: false, stdout: stdout.into(), stderr: String::new() };
     std::future::ready(Ok(output))
   };
-  let started = tokio::time::Instant::now();
+  let started = Instant::now();
   shared::ready_if_draft(&run, "acme/widgets", 7).await.expect("the landing goes on");
   assert_eq!(calls.get(), 1, "only the draft read ran");
   assert_eq!(started.elapsed(), Duration::ZERO);

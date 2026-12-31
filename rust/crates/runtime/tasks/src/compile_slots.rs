@@ -2,8 +2,8 @@
 //! `<slot>/rust/target` of an unused landing slot, because that output is only a cache: the next run rebuilds it.
 //! The slot's own lock decides that it is unused, and this module removes no other path.
 
-use std::fs::{self, OpenOptions, TryLockError};
-use std::io;
+use std::fs::{self, DirEntry, OpenOptions, TryLockError};
+use std::io::{self, ErrorKind};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -56,7 +56,7 @@ pub fn clear_idle_slots_in(
 }
 
 /// The entries of `dir` in name order, so the cleanup is deterministic.
-fn sorted_entries(dir: &Path) -> io::Result<Vec<fs::DirEntry>> {
+fn sorted_entries(dir: &Path) -> io::Result<Vec<DirEntry>> {
   let mut entries = fs::read_dir(dir)?.collect::<Result<Vec<_>, _>>()?;
   entries.sort_by_key(|entry| entry.file_name());
   Ok(entries)
@@ -99,7 +99,7 @@ fn clear_slot(slot: &Path) -> io::Result<bool> {
   for path in [&rust, &target] {
     let metadata = match fs::symlink_metadata(path) {
       Ok(metadata) => metadata,
-      Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
       Err(error) => return Err(error),
     };
     if metadata.file_type().is_symlink() {

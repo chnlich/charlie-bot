@@ -148,7 +148,19 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       if (!PICK_PAGE_PATTERN.test(artifactPath)) return;
       commentState.picks = pageForkRecords();
       commentState.picks.forEach(installPickRow);
-      if (commentState.picks.length > 0) loadStoredAnswers();
+      if (commentState.picks.length > 0) loadStoredAnswersOnceShown();
+    }
+    // The Plans panel loads a plan page while its tab is hidden, and the read behind the answers scans chat logs, so the
+    // page asks only when it first comes on screen. An observer's first report says whether the root is on screen now,
+    // so only an intersecting one counts. A page that comes on screen offline stays as loaded and asks once online.
+    function loadStoredAnswersOnceShown() {
+      var observer = new IntersectionObserver(function(entries) {
+        if (!entries.some(function(entry) { return entry.isIntersecting; })) return;
+        observer.disconnect();
+        if (navigator.onLine) loadStoredAnswers();
+        else window.addEventListener('online', loadStoredAnswers, {once: true});
+      });
+      observer.observe(document.documentElement);
     }
     // The server serves the page without the answers it holds, so their read of the chat logs never delays the page.
     function loadStoredAnswers() {

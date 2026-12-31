@@ -287,13 +287,9 @@ const planPanel = (() => {
     var sid = _currentSessionId();
     var key = _viewerKey(_selectedPlanId, _selectedVersion, sid, _diffEnabled);
     if (key === _loadedViewerKey) return;
-    // The plan page asks the server for its stored answers, so a hidden tab leaves it unloaded; onTabShown loads it.
-    var panel = _getEl('tab-plans');
-    if (!panel || panel.classList.contains('hidden')) return;
     try {
       iframe.src = buildIframeUrlFromVersion(plan, _selectedVersion, sid, undefined, _diffEnabled);
-      // An address assigned offline may never have loaded: leave it unrecorded, so the next paint assigns it again.
-      _loadedViewerKey = pageIsOffline() ? null : key;
+      _loadedViewerKey = key;
     } catch (e) {
       console.error('plan-panel: failed to build iframe URL', e);
       iframe.src = '';
@@ -639,9 +635,6 @@ const planPanel = (() => {
     var sid = _currentSessionId();
     var switched = (_loadedSessionId !== sid);
     if (switched) _resetForSessionChange();
-    // Markup painted while the tab was hidden has no plan page yet. Load it before any registry read, so the shown
-    // tab does not wait for that read.
-    if (_renderedSessionId === sid) _renderViewer();
     if (!_stale && !switched) {
       if (_renderedSessionId === sid) return;
       // The registry is current but the markup is still the template's default. Paint it from the

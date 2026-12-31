@@ -86,26 +86,6 @@ test('offline, the plan panel shows the offline label in place of its plans', ()
   assert.equal(elements.get('plan-empty-state').style.display, 'none');
 });
 
-test('a Plans tab first shown after an offline switch shows the offline label', async () => {
-  const elements = makePanelElements();
-  elements['plan-offline-label'] = createElement({id: 'plan-offline-label'});
-  const {viewer} = makeRecordingViewer();
-  elements['plan-viewer'] = viewer;
-  const {planPanel} = loadPlanPanelScript({
-    document: makePlanDocument(elements),
-    navigator: {onLine: false},
-    fetch: async () => { throw new Error('offline'); },
-  });
-  elements['tab-plans'].classList.add('hidden');
-  await planPanel.onActiveSessionChanged();
-
-  elements['tab-plans'].classList.remove('hidden');
-  await planPanel.onTabShown();
-
-  assert.equal(elements['plan-offline-label'].style.display, '');
-  assert.equal(elements['plan-viewer'].style.display, 'none');
-});
-
 // ---------------------------------------------------------------------------
 // selectDefaultLineage
 // ---------------------------------------------------------------------------
@@ -772,71 +752,6 @@ function makeSessionFetchWithFiles(registries) {
   };
 }
 
-test('a plan painted before the network drops stays on the next Plans show', async () => {
-  const elements = makePanelElements();
-  elements['plan-offline-label'] = createElement({id: 'plan-offline-label'});
-  const {viewer} = makeRecordingViewer();
-  elements['plan-viewer'] = viewer;
-  const navigator = {onLine: true};
-  const {planPanel} = loadPlanPanelScript({
-    document: makePlanDocument(elements),
-    navigator,
-    fetch: makeSessionFetchWithFiles({A: {plans: [makePlan(1, [makeVersion(1, 'artifacts/plan_01.html')])]}}),
-    sessionId: 'A',
-  });
-  await planPanel.onTabShown();
-  const painted = viewer.src;
-  assert.notEqual(painted, '');
-
-  navigator.onLine = false;
-  await planPanel.onTabShown();
-
-  assert.equal(viewer.src, painted);
-  assert.notEqual(viewer.style.display, 'none');
-});
-
-test('a shown tab loads the committed plan page before a stale registry read returns', async () => {
-  const elements = makePanelElements();
-  const registry = {plans: [makePlan(1, [makeVersion(1, 'artifacts/plan_01.html')])]};
-  let held = false;
-  const {viewer, planPanel} = loadPanelWithViewer({elements,
-    fetch: async () => held ? new Promise(() => {}) : {ok: true, json: async () => registry}});
-  elements['tab-plans'].classList.add('hidden');
-  await planPanel.onActiveSessionChanged();
-  assert.equal(viewer.src, '');
-
-  held = true;
-  planPanel.invalidate();
-  elements['tab-plans'].classList.remove('hidden');
-  planPanel.onTabShown();
-
-  assert.ok(viewer.src.indexOf('plan_01.html') !== -1, viewer.src);
-});
-
-test('a plan address assigned offline is assigned again back online', async () => {
-  const navigator = {onLine: true};
-  const {viewer} = makeRecordingViewer();
-  const elements = makePanelElements();
-  elements['plan-offline-label'] = createElement({id: 'plan-offline-label'});
-  elements['plan-viewer'] = viewer;
-  const writes = [];
-  const assigned = Object.getOwnPropertyDescriptor(viewer, 'src');
-  Object.defineProperty(viewer, 'src', {get: assigned.get, set(v) { writes.push(v); assigned.set(v); }});
-  const {planPanel} = loadPlanPanelScript({document: makePlanDocument(elements), navigator, sessionId: 'A',
-    fetch: makeSessionFetchWithFiles({A: {plans: [makePlan(1, [makeVersion(1, 'artifacts/plan_01.html')])]}})});
-  elements['tab-plans'].classList.add('hidden');
-  await planPanel.onActiveSessionChanged();
-
-  navigator.onLine = false;
-  elements['tab-plans'].classList.remove('hidden');
-  planPanel.openPlan(1, 1);
-  const offlineWrites = writes.length;
-  navigator.onLine = true;
-  await planPanel.onTabShown();
-
-  assert.ok(writes.length > offlineWrites, 'the online paint assigns the address again');
-});
-
 test('viewer reloads on a session change even when (planId, version) is unchanged across sessions', async () => {
   const registries = {
     A: {plans: [makePlan(1, [makeVersion(1, 'artifacts/plan_01.html')])]},
@@ -930,7 +845,6 @@ test('a registry loaded before the first tab show hides the empty toolbar of a p
   await planPanel.ready();
   assert.equal(elements['plan-toolbar'].classList.contains('hidden'), false, 'template default keeps the toolbar');
 
-  elements['tab-plans'].classList.remove('hidden');   // onShow unhides the tab before it calls the panel
   await planPanel.onTabShown();
   assert.equal(elements['plan-toolbar'].classList.contains('hidden'), true, 'the first show hides the empty toolbar');
   assert.equal(elements['plan-empty-state'].style.display, '', 'the empty state stays');

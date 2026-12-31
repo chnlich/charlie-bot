@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::Context;
+use charliebot_core::compile_queue::{cargo_target, cargo_workspace};
 use charliebot_core::event_types;
 use charliebot_store::layout;
 use charliebot_store::metadata::UtcDateTime;
@@ -24,9 +25,6 @@ use uuid::Uuid;
 use crate::execution::TaskExecutionAdapter;
 use crate::worker;
 
-/// The build directory under a task worktree's root.
-const TARGET_DIR: &str = "rust/target";
-
 /// The name prefix, under `rust/`, of a directory that holds a moved build directory.
 const REMOVED_PREFIX: &str = ".removed-target-";
 
@@ -34,8 +32,8 @@ const REMOVED_PREFIX: &str = ".removed-target-";
 /// directory. An absent directory is already gone. Symlinks at `rust` or `rust/target` are refused, since they can
 /// redirect removal outside the worktree.
 fn move_rust_target_aside(worktree: &Path) -> anyhow::Result<Vec<PathBuf>> {
-  let rust = worktree.join("rust");
-  let target = worktree.join(TARGET_DIR);
+  let rust = cargo_workspace(worktree);
+  let target = cargo_target(worktree);
   let is_symlink = |path: &Path| match std::fs::symlink_metadata(path) {
     Ok(metadata) => Ok(Some(metadata.file_type().is_symlink())),
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
@@ -226,7 +224,7 @@ mod tests {
     let unrelated = worktree.join("rust/.removed-target-backup/target");
     std::fs::create_dir_all(&unrelated).unwrap();
     let left = worktree.join("rust").join(format!("{REMOVED_PREFIX}{}", Uuid::new_v4().simple()));
-    std::fs::create_dir_all(worktree.join(TARGET_DIR)).unwrap();
+    std::fs::create_dir_all(cargo_target(&worktree)).unwrap();
     std::fs::create_dir_all(left.join("target")).unwrap();
     std::fs::write(left.join(".gitignore"), "*\n").unwrap();
     let run = RunRecord {
@@ -249,7 +247,7 @@ mod tests {
     let send = tasks.features.store.control_lock_for_user();
     // The deletion is held until `resume`, so a lock it kept would never arrive; the timeout only ends that hang.
     drop(tokio::time::timeout(Duration::from_secs(60), send).await.expect("the lock is free"));
-    assert!(!worktree.join(TARGET_DIR).exists());
+    assert!(!cargo_target(&worktree).exists());
     resume.send(()).unwrap();
     removal.await.unwrap();
 

@@ -83,7 +83,7 @@ pub(super) async fn compile_space_ready(
   deadline: Instant,
   free_space: &FreeSpaceProbe,
 ) -> anyhow::Result<bool> {
-  let build = tree.join("rust").join("target");
+  let build = compile_queue::cargo_target(tree);
   let needed = FULL_COMPILE_NEED_BYTES;
   let mut cleared = false;
   loop {

@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use charliebot_core::compile_queue::checkout_root;
+use charliebot_core::compile_queue::{cargo_workspace, checkout_root};
 use charliebot_core::config::ConfigSection;
 use charliebot_core::config_section::load_section;
 use charliebot_core::home::charliebot_home_dir;
@@ -119,7 +119,7 @@ fn full_workspace_root(run: &Run, args: &[String]) -> Option<PathBuf> {
     return checkout_root(Path::new(&run.dir));
   }
   let root = checkout_root(Path::new(&run.dir))?;
-  same_path(Path::new(&run.dir), &root.join("rust")).then_some(root)
+  same_path(Path::new(&run.dir), &cargo_workspace(&root)).then_some(root)
 }
 
 /// Whether the cargo arguments name a package.
@@ -179,9 +179,10 @@ fn manifest_path(args: &[&String], dir: &str) -> Option<ManifestPath> {
     return Some(ManifestPath::Invalid);
   }
   let Some(root) = checkout_root(path.parent()?) else { return Some(ManifestPath::Other) };
-  if same_path(&path, &root.join("rust").join("Cargo.toml")) {
+  let workspace = cargo_workspace(&root);
+  if same_path(&path, &workspace.join("Cargo.toml")) {
     Some(ManifestPath::Workspace(root))
-  } else if path.starts_with(root.join("rust")) && root.join("rust").join("Cargo.toml").is_file() {
+  } else if path.starts_with(&workspace) && workspace.join("Cargo.toml").is_file() {
     Some(ManifestPath::Member(root))
   } else {
     Some(ManifestPath::Other)

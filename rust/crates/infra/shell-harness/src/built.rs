@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
 
+use charliebot_core::compile_queue;
 use tempfile::NamedTempFile;
 
 /// The prefixes of the variables that cargo sets for one package's test process.
@@ -65,7 +66,7 @@ pub(crate) fn current_binary(repository: &Path, profile: &Path, name: &str) -> P
     .args(&arguments)
     .arg("--target-dir")
     .arg(target)
-    .current_dir(repository.join("rust"))
+    .current_dir(compile_queue::cargo_workspace(repository))
     .status()
     .unwrap_or_else(|error| panic!("cannot run `{command}` to build {name}: {error}"));
   assert!(

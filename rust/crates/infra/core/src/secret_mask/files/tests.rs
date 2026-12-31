@@ -1,3 +1,5 @@
+use tempfile::TempDir;
+
 use super::super::SecretMask;
 use crate::config::{CONFIG_FILENAME, CREDENTIALS_FILENAME};
 
@@ -42,7 +44,7 @@ fn files() -> Vec<(&'static str, String)> {
   ]
 }
 
-fn home_listing(names: &[&str]) -> tempfile::TempDir {
+fn home_listing(names: &[&str]) -> TempDir {
   let home = tempfile::tempdir().unwrap();
   for (name, text) in files() {
     std::fs::write(home.path().join(name), text).unwrap();

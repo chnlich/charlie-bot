@@ -5,11 +5,11 @@
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io;
+use std::io::{self, ErrorKind};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use crate::fsutil;
 
@@ -23,7 +23,7 @@ pub const FULL_COMPILE_NEED_BYTES: u64 = 30 * GIB;
 pub const MIN_COMPILE_NEED_BYTES: u64 = 10 * GIB;
 
 /// How often a space wait reads the file system again.
-pub const SPACE_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+pub const SPACE_POLL: Duration = Duration::from_secs(1);
 
 /// The free space `reusable` bytes of reusable output leave: the full need less that output, never below the floor.
 pub fn needed_bytes(reusable: u64) -> u64 {
@@ -112,7 +112,7 @@ pub fn reusable_size_with(
   let read_modified = |input: &Path, required: bool| -> Option<SystemTime> {
     match fs::symlink_metadata(input) {
       Ok(_) => {}
-      Err(error) if error.kind() == io::ErrorKind::NotFound && !required => {
+      Err(error) if error.kind() == ErrorKind::NotFound && !required => {
         return Some(SystemTime::UNIX_EPOCH);
       }
       Err(_) => return None,
@@ -242,7 +242,7 @@ fn allocated_since(dir: &Path, newest_input: SystemTime) -> io::Result<u64> {
   while let Some(path) = pending.pop() {
     let metadata = match fs::symlink_metadata(&path) {
       Ok(metadata) => metadata,
-      Err(error) if error.kind() == io::ErrorKind::NotFound && path == *dir => return Ok(0),
+      Err(error) if error.kind() == ErrorKind::NotFound && path == *dir => return Ok(0),
       Err(error) => return Err(error),
     };
     let kind = metadata.file_type();

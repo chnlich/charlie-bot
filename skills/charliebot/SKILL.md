@@ -220,8 +220,10 @@ stay YAML.
   credential or program.
 - A program outside the repository reads a value with `charliebot config get <key>` and never parses the file.
 - To give a program a stored secret, run `charliebot secret run --env NAME=SECRET -- PROGRAM` in place of reading the
-  file that holds it; `SECRET` is `section.key` or `PATH#ENTRY`, as its mask text writes it. A value that a program
-  splits or encodes is not masked.
+  file that holds it; `SECRET` is `section.key` or `PATH#ENTRY`, as its mask text writes it. Whoever stores a new key
+  file on the host adds its path to `paths.secret_files` in the same change, so tool output masks it, and removes the
+  path when the file goes. A value that a program splits or encodes is not masked, nor is a secret in a file of a form
+  the mask cannot read (a YAML login file) or one that exists only on another host.
 - To go back, write the same content to `config.yaml`, then delete `config.star`.
 
 ---

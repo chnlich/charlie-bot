@@ -20,6 +20,7 @@ use charliebot_compat::http_client;
 use charliebot_compat::ws_client::{self, CloseFrame, Message as WsMessage, Receiver, Sender};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types::MENTION_ID;
+use charliebot_core::random::fill_random;
 use charliebot_core::str_methods;
 use charliebot_services::FeatureContext;
 use charliebot_session_api::Handles;
@@ -903,7 +904,7 @@ fn identify_payload(token: &str) -> Value {
 
 fn heartbeat_delay(interval: Duration) -> anyhow::Result<Duration> {
   let mut bytes = [0_u8; 8];
-  getrandom::fill(&mut bytes)?;
+  fill_random(&mut bytes)?;
   let random = u64::from_ne_bytes(bytes);
   let nanos = ((interval.as_nanos() * u128::from(random)) >> 64) as u64;
   Ok(Duration::from_nanos(nanos))

@@ -25,7 +25,6 @@ chrono-tz.workspace = true
 clap.workspace = true
 form_urlencoded.workspace = true
 futures-util.workspace = true
-getrandom.workspace = true
 http.workspace = true
 indexmap.workspace = true
 percent-encoding.workspace = true

@@ -684,6 +684,16 @@ test('a host row shows its copy button only while its state asks for the command
     await until(() => page.evaluate(`${button}?.hidden === false`), 'the button to appear');
     assert.equal(await page.evaluate(`${button}.dataset.copy`), 'ssh gpu-login-node-03 true');
 
+    // A refused clipboard write shows under the row, and a copy that then succeeds clears it.
+    const rowError = `document.querySelector('[data-row="${HOST_ID}"] .row-error')?.textContent ?? ''`;
+    await page.evaluate(`navigator.clipboard.writeText = () => Promise.reject(new Error('clipboard refused'))`);
+    await page.evaluate(`${button}.click()`);
+    await until(async () => (await page.evaluate(rowError)) === 'clipboard refused', 'the copy failure');
+    await page.evaluate(`navigator.clipboard.writeText = () => Promise.resolve()`);
+    await page.evaluate(`${button}.click()`);
+    await until(async () => (await page.evaluate(`${button}.textContent`)) === 'Copied.', 'the retried copy');
+    assert.equal(await page.evaluate(rowError), '', 'the failure line is gone');
+
     fixture.state.rows.set(HOST_ID, HOST_ROW);
     await until(() => page.evaluate(`document.querySelector('[data-row="${HOST_ID}"] form[data-check] button')
       ?.disabled === false`), 'the first check to end');

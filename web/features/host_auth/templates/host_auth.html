@@ -825,9 +825,13 @@
   });
 
   for (const button of document.querySelectorAll("[data-copy]")) {
-    button.addEventListener("click", () => navigator.clipboard.writeText(button.dataset.copy)
-      .then(() => { button.textContent = "Copied."; })
-      .catch((error) => failRow(button.closest("tr"), error)));
+    button.addEventListener("click", () => {
+      const tr = button.closest("tr");
+      tr.querySelector(".row-error")?.remove();
+      navigator.clipboard.writeText(button.dataset.copy)
+        .then(() => { button.textContent = "Copied."; })
+        .catch((error) => failRow(tr, error));
+    });
   }
 
   const refresh = [];

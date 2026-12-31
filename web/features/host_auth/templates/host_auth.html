@@ -672,6 +672,7 @@
     const id = tr.dataset.row;
     if (followers.has(id)) {
       followers.get(id).until = Math.max(followers.get(id).until, until);
+      followers.get(id).quiet = false;
       return;
     }
     const entry = { until };
@@ -692,7 +693,9 @@
             removeRow(tr);
             return;
           }
-          fail(error);
+          if (!entry.quiet) {
+            fail(error);
+          }
         });
     setTimeout(tick, POLL_MS);
   }
@@ -710,6 +713,12 @@
       (error) => {
         if (error.status !== 404 && error.status !== 409) {
           setBusy(tr, "");
+          // The check's own error line stands: a follower read that fails after it writes nothing. A check that
+          // outlasts the read of an idle row has no follower left.
+          const follower = followers.get(tr.dataset.row);
+          if (follower) {
+            follower.quiet = true;
+          }
           throw error;
         }
         if (error.status === 404) {

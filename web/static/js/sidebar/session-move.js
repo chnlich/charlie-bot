@@ -25,6 +25,7 @@ const MOVING_LABEL = 'Moving…';
 const LOST_CONNECTION_TEXT = 'The connection was lost, so the move is not confirmed. ' +
   'Check the sidebar before you move the session again.';
 const TOP_LEVEL_LABEL = 'Top level';
+const NO_MATCH_TEXT = 'No matching sessions';
 // The search box takes the Set Group dialog's boundary and focus tones; session-actions.js gives their contrast.
 const SEARCH_BORDER = '#94a3b8';
 const SEARCH_FOCUS_BORDER = '#c084fc';
@@ -37,6 +38,7 @@ const LIST_CLASS = 'session-move-list flex flex-col gap-1.5 mb-3 overflow-y-auto
 // class gives the row its 44 px box on a touch screen (sidebar-interactions.css).
 const CHOICE_CLASS = 'session-move-choice dialog-choice-row w-full text-left px-3 py-2 rounded-lg text-sm bg-slate-700 ' +
   'hover:bg-slate-600 text-slate-300 transition-colors flex items-center justify-between gap-3 shrink-0';
+const NO_MATCH_CLASS = 'session-move-empty px-3 py-2 text-sm text-slate-400';
 const ERROR_CLASS = 'flex flex-col gap-1 text-xs text-red-300';
 const FOOTER_CLASS = 'mt-2 text-xs text-slate-400';
 // The Set Group dialog's close control. The modal-close-btn class is styled by the page's close_button.html.
@@ -330,6 +332,8 @@ async function openSessionMovePicker(sessionId) {
 
   let rows = knownRows();
   let movedName = '';
+  // The known rows hold only a preview of each group, so only the server's answer can say that no session matches.
+  let answered = false;
   // One pick sends one PATCH: a move in flight holds the next pick until its answer lands.
   const pick = (parentId, label) => {
     if (pendingMoves.has(sessionId)) return;
@@ -352,9 +356,16 @@ async function openSessionMovePicker(sessionId) {
     const choices = moveCandidates(rows, moved)
         .filter((row) => row.name.toLowerCase().includes(query))
         .map((row) => ({parentId: row.id, label: row.name}));
+    const noMatch = answered && query !== '' && choices.length === 0;
     if (moved.task_parent_id) choices.unshift({parentId: null, label: TOP_LEVEL_LABEL});
     if (move && !choices.some((choice) => choice.parentId === move.parentId)) choices.push(move);
     reconcileChoices(dialog, choices, pick);
+    if (noMatch) {
+      const note = document.createElement('p');
+      note.className = NO_MATCH_CLASS;
+      note.textContent = NO_MATCH_TEXT;
+      dialog.list.appendChild(note);
+    }
   };
   const refused = (blockers) => {
     dialog.showErrors(blockers);
@@ -375,6 +386,7 @@ async function openSessionMovePicker(sessionId) {
     const answer = await fetchMoveRows();
     lastMoveRows = answer;
     rows = answer;
+    answered = true;
     if (!answer.some((row) => row.id === sessionId)) {
       throw new Error(`Session ${sessionId} is not in the Workspace list`);
     }

@@ -37,6 +37,7 @@ use time::UtcOffset;
 use time::format_description::FormatItem;
 
 use crate::hold_release;
+use crate::provider_refusal::NOT_SELECTABLE;
 use crate::quota_ledger::{CooldownReason, LedgerEntry, QuotaLedger, REASON_TOKEN_SHORT};
 use crate::slot_reservation::ReservationTable;
 use crate::slot_scoring::{self, Contender, Tier, rank, weekly_score, weekly_weight};
@@ -390,7 +391,7 @@ impl<'a> SlotSelector<'a> {
           .filter(|_| !plan.pool.single_model)
           .map_or_else(String::new, |billing| format!(" ({})", billing_label(billing)));
         let state = member_state(&plan.skipped, &member.backend)
-          .unwrap_or_else(|| "not selectable".to_string());
+          .unwrap_or_else(|| NOT_SELECTABLE.to_string());
         format!("- {}{label}: {state}", member.backend)
       })
       .collect::<Vec<_>>();
@@ -529,15 +530,15 @@ impl<'a> SlotSelector<'a> {
     Ok(held)
   }
 
-  /// Why one option is not selectable at `now`: its earliest recovering skip, or `not selectable` when no slot names
-  /// a reason.
+  /// Why one option is not selectable at `now`: its earliest recovering skip, or
+  /// [`NOT_SELECTABLE`] when no slot names a reason.
   pub fn member_state_reason(
     &self,
     option_id: &str,
     ctx: &SelectionContext,
   ) -> anyhow::Result<String> {
     let plan = self.plan(option_id, ctx)?;
-    Ok(member_state(&plan.skipped, option_id).unwrap_or_else(|| "not selectable".to_string()))
+    Ok(member_state(&plan.skipped, option_id).unwrap_or_else(|| NOT_SELECTABLE.to_string()))
   }
 
   /// The reason code of one option's earliest recovering skip under `ctx`: the code a switch event names. `None` when no

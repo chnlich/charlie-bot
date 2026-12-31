@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use charliebot_agents::backend_pool::BackendRoute;
+use charliebot_agents::provider_refusal::NOT_SELECTABLE;
 use charliebot_agents::slot_scoring::Tier;
 use charliebot_agents::slot_selector::{SelectionContext, SlotSelector};
 use charliebot_core::config::{
@@ -353,12 +354,12 @@ fn reviewer_unavailable_reason(
       } else {
         "failed reviewer"
       };
-      if availability == "not selectable" {
+      if availability == NOT_SELECTABLE {
         role.to_string()
       } else {
         format!("{role}; {availability}")
       }
-    } else if backend == worker_backend && availability == "not selectable" {
+    } else if backend == worker_backend && availability == NOT_SELECTABLE {
       "writer backend".to_string()
     } else if backend == worker_backend {
       format!("writer backend; {availability}")

@@ -3113,6 +3113,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
 /// rules could match.
 const PHRASE_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "not selectable",
+    owner: "runtime/agents",
+    hint: "Use `charliebot_agents::provider_refusal::NOT_SELECTABLE`.",
+  },
+  OwnerRow {
     name: "stopped from outside CharlieBot by SIGTERM",
     owner: "runtime/store",
     hint: "Use `charliebot_store::run_records::OutsideStop::cause`.",

@@ -8,6 +8,7 @@
 //   under the viewer.
 // - A shown panel draws the plans whichever registry read commits, also when the panel's first load supersedes the
 //   read of an earlier tab show.
+// - A hidden Plans tab loads no plan page while sessions with plans are switched; its next show loads it.
 // - Refresh loads the viewer again when the frame lacks the plan page, and leaves a loaded plan page in place.
 //
 // The page's requests, the viewer frame's included, are answered over the DevTools pipe (lib/serve_over_cdp.js), so a
@@ -316,6 +317,37 @@ test('neither an automatic refresh nor Refresh navigates a loaded plan page', {t
     assert.equal(await page.evaluate('window.viewerAssignments'), 0);
     assert.equal(await page.evaluate(`document.getElementById('plan-viewer').contentWindow.readerState`), 'kept');
     assert.equal(planLoads, 1);
+  });
+});
+
+// The plan page asks the server for its stored answers, so no request for the page means no request for them.
+test('a hidden Plans tab loads no plan page until it is shown', {timeout: 120000}, async () => {
+  const sessions = [SESSION_ID, 'second-session'];
+  const planPages = [];
+  const answer = (req, res) => {
+    if (req.url.startsWith('/absolute_filepath')) {
+      planPages.push(req.url.split('?')[0]);
+      reply(res, 200, 'text/html; charset=utf-8', PLAN_PAGE);
+    } else if (sessions.some((sid) => req.url === `/api/sessions/${sid}/plans`)) {
+      reply(res, 200, 'application/json; charset=utf-8', JSON.stringify(REGISTRY));
+    } else {
+      return false;
+    }
+    return true;
+  };
+  await withPage(answer, async (page) => {
+    for (const sid of [...sessions].reverse().concat(sessions[1])) {
+      await page.evaluate(`window.SESSION_ID = '${sid}';
+        document.dispatchEvent(new Event('charliebot:active-session-changed'))`);
+      await until(async () => page.evaluate('planPanel.committedRegistry() !== null'), 'the registry to commit');
+      await page.evaluate('planPanel.onPlanUpdated(1)');
+    }
+    // A viewer address assigned above would have asked for its page before this later round trip ends.
+    await page.evaluate(`fetch('/api/sessions/${SESSION_ID}/plans').then((r) => r.text())`);
+    assert.deepEqual(planPages, []);
+    await page.evaluate(`switchTab('chat-plans')`);
+    await until(() => planPages.length > 0, 'the shown tab to ask for the plan page');
+    assert.deepEqual(planPages, [`/absolute_filepath${SESSIONS_ROOT_PATH}/second-session/${PLAN_FILE}`]);
   });
 });
 

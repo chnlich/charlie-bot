@@ -845,6 +845,7 @@ test('a registry loaded before the first tab show hides the empty toolbar of a p
   await planPanel.ready();
   assert.equal(elements['plan-toolbar'].classList.contains('hidden'), false, 'template default keeps the toolbar');
 
+  elements['tab-plans'].classList.remove('hidden');   // onShow unhides the tab before it calls the panel
   await planPanel.onTabShown();
   assert.equal(elements['plan-toolbar'].classList.contains('hidden'), true, 'the first show hides the empty toolbar');
   assert.equal(elements['plan-empty-state'].style.display, '', 'the empty state stays');

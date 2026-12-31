@@ -328,7 +328,9 @@ const planPanel = (() => {
 
   function render() {
     var panel = _getEl('tab-plans');
-    if (!panel) return;
+    // A hidden tab draws nothing: the viewer's address would load the plan page, and that page asks the server for
+    // its stored answers. _renderedSessionId stays unset, so the next show paints.
+    if (!panel || panel.classList.contains('hidden')) return;
     if (pageIsOffline()) {
       _paintOfflinePlanPanel();
       return;

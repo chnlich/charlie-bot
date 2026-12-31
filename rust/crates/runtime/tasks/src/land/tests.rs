@@ -1669,7 +1669,7 @@ impl LandRemote for OneHeadCheck {
     &self,
     _ctx: &TaskLanding,
     _run: &ObservedRun,
-  ) -> anyhow::Result<ci_gate::PagedRead> {
+  ) -> anyhow::Result<PagedRead> {
     unreachable!("the wait reads only the check runs")
   }
 

@@ -1,5 +1,7 @@
 use crate::store::test_support::write_manager_session as write_test_session;
+use std::path::Path;
 use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use super::*;
 use crate::hooks::{EmptyRuntimeEventHooks, EventRenderer, RuntimeEventHooks};
@@ -75,7 +77,7 @@ async fn a_held_prime_builds_no_aggregator_and_a_spawned_task_is_not_held() {
     reads + 1,
     "only the spawned task's prime read its log"
   );
-  let frame = tokio::time::timeout(std::time::Duration::from_millis(1), subscription.recv()).await;
+  let frame = tokio::time::timeout(Duration::from_millis(1), subscription.recv()).await;
   assert!(frame.is_err(), "the announce skips a session without an aggregator");
   store.prime_aggregator("held").await.unwrap();
   assert_eq!(
@@ -91,11 +93,7 @@ async fn a_held_prime_builds_no_aggregator_and_a_spawned_task_is_not_held() {
 struct RendererHook(Vec<&'static str>);
 
 impl RuntimeEventHooks for RendererHook {
-  fn copy_on_fork(
-    &self,
-    _parent_dir: &std::path::Path,
-    _child_dir: &std::path::Path,
-  ) -> StoreResult<()> {
+  fn copy_on_fork(&self, _parent_dir: &Path, _child_dir: &Path) -> StoreResult<()> {
     Ok(())
   }
 
@@ -126,7 +124,7 @@ impl RuntimeEventHooks for RendererHook {
 async fn drain_frames(subscription: &mut Subscription) -> Vec<Value> {
   let mut frames = Vec::new();
   while let Ok(Some(frame)) =
-    tokio::time::timeout(std::time::Duration::from_millis(1), subscription.recv()).await
+    tokio::time::timeout(Duration::from_millis(1), subscription.recv()).await
   {
     frames.push(serde_json::from_str(&frame).unwrap());
   }
@@ -164,11 +162,7 @@ async fn seed_session(store: &Store) {
 struct FeatureEventHook;
 
 impl RuntimeEventHooks for FeatureEventHook {
-  fn copy_on_fork(
-    &self,
-    _parent_dir: &std::path::Path,
-    _child_dir: &std::path::Path,
-  ) -> StoreResult<()> {
+  fn copy_on_fork(&self, _parent_dir: &Path, _child_dir: &Path) -> StoreResult<()> {
     Ok(())
   }
 
@@ -176,8 +170,8 @@ impl RuntimeEventHooks for FeatureEventHook {
     Ok(false)
   }
 
-  fn event_renderers(&self) -> StoreResult<Vec<(String, Arc<dyn crate::hooks::EventRenderer>)>> {
-    let renderer: Arc<dyn crate::hooks::EventRenderer> = Arc::new(|event: &Value| {
+  fn event_renderers(&self) -> StoreResult<Vec<(String, Arc<dyn EventRenderer>)>> {
+    let renderer: Arc<dyn EventRenderer> = Arc::new(|event: &Value| {
       Ok(Some(json!({"role": "feature", "content": event["content"].clone()})))
     });
     Ok(vec![("feature_event".to_string(), renderer)])
@@ -381,9 +375,7 @@ async fn an_old_announce_is_skipped_after_the_aggregator_epoch_changes() {
     .unwrap();
   store.drop_session_runtime_state("synthetic");
   store.announce_appended_event("synthetic", &event, epoch).await.unwrap();
-  assert!(
-    tokio::time::timeout(std::time::Duration::from_millis(1), subscription.recv()).await.is_err()
-  );
+  assert!(tokio::time::timeout(Duration::from_millis(1), subscription.recv()).await.is_err());
 }
 
 #[tokio::test]

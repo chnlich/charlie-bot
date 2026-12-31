@@ -589,6 +589,8 @@ pub fn fresh_uuid() -> String {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use std::fs::{File, FileTimes};
+  use std::time::SystemTime;
 
   #[test]
   fn lists_json_files_and_skips_non_files() {
@@ -625,7 +627,7 @@ mod tests {
   fn directory_scan_errors_are_returned() {
     let root = tempfile::tempdir().unwrap();
     let missing = root.path().join("missing");
-    assert_eq!(iter_trigger_file_stats(&missing).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(iter_trigger_file_stats(&missing).unwrap_err().kind(), ErrorKind::NotFound);
   }
 
   #[test]
@@ -636,12 +638,9 @@ mod tests {
     let path = triggers.join("pending.json");
     fs::write(&path, r#"{"status":"pending","fire_at":"2026-01-01T00:00:00Z"}"#).unwrap();
     // The memos keep only settled signatures, so the fixture's mtimes move a minute back, past the clock window.
-    let settled = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    let settled = SystemTime::now() - Duration::from_secs(60);
     for settled_path in [&triggers, &path] {
-      fs::File::open(settled_path)
-        .unwrap()
-        .set_times(fs::FileTimes::new().set_modified(settled))
-        .unwrap();
+      File::open(settled_path).unwrap().set_times(FileTimes::new().set_modified(settled)).unwrap();
     }
 
     assert_eq!(pending_trigger_state(&triggers).0, 1);
@@ -823,7 +822,7 @@ mod tests {
     let replacement = triggers.join("replacement.json");
     fs::write(&replacement, r#"{"status":"complete"}"#).unwrap();
     fs::rename(replacement, &path).unwrap();
-    fs::File::open(&triggers).unwrap().set_times(fs::FileTimes::new().set_modified(tick)).unwrap();
+    File::open(&triggers).unwrap().set_times(FileTimes::new().set_modified(tick)).unwrap();
 
     assert_eq!(pending_trigger_state(&triggers).0, 0);
   }

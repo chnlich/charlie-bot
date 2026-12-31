@@ -27,6 +27,11 @@ pub const LEGACY_FACT_CHECKPOINT_FILE_NAME: &str = "fact_checkpoint.json";
 const FACT_CHECKPOINT_FILE_PREFIX: &str = "fact_checkpoint.v";
 const FACT_CHECKPOINT_FILE_SUFFIX: &str = ".json";
 pub const MEMO_FILE_NAME: &str = "memo.md";
+/// The checkout that the pre-land check of a task's landing tests, in the task session's directory. The landing and
+/// the disk sweep remove it, and its users hold [`PRE_LAND_LOCK_FILE_NAME`] while they do.
+pub const PRE_LAND_TREE_DIR_NAME: &str = "pre-land-tree";
+/// The file lock of the pre-land checkout, beside it.
+pub const PRE_LAND_LOCK_FILE_NAME: &str = "pre-land.lock";
 
 /// The session's metadata file.
 pub fn metadata_path(session_dir: &Path) -> PathBuf {
@@ -101,6 +106,16 @@ pub fn fact_checkpoint_version_of(file_name: &str) -> Option<u64> {
 /// Whether `file_name` is a fact checkpoint file name, legacy or versioned.
 pub fn is_fact_checkpoint_file_name(file_name: &str) -> bool {
   file_name == LEGACY_FACT_CHECKPOINT_FILE_NAME || fact_checkpoint_version_of(file_name).is_some()
+}
+
+/// The session's pre-land checkout.
+pub fn pre_land_tree_dir(session_dir: &Path) -> PathBuf {
+  session_dir.join(PRE_LAND_TREE_DIR_NAME)
+}
+
+/// The lock file of the session's pre-land checkout.
+pub fn pre_land_lock_path(session_dir: &Path) -> PathBuf {
+  session_dir.join(PRE_LAND_LOCK_FILE_NAME)
 }
 
 /// The directory of the session's artifact pages.

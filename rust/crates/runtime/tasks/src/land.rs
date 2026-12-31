@@ -1274,7 +1274,20 @@ async fn queued_landing<R: LandRemote>(
     },
   };
   scratch.remove().await;
-  record::end_queued(&ctx.session_dir, &held.sha, end)
+  let end = record::end_queued(&ctx.session_dir, &held.sha, end);
+  // The record, not `end`, tells whether the head landed: a step after the write can still fail.
+  match record::read_landing_record(&ctx.session_dir) {
+    Ok(Some(record)) if is_landed(&record.state) => {
+      tokio::select! {
+        () = pre_land::remove_checkout(ctx, pre_land::PRE_LAND_TIMEOUT) => {}
+        _ = terminate.recv() => {}
+        _ = interrupt.recv() => {}
+      }
+    }
+    Ok(_) => {}
+    Err(error) => eprintln!("warning: the pre-land checkout is not removed: {error:#}"),
+  }
+  end
 }
 
 /// What a queued command holds until `queued_landing` ends it: the queue claim it entered, and the sha that its landing

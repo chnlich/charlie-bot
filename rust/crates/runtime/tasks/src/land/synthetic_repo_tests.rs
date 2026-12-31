@@ -43,7 +43,7 @@ use crate::land_queue::{Armed, Beat, Change, Owner, QueueOrder, Take};
 use super::ci_gate::{ObservedRun, PagedRead, RunsRead, TIMEOUT_SECS, newest_pull_request_runs};
 use super::failure_key::{JobFailures, TestId};
 use super::queue_round::keep_turn_alive;
-use super::record::{MAX_FIX_ROUNDS, STATE_LANDING_ERROR, read_landing_record};
+use super::record::{LANDING_FILE_NAME, MAX_FIX_ROUNDS, STATE_LANDING_ERROR, read_landing_record};
 use super::*;
 
 mod concluded_wait;
@@ -633,6 +633,7 @@ async fn the_first_failed_check_ends_the_landing_without_the_other() {
     } else {
       let record = landed_record(end, "the queued landing");
       assert_eq!(record.state, STATE_CI_FAILED, "{record:?}");
+      assert!(layout::pre_land_tree_dir(&ctx.session_dir).exists(), "a failed landing keeps it");
     }
     if !script_fails {
       let pid = fs::read_to_string(&pid_file).expect("the script recorded its child");
@@ -3693,6 +3694,12 @@ async fn a_queued_landing_runs_the_pre_land_check_once() {
     reads_at_write,
     "the write reads no check of the written commit"
   );
+  // The landed task's checkout and its registration are gone, and the landing's files stay.
+  assert!(!layout::pre_land_tree_dir(&ctx.session_dir).exists(), "the checkout is removed");
+  let listed = git_async(&repo, &["worktree", "list"]).await.expect("the worktrees list");
+  assert!(!listed.contains(layout::PRE_LAND_TREE_DIR_NAME), "{listed}");
+  assert!(ctx.session_dir.join("pre-land.log").is_file());
+  assert!(ctx.session_dir.join(LANDING_FILE_NAME).is_file());
 }
 
 /// The task branch that a continuation starts from. Its name carries the prefix that a task dispatch gives branches.

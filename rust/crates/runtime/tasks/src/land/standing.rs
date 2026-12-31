@@ -11,10 +11,12 @@
 //! commit.
 
 use std::path::Path;
+use std::time::Duration;
 
 use charliebot_core::git::{ancestry_args, object_exists_args};
 
 use super::applicability::{GateApplicability, gate_applicability};
+use super::pre_land;
 use super::record::{
   LandingRecord, STATE_CI_FAILED, STATE_CI_NOT_STARTED, STATE_CI_TIMEOUT, STATE_LANDED,
   STATE_LANDED_NO_CI, STATE_LANDING_ERROR, STATE_WAITING, write_queued_record,
@@ -72,6 +74,8 @@ pub(crate) async fn settle(
     let state = if gated { STATE_LANDED } else { STATE_LANDED_NO_CI };
     let settled = LandingRecord { state: state.to_string(), ..record };
     store(ctx, &settled)?;
+    // No command observes this landing, so no run of its holds the checkout; a `land` call waits for none.
+    pre_land::remove_checkout(ctx, Duration::ZERO).await;
     tracing::info!(target: "charliebot_tasks", sha = %settled.sha, state = %settled.state, "land_standing_settled");
     return Ok(Standing { record: settled, on_main: true });
   }

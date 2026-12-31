@@ -319,7 +319,8 @@ publish:
 
 # Disk sweep: the classes the daily disk-cleanup task selects from. run_files
 # removes the run files of sessions closed more than its days ago (30 when
-# unset). Installed releases also keep the newest five logs, current and rollback
+# unset), and the pre-land check's checkout (pre-land-tree) of every closed or
+# archived session, without that wait. Installed releases also keep the newest five logs, current and rollback
 # logs and seven days of history unless release_logs is configured explicitly.
 # protected names the paths no class may select, and run_deadline_seconds
 # bounds one run. A reference_command, a shell command that prints a JSON array

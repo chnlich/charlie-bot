@@ -2410,6 +2410,26 @@ fn test_run_files_age_is_the_configured_days_from_close() {
 }
 
 #[test]
+fn test_run_files_selects_the_pre_land_checkout_of_a_closed_session_on_the_day_of_the_close() {
+  let (base, _root) = temp_root();
+  let home = base.path().join("home");
+  let closed = make_session(&home, "closed", &json!({}), Some(closed_at(1)));
+  let open = make_session(&home, "open", &json!({}), None);
+  for session in [&closed, &open] {
+    fs::create_dir_all(session.join("pre-land-tree")).unwrap();
+    for name in ["pre-land.log", "landing.json", "memo.md"] {
+      fs::write(session.join(name), b"kept").unwrap();
+    }
+  }
+  // Its run files still wait for `days`.
+  make_run(&closed, "run1");
+
+  let selections =
+    select(&section(json!({"run_files": {}})), inputs_with_session_remove(&home)).unwrap();
+  assert_eq!(candidate_paths(&selections, ClassName::RunFiles), [closed.join("pre-land-tree")]);
+}
+
+#[test]
 fn test_run_files_is_refused_while_the_session_removal_hook_is_absent() {
   let (base, _root) = temp_root();
   let home = base.path().join("home");

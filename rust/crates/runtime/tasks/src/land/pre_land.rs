@@ -6,9 +6,13 @@
 //!
 //! The queued command owns the run (`entry_checks`), so no `land` call waits for it: a run waits for build slots and
 //! can outlast a foreground command. It tests the committed head in the session's own checkout, `pre-land-tree` under
-//! the session directory, never in the task's worktree. The checkout stays between landings and moves to each head with
-//! `git checkout`, which rewrites only the files that differ: the build host keeps one remote tree per local path, and
-//! Cargo there rebuilds what has a new file time. One file lock lets one run at a time use it. The script's output goes
+//! the session directory, never in the task's worktree. The checkout stays between landings until one lands, and moves to
+//! each head with `git checkout`, which rewrites only the files that differ: the build host keeps one remote tree per
+//! local path, and Cargo there rebuilds what has a new file time. A landing that puts its head on the base removes the
+//! checkout and its registration in the repository (`remove_checkout`). The disk sweep's `run_files` class removes the
+//! one of a closed or archived session; the registration that leaves is pruned by the `git worktree prune` that
+//! `check_out` runs before it makes any checkout of the repository. One file lock lets one run or removal at a time use
+//! the checkout. The script's output goes
 //! to `pre-land.log` in the session directory. The run has a process group of its own, which ends with the run's future.
 //! A run that fails or times out reports its wait for the checkout, its waits for build slots and the rest (the check
 //! time) apart; the slot waits come from the lines that `dev/remote-run/remote-exec.pl` prints into the log.
@@ -25,6 +29,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context as _;
 use charliebot_core::git::{GIT_DIR_NAME, object_exists_args, worktree_prune_args};
 use charliebot_core::repo_worktree_lock;
+use charliebot_store::layout;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use tokio::process::{Child, Command};
@@ -37,8 +42,6 @@ use crate::git;
 pub(crate) const PRE_LAND_CHECK: &str = "dev/check-pre-land.sh";
 /// How long one check may take, its waits for the checkout and for build slots included.
 pub(super) const PRE_LAND_TIMEOUT: Duration = Duration::from_secs(60 * 60);
-const TREE_NAME: &str = "pre-land-tree";
-const LOCK_NAME: &str = "pre-land.lock";
 const LOG_NAME: &str = "pre-land.log";
 /// The line that the script prints for each failing check, before the check's name.
 const FAILED_PREFIX: &str = "pre-land check failed: ";
@@ -132,6 +135,25 @@ pub(super) async fn run(
   Ok(verdict)
 }
 
+/// Removes the session's checkout and its registration in the repository, once no run holds the checkout, which it
+/// waits for at most `wait`. A removal that fails only warns: the landing's result stands, and the disk sweep removes
+/// the checkout after the session closes.
+pub(super) async fn remove_checkout(ctx: &TaskLanding, wait: Duration) {
+  let tree = layout::pre_land_tree_dir(&ctx.session_dir);
+  if !tree.exists() {
+    return;
+  }
+  let removed = async {
+    let held = lock(&layout::pre_land_lock_path(&ctx.session_dir), Instant::now() + wait).await?;
+    let _lock = held.context("a pre-land check still holds it")?;
+    git::git_remove_detached_worktree(&ctx.repo_path, &tree).await
+  };
+  if let Err(error) = removed.await {
+    // `charliebot land` installs no log subscriber, so the warning goes to its stderr.
+    eprintln!("warning: the pre-land checkout {} is not removed: {error:#}", tree.display());
+  }
+}
+
 /// How far a run got, kept outside its future so that it is still known when the bound drops the future.
 #[derive(Default)]
 struct Progress {
@@ -200,11 +222,13 @@ async fn run_in_tree(
   std::fs::create_dir_all(&ctx.session_dir)
     .with_context(|| format!("cannot create {}", ctx.session_dir.display()))?;
   let waiting = Instant::now();
-  let Some(_lock) = lock(&ctx.session_dir.join(LOCK_NAME), Instant::now() + bound).await? else {
+  let Some(_lock) =
+    lock(&layout::pre_land_lock_path(&ctx.session_dir), Instant::now() + bound).await?
+  else {
     return Ok(None);
   };
   progress.lock_wait = Some(waiting.elapsed());
-  let tree = ctx.session_dir.join(TREE_NAME);
+  let tree = layout::pre_land_tree_dir(&ctx.session_dir);
   check_out(&ctx.repo_path, &tree, sha).await?;
   let output = File::create(log).with_context(|| format!("cannot create {}", log.display()))?;
   progress.log_created = true;
@@ -418,7 +442,38 @@ remote-exec: build slot acquired after 7.9 s
     for _ in 0..2 {
       assert!(matches!(check(&repo, BOUND).await, Some(Verdict::Passed)));
     }
-    assert!(root.path().join("session").join(TREE_NAME).join("left.txt").exists());
+    assert!(layout::pre_land_tree_dir(&root.path().join("session")).join("left.txt").exists());
+  }
+
+  #[tokio::test]
+  async fn a_removal_waits_for_the_check_that_holds_the_checkout() {
+    let root = tempfile::tempdir().expect("temporary directory is available");
+    let repo = repo_with_checks(root.path(), &[Some("exit 0"), Some("exit 0")]);
+    assert!(matches!(check(&repo, BOUND).await, Some(Verdict::Passed)));
+    let mut ctx = TaskLanding::for_pull_request(&repo, "synthetic/synthetic", "main");
+    ctx.session_dir = root.path().join("session");
+    ctx.repo_path = repo.clone();
+    let tree = layout::pre_land_tree_dir(&ctx.session_dir);
+    // The lock a running check holds.
+    let held = lock(&layout::pre_land_lock_path(&ctx.session_dir), Instant::now())
+      .await
+      .expect("the lock file opens")
+      .expect("no check runs");
+
+    let mut removal = std::pin::pin!(remove_checkout(&ctx, BOUND));
+    // Long enough that a removal without the lock would have taken the tree away.
+    let early = tokio::time::timeout(Duration::from_millis(20), &mut removal).await;
+    assert!(early.is_err() && tree.exists(), "the removal did not wait");
+    drop(held);
+    // The removal sleeps until its next try of the lock: move the clock there instead of waiting.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(1)).await;
+    tokio::time::resume();
+    removal.await;
+    assert!(!tree.exists());
+    let listed = StdCommand::new("git").arg("-C").arg(&repo).args(["worktree", "list"]).output();
+    let listed = String::from_utf8_lossy(&listed.expect("git runs").stdout).into_owned();
+    assert!(!listed.contains(layout::PRE_LAND_TREE_DIR_NAME), "{listed}");
   }
 
   #[tokio::test]

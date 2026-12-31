@@ -1,8 +1,10 @@
 //! Removes one entry of an ended run's directory for the disk sweep's `run_files` class, once the run's usage is captured.
 //! The run's metadata and its kept conclusion stay, so the run's record and conclusion remain readable after its events
-//! log, prompt snapshot and raw log are gone.
+//! log, prompt snapshot and raw log are gone. It also removes a session's pre-land checkout, unless a check or a
+//! landing's removal holds its lock.
 
 use std::fs;
+use std::fs::{File, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -26,9 +28,45 @@ const KEPT_RUN_ENTRY_NAMES: [&str; 2] = [RUN_METADATA_NAME, CONCLUSION_FILE_NAME
 /// This is the session path removal hook the server registers. The run must have ended, keep its conclusion, and, when
 /// it has a raw log, have that log's usage captured for this host: the capture is what reads the usage out of the log.
 pub fn remove_session_path(home: &Path, path: &Path) -> anyhow::Result<SessionPathRemoval> {
+  if is_pre_land_tree(home, path) {
+    return remove_pre_land_tree(path);
+  }
   let run_dir = run_dir_of(home, path)?;
   let ledger = UsageLedger::open_read_only(default_ledger_path(home))?;
   remove_run_entry(&ledger, &host_name()?, run_dir, path)
+}
+
+/// Whether `path` is the pre-land checkout of a session directly under the sessions directory of `home`.
+fn is_pre_land_tree(home: &Path, path: &Path) -> bool {
+  let sessions = paths::realpath(&sessions_dir_in(home));
+  path.parent().is_some_and(|session| {
+    session.parent() == Some(sessions.as_path()) && layout::pre_land_tree_dir(session) == path
+  })
+}
+
+/// Removes the checkout at `tree`, or keeps it while the pre-land check's run has not ended: the run holds the lock
+/// beside the checkout, which this never waits for. A session with no lock file has no run.
+fn remove_pre_land_tree(tree: &Path) -> anyhow::Result<SessionPathRemoval> {
+  let lock_path = layout::pre_land_lock_path(
+    tree.parent().with_context(|| format!("{} is not inside a session", tree.display()))?,
+  );
+  let _held = match File::open(&lock_path) {
+    Ok(lock) => match lock.try_lock() {
+      Ok(()) => Some(lock),
+      Err(TryLockError::WouldBlock) => {
+        return Ok(SessionPathRemoval::Kept(RemovalGuard::RunNotEnded));
+      }
+      Err(TryLockError::Error(error)) => {
+        return Err(error).with_context(|| format!("locking {}", lock_path.display()));
+      }
+    },
+    Err(error) if error.kind() == ErrorKind::NotFound => None,
+    Err(error) => {
+      return Err(error).with_context(|| format!("opening {}", lock_path.display()));
+    }
+  };
+  fs::remove_dir_all(tree).with_context(|| format!("deleting {}", tree.display()))?;
+  Ok(SessionPathRemoval::Removed)
 }
 
 /// The run directory that holds `path`. `path` must be an entry of `<sessions>/<session>/data/runs/<run>`, where
@@ -110,6 +148,7 @@ mod tests {
   use std::fs::File;
   use std::path::{Path, PathBuf};
 
+  use charliebot_store::layout;
   use charliebot_store::run_conclusion::CONCLUSION_FILE_NAME;
   use charliebot_store::run_logs::RAW_LOG_NAME;
   use charliebot_store::run_records::{RUN_EVENTS_NAME, RUN_METADATA_NAME};
@@ -268,6 +307,25 @@ mod tests {
     assert!(remove_run_entry(&ledger, HOST, &run, &run.join(RUN_METADATA_NAME)).is_err());
     assert!(remove_run_entry(&ledger, HOST, &run, &run.join(CONCLUSION_FILE_NAME)).is_err());
     assert!(run.join(RUN_METADATA_NAME).is_file() && run.join(CONCLUSION_FILE_NAME).is_file());
+  }
+
+  #[test]
+  fn the_hook_keeps_a_pre_land_checkout_while_its_lock_is_held_and_removes_it_after() {
+    let home = tempfile::tempdir().unwrap();
+    let home_path = charliebot_core::paths::realpath(home.path());
+    let session = home_path.join("sessions").join("s-1");
+    let tree = layout::pre_land_tree_dir(&session);
+    fs::create_dir_all(&tree).unwrap();
+    let lock = File::create(layout::pre_land_lock_path(&session)).unwrap();
+    lock.lock().unwrap();
+    assert_eq!(
+      remove_session_path(&home_path, &tree).unwrap(),
+      SessionPathRemoval::Kept(RemovalGuard::RunNotEnded)
+    );
+    assert!(tree.is_dir());
+    drop(lock);
+    assert_eq!(remove_session_path(&home_path, &tree).unwrap(), SessionPathRemoval::Removed);
+    assert!(!tree.exists());
   }
 
   #[test]

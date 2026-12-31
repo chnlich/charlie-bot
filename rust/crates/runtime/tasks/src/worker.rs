@@ -1638,7 +1638,7 @@ mod improve_exit_tests {
     let failure = improve_token_short_failure(8, stderr, true)
       .expect("the launcher refusal maps to a member failure");
 
-    assert_eq!(failure.failure(), backend_pool::MemberFailure::TokenShort);
+    assert_eq!(failure.failure(), MemberFailure::TokenShort);
     assert_eq!(failure.resets_at, None);
     assert_eq!(failure.to_string(), stderr);
   }
@@ -1666,16 +1666,13 @@ mod improve_exit_tests {
     };
 
     let keyed = keyed_run_failure(QuotaExhaustedError::refused(text).into(), true);
-    assert_eq!(
-      failure_of(keyed),
-      (backend_pool::MemberFailure::TokenShort, None, text.to_string())
-    );
+    assert_eq!(failure_of(keyed), (MemberFailure::TokenShort, None, text.to_string()));
     let unkeyed = keyed_run_failure(QuotaExhaustedError::refused(text).into(), false);
-    assert_eq!(failure_of(unkeyed).0, backend_pool::MemberFailure::AccessRefused);
+    assert_eq!(failure_of(unkeyed).0, MemberFailure::AccessRefused);
     let quota = keyed_run_failure(QuotaExhaustedError::new("quota spent", None).into(), true);
     assert_eq!(
       failure_of(quota).0,
-      backend_pool::MemberFailure::Quota,
+      MemberFailure::Quota,
       "a keyed spent quota keeps its quota class"
     );
   }

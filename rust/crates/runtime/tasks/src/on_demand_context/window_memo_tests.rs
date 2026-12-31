@@ -1,10 +1,10 @@
 //! The warm read, which keeps the window in memory, against the read of a restarted server, which walks the whole
 //! window; and what a later turn reads.
 
-use std::fs;
+use std::fs::{self, OpenOptions, Permissions};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -14,6 +14,7 @@ use charliebot_services::FeatureContext;
 use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::run_records::LAUNCH_TEXT_FILENAME;
 use serde_json::{Value, json};
+use tempfile::TempDir;
 
 use super::{record_midturn_delivery, recorded, scan, select_for_turn, signals_text};
 use crate::test_fixtures;
@@ -22,13 +23,13 @@ const SKILLS: [&str; 3] = ["alpha-ledger", "beta-ledger", "gamma-ledger"];
 const TURN: &str = "Use alpha-ledger, beta-ledger and gamma-ledger.";
 
 struct Scene {
-  _home: tempfile::TempDir,
+  _home: TempDir,
   checkout: PathBuf,
   features: Arc<FeatureContext>,
   session_id: String,
 }
 
-fn open(checkout: &std::path::Path) -> Arc<FeatureContext> {
+fn open(checkout: &Path) -> Arc<FeatureContext> {
   test_fixtures::features_with(checkout, checkout, &test_fixtures::claude_config(None), |hooks| {
     charliebot_backends::drivers::claude_code::register(hooks)?;
     charliebot_web_reply::register(hooks)
@@ -162,7 +163,7 @@ async fn a_warm_read_gives_the_block_a_restarted_server_gives() {
 /// Append `bytes` of assistant events to the live log, stamped now.
 fn grow(scene: &Scene, label: &str, bytes: usize) {
   let path = scene.features.store.chat_events_path(&scene.session_id);
-  let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+  let mut file = OpenOptions::new().append(true).open(path).unwrap();
   let filler = "x".repeat(4000);
   // The first run ends, so the next conversation's window does not reach back to it.
   let store = &scene.features.store;
@@ -228,7 +229,7 @@ async fn a_second_turn_opens_no_file_of_a_closed_child() {
   let meta = scene.meta().await;
   let first = select_for_turn(&features, &meta, TURN, false).unwrap().text;
   for file in &files {
-    fs::set_permissions(file, fs::Permissions::from_mode(0o0)).unwrap();
+    fs::set_permissions(file, Permissions::from_mode(0o0)).unwrap();
   }
   assert!(fs::read(&files[0]).is_err(), "the test needs a user that permissions bind");
   assert_eq!(select_for_turn(&features, &meta, TURN, false).unwrap().text, first);

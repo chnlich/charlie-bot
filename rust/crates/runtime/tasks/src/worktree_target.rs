@@ -11,6 +11,8 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+#[cfg(test)]
+use std::sync::mpsc::{Receiver, Sender};
 
 use anyhow::Context;
 use charliebot_core::compile_queue::{cargo_target, cargo_workspace};
@@ -75,7 +77,7 @@ fn move_rust_target_aside(worktree: &Path) -> anyhow::Result<Vec<PathBuf>> {
 
 /// The worktree whose deletion waits, the channel that says it started and the channel that lets it go on.
 #[cfg(test)]
-type Pause = (PathBuf, std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+type Pause = (PathBuf, Sender<()>, Receiver<()>);
 #[cfg(test)]
 static PAUSE: Mutex<Option<Pause>> = Mutex::new(None);
 
@@ -195,8 +197,10 @@ impl TaskExecutionAdapter {
 
 #[cfg(test)]
 mod tests {
-  use std::sync::mpsc;
+  use std::sync::{Arc, mpsc};
   use std::time::Duration;
+
+  use charliebot_store::run_records::RunKind;
 
   use super::*;
   use crate::test_fixtures;
@@ -229,17 +233,13 @@ mod tests {
     std::fs::write(left.join(".gitignore"), "*\n").unwrap();
     let run = RunRecord {
       worktree_path: Some(worktree.to_string_lossy().into_owned()),
-      ..test_fixtures::run_record(
-        &meta.id,
-        "run-target",
-        charliebot_store::run_records::RunKind::Work,
-      )
+      ..test_fixtures::run_record(&meta.id, "run-target", RunKind::Work)
     };
     let (started_tx, started) = mpsc::channel();
     let (resume, resume_rx) = mpsc::channel();
     *PAUSE.lock().unwrap() = Some((worktree.clone(), started_tx, resume_rx));
 
-    let adapter = std::sync::Arc::clone(&tasks.adapter);
+    let adapter = Arc::clone(&tasks.adapter);
     let session_id = meta.id.clone();
     let removal =
       tokio::spawn(async move { adapter.remove_idle_worktree_target(&session_id, &run).await });

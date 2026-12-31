@@ -1,10 +1,14 @@
 //! The reattach of a run that takes no offers.
 
 use std::collections::HashSet;
+use std::fs::OpenOptions;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use charliebot_services::midturn_delivery::DeliveryState;
 use charliebot_store::run_records::MIDTURN_INPUT_FIFO_NAME;
+use nix::fcntl::OFlag;
+use nix::sys::stat::Mode;
 use serde_json::{Value, json};
 
 use super::reattach_resumed;
@@ -22,24 +26,16 @@ async fn a_run_with_no_run_id_reattaches_its_pipe_for_the_writes_its_codec_owes(
     fn update(&mut self, _update: &Value) -> Option<DialectOutput> {
       None
     }
-    fn continuation(
-      &self,
-      _error: &Value,
-      _now: std::time::SystemTime,
-      _draw: f64,
-    ) -> Option<Continuation> {
+    fn continuation(&self, _error: &Value, _now: SystemTime, _draw: f64) -> Option<Continuation> {
       Some(Continuation::Once)
     }
   }
 
   let dir = tempfile::tempdir().unwrap();
   let fifo = dir.path().join(MIDTURN_INPUT_FIFO_NAME);
-  nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
-  let mut reader = std::fs::OpenOptions::new()
-    .read(true)
-    .custom_flags(nix::fcntl::OFlag::O_NONBLOCK.bits())
-    .open(&fifo)
-    .unwrap();
+  nix::unistd::mkfifo(&fifo, Mode::S_IRWXU).unwrap();
+  let mut reader =
+    OpenOptions::new().read(true).custom_flags(OFlag::O_NONBLOCK.bits()).open(&fifo).unwrap();
   let session = Arc::new(Mutex::new(Some("session-1".to_string())));
   let state =
     DeliveryState::new("", Box::new(AcpCodec::with_dialect(session, Some(Box::new(ContinueOnce)))));

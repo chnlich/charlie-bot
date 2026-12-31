@@ -23,6 +23,7 @@ mod location;
 mod rule;
 mod script;
 
+use for_loops::{Bindings, Loops};
 use location::{Dir, guarded_reason};
 pub(super) use location::{Roots, normalize, resolve};
 pub(super) use rule::WriteRule;
@@ -181,7 +182,7 @@ fn check_text(
 ) -> Result<Option<String>, String> {
   let commands = shell_lexer::commands(text)?;
   let mut directories: HashMap<Vec<usize>, Dir> = HashMap::from([(Vec::new(), dir)]);
-  let loops = for_loops::Loops::new(text, &commands, rule.for_loops);
+  let loops = Loops::new(text, &commands, rule.for_loops);
   for (index, command) in commands.iter().enumerate() {
     for depth_index in 1..=command.scope.len() {
       let prefix = command.scope[..depth_index].to_vec();
@@ -206,7 +207,7 @@ fn check_command(
   roots: &Roots,
   depth: usize,
   rule: &WriteRule<'_>,
-  bindings: Option<&for_loops::Bindings>,
+  bindings: Option<&Bindings>,
 ) -> Result<Option<String>, String> {
   let invocation = command::unwrap(&command.words)?;
   let mut command_dir = dir.clone();

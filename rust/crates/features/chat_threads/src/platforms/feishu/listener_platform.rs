@@ -40,7 +40,8 @@ struct FeishuLink {
 
 /// The Feishu link's ids, read from its path and query on a Feishu or Lark host
 /// (`charliebot_compat::feishu_hosts`). None when the link is not on one of those hosts. A Feishu link that names no
-/// chat is an error that names what is missing.
+/// chat is an error. A thread id (`omt_`) without a message id (`om_`) is also an error because
+/// a missing message id would select the whole group.
 fn parse_link(link: &str) -> Option<Result<FeishuLink>> {
   let link = link.trim();
   let rest = link.strip_prefix("https://").or_else(|| link.strip_prefix("http://"))?;
@@ -56,6 +57,12 @@ fn parse_link(link: &str) -> Option<Result<FeishuLink>> {
       "the Feishu link names no chat: it has no oc_ chat id in its path or query"
     )));
   };
+  if message_id.is_none() && tokens.iter().any(|token| is_id(token, "omt_")) {
+    return Some(Err(anyhow!(
+      "the Feishu link names a thread (omt_) but lacks an om_ root message id. \
+       Provide a link containing the om_ root message id."
+    )));
+  }
   Some(Ok(FeishuLink { chat_id, message_id }))
 }
 
@@ -138,6 +145,31 @@ fn newest_of(items: &[Value]) -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn a_thread_without_a_message_id_cannot_select_the_whole_group() {
+    for host in ["applink.feishu.cn", "applink.larkoffice.com"] {
+      let link = format!(
+        "https://{host}/client/thread/open?open_chat_id=oc_abc123&open_thread_id=omt_xyz789"
+      );
+      let error = parse_link(&link).unwrap().unwrap_err().to_string();
+      assert!(error.contains("omt_") && error.contains("om_"), "{error}");
+    }
+  }
+
+  #[test]
+  fn a_thread_with_a_message_id_selects_the_topic_and_a_bare_prefix_keeps_the_group() {
+    let base =
+      "https://applink.feishu.cn/client/thread/open?open_chat_id=oc_abc123&open_thread_id=";
+    assert_eq!(
+      parse_link(&format!("{base}omt_xyz789&messageId=om_def456")).unwrap().unwrap(),
+      FeishuLink { chat_id: "oc_abc123".to_string(), message_id: Some("om_def456".to_string()) }
+    );
+    assert_eq!(
+      parse_link(&format!("{base}omt_")).unwrap().unwrap(),
+      FeishuLink { chat_id: "oc_abc123".to_string(), message_id: None }
+    );
+  }
 
   #[test]
   fn a_group_link_names_its_chat_and_a_message_link_names_its_topic() {

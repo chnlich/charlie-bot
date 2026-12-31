@@ -247,11 +247,12 @@
 
   // How long an item has waited, in hours or days, counted from its shown time: its start, or the status's last
   // confirmation when that is later. An item whose start time is a lower bound (since_exact false) reads with the
-  // bound mark in front.
+  // bound mark in front. Under an hour an exact age reads "<1h", and a lower bound shows no age.
   const HOUR_MS = 60 * 60 * 1000;
   function waitedAge(item) {
     if (!item.shown_since) return null;
     const hours = Math.floor(Math.max(0, Date.now() - Date.parse(item.shown_since)) / HOUR_MS);
+    if (hours === 0) return item.since_exact === false ? null : '<1h';
     const value = hours >= 24 ? Math.floor(hours / 24) + 'd' : hours + 'h';
     return (item.since_exact === false ? 'at least ' : '') + value;
   }

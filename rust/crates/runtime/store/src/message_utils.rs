@@ -139,6 +139,7 @@ mod tests {
   use crate::store::test_support::{
     assistant_text_event, make_test_store, queued_user_reorder_events,
   };
+  use charliebot_core::config::BackendsConfig;
 
   #[test]
   fn agent_message_event_carries_only_the_cross_session_provenance() {
@@ -189,14 +190,14 @@ mod tests {
       &compact_events(&events),
       0,
       Default::default(),
-      charliebot_core::config::BackendsConfig::default(),
+      BackendsConfig::default(),
     )
     .unwrap();
     let (view_messages, pending) = projection::events_to_view(
       &compact_events(&events),
       0,
       Default::default(),
-      charliebot_core::config::BackendsConfig::default(),
+      BackendsConfig::default(),
     )
     .unwrap();
 
@@ -225,14 +226,14 @@ mod tests {
       &compact_events(&events),
       0,
       Default::default(),
-      charliebot_core::config::BackendsConfig::default(),
+      BackendsConfig::default(),
     )
     .unwrap();
     let (view_messages, pending) = projection::events_to_view(
       &compact_events(&events),
       0,
       Default::default(),
-      charliebot_core::config::BackendsConfig::default(),
+      BackendsConfig::default(),
     )
     .unwrap();
 

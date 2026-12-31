@@ -329,10 +329,11 @@ fn find_in_lines<T>(
 
 #[cfg(test)]
 mod tests {
-  use std::io::{self, BufRead, Cursor, Read};
-  use std::path::Path;
+  use std::io::{self, BufRead, Cursor, ErrorKind, Read};
+  use std::path::{Path, PathBuf};
 
   use serde_json::Value;
+  use tempfile::TempDir;
 
   use super::{
     LineRule, LogLine, LogReadError, decode_line, events_containing_text, find_in_lines,
@@ -365,7 +366,7 @@ mod tests {
   }
 
   /// A log file in a fresh temporary directory, holding `bytes`.
-  fn log_with(bytes: &[u8]) -> (tempfile::TempDir, std::path::PathBuf) {
+  fn log_with(bytes: &[u8]) -> (TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let path = dir.path().join("chat_events.jsonl");
     std::fs::write(&path, bytes).expect("write the log");
@@ -402,7 +403,7 @@ mod tests {
   fn lines_rule_fails_at_the_first_line_that_is_not_utf8() {
     let (_dir, path) = log_with(b"{}\n\xff\n");
     let error = texts(&path, LineRule::Lines).unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
     assert!(matches!(error, LogReadError::Line { number: 2, .. }), "{error:?}");
     assert!(error.to_string().ends_with(": line 2: stream did not contain valid UTF-8"), "{error}");
   }
@@ -477,7 +478,7 @@ mod tests {
     assert_eq!(super::read_universal_text(&path).unwrap(), "a\nb\nc\n");
     let (_bad_dir, bad) = log_with(b"\xff");
     let error = super::read_universal_text(&bad).unwrap_err();
-    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
   }
 
   #[test]

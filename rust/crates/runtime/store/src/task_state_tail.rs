@@ -124,7 +124,8 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-  use std::fs;
+  use std::fs::{self, OpenOptions};
+  use std::io::Write;
 
   use serde_json::json;
 
@@ -239,8 +240,8 @@ mod tests {
     store.clear_chat_events_cache(&id);
     assert_eq!(store.task_state_fast(&id).unwrap(), "open");
 
-    let mut appended = fs::OpenOptions::new().append(true).open(&path).unwrap();
-    std::io::Write::write_all(
+    let mut appended = OpenOptions::new().append(true).open(&path).unwrap();
+    Write::write_all(
       &mut appended,
       b"{\"id\":\"close-a\",\"type\":\"task_closed\",\"request_id\":\"r\",\"outcome\":\"completed\"}\n",
     )
@@ -315,8 +316,8 @@ mod tests {
     let reads = store.task_state_tail_read_count();
 
     // The bytes that finish the partial line at the old end are not a whole line of their own.
-    let mut appended = fs::OpenOptions::new().append(true).open(&path).unwrap();
-    std::io::Write::write_all(&mut appended, b",\"outcome\":\"completed\"}\n").unwrap();
+    let mut appended = OpenOptions::new().append(true).open(&path).unwrap();
+    Write::write_all(&mut appended, b",\"outcome\":\"completed\"}\n").unwrap();
     drop(appended);
     store.clear_chat_events_cache(&id);
 

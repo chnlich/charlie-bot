@@ -208,7 +208,8 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-  use crate::store::test_support::write_manager_session;
+  use crate::store::test_support::{TestStoreBuilder, write_manager_session};
+  use std::path::Path;
   use std::sync::Arc;
 
   use charliebot_core::event_types::{AGENT_MESSAGE, BACKEND_SWITCHED, MASTER_DONE, RUN_END, USER};
@@ -301,11 +302,7 @@ mod tests {
   struct ThreadRenderHook;
 
   impl RuntimeEventHooks for ThreadRenderHook {
-    fn copy_on_fork(
-      &self,
-      _parent_dir: &std::path::Path,
-      _child_dir: &std::path::Path,
-    ) -> StoreResult<()> {
+    fn copy_on_fork(&self, _parent_dir: &Path, _child_dir: &Path) -> StoreResult<()> {
       Ok(())
     }
 
@@ -503,7 +500,7 @@ mod tests {
   #[tokio::test]
   async fn a_pool_model_switch_takes_no_for_you_row_and_a_waiting_notice_does() {
     let home = tempfile::tempdir().unwrap();
-    let store = crate::store::test_support::TestStoreBuilder::new(home.path())
+    let store = TestStoreBuilder::new(home.path())
       .backends(crate::store::test_support::pool_failover_backends())
       .runtime_events(Arc::new(EmptyRuntimeEventHooks))
       .build()
@@ -542,7 +539,7 @@ mod tests {
       let count = store.get_chat_event_count_sync(session_id).unwrap();
 
       // A store reopened over the same home reads the stored events as a restart does.
-      let reopened = crate::store::test_support::TestStoreBuilder::new(home.path())
+      let reopened = TestStoreBuilder::new(home.path())
         .backends(crate::store::test_support::pool_failover_backends())
         .runtime_events(Arc::new(EmptyRuntimeEventHooks))
         .build()

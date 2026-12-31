@@ -317,8 +317,9 @@ impl SyncTicket {
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::Store;
   use crate::store::test_support::make_test_store;
-  use crate::write_fault_types::Hit;
+  use crate::write_fault_types::{Hit, SyncGate, Target};
   use crate::write_faults::{hold_append_syncs, inject_append_sync_fault, queued_sync_waits};
   use nix::errno::Errno;
   use serde_json::json;
@@ -466,9 +467,8 @@ mod tests {
     let faults = StdArc::new(WriteFaults::default());
     syncs.set_faults(StdArc::clone(&faults));
     // It fails nothing and records each fsync of the file.
-    let fsyncs =
-      faults.install(crate::write_fault_types::Target::Sync { path: path.clone() }, 0, 0);
-    let gate = StdArc::<crate::write_fault_types::SyncGate>::default();
+    let fsyncs = faults.install(Target::Sync { path: path.clone() }, 0, 0);
+    let gate = StdArc::<SyncGate>::default();
     faults.gate_syncs(&path, StdArc::clone(&gate));
     let write = || Ok(fsutil::append_line_unsynced(&path, b"line\n", 0o666).unwrap());
     let appended = syncs.append(&path, write).unwrap().1;
@@ -509,7 +509,7 @@ mod tests {
     syncs.note_rewritten(&path, 5);
     let unconfirmed = append(b"unconfirmed\n");
     // The slow sync succeeds; the one after it, which covers the unconfirmed line, fails.
-    let target = crate::write_fault_types::Target::Sync { path: path.clone() };
+    let target = Target::Sync { path: path.clone() };
     syncs.before_next_flush(&path, move || {
       std::mem::forget(faults.install(target, 1, Errno::EIO as i32));
     });
@@ -540,7 +540,7 @@ mod tests {
       held.iter().map(|id| StdArc::clone(&cache[id])).collect::<Vec<_>>()
     };
     let guards = entries.iter().map(|entry| lock(entry, "held cache")).collect::<Vec<_>>();
-    let read = |store: StdArc<crate::Store>| {
+    let read = |store: StdArc<Store>| {
       std::thread::spawn(move || store.load_chat_events_sync("worker").unwrap().len())
     };
     let first = read(StdArc::clone(&store));

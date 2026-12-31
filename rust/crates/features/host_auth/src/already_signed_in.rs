@@ -1,20 +1,15 @@
 //! The 200 answer to a login Start whose login is already signed in: it printed no approval link, and its check passed, so
 //! no approval is needed. The answer is the plain form of the 409 answer, with a link back to the login's row.
 
-use axum::body::Body;
 use axum::response::Response;
 use charliebot_compat::host_auth_page::login_row_link;
+use charliebot_compat::responses;
 use charliebot_html::{EscapeContext, escape};
-use http::{StatusCode, header};
 
 /// The 200 answer for the login `name`, shown as `label`. `check_end` is the approval end of a Tailscale check-mode
 /// login that lies ahead: the answer then says that a renewal works only after it.
 pub fn response(name: &str, label: &str, check_end: Option<&str>) -> Response {
-  Response::builder()
-    .status(StatusCode::OK)
-    .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-    .body(Body::from(page(name, label, check_end)))
-    .expect("the already-signed-in page builds")
+  responses::html(page(name, label, check_end))
 }
 
 /// The answer's body: the login's label, the approval end and the row link, all escaped.

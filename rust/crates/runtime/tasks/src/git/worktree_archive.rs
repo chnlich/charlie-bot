@@ -17,7 +17,7 @@ use anyhow::{Context, anyhow, bail};
 use super::process::{GitProcError, SUBPROCESS_GIT_READ_TIMEOUT_ASYNC, git_proc_bytes};
 use charliebot_core::git::{
   GIT_DIR_NAME, TRACKED_PATCH_NAME, ignored_files_args, index_entries_args, tracked_diff_args,
-  untracked_files_args,
+  unpushed_commit_args, untracked_files_args,
 };
 use charliebot_core::paths;
 
@@ -216,9 +216,7 @@ async fn refuse_nested_repository_work(
 /// holds, or changes (staged, unstaged or untracked) that no remote holds. `None` lets the removal go on. A failed
 /// git probe is the error, which keeps the worktree too.
 async fn nested_repository_work(repo: &Path) -> anyhow::Result<Option<&'static str>> {
-  let unpushed =
-    git_read(repo, &["rev-list", "--max-count=1", "--all", "--not", "--remotes"], "rev-list")
-      .await?;
+  let unpushed = git_read(repo, &unpushed_commit_args(), "rev-list").await?;
   if !unpushed.is_empty() {
     return Ok(Some("commits that are on no remote"));
   }

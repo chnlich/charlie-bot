@@ -12,7 +12,9 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use charliebot_core::git::{GIT_DIR_NAME, GIT_DIR_OPTION, HEADS_REF_PREFIX, head_ref_args};
+use charliebot_core::git::{
+  GIT_DIR_NAME, GIT_DIR_OPTION, HEADS_REF_PREFIX, head_ref_args, unpushed_commit_args,
+};
 use charliebot_core::paths;
 use walkdir::WalkDir;
 
@@ -132,7 +134,7 @@ pub(super) fn clean_clone(repo: &Path) -> Result<bool> {
     return Ok(false);
   }
   // Tags and the detached HEADs of linked worktrees hold commits that no branch names.
-  if !git_stdout(repo, &["rev-list", "--max-count=1", "--all", "--not", "--remotes"])?.is_empty() {
+  if !git_stdout(repo, &unpushed_commit_args())?.is_empty() {
     return Ok(false);
   }
   let remote_names = git_stdout(repo, &["remote"])?;

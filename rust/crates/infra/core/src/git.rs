@@ -527,6 +527,13 @@ pub fn ref_exists_args(reference: &str) -> [&str; 4] {
   ["show-ref", VERIFY_OPTION, "--quiet", reference]
 }
 
+/// The arguments that find a commit no remote has: `git rev-list --max-count=1 --all --not
+/// --remotes`. Git prints the sha of one commit that a ref reaches and no remote-tracking ref
+/// does, and prints nothing when there is none.
+pub fn unpushed_commit_args() -> [&'static str; 5] {
+  ["rev-list", "--max-count=1", "--all", "--not", "--remotes"]
+}
+
 /// The option that makes git verify what it is given: `rev-parse --verify`, `show-ref --verify`,
 /// `tag --verify`.
 pub const VERIFY_OPTION: &str = "--verify";

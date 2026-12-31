@@ -1656,6 +1656,7 @@ fn switch_from_export(world: &World, input: &Path) -> Run {
     "switch/delegation-removal.sh",
     "switch/check-request.sh",
     "switch/cleanup.sh",
+    "switch/model-verdict.sh",
     "switch/check-session.sh",
     "switch/back-run.sh",
     "switch/pane-lookup.sh",

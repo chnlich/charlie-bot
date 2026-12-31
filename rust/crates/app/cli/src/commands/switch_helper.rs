@@ -56,6 +56,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     "assistant-messages" => api::assistant_messages(rest),
     "run-states" => api::run_states(rest),
     "delegation-body" => api::delegation_body(rest),
+    "spent-quota" => api::spent_quota(rest),
     "run-error" => api::run_error(rest),
     "run-first-command" => api::run_first_command(rest),
     "prior-stop-line" => prior_record::stop_line(rest),

@@ -248,6 +248,7 @@ impl World {
     copy_repo_file("scripts/switch/config.sh", &scripts.join("switch/config.sh"));
     copy_repo_file("scripts/switch/check-request.sh", &scripts.join("switch/check-request.sh"));
     copy_repo_file("scripts/switch/cleanup.sh", &scripts.join("switch/cleanup.sh"));
+    copy_repo_file("scripts/switch/model-verdict.sh", &scripts.join("switch/model-verdict.sh"));
     copy_repo_file("scripts/switch/check-session.sh", &scripts.join("switch/check-session.sh"));
     copy_repo_file(
       "scripts/switch/delegation-removal.sh",

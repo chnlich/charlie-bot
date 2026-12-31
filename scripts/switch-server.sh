@@ -77,12 +77,14 @@
 # The checks that need a model run after the readback, on the new server and the production home, so the release path
 # ends at server_ready: the probe turn, the delegation check and the five ready actions. Each probe wait is bounded from
 # the measured times (see PROBE_WAIT_S and DELEGATION_WAIT_S below). A check that fails because the model service or
-# the gateway failed — their error text names a 5xx, a rate limit, exhausted usage quota, an exhausted pool or an
-# overloaded service — is a model-side failure. It is retried once, and a second such failure switches back as any
-# other failed check does: a release goes live only when every check passes. A check that fails any other way is a
-# server-side failure, and the switch switches back on its first attempt. A check that hangs fails the same way, on its
-# wait's bound. The probe turn and the delegation check that fail in a reopened session first run once more in a new one
-# (run_check). An unanswered request (HTTP 000) is
+# the gateway failed (5xx, rate limit, spent quota, exhausted pool or overload) is a model-side failure.
+# When the server records spent quota for a run, both checks follow the next run in that session within the
+# original deadline. If no replacement arrives, or the probe's message waits for a member to recover, the check
+# reports spent quota.
+# The switch retries a model-side failure once. A second failure switches back. Every check must pass
+# before a new release goes live. A server-side failure switches back on its first attempt. A check that hangs
+# fails at its deadline. When a check fails in a reopened session, run_check first repeats it in a fresh session.
+# An unanswered request (HTTP 000) is
 # retried until the check's own limit (PROBE_WAIT_S from the probe turn's start, DELEGATION_WAIT_S from the delegation
 # check's start) before it counts as a failure; the bootstrap read after a success has OUTPUTS_READ_S of its own. A
 # cleanup step after a check's verdict (scripts/switch/cleanup.sh) never changes the verdict: a step that fails or gets
@@ -126,7 +128,7 @@
 # status command. Its message carries the request id `switch-server-probe:<session>:<mark>`, and with both the server
 # sends the turn no web follow-up prompt, so the run ends after the model's answer. The probe passes once its run ends
 # success with an assistant message, within PROBE_WAIT_S of the turn's start. A run that records its answer and then
-# ends success closes by itself, so the probe does not stop it. A run that ends otherwise, that ends success with no
+# ends success closes by itself, so the probe does not stop it. A final run that fails, that succeeds with no
 # assistant message, or that does not end within the wait, fails the probe. The archive then stops every run of the
 # session that has not ended, and repeats the stop and the archive while the server answers 409: a follow-up run can
 # start after the turn. It reads run states, message roles and the mark in its own message, so the model's text cannot
@@ -138,7 +140,7 @@
 # base branch main and the probe backend. It waits up to CHARLIEBOT_SWITCH_DELEGATION_WAIT_S for its run to end. The
 # run's event log gives the first tool result, and the check passes only when the run ends success with an assistant
 # message, that first command was a shell command that did not error, printed output and ran in a worktree of the
-# runtime clone, and the worktree the record names exists. A run that ends failed fails the check. When the wait ends
+# runtime clone, and the worktree the record names exists. A final failed run fails the check. When the wait ends
 # first, the check fails: a backend whose event log holds no first-command cwd or no tool result is named with its
 # backend. Pass or fail, its cleanup runs after the verdict: it stops any run that is still open, removes the worktree
 # and its branch unless a live run still uses the worktree, and archives its session. A step that fails is retried, then
@@ -230,6 +232,8 @@ fi
 # verdicts: each step is retried, and a leftover is named for the final line.
 . "$SCRIPT_DIR/switch/check-request.sh"
 . "$SCRIPT_DIR/switch/cleanup.sh"
+# Which failures are the model service's, and the quota handoffs the checks follow.
+. "$SCRIPT_DIR/switch/model-verdict.sh"
 # The lasting sessions the checks reopen.
 . "$SCRIPT_DIR/switch/check-session.sh"
 # The switch back's hand-off to the previous release's own scripts tree.
@@ -353,7 +357,7 @@ probe_verb() {
   [ "$?" -ne 2 ]
 }
 
-# supports_switch_helper BIN: the binary exists and carries the subcommand group and every verb the script calls.
+# supports_switch_helper BIN: the binary exists and carries the subcommand group and every required verb.
 supports_switch_helper() {
   [ -x "$1" ] || return 1
   "$1" switch-helper --help > /dev/null 2>&1 || return 1
@@ -632,8 +636,8 @@ check_log() {
 
 # check_note_model_error STATE: a check's run ended with STATE. When it failed and its last error names a model service
 # failure, the check's failure is a model-side one: it records the error text in CHECK_ERROR and the class in
-# CHECK_MODEL_ERROR, which run_check reads to retry the check once. The text comes from the run's event log, and when
-# the run never wrote one — a dispatch-layer refusal — from the session's chat events. Any other end leaves the failure
+# CHECK_MODEL_ERROR, which run_check reads to retry the check once. The text comes from run_error, and when
+# the run holds none — a dispatch-layer refusal — from the session's chat events. Any other end leaves the failure
 # to the server.
 check_note_model_error() {
   [ "$1" = failed ] || return 0
@@ -715,10 +719,9 @@ check_read_outputs() {
   CHECK_OUTPUTS="$(assistant_messages)" || return 1
 }
 
-# probe_wait_output: succeeds once the run ends success with an assistant message. It fails when the run ends otherwise,
-# or ends success with none, or when the probe's limit (CHECK_END, PROBE_WAIT_S from the turn's start) passes first. The
-# run is read before the messages, so output recorded before a failure still counts. The wait does not stop the run: a
-# run that answers and then ends success closes by itself. A run still open at the bound fails the probe, and the log
+# probe_wait_output: follows quota handoffs within PROBE_WAIT_S of the turn start. The final run must end success
+# with an assistant message. The wait does not stop the run. An answered
+# run that ends success closes by itself. A run still open at the bound fails the probe, and the log
 # names its assistant message count.
 probe_wait_output() {
   while :; do
@@ -726,9 +729,13 @@ probe_wait_output() {
     # check reports the end.
     if [ "$(check_clock)" -ge "$CHECK_END" ]; then
       check_log "run did not end success within ${PROBE_WAIT_S}s, with $CHECK_OUTPUTS assistant message(s)"
+      if check_quota_wait; then
+        CHECK_ERROR="model quota exhausted, the server holds the message until a member recovers"
+        CHECK_MODEL_ERROR=1
+      fi
       return 1
     fi
-    check_read_run
+    check_read_attempt
     case $? in
       0) ;;
       2) continue ;;   # the wait ended during the listing; the loop's top check reports it
@@ -931,8 +938,8 @@ delegation_body() {
   printf '%s\n' "${body%\}},\"backend\":$(json_quote "$CHECK_BACKEND")}"
 }
 
-# run_error SESSION: the message of the last error event in the check's run, read from the run's event log. Each line of
-# that log is one JSON object. Empty when the run logged no error.
+# run_error SESSION: the error the server recorded for the check's run, else the message of the last error event in the
+# run's event log. Empty when neither holds one.
 run_error() {
   helper run-error "$HOME_DIR" "$1" "$CHECK_RUN"
 }
@@ -960,7 +967,7 @@ session_error() {
   done
 }
 
-# check_error SESSION: the failed run's error text for the classifier: the run's event log first, the session's chat
+# check_error SESSION: the failed run's error text for the classifier: the run's own error first, the session's chat
 # events second, where the dispatch layer writes what the run never did. Empty when neither holds an error.
 check_error() {
   local text
@@ -977,33 +984,6 @@ check_error() {
 ascii_lower() {
   local LC_ALL=C
   LOWER_TEXT=${1,,}
-}
-
-# model_side_error TEXT: TEXT, a run's error message, names a failure of the model service rather than of the server.
-# The measured false alarms since 2026-10-30 were the gateway's 5xx and the model service's errors (a BadGatewayError
-# and Error code: 520, findings.md §2a), and the class the release decision keeps without a switch back is a gateway
-# 5xx, a rate limit, exhausted usage quota or resources, an exhausted backend pool, or a model-call error. The pool's
-# own exhaustion text is plain "quota exhausted" ("pool '<id>' has no selectable member: - <member>: quota exhausted,
-# resets at …") or "quota_error, recovers at …", so the plain wordings classify model-side too. A spawn failure, a
-# cgroup failure, a disk quota failure and a git timeout read as the server's.
-model_side_error() {
-  ascii_lower "$1"
-  local text=$LOWER_TEXT
-  case "$text" in
-    *badgatewayerror* | *"bad gateway"* | *internalservererror* | *"internal server error"* | \
-      *ratelimiterror* | *"rate limit"* | *"too many requests"* | *"error code: 429"* | *"error code: 5"* | \
-      *"service unavailable"* | *overloaded*)
-      return 0
-      ;;
-  esac
-  case "$text" in
-    *disk* | *edquot* | *cgroup* | *spawn*) ;;
-    *resource_exhausted* | *"usage quota"*exhausted* | *"usage quota"*exceeded* | \
-      *"usage-quota"*exhausted* | *"usage-quota"*exceeded* | *"quota exhausted"* | *quota_error*)
-      [[ "$text" =~ (^|[^[:alnum:]_])git([^[:alnum:]_]|$) ]] || return 0
-      ;;
-  esac
-  return 1
 }
 
 # delegation_read_first_command: reads the check's run first command from its event log into FIRST_CWD (the first
@@ -1071,6 +1051,7 @@ delegation_run() {
   fi
   [ "$API_STATUS" = 200 ] || {
     delegation_fail delegate "the server answered $API_STATUS: $(cat "$WORK/body")"
+    check_note_refusal "$(cat "$WORK/body")"
     return 1
   }
   DELEG_CHILD="$(json_field session_id)" || return 1
@@ -1085,12 +1066,13 @@ delegation_run() {
       delegation_no_pass "did not end within ${DELEGATION_WAIT_S}s"
       return 1
     fi
-    check_read_run
+    check_read_attempt
     case $? in
       0) ;;
       2) continue ;;   # the wait ended during the listing; the loop's top check reports it
       *) return 1 ;;
     esac
+    [ -z "$CHECK_RUN" ] || DELEG_RUN=$CHECK_RUN
     delegation_read_first_command || return 1
     run_ended "$CHECK_STATE" && break
     check_sleep "$CHECK_END"

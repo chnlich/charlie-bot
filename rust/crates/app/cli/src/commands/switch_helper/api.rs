@@ -7,6 +7,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
 
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::fields::SESSION_ID;
@@ -24,7 +26,7 @@ use charliebot_store::projection::PENDING_DRAFT_FIELD;
 use charliebot_store::run_event_scan::parse_event_line;
 use charliebot_store::run_logs;
 use charliebot_store::run_records::{
-  EventReadError, RUN_EVENTS_NAME, read_event_values, read_run_metadata,
+  ENDED_AT_FIELD, EventReadError, RUN_EVENTS_NAME, read_event_values, read_run_metadata,
 };
 use charliebot_tasks::routes as task_routes;
 use serde_json::{Value, json};
@@ -231,16 +233,33 @@ fn delegation_request(session: &str, repo: &str, goal: &str) -> String {
 }
 
 /// The directory of one run of a session under the home.
+/// How often and how long `run-error` waits for a run record's end.
+const RECORD_END_POLL: Duration = Duration::from_millis(20);
+const RECORD_END_READS: u32 = 50;
+
 fn run_dir(home: &str, session_id: &str, run_id: &str) -> PathBuf {
   let session = config::sessions_dir_in(Path::new(home)).join(session_id);
   layout::run_dir(&session, run_id)
 }
 
-/// `run-error HOME SESSION RUN`: the message of the last error event in the run's event log, with its whitespace
-/// collapsed, and empty when the run logged no error.
+/// Use the pool's verdict when a dispatch refusal left only an error message.
+pub fn spent_quota(args: &[OsString]) -> Result<(), CliExit> {
+  let [message] = exact::<1>(args)?;
+  println!("{}", charliebot_agents::backend_pool::is_spent_quota_error(&message));
+  Ok(())
+}
+
+/// `run-error HOME SESSION RUN`: the error the server recorded for the run, else the message of the last error event
+/// in its event log, with whitespace collapsed, and empty when neither holds one. Only the record holds some errors,
+/// such as a rejected rate limit event's.
 pub fn run_error(args: &[OsString]) -> Result<(), CliExit> {
   let [home, session_id, run_id] = exact::<3>(args)?;
-  let path = run_dir(&home, &session_id, &run_id).join(RUN_EVENTS_NAME);
+  let dir = run_dir(&home, &session_id, &run_id);
+  if let Some(error) = recorded_run_error(&dir)? {
+    println!("{}", collapse_whitespace(&error));
+    return Ok(());
+  }
+  let path = dir.join(RUN_EVENTS_NAME);
   let events = match read_event_values(&path) {
     Ok(events) => events,
     Err(EventReadError::Io(error)) if error.kind() == ErrorKind::NotFound => Vec::new(),
@@ -250,21 +269,37 @@ pub fn run_error(args: &[OsString]) -> Result<(), CliExit> {
   Ok(())
 }
 
+/// The error on the run's record, and `None` when the run has no record or the record holds no error. The server writes
+/// the record's end just after the fact that shows the run as ended, so a record with no end yet is read again.
+fn recorded_run_error(dir: &Path) -> Result<Option<String>, CliExit> {
+  let path = layout::run_metadata_path(dir);
+  let mut reads = 0;
+  loop {
+    if !path.exists() {
+      return Ok(None);
+    }
+    let record =
+      read_run_metadata(&path).map_err(|error| failed(metadata_read_failure(&path, error)))?;
+    reads += 1;
+    if record.get(ENDED_AT_FIELD).and_then(Value::as_str).is_some() || reads == RECORD_END_READS {
+      let error = record.get("error").and_then(Value::as_str).filter(|error| !error.is_empty());
+      return Ok(error.map(str::to_string));
+    }
+    thread::sleep(RECORD_END_POLL);
+  }
+}
+
+fn collapse_whitespace(text: &str) -> String {
+  text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// The last error event's message, with its whitespace collapsed, and `None` when no error event exists.
 fn last_error_message(events: &[Value]) -> Option<String> {
   let last = events
     .iter()
     .rev()
     .find(|event| event.get("type").and_then(Value::as_str) == Some(event_types::ERROR))?;
-  Some(
-    last
-      .get("message")
-      .and_then(Value::as_str)
-      .unwrap_or("")
-      .split_whitespace()
-      .collect::<Vec<_>>()
-      .join(" "),
-  )
+  Some(collapse_whitespace(last.get("message").and_then(Value::as_str).unwrap_or("")))
 }
 
 /// `run-first-command HOME SESSION RUN`: the run's first command as three fields joined by the unit separator (0x1f).

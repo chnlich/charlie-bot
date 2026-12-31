@@ -628,3 +628,100 @@ fn assert_stage_lines(run: &Run) {
     assert!(pattern.is_match(line), "{line}\n{}", run.describe());
   }
 }
+
+#[test]
+#[ignore = "integration"]
+fn probe_follows_spent_members_within_one_wait() {
+  let errors = [
+    "Your AI credits balance is too low to continue.",
+    "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 50m22s.",
+  ];
+  for (back, spent, answers) in
+    [(false, 1, true), (true, 1, true), (false, 2, true), (false, 2, false), (true, 2, false)]
+  {
+    let sandbox = Sandbox::new();
+    let home = sandbox.dir("home");
+    let data = home.join("sessions/session/data");
+    fs::create_dir_all(&data).unwrap();
+    let mut events = String::new();
+    for index in 0..spent {
+      let done = json!({
+        "type":"master_done", "run_id":format!("r{index}"), "failure_reason":"quota_error",
+        "quota_exhausted":true, "error_message":errors[(index + usize::from(back)) % 2],
+      });
+      events.push_str(&format!("{done}\n"));
+      if answers || index + 1 < spent {
+        events.push_str(
+          "{\"type\":\"quota_failover\",\"from\":\"a\",\"to\":\"b\",\"reason\":\"quota_error\"}\n",
+        );
+      }
+    }
+    if !answers {
+      // With no member left, the server holds the message and records that it waits.
+      let sent = json!({"type":"user", "content":"(switch check mark-1)"});
+      let waits = json!({
+        "type":"model_fallback_notice",
+        "content":"Pool is out of quota. This message waits and runs at 2000-01-01 00:00 UTC.",
+      });
+      events.push_str(&format!("{sent}\n{waits}\n"));
+    }
+    fs::write(data.join("chat_events.jsonl"), events).unwrap();
+    let mut command = harness::command("bash", &sandbox.env());
+    command
+      .args([
+        "-c",
+        r#"source "$1" rust "$2" || exit
+HELPER_BIN=$3 HOME_DIR=$4 WORK=$4 CHARLIEBOT_SWITCH_BACK_RUN=$5 spent_count=$6 answers=$7
+CHECK_SESSION=session CHECK_LABEL=probe CHECK_PRIOR_RUN="" CHECK_MARK="" SESSION_ERROR_WAIT_S=0
+model_side_error "$8" || exit 1
+model_side_error "Disk quota exceeded" && exit 1
+check_clock() { echo "$poll"; }
+check_sleep() { :; }
+check_api() {
+  API_STATUS=200
+  if [[ $3 == */bootstrap ]]; then
+    echo '{"messages":[{"role":"assistant"}]}' > "$WORK/body"
+    return
+  fi
+  local id=$((poll / 2)) state=failed
+  if (( id >= spent_count )); then
+    if (( answers )); then state=success; else state=queued; fi
+  fi
+  # The retried check's message gets no run at all while the pool is out.
+  if (( attempts > 1 && !answers )); then
+    echo '{"items":[]}' > "$WORK/body"
+    poll=$((poll + 1))
+    return
+  fi
+  printf '{"items":[{"id":"r%d","state":"%s"}]}' "$id" "$state" > "$WORK/body"
+  poll=$((poll + 1))
+}
+probe_turn() {
+  attempts=$((attempts + 1))
+  poll=0 CHECK_START=0 CHECK_END=6 CHECK_OUTPUTS=0 CHECK_RUN="" CHECK_STATE=""
+  (( answers )) || CHECK_MARK=mark-1
+  probe_wait_output
+}
+attempts=0
+run_check probe_turn
+status=$?
+if (( answers )); then
+  (( attempts == 1 && status == 0 )) && [[ $CHECK_RUN == r$spent_count ]]
+else
+  (( attempts == 2 && status == 1 - CHARLIEBOT_SWITCH_BACK_RUN && poll == CHECK_END ))
+fi"#,
+        "bash",
+      ])
+      .arg(repo_switch())
+      .arg("a".repeat(40))
+      .arg(super::world::fake_charliebot())
+      .arg(home)
+      .arg(u8::from(back).to_string())
+      .arg(spent.to_string())
+      .arg(u8::from(answers).to_string())
+      .arg(errors[usize::from(back)]);
+    let run = harness::run(&mut command);
+    assert_eq!(run.code, 0, "{}", run.describe());
+    assert!(run.stdout.contains("quota"), "{}", run.describe());
+  }
+}

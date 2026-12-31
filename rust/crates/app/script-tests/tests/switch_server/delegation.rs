@@ -855,6 +855,124 @@ const USAGE_QUOTA_ERROR: &str = concat!(
 
 #[test]
 fn test_model_side_error_distinguishes_usage_quota_from_host_failures() {
+  check_model_errors(true);
+}
+
+#[test]
+#[ignore = "integration"]
+fn delegation_follows_worker_quota_but_stops_at_a_host_error() {
+  let sandbox = Sandbox::new();
+  let mut command = harness::command("bash", &sandbox.env());
+  command
+    .args([
+      "-c",
+      r#"source "$1" rust "$2" || exit
+HELPER_BIN=$3 HOME_DIR=$4 WORK=$4 CHECK_SESSION=child CHECK_LABEL=delegation
+CHECK_START=0 CHECK_END=5 CHECK_MODEL_ERROR=0 poll=0
+check_clock() { echo "$poll"; }
+check_sleep() { :; }
+check_read_run() {
+  poll=$((poll + 1))
+  CHECK_RUN=r$poll CHECK_STATE=failed
+}
+run_error() {
+  if [[ $CHECK_RUN == r1 ]]; then
+    echo "Your AI credits balance is too low to continue."
+  else
+    echo "Disk quota exceeded"
+  fi
+}
+check_read_attempt || exit 1
+check_note_model_error "$CHECK_STATE" || exit 1
+[[ $CHECK_RUN == r2 && $CHECK_MODEL_ERROR == 0 ]]"#,
+      "bash",
+    ])
+    .arg(repo_switch())
+    .arg(step_target_sha())
+    .arg(fake_charliebot())
+    .arg(sandbox.dir("home"));
+  let run = harness::run(&mut command);
+  assert_eq!(run.code, 0, "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn delegation_reads_the_quota_refusal_that_only_the_run_record_holds() {
+  // A rejected rate_limit_event ends a worker with no error event: the server records its text on the run alone.
+  let sandbox = Sandbox::new();
+  let home = sandbox.dir("home");
+  let run_dir = home.join("sessions/child/data/runs/r1");
+  fs::create_dir_all(&run_dir).unwrap();
+  fs::write(run_dir.join("events.jsonl"), "{\"type\":\"rate_limit_event\"}\n").unwrap();
+  let record = json!({
+    "id":"r1", "ended_at":"2000-01-01T00:00:00Z", "error":"Rate limited (five_hour), resets at 946684800",
+  });
+  fs::write(run_dir.join("metadata.json"), record.to_string()).unwrap();
+  let mut command = harness::command("bash", &sandbox.env());
+  command
+    .args([
+      "-c",
+      r#"source "$1" rust "$2" || exit
+HELPER_BIN=$3 HOME_DIR=$4 WORK=$4 CHECK_SESSION=child CHECK_LABEL=delegation
+CHECK_START=0 CHECK_END=5 CHECK_MODEL_ERROR=0 poll=0
+check_clock() { echo "$poll"; }
+check_sleep() { :; }
+check_read_run() {
+  poll=$((poll + 1))
+  CHECK_RUN=r$poll CHECK_STATE=failed
+  (( poll == 1 )) || CHECK_STATE=success
+}
+check_read_attempt || exit 1
+[[ $CHECK_RUN == r2 && $CHECK_STATE == success ]]"#,
+      "bash",
+    ])
+    .arg(repo_switch())
+    .arg(step_target_sha())
+    .arg(fake_charliebot())
+    .arg(&home);
+  let run = harness::run(&mut command);
+  assert_eq!(run.code, 0, "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_delegate_request_refused_for_spent_quota_keeps_the_back_run() {
+  let sandbox = Sandbox::new();
+  let mut command = harness::command("bash", &sandbox.env());
+  command
+    .args([
+      "-c",
+      r#"source "$1" rust "$2" || exit
+HELPER_BIN=$3 WORK=$4 CHECK_SESSION=parent CHECK_LABEL=delegation CHECK_START=0 CHECK_END=5
+check_clock() { echo 0; }
+delegation_body() { echo '{}'; }
+check_api() { API_STATUS=400; echo "$refusal" > "$WORK/body"; }
+refusal='{"detail":"pool probe has no selectable member: - a: quota exhausted"}'
+CHARLIEBOT_SWITCH_BACK_RUN=1
+run_check delegation_run || exit 1
+CHARLIEBOT_SWITCH_BACK_RUN=0
+run_check delegation_run && exit 1
+refusal='{"detail":"Disk quota exceeded"}' CHARLIEBOT_SWITCH_BACK_RUN=1
+run_check delegation_run && exit 1
+exit 0"#,
+      "bash",
+    ])
+    .arg(repo_switch())
+    .arg(step_target_sha())
+    .arg(fake_charliebot())
+    .arg(sandbox.dir("work"));
+  let run = harness::run(&mut command);
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(run.stdout.contains("model quota exhausted"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
+fn model_errors_with_the_pool_classifier() {
+  check_model_errors(false);
+}
+
+fn check_model_errors(legacy: bool) {
   let sandbox = Sandbox::new();
   let script = harness::repo_root().join("scripts/switch-server.sh");
   let cases = [
@@ -886,7 +1004,9 @@ fn test_model_side_error_distinguishes_usage_quota_from_host_failures() {
     .args([
       "-c",
       r#"source "$1" rust "$2" || exit
-shift 2
+HELPER_BIN=$3
+if [[ $4 == true ]]; then helper() { return 2; }; fi
+shift 4
 for error; do
   model_side_error "$error"
   printf '%s\n' "$?"
@@ -894,7 +1014,9 @@ done"#,
       "bash",
     ])
     .arg(&script)
-    .arg("a".repeat(40));
+    .arg("a".repeat(40))
+    .arg(fake_charliebot())
+    .arg(legacy.to_string());
   for &(error, _) in &cases {
     command.arg(error);
   }
@@ -944,6 +1066,7 @@ fi
 helper() {
   case "$1" in
     run-error) return 0 ;;
+    spent-quota) return 2 ;;
     json-field)
       case "$3" in
         type) cut -d '"' -f4 "$2" ;;
@@ -1015,6 +1138,7 @@ fn test_switch_switches_back_when_the_model_service_reports_usage_quota_exhausti
   // The model service's usage-quota refusal is a model-side failure. The check is retried once, and the same refusal
   // on the retry switches back.
   let mut world = World::new();
+  world.expire_wait(DELEGATION_WAIT);
   let run = switch_to_new_release(
     &mut world,
     &[

@@ -33,7 +33,7 @@ const LONG_LOOKUPS = [FILE, ...['git log shared.star', 'git blame shared.star', 
   .map((text) => ({text}))];
 
 // The stub's answers: what a read of a question returns, the ids it knows, and the questions it was asked.
-const stub = {read: null, forgotten: new Set(), asked: []};
+const stub = {read: null, forgotten: new Set(), asked: [], broken: null};
 let server = null;
 let base = null;
 let chrome = null;
@@ -78,6 +78,10 @@ function serve() {
     if (pathname === PAGE_PATH) return send(res, 200, 'text/html; charset=utf-8', html);
     if (pathname === '/api/artifacts/page-answers') return json(res, 200, {answers: {}});
     if (pathname.startsWith('/api/sessions/')) return json(res, 200, {name: 'Owner session'});
+    if (stub.broken && pathname.endsWith(stub.broken)) {
+      stub.broken = null;
+      return send(res, 503, 'text/plain', 'unavailable');
+    }
     const feature = pathname.match(/^\/static\/features\/artifacts\/([\w.-]+)$/);
     const file = feature ? path.join(WEB_DIR, 'features', 'artifacts', 'static', feature[1])
       : path.join(WEB_DIR, pathname.replace(/\.\./g, ''));
@@ -195,6 +199,22 @@ test('a forgotten question is asked once more, and a reload keeps the answer', a
   assert.deepEqual(stub.asked.slice(before_), ['服务器换版本', '服务器换版本']);
   await load();
   assert.equal(await page.evaluate(MARK), 'Answer ready');
+});
+
+// A second run of the renderer files would show the answer's own HTML as markup.
+test('a renderer file that fails once shows the error, not the answer', async () => {
+  await page.send('Network.enable');
+  await page.send('Network.setCacheDisabled', {cacheDisabled: true});
+  await page.evaluate('sessionStorage.clear()');
+  await load();
+  stub.broken = 'highlight-11.9.0.min.js';
+  stub.read = {state: 'done', seconds: 3, answer: ANSWER, lookups: []};
+  await page.evaluate(OPEN);
+  await page.evaluate(ask('渲染器'));
+  await waitFor(`(${ERROR}) !== "" || !!document.querySelector(".__cbc-answer")`, 'the failed load');
+  assert.match(await page.evaluate(ERROR), /highlight-11\.9\.0\.min\.js did not load/);
+  assert.equal(await page.evaluate('!!document.querySelector(".__cbc-answer")'), false);
+  await page.send('Network.setCacheDisabled', {cacheDisabled: false});
 });
 
 test('the states of the box and the marks at each window size', {skip: !SHOTS_DIR}, async () => {

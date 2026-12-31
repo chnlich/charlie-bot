@@ -16,6 +16,11 @@ use std::process::exit;
 
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_agents::foreground::call::GUARD_SUBCOMMAND;
+use charliebot_agents::hook_commands::{
+  COMPACTION_CONTEXT_SUBCOMMAND, FOREGROUND_CALL_SUBCOMMAND, FOREGROUND_CAP_SUBCOMMAND,
+  KILL_GUARD_SUBCOMMAND, PUSH_GUARD_SUBCOMMAND, READ_BUDGET_SUBCOMMAND, READ_ONLY_GUARD_SUBCOMMAND,
+  SCAN_GUARD_SUBCOMMAND, SECRET_MASK_SUBCOMMAND, WAIT_GUARD_SUBCOMMAND,
+};
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::json_out;
 use serde_json::Value;
@@ -28,7 +33,7 @@ const COMMANDS: [&str; 50] = [
   "backup",
   "browser",
   "closed-task-roots",
-  "compaction-context",
+  COMPACTION_CONTEXT_SUBCOMMAND,
   "compile-run",
   "config",
   "delegate",
@@ -36,8 +41,8 @@ const COMMANDS: [&str; 50] = [
   "disk-sweep",
   "feishu",
   "files",
-  "foreground-call",
-  "foreground-cap",
+  FOREGROUND_CALL_SUBCOMMAND,
+  FOREGROUND_CAP_SUBCOMMAND,
   GUARD_SUBCOMMAND,
   "gc-trash",
   "git-read",
@@ -46,23 +51,23 @@ const COMMANDS: [&str; 50] = [
   "host-auth",
   "improve",
   "kill-check",
-  "kill-guard",
+  KILL_GUARD_SUBCOMMAND,
   "land",
   "linear",
   "memory",
   "plan",
   "preflight-charlie-code",
   "publish",
-  "push-guard",
-  "read-budget",
-  "read-only-guard",
+  PUSH_GUARD_SUBCOMMAND,
+  READ_BUDGET_SUBCOMMAND,
+  READ_ONLY_GUARD_SUBCOMMAND,
   "release-helper",
   "router",
-  "scan-guard",
+  SCAN_GUARD_SUBCOMMAND,
   "scan-run",
   "screenshots",
   "secret",
-  "secret-mask",
+  SECRET_MASK_SUBCOMMAND,
   "session",
   "setup",
   "slack",
@@ -71,13 +76,18 @@ const COMMANDS: [&str; 50] = [
   "triage",
   "usage",
   "voice",
-  "wait-guard",
+  WAIT_GUARD_SUBCOMMAND,
   "web",
 ];
 
 /// Commands that backend hooks and the transient guard call, rather than users.
-const INTERNAL_COMMANDS: [&str; 5] =
-  ["foreground-call", "foreground-cap", GUARD_SUBCOMMAND, "push-guard", "read-only-guard"];
+const INTERNAL_COMMANDS: [&str; 5] = [
+  FOREGROUND_CALL_SUBCOMMAND,
+  FOREGROUND_CAP_SUBCOMMAND,
+  GUARD_SUBCOMMAND,
+  PUSH_GUARD_SUBCOMMAND,
+  READ_ONLY_GUARD_SUBCOMMAND,
+];
 
 fn public_commands() -> impl Iterator<Item = &'static str> {
   COMMANDS.iter().copied().filter(|command| !INTERNAL_COMMANDS.contains(command))
@@ -145,7 +155,7 @@ fn run_subcommand(subcommand: &str, args: &[OsString], host: &LazyHost) -> Resul
     "backup" => commands::backup::main(args, host),
     "browser" => charliebot_browser::cli::main(args),
     "closed-task-roots" => commands::closed_task_roots::main(args),
-    "compaction-context" => commands::compaction_context::main(args),
+    COMPACTION_CONTEXT_SUBCOMMAND => commands::compaction_context::main(args),
     "compile-run" => commands::compile_run::main(args),
     "config" => commands::config::main(args),
     "delegate" => commands::delegate::main(args, host),
@@ -153,11 +163,11 @@ fn run_subcommand(subcommand: &str, args: &[OsString], host: &LazyHost) -> Resul
     "disk-sweep" => commands::disk_sweep::main(args, host),
     "feishu" => charliebot_chat_threads::platforms::feishu::cli::main(args, host),
     "files" => commands::files::main(args),
-    "foreground-call" => {
+    FOREGROUND_CALL_SUBCOMMAND => {
       commands::foreground::call_main(args);
       Ok(())
     }
-    "foreground-cap" => {
+    FOREGROUND_CAP_SUBCOMMAND => {
       commands::foreground::cap_main();
       Ok(())
     }
@@ -172,29 +182,29 @@ fn run_subcommand(subcommand: &str, args: &[OsString], host: &LazyHost) -> Resul
     "host-auth" => charliebot_host_auth::cli::main(args),
     "improve" => charliebot_improve::cli::improve_main(args),
     "kill-check" => commands::kill_check::main(args),
-    "kill-guard" => commands::kill_guard::main(args),
+    KILL_GUARD_SUBCOMMAND => commands::kill_guard::main(args),
     "land" => commands::land::main(args),
     "linear" => commands::linear::main(args),
     "memory" => charliebot_memory::cli::main(args, &commands::memory::workspace_dirs),
     "plan" => charliebot_artifacts::cli::plan::main(args, host),
     "preflight-charlie-code" => commands::preflight_charlie_code::main(args),
     "publish" => charliebot_artifacts::cli::publish::main(args, host),
-    "push-guard" => {
+    PUSH_GUARD_SUBCOMMAND => {
       commands::push_guard::main(args);
       Ok(())
     }
-    "read-budget" => commands::read_budget::main(args),
-    "read-only-guard" => commands::read_only_guard::main(args),
+    READ_BUDGET_SUBCOMMAND => commands::read_budget::main(args),
+    READ_ONLY_GUARD_SUBCOMMAND => commands::read_only_guard::main(args),
     "release-helper" => commands::release_helper::main(args),
     "router" => {
       commands::router::main(args);
       Ok(())
     }
-    "scan-guard" => commands::scan_guard::main(args),
+    SCAN_GUARD_SUBCOMMAND => commands::scan_guard::main(args),
     "scan-run" => commands::scan_run::main(args),
     "screenshots" => commands::screenshots::main(args),
     "secret" => commands::secret::main(args),
-    "secret-mask" => commands::secret_mask::main(args),
+    SECRET_MASK_SUBCOMMAND => commands::secret_mask::main(args),
     "session" => commands::session::main(args),
     "setup" => commands::setup::main(args),
     "slack" => charliebot_chat_threads::platforms::slack::cli::main(args, host),
@@ -209,7 +219,7 @@ fn run_subcommand(subcommand: &str, args: &[OsString], host: &LazyHost) -> Resul
     "triage" => commands::triage::main(args, host),
     "usage" => commands::usage::main(args),
     "voice" => commands::voice::main(args, host),
-    "wait-guard" => commands::wait_guard::main(args),
+    WAIT_GUARD_SUBCOMMAND => commands::wait_guard::main(args),
     "web" => charliebot_web_reply::cli::main(args, host),
     name => Err(CliExit::error(format!("{name} is not ported to the Rust CLI yet"))),
   }
@@ -301,6 +311,6 @@ mod tests {
     let host = LazyHost::new(unexpected_host_composition);
     let args = ["--session", "synthetic-session", "--slot", "1"].map(OsString::from);
 
-    run_subcommand("compaction-context", &args, &host).unwrap();
+    run_subcommand(COMPACTION_CONTEXT_SUBCOMMAND, &args, &host).unwrap();
   }
 }

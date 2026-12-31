@@ -14,6 +14,7 @@ pub mod fake_probe;
 pub mod foreground;
 pub mod gh_wrapper;
 pub mod hold_release;
+pub mod hook_commands;
 pub mod launch_loop;
 pub mod local_work_guard;
 pub mod model_pool;

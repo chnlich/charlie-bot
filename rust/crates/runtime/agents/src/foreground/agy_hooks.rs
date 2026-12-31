@@ -12,9 +12,9 @@ use charliebot_core::hooks::{POST_TOOL_USE_HOOK_EVENT, PRE_TOOL_USE_HOOK_EVENT};
 use charliebot_core::paths;
 use serde_json::{Map, Value, json};
 
-use super::{HOOK_COMMAND, SECRET_MASK_COMMAND};
+use crate::hook_commands::{FOREGROUND_CAP_COMMAND, SECRET_MASK_COMMAND};
 
-/// The name of the global agy hook entry that runs `HOOK_COMMAND`.
+/// The name of the global agy hook entry that runs `FOREGROUND_CAP_COMMAND`.
 pub const AGY_HOOK_KEY: &str = "charliebot-foreground-cap";
 /// The agy tool whose `CommandLine` the cap rewrites.
 const AGY_SHELL_TOOL_MATCHER: &str = "^run_command$";
@@ -41,7 +41,7 @@ fn cap_entry() -> Value {
   json!({
     (PRE_TOOL_USE_HOOK_EVENT): [{
       "matcher": AGY_SHELL_TOOL_MATCHER,
-      "hooks": [{"type": "command", "command": HOOK_COMMAND, "timeout": HOOK_TIMEOUT_SECS}]
+      "hooks": [{"type": "command", "command": FOREGROUND_CAP_COMMAND, "timeout": HOOK_TIMEOUT_SECS}]
     }],
     (POST_TOOL_USE_HOOK_EVENT): [{
       "matcher": "",

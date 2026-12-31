@@ -11,21 +11,7 @@ use charliebot_core::hooks::{
 };
 
 use super::call_command;
-
-/// The `PreToolUse` hook command that rewrites a shell command into the call entry.
-pub const HOOK_COMMAND: &str = "charliebot foreground-cap";
-
-/// The `PreToolUse` hook command that refuses an unbounded scan, a new home entry or a guarded write.
-pub const SCAN_GUARD_COMMAND: &str = "charliebot scan-guard";
-
-/// The `PreToolUse` hook command that refuses a process kill by name, pattern or unscoped process-table scan.
-pub const KILL_GUARD_COMMAND: &str = "charliebot kill-guard";
-
-/// The `PostToolUse` hook command that masks the stored secret values in a tool's output.
-pub const SECRET_MASK_COMMAND: &str = "charliebot secret-mask";
-
-/// `SECRET_MASK_COMMAND` answering in the shape Devin reads.
-pub const DEVIN_SECRET_MASK_COMMAND: &str = "charliebot secret-mask --devin";
+use crate::hook_commands::FOREGROUND_CAP_COMMAND;
 
 /// The answer to one hook event, as JSON for the hook's stdout. `None` lets the event pass without an answer.
 ///
@@ -108,7 +94,7 @@ pub fn pre_tool_use_command_entry(matcher: &str, command: &str) -> Value {
 
 /// The `PreToolUse` hook entry that runs the cap for the tools that `matcher` names.
 pub fn pre_tool_use_entry(matcher: &str) -> Value {
-  pre_tool_use_command_entry(matcher, HOOK_COMMAND)
+  pre_tool_use_command_entry(matcher, FOREGROUND_CAP_COMMAND)
 }
 
 #[cfg(test)]

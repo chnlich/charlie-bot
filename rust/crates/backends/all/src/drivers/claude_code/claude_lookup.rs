@@ -11,7 +11,9 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use anyhow::{Context, bail};
-use charliebot_agents::foreground::{SCAN_GUARD_COMMAND, SECRET_MASK_COMMAND};
+use charliebot_agents::hook_commands::{
+  READ_ONLY_GUARD_COMMAND, SCAN_GUARD_COMMAND, SECRET_MASK_COMMAND,
+};
 use charliebot_agents::one_shot_dir::one_shot_dir;
 use charliebot_agents::transport::kill::KillGroupOnDrop;
 use charliebot_agents::transport::spawn::{
@@ -34,8 +36,6 @@ use super::{
 use crate::drivers::claude_code::claude_launch;
 
 const TOOLS: &str = "Read,Grep,Glob,Bash";
-/// The guard denies the call when it fails for any reason.
-const GUARD_COMMAND: &str = "charliebot read-only-guard --lookups || exit 2";
 /// The commands that run without a prompt besides Claude Code's own read-only ones. The guard narrows their arguments.
 const ALLOWED_COMMANDS: [&str; 29] = [
   "charliebot git-read",
@@ -126,13 +126,15 @@ fn deny_rules(secret_files: &[PathBuf]) -> Vec<String> {
 
 fn settings(secret_files: &[PathBuf]) -> Value {
   let hook = |command: &str| json!({"type": "command", "command": command});
+  // The guard denies the call when it fails for any reason.
+  let guard_command = format!("{READ_ONLY_GUARD_COMMAND} --lookups || exit 2");
   json!({
     claude_launch::DISABLE_CONNECTOR_SETTINGS_KEY: true,
     claude_launch::SYNC_CLAUDE_AI_SKILLS_SETTINGS_KEY: false,
     "permissions": {"deny": deny_rules(secret_files)},
     "hooks": {
       claude_launch::PRE_TOOL_USE_HOOK_EVENT: [
-        {"matcher": "*", "hooks": [hook(GUARD_COMMAND)]},
+        {"matcher": "*", "hooks": [hook(&guard_command)]},
         {"matcher": SHELL_TOOL, "hooks": [hook(SCAN_GUARD_COMMAND)]},
       ],
       claude_launch::POST_TOOL_USE_HOOK_EVENT: [{"matcher": "*", "hooks": [hook(SECRET_MASK_COMMAND)]}],

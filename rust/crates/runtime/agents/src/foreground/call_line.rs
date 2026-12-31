@@ -3,10 +3,12 @@
 
 use std::fmt::Write as _;
 
+use crate::hook_commands::FOREGROUND_CALL_COMMAND;
+
 /// The shell command a hook writes for `command`: the call entry with the command hex-encoded, so the command passes
 /// as one argument whatever characters it holds.
 pub fn call_command(command: &str) -> String {
-  format!("charliebot foreground-call --cmd-hex {}", encode_hex(command))
+  format!("{FOREGROUND_CALL_COMMAND} --cmd-hex {}", encode_hex(command))
 }
 
 /// The hex argument of a command that is a whole call line: the text `call_command` writes, followed by hex digits

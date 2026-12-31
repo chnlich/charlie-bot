@@ -16,6 +16,7 @@ use std::cell::OnceCell;
 use std::io::ErrorKind;
 use std::path::Path;
 
+use charliebot_agents::hook_commands::SCAN_GUARD_SUBCOMMAND;
 use charliebot_core::config::CREDENTIALS_FILENAME;
 use charliebot_core::event_types;
 use charliebot_core::paths::realpath;
@@ -137,7 +138,7 @@ impl Guard {
   fn added(&self, target: &str, new: &str, old: &str) -> Option<String> {
     let adds = |mask: &&str| new.matches(*mask).count() > old.matches(*mask).count();
     let target = Path::new(target);
-    let load = || secret_mask::load_or_report("scan-guard", &self.roots.store);
+    let load = || secret_mask::load_or_report(SCAN_GUARD_SUBCOMMAND, &self.roots.store);
     let mask = if realpath(target) == realpath(&self.roots.store.join(CREDENTIALS_FILENAME))
       || self.mask.get_or_init(load).lists(target)
     {

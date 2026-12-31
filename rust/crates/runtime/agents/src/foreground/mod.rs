@@ -25,10 +25,6 @@ pub use charliebot_core::cgroup::SESSION_CGROUP_ENV;
 pub use deadline::{
   DEADLINE_EXIT_CODE, FOREGROUND_DEADLINE_SECS, FOREGROUND_STOP_SECS, deadline_error_text,
 };
-pub use hook::{
-  DEVIN_SECRET_MASK_COMMAND, HOOK_COMMAND, KILL_GUARD_COMMAND, SCAN_GUARD_COMMAND,
-  SECRET_MASK_COMMAND,
-};
 
 #[cfg(test)]
 mod tests {

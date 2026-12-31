@@ -1,6 +1,9 @@
 //! The codex command, child environment, and CLI-native one-shot text.
 
 use crate::shared::ndjson::{NdjsonEvents, NdjsonTranslator};
+use charliebot_agents::hook_commands::{
+  COMPACTION_CONTEXT_COMMAND, FOREGROUND_CAP_COMMAND, KILL_GUARD_COMMAND, SCAN_GUARD_COMMAND,
+};
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -68,9 +71,9 @@ fn bash_guard_hook_args() -> [String; 3] {
     format!(
       r#"hooks.PreToolUse=[{{matcher="{shell}",hooks=[{{type="command",command="{scan}"}},{{type="command",command="{kill}"}},{{type="command",command="{cap}"}}]}},{{matcher="{patch}",hooks=[{{type="command",command="{scan}"}}]}}]"#,
       shell = event_types::SHELL_TOOL,
-      scan = charliebot_agents::foreground::SCAN_GUARD_COMMAND,
-      kill = charliebot_agents::foreground::KILL_GUARD_COMMAND,
-      cap = charliebot_agents::foreground::HOOK_COMMAND,
+      scan = SCAN_GUARD_COMMAND,
+      kill = KILL_GUARD_COMMAND,
+      cap = FOREGROUND_CAP_COMMAND,
       patch = event_types::APPLY_PATCH_TOOL
     ),
     "--dangerously-bypass-hook-trust".to_string(),
@@ -83,8 +86,9 @@ fn bash_guard_hook_args() -> [String; 3] {
 fn session_memo_hook_args() -> [String; 2] {
   [
     "--config".to_string(),
-    r#"hooks.SessionStart=[{matcher="compact",hooks=[{type="command",command="charliebot compaction-context --memo-only"}]}]"#
-      .to_string(),
+    format!(
+      r#"hooks.SessionStart=[{{matcher="compact",hooks=[{{type="command",command="{COMPACTION_CONTEXT_COMMAND} --memo-only"}}]}}]"#
+    ),
   ]
 }
 

@@ -1,6 +1,10 @@
 //! Claude CLI command settings and headless environment names.
 
 use charliebot_agents::cli_base::IMAGE_EXTENSIONS;
+use charliebot_agents::hook_commands::{
+  COMPACTION_CONTEXT_COMMAND, FOREGROUND_CAP_COMMAND, KILL_GUARD_COMMAND, READ_BUDGET_COMMAND,
+  SCAN_GUARD_COMMAND, SECRET_MASK_COMMAND, WAIT_GUARD_COMMAND,
+};
 use charliebot_core::config::PoolBilling;
 use charliebot_core::event_types::SKILL_TOOL;
 /// The PreToolUse hook event: the backend registers the run guards under it, and the CLI answer must name it.
@@ -92,7 +96,7 @@ pub fn compaction_context_hook_settings(session_id: &str) -> Map<String, Value> 
   let session = shell_word::quoted_if_needed(session_id);
   let hooks: Vec<Value> = (1..=COMPACTION_CONTEXT_SLOTS)
     .map(|slot| {
-      let command = format!("charliebot compaction-context --session {session} --slot {slot}");
+      let command = format!("{COMPACTION_CONTEXT_COMMAND} --session {session} --slot {slot}");
       json!({"type": "command", "command": command})
     })
     .collect();
@@ -104,9 +108,9 @@ pub fn compaction_context_hook_settings(session_id: &str) -> Map<String, Value> 
   settings
 }
 
-/// The PreToolUse guards a headless Claude process runs under: wait-guard holds a run to its own tasks, scan-guard
-/// refuses unbounded scans and new home entries, and kill-guard refuses name-based kills and a `systemd-analyze` test
-/// user manager on the live runtime directory.
+/// The PreToolUse guards a headless Claude process runs under: wait-guard refuses a long wait or a
+/// GitHub watch, scan-guard refuses unbounded scans and new home entries, and kill-guard refuses
+/// name-based kills and a `systemd-analyze` test user manager on the live runtime directory.
 #[derive(Clone, Copy)]
 struct PreToolUseGuards {
   wait_guard: bool,
@@ -137,27 +141,23 @@ fn add_pre_tool_use_hooks(settings: &mut Map<String, Value>, guards: Option<PreT
   let mut hooks = Vec::new();
   if let Some(guards) = guards {
     if guards.wait_guard {
-      hooks.push(json!({"type": "command", "command": "charliebot wait-guard"}));
+      hooks.push(json!({"type": "command", "command": WAIT_GUARD_COMMAND}));
     }
     if guards.scan_guard {
-      hooks.push(
-        json!({"type": "command", "command": charliebot_agents::foreground::SCAN_GUARD_COMMAND}),
-      );
+      hooks.push(json!({"type": "command", "command": SCAN_GUARD_COMMAND}));
     }
     if guards.kill_guard {
-      hooks.push(
-        json!({"type": "command", "command": charliebot_agents::foreground::KILL_GUARD_COMMAND}),
-      );
+      hooks.push(json!({"type": "command", "command": KILL_GUARD_COMMAND}));
     }
   }
-  hooks.push(json!({"type": "command", "command": charliebot_agents::foreground::HOOK_COMMAND}));
+  hooks.push(json!({"type": "command", "command": FOREGROUND_CAP_COMMAND}));
   let event_hooks =
     settings.entry("hooks".to_string()).or_insert_with(|| Value::Object(Map::new()));
   let mut entries =
     vec![json!({"matcher": charliebot_core::event_types::SHELL_TOOL, "hooks": hooks})];
   if guards.is_some_and(|guards| guards.scan_guard) {
     entries.push(json!({"matcher": "Write|Edit|MultiEdit|NotebookEdit", "hooks": [
-      {"type": "command", "command": charliebot_agents::foreground::SCAN_GUARD_COMMAND}
+      {"type": "command", "command": SCAN_GUARD_COMMAND}
     ]}));
   }
   event_hooks
@@ -174,7 +174,7 @@ fn add_secret_mask_hook(settings: &mut Map<String, Value>) {
   event_hooks.as_object_mut().expect("Claude hook settings are an object").insert(
     POST_TOOL_USE_HOOK_EVENT.to_string(),
     json!([{"matcher": "*", "hooks": [
-      {"type": "command", "command": charliebot_agents::foreground::SECRET_MASK_COMMAND}
+      {"type": "command", "command": SECRET_MASK_COMMAND}
     ]}]),
   );
 }
@@ -182,7 +182,7 @@ fn add_secret_mask_hook(settings: &mut Map<String, Value>) {
 /// The read-budget hook entry: one command that checks each tool result against the per-output limit.
 fn read_budget_hook(session_id: &str, run_id: &str, can_delegate: bool) -> Value {
   let mut command = format!(
-    "charliebot read-budget --session {} --run {}",
+    "{READ_BUDGET_COMMAND} --session {} --run {}",
     shell_word::quoted_if_needed(session_id),
     shell_word::quoted_if_needed(run_id)
   );

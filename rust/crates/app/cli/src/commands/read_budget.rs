@@ -39,6 +39,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
 use std::sync::OnceLock;
 
+use charliebot_agents::hook_commands::{READ_BUDGET_COMMAND, READ_BUDGET_SUBCOMMAND};
 use charliebot_backends::drivers::claude_code::claude_launch;
 use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::CliExit;
@@ -153,7 +154,7 @@ const DECISION_NAME: &str = concat!(
 
 #[derive(Parser)]
 #[command(
-  name = "read-budget",
+  name = READ_BUDGET_SUBCOMMAND,
   about = "Withhold a manager turn's Bash or Read output over the per-output limit"
 )]
 struct ReadBudgetCli {
@@ -194,7 +195,7 @@ struct PersistedOutput {
 /// exits 0, a usage error exits 2.
 pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let command = with_infer_long_args(ReadBudgetCli::command());
-  let argv = std::iter::once(OsString::from("charliebot read-budget")).chain(args.iter().cloned());
+  let argv = std::iter::once(OsString::from(READ_BUDGET_COMMAND)).chain(args.iter().cloned());
   let matches = match command.try_get_matches_from(argv) {
     Ok(matches) => matches,
     Err(error) => error.exit(),
@@ -205,7 +206,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     .map_err(|error| CliExit::usage(format!("could not resolve the CharlieBot home: {error}")))?;
   let run_dir = layout::run_dir(&config::sessions_dir_in(&home).join(&cli.session), &cli.run);
   let mut output = std::io::stdout().lock();
-  let mask = secret_mask::load_or_report("read-budget", &home);
+  let mask = secret_mask::load_or_report(READ_BUDGET_SUBCOMMAND, &home);
   run(&mut std::io::stdin().lock(), &run_dir, cli.can_delegate, &mask, &mut output)
 }
 

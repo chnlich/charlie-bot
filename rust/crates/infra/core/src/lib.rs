@@ -62,7 +62,7 @@ pub mod process_home;
 pub mod process_signal;
 pub mod providers;
 pub mod proxy_env;
-pub mod random_hex;
+pub mod random;
 pub mod read_pace;
 pub mod read_tally;
 pub mod regex_classes;

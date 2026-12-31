@@ -19,7 +19,7 @@ use axum::body::Body;
 use axum::response::Response;
 use bytes::Bytes;
 use charliebot_core::headers::ACCEPT_ENCODING;
-use charliebot_core::random_hex::random_hex;
+use charliebot_core::random::random_hex;
 use charliebot_core::{int_text, paths, posix_path, text_repr, timefmt};
 use futures_util::stream;
 use http::response::Builder;

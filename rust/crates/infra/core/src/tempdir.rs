@@ -9,6 +9,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
+use crate::random::fill_random;
+
 const NAME_ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789_";
 const NAME_LENGTH: usize = 8;
 const ACCEPTED_RANDOM_BYTE_LIMIT: u8 = 222;
@@ -214,7 +216,7 @@ fn random_suffix() -> io::Result<String> {
   let mut suffix = String::with_capacity(NAME_LENGTH);
   while suffix.len() < NAME_LENGTH {
     let mut bytes = [0_u8; 16];
-    getrandom::fill(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
+    fill_random(&mut bytes)?;
     for byte in bytes {
       if byte < ACCEPTED_RANDOM_BYTE_LIMIT {
         suffix.push(NAME_ALPHABET[usize::from(byte % NAME_ALPHABET.len() as u8)] as char);

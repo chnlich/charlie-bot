@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use crate::session_cgroup;
 use charliebot_core::proc_identity::read_pid_stat;
 use charliebot_core::process_signal;
-use charliebot_core::random_hex::random_hex;
+use charliebot_core::random::random_hex;
 use charliebot_core::shell_word;
 use charliebot_core::ssh::{self, REMOTE_RUNS_DIR};
 use charliebot_core::{proc_status, text_repr, timefmt};

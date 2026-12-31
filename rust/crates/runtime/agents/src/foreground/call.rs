@@ -19,7 +19,7 @@ use charliebot_core::cgroup::{
   PROCS_FILE_NAME, agents_slice_dir, session_cgroup_path, system_cgroup_base_dir,
 };
 use charliebot_core::proc_status;
-use charliebot_core::random_hex::random_hex;
+use charliebot_core::random::random_hex;
 use charliebot_core::secret_mask::SecretMask;
 use charliebot_core::systemd::{CONTROL_BINARY, RUN_BINARY};
 

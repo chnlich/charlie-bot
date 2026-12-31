@@ -2,8 +2,7 @@
 
 mod credentials;
 use std::ffi::OsString;
-use std::fs::{File, Permissions};
-use std::io::Read;
+use std::fs::Permissions;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -17,6 +16,7 @@ use charliebot_core::config::{
 };
 use charliebot_core::paths;
 use charliebot_core::proc_status;
+use charliebot_core::random::fill_random;
 use charliebot_core::str_methods;
 use charliebot_core::text_repr;
 use charliebot_services::page_gate;
@@ -249,9 +249,7 @@ fn publish_artifact(
 
 fn new_token() -> Result<String, CliExit> {
   let mut bytes = [0_u8; 16];
-  File::open("/dev/urandom")
-    .and_then(|mut random| random.read_exact(&mut bytes))
-    .map_err(|error| CliExit::error(error.to_string()))?;
+  fill_random(&mut bytes).map_err(|error| CliExit::error(error.to_string()))?;
   Ok(encode_token(&bytes))
 }
 

@@ -550,8 +550,7 @@ fn build_summary(store: &Store, session_id: &str, inputs: SummaryInputs<'_>) -> 
     .iter()
     .rev()
     .find(|held| {
-      held.get("type").and_then(charliebot_store::compact::CompactValue::as_str)
-        == Some(event_types::RUN_STOP_REQUESTED)
+      held.get("type").and_then(CompactValue::as_str) == Some(event_types::RUN_STOP_REQUESTED)
     })
     .map(|held| {
       let event = held.to_value();

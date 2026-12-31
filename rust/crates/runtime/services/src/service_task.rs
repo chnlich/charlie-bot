@@ -1,5 +1,5 @@
-//! The one background task a service stores between its start and its stop, and the cancel that ends a task:
-//! abort it, wait for it, and read a cancelled join as the expected end.
+//! The one background task a service stores between its start and its stop, and the cancel that ends
+//! a task: abort it, wait for it, and read a cancelled join as the expected end.
 
 use std::sync::{Mutex, MutexGuard};
 

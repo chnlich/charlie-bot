@@ -45,6 +45,12 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       return renderer;
     }
 
+    // Fetches the renderer while a question is out, so a slow link does not add its download after the answer.
+    // showInBox reports a failed load: loadRenderer forgets it and fetches again there.
+    function preloadRenderer() {
+      loadRenderer().catch(function() {});
+    }
+
     function element(tag, className, text) {
       var node = document.createElement(tag);
       node.className = className;
@@ -261,6 +267,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       asks.push(ask);
       save();
       show(ask);
+      preloadRenderer();
       poll(ask);
     }
 
@@ -309,6 +316,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         if (!ask.block) return;
         asks.push(ask);
         showMark(ask);
+        if (ask.state !== 'failed') preloadRenderer();
         poll(ask);
       });
     }

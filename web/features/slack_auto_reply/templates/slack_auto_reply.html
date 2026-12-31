@@ -121,18 +121,26 @@
     rememberedTitle.hidden = remembered.children.length === 0;
   }
 
-  async function post(url, payload) {
+  // A network failure throws with the action named, because fetch's own text ("Failed to fetch") does not say which
+  // action failed.
+  async function post(url, failedLabel, payload) {
     // The draft send route refuses an operator's request that does not declare JSON, with or without a body.
     const options = { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' } };
     if (payload !== undefined) options.body = JSON.stringify(payload);
-    const response = await fetch(url, options);
-    const text = await response.text();
+    let response;
+    let text;
+    try {
+      response = await fetch(url, options);
+      text = await response.text();
+    } catch (error) {
+      throw new Error(`${failedLabel}: network error · ${error.message}`);
+    }
     return { response, data: text ? JSON.parse(text) : {} };
   }
 
   // A route's answer as JSON. A refused call throws with the route's detail.
-  async function call(url, payload) {
-    const { response, data } = await post(url, payload);
+  async function call(url, failedLabel, payload) {
+    const { response, data } = await post(url, failedLabel, payload);
     if (!response.ok) throw new Error(data.detail || response.statusText);
     return data;
   }
@@ -141,7 +149,7 @@
   // refusal throws. A server error is unknown unless it says that Slack refused the post, because the server can fail
   // after Slack took the message.
   async function send(url) {
-    const answer = await post(url).catch(() => null);
+    const answer = await post(url, 'Send failed').catch(() => null);
     if (!answer) return false;
     const { response, data } = answer;
     if (response.ok) return true;
@@ -200,7 +208,7 @@
     button.disabled = true;
     try {
       setResult(row, 'Posting the sentence to Slack…', false);
-      const draft = await call(registerPath, {
+      const draft = await call(registerPath, 'Send correction failed', {
         session_id: session,
         platform: 'slack',
         // A direct message names no thread, and JSON leaves an undefined field out.
@@ -218,7 +226,7 @@
       button.textContent = 'Send correction';
       area.value = '';
       setResult(row, 'Posted. Checking whether a rule comes out of it…', false);
-      const outcome = await call(rulesPath, { sentence: sentence });
+      const outcome = await call(rulesPath, 'Posted, but the rule check failed', { sentence: sentence });
       if (outcome.outcome === 'written') addRemembered(outcome.rule);
       const learned = {
         written: 'Remembered: ' + outcome.rule,
@@ -245,7 +253,7 @@
           break;
         }
         case 'done':
-          await call(seenPath, { channel: row.dataset.channel, ts: row.dataset.ts });
+          await call(seenPath, 'Done failed', { channel: row.dataset.channel, ts: row.dataset.ts });
           location.reload();
           break;
         case 'send':
@@ -262,7 +270,7 @@
           await correct(row, button);
           break;
         case 'remove':
-          await call(removePath, { rule: button.dataset.rule });
+          await call(removePath, 'Remove failed', { rule: button.dataset.rule });
           row.remove();
           countRemembered();
           break;

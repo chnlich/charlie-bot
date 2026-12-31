@@ -637,8 +637,9 @@ const planPanel = (() => {
     var sid = _currentSessionId();
     var switched = (_loadedSessionId !== sid);
     if (switched) _resetForSessionChange();
-    // Offline there is no read to wait for, and a hidden switch painted nothing: paint the offline label now.
-    if (pageIsOffline()) {
+    // Offline there is no read to wait for, and a hidden switch painted nothing: paint the offline label now. A plan
+    // already painted for this session stays readable.
+    if (pageIsOffline() && _renderedSessionId !== sid) {
       render();
       return;
     }

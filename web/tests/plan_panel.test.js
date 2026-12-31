@@ -772,6 +772,29 @@ function makeSessionFetchWithFiles(registries) {
   };
 }
 
+test('a plan painted before the network drops stays on the next Plans show', async () => {
+  const elements = makePanelElements();
+  elements['plan-offline-label'] = createElement({id: 'plan-offline-label'});
+  const {viewer} = makeRecordingViewer();
+  elements['plan-viewer'] = viewer;
+  const navigator = {onLine: true};
+  const {planPanel} = loadPlanPanelScript({
+    document: makePlanDocument(elements),
+    navigator,
+    fetch: makeSessionFetchWithFiles({A: {plans: [makePlan(1, [makeVersion(1, 'artifacts/plan_01.html')])]}}),
+    sessionId: 'A',
+  });
+  await planPanel.onTabShown();
+  const painted = viewer.src;
+  assert.notEqual(painted, '');
+
+  navigator.onLine = false;
+  await planPanel.onTabShown();
+
+  assert.equal(viewer.src, painted);
+  assert.notEqual(viewer.style.display, 'none');
+});
+
 test('viewer reloads on a session change even when (planId, version) is unchanged across sessions', async () => {
   const registries = {
     A: {plans: [makePlan(1, [makeVersion(1, 'artifacts/plan_01.html')])]},

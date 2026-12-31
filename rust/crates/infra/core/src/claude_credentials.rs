@@ -13,6 +13,10 @@ use crate::utc_datetime::UtcDateTime;
 
 /// The key of the credential file's object that holds the OAuth tokens.
 pub const OAUTH_KEY: &str = "claudeAiOauth";
+/// The keys of the tokens and of the access token's expiry inside that object.
+pub const ACCESS_TOKEN_KEY: &str = "accessToken";
+pub const REFRESH_TOKEN_KEY: &str = "refreshToken";
+pub const EXPIRES_AT_KEY: &str = "expiresAt";
 
 /// Whether a Claude login has credentials that can serve it: an access token that is valid, or an expired one that
 /// a refresh token can still renew.
@@ -38,13 +42,13 @@ pub fn read_oauth(config_dir: &Path) -> io::Result<Option<Value>> {
   let data = serde_json::from_str::<Value>(&contents)
     .map_err(|error| fail(ErrorKind::InvalidData, format!("are not valid JSON: {error}")))?;
   let oauth = data.get(OAUTH_KEY);
-  Ok(oauth.filter(|oauth| oauth.get("accessToken").is_some_and(is_truthy)).cloned())
+  Ok(oauth.filter(|oauth| oauth.get(ACCESS_TOKEN_KEY).is_some_and(is_truthy)).cloned())
 }
 
 /// The access token's expiry in a login's `claudeAiOauth`. The stamp is in milliseconds, as the Claude CLI writes it.
 /// An error names the field whose value cannot be used. It never carries credential contents.
 pub fn token_expiry(oauth: &Value) -> Result<UtcDateTime, &'static str> {
-  let expires_at = oauth.get("expiresAt").ok_or("expiresAt_missing")?;
+  let expires_at = oauth.get(EXPIRES_AT_KEY).ok_or("expiresAt_missing")?;
   let expires_at_ms = expires_at.as_i64().ok_or("expiresAt_not_numeric")?;
   let expiry = OffsetDateTime::from_unix_timestamp(expires_at_ms / 1000)
     .map_err(|_| "expiresAt_out_of_range")?;
@@ -86,7 +90,7 @@ fn self_renewable(oauth: &Value, now: OffsetDateTime) -> bool {
 }
 
 fn has_refresh_token(oauth: &Value) -> bool {
-  oauth.get("refreshToken").is_some_and(is_truthy)
+  oauth.get(REFRESH_TOKEN_KEY).is_some_and(is_truthy)
 }
 
 /// The refresh token's expiry in a login's `claudeAiOauth`, in the same milliseconds form as the access token's.

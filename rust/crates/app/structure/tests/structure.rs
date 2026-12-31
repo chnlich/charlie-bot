@@ -1427,6 +1427,16 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::claude_credentials::OAUTH_KEY`.",
   },
   OwnerRow {
+    name: "refreshToken",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::claude_credentials::REFRESH_TOKEN_KEY`.",
+  },
+  OwnerRow {
+    name: "expiresAt",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::claude_credentials::EXPIRES_AT_KEY`.",
+  },
+  OwnerRow {
     name: "credentials.yaml",
     owner: "infra/core",
     hint: "Use `charliebot_core::config::CREDENTIALS_FILENAME`.",

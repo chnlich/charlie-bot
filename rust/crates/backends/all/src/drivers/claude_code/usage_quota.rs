@@ -18,7 +18,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, bail};
 use backon::{BackoffBuilder, ExponentialBuilder};
 use charliebot_compat::http_client::{self, Settings};
-use charliebot_core::claude_credentials::OAUTH_KEY;
+use charliebot_core::claude_credentials::{ACCESS_TOKEN_KEY, OAUTH_KEY};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::headers::bearer_value;
 use charliebot_core::slot::QuotaBucketKey;
@@ -652,7 +652,7 @@ fn read_credentials(quota: &QuotaState, path: &Path) -> anyhow::Result<Option<Cr
       .as_object()
       .with_context(|| format!("{}: {OAUTH_KEY} is not an object", path.display()))?,
   };
-  let access_token = match oauth.get("accessToken") {
+  let access_token = match oauth.get(ACCESS_TOKEN_KEY) {
     Some(value) if is_truthy(value) => value
       .as_str()
       .with_context(|| format!("{}: accessToken is not a string", path.display()))?

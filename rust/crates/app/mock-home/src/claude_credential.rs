@@ -9,7 +9,9 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use charliebot_core::claude_credentials::OAUTH_KEY;
+use charliebot_core::claude_credentials::{
+  ACCESS_TOKEN_KEY, EXPIRES_AT_KEY, OAUTH_KEY, REFRESH_TOKEN_KEY,
+};
 use charliebot_core::home::{CLAUDE_CONFIG_DIR_NAME, CREDENTIALS_FILE};
 use serde_json::json;
 
@@ -23,9 +25,9 @@ pub(crate) fn credential_path() -> String {
 pub(crate) fn credential_text() -> String {
   let credential = json!({
     (OAUTH_KEY): {
-      "accessToken": "synthetic-access-token-v19",
-      "refreshToken": "synthetic-refresh-token-v19",
-      "expiresAt": 4_102_444_800_000_i64
+      (ACCESS_TOKEN_KEY): "synthetic-access-token-v19",
+      (REFRESH_TOKEN_KEY): "synthetic-refresh-token-v19",
+      (EXPIRES_AT_KEY): 4_102_444_800_000_i64
     }
   });
   format!("{credential}\n")

@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::anyhow;
+use charliebot_core::claude_credentials::ACCESS_TOKEN_KEY;
 pub use charliebot_core::config::{BrowserLoginConfig, HostAuthConfig};
 use charliebot_core::config::{
   CharlieBotConfig, ConfigSection, HOST_AUTH_BROWSER_LOGINS_PATH, HOST_AUTH_SECTION_KEY,
@@ -24,9 +25,8 @@ const NAME_PATTERN: &str = r"^[a-z0-9-]+$";
 const CLAUDE_APPROVAL_URL_PATTERN: &str = r"https://claude\.ai/\S+";
 /// `claude auth login` asks for the code that its approval page shows.
 const CLAUDE_INPUT_PROMPT: &str = "Code from the approval page";
-/// The check that follows an approval: the credentials file holds an access token. `claude auth status` is not that
-/// check, because it can rewrite the file.
-const CLAUDE_TOKEN_PATTERN: &str = r#""accessToken"[[:space:]]*:[[:space:]]*"[^"]"#;
+/// The text of the access token pattern that follows the quoted key.
+const CLAUDE_TOKEN_VALUE_PATTERN: &str = r#"[[:space:]]*:[[:space:]]*"[^"]"#;
 
 /// The configured browser logins followed by each Claude account, in config order.
 pub fn browser_logins(cfg: &CharlieBotConfig) -> anyhow::Result<Vec<BrowserLoginConfig>> {
@@ -53,10 +53,12 @@ pub fn browser_logins(cfg: &CharlieBotConfig) -> anyhow::Result<Vec<BrowserLogin
         "login".to_string(),
       ],
       approval_url_pattern: CLAUDE_APPROVAL_URL_PATTERN.to_string(),
+      // The check that follows an approval: the credentials file holds an access token.
+      // `claude auth status` is not that check, because it can rewrite the file.
       readback_command: vec![
         "grep".to_string(),
         "-q".to_string(),
-        CLAUDE_TOKEN_PATTERN.to_string(),
+        format!(r#""{ACCESS_TOKEN_KEY}"{CLAUDE_TOKEN_VALUE_PATTERN}"#),
         config_dir.join(CREDENTIALS_FILE).display().to_string(),
       ],
       use_pty: true,

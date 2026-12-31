@@ -4,20 +4,22 @@
 //! A round is the worker that a task's fire or a `--bound-task` delegation started, under the bound session, and the
 //! trigger input that a fire queued there. Both are read from persisted state, so a restart keeps a round in flight.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_core::config::{CallClass, CallTarget, CharlieBotConfig};
 use charliebot_core::event_types;
 use charliebot_services::hooks::{
-  BoundRoundReaders, ScheduledBinding, ScheduledKind, ScheduledRound, ScheduledRoundStart,
-  ScheduledRoundStarter,
+  BoundRoundReaders, ScheduledBinding, ScheduledKind, ScheduledRound, ScheduledRoundLook,
+  ScheduledRoundRecheck, ScheduledRoundStart, ScheduledRoundStarter,
 };
 use charliebot_services::improve_members;
 use charliebot_services::{FeatureContext, Late};
-use charliebot_store::CompactValue;
+use charliebot_store::history_lookup::ChatHistoryVersion;
 use charliebot_store::metadata::{TaskApprover, TaskSpec, UtcDateTime};
 use charliebot_store::run_records::{HostBoot, RunRecord};
+use charliebot_store::{CompactValue, NodeState, Store};
 use charliebot_tasks::dispatch::Dispatcher;
 use charliebot_tasks::task_runtime::TaskRuntime;
 use futures_util::future::BoxFuture;
@@ -37,7 +39,7 @@ pub(crate) fn bound_round_readers(tasks: Late<TaskRuntime>) -> BoundRoundReaders
   BoundRoundReaders {
     binding: binding_reader,
     round: Arc::new(RoundStarter { tasks }),
-    round_in_flight: round_in_flight_reader,
+    round_in_flight: round_in_flight_scan,
   }
 }
 
@@ -185,6 +187,194 @@ pub(crate) fn round_in_flight(
   Ok(None)
 }
 
+/// The bound delegate's look at `task`'s rounds in `session_id`, before the control lock. `InFlight` answers the
+/// worker session directly; `Clear` carries the marks and reads that the under-lock recheck compares, so a child
+/// that did not change costs no run-record or fact read there. The cron task files are read only here, before the
+/// lock; the session's backend and the config are read again under the lock, so a change to them is seen.
+pub(crate) fn round_in_flight_scan(
+  features: &FeatureContext,
+  name: &str,
+  session_id: &str,
+) -> anyhow::Result<ScheduledRoundLook> {
+  let store = &features.store;
+  let cfg = features.config.get()?;
+  let snapshot = loader::read_snapshot(features, &cfg)?;
+  let task = find_task(&snapshot, name)
+    .ok_or_else(|| anyhow::anyhow!("scheduled task '{name}' is not a valid task file"))?
+    .clone();
+  let session = store.get_session_cached_or_read_sync(session_id)?.ok_or_else(|| {
+    anyhow::anyhow!("scheduled task '{}' bound session {session_id} does not exist", task.name)
+  })?;
+  // The store-wide counts are read before any child: while both stand under the lock, no run record and no history
+  // changed anywhere, so every stored look still holds.
+  let records_generation = store.records_generation();
+  let history_changes = store.history_changes();
+  let mut children = HashMap::new();
+  for leaf_id in store.child_ids(session_id)? {
+    let look = child_round_look(store, &leaf_id)?;
+    if child_round_live(
+      store,
+      &leaf_id,
+      &look.runs,
+      look.node.as_ref(),
+      &task,
+      &cfg,
+      &session.backend,
+    )? && round_task_of(features, &leaf_id)?.as_deref() == Some(task.name.as_str())
+    {
+      return Ok(ScheduledRoundLook::InFlight(leaf_id));
+    }
+    children.insert(leaf_id, look);
+  }
+  Ok(ScheduledRoundLook::Clear(Box::new(RoundRecheck {
+    task,
+    session_id: session_id.to_string(),
+    records_generation,
+    history_changes,
+    children,
+  })))
+}
+
+/// The under-lock recheck of a bound delegate's round look: it walks the session's children again and looks at a
+/// child again only when it is new or its run records, facts or finishing state can have changed since the scan.
+struct RoundRecheck {
+  task: ScheduledTaskConfig,
+  session_id: String,
+  records_generation: u64,
+  history_changes: u64,
+  children: HashMap<String, ChildRoundLook>,
+}
+
+impl ScheduledRoundRecheck for RoundRecheck {
+  fn recheck(&self, features: &FeatureContext) -> anyhow::Result<Option<String>> {
+    let store = &features.store;
+    let cfg = features.config.get()?;
+    let session = store.get_session_cached_or_read_sync(&self.session_id)?.ok_or_else(|| {
+      anyhow::anyhow!(
+        "scheduled task '{}' bound session {} does not exist",
+        self.task.name,
+        self.session_id
+      )
+    })?;
+    let globals_hold = store.records_generation() == self.records_generation
+      && store.history_changes() == self.history_changes;
+    for leaf_id in store.child_ids(&self.session_id)? {
+      let live = match self.children.get(&leaf_id) {
+        Some(look) if look.still_holds(store, &leaf_id, globals_hold)? => {
+          stored_child_live(store, &leaf_id, look, &self.task, &cfg, &session.backend)?
+        }
+        _ => {
+          let look = child_round_look(store, &leaf_id)?;
+          child_round_live(
+            store,
+            &leaf_id,
+            &look.runs,
+            look.node.as_ref(),
+            &self.task,
+            &cfg,
+            &session.backend,
+          )?
+        }
+      };
+      if live && round_task_of(features, &leaf_id)?.as_deref() == Some(self.task.name.as_str()) {
+        return Ok(Some(leaf_id));
+      }
+    }
+    Ok(None)
+  }
+}
+
+/// What the scan read of one child of the bound session, with the marks that show a later change: the session's
+/// records generation before the run-record listing it covers, the history version before the facts it covers. The
+/// finishing state and `/proc` liveness are no marks: the recheck asks them again on the stored reads.
+struct ChildRoundLook {
+  session_records_generation: u64,
+  history: ChatHistoryVersion,
+  runs: Vec<RunRecord>,
+  node: Arc<NodeState>,
+}
+
+impl ChildRoundLook {
+  /// Whether the child's run records and facts still stand as this look read them. `globals_hold` says no run record
+  /// and no history changed anywhere since the scan, which holds for every stored look; otherwise the child's own
+  /// marks decide.
+  fn still_holds(&self, store: &Store, leaf_id: &str, globals_hold: bool) -> anyhow::Result<bool> {
+    if globals_hold {
+      return Ok(true);
+    }
+    Ok(
+      store.session_records_generation(leaf_id) == self.session_records_generation
+        && store.chat_history_version_sync(leaf_id)? == self.history,
+    )
+  }
+}
+
+/// The run records, node state and change marks of one child of the bound session, each mark read before the reads
+/// it covers.
+fn child_round_look(store: &Store, leaf_id: &str) -> anyhow::Result<ChildRoundLook> {
+  let session_records_generation = store.session_records_generation(leaf_id);
+  let runs = store.list_run_records_sync(leaf_id)?;
+  let history = store.chat_history_version_sync(leaf_id)?;
+  let node = store.node_state(leaf_id)?;
+  Ok(ChildRoundLook { session_records_generation, history, runs, node })
+}
+
+/// Whether an unchanged child's stored reads keep a round in flight under the lock. Its records and facts stand as
+/// the scan read them, and a dead process stays dead, so only its finishing state and the steps chain's fresh
+/// inputs — the config and the session's backend, read again under the lock — can have moved the answer. The
+/// finishing probe is an in-memory lock check, not a file read.
+fn stored_child_live(
+  store: &Store,
+  leaf_id: &str,
+  look: &ChildRoundLook,
+  task: &ScheduledTaskConfig,
+  cfg: &CharlieBotConfig,
+  session_backend: &str,
+) -> anyhow::Result<bool> {
+  for run in &look.runs {
+    if run.ended_at.is_none() && store.run_finishing(leaf_id, &run.id) {
+      return Ok(true);
+    }
+  }
+  Ok(
+    look.node.task_state()? == "open"
+      && steps::steps_chain_awaits_next_step(
+        task,
+        cfg,
+        session_backend,
+        &look.runs,
+        look.node.runs.as_ref(),
+      )?,
+  )
+}
+
+/// Whether the child's runs keep a round in flight, judged on `runs` and `node`: a run is running or queued, or its
+/// steps chain awaits the next step. A withheld run is neither, so a run that never launched does not block the
+/// task.
+fn child_round_live(
+  store: &Store,
+  leaf_id: &str,
+  runs: &[RunRecord],
+  node: &NodeState,
+  task: &ScheduledTaskConfig,
+  cfg: &CharlieBotConfig,
+  session_backend: &str,
+) -> anyhow::Result<bool> {
+  let mut boot = HostBoot::default();
+  for run in runs {
+    // A run whose end is still being recorded keeps the round: the steps chain reads its exit code next.
+    if node.display_state(run, &mut boot)?.is_live()
+      || run.ended_at.is_none() && store.run_finishing(leaf_id, &run.id)
+    {
+      return Ok(true);
+    }
+  }
+  Ok(
+    node.task_state()? == "open"
+      && steps::steps_chain_awaits_next_step(task, cfg, session_backend, runs, node.runs.as_ref())?,
+  )
+}
+
 /// The task spec of a round of a prompt task: its prompt, with the session note (when given) under a `Session note`
 /// heading. The repo and base branch come from the task file; the approver is the user, and no review runs. The
 /// `improve_host` of the task file goes into the spec, so the round's venue is the task's host on every path that
@@ -249,22 +439,9 @@ pub(crate) fn leaf_has_live_run(
   session_backend: &str,
 ) -> anyhow::Result<bool> {
   let store = &features.store;
-  let runs: Vec<RunRecord> = store.list_run_records_sync(leaf_id)?;
+  let runs = store.list_run_records_sync(leaf_id)?;
   let node = store.node_state(leaf_id)?;
-  let mut boot = HostBoot::default();
-  for run in &runs {
-    // A run whose end is still being recorded keeps the round: the steps chain reads its exit code next.
-    if node.display_state(run, &mut boot)?.is_live()
-      || run.ended_at.is_none() && store.run_finishing(leaf_id, &run.id)
-    {
-      return Ok(true);
-    }
-  }
-  let facts = store.run_facts(leaf_id)?;
-  Ok(
-    store.task_state(leaf_id)? == "open"
-      && steps::steps_chain_awaits_next_step(task, cfg, session_backend, &runs, &facts)?,
-  )
+  child_round_live(store, leaf_id, &runs, node.as_ref(), task, cfg, session_backend)
 }
 
 /// The task a worker session was created for, read from its creation fact. `None` for a session no round created.
@@ -359,16 +536,4 @@ fn round_reader<'a>(
       model: steps::option_model(&option),
     })))
   })
-}
-
-fn round_in_flight_reader(
-  features: &FeatureContext,
-  name: &str,
-  session_id: &str,
-) -> anyhow::Result<Option<String>> {
-  let cfg = features.config.get()?;
-  let snapshot = loader::read_snapshot(features, &cfg)?;
-  let task = find_task(&snapshot, name)
-    .ok_or_else(|| anyhow::anyhow!("scheduled task '{name}' is not a valid task file"))?;
-  round_in_flight(features, task, session_id, &cfg)
 }

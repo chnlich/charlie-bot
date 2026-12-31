@@ -479,6 +479,9 @@ pub struct Store {
   #[cfg(test)]
   pub(crate) history_fact_walk_live_bytes: AtomicU64,
   pub(crate) run_record_reads: AtomicU64,
+  /// The sessions whose run-record metadata was read while the control lock was held.
+  #[cfg(any(test, feature = "test-hooks"))]
+  pub(crate) control_lock_run_read_sessions: StdMutex<Vec<String>>,
   pub(crate) held_run_lists: HeldRunLists,
   /// The log bytes [`Store::load_window_facts_sync`] has walked.
   pub(crate) window_read_bytes: AtomicU64,
@@ -661,6 +664,8 @@ impl Store {
       #[cfg(test)]
       history_fact_walk_live_bytes: AtomicU64::new(0),
       run_record_reads: AtomicU64::new(0),
+      #[cfg(any(test, feature = "test-hooks"))]
+      control_lock_run_read_sessions: StdMutex::new(Vec::new()),
       held_run_lists: Default::default(),
       window_read_bytes: AtomicU64::new(0),
       session_slots: Default::default(),

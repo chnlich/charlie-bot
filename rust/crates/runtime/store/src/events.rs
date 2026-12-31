@@ -591,7 +591,7 @@ impl Store {
   }
 
   /// The number of live-history changes this store knows since it opened.
-  pub(crate) fn history_changes(&self) -> u64 {
+  pub fn history_changes(&self) -> u64 {
     self.history_changes.load(Ordering::Relaxed)
   }
 

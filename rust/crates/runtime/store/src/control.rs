@@ -360,6 +360,12 @@ impl ControlLock {
     self.holder.load().map(position)
   }
 
+  /// Whether a guard holds the lock now.
+  #[cfg(any(test, feature = "test-hooks"))]
+  pub(crate) fn holds(&self) -> bool {
+    self.holder.load().is_some()
+  }
+
   pub(crate) fn validate(&self, guard: &ControlGuard) -> Result<(), String> {
     if guard.store_id == self.store_id {
       Ok(())

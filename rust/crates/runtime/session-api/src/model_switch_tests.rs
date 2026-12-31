@@ -1,7 +1,8 @@
 //! The `model_switch` field of the bootstrap and usage answers, over events and run records as the product stores them.
 
-use std::fs;
+use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::{Path as AxumPath, State};
@@ -89,7 +90,7 @@ impl Session {
   }
 
   /// Writes a line into a run's own event log, where a worker's detector writes its notice.
-  fn run_log(&self, run_minute: u32, minute: u32, mut event: Value) -> std::path::PathBuf {
+  fn run_log(&self, run_minute: u32, minute: u32, mut event: Value) -> PathBuf {
     event["timestamp"] = json!(at(minute));
     let store = &self.handles.features.store;
     let path = store.run_dir(&self.id, &format!("run-{run_minute}")).join(RUN_EVENTS_NAME);
@@ -212,11 +213,11 @@ async fn a_switch_older_than_the_first_page_is_in_both_answers_and_a_repeat_read
 
   let store = &handles.features.store;
   let log = store.chat_events_path(&session.id);
-  fs::set_permissions(&log, fs::Permissions::from_mode(0o000)).unwrap();
+  fs::set_permissions(&log, Permissions::from_mode(0o000)).unwrap();
   let walks = store.history_fact_walk_count();
   assert!(!session.usage().await.is_null());
   assert_eq!(store.history_fact_walk_count(), walks);
-  fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).unwrap();
+  fs::set_permissions(&log, Permissions::from_mode(0o600)).unwrap();
 }
 
 #[tokio::test]
@@ -237,9 +238,9 @@ async fn a_worker_s_switches_come_from_its_session_log_and_its_runs_logs() {
   let log = refused.run_log(1, 3, refusal(false));
   assert_eq!(refused.switch().await, pair("claude-opus-5-6", "claude-opus-4-8"));
   // A repeat answer does not open the run's log again.
-  fs::set_permissions(&log, fs::Permissions::from_mode(0o000)).unwrap();
+  fs::set_permissions(&log, Permissions::from_mode(0o000)).unwrap();
   assert!(!refused.usage().await.is_null());
-  fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).unwrap();
+  fs::set_permissions(&log, Permissions::from_mode(0o600)).unwrap();
   refused.run(4, "opus").await;
   assert_eq!(refused.switch().await, None);
 }

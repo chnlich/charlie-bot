@@ -7,6 +7,8 @@
 //! Lock order: the flight's mutex is held only for the in-flight flag and the condition variable's wait. It is never held
 //! across disk IO, and never nested with the index cache's mutex in either order.
 
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -47,7 +49,7 @@ pub(crate) struct TreeIndexFlight {
   /// walk.
   waited: AtomicU64,
   #[cfg(test)]
-  waiters: std::sync::atomic::AtomicUsize,
+  waiters: AtomicUsize,
   /// Runs in the leader's build before it walks the home, so a test can hold the build open or make it fail.
   #[cfg(test)]
   leader_hook: Mutex<Option<LeaderHook>>,
@@ -96,7 +98,7 @@ impl TreeIndexFlight {
       shared_foreground,
       waited: AtomicU64::new(0),
       #[cfg(test)]
-      waiters: std::sync::atomic::AtomicUsize::new(0),
+      waiters: AtomicUsize::new(0),
       #[cfg(test)]
       leader_hook: Mutex::new(None),
       #[cfg(test)]
@@ -128,7 +130,7 @@ impl TreeIndexFlight {
     let _lap = Lap::start(|probe| &mut probe.tree_flight_wait);
     self.waited.fetch_add(1, Ordering::Relaxed);
     #[cfg(test)]
-    self.waiters.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    self.waiters.fetch_add(1, Ordering::AcqRel);
     let idle = loop {
       if should_stop() {
         break false;
@@ -140,7 +142,7 @@ impl TreeIndexFlight {
       let _ = self.done.wait_timeout(state, WAIT_SLICE).unwrap_or_else(PoisonError::into_inner);
     };
     #[cfg(test)]
-    self.waiters.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    self.waiters.fetch_sub(1, Ordering::AcqRel);
     idle
   }
 
@@ -187,6 +189,6 @@ impl TreeIndexFlight {
 
   #[cfg(test)]
   pub(crate) fn waiters(&self) -> usize {
-    self.waiters.load(std::sync::atomic::Ordering::Acquire)
+    self.waiters.load(Ordering::Acquire)
   }
 }

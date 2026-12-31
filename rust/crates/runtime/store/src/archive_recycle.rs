@@ -9,6 +9,8 @@
 //! goes only when the new live log and `archive_offset` are on disk. [`crate::recycle_repair`] repairs a session that
 //! still has one.
 
+#[cfg(test)]
+use std::cell::RefCell;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -56,7 +58,7 @@ type RecyclePause = Box<dyn FnMut(RecycleStep)>;
 
 #[cfg(test)]
 thread_local! {
-  static RECYCLE_PAUSE: std::cell::RefCell<Option<RecyclePause>> = const { std::cell::RefCell::new(None) };
+  static RECYCLE_PAUSE: RefCell<Option<RecyclePause>> = const { RefCell::new(None) };
 }
 
 /// Installs `pause` to run at each recycle step on this thread.
@@ -362,6 +364,7 @@ mod tests {
   use std::time::Duration;
 
   use serde_json::json;
+  use tokio::runtime::Builder;
 
   use super::*;
   use crate::event_types::ChatEvent;
@@ -453,7 +456,7 @@ mod tests {
   /// A send under the control lock, on its own thread and runtime, as a request races a recycle.
   fn send_under_control(store: &Arc<Store>, session_id: &'static str, id: &str) {
     let (store, id) = (Arc::clone(store), id.to_string());
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
     runtime.block_on(async {
       let guard = store.control_lock().await;
       let event =
@@ -530,7 +533,7 @@ mod tests {
         before(at);
         assert_ne!(at, step, "the server dies here");
       });
-      let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+      let runtime = Builder::new_current_thread().enable_all().build().unwrap();
       runtime.block_on(async {
         if repairing {
           store.repair_cut_recycles().await;
@@ -544,7 +547,7 @@ mod tests {
   }
 
   /// The fixture, which no cron task binds.
-  fn seed_died(home: &std::path::Path) -> Arc<Store> {
+  fn seed_died(home: &Path) -> Arc<Store> {
     let store = make_store(home);
     seed_recycle_fixture(&store, "died");
     Arc::new(store)

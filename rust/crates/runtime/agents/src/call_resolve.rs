@@ -153,10 +153,13 @@ mod tests {
     ResumeStyle, ReviewImageReads,
   };
   use charliebot_store::metadata::SessionMetadata;
+  use tempfile::TempDir;
+  use time::{Duration, OffsetDateTime};
 
   use super::*;
   use charliebot_core::slot::QuotaBucketKey;
 
+  use crate::backend_pool::BackendPool;
   use crate::quota_ledger::{CooldownReason, QuotaLedger};
   use crate::slot_reservation::ReservationTable;
   use crate::slot_selector::KEYED_MIN_TOKEN_TTL_SECONDS;
@@ -275,7 +278,7 @@ mod tests {
 
   /// A pool `rev` of `members` that both review classes name. An id that starts with `gateway` draws on no login; every
   /// other id draws on its [`OneLogin`].
-  fn review_pool(members: &[&str]) -> (tempfile::TempDir, CharlieBotConfig) {
+  fn review_pool(members: &[&str]) -> (TempDir, CharlieBotConfig) {
     let options = members
       .iter()
       .map(|id| {
@@ -356,12 +359,8 @@ mod tests {
   }
 
   /// Hold the option `id` out until `until`, as a quota error.
-  fn hold_out(
-    ledger: &QuotaLedger,
-    id: &str,
-    until: Option<charliebot_store::metadata::UtcDateTime>,
-  ) {
-    let now = charliebot_store::metadata::UtcDateTime::now();
+  fn hold_out(ledger: &QuotaLedger, id: &str, until: Option<UtcDateTime>) {
+    let now = UtcDateTime::now();
     ledger
       .record(
         QuotaBucketKey::Option { option_id: id.to_string() },
@@ -373,7 +372,7 @@ mod tests {
       .unwrap();
   }
 
-  fn load(yaml: &str) -> (tempfile::TempDir, CharlieBotConfig) {
+  fn load(yaml: &str) -> (TempDir, CharlieBotConfig) {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join("config.yaml"), yaml).unwrap();
     let schema = ConfigSchema {
@@ -404,9 +403,7 @@ mod tests {
     assert_eq!(picked.option.id, "b");
 
     // When `b` is unavailable, fall back to `a` instead of failing on a single selectable member.
-    let future = charliebot_store::metadata::UtcDateTime::from(
-      time::OffsetDateTime::now_utc() + time::Duration::hours(1),
-    );
+    let future = UtcDateTime::from(OffsetDateTime::now_utc() + Duration::hours(1));
     hold_out(&ledger, "b", Some(future));
     let fallback = resolve_call(&cfg, &selector, CallClass::ImproveReview, Some("a")).unwrap();
     assert_eq!(fallback.option.id, "a");
@@ -460,7 +457,7 @@ mod tests {
 ",
     );
     let ledger = Arc::new(QuotaLedger::open(home.path()));
-    let pool = crate::backend_pool::BackendPool::new(
+    let pool = BackendPool::new(
       Arc::new(synthetic_registry()),
       Arc::clone(&ledger),
       Arc::new(ReservationTable::new(true)),

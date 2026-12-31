@@ -62,8 +62,8 @@ const afterHeaderPaint = (html) => {
 
 // The session page with the talk parts, held open right after the header's paint, so the
 // Talk button is on screen while document.readyState stays 'loading', until releaseDocument ends the response. A
-// module named in `holdModule` has its fetches and script tag held the same way, so a test can act while the
-// entry's scripts load; moduleArrived resolves on its first held request and releaseModule frees them all.
+// file named in `holdModule` (a module or a stylesheet) has its requests held the same way, so a test can act while
+// the entry's files load; moduleArrived resolves on its first held request and releaseModule frees them all.
 async function startServer(
   {parts, sessionId = SESSION_ID, holdDocument = false, holdModule = null, holdBootstrap = false} = {}) {
   const store = createChatStore(sessionId);
@@ -358,20 +358,25 @@ test('a ?talk=1 address on another session opens the screen with the microphone 
   });
 });
 
-test('a tap on Chat while the trial talk loads leaves the microphone off', async () => {
-  const holdModule = '/static/features/talk/talk-trial-client.js';
-  await withTrialPage(SIZES[0], {holdModule}, async (page, server) => {
-    await tapSelector(page, '#btn-talk', false);
-    await server.moduleArrived();
-    await tapSelector(page, '#btn-chat', false);
-    server.releaseModule();
-    await until(() => page.evaluate(`typeof createTalkTrialClient === 'function'
-      && typeof talkEnter === 'function'`), 'the modules to load');
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    assert.equal(await page.evaluate(`window.__fake.micStreams.length`), 0, 'the microphone never opened');
-    assert.equal(await page.evaluate(TAB_TALK_HIDDEN), true);
+const TRIAL_STYLES = '/static/features/talk/talk-trial.css';
+const SCRIPTS_LOADED = `typeof createTalkTrialClient === 'function' && typeof talkEnter === 'function'`;
+
+for (const holdModule of ['/static/features/talk/talk-trial-client.js', TRIAL_STYLES]) {
+  test(`a tap on Chat while ${path.basename(holdModule)} loads leaves the microphone off`, async () => {
+    await withTrialPage(SIZES[0], {holdModule}, async (page, server) => {
+      await tapSelector(page, '#btn-talk', false);
+      await server.moduleArrived();
+      // With the stylesheet held, it alone is outstanding.
+      if (holdModule === TRIAL_STYLES) await until(() => page.evaluate(SCRIPTS_LOADED), 'the modules to load');
+      await tapSelector(page, '#btn-chat', false);
+      server.releaseModule();
+      await until(() => page.evaluate(SCRIPTS_LOADED), 'the modules to load');
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      assert.equal(await page.evaluate(`window.__fake.micStreams.length`), 0, 'the microphone never opened');
+      assert.equal(await page.evaluate(TAB_TALK_HIDDEN), true);
+    });
   });
-});
+}
 
 test('a blocked microphone shows the notice and the button', async () => {
   await withTrialPage(SIZES[0], {}, async (page) => {
@@ -436,6 +441,24 @@ test('on Android a refused microphone shows the notice and the button, and a sec
     await tapSelector(page, '#talk-trial-toggle', true);
     await until(() => page.evaluate(`${TRIAL_STATE} === 'listening'`), 'the trial to listen', 60000);
     await until(() => page.evaluate(`${LIVE_STREAMS} === 1`), 'one live microphone stream');
+  });
+});
+
+test('on Android the Talk tab stays unshown until its stylesheet applies, and one tap then starts the talk', async () => {
+  await withTrialPage(PHONE, {userAgent: ANDROID, holdModule: TRIAL_STYLES}, async (page, server) => {
+    await page.evaluate(`window.__fake.micBlocked = true`);
+    await tapSelector(page, '#btn-talk', true);
+    await server.moduleArrived();
+    await until(() => page.evaluate(SCRIPTS_LOADED), 'the modules to load');
+    // Time for a tab that does not wait for the stylesheet to show.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await saveProofScreenshot(page);
+    assert.equal(await page.evaluate(TAB_TALK_HIDDEN), true, 'the Talk panel stays hidden without its stylesheet');
+    server.releaseModule();
+    await until(() => page.evaluate(`document.getElementById('talk-trial-notice')?.hidden === false`), 'the notice');
+    await page.evaluate(`window.__fake.micBlocked = false`);
+    await tapSelector(page, '#talk-trial-toggle', true);
+    await until(() => page.evaluate(`${TRIAL_STATE} === 'listening'`), 'the trial to listen', 60000);
   });
 });
 

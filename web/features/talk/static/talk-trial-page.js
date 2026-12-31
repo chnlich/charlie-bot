@@ -216,7 +216,6 @@
   });
   setRunning(false);
   showState('idle', 'Not listening');
-  loadPageStyles('talk-trial', ['/static/features/talk/talk-trial.css']).catch(report);
 
   registerTab({
     id: 'talk',

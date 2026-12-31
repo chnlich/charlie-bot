@@ -341,7 +341,10 @@ test('talk=1 opens the tab at boot with its from source and loads the modules on
   assert.equal(page.scriptLoads[0][0], 'talk');
   // The script list is a vm-realm array, so compare it through JSON.
   assert.deepEqual(JSON.parse(JSON.stringify(page.scriptLoads[0][1].map((p) => p.split('/').pop()))), TALK_SCRIPTS);
-  assert.deepEqual(JSON.parse(JSON.stringify(page.styleLoads)), [['talk', ['/static/features/talk/talk.css']]]);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.styleLoads)), [
+    ['talk', ['/static/features/talk/talk.css']],
+    ['talk-trial', ['/static/features/talk/talk-trial.css']],
+  ]);
   assert.deepEqual(page.tabSwitches, ['talk']);
   assert.deepEqual(page.entries, ['tab']);
 });

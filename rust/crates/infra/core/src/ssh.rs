@@ -17,6 +17,15 @@ pub const SSH_SCHEME: &str = "ssh";
 /// The ssh `ConnectTimeout`, in seconds.
 pub const CONNECT_TIMEOUT_SECONDS: u32 = 10;
 
+/// The ssh option that turns off ssh's own prompts (password, passphrase, host key). A login that
+/// the server holds for an approval still waits, so the caller bounds the run.
+pub const BATCH_MODE_OPTION: &str = "BatchMode=yes";
+
+/// The ssh option that bounds the connection attempt at `CONNECT_TIMEOUT_SECONDS`.
+pub fn connect_timeout_option() -> String {
+  format!("ConnectTimeout={CONNECT_TIMEOUT_SECONDS}")
+}
+
 /// How long a ControlMaster stays up after its last use, in seconds.
 pub const CONTROL_PERSIST_SECONDS: u32 = 1200;
 
@@ -61,8 +70,8 @@ pub fn control_path_option(control_dir: &Path) -> String {
 /// The argv that runs `remote_argv` on `host`, reusing the ControlMaster sockets under `control_dir`.
 pub fn argv(host: &str, remote_argv: &[&str], control_dir: &Path) -> Vec<String> {
   let options = [
-    "BatchMode=yes".to_string(),
-    format!("ConnectTimeout={CONNECT_TIMEOUT_SECONDS}"),
+    BATCH_MODE_OPTION.to_string(),
+    connect_timeout_option(),
     "ControlMaster=auto".to_string(),
     control_path_option(control_dir),
     format!("ControlPersist={CONTROL_PERSIST_SECONDS}"),
@@ -100,9 +109,9 @@ pub fn fresh_argv(host: &str, remote_argv: &[&str]) -> Vec<String> {
     SSH_PROGRAM.to_string(),
     "-T".to_string(),
     "-o".to_string(),
-    "BatchMode=yes".to_string(),
+    BATCH_MODE_OPTION.to_string(),
     "-o".to_string(),
-    format!("ConnectTimeout={CONNECT_TIMEOUT_SECONDS}"),
+    connect_timeout_option(),
     "-o".to_string(),
     "UpdateHostKeys=no".to_string(),
     "-n".to_string(),

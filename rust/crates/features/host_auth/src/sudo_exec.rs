@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Context;
-use charliebot_core::shell_word;
+use charliebot_core::{shell_word, ssh};
 use serde::{Deserialize, Deserializer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout, Command};
@@ -146,7 +146,8 @@ pub fn invocation(
     "sudo -k -S -p '{PROMPT_SENTINEL}' -- {TIMEOUT_BIN} --kill-after=5s {timed} {SHELL} -c {}",
     shell_word::quoted(command)
   );
-  let args = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", host, &remote];
+  let connect_timeout = ssh::connect_timeout_option();
+  let args = ["-T", "-o", ssh::BATCH_MODE_OPTION, "-o", &connect_timeout, "--", host, &remote];
   (SSH.to_string(), args.iter().map(|arg| arg.to_string()).collect())
 }
 

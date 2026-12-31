@@ -207,12 +207,15 @@ finds the evidence itself: its task spec holds only the page, the hand-over mess
 each source file that another rule requires (such as the form of a signed text), and its other sections point to that
 file.
 
+- On a sitrep, debug or explain page, the check is two runs of one task spec at the same time, each with its own
+  `--request-id`: one run alone misses about half of the errors in what the user acts on. The author folds the findings
+  of both, with those of the cold read, into one revision.
 - An understanding page, or a page with an open fork or a proposed option or acceptance criterion, is shared only after a
   separate read-only fact-check worker checks it and the author folds the findings in. Correct each claim, or give its
   sentence the `没有核对` (`Not checked`) label. When a premise fails, drop or rewrite the option or criterion, and
   check the rewritten premises before sharing.
 - Any other page starts its check in the same turn as its cold read, before sharing. The author corrects the page in
-  place with the findings of both.
+  place with the findings of the check and the cold read.
 - A later change to the conclusion, a headline number or a decision that does not come from these findings starts the
   check again.
 - One header meta chip of the checked page names the model that checked it and the number of claims corrected.

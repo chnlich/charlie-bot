@@ -221,7 +221,8 @@
 #model-switch-new { flex: 0 1 auto; }
 #model-switch-line.no-time #model-switch-time,
 #model-switch-line.no-lead #model-switch-lead,
-#model-switch-line.no-old #model-switch-old { display: none; }
+#model-switch-line.no-old #model-switch-old,
+#model-switch-line.no-new :is(#model-switch-arrow, #model-switch-new) { display: none; }
 #model-switch-line.no-old { padding: 0 7px; gap: 4px; }
 #model-switch-panel {
   position: absolute; z-index: 30; top: calc(100% - 0.5rem); left: 1rem; right: 1rem; max-width: 37rem;

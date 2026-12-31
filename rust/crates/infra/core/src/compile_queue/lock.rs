@@ -2,6 +2,7 @@
 //! names itself into the lock file, and a waiter reports that line at once, about once a minute, and in its final
 //! busy answer. The state machine performs no sleep itself, so a synchronous command and an async runtime share it.
 
+use std::fmt::{self, Display, Formatter};
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -137,8 +138,8 @@ pub enum LockFailure {
   Busy { holder: String, bound: Duration },
 }
 
-impl std::fmt::Display for LockFailure {
-  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for LockFailure {
+  fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
     match self {
       LockFailure::Io(error) => write!(formatter, "{error}"),
       LockFailure::Busy { holder, bound } => {

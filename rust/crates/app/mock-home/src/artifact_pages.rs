@@ -109,7 +109,7 @@ pub(crate) mod tests {
 
   use charliebot_artifacts::artifact_check::{genre_from_file_name, run_assertions_with_chrome};
   use charliebot_artifacts::plans::{self, PLANS_FILE};
-  use charliebot_core::claude_credentials::OAUTH_KEY;
+  use charliebot_core::claude_credentials::{ACCESS_TOKEN_KEY, OAUTH_KEY, REFRESH_TOKEN_KEY};
   use charliebot_core::config;
   use charliebot_core::repo_root::RepoRoot;
   use charliebot_services::RuntimeHooks;
@@ -312,7 +312,7 @@ pub(crate) mod tests {
       panic!("the Claude credential carries this host's {kind}");
     }
     let parsed: Value = serde_json::from_str(&credential).expect("the credential is JSON");
-    for token in ["accessToken", "refreshToken"] {
+    for token in [ACCESS_TOKEN_KEY, REFRESH_TOKEN_KEY] {
       let value =
         parsed[OAUTH_KEY][token].as_str().unwrap_or_else(|| panic!("the credential holds {token}"));
       assert!(value.starts_with("synthetic-"), "the credential's {token} is synthetic: {value}");

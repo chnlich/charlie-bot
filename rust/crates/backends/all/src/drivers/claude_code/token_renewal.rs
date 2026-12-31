@@ -32,7 +32,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use charliebot_core::claude_credentials::{OAUTH_KEY, refresh_expiry};
+use charliebot_core::claude_credentials::{
+  ACCESS_TOKEN_KEY, EXPIRES_AT_KEY, OAUTH_KEY, REFRESH_TOKEN_KEY, refresh_expiry,
+};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::fsutil;
 use charliebot_core::logging::AGENTS_LOG_TARGET;
@@ -193,14 +195,14 @@ fn read_output(output: &mut File) -> anyhow::Result<String> {
 }
 
 fn refresh_token_of(data: &Value) -> Option<&str> {
-  data.get(OAUTH_KEY)?.get("refreshToken")?.as_str().filter(|token| !token.is_empty())
+  data.get(OAUTH_KEY)?.get(REFRESH_TOKEN_KEY)?.as_str().filter(|token| !token.is_empty())
 }
 
 /// The access token of `data`, when the file holds one that outlives `now`.
 fn published_access_token(data: &Value, now: UtcDateTime) -> Option<String> {
   let oauth = data.get(OAUTH_KEY)?;
   let access =
-    oauth.get("accessToken").and_then(Value::as_str).filter(|token| !token.is_empty())?;
+    oauth.get(ACCESS_TOKEN_KEY).and_then(Value::as_str).filter(|token| !token.is_empty())?;
   let expires_at = token_expiry(oauth).ok()?;
   (expires_at.into_inner() > now.into_inner()).then(|| access.to_string())
 }
@@ -213,7 +215,7 @@ fn mark_expired(credentials: &Path, data: &Value, now: UtcDateTime) -> anyhow::R
     .and_then(Value::as_object_mut)
     .with_context(|| format!("{} holds no {OAUTH_KEY} object", credentials.display()))?;
   let expired_ms = (now.into_inner().unix_timestamp() - MARKED_EXPIRED_SECS) * 1000;
-  oauth.insert("expiresAt".to_string(), json!(expired_ms));
+  oauth.insert(EXPIRES_AT_KEY.to_string(), json!(expired_ms));
   write_json(credentials, &marked)
 }
 

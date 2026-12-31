@@ -8,7 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, anyhow};
-use charliebot_core::claude_credentials::OAUTH_KEY;
+use charliebot_core::claude_credentials::{ACCESS_TOKEN_KEY, OAUTH_KEY, REFRESH_TOKEN_KEY};
 use charliebot_core::home::{CLAUDE_CONFIG_DIR_NAME, CREDENTIALS_FILE};
 use nix::unistd::User;
 use serde_json::Value;
@@ -64,7 +64,7 @@ pub(crate) fn real_credential_tokens() -> Result<Vec<(&'static str, String)>> {
       continue;
     }
     let data: Value = serde_json::from_str(&fs::read_to_string(&path)?)?;
-    for key in ["accessToken", "refreshToken"] {
+    for key in [ACCESS_TOKEN_KEY, REFRESH_TOKEN_KEY] {
       if let Some(token) = data[OAUTH_KEY][key].as_str().filter(|token| !token.is_empty()) {
         tokens.push(("real credential token", token.to_string()));
       }
@@ -132,7 +132,7 @@ mod tests {
     let credential = claude_credential::credential_path();
     let text = fs::read_to_string(home.join(credential)).unwrap();
     let data: Value = serde_json::from_str(&text).unwrap();
-    for key in ["accessToken", "refreshToken"] {
+    for key in [ACCESS_TOKEN_KEY, REFRESH_TOKEN_KEY] {
       let token = data[OAUTH_KEY][key].as_str().unwrap();
       assert!(token.starts_with("synthetic-"), "the credential's {key} is not synthetic");
     }

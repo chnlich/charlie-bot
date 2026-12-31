@@ -274,6 +274,7 @@ pub(crate) fn routes() -> Router<SessionRouteState> {
 mod tests {
   use std::fs;
   use std::sync::Mutex;
+  use std::time::{Duration, Instant};
 
   use axum::http::StatusCode;
   use charliebot_store::metadata::{TaskProfile, UtcDateTime};
@@ -287,7 +288,7 @@ mod tests {
 
   use super::*;
   use crate::Handles;
-  use crate::test_support::{answer, feature_context, json_request};
+  use crate::test_support::{GatedHome, answer, feature_context, json_request};
 
   /// Records the session and input contents of every launched run. Each run is reported as `run-1`.
   #[derive(Default)]
@@ -314,8 +315,7 @@ mod tests {
   }
 
   /// A feature context whose dispatcher launches through a recording executor.
-  fn recording_features() -> (crate::test_support::GatedHome, Arc<Handles>, Arc<RecordingExecutor>)
-  {
+  fn recording_features() -> (GatedHome, Arc<Handles>, Arc<RecordingExecutor>) {
     let (home, handles) = feature_context();
     let executor = Arc::new(RecordingExecutor::default());
     handles.tasks.dispatch.set_executor(Some(executor.clone()));
@@ -553,7 +553,7 @@ mod tests {
     let child_id = meta["id"].as_str().expect("the successor has an id").to_string();
     assert_eq!(meta["backend"], "pool", "the successor keeps the pool id the request named");
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(15);
     let run = loop {
       if let Some(run) = stack.run_records(&child_id)?.first() {
         let launch = stack
@@ -564,8 +564,8 @@ mod tests {
           break run.clone();
         }
       }
-      anyhow::ensure!(std::time::Instant::now() < deadline, "the bootstrap run launches");
-      tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+      anyhow::ensure!(Instant::now() < deadline, "the bootstrap run launches");
+      tokio::time::sleep(Duration::from_millis(10)).await;
     };
     assert_eq!(
       run.backend.as_deref(),

@@ -235,14 +235,14 @@ mod tests {
   #[tokio::test(flavor = "multi_thread")]
   async fn a_finish_waiting_for_its_fsync_reads_as_unfinished_and_a_failed_one_leaves_no_end() {
     let (_home, store) = make_test_store();
-    let store = std::sync::Arc::new(store);
+    let store = Arc::new(store);
     let guard = store.control_lock().await;
     let mut record = run_record("worker", "run-a");
     record.pid = Some(1);
     store.register_run_locked(&guard, "worker", record, None).await.unwrap();
     drop(guard);
     let path = store.chat_events_path("worker");
-    let finish = |store: std::sync::Arc<crate::Store>| {
+    let finish = |store: Arc<Store>| {
       tokio::spawn(async move {
         let mut outcome = RunOutcome::new(RunOutcomeKind::Failed);
         outcome.exit_code = Some(143);
@@ -253,12 +253,12 @@ mod tests {
     let finished = || store.run_has_terminal_outcome("worker", "run-a").unwrap();
 
     let fault = inject_append_sync_fault(&store, &path, 1, Errno::EIO as i32);
-    assert!(finish(std::sync::Arc::clone(&store)).await.unwrap().is_err());
+    assert!(finish(Arc::clone(&store)).await.unwrap().is_err());
     assert_eq!((ended(), finished()), (None, false));
     drop(fault);
 
     let hold = hold_append_syncs(&store, &path);
-    let writing = finish(std::sync::Arc::clone(&store));
+    let writing = finish(Arc::clone(&store));
     while !hold.reached() {
       tokio::time::sleep(Duration::from_millis(5)).await;
     }

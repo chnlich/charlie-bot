@@ -64,7 +64,30 @@ async function createSessionNode(taskParentId, group) {
   return res.json();
 }
 
+// The creates whose answer is still pending, one key per parent and group. Each POST carries its own request
+// key, so a second click on the same control before the first answers would create a second session.
+const pendingCreates = new Set();
+
+function paintNewSessionBusy(busy) {
+  const btn = document.getElementById('new-session-btn');
+  if (!btn) return;
+  btn.disabled = busy;
+  btn.style.opacity = busy ? '0.5' : '';
+  btn.style.cursor = busy ? 'wait' : '';
+}
+
+function setCreatePending(key, pending) {
+  if (pending) pendingCreates.add(key);
+  else pendingCreates.delete(key);
+  paintNewSessionBusy(pendingCreates.has(JSON.stringify([null, null])));
+}
+
 async function createTaskNode(taskParentId, group) {
+  const key = JSON.stringify([taskParentId, group ?? null]);
+  if (pendingCreates.has(key)) return;
+  setCreatePending(key, true);
+  // A create from the welcome view leaves the page, so it stays pending until the next page replaces this one.
+  let leaving = false;
   try {
     const data = await createSessionNode(taskParentId, group);
     // The new session must be visible when the list repaints: open its group.
@@ -72,6 +95,7 @@ async function createTaskNode(taskParentId, group) {
     // The new child must be visible when the list repaints: open its parent.
     if (taskParentId && typeof Sidebar.expandTreeNode === 'function') Sidebar.expandTreeNode(taskParentId);
     if (!SESSION_ID) {
+      leaving = true;
       location.href = '/?session=' + data.id;
       return;
     }
@@ -114,8 +138,15 @@ async function createTaskNode(taskParentId, group) {
   } catch (err) {
     console.error('Create session failed:', err);
     showToast(err.message, true, {aboveComposer: true});
+  } finally {
+    if (!leaving) setCreatePending(key, false);
   }
 }
+
+// Back from the session a welcome-view create opened, the browser can restore this page with the create still pending.
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted) setCreatePending(JSON.stringify([null, null]), false);
+});
 
 function renderNoActiveSessionView() {
   switching = true;

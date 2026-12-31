@@ -29,6 +29,7 @@ use charliebot_cli_common::json_out;
 use charliebot_cli_common::resolve;
 use charliebot_core::cgroup::SessionCgroupConfig;
 use charliebot_core::config;
+use charliebot_core::running_release::BINARY_NAME;
 use charliebot_tasks::land::{LandState, QueueEnd};
 use charliebot_tasks::land_queue::merge::{Acquired, GitHubDraftState, MergeGate};
 use charliebot_tasks::land_queue::reexec::ReleaseReplaced;
@@ -103,7 +104,7 @@ fn owner_of(session_id: String, worktree: &Path) -> Result<Owner, CliExit> {
     session_id,
     session_dir,
     worktree: worktree.to_path_buf(),
-    program: PathBuf::from("charliebot"),
+    program: PathBuf::from(BINARY_NAME),
     session_cgroup: SessionCgroupConfig::from_config(&profile),
   })
 }

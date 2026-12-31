@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use charliebot_core::fsutil;
 use charliebot_core::git::{COMMIT_MSG_HOOK, PRE_COMMIT_HOOK, PRE_PUSH_HOOK};
 use charliebot_core::paths;
+use charliebot_core::running_release::BINARY_NAME;
 use charliebot_core::shell_word;
 use charliebot_services::backend::Env;
 use charliebot_store::run_records::{RunKind, RunRecord};
@@ -82,7 +83,7 @@ fn cli_path() -> anyhow::Result<PathBuf> {
   let directory = executable.parent().ok_or_else(|| {
     anyhow::anyhow!("the process executable {} names no directory", executable.display())
   })?;
-  Ok(directory.join("charliebot"))
+  Ok(directory.join(BINARY_NAME))
 }
 
 /// Write each wrapper as `<hooks_dir>/<hook>`, executable, unless it already holds this text with that mode.

@@ -10,6 +10,7 @@ use super::synthetic_outputs::write_synthetic_conclusion;
 use charliebot_store::test_doubles::{CopySessionAnchor, InertHooks};
 
 use charliebot_core::git::{REMOTE_NAME, remote_ref};
+use charliebot_core::running_release::BINARY_NAME;
 pub use charliebot_core::test_support::LogCapture;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -771,7 +772,7 @@ impl Stack {
   fn agent_base_env(home: &Path, checkout: &Path, path: &str) -> anyhow::Result<Env> {
     let server_bin_dir = home.join("release");
     std::fs::create_dir_all(&server_bin_dir)?;
-    let cli = server_bin_dir.join("charliebot");
+    let cli = server_bin_dir.join(BINARY_NAME);
     charliebot_shell_harness::write_executable(&cli, "#!/bin/sh\n");
     let inherited = Env::from([("PATH".to_string(), path.to_string())]);
     let base = charliebot_agents::agent_environment::agent_environment(

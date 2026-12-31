@@ -11,11 +11,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, bail};
 use charliebot_core::git::GIT_DIR_NAME;
+use charliebot_core::running_release::BINARY_NAME;
 use charliebot_core::shell_word;
 use charliebot_core::{fsutil, git};
-
-/// The binary the hook runs: the one beside the running executable, which the server and the CLI both ship with.
-const CHARLIEBOT_BINARY: &str = "charliebot";
 
 /// Writes the store's pre-commit hook to run the `charliebot` beside the running executable. The hook goes in the
 /// repository's hooks directory (`hooks_dir`), so a worktree of the store installs the same hook. Each call rewrites it
@@ -76,7 +74,7 @@ fn pre_commit_body(charliebot: &Path) -> String {
 fn charliebot_beside_current_exe() -> anyhow::Result<PathBuf> {
   let exe = std::env::current_exe().context("read the path of the running executable")?;
   let dir = exe.parent().context("the running executable has no directory")?;
-  Ok(dir.join(CHARLIEBOT_BINARY))
+  Ok(dir.join(BINARY_NAME))
 }
 
 #[cfg(test)]

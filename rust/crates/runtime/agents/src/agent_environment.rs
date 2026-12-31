@@ -13,6 +13,7 @@ use charliebot_core::git::{GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF};
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_core::paths::VIRTUAL_ENV_ENV;
 use charliebot_core::repo_root::{REPO_ROOT_ENV, RepoRoot};
+use charliebot_core::running_release::BINARY_NAME;
 use charliebot_services::FeatureContext;
 use charliebot_services::StartupStop;
 use charliebot_services::child_env::{AgentBaseEnvironment, Env};
@@ -91,7 +92,7 @@ pub fn agent_environment(
 }
 
 fn require_agent_cli(server_bin_dir: &Path) -> anyhow::Result<()> {
-  let cli_path = server_bin_dir.join("charliebot");
+  let cli_path = server_bin_dir.join(BINARY_NAME);
   let metadata = fs::metadata(&cli_path)
     .with_context(|| format!("agent CLI must exist at {}", cli_path.display()))?;
   if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {

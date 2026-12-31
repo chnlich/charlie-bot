@@ -18,6 +18,7 @@ use std::path::Path;
 
 use charliebot_core::config::SESSIONS_DIR_NAME;
 use charliebot_core::home::{CHARLIEBOT_HOME_ENV, DEFAULT_HOME_DIR_NAME, charliebot_home_dir};
+use charliebot_core::running_release::BINARY_NAME;
 use charliebot_core::{paths, shell_word};
 
 use self::script::Program;
@@ -45,8 +46,6 @@ const DU_ARG_OPTIONS: &[&str] = &[
   "--exclude-from",
   "--time-style",
 ];
-
-const CHARLIEBOT: &str = "charliebot";
 
 /// The refusal for a command that holds a heavy scan outside `scan-run`, or `None`.
 pub(super) fn refusal(command: &str, cwd: &str) -> Option<String> {
@@ -77,9 +76,9 @@ fn allowed_form(command: &str) -> String {
     commands.len() == 1 && shell_lexer::command_start(&commands[0].words) == Some(0)
   }) && !command.starts_with(['(', '{']);
   if simple {
-    format!("{CHARLIEBOT} {SCAN_RUN} -- {command}")
+    format!("{BINARY_NAME} {SCAN_RUN} -- {command}")
   } else {
-    format!("{CHARLIEBOT} {SCAN_RUN} -- bash -c {}", shell_word::quoted(command))
+    format!("{BINARY_NAME} {SCAN_RUN} -- bash -c {}", shell_word::quoted(command))
   }
 }
 
@@ -235,7 +234,7 @@ impl Walk<'_, '_> {
     let invocation = words::unwrap(&command.words).ok()?;
     // Everything that `scan-run` runs takes its turn already.
     if invocation.stages.iter().any(|stage| {
-      base_name(&stage[0]) == CHARLIEBOT && stage.get(1).is_some_and(|word| word == SCAN_RUN)
+      base_name(&stage[0]) == BINARY_NAME && stage.get(1).is_some_and(|word| word == SCAN_RUN)
     }) {
       return None;
     }

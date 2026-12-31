@@ -12,6 +12,7 @@ use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_core::git::{REMOTE_NAME, heads_ref, strip_remote_ref};
 use charliebot_core::github_rest;
 use charliebot_core::repo_root::{REPO_ROOT_ENV, RepoRoot};
+use charliebot_core::running_release::BINARY_NAME;
 use charliebot_store::layout;
 use charliebot_store::metadata::read_session_metadata;
 use charliebot_store::run_records::{self, RunRecord};
@@ -258,7 +259,7 @@ impl TaskLanding {
       base_branch: base_branch.to_string(),
       branch_name: branch_name.to_string(),
       session_dir,
-      queue_program: PathBuf::from("charliebot"),
+      queue_program: PathBuf::from(BINARY_NAME),
       queue_wait: QueueWait::WAKE,
       session_cgroup: session_cgroup.clone(),
     })

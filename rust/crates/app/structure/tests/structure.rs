@@ -2292,6 +2292,11 @@ const OWNER_TABLE: &[OwnerRow] = &[
 /// argument of a path call (`join`, `Path::new`, `PathBuf::from`) names the directory, so only that fails.
 const PATH_ARGUMENT_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "charliebot",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::running_release::BINARY_NAME`, the name of the executable.",
+  },
+  OwnerRow {
     name: "artifacts",
     owner: "runtime/store",
     hint: "Use `charliebot_store::layout::artifacts_dir` or `ARTIFACTS_DIR_NAME`.",

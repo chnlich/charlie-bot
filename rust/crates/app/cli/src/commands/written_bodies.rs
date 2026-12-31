@@ -17,6 +17,7 @@ use std::sync::OnceLock;
 
 use charliebot_core::gh::GH_PROGRAM;
 use charliebot_core::git::GIT_PROGRAM;
+use charliebot_core::running_release::BINARY_NAME;
 use fancy_regex::Regex;
 
 use super::python_text::{Program, text_only_program};
@@ -70,10 +71,10 @@ const GIT_OWN_FILES: &str = r"\.git(?![A-Za-z0-9_-])|gitconfig|\bgit/config\b";
 
 /// The subcommands that take a note file as data.
 const TEXT_TAKERS: &[&[&str]] = &[
-  &["charliebot", "memory", "add"],
-  &["charliebot", "session", "send"],
-  &["charliebot", "session", "tree"],
-  &["charliebot", "web", "status", "set"],
+  &[BINARY_NAME, "memory", "add"],
+  &[BINARY_NAME, "session", "send"],
+  &[BINARY_NAME, "session", "tree"],
+  &[BINARY_NAME, "web", "status", "set"],
   &[GH_PROGRAM, "pr", "checks"],
   &[GH_PROGRAM, "pr", "comment"],
   &[GH_PROGRAM, "pr", "create"],

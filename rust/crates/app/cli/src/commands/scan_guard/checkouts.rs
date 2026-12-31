@@ -10,6 +10,7 @@ use charliebot_core::config::{ConfigSection, PathsConfig};
 use charliebot_core::config_section::load_section;
 use charliebot_core::home::charliebot_home_dir;
 use charliebot_core::paths;
+use charliebot_core::running_release::BINARY_NAME;
 
 use super::command::{self as words, base_name};
 use super::tmp_env;
@@ -166,7 +167,7 @@ fn runs_in(
       chdir.iter().fold(here.clone(), |dir, target| tmp_env::cd_target(Some(target), &dir));
     let compile_run = under_compile_run
       || invocation.stages.iter().any(|stage| {
-        stage.first().is_some_and(|word| base_name(word) == "charliebot")
+        stage.first().is_some_and(|word| base_name(word) == BINARY_NAME)
           && stage.get(1).is_some_and(|word| word == words::COMPILE_RUN)
       });
     let exports = words::export_assignments(&argv);

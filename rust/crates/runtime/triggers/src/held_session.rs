@@ -557,7 +557,9 @@ fn dispatch(shared: &StdMutex<State>, host: &str, end: HeldEnd) {
 
 #[cfg(test)]
 pub(crate) mod tests {
+  use std::process::Child;
   use std::sync::atomic::{AtomicUsize, Ordering};
+  use std::time::Instant;
 
   use super::*;
 
@@ -576,23 +578,23 @@ pub(crate) mod tests {
     })
   }
 
-  fn spawn_sleeper() -> std::process::Child {
+  fn spawn_sleeper() -> Child {
     std::process::Command::new("sleep").arg("600").spawn().expect("spawn a sleeper")
   }
 
-  pub(crate) fn end_sleeper(mut child: std::process::Child) {
+  pub(crate) fn end_sleeper(mut child: Child) {
     child.kill().expect("kill the sleeper");
     child.wait().expect("reap the sleeper");
   }
 
-  fn pid_target(host: &str, child: &std::process::Child) -> HeldTarget {
+  fn pid_target(host: &str, child: &Child) -> HeldTarget {
     HeldTarget::Pid { host: host.to_string(), pid: i64::from(child.id()) }
   }
 
   async fn wait_until(mut condition: impl FnMut() -> bool, what: &str) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while !condition() {
-      assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}");
+      assert!(Instant::now() < deadline, "timed out waiting for {what}");
       sleep(Duration::from_millis(20)).await;
     }
   }

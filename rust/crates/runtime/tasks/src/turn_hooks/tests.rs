@@ -3,7 +3,9 @@ use std::path::Path;
 
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::ChatEvent;
+use charliebot_store::metadata::TaskProfile;
 use futures_util::future::BoxFuture;
+use serde_json::Map;
 
 use super::*;
 use crate::task_runtime::TaskRuntime;
@@ -206,13 +208,13 @@ fn a_block_continues_with_each_blocked_entry_named_in_the_prompt() {
 
 #[test]
 fn failure_and_quota_finish_extras_skip_the_normal_checkpoint() {
-  let mut failure = serde_json::Map::new();
+  let mut failure = Map::new();
   failure.insert(crate::master_run::FINISH_FAILURE_REASON.to_string(), json!("quota"));
-  let mut quota = serde_json::Map::new();
+  let mut quota = Map::new();
   quota.insert(crate::master_run::FINISH_QUOTA_EXHAUSTED.to_string(), json!(true));
   assert!(skips_checkpoint(&failure));
   assert!(skips_checkpoint(&quota));
-  assert!(!skips_checkpoint(&serde_json::Map::new()));
+  assert!(!skips_checkpoint(&Map::new()));
 }
 
 #[tokio::test]
@@ -307,7 +309,7 @@ fn a_received_input_carries_its_receipt_time() {
 
 #[test]
 fn status_checks_read_on_unless_the_session_stores_false() {
-  let mut meta = SessionMetadata::new("s", "S", charliebot_store::metadata::TaskProfile::Manager);
+  let mut meta = SessionMetadata::new("s", "S", TaskProfile::Manager);
   assert!(status_checks_of(&meta).unwrap());
   meta.set_extra(STATUS_CHECKS, json!(false));
   assert!(!status_checks_of(&meta).unwrap());
@@ -764,7 +766,7 @@ impl TurnContribution for ManagerChecks {
     _features: &FeatureContext,
     meta: &SessionMetadata,
   ) -> anyhow::Result<bool> {
-    Ok(meta.profile == charliebot_store::metadata::TaskProfile::Manager)
+    Ok(meta.profile == TaskProfile::Manager)
   }
 
   fn turn_end_check_names(&self) -> &'static [&'static str] {

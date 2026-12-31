@@ -1,7 +1,7 @@
 use crate::hooks::FeatureContext;
 use std::fs;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::http::header;
 use axum::http::header::CONTENT_TYPE;
@@ -10,6 +10,7 @@ use axum::http::{Request, StatusCode};
 use minijinja::Value;
 use serde_json::json;
 use sha1::{Digest, Sha1};
+use tempfile::TempDir;
 
 use charliebot_compat::compression::{CompressedEncoding, coded_body_tag};
 
@@ -22,7 +23,7 @@ use crate::pages::{package_static_directory, package_templates_directory};
 use crate::test_home::features_over;
 
 /// A temporary template root that carries the icon tree every page render loads.
-fn template_root() -> tempfile::TempDir {
+fn template_root() -> TempDir {
   let root = tempfile::tempdir().unwrap();
   write_minimal_icon_tree(root.path());
   root
@@ -36,7 +37,7 @@ fn register_notes(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.template_global("notes_label", notes_label)
 }
 
-static GLOBAL_EVALUATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static GLOBAL_EVALUATIONS: AtomicUsize = AtomicUsize::new(0);
 
 fn counted_label(_features: &FeatureContext) -> Result<Value, String> {
   Ok(Value::from(GLOBAL_EVALUATIONS.fetch_add(1, Ordering::SeqCst)))
@@ -46,7 +47,7 @@ fn register_counted(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.template_global_stable("counted_label", counted_label)
 }
 
-static LIVE_EVALUATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static LIVE_EVALUATIONS: AtomicUsize = AtomicUsize::new(0);
 
 fn live_label(_features: &FeatureContext) -> Result<Value, String> {
   Ok(Value::from(LIVE_EVALUATIONS.fetch_add(1, Ordering::SeqCst)))
@@ -152,7 +153,7 @@ async fn render_page_puts_a_static_tail_where_the_page_names_it() {
   assert_eq!(plain.as_str(), "<p>no tail</p>");
 }
 
-static TAIL_VALUE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static TAIL_VALUE: AtomicUsize = AtomicUsize::new(0);
 
 fn tail_value(_features: &FeatureContext) -> Result<Value, String> {
   Ok(Value::from(TAIL_VALUE.load(Ordering::SeqCst)))

@@ -10,6 +10,7 @@ use charliebot_store::for_you;
 use charliebot_store::metadata::{TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{RunKind, RunOutcomeKind};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::tests::{finish_run, register_run, run_record};
 use super::{TranscriptEntry, load_worker_transcript};
@@ -136,7 +137,7 @@ fn fallback_notices(entry: &TranscriptEntry) -> Vec<Value> {
 #[tokio::test]
 async fn a_user_message_sits_between_the_run_blocks_it_falls_between() {
   let (_home, features, session_id) =
-    worker_context(&format!("user-message-{}", uuid::Uuid::new_v4())).await;
+    worker_context(&format!("user-message-{}", Uuid::new_v4())).await;
   let store = features.store.as_ref();
   two_run_worker(
     store,
@@ -173,7 +174,7 @@ async fn a_user_message_sits_between_the_run_blocks_it_falls_between() {
 #[tokio::test]
 async fn a_model_switch_sits_between_the_run_blocks_it_falls_between() {
   let (_home, features, session_id) =
-    worker_context(&format!("model-switch-{}", uuid::Uuid::new_v4())).await;
+    worker_context(&format!("model-switch-{}", Uuid::new_v4())).await;
   let store = features.store.as_ref();
   two_run_worker(
     store,
@@ -222,7 +223,7 @@ async fn a_model_switch_sits_between_the_run_blocks_it_falls_between() {
 #[tokio::test]
 async fn a_switch_between_logins_of_one_model_adds_nothing() {
   let (_home, features, session_id) =
-    worker_context(&format!("same-model-{}", uuid::Uuid::new_v4())).await;
+    worker_context(&format!("same-model-{}", Uuid::new_v4())).await;
   let store = features.store.as_ref();
   two_run_worker(
     store,
@@ -250,7 +251,7 @@ async fn a_switch_between_logins_of_one_model_adds_nothing() {
 #[tokio::test]
 async fn a_switch_to_an_unconfigured_option_adds_nothing() {
   let (_home, features, session_id) =
-    worker_context(&format!("unconfigured-{}", uuid::Uuid::new_v4())).await;
+    worker_context(&format!("unconfigured-{}", Uuid::new_v4())).await;
   let store = features.store.as_ref();
   two_run_worker(
     store,
@@ -278,7 +279,7 @@ async fn a_switch_to_an_unconfigured_option_adds_nothing() {
 #[tokio::test]
 async fn a_user_message_and_a_switch_in_one_gap_keep_send_order() {
   let (_home, features, session_id) =
-    worker_context(&format!("mixed-gap-{}", uuid::Uuid::new_v4())).await;
+    worker_context(&format!("mixed-gap-{}", Uuid::new_v4())).await;
   let store = features.store.as_ref();
   two_run_worker(
     store,
@@ -331,7 +332,7 @@ async fn a_user_message_and_a_switch_in_one_gap_keep_send_order() {
 #[tokio::test]
 async fn two_switches_each_place_their_notice() {
   let (_home, features, session_id) =
-    worker_context(&format!("two-switches-{}", uuid::Uuid::new_v4())).await;
+    worker_context(&format!("two-switches-{}", Uuid::new_v4())).await;
   let store = features.store.as_ref();
   two_run_worker(
     store,
@@ -368,8 +369,7 @@ async fn two_switches_each_place_their_notice() {
 /// A worker whose second run is still live places the switch before that run's header too.
 #[tokio::test]
 async fn a_switch_before_a_live_run_sits_before_its_header() {
-  let (_home, features, session_id) =
-    worker_context(&format!("live-run-{}", uuid::Uuid::new_v4())).await;
+  let (_home, features, session_id) = worker_context(&format!("live-run-{}", Uuid::new_v4())).await;
   let store = features.store.as_ref();
   two_run_worker(
     store,

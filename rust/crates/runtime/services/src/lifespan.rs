@@ -367,6 +367,7 @@ async fn await_recovery(
 #[cfg(test)]
 mod tests {
   use std::sync::Mutex;
+  use std::sync::atomic::{AtomicBool, Ordering};
   use std::time::Duration;
 
   use super::*;
@@ -382,11 +383,11 @@ mod tests {
   }
 
   /// Set by a pre-recovery step; the ready services fail their start while it is unset.
-  static MARKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+  static MARKED: AtomicBool = AtomicBool::new(false);
 
   fn pre_alpha(_features: Arc<FeatureContext>) -> BoxFuture<'static, anyhow::Result<()>> {
     Box::pin(async move {
-      MARKED.store(true, std::sync::atomic::Ordering::SeqCst);
+      MARKED.store(true, Ordering::SeqCst);
       log("pre_alpha");
       Ok(())
     })
@@ -459,10 +460,7 @@ mod tests {
     fn start<'a>(&'a self, _ctx: ServiceContext) -> BoxFuture<'a, anyhow::Result<()>> {
       Box::pin(async move {
         if self.phase == Phase::Ready {
-          anyhow::ensure!(
-            MARKED.load(std::sync::atomic::Ordering::SeqCst),
-            "the pre-recovery step set no marker"
-          );
+          anyhow::ensure!(MARKED.load(Ordering::SeqCst), "the pre-recovery step set no marker");
         }
         log(&format!("{}:start", self.name));
         Ok(())
@@ -516,7 +514,7 @@ mod tests {
   async fn lifespan_runs_every_registered_recovery_step() {
     let _guard = TEST_LOCK.lock().await;
     TRACE.lock().unwrap().clear();
-    MARKED.store(false, std::sync::atomic::Ordering::SeqCst);
+    MARKED.store(false, Ordering::SeqCst);
     let home = tempfile::tempdir().unwrap();
     let mut registry = RuntimeHooks::new();
     alpha(&mut registry).unwrap();
@@ -560,7 +558,7 @@ mod tests {
   async fn lifespan_runs_its_steps_and_services_in_the_stated_order() {
     let _guard = TEST_LOCK.lock().await;
     TRACE.lock().unwrap().clear();
-    MARKED.store(false, std::sync::atomic::Ordering::SeqCst);
+    MARKED.store(false, Ordering::SeqCst);
     let home = tempfile::tempdir().unwrap();
     let mut registry = RuntimeHooks::new();
     alpha(&mut registry).unwrap();
@@ -622,7 +620,7 @@ mod tests {
   async fn the_port_opens_while_a_post_port_step_is_held() {
     let _guard = TEST_LOCK.lock().await;
     TRACE.lock().unwrap().clear();
-    MARKED.store(false, std::sync::atomic::Ordering::SeqCst);
+    MARKED.store(false, Ordering::SeqCst);
     let home = tempfile::tempdir().unwrap();
     let mut registry = RuntimeHooks::new();
     alpha(&mut registry).unwrap();
@@ -658,7 +656,7 @@ mod tests {
   async fn shutdown_leaves_let_go_steps_for_the_explicit_call() {
     let _guard = TEST_LOCK.lock().await;
     TRACE.lock().unwrap().clear();
-    MARKED.store(false, std::sync::atomic::Ordering::SeqCst);
+    MARKED.store(false, Ordering::SeqCst);
     let home = tempfile::tempdir().unwrap();
     let mut registry = RuntimeHooks::new();
     let_go_only(&mut registry).unwrap();

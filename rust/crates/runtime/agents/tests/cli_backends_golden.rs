@@ -16,13 +16,17 @@ use charliebot_backends::drivers::anthropic_compatible;
 use charliebot_backends::drivers::anthropic_compatible::factory::AnthropicCompatibleFactory;
 use charliebot_backends::drivers::charlie_code::factory::CharlieCodeFactory;
 use charliebot_backends::drivers::gemini::factory::GeminiFactory;
+use charliebot_core::accounts::AccountsConfig;
 use charliebot_core::config::{
-  BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig, UiConfig,
+  BackendOption, BackendsConfig, CallsConfig, CharlieBotConfig, PathsConfig, RemoteRunConfig,
+  Sections, ServerConfig, UiConfig,
 };
-use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{AgentBackend, BackendFactory, Env, LaunchArgs};
-use charliebot_services::usage::{CLAUDE_READING_KIND, NativeCacheRead, UsageSource};
-use serde_json::{Value, json};
+use charliebot_services::usage::{
+  CLAUDE_READING_KIND, NativeCacheRead, NativeInput, NativeScope, UsageSource,
+};
+use charliebot_services::{HookError, RuntimeHooks};
+use serde_json::{Map, Value, json};
 use serde_yaml::Mapping;
 
 const GOLDEN_FIXTURE: &str = include_str!("fixtures/cli_backends_golden.json");
@@ -108,13 +112,13 @@ impl Fixture {
         routing: None,
         options: Vec::new(),
         pools: Vec::new(),
-        calls: charliebot_core::config::CallsConfig::default(),
+        calls: CallsConfig::default(),
       },
       ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
-      remote_run: charliebot_core::config::RemoteRunConfig::default(),
+      remote_run: RemoteRunConfig::default(),
       github: Default::default(),
       linear: Default::default(),
-      accounts: charliebot_core::accounts::AccountsConfig::default(),
+      accounts: AccountsConfig::default(),
       sections: Sections::default(),
     }
   }
@@ -178,22 +182,18 @@ fn request(fx: &Fixture) -> Value {
   })
 }
 
-fn register_anthropic_compatible(
-  registry: &mut RuntimeHooks,
-) -> Result<(), charliebot_services::HookError> {
+fn register_anthropic_compatible(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   anthropic_compatible::register(registry)
 }
 
-fn register_claude_usage_source(
-  registry: &mut RuntimeHooks,
-) -> Result<(), charliebot_services::HookError> {
+fn register_claude_usage_source(registry: &mut RuntimeHooks) -> Result<(), HookError> {
   registry.usage_source(UsageSource {
     name: "Claude Code",
     id_prefixes: &[],
     ids_by_config: false,
     run_logs_only: false,
-    native_input: charliebot_services::usage::NativeInput::Inclusive,
-    native_scope: charliebot_services::usage::NativeScope::PerRun,
+    native_input: NativeInput::Inclusive,
+    native_scope: NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: None,
   })
@@ -669,7 +669,7 @@ fn anthropic_compatible_reports_a_reply_from_another_model_as_a_fallback_notice(
 
 fn launch_of(case: &Value) -> LaunchArgs {
   // The recorded fixture predates this Rust-only operational hook, so compare the shared CLI behavior without it.
-  let mut backend_kwargs = serde_json::Map::new();
+  let mut backend_kwargs = Map::new();
   let claude = case["backend_type"] == "cc-anthropic-compatible";
   if claude {
     backend_kwargs.insert("use_pre_tool_use_guards".to_string(), Value::Bool(false));

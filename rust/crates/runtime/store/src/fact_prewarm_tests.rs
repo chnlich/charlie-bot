@@ -1,46 +1,39 @@
 //! The fact-checkpoint prewarm. A prewarmed checkpoint serves the boot's tail read and folds the facts a full read folds,
 //! and an interrupted prewarm leaves the boot in the state it reaches with no prewarm.
 
+use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
-use crate::Store;
 use crate::fact_fixture_tests::{
   append_first_leg, append_second_leg, event_lines, scanned_value, set_checkpoint_version,
 };
 use crate::fact_prewarm::PrewarmCounts;
 use crate::layout;
 use crate::store::test_support::{make_test_store, open_test_store};
+use crate::{EmptyRuntimeEventHooks, Store};
 
 fn open(home: &Path) -> Store {
-  open_test_store(home, Arc::new(crate::EmptyRuntimeEventHooks)).unwrap()
+  open_test_store(home, Arc::new(EmptyRuntimeEventHooks)).unwrap()
 }
 
-fn write_session(
-  store: &Store,
-  session_id: &str,
-  events: impl IntoIterator<Item = serde_json::Value>,
-) {
+fn write_session(store: &Store, session_id: &str, events: impl IntoIterator<Item = Value>) {
   let path = store.chat_events_path(session_id);
   std::fs::create_dir_all(path.parent().unwrap()).unwrap();
   std::fs::write(path, event_lines(events)).unwrap();
 }
 
-fn append_session(
-  store: &Store,
-  session_id: &str,
-  events: impl IntoIterator<Item = serde_json::Value>,
-) {
+fn append_session(store: &Store, session_id: &str, events: impl IntoIterator<Item = Value>) {
   let path = store.chat_events_path(session_id);
-  let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+  let mut file = OpenOptions::new().append(true).open(path).unwrap();
   file.write_all(&event_lines(events)).unwrap();
 }
 
 /// A history that one session's log holds before a boot.
-fn history(task: &str) -> Vec<serde_json::Value> {
+fn history(task: &str) -> Vec<Value> {
   vec![
     json!({"id": format!("{task}-created"), "type": "task_created", "actor": "user"}),
     json!({"id": format!("{task}-ask"), "type": "user", "content": "do the work"}),
@@ -49,7 +42,7 @@ fn history(task: &str) -> Vec<serde_json::Value> {
 }
 
 /// The events a later boot appends to each session's log.
-fn tail(task: &str) -> Vec<serde_json::Value> {
+fn tail(task: &str) -> Vec<Value> {
   vec![
     json!({"id": format!("{task}-finish"), "type": "run_finished", "run_id": format!("{task}-run"),
            "outcome": "success", "input_event_ids": [format!("{task}-ask")]}),
@@ -123,7 +116,7 @@ fn an_interrupted_prewarm_boots_to_the_state_of_no_prewarm() {
     .count();
   assert_eq!(built, 1, "the interrupted prewarm left one session without a checkpoint");
 
-  let boot = |home: &Path| -> Vec<serde_json::Value> {
+  let boot = |home: &Path| -> Vec<Value> {
     let store = open(home);
     for id in ["alpha", "beta"] {
       append_session(&store, id, tail(id));

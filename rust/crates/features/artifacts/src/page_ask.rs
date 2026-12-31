@@ -27,7 +27,7 @@ use charliebot_compat::{file_urls, responses, routing};
 use charliebot_core::config::{CREDENTIALS_FILENAME, CallClass, CharlieBotConfig};
 use charliebot_core::home::{CHARLIEBOT_HOME_ENV, CREDENTIALS_FILE};
 use charliebot_core::secret_mask::{SecretMask, load_listed};
-use charliebot_services::backend::{LookupCall, LookupRequest};
+use charliebot_services::backend::{Env, LookupCall, LookupRequest};
 use charliebot_services::{FeatureContext, caller};
 use charliebot_tasks::cold_read;
 use charliebot_tasks::prompts::prompt_doc_path;
@@ -244,7 +244,7 @@ impl Question {
     }
   }
 
-  fn env(&self, state: &RouteState) -> charliebot_services::backend::Env {
+  fn env(&self, state: &RouteState) -> Env {
     let mut env = state.features.services.agent_base.values.clone();
     env.insert(
       CHARLIEBOT_HOME_ENV.to_string(),

@@ -31,7 +31,7 @@
 // wait-after-return reads the request log's `http_request` lines too, whatever the window, because a disconnect's
 // gap can end after the window. The network returns at the arrival of the device's first request (its
 // `forwarded_for` address) after the disconnect and before the reconnect. The request log writes a line when the
-// response finishes, so an arrival is the line's time less `duration_ms`. A `/ws/` request is the socket's own
+// response finishes or the client leaves before it, so an arrival is the line's time less `duration_ms`. A `/ws/` request is the socket's own
 // reconnect, so it never counts as a return. This wait starts when the server sees that first request, omitting any
 // device-side wait before a request arrives. A disconnect with no request in its gap reports its raw gap instead.
 //
@@ -124,7 +124,7 @@ function unlogValue(value) {
 }
 
 // The message names of the lines this readback reads: the client events, and the request log's line for
-// each HTTP response.
+// each HTTP request.
 const MESSAGE = /\s(diag_client|http_request)\s/;
 
 // The `name=value` fields of a log line's text, which starts with a space so the first field matches
@@ -149,7 +149,7 @@ function parseFields(text, names) {
 }
 
 // One request-log line as `{arrival, device, path}`. The arrival is the line's time less duration_ms,
-// because the request log writes the line when the response finishes.
+// because the request log writes the line when the response finishes or the client leaves before it.
 function requestOf(at, text) {
   const fields = parseFields(text, REQUEST_FIELDS);
   if (!isFiniteNumber(fields.duration_ms)) {

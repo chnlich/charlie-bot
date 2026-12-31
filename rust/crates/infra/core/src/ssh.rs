@@ -17,8 +17,8 @@ pub const SSH_SCHEME: &str = "ssh";
 /// The ssh `ConnectTimeout`, in seconds.
 pub const CONNECT_TIMEOUT_SECONDS: u32 = 10;
 
-/// The ssh option that turns off ssh's own prompts (password, passphrase, host key). A login that the server
-/// holds for an approval still waits, so the caller bounds the run.
+/// The ssh option that turns off ssh's own prompts (password, passphrase, host key). A login that
+/// the server holds for an approval still waits, so the caller bounds the run.
 pub const BATCH_MODE_OPTION: &str = "BatchMode=yes";
 
 /// The ssh option that bounds the connection attempt at `CONNECT_TIMEOUT_SECONDS`.

@@ -552,7 +552,7 @@
       try {
         const res = await fetch(EVENTS_URL + '?tail=' + EVENTS_PAGE);
         if (!res.ok) {
-          throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+          throw new Error(`HTTP ${res.status}`);
         }
         windowStart = windowStartOf(res);
         allEvents = parseEvents(await res.text());
@@ -594,7 +594,7 @@
       try {
         const res = await fetch(EVENTS_URL + '?tail=' + EVENTS_PAGE + '&before=' + before);
         if (!res.ok) {
-          throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+          throw new Error(`HTTP ${res.status}`);
         }
         const earlier = parseEvents(await res.text());
         // An earlier failure's line leaves before the anchor is read: it is part of the sticky block.

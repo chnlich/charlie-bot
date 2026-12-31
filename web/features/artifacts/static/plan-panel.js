@@ -637,6 +637,11 @@ const planPanel = (() => {
     var sid = _currentSessionId();
     var switched = (_loadedSessionId !== sid);
     if (switched) _resetForSessionChange();
+    // Offline there is no read to wait for, and a hidden switch painted nothing: paint the offline label now.
+    if (pageIsOffline()) {
+      render();
+      return;
+    }
     if (!_stale && !switched) {
       if (_renderedSessionId === sid) return;
       // The registry is current but the markup is still the template's default. Paint it from the

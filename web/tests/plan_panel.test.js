@@ -86,6 +86,26 @@ test('offline, the plan panel shows the offline label in place of its plans', ()
   assert.equal(elements.get('plan-empty-state').style.display, 'none');
 });
 
+test('a Plans tab first shown after an offline switch shows the offline label', async () => {
+  const elements = makePanelElements();
+  elements['plan-offline-label'] = createElement({id: 'plan-offline-label'});
+  const {viewer} = makeRecordingViewer();
+  elements['plan-viewer'] = viewer;
+  const {planPanel} = loadPlanPanelScript({
+    document: makePlanDocument(elements),
+    navigator: {onLine: false},
+    fetch: async () => { throw new Error('offline'); },
+  });
+  elements['tab-plans'].classList.add('hidden');
+  await planPanel.onActiveSessionChanged();
+
+  elements['tab-plans'].classList.remove('hidden');
+  await planPanel.onTabShown();
+
+  assert.equal(elements['plan-offline-label'].style.display, '');
+  assert.equal(elements['plan-viewer'].style.display, 'none');
+});
+
 // ---------------------------------------------------------------------------
 // selectDefaultLineage
 // ---------------------------------------------------------------------------

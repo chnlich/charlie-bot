@@ -23,6 +23,8 @@
 //! check has its runner, a passed `QUEUE_WAIT` ends no watch, so the conclusion of each check decides the landing as
 //! usual: queued time changes no conclusion, and a red required check still ends the landing `ci-failed`.
 
+#[cfg(test)]
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
 use std::future::Future;
@@ -383,7 +385,7 @@ pub(crate) fn wait_notice(read: &str, wait: Duration, at: &str) -> String {
 fn now_secs() -> i64 {
   #[cfg(test)]
   {
-    if let Some((epoch, started)) = PAUSED_CLOCK.with(std::cell::Cell::get) {
+    if let Some((epoch, started)) = PAUSED_CLOCK.with(Cell::get) {
       return epoch
         + i64::try_from(started.elapsed().as_secs())
           .expect("a paused test clock runs fewer than i64 seconds");
@@ -396,14 +398,14 @@ fn now_secs() -> i64 {
 // that `pause_clock_at` returns clears it when the test ends.
 #[cfg(test)]
 thread_local! {
-  static PAUSED_CLOCK: std::cell::Cell<Option<(i64, tokio::time::Instant)>> = const { std::cell::Cell::new(None) };
+  static PAUSED_CLOCK: Cell<Option<(i64, Instant)>> = const { Cell::new(None) };
 }
 
 /// Starts the test clock at `epoch`, an epoch second, on the tokio clock. A test holds the returned guard until it
 /// ends, and runs under `#[tokio::test(start_paused = true)]`, so each wait takes no real time.
 #[cfg(test)]
 pub(crate) fn pause_clock_at(epoch: i64) -> PausedClock {
-  PAUSED_CLOCK.with(|clock| clock.set(Some((epoch, tokio::time::Instant::now()))));
+  PAUSED_CLOCK.with(|clock| clock.set(Some((epoch, Instant::now()))));
   PausedClock
 }
 

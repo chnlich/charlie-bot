@@ -6,8 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use charliebot_core::RepoRoot;
+use charliebot_core::accounts::AccountsConfig;
 use charliebot_core::config::{
-  BackendOption, BackendsConfig, CharlieBotConfig, PathsConfig, Sections, ServerConfig, UiConfig,
+  BackendOption, BackendsConfig, CallsConfig, CharlieBotConfig, PathsConfig, RemoteRunConfig,
+  Sections, ServerConfig, UiConfig,
 };
 use charliebot_core::home::PROMPT_BODIES_DIR_NAME;
 use charliebot_core::text_repr::sha256_hex;
@@ -22,6 +24,7 @@ use charliebot_tasks::prompts::{
   RuleInputs, RuleSegment, SessionGoals, assemble_snapshot, build_segments, resolve_launch_overlay,
 };
 use serde_json::{Value, json};
+use serde_yaml::Mapping;
 use tempfile::TempDir;
 
 const GOAL: &str = "Add the greeter.";
@@ -131,13 +134,13 @@ fn config(home: &Path) -> CharlieBotConfig {
       routing: None,
       options: Vec::new(),
       pools: Vec::new(),
-      calls: charliebot_core::config::CallsConfig::default(),
+      calls: CallsConfig::default(),
     },
     ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
-    remote_run: charliebot_core::config::RemoteRunConfig::default(),
+    remote_run: RemoteRunConfig::default(),
     github: Default::default(),
     linear: Default::default(),
-    accounts: charliebot_core::accounts::AccountsConfig::default(),
+    accounts: AccountsConfig::default(),
     sections: Sections::default(),
   }
 }
@@ -221,7 +224,7 @@ fn block_order(role: &Role) -> Vec<String> {
     prompt_overlay: role.overlay.map(String::from),
     billing: None,
     backend_type: "synthetic".to_string(),
-    type_fields: serde_yaml::Mapping::new(),
+    type_fields: Mapping::new(),
     visible: true,
   };
   let (overlay, _declared) = resolve_launch_overlay(&option);

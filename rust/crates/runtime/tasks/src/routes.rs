@@ -1702,12 +1702,16 @@ mod tests {
   use charliebot_services::route_claims::RouteClaims;
   use charliebot_services::{FeatureContext, RuntimeHooks};
   use charliebot_store::metadata::{SessionMetadata, TaskProfile};
-  use charliebot_store::{CreateTask, RunKind, RunRecord, StoreError, StoreResult, TaskCaller};
+  use charliebot_store::{
+    ChatEvent, CreateTask, RunKind, RunRecord, StoreError, StoreResult, TaskCaller,
+  };
   use futures_util::future::BoxFuture;
-  use serde_json::{Value, json};
+  use serde_json::{Map, Value, json};
+  use tempfile::TempDir;
   use tower::ServiceExt;
 
   use super::*;
+  use crate::dispatch::DispatchExecutor;
 
   mod send_cost;
 
@@ -1758,7 +1762,7 @@ mod tests {
 
   /// The task objects over a synthetic home whose hooks are `hooks`, with no executor: an admitted input is recorded
   /// and no run launches, as a home without an execution adapter records it.
-  fn feature_context(hooks: RuntimeHooks) -> (tempfile::TempDir, Arc<TaskRuntime>) {
+  fn feature_context(hooks: RuntimeHooks) -> (TempDir, Arc<TaskRuntime>) {
     let home = tempfile::tempdir().unwrap();
     std::fs::write(
       home.path().join(CREDENTIALS_FILENAME),
@@ -1771,12 +1775,7 @@ mod tests {
     (home, tasks)
   }
 
-  async fn send(
-    router: &Router,
-    method: Method,
-    path: &str,
-    body: &str,
-  ) -> axum::response::Response {
+  async fn send(router: &Router, method: Method, path: &str, body: &str) -> Response {
     send_body(
       router,
       method,
@@ -1845,11 +1844,11 @@ mod tests {
 
   struct FailingExecutor;
 
-  impl dispatch::DispatchExecutor for FailingExecutor {
+  impl DispatchExecutor for FailingExecutor {
     fn launch<'a>(
       &'a self,
       _session_id: &'a str,
-      _pending_inputs: &'a [charliebot_store::ChatEvent],
+      _pending_inputs: &'a [ChatEvent],
       _launch_run_id: Option<&'a str>,
     ) -> BoxFuture<'a, StoreResult<Option<String>>> {
       Box::pin(async { Err(StoreError::conflict(vec!["run already active".to_string()])) })
@@ -1882,7 +1881,7 @@ mod tests {
           session_id: Some(session_id.to_string()),
         },
         TaskCaller::Operator,
-        serde_json::Map::new(),
+        Map::new(),
       )
       .await
       .expect("the upload test session is created");

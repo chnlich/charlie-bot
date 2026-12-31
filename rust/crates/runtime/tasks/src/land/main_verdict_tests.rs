@@ -1,11 +1,12 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Mutex;
 
-use super::ci_gate::{self, Expectation, ObservedRun, WorkflowJobs};
+use super::ci_gate::{Expectation, ObservedRun, PagedRead, RunsRead, WorkflowJobs};
 use super::failure_key::{JobFailures, error_lines};
 use super::junit::{failing_tests, github_job_log_with};
 use super::main_verdict::{self, Failed, Finding, Reds, Verdict, classify};
-use super::shared::{LandRemote, ResolvedPrText, TaskLanding};
+use super::shared::{CommitText, LandRemote, PrMerge, ResolvedPrText, TaskLanding};
 use crate::github_api::GhOutput;
 
 const CHECK: &str = "rust-test";
@@ -30,7 +31,7 @@ impl Jobs {
       path: ".github/workflows/ci.yml".to_string(),
       events: vec!["push".to_string(), "pull_request".to_string()],
       jobs: vec![CHECK.to_string()],
-      needs: std::collections::BTreeMap::new(),
+      needs: BTreeMap::new(),
     };
     let expectation = Expectation::of(&[CHECK.to_string()], &[workflow]).expect("the expectation");
     let ctx = TaskLanding::for_pull_request(Path::new("."), "acme/widgets", "main");
@@ -45,19 +46,11 @@ impl Jobs {
 }
 
 impl LandRemote for Jobs {
-  async fn observed_runs(
-    &self,
-    _ctx: &TaskLanding,
-    _sha: &str,
-  ) -> anyhow::Result<ci_gate::RunsRead> {
+  async fn observed_runs(&self, _ctx: &TaskLanding, _sha: &str) -> anyhow::Result<RunsRead> {
     unreachable!("the verdict is given its runs")
   }
 
-  async fn run_jobs(
-    &self,
-    _ctx: &TaskLanding,
-    _jobs_url: &str,
-  ) -> anyhow::Result<ci_gate::PagedRead> {
+  async fn run_jobs(&self, _ctx: &TaskLanding, _jobs_url: &str) -> anyhow::Result<PagedRead> {
     unreachable!("the verdict reads no jobs")
   }
 
@@ -65,7 +58,7 @@ impl LandRemote for Jobs {
     &self,
     _ctx: &TaskLanding,
     _run: &ObservedRun,
-  ) -> anyhow::Result<ci_gate::PagedRead> {
+  ) -> anyhow::Result<PagedRead> {
     unreachable!("the verdict reads no annotation")
   }
 
@@ -107,8 +100,8 @@ impl LandRemote for Jobs {
     _ctx: &TaskLanding,
     _pr_url: &str,
     _sha: &str,
-    _text: &crate::land::shared::CommitText,
-  ) -> anyhow::Result<crate::land::shared::PrMerge> {
+    _text: &CommitText,
+  ) -> anyhow::Result<PrMerge> {
     anyhow::bail!("this remote merges no pull request")
   }
 
@@ -240,7 +233,7 @@ fn a_shared_failed_step_stays_inherited_when_another_step_fails() {
 
 #[tokio::test]
 async fn the_job_log_read_allows_the_escape_sequences_of_a_colored_log() {
-  let calls = std::sync::Mutex::new(Vec::new());
+  let calls = Mutex::new(Vec::new());
   let gh = |args: Vec<String>| {
     calls.lock().expect("the calls lock").push(args);
     async { Ok(GhOutput { success: true, stdout: b"log".to_vec(), stderr: String::new() }) }

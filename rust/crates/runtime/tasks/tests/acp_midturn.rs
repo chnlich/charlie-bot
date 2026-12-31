@@ -24,9 +24,10 @@ use charliebot_agents::cli_base::CliHost;
 use charliebot_agents::runner::{AgentRunner, RunRequest};
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
 use charliebot_agents::transport::identity;
+use charliebot_core::accounts::AccountsConfig;
 use charliebot_core::config::{
   BackendOption, BackendsConfig, CallClass, CallTarget, CallsConfig, CharlieBotConfig, PathsConfig,
-  PoolConfig, PoolMember, Sections, ServerConfig, UiConfig,
+  PoolConfig, PoolMember, RemoteRunConfig, Sections, ServerConfig, UiConfig,
 };
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::event_types;
@@ -34,8 +35,9 @@ use charliebot_core::hot_reload::HotReload;
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_services::FeatureContext;
 use charliebot_services::backend::{Env, LaunchArgs};
+use charliebot_services::child_env::AgentBaseEnvironment;
 use charliebot_services::templating::Templating;
-use charliebot_services::{Late, RuntimeHooks, RuntimeServices, StartupStop};
+use charliebot_services::{HookError, Late, RuntimeHooks, RuntimeServices, StartupStop};
 use charliebot_shell_harness::write_executable;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{TaskProfile, TaskSpec, TaskType};
@@ -47,10 +49,13 @@ use charliebot_tasks::master_queue::MasterQueue;
 use charliebot_tasks::recovery::{self, PassCounters};
 use charliebot_tasks::session_turn::turn_text;
 use charliebot_tasks::test_support::{served_checkout, task_runtime_over};
+use nix::sys::signal::Signal;
 use process_guard::ProcessGroupGuard;
+use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use serde_yaml::Mapping;
 use tempfile::TempDir;
+use uuid::Uuid;
 
 const TEST_DEADLINE: Duration = Duration::from_secs(10);
 const AGY_OPTION_ID: &str = "agy-test";
@@ -59,7 +64,7 @@ thread_local! {
   static TEST_HOST: RefCell<Option<CliHost>> = const { RefCell::new(None) };
 }
 
-fn register_test_antigravity(reg: &mut RuntimeHooks) -> Result<(), charliebot_services::HookError> {
+fn register_test_antigravity(reg: &mut RuntimeHooks) -> Result<(), HookError> {
   let host = TEST_HOST.with(|slot| slot.borrow().clone().expect("TEST_HOST set before register"));
   charliebot_backends::drivers::antigravity::register_with_host(reg, host)
 }
@@ -119,10 +124,10 @@ fn test_config_with_pools(
     },
     backends: BackendsConfig { entries: Default::default(), routing: None, options, pools, calls },
     ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
-    remote_run: charliebot_core::config::RemoteRunConfig::default(),
+    remote_run: RemoteRunConfig::default(),
     github: Default::default(),
     linear: Default::default(),
-    accounts: charliebot_core::accounts::AccountsConfig::default(),
+    accounts: AccountsConfig::default(),
     sections: Sections::default(),
   }
 }
@@ -290,7 +295,7 @@ impl AcpStack {
       .store
       .create_task(
         CreateTask {
-          request_id: uuid::Uuid::new_v4().to_string(),
+          request_id: Uuid::new_v4().to_string(),
           task_parent_id: None,
           profile,
           task,
@@ -313,7 +318,7 @@ impl AcpStack {
       .append_chat_event(
         session_id,
         json!({
-          "id": uuid::Uuid::new_v4().to_string(),
+          "id": Uuid::new_v4().to_string(),
           "type": event_types::USER,
           "content": content,
         }),
@@ -1260,7 +1265,7 @@ done
   let mut request = RunRequest::new(
     "hi".to_string(),
     root.path().to_path_buf(),
-    charliebot_services::child_env::AgentBaseEnvironment {
+    AgentBaseEnvironment {
       values: charliebot_agents::gh_wrapper::stub_environment(
         root.path(),
         &format!("{}:/usr/bin:/bin", bin.display()),
@@ -1364,7 +1369,7 @@ async fn acp_crash_without_turn_ended_stays_a_failure() -> anyhow::Result<()> {
   guard.track(pid);
 
   // Kill agy before TurnEnded is signaled.
-  charliebot_agents::transport::kill::kill_process_group(pid, nix::sys::signal::Signal::SIGKILL);
+  charliebot_agents::transport::kill::kill_process_group(pid, Signal::SIGKILL);
   wait_until("crashed run finished", || {
     let events = chat_events(&stack.features.store, session_id)?;
     Ok(events.iter().any(|e| e["type"] == event_types::RUN_FINISHED && e["run_id"] == run_id))
@@ -1538,7 +1543,7 @@ async fn a_resumed_devin_worker_run_records_the_conversation_it_loaded() -> anyh
   let data_home = home.path().join("devin-data");
   let database = charliebot_store::devin_store::database_in(&data_home);
   fs::create_dir_all(database.parent().context("the database has a directory")?)?;
-  rusqlite::Connection::open(&database)?.execute_batch(
+  Connection::open(&database)?.execute_batch(
     "CREATE TABLE sessions (id TEXT PRIMARY KEY, last_activity_at INTEGER);
      INSERT INTO sessions VALUES ('devin-sess', 1);",
   )?;

@@ -117,9 +117,9 @@ fn wait_until(limit: Duration, mut condition: impl FnMut() -> bool) -> bool {
   condition()
 }
 
-/// Removes the evidence directory of the newest round that `world` launched for DIRECTION. Two launches in one UTC minute
+/// Removes the evidence directory of the newest round that `world` launched for DIRECTION. Two launches in one UTC second
 /// name one evidence directory, which the runner refuses to reuse, so a test that launches again calls this between the
-/// launches, as a round started in a later minute would find no directory of its stamp.
+/// launches, as a round started in a later second would find no directory of its stamp.
 fn remove_newest_round_evidence(world: &World) {
   let root = world.remote_home.join("improve").join(DIRECTION).join("evidence");
   // A round's directory is named by its start stamp, which begins with the date; other entries are not rounds.

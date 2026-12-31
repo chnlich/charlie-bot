@@ -91,7 +91,7 @@ side_env_export_mock_home() {
 
 # side_env_round_stamp: print the round's start stamp, which names its evidence directory.
 side_env_round_stamp() {
-  date -u +%Y%m%dT%H%MZ
+  date -u +%Y%m%dT%H%M%SZ
 }
 
 # side_env_resolve_browser <home directory>: set side_env_browser_path to the one executable Chrome of the pinned build

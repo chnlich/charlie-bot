@@ -401,6 +401,90 @@ fn the_round_keeps_its_facts_in_the_evidence_directory_its_start_stamp_names() {
   }
 }
 
+/// Two launches of one direction inside one UTC minute each get an evidence directory of their own: the round's start
+/// stamp names it to the second, so the second launch does not meet the first round's directory. A `date` stub in the
+/// remote shells' startup file reports the epoch the launch's environment names, so the test picks the minute and
+/// neither sleeps nor crosses a minute boundary.
+#[test]
+#[ignore = "integration"]
+fn a_second_launch_within_one_utc_minute_gets_an_evidence_directory_of_its_own() {
+  let world = World::new();
+  let hook = world.sandbox.root().join("round-clock.sh");
+  fs::write(
+    &hook,
+    r#"date() {
+  if [[ -n ${FAKE_ROUND_DATE_EPOCH:-} ]]; then
+    command date -d "@$FAKE_ROUND_DATE_EPOCH" "$@"
+  else
+    command date "$@"
+  fi
+}
+"#,
+  )
+  .expect("the clock hook");
+  let mut env = world.env();
+  env.insert("FAKE_SSH_BASH_ENV".to_string(), hook.display().to_string());
+  // The recorded fault's two starts: 2026-12-31T07:47:16Z and one second later, inside the same UTC minute.
+  env.insert("FAKE_ROUND_DATE_EPOCH".to_string(), "1798703236".to_string());
+  let first = world.run(&env);
+  assert_eq!(first.code, 0, "{}", first.describe());
+  assert!(world.claude_ran(), "the first round did not start:\n{}", first.describe());
+  let runs_after_first = world.cli_runs().len();
+
+  env.insert("FAKE_ROUND_DATE_EPOCH".to_string(), "1798703237".to_string());
+  let second = world.run(&env);
+  assert_eq!(second.code, 0, "{}", second.describe());
+  assert_eq!(
+    world.cli_runs().len(),
+    runs_after_first + 1,
+    "the second round's agent did not run:\n{}",
+    second.describe()
+  );
+
+  let evidence = world.evidence_dir();
+  let first_dir = evidence.join("20261231T074716Z");
+  assert!(
+    first_dir.is_dir(),
+    "the first round's evidence directory is missing:\n{}",
+    second.describe()
+  );
+  // The first round's files as the second launch must leave them.
+  let first_tree = world.tree(&first_dir);
+  let first_report =
+    fs::read_to_string(first_dir.join("report.md")).expect("the first round's report");
+
+  let second_dir = evidence.join("20261231T074717Z");
+  assert!(
+    second_dir.is_dir(),
+    "the second round's evidence directory is missing:\n{}",
+    second.describe()
+  );
+  assert_eq!(
+    fs::read_to_string(second_dir.join("report.md")).expect("the second round's report"),
+    "the final report\n"
+  );
+  assert_eq!(
+    world.tree(&first_dir),
+    first_tree,
+    "the second launch changed the first round's evidence files:\n{}",
+    second.describe()
+  );
+  assert_eq!(
+    fs::read_to_string(first_dir.join("report.md")).expect("the first round's report"),
+    first_report,
+    "the second launch changed the first round's report:\n{}",
+    second.describe()
+  );
+  // The copy brought each round back under its own name.
+  for stamp in ["20261231T074716Z", "20261231T074717Z"] {
+    assert!(
+      world.local_evidence().join(stamp).join("report.md").is_file(),
+      "the local copy lacks round {stamp}:\n{}",
+      second.describe()
+    );
+  }
+}
+
 /// The host stamps its steps in order, from the runner's receipt through the mock home to the scope's start, and the
 /// round keeps the steps log in its evidence directory.
 #[test]

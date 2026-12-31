@@ -20,9 +20,9 @@
 # writes that file. Two cases qualify: a top-level file of the root (an archive, which each copy compares by size), and
 # every file of a round that is closed. A round is closed once its launch-steps.log is in the evidence directory: the
 # runner keeps the round's facts after the round's scope has ended, and keep_round_fact renames each fact into place
-# only once it is whole. A round older than the newest start stamp (YYYYMMDDTHHMMZ) is settled on a size match, as the
-# copy did before this change. The newest round may still run, so it is settled only once it is closed. Until then a
-# size match decides only what the copy transfers, and no line records the round as complete.
+# only once it is whole. A round older than the newest start stamp (YYYYMMDDTHHMMZ or YYYYMMDDTHHMMSSZ) is settled on
+# a size match, as the copy did before this change. The newest round may still run, so it is settled only once it is
+# closed. Until then a size match decides only what the copy transfers, and no line records the round as complete.
 #
 # A transfer is one rsync over ssh (evidence_send). A file that the local copy holds short resumes from its current
 # size: rsync compares the local part with the host's before it appends, so a part that differs is sent again whole.
@@ -75,7 +75,8 @@ evidence_copy_run() {
   local host=$1 remote=$2 root=$3 work=$4 attempts=$5 pause=$6 age_hours=$7
   # Names compare in the C collation, where a stamp's digits order as their dates do.
   local LC_COLLATE=C
-  # A round's start stamp: the date and the UTC minute, as side-env.sh names it (YYYYMMDDTHHMMZ); a second may follow.
+  # A round's start stamp: the date and the UTC second, as side-env.sh names it (YYYYMMDDTHHMMSSZ); the minute form
+  # (YYYYMMDDTHHMMZ) stays on the hosts.
   local stamp_pattern='^[0-9]{8}T[0-9]{4}([0-9]{2})?Z$'
   local index="$root/.copy-state" name newest= round entries closed
   local -a units=()

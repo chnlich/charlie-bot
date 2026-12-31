@@ -407,7 +407,7 @@ new head before the merge.
 
 The pull request's evidence carries numbers, commands and conclusions. Keep every screenshot, measurement log and
 other evidence file in the round's evidence directory,
-`~/improve/<direction>/evidence/<UTC round start, YYYYMMDDTHHMMZ>/`, one directory per round; the clone holds code
+`~/improve/<direction>/evidence/<UTC round start, YYYYMMDDTHHMMSSZ>/`, one directory per round; the clone holds code
 only. Before a serve trial side runs, export `CHARLIEBOT_RELEASE_RUN_DIR` at that directory — without it the trial
 writes `$CHARLIEBOT_HOME/logs/release`, which the write boundary refuses. The round's runner sets
 `CHARLIEBOT_TRIAL_PROBE_ANSWER` to the launch's probe answer, so the trial takes its probe model from that file

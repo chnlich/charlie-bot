@@ -167,6 +167,26 @@ case_settled_round() {
   fi
 }
 
+# case_second_form_round: a closed round of the minute form and a later round of the same minute in the second form.
+# The copy treats the second-form round as the newest, so the open one stays unsettled, and it brings both.
+case_second_form_round() {
+  new_case second_form_round
+  text_file "$REMOTE_ROOT/20261218T0100Z/a.log" 50
+  text_file "$REMOTE_ROOT/20261218T0100Z/launch-steps.log" 20
+  text_file "$REMOTE_ROOT/20261218T010017Z/a.log" 30
+  text_file "$REMOTE_ROOT/20261218T010017Z/report.md" 40
+  copy_run || test_fail "second form round: the copy failed"
+  cmp -s -- "$REMOTE_ROOT/20261218T0100Z/a.log" "$LOCAL_ROOT/20261218T0100Z/a.log" \
+    || test_fail "second form round: the minute-form round's file differs from the host's"
+  cmp -s -- "$REMOTE_ROOT/20261218T010017Z/report.md" "$LOCAL_ROOT/20261218T010017Z/report.md" \
+    || test_fail "second form round: the second-form round's file differs from the host's"
+  grep -qxF -- 20261218T0100Z "$LOCAL_ROOT/.copy-state" \
+    || test_fail "second form round: the closed minute-form round is not settled"
+  if grep -qxF -- 20261218T010017Z "$LOCAL_ROOT/.copy-state"; then
+    test_fail "second form round: the open newest round was settled"
+  fi
+}
+
 # case_cap_line: a stop at the root's files names the step and what is left, on one line.
 case_cap_line() {
   new_case cap_line
@@ -197,5 +217,6 @@ case_cap_line() {
 case_round_before_root
 case_archives
 case_settled_round
+case_second_form_round
 case_cap_line
 printf 'evidence-copy test: ok\n'

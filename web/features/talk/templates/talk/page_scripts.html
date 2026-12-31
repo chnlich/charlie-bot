@@ -13,9 +13,10 @@
     }
   })();
 
-  // The talk surface loads on the first entry, as the terminal tab does: its modules and stylesheet cost nothing to a
-  // reader who never opens it. The order is the one the modules' load-time reads depend on; the last script registers
-  // the tab, so the switch that follows finds it.
+  // The talk surface loads on the first entry, as the terminal tab does: its modules and stylesheets cost nothing to a
+  // reader who never opens it. The tab shows only once both stylesheets apply, so nothing on it moves under a tap. The
+  // scripts' order is the one the modules' load-time reads depend on; the last script registers the tab, so the switch
+  // that follows finds it.
   const TALK_SCRIPTS = [
     '/static/features/talk/talk-address.js',
     '/static/features/talk/talk-api.js',
@@ -35,7 +36,7 @@
   ];
 
   // The welcome view carries no tab panels; an entry that lands before a session renders waits for the render that
-  // carries #tab-talk. An entry yields to a tab the person picked while its modules loaded: it ends here, before the
+  // carries #tab-talk. An entry yields to a tab the person picked while its files loaded: it ends here, before the
   // switch, microphone off.
   function landTalkTab(source) {
     if (window.talkEntryCancelled) return;
@@ -65,6 +66,7 @@
     }
     return Promise.all([
       loadPageStyles('talk', ['/static/features/talk/talk.css']),
+      loadPageStyles('talk-trial', ['/static/features/talk/talk-trial.css']),
       loadPageScripts('talk', TALK_SCRIPTS),
     ]).then(() => landTalkTab(source)).catch((error) => {
       console.error(error);

@@ -158,10 +158,7 @@ async function openTrialSide(chrome, base, size, sessions) {
       && document.getElementById('talk-trial-side') !== null
       && !document.getElementById('tab-talk').classList.contains('hidden')`),
       'the trial screen with the side script', 60000);
-    // The tab's stylesheet is added after the load event can have fired, and the fonts can land later still: the
-    // layout the assertions read is the styled one.
-    await until(() => page.evaluate(`document.querySelector('link[href*="talk-trial.css"]')?.sheet != null`),
-      'the talk stylesheet', 60000);
+    // The fonts can land after the tab shows: the layout the assertions read is the one with them.
     await page.evaluate(`document.fonts.ready.then(() => true)`);
     await page.evaluate(`(() => {
       const log = document.getElementById('talk-trial-log');
@@ -581,7 +578,7 @@ test('a log at its newest line stays there when the styles land late and when th
       assertLayout(await page.evaluate(SIDE_LAYOUT), {handed: 0, waiting: 1}, size);
       assert.ok((await page.evaluate(LOG_POSITION)).fromEnd < 8, `the log is at its end ${what}`);
     };
-    // Without its styles the log is no scroll box, as on a page whose stylesheet is still on its way.
+    // Without its styles the log is no scroll box.
     await styles(false);
     await styles(true);
     await inView('after the styles land');

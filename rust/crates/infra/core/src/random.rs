@@ -1,5 +1,5 @@
-//! Random bytes from the operating system. Code that needs raw random bytes draws them here, not from the system or a
-//! random crate directly.
+//! Random bytes from the operating system. Code that needs raw random bytes draws them here,
+//! not from the system or a random crate directly.
 
 use std::fmt::Write;
 use std::io;

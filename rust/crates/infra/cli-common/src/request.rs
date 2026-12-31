@@ -350,7 +350,7 @@ fn parse_url(url: &str, hosts: Hosts) -> Result<String, CliExit> {
 
 #[cfg(test)]
 mod tests {
-  use std::io::{Read, Write};
+  use std::io::{ErrorKind, Read, Write};
   use std::net::{TcpListener, TcpStream};
   use std::sync::mpsc::Receiver;
   use std::thread;
@@ -529,6 +529,6 @@ mod tests {
     let response = send(&request, &[TOKEN]).unwrap();
 
     assert_eq!(response.status, 302);
-    assert_eq!(second.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    assert_eq!(second.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
   }
 }

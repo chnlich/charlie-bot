@@ -282,7 +282,7 @@ body.chat-page span.text-slate-500 { color: #94a3b8; }
 @media (max-width: 430px) {
   body.chat-page #chat-view-toggle { padding-left: 6px; padding-right: 6px; }
   body.chat-page #chat-view-toggle [data-chat-view-option] { padding: 3px 5px; }
-  body.chat-page #model-switch { margin-left: 4px; }
+  body.chat-page #model-switch { margin-left: 4px; min-width: 23px; }
   body.chat-page #model-switch-line.no-old { padding: 0 4px; gap: 3px; }
 }
 

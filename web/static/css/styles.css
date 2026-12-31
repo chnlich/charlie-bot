@@ -200,11 +200,12 @@
    No row, strip or control is added. The labels keep their place. */
 #chat-view-toggle { padding-bottom: 0.75rem; position: relative; }
 /* The view tabs and the row's marks keep their size. The model switch line (chat/model-switch.js) takes what is left
-   and gives way to them, so the row keeps one height at every width. */
+   and gives way to them down to its icon. A row with no room for the icon wraps the button after the marks, if one is
+   there (side_question's Ask aside). */
 #chat-view-toggle [data-chat-view-option],
 #freshness-mark,
 #catch-up-line { flex-shrink: 0; white-space: nowrap; }
-#model-switch { display: flex; flex: 1 1 0; min-width: 0; margin-left: 0.75rem; align-self: center; }
+#model-switch { display: flex; flex: 1 1 0; min-width: 29px; margin-left: 0.75rem; align-self: center; }
 #model-switch.hidden { display: none; }
 #model-switch-line {
   display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; height: 24px; padding: 0 10px;

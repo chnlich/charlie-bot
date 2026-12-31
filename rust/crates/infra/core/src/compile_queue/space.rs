@@ -62,6 +62,16 @@ pub fn checkout_root(dir: &Path) -> Option<PathBuf> {
   dir.ancestors().find(|ancestor| ancestor.join(".git").exists()).map(Path::to_path_buf)
 }
 
+/// The directory of `checkout`'s Cargo workspace.
+pub fn cargo_workspace(checkout: &Path) -> PathBuf {
+  checkout.join("rust")
+}
+
+/// The default build directory of `checkout`'s Cargo workspace.
+pub fn cargo_target(checkout: &Path) -> PathBuf {
+  cargo_workspace(checkout).join("target")
+}
+
 /// The target directory the command uses, as far as its direct arguments and environment state it. Without a stated
 /// override this is the checkout's `rust/target`, or `cwd` outside a checkout.
 pub fn build_dir(
@@ -72,7 +82,7 @@ pub fn build_dir(
   if let Some(target) = target_dir_override(cwd, words, env) {
     return target;
   }
-  checkout_root(cwd).map_or_else(|| cwd.to_path_buf(), |root| root.join("rust").join("target"))
+  checkout_root(cwd).map_or_else(|| cwd.to_path_buf(), |root| cargo_target(&root))
 }
 
 /// The free bytes an unprivileged writer can use on the file system that will hold `build_dir`.
@@ -83,7 +93,7 @@ pub fn free_build_space(build_dir: &Path) -> io::Result<u64> {
 /// The allocated bytes of reusable workspace output for a command started in `cwd`, read through the process
 /// environment. Any unreadable fact and every non-default compile input makes the output count as nothing.
 pub fn reusable_size(cwd: &Path, words: &[OsString]) -> u64 {
-  let sysroot = checkout_root(cwd).and_then(|root| rustc_sysroot(&root.join("rust")));
+  let sysroot = checkout_root(cwd).and_then(|root| rustc_sysroot(&cargo_workspace(&root)));
   reusable_size_with(cwd, words, &|name| std::env::var_os(name), sysroot.as_deref())
 }
 
@@ -99,7 +109,7 @@ pub fn reusable_size_with(
     return 0;
   }
   let Some(root) = checkout_root(cwd) else { return 0 };
-  let rust = root.join("rust");
+  let rust = cargo_workspace(&root);
   let Some(sysroot) = sysroot else { return 0 };
   let Some(cargo_home) = cargo_home(words, env) else { return 0 };
   let required =
@@ -131,7 +141,7 @@ pub fn reusable_size_with(
     let Some(modified) = read_modified(&input, false) else { return 0 };
     newest = newest.max(modified);
   }
-  allocated_since(&rust.join("target").join("debug"), newest).unwrap_or(0)
+  allocated_since(&cargo_target(&root).join("debug"), newest).unwrap_or(0)
 }
 
 /// The active toolchain's sysroot, as rustup resolves it for `rust_dir`. The command runs in that directory so a

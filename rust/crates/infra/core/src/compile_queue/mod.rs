@@ -10,6 +10,6 @@ pub use lock::{
   full_compile_lock_path,
 };
 pub use space::{
-  FULL_COMPILE_NEED_BYTES, SPACE_POLL, Shortage, build_dir, check_space, checkout_root,
-  free_build_space, needed_bytes, reusable_size,
+  FULL_COMPILE_NEED_BYTES, SPACE_POLL, Shortage, build_dir, cargo_target, cargo_workspace,
+  check_space, checkout_root, free_build_space, needed_bytes, reusable_size,
 };

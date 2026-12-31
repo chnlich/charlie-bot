@@ -7,6 +7,7 @@ use std::io::{self, ErrorKind};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+use charliebot_core::compile_queue;
 use charliebot_core::home::state_dir;
 
 /// The state directory name of every repository's selected-integration slot pool.
@@ -94,8 +95,8 @@ fn clear_slot(slot: &Path) -> io::Result<bool> {
     Err(TryLockError::WouldBlock) => return Ok(false),
     Err(TryLockError::Error(error)) => return Err(error),
   }
-  let rust = slot.join("rust");
-  let target = rust.join("target");
+  let rust = compile_queue::cargo_workspace(slot);
+  let target = compile_queue::cargo_target(slot);
   for path in [&rust, &target] {
     let metadata = match fs::symlink_metadata(path) {
       Ok(metadata) => metadata,

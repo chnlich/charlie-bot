@@ -4,7 +4,7 @@
 //! cache files into it, and removes it through `git_worktree_remove`. The over-cap case uses a sparse file, so no
 //! gigabytes are written.
 
-use std::fs;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -12,6 +12,8 @@ use charliebot_core::test_support::LogCapture;
 use charliebot_tasks::git::{
   git_worktree_dir_name, git_worktree_remove, git_worktree_remove_reporting,
 };
+use serde_json::Map;
+use tempfile::TempDir;
 
 const BRANCH: &str = "charliebot/task-archive";
 const CAP_BYTES: u64 = 2 * 1024 * 1024 * 1024;
@@ -23,7 +25,7 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 struct Fixture {
-  _tmp: tempfile::TempDir,
+  _tmp: TempDir,
   repo: PathBuf,
   worktrees: PathBuf,
   wt: PathBuf,
@@ -130,7 +132,7 @@ async fn archive_over_the_cap_keeps_the_worktree_and_warns() {
   let f = fixture();
   write(&f.wt.join("scratch/notes.txt"), "notes\n");
   write(&f.wt.join(".venv/evidence-dir/result.txt"), "evidence\n");
-  let oversized = fs::File::create(f.wt.join("scratch/oversized.bin")).unwrap();
+  let oversized = File::create(f.wt.join("scratch/oversized.bin")).unwrap();
   oversized.set_len(CAP_BYTES + 1).unwrap();
   let logs = LogCapture::default();
   let _capture = logs.install();
@@ -334,7 +336,7 @@ async fn two_cleanups_at_once_archive_and_remove_once() {
   }
   let repo = f.repo.display().to_string();
   let wt = f.wt.display().to_string();
-  let fields = serde_json::Map::new();
+  let fields = Map::new();
   let logs = LogCapture::default();
   let _capture = logs.install();
   let cleanup = || {

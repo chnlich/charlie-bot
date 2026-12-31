@@ -4,9 +4,10 @@
 use charliebot_tasks::test_support::recovery_support::{
   option_bucket as bucket, scripted_process, settle, subscription,
 };
+use std::fs::OpenOptions;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_agents::quota_ledger::DEFAULT_COOLDOWN;
@@ -36,6 +37,7 @@ use charliebot_tasks::test_support::recovery_support::{
   BACKEND_TYPE, Scripts, Stack, script_option, settle_until, synthetic_run,
 };
 use serde_json::{Map, Value, json};
+use time::OffsetDateTime;
 
 const MEMBER_A: &str = "member-a";
 const MEMBER_B: &str = "member-b";
@@ -672,8 +674,8 @@ async fn a_drained_quota_end_switches_like_a_live_turn() -> anyhow::Result<()> {
   let raw_text = raw.iter().map(Value::to_string).collect::<Vec<_>>().join("\n");
   std::fs::write(run_dir.join(run_records::RAW_LOG_NAME), format!("{raw_text}\n"))?;
   // The process ended unseen: the next boot drains the turn from its raw log.
-  let raw_deadline = std::time::SystemTime::now() - Duration::from_secs(3600);
-  std::fs::OpenOptions::new()
+  let raw_deadline = SystemTime::now() - Duration::from_secs(3600);
+  OpenOptions::new()
     .write(true)
     .open(run_dir.join(run_records::RAW_LOG_NAME))?
     .set_modified(raw_deadline)?;
@@ -945,7 +947,7 @@ async fn register_pending_switch(
 }
 
 /// The instant the option's own quota bucket is out until, or `None` when the option is selectable now.
-fn cooled_until(pool: &BackendPool, option: &str) -> anyhow::Result<Option<time::OffsetDateTime>> {
+fn cooled_until(pool: &BackendPool, option: &str) -> anyhow::Result<Option<OffsetDateTime>> {
   Ok(bucket(pool, option)?.map(|entry| entry.out_until.into_inner()))
 }
 

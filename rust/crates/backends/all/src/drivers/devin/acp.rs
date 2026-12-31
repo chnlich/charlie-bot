@@ -285,6 +285,7 @@ mod tests {
   use std::sync::atomic::{AtomicBool, Ordering};
   use std::sync::{Arc, Mutex};
   use std::task::{Context, Poll};
+  use tempfile::TempDir;
   use tokio::io::AsyncWrite;
 
   use super::*;
@@ -871,7 +872,7 @@ mod tests {
 
   /// A codec rebuilt for a taken-over run: no launch session, and a raw log that starts with a `session/load`
   /// answer naming no session id while its `session/update` lines carry `params.sessionId`.
-  fn taken_over_codec() -> (tempfile::TempDir, AcpCodec) {
+  fn taken_over_codec() -> (TempDir, AcpCodec) {
     let dir = tempfile::tempdir().unwrap();
     let session_update = |text: &str| {
       json!({"jsonrpc": "2.0", "method": "session/update",

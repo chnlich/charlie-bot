@@ -70,7 +70,8 @@ pub const QUOTA_ERROR_PATTERNS: &[&str] = &[
   "quota reached",
 ];
 
-/// The state of a member that no slot names a reason for. A call that ends on it counts as refused access.
+/// The state of a member that no slot names a reason for. A call that ends on it counts as
+/// refused access.
 pub const NOT_SELECTABLE: &str = "not selectable";
 
 /// Error substrings that mark a member refusing access: Claude Code's authentication-failure marker, the gateway's

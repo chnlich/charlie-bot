@@ -530,8 +530,8 @@ impl<'a> SlotSelector<'a> {
     Ok(held)
   }
 
-  /// Why one option is not selectable at `now`: its earliest recovering skip, or [`NOT_SELECTABLE`] when no slot
-  /// names a reason.
+  /// Why one option is not selectable at `now`: its earliest recovering skip, or
+  /// [`NOT_SELECTABLE`] when no slot names a reason.
   pub fn member_state_reason(
     &self,
     option_id: &str,

@@ -13,7 +13,7 @@ row gets its page before it is dispatched, and below the reading threshold the p
 | plan | Plan-scale work with an aligned reading; bounded fixes; revisions | `artifacts/plan_<NN>.html`, next free number, registered with `charliebot plan present` | Improve round and verify |
 | sitrep | State of completed, in-flight or blocked work | `artifacts/sitrep_<slug>_v<n>.html` | Closes the exchange |
 | debugging | What happened and why | `artifacts/debug_<slug>_v<n>.html` | Closes the exchange |
-| explain | A mechanism, reason or meaning | `artifacts/explain_<slug>_v<n>.html` | A further question gets a new linked page |
+| explain | A mechanism, reason or meaning | `artifacts/explain_<slug>_v<n>.html` | A question about one passage gets a reply; a further question gets a new linked page when the user asks for a page or the explanation needs one |
 | waiting | A Waiting on you item whose decision needs its own page | `artifacts/waiting_<slug>.html` | The user's answer on the page settles the item |
 
 Skill plan-approval holds the format of understanding pages and plans; a waiting page uses the
@@ -28,6 +28,9 @@ blocks of the plan template; each other genre has its template in `prompts/`.
   Describe the end state first, then the way there. Look at industry and open-source solutions first.
 - Build the user's stated method in its simplest form, core first, on names, settings and interfaces that already exist. Each
   addition names the requirement it serves. A leaked credential that an outside party can reach is rotated at once.
+- A new check, or a removed option, on an interface that people already use first warns and lets the call through; it
+  refuses only after a stated transition period or on the user's word. A safety check at a trust boundary refuses from
+  the start.
 - The user's words, a matching taste row and an earlier answer each state the method. Only the user approves a departure from
   it: the page or plan quotes the method and gives the reason, and the work follows the method until the user answers.
 - Aim for the earliest completion, with independent work in parallel.

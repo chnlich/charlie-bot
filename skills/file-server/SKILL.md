@@ -90,9 +90,10 @@ Generated HTML artifacts (reports, plans, dashboards) must satisfy:
 
 ### Explain Follow-Ups
 
-A request for more explanation of a page writes a new explain page named by its own topic slug, which links to the page
-it expands. The expanded page stays unchanged, except that a factual error or a superseded claim on it is corrected in
-place. Version numbers are reserved for legs compared side by side.
+A question about one passage of a page is answered directly in the reply. A new explain page, named by its own topic
+slug and linked to the page it expands, is written only when the user asks for a page or the explanation needs one (a
+figure, a worked example, or more than a reply holds). The expanded page stays unchanged, except that a factual error
+or a superseded claim on it is corrected in place. Version numbers are reserved for legs compared side by side.
 
 ### Result Pages
 
@@ -136,7 +137,8 @@ The reader stops at a result, a rule or a question about something that the page
 ### Page Opening, Height and Folding
 
 - Answer at the length of the question. A request to understand something gets its explain page
-  (Artifact Genres in `prompts/manager_workflows.md`), and the chat reply stays short, with the depth on the page.
+  (Artifact Genres in `prompts/manager_workflows.md`), and the chat reply stays short, with the depth on the page,
+  unless "Explain Follow-Ups" answers it in the reply.
 - On a debug, explain, or understanding page, open `main` with the requester's words: one `blockquote.asked` that holds
   their words verbatim, a `data-kind` that names the kind of event holding them (`user`, `agent`, `scheduled`, or
   `thread`), and a link to that session. Follow it with one plain restatement of the request. Keep this opening outside

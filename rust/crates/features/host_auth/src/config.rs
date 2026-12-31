@@ -129,15 +129,7 @@ pub fn login_bound_to<'a>(logins: &'a [BrowserLoginConfig], alias: &str) -> Opti
 }
 
 pub fn section() -> ConfigSection {
-  ConfigSection { key: HOST_AUTH_SECTION_KEY, parse: parse_section, dump: dump_section }
-}
-
-/// The section rendered as its model dumps it (`charliebot config get host_auth`).
-fn dump_section(value: &SectionValue) -> Result<serde_json::Value, String> {
-  let settings = value
-    .downcast_ref::<HostAuthConfig>()
-    .ok_or("the host_auth section holds an unexpected value")?;
-  serde_json::to_value(settings).map_err(|error| error.to_string())
+  ConfigSection { parse: parse_section, ..ConfigSection::of::<HostAuthConfig>(&[]) }
 }
 
 /// The parsed section, with the field rules its entries carry checked.
@@ -603,7 +595,7 @@ browser_logins:
       ..HostAuthConfig::default()
     };
     let raw = Arc::new(settings) as SectionValue;
-    let dumped = dump_section(&raw).expect("the section dumps");
+    let dumped = (section().dump)(&raw).expect("the section dumps");
     assert_eq!(dumped["browser_logins"][0]["name"], serde_json::json!("aws-sso"));
     assert_eq!(dumped["browser_logins"][0]["label"], serde_json::json!("AWS SSO"));
     assert_eq!(dumped["enable_slack_dm"], serde_json::json!(true));

@@ -6,8 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use axum::http::StatusCode;
 use charliebot_core::config::{
   BackendOption, CONFIG_FILENAME, CharlieBotConfig, ConfigSection, GithubConfig,
-  HOST_AUTH_SECTION_KEY, HostAuthConfig, PoolBilling, PoolConfig, PoolMember, SectionError,
-  SectionValue, parse_section_value,
+  HOST_AUTH_SECTION_KEY, HostAuthConfig, PoolBilling, PoolConfig, PoolMember,
 };
 use charliebot_core::credentials::load_credentials;
 use charliebot_core::hot_reload::HotReload;
@@ -690,11 +689,7 @@ pub fn host_probe_count(home: &Path, alias: &str) -> usize {
 }
 
 fn register_host_auth_stub(registry: &mut RuntimeHooks) -> Result<(), HookError> {
-  registry.config_section(ConfigSection {
-    key: HOST_AUTH_SECTION_KEY,
-    parse: parse_host_auth,
-    dump: dump_host_auth,
-  })?;
+  registry.config_section(ConfigSection::of::<HostAuthConfig>(&[]))?;
   registry.host_logins(host_logins_stub)?;
   registry.host_probe(host_probe_stub)?;
   registry.host_rows(HostRowReaders {
@@ -733,19 +728,6 @@ fn host_row_check_stub<'a>(
   _: &'a str,
 ) -> BoxFuture<'a, anyhow::Result<Option<(RowState, Finding)>>> {
   Box::pin(async { anyhow::bail!("the cron tests run no row check") })
-}
-
-/// The `host_auth` section as the cron loader reads it: its browser logins name the hosts a task may use.
-fn parse_host_auth(raw: &serde_yaml::Value) -> Result<SectionValue, SectionError> {
-  let settings: HostAuthConfig = parse_section_value(raw.clone())?;
-  Ok(Arc::new(settings))
-}
-
-fn dump_host_auth(value: &SectionValue) -> Result<Value, String> {
-  let settings = value
-    .downcast_ref::<HostAuthConfig>()
-    .ok_or("the host_auth section holds an unexpected value")?;
-  serde_json::to_value(settings).map_err(|error| error.to_string())
 }
 
 fn host_logins_stub(features: &FeatureContext) -> anyhow::Result<Vec<HostLogin>> {

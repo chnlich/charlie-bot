@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use charliebot_core::config::{
-  CREDENTIAL_KEY, ConfigSection, SectionError, SectionValue, VOICE_BACKENDS_PATH,
-  VOICE_DEFAULT_BACKEND_PATH, parse_section_value,
+  CREDENTIAL_KEY, ConfigSection, SectionModel, VOICE_BACKENDS_PATH, VOICE_DEFAULT_BACKEND_PATH,
 };
 use charliebot_core::credentials::Credentials;
 use charliebot_core::text_repr;
@@ -175,19 +173,11 @@ impl VoiceSettings {
 pub(crate) const VOICE_SECTION_KEY: &str = "voice";
 
 pub(crate) fn section() -> ConfigSection {
-  ConfigSection { key: VOICE_SECTION_KEY, parse: parse_settings, dump: dump_settings }
+  ConfigSection::of::<VoiceSettings>(&[])
 }
 
-/// The section as its model dumps it (`charliebot config get voice`).
-fn dump_settings(value: &SectionValue) -> Result<serde_json::Value, String> {
-  let settings =
-    value.downcast_ref::<VoiceSettings>().ok_or("the voice section holds an unexpected value")?;
-  serde_json::to_value(settings).map_err(|error| error.to_string())
-}
-
-fn parse_settings(raw: &serde_yaml::Value) -> Result<SectionValue, SectionError> {
-  let settings: VoiceSettings = parse_section_value(raw.clone())?;
-  Ok(Arc::new(settings))
+impl SectionModel for VoiceSettings {
+  const KEY: &'static str = VOICE_SECTION_KEY;
 }
 
 pub(crate) fn voice_backends(features: &FeatureContext) -> Result<Value, String> {

@@ -17,7 +17,6 @@ use crate::platforms::slack::slack_client::{
 };
 
 const PLATFORM_NAME: &str = "Slack";
-const APP_URL: &str = "https://slack.com/";
 /// The bound on each name read of a card.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -79,7 +78,7 @@ pub(crate) async fn display(reader: NameReader, target: &Value, body: &str) -> D
           name.push_str(" · thread");
           slack_permalink::message_link(channel, thread)
         }
-        None => format!("{APP_URL}archives/{channel}"),
+        None => slack_permalink::channel_link(channel),
       };
       (name, url)
     }
@@ -95,8 +94,8 @@ pub(crate) async fn display(reader: NameReader, target: &Value, body: &str) -> D
       }
       let kind = if ids.len() == 1 { "DM" } else { "group DM" };
       let url = match ids.as_slice() {
-        [only] => format!("{APP_URL}app_redirect?channel={only}"),
-        _ => format!("{APP_URL}messages"),
+        [only] => format!("{}app_redirect?channel={only}", slack_permalink::WEB_BASE),
+        _ => format!("{}messages", slack_permalink::WEB_BASE),
       };
       (format!("{kind} with {}", people.join(", ")), url)
     }

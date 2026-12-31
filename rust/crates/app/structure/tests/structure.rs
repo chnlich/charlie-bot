@@ -874,6 +874,12 @@ const MIME_HINT: &str =
 /// stays green at every commit.
 const OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "https://slack.com",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::slack_permalink`: `message_link` or `channel_link`, or `WEB_BASE` for another page of \
+           the Slack web app.",
+  },
+  OwnerRow {
     name: "commondir",
     owner: "infra/core",
     hint: "Use `charliebot_core::git_dirs::common_dir_of`.",
@@ -2957,11 +2963,6 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     name: "github\\.com",
     owner: "infra/core",
     hint: "Build the pattern from `regex::escape(charliebot_core::github_rest::WEB_BASE)`.",
-  },
-  OwnerRow {
-    name: "https://slack.com/archives/{channel}/p{}",
-    owner: "infra/core",
-    hint: "Use `charliebot_core::slack_permalink::message_link`, which builds a Slack message's permalink.",
   },
   OwnerRow {
     name: "repos/{repo}/pulls",

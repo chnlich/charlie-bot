@@ -150,9 +150,10 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       commentState.picks.forEach(installPickRow);
       if (commentState.picks.length > 0) loadStoredAnswersOnceShown();
     }
-    // The Plans panel loads a plan page while its tab is hidden, and the read behind the answers scans chat logs, so the
-    // page asks only when it first comes on screen. An observer's first report says whether the root is on screen now,
-    // so only an intersecting one counts. A page that comes on screen offline stays as loaded and asks once online.
+    // The Plans panel loads a plan page while its tab is hidden, and the read behind the answers scans chat logs, so
+    // the page asks only when it first comes on screen. An observer's first report says whether the root is on screen
+    // now, so only an intersecting one counts. A page that comes on screen offline stays as loaded and asks once
+    // online.
     function loadStoredAnswersOnceShown() {
       var observer = new IntersectionObserver(function(entries) {
         if (!entries.some(function(entry) { return entry.isIntersecting; })) return;

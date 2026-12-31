@@ -100,8 +100,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // is the body the fake server answers each session fetch with. `postControl.mode` answers each message post:
 // 'answer' replies at once, 'hold' keeps each reply in postControl.held until the test calls it, and 'down' drops
 // the connection. postControl.attempts counts the posts that arrive. `stored` is the answers the server holds for the
-// page, which the page asks for once it is first on screen. With `holdAnswers`, each of those reads waits in that array for the test to
-// call it with a status.
+// page, which the page asks for once it is first on screen. With `holdAnswers`, each of those reads waits in that array
+// for the test to call it with a status.
 function serve(sent, sourcePath, reply = {status: 202, body: {status: 'accepted'}}, pagePath = PAGE_PATH,
   sessionDetail = {name: 'Viewing session'}, postControl = {mode: 'answer', attempts: 0, held: []},
   stored = {}, holdAnswers = null) {

@@ -7,8 +7,8 @@
   // The server decides which switch that is (the `model_switch` field of the bootstrap and usage answers).
   // ---------------------------------------------------------------------------
 
-  // An old name narrower than this shows no readable text, so it leaves the line.
-  const MIN_OLD_NAME_PX = 24;
+  // A cut name narrower than this shows no readable text, so it leaves the line.
+  const MIN_NAME_PX = 24;
 
   let shown = null;  // the JSON of the notice the line shows, or null
   let listening = false;
@@ -24,17 +24,18 @@
     return document.getElementById(id);
   }
 
-  // Drops the parts the line has no room for, in order: the time, the words, then the old name. CSS shortens the old
-  // name before the new one.
+  // Drops the parts the line has no room for, in order: the time, the words, the old name, then the arrow with the new
+  // name, which leaves the warning icon as the panel's button. CSS shortens the old name before the new one.
   function fit() {
     const line = element('model-switch-line');
     const oldName = element('model-switch-old');
     const newName = element('model-switch-new');
     const cut = () => [line, oldName, newName].some((node) => node.scrollWidth > node.clientWidth);
-    line.classList.remove('no-time', 'no-lead', 'no-old');
+    line.classList.remove('no-time', 'no-lead', 'no-old', 'no-new');
     if (cut()) line.classList.add('no-time');
     if (cut()) line.classList.add('no-lead');
-    if (cut() && oldName.clientWidth < MIN_OLD_NAME_PX) line.classList.add('no-old');
+    if (cut() && oldName.clientWidth < MIN_NAME_PX) line.classList.add('no-old');
+    if (newName.scrollWidth > newName.clientWidth && newName.clientWidth < MIN_NAME_PX) line.classList.add('no-new');
   }
 
   function setOpen(open) {

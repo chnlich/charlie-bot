@@ -840,7 +840,7 @@ async function awaitLoginRefusal(page, state, before) {
     async () =>
       state.checks > before &&
       (await page.evaluate(`document.querySelector('[data-row="aws"]')?.dataset.busy === ''`)) &&
-      (await errorLine(page)) === LOGIN_GONE.detail,
+      (await page.evaluate(`document.querySelector('[data-row="aws"] .row-error')?.textContent`)) === LOGIN_GONE.detail,
     'the login refusal',
   );
 }
@@ -883,7 +883,12 @@ test('a check that the server refuses for a login row keeps the row idle and sho
     const before = fixture.state.checks;
     await clickCheck(page, 'aws');
     await awaitLoginRefusal(page, fixture.state, before);
-    assert.equal(await errorLine(page), LOGIN_GONE.detail);
+    const shown = await page.evaluate(`(() => {
+      const line = document.querySelector('[data-row="aws"] .row-error');
+      const box = line?.getBoundingClientRect();
+      return line && {text: line.textContent, inView: box.top >= 0 && box.bottom <= innerHeight};
+    })()`);
+    assert.deepEqual(shown, {text: LOGIN_GONE.detail, inView: true}, 'the refusal shows in the row, on screen');
     assert.equal(await rowCount(page, 'aws'), 1, 'the configured login stays listed');
     const row = await page.evaluate(`(() => {
       const tr = document.querySelector('[data-row="aws"]');

@@ -47,7 +47,7 @@ impl<'a> GraphqlCursor<'a> {
         self.pos += 1;
       }
       if self.pos < bytes.len() && bytes[self.pos] == b'#' {
-        while self.pos < bytes.len() && bytes[self.pos] != b'\n' {
+        while self.pos < bytes.len() && !matches!(bytes[self.pos], b'\r' | b'\n') {
           self.pos += 1;
         }
         continue;
@@ -216,6 +216,48 @@ impl<'a> GraphqlCursor<'a> {
       self.skip_after(token);
     }
   }
+}
+
+/// Whether the server can read `document` only as queries: every top-level definition is a shorthand query, a `query`
+/// or a `fragment`, at least one of them is an operation, and every token and bracket closes. `false` on any doubt.
+pub(super) fn only_queries(document: &str) -> bool {
+  let mut cursor = GraphqlCursor::new(document);
+  // The closing token of each open bracket.
+  let mut open = Vec::new();
+  let mut in_definition = false;
+  let mut has_operation = false;
+  while !cursor.at_end() {
+    // `None` before the end is a string or variable that does not lex.
+    let Some(token) = cursor.next_token() else { return false };
+    let top = open.is_empty();
+    match token {
+      Token::Name(name) if top && !in_definition => match name.as_str() {
+        "query" => (in_definition, has_operation) = (true, true),
+        "fragment" => in_definition = true,
+        _ => return false,
+      },
+      Token::LBrace if top && !in_definition => {
+        (in_definition, has_operation) = (true, true);
+        open.push(Token::RBrace);
+      }
+      _ if top && !in_definition => return false,
+      Token::LBrace => open.push(Token::RBrace),
+      Token::LParen => open.push(Token::RParen),
+      Token::LBracket => open.push(Token::RBracket),
+      Token::RBrace | Token::RParen | Token::RBracket => {
+        if open.pop().as_ref() != Some(&token) {
+          return false;
+        }
+        // A selection set ends its definition.
+        in_definition = !(open.is_empty() && token == Token::RBrace);
+      }
+      // Between a definition's keyword and its selection set: a name, a type condition and directives.
+      Token::Name(_) | Token::At => {}
+      _ if top => return false,
+      _ => {}
+    }
+  }
+  open.is_empty() && !in_definition && has_operation
 }
 
 /// Applies the GraphQL block-string indentation stripping algorithm.

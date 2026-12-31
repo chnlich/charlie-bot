@@ -37,7 +37,7 @@ const TOOLS: &str = "Read,Grep,Glob,Bash";
 /// The guard denies the call when it fails for any reason.
 const GUARD_COMMAND: &str = "charliebot read-only-guard --lookups || exit 2";
 /// The commands that run without a prompt besides Claude Code's own read-only ones. The guard narrows their arguments.
-const ALLOWED_COMMANDS: [&str; 28] = [
+const ALLOWED_COMMANDS: [&str; 29] = [
   "charliebot git-read",
   "charliebot session dialog",
   "charliebot session conclusion",
@@ -49,6 +49,7 @@ const ALLOWED_COMMANDS: [&str; 28] = [
   "charliebot slack request GET",
   "charliebot feishu request GET",
   "charliebot google request GET",
+  "charliebot linear read",
   "gh pr view",
   "gh pr list",
   "gh pr diff",

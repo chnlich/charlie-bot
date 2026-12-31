@@ -17,6 +17,9 @@ use super::jobs::Lookup;
 /// The most characters of one command shown.
 const COMMAND_CHARS: usize = 60;
 
+static ISSUE_LITERAL: LazyLock<Regex> =
+  LazyLock::new(|| Regex::new(r#""([A-Z][A-Z0-9]*-[0-9]+)""#).expect("the issue pattern compiles"));
+
 fn name_of(path: &str) -> &str {
   path.trim_end_matches('/').rsplit('/').next().unwrap_or(path)
 }
@@ -30,6 +33,17 @@ fn cut(text: String) -> String {
 
 /// `charliebot git-read <repository> log -- a/b.py` reads as `git log b.py`; a URL as its last segment.
 fn command_words(command: &str) -> String {
+  // The query is long and quoted: name the issues it asks for.
+  if command.contains("charliebot linear read") {
+    let mut issues: Vec<&str> = Vec::new();
+    for found in ISSUE_LITERAL.captures_iter(command) {
+      let issue = found.get(1).map_or("", |issue| issue.as_str());
+      if !issues.contains(&issue) {
+        issues.push(issue);
+      }
+    }
+    return cut(format!("linear {}", issues.join(", ")).trim_end().to_string());
+  }
   let words: Vec<&str> =
     command.split_whitespace().map(|word| word.trim_matches(['\'', '"'])).collect();
   if let ["charliebot", "git-read", repository, subcommand, rest @ ..] = words.as_slice() {

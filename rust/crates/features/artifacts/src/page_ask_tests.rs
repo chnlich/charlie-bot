@@ -131,7 +131,7 @@ async fn a_question_reads_only_a_served_page_for_the_operator_and_shows_no_secre
     json!(format!("{live} gone old run key <masked: credentials.yaml synthetic.api_key>"))
   );
   // The refused call of the run is not listed.
-  assert_eq!(done["lookups"], json!([{"text": "git log tool.py"}]));
+  assert_eq!(done["lookups"], json!([{"text": "git log tool.py"}, {"text": "linear AB-12"}]));
   assert_eq!(files_under(&sessions), before);
   let prompt = &record.calls()[0].prompt;
   assert!(prompt.contains("tool [tool.py]") && prompt.contains("Folded."), "{prompt}");

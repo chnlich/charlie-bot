@@ -268,9 +268,11 @@ impl AgentBackend for ScriptedBackend {
     let on_call = Arc::clone(&request.on_call);
     let answer = self.one_shot_text(base_env, request.prompt, request.system, None)?;
     Some(Box::pin(async move {
-      for (id, command, refused) in
-        [("1", "charliebot git-read /repo log -- tool.py", false), ("2", "touch /tmp/x", true)]
-      {
+      for (id, command, refused) in [
+        ("1", "charliebot git-read /repo log -- tool.py", false),
+        ("2", "touch /tmp/x", true),
+        ("3", "charliebot linear read '{ issue(id: \"AB-12\") { title } }'", false),
+      ] {
         let input = serde_json::json!({"command": command});
         on_call(LookupCall::Started {
           id: id.to_string(),

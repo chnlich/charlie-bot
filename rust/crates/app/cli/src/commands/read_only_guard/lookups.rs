@@ -186,12 +186,14 @@ const VERBS: [Verb; 7] = [
 fn charliebot(args: &[&str]) -> Result<(), String> {
   let refused = || {
     "the charliebot lookups are: session dialog, conclusion, find, pending-triggers and tree; memory query; taste \
-     query; slack, feishu and google `request GET <url>`; git-read"
+     query; slack, feishu and google `request GET <url>`; linear `read '<query>'`; git-read"
       .to_string()
   };
   match args {
     // `git-read` confines itself, whatever its arguments.
     ["git-read", ..] => Ok(()),
+    // `linear read` sends queries only, whatever its document says.
+    ["linear", "read", document] if !document.starts_with('-') => Ok(()),
     [platform @ ("slack" | "feishu" | "google"), "request", method, url, rest @ ..] => {
       request(platform, method, url, rest)
     }
@@ -303,6 +305,7 @@ mod tests {
       "gh pr view 12 -R owner/repo --json title 2>/dev/null",
       "gh search prs 'fix it' --repo owner/repo; ls -la /tmp",
       "gh repo view https://github.com/owner/repo",
+      "charliebot linear read '{ issue(id: \"A-1\") { title } }'",
     ] {
       assert_eq!(check(allowed), Ok(()), "{allowed}");
     }
@@ -347,6 +350,9 @@ mod tests {
       "charliebot google request GET https://www.googleapis.com///storage/v1/b/bucket/o",
       "charliebot google request GET https://www.googleapis.com//download/storage/v1/b/bucket/o/x",
       "charliebot session send abc hello",
+      "charliebot linear request",
+      "charliebot linear read --file /tmp/x",
+      "charliebot linear read '{ a }' '{ b }'",
       "charliebot session dialog --sess abc",
       "charliebot memory query --dir /tmp",
       "charliebot secret run --env A=b.c -- env",

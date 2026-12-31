@@ -1,7 +1,7 @@
 ---
 name: linear
 description: This skill should be used when the user asks to read, create, update, or search Linear issues, projects, cycles, or teams.
-version: 1.2.0
+version: 1.3.0
 ---
 
 # Linear
@@ -12,8 +12,8 @@ Read, create, update, and search issues in Linear using the Linear GraphQL API.
 
 - API endpoint: `https://api.linear.app/graphql`
 - Key: a Personal API Key, which the operator stores in the profile home's `credentials.yaml` under `linear.api_key`.
-- Send every Linear request through `charliebot linear request`, including one a script builds: the script runs that
-  command and does not call the GraphQL endpoint with its own HTTP client. The command is the one reader of the key, so
+- Send every Linear request through `charliebot linear request` or `charliebot linear read`, including one a script
+  builds: the script runs that command and does not call the GraphQL endpoint with its own HTTP client. The `linear` command is the one reader of the key, so
   the key stays out of session commands, output and run records.
 
 ## API Reference
@@ -21,6 +21,9 @@ Read, create, update, and search issues in Linear using the Linear GraphQL API.
 `charliebot linear request` reads one JSON body (`query`, optional `variables`) from stdin or `--file <path>` and
 prints the response. Exit codes: 0 for HTTP 200 without `errors`; 1 for another status, `errors` or a network failure;
 2 for invalid input; 3 for a missing `linear.api_key`.
+
+For a read that needs no variables, `charliebot linear read '<GraphQL query>'` takes the document as its one argument,
+with the same exit codes, and refuses any operation that is not a query.
 
 - A connection returns 50 items by default: follow `pageInfo.endCursor` to read a whole result set.
 - `searchIssues(term:)` cannot prove absence: conclude "no matching issue" only from an empty structured

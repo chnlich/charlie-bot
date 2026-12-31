@@ -96,7 +96,7 @@ Approval rules live in [prompts/master.md](prompts/master.md) (Action Boundaries
 
 - Web search for agents at `POST /api/web-search/mcp`, an MCP endpoint that grounds searches and resolves redirects to their real URLs.
 - Draft cards: a message, or a GitHub pull request, comment or review verdict, that the team drafts waits on its card. The server sends it only through the card's approval endpoint. A verdict waits for your click, or goes out on your own words in the chat.
-- `charliebot linear` sends one GraphQL request to Linear with the stored credential.
+- `charliebot linear` sends one GraphQL request to Linear with the stored credential; `linear read` sends queries only.
 - `charliebot google` sends authenticated Google requests for a configured account.
 - code-server proxying for browser VS Code.
 - An Anthropic Messages-compatible endpoint, `POST /api/anthropic-proxy/openai-compatible/{backend_id}/v1/messages`, that fronts OpenAI-compatible backends.
@@ -184,7 +184,7 @@ release. By workflow:
 
 - `charliebot github draft` — prepare a pull request, an issue comment or a review verdict (`--review approve|request-changes --commit SHA`) as a draft card; it goes out only through the card's approval endpoint, and `--asked-by EVENT` sends a verdict that you gave in the chat
 - `charliebot google` — send one authenticated Google request, list the account table, and run the consent steps
-- `charliebot linear` — send one GraphQL request to Linear
+- `charliebot linear` — send one GraphQL request to Linear (`request`), or a query that cannot write (`read`)
 - `charliebot voice` — transcribe an audio clip through the online transcription backend
 - `charliebot git-read` — read a repository (log, show, blame, diff, grep, ls-tree), writing no file and starting no other program
 

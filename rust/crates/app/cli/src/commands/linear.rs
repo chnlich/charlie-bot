@@ -39,6 +39,14 @@ struct LinearCli {
 #[derive(Subcommand)]
 enum LinearCommand {
   Request(RequestArgs),
+  Read(ReadArgs),
+}
+
+#[derive(Args)]
+struct ReadArgs {
+  /// A GraphQL document whose operations are all queries.
+  #[arg(value_name = "QUERY")]
+  document: String,
 }
 
 #[derive(Args)]
@@ -50,29 +58,40 @@ struct RequestArgs {
 /// Run the `linear` subcommand.
 pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   let cli: LinearCli = cli_args::parse("charliebot linear", args);
-  match cli.command {
-    LinearCommand::Request(args) => {
-      let request_body = read_request(args.file.as_deref())?;
-      let home = home::charliebot_home_dir()
-        .map_err(|_| unavailable("linear", credentials::API_KEY_FIELD, None))?;
-      let session_id = match std::env::var_os(SESSION_ID_ENV) {
-        Some(value) => {
-          let value = value
-            .into_string()
-            .map_err(|_| CliExit::error(format!("{SESSION_ID_ENV} is not valid UTF-8")))?;
-          let value = value.trim();
-          (!value.is_empty()).then(|| value.to_string())
-        }
-        None => None,
-      };
-      let response =
-        execute_graphql(&request_body, GRAPHQL_ENDPOINT, &home, session_id.as_deref())?;
-      std::io::stdout()
-        .write_all(&response)
-        .map_err(|_| CliExit::error("could not write the Linear response"))?;
-      Ok(())
-    }
+  let response = match cli.command {
+    LinearCommand::Request(args) => send(&read_request(args.file.as_deref())?, GRAPHQL_ENDPOINT)?,
+    LinearCommand::Read(args) => send(&query_body(&args.document)?, GRAPHQL_ENDPOINT)?,
+  };
+  std::io::stdout()
+    .write_all(&response)
+    .map_err(|_| CliExit::error("could not write the Linear response"))
+}
+
+/// The request body of `linear read`; refuses a document that is not only queries.
+fn query_body(document: &str) -> Result<Vec<u8>, CliExit> {
+  if !graphql_lex::only_queries(document) {
+    return Err(CliExit::usage(
+      "`linear read` sends queries only; use `linear request` for a mutation",
+    ));
   }
+  Ok(json!({"query": document}).to_string().into_bytes())
+}
+
+/// Sends `request_body` with the home's key, for the calling session.
+fn send(request_body: &[u8], endpoint: &str) -> Result<Vec<u8>, CliExit> {
+  let home = home::charliebot_home_dir()
+    .map_err(|_| unavailable("linear", credentials::API_KEY_FIELD, None))?;
+  let session_id = match std::env::var_os(SESSION_ID_ENV) {
+    Some(value) => {
+      let value = value
+        .into_string()
+        .map_err(|_| CliExit::error(format!("{SESSION_ID_ENV} is not valid UTF-8")))?;
+      let value = value.trim();
+      (!value.is_empty()).then(|| value.to_string())
+    }
+    None => None,
+  };
+  execute_graphql(request_body, endpoint, &home, session_id.as_deref())
 }
 
 fn read_request(file: Option<&Path>) -> Result<Vec<u8>, CliExit> {
@@ -395,6 +414,49 @@ mod tests {
 
     assert_eq!(error.code, 2);
     assert_no_key(&error_text(&error));
+  }
+
+  #[test]
+  fn read_sends_queries_and_nothing_that_could_write() {
+    for refused in [
+      "",
+      " # only a comment",
+      "mutation { issueDelete(id: \"a\") { success } }",
+      "subscription { issue { id } }",
+      "query { viewer { id } } mutation { issueDelete(id: \"a\") { success } }",
+      "{ viewer { id } } mutation { a }",
+      "# query\nmutation { a }",
+      "query { a } # x\rmutation { a }",
+      "\u{feff}mutation { a }",
+      "\u{feff}query { a }",
+      "fragment F on Issue { id } mutation { issue { ...F } }",
+      "fragment F on Issue { id }",
+      "query { a(x: \"open) }",
+      "query { a(x: \"\"\"open) }",
+      "query { a } \"",
+      "query { a ",
+      "query { a } }",
+      "query { a ) }",
+    ] {
+      let error = query_body(refused).unwrap_err();
+      assert_eq!(error.code, 2, "{refused:?}");
+    }
+
+    let sent = [
+      "{ viewer { id } }",
+      "query Named($id: String = \"a\", $n: [Int!] = [1]) @d(a: {b: -1.5e3}) { issue(id: $id) { id } }",
+      "query { issue(id: \"a\") { ...F } } fragment F on Issue { id }",
+      "query { mutation: viewer { id } issues(filter: {title: {eq: \"mutation\"}}) { nodes { id } } }",
+    ];
+    let home = credentials_home(Some(API_KEY));
+    let server = LoopbackServer::start(sent.map(|_| (200, b"{}".to_vec())).to_vec());
+    let endpoint = format!("{}/graphql", server.base());
+    for document in sent {
+      execute_graphql(&query_body(document).unwrap(), &endpoint, home.path(), None).unwrap();
+      let request = server.next_request();
+      assert!(request.ends_with(&json!({"query": document}).to_string()), "{document}");
+    }
+    assert!(server.no_request());
   }
 
   #[test]

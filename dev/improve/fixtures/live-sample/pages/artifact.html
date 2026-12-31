@@ -1,5 +1,15 @@
 <!doctype html>
 <html>
-<head><meta charset="utf-8"><title>fixture artifact</title></head>
-<body><p>the fixture HTML artifact</p></body>
+<head><meta charset="utf-8"><title>fixture artifact</title>
+<!-- As the server's comment layer lays an artifact out: the root hides its overflow and the body scrolls. -->
+<style>html { height: 100%; overflow: hidden } body { height: 100%; margin: 0; overflow-y: auto }</style></head>
+<body>
+<p>the fixture HTML artifact</p>
+<div style="height: 300vh"></div>
+<script>
+// Reports where a scroll ended, as a GET the read table passes, so the test sees it at the server.
+const report = () => fetch(`/static/scrolled-${Math.round(document.body.scrollTop)}-${innerHeight}`);
+document.body.addEventListener('scroll', report, { once: true });
+</script>
+</body>
 </html>

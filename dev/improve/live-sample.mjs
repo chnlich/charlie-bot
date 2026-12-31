@@ -8,6 +8,9 @@
 // `<id, 8 characters>-<session or artifact>-<WIDTH>x<HEIGHT>.png`. <out dir>/live-sample.tsv gets one row per page: the
 // session id, the page's path with its query, the requests the guard refused during the page's loads, and the result.
 //
+// One picture of a run is taken one screen down (ux-scroll.mjs) in place of its first screen: the first page and size
+// that can scroll. The line that names its file says so; when no page can scroll, the run says that instead.
+//
 // The browser profile is PROFILE_DIR. It holds the access key in its local storage, so the run removes it before the
 // browser starts and after the browser closes.
 //
@@ -93,7 +96,7 @@ function checkSessionLoad(id, load) {
 
 // Captures one page at each window size and checks its loads. Resolves to the captures and the requests refused across
 // the loads. A load's counts are read as its capture closes it, so a request after the capture is not counted.
-async function samplePage(browser, { id, url }, key, settleMs) {
+async function samplePage(browser, { id, url }, key, settleMs, scrollOne) {
   const kind = pageKind(url);
   const loads = [];
   const openPageFor = async () => {
@@ -122,7 +125,7 @@ async function samplePage(browser, { id, url }, key, settleMs) {
       },
     };
   };
-  const captures = await shootView(openPageFor, url.href, WINDOW_SIZES, settleMs);
+  const captures = await shootView(openPageFor, url.href, WINDOW_SIZES, settleMs, { scrollOne });
   let refused = 0;
   for (const load of loads) {
     refused += load.refused;
@@ -150,13 +153,19 @@ export async function main(
     fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
     browser = await launchChromeOnProfile(pinnedBrowser(), profileDir);
     const rows = [];
+    let scrollWanted = true;
     for (const page of pages) {
       const kind = pageKind(page.url);
-      const sampled = await samplePage(browser, page, key, settleMs);
+      const sampled = await samplePage(browser, page, key, settleMs, scrollWanted);
       const prefix = path.join(outDir, `${page.id.slice(0, 8)}-${kind}`);
-      for (const written of writeCaptures(sampled.captures, prefix)) console.log(`live-sample: wrote ${written.file}`);
+      for (const written of writeCaptures(sampled.captures, prefix)) {
+        const note = written.scrolled ? ' (scrolled one screen down)' : '';
+        console.log(`live-sample: wrote ${written.file}${note}`);
+        if (written.scrolled) scrollWanted = false;
+      }
       rows.push(`${page.id}\t${page.url.pathname}${page.url.search}\t${sampled.refused}\tok`);
     }
+    if (scrollWanted) console.log('live-sample: no page can scroll; every picture is a first screen');
     fs.mkdirSync(outDir, { recursive: true });
     fs.writeFileSync(path.join(outDir, 'live-sample.tsv'), rows.map((row) => `${row}\n`).join(''));
     return 0;

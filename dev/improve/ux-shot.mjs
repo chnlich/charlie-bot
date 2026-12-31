@@ -31,6 +31,7 @@ import { killGroup, spawnChrome } from './chrome-pipe.mjs';
 import { gateProbeStatus, pngSize, refuseNonAppPage, renderedPageFacts } from './live-page-facts.mjs';
 import { installAccessKey, installCaptureGuard, installLiveReadGuard, startWriteProxy } from './live-read-guard.mjs';
 import { freezePage } from './ux-freeze.mjs';
+import { scrollOneScreen } from './ux-scroll.mjs';
 import { applyInputProfile, checkInputProfile, INPUT_BROWSER_ARGS, WINDOW_SIZES } from './ux-input-profile.mjs';
 
 // The pause after a view's load, so the app's own scripts draw the page before the check and the capture.
@@ -239,8 +240,9 @@ export async function checkAppPage(send, url, status) {
   refuseNonAppPage(status, await renderedPageFacts(send), await gateProbeStatus(url));
 }
 
-// Captures the view at one size. The profile is applied before the view loads, and the check reads the loaded page.
-async function shootSize(openPageFor, size, url, settleMs) {
+// Captures the view at one size. The profile is applied before the view loads, and the check reads the loaded page. With
+// `scroll`, a page that can scroll is captured one screen down, and the capture says so in `scrolled`.
+async function shootSize(openPageFor, size, url, settleMs, scroll) {
   const page = await openPageFor();
   try {
     await applyInputProfile(page.send, size);
@@ -248,6 +250,9 @@ async function shootSize(openPageFor, size, url, settleMs) {
     await sleep(settleMs);
     const readings = await checkInputProfile(page.send, size);
     refuseNonAppPage(status, await renderedPageFacts(page.send), await gateProbeStatus(url));
+    const scrolled = scroll && await scrollOneScreen(page.send);
+    // The page draws what the scroll brought into view.
+    if (scrolled) await sleep(settleMs);
     await freezePage(page.send);
     const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
     const png = Buffer.from(data, 'base64');
@@ -256,17 +261,23 @@ async function shootSize(openPageFor, size, url, settleMs) {
       const captured = `${dimensions.width}x${dimensions.height}`;
       throw new Error(`the capture is ${captured}, not ${sizeName(size)} at device pixel ratio 1`);
     }
-    return { size, png, readings };
+    return { size, png, readings, scrolled };
   } finally {
     await page.close();
   }
 }
 
 // Captures the view at each of SIZES, in order. Resolves to every capture only when every size passes its check.
-// settleMs is the pause after each view's load, so a fake page's tests pass 0.
-export async function shootView(openPageFor, url, sizes, settleMs = SETTLE_MS) {
+// settleMs is the pause after each view's load, so a fake page's tests pass 0. With `scrollOne`, the first size whose page
+// can scroll is captured one screen down instead of at its first screen.
+export async function shootView(openPageFor, url, sizes, settleMs = SETTLE_MS, { scrollOne = false } = {}) {
   const captures = [];
-  for (const size of sizes) captures.push(await shootSize(openPageFor, size, url, settleMs));
+  let scroll = scrollOne;
+  for (const size of sizes) {
+    const capture = await shootSize(openPageFor, size, url, settleMs, scroll);
+    if (capture.scrolled) scroll = false;
+    captures.push(capture);
+  }
   return captures;
 }
 

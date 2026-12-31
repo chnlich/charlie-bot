@@ -11,7 +11,8 @@
 // so a round can show that the guard was active on the page's socket. `passed` holds counts only, never frame content.
 //
 // The HTTP layer pauses each request of the page through the Fetch domain. Under installLiveReadGuard, a GET or HEAD
-// whose path the read allow table below names continues. Under installCaptureGuard, which the release switch's capture
+// whose path the read allow table below names continues, and so does one for a KaTeX static file on cdn.jsdelivr.net
+// (isKatexFile), which the app and its HTML artifacts load to draw formulas. Under installCaptureGuard, which the release switch's capture
 // uses, a GET or HEAD of any path continues, and so does a CORS preflight: the browser sends one before a cross-origin
 // request with an Authorization header. The base URL's origin gets the access key in Authorization, no other origin
 // does, and the page's own Authorization header is dropped from every request. Any other request is counted in
@@ -117,11 +118,22 @@ function isPreflight({ method, headers }) {
     Object.keys(headers).some((name) => name.toLowerCase() === 'access-control-request-method');
 }
 
-// Whether the page may make a paused request under the read table: a GET or HEAD whose path the table names.
+// The one outside server whose files the read table form names, and the paths there: a KaTeX release's dist folder.
+const KATEX_ORIGIN = 'https://cdn.jsdelivr.net';
+const KATEX_PATH = /^\/npm\/katex@[0-9][0-9A-Za-z.+-]*\/dist\//;
+
+// Whether a URL names a KaTeX static file. A URL with a query string, an empty one included, does not.
+function isKatexFile(url) {
+  const { origin, pathname } = new URL(url);
+  return origin === KATEX_ORIGIN && KATEX_PATH.test(pathname) && !url.includes('?');
+}
+
+// Whether the page may make a paused request under the read table: a GET or HEAD whose path the table names, or of a
+// KaTeX static file.
 function readAllowed({ method, url }) {
   if (!READ_METHODS.has(method)) return false;
   const { pathname } = new URL(url);
-  return READ_PATHS.some((pattern) => pattern.test(pathname));
+  return isKatexFile(url) || READ_PATHS.some((pattern) => pattern.test(pathname));
 }
 
 // Whether the page may make a paused request under the capture form: a GET or HEAD of any path, or a preflight.

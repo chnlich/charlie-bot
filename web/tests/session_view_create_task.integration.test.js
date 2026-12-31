@@ -52,6 +52,8 @@ function buildHarness(overrides = {}) {
     return jsonResponse({});
   };
   stubPageTimers(context);
+  h.windowListeners = {};
+  context.window.addEventListener = (type, listener) => (h.windowListeners[type] ??= []).push(listener);
   createChatSidebarContext(context);
   // Page modules outside the chat/ and sidebar/ sets that the create flow
   // reaches at call time (websocket.js, utils.js, app.js wiring). The switch
@@ -158,6 +160,21 @@ test('a second click while a create is pending posts nothing, and the next click
   await settle();
   assert.equal(h.posts.length, 1);
 
+  h.context.createSession();
+  await settle();
+  assert.equal(h.posts.length, 2);
+});
+
+test('a welcome-screen create stays pending until Back restores the page, and then creates once more', async () => {
+  const h = buildHarness({sessionId: null});
+
+  h.context.createSession();
+  await settle();
+  h.context.createSession();
+  await settle();
+  assert.equal(h.posts.length, 1);
+
+  for (const listener of h.windowListeners.pageshow) listener({persisted: true});
   h.context.createSession();
   await settle();
   assert.equal(h.posts.length, 2);

@@ -100,7 +100,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // is the body the fake server answers each session fetch with. `postControl.mode` answers each message post:
 // 'answer' replies at once, 'hold' keeps each reply in postControl.held until the test calls it, and 'down' drops
 // the connection. postControl.attempts counts the posts that arrive. `stored` is the answers the server holds for the
-// page, which the page asks for as it loads. With `holdAnswers`, each of those reads waits in that array for the test to
+// page, which the page asks for once it is first on screen. With `holdAnswers`, each of those reads waits in that array for the test to
 // call it with a status.
 function serve(sent, sourcePath, reply = {status: 202, body: {status: 'accepted'}}, pagePath = PAGE_PATH,
   sessionDetail = {name: 'Viewing session'}, postControl = {mode: 'answer', attempts: 0, held: []},
@@ -538,6 +538,7 @@ test('a plan page in a hidden panel asks for the earlier answers once, when it f
     await page.evaluate(SHOW_FRAME);
     await until(() => held.length === 1, 'the read of the shown page');
     held[0](200);
+    await until(async () => (await inPanelFrame(page).evaluate(FIRST_ROW)).buttons[0].pressed, 'the stored answer');
     await page.evaluate(HIDE_FRAME);
     await sleep(FRAME_WAIT_MS);
     await page.evaluate(SHOW_FRAME);
@@ -548,6 +549,7 @@ test('a plan page in a hidden panel asks for the earlier answers once, when it f
 });
 
 test('a plan page first shown offline asks for the earlier answers when the network returns', async () => {
+  const fork = forkFixture();
   const held = [];
   await withPlanPage(async (page) => {
     const network = (offline) => page.send('Network.emulateNetworkConditions',
@@ -563,7 +565,9 @@ test('a plan page first shown offline asks for the earlier answers when the netw
     await network(false);
     await until(() => held.length === 1, 'the read once online');
     held[0](200);
-  }, {url: HIDDEN_PANEL_PATH, ready: PANEL_READY, holdAnswers: held});
+    await until(async () => (await inPanelFrame(page).evaluate(FIRST_ROW)).buttons[0].pressed, 'the stored answer');
+  }, {url: HIDDEN_PANEL_PATH, ready: PANEL_READY, holdAnswers: held,
+    stored: {[`Q${fork.n}`]: fork.options[0].text}});
 });
 
 test('the tray says that the earlier answers are being looked up until they arrive', async () => {

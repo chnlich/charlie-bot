@@ -68,18 +68,22 @@ async function createSessionNode(taskParentId, group) {
 // key, so a second click on the same control before the first answers would create a second session.
 const pendingCreates = new Set();
 
-function paintNewSessionBusy(busy) {
-  const btn = document.getElementById('new-session-btn');
-  if (!btn) return;
-  btn.disabled = busy;
-  btn.style.opacity = busy ? '0.5' : '';
-  btn.style.cursor = busy ? 'wait' : '';
+// The sidebar's New Session button and the welcome view's, which run the same create.
+function paintNewSessionBusy() {
+  const busy = pendingCreates.has(JSON.stringify([null, null]));
+  for (const id of ['new-session-btn', 'welcome-new-session']) {
+    const btn = document.getElementById(id);
+    if (!btn) continue;
+    btn.disabled = busy;
+    btn.style.opacity = busy ? '0.5' : '';
+    btn.style.cursor = busy ? 'wait' : '';
+  }
 }
 
 function setCreatePending(key, pending) {
   if (pending) pendingCreates.add(key);
   else pendingCreates.delete(key);
-  paintNewSessionBusy(pendingCreates.has(JSON.stringify([null, null])));
+  paintNewSessionBusy();
 }
 
 async function createTaskNode(taskParentId, group) {
@@ -145,7 +149,9 @@ async function createTaskNode(taskParentId, group) {
 
 // Back from the session a welcome-view create opened, the browser can restore this page with the create still pending.
 window.addEventListener('pageshow', (event) => {
-  if (event.persisted) setCreatePending(JSON.stringify([null, null]), false);
+  if (!event.persisted) return;
+  pendingCreates.clear();
+  paintNewSessionBusy();
 });
 
 function renderNoActiveSessionView() {

@@ -1,6 +1,7 @@
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 
 use charliebot_agents::agent_environment;
@@ -9,9 +10,10 @@ use charliebot_agents::launch_loop::{self, ChildEnvPolicy};
 use charliebot_backends::drivers::claude_code;
 use charliebot_backends::drivers::codex::CodexHost;
 use charliebot_backends::drivers::codex::factory::CodexFactory;
+use charliebot_core::accounts::AccountsConfig;
 use charliebot_core::config::{
-  BackendOption, BackendsConfig, CharlieBotConfig, GithubConfig, PathsConfig, Sections,
-  ServerConfig, UiConfig,
+  BackendOption, BackendsConfig, CallsConfig, CharlieBotConfig, GithubConfig, PathsConfig,
+  RemoteRunConfig, Sections, ServerConfig, UiConfig,
 };
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{BackendFactory, Env, LaunchArgs};
@@ -150,11 +152,8 @@ fn complete_agent_child_environments_match_recorded_for_each_launch_kind() {
 }
 
 fn assert_ssh_resolves_to_guard(path: &str, guard_dir: &Path) {
-  let output = std::process::Command::new("/bin/sh")
-    .args(["-c", "command -v ssh"])
-    .env("PATH", path)
-    .output()
-    .unwrap();
+  let output =
+    Command::new("/bin/sh").args(["-c", "command -v ssh"]).env("PATH", path).output().unwrap();
   assert!(
     output.status.success(),
     "ssh lookup failed: {}",
@@ -284,13 +283,13 @@ fn main_config() -> CharlieBotConfig {
       routing: None,
       options: Vec::new(),
       pools: Vec::new(),
-      calls: charliebot_core::config::CallsConfig::default(),
+      calls: CallsConfig::default(),
     },
     ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
-    remote_run: charliebot_core::config::RemoteRunConfig::default(),
+    remote_run: RemoteRunConfig::default(),
     github: GithubConfig::default(),
     linear: Default::default(),
-    accounts: charliebot_core::accounts::AccountsConfig::default(),
+    accounts: AccountsConfig::default(),
     sections: Sections::default(),
   }
 }

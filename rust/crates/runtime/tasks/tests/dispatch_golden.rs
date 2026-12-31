@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use charliebot_core::event_types;
+use charliebot_store::StoreError;
 use charliebot_store::metadata::TaskProfile;
 use charliebot_store::run_records::{RunOutcome, RunOutcomeKind};
 use charliebot_tasks::master_trigger::{TriggerMasterRequest, trigger_master};
@@ -87,7 +88,7 @@ async fn write_the_same_dispatch_facts() {
         json!({"from_session":"outsider"})
       )
       .await,
-    Err(charliebot_store::StoreError::Forbidden(_))
+    Err(StoreError::Forbidden(_))
   ));
 
   harness.close_task(&worker.id, "worker-close", Some(&root.id)).await;
@@ -103,7 +104,7 @@ async fn write_the_same_dispatch_facts() {
         json!({"input_id":"worker-input"})
       )
       .await,
-    Err(charliebot_store::StoreError::Forbidden(_))
+    Err(StoreError::Forbidden(_))
   ));
   harness.dispatcher.dispatch_pending(&root.id).await.unwrap();
   harness.dispatcher.dispatch_pending(&worker.id).await.unwrap();
@@ -166,7 +167,7 @@ async fn write_the_same_dispatch_facts() {
   foreign_outcome.input_event_ids.push("foreign-input".to_string());
   assert!(matches!(
     harness.dispatcher.finish_run(&root.id, "run-foreign", foreign_outcome).await,
-    Err(charliebot_store::StoreError::Conflict(_))
+    Err(StoreError::Conflict(_))
   ));
   harness
     .dispatcher

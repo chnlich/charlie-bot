@@ -22,6 +22,8 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{ExitStatus, Output};
+#[cfg(test)]
+use std::sync::Mutex;
 use std::task::Poll;
 use std::thread::Builder;
 use std::time::{Duration, Instant};
@@ -151,8 +153,8 @@ pub struct SpawnedChild {
 /// The raw log path and identity of each child that `spawn_raw_log` spawned in this crate's tests. A test whose launch
 /// is dropped before the spawn returns finds its child here.
 #[cfg(test)]
-pub(crate) static TEST_RAW_LOG_CHILDREN: std::sync::Mutex<Vec<(PathBuf, ProcessIdentity)>> =
-  std::sync::Mutex::new(Vec::new());
+pub(crate) static TEST_RAW_LOG_CHILDREN: Mutex<Vec<(PathBuf, ProcessIdentity)>> =
+  Mutex::new(Vec::new());
 
 /// Spawn a detached raw-log child with inherited append-only stdout and stderr files.
 ///
@@ -1202,7 +1204,7 @@ fn log_not_json(stream: LineStream, error: &serde_json::Error) {
 mod tests {
   use std::fs;
   use std::time::Duration;
-  use tokio::io::AsyncBufReadExt;
+  use tokio::io::{AsyncBufReadExt, BufReader};
 
   use super::*;
 
@@ -1552,7 +1554,7 @@ mod tests {
       .child;
     let pid = child.id().unwrap();
     let mut guard = ProcessGroupGuard::new(pid);
-    let mut stdout = tokio::io::BufReader::new(child.stdout.take().unwrap());
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
     let mut recorded_nice = String::new();
     let mut recorded_cgroup = String::new();
     stdout.read_line(&mut recorded_nice).await.unwrap();
@@ -1609,7 +1611,7 @@ mod tests {
       .child;
     let pid = child.id().unwrap();
     let mut guard = ProcessGroupGuard::new(pid);
-    let mut stdout = tokio::io::BufReader::new(child.stdout.take().unwrap());
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
     let mut recorded_nice = String::new();
     let mut recorded_cgroup = String::new();
     stdout.read_line(&mut recorded_nice).await.unwrap();

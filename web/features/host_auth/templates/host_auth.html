@@ -109,6 +109,7 @@
   .next { order:1 } .busy { order:2 } .live { order:3; min-width:0 } form.input { order:4; flex:1 0 100% }
   [data-copy], form[data-start] { order:5 } form[data-check] { order:6 } .last { order:8 }
   [data-debug-button], .debug-lines { order:7 }
+  .row-error { flex:1 0 100%; order:7; color:var(--bad); font-size:12.5px; line-height:1.4; overflow-wrap:anywhere }
   .live .k { display:none }
   /* The rest of a label follows the controls, so a long one delays no button. */
   .label-note { flex:1 0 100%; order:9; font-size:12px; line-height:1.4; color:var(--mut); overflow-wrap:anywhere }
@@ -376,6 +377,17 @@
     const line = document.getElementById("page-error");
     line.textContent = error.message;
     line.hidden = false;
+  }
+
+  // A failure of one row's action shows under that row's controls, where the click was. The page's error line sits at
+  // the top, out of sight from a row further down.
+  function failRow(tr, error) {
+    let line = tr.querySelector(".row-error");
+    if (!line) {
+      line = element("div", "row-error");
+      tr.querySelector('td[data-l="Next step"]').append(line);
+    }
+    line.textContent = error.message;
   }
 
   // Fills one row from its JSON. data-f takes the text, data-href the link target, data-show sets the visibility from a
@@ -694,7 +706,7 @@
             return;
           }
           if (!entry.quiet) {
-            fail(error);
+            failRow(tr, error);
           }
         });
     setTimeout(tick, POLL_MS);
@@ -702,8 +714,10 @@
 
   // A check answers 404 when the table no longer lists its host row, and 409 when a login's ssh alias is gone from the
   // config. The host row leaves the page; the login row stays, idle, and its row is read again by its follower.
-  // Either way the server's detail shows in the error line. Any other failure is raised to the caller.
-  function checkRow(tr) {
+  // The server's detail shows in the page's error line for the removed row, and through `report` for the row that
+  // stays. Any other failure is raised to the caller.
+  function checkRow(tr, report) {
+    tr.querySelector(".row-error")?.remove();
     const form = tr.querySelector("form[data-check]");
     setBusy(tr, "check");
     const checking = request(form.action, { method: "POST" }, `Check ${tr.dataset.name} failed`);
@@ -723,17 +737,18 @@
         }
         if (error.status === 404) {
           removeRow(tr);
+          fail(error);
         } else {
           setBusy(tr, "");
+          report(error);
         }
-        fail(error);
       },
     );
   }
 
   async function refreshRows(rows) {
     for (const tr of rows) {
-      await checkRow(tr);
+      await checkRow(tr, fail);
     }
   }
 
@@ -741,7 +756,8 @@
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       const tr = form.closest("tr");
-      checkRow(tr).catch(fail);
+      const report = (error) => failRow(tr, error);
+      checkRow(tr, report).catch(report);
     });
   }
 
@@ -809,8 +825,13 @@
   });
 
   for (const button of document.querySelectorAll("[data-copy]")) {
-    button.addEventListener("click", () => navigator.clipboard.writeText(button.dataset.copy)
-      .then(() => { button.textContent = "Copied."; }).catch(fail));
+    button.addEventListener("click", () => {
+      const tr = button.closest("tr");
+      tr.querySelector(".row-error")?.remove();
+      navigator.clipboard.writeText(button.dataset.copy)
+        .then(() => { button.textContent = "Copied."; })
+        .catch((error) => failRow(tr, error));
+    });
   }
 
   const refresh = [];

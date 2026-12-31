@@ -684,6 +684,16 @@ test('a host row shows its copy button only while its state asks for the command
     await until(() => page.evaluate(`${button}?.hidden === false`), 'the button to appear');
     assert.equal(await page.evaluate(`${button}.dataset.copy`), 'ssh gpu-login-node-03 true');
 
+    // A refused clipboard write shows under the row, and a copy that then succeeds clears it.
+    const rowError = `document.querySelector('[data-row="${HOST_ID}"] .row-error')?.textContent ?? ''`;
+    await page.evaluate(`navigator.clipboard.writeText = () => Promise.reject(new Error('clipboard refused'))`);
+    await page.evaluate(`${button}.click()`);
+    await until(async () => (await page.evaluate(rowError)) === 'clipboard refused', 'the copy failure');
+    await page.evaluate(`navigator.clipboard.writeText = () => Promise.resolve()`);
+    await page.evaluate(`${button}.click()`);
+    await until(async () => (await page.evaluate(`${button}.textContent`)) === 'Copied.', 'the retried copy');
+    assert.equal(await page.evaluate(rowError), '', 'the failure line is gone');
+
     fixture.state.rows.set(HOST_ID, HOST_ROW);
     await until(() => page.evaluate(`document.querySelector('[data-row="${HOST_ID}"] form[data-check] button')
       ?.disabled === false`), 'the first check to end');
@@ -840,7 +850,7 @@ async function awaitLoginRefusal(page, state, before) {
     async () =>
       state.checks > before &&
       (await page.evaluate(`document.querySelector('[data-row="aws"]')?.dataset.busy === ''`)) &&
-      (await errorLine(page)) === LOGIN_GONE.detail,
+      (await page.evaluate(`document.querySelector('[data-row="aws"] .row-error')?.textContent`)) === LOGIN_GONE.detail,
     'the login refusal',
   );
 }
@@ -883,7 +893,12 @@ test('a check that the server refuses for a login row keeps the row idle and sho
     const before = fixture.state.checks;
     await clickCheck(page, 'aws');
     await awaitLoginRefusal(page, fixture.state, before);
-    assert.equal(await errorLine(page), LOGIN_GONE.detail);
+    const shown = await page.evaluate(`(() => {
+      const line = document.querySelector('[data-row="aws"] .row-error');
+      const box = line?.getBoundingClientRect();
+      return line && {text: line.textContent, inView: box.top >= 0 && box.bottom <= innerHeight};
+    })()`);
+    assert.deepEqual(shown, {text: LOGIN_GONE.detail, inView: true}, 'the refusal shows in the row, on screen');
     assert.equal(await rowCount(page, 'aws'), 1, 'the configured login stays listed');
     const row = await page.evaluate(`(() => {
       const tr = document.querySelector('[data-row="aws"]');

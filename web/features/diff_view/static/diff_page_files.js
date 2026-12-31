@@ -270,6 +270,23 @@
     }
   }
 
+  // What a diff with no hunk changed, or null for a diff with lines to draw. diff2html draws an empty table with
+  // its own scrollbars for such a diff, and calls a changed mode or a new empty file "File without changes".
+  function noLineChangeNote(diffText) {
+    const lines = diffText.split('\n');
+    if (lines.some((line) => line.startsWith('@@'))) return null;
+    const header = (prefix) => lines.find((line) => line.startsWith(prefix));
+    if (header('Binary files ') || header('GIT binary patch')) return 'Binary file: no line diff.';
+    const oldMode = header('old mode ');
+    const newMode = header('new mode ');
+    if (oldMode && newMode) {
+      return `File mode changed from ${oldMode.slice(9)} to ${newMode.slice(9)}. No line changes.`;
+    }
+    if (header('new file mode ')) return 'Empty file added.';
+    if (header('deleted file mode ')) return 'Empty file deleted.';
+    return 'No line changes.';
+  }
+
   // Fetch one file's diff into a row body and render it. force=true bypasses the
   // server-side per-file cap (used by the "load anyway" placeholder). preview=true is the automatic open, which holds
   // back a diff over AUTO_OPEN_MAX_BYTES behind the same placeholder.
@@ -306,10 +323,11 @@
     }
 
     const diffText = data.diff || '';
-    if (!diffText.trim()) {
+    const note = diffText.trim() ? noLineChangeNote(diffText) : 'No changes to display.';
+    if (note) {
       const none = document.createElement('div');
       none.className = 'px-3 py-2 text-xs text-slate-500 italic';
-      none.textContent = 'No changes to display.';
+      none.textContent = note;
       body.appendChild(none);
       return;
     }

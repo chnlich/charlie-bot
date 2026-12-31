@@ -95,8 +95,10 @@
   .pick { display:flex; flex-wrap:wrap; gap:8px; align-items:center; font-size:13px; color:var(--mut); max-width:100% }
   .pick select { font:inherit; font-size:13px; padding:6px 8px; max-width:100%; background:var(--panel2); color:var(--tx);
     border:1px solid var(--bd); border-radius:6px }
-  /* A row's debug lines sit under its controls: one line per session the page opened, and any failure. */
-  .debug-lines { font-size:12.5px; margin:4px 0 0 }
+  /* A row's debug lines sit under its controls: one line per session the page opened, and any failure. They take a row
+     of the cell to themselves, so a long line moves no button. */
+  .debug { display:contents }
+  .debug-lines { flex:0 0 100%; font-size:12.5px; margin:4px 0 0 }
   .debug-lines:empty { display:none }
   .debug-line, .debug-error { margin:4px 0 0; overflow-wrap:anywhere }
   .debug-error { color:var(--bad) }
@@ -105,7 +107,7 @@
   td[data-l="Next step"] form[data-start] .btn { background:var(--panel2); color:var(--tx); border:1px solid var(--bd) }
   .next, .busy, .live, .last { flex:1 0 100%; line-height:1.4 }
   .next { order:1 } .busy { order:2 } .live { order:3; min-width:0 } form.input { order:4; flex:1 0 100% }
-  [data-copy], form[data-start] { order:5 } form[data-check] { order:6 } .debug { order:7 } .last { order:8 }
+  [data-copy], form[data-start] { order:5 } form[data-check] { order:6 } [data-debug-button], .debug-lines { order:7 } .last { order:8 }
   .live .k { display:none }
   /* The rest of a label follows the controls, so a long one delays no button. */
   .label-note { flex:1 0 100%; order:9; font-size:12px; line-height:1.4; color:var(--mut); overflow-wrap:anywhere }

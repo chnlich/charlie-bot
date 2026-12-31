@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use charliebot_core::cgroup::{
   PROCS_FILE_NAME, agents_slice_dir, session_cgroup_path, system_cgroup_base_dir,
 };
+use charliebot_core::proc_status;
 use charliebot_core::random_hex::random_hex;
 use charliebot_core::secret_mask::SecretMask;
 use charliebot_core::systemd::{CONTROL_BINARY, RUN_BINARY};
@@ -111,7 +112,7 @@ pub fn run_call(spec: &CallSpec) -> io::Result<i32> {
     return Ok(DEADLINE_EXIT_CODE);
   }
   finish_idle(&unit, &call_dir)?;
-  let code = exit_code(status);
+  let code = proc_status::shell_code_of(status).expect("an exit status has a code or a signal");
   if code == 0
     && let Some(notes) = notes.as_mut()
     && let Ok(Some(line)) = notes.line()
@@ -298,15 +299,6 @@ fn guard_active(unit: &str) -> bool {
     .args(["--user", "is-active", "--quiet", unit])
     .output()
     .is_ok_and(|output| output.status.success())
-}
-
-/// The exit status a shell reports: the code, or 128 plus the signal that ended the command.
-fn exit_code(status: ExitStatus) -> i32 {
-  match (status.code(), status.signal()) {
-    (Some(code), _) => code,
-    (None, Some(signal)) => 128 + signal,
-    (None, None) => 1,
-  }
 }
 
 #[cfg(test)]

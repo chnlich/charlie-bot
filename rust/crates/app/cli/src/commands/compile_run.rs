@@ -10,7 +10,7 @@
 
 use std::ffi::OsString;
 use std::io::{self, ErrorKind, Write};
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -20,6 +20,7 @@ use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::exit::{CliExit, charliebot_home_or_exit};
 use charliebot_core::compile_queue::lock::{KernelFileLock, LockFailure, full_compile_lock_path};
 use charliebot_core::compile_queue::{self, WAIT_BOUND};
+use charliebot_core::proc_status;
 use charliebot_core::run_token::SESSION_ID_ENV;
 use charliebot_tasks::compile_slots;
 use clap::Parser;
@@ -67,7 +68,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     CliExit::error(format!("cannot wait for {}: {error}", cli.command[0].to_string_lossy()))
   })?;
   drop(lock);
-  let code = status.code().or_else(|| status.signal().map(|signal| 128 + signal)).unwrap_or(1);
+  let code = proc_status::shell_code_of(status).unwrap_or(1);
   // The command's code is this command's own answer; no JSON error object accompanies it.
   std::process::exit(code)
 }

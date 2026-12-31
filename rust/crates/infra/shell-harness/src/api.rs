@@ -12,12 +12,13 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
+use charliebot_core::proc_status;
 use charliebot_core::systemd::{CONTROL_BINARY, RUN_BINARY};
 use tempfile::NamedTempFile;
 use wait_timeout::ChildExt;
 
 use crate::built;
-use crate::internals::{SYSTEMCTL, SYSTEMD_RUN, exit_code, read_text, unit_setting};
+use crate::internals::{SYSTEMCTL, SYSTEMD_RUN, read_text, unit_setting};
 use crate::temp_root::{SANDBOX_ROOT_PREFIX, TempRoot};
 
 /// The variables one command sees, all of them: a command built from it runs with exactly these.
@@ -195,7 +196,7 @@ pub fn run_with_stdin(command: &mut Command, stdin: Stdio) -> Run {
     panic!("{:?} ran past {RUN_TIMEOUT:?}", command.get_program());
   };
   Run {
-    code: exit_code(status),
+    code: proc_status::shell_code_of(status).expect("an exit status has a code or a signal"),
     stdout: out_reader.join().expect("the stdout reader"),
     stderr: err_reader.join().expect("the stderr reader"),
   }

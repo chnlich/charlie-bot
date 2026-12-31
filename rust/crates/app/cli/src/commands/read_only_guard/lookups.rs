@@ -8,6 +8,7 @@
 use charliebot_chat_threads::platforms::{feishu, slack};
 use charliebot_core::gh::GH_PROGRAM;
 use charliebot_core::git::GIT_PROGRAM;
+use charliebot_core::github_rest::WEB_BASE;
 use percent_encoding::percent_decode_str;
 use reqwest::Url;
 
@@ -261,7 +262,7 @@ fn gh(args: &[&str]) -> Result<(), String> {
     let operand = (repo_view && !arg.starts_with('-')).then_some(*arg);
     // `gh` also reads `git@HOST:OWNER/REPO` as a URL.
     let other_host = arg.strip_prefix("--repo=").unwrap_or(arg).starts_with("git@")
-      || (arg.contains("://") && !arg.starts_with("https://github.com/"))
+      || (arg.contains("://") && !arg.starts_with(WEB_BASE))
       || repository
         .or(operand)
         .is_some_and(|name| !name.contains("://") && name.matches('/').count() > 1);

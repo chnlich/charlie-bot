@@ -123,7 +123,8 @@ impl Store {
     {
       return Ok(None);
     }
-    // The event lines answer the read. The facts line beside them is left unparsed: its parse grows with the history.
+    // The event lines answer the read. The facts line beside them is left unparsed: its parse grows
+    // with the history.
     let Some(bytes) = self.checkpoint_bytes(session_id) else { return Ok(None) };
     let Some((checkpoint, _, lines)) = FactCheckpoint::sections(&bytes) else { return Ok(None) };
     let file = captured.log.as_deref().unwrap_or(&[]);

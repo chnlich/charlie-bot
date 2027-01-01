@@ -20,8 +20,14 @@ use crate::lock::lock;
 use crate::mention_names_memo::LiveLookup;
 use crate::{Store, StoreResult};
 
-/// The page answer's field: `{"<platform>:<user id>": name}`. An answer whose replies need no name omits it.
+/// The page answer's field: `{mention_key: name}`. An answer whose replies need no name omits it.
 pub const MENTION_NAMES_FIELD: &str = "mention_names";
+
+/// The key of one mentioned id in every name map the page reads, `<platform>:<user id>`.
+/// The page builds the same key to look a mention up (`web/static/js/chat/shared.js`).
+pub fn mention_key(platform: &str, id: &str) -> String {
+  format!("{platform}:{id}")
+}
 
 /// The platform and text of a thread reply row, legacy system lines included.
 fn thread_reply(message: &Value) -> Option<(&str, &str)> {
@@ -85,7 +91,7 @@ impl Store {
     off_worker(|| -> StoreResult<()> {
       for (platform, id) in &wanted {
         if let Some(name) = self.mention_name(session_id, platform, id)? {
-          names.insert(format!("{platform}:{id}"), Value::String(name));
+          names.insert(mention_key(platform, id), Value::String(name));
         }
       }
       Ok(())
@@ -107,7 +113,7 @@ impl Store {
     let needle = format!("\"{id}\"");
     let mut visit = |event: ChatEvent| sender_name(&event, platform, id);
     let live = self.chat_events_path(session_id);
-    let key = format!("{platform}:{id}");
+    let key = mention_key(platform, id);
     if let Some(name) = self.live_mention_name(&live, &key, needle.as_bytes(), &mut visit)? {
       return Ok(Some(name));
     }

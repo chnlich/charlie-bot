@@ -3,10 +3,11 @@
 
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_services::RuntimeHooks;
+use charliebot_store::mention_names::mention_key;
 use charliebot_store::{StoreError, StoreResult};
 use serde_json::{Map, Value};
 
-/// The bootstrap's field: `{"<platform>:<user id>": name}`. It is omitted when no id has a certain name.
+/// The bootstrap's field: `{mention_key: name}`. It is omitted when no id has a certain name.
 pub(super) const OPERATOR_MENTION_NAMES_FIELD: &str = "operator_mention_names";
 
 /// `ui.user_name` for each platform whose config lists one operator id. Among several ids, none is known to be the
@@ -20,7 +21,7 @@ pub(super) fn operator_mention_names(
   for (platform, hook) in hooks.listener_platforms() {
     let ids = hook.operator_ids().map_err(|error| StoreError::new(error.to_string()))?;
     if let [id] = ids.as_slice() {
-      names.insert(format!("{platform}:{id}"), Value::from(name.trim()));
+      names.insert(mention_key(platform, id), Value::from(name.trim()));
     }
   }
   Ok((!names.is_empty()).then_some(Value::Object(names)))

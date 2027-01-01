@@ -389,9 +389,9 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
 
     // The side rail takes the strip reserved beside the body's content. With a conversation open it also takes what
     // draws nothing at the right of that content, so its box can reach its full width. The page itself does not change.
-    // The content is measured once for each change.
+    // The content is measured once for each change. A call before the first placement does nothing: placeRail() fits.
     function fitRail() {
-      if (!commentState.dock) return;
+      if (!commentState.dock || !commentState.bodyPlace) return;
       var open = conversationOpen();
       if (!railIsSide()) {
         commentState.dock.style.maxWidth = '';

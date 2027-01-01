@@ -173,6 +173,7 @@ impl World {
       "release/executor.sh",
       "release/required-checks.sh",
       "release/ci-run.sh",
+      "release/follow-reads.sh",
       "switch/talk-open.sh",
       "switch/backup-alive.sh",
     ] {
@@ -200,7 +201,7 @@ impl World {
       env.insert(key.to_string(), value);
     }
     env.remove("CHARLIEBOT_RUN_TOKEN");
-    // gh answers the reads release-follow.sh makes: run lists and views from the run records, the check-run APIs
+    // gh answers the reads release-follow.sh makes: run lists from the run records, the check-run APIs
     // from $STATE TSV files, the repository slug as test/repo. GraphQL requests fail as on a used-up hourly limit.
     // $STATE/gh_down fails every read but the REST root and the start's repository read, so a follower starts and then
     // cannot read the check runs.
@@ -212,24 +213,30 @@ case "$1 $2" in
   "auth status"|"repo view"|"api graphql") echo "GraphQL: API rate limit already exceeded for user ID 1." >&2; exit 1 ;;
 esac
 [ ! -e "$STATE/gh_down" ] || exit 1
-commit=""; workflow=""; prev=""
+commit=""; prev=""
 for a in "$@"; do
-  case "$prev" in --commit) commit=$a ;; --workflow) workflow=$a ;; esac
+  case "$prev" in --commit) commit=$a ;; --limit) limit=$a ;; esac
   prev=$a
 done
 case "$1 $2" in
   "run list")
-    if [ -n "$commit" ]; then
-      cat "$STATE/ci_$commit.txt" 2> /dev/null
-    else
-      cat "$STATE/$workflow"
-    fi
+    head -n "$limit" "$STATE/ci_$commit.txt" 2> /dev/null
     exit 0 ;;
-  "run view") cat "$STATE/run_view_jobs" 2> /dev/null || echo true; exit 0 ;;
+  "run view") echo true; exit 0 ;;
   "api "*)
     endpoint=""
     for a in "$@"; do case "$a" in repos/*) endpoint=$a ;; esac; done
     case "$endpoint" in
+      */workflows/ci.yml/runs\?*)
+        since=${endpoint#*created=%3E%3D}; since=${since%%&*}
+        jq -r --arg since "$since" --argjson page "${endpoint##*&page=}" \
+          '[reverse[] | select(.conclusion == "success" and .createdAt >= $since)]
+            | .[($page - 1) * 100 : $page * 100][] | .headSha' "$STATE/ci.yml" ;;
+      */jobs\?*)
+        case "$endpoint" in
+          *'&page=1') cat "$STATE/jobs_first" 2> /dev/null || printf 'release-build\tsuccess\n' ;;
+          *'&page=2') printf 'release-build\tsuccess\n' ;;
+        esac ;;
       *check-runs*)
         sha=${endpoint#*commits/}; sha=${sha%%/*}
         cat "$STATE/check_runs_$sha.tsv" 2> /dev/null || cat "$STATE/check_runs.tsv" ;;
@@ -321,7 +328,8 @@ exit 0
   pub fn checks(&mut self, commit: &str, conclusion: &str) {
     let number = self.runs.len();
     self.runs.push(json!({"databaseId": 1000 + number, "headSha": commit, "status": "completed",
-      "conclusion": conclusion, "event": "push", "createdAt": format!("2026-01-01T00:{number:02}:00Z")}));
+      "conclusion": conclusion, "event": "push",
+      "createdAt": format!("2099-01-01T00:{:02}:{:02}Z", number / 60, number % 60)}));
     self.write_runs();
   }
 
@@ -360,7 +368,6 @@ exit 0
     }
     self.set("check_runs.tsv", &check_runs_tsv(None));
     self.set("workflow_runs.tsv", &workflow_runs_tsv());
-    self.set("run_view_jobs", "true");
   }
 
   /// Writes a stub's control file.

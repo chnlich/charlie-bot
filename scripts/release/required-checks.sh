@@ -103,6 +103,8 @@ judge_check_runs() {
   ' <<< "$2"
 }
 
+release_rows() { gh api --paginate "$@"; }
+
 required_checks_gate() {
   local repo=$1 commit=$2 names runs events verdict deadline line
   names="$(required_check_names "$commit")" || return 3
@@ -112,10 +114,10 @@ required_checks_gate() {
   }
   deadline=$(( $(date +%s) + RELEASE_CHECK_WAIT_SECS ))
   while :; do
-    runs="$(gh api --paginate "repos/$repo/commits/$commit/check-runs?per_page=100" \
+    runs="$(release_rows "repos/$repo/commits/$commit/check-runs?per_page=100" \
         --jq '.check_runs[] | [.name, .status, (.conclusion // ""), (.html_url // ""),
           (.check_suite.id | tostring)] | @tsv')" || return 3
-    events="$(gh api --paginate "repos/$repo/actions/runs?head_sha=$commit&per_page=100" \
+    events="$(release_rows "repos/$repo/actions/runs?head_sha=$commit&per_page=100" \
         --jq '.workflow_runs[] | [(.check_suite_id | tostring), .event, .status, (.conclusion // "")] | @tsv')" \
       || return 3
     verdict="$(judge_check_runs "$names" "$runs" "$events")"

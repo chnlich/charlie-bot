@@ -106,9 +106,11 @@
 # The follower pauses no scheduled task. A second follower waits on $CHARLIEBOT_HOME/run/release-follow.lock.
 # The last output line says what happened, with the commit and the log path.
 #
-# GitHub requests: one `gh run list` call per pass, at most 60 an hour at the default 60 s poll, plus the reads
-# release_checks makes for a commit whose ci.yml run is green — normally just the newest — and the ones release.sh
-# makes for a release.
+# GitHub requests: two startup reads. Each pass reads the successful ci.yml runs of main since the live commit, one read
+# per 100 runs (GitHub lists at most 1000). Only a commit with such a run costs more: two reads for gh run list
+# (workflow and runs), then one per page of jobs, check runs and workflow runs, including any older builds tried.
+# At the default poll, selection can spend 20 reads at once and earns one every 13 s (at most 297 in an hour).
+# A one-shot dry run and release.sh's own reads during installation are outside the polling budget.
 #
 # Environment: CHARLIEBOT_HOME, CHARLIEBOT_RELEASES_DIR, CHARLIEBOT_LOG_DIR and CHARLIEBOT_RELEASE_LOG_DIR as
 # scripts/home-paths.sh names them. CHARLIEBOT_REPO_ROOT is the runtime clone; unset, it is the working directory of
@@ -154,6 +156,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # without the gate's waits.
 . "$SCRIPT_DIR/release/required-checks.sh" || exit 2
 . "$SCRIPT_DIR/release/ci-run.sh" || exit 2
+# The follower's paced GitHub reads; it replaces the two gates' read functions.
+. "$SCRIPT_DIR/release/follow-reads.sh" || exit 2
 declare -F ci_run_gate required_checks_gate > /dev/null \
   || { echo "release-follow: cannot load release gates from $SCRIPT_DIR/release" >&2; exit 2; }
 . "$SCRIPT_DIR/switch/talk-open.sh" || exit 2
@@ -185,7 +189,6 @@ for tool in git jq curl flock timeout gh ss df pgrep; do
   command -v "$tool" > /dev/null 2>&1 || { echo "release-follow: $tool is not on PATH" >&2; exit 2; }
 done
 git() { timeout -k 5 60 git "$@"; }
-gh() { timeout -k 5 60 gh "$@"; }
 gh api / --silent > /dev/null 2>&1 || { echo "release-follow: gh is not authenticated" >&2; exit 2; }
 
 HOME_DIR="$CHARLIEBOT_PROFILE_HOME"
@@ -332,19 +335,6 @@ find_runtime() {
 
 # ---- the target ----------------------------------------------------------------------------------------------------
 
-# green_commits: the commits of main whose ci.yml run succeeded, one per line. That run holds every job of a push.
-# A commit from before the workflows merged had its integration jobs in a run of its own; required_checks_gate asks
-# for each of their names on the commit, so it refuses a red or missing one and release_checks passes over a pending one.
-green_commits() {
-  local ci
-  ci=$(cd "$RUNTIME" && gh run list --workflow ci.yml --branch main --limit 100 \
-    --json headSha,status,conclusion,event,createdAt) || return 1
-  jq -r <<< "$ci" '
-    map(select((.event == "push" or .event == "workflow_dispatch") and .conclusion != "cancelled"))
-    | group_by(.headSha)
-    | map(sort_by(.createdAt) | last | select(.status == "completed" and .conclusion == "success") | .headSha)[]'
-}
-
 # A pending release gate sleeps before reading again. End only this subshell at that point so the
 # follower can try the next commit, leaving both gates and their normal release waits intact.
 release_checks() (
@@ -378,7 +368,7 @@ select_target() {
     *) FATAL="live release $live is not on main"; WHY=$FATAL; return ;;
   esac
   commits=$(git -C "$RUNTIME" rev-list "$live..origin/main") || { read_failed "git rev-list"; return; }
-  green=$(green_commits) || { READ_FAIL="gh run list"; WHY="gh could not read the check runs"; return; }
+  green=$(green_commits "$live") || { read_failed "gh api ci.yml runs"; return; }
   if [ -n "$EXCLUDE_SHA" ]; then
     # The commits that hold the excluded one are its descendants on the way to the tip: the ancestry path between
     # them, plus the excluded commit itself.

@@ -528,9 +528,10 @@ impl TaskExecutionAdapter {
       .map_err(|error| StoreError::new(format!("{error:#}")))?;
     let mut event = intent.clone();
     event[event_types::QUOTA_FAILOVER_SUMMARY] = json!(assembled.summary);
-    let guard = store.control_lock().await;
-    let event = store.append_control_fact(&guard, &meta.id, event).await?;
-    guard.release().await?;
+    // No control lock: the event is the session's own log write, ordered before the launch by this call's return,
+    // and its sync ticket is the durability wait the guard's release used to give it.
+    let event = store.append_chat_event(&meta.id, event).await?;
+    store.notify_task_tree_changed(&meta.id).await;
     Ok((assembled.note, event))
   }
 

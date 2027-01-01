@@ -5,10 +5,8 @@
 //! `ended_at` are never later than its file's modification time. The records are ordered by that time, which costs a
 //! stat of each file and no read.
 
-use std::collections::HashMap;
 use std::fs;
 use std::io::ErrorKind;
-use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 use charliebot_core::off_worker::off_worker;
@@ -16,6 +14,7 @@ use time::OffsetDateTime;
 
 use super::{read_directory, run_sort_key};
 use crate::metadata::UtcDateTime;
+use crate::newest_backends::NewestBackend;
 use crate::run_record::RunRecord;
 use crate::{Store, StoreResult, path_error};
 
@@ -26,45 +25,6 @@ const MTIME_LAG: Duration = Duration::from_secs(5);
 /// Whether a file written at `modified` can hold a time at or after `at`.
 fn may_hold(modified: SystemTime, at: UtcDateTime) -> bool {
   OffsetDateTime::from(modified + MTIME_LAG) >= at.into_inner()
-}
-
-/// The newest run that records a backend: its `(started_at, id)` key and that backend.
-type NewestBackend = Option<((UtcDateTime, String), String)>;
-
-/// Each session's [`NewestBackend`], kept once read. The walk behind it stats every run record, which
-/// takes seconds on a long-lived session whose files left the page cache. An entry stays current
-/// because every run-record write reaches [`NewestBackends::wrote`] and every change that names no
-/// record reaches [`NewestBackends::forget`], both after the session's records generation moved.
-#[derive(Default)]
-pub(crate) struct NewestBackends(Mutex<HashMap<String, NewestBackend>>);
-
-impl NewestBackends {
-  /// Apply a written record. An entry that the write may have moved to an older run is dropped.
-  pub(crate) fn wrote(&self, session_id: &str, record: &RunRecord) {
-    let mut kept = self.lock();
-    let Some(newest) = kept.get_mut(session_id) else {
-      return;
-    };
-    let key = run_sort_key(record);
-    if let Some((held, _)) = newest
-      && held.1 == record.id
-      && (record.backend.is_none() || key < *held)
-    {
-      kept.remove(session_id);
-    } else if let Some(backend) = &record.backend
-      && newest.as_ref().is_none_or(|(held, _)| key >= *held)
-    {
-      *newest = Some((key, backend.clone()));
-    }
-  }
-
-  pub(crate) fn forget(&self, session_id: &str) {
-    self.lock().remove(session_id);
-  }
-
-  fn lock(&self) -> MutexGuard<'_, HashMap<String, NewestBackend>> {
-    self.0.lock().expect("newest backends mutex is not poisoned")
-  }
 }
 
 impl Store {

@@ -50,7 +50,6 @@ pub use charliebot_core::run_kind::RunKind;
 
 mod finish;
 mod newest_runs;
-pub(crate) use newest_runs::NewestBackends;
 mod outside_stop;
 mod stop_requests;
 

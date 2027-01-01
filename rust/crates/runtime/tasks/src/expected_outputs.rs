@@ -690,6 +690,7 @@ async fn check_expected_outputs(
 #[cfg(test)]
 mod tests {
   use super::*;
+  use std::process::Command;
 
   #[test]
   fn declaration_is_required_and_none_cannot_hide_outputs() {
@@ -747,7 +748,7 @@ mod tests {
     let output = output_dir.join("out.md");
     std::fs::write(&output, "evidence").unwrap();
     let output = output.to_str().unwrap().to_string();
-    let pattern = format!("{}/*.md", glob::Pattern::escape(output_dir.to_str().unwrap()));
+    let pattern = format!("{}/*.md", Pattern::escape(output_dir.to_str().unwrap()));
     let validate_in_root = |spec: &str| {
       validate_for_task(
         spec,
@@ -1004,7 +1005,7 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("artifacts/nested")).unwrap();
     std::fs::write(dir.path().join("artifacts/gate.txt"), "evidence").unwrap();
-    let root = glob::Pattern::escape(dir.path().to_str().unwrap());
+    let root = Pattern::escape(dir.path().to_str().unwrap());
     let absent = format!("{root}/artifacts/missing*");
     let directory_glob = format!("{root}/artifacts/nested*");
     let directory = format!("{root}/artifacts/nested");
@@ -1083,8 +1084,7 @@ mod tests {
   #[ignore = "integration"]
   async fn references_are_checked_after_fetching_the_remote() {
     fn git(dir: &Path, args: &[&str]) {
-      let output =
-        std::process::Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+      let output = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
       assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     }
 

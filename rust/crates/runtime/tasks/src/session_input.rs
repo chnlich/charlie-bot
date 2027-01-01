@@ -91,9 +91,11 @@ fn stamp(time: SystemTime) -> String {
 
 #[cfg(test)]
 mod tests {
+  use std::fs::File;
   use std::sync::{Mutex, MutexGuard};
 
   use serde_json::json;
+  use tempfile::{Builder, TempDir};
 
   use super::*;
   use charliebot_core::run_token::{self, RunTokenClaims};
@@ -135,7 +137,7 @@ mod tests {
   const RUN: &str = "synthetic-run";
 
   /// A home whose `synthetic-session` has session metadata and one run record started at `started_at`.
-  fn fixture(started_at: &str) -> (tempfile::TempDir, PathBuf) {
+  fn fixture(started_at: &str) -> (TempDir, PathBuf) {
     let home = tempfile::tempdir().unwrap();
     let session_dir = home.path().join("sessions").join(SESSION);
     let run_dir = session_dir.join("data").join("runs").join(RUN);
@@ -173,7 +175,7 @@ mod tests {
   /// Set `file`'s mtime to the instant `stamp` names; the freshness cases pin it instead of reading the clock.
   fn set_mtime(file: &Path, stamp: &str) {
     let mtime = SystemTime::from(UtcDateTime::parse(stamp).expect("a stamp parses").into_inner());
-    std::fs::File::options()
+    File::options()
       .write(true)
       .open(file)
       .and_then(|handle| handle.set_modified(mtime))
@@ -197,7 +199,7 @@ mod tests {
   #[test]
   fn a_tmpfs_file_outside_the_session_directory_is_refused() {
     let (home, _session_dir) = fixture("2020-01-01T00:00:00.000000Z");
-    let tmp = tempfile::Builder::new().prefix("session-input-").tempdir().unwrap();
+    let tmp = Builder::new().prefix("session-input-").tempdir().unwrap();
     let file = tmp.path().join("reply.txt");
     std::fs::write(&file, "text").unwrap();
     let _env = TokenEnv::set(None);

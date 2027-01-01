@@ -118,23 +118,43 @@ pub async fn native_one_shot_text(
 
 /// The final answer of a run: the `result` text of its first result event. Each backend's translator writes its final
 /// answer into that event, and Claude Code writes it there itself, so the assistant text before it is never joined.
-/// Cloning shares the collector, so the event callback and the reader see the same result.
+/// The message of the run's latest error event before that result is kept beside it: a failed turn's result event
+/// often carries no text, and the error event is where the provider states its refusal. Cloning shares the collector,
+/// so the event callback and the reader see the same result.
 #[derive(Clone, Default)]
 pub struct FinalResult {
+  state: Arc<Mutex<FinalResultState>>,
+}
+
+/// What the run's events have said so far.
+#[derive(Default)]
+struct FinalResultState {
   /// The first result event of the run, or `None` before one arrives.
-  result_event: Arc<Mutex<Option<Value>>>,
+  result_event: Option<Value>,
+  /// The message of the run's latest error event before its result event, or `None` before one arrives.
+  error_message: Option<String>,
 }
 
 impl FinalResult {
   /// The event callback a run feeds its translated events to.
   pub fn on_event(&self) -> EventFn {
-    let result_event = Arc::clone(&self.result_event);
+    let state = Arc::clone(&self.state);
     Arc::new(move |event: Value| -> BoxFuture<'static, anyhow::Result<()>> {
-      let result_event = Arc::clone(&result_event);
+      let state = Arc::clone(&state);
       Box::pin(async move {
-        if event.get("type").and_then(Value::as_str) == Some(event_types::RESULT) {
-          let mut slot = result_event.lock().expect("final result lock is not poisoned");
-          slot.get_or_insert(event);
+        let mut state = state.lock().expect("final result lock is not poisoned");
+        match event.get("type").and_then(Value::as_str) {
+          Some(event_types::RESULT) => {
+            state.result_event.get_or_insert(event);
+          }
+          Some(event_types::ERROR) if state.result_event.is_none() => {
+            if let Some(message) = event.get("message").and_then(Value::as_str)
+              && !message.trim().is_empty()
+            {
+              state.error_message = Some(message.trim().to_string());
+            }
+          }
+          _ => {}
         }
         Ok(())
       })
@@ -142,16 +162,22 @@ impl FinalResult {
   }
 
   /// The final answer, trimmed. It is empty when the result event's text is empty, which each caller judges. Fails when
-  /// the run emitted no result event, carries no result text, or marks the result as an error.
+  /// the run emitted no result event or the result event carries no text. An error result fails with its own text, or
+  /// with the run's error event message when its text is empty or absent.
   pub fn text(&self) -> anyhow::Result<String> {
-    let slot = self.result_event.lock().expect("final result lock is not poisoned");
-    let Some(event) = slot.as_ref() else {
+    let state = self.state.lock().expect("final result lock is not poisoned");
+    let Some(event) = state.result_event.as_ref() else {
       bail!("the run ended without a final result event");
     };
     if event.get(event_types::IS_ERROR).and_then(Value::as_bool) == Some(true) {
-      match event.get("result").and_then(Value::as_str) {
-        Some(text) => bail!("the final result event is an error result: {text}"),
-        None => bail!("the final result event is an error result with no text"),
+      let result_text =
+        event.get("result").and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty());
+      match (result_text, state.error_message.as_deref()) {
+        (Some(text), _) => bail!("the final result event is an error result: {text}"),
+        (None, Some(message)) => bail!(
+          "the final result event is an error result with no text; the run's error event reports: {message}"
+        ),
+        (None, None) => bail!("the final result event is an error result with no text"),
       }
     }
     match event.get("result").and_then(Value::as_str) {
@@ -205,7 +231,10 @@ pub(crate) mod tests {
   use std::path::{Path, PathBuf};
 
   use charliebot_services::RuntimeHooks;
-  use charliebot_services::backend::{AgentBackend, Env, LaunchArgs, Translate, TransportKind};
+  use charliebot_services::backend::{
+    AgentBackend, Env, LaunchArgs, MemberFailure, Translate, TransportKind,
+  };
+  use charliebot_store::metadata::UtcDateTime;
   use serde_json::json;
 
   pub(crate) struct ScriptedBackend {
@@ -327,6 +356,98 @@ pub(crate) mod tests {
       .await
       .unwrap();
     assert_eq!(explicit_success.text().unwrap(), "answer");
+  }
+
+  /// A failed turn's error result often carries no text: the provider's refusal is the error event before it, so the
+  /// failure names that event's message. The callers' refusal classification then reads the provider's reason, and a
+  /// reset the message states sets the hold's end. An error result with its own text keeps it, and a success stays
+  /// the answer whatever error event came before.
+  #[tokio::test]
+  async fn an_error_result_without_text_reports_the_error_event_message() {
+    let now = UtcDateTime::parse("2026-01-01T00:00:00Z").expect("fixed time parses");
+
+    let failed = FinalResult::default();
+    failed.on_event()(json!({
+      "type": "error",
+      "message": "⚠ Your AI credits balance is too low to continue.",
+      "content": "⚠ Your AI credits balance is too low to continue."
+    }))
+    .await
+    .unwrap();
+    failed.on_event()(json!({"type":"result","is_error":true,"result":""})).await.unwrap();
+    let message = failed.text().unwrap_err().to_string();
+    assert!(message.contains("credits balance is too low"), "{message}");
+    let refusal = crate::provider_refusal::classify(&message, None, now);
+    assert_eq!(refusal.failure, MemberFailure::Quota);
+    assert_eq!(refusal.resets_at, None);
+
+    let reset = FinalResult::default();
+    reset.on_event()(json!({
+      "type": "error",
+      "message": "Individual quota reached. Resets in 110h5m41s."
+    }))
+    .await
+    .unwrap();
+    reset.on_event()(json!({"type":"result","is_error":true})).await.unwrap();
+    let message = reset.text().unwrap_err().to_string();
+    let refusal = crate::provider_refusal::classify(&message, None, now);
+    assert_eq!(refusal.failure, MemberFailure::Quota);
+    assert_eq!(
+      refusal.resets_at,
+      Some(UtcDateTime::parse("2026-01-05T14:05:41Z").expect("fixed time parses"))
+    );
+
+    let own_text = FinalResult::default();
+    own_text.on_event()(json!({"type":"error","message":"error event text"})).await.unwrap();
+    own_text.on_event()(json!({"type":"result","is_error":true,"result":"result text"}))
+      .await
+      .unwrap();
+    let message = own_text.text().unwrap_err().to_string();
+    assert!(message.contains("result text"), "{message}");
+    assert!(!message.contains("error event text"), "{message}");
+
+    let recovered = FinalResult::default();
+    recovered.on_event()(json!({"type":"error","message":"quota exhausted"})).await.unwrap();
+    recovered.on_event()(json!({"type":"result","result":"answer"})).await.unwrap();
+    assert_eq!(recovered.text().unwrap(), "answer");
+
+    let bare = FinalResult::default();
+    bare.on_event()(json!({"type":"result","is_error":true,"result":""})).await.unwrap();
+    assert!(bare.text().unwrap_err().to_string().contains("error result with no text"));
+  }
+
+  /// A one-shot whose turn fails with an error event and an empty error result fails with the error event's message,
+  /// so the callers' refusal classification reads the provider's reason.
+  #[tokio::test]
+  async fn agent_one_shot_text_fails_with_the_error_event_of_a_failed_turn() {
+    let root = tempfile::tempdir().unwrap();
+    let script = concat!(
+      "cat <<'EVENTS'\n",
+      "{\"type\":\"error\",\"message\":\"⚠ Your AI credits balance is too low to continue.\",\"content\":\"⚠ Your AI credits balance is too low to continue.\"}\n",
+      "{\"type\":\"result\",\"result\":\"\",\"is_error\":true}\n",
+      "EVENTS\n"
+    )
+    .to_string();
+    let built = BuiltBackend {
+      backend: Box::new(ScriptedBackend {
+        script,
+        native_answer: None,
+        seen_log_dir: Arc::new(Mutex::new(None)),
+      }),
+      launch: LaunchArgs::default(),
+      backend_type: "scripted".to_string(),
+      registry: Arc::new(RuntimeHooks::new()),
+    };
+    let base_env = crate::gh_wrapper::stub_environment(root.path(), "/bin:/usr/bin");
+
+    let error =
+      agent_one_shot_text(built, &base_env, "prompt", "system", None, &StartupStop::default())
+        .await
+        .expect_err("a failed turn is a failed one-shot");
+    let message = format!("{error:#}");
+    assert!(message.contains("credits balance is too low"), "{message}");
+    let refusal = crate::provider_refusal::classify(&message, None, UtcDateTime::now());
+    assert_eq!(refusal.failure, MemberFailure::Quota);
   }
 
   #[tokio::test]

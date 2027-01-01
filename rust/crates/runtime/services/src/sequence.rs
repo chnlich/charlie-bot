@@ -635,8 +635,11 @@ mod tests {
   use std::sync::Mutex;
   use std::sync::OnceLock;
 
+  use charliebot_core::config::ConfigSchema;
   use charliebot_store::metadata::{SessionMetadata, TaskProfile};
-  use charliebot_store::{CreateTask, RunKind, RunRecord, StoreError, StoreHooks, TaskCaller};
+  use charliebot_store::{
+    CreateTask, EmptyRuntimeEventHooks, RunKind, RunRecord, StoreError, StoreHooks, TaskCaller,
+  };
   use serde_json::{Map, Value};
 
   use super::*;
@@ -912,11 +915,7 @@ mod tests {
     });
 
     let home = tempfile::tempdir().unwrap();
-    let cfg = charliebot_core::config::load_config(
-      home.path(),
-      &charliebot_core::config::ConfigSchema::default(),
-    )
-    .unwrap();
+    let cfg = charliebot_core::config::load_config(home.path(), &ConfigSchema::default()).unwrap();
     let hooks = Arc::new(InertHooks);
     let store = Arc::new(
       Store::new(
@@ -928,7 +927,7 @@ mod tests {
           sequence_listing: Some(hooks.clone()),
           sequence_archive: Some(hooks.clone()),
           sequence_binding_mover: Some(hooks.clone()),
-          runtime_events: Some(Arc::new(charliebot_store::EmptyRuntimeEventHooks)),
+          runtime_events: Some(Arc::new(EmptyRuntimeEventHooks)),
         },
       )
       .unwrap(),

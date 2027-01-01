@@ -92,6 +92,7 @@ mod tests {
   use charliebot_store::run_identity::RUN_IDENTITY_NOT_LAUNCHED_DETAIL;
   use charliebot_store::{RunKind, RunOutcome, RunOutcomeKind, RunRecord};
   use serde_json::{Map, Value, json};
+  use tempfile::TempDir;
 
   use super::*;
   use crate::RuntimeHooks;
@@ -99,7 +100,7 @@ mod tests {
 
   const KEY: &str = "synthetic-access-key";
 
-  fn feature_context(key: Option<&str>) -> (tempfile::TempDir, Arc<FeatureContext>) {
+  fn feature_context(key: Option<&str>) -> (TempDir, Arc<FeatureContext>) {
     let home = tempfile::tempdir().unwrap();
     if let Some(key) = key {
       std::fs::write(

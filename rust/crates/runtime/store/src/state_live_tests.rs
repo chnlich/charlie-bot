@@ -11,6 +11,7 @@ use charliebot_state_db::StateReader;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::mpsc::error::TryRecvError;
 
+use crate::Store;
 use crate::run_records::run_record_text;
 use crate::store::test_support::{make_test_store, wait_until, write_manager_session};
 use crate::test_doubles::blank_run_record;
@@ -36,6 +37,16 @@ fn loop_until_report(faults: &mut UnboundedReceiver<String>) -> String {
       Err(error) => panic!("the fault channel closed: {error}"),
     }
   }
+}
+
+/// The wait of run `run`'s held note, once the note has gone back: the fault report reaches the test first.
+fn held_note_wait(store: &Store, id: &str, run: &str) -> Duration {
+  wait_until("the held note", || store.state_live.held_run_not_before(id, run).is_some());
+  store
+    .state_live
+    .held_run_not_before(id, run)
+    .expect("the note is held")
+    .saturating_duration_since(Instant::now())
 }
 
 #[test]
@@ -67,11 +78,7 @@ fn an_unreadable_run_record_backs_off_reports_once_and_repairs() {
   assert!(report.contains("run-1"), "the report names the run: {report}");
 
   // The note went back on the first backoff wait, so the first minute holds at most three reads of the file.
-  let held = store
-    .state_live
-    .held_run_not_before("damaged", "run-1")
-    .expect("the damaged run's note is held");
-  let wait = held.saturating_duration_since(Instant::now());
+  let wait = held_note_wait(&store, "damaged", "run-1");
   assert!(
     wait > Duration::from_secs(20) && wait <= Duration::from_secs(30),
     "the first backoff waits half a minute: {wait:?}"
@@ -130,12 +137,7 @@ fn a_run_record_that_is_not_utf8_backs_off_and_is_reported() {
 
   let report = loop_until_report(&mut faults);
   assert!(report.contains("run-1"), "the report names the run: {report}");
-  // The report is sent before the note goes back.
-  wait_until("the held note", || {
-    store.state_live.held_run_not_before("damaged", "run-1").is_some()
-  });
-  let held = store.state_live.held_run_not_before("damaged", "run-1").expect("the note is held");
-  let wait = held.saturating_duration_since(Instant::now());
+  let wait = held_note_wait(&store, "damaged", "run-1");
   assert!(wait > Duration::from_secs(20), "the first backoff waits half a minute: {wait:?}");
 
   store.stop_state_live();

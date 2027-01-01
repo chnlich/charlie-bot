@@ -98,6 +98,7 @@ mod metadata_lock;
 mod model_switch_events;
 mod narrowed;
 mod ndjson;
+mod newest_backends;
 mod non_finite_constants;
 mod page_links;
 mod parallel_run_scan;

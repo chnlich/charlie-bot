@@ -14,6 +14,7 @@ use time::OffsetDateTime;
 
 use super::{read_directory, run_sort_key};
 use crate::metadata::UtcDateTime;
+use crate::newest_backends::NewestBackend;
 use crate::run_record::RunRecord;
 use crate::{Store, StoreResult, path_error};
 
@@ -29,11 +30,20 @@ fn may_hold(modified: SystemTime, at: UtcDateTime) -> bool {
 impl Store {
   /// The backend of the newest run, in `(started_at, id)` order, that records one.
   pub fn latest_run_backend(&self, session_id: &str) -> StoreResult<Option<String>> {
-    Ok(
-      self
-        .newest_run_record_where(session_id, |run| run.backend.is_some())?
-        .and_then(|run| run.backend),
-    )
+    if let Some(newest) = self.newest_backends.lock().get(session_id) {
+      return Ok(newest.as_ref().map(|(_, backend)| backend.clone()));
+    }
+    let generation = self.session_records_generation(session_id);
+    let newest: NewestBackend = self
+      .newest_run_record_where(session_id, |run| run.backend.is_some())?
+      .and_then(|run| Some((run_sort_key(&run), run.backend?)));
+    let backend = newest.as_ref().map(|(_, backend)| backend.clone());
+    let mut kept = self.newest_backends.lock();
+    // A write during the walk found no entry to update, so the walk's answer may predate it.
+    if self.session_records_generation(session_id) == generation {
+      kept.insert(session_id.to_string(), newest);
+    }
+    Ok(backend)
   }
 
   /// The last run in `(started_at, id)` order that `wanted` accepts. The records are read newest write first, until no
@@ -143,5 +153,31 @@ mod tests {
 
     assert_eq!(store.latest_run_backend("synthetic").unwrap().as_deref(), Some("new-backend"));
     assert_eq!(store.latest_run_backend("absent").unwrap(), None);
+  }
+
+  /// A kept answer follows later run writes: a newer run replaces it without a read, and a rewrite
+  /// that takes the backend from the newest run sends the next call back to the files.
+  #[tokio::test]
+  async fn a_kept_latest_backend_follows_later_writes() {
+    let (_home, store) = make_test_store();
+    let guard = store.control_lock().await;
+    let run = |id: &str, month: u8, backend: Option<&str>| {
+      let started_at = format!("2025-{month:02}-01T00:00:00Z");
+      serde_json::from_value::<RunRecord>(
+        json!({"id": id, "session_id": "synthetic", "started_at": started_at, "backend": backend}),
+      )
+      .unwrap()
+    };
+    let latest = || store.latest_run_backend("synthetic").unwrap();
+    store.register_run_locked(&guard, "synthetic", run("a", 1, Some("one")), None).await.unwrap();
+    assert_eq!(latest().as_deref(), Some("one"));
+
+    store.register_run_locked(&guard, "synthetic", run("b", 2, Some("two")), None).await.unwrap();
+    let reads = store.run_record_read_count();
+    assert_eq!(latest().as_deref(), Some("two"));
+    assert_eq!(store.run_record_read_count(), reads);
+
+    store.write_run_record("synthetic", &run("b", 2, None)).unwrap();
+    assert_eq!(latest().as_deref(), Some("one"));
   }
 }

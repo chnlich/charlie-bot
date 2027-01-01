@@ -395,11 +395,11 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     // times a second at most.
     function pageChanged() {
       commentState.contentRight = null;
-      if (commentState.fitScheduled || !railIsSide()) return;
+      if (commentState.fitScheduled) return;
       commentState.fitScheduled = true;
       window.setTimeout(function() {
         commentState.fitScheduled = false;
-        fitRail();
+        if (railIsSide()) fitRail();
         window.__cbcArtifactParts.scheduleMarks();
       }, 100);
     }

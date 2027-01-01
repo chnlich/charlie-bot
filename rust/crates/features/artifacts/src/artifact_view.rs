@@ -272,6 +272,8 @@ fn artifact_icon_script(features: &FeatureContext) -> ViewResult<String> {
       "expand-up",
       "disclosure",
       "disclosure-open",
+      "more",
+      "waiting-on-you",
     ]))
     .map_err(|error| internal_error("ValueError", error.to_string()))
 }

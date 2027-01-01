@@ -174,6 +174,59 @@ async fn a_question_reads_only_a_served_page_for_the_operator_and_shows_no_secre
   assert!(!prompt.contains("code()"), "{prompt}");
 }
 
+/// What a read of a running question answers as the run writes: each text takes the place of the one before it, leaves
+/// masked and with no dead link, and stays on the server when the mask cannot load.
+#[test]
+fn a_running_question_shows_its_newest_text_masked_until_the_answer_replaces_it() {
+  let home = TempDir::new().unwrap();
+  let cfg = scripted_config(home.path(), &[], &[], &[]);
+  let secrets = home.path().join(CREDENTIALS_FILENAME);
+  fs::write(&secrets, format!("synthetic:\n  api_key: {SECRET}\n")).unwrap();
+  let question = Question {
+    cfg: Arc::new(cfg),
+    page: home.path().join("page.html"),
+    prompt: String::new(),
+    system: String::new(),
+    records: PageRecords::new(home.path(), "artifacts/page.html".to_string()),
+    passage: Passage {
+      quote: "Shown.".into(),
+      context: String::new(),
+      before: None,
+      occurrence: 0,
+    },
+    question: "why?".into(),
+  };
+  let jobs: Arc<Jobs> = Arc::default();
+  let id = jobs.start().unwrap();
+  let on_step = question.follow(Arc::default(), Arc::clone(&jobs), id.clone());
+  let so_far = || serde_json::to_value(jobs.read(&id).unwrap()).unwrap()["so_far"].clone();
+  let read_file = || LookupStep::Started {
+    id: "t1".into(),
+    tool: "Read".into(),
+    input: json!({"file_path": "/repo/tool.py"}),
+  };
+
+  assert_eq!(so_far(), Value::Null);
+  on_step(LookupStep::Wrote("Off by default.".into()));
+  on_step(read_file());
+  assert_eq!(so_far(), json!("Off by default."));
+  let mount = file_urls::FILE_SERVER_MOUNT;
+  on_step(LookupStep::Wrote(format!("See [gone]({mount}/no/such/file), key {SECRET}.")));
+  on_step(read_file());
+  assert_eq!(so_far(), json!("See gone, key <masked: credentials.yaml synthetic.api_key>."));
+
+  fs::write(&secrets, "synthetic: [").unwrap();
+  on_step(LookupStep::Wrote(format!("key {SECRET}")));
+  assert_eq!(so_far(), Value::Null);
+
+  let done = JobState::Done { answer: "It is off.".into(), lookups: Vec::new(), answered_at: None };
+  jobs.end(&id, 3, done);
+  assert_eq!(
+    serde_json::to_value(jobs.read(&id).unwrap()).unwrap(),
+    json!({"state": "done", "seconds": 3, "answer": "It is off.", "lookups": []})
+  );
+}
+
 #[test]
 fn records_written_together_stay_readable_past_a_cut_line() {
   let home = TempDir::new().unwrap();

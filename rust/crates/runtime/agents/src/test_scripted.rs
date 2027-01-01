@@ -16,7 +16,7 @@ use charliebot_services::HookError;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::backend::{
   AgentBackend, BackendFactory, BackendTraits, BackendTypeRegistration, Env, LaunchArgs,
-  LookupCall, LookupRequest, ResumeStyle, ReviewImageReads, Translate, TransportKind,
+  LookupRequest, LookupStep, ResumeStyle, ReviewImageReads, Translate, TransportKind,
 };
 use futures_util::future::BoxFuture;
 use serde_json::Value;
@@ -265,7 +265,7 @@ impl AgentBackend for ScriptedBackend {
     base_env: &'a Env,
     request: LookupRequest<'a>,
   ) -> Option<BoxFuture<'a, anyhow::Result<String>>> {
-    let on_call = Arc::clone(&request.on_call);
+    let on_step = Arc::clone(&request.on_step);
     let answer = self.one_shot_text(base_env, request.prompt, request.system, None)?;
     Some(Box::pin(async move {
       for (id, command, refused) in [
@@ -274,12 +274,12 @@ impl AgentBackend for ScriptedBackend {
         ("3", "charliebot linear read '{ issue(id: \"AB-12\") { title } }'", false),
       ] {
         let input = serde_json::json!({"command": command});
-        on_call(LookupCall::Started {
+        on_step(LookupStep::Started {
           id: id.to_string(),
           tool: charliebot_core::event_types::SHELL_TOOL.to_string(),
           input,
         });
-        on_call(LookupCall::Ended { id: id.to_string(), refused });
+        on_step(LookupStep::Ended { id: id.to_string(), refused });
       }
       answer.await
     }))

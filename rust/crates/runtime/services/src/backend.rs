@@ -12,7 +12,7 @@ pub use crate::hooks::{
   ContextLimits, ContextStateFn, EXTRA_FLAGS_BACKEND_KWARG, EmitFn, Env, ExitedProbe,
   FallbackDetector, FinalStdoutOutcome, IMPROVE_TOKEN_MIN_SECONDS, IMPROVE_TOKEN_SHORT_EXIT,
   IdleArmContext, IdleStartGate, Launch, LaunchArgs, LaunchContext, LaunchKind, LaunchRefused,
-  LaunchWatch, LoginRecord, LookupCall, LookupRequest, OptionModel, ReadingLimitsFn, ReattachHold,
+  LaunchWatch, LoginRecord, LookupRequest, LookupStep, OptionModel, ReadingLimitsFn, ReattachHold,
   RecordAccountFn, RecordedRequest, RemoteLaunch, ResumeStyle, RetryAfter, ReviewImageReads,
   RunningTurnsFn, RuntimeHooks, ServeProcessSpec, ServeTransport, ServeTurn, ServeTurnArgs,
   ServeTurnResult, SessionContextStateFn, SideAnswer, SideCommand, SideFork, SideForkRequest,

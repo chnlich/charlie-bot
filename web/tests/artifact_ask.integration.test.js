@@ -516,6 +516,57 @@ test('an answer read near its end keeps its line when the box is placed again', 
   await load();
 });
 
+test('a finding so far shows above the line, and the draft, focus and scroll stay through it and the answer', async () => {
+  await resize({width: 1280, height: 900, touch: false});
+  await page.evaluate('sessionStorage.clear()');
+  await load();
+  const field = 'document.querySelector(".__cbc-popover textarea")';
+  const thread = 'document.querySelector(".__cbc-thread")';
+  const found = text('.__cbc-answer');
+  const held = () => page.evaluate(`[${field}.value, document.activeElement === ${field}, ${thread}.scrollTop]`);
+  const finding = (words) => ({state: 'working', seconds: 22, step: 'searching the code', so_far: words});
+  stub.read = finding('默认是关的；再看实际的配置。\n\n'.repeat(40));
+  await page.evaluate(OPEN);
+  await page.evaluate(ask('现在开了吗？'));
+  await waitFor(`(${found}).includes("默认是关的")`, 'the finding');
+  assert.equal(await page.evaluate(NOTE), 'So far, still checking, 22 s · searching the code');
+  // The finding is taller than the thread, and the line stays in sight below it.
+  assert.equal(await page.evaluate(`(() => {
+    const line = ${thread}.lastChild.getBoundingClientRect();
+    const box = ${thread}.getBoundingClientRect();
+    return ${thread}.scrollHeight > ${thread}.clientHeight && line.top >= box.top && line.bottom <= box.bottom + 1;
+  })()`), true);
+  await saveProofScreenshot(page);
+  await page.evaluate(`${field}.value = "那单位呢"; ${field}.dispatchEvent(new Event("input"));`
+    + ` ${field}.focus(); ${thread}.scrollTop = 120`);
+
+  stub.read = finding('配置里打开了它。\n\n'.repeat(40));
+  await waitFor(`(${found}).includes("配置里打开了它")`, 'the newer finding');
+  assert.deepEqual(await held(), ['那单位呢', true, 120]);
+
+  // A reload reads the text again: the tab does not keep it.
+  assert.equal(await page.evaluate('JSON.stringify(sessionStorage).includes("配置里打开了它")'), false);
+  await load();
+  await page.evaluate(OPEN);
+  await waitFor(`(${found}).includes("配置里打开了它")`, 'the finding after a reload');
+
+  // A later member of the pool starts over: its reply has no text yet.
+  stub.read = {state: 'working', seconds: 30, step: null};
+  await waitFor(`(${NOTE}) === "Looking it up, 30 s"`, 'the line with no finding');
+  assert.equal(await page.evaluate('document.querySelectorAll(".__cbc-answer").length'), 0);
+  stub.read = finding('配置里打开了它。\n\n'.repeat(40));
+  await waitFor(`(${found}).includes("配置里打开了它")`, 'the finding again');
+  await sleep(100);
+  await page.evaluate(`${field}.focus(); ${thread}.scrollTop = 120`);
+  stub.read = {state: 'done', seconds: 70, answer: '现在这版没有打开。\n\n'.repeat(40), lookups: []};
+  await waitFor(`(${found}).includes("现在这版没有打开")`, 'the final answer');
+  assert.deepEqual(await held(), ['那单位呢', true, 120]);
+  assert.equal(await page.evaluate('document.querySelectorAll(".__cbc-answer").length'), 1);
+  assert.match(await page.evaluate(NOTE), /^70 s/);
+  await page.evaluate('sessionStorage.clear()');
+  await load();
+});
+
 // A second run of the renderer files would show the answer's own HTML as markup.
 test('a renderer file that fails once shows the error, not the answer', async () => {
   await page.send('Network.enable');
@@ -538,6 +589,8 @@ test('the states of the box and the marks at each window size', {skip: !SHOTS_DI
   const states = {
     working: [{state: 'working', seconds: 9, step: 'reading the history of amounts.js'},
       `(${NOTE}).startsWith("Looking it up")`],
+    'so-far': [{state: 'working', seconds: 22, step: 'reading chocolate_cake_ingredients.js',
+      so_far: `${ANSWER.split('<img')[0]}\n\n`.repeat(4)}, `(${text('.__cbc-answer')}) !== ""`],
     'answer-short': [done(SHORT_LOOKUPS), `(${NOTE}).startsWith("16 s")`],
     'answer-long': [done(LONG_LOOKUPS), `(${NOTE}).startsWith("16 s")`],
     error: [{state: 'failed', seconds: 300, error: 'it ran for 5 minutes without finishing'},
@@ -586,7 +639,7 @@ test('the states of the box and the marks at each window size', {skip: !SHOTS_DI
       fs.writeFileSync(path.join(SHOTS_DIR, `${name}-${size.width}x${size.height}.png`), Buffer.from(data, 'base64'));
       if (read.state === 'working') {
         stub.read = done([]);
-        await waitFor(`!!document.querySelector(".__cbc-answer") || (${MARK}) === "Answer ready"`, 'poll finished');
+        await waitFor(`(${NOTE}).startsWith("16 s") || (${MARK}) === "Answer ready"`, 'poll finished');
       }
     }
   }

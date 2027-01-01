@@ -206,7 +206,8 @@ fn check_config_loads_an_older_talk_block_and_names_its_keys_to_remove() {
   const OLD: &str = r#""model": "synthetic-live", "endpoint": "https://synthetic.invalid/v1beta",
     "credential": "absent.api_key", "use_relay": True, "session": "s-1", "speech_model": "synthetic-speech""#;
   const TRIAL: &str = r#""trial": {"session": "s-2", "model": "synthetic-live",
-    "endpoint": "wss://synthetic.invalid/live", "credential": "gemini.api_key"}"#;
+    "endpoint": "wss://synthetic.invalid/live", "credential": "gemini.api_key",
+    "enable_speaker_gate": True}"#;
   const KEYS: &str = "remove the unread keys voice.talk.credential, voice.talk.endpoint, voice.talk.model, \
     voice.talk.session, voice.talk.speech_model, voice.talk.use_relay";
   const NEEDS: &str = "Talk needs voice.talk.trial with session, model, endpoint and credential";

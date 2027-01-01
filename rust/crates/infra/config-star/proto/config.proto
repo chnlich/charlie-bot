@@ -274,6 +274,8 @@ message Voice {
     string endpoint = 3 [(buf.validate.field).required = true];
     // The credentials.yaml value, written section.field.
     string credential = 4 [(buf.validate.field).required = true];
+    // Whether another voice's utterances are kept from the service. Off when not set.
+    bool enable_speaker_gate = 5;
   }
   message Talk {
     // Unread; they still parse so that old configs load.

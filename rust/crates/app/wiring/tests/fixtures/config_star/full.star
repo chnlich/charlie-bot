@@ -139,6 +139,7 @@ options = [
         "model": "synthetic-model",
         "endpoint": "wss://trial.example",
         "credential": "synthetic.api_key",
+        "enable_speaker_gate": True,
       },
     },
   },

@@ -10,8 +10,8 @@ An option names `type: devin`, an `id`, a `label`, and a `model`: an id that `de
 login. The id is free: it need not start with `devin-`, and the usage page attributes it to the Devin source through its
 config type (`ids_by_config`). The type takes one more optional key, `data_home`, an absolute directory.
 
-`data_home` selects the login. When set, the CLI runs with `XDG_DATA_HOME=<data_home>`, and every credentials read for
-the option (the quota panel and the account provider) reads `<data_home>/devin/credentials.toml`. The CLI's session
+`data_home` selects the login. When set, the CLI runs with `XDG_DATA_HOME=<data_home>`, and the quota usage source
+reads `<data_home>/devin/credentials.toml`. The CLI's session
 store moves with it, to `<data_home>/devin/cli/sessions.db`. Unset, the option uses the host user's default login at
 `~/.local/share/devin/credentials.toml`, byte for byte as before. An option whose `data_home` is not absolute fails its
 load. Options on different logins coexist in one config, each running under its own login, and options that name one
@@ -30,9 +30,9 @@ survives a restart. The free model cools until reset so new runs leave it alone.
 [ACP recovery](../../../../../runtime/agents/src/acp/recovery.rs) limits consecutive waits using the bounds in
 [provider_refusal.rs](../../../../../runtime/agents/src/provider_refusal.rs).
 
-When a refusal ends the turn with a retryable reset within those bounds, a manager can wait and resume the same
-session. A worker waits only if no other pool member can take the input. Otherwise it fails over immediately to
-avoid sending more requests to the same limit ([backend_retry.rs](../../../../../runtime/tasks/src/backend_retry.rs)).
+A request or free-model limit that the run waited out (`waited_in_run`, [devin_cli.rs](devin_cli.rs)) gets no second
+wait. For another retryable reset within those bounds, a manager can wait and resume; a worker waits only if no other
+pool member can take the input ([backend_retry.rs](../../../../../runtime/tasks/src/backend_retry.rs)).
 The wait limit does not shorten the cooldown.
 
 ### The print-mode capture

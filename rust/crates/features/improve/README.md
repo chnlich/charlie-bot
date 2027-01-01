@@ -12,6 +12,6 @@ state lives under `sessions/<sid>/loops/`; the sequence controller owns every Ru
 - The loop takes its backend from the request, else from `backends.calls.improve`, else from the session that starts it.
   A pooled
   iteration whose member fails on quota cools it, so the next iteration selects again.
-- A restarted server goes on with a running loop, so the child id is derived from the loop id, and each Run id from
-  the loop id and the iteration number ([sequence.rs](src/sequence.rs)). A change to an id scheme
-  would launch a duplicate for a loop that is already running.
+- Stable ids prevent duplicates on restart ([sequence.rs](src/sequence.rs)). The loop identifies its child.
+  Run ids use the loop and iteration, plus the attempt for an iteration run. A wake adds its number to the
+  iteration or target check request id.

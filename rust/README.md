@@ -28,7 +28,8 @@ The [CI workflow](../.github/workflows/ci.yml) defines the Rust jobs and their c
   untouched test over the gate is measured again on a second machine, in `rust-test-recheck` (`frontend-test-recheck`
   does the same for `frontend-test`). The `-junit` artifacts of these jobs name the tests that the time check failed,
   and the landing gate compares them with main's.
-- `rust-lint` runs clippy over all targets with warnings as errors, the formatter check and the static guards.
+- `rust-lint` runs clippy over all targets with warnings as errors, the formatter check and some static guards;
+  `frontend-test` and `key-file-growth` run others.
 
 The same workflow runs the frontend and integration suites. The [PR body workflow](../.github/workflows/pr-body.yml)
 checks the pull request contract.
@@ -91,8 +92,6 @@ fields); a request whose client left before the response has `left=true` in plac
 - The frontend JavaScript tests are `node --test` from `web/`, as CI does.
 - The agent environment on the agent host refuses the toolchains that `dev/remote-run/README.md` lists.
 - When the runner exits 86 or 87, end the run and report the blocker with the link it prints.
-
-Some tests compare output with recorded expectations, which live beside the tests that read them.
 
 ### Shell-script tests
 

@@ -9,5 +9,4 @@ its registration order. The server keeps the late cells of `register_all` and fi
 command that needs only the hooks calls `hooks`.
 
 A binary calls `helper_entry::run` before it registers anything. A package that starts the running executable again as
-its helper, such as the OpenCode relay, gets its argument check in [helper_entry.rs](src/helper_entry.rs), so neither
-binary names the crate that starts the helper.
+its helper, such as the OpenCode relay, gets its argument check in [helper_entry.rs](src/helper_entry.rs).

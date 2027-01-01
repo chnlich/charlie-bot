@@ -64,9 +64,9 @@ SIGTERM skips that step ([recovery.rs](src/recovery.rs)).
 events are appended to the run's events log and broadcast on the thread's channel, and terminal events close the run
 ([worker.rs](src/worker.rs)). A process ended by a signal records the negated signal number as its exit code.
 
-Before a successful turn of an open task ends, a missing declared output goes back to the run in the same turn, unless
-the session has a pending trigger or the run declared a blocker. The close checks the outputs again as the final gate
-([expected_outputs_turn.rs](src/expected_outputs_turn.rs)).
+When an open task's successful turn or failed continuation ends, a missing declared output goes back to the run,
+unless a trigger is pending, a blocker is declared, the cap is hit, no conversation resumes or a check errors or fails
+([turn_hooks.rs](src/turn_hooks.rs)). The close is the gate.
 
 The `test-hooks` feature of the crate lets tests reach the worker's build and event paths directly.
 

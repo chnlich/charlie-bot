@@ -251,6 +251,7 @@ fn parse_status(status: &Value, fetched_at: UtcDateTime) -> anyhow::Result<Map<S
 }
 
 /// The daily and weekly windows of a plan that reports quota. An omitted quota percentage reads as used up.
+/// That reading is an inference: when written, no response of an exhausted personal plan was seen.
 fn plan_windows(plan_status: &Map<String, Value>) -> anyhow::Result<Vec<Value>> {
   let remaining = |key: &str| -> anyhow::Result<f64> {
     let Some(value) = plan_status.get(key) else {

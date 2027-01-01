@@ -15,10 +15,9 @@ each spawn setup sets nice).
 
 ## Tests
 
-The crate tests process transport with `/bin/sh`, `/bin/sleep` and synthetic NDJSON. Fake agent programs are not written
-as executables: Cargo builds `src/bin/fake_program.rs` once, and each fake is a symlink named for its role that points at
-that binary. The tests of the backend crate under `rust/crates/backends/all` link the same helper. No test starts an
-agent CLI or server.
+The crate tests process transport with `/bin/sh`, `/bin/sleep` and synthetic NDJSON. A new fake agent is a role-named
+symlink to the [`fake_program`](src/bin/fake_program.rs) binary, which `backends/all` tests use too. A shell-script fake
+is written with `charliebot_shell_harness::write_executable`. Both avoid ETXTBSY. No test starts an agent CLI or server.
 
 ## Backend crates
 

@@ -28,7 +28,8 @@ static ABSOLUTE_RESET_RE: LazyLock<Regex> = LazyLock::new(|| {
 /// counts its waits in a row against the same number.
 pub const MAX_AUTOMATIC_RETRIES: usize = 3;
 /// The longest stated reset that a caller waits out. A session's next message waits behind the retry, so a longer
-/// reset takes the failure path.
+/// reset takes the failure path. A waiting turn writes no output, so this wait plus a driver's margin
+/// must stay below `TURN_SILENCE_LIMIT` (`transport/silence.rs`), or the silence check ends the turn.
 pub const MAX_WAIT: Duration = Duration::from_secs(5 * 60);
 
 const BUDGET_EXCEEDED_PATTERN: &str = "budget has been exceeded";

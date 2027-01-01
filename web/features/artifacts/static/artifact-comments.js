@@ -343,6 +343,14 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         '.' + GLOBAL_PREFIX + '-thread{position:relative;max-height:58vh;overflow:auto;' +
           'overflow-wrap:anywhere;color-scheme:dark;margin-bottom:8px}' +
         '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-thread{max-height:38vh}' +
+        // A finger needs buttons of touch size with room between them, and Safari on a phone zooms the page when a
+        // field under 16 px gets the focus. Under a screen keyboard the answer leaves the taller controls their room:
+        // 180 px of the bottom strip's 60vh hold all of the strip but the answer.
+        '@media (hover:none){' +
+          '.' + GLOBAL_PREFIX + '-popover textarea{font-size:16px}' +
+          '.' + GLOBAL_PREFIX + '-actions{gap:10px}' +
+          '.' + GLOBAL_PREFIX + '-actions button{min-height:40px;padding:0 14px;font-size:14px}' +
+          '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-thread{max-height:min(38vh,calc(60vh - 180px))}}' +
         // A conversation widens the side rail itself, which keeps its scroll; its other controls keep their width.
         '.' + GLOBAL_PREFIX + '-dock:has(.' + GLOBAL_PREFIX + '-conversation){max-height:100vh}' +
         '.' + GLOBAL_PREFIX + '-dock-side:has(.' + GLOBAL_PREFIX + '-conversation){width:' +

@@ -794,6 +794,43 @@ test('the states of the box and the marks at each window size', {skip: !SHOTS_DI
   }
 });
 
+// The box's sizes: its buttons' least height and least gap, its field's letters, and whether the whole box and its
+// buttons are in the window.
+const SIZES = `(() => {
+  const box = document.querySelector('.__cbc-popover').getBoundingClientRect();
+  const row = document.querySelector('.__cbc-shortcuts').getBoundingClientRect();
+  const buttons = [...document.querySelectorAll('.__cbc-actions button')].map((b) => b.getBoundingClientRect());
+  return {height: Math.min(...buttons.map((b) => b.height)),
+    gap: Math.min(...buttons.slice(1).map((b, i) => b.left - buttons[i].right)),
+    font: getComputedStyle(document.querySelector('.__cbc-popover textarea')).fontSize,
+    inWindow: box.top >= 0 && box.bottom <= row.top + 1 && buttons.every((b) => b.bottom <= innerHeight)};
+})()`;
+
+test('a touch device gets a box with buttons and a field of touch size, and a mouse keeps its look', async () => {
+  stub.read = {state: 'done', seconds: 3, answer: '单位沿用配料表里的写法。\n\n'.repeat(40), lookups: []};
+  const sizes = async (size) => {
+    await resize(size);
+    await page.evaluate('sessionStorage.clear()');
+    await load();
+    await page.evaluate(OPEN);
+    await page.evaluate(ask('单位怎么处理？'));
+    await waitFor('!!document.querySelector(".__cbc-answer")', 'the answer');
+    await sleep(200);
+    return page.evaluate(SIZES);
+  };
+  for (const [width, height] of [[411, 830], [859, 826], [411, 500]]) {
+    const got = await sizes({width, height, touch: true});
+    if (height === 830) await saveProofScreenshot(page);
+    assert.ok(got.height >= 40 && got.gap >= 10 && got.font === '16px' && got.inWindow,
+      `${width}x${height}: ${JSON.stringify(got)}`);
+  }
+  // The browser starts with a mouse that hovers (INPUT_BROWSER_ARGS).
+  const mouse = await sizes({width: 1280, height: 900, touch: false});
+  assert.ok(mouse.height < 30 && mouse.gap === 7 && mouse.font === '13px', JSON.stringify(mouse));
+  await page.evaluate('sessionStorage.clear()');
+  await load();
+});
+
 test('a partial selection appends once to the draft beside its passage', async () => {
   await resize({width: 1920, height: 955, touch: false});
   await page.evaluate('sessionStorage.clear()');

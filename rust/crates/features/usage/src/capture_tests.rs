@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use anyhow::{Context, bail};
 
 use super::{capture_charliebot, capture_runs, capture_usage};
+use crate::calendar::Week;
 use crate::capture_phases::CapturePhases;
 use crate::count::Count;
 use crate::ledger::{LedgerRow, UsageLedger};
@@ -666,7 +667,7 @@ fn capture_charliebot_threads_masters_and_runs_together() {
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
   let counts = capture_round(&mut ledger, &config, &registry);
   assert_eq!(count_of(&counts, "charlie-bot"), 3);
-  let week = crate::calendar::Week::last_before("2026-11-03T20:00:00Z".parse().unwrap()).unwrap();
+  let week = Week::last_before("2026-11-03T20:00:00Z".parse().unwrap()).unwrap();
   let fresh = ledger.read_page(week, HOST).unwrap();
   assert_eq!(fresh.rows.iter().map(|r| r.calls).sum::<i64>(), 15);
   ledger.connection().execute("UPDATE usage SET calls=NULL", []).unwrap();
@@ -3804,7 +3805,7 @@ fn rotated_inferences_reach_the_page_and_backfill_once() {
   fs::write(raw.with_file_name("agent.raw.ndjson.1"), format!("{}\n", update(10))).unwrap();
   let mut ledger = UsageLedger::in_memory().unwrap();
   capture_round(&mut ledger, &config, &registry);
-  let week = crate::calendar::Week::last_before("2026-11-03T20:00:00Z".parse().unwrap()).unwrap();
+  let week = Week::last_before("2026-11-03T20:00:00Z".parse().unwrap()).unwrap();
   let fresh = ledger.read_page(week, HOST).unwrap();
   assert_eq!(fresh.rows[0].calls, 3);
   let db = ledger.connection();
@@ -3849,7 +3850,7 @@ fn only_claude_threads_count_distinct_assistant_ids_per_result() {
   }
   let mut ledger = UsageLedger::in_memory().unwrap();
   capture_round(&mut ledger, &config, &registry);
-  let week = crate::calendar::Week::last_before("2026-11-03T20:00:00Z".parse().unwrap()).unwrap();
+  let week = Week::last_before("2026-11-03T20:00:00Z".parse().unwrap()).unwrap();
   let page = ledger.read_page(week, HOST).unwrap();
   assert_eq!(page.rows.len(), 3);
   for account in page.rows.iter().flat_map(|r| &r.accounts) {

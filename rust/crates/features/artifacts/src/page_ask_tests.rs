@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::Path;
+use std::sync::Barrier;
 
 use axum::body::{Body, to_bytes};
 use charliebot_agents::quota_ledger::QuotaLedger;
@@ -245,7 +246,7 @@ fn records_written_together_stay_readable_past_a_cut_line() {
     lookups: Vec::new(),
     answered_at: "2027-01-01T00:00:00Z".into(),
   };
-  let together = std::sync::Barrier::new(2);
+  let together = Barrier::new(2);
   std::thread::scope(|scope| {
     for question in ["one", "two"] {
       let (records, together, record) = (&records, &together, record(question));

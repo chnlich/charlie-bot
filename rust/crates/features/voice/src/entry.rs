@@ -14,6 +14,7 @@ use crate::{api, config, relay};
 pub fn register(registry: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Result<(), HookError> {
   registry.router(api::routes, api::matches)?;
   registry.service(Arc::new(ListWarmup))?;
+  registry.service(Arc::new(talk::ProfileKeeper::default()))?;
   let tasks = tasks.clone();
   registry
     .router(move |features| talk::look::routes(features, tasks.clone()), talk::look::matches)?;

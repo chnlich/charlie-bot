@@ -1,0 +1,329 @@
+//! The speaker gate of one talk (`voice.talk.trial.enable_speaker_gate`): the relay gives it the page's frames, and it
+//! answers what goes to the voice service. An utterance runs from the page's start mark to its end mark. Once the
+//! talk has a match, the gate holds an utterance until [`DECIDE`] of speech or the end mark, then sends all of it or
+//! none of it.
+//!
+//! What the gate knows of a talk ([`TalkState`]) outlives the talk's relays, and with it a digest of the last dropped
+//! audio: a page that lost its connection before it heard of the drop sends that utterance again, and the gate drops it
+//! again without scoring it.
+//!
+//! Every doubt passes the utterance as the person's: under 1 s of speech, no profile, no model, an error, a slow
+//! scorer. The person is never shut out: the gate holds nothing before an utterance of the talk has matched, and it
+//! opens for the rest of the talk after [`DROPS_TO_OPEN`] drops with no match between them. Of a dropped utterance
+//! the gate logs the score alone, and keeps beside it only that digest, in memory.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use charliebot_compat::ws_client::Message;
+use charliebot_core::logging::VOICE_LOG_TARGET;
+use serde::Deserialize;
+use serde::de::IgnoredAny;
+use sha2::{Digest, Sha256};
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
+
+use super::{profile, speaker};
+use crate::resample::s16_le_to_f32;
+
+/// The speech an utterance is scored on.
+const DECIDE: usize = speaker::RATE as usize * 3 / 2;
+/// The most audio one utterance is held for, speech or not.
+const HOLD_LIMIT: usize = speaker::RATE as usize * 6;
+/// The longest a score may take. A later one counts as no score.
+const SCORE_BOUND: Duration = Duration::from_millis(300);
+const DROPS_TO_OPEN: u32 = 3;
+/// What the relay sends the page for a dropped utterance.
+pub(super) const DROPPED_FRAME: &str = r#"{"talkRelay":{"dropped":true}}"#;
+
+/// Scores speech against the person's voice, or `None` when it cannot tell. It may block.
+pub(super) trait Scorer: Send + Sync {
+  fn score(&self, speech: &[f32]) -> Option<f32>;
+}
+
+/// The host's model and the person's profile.
+pub(super) struct HostScorer {
+  pub(super) home: PathBuf,
+}
+
+impl Scorer for HostScorer {
+  fn score(&self, speech: &[f32]) -> Option<f32> {
+    let score = || -> anyhow::Result<Option<f32>> {
+      let Some(person) = profile::read(&self.home)? else { return Ok(None) };
+      let voice = speaker::model(&self.home)?.voice(speech)?;
+      Ok(Some(speaker::similarity(&voice, &person)))
+    };
+    score().unwrap_or_else(|error| {
+      tracing::warn!(target: VOICE_LOG_TARGET, error = %format!("{error:#}"), "talk_speaker_score_failed");
+      None
+    })
+  }
+}
+
+/// What one talk knows about its speakers. It outlives the talk's relays, which reconnect.
+#[derive(Default)]
+pub(super) struct TalkState {
+  matched: bool,
+  open: bool,
+  dropped_in_row: u32,
+  /// The audio the last dropped utterance was judged on, until another utterance is judged.
+  dropped: Option<AudioDigest>,
+}
+
+type AudioDigest = [u8; 32];
+
+fn digest_of(samples: &[f32]) -> AudioDigest {
+  let mut hash = Sha256::new();
+  samples.iter().for_each(|sample| hash.update(sample.to_le_bytes()));
+  hash.finalize().into()
+}
+
+impl TalkState {
+  fn armed(&self) -> bool {
+    self.matched && !self.open
+  }
+
+  fn apply(&mut self, score: Option<f32>) {
+    if score.is_some_and(|score| score >= speaker::THRESHOLD) {
+      self.matched = true;
+      self.dropped_in_row = 0;
+    }
+  }
+}
+
+/// The state of the talk the page names `talk`. The server relays one talk at a time, so one is kept.
+pub(super) fn talk_state(talk: &str) -> Arc<Mutex<TalkState>> {
+  static LAST: Mutex<Option<(String, Arc<Mutex<TalkState>>)>> = Mutex::new(None);
+  let mut last = LAST.lock().expect("the talk state lock");
+  match last.as_ref() {
+    Some((name, state)) if name == talk && !talk.is_empty() => state.clone(),
+    _ => {
+      let state = Arc::default();
+      *last = Some((talk.to_string(), Arc::clone(&state)));
+      state
+    }
+  }
+}
+
+#[derive(Deserialize)]
+struct Frame {
+  #[serde(rename = "realtimeInput")]
+  input: Option<Input>,
+}
+
+#[derive(Deserialize)]
+struct Input {
+  #[serde(rename = "activityStart")]
+  start: Option<IgnoredAny>,
+  #[serde(rename = "activityEnd")]
+  end: Option<IgnoredAny>,
+  audio: Option<Audio>,
+}
+
+#[derive(Deserialize)]
+struct Audio {
+  data: String,
+}
+
+fn samples_of(data: &str) -> Vec<f32> {
+  let bytes = BASE64.decode(data).unwrap_or_default();
+  s16_le_to_f32(&bytes).unwrap_or_default()
+}
+
+struct Utterance {
+  /// The frames not yet sent, or `None` once the utterance streams.
+  held: Option<Vec<Message>>,
+  samples: Vec<f32>,
+  scored: bool,
+  dropped: bool,
+}
+
+/// What one frame of the page's gives.
+#[derive(Default)]
+pub(super) struct Step {
+  /// The frames for the voice service, in order.
+  pub(super) send: Vec<Message>,
+  /// The utterance in progress, or just ended, was dropped.
+  pub(super) dropped: bool,
+}
+
+pub(super) struct Gate {
+  scorer: Arc<dyn Scorer>,
+  talk: Arc<Mutex<TalkState>>,
+  utterance: Option<Utterance>,
+  /// This relay has judged no utterance yet: its first may be the dropped one, sent again.
+  first: bool,
+  /// The scoring of an utterance that already went to the service. It writes its match to the talk itself, so the match
+  /// stays when this relay ends first.
+  pending: Option<JoinHandle<()>>,
+}
+
+impl Gate {
+  pub(super) fn new(scorer: Arc<dyn Scorer>, talk: Arc<Mutex<TalkState>>) -> Self {
+    Self { scorer, talk, utterance: None, first: true, pending: None }
+  }
+
+  fn state(&self) -> std::sync::MutexGuard<'_, TalkState> {
+    self.talk.lock().expect("the talk state lock")
+  }
+
+  pub(super) async fn take(&mut self, message: Message) -> Step {
+    let input = match &message {
+      Message::Text(text) => serde_json::from_str::<Frame>(text).ok().and_then(|frame| frame.input),
+      _ => None,
+    };
+    match input {
+      Some(Input { start: Some(_), .. }) => self.start(message).await,
+      Some(Input { end: Some(_), .. }) => self.end(message).await,
+      Some(Input { audio: Some(audio), .. }) => self.audio(message, &audio.data).await,
+      // Anything else, such as a changed instruction, is not speech: it goes at once, whatever becomes of the
+      // utterance in progress.
+      _ => Step { send: vec![message], dropped: false },
+    }
+  }
+
+  async fn start(&mut self, message: Message) -> Step {
+    if let Some(pending) = self.pending.take() {
+      waited(pending).await;
+    }
+    let first = self.first;
+    let hold = {
+      let state = self.state();
+      // An utterance that may be the dropped one sent again is held, though the gate has opened since.
+      state.armed() || (first && state.dropped.is_some())
+    };
+    let mut step = Step::default();
+    let held = if hold {
+      Some(vec![message])
+    } else {
+      step.send.push(message);
+      None
+    };
+    self.utterance = Some(Utterance { held, samples: Vec::new(), scored: false, dropped: false });
+    step
+  }
+
+  async fn audio(&mut self, message: Message, data: &str) -> Step {
+    let mut step = Step::default();
+    let Some(utterance) = self.utterance.as_mut() else {
+      // Silence between utterances keeps the service's session open.
+      step.send.push(message);
+      return step;
+    };
+    if utterance.dropped {
+      return step;
+    }
+    match utterance.held.as_mut() {
+      Some(held) => held.push(message),
+      None => step.send.push(message),
+    }
+    if utterance.scored {
+      return step;
+    }
+    utterance.samples.extend(samples_of(data));
+    let held = utterance.held.is_some();
+    let speech = speaker::speech(&utterance.samples);
+    if speech.len() >= DECIDE || (held && utterance.samples.len() >= HOLD_LIMIT) {
+      self.decide(speech, &mut step).await;
+    }
+    step
+  }
+
+  async fn end(&mut self, message: Message) -> Step {
+    let mut step = Step::default();
+    let Some(utterance) = self.utterance.as_mut() else {
+      step.send.push(message);
+      return step;
+    };
+    if utterance.dropped {
+      self.utterance = None;
+      return step;
+    }
+    match utterance.held.as_mut() {
+      Some(held) => held.push(message),
+      None => step.send.push(message),
+    }
+    if !utterance.scored {
+      let speech = speaker::speech(&utterance.samples);
+      self.decide(speech, &mut step).await;
+    }
+    self.utterance = None;
+    step
+  }
+
+  /// Scores the utterance on `speech`. A held utterance is then sent or dropped.
+  async fn decide(&mut self, mut speech: Vec<f32>, step: &mut Step) {
+    let Some(utterance) = self.utterance.as_mut() else { return };
+    utterance.scored = true;
+    let samples = std::mem::take(&mut utterance.samples);
+    let digest = utterance.held.is_some().then(|| digest_of(&samples));
+    let first = std::mem::replace(&mut self.first, false);
+    if first && digest.is_some() && self.talk.lock().expect("the talk state lock").dropped == digest
+    {
+      utterance.held = None;
+      utterance.dropped = true;
+      step.dropped = true;
+      return;
+    }
+    let enough = speech.len() >= speaker::MIN_SPEECH;
+    speech.truncate(DECIDE);
+    let scorer = self.scorer.clone();
+    if utterance.held.is_none() {
+      let talk = self.talk.clone();
+      self.pending = enough.then(|| {
+        tokio::task::spawn_blocking(move || {
+          let score = scorer.score(&speech);
+          talk.lock().expect("the talk state lock").apply(score);
+        })
+      });
+      return;
+    }
+    let score = if enough {
+      waited(tokio::task::spawn_blocking(move || scorer.score(&speech))).await.flatten()
+    } else {
+      None
+    };
+    let mut state = self.talk.lock().expect("the talk state lock");
+    state.dropped = None;
+    match score {
+      // A gate that has opened drops nothing more.
+      Some(score) if score < speaker::THRESHOLD && state.armed() => {
+        utterance.held = None;
+        utterance.dropped = true;
+        step.dropped = true;
+        state.dropped_in_row += 1;
+        state.dropped = digest;
+        tracing::info!(target: VOICE_LOG_TARGET, score, "talk_speaker_dropped");
+        if state.dropped_in_row >= DROPS_TO_OPEN {
+          state.open = true;
+          tracing::warn!(target: VOICE_LOG_TARGET, "talk_speaker_gate_opened");
+        }
+      }
+      _ => {
+        state.apply(score);
+        step.send.extend(utterance.held.take().unwrap_or_default());
+      }
+    }
+  }
+}
+
+/// The scorer's answer, or `None` when it failed or took longer than [`SCORE_BOUND`].
+async fn waited<T>(job: JoinHandle<T>) -> Option<T> {
+  match timeout(SCORE_BOUND, job).await {
+    Ok(Ok(answer)) => Some(answer),
+    Ok(Err(error)) => {
+      tracing::warn!(target: VOICE_LOG_TARGET, error = %error, "talk_speaker_scorer_failed");
+      None
+    }
+    Err(_) => {
+      tracing::warn!(target: VOICE_LOG_TARGET, "talk_speaker_scorer_slow");
+      None
+    }
+  }
+}
+
+#[cfg(test)]
+mod tests;

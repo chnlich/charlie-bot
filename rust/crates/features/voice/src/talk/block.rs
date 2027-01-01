@@ -32,6 +32,8 @@ pub(crate) struct TrialSettings {
   pub(crate) endpoint: String,
   /// The `section.field` credential that holds the service's key.
   pub(crate) credential: CredentialRef,
+  /// Whether another voice's utterances are kept from the service (`gate`). Off when not set.
+  pub(crate) enable_speaker_gate: bool,
 }
 
 /// The `voice.talk.trial` block as the file writes it.
@@ -46,6 +48,8 @@ struct RawTrialSettings {
   endpoint: Option<Value>,
   #[serde(default)]
   credential: Option<Value>,
+  #[serde(default)]
+  enable_speaker_gate: bool,
 }
 
 impl TryFrom<RawTrialSettings> for TrialSettings {
@@ -73,7 +77,7 @@ impl TryFrom<RawTrialSettings> for TrialSettings {
         text_repr::str_repr(&credential)
       )
     })?;
-    Ok(Self { session, model, endpoint, credential })
+    Ok(Self { session, model, endpoint, credential, enable_speaker_gate: raw.enable_speaker_gate })
   }
 }
 

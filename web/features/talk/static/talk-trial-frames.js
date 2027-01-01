@@ -27,6 +27,8 @@ function talkTrialParse(raw) {
   if (frame.setupComplete) events.push({type: 'ready'});
   if (frame.goAway) events.push({type: 'reconnect'});
   if (frame.error) events.push({type: 'error', detail: frame.error});
+  // The relay kept the newest utterance from the service: it is another voice (the speaker gate).
+  if (frame.talkRelay?.dropped) events.push({type: 'dropped'});
   const content = frame.serverContent;
   if (!content) return {frame, events};
   if (content.interrupted) events.push({type: 'interrupted'});

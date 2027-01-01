@@ -3,7 +3,8 @@
 //! has one login, so one relay is open at a time: a new relay closes the open one on both sides, then opens its own.
 //! Each relay ends `RELAY_LIFETIME` after it opens. The two directions are copied independently, and each send and close
 //! has a time bound, so a side that reads nothing cannot hold the relay open. The key leaves through no frame, close
-//! reason or log line: refusals carry fixed reasons, and error text is scrubbed before it is logged.
+//! reason or log line: refusals carry fixed reasons, and error text is scrubbed before it is logged. With the speaker
+//! gate (`gate`), the page's frames pass it on their way to the live service.
 
 use std::fmt::Display;
 use std::time::{Duration, Instant};
@@ -18,8 +19,10 @@ use charliebot_core::headers::X_GOOG_API_KEY;
 use charliebot_core::logging::VOICE_LOG_TARGET;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
+
+use super::gate::{DROPPED_FRAME, Gate};
 
 #[cfg(test)]
 use hooks::SendMark;
@@ -135,6 +138,7 @@ pub(crate) async fn bridge(
   key: &str,
   slot: &'static RelaySlot,
   lifetime: Duration,
+  mut gate: Option<Gate>,
 ) {
   let mut replaced = slot.take_over();
   let (mut out, mut incoming) = socket.split();
@@ -165,8 +169,13 @@ pub(crate) async fn bridge(
   };
   tracing::info!(target: VOICE_LOG_TARGET, "talk_relay_opened");
   let opened = Instant::now();
-  let (close, ender) =
-    pump(&mut out, &mut incoming, &sender, &mut receiver, lifetime, key, &mut replaced).await;
+  // The gate's words to the page; without a gate it stays silent.
+  let (notes, mut noted) = mpsc::unbounded_channel();
+  let (close, ender) = {
+    let upward = copy_to_live(&mut incoming, &sender, key, gate.as_mut(), notes);
+    let downward = copy_to_phone(&mut out, &mut receiver, &mut noted, key);
+    pump(upward, downward, lifetime, &mut replaced).await
+  };
   tracing::info!(
     target: VOICE_LOG_TARGET,
     code = ?close.code,
@@ -201,20 +210,17 @@ enum Ender {
   Relay,
 }
 
-/// Copies frames both ways until a side closes or stops taking frames, `lifetime` passes or `replaced` fires. Returns
+/// Runs both directions until a side closes or stops taking frames, `lifetime` passes or `replaced` fires. Returns
 /// the close to pass on and the side that ended the relay.
 async fn pump(
-  out: &mut SplitSink<WebSocket, Message>,
-  incoming: &mut SplitStream<WebSocket>,
-  sender: &Sender,
-  receiver: &mut Receiver,
+  upward: impl Future<Output = (Close, Ender)>,
+  downward: impl Future<Output = (Close, Ender)>,
   lifetime: Duration,
-  key: &str,
   replaced: &mut oneshot::Receiver<()>,
 ) -> (Close, Ender) {
   tokio::select! {
-    end = copy_to_live(incoming, sender, key) => end,
-    end = copy_to_phone(out, receiver, key) => end,
+    end = upward => end,
+    end = downward => end,
     () = tokio::time::sleep(lifetime) => (Close::new(CLOSE_NORMAL, TIME_UP), Ender::Relay),
     _ = replaced => (Close::new(CLOSE_NORMAL, REPLACED), Ender::Relay),
   }
@@ -225,6 +231,8 @@ async fn copy_to_live(
   incoming: &mut SplitStream<WebSocket>,
   sender: &Sender,
   key: &str,
+  mut gate: Option<&mut Gate>,
+  notes: mpsc::UnboundedSender<&'static str>,
 ) -> (Close, Ender) {
   loop {
     let message = match incoming.next().await {
@@ -238,15 +246,28 @@ async fn copy_to_live(
       }
       None => return (Close::none(), Ender::Relay),
     };
-    match timeout(SEND_BOUND, in_flight(sender.send(message))).await {
-      Ok(Ok(())) => {}
-      Ok(Err(error)) => {
-        // A send fails once the live socket has closed. The other direction then reads that close and passes its code
-        // on, so it gets the time to do so.
-        tokio::time::sleep(close_bound()).await;
-        return (live_lost(&error, key), Ender::Live);
+    let messages = match gate.as_deref_mut() {
+      Some(gate) => {
+        let step = gate.take(message).await;
+        // The other direction owns the receiver until the relay ends, so a send cannot fail before that.
+        if step.dropped && notes.send(DROPPED_FRAME).is_err() {
+          return (Close::none(), Ender::Relay);
+        }
+        step.send
       }
-      Err(elapsed) => return (live_lost(&elapsed, key), Ender::Relay),
+      None => vec![message],
+    };
+    for message in messages {
+      match timeout(SEND_BOUND, in_flight(sender.send(message))).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+          // A send fails once the live socket has closed. The other direction then reads that close and passes its code
+          // on, so it gets the time to do so.
+          tokio::time::sleep(close_bound()).await;
+          return (live_lost(&error, key), Ender::Live);
+        }
+        Err(elapsed) => return (live_lost(&elapsed, key), Ender::Relay),
+      }
     }
   }
 }
@@ -255,10 +276,15 @@ async fn copy_to_live(
 async fn copy_to_phone(
   out: &mut SplitSink<WebSocket, Message>,
   receiver: &mut Receiver,
+  notes: &mut mpsc::UnboundedReceiver<&'static str>,
   key: &str,
 ) -> (Close, Ender) {
   loop {
-    let message = match receiver.recv().await {
+    let received = tokio::select! {
+      received = receiver.recv() => received,
+      Some(note) = notes.recv() => Some(Ok(LiveMessage::Text(note.to_string()))),
+    };
+    let message = match received {
       Some(Ok(LiveMessage::Text(text))) => Message::Text(text.into()),
       Some(Ok(LiveMessage::Binary(bytes))) => Message::Binary(bytes.into()),
       Some(Ok(LiveMessage::Close(frame))) => return (close_from_live(frame, key), Ender::Live),
@@ -418,7 +444,7 @@ mod tests {
         let live = live.clone();
         async move {
           upgrade.on_upgrade(move |socket| async move {
-            bridge(socket, &live, KEY, slot, lifetime).await;
+            bridge(socket, &live, KEY, slot, lifetime, None).await;
           })
         }
       }),

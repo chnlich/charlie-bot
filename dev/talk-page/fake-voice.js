@@ -228,7 +228,26 @@ module.exports = `
       const frame = JSON.parse(data);
       this.frames.push(frame);
       state.sent.push(frame);
-      if (this.url.includes('fake.invalid/trial')) frontTakes(this, frame);
+      if (!this.url.includes('fake.invalid/trial')) return;
+      // The relay's speaker gate: the next utterance never reaches the front, and the page is told so at its end.
+      const input = frame.realtimeInput;
+      // The gate drops the utterance while it goes on, and the connection is lost right after its word reaches the page.
+      if (state.front.dropAndLose && input?.audio) {
+        state.front.dropAndLose -= 1;
+        if (!state.front.dropAndLose) {
+          this.emit({talkRelay: {dropped: true}});
+          this.close();
+        }
+        return;
+      }
+      if (state.front.dropNext && input) {
+        if (input.activityEnd) {
+          state.front.dropNext = false;
+          this.emit({talkRelay: {dropped: true}});
+        }
+        return;
+      }
+      frontTakes(this, frame);
     }
     close() {
       if (this.readyState === 3) return;

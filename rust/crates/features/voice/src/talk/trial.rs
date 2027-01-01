@@ -7,6 +7,7 @@
 
 use std::cmp::Reverse;
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -23,6 +24,7 @@ use serde_json::{Value, json};
 
 use super::block::TrialSettings;
 use super::facts::{self, OpenSession};
+use super::gate::{Gate, HostScorer, talk_state};
 use super::live_relay::{RELAY_LIFETIME, bridge, open_relay};
 use super::settings::trial_of;
 use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
@@ -144,6 +146,12 @@ pub(crate) async fn create_session(State(features): State<Arc<FeatureContext>>) 
   }
 }
 
+/// The talk the page names in the socket's query, beside any access token, so the gate's state outlives the talk's
+/// reconnects. Empty when it names none.
+fn talk_of(query: &str) -> &str {
+  query.split('&').find_map(|pair| pair.strip_prefix("talk=")).unwrap_or_default()
+}
+
 /// `GET /ws/talk/trial`: the page's socket to the trial's live service. The settings and the key are read as the page
 /// connects.
 pub(crate) fn relay_handler(
@@ -151,8 +159,9 @@ pub(crate) fn relay_handler(
   request: WebSocketRequest,
 ) -> BoxFuture<'static, Response> {
   Box::pin(async move {
+    let talk = talk_of(&request.query).to_string();
     let target = relay_target(&features);
-    let (url, key) = match target {
+    let (url, key, gate_home) = match target {
       Ok(Some(target)) => target,
       Ok(None) => return StatusCode::NOT_FOUND.into_response(),
       Err(message) => {
@@ -160,20 +169,26 @@ pub(crate) fn relay_handler(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
       }
     };
+    let gate = gate_home.map(|home| Gate::new(Arc::new(HostScorer { home }), talk_state(&talk)));
     request.upgrade.max_message_size(16 * 1024 * 1024).on_upgrade(move |socket| async move {
-      bridge(socket, &url, &key, open_relay(), RELAY_LIFETIME).await
+      bridge(socket, &url, &key, open_relay(), RELAY_LIFETIME, gate).await
     })
   })
 }
 
-/// The service's URL and the key, or `None` without the block.
-fn relay_target(features: &FeatureContext) -> Result<Option<(String, String)>, String> {
+/// The service's URL, the key and, with the speaker gate on, the home that holds its model and profile; `None` without
+/// the block.
+fn relay_target(
+  features: &FeatureContext,
+) -> Result<Option<(String, String, Option<PathBuf>)>, String> {
   let Some(trial) = trial_settings(features)? else { return Ok(None) };
   let credentials = features.credentials.get().map_err(|error| error.to_string())?;
   let key = credentials
     .require(&trial.credential.section, &trial.credential.field)
     .map_err(|error| error.to_string())?;
-  Ok(Some((trial.endpoint, key)))
+  let cfg = features.config.get().map_err(|error| error.to_string())?;
+  let gate_home = trial.enable_speaker_gate.then(|| cfg.charliebot_home.clone());
+  Ok(Some((trial.endpoint, key, gate_home)))
 }
 
 #[cfg(test)]
@@ -199,6 +214,13 @@ mod tests {
   fn the_rules_of_an_unnamed_user_hold_no_space_around_the_word_for_them() {
     let text = instruction(RULES, None, "page");
     assert_eq!(text, expected_instruction("用户"));
+  }
+
+  #[test]
+  fn the_talk_is_named_beside_an_access_token() {
+    assert_eq!(talk_of("talk=a1"), "a1");
+    assert_eq!(talk_of("token=k&talk=a1"), "a1");
+    assert_eq!(talk_of("token=k"), "");
   }
 
   #[test]

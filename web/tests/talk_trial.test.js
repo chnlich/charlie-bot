@@ -1065,3 +1065,36 @@ test('after old marked texts, a greeting and complaints, nothing old is heard an
   assert.deepEqual(rig.told(), []);
   assert.equal(answers() - before, lines.length);
 });
+
+// A drop reaches the page while the utterance is still spoken, or after it ended.
+async function resultAfterDrop(during) {
+  const messages = [separator(1)];
+  const rig = trialRig(messages);
+  await rig.start();
+  rig.hear(0.002, 10);
+  // He speaks and is answered.
+  rig.hear(0.2, 15);
+  rig.hear(0.002, 6);
+  rig.serve({inputTranscription: {text: 'hello'}});
+  rig.serve(rig.audio(rig.pcm(0.1)));
+  rig.serve({turnComplete: true});
+  // The page releases the answer after its hold.
+  rig.hear(0.002, 20);
+  await rig.tick();
+  rig.hear(0.2, 15);
+  if (during) rig.emit({talkRelay: {dropped: true}});
+  rig.hear(0.002, 6);
+  if (!during) rig.emit({talkRelay: {dropped: true}});
+  messages.push(assistant('TELL: result-text', 2), separator(3));
+  // Past the quiet a text waits for, and well inside the 8 s a page waits for an answer that is owed.
+  for (let i = 0; i < 4; i++) {
+    rig.hear(0.002, 12);
+    await rig.tick();
+  }
+  assert.equal(rig.results.length, 1, `dropped ${during ? 'during' : 'after'} the utterance`);
+  rig.client.stop();
+}
+
+test('after an utterance dropped while spoken a waiting result is handed over unanswered', () => resultAfterDrop(true));
+
+test('after an utterance dropped at its end a waiting result is handed over unanswered', () => resultAfterDrop(false));

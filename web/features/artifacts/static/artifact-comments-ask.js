@@ -3,14 +3,14 @@
 // beside the comment drafts, and a passage whose box is closed carries a mark that opens it again.
 if (!framed || _hasPanelReviewMarker(window.location.hash)) {
   (function() {
-    const {GLOBAL_PREFIX, UI_CLASS, artifactPath, cleanText, contextFor, setPopoverError, commentState, ENTRY_KIND,
-      serializeDraft, rowForDraft, collectCommentableBlocks, closePopover} = window.__cbcArtifactParts;
+    const {GLOBAL_PREFIX, UI_CLASS, artifactPath, cleanText, contextFor, setPopoverError, ENTRY_KIND,
+      serializeDraft, rowForDraft, collectCommentableBlocks} = window.__cbcArtifactParts;
     var PAGE_ASK_PATH = '/api/artifacts/page-ask';
     var STORE_KEY = 'cbc-ask:' + artifactPath;
     var POLL_MS = 1000;
     // How long past the run's own 5 minutes the page keeps trying to reach the server.
     var GIVE_UP_MS = 6 * 60 * 1000;
-    var LOOKUPS_SHOWN = 3;
+
     // Read while this script runs: the nonce that lets it add scripts under the page's policy, and the asset version.
     var ownScript = document.currentScript;
     // The chat's markdown renderer and what it needs, in load order. It escapes every tag of its input.
@@ -56,7 +56,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     }
 
     function save() {
-      var kept = asks.map(function(ask) {
+      var kept = asks.filter(ask => ask.state || ask.draft).map(function(ask) {
         var entry = Object.assign({}, ask);
         delete entry.block;
         return entry;
@@ -73,7 +73,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     }
 
     function showMark(ask) {
-      if (!ask.block) return;
+      if (!ask.block || !ask.state) return;
       var mark = ask.block.querySelector(':scope > .' + GLOBAL_PREFIX + '-ask-mark');
       if (box && box.block === ask.block) {
         if (mark) mark.remove();
@@ -112,80 +112,92 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     // The note under an answer: the seconds, then what the run read.
     function answeredNote(ask) {
       var note = element('div', GLOBAL_PREFIX + '-answer-note');
-      var add = function(text) { note.appendChild(document.createTextNode(text)); };
-      if (ask.lookups.length === 0) {
-        add(ask.seconds + ' s · answered from this page alone');
+      var count = ask.lookups.length;
+      var label = ask.seconds + ' s · ' + count + (count === 1 ? ' lookup' : ' lookups');
+      if (!count) {
+        note.textContent = label;
         return note;
       }
-      add(ask.seconds + ' s · read this page');
-      var rest = element('span', '');
-      // Not `hidden`: the layer's `all:revert` rule drops it.
-      rest.style.display = 'none';
-      ask.lookups.forEach(function(lookup, index) {
-        var into = index < LOOKUPS_SHOWN ? note : rest;
-        into.appendChild(document.createTextNode(', '));
-        if (!lookup.href) {
-          into.appendChild(document.createTextNode(lookup.text));
-          return;
+      var toggle = element('button', GLOBAL_PREFIX + '-more', label);
+      toggle.type = 'button';
+      var {makeIconSlot, setIcon} = window.__cbcArtifactParts;
+      var icon = makeIconSlot();
+      toggle.appendChild(icon);
+      setIcon(icon, 'disclosure', 12);
+      var list = element('div', '');
+      list.style.display = 'none';
+      toggle.setAttribute('aria-expanded', 'false');
+      toggle.onclick = function() {
+        var open = list.style.display === 'none';
+        list.style.display = open ? 'block' : 'none';
+        toggle.setAttribute('aria-expanded', String(open));
+        setIcon(icon, open ? 'disclosure-open' : 'disclosure', 12);
+      };
+      ask.lookups.forEach(function(lookup) {
+        var row = element('div', '');
+        var item = element(lookup.href ? 'a' : 'span', '', lookup.text);
+        if (lookup.href) {
+          item.href = lookup.href;
+          item.target = '_blank';
+          item.rel = 'noopener noreferrer';
         }
-        var link = element('a', '', lookup.text);
-        link.href = lookup.href;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        into.appendChild(link);
+        row.appendChild(item);
+        list.appendChild(row);
       });
-      if (ask.lookups.length > LOOKUPS_SHOWN) {
-        var more = element('button', GLOBAL_PREFIX + '-more', '+' + (ask.lookups.length - LOOKUPS_SHOWN) + ' more');
-        more.type = 'button';
-        more.addEventListener('click', function() {
-          rest.style.display = '';
-          more.remove();
-        });
-        add(' ');
-        note.appendChild(more);
-        note.appendChild(rest);
-      }
+      note.append(toggle, list);
       return note;
     }
 
-    function clearAnswer() {
-      box.node.querySelectorAll('.' + GLOBAL_PREFIX + '-answer,.' + GLOBAL_PREFIX + '-answer-note')
-        .forEach(function(node) { node.remove(); });
-      box.textarea.classList.remove(GLOBAL_PREFIX + '-answered');
-      box.errorLine.textContent = box.standing.text;
-      box.errorLine.style.display = box.standing.display;
-      box.button.disabled = false;
-    }
-
     function showInBox(ask) {
-      if (ask.state === 'working') {
-        var working = box.node.querySelector('.' + GLOBAL_PREFIX + '-answer-note');
-        if (!working || box.node.querySelector('.' + GLOBAL_PREFIX + '-answer')) {
-          clearAnswer();
-          working = element('div', GLOBAL_PREFIX + '-answer-note');
-          box.node.insertBefore(working, box.textarea);
+      var here = box;
+      var thread = here.thread;
+      if (!thread.parentNode) here.node.insertBefore(thread, here.textarea);
+      var busy = ask.state === 'working';
+      here.button.disabled = busy;
+      if (here.current === ask && busy) {
+        thread.lastChild.textContent = progress(ask);
+        return;
+      }
+      here.current = ask;
+      here.node.classList.add(GLOBAL_PREFIX + '-conversation');
+      here.cancel.textContent = 'Close';
+      here.textarea.placeholder = 'Ask a follow-up or add a comment';
+      thread.replaceChildren();
+      function progress(turn) {
+        return 'Looking it up, ' + turn.seconds + ' s' + (turn.step ? ' · ' + turn.step : '');
+      }
+      var newest;
+      (ask.history || []).concat(ask).forEach(function(turn) {
+        newest = element('div', GLOBAL_PREFIX + '-question', turn.question);
+        thread.appendChild(newest);
+        if (turn.state === 'working') {
+          thread.appendChild(element('div', GLOBAL_PREFIX + '-answer-note', progress(turn)));
+        } else if (turn.state === 'failed') {
+          var failure = element('div', GLOBAL_PREFIX + '-failure', 'No answer: ' + turn.error + ' ');
+          var retry = element('button', GLOBAL_PREFIX + '-more', 'Retry');
+          retry.type = 'button';
+          retry.disabled = busy;
+          retry.onclick = function() { start(here.block, turn.question); };
+          failure.appendChild(retry);
+          thread.appendChild(failure);
+        } else {
+          var slot = element('div', '');
+          thread.appendChild(slot);
+          loadRenderer().then(function() {
+            if (!slot.isConnected) return;
+            var answer = element('div', GLOBAL_PREFIX + '-answer');
+            answer.appendChild(answerNodes(turn.answer));
+            slot.append(answer, answeredNote(turn));
+            scroll();
+          }).catch(function(error) {
+            if (slot.isConnected) setPopoverError(here.node, 'No answer: ' + error.message + '; reload the page.');
+          });
         }
-        working.textContent = 'Looking it up, ' + ask.seconds + ' s' + (ask.step ? ' · ' + ask.step : '');
-        box.button.disabled = true;
-        return;
-      }
-      clearAnswer();
-      if (ask.state === 'failed') {
-        setPopoverError(box.node, 'No answer: ' + ask.error + '; Ask now again, or Add it for the session.');
-        return;
-      }
-      var shown = box;
-      loadRenderer().then(function() {
-        if (box !== shown || askOf(shown.block) !== ask || ask.state !== 'done') return;
-        var answer = element('div', GLOBAL_PREFIX + '-answer');
-        answer.appendChild(answerNodes(ask.answer));
-        shown.node.insertBefore(answer, shown.textarea);
-        shown.node.insertBefore(answeredNote(ask), shown.textarea);
-        shown.textarea.classList.add(GLOBAL_PREFIX + '-answered');
-      }).catch(function(error) {
-        console.error('Ask now could not show the answer:', error);
-        if (box === shown) setPopoverError(shown.node, 'No answer: ' + error.message + '; reload the page.');
       });
+      function scroll() {
+        thread.scrollTop = newest.offsetTop;
+      }
+      scroll();
     }
 
     function show(ask) {
@@ -227,7 +239,9 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         : call(PAGE_ASK_PATH, {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({page: artifactPath, quote: ask.quote, context: ask.context, question: ask.question}),
+          body: JSON.stringify({page: artifactPath, quote: ask.quote, context: ask.context, question: ask.question,
+            earlier: (ask.history || []).filter(turn => turn.state === 'done').slice(-32)
+              .map(({question, answer}) => ({question, answer}))}),
         }).then(function(body) {
           ask.id = body.id;
           save();
@@ -253,15 +267,29 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       });
     }
 
-    function start(block, question) {
-      var previous = askOf(block);
-      if (previous) asks.splice(asks.indexOf(previous), 1);
+    function entryFor(block) {
+      var existing = askOf(block);
+      if (existing) return existing;
       var context = contextFor(block);
       var quote = cleanText(block, 400);
       var where = serializeDraft([{kind: ENTRY_KIND.BLOCK, el: block, quote: quote, context: context, comment: ''}])[0];
-      var ask = {where: where, block: block, question: question, quote: quote, context: context, id: null,
+      var entry = {where, block, quote, context, history: []};
+      asks.push(entry);
+      return entry;
+    }
+
+    function start(block, question) {
+      var previous = entryFor(block);
+      if (previous.state === 'working') return;
+      var {where, quote, context, draft, history = [], ...turn} = previous;
+      delete turn.block;
+      if (turn.state) history.push(turn);
+      var ask = {where, block, quote, context, draft, history, question, id: null,
         state: 'working', seconds: 0, step: null, asked: Date.now()};
-      asks.push(ask);
+      asks[asks.indexOf(previous)] = ask;
+      box.errorLine.textContent = box.standing.text;
+      box.errorLine.style.display = box.standing.display;
+      box.textarea.focus();
       save();
       show(ask);
       preloadRenderer();
@@ -269,18 +297,28 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     }
 
     // The button of one comment box. It sends the box's question with the passage of `block`.
-    function makeAskButton(node, block, textarea, errorLine) {
+    function makeAskButton(node, block, textarea, errorLine, cancel) {
       var button = element('button', GLOBAL_PREFIX + '-add', 'Ask now');
       button.type = 'button';
-      var here = {node: node, block: block, textarea: textarea, errorLine: errorLine, button: button, standing: null};
+      var thread = element('div', GLOBAL_PREFIX + '-thread');
+      var here = {node, block, textarea, button, cancel, thread, errorLine};
+      function saveText() {
+        entryFor(block).draft = textarea.value;
+        save();
+      }
+      textarea.addEventListener('input', saveText);
+      node.clearText = function() {
+        textarea.value = '';
+        saveText();
+      };
       // The box calls this once its parts are in place: its error line then holds the box's own message.
       node.cbcShowAsk = function() {
         here.standing = {text: errorLine.textContent, display: errorLine.style.display};
         box = here;
         var ask = askOf(block);
         if (!ask) return;
-        textarea.value = ask.question;
-        show(ask);
+        textarea.value = ask.draft || '';
+        if (ask.state) show(ask);
       };
       node.cbcOnClose = function() {
         box = null;
@@ -294,9 +332,20 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
           textarea.focus();
           return;
         }
+        node.clearText();
         start(block, question);
       });
       return button;
+    }
+
+    function restoreLookup(lookup) {
+      if (lookup.href) return {...lookup, text: 'reading ' + lookup.text};
+      var text = lookup.text;
+      if (/^linear [A-Z0-9]+-\d+(, [A-Z0-9]+-\d+)*$/.test(text)) return lookup;
+      if (/^session dialog /.test(text)) return {text: 'reading the session’s messages'};
+      if (/^(search|list|git grep) /.test(text)) return {text: 'searching the code'};
+      var file = text.match(/^git (?:log|blame|show|diff) ([\w.-]+)$/);
+      return {text: file ? 'reading the history of ' + file[1] : 'checking a source'};
     }
 
     // The questions that this tab kept for the page: their marks, and the polls of those still working.
@@ -311,9 +360,19 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       kept.forEach(function(ask) {
         ask.block = rowForDraft(ask.where, rows);
         if (!ask.block) return;
+        // A draft on a passage with no question yet: nothing to mark or poll.
+        if (!ask.state) {
+          asks.push(ask);
+          return;
+        }
+        if (!ask.history) {
+          ask.history = [];
+          ask.step = null;
+          if (ask.lookups) ask.lookups = ask.lookups.map(restoreLookup);
+        }
         asks.push(ask);
         showMark(ask);
-        if (ask.state !== 'failed') preloadRenderer();
+        if (ask.state && ask.state !== 'failed') preloadRenderer();
         poll(ask);
       });
     }

@@ -330,7 +330,21 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         '.' + GLOBAL_PREFIX + '-add{background:#238636!important;border-color:#2ea043!important;color:#fff!important}' +
         '.' + GLOBAL_PREFIX + '-error{display:none;margin-top:8px;color:#ffb4ab;font-size:12px}' +
         // Ask now's answer stands above the text field, which then shrinks to make room (artifact-comments-ask.js).
-        '.' + GLOBAL_PREFIX + '-answer{max-height:min(240px,28vh);overflow:auto;overflow-wrap:anywhere;margin-bottom:6px}' +
+        '.' + GLOBAL_PREFIX + '-thread{position:relative;max-height:58vh;overflow:auto;' +
+          'overflow-wrap:anywhere;color-scheme:dark;margin-bottom:8px}' +
+        '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-thread{max-height:38vh}' +
+        // A conversation widens the side rail itself, which keeps its scroll; its other controls keep their width.
+        '.' + GLOBAL_PREFIX + '-dock:has(.' + GLOBAL_PREFIX + '-conversation){max-height:100vh}' +
+        '.' + GLOBAL_PREFIX + '-dock-side:has(.' + GLOBAL_PREFIX + '-conversation){width:' +
+          (440 + 2 * RAIL_PADDING) + 'px}' +
+        '.' + GLOBAL_PREFIX + '-dock-side:has(.' + GLOBAL_PREFIX + '-conversation) .' + GLOBAL_PREFIX + '-stack>*{' +
+          'width:' + (RAIL_WIDTH - 2 * RAIL_PADDING) + 'px;align-self:flex-end}' +
+        '.' + GLOBAL_PREFIX + '-dock-side .' + GLOBAL_PREFIX + '-stack>.' + GLOBAL_PREFIX + '-conversation' +
+          '.' + GLOBAL_PREFIX + '-popover{width:440px}' +
+        '.' + GLOBAL_PREFIX + '-question{background:#21262d;padding:5px 8px;border-radius:6px;' +
+          'font-weight:600;white-space:pre-wrap;margin-bottom:6px}' +
+        '.' + GLOBAL_PREFIX + '-failure{color:#ffa198;margin-bottom:8px}' +
+        '.' + GLOBAL_PREFIX + '-answer{overflow:auto;overflow-wrap:anywhere;margin-bottom:6px}' +
         '.' + GLOBAL_PREFIX + '-answer p,.' + GLOBAL_PREFIX + '-answer ul,.' + GLOBAL_PREFIX + '-answer ol,.' +
           GLOBAL_PREFIX + '-answer pre{margin:0 0 6px}' +
         '.' + GLOBAL_PREFIX + '-answer ul,.' + GLOBAL_PREFIX + '-answer ol{padding-left:18px}' +
@@ -338,9 +352,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         '.' + GLOBAL_PREFIX + '-answer pre{white-space:pre-wrap}' +
         '.' + GLOBAL_PREFIX + '-answer .code-header{display:none}' +
         '.' + GLOBAL_PREFIX + '-answer-note{color:#8b949e;font-size:12px;margin-bottom:8px}' +
-        '.' + GLOBAL_PREFIX + '-popover textarea.' + GLOBAL_PREFIX + '-answered{min-height:44px;height:44px}' +
+        '.' + GLOBAL_PREFIX + '-conversation textarea{min-height:44px;height:44px;max-height:18vh}' +
         '.' + GLOBAL_PREFIX + '-answer-note a{color:#58a6ff}' +
-        '.' + GLOBAL_PREFIX + '-answer-note{overflow-wrap:anywhere;max-height:min(120px,16vh);overflow:auto}' +
         '.' + GLOBAL_PREFIX + '-more{border:0;padding:0;background:none;color:#58a6ff;font:inherit;cursor:pointer}' +
         // The mark of a passage whose question's box is closed.
         '.' + GLOBAL_PREFIX + '-ask-mark{display:inline-block;margin-left:6px;border:0;border-radius:999px;padding:1px 9px;' +

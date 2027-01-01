@@ -5,6 +5,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::Instant;
 
 use charliebot_core::run_token::{self, RUN_TOKEN_ENV, RunTokenClaims};
 use charliebot_services::backend::Env;
@@ -1150,7 +1151,7 @@ esac
         assert!(!venue.home.join("lookup").exists());
         break;
       }
-      let start = std::time::Instant::now();
+      let start = Instant::now();
       let output = command
         .env("HOME", &venue.home)
         .env("CHARLIEBOT_HOME", &venue.home)

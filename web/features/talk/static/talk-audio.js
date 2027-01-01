@@ -10,9 +10,11 @@ const TALK_SPEECH_RATIO = 2;
 // speech varies by more than that in a second, so a person who speaks from the first chunk on is not taken for noise.
 // Until then the floor is the quietest chunk so far.
 const TALK_NOISE_KNOW_SAMPLES = TALK_MIC_RATE;
-// The floor's weight for each new quiet chunk, once the average has more than 1 / TALK_FLOOR_WEIGHT chunks: about two
-// seconds of chunks.
+// The floor's weight for each TALK_FLOOR_WEIGHT_SAMPLES of new quiet audio (the script capture's block of 4096 samples
+// at 48 kHz), once the average has taken more than 1 / TALK_FLOOR_WEIGHT of them: the floor follows the noise over about
+// two seconds, whatever the capture's block.
 const TALK_FLOOR_WEIGHT = 0.05;
+const TALK_FLOOR_WEIGHT_SAMPLES = 4096 / 3;
 // A chunk below this level is silence, whatever the floor is.
 const TALK_MIN_RMS = 0.001;
 // Loud chunks with no quiet one for this long mean that the noise rose: the floor is taken again from them.
@@ -79,7 +81,7 @@ function talkSpeechDetector(endMs) {
   // The newest chunks while the noise is unknown, as many as TALK_NOISE_KNOW_SAMPLES take.
   let recent = [];
   let recentSamples = 0;
-  let quietCount = 0;
+  let quietSamples = 0;
   let lastLoud = -Infinity;
   let loudSince = null;
   let loudMin = Infinity;
@@ -92,7 +94,7 @@ function talkSpeechDetector(endMs) {
     const steady = Math.max(...levels) < Math.max(Math.min(...levels) * TALK_SPEECH_RATIO, TALK_MIN_RMS);
     if (recentSamples >= TALK_NOISE_KNOW_SAMPLES && steady) {
       noiseKnown = true;
-      quietCount = levels.length;
+      quietSamples = recentSamples;
       floor = levels.reduce((total, level) => total + level, 0) / levels.length;
       recent = [];
     } else {
@@ -108,8 +110,9 @@ function talkSpeechDetector(endMs) {
       if (!noiseKnown) learnNoise(rms, samples.length);
       if (rms < Math.max(floor * TALK_SPEECH_RATIO, TALK_MIN_RMS)) {
         if (noiseKnown) {
-          quietCount += 1;
-          floor += Math.max(TALK_FLOOR_WEIGHT, 1 / quietCount) * (rms - floor);
+          quietSamples += samples.length;
+          const weight = TALK_FLOOR_WEIGHT * samples.length / TALK_FLOOR_WEIGHT_SAMPLES;
+          floor += Math.max(weight, samples.length / quietSamples) * (rms - floor);
         }
         loudSince = null;
         if (speaking && nowMs - lastLoud > endMs) {

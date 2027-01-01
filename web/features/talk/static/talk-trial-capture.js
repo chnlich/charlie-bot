@@ -2,19 +2,21 @@
 // no audio: the blocks wait and arrive late, each with the time it was recorded. A browser that refuses the worklet
 // gets talk-audio.js's capture on the page's main thread.
 
+// The samples of one block: 21 ms at 48 kHz. The end of the person's speech is judged block by block, so a short block
+// marks it early.
+const TALK_CAPTURE_BLOCK = 1024;
 // Blocks sent and not yet taken by the page, at most: about 13 s at 48 kHz. Beyond it new blocks are dropped, so a
 // frozen page cannot gather them without limit.
-const TALK_CAPTURE_MAX_UNTAKEN = 150;
+const TALK_CAPTURE_MAX_UNTAKEN = 600;
 // The mapping from the audio clock to the page's clock is taken again when it is off by more than this: the clocks
 // drift, and the audio clock stands still while the context is suspended.
 const TALK_CAPTURE_CLOCK_SLIP_MS = 100;
 
-// Blocks of the size talk-audio.js's capture gives.
 const TALK_CAPTURE_WORKLET_SOURCE = `
 class TalkCaptureProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
-    this.block = new Float32Array(4096);
+    this.block = new Float32Array(${TALK_CAPTURE_BLOCK});
     this.filled = 0;
     this.untaken = 0;
     this.stopped = false;

@@ -542,6 +542,59 @@ test('a noise after the hold, before a slow answer arrives, keeps the whole answ
 const countMark = (rig, mark) => rig.sockets.reduce((n, ws) => n + ws.sent.filter((frame) => frame.includes(mark)).length, 0);
 const hasLine = (rig, prefix) => rig.shown.some((line) => line.startsWith(prefix));
 
+// Feeds `ms` of a level in blocks of `size` samples at 16 kHz, each taken as it is recorded. 341 samples are the
+// worklet's block of 1024 at 48 kHz, 1365 the script capture's 4096.
+function hearBlocks(rig, level, ms, size, make = chunk) {
+  const block = make(level).subarray(0, size);
+  for (let at = 0; at < ms; at += size / 16) rig.hearAt(level, rig.clock.t + size / 16, () => block);
+}
+
+test('a sentence with a pause of 1.1 s gets one answer, after its end', async () => {
+  const rig = trialRig();
+  await rig.start();
+  hearBlocks(rig, 0.002, 1000, 341);
+  hearBlocks(rig, 0.2, 1000, 341);
+  hearBlocks(rig, 0.002, 600, 341);
+  assert.equal(countMark(rig, 'activityEnd'), 1);
+  rig.serve({inputTranscription: {text: 'first half'}});
+  rig.serve(rig.audio(rig.pcm(0.1)));
+  rig.serve({outputTranscription: {text: 'early.'}});
+  rig.serve({turnComplete: true});
+  hearBlocks(rig, 0.002, 500, 341);
+  await rig.tick();
+  assert.deepEqual(rig.played, [], 'nothing sounds before the pause ends');
+  hearBlocks(rig, 0.2, 1000, 341);
+  hearBlocks(rig, 0.002, 600, 341);
+  rig.serve({inputTranscription: {text: 'second half'}});
+  const answer = rig.pcm(0.3);
+  rig.serve(rig.audio(answer));
+  rig.serve({outputTranscription: {text: 'whole.'}});
+  rig.serve({turnComplete: true});
+  hearBlocks(rig, 0.002, 1000, 341);
+  await rig.tick();
+  assert.deepEqual(rig.played, [answer]);
+});
+
+for (const size of [341, 1365]) {
+  test(`a connection lost during long speech loses none of it (blocks of ${size} samples)`, async () => {
+    const rig = trialRig();
+    await rig.start();
+    hearBlocks(rig, 0.002, 1000, size);
+    hearBlocks(rig, 0.2, 1000, size, tone);
+    rig.sockets[0].onclose({reason: 'the connection dropped'});
+    await settle();
+    // Short dips keep the detector from taking the unbroken tone for noise.
+    for (let second = 0; second < 40; second += 2) {
+      hearBlocks(rig, 0.2, 1900, size, tone);
+      hearBlocks(rig, 0.002, 100, size);
+    }
+    rig.emit({setupComplete: {}});
+    const bytes = rig.sockets[1].sent.map((frame) => JSON.parse(frame).realtimeInput?.audio?.data)
+      .filter(Boolean).reduce((total, data) => total + Buffer.from(data, 'base64').length, 0);
+    assert.ok(bytes / 32 >= 41000, `${bytes / 32} ms of audio went to the new socket`);
+  });
+}
+
 for (const firstMs of [30, 130, 400]) {
   test(`speech after a pause inside a sentence is held for the first message (${firstMs} ms) and heard whole`, async () => {
     const voice = createTalkVoice({firstMs});

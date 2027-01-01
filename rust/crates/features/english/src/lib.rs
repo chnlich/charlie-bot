@@ -2,13 +2,14 @@ mod input;
 #[cfg(test)]
 mod tests;
 
+use std::io::ErrorKind;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
 use charliebot_agents::agent_environment;
 use charliebot_agents::tool_less_pool::{ToolLessCall, tool_less_text};
 use charliebot_compat::routing;
@@ -20,7 +21,8 @@ use charliebot_store::control_events::SOURCE_SESSION_ID_FIELD;
 use charliebot_store::layout::data_dir;
 use charliebot_tasks::task_runtime::TaskRuntime;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
+use tokio::fs::OpenOptions;
 use tokio::io::AsyncWriteExt;
 
 const PATH: &str = "/api/sessions/{session_id}/english-lines";
@@ -51,7 +53,7 @@ pub fn register(hooks: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Result<(
   }));
   let runtime = tasks.clone();
   hooks.router_patterns(
-    move |_| axum::Router::new().route(PATH, routing::get_only(read)).with_state(runtime.get()),
+    move |_| Router::new().route(PATH, routing::get_only(read)).with_state(runtime.get()),
     &[PATH],
   )
 }
@@ -83,7 +85,7 @@ async fn read(
         rows.push(line);
       }
     }
-    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+    Err(e) if e.kind() == ErrorKind::NotFound => {}
     Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
   }
   Json(rows).into_response()
@@ -146,7 +148,7 @@ async fn suggest(tasks: Arc<TaskRuntime>, event: ChatEvent) -> Result<(), &'stat
   let mut bytes = serde_json::to_vec(&line).map_err(|_| "serialize")?;
   bytes.push(b'\n');
   let mut file =
-    tokio::fs::OpenOptions::new().create(true).append(true).open(path).await.map_err(|_| "open")?;
+    OpenOptions::new().create(true).append(true).open(path).await.map_err(|_| "open")?;
   file.write_all(&bytes).await.map_err(|_| "write")?;
   file.flush().await.map_err(|_| "flush")?;
   let mut frame = json!(line);
@@ -160,7 +162,7 @@ async fn answer(
   call: impl Future<Output = Result<String, &'static str>>,
 ) -> Result<Line, &'static str> {
   let raw = tokio::time::timeout(LIMIT, call).await.map_err(|_| "timeout")??;
-  let value: serde_json::Value = serde_json::from_str(&raw).map_err(|_| "invalid")?;
+  let value: Value = serde_json::from_str(&raw).map_err(|_| "invalid")?;
   if value.get("skip").is_some() {
     return Err("skip");
   }

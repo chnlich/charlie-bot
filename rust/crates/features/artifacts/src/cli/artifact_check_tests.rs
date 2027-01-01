@@ -1,6 +1,7 @@
 //! The assertions-only checks that `artifact.rs` hands this module: a page whose ids sit only in link targets and a
-//! closed fold passes, and a sitrep statement without a label fails and names its sentence; and the refusal of a check
-//! without `--trigger`. Kept out of `artifact.rs`, whose key-file growth is capped.
+//! closed fold passes, and a sitrep statement without a label fails and names its sentence; the lines a delegated cold
+//! read prints for each genre; and the refusal of a check without `--trigger`. Kept out of `artifact.rs`, whose
+//! key-file growth is capped.
 
 use std::sync::OnceLock;
 
@@ -106,6 +107,22 @@ fn a_sitrep_statement_without_a_label_fails_the_assertions_only_check_and_names_
     panic!("the assertions finish without a cold read");
   };
   assert_eq!(output.exit, 0, "{}", output.stdout);
+}
+
+#[test]
+fn a_delegated_cold_read_notes_two_source_checks_only_for_a_sitrep_debug_or_explain_page() {
+  let cold_read_line = "cold read started: session sess run run\n";
+  let noted = concat!(
+    "cold read started: session sess run run\n",
+    "source check: this page takes two runs of one task spec at the same time (skill file-server, Source Check)\n"
+  );
+  for genre in Genre::ALL {
+    let expected = match genre {
+      Genre::Sitrep | Genre::Debug | Genre::Explain => noted,
+      Genre::Plan | Genre::Understanding | Genre::Waiting => cold_read_line,
+    };
+    assert_eq!(cold_read_started_lines(genre, "sess", "run"), expected, "{genre}");
+  }
 }
 
 #[test]

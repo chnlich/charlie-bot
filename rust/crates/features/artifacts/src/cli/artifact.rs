@@ -3,7 +3,8 @@
 //! `check` runs a genre's mechanical assertions, prints one line per outcome, and — once every assertion passed and
 //! `--assertions-only` was not given — runs the cold read. The cold read follows the session's profile. A manager
 //! session starts the taste-match check of the page's open decisions and delegates a cold-read child over
-//! `/api/internal/delegate`, then prints the started lines. A worker session or one with no session identity runs the
+//! `/api/internal/delegate`, then prints the started lines, with the source-check note on a sitrep, debug or explain
+//! page. A worker session or one with no session identity runs the
 //! probe in the foreground, records the read in the page's session, and prints the report body; a record the server
 //! refuses for an ended run keeps the read for the rerun (`kept_read`). A `waiting` page has no cold read here:
 //! `web status set` runs it with the item, so `check` skips that step and prints a note. `wrap` assembles a genre page
@@ -206,6 +207,10 @@ impl CheckInputs {
 
 /// The printed note in place of a waiting page's cold read, which `web status set` runs with the item.
 const WAITING_COLD_READ_NOTE: &str = "cold read not run: a waiting page's cold read runs at `charliebot web status set`, which reads the item with its page\n";
+
+/// The note a manager check of a sitrep, debug or explain page adds after its cold read started: the page's Source
+/// Check is two runs of one task spec at the same time (skill file-server, Source Check).
+const SOURCE_CHECK_NOTE: &str = "source check: this page takes two runs of one task spec at the same time (skill file-server, Source Check)\n";
 
 /// Whether a check of these arguments runs the cold read here. A waiting page's cold read runs at `web status set`.
 fn runs_cold_read(args: &CheckArgs) -> bool {
@@ -452,7 +457,7 @@ fn cold_read_description(artifact: &Path) -> String {
   )
 }
 
-/// The POST of the cold-read child, returning the started line.
+/// The POST of the cold-read child, returning the started lines.
 fn delegate_cold_read(
   args: &CheckArgs,
   artifact: &Path,
@@ -490,7 +495,17 @@ fn delegate_cold_read(
   };
   let result = client::post(task_routes::DELEGATE_PATH, payload, Some(Box::new(readback)), &[])?;
   let worker = delegate_response::read(&result).map_err(CliExit::error)?;
-  Ok(format!("cold read started: session {} run {}\n", worker.session_id, worker.run_id))
+  Ok(cold_read_started_lines(args.genre, worker.session_id, worker.run_id))
+}
+
+/// The lines a delegated cold read prints: the started line naming the child, then the source-check note a sitrep,
+/// debug or explain page takes.
+fn cold_read_started_lines(genre: Genre, session_id: &str, run_id: &str) -> String {
+  let mut lines = format!("cold read started: session {session_id} run {run_id}\n");
+  if matches!(genre, Genre::Sitrep | Genre::Debug | Genre::Explain) {
+    lines.push_str(SOURCE_CHECK_NOTE);
+  }
+  lines
 }
 
 /// Reads the page with `read` until its answer reads, at most `READER_FAULT_TRIES` times, and within the cold read's

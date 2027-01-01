@@ -4,17 +4,11 @@ Delayed or watched triggers for the Rust server. The crate owns the internal sch
 trigger records, waiters and startup recovery. The server starts the trigger step after task recovery has completed.
 A call from a session cancels only that session's own triggers.
 
-## Public API
+`register` adds the routes and the startup trigger step ([entry.rs](src/entry.rs)). `TriggerManager` is also the
+`PendingTriggerCancel` that `charliebot-session-api` hands to task completion, so a worker's session cancel cancels the
+worker's pending triggers through it.
 
-- `register`
-- `triggers::ScheduleTriggerRequest`, `triggers::TriggerCreateError` and `triggers::TriggerManager` with
-  `TriggerManager::new`, `create_trigger`, `list_triggers`, `cancel_trigger` and `recover_pending`
-- `triggers::LocalPid`, `triggers::RemotePid` and `triggers::SlurmJob`, the three watch targets
-- `triggers::MAX_PENDING_TRIGGERS`
-- `triggers::routes` and `triggers::ROUTE_PATTERNS`
-- `charliebot_tasks::completion::PendingTriggerCancel`, implemented by `TriggerManager`; `build_handles` in
-  `charliebot-session-api` hands the manager to task completion, and a worker's session cancel cancels the worker's
-  pending triggers through it
+## Cancel
 
 A cancel of a `--cmd` trigger also ends its wrapper's process group, after the wrapper's PID, start tick and exit-file
 marker check (`triggers/launch_end.rs`). A `--watch` target is never ended by a cancel. A `--cmd` trigger with no
@@ -28,8 +22,7 @@ the cancelled trigger retries the end of its timed commands: it answers 200 when
 cancelled` when none was left running. A repeat cancel does not retry the untimed refusal. A worker's session close
 keeps its close and lists each failed end in `failures`, with the cancelled triggers in `cancelled_triggers`.
 
-`TriggerManager::list_triggers` has the public signature
-`pub async fn list_triggers(&self, session_id: &str) -> anyhow::Result<Vec<charliebot_store::trigger_files::PendingTrigger>>`.
+## Stored records
 
 A trigger that has not ended lies at the top of its session's `triggers` directory, and a fired or cancelled one in
 `triggers/ended` (`charliebot_store::trigger_files` owns the layout). A release without `ended` reads only the top, so a

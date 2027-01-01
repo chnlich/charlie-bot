@@ -1,82 +1,88 @@
 # CharlieBot server in Rust
 
-`charliebot-server` serves the chat page `GET /`, `GET /api/auth/status`, `GET /api/internal/version`
-and the `/static` mounts. It runs the middleware stack: auth gate, transport compression and
-request log. It holds the home writer fence, so no second server process serves the same home.
+`charliebot-server` serves the CharlieBot web page and API. The packages register their routes and page parts into it,
+and it runs them behind an access gate, transport compression and a request log. It holds the home writer fence, so no
+second server process serves the same home.
 
 ## Build
 
-From `rust/`, run `cargo build --release --locked --bin charliebot-server`. For a configured build host, follow the
-[remote runner guide](../dev/remote-run/README.md).
+From `rust/`, with the toolchain that the CI workflow installs:
+
+```sh
+cargo build --release --locked -p charliebot-server -p charliebot-cli
+```
+
+The server refuses to start without the `charliebot` CLI beside its own binary.
+
+An instance with build hosts (`remote_run.hosts`) sends the same Cargo command through
+[`dev/remote-run/cargo-slot.sh`](../dev/remote-run/README.md).
 
 The [CI workflow](../.github/workflows/ci.yml) defines the Rust jobs and their commands.
 
 - `release-build` builds `charliebot-server` and `charliebot` in release mode without tests, so the binary stays a plain
   release build. A push to `main` uploads both binaries and their `sha256sums.txt` as the artifact
   `charliebot-server-<full commit sha>`, kept for 30 days; a manual run keeps its binaries for 1 day.
-- `rust-test` runs the Rust suite through `cargo nextest` with Rust 1.99.0, then fails a unit test whose alone time went
-  over the 0.15 s gate, or over 0.1 s when the pull request's diff touches that test (`--touched-base`, see
-  `dev/check-unit-test-time.mjs`), and fails when any doc-test runs (doc-tests carry no per-test time, so one that runs
-  dodges the gate). An untouched test over 0.15 s does not fail it: the job `rust-test-recheck` measures that test
-  again on a second machine and fails when it is over there too (`frontend-test-recheck` does the same for
-  `frontend-test`). Both are skipped when there is nothing to measure.
-  The `-junit` artifacts of these four jobs hold the tests the time check failed, which the landing gate compares with
-  main's by test.
-- `rust-lint` runs clippy over all targets with warnings as errors, and the formatter check.
+- `rust-test` runs the Rust tests through `cargo nextest`, the structure tests among them, and fails any doc-test that
+  runs, because a doc-test carries no per-test time. It also fails a unit test over the alone-time gate: 0.15 s, or
+  0.1 s for a test that the pull request touches ([dev/check-unit-test-time.mjs](../dev/check-unit-test-time.mjs)). An
+  untouched test over the gate is measured again on a second machine, in `rust-test-recheck` (`frontend-test-recheck`
+  does the same for `frontend-test`). The `-junit` artifacts of these jobs name the tests that the time check failed,
+  and the landing gate compares them with main's.
+- `rust-lint` runs clippy over all targets with warnings as errors, the formatter check and the static guards.
 
 The same workflow runs the frontend and integration suites. The [PR body workflow](../.github/workflows/pr-body.yml)
 checks the pull request contract.
 
 ## Run
 
+A new home needs a configuration that lists a backend. From the checkout root, after the build:
+
 ```sh
-CHARLIEBOT_REPO_ROOT=/path/to/charlie-bot \
+mkdir -p /tmp/charliebot-demo/home
+cp configs/config.example.yaml /tmp/charliebot-demo/home/config.yaml
+CHARLIEBOT_REPO_ROOT="$PWD" \
 CHARLIEBOT_HOME=/tmp/charliebot-demo/home \
   rust/target/release/charliebot-server
 ```
 
-Run the same configuration checks without starting the server or taking the home writer fence:
-
-```sh
-CHARLIEBOT_REPO_ROOT=/path/to/charlie-bot \
-CHARLIEBOT_HOME=/tmp/charliebot-demo/home \
-  rust/target/release/charliebot-server --check-config
-```
-
-The check prints `config ok` and exits 0 on success. It exits 4 when the only problems are missing credentials
-or programs named by `config.star`, and 1 for invalid configuration. See [server_flags.rs](crates/infra/core/src/server_flags.rs)
-for how startup handles exit 4. Invalid command-line usage exits 2.
+The example configuration binds `127.0.0.1:18498`; change `server.port` when another server holds that port. Add
+`--check-config` to the last command to run the same configuration checks without starting the server or taking the home
+writer fence. The check prints `config ok` and exits 0 on success. It exits 4 when the only problems are missing
+credentials or programs named by `config.star`, and 1 for invalid configuration. See
+[server_flags.rs](crates/infra/core/src/server_flags.rs) for how startup handles exit 4. Invalid command-line usage
+exits 2.
 
 - `CHARLIEBOT_REPO_ROOT` (required) names the charlie-bot checkout whose `configs/` the server serves. The server reads
   its served directories, `web/` (page templates, page packages `web/<kind>/<name>/static` and `templates`, and static
-  assets), `prompts/`, `skills/` and the markdown of `dev/improve/` and `dev/cron/` (cron prompt files), from the directory of the
-  running binary when that directory holds the directory, as a release directory does, and from the checkout otherwise.
-  The binary exits 1 when the variable is unset or the `web/` tree it reads holds no `web/templates`.
+  assets), `prompts/`, `skills/` and the markdown of `dev/improve/` and `dev/cron/` (cron prompt files), from the
+  directory of the running binary when that directory holds the directory, as a release directory does, and from the
+  checkout otherwise. The binary exits 1 when the variable is unset or the `web/` tree it reads holds no
+  `web/templates`.
 - `CHARLIEBOT_HOME` selects the profile home: unset or blank is `~/.charliebot`, otherwise an absolute or `~` path.
 - The home's `config.star`, else its `config.yaml`, sets `server.host` and `server.port`. `credentials.yaml` sets
   `charliebot.access_key`; an empty or absent key turns access-key auth off.
 
-Startup loads that file and checks it, then requires a backend option and loads `credentials.yaml`.
-Any error exits 1 with a message naming the key. Startup then takes the home writer fence. When
-another process holds the fence, the binary logs `server_startup_refused_home_writer_fence` and exits 3.
-Next it initializes the home, binds, and logs `server_ready`. SIGTERM and SIGINT take one stop deadline, 9 s
-from the signal. The stop closes the WebSockets, gives in-flight requests up to 2 s and then aborts them, and stops
-services, each within what is left of the deadline. Rust then closes the HTTP client, releases the fence, and logs
-`charliebot_shutdown`. SIGTERM then restores and raises its default signal action;
-it skips let-go steps. A stop that begins before `server_ready` takes the same deadline.
+Startup loads and checks the configuration, and refuses one without a `backends.options` entry or a
+`backends.calls.new_session` target; a configuration or `credentials.yaml` error exits 1 with a message naming it. It
+then takes the home writer fence: when another process holds it, the binary logs
+`server_startup_refused_home_writer_fence` and exits 3. Once the home is initialized and the port is bound, it logs
+`server_ready`.
 
-SIGINT runs the `task_execution` let-go step after the shutdown line, then exits 0.
-A failed bind logs `bind_failed` with no `server_ready`, runs those steps after its shutdown line, and exits 1.
+During startup the server handles a stop signal at the next safe point. After startup, WebSocket closure, HTTP
+drain and service shutdown share one deadline from the signal ([stop_budget.rs](crates/app/server/src/stop_budget.rs)
+and [lifespan.rs](crates/runtime/services/src/lifespan.rs)). The server releases the fence and logs
+`charliebot_shutdown`. SIGTERM then raises its default signal action and skips the let-go steps. SIGINT runs them
+outside the deadline, then exits 0 ([main.rs](crates/app/server/src/main.rs)). A failed bind logs `bind_failed` with
+no `server_ready`, runs the let-go steps and exits 1.
 
-Logs are text lines on stdout that open with the UTC time, the level, the file and line of the tracing call, and the
-event name, then `key=value` fields in call order (the `logline` grammar;
-`charliebot_core::logline` writes and reads it). Every HTTP
-response logs one `http_request` line with `method`, `path`, `status`, `duration_ms` and `client`. A failed request
-adds `error`. A request whose client left before the response has `left=true` in place of `status`.
+Logs are text lines on stdout in the `logline` grammar, which `charliebot_core::logline` writes, reads and documents.
+Every HTTP response logs one `http_request` line ([request_log.rs](crates/app/server/src/request_log.rs) names its
+fields); a request whose client left before the response has `left=true` in place of `status`.
 
 ## Test
 
-- With build hosts configured, run compiles and tests through `dev/remote-run/`: `run.sh` for any command, `cargo-slot.sh` for Cargo.
+- With build hosts configured, run compiles and tests through `dev/remote-run/`: `run.sh` for any command,
+  `cargo-slot.sh` for Cargo.
 - The Rust suite is `cargo test --workspace --locked` from `rust/`; CI runs the same suite through
   `cargo nextest run --locked --profile ci`. The suite skips the `#[ignore = "integration"]` tests:
   `dev/check-pre-land.sh` runs the static checks, `cargo fmt --check`, and the structure tests with the ignored tests
@@ -86,9 +92,7 @@ adds `error`. A request whose client left before the response has `left=true` in
 - The agent environment on the agent host refuses the toolchains that `dev/remote-run/README.md` lists.
 - When the runner exits 86 or 87, end the run and report the blocker with the link it prints.
 
-The Rust tests compare the YAML writer, JSON reader, boot marker, body and form handling, and html tokenizer
-with recorded outputs. The recorded expectations live beside the tests that read them. The recorded tables name
-their generator in the table headers, and the WAV fixtures name theirs in the fixture README.
+Some tests compare output with recorded expectations, which live beside the tests that read them.
 
 ### Shell-script tests
 
@@ -125,9 +129,9 @@ holds a write descriptor on it.
 Every test removes its temporary roots when it ends, whether it passed, failed or panicked. A root is a `TempRoot`
 (a `Sandbox` holds one), and `TempRoot` is the only code that creates or removes these directories. A sandbox root is
 named `charliebot-script-<pid>.<start tick>.<random>`: the name carries its owner, set by the one call that makes the
-directory. Before any `TempRoot` creates a root, it checks the same parent directory and removes each
-`charliebot-script-*` root whose owner has ended, leaving roots whose owners are alive. A directory of an older name,
-with no owner part, is never removed. A root that cannot be removed or read panics with its path. Roots made with
+directory. Before a sandbox, `TempRoot::new` or `in_dir` creates a root, it checks the same parent directory and
+removes each `charliebot-script-*` root whose owner has ended, leaving roots whose owners are alive. A directory of
+an older name, with no owner part, is never removed. A root that cannot be removed or read panics with its path. Roots made with
 `TempRoot::new` or `in_dir` carry no owner, so those roots themselves are not reclaimed after a kill.
 To keep the roots of a failed test for inspection, set `KEEP_FAILED_SCRIPT_TEST_ROOTS=1`; it is off by default, so the
 roots are removed. The keep switch is an environment variable because the test binaries use libtest's default harness,
@@ -138,15 +142,16 @@ A removal that a still-running process races with retries for up to 10 seconds b
 
 - **A name that two crates agree on has one owner.** A file or directory name, an environment variable name, an event
   name or an HTTP path has one owner module, and the other crates reference that module's const or function.
-  Environment variable names live in `infra/core` (`home.rs`, `repo_root.rs`, `run_token.rs`,
-  `inherited_listener.rs`, `paths.rs`, `git.rs`). The structure test `no_name_is_spelled_outside_its_owner` in
+  A `CHARLIEBOT_` environment variable name has one owner too: a shared foundation name sits in `infra/core`, and a
+  feature's name beside its feature, as in `runtime/agents/src/gh_wrapper.rs`. The structure test
+  `no_name_is_spelled_outside_its_owner` in
   `crates/app/structure/tests/structure.rs` protects each kind of name.
   A session layout name has one row each in `OWNER_TABLE`, and the crate that owns a new shared file or directory name
   adds its row in the same commit. A name that is also a feature id or an asset path segment (`artifacts`) has its row
   in `PATH_ARGUMENT_OWNER_TABLE`, which fails only a path call's argument. An event name needs no table edit: the rule reads `infra/core/src/event_types.rs`
   and takes one row for each whitespace-free value that holds `_`, except the names in `EXTERNAL_EVENT_NAMES`, whose
-  spellings also appear in backend output the rule cannot tell apart. A `CHARLIEBOT_` environment variable name or an
-  `/api/` route path has no table; the rule fails the name when two crates spell the same one. A route path lives where
+  spellings also appear in backend output the rule cannot tell apart. A `CHARLIEBOT_` environment variable name, an
+  `/api/` route path or a package label has no table; the rule fails the name when two crates spell the same one. A route path lives where
   its route registers: that crate exports the path as a `pub const`, and `charliebot_cli_common::route::fill` fills its
   `{}` parameters.
   *Purpose:* a rename in one crate otherwise leaves the other crate compiling, and the break shows only at run time.
@@ -168,7 +173,7 @@ A removal that a still-running process races with retries for up to 10 seconds b
   `rust/crates/app/wiring/src/entry.rs` set the order in which runtime and packages register, and each call names its
   package label.
   *Purpose:* routes, page parts, metadata keys, template paths and lifespan steps follow registration order
-  (`docs/registry.md` in the repository root), so a second list that set that order would change the server's output
+  ([docs/registry.md](../docs/registry.md)), so a second list that set that order would change the server's output
   with no diff to the wiring list.
 - **Each file kind has one owner.** The owner module holds the file's paths, its record type, its line rules and the
   functions that decode and encode its lines, and other modules read and write the file through those functions, also
@@ -182,22 +187,17 @@ A removal that a still-running process races with retries for up to 10 seconds b
 
 ## Layout
 
-The [workspace manifest](Cargo.toml) lists the members. Follow the crate links below for their API guides.
-
-```
-rust/
-  Cargo.toml                      workspace: every crate under `crates/`
-  crates/
-```
+The [workspace manifest](Cargo.toml) lists the members, all under `crates/`. Follow the crate links below for their
+guides; `cargo doc` lists each crate's public items.
 
 `crates/app/` — the two binaries and their composition:
 
-- [`cli`](crates/app/cli/README.md) — the `charliebot` dispatcher, one file per subcommand under `src/commands/`; its library target holds the switch helpers (`charliebot switch-helper`, the reads `scripts/switch-server.sh` performs on the home, the run records and the API answers, plus the switch's file and git steps)
+- [`cli`](crates/app/cli/README.md) — the `charliebot` command line, and the helpers that `scripts/switch-server.sh` calls
 - `mock-home` — the synthetic session home: `generate` writes it, `check` reads a served copy back against its manifest
 - [`wiring`](crates/app/wiring/README.md) — the composition root both binaries share: the runtime registrations, the package list in registration order, and the process objects the registrations serve
 - `script-tests` — the stand-in servers (`src/bin`) and the switch-server tests (`tests/switch_server/`)
-- `server` — `charliebot-server`: startup, the middleware stack, the route families, graceful shutdown
-- `structure` — the structure tests: name ownership, the environment rule, private statics, file-kind ownership
+- `server` — `charliebot-server`: startup, the middleware stack (access gate, transport compression, request log), the route families and graceful shutdown
+- `structure` — the structure tests, which hold the "Development rules" above and the crate and module boundaries
 
 `crates/backends/all/` — `charliebot-backends`, one driver per LLM CLI or endpoint backend under `src/drivers/<name>/`:
 
@@ -206,23 +206,24 @@ rust/
 - [`charlie_code`](crates/backends/all/src/drivers/charlie_code/README.md) — the CharlieCode CLI against an OpenAI-compatible endpoint
 - [`claude_code`](crates/backends/all/src/drivers/claude_code/README.md) — the cc-claude backend: option, lifecycle, environment, event translation, and the Claude Code usage source
 - [`codex`](crates/backends/all/src/drivers/codex/README.md) — the codex backend type, its usage resolver and the Codex quota accounts
-- [`devin`](crates/backends/all/src/drivers/devin/README.md) — the Devin CLI over ACP, with print mode retained for older runs
-- [`gemini`](crates/backends/all/src/drivers/gemini/README.md) — the gemini CLI in stream-json mode, and the legacy credential keys
+- [`devin`](crates/backends/all/src/drivers/devin/README.md) — the Devin CLI over ACP
+- [`gemini`](crates/backends/all/src/drivers/gemini/README.md) — the gemini CLI in stream-json mode
 - [`openai_compatible`](crates/backends/all/src/drivers/openai_compatible/README.md) — the `cc-openai-compatible` backend and the Anthropic Messages proxy its calls go through
 - [`opencode`](crates/backends/all/src/drivers/opencode/README.md) — the opencode backend's shared server, session backend and usage source
 
 `crates/features/` — one crate per product feature:
 
 - `artifacts` — the session plan registry with its routes and verbs, the publish config, and the `artifact`/`publish` CLI
-- `browser` serves the shared Chrome connection and routes browser commands to the extension.
+- `browser` — the shared Chrome connection and the routing of browser commands to the extension
 - `chat_threads` — the Slack, Discord and Feishu thread sessions: their gateways, internal routes, thread verbs and turn contribution
 - `code_server` — the code-server config section, the open route and the template global
-- [`cron`](crates/features/cron/README.md) — scheduled tasks in `config.d/cron.d`: loading, scheduling, manual runs and sequence recovery; the scheduled home backup with its retention and manual trigger; the run-log compaction that stores a finished run's log files as `.zst`; and the `remote_tree_sweep` handler that runs the remote runner's `--sweep` on the build host's trees, with a 600-second cap that kills the run's process group
+- [`cron`](crates/features/cron/README.md) — scheduled tasks in `config.d/cron.d` and the scheduled handlers, such as the home backup, the run-log compaction and the remote runner's tree sweep
 - `diag` — the write-only client timing telemetry route
 - `diff_view` — the `/diff` page and the `/api/git` routes it calls
-- `disk_sweep` — the daily handler and its delete stage, the `task_worktrees` cleanup and its safety checks, the `disk_sweep:` config section, the standing classes that section's `classes` names (`standing/`: selection, guards, and the per-path delete; the reference guard keeps each path a pending trigger, the host config, a cron file, a systemd unit or a crontab names, the session-file guard keeps each scratch entry that the `memo.md` or a shell, Python or Node script (session directory, `scripts/`, `keep/`) of an open session used in the last 14 days names, the `transcripts` class keeps each transcript a session resumes, `closed_transcripts` deletes a transcript whose owners all closed their task, once it is idle for `days` (default 14), an archived owner not counting as closed, both classes take a Devin CLI directory (`<data home>/devin/cli`, holding `sessions.db`) as a root beside the Claude, charlie-code and codex ones, each conversation one unit that `devin rm` deletes (the file keeps its size and reuses the pages, so no bytes count as freed), `run_files` deletes a closed or archived session's run files `days` after its close (default 30), keeping the run record, the report, findings and conclusion files, and deletes that session's pre-land checkout (`pre-land-tree`) as soon as it is closed, and `rebuildable` deletes git-ignored pixi and build trees, unlinked uv cache entries and Chrome profile caches idle for `days` (default 7), never selecting the uv cache's root files or its `git-v0` directory, taking an `archive-v0` child only whole and only when no link in the cache reaches it, while a uv cache whose lock a process holds is skipped for the run, each holder kept as a `lock` row that `disk-sweep list` and the scheduled run's summary name, and each unlinked uv entry is removed only under that lock, taken without waiting; `publish` deletes the entries of its publish roots idle for `days` (default 60), never the `index.html` at a root, `run_files` deletes through the session path removal hook and the sweep refuses to select it while the hook is unregistered; the other classes delete through the sweep's own removal; a tree with an entry the sweep is refused (`PermissionDenied`) is kept and the run goes on), the per-path records, and the read-only `disk-sweep list` verb
-- `drafts` — the approval card of a message or publication in the operator's name, and the operator-only send route
+- `disk_sweep` — disk cleanup: the daily handler, the classes it may delete and their guards ([standing/](crates/features/disk_sweep/src/standing)), and the read-only `disk-sweep list` verb
+- `drafts` — the approval card of a message or publication in the operator's name, and the send route
 - `failure_triage` — the failure-triage scan: failed runs and error logs grouped by signature, judged in code and by one model one-shot
+- `english` — the short English line shown beneath a web message
 - `files` — the file server at `/absolute_filepath/{path}`
 - `google` — the `charliebot google` command group: the account table, the consent and code exchange, and the authenticated requests
 - `github` — the `charliebot github` command group, its draft-target validation and the draft sender
@@ -230,8 +231,8 @@ rust/
 - [`improve`](crates/features/improve/README.md) — the improve loop: `charliebot improve start` runs an iterative worker loop on the task tree as one sequence
 - `memory` — the labeled-entry memory store's server half and its turn contribution
 - `side_question` — a side question asked beside a running manager session, answered by a read-only fork of its conversation
-- `slack_auto_reply` lists automatic replies and handles corrections.
-- `talk` contributes the Talk tab to the session page.
+- `slack_auto_reply` — the list of automatic replies and their corrections
+- `talk` — the Talk tab of the session page
 - `taste` — the user's choice precedents: the append-only store, the `taste` CLI and the turn contribution
 - `terminal` — the `/ws/terminal` route and its per-profile tmux and PTY relay
 - `trace` — the Perfetto trace viewer and the merged-trace cache
@@ -244,12 +245,12 @@ rust/
 
 - `cli-common` — the shared subcommand plumbing: argument parsing, session resolution, the internal-API client and the exit codes
 - `compat` — the request and response pieces every crate shares: JSON bodies, validation errors, routing, static files and the chat page's session links
-- `config-star` — `config.star`, the host configuration in Starlark: its evaluation and `proto/config.proto`, which checks its value; `core` reads it in place of `config.yaml` when the profile home has one. The running server takes a changed file only after its whole startup check passes, and tells the owner when it refuses one (`app/server/src/config_watch`)
+- `config-star` — `config.star`, the host configuration in Starlark, and the schema that checks its value; `core` reads it in place of `config.yaml` when the profile home has one. The running server takes a changed file only after it passes the whole startup check, and tells the owner when it refuses one ([config_watch](crates/app/server/src/config_watch))
 - [`core`](crates/infra/core/README.md) — the foundation: profile home, configuration, credentials, log lines and run tokens
 - [`html`](crates/infra/html/README.md) — the HTML tokenizer, character references and page-open fold primitives
 - `improve-sandbox` — the sandbox that runs one improve round's command under a Landlock boundary that limits writes and signals
 - `shell-harness` — the harness that runs the repository's shell scripts for real, against stub commands
-- `web_paths` classifies changed paths for web page and screenshot checks.
+- `web_paths` — the classification of changed paths for the web page and screenshot checks
 
 `crates/runtime/` — the machinery a session runs on:
 
@@ -257,6 +258,7 @@ rust/
 - `backend_check` — the scan that finds each hardcoded backend choice in the source text
 - `services` — the typed runtime services and the hooks every feature and backend crate fills through its `register`
 - `session-api` — the session listing routes and the shared listing helpers
+- `state-db` — the library that owns the state database, `state.sqlite3` under the profile home: its callers never see SQL
 - [`store`](crates/runtime/store/README.md) — the single writer for session metadata and chat event logs
 - [`tasks`](crates/runtime/tasks/README.md) — manager turns and task execution: delegation, worker runs, the worktree lifecycle and review
 - [`triggers`](crates/runtime/triggers/README.md) — delayed and watched triggers that admit scheduled task inputs
@@ -266,13 +268,6 @@ rust/
 
 - Transport compression negotiates brotli, zstd or gzip with the client; [gzip.rs](crates/app/server/src/gzip.rs) states
   which responses it codes and at what level.
-- Logs use the `logline` grammar, with UTC time and a source-location column. The server adds
-  `server_stop_started`, `graceful_shutdown_timeout_exceeded`, `server_failed` and the startup failure events in
-  `crates/app/server/src/main.rs` and `crates/app/server/src/stop_budget.rs`. The stop adds
-  `sockets_close_timed_out` and `service_stop_timed_out` (`crates/runtime/services/src/lifespan.rs`),
-  `stop_step_slow` for a step that outlasts its slow-step mark, and `run_start_refused_by_stop` when a launch is
-  stopped before its agent process starts (`crates/runtime/tasks/src/execution/start_refusal.rs`).
 - YAML loads as YAML 1.2 (serde_yaml): unquoted `yes`, `no`, `on` and `off` are strings.
-- Startup also loads `credentials.yaml` and the `voice:` keys the page reads, and it fails on an
-  invalid file. The voice section is checked at load: each `voice.backends` entry must be whole.
+- Startup also checks the `voice:` section that the page reads: each `voice.backends` entry must be whole.
 - A run token whose base64 holds characters outside the base64url alphabet is refused.

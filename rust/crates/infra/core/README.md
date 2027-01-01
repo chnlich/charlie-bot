@@ -1,10 +1,10 @@
 # charliebot-core
 
-This crate owns server inputs and shared types used by the Rust port.
+The foundation of the server and the CLI: the profile home, configuration, credentials, log lines, run tokens and the
+types that crates share. The event names that crates agree on live here, and so do shared environment
+variable names (see "Development rules" in [the Rust guide](../../../README.md)).
 
-## Public API
-
-| Rust item | Purpose |
-| --- | --- |
-| `repo_root::RepoRoot`, `RepoRoot::new`, and `RepoRoot::path` | Validate and hold the checkout that `REPO_ROOT_ENV` names. `main.rs` loads it once, and the startup state shares it. |
-| `git::run`, `git::head_sha`, and the git timeouts | The stripped stdout of a git command in the checkout, with a timeout, used to read the HEAD sha and commit date. |
+- `repo_root::RepoRoot` is the validated checkout that `CHARLIEBOT_REPO_ROOT` names. The server loads it at startup and
+  shares it, so code that runs after startup takes the value rather than reading the variable again.
+- `git` holds the git runs the crates share. `output_bounded` and `output_within` kill git together with the helpers it
+  started when the time is up, so a silent remote leaves none waiting ([git.rs](src/git.rs)).

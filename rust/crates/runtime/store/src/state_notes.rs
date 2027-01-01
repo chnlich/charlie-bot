@@ -395,6 +395,12 @@ impl StateLive {
     }
   }
 
+  /// Whether any note waits, for the test drain: [`StateLive::take`] blocks on an empty set.
+  #[cfg(any(test, feature = "test-hooks"))]
+  pub(crate) fn has_notes(&self) -> bool {
+    !lock(&self.notes, "state live notes").pending.is_empty()
+  }
+
   /// When the held note of run `run` of session `id` may run again, for tests.
   #[cfg(test)]
   pub(crate) fn held_run_not_before(&self, id: &str, run: &str) -> Option<Instant> {

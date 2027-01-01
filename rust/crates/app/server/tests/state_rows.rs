@@ -362,26 +362,6 @@ fn assert_check_clean(home: &Path) {
   assert_eq!(check_waiting(&output), 0, "sessions still owe message rows");
 }
 
-/// Restart until a start comparison ends with no session owed. Each start fills what the last left
-/// owed; the live writer's drain of the killed start's notes is the only writer during the window,
-/// so the owed set shrinks to nothing. Returns the running server.
-fn settle_message_rows(mut server: Server, mock: &MockHome, tag: &str) -> Server {
-  for attempt in 0..6 {
-    server.sigkill();
-    drop(server);
-    let log = format!("server-settle-{tag}-{attempt}.log");
-    server = start_code_server(mock, &log, &[]);
-    await_state_sync(&mock.root.path().join(&log));
-    // The killed start's notes drain beside the comparison; give them a moment, then read the owed set.
-    thread::sleep(Duration::from_millis(500));
-    let output = state_check(&mock.home);
-    if output.status.success() && check_waiting(&output) == 0 {
-      return server;
-    }
-  }
-  panic!("message rows stayed owed through the settle restarts");
-}
-
 /// The check passes within two seconds of the last change.
 fn assert_rows_follow(home: &Path) {
   assert_rows_follow_within(home, Duration::from_secs(2));
@@ -1063,10 +1043,9 @@ fn a_killed_server_leaves_rows_that_check_clean() {
     );
     thread::sleep(Duration::from_millis(100));
   }
-  // Quiesced: the load is stopped and every run and agent ended. One more start's comparison fills
-  // the message rows the last changes owed, and then no session is owed and the waiting rows are the
-  // pending read's answer.
-  server = settle_message_rows(server, &mock, "kill");
+  // Quiesced: the load is stopped and every run and agent ended. The live writer has the last changes
+  // within moments, so no session is owed and the waiting rows are the pending read's answer.
+  assert_rows_follow(&mock.home);
   assert_check_clean(&mock.home);
   assert_waiting_rows_match_pending(&server, &mock.home);
   let total = settled.iter().map(|(_, runs)| runs.len()).sum::<usize>();
@@ -1551,43 +1530,23 @@ fn server_driven_changes_reach_their_rows() {
   assert_no_launch_failures(mock.root.path());
 }
 
-/// A live change moves the session's marks and leaves `msg_sig` as it was stored, so the session's
-/// message rows are owed: `state check` names it — waiting, not a difference — until the next
-/// start's comparison fills them.
+/// A live change reaches its message rows with no restart: `state check` passes with none owed, and the
+/// waiting rows are the pending read's answer.
 #[test]
 #[ignore = "integration"]
-fn live_changes_leave_message_rows_owed_until_the_next_start() {
+fn live_changes_reach_their_message_rows() {
   let mock = mock_home();
-  let mut server = start_code_server(&mock, "server.log", &[]);
+  let server = start_code_server(&mock, "server.log", &[]);
   await_state_sync(&mock.root.path().join("server.log"));
-  let id = create(&server, &json!({"name": "owed"}));
+  let id = create(&server, &json!({"name": "live"}));
   call(
     &server,
     "POST",
     &format!("/api/chat/{id}/message"),
-    &json!({"content": "a made-up request", "request_id": "owed-1"}),
+    &json!({"content": "a made-up request", "request_id": "live-1"}),
   );
   assert_succeeded(&runs_when(&server, &id, ended));
-  // Once the live writer commits the change's marks, `msg_sig` no longer matches: the check names
-  // the session owed rather than different, and still exits 0.
-  let deadline = Instant::now() + Duration::from_secs(20);
-  let owed = format!("session {id} messages incomplete");
-  loop {
-    let output = state_check(&mock.home);
-    if String::from_utf8_lossy(&output.stdout).contains(&owed) {
-      assert!(output.status.success(), "state check: {}", String::from_utf8_lossy(&output.stdout));
-      break;
-    }
-    assert!(
-      Instant::now() < deadline,
-      "the session was never named owed: {}",
-      String::from_utf8_lossy(&output.stdout)
-    );
-    thread::sleep(Duration::from_millis(100));
-  }
-  // The next start's comparison fills the owed rows; nothing is owed after it, and the waiting rows
-  // are the pending read's answer.
-  server = settle_message_rows(server, &mock, "live");
+  assert_rows_follow_within(&mock.home, Duration::from_secs(20));
   assert_check_clean(&mock.home);
   assert_waiting_rows_match_pending(&server, &mock.home);
 }

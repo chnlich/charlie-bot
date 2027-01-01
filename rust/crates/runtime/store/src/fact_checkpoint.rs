@@ -29,7 +29,7 @@ use std::sync::Arc;
 use charliebot_core::fsutil;
 use charliebot_core::fsutil::FileBytes;
 use charliebot_core::text_repr::{self, JsonStyle};
-use imbl::HashMap;
+use imbl::{HashMap, Vector};
 use serde_json::{Map, Value, json};
 
 use crate::StoreResult;
@@ -433,6 +433,7 @@ fn task_facts_value(facts: &TaskFacts) -> Value {
     "run_finish_positions": run_finish_positions,
     "confirmed_input_ids": sorted(&facts.confirmed_input_ids),
     "input_candidates": events_value(&facts.input_candidates),
+    "candidate_ids": sorted(&facts.candidate_ids),
     "imported_pending_ids": sorted(&facts.imported_pending_ids),
     "boundary_index": facts.boundary_index.map_or(Value::Null, |index| json!(index)),
     "boundary_open": facts.boundary_open,
@@ -484,6 +485,16 @@ fn task_facts_from_value(value: &Value) -> Option<TaskCheckpointFacts> {
   if clicked.len() > MAX_CLICKED_WAITING_ITEMS {
     return None;
   }
+  let input_candidates: Vector<SharedChatEvent> =
+    events_from_value(field("input_candidates")?)?.into();
+  // A checkpoint written before `candidate_ids` existed rebuilds it from the candidate events.
+  let candidate_ids = match field("candidate_ids") {
+    Some(value) => strings_of(value)?.into_iter().collect(),
+    None => input_candidates
+      .iter()
+      .filter_map(|event| event.get("id").and_then(CompactValue::as_str).map(str::to_string))
+      .collect(),
+  };
   let facts = TaskFacts {
     task_state: field(TASK_STATE)?.as_str()?.to_string(),
     run_outcomes,
@@ -492,7 +503,8 @@ fn task_facts_from_value(value: &Value) -> Option<TaskCheckpointFacts> {
       .collect(),
     run_finish_positions,
     confirmed_input_ids: strings_of(field("confirmed_input_ids")?)?.into_iter().collect(),
-    input_candidates: events_from_value(field("input_candidates")?)?.into(),
+    input_candidates,
+    candidate_ids,
     imported_pending_ids: strings_of(field("imported_pending_ids")?)?.into_iter().collect(),
     boundary_index: match field("boundary_index")? {
       Value::Null => None,

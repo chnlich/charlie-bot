@@ -36,6 +36,8 @@ pub struct TaskFacts {
   pub run_finish_positions: imbl::HashMap<String, usize>,
   pub confirmed_input_ids: imbl::HashSet<String>,
   pub input_candidates: Vector<SharedChatEvent>,
+  /// The string ids of the events `input_candidates` holds, kept so a reader asks membership without a walk.
+  pub candidate_ids: imbl::HashSet<String>,
   pub imported_pending_ids: HashSet<String>,
   pub boundary_index: Option<usize>,
   pub boundary_open: bool,
@@ -191,7 +193,7 @@ impl PrefixIndex {
       if value != hash {
         return None;
       }
-      let event = (self.decode)(self.line_at(entry), &ParseKeys::default())?;
+      let event = self.decode_line(self.line_at(entry), &ParseKeys::default())?;
       if event.get("id").and_then(CompactValue::as_str) == Some(id) {
         let offset = self.line_offset(entry);
         return Some((offset, Arc::new(event)));
@@ -199,6 +201,37 @@ impl PrefixIndex {
       at += 1;
     }
     None
+  }
+
+  /// The last `count` indexed events of the prefix, in history order. The scan walks the lines back from the
+  /// end and stops once `count` events whose table entry names this line are found, so only the lines that can
+  /// hold them are decoded and the prefix stays unparsed.
+  fn indexed_tail(&self, count: usize) -> Vec<SharedChatEvent> {
+    let lines = &self.bytes[self.lines_start..self.lines_end];
+    let keys = ParseKeys::default();
+    let mut found: Vec<SharedChatEvent> = Vec::with_capacity(count);
+    let mut end = lines.len();
+    while end > 0 && found.len() < count {
+      let content_end = if lines[end - 1] == b'\n' { end - 1 } else { end };
+      let start = memchr::memrchr(b'\n', &lines[..content_end]).map_or(0, |at| at + 1);
+      if let Some(event) = self.decode_line(&lines[start..content_end], &keys)
+        && let Some(id) = event.get("id").and_then(CompactValue::as_str)
+        // The index holds the first event of each id, so a later line that repeats the id is not an indexed event.
+        && self.find_with_offset(id).is_some_and(|(offset, _)| offset == start)
+      {
+        found.push(Arc::new(event));
+      }
+      end = start;
+    }
+    found.reverse();
+    found
+  }
+
+  /// One stored line through the checkpoint's decoder.
+  fn decode_line(&self, line: &[u8], keys: &ParseKeys) -> Option<ChatEvent> {
+    #[cfg(test)]
+    crate::state_messages::work::add(|work| work.lines_decoded += 1);
+    (self.decode)(line, keys)
   }
 
   /// The indexed events whose stored line contains `text`, in history order. Only the matching lines are parsed.
@@ -211,7 +244,7 @@ impl PrefixIndex {
     while let Some(at) = finder.find(&lines[from..]).map(|at| from + at) {
       let start = memchr::memrchr(b'\n', &lines[..at]).map_or(0, |newline| newline + 1);
       let end = memchr::memchr(b'\n', &lines[at..]).map_or(lines.len(), |newline| at + newline);
-      if let Some(event) = (self.decode)(&lines[start..end], &ParseKeys::default())
+      if let Some(event) = self.decode_line(&lines[start..end], &ParseKeys::default())
         && let Some(id) = event.get("id").and_then(CompactValue::as_str)
         // The index holds the first event of each id, so a later line that repeats the id is not an indexed event.
         && self.find_with_offset(id).is_some_and(|(offset, _)| offset == start)
@@ -230,13 +263,13 @@ impl PrefixIndex {
     let keys = ParseKeys::default();
     let mut start = 0;
     for boundary in memchr::memchr_iter(b'\n', bytes) {
-      if let Some(event) = (self.decode)(&bytes[start..boundary], &keys) {
+      if let Some(event) = self.decode_line(&bytes[start..boundary], &keys) {
         visit(event);
       }
       start = boundary + 1;
     }
     if start < bytes.len()
-      && let Some(event) = (self.decode)(&bytes[start..], &keys)
+      && let Some(event) = self.decode_line(&bytes[start..], &keys)
     {
       visit(event);
     }
@@ -257,6 +290,38 @@ const ENTRY_BYTES: usize = 12;
 impl EventIdIndex {
   pub fn len(&self) -> usize {
     self.prefix.as_ref().map_or(0, |prefix| prefix.events) + self.ordered.len()
+  }
+
+  /// The indexed events at places `[from, len())`, in history order. A `from` inside the checkpoint's
+  /// covered lines is reached by scanning those lines back from the end — only the lines that can hold
+  /// the events are decoded, and the prefix stays unparsed.
+  pub(crate) fn events_from(&self, from: usize) -> Vec<SharedChatEvent> {
+    let prefix_events = self.prefix.as_ref().map_or(0, |prefix| prefix.events);
+    let total = self.len();
+    let from = from.min(total);
+    let mut events = Vec::with_capacity(total - from);
+    if from < prefix_events
+      && let Some(prefix) = self.prefix.as_ref()
+    {
+      events.extend(prefix.indexed_tail(prefix_events - from));
+    }
+    for place in from.max(prefix_events)..total {
+      events.push(Arc::clone(&self.ordered[place - prefix_events]));
+    }
+    events
+  }
+
+  /// `event_id_hash` of the last indexed event's id, or 0 when the index is empty.
+  pub(crate) fn last_id_hash(&self) -> u64 {
+    if let Some(last) = self.ordered.back() {
+      return event_id_hash(event_id(last));
+    }
+    let Some(prefix) = self.prefix.as_ref() else { return 0 };
+    prefix
+      .indexed_tail(1)
+      .first()
+      .and_then(|event| event.get("id").and_then(CompactValue::as_str))
+      .map_or(0, event_id_hash)
   }
 
   pub fn is_empty(&self) -> bool {

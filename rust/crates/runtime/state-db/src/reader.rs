@@ -132,6 +132,18 @@ impl StateReader {
     self.session_messages_on(&conn, session_id)
   }
 
+  /// The message row `id` of session `session_id`, or `None`; also on a file without the table.
+  pub fn get_message(&self, session_id: &str, id: &str) -> Result<Option<MessageRow>> {
+    let conn = self.conn();
+    if self.pool.has_messages { rows::get_message(&conn, session_id, id) } else { Ok(None) }
+  }
+
+  /// The `waiting` message rows of session `session_id` in commit order.
+  pub fn waiting_messages(&self, session_id: &str) -> Result<Vec<MessageRow>> {
+    let conn = self.conn();
+    if self.pool.has_messages { rows::waiting_messages(&conn, session_id) } else { Ok(Vec::new()) }
+  }
+
   /// [`StateReader::session_messages`] on an already-open connection.
   fn session_messages_on(&self, conn: &Connection, session_id: &str) -> Result<Vec<MessageRow>> {
     if self.pool.has_messages { rows::session_messages(conn, session_id) } else { Ok(Vec::new()) }

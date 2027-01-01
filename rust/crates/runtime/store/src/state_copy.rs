@@ -17,7 +17,7 @@ use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_state_db::{FileMark, StateDb};
 
 use crate::Store;
-use crate::state_messages::stamp_message_sig;
+use crate::state_messages::{parse_message_sig, stamp_message_sig};
 use crate::state_sync::{Opener, Rows, write_message_diff};
 
 /// The `user_version` at which the database decides and rows owe their file copies.
@@ -327,7 +327,11 @@ impl Store {
       // The message rows have no file copy of their own: the kept files' derivation lands whole.
       let stored_messages = tx.session_messages(&id)?;
       write_message_diff(tx, &id, &stored_messages, &rows.messages)?;
-      stamp_message_sig(tx, &id)?;
+      let position =
+        rows.session.as_ref().and_then(|row| row.msg_sig.as_deref()).and_then(parse_message_sig);
+      if let Some(sig) = position {
+        stamp_message_sig(tx, &id, sig.position)?;
+      }
       Ok(())
     })?;
     Ok(())

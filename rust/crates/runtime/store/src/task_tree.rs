@@ -209,6 +209,7 @@ impl Default for TaskFacts {
       run_finish_positions: Default::default(),
       confirmed_input_ids: Default::default(),
       input_candidates: Default::default(),
+      candidate_ids: Default::default(),
       imported_pending_ids: HashSet::new(),
       boundary_index: None,
       boundary_open: true,
@@ -3195,6 +3196,7 @@ fn fold_task_facts_from(
         facts.boundary_index = None;
         facts.boundary_open = true;
         facts.input_candidates.clear();
+        facts.candidate_ids.clear();
         facts.imported_pending_ids.clear();
         facts.close_events.clear();
         facts.close_requests.clear();
@@ -3257,11 +3259,13 @@ fn fold_task_facts_from(
         facts.boundary_open = false;
         facts.imported_pending_ids.clear();
         facts.input_candidates.clear();
+        facts.candidate_ids.clear();
       }
       ChatEventType::TaskCreated => {
         if facts.boundary_index.is_none() {
           facts.boundary_index = Some(position);
           facts.input_candidates.clear();
+          facts.candidate_ids.clear();
         }
       }
       ChatEventType::TaskDelegated => {}
@@ -3272,6 +3276,7 @@ fn fold_task_facts_from(
           facts.imported_pending_ids.insert(input_id.to_string());
         }
         facts.input_candidates.clear();
+        facts.candidate_ids.clear();
         // Each pending id is found through the index's table, so a checkpoint's prefix parses only matching lines.
         let pending = facts.events_by_id.events_in_history_order(&facts.imported_pending_ids);
         for (index, prior) in pending.into_iter().enumerate() {
@@ -3279,6 +3284,9 @@ fn fold_task_facts_from(
             return Ok(false);
           }
           if admits_input(&prior) {
+            if let Some(id) = prior.get("id").and_then(CompactValue::as_str) {
+              facts.candidate_ids.insert(id.to_string());
+            }
             facts.input_candidates.push_back(prior);
           }
         }
@@ -3384,6 +3392,9 @@ fn fold_task_facts_from(
       && facts.boundary_open
       && (facts.boundary_index.is_none_or(|boundary| position > boundary) || imported)
     {
+      if let Some(id) = event.get("id").and_then(CompactValue::as_str) {
+        facts.candidate_ids.insert(id.to_string());
+      }
       facts.input_candidates.push_back(events[index].clone());
     }
   }
@@ -3406,13 +3417,14 @@ fn take_back_returned_input(facts: &mut TaskFacts, event: &SharedChatEvent) {
       .iter()
       .any(|input| input.get("id").and_then(CompactValue::as_str) == Some(id))
   {
+    facts.candidate_ids.insert(id.to_string());
     facts.input_candidates.push_back(event.clone());
   }
 }
 
 /// The stable input ids that a `task_imported` fact lists as pending. A list that is not an array, or an entry without
 /// a non-empty `input_id`, is the task fold's error.
-fn imported_pending_input_ids(event: &ChatEvent) -> StoreResult<Vec<&str>> {
+pub(crate) fn imported_pending_input_ids(event: &ChatEvent) -> StoreResult<Vec<&str>> {
   let pending = match event.get("pending_inputs") {
     None | Some(CompactValue::Null) => return Ok(Vec::new()),
     Some(CompactValue::Array(pending)) => pending,

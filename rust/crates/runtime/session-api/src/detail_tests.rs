@@ -1911,6 +1911,7 @@ async fn pending_inputs_read_run_stop_facts_from_the_shared_fold() {
       Arc::new(json!({"id": "free"}).into()),
     ]
     .into(),
+    candidate_ids: Default::default(),
     imported_pending_ids: HashSet::new(),
     boundary_index: Some(0),
     boundary_open: true,
@@ -1959,6 +1960,7 @@ async fn pending_inputs_keep_a_withheld_runs_claim() {
     run_finish_positions: Default::default(),
     confirmed_input_ids: Default::default(),
     input_candidates: vec![Arc::new(json!({"id": "held"}).into())].into(),
+    candidate_ids: Default::default(),
     imported_pending_ids: HashSet::new(),
     boundary_index: Some(0),
     boundary_open: true,
@@ -1996,6 +1998,7 @@ fn pending_inputs_remove_confirmed_and_claimed_ids() {
       Arc::new(json!({"id": "pending"}).into()),
     ]
     .into(),
+    candidate_ids: Default::default(),
     imported_pending_ids: HashSet::new(),
     boundary_index: Some(0),
     boundary_open: true,

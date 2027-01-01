@@ -1,0 +1,338 @@
+//! The live writer's message rows against the files: after each step of a seeded random history, the rows
+//! the live passes stored equal the rows the files derive, and the waiting rows no run holds equal what
+//! `all_pending_inputs` answers.
+
+mod dispatch_support;
+
+use std::fs;
+use std::sync::Arc;
+
+use charliebot_core::event_types;
+use charliebot_store::control_events::build_control_event;
+use charliebot_store::metadata::TaskProfile;
+use charliebot_store::run_records::{RunOutcome, RunOutcomeKind};
+use charliebot_store::test_doubles::InertHooks;
+use charliebot_store::{CompactValue, EmptyRuntimeEventHooks, Store, StoreHooks};
+use dispatch_support::{Harness, new_run};
+use serde_json::{Value, json};
+
+struct Rng(u64);
+
+impl Rng {
+  fn below(&mut self, bound: usize) -> usize {
+    self.0 ^= self.0 << 13;
+    self.0 ^= self.0 >> 7;
+    self.0 ^= self.0 << 17;
+    (self.0 % bound as u64) as usize
+  }
+
+  fn pick<'a, T>(&mut self, items: &'a [T]) -> Option<&'a T> {
+    if items.is_empty() { None } else { Some(&items[self.below(items.len())]) }
+  }
+}
+
+/// A second store over the harness's home, which holds no fold: its facts come from the checkpoint.
+fn fresh_store(harness: &Harness) -> Store {
+  Store::new(
+    harness.store.config().clone(),
+    harness.registry.metadata_slots(),
+    StoreHooks {
+      account_labels: Some(Arc::new(InertHooks)),
+      anchor_reconciler: Some(harness.hooks.clone()),
+      sequence_listing: Some(Arc::new(InertHooks)),
+      sequence_archive: Some(Arc::new(InertHooks)),
+      sequence_binding_mover: Some(Arc::new(InertHooks)),
+      runtime_events: Some(Arc::new(EmptyRuntimeEventHooks)),
+    },
+  )
+  .expect("a second store opens")
+}
+
+struct History {
+  harness: Harness,
+  session: String,
+  rng: Rng,
+  /// The inputs appended so far, as appended.
+  inputs: Vec<Value>,
+  runs: Vec<String>,
+  next: usize,
+  /// Set once an input was returned: `all_pending_inputs` lists such an input last, while its row keeps
+  /// its first place, so from then on only the members compare.
+  returned: bool,
+}
+
+impl History {
+  async fn new(seed: u64) -> Self {
+    let harness = Harness::new();
+    let session = harness.create_task("root", None, TaskProfile::Manager, "synthetic").await.id;
+    Self {
+      harness,
+      session,
+      rng: Rng(seed),
+      inputs: Vec::new(),
+      runs: Vec::new(),
+      next: 0,
+      returned: false,
+    }
+  }
+
+  fn fresh_id(&mut self, kind: &str) -> String {
+    self.next += 1;
+    format!("{kind}-{}", self.next)
+  }
+
+  async fn append(&self, event: Value) {
+    let _ = self.harness.store.append_chat_event(&self.session, event).await;
+  }
+
+  async fn control(&self, event_type: &str, fields: Vec<(&str, Value)>) {
+    let guard = self.harness.store.control_lock().await;
+    let event = build_control_event(
+      event_type,
+      "system",
+      &self.session,
+      None,
+      None,
+      fields.into_iter().map(|(key, value)| (key.to_string(), value)),
+    );
+    let _ = self.harness.store.append_control_fact(&guard, &self.session, event).await;
+  }
+
+  async fn send(&mut self) {
+    let id = self.fresh_id("m");
+    let event = json!({"id": id, "type": "user", "actor": "user", "content": "made up",
+      "request_id": format!("r-{id}")});
+    self.inputs.push(event.clone());
+    self.append(event).await;
+  }
+
+  async fn register(&mut self, inputs: Vec<String>) -> String {
+    let run = self.fresh_id("run");
+    let mut record = new_run(&self.session, &run);
+    record.input_event_ids = inputs;
+    let guard = self.harness.store.control_lock().await;
+    let _ = self.harness.store.register_run_locked(&guard, &self.session, record, None).await;
+    self.runs.push(run.clone());
+    run
+  }
+
+  fn some_run(&mut self) -> Option<String> {
+    self.rng.pick(&self.runs).cloned()
+  }
+
+  fn some_input(&mut self) -> Option<Value> {
+    self.rng.pick(&self.inputs).cloned()
+  }
+
+  fn run_inputs(&self, run: &str) -> Vec<String> {
+    self
+      .harness
+      .store
+      .list_run_records_sync(&self.session)
+      .expect("run records read")
+      .into_iter()
+      .find(|record| record.id == run)
+      .map(|record| record.input_event_ids)
+      .unwrap_or_default()
+  }
+
+  async fn finish(&mut self, run: &str, kind: RunOutcomeKind) {
+    let mut outcome = RunOutcome::new(kind);
+    outcome.input_event_ids = self.run_inputs(run);
+    let _ = self.harness.dispatcher.finish_run(&self.session, run, outcome).await;
+  }
+
+  /// One random step. `drain` runs the live writer, for the steps that need it between two writes.
+  async fn step(&mut self, drain: &impl Fn(&Harness)) {
+    let choice = self.rng.below(20);
+    match choice {
+      0..=3 => self.send().await,
+      4 => {
+        // A repeated line: the same id, which the fold ignores.
+        if let Some(event) = self.some_input() {
+          self.append(event).await;
+        }
+      }
+      5 | 6 => {
+        let run = self.register(Vec::new()).await;
+        let guard = self.harness.store.control_lock().await;
+        let _ = self.harness.dispatcher.claim_input_batch_locked(&guard, &self.session, &run, None);
+      }
+      7 => {
+        if let Some(run) = self.some_run() {
+          let _ = self.harness.store.record_launch(&self.session, &run, 999_999, "synthetic").await;
+        }
+      }
+      8 => {
+        if let Some(run) = self.some_run() {
+          self.finish(&run, RunOutcomeKind::Success).await;
+        }
+      }
+      9 => {
+        if let Some(run) = self.some_run() {
+          self.finish(&run, RunOutcomeKind::Failed).await;
+        }
+      }
+      10 => {
+        // A retry binds the same inputs.
+        if let Some(run) = self.some_run() {
+          let inputs = self.run_inputs(&run);
+          self.register(inputs).await;
+        }
+      }
+      11 => {
+        if let Some(run) = self.some_run() {
+          let request = self.fresh_id("stop");
+          self.harness.stop_run(&self.session, &run, &request).await;
+        }
+      }
+      12 => {
+        if let Some(run) = self.some_run() {
+          let stop = format!("launch-withheld:{run}");
+          self.harness.stop_run(&self.session, &run, &stop).await;
+          self
+            .control(
+              "run_launch_withheld",
+              vec![("run_id", json!(run)), ("reason", json!("low disk"))],
+            )
+            .await;
+        }
+      }
+      13 => {
+        if let Some(input) = self.some_input() {
+          self.control("task_input_acknowledged", vec![("input_ids", json!([input["id"]]))]).await;
+        }
+      }
+      14 => {
+        if let (Some(input), Some(run)) = (self.some_input(), self.some_run()) {
+          self
+            .append(
+              json!({"type": "input_delivered", "input_event_id": input["id"], "run_id": run}),
+            )
+            .await;
+        }
+      }
+      15 => {
+        let request = self.fresh_id("close");
+        self.harness.close_task(&self.session, &request, None).await;
+      }
+      16 => {
+        let kind = if self.rng.below(4) == 0 { "clone_start" } else { "task_reopened" };
+        self.control(kind, Vec::new()).await;
+      }
+      17 => {
+        let pending: Vec<Value> = (0..self.rng.below(3))
+          .filter_map(|_| self.some_input())
+          .map(|input| json!({"input_id": input["id"]}))
+          .collect();
+        self.control("task_imported", vec![("pending_inputs", json!(pending))]).await;
+      }
+      18 => {
+        // A message moved to another chat place and returned: the input is pending again.
+        if let Some(input) = self.some_input() {
+          self.control("listener_moved", vec![("input_ids", json!([input["id"]]))]).await;
+          drain(&self.harness);
+          let mut copy = input;
+          copy[event_types::RETURNED_INPUT] = json!(true);
+          self.returned = true;
+          self.append(copy).await;
+        }
+      }
+      _ => {
+        // A rolled back append followed by another one.
+        let path = self.harness.store.chat_events_path(&self.session);
+        let before = fs::metadata(&path).map_or(0, |meta| meta.len());
+        // The lost line is longer than the next one, so the log's size and clock tick cannot both match.
+        let lost = self.fresh_id("lost");
+        self
+          .append(json!({"id": lost, "type": "user", "actor": "user",
+            "content": "a made-up line that the disk loses"}))
+          .await;
+        drain(&self.harness);
+        fs::OpenOptions::new()
+          .write(true)
+          .open(&path)
+          .and_then(|file| file.set_len(before))
+          .expect("the log truncates");
+        self.harness.store.evict_recovery_history(&self.session);
+        self.send().await;
+      }
+    }
+  }
+
+  fn assert_rows_follow(&self, writer: &Store, seed: u64, step: usize) {
+    let (stored, derived, waiting) =
+      writer.message_rows_for_test(&self.session).expect("the rows read");
+    let only = |from: &[String], other: &[String]| -> Vec<String> {
+      from
+        .iter()
+        .filter(|row| !other.contains(row))
+        .map(|row| row[..row.find(", data:").unwrap_or(row.len())].replace(&self.session, "S"))
+        .collect()
+    };
+    assert_eq!(
+      (only(&stored, &derived), only(&derived, &stored)),
+      (Vec::new(), Vec::new()),
+      "seed {seed} step {step}: (only stored, only derived)"
+    );
+    let mut waiting = waiting;
+    let mut pending: Vec<String> = self
+      .harness
+      .dispatcher
+      .all_pending_inputs(&self.session)
+      .map(|events| {
+        events
+          .iter()
+          .filter_map(|event| event.get("id").and_then(CompactValue::as_str).map(str::to_string))
+          .collect()
+      })
+      .unwrap_or_default();
+    if self.returned {
+      waiting.sort();
+      pending.sort();
+    }
+    assert_eq!(waiting, pending, "seed {seed} step {step}");
+  }
+}
+
+/// Run `steps` random steps of one history. With `drop_fold`, a second store with no fold writes each drain.
+async fn run_history(seed: u64, steps: usize, drop_fold: bool) {
+  let mut history = History::new(seed).await;
+  let drain = move |harness: &Harness| {
+    if drop_fold {
+      harness.store.drain_state_notes_through(&fresh_store(harness));
+    } else {
+      harness.store.drain_state_notes_through(&harness.store);
+    }
+  };
+  drain(&history.harness);
+  for step in 0..steps {
+    history.step(&drain).await;
+    drain(&history.harness);
+    if drop_fold {
+      history.assert_rows_follow(&fresh_store(&history.harness), seed, step);
+    } else {
+      history.assert_rows_follow(&history.harness.store, seed, step);
+    }
+  }
+}
+
+#[tokio::test]
+async fn live_rows_follow_a_random_history() {
+  run_history(0x5eed_1234, 25, false).await;
+}
+
+#[tokio::test]
+async fn live_rows_follow_a_random_history_from_a_checkpoint() {
+  run_history(0x5eed_1234, 15, true).await;
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn live_rows_follow_many_random_histories() {
+  for seed in 1..=40_u64 {
+    let seed = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    run_history(seed, 150, false).await;
+    run_history(seed, 60, true).await;
+  }
+}

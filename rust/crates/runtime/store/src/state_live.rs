@@ -5,8 +5,8 @@
 //! the operator once per fault and never fails or delays a request; the next start's import repairs what a kill
 //! or a fault lost.
 
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -18,8 +18,15 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::lock::lock;
 use crate::metadata::SessionMetadata;
-use crate::state_notes::RunNote;
+use crate::run_facts::RunFacts;
+use crate::run_record::RunRecord;
+use crate::state_messages::{
+  self, MessagePosition, MessageSig, StoredMessages, changed_message_rows, holder_key, marks_hash,
+  message_sig_text, newest_holder, parse_message_sig, run_holds_inputs, run_mark_part,
+};
+use crate::state_notes::{RunNote, SessionNote};
 use crate::state_sync::{Marks, Opener, Rows, run_facts, run_row, session_row, state_db_damage};
+use crate::task_tree::NodeState;
 use crate::{Store, layout};
 
 /// How many times a session whose files keep moving is read before its note goes back for a later drain.
@@ -98,21 +105,25 @@ impl Store {
     let spawned = std::thread::Builder::new().name("state-live".to_string()).spawn(move || {
       let _ended = ended;
       while let Some(batch) = store.state_live.take() {
-        for (id, note) in batch {
-          if note.session || note.whole {
-            store.state_sync_note(&id, None, note.whole);
-          }
-          if note.whole {
-            continue;
-          }
-          for (run, hold) in &note.runs {
-            store.state_sync_note(&id, Some((run, hold)), false);
-          }
-        }
+        store.write_state_batch(batch);
       }
     });
     if let Err(error) = spawned {
       self.note_state_fault(format!("the state database writer could not start: {error}"));
+    }
+  }
+
+  fn write_state_batch(&self, batch: BTreeMap<String, SessionNote>) {
+    for (id, note) in batch {
+      if note.session || note.whole {
+        self.state_sync_note(&id, None, note.whole);
+      }
+      if note.whole {
+        continue;
+      }
+      for (run, hold) in &note.runs {
+        self.state_sync_note(&id, Some((run, hold)), false);
+      }
     }
   }
 
@@ -229,10 +240,9 @@ impl Store {
     }
   }
 
-  /// Bring the session's row and the facts of its run rows up to its files. A session with no row
-  /// yet is read whole. A read error reads as the session's absence, as the import's does. The pass
-  /// writes no message rows: `msg_sig` stays as stored, so a mark it moves leaves the session's
-  /// message rows owed to the next full pass.
+  /// Bring the session's row, the facts of its run rows and the message rows the change altered up to
+  /// its files. A session with no row yet is read whole. A read error reads as the session's absence,
+  /// as the import's does.
   fn live_session_once(&self, id: &str, whole: bool) -> Result<LivePass> {
     let Some(db) = self.live_db() else { return Ok(LivePass::Refused) };
     let previous = match db.reader().session_snapshot(id, false) {
@@ -242,27 +252,126 @@ impl Store {
     let stored = !whole && previous.0.is_some();
     let read_marks = || if stored { self.session_state_marks(id) } else { self.state_marks(id) };
     let before = read_marks()?;
-    let rows = match self.live_rows(
-      id,
-      &before,
-      previous.0.as_ref(),
-      stored.then_some(previous.1.as_slice()),
-    ) {
-      Ok(rows) => rows,
-      Err(error) => {
-        tracing::warn!(session_id = id, error = %error, "state_record_unreadable");
-        Rows::default()
-      }
-    };
+    let (mut rows, state) =
+      match self.live_rows(id, &before, stored.then_some(previous.1.as_slice())) {
+        Ok(read) => read,
+        Err(error) => {
+          tracing::warn!(session_id = id, error = %error, "state_record_unreadable");
+          (Rows::default(), None)
+        }
+      };
+    let mut messages = MessageWrites::default();
+    if let Some(state) = &state {
+      // A whole pass stands for run records that no run pass will see, so it takes no incremental path.
+      let sig = previous.0.as_ref().filter(|_| !whole).and_then(|row| row.msg_sig.as_deref());
+      let sig = sig.and_then(parse_message_sig);
+      messages = match self.live_messages(&db, id, sig, &previous, &rows, state) {
+        Ok(messages) => messages,
+        Err(LiveReadError::Database(error)) => return Ok(self.live_read_fault(&error)),
+        Err(LiveReadError::Store(error)) => return Err(error),
+      };
+    }
     if read_marks()? != before {
       return Ok(LivePass::Moved);
     }
-    if same_content(&previous, &rows) {
+    if same_content(&previous, &rows) && messages.is_clean() {
       return Ok(LivePass::Done);
     }
+    if let (Some(state), Some(session)) = (&state, rows.session.as_ref()) {
+      let runs: Vec<RunRow> = rows.runs.values().cloned().collect();
+      let marks = marks_hash(session, &runs);
+      let position = MessagePosition::of(state.task()?);
+      if let Some(session) = rows.session.as_mut() {
+        session.msg_sig = Some(message_sig_text(&position, marks));
+      }
+    }
+    #[cfg(test)]
+    messages.count();
     let id = id.to_string();
     let live_written = Arc::clone(&self.state_live_written);
-    Ok(self.live_commit(db.write(move |tx| apply_session(tx, &id, previous, rows, &live_written))))
+    Ok(self.live_commit(
+      db.write(move |tx| apply_session(tx, &id, previous, rows, messages, &live_written)),
+    ))
+  }
+
+  /// The message rows this change altered. `sig` is the stored `msg_sig`; when it fits the history, only
+  /// the events past its position and the rows they can move are read, else the session is derived whole.
+  fn live_messages(
+    &self,
+    db: &StateDb,
+    id: &str,
+    sig: Option<MessageSig>,
+    previous: &(Option<SessionRow>, Vec<RunRow>, Vec<MessageRow>),
+    current: &Rows,
+    state: &NodeState,
+  ) -> std::result::Result<MessageWrites, LiveReadError> {
+    let task = state.task().map_err(anyhow::Error::from)?;
+    let fitting = sig.and_then(|sig| {
+      let stored = previous.0.as_ref()?;
+      let position = sig.position;
+      let lines = task.covered.checked_sub(position.lines)?;
+      let events = task.events_by_id.len().checked_sub(position.events)?;
+      if sig.marks != marks_hash(stored, &previous.1) || lines != events {
+        return None;
+      }
+      // The event before the new ones must be the one the position names.
+      let mut tail = task.events_by_id.events_from(position.events.saturating_sub(1));
+      let last = if position.events == 0 { 0 } else { state_messages::event_hash(tail.first()?) };
+      if last != position.last {
+        return None;
+      }
+      if position.events > 0 {
+        tail.remove(0);
+      }
+      Some((tail, position.events))
+    });
+
+    let Some((delta, first_seq)) = fitting else {
+      let records = state_messages::records_of(&current.runs);
+      let derived = state_messages::message_rows(id, task, &state.runs, &records)
+        .map_err(anyhow::Error::from)?;
+      let stored = db.reader().session_messages(id)?;
+      #[cfg(test)]
+      state_messages::work::add(|work| work.rows_read += stored.len());
+      return Ok(MessageWrites::diff(stored, derived));
+    };
+
+    let reader = db.reader();
+    let waiting = reader.waiting_messages(id)?;
+    #[cfg(test)]
+    state_messages::work::add(|work| work.rows_read += waiting.len());
+    let failed = RefCell::new(None);
+    let read = RefCell::new(HashMap::new());
+    let get = |message: &str| match reader.get_message(id, message) {
+      Ok(row) => {
+        #[cfg(test)]
+        state_messages::work::add(|work| work.rows_read += usize::from(row.is_some()));
+        read.borrow_mut().insert(message.to_string(), row.clone());
+        row
+      }
+      Err(error) => {
+        *failed.borrow_mut() = Some(error);
+        None
+      }
+    };
+    let changed = changed_message_rows(
+      id,
+      task,
+      &state.runs,
+      &current.runs,
+      &StoredMessages { waiting: &waiting, get: &get },
+      &delta,
+      first_seq as i64,
+    )
+    .map_err(anyhow::Error::from)?;
+    if let Some(error) = failed.into_inner() {
+      return Err(error.into());
+    }
+    let upsert = changed
+      .into_iter()
+      .filter(|row| read.borrow().get(&row.id).and_then(Option::as_ref) != Some(row))
+      .collect();
+    Ok(MessageWrites { upsert, delete: Vec::new(), repair: false })
   }
 
   /// [`Store::state_marks`] without the walk over the run records.
@@ -279,19 +388,17 @@ impl Store {
     })
   }
 
-  /// The session's rows as its files state them now, with the chat facts from the fold the server holds. For a
-  /// session that has a row, each stored run keeps its record's text and mark and takes the current facts.
-  /// `session` is the stored session row, whose `msg_sig` the fresh row keeps: the live writer derives no
-  /// message rows, so a mark it moves leaves them owed.
+  /// The session and run rows as its files state them now, with the chat facts from the fold the server
+  /// holds, and that fold's state. For a session that has a row, each stored run keeps its record's text
+  /// and mark and takes the current facts. The `msg_sig` is the caller's to set.
   fn live_rows(
     &self,
     id: &str,
     marks: &Marks,
-    session: Option<&SessionRow>,
     previous: Option<&[RunRow]>,
-  ) -> Result<Rows> {
+  ) -> Result<(Rows, Option<Arc<NodeState>>)> {
     if marks.meta.is_none() {
-      return Ok(Rows::default());
+      return Ok((Rows::default(), None));
     }
     let path = self.metadata_path(id);
     let doc = fs::read_to_string(&path)?;
@@ -309,19 +416,19 @@ impl Store {
         })
         .collect(),
     };
-    let mut row = session_row(id, doc, task, marks);
-    row.msg_sig = session.and_then(|stored| stored.msg_sig.clone());
-    Ok(Rows { session: Some(row), runs, messages: BTreeMap::new() })
+    let row = session_row(id, doc, task, marks);
+    let rows = Rows { session: Some(row), runs, messages: BTreeMap::new() };
+    Ok((rows, Some(state)))
   }
 
   /// Bring one run's row up to its record. A session with no row yet takes the session pass, which reads it whole.
   fn live_run_once(&self, id: &str, run: &str) -> Result<LivePass> {
     let Some(db) = self.live_db() else { return Ok(LivePass::Refused) };
-    match db.reader().get_session(id) {
-      Ok(Some(_)) => {}
+    let session = match db.reader().get_session(id) {
+      Ok(Some(session)) => session,
       Ok(None) => return self.live_session_once(id, false),
       Err(error) => return Ok(self.live_read_fault(&error)),
-    }
+    };
     let previous = match db.reader().get_run(id, run) {
       Ok(previous) => previous,
       Err(error) => return Ok(self.live_read_fault(&error)),
@@ -348,15 +455,103 @@ impl Store {
     if run_content_same(previous.as_ref(), current.as_ref()) {
       return Ok(LivePass::Done);
     }
-    // The run's record feeds the claim rule. Writing the run row moves its mark, which leaves the
-    // session's message rows owed until the next full pass derives them.
+    // The run's record feeds the claim rule, so its inputs' holders may move.
+    let messages = match self.live_run_messages(&db, id, run, previous.as_ref(), current.as_ref()) {
+      Ok(messages) => messages,
+      Err(LiveReadError::Database(error)) => return Ok(self.live_read_fault(&error)),
+      Err(LiveReadError::Store(error)) => return Err(error),
+    };
+    if self.run_state_marks(id, run)? != before {
+      return Ok(LivePass::Moved);
+    }
+    #[cfg(test)]
+    messages.count();
     let (id, run) = (id.to_string(), run.to_string());
     let live_written = Arc::clone(&self.state_live_written);
-    Ok(
-      self.live_commit(
-        db.write(move |tx| apply_run(tx, &id, &run, previous, current, &live_written)),
-      ),
-    )
+    Ok(self.live_commit(db.write(move |tx| {
+      apply_run(tx, &id, &run, session, previous, current, messages, &live_written)
+    })))
+  }
+
+  /// The holder changes a run record's change makes to the rows of the inputs it binds, before or after.
+  fn live_run_messages(
+    &self,
+    db: &StateDb,
+    id: &str,
+    run: &str,
+    previous: Option<&RunRow>,
+    current: Option<&RunRow>,
+  ) -> std::result::Result<MessageWrites, LiveReadError> {
+    let parse =
+      |row: Option<&RunRow>| row.and_then(|row| serde_json::from_str::<RunRecord>(&row.doc).ok());
+    let (old, new) = (parse(previous), parse(current));
+    let mut inputs: BTreeSet<&str> = BTreeSet::new();
+    for record in [&old, &new].into_iter().flatten() {
+      inputs.extend(record.input_event_ids.iter().map(String::as_str));
+    }
+    let mut writes = MessageWrites::default();
+    if inputs.is_empty() {
+      return Ok(writes);
+    }
+    let state = self.node_state(id).map_err(anyhow::Error::from)?;
+    let runs: &RunFacts = &state.runs;
+    let reader = db.reader();
+    // The session's run rows with this run's row replaced, read only when a holder has to be found.
+    let mut all: Option<BTreeMap<String, RunRow>> = None;
+    for input in inputs {
+      let Some(mut row) = reader.get_message(id, input)? else { continue };
+      #[cfg(test)]
+      state_messages::work::add(|work| work.rows_read += 1);
+      let holds = match &new {
+        Some(record) if record.input_event_ids.iter().any(|bound| bound == input) => {
+          run_holds_inputs(record, runs).map_err(anyhow::Error::from)?
+        }
+        _ => false,
+      };
+      let mut search = false;
+      let holder = match row.run_id.as_deref() {
+        Some(held) if held == run => {
+          let went_down = match (&old, &new) {
+            (Some(old), Some(new)) => holder_key(new) < holder_key(old),
+            _ => false,
+          };
+          search = !holds || went_down;
+          row.run_id.clone()
+        }
+        Some(held) if holds => match parse(reader.get_run(id, held)?.as_ref()) {
+          Some(other) if new.as_ref().is_some_and(|new| holder_key(new) < holder_key(&other)) => {
+            row.run_id.clone()
+          }
+          Some(_) => Some(run.to_string()),
+          None => {
+            search = true;
+            None
+          }
+        },
+        None if holds => Some(run.to_string()),
+        _ => row.run_id.clone(),
+      };
+      let holder = if search {
+        if all.is_none() {
+          let mut rows: BTreeMap<String, RunRow> =
+            reader.session_runs(id)?.into_iter().map(|row| (row.id.clone(), row)).collect();
+          match current {
+            Some(current) => rows.insert(run.to_string(), current.clone()),
+            None => rows.remove(run),
+          };
+          all = Some(rows);
+        }
+        let rows = all.as_ref().context("the run rows were just read")?;
+        newest_holder(rows, runs, input).map_err(anyhow::Error::from)?
+      } else {
+        holder
+      };
+      if holder != row.run_id {
+        row.run_id = holder;
+        writes.upsert.push(row);
+      }
+    }
+    Ok(writes)
   }
 
   /// The run's marks: its record, its session's metadata and chat log.
@@ -391,6 +586,36 @@ impl Store {
     let state = self.node_state(id)?;
     let task = state.task()?;
     Ok(LiveRun::Row(Box::new(run_row(id, run, doc, mark, task, &state.runs))))
+  }
+}
+
+/// The live writer driven by a test: the notes `self` took are written through `writer`'s passes on the caller's
+/// thread, and the rows are read back as text.
+#[cfg(any(test, feature = "test-hooks"))]
+impl Store {
+  /// Write every note this store holds, through `writer`, which may be a second store over the same home.
+  pub fn drain_state_notes_through(&self, writer: &Store) {
+    while self.state_live.has_notes() {
+      let Some(batch) = self.state_live.take() else { return };
+      writer.write_state_batch(batch);
+    }
+  }
+
+  /// The session's stored message rows, the rows its files derive, and the stored waiting ids no run holds.
+  pub fn message_rows_for_test(&self, id: &str) -> Result<(Vec<String>, Vec<String>, Vec<String>)> {
+    let db = self.live_db().context("the state database opens")?;
+    let stored = db.reader().session_messages(id)?;
+    let marks = self.state_marks(id)?;
+    let mut derived: Vec<MessageRow> =
+      self.file_rows(id, &marks, true)?.messages.into_values().collect();
+    derived.sort_by(|a, b| (a.seq, &a.id).cmp(&(b.seq, &b.id)));
+    let text = |rows: &[MessageRow]| rows.iter().map(|row| format!("{row:?}")).collect();
+    let waiting = stored
+      .iter()
+      .filter(|row| row.state == "waiting" && row.run_id.is_none())
+      .map(|row| row.id.clone())
+      .collect();
+    Ok((text(&stored), text(&derived), waiting))
   }
 }
 
@@ -437,13 +662,77 @@ enum LiveWrite {
   Skipped,
 }
 
-/// Write `current` over the session's rows when the stored rows still equal `previous`. `live_written` marks the
-/// session before the work so the import's finish check exempts it.
+/// The message rows one pass writes.
+#[derive(Default)]
+struct MessageWrites {
+  upsert: Vec<MessageRow>,
+  delete: Vec<String>,
+  /// The stored `msg_sig` did not fit, so the pass commits to stamp a fitting one.
+  repair: bool,
+}
+
+impl MessageWrites {
+  /// The writes that turn `stored` into `derived`, for a session derived whole.
+  fn diff(stored: Vec<MessageRow>, mut derived: BTreeMap<String, MessageRow>) -> Self {
+    let mut delete = Vec::new();
+    for old in stored {
+      match derived.get(&old.id) {
+        None => delete.push(old.id),
+        Some(fresh) if *fresh == old => {
+          derived.remove(&old.id);
+        }
+        Some(_) => {}
+      }
+    }
+    Self { upsert: derived.into_values().collect(), delete, repair: true }
+  }
+
+  fn is_clean(&self) -> bool {
+    !self.repair && self.upsert.is_empty() && self.delete.is_empty()
+  }
+
+  #[cfg(test)]
+  fn count(&self) {
+    state_messages::work::add(|work| work.rows_written += self.upsert.len() + self.delete.len());
+  }
+
+  fn apply(&self, tx: &mut Tx<'_>, session_id: &str) -> charliebot_state_db::Result<()> {
+    for row in &self.upsert {
+      tx.upsert_message(row)?;
+    }
+    for id in &self.delete {
+      tx.delete_message(session_id, id)?;
+    }
+    Ok(())
+  }
+}
+
+/// Why a pass could not read what it derives from.
+enum LiveReadError {
+  Database(charliebot_state_db::Error),
+  Store(anyhow::Error),
+}
+
+impl From<charliebot_state_db::Error> for LiveReadError {
+  fn from(error: charliebot_state_db::Error) -> Self {
+    Self::Database(error)
+  }
+}
+
+impl From<anyhow::Error> for LiveReadError {
+  fn from(error: anyhow::Error) -> Self {
+    Self::Store(error)
+  }
+}
+
+/// Write `current` and `messages` over the session's rows when the stored session and run rows still equal
+/// `previous`. `live_written` marks the session before the work so the import's finish check exempts it.
 fn apply_session(
   tx: &mut Tx<'_>,
   id: &str,
   previous: (Option<SessionRow>, Vec<RunRow>, Vec<MessageRow>),
   current: Rows,
+  messages: MessageWrites,
   live_written: &Arc<StdMutex<BTreeSet<String>>>,
 ) -> charliebot_state_db::Result<LiveWrite> {
   live_written.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id.to_string());
@@ -463,6 +752,7 @@ fn apply_session(
       || old.meta_sig != session.meta_sig
       || old.log_sig != session.log_sig
       || old.runs_sig != session.runs_sig
+      || old.msg_sig != session.msg_sig
   });
   if session_changed {
     tx.upsert_session(&session)?;
@@ -481,21 +771,26 @@ fn apply_session(
       tx.upsert_run(fresh)?;
     }
   }
+  messages.apply(tx, id)?;
   Ok(LiveWrite::Applied)
 }
 
-/// Write the run's row when the stored one still equals `previous`. The run's mark moves, which owes
-/// the session's message rows to the next full pass.
+/// Write the run's row and the message rows when the stored session and run rows still equal `session`
+/// and `previous`. The run's share of the `msg_sig` marks hash is swapped, which keeps a fitting signature
+/// fitting and a stale one stale, without reading the other runs.
+#[allow(clippy::too_many_arguments)]
 fn apply_run(
   tx: &mut Tx<'_>,
   id: &str,
   run: &str,
+  session: SessionRow,
   previous: Option<RunRow>,
   current: Option<RunRow>,
+  messages: MessageWrites,
   live_written: &Arc<StdMutex<BTreeSet<String>>>,
 ) -> charliebot_state_db::Result<LiveWrite> {
   live_written.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id.to_string());
-  if tx.get_run(id, run)? != previous {
+  if tx.get_session(id)?.as_ref() != Some(&session) || tx.get_run(id, run)? != previous {
     return Ok(LiveWrite::Skipped);
   }
   match &current {
@@ -506,5 +801,18 @@ fn apply_run(
       }
     }
   }
+  if let Some(mut sig) = session.msg_sig.as_deref().and_then(parse_message_sig) {
+    for row in [&previous, &current].into_iter().flatten() {
+      sig.marks ^= run_mark_part(run, &row.file_sig);
+    }
+    let mut stamped = session;
+    stamped.msg_sig = Some(message_sig_text(&sig.position, sig.marks));
+    tx.upsert_session(&stamped)?;
+  }
+  messages.apply(tx, id)?;
   Ok(LiveWrite::Applied)
 }
+
+#[cfg(test)]
+#[path = "state_live_message_tests.rs"]
+mod message_tests;

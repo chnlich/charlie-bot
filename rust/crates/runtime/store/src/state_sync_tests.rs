@@ -826,9 +826,10 @@ fn a_planted_message_fault_is_named_by_the_check() -> Result<()> {
   Ok(())
 }
 
-/// A line the log gained with no commit of the session's marks owes the rows; it is no difference.
+/// A message no live write reached is a difference the check names: `msg_sig` matches the stored marks, so
+/// the stored rows count as complete.
 #[test]
-fn a_message_the_marks_do_not_cover_is_owed() -> Result<()> {
+fn a_message_no_live_write_reached_is_a_difference() -> Result<()> {
   let (home, store) = make_test_store();
   seed_message_session(
     &store,
@@ -846,8 +847,8 @@ fn a_message_the_marks_do_not_cover_is_owed() -> Result<()> {
   fs::write(store.chat_events_path("s"), log)?;
   let reader = StateReader::open(home.path().join("state.sqlite3"))?;
   let report = store.walk_state(&reader, None, || false)?;
-  assert_eq!(report.pending, ["session s messages incomplete"]);
-  assert!(report.differences.is_empty(), "{:?}", report.differences);
+  assert!(report.pending.is_empty(), "{:?}", report.pending);
+  assert_eq!(report.differences, ["message m1 row=false file=true"]);
   Ok(())
 }
 

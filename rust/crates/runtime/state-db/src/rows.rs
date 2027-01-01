@@ -271,6 +271,36 @@ pub(crate) fn session_messages(conn: &Connection, session_id: &str) -> Result<Ve
   query_rows(conn, &session_messages_sql(), params![session_id], message_from_row)
 }
 
+/// The message row `id` of session `session_id`, or `None`; served by the primary key.
+pub(crate) fn get_message(
+  conn: &Connection,
+  session_id: &str,
+  id: &str,
+) -> Result<Option<MessageRow>> {
+  conn
+    .prepare_cached(&format!(
+      "SELECT {} FROM message WHERE session_id = ? AND id = ?",
+      schema::MESSAGE_COLUMNS
+    ))?
+    .query_row(params![session_id, id], message_from_row)
+    .optional()
+    .map_err(Error::from)
+}
+
+/// The `waiting` message rows of session `session_id` in commit order, served by the `message_waiting`
+/// partial index.
+pub(crate) fn waiting_messages(conn: &Connection, session_id: &str) -> Result<Vec<MessageRow>> {
+  query_rows(
+    conn,
+    &format!(
+      "SELECT {} FROM message WHERE session_id = ? AND state = 'waiting' ORDER BY seq, id",
+      schema::MESSAGE_COLUMNS
+    ),
+    params![session_id],
+    message_from_row,
+  )
+}
+
 /// `SELECT` of a session's messages in commit order, served by the primary key's leading column.
 pub(crate) fn session_messages_sql() -> String {
   format!("SELECT {} FROM message WHERE session_id = ? ORDER BY seq, id", schema::MESSAGE_COLUMNS)

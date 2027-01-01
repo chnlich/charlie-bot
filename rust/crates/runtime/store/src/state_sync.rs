@@ -14,7 +14,9 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 use crate::lock::lock;
-use crate::state_messages::{self, message_sig, stamp_message_sig};
+use crate::state_messages::{
+  self, MessagePosition, marks_hash, message_sig_text, parse_message_sig,
+};
 use crate::{
   FileIdentity, Store, layout, metadata::SessionMetadata, run_facts::RunFacts, task_tree::TaskFacts,
 };
@@ -108,7 +110,9 @@ impl Store {
       BTreeMap::new()
     };
     let mut session = session_row(id, doc, task, marks);
-    session.msg_sig = Some(message_sig(&session, run_rows.values()));
+    let run_list: Vec<RunRow> = run_rows.values().cloned().collect();
+    session.msg_sig =
+      Some(message_sig_text(&MessagePosition::of(task), marks_hash(&session, &run_list)));
     Ok(Rows { session: Some(session), runs: run_rows, messages })
   }
 
@@ -180,15 +184,28 @@ pub(crate) fn session_row(id: &str, doc: String, task: &TaskFacts, marks: &Marks
 }
 
 impl Rows {
-  /// Whether the rows are complete for the files `m` marks: `msg_sig` matches the marks the rows
-  /// hold, and those are the files' marks.
+  /// Whether the message rows are complete for the marks the rows hold: `msg_sig` was written under
+  /// them. Lines that came later are the live writer's to cover.
+  fn messages_complete(&self) -> bool {
+    self.session.as_ref().is_some_and(|session| {
+      let runs: Vec<RunRow> = self.runs.values().cloned().collect();
+      session
+        .msg_sig
+        .as_deref()
+        .and_then(parse_message_sig)
+        .is_some_and(|sig| sig.marks == marks_hash(session, &runs))
+    })
+  }
+
+  /// Whether the rows are complete for the files `m` marks: the message rows are complete, and the marks
+  /// the rows hold are the files' marks.
   fn agrees(&self, m: &Marks) -> bool {
-    self.session.as_ref().is_some_and(|s| {
-      s.meta_sig == m.meta
-        && s.log_sig == m.log
-        && s.runs_sig == m.dir
-        && s.msg_sig == Some(message_sig(s, self.runs.values()))
-    }) && self.runs.len() == m.runs.len()
+    self
+      .session
+      .as_ref()
+      .is_some_and(|s| s.meta_sig == m.meta && s.log_sig == m.log && s.runs_sig == m.dir)
+      && self.messages_complete()
+      && self.runs.len() == m.runs.len()
       && self.runs.iter().all(|(id, r)| r.file_sig.as_ref() == m.runs.get(id))
   }
 
@@ -203,7 +220,7 @@ impl Rows {
     ]
   }
 
-  /// `complete` is [`Rows::agrees`] for the marks `file` was read at.
+  /// `complete` is [`Rows::messages_complete`] for these stored rows.
   fn compare(
     &self,
     id: &str,
@@ -226,9 +243,7 @@ impl Rows {
         lines,
       );
     }
-    // Rows that lag the files owe a re-derivation, not a difference: the next full pass fills them.
-    // The live writer commits no marks for a line that changes no `doc` or `facts`, so `msg_sig`
-    // alone does not show that a new message is missing.
+    // Rows whose `msg_sig` lags their own marks owe a re-derivation, not a difference.
     if self.session.is_some() && !complete {
       pending.push(format!("session {id} messages incomplete"));
       return;
@@ -405,8 +420,8 @@ fn flush(db: &StateDb, batch: &mut Vec<Update>) -> Result<Vec<(String, Option<Ro
   let written = db.write(move |tx| {
     let mut written = Vec::new();
     for Update { id, previous, current } in updates {
-      // A live writer that committed since the scan owns the newer snapshot. It writes no message
-      // rows, so the stored set cannot have moved; only this walk and `state copy` write them.
+      // A live writer that committed since the scan owns the newer snapshot. Every writer of message
+      // rows stamps `msg_sig`, so an equal session row shows that nobody changed them.
       let stored = tx.get_session(&id)?;
       let runs = tx.session_runs(&id)?;
       let stored_messages = tx.session_messages(&id)?;
@@ -432,7 +447,6 @@ fn flush(db: &StateDb, batch: &mut Vec<Update>) -> Result<Vec<(String, Option<Ro
         tx.upsert_run(run)?;
       }
       write_message_diff(tx, &id, &stored_messages, &current.messages)?;
-      stamp_message_sig(tx, &id)?;
       written.push((id, Some(current)));
     }
     Ok(written)
@@ -650,7 +664,7 @@ impl Store {
     Ok(())
   }
 
-  fn walk_state(
+  pub(crate) fn walk_state(
     &self,
     reader: &StateReader,
     db: Option<&StateDb>,
@@ -683,7 +697,7 @@ impl Store {
       let mut old = Rows::default();
       let mut tries = 0;
       let mut moving = false;
-      let mut complete = false;
+      let mut messages_complete = false;
       let result = loop {
         if stop() {
           return Ok(WalkReport::default());
@@ -696,10 +710,11 @@ impl Store {
           Ok(m) => m,
           Err(e) => break Err(e),
         };
-        complete = old.agrees(&before);
-        // A complete session's stored message rows are read where a check compares them, and where an
-        // unfinished import digests them: its finish compares that digest with every stored row.
-        if complete && (db.is_none() || collect_expected) {
+        let complete = old.agrees(&before);
+        messages_complete = old.messages_complete();
+        // A session's stored message rows are read where a check compares them, and where an unfinished
+        // import digests them: its finish compares that digest with every stored row.
+        if (db.is_none() && messages_complete) || (collect_expected && complete) {
           old.messages =
             reader.session_messages(id)?.into_iter().map(|m| (m.id.clone(), m)).collect();
         }
@@ -707,7 +722,7 @@ impl Store {
         let rows = if db.is_some() && complete {
           Ok(None)
         } else {
-          self.file_rows(id, &before, db.is_some() || complete).map(Some)
+          self.file_rows(id, &before, db.is_some() || messages_complete).map(Some)
         };
         match self.state_marks(id) {
           Ok(after) if after != before => {
@@ -760,7 +775,7 @@ impl Store {
             self.flush_state(db, &mut batch)?;
           }
         } else if !unreadable {
-          old.compare(id, &rows, complete, &mut lines, &mut pending);
+          old.compare(id, &rows, messages_complete, &mut lines, &mut pending);
         }
       }
     }
@@ -798,12 +813,12 @@ impl Store {
 /// What one walk counted and, for a check, every difference it found and every session whose message
 /// rows still owe a derivation.
 #[derive(Default)]
-struct WalkReport {
+pub(crate) struct WalkReport {
   sessions: usize,
   runs: usize,
   open: usize,
   messages: usize,
-  differences: Vec<String>,
+  pub(crate) differences: Vec<String>,
   pending: Vec<String>,
 }
 

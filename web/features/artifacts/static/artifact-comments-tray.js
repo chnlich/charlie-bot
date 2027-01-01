@@ -296,7 +296,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
 
       actions.appendChild(cancelBtn);
       actions.appendChild(addBtn);
-      actions.appendChild(window.__cbcArtifactParts.makeAskButton(node, block, textarea, error, cancelBtn));
+      var askBtn = window.__cbcArtifactParts.makeAskButton(node, block, textarea, error, cancelBtn);
+      actions.appendChild(askBtn);
       node.appendChild(textarea);
       node.appendChild(error);
       node.appendChild(actions);
@@ -309,10 +310,11 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         }
       });
       textarea.addEventListener('keydown', function(event) {
-        if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !addBtn.disabled) {
-          event.preventDefault();
-          submitComment(block, textarea);
-        }
+        if (!(event.ctrlKey || event.metaKey) || event.key !== 'Enter') return;
+        event.preventDefault();
+        // In a box that shows a conversation the keys ask a follow-up.
+        if (node.classList.contains(GLOBAL_PREFIX + '-conversation')) askBtn.click();
+        else if (!addBtn.disabled) submitComment(block, textarea);
       });
       cancelBtn.addEventListener('click', function() {
         closePopover();

@@ -118,6 +118,8 @@ const NOTE = text('.__cbc-answer-note');
 const ERROR = text('.__cbc-popover .__cbc-error');
 const MARK = '(document.querySelector(".__cbc-ask-mark") || {dataset: {}}).dataset.label || ""';
 const OPEN = 'window.__cbcArtifactParts.openPopover(document.getElementById("passage"))';
+const FIELD = 'document.querySelector(".__cbc-popover textarea")';
+const FIELD_VALUE = `${FIELD}.value`;
 const click = (label) => `[...document.querySelectorAll(".__cbc-popover button")]`
   + `.find((button) => button.textContent === ${JSON.stringify(label)}).click()`;
 const ask = (question) => `(() => { document.querySelector(".__cbc-popover textarea").value = `
@@ -165,10 +167,10 @@ test('a question outlives its closed box and ends in an answer that lists its lo
   await page.evaluate(ask('谁写了这个函数？'));
   await waitFor(`(${NOTE}).includes("reading") || (${ERROR}) !== ""`, 'the present step', 500).catch(() => {});
   await saveProofScreenshot(page);
-  assert.equal(await page.evaluate('document.activeElement.value'), '');
+  assert.equal(await page.evaluate(FIELD_VALUE), '');
   assert.equal(await page.evaluate(NOTE), 'Looking it up, 9 s · reading the history of amounts.js');
 
-  await page.evaluate('document.activeElement.value = "单位呢？"; document.activeElement.dispatchEvent(new Event("input"))');
+  await page.evaluate(`${FIELD}.value = "单位呢？"; ${FIELD}.dispatchEvent(new Event("input"))`);
   await page.evaluate(click('Close'));
   assert.equal(await page.evaluate(MARK), 'Looking it up');
   stub.read = {state: 'done', seconds: 16, answer: ANSWER, lookups: LONG_LOOKUPS};
@@ -188,7 +190,7 @@ test('a question outlives its closed box and ends in an answer that lists its lo
   await page.evaluate(ask('单位怎么处理？'));
   await waitFor('document.querySelectorAll(".__cbc-answer").length === 2', 'both answers');
   assert.deepEqual(stub.earlier, [{question: '谁写了这个函数？', answer: ANSWER}]);
-  assert.equal(await page.evaluate('document.activeElement.value'), '');
+  assert.equal(await page.evaluate(FIELD_VALUE), '');
 });
 
 test('retry preserves unsent text across passages and reload', async () => {
@@ -1084,7 +1086,7 @@ test('the states of the box and the marks at each window size', {skip: !SHOTS_DI
         await waitFor('document.querySelectorAll(".__cbc-answer").length === 2', 'two answers');
         assert.equal(await page.evaluate('document.querySelectorAll(".__cbc-question")[1].textContent'),
           '编辑接着做了什么？');
-        assert.equal(await page.evaluate('document.activeElement.value'), '');
+        assert.equal(await page.evaluate(FIELD_VALUE), '');
       }
       await sleep(200);
       if (!name.startsWith('mark')) {
@@ -1113,6 +1115,72 @@ test('the states of the box and the marks at each window size', {skip: !SHOTS_DI
     }
   }
 });
+
+test('after an answer the keys ask a follow-up, the code copies, long lists are whole and a phone drops its keyboard',
+  async () => {
+    const code = 'flour list --all\nflour show "半杯 牛奶"';
+    const answer = '```sh\n' + code + '\n```\n\n'
+      + Array.from({length: 12}, (_, i) => `${i + 1}. 第 ${i + 1} 步`).join('\n') + '\n\n120. 很靠后的一步';
+    const keys = `${FIELD}.dispatchEvent(new KeyboardEvent("keydown", {key: "Enter", ctrlKey: true, bubbles: true}))`;
+    const type = (words) => page.evaluate(`${FIELD}.value = ${JSON.stringify(words)}`);
+    const focused = () => page.evaluate(`document.activeElement === ${FIELD}`);
+    const pending = () => page.evaluate('window.__cbcArtifactParts.commentState.pending.length');
+    for (const touch of [true, false]) {
+      await resize({width: touch ? 411 : 1920, height: touch ? 830 : 955, touch});
+      await page.evaluate('sessionStorage.clear(); localStorage.clear()');
+      await load();
+      // A runner's browser can report no hover on a desktop size, so the mouse case states its own answer.
+      if (!touch) {
+        await page.evaluate('(() => { const real = window.matchMedia.bind(window); window.matchMedia = (query) =>'
+          + ' query === "(hover: hover)" ? {matches: true} : real(query); })()');
+      }
+      await page.evaluate(OPEN);
+      assert.equal(await page.evaluate(`${FIELD}.placeholder`), 'Add a comment (Ctrl+Enter)');
+      await type('先记一条');
+      await page.evaluate(keys);
+      assert.equal(await pending(), 1, 'the keys add a comment to a box with no question');
+
+      stub.read = {state: 'working', seconds: 1, step: null};
+      await page.evaluate(OPEN);
+      await page.evaluate(ask('怎么查？'));
+      assert.equal(await focused(), !touch, 'the focus after Ask now');
+      stub.read = {state: 'done', seconds: 3, answer, lookups: []};
+      await waitFor('!!document.querySelector(".__cbc-answer ol")', 'the answer');
+      assert.equal(await focused(), !touch, 'the focus after the answer');
+      assert.equal(await page.evaluate(`${FIELD}.placeholder`),
+        touch ? 'Ask a follow-up or add a comment' : 'Ask a follow-up (Ctrl+Enter) or add a comment');
+
+      const copy = await page.evaluate(`(() => {
+        const button = document.querySelector('.__cbc-answer .code-header button');
+        const box = button.getBoundingClientRect();
+        const pre = document.querySelector('.__cbc-answer pre').getBoundingClientRect();
+        return {label: button.textContent, width: box.width, height: box.height, clear: box.left >= pre.right};
+      })()`);
+      assert.ok(copy.label === 'Copy' && copy.width > 0 && copy.clear && (!touch || copy.height >= 40),
+        JSON.stringify(copy));
+      await page.evaluate('navigator.clipboard.writeText = async (words) => { window.__copied = words; };'
+        + ' document.querySelector(".__cbc-answer .code-header button").click()');
+      await waitFor(`(${text('.__cbc-answer .code-header')}) === "Copied!"`, 'the copied label');
+      assert.equal(await page.evaluate('window.__copied'), code);
+      // A number hangs in its list's left padding, so the padding holds the longest one.
+      assert.ok(await page.evaluate(`[...document.querySelectorAll('.__cbc-answer ol')].every((list) => {
+        const pen = document.createElement('canvas').getContext('2d');
+        pen.font = getComputedStyle(list).font;
+        const last = list.start + list.children.length - 1;
+        return parseFloat(getComputedStyle(list).paddingLeft) >= pen.measureText(last + '. ').width;
+      })`), 'the list numbers');
+      if (touch) await saveProofScreenshot(page);
+
+      const asked = stub.asked.length;
+      await type('为什么？');
+      await page.evaluate(keys);
+      await waitFor('document.querySelectorAll(".__cbc-answer").length === 2', 'the follow-up');
+      assert.deepEqual(stub.asked.slice(asked), ['为什么？']);
+      assert.equal(await pending(), 1);
+    }
+    await page.evaluate('sessionStorage.clear(); localStorage.clear()');
+    await load();
+  });
 
 // The box's sizes: its buttons' least height and least gap, its field's letters, and whether the whole box and its
 // buttons are in the window.

@@ -4,7 +4,7 @@
 //!
 //! The server builds one registry at startup, calling each listed package's `register` in the composition order
 //! (`charliebot_wiring`), then shares it read-only. Each hook kind has one typed registration method and one
-//! reader. `docs/registry.md` lists them.
+//! reader. `docs/registry.md` gives the contracts that their signatures do not show.
 
 mod account_provider_registration;
 pub mod account_usage;

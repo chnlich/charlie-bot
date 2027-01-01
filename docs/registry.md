@@ -1,400 +1,171 @@
 # The plug-in registry
 
-`charliebot-services` defines the hooks and runtime services that packages share. At startup, `charliebot-wiring`
-collects the registrations in `RuntimeHooks`, then builds the feature context and fills the late cells captured by
-the registrations.
+The registry lets a package add routes, pages and behavior to the server without the shared code naming the package.
+`charliebot-services` defines the hooks (`RuntimeHooks`) and the runtime services. `charliebot-wiring` calls each
+package's `register` on one `RuntimeHooks`, freezes it, and shares it read-only. See the hook signatures and doc comments
+in [runtime_hooks.rs](../rust/crates/runtime/services/src/hooks/runtime_hooks.rs) and
+[registration.rs](../rust/crates/runtime/services/src/hooks/registration.rs). This page gives the
+contracts that hold across hooks or that a signature does not show.
 
-A named hook table rejects a repeated key, and a single-entry table rejects a second registration.
-[HookTable](../rust/crates/runtime/services/src/hooks/contracts.rs) defines these checks and preserves insertion order.
-The wiring also rejects duplicate page package labels.
+A named hook table rejects a repeated name, and a single-entry table rejects a second registration
+([HookTable](../rust/crates/runtime/services/src/hooks/contracts.rs)).
 
 ## Composition root
 
-`rust/crates/app/wiring/src/entry.rs` owns the registration list, one call per package. The call order is the server's
-registration order:
+[entry.rs](../rust/crates/app/wiring/src/entry.rs) owns the registration list, one call per package, and its order is the
+server's registration order. Routers, page parts, template paths and lifespan steps follow that order.
+`charliebot_wiring::hooks()` runs the same list for CLI processes that read the config and serve no route.
 
-```rust
-package(hooks_ref, "runtime.agents", charliebot_agents::register)?;
-package(hooks_ref, "runtime.session_api", |hooks| charliebot_session_api::register(hooks, &late.handles))?;
-package(hooks_ref, "features.cron", |hooks| charliebot_cron::register(hooks, &late.tasks))?;
-// ...
-```
+The hooks freeze before the objects they serve exist, because those objects hold the feature context. A registration that
+needs one captures a `Late<T>` cell ([late.rs](../rust/crates/runtime/services/src/late.rs)) and reads it when it serves
+a request or starts. `build_objects` ([objects.rs](../rust/crates/app/wiring/src/objects.rs)) fills the task, trigger
+and session handles. Reading an empty cell or setting one twice panics.
 
-A package that serves the session routes, the task objects or the trigger manager captures a late cell (`Late<T>`,
-in `charliebot_services`). `LateObjects` holds those cells, and `build_objects` fills them once the feature context
-exists. `package` runs the registration and then lists the package's page part. A package label appears once; the
-wiring's `register_all` fails the server's start on a second listing.
+## Adding a package or a hook
 
-`charliebot_wiring::hooks()` runs the same list for the CLI processes that read the config and never serve a route.
-`seed_default_cron_tasks` and `seed_memory_store` are the boot-time seeds the list owns.
+To add a package, add its dependency to [wiring](../rust/crates/app/wiring/Cargo.toml), write its
+`register` function and add one `package(...)` call to the list. The package label
+(`features.notes`) must be unique. It also names the package's page directory: its `static/` mounts at
+`/static/<kind>/<name>/` and its `templates/` join the template search path.
 
-## Hook kinds
+To add a hook kind, add its table to `RuntimeHooks` with one registration method and one reader. A consumer reads it
+through `FeatureContext`. A required provider can be missing even after registration succeeds. Propagate
+lookup errors, for example when building on-demand context without a
+[memory reader](../rust/crates/runtime/services/src/memory_slots.rs).
 
-The examples use `registry` for a mutable `RuntimeHooks`. See
-[registration.rs](../rust/crates/runtime/services/src/hooks/registration.rs) for the method signatures.
+## Hooks with contracts
 
 ### Routers
 
-- `router_patterns` accepts a builder that can capture state and a list of axum route patterns.
-  The builder receives the shared feature context and returns a router. matchit matches these patterns and
-  rejects empty parameter captures. `router(build, matches: PathMatch)` takes a `PathMatch = fn(&str) -> bool` for a
-  router whose claims are not route patterns. The server merges the routers in registration order, after its own route
-  families. The redirect for a trailing slash asks each router's claim.
-- Example: `registry.router_patterns(notes_routes, &["/api/notes/{note_id}"])?;`
+`router_patterns` takes a builder and the axum route patterns it mounts. `router` takes a match function for a router
+whose claims are not patterns. The server merges the routers after its own route families.
+Keep claims in sync with the routes so the trailing-slash redirect recognizes them
+([routes/mod.rs](../rust/crates/app/server/src/routes/mod.rs)).
 
 ### WebSocket routes
 
-- Rust: `websocket(pattern: &'static str, handler: WebSocketHandler)`. A `*` matches one non-empty decoded path segment.
-  `WebSocketRequest` carries the decoded path, captured segments, raw query string, and axum upgrade. The server checks
-  WebSocket auth before it calls the handler. `extension_websocket` registers a route for a browser extension: the server
-  takes only a `chrome-extension` `Origin`, and the handler admits the peer by its first message. A repeated pattern fails registration.
-- Example: `registry.websocket("/ws/voice/*", preview)?;`
+`websocket` registers an authenticated route, and `*` matches one non-empty path segment. `extension_websocket` registers
+a route for a browser extension, without requiring an access key. The server admits only a `chrome-extension` `Origin`,
+and the handler must admit the peer by its first message.
+[websockets.rs](../rust/crates/app/server/src/routes/websockets.rs) owns the checks that run before a handler.
 
-### Services
+### Checks
 
-- Rust: `service(service: Arc<dyn Service>)`. `Service` has `name`, `phase` (`Phase::Early` or `Phase::Ready`),
-  `start(ServiceContext) -> BoxFuture<anyhow::Result<()>>` and `stop() -> BoxFuture<anyhow::Result<()>>`.
-  `ServiceContext` carries the `FeatureContext` and the crash-recovery future.
-- Example: `registry.service(Arc::new(Indexer::default()))?;`
+- A `startup_check` runs at server start and under `--check-config`, after the config loads. An `Err` refuses the start.
+  `credential_check` is for a check that only tests credentials.
+- A `config_check` runs on full loads through `RuntimeHooks`, hot reloads included.
+  A failed reload keeps the previous config.
+  [config_section.rs](../rust/crates/infra/core/src/config_section.rs) reads a single section without these checks.
+  See [check.rs](../rust/crates/app/server/src/config_watch/check.rs) for when credentials can block startup.
 
-### File views
+### Config sections and option models
 
-- Rust: `file_view(name: &'static str, view: Arc<dyn FileView>)`. `FileView::view` receives the request's
-  `FeatureContext`, request parts and path. It answers the request or passes it on.
-- Example: `registry.file_view("artifacts", Arc::new(ArtifactView))?;`
-
-### Startup checks
-
-- Rust: `startup_check(name: &'static str, check: StartupCheckFn)`, where
-  `StartupCheckFn = fn(&RuntimeHooks, &CharlieBotConfig) -> Result<(), String>`. The check reads the registry, so it can
-  resolve the usage sources and backend attributions the packages registered. The server runs each check once, after
-  the config loads, and refuses to start on an `Err`.
-- Example: `registry.startup_check("backend_ids", check_backend_ids)?;`
-
-### Config checks
-
-- Rust: `config_check(name: &'static str, check: CheckFn)`. The checks run after every config load, including a hot
-  reload. If a check fails during reload, the previous config stays in use.
-
-### Diff roots
-
-- Rust: `diff_root(name: &'static str, root: DiffRootFn)`, where `DiffRootFn = fn(&CharlieBotConfig) -> PathBuf`.
-- Example: `registry.diff_root("workspace", workspace_root)?;`
-
-### Scheduled handlers
-
-- `scheduled_handler` registers an asynchronous callback by name. The callback receives the feature context and
-  a map of arguments and returns a summary or an error.
-  A cron task with `handler: <name>` awaits it with the task's `handler_args` (an empty map when it sets none). The `Ok`
-  string is the fire's summary; an empty summary posts no row to the bound session. An `Err` posts its message as a
-  failed fire. A run started through the run-now route finishes its handler even when the caller disconnects. A run-now
-  of a task with `handler: <name>` answers 409 while a handler run of that task is in flight, whether the schedule or a
-  run-now started it.
-- Example: `registry.scheduled_handler("publish_sweep", publish_sweep)?;`
-
-### Worktree removal
-
-- Rust: `worktree_removal(remove: WorktreeRemovalFn)` (at most one), where
-  `WorktreeRemovalFn = for<'a> fn(WorktreeRemoval<'a>) -> BoxFuture<'a, Option<String>>`. The request names the
-  repository, the worktree, its branch, the owning run and the caller's log identity; a `Some` message reports the
-  removal's failure in the caller's own words. `runtime.tasks` registers it, and the disk sweep reads it with
-  `worktree_remover()`, which fails when no package registered one.
-- Example: `registry.worktree_removal(remove_worktree_hook)?;`
-
-### Session news
-
-- Rust: `session_news(read: SessionNewsFn)` (at most one). `read` takes the `FeatureContext`, the reading session's id
-  and a time, and answers every open Waiting on you item and the web replies after that time. `features.web_reply`
-  registers it, and the voice package reads it with `session_news_reader()`, which fails when no package registered one.
-- Example: `registry.session_news(crate::session_news::reader())?;`
-
-### Config sections
-
-- Rust: `config_section(section: ConfigSection)`, where `ConfigSection { key, parse, dump }`,
-  `parse: fn(&serde_yaml::Value) -> Result<SectionValue, String>` and
-  `dump: fn(&SectionValue) -> Result<serde_json::Value, String>`. The parsed value is read with
-  `CharlieBotConfig::section::<T>(key)`, which panics on an unregistered key or a type mismatch. An absent section
-  parses from an empty mapping, and a parse failure fails the config load.
-- A section whose model serde reads whole declares `impl SectionModel for T { const KEY: &'static str = ...; }` and
-  builds with `ConfigSection::of::<T>(&[])`, which parses from the model's YAML and dumps the model as JSON. A
-  section that inspects its raw YAML first declares its own `parse`.
-- Example: `registry.config_section(ConfigSection::of::<FeishuConfig>(&[]))?;`
-
-### Backend option models
-
-- Rust: the `option_model: OptionModel` field of `BackendTypeRegistration`, where
-  `OptionModel = fn(&serde_yaml::Mapping) -> Result<(), String>`. It checks one `backends.options[]` entry's
-  type-specific keys. A failure fails the config load.
-- Example: see `backend_type` below.
+A `ConfigSection` owns one top-level key. An absent section parses from an empty mapping, a parse failure fails the load,
+and `CharlieBotConfig::section::<T>` panics on an unregistered key or a wrong type. A backend type's `option_model`
+checks the type-specific keys of each `backends.options` entry.
+For a serde model, implement `SectionModel` and use `ConfigSection::of::<T>(&[])`. Supply a custom parser for checks on
+the raw input ([config.rs](../rust/crates/infra/core/src/config.rs)).
 
 ### Metadata slots
 
-- Rust: `metadata_slot(slot: MetadataSlot)`, where `MetadataSlot { owner, on: MetadataFile, after, fields }`. One owner
-  registers once per file (`MetadataFile::Session` or `MetadataFile::Thread`). `metadata_slots()` hands the list to
-  `Store::new`, which validates it at startup. The store uses each slot’s `after` key to position its fields in session metadata.
-- Example: `registry.metadata_slot(MetadataSlot { owner: "cron", on: MetadataFile::Session, after: Some("backend"), fields })?;`
+An owner can register at most one slot per metadata file kind. Use a declared field for `after`. The
+[store](store-api.md) validates the list when it is built.
+Use `metadata_slot_with_validator` for session slots.
+[Session creation](../rust/crates/runtime/session-api/src/write_routes.rs) requires a validator even when
+the request supplies no fields for that slot. Direct store updates bypass these request checks.
 
-### Memory entries
+### Scheduled handlers
 
-- Rust: `register_memory_entries(reader: Arc<dyn MemoryEntriesReader>)`, where the trait `MemoryEntriesReader`
-  (`charliebot_services::memory_hooks`) has `list_entries(&self, cfg)`. `features/memory` is the one owner, and a second
-  registration fails.
-- `memory_entries()` returns the registered reader. A registry without one fails at that read, so the on-demand context
-  never builds without the memory entries.
-- Example: `registry.register_memory_entries(Arc::new(charliebot_memory::MemoryEntries))?;`
+A cron task with `handler: <name>` passes `handler_args` (an empty map by default) to the named handler.
+[scheduler.rs](../rust/crates/features/cron/src/scheduler.rs) posts its summary to the bound session and records
+an error as a failed fire. An empty success posts nothing unless there is a delay to report.
 
-### Page packages
+Disconnecting from run-now does not cancel the handler. Another run-now for the same task gets HTTP 409
+while a scheduled or manual handler run is in progress
+([handler_run.rs](../rust/crates/features/cron/src/scheduler/handler_run.rs),
+[api.rs](../rust/crates/features/cron/src/api.rs)).
 
-- The wiring calls `add_page_package` after registration succeeds, so its `static/` mounts at
-  `/static/<kind>/<name>/` and its `templates/` join the search path in list order. `page_parts(repo_root, packages, slot)`
-  reads the part templates in that order.
-- Example: none; the composition root's list is the registration.
+### Backend types and account providers
 
-### Template globals
+`backend_type` registers a backend's option model, factory, lifecycle and capabilities
+([BackendTraits](../rust/crates/runtime/services/src/hooks/contracts.rs)). At most one type serves the translate
+fallback. `account_provider` adds login discovery, usage reading and login switching policy for a type
+([AccountProvider](../rust/crates/runtime/services/src/account_usage.rs)).
 
-- Rust: `template_global(name: &'static str, global: TemplateGlobalFn)`, where
-  `TemplateGlobalFn = fn(&FeatureContext) -> Result<minijinja::Value, String>`. The global reads the live config through the
-  context. An `Err` fails the page render. `Templating::render_page` evaluates the global at every render.
-- `template_global_stable` takes the same arguments for a global that depends only on the config and the credentials. The
-  engine reuses its value until either file changes.
-- Example: `registry.template_global_stable("voice_default_backend", voice_default_backend)?;`
+A launch context carries the shared `session_meta` and, for a manager turn, a `running_turns` callback that reads the
+other running manager turns when called. Workers pass no callback. Release the metadata mutex before awaiting.
+Use the launch environment and run kind supplied by the caller. Child environment edits apply in registration order.
 
-### Home cards
+Reject unsupported attachments in `accept_uploads` so [runner.rs](../rust/crates/runtime/agents/src/runner.rs)
+can report the error without starting a process. For one-shot fallback see
+[one_shot.rs](../rust/crates/runtime/agents/src/one_shot.rs), and for recovering captured output see
+[final_stdout.rs](../rust/crates/runtime/agents/src/transport/final_stdout.rs).
 
-- Rust: `home_card(card: HomeCard)` with `HomeCard { name, url, description }`, all `&'static str`. Cards list in
-  registration order.
-- Example: `registry.home_card(HomeCard { name: "Usage", url: "/usage", description: "Token usage" })?;`
+### Usage sources and resolvers
+
+A usage source declares the operations it defines in `UsageOps`, and the default methods panic.
+Call only declared operations.
+`attribute_backend_type` may name a source that registers later. A missing source fails at lookup.
+[usage.rs](../rust/crates/runtime/services/src/usage.rs)
+holds the traits. Read existing usage in the provider instead of starting a second poller.
+Use the loaded config to discover accounts. A discovery error stops the poll round, while a fetch error
+affects one account ([ext_usage.rs](../rust/crates/features/usage/src/ext_usage.rs)).
+[SessionUsage](../rust/crates/runtime/agents/src/usage.rs) owns the usage fold and retains resolvers.
 
 ### Turn contributions
 
-- Rust: `turn_contribution(name: &'static str, contribution: Arc<dyn TurnContribution>)`. The contribution may add
-  instruction segments, a workflow-rules file, an input preamble, a status goal and its seed, event renderers,
-  turn-end ownership, notice delivery, and a failed-turn action. Its other methods default to adding nothing.
-  `repo` is the server's `RepoRoot`; a contribution reads its prompt docs through it (`served_path`: the running
-  release, else the checkout), and `RuntimeHooks::instruction_segments` passes the same `repo` to each contribution in
-  registration order. Two contributions that render the same event type fail.
-- Example: `registry.turn_contribution("memory", Arc::new(MemoryTurn))?;`
-- Turn-end ownership: `applies_to_turn(meta)` says whether the contribution's checks serve a session's turn. Each check
-  runs on each applicable contribution that names it. `master_queue::process_item` runs the names in
-  `hooks/turn_end.json` before it writes `master_done`; a worker run runs them at the end of each of its turns, before
-  its close (`worker/turns.rs`). The turn owner answers each name it lists in process (`turn_end_check_names`,
-  `run_turn_end_check`) from the same `TurnInput`. A name it does not list passes, and so does a name that no applicable
-  contribution answers. `show_turn_notice` delivers a passing check's notice. `after_failed_turn` preserves the
-  contribution's existing behavior for a failure or quota handoff, after `master_done` is persisted.
-- Context: the cron sequence controllers take the task objects through a late cell (`Late<TaskRuntime>`), which the
-  wiring fills once it builds the task objects over the feature context, before the lifespan starts.
+A `TurnContribution` adds to a turn: instructions, input preamble, status goal, event renderers and turn-end
+checks. Read instructions through the supplied repo root so they match the served release. Two contributions
+may not render the same event type. Implement the checks you name and notice delivery for checks that issue
+notices. The default handlers for both return errors.
 
-### Sidebar contributions
-
-- Rust: `sidebar_contribution(name: &'static str, contribution: Arc<dyn SidebarContribution>)`. The trait has
-  `watched_files`, `row_flags`, `copy_on_fork`, `view` and `roots_view`, each defaulted.
-- Example: `registry.sidebar_contribution("trace", Arc::new(TraceSidebar))?;`
-
-### Backend types
-
-- `backend_type` registers the option validator, factory, lifecycle and capabilities of a backend.
-  [BackendTraits](../rust/crates/runtime/services/src/hooks/contracts.rs) describes how the backend handles
-  resume, image reads and compaction. At most one type holds the translate fallback.
-- Example: `registry.backend_type(BackendTypeRegistration { type_name: "codex", traits, option_model, factory, lifecycle: None, translate_fallback: false })?;`
-- `LaunchContext.base_env: Arc<Env>` carries the base agent environment into lifecycle launches and compaction.
-- `LaunchContext.run_kind: RunKind` carries `manager_turn` for a manager launch and the persisted run kind for a worker launch.
-- Additional backend hooks
-  - **One-shot.** [one_shot_text](../rust/crates/runtime/agents/src/one_shot.rs) takes a startup stop signal
-    and dispatches the request to the native one-shot implementation when available. Otherwise it calls
-    `agent_one_shot_text`.
-  - **Uploads.** `RunRequest.uploaded_files: Vec<Value>` carries the message's attachment refs. The runner calls
-    `AgentBackend::accept_uploads(&uploaded_files)` before the cwd, the transport and the process. `Err(message)` ends
-    the run with exactly one error event and no process; the outcome's exit code is `None`. The default accepts every
-    upload.
-  - **Final stdout.** A supervisor records the process exit status. [final_stdout::materialize](../rust/crates/runtime/agents/src/transport/final_stdout.rs)
-    turns captured output into a durable event log and saves the outcome for recovery.
-
-### Account providers
-
-- `account_provider` registers a provider for a backend type.
-  [AccountProvider](../rust/crates/runtime/services/src/account_usage.rs) defines how the runtime finds logins,
-  reads and refreshes usage, and decides whether a run can move to another login.
-- `quota_buckets` returns `QuotaBucketKey` values (`charliebot_core::slot`): `account:<provider>:<account>:<scope>` for a
-  login's window, and `option:<option_id>` for an option that no login holds.
-- `read_usage` returns the reading that the backend's usage reader already holds. A provider starts no polling of its
-  own.
-- Example: `registry.account_provider("codex", Arc::new(CodexAccounts::new(sessions_dir)))?;`
-
-### Running turns
-
-- Rust: `LaunchContext.running_turns: Option<RunningTurnsFn>`, where `RunningTurnsFn` returns metadata for every other running manager turn.
-- `LaunchContext.session_meta: Arc<Mutex<SessionMetadata>>` is shared by the master queue's running-turn entry and the turn's lifecycle calls.
-- Lifecycle account-label setters and the queue's anchor refresh write the shared metadata object.
-- No `std::sync::Mutex` guard crosses `.await`; `clippy::await_holding_lock`, denied by `-D warnings` in the acceptance command, enforces this rule.
-- Manager launches supply the callback. Worker launches pass `None`.
-- The callback reads the queue when it is called, not when the launch context is built.
-- Example: `running_turns: Some(Arc::new(|| queue.running_turns_except(session_id)))`.
-
-### Child environment
-
-- Rust: `child_env(name: &'static str, edit: ChildEnvFn)`, where `ChildEnvFn = fn(&mut Env)` and `Env` is a
-  `BTreeMap<String, String>`. The edits apply in registration order to every agent child process.
-- Example: `registry.child_env("home", set_home_env)?;`
-
-### Reading limits
-
-- Rust: `reading_limits(kind: &'static str, limits: ReadingLimitsFn)`, where `ReadingLimitsFn = fn(RunKind) -> ContextLimits`.
-- Example: `registry.reading_limits("claude", claude_limits)?;`
-
-### Usage resolvers
-
-- Rust: `usage_resolver(backend_type: &'static str, constructor: UsageResolverConstructor)`, where
-  `UsageResolverConstructor = Arc<dyn Fn(&UsageResolverHost) -> Arc<dyn UsageResolver> + Send + Sync>`.
-  `UsageResolverHost` carries the hot-reloaded config and store; the store owns the events cache and chat-events path.
-  The registry stores cloneable constructors only. `charliebot-agents::usage::SessionUsage` builds each resolver once per
-  backend type and retains it.
-- Example:
-  ```rust
-  let codex_home_dir = codex_home(host);
-  registry.usage_resolver(
-    "codex",
-    Arc::new(move |usage_host| resolver::usage_resolver(codex_home_dir.clone(), usage_host)),
-  )?;
-  ```
-
-### Usage sources
-
-- Rust: `usage_source(source: UsageSource)` and `attribute_backend_type(backend_type, source)`. A source declares the
-  operations it defines in `UsageOps { logs, read, live_cli_sessions, quota_accounts }`, and the usage code calls
-  only those. A call to an undeclared operation panics. An attribution may name a source
-  that registers later, and it fails at use if the source never registers.
-- `UsageSourceImpl::logs(&self, cfg: &CharlieBotConfig) -> anyhow::Result<Vec<(PathBuf, String)>>` receives the loaded
-  config. The source reads config through `cfg`.
-- `UsageSourceImpl::quota_accounts(&self, cfg: &CharlieBotConfig) -> anyhow::Result<Vec<Arc<dyn QuotaAccount>>>` derives
-  accounts from the loaded config. `RuntimeHooks::quota_accounts` returns the first source error.
-- `QuotaAccount::fetch<'a>(&'a self) -> BoxFuture<'a, anyhow::Result<Option<Map<String, Value>>>>` returns `Ok(Some(_))`
-  for a reading, `Ok(None)` for no reading, and `Err` for a failed fetch.
-- The poll loop logs each fetch error once as `ext_usage_poll_error`, with provider, account, and error, then skips that
-  account. A `quota_accounts` error skips the whole round.
-- Example: `registry.usage_source(source)?;` registers a configured `UsageSource`.
+The turn-end check list is `hooks/turn_end.json` in the served checkout. Each applicable contribution that names a check
+answers it. [master_queue.rs](../rust/crates/runtime/tasks/src/master_queue.rs) checks before `master_done`
+unless the finish marks a failure or quota handoff. [Worker turns](../rust/crates/runtime/tasks/src/worker/turns.rs) also
+use the checkpoint. A name that no applicable contribution answers passes.
+[turn_hooks.rs](../rust/crates/runtime/tasks/src/turn_hooks.rs) owns the outcomes.
 
 ### Sequence controllers
 
-- `sequence_controller` registers a controller by name. [SequenceController](../rust/crates/runtime/services/src/sequence.rs)
-  defines how it launches and recovers runs, binds sessions and supplies listing fields.
-- Example: `registry.sequence_controller("scheduled", Arc::new(ScheduledSequences))?;`
-
-`SequenceTree` joins the store's run records, task metadata, control lock and successor delivery with the dispatcher,
-completion and session-event services. `StoreSequenceTree::new(store, runtime)` requires those runtime providers; the
-executor is optional because startup and recovery can run before the execution adapter is installed. Feature packages supply the controllers.
-
-`SequenceCompletion::restore_chain_locked` returns the `(restored, announcements)` pair:
-the restored ids, topmost first, and one `(node, event, epoch)` triple per
-`task_reopened` fact the call wrote. The caller sends each announcement with its epoch after it releases the control
-lock. `restore_chain` takes the lock itself and returns the restored ids.
+A [SequenceController](../rust/crates/runtime/services/src/sequence.rs) launches and recovers a sequence of runs. A
+caller of `SequenceCompletion::restore_chain_locked` sends the returned announcements with their epochs
+after releasing the control lock. Supply the dispatcher, completion and session-event services for the tree.
+Allow for recovery before an executor is available.
 
 ### Lifespan steps
 
-- `pre_recovery_step`, `recovery_step`, `trigger_step` and `let_go_step` accept a name and a shared asynchronous
-  callback (`StepFn`). Only one trigger step can register.
-- [Lifespan::startup](../rust/crates/runtime/services/src/lifespan.rs) runs the pre-recovery steps in order,
-  starts recovery tasks before the early services and waits for recovery after those services start.
-  It schedules the trigger step before starting ready services. The trigger work waits for the port to open.
-  Shutdown stops ready services
-  in reverse order, stops early services in reverse order, closes shared clients, releases the fence, and logs
-  `charliebot_shutdown`. On SIGINT and failed bind, the server then runs let-go steps in
-  registration order and exits 0 or 1. SIGTERM skips let-go and is re-raised under its
-  default action. The registered let-go step is `task_execution`.
-- Example: `registry.recovery_step("sweep_orphans", Arc::new(sweep_orphans))?;`
+Pre-recovery, recovery, trigger and let-go steps run at the points that
+[lifespan.rs](../rust/crates/runtime/services/src/lifespan.rs) describes. Only one trigger step can register.
+Early services can overlap recovery. Wait for recovery before using repaired state. Trigger work waits for
+the port to open. Services stop in reverse order within each phase.
+Do not rely on let-go for cleanup on SIGTERM. The server skips it on that signal.
 
 ## Route helpers
 
-[resolve_caller](../rust/crates/runtime/services/src/caller.rs) distinguishes the operator, a session identified
-by a caller header, and an agent identified by a verified run token. `CallerIdentity` exposes `is_operator()`, `session_id()` and `claims()`, and implements
-`FromRequestParts<Arc<FeatureContext>>` for route extractors. A handler that checks the caller takes this extractor.
+- To distinguish an operator, a caller session and a verified run, take the `CallerIdentity` extractor
+  ([caller.rs](../rust/crates/runtime/services/src/caller.rs)). Run identity requires a store check as well as a
+  verified token.
+- The shared mappings from store errors to HTTP answers are in
+  [task_errors.rs](../rust/crates/runtime/services/src/task_errors.rs).
+- For dependencies that must run between parsing and validation, use `extract::read_json` first and then
+  `ValidatedJson` ([extract.rs](../rust/crates/infra/compat/src/extract.rs)). `extract::read_form` stages multipart files
+  before dependencies. Check required fields afterwards.
 
-`task_errors::task_http_error(error: StoreError) -> Response` is the shared HTTP mapping for task-domain errors. It
-maps refusal variants to their HTTP status and detail, conflicts include their message and blockers, and failures use
-the ordinary unhandled-exception response. Every task-error answer from a route uses this function.
+## Runtime services and rendering pages
 
-[extract::read_json](../rust/crates/infra/compat/src/extract.rs) reads the body before the dependencies in this
-example. Empty bodies and JSON `null` yield `None`. A nonempty body needs an `application/json` or
-`application/*+json` media type, otherwise the extractor returns 422. After the dependencies succeed, `ValidatedJson::<T>::from_json(json)` checks
-the parsed value against the route's request struct `T`. A handler keeps that order:
+`FeatureContext` holds the config, the credentials, the store, the hooks and `RuntimeServices`, whose typed fields a
+handler reads directly. The server builds the services before the lifespan starts.
 
-```rust
-async fn update(request: Request<Body>) -> Response {
-  let (parts, stream) = request.into_parts();
-  let json = match extract::read_json(&parts.headers, stream).await {
-    Ok(json) => json,
-    Err(response) => return *response,
-  };
-  let session = match require_session(&parts).await {
-    Ok(session) => session,
-    Err(response) => return response,
-  };
-  let ValidatedJson(model) = match ValidatedJson::<SessionBody>::from_json(json) {
-    Ok(model) => model,
-    Err(response) => return *response,
-  };
-  update_session(session, model).await
-}
-```
-
-For validation failures, [extract.rs](../rust/crates/infra/compat/src/extract.rs) defines the 422 response and
-how the error location identifies the field. A handler can apply model-level checks after `from_json`.
-
-`extract::read_form(request).await` reads a multipart body. Its file parts stream to temporary files before the
-route's dependencies run. `Form::required_file`, `Form::required_text`, `Form::file` and `Form::text` then read the
-parsed fields. `QueryParam::optional` returns `None` for a missing query parameter. A missing required
-parameter or a value that fails to parse returns 422 at `["query", name]`.
-
-## Runtime services and late cells
-
-`FeatureContext` holds the config and credentials (`Arc<HotReload<_>>`), the store, the hooks and `RuntimeServices`.
-`RuntimeServices` is the typed set of runtime-layer services: `repo_root`, `templating`, `agent_base` (the base agent
-environment, which one-shot calls and launch contexts carry explicitly), `startup_stop` and `ready_at`. Code reads a
-service through its field, for example `features.services.repo_root`. The fields are typed, so no lookup can miss one.
-
-A registration that needs a task object or the handles takes a `Late<T>` cell and reads it when it serves a request or
-starts. The wiring fills each cell once, after the feature context is built.
-
-## Rendering pages
-
-Two runtime services serve pages. The server builds both before the lifespan starts, so a lifespan step or a service reads
-them at start, and a route handler reads them per request.
-
-- `RepoRoot` (`charliebot_core::repo_root`) is the checkout the server serves. `main.rs` reads the repo root variable
-  once and validates it. Read it as `features.services.repo_root` and call `.path()` when a file lives in the checkout.
-  A template needs no path: `render_page` searches `web/templates` and each page package's `templates/`.
-- `Templating` (`charliebot_services::templating`) is the page engine, built once at startup. Read it as
-  `features.services.templating`, then call `render_page(features, name, context, request)`. It evaluates the
-  registry's template globals, renders the template with `request` added to the context (the method, the raw path and
-  the raw query), and returns the response: status 200 with `text/html; charset=utf-8`. `RenderError::kind()` names the
-  failure's exception class for the request log.
-
-Suppose a new feature adds the template `web/features/notes/templates/notes.html`:
-
-```rust
-use axum::http::request::Parts;
-use axum::response::Response;
-use charliebot_services::FeatureContext;
-use charliebot_services::templating::Templating;
-use serde_json::json;
-
-fn notes_page(features: &FeatureContext, request: &Parts) -> anyhow::Result<Response> {
-  let templating = &features.services.templating;
-  let context = json!({"title": "Notes"});
-  Ok(templating.render_page(features, "notes.html", &context, request)?)
-}
-```
-
-The package registers `features.notes` and its template name must be unique across the search path, since a name
-in two directories fails the first render.
+A page renders through `features.services.templating.render_page`
+([templating.rs](../rust/crates/runtime/services/src/templating.rs)), which adds the registered template globals and the
+request. Use `template_global_stable` for a global that depends only on the config and credentials. A template name must
+be unique across `web/templates` and every package's `templates/`.
 
 ## Store hooks
 
-The store calls the hooks (`AccountLabelKeeper`, `AnchorFieldReconciler`, `SequenceListingFields`,
-`SequenceArchiveHook`, `SequenceBindingMover` and `RuntimeEventHooks`) and does not name any package.
-`RuntimeHooks::store_hooks()` implements them over the registered lifecycles and sequence controllers, and the server
-passes the result to `Store::new` at startup.
+The store declares `StoreHooks`. [runtime_impls.rs](../rust/crates/runtime/services/src/hooks/runtime_impls.rs)
+connects them to the registered lifecycles, sequence controllers and turn contributions.
 
 ## Excluded from the seam
 
-- CLI commands and setup steps. The `charliebot` CLI owns its subcommands outside the registry, so the server
-  registers neither.
+CLI commands and setup steps are not registrations. The `charliebot` CLI owns its subcommands.

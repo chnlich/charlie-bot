@@ -4,9 +4,11 @@
 //!
 //! `prewarm-checkpoints HOME` opens HOME's store and builds the missing checkpoints
 //! ([`Store::prewarm_fact_checkpoints`]), which is all it writes. It then reads, one group after another, what the
-//! first task-tree index build, the first session list and the recovery before the port read, through the code the
-//! server runs them with. The recovery's group comes last, since the port waits for it: the shortest time then lies
-//! between its read and the stop. It prints one line: the checkpoint counts, then each group's files read, bytes read
+//! first task-tree index build, the first session list, the recovery before the port and the `thread_archive_policy`
+//! boot step read, through the code the server runs them with. The session-metadata group comes last: the recovery
+//! walk is the prewarm's longest read, and the memory pressure while the groups before it run can push the files
+//! they read out of the page cache, so the boot step's metadata is read again as close to the stop as the bound
+//! allows. It prints one line: the checkpoint counts, then each group's files read, bytes read
 //! from the disk, the volume's disk reads meanwhile and seconds. It exits [`CUT_EXIT`] when a group was cut, which the
 //! switch answers by running it again, else 1 when a checkpoint failed; a failed read of a group is only a warn line. Warn lines come on the same output, which the switch logs. A home with no sessions
 //! prints zeros.
@@ -15,9 +17,9 @@
 //! checkpoints and reads no group, and the line says so: the page may already be down, and the reads would keep it away
 //! for up to [`RECOVERY_END`] longer.
 //!
-//! The three groups together take at most [`RECOVERY_END`], so that they add a bounded time to the switch. The index
-//! build and the list have the earlier ends [`INDEX_END`] and [`LIST_END`], which leave the recovery the rest. A group
-//! still reading at its end is left there, and the line names it as cut.
+//! The groups together take at most [`RECOVERY_END`], so that they add a bounded time to the switch. The index
+//! build and the list have the earlier ends [`INDEX_END`] and [`LIST_END`], which leave the recovery walk and the
+//! session-metadata read the rest. A group still reading at its end is left there, and the line names it as cut.
 //!
 //! The old server shares the volume and its limit of 3,000 reads a second, so the prewarm holds the volume to
 //! [`READS_PER_S`] ([`charliebot_core::read_pace`]). Its at most [`charliebot_core::parallel_walk::WORKERS`] threads
@@ -91,7 +93,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
   Ok(())
 }
 
-/// Read the three groups, one after another, and describe each. `store` is the one the checkpoints were built with.
+/// Read the groups, one after another, and describe each. `store` is the one the checkpoints were built with.
 fn read_groups(
   store: Arc<Store>,
   registry: &Arc<RuntimeHooks>,
@@ -121,11 +123,28 @@ fn read_groups(
   let (recovery, recovery_cut) = read_group("recovery", started + RECOVERY_END, move || {
     charliebot_tasks::recovery::prewarm::read_recovery_files(&store)
   });
-  Ok((format!("{index}; {list}; {recovery}"), index_cut || list_cut || recovery_cut))
+  // The boot's `thread_archive_policy` step reads every session's metadata.json through `load_session_metas`, so the
+  // last group reads them from the files again. It gets a store of its own: the stores the earlier groups read
+  // through hold the metadata in memory, and an in-memory copy does not answer for the files.
+  let metas_store = open()?;
+  metas_store.stop_checkpoint_writes();
+  let (metas, metas_cut) =
+    read_group("session metas", started + RECOVERY_END, move || session_metas(&metas_store));
+  Ok((
+    format!("{index}; {list}; {recovery}; {metas}"),
+    index_cut || list_cut || recovery_cut || metas_cut,
+  ))
 }
 
 fn first_list(store: &Arc<Store>, registry: &Arc<RuntimeHooks>) -> anyhow::Result<()> {
   Ok(charliebot_session_api::listing::prewarm::read_first_list(store, registry)?)
+}
+
+/// What the boot's `thread_archive_policy` step reads: every session's metadata, through the store call the step
+/// makes.
+fn session_metas(store: &Arc<Store>) -> anyhow::Result<()> {
+  store.load_session_metas(None)?;
+  Ok(())
 }
 
 /// Run one group of reads until `deadline` and describe what it read, with whether it was cut there. A failure costs

@@ -1,7 +1,7 @@
 // The comment box's "Ask now": the server's read-only agent looks up what the answer needs, and the box shows its
 // present step and the newest text it has written, then the answer and what it read. A question outlives its box and its page load: the tab keeps it
 // beside the comment drafts, the server keeps each answer for every tab and device, and a passage whose box is closed
-// carries a mark that opens it again. An answer that arrives out of sight goes to artifact-comments-notice.js.
+// carries a mark that opens it again. An answer that this page load saw coming goes to artifact-comments-notice.js when it arrives.
 if (!framed || _hasPanelReviewMarker(window.location.hash)) {
   (function() {
     const {GLOBAL_PREFIX, UI_CLASS, artifactPath, cleanText, contextFor, setPopoverError, ENTRY_KIND,
@@ -352,10 +352,11 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       showMark(ask);
     }
 
-    // `ask` has just ended. An open box on its passage shows the end itself.
+    // `ask` has just ended.
     function arrived(ask) {
-      if (!watched.has(ask) || (box && box.block === ask.block)) return;
-      window.__cbcArtifactParts.noticeAnswer(ask.block, ask.state === 'failed');
+      if (!watched.has(ask)) return;
+      var boxOpen = !!box && box.block === ask.block;
+      window.__cbcArtifactParts.noticeAnswer(ask.block, ask.state === 'failed', boxOpen);
     }
 
     function watch(ask) {

@@ -5,22 +5,22 @@ This crate owns the process transport below the agent backends and the launch ma
 ## Public API
 
 - `transport` and its `cgroup`, `cursor`, `follow`, `identity`, `kill`, `recovery`, `rotation`, and `spawn` modules
-- `cgroup::SessionCgroup`, its fields, `SessionCgroup::oom_score_adj`, and `SessionCgroup::classify_exit`
+- `cgroup::SessionCgroup`, its fields, `SessionCgroup::classify_exit`
 - `cgroup::SessionCgroupConfig` and its `from_config` and `disabled` constructors
-- `cgroup::system_cgroup_base_dir`, `session_cgroup_name`, `session_cgroup_path`
-- `cgroup::ensure_session_cgroup`, `read_memory_events`, `classify_cgroup_exit`, `prepare_session_cgroup` (async; the class walk runs on a blocking thread)
+- `charliebot_core::cgroup::system_cgroup_base_dir`, `session_cgroup_name`, `session_cgroup_path`
+- `cgroup::ensure_session_cgroup`, `read_memory_events`, `classify_cgroup_exit`, `prepare_session_cgroup`
 - `cgroup::move_process_to_cgroup` (writes `cgroup.procs` and `/proc/<pid>/oom_score_adj`; creates a session cgroup
   that the startup sweep removed, then attaches)
 - `cgroup::sweep_stale_session_cgroups`, `log_session_cgroup_startup`
 - `cursor::read_raw_cursor`, `CURSOR_FIELD_BYTES`
 - `cursor::RawCursorWriter`, `RawCursorWriter::new`, `write`, and `close`
-- `follow::DEFAULT_BUFFER_LIMIT`, `TAIL_POLL_INTERVAL`, `SilenceCallback`, `FollowSummary`, and its fields
+- `follow::DEFAULT_BUFFER_LIMIT`, `TAIL_POLL_INTERVAL`, `tail_follow_events_with_silence`, `FollowSummary`, and its fields
 - `follow::tail_follow_events`
 - `identity::ProcessIdentity` and its fields, `pin_process_identity`
 - `identity::is_run_alive`, `identity::is_same_process`
 - `identity::ProcessStat` and its fields, `read_pid_stat`, `read_host_boot_time`
 - `kill::KILL_ESCALATION_GRACE`, `KILL_ESCALATION_POLL`
-- `kill::kill_process_group`, `kill_group_escalating`
+- `kill::kill_process_group`, `kill_owned_group_escalating`
 - `kill::terminate_child`
 - `kill::detach`
 - `recovery::TypeLineFilter`, `TypeLineFilter::new`
@@ -35,14 +35,14 @@ This crate owns the process transport below the agent backends and the launch ma
 - `spawn::parse_backend_line`
 - `spawn::STDERR_TAIL_BYTES`
 - `AgentBaseEnvironment` and its `values` field
-- `agent_environment`, `from_process_environment`, and the root `build_backend` export
+- `agent_environment`, `agent_environment::agent_base_environment`, and the root `build_backend` export
 - `backend_pool::{QUOTA_ERROR_PATTERNS, is_quota_error, BackendPool}`
 - `quota_ledger::{QuotaLedger, CooldownReason, LedgerEntry, DEFAULT_COOLDOWN}`
 - `slot_selector::{SlotSelector, SelectionContext, Selection}`
-- `backend_pool::{backend_pool, pre_recovery_step, register}`
+- `backend_pool::register`
 - `backend_pool::METADATA_OWNER`
-- `pre_recovery_step`, `session_cgroup_step`, `register_runtime`
-- `agent_one_shot_text(built: BuiltBackend, base_env: &Env, prompt: &str, system_prompt: &str, timeout: Option<Duration>) -> anyhow::Result<String>`
+- `register`, which installs `agent_environment::session_cgroup_step` before recovery
+- `agent_one_shot_text` runs a tool-capable request with a timeout and a startup stop signal.
 - `BuiltBackend` and its `backend` and `launch` fields; `backend_types::build_backend`, root `build_backend`, `build_translate_fallback`
 - `launch_loop::SESSION_ID_ENV`, `ProcessResult`, `RunProcess`, `run_launches`, `child_env`
 - `event_builders` and its `make_text_event`, `make_error_event`, `make_master_done_event`, `make_result_event`, `make_tool_use_event`, `make_tool_result_event`, `make_context_reading_event`, `make_compact_boundary_event`, `make_context_compacted_event`, and `make_context_compact_failed_event`
@@ -52,7 +52,7 @@ This crate owns the process transport below the agent backends and the launch ma
 - `RunRequest`, its fields, `RunRequest::new`, and `RunRequest::gate_child_until_on_spawn`
 - `RunOutcome` and its fields, including post-result hang diagnostics
 - `AgentRunner`, `AgentRunner::new`, `run`, `terminate`, and `detach`
-- `cli_base::{LOCAL_NO_PROXY_ENTRIES, SKIP_PERMISSIONS_FLAG, IMAGE_MIME_BY_EXT, CliHost, resolve_binary, prepend_path_dir, merge_local_no_proxy, apply_proxy_env, strip_google_api_keys, framed_prompt, str_field, required_str, int_field}`
+- `cli_base::{LOCAL_NO_PROXY_ENTRIES, SKIP_PERMISSIONS_FLAG, IMAGE_EXTENSIONS, image_mime, CliHost, resolve_binary, prepend_path_dir, merge_local_no_proxy, apply_proxy_env, strip_google_api_keys, framed_prompt, str_field, required_str, int_field}`
 - `one_shot_text` (the dispatcher; the tool-capable fallback is `agent_one_shot_text`)
 - `RunRequest.uploaded_files` and `RunOutcome` for a run with no process; the manager turn passes the item's uploads
 - `runner::AgentRunner::exit_code` and the final-stdout run (`TransportKind::FinalStdout`)

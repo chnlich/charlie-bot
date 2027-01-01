@@ -1,16 +1,15 @@
 # CharlieBot server in Rust
 
 `charliebot-server` serves the chat page `GET /`, `GET /api/auth/status`, `GET /api/internal/version`
-and the `/static` mounts. It runs the middleware stack: auth gate, transport gzip and request
-log. It holds the home writer fence, so no second server process serves the same home.
+and the `/static` mounts. It runs the middleware stack: auth gate, transport compression and
+request log. It holds the home writer fence, so no second server process serves the same home.
 
 ## Build
 
-Build the server through `dev/remote-run/cargo-slot.sh` from `rust/`. The build host keeps the output, so the agent host
-builds nothing locally.
+From `rust/`, run `cargo build --release --locked --bin charliebot-server`. For a configured build host, follow the
+[remote runner guide](../dev/remote-run/README.md).
 
-CI (`.github/workflows/ci.yml`) runs the Rust jobs on `ubuntu-24.04`, whose glibc 2.39 matches the live host; the exact
-commands live only in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml). What each job guards:
+The [CI workflow](../.github/workflows/ci.yml) defines the Rust jobs and their commands.
 
 - `release-build` builds `charliebot-server` and `charliebot` in release mode without tests, so the binary stays a plain
   release build. A push to `main` uploads both binaries and their `sha256sums.txt` as the artifact
@@ -25,8 +24,8 @@ commands live only in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
   main's by test.
 - `rust-lint` runs clippy over all targets with warnings as errors, and the formatter check.
 
-The other CI jobs — the PR-contract check and the frontend suite, which runs the no-Python guard — run in the same
-workflow; the integration suites run as ci.yml's node-integration and rust-integration jobs.
+The same workflow runs the frontend and integration suites. The [PR body workflow](../.github/workflows/pr-body.yml)
+checks the pull request contract.
 
 ## Run
 
@@ -44,8 +43,9 @@ CHARLIEBOT_HOME=/tmp/charliebot-demo/home \
   rust/target/release/charliebot-server --check-config
 ```
 
-The command prints `config ok` and exits 0 when the configuration passes. It exits 1 with the startup error on the first
-failure. Any other argument prints the usage line and exits 2.
+The check prints `config ok` and exits 0 on success. It exits 4 when the only problems are missing credentials
+or programs named by `config.star`, and 1 for invalid configuration. See [server_flags.rs](crates/infra/core/src/server_flags.rs)
+for how startup handles exit 4. Invalid command-line usage exits 2.
 
 - `CHARLIEBOT_REPO_ROOT` (required) names the charlie-bot checkout whose `configs/` the server serves. The server reads
   its served directories, `web/` (page templates, page packages `web/<kind>/<name>/static` and `templates`, and static
@@ -76,7 +76,7 @@ adds `error`. A request whose client left before the response has `left=true` in
 
 ## Test
 
-- Run every compile and test through `dev/remote-run/`: `run.sh` for any command, `cargo-slot.sh` for Cargo.
+- With build hosts configured, run compiles and tests through `dev/remote-run/`: `run.sh` for any command, `cargo-slot.sh` for Cargo.
 - The Rust suite is `cargo test --workspace --locked` from `rust/`; CI runs the same suite through
   `cargo nextest run --locked --profile ci`. The suite skips the `#[ignore = "integration"]` tests:
   `dev/check-pre-land.sh` runs the static checks, `cargo fmt --check`, and the structure tests with the ignored tests
@@ -93,25 +93,20 @@ their generator in the table headers, and the WAV fixtures name theirs in the fi
 ### Shell-script tests
 
 `charliebot-shell-harness` (`crates/infra/shell-harness`) runs a repository shell script for real, against stub
-commands. The sandbox puts the stub directory first on `PATH`; a stub never starts an interpreter. A test:
+commands. The sandbox puts the stub directory first on `PATH`. This example runs a Bash stub in the sandbox.
 
 ```rust
 use charliebot_shell_harness::{self as harness, Sandbox};
 
-let sandbox = Sandbox::new();                        // a temporary root; bin/ first on PATH
-let home = sandbox.dir("home");                      // a temporary home, with its parents
-sandbox.stub("tmux", "exit 0\n");                    // a stub: the body of a bash script, in bin/
-let mut env = sandbox.env();                         // the test's variables, PATH with the stubs first
-env.insert("CHARLIEBOT_HOME".to_string(), home.display().to_string());
-let script = harness::repo_root().join("scripts/switch-server.sh");
-let mut command = harness::command("bash", &env);    // a command that sees exactly env
-command.arg(&script).arg("rust").arg(sha);
-let run = harness::run(&mut command);                // stdout, stderr and exit code; killed after 120 s
+let sandbox = Sandbox::new();
+sandbox.stub("tmux", "exit 0\n");
+let mut command = harness::command("tmux", &sandbox.env());
+let run = harness::run(&mut command);
 assert_eq!(run.code, 0, "{}", run.describe());
 ```
 
-`harness::spawn` starts a background process, such as a stand-in server. Stubs are shell scripts or Rust programs; a
-stub never starts an interpreter. `sandbox.install_systemd_stubs()` adds the `systemctl` and `systemd-run` stubs for the
+`harness::spawn` starts a background process, such as a stand-in server. Stubs are shell scripts or Rust programs.
+`sandbox.install_systemd_stubs()` adds the `systemctl` and `systemd-run` stubs for the
 launcher, and `sandbox.scope_records()` lists the scopes `systemd-run` started. A service that the stub starts (one
 without `--scope`) expands its command's `${...}` forms as systemd does, unless the call passes
 `--expand-environment=no`. The switch tests in `crates/app/script-tests/tests/switch_server/` show the full pattern,
@@ -187,7 +182,7 @@ A removal that a still-running process races with retries for up to 10 seconds b
 
 ## Layout
 
-One line per crate; a crate with a README links to it, and the README carries the detail.
+The [workspace manifest](Cargo.toml) lists the members. Follow the crate links below for their API guides.
 
 ```
 rust/
@@ -211,7 +206,7 @@ rust/
 - [`charlie_code`](crates/backends/all/src/drivers/charlie_code/README.md) — the CharlieCode CLI against an OpenAI-compatible endpoint
 - [`claude_code`](crates/backends/all/src/drivers/claude_code/README.md) — the cc-claude backend: option, lifecycle, environment, event translation, and the Claude Code usage source
 - [`codex`](crates/backends/all/src/drivers/codex/README.md) — the codex backend type, its usage resolver and the Codex quota accounts
-- [`devin`](crates/backends/all/src/drivers/devin/README.md) — the Devin CLI in print mode, run headless with every tool approved
+- [`devin`](crates/backends/all/src/drivers/devin/README.md) — the Devin CLI over ACP, with print mode retained for older runs
 - [`gemini`](crates/backends/all/src/drivers/gemini/README.md) — the gemini CLI in stream-json mode, and the legacy credential keys
 - [`openai_compatible`](crates/backends/all/src/drivers/openai_compatible/README.md) — the `cc-openai-compatible` backend and the Anthropic Messages proxy its calls go through
 - [`opencode`](crates/backends/all/src/drivers/opencode/README.md) — the opencode backend's shared server, session backend and usage source
@@ -219,6 +214,7 @@ rust/
 `crates/features/` — one crate per product feature:
 
 - `artifacts` — the session plan registry with its routes and verbs, the publish config, and the `artifact`/`publish` CLI
+- `browser` serves the shared Chrome connection and routes browser commands to the extension.
 - `chat_threads` — the Slack, Discord and Feishu thread sessions: their gateways, internal routes, thread verbs and turn contribution
 - `code_server` — the code-server config section, the open route and the template global
 - [`cron`](crates/features/cron/README.md) — scheduled tasks in `config.d/cron.d`: loading, scheduling, manual runs and sequence recovery; the scheduled home backup with its retention and manual trigger; the run-log compaction that stores a finished run's log files as `.zst`; and the `remote_tree_sweep` handler that runs the remote runner's `--sweep` on the build host's trees, with a 600-second cap that kills the run's process group
@@ -234,6 +230,8 @@ rust/
 - [`improve`](crates/features/improve/README.md) — the improve loop: `charliebot improve start` runs an iterative worker loop on the task tree as one sequence
 - `memory` — the labeled-entry memory store's server half and its turn contribution
 - `side_question` — a side question asked beside a running manager session, answered by a read-only fork of its conversation
+- `slack_auto_reply` lists automatic replies and handles corrections.
+- `talk` contributes the Talk tab to the session page.
 - `taste` — the user's choice precedents: the append-only store, the `taste` CLI and the turn contribution
 - `terminal` — the `/ws/terminal` route and its per-profile tmux and PTY relay
 - `trace` — the Perfetto trace viewer and the merged-trace cache
@@ -251,6 +249,7 @@ rust/
 - [`html`](crates/infra/html/README.md) — the HTML tokenizer, character references and page-open fold primitives
 - `improve-sandbox` — the sandbox that runs one improve round's command under a Landlock boundary that limits writes and signals
 - `shell-harness` — the harness that runs the repository's shell scripts for real, against stub commands
+- `web_paths` classifies changed paths for web page and screenshot checks.
 
 `crates/runtime/` — the machinery a session runs on:
 
@@ -265,9 +264,8 @@ rust/
 
 ## Behavior notes
 
-- Transport gzip compresses a response body with gzip at level 1, and the compressed bytes and their `content-length`
-  are the gzip output. A body a memo serves on every repeat request is compressed once into the smaller of the
-  level-9 and level-8 forms and served from the memo.
+- Transport compression negotiates brotli, zstd or gzip with the client; [gzip.rs](crates/app/server/src/gzip.rs) states
+  which responses it codes and at what level.
 - Logs use the `logline` grammar, with UTC time and a source-location column. The server adds
   `server_stop_started`, `graceful_shutdown_timeout_exceeded`, `server_failed` and the startup failure events in
   `crates/app/server/src/main.rs` and `crates/app/server/src/stop_budget.rs`. The stop adds
@@ -277,6 +275,4 @@ rust/
 - YAML loads as YAML 1.2 (serde_yaml): unquoted `yes`, `no`, `on` and `off` are strings.
 - Startup also loads `credentials.yaml` and the `voice:` keys the page reads, and it fails on an
   invalid file. The voice section is checked at load: each `voice.backends` entry must be whole.
-- Package-registered config sections stay raw YAML until their packages register their sections. The page reads only
-  `voice.default_backend` and `voice.backends`.
 - A run token whose base64 holds characters outside the base64url alphabet is refused.

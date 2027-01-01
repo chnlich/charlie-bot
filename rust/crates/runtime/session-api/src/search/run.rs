@@ -200,6 +200,14 @@ impl Read for LineReader {
 mod tests {
   use super::*;
 
+  /// `session find` documents a five-second chat-text search; the run's deadline is that limit.
+  #[test]
+  fn a_find_run_ends_its_search_at_five_seconds() {
+    let run = SearchRun::find();
+    let limit = run.deadline.expect("a find search has a deadline") - run.started;
+    assert_eq!(limit, Duration::from_secs(5));
+  }
+
   #[test]
   fn cancellation_stops_snippet_reads_and_later_opens() {
     let file = tempfile::NamedTempFile::new().unwrap();

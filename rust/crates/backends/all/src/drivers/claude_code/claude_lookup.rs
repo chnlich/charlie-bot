@@ -36,6 +36,9 @@ use super::{
 use crate::drivers::claude_code::claude_launch;
 
 const TOOLS: &str = "Read,Grep,Glob,Bash";
+/// Claude Code's own environment contract for the Grep and Glob time limit, in seconds.
+const GLOB_TIMEOUT_ENV: &str = "CLAUDE_CODE_GLOB_TIMEOUT_SECONDS";
+const LOOKUP_SEARCH_SECONDS: &str = "5";
 /// The commands that run without a prompt besides Claude Code's own read-only ones. The guard narrows their arguments.
 const ALLOWED_COMMANDS: [&str; 29] = [
   "charliebot git-read",
@@ -225,6 +228,8 @@ impl ClaudeCodeBackend {
     for pager in ["PAGER", "GH_PAGER"] {
       env.insert(pager.to_string(), "cat".to_string());
     }
+    // A lookup's searches end near the run's budget instead of at each tool's longer default.
+    env.insert(GLOB_TIMEOUT_ENV.to_string(), LOOKUP_SEARCH_SECONDS.to_string());
     let spec = SpawnSpec::new(
       &command[0],
       command[1..].iter().map(OsString::from).collect(),

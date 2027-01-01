@@ -467,6 +467,29 @@ fn endpoint_env_overrides_every_inherited_gateway_variable() {
   assert!(!env.contains_key(GATEWAY_CUSTOM_HEADERS_ENV));
 }
 
+#[ignore = "integration"]
+#[tokio::test]
+async fn a_lookup_run_env_holds_the_search_bounds_a_normal_run_env_does_not() {
+  let root = tempfile::tempdir().unwrap();
+  let (bin, _argv, env_file) = stage_fake_claude(root.path());
+  let base_env = inherited_env(&bin);
+  let mut backend = haiku_backend(None);
+
+  let prepared = AgentBackend::prepare_env(&backend, base_env.clone()).unwrap();
+  assert!(!prepared.contains_key("CLAUDE_CODE_GLOB_TIMEOUT_SECONDS"));
+
+  let request = LookupRequest {
+    prompt: "prompt",
+    system: "system",
+    secret_files: &[],
+    on_call: Arc::new(|_| {}),
+  };
+  let _ = backend.lookup(&base_env, request).unwrap().await;
+
+  let env = recorded_env(&env_file);
+  assert_eq!(env["CLAUDE_CODE_GLOB_TIMEOUT_SECONDS"], "5");
+}
+
 #[test]
 fn claude_model_env_sets_exactly_five_model_variables() {
   assert_eq!(

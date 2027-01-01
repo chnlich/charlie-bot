@@ -9,7 +9,7 @@ use charliebot_cli_common::exit::CliExit;
 use charliebot_session_api::api::{self as session_routes, ChatLeftOut, FindAnswer};
 
 /// How long past the server's own limit `find` waits for the answer that limit produces.
-const ANSWER_GRACE: Duration = Duration::from_secs(5);
+const ANSWER_GRACE: Duration = Duration::from_secs(2);
 /// The characters of a session name one line holds.
 const NAME_CHARS: usize = 60;
 

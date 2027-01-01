@@ -37,7 +37,7 @@ pub const SESSIONS_SEARCH_PHASE_QUERY: &str = "phase";
 pub const SESSIONS_SEARCH_TITLES_PHASE: &str = "titles";
 pub const SESSIONS_SEARCH_FIND_QUERY: &str = "find";
 /// How long the server searches chat text for a [`FindAnswer`]. It then answers with what it has.
-pub const FIND_CHAT_SEARCH_LIMIT: Duration = Duration::from_secs(15);
+pub const FIND_CHAT_SEARCH_LIMIT: Duration = Duration::from_secs(5);
 
 /// Why a [`FindAnswer`] lacks some or all chat text.
 #[derive(Debug, Serialize, Deserialize)]

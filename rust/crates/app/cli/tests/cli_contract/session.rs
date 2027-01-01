@@ -875,6 +875,25 @@ fn test_session_find_prints_names_and_says_how_much_chat_text_was_searched() {
   assert!(stub.sent()[0].query.contains("phase=titles"));
 }
 
+/// A chat-text search that does not answer inside the command's bound ends it with the left-out line, not a wait
+/// for the whole answer.
+#[test]
+#[ignore = "integration"]
+fn test_session_find_leaves_out_chat_text_the_server_does_not_answer_in_time() {
+  let sandbox = Sandbox::new();
+  let stub = start_stub(&[
+    json!({"body": {"matches": [], "total": 0, "more": false}}),
+    json!({"delay_ms": 12000, "body": {"matches": [], "total": 0, "more": false}}),
+  ]);
+  sandbox.configure(stub.port, "");
+
+  let finished = run(&mut sandbox.charliebot(&["session", "find", "slow"]));
+
+  assert_eq!(finished.code, 0, "{}", finished.stderr);
+  assert!(finished.stdout.contains("Chat text was left out"), "{}", finished.stdout);
+  assert!(finished.stdout.contains("did not answer"), "{}", finished.stdout);
+}
+
 #[test]
 #[ignore = "integration"]
 fn test_session_find_says_when_nothing_matches() {

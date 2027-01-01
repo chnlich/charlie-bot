@@ -81,6 +81,11 @@ coverage() {  # <workflow file>
   return "$status"
 }
 
+# The throwaway repositories must work even when the caller's system hooks reject git init.
+run_self_test() {
+  GIT_CONFIG_NOSYSTEM=1 "$@" --self-test
+}
+
 # Run one step. An arm is one command, or guards chained with &&: the step's status is that of the last command that
 # ran, and the top-level call exits with it, so a self-test runs only after its guard passes.
 run_step() {  # <step> [<base-ref>]
@@ -89,17 +94,17 @@ run_step() {  # <step> [<base-ref>]
     check-integration-ignores) node dev/check-integration-ignores.mjs ;;
     check-no-python) dev/check-no-python.sh ;;
     check-skills-host-leak) dev/check-skills-host-leak.sh ;;
-    check-session-origin) dev/check-session-origin.sh && dev/check-session-origin.sh --self-test ;;
-    check-workflow-names) dev/check-workflow-names.sh && dev/check-workflow-names.sh --self-test ;;
-    check-lead-dispatch-rules) dev/check-lead-dispatch-rules.sh && dev/check-lead-dispatch-rules.sh --self-test ;;
-    check-skill-paths) dev/check-skill-paths.sh && dev/check-skill-paths.sh --self-test ;;
-    check-key-file-growth-self-test) dev/check-key-file-growth.sh --self-test ;;
+    check-session-origin) dev/check-session-origin.sh && run_self_test dev/check-session-origin.sh ;;
+    check-workflow-names) dev/check-workflow-names.sh && run_self_test dev/check-workflow-names.sh ;;
+    check-lead-dispatch-rules) dev/check-lead-dispatch-rules.sh && run_self_test dev/check-lead-dispatch-rules.sh ;;
+    check-skill-paths) dev/check-skill-paths.sh && run_self_test dev/check-skill-paths.sh ;;
+    check-key-file-growth-self-test) run_self_test dev/check-key-file-growth.sh ;;
     check-key-file-growth) dev/check-key-file-growth.sh "$base" ;;
-    check-rust-width-self-test) dev/check-rust-width.sh --self-test ;;
+    check-rust-width-self-test) run_self_test dev/check-rust-width.sh ;;
     check-rust-width) dev/check-rust-width.sh ;;
-    check-prompt-dashes-self-test) node dev/check-prompt-dashes.mjs --self-test ;;
+    check-prompt-dashes-self-test) run_self_test node dev/check-prompt-dashes.mjs ;;
     check-prompt-dashes) node dev/check-prompt-dashes.mjs "$base" ;;
-    check-cold-read-growth-self-test) node dev/check-cold-read-growth.mjs --self-test ;;
+    check-cold-read-growth-self-test) run_self_test node dev/check-cold-read-growth.mjs ;;
     check-cold-read-growth) node dev/check-cold-read-growth.mjs "$base" ;;
     check-static-coverage) coverage "$(git rev-parse --show-toplevel)/.github/workflows/ci.yml" ;;
     *)

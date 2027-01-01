@@ -133,7 +133,74 @@ exec git read-tree -u -m "$1"
   format!(
     "#!/bin/sh\n\
      # Stands in for the repository's own {hook} hook in a CharlieBot run.\n\
-     common=$(git rev-parse --git-common-dir) || exit 1\n\
+     # During git init, reference-transaction can run before HEAD exists.\n\
+     common=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0\n\
      [ ! -x \"$common/hooks/{hook}\" ] || exec \"$common/hooks/{hook}\" \"$@\"\n{fallback}"
   )
+}
+
+#[cfg(test)]
+mod tests {
+  use std::path::Path;
+  use std::process::Command;
+
+  use charliebot_shell_harness::write_executable;
+
+  use super::{Env, apply};
+
+  #[test]
+  #[ignore = "integration"]
+  fn stand_ins_allow_init_and_forward_reference_transactions_afterwards() {
+    let root = tempfile::tempdir().unwrap();
+    let mut env = Env::new();
+    apply(&mut env, root.path(), Path::new("unused")).unwrap();
+    let git = |args: &[&str]| {
+      Command::new("git")
+        .current_dir(root.path())
+        .envs(&env)
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_CONFIG_NOSYSTEM")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(args)
+        .output()
+        .unwrap()
+    };
+    for (name, flags) in [
+      ("plain", &[][..]),
+      ("bare", &["--bare"]),
+      ("table", &["--ref-format=reftable"]),
+      ("bare-table", &["--bare", "--ref-format=reftable"]),
+    ] {
+      let init = git(&[&["init", "-q"][..], flags, &[name]].concat());
+      assert!(init.status.success(), "{name}: {init:?}");
+      if flags.contains(&"--bare") {
+        continue;
+      }
+      let commit = git(&[
+        "-C",
+        name,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "base",
+      ]);
+      assert!(commit.status.success(), "{name}: {commit:?}");
+      write_executable(
+        &root.path().join(name).join(".git/hooks/reference-transaction"),
+        r#"#!/bin/sh
+if [ "$1" = prepared ] && grep -q ' refs/heads/blocked$'; then
+  echo refused-by-repository >&2
+  exit 1
+fi
+"#,
+      );
+      let update = git(&["-C", name, "branch", "blocked"]);
+      assert!(!update.status.success(), "{name}: {update:?}");
+      assert!(String::from_utf8_lossy(&update.stderr).contains("refused-by-repository"));
+    }
+  }
 }

@@ -50,25 +50,28 @@ side_load_is_high() {
   (( 10#${side_load5%%.*} >= 10 ))
 }
 
-# side_load_wait_stop <signal name> <signal number> <start> <sleep pid>: end the side for a signal during the wait.
+# side_load_wait_stop <signal name> <signal number> <start>: end the side for a signal during the wait.
 side_load_wait_stop() {
+  # The signal can come before the gate stored the sleep's pid, so the shell's own job list names it.
+  local sleeps
+  sleeps=$(jobs -p)
   # The sleep may have ended on its own already.
-  kill "$4" 2>/dev/null
+  [[ -z $sleeps ]] || kill $sleeps 2>/dev/null
   printf 'improve trial side stopped by %s after %s s of waiting for load5 under 10; last load5 %s; '\
 'the measurement side was not started\n' "$1" "$(( SECONDS - $3 ))" "$side_load5" >&2
   exit $(( 128 + $2 ))
 }
 
-# side_capacity_gate [wait seconds, default 900]: apply the gate described above. It returns when a reading is below the threshold,
-# and exits 10, 3 or 128 plus a signal number otherwise. It leaves the TERM, INT and HUP traps at their defaults, so
-# the caller sets its own after the gate.
+# side_capacity_gate [wait seconds, default 900]: apply the gate described above. It returns when a reading is below
+# the threshold, and exits 10, 3 or 128 plus a signal number otherwise. It leaves the TERM, INT and HUP traps at
+# their defaults, so the caller sets its own after the gate.
 side_capacity_gate() {
   local wait_seconds=${1:-900} side_load5 start=$SECONDS left sleep_pid= status=0
   side_read_load5 || exit 3
   side_load_is_high || return 0
-  trap 'side_load_wait_stop TERM 15 "$start" "$sleep_pid"' TERM
-  trap 'side_load_wait_stop INT 2 "$start" "$sleep_pid"' INT
-  trap 'side_load_wait_stop HUP 1 "$start" "$sleep_pid"' HUP
+  trap 'side_load_wait_stop TERM 15 "$start"' TERM
+  trap 'side_load_wait_stop INT 2 "$start"' INT
+  trap 'side_load_wait_stop HUP 1 "$start"' HUP
   printf 'improve trial side: load5 %s is at or above 10; waiting up to %s s for it to fall\n' \
     "$side_load5" "$wait_seconds" >&2
   while side_load_is_high && (( (left = wait_seconds - (SECONDS - start)) > 0 )); do

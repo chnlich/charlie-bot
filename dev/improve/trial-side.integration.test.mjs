@@ -962,7 +962,7 @@ function assertGateStartedNothing(side) {
   }
 }
 
-test('a perf measurement side at load5 10.00 or more exits 10 through the whole wait exits 10 and starts nothing', () => {
+test('a perf measurement side whose load5 stays at 10.00 or more through the whole wait exits 10 and starts nothing', () => {
   const home = scratch('trial-side-home-');
   const dir = scratch('trial-side-run-');
   try {
@@ -1059,6 +1059,83 @@ test('a SIGTERM while a perf side waits for the load ends it with no lock, recor
     assertGateStartedNothing(side);
   } finally {
     cleanupTest({ roots: [home, dir] });
+  }
+});
+
+// A stop inside the wait's first moments races the gate's `sleep ... &` and the `sleep_pid=$!` after it: a signal
+// between them finds the stored pid still empty, so the sleep lives on for its 15 s and keeps the gate's stderr
+// open after the gate has exited. One stop cannot be aimed into that gap, so the case stops the gate
+// LOAD_WAIT_STOPS times, each at a delay spread over the wait's first 2 ms, LOAD_WAIT_WIDTH stops at a time. A
+// `close` that does not follow the gate's `exit` within LOAD_WAIT_CLOSE_MS names a sleep that outlived it.
+const LOAD_WAIT_STOPS = 360;
+const LOAD_WAIT_WIDTH = 12;
+const LOAD_WAIT_CLOSE_MS = 5000;
+
+// The delay of stop <index> in milliseconds, spread over the wait's first 2 ms: a golden-ratio step keeps the
+// sequence evenly covering the interval however the timers jitter.
+function loadWaitDelayMs(index) {
+  return ((index * 0.6180339887498949) % 1) * 2;
+}
+
+test('a SIGTERM at a spread delay within the first 2 ms of the load wait leaves no sleep behind', {
+  timeout: 60000,
+}, async () => {
+  const dir = scratch('trial-side-run-');
+  const loadavg = path.join(dir, 'loadavg');
+  fs.writeFileSync(loadavg, '0.50 12.00 0.40 1/2 345\n');
+  const pathPrefix = stubLoadavg(dir, loadavg);
+  const held = [];
+  try {
+    for (let base = 0; base < LOAD_WAIT_STOPS; base += LOAD_WAIT_WIDTH) {
+      const batch = [];
+      for (let slot = 0; slot < LOAD_WAIT_WIDTH && base + slot < LOAD_WAIT_STOPS; slot++) {
+        const index = base + slot;
+        const child = spawn('bash', ['-c', 'source "$1"; side_capacity_gate', 'gate',
+          path.join(IMPROVE_DIR, 'side-capacity.sh')], {
+          env: { ...process.env, PATH: pathPrefix },
+          stdio: ['ignore', 'ignore', 'pipe'],
+        });
+        child.on('error', () => {});
+        child.stderr.setEncoding('utf8');
+        const exited = once(child, 'exit');
+        const closed = once(child, 'close');
+        let stderr = '';
+        let fired = false;
+        child.stderr.on('data', (data) => {
+          stderr += data;
+          if (!fired && stderr.includes('waiting up to')) {
+            fired = true;
+            setTimeout(() => child.kill('SIGTERM'), loadWaitDelayMs(index));
+          }
+        });
+        batch.push((async () => {
+          const code = await Promise.race([
+            exited.then(([status]) => status),
+            new Promise((resolve) => setTimeout(() => {
+              child.kill('SIGKILL');
+              resolve(-1);
+            }, 10000)),
+          ]);
+          const lagged = await Promise.race([
+            closed.then(() => false, () => false),
+            new Promise((resolve) => setTimeout(() => resolve(true), LOAD_WAIT_CLOSE_MS)),
+          ]);
+          if (lagged) {
+            child.stderr.destroy();
+          }
+          return { index, code, lagged, stderr };
+        })());
+      }
+      for (const result of await Promise.all(batch)) {
+        assert.equal(result.code, 143, `stop ${result.index}: exit ${result.code}: ${result.stderr}`);
+        if (result.lagged) {
+          held.push(result.index);
+        }
+      }
+      assert.deepEqual(held, [], `stops that left the gate's sleep holding stderr: ${held.join(', ')}`);
+    }
+  } finally {
+    cleanupTest({ roots: [dir] });
   }
 });
 

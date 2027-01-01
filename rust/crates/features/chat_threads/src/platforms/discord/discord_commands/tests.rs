@@ -93,7 +93,7 @@ fn finish_manager_run_without_start(
     "session_id": session_id,
     "kind": "manager_turn",
     "input_event_ids": input_event_ids,
-    "ended_at": "2026-11-02T08:20:54Z",
+    "ended_at": "2026-11-02T08:21:00Z",
   });
   std::fs::write(&run_path, run.to_string()).expect("run record");
 }

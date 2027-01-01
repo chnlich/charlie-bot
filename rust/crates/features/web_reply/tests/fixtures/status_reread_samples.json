@@ -1,53 +1,53 @@
 [
   {
-    "name": "source_126954b2_now_only_set_blocks",
-    "note": "PII-free replay shape of the 126954b2 case: an input, its web reply, then a stored set that changed Now and left Waiting on you as it was.",
+    "name": "source_case_c_now_only_set_blocks",
+    "note": "Replay shape of case C: an input, its web reply, then a stored set that changed Now and left Waiting on you as it was.",
     "input": {
       "session_id": "sample-session", "run_id": "sample-run", "colleague_read_only": false, "exit_code": 0, "continuation_failed": false,
       "status": {"now": "Writing the summary", "waiting": [{"text": "Choose the title"}]},
       "turn": [
-        {"type": "user", "id": "u1", "content": "Sample question about the title", "received_at": "2026-10-26T09:55:27Z"},
+        {"type": "user", "id": "u1", "content": "Sample question about the title", "received_at": "2026-01-01T00:06:00Z"},
         {"type": "web_reply", "id": "w1", "content": "Sample answer"},
         {"type": "web_status", "id": "s1", "content": "Status updated: Now", "web_status_changed": ["now"]}
       ]
     },
     "expect": "block",
-    "reason_contains": ["2026-10-26T09:55:27Z", "Sample question about the title", "1 item", "web status set"]
+    "reason_contains": ["2026-01-01T00:06:00Z", "Sample question about the title", "1 item", "web status set"]
   },
   {
-    "name": "source_4abdf0fe_hotel_now_set_then_confirm_blocks",
-    "note": "PII-free replay shape of the hotel turn: the stored Now set and later confirm leave Waiting on you unread.",
+    "name": "source_case_a_now_set_then_confirm_blocks",
+    "note": "The stored Now set and later confirm leave Waiting on you unread.",
     "input": {
       "session_id": "sample-session", "run_id": "sample-run", "colleague_read_only": false, "exit_code": 0, "continuation_failed": false,
-      "status": {"now": "Writing the summary", "waiting": [{"text": "Review the draft"}]},
+      "status": {"now": "Sorting seeds", "waiting": [{"text": "Choose a tray"}]},
       "turn": [
-        {"type": "user", "id": "u1", "content": "Sample question about the plan", "received_at": "2026-01-01T00:00:00Z"},
-        {"type": "web_reply", "id": "w1", "content": "Sample answer"},
+        {"type": "user", "id": "u1", "content": "Which tray holds the peas?", "received_at": "2025-04-08T14:10:20Z"},
+        {"type": "web_reply", "id": "w1", "content": "The green tray."},
         {"type": "web_status", "id": "s1", "content": "Status updated: Now", "web_status_changed": ["now"]},
         {"type": "web_status_confirmed", "id": "c1"}
       ]
     },
     "expect": "block",
-    "reason_contains": ["2026-01-01T00:00:00Z", "Sample question about the plan", "1 item", "web status set"]
+    "reason_contains": ["2025-04-08T14:10:20Z", "Which tray holds the peas?", "1 item", "web status set"]
   },
   {
-    "name": "source_4abdf0fe_train_now_only_set_blocks",
-    "note": "PII-free replay shape of the train turn: the stored set changes Now but not Waiting on you.",
+    "name": "source_case_b_now_only_set_blocks",
+    "note": "The stored set changes Now but not Waiting on you.",
     "input": {
       "session_id": "sample-session", "run_id": "sample-run", "colleague_read_only": false, "exit_code": 0, "continuation_failed": false,
-      "status": {"now": "Writing the summary", "waiting": [{"text": "Review the draft"}]},
+      "status": {"now": "Labeling pots", "waiting": [{"text": "Choose a label"}]},
       "turn": [
-        {"type": "user", "id": "u1", "content": "Sample question about the next step", "received_at": "2026-01-01T00:01:00Z"},
-        {"type": "web_reply", "id": "w1", "content": "Sample answer"},
+        {"type": "user", "id": "u1", "content": "Which label goes on the basil?", "received_at": "2025-04-09T11:23:41Z"},
+        {"type": "web_reply", "id": "w1", "content": "The blue one."},
         {"type": "web_status", "id": "s1", "content": "Status updated: Now", "web_status_changed": ["now"]}
       ]
     },
     "expect": "block",
-    "reason_contains": ["2026-01-01T00:01:00Z", "Sample question about the next step", "1 item", "web status set"]
+    "reason_contains": ["2025-04-09T11:23:41Z", "Which label goes on the basil?", "1 item", "web status set"]
   },
   {
-    "name": "source_87da0479_stored_waiting_set_passes",
-    "note": "PII-free replay shape of the stored set in the 87da0479 case.",
+    "name": "source_case_d_stored_waiting_set_passes",
+    "note": "Replay shape of the stored set in case D.",
     "input": {
       "session_id": "sample-session", "run_id": "sample-run", "colleague_read_only": false, "exit_code": 0, "continuation_failed": false,
       "status": {"waiting": [{"text": "Review the draft"}]},
@@ -60,8 +60,8 @@
     "expect": "pass"
   },
   {
-    "name": "source_d2eef930_0813_waiting_set_passes",
-    "note": "PII-free replay shape of the first Waiting set in the d2eef930 case.",
+    "name": "source_case_e_first_waiting_set_passes",
+    "note": "Replay shape of the first Waiting set in case E.",
     "input": {
       "session_id": "sample-session", "run_id": "sample-run", "colleague_read_only": false, "exit_code": 0, "continuation_failed": false,
       "status": {"waiting": [{"text": "Review the draft"}]},
@@ -74,8 +74,8 @@
     "expect": "pass"
   },
   {
-    "name": "source_d2eef930_0817_waiting_set_passes",
-    "note": "PII-free replay shape of the second Waiting set in the d2eef930 case.",
+    "name": "source_case_e_second_waiting_set_passes",
+    "note": "Replay shape of the second Waiting set in case E.",
     "input": {
       "session_id": "sample-session", "run_id": "sample-run", "colleague_read_only": false, "exit_code": 0, "continuation_failed": false,
       "status": {"waiting": [{"text": "Review the draft"}]},
@@ -88,8 +88,8 @@
     "expect": "pass"
   },
   {
-    "name": "source_d2eef930_0925_now_only_set_blocks",
-    "note": "PII-free replay shape of the later d2eef930 turn: the stored set changes Now but not Waiting on you.",
+    "name": "source_case_e_later_now_only_set_blocks",
+    "note": "Replay shape of the later case E turn: the stored set changes Now but not Waiting on you.",
     "input": {
       "session_id": "sample-session", "run_id": "sample-run", "colleague_read_only": false, "exit_code": 0, "continuation_failed": false,
       "status": {"now": "Writing the summary", "waiting": [{"text": "Review the draft"}]},

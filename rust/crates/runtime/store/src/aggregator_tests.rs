@@ -182,7 +182,7 @@ const PARALLEL_STREAM: &str =
   include_str!("../tests/fixtures/subagents/s_parallel_guard.stream.ndjson");
 const NESTED_STREAM: &str = include_str!("../tests/fixtures/subagents/s_nest.stream.ndjson");
 
-/// The chat events of a recorded probe stream. Each line wraps one event in its `e` field.
+/// The chat events of a sample stream. Each line wraps one event in its `e` field.
 fn probe_events(stream: &str) -> Vec<Value> {
   stream.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()["e"].clone()).collect()
 }
@@ -204,10 +204,10 @@ fn parallel_subagents_hang_under_their_own_agent_rows() {
   assert_eq!(
     ids,
     [
-      "toolu_014YYWsBgdnNRsNLC1kwfYEV",
-      "toolu_01M7U7UjEQbEV71KVLgZdpbZ",
-      "toolu_01XSr4kdnYmP7P9FX4e9XsQx",
-      "toolu_017ugFTQWLEdpGHSEUxgLekf",
+      "toolu_000000000000000000000001",
+      "toolu_000000000000000000000002",
+      "toolu_000000000000000000000003",
+      "toolu_000000000000000000000005",
     ],
     "the parent's rows are its four Agent calls, and the subagent events add none"
   );
@@ -227,15 +227,15 @@ fn parallel_subagents_hang_under_their_own_agent_rows() {
     );
   }
   // task_progress rewrites the description that task_started gave.
-  assert_eq!(rows[0]["subagent"]["description"], "Running Sleep then echo A");
-  assert_eq!(rows[0]["subagent"]["tools"][0]["output"], "A");
-  assert_eq!(rows[1]["subagent"]["tools"][0]["output"], "B");
-  assert_eq!(rows[2]["subagent"]["tools"][0]["output"], "C");
+  assert_eq!(rows[0]["subagent"]["description"], "Running Print color Red");
+  assert_eq!(rows[0]["subagent"]["tools"][0]["output"], "Red");
+  assert_eq!(rows[1]["subagent"]["tools"][0]["output"], "Gold");
+  assert_eq!(rows[2]["subagent"]["tools"][0]["output"], "Blue");
   let guarded = &rows[3]["subagent"]["tools"][0];
   assert_eq!(guarded["is_error"], true);
   assert!(
     guarded["output"].as_str().unwrap().contains("hook error"),
-    "the wait guard's refusal lands in D's row"
+    "the wait guard's refusal lands in the fourth row"
   );
   assert_eq!(frames.last().unwrap()["message"]["role"], "assistant");
 }
@@ -245,19 +245,19 @@ fn nested_subagents_hang_under_the_agent_row_inside_their_parent() {
   let frames = frames_of(&probe_events(NESTED_STREAM));
   let rows = last_tool_rows(&frames);
   assert_eq!(rows.len(), 1);
-  assert_eq!(rows[0]["id"], "toolu_01YQMbeeCE4eqbdDJ1yozKY5");
-  assert_eq!(rows[0]["subagent"]["description"], "Nested reply test");
+  assert_eq!(rows[0]["id"], "toolu_000000000000000000000001");
+  assert_eq!(rows[0]["subagent"]["description"], "Read color");
   let inner_rows = rows[0]["subagent"]["tools"].as_array().unwrap();
   assert_eq!(inner_rows.len(), 1, "the inner Agent call is the outer subagent's only row");
   let inner = &inner_rows[0];
   assert_eq!(inner["name"], "Agent");
-  assert_eq!(inner["id"], "toolu_01MZ54DuCghEG3jG5jJrfcta");
-  assert_eq!(inner["subagent"]["description"], "Nested reply test");
+  assert_eq!(inner["id"], "toolu_000000000000000000000002");
+  assert_eq!(inner["subagent"]["description"], "Read color");
   assert_eq!(inner["subagent"]["status"], "completed");
   assert_eq!(inner["subagent"]["tool_uses"], 0);
   assert!(inner["output"].as_str().unwrap().contains("[Subagent hand-back]"));
   assert!(!rows[0]["output"].as_str().unwrap().is_empty(), "the outer Agent row shows its report");
-  assert_eq!(frames.last().unwrap()["message"]["content"], "NESTED-OK");
+  assert_eq!(frames.last().unwrap()["message"]["content"], "AMBER");
 }
 
 #[test]

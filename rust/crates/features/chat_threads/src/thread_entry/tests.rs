@@ -2651,7 +2651,7 @@ async fn a_run_finished_manager_turn_without_a_start_retires_its_summon() {
     "s1",
     "quota-run",
     &[summon_id.as_str()],
-    "2026-11-02T08:20:54Z",
+    "2026-11-02T08:21:00Z",
   );
   home
     .append(
@@ -2734,7 +2734,7 @@ fn stamped_turn(events: &[Value], receipts: &[Receipt]) -> Vec<Value> {
     .collect()
 }
 
-/// R3: the reply at 09:52:57 preceded the run start at 09:53:21, so the summon is unanswered and the check blocks the
+/// R3: the reply at 11:07:00 preceded the run start at 11:07:30, so the summon is unanswered and the check blocks the
 /// turn once.
 #[tokio::test]
 async fn replay_r3_blocks_a_summon_whose_reply_preceded_the_run() {
@@ -2751,7 +2751,7 @@ async fn replay_r3_blocks_a_summon_whose_reply_preceded_the_run() {
   assert_eq!(receipts.len(), 1);
   assert_eq!(
     receipts[0].at,
-    UtcDateTime::parse("2026-11-03T09:53:21.751733Z").expect("the fixture time parses")
+    UtcDateTime::parse("2025-02-13T11:07:30.250000Z").expect("the fixture time parses")
   );
   assert!(!replied(&FAKECHAT, &receipts[0], &json!({}), shared.as_ref()).expect("the reply reads"));
 
@@ -2760,7 +2760,7 @@ async fn replay_r3_blocks_a_summon_whose_reply_preceded_the_run() {
   assert!(matches!(answer, CheckResult::Block(_)), "{answer:?}");
 }
 
-/// R4: the reply at 09:44:57 followed the run start at 09:40:26, so the summon is answered. The check passes, and the
+/// R4: the reply at 14:04:30 followed the run start at 14:00:00, so the summon is answered. The check passes, and the
 /// reply clears the summon's 👀.
 #[tokio::test]
 async fn replay_r4_answers_a_summon_replied_during_the_run_and_clears_its_ack() {
@@ -2770,7 +2770,7 @@ async fn replay_r4_answers_a_summon_replied_during_the_run_and_clears_its_ack() 
   let (sid, summon) = fixture_session(&home, r4).await;
   // The thread read holds the summon the reply answers, as the platform's read does.
   let adapter =
-    FakeAdapter::on_platform(&FAKECHAT_TEXT_IDS, &[("1793698825.664201", "summon")], false);
+    FakeAdapter::on_platform(&FAKECHAT_TEXT_IDS, &[("1739541600.000000", "summon")], false);
   let dyn_adapter: Arc<dyn ThreadAdapter> = adapter.clone();
   let events = r4["events"].as_array().expect("the fixture lists its events");
   let shared = home.features.store.load_chat_events_shared_sync(&sid).expect("the chat log reads");
@@ -2781,7 +2781,7 @@ async fn replay_r4_answers_a_summon_replied_during_the_run_and_clears_its_ack() 
   assert_eq!(receipts.len(), 1);
   assert_eq!(
     receipts[0].at,
-    UtcDateTime::parse("2026-11-03T09:40:26.064432Z").expect("the fixture time parses")
+    UtcDateTime::parse("2025-02-14T14:00:00.150000Z").expect("the fixture time parses")
   );
   assert!(replied(&FAKECHAT, &receipts[0], &json!({}), shared.as_ref()).expect("the reply reads"));
 
@@ -2795,7 +2795,7 @@ async fn replay_r4_answers_a_summon_replied_during_the_run_and_clears_its_ack() 
     &dyn_adapter,
     &home.handles,
     &sid,
-    "The upstream returned 503.",
+    "The orange kite flew first.",
     Some("replay-reply"),
   )
   .await

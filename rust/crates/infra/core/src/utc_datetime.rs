@@ -98,22 +98,22 @@ mod tests {
 
   #[test]
   fn the_stored_form_keeps_microseconds_and_omits_a_zero_fraction() {
-    let whole = UtcDateTime::parse("2026-11-03T09:53:21Z").expect("a whole second parses");
-    assert_eq!(whole.to_str(), "2026-11-03T09:53:21Z");
+    let whole = UtcDateTime::parse("2025-01-01T12:30:45Z").expect("a whole second parses");
+    assert_eq!(whole.to_str(), "2025-01-01T12:30:45Z");
     let fractional =
-      UtcDateTime::parse("2026-11-03T09:53:21.751733Z").expect("a microsecond value parses");
-    assert_eq!(fractional.to_str(), "2026-11-03T09:53:21.751733Z");
+      UtcDateTime::parse("2025-01-01T12:30:45.123456Z").expect("a microsecond value parses");
+    assert_eq!(fractional.to_str(), "2025-01-01T12:30:45.123456Z");
   }
 
   #[test]
   fn an_offset_less_value_reads_as_utc_and_the_isoformat_text_reads_back() {
-    let bare = UtcDateTime::parse("2026-11-03 09:53:21").expect("an offset-less value parses");
+    let bare = UtcDateTime::parse("2025-01-01 12:30:45").expect("an offset-less value parses");
     assert_eq!(
       bare,
-      UtcDateTime::parse("2026-11-03T09:53:21Z").expect("the same instant with a Z parses")
+      UtcDateTime::parse("2025-01-01T12:30:45Z").expect("the same instant with a Z parses")
     );
-    let fractional = UtcDateTime::parse("2026-11-03T09:53:21.5Z").expect("a fraction parses");
-    assert_eq!(fractional.to_isoformat_text(), "2026-11-03T09:53:21.500000+00:00");
+    let fractional = UtcDateTime::parse("2025-01-01T12:30:45.5Z").expect("a fraction parses");
+    assert_eq!(fractional.to_isoformat_text(), "2025-01-01T12:30:45.500000+00:00");
     assert_eq!(
       UtcDateTime::parse(&fractional.to_isoformat_text()).expect("the text parses back"),
       fractional

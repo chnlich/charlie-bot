@@ -388,9 +388,9 @@ mod tests {
 
   #[test]
   fn a_start_input_is_received_at_the_run_start_and_a_delivered_input_at_its_delivery() {
-    let run = run(&["start-input", "delivered-input"], "2026-11-02T08:20:54.838607Z");
+    let run = run(&["start-input", "delivered-input"], "2026-11-02T08:20:30.250000Z");
     let events = [
-      delivered("delivered-input", "run-1", "2026-11-02T08:22:23.103374+00:00"),
+      delivered("delivered-input", "run-1", "2026-11-02T08:22:15.500000+00:00"),
       delivered("start-input", "other-run", "2026-11-02T08:30:00Z"),
     ];
 
@@ -398,9 +398,9 @@ mod tests {
 
     assert_eq!(receipts.len(), 2);
     assert_eq!(receipts[0].input_event_id, "start-input");
-    assert_eq!(receipts[0].at, UtcDateTime::parse("2026-11-02T08:20:54.838607Z").unwrap());
+    assert_eq!(receipts[0].at, UtcDateTime::parse("2026-11-02T08:20:30.250000Z").unwrap());
     assert_eq!(receipts[1].input_event_id, "delivered-input");
-    assert_eq!(receipts[1].at, UtcDateTime::parse("2026-11-02T08:22:23.103374Z").unwrap());
+    assert_eq!(receipts[1].at, UtcDateTime::parse("2026-11-02T08:22:15.500000Z").unwrap());
     assert_eq!(receipts[1].run_id, "run-1");
   }
 
@@ -524,7 +524,7 @@ mod tests {
         "session_id": session_id,
         "kind": "manager_turn",
         "input_event_ids": ["resumed-input"],
-        "started_at": "2026-11-02T08:20:54.838607Z",
+        "started_at": "2026-11-02T08:20:30.250000Z",
       }),
     );
     // A resumed turn loses its master_done input ids. The run record still names what it received.
@@ -557,7 +557,7 @@ mod tests {
         "session_id": session_id,
         "kind": "manager_turn",
         "input_event_ids": ["run-input"],
-        "ended_at": "2026-11-02T08:20:54.838607Z",
+        "ended_at": "2026-11-02T08:20:30.250000Z",
       }),
     );
     let events = [event(json!({
@@ -585,8 +585,8 @@ mod tests {
         "session_id": session_id,
         "kind": "work",
         "input_event_ids": ["worker-input"],
-        "started_at": "2026-11-02T08:20:54.838607Z",
-        "ended_at": "2026-11-02T08:30:54.838607Z",
+        "started_at": "2026-11-02T08:20:30.250000Z",
+        "ended_at": "2026-11-02T08:30:30.250000Z",
       }),
     );
     let events = [event(json!({

@@ -1,114 +1,114 @@
 {
   "r3": {
-    "source": "session f6694627: a summon arrived at 09:45, the reply at 09:52 preceded the run start, and the round nudged",
-    "session_id": "f6694627-d753-5cf2-8c93-7be03798645b",
+    "source": "made-up case C: a summon arrived, its reply preceded the run start, and the round nudged",
+    "session_id": "00000000-0000-4000-8000-000000000001",
     "run": {
-      "id": "2f8eca09-2e0e-56ab-943e-8236bc3e994f",
-      "session_id": "f6694627-d753-5cf2-8c93-7be03798645b",
+      "id": "00000000-0000-4000-8000-000000000002",
+      "session_id": "00000000-0000-4000-8000-000000000001",
       "kind": "manager_turn",
-      "input_event_ids": ["0169d817-7cf1-5c42-b307-1df8283a9085"],
-      "started_at": "2026-11-03T09:53:21.751733Z",
-      "ended_at": "2026-11-03T09:54:49.300723Z"
+      "input_event_ids": ["00000000-0000-4000-8000-000000000003"],
+      "started_at": "2025-02-13T11:07:30.250000Z",
+      "ended_at": "2025-02-13T11:09:00.008000Z"
     },
     "events": [
       {
-        "id": "0169d817-7cf1-5c42-b307-1df8283a9085",
+        "id": "00000000-0000-4000-8000-000000000003",
         "type": "agent_message",
-        "timestamp": "2026-11-03T09:45:31.652255+00:00",
+        "timestamp": "2025-02-13T11:00:00.500000+00:00",
         "content": "fakechat summon",
         "fakechat": {
-          "channel_id": "C0reference1",
-          "thread_ts": "1793698335.731039",
-          "mention_id": "1793699131.294589"
+          "channel_id": "C0SAMPLEBOX1",
+          "thread_ts": "1739443800.000000",
+          "mention_id": "1739444400.500000"
         }
       },
       {
-        "id": "670179f4-a93b-5d62-a036-6a5d786ffe21",
+        "id": "00000000-0000-4000-8000-000000000004",
         "type": "fakechat_reply",
-        "timestamp": "2026-11-03T09:52:57.043512+00:00",
-        "content": "The first measurement explained the delay.",
+        "timestamp": "2025-02-13T11:07:00.000000+00:00",
+        "content": "The blue kite won the opening round.",
         "fakechat_reply": {
-          "chars": 38,
+          "chars": 36,
           "chunks": 1
         }
       },
       {
-        "id": "96eb3608-df2b-4901-8258-813114682bbc",
+        "id": "00000000-0000-4000-8000-000000000005",
         "type": "master_done",
-        "timestamp": "2026-11-03T09:54:49.293965+00:00",
-        "run_id": "2f8eca09-2e0e-56ab-943e-8236bc3e994f",
-        "input_event_ids": ["0169d817-7cf1-5c42-b307-1df8283a9085"],
+        "timestamp": "2025-02-13T11:09:00.000000+00:00",
+        "run_id": "00000000-0000-4000-8000-000000000002",
+        "input_event_ids": ["00000000-0000-4000-8000-000000000003"],
         "exit_code": 0
       },
       {
-        "id": "06885499-8ede-59b9-b002-2f667e758c38",
+        "id": "00000000-0000-4000-8000-000000000006",
         "type": "agent_message",
-        "timestamp": "2026-11-03T09:54:49.466602+00:00",
+        "timestamp": "2025-02-13T11:09:00.150000+00:00",
         "content": "Fakechat thread: the round answering this mention ended without posting a reply. Decide now:\nwhen the thread should hear something, post a reply; when there is nothing to say, end this\nround and the thread gets a one-line notice pointing to this session.",
         "fakechat": {
-          "channel_id": "C0reference1",
-          "thread_ts": "1793698335.731039",
-          "mention_id": "1793699131.294589",
-          "nudge_of": "0169d817-7cf1-5c42-b307-1df8283a9085"
+          "channel_id": "C0SAMPLEBOX1",
+          "thread_ts": "1739443800.000000",
+          "mention_id": "1739444400.500000",
+          "nudge_of": "00000000-0000-4000-8000-000000000003"
         }
       }
     ],
     "expect": {
-      "receipt_time": "2026-11-03T09:53:21.751733Z",
+      "receipt_time": "2025-02-13T11:07:30.250000Z",
       "answered": false,
-      "nudges_for": ["0169d817-7cf1-5c42-b307-1df8283a9085"]
+      "nudges_for": ["00000000-0000-4000-8000-000000000003"]
     }
   },
   "r4": {
-    "source": "session d58b6cce: the reply at 09:44:57 followed the run start and cleared the summon ack",
-    "session_id": "d58b6cce-998e-5cd8-b150-21a404f5c735",
+    "source": "made-up case D: the reply followed the run start and cleared the summon ack",
+    "session_id": "00000000-0000-4000-8000-000000000007",
     "run": {
-      "id": "c9795a1d-9c0f-5010-8b49-1510c5edd040",
-      "session_id": "d58b6cce-998e-5cd8-b150-21a404f5c735",
+      "id": "00000000-0000-4000-8000-000000000008",
+      "session_id": "00000000-0000-4000-8000-000000000007",
       "kind": "manager_turn",
-      "input_event_ids": ["e63e6dd5-9317-5843-95a4-89dae2f5eaab"],
-      "started_at": "2026-11-03T09:40:26.064432Z",
-      "ended_at": "2026-11-03T09:45:13.745837Z"
+      "input_event_ids": ["00000000-0000-4000-8000-000000000009"],
+      "started_at": "2025-02-14T14:00:00.150000Z",
+      "ended_at": "2025-02-14T14:04:45.008000Z"
     },
     "events": [
       {
-        "id": "e63e6dd5-9317-5843-95a4-89dae2f5eaab",
+        "id": "00000000-0000-4000-8000-000000000009",
         "type": "agent_message",
-        "timestamp": "2026-11-03T09:40:25.931425+00:00",
+        "timestamp": "2025-02-14T14:00:00.000000+00:00",
         "content": "fakechat summon",
         "fakechat": {
-          "channel_id": "C0reference2",
-          "thread_ts": "1793697700.518371",
-          "mention_id": "1793698825.664201"
+          "channel_id": "C0SAMPLEBOX2",
+          "thread_ts": "1739540400.000000",
+          "mention_id": "1739541600.000000"
         }
       },
       {
-        "id": "54833a65-9477-5646-a380-7f22ca0374e1",
+        "id": "00000000-0000-4000-8000-00000000000a",
         "type": "fakechat_reply",
-        "timestamp": "2026-11-03T09:44:57.374126+00:00",
-        "content": "The upstream returned 503; the key and the quota are fine.",
+        "timestamp": "2025-02-14T14:04:30.000000+00:00",
+        "content": "The orange kite flew first; the green one will fly after the break.",
         "fakechat_reply": {
-          "chars": 52,
+          "chars": 67,
           "chunks": 1
         }
       },
       {
-        "id": "66453d93-b5bd-40b9-b9b7-0d567795df3c",
+        "id": "00000000-0000-4000-8000-00000000000b",
         "type": "master_done",
-        "timestamp": "2026-11-03T09:45:13.737793+00:00",
-        "run_id": "c9795a1d-9c0f-5010-8b49-1510c5edd040",
+        "timestamp": "2025-02-14T14:04:45.000000+00:00",
+        "run_id": "00000000-0000-4000-8000-000000000008",
         "input_event_ids": [],
         "exit_code": 0
       }
     ],
     "expect": {
-      "receipt_time": "2026-11-03T09:40:26.064432Z",
+      "receipt_time": "2025-02-14T14:00:00.150000Z",
       "answered": true,
       "nudges": 0,
       "ack_cleared": {
-        "channel_id": "C0reference2",
-        "thread_ts": "1793697700.518371",
-        "mention_id": "1793698825.664201"
+        "channel_id": "C0SAMPLEBOX2",
+        "thread_ts": "1739540400.000000",
+        "mention_id": "1739541600.000000"
       }
     }
   }

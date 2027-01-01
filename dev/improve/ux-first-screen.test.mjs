@@ -1,8 +1,4 @@
-// The first-screen verdict on real recorded timelines. The fixture,
-// fixtures/ux-first-screen/timeline-c22eda4de2.json, is the timeline that first-screen-side.sh wrote on host3 at
-// origin/main c22eda4de2: the side's output is
-// ~/improve/ux/evidence/20261205T0538Z-firstscreen-scroll-amend/side-output-20261205T054535Z-PaSorO. Each case takes
-// that timeline's 1536x900 events and edits only what its name says. That timeline predates the frame events, so the
+// Each case adapts the sample timeline at 1536x900. It predates frame events, so the
 // cases here judge only what it records about inserts, rewrites and the completion line. The insert-and-scroll cases
 // record their own pages in the pinned Chrome (ux-shot-browser.test.mjs).
 
@@ -78,7 +74,7 @@ const listInsert = (t, run, insertedIds) => ({
   inserted_ids: insertedIds,
 });
 
-// The recording predates the recorder's list-level naming: its `outside` entries name #messages for each insert's own
+// The sample predates the recorder's list-level naming: its `outside` entries name #messages for each insert's own
 // list record, so its list changes are not counted here. The rewrites, scroll jumps and inserts it names are unchanged.
 test('the recorded timeline is a finding that names each change with its kind, and no insert is allowed', () => {
   const verdict = judgeEvents(recordedEvents);
@@ -89,7 +85,7 @@ test('the recorded timeline is a finding that names each change with its kind, a
   assert.equal(countKind(verdict, 'insert'), 2);
 });
 
-// The real timeline also has inserts that landed while the line was hidden and other list changes, so removing only
+// The sample timeline also has inserts that landed while the line was hidden and other list changes, so removing only
 // its rewrites and scroll jumps would leave findings. This case removes every change after the paint.
 test('the same timeline with no change after its paint settles', () => {
   const events = recordedEvents.filter((event, index) => index <= paintIndex
@@ -100,7 +96,7 @@ test('the same timeline with no change after its paint settles', () => {
 });
 
 test('one insert with no completion line shown is a finding', () => {
-  // The real paint, then the timeline's first change after it made into one insert, with no line or mark events.
+  // The initial paint, then the timeline's first change after it made into one insert, with no line or mark events.
   const change = recordedEvents.find((event, index) => index > paintIndex && event.kind === 'list');
   const insert = { ...change, inserted: 1, rewritten: 0, rewritten_keys: [] };
   const verdict = judgeEvents([...recordedEvents.slice(0, paintIndex + 1), insert]);
@@ -337,10 +333,10 @@ test('an insert after the marker names only the messages the server held before 
   assert.deepEqual(verdict.held_after_marker, [{ at_ms: 30, message_ids: ['held-message-2'] }]);
 });
 
-// The real re-record on the 699327acea build. Each size's inserted nodes carry their message ids, every inserted id is
+// The round-four sample. Each size's inserted nodes carry their message ids, every inserted id is
 // in that size's bound set, and no insert follows the marker, so every size settles. The one move after the marker is
 // a scroll, which the judge ignores.
-test('the real round-four recording names each inserted message and settles at every size', () => {
+test('the round-four sample names each inserted message and settles at every size', () => {
   for (const size of round4Recording.sizes) {
     const held = new Set(size.catch_up_ids);
     const inserts = size.events.filter((event) => event.kind === 'list' && event.inserted > 0);

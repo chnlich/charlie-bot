@@ -155,6 +155,60 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       return note;
     }
 
+    // Holds the answer at the line the reader reached while the box is placed again or changes size. The place is the
+    // first character still in sight and its height in the thread; a line that left the box is dropped. A box that grows
+    // past the answer's end takes blank room below it, so the line stays.
+    function holdPlace(thread) {
+      var place = null;
+      var range;
+      function keep() {
+        range = range || document.createRange();
+        var top = thread.getBoundingClientRect().top;
+        var walker = document.createTreeWalker(thread, NodeFilter.SHOW_TEXT);
+        var below = function(node, end) {
+          range.setStart(node, 0);
+          range.setEnd(node, end);
+          return range.getBoundingClientRect().bottom > top + 1;
+        };
+        place = null;
+        for (var node = walker.nextNode(); node; node = walker.nextNode()) {
+          if (!node.length || !below(node, node.length)) continue;
+          var low = 1, high = node.length;
+          while (low < high) {
+            var middle = (low + high) >> 1;
+            if (below(node, middle)) high = middle;
+            else low = middle + 1;
+          }
+          range.setStart(node, low - 1);
+          range.setEnd(node, low);
+          place = {node, offset: low - 1, gap: range.getBoundingClientRect().top - top,
+            width: thread.clientWidth, height: thread.clientHeight};
+          return;
+        }
+      }
+      function hold() {
+        if (!place || !thread.contains(place.node) || place.offset >= place.node.length) return keep();
+        range.setStart(place.node, place.offset);
+        range.setEnd(place.node, place.offset + 1);
+        thread.style.paddingBottom = '';
+        var wanted = thread.scrollTop + range.getBoundingClientRect().top - thread.getBoundingClientRect().top - place.gap;
+        thread.scrollTop = wanted;
+        if (wanted - thread.scrollTop >= 1) {
+          thread.style.paddingBottom = (wanted - thread.scrollTop) + 'px';
+          thread.scrollTop = wanted;
+        }
+        place.width = thread.clientWidth;
+        place.height = thread.clientHeight;
+      }
+      // A scroll that a change of size forces is not the reader's; the size observer then puts the line back.
+      thread.addEventListener('scroll', function() {
+        if (!place || (place.width === thread.clientWidth && place.height === thread.clientHeight)) keep();
+      });
+      new ResizeObserver(hold).observe(thread);
+      thread.cbcKeepPlace = keep;
+      thread.cbcHoldPlace = hold;
+    }
+
     function showInBox(ask) {
       var here = box;
       var thread = here.thread;
@@ -202,7 +256,9 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         }
       });
       function scroll() {
+        thread.style.paddingBottom = '';
         thread.scrollTop = newest.offsetTop;
+        thread.cbcKeepPlace();
       }
       scroll();
     }
@@ -399,6 +455,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var button = element('button', GLOBAL_PREFIX + '-add', 'Ask now');
       button.type = 'button';
       var thread = element('div', GLOBAL_PREFIX + '-thread');
+      holdPlace(thread);
       var here = {node, block, textarea, button, cancel, thread, errorLine};
       function saveText() {
         entryFor(block).draft = textarea.value;

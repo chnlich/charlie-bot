@@ -9,7 +9,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       railIsSide, placeRail, setRailHeight, setGutterBottom, GUTTER_GAP, GUTTER_MIN_BAND, measureCards,
       readCardGeometry, layoutColumn, unmarkBlockIfUnused, clearDraft, batchOrder, buildBatchMessage, dropSent, endWithPeriod,
       pickEntryOf, pickEntryWith, notAQuestionAnswerOf, pickEntry, optionIndexOf, answerIsNotAQuestion, deviceHovers,
-      keepLinkedSection
+      keepLinkedSection, fitRail
     } = window.__cbcArtifactParts;
     // The questions with neither a pending pick nor an answer that landed.
     function unpickedRecords() {
@@ -243,6 +243,12 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     // In the side rail the box stands level with its passage: a bottom margin lifts it off the controls below it. The
     // passage's place is read once, so an answer that grows keeps the box's top, and the cards above keep their room.
     function liftPopover() {
+      placePopover();
+      // Placing lifts the answer's height cap for a moment, which loses its scroll.
+      var thread = commentState.popover && commentState.popover.querySelector('.' + GLOBAL_PREFIX + '-thread');
+      if (thread) thread.cbcHoldPlace();
+    }
+    function placePopover() {
       var node = commentState.popover;
       if (!node) return;
       node.style.marginBottom = '';
@@ -480,6 +486,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     // a textarea is dragged taller. Only the geometry follows here, so the controls and any open edit stay as they are.
     function railSizeChanged() {
       var side = railIsSide();
+      fitRail();
       liftPopover();
       setRailHeight(side);
       if (side) {

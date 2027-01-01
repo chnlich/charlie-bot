@@ -6,7 +6,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       reanchorPending, installStyles, installShortcuts, isLayerNode, cancelHide, commentState, setHovered,
       scheduleHide, isInteractiveElement, hasActiveTextSelection, openPopover, positionTrigger, scheduleReflow,
       scheduleTrayMode, artifactPath, GLOBAL_PREFIX, makeIconSlot, refreshTray, restPicksAsRecommended,
-      resetPending, sendBatch, injectInDock, UI_CLASS, togglePick, NOT_A_QUESTION_LABEL,
+      resetPending, sendBatch, injectInDock, UI_CLASS, togglePick, NOT_A_QUESTION_LABEL, pageChanged,
       NOT_A_QUESTION_REC_LABEL, toggleNotAQuestion, PICK_PAGE_PATTERN, pageForkRecords, layoutColumn,
       applyStoredAnswers, restoreAsks
     } = window.__cbcArtifactParts;
@@ -252,6 +252,17 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       window.addEventListener('resize', scheduleTrayMode);
       document.addEventListener('toggle', scheduleReflow, true);
       document.addEventListener('load', scheduleReflow, true);
+      // What else moves the page's content under an open conversation.
+      var pageEvent = function(event) {
+        if (!isLayerNode(event.target)) pageChanged();
+      };
+      new MutationObserver(function(records) {
+        if (records.some(function(record) { return !isLayerNode(record.target); })) pageChanged();
+      }).observe(document.body, {subtree: true, childList: true, attributes: true, characterData: true});
+      ['change', 'transitionend', 'animationend'].forEach(function(type) {
+        document.addEventListener(type, pageEvent, true);
+      });
+      if (document.fonts) document.fonts.addEventListener('loadingdone', pageChanged);
     }
     window.__cbcResolveSessionId = resolveSessionId;
     window.__cbcBuildBatchMessage = buildBatchMessage;

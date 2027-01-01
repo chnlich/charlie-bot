@@ -217,7 +217,7 @@ read -ra PROMPT_DIRS <<< "$(served_list SERVED_PROMPT_DIRS)"
 # The files the release build embeds from outside rust/ that no served tree or prompt dir covers: production
 # include_str!/include_bytes! calls and build.rs reads. The release_follow script test
 # every_embedded_file_is_shipped keeps this list complete.
-EMBEDDED=(dev/check-skills-host-leak.sh dev/leak-patterns.sh dev/improve/member_kinds.txt dev/window-sizes.json)
+EMBEDDED=(dev/check-skills-host-leak.sh dev/leak-patterns.sh dev/improve/member_kinds.txt dev/window-sizes.json dev/git-hooks/pre-push)
 PROMPT_MD=("${PROMPT_DIRS[@]/#/:(glob)}")
 PROMPT_MD=("${PROMPT_MD[@]/%//**/*.md}")
 SHIPPED=(rust/ scripts/systemd/ "${SERVED[@]/%//}" "${PROMPT_MD[@]}" "${EMBEDDED[@]}")

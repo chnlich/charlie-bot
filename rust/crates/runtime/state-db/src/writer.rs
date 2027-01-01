@@ -16,7 +16,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
-use std::thread::{self, JoinHandle};
+use std::thread::{Builder, JoinHandle};
 
 use rusqlite::Connection;
 
@@ -142,7 +142,7 @@ pub(crate) fn spawn(
   rx: Receiver<Job>,
   shared: Arc<Shared>,
 ) -> std::io::Result<JoinHandle<()>> {
-  thread::Builder::new().name("state-db-writer".to_string()).spawn(move || {
+  Builder::new().name("state-db-writer".to_string()).spawn(move || {
     // A panic in the loop would strand every caller; catch it, report it once, and let the channel close so
     // each waiting caller answers WriterStopped.
     if catch_unwind(AssertUnwindSafe(|| writer_loop(&rx, &conn, &shared))).is_err() {

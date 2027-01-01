@@ -1,13 +1,14 @@
 //! The read side: a small pool of read-only connections that answer row queries without ever waiting for the
 //! writer. In WAL mode a reader sees the last committed state and is never blocked by an open write transaction.
 
+use std::fmt::{self, Debug, Formatter};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, ErrorCode, OpenFlags};
 
 use crate::error::{Error, Result};
 use crate::rows::{self, RunRow, SessionRow};
@@ -109,7 +110,7 @@ impl StateReader {
   }
 
   /// A pooled connection, round-robin, held for the length of one read.
-  fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+  fn conn(&self) -> MutexGuard<'_, Connection> {
     let pool = &self.pool;
     let index = pool.next.fetch_add(1, Ordering::Relaxed) % pool.conns.len();
     pool.conns[index].lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -122,8 +123,8 @@ impl Clone for StateReader {
   }
 }
 
-impl std::fmt::Debug for StateReader {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Debug for StateReader {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     f.debug_struct("StateReader").field("path", &self.pool.path).finish_non_exhaustive()
   }
 }
@@ -165,10 +166,7 @@ pub(crate) fn quick_check(conn: &Connection, path: &Path) -> Result<()> {
 pub(crate) fn open_error(path: &Path, error: rusqlite::Error) -> Error {
   match &error {
     rusqlite::Error::SqliteFailure(failure, _)
-      if matches!(
-        failure.code,
-        rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
-      ) =>
+      if matches!(failure.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) =>
     {
       Error::Sqlite(error)
     }

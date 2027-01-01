@@ -5,6 +5,7 @@
 #[allow(dead_code)] // Each check uses part of the shared server module.
 mod support;
 
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -16,15 +17,30 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use charliebot_core::event_types;
 use charliebot_services::test_home;
 use charliebot_shell_harness::{built_binary, repo_root};
+use nix::sys::signal::{self, Signal};
+use nix::unistd::Pid;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 use support::Server;
 
-/// A model turn: it answers at once, or runs long while the home holds `slow`, so a stop has a run to stop.
+/// The access key every home holds and every request sends: it signs each run's token and opens the API's gate.
+const ACCESS_KEY: &str = "state-rows-access-key";
+
+/// A model turn: it fails on the `state-rows-fail` marker in its task file, sleeps a random short time so a kill
+/// meets live runs, answers at once otherwise, or runs long while the home holds `slow`, so a stop has a run to stop.
 const MODEL: &str = r#"#!/usr/bin/env bash
+task=""
+prev=""
+for arg in "$@"; do [[ "$prev" == "--task-file" ]] && task="$arg"; prev="$arg"; done
+if [[ -n "$task" && -f "$task" ]] && [[ "$(<"$task")" == *state-rows-fail* ]]; then
+  printf '%s\n' '{"type":"error","message":"synthetic stand-in failure"}'
+  exit 1
+fi
 [[ -e $CHARLIEBOT_HOME/slow ]] && exec sleep 40
+sleep $((RANDOM % 2))
 printf '%s\n' '{"type":"session","session_id":"synthetic"}'
 printf '%s\n' '{"type":"thought","text":"done"}'
 printf '%s\n' '{"type":"result","completed":true,"usage":{"input_tokens":1,"output_tokens":1}}'
@@ -36,7 +52,7 @@ fn request(server: &Server, method: &str, path: &str, body: Option<&Value>) -> (
   stream.set_read_timeout(Some(Duration::from_secs(60))).expect("a read timeout");
   write!(
     stream,
-    "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{text}",
+    "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {ACCESS_KEY}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{text}",
     text.len()
   )
   .expect("the request is sent");
@@ -89,6 +105,14 @@ fn ended(runs: &[Value]) -> bool {
     && runs.iter().all(|run| !run["ended_at"].is_null() || stopped_before_launch(run))
 }
 
+/// Every run ended with the success outcome: a run that should launch never fails, so a launch error or a stand-in
+/// failure here is a defect the check must see.
+fn assert_succeeded(runs: &[Value]) {
+  for run in runs {
+    assert_eq!(run["state"].as_str(), Some("success"), "a run did not succeed: {run}");
+  }
+}
+
 /// The changes of one session's life: create, rename, star, move, send, run start and end, fork, permanent delete,
 /// close both ways and reopen; with `stop`, also a stop request and a retry.
 fn lifecycle(server: &Server, home: &Path, n: usize, stop: bool) {
@@ -112,7 +136,7 @@ fn lifecycle(server: &Server, home: &Path, n: usize, stop: bool) {
     )
   };
   send(&format!("s{n}"));
-  runs_when(server, &child, ended);
+  assert_succeeded(&runs_when(server, &child, ended));
   if stop {
     fs::write(home.join("slow"), "").expect("the marker");
     send(&format!("t{n}"));
@@ -166,11 +190,14 @@ const FAKE_CODEX: &str = "#!/usr/bin/env bash\ncat > /dev/null\n\
   printf '%s\\n' '{\"type\":\"item.completed\",\"item\":{\"id\":\"item-1\",\"type\":\"agent_message\",\"text\":\"synthetic answer\"}}'\n\
   printf '%s\\n' '{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}'\n";
 
-/// A mock home with the `charlie-code` stand-in on PATH and a root the server runs under.
+/// A mock home with the `charlie-code` stand-in on PATH, the access key its runs sign with, and a root the server
+/// runs under.
 struct MockHome {
   root: tempfile::TempDir,
   home: PathBuf,
   path: String,
+  /// The stand-in's path: a live agent's command line carries it.
+  agent: PathBuf,
 }
 
 fn mock_home() -> MockHome {
@@ -179,11 +206,14 @@ fn mock_home() -> MockHome {
   let bin = root.path().join("bin");
   fs::create_dir_all(&home).expect("the home");
   fs::create_dir_all(&bin).expect("the stand-in directory");
+  // Without the key no run launches: the launch fails at run-token signing before the stand-in ever starts.
+  fs::write(home.join("credentials.yaml"), format!("charliebot:\n  access_key: {ACCESS_KEY}\n"))
+    .expect("the credentials are written");
   let model = bin.join("charlie-code");
   fs::write(&model, MODEL).expect("the stand-in");
   fs::set_permissions(&model, fs::Permissions::from_mode(0o755)).expect("the stand-in runs");
   let path = format!("{}:/usr/bin:/bin", bin.display());
-  MockHome { root, home, path }
+  MockHome { root, home, path, agent: model }
 }
 
 /// A server on `mock`'s home, logging to `name` in the root. `env` adds variables past the mock PATH.
@@ -291,6 +321,251 @@ fn after_start(home: &Path, seed: u64) {
   }
 }
 
+/// A stand-in agent process alive under `mock`: a live agent's command line carries the stand-in's own path.
+struct AgentProc {
+  pid: u32,
+  stopped: bool,
+  line: String,
+}
+
+/// The stand-in agent processes alive under `mock`, one `pid state cmdline` line each.
+fn agent_procs(mock: &MockHome) -> Vec<AgentProc> {
+  let needle = mock.agent.to_string_lossy().into_owned();
+  fs::read_dir("/proc")
+    .expect("/proc lists the processes")
+    .filter_map(|entry| entry.ok())
+    .filter(|entry| entry.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()))
+    .filter_map(|entry| {
+      let cmdline = fs::read(entry.path().join("cmdline")).ok()?;
+      let cmdline = String::from_utf8_lossy(&cmdline).replace('\0', " ");
+      if !cmdline.contains(&needle) {
+        return None;
+      }
+      let state = fs::read_to_string(entry.path().join("status"))
+        .ok()
+        .and_then(|status| {
+          status
+            .lines()
+            .find_map(|line| line.strip_prefix("State:").map(|state| state.trim().to_string()))
+        })
+        .unwrap_or_default();
+      let pid = entry.file_name().to_string_lossy().parse().ok()?;
+      Some(AgentProc {
+        pid,
+        stopped: state.starts_with('T'),
+        line: format!("{pid} {state} {cmdline}"),
+      })
+    })
+    .collect()
+}
+
+/// The stand-in agent processes alive under `mock`.
+fn live_agents(mock: &MockHome) -> usize {
+  agent_procs(mock).len()
+}
+
+/// The display states that end a run for the kill check. A queued, running, attention or withheld run is still owed
+/// an end; a stopped one took its stop before the launch and stays.
+const FINAL_RUN_STATES: &[&str] = &["success", "failed", "interrupted", "stopped"];
+
+/// The ids of the home's sessions that still stand: a permanently deleted one leaves no directory.
+fn session_ids(home: &Path) -> Vec<String> {
+  fs::read_dir(home.join("sessions"))
+    .map(|entries| {
+      entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| path.join("metadata.json").is_file())
+        .filter_map(|path| path.file_name().and_then(|name| name.to_str()).map(str::to_string))
+        .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Every run row of `id`, following the page cursor. A session deleted mid-scan answers 404 and yields its rows so
+/// far.
+fn all_runs(server: &Server, id: &str) -> Vec<Value> {
+  let mut runs = Vec::new();
+  let mut cursor = String::new();
+  loop {
+    let path = format!(
+      "/api/sessions/{id}/runs?limit=500&order=desc{}",
+      if cursor.is_empty() { String::new() } else { format!("&cursor={cursor}") }
+    );
+    let (status, answer) = request(server, "GET", &path, None);
+    if status == 404 {
+      return runs;
+    }
+    assert_eq!(status, 200, "{answer}");
+    runs.extend(answer["items"].as_array().into_iter().flatten().cloned());
+    match answer["next_cursor"].as_str() {
+      Some(next) if !next.is_empty() => cursor = next.to_string(),
+      _ => return runs,
+    }
+  }
+}
+
+/// Polls until every run of every session stands in a final state, then returns each run-holding session's runs.
+fn settled_runs(server: &Server, home: &Path) -> Vec<(String, Vec<Value>)> {
+  let deadline = Instant::now() + Duration::from_secs(60);
+  loop {
+    let mut open = Vec::new();
+    let mut settled = Vec::new();
+    for id in session_ids(home) {
+      let has_runs = fs::read_dir(home.join("sessions").join(&id).join("data/runs"))
+        .map(|mut entries| entries.next().is_some())
+        .unwrap_or(false);
+      if !has_runs {
+        continue;
+      }
+      let runs = all_runs(server, &id);
+      if runs.iter().all(|run| FINAL_RUN_STATES.contains(&run["state"].as_str().unwrap_or(""))) {
+        settled.push((id, runs));
+      } else {
+        open.push(id);
+      }
+    }
+    if open.is_empty() {
+      return settled;
+    }
+    assert!(Instant::now() < deadline, "runs never settled: {open:?}");
+    thread::sleep(Duration::from_millis(300));
+  }
+}
+
+/// What a session's chat log says about its inputs: every event id, the ids a success or an ack confirmed, and
+/// whether the task currently stands closed.
+struct SessionLog {
+  event_ids: HashSet<String>,
+  confirmed: HashSet<String>,
+  closed: bool,
+}
+
+fn session_log(home: &Path, id: &str) -> Option<SessionLog> {
+  let text =
+    fs::read_to_string(home.join("sessions").join(id).join("data/chat_events.jsonl")).ok()?;
+  let mut log = SessionLog { event_ids: HashSet::new(), confirmed: HashSet::new(), closed: false };
+  for line in text.lines() {
+    let Ok(event) = serde_json::from_str::<Value>(line) else { continue };
+    if let Some(event_id) = event["id"].as_str() {
+      log.event_ids.insert(event_id.to_string());
+    }
+    let kind = event["type"].as_str().unwrap_or("");
+    if kind == event_types::TASK_CLOSED {
+      log.closed = true;
+    } else if kind == event_types::TASK_REOPENED || kind == event_types::CLONE_START {
+      log.closed = false;
+    } else if kind == event_types::RUN_FINISHED
+      && event["outcome"].as_str() == Some("success")
+      && let Some(ids) = event[event_types::INPUT_EVENT_IDS].as_array()
+    {
+      log.confirmed.extend(ids.iter().filter_map(Value::as_str).map(str::to_string));
+    } else if (kind == event_types::TASK_INPUT_ACKNOWLEDGED || kind == event_types::LISTENER_MOVED)
+      && let Some(ids) = event[event_types::INPUT_IDS].as_array()
+    {
+      log.confirmed.extend(ids.iter().filter_map(Value::as_str).map(str::to_string));
+    }
+  }
+  Some(log)
+}
+
+/// The ids the session's pending-inputs route lists; a gone session lists none.
+fn pending_input_ids(server: &Server, id: &str) -> HashSet<String> {
+  let (status, answer) =
+    request(server, "GET", &format!("/api/sessions/{id}/task-inputs/pending"), None);
+  if status == 404 {
+    return HashSet::new();
+  }
+  assert_eq!(status, 200, "the pending inputs of {id}: {answer}");
+  answer["items"]
+    .as_array()
+    .into_iter()
+    .flatten()
+    .filter_map(|item| item["id"].as_str().map(str::to_string))
+    .collect()
+}
+
+/// A send the server accepted, with the input event it stored.
+#[derive(Clone)]
+struct AcceptedSend {
+  session: String,
+  input_event_id: String,
+}
+
+/// The sends the server accepted, shared with the load thread.
+type Accepted = Mutex<Vec<AcceptedSend>>;
+
+/// Every accepted send must still stand: in its session's chat log, and waiting for a run, held by one, confirmed
+/// done, or sealed because the task closed. A permanently deleted session took its messages with it. Returns the
+/// four counts for the report.
+fn check_accepted_inputs(
+  server: &Server,
+  home: &Path,
+  settled: &[(String, Vec<Value>)],
+  accepted: &Accepted,
+) -> (usize, usize, usize, usize) {
+  let mut by_session = BTreeMap::<String, Vec<String>>::new();
+  for send in accepted.lock().expect("the accepted log").iter() {
+    by_session.entry(send.session.clone()).or_default().push(send.input_event_id.clone());
+  }
+  let (mut waiting, mut held, mut done, mut sealed) = (0, 0, 0, 0);
+  for (session, ids) in by_session {
+    if !home.join("sessions").join(&session).is_dir() {
+      continue;
+    }
+    let log = session_log(home, &session).expect("the chat log of an accepted session");
+    let mut claimed = HashSet::new();
+    if let Some((_, runs)) = settled.iter().find(|(id, _)| id == &session) {
+      for run in runs {
+        if let Some(input_ids) = run["input_event_ids"].as_array() {
+          claimed.extend(input_ids.iter().filter_map(Value::as_str).map(str::to_string));
+        }
+      }
+    }
+    let pending = pending_input_ids(server, &session);
+    for id in ids {
+      assert!(
+        log.event_ids.contains(&id),
+        "the accepted input {id} of {session} is not in its chat log"
+      );
+      if log.confirmed.contains(&id) {
+        done += 1;
+      } else if pending.contains(&id) {
+        waiting += 1;
+      } else if claimed.contains(&id) {
+        held += 1;
+      } else if log.closed {
+        sealed += 1;
+      } else {
+        panic!("the accepted input {id} of open session {session} waits nowhere");
+      }
+    }
+  }
+  (waiting, held, done, sealed)
+}
+
+/// The launch-failure log line must never appear: a run that should launch either launches or fails as a run.
+fn assert_no_launch_failures(root: &Path) {
+  let mut found = Vec::new();
+  if let Ok(entries) = fs::read_dir(root) {
+    for entry in entries.flatten() {
+      let name = entry.file_name().to_string_lossy().into_owned();
+      if !(name.starts_with("server") && name.ends_with(".log")) {
+        continue;
+      }
+      if let Ok(text) = fs::read_to_string(entry.path()) {
+        found.extend(
+          text
+            .lines()
+            .filter(|line| line.contains("task_run_launch_failed"))
+            .map(|line| format!("{name}: {line}")),
+        );
+      }
+    }
+  }
+  assert!(found.is_empty(), "launch failures in the server logs:\n{}", found.join("\n"));
+}
+
 #[test]
 #[ignore = "integration"]
 fn each_change_reaches_its_row() {
@@ -305,6 +580,7 @@ fn each_change_reaches_its_row() {
     }
   });
   assert_rows_follow(&mock.home);
+  assert_no_launch_failures(mock.root.path());
 }
 
 /// The kill test's default rounds; `CHARLIEBOT_STATE_KILL_ROUNDS` raises it to 30 or more.
@@ -313,10 +589,6 @@ const KILL_ROUNDS: usize = 6;
 /// The file-size limit the full-disk check gives the server: under what the state database's write-ahead log needs
 /// for the check's commits, over what every session file stays.
 const DISK_LIMIT: u64 = 128 * 1024;
-
-/// How long the locked-database check holds the write lock: past the database's 30-second busy wait, so the server's
-/// writes fail and then catch up after the release.
-const LOCK_HOLD: Duration = Duration::from_secs(35);
 
 /// The seed of one kill-test run: `CHARLIEBOT_STATE_KILL_SEED` when set, else the clock and pid.
 fn kill_seed() -> u64 {
@@ -361,7 +633,7 @@ fn try_request(
   stream.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
   write!(
     stream,
-    "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{text}",
+    "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {ACCESS_KEY}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{text}",
     text.len()
   )
   .ok()?;
@@ -379,7 +651,7 @@ fn try_port(port: u16, method: &str, path: &str, body: Option<&Value>) -> Option
   stream.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
   write!(
     stream,
-    "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{text}",
+    "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {ACCESS_KEY}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{text}",
     text.len()
   )
   .ok()?;
@@ -393,16 +665,22 @@ fn try_port(port: u16, method: &str, path: &str, body: Option<&Value>) -> Option
 /// The session ids the load thread works on, oldest first.
 type Pool = Mutex<Vec<String>>;
 
-/// One step of the mixed load: create, send, rename, archive and unarchive, delete, or cancel, on the port the
-/// current server holds. Every step tolerates the server being down.
-fn load_step(port: &AtomicUsize, pool: &Pool, seq: &AtomicUsize) {
+/// One step of the mixed load: create, send, rename, archive and unarchive, delete, stop a live run, or cancel, on
+/// the port the current server holds. Every step tolerates the server being down.
+fn load_step(
+  port: &AtomicUsize,
+  pool: &Pool,
+  seq: &AtomicUsize,
+  accepted: &Accepted,
+  stops: &AtomicUsize,
+) {
   let port = port.load(Ordering::Relaxed) as u16;
   let n = seq.fetch_add(1, Ordering::Relaxed);
   let target = |pool: &Pool| -> Option<String> {
     let pool = pool.lock().expect("the pool");
     (!pool.is_empty()).then(|| pool[n % pool.len()].clone())
   };
-  match n % 6 {
+  match n % 7 {
     0 => {
       if let Some((status, answer)) =
         try_port(port, "POST", "/api/sessions/", Some(&json!({"name": format!("load {n}")})))
@@ -419,12 +697,22 @@ fn load_step(port: &AtomicUsize, pool: &Pool, seq: &AtomicUsize) {
     1 => {
       let id = target(pool);
       let Some(id) = id else { return };
-      let _ = try_port(
+      // Every fifth send asks for a turn that fails, so the load holds failed runs too.
+      let content =
+        if n % 35 == 29 { format!("load {n} state-rows-fail") } else { format!("load {n}") };
+      if let Some((202, answer)) = try_port(
         port,
         "POST",
         &format!("/api/chat/{id}/message"),
-        Some(&json!({"content": format!("load {n}"), "request_id": format!("l{n}")})),
-      );
+        Some(&json!({"content": content, "request_id": format!("l{n}")})),
+      ) && answer["status"] == "accepted"
+        && let Some(input_event_id) = answer["input_event_id"].as_str()
+      {
+        accepted
+          .lock()
+          .expect("the accepted log")
+          .push(AcceptedSend { session: id, input_event_id: input_event_id.to_string() });
+      }
     }
     2 => {
       if let Some(id) = target(pool) {
@@ -457,6 +745,38 @@ fn load_step(port: &AtomicUsize, pool: &Pool, seq: &AtomicUsize) {
         }
       }
     }
+    5 => {
+      // A stop of a live run: poll briefly for a running run of a pool session, then send its cancel.
+      for _ in 0..8 {
+        let id = target(pool);
+        let Some(id) = id else { return };
+        let found =
+          try_port(port, "GET", &format!("/api/sessions/{id}/runs?limit=20&order=desc"), None)
+            .and_then(|(status, answer)| (status == 200).then_some(answer))
+            .and_then(|answer| {
+              answer["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|run| run["state"] == "running" && run["pid"].is_number())
+                .and_then(|run| run["id"].as_str().map(str::to_string))
+            });
+        let Some(run_id) = found else {
+          thread::sleep(Duration::from_millis(60));
+          continue;
+        };
+        if let Some((status, _)) = try_port(
+          port,
+          "POST",
+          &format!("/api/sessions/{id}/runs/{run_id}/cancel"),
+          Some(&json!({"request_id": format!("rc{n}")})),
+        ) && status < 300
+        {
+          stops.fetch_add(1, Ordering::Relaxed);
+        }
+        return;
+      }
+    }
     _ => {
       if let Some(id) = target(pool) {
         let _ = try_port(
@@ -471,14 +791,21 @@ fn load_step(port: &AtomicUsize, pool: &Pool, seq: &AtomicUsize) {
 }
 
 /// Kill the server right after a run of a fresh session is registered: the record exists before its launch ends.
-fn kill_after_run_registered(server: &mut Server) {
+/// Returns whether a live agent met the kill.
+fn kill_after_run_registered(server: &mut Server, mock: &MockHome, accepted: &Accepted) -> bool {
   let id = create(server, &json!({"name": "kill run"}));
-  call(
+  let sent = call(
     server,
     "POST",
     &format!("/api/chat/{id}/message"),
     &json!({"content": "a made-up request", "request_id": "kill-run"}),
   );
+  if let Some(input_event_id) = sent["input_event_id"].as_str() {
+    accepted
+      .lock()
+      .expect("the accepted log")
+      .push(AcceptedSend { session: id.clone(), input_event_id: input_event_id.to_string() });
+  }
   let deadline = Instant::now() + Duration::from_secs(15);
   loop {
     if let Some((200, answer)) =
@@ -494,14 +821,48 @@ fn kill_after_run_registered(server: &mut Server) {
     assert!(Instant::now() < deadline, "the kill run never registered");
     thread::sleep(Duration::from_millis(5));
   }
+  // The record lands before the spawn; wait for the stand-in so the kill meets it live. A stand-in that
+  // answers first leaves the kill after the registration all the same.
+  let deadline = Instant::now() + Duration::from_secs(5);
+  let mut live = false;
+  while Instant::now() < deadline {
+    if live_agents(mock) > 0 {
+      live = true;
+      break;
+    }
+    if let Some((200, answer)) =
+      try_request(server, "GET", &format!("/api/sessions/{id}/runs"), None)
+      && answer
+        .as_array()
+        .or_else(|| answer["runs"].as_array())
+        .or_else(|| answer["items"].as_array())
+        .is_some_and(|runs| !runs.is_empty() && runs.iter().all(|run| !run["ended_at"].is_null()))
+    {
+      break;
+    }
+    thread::sleep(Duration::from_millis(10));
+  }
   server.sigkill();
+  live
 }
 
-/// Kill the server right after a session's permanent delete returns.
-fn kill_after_session_delete(server: &mut Server) {
+/// Kill the server right after a session's permanent delete returns. Returns whether a live agent met the kill.
+fn kill_after_session_delete(server: &mut Server, mock: &MockHome) -> bool {
   let id = create(server, &json!({"name": "kill delete"}));
   call(server, "DELETE", &format!("/api/sessions/{id}/permanent"), &json!({}));
+  let live = live_agents(mock) > 0;
   server.sigkill();
+  live
+}
+
+/// Renames session `id` in its file while no server runs, as a write whose row the kill lost. No load touches the
+/// session, so only the next start's walk can bring its row up to date.
+fn rename_on_disk(home: &Path, id: &str, name: &str) {
+  let path = home.join("sessions").join(id).join("metadata.json");
+  let text = fs::read_to_string(&path).expect("the session file");
+  let mut meta: Value = serde_json::from_str(&text).expect("the session file is JSON");
+  meta["name"] = json!(name);
+  fs::write(&path, meta.to_string()).expect("the session file is written");
 }
 
 /// A server under a mixed load is SIGKILLed at seeded-random moments and started again; `state check` exits 0 after
@@ -519,35 +880,49 @@ fn a_killed_server_leaves_rows_that_check_clean() {
   let mut rng = Rng(seed | 1);
   let mock = mock_home();
   let mut server = start_code_server(&mock, "server-0.log", &[]);
+  let idle = create(&server, &json!({"name": "idle"}));
   let port = Arc::new(AtomicUsize::new(usize::from(server.port())));
   let stop = Arc::new(AtomicBool::new(false));
   let pool = Arc::new(Pool::new(Vec::new()));
   let seq = Arc::new(AtomicUsize::new(0));
+  let accepted = Arc::new(Accepted::default());
+  let stops = Arc::new(AtomicUsize::new(0));
   let load = {
-    let (port, stop, pool, seq) =
-      (Arc::clone(&port), Arc::clone(&stop), Arc::clone(&pool), Arc::clone(&seq));
+    let (port, stop, pool, seq, accepted, stops) = (
+      Arc::clone(&port),
+      Arc::clone(&stop),
+      Arc::clone(&pool),
+      Arc::clone(&seq),
+      Arc::clone(&accepted),
+      Arc::clone(&stops),
+    );
     thread::spawn(move || {
       let mut failures = 0u32;
       while !stop.load(Ordering::Relaxed) {
-        load_step(&port, &pool, &seq);
+        load_step(&port, &pool, &seq, &accepted, &stops);
         // A killed server answers nothing until the next start; wait out the gap instead of spinning.
         failures = if port.load(Ordering::Relaxed) == 0 { failures + 1 } else { 0 };
         thread::sleep(Duration::from_millis(if failures > 0 { 200 } else { 20 }));
       }
     })
   };
+  let mut live_kills = 0usize;
   for round in 0..rounds {
-    match round {
-      // The first two kills land on the two named points; the rest pick a random moment in the load.
-      0 => kill_after_run_registered(&mut server),
-      1 => kill_after_session_delete(&mut server),
+    // The first two kills land on the two named points; the rest pick a random moment in the load.
+    let met_live = match round {
+      0 => kill_after_run_registered(&mut server, &mock, &accepted),
+      1 => kill_after_session_delete(&mut server, &mock),
       _ => {
         thread::sleep(Duration::from_millis(rng.below(900)));
+        let met = live_agents(&mock) > 0;
         server.sigkill();
+        met
       }
-    }
+    };
+    live_kills += usize::from(met_live);
     drop(server);
     port.store(0, Ordering::Relaxed);
+    rename_on_disk(&mock.home, &idle, &format!("idle {round}"));
     server = start_code_server(&mock, &format!("server-{}.log", round + 1), &[]);
     port.store(usize::from(server.port()), Ordering::Relaxed);
     after_start(&mock.home, seed);
@@ -555,6 +930,52 @@ fn a_killed_server_leaves_rows_that_check_clean() {
   stop.store(true, Ordering::Relaxed);
   load.join().expect("the load thread ends");
   assert_rows_follow(&mock.home);
+  // The last start's recovery and dispatch settle every run and input: each run reaches one final state, and each
+  // accepted message waits, is held by a run, is done, or stands sealed in a task that closed.
+  let settled = settled_runs(&server, &mock.home);
+  let (waiting, held, done, sealed) =
+    check_accepted_inputs(&server, &mock.home, &settled, &accepted);
+  assert_no_launch_failures(mock.root.path());
+  // A run's final state lands before its process is reaped, and a successor can launch in the gap, so the
+  // stand-in's last second can outlive the records. A gate a killed server left stopped stays stopped until a
+  // later start resumes it; the last start had its chance, so the check resumes it and lets it answer. A
+  // leaked running agent never ends.
+  let deadline = Instant::now() + Duration::from_secs(30);
+  loop {
+    let agents = agent_procs(&mock);
+    if agents.is_empty() {
+      break;
+    }
+    for agent in &agents {
+      if agent.stopped {
+        let _ = signal::kill(Pid::from_raw(i32::try_from(agent.pid).unwrap_or(0)), Signal::SIGCONT);
+      }
+    }
+    assert!(
+      Instant::now() < deadline,
+      "an agent process outlived the test:\n{}",
+      agents.iter().map(|agent| agent.line.as_str()).collect::<Vec<_>>().join("\n")
+    );
+    thread::sleep(Duration::from_millis(100));
+  }
+  let total = settled.iter().map(|(_, runs)| runs.len()).sum::<usize>();
+  let count = |state: &str| {
+    settled.iter().flat_map(|(_, runs)| runs.iter()).filter(|run| run["state"] == state).count()
+  };
+  // The run records and the processes prove the agents launched; a clean log alone would not.
+  assert!(count("success") > 0, "seed {seed}: no run succeeded");
+  assert!(live_kills > 0, "seed {seed}: no kill met a live agent");
+  let stops_sent = stops.load(Ordering::Relaxed);
+  eprintln!(
+    "state kill test: {rounds} rounds, seed {seed}: {live_kills} kills met a live agent; \
+     {total} runs: {} succeeded, {} failed, {} interrupted, {} stopped; \
+     {stops_sent} live-run stops sent; \
+     {waiting} inputs waiting, {held} held, {done} done, {sealed} sealed",
+    count("success"),
+    count("failed"),
+    count("interrupted"),
+    count("stopped"),
+  );
 }
 
 /// With the state database's write lock held by another process past the server's busy wait, sends, launches and
@@ -572,7 +993,8 @@ fn a_locked_state_database_does_not_slow_the_server() {
     &format!("/api/chat/{warm}/message"),
     &json!({"content": "warm up", "request_id": "warm"}),
   );
-  runs_when(&server, &warm, ended);
+  let warm_runs = runs_when(&server, &warm, ended);
+  assert_succeeded(&warm_runs);
   assert_rows_follow(&mock.home);
   let db = mock.home.join("state.sqlite3");
   assert!(db.is_file(), "the warm-up wrote the state database");
@@ -598,8 +1020,9 @@ fn a_locked_state_database_does_not_slow_the_server() {
     &format!("/api/chat/{sent}/message"),
     &json!({"content": "under the lock", "request_id": "locked-send"}),
   );
-  runs_when(&server, &sent, ended);
+  let sent_runs = runs_when(&server, &sent, ended);
   timed("send and run", start);
+  assert_succeeded(&sent_runs);
   start = Instant::now();
   call(
     &server,
@@ -613,11 +1036,22 @@ fn a_locked_state_database_does_not_slow_the_server() {
   call(&server, "DELETE", &format!("/api/sessions/{gone}/permanent"), &json!({}));
   timed("delete", start);
 
-  // Past the busy wait the server's writes fail; the notes wait for the lock's release.
-  thread::sleep(LOCK_HOLD);
+  // Past the busy wait the server's writes fail and the fault reaches the log; the notes wait for the lock's
+  // release. The logged fault is the durable sign the writes are failing, so the lock goes only after it.
+  let log = mock.root.path().join("server.log");
+  let deadline = Instant::now() + Duration::from_secs(50);
+  loop {
+    let text = fs::read_to_string(&log).unwrap_or_default();
+    if text.lines().any(|line| line.contains("state_db_fault")) {
+      break;
+    }
+    assert!(Instant::now() < deadline, "the locked database never faulted:\n{text}");
+    thread::sleep(Duration::from_millis(100));
+  }
   holder.execute_batch("ROLLBACK").expect("the lock is released");
   drop(holder);
   assert_rows_follow_within(&mock.home, Duration::from_secs(30));
+  assert_no_launch_failures(mock.root.path());
 }
 
 /// Lifts the file-size limit the full-disk server runs under, so its writes can grow files again.
@@ -648,7 +1082,8 @@ fn a_full_disk_does_not_slow_the_server_and_rows_catch_up() {
     &format!("/api/chat/{id}/message"),
     &json!({"content": "warm the database", "request_id": "warm-disk"}),
   );
-  runs_when(&warm, &id, ended);
+  let warm_runs = runs_when(&warm, &id, ended);
+  assert_succeeded(&warm_runs);
   assert_rows_follow(&mock.home);
   warm.sigkill();
   drop(warm);
@@ -677,7 +1112,8 @@ fn a_full_disk_does_not_slow_the_server_and_rows_catch_up() {
       &format!("/api/chat/{id}/message"),
       &json!({"content": format!("under the full disk {n}"), "request_id": format!("full-{n}")}),
     );
-    runs_when(&server, &id, ended);
+    let runs = runs_when(&server, &id, ended);
+    assert_succeeded(&runs);
     call(
       &server,
       "POST",
@@ -720,6 +1156,7 @@ fn a_full_disk_does_not_slow_the_server_and_rows_catch_up() {
 
   lift_file_size_limit(server.pid());
   assert_rows_follow_within(&mock.home, Duration::from_secs(30));
+  assert_no_launch_failures(mock.root.path());
 }
 
 /// A request that also sends the access key, for the homes whose credentials turn the API's auth gate on.
@@ -828,14 +1265,8 @@ fn session_row(home: &Path, id: &str) -> (Value, Value) {
 #[test]
 #[ignore = "integration"]
 fn server_driven_changes_reach_their_rows() {
-  const ACCESS_KEY: &str = "state-rows-access-key";
   let mock = mock_home();
-  // The credentials the internal routes read, the bound session the recycle task wakes, and the task itself.
-  fs::write(
-    mock.home.join("credentials.yaml"),
-    format!("charliebot:\n  access_key: {ACCESS_KEY}\n"),
-  )
-  .expect("the credentials are written");
+  // The bound session the recycle task wakes, and the task itself.
   let bound = "sess-recycle-bound";
   let session_dir = mock.home.join("sessions").join(bound);
   fs::create_dir_all(session_dir.join("data")).expect("the bound session directory");
@@ -1006,4 +1437,5 @@ fn server_driven_changes_reach_their_rows() {
     bound_doc["archive_offset"].as_i64().is_some_and(|offset| offset >= 2),
     "the recycle advanced the archive offset: {bound_doc}"
   );
+  assert_no_launch_failures(mock.root.path());
 }

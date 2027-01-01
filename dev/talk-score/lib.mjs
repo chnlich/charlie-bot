@@ -13,11 +13,14 @@ import hostConfig from '../talk-page/host-config.js';
 const {configText, yamlGet} = hostConfig;
 
 export const HERE = path.dirname(fileURLToPath(import.meta.url));
-// The page's own frames and name filling, so the set hands the front the texts the server and the page send.
-const {talkTrialFrames, talkTrialFillName} = vm.runInNewContext(`${fs.readFileSync(path.join(HERE, '..', '..', 'web',
-  'features', 'talk', 'static', 'talk-trial-frames.js'), 'utf8')}\n({talkTrialFrames, talkTrialFillName})`);
+// The page's own frames, so the set hands the front the frames the page sends.
+export const {talkTrialFrames} = vm.runInNewContext(`${fs.readFileSync(path.join(HERE, '..', '..', 'web', 'features',
+  'talk', 'static', 'talk-trial-frames.js'), 'utf8')}\n({talkTrialFrames})`);
 export const userName = hostConfig.userName();
-export const fillName = (text) => talkTrialFillName(text, userName);
+// The rules with the person's name, as the server fills them (talk/trial.rs).
+export const fillName = (text) => (userName
+  ? text.replaceAll('{user_name}', () => userName)
+  : text.replaceAll(/ ?\{user_name\} ?/g, '用户'));
 
 // The page's own drop rule: a turn of the front it drops is one he never hears.
 const talkTrialEndVerdict = vm.runInNewContext(`${fs.readFileSync(path.join(HERE, '..', '..', 'web', 'features', 'talk',
@@ -125,11 +128,18 @@ export function setupFrame(model, instruction, hints) {
   };
 }
 
-// The front's instruction as trial.rs builds it: the rules, the open sessions' status, the recent talk.
-export function instruction(rules, statusLines, recentLines = []) {
-  let text = `${rules.trimEnd()}\n\n【你知道的事】\n${statusLines.join('\n')}\n`;
-  if (recentLines.length) text += `\n【最近的对话】（User 是他说的，Voice 是你说的）\n${recentLines.join('\n')}\n`;
-  return text;
+// The page of facts as talk/facts.rs writes it. `items` are {session_name, text, kind}, `sessions` {name, now},
+// `handed` {name, wish, result} oldest first and `found` texts oldest first.
+export function factsPage({items = [], sessions = [], handed = [], found = []}) {
+  const sent = handed.toReversed().map((h) =>
+    `- “${h.wish}”：已经发给「${h.name}」会话了。${h.result ? `结果回来了：${h.result}` : '结果还没回来'}\n`).join('');
+  let text = `【事实页】\n他交代的事（下面每一条都已经发出去了）：\n${sent || '- 没有\n'}\n`;
+  text += items.length ? `在等他的，共${items.length}件（靠前的先说）：\n${items.map((item, i) =>
+    `${i + 1}. ${item.session_name}：${item.text}${item.kind === 'takeoff' ? '（要在屏幕上点）' : ''}\n`).join('')}`
+    : '在等他的：没有\n';
+  text += `\n别的会话：\n${sessions.map((s) => (s.now ? `- ${s.name}：${s.now}\n` : `- ${s.name}\n`)).join('')}`;
+  if (found.length) text += `\n后台查到的（新的在前）：\n${found.toReversed().map((f) => `- ${f}\n`).join('')}`;
+  return text.trimEnd();
 }
 
 // One tool-less call on the `judge` call class, its system prompt and task read from files.
@@ -255,7 +265,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // offsets from connect, for the scorer. `holdSpeech` mimics the page's TALK_TRIAL_FIRST_MSG_MS: after an end mark,
 // frames wait for the service's first message about the ended speech (or 1000 ms) before they go.
 export class VoiceSession {
-  constructor({rules, status, hints, recent = [], holdSpeech = true, timeoutMs = 90000}) {
+  // `page` is a page of facts; without one the page holds `status`, lines of the `- name：now` form, as the sessions.
+  constructor({rules, status = [], page = null, hints, holdSpeech = true, timeoutMs = 90000}) {
     this.holdSpeech = holdSpeech;
     this.timeoutMs = timeoutMs;
     this.events = [];
@@ -263,7 +274,12 @@ export class VoiceSession {
     this.t0 = 0;
     this.ended = false;
     const {model} = frontConfig();
-    this.setup = setupFrame(model, instruction(rules, status, recent), hints);
+    this.instructionFor = (facts) => `${rules.trimEnd()}\n\n${facts}`;
+    const sessions = status.map((line) => {
+      const [name, ...now] = line.replace(/^- /, '').split('：');
+      return {name, now: now.join('：')};
+    });
+    this.setup = setupFrame(model, this.instructionFor(page ?? factsPage({sessions})), hints);
     this.speechHold = null;
     this.turnOpen = false;
     this.setupDone = false;
@@ -411,6 +427,7 @@ export class VoiceSession {
     this.pendingClip = clip;
     this.activityStart();
     await this.audio(pcm, {pace});
+    this.log('wordEnd');
     if (quietMs > 0) await this.audio(silencePcm(quietMs), {pace});
     this.activityEnd();
   }
@@ -422,9 +439,9 @@ export class VoiceSession {
     return this.say(pcm, {...opts, clip: name});
   }
 
-  // Results the back would hand the front together, as the page sends them; `form` is one talkTrialFrames.result takes.
-  result(texts, form = 'first') {
-    this.send(JSON.parse(talkTrialFrames.result([texts].flat(), form, userName)));
+  // A marked text of the back, as the page hands it to the front.
+  result(text) {
+    this.send(JSON.parse(talkTrialFrames.result(text)));
   }
 
   // Waits until `pred(events)` holds or the timeout; resolves true/false.

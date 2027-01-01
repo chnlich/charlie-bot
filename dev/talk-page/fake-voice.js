@@ -5,14 +5,15 @@
 // page's code is the real code; only the voice network, the voice socket and the microphone are fake — the session
 // page's own socket and fetches run for real. The harness reads `window.__fake` and drives `window.__emit`.
 // ---------------------------------------------------------------------------
-const {userName} = require('./host-config.js');
-
 module.exports = `
 (() => {
   // The target opens on about:blank first, which has no media devices; the fakes apply to the talk page's document.
   if (!location.href.startsWith('http')) return;
   const state = window.__fake = {
     socket: null, sockets: 0, sent: [], micGain: null, chat: [], sessions: [], micBlocked: false, micStreams: [],
+    // The instruction the trial route answers with. Its recent talk keeps the opening note out; a test that wants the
+    // note sets one without it before the talk starts.
+    instruction: 'rules\\n\\n【最近的对话】\\nUser: hi',
     // The trial's front: it answers each utterance delayMs after its end mark with answerMs of audio in 200 ms
     // parts, so a noise can land inside the answer. It tells words from a bare noise by the audio's zero crossings:
     // the harness's speech is a tone near 900 a second, a noise burst thousands. Words that follow a pause
@@ -136,7 +137,7 @@ module.exports = `
     }
     if (input?.text) {
       socket.emit({serverContent: {modelTurn: {parts: [{inlineData: {data: frontPcm(state.front.answerMs)}}]}}});
-      socket.emit({serverContent: {outputTranscription: {text: input.text.replace(/\\[回音\\](（[^）]*）| )?/g, '')}}});
+      socket.emit({serverContent: {outputTranscription: {text: input.text.replace('[回音]', '')}}});
       socket.emit({serverContent: {turnComplete: true}});
     }
     if (input?.audio?.data && socket.turn && !socket.turn.judged) {
@@ -164,7 +165,7 @@ module.exports = `
     const method = (init.method || 'GET').toUpperCase();
     if (url.pathname === '/api/voice/talk/trial') {
       state.trialOpens += 1;
-      return json({url: '/fake.invalid/trial', setup: {setup: {}}, user_name: ${JSON.stringify(userName())}});
+      return json({url: '/fake.invalid/trial', setup: {setup: {systemInstruction: {parts: [{text: state.instruction}]}}}});
     }
     if (url.pathname === '/api/voice/talk/trial/look') {
       state.looks += 1;

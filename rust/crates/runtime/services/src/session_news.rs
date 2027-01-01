@@ -27,7 +27,7 @@ pub struct NewsReply {
   pub text: String,
 }
 
-/// The reader's answer: every open item, and the replies later than the asked time, oldest first.
+/// The reader's answer: every open item, and the replies later than the asked time, oldest first; none without a time.
 #[derive(Clone, Debug, Default)]
 pub struct SessionNews {
   pub items: Vec<NewsItem>,

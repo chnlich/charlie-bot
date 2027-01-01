@@ -1,9 +1,20 @@
 // The trial talk's controller, with no DOM: the socket to the front through the server's relay, the person's speech
-// marked by the ears, the front's audio, the talk's lines to the trial session and the session's results back to the
-// front. While it runs it also has the server follow the other sessions. The page hands it the browser's parts.
+// marked by the ears, the front's audio, the talk's lines to the trial session and the session's marked texts back to the
+// front. While it runs it reads the front's page of facts again and sends it when it changed, and has the server follow
+// the other sessions. The page hands it the browser's parts.
 
 const TALK_TRIAL_REPLACED = 'a newer talk relay replaced this one';
 const TALK_TRIAL_POLL_MS = 1000;
+// How often the front's instruction is read again from the server.
+const TALK_TRIAL_FACTS_MS = 3000;
+// A marked text goes to the front after this much quiet: an answer he waits for, or anything else.
+const TALK_TRIAL_ANSWER_QUIET_MS = 1500;
+const TALK_TRIAL_NEWS_QUIET_MS = 4000;
+// A connection lost this long is sounded, and so is its return: two notes, falling or rising.
+const TALK_TRIAL_LOST_MS = 2000;
+const TALK_TRIAL_LOST_NOTES = [660, 440];
+const TALK_TRIAL_BACK_NOTES = [440, 660];
+const TALK_TRIAL_NOTE_MS = 120;
 // How often the server is asked to send the trial session what is new in the other sessions.
 const TALK_TRIAL_LOOK_MS = 15000;
 // Frames kept while no socket is ready: about a minute of speech.
@@ -28,10 +39,8 @@ const TALK_TRIAL_IDLE_MS = 40000;
 // report(error), ui {showState(key, line), line(speaker, text, id), notice(text), looked(data)}, ended(reason).
 function createTalkTrialClient(deps, sessionId) {
   const replies = createTalkReplies(deps, sessionId);
-  const outbox = createTalkOutbox({...deps, onRefused: (error, requestId) => {
-    replies.refused(requestId);
-    deps.ui.notice(`Not sent: ${error.message}`);
-  }, onSending: replies.sending, onSent: replies.sent}, sessionId);
+  const outbox = createTalkOutbox({...deps, onRefused: (error) => deps.ui.notice(`Not sent: ${error.message}`),
+    onSending: replies.sending, onSent: replies.sent}, sessionId);
   // The front's audio as {from, to, rms} spans of 100 ms, for the echo gate and for "the front is speaking".
   let spans = [];
   let playEnd = 0;
@@ -45,8 +54,17 @@ function createTalkTrialClient(deps, sessionId) {
   let ready = false;
   let running = false;
   let attempt = 0;
-  // The person's name, as the server's newest answer gave it.
-  let userName = null;
+  // The instruction the socket holds: its page of facts, and the recent talk its setup carried, which stays as it was.
+  let facts = '';
+  let recent = '';
+  let factsAt = -Infinity;
+  let readingFacts = false;
+  // Whether the opening note is still to be decided: once, when the microphone delivers and the service is ready.
+  let opening = true;
+  let micDelivers = false;
+  // Since when a connection that was ready has been lost, and whether that was sounded.
+  let lostAt = null;
+  let lostSounded = false;
   // Frames waiting for a ready socket, and the frames of the utterance in progress, sent again after a drop.
   let held = [];
   let utterance = null;
@@ -85,26 +103,18 @@ function createTalkTrialClient(deps, sessionId) {
   let looking = false;
   // Drops the turns of the front that are not for him to hear (talk-trial-drop.js).
   const gate = createTalkTrialGate({now: deps.now, play: playAudio, show: showSaid, stop: stopPlayback});
-  // The results handed to the front together and not yet heard: {items, from, ended, said, stale}, where `from` is when
-  // their telling's audio starts, `ended` says the front's turn is over, so all its audio is in the play queue, `said` is the front's words of
-  // it, `stale` says the service had not closed the turn before it, whose end is then not this one's, and `dropped`
-  // says the front's turn for it was dropped, so it told nothing.
+  // The marked text handed to the front whose sound has not begun, or null.
   let telling = null;
-  // A cut handover counts as told once the service transcribes words and the front does not skip them. `waiting`
-  // holds his answers that were ready when the unjudged speech first ended, or is null; they count as told with it. A
-  // later sound may be a noise, so its end adds none. `judged` is the front's verdict on the newest speech,
-  // 'replied' or 'skipped', once it has one. Its telling of a result is no reply.
-  let cut = [];
-  let cutUntil = 0;
-  let waiting = null;
+  // A text whose turn the front ended without a sound waits for him to say something: {index, heard}.
+  let unsaid = null;
+  // The pieces of his speech the service has transcribed since the talk opened.
+  let heardCount = 0;
+  // Whether the newest speech held words, and whether the front has replied to or skipped it. A transcript can trail
+  // that reply.
   let transcribed = false;
-  let judged = null;
-  // A noise cut or a skip retries: the oldest text of a cut handover counts as told at its second cut.
-  const cutOnce = new Set();
-  const stoppedOnce = new Set();
-  // Each result of a stopped or dropped handover with the form of its retry: in full after a drop, or from where the
-  // telling stopped.
-  const retryForms = new Map();
+  let answered = false;
+  // When the person's speech was last loud.
+  let quietFrom = -Infinity;
 
   const frontSpeaking = () => deps.now() < playEnd;
   // Whether the microphone's audio up to `time` has been taken. After a busy spell the blocks arrive late, and no
@@ -153,7 +163,7 @@ function createTalkTrialClient(deps, sessionId) {
     }
     // A transcript can trail its completed turn. Opening another one would consume the next telling's end.
     const opens = events.some((event) => event.type === 'audio' || event.type === 'said'
-      || (event.type === 'heard' && !judged));
+      || (event.type === 'heard' && !answered));
     turnOpen = opens && !events.some((event) => event.type === 'turnComplete');
     return true;
   }
@@ -174,24 +184,21 @@ function createTalkTrialClient(deps, sessionId) {
     said = '';
   }
 
-  // Closes the gate's turn. A dropped answer to a result told nothing of it.
+  // The front's turn for a marked text is over and nothing of it sounded.
+  function missed() {
+    if (telling) unsaid = {index: telling.index, heard: heardCount};
+    telling = null;
+  }
+
+  // Closes the gate's turn.
   function endGate() {
-    const verdict = gate.hasContent();
-    const dropped = gate.end();
-    if (verdict && !telling) judged = 'replied';
-    if (dropped) judged = 'skipped';
-    if (transcribed && verdict) settleSpeech(!dropped);
-    else if (dropped) waiting = null;
-    if (!dropped || !telling || telling.stale) return;
-    telling.dropped = true;
-    telling.from = null;
+    const content = gate.hasContent();
+    if (gate.end() || content) answered = true;
   }
 
   function showSaid(words) {
-    if (!telling) judged = 'replied';
-    if (transcribed) settleSpeech(true);
+    answered = true;
     said += words;
-    if (telling) telling.said += words;
     deps.ui.line('Talk', said, `t${saidId}`);
   }
 
@@ -206,45 +213,16 @@ function createTalkTrialClient(deps, sessionId) {
     endGate();
     finishHeard();
     finishSaid();
-    modelBusy = transcribed;
-    if (telling) telling.ended = true;
+    // A turn that ends before the reply to his words leaves that reply owed.
+    modelBusy = transcribed && !answered;
+    missed();
   }
 
-  function told(items) {
-    for (const item of items) replies.told(item.index);
-  }
-
-  function cutResult() {
-    if (!telling) return;
-    const {items, from, ended} = telling;
-    telling = null;
-    if (from === null || from > deps.now()) return;
-    cut = items;
-    cutUntil = deps.now() + TALK_TRIAL_UNCLEAR_MS;
-    gate.reset();
-    // For a cut without words: half of one result's telling is enough, half of several leaves the later ones unheard.
-    if (items.length === 1 && ended && deps.now() - from >= (playEnd - from) / 2) return told(items);
-    if (cutOnce.has(items[0].index)) told(items.slice(0, 1));
-    else cutOnce.add(items[0].index);
-  }
-
-  function settleSpeech(accepted, confirmed = true) {
-    if (accepted && transcribed) {
-      told(cut);
-      // Without a verdict the transcript may belong to earlier speech. Only the audible cut is certain.
-      if (confirmed) told(waiting ?? []);
-    }
-    transcribed = false;
-    waiting = null;
-    cut = [];
-  }
-
-  function playAudio(data) {
-    played = true;
-    const samples = talkPcm16Base64ToFloat(data);
+  // Queues `samples` of audio at the speaker's rate for the echo gate, and answers when they start.
+  function queueSpans(samples) {
     const slice = TALK_OUT_RATE / 10;
-    let at = Math.max(deps.now(), playEnd);
-    if (telling && telling.from === null) telling.from = at;
+    const start = Math.max(deps.now(), playEnd);
+    let at = start;
     for (let from = 0; from < samples.length; from += slice) {
       const part = samples.subarray(from, from + slice);
       const to = at + part.length / TALK_OUT_RATE * 1000;
@@ -253,7 +231,33 @@ function createTalkTrialClient(deps, sessionId) {
     }
     playEnd = at;
     spans = spans.filter((span) => span.to > deps.now() - TALK_TRIAL_SPAN_KEEP_MS);
+    return start;
+  }
+
+  function playAudio(data) {
+    played = true;
+    // Its sound has begun: whatever happens next, the text counts as told.
+    if (telling) {
+      replies.told(telling.index);
+      telling = null;
+    }
+    queueSpans(talkPcm16Base64ToFloat(data));
     deps.playback.play(data);
+  }
+
+  // Two short notes: the connection's sounds.
+  function sound(notes) {
+    const length = TALK_OUT_RATE * TALK_TRIAL_NOTE_MS / 1000;
+    const samples = new Float32Array(length * notes.length);
+    notes.forEach((pitch, n) => {
+      for (let i = 0; i < length; i++) {
+        // The ends fade over 10 ms, so a note does not click.
+        const fade = Math.min(1, i / (TALK_OUT_RATE / 100), (length - i) / (TALK_OUT_RATE / 100));
+        samples[n * length + i] = 0.2 * fade * Math.sin(2 * Math.PI * pitch * i / TALK_OUT_RATE);
+      }
+    });
+    queueSpans(samples);
+    deps.playback.play(talkFloatToPcm16Base64(samples));
   }
 
   function stopPlayback() {
@@ -288,9 +292,14 @@ function createTalkTrialClient(deps, sessionId) {
       ready = true;
       sentAt = deps.now();
       attempt = 0;
+      const speaking = held.length > 0;
       for (const frame of held) send(frame);
       held = [];
       state('listening', 'Listening');
+      if (lostSounded) sound(TALK_TRIAL_BACK_NOTES);
+      lostAt = null;
+      lostSounded = false;
+      open(speaking);
     } else if (event.type === 'audio') {
       modelBusy = true;
       lastModelAt = deps.now();
@@ -300,12 +309,11 @@ function createTalkTrialClient(deps, sessionId) {
       // the new answer's frames can join it. The service transcribes a sound after its end, so words that arrive while
       // it still goes on are the earlier ones.
       if (answer && unclear && !utterance) dropAnswer();
-      if (event.text.trim() && judged !== 'skipped') {
+      if (event.text.trim()) {
+        heardCount += 1;
         transcribed = true;
-        // Words the front has already replied to hold nothing.
-        if (judged === 'replied') {
-          settleSpeech(true);
-        } else {
+        // Words the front has already replied to need no second answer.
+        if (!answered) {
           modelBusy = true;
           lastModelAt = deps.now();
         }
@@ -322,18 +330,13 @@ function createTalkTrialClient(deps, sessionId) {
         dropAnswer();
         return gate.reset();
       }
-      if (telling?.stale) return gate.reset();
-      cutResult();
+      // A text of which nothing sounded goes again.
+      telling = null;
       gate.reset();
       stopPlayback();
       finishTurn();
     } else if (event.type === 'turnComplete') {
-      if (telling?.stale) {
-        endGate();
-        telling.stale = false;
-      } else {
-        finishTurn();
-      }
+      finishTurn();
     } else if (event.type === 'reconnect') {
       socket.close(1000);
     } else if (event.type === 'error') {
@@ -351,7 +354,8 @@ function createTalkTrialClient(deps, sessionId) {
       await Promise.race([outbox.flush(), deps.sleep(2000)]);
       const opened = await talkRequestJson(deps.fetchFn, '/api/voice/talk/trial', {method: 'POST'});
       setup = opened.setup;
-      userName = opened.user_name;
+      [facts, recent] = splitInstruction(setup);
+      factsAt = deps.now();
       url = deps.relayUrl(opened.url);
     } catch (error) {
       deps.report(error);
@@ -376,8 +380,7 @@ function createTalkTrialClient(deps, sessionId) {
       modelBusy = false;
       answer = null;
       unclear = false;
-      settleSpeech(true, false);
-      // A result still playing when the socket drops is told again.
+      // A text of which nothing sounded goes again.
       telling = null;
       gate.reset();
       finishHeard();
@@ -392,6 +395,7 @@ function createTalkTrialClient(deps, sessionId) {
       // kept goes whole the same way. A socket that never got ready sent nothing, so what is held for it, marks
       // included, stays held.
       if (wasReady) {
+        lostAt = deps.now();
         held = speechHold && speechHold.frames.length ? [...speechHold.frames]
           : utterance ? [talkTrialFrames.activityStart(), ...utterance] : [];
         speechHold = null;
@@ -410,16 +414,45 @@ function createTalkTrialClient(deps, sessionId) {
     deps.sleep(Math.min(250 * 2 ** (attempt - 1), 8000)).then(connect);
   }
 
+  // The instruction of a setup or a read, as its page of facts and the recent talk after it.
+  function splitInstruction(setup) {
+    const text = setup?.setup?.systemInstruction?.parts?.[0]?.text ?? '';
+    const at = text.indexOf(TALK_TRIAL_RECENT);
+    return at < 0 ? [text.trimEnd(), ''] : [text.slice(0, at).trimEnd(), text.slice(at)];
+  }
+
+  // Reads the instruction again and sends it when its page of facts changed, also while someone speaks.
+  async function readFacts() {
+    const ws = socket;
+    const opened = await talkRequestJson(deps.fetchFn, '/api/voice/talk/trial', {method: 'POST'});
+    if (socket !== ws || !ready) return;
+    const [page] = splitInstruction(opened.setup);
+    if (page === facts) return;
+    facts = page;
+    ws.send(talkTrialFrames.instruction(recent ? `${page}\n\n${recent}` : page));
+    sentAt = deps.now();
+  }
+
+  // A new talk starts with the front saying that it is there, unless he already speaks. A reconnect or a reload inside
+  // the same talk says nothing. `speaking` says speech waited for the socket.
+  function open(speaking = false) {
+    if (!opening || !ready || !micDelivers) return;
+    opening = false;
+    if (recent || speaking || utterance || heardCount) return;
+    send(talkTrialFrames.opening());
+    modelBusy = true;
+    lastModelAt = deps.now();
+  }
+
   // `recordedAt` is absent from a capture that delivers each block as it is recorded.
   function onChunk(samples, rate, recordedAt = deps.now()) {
     if (!running) return;
     heardTo = recordedAt;
     const audio = talkResample(samples, rate, TALK_MIC_RATE);
     const {event, lead, loudAt} = ears.feed(audio, recordedAt);
+    micDelivers = true;
     if (event === 'start') {
       // The person speaks over the front: it stops now, without waiting for the service to say so.
-      // A result whose audio has not arrived waits for the service's verdict on the sound.
-      if (telling?.from !== null) cutResult();
       stopPlayback();
       // An answer of which nothing was heard or shown leaves the person's line open: they are still saying it.
       if (played || said) {
@@ -436,9 +469,8 @@ function createTalkTrialClient(deps, sessionId) {
         discardAnswer();
       }
       modelBusy = false;
-      // The speech the front replied to is over, transcribed or not.
-      if (judged === 'replied') waiting = null;
-      judged = null;
+      transcribed = false;
+      answered = false;
       utterance = [];
       // A speech cut off by a reset left its quiet behind.
       pause.end();
@@ -453,7 +485,7 @@ function createTalkTrialClient(deps, sessionId) {
       send(talkTrialFrames.activityEnd());
       utterance = null;
       lastWordsAt = recordedAt;
-      waiting ??= replies.waitingAnswers();
+      quietFrom = loudAt;
       // The ended sound's verdict may still be on its way; quiet that outlasts it proves a noise, which keeps
       // every held frame. With no answer owed before the speech, what arrived during it answers nothing.
       if (unclear) unclearUntil = deps.now() + TALK_TRIAL_UNCLEAR_MS;
@@ -466,6 +498,7 @@ function createTalkTrialClient(deps, sessionId) {
     }
     release();
     if (!answer) gate.tick();
+    open();
   }
 
   function sendSpeech(chunk) {
@@ -484,16 +517,21 @@ function createTalkTrialClient(deps, sessionId) {
     if (speechHold && deps.now() >= speechHold.until) releaseSpeechHold();
     release();
     if (!answer) gate.tick();
-    const stalled = telling && talkTrialMidSentence(telling.said)
-      ? deps.now() - Math.max(lastModelAt, playEnd) > TALK_TRIAL_STALL_MS
-      : deps.now() - lastModelAt > TALK_TRIAL_TURN_QUIET_MS;
-    if (modelBusy && !frontSpeaking() && stalled) {
+    if (modelBusy && !frontSpeaking() && deps.now() - lastModelAt > TALK_TRIAL_TURN_QUIET_MS) {
+      const timedOut = telling;
       finishTurn();
-      waiting = null;
-      if (transcribed) {
-        settleSpeech(true, false);
-        modelBusy = false;
-      }
+      if (timedOut) unsaid = null;
+      modelBusy = false;
+    }
+    if (lostAt !== null && !lostSounded && deps.now() - lostAt >= TALK_TRIAL_LOST_MS) {
+      lostSounded = true;
+      sound(TALK_TRIAL_LOST_NOTES);
+    }
+    // A failed read leaves the socket's instruction; the next one tries again.
+    if (ready && !readingFacts && deps.now() - factsAt >= TALK_TRIAL_FACTS_MS) {
+      factsAt = deps.now();
+      readingFacts = true;
+      readFacts().catch(deps.report).finally(() => { readingFacts = false; });
     }
     // The person's line is finished once the quiet before a send has passed, even if the front is still answering.
     const quietSent = !utterance && lastWordsAt !== null && heardUntil(lastWordsAt + TALK_TRIAL_SEND_QUIET_MS);
@@ -513,37 +551,30 @@ function createTalkTrialClient(deps, sessionId) {
         .then((data) => { if (running) deps.ui.looked(data); })
         .catch(deps.report).finally(() => { looking = false; });
     }
-    if (telling?.ended && !frontSpeaking()) {
-      const {items} = telling;
-      if (telling.dropped || talkTrialStopped(telling)) {
-        if (stoppedOnce.has(items[0].index)) told(items.slice(0, 1));
-        else stoppedOnce.add(items[0].index);
-        for (const item of items) retryForms.set(item.index, telling.dropped ? 'again' : 'rest');
-      } else {
-        told(items);
-      }
-      telling = null;
-    }
-    const result = replies.next(heard.trim() !== '' || outbox.holdsHis());
-    const quiet = ready && !utterance && !answer && !modelBusy && !telling && !frontSpeaking()
-      && heardUntil(deps.now() - 300);
-    if (result && quiet && (!cut.length || deps.now() >= cutUntil)) {
-      settleSpeech(false);
-      const form = retryForms.get(result.items[0].index) ?? (result.again ? 'again' : 'first');
-      send(talkTrialFrames.result(result.items.map((item) => item.text), form, userName));
-      for (const item of result.items) replies.handed(item.index);
-      telling = {items: result.items, from: null, ended: false, said: '', stale: turnOpen};
-      modelBusy = true;
-      lastModelAt = deps.now();
-    }
+    tell();
     // Sent outside the activity marks, so the service takes it for no one's words and answers nothing.
     if (ready && !utterance && deps.now() - sentAt >= TALK_TRIAL_IDLE_MS) send(talkTrialFrames.silence());
+  }
+
+  // Hands the front the next marked text: when nobody speaks, he has spoken since the talk opened, and it has been
+  // quiet long enough.
+  function tell() {
+    const next = replies.next();
+    if (!next || !heardCount || (unsaid?.index === next.index && unsaid.heard === heardCount)) return;
+    if (!ready || utterance || answer || modelBusy || telling || frontSpeaking()) return;
+    const quiet = next.him ? TALK_TRIAL_ANSWER_QUIET_MS : TALK_TRIAL_NEWS_QUIET_MS;
+    const until = Math.max(quietFrom, playEnd) + quiet;
+    if (deps.now() < until || !heardUntil(until)) return;
+    send(talkTrialFrames.result(next.text));
+    telling = next;
+    modelBusy = true;
+    lastModelAt = deps.now();
   }
 
   function stop() {
     running = false;
     ready = false;
-    settleSpeech(true, false);
+    telling = null;
     utterance = null;
     answer = null;
     unclear = false;

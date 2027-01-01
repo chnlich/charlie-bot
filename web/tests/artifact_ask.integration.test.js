@@ -2,6 +2,7 @@
 // The comment box's Ask now on an artifact page, in a headless Chrome against a stub of the two page-ask routes. One
 // page load serves the tests, which run in order: a question that outlives its closed box and ends in an answer with
 // its lookups; a failure, an empty question and a second question; a server that forgot the question, and a reload.
+// Later tests run two questions on one passage at once.
 //
 // CHARLIEBOT_TEST_CHROME_BIN names the headless Chrome binary. CHARLIEBOT_ASK_SHOTS names a directory: the last test
 // then saves each state of the box and the marks there at every size of dev/window-sizes.json.
@@ -32,7 +33,8 @@ const LONG_LOOKUPS = [...SHORT_LOOKUPS, {text: 'searching the code'}, {text: 're
   {text: 'linear BAKE-482'}, {text: 'reading chocolate_cake_ingredients.js'}];
 
 // The stub's answers: what a read of a question returns, the ids it knows, and the questions it was asked.
-const stub = {read: null, forgotten: new Set(), asked: [], broken: null, records: []};
+// `reads` answers one id apart from `read`, and `refusal` refuses the next question as a full server does.
+const stub = {read: null, reads: {}, forgotten: new Set(), asked: [], broken: null, records: [], refusal: null};
 let server = null;
 let base = null;
 let chrome = null;
@@ -65,6 +67,11 @@ function serve() {
       let body = '';
       req.on('data', (chunk) => { body += chunk; });
       req.on('end', () => {
+        if (stub.refusal) {
+          const detail = stub.refusal;
+          stub.refusal = null;
+          return json(res, 429, {detail});
+        }
         stub.earlier = JSON.parse(body).earlier;
         stub.asked.push(JSON.parse(body).question);
         json(res, 200, {id: `q${stub.asked.length}`});
@@ -73,8 +80,9 @@ function serve() {
     }
     if (pathname === ASK_PATH) return json(res, 200, {records: stub.records});
     if (pathname.startsWith(`${ASK_PATH}/`)) {
-      if (stub.forgotten.has(pathname.split('/').pop())) return json(res, 404, {detail: 'no such question'});
-      return json(res, 200, stub.read);
+      const id = pathname.split('/').pop();
+      if (stub.forgotten.has(id)) return json(res, 404, {detail: 'no such question'});
+      return json(res, 200, stub.reads[id] ?? stub.read);
     }
     if (pathname === PAGE_PATH) return send(res, 200, 'text/html; charset=utf-8', html);
     if (pathname === '/api/artifacts/page-answers') return json(res, 200, {answers: {}});
@@ -809,7 +817,7 @@ test('a finding so far shows above the line, and the draft, focus and scroll sta
   assert.equal(await page.evaluate(NOTE), 'So far, still checking, 22 s · searching the code');
   // The finding is taller than the thread, and the line stays in sight below it.
   assert.equal(await page.evaluate(`(() => {
-    const line = ${thread}.lastChild.getBoundingClientRect();
+    const line = ${thread}.lastChild.lastChild.getBoundingClientRect();
     const box = ${thread}.getBoundingClientRect();
     return ${thread}.scrollHeight > ${thread}.clientHeight && line.top >= box.top && line.bottom <= box.bottom + 1;
   })()`), true);
@@ -860,12 +868,124 @@ test('a renderer file that fails once shows the error, not the answer', async ()
   await page.send('Network.setCacheDisabled', {cacheDisabled: false});
 });
 
+// The thread as the reader sees it: each question with what stands under it.
+const TURNS = '[...document.querySelectorAll(".__cbc-turn")].map((turn) => [turn.firstChild.textContent, '
+  + '(turn.querySelector(".__cbc-answer, .__cbc-failure, .__cbc-progress") || {textContent: ""}).textContent.trim()])';
+const done = (answer) => ({state: 'done', seconds: 3, answer, lookups: []});
+const working = (step) => ({state: 'working', seconds: 9, step});
+const ASK_BUTTON = '[...document.querySelectorAll(".__cbc-popover button")].find((b) => b.textContent === "Ask now")';
+
+test('a second question starts while the first runs, and each takes its own answer', async () => {
+  await page.evaluate('sessionStorage.clear()');
+  await load();
+  const count = stub.asked.length;
+  const [first, second] = [`q${count + 1}`, `q${count + 2}`];
+  stub.reads = {[first]: working('searching the code'), [second]: working(null)};
+  const field = 'document.querySelector(".__cbc-popover textarea")';
+  await page.evaluate(OPEN);
+  await page.evaluate(ask('饼干页用这个函数了吗？'));
+  await page.evaluate(`${field}.value = "我是问饼干页现在这一版"; ${field}.dispatchEvent(new Event("input"))`);
+  await saveProofScreenshot(page);
+  assert.equal(await page.evaluate(`${ASK_BUTTON}.disabled`), false);
+  await page.evaluate(`(() => { const button = ${ASK_BUTTON}; button.click(); button.click(); })()`);
+  await waitFor(`(${TURNS}).every((turn) => turn[1].startsWith("Looking it up"))`, 'both progress lines');
+  assert.deepEqual(stub.asked.slice(count), ['饼干页用这个函数了吗？', '我是问饼干页现在这一版']);
+  assert.deepEqual(stub.earlier.map((turn) => turn.question), ['饼干页用这个函数了吗？']);
+  assert.match(stub.earlier[0].answer, /No answer yet/);
+
+  await page.evaluate(`${field}.value = "草稿"; ${field}.dispatchEvent(new Event("input"))`);
+  stub.reads[second] = done('第二个的回答');
+  await waitFor(`(${TURNS})[1][1] === "第二个的回答"`, 'the second answer');
+  assert.equal(await page.evaluate(`document.activeElement === ${field} && ${field}.value`), '草稿');
+  await page.evaluate(click('Close'));
+  assert.equal(await page.evaluate(MARK), 'Looking it up');
+
+  // A reload while two run brings both back, and an answer that the kept records bring in first appears once.
+  await page.evaluate(OPEN);
+  stub.reads[`q${count + 3}`] = working(null);
+  await page.evaluate(ask('第三个问题'));
+  await waitFor(`(${TURNS}).length === 3`, 'the third question');
+  // A reload before the tab has the id would ask the question a second time, under another id.
+  await waitFor(`Object.values(sessionStorage).some((kept) => kept.includes('"id":"q${count + 3}"'))`,
+    'the third id');
+  const answered_at = new Date().toISOString();
+  stub.records = [{quote: PASSAGE, context: '食谱里的用量', occurrence: 0, question: '饼干页用这个函数了吗？',
+    answer: '第一个的回答', seconds: 3, lookups: [], answered_at}];
+  await load();
+  await page.evaluate(OPEN);
+  await sleep(200);
+  assert.equal((await page.evaluate(TURNS)).length, 3, "the kept answer has no extra row before polling finishes");
+  stub.reads[first] = {...done('第一个的回答'), answered_at};
+  stub.reads[`q${count + 3}`] = done('第三个的回答');
+  await waitFor(`(${TURNS}).every((turn) => turn[1].endsWith("的回答"))`, 'every answer after a reload');
+  const all = [['饼干页用这个函数了吗？', '第一个的回答'], ['我是问饼干页现在这一版', '第二个的回答'], ['第三个问题', '第三个的回答']];
+  assert.deepEqual(await page.evaluate(TURNS), all);
+  await load();
+  await page.evaluate(OPEN);
+  await waitFor('document.querySelectorAll(".__cbc-answer").length === 3', 'the answers after a second reload');
+  assert.deepEqual(await page.evaluate(TURNS), all);
+  Object.assign(stub, {records: [], reads: {}});
+  await page.evaluate('sessionStorage.clear()');
+  await load();
+});
+
+test('an answer that the kept records date before its question still appears once', async () => {
+  stub.read = working(null);
+  const id = `q${stub.asked.length + 1}`;
+  await page.evaluate(OPEN);
+  await page.evaluate(ask('丁？'));
+  await waitFor(`Object.values(sessionStorage).some((kept) => kept.includes('"id":"${id}"'))`, 'the id');
+  // A browser clock that runs far ahead: the record looks older than the question.
+  const answered_at = new Date(Date.now() - 5 * 60000).toISOString();
+  stub.records = [{quote: PASSAGE, context: '食谱里的用量', occurrence: 0, question: '丁？', answer: '回答', seconds: 3,
+    lookups: [], answered_at}];
+  await load();
+  await page.evaluate(OPEN);
+  await waitFor(`(${TURNS}).length === 2`, 'the kept record beside the running question');
+  stub.read = {...done('回答'), answered_at};
+  await waitFor('!document.querySelector(".__cbc-progress")', 'the end');
+  assert.deepEqual(await page.evaluate(TURNS), [['丁？', '回答']]);
+  stub.records = [];
+  await page.evaluate('sessionStorage.clear()');
+  await load();
+});
+
+test('a server that forgets or refuses one of two running questions loses neither', async () => {
+  const count = stub.asked.length;
+  stub.read = working(null);
+  await page.evaluate(OPEN);
+  await page.evaluate(ask('甲？'));
+  await page.evaluate(ask('乙？'));
+  await waitFor(`(${TURNS}).length === 2`, 'two questions');
+  // A release switch: the server knows neither id, and each question is asked once more.
+  stub.forgotten.add(`q${count + 1}`).add(`q${count + 2}`);
+  const deadline = Date.now() + 3000;
+  while (stub.asked.length < count + 4 && Date.now() < deadline) await sleep(5);
+  assert.deepEqual(stub.asked.slice(count + 2).sort(), ['甲？', '乙？'].sort());
+  stub.refusal = 'too many questions are running';
+  await page.evaluate(ask('丙？'));
+  await waitFor(`(${TURNS})[2][1].includes("too many questions are running Retry")`, 'the refusal');
+  assert.equal(await page.evaluate('document.querySelectorAll(".__cbc-progress").length'), 2);
+  await page.evaluate(click('Retry'));
+  await waitFor(`(${TURNS}).length === 4`, 'the retry');
+  stub.read = done('回答');
+  await waitFor('document.querySelectorAll(".__cbc-answer").length === 3', 'the answers');
+  assert.deepEqual((await page.evaluate(TURNS)).map((turn) => turn[0]), ['甲？', '乙？', '丙？', '丙？']);
+  assert.equal(stub.asked.length, count + 5);
+  await page.evaluate(click('Close'));
+  assert.equal(await page.evaluate(MARK), 'Answer ready');
+  await page.evaluate('sessionStorage.clear()');
+  await load();
+});
+
 test('the states of the box and the marks at each window size', {skip: !SHOTS_DIR}, async () => {
   const sizes = JSON.parse(fs.readFileSync(path.join(WEB_DIR, '..', 'dev', 'window-sizes.json'), 'utf8'));
   const done = (lookups) => ({state: 'done', seconds: 16, answer: ANSWER.split('<img')[0], lookups});
   const states = {
     working: [{state: 'working', seconds: 9, step: 'reading the history of amounts.js'},
       `(${NOTE}).startsWith("Looking it up")`],
+    'two-running': [{state: 'working', seconds: 9, step: 'searching the code'},
+      'document.querySelectorAll(".__cbc-progress").length === 2'],
     'so-far': [{state: 'working', seconds: 22, step: 'reading chocolate_cake_ingredients.js',
       so_far: `${ANSWER.split('<img')[0]}\n\n`.repeat(4)}, `(${text('.__cbc-answer')}) !== ""`],
     'answer-short': [done(SHORT_LOOKUPS), `(${NOTE}).startsWith("16 s")`],
@@ -883,6 +1003,10 @@ test('the states of the box and the marks at each window size', {skip: !SHOTS_DI
       await load();
       await page.evaluate(OPEN);
       await page.evaluate(ask('谁写了这个函数？'));
+      if (name === 'two-running') {
+        stub.reads = {[`q${stub.asked.length + 1}`]: {state: 'working', seconds: 1, step: null}};
+        await page.evaluate(ask('我是问饼干页用的这一版'));
+      }
       if (name.startsWith('mark')) await page.evaluate(click('Close'));
       await waitFor(ready, name, 10000);
       if (name.startsWith('answer')) {
@@ -916,7 +1040,8 @@ test('the states of the box and the marks at each window size', {skip: !SHOTS_DI
       fs.writeFileSync(path.join(SHOTS_DIR, `${name}-${size.width}x${size.height}.png`), Buffer.from(data, 'base64'));
       if (read.state === 'working') {
         stub.read = done([]);
-        await waitFor(`(${NOTE}).startsWith("16 s") || (${MARK}) === "Answer ready"`, 'poll finished');
+        stub.reads = {};
+        await waitFor(`!document.querySelector(".__cbc-progress") && (${MARK}) !== "Looking it up"`, 'poll finished');
       }
     }
   }

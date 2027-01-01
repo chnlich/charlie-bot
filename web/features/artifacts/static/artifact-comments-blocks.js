@@ -82,8 +82,29 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       return {reference: reference.join('\n'), answer: comment};
     }
 
+    // The finished Ask now exchange that a comment takes to the chat: its passage's newest. Null for an entry with no
+    // passage on the page, for a pick and for a shortcut.
+    function carriedBy(entry) {
+      if (entry.kind !== ENTRY_KIND.BLOCK || !entry.el) return null;
+      return window.__cbcArtifactParts.carriedExchange(entry.el);
+    }
+
+    // The exchange as reference lines of the entry. Every line of the question and the answer is marked, so none of
+    // them reads as the reader's instruction or as another entry of the message.
+    function exchangeLines(exchange) {
+      var marked = function(text) {
+        return text.split(/\r\n|[\r\n\u2028\u2029]/).map(function(line) { return '> ' + line; });
+      };
+      return ['The reader asked about this passage on the page and got the answer below from a read-only agent.',
+        'Lines marked > quote that exchange. The reader\'s instruction is the \u21B3 comment after them.',
+        'Question:', ...marked(exchange.question), 'Answer:', ...marked(exchange.answer)].join('\n');
+    }
+
     function resolveEntryDraft(entry, suffix) {
-      return buildCommentEntry(entry.quote, entry.context, entry.comment, suffix);
+      var resolved = buildCommentEntry(entry.quote, entry.context, entry.comment, suffix);
+      var exchange = carriedBy(entry);
+      if (exchange) resolved.reference += '\n' + exchangeLines(exchange);
+      return resolved;
     }
     function collectCommentableBlocks() {
       var blocks = [];
@@ -782,7 +803,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     }
 
     Object.assign(window.__cbcArtifactParts, {
-      buildBatchMessage, resolveEntryDraft, serializeDraft, saveDraft, fitColumn, reanchorPending, closePopover,
+      buildBatchMessage, resolveEntryDraft, carriedBy, serializeDraft, saveDraft, fitColumn, reanchorPending, closePopover,
       selectedWordsIn,
       setPopoverError, contextFor, trayStatusOf, railIsSide, placeRail, setRailHeight, setGutterBottom,
       measureCards, layoutColumn, unmarkBlockIfUnused, batchOrder, dropSent, endWithPeriod, pickEntryOf,

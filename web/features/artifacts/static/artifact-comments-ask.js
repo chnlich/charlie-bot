@@ -89,10 +89,17 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       return asks.find(function(ask) { return ask.block === block; });
     }
 
+    // The newest finished question of a passage, in the order the conversation shows.
+    function carriedExchange(block) {
+      var ask = askOf(block);
+      return ask && ask.turns.findLast(turn => turn.state === 'done') || null;
+    }
+
     var marks = new WeakMap();
 
     function showMark(ask) {
       if (!ask.block || !ask.turns.length) return;
+      window.__cbcArtifactParts.showCarried();
       var mark = marks.get(ask.block);
       if (box && box.block === ask.block) {
         if (mark) mark.remove();
@@ -694,6 +701,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       });
     }
 
+    window.__cbcArtifactParts.carriedExchange = carriedExchange;
     window.__cbcArtifactParts.makeAskButton = makeAskButton;
     window.__cbcArtifactParts.restoreAsks = restoreAsks;
   })();

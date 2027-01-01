@@ -9,7 +9,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       railIsSide, placeRail, setRailHeight, setGutterBottom, GUTTER_GAP, GUTTER_MIN_BAND, measureCards,
       readCardGeometry, layoutColumn, unmarkBlockIfUnused, clearDraft, batchOrder, buildBatchMessage, dropSent, endWithPeriod,
       pickEntryOf, pickEntryWith, notAQuestionAnswerOf, pickEntry, optionIndexOf, answerIsNotAQuestion, deviceHovers,
-      keepLinkedSection, fitRail
+      keepLinkedSection, fitRail, carriedBy
     } = window.__cbcArtifactParts;
     // The questions with neither a pending pick nor an answer that landed.
     function unpickedRecords() {
@@ -406,6 +406,19 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
 
       body.appendChild(quote);
       body.appendChild(draft);
+      // The line that names the question whose answer goes to the chat with this comment.
+      var carried = document.createElement('div');
+      carried.className = GLOBAL_PREFIX + '-tray-item-carried';
+      item.cbcShowCarried = function() {
+        var exchange = carriedBy(entry);
+        var text = exchange ? 'With the answer to \u201C' + exchange.question + '\u201D' : '';
+        if (carried.textContent === text) return false;
+        carried.textContent = text;
+        if (text) body.appendChild(carried);
+        else carried.remove();
+        return true;
+      };
+      item.cbcShowCarried();
       controls.appendChild(remove);
       if (entry.kind !== ENTRY_KIND.PICK) controls.appendChild(editBtn);
       main.appendChild(body);
@@ -548,6 +561,15 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       }
       measureCards();
       layoutColumn();
+    }
+    // An answer can arrive under a pending comment. Its card takes the line in place: a rebuild of the list would
+    // close an editor that is open.
+    function showCarried() {
+      var changed = false;
+      document.querySelectorAll('.' + GLOBAL_PREFIX + '-tray-item').forEach(function(item) {
+        if (item.cbcShowCarried && item.cbcShowCarried()) changed = true;
+      });
+      if (changed && railIsSide()) layoutGutter();
     }
     function removeEntry(idx) {
       if (idx < 0 || idx >= commentState.pending.length) return;
@@ -711,7 +733,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     Object.assign(window.__cbcArtifactParts, {
       buildTrayItem, installShortcuts, setHovered, openPopover, positionTrigger, scheduleReflow,
       scheduleTrayMode, makeIconSlot, setIcon, refreshTray, restPicksAsRecommended, resetPending, sendBatch,
-      injectInDock, togglePick, toggleNotAQuestion
+      injectInDock, togglePick, toggleNotAQuestion, showCarried
     });
 })();
 }

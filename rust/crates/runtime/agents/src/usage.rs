@@ -624,8 +624,8 @@ impl SessionUsage {
   /// Both numbers come from the log's end: the last reading event and the compaction records after
   /// it fix the context tokens, and the newest timestamped assistant or result fixes the request
   /// time. The walk stops once it holds both, so a large log costs the tail's bytes, not the log's.
-  /// A backend with a usage resolver reads its context from its own records, and a warm event cache
-  /// already folds from memory, so those sessions keep the whole fold.
+  /// A backend with a usage resolver reads its context from its own records, so its sessions keep
+  /// the whole fold, as do sessions whose events are cached.
   fn context_state_from_tail(
     &self,
     session_id: &str,

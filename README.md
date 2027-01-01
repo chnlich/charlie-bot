@@ -29,8 +29,9 @@ while the test worker checks the query count, so a fast test machine can still c
 
 *Deploy after both checks pass or wait for the weekly release? Status puts that question beside the results.*
 
-For the default implementation task, the reviewer checks the change against the goal and
-repairs blocking defects. CharlieBot prefers a reviewer on a different backend when available.
+For the default implementation task, the reviewer is a separate run that checks the change against
+the goal and repairs blocking defects. If `backends.calls.review` names a pool, CharlieBot prefers a
+reviewer from another model family.
 The team can land the change directly or publish a reviewed branch for you to merge.
 [Repository settings and the task](docs/project.md#43-git-isolation-and-landing)
 determine which. The lead reports what changed and explains the choices it made for you.

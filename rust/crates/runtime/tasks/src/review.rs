@@ -452,6 +452,9 @@ mod tests {
   use std::sync::Arc;
 
   use charliebot_agents::backend_pool::BackendPool;
+  use charliebot_agents::quota_ledger::QuotaLedger;
+  use charliebot_agents::slot_reservation::ReservationTable;
+  use charliebot_core::slot::QuotaBucketKey;
   use charliebot_services::account_usage::{
     AccountProvider, AccountUsageReading, ProviderAccount, QuotaWindowReading, option_bucket,
   };
@@ -482,7 +485,7 @@ mod tests {
       _cfg: &CharlieBotConfig,
       option: &BackendOption,
       _label: Option<&str>,
-    ) -> anyhow::Result<Vec<charliebot_core::slot::QuotaBucketKey>> {
+    ) -> anyhow::Result<Vec<QuotaBucketKey>> {
       Ok(option_bucket(option))
     }
 
@@ -582,8 +585,8 @@ mod tests {
     let registry = Arc::new(registry);
     let pool = BackendPool::new(
       Arc::clone(&registry),
-      Arc::new(charliebot_agents::quota_ledger::QuotaLedger::open(home.path())),
-      Arc::new(charliebot_agents::slot_reservation::ReservationTable::new(true)),
+      Arc::new(QuotaLedger::open(home.path())),
+      Arc::new(ReservationTable::new(true)),
     );
     let tried = tried.iter().map(ToString::to_string).collect::<Vec<_>>();
     let earlier = earlier.iter().map(ToString::to_string).collect::<Vec<_>>();

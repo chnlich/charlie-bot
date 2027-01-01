@@ -341,19 +341,21 @@ mod tests {
   use charliebot_agents::quota_ledger::QuotaLedger;
   use charliebot_agents::slot_reservation::ReservationTable;
   use charliebot_agents::slot_selector::SelectionContext;
+  use charliebot_core::accounts::AccountsConfig;
   use charliebot_core::config::{
-    BackendOption, BackendsConfig, PathsConfig, RoutingConfig, Sections, ServerConfig, UiConfig,
+    BackendOption, BackendsConfig, PathsConfig, RemoteRunConfig, RoutingConfig, Sections,
+    ServerConfig, UiConfig,
   };
   use charliebot_services::RuntimeHooks;
   use charliebot_store::metadata::UtcDateTime;
   use serde_yaml::Mapping;
-  use std::path::PathBuf;
+  use std::path::{Path, PathBuf};
   use std::sync::Mutex;
 
   use crate::test_support::recovery_support::DECLARED_POOL_ID;
 
   /// A pool whose availability owner reads the empty state of `home` and persists to it.
-  fn test_pool(home: &std::path::Path) -> Arc<BackendPool> {
+  fn test_pool(home: &Path) -> Arc<BackendPool> {
     Arc::new(BackendPool::new(
       Arc::new(RuntimeHooks::new()),
       Arc::new(QuotaLedger::open(home)),
@@ -429,10 +431,10 @@ mod tests {
         .1,
       },
       ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },
-      remote_run: charliebot_core::config::RemoteRunConfig::default(),
+      remote_run: RemoteRunConfig::default(),
       github: Default::default(),
       linear: Default::default(),
-      accounts: charliebot_core::accounts::AccountsConfig::default(),
+      accounts: AccountsConfig::default(),
       sections: Sections::default(),
     }
   }

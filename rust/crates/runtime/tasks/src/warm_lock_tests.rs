@@ -9,11 +9,12 @@ use axum::http::{Request, header};
 use charliebot_core::config::CREDENTIALS_FILENAME;
 use charliebot_core::test_support::{RecordedEvents, install_events};
 use charliebot_store::run_records::{RunOutcome, RunOutcomeKind};
-use charliebot_store::{SharedChatEvent, Store};
+use charliebot_store::{PatchTask, SharedChatEvent, Store, TaskCaller};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use crate::completion::TaskCompletion;
+use crate::completion_evidence::CompletionEvidence;
 use crate::test_fixtures;
 
 #[derive(Clone, Copy, Debug)]
@@ -120,7 +121,7 @@ async fn run(
       return (acquisitions, first_event(&store, &target));
     }
     Holder::WorkerClose => {
-      let evidence = crate::completion_evidence::CompletionEvidence {
+      let evidence = CompletionEvidence {
         summary: "done".to_string(),
         result_refs: vec!["none:synthetic".to_string()],
         ..Default::default()
@@ -165,12 +166,9 @@ async fn run(
       let other = test_fixtures::manager_session(&features, "new-parent", "fable", None, "d").await;
       let manager = test_fixtures::child_manager_session(&features, &parent.id, "moved", "e").await;
       hold = lose_facts(&store, &parent.id, drops);
-      let patch = charliebot_store::PatchTask {
-        task_parent_id: Some(Some(other.id.clone())),
-        ..Default::default()
-      };
+      let patch = PatchTask { task_parent_id: Some(Some(other.id.clone())), ..Default::default() };
       store
-        .patch_task(&manager.id, patch, charliebot_store::TaskCaller::Operator, dispatcher.as_ref())
+        .patch_task(&manager.id, patch, TaskCaller::Operator, dispatcher.as_ref())
         .await
         .unwrap();
       let moved = store.load_task_meta(&manager.id).await.unwrap();

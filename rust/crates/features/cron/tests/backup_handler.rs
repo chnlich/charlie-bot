@@ -2,6 +2,7 @@
 //! reason, and a successful run sends nothing.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -133,18 +134,27 @@ fn the_handler_dms_the_owner_only_when_it_fails() {
     "a successful run sends no DM"
   );
 
-  // A ledger file that is no database fails its copy, so the snapshot is saved with that part missing.
+  // A ledger file that is no database fails its copy, and restic cannot list a mode 000 directory: the snapshot is
+  // saved with both parts missing.
+  let locked = home.join("locked-dir");
+  fs::create_dir(&locked).unwrap();
+  fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+  assert!(fs::read_dir(&locked).is_err(), "run this test as a user that mode 000 stops, not root");
   fs::create_dir_all(home.join("usage")).unwrap();
   fs::write(home.join("usage").join("ledger.sqlite3"), b"not a sqlite ledger").unwrap();
   let error = Runtime::new()
     .unwrap()
     .block_on(handler(Arc::clone(&features), Map::new()))
     .expect_err("a run with a part missing fails");
+  // Restored before any assert can panic, so the temporary directory can be removed.
+  fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
   assert!(error.to_string().starts_with("the snapshot was saved"), "{error:#}");
   let dms = DMS.lock().expect("the synthetic DM record is never poisoned").clone();
   assert_eq!(dms.len(), 1, "{dms:?}");
   assert!(
-    dms[0].contains("the snapshot was saved") && dms[0].contains("usage ledger"),
+    dms[0].contains("the snapshot was saved")
+      && dms[0].contains("usage ledger")
+      && dms[0].contains("locked-dir"),
     "{}",
     dms[0]
   );

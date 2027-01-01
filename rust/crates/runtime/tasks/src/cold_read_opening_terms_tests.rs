@@ -484,7 +484,7 @@ fn failed_terms_follows_the_judge_form() {
 
 #[test]
 fn each_of_the_five_verdicts_passes_or_fails_its_candidate() {
-  let candidates = vec!["mvecset".to_string()];
+  let candidates = vec!["zovmel".to_string()];
   for (verdict, fails) in [
     ("EXPLAINED", false),
     ("PUBLIC", false),
@@ -494,7 +494,7 @@ fn each_of_the_five_verdicts_passes_or_fails_its_candidate() {
   ] {
     let expected: Vec<String> = if fails { candidates.clone() } else { Vec::new() };
     assert_eq!(
-      failed_terms(&format!("mvecset | {verdict}"), &candidates).unwrap(),
+      failed_terms(&format!("zovmel | {verdict}"), &candidates).unwrap(),
       expected,
       "{verdict}"
     );
@@ -503,19 +503,19 @@ fn each_of_the_five_verdicts_passes_or_fails_its_candidate() {
 
 #[test]
 fn a_verdict_outside_the_five_words_is_a_reader_fault() {
-  let candidates = vec!["mvecset".to_string()];
-  for answer in ["mvecset | PASS", "mvecset | FAIL", "mvecset | MAYBE"] {
+  let candidates = vec!["zovmel".to_string()];
+  for answer in ["zovmel | PASS", "zovmel | FAIL", "zovmel | MAYBE"] {
     assert!(failed_terms(answer, &candidates).is_err(), "{answer}");
   }
 }
 
 #[test]
 fn a_dimension_names_no_term_and_an_identifier_beside_it_is_one() {
-  assert_eq!(latin("3D mvecset"), ["mvecset"]);
+  assert_eq!(latin("3D zovmel"), ["zovmel"]);
   let latin_only = ReaderVocabulary { agent_work_terms: Vec::new(), ..vocabulary() };
   assert_eq!(
-    select("3D 与 mvecset 不可用", &[], &latin_only, &[], &[], &[]).unwrap().candidate_texts(),
-    ["mvecset"]
+    select("3D 与 zovmel 不可用", &[], &latin_only, &[], &[], &[]).unwrap().candidate_texts(),
+    ["zovmel"]
   );
   assert!(
     select("3D 不可用", &[], &latin_only, &[], &[], &[]).unwrap().candidate_texts().is_empty()
@@ -525,7 +525,7 @@ fn a_dimension_names_no_term_and_an_identifier_beside_it_is_one() {
 #[test]
 fn a_dimension_of_any_number_of_digits_names_no_term_and_a_longer_word_with_d_does() {
   let latin_only = ReaderVocabulary { agent_work_terms: Vec::new(), ..vocabulary() };
-  assert_eq!(latin("12D mvecset"), ["mvecset"]);
+  assert_eq!(latin("12D zovmel"), ["zovmel"]);
   assert!(
     select("12D 不可用", &[], &latin_only, &[], &[], &[]).unwrap().candidate_texts().is_empty()
   );
@@ -545,10 +545,10 @@ fn a_marked_dimension_is_no_candidate_and_a_marked_name_beside_it_is() {
   assert!(
     select("12D 不可用", &[], &latin_only, &marked, &[], &[]).unwrap().candidate_texts().is_empty()
   );
-  let marked = ["3D".to_string(), "mvecset".to_string()];
+  let marked = ["3D".to_string(), "zovmel".to_string()];
   assert_eq!(
-    select("3D 与 mvecset 不可用", &[], &latin_only, &marked, &[], &[]).unwrap().candidate_texts(),
-    ["mvecset"]
+    select("3D 与 zovmel 不可用", &[], &latin_only, &marked, &[], &[]).unwrap().candidate_texts(),
+    ["zovmel"]
   );
 }
 

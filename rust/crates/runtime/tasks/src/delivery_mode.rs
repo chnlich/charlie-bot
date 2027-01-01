@@ -378,7 +378,7 @@ mod tests {
     // INC-352: the spec has the review run publish the branch with `charliebot land`, then merge it. The usage and a
     // `charliebot landing` name are not the command.
     for line in [
-      "Verify `charliebot land` publishes the reviewed task branch without writing to `blueberry/main`.",
+      "Verify `charliebot land` publishes the reviewed task branch without writing to `example/main`.",
       "Run `charliebot land` to publish the reviewed branch, then merge with gh.",
       "Do not change the output of `charliebot land --help`, and do not edit `charliebot landing_body.md`.",
     ] {

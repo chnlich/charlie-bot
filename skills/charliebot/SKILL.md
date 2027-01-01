@@ -298,7 +298,7 @@ counted correctly.
 - The instance's own rules name the repositories whose only user is the instance's user. A repository the instance's own
   rules do not name has other users. Read the instance's own rules before placing agent machinery in a repository.
 - Before publishing host content to a repository with other users, scan it for personal absolute paths and usernames,
-  internal infrastructure names, and session-derived material that identifies a real person.
+  internal infrastructure names, and the person-identifying material that AGENTS.md's Public Text rule covers.
 - In a repository whose only user is the user, the repo-to-host invariant cuts by evolution. Evolving bodies stay in the
   repo behind pointers, while non-evolving entry skeletons (name, cron, timezone, prompt_file) may be seeded once into
   host files.

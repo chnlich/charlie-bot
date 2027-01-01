@@ -75,6 +75,12 @@ static RAISED: LazyLock<Regex> = LazyLock::new(|| {
   Regex::new(r"^[\w.]*(Error|Exception|Exit|Interrupt)\b")
     .expect("the raised-line expression is valid")
 });
+/// A path of a listing's output: `/`-joined segments of path characters with an optional leading `/`, a bare
+/// file name, `.` or `..`.
+static LISTING_PATH: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"^/?[A-Za-z0-9._~+@%-]+(?:/[A-Za-z0-9._~+@%-]+)*/?$")
+    .expect("the listing-path expression is valid")
+});
 static BACKTICKED: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"`[^`]*`").expect("the backtick expression is valid"));
 static BLOCKED_TARGET: LazyLock<Regex> = LazyLock::new(|| {
@@ -298,12 +304,29 @@ fn check_state(line: &str) -> Option<&str> {
   fields.next().is_none_or(|link| link.is_empty() || link.starts_with("http")).then_some(state)
 }
 
+/// Whether `token` is one entry of a listing: a [`LISTING_PATH`] path with the `:<count>` that `grep -c` prints.
+/// The path part holds a `/` or a `.`, so a bare word is no path.
+fn listing_path(token: &str) -> bool {
+  let path = match token.rsplit_once(':') {
+    Some((head, count)) if !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit()) => {
+      head
+    }
+    _ => token,
+  };
+  (path.contains('/') || path.contains('.')) && LISTING_PATH.is_match(path)
+}
+
+/// Whether `line` is nothing but listing entries.
+fn listing_line(line: &str) -> bool {
+  line.split_whitespace().all(listing_path)
+}
+
 /// The line of a failed command's output that says why: a traceback's closing line, else the first failure report, else
 /// the first line that names a failure. An exit 8 whose output holds a pending `gh pr checks` row is checks still
 /// running, whatever else the call printed; a `fail` row that no failure line outranks names a failed check; and an
 /// output that names no failure groups by its exit code under the fixed words. A last line that [`CLOSING_FAILURE`] matches says why itself. A
 /// result without an exit line that names no failure has no code to group by, so its last line that holds a word says
-/// why.
+/// why, unless that line is only a listing's entries, which name no failure.
 fn command_cause<'a>(status: Option<&str>, lines: &[&'a str]) -> Option<&'a str> {
   if status == Some("8") && lines.iter().any(|line| check_state(line) == Some("pending")) {
     return Some("gh pr checks: checks are pending");
@@ -319,7 +342,10 @@ fn command_cause<'a>(status: Option<&str>, lines: &[&'a str]) -> Option<&'a str>
   }
   let worded = |line: &&&str| line.chars().any(char::is_alphabetic);
   let last = lines.iter().rev().find(worded).copied();
-  if status.is_none() || last.is_some_and(|line| CLOSING_FAILURE.is_match(line)) {
+  if status.is_none() {
+    return last.map(|line| if listing_line(line) { "the output names no failure" } else { line });
+  }
+  if last.is_some_and(|line| CLOSING_FAILURE.is_match(line)) {
     return last;
   }
   if lines.iter().any(|line| check_state(line) == Some("fail")) {

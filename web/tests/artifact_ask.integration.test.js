@@ -1128,6 +1128,30 @@ test('a comment added under an answer takes that question and answer to the chat
   await load();
 });
 
+test('a page that changes before its first frame raises no script error', async () => {
+  await resize({width: 1920, height: 955, touch: false});
+  // Frames come 600 ms late, as on a busy load, while the page keeps changing.
+  const {identifier} = await page.send('Page.addScriptToEvaluateOnNewDocument', {source: `(() => {
+    const frame = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (run) => frame(() => window.setTimeout(() => run(performance.now()), 600));
+    window.__errors = [];
+    window.addEventListener('error', (event) => window.__errors.push(event.message));
+    let changes = 0;
+    window.setInterval(() => document.body?.setAttribute('data-change', String(changes += 1)), 30);
+  })()`});
+  await load();
+  await waitFor('!!window.__cbcArtifactParts.commentState.bodyPlace', 'the first placement');
+  await sleep(200);
+  await page.evaluate('document.getElementById("passage").click()');
+  await saveProofScreenshot(page);
+  assert.deepEqual(await page.evaluate('window.__errors'), []);
+  assert.equal(await page.evaluate(`!!${FIELD}`), true);
+  await page.send('Page.removeScriptToEvaluateOnNewDocument', {identifier});
+  await page.evaluate('sessionStorage.clear()');
+  await resize({width: 1280, height: 900, touch: false});
+  await load();
+});
+
 test('the states of the box and the marks at each window size', {skip: !SHOTS_DIR}, async () => {
   const sizes = JSON.parse(fs.readFileSync(path.join(WEB_DIR, '..', 'dev', 'window-sizes.json'), 'utf8'));
   const done = (lookups) => ({state: 'done', seconds: 16, answer: ANSWER.split('<img')[0], lookups});

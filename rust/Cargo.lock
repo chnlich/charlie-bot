@@ -1063,6 +1063,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "charliebot-english"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "charliebot-agents",
+ "charliebot-compat",
+ "charliebot-core",
+ "charliebot-services",
+ "charliebot-store",
+ "charliebot-tasks",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tracing",
+]
+
+[[package]]
 name = "charliebot-failure-triage"
 version = "0.1.0"
 dependencies = [
@@ -1864,6 +1884,7 @@ dependencies = [
  "charliebot-diff-view",
  "charliebot-disk-sweep",
  "charliebot-drafts",
+ "charliebot-english",
  "charliebot-failure-triage",
  "charliebot-files",
  "charliebot-github",

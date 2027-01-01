@@ -129,8 +129,12 @@ pub trait AutoReplyStatus: Send + Sync {
   fn automatic(&self, features: &FeatureContext, session: &str) -> anyhow::Result<AutomaticState>;
 }
 
+pub type StoredInputHook =
+  Arc<dyn Fn(charliebot_store::ChatEvent) -> BoxFuture<'static, ()> + Send + Sync>;
+
 /// The hooks the static wiring fills at startup. The server shares it read-only (`Arc<RuntimeHooks>`).
 pub struct RuntimeHooks {
+  pub stored_input_hooks: Vec<StoredInputHook>,
   /// Every registered package in registration order. Each package's static files and templates join the pages.
   pub(crate) page_packages: Vec<&'static str>,
   /// The one colleague gate, which a chat platform's crate registers through the wiring; absent means no gate.

@@ -413,7 +413,10 @@
     // Returns whether the list holds the message under its previous id.
     rekeyMessage(previous, current) {
       const entry = this.entries.find((candidate) => candidate.msg.id === previous.id);
-      if (entry) entry.msg.id = current.id;
+      if (entry) {
+        entry.msg.id = current.id;
+        if (entry.node && previous.id !== current.id) entry.node.dataset.messageId = current.id;
+      }
       const previousKey = this.messageKey(previous);
       const currentKey = this.messageKey(current);
       if (previousKey !== null && currentKey !== null && this.messageRecords.delete(previousKey)) {

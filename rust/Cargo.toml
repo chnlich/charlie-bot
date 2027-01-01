@@ -34,6 +34,7 @@ members = [
     "crates/features/github",
     "crates/features/google",
     "crates/features/host_auth",
+    "crates/features/english",
     "crates/features/side_question",
     "crates/features/memory",
     "crates/features/taste",
@@ -198,6 +199,7 @@ charliebot-store = { path = "crates/runtime/store" }
 charliebot-state-db = { path = "crates/runtime/state-db" }
 charliebot-session-api = { path = "crates/runtime/session-api" }
 charliebot-shell-harness = { path = "crates/infra/shell-harness" }
+charliebot-english = { path = "crates/features/english" }
 charliebot-side-question = { path = "crates/features/side_question" }
 charliebot-triggers = { path = "crates/runtime/triggers" }
 charliebot-tasks = { path = "crates/runtime/tasks" }

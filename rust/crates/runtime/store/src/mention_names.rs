@@ -23,8 +23,8 @@ use crate::{Store, StoreResult};
 /// The page answer's field: `{mention_key: name}`. An answer whose replies need no name omits it.
 pub const MENTION_NAMES_FIELD: &str = "mention_names";
 
-/// The key of one mentioned id in every name map the page reads, `<platform>:<user id>`. The page builds the
-/// same key to look a mention up (`web/static/js/chat/shared.js`).
+/// The key of one mentioned id in every name map the page reads, `<platform>:<user id>`.
+/// The page builds the same key to look a mention up (`web/static/js/chat/shared.js`).
 pub fn mention_key(platform: &str, id: &str) -> String {
   format!("{platform}:{id}")
 }

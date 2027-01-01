@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::Arc;
@@ -1073,5 +1074,64 @@ fn a_damaged_memory_store_warns_and_the_home_still_backs_up() {
   let target = fixture.root.path().join("target");
   fs::create_dir(&target).unwrap();
   fixture.settings.restore(&home, "latest", &target).expect("the snapshot restores");
+  assert_eq!(fs::read_to_string(target.join("config.yaml")).unwrap(), "server: {}\n");
+}
+
+/// A directory nobody may list, until the value drops: the temporary directory around it can then be removed.
+struct LockedDirectory(PathBuf);
+
+impl LockedDirectory {
+  fn new(path: PathBuf) -> LockedDirectory {
+    fs::create_dir(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    let locked = LockedDirectory(path);
+    assert!(
+      fs::read_dir(&locked.0).is_err(),
+      "run this test as a user that mode 000 stops, not root"
+    );
+    locked
+  }
+}
+
+impl Drop for LockedDirectory {
+  fn drop(&mut self) {
+    fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700)).unwrap();
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn an_unreadable_directory_keeps_the_snapshot_and_still_applies_retention() {
+  let fixture = Fixture::new();
+  let home = fixture.home();
+  fs::create_dir(&home).unwrap();
+  fs::write(home.join("config.yaml"), "server: {}\n").unwrap();
+  // Three old days: with the new snapshot, the daily rule no longer keeps the first.
+  for day in ["2026-01-01", "2026-01-02", "2026-01-03"] {
+    let status = restic_command(&fixture.settings)
+      .arg("backup")
+      .arg(&home)
+      .arg("--time")
+      .arg(format!("{day} 04:45:00"))
+      .status()
+      .unwrap();
+    assert!(status.success(), "the {day} snapshot is created");
+  }
+  fs::write(home.join("notes.txt"), "kept\n").unwrap();
+  let _locked = LockedDirectory::new(home.join("locked-dir"));
+
+  let report = fixture.settings.backup(&home).expect("the snapshot is saved");
+
+  assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+  assert!(report.warnings[0].contains("locked-dir"), "{:?}", report.warnings);
+  let output = restic_command(&fixture.settings).args(["snapshots", "--json"]).output().unwrap();
+  assert!(output.status.success(), "the snapshot list reads");
+  let snapshots: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+  assert_eq!(snapshots.len(), 3, "retention removed the expired snapshot");
+  assert!(snapshots.iter().all(|s| !s["time"].as_str().unwrap().starts_with("2026-01-01")));
+  let target = fixture.root.path().join("target");
+  fs::create_dir(&target).unwrap();
+  fixture.settings.restore(&home, "latest", &target).expect("the snapshot restores");
+  assert_eq!(fs::read_to_string(target.join("notes.txt")).unwrap(), "kept\n");
   assert_eq!(fs::read_to_string(target.join("config.yaml")).unwrap(), "server: {}\n");
 }

@@ -121,7 +121,8 @@ impl ResticSettings {
 
   /// A preflight, the staged database copies, `restic backup` with [`exclude_patterns`], and the retention pass.
   /// A copy that fails is a warning on the report and does not stop the backup: the snapshot of everything else
-  /// still runs, and the staged file is kept out of it.
+  /// still runs, and the staged file is kept out of it. Source files that restic cannot read are a warning too: the
+  /// snapshot is saved without them and the retention pass still runs. If that pass fails, its error names them.
   pub fn backup(&self, home: &Path) -> anyhow::Result<BackupReport> {
     let program = self.backup_preflight()?;
     let mut warnings = Vec::new();
@@ -140,6 +141,8 @@ impl ResticSettings {
         }
       }
     }
+    // What the latest snapshot could not read: each attempt replaces the one before it.
+    let mut unread_sources = None;
     // A store git cannot read reads as no history: it must not stop the backup of everything else.
     let mut unreadable = None;
     let result = memory_store::until_still(
@@ -149,7 +152,10 @@ impl ResticSettings {
           None
         }))
       },
-      || self.snapshot(&program, home, &patterns),
+      || {
+        unread_sources = self.snapshot(&program, home, &patterns)?;
+        Ok(())
+      },
     )
     .and_then(|still| {
       warnings.extend(unreadable);
@@ -161,6 +167,13 @@ impl ResticSettings {
       }
       self.forget()
     });
+    let result = match (result, unread_sources) {
+      (Err(error), Some(unread)) => Err(anyhow!("{error:#}; {unread}")),
+      (result, unread) => {
+        warnings.extend(unread);
+        result
+      }
+    };
     for db in &staged {
       if let Err(error) = db.cleanup() {
         warnings.push(format!("the staged copy of {} could not be removed: {error:#}", db.label));
@@ -170,19 +183,34 @@ impl ResticSettings {
     Ok(BackupReport { warnings })
   }
 
-  /// `restic backup` of `home` with `patterns` as its exclusions.
-  fn snapshot(&self, program: &Path, home: &Path, patterns: &[String]) -> anyhow::Result<()> {
+  /// `restic backup` of `home` with `patterns` as its exclusions. An `Ok` means the snapshot was saved; it holds a
+  /// warning when restic could not read some source files.
+  fn snapshot(
+    &self,
+    program: &Path,
+    home: &Path,
+    patterns: &[String],
+  ) -> anyhow::Result<Option<String>> {
     let mut command = self.command(program);
     command.arg("--retry-lock").arg(RETRY_LOCK).arg("backup").arg(home);
     for pattern in patterns {
       command.arg("--exclude").arg(pattern);
     }
-    checked(
-      command.output().with_context(|| format!("running {}", program.display()))?,
-      "restic backup",
-    )?;
+    let output = command.output().with_context(|| format!("running {}", program.display()))?;
+    // restic exit 3 of `backup`: the snapshot is saved, and stderr names each source it could not read.
+    let unread = if output.status.code() == Some(3) {
+      let reason = String::from_utf8_lossy(&output.stderr);
+      // The warning reaches the log and the owner's message, and a repository address may carry a credential.
+      let reason = reason.trim().replace(&self.repository, "[repository]");
+      let warning = format!("some source files could not be read (restic exit 3): {reason}");
+      tracing::warn!(warning = %warning, "backup_sources_unreadable");
+      Some(warning)
+    } else {
+      checked(output, "restic backup")?;
+      None
+    };
     tracing::info!(repository = %self.repository, "backup_snapshot_created");
-    Ok(())
+    Ok(unread)
   }
 
   /// The backup's preflight: [`Self::preflight`]'s asserts, plus a sweep of stale locks before the first command

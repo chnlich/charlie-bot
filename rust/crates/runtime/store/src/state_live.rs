@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use charliebot_state_db::{FileMark, RunRow, SessionRow, StateDb, Tx};
+use charliebot_state_db::{FILE_NAME, FileMark, RunRow, SessionRow, StateDb, Tx};
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -141,14 +141,14 @@ impl Store {
     match self.state_db() {
       Ok(db) => Some(db),
       Err(error) => {
-        self.note_state_fault(format!("state.sqlite3 could not be opened: {error:#}"));
+        self.note_state_fault(format!("{FILE_NAME} could not be opened: {error:#}"));
         None
       }
     }
   }
 
   fn live_read_fault(&self, error: &charliebot_state_db::Error) -> LivePass {
-    self.note_state_fault(format!("state.sqlite3 could not be read: {error}"));
+    self.note_state_fault(format!("{FILE_NAME} could not be read: {error}"));
     LivePass::Refused
   }
 
@@ -160,7 +160,7 @@ impl Store {
       }
       Ok(LiveWrite::Skipped) => LivePass::Moved,
       Err(error) => {
-        self.note_state_fault(format!("state.sqlite3 write failed: {error}"));
+        self.note_state_fault(format!("{FILE_NAME} write failed: {error}"));
         LivePass::Refused
       }
     }

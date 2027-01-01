@@ -881,6 +881,12 @@ const OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::github_rest::PULL_HEAD_SHA_POINTER`.",
   },
   OwnerRow {
+    name: "state.sqlite3",
+    owner: "runtime/state-db",
+    hint: "Use `charliebot_state_db::FILE_NAME`; a crate above `runtime/store` takes \
+           `charliebot_store::STATE_DB_FILE_NAME`.",
+  },
+  OwnerRow {
     name: "https://slack.com",
     owner: "infra/core",
     hint: "Use `charliebot_core::slack_permalink`: `message_link` or `channel_link`, or `WEB_BASE` for another page of \

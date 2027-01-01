@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use charliebot_state_db::{FileMark, RunRow, SessionRow, StateDb, StateReader, rows_digest};
+use charliebot_state_db::{
+  FILE_NAME, FileMark, RunRow, SessionRow, StateDb, StateReader, rows_digest,
+};
 use serde_json::{Value, json};
 
 use crate::lock::lock;
@@ -342,13 +344,10 @@ impl Store {
     let faults = Arc::clone(&self.state_live.faults);
     let options = charliebot_state_db::OpenOptions {
       on_detached_error: Some(Arc::new(move |error| {
-        faults.fault(format!("state.sqlite3 write failed: {error}"))
+        faults.fault(format!("{FILE_NAME} write failed: {error}"))
       })),
     };
-    let db = Arc::new(StateDb::open(
-      self.cfg.charliebot_home.join(charliebot_state_db::FILE_NAME),
-      options,
-    )?);
+    let db = Arc::new(StateDb::open(self.cfg.charliebot_home.join(FILE_NAME), options)?);
     *slot = Some(Arc::clone(&db));
     Ok(db)
   }
@@ -377,7 +376,7 @@ impl Store {
 
   /// Audit all documents and facts without refreshing checkpoints or updating marks.
   pub fn check_state(&self) -> Result<bool> {
-    let path = self.cfg.charliebot_home.join("state.sqlite3");
+    let path = self.cfg.charliebot_home.join(FILE_NAME);
     ensure!(path.try_exists()?, "no database at {}", path.display());
     let reader = StateReader::open(path)?;
     ensure!(reader.user_version()? != 0, "state import is incomplete");

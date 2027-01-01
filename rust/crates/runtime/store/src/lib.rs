@@ -204,6 +204,8 @@ pub mod write_faults;
 pub use aggregator::{MessageAggregator, TOOL_PREVIEW_CHARS};
 pub use aggregator_hold::hold_aggregator_builds;
 pub use archive_cursor::ArchiveCursor;
+/// The state database's file name, for a crate that names it in a message and uses no database.
+pub use charliebot_state_db::FILE_NAME as STATE_DB_FILE_NAME;
 pub use chat_event_type::{NAMED_CHAT_EVENT_TYPES, UnnamedPass, is_untyped_session_marker};
 pub use compact::CompactValue;
 pub use control::{ControlGuard, LockWait, LockWaits};

@@ -26,11 +26,11 @@ use crate::land_queue::is_queue_ref;
 use crate::push_guard_checked_out;
 
 /// One line of the hook's stdin: `<local ref> <local sha> <remote ref> <remote sha>`.
-struct PushLine<'a> {
-  local_ref: &'a str,
-  local_sha: &'a str,
-  remote_ref: &'a str,
-  remote_sha: &'a str,
+pub(crate) struct PushLine<'a> {
+  pub(crate) local_ref: &'a str,
+  pub(crate) local_sha: &'a str,
+  pub(crate) remote_ref: &'a str,
+  pub(crate) remote_sha: &'a str,
 }
 
 /// Whether a work run of `task_type` may push its own task branch to `origin`: the implement and quick-edit workflows,
@@ -274,7 +274,7 @@ fn grant_clause(grant: Option<&str>) -> String {
 
 /// The non-empty stdin lines, each parsed into its four fields. A line of another shape is an error, because the guard
 /// cannot check it.
-fn push_lines(input: &[u8]) -> anyhow::Result<Vec<PushLine<'_>>> {
+pub(crate) fn push_lines(input: &[u8]) -> anyhow::Result<Vec<PushLine<'_>>> {
   let text = std::str::from_utf8(input)
     .map_err(|error| anyhow::anyhow!("the pre-push input is not UTF-8: {error}"))?;
   let mut lines = Vec::new();

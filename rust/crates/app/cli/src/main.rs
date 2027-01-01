@@ -18,8 +18,8 @@ use charliebot_agents::cli_host::LazyHost;
 use charliebot_agents::foreground::call::GUARD_SUBCOMMAND;
 use charliebot_agents::hook_commands::{
   COMPACTION_CONTEXT_SUBCOMMAND, FOREGROUND_CALL_SUBCOMMAND, FOREGROUND_CAP_SUBCOMMAND,
-  KILL_GUARD_SUBCOMMAND, PUSH_GUARD_SUBCOMMAND, READ_BUDGET_SUBCOMMAND, READ_ONLY_GUARD_SUBCOMMAND,
-  SCAN_GUARD_SUBCOMMAND, SECRET_MASK_SUBCOMMAND, WAIT_GUARD_SUBCOMMAND,
+  KILL_GUARD_SUBCOMMAND, OUTBOUND_GUARD_SUBCOMMAND, PUSH_GUARD_SUBCOMMAND, READ_BUDGET_SUBCOMMAND,
+  READ_ONLY_GUARD_SUBCOMMAND, SCAN_GUARD_SUBCOMMAND, SECRET_MASK_SUBCOMMAND, WAIT_GUARD_SUBCOMMAND,
 };
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::json_out;
@@ -27,7 +27,7 @@ use serde_json::Value;
 
 /// The subcommand vocabulary, sorted: every registered command with a
 /// caller. A caller-less name is an unknown name here.
-const COMMANDS: [&str; 50] = [
+const COMMANDS: [&str; 51] = [
   "artifact",
   "backend",
   "backup",
@@ -55,6 +55,7 @@ const COMMANDS: [&str; 50] = [
   "land",
   "linear",
   "memory",
+  OUTBOUND_GUARD_SUBCOMMAND,
   "plan",
   "preflight-charlie-code",
   "publish",
@@ -81,10 +82,11 @@ const COMMANDS: [&str; 50] = [
 ];
 
 /// Commands that backend hooks and the transient guard call, rather than users.
-const INTERNAL_COMMANDS: [&str; 5] = [
+const INTERNAL_COMMANDS: [&str; 6] = [
   FOREGROUND_CALL_SUBCOMMAND,
   FOREGROUND_CAP_SUBCOMMAND,
   GUARD_SUBCOMMAND,
+  OUTBOUND_GUARD_SUBCOMMAND,
   PUSH_GUARD_SUBCOMMAND,
   READ_ONLY_GUARD_SUBCOMMAND,
 ];
@@ -186,6 +188,10 @@ fn run_subcommand(subcommand: &str, args: &[OsString], host: &LazyHost) -> Resul
     "land" => commands::land::main(args),
     "linear" => commands::linear::main(args),
     "memory" => charliebot_memory::cli::main(args, &commands::memory::workspace_dirs),
+    OUTBOUND_GUARD_SUBCOMMAND => {
+      commands::outbound_guard::main(args);
+      Ok(())
+    }
     "plan" => charliebot_artifacts::cli::plan::main(args, host),
     "preflight-charlie-code" => commands::preflight_charlie_code::main(args),
     "publish" => charliebot_artifacts::cli::publish::main(args, host),

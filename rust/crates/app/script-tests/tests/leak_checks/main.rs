@@ -4500,6 +4500,8 @@ fn the_pre_push_hook_skips_published_main_commits_after_rebase_and_checks_new_on
   // A new local commit with a leaking message on the rebased branch is refused and named.
   git(&env, &clone, &["commit", "-q", "--allow-empty", "-m", &format!("local {PATTERN_TERM}")]);
   let bad_msg_sha = git(&env, &clone, &["rev-parse", "HEAD"]);
+  // The commit is already on another remote, but this push would publish it to origin.
+  git(&env, &clone, &["update-ref", "refs/remotes/other/topic", &bad_msg_sha]);
   let mut bad_msg_push = harness::command("git", &env);
   bad_msg_push.args(["push", "-q", "--force-with-lease", "origin", branch]);
   let refused = run_in(&mut bad_msg_push, &clone);

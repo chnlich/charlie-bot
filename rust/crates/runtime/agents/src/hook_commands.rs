@@ -48,4 +48,6 @@ hook_commands! {
   COMPACTION_CONTEXT_SUBCOMMAND, COMPACTION_CONTEXT_COMMAND = "compaction-context";
   /// The git hook wrappers of a repository work run.
   PUSH_GUARD_SUBCOMMAND, PUSH_GUARD_COMMAND = "push-guard";
+  /// The `gh` wrapper's check of the texts a write sends to a public GitHub repository.
+  OUTBOUND_GUARD_SUBCOMMAND, OUTBOUND_GUARD_COMMAND = "outbound-guard";
 }

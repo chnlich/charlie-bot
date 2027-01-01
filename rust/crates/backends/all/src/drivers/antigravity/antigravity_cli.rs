@@ -62,7 +62,10 @@ impl AntigravityBackend {
     };
     let session: SharedSession = Arc::new(Mutex::new(None));
     let run_id = midturn_run_id.as_deref().unwrap_or_default();
-    let codec = AcpCodec::with_dialect(Arc::clone(&session), Some(Box::new(AntigravityDialect)));
+    let mut codec =
+      AcpCodec::with_dialect(Arc::clone(&session), Some(Box::new(AntigravityDialect)));
+    // The same setup the handshake sends: a restart that finds its answer never came sends it again.
+    codec.set_session_setup(SessionSetup::SetModel { model: model.to_string() });
     let midturn = DeliveryState::new(run_id, Box::new(codec));
     Ok(Self {
       agy_bin,

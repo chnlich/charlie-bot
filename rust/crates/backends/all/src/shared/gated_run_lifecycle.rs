@@ -7,6 +7,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use charliebot_agents::acp::codec::SharedSession;
 use charliebot_agents::acp::handshake::{self, HandshakeSpec, SessionSetup, SessionStart};
+use charliebot_core::fsutil;
 use charliebot_services::backend::{
   BackendLifecycle, Launch, LaunchContext, LaunchRefused, MemberFailure,
 };
@@ -15,7 +16,7 @@ use charliebot_services::midturn_delivery::{
 };
 use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::run_records::RAW_LOG_NAME;
-use charliebot_store::run_records::RunKind;
+use charliebot_store::run_records::{MIDTURN_INITIAL_PROMPT_NAME, RunKind};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 use tokio::io::AsyncWrite;
@@ -45,7 +46,12 @@ pub fn open_acp_turn(
   let session = Arc::clone(session);
   let state = Arc::clone(midturn);
   let prompt = prompt.to_string();
+  let prompt_record = log_dir.join(MIDTURN_INITIAL_PROMPT_NAME);
   Box::pin(async move {
+    // The input log cannot record the prompt before the handshake names its session, so the framed text stays in the
+    // run directory: a restart that finds the input log empty writes it again instead of leaving the turn unanswered.
+    fsutil::atomic_write_text(&prompt_record, &prompt)
+      .context("writing the initial prompt record")?;
     handshake::run(stdin.as_mut(), &raw_path, &exited, &session, &spec)
       .await
       .with_context(|| format!("the {agent} ACP handshake"))?;

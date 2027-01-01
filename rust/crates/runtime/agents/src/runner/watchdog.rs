@@ -60,6 +60,7 @@ pub(super) async fn follow_raw_log<T, H, Fut, L>(
   cursor_path: &Path,
   post_result_timeout: Duration,
   buffer_limit: usize,
+  no_output_limit: Option<Duration>,
   translate: &mut T,
   handle_event: &mut H,
   is_alive: L,
@@ -70,7 +71,10 @@ where
   Fut: Future<Output = io::Result<()>>,
   L: Fn() -> bool,
 {
-  let watch = silence::raw_log_watch(raw_path, SystemTime::now());
+  let watch = match no_output_limit {
+    Some(limit) => silence::acp_raw_log_watch(raw_path, SystemTime::now(), limit),
+    None => silence::raw_log_watch(raw_path, SystemTime::now()),
+  };
   let followed = follow::tail_follow_events_with_silence(
     raw_path,
     translate,

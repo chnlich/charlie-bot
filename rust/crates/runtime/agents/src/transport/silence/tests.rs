@@ -637,3 +637,164 @@ fn a_session_store_devin_has_not_created_holds_no_progress() {
   };
   assert_eq!(session_store_progress(&session).unwrap(), None);
 }
+
+const NO_OUTPUT: Duration = Duration::from_secs(20 * 60);
+
+/// The handshake answers and session-state updates a Devin turn logs before its model answers anything.
+const HANDSHAKE_ONLY: &[&str] = &[
+  r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#,
+  r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"session-1"}}"#,
+  r#"{"jsonrpc":"2.0","id":3,"result":{"configOptions":[]}}"#,
+  r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"config_option_update"}}}"#,
+  r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"current_mode_update"}}}"#,
+  r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"session_info_update"}}}"#,
+  r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"available_commands_update"}}}"#,
+];
+
+fn acp_raw_log(directory: &Path, lines: &[&str], modified: SystemTime) -> PathBuf {
+  let raw = directory.join("agent.raw.ndjson");
+  fs::write(&raw, format!("{}\n", lines.join("\n"))).unwrap();
+  File::options().write(true).open(&raw).unwrap().set_modified(modified).unwrap();
+  raw
+}
+
+fn acp_watch(raw: &Path, started: SystemTime) -> Arc<SilenceWatch> {
+  Arc::new(SilenceWatch::new_with_no_output(
+    ProgressSource::RawLog(raw.to_path_buf()),
+    started,
+    TURN_SILENCE_LIMIT,
+    NO_OUTPUT,
+    raw,
+  ))
+}
+
+#[test]
+fn a_turn_with_no_model_output_ends_at_the_no_output_limit() {
+  let root = tempfile::tempdir().unwrap();
+  let now = SystemTime::now();
+  // The log's mtime stays fresh — the handshake's session-state lines keep arriving — yet the turn ends twenty
+  // minutes after its start, because the model never answered.
+  let raw = acp_raw_log(root.path(), HANDSHAKE_ONLY, now - Duration::from_secs(30));
+  let started = now - NO_OUTPUT - Duration::from_secs(1);
+  let message =
+    acp_watch(&raw, started).judge(now).expect("21 minutes without an answer ends the turn");
+  assert!(message.contains("no-output limit"), "{message}");
+  assert!(message.contains("never answered"), "{message}");
+}
+
+#[test]
+fn a_turn_with_no_model_output_is_held_before_the_limit() {
+  let root = tempfile::tempdir().unwrap();
+  let now = SystemTime::now();
+  let raw = acp_raw_log(root.path(), HANDSHAKE_ONLY, now - Duration::from_secs(30));
+  let started = now - NO_OUTPUT + Duration::from_secs(60);
+  assert!(
+    acp_watch(&raw, started).judge(now).is_none(),
+    "19 minutes without an answer keeps the turn"
+  );
+}
+
+#[test]
+fn one_model_output_moves_the_turn_to_the_long_limit() {
+  let root = tempfile::tempdir().unwrap();
+  let now = SystemTime::now();
+  let mut lines = HANDSHAKE_ONLY.to_vec();
+  lines.push(
+    r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"working"}}}}"#,
+  );
+  let raw = acp_raw_log(root.path(), &lines, now - Duration::from_secs(30));
+  let started = now - 2 * NO_OUTPUT;
+  assert!(
+    acp_watch(&raw, started).judge(now).is_none(),
+    "an answered turn keeps the hour of silence"
+  );
+}
+
+#[test]
+fn a_prompt_refusal_counts_as_the_models_answer() {
+  let root = tempfile::tempdir().unwrap();
+  let now = SystemTime::now();
+  // A rate-limit refusal is the model's answer: the turn's recovery waits and retries it, so the hour rule holds.
+  let mut lines = HANDSHAKE_ONLY.to_vec();
+  lines.push(r#"{"jsonrpc":"2.0","id":4,"error":{"code":-32000,"message":"rate limited"}}"#);
+  let raw = acp_raw_log(root.path(), &lines, now - Duration::from_secs(30));
+  let started = now - 2 * NO_OUTPUT;
+  assert!(
+    acp_watch(&raw, started).judge(now).is_none(),
+    "a refused prompt answered, so the turn is not a no-output turn"
+  );
+}
+
+#[test]
+fn the_history_a_session_load_replays_is_not_this_turns_output() {
+  let root = tempfile::tempdir().unwrap();
+  let now = SystemTime::now();
+  let mut lines = vec![
+    r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#,
+    r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"tool_call","toolCallId":"t1"}}}"#,
+    r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"agent_message_chunk"}}}"#,
+  ];
+  lines.extend(&HANDSHAKE_ONLY[1..]);
+  let raw = acp_raw_log(root.path(), &lines, now - Duration::from_secs(30));
+  let watch = acp_watch(&raw, now - NO_OUTPUT - Duration::from_secs(1));
+  let message = watch.judge(now).expect("replayed history leaves the turn unanswered");
+  assert!(message.contains("never answered"), "{message}");
+}
+
+#[test]
+fn a_turn_without_the_rule_keeps_the_sixty_minute_limit() {
+  let root = tempfile::tempdir().unwrap();
+  let now = SystemTime::now();
+  let raw = acp_raw_log(root.path(), HANDSHAKE_ONLY, now - Duration::from_secs(30));
+  let started = now - 2 * NO_OUTPUT;
+  let watch = SilenceWatch::new(ProgressSource::RawLog(raw), started, TURN_SILENCE_LIMIT);
+  assert!(watch.judge(now).is_none(), "a backend without the rule waits the hour");
+}
+
+#[test]
+fn the_models_first_answer_latches_the_long_limit() {
+  let root = tempfile::tempdir().unwrap();
+  let now = SystemTime::now();
+  let mut lines = HANDSHAKE_ONLY.to_vec();
+  lines.push(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"session-1","update":{"sessionUpdate":"tool_call","toolCallId":"t1","name":"exec"}}}"#);
+  let raw = acp_raw_log(root.path(), &lines, now - Duration::from_secs(30));
+  let watch = acp_watch(&raw, now - NO_OUTPUT - Duration::from_secs(1));
+  assert!(watch.judge(now).is_none(), "a tool call is model output too");
+}
+
+#[test]
+fn acp_model_output_reads_each_line_kind() {
+  let output = |line: &str| acp_model_output(line.as_bytes());
+  // Handshake answers and session state are not the model's answer.
+  for line in [
+    r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#,
+    r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s"}}"#,
+    r#"{"jsonrpc":"2.0","id":3,"result":{}}"#,
+    r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"no"}}"#,
+    r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"config_option_update"}}}"#,
+    r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"current_mode_update"}}}"#,
+    r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"session_info_update"}}}"#,
+    r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"available_commands_update"}}}"#,
+    r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"user_message_chunk"}}}"#,
+    r#"{"jsonrpc":"2.0","method":"_cognition.ai/agent_stopped","params":{}}"#,
+    "not json",
+  ] {
+    assert!(!output(line), "{line}");
+  }
+  // A prompt's answer, content, a tool call, and any kind a newer agent adds are the model at work.
+  for line in [
+    r#"{"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}"#,
+    r#"{"jsonrpc":"2.0","id":4,"error":{"code":-32000,"message":"rate limited"}}"#,
+    r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk"}}}"#,
+    r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_thought_chunk"}}}"#,
+    r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call"}}}"#,
+    r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update"}}}"#,
+    r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"plan"}}}"#,
+    r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"usage_update"}}}"#,
+    r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"a_kind_from_a_newer_agent"}}}"#,
+    r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{}}}"#,
+    r#"{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{}}"#,
+  ] {
+    assert!(output(line), "{line}");
+  }
+}

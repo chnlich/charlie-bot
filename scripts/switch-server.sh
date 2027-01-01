@@ -47,6 +47,14 @@
 # old release refuses the home while the new release serves: the new release keeps serving, and the log names the
 # failed step and the refusal text.
 #
+# The move first writes the file copies the state database still owes: after the serving server stops and before
+# the clone and `current` move, `state copy` of the release `current` names runs (scripts/switch/state-copy.sh).
+# Only a switch to a different release runs it, and a serving release whose `charliebot` has no `state copy` skips
+# it, since with such a release the files decide. A failed copy starts the release that served again and ends the
+# switch as a switch back does: exit 2 forward, exit 5 from a switch back. The entry refuses, before anything
+# stops, a target whose scripts lack the step while the home's state database decides
+# (scripts/switch/target-tree.sh).
+#
 # The standing switch rule has two checks. Both run in the preflight, after the clone check and before any release is
 # selected or the server stops. Check A (the prior switch accounted for every run) is scripts/switch/prior-check.sh,
 # which holds its rule.
@@ -238,6 +246,8 @@ fi
 . "$SCRIPT_DIR/switch/check-session.sh"
 # The switch back's hand-off to the previous release's own scripts tree.
 . "$SCRIPT_DIR/switch/back-run.sh"
+# The file copies the state database still owes, written between the stop and the move.
+. "$SCRIPT_DIR/switch/state-copy.sh" || { echo "cannot load $SCRIPT_DIR/switch/state-copy.sh" >&2; exit 1; }
 # The tmux pane that runs the server.
 . "$SCRIPT_DIR/switch/pane-lookup.sh"
 . "$SCRIPT_DIR/switch/disk.sh" || exit 1
@@ -1436,11 +1446,13 @@ post_ready_checks() {
 }
 
 # switch_move: the steps from a serving server to the target release at a ready server. The forward switch runs them in
-# this process, and a switch back runs them in its own run (scripts/switch/back-run.sh): stop the serving server, move
-# the clone and `current`, install the target commit's slice units, start it and wait for server_ready. The target's
+# this process, and a switch back runs them in its own run (scripts/switch/back-run.sh): stop the serving server, write
+# the file copies the state database owes (state-copy.sh), move the clone and `current`, install the target commit's
+# slice units, start it and wait for server_ready. The target's
 # commit is TARGET_SHA and the release directory it starts from is TARGET_RELEASE.
 switch_move() {
   stop_serving
+  owed_state_copies || state_copy_failed
   if [ "$BACK" = 0 ] && [ -n "$CONFIG_FILE" ]; then
     config_install || die "could not back up and install $(home_config_file "$HOME_DIR")"
   fi

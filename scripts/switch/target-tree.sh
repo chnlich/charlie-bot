@@ -49,4 +49,23 @@ git -C "$repo" check-ignore -q --no-index "$link" || {
 }
 ln -s "$tree/scripts" "$link"
 trap 'rm -f "$link"; rm -rf "$tree"' EXIT
+
+# The state database decides what the files hold once its user_version is 2 or more, and only a target whose own
+# switch-server.sh has the state-copy step can write the copies it owes. The serving release's `charliebot` answers
+# `switch-helper state-decides` for the profile home; `database` with a target that lacks the step refuses the
+# switch here, before anything stops. `files`, and every other answer — a binary that lacks the verb included —
+# allows the target as before.
+profile_home="${CHARLIEBOT_HOME:-$HOME/.charliebot}"
+releases_dir="${CHARLIEBOT_RELEASES_DIR:-$HOME/tools/charliebot-releases}"
+decision=""
+decider="$releases_dir/current/charliebot"
+if [ -x "$decider" ]; then
+  decision="$("$decider" switch-helper state-decides "$profile_home" 2> /dev/null || true)"
+fi
+if [ "$decision" = database ] && ! grep -q 'owed_state_copies' "$tree/scripts/switch-server.sh"; then
+  echo "switch: $target's switch-server.sh has no state-copy step, and the state database decides for $profile_home;" \
+    "switch first to a release that has the step and in which the files decide, then to $target" >&2
+  exit 1
+fi
+
 CHARLIEBOT_REPO_ROOT="$repo" bash "$link/switch-server.sh" "$@" --detached "$log"

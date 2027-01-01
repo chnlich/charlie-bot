@@ -13,6 +13,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 /// a usable file.
 #[derive(Debug)]
 pub enum Error {
+  /// Storage rejected access or ran out of space. Leave the database in place.
+  Storage(String),
   /// The database file cannot serve: it could not be opened, or `PRAGMA quick_check` reported damage. The caller may
   /// rebuild the file from the session store; this crate deletes and renames nothing.
   Unusable(String),
@@ -30,6 +32,10 @@ pub enum Error {
 }
 
 impl Error {
+  pub(crate) fn storage(error: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::*;
+    matches!(error.sqlite_error_code(), Some(DiskFull | PermissionDenied | ReadOnly | CannotOpen))
+  }
   /// Construct an unusable-file error with its message.
   pub fn unusable(message: impl Into<String>) -> Self {
     Self::Unusable(message.into())
@@ -44,7 +50,9 @@ impl Error {
 impl Display for Error {
   fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     match self {
-      Self::Unusable(message) | Self::Failure(message) => f.write_str(message),
+      Self::Storage(message) | Self::Unusable(message) | Self::Failure(message) => {
+        f.write_str(message)
+      }
       Self::Sqlite(error) => write!(f, "sqlite: {error}"),
       Self::Io(error) => write!(f, "io: {error}"),
       Self::Closed => f.write_str("the state database is closed"),
@@ -65,6 +73,9 @@ impl StdError for Error {
 
 impl From<rusqlite::Error> for Error {
   fn from(error: rusqlite::Error) -> Self {
+    if Self::storage(&error) {
+      return Self::Storage(error.to_string());
+    }
     Self::Sqlite(error)
   }
 }

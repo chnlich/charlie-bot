@@ -13,7 +13,7 @@ use charliebot_agents::hook_commands::{
 use crate::commands::switch_helper;
 
 /// Commands that are never noted.
-const UNNOTED: [&str; 18] = [
+const UNNOTED: [&str; 19] = [
   // The operator chose another check for this one.
   "delegate",
   // Hooks and the call machinery: a block is their normal answer, and the call passes its command's code through.
@@ -34,11 +34,12 @@ const UNNOTED: [&str; 18] = [
   "compile-run",
   "scan-run",
   "screenshots check",
+  "state check",
   switch_helper::SUBCOMMAND,
 ];
 
 /// The command words that take a verb word after them.
-const VERB_GROUPS: [&str; 29] = [
+const VERB_GROUPS: [&str; 30] = [
   "artifact",
   "backend",
   "backup",
@@ -62,6 +63,7 @@ const VERB_GROUPS: [&str; 29] = [
   "session trigger",
   "slack",
   "slack auto-reply",
+  "state",
   "taste",
   "triage",
   "usage",

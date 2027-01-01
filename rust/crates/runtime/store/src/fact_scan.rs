@@ -207,6 +207,14 @@ impl Store {
     session_id: &str,
     identity: FileIdentity,
   ) -> StoreResult<Option<ScannedLiveFacts>> {
+    self.scan_prefix(session_id, identity, true)
+  }
+  pub(crate) fn scan_prefix(
+    &self,
+    session_id: &str,
+    identity: FileIdentity,
+    persist: bool,
+  ) -> StoreResult<Option<ScannedLiveFacts>> {
     let archived = self.read_archive_offset(session_id)?;
     let path = self.chat_events_path(session_id);
     let archive_marks = self.archive_marks(session_id)?;
@@ -240,15 +248,17 @@ impl Store {
       fold_scanned_history(&self.fold_session(session_id), &archive, &events, archived)?;
     let prompt_changes = LivePromptChanges::of(&events);
     let kept: Vec<&SharedChatEvent> = archive.iter().chain(events.iter()).collect();
-    let checkpoint = CheckpointFile::new(CheckpointFold {
-      archived,
-      covered: events.len(),
-      archive_marks: &archive_marks,
-      file,
-      facts: &facts,
-      runs: &runs,
-      prompt_changes: &prompt_changes,
-      kept: &kept,
+    let checkpoint = persist.then(|| {
+      CheckpointFile::new(CheckpointFold {
+        archived,
+        covered: events.len(),
+        archive_marks: &archive_marks,
+        file,
+        facts: &facts,
+        runs: &runs,
+        prompt_changes: &prompt_changes,
+        kept: &kept,
+      })
     });
     Ok(Some(ScannedLiveFacts {
       identity,
@@ -260,7 +270,7 @@ impl Store {
       read_bytes: file.len() as u64,
       checkpoint_bytes: 0,
       booking: FoldBooking::Full { events: (archived + events.len()) as u64 },
-      checkpoint_written: self.leave_checkpoint(session_id, checkpoint),
+      checkpoint_written: checkpoint.is_some_and(|c| self.leave_checkpoint(session_id, c)),
     }))
   }
 
@@ -428,7 +438,7 @@ impl Store {
   /// The first `archived` events of the session's archive files, scanned as [`Store::scan_live_facts`] scans a live
   /// log. Files that hold fewer events than `archived` are a [`StoreError::HistoryRead`]: the archive does not cover
   /// `archive_offset`.
-  fn scan_archive_events(
+  pub(crate) fn scan_archive_events(
     &self,
     session_id: &str,
     archived: usize,

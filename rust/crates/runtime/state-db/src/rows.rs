@@ -135,32 +135,38 @@ impl RunRow {
 
 /// Insert or replace the session row `row`, naming only its stored columns.
 pub(crate) fn upsert_session(conn: &Connection, row: &SessionRow) -> Result<()> {
-  conn.execute(
-    "INSERT INTO session (id, doc, facts, meta_sig, log_sig, runs_sig) \
+  conn
+    .prepare_cached(
+      "INSERT INTO session (id, doc, facts, meta_sig, log_sig, runs_sig) \
      VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
      ON CONFLICT(id) DO UPDATE SET \
        doc = excluded.doc, facts = excluded.facts, \
        meta_sig = excluded.meta_sig, log_sig = excluded.log_sig, runs_sig = excluded.runs_sig",
-    params![row.id, row.doc, row.facts, row.meta_sig, row.log_sig, row.runs_sig],
-  )?;
+    )?
+    .execute(params![row.id, row.doc, row.facts, row.meta_sig, row.log_sig, row.runs_sig])?;
   Ok(())
 }
 
 /// Insert or replace the run row `row`, naming only its stored columns.
 pub(crate) fn upsert_run(conn: &Connection, row: &RunRow) -> Result<()> {
-  conn.execute(
-    "INSERT INTO run (id, session_id, doc, facts, file_sig) \
+  conn
+    .prepare_cached(
+      "INSERT INTO run (id, session_id, doc, facts, file_sig) \
      VALUES (?1, ?2, ?3, ?4, ?5) \
      ON CONFLICT(id, session_id) DO UPDATE SET \
        doc = excluded.doc, facts = excluded.facts, file_sig = excluded.file_sig",
-    params![row.id, row.session_id, row.doc, row.facts, row.file_sig],
-  )?;
+    )?
+    .execute(params![row.id, row.session_id, row.doc, row.facts, row.file_sig])?;
   Ok(())
 }
 
 /// The session row `id`, or `None`.
 pub(crate) fn get_session(conn: &Connection, id: &str) -> Result<Option<SessionRow>> {
-  conn.query_row(&get_session_sql(), params![id], session_from_row).optional().map_err(Error::from)
+  conn
+    .prepare_cached(&get_session_sql())?
+    .query_row(params![id], session_from_row)
+    .optional()
+    .map_err(Error::from)
 }
 
 /// The children of the session `task_parent_id`, by creation time then id. This query is served by the
@@ -220,54 +226,62 @@ pub(crate) fn session_unended_runs_sql() -> String {
   )
 }
 
+pub(crate) fn unended_runs(conn: &Connection) -> Result<Vec<RunRow>> {
+  query_rows(
+    conn,
+    &format!("SELECT {} FROM run WHERE outcome IS NULL", schema::RUN_COLUMNS),
+    [],
+    run_from_row,
+  )
+}
 fn query_rows<T>(
   conn: &Connection,
   sql: &str,
   params: impl Params,
   map: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
 ) -> Result<Vec<T>> {
-  let mut statement = conn.prepare(sql)?;
+  let mut statement = conn.prepare_cached(sql)?;
   let rows = statement.query_map(params, map)?;
   rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Error::from)
 }
 
 fn session_from_row(row: &Row<'_>) -> rusqlite::Result<SessionRow> {
   Ok(SessionRow {
-    id: row.get(0)?,
-    doc: row.get(1)?,
-    facts: row.get(2)?,
-    meta_sig: row.get(3)?,
-    log_sig: row.get(4)?,
-    runs_sig: row.get(5)?,
-    task_parent_id: row.get(6)?,
-    status: row.get(7)?,
-    profile: row.get(8)?,
-    group: row.get(9)?,
-    starred: row.get(10)?,
-    updated_at: row.get(11)?,
-    created_at: row.get(12)?,
-    scheduled_task: row.get(13)?,
-    parent_session_id: row.get(14)?,
-    successor_session_id: row.get(15)?,
-    subtree_prompt_ref: row.get(16)?,
-    origin_session_id: row.get(17)?,
-    created_by_session_id: row.get(18)?,
-    state: row.get(19)?,
+    id: row.get(0).unwrap_or_default(),
+    doc: row.get(1).unwrap_or_default(),
+    facts: row.get(2).unwrap_or_default(),
+    meta_sig: row.get(3).unwrap_or_default(),
+    log_sig: row.get(4).unwrap_or_default(),
+    runs_sig: row.get(5).unwrap_or_default(),
+    task_parent_id: row.get(6).unwrap_or_default(),
+    status: row.get(7).unwrap_or_default(),
+    profile: row.get(8).unwrap_or_default(),
+    group: row.get(9).unwrap_or_default(),
+    starred: row.get(10).unwrap_or_default(),
+    updated_at: row.get(11).unwrap_or_default(),
+    created_at: row.get(12).unwrap_or_default(),
+    scheduled_task: row.get(13).unwrap_or_default(),
+    parent_session_id: row.get(14).unwrap_or_default(),
+    successor_session_id: row.get(15).unwrap_or_default(),
+    subtree_prompt_ref: row.get(16).unwrap_or_default(),
+    origin_session_id: row.get(17).unwrap_or_default(),
+    created_by_session_id: row.get(18).unwrap_or_default(),
+    state: row.get(19).unwrap_or_default(),
   })
 }
 
 fn run_from_row(row: &Row<'_>) -> rusqlite::Result<RunRow> {
   Ok(RunRow {
-    id: row.get(0)?,
-    session_id: row.get(1)?,
-    doc: row.get(2)?,
-    facts: row.get(3)?,
-    file_sig: row.get(4)?,
-    pid: row.get(5)?,
-    started_at: row.get(6)?,
-    retry_of_run_id: row.get(7)?,
-    outcome: row.get(8)?,
-    finish_seq: row.get(9)?,
+    id: row.get(0).unwrap_or_default(),
+    session_id: row.get(1).unwrap_or_default(),
+    doc: row.get(2).unwrap_or_default(),
+    facts: row.get(3).unwrap_or_default(),
+    file_sig: row.get(4).unwrap_or_default(),
+    pid: row.get(5).unwrap_or_default(),
+    started_at: row.get(6).unwrap_or_default(),
+    retry_of_run_id: row.get(7).unwrap_or_default(),
+    outcome: row.get(8).unwrap_or_default(),
+    finish_seq: row.get(9).unwrap_or_default(),
   })
 }
 

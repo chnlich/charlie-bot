@@ -567,9 +567,15 @@ fn run_facts_value(facts: &RunFacts) -> Value {
       Value::Array(ids.into_iter().map(|id| id.map_or(Value::Null, Value::String)).collect()),
     );
   }
-  let mut withheld: Vec<&String> = facts.withheld.iter().collect();
+  let mut withheld: Vec<&String> = facts.withheld.keys().collect();
   withheld.sort();
-  json!({"outcomes": outcomes, "stop_requests": stop_requests, "withheld": withheld})
+  // Older readers use the sorted ids. A checkpoint with ids alone cannot recover their reasons.
+  json!({
+    "outcomes": outcomes,
+    "stop_requests": stop_requests,
+    "withheld": withheld,
+    "withheld_reasons": facts.withheld,
+  })
 }
 
 fn run_facts_from_value(value: &Value) -> Option<RunFacts> {
@@ -604,12 +610,11 @@ fn run_facts_from_value(value: &Value) -> Option<RunFacts> {
       Some((run_id.clone(), ids))
     })
     .collect::<Option<HashMap<_, _>>>()?;
-  let withheld = object
-    .get("withheld")?
-    .as_array()?
-    .iter()
-    .map(|id| id.as_str().map(str::to_string))
-    .collect::<Option<HashSet<_>>>()?;
+  let withheld = match object.get("withheld_reasons") {
+    Some(value) => serde_json::from_value(value.clone()).ok()?,
+    None if object.get("withheld")?.as_array()?.is_empty() => HashMap::new(),
+    None => return None,
+  };
   Some(RunFacts {
     outcomes,
     stop_requests,

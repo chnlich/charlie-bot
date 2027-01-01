@@ -48,6 +48,7 @@ mod runtime_lag_probe;
 #[cfg(test)]
 mod startup_listener_tests;
 mod state;
+mod state_sync;
 mod stop_budget;
 mod store_setup;
 
@@ -529,6 +530,7 @@ async fn run(
   memory_accounting::start(Arc::clone(&state.features.store), memory_accounting_log);
   runtime_lag_probe::start(runtime_lag_probe_log);
 
+  let state_features = Arc::clone(&state.features);
   let service =
     ServiceExt::<Request>::into_make_service_with_connect_info::<ConnectionInfo>(app::build(state));
   let (stop_sender, stop_receiver) = tokio::sync::oneshot::channel::<()>();
@@ -543,6 +545,7 @@ async fn run(
     tokio::spawn(
       async move { axum::serve(listener, service).with_graceful_shutdown(shutdown).await },
     );
+  state_sync::start(state_features, startup_stop);
   let request = signal_receiver.await.expect("the signal monitor sends the first stop signal");
   // The receiver lives until the server task ends; a send to an ended server has nothing to stop.
   let _ = stop_sender.send(());

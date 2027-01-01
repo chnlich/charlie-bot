@@ -388,6 +388,11 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
           'overflow-y:auto;pointer-events:none}' +
         '.' + GLOBAL_PREFIX + '-dock-side{top:0;right:0;bottom:0;width:' + RAIL_WIDTH + 'px;padding:' + RAIL_PADDING + 'px}' +
         '.' + GLOBAL_PREFIX + '-dock-bottom{left:0;right:0;bottom:0;max-height:60vh;padding:8px}' +
+        // The side dock scrolls, so it cuts off all that a box draws past RAIL_PADDING: a wider shadow ends in
+        // a hard edge.
+        ['tray', 'popover', 'shortcut', 'shortcut-reason'].map(function(part) {
+          return '.' + GLOBAL_PREFIX + '-dock-side .' + GLOBAL_PREFIX + '-' + part;
+        }).join(',') + '{box-shadow:0 4px ' + RAIL_PADDING + 'px rgba(0,0,0,.35)}' +
         '.' + GLOBAL_PREFIX + '-stack{display:flex;flex-direction:column-reverse;gap:8px;min-width:0;margin-top:auto;' +
           'pointer-events:none}' +
         '.' + GLOBAL_PREFIX + '-stack>*{width:100%;pointer-events:auto}' +

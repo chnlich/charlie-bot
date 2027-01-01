@@ -111,10 +111,13 @@ sides of a before/after pair set the same value, so the pages the pair compares 
 A serve-trial side whose driver is `dev/improve/page-load/perf-side.sh` — whether a round runs it or
 `dev/improve/side-outside-round.sh --side page-load` does — reads the host's five-minute load average, the second
 field of `/proc/loadavg`, before it takes the bench lock, writes its side record or starts any trial, server or
-browser work; at 10.00 or higher it exits 10 and starts nothing — stderr carries `capacity-skip` with the host, the
-measured load5 and the threshold, a host-capacity skip, not a defect, the threshold fixed at 10 for every direction
-and member with no setting naming it — and an unreadable load exits 3. A serve side that is no perf measurement
-never reads the load.
+browser work. At 10.00 or higher it waits, reading again every 15 s, and goes on at the first reading under 10; a
+waiting side holds no lock. After 900 s of waiting it exits 10 and starts nothing — stderr carries `capacity-skip` with
+the host, the last load5, the threshold and the seconds waited, a host-capacity skip, not a defect, the threshold fixed
+at 10 for every direction and member with no setting naming it. An unreadable load exits 3 at once. A side that the
+gate ends has no side record, so its stderr names the outcome. The gate's 900 s and the bench lock's 900 s both exceed
+the 895 s of one foreground call, so a round starts this side as "A side past one tool call" states. A serve side that
+is no perf measurement never reads the load. A round starts the side and runs no load gate of its own before it.
 
 Each serve trial side leaves one side record in the evidence directory; the record names that side's unique raw
 output directory, which its command runs with as `IMPROVE_SIDE_OUTPUT` and `CHARLIEBOT_RELEASE_RUN_DIR`. The round

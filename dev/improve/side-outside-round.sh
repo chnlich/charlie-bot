@@ -29,6 +29,9 @@
 # CHARLIEBOT_TRIAL_PROBE_ANSWER. The probe member's credential key stays in the round profile home's credentials.yaml,
 # read in place under the credential the answer names. Nothing prints a secret and no credential file leaves the host.
 #
+# A page-load side can wait 900 s for the host's load (side-capacity.sh) and then 900 s for the bench lock before it
+# measures, so a caller whose foreground command has a time limit runs this entry in the background.
+#
 # IMPROVE_TRIAL_USE_LOCK reaches dev/improve/trial-side.sh unchanged, so the caller chooses whether the side holds the
 # host's bench lock. The side's record and raw output stay in its run directory, which this entry prints on stderr.
 #

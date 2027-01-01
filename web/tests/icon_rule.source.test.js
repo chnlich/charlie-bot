@@ -34,6 +34,7 @@ const REACTION_REASON = 'a chat platform\'s reaction emoji or its test fixture: 
 const TEST_DATA_REASON = 'test data for text escaping: the character under test, not an icon';
 const PROSE_REASON = 'an ellipsis or arrow inside a sentence or a label: text, not an icon';
 const HEADING_FIXTURE_REASON = 'page heading test data: an SVG title the heading code must skip, not an icon';
+const TAB_TITLE_REASON = 'the ✓ before a tab\'s title: a title holds text only';
 const TELEGRAM_ALERT_REASON = 'a cron load-failure alert sent to Telegram: notification text, not drawn as an icon';
 
 function byFile(file, rows) {
@@ -53,6 +54,9 @@ const EXCEPTIONS = [
   ]),
   ...byFile('web/static/js/chat/model-switch.js', [
     ["'Model switched: ' + from + ' → ' + to", PROSE_REASON],
+  ]),
+  ...byFile('web/features/artifacts/static/artifact-comments-notice.js', [
+    ['var TITLE_MARK = \'✓ \';', TAB_TITLE_REASON],
   ]),
   ...byFile('prompts/debug_template.html', [
     ['<svg viewBox="0 0 930 110" xmlns="http://www.w3.org/2000/svg" role', DIAGRAM_REASON],

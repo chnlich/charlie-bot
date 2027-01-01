@@ -363,6 +363,6 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       if (commentState.dock) place(event.target === document.body || event.target === document);
     }, true);
 
-    window.__cbcArtifactParts.scheduleMarks = scheduleMarks;
+    Object.assign(window.__cbcArtifactParts, {scheduleMarks, outOfSight});
   })();
 }

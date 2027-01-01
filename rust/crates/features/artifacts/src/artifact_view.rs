@@ -323,6 +323,7 @@ fn inject_artifact_ui(
     "artifact-comments-blocks",
     "artifact-linked-section",
     "artifact-comments-tray",
+    "artifact-comments-notice",
     "artifact-comments-ask",
     "artifact-comments-marks",
     "artifact-comments-install",

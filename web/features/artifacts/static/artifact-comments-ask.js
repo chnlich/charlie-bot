@@ -1,7 +1,7 @@
 // The comment box's "Ask now": the server's read-only agent looks up what the answer needs, and the box shows its
 // present step and the newest text it has written, then the answer and what it read. A question outlives its box and its page load: the tab keeps it
 // beside the comment drafts, the server keeps each answer for every tab and device, and a passage whose box is closed
-// carries a mark that opens it again.
+// carries a mark that opens it again. An answer that arrives out of sight goes to artifact-comments-notice.js.
 if (!framed || _hasPanelReviewMarker(window.location.hash)) {
   (function() {
     const {GLOBAL_PREFIX, UI_CLASS, artifactPath, cleanText, contextFor, setPopoverError, ENTRY_KIND,
@@ -27,6 +27,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     var asks = [];
     // The open box, while it shows one passage.
     var box = null;
+    // The questions whose run this page load saw going. Only their answers give a notice.
+    var watched = new WeakSet();
 
     function loadScript(file) {
       return new Promise(function(resolve, reject) {
@@ -350,11 +352,23 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       showMark(ask);
     }
 
+    // `ask` has just ended. An open box on its passage shows the end itself.
+    function arrived(ask) {
+      if (!watched.has(ask) || (box && box.block === ask.block)) return;
+      window.__cbcArtifactParts.noticeAnswer(ask.block, ask.state === 'failed');
+    }
+
+    function watch(ask) {
+      watched.add(ask);
+      window.__cbcArtifactParts.expectAnswer();
+    }
+
     function end(ask, fields) {
       delete ask.so_far;
       Object.assign(ask, fields);
       save();
       show(ask);
+      arrived(ask);
     }
 
     // The server's JSON answer, or a thrown error that carries the status.
@@ -458,9 +472,13 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
           Object.assign(ask, body);
           // The page's records may have brought this answer in first.
           if (ask.answered_at) ask.history = ask.history.filter(turn => turn.answered_at !== ask.answered_at);
-          if (ask.state === 'working') again();
+          if (ask.state === 'working') {
+            watch(ask);
+            again();
+          }
           save();
           show(ask);
+          if (ask.state !== 'working') arrived(ask);
         })
         : call(PAGE_ASK_PATH, {
           method: 'POST',
@@ -489,10 +507,12 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
               delete ask.so_far;
               ask.id = null;
               ask.resent = true;
+              watch(ask);
               poll(ask);
             }
             save();
             show(ask);
+            if (ask.state !== 'working') arrived(ask);
           });
           return;
         }
@@ -530,6 +550,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       box.errorLine.textContent = box.standing.text;
       box.errorLine.style.display = box.standing.display;
       box.textarea.focus();
+      watch(ask);
       save();
       show(ask);
       preloadRenderer();
@@ -556,6 +577,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       node.cbcShowAsk = function(words) {
         here.standing = {text: errorLine.textContent, display: errorLine.style.display};
         box = here;
+        window.__cbcArtifactParts.forgetNotice(block);
         var ask = askOf(block);
         textarea.value = ask && ask.draft || '';
         var quoted = '“' + words + '”';

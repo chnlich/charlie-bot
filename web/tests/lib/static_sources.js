@@ -58,8 +58,7 @@ function readVoiceInputStatic() {
 // suite runs each part into its vm context under the part's own name, as the page does.
 const ARTIFACT_COMMENTS_PARTS = [
   'artifact-comments.js', 'artifact-comments-blocks.js', 'artifact-linked-section.js', 'artifact-comments-tray.js',
-  'artifact-comments-ask.js', 'artifact-comments-marks.js',
-  'artifact-comments-install.js',
+  'artifact-comments-notice.js', 'artifact-comments-ask.js', 'artifact-comments-marks.js', 'artifact-comments-install.js',
 ];
 function readArtifactCommentsParts() {
   return ARTIFACT_COMMENTS_PARTS.map((name) => ({name, source: readPackageStatic('features', 'artifacts', name)}));

@@ -123,12 +123,11 @@ The reader stops at a result, a rule or a question about something that the page
 - Set the scene first: the conclusion and what is asked of the reader, what the thing is for and who uses it, and the
   problem that set this off, with why it matters.
 - Follow one real case with named actors and values, small enough to check by hand: "jobs 4 and 7 both ask for
-  the last free GPU". Say who does what, in order, one thing per step, before the first result, rule or question that
-  rests on it.
-- Carry that case to the end: how it runs now, how it runs after the change, where it fails and, beside each question,
-  what each option does to it.
-- Keep the main line light: a count, a formula, an exception or a second case comes after the walk, and only when the
-  conclusion or a choice needs it. The rest folds or stays out.
+  the last free GPU". Say who does what, in order, before the first result, rule or question that rests on it.
+- Carry that case to the end: how it runs now, how it runs after the change and where it fails. Each question, also one
+  added later, shows what it is about and what each option does to a case.
+- Beside each point, give the facts the reader needs to judge it, such as what a test covered, and say each thing
+  once. The rest folds or stays out.
 - Say each name and each measure, where it first appears, by what it does in the case: who is cut off by which limit,
   what is compared with what and which way is good. Where the plain description serves, use it alone.
 - Give each step its reason beside it, from what the reader wants or has said. State a risk with its remedy.

@@ -67,10 +67,11 @@ Edit profile-home files in place. Never stage, commit, or push them, even when `
 
 ## Person-Identifying Session Content Boundary
 
-Repo-level shared files carry no material that identifies a real person when read together with the repository's public
-authorship: names, orders, preferences, schedules, or other session-derived personal data. Examples in skills and docs
-are synthetic end to end, covering people, items, and quantities, even when a real session supplies the template. The
-authoring-time test: a reader who knows this repository's owner learns nothing about any real person from the content.
+Repo-level shared files are public text, so AGENTS.md's Public Text rule governs them: they carry no material that
+identifies a real person when read together with the repository's public authorship, meaning names, orders,
+preferences, schedules, or other session-derived personal data. Examples in skills and docs are synthetic end to end,
+covering people, items, and quantities, even when a real session supplies the template. The authoring-time test: a
+reader who knows this repository's owner learns nothing about any real person from the content.
 `dev/check-skills-host-leak.sh` scans for host identifiers only, so this boundary rides on the author's judgment. A
 skill drafted from a live session applies the test to every example before it lands.
 

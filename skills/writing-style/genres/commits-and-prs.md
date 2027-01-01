@@ -21,7 +21,7 @@ Style for commit messages and pull request descriptions.
 ## Evidence
 
 - Quantify the problem and the improvement; name each number's source so the reviewer can rerun it.
-- When a failing case exists, give it in full:
+- When a failing case exists, tell it by the program's behavior (AGENTS.md, Public Text):
   - the input that triggers it
   - the observed cost
   - how often it occurs

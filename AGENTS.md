@@ -87,3 +87,14 @@ quick-edit that would alter a page stops and reports that.
 - Commit frequently with descriptive messages
 - Format: `type(scope): description` (feat, fix, refactor, test, docs)
 - Make atomic commits (one logical change per commit)
+
+## Public Text
+
+A public repository shows an outsider its commit messages, pull request titles, bodies and comments, code comments,
+test names and test data. Each gives its reason in general words and made-up data; the real case stays in the session.
+
+- A failing case is told by the program's behavior (input form, cost, frequency).
+- A story, quote, conversation, amount or work of a real person, team or employer is replaced as a whole by an
+  invented one, since masking the names keeps the story readable.
+- A commit or pull request text does not point to the real case or say that something was replaced.
+- Timings, counts, dates of faults, run, round and session ids, and measured limits stay allowed.

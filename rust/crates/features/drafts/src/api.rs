@@ -450,19 +450,19 @@ pub(crate) mod tests {
   #[tokio::test]
   async fn a_draft_with_a_bare_taste_id_is_refused_with_422_naming_it() {
     let (home, features, tasks) = test_support::home(SyntheticPlatform::scripted(Vec::new()));
-    write_taste_row(home.path(), "T634", "2026-10-05T10:00:00Z");
+    write_taste_row(home.path(), "T2703", "2026-05-19T08:00:00Z");
     let session = test_support::create_session(&features, "draft-bare-taste-id").await;
 
     let (status, value) = answer(
       service(&tasks)
-        .oneshot(register_request(&session, json!({"channel": "C1"}), "按 T634 保留原文\n", None))
+        .oneshot(register_request(&session, json!({"channel": "C1"}), "按 T2703 核对数字\n", None))
         .await
         .unwrap(),
     )
     .await;
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(value["detail"].as_str().unwrap().contains("shorthand-glossed: T634"), "{value}");
+    assert!(value["detail"].as_str().unwrap().contains("shorthand-glossed: T2703"), "{value}");
     assert!(
       events(&features, &session)
         .iter()
@@ -473,7 +473,7 @@ pub(crate) mod tests {
   #[tokio::test]
   async fn a_draft_with_a_glossed_taste_id_registers() {
     let (home, features, tasks) = test_support::home(SyntheticPlatform::scripted(Vec::new()));
-    write_taste_row(home.path(), "T634", "2026-10-05T10:00:00Z");
+    write_taste_row(home.path(), "T2703", "2026-05-19T08:00:00Z");
     let session = test_support::create_session(&features, "draft-glossed-taste-id").await;
 
     let (status, _value) = answer(
@@ -481,7 +481,7 @@ pub(crate) mod tests {
         .oneshot(register_request(
           &session,
           json!({"channel": "C1"}),
-          "按 T634（10-05：保留你的原文）\n",
+          "按 T2703（5-19：核对数字）\n",
           None,
         ))
         .await

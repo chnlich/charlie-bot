@@ -303,15 +303,14 @@ mod tests {
   #[test]
   fn the_shorthand_outcome_fails_a_page_the_hooks_refuse_and_passes_the_rest() {
     let hooks = StubTasteHooks;
-    let (dir, bare) = write_page("bare_taste_id.html", "<p>推翻 T978</p>");
-    let (_dir2, glossed) =
-      write_page("plan_glossed_v1.html", "<p>推翻 T978（10-19：一个代码常量）</p>");
+    let (dir, bare) = write_page("bare_taste_id.html", "<p>推翻 T2702</p>");
+    let (_dir2, glossed) = write_page("plan_glossed_v1.html", "<p>推翻 T2702（4-2：周六闭馆）</p>");
 
     let failed = shorthand_glossed(&bare, dir.path(), &hooks).expect("the check runs");
     assert_eq!(failed.len(), 1);
     assert_eq!(failed[0].name, SHORTHAND_GLOSSED);
     assert!(!failed[0].passed);
-    assert!(failed[0].detail.contains("shorthand-glossed: T978"), "{}", failed[0].detail);
+    assert!(failed[0].detail.contains("shorthand-glossed: T2702"), "{}", failed[0].detail);
 
     let passed = shorthand_glossed(&glossed, dir.path(), &hooks).expect("the check runs");
     assert!(passed[0].passed, "{}", passed[0].detail);

@@ -421,7 +421,7 @@ mod tests {
 
     fn check_shorthand_page(&self, page: &Path, _home: &Path) -> anyhow::Result<Option<String>> {
       let bare = page.file_name().is_some_and(|name| name == "bare_taste_id.html");
-      Ok(bare.then(|| "shorthand-glossed: T978 has no gloss".to_owned()))
+      Ok(bare.then(|| "shorthand-glossed: T2702 has no gloss".to_owned()))
     }
 
     fn library_ids_in(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<BTreeSet<String>> {
@@ -682,7 +682,7 @@ mod tests {
     setup_directory_lane(home.path(), &lane);
     let page = home.path().join("artifacts").join("bare_taste_id.html");
     fs::create_dir_all(page.parent().unwrap()).unwrap();
-    fs::write(&page, "<p>T978</p>").unwrap();
+    fs::write(&page, "<p>T2702</p>").unwrap();
     let host = test_host(home.path());
     let args = PublishArgs { artifact: page, lane_options: Vec::new() };
 
@@ -690,8 +690,8 @@ mod tests {
     let other_session =
       publish_error_message(publish_parsed_for_session(&args, &host, Some("worker-session")));
 
-    assert!(no_session.contains("shorthand-glossed: T978"), "{no_session}");
-    assert!(other_session.contains("shorthand-glossed: T978"), "{other_session}");
+    assert!(no_session.contains("shorthand-glossed: T2702"), "{no_session}");
+    assert!(other_session.contains("shorthand-glossed: T2702"), "{other_session}");
     assert_eq!(fs::read_dir(&lane).unwrap().count(), 1);
   }
 

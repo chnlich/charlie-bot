@@ -360,18 +360,20 @@ fn a_latin_identifier_with_an_underscore_is_one_term_and_a_gloss_after_it_explai
   // The underscore joins the identifier's parts as a dot or a colon does: no fragment of it
   // becomes a candidate.
   assert_eq!(
-    decided("这次要包含 im:message.group_msg；之后再说", &[], &[]).1,
-    ["im:message.group_msg"]
+    decided("这次要包含 portal:library.hours_extend；之后再说", &[], &[]).1,
+    ["portal:library.hours_extend"]
   );
-  assert!(decided("这次要包含 im:message.group_msg（读群消息的权限）", &[], &[]).1.is_empty());
+  assert!(
+    decided("这次要包含 portal:library.hours_extend（延长开放时间的权限）", &[], &[]).1.is_empty()
+  );
 }
 
 #[test]
 #[ignore = "integration"]
 fn a_fork_label_glossed_at_its_first_use_and_defined_by_its_option_line_is_no_finding() {
-  let visible = "请你回复「已发布」（表示你在后台发布了含机器人能力的新版本并已获批）或「先不弄」（表示暂时不用飞书）。\n\
-    已发布：你在后台发布的版本已获批。先不弄：飞书入口继续关着。";
-  let fork_labels = ["已发布".to_string(), "先不弄".to_string()];
+  let visible = "请你回复「新时段已生效」（表示你在网站后台更新了新的开放时间并已获批）或「先不改」（表示暂时保留旧页面）。\n\
+    新时段已生效：你在后台发布的页面已获批。先不改：网站入口继续用旧页面。";
+  let fork_labels = ["新时段已生效".to_string(), "先不改".to_string()];
   let selection = select(visible, &[], &vocabulary(), &[], &[], &fork_labels).unwrap();
   let finding_texts: Vec<&str> = selection.findings.iter().map(|term| term.text.as_str()).collect();
   assert!(finding_texts.is_empty(), "{finding_texts:?}");
@@ -384,16 +386,16 @@ fn a_fork_label_glossed_at_its_first_use_and_defined_by_its_option_line_is_no_fi
 #[test]
 #[ignore = "integration"]
 fn a_waiting_page_with_glossed_fork_labels_has_no_finding_and_no_identifier_part_candidate() {
-  let html = "<section id=\"q1\"><h2>1. 飞书机器人发布了吗</h2>\
-    <p>请你回复「已发布」（表示你在后台发布了含机器人能力的新版本并已获批）或「先不弄」（表示暂时不用飞书）。</p>\
+  let html = "<section id=\"q1\"><h2>1. 图书馆开放时间更新了吗</h2>\
+    <p>请你回复「新时段已生效」（表示你在网站后台更新了新的开放时间并已获批）或「先不改」（表示暂时保留旧页面）。</p>\
     <div class=\"fork\" id=\"fork-1\">\
-    <p class=\"q\"><span class=\"fn\">1</span> 机器人能力和新版本现在发布并通过审批了吗？</p>\
+    <p class=\"q\"><span class=\"fn\">1</span> 新的开放时间现在发布并通过审批了吗？</p>\
     <ul>\
-    <li>「已发布」：你在后台发布的版本含机器人能力和读群消息权限并已获批。</li>\
-    <li>「先不弄」：飞书入口继续关着，本项从待办撤掉。</li>\
+    <li>「新时段已生效」：你在后台发布的页面含新的开放时间和读者留言板功能并已获批。</li>\
+    <li>「先不改」：网站入口继续用旧页面，本项从待办撤掉。</li>\
     </ul>\
-    <p class=\"rec\"><b>推荐：</b>你有空时在后台发布版本，然后回「已发布」。</p>\
-    <p>依据的先例：T1195（11-4：读群里全部消息，需要管理员批敏感权限 im:message.group_msg；这次后台审批要包含这项权限）。</p>\
+    <p class=\"rec\"><b>推荐：</b>你有空时在后台发布新页面，然后回「新时段已生效」。</p>\
+    <p>依据的先例：T2701（2-11：开放周末延长时间，需要管理员批敏感权限 portal:library.hours_extend；这次改版要包含这项权限）。</p>\
     </div></section>";
   let visible = crate::cold_read::visible_text(html).unwrap();
   let marked = crate::cold_read_coined::marked_terms(html).unwrap();
@@ -402,10 +404,13 @@ fn a_waiting_page_with_glossed_fork_labels_has_no_finding_and_no_identifier_part
   let finding_texts: Vec<&str> = selection.findings.iter().map(|term| term.text.as_str()).collect();
   assert!(finding_texts.is_empty(), "{finding_texts:?}");
   let candidates = selection.candidate_texts();
-  assert!(!candidates.iter().any(|text| text == "已发布" || text == "先不弄"), "{candidates:?}");
-  let parts = ["msg", "im:message.group"];
+  assert!(
+    !candidates.iter().any(|text| text == "新时段已生效" || text == "先不改"),
+    "{candidates:?}"
+  );
+  let parts = ["extend", "portal:library.hours"];
   assert!(!candidates.iter().any(|text| parts.contains(&text.as_str())), "{candidates:?}");
-  assert_eq!(candidates, ["im:message.group_msg"]);
+  assert_eq!(candidates, ["portal:library.hours_extend"]);
 }
 
 #[test]
@@ -661,22 +666,22 @@ fn user_texts_are_the_string_messages_of_the_user_in_archives_and_the_live_log()
   assert!(user_texts(&dirs, &[], || anyhow::bail!("never read")).unwrap().is_empty());
 }
 
-/// A waiting page of the feishu item as the page writes it: its top paragraph sits before its
+/// A waiting page of the library item as the page writes it: its top paragraph sits before its
 /// first section, and the section holds the fork. `publish` and `hold` are the option names,
 /// written the same in every place they appear. `extra` goes into the section before the fork.
-fn feishu_waiting_page(publish: &str, hold: &str, extra: &str) -> String {
+fn library_waiting_page(publish: &str, hold: &str, extra: &str) -> String {
   format!(
-    "<p>请你回复「{publish}」（表示你在后台发布了含机器人能力的新版本并已获批）或「{hold}」（表示暂时不用飞书）。</p>\
-    <section id=\"q1\"><h2>1. 飞书机器人发布了吗</h2>\
-    <p>你 12-15 在汇总页上回复飞书应用设置已做好。我们查了：飞书接口仍然返回错误码 11205。</p>{extra}\
+    "<p>请你回复「{publish}」（表示你在网站后台更新了新的开放时间并已获批）或「{hold}」（表示暂时保留旧页面）。</p>\
+    <section id=\"q1\"><h2>1. 图书馆开放时间更新了吗</h2>\
+    <p>你 4-18 在汇总页上回复图书馆网站的改版申请已提交。我们查了：网站接口仍然返回错误码 60931。</p>{extra}\
     <div class=\"fork\" id=\"fork-1\">\
-    <p class=\"q\"><span class=\"fn\">1</span> 飞书开发者后台里，机器人能力和新版本现在发布并通过审批了吗？</p>\
+    <p class=\"q\"><span class=\"fn\">1</span> 图书馆网站后台里，新的开放时间现在发布并通过审批了吗？</p>\
     <ul>\
-    <li>「{publish}」：你在后台发布的版本含机器人能力和读群消息权限并已获批。</li>\
-    <li>「{hold}」：飞书入口继续关着，本项从待办撤掉。</li>\
+    <li>「{publish}」：你在后台发布的页面含新的开放时间和读者留言板功能并已获批。</li>\
+    <li>「{hold}」：网站入口继续用旧页面，本项从待办撤掉。</li>\
     </ul>\
-    <p class=\"rec\"><b>推荐：</b>你有空时在后台发布版本，然后回「{publish}」。只有你的账号能改开发者后台。</p>\
-    <p>依据的先例：T1195（11-4：读群里全部消息，需要管理员批敏感权限 im:message.group_msg；这次后台审批要包含这项权限）。</p>\
+    <p class=\"rec\"><b>推荐：</b>你有空时在后台发布新页面，然后回「{publish}」。只有你的账号能改网站后台。</p>\
+    <p>依据的先例：T2701（2-11：开放周末延长时间，需要管理员批敏感权限 portal:library.hours_extend；这次改版要包含这项权限）。</p>\
     </div></section>"
   )
 }
@@ -696,12 +701,12 @@ fn decide_fork_labels(source: &str) -> (Vec<String>, Vec<String>) {
 fn a_fork_option_label_is_defined_by_its_option_line_wherever_the_waiting_page_repeats_it() {
   // The labels as first written, and renamed to words that explain themselves. Each option line
   // defines its label, and the top paragraph and the recommendation repeat it. The precedent's
-  // im:message.group_msg makes im:message.group a prefix that is no term of its own. Each decision
-  // comes on each of eight runs.
-  for (publish, hold) in [("已发布", "先不弄"), ("后台新版本已发布", "暂时不用飞书")]
+  // portal:library.hours_extend makes portal:library.hours a prefix that is no term of its own.
+  // Each decision comes on each of eight runs.
+  for (publish, hold) in [("新时段已生效", "先不改"), ("网站后台新时段已生效", "暂时保留旧页面")]
   {
-    let page = feishu_waiting_page(publish, hold, "");
-    let labels = [publish, hold, "im:message.group"];
+    let page = library_waiting_page(publish, hold, "");
+    let labels = [publish, hold, "portal:library.hours"];
     let opening = first_section(&page).unwrap();
     for source in [opening, page.as_str()] {
       let first = decide_fork_labels(source);
@@ -717,9 +722,9 @@ fn a_fork_option_label_is_defined_by_its_option_line_wherever_the_waiting_page_r
 #[test]
 #[ignore = "integration"]
 fn a_quote_that_no_option_line_defines_stays_a_finding_on_the_waiting_page() {
-  let page = feishu_waiting_page("已发布", "先不弄", "<p>另外「后台审批通道」还没开。</p>");
+  let page = library_waiting_page("新时段已生效", "先不改", "<p>另外「旧页面下线」还没排期。</p>");
   let (findings, _) = decide_fork_labels(first_section(&page).unwrap());
-  assert_eq!(findings, ["后台审批通道"]);
+  assert_eq!(findings, ["旧页面下线"]);
 }
 
 #[test]
@@ -728,15 +733,15 @@ fn a_fork_label_without_a_gloss_is_defined_by_its_option_line_in_each_repeat() {
   // Each option line names its label and no gloss follows it, and the top paragraph does not name the labels. The
   // recommendation and the undo text repeat the label in quotes, and each repeat is explained by its option line.
   let page = "<p>请你在下面的问题里选一项回复。</p>\
-    <section id=\"q1\"><h2>1. 飞书机器人发布了吗</h2>\
+    <section id=\"q1\"><h2>1. 图书馆开放时间更新了吗</h2>\
     <div class=\"fork\" id=\"fork-1\">\
-    <p class=\"q\"><span class=\"fn\">1</span> 飞书开发者后台里，机器人能力现在发布并通过审批了吗？</p>\
+    <p class=\"q\"><span class=\"fn\">1</span> 图书馆网站后台里，新的开放时间现在发布并通过审批了吗？</p>\
     <ul>\
-    <li>「已发布」在后台发布了含机器人能力的新版本，并已获批。</li>\
-    <li>「先不弄」暂时不用飞书，本项从待办撤掉。</li>\
+    <li>「新时段已生效」在后台发布了含新的开放时间和读者留言板功能的页面，并已获批。</li>\
+    <li>「先不改」暂时保留旧页面，本项从待办撤掉。</li>\
     </ul>\
-    <p class=\"rec\"><b>推荐：</b>你有空时在后台发布版本，然后回「已发布」。</p>\
-    <p>撤销：回复「已发布」，我再切回。</p>\
+    <p class=\"rec\"><b>推荐：</b>你有空时在后台发布新页面，然后回「新时段已生效」。</p>\
+    <p>撤销：回复「新时段已生效」，我再切回。</p>\
     </div></section>";
   for source in [first_section(page).unwrap(), page] {
     let (findings, _) = decide_fork_labels(source);

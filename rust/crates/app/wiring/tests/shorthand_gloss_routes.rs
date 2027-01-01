@@ -31,9 +31,9 @@ const ROUTE_PACKAGES: &[(&str, SubsetRegister)] = &[
   ("features.web_reply", |hooks, _| charliebot_web_reply::register(hooks)),
 ];
 
-/// The taste rows the tests cite: T636 decided 10-05 and T978 decided 10-19, in UTC.
+/// The taste rows the tests cite: T2701 decided 3-14 and T2702 decided 4-2, in UTC.
 const ROWS: [(&str, &str); 2] =
-  [("T636", "2026-10-05T23:02:19.223756Z"), ("T978", "2026-10-19T22:43:38.463373Z")];
+  [("T2701", "2026-03-14T09:30:00Z"), ("T2702", "2026-04-02T15:45:00Z")];
 
 struct Server {
   _home: TempDir,
@@ -140,19 +140,19 @@ async fn a_status_set_refuses_a_bare_id_in_a_waiting_context_and_in_now() {
   let (status, body) = post(
     &app,
     STATUS_UNREAD,
-    json!({"session_id": SESSION_ID, "text": waiting_text("选哪个方案？", "推翻 T636 的选择")}),
+    json!({"session_id": SESSION_ID, "text": waiting_text("选哪个方案？", "推翻 T2701 的选择")}),
   )
   .await;
   assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
   let detail = body["detail"].as_str().expect("the refusal carries a detail");
-  assert!(detail.contains("shorthand-glossed: T636 has no gloss"), "{detail}");
+  assert!(detail.contains("shorthand-glossed: T2701 has no gloss"), "{detail}");
 
-  let now = json!({"now": "按 T978 推进"}).to_string();
+  let now = json!({"now": "按 T2702 推进"}).to_string();
   let (status, body) =
     post(&app, STATUS_UNREAD, json!({"session_id": SESSION_ID, "text": now})).await;
   assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
   assert!(
-    body["detail"].as_str().is_some_and(|detail| detail.contains("shorthand-glossed: T978")),
+    body["detail"].as_str().is_some_and(|detail| detail.contains("shorthand-glossed: T2702")),
     "{body}"
   );
 }
@@ -161,7 +161,7 @@ async fn a_status_set_refuses_a_bare_id_in_a_waiting_context_and_in_now() {
 async fn a_status_text_glossed_with_the_wrong_date_names_the_expected_date() {
   let server = Server::new(None);
   let app = support::router(&server.features);
-  let now = json!({"now": "按 T978（10-18：中英混写要打回）推进"}).to_string();
+  let now = json!({"now": "按 T2702（4-1：周六闭馆）推进"}).to_string();
 
   let (status, body) =
     post(&app, STATUS_UNREAD, json!({"session_id": SESSION_ID, "text": now})).await;
@@ -170,7 +170,7 @@ async fn a_status_text_glossed_with_the_wrong_date_names_the_expected_date() {
   assert!(
     body["detail"]
       .as_str()
-      .is_some_and(|detail| detail.contains("T978 gloss lacks its UTC date 10-19")),
+      .is_some_and(|detail| detail.contains("T2702 gloss lacks its UTC date 4-2")),
     "{body}"
   );
 }
@@ -181,10 +181,10 @@ async fn a_reply_with_a_bare_id_is_held_by_the_check_and_a_glossed_one_passes() 
   let app = support::router(&server.features);
 
   let (status, body) =
-    post(&app, REPLY_UNREAD, json!({"session_id": SESSION_ID, "text": "推翻 T636 的做法"})).await;
+    post(&app, REPLY_UNREAD, json!({"session_id": SESSION_ID, "text": "推翻 T2701 的做法"})).await;
   assert_eq!(status, StatusCode::OK, "{body}");
   assert_eq!(body["unread"], json!(true));
-  assert!(body["code_findings"].to_string().contains("shorthand-glossed: T636"), "{body}");
+  assert!(body["code_findings"].to_string().contains("shorthand-glossed: T2701"), "{body}");
   assert!(
     !server.events().contains("cold_read_check"),
     "the check records no round; the verb records the held one"
@@ -193,7 +193,7 @@ async fn a_reply_with_a_bare_id_is_held_by_the_check_and_a_glossed_one_passes() 
   let (status, body) = post(
     &app,
     REPLY_UNREAD,
-    json!({"session_id": SESSION_ID, "text": "推翻 T636（10-05：一个代码常量）的做法"}),
+    json!({"session_id": SESSION_ID, "text": "推翻 T2701（3-14：短标题不超十字）的做法"}),
   )
   .await;
   assert_eq!(status, StatusCode::OK, "{body}");
@@ -207,7 +207,7 @@ async fn an_unchanged_waiting_item_with_a_bare_id_passes_the_status_unread() {
     "now": null,
     "waiting": [{
       "text": "选哪个方案？",
-      "context": "推翻 T636 的选择",
+      "context": "推翻 T2701 的选择",
       "link": null,
       "kind": "user_action",
       "since": "2026-12-05T00:00:00Z",
@@ -222,7 +222,7 @@ async fn an_unchanged_waiting_item_with_a_bare_id_passes_the_status_unread() {
   let (status, body) = post(
     &app,
     STATUS_UNREAD,
-    json!({"session_id": SESSION_ID, "text": waiting_text("选哪个方案？", "推翻 T636 的选择")}),
+    json!({"session_id": SESSION_ID, "text": waiting_text("选哪个方案？", "推翻 T2701 的选择")}),
   )
   .await;
 
@@ -237,7 +237,7 @@ async fn an_unchanged_waiting_item_stored_after_the_release_started_passes_the_s
     "now": null,
     "waiting": [{
       "text": "选哪个方案？",
-      "context": "推翻 T636 的选择",
+      "context": "推翻 T2701 的选择",
       "link": null,
       "kind": "user_action",
       "since": "2026-12-10T03:00:00Z",
@@ -252,7 +252,7 @@ async fn an_unchanged_waiting_item_stored_after_the_release_started_passes_the_s
   let (status, body) = post(
     &app,
     STATUS_UNREAD,
-    json!({"session_id": SESSION_ID, "text": waiting_text("选哪个方案？", "推翻 T636 的选择")}),
+    json!({"session_id": SESSION_ID, "text": waiting_text("选哪个方案？", "推翻 T2701 的选择")}),
   )
   .await;
 
@@ -267,7 +267,7 @@ async fn an_edited_waiting_item_with_a_bare_id_is_refused_by_the_status_unread()
     "now": null,
     "waiting": [{
       "text": "选哪个方案？",
-      "context": "推翻 T636 的选择",
+      "context": "推翻 T2701 的选择",
       "link": null,
       "kind": "user_action",
       "since": "2026-12-10T03:00:00Z",
@@ -282,13 +282,13 @@ async fn an_edited_waiting_item_with_a_bare_id_is_refused_by_the_status_unread()
   let (status, body) = post(
     &app,
     STATUS_UNREAD,
-    json!({"session_id": SESSION_ID, "text": waiting_text("选哪个方案？", "推翻 T636 的选择，改过了")}),
+    json!({"session_id": SESSION_ID, "text": waiting_text("选哪个方案？", "推翻 T2701 的选择，改过了")}),
   )
   .await;
 
   assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
   assert!(
-    body["detail"].as_str().unwrap_or_default().contains("shorthand-glossed: T636"),
+    body["detail"].as_str().unwrap_or_default().contains("shorthand-glossed: T2701"),
     "{body}"
   );
 }
@@ -299,21 +299,21 @@ async fn a_posted_reply_with_a_bare_id_is_refused_and_leaves_no_event() {
   let app = support::router(&server.features);
 
   let (status, body) =
-    post(&app, REPLY_POST, json!({"session_id": SESSION_ID, "text": "推翻 T636 的做法"})).await;
+    post(&app, REPLY_POST, json!({"session_id": SESSION_ID, "text": "推翻 T2701 的做法"})).await;
 
   assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
   assert!(
-    body["detail"].as_str().is_some_and(|detail| detail.contains("shorthand-glossed: T636")),
+    body["detail"].as_str().is_some_and(|detail| detail.contains("shorthand-glossed: T2701")),
     "{body}"
   );
-  assert!(!server.events().contains("推翻 T636"), "a refused reply recorded its text");
+  assert!(!server.events().contains("推翻 T2701"), "a refused reply recorded its text");
 }
 
 #[tokio::test]
 async fn an_unchanged_now_with_a_bare_id_passes_and_a_changed_one_is_refused() {
   let stored = json!({
     "goal": null,
-    "now": "推翻 T636 的做法",
+    "now": "推翻 T2701 的做法",
     "waiting": [],
     "remaining": [],
     "updated_at": "2026-12-10T03:00:00Z",
@@ -324,7 +324,7 @@ async fn an_unchanged_now_with_a_bare_id_passes_and_a_changed_one_is_refused() {
   let (status, body) = post(
     &app,
     STATUS_UNREAD,
-    json!({"session_id": SESSION_ID, "text": json!({"now": "推翻 T636 的做法"}).to_string()}),
+    json!({"session_id": SESSION_ID, "text": json!({"now": "推翻 T2701 的做法"}).to_string()}),
   )
   .await;
   assert!(
@@ -335,12 +335,12 @@ async fn an_unchanged_now_with_a_bare_id_passes_and_a_changed_one_is_refused() {
   let (status, body) = post(
     &app,
     STATUS_UNREAD,
-    json!({"session_id": SESSION_ID, "text": json!({"now": "另一件事 T636 的做法"}).to_string()}),
+    json!({"session_id": SESSION_ID, "text": json!({"now": "另一件事 T2701 的做法"}).to_string()}),
   )
   .await;
   assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
   assert!(
-    body["detail"].as_str().unwrap_or_default().contains("shorthand-glossed: T636"),
+    body["detail"].as_str().unwrap_or_default().contains("shorthand-glossed: T2701"),
     "{body}"
   );
 }

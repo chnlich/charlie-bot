@@ -248,8 +248,47 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var floor = centred ? 0 : Math.min(ownMargin, own.left);
       root.style.setProperty('--cbc-body-ml', Math.max(floor, ownMargin - overlap) + 'px');
       root.style.setProperty('--cbc-body-mr', reserved + 'px');
-      root.style.setProperty('--cbc-body-pr',
-        (triggerRoom ? Math.max(ownPadRight, TRIGGER_STRIP) : ownPadRight) + 'px');
+      var padRight = triggerRoom ? Math.max(ownPadRight, TRIGGER_STRIP) : ownPadRight;
+      root.style.setProperty('--cbc-body-pr', padRight + 'px');
+      commentState.bodyPlace = {reserved: reserved, padRight: padRight};
+    }
+
+    // Where the reserved strip can be the body's right padding instead of its right margin, make it so: the content box
+    // stays as it was, the page's scrollbar goes to the window's edge, and the rail can widen over empty space without
+    // a change to the body. A body whose own box would show the difference keeps the margin. Returns the scrollbar's
+    // width when the body took the strip, else null.
+    function stretchBody() {
+      var root = document.documentElement;
+      var body = document.body;
+      var place = commentState.bodyPlace;
+      commentState.bodyStretch = 0;
+      root.style.setProperty('--cbc-body-mr', place.reserved + 'px');
+      root.style.setProperty('--cbc-body-pr', place.padRight + 'px');
+      var style = window.getComputedStyle(body);
+      var htmlStyle = window.getComputedStyle(root);
+      // With no background on the root, the body's background already covers the whole window.
+      var backgroundShows = function(of) {
+        return of.backgroundColor !== 'rgba(0, 0, 0, 0)' || of.backgroundImage !== 'none';
+      };
+      if (!place.reserved || style.position !== 'static' || style.transform !== 'none' || style.boxShadow !== 'none' ||
+          ['Top', 'Right', 'Bottom'].some(function(side) { return parseFloat(style['border' + side + 'Width']) > 0; }) ||
+          (backgroundShows(htmlStyle) && backgroundShows(style)) || body.scrollWidth > body.clientWidth) {
+        return null;
+      }
+      var left = body.getBoundingClientRect().left;
+      var width = body.clientWidth;
+      root.style.setProperty('--cbc-body-mr', '0px');
+      root.style.setProperty('--cbc-body-pr', (place.padRight + place.reserved) + 'px');
+      // A body with a width of its own would give the padding out of its content.
+      if (!(Math.abs(body.getBoundingClientRect().left - left) < 0.5 &&
+            Math.abs(body.clientWidth - width - place.reserved) < 0.5)) {
+        root.style.setProperty('--cbc-body-mr', place.reserved + 'px');
+        root.style.setProperty('--cbc-body-pr', place.padRight + 'px');
+        return null;
+      }
+      var scrollbar = body.offsetWidth - body.clientWidth - body.clientLeft;
+      commentState.bodyStretch = place.reserved + scrollbar;
+      return scrollbar;
     }
     // Places the rail for the window: its side class, the body's box, and the gutter's column. Runs before the
     // cards are built, because a card's height depends on its width.
@@ -263,7 +302,6 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       commentState.contentRight = null;
       fitRail();
       if (side) {
-        commentState.gutter.style.left = (window.innerWidth - RAIL_WIDTH + RAIL_PADDING) + 'px';
         commentState.gutter.style.width = (RAIL_WIDTH - 2 * RAIL_PADDING) + 'px';
       }
       return side;
@@ -325,41 +363,39 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       return Boolean(commentState.popover) && commentState.popover.classList.contains(GLOBAL_PREFIX + '-conversation');
     }
 
-    // The side rail takes the margin beside the body. With a conversation open it also takes the part of the body at
-    // the right that draws nothing, so its box can reach its full width. The content is measured once for each change.
+    // The side rail takes the strip reserved beside the body's content. With a conversation open it also takes what
+    // draws nothing at the right of that content, so its box can reach its full width. The page itself does not change.
+    // The content is measured once for each change.
     function fitRail() {
       if (!commentState.dock) return;
+      var open = conversationOpen();
       if (!railIsSide()) {
         commentState.dock.style.maxWidth = '';
+        commentState.dock.style.right = '';
         return;
       }
-      var root = document.documentElement;
+      if (open && commentState.contentRight !== null) return;
       var body = document.body;
-      var open = conversationOpen();
-      var full = CONVERSATION_WIDTH + 2 * RAIL_PADDING;
-      if (!open || commentState.contentRight === null) {
-        // Measure at the original page width even when the previous placement moved the scrollbar.
-        root.style.setProperty('--cbc-body-mr', (RAIL_WIDTH + (deviceHovers() ? TRIGGER_STRIP : 0)) + 'px');
-        var edge = body.getBoundingClientRect().right;
-        if (open && window.innerWidth - edge < full) {
-          var content = contentRight(edge);
-          if (body.scrollHeight > body.clientHeight) {
-            // Leave the scrollbar and the page's padding beside fixed-width content.
-            var inset = body.offsetWidth - body.clientWidth + parseFloat(window.getComputedStyle(body).paddingRight);
-            edge = Math.min(edge, content + inset);
-            root.style.setProperty('--cbc-body-mr', Math.min(full, window.innerWidth - edge) + 'px');
-          } else edge = content;
-        }
-        commentState.contentRight = open ? edge : null;
-        commentState.dock.style.maxWidth = (window.innerWidth - edge) + 'px';
+      var scrollbar = stretchBody();
+      var stretched = scrollbar !== null;
+      var inset = stretched ? scrollbar : 0;
+      var edge = body.getBoundingClientRect().right - commentState.bodyStretch;
+      // A scrollbar inside the body stands at its right edge, and the rail does not cover it.
+      if (open && window.innerWidth - inset - edge < CONVERSATION_WIDTH + 2 * RAIL_PADDING &&
+          (stretched || body.scrollHeight <= body.clientHeight)) {
+        edge = contentRight(edge);
       }
+      commentState.contentRight = open ? edge : null;
+      commentState.dock.style.right = inset + 'px';
+      commentState.dock.style.maxWidth = (window.innerWidth - inset - edge) + 'px';
+      commentState.gutter.style.left = (window.innerWidth - inset - RAIL_WIDTH + RAIL_PADDING) + 'px';
     }
 
-    // The page's content changed. An open conversation measures it again soon: a page that changes all the time is
-    // measured ten times a second at most.
+    // The page's content changed. The rail is fitted again soon: a page that changes all the time is measured ten
+    // times a second at most.
     function pageChanged() {
       commentState.contentRight = null;
-      if (!conversationOpen() || commentState.fitScheduled) return;
+      if (commentState.fitScheduled || !railIsSide()) return;
       commentState.fitScheduled = true;
       window.setTimeout(function() {
         commentState.fitScheduled = false;

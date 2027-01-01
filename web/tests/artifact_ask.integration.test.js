@@ -108,7 +108,7 @@ async function waitFor(expression, what, limit = 3000) {
 const text = (selector) => `(document.querySelector(${JSON.stringify(selector)}) || {}).textContent || ''`;
 const NOTE = text('.__cbc-answer-note');
 const ERROR = text('.__cbc-popover .__cbc-error');
-const MARK = '(document.querySelector("#passage > .__cbc-ask-mark") || {dataset: {}}).dataset.label || ""';
+const MARK = '(document.querySelector(".__cbc-ask-mark") || {dataset: {}}).dataset.label || ""';
 const OPEN = 'window.__cbcArtifactParts.openPopover(document.getElementById("passage"))';
 const click = (label) => `[...document.querySelectorAll(".__cbc-popover button")]`
   + `.find((button) => button.textContent === ${JSON.stringify(label)}).click()`;
@@ -360,7 +360,10 @@ test('the conversation box takes the body space that draws nothing, and gives it
   await saveProofScreenshot(page);
   assert.deepEqual(await page.evaluate(room('#passage')), {width: 440, clear: true});
   await open('<div style="height:3000px"></div>');
-  assert.deepEqual(await page.evaluate(room('body')), {width: 440, clear: true});
+  assert.deepEqual(await page.evaluate(room('#passage')), {width: 440, clear: true});
+  // The page's scrollbar stands at the window's edge, right of the box.
+  assert.equal(await page.evaluate('document.body.getBoundingClientRect().right === innerWidth && '
+    + 'document.querySelector(".__cbc-popover").getBoundingClientRect().right <= document.body.clientWidth'), true);
   await open('<style>#wide::after{content:"Last update"}</style><div id="wide" style="text-align:right"></div>');
   assert.equal((await page.evaluate(room('#wide'))).clear, true);
 
@@ -378,6 +381,105 @@ test('the conversation box takes the body space that draws nothing, and gives it
   assert.equal((await page.evaluate(room('#wide'))).clear, true);
   await open('<pre id="wide" style="overflow:auto">' + 'flour '.repeat(600) + '</pre>');
   assert.equal((await page.evaluate(room('#wide'))).clear, true);
+});
+
+// Where each line of the page's text stands: for every block of text, its left edge and its number of lines.
+const TEXT_LAYOUT = `[...document.body.querySelectorAll('h2,p,td')].filter((el) => !el.closest('.__cbc-ui'))
+  .map((el) => {
+    const range = document.createRange();
+    const tops = new Set();
+    let left = Infinity;
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.parentElement.closest('.__cbc-ui')) continue;
+      range.selectNodeContents(node);
+      for (const rect of range.getClientRects()) {
+        tops.add(Math.round(rect.top + document.body.scrollTop));
+        left = Math.min(left, rect.left);
+      }
+    }
+    return {left, lines: tops.size};
+  })`;
+
+test('no text of the page moves or rewraps while a conversation opens, grows and closes', async () => {
+  await resize({width: 1920, height: 955, touch: false});
+  const table = '<table style="width:100%"><tr><td>' + '面粉和牛奶的用量按配料表里的写法显示。'.repeat(3)
+    + '</td><td>杯</td></tr></table>';
+  const columns = {centred: 'max-width:1000px;margin:1em auto', left: 'max-width:900px', share: 'width:62%'};
+  let pictured = false;
+  for (const [kind, css] of Object.entries(columns)) {
+    for (const height of [0, 3000]) {
+      const what = `${kind} column, ${height ? 'scrolling' : 'short'} page`;
+      await page.evaluate('sessionStorage.clear()');
+      await load();
+      await page.evaluate(`(() => {
+        document.body.style.cssText = 'max-width:none;margin:0;padding:16px';
+        document.body.insertAdjacentHTML('afterbegin', ${JSON.stringify(table)}
+          + '<div style="height:${height}px"></div>');
+        for (const node of document.body.querySelectorAll(':scope > h2, :scope > p, :scope > table')) {
+          node.style.cssText = ${JSON.stringify(css)};
+        }
+        // The layer places the restyled body again.
+        window.dispatchEvent(new Event('resize'));
+      })()`);
+      await sleep(200);
+      const before_ = await page.evaluate(TEXT_LAYOUT);
+      const same = async (when) => {
+        await sleep(200);
+        const now = await page.evaluate(TEXT_LAYOUT);
+        // The proof takes one picture: of the first state that moved, else of the recorded case.
+        const recorded = kind === 'centred' && height && when === 'with a long answer';
+        if (!pictured && (recorded || JSON.stringify(now) !== JSON.stringify(before_))) {
+          pictured = true;
+          await saveProofScreenshot(page);
+        }
+        assert.deepEqual(now, before_, `${what}, ${when}`);
+      };
+      stub.read = {state: 'working', seconds: 2, step: 'reading amounts.js'};
+      await page.evaluate(OPEN);
+      await page.evaluate(ask('单位怎么处理？'));
+      await same('with the question out');
+      stub.read = {state: 'done', seconds: 3, answer: '单位沿用配料表里的写法。\n\n'.repeat(40), lookups: []};
+      await waitFor('!!document.querySelector(".__cbc-answer")', 'the answer');
+      await same('with a long answer');
+      assert.equal((await page.evaluate(room('#passage'))).width, 440, what);
+      await page.evaluate(click('Close'));
+      assert.equal(await page.evaluate(MARK), 'Answer ready');
+      await same('after closing');
+    }
+  }
+  // A mark in the line scrolls with its passage.
+  const short = 'document.querySelector("h2")';
+  await page.evaluate(`window.__cbcArtifactParts.openPopover(${short})`);
+  await page.evaluate(ask('用量怎么写？'));
+  await page.evaluate(click('Close'));
+  await waitFor(`!!${short}.querySelector(".__cbc-ask-mark")`, 'the mark beside the heading');
+  const gap = `${short}.querySelector(".__cbc-ask-mark>span").getBoundingClientRect().top`
+    + ` - ${short}.getBoundingClientRect().top`;
+  const held = await page.evaluate(gap);
+  await page.evaluate('document.body.scrollTop = 150');
+  assert.equal(await page.evaluate('document.body.scrollTop'), 150);
+  assert.equal(await page.evaluate(gap), held);
+  await page.evaluate('document.body.scrollTop = 0');
+  // A mark in a table cell takes no room in its line either.
+  const cell = 'document.querySelector("td")';
+  await page.evaluate(`${cell}.style.textAlign = "right"`);
+  const closed = await page.evaluate(TEXT_LAYOUT);
+  const count = await page.evaluate('document.querySelectorAll(".__cbc-stack > .__cbc-ask-mark").length');
+  await page.evaluate(`window.__cbcArtifactParts.openPopover(${cell})`);
+  await page.evaluate(ask('杯是多少毫升？'));
+  await page.evaluate(click('Close'));
+  const button = 'document.querySelectorAll(".__cbc-stack > .__cbc-ask-mark")[' + count + ']';
+  await waitFor(`!!${button}`, 'the mark beside the full cell');
+  assert.ok(await page.evaluate(`${button}.getBoundingClientRect().left >=
+    document.querySelector("table").getBoundingClientRect().right`));
+  await sleep(200);
+  assert.deepEqual(await page.evaluate(TEXT_LAYOUT), closed);
+  await page.evaluate(`${button}.click()`);
+  assert.equal(await page.evaluate(text('.__cbc-question')), '杯是多少毫升？');
+  await page.evaluate('sessionStorage.clear()');
+  await resize({width: 1280, height: 900, touch: false});
+  await load();
 });
 
 test('an answer read near its end keeps its line when the box is placed again', async () => {

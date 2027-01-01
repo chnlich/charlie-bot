@@ -605,6 +605,87 @@ test('each mark stands beside its passage and covers nothing', async () => {
   await load();
 });
 
+// A made-up page for a narrow window: a narrow cell, a table that scrolls sideways with a cell in its last column, a
+// paragraph whose text fills its lines, a list item and a heading. The box each word stands in keeps the text's width
+// the same in any font.
+const word = (ch) => `<span style="display:inline-block">${ch}</span>`;
+const words = (text) => [...text].map(word).join('');
+const NARROW_PAGE = '<h3 id="head">火候与时间</h3>'
+  + '<table style="border-collapse:collapse;width:100%;font:14px/1.5 sans-serif" border="1">'
+  + `<tr><td id="cell" style="width:5em;padding:8px">${words('高筋面粉过筛两次')}</td>`
+  + '<td style="padding:8px">加水和匀</td></tr></table>'
+  + '<div id="scroller" style="overflow-x:auto"><table style="border-collapse:collapse;font:14px/1.5 sans-serif"'
+  + ` border="1"><tr>${'<td style="padding:8px;white-space:nowrap">烤到金黄</td>'.repeat(8)}`
+  + '<td id="last" style="padding:8px;white-space:nowrap">晾凉</td></tr></table></div>'
+  + `<p id="full">${words(FULL.repeat(4))}</p><ul><li id="item">${words(FULL.repeat(2))}</li></ul>`;
+const NARROW_MARKED = ['head', 'cell', 'last', 'full', 'item'];
+
+const TEXT_PLACES = `[...document.body.querySelectorAll('td,p,h3,li')].map((node) => {
+  const box = node.getBoundingClientRect();
+  return [box.x + (node.closest('#scroller')?.scrollLeft || 0), box.y + document.body.scrollTop, box.width, box.height].map(Math.round).join();
+})`;
+
+// Each icon's box, what it crosses, and whether all of it shows.
+const ICONS = `(() => {
+  const crosses = (a, b) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5
+    && a.bottom > b.top + 0.5;
+  const lines = [];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.parentElement.closest('.__cbc-ui,script,style') || !node.textContent.trim()) continue;
+    range.selectNodeContents(node);
+    lines.push(...range.getClientRects());
+  }
+  const icons = [...document.querySelectorAll('.__cbc-ask-mark')];
+  return icons.map((icon) => {
+    const box = icon.getBoundingClientRect();
+    const passage = icon.parentElement;
+    const x = (box.left + box.right) / 2;
+    const y = (box.top + box.bottom) / 2;
+    return {id: passage.id, width: box.width, label: icon.getAttribute('aria-label'),
+      crossed: lines.filter((line) => crosses(box, line)).length,
+      others: icons.filter((other) => other !== icon && crosses(box, other.getBoundingClientRect())).length,
+      // Clipped parts of an icon, and parts under something else, do not take a tap.
+      shown: [[0, 0], [-7, 0], [7, 0], [0, -7], [0, 7]].every(([dx, dy]) =>
+        icon.contains(document.elementFromPoint(x + dx, y + dy)))};
+  });
+})()`;
+
+test('in a narrow window the mark is a small icon that moves and covers no text', async () => {
+  stub.read = {state: 'done', seconds: 3, answer: '大约二十分钟。', lookups: []};
+  for (const [width, height, padding] of [[411, 830, 16], [859, 826, 16], [411, 830, 2], [1100, 800, 16]]) {
+    const what = `${width} px, ${padding} px margin`;
+    await resize({width, height, touch: true});
+    await page.evaluate('sessionStorage.clear()');
+    await load();
+    await page.evaluate(`(() => {
+      document.body.style.cssText = 'max-width:none;margin:0;padding:16px ${padding}px';
+      document.body.querySelectorAll(':scope > h2, :scope > p').forEach((node) => node.remove());
+      document.body.insertAdjacentHTML('afterbegin', ${JSON.stringify(NARROW_PAGE)});
+      window.dispatchEvent(new Event('resize'));
+    })()`);
+    await sleep(200);
+    const before = await page.evaluate(TEXT_PLACES);
+    for (const id of NARROW_MARKED) await askOn(`#${id}`);
+    await page.evaluate('document.querySelector("#scroller").scrollLeft = 1e4');
+    await sleep(200);
+    if (what === '411 px, 16 px margin') await saveProofScreenshot(page);
+    assert.deepEqual(await page.evaluate(TEXT_PLACES), before, `${what}: text moved`);
+    assert.equal(await page.evaluate('document.body.scrollWidth - document.body.clientWidth'), 0, what);
+    const icons = await page.evaluate(ICONS);
+    assert.deepEqual(icons.map((icon) => icon.id).sort(), [...NARROW_MARKED].sort(), what);
+    for (const icon of icons) {
+      assert.deepEqual({width: icon.width, label: icon.label, crossed: icon.crossed, others: icon.others,
+        shown: icon.shown},
+      {width: 18, label: 'Answer ready', crossed: 0, others: 0, shown: true}, `${what}: #${icon.id}`);
+    }
+  }
+  await page.evaluate('sessionStorage.clear()');
+  await resize({width: 1280, height: 900, touch: false});
+  await load();
+});
+
 test('the mark of a cell in a table that scrolls sideways stays in sight', async () => {
   stub.read = {state: 'done', seconds: 3, answer: '大约二十分钟。', lookups: []};
   await resize({width: 1920, height: 955, touch: false});

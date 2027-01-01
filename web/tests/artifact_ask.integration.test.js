@@ -199,6 +199,9 @@ test('retry preserves unsent text across passages and reload', async () => {
   await waitFor('!!document.querySelector(".__cbc-failure")', 'failure');
   const field = 'document.querySelector(".__cbc-popover textarea")';
   await page.evaluate(`${field}.value = "糖呢？"; ${field}.dispatchEvent(new Event("input"))`);
+  await page.evaluate(ask(''));
+  await page.evaluate(`${field}.value = "糖呢？"; ${field}.dispatchEvent(new Event("input"))`);
+  assert.equal(await page.evaluate(ERROR), '', 'typing takes the empty-question line away');
   stub.read = {state: 'done', seconds: 3, answer: '可以，面粉也按同样的规则显示。', lookups: []};
   await page.evaluate(click('Retry'));
   await waitFor('document.querySelectorAll(".__cbc-answer").length === 3', 'retry');
@@ -967,13 +970,77 @@ test('a server that forgets or refuses one of two running questions loses neithe
   await waitFor(`(${TURNS})[2][1].includes("too many questions are running Retry")`, 'the refusal');
   assert.equal(await page.evaluate('document.querySelectorAll(".__cbc-progress").length'), 2);
   await page.evaluate(click('Retry'));
-  await waitFor(`(${TURNS}).length === 4`, 'the retry');
+  await waitFor('document.querySelectorAll(".__cbc-progress").length === 3', 'the retry');
   stub.read = done('回答');
   await waitFor('document.querySelectorAll(".__cbc-answer").length === 3', 'the answers');
-  assert.deepEqual((await page.evaluate(TURNS)).map((turn) => turn[0]), ['甲？', '乙？', '丙？', '丙？']);
+  assert.deepEqual((await page.evaluate(TURNS)).map((turn) => turn[0]), ['甲？', '乙？', '丙？']);
   assert.equal(stub.asked.length, count + 5);
   await page.evaluate(click('Close'));
   assert.equal(await page.evaluate(MARK), 'Answer ready');
+  await page.evaluate('sessionStorage.clear()');
+  await load();
+});
+
+test('Retry asks once and the new run takes the failed turn\'s place, also after a reload', async () => {
+  await page.evaluate('sessionStorage.clear()');
+  await load();
+  const count = stub.asked.length;
+  const id = (n) => `q${count + n}`;
+  const stored = (n) => waitFor(`Object.values(sessionStorage).some((kept) => kept.includes('"id":"${id(n)}"'))`,
+    `the id ${n}`);
+  const failed = {state: 'failed', seconds: 5, error: 'The agent stopped.'};
+  const retry = '[...document.querySelectorAll(".__cbc-failure button")][0]';
+  const failure = ['甲？', 'No answer: The agent stopped. Retry'];
+  const looking = (question) => [question, 'Looking it up, 9 s · searching the code'];
+  stub.reads = {[id(1)]: failed, [id(2)]: working('searching the code'), [id(3)]: working('searching the code')};
+  await page.evaluate(OPEN);
+  await page.evaluate(ask('甲？'));
+  await waitFor('!!document.querySelector(".__cbc-failure")', 'the failure');
+  await page.evaluate(ask('乙？'));
+  await waitFor('!!document.querySelector(".__cbc-progress")', 'the second question');
+  await stored(2);
+  const pressTwice = `(() => { const button = ${retry}; button.click(); button.click(); })()`;
+  await page.evaluate(pressTwice);
+  await stored(3);
+  await waitFor('document.querySelectorAll(".__cbc-progress").length >= 2', 'both progress lines');
+  await sleep(50);
+  await saveProofScreenshot(page);
+  assert.deepEqual(await page.evaluate(TURNS), [looking('甲？'), looking('乙？')]);
+  assert.equal(stub.asked.length, count + 3);
+
+  // The new run fails, and then the server refuses the next: each offers Retry again in the same place.
+  stub.reads[id(3)] = failed;
+  await waitFor('!!document.querySelector(".__cbc-failure")', 'the second failure');
+  assert.deepEqual(await page.evaluate(TURNS), [failure, looking('乙？')]);
+  stub.refusal = 'too many questions are running';
+  await page.evaluate(`${retry}.click()`);
+  await waitFor(`(${TURNS})[0][1].includes("too many")`, 'the refusal');
+  assert.equal((await page.evaluate(TURNS)).length, 2);
+
+  stub.reads[id(4)] = working('searching the code');
+  await page.evaluate(pressTwice);
+  await stored(4);
+  await waitFor('document.querySelectorAll(".__cbc-progress").length === 2', 'the last retry');
+  assert.equal(stub.asked.length, count + 4);
+
+  // The second answers first, and the kept records put the turns in order again.
+  const answered_at = new Date().toISOString();
+  stub.reads[id(2)] = {...done('乙的回答'), answered_at};
+  await waitFor('document.querySelectorAll(".__cbc-answer").length === 1', 'the second answer');
+  stub.records = [{quote: PASSAGE, context: '食谱里的用量', occurrence: 0, question: '乙？', answer: '乙的回答', seconds: 3,
+    lookups: [], answered_at}];
+  await load();
+  await page.evaluate(OPEN);
+  await sleep(200);
+  stub.reads[id(4)] = done('甲的回答');
+  const both = [['甲？', '甲的回答'], ['乙？', '乙的回答']];
+  await waitFor('document.querySelectorAll(".__cbc-answer").length === 2', 'both answers');
+  assert.deepEqual(await page.evaluate(TURNS), both);
+  await load();
+  await page.evaluate(OPEN);
+  await waitFor('document.querySelectorAll(".__cbc-answer").length === 2', 'both answers after a reload');
+  assert.deepEqual(await page.evaluate(TURNS), both);
+  Object.assign(stub, {records: [], reads: {}});
   await page.evaluate('sessionStorage.clear()');
   await load();
 });

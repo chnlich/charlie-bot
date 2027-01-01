@@ -20,12 +20,14 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     var renderer = null;
     // What a question still running has as its answer in the `earlier` exchanges of a later one.
     var NO_ANSWER_YET = '(No answer yet: this question is still being looked up.)';
+    var EMPTY_QUESTION = 'Type a question, then Ask now.';
     // A turn is one question of a passage and its end. Its `answered_at` is the time of the server's record of the
     // answer, and tells a turn apart from another. Its `so_far` is the text of a working question. The tab does not keep
     // it: a read of the question brings it.
     // One entry per passage with a question or a draft: {where, block, context, quote, draft, turns}. The turns stand in
     // the order asked, and several can run at once. A turn with an `id` was asked in this tab; one without it is a copy
-    // of the server's record.
+    // of the server's record. A turn stands by `place`, else `asked`: a retry's `asked` is the start of its own run, and
+    // its `place` is that of the failed turn it replaced.
     var asks = [];
     // The open box, while it shows one passage.
     var box = null;
@@ -273,7 +275,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         var failure = element('div', GLOBAL_PREFIX + '-failure', 'No answer: ' + turn.error + ' ');
         var retry = element('button', GLOBAL_PREFIX + '-more', 'Retry');
         retry.type = 'button';
-        retry.onclick = function() { start(here.block, turn.question); };
+        retry.onclick = function() { start(here.block, turn.question, turn); };
         failure.appendChild(retry);
         drawn(function() { slot.replaceChildren(failure); });
         return;
@@ -426,7 +428,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
           ask.turns.push(record);
         }
       }
-      ask.turns.sort((a, b) => a.asked - b.asked);
+      ask.turns.sort((a, b) => (a.place || a.asked) - (b.place || b.asked));
     }
 
     // The kept answer to the working `turn`, when the server wrote it before it forgot the question. Another question of
@@ -559,12 +561,30 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       return entry;
     }
 
-    function start(block, question) {
+    // The box's error line goes back to the message the box opened with.
+    function restoreStanding(here) {
+      here.errorLine.textContent = here.standing.text;
+      here.errorLine.style.display = here.standing.display;
+    }
+
+    // Asks `question` as a new turn. With `failed`, the turn takes that one's place in the conversation.
+    function start(block, question, failed) {
       var ask = entryFor(block);
       var turn = {question, id: null, state: 'working', seconds: 0, step: null, asked: Date.now()};
-      ask.turns.push(turn);
-      box.errorLine.textContent = box.standing.text;
-      box.errorLine.style.display = box.standing.display;
+      if (failed) {
+        var at = ask.turns.indexOf(failed);
+        // A second press that reaches the button of a turn already replaced.
+        if (at < 0) return;
+        turn.place = failed.place || failed.asked;
+        ask.turns[at] = turn;
+        var row = makeRow(turn);
+        changeThread(box.thread, false, function() { box.rows.get(failed).node.replaceWith(row.node); });
+        box.rows.delete(failed);
+        box.rows.set(turn, row);
+      } else {
+        ask.turns.push(turn);
+      }
+      restoreStanding(box);
       box.textarea.focus();
       watch(turn);
       save();
@@ -584,7 +604,10 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         entryFor(block).draft = textarea.value;
         save();
       }
-      textarea.addEventListener('input', saveText);
+      textarea.addEventListener('input', function() {
+        if (errorLine.textContent === EMPTY_QUESTION) restoreStanding(here);
+        saveText();
+      });
       node.clearText = function() {
         textarea.value = '';
         saveText();
@@ -611,7 +634,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       button.addEventListener('click', function() {
         var question = textarea.value.trim();
         if (!question) {
-          setPopoverError(node, 'Type a question, then Ask now.');
+          setPopoverError(node, EMPTY_QUESTION);
           textarea.focus();
           return;
         }

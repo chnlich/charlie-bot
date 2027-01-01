@@ -110,21 +110,24 @@ Approval rules live in [prompts/master.md](prompts/master.md) (Action Boundaries
 ## Screenshots
 
 <p align="center">
-  <img src="docs/assets/readme/ui-chat-desktop.png" alt="Desktop Everything view with the sessions sidebar" width="880">
+  <img src="docs/assets/readme/team-desktop.png" alt="The lead’s chat beside the export team in the sidebar" width="880">
 </p>
-<p align="center"><i>Desktop: a session's Everything view — earlier turns folded to one line each, then messages and a reply with a table, beside the sessions sidebar, under the context meter and the Claude quota bar. All content is fabricated demo data.</i></p>
+<p align="center"><i>The lead reports what caused the timeout. One worker fixed the query, another is testing a large project, and a reviewer is checking the fix.</i></p>
+
 <p align="center">
-  <img src="docs/assets/readme/ui-status-desktop.png" alt="Desktop Status view with Goal, Now and Waiting on you" width="880">
+  <img src="docs/assets/readme/status-desktop.png" alt="Status of the export fix and a deployment decision" width="880">
 </p>
-<p align="center"><i>Desktop: the same session's Status view — the Goal and Now lines, and a Waiting on you item with its context and its Reply, Explain, Rewrite and Open actions.</i></p>
+<p align="center"><i>Status shows what remains and asks whether to deploy once both checks pass.</i></p>
+
 <p align="center">
-  <img src="docs/assets/readme/ui-plans-desktop.png" alt="Plans tab showing an approved plan" width="880">
+  <img src="docs/assets/readme/plan-desktop.png" alt="Plan for exporting 50,000 tasks" width="880">
 </p>
-<p align="center"><i>Desktop: the plans panel — an approved plan's HTML artifact with its version switcher, a resolved trade-off, and buttons such as Verify and Shorten.</i></p>
+<p align="center"><i>The plan explains why the team chose to fetch labels in batches instead of extending the timeout.</i></p>
+
 <p align="center">
-  <img src="docs/assets/readme/ui-chat-mobile.png" alt="Everything view on a phone-width screen" width="320">
+  <img src="docs/assets/readme/chat-mobile.png" alt="The lead’s report in For you on a phone" width="320">
 </p>
-<p align="center"><i>Mobile: the same Everything view at phone width, with a long message held behind Show full text.</i></p>
+<p align="center"><i>On a phone, For you shows the lead’s report and request to deploy.</i></p>
 
 The screenshots are generated from fabricated demo data by [`dev/readme-screenshots/capture.sh`](dev/readme-screenshots/capture.sh).
 

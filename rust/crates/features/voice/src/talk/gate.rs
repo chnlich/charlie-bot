@@ -13,7 +13,7 @@
 //! the gate logs the score alone, and keeps beside it only that digest, in memory.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use base64::Engine;
@@ -166,7 +166,7 @@ impl Gate {
     Self { scorer, talk, utterance: None, first: true, pending: None }
   }
 
-  fn state(&self) -> std::sync::MutexGuard<'_, TalkState> {
+  fn state(&self) -> MutexGuard<'_, TalkState> {
     self.talk.lock().expect("the talk state lock")
   }
 

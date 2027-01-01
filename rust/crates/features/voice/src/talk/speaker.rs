@@ -7,6 +7,7 @@
 //! It runs through the `sherpa-onnx` crate, which makes the model's features. [`THRESHOLD`] was measured with that
 //! library, so another way of running the model needs a new measurement.
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -84,7 +85,7 @@ pub(super) struct Model {
 impl Model {
   fn load(path: &Path) -> anyhow::Result<Self> {
     let mut hash = Sha256::new();
-    std::io::copy(&mut std::fs::File::open(path)?, &mut hash)?;
+    std::io::copy(&mut File::open(path)?, &mut hash)?;
     let digest: String = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
     anyhow::ensure!(digest == MODEL_SHA256, "the model file's sha256 is {digest}");
     let config = SpeakerEmbeddingExtractorConfig {

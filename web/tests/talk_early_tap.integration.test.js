@@ -832,9 +832,9 @@ async function withAndroidTalk({refuse = false} = {}, run) {
     await until(() => page.evaluate(`${TRIAL_STATE} === 'listening'`), 'the talk to listen', 60000);
     await page.evaluate(`(() => {
       window.__fake.micGain.value = 0.3;
-      window.__notes = 0;
-      const notes = window.talkFallingNotes;
-      window.talkFallingNotes = () => { window.__notes += 1; notes(); };
+      window.__notes = [];
+      const notes = window.talkNotes;
+      window.talkNotes = (pitches) => { window.__notes.push(pitches); notes(pitches); };
       window.__polls = 0;
       const faked = window.fetch;
       window.fetch = (path, init) => {
@@ -869,11 +869,37 @@ test('with the window open a hidden page keeps its talk, and stopping the talk c
     await tapSelector(page, '#talk-trial-toggle', size.touch);
     await until(() => page.evaluate(`!${RUNNING} && window.__window.element === null`), 'the window to close');
     assert.equal(await page.evaluate(LIVE_TRACKS), 0, 'no microphone stays open');
-    assert.equal(await page.evaluate('window.__notes'), 0);
+    assert.deepEqual(await page.evaluate('window.__notes'), []);
   });
 });
 
-test('closing the window ends the talk once when the page is hidden, and not when it is in front', async () => {
+// Each note of a sound the page played, as 'falling' or 'rising' after the one before.
+const shapes = (sounds) => sounds.map((pitches) => [pitches.length,
+  pitches.every((pitch, i) => i === 0 || pitch < pitches[i - 1]) ? 'falling' : 'rising']);
+const heardNotes = async (page) => shapes(await page.evaluate('window.__notes'));
+
+test('a closed window ends the talk with three falling notes, and a lost connection sounds two', async () => {
+  await withAndroidTalk({}, async (page) => {
+    // The talk's own output carries the connection's notes: 120 ms each.
+    await page.evaluate(`(() => {
+      window.__connectionNotes = [];
+      const start = AudioBufferSourceNode.prototype.start;
+      AudioBufferSourceNode.prototype.start = function (...args) {
+        if (this.buffer) window.__connectionNotes.push(Math.round(this.buffer.duration / 0.12 * 100) / 100);
+        return start.apply(this, args);
+      };
+      const faked = window.fetch;
+      window.fetch = (path, init) => (String(path) === '/api/voice/talk/trial'
+        ? Promise.reject(new Error('no network')) : faked(path, init));
+      window.__fake.socket.onclose({reason: 'the connection dropped'});
+      return true;
+    })()`);
+    await until(() => page.evaluate('window.__connectionNotes.length > 0'), 'the notes for a lost connection', 15000);
+    await pause(1000);
+    assert.deepEqual(await page.evaluate('window.__connectionNotes'), [2]);
+    assert.equal(await page.evaluate(RUNNING), true, 'the talk still tries');
+    assert.deepEqual(await heardNotes(page), []);
+  });
   await withAndroidTalk({}, async (page) => {
     await until(() => page.evaluate('window.__window.element !== null'), 'the window to open');
     await page.evaluate('document.exitPictureInPicture(); true');
@@ -886,7 +912,7 @@ test('closing the window ends the talk once when the page is hidden, and not whe
     await until(() => page.evaluate(`!${RUNNING}`), 'the talk to end', 15000);
     await until(() => page.evaluate('window.__fake.socket.readyState === 3'), 'the connection to close');
     await pause(500);
-    assert.equal(await page.evaluate('window.__notes'), 1, 'one pair of falling notes');
+    assert.deepEqual(await heardNotes(page), [[3, 'falling']]);
     assert.equal(await page.evaluate(LIVE_TRACKS), 0, 'no microphone stays open');
   });
 });
@@ -896,6 +922,7 @@ test('a refused window leaves a hidden page ending its talk as a desktop one doe
     await page.evaluate(`window.__window.see('hidden')`);
     await until(() => page.evaluate(`!${RUNNING}`), 'the talk to end');
     assert.equal(await page.evaluate(LIVE_TRACKS), 0, 'no microphone stays open');
+    assert.deepEqual(await heardNotes(page), [[3, 'falling']]);
     await page.evaluate(`window.__window.see('visible')`);
     await until(() => page.evaluate(`${TRIAL_STATE} === 'listening'`), 'the talk to start again', 30000);
   });
@@ -911,9 +938,12 @@ test('an ended or silenced microphone is opened again', async () => {
     assert.equal(await page.evaluate(RUNNING), true);
     // The fake microphone gives zeros at no gain.
     await page.evaluate(`window.__fake.micGain.value = 0; window.__window.see('hidden')`);
-    await until(() => page.evaluate('window.__notes === 1'), 'the notes for a silent microphone', 15000);
+    await until(() => page.evaluate('window.__notes.length === 1'), 'the notes for a silent microphone', 15000);
     await page.evaluate(`window.__window.see('visible')`);
     await until(async () => await streams() === before + 2, 'the microphone after the silent one');
+    await page.evaluate('window.__fake.micGain.value = 0.3; true');
+    await until(() => page.evaluate('window.__notes.length === 2'), 'the notes for the microphone back', 15000);
+    assert.deepEqual(await heardNotes(page), [[2, 'falling'], [2, 'rising']]);
     assert.equal(await page.evaluate(RUNNING), true);
     assert.equal(await page.evaluate(LIVE_TRACKS), 1, 'one microphone is open');
   });

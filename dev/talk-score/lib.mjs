@@ -129,15 +129,18 @@ export function setupFrame(model, instruction, hints) {
 }
 
 // The page of facts as talk/facts.rs writes it. `items` are {session_name, text, kind}, `sessions` {name, now},
-// `handed` {name, wish, result} oldest first and `found` texts oldest first.
-export function factsPage({items = [], sessions = [], handed = [], found = []}) {
-  const sent = handed.toReversed().map((h) =>
-    `- “${h.wish}”：已经发给「${h.name}」会话了。${h.result ? `结果回来了：${h.result}` : '结果还没回来'}\n`).join('');
+// `handed` {name, wish, result, earlier} oldest first, `earlier` marking one sent before this talk, `found` texts oldest
+// first and `sessionsLeft` the number of open sessions that did not fit.
+export function factsPage({items = [], sessions = [], handed = [], found = [], sessionsLeft = 0}) {
+  const current = handed.filter((h) => !h.earlier).length;
+  const sent = handed.toReversed().map((h, i) =>
+    `${i === current ? '更早交代、已经发出去的（他问起才说）：\n' : ''}- “${h.wish}”：已经发给「${h.name}」会话了。${h.result ? `结果回来了：${h.result}` : '结果还没回来'}\n`).join('');
   let text = `【事实页】\n他交代的事（下面每一条都已经发出去了）：\n${sent || '- 没有\n'}\n`;
   text += items.length ? `在等他的，共${items.length}件（靠前的先说）：\n${items.map((item, i) =>
     `${i + 1}. ${item.session_name}：${item.text}${item.kind === 'takeoff' ? '（要在屏幕上点）' : ''}\n`).join('')}`
     : '在等他的：没有\n';
   text += `\n别的会话：\n${sessions.map((s) => (s.now ? `- ${s.name}：${s.now}\n` : `- ${s.name}\n`)).join('')}`;
+  if (sessionsLeft) text += `另有${sessionsLeft}个会话没列在这里\n`;
   if (found.length) text += `\n后台查到的（新的在前）：\n${found.toReversed().map((f) => `- ${f}\n`).join('')}`;
   return text.trimEnd();
 }

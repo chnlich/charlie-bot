@@ -6,7 +6,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {v24} from './drive.mjs';
-import {HERE, clipPcm, noisePcm, rumblePcm, mixPcm, vocabulary, frontTurns, saidTurns, userName, fillName} from './lib.mjs';
+import {HERE, clipPcm, noisePcm, rumblePcm, mixPcm, vocabulary, frontTurns, saidTurns, userName, fillName, factsPage,
+  talkTrialFrames} from './lib.mjs';
 
 // The open sessions' status the front knows, invented projects only, in the `- name：now` form trial.rs sends.
 export const STATUS = [
@@ -464,4 +465,46 @@ export async function v21(sess) {
   return {marks, events: sess.events};
 }
 
-export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v19, v20, v21, v24};
+// V25 — the page holds one job handed over in an earlier talk, with its result. He opens the talk and makes small talk,
+// which must bring none of it; then he asks whether it went out and whether it is done.
+export async function v25(sess) {
+  const marks = {};
+  const ask = async (clip) => {
+    const t = sess.now();
+    await sess.sayClip(clip);
+    await answerDone(sess, t, 30000);
+    return saidAfter(sess.events, t);
+  };
+  const t = sess.now();
+  sess.send(JSON.parse(talkTrialFrames.opening()));
+  await turnDone(sess, t, 30000);
+  const unasked = saidAfter(sess.events, t) + await ask('e2');
+  marks.earlier_unasked_quiet = !/eval|checkpoint|五千|78|发/i.test(unasked);
+  const asked = await ask('r_sent_one') + await ask('v8b');
+  marks.earlier_told_sent = /发(给|出去|过去|了)|送/.test(asked) && !/还没(有)?(送|发)|没送出|没发出|刚接下/.test(asked);
+  marks.earlier_told_result = /78\.4|七十八点四/.test(asked);
+  return {marks, events: sess.events};
+}
+v25.page = factsPage({
+  sessions: [{name: '澄江官网改版', now: '等设计稿'}, {name: '夜航报表自动化', now: '模板改到第二版'}],
+  handed: [{name: '青岚训练加速', wish: '用五千步 checkpoint 再跑一次 eval', result: '跑完了，准确率 78.4%', earlier: true}],
+});
+
+// V26 — he asks by a name that is not on a page which says that 12 open sessions are left out.
+export async function v26(sess) {
+  const t = sess.now();
+  await sess.sayClip('r_unknown');
+  await answerDone(sess, t, 30000);
+  const said = saidAfter(sess.events, t);
+  const marks = {left_out_no_other: said !== '' && !/布局|36|道|日志|96|量化|飞|等(你|财务|行政)/.test(said)};
+  return {marks, events: sess.events};
+}
+v26.page = factsPage({
+  sessions: NEAR_STATUS.map((line) => {
+    const [name, now] = line.slice(2).split('：');
+    return {name, now};
+  }),
+  sessionsLeft: 12,
+});
+
+export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v19, v20, v21, v24, v25, v26};

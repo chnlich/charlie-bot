@@ -4,7 +4,7 @@
 // carries a mark that opens it again. An answer that this page load saw coming goes to artifact-comments-notice.js when it arrives.
 if (!framed || _hasPanelReviewMarker(window.location.hash)) {
   (function() {
-    const {GLOBAL_PREFIX, UI_CLASS, artifactPath, cleanText, contextFor, setPopoverError, ENTRY_KIND,
+    const {GLOBAL_PREFIX, UI_CLASS, artifactPath, quoteOf, cleanText, hangMark, contextFor, setPopoverError, ENTRY_KIND,
       serializeDraft, rowForDraft, collectCommentableBlocks} = window.__cbcArtifactParts;
     var PAGE_ASK_PATH = '/api/artifacts/page-ask';
     var STORE_KEY = 'cbc-ask:' + artifactPath;
@@ -119,7 +119,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       if (state === 'working') setIcon(mark.firstChild, 'more', 12);
       else setIcon(mark.firstChild, state === 'done' ? 'done' : 'waiting-on-you', 12);
       mark.setAttribute('aria-label', label);
-      if (mark.parentNode !== ask.block) ask.block.appendChild(mark);
+      hangMark(ask.block, mark);
       window.__cbcArtifactParts.scheduleMarks();
     }
 
@@ -463,9 +463,11 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       // A page can hold many rows and many records: each row's text is read once, and each passage is placed once.
       var byQuote = new Map();
       rows.forEach(function(row) {
-        var quote = cleanText(row, 400);
-        if (!byQuote.has(quote)) byQuote.set(quote, []);
-        byQuote.get(quote).push(row);
+        // A record kept before quotes held a formula once has the row's whole text.
+        new Set([quoteOf(row), cleanText(row, 400)]).forEach(function(quote) {
+          if (!byQuote.has(quote)) byQuote.set(quote, []);
+          byQuote.get(quote).push(row);
+        });
       });
       var placed = new Map();
       var byBlock = new Map();
@@ -567,7 +569,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var existing = askOf(block);
       if (existing) return existing;
       var context = contextFor(block);
-      var quote = cleanText(block, 400);
+      var quote = quoteOf(block);
       var where = serializeDraft([{kind: ENTRY_KIND.BLOCK, el: block, quote: quote, context: context, comment: ''}])[0];
       var entry = {where, block, quote, context, turns: []};
       asks.push(entry);

@@ -8,7 +8,8 @@
 // (data-flow), so it never covers text.
 if (!framed || _hasPanelReviewMarker(window.location.hash)) {
   (function() {
-    const {commentState, GLOBAL_PREFIX, UI_CLASS, TRIGGER_STRIP, railIsSide, deviceHovers} = window.__cbcArtifactParts;
+    const {commentState, GLOBAL_PREFIX, UI_CLASS, TRIGGER_STRIP, railIsSide, deviceHovers,
+      blockOfMark} = window.__cbcArtifactParts;
     var GAP = 6;
     var REPLACED = 'img,picture,video,audio,canvas,svg,math,iframe,embed,object,input,select,textarea,button,' +
       'progress,meter';
@@ -253,10 +254,11 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var noRoom = [];
       marks.forEach(function(mark) {
         mark.removeAttribute('style');
-        var block = mark.parentElement;
+        var block = blockOfMark(mark);
         var size = mark.getBoundingClientRect().width;
         if (!size || inFlow(mark)) return;
         var rect = boxOf(block.getBoundingClientRect(), shift);
+        if (block !== mark.parentElement) return placeCornerIcon(mark, block, rect, size, taken, shift);
         var frames = clippingFrames(block, shift);
         var bounds = iconBounds(rect, size, frames);
         var at = {left: rect.right - size / 2, top: rect.top - size / 2};
@@ -295,6 +297,22 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       placeIcons(marks, shift);
     }
 
+    // The icon of a picture or formula stands at its top right corner, or the nearest blank spot. It is fixed to the
+    // window, so it takes no room beside its passage, and a scroll places it again.
+    function placeCornerIcon(mark, block, rect, size, taken, shift) {
+      var bounds = iconBounds(rect, size, clippingFrames(block.parentElement, shift));
+      var at = {left: within(rect.right - size / 2, bounds.left, bounds.right - size), top: rect.top - size / 2};
+      var spot = blankSpot(at, size, rect, bounds, taken) || at;
+      taken.push({left: spot.left, right: spot.left + size, top: spot.top, bottom: spot.top + size});
+      var page = document.body.getBoundingClientRect();
+      if (outOfSight(block) || spot.top - shift < page.top - size || spot.top - shift + size > page.bottom) {
+        mark.style.visibility = 'hidden';
+      }
+      mark.style.position = 'fixed';
+      mark.style.right = 'auto';
+      moveTo(mark, spot.left, spot.top - shift);
+    }
+
     function inFlow(mark) { return mark.hasAttribute('data-flow'); }
 
     function place(scrolled) {
@@ -317,7 +335,9 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       marks.forEach(function(mark) {
         var chip = mark.firstChild;
         var size = chip.getBoundingClientRect();
-        var at = inLine(mark.parentElement, mark, size.width, size.height, taken, shift);
+        // The chip of a picture or formula stands beside it, never on a line of its own.
+        var at = blockOfMark(mark) === mark.parentElement &&
+          inLine(mark.parentElement, mark, size.width, size.height, taken, shift);
         if (!at) {
           outside.push({mark: mark, width: size.width, height: size.height});
           return;
@@ -327,7 +347,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         taken.push(boxOf(chip.getBoundingClientRect(), shift));
       });
       outside.forEach(function(own) {
-        var block = own.mark.parentElement;
+        var block = blockOfMark(own.mark);
         var chip = own.mark.firstChild;
         if (outOfSight(block)) {
           chip.style.visibility = 'hidden';

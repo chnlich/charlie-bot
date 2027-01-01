@@ -5,7 +5,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       commentState, GLOBAL_PREFIX, artifactPath, isLayerNode, isCommentableBlock, ENTRY_KIND, rowForDraft,
       resolveTargetSessionId, NO_SESSION_MESSAGE, sessionLabelOf, RAIL_SIDE_MIN_WIDTH, RAIL_WIDTH,
       TRIGGER_STRIP, RAIL_PADDING, GUTTER_GAP, stackCards, isShortcutKind, clearDraft, QUOTE_CLOSERS,
-      NOT_A_QUESTION_ANSWER_PREFIX, UI_CLASS, CONVERSATION_WIDTH
+      NOT_A_QUESTION_ANSWER_PREFIX, UI_CLASS, CONVERSATION_WIDTH, objectKind, isShown, isSealed, quoteOf, holdsQuote
     } = window.__cbcArtifactParts;
     function sectionTitle(block) {
       var tag = (block.tagName || '').toLowerCase();
@@ -106,6 +106,11 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var blocks = [];
       function walk(el) {
         if (isLayerNode(el)) return;
+        if (objectKind(el)) {
+          if (isShown(el)) blocks.push(el);
+          return;
+        }
+        if (isSealed(el)) return;
         if (isCommentableBlock(el)) blocks.push(el);
         if (el.children) {
           for (var i = 0; i < el.children.length; i++) {
@@ -130,7 +135,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var index = 0;
       for (var i = 0; i < rows.length; i++) {
         if (rows[i] === el) return index;
-        if (cleanText(rows[i], 400) === quote) index++;
+        if (holdsQuote(rows[i], quote)) index++;
       }
       return 0;
     }
@@ -179,10 +184,11 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     function occurrenceSuffix(entry) {
       if (!entry.el || entry.quote === '') return '';
       var rows = collectCommentableBlocks();
+      var quote = quoteOf(entry.el);
       var k = 0;
       var m = 0;
       for (var i = 0; i < rows.length; i++) {
-        if (cleanText(rows[i], 400) !== entry.quote) continue;
+        if (quoteOf(rows[i]) !== quote) continue;
         if (contextFor(rows[i]) !== entry.context) continue;
         m++;
         if (rows[i] === entry.el) k = m;

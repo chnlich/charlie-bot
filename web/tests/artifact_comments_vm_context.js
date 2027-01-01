@@ -72,6 +72,7 @@ function loadArtifactCommentsContext(opts = {}) {
     documentElement,
     head,
     body,
+    images: [],
     createElement() {
       return makeElement();
     },

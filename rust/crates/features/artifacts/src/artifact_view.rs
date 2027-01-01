@@ -320,6 +320,7 @@ fn inject_artifact_ui(
     "fork-counts",
     "copy-control",
     "artifact-comments",
+    "artifact-comments-objects",
     "artifact-comments-blocks",
     "artifact-linked-section",
     "artifact-comments-tray",

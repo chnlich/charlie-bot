@@ -8,7 +8,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       scheduleTrayMode, artifactPath, GLOBAL_PREFIX, makeIconSlot, refreshTray, restPicksAsRecommended,
       resetPending, sendBatch, injectInDock, UI_CLASS, togglePick, NOT_A_QUESTION_LABEL, pageChanged,
       NOT_A_QUESTION_REC_LABEL, toggleNotAQuestion, PICK_PAGE_PATTERN, pageForkRecords, layoutColumn,
-      applyStoredAnswers, restoreAsks
+      applyStoredAnswers, restoreAsks, whenSized
     } = window.__cbcArtifactParts;
     // A button with an optional leading icon slot. The label sits in its own span, so the button's text is the label.
     function makeButton(label, onClick, className, leading) {
@@ -24,7 +24,10 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     }
     function installBatchTray() {
       commentState.pending = loadDraft(artifactPath);
-      reanchorPending();
+      whenSized(function() {
+        reanchorPending();
+        refreshTray();
+      });
       var container = document.createElement('div');
       container.className = GLOBAL_PREFIX + '-tray';
 
@@ -287,7 +290,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     installShortcuts();
     installPicks();
     installBatchTray();
-    restoreAsks(onceShown);
+    whenSized(function() { restoreAsks(onceShown); });
     // The page's pickable forks in the shape its fixture holds: the number, the named options as
     // the page writes them, and the recommended name.
     window.__cbcPageForks = function() {

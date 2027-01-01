@@ -398,8 +398,10 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         // Beside the side rail the mark takes no room in its line: its chip hangs from an empty box, where
         // artifact-comments-marks.js puts it.
         '@media (min-width:' + RAIL_SIDE_MIN_WIDTH + 'px){' +
-          ':has(> .' + GLOBAL_PREFIX + '-ask-mark:is(:hover,:focus))' + passageOutline +
+          ':has(> .' + GLOBAL_PREFIX + '-ask-mark:not([data-object]):is(:hover,:focus)),' +
+            ':has(+ .' + GLOBAL_PREFIX + '-ask-mark[data-object]:is(:hover,:focus))' + passageOutline +
           '.' + GLOBAL_PREFIX + '-ask-mark{position:relative;width:0;height:0;margin:0;padding:0;background:none}' +
+          '.' + GLOBAL_PREFIX + '-ask-mark[data-object]{position:absolute}' +
           '.' + GLOBAL_PREFIX + '-ask-mark>span{position:absolute;z-index:2147483645;white-space:nowrap;' +
             'border-radius:999px;padding:1px 9px;line-height:16px;background:#1f6feb}' +
           '.' + GLOBAL_PREFIX + '-ask-mark:focus-visible>span{outline:2px solid #58a6ff;outline-offset:1px}}' +
@@ -407,7 +409,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         // the icon that showMark draws for its state. The passage takes position:relative with no specificity, so a
         // passage that the page positions keeps that.
         '@media not all and (min-width:' + RAIL_SIDE_MIN_WIDTH + 'px){' +
-          ':where(:has(> .' + GLOBAL_PREFIX + '-ask-mark)){position:relative}' +
+          ':where(:has(> .' + GLOBAL_PREFIX + '-ask-mark:not([data-object]))){position:relative}' +
           '.' + GLOBAL_PREFIX + '-ask-mark{position:absolute;top:0;right:0;z-index:1;width:18px;height:18px;margin:0;' +
             'padding:0;border-radius:50%;font:700 12px/18px sans-serif;text-align:center}' +
           '.' + GLOBAL_PREFIX + '-ask-mark[data-flow]{position:static;display:inline-block;margin-left:4px;' +
@@ -567,7 +569,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     function rowsHolding(quote, rows) {
       var held = [];
       for (var i = 0; i < rows.length; i++) {
-        if (cleanText(rows[i], 400) === quote) held.push(rows[i]);
+        if (window.__cbcArtifactParts.holdsQuote(rows[i], quote)) held.push(rows[i]);
       }
       return held;
     }
@@ -624,7 +626,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     }
 
     function isCommentableBlock(el) {
-      if (el.nodeType !== 1 || !isBlockLevel(el)) return false;
+      if (el.nodeType !== 1 || !isBlockLevel(el) || window.__cbcArtifactParts.isHeadingNumber(el)) return false;
       if (hasOwnText(el)) return true;
       if (!isTextBearing(el)) return false;
       var tagName = el.tagName;
@@ -642,7 +644,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
 
     function findBlock(target) {
       if (isLayerNode(target)) return null;
-      var el = target;
+      var el = window.__cbcArtifactParts.passageStart(target);
+      if (window.__cbcArtifactParts.objectKind(el)) return el;
       while (el && el !== document.body) {
         if (isCommentableBlock(el)) return el;
         el = el.parentElement;
@@ -719,7 +722,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       UI_CLASS, SHORTCUTS, NO_SESSION_MESSAGE, ENTRY_KIND, isCommentableBlock, rowForDraft, sessionLabelOf,
       targetSessionSuffix, RAIL_SIDE_MIN_WIDTH, RAIL_WIDTH, RAIL_PADDING, CONVERSATION_WIDTH, GUTTER_MIN_BAND, isShortcutKind,
       QUOTE_CLOSERS, NOT_A_QUESTION_ANSWER_PREFIX, NOT_A_QUESTION_LABEL, NOT_A_QUESTION_REC_LABEL,
-      PICK_PAGE_PATTERN
+      PICK_PAGE_PATTERN, hasOwnText
     };
 })();
 }

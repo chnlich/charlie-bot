@@ -4,7 +4,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       resolveTargetSessionId, sessionNameCache, sessionNameRequests, fetchSessionName, commentState,
       serverSessionId, fallbackSessionLabel, GLOBAL_PREFIX, cancelHide, scheduleHide, injectRoot, TRIGGER_STRIP,
       TRIGGER_SIZE, clamp, clearHover, UI_CLASS, SHORTCUTS, NO_SESSION_MESSAGE, saveDraft, artifactPath,
-      closePopover, setPopoverError, ENTRY_KIND, cleanText, RAIL_PADDING, selectedWordsIn,
+      closePopover, setPopoverError, ENTRY_KIND, quoteOf, RAIL_PADDING, selectedWordsIn,
       contextFor, targetSessionSuffix, trayStatusOf,
       railIsSide, placeRail, setRailHeight, setGutterBottom, GUTTER_GAP, GUTTER_MIN_BAND, measureCards,
       readCardGeometry, layoutColumn, unmarkBlockIfUnused, clearDraft, batchOrder, buildBatchMessage, dropSent, endWithPeriod,
@@ -355,7 +355,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var entry = {
         kind: ENTRY_KIND.BLOCK,
         el: block,
-        quote: cleanText(block, 400),
+        quote: quoteOf(block),
         context: contextFor(block),
         comment: comment,
       };

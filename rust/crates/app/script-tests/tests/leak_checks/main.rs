@@ -4666,12 +4666,12 @@ fn a_push_with_a_lone_remote_checks_the_current_branch() {
 
 // -- github-post.sh: the View sessions of a web page PR, checked against the launch record --
 
-/// A session the live server knows, which the launch record lists.
-const LIVE_SESSION: &str = "8b58f33e-b5ee-58e7-8520-9a416d12096f";
+/// A session id the launch record lists.
+const LIVE_SESSION: &str = "0e349b1f-57aa-4fac-b2ee-fcd58d004ce5";
 /// A session id the launch record does not list.
 const ABSENT_SESSION: &str = "00000000-0000-4000-8000-0000000000aa";
 /// The read time that each launch record in these tests names.
-const RECORD_READ_AT: &str = "2026-11-27T14:29:35Z";
+const RECORD_READ_AT: &str = "2027-04-18T06:31:09Z";
 /// A changed path that alters a CharlieBot web page, and one that alters none.
 const WEB_PATH: &str = "web/templates/index.html";
 const PLAIN_PATH: &str = "docs/notes.md";

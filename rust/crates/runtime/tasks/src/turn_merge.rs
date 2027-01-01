@@ -1,6 +1,6 @@
 //! How pending inputs join turns: the one switch point of the merge rule (plan 1 v3, fork 4).
 //!
-//! The merge rule is T622 (09-26, the operator's choice). A running turn takes the web messages that arrive during it, and
+//! The merge rule is the operator's standing choice. A running turn takes the web messages that arrive during it, and
 //! a turn that starts claims every input pending at its start. A chat `@` and a bot's post are never delivered into a
 //! running turn: the next turn that starts claims them. The turn rule in `charliebot_chat_threads::listener::turn` reads
 //! the inputs a turn claims to decide whether the turn may delegate.

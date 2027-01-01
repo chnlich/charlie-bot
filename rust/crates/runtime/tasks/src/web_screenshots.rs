@@ -820,7 +820,7 @@ mod tests {
   fn a_round_record_judges_each_view_by_the_sessions_it_lists() {
     let dir = tempfile::tempdir().expect("temporary directory is available");
     let record = dir.path().join("live-sessions.tsv");
-    std::fs::write(&record, "read_at\t2026-11-27T14:29:35Z\nabc\tsession name\n")
+    std::fs::write(&record, "read_at\t2027-04-18T06:31:09Z\nabc\tsession name\n")
       .expect("the record is written");
     let judged =
       |text: &str| check_view_in_record(&line(text), &record).map_err(|error| error.to_string());
@@ -831,12 +831,12 @@ mod tests {
     judged("View (not-found): /?session=zzz").expect("an unlisted session passes the marked view");
     let refusal = judged("View: /?session=zzz").unwrap_err();
     assert!(
-      refusal.contains("session zzz is not one") && refusal.contains("2026-11-27T14:29:35Z"),
+      refusal.contains("session zzz is not one") && refusal.contains("2027-04-18T06:31:09Z"),
       "{refusal}"
     );
     let refusal = judged("View: /?%73ession=zzz").unwrap_err();
     assert!(
-      refusal.contains("session zzz is not one") && refusal.contains("2026-11-27T14:29:35Z"),
+      refusal.contains("session zzz is not one") && refusal.contains("2027-04-18T06:31:09Z"),
       "{refusal}"
     );
     let refusal = judged("View (not-found): /?session=abc").unwrap_err();

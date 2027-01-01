@@ -331,9 +331,9 @@ mod tests {
   #[test]
   fn a_mark_inside_a_bracketed_reason_does_not_split_the_terms() {
     assert_eq!(
-      codes_of("(7) CODES: T1328（11-08：不设压缩的开关，靠每小时的自动压缩）, lead 层")
+      codes_of("(7) CODES: Q1042（01-05：夜间归档默认保留三十天，跨月单独列出）, 速记层")
         .expect("codes"),
-      ["T1328", "lead 层"]
+      ["Q1042", "速记层"]
     );
     assert_eq!(
       codes_of("**(7)** CODES: GRAMMAR（写页规则注释的标签，页面只在来源行里出现）")
@@ -343,9 +343,9 @@ mod tests {
   }
 
   #[test]
-  fn the_six_answers_the_12_11_parser_refused_now_parse() {
-    // The CODES line of each answer the 12-11 parser refused. The long one is the answer of session 3de7c902: 31 terms,
-    // whose reasons hold commas, and its last term `lead 层` comes after the bracketed ones.
+  fn the_six_answers_an_earlier_parser_refused_now_parse() {
+    // The CODES line of each answer an earlier parser refused. The long one is made up: 31 terms, whose reasons hold
+    // commas, and its last term `速记层` comes after the bracketed ones.
     assert_eq!(codes_of("**(7)** CODES: feishu skill").expect("codes"), ["feishu skill"]);
     assert_eq!(codes_of("**(7)** CODES: Action Boundaries").expect("codes"), ["Action Boundaries"]);
     assert_eq!(codes_of("**(7)** CODES: agent box").expect("codes"), ["agent box"]);
@@ -356,8 +356,8 @@ mod tests {
     );
     let long = codes_of(LONG_CODES_LINE).expect("codes");
     assert_eq!(long.len(), 31);
-    assert_eq!(long.first().map(String::as_str), Some("T780"));
-    assert_eq!(long.last().map(String::as_str), Some("lead 层"));
+    assert_eq!(long.first().map(String::as_str), Some("Q1042"));
+    assert_eq!(long.last().map(String::as_str), Some("速记层"));
     assert!(long.iter().all(|term| !term.contains(['（', '）', '(', ')'])), "{long:?}");
   }
 
@@ -373,36 +373,38 @@ mod tests {
     assert_eq!(unknown_codes_of("(3) CODES: F12", &known).expect("codes"), ["F12"]);
   }
 
-  /// The CODES line of the 3de7c902 answer, verbatim.
-  const LONG_CODES_LINE: &str = "(7) CODES: T780（10-19：空闲压缩的阈值是 100K）, \
-    T1328（11-08：不设压缩的开关，靠每小时的自动压缩）, \
-    T1322（11-08：登录池是模型的一种）, T1453（11-12：保留登录池的 id）, \
-    T1879（12-04：登录池不分层）, \
-    T1701（11-19：没有摘要时照常开跑并注明）, \
-    T1700（11-19：摘要只带上一轮）, \
-    T1369（11-09：任务记录写进系统提示）, \
-    T1504（11-14：压缩或重建后重读备忘录）, \
-    T1510（11-14：备忘录里写什么）, \
-    T1513（11-14：备忘录只给 manager 会话）, \
-    T621（09-26：每个会话最多 5 个进行中的等待）, \
-    T622（09-26：新输入合并进一个回合）, \
-    T1059（10-17：后台回合只在三种情况下给你发回复，子会话的进展写进状态）, \
-    T1382（11-10：保留 lead 层，只做三项低风险削减）, \
-    T1383（11-10：读 worker 报告的回合保持用 Opus）, \
-    T1384（11-10：状态类消息不叫醒）, \
-    T1781（11-21：只读排查交给归属会话直接处理）, \
-    T991（10-23：委派结构的改动先等比较结果，暂不做）, \
-    T1846（12-04：频道监听来的消息每批都叫醒）, \
-    T673（10-13：无背景通读按核对类任务处理）, \
-    T783（10-19：由路由服务选后端）, \
-    T1098（11-02：路由服务选后端的范围）, \
-    T1955（12-09：agent 可以借用本机凭据并报告）, \
-    T1697（11-19：用量页的美元按 API 标价）, \
-    T1321（11-08：计费标签按实际付费方式写）, \
-    T1362（11-09：计费标签随实际付费方式）, \
-    T1081（10-30：先列出来由你选，再改）, \
-    T1966（12-09：已定的事放页末折叠块，一行一条）, \
-    T1973（12-09：例行的选择按你以往的选择定）, lead 层";
+  /// A made-up CODES line in the shape of the answers an earlier parser refused: 30 codes, each with a bracketed
+  /// reason, and a bare CJK label last.
+  const LONG_CODES_LINE: &str = "(7) CODES: Q1042（01-05：夜间归档默认保留三十天，跨月单独列出）, \
+    M208（01-08：导出任务每页最多两百行，超出自动分批）, \
+    Z91（01-11：花展（春季, 秋季），只在周末开放）, \
+    F512（01-14：审计日志按周滚动，明文密钥一律不落盘）, \
+    R330（01-17：告警合并窗口五分钟，重复项只记一次）, \
+    K77（01-20：演练环境的时钟固定在样例日期）, \
+    B204（01-23：配额报表按自然月汇总，跨年单独列）, \
+    N618（01-26：备份校验每周抽一成样本做全量比对）, \
+    V135（01-29：晨报只在有变化时发出，静默日不打扰）, \
+    J-42（02-01：草稿卡片超过三天未动就自动归档）, \
+    Q-2088（02-04：批量重命名先给预览，确认后才写入）, \
+    M77（02-07：搜索索引每小时做一次增量更新）, \
+    Z-340（02-10：演练数据每月清空重建，只留配置）, \
+    F91（02-13：报表导出默认 CSV 格式，附注写明统计口径）, \
+    R-1150（02-16：告警升级只在工作时间内生效）, \
+    K204（02-19：样例页面的插画每季度换一轮）, \
+    B-88（02-22：会议室预订冲突时保留先到的一方）, \
+    N330（02-25：新成员的权限申请走两级审批）, \
+    V-660（02-28：视频转码失败自动降一档重试一次）, \
+    J104（03-03：草稿箱满一百封时提醒清理）, \
+    Q77（03-06：问卷回收截止后自动生成汇总页）, \
+    M-412（03-09：邮件模板改动需两人复核）, \
+    Z205（03-12：演练租户的数据保留九十天）, \
+    F-730（03-15：财务导出的金额一律四舍五入到分）, \
+    R88（03-18：告警静默时段默认避开发布窗口）, \
+    K-299（03-21：技能市场的评分只统计近三十天）, \
+    B410（03-24：公告栏置顶内容每周复核一次）, \
+    N-95（03-27：外协账号的访问日志保留一年）, \
+    V208（03-30：语音转写的长录音按十分钟分段）, \
+    J-315（04-02：日程冲突提醒提前十五分钟发出）, 速记层";
 
   #[test]
   fn a_code_with_a_bracketed_reason_is_a_code() {
@@ -433,7 +435,7 @@ mod tests {
   #[test]
   fn a_bracket_that_never_closes_is_refused_rather_than_dropping_the_terms_after_it() {
     let error =
-      codes_of("(7) CODES: T1328（11-08：不设压缩的开关，靠每小时的自动压缩）, lead 层（未闭合")
+      codes_of("(7) CODES: Q1042（01-05：夜间归档默认保留三十天，跨月单独列出）, 速记层（未闭合")
         .unwrap_err();
     assert!(error.to_string().contains("never closes"), "{error:#}");
     assert!(codes_of("(7) CODES: T12 (note, T13").is_err());

@@ -878,39 +878,38 @@ mod tests {
     assert_eq!(opening_held(&log, Some("file:///a.html")), 0);
   }
 
-  /// The 12-15 case of session 8dcbbccc: three submissions of one Now whose shorthands were quoted in its FAIL lines. The
-  /// first held two shorthands, the second held a different one, and the third held one shorthand and stored, with the
-  /// listed line naming it. The Now texts are not in the log, so each submission gets a text that stands for its read.
+  /// In session 51ab9c02, two submissions of the star map stop on different shorthands. The third
+  /// stores the map and lists the remaining shorthand.
   #[test]
-  fn the_case_of_12_15_holds_twice_with_different_shorthands_then_stores_and_lists_the_shorthand() {
+  fn the_case_holds_twice_with_different_shorthands_then_stores_and_lists_the_shorthand() {
     let mut events = Vec::new();
     let mut probes = 0;
-    let first = "RSS 观察窗 submission one, with the gate and the RSS record chain.";
-    let second = "RSS 观察窗 submission two, with the record chain only.";
-    let third = "RSS 观察窗 submission three, with the host3 gate.";
+    let first = "星图拼接 submission one, with the dial and the atlas.";
+    let second = "星图拼接 submission two, with the atlas only.";
+    let third = "星图拼接 submission three, with the dome-8 telescope.";
 
     let (holds, listed) = submit(
       &mut events,
       first,
-      "(2) \"闸门 9965af1e\"\n(2) \"RSS 记录链 r55\"\n(1) none\n(3) none\n(4) none",
+      "(2) \"星盘 7f3a9c2e\"\n(2) \"星轨图册 k19\"\n(1) none\n(3) none\n(4) none",
       &mut probes,
     );
     assert_eq!(
       (quotes(&holds), listed.len(), probes),
-      (vec!["\"闸门 9965af1e\"", "\"RSS 记录链 r55\""], 0, 1)
+      (vec!["\"星盘 7f3a9c2e\"", "\"星轨图册 k19\""], 0, 1)
     );
     let (holds, listed) =
-      submit(&mut events, second, "(2) \"r55\"\n(1) none\n(3) none\n(4) none", &mut probes);
-    assert_eq!((quotes(&holds), listed.len(), probes), (vec!["\"r55\""], 0, 2));
+      submit(&mut events, second, "(2) \"k19\"\n(1) none\n(3) none\n(4) none", &mut probes);
+    assert_eq!((quotes(&holds), listed.len(), probes), (vec!["\"k19\""], 0, 2));
     let (holds, listed) = submit(
       &mut events,
       third,
-      "(2) \"host3 空间闸门（触发器 ID 9965af1e）\"\n(1) none\n(3) none\n(4) none",
+      "(2) \"dome-8 观星台（触发器 ID 7f3a9c2e）\"\n(1) none\n(3) none\n(4) none",
       &mut probes,
     );
 
     assert!(holds.is_empty(), "the third submission holds nothing");
-    assert_eq!(quotes(&listed), ["\"host3 空间闸门（触发器 ID 9965af1e）\""]);
+    assert_eq!(quotes(&listed), ["\"dome-8 观星台（触发器 ID 7f3a9c2e）\""]);
     assert_eq!(
       now_round(&log_of(&events), &digest_of(first)).held_reads,
       0,

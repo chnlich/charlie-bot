@@ -56,6 +56,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # The lasting sessions the actions reopen.
 . "$SCRIPT_DIR/check-session.sh"
 TREE_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+# fixtures/voice-check.txt names the clip's generator and sentence.
 VOICE_FIXTURE="$SCRIPT_DIR/fixtures/voice-check.wav"
 VOICE_WAIT_S="${CHARLIEBOT_SWITCH_VOICE_WAIT_S:-90}"
 USAGE_WAIT_S="${CHARLIEBOT_SWITCH_USAGE_WAIT_S:-90}"

@@ -45,6 +45,8 @@ struct FailingBackend {
   hang: bool,
   /// Whether the backend has no one-shot of its own, so the check runs it as an agent process that answers.
   agent_run: bool,
+  /// The script the agent run prints its event stream with; the default answers "agent answer".
+  agent_script: Option<String>,
 }
 
 impl AgentBackend for FailingBackend {
@@ -58,8 +60,11 @@ impl AgentBackend for FailingBackend {
 
   fn build_command(&self, _prompt: &str) -> anyhow::Result<Vec<String>> {
     assert!(self.agent_run, "a failing one-shot never builds a command");
-    let script = r#"printf '{"type":"result","result":"agent answer"}\n'"#;
-    Ok(vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()])
+    let script = self
+      .agent_script
+      .clone()
+      .unwrap_or_else(|| r#"printf '{"type":"result","result":"agent answer"}\n'"#.to_string());
+    Ok(vec!["/bin/sh".to_string(), "-c".to_string(), script])
   }
 
   fn prepare_env(&self, env: Env) -> anyhow::Result<Env> {
@@ -141,11 +146,21 @@ impl BackendFactory for FailingFactory {
       "discussion-rate-limit" => Some("rate limit".to_string()),
       _ => None,
     };
+    // A refused turn whose error result carries no text: the provider's refusal is the error event before it.
+    let agent_script = (option.id == "spent-turn").then(|| {
+      concat!(
+        "printf '%s\\n' ",
+        "'{\"type\":\"error\",\"message\":\"Your AI credits balance is too low to continue.\",\"content\":\"Your AI credits balance is too low to continue.\"}' ",
+        "'{\"type\":\"result\",\"result\":\"\",\"is_error\":true}'\n"
+      )
+      .to_string()
+    });
     Ok(Box::new(FailingBackend {
       message,
       answer,
       hang: option.id.starts_with("hang"),
-      agent_run: false,
+      agent_run: agent_script.is_some(),
+      agent_script,
     }))
   }
 }
@@ -224,6 +239,7 @@ impl BackendFactory for NoOneShotFactory {
       answer: None,
       hang: false,
       agent_run: true,
+      agent_script: None,
     }))
   }
 }
@@ -464,6 +480,42 @@ async fn a_member_without_a_one_shot_answers_and_records_no_failure() {
       .unwrap()
       .is_none()
   );
+}
+
+/// A member whose turn ends in an error event and an empty error result is held out by the refusal text the error
+/// event carries, and a second probe on the same home does not select it.
+#[tokio::test]
+async fn a_member_refused_by_an_error_event_and_empty_result_is_held_out() {
+  let (home, mut host) = probe_host(["spent-turn", "healthy-answer"]);
+  // An agent process starts only when `gh` on its PATH is the agent wrapper.
+  let gh = home.path().join("gh");
+  std::fs::write(&gh, "#!/bin/sh\n").unwrap();
+  std::fs::set_permissions(&gh, Permissions::from_mode(0o755)).unwrap();
+  host.base_env.values = Env::from([
+    ("PATH".to_string(), format!("{}:/bin:/usr/bin", home.path().display())),
+    (charliebot_agents::gh_wrapper::WRAPPER_PATH_VAR.to_string(), gh.display().to_string()),
+  ]);
+
+  let probe = run_probe(&host, CallClass::Probe, "prompt", "system").await.unwrap();
+
+  assert_eq!(probe.backend_id.as_deref(), Some("healthy-answer"), "{:?}", probe.attempts);
+  assert_eq!(probe.attempts.len(), 1, "{:?}", probe.attempts);
+  assert!(probe.attempts[0].1.contains("credits balance is too low"), "{:?}", probe.attempts);
+  let selector = host.pool.selector(&host.cfg);
+  let state =
+    selector.member_state_reason("spent-turn", &SelectionContext::new(UtcDateTime::now())).unwrap();
+  assert!(state.starts_with("quota_error"), "the refused member is recorded out: {state}");
+  assert!(
+    selector
+      .cooling_until("spent-turn", &SelectionContext::new(UtcDateTime::now()))
+      .unwrap()
+      .is_some(),
+    "the refusal left no cooldown"
+  );
+
+  let probe = run_probe(&host, CallClass::Probe, "prompt", "system").await.unwrap();
+  assert_eq!(probe.backend_id.as_deref(), Some("healthy-answer"));
+  assert!(probe.attempts.is_empty(), "the held member was tried again: {:?}", probe.attempts);
 }
 
 #[tokio::test]

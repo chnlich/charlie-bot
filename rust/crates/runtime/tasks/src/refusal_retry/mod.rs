@@ -74,6 +74,16 @@ pub(crate) fn note_attempt_session(slot: &mut Option<String>, event: &Value) {
   }
 }
 
+/// A fresh refusal watch for a re-attach follow to feed [`observe_event`]: the followed process's refusal
+/// decision belongs to the survivor's recovered state, so the follow's watch keeps only the support answer and
+/// the hold check, under the same mutex the attempt loops use.
+pub(crate) fn follow_watch(
+  lifecycle: &dyn BackendLifecycle,
+  option: &BackendOption,
+) -> tokio::sync::Mutex<RefusalRetry> {
+  tokio::sync::Mutex::new(RefusalRetry::new(lifecycle.supports_refusal_retry(option)))
+}
+
 /// Folds one stream event into the run's refusal watch; answers whether its errored result is held back for the
 /// refusal decision at the attempt's end.
 pub(crate) async fn observe_event(

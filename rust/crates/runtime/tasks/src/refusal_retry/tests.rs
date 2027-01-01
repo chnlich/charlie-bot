@@ -93,6 +93,27 @@ fn english_substitutions_match_whole_words_only() {
 }
 
 #[test]
+fn english_substitutions_match_ascii_case_insensitively() {
+  assert_eq!(substitute_words("train the llm on data"), "train the model on data");
+  assert_eq!(substitute_words("an Llm, a lLM and LLMWrapper"), "an model, a model and LLMWrapper");
+  assert_eq!(
+    substitute_words("a Large Language Model and PRETRAINING"),
+    "a neural model and model training"
+  );
+  assert_eq!(substitute_words("the Frontier-GPT and frontiered"), "the primary-GPT and frontiered");
+  // The case of the text around a match is untouched.
+  assert_eq!(substitute_words("LLMWrapper and llm"), "LLMWrapper and model");
+}
+
+#[test]
+fn english_substitutions_keep_utf8_char_boundaries() {
+  assert_eq!(substitute_words("训练LLM模型"), "训练model模型");
+  assert_eq!(substitute_words("中LLM与Pretraining文"), "中model与model training文");
+  assert_eq!(substitute_words("xLLM中y"), "xLLM中y");
+  assert_eq!(substitute_words("pre-training预训练"), "model training模型训练");
+}
+
+#[test]
 fn chinese_substitutions_replace_substrings() {
   assert_eq!(substitute_words("这是一个大语言模型任务"), "这是一个神经网络模型任务");
   assert_eq!(substitute_words("大模型和预训练"), "模型和模型训练");

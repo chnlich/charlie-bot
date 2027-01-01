@@ -516,10 +516,7 @@ impl Store {
 
   /// Read one required task node through the metadata cache.
   pub async fn load_task_meta(&self, session_id: &str) -> StoreResult<SessionMetadata> {
-    self
-      .load_meta(session_id)
-      .await?
-      .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))
+    self.load_meta(session_id).await?.ok_or_else(|| StoreError::task_not_found(session_id))
   }
 
   /// Return the selected home’s immutable prompt body directory.
@@ -1213,7 +1210,7 @@ impl Store {
   pub fn child_ids(&self, session_id: &str) -> StoreResult<Vec<String>> {
     let index = self.tree_index()?;
     if !index.metas.contains_key(session_id) {
-      return Err(StoreError::not_found(format!("task {session_id} not found")));
+      return Err(StoreError::task_not_found(session_id));
     }
     Ok(index.children.get(&Some(session_id.to_string())).cloned().unwrap_or_default())
   }
@@ -1223,7 +1220,7 @@ impl Store {
   pub fn open_child_ids(&self, session_id: &str) -> StoreResult<Vec<String>> {
     let index = self.tree_index()?;
     if !index.metas.contains_key(session_id) {
-      return Err(StoreError::not_found(format!("task {session_id} not found")));
+      return Err(StoreError::task_not_found(session_id));
     }
     let mut memo = HashMap::new();
     let mut open = Vec::new();
@@ -1693,7 +1690,7 @@ impl Store {
     let metadata = self
       .update_slot_fields_locked(guard, session_id, owner, values)
       .await?
-      .ok_or_else(|| StoreError::not_found(format!("session {session_id} not found")))?;
+      .ok_or_else(|| StoreError::session_not_found(session_id))?;
     self.refresh_tree_index_input(session_id)?;
     Ok(metadata)
   }
@@ -1713,7 +1710,7 @@ impl Store {
     if reset_anchor {
       let fresh = self
         .read_metadata_fresh(session_id)?
-        .ok_or_else(|| StoreError::new(format!("session {session_id} not found")))?;
+        .ok_or_else(|| StoreError::new(StoreError::session_not_found(session_id).to_string()))?;
       if fresh.cc_session_id.is_some() {
         self.clear_cc_session_anchor_locked(session_id)?;
       }
@@ -1780,7 +1777,7 @@ impl Store {
       self.fresh_session_metas()?
     };
     if !metas.contains_key(session_id) {
-      return Err(StoreError::not_found(format!("task {session_id} not found")));
+      return Err(StoreError::task_not_found(session_id));
     }
 
     let mut blockers = Vec::new();
@@ -2071,7 +2068,7 @@ impl Store {
         Ok(true)
       })
       .await?
-      .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))?;
+      .ok_or_else(|| StoreError::task_not_found(session_id))?;
     if tree_index_fields_changed {
       self.invalidate_tree_index_session(session_id);
     } else if !prompt_change_requested {
@@ -2109,7 +2106,7 @@ impl Store {
     self.notify_task_tree_changed(session_id).await;
     let fresh = self
       .read_metadata_fresh(session_id)?
-      .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))?;
+      .ok_or_else(|| StoreError::task_not_found(session_id))?;
     guard.release().await?;
     Ok(fresh)
   }
@@ -2206,7 +2203,7 @@ impl Store {
     }
     let source = self
       .read_metadata_fresh(source_session_id)?
-      .ok_or_else(|| StoreError::not_found(format!("session {source_session_id} not found")))?;
+      .ok_or_else(|| StoreError::session_not_found(source_session_id))?;
     let slot = self
       .slots
       .iter()
@@ -2229,7 +2226,7 @@ impl Store {
       })
       .await?;
     if updated.is_none() {
-      return Err(StoreError::not_found(format!("session {new_session_id} not found")));
+      return Err(StoreError::session_not_found(new_session_id));
     }
     self.refresh_tree_index_input(new_session_id)?;
     Ok(true)
@@ -2438,7 +2435,7 @@ impl Store {
     let index = self.tree_index()?;
     let meta = self
       .get_session_cached_or_read_sync(session_id)?
-      .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))?;
+      .ok_or_else(|| StoreError::task_not_found(session_id))?;
     let mut detail = self.session_metadata_value(meta.as_ref());
     let mut reads = NodeReads::new(self);
     let object = detail.as_object_mut().expect("session metadata serializes to an object");
@@ -2462,10 +2459,8 @@ impl Store {
 
     let mut ancestors = Vec::new();
     for ancestor_id in ancestor_ids(&index, session_id)? {
-      let ancestor = index
-        .metas
-        .get(&ancestor_id)
-        .ok_or_else(|| StoreError::not_found(format!("task {ancestor_id} not found")))?;
+      let ancestor =
+        index.metas.get(&ancestor_id).ok_or_else(|| StoreError::task_not_found(ancestor_id))?;
       ancestors.push(json!({"id": ancestor.id, "name": ancestor.name}));
     }
     object.insert("ancestors".to_string(), Value::Array(ancestors));
@@ -2927,7 +2922,7 @@ pub(crate) fn descendant_ids_until(
     return Ok(None);
   }
   if !index.metas.contains_key(session_id) {
-    return Err(StoreError::not_found(format!("task {session_id} not found")));
+    return Err(StoreError::task_not_found(session_id));
   }
   let children_of =
     |parent: &str| index.children.get(&Some(parent.to_string())).cloned().unwrap_or_default();
@@ -3002,7 +2997,7 @@ pub(crate) fn archived_with(
       // state, so the chain ends at an open root and the node's own state and its indexed
       // ancestors' decide.
       None if chain.is_empty() => {
-        return Err(StoreError::not_found(format!("task {current_id} not found")));
+        return Err(StoreError::task_not_found(current_id));
       }
       None => break false,
     };

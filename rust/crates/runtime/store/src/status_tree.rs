@@ -110,7 +110,7 @@ fn subtree_index(rows: &[Arc<SessionMetadata>], session_id: &str) -> StoreResult
     }
   }
   let Some(&own) = by_id.get(session_id) else {
-    return Err(StoreError::not_found(format!("task {session_id} not found")));
+    return Err(StoreError::task_not_found(session_id));
   };
   let mut metas = HashMap::from([(own.id.clone(), Arc::clone(own))]);
   let mut node = own;

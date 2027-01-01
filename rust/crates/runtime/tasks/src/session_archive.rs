@@ -254,10 +254,8 @@ async fn completed_values(
   mode: ArchiveMode,
   inbound_at: Option<UtcDateTime>,
 ) -> StoreResult<Map<String, Value>> {
-  let meta = store
-    .load_meta(session_id)
-    .await?
-    .ok_or_else(|| StoreError::not_found(format!("session {session_id} not found")))?;
+  let meta =
+    store.load_meta(session_id).await?.ok_or_else(|| StoreError::session_not_found(session_id))?;
   let inbound_at =
     inbound_at.or(inbound_at_of(&meta)?).or((mode == ArchiveMode::Ttl).then(UtcDateTime::now));
   let mut values = field_values(mode, inbound_at);
@@ -300,10 +298,8 @@ pub async fn write_inbound_locked(
   session_id: &str,
   inbound_at: UtcDateTime,
 ) -> StoreResult<Option<SessionMetadata>> {
-  let meta = store
-    .load_meta(session_id)
-    .await?
-    .ok_or_else(|| StoreError::not_found(format!("session {session_id} not found")))?;
+  let meta =
+    store.load_meta(session_id).await?.ok_or_else(|| StoreError::session_not_found(session_id))?;
   write_fields_locked(store, guard, session_id, mode_of(&meta)?.as_str(), Some(inbound_at)).await
 }
 

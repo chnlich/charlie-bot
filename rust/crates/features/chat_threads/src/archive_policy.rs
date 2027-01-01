@@ -70,7 +70,7 @@ pub async fn record_inbound(features: &FeatureContext, session_id: &str) -> Stor
     .store
     .load_meta(session_id)
     .await?
-    .ok_or_else(|| StoreError::not_found(format!("session {session_id} not found")))?;
+    .ok_or_else(|| StoreError::session_not_found(session_id))?;
   if meta.status == SessionStatus::Archived || features.store.archived_of_fresh(session_id)? {
     return Ok(false);
   }

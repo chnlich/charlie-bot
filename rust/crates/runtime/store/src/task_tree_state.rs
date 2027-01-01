@@ -633,11 +633,7 @@ pub(crate) fn index_meta<'a>(
   index: &'a TreeIndex,
   session_id: &str,
 ) -> StoreResult<&'a SessionMetadata> {
-  index
-    .metas
-    .get(session_id)
-    .map(Arc::as_ref)
-    .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))
+  index.metas.get(session_id).map(Arc::as_ref).ok_or_else(|| StoreError::task_not_found(session_id))
 }
 
 /// One session's structural line: the fields the revision hashes, in the form every index build writes.
@@ -672,18 +668,13 @@ pub(crate) fn revision_of(lines: &HashMap<String, String>) -> String {
 pub(crate) fn ancestor_ids(index: &TreeIndex, session_id: &str) -> StoreResult<Vec<String>> {
   let mut chain = Vec::new();
   let mut seen = HashSet::from([session_id.to_string()]);
-  let mut current = index
-    .metas
-    .get(session_id)
-    .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))?;
+  let mut current =
+    index.metas.get(session_id).ok_or_else(|| StoreError::task_not_found(session_id))?;
   while let Some(parent_id) = current.task_parent_id.as_deref() {
     if !seen.insert(parent_id.to_string()) {
       return Err(StoreError::conflict(vec![format!("task relation cycle through {parent_id}")]));
     }
-    current = index
-      .metas
-      .get(parent_id)
-      .ok_or_else(|| StoreError::not_found(format!("task {parent_id} not found")))?;
+    current = index.metas.get(parent_id).ok_or_else(|| StoreError::task_not_found(parent_id))?;
     chain.push(parent_id.to_string());
     if chain.len() > TASK_ANCESTOR_HOP_LIMIT {
       return Err(StoreError::conflict(vec![format!(

@@ -17,7 +17,7 @@ impl TaskTreeSnapshot {
       .archive_by_id
       .get(session_id)
       .copied()
-      .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))
+      .ok_or_else(|| StoreError::task_not_found(session_id))
   }
 
   /// Whether any descendant of `session_id` is active — running, or holding a queued run that can still start —
@@ -25,7 +25,7 @@ impl TaskTreeSnapshot {
   /// walk only when the descendant's parent is archived.
   pub fn has_active_descendant(&self, store: &Store, session_id: &str) -> StoreResult<bool> {
     if !self.index.metas.contains_key(session_id) {
-      return Err(StoreError::not_found(format!("task {session_id} not found")));
+      return Err(StoreError::task_not_found(session_id));
     }
     let mut reads = NodeReads::new(store);
     let mut seen = HashSet::from([session_id.to_string()]);

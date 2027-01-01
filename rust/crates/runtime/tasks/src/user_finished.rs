@@ -130,7 +130,7 @@ pub(crate) fn request_waits(
 ) -> StoreResult<bool> {
   let meta = store
     .read_metadata_fresh(session_id)?
-    .ok_or_else(|| StoreError::not_found(format!("session {session_id} not found")))?;
+    .ok_or_else(|| StoreError::session_not_found(session_id))?;
   let page_handed_over = store.node_facts(session_id)?.task()?.page_handed_over;
   Ok(covers(&meta, page_handed_over, user_finished)? || (user_approves(&meta) && meta.has_unread))
 }

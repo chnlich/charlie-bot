@@ -71,7 +71,7 @@ impl Store {
       Some(parent_id) => {
         let parent = self
           .read_metadata_fresh(parent_id)?
-          .ok_or_else(|| StoreError::not_found(format!("task {parent_id} not found")))?;
+          .ok_or_else(|| StoreError::task_not_found(parent_id))?;
         if parent.profile == TaskProfile::Worker {
           return Err(StoreError::invalid(format!("parent task {parent_id} is not a manager")));
         }

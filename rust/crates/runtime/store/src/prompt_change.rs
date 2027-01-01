@@ -144,7 +144,7 @@ impl Store {
         Ok(true)
       })
       .await?
-      .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))?;
+      .ok_or_else(|| StoreError::task_not_found(session_id))?;
     match scope {
       PromptScope::Node => self.refresh_tree_index_input(session_id)?,
       PromptScope::Subtree => self.invalidate_tree_index_session(session_id),

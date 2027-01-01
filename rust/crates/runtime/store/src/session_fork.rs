@@ -253,7 +253,7 @@ impl Store {
           Ok(true)
         })
         .await?
-        .ok_or_else(|| StoreError::not_found(format!("task {child_id} not found")))?;
+        .ok_or_else(|| StoreError::task_not_found(&child_id))?;
       self.invalidate_tree_index_session(&child_id);
     }
     Ok(())

@@ -559,10 +559,8 @@ pub(super) async fn resume_run_checked(
       Arc::new(probe) as ResumeLiveness
     }
   };
-  let meta = store
-    .load_meta(session_id)
-    .await?
-    .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))?;
+  let meta =
+    store.load_meta(session_id).await?.ok_or_else(|| StoreError::task_not_found(session_id))?;
   let live = is_alive();
   // A process that is no longer live ended unseen: the recovery pass drains it and settles its end.
   let source = if live { EndSource::Observed } else { EndSource::Recovered };

@@ -9,7 +9,7 @@ use charliebot_services::FeatureContext;
 use charliebot_store::control_events::SOURCE_SESSION_ID_FIELD;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::session_channel;
-use charliebot_store::{Store, StoreResult};
+use charliebot_store::{Store, StoreError, StoreResult};
 use serde_json::{Map, json};
 
 use super::stored::{OWNER, STATUS_FIELD, payload_of, stored_status_written};
@@ -33,11 +33,9 @@ pub(super) async fn stamp(
   // Read ahead of the lock; the read under it decides.
   let _ = features.store.read_metadata_fresh(session_id);
   let guard = features.store.control_lock().await;
-  let meta = features
-    .store
-    .get_session(session_id)
-    .await?
-    .ok_or_else(|| WebReplyError::Failed(anyhow::anyhow!("session {session_id} not found")))?;
+  let meta = features.store.get_session(session_id).await?.ok_or_else(|| {
+    WebReplyError::Failed(anyhow::anyhow!("{}", StoreError::session_not_found(session_id)))
+  })?;
   let Some(mut status) = stored_status_written(&meta)? else {
     return Ok(None);
   };

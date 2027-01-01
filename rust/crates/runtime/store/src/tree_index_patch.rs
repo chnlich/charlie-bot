@@ -146,9 +146,8 @@ impl Store {
   ) -> StoreResult<bool> {
     let mut seen = HashSet::from([session_id.to_string()]);
     let mut current = session_id.to_string();
-    let mut meta = self
-      .read_metadata_fresh(&current)?
-      .ok_or_else(|| StoreError::not_found(format!("task {current} not found")))?;
+    let mut meta =
+      self.read_metadata_fresh(&current)?.ok_or_else(|| StoreError::task_not_found(&current))?;
     let mut ancestors = 0;
     let mut archived = false;
     loop {
@@ -163,9 +162,8 @@ impl Store {
           "ancestor chain of {session_id} exceeds {hop_limit} hops"
         )]));
       }
-      meta = self
-        .read_metadata_fresh(&parent)?
-        .ok_or_else(|| StoreError::not_found(format!("task {parent} not found")))?;
+      meta =
+        self.read_metadata_fresh(&parent)?.ok_or_else(|| StoreError::task_not_found(&parent))?;
       current = parent;
     }
   }

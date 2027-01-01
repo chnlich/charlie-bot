@@ -21,7 +21,9 @@ Code rules. Workers follow these when implementing; the master includes them as 
 - Keep the public API or user-entry surface in its own module, apart from internals and build or setup files.
 - Group related state and behavior into a class; wrap external helpers behind a small in-house API.
 - Prefer an enum when a value has more than two states.
-- Name each identifier, config field and environment variable so a newcomer reads its meaning.
+- Name each identifier, config field, job-file field and environment variable, and each name a page or plan
+  proposes before any code exists, so a newcomer reads its meaning; the name states the object it acts on, as
+  `training_output_s3_backup_uri` says the training output is backed up.
 - Store computed or derivable values on demand.
 - Pass every value explicitly at each call and construction site, structure fields included: add no default that lets a
   site omit it, and drop no explicit argument to lean on a default, even when all sites pass the same value.

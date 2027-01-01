@@ -91,13 +91,14 @@ function createTalkTrialClient(deps, sessionId) {
   // says the front's turn for it was dropped, so it told nothing.
   let telling = null;
   // A cut handover counts as told once the service transcribes words and the front does not skip them. `waiting`
-  // holds his answers that were ready when the newest speech ended; they count as told with it. `skipped` says the
-  // front skipped the newest speech before its words arrived.
+  // holds his answers that were ready when the unjudged speech first ended, or is null; they count as told with it. A
+  // later sound may be a noise, so its end adds none. `judged` is the front's verdict on the newest speech,
+  // 'replied' or 'skipped', once it has one. Its telling of a result is no reply.
   let cut = [];
   let cutUntil = 0;
-  let waiting = [];
+  let waiting = null;
   let transcribed = false;
-  let skipped = false;
+  let judged = null;
   // A noise cut or a skip retries: the oldest text of a cut handover counts as told at its second cut.
   const cutOnce = new Set();
   const stoppedOnce = new Set();
@@ -150,9 +151,10 @@ function createTalkTrialClient(deps, sessionId) {
       if (events.some((event) => event.type === 'turnComplete')) turnOpen = false;
       return false;
     }
-    if (events.some((event) => event.type === 'heard' || event.type === 'audio' || event.type === 'said')) {
-      turnOpen = true;
-    }
+    // A transcript can trail its completed turn. Opening another one would consume the next telling's end.
+    const opens = events.some((event) => event.type === 'audio' || event.type === 'said'
+      || (event.type === 'heard' && !judged));
+    turnOpen = opens && !events.some((event) => event.type === 'turnComplete');
     return true;
   }
 
@@ -176,14 +178,17 @@ function createTalkTrialClient(deps, sessionId) {
   function endGate() {
     const verdict = gate.hasContent();
     const dropped = gate.end();
+    if (verdict && !telling) judged = 'replied';
+    if (dropped) judged = 'skipped';
     if (transcribed && verdict) settleSpeech(!dropped);
-    else if (dropped) skipped = true;
+    else if (dropped) waiting = null;
     if (!dropped || !telling || telling.stale) return;
     telling.dropped = true;
     telling.from = null;
   }
 
   function showSaid(words) {
+    if (!telling) judged = 'replied';
     if (transcribed) settleSpeech(true);
     said += words;
     if (telling) telling.said += words;
@@ -223,13 +228,14 @@ function createTalkTrialClient(deps, sessionId) {
     else cutOnce.add(items[0].index);
   }
 
-  function settleSpeech(accepted) {
+  function settleSpeech(accepted, confirmed = true) {
     if (accepted && transcribed) {
       told(cut);
-      told(waiting);
+      // Without a verdict the transcript may belong to earlier speech. Only the audible cut is certain.
+      if (confirmed) told(waiting ?? []);
     }
     transcribed = false;
-    waiting = [];
+    waiting = null;
     cut = [];
   }
 
@@ -294,10 +300,15 @@ function createTalkTrialClient(deps, sessionId) {
       // the new answer's frames can join it. The service transcribes a sound after its end, so words that arrive while
       // it still goes on are the earlier ones.
       if (answer && unclear && !utterance) dropAnswer();
-      if (event.text.trim() && !skipped) {
+      if (event.text.trim() && judged !== 'skipped') {
         transcribed = true;
-        modelBusy = true;
-        lastModelAt = deps.now();
+        // Words the front has already replied to hold nothing.
+        if (judged === 'replied') {
+          settleSpeech(true);
+        } else {
+          modelBusy = true;
+          lastModelAt = deps.now();
+        }
       }
       heard += event.text;
       deps.ui.line('You', heard, `u${heardId}`);
@@ -365,8 +376,7 @@ function createTalkTrialClient(deps, sessionId) {
       modelBusy = false;
       answer = null;
       unclear = false;
-      // Words already transcribed count without the front's verdict, which this socket will not bring.
-      settleSpeech(true);
+      settleSpeech(true, false);
       // A result still playing when the socket drops is told again.
       telling = null;
       gate.reset();
@@ -426,7 +436,9 @@ function createTalkTrialClient(deps, sessionId) {
         discardAnswer();
       }
       modelBusy = false;
-      skipped = false;
+      // The speech the front replied to is over, transcribed or not.
+      if (judged === 'replied') waiting = null;
+      judged = null;
       utterance = [];
       // A speech cut off by a reset left its quiet behind.
       pause.end();
@@ -441,7 +453,7 @@ function createTalkTrialClient(deps, sessionId) {
       send(talkTrialFrames.activityEnd());
       utterance = null;
       lastWordsAt = recordedAt;
-      waiting = replies.waitingAnswers();
+      waiting ??= replies.waitingAnswers();
       // The ended sound's verdict may still be on its way; quiet that outlasts it proves a noise, which keeps
       // every held frame. With no answer owed before the speech, what arrived during it answers nothing.
       if (unclear) unclearUntil = deps.now() + TALK_TRIAL_UNCLEAR_MS;
@@ -477,8 +489,9 @@ function createTalkTrialClient(deps, sessionId) {
       : deps.now() - lastModelAt > TALK_TRIAL_TURN_QUIET_MS;
     if (modelBusy && !frontSpeaking() && stalled) {
       finishTurn();
+      waiting = null;
       if (transcribed) {
-        settleSpeech(true);
+        settleSpeech(true, false);
         modelBusy = false;
       }
     }
@@ -530,7 +543,7 @@ function createTalkTrialClient(deps, sessionId) {
   function stop() {
     running = false;
     ready = false;
-    settleSpeech(true);
+    settleSpeech(true, false);
     utterance = null;
     answer = null;
     unclear = false;

@@ -1626,7 +1626,14 @@ async function handoverRig(messages = [separator(1)]) {
   const add = (...added) => messages.push(...added.map((message) => ({...message, event_index: ++index})));
   // The talk's first read of the session, before anything a test adds.
   await pass(500);
-  return {rig, handed, pass, add,
+  // One quiet block a tick: simulated speech is most of a test's time.
+  const wait = async (ms) => {
+    for (let left = ms; left > 0; left -= 500) {
+      rig.hearAt(0.002, rig.clock.t + 500);
+      await rig.tick();
+    }
+  };
+  return {rig, handed, pass, wait, add,
     answer: (text) => add(answered(text), separator()),
     say: async () => {
       frontTurn(rig, ['done.']);
@@ -1719,14 +1726,7 @@ test('a handover that fails twice gives up its oldest text only', async () => {
 });
 
 test('four spoken interruptions never repeat either answer', async () => {
-  const {rig, handed, add} = await handoverRig();
-  // One quiet block a tick: simulated speech is most of a test's time.
-  const wait = async (ms) => {
-    for (let left = ms; left > 0; left -= 500) {
-      rig.hearAt(0.002, rig.clock.t + 500);
-      await rig.tick();
-    }
-  };
+  const {rig, handed, wait, add} = await handoverRig();
   const expected = [];
   for (let i = 0; i < 4; i++) {
     const pair = [`width ${i}`, `height ${i}`];
@@ -1788,14 +1788,81 @@ test('words whose verdict never comes still retire the cut text when the socket 
 });
 
 test('a late piece of the transcription retires no answer that became ready after the words', async () => {
-  const {rig, handed, pass, add} = await handoverRig();
+  const {rig, handed, pass, add, say} = await handoverRig();
   await heardFromHim(rig);
   const long = rig.context.talkFloatToPcm16Base64(new Float32Array(72000).fill(0.05));
   rig.serve({...rig.audio(long), outputTranscription: {text: 'sure.'}, turnComplete: true});
   add(said(0, 'User: width'), answered('narrow'), separator());
   await pass(1500);
   rig.serve({inputTranscription: {text: ' please'}});
+  // The handover goes out at the next pause. The front tells it, since an unanswered one goes again.
+  await pass(3000);
+  await say();
   await pass(12000);
+  assert.deepEqual(handed, [['narrow']]);
+});
+
+test('a noise between the words and the reply retires no answer that became ready after the words', async () => {
+  const {rig, handed, pass, add, say} = await handoverRig();
+  await heardFromHim(rig);
+  add(said(0, 'User: width'), answered('narrow'), separator());
+  await pass(1500);
+  rig.hear(0.2, 6);
+  rig.hear(0.002, 15);
+  frontTurn(rig, ['sure']);
+  await pass(2000);
+  await say();
+  assert.deepEqual(handed, [['narrow']]);
+});
+
+test('a late piece of the transcription after the reply holds no handover', async () => {
+  const {rig, handed, pass, add} = await handoverRig();
+  await heardFromHim(rig);
+  frontTurn(rig, ['sure']);
+  rig.serve({inputTranscription: {text: ' please'}});
+  add(said(0, 'User: width'), answered('narrow'), separator());
+  await pass(1500);
+  assert.deepEqual(handed, [['narrow']]);
+});
+
+test('a late transcript leaves the next telling free to finish and release another answer', async () => {
+  const {rig, handed, pass, add, say} = await handoverRig();
+  await heardFromHim(rig);
+  frontTurn(rig, ['sure']);
+  rig.serve({inputTranscription: {text: ' please'}});
+  add(said(0, 'User: width'), answered('narrow'), separator());
+  await pass(1500);
+  add(said(0, 'User: height'), answered('short'), separator());
+  await say();
+  await pass(1500);
+  assert.deepEqual(handed, [['narrow'], ['short']]);
+});
+
+test('closing after a noise and a late transcript keeps the unheard answer', async () => {
+  const {rig, pass, add} = await handoverRig();
+  await heardFromHim(rig);
+  const long = rig.context.talkFloatToPcm16Base64(new Float32Array(72000).fill(0.05));
+  rig.serve({...rig.audio(long), outputTranscription: {text: 'sure.'}, turnComplete: true});
+  add(said(0, 'User: width'), answered('narrow'), separator());
+  await pass(1500);
+  rig.hear(0.2, 6);
+  rig.hear(0.002, 15);
+  rig.serve({inputTranscription: {text: ' please'}});
+  rig.client.stop();
+  assert.deepEqual(JSON.parse(rig.store.getItem('charliebot-talk-trial-told-s') ?? '[]'), []);
+});
+
+test('a late piece of the transcription after a noise retires no answer that became ready after the words', async () => {
+  const {rig, handed, pass, wait, add} = await handoverRig();
+  await heardFromHim(rig);
+  const long = rig.context.talkFloatToPcm16Base64(new Float32Array(72000).fill(0.05));
+  rig.serve({...rig.audio(long), outputTranscription: {text: 'sure.'}, turnComplete: true});
+  add(said(0, 'User: width'), answered('narrow'), separator());
+  await pass(1500);
+  rig.hear(0.2, 6);
+  rig.hear(0.002, 15);
+  rig.serve({inputTranscription: {text: ' please'}});
+  await wait(9000);
   assert.deepEqual(handed, [['narrow']]);
 });
 

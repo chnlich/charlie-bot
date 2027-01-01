@@ -667,3 +667,47 @@ test('the answer to what he asked is told before the older news that was waiting
     await server.close();
   }
 });
+
+test('an answer that becomes ready before a noise is still told after the reply', async () => {
+  const server = await startServer({parts: renderTalkParts()});
+  let targetId = null;
+  try {
+    let page;
+    ({page, targetId} = await openListeningTrial(chrome, server.base, SIZES[0]));
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    // The page's first read is over before anything arrives, so nothing counts as told by an earlier talk.
+    await pause(2500);
+    // The reply comes late enough for the answer and the noise to fall before it.
+    await page.evaluate(`(() => {
+      const socket = window.__fake.socket;
+      const send = socket.send.bind(socket);
+      socket.send = (data) => JSON.parse(data).realtimeInput?.text ? setTimeout(() => send(data), 100) : send(data);
+      window.__fake.front.delayMs = 6000;
+      window.__fake.micGain.value = 0.5;
+      return true;
+    })()`);
+    await pause(1000);
+    await page.evaluate('window.__fake.micGain.value = 0; true');
+    const lines = () => page.evaluate(
+      `[...document.querySelectorAll('#talk-trial-log li p')].map((p) => p.textContent.trim())`);
+    await until(async () => (await lines()).includes('part1'), 'the words to be transcribed', 15000);
+    await page.evaluate(`(() => {
+      const session = window.__fake.sessions.find((s) => s.id === '${TRIAL_SESSION}');
+      const add = (message) => session.messages.push({...message, event_index: session.messages.length + 1});
+      add({role: 'user', input_mode: 'talk', content: 'User: 绿植浇了吗', request_id: 'line'});
+      add({role: 'assistant', content: '绿植已经浇过了。', answer: '绿植已经浇过了。', timestamp: 'answer'});
+      add({role: 'separator'});
+      return true;
+    })()`);
+    await pause(1500);
+    await page.evaluate('window.__noise(300); true');
+    await until(async () => (await lines()).includes('绿植已经浇过了。'), 'the answer to be told', 30000);
+    await frames(page);
+    await saveProofScreenshot(page);
+    const all = await lines();
+    assert.ok(all.indexOf('answer1') < all.indexOf('绿植已经浇过了。'), `told after the reply: ${all}`);
+  } finally {
+    await chrome.cdp.send('Target.closeTarget', {targetId}).catch(() => {});
+    await server.close();
+  }
+});

@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use charliebot_services::{FeatureContext, StartupStop};
+use charliebot_store::STATE_DB_FILE_NAME;
 
 pub fn start(features: Arc<FeatureContext>, stop: StartupStop) {
   let store = Arc::clone(&features.store);
@@ -11,7 +12,7 @@ pub fn start(features: Arc<FeatureContext>, stop: StartupStop) {
     tokio::spawn(async move {
       while let Some(fault) = faults.recv().await {
         let text = format!(
-          "CharlieBot cannot keep state.sqlite3 up to date. Session files remain in use. {fault}"
+          "CharlieBot cannot keep {STATE_DB_FILE_NAME} up to date. Session files remain in use. {fault}"
         );
         let sent = async { features.hooks.owner_dm_sender()?(&features, &text).await }.await;
         match sent {

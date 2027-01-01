@@ -30,3 +30,6 @@ web/target/
 # Talk score run outputs (dev/talk-score)
 dev/talk-score/out/
 dev/talk-score/clips/
+
+# Scratch files a run leaves in its worktree
+/.local/

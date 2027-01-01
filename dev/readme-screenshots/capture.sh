@@ -4,8 +4,8 @@
 #   cd <repository root>
 #   dev/remote-run/run.sh dev/readme-screenshots/capture.sh
 #
-# The trial reads a small session tree from disk. Two chat requests keep its child runs
-# active against a local stand-in for the agent CLI until the browser finishes.
+# The trial reads a small session tree from disk. Two local processes keep the worker runs
+# live until the browser finishes.
 # Only Claude and Codex quota readings and context usage come from the browser driver.
 # The runner supplies Chromium. README_CAPTURE_CHROME selects another executable.
 set -euo pipefail
@@ -16,7 +16,7 @@ readonly SCRIPT_PATH REPO_ROOT
 readonly MAIN=ab10000000000001
 readonly QUERY=ab10000000000002
 readonly TEST=ab10000000000003
-readonly REVIEW=ab10000000000004
+readonly CODEX=codex-gpt-5-4
 readonly DESKTOP_WIDTH=1100
 readonly DESKTOP_HEIGHT=860
 readonly PHONE_WIDTH=375
@@ -68,15 +68,14 @@ URL=${CHARLIEBOT_SERVE_URL:?}
 AUTH=${CHARLIEBOT_SERVE_AUTH_HEADER:?}
 OUT="$REPO_ROOT/docs/assets/readme"
 
-touch "$SCRATCH/active"
-trap 'rm -f "$SCRATCH/active"' EXIT
-start_run() {
-  curl --fail-with-body -sS -H "$AUTH" -H 'Content-Type: application/json' \
-    -d "$(jq -n --arg content "$2" --arg id "$(cat /proc/sys/kernel/random/uuid)" \
-      '{content: $content, request_id: $id}')" "$URL/api/chat/$1/message"
+finish_runs() {
+  local record sessions="$CHARLIEBOT_HOME/sessions"
+  for record in "$sessions/"{"$TEST/data/runs/$TEST-work","$QUERY/data/runs/$QUERY-review"}/metadata.json; do
+    jq '.ended_at = (now | todate) | .exit_code = 0' "$record" > "$record.tmp"
+    mv "$record.tmp" "$record"
+  done
 }
-start_run "$TEST" 'Add a regression test with 50,000 tasks.'
-start_run "$REVIEW" 'Check that the new query preserves row order and includes tasks without labels.'
+trap finish_runs EXIT
 
 cat > "$SCRATCH/shoot.mjs" <<DRIVER
 import fs from 'node:fs';
@@ -293,7 +292,13 @@ jq -n --arg url "${endpoint:?missing trial refusal endpoint}" '
 ' > "$SCRATCH/live-home/probe-answer.json"
 jq '{backends: {options: [.option + {type: "charlie-code", label: "Charlie Code"}]}}' \
   "$SCRATCH/live-home/probe-answer.json" > "$SCRATCH/live-home/config.yaml"
+pids=()
 cleanup() {
+  local pid
+  for pid in "${pids[@]}"; do
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" || true
+  done
   if [[ $1 == 0 ]]; then
     rm -rf -- "$SCRATCH"
   else
@@ -302,8 +307,8 @@ cleanup() {
 }
 trap 'status=$?; cleanup "$status"' EXIT
 
-SEED="$SCRATCH/seed"
-mkdir -p "$SEED" "$SCRATCH/bin"
+export SEED="$SCRATCH/seed"
+mkdir -p "$SEED"
 # The trial binds its disabled cron jobs to the first manifest entry. Keep them off the lead.
 jq -n --arg id "ab10000000000007" '{sessions: [{id: $id}]}' > "$SEED/manifest.json"
 
@@ -311,8 +316,9 @@ seed_session() {
   local id=$1 name=$2 parent=$3 stamp dir="$SEED/$1"
   stamp=$(date -u -d "$4 minutes ago" +%FT%TZ)
   mkdir -p "$dir/data"
-  jq -n --arg id "$id" --arg name "$name" --arg parent "$parent" --arg time "$stamp" '
-    {schema_version: 2, id: $id, name: $name, status: "active", backend: "claude-opus", group: "Fieldboard",
+  jq -n --arg id "$id" --arg name "$name" --arg parent "$parent" --arg time "$stamp" \
+    --arg backend "${5:-claude-opus}" '
+    {schema_version: 2, id: $id, name: $name, status: "active", backend: $backend, group: "Fieldboard",
      created_at: $time, updated_at: $time, task: {goal: $name}} +
     if $parent == "" then {profile: "manager"}
     else {profile: "worker", task_parent_id: $parent,
@@ -324,8 +330,13 @@ seed_session() {
 }
 seed_session "$MAIN" 'Lead · Fix exports' '' 14
 seed_session "$QUERY" 'Worker · Batch query' "$MAIN" 12
-seed_session "$TEST" 'Worker · Test 50k' "$MAIN" 11
-seed_session "$REVIEW" 'Reviewer · Query' "$MAIN" 3
+seed_session "$TEST" 'Worker · Test 50k' "$MAIN" 11 "$CODEX"
+work="$SEED/$QUERY/data/runs/$QUERY-work"
+mkdir -p "$work"
+jq -n --arg session "$QUERY" '
+  {id: ($session + "-work"), session_id: $session, kind: "work", backend: "claude-opus",
+   started_at: (now - 720 | todate), ended_at: (now - 240 | todate), exit_code: 0}
+' > "$work/metadata.json"
 seed_session ab10000000000005 'Improve offline search' '' 95
 seed_session ab10000000000006 'Add keyboard shortcuts' '' 160
 seed_session ab10000000000007 "Schedule maintenance" "" 200
@@ -390,15 +401,29 @@ jq -n --arg created "$(date -u -d '13 minutes ago' +%FT%TZ)" '
     versions: [{v: 1, file: "artifacts/plan_01_v1.html", created_at: $created, trigger: "initial"}]}]}
 ' > "$DIR/plans.json"
 
-cat > "$SCRATCH/bin/charlie-code" <<'SH'
-#!/usr/bin/env bash
-for ((i=0; i<90; i++)); do
-  [[ -e $(dirname "$0")/../active ]] || exit 0
-  sleep 1
-done
-SH
-chmod +x "$SCRATCH/bin/charlie-code"
-ln -s charlie-code "$SCRATCH/bin/claude"
+start_run() {
+  local session=$1 kind=$2 backend=$3 dir pid
+  dir="$SEED/$session/data/runs/$session-$kind"
+  mkdir -p "$dir"
+  sleep 120 &
+  pid=$!
+  pids+=("$pid")
+  jq -n --arg session "$session" --arg kind "$kind" --arg backend "$backend" \
+    --argjson pid "$pid" --arg tick "$(awk '{print $22}' "/proc/$pid/stat")" '
+    {id: ($session + "-" + $kind), session_id: $session, kind: $kind, backend: $backend,
+     started_at: (now - 180 | todate), ended_at: null, charliebot_home: env.SEED,
+     pid: $pid, pid_start: $tick} +
+    if $kind == "review" then {review_of_run_id: ($session + "-work")} else {} end
+  ' > "$dir/metadata.tmp"
+  mv "$dir/metadata.tmp" "$dir/metadata.json"
+}
+start_run "$TEST" work "$CODEX"
+start_run "$QUERY" review claude-opus
+
+# The trial requires a CLI on PATH. No seeded run should launch one.
+mkdir -p "$SCRATCH/bin"
+ln -s /bin/false "$SCRATCH/bin/charlie-code"
+ln -s /bin/false "$SCRATCH/bin/claude"
 
 printf 'trial: starting the isolated server for commit %s\n' "$COMMIT"
 # No --tree-root: trial.sh's default temp root is a short sibling of the tree, and the runner's TMPDIR

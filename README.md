@@ -116,7 +116,7 @@ Approval rules live in [prompts/master.md](prompts/master.md) (Action Boundaries
 <p align="center">
   <img src="docs/assets/readme/team-desktop.png" alt="The lead’s chat beside the export team in the sidebar" width="880">
 </p>
-<p align="center"><i>The lead reports what caused the timeout. One worker fixed the query, another is testing a large project, and a reviewer is checking the fix.</i></p>
+<p align="center"><i>The lead reports that batching cut 50,000 label queries to 100. Two workers are running, one in review and one testing the 50,000-task export.</i></p>
 
 <p align="center">
   <img src="docs/assets/readme/status-desktop.png" alt="Status of the export fix and a deployment decision" width="880">

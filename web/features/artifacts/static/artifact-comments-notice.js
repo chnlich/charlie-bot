@@ -1,6 +1,6 @@
-// The button that says an Ask now answer arrived while its passage was out of sight, and the "✓ " that a hidden tab's
-// title carries while such an answer waits. A click goes to the passage and opens its box. Every listener and observer
-// here exists only while an answer waits.
+// What says that an Ask now answer arrived unnoticed: a button for one whose passage is out of sight with its box
+// closed, and a "✓ " before a hidden tab's title for any answer that arrives there. A click on the button goes to the
+// passage and opens its box. Every listener and observer here exists only while the title is marked or the button waits.
 //
 // Beside the side rail the button is the rail's control above the shortcut buttons. In narrower windows it floats above
 // the bottom strip, over the page's text, and goes higher when a control of the page is there.
@@ -22,6 +22,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     var seen = null;
     var resized = null;
     var titleMarked = false;
+    // An answer arrived while the tab was hidden, and the tab has not been visible since.
+    var arrivedHidden = false;
 
     function expectAnswer() {
       if (spoken) return;
@@ -52,8 +54,12 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         !window.__cbcArtifactParts.outOfSight(block);
     }
 
-    function noticeAnswer(block, failed) {
-      if (inSight(block)) return;
+    function noticeAnswer(block, failed, boxOpen) {
+      if (document.visibilityState === 'hidden') {
+        arrivedHidden = true;
+        markTitle();
+      }
+      if (boxOpen || inSight(block)) return;
       forgetNotice(block);
       if (!waiting.length) watch();
       waiting.push({block, failed});
@@ -81,7 +87,6 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       resized.observe(commentState.dockStack);
       window.addEventListener('scroll', draw, true);
       window.addEventListener('resize', draw);
-      document.addEventListener('visibilitychange', markTitle);
     }
 
     function unwatch() {
@@ -89,15 +94,20 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       resized.disconnect();
       window.removeEventListener('scroll', draw, true);
       window.removeEventListener('resize', draw);
-      document.removeEventListener('visibilitychange', markTitle);
     }
 
     function markTitle() {
-      var wanted = waiting.length > 0 && document.visibilityState === 'hidden';
-      if (wanted === titleMarked) return;
-      titleMarked = wanted;
-      if (wanted) document.title = TITLE_MARK + document.title;
-      else if (document.title.startsWith(TITLE_MARK)) document.title = document.title.slice(TITLE_MARK.length);
+      var hidden = document.visibilityState === 'hidden';
+      if (!hidden) arrivedHidden = false;
+      var wanted = hidden && (arrivedHidden || waiting.length > 0);
+      if (wanted !== titleMarked) {
+        titleMarked = wanted;
+        if (wanted) document.title = TITLE_MARK + document.title;
+        else if (document.title.startsWith(TITLE_MARK)) document.title = document.title.slice(TITLE_MARK.length);
+      }
+      // Adding a listener that is already there adds none.
+      if (titleMarked || waiting.length) document.addEventListener('visibilitychange', markTitle);
+      else document.removeEventListener('visibilitychange', markTitle);
     }
 
     function makeButton() {

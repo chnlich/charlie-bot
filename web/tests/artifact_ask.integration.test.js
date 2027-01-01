@@ -1115,6 +1115,41 @@ test('an answer that arrives out of sight shows a button that goes to its passag
   }
 });
 
+test('a hidden tab marks its title for an answer in the window, with its box closed or open', async () => {
+  await resize({width: 1280, height: 900, touch: false});
+  await page.evaluate('sessionStorage.clear()');
+  await load();
+  const title = await page.evaluate('document.title = "食谱"');
+  const hide = () => page.evaluate('Object.defineProperty(document, "visibilityState",'
+    + ' {configurable: true, get: () => "hidden"}); document.dispatchEvent(new Event("visibilitychange"))');
+  const show = () => page.evaluate('delete document.visibilityState;'
+    + ' document.dispatchEvent(new Event("visibilitychange"))');
+  for (const boxOpen of [false, true]) {
+    const what = `box ${boxOpen ? 'open' : 'closed'}`;
+    stub.read = {state: 'working', seconds: 2, step: null};
+    await page.evaluate(OPEN);
+    await page.evaluate(ask('要多久？'));
+    if (!boxOpen) await page.evaluate(click('Close'));
+    await hide();
+    stub.read = {state: 'done', seconds: 20, answer: '大约二十分钟。', lookups: []};
+    await waitFor(boxOpen ? '!!document.querySelector(".__cbc-answer")' : `(${MARK}) === "Answer ready"`, what);
+    if (!boxOpen) await saveProofScreenshot(page);
+    assert.equal(await page.evaluate('document.title'), `✓ ${title}`, what);
+    assert.equal(await page.evaluate(NOTICE), null, what);
+    await show();
+    assert.equal(await page.evaluate('document.title'), title, what);
+    // No button waits, so the next switch away leaves the title alone.
+    await hide();
+    assert.equal(await page.evaluate('document.title'), title, what);
+    await show();
+    await page.evaluate(OPEN);
+    await page.evaluate(click('Close'));
+    await page.evaluate('sessionStorage.clear()');
+    await load();
+    await page.evaluate(`document.title = ${JSON.stringify(title)}`);
+  }
+});
+
 test('one button counts the answers out of sight, and a passage that comes into sight leaves it', async () => {
   await resize({width: 1280, height: 900, touch: false});
   await page.evaluate('sessionStorage.clear()');

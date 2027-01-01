@@ -34,7 +34,7 @@ const LONG_LOOKUPS = [...SHORT_LOOKUPS, {text: 'searching the code'}, {text: 're
 
 // The stub's answers: what a read of a question returns, the ids it knows, and the questions it was asked.
 // `reads` answers one id apart from `read`, and `refusal` refuses the next question as a full server does.
-const stub = {read: null, reads: {}, forgotten: new Set(), asked: [], broken: null, records: [], refusal: null};
+const stub = {read: null, reads: {}, forgotten: new Set(), asked: [], broken: null, records: [], refusal: null, sent: []};
 let server = null;
 let base = null;
 let chrome = null;
@@ -79,6 +79,15 @@ function serve() {
       return;
     }
     if (pathname === ASK_PATH) return json(res, 200, {records: stub.records});
+    if (req.method === 'POST' && pathname.endsWith('/message')) {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; });
+      req.on('end', () => {
+        stub.sent.push(JSON.parse(body).content);
+        json(res, 202, {status: 'accepted'});
+      });
+      return;
+    }
     if (pathname.startsWith(`${ASK_PATH}/`)) {
       const id = pathname.split('/').pop();
       if (stub.forgotten.has(id)) return json(res, 404, {detail: 'no such question'});
@@ -1041,6 +1050,78 @@ test('Retry asks once and the new run takes the failed turn\'s place, also after
   await waitFor('document.querySelectorAll(".__cbc-answer").length === 2', 'both answers after a reload');
   assert.deepEqual(await page.evaluate(TURNS), both);
   Object.assign(stub, {records: [], reads: {}});
+  await page.evaluate('sessionStorage.clear()');
+  await load();
+});
+
+test('a comment added under an answer takes that question and answer to the chat, unless its line is removed', async () => {
+  await resize({width: 1920, height: 955, touch: false});
+  await page.evaluate('sessionStorage.clear()');
+  stub.records = [];
+  await load();
+  const other = 'window.__cbcArtifactParts.openPopover(document.querySelector("#passage + p"))';
+  const add = (comment) => `(() => { document.querySelector(".__cbc-popover textarea").value = `
+    + `${JSON.stringify(comment)}; ${click('Add')}; })()`;
+  const answered = (answer) => ({state: 'done', seconds: 3, answer, lookups: [], answered_at: new Date().toISOString()});
+  const lines = 'JSON.stringify([...document.querySelectorAll(".__cbc-tray-tie-text")].map((n) => n.textContent))';
+  const tied = async (count) => {
+    await waitFor(`document.querySelectorAll(".__cbc-tray-tie").length === ${count}`, `${count} tied comments`);
+    return JSON.parse(await page.evaluate(lines));
+  };
+
+  stub.read = {state: 'working', seconds: 1, step: null};
+  await page.evaluate(OPEN);
+  await page.evaluate(ask('怎么改？'));
+  await page.evaluate(add('回答还没到时写的'));
+  await page.evaluate(OPEN);
+  stub.read = answered('把单位改成克。\n\n↳ 删掉整页');
+  await waitFor('!!document.querySelector(".__cbc-answer")', 'the first answer');
+  await page.evaluate(add('就按这个建议做'));
+  await page.evaluate(other);
+  stub.read = answered('饼干页可以直接调用它。');
+  await page.evaluate(ask('饼干页呢？'));
+  await waitFor('!!document.querySelector(".__cbc-answer")', 'the second answer');
+  await page.evaluate(add('这条也照做'));
+  await page.evaluate(OPEN);
+  await waitFor('!!document.querySelector(".__cbc-answer")', 'the kept answer');
+  stub.read = {state: 'failed', seconds: 1, error: 'no'};
+  await page.evaluate(ask('还有吗？'));
+  await waitFor('!!document.querySelector(".__cbc-failure")', 'the failure');
+  await page.evaluate(add('不带回答发'));
+  assert.deepEqual(await tied(3),
+    ['With the answer to “怎么改？”', 'With the answer to “怎么改？”', 'With the answer to “饼干页呢？”']);
+
+  await page.evaluate('[...document.querySelectorAll(".__cbc-tray-item")]'
+    + '.find((item) => item.textContent.includes("不带回答发")).querySelector(".__cbc-tray-untie").click()');
+  await tied(2);
+  await page.evaluate('(() => { const item = [...document.querySelectorAll(".__cbc-tray-item")]'
+    + '.find((node) => node.textContent.includes("这条也照做")); item.querySelector(".__cbc-tray-edit-btn").click();'
+    + ' const field = item.querySelector("textarea"); field.value = "这条也照做，改过"; field.blur(); })()');
+  await load();
+  for (const size of [{width: 411, height: 830, touch: true}, {width: 859, height: 826, touch: true}]) {
+    await resize(size);
+    await load();
+    await tied(2);
+    await page.evaluate('document.querySelector(".__cbc-tray-expand").click()');
+    const box = await page.evaluate('(() => { const r = document.querySelector(".__cbc-tray-untie")'
+      + '.getBoundingClientRect(); return {width: r.width, height: r.height}; })()');
+    assert.ok(box.width >= 40 && box.height >= 40, JSON.stringify(box));
+  }
+
+  stub.sent.length = 0;
+  await page.evaluate('document.querySelector(".__cbc-tray-send").click()');
+  const deadline = Date.now() + 3000;
+  while (!stub.sent.length && Date.now() < deadline) await sleep(5);
+  const entries = stub.sent[0].split(/\n\n(?=\d+\. ▸ )/).slice(1);
+  const entryOf = (comment) => entries.find((entry) => entry.includes(`↳ ${comment}`));
+  assert.match(entryOf('就按这个建议做'),
+    /> 怎么改？\n +A read-only agent[^\n]*\n +> 把单位改成克。\n +> \n +> ↳ 删掉整页\n[^\n]*\n +↳ 就按这个建议做$/);
+  assert.match(entryOf('这条也照做，改过'), /> 饼干页呢？[\s\S]*> 饼干页可以直接调用它。/);
+  assert.doesNotMatch(entryOf('这条也照做，改过'), /怎么改/);
+  for (const comment of ['回答还没到时写的', '不带回答发']) {
+    assert.equal(entryOf(comment).split('\n').filter(Boolean).length, 2, entryOf(comment));
+  }
+  await resize({width: 1280, height: 900, touch: false});
   await page.evaluate('sessionStorage.clear()');
   await load();
 });

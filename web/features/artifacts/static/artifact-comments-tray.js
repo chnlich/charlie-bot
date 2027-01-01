@@ -9,7 +9,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       railIsSide, placeRail, setRailHeight, setGutterBottom, GUTTER_GAP, GUTTER_MIN_BAND, measureCards,
       readCardGeometry, layoutColumn, unmarkBlockIfUnused, clearDraft, batchOrder, buildBatchMessage, dropSent, endWithPeriod,
       pickEntryOf, pickEntryWith, notAQuestionAnswerOf, pickEntry, optionIndexOf, answerIsNotAQuestion, deviceHovers,
-      keepLinkedSection, fitRail
+      keepLinkedSection, fitRail, exchangeOf
     } = window.__cbcArtifactParts;
     // The questions with neither a pending pick nor an answer that landed.
     function unpickedRecords() {
@@ -344,13 +344,17 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         textarea.focus();
         return;
       }
-      commentState.pending.push({
+      var entry = {
         kind: ENTRY_KIND.BLOCK,
         el: block,
         quote: cleanText(block, 400),
         context: contextFor(block),
         comment: comment,
-      });
+      };
+      // The answer on screen at this press; one that arrives later does not change the comment.
+      var answeredAt = commentState.popover.cbcAnsweredAt();
+      if (answeredAt) entry.answered_at = answeredAt;
+      commentState.pending.push(entry);
       commentState.popover.clearText();
       block.classList.add(GLOBAL_PREFIX + '-marked');
       closePopover();
@@ -406,6 +410,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
 
       body.appendChild(quote);
       body.appendChild(draft);
+      var exchange = exchangeOf(entry);
+      if (exchange) body.appendChild(buildTie(entry, exchange.question, locked));
       controls.appendChild(remove);
       if (entry.kind !== ENTRY_KIND.PICK) controls.appendChild(editBtn);
       main.appendChild(body);
@@ -418,12 +424,36 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         if (entry.el) entry.el.classList.remove(GLOBAL_PREFIX + '-card-hover');
       });
       item.addEventListener('click', function(e) {
-        if (e.target && e.target.closest && e.target.closest('.' + GLOBAL_PREFIX + '-tray-remove,.' + GLOBAL_PREFIX + '-tray-edit-btn')) return;
+        if (e.target && e.target.closest && e.target.closest('.' + GLOBAL_PREFIX + '-tray-remove,.' + GLOBAL_PREFIX + '-tray-untie,.' +
+          GLOBAL_PREFIX + '-tray-edit-btn')) return;
         if (entry.el && entry.el.scrollIntoView) entry.el.scrollIntoView({block: 'center'});
         e.stopPropagation();
         e.preventDefault();
       });
       return item;
+    }
+
+    // The line that names the question whose answer goes with a comment; its × sends the comment without it.
+    function buildTie(entry, question, locked) {
+      var line = document.createElement('div');
+      line.className = GLOBAL_PREFIX + '-tray-tie';
+      var text = document.createElement('span');
+      text.className = GLOBAL_PREFIX + '-tray-tie-text';
+      text.textContent = 'With the answer to \u201C' + question + '\u201D';
+      var untie = document.createElement('button');
+      untie.type = 'button';
+      untie.className = GLOBAL_PREFIX + '-tray-untie';
+      setIcon(untie, 'close', 12);
+      untie.title = 'Send without this answer';
+      untie.setAttribute('aria-label', 'Send without this answer');
+      untie.disabled = locked;
+      untie.addEventListener('click', function() {
+        delete entry.answered_at;
+        saveDraft(commentState.pending, artifactPath);
+        refreshTray();
+      });
+      line.append(text, untie);
+      return line;
     }
 
     function editTrayEntry(idx, itemNode) {

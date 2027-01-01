@@ -66,6 +66,12 @@ const ACCEPTED_AS_WRITTEN: &[&str] = &[
   "grep -l X {home}/.charliebot/sessions/*/metadata.json>out.txt",
 ];
 
+/// The refused templates run in `REFUSED_PARTS` tests and the accepted ones in `ACCEPTED_PARTS`, so each test stays
+/// well inside the unit-test time limit. A part checks every `PARTS`-th template of its list, so a template added
+/// to a list is checked by exactly one part and no part can leave it out.
+const REFUSED_PARTS: usize = 4;
+const ACCEPTED_PARTS: usize = 3;
+
 fn home() -> String {
   std::env::var("HOME").expect("the test cases name the home through HOME")
 }
@@ -88,10 +94,21 @@ fn the_incident_search_is_refused_with_its_redirection_and_pipe() {
   assert_eq!(scan_forms(&probe, &home).unwrap(), vec![ScanForm::RunLogSearch], "{probe}");
 }
 
-#[test]
-fn a_redirection_before_or_after_the_path_keeps_the_verdict() {
+/// The templates of `list` that part `part` of `parts` checks: every `parts`-th one.
+fn share(list: &[&'static str], parts: usize, part: usize) -> Vec<&'static str> {
+  list
+    .iter()
+    .copied()
+    .enumerate()
+    .filter_map(|(index, template)| (index % parts == part).then_some(template))
+    .collect()
+}
+
+/// The refused templates of one part, bare and with each redirection: the bare search is refused, and every
+/// redirection gives the same forms.
+fn refused_verdicts(part: usize) {
   let home = home();
-  for template in REFUSED {
+  for template in share(REFUSED, REFUSED_PARTS, part) {
     let bare = expand(template, "");
     let plain = scan_forms(&bare, &home).unwrap();
     assert!(!plain.is_empty(), "{bare}");
@@ -100,7 +117,13 @@ fn a_redirection_before_or_after_the_path_keeps_the_verdict() {
       assert_eq!(scan_forms(&command, &home).unwrap(), plain, "{command}");
     }
   }
-  for template in ACCEPTED {
+}
+
+/// The accepted templates of one part, bare and with each redirection: the bare search is accepted, and every
+/// redirection gives no form.
+fn accepted_verdicts(part: usize) {
+  let home = home();
+  for template in share(ACCEPTED, ACCEPTED_PARTS, part) {
     let bare = expand(template, "");
     assert!(scan_forms(&bare, &home).unwrap().is_empty(), "{bare}");
     for redirection in REDIRECTIONS {
@@ -108,6 +131,41 @@ fn a_redirection_before_or_after_the_path_keeps_the_verdict() {
       assert!(scan_forms(&command, &home).unwrap().is_empty(), "{command}");
     }
   }
+}
+
+#[test]
+fn a_redirection_before_or_after_the_path_keeps_a_refused_verdict_1() {
+  refused_verdicts(0);
+}
+
+#[test]
+fn a_redirection_before_or_after_the_path_keeps_a_refused_verdict_2() {
+  refused_verdicts(1);
+}
+
+#[test]
+fn a_redirection_before_or_after_the_path_keeps_a_refused_verdict_3() {
+  refused_verdicts(2);
+}
+
+#[test]
+fn a_redirection_before_or_after_the_path_keeps_a_refused_verdict_4() {
+  refused_verdicts(3);
+}
+
+#[test]
+fn a_redirection_before_or_after_the_path_keeps_an_accepted_verdict_1() {
+  accepted_verdicts(0);
+}
+
+#[test]
+fn a_redirection_before_or_after_the_path_keeps_an_accepted_verdict_2() {
+  accepted_verdicts(1);
+}
+
+#[test]
+fn a_redirection_before_or_after_the_path_keeps_an_accepted_verdict_3() {
+  accepted_verdicts(2);
 }
 
 #[test]

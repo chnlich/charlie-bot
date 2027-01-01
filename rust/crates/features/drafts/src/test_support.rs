@@ -23,7 +23,7 @@ use charliebot_services::{FeatureContext, HookError, Late, RuntimeHooks, test_ho
 use charliebot_session_api::build_handles;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{TaskProfile, UtcDateTime};
-use charliebot_store::{ChatEvent, CreateTask, StoreResult, TaskCaller};
+use charliebot_store::{ChatEvent, CreateTask, Store, StoreResult, TaskCaller};
 use charliebot_tasks::dispatch::DispatchExecutor;
 use charliebot_tasks::task_runtime::TaskRuntime;
 use futures_util::future::BoxFuture;
@@ -149,6 +149,17 @@ impl DraftPlatform for SyntheticPlatform {
     _reading: BoxFuture<'a, Result<String, String>>,
   ) -> BoxFuture<'a, Option<String>> {
     Box::pin(async { None })
+  }
+
+  fn reply_line<'a>(
+    &'a self,
+    _home: &'a Path,
+    _store: &'a Store,
+    session_id: &'a str,
+    _target: &'a Value,
+    _url: &'a str,
+  ) -> BoxFuture<'a, Option<String>> {
+    Box::pin(async move { Some(format!("reply line for {session_id}")) })
   }
 
   fn check_body(&self, target: &Value, body: &str) -> Result<(), String> {

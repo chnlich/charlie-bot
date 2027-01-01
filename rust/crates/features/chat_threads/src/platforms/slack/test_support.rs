@@ -196,6 +196,9 @@ pub(crate) struct FakeState {
   identity_refused: AtomicBool,
   rejected_post_keys: Mutex<HashSet<String>>,
   uploads: Mutex<Vec<(String, Vec<u8>)>>,
+  replies_statuses: Mutex<VecDeque<u16>>,
+  info_error: Mutex<Option<Value>>,
+  info_hangs: AtomicBool,
 }
 
 /// A local Slack HTTP and Socket Mode fake for SlackClient and reconnect-loop tests.
@@ -224,7 +227,7 @@ impl FakeApi {
     let socket_url = format!("ws://{address}/socket");
     let app = Router::new()
       .route("/api/apps.connections.open", post(open_connection))
-      .route("/api/auth.test", post(auth_test))
+      .route("/api/auth.test", get(auth_test).post(auth_test))
       .route("/api/chat.postMessage", post(post_message))
       .route("/api/chat.delete", post(delete_message))
       .route("/api/reactions.add", post(reaction))
@@ -317,6 +320,22 @@ impl FakeApi {
   pub(crate) fn set_members_error(&self, error: Value) {
     *self.state.members_error.lock().expect("the member error slot is never poisoned") =
       Some(error);
+  }
+
+  /// The HTTP statuses that the next `conversations.replies` requests answer, one each.
+  pub(crate) fn fail_replies_once(&self, statuses: &[u16]) {
+    self.state.replies_statuses.lock().expect("the statuses are never poisoned").extend(statuses);
+  }
+
+  /// `conversations.info` answers `error`.
+  pub(crate) fn set_info_error(&self, error: &str) {
+    *self.state.info_error.lock().expect("the info error is never poisoned") =
+      Some(json!({"ok": false, "error": error}));
+  }
+
+  /// `conversations.info` never answers.
+  pub(crate) fn hang_info(&self) {
+    self.state.info_hangs.store(true, Ordering::SeqCst);
   }
 
   pub(crate) fn set_replies_unreadable(&self) {
@@ -553,10 +572,15 @@ async fn open_connection(State(state): State<Arc<FakeState>>) -> Response {
   Json(json!({"ok": true, "url": url})).into_response()
 }
 
-async fn auth_test(State(state): State<Arc<FakeState>>) -> Json<Value> {
+async fn auth_test(State(state): State<Arc<FakeState>>, headers: HeaderMap) -> Json<Value> {
   state.record("POST", "/api/auth.test", Value::Null);
   if state.identity_refused.load(Ordering::SeqCst) {
     return Json(json!({"ok": false, "error": "invalid_auth"}));
+  }
+  // The user token authenticates as the operator.
+  let bearer = headers.get(AUTHORIZATION).and_then(|value| value.to_str().ok());
+  if bearer == Some("Bearer synthetic-user") {
+    return Json(json!({"ok": true, "team_id": "T_TEST", "user_id": "U_ALLOWED"}));
   }
   Json(json!({"ok": true, "team_id": "T_TEST", "user_id": "U_BOT", "bot_id": "B_BOT"}))
 }
@@ -659,7 +683,8 @@ async fn thread_replies(
   let call = state.replies_calls.fetch_add(1, Ordering::SeqCst) + 1;
   // The handler's panic closes the connection with no response.
   assert!(call > state.replies_dropped.load(Ordering::SeqCst), "synthetic dropped connection");
-  let status = state.replies_http_status.load(Ordering::SeqCst);
+  let once = state.replies_statuses.lock().expect("the statuses are never poisoned").pop_front();
+  let status = once.map_or_else(|| state.replies_http_status.load(Ordering::SeqCst), usize::from);
   if status != 0 {
     return (
       StatusCode::from_u16(status as u16).expect("the synthetic status is valid"),
@@ -724,12 +749,18 @@ async fn channel_info(
   Query(query): Query<HashMap<String, String>>,
 ) -> Json<Value> {
   state.record("GET", "/api/conversations.info", json!(query));
+  if state.info_hangs.load(Ordering::SeqCst) {
+    std::future::pending::<()>().await;
+  }
+  if let Some(error) = state.info_error.lock().expect("the info error is never poisoned").clone() {
+    return Json(error);
+  }
   let id = query.get("channel").cloned().unwrap_or_default();
   // A `D` id is a direct message, which Slack answers with its other member and no name.
   if id.starts_with('D') {
     return Json(json!({"ok": true, "channel": {"id": id, "is_im": true, "user": "U_PEER"}}));
   }
-  Json(json!({"ok": true, "channel": {"id": id, "name": "synthetic-room"}}))
+  Json(json!({"ok": true, "channel": {"id": id, "name": "synthetic-room", "is_member": true}}))
 }
 
 /// `users.info` as the workspace answers it: the bot token lacks `users:read` (`missing_scope`), and the operator's user

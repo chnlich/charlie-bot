@@ -38,6 +38,8 @@ pub const REPLY_TO: &str = "reply_to";
 /// The event index of the operator's message that asked for the draft, as `session dialog` prints it. The server
 /// checks it.
 pub const ASKED_BY: &str = "asked_by";
+/// The send answer's and the readback's line about who waits for a reply to the sent message.
+pub const REPLY_LINE: &str = "reply_line";
 /// The draft's id: the registration returns it, and the send route and the draft events name it.
 pub const DRAFT_ID: &str = "draft_id";
 
@@ -163,13 +165,17 @@ fn register_draft(
   }
   let sender = sent["sender"].as_str().expect("draft send response returns a sender");
   let url = sent["url"].as_str().expect("draft send response returns a message link");
-  Ok(json!({
+  let mut readback = json!({
     (DRAFT_ID): draft_id,
     "card": card,
     "outcome": "sent",
     "sender": sender,
     "url": url,
-  }))
+  });
+  if let Some(line) = sent.get(REPLY_LINE) {
+    readback[REPLY_LINE] = line.clone();
+  }
+  Ok(readback)
 }
 
 /// The readback of a draft that the command would have sent, and that waits for the operator's click.

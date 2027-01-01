@@ -5,6 +5,7 @@
 //! carries `thread_ts`. The sender never retries and never falls back to `chat.postMessage` or the bot token. A send
 //! is `rejected` only when nothing can have been posted, and `unknown` otherwise.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,6 +18,7 @@ use charliebot_services::draft::{
   AnswerVerdict, DraftContext, DraftDisplay, DraftPlatform, DraftPlatformFactory, DraftSendFailure,
   DraftSent, Held,
 };
+use charliebot_store::Store;
 use futures_util::future::BoxFuture;
 use http::header;
 use reqwest::Client;
@@ -27,12 +29,14 @@ use crate::platforms::slack::auto_reply::read_counts;
 use crate::platforms::slack::auto_reply::reader::SlackReader;
 use crate::platforms::slack::auto_reply::ts::SlackTs;
 use crate::platforms::slack::config::NAME;
+use crate::platforms::slack::config::require_credential;
 use crate::platforms::slack::draft_display::{self, NameReader};
 use crate::platforms::slack::draft_target;
 use crate::platforms::slack::mcp_markdown;
 use crate::platforms::slack::mcp_send::{self, MESSAGE_LIMIT};
+use crate::platforms::slack::reply_line;
 use crate::platforms::slack::slack_client::{
-  API_BASE, AUTH_TEST, CONVERSATIONS_OPEN, THREAD_TS, USERS,
+  API_BASE, AUTH_TEST, CONVERSATIONS_OPEN, SlackClient, THREAD_TS, USERS,
 };
 use crate::platforms::slack::token::{self, MCP_URL, TokenKind};
 
@@ -195,6 +199,13 @@ impl SlackDraftPlatform {
     answer_check::check(&reader, &bot_user, &channel, thread, answered).await
   }
 
+  /// A Web API client under the bot token.
+  fn bot_client(&self) -> anyhow::Result<SlackClient> {
+    let token = require_credential(&*self.credentials.get()?, TokenKind::Bot.key())?;
+    let http = http_client::client(&Settings::from_env())?;
+    Ok(SlackClient::with_client(http, token, String::new(), None, self.api_base.clone()))
+  }
+
   /// The CharlieBot bot's user id: the identity its bot token authenticates as.
   async fn bot_user(&self) -> anyhow::Result<String> {
     token::bot_user_id(&self.credentials, self.api_base.clone()).await
@@ -224,6 +235,24 @@ impl DraftPlatform for SlackDraftPlatform {
     body: &'a str,
   ) -> BoxFuture<'a, Result<DraftSent, DraftSendFailure>> {
     Box::pin(async move { self.sender.send(target, body).await })
+  }
+
+  fn reply_line<'a>(
+    &'a self,
+    home: &'a Path,
+    store: &'a Store,
+    session_id: &'a str,
+    target: &'a Value,
+    url: &'a str,
+  ) -> BoxFuture<'a, Option<String>> {
+    Box::pin(reply_line::line(
+      self.bot_client().map(Arc::new),
+      home,
+      store,
+      session_id,
+      target,
+      url,
+    ))
   }
 
   /// Slack shows the app that sent a message, so a clicked one carries no prefix.

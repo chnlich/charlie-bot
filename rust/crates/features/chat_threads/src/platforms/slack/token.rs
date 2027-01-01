@@ -2,9 +2,10 @@
 
 use std::path::Path;
 
+use charliebot_cli_common::credentials::{unavailable, unreadable};
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::request::Request;
-use charliebot_core::config::ConfigError;
+use charliebot_core::config::{CREDENTIALS_FILENAME, ConfigError};
 use charliebot_core::credentials::{self, Credentials};
 use charliebot_core::hot_reload::HotReload;
 use reqwest::Url;
@@ -40,6 +41,19 @@ impl TokenKind {
 pub fn token(home: &Path, kind: TokenKind) -> Result<String, ConfigError> {
   let credentials = credentials::load_credentials(home)?;
   config::require_credential(&credentials, kind.key())
+}
+
+/// The token of `kind`, or the refusal that says why the verb cannot use it.
+pub(super) fn cli_token(home_dir: &Path, kind: TokenKind) -> Result<String, CliExit> {
+  let path = home_dir.join(CREDENTIALS_FILENAME);
+  let failure = || unavailable(config::NAME, kind.key(), Some(&path));
+  let loaded = credentials::load_credentials(home_dir).map_err(|_| failure())?;
+  loaded.get(config::NAME, kind.key()).map_err(|error| unreadable(&error))?;
+  let token = config::require_credential(&loaded, kind.key()).map_err(|_| failure())?;
+  if token.trim().is_empty() {
+    return Err(failure());
+  }
+  Ok(token)
 }
 
 /// The CharlieBot bot's user id: the identity `auth.test` reports for the configured bot token.

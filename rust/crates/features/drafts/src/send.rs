@@ -78,6 +78,8 @@ pub async fn send_draft(
   }
   // Held through the post, so that two drafts of one body to one place, or of one decision, cannot both go out.
   let mut place_guard = None;
+  // An automatic send belongs to no session that would wait for an answer.
+  let asked_for = matches!(&origin, Origin::Caller { .. });
   let (verdict, wake) = match origin {
     Origin::Caller { caller, answers } => {
       if caller.is_operator() {
@@ -158,11 +160,20 @@ pub async fn send_draft(
   let work = async move {
     let _held = (guard, place_guard);
     Ok::<_, StoreError>(
-      post_and_record(&features, &dispatch, &sessions, &draft, platform, posted, wake).await,
+      post_and_record(
+        &features,
+        &dispatch,
+        &sessions,
+        &draft,
+        platform,
+        posted,
+        SentBy { caller: asked_for, wake },
+      )
+      .await,
     )
   };
   match detached_run::run_to_end(work).await {
-    Ok(result) => result.map(SendOutcome::Sent),
+    Ok(result) => result.map(|(sent, line)| SendOutcome::Sent(sent, line)),
     Err(error) => Err(DraftError::Internal(error.to_string())),
   }
 }
@@ -201,6 +212,14 @@ struct SendSessions {
   named: String,
 }
 
+/// Who started a send: `caller` for one that a caller asked for, `wake` for an operator's click, whose record wakes the
+/// session.
+#[derive(Clone, Copy)]
+struct SentBy {
+  caller: bool,
+  wake: bool,
+}
+
 /// Posts the draft unless the platform already holds it, then appends `draft_sent`, or `draft_failed` for a refused or
 /// unanswered post.
 async fn post_and_record(
@@ -210,8 +229,8 @@ async fn post_and_record(
   draft: &RegisteredDraft,
   platform: Arc<dyn DraftPlatform>,
   posted: Option<DraftSent>,
-  wake: bool,
-) -> Result<DraftSent, DraftError> {
+  by: SentBy,
+) -> Result<(DraftSent, Option<String>), DraftError> {
   let sent = match posted {
     Some(sent) => sent,
     None => match platform.send(&draft.target, &draft.body).await {
@@ -233,8 +252,18 @@ async fn post_and_record(
       }
     },
   };
-  append_sent(features, dispatch, sessions, draft, &sent, wake).await?;
-  Ok(sent)
+  let SentBy { caller, wake } = by;
+  let line = match features.config.get() {
+    Ok(config) if caller => {
+      let home = &config.charliebot_home;
+      platform.reply_line(home, &features.store, &sessions.named, &draft.target, &sent.url).await
+    }
+    _ => None,
+  };
+  // Only a click's record is an input that wakes the session; a caller's send reads the line from its own answer.
+  append_sent(features, dispatch, sessions, draft, &sent, line.as_deref().filter(|_| wake), wake)
+    .await?;
+  Ok((sent, line))
 }
 
 /// The `reply_to` of a draft that the program sends by itself. A draft without one is not an automatic send.
@@ -259,6 +288,7 @@ async fn append_sent(
   sessions: &SendSessions,
   draft: &RegisteredDraft,
   sent: &DraftSent,
+  line: Option<&str>,
   wake: bool,
 ) -> Result<(), DraftError> {
   let SendSessions { holder, named } = sessions;
@@ -273,9 +303,13 @@ async fn append_sent(
       pages.push(lock::acquire(id, "page-close").await);
     }
   }
+  let mut content = format!("Draft {} sent by {}: {}", draft.draft_id, sent.sender, sent.url);
+  if let Some(line) = line {
+    content = format!("{content}\n{line}");
+  }
   let mut event = json!({
     "type": event_types::DRAFT_SENT,
-    "content": format!("Draft {} sent by {}: {}", draft.draft_id, sent.sender, sent.url),
+    "content": content,
     ACTOR_FIELD: ACTOR_SYSTEM,
     log::DRAFT_ID: draft.draft_id,
     log::SHA256: draft.sha256,
@@ -470,7 +504,7 @@ mod tests {
   #[tokio::test]
   async fn an_automatic_send_posts_the_draft_once_and_logs_it_sent() {
     let draft = Draft::automatic(vec![Reply::sent()]).await;
-    assert!(matches!(draft.send_checked(Verdict::Send).await, Ok(SendOutcome::Sent(_))));
+    assert!(matches!(draft.send_checked(Verdict::Send).await, Ok(SendOutcome::Sent(..))));
     let again = draft.send_checked(Verdict::Send).await;
     assert!(matches!(again, Err(DraftError::AlreadySent(_))), "a sent draft is not sent again");
     assert_eq!(draft.posts(), 1);
@@ -507,7 +541,7 @@ mod tests {
       url: "https://example.com/posted".to_string(),
     };
     let outcome = draft.send_checked(Verdict::AlreadyPosted(posted.clone())).await;
-    assert!(matches!(outcome, Ok(SendOutcome::Sent(sent)) if sent == posted));
+    assert!(matches!(outcome, Ok(SendOutcome::Sent(sent, _)) if sent == posted));
     assert_eq!(draft.posts(), 0, "the message is already in Slack, so nothing is posted");
     assert_eq!(draft.logged(event_types::DRAFT_SENT)[0]["url"], "https://example.com/posted");
   }
@@ -541,7 +575,7 @@ mod tests {
     let retried = draft.send(Origin::Caller { caller: &agent, answers: Some(answered) }).await;
     assert!(matches!(retried, Err(DraftError::NotPermitted(_))), "{retried:?}");
 
-    assert!(matches!(draft.click().await, Ok(SendOutcome::Sent(_))));
+    assert!(matches!(draft.click().await, Ok(SendOutcome::Sent(..))));
     let again = draft.click().await;
     assert!(matches!(again, Err(DraftError::AlreadySent(_))), "a sent draft is not clicked again");
     assert_eq!(draft.posts(), 1, "the click posts the draft once");
@@ -582,6 +616,6 @@ mod tests {
     assert_eq!(draft.logged(event_types::DRAFT_FAILED).len(), 1);
     assert!(draft.logged(event_types::DRAFT_SENT).is_empty());
     let retried = draft.send_checked(Verdict::Send).await;
-    assert!(matches!(retried, Ok(SendOutcome::Sent(_))), "the draft is still sendable");
+    assert!(matches!(retried, Ok(SendOutcome::Sent(..))), "the draft is still sendable");
   }
 }

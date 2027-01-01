@@ -84,7 +84,17 @@ check_recorded_quota() {
 check_read_attempt() {
   local spent=""
   while :; do
-    check_read_run || return $?
+    check_read_run
+    case $? in
+      0) ;;
+      # The wait's end during the listing read is the deadline's verdict once a spent run is known; with
+      # none, or on a read that failed another way, the read's own result stands.
+      2)
+        [ -n "$spent" ] || return 2
+        break
+        ;;
+      *) return 1 ;;
+    esac
     if [ -z "$spent" ] || [ "$CHECK_RUN" != "$spent" ]; then
       [ "$CHECK_STATE" = failed ] || return 0
       check_recorded_quota || return 0
@@ -93,11 +103,12 @@ check_read_attempt() {
     fi
     check_sleep "$CHECK_END"
     if [ "$(check_clock)" -ge "$CHECK_END" ]; then
-      CHECK_ERROR="model quota exhausted, no replacement run within the wait"
-      CHECK_MODEL_ERROR=1
-      return 1
+      break
     fi
   done
+  CHECK_ERROR="model quota exhausted, no replacement run within the wait"
+  CHECK_MODEL_ERROR=1
+  return 1
 }
 
 # check_quota_wait: with no member left, the server starts no replacement. It holds the input on a queued retry, or on

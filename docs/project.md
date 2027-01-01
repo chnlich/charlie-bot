@@ -172,8 +172,6 @@ Group options in `backends.pools`. Each member option needs `billing: subscripti
 
 A pool can continue a turn on another member when quota runs out (`rust/crates/runtime/tasks/src/handoff.rs`). Without a stated reset, the default cooldown is two hours for an exhausted gateway budget and 30 minutes for ordinary quota exhaustion (`rust/crates/runtime/agents/src/quota_ledger.rs`). The quota panel retains readings across restarts (`rust/crates/features/usage/src/quota_store.rs`).
 
-When the safety classifier refuses a turn or worker process that a Claude Code backend (`cc-claude`, `cc-anthropic-compatible` or `cc-openai-compatible`) runs on Claude Opus 5.6, the run reports each retry or model switch in its progress. A `frontier_llm` refusal that produced no output retries the same model twice, first with the original prompt and then with a rewritten prompt on a truncated or fresh transcript. Any other refusal on that model moves the run to the fallback model that the refusal names or its category picks. The turn ends when the fallback model refuses too or there is no fallback. One-shots, lookups and idle compactions keep the CLI's own fallback. See `rust/crates/runtime/tasks/src/refusal_retry/`.
-
 Use `charliebot backend resolve --call <class>` to inspect the selection and `charliebot backend run` to try an option in the current directory (`rust/crates/runtime/agents/src/call_resolve.rs`, `rust/crates/runtime/agents/src/backend_run.rs`).
 
 ## 10. Worker Instructions

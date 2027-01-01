@@ -11,35 +11,20 @@ use charliebot_core::config::BackendOption;
 
 use super::{RunSink, Worker};
 use crate::native_session;
-use crate::refusal_retry::{RecoveredRefusal, RefusalRetry};
 use crate::turn_hooks::{self, Checkpoint};
 
 impl Worker {
   /// Runs the launches of each turn, then the turn-end checkpoint, until a checkpoint finishes the turn. A fresh run
   /// and a re-attached run both take their turns through here, so a re-attached run's turn ends at the same checkpoint.
-  /// `recovered` is the dead process's refusal episode a re-attach rebuilt; the first turn seeds it, later turns
-  /// start a fresh episode.
   pub(super) async fn run_turns<P: RunProcess>(
     &self,
     process: &mut P,
     sink: &Arc<RunSink>,
     option: &BackendOption,
-    recovered: Option<RecoveredRefusal>,
   ) -> anyhow::Result<()> {
     let lifecycle = self.features.hooks.lifecycle_for(&option.backend_type)?;
     let mut held = self.held_native_id.clone();
-    let mut recovered = recovered;
     loop {
-      {
-        let mut retry = self.refusal.lock().await;
-        match recovered.take() {
-          Some(recovered) => {
-            let supported = retry.supported();
-            *retry = RefusalRetry::resume(supported, &recovered);
-          }
-          None => retry.reset(),
-        }
-      }
       let mut context = self.launch_context(option, lifecycle.as_ref(), sink)?;
       context.held_native_id = held;
       run_launches(

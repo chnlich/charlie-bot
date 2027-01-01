@@ -473,13 +473,13 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     function reflowGutter() {
       commentState.reflowScheduled = false;
       var side = placeRail();
-      window.__cbcArtifactParts.placeMarks();
       if (side) presentGutter();
       else {
         presentList();
         liftPopover();
       }
       setRailHeight(side);
+      window.__cbcArtifactParts.scheduleMarks();
       keepLinkedSection();
       // The trigger keeps its block's place once the rail has moved the page's edge.
       if (commentState.hovered && !commentState.popover) positionTrigger(commentState.hovered);
@@ -496,6 +496,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         setGutterBottom();
         layoutGutter();
       }
+      window.__cbcArtifactParts.scheduleMarks();
       keepLinkedSection();
       if (commentState.hovered && !commentState.popover) positionTrigger(commentState.hovered);
     }

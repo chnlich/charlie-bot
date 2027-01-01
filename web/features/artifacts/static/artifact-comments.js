@@ -319,6 +319,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       return request;
     }
     function installStyles() {
+      var passageOutline = '{outline:2px solid rgba(88,166,255,.95)!important;outline-offset:2px!important;' +
+        'box-shadow:0 0 0 4px rgba(88,166,255,.16)!important}';
       var style = document.createElement('style');
       style.textContent =
         // The first rule: every layer node drops the page's author rules that are not the layer's own, so a rule on a
@@ -326,7 +328,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         // win for every property they set. The rule covers layer nodes only, so the page's own elements keep their
         // styles. box-sizing is pinned to the border-box the layer's sizes are written for.
         '.' + UI_CLASS + ',.' + UI_CLASS + ' *{all:revert;box-sizing:border-box}' +
-        '.' + GLOBAL_PREFIX + '-hover{outline:2px solid rgba(88,166,255,.95)!important;outline-offset:2px!important;box-shadow:0 0 0 4px rgba(88,166,255,.16)!important}' +
+        '.' + GLOBAL_PREFIX + '-hover' + passageOutline +
         '.' + GLOBAL_PREFIX + '-trigger{position:fixed;z-index:2147483645;width:34px;height:34px;border-radius:999px;border:1px solid rgba(88,166,255,.75);background:#0d1117;color:#e6edf3;display:none;align-items:center;justify-content:center;font-size:16px;line-height:1;box-shadow:0 8px 24px rgba(0,0,0,.35);cursor:pointer;padding:0}' +
         '.' + GLOBAL_PREFIX + '-trigger:hover{background:#1c2230;border-color:#58a6ff}' +
         '.' + GLOBAL_PREFIX + '-popover{background:#161b22;color:#e6edf3;border:1px solid #2d3340;border-radius:8px;box-shadow:0 18px 50px rgba(0,0,0,.45);padding:10px;outline:none;font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}' +
@@ -371,15 +373,14 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
           'background:#1f6feb;color:#fff;font:12px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,' +
           'sans-serif;vertical-align:baseline;cursor:pointer}' +
         '.' + GLOBAL_PREFIX + '-ask-mark>span::before{content:attr(data-label)}' +
-        // Beside the side rail the mark takes no room in its line: its chip hangs from an empty box. The box is
-        // positioned, so the chip scrolls with its passage. A mark moved to the rail is an ordinary button.
+        // Beside the side rail the mark takes no room in its line: its chip hangs from an empty box, where
+        // artifact-comments-marks.js puts it.
         '@media (min-width:' + RAIL_SIDE_MIN_WIDTH + 'px){' +
+          ':has(> .' + GLOBAL_PREFIX + '-ask-mark:is(:hover,:focus))' + passageOutline +
           '.' + GLOBAL_PREFIX + '-ask-mark{position:relative;width:0;height:0;margin:0;padding:0;background:none}' +
-          '.' + GLOBAL_PREFIX + '-ask-mark>span{position:absolute;left:6px;bottom:-4px;white-space:nowrap;' +
-            'border-radius:999px;padding:1px 9px;background:#1f6feb}' +
-          '.' + GLOBAL_PREFIX + '-stack>.' + GLOBAL_PREFIX + '-ask-mark{position:static;width:auto;height:auto;' +
-            'align-self:flex-end;padding:1px 9px;background:#1f6feb}' +
-          '.' + GLOBAL_PREFIX + '-stack>.' + GLOBAL_PREFIX + '-ask-mark>span{position:static;padding:0}}' +
+          '.' + GLOBAL_PREFIX + '-ask-mark>span{position:absolute;z-index:2147483645;white-space:nowrap;' +
+            'border-radius:999px;padding:1px 9px;line-height:16px;background:#1f6feb}' +
+          '.' + GLOBAL_PREFIX + '-ask-mark:focus-visible>span{outline:2px solid #58a6ff;outline-offset:1px}}' +
         // The page's own body scrolls, so the rail is never over the content: the body's height is the custom property
         // setRailHeight writes. Its horizontal margins and its right padding are the properties placeBody writes, and
         // they apply only while the root carries the place-body class, so the page's own box can be measured. The

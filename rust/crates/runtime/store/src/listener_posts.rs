@@ -4,7 +4,8 @@
 //! A listener reads these records to tell its session's own posts from the rest. The key is the platform's message id
 //! once the post is accepted, and, where the platform echoes a nonce the post was sent with on its live event (Discord),
 //! the nonce, which is recorded before the post is sent. The pre-post record is the one a live echo finds, so the echo
-//! never arrives before its mark. Every write takes the store's control guard, as the listener files do.
+//! never arrives before its mark. The write takes no control guard: it is one atomic file replace whose only ordering
+//! is against the platform's echo, and no reader decides under that lock.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,7 +14,7 @@ use charliebot_core::fsutil;
 use serde::{Deserialize, Serialize};
 
 use crate::listener_files::{LISTENERS_DIR, check_plain_key};
-use crate::{ControlGuard, StoreError, StoreResult};
+use crate::{StoreError, StoreResult};
 
 /// The directory under a platform's listener directory that holds the post records.
 pub const POSTED_DIR: &str = "posted";
@@ -31,13 +32,7 @@ fn posted_path(home: &Path, platform: &str, key: &str) -> StoreResult<PathBuf> {
 }
 
 /// Record that `session_id` posted the message or nonce `key` on `platform`, replacing any earlier record of that key.
-pub fn record_post(
-  home: &Path,
-  platform: &str,
-  key: &str,
-  session_id: &str,
-  _guard: &ControlGuard,
-) -> StoreResult<()> {
+pub fn record_post(home: &Path, platform: &str, key: &str, session_id: &str) -> StoreResult<()> {
   let path = posted_path(home, platform, key)?;
   fs::create_dir_all(path.parent().expect("a post record has a posted directory"))?;
   let text = serde_json::to_string(&PostRecord { session_id: session_id.to_string() })?;
@@ -64,12 +59,10 @@ pub fn posted_by(home: &Path, platform: &str, key: &str) -> StoreResult<Option<S
 mod tests {
   use super::*;
 
-  #[tokio::test]
-  async fn a_post_record_names_its_session_and_a_missing_one_names_none() {
+  #[test]
+  fn a_post_record_names_its_session_and_a_missing_one_names_none() {
     let home = tempfile::tempdir().expect("a scratch home");
-    let lock = crate::control::ControlLock::new(uuid::Uuid::nil(), Default::default());
-    let guard = lock.lock().await;
-    record_post(home.path(), "discord", "900000000000000100", "s-poster", &guard).expect("records");
+    record_post(home.path(), "discord", "900000000000000100", "s-poster").expect("records");
     assert_eq!(
       posted_by(home.path(), "discord", "900000000000000100").unwrap().as_deref(),
       Some("s-poster")

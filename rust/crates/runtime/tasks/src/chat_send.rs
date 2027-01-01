@@ -37,26 +37,27 @@ pub(crate) fn is_refusal(error: &StoreError) -> bool {
   )
 }
 
-/// Put the error of a dispatch that failed after its send was answered into the session's chat.
+/// Put the error of a dispatch that failed after its send was answered into the session's chat. The append takes no
+/// control lock: it is the session's own log write, and its sync ticket is the durability wait the guard's release
+/// used to give it.
 async fn record_unanswered_failure(
   store: &Store,
   session_id: &str,
   error: &StoreError,
 ) -> StoreResult<()> {
   let epoch = store.prime_aggregator(session_id).await?;
-  let guard = store.control_lock().await;
-  let event = store.append_chat_event_locked(
-    &guard,
-    session_id,
-    json!({
-      "id": Uuid::new_v4().to_string(),
-      "type": event_types::ERROR,
-      "source": "send_dispatch",
-      "content": error.to_string(),
-      "timestamp": UtcDateTime::now().to_isoformat_text(),
-    }),
-  )?;
-  guard.release().await?;
+  let event = store
+    .append_chat_event(
+      session_id,
+      json!({
+        "id": Uuid::new_v4().to_string(),
+        "type": event_types::ERROR,
+        "source": "send_dispatch",
+        "content": error.to_string(),
+        "timestamp": UtcDateTime::now().to_isoformat_text(),
+      }),
+    )
+    .await?;
   store.announce_appended_event(session_id, &event, epoch).await
 }
 
@@ -140,4 +141,142 @@ pub(crate) async fn admit_and_dispatch(
     detached_run::run_to_end_awaiting_first(admit, dispatch, unanswered, DISPATCH_ANSWER_WAIT)
       .await?;
   Ok((admitted, dispatched))
+}
+
+#[cfg(test)]
+mod tests {
+  use std::collections::HashSet;
+  use std::sync::Arc;
+
+  use charliebot_services::{FeatureContext, RuntimeHooks, test_home};
+  use charliebot_store::metadata::TaskProfile;
+  use charliebot_store::{CreateTask, TaskCaller};
+  use serde_json::{Map, Value};
+
+  use super::*;
+
+  /// A feature context over a synthetic home.
+  fn scratch_features() -> (tempfile::TempDir, Arc<FeatureContext>) {
+    let home = tempfile::tempdir().expect("a scratch home");
+    std::fs::write(
+      home.path().join("config.yaml"),
+      test_home::config_with_workspace(home.path(), ""),
+    )
+    .expect("the synthetic config writes");
+    let features = test_home::features_over(home.path(), Arc::new(RuntimeHooks::new()));
+    (home, features)
+  }
+
+  /// A manager session in the store, so its chat log exists for the appends.
+  async fn scratch_session(features: &FeatureContext) -> String {
+    features
+      .store
+      .create_task(
+        CreateTask {
+          request_id: "synthetic-unanswered-failure".to_string(),
+          task_parent_id: None,
+          profile: TaskProfile::Manager,
+          task: None,
+          name: Some("Synthetic unanswered failure".to_string()),
+          backend: Some("synthetic".to_string()),
+          group: None,
+          session_id: None,
+        },
+        TaskCaller::System,
+        Map::new(),
+      )
+      .await
+      .expect("the session is created")
+      .id
+  }
+
+  /// The failure record finishes while another task holds the control lock.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+  async fn the_failure_record_writes_while_the_control_lock_is_held() {
+    let (_home, features) = scratch_features();
+    let session_id = scratch_session(&features).await;
+    let guard = features.store.control_lock().await;
+    let write = tokio::spawn({
+      let store = Arc::clone(&features.store);
+      let session_id = session_id.clone();
+      async move {
+        record_unanswered_failure(
+          &store,
+          &session_id,
+          &StoreError::new("synthetic dispatch failure"),
+        )
+        .await
+      }
+    });
+    tokio::time::timeout(Duration::from_secs(30), write)
+      .await
+      .expect("the failure record finishes while the control lock is held")
+      .expect("the write task joins")
+      .expect("the failure record writes");
+    drop(guard);
+    let events = features.store.load_chat_events_sync(&session_id).expect("the chat log reads");
+    assert!(
+      events.iter().any(|event| {
+        event.get("type").and_then(CompactValue::as_str) == Some(event_types::ERROR)
+          && event.get("source").and_then(CompactValue::as_str) == Some("send_dispatch")
+      }),
+      "the dispatch failure is in the chat"
+    );
+  }
+
+  /// Appends through the freed write and under the lock at the same moment leave whole lines, each event once.
+  #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+  async fn freed_and_locked_appends_leave_whole_lines_and_each_event_once() {
+    let (_home, features) = scratch_features();
+    let session_id = scratch_session(&features).await;
+    let store = Arc::clone(&features.store);
+    let guard = store.control_lock().await;
+    let mut writes = Vec::new();
+    for _ in 0..4 {
+      writes.push(tokio::spawn({
+        let store = Arc::clone(&store);
+        let session_id = session_id.clone();
+        async move {
+          record_unanswered_failure(
+            &store,
+            &session_id,
+            &StoreError::new("synthetic dispatch failure"),
+          )
+          .await
+        }
+      }));
+    }
+    for index in 0..4 {
+      store
+        .append_chat_event_locked(
+          &guard,
+          &session_id,
+          json!({"type": "user", "content": format!("locked-{index}")}),
+        )
+        .expect("the locked append writes");
+    }
+    for write in writes {
+      tokio::time::timeout(Duration::from_secs(30), write)
+        .await
+        .expect("the failure records finish while the control lock is held")
+        .expect("the write task joins")
+        .expect("the failure record writes");
+    }
+    guard.release().await.expect("the control lock's durability wait completes");
+    let path = store.chat_events_path(&session_id);
+    let text = std::fs::read_to_string(&path).expect("the chat log reads");
+    let mut ids = HashSet::new();
+    let (mut failures, mut locked) = (0, 0);
+    for line in text.lines() {
+      let event: Value = serde_json::from_str(line).expect("every log line is whole JSON");
+      let id = event["id"].as_str().expect("a log event names its id").to_string();
+      assert!(ids.insert(id.clone()), "event {id} appears twice");
+      if event["source"].as_str() == Some("send_dispatch") {
+        failures += 1;
+      } else if event["content"].as_str().is_some_and(|text| text.starts_with("locked-")) {
+        locked += 1;
+      }
+    }
+    assert_eq!((failures, locked), (4, 4), "each append landed once");
+  }
 }

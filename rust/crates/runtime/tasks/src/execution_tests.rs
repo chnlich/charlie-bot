@@ -462,3 +462,125 @@ fn failover_retry_id_is_the_stored_id_of_the_failover_request() {
     control_events::stable_run_id("session-id", &request)
   );
 }
+
+/// A manager session whose `run-switch` run directory exists, and the pending intent of a turn-start switch on it.
+async fn turn_start_switch_fixture(
+  request_id: &str,
+) -> (
+  tempfile::TempDir,
+  std::sync::Arc<crate::task_runtime::TaskRuntime>,
+  charliebot_store::metadata::SessionMetadata,
+  serde_json::Value,
+) {
+  use charliebot_core::event_types;
+  use serde_json::json;
+
+  use crate::test_fixtures;
+
+  let home = tempfile::tempdir().unwrap();
+  let tasks = crate::test_support::task_runtime_over(test_fixtures::claude_features(
+    &home.path().join("home"),
+    &test_fixtures::claude_config(None),
+  ));
+  let features = &tasks.features;
+  let meta =
+    test_fixtures::manager_session(features, request_id, "fable", None, "claude-switch").await;
+  std::fs::create_dir_all(features.store.run_dir(&meta.id, "run-switch")).unwrap();
+  let intent = json!({
+    "type": event_types::QUOTA_FAILOVER,
+    "from": "member-a",
+    "to": "member-b",
+    "reason": event_types::QUOTA_REASON_SUBSCRIPTION_RESET,
+    "set": "auto",
+    "recovers_at": "",
+  });
+  (home, tasks, meta, intent)
+}
+
+/// The turn-start switch's event record finishes while another task holds the control lock, so the event still
+/// stands before the launch it belongs to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_turn_start_switch_record_writes_while_the_control_lock_is_held() {
+  use std::sync::Arc;
+  use std::time::Duration;
+
+  use charliebot_core::event_types;
+  use charliebot_store::compact::CompactValue;
+
+  let (_home, tasks, meta, intent) = turn_start_switch_fixture("turn-start-switch-lock").await;
+  let features = &tasks.features;
+  let guard = features.store.control_lock().await;
+  let adapter = Arc::clone(&tasks.adapter);
+  let switched = meta.clone();
+  let write = tokio::spawn(async move {
+    adapter.record_turn_start_switch(&switched, "run-switch", &intent).await
+  });
+  let recorded = tokio::time::timeout(Duration::from_secs(30), write)
+    .await
+    .expect("the switch record finishes while the control lock is held")
+    .expect("the write task joins")
+    .expect("the switch record writes");
+  drop(guard);
+  let (note, event) = recorded;
+  assert!(!note.is_empty(), "the switch's note assembles");
+  assert_eq!(event.get("type").and_then(CompactValue::as_str), Some(event_types::QUOTA_FAILOVER));
+  assert!(event.get(event_types::QUOTA_FAILOVER_SUMMARY).is_some());
+  let events = features.store.load_chat_events_sync(&meta.id).expect("the chat log reads");
+  assert!(
+    events.iter().any(|stored| {
+      stored.get("type").and_then(CompactValue::as_str) == Some(event_types::QUOTA_FAILOVER)
+    }),
+    "the switch's quota_failover event is in the chat"
+  );
+}
+
+/// The switch record and locked appends at the same moment leave whole lines, each event once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_switch_record_and_locked_appends_leave_each_event_once() {
+  use std::collections::HashSet;
+  use std::sync::Arc;
+  use std::time::Duration;
+
+  use charliebot_core::event_types;
+  use serde_json::{Value, json};
+
+  let (_home, tasks, meta, intent) = turn_start_switch_fixture("turn-start-switch-mixed").await;
+  let features = &tasks.features;
+  let store = Arc::clone(&features.store);
+  let guard = store.control_lock().await;
+  let adapter = Arc::clone(&tasks.adapter);
+  let switched = meta.clone();
+  let write = tokio::spawn(async move {
+    adapter.record_turn_start_switch(&switched, "run-switch", &intent).await
+  });
+  for index in 0..4 {
+    store
+      .append_chat_event_locked(
+        &guard,
+        &meta.id,
+        json!({"type": "user", "content": format!("locked-{index}")}),
+      )
+      .expect("the locked append writes");
+  }
+  tokio::time::timeout(Duration::from_secs(30), write)
+    .await
+    .expect("the switch record finishes while the control lock is held")
+    .expect("the write task joins")
+    .expect("the switch record writes");
+  guard.release().await.expect("the control lock's durability wait completes");
+  let path = store.chat_events_path(&meta.id);
+  let text = std::fs::read_to_string(&path).expect("the chat log reads");
+  let mut ids = HashSet::new();
+  let (mut failovers, mut locked) = (0, 0);
+  for line in text.lines() {
+    let event: Value = serde_json::from_str(line).expect("every log line is whole JSON");
+    let id = event["id"].as_str().expect("a log event names its id").to_string();
+    assert!(ids.insert(id.clone()), "event {id} appears twice");
+    if event["type"].as_str() == Some(event_types::QUOTA_FAILOVER) {
+      failovers += 1;
+    } else if event["content"].as_str().is_some_and(|text| text.starts_with("locked-")) {
+      locked += 1;
+    }
+  }
+  assert_eq!((failovers, locked), (1, 4), "each append landed once");
+}

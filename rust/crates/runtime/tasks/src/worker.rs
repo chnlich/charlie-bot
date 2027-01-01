@@ -40,7 +40,7 @@ use charliebot_services::backend::{
   Launch, LaunchArgs, LaunchContext, LaunchKind, LaunchWatch, RemoteLaunch, RetryAfter,
   ServeTransport,
 };
-use charliebot_services::midturn_delivery::DeliveryState;
+use charliebot_services::midturn_delivery::{DeliveryState, RATE_LIMIT_WAITS_ALONE_KWARG};
 use charliebot_store::metadata::{EXIT_CODE_FIELD, SessionMetadata, ThreadMetadata};
 use charliebot_store::run_records::{
   CURSOR_NAME, RAW_LOG_NAME, RunKind, STDERR_LOG_NAME, event_line,
@@ -780,6 +780,16 @@ impl Worker {
           self.features.hooks.resume_parts(&option.backend_type, resume_id)?;
         extra_flags = [resume_flags, extra_flags].concat();
         args.resume_session_id = native_id;
+      }
+      // A run on its own session has no pool member that could take its input, so its backend waits a rate limit out
+      // under the longer bounds. The resumed-process build reaches this same code through `build_backend`.
+      if backend_retry::waits_alone(
+        &self.cfg,
+        self.session_meta.as_deref(),
+        self.run_kind,
+        &option.id,
+      )? {
+        backend_kwargs.insert(RATE_LIMIT_WAITS_ALONE_KWARG.to_string(), json!(true));
       }
       args.extra_flags = extra_flags;
       args.backend_kwargs = backend_kwargs;

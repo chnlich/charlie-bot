@@ -108,7 +108,8 @@ pub struct DialectOutput {
 /// codec's standard reading of that update. `counts_response_usage` decides whether a prompt response's `usage`
 /// counts; the default counts it. `continuation` says how the session continues after a prompt rejected at `now`, with
 /// `draw` in `[0, 1)` as the random part of a wait, or `None` when the rejection ends the prompt; the default recovers
-/// nothing.
+/// nothing. `max_waits` is the most rate-limit waits in a row the session takes before a rejection ends its prompt;
+/// the default is `provider_refusal::MAX_AUTOMATIC_RETRIES`.
 pub trait AcpDialect: Send {
   fn update(&mut self, update: &Value) -> Option<DialectOutput>;
   fn counts_response_usage(&self) -> bool {
@@ -116,6 +117,9 @@ pub trait AcpDialect: Send {
   }
   fn continuation(&self, _error: &Value, _now: SystemTime, _draw: f64) -> Option<Continuation> {
     None
+  }
+  fn max_waits(&self) -> usize {
+    crate::provider_refusal::MAX_AUTOMATIC_RETRIES
   }
 }
 
@@ -285,8 +289,11 @@ impl AcpCodec {
     }
     let continued = error.and_then(|error| {
       let dialect = self.dialect.as_deref()?;
+      let max_waits = dialect.max_waits();
       let session = self.session.lock().expect("ACP session mutex is not poisoned");
-      self.recovery.reject(&session, id, error, |now, draw| dialect.continuation(error, now, draw))
+      self
+        .recovery
+        .reject(&session, id, error, max_waits, |now, draw| dialect.continuation(error, now, draw))
     });
     let failed = self.failed_prompts.remove(&id);
     match error {

@@ -46,11 +46,14 @@ use super::identity::ProcessIdentity;
 use super::kill::GroupOwner;
 use crate::acp::codec::SESSION_ID;
 
-/// The silence that ends a turn: sixty minutes without progress.
+/// The silence that ends a turn: sixty minutes without progress. The longest wait a turn takes inside its session —
+/// a run on its own waiting out a rate limit's stated reset, `provider_refusal::MAX_WAIT_ALONE` plus the driver's
+/// jitter — stays below it, as the compile-time check in the Devin dialect states.
 pub const TURN_SILENCE_LIMIT: Duration = Duration::from_secs(60 * 60);
 
-/// The span that ends a turn whose model has not answered at all: twenty minutes from the turn's start. A turn that
-/// has produced any model output keeps `TURN_SILENCE_LIMIT`.
+/// The span that ends a turn whose model has not answered at all: twenty minutes from the turn's start. A refused
+/// prompt counts as model output, so a turn that then waits out a rate limit is not ended by this rule; it keeps
+/// `TURN_SILENCE_LIMIT`.
 pub const TURN_NO_OUTPUT_LIMIT: Duration = Duration::from_secs(20 * 60);
 
 #[cfg(any(test, feature = "test-support"))]

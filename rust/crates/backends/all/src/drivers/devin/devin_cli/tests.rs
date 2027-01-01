@@ -316,7 +316,7 @@ fn the_daily_reset_keeps_its_absolute_time_separate_from_the_wait_duration() {
   "cognition.ai/retryable": true
 }"#;
 
-  let retry = retry_after_error_at(incident, now).unwrap();
+  let retry = retry_after_error_at(incident, now, false).unwrap();
 
   assert_eq!(retry.after, Duration::from_secs(15 * 60 * 60 + 42 * 60));
   assert_eq!(
@@ -915,4 +915,15 @@ async fn a_repeated_empty_acp_response_fails_the_turn_without_a_third_prompt() {
   let results = events_of(&run.events, event_types::RESULT);
   assert_eq!(results.len(), 1, "{:?}", run.events);
   assert_eq!(results[0][event_types::IS_ERROR], true);
+}
+
+/// A free model's far reset counts as waited out only for a run on its own, so no second wait follows it.
+#[test]
+fn a_far_reset_counts_as_waited_out_only_for_a_run_on_its_own() {
+  let refusal = r#"{"message":"Reached free model rate limit. Your limit will reset in 31 minutes.",
+    "data":{"cognition.ai/errorKind":"unavailable","cognition.ai/retryable":true}}"#;
+  let now = OffsetDateTime::now_utc();
+  for alone in [false, true] {
+    assert_eq!(retry_after_error_at(refusal, now, alone).unwrap().waited_in_run, alone);
+  }
 }

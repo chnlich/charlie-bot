@@ -159,10 +159,11 @@ backends:
   #   autoname: fast
   #   triage: fast
   #   thread: human-communication
-  #   # The three below stay unset until the host needs them; each caller refuses or skips until one is set.
+  #   # The four below stay unset until the host needs them; each caller refuses or skips until one is set.
   #   improve_review: <option or pool id>   # the improve round's review, avoiding the author's member
   #   compaction: <cc-claude option id>
   #   web_search: <option id with api_base and credential>
+  #   english: <option or pool id>          # a short English line under each typed web message
   # Backends available for model switching. Editing the list REPLACES it — to
   # add a codex backend, append an entry such as:
   #   - id: codex-luna

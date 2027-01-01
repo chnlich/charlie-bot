@@ -121,15 +121,9 @@ For updates, see [Running CharlieBot](docs/operations.md#update-a-running-server
 | Follow the work | Switch to Everything for the detailed conversation or Status for what remains. |
 | Review a change | Compare plan versions, comment on a passage and inspect code diffs. |
 | Ask from chat | Mention the bot in Slack, Discord or Feishu to get a reply in the thread. |
-| Automate a routine | Schedule a prompt, a built-in job or a sequence of worker steps. |
+| Automate a routine | Schedule a prompt, a built-in job or a sequence of worker steps, or [route training job alerts](docs/operations.md#training-job-alerts). |
 | Improve in rounds | Use `charliebot improve start` to repeat changes and checks. |
 | Connect tools | Work with GitHub, Linear, Google, web search, voice input and a shared Chrome window. |
-
-A cron task that names the `job_notices` handler passes a training job's failure or idle alert from a Slack
-channel to the session that submitted the job, found in the run logs of the last 48 hours. Its `handler_args` are
-`channel` (channel id), `bot` (the alert bot's user or bot id), `account` (the login that a post without a mention
-names) and `person` (that account's Slack user id). The bot of `slack.bot_token` must be in the channel. A post
-without a mention whose job no session can take gets one thread reply that mentions `person`.
 
 ## Documentation
 

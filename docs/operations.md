@@ -161,6 +161,31 @@ compresses eligible logs in place with Zstandard 24 hours after a run ends. Use
   `code_server` in the example configuration. [Interface settings](project.md#12-user-interface)
   cover voice input, files and the terminal.
 
+### Training job alerts
+
+A scheduled task with the [`job_notices` handler](../rust/crates/features/chat_threads/src/platforms/slack/job_notices/mod.rs)
+reads a Slack channel and wakes the session that submitted a failed or idle training job. Set
+`slack.bot_token`, put that bot in the channel with permission to read its history and post, and add
+`config.d/cron.d/job-notices.yaml` with your own IDs.
+
+```yaml
+cron: "*/5 * * * *"
+handler: job_notices
+enabled: true
+handler_args:
+  channel: C0123456789  # channel ID
+  bot: U0123456789      # user or bot ID of the alert bot
+  account: jdoe         # login that a post without a mention names
+  person: U9876543210   # Slack user ID of that account's owner
+```
+
+Only posts by `bot` that mention `person` or name `account` count, in the alert shapes that
+[the parser](../rust/crates/features/chat_threads/src/platforms/slack/job_notices/post.rs) reads. The first run
+starts at the present and skips older posts. The submitting session is found by `Run ID: <cluster>-<id>` or
+`run <cluster>-<id> is in your queue` in run logs written since 48 hours before the oldest alert in the batch.
+The handler wakes the sole matching session if it can still take a turn. Otherwise, a post without a mention
+gets one thread reply that mentions `person` and gives the reason, and a post with a mention gets no reply.
+
 ## Command overview
 
 The CLI ships beside the server. After a Quick start install, add it to your shell’s search path.
@@ -178,7 +203,7 @@ For example, `host-auth sudo-request` registers a request for that session at `/
 | Assign and deliver | `delegate` creates a task. The reviewer uses `land` for [delivery](project.md#43-git-isolation-and-landing). |
 | Repeat work | `improve start` begins a loop. `improve stop` ends it after the current iteration. |
 | Manage sessions | `session` shows the tree, sends messages, retries or cancels work and archives sessions. |
-| Wait for work | `session trigger` watches local or remote processes or Slurm jobs, or launches a command with `--cmd`. Inspect `session pending-triggers` or use `session trigger cancel`. |
+| Wait for work | `session trigger` watches local or remote processes, Slurm jobs, logins or a pull request’s tests, or launches a command with `--cmd`. Inspect `session pending-triggers` or use `session trigger cancel`. |
 | Review pages | `plan` manages versions and approvals. `artifact` checks pages, `files` probes links and `publish` shares artifacts. |
 | Read progress | `web` records replies and reads or updates session status. |
 | Recall decisions | `taste query` finds earlier choices. `memory query` reads facts and `memory add` stages a proposal. |
@@ -188,4 +213,5 @@ For example, `host-auth sudo-request` registers a request for that session at `/
 | Use local tools | `voice` transcribes audio, `browser` controls paired Chrome and `git-read` inspects a repository. |
 | Check routing | `backend resolve` shows the target for a call. `backend run` tries an option. |
 | Diagnose failures | `host-auth` manages sudo requests. `triage scan` groups failures by signature. |
+| Track token use | `usage capture` records this host’s usage logs and `usage scan` looks for waste. `usage rebuild-runs` splits Claude Code run records into per-call rows and `usage restore-runs` undoes it. `usage backfill-calls` and `usage backfill-1h` fill missing model call counts and 1-hour cache-write splits. |
 | Manage storage | `disk-sweep list` and `closed-task-roots` inspect candidates. `gc-trash` manages quarantined worktrees. `backup restore` recovers files. |

@@ -1005,6 +1005,22 @@ test('a perf measurement side waits while load5 is high and runs once it falls b
   }
 });
 
+test('a failed load reread ends the wait with the last valid load and starts nothing', () => {
+  const home = scratch('trial-side-home-');
+  const dir = scratch('trial-side-run-');
+  try {
+    const side = perfMeasurementSide(dir, home, '0.50 10.23 0.75 2/345 6789\n', TRIAL_STUB, ['label']);
+    stubLoadPause(dir, side, 'invalid load');
+    const run = spawnSync('bash', side.args, { env: side.env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(run.status, 3, run.stderr);
+    assert.match(run.stderr, /load wait ended after \d+ s; last load5 10\.23/);
+    assert.doesNotMatch(run.stderr, /capacity-skip/);
+    assertGateStartedNothing(side);
+  } finally {
+    cleanupTest({ roots: [home, dir] });
+  }
+});
+
 test('a SIGTERM while a perf side waits for the load ends it with no lock, record or trial', async () => {
   const home = scratch('trial-side-home-');
   const dir = scratch('trial-side-run-');

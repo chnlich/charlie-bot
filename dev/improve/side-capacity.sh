@@ -27,21 +27,22 @@ side_runs_perf_side() {
   return 1
 }
 
-# side_read_load5: set side_load5 to the five-minute load average, or exit 3 when it cannot be read or parsed.
+# side_read_load5: set side_load5 to the five-minute load average, or return 3 when it cannot be read or parsed.
 side_read_load5() {
-  local loadavg _load1 _rest
+  local loadavg _load1 load5 _rest
   if ! loadavg=$(cat -- /proc/loadavg 2>/dev/null); then
     printf 'improve trial side: preflight failed: cannot read /proc/loadavg for the capacity check; '\
 'the measurement side was not started\n' >&2
-    exit 3
+    return 3
   fi
   # /proc/loadavg is one line of five fields; the second is the five-minute average, as launch-steps.sh reads it.
-  read -r _load1 side_load5 _rest <<<"$loadavg"
-  if [[ ! $side_load5 =~ ^[0-9]+\.[0-9]+$ ]]; then
+  read -r _load1 load5 _rest <<<"$loadavg"
+  if [[ ! $load5 =~ ^[0-9]+\.[0-9]+$ ]]; then
     printf 'improve trial side: preflight failed: cannot parse the five-minute load average of /proc/loadavg,'\
-' field 2 is %s; the measurement side was not started\n' "${side_load5:-<empty>}" >&2
-    exit 3
+' field 2 is %s; the measurement side was not started\n' "${load5:-<empty>}" >&2
+    return 3
   fi
+  side_load5=$load5
 }
 
 # side_load_is_high: succeed when side_load5 is at or above the threshold.
@@ -62,23 +63,24 @@ side_load_wait_stop() {
 # and exits 10, 3 or 128 plus a signal number otherwise. It leaves the TERM, INT and HUP traps at their defaults, so
 # the caller sets its own after the gate.
 side_capacity_gate() {
-  local wait_seconds=$1 side_load5 start=$SECONDS left sleep_pid=
-  side_read_load5
+  local wait_seconds=$1 side_load5 start=$SECONDS left sleep_pid= status=0
+  side_read_load5 || exit 3
   side_load_is_high || return 0
-  printf 'improve trial side: load5 %s is at or above 10; waiting up to %s s for it to fall\n' \
-    "$side_load5" "$wait_seconds" >&2
   trap 'side_load_wait_stop TERM 15 "$start" "$sleep_pid"' TERM
   trap 'side_load_wait_stop INT 2 "$start" "$sleep_pid"' INT
   trap 'side_load_wait_stop HUP 1 "$start" "$sleep_pid"' HUP
+  printf 'improve trial side: load5 %s is at or above 10; waiting up to %s s for it to fall\n' \
+    "$side_load5" "$wait_seconds" >&2
   while side_load_is_high && (( (left = wait_seconds - (SECONDS - start)) > 0 )); do
     # A background sleep, so that a trapped signal ends the wait at once.
     sleep "$(( left < 15 ? left : 15 ))" &
     sleep_pid=$!
     wait "$sleep_pid"
-    side_read_load5
+    side_read_load5 || { status=3; break; }
   done
   trap - TERM INT HUP
   printf 'improve trial side: load wait ended after %s s; last load5 %s\n' "$(( SECONDS - start ))" "$side_load5" >&2
+  (( status == 0 )) || exit "$status"
   if side_load_is_high; then
     printf 'capacity-skip: the improve host %s reports load5 %s, at or above the fixed threshold 10; '\
 'the measurement side was not started; waited %s s\n' "$HOSTNAME" "$side_load5" "$(( SECONDS - start ))" >&2

@@ -454,16 +454,18 @@ remote-exec: build slot acquired after 7.9 s
     ctx.session_dir = root.path().join("session");
     ctx.repo_path = repo.clone();
     let tree = layout::pre_land_tree_dir(&ctx.session_dir);
-    // The lock a running check holds.
-    let held = lock(&layout::pre_land_lock_path(&ctx.session_dir), Instant::now())
+    // A parallel fork can retain the check's lock until exec.
+    let held = lock(&layout::pre_land_lock_path(&ctx.session_dir), Instant::now() + BOUND)
       .await
       .expect("the lock file opens")
-      .expect("no check runs");
+      .expect("the check releases the checkout");
+
+    // Let a removal finish while the lock is held, even if Git would be slow.
+    remove_checkout(&ctx, Duration::ZERO).await;
+    assert!(tree.exists(), "the removal ignored the lock");
 
     let mut removal = std::pin::pin!(remove_checkout(&ctx, BOUND));
-    // Long enough that a removal without the lock would have taken the tree away.
-    let early = tokio::time::timeout(Duration::from_millis(20), &mut removal).await;
-    assert!(early.is_err() && tree.exists(), "the removal did not wait");
+    assert!(futures_util::poll!(&mut removal).is_pending(), "the removal did not wait");
     drop(held);
     // The removal sleeps until its next try of the lock: move the clock there instead of waiting.
     tokio::time::pause();

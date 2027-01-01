@@ -115,11 +115,12 @@ fn full_workspace_root(run: &Run, args: &[String]) -> Option<PathBuf> {
     Some(ManifestPath::Member(_)) => return None,
     None => {}
   }
-  if workspace_option {
-    return checkout_root(Path::new(&run.dir));
+  let dir = Path::new(&run.dir);
+  if !dir.is_absolute() {
+    return None;
   }
-  let root = checkout_root(Path::new(&run.dir))?;
-  same_path(Path::new(&run.dir), &cargo_workspace(&root)).then_some(root)
+  let root = checkout_root(dir)?;
+  (workspace_option || same_path(dir, &cargo_workspace(&root))).then_some(root)
 }
 
 /// Whether the cargo arguments name a package.

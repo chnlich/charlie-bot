@@ -99,7 +99,7 @@ pub(super) async fn compile_space_ready(
       let probe_build = build.clone();
       tokio::task::spawn_blocking(move || {
         let enough = || probe(&probe_build).map(|free| free >= needed);
-        compile_slots::clear_idle_slots_in(&root, enough)
+        compile_slots::clear_idle_slots_in(&root, &probe_build, enough)
       })
       .await
       .context("the idle selected-integration cleanup panicked")??;

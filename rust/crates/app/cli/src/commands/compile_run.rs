@@ -6,7 +6,8 @@
 //! inherited lock would keep every later compile waiting for those servers. The lock is therefore free when the
 //! command itself has ended. Output, exit code and signals are the command's own; when `compile-run` is killed, the
 //! kernel ends the command through its parent-death signal. Before the start, too little free space first clears
-//! the compile output of idle selected-integration slots, then waits, up to the same ten-minute bound as the lock.
+//! the compile output of idle selected-integration slots on the build file system, then waits
+//! up to the same ten-minute bound as the lock.
 
 use std::ffi::OsString;
 use std::io::{self, ErrorKind, Write};
@@ -123,11 +124,10 @@ fn wait_for_build_space(
   let env = |name: &str| std::env::var_os(name);
   let build = compile_queue::build_dir(cwd, words, &env);
   let needed = compile_queue::needed_bytes(compile_queue::reusable_size(cwd, words));
-  let slots_root = compile_slots::selected_integration_root(home);
   let free = || free_build_space(&build);
   let clear = || {
     let enough = || free_build_space(&build).map(|free| free >= needed);
-    compile_slots::clear_idle_slots_in(&slots_root, enough).map(|_| ())
+    compile_slots::clear_idle_compile_slots(home, &build, enough).map(|_| ())
   };
   wait_for_space_with(needed, deadline, free, clear)
 }

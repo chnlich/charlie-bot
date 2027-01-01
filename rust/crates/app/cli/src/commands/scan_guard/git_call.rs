@@ -3,8 +3,8 @@
 
 use charliebot_core::git::{GIT_DIR_OPTION, GIT_PROGRAM, GLOBAL_VALUE_OPTIONS, WORK_TREE_OPTION};
 
+use super::checkouts::cd_target;
 use super::command::base_name;
-use super::tmp_env;
 
 /// The global options of `git` that take the next word as the repository's location.
 const LOCATION_OPTIONS: &[&str] = &["-C", GIT_DIR_OPTION, WORK_TREE_OPTION];
@@ -37,7 +37,7 @@ pub(super) fn git_call(argv: &[String], dir: &str) -> Option<GitCall> {
     if LOCATION_OPTIONS.contains(&word.as_str()) {
       let value = argv.get(index + 1)?;
       match word.as_str() {
-        "-C" => dir = tmp_env::cd_target(Some(value), &dir),
+        "-C" => dir = cd_target(Some(value), &dir),
         GIT_DIR_OPTION => git_dir = Some(value.clone()),
         WORK_TREE_OPTION => work_tree = Some(value.clone()),
         _ => unreachable!(),
@@ -48,7 +48,7 @@ pub(super) fn git_call(argv: &[String], dir: &str) -> Option<GitCall> {
       .find_map(|option| word.strip_prefix(&format!("{option}=")).map(|value| (*option, value)))
     {
       match option {
-        "-C" => dir = tmp_env::cd_target(Some(value), &dir),
+        "-C" => dir = cd_target(Some(value), &dir),
         GIT_DIR_OPTION => git_dir = Some(value.to_string()),
         WORK_TREE_OPTION => work_tree = Some(value.to_string()),
         _ => unreachable!(),

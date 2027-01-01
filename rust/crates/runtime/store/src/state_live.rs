@@ -11,13 +11,14 @@ use std::fs;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use charliebot_state_db::{FILE_NAME, FileMark, RunRow, SessionRow, StateDb, Tx};
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::lock::lock;
 use crate::metadata::SessionMetadata;
+use crate::state_notes::RunNote;
 use crate::state_sync::{Marks, Rows, run_facts, run_row, session_row};
 use crate::{Store, layout};
 
@@ -38,11 +39,23 @@ struct RunMarks {
   run: Option<FileMark>,
 }
 
-/// What one pass decided: the rows match, the files or rows moved under the read, or the database refused it.
+/// What one pass decided: the rows match, the files or rows moved under the read, the database refused it, or a run
+/// record could not be read.
 enum LivePass {
   Done,
   Moved,
   Refused,
+  Unreadable(FileMark),
+}
+
+/// What a run's record says now.
+enum LiveRun {
+  /// The record file is gone: the run's row goes with it.
+  Gone,
+  /// The record is not a JSON object: its row waits for the file to change or the backoff to run out.
+  Unreadable,
+  /// The record's current row.
+  Row(Box<RunRow>),
 }
 
 impl Store {
@@ -87,8 +100,8 @@ impl Store {
           if note.whole {
             continue;
           }
-          for run in &note.runs {
-            store.state_sync_note(&id, Some(run), false);
+          for (run, hold) in &note.runs {
+            store.state_sync_note(&id, Some((run, hold)), false);
           }
         }
       }
@@ -112,7 +125,8 @@ impl Store {
   }
 
   /// One note: a few tries while the files keep moving, then the note goes back so it holds up no other session.
-  fn state_sync_note(&self, id: &str, run: Option<&str>, whole: bool) {
+  fn state_sync_note(&self, id: &str, taken: Option<(&str, &RunNote)>, whole: bool) {
+    let run = taken.map(|(run, _)| run);
     let mut delay = MOVING_RETRY;
     for _ in 0..LIVE_READ_TRIES {
       let pass = match run {
@@ -125,6 +139,28 @@ impl Store {
         Ok(LivePass::Refused) => {
           delay = FAULT_RETRY;
           break;
+        }
+        Ok(LivePass::Unreadable(mark)) => {
+          // Only a run pass reads one record; a session pass treats an unreadable record as the import does.
+          match taken {
+            Some((run, hold)) => {
+              // Reported on the first failure only: any other write re-arms the once-per-fault path, so a later
+              // retry of the same file would report it again.
+              if hold.first_failure() {
+                self.note_state_fault(format!(
+                  "run record {id}/{run} cannot be parsed; its row updates when the file changes"
+                ));
+              }
+              self.state_live.put_back_run_backoff(
+                id,
+                run,
+                hold,
+                (self.run_metadata_path(id, run), mark),
+              );
+            }
+            None => self.state_live.put_back(id, run, whole, FAULT_RETRY),
+          }
+          return;
         }
         Err(error) => {
           tracing::warn!(session_id = id, error = %error, "state_note_failed");
@@ -250,8 +286,18 @@ impl Store {
     if before.meta.is_none() {
       return self.live_session_once(id, false);
     }
-    // An unreadable run record makes its session unreadable, which the session pass of the import decides.
-    let current = self.live_run_row(id, run, &before)?;
+    // A record that does not parse keeps its stored row: the note goes back on a wait that grows to ten minutes,
+    // and a change of the file makes it due long before then.
+    let current = match self.live_run_row(id, run, &before)? {
+      LiveRun::Gone => None,
+      // Only a record that exists reads as unreadable, so the mark taken before the read is there.
+      LiveRun::Unreadable => {
+        return Ok(LivePass::Unreadable(
+          before.run.context("an unreadable run record has a mark")?,
+        ));
+      }
+      LiveRun::Row(row) => Some(*row),
+    };
     if self.run_state_marks(id, run)? != before {
       return Ok(LivePass::Moved);
     }
@@ -276,19 +322,29 @@ impl Store {
     })
   }
 
-  /// The run's current row from its record and the session's held facts, or `None` when the record is gone.
-  fn live_run_row(&self, id: &str, run: &str, marks: &RunMarks) -> Result<Option<RunRow>> {
-    let Some(mark) = marks.run else { return Ok(None) };
+  /// The run's current row from its record and the session's held facts: `Gone` when the record is gone,
+  /// `Unreadable` when it is not a JSON object in UTF-8.
+  fn live_run_row(&self, id: &str, run: &str, marks: &RunMarks) -> Result<LiveRun> {
+    let Some(mark) = marks.run else { return Ok(LiveRun::Gone) };
     let path = self.run_metadata_path(id, run);
     let doc = match fs::read_to_string(&path) {
       Ok(doc) => doc,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+      Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(LiveRun::Gone),
+      // Bytes that are not UTF-8 are as unparseable as bad JSON.
+      Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+        return Ok(LiveRun::Unreadable);
+      }
       Err(error) => return Err(error).with_context(|| path.display().to_string()),
     };
-    ensure!(serde_json::from_str::<Value>(&doc)?.is_object(), "invalid run {run}");
+    let Ok(value) = serde_json::from_str::<Value>(&doc) else {
+      return Ok(LiveRun::Unreadable);
+    };
+    if !value.is_object() {
+      return Ok(LiveRun::Unreadable);
+    }
     let state = self.node_state(id)?;
     let task = state.task()?;
-    Ok(Some(run_row(id, run, doc, mark, task, &state.runs)))
+    Ok(LiveRun::Row(Box::new(run_row(id, run, doc, mark, task, &state.runs))))
   }
 }
 

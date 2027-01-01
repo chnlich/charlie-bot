@@ -1,6 +1,7 @@
 // The comment box's "Ask now": the server's read-only agent looks up what the answer needs, and the box shows its
 // present step, then the answer and what it read. A question outlives its box and its page load: the tab keeps it
-// beside the comment drafts, and a passage whose box is closed carries a mark that opens it again.
+// beside the comment drafts, the server keeps each answer for every tab and device, and a passage whose box is closed
+// carries a mark that opens it again.
 if (!framed || _hasPanelReviewMarker(window.location.hash)) {
   (function() {
     const {GLOBAL_PREFIX, UI_CLASS, artifactPath, cleanText, contextFor, setPopoverError, ENTRY_KIND,
@@ -17,6 +18,10 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     var RENDERER_FILES = ['vendor/marked-15.0.12.min.js', 'vendor/highlight-11.9.0.min.js', 'js/math-scanner.js',
       'js/cjk-emphasis.js', 'js/highlight-lazy.js', 'js/markdown-renderer.js'];
     var renderer = null;
+    // The fields of one question and its end. An entry holds its newest turn in them and the older ones in `history`.
+    // `answered_at` is the time of the server's record of an answer, and tells a turn apart from another.
+    var TURN_FIELDS = ['question', 'id', 'state', 'seconds', 'step', 'asked', 'answer', 'lookups', 'error',
+      'answered_at', 'resent'];
     // One entry per passage with a question: {where, block, question, context, quote, id, state, ...}.
     var asks = [];
     // The open box, while it shows one passage.
@@ -109,13 +114,15 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       return holder.content;
     }
 
-    // The note under an answer: the seconds, then what the run read.
+    // The note under an answer: the seconds, what the run read, and for an answer the server kept, its day.
     function answeredNote(ask) {
       var note = element('div', GLOBAL_PREFIX + '-answer-note');
       var count = ask.lookups.length;
       var label = ask.seconds + ' s · ' + count + (count === 1 ? ' lookup' : ' lookups');
+      var day = ask.answered_at ? ' · ' + new Date(ask.answered_at).toLocaleDateString('en-US',
+        {year: 'numeric', month: 'short', day: 'numeric'}) : '';
       if (!count) {
-        note.textContent = label;
+        note.textContent = label + day;
         return note;
       }
       var toggle = element('button', GLOBAL_PREFIX + '-more', label);
@@ -144,7 +151,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         row.appendChild(item);
         list.appendChild(row);
       });
-      note.append(toggle, list);
+      note.append(toggle, day, list);
       return note;
     }
 
@@ -224,14 +231,92 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       });
     }
 
+    // The page's kept answers, in the order they were written.
+    function fetchRecords() {
+      return call(PAGE_ASK_PATH + '?page=' + encodeURIComponent(artifactPath)).then(function(body) {
+        return body.records;
+      });
+    }
+
+    function keptTurn(record) {
+      var {question, answer, seconds, lookups, answered_at} = record;
+      return {question, answer, seconds, lookups, answered_at, state: 'done',
+        asked: Date.parse(answered_at) - seconds * 1000};
+    }
+
+    // Puts kept turns into an entry's conversation, oldest first, each once. A working question stays the newest.
+    function adopt(ask, kept) {
+      var turns = (ask.history || []).slice();
+      var working = ask.state === 'working';
+      if (ask.state && !working) {
+        turns.push(Object.fromEntries(TURN_FIELDS.filter(field => field in ask).map(field => [field, ask[field]])));
+      }
+      var times = new Set(kept.map(turn => turn.answered_at));
+      turns = turns.filter(turn => !times.has(turn.answered_at)).concat(kept).sort((a, b) => a.asked - b.asked);
+      if (!working) {
+        TURN_FIELDS.forEach(function(field) { delete ask[field]; });
+        Object.assign(ask, turns.pop());
+      }
+      ask.history = turns;
+    }
+
+    // The kept answer to the working question of `ask`, when the server wrote it before it forgot the question. The
+    // minute covers a browser clock that runs ahead of the server's.
+    function keptAnswerOf(ask, records, earlier) {
+      return records.find(function(record) {
+        return record.quote === ask.where.quote && record.before === ask.where.before &&
+          record.occurrence === ask.where.occurrence && record.question === ask.question &&
+          !earlier.has(record.answered_at) && Date.parse(record.answered_at) >= ask.asked - 60000;
+      });
+    }
+
+    // The marks and conversations of the answers that the server keeps for the page. A passage that the page no longer
+    // holds takes none.
+    function showKept(records) {
+      if (!records.length) return;
+      var rows = collectCommentableBlocks();
+      // A page can hold many rows and many records: each row's text is read once, and each passage is placed once.
+      var byQuote = new Map();
+      rows.forEach(function(row) {
+        var quote = cleanText(row, 400);
+        if (!byQuote.has(quote)) byQuote.set(quote, []);
+        byQuote.get(quote).push(row);
+      });
+      var placed = new Map();
+      var byBlock = new Map();
+      records.forEach(function(record) {
+        var key = JSON.stringify([record.quote, record.before, record.occurrence]);
+        if (!placed.has(key)) placed.set(key, rowForDraft(record, byQuote.get(record.quote) || []));
+        var block = placed.get(key);
+        if (!block) return;
+        if (!byBlock.has(block)) byBlock.set(block, []);
+        byBlock.get(block).push(record);
+      });
+      byBlock.forEach(function(own, block) {
+        var ask = askOf(block);
+        if (!ask) {
+          var {quote, context, before, occurrence} = own[0];
+          ask = {where: {quote, context, before, occurrence}, block, quote, context, history: []};
+          asks.push(ask);
+        }
+        adopt(ask, own.map(keptTurn));
+        if (box && box.block === block) box.current = null;
+        show(ask);
+      });
+      if (byBlock.size) preloadRenderer();
+    }
+
     // One step of a working question: start it when the server holds none, else read it. A server that no longer
     // knows the id (a release switch) gets the question once more.
-    function poll(ask) {
+    // Capture earlier answers before the page load can merge the pending answer into history.
+    function poll(ask, earlier = new Set(ask.history.map(turn => turn.answered_at))) {
       if (asks.indexOf(ask) === -1 || ask.state !== 'working') return;
-      var again = function() { window.setTimeout(function() { poll(ask); }, POLL_MS); };
+      var again = function() { window.setTimeout(function() { poll(ask, earlier); }, POLL_MS); };
       var step = ask.id
         ? call(PAGE_ASK_PATH + '/' + encodeURIComponent(ask.id)).then(function(body) {
           Object.assign(ask, body);
+          // The page's records may have brought this answer in first.
+          if (ask.answered_at) ask.history = ask.history.filter(turn => turn.answered_at !== ask.answered_at);
           if (ask.state === 'working') again();
           save();
           show(ask);
@@ -240,20 +325,33 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({page: artifactPath, quote: ask.quote, context: ask.context, question: ask.question,
+            before: ask.where.before, occurrence: ask.where.occurrence,
             earlier: (ask.history || []).filter(turn => turn.state === 'done').slice(-32)
               .map(({question, answer}) => ({question, answer}))}),
         }).then(function(body) {
           ask.id = body.id;
           save();
-          poll(ask);
+          poll(ask, earlier);
         });
       step.catch(function(error) {
         if (asks.indexOf(ask) === -1) return;
         if (error.status === 404 && ask.id && !ask.resent) {
-          ask.id = null;
-          ask.resent = true;
-          save();
-          poll(ask);
+          fetchRecords().catch(function(failure) {
+            console.error('Ask now could not read the kept answers:', failure);
+            return [];
+          }).then(function(records) {
+            var record = keptAnswerOf(ask, records, earlier);
+            if (record) {
+              TURN_FIELDS.forEach(function(field) { delete ask[field]; });
+              adopt(ask, [keptTurn(record)]);
+            } else {
+              ask.id = null;
+              ask.resent = true;
+              poll(ask);
+            }
+            save();
+            show(ask);
+          });
           return;
         }
         // No status, or a gateway's: the server is restarting or unreachable.
@@ -352,8 +450,19 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       return {text: file ? 'reading the history of ' + file[1] : 'checking a source'};
     }
 
+    // The page's questions: those this tab kept, then, once the page is on screen, the answers the server keeps. A
+    // failed read of either leaves the page with the other.
+    function restoreAsks(onceShown) {
+      restoreTabAsks();
+      onceShown(function() {
+        fetchRecords().then(showKept).catch(function(error) {
+          console.error('Ask now could not show the kept answers:', error);
+        });
+      });
+    }
+
     // The questions that this tab kept for the page: their marks, and the polls of those still working.
-    function restoreAsks() {
+    function restoreTabAsks() {
       var kept;
       try {
         kept = JSON.parse(sessionStorage.getItem(STORE_KEY) || '[]');

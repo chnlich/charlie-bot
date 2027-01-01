@@ -34,7 +34,7 @@ fn files_under(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
   files
 }
 
-/// The route's boundary: who may ask, which page is read, what the answer may show, and that nothing is written.
+/// The routes' boundary: who may ask and read, which page is read, what the answer may show, and what is written.
 #[tokio::test]
 async fn a_question_reads_only_a_served_page_for_the_operator_and_shows_no_secret_or_dead_link() {
   let home = TempDir::new().unwrap();
@@ -49,6 +49,9 @@ async fn a_question_reads_only_a_served_page_for_the_operator_and_shows_no_secre
   let sessions = cfg.sessions_dir();
   let artifacts = sessions.join("s1").join("artifacts");
   fs::create_dir_all(&artifacts).unwrap();
+  let other = sessions.join("s2").join("artifacts");
+  fs::create_dir_all(&other).unwrap();
+  fs::write(other.join("page.html"), "<p>Other.</p>").unwrap();
   let page = artifacts.join("page.html");
   fs::write(
     &page,
@@ -98,18 +101,6 @@ async fn a_question_reads_only_a_served_page_for_the_operator_and_shows_no_secre
     request.body(Body::from(body.to_string())).unwrap()
   };
 
-  for refused in [outside, artifacts.join("link.html"), artifacts.join("notes.txt")] {
-    let status = send(ask(&refused, "why?", None)).await.0;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{}", refused.display());
-  }
-  assert_eq!(send(ask(&page, "  ", None)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
-  assert_eq!(send(ask(&page, "why?", Some("s1"))).await.0, StatusCode::FORBIDDEN);
-  assert_eq!(record.calls(), []);
-
-  let before = files_under(&sessions);
-  let (status, started) = send(ask(&page, "why?", None)).await;
-  assert_eq!(status, StatusCode::OK);
-  let read = format!("{PAGE_ASK_PATH}/{}", started["id"].as_str().unwrap());
   let get = |session: Option<&str>, uri: &str| {
     let mut request = Request::builder().uri(uri);
     if let Some(session) = session {
@@ -117,15 +108,35 @@ async fn a_question_reads_only_a_served_page_for_the_operator_and_shows_no_secre
     }
     request.body(Body::empty()).unwrap()
   };
+  let kept = |path: &Path| format!("{PAGE_ASK_PATH}?page={mount}{}", path.display());
+
+  for refused in [outside, artifacts.join("link.html"), artifacts.join("notes.txt")] {
+    let status = send(ask(&refused, "why?", None)).await.0;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{}", refused.display());
+    let status = send(get(None, &kept(&refused))).await.0;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{}", refused.display());
+  }
+  assert_eq!(send(get(Some("s1"), &kept(&page))).await.0, StatusCode::FORBIDDEN);
+  assert_eq!(send(get(None, &kept(&page))).await, (StatusCode::OK, json!({"records": []})));
+  assert_eq!(send(ask(&page, "  ", None)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+  assert_eq!(send(ask(&page, "why?", Some("s1"))).await.0, StatusCode::FORBIDDEN);
+  assert_eq!(record.calls(), []);
+
+  let before = files_under(&sessions);
+  let question = format!("why {SECRET}?");
+  let (status, started) = send(ask(&page, &question, None)).await;
+  assert_eq!(status, StatusCode::OK);
+  let read = format!("{PAGE_ASK_PATH}/{}", started["id"].as_str().unwrap());
   assert_eq!(send(get(Some("s1"), &read)).await.0, StatusCode::FORBIDDEN);
   assert_eq!(send(get(None, &format!("{PAGE_ASK_PATH}/unknown"))).await.0, StatusCode::NOT_FOUND);
-  let done = loop {
-    let body = send(get(None, &read)).await.1;
+  let finished = async |read: &str| loop {
+    let body = send(get(None, read)).await.1;
     if body["state"] != "working" {
       break body;
     }
     tokio::task::yield_now().await;
   };
+  let done = finished(&read).await;
   assert_eq!(
     done["answer"],
     json!(format!("{live} gone old run key <masked: credentials.yaml synthetic.api_key>"))
@@ -135,10 +146,72 @@ async fn a_question_reads_only_a_served_page_for_the_operator_and_shows_no_secre
     done["lookups"],
     json!([{"text": "reading the history of tool.py"}, {"text": "linear AB-12"}])
   );
-  assert_eq!(files_under(&sessions), before);
+  // The answer adds one file: the record of the page's session.
+  let file = sessions.join("s1").join("data").join("page_asks.jsonl");
+  let mut after = files_under(&sessions);
+  after.retain(|(path, _)| path != &file);
+  assert_eq!(after, before);
+  let records = send(get(None, &kept(&page))).await.1["records"].clone();
+  assert_eq!(
+    records,
+    json!([{"page": "artifacts/page.html", "quote": "Shown.", "context": "A section", "occurrence": 0,
+      "question": "why <masked: credentials.yaml synthetic.api_key>?", "answer": done["answer"],
+      "seconds": done["seconds"], "lookups": done["lookups"], "answered_at": done["answered_at"]}])
+  );
+  assert!(!fs::read_to_string(&file).unwrap().contains(SECRET));
+  let elsewhere = send(get(None, &kept(&other.join("page.html")))).await.1;
+  assert_eq!(elsewhere, json!({"records": []}));
+
+  // A record that cannot be written still leaves the reader the answer.
+  fs::remove_dir_all(sessions.join("s1").join("data")).unwrap();
+  fs::write(sessions.join("s1").join("data"), "not a directory").unwrap();
+  let started = send(ask(&page, "again?", None)).await.1;
+  let unkept = finished(&format!("{PAGE_ASK_PATH}/{}", started["id"].as_str().unwrap())).await;
+  assert_eq!(unkept["answer"], done["answer"]);
+  assert_eq!(unkept.get("answered_at"), None);
   let prompt = &record.calls()[0].prompt;
   assert!(prompt.contains("tool [tool.py]") && prompt.contains("Folded."), "{prompt}");
   assert!(!prompt.contains("code()"), "{prompt}");
+}
+
+#[test]
+fn records_written_together_stay_readable_past_a_cut_line() {
+  let home = TempDir::new().unwrap();
+  let records = PageRecords::new(home.path(), "artifacts/page.html".to_string());
+  let record = |question: &str| Record {
+    page: records.page().to_string(),
+    passage: Passage {
+      quote: "Shown.".into(),
+      context: String::new(),
+      before: None,
+      occurrence: 0,
+    },
+    question: question.to_string(),
+    answer: "x".repeat(100_000),
+    seconds: 1,
+    lookups: Vec::new(),
+    answered_at: "2027-01-01T00:00:00Z".into(),
+  };
+  let together = std::sync::Barrier::new(2);
+  std::thread::scope(|scope| {
+    for question in ["one", "two"] {
+      let (records, together, record) = (&records, &together, record(question));
+      scope.spawn(move || {
+        together.wait();
+        records.append(&record).unwrap();
+      });
+    }
+  });
+  // A server that stops during a write leaves a line with no end.
+  let file = home.path().join("data").join("page_asks.jsonl");
+  let mut bytes = fs::read(&file).unwrap();
+  bytes.extend_from_slice(br#"{"page":"artifacts/page.html","quote":"Sh"#);
+  fs::write(&file, bytes).unwrap();
+  records.append(&record("three")).unwrap();
+  let mut questions: Vec<_> =
+    records.read().unwrap().into_iter().map(|record| record.question).collect();
+  questions.sort();
+  assert_eq!(questions, ["one", "three", "two"]);
 }
 
 #[test]

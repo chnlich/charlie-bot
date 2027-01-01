@@ -227,6 +227,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         };
         // A draft stored before the before field existed has none, and restores by its quote alone.
         if (item.before != null) entry.before = String(item.before);
+        if (item.answered_at != null) entry.answered_at = String(item.answered_at);
         out.push(entry);
       }
       return out;
@@ -459,6 +460,11 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         '.' + GLOBAL_PREFIX + '-tray-item-controls{flex:0 0 auto;display:flex;flex-direction:column;align-items:flex-end;gap:5px}' +
         '.' + GLOBAL_PREFIX + '-tray-item-quote{color:#8b949e;font-size:11px;font-style:italic;overflow-wrap:anywhere}' +
         '.' + GLOBAL_PREFIX + '-tray-item-comment{color:#e6edf3;font-size:12px;margin-top:3px;white-space:pre-line;overflow-wrap:anywhere;cursor:default}' +
+        '.' + GLOBAL_PREFIX + '-tray-tie{display:flex;align-items:center;gap:4px;margin-top:3px;color:#8b949e;font-size:11px}' +
+        '.' + GLOBAL_PREFIX + '-tray-tie-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+        '.' + GLOBAL_PREFIX + '-tray-untie{flex:none;width:18px;height:18px;border:none;border-radius:4px;background:transparent;color:#8b949e;cursor:pointer;padding:0;display:flex;align-items:center;justify-content:center}' +
+        '.' + GLOBAL_PREFIX + '-tray-untie:hover{background:#21262d;color:#e6edf3}' +
+        '@media (hover:none){.' + GLOBAL_PREFIX + '-tray-untie{width:40px;height:40px}}' +
         '.' + GLOBAL_PREFIX + '-tray-edit{width:100%;min-height:130px;resize:vertical;margin-top:3px;background:#0d1117;color:#e6edf3;border:1px solid #2d3340;border-radius:6px;padding:6px 7px;font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;outline:none}' +
         '.' + GLOBAL_PREFIX + '-tray-edit:focus{border-color:#58a6ff;box-shadow:0 0 0 2px rgba(88,166,255,.18)}' +
         '.' + GLOBAL_PREFIX + '-tray-edit-btn{border:1px solid #2d3340;border-radius:4px;padding:2px 6px;background:#1c2230;color:#e6edf3;font:10px -apple-system,BlinkMacSystemFont,sans-serif;cursor:pointer}' +

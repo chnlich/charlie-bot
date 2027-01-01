@@ -593,6 +593,15 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       poll(ask, turn);
     }
 
+    // The question and answer of the turn answered at `answeredAt`, or null when the tab no longer holds it.
+    function exchangeAnsweredAt(answeredAt) {
+      for (var ask of asks) {
+        var turn = ask.turns.find(other => other.answered_at === answeredAt);
+        if (turn) return {question: turn.question, answer: turn.answer};
+      }
+      return null;
+    }
+
     // The button of one comment box. It sends the box's question with the passage of `block`.
     function makeAskButton(node, block, textarea, errorLine, cancel) {
       var button = element('button', GLOBAL_PREFIX + '-add', 'Ask now');
@@ -625,6 +634,13 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
           saveText();
         }
         if (ask && ask.turns.length) show(ask);
+      };
+      // The `answered_at` of the newest finished question whose answer the box shows, or null.
+      node.cbcAnsweredAt = function() {
+        var ask = askOf(block);
+        var turn = ask && ask.turns.findLast(other => other.state === 'done' &&
+          here.rows.get(other)?.slot.querySelector('.' + GLOBAL_PREFIX + '-answer'));
+        return turn ? turn.answered_at : null;
       };
       node.cbcOnClose = function() {
         box = null;
@@ -695,6 +711,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     }
 
     window.__cbcArtifactParts.makeAskButton = makeAskButton;
+    window.__cbcArtifactParts.exchangeAnsweredAt = exchangeAnsweredAt;
     window.__cbcArtifactParts.restoreAsks = restoreAsks;
   })();
 }

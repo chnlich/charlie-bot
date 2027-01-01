@@ -210,7 +210,7 @@ const WAITING_COLD_READ_NOTE: &str = "cold read not run: a waiting page's cold r
 
 /// The note a manager check of a sitrep, debug or explain page adds after its cold read started: the page's Source
 /// Check is two runs of one task spec at the same time (skill file-server, Source Check).
-const SOURCE_CHECK_NOTE: &str = "source check: this page takes two runs of one task spec at the same time (skill file-server, Source Check)\n";
+const SOURCE_CHECK_NOTE: &str = "source check: this page takes two runs of one task spec at the same time, each with --task-type verify and the default backend (skill file-server, Source Check)\n";
 
 /// Whether a check of these arguments runs the cold read here. A waiting page's cold read runs at `web status set`.
 fn runs_cold_read(args: &CheckArgs) -> bool {

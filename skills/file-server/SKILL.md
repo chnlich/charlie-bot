@@ -201,10 +201,11 @@ answers the eight questions of `prompts/cold_read.md`.
 
 The Source Check judges what the user acts on first (the main conclusion, the headline numbers, the decisions and next
 steps), then the other facts; the cold read judges readability. A plan page takes the verify round of the plan-approval
-skill in place of this check. The fact-check worker reads `$CHARLIEBOT_REPO_ROOT/prompts/source_check.md` itself and
-finds the evidence itself: its task spec holds only the page, the hand-over message, the session that made the page and
-each source file that another rule requires (such as the form of a signed text), and its other sections point to that
-file.
+skill in place of this check. The fact-check worker is a `--task-type verify` delegation without `--backend`: the
+`verify` call class of the host names the model that was tested for this check. It reads
+`$CHARLIEBOT_REPO_ROOT/prompts/source_check.md` itself and finds the evidence itself: its task spec holds only the
+page, the hand-over message, the session that made the page and each source file that another rule requires (such as
+the form of a signed text), and its other sections point to that file.
 
 - On a sitrep, debug or explain page, the check is two runs of one task spec at the same time, each with its own
   `--request-id`: one run alone misses about half of the errors in what the user acts on. The author folds the findings

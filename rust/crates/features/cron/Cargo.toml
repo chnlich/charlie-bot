@@ -13,6 +13,7 @@ charliebot-backend-check.workspace = true
 charliebot-compat.workspace = true
 charliebot-core.workspace = true
 charliebot-services.workspace = true
+charliebot-state-db.workspace = true
 charliebot-store.workspace = true
 charliebot-tasks.workspace = true
 chrono.workspace = true

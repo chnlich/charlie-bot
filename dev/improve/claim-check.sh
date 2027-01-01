@@ -44,6 +44,9 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/github-repo.sh"
 source "$(dirname -- "${BASH_SOURCE[0]}")/github-read.sh"
 source "$(dirname -- "${BASH_SOURCE[0]}")/git-remote.sh"
 
+# index-pack writes its pack under the .git of the directory it runs in, and merge-tree and grep read and print
+# paths relative to the caller's directory, so the git calls that name a path run at the clone's top.
+
 # one_line <text>: print the text on one line, so a git error names its cause within one refusal line.
 one_line() {
   printf '%s\n' "${1//$'\n'/ }"
@@ -123,7 +126,7 @@ claim_local_tip() {
     printf 'cannot read the heads of origin for claimant commit %s: %s\n' "$tip" "$(one_line "$error")"
     return 1
   fi
-  if ! error=$(git index-pack --stdin < "$pack" 2>&1 >/dev/null); then
+  if ! error=$(git -C "$(git rev-parse --show-toplevel)" index-pack --stdin < "$pack" 2>&1 >/dev/null); then
     printf 'cannot read the pack %s of claimant commit %s: %s\n' "$pack" "$tip" "$(one_line "$error")"
     return 1
   fi
@@ -174,8 +177,8 @@ claim_commit() {
 claim_merge() {
   local ours=$1 theirs=$2 listing status
   local -a lines=()
-  if listing=$(git -c merge.conflictStyle=merge merge-tree --write-tree --name-only --no-messages \
-    "$ours" "$theirs" 2>&1); then
+  if listing=$(git -C "$(git rev-parse --show-toplevel)" -c merge.conflictStyle=merge merge-tree --write-tree \
+    --name-only --no-messages "$ours" "$theirs" 2>&1); then
     status=0
   else
     status=$?
@@ -214,7 +217,7 @@ claim_regions() {
     printf 'absent\n'
     return 0
   fi
-  git grep -q -e '^<<<<<<< ' "$tree" -- "$path" || grep_status=$?
+  git -C "$(git rev-parse --show-toplevel)" grep -q -e '^<<<<<<< ' "$tree" -- "$path" || grep_status=$?
   if (( grep_status == 1 )); then
     printf '%s\n' "$blob"
     return 0

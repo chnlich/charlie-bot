@@ -237,6 +237,27 @@ claim_commit() {
     | git -C "$WORK" pack-objects --quiet --stdout > "$LAUNCH/local-only/$CLAIM_TIP.pack"
 }
 
+# claim_commit_fresh <claimant> <path> <line> <text> [<line> <text>...]: commits the claimant's edits of <path> in a
+# scratch clone of origin and writes the pack that the round's list names it by (CLAIM_TIP), as claim_commit does.
+# The case's clone never receives the commit's objects, so only the pack carries them, the form a committed
+# local-only claim takes when its work stayed on another host.
+claim_commit_fresh() {
+  local path=$2 src=$TMP_ROOT/claimant-src
+  shift 2
+  rm -rf -- "$src"
+  git clone -q "$ORIGIN" "$src"
+  while (($#)); do
+    edit_line "$src/$path" "$1" "$2"
+    shift 2
+  done
+  git -C "$src" add -- "$path"
+  git -C "$src" "${GIT_TEST[@]}" commit -q -m "claimant edits $path"
+  CLAIM_TIP=$(git -C "$src" rev-parse --verify HEAD^{commit})
+  mkdir -p -- "$LAUNCH/local-only"
+  git -C "$src" rev-list --objects "$CLAIM_TIP" --not origin/main \
+    | git -C "$src" pack-objects --quiet --stdout > "$LAUNCH/local-only/$CLAIM_TIP.pack"
+}
+
 # land_on_main <path> <line> <text>: lands an edit of <path> on origin/main from another clone, as another pull request
 # does, so the case's clone keeps its own origin/main until the gate fetches it. Sets MAIN_SHA.
 land_on_main() {
@@ -249,12 +270,14 @@ land_on_main() {
   MAIN_SHA=$(git -C "$OTHER" rev-parse --verify HEAD^{commit})
 }
 
-# claim_line <path> <claimant> <marker>[ <commit>]: appends one claim to the round's in-flight list.
+# claim_line <path> <claimant> [<marker> [<commit>]]: appends one claim to the round's in-flight list.
 claim_line() {
   if [[ -n ${4-} ]]; then
     printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$4" >>"$LAUNCH/inflight-files.txt"
-  else
+  elif [[ $# -ge 3 ]]; then
     printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"$LAUNCH/inflight-files.txt"
+  else
+    printf '%s\t%s\n' "$1" "$2" >>"$LAUNCH/inflight-files.txt"
   fi
 }
 
@@ -265,11 +288,12 @@ set_pr() {
   printf '%s\n' "$2" >"$GH_STATE/files.json"
 }
 
-# run_merge: the case's pr-merge of PR 5 in the case's clone. The status goes to got, and the output and stderr to
-# $TMP_ROOT/out and $TMP_ROOT/err.
+# run_merge [directory]: the case's pr-merge of PR 5 in the case's clone, run from <directory> — the clone's top
+# directory when the argument is absent. The status goes to got, and the output and stderr to $TMP_ROOT/out and
+# $TMP_ROOT/err.
 run_merge() {
-  local status=0
-  (cd -- "$WORK" && "$POST" pr-merge 5) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err" || status=$?
+  local status=0 directory=${1:-$WORK}
+  (cd -- "$directory" && "$POST" pr-merge 5) >"$TMP_ROOT/out" 2>"$TMP_ROOT/err" || status=$?
   got=$status
 }
 

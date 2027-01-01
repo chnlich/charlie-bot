@@ -32,12 +32,13 @@ function loadArtifactCommentsContext(opts = {}) {
     },
     setTimeout() {},
     clearTimeout() {},
-    // A test sets marginLeftPx or paddingRightPx to the value the page's own CSS gives the element; the fake has
+    // A test sets marginLeftPx, marginRightPx or paddingRightPx to the value the page's own CSS gives the element; the fake has
     // no auto margins.
     getComputedStyle(el) {
       return {
         display: el.display || 'block',
         marginLeft: el.marginLeftPx || '0px',
+        marginRight: el.marginRightPx || '0px',
         paddingRight: el.paddingRightPx || '0px',
       };
     },

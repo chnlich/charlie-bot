@@ -255,7 +255,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     // the part of it that the strip covers. A body the page centres (its left margin is auto) may move to 0, as it
     // always has. Any other body keeps at least its own left margin, or its left edge when that is smaller, and
     // narrows instead of moving further. With no reserved margin (the bottom strip) on a hovering device, the
-    // trigger's room is the body's own right padding, at least TRIGGER_STRIP wide.
+    // trigger's room is the body's own right padding, at least TRIGGER_STRIP wide. The right margin is the reserved
+    // strip, or with none the body's own.
     function placeBody(reserved, triggerRoom) {
       var root = document.documentElement;
       var body = document.body;
@@ -264,6 +265,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var ownStyle = window.getComputedStyle(body);
       var ownMargin = parseFloat(ownStyle.marginLeft);
       var ownPadRight = parseFloat(ownStyle.paddingRight);
+      var marginRight = reserved || parseFloat(ownStyle.marginRight);
       root.classList.add(GLOBAL_PREFIX + '-place-body');
       root.style.setProperty('--cbc-body-ml', 'auto');
       root.style.setProperty('--cbc-body-mr', 'auto');
@@ -271,10 +273,10 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var overlap = Math.max(0, own.right - (window.innerWidth - reserved));
       var floor = centred ? 0 : Math.min(ownMargin, own.left);
       root.style.setProperty('--cbc-body-ml', Math.max(floor, ownMargin - overlap) + 'px');
-      root.style.setProperty('--cbc-body-mr', reserved + 'px');
+      root.style.setProperty('--cbc-body-mr', marginRight + 'px');
       var padRight = triggerRoom ? Math.max(ownPadRight, TRIGGER_STRIP) : ownPadRight;
       root.style.setProperty('--cbc-body-pr', padRight + 'px');
-      commentState.bodyPlace = {reserved: reserved, padRight: padRight};
+      commentState.bodyPlace = {reserved: reserved, marginRight: marginRight, padRight: padRight};
     }
 
     // Where the reserved strip can be the body's right padding instead of its right margin, make it so: the content box
@@ -286,7 +288,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var body = document.body;
       var place = commentState.bodyPlace;
       commentState.bodyStretch = 0;
-      root.style.setProperty('--cbc-body-mr', place.reserved + 'px');
+      root.style.setProperty('--cbc-body-mr', place.marginRight + 'px');
       root.style.setProperty('--cbc-body-pr', place.padRight + 'px');
       var style = window.getComputedStyle(body);
       var htmlStyle = window.getComputedStyle(root);
@@ -306,7 +308,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       // A body with a width of its own would give the padding out of its content.
       if (!(Math.abs(body.getBoundingClientRect().left - left) < 0.5 &&
             Math.abs(body.clientWidth - width - place.reserved) < 0.5)) {
-        root.style.setProperty('--cbc-body-mr', place.reserved + 'px');
+        root.style.setProperty('--cbc-body-mr', place.marginRight + 'px');
         root.style.setProperty('--cbc-body-pr', place.padRight + 'px');
         return null;
       }

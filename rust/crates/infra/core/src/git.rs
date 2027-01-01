@@ -6,8 +6,8 @@
 //! list of read-only subcommands, the name of the quarantine directory beside the worktrees, the name of a checkout's
 //! git metadata entry, and the name of the remote that a clone fetches from and pushes to, with the spellings built
 //! from it, the ref a local branch lives at, the environment variables that point a git call at a repository or turn
-//! its optional locks or terminal prompts off, the hooks the commit and push gates read, and the git executable
-//! name with the git URL scheme and the global options of a git command line that take a value.
+//! its optional locks or terminal prompts off, the hooks the commit and push gates read,
+//! the git executable name, the git URL scheme and the global options that take a value.
 
 use std::io::{ErrorKind, Read};
 use std::os::unix::process::CommandExt as _;

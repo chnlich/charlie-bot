@@ -66,6 +66,9 @@ fn check(command: &str, cwd: &str) -> Result<Option<String>, String> {
 /// that `HEAD` names in the pushing repository at `dir`.
 fn destinations(plan: &PushPlan<'_>, dir: &Path) -> Result<Vec<String>, String> {
   if plan.refspecs.is_empty() {
+    if !dir.is_absolute() {
+      return Err("cannot determine the pushing repository for HEAD".to_string());
+    }
     let head = push_guard_checked_out::head_branch(dir).map_err(|error| format!("{error:#}"))?;
     return Ok(head.into_iter().collect());
   }

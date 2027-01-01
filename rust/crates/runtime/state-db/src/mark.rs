@@ -9,9 +9,10 @@
 
 use std::fmt::{self, Display, Formatter};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::str::FromStr;
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ToSql, ToSqlOutput, ValueRef};
 
@@ -50,7 +51,7 @@ impl FileMark {
   pub fn of(path: &Path) -> Result<Option<Self>> {
     let metadata = match fs::metadata(path) {
       Ok(metadata) => metadata,
-      Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
       Err(error) => return Err(error.into()),
     };
     let mtime_ns = mtime_ns(metadata.modified()?);
@@ -59,7 +60,7 @@ impl FileMark {
 }
 
 /// The modification time of `time` in nanoseconds since the Unix epoch, negative before it.
-fn mtime_ns(time: std::time::SystemTime) -> i64 {
+fn mtime_ns(time: SystemTime) -> i64 {
   match time.duration_since(UNIX_EPOCH) {
     Ok(duration) => duration.as_nanos().min(i64::MAX as u128) as i64,
     Err(error) => -(error.duration().as_nanos().min(i64::MAX as u128) as i64),

@@ -6,15 +6,17 @@
 //! open with [`Error::Unusable`], so a later caller can rebuild it.
 
 use std::any::Any;
+use std::fmt::{self, Debug, Formatter};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use rusqlite::{Connection, OpenFlags};
 
+use crate::Tx;
 use crate::error::{Error, Result};
 use crate::reader::{BUSY_TIMEOUT, StateReader, open_error, quick_check};
 use crate::schema::{self, USER_VERSION};
@@ -92,12 +94,11 @@ impl StateDb {
   /// A full disk, a busy file, or a stopped writer reaches the caller as an error; no caller waits for ever.
   pub fn write<T, F>(&self, job: F) -> Result<T>
   where
-    F: FnOnce(&mut crate::Tx<'_>) -> Result<T> + Send + 'static,
+    F: FnOnce(&mut Tx<'_>) -> Result<T> + Send + 'static,
     T: Send + 'static,
   {
     let (sender, receiver) = channel();
-    let work =
-      move |tx: &mut crate::Tx<'_>| job(tx).map(|value| Box::new(value) as Box<dyn Any + Send>);
+    let work = move |tx: &mut Tx<'_>| job(tx).map(|value| Box::new(value) as Box<dyn Any + Send>);
     self.enqueue(Job { work: Box::new(work), reply: Reply::Wait(sender) })?;
     let boxed = receiver.recv().map_err(|_| Error::WriterStopped)??;
     boxed
@@ -110,9 +111,9 @@ impl StateDb {
   /// without one it is dropped.
   pub fn submit<F>(&self, job: F) -> Result<()>
   where
-    F: FnOnce(&mut crate::Tx<'_>) -> Result<()> + Send + 'static,
+    F: FnOnce(&mut Tx<'_>) -> Result<()> + Send + 'static,
   {
-    let work = move |tx: &mut crate::Tx<'_>| job(tx).map(|()| Box::new(()) as Box<dyn Any + Send>);
+    let work = move |tx: &mut Tx<'_>| job(tx).map(|()| Box::new(()) as Box<dyn Any + Send>);
     self.enqueue(Job { work: Box::new(work), reply: Reply::Detached })
   }
 
@@ -130,7 +131,7 @@ impl StateDb {
   /// The commits the writer has made: a count for tests and metrics. It rises once per `COMMIT` that reached the
   /// disk, so concurrent [`StateDb::write`] callers can share one.
   pub fn commits(&self) -> u64 {
-    self.shared.commits.load(std::sync::atomic::Ordering::Relaxed)
+    self.shared.commits.load(Ordering::Relaxed)
   }
 
   /// Finish every job handed in, then stop the writer. `close` is idempotent; a second call answers `Ok`.
@@ -146,8 +147,8 @@ impl StateDb {
   }
 }
 
-impl std::fmt::Debug for StateDb {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Debug for StateDb {
+  fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     f.debug_struct("StateDb").field("path", &self.path).finish_non_exhaustive()
   }
 }
@@ -221,12 +222,14 @@ fn settle_user_version(conn: &Connection) -> rusqlite::Result<()> {
 
 #[cfg(test)]
 mod tests {
-  use std::time::Duration;
+  use std::time::{Duration, Instant};
+
+  use tempfile::TempDir;
 
   use super::*;
   use crate::{RunRow, SessionRow};
 
-  fn temp_db() -> (tempfile::TempDir, PathBuf) {
+  fn temp_db() -> (TempDir, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("state.sqlite3");
     (dir, path)
@@ -338,12 +341,12 @@ mod tests {
     };
     let db = StateDb::open(&path, options).unwrap();
     db.submit(|_tx| Err(Error::failure("the detached job failed"))).unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
       if !errors.lock().unwrap().is_empty() {
         break;
       }
-      assert!(std::time::Instant::now() < deadline, "the hook never heard the failure");
+      assert!(Instant::now() < deadline, "the hook never heard the failure");
       std::thread::sleep(Duration::from_millis(10));
     }
     assert!(errors.lock().unwrap()[0].contains("the detached job failed"));

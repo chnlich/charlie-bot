@@ -4,7 +4,7 @@
 //! An upsert names only the stored columns, so a column or JSON key a newer version added survives an update by this
 //! version; the generated columns recompute from `doc` and `facts` on every write.
 
-use rusqlite::{Connection, OptionalExtension, Row, params};
+use rusqlite::{Connection, OptionalExtension, Params, Row, params};
 
 use crate::error::{Error, Result};
 use crate::mark::FileMark;
@@ -223,7 +223,7 @@ pub(crate) fn session_unended_runs_sql() -> String {
 fn query_rows<T>(
   conn: &Connection,
   sql: &str,
-  params: impl rusqlite::Params,
+  params: impl Params,
   map: impl FnMut(&Row<'_>) -> rusqlite::Result<T>,
 ) -> Result<Vec<T>> {
   let mut statement = conn.prepare(sql)?;

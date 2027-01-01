@@ -21,9 +21,19 @@
   // The open of the trial session while it runs: repeated entries share it.
   let opening = null;
   let client = null;
+  let mic = null;
+  // The floating window that keeps the talk going behind another app (talk-trial-window.js). Closing it there ends the
+  // talk, which starts again when the page shows.
+  const floating = createTalkTrialWindow(() => {
+    if (!client) return;
+    resume = true;
+    end();
+    talkFallingNotes();
+  });
   // Set while Android's microphone opens ahead of the talk: a second tap then starts nothing.
   let opensMic = false;
   let pendingMic = null;
+  let playback = null;
   let timer = null;
   let sentinel = null;
   // Set while the talk was stopped because the page was hidden, so it starts again when the page shows.
@@ -35,6 +45,11 @@
     section.dataset.key = key;
     screen.state.textContent = line;
     if (key === 'listening') screen.notice.hidden = true;
+    paintWindow();
+  }
+
+  function paintWindow() {
+    floating.show({key: section.dataset.key, talking: Boolean(playback?.busy()), deaf: Boolean(mic?.deaf())});
   }
 
   function line(speaker, text, id) {
@@ -83,6 +98,9 @@
     if (sentinel) sentinel.then((lock) => lock.release()).catch(report);
     sentinel = null;
     client = null;
+    mic = null;
+    playback = null;
+    floating.close();
     // An output left open would keep the volume keys on the call volume after the talk.
     if (talkMicOpensFirst() && window.talkAudioContext) {
       window.talkAudioContext.close().catch(report);
@@ -105,6 +123,15 @@
 
   async function start() {
     if (client || opensMic) return;
+    // First: the browser grants the window only to a fresh tap, and the first tap's video is not ready yet, so the
+    // steps that follow wait until the request is made.
+    const windowing = floating.open();
+    if (windowing) {
+      opensMic = true;
+      await windowing;
+      opensMic = false;
+      if (!visible) return floating.close();
+    }
     screen.notice.hidden = true;
     let releaseFirstMic = null;
     if (talkMicOpensFirst()) {
@@ -112,12 +139,16 @@
       try {
         releaseFirstMic = await talkOpenMicFirst(navigator.mediaDevices);
       } catch (error) {
+        floating.close();
         return micUnavailable(error);
       } finally {
         opensMic = false;
       }
       // The person left the Talk tab or the page while the microphone opened.
-      if (!visible || document.visibilityState === 'hidden') return releaseFirstMic();
+      if (!visible || (document.visibilityState === 'hidden' && !floating.isOpen())) {
+        floating.close();
+        return releaseFirstMic();
+      }
     }
     pendingMic = releaseFirstMic;
     try {
@@ -131,12 +162,24 @@
   async function startClient() {
     const context = window.talkAudioContext || (window.talkAudioContext = new AudioContext({sampleRate: TALK_OUT_RATE}));
     Promise.resolve(context.resume()).catch(report);
+    mic = talkTrialMicWatch(
+      (onEnded) => talkMic(navigator.mediaDevices, () => new AudioContext(), talkTrialCapture, onEnded), {
+        lost: () => {
+          talkFallingNotes();
+          paintWindow();
+        },
+        failed: (error) => {
+          end();
+          micUnavailable(error);
+        },
+      });
+    playback = talkPlayback(context);
     client = createTalkTrialClient({
       fetchFn: (path, init) => fetch(path, init),
       openSocket: (url) => new WebSocket(url),
       relayUrl: (path) => talkRelayUrl(location.origin, path, localStorage.getItem(ACCESS_KEY_NAME)),
-      mic: talkMic(navigator.mediaDevices, () => new AudioContext(), talkTrialCapture),
-      playback: talkPlayback(context),
+      mic,
+      playback,
       storage: localStorage,
       now: () => performance.now(),
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -162,7 +205,12 @@
       if (client === started) end();
       return micUnavailable(error);
     }
-    if (client === started) timer = setInterval(() => started.tick().catch(report), 100);
+    if (client === started) {
+      timer = setInterval(() => {
+        started.tick().catch(report);
+        paintWindow();
+      }, 100);
+    }
   }
 
   // Opens the trial session with the page's own open. With no session open, switchSession would load a new page and
@@ -192,7 +240,8 @@
     else start().catch(report);
   });
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden' && client) {
+    if (document.visibilityState === 'visible') mic?.shown();
+    if (document.visibilityState === 'hidden' && client && !floating.isOpen()) {
       resume = true;
       end();
     } else if (document.visibilityState === 'visible' && resume) {

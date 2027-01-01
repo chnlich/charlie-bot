@@ -538,7 +538,7 @@ const EXCEPTIONS = [
     ['<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${h', CHART_REASON],
     ['<line class="cb-grid" x1="1" y1="${yAt(0)}" x2="${width - 1}" y2="', CHART_REASON],
     ['<path class="cb-area" d="${area}"></path>', CHART_REASON],
-    ['<path class="cb-line" d="${segments.join(\'\')}"></path>', CHART_REASON],
+    ['<path class="cb-line" d="${averagePath}"></path>', CHART_REASON],
     ['<line class="cb-cursor" x1="0" y1="${plotTop}" x2="0" y2="${plotBo', CHART_REASON],
     ['<circle class="cb-dot-mark" cx="0" cy="0" r="3" visibility="hidden', CHART_REASON],
   ]),

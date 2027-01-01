@@ -1,10 +1,12 @@
 # Networking
 
-CharlieBot's server binds to `127.0.0.1` over plain HTTP.
+CharlieBot serves plain HTTP on `server.host`, which defaults to `127.0.0.1`.
 
-TLS, remote access, and the public name are handled outside the app by `tailscale serve`.
+A deployment can use `tailscale serve` for TLS, remote access and the public name.
 
-The access key from `credentials.yaml` (`charliebot.access_key`) is the app-layer credential for
-CharlieBot requests; it rides the `Authorization: Bearer` header. A logged-in browser also holds the `charliebot_access_key` cookie, whose
+When configured, the access key from `credentials.yaml` (`charliebot.access_key`) is the app-layer credential for
+CharlieBot requests. Clients send it in the `Authorization: Bearer` header. A logged-in browser also holds the `charliebot_access_key` cookie, whose
 value is derived from the key and works only as that cookie, because a browser sends a cookie to every port of a host
-name. A WebSocket carries the key as its `token` query parameter, and its `Origin` must be the server's own address.
+name. Regular WebSockets use the configured key as the `token` query parameter. The server accepts clients
+without an `Origin` and checks browser origins as described in [auth.rs](../rust/crates/app/server/src/auth.rs).
+[Extension WebSockets](registry.md#websocket-routes) have a separate admission check.

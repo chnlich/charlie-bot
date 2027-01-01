@@ -1,7 +1,7 @@
 # `charliebot-triggers`
 
 Delayed or watched triggers for the Rust server. The crate owns the internal schedule and cancel routes, durable
-trigger records, waiters and startup recovery. The trigger step is registered after task recovery has completed.
+trigger records, waiters and startup recovery. The server starts the trigger step after task recovery has completed.
 A call from a session cancels only that session's own triggers.
 
 ## Public API
@@ -11,9 +11,10 @@ A call from a session cancels only that session's own triggers.
   `TriggerManager::new`, `create_trigger`, `list_triggers`, `cancel_trigger` and `recover_pending`
 - `triggers::LocalPid`, `triggers::RemotePid` and `triggers::SlurmJob`, the three watch targets
 - `triggers::MAX_PENDING_TRIGGERS`
-- `triggers::routes`, `triggers::ROUTE_PATTERNS` and `triggers::trigger_step`
-- `charliebot_tasks::completion::PendingTriggerCancel`, implemented by `TriggerManager` and registered in startup state
-  by `trigger_step`; a worker's session cancel cancels the worker's pending triggers through it
+- `triggers::routes` and `triggers::ROUTE_PATTERNS`
+- `charliebot_tasks::completion::PendingTriggerCancel`, implemented by `TriggerManager`; `build_handles` in
+  `charliebot-session-api` hands the manager to task completion, and a worker's session cancel cancels the worker's
+  pending triggers through it
 
 A cancel of a `--cmd` trigger also ends its wrapper's process group, after the wrapper's PID, start tick and exit-file
 marker check (`triggers/launch_end.rs`). A `--watch` target is never ended by a cancel. A `--cmd` trigger with no

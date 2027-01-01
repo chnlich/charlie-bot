@@ -4,12 +4,12 @@ This crate owns manager turns. `MasterQueue` contains the per-session work queue
 turns, and the shared backend pool used by after-round naming. Each session consumer runs one manager turn at a time,
 persists its translated events through `charliebot-store`, and finishes with the unread decision and session anchors.
 
-The execution task inserts `MasterQueue` into typed startup state and wires chat routes. The recovery task wires
-shutdown and re-attachment into server lifespan.
+[TaskRuntime::build](src/task_runtime.rs) connects the queue, dispatcher, completion handler and execution adapter.
+[register](src/entry.rs) installs the routes, recovery and shutdown hooks.
 
 ## Public API
 
-- `MasterQueue` and `MasterQueue::new(Arc<BackendPool>)`
+- `MasterQueue` and `MasterQueue::new(Arc<BackendPool>, Arc<SessionUsage>)`
 - `MasterQueue::session_callbacks` and `master_queue::session_callbacks`
 - `SessionCallbacks` and `PersistAndBroadcastFn`, `MarkUnreadFn`, `PersistNativeIdFn`, `PersistAccountLabelFn`, `ContextStateFn`, `TaskTreeActivityFn`, and `AfterRoundFn`
 - `MasterTurnRequest` and its fields
@@ -24,7 +24,6 @@ shutdown and re-attachment into server lifespan.
 - `master_state` module and its work item
 - `master_queue` module
 - `master_run` module
-- `autonamer::iter_light_backends`
 - `autonamer::name_after_round`
 - `autonamer::maybe_auto_name`
 - `autonamer::is_default_session_name`, `prefix_session_number_if_default`, and `build_groups_clause`
@@ -50,10 +49,9 @@ shutdown and re-attachment into server lifespan.
 - `TaskExecutionAdapter::take_quota_failure`
 - `TaskExecutionAdapter::call`
 - `TaskExecutionAdapter::launch`, `execute_run`, and `launch_and_settle`
-- `execution::pre_recovery_step` and crate `register`
 - `execution::apply_sequence_wake_duties`
 - `execution::native_continuation_matches`
-- `execution::compose_input_prompt`
+- `task_input_prompt::compose_input_prompt`
 - `execution::is_out_of_space_error`, `free_disk_gib`
 - `routes::routes`, `routes::ROUTE_PATTERNS`, and `register`
 - `dispatch::input_event_type_for_caller`, `agent_provenance`
@@ -67,7 +65,6 @@ shutdown and re-attachment into server lifespan.
 - `completion::SequenceCloseOutcome`
 - `completion::TaskCompletion` and `TaskCompletion::new`
 - `completion::RUN_REF_PREFIX`, `completion::run_ref`
-- `TaskCompletion::complete_task`
 - `TaskCompletion::cancel_task`
 - `TaskCompletion::restore_task`, `restore_chain`, and `restore_chain_locked`
 - `TaskCompletion::acknowledge_inputs`
@@ -80,29 +77,20 @@ shutdown and re-attachment into server lifespan.
   unprocessed input. The pause tells the initiator nothing.)
 - `TaskCompletion::notify_initiator_of_run_error(session, run, error, consumed, closing)` (a child manager's turn that
   ended with an error. The initiator gets one notice with the error text, the run id, the inputs the turn consumed and
-  the closing line that says what runs again. Plan 1's live non-quota end passes no consumed inputs and the run-not-rerun
-  closing.)
-- `refused_turn::notify_unstarted_turn` (E: a manager turn that never launched its process and ended on a quota handoff
+  the closing line that says what runs again.)
+- `refused_turn::notify_unstarted_turn` (crate-private; E: a manager turn that never launched its process and ended on a quota handoff
   tells its parent, from `report_lost_trigger`)
-- `refused_turn::notify_launched_member_failure` and `notify_launched_quota_end` (G: a launched manager run that ended
-  on a quota end with no member left, or on an exhausted pool, tells its parent once. The finish recorder calls them
-  after recording availability, whether the run is live or resumed)
-- `refused_turn::notify_resumed_turn` (F: a resumed manager turn that ended on a non-quota upstream error tells its parent
+- `refused_turn::notify_launched_member_failure` (crate-private) reports a launched member failure to the initiator.
+- `refused_turn::notify_resumed_turn` (crate-private; F: a resumed manager turn that ended on a non-quota upstream error tells its parent
   once; quota ends and pool-member ends are left to the finish recorder)
 - `RunFinishedCompletion for TaskCompletion`
 - `SequenceCompletion for TaskCompletion`
-- `completion::task_completion`
-- `completion::recheck_close_requests`
-- `completion::after_run_finished`
-- `completion::pause_reason`
 - `git::git_verify_commit_landed`
 
 ## Git worktree and remote helpers
 
-The git helpers task runs and the improve loop call. One subprocess path (`git::git_proc_bytes`) serves the whole
-module, over the core git owner's timed run (`charliebot_core::git::output_within`); `git_verify_commit_landed` runs on
-it too. The `test-hooks` feature shrinks the worktree-add, checkout and per-attempt remote limits; the git program override that
-injects a test git program lives in `charliebot_core::git`. Production builds use the timeout constants listed below.
+Task runs and the improve loop share the Git helpers. [git/process.rs](src/git/process.rs) runs Git with a
+time limit through `charliebot_core::git::output_within`. The `test-hooks` feature exposes timeout overrides.
 
 - `git::git_worktree_dir_name`
 - `git::git_current_branch`
@@ -122,11 +110,6 @@ injects a test git program lives in `charliebot_core::git`. Production builds us
 - `git::git_branch_creation_point`
 - `git::git_push_branch`
 - `git::git_push_refspec`
-- `git::SUBPROCESS_GIT_READ_TIMEOUT_ASYNC`
-- `git::SUBPROCESS_GIT_WRITE_TIMEOUT`
-- `git::SUBPROCESS_GIT_REMOTE_ATTEMPT_TIMEOUT`
-- `git::GIT_REMOTE_MAX_ATTEMPTS`
-
 ## Input dispatch and master triggers
 
 `dispatch::Dispatcher` owns durable task inputs, run claims and child reports over the shared store. Its executor and
@@ -154,7 +137,7 @@ post-finish completion traits are supplied by the execution and completion stage
 - `dispatch::unprocessed_input_blocker`
 - `dispatch::inputs_not_pending_conflict`
 - `dispatch::child_report_text`
-- `dispatch::dispatcher(&FeatureContext)`
+- `TaskRuntime::dispatch`, the shared dispatcher
 - `master_trigger` module
 - `master_trigger::TriggerMasterRequest` and its fields
 - `TriggerMasterRequest::new`, which sets the defaults of the optional fields
@@ -175,7 +158,7 @@ nodes as `task_tree_launches` after the port opens. Each node replays the follow
 arrive first: each step consumes its work under the control lock or applies it under a stable id, so no input or report
 lands twice. The pass marker is written only after every launch ends, so a stop before then makes the next boot repeat
 the pass. The trigger walk runs after the port as its own step (`spawn_after_port`) and returns no error: a failed walk is
-logged as `trigger_walk_failed`, and the walk runs again every 60 s until one succeeds (`triggers/walk_retry.rs`).
+logged as `trigger_walk_failed`, and the walk runs again every 60 s until one succeeds ([trigger recovery](../triggers/src/triggers/walk_retry.rs)).
 
 `recovery::let_go_step`, registered as `task_execution`, runs
 after services stop. It first cancels each run launch and waits for it to end: the run keeps no terminal fact, a started
@@ -183,7 +166,7 @@ agent keeps running, and the next boot launches or re-attaches the run. A launch
 task. It then cancels the queue's consumers: a turn whose record is durable detaches, and an uncovered turn terminates.
 
 - `recovery::recovery_step`
-- `recovery::launch::run` (the post-port launch steps)
+- `recovery::launch::run` (crate-private; the post-port launch steps)
 - `recovery::reconcile_task_tree`
 - `recovery::reconcile_node`
 - `recovery::replay::replay_followups` (private; re-exported as `recovery::replay_followups`)
@@ -191,7 +174,7 @@ task. It then cancels the queue's consumers: a turn whose record is durable deta
 - `recovery::resume_run` (private `recovery::replay::resume_run_checked`, `recovery::replay::enqueue_manager_resume`)
 - `recovery::replay::repair_end_metadata`
 - `recovery::let_go_step`
-- `TaskExecutionAdapter::let_go_launches`
+- `TaskExecutionAdapter::let_go_launches` (crate-private)
 - `TaskExecutionAdapter::start_run_end_landing_retry`, `start_failed_pass_retry` (private `recovery/retry.rs`),
   `RUN_END_LANDING_RETRY_INTERVAL`
 
@@ -239,7 +222,8 @@ A sequence Run whose kind no registered controller claims (its package was delet
 relays it through `launch_loop::run_launches`. Each process's events pass through a run sink: they are appended to the
 run's events log and broadcast on the thread's channel, and the compaction events that `handle_compaction_events`
 synthesizes follow each one. The terminal events close the run: hang diagnostics, stderr, the cgroup report, then
-`complete` or `error`. Nothing outside the tests constructs `Worker` yet.
+`complete` or `error`. [execute_worker_run](src/execution/run_turns.rs) constructs a worker for a new run.
+[resume_worker_run](src/execution/worker_follow.rs) constructs one to follow an existing run.
 
 - `worker::Worker` and `Worker::new(Arc<FeatureContext>, WorkerSpec)`
 - `worker::WorkerSpec` and its fields
@@ -251,7 +235,7 @@ synthesizes follow each one. The terminal events close the run: hang diagnostics
 - `Worker::terminate`, `Worker::detach`
 - `Worker::build_backend` (private)
 - `Worker::launch_context` (private)
-- `Worker::persist_and_broadcast` (private)
+- `RunSink::persist_and_broadcast` (private)
 - `Worker::emit_terminal_events` (private)
 - `handle_event` (private)
 - `handle_compaction_events` (private)
@@ -279,12 +263,12 @@ Behavior notes:
 
 ## Prompt assembly
 
-`prompts` assembles the managed instructions of every agent run. For the same sources it produces the same blocks,
-`prompt_hash` and `char_count` as the server it replaced. The export below is the entry point for the launch path.
+[Prompt assembly](src/prompts/coherent.rs) builds a snapshot of the instructions for a run.
 
-| Export | Signature |
+| Export | Purpose |
 | --- | --- |
-| `prompts::assemble_coherent_snapshot` | `async fn(store: &Store, env: &PromptEnv<'_>, meta: &SessionMetadata, kind: &str, option: &BackendOption) -> anyhow::Result<CoherentSnapshot>`, where `CoherentSnapshot { snapshot, overlay_error, declared }` |
+| `prompts::assemble_coherent_snapshot` | Preview a snapshot using the supplied prompt environment. |
+| `prompts::assemble_coherent_snapshot_for_launch` | Build the launch snapshot for a run and offload blocking source reads. |
 
 `PromptEnv { cfg, registry, checkout }` gathers the inputs of one assembly. `checkout` is `charliebot_core::RepoRoot`,
 the validated checkout root held in typed startup state.
@@ -339,7 +323,6 @@ the validated checkout root held in typed startup state.
 - `review_text::review_context_lines`
 - `review_text::review_log_pointer`
 - `review_text::review_git_venue`
-- `review_overlap::overlap_context`
 - `cold_read::PROMPT_FILENAME`, `TRIGGER_PLACEHOLDER`, `EVIDENCE_FILENAME`
 - `cold_read::load_texts`
 - `cold_read::probe_input`
@@ -348,7 +331,6 @@ the validated checkout root held in typed startup state.
 - `execution::TaskExecutionAdapter::after_cold_read_run` (`pub(crate)`)
 - `recovery::replay::replay_followups` cold-read rows (private)
 - `text_length::weighted_length`
-- `routes::session_message`
 
 Behavior notes:
 
@@ -356,9 +338,8 @@ Behavior notes:
   `unreadable` detail.
 - A snapshot field with the wrong type reports the Rust message.
 - Overlay and template read errors reproduce the common `OSError` and `UnicodeDecodeError` texts.
-- Assembly reads its files on the calling thread.
 - The cold-read launch and report read the page and the evidence file on the calling thread.
-- The memory contribution is not implemented, so no rule source here emits `SCOPE_MEMORY`.
+- The [memory contribution](../../features/memory/src/turn_contribution.rs) emits sources with `SCOPE_MEMORY`.
 
 ## Tests
 
@@ -368,7 +349,7 @@ It compares no prompt text, so a wording edit does not change it. `tests/task_pr
 task-tree and run-context cases over a temporary store; the staged-memory case is not covered. Unit tests cover the
 verify trailer, the worker prompt loader, the review steps and the snapshot dedup and hash.
 
-`tests/turn_golden.rs` compares the recorded twelve scripted streams (`fixtures/turn_golden.json`) through the
+`tests/turn_golden.rs` compares the recorded scripted streams (`tests/fixtures/turn_golden.json`) through the
 Rust queue after normalizing event ids, timestamps, and elapsed timing fields. It starts only synthetic `/bin/sh`
 backends.
 

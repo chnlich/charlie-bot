@@ -13,7 +13,7 @@ derive.
 - `GET /api/cron/tasks`, `PUT /api/cron/tasks/{name}`, `POST /api/cron/tasks`, `POST /api/cron/tasks/{name}/run`
   and `DELETE /api/cron/tasks/{name}`
 - `config::StepConfig`, `config::ScheduledTaskConfig`, `config::ScheduledTaskError`,
-  `config::validate_task`, `config::task_from_value`, `config::CREATE_MODEL` and `config::UPDATE_MODEL`
+  `config::validate_task`, and `config::task_from_value`
 - `seed::SeedReport`, `seed::seed_default_cron_tasks` and `seed::setup_step`
 - the `scheduler` service and its 60-second tick, which wakes on the minute grid; each due fire writes one outcome line
   to the server log, and a late fire's line and session message name its delay and cause (`fire_log.rs`,

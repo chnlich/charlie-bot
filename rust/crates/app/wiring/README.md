@@ -8,11 +8,11 @@ package added here reaches both and the two lists cannot drift.
 
 | Rust item | Role |
 | --- | --- |
-| `registry` | the composition root both binaries share |
+| `register_all` and `hooks` | the composition root both binaries share |
 | `helper_entry::run` | the argv entries a binary serves before it registers, the OpenCode relay among them |
 
-The two lists, `RUNTIME` and `PACKAGES`, are internal to this crate; `registry` reads both.
-The list belongs to this crate: a package added to the server is added here.
+The registration order lives in [entry.rs](src/entry.rs). The server uses `register_all` to retain the late cells
+that `build_objects` fills. CLI callers that need only the hooks use `hooks`.
 
 `helper_entry` owns the argv check both binaries make before registration. The OpenCode backend spawns its relay as a
 child of `std::env::current_exe()`, so the server and the CLI both re-enter themselves through `--opencode-relay`; the

@@ -18,7 +18,7 @@ image and PDF files (`review_non_text_read_rules`) when its option sets `enable_
 returns a non-text content block, and an endpoint that rejects those blocks needs a review request that carries text
 only. The `enable_review_image_reads` key is declared by the `cc-anthropic-compatible` and `cc-openai-compatible`
 options and defaults to true; a `cc-claude` option has none, since Anthropic's own API takes image blocks. The server
-re-reads `config.yaml` for each run, so an edit reaches the next run without a restart.
+re-reads its configuration file for each run, so an edit reaches the next run without a restart.
 
 Each `cc-claude` option runs only on the login its `account: <label>` names, one of the labels in `accounts.claude`; a
 pool of such options chooses between logins. An entry without `account`, while logins are listed, loads as one hidden
@@ -42,7 +42,7 @@ with a warning, so CharlieBot refuses it at config load.
 | `HEADLESS_DISALLOWED_TOOLS`, `DISALLOWED_TOOLS_FLAG`, `INSTRUCTIONS_WRITTEN_EVENT` |
 | `claude_child_env`, `claude_reading_limits`, `claude_reading_limits_from`, and `fallback_notice::ClaudeFallbackDetector` |
 | `claude_launch::{AUTO_COMPACT_WINDOW_ENV, AUTOCOMPACT_PCT_OVERRIDE_ENV, MAX_CONTEXT_TOKENS_ENV, SIMPLE_SYSTEM_PROMPT_ENV, AUTO_COMPACT_DEFAULT, COMPACT_OUTPUT_RESERVE, COMPACT_CONTEXT_RESERVE, DISABLE_CONNECTOR_SETTINGS_KEY, FAST_MODE_SETTINGS_KEY, HEADLESS_FORWARDED_ENV, headless_claude_env, insert_request_env}` |
-| `claude_lifecycle::EXCLUDE_DYNAMIC_SECTIONS_FLAG`, `ClaudeCliLifecycle`, `ClaudeCodeLifecycle`, `ClaudeCodeLifecycle::new`, and `Default` |
+| `EXCLUDE_DYNAMIC_SECTIONS_FLAG`, `claude_lifecycle::ClaudeCliLifecycle`, `ClaudeCodeLifecycle`, `ClaudeCodeLifecycle::new`, and `Default` |
 | `event_types::CLAUDE_ACCOUNT_LOGIN_REQUIRED` |
 | `ClaudeCodeFactory` and its `BackendFactory::build` implementation |
 | `options::option_model` |

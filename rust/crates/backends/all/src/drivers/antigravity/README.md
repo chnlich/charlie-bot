@@ -13,8 +13,8 @@ the default login, which takes no flag and no env.
 
 ## Public API
 
-- `charliebot_backends::drivers::antigravity::{register, USAGE_SOURCE}`, through the private `antigravity_cli`, `factory`,
-  `logins` and `options` modules. The lifecycle is `charliebot_backends::shared::gated_run_lifecycle`.
+- `charliebot_backends::drivers::antigravity::{register, USAGE_SOURCE}` and the `factory` module. The `antigravity_cli`,
+  `logins` and `options` modules are private. The lifecycle is `charliebot_backends::shared::gated_run_lifecycle`.
 
 ## Subscription quota
 

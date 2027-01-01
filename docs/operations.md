@@ -121,7 +121,9 @@ charliebot backup restore --snapshot latest --target /path/to/empty-directory
 ```
 
 Repeat `--path` to select parts of the profile, for example `--path usage` for the usage ledger or
-`--path state.sqlite3` for the state database.
+`--path state.backup.sqlite3` for the state database: the snapshot holds each database as its
+`*.backup.sqlite3` copy, and the restore renames it into the live file's place (`state.sqlite3`,
+`usage/ledger.sqlite3`).
 
 ## Disk cleanup
 
@@ -216,4 +218,4 @@ For example, `host-auth sudo-request` registers a request for that session at `/
 | Check routing | `backend resolve` shows the target for a call. `backend run` tries an option. |
 | Diagnose failures | `host-auth` manages sudo requests. `triage scan` groups failures by signature. |
 | Track token use | `usage capture` records this host’s usage logs and `usage scan` looks for waste. `usage rebuild-runs` splits Claude Code run records into per-call rows and `usage restore-runs` undoes it. `usage backfill-calls` and `usage backfill-1h` fill missing model call counts and 1-hour cache-write splits. |
-| Manage storage | `disk-sweep list` and `closed-task-roots` inspect candidates. `gc-trash` manages quarantined worktrees. `backup restore` recovers files. |
+| Manage storage | `disk-sweep list` and `closed-task-roots` inspect candidates. `gc-trash` manages quarantined worktrees. `backup restore` recovers files. `state check` audits the state database against the session files; run it to verify they agree. `state copy` writes back the file copies a newer release's database owes, for a return to files. `switch-server.sh` runs it; by hand, run it after stopping the server and before starting the older release. |

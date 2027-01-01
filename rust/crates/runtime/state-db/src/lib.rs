@@ -30,7 +30,7 @@ pub use db::{OpenOptions, StateDb};
 pub use digest::rows_digest;
 pub use error::{Error, Result};
 pub use mark::FileMark;
-pub use reader::StateReader;
+pub use reader::{StateReader, owed_run_docs, owed_session_docs, user_version};
 pub use rows::{RunRow, SessionRow};
 pub use schema::USER_VERSION;
 pub use writer::Tx;

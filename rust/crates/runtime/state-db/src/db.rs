@@ -2,8 +2,10 @@
 //! WAL mode with `synchronous=FULL`, creates this version's tables, and lowers a `user_version` above what this
 //! build knows back to [`USER_VERSION`]. A read-only open changes nothing and works while a writer is open.
 //!
-//! The crate deletes and renames nothing: a file that cannot be opened or fails SQLite's quick check fails the
-//! open with [`Error::Unusable`], so a later caller can rebuild it.
+//! The crate deletes and renames nothing: a damaged file — one SQLite calls corrupt or not a database, or one
+//! `quick_check` fails — fails the open with [`Error::Unusable`], so a later caller can rebuild it. A lock, a
+//! full disk, a missing permission or an I/O error fails the open with its own class and leaves the file in
+//! place.
 
 use std::any::Any;
 use std::fmt::{self, Debug, Formatter};
@@ -27,6 +29,10 @@ use crate::writer::{self, Job, Reply, Shared};
 pub struct OpenOptions {
   /// The function a detached write's failure is reported to, when the caller gave one at the open.
   pub on_detached_error: Option<Arc<dyn Fn(Error) + Send + Sync>>,
+  /// Leave a `user_version` above this build's own in place instead of lowering it. `state copy` opens a
+  /// version-2 database without handing the files the decision back; every other open lowers it, so a later
+  /// version's file is imported again.
+  pub preserve_user_version: bool,
 }
 
 /// The state database: the writer queue, the read pool, and the file they serve.
@@ -47,13 +53,14 @@ pub struct StateDb {
 
 impl StateDb {
   /// Open the state database at `path` for writing: create the file and this version's tables when missing, enter
-  /// WAL mode with `synchronous=FULL`, and settle `user_version`. `path` is a file path, not a URI or `:memory:`.
+  /// WAL mode with `synchronous=FULL`, and settle `user_version` — lowered to this build's own unless
+  /// [`OpenOptions::preserve_user_version`] says otherwise. `path` is a file path, not a URI or `:memory:`.
   ///
-  /// A file that cannot be opened or fails quick_check fails with [`Error::Unusable`]; nothing is deleted or
-  /// renamed.
+  /// A damaged file fails with [`Error::Unusable`]; nothing is deleted or renamed. A lock, a full disk, a
+  /// missing permission or an I/O error fails with its own class and leaves the file in place.
   pub fn open(path: impl AsRef<Path>, options: OpenOptions) -> Result<Self> {
     let path = path.as_ref().to_path_buf();
-    let conn = open_write_connection(&path)?;
+    let conn = open_write_connection(&path, options.preserve_user_version)?;
     let shared =
       Arc::new(Shared { on_detached_error: options.on_detached_error, commits: AtomicU64::new(0) });
     let (tx, rx) = channel::<Job>();
@@ -162,9 +169,11 @@ impl Drop for StateDb {
 
 /// The write connection's open: flags, busy timeout, WAL with `synchronous=FULL`, quick_check, this version's
 /// tables, and the `user_version` settle — in that order, so a higher number is lowered before any other write.
-fn open_write_connection(path: &Path) -> Result<Connection> {
+/// `preserve_user_version` keeps a higher number: `state copy` settles marks on a version-2 file without ending
+/// the version that owes them.
+fn open_write_connection(path: &Path, preserve_user_version: bool) -> Result<Connection> {
   if path.as_os_str() == ":memory:" {
-    return Err(Error::unusable("the state database is a file, not :memory:"));
+    return Err(Error::failure("the state database is a file, not :memory:"));
   }
   if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
     fs::create_dir_all(parent).map_err(|error| {
@@ -185,7 +194,8 @@ fn open_write_connection(path: &Path) -> Result<Connection> {
   // This version's tables and the `user_version` settle land in one step: a higher number is lowered before any
   // other write, and a failure leaves the file as it was found.
   conn.execute_batch("BEGIN IMMEDIATE").map_err(|error| open_error(path, error))?;
-  let applied = settle_user_version(&conn).and_then(|()| conn.execute_batch(&schema::schema_sql()));
+  let applied = settle_user_version(&conn, preserve_user_version)
+    .and_then(|()| conn.execute_batch(&schema::schema_sql()));
   match applied {
     Ok(()) => conn.execute_batch("COMMIT").map_err(|error| open_error(path, error))?,
     Err(error) => {
@@ -202,7 +212,7 @@ fn enter_wal(conn: &Connection, path: &Path) -> Result<()> {
     .query_row("PRAGMA journal_mode = WAL", [], |row| row.get::<_, String>(0))
     .map_err(|error| open_error(path, error))?;
   if mode != "wal" {
-    return Err(Error::unusable(format!(
+    return Err(Error::failure(format!(
       "{} could not enter WAL mode (journal_mode is {mode:?})",
       path.display()
     )));
@@ -212,11 +222,15 @@ fn enter_wal(conn: &Connection, path: &Path) -> Result<()> {
 
 /// A `user_version` above what this build knows means a later version wrote the file; lower it to
 /// [`USER_VERSION`] now, before any other write, so the later version's "import again" signal survives.
-fn settle_user_version(conn: &Connection) -> rusqlite::Result<()> {
+/// `preserve` leaves the number: the caller works on the file under the later version's rules. The number is
+/// written back even when it does not change: on a file SQLite opened read-only — its fallback when the write
+/// open's `O_RDWR` is refused — every other step of the open is a no-op, and this header write is what fails
+/// the open instead of serving a handle whose writes all fail later.
+fn settle_user_version(conn: &Connection, preserve: bool) -> rusqlite::Result<()> {
   let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-  if version > i64::from(USER_VERSION) {
-    conn.pragma_update(None, "user_version", USER_VERSION)?;
-  }
+  let settled =
+    if version > i64::from(USER_VERSION) && !preserve { i64::from(USER_VERSION) } else { version };
+  conn.pragma_update(None, "user_version", settled)?;
   Ok(())
 }
 
@@ -338,6 +352,7 @@ mod tests {
       on_detached_error: Some(Arc::new(move |error| {
         hook_errors.lock().unwrap().push(error.to_string());
       })),
+      ..Default::default()
     };
     let db = StateDb::open(&path, options).unwrap();
     db.submit(|_tx| Err(Error::failure("the detached job failed"))).unwrap();
@@ -371,7 +386,7 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("state.sqlite3");
     let error = StateReader::open(&missing).unwrap_err();
-    assert!(matches!(error, Error::Unusable(_)), "{error:?}");
+    assert!(matches!(error, Error::Failure(_)), "{error:?}");
     // The write open creates the file, and a read-only open then works beside the writer.
     let db = StateDb::open(&missing, OpenOptions::default()).unwrap();
     StateReader::open(&missing).unwrap();

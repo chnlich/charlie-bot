@@ -144,9 +144,15 @@ fn exclusions_name_every_path_the_snapshot_leaves_out() {
       "/synthetic/home/usage/ledger.sqlite3".to_string(),
       "/synthetic/home/usage/ledger.sqlite3-wal".to_string(),
       "/synthetic/home/usage/ledger.sqlite3-shm".to_string(),
+      "/synthetic/home/usage/ledger.sqlite3.[0-9]*".to_string(),
+      "/synthetic/home/usage/ledger.sqlite3-wal.[0-9]*".to_string(),
+      "/synthetic/home/usage/ledger.sqlite3-shm.[0-9]*".to_string(),
       "/synthetic/home/state.sqlite3".to_string(),
       "/synthetic/home/state.sqlite3-wal".to_string(),
       "/synthetic/home/state.sqlite3-shm".to_string(),
+      "/synthetic/home/state.sqlite3.[0-9]*".to_string(),
+      "/synthetic/home/state.sqlite3-wal.[0-9]*".to_string(),
+      "/synthetic/home/state.sqlite3-shm.[0-9]*".to_string(),
     ]
   );
 }

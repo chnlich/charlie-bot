@@ -11,8 +11,8 @@ use std::fs::{File, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use charliebot_core::home::STATE_DIR_NAME;
-use charliebot_core::{fsutil, paths, proc_identity, text_repr, timefmt};
+use crate::home::STATE_DIR_NAME;
+use crate::{fsutil, paths, proc_identity, text_repr, timefmt};
 use nix::fcntl::{Flock, FlockArg, OFlag};
 use serde_json::{Map, Value, json};
 

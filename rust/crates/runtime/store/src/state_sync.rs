@@ -1,7 +1,7 @@
 //! File snapshots shared by the startup import and the read-only audit.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,8 +10,10 @@ use charliebot_state_db::{
   FILE_NAME, FileMark, RunRow, SessionRow, StateDb, StateReader, rows_digest,
 };
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 
 use crate::lock::lock;
+use crate::state_notes::StateDbRebuild;
 use crate::{
   Store, event_types::FileIdentity, layout, metadata::SessionMetadata, run_facts::RunFacts,
   task_tree::TaskFacts,
@@ -333,23 +335,138 @@ fn flush(db: &StateDb, batch: &mut Vec<Update>) -> Result<Vec<(String, Option<Ro
   Ok(written)
 }
 
+/// Whether `error`'s chain holds a state-database damage verdict: the walk and the import report their failures
+/// as `anyhow::Error`, so the typed [`charliebot_state_db::Error`] is found down the source chain.
+fn state_db_damage(error: &anyhow::Error) -> bool {
+  error.chain().any(|cause| {
+    cause
+      .downcast_ref::<charliebot_state_db::Error>()
+      .is_some_and(charliebot_state_db::Error::is_damage)
+  })
+}
+
+/// Whether `name` is a set-aside state database file: `state.sqlite3`, `state.sqlite3-wal` or
+/// `state.sqlite3-shm` followed by `.` and a `YYYYMMDDTHHMMSSZ` stamp.
+fn is_state_db_set_aside(name: &str) -> bool {
+  let stamp = ["state.sqlite3-wal.", "state.sqlite3-shm.", "state.sqlite3."]
+    .iter()
+    .find_map(|prefix| name.strip_prefix(prefix));
+  stamp.is_some_and(|stamp| {
+    stamp.len() == 16
+      && stamp.ends_with('Z')
+      && stamp[..15].chars().all(|c| c.is_ascii_digit() || c == 'T')
+  })
+}
+
 impl Store {
   /// The one write handle on `state.sqlite3`, opened on first use and shared by the import, the live writer and
-  /// every later call. A failed open is not cached: the next caller tries again.
-  pub(crate) fn state_db(&self) -> Result<Arc<StateDb>> {
+  /// every later call. A failed open is not cached: the next caller tries again. With `rebuild_damaged` — the
+  /// server's opens, never `state copy`'s — a file SQLite calls damaged is set aside and an empty database opens
+  /// in its place for the import to fill; every other open failure leaves the file where it is.
+  /// `preserve_user_version` keeps a `user_version` above this build's own: `state copy` settles marks on a
+  /// version-2 file without ending the version that owes them.
+  pub(crate) fn state_db_open(
+    &self,
+    rebuild_damaged: bool,
+    preserve_user_version: bool,
+  ) -> Result<Arc<StateDb>> {
+    if self.state_live.db_halted() {
+      return Err(anyhow::anyhow!(
+        "state.sqlite3 is damaged; writes to it stopped and the next server start rebuilds it"
+      ));
+    }
     let mut slot = lock(&self.state_db_slot, "state database slot");
     if let Some(db) = slot.as_ref() {
       return Ok(Arc::clone(db));
     }
-    let faults = Arc::clone(&self.state_live.faults);
-    let options = charliebot_state_db::OpenOptions {
-      on_detached_error: Some(Arc::new(move |error| {
-        faults.fault(format!("{FILE_NAME} write failed: {error}"))
-      })),
+    let state_live = Arc::clone(&self.state_live);
+    let options = || {
+      let state_live = Arc::clone(&state_live);
+      charliebot_state_db::OpenOptions {
+        on_detached_error: Some(Arc::new(move |error| state_live.detached_error(error))),
+        preserve_user_version,
+      }
     };
-    let db = Arc::new(StateDb::open(self.cfg.charliebot_home.join(FILE_NAME), options)?);
+    let path = self.cfg.charliebot_home.join(FILE_NAME);
+    let opened = match StateDb::open(&path, options()) {
+      Ok(db) => Ok(db),
+      Err(error) if rebuild_damaged && error.is_damage() => {
+        let aside = self.set_aside_damaged_state_db()?;
+        match StateDb::open(&path, options()) {
+          Ok(db) => {
+            *lock(&self.state_db_rebuild, "state database rebuild") =
+              Some(StateDbRebuild { damaged: error.to_string(), aside });
+            Ok(db)
+          }
+          Err(error) => Err(error),
+        }
+      }
+      Err(error) => Err(error),
+    };
+    let db = Arc::new(opened?);
     *slot = Some(Arc::clone(&db));
     Ok(db)
+  }
+
+  /// The one write handle on `state.sqlite3`; the server's opens rebuild a damaged file and lower a `user_version`
+  /// above this build's own.
+  pub(crate) fn state_db(&self) -> Result<Arc<StateDb>> {
+    self.state_db_open(true, false)
+  }
+
+  /// Rename `state.sqlite3` and its `-wal`/`-shm` sidecars to `<name>.<utc stamp>` names — the stamp is the
+  /// rebuild's UTC time — then drop every older set-aside set so only the newest remains. Answers the main
+  /// file's set-aside path. Runs under the home's writer fence, so no other holder touches the names.
+  fn set_aside_damaged_state_db(&self) -> Result<PathBuf> {
+    let stamp = format!("{}Z", charliebot_core::timefmt::compact_utc(OffsetDateTime::now_utc()));
+    let home = &self.cfg.charliebot_home;
+    let mut aside = None;
+    // Sidecars first, the main file last: a failure part-way leaves the live names on the damaged file, so a
+    // retry sets the same set aside again.
+    for suffix in ["-wal", "-shm", ""] {
+      let live = home.join(format!("{}{suffix}", FILE_NAME));
+      if !live.try_exists()? {
+        continue;
+      }
+      let target = home.join(format!("{}{suffix}.{stamp}", FILE_NAME));
+      fs::rename(&live, &target).with_context(|| format!("setting aside {}", live.display()))?;
+      if suffix.is_empty() {
+        aside = Some(target);
+      }
+    }
+    self.prune_state_db_set_asides(home, &stamp)?;
+    aside.context("the damaged state database was not there to set aside")
+  }
+
+  /// Remove every set-aside state database file but the `stamp` set's, so repeated rebuilds keep only the newest.
+  fn prune_state_db_set_asides(&self, home: &Path, stamp: &str) -> Result<()> {
+    let keep: BTreeSet<String> =
+      ["", "-wal", "-shm"].iter().map(|suffix| format!("{}{suffix}.{stamp}", FILE_NAME)).collect();
+    for entry in fs::read_dir(home)? {
+      let entry = entry?;
+      let name = entry.file_name();
+      let Some(name) = name.to_str() else { continue };
+      if keep.contains(name) || !is_state_db_set_aside(name) {
+        continue;
+      }
+      fs::remove_file(entry.path())
+        .with_context(|| format!("removing {}", entry.path().display()))?;
+    }
+    Ok(())
+  }
+
+  /// The one operator message a damaged-file rebuild earns, sent through the state_sync fault path once the
+  /// import has filled the new database.
+  fn report_state_db_rebuild(&self, report: &WalkReport) {
+    let rebuilt = lock(&self.state_db_rebuild, "state database rebuild").take();
+    let Some(rebuilt) = rebuilt else { return };
+    self.note_state_fault(format!(
+      "state.sqlite3 was damaged ({}). The old file is at {}. The rebuild filled in {} sessions and {} runs.",
+      rebuilt.damaged,
+      rebuilt.aside.display(),
+      report.sessions,
+      report.runs
+    ));
   }
 
   /// Reconcile one startup snapshot on a background thread. The store always serves files. The database handle is
@@ -358,20 +475,29 @@ impl Store {
   pub fn sync_state(&self, stop: impl Fn() -> bool) -> Result<()> {
     let result = self.state_db().and_then(|db| {
       let reader = db.reader();
-      self.walk_state(&reader, Some(db.as_ref()), &stop)?;
-      Ok(())
+      self.walk_state(&reader, Some(db.as_ref()), &stop)
     });
     // A stopped walk is no verdict: it reports no fault and clears none.
     if stop() {
-      return result;
+      return result.map(|_| ());
     }
     match &result {
-      Ok(_) => self.state_live.faults.ok(),
+      Ok(report) => {
+        self.state_live.faults.ok();
+        self.report_state_db_rebuild(report);
+      }
       Err(error) => {
-        self.note_state_fault(format!("The startup comparison failed: {error:#}"));
+        if state_db_damage(error) {
+          self.state_live.halt_db();
+          self.note_state_fault(format!(
+            "state.sqlite3 is damaged ({error:#}); writes to it stopped and the next server start rebuilds it"
+          ));
+        } else {
+          self.note_state_fault(format!("The startup comparison failed: {error:#}"));
+        }
       }
     }
-    result
+    result.map(|_| ())
   }
 
   /// Audit all documents and facts without refreshing checkpoints or updating marks.
@@ -746,6 +872,117 @@ mod tests {
     assert!(reader.session_ids()?.is_empty());
     fs::remove_file(path)?;
     assert!(store.check_state()?);
+    Ok(())
+  }
+
+  #[test]
+  fn set_aside_names_match_only_stamped_copies() {
+    for name in [
+      "state.sqlite3.20270101T123456Z",
+      "state.sqlite3-wal.20270101T123456Z",
+      "state.sqlite3-shm.20270101T123456Z",
+    ] {
+      assert!(is_state_db_set_aside(name), "{name}");
+    }
+    for name in [
+      "state.sqlite3",
+      "state.sqlite3-wal",
+      "state.sqlite3-shm",
+      "state.sqlite3.20270101T123456", // no Z
+      "state.sqlite3.20270101T12345Z", // short stamp
+      "state.sqlite3.notes",
+      "state.backup.sqlite3",
+      "other.sqlite3.20270101T123456Z",
+    ] {
+      assert!(!is_state_db_set_aside(name), "{name}");
+    }
+  }
+
+  #[test]
+  fn a_damaged_database_is_set_aside_rebuilt_and_reported_once() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let store = crate::store::test_support::TestStoreBuilder::new(home.path()).build()?;
+    let meta = store.metadata_path("s");
+    fs::create_dir_all(meta.parent().unwrap())?;
+    fs::write(&meta, r#"{"name":"synthetic","profile":"manager"}"#)?;
+    store.sync_state(|| false)?;
+    drop(store);
+    let db_path = home.path().join("state.sqlite3");
+    // An older set-aside from a previous rebuild goes when the new one lands.
+    fs::write(home.path().join("state.sqlite3.20200101T000000Z"), b"old")?;
+    fs::write(home.path().join("state.sqlite3-wal.20200101T000000Z"), b"old")?;
+    // Random bytes: SQLite calls the file not a database. The `-wal`/`-shm` a live writer leaves shadow the
+    // main file's pages, so they go first — the damage must be what SQLite reads.
+    for suffix in ["-wal", "-shm"] {
+      let sidecar = home.path().join(format!("state.sqlite3{suffix}"));
+      match fs::remove_file(&sidecar) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+      }
+    }
+    fs::write(&db_path, vec![0xAB; 8192])?;
+    let store = crate::store::test_support::TestStoreBuilder::new(home.path()).build()?;
+    store.sync_state(|| false)?;
+    assert!(store.check_state()?);
+    assert_eq!(store.state_db_version()?, Some(1));
+    // The set-aside names that remain are this rebuild's stamp set; the older pair was pruned.
+    let asides: Vec<String> = fs::read_dir(home.path())?
+      .filter_map(|entry| entry.ok())
+      .map(|entry| entry.file_name().to_string_lossy().into_owned())
+      .filter(|name| is_state_db_set_aside(name))
+      .collect();
+    assert!(!asides.is_empty(), "{asides:?}");
+    let mains: Vec<&String> =
+      asides.iter().filter(|name| name.starts_with("state.sqlite3.")).collect();
+    assert_eq!(mains.len(), 1, "{asides:?}");
+    let all: Vec<String> = fs::read_dir(home.path())?
+      .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+      .collect();
+    assert!(!home.path().join("state.sqlite3.20200101T000000Z").exists(), "{all:?}");
+    assert!(!home.path().join("state.sqlite3-wal.20200101T000000Z").exists(), "{all:?}");
+    // The operator hears once, through the state_sync fault path, after the import filled the new file.
+    let mut receiver = store.take_state_fault_receiver().expect("the fault channel");
+    let message = receiver.blocking_recv().expect("the rebuild report");
+    assert!(message.contains("damaged"), "{message}");
+    assert!(message.contains("filled in 1 sessions and 0 runs"), "{message}");
+    assert!(message.contains(mains[0].as_str()), "{message}");
+    Ok(())
+  }
+
+  #[test]
+  fn a_copy_open_never_rebuilds_a_damaged_database() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let store = crate::store::test_support::TestStoreBuilder::new(home.path()).build()?;
+    let db_path = home.path().join("state.sqlite3");
+    fs::write(&db_path, vec![0xAB; 8192])?;
+    let error = store.state_db_open(false, true).unwrap_err();
+    assert!(error.to_string().contains("damaged"), "{error}");
+    assert_eq!(fs::read(&db_path)?, vec![0xAB; 8192], "the file stays in place");
+    assert!(!fs::read_dir(home.path())?.any(|entry| {
+      entry.is_ok_and(|entry| is_state_db_set_aside(&entry.file_name().to_string_lossy()))
+    }));
+    Ok(())
+  }
+
+  #[test]
+  fn a_read_only_database_is_no_damage_and_stays_in_place() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let store = crate::store::test_support::TestStoreBuilder::new(home.path()).build()?;
+    let meta = store.metadata_path("s");
+    fs::create_dir_all(meta.parent().unwrap())?;
+    fs::write(&meta, r#"{"name":"synthetic","profile":"manager"}"#)?;
+    store.sync_state(|| false)?;
+    drop(store);
+    let db_path = home.path().join("state.sqlite3");
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&db_path, fs::Permissions::from_mode(0o444))?;
+    let store = crate::store::test_support::TestStoreBuilder::new(home.path()).build()?;
+    assert!(store.state_db().is_err(), "a permission refusal is no damage");
+    assert!(fs::read_dir(home.path())?.all(|entry| {
+      !entry.is_ok_and(|entry| is_state_db_set_aside(&entry.file_name().to_string_lossy()))
+    }));
+    fs::set_permissions(&db_path, fs::Permissions::from_mode(0o644))?;
     Ok(())
   }
 }

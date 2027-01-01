@@ -12,7 +12,7 @@ use rusqlite::{Connection, ErrorCode, OpenFlags};
 
 use crate::error::{Error, Result};
 use crate::rows::{self, RunRow, SessionRow};
-use crate::writer::user_version;
+use crate::writer::user_version as conn_user_version;
 
 /// How many read-only connections the pool holds. Reads are cheap and short; a few connections cover concurrent
 /// readers without growing with the caller count.
@@ -53,8 +53,8 @@ impl StateReader {
     rows::unended_runs(&self.conn())
   }
   /// The read-only open: `count` read-only connections on `path`, changing nothing. The file must exist and pass
-  /// SQLite's quick check; it works while a [`StateDb`](crate::StateDb) writer is open, and a missing or damaged
-  /// file fails with [`Error::Unusable`](crate::Error::Unusable).
+  /// SQLite's quick check; it works while a [`StateDb`](crate::StateDb) writer is open. A damaged file fails with
+  /// [`Error::Unusable`](crate::Error::Unusable); a missing one is an ordinary failure.
   pub fn open(path: impl AsRef<Path>) -> Result<Self> {
     Self::open_pool(path.as_ref(), true)
   }
@@ -117,7 +117,7 @@ impl StateReader {
   /// The database's `PRAGMA user_version`.
   pub fn user_version(&self) -> Result<u32> {
     let conn = self.conn();
-    user_version(&conn)
+    conn_user_version(&conn)
   }
 
   /// Run SQLite's `quick_check` on a pooled connection: `ok` means the file is intact.
@@ -149,7 +149,7 @@ impl Debug for StateReader {
 /// One read-only connection on `path`.
 fn open_reader(path: &Path) -> Result<Connection> {
   if matches!(path.try_exists(), Ok(false)) {
-    return Err(Error::unusable(format!("no database at {}", path.display())));
+    return Err(Error::failure(format!("no database at {}", path.display())));
   }
   let conn = Connection::open_with_flags(
     path,
@@ -158,6 +158,59 @@ fn open_reader(path: &Path) -> Result<Connection> {
   .map_err(|error| open_error(path, error))?;
   conn.busy_timeout(BUSY_TIMEOUT)?;
   Ok(conn)
+}
+
+/// The `user_version` of the database file at `path`, read through one short-lived read-only connection: no pool
+/// and no quick_check, so it answers in milliseconds even on a large file. `Ok(None)` when `path` does not
+/// exist; a damaged or unreadable file fails as its open does.
+pub fn user_version(path: &Path) -> Result<Option<u32>> {
+  if matches!(path.try_exists(), Ok(false)) {
+    return Ok(None);
+  }
+  let conn = open_reader(path)?;
+  Ok(Some(conn_user_version(&conn)?))
+}
+
+/// The session rows whose `meta_sig` copy mark is still due, as `(id, mark)` pairs, through one short-lived
+/// read-only connection. The query is served by the `session_doc_due` partial index, so it never scans the
+/// document columns. `state copy`'s cheap look before it decides a full open is worth it.
+pub fn owed_session_docs(path: &Path) -> Result<Vec<(String, crate::FileMark)>> {
+  let conn = open_reader(path)?;
+  owed_session_docs_on(&conn)
+}
+
+/// The run rows whose `file_sig` copy mark is still due, as `(session_id, run_id, mark)` triples, through one
+/// short-lived read-only connection on the `run_doc_due` partial index.
+pub fn owed_run_docs(path: &Path) -> Result<Vec<(String, String, crate::FileMark)>> {
+  let conn = open_reader(path)?;
+  owed_run_docs_on(&conn)
+}
+
+/// The session rows whose `meta_sig` copy mark is still due, on an already-open connection.
+pub(crate) fn owed_session_docs_on(conn: &Connection) -> Result<Vec<(String, crate::FileMark)>> {
+  let mut statement =
+    conn.prepare("SELECT id, meta_sig FROM session WHERE meta_sig LIKE 'due:%'")?;
+  let rows = statement
+    .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, crate::FileMark>(1)?)))?;
+  rows
+    .collect::<rusqlite::Result<Vec<_>>>()
+    .map_err(Error::from)
+    .map(|pairs| pairs.into_iter().filter(|(_, mark)| mark.copy_due).collect())
+}
+
+/// The run rows whose `file_sig` copy mark is still due, on an already-open connection.
+pub(crate) fn owed_run_docs_on(
+  conn: &Connection,
+) -> Result<Vec<(String, String, crate::FileMark)>> {
+  let mut statement =
+    conn.prepare("SELECT session_id, id, file_sig FROM run WHERE file_sig LIKE 'due:%'")?;
+  let rows = statement.query_map([], |row| {
+    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, crate::FileMark>(2)?))
+  })?;
+  rows
+    .collect::<rusqlite::Result<Vec<_>>>()
+    .map_err(Error::from)
+    .map(|triples| triples.into_iter().filter(|(_, _, mark)| mark.copy_due).collect())
 }
 
 /// SQLite's `quick_check` on `conn`: every row of the pragma must answer `ok`.
@@ -172,6 +225,13 @@ pub(crate) fn quick_check(conn: &Connection, path: &Path) -> Result<()> {
     messages.iter().map(String::as_str).filter(|message| *message != "ok").collect();
   if problems.is_empty() {
     Ok(())
+  } else if problems.iter().any(|message| reports_unread_page(message)) {
+    // The pages behind a failed read went unchecked, so nothing in this answer is a verdict on the file.
+    Err(Error::Storage(format!(
+      "{} could not be read through by SQLite's quick_check: {}",
+      path.display(),
+      problems.join("; ")
+    )))
   } else {
     Err(Error::unusable(format!(
       "{} fails SQLite's quick_check: {}",
@@ -181,11 +241,29 @@ pub(crate) fn quick_check(conn: &Connection, path: &Path) -> Result<()> {
   }
 }
 
-/// The error an open-phase failure maps to: a busy or locked file stays [`Error::Sqlite`] so a caller can retry;
-/// anything else means the file cannot serve and gets [`Error::Unusable`].
+/// Whether a quick_check message says a page could not be read. SQLite puts such a failure into the result rows
+/// instead of failing the statement, so an I/O error arrives here looking like a problem with the file. A read
+/// whose code is "corrupt" or "not a database" is damage and does not count.
+fn reports_unread_page(message: &str) -> bool {
+  let read_failed = message.split("unable to get the page. error code=").skip(1).any(|rest| {
+    let code: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    // The primary result code is the low byte of an extended one.
+    code.parse::<i32>().is_ok_and(|code| {
+      !matches!(code & 0xff, rusqlite::ffi::SQLITE_CORRUPT | rusqlite::ffi::SQLITE_NOTADB)
+    })
+  });
+  read_failed || message.contains("failed to get page ")
+}
+
+/// The error an open-phase failure maps to: a busy or locked file stays [`Error::Sqlite`] so a caller can retry,
+/// and SQLite's corrupt-or-not-a-database answer is [`Error::Unusable`] — the only damage. Every other refusal is
+/// a failure of this open, not of the file: a full disk, a permission, an I/O error leaves it in place.
 pub(crate) fn open_error(path: &Path, error: rusqlite::Error) -> Error {
   if Error::storage(&error) {
     return Error::Storage(format!("{}: {error}", path.display()));
+  }
+  if Error::damage(&error) {
+    return Error::unusable(format!("{} is damaged: {error}", path.display()));
   }
   match &error {
     rusqlite::Error::SqliteFailure(failure, _)
@@ -193,6 +271,31 @@ pub(crate) fn open_error(path: &Path, error: rusqlite::Error) -> Error {
     {
       Error::Sqlite(error)
     }
-    _ => Error::unusable(format!("cannot open {}: {error}", path.display())),
+    _ => Error::failure(format!("cannot open {}: {error}", path.display())),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn a_quick_check_message_about_a_failed_read_is_no_damage() {
+    // 10 is SQLITE_IOERR and 266 SQLITE_IOERR_READ.
+    for message in [
+      "Tree 2 page 7: unable to get the page. error code=10",
+      "*** in database main ***\nTree 2 page 7: unable to get the page. error code=266",
+      "Freelist: failed to get page 9",
+    ] {
+      assert!(reports_unread_page(message), "{message}");
+    }
+    // 11 is SQLITE_CORRUPT and 26 SQLITE_NOTADB.
+    for message in [
+      "Tree 2 page 7: unable to get the page. error code=11",
+      "Tree 2 page 7: btreeInitPage() returns error code 11",
+      "Page 9: never used",
+    ] {
+      assert!(!reports_unread_page(message), "{message}");
+    }
   }
 }

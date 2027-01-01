@@ -569,6 +569,8 @@ pub struct Store {
   pub(crate) state_live: Arc<StateLive>,
   /// The shared `state.sqlite3` write handle, opened on first use by the import or a live write.
   pub(crate) state_db_slot: StdMutex<Option<Arc<StateDb>>>,
+  /// What a damaged-file rebuild set aside, kept for the report the finished import sends.
+  pub(crate) state_db_rebuild: StdMutex<Option<crate::state_notes::StateDbRebuild>>,
   /// The sessions a live write touched, so the import's finish check exempts them from its loss count.
   pub(crate) state_live_written: Arc<StdMutex<BTreeSet<String>>>,
   /// The last tree page computed, kept while the index build, the run-record generation and every history it read
@@ -730,6 +732,7 @@ impl Store {
       use_unindexed_appends: true,
       state_live,
       state_db_slot: StdMutex::new(None),
+      state_db_rebuild: StdMutex::new(None),
       state_live_written: Arc::new(StdMutex::new(BTreeSet::new())),
       tree_page_memo: StdMutex::new(None),
       #[cfg(any(test, feature = "write-faults"))]

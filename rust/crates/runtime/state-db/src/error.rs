@@ -8,15 +8,16 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 /// A state-database refusal or failure.
 ///
-/// [`Error::Unusable`] is the one class a caller rebuilds on: the file could not be opened or failed SQLite's
-/// `quick_check`, so no read or write on it can be trusted. Every other variant reports a failure of an operation on
-/// a usable file.
+/// [`Error::Unusable`] is the one class a caller rebuilds on: the file is damaged — SQLite reported it corrupt or
+/// not a database, or `quick_check` found a problem — so no read or write on it can be trusted. Every other variant
+/// reports a failure of an operation on a usable file: a lock, a full disk, a missing permission or an I/O error
+/// leaves the file in place.
 #[derive(Debug)]
 pub enum Error {
   /// Storage rejected access or ran out of space. Leave the database in place.
   Storage(String),
-  /// The database file cannot serve: it could not be opened, or `PRAGMA quick_check` reported damage. The caller may
-  /// rebuild the file from the session store; this crate deletes and renames nothing.
+  /// The database file is damaged: SQLite reported it corrupt or not a database, or `PRAGMA quick_check` reported
+  /// damage. The caller may rebuild the file from the session store; this crate deletes and renames nothing.
   Unusable(String),
   /// An operation failed: a job's own error, a bad argument, or a group commit that SQLite refused.
   Failure(String),
@@ -36,6 +37,24 @@ impl Error {
     use rusqlite::ErrorCode::*;
     matches!(error.sqlite_error_code(), Some(DiskFull | PermissionDenied | ReadOnly | CannotOpen))
   }
+
+  /// Whether `error` is SQLite's answer that the file is corrupt or not a database — the only SQLite failures
+  /// that mean damage. A lock, a full disk, a permission or an I/O error is not damage.
+  pub(crate) fn damage(error: &rusqlite::Error) -> bool {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    matches!(error.sqlite_error_code(), Some(DatabaseCorrupt | NotADatabase))
+  }
+
+  /// Whether this error means the file itself is damaged: SQLite reported it corrupt or not a database, or a
+  /// quick_check found a problem. A lock, a full disk, a missing permission or an I/O error is not damage.
+  pub fn is_damage(&self) -> bool {
+    match self {
+      Self::Unusable(_) => true,
+      Self::Sqlite(error) => Self::damage(error),
+      _ => false,
+    }
+  }
+
   /// Construct an unusable-file error with its message.
   pub fn unusable(message: impl Into<String>) -> Self {
     Self::Unusable(message.into())

@@ -230,7 +230,7 @@
 
   function nowRow(status) {
     const row = statusRow('now');
-    // The Update button makes the value's first line taller than the label's, so the desktop row aligns them by baseline.
+    // The Update button makes the value's first line taller than the label's, so desktop aligns them by baseline.
     if (!platform.isMobile) row.classList.add('items-baseline');
     row.appendChild(labelSpan('Now'));
     const value = document.createElement('div');

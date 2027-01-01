@@ -11,6 +11,7 @@ use charliebot_core::config::BackendOption;
 use charliebot_services::backend::{BackendLifecycle, Env};
 use charliebot_services::hooks::RuntimeHooks;
 use serde_json::Value;
+use tokio::sync::Mutex;
 
 mod detect;
 mod plan;
@@ -80,16 +81,13 @@ pub(crate) fn note_attempt_session(slot: &mut Option<String>, event: &Value) {
 pub(crate) fn follow_watch(
   lifecycle: &dyn BackendLifecycle,
   option: &BackendOption,
-) -> tokio::sync::Mutex<RefusalRetry> {
-  tokio::sync::Mutex::new(RefusalRetry::new(lifecycle.supports_refusal_retry(option)))
+) -> Mutex<RefusalRetry> {
+  Mutex::new(RefusalRetry::new(lifecycle.supports_refusal_retry(option)))
 }
 
 /// Folds one stream event into the run's refusal watch; answers whether its errored result is held back for the
 /// refusal decision at the attempt's end.
-pub(crate) async fn observe_event(
-  refusal: &tokio::sync::Mutex<RefusalRetry>,
-  event: &Value,
-) -> bool {
+pub(crate) async fn observe_event(refusal: &Mutex<RefusalRetry>, event: &Value) -> bool {
   let mut retry = refusal.lock().await;
   retry.observe(event);
   retry.supported() && refusal_error_result(event)

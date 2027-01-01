@@ -18,12 +18,14 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     var RENDERER_FILES = ['vendor/marked-15.0.12.min.js', 'vendor/highlight-11.9.0.min.js', 'js/math-scanner.js',
       'js/cjk-emphasis.js', 'js/highlight-lazy.js', 'js/markdown-renderer.js'];
     var renderer = null;
-    // The fields of one question and its end. An entry holds its newest turn in them and the older ones in `history`.
-    // `answered_at` is the time of the server's record of an answer, and tells a turn apart from another.
-    // `so_far` is the text of a working question. The tab does not keep it: a read of the question brings it.
-    var TURN_FIELDS = ['question', 'id', 'state', 'seconds', 'step', 'so_far', 'asked', 'answer', 'lookups', 'error',
-      'answered_at', 'resent'];
-    // One entry per passage with a question: {where, block, question, context, quote, id, state, ...}.
+    // What a question still running has as its answer in the `earlier` exchanges of a later one.
+    var NO_ANSWER_YET = '(No answer yet: this question is still being looked up.)';
+    // A turn is one question of a passage and its end. Its `answered_at` is the time of the server's record of the
+    // answer, and tells a turn apart from another. Its `so_far` is the text of a working question. The tab does not keep
+    // it: a read of the question brings it.
+    // One entry per passage with a question or a draft: {where, block, context, quote, draft, turns}. The turns stand in
+    // the order asked, and several can run at once. A turn with an `id` was asked in this tab; one without it is a copy
+    // of the server's record.
     var asks = [];
     // The open box, while it shows one passage.
     var box = null;
@@ -63,12 +65,16 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       return node;
     }
 
+    // The tab keeps an entry with its newest turn's fields on it and the older turns in `history`.
     function save() {
-      var kept = asks.filter(ask => ask.state || ask.draft).map(function(ask) {
-        var entry = Object.assign({}, ask);
-        delete entry.block;
-        delete entry.so_far;
-        return entry;
+      var kept = asks.filter(ask => ask.turns.length || ask.draft).map(function(ask) {
+        var {where, quote, context, draft, turns} = ask;
+        var history = turns.map(function(turn) {
+          var copy = Object.assign({}, turn);
+          delete copy.so_far;
+          return copy;
+        });
+        return Object.assign({where, quote, context, draft}, history.pop(), {history});
       });
       try {
         sessionStorage.setItem(STORE_KEY, JSON.stringify(kept));
@@ -84,7 +90,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     var marks = new WeakMap();
 
     function showMark(ask) {
-      if (!ask.block || !ask.state) return;
+      if (!ask.block || !ask.turns.length) return;
       var mark = marks.get(ask.block);
       if (box && box.block === ask.block) {
         if (mark) mark.remove();
@@ -103,12 +109,13 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         marks.set(ask.block, mark);
       }
       // The label is drawn by the style sheet, so it adds no text to the passage that comments quote.
-      var label = {working: 'Looking it up', done: 'Answer ready', failed: 'No answer'}[ask.state];
+      var state = ['working', 'done', 'failed'].find(wanted => ask.turns.some(turn => turn.state === wanted));
+      var label = {working: 'Looking it up', done: 'Answer ready', failed: 'No answer'}[state];
       mark.setAttribute('data-label', label);
       mark.firstChild.setAttribute('data-label', label);
       var {setIcon} = window.__cbcArtifactParts;
-      if (ask.state === 'working') setIcon(mark.firstChild, 'more', 12);
-      else setIcon(mark.firstChild, ask.state === 'done' ? 'done' : 'waiting-on-you', 12);
+      if (state === 'working') setIcon(mark.firstChild, 'more', 12);
+      else setIcon(mark.firstChild, state === 'done' ? 'done' : 'waiting-on-you', 12);
       mark.setAttribute('aria-label', label);
       if (mark.parentNode !== ask.block) ask.block.appendChild(mark);
       window.__cbcArtifactParts.scheduleMarks();
@@ -241,20 +248,23 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       thread.cbcKeepPlace();
     }
 
-    // Changes the working turn under its question. A thread that shows the question where the box put it stays there; a
-    // reader who scrolled keeps the scroll position, over blank room when the turn became shorter.
-    function changeTurn(thread, question, change) {
+    // Changes the thread and keeps the reader's place. With `follow`, a thread that shows the newest question where the
+    // box put it stays there. Else the line at the top stays; a line that the change replaced leaves the scroll position,
+    // over blank room when the thread became shorter.
+    function changeThread(thread, follow, change) {
       var top = thread.scrollTop;
-      var put = Math.min(question.offsetTop, thread.scrollHeight - thread.clientHeight);
+      var newest = () => thread.lastChild.firstChild;
+      var put = thread.lastChild && Math.min(newest().offsetTop, thread.scrollHeight - thread.clientHeight);
+      thread.cbcKeepPlace();
       change();
-      if (Math.abs(top - put) <= 1) return scrollToQuestion(thread, question);
+      if (follow && Math.abs(top - put) <= 1) return scrollToQuestion(thread, newest());
       thread.style.paddingBottom = '';
       thread.scrollTop = top;
       if (top - thread.scrollTop >= 1) {
         thread.style.paddingBottom = (top - thread.scrollTop) + 'px';
         thread.scrollTop = top;
       }
-      thread.cbcKeepPlace();
+      thread.cbcHoldPlace();
     }
 
     // Draws a finished turn in `slot`; `drawn` changes the thread with it.
@@ -263,7 +273,6 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         var failure = element('div', GLOBAL_PREFIX + '-failure', 'No answer: ' + turn.error + ' ');
         var retry = element('button', GLOBAL_PREFIX + '-more', 'Retry');
         retry.type = 'button';
-        retry.disabled = here.button.disabled;
         retry.onclick = function() { start(here.block, turn.question); };
         failure.appendChild(retry);
         drawn(function() { slot.replaceChildren(failure); });
@@ -277,35 +286,46 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       });
     }
 
-    // Brings the working turn that the thread shows up to `ask`: its line, a new text, or its end.
-    function showLive(here, ask) {
-      var live = here.live;
-      var change = function(apply) { changeTurn(here.thread, live.question, apply); };
-      if (ask.state !== 'working') {
-        here.live = null;
-        here.thread.querySelectorAll('.' + GLOBAL_PREFIX + '-failure button').forEach(function(retry) {
-          retry.disabled = false;
-        });
-        drawEnd(here, live.slot, ask, function(apply) {
+    // The nodes of one turn. `fresh` marks a turn that had something to show when the thread took it: drawing that
+    // follows the newest question, as for the newest turn's changes.
+    function makeRow(turn) {
+      var node = element('div', GLOBAL_PREFIX + '-turn');
+      var slot = element('div', '');
+      var line = element('div', GLOBAL_PREFIX + '-answer-note ' + GLOBAL_PREFIX + '-progress');
+      node.append(element('div', GLOBAL_PREFIX + '-question', turn.question), slot);
+      if (turn.state === 'working') node.appendChild(line);
+      return {node, slot, line, text: undefined, ended: false, fresh: turn.state !== 'working' || !!turn.so_far};
+    }
+
+    // Brings a turn that the thread shows up to date: its line, a new text, or its end.
+    function showRow(here, turn, row) {
+      if (row.ended) return;
+      var change = function(apply) {
+        changeThread(here.thread, row.fresh || row.node === here.thread.lastChild, apply);
+      };
+      if (turn.state !== 'working') {
+        row.ended = true;
+        drawEnd(here, row.slot, turn, function(apply) {
           change(function() {
             apply();
-            live.line.remove();
+            row.line.remove();
           });
         });
         return;
       }
-      live.line.textContent = progress(ask);
-      var text = ask.so_far;
-      if (text === live.text) return;
-      live.text = text;
+      change(function() { row.line.textContent = progress(turn); });
+      var text = turn.so_far;
+      if (text === row.text) return;
+      row.text = text;
       if (!text) {
-        change(function() { live.slot.replaceChildren(); });
+        change(function() { row.slot.replaceChildren(); });
         return;
       }
       // A renderer that did not load is reported with the answer.
       loadRenderer().then(function() {
-        if (live.slot.isConnected && here.live === live && live.text === text) {
-          change(function() { live.slot.replaceChildren(answerBlock(text)); });
+        if (row.slot.isConnected && !row.ended && row.text === text) {
+          change(function() { row.slot.replaceChildren(answerBlock(text)); });
+          row.fresh = false;
         }
       }).catch(function() {});
     }
@@ -314,37 +334,29 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var here = box;
       var thread = here.thread;
       if (!thread.parentNode) here.node.insertBefore(thread, here.textarea);
-      var busy = ask.state === 'working';
-      here.button.disabled = busy;
-      var earlier = ask.history || [];
-      if (here.live && here.live.ask === ask && here.live.earlier === earlier.length) {
-        showLive(here, ask);
-        return;
-      }
-      here.live = null;
       here.node.classList.add(GLOBAL_PREFIX + '-conversation');
       here.cancel.textContent = 'Close';
       here.textarea.placeholder = 'Ask a follow-up or add a comment';
-      thread.replaceChildren();
-      var newest;
-      var scroll = function() { scrollToQuestion(thread, newest); };
-      earlier.concat(ask).forEach(function(turn) {
-        newest = element('div', GLOBAL_PREFIX + '-question', turn.question);
-        var slot = element('div', '');
-        thread.append(newest, slot);
-        if (turn.state === 'working') {
-          var line = element('div', GLOBAL_PREFIX + '-answer-note ' + GLOBAL_PREFIX + '-progress');
-          thread.appendChild(line);
-          here.live = {ask, earlier: earlier.length, question: newest, slot, line};
-        } else {
-          drawEnd(here, slot, turn, function(apply) {
-            apply();
-            scroll();
-          });
-        }
+      here.rows.forEach(function(row, turn) {
+        if (ask.turns.includes(turn)) return;
+        changeThread(thread, false, function() { row.node.remove(); });
+        here.rows.delete(turn);
       });
-      scroll();
-      if (here.live) showLive(here, ask);
+      var added = !here.rows.has(ask.turns.at(-1));
+      var next = null;
+      ask.turns.slice().reverse().forEach(function(turn) {
+        var row = here.rows.get(turn);
+        if (!row) {
+          row = makeRow(turn);
+          here.rows.set(turn, row);
+          var insert = function() { thread.insertBefore(row.node, next); };
+          if (added) insert();
+          else changeThread(thread, false, insert);
+        }
+        next = row.node;
+      });
+      if (added) scrollToQuestion(thread, thread.lastChild.firstChild);
+      ask.turns.forEach(function(turn) { showRow(here, turn, here.rows.get(turn)); });
     }
 
     function show(ask) {
@@ -352,24 +364,25 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       showMark(ask);
     }
 
-    // `ask` has just ended.
-    function arrived(ask) {
-      if (!watched.has(ask)) return;
+    // A turn has just ended.
+    function arrived(ask, turn) {
+      if (!watched.has(turn)) return;
       var boxOpen = !!box && box.block === ask.block;
-      window.__cbcArtifactParts.noticeAnswer(ask.block, ask.state === 'failed', boxOpen);
+      window.__cbcArtifactParts.noticeAnswer(ask.block, turn.state === 'failed', boxOpen);
     }
 
-    function watch(ask) {
-      watched.add(ask);
+    function watch(turn) {
+      watched.add(turn);
       window.__cbcArtifactParts.expectAnswer();
     }
 
-    function end(ask, fields) {
-      delete ask.so_far;
-      Object.assign(ask, fields);
+    function end(ask, turn, fields) {
+      delete turn.so_far;
+      Object.assign(turn, fields);
+      if (ask.deferred) adopt(ask, ask.deferred);
       save();
       show(ask);
-      arrived(ask);
+      arrived(ask, turn);
     }
 
     // The server's JSON answer, or a thrown error that carries the status.
@@ -398,29 +411,32 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         asked: Date.parse(answered_at) - seconds * 1000};
     }
 
-    // Puts kept turns into an entry's conversation, oldest first, each once. A working question stays the newest.
+    // Puts kept turns into an entry's conversation in the order asked, each once.
     function adopt(ask, kept) {
-      var turns = (ask.history || []).slice();
-      var working = ask.state === 'working';
-      if (ask.state && !working) {
-        turns.push(Object.fromEntries(TURN_FIELDS.filter(field => field in ask).map(field => [field, ask[field]])));
+      var times = new Set(ask.turns.map(turn => turn.answered_at));
+      // A page record can arrive before its poll. Wait for the poll's timestamp to tell a copy from a separate
+      // question with the same wording. Only confirmed turns enter the thread and the tab's history.
+      ask.deferred = [];
+      for (var record of kept) {
+        if (times.has(record.answered_at)) continue;
+        if (ask.turns.some(turn => turn.state === 'working' && turn.question === record.question &&
+            Date.parse(record.answered_at) >= turn.asked - 60000)) {
+          ask.deferred.push(record);
+        } else {
+          ask.turns.push(record);
+        }
       }
-      var times = new Set(kept.map(turn => turn.answered_at));
-      turns = turns.filter(turn => !times.has(turn.answered_at)).concat(kept).sort((a, b) => a.asked - b.asked);
-      if (!working) {
-        TURN_FIELDS.forEach(function(field) { delete ask[field]; });
-        Object.assign(ask, turns.pop());
-      }
-      ask.history = turns;
+      ask.turns.sort((a, b) => a.asked - b.asked);
     }
 
-    // The kept answer to the working question of `ask`, when the server wrote it before it forgot the question. The
-    // minute covers a browser clock that runs ahead of the server's.
-    function keptAnswerOf(ask, records, earlier) {
+    // The kept answer to the working `turn`, when the server wrote it before it forgot the question. Another question of
+    // this tab does not have it. The minute covers a browser clock that runs ahead of the server's.
+    function keptAnswerOf(ask, turn, records, earlier) {
       return records.find(function(record) {
         return record.quote === ask.where.quote && record.before === ask.where.before &&
-          record.occurrence === ask.where.occurrence && record.question === ask.question &&
-          !earlier.has(record.answered_at) && Date.parse(record.answered_at) >= ask.asked - 60000;
+          record.occurrence === ask.where.occurrence && record.question === turn.question &&
+          !earlier.has(record.answered_at) && Date.parse(record.answered_at) >= turn.asked - 60000 &&
+          !ask.turns.some(other => other.id && other.answered_at === record.answered_at);
       });
     }
 
@@ -450,11 +466,10 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         var ask = askOf(block);
         if (!ask) {
           var {quote, context, before, occurrence} = own[0];
-          ask = {where: {quote, context, before, occurrence}, block, quote, context, history: []};
+          ask = {where: {quote, context, before, occurrence}, block, quote, context, turns: []};
           asks.push(ask);
         }
         adopt(ask, own.map(keptTurn));
-        if (box && box.block === block) box.live = null;
         show(ask);
       });
       if (byBlock.size) preloadRenderer();
@@ -462,69 +477,74 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
 
     // One step of a working question: start it when the server holds none, else read it. A server that no longer
     // knows the id (a release switch) gets the question once more.
-    // Capture earlier answers before the page load can merge the pending answer into history.
-    function poll(ask, earlier = new Set(ask.history.map(turn => turn.answered_at))) {
-      if (asks.indexOf(ask) === -1 || ask.state !== 'working') return;
-      var again = function() { window.setTimeout(function() { poll(ask, earlier); }, POLL_MS); };
-      var step = ask.id
-        ? call(PAGE_ASK_PATH + '/' + encodeURIComponent(ask.id)).then(function(body) {
+    // Capture earlier answers before the page load can merge the pending answer into the turns.
+    function poll(ask, turn, earlier = new Set(ask.turns.map(other => other.answered_at))) {
+      if (turn.state !== 'working') return;
+      var again = function() { window.setTimeout(function() { poll(ask, turn, earlier); }, POLL_MS); };
+      var step = turn.id
+        ? call(PAGE_ASK_PATH + '/' + encodeURIComponent(turn.id)).then(function(body) {
           // A reply with no `so_far` takes the text away.
-          delete ask.so_far;
-          Object.assign(ask, body);
-          // The page's records may have brought this answer in first.
-          if (ask.answered_at) ask.history = ask.history.filter(turn => turn.answered_at !== ask.answered_at);
-          if (ask.state === 'working') {
-            watch(ask);
+          delete turn.so_far;
+          Object.assign(turn, body);
+          if (turn.state === 'working') {
+            watch(turn);
             again();
+          } else {
+            // The page's records may have brought this answer in as a turn of its own.
+            if (turn.answered_at) {
+              ask.turns = ask.turns.filter(other => other.id || other === turn || other.answered_at !== turn.answered_at);
+            }
+            if (ask.deferred) adopt(ask, ask.deferred);
           }
           save();
           show(ask);
-          if (ask.state !== 'working') arrived(ask);
+          if (turn.state !== 'working') arrived(ask, turn);
         })
         : call(PAGE_ASK_PATH, {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({page: artifactPath, quote: ask.quote, context: ask.context, question: ask.question,
+          body: JSON.stringify({page: artifactPath, quote: ask.quote, context: ask.context, question: turn.question,
             before: ask.where.before, occurrence: ask.where.occurrence,
-            earlier: (ask.history || []).filter(turn => turn.state === 'done').slice(-32)
-              .map(({question, answer}) => ({question, answer}))}),
+            earlier: ask.turns.slice(0, ask.turns.indexOf(turn)).filter(other => other.state !== 'failed').slice(-32)
+              .map(other => ({question: other.question,
+                answer: other.state === 'done' ? other.answer : NO_ANSWER_YET}))}),
         }).then(function(body) {
-          ask.id = body.id;
+          turn.id = body.id;
           save();
-          poll(ask, earlier);
+          poll(ask, turn, earlier);
         });
       step.catch(function(error) {
-        if (asks.indexOf(ask) === -1) return;
-        if (error.status === 404 && ask.id && !ask.resent) {
+        if (error.status === 404 && turn.id && !turn.resent) {
           fetchRecords().catch(function(failure) {
             console.error('Ask now could not read the kept answers:', failure);
             return [];
           }).then(function(records) {
-            var record = keptAnswerOf(ask, records, earlier);
+            var record = keptAnswerOf(ask, turn, records, earlier);
+            delete turn.so_far;
             if (record) {
-              TURN_FIELDS.forEach(function(field) { delete ask[field]; });
-              adopt(ask, [keptTurn(record)]);
+              delete turn.step;
+              Object.assign(turn, keptTurn(record), {asked: turn.asked});
+              if (ask.deferred) adopt(ask, ask.deferred);
             } else {
-              delete ask.so_far;
-              ask.id = null;
-              ask.resent = true;
-              watch(ask);
-              poll(ask);
+              turn.id = null;
+              turn.resent = true;
+              watch(turn);
+              poll(ask, turn);
             }
             save();
             show(ask);
-            if (ask.state !== 'working') arrived(ask);
+            if (turn.state !== 'working') arrived(ask, turn);
           });
           return;
         }
         // No status, or a gateway's: the server is restarting or unreachable.
         var away = !error.status || error.status === 502 || error.status === 503 || error.status === 504;
-        if (away && Date.now() - ask.asked < GIVE_UP_MS) {
+        if (away && Date.now() - turn.asked < GIVE_UP_MS) {
           again();
           return;
         }
         console.error('Ask now failed:', error);
-        end(ask, {state: 'failed', error: away ? 'the server could not be reached' : error.message});
+        end(ask, turn, {state: 'failed', error: away ? 'the server could not be reached' : error.message});
       });
     }
 
@@ -534,28 +554,23 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var context = contextFor(block);
       var quote = cleanText(block, 400);
       var where = serializeDraft([{kind: ENTRY_KIND.BLOCK, el: block, quote: quote, context: context, comment: ''}])[0];
-      var entry = {where, block, quote, context, history: []};
+      var entry = {where, block, quote, context, turns: []};
       asks.push(entry);
       return entry;
     }
 
     function start(block, question) {
-      var previous = entryFor(block);
-      if (previous.state === 'working') return;
-      var {where, quote, context, draft, history = [], ...turn} = previous;
-      delete turn.block;
-      if (turn.state) history.push(turn);
-      var ask = {where, block, quote, context, draft, history, question, id: null,
-        state: 'working', seconds: 0, step: null, asked: Date.now()};
-      asks[asks.indexOf(previous)] = ask;
+      var ask = entryFor(block);
+      var turn = {question, id: null, state: 'working', seconds: 0, step: null, asked: Date.now()};
+      ask.turns.push(turn);
       box.errorLine.textContent = box.standing.text;
       box.errorLine.style.display = box.standing.display;
       box.textarea.focus();
-      watch(ask);
+      watch(turn);
       save();
       show(ask);
       preloadRenderer();
-      poll(ask);
+      poll(ask, turn);
     }
 
     // The button of one comment box. It sends the box's question with the passage of `block`.
@@ -564,7 +579,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       button.type = 'button';
       var thread = element('div', GLOBAL_PREFIX + '-thread');
       holdPlace(thread);
-      var here = {node, block, textarea, button, cancel, thread, errorLine};
+      var here = {node, block, textarea, cancel, thread, errorLine, rows: new Map()};
       function saveText() {
         entryFor(block).draft = textarea.value;
         save();
@@ -586,7 +601,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
           textarea.value += (textarea.value ? '\n' : '') + quoted + ' ';
           saveText();
         }
-        if (ask && ask.state) show(ask);
+        if (ask && ask.turns.length) show(ask);
       };
       node.cbcOnClose = function() {
         box = null;
@@ -636,23 +651,23 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         return;
       }
       var rows = collectCommentableBlocks();
-      kept.forEach(function(ask) {
-        ask.block = rowForDraft(ask.where, rows);
-        if (!ask.block) return;
-        // A draft on a passage with no question yet: nothing to mark or poll.
-        if (!ask.state) {
-          asks.push(ask);
-          return;
-        }
-        if (!ask.history) {
-          ask.history = [];
-          ask.step = null;
-          if (ask.lookups) ask.lookups = ask.lookups.map(restoreLookup);
-        }
+      kept.forEach(function(stored) {
+        var block = rowForDraft(stored.where, rows);
+        if (!block) return;
+        var {where, quote, context, draft, history, ...newest} = stored;
+        var ask = {where, block, quote, context, draft, turns: history || []};
         asks.push(ask);
+        // A draft on a passage with no question yet: nothing to mark or poll.
+        if (!newest.state) return;
+        // A tab of an older page kept one turn with no `history`, and each lookup's command.
+        if (!history) {
+          newest.step = null;
+          if (newest.lookups) newest.lookups = newest.lookups.map(restoreLookup);
+        }
+        ask.turns.push(newest);
         showMark(ask);
-        if (ask.state && ask.state !== 'failed') preloadRenderer();
-        poll(ask);
+        if (ask.turns.some(turn => turn.state !== 'failed')) preloadRenderer();
+        ask.turns.forEach(function(turn) { poll(ask, turn); });
       });
     }
 

@@ -7,7 +7,7 @@
 use std::future::Future;
 
 use anyhow::Context as _;
-use charliebot_core::github_rest::pull_path;
+use charliebot_core::github_rest::{self, pull_path};
 use charliebot_core::text_repr::string_field;
 use serde_json::Value;
 
@@ -83,7 +83,7 @@ where
     CachedRead::RateLimited { reset } => return Ok(Read::RateLimited { reset }),
   };
   let head = pull
-    .pointer("/head/sha")
+    .pointer(github_rest::PULL_HEAD_SHA_POINTER)
     .and_then(Value::as_str)
     .with_context(|| format!("gh api {endpoint} names no head commit"))?;
   let state = string_field(&pull, "state").with_context(|| format!("{endpoint} has no state"))?;

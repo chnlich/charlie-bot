@@ -876,6 +876,11 @@ const MIME_HINT: &str =
 /// stays green at every commit.
 const OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "/head/sha",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::github_rest::PULL_HEAD_SHA_POINTER`.",
+  },
+  OwnerRow {
     name: "https://slack.com",
     owner: "infra/core",
     hint: "Use `charliebot_core::slack_permalink`: `message_link` or `channel_link`, or `WEB_BASE` for another page of \

@@ -16,7 +16,7 @@ pub struct RunFacts {
   pub(crate) stop_requests: HashMap<String, HashSet<Option<String>>>,
   /// The runs whose latest `run_launch_withheld` fact names a non-empty reason. A later withheld fact with an empty
   /// reason removes the run, as the event scan this fold replaces answered.
-  pub(crate) withheld: HashSet<String>,
+  pub(crate) withheld: HashMap<String, String>,
   #[cfg(test)]
   pub(crate) observed_events: usize,
 }
@@ -31,7 +31,7 @@ impl RunFacts {
   /// Whether the history's latest `run_launch_withheld` fact for `run_id` carries a non-empty reason: the run was
   /// withheld and never launches.
   pub fn withheld(&self, run_id: &str) -> bool {
-    self.withheld.contains(run_id)
+    self.withheld.contains_key(run_id)
   }
 }
 

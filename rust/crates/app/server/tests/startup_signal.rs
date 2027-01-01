@@ -1113,3 +1113,74 @@ fn spawned_pids(lines: &[String]) -> Vec<i32> {
 fn spawned_pid(lines: &[String]) -> i32 {
   *spawned_pids(lines).first().expect("the live run spawned")
 }
+
+#[test]
+#[ignore = "integration"]
+fn state_faults_leave_http_available_and_trigger_one_report_attempt() {
+  for directory in [false, true] {
+    let root = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let home = prepare_home(root.path(), port);
+    let db = home.join("state.sqlite3");
+    if directory {
+      std::fs::create_dir(&db).unwrap();
+      std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o555)).unwrap();
+    } else {
+      std::fs::write(&db, b"garbage").unwrap();
+    }
+    let (mut server, rx) = start_server_on_handed_listener(root.path(), &home, listener);
+    let mut lines = wait_for_events(
+      &mut server,
+      &rx,
+      &["server_ready", "state_sync_failed", "state_sync_report_failed"],
+      Duration::from_secs(30),
+    );
+    assert!(first_status_line(port).starts_with("HTTP/1.1 "));
+    send_signal(&server, Signal::SIGTERM);
+    wait_for_exit(&mut server, &rx, &mut lines, BOOT_STOP_TIMEOUT);
+    drain_logs(&rx, &mut lines);
+    assert_eq!(lines.iter().filter(|line| is_event(line, "state_sync_report_failed")).count(), 1);
+    if directory {
+      assert!(db.is_dir());
+    } else {
+      assert_eq!(std::fs::read(db).unwrap(), b"garbage");
+    }
+  }
+}
+
+fn check_import(home: &Path) {
+  let hooks = charliebot_wiring::hooks().unwrap();
+  let config = hooks.load_config(home).unwrap();
+  let store =
+    charliebot_store::Store::new(config, hooks.metadata_slots(), hooks.store_hooks()).unwrap();
+  let started = Instant::now();
+  assert!(store.check_state().unwrap());
+  println!("check {:?}", started.elapsed());
+}
+
+#[test]
+#[ignore = "integration"]
+fn state_import_recovers_from_ten_kills() {
+  let root = tempfile::tempdir().unwrap();
+  let home = prepare_home(root.path(), 0);
+  write_sessions(&home, 2048);
+  for _ in 0..10 {
+    let (mut server, rx) = start_server(root.path(), &home, false, Cpus::All);
+    wait_for_event(&mut server, &rx, "server_ready", Duration::from_secs(30));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !home.join("state.sqlite3-wal").exists() {
+      assert!(Instant::now() < deadline);
+      thread::sleep(Duration::from_millis(1));
+    }
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+    thread::sleep(Duration::from_millis(nanos.subsec_nanos() as u64 % 25));
+    send_signal(&server, Signal::SIGKILL);
+    assert_eq!(server.0.wait().unwrap().signal(), Some(Signal::SIGKILL as i32));
+  }
+  let (mut server, rx) = start_server(root.path(), &home, false, Cpus::All);
+  let mut lines = wait_for_event(&mut server, &rx, "state_sync_complete", Duration::from_secs(90));
+  send_signal(&server, Signal::SIGTERM);
+  wait_for_exit(&mut server, &rx, &mut lines, BOOT_STOP_TIMEOUT);
+  check_import(&home);
+}

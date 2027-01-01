@@ -343,12 +343,10 @@ impl RunFacts {
       ChatEventType::RunLaunchWithheld => {
         if let Some(run_id) = event.get(event_types::RUN_ID).and_then(CompactValue::as_str) {
           // The latest withheld fact decides, as the event scan answered: an empty reason clears it.
-          let reason = event
-            .get("reason")
-            .and_then(CompactValue::as_str)
-            .is_some_and(|reason| !reason.is_empty());
-          if reason {
-            self.withheld.insert(run_id.to_string());
+          let reason =
+            event.get("reason").and_then(CompactValue::as_str).filter(|reason| !reason.is_empty());
+          if let Some(reason) = reason {
+            self.withheld.insert(run_id.to_string(), reason.to_string());
           } else {
             self.withheld.remove(run_id);
           }

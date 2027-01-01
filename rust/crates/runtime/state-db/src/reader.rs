@@ -35,6 +35,23 @@ struct ReaderPool {
 }
 
 impl StateReader {
+  /// Read both tables at one point in time, even if a batch commits between the two queries.
+  pub fn session_snapshot(&self, id: &str) -> Result<(Option<SessionRow>, Vec<RunRow>)> {
+    let mut conn = self.conn();
+    let tx = conn.transaction()?;
+    let snapshot = (rows::get_session(&tx, id)?, rows::session_runs(&tx, id)?);
+    tx.commit()?;
+    Ok(snapshot)
+  }
+
+  pub fn session_ids(&self) -> Result<Vec<String>> {
+    let conn = self.conn();
+    let mut stmt = conn.prepare("SELECT id FROM session UNION SELECT session_id FROM run")?;
+    Ok(stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+  }
+  pub fn unended_runs(&self) -> Result<Vec<crate::RunRow>> {
+    rows::unended_runs(&self.conn())
+  }
   /// The read-only open: `count` read-only connections on `path`, changing nothing. The file must exist and pass
   /// SQLite's quick check; it works while a [`StateDb`](crate::StateDb) writer is open, and a missing or damaged
   /// file fails with [`Error::Unusable`](crate::Error::Unusable).
@@ -131,6 +148,9 @@ impl Debug for StateReader {
 
 /// One read-only connection on `path`.
 fn open_reader(path: &Path) -> Result<Connection> {
+  if matches!(path.try_exists(), Ok(false)) {
+    return Err(Error::unusable(format!("no database at {}", path.display())));
+  }
   let conn = Connection::open_with_flags(
     path,
     OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -164,6 +184,9 @@ pub(crate) fn quick_check(conn: &Connection, path: &Path) -> Result<()> {
 /// The error an open-phase failure maps to: a busy or locked file stays [`Error::Sqlite`] so a caller can retry;
 /// anything else means the file cannot serve and gets [`Error::Unusable`].
 pub(crate) fn open_error(path: &Path, error: rusqlite::Error) -> Error {
+  if Error::storage(&error) {
+    return Error::Storage(format!("{}: {error}", path.display()));
+  }
   match &error {
     rusqlite::Error::SqliteFailure(failure, _)
       if matches!(failure.code, ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) =>

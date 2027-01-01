@@ -1546,6 +1546,7 @@ dependencies = [
  "charliebot-core",
  "charliebot-services",
  "charliebot-shell-harness",
+ "charliebot-state-db",
  "charliebot-store",
  "charliebot-tasks",
  "crossbeam-utils",

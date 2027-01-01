@@ -57,6 +57,7 @@ pub mod session_trigger_request;
 pub mod setup;
 pub mod shell_commands;
 pub mod shell_lexer;
+pub mod state;
 pub mod switch_helper;
 pub mod triage;
 pub mod usage;

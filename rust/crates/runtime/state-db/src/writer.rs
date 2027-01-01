@@ -61,6 +61,32 @@ pub struct Tx<'a> {
 }
 
 impl Tx<'_> {
+  /// Publish version one only if this transaction sees the expected sessions, runs and open tasks.
+  pub fn finish_import(&self, expected: [usize; 3]) -> Result<()> {
+    let actual = self.conn.query_row(
+      "SELECT count(*), (SELECT count(*) FROM run), count(*) FILTER (WHERE state='open')
+       FROM session",
+      [],
+      |row| Ok([row.get::<_, i64>(0)?, row.get(1)?, row.get(2)?]),
+    )?;
+    if actual != expected.map(|v| v as i64) {
+      return Err(Error::failure(format!(
+        "state counts {actual:?} differ from files {expected:?}"
+      )));
+    }
+    self.set_user_version(1)
+  }
+
+  pub fn delete_run(&self, session_id: &str, id: &str) -> Result<()> {
+    self.conn.execute("DELETE FROM run WHERE session_id=? AND id=?", [session_id, id])?;
+    Ok(())
+  }
+
+  pub fn delete_session(&self, id: &str) -> Result<()> {
+    self.conn.execute("DELETE FROM run WHERE session_id=?", [id])?;
+    self.conn.execute("DELETE FROM session WHERE id=?", [id])?;
+    Ok(())
+  }
   /// Insert or replace the session row `row` in this transaction.
   pub fn upsert_session(&self, row: &SessionRow) -> Result<()> {
     rows::upsert_session(self.conn, row)
@@ -282,6 +308,9 @@ fn run_job(conn: &Connection, job: Job) -> std::result::Result<Answer, (Reply, r
 
 /// The group-level failure every unanswered job of an aborted group gets.
 fn group_failure(error: &rusqlite::Error) -> Error {
+  if Error::storage(error) {
+    return Error::Storage(error.to_string());
+  }
   Error::failure(format!("the write group's commit failed: {error}"))
 }
 

@@ -168,7 +168,7 @@ fn open_write_connection(path: &Path) -> Result<Connection> {
   }
   if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
     fs::create_dir_all(parent).map_err(|error| {
-      Error::unusable(format!("cannot create the directory of {}: {error}", path.display()))
+      Error::Storage(format!("cannot create the directory of {}: {error}", path.display()))
     })?;
   }
   let conn = Connection::open_with_flags(

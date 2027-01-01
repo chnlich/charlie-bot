@@ -211,7 +211,8 @@ main() {
 
   # -e or -L: a dangling current still counts as a release, so a broken release fails at --check-config.
   if [ ! -e "$CURRENT" ] && [ ! -L "$CURRENT" ]; then
-    echo "launcher: no release at $CURRENT; select a verified release with scripts/switch-server.sh rust <sha>" >&2
+    echo "launcher: no release at $CURRENT. For a first install, see Quick start in README.md." >&2
+    echo "For a later update, run scripts/switch-server.sh rust <sha>." >&2
     exit 1
   fi
   "$SCRIPT_DIR/server-log-retention.sh" "$LOG_DIR" || exit 1

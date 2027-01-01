@@ -855,44 +855,6 @@ pub trait BackendLifecycle: Send + Sync {
     Ok(true)
   }
 
-  /// Whether `option`'s model takes the refusal-retry loop: its turn and worker processes carry
-  /// [`BackendLifecycle::refusal_retry_env`], and a refusal in their event stream drives the retry and the
-  /// category fallback. One-shots, lookups and idle compactions of the same type keep the backend's own behavior.
-  fn supports_refusal_retry(&self, _option: &BackendOption) -> bool {
-    false
-  }
-
-  /// The environment pair a refusal-retry process carries, set only while [`BackendLifecycle::supports_refusal_retry`]
-  /// answers true. `None` for a type with no such mode.
-  fn refusal_retry_env(&self) -> Option<(&'static str, &'static str)> {
-    None
-  }
-
-  /// The model a refusal of `category` continues on. `event_model` is the substitute the refusal event itself
-  /// names and wins when present; `None` when neither the event nor the category names a target.
-  fn refusal_fallback_model(
-    &self,
-    _option: &BackendOption,
-    _event_model: Option<&str>,
-    _category: Option<&str>,
-  ) -> Option<String> {
-    None
-  }
-
-  /// The session id of a transcript fork that keeps the conversation before `refused_user_uuid` under a fresh id,
-  /// or `None` when the transcript has no clean predecessor to keep. `backend_kwargs` are the refused launch's own,
-  /// so a pooled login's config dir resolves the same way the launch did.
-  fn refusal_fork<'a>(
-    &'a self,
-    _cfg: &'a CharlieBotConfig,
-    _option: &'a BackendOption,
-    _backend_kwargs: &'a Map<String, Value>,
-    _session_id: &'a str,
-    _refused_user_uuid: &'a str,
-  ) -> BoxFuture<'a, anyhow::Result<Option<String>>> {
-    Box::pin(async { Ok(None) })
-  }
-
   /// The serve transport of this type's processes, when they answer each turn over a local protocol
   /// (`TransportKind::Serve`). The default is `None`: the processes write a raw log or their final stdout.
   fn serve_transport(&self) -> Option<Arc<dyn ServeTransport>> {

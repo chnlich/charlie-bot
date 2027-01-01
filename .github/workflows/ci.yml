@@ -393,6 +393,8 @@ jobs:
       # attribute; `cargo test` cannot report per-test times on stable Rust. Pinned to one version,
       # installed from the prebuilt binary so the install takes seconds and stays reproducible.
       - name: Install cargo-nextest
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: dev/install-cargo-nextest.sh
 
       - name: Test
@@ -577,6 +579,8 @@ jobs:
           save-if: false
 
       - name: Install cargo-nextest
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: dev/install-cargo-nextest.sh
 
       - name: Unit tests over 0.15 s alone on a second machine
@@ -726,6 +730,8 @@ jobs:
 
       - name: Install cargo-nextest
         if: steps.selection.outputs.rust_filter != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: dev/install-cargo-nextest.sh
 
       - name: Build the test archive
@@ -813,6 +819,8 @@ jobs:
 
       - name: Install cargo-nextest
         if: needs.rust-integration-build.outputs.rust_filter != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: dev/install-cargo-nextest.sh
 
       - name: Download the test build

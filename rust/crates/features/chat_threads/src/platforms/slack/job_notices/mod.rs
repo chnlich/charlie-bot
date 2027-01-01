@@ -11,9 +11,10 @@ mod post;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::ErrorKind;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
@@ -91,7 +92,7 @@ fn refusal_text(count: usize) -> &'static str {
 }
 
 async fn run(
-  features: std::sync::Arc<FeatureContext>,
+  features: Arc<FeatureContext>,
   handles: &Handles,
   args: Map<String, Value>,
   now: SystemTime,
@@ -192,7 +193,7 @@ async fn handle(
   client: &SlackClient,
   settings: &Settings,
   alert: Ready,
-  found: &std::collections::HashMap<String, BTreeSet<String>>,
+  found: &HashMap<String, BTreeSet<String>>,
 ) -> Result<Vec<String>> {
   let mut wakes: BTreeMap<&str, Vec<&Job>> = BTreeMap::new();
   let mut unrouted: Vec<(&Job, &'static str)> = Vec::new();

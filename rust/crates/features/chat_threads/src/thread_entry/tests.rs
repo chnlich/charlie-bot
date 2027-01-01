@@ -2057,8 +2057,8 @@ async fn a_thread_reply_with_a_bare_taste_id_is_refused_before_it_posts() {
   home.thread_session("gloss-session", origin()).await;
   let row = json!({
     "type": "row",
-    "id": "T636",
-    "decided_at": "2026-10-05T23:02:19.223756Z",
+    "id": "T2701",
+    "decided_at": "2026-03-14T09:30:00Z",
     "domain": "engineering/scope",
     "kind": "choice",
     "situation": "a synthetic situation",
@@ -2079,14 +2079,14 @@ async fn a_thread_reply_with_a_bare_taste_id_is_refused_before_it_posts() {
     &dyn_adapter,
     &home.handles,
     "gloss-session",
-    "推翻 T636 的做法",
+    "推翻 T2701 的做法",
     Some("gloss-run"),
   )
   .await
   .expect_err("a bare taste id is refused");
 
   assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY);
-  assert!(error.to_string().contains("shorthand-glossed: T636"), "{error}");
+  assert!(error.to_string().contains("shorthand-glossed: T2701"), "{error}");
   assert!(adapter.posts.lock().unwrap().is_empty(), "no reply reaches the platform");
 }
 

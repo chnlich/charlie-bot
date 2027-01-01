@@ -843,7 +843,7 @@ mod tests {
   use crate::taste_delivery::{check_taste_pages, waiting_refusal};
 
   /// The gate's stand-in judge. It refuses every page, or with `bare_id_only` only a page whose text holds the bare id
-  /// `T636`: the gloss check of `features/taste` judges the pages of the real gate, and its own rule is tested there.
+  /// `T2701`: the gloss check of `features/taste` judges the pages of the real gate, and its own rule is tested there.
   struct RefusingTasteHooks {
     bare_id_only: bool,
   }
@@ -888,7 +888,7 @@ mod tests {
       _session_id: &str,
       page: &Path,
     ) -> anyhow::Result<Option<String>> {
-      if self.bare_id_only && !fs::read_to_string(page)?.contains("T636") {
+      if self.bare_id_only && !fs::read_to_string(page)?.contains("T2701") {
         return Ok(None);
       }
       Ok(Some(format!("unchecked page {}", page.display())))
@@ -926,7 +926,7 @@ mod tests {
     registry
   }
 
-  /// The registry whose stand-in judge refuses only a page that holds the bare id `T636`.
+  /// The registry whose stand-in judge refuses only a page that holds the bare id `T2701`.
   fn bare_id_registry() -> RuntimeHooks {
     let mut registry = RuntimeHooks::new();
     registry
@@ -1089,7 +1089,7 @@ mod tests {
     let released = SystemTime::UNIX_EPOCH + Duration::from_secs(3_600);
     let page = |name: &str, modified: SystemTime| {
       let path = temp.path().join(name);
-      fs::write(&path, "<p>推翻 T636 的选择</p>").unwrap();
+      fs::write(&path, "<p>推翻 T2701 的选择</p>").unwrap();
       OpenOptions::new().write(true).open(&path).unwrap().set_modified(modified).unwrap();
       format!("/absolute_filepath{}", path.display())
     };

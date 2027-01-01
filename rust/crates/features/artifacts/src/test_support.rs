@@ -144,7 +144,7 @@ impl TasteHooks for StubTasteHooks {
 
   fn check_shorthand_page(&self, page: &Path, _home: &Path) -> anyhow::Result<Option<String>> {
     let bare = page.file_name().is_some_and(|name| name == "bare_taste_id.html");
-    Ok(bare.then(|| "shorthand-glossed: T978 has no gloss".to_owned()))
+    Ok(bare.then(|| "shorthand-glossed: T2702 has no gloss".to_owned()))
   }
 
   fn library_ids_in(&self, _texts: &[&str], _home: &Path) -> anyhow::Result<BTreeSet<String>> {

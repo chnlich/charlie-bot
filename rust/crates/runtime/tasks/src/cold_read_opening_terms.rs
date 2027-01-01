@@ -232,7 +232,7 @@ fn known_spans(text: &str, known: &[String]) -> Vec<(usize, usize)> {
 
 /// The Latin words of `text`: each run of letters, digits and dashes that holds a letter, where a
 /// dot, a colon or an underscore between two letters or digits belongs to the word too, as in
-/// `23:02:15.289Z` and `im:message.group_msg`. A run's edge dashes are not part of the word.
+/// `23:02:15.289Z` and `portal:library.hours_extend`. A run's edge dashes are not part of the word.
 fn latin_words(text: &str) -> Vec<(usize, usize)> {
   let chars: Vec<(usize, char)> = text.char_indices().collect();
   let in_word = |index: usize| -> bool {

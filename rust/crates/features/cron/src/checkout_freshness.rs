@@ -8,7 +8,8 @@ use std::process::Output;
 use std::time::Duration;
 
 use charliebot_core::git::{
-  GIT_DIR_NAME, REMOTE_NAME, object_id_args, program_command_in, remote_ref, resolve_args,
+  GIT_DIR_NAME, GIT_TERMINAL_PROMPT_ENV, GIT_TERMINAL_PROMPT_OFF, REMOTE_NAME, object_id_args,
+  program_command_in, remote_ref, resolve_args,
 };
 use charliebot_core::repo_root::RepoRoot;
 use charliebot_tasks::fetch_retry::{FETCH_RETRY_PAUSE, retry_contended_fetch};
@@ -120,7 +121,7 @@ fn stdout_of(output: Output) -> Result<String, String> {
 fn git_output(root: &Path, args: &[&str]) -> Result<Output, String> {
   program_command_in(root)
     .args(args)
-    .env("GIT_TERMINAL_PROMPT", "0")
+    .env(GIT_TERMINAL_PROMPT_ENV, GIT_TERMINAL_PROMPT_OFF)
     .output()
     .map_err(|error| format!("run git {} in {}: {error}", args.join(" "), root.display()))
 }

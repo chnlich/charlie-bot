@@ -6,8 +6,8 @@
 //! list of read-only subcommands, the name of the quarantine directory beside the worktrees, the name of a checkout's
 //! git metadata entry, and the name of the remote that a clone fetches from and pushes to, with the spellings built
 //! from it, the ref a local branch lives at, the environment variables that point a git call at a repository or turn
-//! its optional locks off, the names of the git hooks that the commit and push gates read, and the git executable's name
-//! with the git URL scheme and the global options of a git command line that take a value.
+//! its optional locks or terminal prompts off, the hook names the commit and push gates read, and the git executable
+//! name with the git URL scheme and the global options of a git command line that take a value.
 
 use std::io::{ErrorKind, Read};
 use std::os::unix::process::CommandExt as _;
@@ -57,6 +57,10 @@ pub const GIT_OPTIONAL_LOCKS_ENV: &str = "GIT_OPTIONAL_LOCKS";
 /// The value of `GIT_OPTIONAL_LOCKS_ENV` that turns the optional locks off. A read-only git call in a shared checkout
 /// sets it, so the call takes no lock that a concurrent writer in that checkout contends for.
 pub const GIT_OPTIONAL_LOCKS_OFF: &str = "0";
+/// Git checks this variable before prompting for credentials on the terminal.
+pub const GIT_TERMINAL_PROMPT_ENV: &str = "GIT_TERMINAL_PROMPT";
+/// Unattended commands use this value to disable terminal prompts.
+pub const GIT_TERMINAL_PROMPT_OFF: &str = "0";
 
 /// The remote that git names when it clones, and that every CharlieBot clone keeps. A git call that names the remote
 /// and a branch listing that drops the remote's own alias read this const. The spellings built from the name, the

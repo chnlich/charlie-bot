@@ -3018,6 +3018,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::git::GIT_WORK_TREE_ENV`, the variable that points a git call at a work tree.",
   },
   OwnerRow {
+    name: "GIT_TERMINAL_PROMPT",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::git::GIT_TERMINAL_PROMPT_ENV` with `GIT_TERMINAL_PROMPT_OFF`.",
+  },
+  OwnerRow {
     name: "GIT_OPTIONAL_LOCKS",
     owner: "infra/core",
     hint: "Use `charliebot_core::git::GIT_OPTIONAL_LOCKS_ENV` with `GIT_OPTIONAL_LOCKS_OFF` to turn optional locks off.",

@@ -177,7 +177,9 @@ on the same machine and enter your key.
 
 Before you send a task, install Claude Code and sign in with `claude` as the same Linux user.
 The starter configuration uses Claude Code for every agent. To use another backend, edit
-`backends` in `~/.charliebot/config.yaml`.
+`backends` in `~/.charliebot/config.yaml`; `backends.calls` names the starter's option ids, so a
+user who replaces the options also points `new_session`, `cold_read`, `probe` and `judge` at
+their own option or pool ids.
 
 ### Update a running server
 

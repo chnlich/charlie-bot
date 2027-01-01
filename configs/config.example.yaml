@@ -4,10 +4,13 @@
 # setup.sh copies this file to $CHARLIEBOT_HOME/config.yaml when that file does not
 # exist, and the server startup path (init_charliebot_home) seeds it too if still
 # missing. Every uncommented field below sits at its schema default, except the
-# backend list and the disk_sweep section. The backend list's schema default is
-# empty, and an empty list fails server startup (require_backends), so the example
-# carries a working list. The disk_sweep section turns on the run_files class, so
-# the default disk-cleanup task has a class to run on a fresh instance.
+# backend list, the calls table and the disk_sweep section. The backend list's
+# schema default is empty, and an empty list fails server startup
+# (require_backends), so the example carries a working list. new_session is
+# required the same way, and without cold_read, probe or judge each one-shot
+# check or the plan-close read fails. The disk_sweep section turns on the
+# run_files class, so the default disk-cleanup task has a class to run on a
+# fresh instance.
 # Edit per host, and never commit your filled-in config.yaml.
 #
 # Unknown keys fail startup — at the top level and inside every section; the error names the key.
@@ -138,24 +141,28 @@ backends:
   #   thread       a chat thread's backend when the router does not route it; left out: the new_session target
   #   new_session  the backend a new session takes when its request names none, the session the scheduler creates
   #                for a task included; required: the server refuses to start without it
-  # The example sends long agent work to cheap, short waits to fast, replies to human-communication, and new sessions
-  # to one strong option.
+  #   judge        the plan-close check and the taste run's repeated-wish call; left out: the plan-close read fails
+  #                and the taste run skips the call
+  # The starter sets the calls ordinary work answers through: new sessions take the strong option, and the one-shot
+  # checks and the plan-close read take the low-cost one; unset, each of those reads fails. The commented calls show
+  # the fuller split the example pools serve: long agent work to cheap, short waits to fast, replies to
+  # human-communication.
   calls:
     new_session: claude-opus
+    cold_read: claude-haiku
+    probe: claude-haiku
+    judge: claude-haiku
   #   worker: cheap
   #   improve: cheap
   #   verify: fast
   #   review: cheap
-  #   cold_read: fast
-  #   probe: fast
   #   autoname: fast
   #   triage: fast
   #   thread: human-communication
-  #   # The four below are unset by default and each caller refuses until one is set.
+  #   # The three below stay unset until the host needs them; each caller refuses or skips until one is set.
   #   improve_review: <option or pool id>   # the improve round's review, avoiding the author's member
   #   compaction: <cc-claude option id>
   #   web_search: <option id with api_base and credential>
-  #   judge: <option or pool id>            # the plan-close check and the taste run's repeated-wish call
   # Backends available for model switching. Editing the list REPLACES it — to
   # add a codex backend, append an entry such as:
   #   - id: codex-luna

@@ -1,6 +1,6 @@
 //! The handler against a fake Slack and a temporary session store.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -16,6 +16,7 @@ use charliebot_store::metadata::TaskProfile;
 use charliebot_tasks::completion::ArchiveAuthority;
 use serde_json::{Map, Value, json};
 use tokio::net::TcpListener;
+use tokio::sync::Barrier;
 
 use super::{STATE_FILE, run};
 use crate::channel_harness::{ChannelHome, HomeSpec};
@@ -28,7 +29,7 @@ const ACCOUNT: &str = "sam.doe";
 #[derive(Default)]
 struct Slack {
   posts: Vec<Value>,
-  link_pause: Option<Arc<tokio::sync::Barrier>>,
+  link_pause: Option<Arc<Barrier>>,
   replies: HashMap<String, Vec<Value>>,
   /// `(thread, text)` of each reply the handler posted.
   sent: Vec<(String, String)>,
@@ -179,10 +180,7 @@ impl World {
 
   fn sent(&self) -> BTreeMap<String, String> {
     let sent = self.slack.lock().unwrap().sent.clone();
-    assert_eq!(
-      sent.len(),
-      sent.iter().map(|(thread, _)| thread).collect::<std::collections::HashSet<_>>().len()
-    );
+    assert_eq!(sent.len(), sent.iter().map(|(thread, _)| thread).collect::<HashSet<_>>().len());
     sent.into_iter().collect()
   }
 }
@@ -192,7 +190,7 @@ async fn a_submitter_that_closes_during_link_lookup_gets_a_thread_mention() {
   let mut world = World::new().await;
   world.submitter("trainer", &["7001"]).await;
   let ts = world.idle("7001", ACCOUNT);
-  let pause = Arc::new(tokio::sync::Barrier::new(2));
+  let pause = Arc::new(Barrier::new(2));
   world.slack.lock().unwrap().link_pause = Some(pause.clone());
   let close = async {
     pause.wait().await;

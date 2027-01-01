@@ -62,12 +62,13 @@ mod tests {
   use charliebot_store::metadata::TaskProfile;
   use charliebot_store::{CreateTask, TaskCaller};
   use serde_json::{Map, Value, json};
+  use tempfile::TempDir;
 
   use super::*;
   use crate::platforms::discord::thread_contract::DISCORD;
 
   /// A feature context over a synthetic home.
-  fn scratch_features() -> (tempfile::TempDir, Arc<FeatureContext>) {
+  fn scratch_features() -> (TempDir, Arc<FeatureContext>) {
     let home = tempfile::tempdir().expect("a scratch home");
     std::fs::write(
       home.path().join("config.yaml"),

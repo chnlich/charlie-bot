@@ -24,7 +24,7 @@ use rusqlite::Connection;
 
 use crate::error::{Error, Result};
 use crate::mark::FileMark;
-use crate::rows::{self, RunRow, SessionRow};
+use crate::rows::{self, MessageRow, RunRow, SessionRow};
 use crate::schema::{self, MAX_BATCH};
 
 /// A job's answer, its value boxed for the type erasure the queue needs.
@@ -78,7 +78,8 @@ impl Tx<'_> {
     for (id, digest) in expected {
       let session = self.get_session(id)?;
       let runs = self.session_runs(id)?;
-      if crate::digest::rows_digest(session.as_ref(), &runs) != *digest
+      let messages = self.session_messages(id)?;
+      if crate::digest::rows_digest(session.as_ref(), &runs, &messages) != *digest
         && !live_written.contains(id)
       {
         lost.push(id.clone());
@@ -97,6 +98,7 @@ impl Tx<'_> {
   }
 
   pub fn delete_session(&self, id: &str) -> Result<()> {
+    self.conn.execute("DELETE FROM message WHERE session_id=?", [id])?;
     self.conn.execute("DELETE FROM run WHERE session_id=?", [id])?;
     self.conn.execute("DELETE FROM session WHERE id=?", [id])?;
     Ok(())
@@ -153,6 +155,26 @@ impl Tx<'_> {
   /// The runs of session `session_id` that have not ended.
   pub fn session_unended_runs(&self, session_id: &str) -> Result<Vec<RunRow>> {
     rows::session_unended_runs(self.conn, session_id)
+  }
+
+  /// Insert or replace the message row `row` in this transaction.
+  pub fn upsert_message(&self, row: &MessageRow) -> Result<()> {
+    rows::upsert_message(self.conn, row)
+  }
+
+  /// Remove every message row of session `session_id`; the caller rewrites the set it derived.
+  pub fn delete_session_messages(&self, session_id: &str) -> Result<()> {
+    rows::delete_session_messages(self.conn, session_id)
+  }
+
+  /// Remove the message row `id` of session `session_id`; the caller's derived set no longer holds it.
+  pub fn delete_message(&self, session_id: &str, id: &str) -> Result<()> {
+    rows::delete_message(self.conn, session_id, id)
+  }
+
+  /// The message rows of session `session_id` in commit order.
+  pub fn session_messages(&self, session_id: &str) -> Result<Vec<MessageRow>> {
+    rows::session_messages(self.conn, session_id)
   }
 
   /// The database's `PRAGMA user_version` as this connection sees it.

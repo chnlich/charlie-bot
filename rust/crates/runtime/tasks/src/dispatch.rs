@@ -451,12 +451,9 @@ impl Dispatcher {
     let run_records = self.store.list_run_records_sync(session_id)?;
     let mut claimed = HashSet::new();
     for run in run_records {
-      let launched = run.pid.is_some() || facts.runs.terminal_outcome(&run.id)?.is_some();
       // A run withheld for low disk keeps its inputs claimed: the parent re-dispatches them, and no
       // later batch runs them.
-      let withheld =
-        facts.runs.stop_requested(&run.id, Some(&launch_withheld_stop_request_id(&run.id)));
-      if !launched && !withheld && facts.runs.stop_requested(&run.id, None) {
+      if !charliebot_store::run_holds_inputs(&run, &facts.runs)? {
         continue;
       }
       claimed.extend(run.input_event_ids);

@@ -279,6 +279,109 @@ fn state_check(home: &Path) -> Output {
     .expect("the check runs")
 }
 
+/// The `waiting=<n>` count of a `state check` summary line: the sessions whose message rows are owed.
+fn check_waiting(output: &Output) -> usize {
+  let text = String::from_utf8_lossy(&output.stdout);
+  text
+    .lines()
+    .last()
+    .and_then(|line| line.split_whitespace().find_map(|word| word.strip_prefix("waiting=")))
+    .and_then(|count| count.parse().ok())
+    .unwrap_or_else(|| panic!("no waiting count in the check output:\n{text}"))
+}
+
+/// Wait for the start comparison to finish: `state_sync_complete` lands in the server's log.
+fn await_state_sync(log: &Path) {
+  let deadline = Instant::now() + Duration::from_secs(60);
+  loop {
+    if fs::read_to_string(log)
+      .unwrap_or_default()
+      .lines()
+      .any(|line| line.contains("state_sync_complete"))
+    {
+      return;
+    }
+    assert!(Instant::now() < deadline, "the start comparison never ended in {}", log.display());
+    thread::sleep(Duration::from_millis(100));
+  }
+}
+
+/// The ids of `id`'s message rows that wait unheld, in log order — the pending read's answer.
+fn waiting_message_ids(home: &Path, id: &str) -> Vec<String> {
+  let db =
+    Connection::open_with_flags(home.join("state.sqlite3"), OpenFlags::SQLITE_OPEN_READ_ONLY)
+      .expect("the state database reads");
+  db.prepare(
+    "SELECT id FROM message WHERE session_id = ?1 AND state = 'waiting' AND run_id IS NULL ORDER BY seq",
+  )
+  .expect("the waiting rows query prepares")
+  .query_map([id], |row| row.get(0))
+  .expect("the waiting rows query runs")
+  .collect::<rusqlite::Result<Vec<String>>>()
+  .expect("the waiting rows read")
+}
+
+/// The pending inputs the session's API lists, in order; a gone session lists none.
+fn pending_input_ids_ordered(server: &Server, id: &str) -> Vec<String> {
+  let (status, answer) =
+    request(server, "GET", &format!("/api/sessions/{id}/task-inputs/pending"), None);
+  if status == 404 {
+    return Vec::new();
+  }
+  assert_eq!(status, 200, "the pending inputs of {id}: {answer}");
+  answer["items"]
+    .as_array()
+    .into_iter()
+    .flatten()
+    .filter_map(|item| item["id"].as_str().map(str::to_string))
+    .collect()
+}
+
+/// Every standing session's waiting-and-unheld message rows equal its pending-inputs read, in the
+/// same order: the rows answer what the dispatcher would hand a run.
+fn assert_waiting_rows_match_pending(server: &Server, home: &Path) {
+  for id in session_ids(home) {
+    assert_eq!(
+      waiting_message_ids(home, &id),
+      pending_input_ids_ordered(server, &id),
+      "the waiting rows of {id} differ from its pending inputs"
+    );
+  }
+}
+
+/// `state check` exits 0 with no session owed: every message row set is complete and agrees with
+/// the files.
+fn assert_check_clean(home: &Path) {
+  let output = state_check(home);
+  assert!(
+    output.status.success(),
+    "state check: {}{}",
+    String::from_utf8_lossy(&output.stdout),
+    String::from_utf8_lossy(&output.stderr)
+  );
+  assert_eq!(check_waiting(&output), 0, "sessions still owe message rows");
+}
+
+/// Restart until a start comparison ends with no session owed. Each start fills what the last left
+/// owed; the live writer's drain of the killed start's notes is the only writer during the window,
+/// so the owed set shrinks to nothing. Returns the running server.
+fn settle_message_rows(mut server: Server, mock: &MockHome, tag: &str) -> Server {
+  for attempt in 0..6 {
+    server.sigkill();
+    drop(server);
+    let log = format!("server-settle-{tag}-{attempt}.log");
+    server = start_code_server(mock, &log, &[]);
+    await_state_sync(&mock.root.path().join(&log));
+    // The killed start's notes drain beside the comparison; give them a moment, then read the owed set.
+    thread::sleep(Duration::from_millis(500));
+    let output = state_check(&mock.home);
+    if output.status.success() && check_waiting(&output) == 0 {
+      return server;
+    }
+  }
+  panic!("message rows stayed owed through the settle restarts");
+}
+
 /// The check passes within two seconds of the last change.
 fn assert_rows_follow(home: &Path) {
   assert_rows_follow_within(home, Duration::from_secs(2));
@@ -302,9 +405,10 @@ fn assert_rows_follow_within(home: &Path, within: Duration) {
   }
 }
 
-/// The one check after each server start: `charliebot state check` exits 0 once the rows match the files again. A
-/// later change adds its own checks to this function.
-fn after_start(home: &Path, seed: u64) {
+/// The one check after each server start: once the start comparison has ended, `charliebot state
+/// check` exits 0 — sessions whose message rows are owed count as waiting, never as differences.
+fn after_start(home: &Path, seed: u64, log: &Path) {
+  await_state_sync(log);
   let deadline = Instant::now() + Duration::from_secs(20);
   loop {
     let output = state_check(home);
@@ -923,9 +1027,10 @@ fn a_killed_server_leaves_rows_that_check_clean() {
     drop(server);
     port.store(0, Ordering::Relaxed);
     rename_on_disk(&mock.home, &idle, &format!("idle {round}"));
-    server = start_code_server(&mock, &format!("server-{}.log", round + 1), &[]);
+    let log = format!("server-{}.log", round + 1);
+    server = start_code_server(&mock, &log, &[]);
     port.store(usize::from(server.port()), Ordering::Relaxed);
-    after_start(&mock.home, seed);
+    after_start(&mock.home, seed, &mock.root.path().join(&log));
   }
   stop.store(true, Ordering::Relaxed);
   load.join().expect("the load thread ends");
@@ -958,6 +1063,12 @@ fn a_killed_server_leaves_rows_that_check_clean() {
     );
     thread::sleep(Duration::from_millis(100));
   }
+  // Quiesced: the load is stopped and every run and agent ended. One more start's comparison fills
+  // the message rows the last changes owed, and then no session is owed and the waiting rows are the
+  // pending read's answer.
+  server = settle_message_rows(server, &mock, "kill");
+  assert_check_clean(&mock.home);
+  assert_waiting_rows_match_pending(&server, &mock.home);
   let total = settled.iter().map(|(_, runs)| runs.len()).sum::<usize>();
   let count = |state: &str| {
     settled.iter().flat_map(|(_, runs)| runs.iter()).filter(|run| run["state"] == state).count()
@@ -1438,4 +1549,45 @@ fn server_driven_changes_reach_their_rows() {
     "the recycle advanced the archive offset: {bound_doc}"
   );
   assert_no_launch_failures(mock.root.path());
+}
+
+/// A live change moves the session's marks and leaves `msg_sig` as it was stored, so the session's
+/// message rows are owed: `state check` names it — waiting, not a difference — until the next
+/// start's comparison fills them.
+#[test]
+#[ignore = "integration"]
+fn live_changes_leave_message_rows_owed_until_the_next_start() {
+  let mock = mock_home();
+  let mut server = start_code_server(&mock, "server.log", &[]);
+  await_state_sync(&mock.root.path().join("server.log"));
+  let id = create(&server, &json!({"name": "owed"}));
+  call(
+    &server,
+    "POST",
+    &format!("/api/chat/{id}/message"),
+    &json!({"content": "a made-up request", "request_id": "owed-1"}),
+  );
+  assert_succeeded(&runs_when(&server, &id, ended));
+  // Once the live writer commits the change's marks, `msg_sig` no longer matches: the check names
+  // the session owed rather than different, and still exits 0.
+  let deadline = Instant::now() + Duration::from_secs(20);
+  let owed = format!("session {id} messages incomplete");
+  loop {
+    let output = state_check(&mock.home);
+    if String::from_utf8_lossy(&output.stdout).contains(&owed) {
+      assert!(output.status.success(), "state check: {}", String::from_utf8_lossy(&output.stdout));
+      break;
+    }
+    assert!(
+      Instant::now() < deadline,
+      "the session was never named owed: {}",
+      String::from_utf8_lossy(&output.stdout)
+    );
+    thread::sleep(Duration::from_millis(100));
+  }
+  // The next start's comparison fills the owed rows; nothing is owed after it, and the waiting rows
+  // are the pending read's answer.
+  server = settle_message_rows(server, &mock, "live");
+  assert_check_clean(&mock.home);
+  assert_waiting_rows_match_pending(&server, &mock.home);
 }

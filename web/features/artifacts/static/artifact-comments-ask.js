@@ -202,7 +202,16 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var {makeIconSlot, setIcon} = window.__cbcArtifactParts;
       var icon = makeIconSlot();
       toggle.appendChild(icon);
-      setIcon(icon, 'disclosure', 12);
+      function drawIcon(open) {
+        if (!icon.parentNode) return;
+        try {
+          setIcon(icon, open ? 'disclosure-open' : 'disclosure', 12);
+        } catch (error) {
+          console.error(error);
+          icon.remove();
+        }
+      }
+      drawIcon(false);
       var list = element('div', '');
       list.style.display = 'none';
       toggle.setAttribute('aria-expanded', 'false');
@@ -210,7 +219,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         var open = list.style.display === 'none';
         list.style.display = open ? 'block' : 'none';
         toggle.setAttribute('aria-expanded', String(open));
-        setIcon(icon, open ? 'disclosure-open' : 'disclosure', 12);
+        drawIcon(open);
       };
       ask.lookups.forEach(function(lookup) {
         var row = element('div', '');
@@ -287,10 +296,34 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         (turn.step ? ' · ' + turn.step : '');
     }
 
-    function answerBlock(markdown) {
-      var answer = element('div', GLOBAL_PREFIX + '-answer');
-      answer.appendChild(answerNodes(markdown));
-      return answer;
+    function drawAnswer(slot, markdown, change, turn) {
+      var answer = element('div', GLOBAL_PREFIX + '-answer', markdown);
+      answer.style.whiteSpace = 'pre-wrap';
+      change(function() {
+        slot.replaceChildren(answer);
+        if (turn) {
+          try {
+            slot.appendChild(answeredNote(turn));
+          } catch (error) {
+            console.error(error);
+          }
+        }
+      });
+      loadRenderer().then(function() {
+        if (!answer.isConnected) return;
+        var nodes = answerNodes(markdown);
+        change(function() {
+          answer.replaceChildren(nodes);
+          answer.style.whiteSpace = '';
+        });
+      }).catch(function(error) {
+        console.error(error);
+        if (!answer.isConnected) return;
+        change(function() {
+          answer.after(element('div', GLOBAL_PREFIX + '-answer-note ' + GLOBAL_PREFIX + '-plain-note',
+            'Shown as plain text: the formatter did not load.'));
+        });
+      });
     }
 
     function scrollToQuestion(thread, question) {
@@ -331,12 +364,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         drawn(function() { slot.replaceChildren(failure); });
         return;
       }
-      loadRenderer().then(function() {
-        if (!slot.isConnected) return;
-        drawn(function() { slot.replaceChildren(answerBlock(turn.answer), answeredNote(turn)); });
-      }).catch(function(error) {
-        if (slot.isConnected) setPopoverError(here.node, 'No answer: ' + error.message + '; reload the page.');
-      });
+      drawAnswer(slot, turn.answer, drawn, turn);
     }
 
     // The nodes of one turn. `fresh` marks a turn that had something to show when the thread took it: drawing that
@@ -375,13 +403,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         change(function() { row.slot.replaceChildren(); });
         return;
       }
-      // A renderer that did not load is reported with the answer.
-      loadRenderer().then(function() {
-        if (row.slot.isConnected && !row.ended && row.text === text) {
-          change(function() { row.slot.replaceChildren(answerBlock(text)); });
-          row.fresh = false;
-        }
-      }).catch(function() {});
+      drawAnswer(row.slot, text, change);
+      row.fresh = false;
     }
 
     function showInBox(ask) {

@@ -170,8 +170,8 @@ fn a_record_error_that_is_only_the_cut_end_of_progress_lines_names_no_cause() {
   let stderr = concat!(
     "improve launch: review backend claude-code-gemini-flash (cc-anthropic-compatible)\n",
     "origin/main fetched 2026-12-18T06:18:58Z into refs/improve/inflight/improve_code_style_ at 61e0eb4f\n",
-    "inflight-files: skipped draft pull request #4799 on branch charliebot/task-1794922401-7fcdd60a ",
-    "(last updated 2026-11-17T13:34:20Z): its files make no claim\n",
+    "inflight-files: skipped draft pull request #2200 on branch charliebot/task-1222222401-a1b2c3d4 ",
+    "(last updated 2008-08-10T12:00:00Z): its files make no claim\n",
     "inflight-files: dropped the claim of branch charliebot/task-1797956641-5fafaa17 ",
     "(merged pull request #1234 at 2026-12-22T01:02:03Z): no commit of the branch is later than the merge\n",
     "improve runner: the launch directory /home/synthetic/improve/launch/round-1 is kept: ",

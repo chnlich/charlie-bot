@@ -29,7 +29,7 @@ mod tests {
   #[test]
   fn canonical_model_casefolds_the_leaf() {
     assert_eq!(canonical_model("zai-org/GLM-5.3-Flash"), "glm-5.3-flash");
-    assert_eq!(canonical_model("Kimi-K3 (amd-kimi-k3)"), "kimi-k3");
+    assert_eq!(canonical_model("Kimi-K3 (lab-demo-01)"), "kimi-k3");
     assert_eq!(canonical_model("a/b/ß-Model"), "ss-model");
     assert_eq!(canonical_model("ẞ-Model"), "ss-model");
     assert_eq!(canonical_model("ı-Model"), "ı-model");
@@ -39,7 +39,7 @@ mod tests {
   #[test]
   fn model_leaf_drops_the_path_and_the_provider_suffix() {
     assert_eq!(model_leaf("zai-org/GLM-5.3-Flash"), "GLM-5.3-Flash");
-    assert_eq!(model_leaf("Kimi-K3 (amd-kimi-k3)"), "Kimi-K3");
+    assert_eq!(model_leaf("Kimi-K3 (lab-demo-01)"), "Kimi-K3");
     assert_eq!(model_leaf("a (b) (c)"), "a (b)");
     assert_eq!(model_leaf("claude-fable-5-1"), "claude-fable-5-1");
   }

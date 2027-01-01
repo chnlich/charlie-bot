@@ -115,10 +115,9 @@ fn priced(name: &str) -> Option<&'static ListPrice> {
   LIST_PRICES.iter().find(|price| price.model == name)
 }
 
-/// Whether the use that the ledger records under `model` was free or ran on self-hosted weights. It counts at the public
-/// price of the same model, and the usage charts say how much of their cost it is. The provider suffix does not decide:
-/// `Kimi-K3 (amd-kimi-k3)` ran on self-hosted weights, so the checks read the model leaf, and the Devin tiers the name
-/// the usage page groups the row by.
+/// Returns true when the ledger records free or self-hosted use under `model`.
+/// The charts value that use at public rates. The model leaf identifies
+/// self-hosted weights regardless of provider. Devin tiers use the chart's grouping name.
 pub fn is_converted(model: &str) -> bool {
   let name = model_leaf(model);
   SELF_HOSTED.contains(&name) || name.ends_with("-free") || devin_free_tier(&canonical_model(model))
@@ -452,8 +451,8 @@ static LIST_PRICES: &[ListPrice] = &[
     source_url: GOOGLE,
     read_on: "2026-12-30",
   },
-  // The Antigravity option slug. The vendor publishes no model id for it, so these rates are gemini-3.8-flash's, the
-  // assumed model: five runs of 2026-09-03 and 09-04 recorded the option type and no model, on the Gemini Flash option.
+  // The Gemini Flash option can record only the Antigravity slug. The vendor publishes
+  // no model ID for that slug, so use gemini-3.8-flash as the estimate.
   ListPrice {
     model: "agy-antigravity",
     input: 1.50,
@@ -477,8 +476,8 @@ static LIST_PRICES: &[ListPrice] = &[
     source_url: DEEPSEEK,
     read_on: READ_ON,
   },
-  // DeepSeek V4 Flash 0731 cost this flat rate until 2026-08-16 16:00 UTC, and about two thirds of its use lies before
-  // that. From then on the peak rates were 0.44 uncached input, 0.014 cache read and 1.32 output
+  // Use the historical flat rate for DeepSeek V4 Flash 0731 because most use predates the switch
+  // to peak pricing on 2026-08-16 at 16:00 UTC. Peak rates were 0.44 input, 0.014 read and 1.32 output
   // (https://web.archive.org/web/20260824171826/https://api-docs.deepseek.com/quick_start/pricing/).
   ListPrice {
     model: "deepseek-v4-flash-0731",

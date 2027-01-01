@@ -175,16 +175,16 @@ fn the_last_error_line_is_the_reason_even_when_it_directly_follows_another() {
 
 #[test]
 fn a_progress_line_and_a_status_digit_inside_a_task_id_name_no_cause() {
-  // The skipped-draft line of run 9f8f55d0 alone: its task id holds 1794922401, a 401 inside an identifier.
-  let progress = "inflight-files: skipped draft pull request #4799 on branch \
-    charliebot/task-1794922401-7fcdd60a (last updated 2026-11-17T13:34:20Z): its files make no claim";
+  // The final 401 in the task number belongs to the identifier.
+  let progress = "inflight-files: skipped draft pull request #2200 on branch \
+    charliebot/task-1222222401-a1b2c3d4 (last updated 2008-08-10T12:00:00Z): its files make no claim";
   let cause = extract_run_cause(&[], None, progress, None, None);
   assert!(
     matches!(cause, ExtractedCause::NoCause { shape: NoCauseShape::NoErrorLine, .. }),
     "{cause:?}"
   );
   // The run's own line that carries the same id names no status code either.
-  let own = "warning: charliebot/task-1794922401-7fcdd60a was not pruned";
+  let own = "warning: charliebot/task-1222222401-a1b2c3d4 was not pruned";
   let cause = extract_run_cause(&[], None, own, None, None);
   assert!(
     matches!(cause, ExtractedCause::NoCause { shape: NoCauseShape::NoErrorLine, .. }),
@@ -207,8 +207,8 @@ fn a_status_code_token_names_the_block_from_its_own_line() {
 fn the_round_end_exit_names_the_run_after_its_progress_lines() {
   let stderr = concat!(
     "origin/main fetched 2026-12-18T06:18:58Z into refs/improve/inflight/improve_code_style_ at 61e0eb4f\n",
-    "inflight-files: skipped draft pull request #4799 on branch charliebot/task-1794922401-7fcdd60a ",
-    "(last updated 2026-11-17T13:34:20Z): its files make no claim\n",
+    "inflight-files: skipped draft pull request #2200 on branch charliebot/task-1222222401-a1b2c3d4 ",
+    "(last updated 2008-08-10T12:00:00Z): its files make no claim\n",
     "improve runner: the launch directory /home/synthetic/x is kept: the round facts are not all in the evidence directory\n",
     "improve launch: exited 5 during the round end\n",
   );

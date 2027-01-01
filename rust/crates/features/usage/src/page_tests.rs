@@ -507,7 +507,7 @@ fn canonical_name_merges_spellings_but_keeps_versions_apart() {
   let features = page_features(home.path(), registry());
   let rows = vec![
     row(OC, "moonshotai/Kimi-K3", [0, 0, 0, 0, 5], vec![]),
-    row(OC, "Kimi-K3 (amd-kimi-k3)", [0, 0, 0, 0, 7], vec![]),
+    row(OC, "Kimi-K3 (lab-demo-01)", [0, 0, 0, 0, 7], vec![]),
     row(CODEX, "GLM-5.3-flash", [0, 0, 0, 0, 3], vec![]),
     row(OC, "zai-org/GLM-5.3-Flash", [0, 0, 0, 0, 4], vec![]),
     row(CC, "claude-fable-5", [0, 0, 0, 0, 9], vec![]),
@@ -531,7 +531,7 @@ fn per_source_tiles_count_attributed_accounts() {
   let features = page_features(home.path(), registry());
   let rows = vec![
     row(OC, "moonshotai/Kimi-K3", [5, 0, 0, 0, 0], vec![account("a", 1, 0, 5)]),
-    row(OC, "Kimi-K3 (amd-kimi-k3)", [0, 0, 0, 0, 7], vec![account("a", 1, 7, 7)]),
+    row(OC, "Kimi-K3 (lab-demo-01)", [0, 0, 0, 0, 7], vec![account("a", 1, 7, 7)]),
     row(OC, "zai-org/GLM-5.3-Flash", [0, 0, 0, 0, 4], vec![account("a", 1, 4, 4)]),
     row(
       CB,

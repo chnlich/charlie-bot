@@ -77,7 +77,7 @@ const PROGRESS_LINES: &[&str] = &[
 /// A sample of the refusals the runner's `fail` writes. They share the `improve runner:` prefix, so the text alone
 /// tells them from the step reports.
 const REFUSAL_LINES: &[&str] = &[
-  "improve runner: the round's evidence directory already exists: /home/synthetic/improve/decoupling/evidence/20261231T0747Z",
+  "improve runner: the round's evidence directory already exists: /home/synthetic/improve/papertrail/evidence/20090210T1002Z",
   "improve runner: the previous round still runs: unit improve-ux.scope exists",
   "improve runner: the previous round still runs, so the direction clone keeps its checkout: /home/synthetic/improve/x/charlie-bot",
   "improve runner: the direction clone's index lock stays, because git pid(s) 123 use the clone: /x/.git/index.lock",

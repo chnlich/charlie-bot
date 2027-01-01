@@ -245,7 +245,7 @@ function forkSession(sessionId, eventIndex) {
       ? 'Create a new session from this response boundary and choose the backend for the clone.'
       : 'Create a full clone of this session and choose the backend for the clone.',
     confirmLabel: 'Clone',
-    busyLabel: 'Cloning…',
+    busyLabel: 'Cloning.',
     failureLabel: 'Clone',
     onConfirm: null,
   });
@@ -259,7 +259,7 @@ function eloneSession(sessionId, eventIndex) {
     title: 'Elon-e Session',
     bodyText: 'Start a fresh takeover session from this point. Warning: the current session will be archived.',
     confirmLabel: 'Elon-e',
-    busyLabel: 'Starting…',
+    busyLabel: 'Starting.',
     failureLabel: 'Elon-e',
     onConfirm: null,
   });

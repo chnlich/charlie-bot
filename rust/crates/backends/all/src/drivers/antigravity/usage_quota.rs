@@ -179,6 +179,60 @@ impl QuotaRound for AntigravityQuotaAccount {
     Box::pin(self.read_round())
   }
 
+  fn restore(&self, entry: &Map<String, Value>) -> anyhow::Result<()> {
+    let sampled = UtcDateTime::parse(
+      entry.get(PANEL_FETCHED_AT).and_then(Value::as_str).context("missing quota sample time")?,
+    )?;
+    let windows = entry
+      .get(PANEL_WINDOWS)
+      .and_then(Value::as_array)
+      .filter(|windows| !windows.is_empty())
+      .context("missing quota windows")?;
+    let mut groups = HashMap::<&str, Vec<Value>>::new();
+    for window in windows {
+      let (duration, name) = window[PANEL_WINDOW_NAME]
+        .as_str()
+        .and_then(|label| label.split_once(' '))
+        .filter(|(_, name)| !name.trim().is_empty())
+        .context("missing quota group name")?;
+      let minutes = match duration {
+        "5h" => FIVE_HOUR_WINDOW_MINUTES as i64,
+        "7d" => WEEKLY_WINDOW_MINUTES,
+        _ => bail!("unsupported quota window {duration:?}"),
+      };
+      if window[PANEL_WINDOW_MINUTES].as_i64() != Some(minutes)
+        || !window[PANEL_UTILIZATION].is_number()
+      {
+        bail!("invalid quota window for {name:?}");
+      }
+      let reset = window[PANEL_RESETS_AT].as_str().context("missing quota reset field")?;
+      if !reset.is_empty() {
+        UtcDateTime::parse(reset)?;
+      }
+      groups.entry(name).or_default().push(window.clone());
+    }
+
+    let mut readings = ModelReadings::new();
+    for model in &self.state.lock().reading.configured_models {
+      let mut matches = groups.iter().filter(|(name, _)| {
+        let families = match **name {
+          "Gemini Models" => "Gemini",
+          "Claude and GPT models" => "Claude, GPT",
+          other => other,
+        };
+        matches_family(families, model)
+      });
+      if let (Some((&name, windows)), None) = (matches.next(), matches.next()) {
+        readings.insert(
+          model.clone(),
+          ModelReading { group: name.to_string(), windows: windows.clone(), sampled },
+        );
+      }
+    }
+    self.state.install_reading(entry.clone(), readings);
+    Ok(())
+  }
+
   fn annotate(&self, entry: &mut Map<String, Value>, now: UtcDateTime) -> anyhow::Result<()> {
     let state = self.state.lock();
     // The panel retains entries by label even when a reload points the label at another directory.
@@ -210,7 +264,6 @@ impl QuotaRound for AntigravityQuotaAccount {
 }
 
 impl AntigravityQuotaState {
-  /// The Auto member reader backed only by the last successful `/usage` response.
   /// Store a successful response's panel entry and its model readings, as a fetch round does.
   pub(crate) fn install_reading(&self, entry: Map<String, Value>, readings: ModelReadings) {
     let mut current = self.lock();
@@ -351,11 +404,15 @@ fn parse_usage(
 }
 
 fn group_matches(group: &Value, model: &str) -> bool {
-  let model_parts: HashSet<String> = model_tokens(model).into_iter().collect();
   let description = group.get("description").and_then(Value::as_str).unwrap_or_default();
   let families = description
     .strip_prefix("Models within this group:")
     .unwrap_or_else(|| group.get("name").and_then(Value::as_str).unwrap_or_default());
+  matches_family(families, model)
+}
+
+fn matches_family(families: &str, model: &str) -> bool {
+  let model_parts: HashSet<String> = model_tokens(model).into_iter().collect();
   families.split(',').any(|family| {
     let parts = model_tokens(family);
     !parts.is_empty() && parts.iter().all(|part| model_parts.contains(part))
@@ -418,6 +475,50 @@ mod tests {
   use serde_json::json;
 
   use super::*;
+
+  #[test]
+  fn restart_keeps_the_panel_and_recovers_only_unambiguous_model_readings() {
+    let sampled = UtcDateTime::parse("2026-11-07T08:19:00Z").unwrap();
+    let models = vec!["gemini-pro".to_string(), "claude-medium".to_string()];
+    let group = |name: &str, family: &str| {
+      json!({
+        "name": name, "description": format!("Models within this group: {family}"),
+        "buckets": [
+          {"window": "weekly", "remaining_fraction": 0.0, "reset_time": "2026-11-14T08:19:00Z"},
+          {"window": "5h", "remaining_fraction": 0.5, "reset_time": "2026-11-07T12:00:00Z"}
+        ]
+      })
+    };
+    let response = json!({"status":"SUCCESS","command":{"data":{"groups":[
+      group("Gemini Models", "Gemini"), group("Claude and GPT models", "Claude, GPT")
+    ]}}});
+    let (entry, fetched) = parse_usage(&response, &models, sampled).unwrap();
+    let stored = serde_json::to_vec(&entry).unwrap();
+    let mut restored: Map<String, Value> = serde_json::from_slice(&stored).unwrap();
+    let state = Arc::new(AntigravityQuotaState::default());
+    let account = AntigravityQuotaAccount::new(
+      CliHost { path: String::new(), home: PathBuf::new() },
+      Login { label: "main".into(), gemini_dir: PathBuf::new() },
+      state.clone(),
+    );
+    let mut configured = models.clone();
+    configured.extend(["gpt-mini".into(), "unknown".into(), "gemini-claude".into()]);
+    state.lock().reading.configured_models = configured;
+    account.restore(&restored).unwrap();
+    account.annotate(&mut restored, sampled).unwrap();
+    assert_eq!(restored[PANEL_WINDOWS], entry[PANEL_WINDOWS]);
+    assert!(!restored.contains_key("pending"));
+    let readings = state.lock().reading.readings.clone();
+    assert_eq!(readings.len(), 3);
+    for model in models {
+      assert_eq!(readings[&model].sampled, sampled);
+      assert_eq!(readings[&model].group, fetched[&model].group);
+      assert_eq!(readings[&model].windows, fetched[&model].windows);
+    }
+    assert_eq!(readings["gpt-mini"].group, "Claude and GPT models");
+    restored.get_mut(PANEL_WINDOWS).unwrap()[0][PANEL_WINDOW_NAME] = json!("broken");
+    assert!(account.restore(&restored).is_err());
+  }
 
   #[test]
   fn parses_the_usage_envelope_and_selects_the_configured_group_windows() {

@@ -4,50 +4,23 @@
 #   cd <repository root>
 #   dev/remote-run/run.sh dev/readme-screenshots/capture.sh
 #
-# It runs on the build host through the remote runner: it builds the server there, and the headless
-# browser lives there too. The script starts a server, so AGENTS.md "Live Verification" applies: on a
-# host with the charliebot CLI it runs only inside the runner's execution environment — remote-exec
-# exports REMOTE_RUN_EXEC=1 into every command it runs — and a direct run refuses before any build or
-# server start. A build host has no CLI and runs the script directly. The trial needs `charlie-code` on the
-# build host's PATH; when the runner's first host lacks it, name one that has it:
-#   REMOTE_RUN_BUILD_HOST=<alias> ENABLE_BUILD_HOST_FAILOVER=0 dev/remote-run/run.sh dev/readme-screenshots/capture.sh
-# Steps, in order:
-#
-#   1. build rust/target/release/{charliebot,charliebot-server,mock-home} when they are missing;
-#   2. write the fabricated session home with `mock-home generate` (240 sessions, view shape, seed 1, English
-#      prose), so every seeded sentence, title and label reads in one language in the public README;
-#   3. start the isolated server through `scripts/release/trial.sh --serve` — the trial's own tree, its
-#      own home and a port from the trial range; the live server's port and home stay untouched — and
-#      hand the served command to this script's --inner mode, which fabricates the plan pages, waiting
-#      items and session statuses through the trial server's own API and CLI, then
-#      photographs the four views with the node driver this script writes into its scratch, which paints a
-#      made-up account quota and context reading over the empty ones the trial server shows;
-#   4. overwrite docs/assets/readme/ui-chat-desktop.png, ui-status-desktop.png, ui-plans-desktop.png
-#      and ui-chat-mobile.png, and print each file's sha256.
-#
-# Viewports: desktop 2100x1560 (the size of the screenshots this replaces); phone 390x844.
-#
-# The browser binary is $README_CAPTURE_CHROME when set. Otherwise it is the first of $CHARLIEBOT_TEST_CHROME_BIN
-# (remote-run sets it to the build host's Playwright Chromium), google-chrome, chromium-browser, chromium. A candidate
-# counts only when `--version` prints a version line.
-#
-# The DevTools-over-pipe driver duplicates the connection class of dev/poor-network/chrome.mjs
-# without its shaping proxy, which a plain http trial server does not need.
-#
-# Failure: the step or the view that failed is printed, the exit code is nonzero, and the scratch
-# directory is kept and its path printed for the evidence. A successful run removes the scratch.
+# The trial reads a small session tree from disk. Two chat requests keep its child runs
+# active against a local stand-in for the agent CLI until the browser finishes.
+# Only Claude and Codex quota readings and context usage come from the browser driver.
+# The runner supplies Chromium. README_CAPTURE_CHROME selects another executable.
 set -euo pipefail
 
 SCRIPT_PATH="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_PATH/../.." && pwd)"
 readonly SCRIPT_PATH REPO_ROOT
-
-readonly SESSIONS=240
-readonly SEED=1
-readonly DESKTOP_WIDTH=2100
-readonly DESKTOP_HEIGHT=1560
-readonly PHONE_WIDTH=390
-readonly PHONE_HEIGHT=844
+readonly MAIN=ab10000000000001
+readonly QUERY=ab10000000000002
+readonly TEST=ab10000000000003
+readonly REVIEW=ab10000000000004
+readonly DESKTOP_WIDTH=1100
+readonly DESKTOP_HEIGHT=860
+readonly PHONE_WIDTH=375
+readonly PHONE_HEIGHT=1190
 
 resolve_chrome() {
   local candidates=()
@@ -73,248 +46,37 @@ resolve_chrome() {
 build_binaries() {
   local bin="$REPO_ROOT/rust/target/release"
   local missing=0 name
-  for name in charliebot charliebot-server mock-home; do
+  for name in charliebot charliebot-server; do
     [[ -x "$bin/$name" ]] || missing=1
   done
   if (( missing )); then
-    printf 'build: compiling charliebot-server, charliebot and mock-home\n'
+    printf 'build: compiling charliebot-server and charliebot\n'
     (cd "$REPO_ROOT/rust" && cargo build --release --locked \
-      -p charliebot-server -p charliebot-cli -p charliebot-mock-home)
+      -p charliebot-server -p charliebot-cli)
   fi
-  for name in charliebot charliebot-server mock-home; do
+  for name in charliebot charliebot-server; do
     [[ -x "$bin/$name" ]] || { printf 'capture: the build produced no %s\n' "$name" >&2; return 1; }
   done
 }
 
-# Rewrite one JSON file through a jq program. jq writes a scratch file first, so a failed program stops the
-# script before the file changes; the copy back keeps the file's inode and mode. -a writes non-ASCII text as
-# \u escapes, so the rewritten files are ASCII.
-rewrite_json() { # file jq-args... program
-  local file=$1 tmp
-  shift
-  tmp=$(mktemp)
-  jq -a "$@" "$file" > "$tmp"
-  cat -- "$tmp" > "$file"
-  rm -f -- "$tmp"
-}
-
-# --inner runs as the served command of trial.sh: the trial environment has CHARLIEBOT_HOME pointed at
-# the trial home, CHARLIEBOT_SERVE_URL at the trial server and CHARLIEBOT_SERVE_AUTH_HEADER at the
-# Authorization header that server accepts.
 if [[ ${1:-} == --inner ]]; then
-  shift
   source /dev/stdin <<'INNER'
 set -euo pipefail
-# REPO_ROOT is already resolved above from this script's own path; the served command re-enters it.
-SCRATCH=$1
+SCRATCH=$2
 CHROME=$3
-BIN="$REPO_ROOT/rust/target/release"
-URL=$CHARLIEBOT_SERVE_URL
-AUTH=$CHARLIEBOT_SERVE_AUTH_HEADER
-SESSIONS_DIR="$CHARLIEBOT_HOME/sessions"
+URL=${CHARLIEBOT_SERVE_URL:?}
+AUTH=${CHARLIEBOT_SERVE_AUTH_HEADER:?}
 OUT="$REPO_ROOT/docs/assets/readme"
 
-[[ -n $URL && -n $AUTH && -n ${CHARLIEBOT_HOME:-} ]] || { printf 'inner: the trial environment is incomplete\n' >&2; exit 1; }
-mkdir -p "$OUT"
-
-# The session the screenshots open is the one with the largest chat record, so the chat view is full;
-# two more carry waiting items so the status panel holds several rows.
-MAIN=$(find "$SESSIONS_DIR" -name chat_events.jsonl -printf '%s %h\n' \
-  | awk '$1 > max { max = $1; dir = $2 } END { print dir }' | xargs dirname | xargs basename)
-mapfile -t sids < <(ls "$SESSIONS_DIR" | LC_ALL=C sort)
-(( ${#sids[@]} >= 20 )) || { printf 'inner: the seed home holds only %s sessions\n' "${#sids[@]}" >&2; exit 1; }
-WAIT_B=${sids[40]}
-WAIT_C=${sids[80]}
-printf 'inner: main session %s\n' "$MAIN"
-
-api() { # method path body
-  curl -fsS -X "$1" -H "$AUTH" -H 'Content-Type: application/json' ${3:+-d "$3"} "$URL$2"
+touch "$SCRATCH/active"
+trap 'rm -f "$SCRATCH/active"' EXIT
+start_run() {
+  curl --fail-with-body -sS -H "$AUTH" -H 'Content-Type: application/json' \
+    -d "$(jq -n --arg content "$2" --arg id "$(cat /proc/sys/kernel/random/uuid)" \
+      '{content: $content, request_id: $id}')" "$URL/api/chat/$1/message"
 }
-
-status_text() { # goal now waiting_json
-  jq -n --arg goal "$1" --arg now "$2" --argjson waiting "$3" \
-    '{goal: $goal, now: $now, waiting: $waiting}'
-}
-
-# Each Waiting on you item links the waiting page that holds its decision: the server stores an
-# item only when its link is a decision page that exists, so the page is written before the status
-# set. The link is the file-server URL of the page under this server's own origin.
-waiting_page() { # sid slug title -> prints the page's file-server link
-  local file="$SESSIONS_DIR/$1/artifacts/waiting_$2.html"
-  mkdir -p "$(dirname "$file")"
-  cat > "$file" <<PAGE
-<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><title>$3</title></head>
-<body><h1>$3</h1><p>The decision this page holds waits for you.</p></body>
-</html>
-PAGE
-  printf '%s\n' "$URL/absolute_filepath/${file#/}"
-}
-
-# One waiting list for status_text: the item's text, its user-only kind, its context and its link.
-waiting_list() { # text kind context link
-  jq -n --arg text "$1" --arg kind "$2" --arg context "$3" --arg link "$4" \
-    '[{text: $text, kind: $kind, context: $context, link: $link}]'
-}
-
-MAIN_LINK=$(waiting_page "$MAIN" publish-readme 'Approve the README delivery page publish')
-WAIT_B_LINK=$(waiting_page "$WAIT_B" release-verdict 'Confirm the release trial verdict')
-WAIT_C_LINK=$(waiting_page "$WAIT_C" daily-summary 'Read the release trial log')
-
-# Store one session's status. Every Waiting on you item needs a recorded cold read before the server
-# stores it, so each unread item first gets one `ask` cold-read record. The server stores an item only
-# under a user-only kind, and the read's answer judges that kind on a `KIND:` line and lists no codes
-# on a `CODES:` line, so the canned answer carries both for the item's own kind.
-set_status() { # sid text
-  local sid=$1 text=$2 body unread item kind answer payload
-  body=$(jq -n --arg sid "$sid" --arg text "$text" '{session_id: $sid, text: $text}')
-  unread=$(api POST /api/internal/web/status/unread "$body" | jq '.unread')
-  while IFS= read -r item; do
-    kind=$(jq -r '.kind' <<<"$item")
-    answer=$(printf "The item's context reads as its description states.\nKIND: %s\nCODES: none" "$kind")
-    payload=$(jq -n --arg sid "$sid" --argjson item "$item" --arg backend "readme-demo" --arg answer "$answer" \
-      '{session_id: $sid, name: "ask", item: $item, backend: $backend, answer: $answer}')
-    api POST /api/internal/web/cold-read-check "$payload" >/dev/null
-  done < <(jq -c '.[]' <<<"$unread")
-  api POST /api/internal/web/status "$body" >/dev/null
-}
-set_status "$MAIN" "$(status_text \
-  'Land the README refresh: rewritten entry docs, five new screenshots, and the delivery page.' \
-  'The reviewer is checking the screenshots and the fact list against main.' \
-  "$(waiting_list 'Approve the delivery page publish' takeoff \
-    'Publishing puts the page at a URL beyond your devices, so the step waits for you.' "$MAIN_LINK")")"
-set_status "$WAIT_B" "$(status_text \
-  'Prepare the release that carries the README refresh.' \
-  'The release trial runs on the build host.' \
-  "$(waiting_list 'Confirm the release trial verdict' user_action \
-    'The trial log ends in the verdict; the release waits on it.' "$WAIT_B_LINK")")"
-set_status "$WAIT_C" "$(status_text \
-  'Keep the daily summary current while the README refresh lands.' \
-  "Yesterday's summary went out with the digest attached." \
-  "$(waiting_list 'Read the release trial log' user_action \
-    'The log names the stage verdicts; the summary quotes them.' "$WAIT_C_LINK")")"
-
-# Freeze the fabricated timestamps: the Status view renders the stored updated_at and the item
-# ages verbatim, so run-time stamps would age the view while it sits in the repository. The store
-# reads session metadata from disk on each request; the web_status chat event's copy of the
-# payload is patched too, though the page can also take that value from the server's memory, in
-# which case the "updated" clock shows the run's time — the one glyph that varies between runs.
-FIXED_STAMP=2026-11-08T12:00:00Z
-# The item age the Status view shows is now minus since in whole hours, so the since stamp rides
-# one day behind the run: the age renders as 1d whatever time the run happens at.
-DAY_OLD_STAMP=$(date -u -d "@$(( $(date -u +%s) - 86400 ))" +%Y-%m-%dT%H:%M:%SZ)
-# freeze stamps one web_status payload: updated_at, and since and since_exact on each waiting item. A payload
-# with no waiting list gets only updated_at.
-FREEZE_PAYLOAD='def freeze: .updated_at = $stamp
-  | if (.waiting | type) == "array" then .waiting |= map(.since = $day_old | .since_exact = true) else . end;'
-# Two programs apply freeze: one to the web_status of a metadata file, one to each web_status chat event.
-METADATA_PROGRAM="$FREEZE_PAYLOAD"'
-  if (.web_status | type) == "object" then .web_status |= freeze else . end'
-EVENT_PROGRAM="$FREEZE_PAYLOAD"'
-  if .type == "web_status" and (.web_status | type) == "object" then .web_status |= freeze else . end'
-for sid in "$MAIN" "$WAIT_B" "$WAIT_C"; do
-  rewrite_json "$SESSIONS_DIR/$sid/metadata.json" --arg stamp "$FIXED_STAMP" --arg day_old "$DAY_OLD_STAMP" \
-    "$METADATA_PROGRAM"
-  # The Status view reads its updated_at and the item ages from the web_status
-  # chat event when it is newer than the stored status, so the event's copy of
-  # the payload takes the same stamps.
-  rewrite_json "$SESSIONS_DIR/$sid/data/chat_events.jsonl" -c --arg stamp "$FIXED_STAMP" \
-    --arg day_old "$DAY_OLD_STAMP" "$EVENT_PROGRAM"
-done
-
-# The plan page the plans panel shows, and its registry row. The plan CLI's registration runs the
-# plan genre's page-height assertion through the server, whose trial config carries no
-# headless_chrome_bin, so this writes the session's plans.json and the artifact directly — the home
-# files the CLI's own registration would have written.
-PLAN_DIR="$SESSIONS_DIR/$MAIN/artifacts"
-mkdir -p "$PLAN_DIR"
-cat > "$PLAN_DIR/plan_01_v1.html" <<'PLAN'
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>CharlieBot Plan</title>
-<style>
-  :root{--bg:#f3f5f7;--panel:#ffffff;--panel2:#eef1f5;--bd:#d9dfe6;--tx:#1b2430;--mut:#5b6774;--acc:#1163c0;--grn:#187f37;--amb:#9a6700;--mono:ui-monospace,Menlo,Consolas,monospace}
-  *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.55 -apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;padding:24px}
-  .wrap{max-width:1000px;margin:0 auto}
-  h1{font-size:21px;margin:0 0 4px}
-  .status{display:inline-block;font-size:10.5px;font-weight:700;letter-spacing:.6px;background:var(--grn);color:#fff;border-radius:5px;padding:2px 7px;vertical-align:middle;margin-left:8px}
-  .sub{color:var(--mut);margin:0 0 18px;font-size:13px}
-  .meta{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px}
-  .mtag{font-size:11.5px;font-family:var(--mono);background:var(--panel2);border:1px solid var(--bd);border-radius:6px;padding:3px 9px}
-  h2{font-size:15px;margin:26px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--bd)}
-  h2 .n{display:inline-flex;width:22px;height:22px;border-radius:6px;background:var(--acc);color:#fff;font-size:12px;font-weight:700;align-items:center;justify-content:center;margin-right:8px;vertical-align:-4px}
-  p{margin:7px 0}
-  ul,ol{margin:6px 0 0;padding-left:18px}
-  li{margin:3px 0}
-  .src{font-size:11px;color:#66707b}
-  code{font-family:var(--mono);background:var(--panel2);border:1px solid var(--bd);border-radius:4px;padding:1px 5px;font-size:12.5px;color:#7a4b00}
-  pre{background:#f6f8fa;border:1px solid var(--bd);border-radius:8px;padding:11px 13px;overflow:auto;font-family:var(--mono);font-size:12px;margin:9px 0 0}
-  .fork{background:var(--panel);border:1px solid var(--bd);border-left:3px solid var(--amb);border-radius:8px;padding:12px 15px;margin:12px 0}
-  .fork .q{font-weight:600;margin:0 0 4px}
-  .fork .fn{display:inline-flex;width:20px;height:20px;border-radius:6px;background:var(--amb);color:#fff;font-size:11.5px;font-weight:700;align-items:center;justify-content:center;margin-right:9px;vertical-align:-3px}
-  .fork .rec{margin:4px 0 0;font-size:12.5px}
-  .fork .rec b{color:var(--grn)}
-  .fork .trade{margin:3px 0 0;font-size:12.5px;color:var(--mut)}
-  .fork .resolved{margin:8px 0 0;padding-top:8px;border-top:1px dashed var(--bd);font-size:12.5px;font-weight:600;color:#187f37}
-  .fork.resolved, .fork:has(> p.resolved){background:#f6fbf7;border-left-color:var(--grn)}
-  .fork.resolved .q, .fork:has(> p.resolved) .q{color:#3a4a58}
-  .fork.resolved .fn, .fork:has(> p.resolved) .fn{background:var(--grn)}
-  .foot{margin-top:22px;padding:13px 15px;background:linear-gradient(90deg,rgba(188,140,255,.10),transparent);border:1px solid var(--bd);border-radius:9px;color:var(--mut);font-size:12.5px}
-</style>
-</head>
-<body>
-<div class="wrap">
-  <h1>Demo plan: session archive policy<span class="status">APPROVED</span></h1>
-  <p class="sub">Give closed sessions one archive path so the sidebar stays a working set, without losing a run record.</p>
-  <div class="meta">
-    <span class="mtag">repo &middot; workspace/synthetic</span>
-    <span class="mtag">base &middot; main</span>
-    <span class="mtag">v1 &middot; initial</span>
-  </div>
-  <h2><span class="n">1</span> Problem / Goal</h2>
-  <p>Closed sessions keep their place in the sidebar, so the working set grows past what a person scans.
-     The archive path has to keep every run record readable and undoable.</p>
-  <h2><span class="n">2</span> Context</h2>
-  <p>The sidebar reads its rows from the session records; the archived filter exists but nothing moves a
-     session into it today. <span class="src">web/static/js/sidebar/archived.js</span></p>
-  <h2><span class="n">3</span> High Level Solution</h2>
-  <p>An archive request writes a summary and the covered run ids into the session record, and the record's
-     status moves to archived. The sidebar lists the session only in the archived filter; the API reads
-     answer unchanged.</p>
-  <h2><span class="n">4</span> Detailed Design</h2>
-  <ul>
-    <li>The request carries the summary, the run ids and a request id that binds the retry.</li>
-    <li>A subtree archive moves every descendant in one request.</li>
-    <li>Opening an archived session serves the full history, runs included.</li>
-  </ul>
-  <h2><span class="n">5</span> Trade-offs</h2>
-  <div class="fork resolved">
-    <p class="q"><span class="fn">1</span> Archive on run end or by request?</p>
-    <p class="rec"><b>By request:</b> the reader decides when a thread is done, and the archived filter undoes it.</p>
-    <p class="trade">Cost: a session nobody archives lingers; the daily digest names the candidates instead.</p>
-    <p class="resolved">Resolved: by request, with the digest listing archive candidates.</p>
-  </div>
-  <h2><span class="n">6</span> Other Details</h2>
-  <ul>
-    <li>The archived filter keeps its own page of rows, so the working filters stay fast.</li>
-  </ul>
-  <div class="foot"><p>Approved after one verify round and the cold read. The plan registry holds this
-     version's record; the artifact viewer shows it with its switchers.</p></div>
-</div>
-</body>
-</html>
-PLAN
-jq -n --arg created "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg approved "$(date -u +%Y-%m-%dT%H:%M:%SZ)"   '{plans: [{
-      id: 1,
-      title: "Demo plan: session archive policy",
-      takeoff: ({v: 1, at: $approved}),
-      closed: null,
-      versions: [{v: 1, file: "artifacts/plan_01_v1.html", created_at: $created, trigger: "initial", base: null, note: null}]
-  }]}' > "$SESSIONS_DIR/$MAIN/plans.json"
+start_run "$TEST" 'Add a regression test with 50,000 tasks.'
+start_run "$REVIEW" 'Check that the new query preserves row order and includes tasks without labels.'
 
 cat > "$SCRATCH/shoot.mjs" <<DRIVER
 import fs from 'node:fs';
@@ -356,6 +118,7 @@ async function openPage(browser) {
   page.send = send;
   await send('Page.enable');
   await send('Network.enable');
+  await send('Network.setBypassServiceWorker', {bypass: true});
   await send('Runtime.enable');
   await send('Emulation.setDeviceMetricsOverride', { ...DESKTOP, deviceScaleFactor: 1 });
   return page;
@@ -363,7 +126,8 @@ async function openPage(browser) {
 
 async function evaluate(page, expression) {
   const result = await page.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
-  if (result.exceptionDetails) throw new Error(\`page script failed: \${result.exceptionDetails.text}\`);
+  const failure = result.exceptionDetails;
+  if (failure) throw new Error(failure.exception?.description || failure.text);
   return result.result.value;
 }
 
@@ -378,7 +142,8 @@ async function openUrl(page, url) {
     "fetch('/api/auth/status').then(r => r.text().then(t => r.status + ' ' + t)).catch(e => 'ERR ' + e)");
   console.log(\`auth: \${auth}\`);
   await page.send('Page.navigate', { url });
-  await sleep(2500);
+  await sleep(4800);
+  await waitTruthy(page, "typeof renderExtUsage === 'function'", 'quota controls');
 }
 
 async function waitTruthy(page, expression, label, timeoutMs = 10000) {
@@ -390,15 +155,17 @@ async function waitTruthy(page, expression, label, timeoutMs = 10000) {
   throw new Error(\`the page never reached: \${label}\`);
 }
 
-// The trial server has no provider login and the mock sessions carry no token counts, so the account quota strip
-// would read "no data" and the context meter "unknown / unknown". The page's own renderers paint made-up readings
-// over both just before the picture.
 const DEMO_READINGS = \`(() => {
-  renderExtUsage({
-    providers: {'claude:main': {provider: 'claude', provider_label: 'Claude', account: 'main', windows: [],
-      fetched_at: new Date().toISOString()}},
-    quota: {percent: 72, tone: 'ok', next: {at_ms: Date.now() + 3 * 3600 * 1000, who: ['main']}, unread: []},
+  const reading = (provider, provider_label, utilization) => ({
+    provider, provider_label, account: ' ', fetched_at: new Date().toISOString(),
+    windows: [{window_minutes: 300, utilization, bar_tone: 'ok',
+      resets_at: new Date(Date.now() + 7200000).toISOString()}],
   });
+  renderExtUsage({
+    quota: {percent: 64, tone: 'ok', next: null, unread: []},
+    providers: {Claude: reading('claude', 'Claude', 36), Codex: reading('codex', 'Codex', 58)},
+  });
+  _setExtUsageCollapsed(false);
   renderUsageFromData({context_tokens: 84000, context_full: 200000, context_compact_at: 160000, total_cost_usd: null});
 })()\`;
 
@@ -406,8 +173,18 @@ async function shoot(browser, name, prepare) {
   const page = await openPage(browser);
   try {
     await prepare(page);
+    await evaluate(page, \`(() => {
+      const groups = document.querySelectorAll('[data-sgroup-toggle-key]');
+      Array.from(groups).find(el => el.innerText.includes('CHARLIEBOT') &&
+        !el.nextElementSibling.classList.contains('hidden'))?.click();
+      document.querySelector('#new-session-backend').value = ACTIVE_SESSION_BACKEND;
+      Sidebar.expandTreeNode('$MAIN');
+    })()\`);
+    await waitTruthy(page, "document.querySelector('#concurrency-badge')?.dataset.running === '2'", 'two runs');
+    if (!name.includes('mobile')) {
+      await waitTruthy(page, "document.querySelector('[data-tree-children=$MAIN]')?.offsetHeight > 0", 'team tree');
+    }
     await evaluate(page, DEMO_READINGS);
-    await sleep(300);
     const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
     const file = path.join(outDir, name);
     fs.writeFileSync(file, Buffer.from(data, 'base64'));
@@ -419,35 +196,41 @@ async function shoot(browser, name, prepare) {
 
 const chatUrl = \`\${baseUrl}/?session=\${mainSession}\`;
 const CHAT_READY = "document.querySelector('#messages') && document.querySelectorAll('#messages *').length > 3";
-const EVERYTHING = "document.querySelector('[data-chat-view-option=everything]').click()";
+const FOR_YOU = "document.querySelector('[data-chat-view-option=foryou]').click()";
 
 const views = [
-  ['ui-chat-desktop.png', async (page) => {
+  ['team-desktop.png', async (page) => {
     await openUrl(page, chatUrl);
     await waitTruthy(page, CHAT_READY, 'the chat column');
-    await evaluate(page, EVERYTHING);
+    await evaluate(page, FOR_YOU);
     await sleep(1200);
+    await waitTruthy(page, "document.querySelector('[data-chat-view-option=foryou][aria-pressed=true]') != null",
+                     'For you');
   }],
-  ['ui-status-desktop.png', async (page) => {
+  ['status-desktop.png', async (page) => {
+    await page.send('Emulation.setDeviceMetricsOverride', { ...DESKTOP, height: 680, deviceScaleFactor: 1 });
     await openUrl(page, chatUrl);
     await waitTruthy(page, CHAT_READY, 'the chat column');
     await evaluate(page, "document.querySelector('[data-chat-view-option=status]').click()");
-    await waitTruthy(page, "!document.querySelector('#status-panel').classList.contains('hidden') && document.querySelector('#status-panel').innerText.trim().length > 20", 'the status panel');
+    await waitTruthy(page, "document.querySelector('#status-panel')?.offsetHeight > 0", 'the status panel');
     await sleep(600);
   }],
-  ['ui-plans-desktop.png', async (page) => {
+  ['plan-desktop.png', async (page) => {
     await openUrl(page, chatUrl);
     await waitTruthy(page, CHAT_READY, 'the chat column');
     await evaluate(page, "document.querySelector('#btn-chat-plans').click()");
-    await waitTruthy(page, "(() => { const el = document.querySelector('#tab-plans'); return el && !el.classList.contains('hidden') && el.innerText.trim().length > 40; })()", 'the plans panel');
+    await waitTruthy(page, "document.querySelector('#tab-plans')?.offsetHeight > 0", 'the plans panel');
     await sleep(800);
   }],
-  ['ui-chat-mobile.png', async (page) => {
+  ['chat-mobile.png', async (page) => {
     await page.send('Emulation.setDeviceMetricsOverride', { ...PHONE, deviceScaleFactor: 1 });
     await openUrl(page, chatUrl);
     await waitTruthy(page, CHAT_READY, 'the chat column');
-    await evaluate(page, EVERYTHING);
+    await evaluate(page, "document.getElementById('header-details-toggle').click()");
+    await evaluate(page, FOR_YOU);
     await sleep(1200);
+    await waitTruthy(page, "document.querySelector('[data-chat-view-option=foryou][aria-pressed=true]') != null",
+                     'For you');
   }],
 ];
 
@@ -500,24 +283,16 @@ BIN="$REPO_ROOT/rust/target/release"
 COMMIT=$(git -C "$REPO_ROOT" rev-parse HEAD)
 [[ $COMMIT =~ ^[0-9a-f]{40}$ ]] || { printf 'capture: %s is not a full commit sha\n' "$COMMIT" >&2; exit 1; }
 
-# The trial reads the operator's config through CHARLIEBOT_HOME, so on a build host with no profile
-# home this script writes a bench-owned one: a stand-in endpoint the served command never calls. The
-# bench home runs no server, so the trial's probe answer comes from a file through
-# CHARLIEBOT_TRIAL_PROBE_ANSWER, the same stand-in option the config names.
+# Reuse the trial's refusing endpoint for its mandatory probe. No provider login is needed.
 SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/readme-shots.XXXXXX")
 mkdir -p "$SCRATCH/live-home"
-cat > "$SCRATCH/live-home/config.yaml" <<'YAML'
-backends:
-  options:
-    - id: readme-capture-endpoint
-      label: Readme capture endpoint
-      type: charlie-code
-      model: capture/stub
-      api_base: http://127.0.0.1:9/v1
-YAML
-cat > "$SCRATCH/live-home/probe-answer.json" <<'JSON'
-{"option": {"id": "readme-capture-endpoint", "model": "capture/stub", "api_base": "http://127.0.0.1:9/v1"}}
-JSON
+endpoint=$(awk '/- id: charlie-code-release-refuse$/ {found=1} found && /api_base:/ {print $2; exit}' \
+  "$REPO_ROOT/scripts/release/trial.sh")
+jq -n --arg url "${endpoint:?missing trial refusal endpoint}" '
+  {option: {id: "readme", model: "capture/stub", api_base: $url}}
+' > "$SCRATCH/live-home/probe-answer.json"
+jq '{backends: {options: [.option + {type: "charlie-code", label: "Charlie Code"}]}}' \
+  "$SCRATCH/live-home/probe-answer.json" > "$SCRATCH/live-home/config.yaml"
 cleanup() {
   if [[ $1 == 0 ]]; then
     rm -rf -- "$SCRATCH"
@@ -527,25 +302,118 @@ cleanup() {
 }
 trap 'status=$?; cleanup "$status"' EXIT
 
-printf 'mock home: generating %s sessions (seed %s, view shape, English prose)\n' "$SESSIONS" "$SEED"
-"$BIN/mock-home" generate "$SCRATCH/mock-home" --sessions "$SESSIONS" --seed "$SEED" --shape view \
-  --language english
+SEED="$SCRATCH/seed"
+mkdir -p "$SEED" "$SCRATCH/bin"
+# The trial binds its disabled cron jobs to the first manifest entry. Keep them off the lead.
+jq -n --arg id "ab10000000000007" '{sessions: [{id: $id}]}' > "$SEED/manifest.json"
+
+seed_session() {
+  local id=$1 name=$2 parent=$3 stamp dir="$SEED/$1"
+  stamp=$(date -u -d "$4 minutes ago" +%FT%TZ)
+  mkdir -p "$dir/data"
+  jq -n --arg id "$id" --arg name "$name" --arg parent "$parent" --arg time "$stamp" '
+    {schema_version: 2, id: $id, name: $name, status: "active", backend: "claude-opus", group: "Fieldboard",
+     created_at: $time, updated_at: $time, task: {goal: $name}} +
+    if $parent == "" then {profile: "manager"}
+    else {profile: "worker", task_parent_id: $parent,
+          task: {goal: $name, task_type: "verify"}} end' > "$dir/metadata.json"
+  jq -nc --arg id "$id" --arg parent "$parent" --arg time "$stamp" '
+    {type: "task_created", id: $id, task_id: $id, timestamp: $time,
+     actor: (if $parent == "" then "user" else "agent" end), task_parent_id: ($parent | select(. != "") // null)}
+  ' > "$dir/data/chat_events.jsonl"
+}
+seed_session "$MAIN" 'Lead · Fix exports' '' 14
+seed_session "$QUERY" 'Worker · Batch query' "$MAIN" 12
+seed_session "$TEST" 'Worker · Test 50k' "$MAIN" 11
+seed_session "$REVIEW" 'Reviewer · Query' "$MAIN" 3
+seed_session ab10000000000005 'Improve offline search' '' 95
+seed_session ab10000000000006 'Add keyboard shortcuts' '' 160
+seed_session ab10000000000007 "Schedule maintenance" "" 200
+sed -i 's/"active"/"archived"/' "$SEED/ab10000000000007/metadata.json"
+
+DIR="$SEED/$MAIN"
+mkdir -p "$DIR/artifacts"
+cat > "$DIR/artifacts/waiting_release.html" <<'HTML'
+<!doctype html><title>Export release</title><h1>Deploy after review?</h1>
+<p>The change affects every project. We can deploy after checks pass or wait for the weekly release.</p>
+HTML
+jq -c -n --arg now "$(date -u +%FT%TZ)" '
+  def event($minutes): {id: ("export-" + ($minutes|tostring)), timestamp: (($now|fromdate) - 60*$minutes | todate)};
+  def reply($minutes; $text): event($minutes) + {type: "web_reply", content: $text, web_reply: {chars: ($text|length)}};
+  event(13) + {type: "user", content: "The export page times out on large projects. Fix it."},
+  reply(12; "I reproduced it with 50,000 tasks. One worker is tracing queries. Another is writing a regression test."),
+  reply(4; "The query worker cut 50,000 label lookups to 100 by fetching 500 tasks at a time."),
+  reply(2; "The export now takes 4 seconds. The reviewer is checking row order and tasks without labels " +
+           "while the test worker runs the 50,000-task case."),
+  reply(1; "Can I deploy once both checks pass, or should I wait for the weekly release?"),
+  event(0) + {type: "run_finished", actor: "system", run_id: "export-trace",
+    outcome: "success", input_event_ids: ["export-13"]}
+' >> "$DIR/data/chat_events.jsonl"
+
+jq --arg now "$(date -u +%FT%TZ)" --arg link "/absolute_filepath$DIR/artifacts/waiting_release.html" '
+  .web_status = {
+    updated_at: $now, goal: "Export 50,000 tasks within 30 seconds without changing the CSV.",
+    remaining: ["Check row order and tasks without labels.", "Run the regression test on the old and new queries.",
+                "Deploy the fix and time a production export."],
+    now: "The export finished in 4 seconds. Review and regression testing are underway.",
+    waiting: [{text: "Deploy as soon as both checks pass?", kind: "takeoff", since: $now, since_exact: true,
+      context: "The fix affects every project. Without approval it stays in the weekly release.",
+      link: $link}]
+  }' "$DIR/metadata.json" > "$SCRATCH/lead.json"
+mv "$SCRATCH/lead.json" "$DIR/metadata.json"
+
+cat > "$DIR/artifacts/plan_01_v1.html" <<'HTML'
+<!doctype html>
+<meta charset="utf-8">
+<title>Large project exports</title>
+<style>
+  body {max-width: 42em; margin: 2em auto; padding: 0 2em; font: 16px/1.5 system-ui; color: #213348}
+  h1 {font-size: 1.5em}
+  h2 {font-size: 1.1em}
+  section {background: #edf8f4; border-left: 4px solid #15805e; padding: .1em 1.2em}
+</style>
+<h1>Keep large exports under 30 seconds</h1>
+<p>Fieldboard makes one label query per task. On a project with 50,000 tasks the page times out before
+the CSV downloads.</p>
+<section>
+<h2>Raise the timeout or batch the queries?</h2>
+<p><strong>Batch the queries.</strong> Fetch labels for 500 tasks at a time. That cuts 50,000 lookups to
+100 and keeps only one batch of labels in memory.</p>
+<p>A longer timeout would leave the database doing the same work on every export.</p>
+</section>
+<h2>How we’ll check the fix</h2>
+<p>Export 50,000 tasks and compare the CSV with the original, including row order and tasks without labels.
+Count label queries so the test catches a slowdown even on a fast machine.</p>
+HTML
+jq -n --arg created "$(date -u -d '13 minutes ago' +%FT%TZ)" '
+  {plans: [{id: 1, title: "Large project exports", takeoff: {v: 1, at: $created}, closed: null,
+    versions: [{v: 1, file: "artifacts/plan_01_v1.html", created_at: $created, trigger: "initial"}]}]}
+' > "$DIR/plans.json"
+
+cat > "$SCRATCH/bin/charlie-code" <<'SH'
+#!/usr/bin/env bash
+for ((i=0; i<90; i++)); do
+  [[ -e $(dirname "$0")/../active ]] || exit 0
+  sleep 1
+done
+SH
+chmod +x "$SCRATCH/bin/charlie-code"
+ln -s charlie-code "$SCRATCH/bin/claude"
 
 printf 'trial: starting the isolated server for commit %s\n' "$COMMIT"
 # No --tree-root: trial.sh's default temp root is a short sibling of the tree, and the runner's TMPDIR
 # is long enough that a tree-rooted temp root would overflow the socket-path preflight.
-# The server walks the mock home at boot inside the caller's scope, as the browser bench's trial does.
 # The browser's tmp is /tmp, not $TMPDIR: the runner's TMPDIR is /dev/shm, which the snap-confined
 # browser cannot write, and /tmp keeps the singleton socket short on every host.
-README_CAPTURE_TMPDIR=/tmp CHARLIEBOT_HOME="$SCRATCH/live-home" \
+PATH="$SCRATCH/bin:$PATH" README_CAPTURE_TMPDIR=/tmp CHARLIEBOT_HOME="$SCRATCH/live-home" \
   CHARLIEBOT_TRIAL_PROBE_ANSWER="$SCRATCH/live-home/probe-answer.json" \
   systemd-run --user --scope -p MemoryMax=16G -p MemorySwapMax=0 --unit="readme-shots-$$" \
   "$REPO_ROOT/scripts/release/trial.sh" --serve --in-caller-scope \
-  --seed-home "$SCRATCH/mock-home" "$COMMIT" "$BIN/charliebot-server" \
-  -- "$SCRIPT_PATH/capture.sh" --inner "$SCRATCH" "$REPO_ROOT" "$CHROME"
+  --seed-home "$SEED" "$COMMIT" "$BIN/charliebot-server" \
+  -- "$SCRIPT_PATH/capture.sh" --inner "$SCRATCH" "$CHROME"
 
 printf '\n'
-for name in ui-chat-desktop ui-status-desktop ui-plans-desktop ui-chat-mobile; do
+for name in team-desktop status-desktop plan-desktop chat-mobile; do
   file="$REPO_ROOT/docs/assets/readme/$name.png"
   [[ -s $file ]] || { printf 'capture: %s is missing\n' "$file" >&2; exit 1; }
   printf 'wrote docs/assets/readme/%s.png  sha256 %s\n' "$name" "$(sha256sum "$file" | cut -d' ' -f1)"

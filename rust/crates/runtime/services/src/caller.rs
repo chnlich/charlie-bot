@@ -91,7 +91,7 @@ mod tests {
   use charliebot_core::run_token::{self, RUN_IDENTITY_UNKNOWN_DETAIL, RunTokenClaims};
   use charliebot_store::run_identity::RUN_IDENTITY_NOT_LAUNCHED_DETAIL;
   use charliebot_store::{RunKind, RunOutcome, RunOutcomeKind, RunRecord};
-  use serde_json::{Value, json};
+  use serde_json::{Map, Value, json};
 
   use super::*;
   use crate::RuntimeHooks;
@@ -169,6 +169,7 @@ mod tests {
       result_ref: None,
       claimed_at: None,
       held_since: None,
+      extra: Map::new(),
     }
   }
 

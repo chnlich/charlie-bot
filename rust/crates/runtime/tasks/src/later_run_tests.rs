@@ -1,6 +1,7 @@
 use super::later_run_pending;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::{RunKind, RunOutcomeKind, RunRecord, StoreResult};
+use serde_json::Map;
 
 fn record(id: &str, kind: RunKind, started_at: Option<&str>) -> RunRecord {
   RunRecord {
@@ -36,6 +37,7 @@ fn record(id: &str, kind: RunKind, started_at: Option<&str>) -> RunRecord {
     result_ref: None,
     claimed_at: None,
     held_since: None,
+    extra: Map::new(),
   }
 }
 

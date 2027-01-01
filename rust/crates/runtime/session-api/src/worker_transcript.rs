@@ -677,6 +677,8 @@ mod tests {
   use std::fs;
   use std::fs::OpenOptions;
 
+  use serde_json::Map;
+
   use charliebot_services::FeatureContext;
   use charliebot_store::metadata::TaskProfile;
   use charliebot_store::run_records::{RunOutcome, RunOutcomeKind};
@@ -774,6 +776,7 @@ mod tests {
       result_ref: None,
       claimed_at: None,
       held_since: None,
+      extra: Map::new(),
     }
   }
 

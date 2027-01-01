@@ -1027,6 +1027,7 @@ async fn register_step_run(
     result_ref: None,
     claimed_at: None,
     held_since: None,
+    extra: Map::new(),
   };
   let guard = tree.control_lock().await;
   let run = tree.register_run_locked(&guard, leaf_id, run, Some(&task_spec_text)).await?;

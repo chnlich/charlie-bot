@@ -2,6 +2,7 @@
 //! The run's category is `charliebot_core::run_kind::RunKind`, which the backends read too.
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use charliebot_core::run_kind::RunKind;
 
@@ -101,6 +102,12 @@ pub struct RunRecord {
   /// Left out of records written before the field existed; those belong to the home that reads them.
   #[serde(default, skip_serializing_if = "Option::is_none")]
   pub charliebot_home: Option<String>,
+  /// The fields of the record file that this release does not know, kept with their values so a read-and-write by an
+  /// older release never drops what a newer one stored. They serialize after the declared fields, as
+  /// `SessionMetadata::extra` does. A run built from another run starts with an empty map: an unknown field belongs
+  /// to the run that carries it.
+  #[serde(flatten)]
+  pub extra: Map<String, Value>,
 }
 
 /// The canonical run order, `(started_at, id)`. A run without a start time sorts as the earliest.

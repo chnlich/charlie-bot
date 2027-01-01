@@ -886,6 +886,7 @@ impl CronScheduler {
       result_ref: None,
       claimed_at: None,
       held_since: None,
+      extra: Map::new(),
     };
     let record = {
       let guard = self.features.store.control_lock().await;

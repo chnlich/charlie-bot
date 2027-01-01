@@ -1423,6 +1423,7 @@ mod tests {
       result_ref: None,
       claimed_at: None,
       held_since: None,
+      extra: Map::new(),
     }
   }
 

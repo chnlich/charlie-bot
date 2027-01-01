@@ -59,6 +59,7 @@ async fn receiver_with_finished_runs(tasks: &Arc<TaskRuntime>, runs: usize) {
       result_ref: None,
       claimed_at: None,
       held_since: None,
+      extra: Map::new(),
     };
     let guard = features.store.control_lock().await;
     features.store.register_run_locked(&guard, RECEIVER, record, None).await.unwrap();

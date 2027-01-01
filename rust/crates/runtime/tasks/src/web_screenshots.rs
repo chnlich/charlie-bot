@@ -71,6 +71,7 @@ mod change_gate;
 mod landing_check;
 mod logging_only;
 mod review_reads;
+mod unnamed_shots;
 mod views;
 
 pub use change_gate::{range_web_pages, web_page_paths};
@@ -135,6 +136,9 @@ const PNG_HEADER_LEN: usize = 24;
 /// The line prefix that names the approved demo in a PR body.
 const DEMO_PREFIX: &str = "Demo:";
 
+/// What a refusal for a missing size calls the screenshots that a PR body names.
+const PR_BODY_SHOTS: &str = "the PR body's screenshots";
+
 /// The window sizes as help and refusal text writes them: each `WIDTHxHEIGHT`, in the list's order, comma-separated.
 pub fn window_sizes_text() -> String {
   window_sizes().iter().map(WindowSize::to_string).collect::<Vec<_>>().join(", ")
@@ -168,7 +172,8 @@ pub fn body_requirement() -> String {
 /// Refuses a web page change's PR body unless it names its demo's file, a View line, and a screenshot at each window
 /// size, each by file name in `evidence_dir`, and unless each session view it names resolves on the live server as its
 /// marker says (`views::check_view_sessions`). The caller decides that the change alters a web page. A named file that
-/// the directory lacks, cannot be read or is not a PNG also refuses (`check_pr_body`).
+/// the directory lacks, cannot be read or is not a PNG also refuses. A refusal for a missing size names the
+/// directory's screenshots that the body leaves out (`check_pr_body`).
 pub fn check_pr_body(
   pr_body: Option<&str>,
   evidence_dir: Option<&Path>,
@@ -196,7 +201,21 @@ fn check_pr_body_with(
       evidence_file(dir, name).with_context(|| format!("{required}; a screenshot the body names"))
     })
     .collect::<anyhow::Result<Vec<PathBuf>>>()?;
-  check_screenshot_files(&named, LANDING_SHOTS_PER_SIZE)?;
+  if let Err(refusal) =
+    check_size_coverage(&png_sizes(&named)?, LANDING_SHOTS_PER_SIZE, PR_BODY_SHOTS, true)
+  {
+    return Err(unnamed_shots::enrich_short_size_refusal(
+      refusal,
+      dir,
+      &demos,
+      &named,
+      |path| {
+        png_size(path)
+          .is_ok_and(|held| window_sizes().iter().any(|size| (size.width, size.height) == held))
+      },
+      |name| png_tokens(name).eq([name]),
+    ));
+  }
   views::check_landing_sessions(&view_lines, status_of)?;
   Ok(BodyContract { demos, views: view_lines })
 }
@@ -266,11 +285,12 @@ pub fn check_landing_views(views: &[ViewLine]) -> anyhow::Result<()> {
 /// Requires PNG paths to cover each window size `count_per_size` times and permits supplementary captures at other
 /// sizes. A path that cannot be read or is not a PNG refuses by name (`check_screenshot_files`).
 pub fn check_screenshot_files(paths: &[PathBuf], count_per_size: usize) -> anyhow::Result<()> {
-  let mut sizes = Vec::with_capacity(paths.len());
-  for path in paths {
-    sizes.push((path.clone(), png_size(path)?));
-  }
-  check_size_coverage(&sizes, count_per_size, "the PR body's screenshots", true)
+  check_size_coverage(&png_sizes(paths)?, count_per_size, PR_BODY_SHOTS, true)
+}
+
+/// Each path with its PNG size. A path that cannot be read or is not a PNG refuses by name (`png_sizes`).
+fn png_sizes(paths: &[PathBuf]) -> anyhow::Result<Vec<(PathBuf, (u32, u32))>> {
+  paths.iter().map(|path| Ok((path.clone(), png_size(path)?))).collect()
 }
 
 /// Refuses a directory that does not hold `count_per_size` PNG files of each window size or contains a PNG at another
@@ -470,7 +490,7 @@ mod tests {
   use super::*;
 
   /// Writes a PNG file whose IHDR chunk carries `width` and `height`; the rest of the file is omitted.
-  fn write_png(dir: &Path, name: &str, width: u32, height: u32) -> PathBuf {
+  pub(super) fn write_png(dir: &Path, name: &str, width: u32, height: u32) -> PathBuf {
     let mut bytes = PNG_SIGNATURE.to_vec();
     bytes.extend_from_slice(&13u32.to_be_bytes());
     bytes.extend_from_slice(b"IHDR");
@@ -482,7 +502,7 @@ mod tests {
   }
 
   /// One PNG at each window size, named `shot-<index>`.
-  fn write_window_shots(dir: &Path, first: usize, count: usize) -> Vec<PathBuf> {
+  pub(super) fn write_window_shots(dir: &Path, first: usize, count: usize) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     let numbered_window_sizes = window_sizes().iter().enumerate();
     for (offset, size) in numbered_window_sizes {
@@ -549,7 +569,7 @@ mod tests {
   }
 
   /// A server that answers every GET with `status`.
-  fn answers(status: u16) -> impl Fn(&str) -> anyhow::Result<u16> + Sync {
+  pub(super) fn answers(status: u16) -> impl Fn(&str) -> anyhow::Result<u16> + Sync {
     move |_| Ok(status)
   }
 

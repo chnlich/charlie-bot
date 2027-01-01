@@ -15,6 +15,7 @@ use charliebot_cron::backup::RETENTION_ARGS;
 use charliebot_cron::backup::config::{ResticAuth, ResticSettings};
 use charliebot_cron::backup::restic_program;
 use charliebot_services::usage::{RecordKind, UsageRecord};
+use charliebot_state_db::{OpenOptions, SessionRow, StateDb, StateReader, USER_VERSION};
 use charliebot_usage_page::ledger::UsageLedger;
 use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
@@ -174,6 +175,25 @@ fn seed_ledger(path: &Path, count: usize) -> UsageLedger {
       .unwrap();
   }
   ledger
+}
+
+/// A state database at `path` holding `count` committed session rows and this version's `user_version`, opened
+/// the way the server opens it.
+fn seed_state_db(path: &Path, count: usize) -> Arc<StateDb> {
+  let db = Arc::new(StateDb::open(path, OpenOptions::default()).unwrap());
+  for index in 0..count {
+    db.write(move |tx| {
+      tx.upsert_session(&SessionRow::new(
+        format!("seed-{index}"),
+        format!(r#"{{"id":"seed-{index}","status":"active"}}"#),
+        r#"{"state":"open"}"#,
+      ))?;
+      Ok(())
+    })
+    .unwrap();
+  }
+  db.set_user_version(USER_VERSION).unwrap();
+  db
 }
 
 /// Every path under `root`, relative and sorted, so a case can assert that a failed run wrote nothing.
@@ -786,6 +806,10 @@ fn the_usage_ledger_rides_the_snapshot_as_one_consistent_copy() {
   // The server's and `charliebot usage`'s own open path reads the restored ledger.
   let mut opened = UsageLedger::open(usage_dir.join("ledger.sqlite3")).unwrap();
   assert!(!opened.model_rows().unwrap().is_empty());
+
+  // A home with the ledger only gives the same snapshot as before the state database existed.
+  assert!(!target.join("state.sqlite3").exists());
+  assert!(!target.join("state.backup.sqlite3").exists());
 }
 
 #[test]
@@ -830,7 +854,7 @@ fn a_stale_ledger_copy_is_replaced_before_the_snapshot() {
 
 #[test]
 #[ignore = "integration"]
-fn a_home_without_a_ledger_backs_up_without_one() {
+fn a_home_without_databases_omits_stale_copies() {
   let fixture = Fixture::new();
   let home = fixture.home();
   fs::create_dir_all(home.join("usage")).unwrap();
@@ -838,13 +862,19 @@ fn a_home_without_a_ledger_backs_up_without_one() {
   // A leftover staged file with no live ledger is removed, not snapshotted.
   fs::write(home.join("usage").join("ledger.backup.sqlite3"), b"leftover").unwrap();
 
-  fixture.settings.backup(&home).expect("the snapshot is created");
+  fs::write(home.join("state.backup.sqlite3"), b"leftover").unwrap();
+  fs::write(home.join("state.backup.sqlite3-journal"), b"leftover").unwrap();
+  let report = fixture.settings.backup(&home).unwrap();
+  assert!(report.warnings.is_empty(), "{:?}", report.warnings);
   assert!(!home.join("usage").join("ledger.backup.sqlite3").exists());
 
   let target = fixture.root.path().join("target");
   fs::create_dir(&target).unwrap();
   fixture.settings.restore(&home, "latest", &target).expect("the snapshot restores");
   assert_eq!(fs::read_to_string(target.join("config.yaml")).unwrap(), "server: {}\n");
+  assert!(!target.join("state.sqlite3").exists());
+  assert!(!target.join("state.backup.sqlite3").exists());
+  assert!(!target.join("state.backup.sqlite3-journal").exists());
   assert!(!target.join("usage").join("ledger.sqlite3").exists());
   assert!(!target.join("usage").join("ledger.backup.sqlite3").exists());
 }
@@ -873,6 +903,152 @@ fn a_ledger_copy_failure_warns_and_the_rest_of_the_home_still_backs_up() {
   assert_eq!(fs::read_to_string(target.join("config.yaml")).unwrap(), "server: {}\n");
   assert!(!target.join("usage").join("ledger.sqlite3").exists(), "no torn ledger is installed");
   assert!(!target.join("usage").join("ledger.backup.sqlite3").exists());
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_state_database_rides_the_snapshot_as_one_consistent_copy() {
+  let fixture = Fixture::new();
+  let home = fixture.home();
+  fs::create_dir(&home).unwrap();
+  let state_path = home.join("state.sqlite3");
+  let db = seed_state_db(&state_path, 100);
+
+  // The server keeps committing while the snapshot runs: one write per 20 ms, the rate the latency bound is
+  // checked against.
+  let stop = Arc::new(AtomicBool::new(false));
+  let writer_stop = Arc::clone(&stop);
+  let writer_db = Arc::clone(&db);
+  let writer = thread::spawn(move || {
+    let mut index = 1000usize;
+    let mut commits = 0usize;
+    while !writer_stop.load(Ordering::Relaxed) {
+      let row_index = index;
+      writer_db
+        .write(move |tx| {
+          tx.upsert_session(&SessionRow::new(
+            format!("live-{row_index}"),
+            format!(r#"{{"id":"live-{row_index}"}}"#),
+            r#"{"state":"open"}"#,
+          ))?;
+          Ok(())
+        })
+        .unwrap();
+      index += 1;
+      commits += 1;
+      thread::sleep(Duration::from_millis(20));
+    }
+    commits
+  });
+
+  fixture.settings.backup(&home).expect("the snapshot is created");
+  stop.store(true, Ordering::Relaxed);
+  let commits = writer.join().unwrap();
+  assert!(commits > 0, "the writer committed during the backup");
+  db.close().unwrap();
+  assert!(
+    !home.join("state.backup.sqlite3").exists(),
+    "the staged copy is removed after the snapshot"
+  );
+
+  let target = fixture.root.path().join("target");
+  fs::create_dir(&target).unwrap();
+  fixture.settings.restore(&home, "latest", &target).expect("the snapshot restores");
+
+  let restored = target.join("state.sqlite3");
+  assert!(restored.is_file(), "the staged copy is adopted as the state database");
+  assert!(!target.join("state.backup.sqlite3").exists(), "the staged name does not survive");
+  for live in ["state.sqlite3-wal", "state.sqlite3-shm"] {
+    assert!(!target.join(live).exists(), "the live {live} is not in the snapshot");
+  }
+
+  let reader = StateReader::open(&restored).expect("the restored database opens read-only");
+  reader.quick_check().expect("the restored database passes quick_check");
+  assert_eq!(reader.user_version().unwrap(), USER_VERSION);
+  let session =
+    reader.get_session("seed-0").unwrap().expect("a row committed before the copy began is in it");
+  assert_eq!(session.status.as_deref(), Some("active"));
+
+  let conn = Connection::open(&restored).unwrap();
+  let mut tables = conn
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+    .unwrap()
+    .query_map([], |row| row.get::<_, String>(0))
+    .unwrap()
+    .collect::<rusqlite::Result<Vec<_>>>()
+    .unwrap();
+  tables.sort();
+  assert_eq!(tables, ["run", "session"], "the restored database holds this version's tables");
+  let seed_rows: i64 = conn
+    .query_row("SELECT COUNT(*) FROM session WHERE id GLOB 'seed-*'", [], |row| row.get(0))
+    .unwrap();
+  assert_eq!(seed_rows, 100, "every seeded row is in the copy");
+  let total: i64 = conn.query_row("SELECT COUNT(*) FROM session", [], |row| row.get(0)).unwrap();
+  assert!(
+    (100..=100 + commits as i64).contains(&total),
+    "{total} session rows, between the seeds and the seeds plus every committed write"
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_damaged_state_database_warns_and_the_rest_of_the_home_still_backs_up() {
+  let fixture = Fixture::new();
+  let home = fixture.home();
+  fs::create_dir(&home).unwrap();
+  fs::write(home.join("config.yaml"), "server: {}\n").unwrap();
+  // A state database file that is no database fails the copy.
+  fs::write(home.join("state.sqlite3"), b"not a sqlite database").unwrap();
+
+  let report = fixture.settings.backup(&home).expect("the snapshot is still created");
+  assert!(
+    report.warnings.iter().any(|warning| warning.contains("state database")),
+    "the result names the failed copy: {:?}",
+    report.warnings
+  );
+  assert!(!home.join("state.backup.sqlite3").exists(), "no partial copy is left");
+
+  let target = fixture.root.path().join("target");
+  fs::create_dir(&target).unwrap();
+  fixture.settings.restore(&home, "latest", &target).expect("the snapshot restores");
+  assert_eq!(fs::read_to_string(target.join("config.yaml")).unwrap(), "server: {}\n");
+  assert!(!target.join("state.sqlite3").exists(), "no torn state database is installed");
+  assert!(!target.join("state.backup.sqlite3").exists());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_state_database_copy_without_room_warns_and_the_rest_still_backs_up() {
+  let fixture = Fixture::new();
+  let home = fixture.home();
+  fs::create_dir(&home).unwrap();
+  fs::write(home.join("config.yaml"), "server: {}\n").unwrap();
+  // A sparse file as large as the filesystem's free space asks for twice that space, so the copy is refused before
+  // it starts, even while other processes free space on a shared filesystem. This needs a filesystem that takes a
+  // sparse file of that size.
+  let state_path = home.join("state.sqlite3");
+  let file = fs::File::create(&state_path).unwrap();
+  let free = charliebot_core::fsutil::free_bytes(&state_path).unwrap();
+  file.set_len(free).unwrap();
+  drop(file);
+
+  let report = fixture.settings.backup(&home).expect("the snapshot is still created");
+  assert!(
+    report
+      .warnings
+      .iter()
+      .any(|warning| warning.contains("state database") && warning.contains("free space")),
+    "the result names the refused copy: {:?}",
+    report.warnings
+  );
+  assert!(!home.join("state.backup.sqlite3").exists(), "no partial copy is left");
+
+  let target = fixture.root.path().join("target");
+  fs::create_dir(&target).unwrap();
+  fixture.settings.restore(&home, "latest", &target).expect("the snapshot restores");
+  assert_eq!(fs::read_to_string(target.join("config.yaml")).unwrap(), "server: {}\n");
+  assert!(!target.join("state.sqlite3").exists());
+  assert!(!target.join("state.backup.sqlite3").exists());
 }
 
 #[test]

@@ -1,11 +1,12 @@
 //! The profile backup: a restic snapshot of the CharlieBot home in the configured repository, pruned by the module's
-//! retention policy. The snapshot holds a consistent copy of the usage ledger in place of the live SQLite files, and
-//! the memory store's git history, while `.git` directories under `sessions/` and `state/` stay out.
+//! retention policy. The snapshot holds a consistent copy of each live SQLite database — the usage ledger and the
+//! state database — in place of their live files, and the memory store's git history, while `.git` directories
+//! under `sessions/` and `state/` stay out.
 
 pub mod config;
 mod entry;
-pub mod ledger;
 mod memory_store;
+mod sqlite;
 pub use entry::register;
 pub(crate) use entry::{HANDLER_NAME, notify_cut};
 #[cfg(test)]
@@ -55,7 +56,7 @@ const RETRY_LOCK: &str = "1h";
 /// The snapshot's exclusions, as restic patterns. A pattern without a slash matches that name at any depth, so the
 /// secrets file and its copies, `.claude`, bytecode and caches are left out wherever they sit. `.git` is left out only below
 /// `sessions/` and `state/`: the memory store's `.git` is the store's only history and rides the snapshot, as does a
-/// worktree's `.git` pointer file. The live usage ledger files are left out for the staged copy `ledger` writes.
+/// worktree's `.git` pointer file. The live database files are left out for the staged copies `sqlite` writes.
 pub fn exclude_patterns(home: &Path) -> Vec<String> {
   let home_text = home.to_string_lossy();
   let mut patterns = vec![
@@ -81,7 +82,9 @@ pub fn exclude_patterns(home: &Path) -> Vec<String> {
     format!("{home_text}/{RUN_STATE_DIR_NAME}/{RELEASE_LOCK_FILE_NAME}"),
     format!("{home_text}/{RUN_STATE_DIR_NAME}/{RELEASE_LOCK_FILE_NAME}.holder"),
   ];
-  patterns.extend(ledger::live_file_patterns(home));
+  for db in sqlite::databases(home) {
+    patterns.extend(db.live_file_patterns());
+  }
   patterns
 }
 
@@ -116,26 +119,27 @@ impl ResticSettings {
     Ok(program)
   }
 
-  /// A preflight, the staged usage-ledger copy, `restic backup` with [`exclude_patterns`], and the retention pass.
-  /// A ledger copy that fails is a warning on the report and does not stop the backup: the snapshot of everything
-  /// else still runs, and the staged file is kept out of it.
+  /// A preflight, the staged database copies, `restic backup` with [`exclude_patterns`], and the retention pass.
+  /// A copy that fails is a warning on the report and does not stop the backup: the snapshot of everything else
+  /// still runs, and the staged file is kept out of it.
   pub fn backup(&self, home: &Path) -> anyhow::Result<BackupReport> {
     let program = self.backup_preflight()?;
     let mut warnings = Vec::new();
     let mut patterns = exclude_patterns(home);
     // A copy that failed and could not remove its partial file stays out of this snapshot: a restore would
-    // otherwise install the torn file as the ledger.
-    let staged_path = ledger::paths(home).1;
-    let staged = match ledger::stage(home) {
-      Ok(staged) => staged,
-      Err(error) => {
-        warnings.push(format!("the usage ledger copy failed: {error:#}"));
-        if staged_path.symlink_metadata().is_ok() {
+    // otherwise install the torn file as the database.
+    let mut staged = Vec::new();
+    for db in sqlite::databases(home) {
+      match db.stage() {
+        Ok(true) => staged.push(db),
+        Ok(false) => {}
+        Err(error) => {
+          warnings.push(format!("{} copy failed: {error:#}", db.label));
+          let staged_path = db.staged_path();
           patterns.push(staged_path.to_string_lossy().into_owned());
         }
-        None
       }
-    };
+    }
     // A store git cannot read reads as no history: it must not stop the backup of everything else.
     let mut unreadable = None;
     let result = memory_store::until_still(
@@ -157,10 +161,10 @@ impl ResticSettings {
       }
       self.forget()
     });
-    if let Some(staged) = &staged
-      && let Err(error) = ledger::cleanup(staged)
-    {
-      warnings.push(format!("the staged usage ledger copy could not be removed: {error:#}"));
+    for db in &staged {
+      if let Err(error) = db.cleanup() {
+        warnings.push(format!("the staged copy of {} could not be removed: {error:#}", db.label));
+      }
     }
     result?;
     Ok(BackupReport { warnings })
@@ -256,7 +260,9 @@ impl ResticSettings {
     }
     let output = command.output().with_context(|| format!("running {}", program.display()))?;
     checked(output, "restic restore")?;
-    ledger::adopt(home, target)?;
+    for db in sqlite::databases(home) {
+      db.adopt(home, target)?;
+    }
     Ok(resolved)
   }
 

@@ -12,7 +12,8 @@ REPO_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
 RELEASES_DIR="${CHARLIEBOT_RELEASES_DIR:-$CHARLIEBOT_RELEASES_HOME}"
 CURRENT="$RELEASES_DIR/current"
 if [ ! -e "$CURRENT" ] && [ ! -L "$CURRENT" ]; then
-  echo "setup: no release at $CURRENT; install one with scripts/release.sh <sha>" >&2
+  echo "setup: no release at $CURRENT. For a first install, see Quick start in README.md." >&2
+  echo "For a later update, run scripts/release.sh <sha>." >&2
   exit 1
 fi
 

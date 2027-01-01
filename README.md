@@ -130,24 +130,61 @@ The screenshots are generated from fabricated demo data by [`dev/readme-screensh
 
 ## Quick start
 
-You need git to clone this repository, and Node.js to run the frontend JavaScript tests. Build the
-server and CLI from `rust/` with the Rust toolchain (1.99), or install the release that CI built for
-a `main` commit:
+Use Ubuntu 24.04 with a systemd user session, sudo, internet access and at least 5 GB free.
+Run these commands in one Bash terminal. You can reach the login page without an agent account.
+
+Install the build tools and Rust, then build the server and CLI.
 
 ```bash
-scripts/release.sh <full main commit>   # download and install the release CI built; prints the switch command
-./scripts/setup.sh                      # provision $CHARLIEBOT_HOME (default ~/.charliebot), sync skills, seed repo-default cron tasks
-# fill in the access key in $CHARLIEBOT_HOME/credentials.yaml: charliebot.access_key
-./scripts/start-server.sh               # start the release that $CHARLIEBOT_RELEASES_DIR/current names
+sudo apt-get update
+sudo apt-get install -y git curl build-essential tzdata
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.99.0
+. "$HOME/.cargo/env"
+git clone https://github.com/chnlich/charlie-bot.git
+cd charlie-bot
+(cd rust && cargo build --release --locked -p charliebot-server -p charliebot-cli)
 ```
 
-A later update installs the next release and switches the live server onto it:
-`scripts/release.sh <commit>` then `scripts/switch-server.sh rust <commit>`. Each script's header
-comment is the one home of its stages, checks and exit codes; these scripts take no other
-documentation.
+Install the build as the current release so setup can find it.
 
-The README you are reading is on `main`. A release serves the checkout of its own commit, so the
-[documentation](docs/project.md) and the prompts and skills it carries move with the release.
+```bash
+sha=$(git rev-parse HEAD)
+releases="$HOME/tools/charliebot-releases"
+mkdir -p "$releases/$sha"
+cp rust/target/release/charliebot rust/target/release/charliebot-server "$releases/$sha/"
+ln -s charliebot-server "$releases/$sha/charliebot-prod"
+ln -s "$sha" "$releases/current"
+./scripts/setup.sh
+```
+
+Without an access key, the server starts with login switched off. Replace `YOUR_ACCESS_KEY`
+with a long, random string of letters and digits before you paste this block.
+
+```bash
+cat >> "$HOME/.charliebot/credentials.yaml" <<'YAML'
+charliebot:
+  access_key: "YOUR_ACCESS_KEY"
+YAML
+./scripts/start-server.sh
+```
+
+Leave the server running in that terminal. Open [http://127.0.0.1:18498/](http://127.0.0.1:18498/)
+on the same machine and enter your key.
+
+Before you send a task, install Claude Code and sign in with `claude` as the same Linux user.
+The starter configuration uses Claude Code for every agent. To use another backend, edit
+`backends` in `~/.charliebot/config.yaml`.
+
+### Update a running server
+
+Keep the server running. You need `gh` signed in to GitHub, a current version of Node.js
+and Chrome. Set `backends.calls.probe` to a working backend for the switch checks.
+
+From the repository at the latest commit on `main`, run `scripts/release.sh "$(git rev-parse HEAD)"`.
+It prints the `scripts/switch-server.sh` command to run next. The first switch stops for
+approval because there’s no previous switch record. See the headers of [release.sh](scripts/release.sh),
+[switch-server.sh](scripts/switch-server.sh) and [prior-check.sh](scripts/switch/prior-check.sh)
+for the checks and approval process.
 
 ## CLI
 

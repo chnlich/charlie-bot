@@ -43,7 +43,7 @@ fn run(dry_run: bool) -> Result<(), String> {
   let cfg = registry.load_config(&home_dir).map_err(|error| error.to_string())?;
 
   provision_home(&cfg, repo.path(), dry_run)?;
-  println!("  Reminder: fill in the secret key charliebot_access_key before first start.");
+  println!("  Before first start, set access_key under charliebot in credentials.yaml.");
   // The provisioning seeds config.yaml on a fresh home; the steps read the config the layout now holds,
   // reloaded after provisioning so the cron listing sees the written file. A dry run
   // writes nothing, so its config is the one it loaded.

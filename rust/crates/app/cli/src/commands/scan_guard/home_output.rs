@@ -302,10 +302,10 @@ mod tests {
     let home = tempfile::tempdir().unwrap();
     let home = home.path().to_str().unwrap();
     for command in [
-      "ssh host4 'ls ~/workspace ~/code | head -30; ls -t ~/scratch'",
-      "ls -d ~/demo-research ~/*/demo-research 2>/dev/null",
-      "rg -n \"pixi\" ~/demo-envelope/docs/guide.md",
-      "ssh host2a 'tail -n 30 ~/charliebot_runs/20261226T212856-0ae200/log'",
+      "ssh build-a 'ls ~/albums ~/prints | head -12; ls -t ~/proofs'",
+      "ls -d ~/kite_club ~/*/kite_club 2>/dev/null",
+      "rg -n \"lantern\" ~/paper_garden/docs/guide.md",
+      "ssh build-b 'tail -n 16 ~/book_fair/20250308T090000-abc123/log'",
       "timeout 60 ssh -o BatchMode=yes h \"bash -lc 'du -sh $HOME/new | sort -h'\"",
       "if [ -d ~/new ]; then stat ~/new/a && wc -l ~/new/a; fi",
       "locate -l 20 ~/new/",

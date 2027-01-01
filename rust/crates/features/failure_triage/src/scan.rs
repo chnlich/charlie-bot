@@ -453,7 +453,7 @@ mod tests {
       1,
       "synthetic",
       "",
-      "2026-10-19T06:09:24Z ERROR codex_core::session: failed to load skill /home/synthetic/skills/a/SKILL.md: \
+      "2025-02-03T04:05:06Z ERROR codex_core::session: failed to load skill /home/synthetic/skills/a/SKILL.md: \
        missing YAML frontmatter delimited by ---\n",
     );
     let judge =

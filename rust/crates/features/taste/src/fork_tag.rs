@@ -78,10 +78,7 @@ mod tests {
   fn a_leading_tag_is_stripped_and_a_tag_elsewhere_is_kept() {
     assert_eq!(strip_leading("[F1] Which store?"), "Which store?");
     assert_eq!(strip_leading("[F12]  长问题"), "长问题");
-    assert_eq!(
-      strip_leading("[E] 要不要把 9 次断开发给 Google 问？"),
-      "要不要把 9 次断开发给 Google 问？"
-    );
+    assert_eq!(strip_leading("[E] 要不要把示例问题发给服务商？"), "要不要把示例问题发给服务商？");
     assert_eq!(strip_leading("[2] Which store?"), "Which store?");
     assert_eq!(strip_leading("[e] Which store?"), "Which store?");
     assert_eq!(strip_leading("[0] Which store?"), "Which store?");

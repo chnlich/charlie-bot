@@ -782,7 +782,7 @@ mod tests {
 
   #[test]
   fn a_download_admits_the_slack_file_host_for_both_tokens() {
-    let url = format!("https://{}/files-pri/T0B9ZNJRCLA-F0CBAJF074H/image.png", token::FILE_HOST);
+    let url = format!("https://{}/files-pri/T0SYNTHETIC-F0SYNTHETIC/image.png", token::FILE_HOST);
 
     for kind in [TokenKind::User, TokenKind::Bot] {
       token::admit_download(kind, &url).unwrap();
@@ -804,7 +804,7 @@ mod tests {
     let (_dir, path) = output_path();
     let png = b"\x89PNG\r\n\x1a\nsynthetic-image-bytes";
     let (url, receiver) = stub_with_type(200, "image/png", png);
-    let file_url = format!("{url}/files-pri/T0B9ZNJRCLA-F0CBAJF074H/image.png");
+    let file_url = format!("{url}/files-pri/T0SYNTHETIC-F0SYNTHETIC/image.png");
     let user_token = token::token(home.path(), TokenKind::User).unwrap();
 
     let bytes = download::download(&file_url, &path, TokenKind::User, &user_token).unwrap();
@@ -813,7 +813,7 @@ mod tests {
     assert_eq!(bytes, png.len());
     assert_eq!(std::fs::read(&path).unwrap(), png);
     assert!(
-      request.starts_with("GET /api/files-pri/T0B9ZNJRCLA-F0CBAJF074H/image.png HTTP/1.1"),
+      request.starts_with("GET /api/files-pri/T0SYNTHETIC-F0SYNTHETIC/image.png HTTP/1.1"),
       "{request}"
     );
     assert!(request.to_ascii_lowercase().contains(&format!("authorization: bearer {USER_TOKEN}")));

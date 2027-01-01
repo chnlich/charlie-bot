@@ -8,7 +8,7 @@ const {
 
 const {loadArtifactCommentsContext} = require('./artifact_comments_vm_context');
 const {createStorage} = require('./lib/dom_vm');
-const {HEADING_11_12, REC_TEXT, Q1_TEXT, makeFork, makeForkPage} = require('./artifact_fork_fixture');
+const {HEADING, REC_TEXT, Q1_TEXT, makeFork, makeForkPage} = require('./artifact_fork_fixture');
 const {mulberry32} = require('./mulberry32');
 const {jsonResponse} = require('./lib/fetch_mock');
 
@@ -1484,8 +1484,8 @@ test('re-anchor never marks a layer node, even when its text matches a draft quo
 
 // ---------------------------------------------------------------------------
 // The locator names the item: the fork question segment and the (k of m)
-// suffix. The fork fixture mirrors the 11-12 briefing page, where the same rec
-// line in ten forks sent two byte-identical locators to the session.
+// suffix. The fork fixture mirrors a briefing page, where the same rec
+// line in several forks sent byte-identical locators to the session.
 // ---------------------------------------------------------------------------
 
 // Records every fetch; the POST body lands in `calls` for the message assertions.
@@ -1530,17 +1530,17 @@ test('the same rec line in two forks locates its own fork and needs no occurrenc
     {block: page.fork1.rec, text: '做'},
     {block: page.fork2.rec, text: '不做'},
   ]);
-  // The two question heads are the 11-12 page's, cut at 30 characters: the
+  // The two question heads are the fixture's, cut at 30 characters: the
   // locator alone must tell the session which item each reply belongs to.
   assert.equal(
     content,
     [
       '[Artifact comments · ' + SESSION_270_PLAN_PATH + '] (2)',
       '',
-      '1. ▸ ' + HEADING_11_12 + ' › Q1 "要不要处理 Yuesheng 的请求：在 11/12（周四，…" › "' + REC_TEXT + '"',
+      '1. ▸ ' + HEADING + ' › Q1 "要不要请绘本馆的志愿者帮忙：在春季故事会开始前，把蓝色书架上…" › "' + REC_TEXT + '"',
       '   ↳ 做',
       '',
-      '2. ▸ ' + HEADING_11_12 + ' › Q2 "要不要回应 FPT 的 CPU 容量答复：明年前没有容量，之…" › "' + REC_TEXT + '"',
+      '2. ▸ ' + HEADING + ' › Q2 "要不要给手工小组回信：他们想在下午的折纸课上用彩纸做一座桥，…" › "' + REC_TEXT + '"',
       '   ↳ 不做',
     ].join('\n')
   );
@@ -1579,7 +1579,7 @@ test('a comment on the fork question line itself carries no question segment', a
     [
       '[Artifact comments · ' + SESSION_270_PLAN_PATH + '] (1)',
       '',
-      '1. ▸ ' + HEADING_11_12 + ' › "1 ' + Q1_TEXT + '"',
+      '1. ▸ ' + HEADING + ' › "1 ' + Q1_TEXT + '"',
       '   ↳ 问句本身',
     ].join('\n')
   );
@@ -1667,7 +1667,7 @@ test('five cells of one text each get their own (k of m) locator and no before l
 test('the same sentence under two numbered questions keeps each question label', async () => {
   const SAME = '两个问题下面的同一句话，只靠问题标签分开。';
   const page = {fork1: makeFork('1', SAME), fork2: makeFork('2', SAME)};
-  const heading = makeBlock(HEADING_11_12);
+  const heading = makeBlock(HEADING);
   heading.tagName = 'H2';
   const content = await sendCommentsFor([heading, page.fork1.fork, page.fork2.fork], [
     {block: page.fork1.rec, text: '做'},
@@ -1678,10 +1678,10 @@ test('the same sentence under two numbered questions keeps each question label',
     [
       '[Artifact comments · ' + SESSION_270_PLAN_PATH + '] (2)',
       '',
-      '1. ▸ ' + HEADING_11_12 + ' › Q1 "' + SAME + '" › "' + REC_TEXT + '"',
+      '1. ▸ ' + HEADING + ' › Q1 "' + SAME + '" › "' + REC_TEXT + '"',
       '   ↳ 做',
       '',
-      '2. ▸ ' + HEADING_11_12 + ' › Q2 "' + SAME + '" › "' + REC_TEXT + '"',
+      '2. ▸ ' + HEADING + ' › Q2 "' + SAME + '" › "' + REC_TEXT + '"',
       '   ↳ 不做',
     ].join('\n')
   );

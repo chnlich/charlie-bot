@@ -352,10 +352,10 @@ fn prose_slugs_and_titles_match_their_entities_and_never_their_generic_words() {
       "Drinks body.",
     ),
     memory_view(
-      "tracker-notes",
-      "linear-defaults",
-      "Linear defaults and command conventions",
-      "Tracker body.",
+      "board-notes",
+      "quillboard-defaults",
+      "Quillboard defaults and command conventions",
+      "Board body.",
     ),
     memory_view("gate-notes", "approval-gates", "Action approval gates", "Gate body."),
   ]);
@@ -369,8 +369,8 @@ fn prose_slugs_and_titles_match_their_entities_and_never_their_generic_words() {
     ["memory:drink-notes/beverage-order-preferences"]
   );
   assert_eq!(
-    matched_keys(&catalog, "the linear tracker"),
-    ["memory:tracker-notes/linear-defaults"]
+    matched_keys(&catalog, "the quillboard board"),
+    ["memory:board-notes/quillboard-defaults"]
   );
   assert_eq!(matched_keys(&catalog, "approval-gates"), ["memory:gate-notes/approval-gates"]);
 }
@@ -387,18 +387,21 @@ fn title_entities_name_identifiers_acronyms_and_proper_nouns_but_not_generic_wor
 
 #[test]
 fn public_tool_names_in_a_title_are_entities_and_a_sentence_start_word_is_not() {
-  let title = "Enroll with Okta and Tailscale; DCP and SLURM rules, Grafana dashboards";
+  let title = "Enroll with ExampleSSO and ExampleVPN; QZX and VBN rules, Zorlia dashboards";
   let triggers = title_entities("access-notes", title);
-  let expected = ["dcp", "grafana", "okta", "slurm", "tailscale"];
+  let expected = ["examplesso", "examplevpn", "qzx", "vbn", "zorlia"];
   assert_eq!(triggers.iter().map(String::as_str).collect::<Vec<_>>(), expected);
   let tree = Tree::new();
   let catalog = tree.catalog(&[memory_view(
     "access-topic",
     "access-notes",
-    "Enroll with Okta and Tailscale",
+    "Enroll with ExampleSSO and ExampleVPN",
     "Body.",
   )]);
-  assert_eq!(matched_keys(&catalog, "enroll with okta"), ["memory:access-topic/access-notes"]);
+  assert_eq!(
+    matched_keys(&catalog, "enroll with examplesso"),
+    ["memory:access-topic/access-notes"]
+  );
 }
 
 #[test]
@@ -419,31 +422,36 @@ fn a_skill_matches_by_its_slug_and_its_using_tool_and_its_description_names_no_s
 #[test]
 fn a_memory_title_claims_no_word_another_source_owns_nor_a_shared_organization_prefix() {
   let tree = Tree::new();
-  write(&tree.workspace.join("acme-research/CLAUDE.md"), &guide("Research guide"));
-  write(&tree.workspace.join("acme-envelope/CLAUDE.md"), &guide("Envelope guide"));
-  write(&tree.checkout.join("skills/feishu/SKILL.md"), &skill("Reads the workspace pages"));
-  write(&tree.checkout.join("skills/linear/SKILL.md"), &skill("Reads the tracker"));
+  write(&tree.workspace.join("example-research/CLAUDE.md"), &guide("Research guide"));
+  write(&tree.workspace.join("example-envelope/CLAUDE.md"), &guide("Envelope guide"));
+  write(&tree.checkout.join("skills/notewiki/SKILL.md"), &skill("Reads the workspace pages"));
+  write(&tree.checkout.join("skills/taskdeck/SKILL.md"), &skill("Reads the board"));
   let catalog = tree.catalog(&[
     memory_view(
-      "personal-assistant",
-      "remote-wfh-policy",
-      "The Acme WFH policy: canonical Feishu page",
-      "Policy body.",
+      "garden-club",
+      "seed-swap-rota",
+      "The Example QZX rota, posted on Notewiki",
+      "Rota body.",
     ),
-    memory_view("sample-topic", "slack-linear-wiring", "Ops alert: Linear wiring", "Wiring body."),
+    memory_view(
+      "orchard-feed",
+      "pump-taskdeck-hookup",
+      "Orchard pump: Taskdeck hookup",
+      "Hookup body.",
+    ),
   ]);
-  let policy = ["memory:personal-assistant/remote-wfh-policy"];
-  let wiring = ["memory:sample-topic/slack-linear-wiring"];
-  // The entries keep the identifiers that they own: the `WFH` acronym, their topics and their full slugs.
-  assert_eq!(matched_keys(&catalog, "check the wfh rules"), policy);
-  assert_eq!(matched_keys(&catalog, "remote-wfh-policy"), policy);
-  assert_eq!(matched_keys(&catalog, "sample-topic status"), wiring);
-  assert_eq!(matched_keys(&catalog, "slack-linear-wiring"), wiring);
-  // Another source owns `Feishu` and `Linear`, so only that source matches them, and `Acme` is a prefix that two
-  // repositories share, so no entry matches it.
-  assert_eq!(matched_keys(&catalog, "feishu"), ["skill:feishu"]);
-  assert_eq!(matched_keys(&catalog, "linear"), ["skill:linear"]);
-  assert!(matched_keys(&catalog, "acme").is_empty());
+  let rota = ["memory:garden-club/seed-swap-rota"];
+  let hookup = ["memory:orchard-feed/pump-taskdeck-hookup"];
+  // The entries keep the identifiers that they own: the `QZX` acronym, their topics and their full slugs.
+  assert_eq!(matched_keys(&catalog, "check the qzx rules"), rota);
+  assert_eq!(matched_keys(&catalog, "seed-swap-rota"), rota);
+  assert_eq!(matched_keys(&catalog, "orchard-feed status"), hookup);
+  assert_eq!(matched_keys(&catalog, "pump-taskdeck-hookup"), hookup);
+  // Another source owns `Notewiki` and `Taskdeck`, so only that source matches them, and `Example` is a prefix that
+  // two repositories share, so no entry matches it.
+  assert_eq!(matched_keys(&catalog, "notewiki"), ["skill:notewiki"]);
+  assert_eq!(matched_keys(&catalog, "taskdeck"), ["skill:taskdeck"]);
+  assert!(matched_keys(&catalog, "example").is_empty());
 }
 
 #[test]
@@ -452,11 +460,11 @@ fn a_memory_title_keeps_the_tool_and_cluster_identifiers_that_its_entry_owns() {
   let catalog = tree.catalog(&[memory_view(
     "access-topic",
     "access-notes",
-    "Enroll with Okta, Tailscale and DCP; lab-k8s and SLURM",
+    "Enroll with ExampleSSO, ExampleVPN and QZX; test-k8s and VBN",
     "Body.",
   )]);
   let access = ["memory:access-topic/access-notes"];
-  for signal in ["enroll with okta", "tailscale", "dcp", "lab-k8s", "slurm"] {
+  for signal in ["enroll with examplesso", "examplevpn", "qzx", "test-k8s", "vbn"] {
     assert_eq!(matched_keys(&catalog, signal), access, "signal: {signal}");
   }
 }

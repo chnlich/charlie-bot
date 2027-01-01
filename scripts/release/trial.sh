@@ -550,6 +550,12 @@ if ! STAND_IN_OPTIONS=$("$TRIAL_CLI" release-helper stand-in-options "$REPO_ROOT
   printf 'trial setup failed: the stand-in options of the default memory-curator, reason above\n' >&2
   exit 1
 fi
+# A seed can supply a backend for sessions outside the default task's model families.
+if [[ -n $SEED_HOME && -f $SEED_HOME/.backend-option.json ]]; then
+  seed_option=$(jq -cse 'if length == 1 and (.[0] | type == "object") then .[0] else error("expected one backend option") end' \
+    "$SEED_HOME/.backend-option.json") || preflight_fail "invalid seed backend option"
+  STAND_IN_OPTIONS+=$'\n'"- $seed_option"
+fi
 STAND_IN_OPTION_LINES=$(sed 's/^/    /' <<<"$STAND_IN_OPTIONS")
 
 # The mock home's sessions name the backend mock-backend. The trial configures it as a pool whose label has the live pool

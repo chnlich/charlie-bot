@@ -35,7 +35,16 @@ A task can keep its checkout across work and review. Automatic cleanup targets c
 
 ### 3.3 Repository Layout
 
-[README.md](../README.md) maps the repository. The application lives in `rust/` and `web/`. For the instructions agents receive, start in `prompts/` and `skills/`. Operators use `configs/` and `scripts/`, while repository maintenance tools live in `dev/`.
+| Path | What you’ll find |
+| --- | --- |
+| `README.md`, `LICENSE`, `AGENTS.md` | Introduction and installation, MIT license and contributor rules |
+| `docs/` | Project specification, [operations guide](operations.md), design documents and images |
+| `rust/` | [Server and CLI workspace](../rust/README.md) |
+| `web/` | Templates, static assets, feature and backend packages, and browser tests |
+| `prompts/`, `skills/` | Agent instructions, page templates and shared skills |
+| `hooks/turn_end.json` | Checks at the end of a turn |
+| `configs/`, `scripts/` | Example configuration, default schedules, setup, skill sync and release scripts |
+| `dev/`, `.github/workflows/` | Maintenance tools, remote runner, improvement prompts and CI workflows |
 
 ## 4. Roles and the Task Tree
 
@@ -50,6 +59,32 @@ A lead can start an improvement loop with `charliebot improve start` to repeat c
 ### 4.2 Sessions and Task Tree
 
 A session holds the conversation for one node in the tree. A user or schedule can start a root session. Delegation adds a child, and a child's report goes back to its parent. Use `charliebot session tree` to see the relationships.
+
+This example shows implementation tasks in a repository that allows direct landing.
+
+```mermaid
+flowchart TB
+  you(["You"])
+  cron(["Scheduled task"])
+
+  subgraph team ["Agent team"]
+    lead["Lead session"] -- "delegates" --> nested["Nested lead"]
+    nested -- "delegates" --> w1["Worker in its own git worktree"]
+    nested -- "delegates" --> w2["Worker in its own git worktree"]
+    cron -- "starts work" --> lead2["Lead session"]
+    lead2 -- "delegates" --> w3["Worker in its own git worktree"]
+    w1 -- "result" --> rev["Review and land"]
+    w2 -- "result" --> rev
+    w3 -- "result" --> rev2["Review and land"]
+    rev -- "charliebot land" --> base[("Base branch")]
+    rev2 -- "charliebot land" --> base
+  end
+
+  you -- "Give a goal" --> lead
+  lead -. "Ask for decisions or help" .-> you
+  base -- "Review the result" --> you
+  lead -. "Report choices and reasons" .-> you
+```
 
 A run is one execution within that history. Work and review share a task, so a reader can trace a result back to the original request. `rust/crates/infra/core/src/run_kind.rs` defines the run kinds, including the conditions check that evaluates a finished `script-run` against its listed tests.
 
@@ -111,11 +146,15 @@ Use `charliebot taste query --domain <domain>` to read the user's choices in com
 
 ### 8.3 Context
 
+`scripts/sync-skills.sh` makes both shared and host-specific skills available to agents.
+
 The task spec identifies the sources a worker needs. Compaction makes room for further turns in long conversations. The Claude Code driver's `context_window` sets the automatic compaction window (minimum 100000). It is optional for `cc-claude` and required for `cc-anthropic-compatible`. See `rust/crates/backends/all/src/drivers/claude_code/README.md` for defaults and section 9.2 for routing.
 
 ## 9. Backends, Pools and Call Classes
 
 ### 9.1 Backends
+
+Choose a CLI such as Claude Code, Codex, Gemini CLI, OpenCode, Charlie Code, Antigravity CLI or Devin, or configure an Anthropic-compatible or OpenAI-compatible endpoint.
 
 A backend option describes how to run an agent. Its `type` selects a driver under `rust/crates/backends/all/src/drivers/`. Start with `configs/config.example.yaml`. The server needs at least one entry in `backends.options` and a target for `backends.calls.new_session` (`rust/crates/infra/core/src/config.rs`).
 
@@ -141,10 +180,12 @@ The session WebSocket carries live updates. The stored conversation in `data/cha
 
 ## 12. User Interface
 
-Use the sidebar to filter, star or archive sessions (`web/static/js/sidebar/`). Within a session, **For you** focuses on replies to the user, **Everything** shows the conversation in detail, and **Status** shows progress and decisions waiting on the user (`web/templates/index.html`).
+Use the sidebar to filter, star, fork or archive sessions (`web/static/js/sidebar/`). Within a session, **For you** focuses on replies to the user, **Everything** shows the conversation in detail, and **Status** shows progress and decisions waiting on the user (`web/templates/index.html`).
 
-- **Side questions** use a fork of the conversation so a question can be answered separately (`rust/crates/features/side_question/src/ask.rs`).
-- **Terminal** and **Plans** are available alongside chat. The trace viewer uses Perfetto (`web/features/trace/templates/perfetto.html`).
+- **Usage** shows session context and provider quotas when readings are available.
+- **Host authentication** at `/host-auth` lets you handle browser logins and approve sudo requests.
+- **Side questions** use a fork of the conversation and can return token usage with the answer (`rust/crates/features/side_question/src/ask.rs`).
+- **Terminal** uses tmux. Open **Plans** alongside chat or visit `/diff` to compare files. The trace viewer uses Perfetto (`web/features/trace/templates/perfetto.html`).
 - **Voice** sends push-to-talk recordings for transcription through a configured `voice.backends.<id>` (`rust/crates/features/voice/src/config.rs`). Set `voice.talk.trial` for a live Talk session. The server relays one conversation at a time and keeps the key on the server (`rust/crates/features/voice/src/talk/live_relay.rs`).
 - **Files** can be browsed by absolute path through `/absolute_filepath/`. Consider the server user's file permissions when granting access to the interface (`rust/crates/features/files/src/api.rs`).
 - **Shared browser** pairs a Chrome extension at `/browser/connect` for commands from `charliebot browser` (`rust/crates/features/browser/src/entry.rs`).

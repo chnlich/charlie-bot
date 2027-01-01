@@ -1,4 +1,5 @@
-//! Each session's newest run that records a backend, as [`crate::Store::latest_run_backend`] keeps it.
+//! Each session's newest run that records a backend, as
+//! [`crate::Store::latest_run_backend`] keeps it.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
@@ -9,10 +10,11 @@ use crate::run_record::{RunRecord, run_sort_key};
 /// The newest run that records a backend: its `(started_at, id)` key and that backend.
 pub(crate) type NewestBackend = Option<((UtcDateTime, String), String)>;
 
-/// Each session's [`NewestBackend`], kept once read. The walk behind it stats every run record, which
-/// takes seconds on a long-lived session whose files left the page cache. An entry stays current
-/// because every run-record write reaches [`NewestBackends::wrote`] and every change that names no
-/// record reaches [`NewestBackends::forget`], both after the session's records generation moved.
+/// Each session's [`NewestBackend`], kept once read. The walk behind it stats every run record,
+/// which takes seconds on a long-lived session whose files left the page cache. An
+/// entry stays current because every run-record write reaches [`NewestBackends::wrote`] and every
+/// change that names no record reaches [`NewestBackends::forget`], both after the session's records
+/// generation moved.
 #[derive(Default)]
 pub(crate) struct NewestBackends(Mutex<HashMap<String, NewestBackend>>);
 

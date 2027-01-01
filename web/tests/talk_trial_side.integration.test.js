@@ -636,11 +636,17 @@ test('the answer to what he asked is told before the older news that was waiting
   try {
     let page;
     const initial = sessions();
-    initial[0].messages.push({role: 'assistant', event_index: 1, content: '旧快递已退回。', answer: '旧快递已退回。',
+    initial[0].messages.push({role: 'assistant', event_index: 1, content: 'TELL: 旧快递已退回。', answer: 'TELL: 旧快递已退回。',
       timestamp: new Date(Date.now() - 6 * 86400000).toISOString()});
     ({page, targetId} = await openListeningTrial(chrome, server.base, SIZES[0], initial));
     // The page's first read is over before anything arrives, so nothing counts as told by an earlier talk.
     await new Promise((resolve) => setTimeout(resolve, 2500));
+    // He says something, and the front answers.
+    await page.evaluate('window.__fake.micGain.value = 0.5; true');
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await page.evaluate('window.__fake.micGain.value = 0; true');
+    await until(() => page.evaluate(`document.querySelector('#talk-trial-log').textContent.includes('answer1')`),
+      'his line to be answered', 20000);
     await page.evaluate(`(() => {
       // The fake front answers a result inside send(); the real service answers after the page has noted the handover.
       const socket = window.__fake.socket;
@@ -649,10 +655,10 @@ test('the answer to what he asked is told before the older news that was waiting
       const session = window.__fake.sessions.find((s) => s.id === '${TRIAL_SESSION}');
       const add = (message) => session.messages.push({...message, event_index: session.messages.length + 1});
       add({role: 'agent_message', content: 'Waiting on the user: a parcel'});
-      add({role: 'assistant', content: '快递到了，在前台。', answer: '快递到了，在前台。', timestamp: 'news'});
+      add({role: 'assistant', content: 'TELL: 快递到了，在前台。', answer: 'TELL: 快递到了，在前台。', timestamp: 'news'});
       add({role: 'separator'});
       add({role: 'user', input_mode: 'talk', content: 'User: 绿植浇了吗', request_id: 'line'});
-      add({role: 'assistant', content: '绿植已经浇过了。', answer: '绿植已经浇过了。', timestamp: 'answer'});
+      add({role: 'assistant', content: 'TELL: 绿植已经浇过了。', answer: 'TELL: 绿植已经浇过了。', timestamp: 'answer'});
       add({role: 'separator'});
       return true;
     })()`);
@@ -695,7 +701,7 @@ test('an answer that becomes ready before a noise is still told after the reply'
       const session = window.__fake.sessions.find((s) => s.id === '${TRIAL_SESSION}');
       const add = (message) => session.messages.push({...message, event_index: session.messages.length + 1});
       add({role: 'user', input_mode: 'talk', content: 'User: 绿植浇了吗', request_id: 'line'});
-      add({role: 'assistant', content: '绿植已经浇过了。', answer: '绿植已经浇过了。', timestamp: 'answer'});
+      add({role: 'assistant', content: 'TELL: 绿植已经浇过了。', answer: 'TELL: 绿植已经浇过了。', timestamp: 'answer'});
       add({role: 'separator'});
       return true;
     })()`);

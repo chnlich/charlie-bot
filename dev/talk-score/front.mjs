@@ -32,8 +32,8 @@ let next = 0;
 await Promise.all(Array.from({length: JOBS}, async () => {
   while (next < jobs.length) {
     const [name, run] = jobs[next++];
-    const status = VOICE_SCRIPTS[name].status || STATUS;
-    const sess = new VoiceSession({rules: RULES, status, hints: liveHints()});
+    const {status = STATUS, page = null} = VOICE_SCRIPTS[name];
+    const sess = new VoiceSession({rules: RULES, status, page, hints: liveHints()});
     const started = Date.now();
     try {
       await sess.connect();

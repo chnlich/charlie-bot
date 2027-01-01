@@ -496,7 +496,11 @@ pub type IdleDueFn = fn(&Arc<FeatureContext>, &str, UtcDateTime) -> anyhow::Resu
 /// start after. A derived source that fails gives one item held by the reading session. The reader keeps what it has
 /// read, so a caller asks with a time that never goes back.
 pub type SessionNewsFn = Arc<
-  dyn Fn(Arc<FeatureContext>, String, UtcDateTime) -> BoxFuture<'static, anyhow::Result<SessionNews>>
+  dyn Fn(
+      Arc<FeatureContext>,
+      String,
+      Option<UtcDateTime>,
+    ) -> BoxFuture<'static, anyhow::Result<SessionNews>>
     + Send
     + Sync,
 >;

@@ -1,39 +1,16 @@
-// The events view can place a talk line after its turn's separator. Read in event order so that a
-// finished answer can be spoken while the back works on the next line.
+// The back's texts that the front is to speak. The back marks a text the person should hear now with `TELL:`, or
+// `TELL(thing):` (prompts/talk_session.md); every other text only reaches the page of facts. The controller takes one
+// marked text at a time (talk-trial-client.js), and once the front's sound for it has begun it is told.
 //
-// The record of told answers is per browser. The browser also keeps the request id of the last talk line the server took
-// from it. When the newest talk line of the session is another one, another browser has talked since, and every answer
-// before that line counts as told.
+// The events view can place a talk line after its turn's separator, so the session is read in event order. The record of
+// told texts is per browser. The browser also keeps the request id of the last talk line the server took from it. When
+// the newest talk line of the session is another one, another browser has talked since, and every text before that line
+// counts as told.
 //
-// At opening, answers to him expire after ten minutes and news after twelve hours. Words addressed to the front
-// retire the whole audible handover and the answers already waiting when he finished speaking. Unplayed news stays.
-//
-// An answer to a line of his is told before every other waiting text: the server's news and other sessions' messages
-// wait until his answers are told.
-//
-// Waiting texts are handed to the front oldest first, a few at a time, the next few once the front has told those. A
-// correction keeps its place in that order, so one past the handover of the text it corrects is told after that text.
-// His answers and the news never share a handover. News is held while the back has a line of his and has not finished
-// its turn for it, for TALK_TRIAL_NEWS_HOLD_MS at most.
+// An answer to a line of his is told for ten minutes and any other marked text for twelve hours. The newest answer to
+// him goes first, then the others oldest first. A later text on the same thing replaces the earlier.
 const TALK_REPLY_LIMIT = 60;
-// The most texts one handover holds. The front merges more into one sentence and drops their figures
-// (dev/talk-score/handover.mjs). It can merge two as well; the notes beside a result ask it not to (talk-trial-frames.js).
-const TALK_TRIAL_HANDOVER_TEXTS = 2;
-// A single longer text goes alone.
-const TALK_TRIAL_HANDOVER_CHARS = 750;
-const TALK_TRIAL_NEWS_HOLD_MS = 40000;
-
-// The oldest of `queue` that go in one handover: all his answers or all news.
-function talkTrialHandover(queue, maxTexts = TALK_TRIAL_HANDOVER_TEXTS) {
-  const items = [queue[0]];
-  let chars = queue[0].text.length;
-  for (const item of queue.slice(1, maxTexts)) {
-    chars += item.text.length;
-    if (item.him !== queue[0].him || chars > TALK_TRIAL_HANDOVER_CHARS) break;
-    items.push(item);
-  }
-  return items;
-}
+const TALK_TRIAL_TELL = /^\s*TELL(?:\s*[(（]([^)）]*)[)）])?\s*[:：]\s*/;
 
 function talkToldIds(storage, key) {
   try {
@@ -65,8 +42,6 @@ function talkAnswerGroups() {
       lines = lines.filter((line) => !takes(line, message.event_index));
       return lines.length < before;
     },
-    // Whether a line of his still waits for the end of its turn.
-    open: () => lines.length > 0,
     turnEnd(separator) {
       lines = lines.filter((line) => !takes(line, separator.event_index))
         .map((line) => ({received: line.received, starts: true}));
@@ -78,12 +53,8 @@ function talkAnswerGroups() {
 function createTalkReplies(deps, sessionId) {
   const key = `charliebot-talk-trial-told-${sessionId}`;
   const told = talkToldIds(deps.storage, key);
-  const openedAt = Date.now();
   const known = new Set(told);
-  const queue = [];
-  let floor = null;
-  const handedKey = `charliebot-talk-trial-handed-${sessionId}`;
-  const handed = talkToldIds(deps.storage, handedKey);
+  let queue = [];
   const lineKey = `charliebot-talk-trial-line-${sessionId}`;
   // Read before this talk sends a line.
   let ownLine = null;
@@ -94,18 +65,14 @@ function createTalkReplies(deps, sessionId) {
   }
   // The lines this talk sends say nothing about who held the talk before it.
   const sending = new Set();
-  // Sent batches with a line of his that no poll has shown yet.
-  const unseen = new Set();
-  // Whether the newest poll showed a line of his whose turn still runs.
-  let open = false;
-  // Since when news has been held for his line, or null.
-  let heldSince = null;
-  // Marked answers up to this event index were told by an earlier talk in another browser.
-  let elsewhere = -1;
+  // Marked texts up to this event index were told by an earlier talk in another browser; null before the first poll.
+  let elsewhere = null;
 
-  function save(at, ids) {
+  function markTold(index) {
+    queue = queue.filter((item) => item.index !== index);
+    told.add(index);
     try {
-      deps.storage?.setItem(at, JSON.stringify([...ids].slice(-TALK_REPLY_LIMIT)));
+      deps.storage?.setItem(key, JSON.stringify([...told].slice(-TALK_REPLY_LIMIT)));
     } catch {
       // Keep the record in memory if the browser refuses the write.
     }
@@ -113,85 +80,55 @@ function createTalkReplies(deps, sessionId) {
 
   function enqueue(message, text, him) {
     // A running turn's message takes the index of each tool call or thought that joins it; its timestamp stays.
-    // A talk line ends that growth, so an answer finished before the line keeps an index below the line's.
     const index = message.timestamp || message.event_index;
-    if (!text || text === '-' || known.has(index)) return;
+    const mark = TALK_TRIAL_TELL.exec(text);
+    if (!mark || known.has(index)) return;
     known.add(index);
-    // Recorded, so it stays told after this browser's own line becomes the newest.
-    const age = openedAt - Date.parse(message.timestamp);
-    if (message.event_index <= elsewhere || age > (him ? 10 : 12 * 60) * 60000) {
-      told.add(index);
-      save(key, told);
-      return;
+    const words = text.slice(mark[0].length).trim();
+    if (!words || words === '-') return;
+    if (message.event_index <= elsewhere) return markTold(index);
+    const thing = mark[1]?.trim();
+    if (thing) {
+      for (const item of queue.filter((earlier) => earlier.thing === thing)) markTold(item.index);
     }
-    const older = him ? queue.findIndex((item) => !item.him) : -1;
-    queue.splice(older < 0 ? queue.length : older, 0, {index, text, him});
+    queue.push({index, text: words, thing, him, at: Date.parse(message.timestamp)});
   }
 
   return {
     async poll() {
       const page = await talkEvents(deps.fetchFn, sessionId, TALK_REPLY_LIMIT, TALK_NEWEST_BEFORE);
       const messages = page.messages.slice().sort((a, b) => a.event_index - b.event_index);
-      if (floor === null) {
+      if (elsewhere === null) {
         const talk = messages.findLast((m) => m.role === 'user' && m.input_mode === 'talk' && !sending.has(m.request_id));
-        if (talk && talk.request_id !== ownLine) elsewhere = talk.event_index;
-        const closed = messages.findLast((m) => m.role === 'separator');
-        floor = talk?.event_index ?? (page.has_more ? -1 : closed?.event_index ?? -1);
+        elsewhere = talk && talk.request_id !== ownLine ? talk.event_index : -1;
       }
       const groups = talkAnswerGroups();
       let marked = false;
       let last = null;
       for (const message of messages) {
-        unseen.delete(message.request_id);
         groups.input(message);
         if (message.role === 'assistant') {
           last = message;
           // A later poll can add the mark to a message we already saw.
           if (typeof message.answer === 'string') {
             marked = true;
-            enqueue(message, message.answer.trim(), groups.answersHim(message));
+            enqueue(message, message.answer, groups.answersHim(message));
           }
         }
         if (message.role !== 'separator') continue;
-        if (!marked && last && message.event_index > floor) enqueue(last, last.content.trim(), groups.answersHim(last));
+        if (!marked && last) enqueue(last, last.content, groups.answersHim(last));
         groups.turnEnd(message);
         marked = false;
         last = null;
       }
-      open = groups.open();
     },
-    // The handover due now, or null: {items, again}. `unsent` says a line of his has not reached the back yet.
-    next(unsent = false) {
-      const waits = unsent || open || unseen.size > 0;
-      if (!waits) heldSince = null;
-      if (!queue.length) return null;
-      const {him} = queue[0];
-      if (!him && waits) {
-        heldSince ??= deps.now();
-        if (deps.now() - heldSince < TALK_TRIAL_NEWS_HOLD_MS) return null;
-      }
-      const items = talkTrialHandover(queue);
-      return {items, again: handed.has(queue[0].index)};
+    // The text to tell next, `{index, text, him}`, or null.
+    next() {
+      queue = queue.filter((item) => !(Date.now() - item.at > (item.him ? 10 : 12 * 60) * 60000));
+      return queue.findLast((item) => item.him) ?? queue[0] ?? null;
     },
-    handed(index) {
-      handed.add(index);
-      save(handedKey, handed);
-    },
-    waitingAnswers: () => queue.filter((item) => item.him),
-    told(index) {
-      const at = queue.findIndex((item) => item.index === index);
-      if (at < 0) return;
-      queue.splice(at, 1);
-      told.add(index);
-      save(key, told);
-      handed.delete(index);
-      save(handedKey, handed);
-    },
-    sending(requestId, content) {
-      sending.add(requestId);
-      if (/^User: /m.test(content)) unseen.add(requestId);
-    },
-    refused: (requestId) => unseen.delete(requestId),
+    told: markTold,
+    sending: (requestId) => sending.add(requestId),
     sent(requestId) {
       try {
         deps.storage?.setItem(lineKey, requestId);

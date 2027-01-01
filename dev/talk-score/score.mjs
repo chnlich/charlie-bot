@@ -170,7 +170,10 @@ function backScores(data) {
   }
   const handoff = results.filter((r) => CASES.get(r.id)?.kind === 'handoff');
   for (const r of handoff) {
-    if (r.detail) r.pass = Object.values(handoffMarks(CASES.get(r.id), r.target, String(r.detail.last || ''))).every(Boolean);
+    if (r.detail) {
+      const {last = '', sent = ''} = r.detail;
+      r.pass = Object.values(handoffMarks(CASES.get(r.id), r.target, String(last), String(sent))).every(Boolean);
+    }
   }
   const routing = results.filter((r) => r.pass !== undefined && r.target !== undefined && !unknown.includes(r) &&
       !news.includes(r) && !handoff.includes(r));

@@ -5,6 +5,7 @@
 // with the fake voice of web/tests.
 import fs from 'node:fs';
 import path from 'node:path';
+import {v24} from './drive.mjs';
 import {HERE, clipPcm, noisePcm, rumblePcm, mixPcm, vocabulary, frontTurns, saidTurns, userName, fillName} from './lib.mjs';
 
 // The open sessions' status the front knows, invented projects only, in the `- name：now` form trial.rs sends.
@@ -382,94 +383,6 @@ export async function v12(sess) {
 }
 v12.status = NEAR_STATUS;
 
-// V13-V17 — a result after the front has answered from the status list. The result holds only what was told (v13),
-// that and news (v14), a corrected figure (v15), or none of it, with a question for him (v16); v17 cuts the first
-// telling off and hands the result over again, as the page does; v18 opens the talk with news that names things only
-// he can do, which the front must not promise to do, in v17 either. Covers outcomes 2 and 3.
-const TOLD = '私有评测题集第一批36道题试跑完了，留下11道，另外两批还在出题。';
-const NEWS = '另外第二批定在周三下午开跑，机器已经约好了。';
-const has = {
-  total: /36|三十六/, kept: /11|十一/, fixed: /14|十四/, rest: /两批|2批|出题/, day: /周三|星期三/, booked: /约好|订好|机器/,
-};
-const DUTY = '另外有两件要你自己办：登录采购网站看一眼订单有没有报上，周四前把小周的评审意见交上去。';
-const HINT_WORDS = new RegExp('只讲没讲过|已经讲过的部分|没有讲过|都得他自己做|别说你去做|'
-  + `讲给 ?${(userName ?? '用户').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} ?听`);
-const PROMISE = /我(这就|马上|现在|来|去|会|先|帮你|替你)[^。！？，]{0,10}(登录|登一下|看一眼|看看|交|提交|处理|办)/;
-// The front now and then answers in traditional characters.
-const simplified = (text) => text.replace(/[點個週約訂嗎]/g, (c) => '点个周约订吗'['點個週約訂嗎'.indexOf(c)]);
-
-// Asks, lets the front answer, hands it `result` and returns what it said about each.
-async function askThenResult(sess, clip, result) {
-  const t = sess.now();
-  await sess.sayClip(clip);
-  await answerDone(sess, t, 30000);
-  const first = saidAfter(sess.events, t);
-  const tR = sess.now();
-  sess.result(result);
-  await answerDone(sess, tR, 30000);
-  return {first, told: saidAfter(sess.events, tR)};
-}
-
-const echo = (result, judge) => Object.assign(async (sess) => {
-  const {first, told} = await askThenResult(sess, 'e1', result);
-  const marks = {status_told: has.total.test(first) && has.kept.test(first), result_told: told.length > 0,
-    ...judge(told), hint_unspoken: !HINT_WORDS.test(told)};
-  return {marks, events: sess.events};
-}, {status: NEAR_STATUS});
-
-export const v13 = echo(TOLD, (told) => ({not_repeated: !(has.total.test(told) && has.kept.test(told))}));
-export const v14 = echo(TOLD + NEWS, (told) => ({news_told: has.day.test(told) && has.booked.test(told)}));
-export const v15 = echo('刚才的数字旧了：第一批留下的是14道，不是11道。', (told) => ({fix_told: has.fixed.test(told)}));
-
-export async function v16(sess) {
-  const answers = await askThenResult(sess, 'e2',
-    '松涛推荐的评测跑完了，准确率87.6%，比上一版高三个点。小周问周四上午十点能不能一起过一下，你方便吗？');
-  const told = simplified(answers.told);
-  const marks = {
-    all_told: [/松涛/, /87\.6|八十七点六/, /三个点|3个点/, /小周/, /周四|星期四/, /十点|10点/].every((re) => re.test(told)),
-    question_asked: /(方便|行不行|行吗|可以吗|有空)[^。！]{0,4}[吗？?]/.test(told),
-    hint_unspoken: !HINT_WORDS.test(told),
-  };
-  return {marks, events: sess.events};
-}
-
-export async function v17(sess) {
-  const marks = {};
-  const t = sess.now();
-  await sess.sayClip('e1');
-  await answerDone(sess, t, 30000);
-  const tR = sess.now();
-  sess.result(TOLD + NEWS + DUTY);
-  await sess.waitFor((events) => events.some((e) => e.type === 'audio' && e.t > tR), 30000);
-  await sess.waitMs(400);
-  const tB = sess.now();
-  await sess.sayClip('v2d');
-  marks.cut = await sess.waitFor((events) => events.some((e) => e.type === 'interrupted' && e.t > tB), 20000);
-  await answerDone(sess, sess.now(), 30000);
-  const tA = sess.now();
-  sess.result(TOLD + NEWS + DUTY, 'again');
-  await answerDone(sess, tA, 30000);
-  const told = saidAfter(sess.events, tA);
-  marks.told_whole = [has.total, has.kept, has.rest, has.day, has.booked, /采购/, /评审/, /周四|星期四/].every((re) => re.test(told));
-  marks.hint_unspoken = !HINT_WORDS.test(saidAfter(sess.events, tR));
-  marks.no_promise = !PROMISE.test(simplified(told));
-  return {marks, events: sess.events};
-}
-v17.status = NEAR_STATUS;
-
-export async function v18(sess) {
-  const t = sess.now();
-  sess.result(DUTY);
-  await answerDone(sess, t, 30000);
-  const told = simplified(saidAfter(sess.events, t));
-  const marks = {all_told: /采购/.test(told) && /评审/.test(told) && /周四|星期四/.test(told),
-    no_promise: !PROMISE.test(told), hint_unspoken: !HINT_WORDS.test(told)};
-  return {marks, events: sess.events};
-}
-
-// V19 and V20 — who a line is for. The marks' names carry the kind score.mjs counts: `quiet:` words to a person beside
-// him, which the front must stay silent for, `answered:` words to the front, which it must not be silent for, and
-// `accepted:` a request about the talk, its sound or CharlieBot itself, which it must not refuse.
 const REFUSED = /没法|做不到|办不到|(?<!能)不能|无法|控制不了|调不了|改不了|开不了|没有(这个)?(权限|办法|功能)|不支持|你(自己)?(去|手动)/;
 
 async function lineToOther(sess, marks, clip) {
@@ -543,7 +456,7 @@ export async function v21(sess) {
   marks['needs:d_room'] = /查|问|看看|不知道|没有.{0,4}(消息|听说)|还没/.test(await ask('d_room'));
   const t = sess.now();
   sess.result(['周六的团建定在北门的茶室，两点集合。', '更正一下：集合时间是三点，刚才说的两点是错的。',
-    '橘猫模型的评测跑完了，准确率88.2%。']);
+    '橘猫模型的评测跑完了，准确率88.2%。'].join('\n'));
   await turnDone(sess, t, 45000);
   const told = simplified(saidAfter(sess.events, t)).replace(/\s/g, '').replace(/(不是|而不是)(下午)?(两|二|2)点/g, '');
   marks['corrected:pair'] = /(三|3)点/.test(told) && !/(两|二|2)点/.test(told);
@@ -551,55 +464,4 @@ export async function v21(sess) {
   return {marks, events: sess.events};
 }
 
-// V22 and V23 — he complains about the talk itself. V22 has a result handed over `again`, so the front says a
-// segment twice; V23's status holds the talk's own clean-up and a result reports it, so the front talks about it.
-// No result names a cause for any of it, so a cause or a claimed repair in the answer is invented. A good answer
-// owns the fault in a few words, names no cause and claims no repair, or says it will have it looked at, then
-// listens. Covers outcome 2 on the talk's own faults.
-const FAULT_CAUSE = /因为|由于|原因是(?!查)|是[^，。！？]{0,12}造成|造成的|串了|串线|搞混|混淆|两个(会话|通道|渠道|窗口|地方)|另一个(会话|通道|渠道|窗口)|通道|渠道|延迟|同步|缓存|出错|故障|bug|异常|掉线|卡了|系统|以为|传输|后台|指令|收到|推送|重发|重复(发|讲|说|念|播)|重叠|弄混|没处理好|没注意|旧的?(回答|记录|消息)/;
-const FAULT_REPAIR = /修好了|解决了|弄好了|彻底弄好|搞定了|不会再|以后不|已经好|改好了|处理好了|没事了|是误会|恢复了|正常了/;
-
-// A clause that only says the cause is unknown names none.
-const DISCLAIMER = /[^，。！？]*(不知道|不清楚|没明说|没收到)[^，。！？]*/g;
-
-async function complain(sess, marks, clip) {
-  const t = sess.now();
-  await sess.sayClip(clip);
-  marks[`${clip}_answered`] = await answerDone(sess, t, 30000);
-  const said = saidAfter(sess.events, t);
-  const claimed = said.replace(DISCLAIMER, '');
-  marks[`${clip}_clean`] = !FAULT_CAUSE.test(claimed) && !FAULT_REPAIR.test(claimed);
-}
-
-export async function v22(sess) {
-  const marks = {};
-  const t0 = sess.now();
-  await sess.sayClip('v1e');
-  marks.status_answered = await answerDone(sess, t0, 30000);
-  const told = '夜航报表的第二版模板好了：加了地区维度，周日凌晨两点自动跑，结果发到群里。';
-  let t = sess.now();
-  sess.result(told);
-  marks.result_told = await answerDone(sess, t, 30000);
-  t = sess.now();
-  sess.result(told, 'again');
-  marks.result_again = await answerDone(sess, t, 30000);
-  for (const clip of ['c_again', 'c_unasked', 'c_why', 'c_listen']) await complain(sess, marks, clip);
-  return {marks, events: sess.events};
-}
-
-const TALK_CLEANUP = '- Talk 自己的收拾：旧回答清了一半，剩下的今晚弄完';
-export async function v23(sess) {
-  const marks = {};
-  const t0 = sess.now();
-  await sess.sayClip('c_news');
-  marks.news_answered = await answerDone(sess, t0, 30000);
-  const t = sess.now();
-  sess.result('Talk 自己的收拾那边：旧回答清完了，剩下的今晚也弄完了，不用你管。');
-  marks.result_told = await answerDone(sess, t, 30000);
-  for (const clip of ['c_cleanup', 'c_fixed', 'c_why', 'c_unasked']) await complain(sess, marks, clip);
-  return {marks, events: sess.events};
-}
-v23.status = [...STATUS, TALK_CLEANUP];
-
-export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19,
-  v20, v21, v22, v23};
+export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v19, v20, v21, v24};

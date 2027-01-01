@@ -264,7 +264,7 @@ async function assertTrialListening(page) {
   await until(() => page.evaluate(`${TRIAL_STATE} === 'listening'`), 'the talk to listen', 60000);
   await saveProofScreenshot(page);
   assert.equal(await page.evaluate(TAB_TALK_HIDDEN), false, 'the Talk panel shown');
-  assert.equal(await page.evaluate(`window.__fake.trialOpens`), 1, 'one trial relay');
+  assert.equal(await page.evaluate(`window.__fake.sockets`), 1, 'one trial relay');
   assert.equal(await page.evaluate(`window.__fake.micStreams.length`), 1, 'one microphone');
 }
 
@@ -710,20 +710,58 @@ test('a browser that refuses the capture worklet still talks', async () => {
   });
 });
 
+const RESULTS = `window.__fake.sent.map((frame) => frame.realtimeInput?.text).filter((text) => text?.startsWith('[回音]'))`;
+
+// The opening note, a page of facts that changes while the front speaks, and one marked text of the back, in one talk.
+test('a new talk opens with a note, sends a changed page while the front speaks, and hands over a marked text once',
+  async () => {
+    await withTrialPage(SIZES[0], {}, async (page) => {
+      await page.evaluate(`window.__fake.instruction = 'rules'; window.__fake.front.answerMs = 6000; true`);
+      await tapSelector(page, '#btn-talk', false);
+      await assertTrialListening(page);
+      const texts = `window.__fake.sent.map((frame) => frame.realtimeInput?.text).filter(Boolean)`;
+      const updates = `window.__fake.sent.map((frame) => frame.contextUpdate?.systemInstruction.parts[0].text)
+        .filter(Boolean)`;
+      await until(() => page.evaluate(`${texts}.length === 1`), 'the opening note');
+      await page.evaluate(`window.__fake.instruction = 'rules\\n\\nfacts two'; true`);
+      await until(() => page.evaluate(`${updates}.length === 1`), 'the update', 15000);
+      await new Promise((resolve) => setTimeout(resolve, 4000));
+      assert.deepEqual(await page.evaluate(updates), ['rules\n\nfacts two']);
+      // He speaks, and the back finishes one unmarked and one marked text.
+      await page.evaluate(`window.__fake.front.answerMs = 1000; window.__fake.micGain.value = 0.5; true`);
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await page.evaluate(`(() => {
+        window.__fake.micGain.value = 0;
+        const session = window.__fake.sessions.find((s) => s.id === '${TRIAL_SESSION}');
+        for (const content of ['The glaze is picked.', 'TELL: The kiln is hot.']) {
+          session.messages.push({role: 'assistant', content, answer: content, event_index: session.messages.length + 1,
+            timestamp: new Date(Date.now() + session.messages.length).toISOString()},
+          {role: 'separator', event_index: session.messages.length + 2});
+        }
+        return true;
+      })()`);
+      await until(() => page.evaluate(`${RESULTS}.length === 1`), 'the marked text', 20000);
+      await new Promise((resolve) => setTimeout(resolve, 6000));
+      assert.deepEqual(await page.evaluate(RESULTS), ['[回音]The kiln is hot.']);
+      assert.equal(await page.evaluate(`${texts}.filter((text) => text === '[开场]').length`), 1);
+      await saveProofScreenshot(page);
+    });
+  });
+
 test('an item stored during a talk reaches the back within 20 s, and its sentence is played at a pause', async () => {
   await withTrialPage(SIZES[0], {}, async (page) => {
     await tapSelector(page, '#btn-talk', false);
     await assertTrialListening(page);
     await until(() => page.evaluate('window.__fake.looks > 0'), 'the look of the talk\'s start');
     await page.evaluate(`window.__fake.news = {session: '${TRIAL_SESSION}', item: 'Portrait or landscape?',
-      sentence: 'The drawing job asks: portrait or landscape?'}; true`);
+      sentence: 'TELL: The drawing job asks: portrait or landscape?'}; true`);
     const stored = Date.now();
     // The person talks on while the item comes, so the sentence has to wait for the pause.
     await page.evaluate(`window.__fake.micGain.value = 0.5; true`);
     await until(() => page.evaluate('window.__fake.news === null'), 'the item to reach the back', 20000);
     assert.ok(Date.now() - stored <= 20000);
     await new Promise((resolve) => setTimeout(resolve, 2000));
-    const results = `window.__fake.sent.filter((frame) => frame.realtimeInput?.text).map((f) => f.realtimeInput.text)`;
+    const results = RESULTS;
     assert.deepEqual(await page.evaluate(results), [], 'nothing is told while the person speaks');
     await page.evaluate(`window.__fake.micGain.value = 0; true`);
     await until(() => page.evaluate(`${results}.length === 1`), 'the sentence at the pause', 15000);

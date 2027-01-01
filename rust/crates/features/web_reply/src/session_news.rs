@@ -62,6 +62,8 @@ pub(crate) fn reader() -> SessionNewsFn {
     Box::pin(async move {
       // The items come first: a reply posted between the two reads is then in this answer or later than every item.
       let items = open_items(&features, &read_session).await?;
+      // A caller that asks for no time gets the items alone, and the kept positions stay as they are.
+      let Some(since) = since else { return Ok(SessionNews { items, replies: Vec::new() }) };
       let store = Arc::clone(&features.store);
       let replies = tokio::task::spawn_blocking(move || {
         let mut kept = kept.lock().expect("the news positions are not poisoned");
@@ -270,7 +272,7 @@ mod tests {
 
   async fn read(read: &SessionNewsFn, home: &Home, since: &str) -> SessionNews {
     let since = UtcDateTime::parse(since).unwrap();
-    read(Arc::clone(&home.features), "talk".to_string(), since).await.unwrap()
+    read(Arc::clone(&home.features), "talk".to_string(), Some(since)).await.unwrap()
   }
 
   #[tokio::test]

@@ -19,7 +19,6 @@
 //! The answer is `waiting`, every open item, and `handed`, the sessions the trial session sent a message to, each `done`
 //! once that session has sent one back.
 
-use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -40,6 +39,7 @@ use serde_json::{Value, json};
 use time::Duration;
 use tokio::sync::Mutex;
 
+use super::facts::sort_items;
 use super::trial::trial_settings;
 
 pub(crate) const LOOK_PATH: &str = "/api/voice/talk/trial/look";
@@ -255,9 +255,8 @@ async fn run(look: &Look, session: &str) -> anyhow::Result<Value> {
   let now = UtcDateTime::now();
   let since = log.until.unwrap_or_else(|| UtcDateTime::from(now.into_inner() - REPLY_AGE));
   let read = features.hooks.session_news_reader()?;
-  let mut news = read(Arc::clone(features), session.to_string(), since).await?;
-  // Stable, so items of one time keep the reader's order. `None` is the least time, so reversed it is last.
-  news.items.sort_by_key(|item| (item.session_id != session, Reverse(item.since)));
+  let mut news = read(Arc::clone(features), session.to_string(), Some(since)).await?;
+  sort_items(&mut news.items, session);
   if let Some((content, until)) = message(&log, &news, session, now) {
     let dispatch = Arc::clone(&look.tasks.get().dispatch);
     let fields = json!({

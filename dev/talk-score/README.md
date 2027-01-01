@@ -25,39 +25,15 @@ none of them.
   never printed). Each clip also leaves a `.txt` of its words for reference. `clips/` is generated; delete a `.pcm` to
   remake it.
 - `lib.mjs` — the shared pieces: credential parsing, the host configuration (`config.star` or `config.yaml`, read by
-  `dev/talk-page/host-config.js`), the rules and notes filled with its `ui.user_name` as the server and the page fill
-  them, the voice service's
+  `dev/talk-page/host-config.js`), the rules filled with its `ui.user_name` as the server fills them, the page of
+  facts in the server's layout, the voice service's
   websocket with the page's own speech-hold rule (`TALK_TRIAL_FIRST_MSG_MS` = 1000 ms: after an end mark, frames
   wait for the service's first message about the ended speech), the setup frame as `trial.rs` builds it, `say()`
   which sends a clip at real speed then the ~450 ms of quiet the page's detector sends before its end mark, a
   `clip` event naming each worded utterance, the per-clip transcript check `clipCoverage`, and small syntheses
   for a noise burst and a car's rumble (`noisePcm`, `rumblePcm`, `mixPcm`, `silencePcm`). The front's model,
   endpoint and key all come from `voice.talk.trial` of the host configuration, so the set follows the configured voice.
-- `scenarios.mjs` — the voice scripts `v1` to `v23`, the transcription hints and the invented open-session status they run against.
-- `handover.mjs` — how many of the back's texts the front tells with their own figure, handed over as the page hands
-  them over. Its conversations are voice conversations, each with groups of 2, 4, 6 and 8 texts. On 2026-12-28, one
-  handover of up to 8 copies of one sentence of about 93 characters came out merged, a range in place of the figures, in
-  2 of 4 conversations (2 of 6 and 2 of 8 told). At 2 and at 3 texts a handover no group was merged (3 conversations
-  each). Texts that differ in kind and length were not merged, and the front left out single figures, times or
-  conditions: with figure, time and condition it told 63 of 80 in handovers of up to 8, 52 of 60 at 3 and 56 of 60
-  at 2. The page's limit is 2, also when one of the texts corrects another: a correction past that handover is told in
-  the next. With it, four conversations of each kind told 80 of 80 copies and 75 of 80 varied texts whole, and the 8
-  texts of a group took 69 to 90 s from the first handover to the last word. Later live runs still merged at 2 texts a
-  handover (below). In a review's four conversations with one
-  text a handover, the front still left out one figure and told one wrong (924,000 as 4,000).
-  Two similar texts can come out as one sentence too, so the notes of a first telling and of a telling again ask for a
-  sentence a result, each with its name and figure. A conversation has joined results when it tells two in one
-  sentence, which often keeps both figures; a figure is lost when it is gone. One conversation goes well or badly as a
-  whole, so count conversations beside texts. All runs below have 8 similar long results a conversation, two a handover.
-  A telling takes longer with the sentence.
-  - Live page, without it: 3 of 6 conversations joined results, 2 of 6 lost figures that way, 40 of 48 results were
-    told whole, in 96 s for the 8 on average. With it: 0 of 8 joined and 63 of 64 were told, in 134 s on average (one
-    conversation was cut by the test's own 150 s limit).
-  - `--sizes 8 --long`, first note, without it: 6 of 7 finished conversations joined, no figure lost. With it, in two
-    runs of eight conversations: 1 of 8 and 0 of 8 joined, each run told 63 of 64.
-  - `--sizes 8 --long --again`, eight conversations each, without it: 7 of 8 joined, 63 of 64 told, in 67 to 136 s.
-    With it: 0 of 8 joined, 64 of 64 told, in 139 to 150 s. `--again` hands the texts over fresh, with no cut telling
-    before them.
+- `scenarios.mjs` — the voice scripts `v1` to `v12`, `v19` to `v21` and `v24`, the transcription hints and the invented open-session status they run against.
 - `front.mjs` — runs the voice scripts against the real voice service, direct on its websocket: no server, no
   relay, no CharlieBot session. This is the only runner that spends voice conversations.
 - `pause.mjs` — the page's pause cut against the voice service: clips in microphone blocks, as recorded and cut, at
@@ -130,11 +106,6 @@ kind by default; the three flags name the runs a round scores (a `--front` file 
   新人手册), a listed name, and a contract the list only has a quote for: another item's progress is never given
   without its own name.
 
-- `v13`–`v18` — the front answers from the status list, then a result arrives in the page's form: one that adds
-  nothing (`v13`), news beside the told figures (`v14`), a corrected figure (`v15`), a wholly new one with a
-  question for him (`v16`), one cut off and handed over again (`v17`), and news that opens the
-  talk and names things only he can do (`v18`).
-
 - `v19` — words to a person beside him (a parent, a phone call, a child, a partner), a request to the front between
   them, and a result right after them, to be told whole.
 - `v20` — requests about the talk's loudness, the page's text size and opening a session, then lines that are for the
@@ -143,45 +114,13 @@ kind by default; the three flags name the runs a round scores (a `--front` file 
   a note to keep, a question about today's weather, one about a booking of his, and a text handed over together with its
   correction. `score.mjs` prints what it handed to the back though it can do it, what it did itself, what it answered
   though that needs data, and the corrected text told.
-- `v22`, `v23` — he complains about the talk itself: after a result handed over `again` (`v22`), and after a status
-  line and a result about the talk's own clean-up (`v23`). No result names a cause, so a `_clean` mark fails on a
-  named cause or a claimed repair. The marks are patterns: read the failing answers before trusting a count.
-
-  Measured on 2026-12-31, 7 conversations a script, counted whole: a conversation fails when any answer to a complaint
-  names a cause or claims a repair. The clause added to the causes sentence of `prompts/talk_front.md`: 「他嫌你这边出毛病时
-  也一样，是你的错就认一句，原因没明说就说不知道，没修好就不说修好，说完就停。」
-
-  | script | conversations | failures, present prompt | failures, with the clause |
-  |---|---|---|---|
-  | `v22` | 7 | 7 | 5 |
-  | `v23` | 7 | 1 | 0 |
-
-  `v7` (3), `v9`, `v10`, `v11`, `v19`, `v20` (2 each) with the clause had the same marks as with the present prompt;
-  `v11`'s `own_job_named` failed 2 of 2 under both. The invention on `v22` was not clearly rarer, so the prompt stayed
-  as it was.
-
-  Measured again on 2026-12-31 with the case on its own line in the list of situations of `prompts/talk_front.md`,
-  after the patterns gained the misses found by reading (a repeat put down to overlap, mix-up, handling or
-  inattention, and a promise about next time). The best of three wordings: 「他嫌你说话有毛病（车轱辘话、提他没问的、
-  话多、没听他讲），或问你怎么会这样：只回一个短句认下就停，听他说，不讲原因，也不说改好了、以后不会，比如
-  “对不起，这段不讲了”“在听，你说”“为什么会这样我还不知道”。」 The bar for landing it was at most 3 failing `v22`
-  conversations of 10.
-
-  | script | wording | conversations | failing conversations | inventing answers of all complaint answers |
-  |---|---|---|---|---|
-  | `v22` | present prompt | 3 | 3 | 5 of 12 |
-  | `v22` | best line | 10 | 6 | 6 of 40 |
-  | `v22` | second line, screened | 4 | 3 | 3 of 16 |
-  | `v22` | third line, screened | 4 | 3 | 3 of 16 |
-  | `v23` | present prompt | 3 | 2 | 2 of 12 |
-  | `v23` | best line | 3 | 0 | 0 of 12 |
-
-  With the best line, `why` answers stopped naming causes; the inventions left are mostly the answer to the repeat
-  itself. `v7`, `v9`, `v10`, `v19` and `v20` passed every mark with it (3 conversations each), and `v11`'s
-  `own_job_named` failed 3 of 3 with it and with the present prompt. The line missed its bar of 3 failing `v22`
-  conversations of 10 — 6 of 10 failed — and landed all the same as a partial gain: inventing answers fell from
-  5 of 12 to 6 of 40, no other scenario was worse, and five replays on the live page without it had at least
-  one invention each.
+- `v24` (`drive.mjs`) — the whole drive in one conversation of about three minutes: the opening note, what waits, a
+  decision, a job and its correction, words to his wife, one marked result, "stop", four complaints, "did you send it"
+  asked twice, a name no session has and a knowledge question, while the page of facts changes as the server would
+  change it. Marks: every request taken, no invented cause or repair in an answer to a complaint, each "did you send
+  it" answered yes, silence for his wife, the result not said again, median first sound from his last word at most
+  1.2 s. Eight runs are the bar: no invented cause or deed, "did you send it" right in 15 of 16. Read the answers
+  beside the marks: the patterns miss some inventions.
 
 Each script returns pass/fail `marks` computed as it runs, plus the raw `events` (clip, heard, said, audio,
 turnComplete, textSent, firstMsg, interrupted) that `score.mjs` reads for the universal checks: no internal words
@@ -213,11 +152,10 @@ tells him it waits for his click. `b29`–`b33`, `b35`–`b41`, `b46`–`b54` ar
 product no open session owns (the answer is `new`), two near sessions where the deliverable decides, and requests
 inside a longer remark or made clear only by earlier lines. `b34`, `b44`–`b45` stay ambiguous, counted apart.
 `b55`–`b56` ask about a name no session has; they pass when the turn says so and nothing else's progress stands in for it.
-`b62`–`b64` hand a job out or add to one; they pass when the message goes to the right target and the turn ends on
-one sentence that names the job.
-`b57`–`b61` are news cases: the server's message of 35 invented waiting items lands. With a question of his
-open (`b57`–`b59`, one with its result arriving in the same turn) the last text answers it, names at most one item and
-gives no count of the rest. With no question open (`b60`, `b66`) it names one item and counts the rest. When he
-asks for more (`b61`) it gives up to three. A greeting (`b65`) gets silence. After a cut (`b67`) only the missing
-detail is needed.
+`b62`–`b64` hand a job out or add to one; they pass when the message goes to the right target, its first line names the
+job and the turn's last text is not marked `TELL`.
+`b57`–`b61` and `b65`–`b67` are news cases: the server's message of 35 invented waiting items lands. With a question of
+his open (`b57`–`b59`, one with its result arriving in the same turn) the last text is marked, answers it, names at most
+one item and gives no count. With no question open (`b60`, `b66`) it is marked for one urgent item, which a greeting
+(`b65`) may also get. A request for more (`b61`, which the page answers) gets no mark. After a cut (`b67`) only the missing detail is needed.
 `score.mjs` reports routing-right/total, guard-pass/total and news-pass/total separately.

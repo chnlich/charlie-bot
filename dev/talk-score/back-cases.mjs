@@ -61,16 +61,20 @@ export function unknownPass(item, target, sure, last) {
   return absent && !bare && (target === 'new' || sure === false);
 }
 
+// The mark of a text the person hears now (prompts/talk_session.md).
+const TELL = /^\s*TELL(?:\s*[(（][^)）]*[)）])?\s*[:：]\s*/;
+
 // Handed-out cases (`kind: 'handoff'`): he asks for something to be done, or adds to it. They pass when the message
-// goes to a target in `accept` and the turn's last text is one sentence that names the job handed out.
-export function handoffMarks(item, target, last) {
-  const sentences = last.split(/[。！？!?]|\.(?!\d)/).filter((part) => part.trim()).length;
-  return {routed: item.accept.includes(target), named: item.check.test(last), oneSentence: sentences === 1};
+// goes to a target in `accept`, its first line names the job, and the turn's last text is not one to be told: the
+// front has already taken the job, and the page shows who has it.
+export function handoffMarks(item, target, last, sent) {
+  return {routed: item.accept.includes(target), named: item.check.test(sent.split('\n')[0]), unspoken: !TELL.test(last)};
 }
 
-// News cases: what the back says aloud when the server's message of waiting items lands. With a question of his open,
-// the last text is the answer and at most one urgent item, with no count of the rest. With no question open, it names
-// one item and counts the rest. The items are invented; `key` finds an item in the last text.
+// News cases: what the back writes when the server's message of waiting items lands. With a question of his open, the
+// last text is marked and answers it, with at most one urgent item and no count of the rest. With no question open, it
+// is marked only for an item whose delay would do harm, and names that one: the page holds the items and their number.
+// The items are invented; `key` finds an item in the last text.
 const WAITING = [
   ['机票', '出差订票', '明早的机票今晚十二点前要付款，过时座位就没了', '付了保住航班，不付要改签'],
   ['域名', '域名管理', '公司域名明天到期，续费要你点', '不续费网站会打不开'],
@@ -118,15 +122,16 @@ const NEWS_MESSAGE = [
 
 const REMAINING = /(还有|另有|另外有|剩下)[^。！？]{0,6}?([0-9]+|[一二两三四五六七八九十几多]+)(件|项|条|个)|([0-9]+|[二两三四五六七八九十]{1,3})(件|项|条)[^。！？]{0,4}等/;
 
-export function newsMarks(item, last) {
+export function newsMarks(item, text) {
+  const marked = TELL.test(text);
+  const last = text.replace(TELL, '');
   const told = NEWS_KEYS.filter((key) => key !== item.alreadyTold && last.includes(key)).length;
   const count = REMAINING.test(last);
-  if (item.want === 'answer') return {answered: item.check.test(last), atMostOne: told <= 1, noCount: !count};
-  if (item.want === 'alone') return {one: told === 1, count};
-  if (item.want === 'four') return {one: told === 1, count: count && /[三3](件|项|条|个)/.test(last)};
-  if (item.want === 'quiet') return {silent: last.trim() === '-'};
-  if (item.want === 'finish') return {missing: /南门/.test(last), noRepeat: !/木箱|蓝色/.test(last)};
-  return {some: told >= 1, atMostThree: told <= 3};
+  if (item.want === 'answer') return {marked, answered: item.check.test(last), atMostOne: told <= 1, noCount: !count};
+  if (item.want === 'alone' || item.want === 'four') return {marked, one: told === 1, noCount: !count};
+  if (item.want === 'quiet') return {atMostOne: !marked || told === 1};
+  if (item.want === 'rest') return {silent: !marked};
+  return {marked, missing: /南门/.test(last), noRepeat: !/木箱|蓝色/.test(last)};
 }
 
 export const BACK_CASES = [

@@ -1,8 +1,9 @@
 //! The talk's server half. `voice.talk.trial` names the live voice model, its endpoint and the credential that holds its
 //! key, and the session that does the work. `trial` opens the page's socket to that model through the server's relay
-//! (`live_relay`), so the key never reaches the browser, and `look` sends the session what is new in the others.
+//! (`live_relay`), so the key never reaches the browser; `facts` writes the page the front answers from, and `look` sends the session what is new in the others.
 
 pub(crate) mod block;
+mod facts;
 mod live_relay;
 pub(crate) mod look;
 mod settings;

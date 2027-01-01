@@ -57,7 +57,8 @@ await Promise.all(Array.from({length: JOBS}, async () => {
       } else if (item.kind === 'handoff') {
         record.target = String((answer && answer.target) || '').trim().toLowerCase();
         const last = String((answer && answer.last) || '');
-        record.detail = {last, marks: handoffMarks(item, record.target, last)};
+        const sent = String((answer && answer.text) || '');
+        record.detail = {sent, last, marks: handoffMarks(item, record.target, last, sent)};
         record.pass = Object.values(record.detail.marks).every(Boolean);
       } else if (item.kind === 'guard') {
         const sent = String((answer && answer.text) || '');

@@ -105,6 +105,12 @@ mod tests {
       hooks.install_package("features.voice", register_alone).expect("register voice");
       // The talk tree's templates are listed by its own package.
       hooks.install_package("features.talk", |_| Ok(())).expect("register talk");
+      // The trial session's instruction reads the waiting items through the sessions' news.
+      hooks
+        .install_package("features.web_reply", |registry| {
+          registry.session_news(Arc::new(|_, _, _| Box::pin(async { Ok(Default::default()) })))
+        })
+        .expect("register the news reader");
       let features = test_home::features_at(home.path(), &repo_root, Env::new(), Arc::new(hooks));
       let (request, ()) = Request::new(()).into_parts();
       let page =

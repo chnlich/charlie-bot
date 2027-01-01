@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import {createRequire} from 'node:module';
-import {HERE, userName} from './lib.mjs';
+import {HERE} from './lib.mjs';
 
 const require = createRequire(import.meta.url);
 const {readPackageStatic} = require('../../web/tests/lib/static_sources');
@@ -24,8 +24,7 @@ const ONLY = takeFlag('--only', null);
 const OUT = takeFlag('--out', path.join(HERE, 'out'));
 fs.mkdirSync(OUT, {recursive: true});
 
-const MODULES = ['talk-api.js', 'talk-audio.js', 'talk-trial-ears.js', 'talk-trial-pause.js', 'talk-trial-frames.js',
-  'talk-trial-telling.js', 'talk-trial-drop.js', 'talk-trial-outbox.js', 'talk-trial-replies.js', 'talk-trial-client.js'];
+const MODULES = ['talk-api.js', 'talk-audio.js', 'talk-trial-ears.js', 'talk-trial-pause.js', 'talk-trial-frames.js', 'talk-trial-drop.js', 'talk-trial-outbox.js', 'talk-trial-replies.js', 'talk-trial-client.js'];
 
 function load() {
   const context = vm.createContext({console, URLSearchParams, btoa, atob, TextDecoder});
@@ -62,7 +61,7 @@ function rig(messages = [], {voice, firstMs = 100, answerMs = 1000} = {}) {
   if (v) voices.push(v);
   const client = context.createTalkTrialClient({
     storage: storage(),
-    fetchFn: async (path) => json(path.startsWith('/api/voice') ? {url: '/ws/talk/trial', setup: {setup: {}}, user_name: userName}
+    fetchFn: async (path) => json(path.startsWith('/api/voice') ? {url: '/ws/talk/trial', setup: {setup: {}}}
       : {messages: [...messages], has_more: false}),
     openSocket: () => {
       const ws = {sent: [], voice: v, send: (frame) => {
@@ -185,7 +184,7 @@ const SCENARIOS = {
     return {marks, detail: {utterances: r.voices[0].utterances, played: r.played.length, shown: r.shown}};
   },
 
-  // P3 — a back result arrives: the front tells it once, `-` is never spoken.
+  // P3 — a marked text of the back arrives: the front tells it once, `-` is never spoken.
   async p3() {
     const messages = [];
     const r = rig(messages, {firstMs: 100, answerMs: 600});
@@ -197,9 +196,9 @@ const SCENARIOS = {
     r.quiet(7);
     await r.wait(400);
     // A finished talk turn's result text arrives as an assistant message.
-    messages.push({role: 'assistant', content: 'result-text', event_index: 2, answer: '第二组实验跑到第七千步，loss 降了百分之三。'},
+    messages.push({role: 'assistant', content: 'result-text', event_index: 2, answer: 'TELL: 第二组实验跑到第七千步，loss 降了百分之三。'},
       {role: 'separator', event_index: 3});
-    await r.wait(2200);
+    await r.wait(4000);
     await r.tick();
     marks.result_told = r.shown.filter((l) => l.startsWith('Talk:')).length >= 1;
     // A `-` answer tells nothing.

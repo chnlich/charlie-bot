@@ -86,7 +86,5 @@ function createTalkOutbox(deps, sessionId) {
       if (current()) await flush();
     },
     flush,
-    // Whether a line of the person's is still on the phone.
-    holdsHis: () => [state.batch?.content ?? '', ...state.lines].some((text) => /^User: /m.test(text)),
   };
 }

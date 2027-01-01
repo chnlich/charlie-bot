@@ -26,6 +26,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     var RAIL_SIDE_MIN_WIDTH = 1360;
     var RAIL_WIDTH = 320;
     var RAIL_PADDING = 12;
+    // The side rail's box with a conversation, where the page leaves room for it (fitRail).
+    var CONVERSATION_WIDTH = 440;
     var GUTTER_GAP = 8;
     // The least band the anchored column can use: one card and a gap. A rail whose controls leave less than
     // that keeps every entry in the tray list, which the rail's own scroll reaches.
@@ -113,6 +115,9 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     refDocTop: 0,
     cardHeights: null,
     reflowScheduled: false,
+    fitScheduled: false,
+    // The right edge of what the page draws (artifact-comments-blocks.js); null until measured after a change.
+    contentRight: null,
     trayModeScheduled: false,
     // The tray stage names each step of a send. Editing changes the pending list. Checking confirms the target can
     // take a message before the post. In sending, the post retries on network errors and HTTP 502, 503 or 504. Entries
@@ -336,7 +341,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         // A conversation widens the side rail itself, which keeps its scroll; its other controls keep their width.
         '.' + GLOBAL_PREFIX + '-dock:has(.' + GLOBAL_PREFIX + '-conversation){max-height:100vh}' +
         '.' + GLOBAL_PREFIX + '-dock-side:has(.' + GLOBAL_PREFIX + '-conversation){width:' +
-          (440 + 2 * RAIL_PADDING) + 'px}' +
+          (CONVERSATION_WIDTH + 2 * RAIL_PADDING) + 'px}' +
         '.' + GLOBAL_PREFIX + '-dock-side:has(.' + GLOBAL_PREFIX + '-conversation) .' + GLOBAL_PREFIX + '-stack>*{' +
           'width:' + (RAIL_WIDTH - 2 * RAIL_PADDING) + 'px;align-self:flex-end}' +
         '.' + GLOBAL_PREFIX + '-dock-side .' + GLOBAL_PREFIX + '-stack>.' + GLOBAL_PREFIX + '-conversation' +
@@ -650,7 +655,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       cancelHide, scheduleHide, isInteractiveElement, hasActiveTextSelection, GLOBAL_PREFIX, injectRoot,
       TRIGGER_STRIP, TRIGGER_SIZE, clamp, clearHover, QUESTION_HEAD_CHARS, previousHeading, artifactPath,
       UI_CLASS, SHORTCUTS, NO_SESSION_MESSAGE, ENTRY_KIND, isCommentableBlock, rowForDraft, sessionLabelOf,
-      targetSessionSuffix, RAIL_SIDE_MIN_WIDTH, RAIL_WIDTH, RAIL_PADDING, GUTTER_MIN_BAND, isShortcutKind,
+      targetSessionSuffix, RAIL_SIDE_MIN_WIDTH, RAIL_WIDTH, RAIL_PADDING, CONVERSATION_WIDTH, GUTTER_MIN_BAND, isShortcutKind,
       QUOTE_CLOSERS, NOT_A_QUESTION_ANSWER_PREFIX, NOT_A_QUESTION_LABEL, NOT_A_QUESTION_REC_LABEL,
       PICK_PAGE_PATTERN
     };

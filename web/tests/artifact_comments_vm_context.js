@@ -113,6 +113,7 @@ function loadArtifactCommentsContext(opts = {}) {
     localStorage: {getItem: () => null, setItem: () => {}, removeItem: () => {}},
     // The rail's stack is observed in a browser. The stub never reports a size change: a test drives each reflow.
     ResizeObserver: NoopObserver,
+    MutationObserver: NoopObserver,
     // The stub page is on screen and online as soon as it loads, so the read that waits for both runs at once.
     IntersectionObserver: class {
       constructor(callback) { this.callback = callback; }

@@ -5,7 +5,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       commentState, GLOBAL_PREFIX, artifactPath, isLayerNode, isCommentableBlock, ENTRY_KIND, rowForDraft,
       resolveTargetSessionId, NO_SESSION_MESSAGE, sessionLabelOf, RAIL_SIDE_MIN_WIDTH, RAIL_WIDTH,
       TRIGGER_STRIP, RAIL_PADDING, GUTTER_GAP, stackCards, isShortcutKind, clearDraft, QUOTE_CLOSERS,
-      NOT_A_QUESTION_ANSWER_PREFIX
+      NOT_A_QUESTION_ANSWER_PREFIX, UI_CLASS, CONVERSATION_WIDTH
     } = window.__cbcArtifactParts;
     function sectionTitle(block) {
       var tag = (block.tagName || '').toLowerCase();
@@ -260,14 +260,113 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       commentState.dock.classList.toggle(GLOBAL_PREFIX + '-dock-bottom', !side);
       document.documentElement.style.setProperty('--cbc-rail-w', (side ? RAIL_WIDTH : 0) + 'px');
       placeBody(side ? RAIL_WIDTH + (hovers ? TRIGGER_STRIP : 0) : 0, !side && hovers);
-      commentState.dock.style.maxWidth = side ? (window.innerWidth - document.body.getBoundingClientRect().right) + 'px'
-                                         : '';
+      commentState.contentRight = null;
+      fitRail();
       if (side) {
         commentState.gutter.style.left = (window.innerWidth - RAIL_WIDTH + RAIL_PADDING) + 'px';
         commentState.gutter.style.width = (RAIL_WIDTH - 2 * RAIL_PADDING) + 'px';
       }
       return side;
     }
+    // Elements whose whole box is the page's content, whether or not it paints or holds text.
+    var CONTENT_BOXES = 'table,figure,img,picture,video,audio,canvas,svg,math,iframe,embed,object,input,select,textarea,' +
+      'button,progress,meter';
+
+    function isPainted(style) {
+      return style.backgroundColor !== 'rgba(0, 0, 0, 0)' || style.backgroundImage !== 'none' ||
+        style.boxShadow !== 'none' || ['Top', 'Right', 'Bottom', 'Left'].some(function(side) {
+          return parseFloat(style['border' + side + 'Width']) > 0;
+        });
+    }
+
+    // The right edge of what the page draws, in the window, up to `limit`. Every vertical position counts, so a scroll
+    // does not change the answer. A box that scrolls sideways counts as itself, not as what it holds out of sight.
+    function contentRight(limit) {
+      var right = 0;
+      var range = document.createRange();
+      function generated(el, pseudo) {
+        var style = window.getComputedStyle(el, pseudo);
+        return style.content !== 'none' && style.content !== 'normal' && style.display !== 'none';
+      }
+      function reach(rects) {
+        for (var i = 0; i < rects.length; i++) {
+          if (rects[i].width && rects[i].height) right = Math.max(right, rects[i].right);
+        }
+      }
+      function visit(el) {
+        if (right >= limit) return;
+        var style = window.getComputedStyle(el);
+        var shown = el.checkVisibility({visibilityProperty: true, opacityProperty: true});
+        var scrolls = style.overflowX !== 'visible' && el.scrollWidth > el.clientWidth;
+        var boxed = el.matches(CONTENT_BOXES);
+        if (shown && (boxed || scrolls || el.shadowRoot || style.position === 'fixed' || style.position === 'sticky' ||
+            style.display.indexOf('inline') === 0 || isPainted(style) ||
+            generated(el, '::before') || generated(el, '::after'))) {
+          reach(el.getClientRects());
+        }
+        if (!scrolls && !el.matches('svg,select,textarea')) visitChildren(el, style, shown);
+      }
+      function visitChildren(el, style, shown) {
+        var textShown = style.visibility === 'visible' && (shown || style.display === 'contents');
+        for (var node = el.firstChild; node; node = node.nextSibling) {
+          if (node.nodeType === 1) {
+            if (!node.classList.contains(UI_CLASS)) visit(node);
+          } else if (node.nodeType === 3 && textShown && node.textContent.trim()) {
+            range.selectNodeContents(node);
+            reach(range.getClientRects());
+          }
+        }
+      }
+      visitChildren(document.body, window.getComputedStyle(document.body), true);
+      return Math.min(right, limit);
+    }
+
+    function conversationOpen() {
+      return Boolean(commentState.popover) && commentState.popover.classList.contains(GLOBAL_PREFIX + '-conversation');
+    }
+
+    // The side rail takes the margin beside the body. With a conversation open it also takes the part of the body at
+    // the right that draws nothing, so its box can reach its full width. The content is measured once for each change.
+    function fitRail() {
+      if (!commentState.dock) return;
+      if (!railIsSide()) {
+        commentState.dock.style.maxWidth = '';
+        return;
+      }
+      var root = document.documentElement;
+      var body = document.body;
+      var open = conversationOpen();
+      var full = CONVERSATION_WIDTH + 2 * RAIL_PADDING;
+      if (!open || commentState.contentRight === null) {
+        // Measure at the original page width even when the previous placement moved the scrollbar.
+        root.style.setProperty('--cbc-body-mr', (RAIL_WIDTH + (deviceHovers() ? TRIGGER_STRIP : 0)) + 'px');
+        var edge = body.getBoundingClientRect().right;
+        if (open && window.innerWidth - edge < full) {
+          var content = contentRight(edge);
+          if (body.scrollHeight > body.clientHeight) {
+            // Leave the scrollbar and the page's padding beside fixed-width content.
+            var inset = body.offsetWidth - body.clientWidth + parseFloat(window.getComputedStyle(body).paddingRight);
+            edge = Math.min(edge, content + inset);
+            root.style.setProperty('--cbc-body-mr', Math.min(full, window.innerWidth - edge) + 'px');
+          } else edge = content;
+        }
+        commentState.contentRight = open ? edge : null;
+        commentState.dock.style.maxWidth = (window.innerWidth - edge) + 'px';
+      }
+    }
+
+    // The page's content changed. An open conversation measures it again soon: a page that changes all the time is
+    // measured ten times a second at most.
+    function pageChanged() {
+      commentState.contentRight = null;
+      if (!conversationOpen() || commentState.fitScheduled) return;
+      commentState.fitScheduled = true;
+      window.setTimeout(function() {
+        commentState.fitScheduled = false;
+        fitRail();
+      }, 100);
+    }
+
     // The bottom strip's height (the --cbc-rail-h property) is its controls' height, read once they are placed.
     // The layout height, not offsetHeight: that rounds to whole pixels, and the body would then end a fraction of a
     // pixel under the strip's top edge. A side rail has no strip, so the body keeps its full height.
@@ -651,7 +750,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       setPopoverError, contextFor, trayStatusOf, railIsSide, placeRail, setRailHeight, setGutterBottom,
       measureCards, layoutColumn, unmarkBlockIfUnused, batchOrder, dropSent, endWithPeriod, pickEntryOf,
       pickEntryWith, notAQuestionAnswerOf, pickEntry, optionIndexOf, answerIsNotAQuestion, pageForkRecords,
-      deviceHovers, readCardGeometry, applyStoredAnswers, collectCommentableBlocks
+      deviceHovers, readCardGeometry, applyStoredAnswers, collectCommentableBlocks, fitRail, pageChanged
     });
 })();
 }

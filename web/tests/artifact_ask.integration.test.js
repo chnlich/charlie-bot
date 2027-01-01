@@ -321,9 +321,94 @@ test('a short side rail still scrolls to its buttons beside a conversation', asy
     const boxShown = box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight;
     const dock = document.querySelector(".__cbc-dock");
     dock.scrollTop = dock.scrollHeight;
-    const fitsRail = box.left >= rect("body").right && box.width <= 440;
+    const fitsRail = box.left >= rect("#passage").right && box.width <= 440;
     return {fitsRail, boxShown, lastButtonsShown: rect(".__cbc-shortcuts").bottom <= innerHeight};
   })()`), {fitsRail: true, boxShown: true, lastButtonsShown: true});
+  await page.evaluate('sessionStorage.clear()');
+  await resize({width: 1280, height: 900, touch: false});
+  await load();
+});
+
+// A centred column in a body as wide as the window's free part. `extra` follows the column.
+const columnPage = (extra) => `(() => {
+  document.body.style.cssText = 'max-width:none;margin:0;padding:16px';
+  for (const node of [...document.body.children]) {
+    if (node.matches('h2,p')) node.style.cssText = 'max-width:1000px;margin-left:auto;margin-right:auto';
+  }
+  document.body.insertAdjacentHTML('afterbegin', ${JSON.stringify(extra)});
+})()`;
+// The box's width, and whether it stays right of the element `selector` names.
+const room = (selector) => `(() => {
+  const box = document.querySelector('.__cbc-popover').getBoundingClientRect();
+  const other = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+  return {width: Math.round(box.width), clear: box.left >= other.right};
+})()`;
+
+test('the conversation box takes the body space that draws nothing, and gives it back', async () => {
+  await resize({width: 1920, height: 955, touch: false});
+  stub.read = {state: 'done', seconds: 3, answer: '单位沿用编辑填的写法。', lookups: []};
+  const open = async (extra) => {
+    await page.evaluate('sessionStorage.clear()');
+    await load();
+    await page.evaluate(columnPage(extra));
+    await page.evaluate(OPEN);
+    await page.evaluate(ask('单位怎么处理？'));
+    await waitFor('!!document.querySelector(".__cbc-answer")', 'the answer');
+    await sleep(200);
+  };
+  await open('');
+  await saveProofScreenshot(page);
+  assert.deepEqual(await page.evaluate(room('#passage')), {width: 440, clear: true});
+  await open('<div style="height:3000px"></div>');
+  assert.deepEqual(await page.evaluate(room('body')), {width: 440, clear: true});
+  await open('<style>#wide::after{content:"Last update"}</style><div id="wide" style="text-align:right"></div>');
+  assert.equal((await page.evaluate(room('#wide'))).clear, true);
+
+  // A wide table far below the window, and one inside a closed fold.
+  const table = '<table id="wide" style="width:100%"><tr><td>用量</td></tr></table>';
+  await open(`<div style="position:absolute;top:3000px;left:16px;width:1524px">${table}</div>`);
+  assert.equal((await page.evaluate(room('#wide'))).clear, true);
+  await open(`<details><summary>配料</summary>${table}</details>`);
+  assert.equal((await page.evaluate(room('#passage'))).width, 440);
+  await page.evaluate('document.querySelector("details").open = true');
+  await waitFor(`(${room('#wide')}).clear`, 'the box to give way to the opened fold');
+
+  // Right-aligned text, and a wide block that scrolls.
+  await open('<p id="wide" style="text-align:right">更新于周二</p>');
+  assert.equal((await page.evaluate(room('#wide'))).clear, true);
+  await open('<pre id="wide" style="overflow:auto">' + 'flour '.repeat(600) + '</pre>');
+  assert.equal((await page.evaluate(room('#wide'))).clear, true);
+});
+
+test('an answer read near its end keeps its line when the box is placed again', async () => {
+  await resize({width: 1920, height: 955, touch: false});
+  await page.evaluate('sessionStorage.clear()');
+  await load();
+  for (let i = 0; i < 2; i += 1) {
+    await page.evaluate(OPEN);
+    await page.evaluate(`document.querySelector(".__cbc-popover textarea").value = "补充配料示例 ${i}"`);
+    await page.evaluate(click('Add'));
+  }
+  stub.read = {state: 'done', seconds: 3, answer: '单位沿用配料表里的写法。\n\n'.repeat(80), lookups: []};
+  await page.evaluate(OPEN);
+  await page.evaluate(ask('单位怎么处理？'));
+  await waitFor('!!document.querySelector(".__cbc-answer")', 'the answer');
+  await sleep(200);
+  const top = 'document.querySelector(".__cbc-thread").scrollTop';
+  await page.evaluate('(() => { const t = document.querySelector(".__cbc-thread");'
+    + ' t.scrollTop = t.scrollHeight - t.clientHeight - 20; })()');
+  await sleep(100);
+  const reached = await page.evaluate(top);
+  await page.evaluate('document.querySelector(".__cbc-tray-remove").click()');
+  await sleep(200);
+  await saveProofScreenshot(page);
+  assert.equal(await page.evaluate(top), reached);
+  await page.evaluate('document.querySelector(".__cbc-popover textarea").style.height = "120px"');
+  await sleep(200);
+  assert.equal(await page.evaluate(top), reached);
+  await resize({width: 1920, height: 800, touch: false});
+  await sleep(300);
+  assert.equal(await page.evaluate(top), reached);
   await page.evaluate('sessionStorage.clear()');
   await resize({width: 1280, height: 900, touch: false});
   await load();

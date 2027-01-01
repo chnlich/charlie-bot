@@ -76,7 +76,7 @@ pub struct ThreadPlatform {
   /// The keys of a summon block in their stored order: a failed turn copies them to its recovery nudge, and the block of
   /// an operator's direct-message answer holds them.
   pub block_keys: &'static [&'static str],
-  /// The whole summon input: one fixed line naming the platform and the event.
+  /// The content a summon stores when its message carries no text: one fixed line naming the platform and the event.
   pub summon_line: &'static str,
   /// The platform's listener place functions: the listener file key of a thread, its read-point key, and the reverse.
   pub listener: ListenerPlace,

@@ -1072,3 +1072,85 @@ test('Escape closes the box after a click on its answer or its edge', async () =
   await page.evaluate('sessionStorage.clear()');
   await load();
 });
+
+// A page that reaches far past its passage, so the passage can leave the window either way.
+const NOTICE = '(() => { const node = document.querySelector(".__cbc-notice"); return node && node.innerText.trim(); })()';
+const IN_SIGHT = (selector) => `(() => { const box = document.querySelector("${selector}").getBoundingClientRect();`
+  + ' const view = document.body.getBoundingClientRect(); return box.bottom > view.top && box.top < view.bottom; })()';
+const tall = () => page.evaluate('document.querySelector("#passage").style.margin = "0 0 2000px";'
+  + ' document.querySelector("#passage + p").style.marginBottom = "2000px"');
+
+test('an answer that arrives out of sight shows a button that goes to its passage', async () => {
+  for (const size of [{width: 1920, height: 955, touch: false}, {width: 411, height: 830, touch: true}]) {
+    const what = `${size.width} px`;
+    await resize(size);
+    await page.evaluate('sessionStorage.clear()');
+    await load();
+    await tall();
+    stub.read = {state: 'working', seconds: 2, step: null};
+    await askOn('#passage');
+    await page.evaluate('document.body.scrollTop = 1e6');
+    const title = await page.evaluate('document.title = "食谱"');
+    await page.evaluate('Object.defineProperty(document, "visibilityState", {configurable: true, get: () => "hidden"})');
+    stub.read = {state: 'done', seconds: 20, answer: '大约二十分钟。', lookups: []};
+    await waitFor(`(${MARK}) === "Answer ready"`, 'the answer');
+    if (!size.touch) await saveProofScreenshot(page);
+    assert.equal(await page.evaluate(NOTICE), 'Answer ready', what);
+    assert.equal(await page.evaluate('document.title'), `✓ ${title}`, what);
+    await page.evaluate('delete document.visibilityState; document.dispatchEvent(new Event("visibilitychange"))');
+    assert.equal(await page.evaluate('document.title'), title, what);
+    // The button stands above the shortcut buttons, in the window, and covers no control of the rail.
+    assert.ok(await page.evaluate(`(() => {
+      const box = document.querySelector('.__cbc-notice').getBoundingClientRect();
+      const row = document.querySelector('.__cbc-shortcuts').getBoundingClientRect();
+      return box.bottom <= row.top && box.left >= 0 && box.right <= innerWidth && box.top >= 0
+        && (!matchMedia('(hover: none)').matches || box.height >= 40);
+    })()`), what);
+    await page.evaluate('document.querySelector(".__cbc-notice").click()');
+    await waitFor(`!!document.querySelector(".__cbc-answer")`, 'the opened answer');
+    await sleep(200);
+    assert.equal(await page.evaluate(IN_SIGHT('#passage')), true, what);
+    assert.equal(await page.evaluate(NOTICE), null, what);
+    await page.evaluate(click('Close'));
+  }
+});
+
+test('one button counts the answers out of sight, and a passage that comes into sight leaves it', async () => {
+  await resize({width: 1280, height: 900, touch: false});
+  await page.evaluate('sessionStorage.clear()');
+  await load();
+  await tall();
+  const askBoth = async () => {
+    await page.evaluate('document.body.scrollTop = 0');
+    stub.read = {state: 'working', seconds: 2, step: null};
+    await askOn('#passage');
+    await askOn('#passage + p');
+    await page.evaluate('document.body.scrollTop = 1e6');
+    stub.read = {state: 'done', seconds: 20, answer: '大约二十分钟。', lookups: []};
+    await waitFor(`(${NOTICE}) === "2 answers ready"`, 'both answers');
+  };
+  await askBoth();
+  // Either answer may arrive first.
+  const visited = new Set();
+  for (const left of ['Answer ready', null]) {
+    await page.evaluate('document.querySelector(".__cbc-notice").click()');
+    await sleep(200);
+    for (const selector of ['#passage', '#passage + p']) {
+      if (await page.evaluate(IN_SIGHT(selector))) visited.add(selector);
+    }
+    assert.equal(await page.evaluate(NOTICE), left);
+  }
+  assert.equal(visited.size, 2);
+  await page.evaluate(click('Close'));
+  await askBoth();
+  await page.evaluate('document.querySelector("#passage").scrollIntoView()');
+  await waitFor(`(${NOTICE}) !== "2 answers ready"`, 'the passage in sight to leave the button');
+  // A reload finds the answers finished and says nothing.
+  await load();
+  await tall();
+  await page.evaluate('document.body.scrollTop = 1e6');
+  await sleep(200);
+  assert.equal(await page.evaluate(NOTICE), null);
+  await page.evaluate('sessionStorage.clear()');
+  await load();
+});

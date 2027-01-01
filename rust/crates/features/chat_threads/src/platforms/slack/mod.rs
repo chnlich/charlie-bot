@@ -17,6 +17,7 @@ mod draft_target;
 pub mod driver;
 pub(crate) mod entry;
 mod event_types;
+mod job_notices;
 mod listener_intake;
 mod listener_platform;
 mod mcp_markdown;

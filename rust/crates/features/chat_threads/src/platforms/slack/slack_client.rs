@@ -221,6 +221,19 @@ impl SlackClient {
     Ok(ts)
   }
 
+  /// The link Slack gives the message `ts` of `channel` (`chat.getPermalink`).
+  pub(crate) async fn get_permalink(&self, channel: &str, ts: &str) -> Result<String> {
+    let mut url = Url::parse(&format!("{}{CHAT_GET_PERMALINK}", self.api_base))?;
+    url.query_pairs_mut().append_pair(CHANNEL, channel).append_pair("message_ts", ts);
+    let response = self.request_url(Method::GET, url.as_str(), &self.bot_token).send().await?;
+    let payload = checked_payload(response, CHAT_GET_PERMALINK).await?;
+    payload
+      .get("permalink")
+      .and_then(Value::as_str)
+      .map(str::to_string)
+      .with_context(|| format!("{CHAT_GET_PERMALINK} response has no permalink"))
+  }
+
   /// The newest message in `channel`'s top-level posts, as `conversations.history` names it, or None for a channel with
   /// no posts.
   pub(crate) async fn get_channel_newest(&self, channel: &str) -> Result<Option<String>> {

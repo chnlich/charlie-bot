@@ -59,11 +59,11 @@ side_load_wait_stop() {
   exit $(( 128 + $2 ))
 }
 
-# side_capacity_gate <wait seconds>: apply the gate described above. It returns when a reading is below the threshold,
+# side_capacity_gate [wait seconds, default 900]: apply the gate described above. It returns when a reading is below the threshold,
 # and exits 10, 3 or 128 plus a signal number otherwise. It leaves the TERM, INT and HUP traps at their defaults, so
 # the caller sets its own after the gate.
 side_capacity_gate() {
-  local wait_seconds=$1 side_load5 start=$SECONDS left sleep_pid= status=0
+  local wait_seconds=${1:-900} side_load5 start=$SECONDS left sleep_pid= status=0
   side_read_load5 || exit 3
   side_load_is_high || return 0
   trap 'side_load_wait_stop TERM 15 "$start" "$sleep_pid"' TERM

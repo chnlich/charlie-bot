@@ -117,7 +117,7 @@ the host, the last load5, the threshold and the seconds waited, a host-capacity 
 at 10 for every direction and member with no setting naming it. An unreadable load exits 3 at once. A side that the
 gate ends has no side record, so its stderr names the outcome. The gate's 900 s and the bench lock's 900 s both exceed
 the 895 s of one foreground call, so a round starts this side as "A side past one tool call" states. A serve side that
-is no perf measurement never reads the load.
+is no perf measurement never reads the load. A round starts the side and runs no load gate of its own before it.
 
 Each serve trial side leaves one side record in the evidence directory; the record names that side's unique raw
 output directory, which its command runs with as `IMPROVE_SIDE_OUTPUT` and `CHARLIEBOT_RELEASE_RUN_DIR`. The round

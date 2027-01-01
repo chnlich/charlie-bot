@@ -1005,6 +1005,22 @@ test('a perf measurement side waits while load5 is high and runs once it falls b
   }
 });
 
+test('a gate call with no wait argument waits for a lower load too', () => {
+  const home = scratch('trial-side-home-');
+  const dir = scratch('trial-side-run-');
+  try {
+    const side = perfMeasurementSide(dir, home, '0.50 10.23 0.75 2/345 6789\n', TRIAL_STUB, ['label']);
+    const pauses = stubLoadPause(dir, side, '0.50 9.50 0.75 2/345 6789');
+    const run = spawnSync('bash', ['-c', 'source "$1"; side_capacity_gate', 'gate',
+      path.join(IMPROVE_DIR, 'side-capacity.sh')], { env: side.env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(fs.readFileSync(pauses, 'utf8'), '15\n');
+    assert.match(run.stderr, /waiting up to 900 s/);
+  } finally {
+    cleanupTest({ roots: [home, dir] });
+  }
+});
+
 test('a failed load reread ends the wait with the last valid load and starts nothing', () => {
   const home = scratch('trial-side-home-');
   const dir = scratch('trial-side-run-');

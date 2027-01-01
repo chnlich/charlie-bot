@@ -1,6 +1,7 @@
 // The comment box's "Ask now": the server's read-only agent looks up what the answer needs, and the box shows its
 // present step and the newest text it has written, then the answer and what it read. A question outlives its box and its page load: the tab keeps it
-// beside the comment drafts, the server keeps each answer for every tab and device, and a passage whose box is closed
+// beside the comment drafts, the server keeps each answer for every tab and device and tells them the questions that still
+// have none, and a passage whose box is closed
 // carries a mark that opens it again. An answer that this page load saw coming goes to artifact-comments-notice.js when it arrives.
 if (!framed || _hasPanelReviewMarker(window.location.hash)) {
   (function() {
@@ -9,6 +10,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     var PAGE_ASK_PATH = '/api/artifacts/page-ask';
     var STORE_KEY = 'cbc-ask:' + artifactPath;
     var POLL_MS = 1000;
+    // A read with no reply by then counts as a server out of reach: a lost network can leave a request open for minutes.
+    var READ_TIMEOUT_MS = 8000;
     // How long past the run's own 5 minutes the page keeps trying to reach the server.
     var GIVE_UP_MS = 6 * 60 * 1000;
 
@@ -26,9 +29,11 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     // it: a read of the question brings it.
     // One entry per passage with a question or a draft: {where, block, context, quote, draft, turns}. The turns stand in
     // the order asked, and several can run at once. A turn with an `id` was asked in this tab; one without it is a copy
-    // of the server's record. A turn stands by `place`, else `asked`: a retry's `asked` is the start of its own run, and
-    // its `place` is that of the failed turn it replaced. A turn with `from` is the answer on that older version of the
-    // page. An entry whose passage the page does not hold has no `block`: artifact-comments-changed.js shows its turns.
+    // of the server's record, and one with `listed` came from the server's list of questions without an answer. `away` marks
+    // a working turn whose server is out of reach. A turn stands by `place`, else `asked`: a retry's `asked` is the start
+    // of its own run, and its `place` is that of the failed turn it replaced. A turn with `from` is the answer on that
+    // older version of the page. An entry whose passage the page does not hold has no `block`:
+    // artifact-comments-changed.js shows its turns.
     var asks = [];
     // The open box, while it shows one passage.
     var box = null;
@@ -75,6 +80,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         var history = turns.map(function(turn) {
           var copy = Object.assign({}, turn);
           delete copy.so_far;
+          delete copy.away;
           return copy;
         });
         return Object.assign({where, quote, context, draft}, history.pop(), {history});
@@ -276,6 +282,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     }
 
     function progress(turn) {
+      if (turn.away) return 'Cannot reach the server. Trying again.';
       return (turn.so_far ? 'So far, still checking, ' : 'Looking it up, ') + turn.seconds + ' s' +
         (turn.step ? ' · ' + turn.step : '');
     }
@@ -427,6 +434,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
 
     function end(ask, turn, fields) {
       delete turn.so_far;
+      delete turn.away;
       Object.assign(turn, fields);
       if (ask.deferred) adopt(ask, ask.deferred);
       save();
@@ -447,11 +455,9 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       });
     }
 
-    // The page's kept answers, in the order they were written.
-    function fetchRecords() {
-      return call(PAGE_ASK_PATH + '?page=' + encodeURIComponent(artifactPath)).then(function(body) {
-        return body.records;
-      });
+    // The page's kept answers, in the order they were written, and its questions with no answer.
+    function fetchPage() {
+      return call(PAGE_ASK_PATH + '?page=' + encodeURIComponent(artifactPath));
     }
 
     // The n of a page `<slug>_v<n>.html`, or null.
@@ -494,21 +500,36 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       ask.turns.sort(order);
     }
 
+    function samePassage(one, other) {
+      return one.quote === other.quote && one.before === other.before && one.occurrence === other.occurrence;
+    }
+
     // The kept answer to the working `turn`, when the server wrote it before it forgot the question. Another question of
     // this tab does not have it. The minute covers a browser clock that runs ahead of the server's.
     function keptAnswerOf(ask, turn, records, earlier) {
       return records.find(function(record) {
-        return olderVersion(record) === null && record.quote === ask.where.quote && record.before === ask.where.before &&
-          record.occurrence === ask.where.occurrence && record.question === turn.question &&
+        return olderVersion(record) === null && samePassage(record, ask.where) && record.question === turn.question &&
           !earlier.has(record.answered_at) && Date.parse(record.answered_at) >= turn.asked - 60000 &&
           !ask.turns.some(other => other.id && other.answered_at === record.answered_at);
       });
     }
 
-    // The marks and conversations of the answers that the server keeps for the page. Those of a passage that the page
-    // no longer holds go to the read-only box.
-    function showKept(records) {
-      if (!records.length) return;
+    function listedTurn(entry) {
+      var {id, question, asked_ago, seconds, state, step, so_far, error} = entry;
+      return {id, question, seconds, state, step, so_far, error, asked: Date.now() - asked_ago * 1000, listed: true};
+    }
+
+    // A failed question that was asked again on its passage leaves the conversation.
+    function dropAskedAgain(ask) {
+      ask.turns = ask.turns.filter(turn => turn.state !== 'failed' ||
+        !ask.turns.some(other => other.question === turn.question && other.asked > turn.asked));
+    }
+
+    // The marks and conversations of what the server holds for the page: the questions with no answer, then the kept
+    // answers, so an answer to a running question waits for its read. Those of a passage that the page no
+    // longer holds go to the read-only box.
+    function showServer({open, records}) {
+      if (!open.length && !records.length) return;
       var rows = collectCommentableBlocks();
       // A page can hold many rows and many records: each row's text is read once, and each passage is placed once.
       var byQuote = new Map();
@@ -520,25 +541,36 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         });
       });
       var placed = new Map();
-      // The records of each row, and of each text that no row holds.
+      // The entries of each row, and of each text that no row holds.
       var byPlace = new Map();
-      records.forEach(function(record) {
-        var key = JSON.stringify([record.quote, record.before, record.occurrence]);
-        if (!placed.has(key)) placed.set(key, rowOfPassage(record, byQuote.get(record.quote) || []));
-        var place = placed.get(key) || record.quote;
-        if (!byPlace.has(place)) byPlace.set(place, []);
-        byPlace.get(place).push(record);
-      });
+      var gather = function(entry, kind) {
+        var key = JSON.stringify([entry.quote, entry.before, entry.occurrence]);
+        if (!placed.has(key)) placed.set(key, rowOfPassage(entry, byQuote.get(entry.quote) || []));
+        var place = placed.get(key) || entry.quote;
+        if (!byPlace.has(place)) byPlace.set(place, {open: [], records: []});
+        byPlace.get(place)[kind].push(entry);
+      };
+      open.forEach(entry => gather(entry, 'open'));
+      records.forEach(record => gather(record, 'records'));
       byPlace.forEach(function(own, place) {
         var block = typeof place === 'string' ? null : place;
         var ask = block ? askOf(block) : asks.find(other => !other.block && other.quote === place);
         if (!ask) {
-          var {quote, context, before, occurrence} = own[0];
+          var {quote, context, before, occurrence} = own.open[0] || own.records[0];
           ask = {where: {quote, context, before, occurrence}, block, quote, context, turns: []};
           asks.push(ask);
         }
-        adopt(ask, own.map(keptTurn));
+        var held = new Set(asks.flatMap(other => other.turns.map(turn => turn.id)));
+        var added = own.open.filter(entry => !held.has(entry.id)).map(listedTurn);
+        ask.turns.push(...added);
+        adopt(ask, own.records.map(keptTurn));
+        dropAskedAgain(ask);
         show(ask);
+        added.forEach(function(turn) {
+          if (turn.state !== 'working') return;
+          watch(turn);
+          poll(ask, turn);
+        });
       });
       preloadRenderer();
     }
@@ -557,31 +589,74 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       showGone();
     }
 
+    function readServer() {
+      fetchPage().then(showServer).catch(function(error) {
+        console.error('Ask now could not show the page\'s questions:', error);
+      });
+    }
+
+    // The server does not know the id of `turn`: it restarted. Its kept answer stands, else the run that another tab
+    // started for the same question, else the question is asked once more.
+    function recover(ask, turn, earlier) {
+      fetchPage().catch(function(failure) {
+        console.error('Ask now could not read the kept answers:', failure);
+        return {open: [], records: []};
+      }).then(function({open, records}) {
+        var record = keptAnswerOf(ask, turn, records, earlier);
+        delete turn.so_far;
+        if (record) {
+          delete turn.step;
+          Object.assign(turn, keptTurn(record), {asked: turn.asked});
+          if (ask.deferred) adopt(ask, ask.deferred);
+        } else if (turn.resent) {
+          end(ask, turn, {state: 'failed', error: 'the server restarted before this was answered'});
+          return;
+        } else {
+          var running = open.find(function(entry) {
+            return entry.state === 'working' && entry.question === turn.question && samePassage(entry, ask.where) &&
+              !ask.turns.some(other => !other.listed && other.id === entry.id);
+          });
+          turn.id = running ? running.id : null;
+          turn.resent = true;
+          if (running) ask.turns = ask.turns.filter(other => other === turn || other.id !== running.id);
+          watch(turn);
+          poll(ask, turn);
+        }
+        save();
+        show(ask);
+        if (turn.state !== 'working') arrived(ask, turn);
+      });
+    }
+
     // One step of a working question: start it when the server holds none, else read it. A server that no longer
-    // knows the id (a release switch) gets the question once more.
+    // knows the id (a release switch) is handled by `recover`.
     // Capture earlier answers before the page load can merge the pending answer into the turns.
     function poll(ask, turn, earlier = new Set(ask.turns.map(other => other.answered_at))) {
-      if (turn.state !== 'working') return;
+      // A turn that another one replaced stops here.
+      if (turn.state !== 'working' || !ask.turns.includes(turn)) return;
       var again = function() { window.setTimeout(function() { poll(ask, turn, earlier); }, POLL_MS); };
       var step = turn.id
-        ? call(PAGE_ASK_PATH + '/' + encodeURIComponent(turn.id)).then(function(body) {
-          // A reply with no `so_far` takes the text away.
-          delete turn.so_far;
-          Object.assign(turn, body);
-          if (turn.state === 'working') {
-            watch(turn);
-            again();
-          } else {
-            // The page's records may have brought this answer in as a turn of its own.
-            if (turn.answered_at) {
-              ask.turns = ask.turns.filter(other => other.id || other === turn || other.answered_at !== turn.answered_at);
+        ? call(PAGE_ASK_PATH + '/' + encodeURIComponent(turn.id), {signal: AbortSignal.timeout(READ_TIMEOUT_MS)})
+          .then(function(body) {
+            if (!ask.turns.includes(turn)) return;
+            // A reply with no `so_far` takes the text away.
+            delete turn.so_far;
+            delete turn.away;
+            Object.assign(turn, body);
+            if (turn.state === 'working') {
+              watch(turn);
+              again();
+            } else {
+              // The page's records may have brought this answer in as a turn of its own.
+              if (turn.answered_at) {
+                ask.turns = ask.turns.filter(other => other.id || other === turn || other.answered_at !== turn.answered_at);
+              }
+              if (ask.deferred) adopt(ask, ask.deferred);
             }
-            if (ask.deferred) adopt(ask, ask.deferred);
-          }
-          save();
-          show(ask);
-          if (turn.state !== 'working') arrived(ask, turn);
-        })
+            save();
+            show(ask);
+            if (turn.state !== 'working') arrived(ask, turn);
+          })
         : call(PAGE_ASK_PATH, {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
@@ -592,36 +667,21 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
                 answer: other.state === 'done' ? other.answer : NO_ANSWER_YET}))}),
         }).then(function(body) {
           turn.id = body.id;
+          delete turn.away;
+          // A read of the page's list may have brought this question in before the reply gave its id.
+          ask.turns = ask.turns.filter(other => other === turn || other.id !== body.id);
           save();
+          show(ask);
           poll(ask, turn, earlier);
         });
       step.catch(function(error) {
-        if (error.status === 404 && turn.id && !turn.resent) {
-          fetchRecords().catch(function(failure) {
-            console.error('Ask now could not read the kept answers:', failure);
-            return [];
-          }).then(function(records) {
-            var record = keptAnswerOf(ask, turn, records, earlier);
-            delete turn.so_far;
-            if (record) {
-              delete turn.step;
-              Object.assign(turn, keptTurn(record), {asked: turn.asked});
-              if (ask.deferred) adopt(ask, ask.deferred);
-            } else {
-              turn.id = null;
-              turn.resent = true;
-              watch(turn);
-              poll(ask, turn);
-            }
-            save();
-            show(ask);
-            if (turn.state !== 'working') arrived(ask, turn);
-          });
-          return;
-        }
+        if (!ask.turns.includes(turn)) return;
+        if (error.status === 404 && turn.id) return recover(ask, turn, earlier);
         // No status, or a gateway's: the server is restarting or unreachable.
         var away = !error.status || error.status === 502 || error.status === 503 || error.status === 504;
         if (away && Date.now() - turn.asked < GIVE_UP_MS) {
+          turn.away = true;
+          show(ask);
           again();
           return;
         }
@@ -753,14 +813,15 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       return {text: file ? 'reading the history of ' + file[1] : 'checking a source'};
     }
 
-    // The page's questions: those this tab kept, then, once the page is on screen, the answers the server keeps. A
-    // failed read of either leaves the page with the other.
+    // The page's questions: those this tab kept, then, once the page is on screen and each time its tab is visible again,
+    // what the server holds. A failed read of either leaves the page with the other.
     function restoreAsks(onceShown) {
       restoreTabAsks();
       if (document.readyState !== 'complete') window.addEventListener('load', placeGone, {once: true});
       onceShown(function() {
-        fetchRecords().then(showKept).catch(function(error) {
-          console.error('Ask now could not show the kept answers:', error);
+        readServer();
+        document.addEventListener('visibilitychange', function() {
+          if (document.visibilityState === 'visible') readServer();
         });
       });
     }

@@ -57,7 +57,7 @@ function serve() {
     const json = (body) => send('application/json', JSON.stringify(body));
     if (pathname === PAGE_PATH) return send('text/html; charset=utf-8', html);
     if (pathname === '/pic.svg') return send('image/svg+xml', PICTURE);
-    if (pathname === '/api/artifacts/page-ask') return json(req.method === 'POST' ? {id: 'q1'} : {records: []});
+    if (pathname === '/api/artifacts/page-ask') return json(req.method === 'POST' ? {id: 'q1'} : {records: [], open: []});
     if (pathname === '/api/artifacts/page-ask/q1') return json({state: 'working', seconds: 1, step: null});
     if (pathname === '/api/artifacts/page-answers') return json({answers: {}});
     if (pathname.startsWith('/api/sessions/')) return json({name: 'Owner session'});

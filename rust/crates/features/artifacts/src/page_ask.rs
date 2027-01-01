@@ -1,6 +1,7 @@
 //! A question about a passage of an artifact page, answered by a read-only agent: `POST /api/artifacts/page-ask` starts
 //! it and returns its id, `GET /api/artifacts/page-ask/{id}` reads its present step and text so far, or its answer, and
-//! `GET /api/artifacts/page-ask?page=<link>` lists the answered questions of the page and of its older versions. All
+//! `GET /api/artifacts/page-ask?page=<link>` lists the answered questions of the page and of its older versions, and the
+//! page's questions that still have no answer. All
 //! answer the operator alone.
 //!
 //! The server reads the page file itself, under the rule of the page view. One lookup run of the class `cold_read` gets
@@ -44,8 +45,8 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::json;
 
-use self::jobs::{Jobs, Lookup, State as JobState};
-use self::record::{PageRecords, Passage, Record};
+use self::jobs::{Asked, Jobs, State as JobState};
+use self::record::{Lookup, PageRecords, Passage, Record};
 use crate::artifact_view::resolve_target;
 
 pub(crate) const PAGE_ASK_PATH: &str = "/api/artifacts/page-ask";
@@ -140,7 +141,7 @@ async fn page_ask(
   }
   match prepare(&state, body).await {
     Ok(Some(question)) => {
-      let Some(id) = state.jobs.start() else {
+      let Some(id) = state.jobs.start(question.asked()) else {
         return refusal(StatusCode::TOO_MANY_REQUESTS, "too many questions are running");
       };
       let started = id.clone();
@@ -166,7 +167,8 @@ async fn page_answer(
   }
 }
 
-/// `{"records": [...]}`: the answered questions kept for the page that `page` links to and for its older versions.
+/// `{"records": [...], "open": [...]}`: the answered questions kept for the page that `page` links to and for its older
+/// versions, and the page's own questions that the server holds with no answer.
 async fn page_records(
   _: Operator,
   State(state): State<RouteState>,
@@ -179,15 +181,22 @@ async fn page_records(
       return responses::internal_error(responses::CONFIG_ERROR_CLASS, error.to_string());
     }
   };
+  let jobs = Arc::clone(&state.jobs);
   let read = tokio::task::spawn_blocking(move || {
-    let Some((_, records)) = served_page(&sessions_dir, link.as_deref())? else { return Ok(None) };
-    anyhow::Ok(Some(records.read()?))
+    let Some((page, records)) = served_page(&sessions_dir, link.as_deref())? else {
+      return Ok(None);
+    };
+    // Before the records: a run writes its record and then ends, so a question that ends here is in one of the two.
+    let open = jobs.open(&page);
+    anyhow::Ok(Some((records.read()?, open)))
   })
   .await
   .map_err(anyhow::Error::from)
   .and_then(|read| read);
   match read {
-    Ok(Some(records)) => responses::json(StatusCode::OK, &json!({ "records": records })),
+    Ok(Some((records, open))) => {
+      responses::json(StatusCode::OK, &json!({ "records": records, "open": open }))
+    }
     Ok(None) => refusal(StatusCode::BAD_REQUEST, NOT_A_PAGE),
     Err(error) => {
       tracing::warn!(error = %format!("{error:#}"), "page_ask_records_failed");
@@ -209,6 +218,18 @@ struct Question {
   records: PageRecords,
   passage: Passage,
   question: String,
+}
+
+impl Question {
+  /// The question as the list of its page shows it, masked as its record will be.
+  fn asked(&self) -> Asked {
+    let question = match secret_mask(&self.cfg) {
+      Some(mask) => masked(&mask, self.question.clone()),
+      // The operator's own words back to the operator; the run itself fails without the mask.
+      None => self.question.clone(),
+    };
+    Asked { page: self.page.clone(), passage: self.passage.clone(), question }
+  }
 }
 
 /// A run's answer as the box may show it, and the question with its secrets masked in the same way.

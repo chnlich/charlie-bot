@@ -35,8 +35,8 @@ const LONG_LOOKUPS = [...SHORT_LOOKUPS, {text: 'searching the code'}, {text: 're
 
 // The stub's answers: what a read of a question returns, the ids it knows, and the questions it was asked.
 // `reads` answers one id apart from `read`, and `refusal` refuses the next question as a full server does.
-const stub = {read: null, reads: {}, forgotten: new Set(), asked: [], broken: null, records: [], refusal: null, sent: [],
-  edit: (html) => html};
+const stub = {read: null, reads: {}, forgotten: new Set(), asked: [], broken: null, records: [], open: [], refusal: null,
+  sent: [], down: null, edit: (html) => html};
 let server = null;
 let base = null;
 let chrome = null;
@@ -80,7 +80,7 @@ function serve() {
       });
       return;
     }
-    if (pathname === ASK_PATH) return json(res, 200, {records: stub.records});
+    if (pathname === ASK_PATH) return json(res, 200, {records: stub.records, open: stub.open});
     if (req.method === 'POST' && pathname.endsWith('/message')) {
       let body = '';
       req.on('data', (chunk) => { body += chunk; });
@@ -91,6 +91,9 @@ function serve() {
       return;
     }
     if (pathname.startsWith(`${ASK_PATH}/`)) {
+      // A server out of reach: `refused` drops the connection, `silent` never replies, as a lost network does.
+      if (stub.down === 'refused') return req.socket.destroy();
+      if (stub.down === 'silent') return;
       const id = pathname.split('/').pop();
       if (stub.forgotten.has(id)) return json(res, 404, {detail: 'no such question'});
       return json(res, 200, stub.reads[id] ?? stub.read);
@@ -907,6 +910,8 @@ test('a second question starts while the first runs, and each takes its own answ
   assert.equal(await page.evaluate(`${ASK_BUTTON}.disabled`), false);
   await page.evaluate(`(() => { const button = ${ASK_BUTTON}; button.click(); button.click(); })()`);
   await waitFor(`(${TURNS}).every((turn) => turn[1].startsWith("Looking it up"))`, 'both progress lines');
+  // A line shows before its question reaches the server.
+  for (const end = Date.now() + 3000; stub.asked.length < count + 2 && Date.now() < end;) await sleep(2);
   assert.deepEqual(stub.asked.slice(count), ['饼干页用这个函数了吗？', '我是问饼干页现在这一版']);
   assert.deepEqual(stub.earlier.map((turn) => turn.question), ['饼干页用这个函数了吗？']);
   assert.match(stub.earlier[0].answer, /No answer yet/);
@@ -1668,4 +1673,167 @@ test('a passage that now stands twice takes its answers on the first, and the ma
   [['passage', 'Answer ready · 2 questions, latest: 哪天写的？', 'Answer ready · 2 questions, latest: 哪天写的？']]);
   assert.equal(await page.evaluate(CHANGED), '');
   Object.assign(stub, {records: [], edit: (html) => html});
+});
+
+// A question as the server's list holds it for a tab that did not ask it.
+const listed = (id, question, state) => ({id, quote: PASSAGE, context: '食谱里的用量', occurrence: 0, question,
+  asked_ago: 20, seconds: 9, ...state});
+const LOOKING = 'Looking it up, 9 s · searching the code';
+const VISIBLE = 'document.dispatchEvent(new Event("visibilitychange"))';
+
+async function fresh() {
+  Object.assign(stub, {read: working('searching the code'), reads: {}, records: [], open: [], down: null,
+    edit: (html) => html});
+  stub.forgotten.clear();
+  await resize({width: 1280, height: 900, touch: false});
+  // The page being left still polls, and would write its questions back before the next one loads.
+  await page.evaluate('Storage.prototype.setItem = () => {}; sessionStorage.clear()');
+  await load();
+  // The page reads the server's list once it is on screen: a test changes the list after that read.
+  await sleep(200);
+}
+
+// Waits for `expression`, takes the proof picture either way, then asserts it.
+async function pictured(expression, what, limit) {
+  await waitFor(expression, what, limit).catch(() => {});
+  await saveProofScreenshot(page);
+  assert.ok(await page.evaluate(expression), what);
+}
+
+test('two tabs show a question asked in one of them once each, before and after its answer', async () => {
+  await fresh();
+  const first = page;
+  const {Page} = await import('../../dev/poor-network/chrome.mjs');
+  const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
+  const {sessionId} = await chrome.cdp.send('Target.attachToTarget', {targetId, flatten: true});
+  const second = new Page(chrome.cdp, sessionId, targetId);
+  const use = async (tab) => {
+    page = tab;
+    await tab.send('Page.bringToFront');
+  };
+  try {
+    await second.send('Page.enable');
+    await second.send('Runtime.enable');
+    await use(second);
+    await load();
+    await use(first);
+    const id = `q${stub.asked.length + 1}`;
+    await page.evaluate(OPEN);
+    await page.evaluate(ask('谁写的？'));
+    stub.open = [listed(id, '谁写的？', working('searching the code'))];
+    await use(second);
+    await page.evaluate(VISIBLE);
+    await pictured(`(${MARK}) === "Looking it up"`, 'the mark in the second tab');
+    await page.evaluate(OPEN);
+    await waitFor(`(${NOTE}) === ${JSON.stringify(LOOKING)}`, 'the progress line in the second tab');
+    assert.deepEqual(await page.evaluate(TURNS), [['谁写的？', LOOKING]]);
+
+    const answered_at = new Date().toISOString();
+    stub.read = {...done('林小麦写的。'), answered_at};
+    stub.open = [];
+    stub.records = [{quote: PASSAGE, context: '食谱里的用量', occurrence: 0, question: '谁写的？', answer: '林小麦写的。',
+      seconds: 3, lookups: [], answered_at}];
+    for (const tab of [first, second]) {
+      await use(tab);
+      await page.evaluate(VISIBLE);
+      await waitFor('!!document.querySelector(".__cbc-answer")', 'the answer');
+      await sleep(100);
+      assert.deepEqual(await page.evaluate(TURNS), [['谁写的？', '林小麦写的。']]);
+    }
+    for (const tab of [first, second]) {
+      await use(tab);
+      await load();
+      await page.evaluate(OPEN);
+      await waitFor('!!document.querySelector(".__cbc-answer")', 'the answer after a reload');
+      await sleep(100);
+      assert.deepEqual(await page.evaluate(TURNS), [['谁写的？', '林小麦写的。']]);
+    }
+  } finally {
+    await use(first);
+    await chrome.cdp.send('Target.closeTarget', {targetId});
+    await page.evaluate('sessionStorage.clear()');
+  }
+});
+
+test('a tab that stayed open shows an answer that came meanwhile when it is looked at again', async () => {
+  await fresh();
+  stub.records = [{quote: PASSAGE, context: '食谱里的用量', occurrence: 0, question: '单位呢？', answer: '沿用原单位。',
+    seconds: 3, lookups: [], answered_at: new Date().toISOString()}];
+  await page.evaluate(VISIBLE);
+  await pictured(`(${MARK}) === "Answer ready"`, 'the mark with no reload');
+});
+
+test('a question that failed while the page was closed is shown with Retry, once it is asked again not', async () => {
+  await fresh();
+  const old = listed('gone', '面粉呢？', {state: 'failed', error: 'the model did not answer'});
+  stub.open = [old];
+  await load();
+  await pictured(`(${MARK}) === "No answer"`, 'the mark of the failed question');
+  await page.evaluate(OPEN);
+  assert.deepEqual(await page.evaluate(TURNS), [['面粉呢？', 'No answer: the model did not answer Retry']]);
+  const count = stub.asked.length;
+  await page.evaluate('document.querySelector(".__cbc-failure button").click()');
+  await waitFor(`(${NOTE}) === ${JSON.stringify(LOOKING)}`, 'the retry');
+  await page.evaluate(VISIBLE);
+  await sleep(100);
+  assert.deepEqual(await page.evaluate(TURNS), [['面粉呢？', LOOKING]]);
+  assert.equal(stub.asked.length, count + 1);
+});
+
+test('the progress line says when the server cannot be reached, until a read works again', async () => {
+  await fresh();
+  await page.evaluate(OPEN);
+  await page.evaluate(ask('要多久？'));
+  await waitFor(`(${NOTE}) === ${JSON.stringify(LOOKING)}`, 'the progress line');
+  const lost = '(' + NOTE + ') === "Cannot reach the server. Trying again."';
+  for (const down of ['refused', 'silent']) {
+    stub.down = down;
+    const limit = 10000;
+    if (down === 'refused') await pictured(lost, down, limit);
+    else await waitFor(lost, down, limit);
+    stub.down = null;
+    await waitFor(`(${NOTE}) === ${JSON.stringify(LOOKING)}`, `the line after ${down}`, limit);
+  }
+  stub.read = done('二十分钟。');
+  await waitFor('!!document.querySelector(".__cbc-answer")', 'the answer');
+});
+
+test('a second server restart is said as such, and another tab\'s new run is taken over', async () => {
+  await fresh();
+  const count = stub.asked.length;
+  stub.forgotten.add(`q${count + 1}`).add(`q${count + 2}`);
+  await page.evaluate(OPEN);
+  await page.evaluate(ask('要多久？'));
+  await pictured('!!document.querySelector(".__cbc-failure")', 'the failure');
+  assert.deepEqual(await page.evaluate(TURNS),
+    [['要多久？', 'No answer: the server restarted before this was answered Retry']]);
+
+  // After a restart, a question that another tab has asked again is not asked a second time.
+  await fresh();
+  const asked = stub.asked.length;
+  await page.evaluate(OPEN);
+  await page.evaluate(ask('几个人吃？'));
+  await waitFor(`(${NOTE}) === ${JSON.stringify(LOOKING)}`, 'the progress line');
+  stub.open = [listed('theirs', '几个人吃？', working('searching the code'))];
+  stub.reads = {theirs: done('四个人。')};
+  stub.forgotten.add(`q${asked + 1}`);
+  await waitFor('!!document.querySelector(".__cbc-answer")', 'the other run\'s answer');
+  assert.deepEqual(await page.evaluate(TURNS), [['几个人吃？', '四个人。']]);
+  assert.equal(stub.asked.length, asked + 1);
+  await fresh();
+});
+
+test('a running question on text that changed is listed in the read-only box', async () => {
+  await fresh();
+  stub.open = [listed('moved', '哪天写的？', working('searching the code'))];
+  stub.reads = {moved: working('searching the code')};
+  stub.edit = (html) => html.replace(PASSAGE, REWORDED);
+  await load();
+  await waitFor(`(${CHANGED}) === "1 answer on text that changed"`, 'the line');
+  await page.evaluate(OPEN_CHANGED);
+  await waitFor(`(${NOTE}) === ${JSON.stringify(LOOKING)}`, 'the progress line in the box');
+  stub.reads = {moved: done('四月三日。')};
+  await waitFor('!!document.querySelector(".__cbc-answer")', 'its answer');
+  stub.edit = (html) => html;
+  await page.evaluate('sessionStorage.clear()');
 });

@@ -6,7 +6,7 @@ use axum::body::{Body, to_bytes};
 use charliebot_agents::quota_ledger::QuotaLedger;
 use charliebot_agents::slot_reservation::ReservationTable;
 use charliebot_agents::test_scripted::{
-  ScriptRecord, TOOL_LESS_TYPE, register_scripted_types, scripted_config,
+  ScriptRecord, ScriptedCall, TOOL_LESS_TYPE, register_scripted_types, scripted_config,
 };
 use charliebot_core::run_token::CALLER_SESSION_HEADER;
 use charliebot_services::child_env::Env;
@@ -72,8 +72,13 @@ async fn a_question_reads_only_a_served_page_for_the_operator_and_shows_no_secre
   );
   let record = Arc::new(ScriptRecord::default());
   let mut hooks = RuntimeHooks::new();
-  register_scripted_types(&mut hooks, Arc::new(move |_| Ok(reply.clone())), Arc::clone(&record))
-    .unwrap();
+  let responder = move |call: &ScriptedCall| {
+    if call.prompt.contains("break the run") {
+      anyhow::bail!("scripted failure");
+    }
+    Ok(reply.clone())
+  };
+  register_scripted_types(&mut hooks, Arc::new(responder), Arc::clone(&record)).unwrap();
   let hooks = Arc::new(hooks);
   let pool = Arc::new(BackendPool::new(
     Arc::clone(&hooks),
@@ -118,7 +123,10 @@ async fn a_question_reads_only_a_served_page_for_the_operator_and_shows_no_secre
     assert_eq!(status, StatusCode::BAD_REQUEST, "{}", refused.display());
   }
   assert_eq!(send(get(Some("s1"), &kept(&page))).await.0, StatusCode::FORBIDDEN);
-  assert_eq!(send(get(None, &kept(&page))).await, (StatusCode::OK, json!({"records": []})));
+  assert_eq!(
+    send(get(None, &kept(&page))).await,
+    (StatusCode::OK, json!({"records": [], "open": []}))
+  );
   assert_eq!(send(ask(&page, "  ", None)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
   assert_eq!(send(ask(&page, "why?", Some("s1"))).await.0, StatusCode::FORBIDDEN);
   assert_eq!(record.calls(), []);
@@ -161,7 +169,25 @@ async fn a_question_reads_only_a_served_page_for_the_operator_and_shows_no_secre
   );
   assert!(!fs::read_to_string(&file).unwrap().contains(SECRET));
   let elsewhere = send(get(None, &kept(&other.join("page.html")))).await.1;
-  assert_eq!(elsewhere, json!({"records": []}));
+  assert_eq!(elsewhere, json!({"records": [], "open": []}));
+
+  // A question with no answer is listed on its own page alone, until it is asked again.
+  let started = send(ask(&page, "break the run", None)).await.1;
+  finished(&format!("{PAGE_ASK_PATH}/{}", started["id"].as_str().unwrap())).await;
+  let open = send(get(None, &kept(&page))).await.1["open"].clone();
+  assert_eq!(open.as_array().unwrap().len(), 1, "{open}");
+  assert_eq!(open[0]["id"], started["id"]);
+  assert_eq!(
+    (&open[0]["question"], &open[0]["quote"], &open[0]["state"]),
+    (&json!("break the run"), &json!("Shown."), &json!("failed"))
+  );
+  assert_eq!(send(get(None, &kept(&other.join("page.html")))).await.1["open"], json!([]));
+  assert_eq!(send(get(Some("s1"), &kept(&page))).await.0, StatusCode::FORBIDDEN);
+  let again = send(ask(&page, "break the run", None)).await.1;
+  let open = send(get(None, &kept(&page))).await.1["open"].clone();
+  assert_eq!(open.as_array().unwrap().len(), 1, "{open}");
+  assert_eq!(open[0]["id"], again["id"]);
+  finished(&format!("{PAGE_ASK_PATH}/{}", again["id"].as_str().unwrap())).await;
 
   // A record that cannot be written still leaves the reader the answer.
   fs::remove_dir_all(sessions.join("s1").join("data")).unwrap();
@@ -198,7 +224,7 @@ fn a_running_question_shows_its_newest_text_masked_until_the_answer_replaces_it(
     question: "why?".into(),
   };
   let jobs: Arc<Jobs> = Arc::default();
-  let id = jobs.start().unwrap();
+  let id = jobs.start(question.asked()).unwrap();
   let on_step = question.follow(Arc::default(), Arc::clone(&jobs), id.clone());
   let so_far = || serde_json::to_value(jobs.read(&id).unwrap()).unwrap()["so_far"].clone();
   let read_file = || LookupStep::Started {

@@ -10,8 +10,6 @@ use charliebot_core::{fsutil, ndjson};
 use charliebot_store::layout;
 use serde::{Deserialize, Serialize};
 
-use super::jobs::Lookup;
-
 const FILE_NAME: &str = "page_asks.jsonl";
 /// The file holds the operator's questions.
 const FILE_MODE: u32 = 0o600;
@@ -22,6 +20,15 @@ pub(super) struct PageRecords {
   file: PathBuf,
   /// The page's path inside its session directory, so a record outlives a move of the profile home.
   page: String,
+}
+
+/// One lookup that a run made, as the note under its answer shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Lookup {
+  pub text: String,
+  /// The file-server link of a file that was read.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub href: Option<String>,
 }
 
 /// The passage a question is about, as the page finds it again.

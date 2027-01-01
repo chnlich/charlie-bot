@@ -13,7 +13,7 @@ use charliebot_core::running_release::BINARY_NAME;
 use regex::{Captures, Regex};
 use serde_json::Value;
 
-use super::jobs::Lookup;
+use super::record::Lookup;
 
 /// The most characters of one command shown.
 const COMMAND_CHARS: usize = 60;

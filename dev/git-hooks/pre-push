@@ -5,7 +5,7 @@
 # round's own pushes are checked too.
 #
 # git gives one line per ref: <local ref> <local sha> <remote ref> <remote sha>. The commits that a push publishes are
-# those reachable from local and from no remote ref (including the existing remote tip). Each such commit's message and
+# those reachable from local and from no destination ref (including the existing remote tip). Each such commit's message and
 # diff are checked, because a later commit that removes a value still publishes it in history.
 #
 # Credential checks run first: a credential hit prints the kind and the field, then exits 3; git's push then exits 1.
@@ -38,11 +38,18 @@ doc_list="$tmp_dir/doc.list"
 serial=0
 index=0
 
+# A separate push URL can publish commits that only the fetch remote holds.
+published=()
+if [[ -n ${1:-} && -n ${2:-} ]] && fetch_url=$(git remote get-url -- "$1" 2>/dev/null) &&
+  [[ $fetch_url == "$2" ]]; then
+  published=("--remotes=$1")
+fi
+
 list_shas() {  # <local ref> <local sha> <remote sha>
   if [[ "$3" =~ ^0+$ ]] || ! git cat-file -e "$3^{commit}" 2>/dev/null; then
-    git rev-list "$2" --not --remotes
+    git rev-list "$2" --not "${published[@]}"
   else
-    git rev-list "$2" --not "$3" --remotes
+    git rev-list "$2" --not "$3" "${published[@]}"
   fi
 }
 
@@ -56,6 +63,12 @@ while read -r local_ref local_sha remote_ref remote_sha; do
   printf 'ref name\t%s\n' "$refs_file" >> "$cred_list"
   printf 'ref name\t%s\n' "$refs_file" >> "$all_list"
 
+  kind=$(git cat-file -t "$local_sha") || exit 2
+  if [[ $kind != commit ]]; then
+    git cat-file -p "$local_sha" > "$tmp_dir/object-$serial" || exit 2
+    printf 'pushed object\t%s\n' "$tmp_dir/object-$serial" >> "$cred_list"
+    printf 'pushed object\t%s\n' "$tmp_dir/object-$serial" >> "$all_list"
+  fi
   shas=$(list_shas "$local_ref" "$local_sha" "$remote_sha") \
     || { printf 'cannot list the commits of %s for the push check\n' "$local_ref" >&2; exit 2; }
   while IFS= read -r sha; do

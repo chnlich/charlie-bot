@@ -21,11 +21,13 @@ use charliebot_core::home::{CHARLIEBOT_HOME_ENV, MEMORY_DIR_NAME, explicit_charl
 use charliebot_core::paths;
 use charliebot_core::run_token::RUN_TOKEN_ENV;
 use charliebot_tasks::caller_identity::{self, CallerIdentity};
+use charliebot_tasks::outbound;
 use charliebot_tasks::push_guard;
 use charliebot_tasks::push_guard_env::{
   CONFIG_COUNT, CONFIG_KEY_PREFIX, CONFIG_VALUE_PREFIX, FORWARD_HOOKS, HOOKS_DIR, HOOKS_PATH_KEY,
   LAND_QUEUE_PUSH_ENV, LAND_QUEUE_PUSH_SET,
 };
+use tokio::runtime::Builder;
 
 /// Run one hook invocation and exit with the code Git reads.
 pub fn main(args: &[OsString]) {
@@ -77,7 +79,20 @@ fn execute(args: &[OsString]) -> anyhow::Result<i32> {
     eprintln!("{refusal}");
     return Ok(1);
   }
-  forward(&home, &remote_name, &remote_url, &input)
+  let own_hook = forward_target(&home, PRE_PUSH_HOOK)?;
+  // The outbound check scans the commits this push publishes when the remote is a public GitHub repository. A
+  // repository whose own hook runs the shared scan — charlie-bot's pre-push — is scanned once, by that hook.
+  if let Some(owner_repo) = outbound::github_owner_repo(&remote_url)
+    && !own_hook.as_deref().is_some_and(outbound::hook_scans_outbound)
+  {
+    let runtime = Builder::new_current_thread().enable_all().build()?;
+    if let Err(error) = runtime.block_on(outbound::check_push(&home, &repo, &input, &owner_repo)) {
+      eprintln!("{error:#}");
+      eprintln!("push-guard: nothing was pushed");
+      return Ok(1);
+    }
+  }
+  forward_resolved(&home, own_hook.as_deref(), &remote_name, &remote_url, &input)
 }
 
 /// `push-guard --hook <name> [args...]`: refuse the commit the run's identity forbids, or forward Git's call to the
@@ -117,9 +132,15 @@ fn charliebot_home() -> anyhow::Result<PathBuf> {
   })
 }
 
-/// Run the repository's own `pre-push` hook, or pass when it has none, and return the hook's exit code.
-fn forward(home: &Path, remote_name: &str, remote_url: &str, input: &[u8]) -> anyhow::Result<i32> {
-  let Some(hook) = forward_target(home, PRE_PUSH_HOOK)? else {
+/// Run the repository's own `pre-push` hook `hook`, or pass when it has none, and return the hook's exit code.
+fn forward_resolved(
+  home: &Path,
+  hook: Option<&Path>,
+  remote_name: &str,
+  remote_url: &str,
+  input: &[u8],
+) -> anyhow::Result<i32> {
+  let Some(hook) = hook else {
     return Ok(0);
   };
   let mut stdin = tempfile::tempfile()
@@ -128,7 +149,7 @@ fn forward(home: &Path, remote_name: &str, remote_url: &str, input: &[u8]) -> an
   stdin
     .seek(SeekFrom::Start(0))
     .map_err(|error| anyhow::anyhow!("rewinding the hook input: {error}"))?;
-  let mut command = Command::new(&hook);
+  let mut command = Command::new(hook);
   command.arg(remote_name).arg(remote_url).stdin(Stdio::from(stdin));
   strip_wrapper_entry(&mut command, home)?;
   let status =

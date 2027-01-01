@@ -194,6 +194,7 @@ cwd_repo() {
       return 0
     fi
   done
+  [ -n "$TOKEN_CMD" ] || return 1
   "$real_gh" repo view --json nameWithOwner -q .nameWithOwner
 }
 
@@ -401,6 +402,17 @@ value_letters() {
   esac
 }
 
+# Succeed when $1 starts with a short flag that is a boolean in this subcommand and takes a value in another one:
+# -f outside gh api (pr create's --fill), release create's -p and pr review's -c.
+leading_boolean() {
+  case $1 in
+    -f*) [ -n "$cmd" ] && [ "$cmd" != api ] ;;
+    -p*) [ "$cmd" = release ] ;;
+    -c*) [ "$cmd:$action" = pr:review ] ;;
+    *) return 1 ;;
+  esac
+}
+
 # Classify the argv without touching the caller's positionals. Sets:
 #   cmd, action    the first two positional words
 #   repo_flag      the -R/--repo value, empty when absent
@@ -427,6 +439,7 @@ classify() {
   cmd=
   action=
   pr_selector=
+  late_url=0
   repo_flag=
   api_path=
   api_method=
@@ -453,11 +466,21 @@ classify() {
   while [ $# -gt 0 ]; do
     arg=$1
     shift
+    file_tail=$#
+    case $arg in
+      -F|--field|--input|--body-file|--notes-file) file_tail=$(($# - 1)) ;;
+    esac
     if [ "$end_of_flags" -eq 0 ] && [ "$arg" = -- ]; then
       end_of_flags=1
       continue
     fi
     if [ "$end_of_flags" -eq 0 ]; then
+      # Read the rest of such a cluster as its own flags, so a text flag after it is still recorded.
+      if leading_boolean "$arg"; then
+        cluster=${arg#-?}
+        [ -z "$cluster" ] || set -- "-$cluster" "$@"
+        continue
+      fi
       case $arg in
         # Value flags the classification reads. Each accepts the pflag forms:
         # "-X value", "-X=value", "-Xvalue" and "--long value" / "--long=value".
@@ -511,7 +534,10 @@ classify() {
           ;;
         -f|--raw-field|--field)
           [ $# -gt 0 ] || break
-          record_api_field "$1"
+          case $arg in
+            --field) record_api_field "$1" 1 ;;
+            *) record_api_field "$1" 0 ;;
+          esac
           shift
           continue
           ;;
@@ -528,12 +554,13 @@ classify() {
           input_tail=$(($# - 1))
           input_prefix=
           api_input_file=$1
+          outbound_path 'api body' "$1"
           shift
           continue
           ;;
         -f?*)
           field=${arg#-f}
-          record_api_field "${field#=}"
+          record_api_field "${field#=}" 0
           continue
           ;;
         -F?*)
@@ -542,7 +569,10 @@ classify() {
           continue
           ;;
         --raw-field=*|--field=*)
-          record_api_field "${arg#--*field=}"
+          case $arg in
+            --field=*) record_api_field "${arg#--field=}" 1 ;;
+            *) record_api_field "${arg#--raw-field=}" 0 ;;
+          esac
           continue
           ;;
         --input=*)
@@ -551,6 +581,7 @@ classify() {
           input_tail=$#
           input_prefix=--input=
           api_input_file=${arg#--input=}
+          outbound_path 'api body' "$api_input_file"
           continue
           ;;
         # Outside gh pr review, -a and -r are other flags of the command.
@@ -564,63 +595,78 @@ classify() {
           ;;
         -c?*)
           comment_text=1
+          value=${arg#-c}
+          outbound_literal comment "${value#=}"
           continue
           ;;
         -b?*)
           flag_body=1
+          value=${arg#-b}
+          outbound_literal body "${value#=}"
           continue
           ;;
         -t?*)
           flag_subject=1
+          value=${arg#-t}
+          outbound_literal subject "${value#=}"
           continue
           ;;
         -n?*)
           flag_notes=1
+          value=${arg#-n}
+          outbound_literal notes "${value#=}"
           continue
           ;;
         -c|--comment)
-          # gh pr review's -c/--comment names the kind of the review and takes no value.
+          # gh pr review's --comment names the kind of the review and takes no value.
           if [ "$cmd:$action" = pr:review ]; then
             continue
           fi
           [ $# -gt 0 ] || break
           comment_text=1
+          outbound_literal comment "$1"
           shift
           continue
           ;;
         -b|--body)
           [ $# -gt 0 ] || break
           flag_body=1
+          outbound_literal body "$1"
           shift
           continue
           ;;
         -t|--subject)
           [ $# -gt 0 ] || break
           flag_subject=1
+          outbound_literal subject "$1"
           shift
           continue
           ;;
         -n|--notes)
           [ $# -gt 0 ] || break
           flag_notes=1
+          outbound_literal notes "$1"
           shift
           continue
           ;;
         --title)
           [ $# -gt 0 ] || break
           flag_title=1
+          outbound_literal title "$1"
           shift
           continue
           ;;
         --body-file)
           [ $# -gt 0 ] || break
           flag_body_file=1
+          outbound_path 'body file' "$1"
           shift
           continue
           ;;
         --notes-file)
           [ $# -gt 0 ] || break
           flag_notes_file=1
+          outbound_path 'notes file' "$1"
           shift
           continue
           ;;
@@ -634,30 +680,37 @@ classify() {
           ;;
         --comment=*)
           comment_text=1
+          outbound_literal comment "${arg#--comment=}"
           continue
           ;;
         --body=*)
           flag_body=1
+          outbound_literal body "${arg#--body=}"
           continue
           ;;
         --subject=*)
           flag_subject=1
+          outbound_literal subject "${arg#--subject=}"
           continue
           ;;
         --title=*)
           flag_title=1
+          outbound_literal title "${arg#--title=}"
           continue
           ;;
         --body-file=*)
           flag_body_file=1
+          outbound_path 'body file' "${arg#--body-file=}"
           continue
           ;;
         --notes=*)
           flag_notes=1
+          outbound_literal notes "${arg#--notes=}"
           continue
           ;;
         --notes-file=*)
           flag_notes_file=1
+          outbound_path 'notes file' "${arg#--notes-file=}"
           continue
           ;;
         # Value flags the classification does not read; their values are
@@ -734,6 +787,11 @@ classify() {
       api_path=$arg
     elif [ "$words" -eq 3 ]; then
       pr_selector=$arg
+    else
+      # A flag the wrapper does not read leaves its value as a word, which pushes a URL selector past the third.
+      case $arg in
+        https://github.com/*) late_url=1 ;;
+      esac
     fi
   done
 }
@@ -744,14 +802,23 @@ classify() {
 # its subcommand.
 record_file_flag() {
   case $cmd in
-    api) record_api_field "$1" ;;
+    api) record_api_field "$1" 1 ;;
     release)
       case $action in
-        create|edit) flag_notes_file=1 ;;
-        *) flag_body_file=1 ;;
+        create|edit)
+          flag_notes_file=1
+          outbound_path 'notes file' "$1"
+          ;;
+        *)
+          flag_body_file=1
+          outbound_path 'body file' "$1"
+          ;;
       esac
       ;;
-    *) flag_body_file=1 ;;
+    *)
+      flag_body_file=1
+      outbound_path 'body file' "$1"
+      ;;
   esac
 }
 
@@ -762,7 +829,8 @@ record_verdict_letter() {
   esac
 }
 
-# Record one key=value field of gh api: the GraphQL document and a review's event are the fields read here.
+# Record one key=value field of gh api: the GraphQL document and a review's event are the fields read here, and
+# the parameter text joins the outbound record. $2 is 1 for the typed -F/--field flags.
 record_api_field() {
   api_fields=1
   case $1 in
@@ -772,6 +840,7 @@ record_api_field() {
 "
       ;;
   esac
+  [ "$cmd" = api ] && outbound_api_field "$1" "$2"
 }
 
 # Record the GraphQL document a field flag carries; a leading @ names a file
@@ -802,6 +871,156 @@ charliebot_repo() {
 # GitHub owner and repository names compare without case.
 same_repo() {
   [ "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')" ]
+}
+
+# The outbound check's record of the texts this call sends: one `field<TAB>path` line per text in
+# $outbound_list, literal values written to files under $outbound_dir, and $outbound_stdin marking the
+# standard input a file flag or --input reads. The directory is private and removed when the check ends,
+# and the trap covers every exit between the first record and the check.
+outbound_dir=
+outbound_list=
+outbound_serial=0
+outbound_stdin=0
+trap '[ -n "$outbound_dir" ] && rm -rf "$outbound_dir"' EXIT
+
+# Start the record on the first text: a private directory and its list file.
+outbound_begin() {
+  [ -n "$outbound_dir" ] && return 0
+  outbound_dir=$(mktemp -d "${TMPDIR:-/tmp}/gh-wrapper-outbound.XXXXXX") || exit 1
+  outbound_list="$outbound_dir/list"
+  : > "$outbound_list" || exit 1
+}
+
+# Record one literal text under kind $1.
+outbound_literal() {
+  outbound_begin
+  outbound_serial=$((outbound_serial + 1))
+  printf '%s' "$2" > "$outbound_dir/text-$outbound_serial" || exit 1
+  printf '%s\t%s\n' "$1" "$outbound_dir/text-$outbound_serial" >> "$outbound_list" || exit 1
+}
+
+# Save the argument position so gh can read the same snapshot the scanner checked.
+outbound_path() {
+  outbound_begin
+  if [ "$2" = - ]; then
+    outbound_stdin=1
+    printf '%s\t%s\n' "$1" "$outbound_dir/stdin" >> "$outbound_list" || exit 1
+  else
+    printf '%s' "$2" > "$outbound_dir/path-$file_tail" || exit 1
+    printf '%s\t%s\n' "$1" "$outbound_dir/file-$file_tail" >> "$outbound_list" || exit 1
+  fi
+}
+
+# Record the value of one gh api parameter under kind $1: a typed field's @file and @- name a file and the
+# standard input, every other value is literal text.
+outbound_param() {
+  if [ "$3" -eq 1 ]; then
+    case $2 in
+      @-)
+        outbound_path "$1" -
+        ;;
+      @*)
+        outbound_path "$1" "${2#@}"
+        ;;
+      *)
+        outbound_literal "$1" "$2"
+        ;;
+    esac
+  else
+    outbound_literal "$1" "$2"
+  fi
+}
+
+# Record the key and value separately because a typed field may read its value from a file.
+outbound_api_field() {
+  outbound_literal "api field name" "${1%%=*}"
+  case $1 in
+    *=*) ;;
+    *) return 0 ;;
+  esac
+  case ${1%%=*} in
+    query) outbound_param 'graphql document' "${1#*=}" "$2" ;;
+    *) outbound_param "api field" "${1#*=}" "$2" ;;
+  esac
+}
+
+# Capture the standard input the record marked, once: the scanner reads the capture and gh reads it back.
+outbound_capture() {
+  [ "$outbound_stdin" -eq 1 ] || return 0
+  cat -- > "$outbound_dir/stdin" || exit 1
+}
+
+# Give gh the captured standard input back on fd 0; the check removes the directory's name afterwards, and the
+# open descriptor keeps its content for gh.
+outbound_restore() {
+  [ "$outbound_stdin" -eq 1 ] || return 0
+  exec < "$outbound_dir/stdin" || exit 1
+}
+
+# Scan the recorded texts through `charliebot outbound-guard` when the write is a classified text write. A
+# refusal exits with nothing sent; the warning and the notice print on stderr and the write goes on. An empty
+# repository name scans as public, the rule an unreadable visibility follows.
+outbound_check() {
+  [ -n "$outbound_dir" ] || return 0
+  outbound_capture
+  charliebot outbound-guard "$1" "$outbound_list" || exit 1
+  outbound_restore
+}
+
+# Print the owner/repo the write targets, or return 1 when it cannot be resolved: -R/--repo for a repository
+# command, the repos/ path or the checkout for gh api, the checkout otherwise. The strict caller turns the
+# failure into the refusal the wrapper always gave; the outbound check scans as public instead.
+resolve_owner_repo() {
+  local owner_repo= owner= repo= rest= checkout= owner_part= repo_part=
+  local path=$path
+  if [ "$cmd" = api ]; then
+    [ -n "$path" ] || return 1
+    if [ "$path" = graphql ]; then
+      owner_repo=$(cwd_owner_repo) || return 1
+    fi
+    case $path in
+      *'{owner}'*|*'{repo}'*)
+        checkout=$(cwd_owner_repo) || return 1
+        owner_part=${checkout%%/*}
+        repo_part=${checkout#*/}
+        path=$(printf '%s' "$path" | sed -e "s/{owner}/$owner_part/" -e "s/{repo}/$repo_part/")
+        ;;
+    esac
+    case $path in
+      repos/*/*)
+        # A query string or fragment after the repository name is no part of the repository.
+        rest=${path#repos/}
+        rest=${rest%%[?#]*}
+        owner=${rest%%/*}
+        rest=${rest#*/}
+        repo=${rest%%/*}
+        if [ -n "$owner" ] && [ -n "$repo" ]; then
+          owner_repo=$owner/$repo
+        fi
+        ;;
+    esac
+    [ -n "$owner_repo" ] || return 1
+  elif [ -n "$repo_flag" ]; then
+    # The token command takes owner/repo only; another shape would reach it unchecked.
+    case $repo_flag in
+      */*/* | /* | */) return 1 ;;
+      */*) owner_repo=$repo_flag ;;
+      *) return 1 ;;
+    esac
+  else
+    owner_repo=$(cwd_owner_repo) || return 1
+  fi
+  printf '%s\n' "$owner_repo"
+}
+
+# A checkout with different origin and upstream remotes does not decide which one gh will use.
+checkout_scan_repo() {
+  local url upstream
+  if url=$(git remote get-url upstream 2>/dev/null) &&
+    upstream=$(github_owner_repo "$url") && ! same_repo "$upstream" "$owner_repo"; then
+    return 0
+  fi
+  printf '%s\n' "$owner_repo"
 }
 
 classify "$@"
@@ -876,6 +1095,13 @@ api_verdict_gate() {
     rm -f "$body"
     refuse_unread_review "$api_input_file"
   fi
+  if [ "$api_input_file" = - ]; then
+    cp -- "$body" "$outbound_dir/stdin" || exit 1
+    outbound_stdin=0
+  else
+    cp -- "$body" "$outbound_dir/file-$input_tail" || exit 1
+    rm -f "$outbound_dir/path-$input_tail"
+  fi
   exec < "$body"
   rm -f "$body" || exit 1
   body_event=$(jq -r '.event // empty' /dev/stdin) || refuse_unread_review "$api_input_file"
@@ -934,6 +1160,10 @@ created_pull_url() {
 # output is copied to a file that names the pull request.
 run_gh() {
   if [ -z "$creates_pull" ] || [ -t 1 ]; then
+    if [ -n "$outbound_dir" ]; then
+      "$real_gh" "$@"
+      exit "$?"
+    fi
     exec "$real_gh" "$@"
   fi
   run_dir=$(mktemp -d "${TMPDIR:-/tmp}/gh-wrapper-create.XXXXXX") || exit 1
@@ -948,10 +1178,6 @@ run_gh() {
   fi
   exit "$run_status"
 }
-
-if [ -z "$TOKEN_CMD" ]; then
-  run_gh "$@"
-fi
 
 is_text=0
 case $cmd in
@@ -1018,10 +1244,17 @@ case $cmd in
         mutation)
           is_text=1
           case $graphql_doc in
-            *mergePullRequest*|*createCommitStatus*) refuse_gate 'this GraphQL merge or commit status write' ;;
+            *mergePullRequest*|*createCommitStatus*)
+              [ -z "$TOKEN_CMD" ] || refuse_gate 'this GraphQL merge or commit status write'
+              ;;
           esac
           ;;
-        *) refuse_graphql_operation "$graphql_kind" ;;
+        # The operation refusals below belong to the token path: without a token command the call passes
+        # through as it always did, so the check skips them the same way.
+        *)
+          [ -z "$TOKEN_CMD" ] || refuse_graphql_operation "$graphql_kind"
+          is_text=1
+          ;;
       esac
     else
       case $method in
@@ -1030,13 +1263,76 @@ case $cmd in
           is_text=1
           case ${path%%[?#]*} in
             repos/*/pulls/*/merge) api_merge_path=${path%%[?#]*} ;;
-            repos/*/statuses/*) refuse_gate "this REST $method of a commit status" ;;
+            repos/*/statuses/*)
+              [ -z "$TOKEN_CMD" ] || refuse_gate "this REST $method of a commit status"
+              ;;
           esac
           ;;
       esac
     fi
     ;;
 esac
+
+# The outbound check scans the recorded texts of a classified write before anything runs: the token command
+# and the merge gates come after, so a refusal here sends nothing. The repository resolves best-effort — an
+# unresolvable one scans as public, the rule an unreadable visibility follows — and the strict resolution
+# below keeps its refusals for the token path.
+owner_repo=
+if [ "$is_text" -eq 1 ] && [ -n "$outbound_dir" ]; then
+  remaining=$#
+  for arg do
+    shift
+    remaining=$((remaining - 1))
+    source_path=$outbound_dir/path-$remaining
+    if [ -f "$source_path" ]; then
+      source_name=$(cat "$source_path" && printf .) || exit 1
+      source_name=${source_name%.}
+      snapshot=$outbound_dir/file-$remaining
+      cat < "$source_name" > "$snapshot" || exit 1
+      arg=${arg%"$source_name"}$snapshot
+    fi
+    set -- "$@" "$arg"
+  done
+  if ! owner_repo=$(resolve_owner_repo) && [ -n "$TOKEN_CMD" ]; then
+    if [ "$cmd" = api ] && [ "$path" = graphql ]; then
+      refuse_graphql_mutation
+    fi
+    refuse
+  fi
+  scan_repo=$owner_repo
+  case "$cmd:$pr_selector" in
+    pr:https://github.com/*|issue:https://github.com/*|discussion:https://github.com/*)
+      scan_repo=$(github_owner_repo "$pr_selector") || scan_repo=
+      ;;
+    api:*)
+      # A GraphQL document can name any repository by node id, so the checkout says nothing about its target.
+      # {owner} and {repo} expand from GH_REPO when it is set.
+      case $path in
+        graphql) scan_repo= ;;
+        *'{owner}'*|*'{repo}'*)
+          scan_repo=$(checkout_scan_repo)
+          [ -z "${GH_REPO:-}" ] || scan_repo=
+          ;;
+      esac
+      ;;
+    *)
+      if [ -z "$repo_flag" ]; then
+        scan_repo=${GH_REPO:-$owner_repo}
+        if [ -z "${GH_REPO:-}" ]; then
+          scan_repo=$(checkout_scan_repo)
+        fi
+      fi
+      ;;
+  esac
+  case $cmd:$late_url in
+    pr:1|issue:1|discussion:1) scan_repo= ;;
+  esac
+  outbound_check "$scan_repo"
+fi
+
+if [ -z "$TOKEN_CMD" ]; then
+  run_gh "$@"
+fi
 
 # The screenshots gate of a merge: the PR's changed paths, classified as `charliebot screenshots check` reads them.
 # Exit 3 (a protected path) and a web page change with no success status on the head are refused; exit 0 passes.
@@ -1133,51 +1429,14 @@ if [ "$is_text" -ne 1 ]; then
   run_gh "$@"
 fi
 
-owner_repo=
-if [ "$cmd" = api ]; then
-  if [ -z "$path" ]; then
+# The strict resolution the token command needs: the outbound check already ran its best-effort pass above, so
+# only an unresolved repository reaches here, and it gets the refusal that path always gave.
+if [ -z "$owner_repo" ]; then
+  if ! owner_repo=$(resolve_owner_repo); then
+    if [ "$cmd" = api ] && [ "$path" = graphql ]; then
+      refuse_graphql_mutation
+    fi
     refuse
-  fi
-  # A GraphQL document names no repository, so its target is the repository the checkout resolves, as {owner}/{repo}
-  # expand to.
-  if [ "$path" = graphql ]; then
-    owner_repo=$(cwd_owner_repo) || refuse_graphql_mutation
-  fi
-  case $path in
-    *'{owner}'*|*'{repo}'*)
-      checkout=$(cwd_owner_repo) || refuse
-      owner_part=${checkout%%/*}
-      repo_part=${checkout#*/}
-      path=$(printf '%s' "$path" | sed -e "s/{owner}/$owner_part/" -e "s/{repo}/$repo_part/")
-      ;;
-  esac
-  case $path in
-    repos/*/*)
-      # A query string or fragment after the repository name is no part of the repository.
-      rest=${path#repos/}
-      rest=${rest%%[?#]*}
-      owner=${rest%%/*}
-      rest=${rest#*/}
-      repo=${rest%%/*}
-      if [ -n "$owner" ] && [ -n "$repo" ]; then
-        owner_repo=$owner/$repo
-      fi
-      ;;
-  esac
-  if [ -z "$owner_repo" ]; then
-    refuse
-  fi
-else
-  if [ -n "$repo_flag" ]; then
-    # The token command takes owner/repo only; another shape would reach it unchecked.
-    case $repo_flag in
-      */*/* | /* | */) refuse ;;
-      */*) ;;
-      *) refuse ;;
-    esac
-    owner_repo=$repo_flag
-  else
-    owner_repo=$(cwd_owner_repo) || refuse
   fi
 fi
 

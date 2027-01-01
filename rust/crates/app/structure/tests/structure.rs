@@ -2374,6 +2374,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `PUSH_GUARD_SUBCOMMAND` or `PUSH_GUARD_COMMAND` in `charliebot_agents::hook_commands`.",
   },
   OwnerRow {
+    name: "outbound-guard",
+    owner: "runtime/agents",
+    hint: "Use `OUTBOUND_GUARD_SUBCOMMAND` or `OUTBOUND_GUARD_COMMAND` in `charliebot_agents::hook_commands`.",
+  },
+  OwnerRow {
     name: "compaction-context",
     owner: "runtime/agents",
     hint: "Use `COMPACTION_CONTEXT_SUBCOMMAND` or `COMPACTION_CONTEXT_COMMAND` in `charliebot_agents::hook_commands`.",
@@ -3387,6 +3392,11 @@ const COMMAND_OWNER_TABLE: &[OwnerRow] = &[
     name: "charliebot push-guard",
     owner: "runtime/agents",
     hint: "Use `charliebot_agents::hook_commands::PUSH_GUARD_COMMAND`.",
+  },
+  OwnerRow {
+    name: "charliebot outbound-guard",
+    owner: "runtime/agents",
+    hint: "Use `charliebot_agents::hook_commands::OUTBOUND_GUARD_COMMAND`.",
   },
   OwnerRow {
     name: "charliebot compaction-context",

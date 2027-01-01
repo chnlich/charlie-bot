@@ -1083,3 +1083,139 @@ fn a_quick_edit_commit_passes_and_forwards_the_repository_hook() {
   assert_eq!(venue.head_subject(), "a quick edit");
   assert_eq!(fs::read_to_string(&ran).expect("the hook wrote its record"), "ran\n");
 }
+
+#[test]
+#[ignore = "integration"]
+fn outbound_push_and_comment_use_the_same_profile() {
+  let cli = env!("CARGO_BIN_EXE_charliebot");
+  let wrapper = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime/agents/gh_wrapper/gh");
+  let secret = "synthetic-credential-0123456789abcdef";
+  for (visibility, body) in [
+    ("baseline", "plain"),
+    ("public", "plain"),
+    ("public", secret),
+    ("public", "quillstone"),
+    ("private", secret),
+    ("private", "quillstone"),
+    ("unknown", secret),
+    ("own-hook", secret),
+  ] {
+    let venue = Venue::new();
+    let bin = venue.home.join("bin");
+    write_executable(
+      &bin.join("gh"),
+      r#"#!/bin/sh
+case "$1" in
+  api) touch "$CHARLIEBOT_HOME/lookup"; printf '%s\n' "$VISIBILITY" ;;
+  pr) touch sent ;;
+  *) exit 2 ;;
+esac
+"#,
+    );
+    if visibility == "baseline" {
+      write_executable(&bin.join("charliebot"), "#!/bin/sh\nexit 0\n");
+    } else {
+      std::os::unix::fs::symlink(cli, bin.join("charliebot")).unwrap();
+      write_executable(
+        &venue.hooks_dir().join("pre-push"),
+        &format!("#!/bin/sh\nexec '{cli}' push-guard origin https://github.com/example/repo.git\n"),
+      );
+    }
+    if visibility != "unknown" {
+      fs::write(venue.home.join("skills_leak_patterns.local.txt"), "quillstone\n").unwrap();
+    }
+    fs::write(venue.worktree.join("body"), body).unwrap();
+    git(&venue.worktree, &["add", "body"]);
+    git(&venue.worktree, &["commit", "-qm", "sample"]);
+    if visibility == "own-hook" {
+      let hooks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../dev/git-hooks");
+      git(&venue.repo, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
+    }
+    let mut comment = Command::new(&wrapper);
+    comment.current_dir(&venue.worktree).args([
+      "pr",
+      "comment",
+      "12",
+      "-R",
+      "example/repo",
+      "--body-file",
+      "body",
+    ]);
+    let mut push = venue.push_command("origin", &[TASK_BRANCH]);
+    let pass = visibility == "private" || body != secret;
+    for (kind, command) in [("push", &mut push), ("comment", &mut comment)] {
+      if visibility == "own-hook" && kind == "comment" {
+        assert!(!venue.home.join("lookup").exists());
+        break;
+      }
+      let start = std::time::Instant::now();
+      let output = command
+        .env("HOME", &venue.home)
+        .env("CHARLIEBOT_HOME", &venue.home)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("VISIBILITY", visibility)
+        .env("GH_TOKEN", secret)
+        .env_remove("CHARLIEBOT_GH_APP_TOKEN_CMD")
+        .env_remove("EXTRA_PATTERNS_FILE")
+        .output()
+        .unwrap();
+      if body == "plain" {
+        eprintln!("clean {visibility} {kind} including transport {:?}", start.elapsed());
+      }
+      let err = stderr(&output);
+      assert!(!err.contains(secret) && !String::from_utf8_lossy(&output.stdout).contains(secret));
+      assert_eq!(output.status.success(), pass, "{visibility} {kind} {err}");
+      assert_eq!(
+        err.contains("quillstone"),
+        visibility == "public" && body == "quillstone",
+        "{err}"
+      );
+      assert_eq!(err.contains("GH_TOKEN"), !pass, "{err}");
+      assert_eq!(err.contains("names were not checked"), visibility == "unknown", "{err}");
+    }
+    assert_eq!(venue.origin_ref(TASK_BRANCH).is_some(), pass);
+    assert_eq!(venue.worktree.join("sent").exists(), pass);
+  }
+}
+
+/// An updated branch publishes none of the destination's base commits again: a base commit that origin already
+/// holds, and that the branch's old tip does not, is not scanned after the branch merges it.
+#[test]
+#[ignore = "integration"]
+fn outbound_update_skips_commits_the_destination_holds() {
+  let venue = Venue::new();
+  let bin = venue.home.join("bin");
+  write_executable(&bin.join("gh"), "#!/bin/sh\necho public\n");
+  fs::write(venue.home.join("skills_leak_patterns.local.txt"), "quillstone\n").unwrap();
+  let url = "https://github.com/example/repo.git";
+  git(&venue.repo, &["remote", "set-url", "origin", url]);
+  git(&venue.repo, &["config", &format!("url.{}.pushInsteadOf", venue.origin.display()), url]);
+  let old = git(&venue.worktree, &["rev-parse", "HEAD"]);
+  git(&venue.worktree, &["checkout", "-q", "--detach", "main"]);
+  fs::write(venue.worktree.join("upstream.txt"), "upstream\n").unwrap();
+  git(&venue.worktree, &["add", "upstream.txt"]);
+  git(&venue.worktree, &["commit", "-qm", "quillstone"]);
+  let upstream = git(&venue.worktree, &["rev-parse", "HEAD"]);
+  git(&venue.repo, &["update-ref", "refs/remotes/origin/main", &upstream]);
+  git(&venue.worktree, &["checkout", "-q", TASK_BRANCH]);
+  git(&venue.worktree, &["merge", "-q", "--no-edit", &upstream]);
+  let new = git(&venue.worktree, &["rev-parse", "HEAD"]);
+
+  let mut child = Command::new(env!("CARGO_BIN_EXE_charliebot"))
+    .args(["push-guard", "origin", url])
+    .current_dir(&venue.worktree)
+    .env("CHARLIEBOT_HOME", &venue.home)
+    .env(RUN_TOKEN_ENV, &venue.token)
+    .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+    .env_remove("EXTRA_PATTERNS_FILE")
+    .stdin(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
+  let line = format!("refs/heads/{TASK_BRANCH} {new} refs/heads/{TASK_BRANCH} {old}\n");
+  child.stdin.take().unwrap().write_all(line.as_bytes()).unwrap();
+  let output = child.wait_with_output().unwrap();
+
+  assert!(output.status.success(), "{}", stderr(&output));
+  assert!(!stderr(&output).contains("quillstone"), "{}", stderr(&output));
+}

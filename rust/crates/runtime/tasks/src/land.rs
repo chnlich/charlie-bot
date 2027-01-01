@@ -71,11 +71,9 @@
 //! auth error — ends the call at once with git's stderr verbatim.
 
 use std::collections::BTreeSet;
-use std::fs::{DirBuilder, File};
 use std::io::{ErrorKind, Read as _};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
@@ -88,12 +86,10 @@ use charliebot_core::git::{
   COMMIT_MSG_HOOK, PRE_COMMIT_HOOK, PRE_PUSH_HOOK, object_exists_args, remote_ref,
 };
 use charliebot_core::github_rest::{issue_comments_path, pull_path, pulls_path};
-use charliebot_core::home::{CHARLIEBOT_HOME_ENV, SKILLS_DIR_NAME};
+use charliebot_core::home::SKILLS_DIR_NAME;
 use charliebot_services::RuntimeHooks;
 use charliebot_services::pages::WEB_DIR_NAME;
 use flate2::read::MultiGzDecoder;
-use time::OffsetDateTime;
-use tokio::process::Command;
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::direct_landing;
@@ -104,6 +100,7 @@ use crate::land_queue::reexec::ReleaseReplaced;
 use crate::land_queue::{self, Cadence, Claim, EntryName, Pushed, Renewal, Site, Step};
 use crate::landing_caller::ReviewGuard;
 use crate::landing_worktree::{self, LandingWorktree};
+use crate::leak_scan;
 use crate::prompts::PROMPTS_DIR_NAME;
 use crate::review_text;
 use crate::web_screenshots::{self, ViewLine};
@@ -262,97 +259,6 @@ impl TryFrom<&str> for LandState {
   }
 }
 
-/// The scanner that the credential check runs: the same file the improve round's writes run
-/// (`dev/check-skills-host-leak.sh`), with the pattern loader it sources. The release binary carries both files, so the
-/// landing needs no install step and holds no second matcher.
-const LEAK_SCANNER: &str = include_str!("../../../../../dev/check-skills-host-leak.sh");
-const LEAK_PATTERNS: &str = include_str!("../../../../../dev/leak-patterns.sh");
-/// The scanner's exit code for a credential hit (`dev/check-skills-host-leak.sh`).
-const CREDENTIAL_HIT_EXIT: i32 = 3;
-const LEAK_SCAN_TIMEOUT: Duration = Duration::from_secs(60);
-
-/// A private directory that holds the scanner, its pattern loader and the values file of one check. The directory is
-/// removed when the check ends, so the values never outlive the landing call.
-struct LeakStage {
-  dir: PathBuf,
-  home: PathBuf,
-}
-
-impl LeakStage {
-  /// Creates the directory, mode 0700, and writes both scanner files into it. Any failure names the path it failed on.
-  fn create(home: &Path) -> anyhow::Result<Self> {
-    let dir = std::env::temp_dir().join(format!(
-      "charliebot-land-check-{}-{}",
-      std::process::id(),
-      OffsetDateTime::now_utc().unix_timestamp_nanos()
-    ));
-    DirBuilder::new().mode(0o700).create(&dir).map_err(|error| {
-      anyhow::anyhow!("cannot create the leak check directory {}: {error}", dir.display())
-    })?;
-    let stage = LeakStage { dir, home: home.to_path_buf() };
-    for (name, text) in
-      [("check-skills-host-leak.sh", LEAK_SCANNER), ("leak-patterns.sh", LEAK_PATTERNS)]
-    {
-      let path = stage.dir.join(name);
-      std::fs::write(&path, text).map_err(|error| {
-        anyhow::anyhow!("cannot write the leak scanner {}: {error}", path.display())
-      })?;
-    }
-    Ok(stage)
-  }
-
-  fn scanner(&self) -> PathBuf {
-    self.dir.join("check-skills-host-leak.sh")
-  }
-
-  fn values(&self) -> PathBuf {
-    self.dir.join("credential-values")
-  }
-}
-
-impl Drop for LeakStage {
-  fn drop(&mut self) {
-    if let Err(error) = std::fs::remove_dir_all(&self.dir) {
-      tracing::warn!(target: "charliebot_tasks", dir = %self.dir.display(), error = %error, "leak_check_stage_remove_failed");
-    }
-  }
-}
-
-/// Runs the scanner under bash with the profile home as `CHARLIEBOT_HOME`, its standard input read from *input* when
-/// given. Returns the exit code, the standard output and the standard error. A scanner that cannot start is an error
-/// that names it, and so is one that does not finish in time.
-async fn run_scanner(
-  stage: &LeakStage,
-  args: &[&str],
-  input: Option<&Path>,
-) -> anyhow::Result<(i32, Vec<u8>, String)> {
-  let scanner = stage.scanner();
-  let mut command = Command::new("bash");
-  command.arg(&scanner).args(args).env(CHARLIEBOT_HOME_ENV, &stage.home).kill_on_drop(true);
-  if let Some(path) = input {
-    let file = File::open(path).map_err(|error| {
-      anyhow::anyhow!("cannot open the text for the leak check {}: {error}", path.display())
-    })?;
-    command.stdin(Stdio::from(file));
-  }
-  let output = tokio::time::timeout(LEAK_SCAN_TIMEOUT, command.output())
-    .await
-    .map_err(|_| {
-      anyhow::anyhow!(
-        "the leak scanner {} timed out after {}s",
-        scanner.display(),
-        LEAK_SCAN_TIMEOUT.as_secs()
-      )
-    })?
-    .map_err(|error| {
-      anyhow::anyhow!("cannot run the leak scanner {} with bash: {error}", scanner.display())
-    })?;
-  let code = output.status.code().ok_or_else(|| {
-    anyhow::anyhow!("the leak scanner {} was killed by a signal", scanner.display())
-  })?;
-  Ok((code, output.stdout, String::from_utf8_lossy(&output.stderr).trim().to_string()))
-}
-
 /// One text of the landing that a check scans, with the field its hit would name. The text is bytes so a
 /// decompressed `*.gz` blob checks the same way as a commit message.
 struct CheckedText {
@@ -362,20 +268,20 @@ struct CheckedText {
 
 /// Writes each text into the stage and returns its `field<TAB>path` list file there.
 fn write_check_list(
-  stage: &LeakStage,
+  stage: &leak_scan::Stage,
   name: &str,
   texts: &[CheckedText],
 ) -> anyhow::Result<PathBuf> {
   let mut list = String::new();
   let indexed_texts = texts.iter().enumerate();
   for (index, checked) in indexed_texts {
-    let path = stage.dir.join(format!("{name}-text-{index}"));
+    let path = stage.dir().join(format!("{name}-text-{index}"));
     std::fs::write(&path, &checked.text).map_err(|error| {
       anyhow::anyhow!("cannot write the text for the leak check {}: {error}", path.display())
     })?;
     list.push_str(&format!("{}\t{}\n", checked.field, path.display()));
   }
-  let list_path = stage.dir.join(format!("{name}-list"));
+  let list_path = stage.dir().join(format!("{name}-list"));
   std::fs::write(&list_path, list).map_err(|error| {
     anyhow::anyhow!("cannot write the leak check list {}: {error}", list_path.display())
   })?;
@@ -385,15 +291,15 @@ fn write_check_list(
 /// Checks the landing's texts for the exact value of a credential this process holds, in one scanner call: the
 /// scanner's `--credential-check-list` reads each field's text from a file of the private stage. A hit refuses the
 /// landing, and the message names the kind and the field that the scanner printed; the value never appears in it.
-async fn check_texts(stage: &LeakStage, texts: &[CheckedText]) -> anyhow::Result<()> {
+async fn check_texts(stage: &leak_scan::Stage, texts: &[CheckedText]) -> anyhow::Result<()> {
   let list_path = write_check_list(stage, "cred", texts)?;
-  let values = stage.values().display().to_string();
+  let values = stage.dir().join("credential-values").display().to_string();
   let list_path = list_path.display().to_string();
   let (code, stdout, stderr) =
-    run_scanner(stage, &["--credential-check-list", &values, &list_path], None).await?;
+    leak_scan::run(stage, &["--credential-check-list", &values, &list_path]).await?;
   match code {
     0 => Ok(()),
-    CREDENTIAL_HIT_EXIT => anyhow::bail!(
+    leak_scan::CREDENTIAL_HIT_EXIT => anyhow::bail!(
       "landing refused before any push or PR create: {}; the kind named is the reason",
       String::from_utf8_lossy(&stdout).trim()
     ),
@@ -410,7 +316,7 @@ async fn check_texts(stage: &LeakStage, texts: &[CheckedText]) -> anyhow::Result
 /// scanner's own `Leak hit in <field>` report; a setup refusal (exit 2) refuses it the same way. The caller can reword
 /// the PR title and body in its run, so a hit there also says how to go on.
 async fn check_leak_texts(
-  stage: &LeakStage,
+  stage: &leak_scan::Stage,
   name: &str,
   texts: &[CheckedText],
   host_patterns_only: bool,
@@ -421,7 +327,7 @@ async fn check_leak_texts(
     args.push("--host-patterns-only");
   }
   args.extend(["--check-list", list_path.as_str()]);
-  let (code, stdout, stderr) = run_scanner(stage, &args, None).await?;
+  let (code, stdout, stderr) = leak_scan::run(stage, &args).await?;
   match code {
     0 => Ok(()),
     1 => {
@@ -453,7 +359,7 @@ async fn base_declares_scanner(worktree: &Path, base_ref: &str) -> bool {
 
 /// The text a commit's patch adds to the remote: its added lines and file headers. A removed line adds no bytes to the
 /// remote, and a cleanup that deletes a leaked literal must not be refused for the literal it deletes.
-fn added_text(patch: &str) -> String {
+pub(crate) fn added_text(patch: &str) -> String {
   let mut text = String::new();
   for line in patch.lines() {
     if line.starts_with("+++ ") || line.starts_with("diff --git ") {
@@ -506,7 +412,7 @@ async fn check_hooks_path(repo_path: &Path) -> anyhow::Result<()> {
 
 /// The decompressed content of a gzip blob; an empty or corrupt member is a refusal, so a push never skips its
 /// content. `MultiGzDecoder` reads concatenated members so trailing data cannot hide past the first member.
-fn gunzip(name: &str, blob: &[u8]) -> anyhow::Result<Vec<u8>> {
+pub(crate) fn gunzip(name: &str, blob: &[u8]) -> anyhow::Result<Vec<u8>> {
   if blob.is_empty() {
     anyhow::bail!("cannot decompress {name} for the leak check: unexpected end of file");
   }
@@ -551,17 +457,8 @@ pub(crate) async fn outbound_checks(
   base_ref: &str,
   pr_text: Option<&ResolvedPrText>,
 ) -> anyhow::Result<()> {
-  let stage = LeakStage::create(home)?;
-  let (code, values, stderr) = run_scanner(&stage, &["--credential-values"], None).await?;
-  if code != 0 {
-    anyhow::bail!(
-      "the leak scanner could not read the credential values under {}: {stderr}",
-      home.display()
-    );
-  }
-  std::fs::write(stage.values(), values).map_err(|error| {
-    anyhow::anyhow!("cannot write the credential values {}: {error}", stage.values().display())
-  })?;
+  let stage = leak_scan::Stage::create(home)?;
+  stage.collect_credentials().await?;
 
   let declared = base_declares_scanner(worktree, base_ref).await;
   let mut cred_texts: Vec<CheckedText> = Vec::new();

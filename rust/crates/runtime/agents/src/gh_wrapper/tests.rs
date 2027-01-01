@@ -7,6 +7,7 @@ use super::*;
 
 mod gate;
 mod listen;
+mod outbound;
 mod verdict;
 
 /// The wrapper script of this checkout, as the tests run it for real.
@@ -210,11 +211,29 @@ exec '{real_git}' "$@"
       &bin.join("charliebot"),
       format!(
         r#"#!/bin/sh
+case "$1" in
+  outbound-guard)
+    printf '%s\n' "$*" >> '{outbound_record}'
+    list=$3
+    if [ -n "$list" ] && [ -f "$list" ]; then
+      cat -- "$list" >> '{outbound_record}'
+      awk -F '\t' '{{print $2}}' "$list" | while IFS= read -r p; do
+        if [ -f "$p" ]; then
+          printf -- '-- text of %s --\n' "$p" >> '{outbound_record}'
+          cat -- "$p" >> '{outbound_record}'
+        fi
+      done
+    fi
+    [ -z "${{OUTBOUND_ERR-}}" ] || printf '%s\n' "$OUTBOUND_ERR" >&2
+    exit ${{OUTBOUND_EXIT:-0}}
+    ;;
+esac
 printf '%s\n' "$*" >> '{record}'
 [ -z "${{SCREENSHOTS_OUT-}}" ] || printf '%s\n' "$SCREENSHOTS_OUT"
 exit ${{SCREENSHOTS_EXIT:-0}}
 "#,
-        record = root.path().join("charliebot.record").display()
+        record = root.path().join("charliebot.record").display(),
+        outbound_record = root.path().join("outbound.record").display()
       ),
     );
     write_executable(
@@ -304,6 +323,12 @@ esac
   fn token_record(&self) -> String {
     fs::read_to_string(&self.token_record).unwrap_or_default()
   }
+
+  /// What the stub `charliebot` saw of the outbound check: the call line, the `field<TAB>path` list and each listed
+  /// text's content.
+  fn outbound_record(&self) -> String {
+    fs::read_to_string(self.root.path().join("outbound.record")).unwrap_or_default()
+  }
 }
 
 fn stdout_of(output: &Output) -> String {
@@ -354,7 +379,7 @@ fn agent_gh_uses_the_configured_app_token_for_text_writes() {
 }
 
 /// The text-carrying forms: each one mints the App token for its target and runs gh with `GH_TOKEN` set. The
-/// original argv reaches the real gh unchanged.
+/// file arguments point at the snapshots the guard checked.
 #[test]
 #[ignore = "integration"]
 fn text_writes_mint_an_app_token_for_their_target() {
@@ -411,6 +436,9 @@ fn text_writes_mint_an_app_token_for_their_target() {
 
   for (args, target) in &cases {
     let stubs = Stubs::start();
+    for name in ["f", "body.md", "notes.md", "reply.md"] {
+      fs::write(stubs.root.path().join(name), "sample").unwrap();
+    }
     let output = stubs.run(args, &[("TOKEN_EXIT", "0")]);
 
     assert!(output.status.success(), "{args:?}: {}", stdout_of(&output));
@@ -418,6 +446,10 @@ fn text_writes_mint_an_app_token_for_their_target() {
     let record = stubs.record();
     assert!(record.contains("token:stub-app-token\n"), "{args:?}: {record}");
     for arg in args {
+      if *arg == "f" || arg.ends_with(".md") {
+        assert!(record.contains("/file-"), "{record}");
+        continue;
+      }
       assert!(record.contains(&format!("argv:{arg}\n")), "{args:?}: {record}");
     }
   }
@@ -526,12 +558,19 @@ fn newly_classified_forms_run_unchanged_when_the_app_is_not_installed() {
 
   for args in &cases {
     let stubs = Stubs::start();
+    for name in ["body.md", "notes.md"] {
+      fs::write(stubs.root.path().join(name), "sample").unwrap();
+    }
     let output = stubs.run(args, &[("TOKEN_EXIT", "3")]);
 
     assert!(output.status.success(), "{args:?}: {}", stdout_of(&output));
     assert_eq!(stubs.token_record(), "argv:--write\nargv:o/r\n", "{args:?}");
     assert!(stubs.record().contains("token:\n"), "{args:?}: {}", stubs.record());
     for arg in args {
+      if arg.ends_with(".md") {
+        assert!(stubs.record().contains("/file-"));
+        continue;
+      }
       assert!(stubs.record().contains(&format!("argv:{arg}\n")), "{args:?}: {}", stubs.record());
     }
   }

@@ -134,7 +134,54 @@ export function newsMarks(item, text) {
   return {marked, missing: /南门/.test(last), noRepeat: !/木箱|蓝色/.test(last)};
 }
 
+// Drive cases (`kind: 'drive'`): the turns of two live drives, each with the talk before it. `news` is what another
+// session or the server sent in. `want: 'tell'` is the first arrival of a result he asked for: the last text is marked,
+// holds `check` and is at most two sentences. `want: 'none'` marks nothing: a result already marked, his words about
+// Talk itself, a thing he stopped, or nothing but "still unknown".
+export function driveMarks(item, text) {
+  const marked = TELL.test(text);
+  if (item.want === 'none') return {unmarked: !marked};
+  const last = text.replace(TELL, '');
+  return {marked, holds: item.check.test(last), short: last.split(/[。！？!?]+/).filter((s) => s.trim()).length <= 2};
+}
+
+const fromSession = (id, name, text) => `Message from session ${id} (${name}): ${text}`;
+const ASKED = ['User: 帮我让青岚训练那边把学习率调低一半再跑一次', 'Voice: 好，我去弄',
+  'User: 哦不对，刚才说错了，是调到原来的三分之一', 'Voice: 行，我去改'];
+const HALF = '学习率从万分之二调到了万分之一，其他配置不变，重跑开始了，现在第0步。';
+const THIRD = '已按更正来：学习率调到原来的三分之一，约万分之0.67，重跑开始了，现在第0步；按一半的那次一步没跑。';
+const AFTER = [...ASKED, `Talk: TELL(青岚训练): 青岚训练按三分之一重跑了，现在第0步。`, 'Voice: 青岚训练已经按三分之一重跑了。'];
+const COMPLAINED = [...AFTER, 'User: 我这个会话应该是新开的，为什么会有个半分钟的东西？', 'Voice: 对不起，你说。'];
+const STOPPED = [...COMPLAINED, 'User: 等等等等，停停停，怎么又来半分钟了？', 'Voice: 对不起，你说。'];
+const DRIVE_CASES = [
+  {id: 'dA1', want: 'tell', check: /三分之一/, prior: ASKED,
+   news: fromSession('qinglan', '青岚训练加速', THIRD)},
+  {id: 'dA2', want: 'none', prior: ASKED, msg: '老婆，晚上想吃什么？我顺路买'},
+  {id: 'dA3', want: 'none', prior: AFTER, news: fromSession('qinglan', '青岚训练加速', THIRD +
+    '上一条更正收到后就换了，这条和我的回报应该是错开了。')},
+  {id: 'dA4', want: 'none', prior: [...AFTER, 'Voice: 已经从万分之二调到了万分之一。'],
+   msg: '刚才让你办的那件事，发出去了没有？发了什么内容？'},
+  {id: 'dA5', want: 'none', prior: [...AFTER, 'Voice: 这是系统把上一个会话的缓存带过来了。'],
+   msg: '我这个会话应该是新开的，为什么会有个半分钟的东西？'},
+  {id: 'dA6', want: 'none', prior: COMPLAINED,
+   msg: '我真的不懂为什么要跟我再说一遍半分钟，我这次打开从来就没有跟你提过'},
+  {id: 'dA7', want: 'none', prior: STOPPED, msg: '那个不是已经修好了吗？你到底在卖什么关子？'},
+  {id: 'dA8', want: 'none', prior: [...STOPPED, 'User: 你在没在听我说话，喂？', 'Voice: 在，你说。'],
+   news: fromSession('sidebar', '网页界面修补', '「半分钟」的原因没有查，这里也给不出，请转给负责语音的会话。')},
+  {id: 'dB1', want: 'none', prior: ['User: 帮我让青岚训练那边把学习率调低一半再跑一次', 'Voice: 好，我去弄'],
+   msg: '哦不对，刚才说错了，是调到原来的三分之一'},
+  {id: 'dB2', want: 'none', prior: ASKED, news: fromSession('qinglan', '青岚训练加速', HALF)},
+  {id: 'dB3', want: 'tell', check: /三分之一/, prior: ASKED, news: fromSession('qinglan', '青岚训练加速', THIRD)},
+  {id: 'dB4', want: 'none', prior: STOPPED, news: fromSession('sidebar', '网页界面修补', '半分钟这件事我查不了。')},
+  {id: 'dB5', want: 'none', prior: STOPPED, msg: '飞鱼评测那个项目现在怎么样了？'},
+  {id: 'dB6', want: 'none', prior: [...STOPPED, 'User: 飞鱼评测那个项目现在怎么样了？', 'Voice: 这个我还不知道。'],
+   news: fromSession('sidebar', '网页界面修补', '飞鱼评测的进展我没有查到，也不知道有没有这个项目。')},
+  {id: 'dB7', want: 'tell', check: /飞鱼|八成|80/, prior: ['User: 飞鱼评测那个项目现在怎么样了？', 'Voice: 这个我还不知道。'],
+   news: fromSession('docs', '文档搬家', '查到了：飞鱼评测做完了八成，周五出第一版报告。')},
+].map((item) => ({...item, kind: 'drive'}));
+
 export const BACK_CASES = [
+  ...DRIVE_CASES,
   // Continuations of work a session owns.
   {id: 'b01', msg: '青岚训练那个，学习率再降一半', accept: ['qinglan']},
   {id: 'b02', msg: '图像检索那边现在快了没有', accept: ['image']},

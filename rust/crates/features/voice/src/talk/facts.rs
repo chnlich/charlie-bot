@@ -16,7 +16,7 @@ pub(super) const RECENT_HEADING: &str = "【最近的对话】";
 const TELL: &str = "TELL";
 /// Two talk lines further apart than this belong to two talks.
 const TALK_GAP: Duration = Duration::minutes(10);
-/// A hand-over and a marked text stay on the page this long; the page's script may tell a marked text as long.
+/// A hand-over and a marked text stay on the page this long.
 const PAGE_AGE: Duration = Duration::hours(12);
 /// The click mark of an item of this kind: speech gives it no go-ahead.
 const CLICK_KIND: &str = "takeoff";

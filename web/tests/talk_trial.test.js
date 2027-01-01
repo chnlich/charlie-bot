@@ -883,11 +883,11 @@ async function talkRig(messages = [], options = {}) {
     }
   };
   rig.sound = () => frontTurn(rig, ['said.']);
-  rig.say = async (words) => {
+  rig.say = async (words, answer = 'sure.') => {
     rig.hear(0.2, 6);
     rig.hear(0.002, 6);
     rig.serve({inputTranscription: {text: words}});
-    frontTurn(rig, ['sure.']);
+    frontTurn(rig, [answer]);
     // The answer is held until the quiet after his line has lasted.
     await rig.pass(1000);
   };
@@ -963,7 +963,7 @@ test('an unmarked text is never handed to the front; a marked one once, and not 
   assert.deepEqual(next.told(), []);
 });
 
-for (const cause of ['the socket drops', 'the service times out', 'a noise and his words take its place', 'the front skips it']) {
+for (const cause of ['the socket drops', 'the service times out', 'a noise and his words take its place', 'the front ends it without a word']) {
   test(`a text whose sound never began is handed over again when ${cause}`, async () => {
     const rig = await talkRig();
     await rig.say('hello');
@@ -976,8 +976,8 @@ for (const cause of ['the socket drops', 'the service times out', 'a noise and h
       rig.emit({setupComplete: {}});
     } else if (cause === 'the service times out') {
       await rig.pass(7000);
-    } else if (cause === 'the front skips it') {
-      frontTurn(rig, ['略过']);
+    } else if (cause === 'the front ends it without a word') {
+      rig.serve({turnComplete: true});
       await rig.pass(20000);
       assert.equal(rig.told().length, 1, 'not again before he says something');
       await rig.say('well');
@@ -1013,6 +1013,49 @@ test('the newest answer to him goes first and soon, a later text on one thing re
     await rig.pass(6000);
   }
   assert.deepEqual(rig.told(), ['The door is shut.', 'The fern is watered.', 'A parcel came.', 'The kiln is hot.']);
+});
+
+test('a marked text is not told as written once a newer fact names its thing, he stopped the front or it aged', async () => {
+  const rig = await talkRig();
+  await rig.say('hello');
+  rig.back('TELL(kiln): The kiln is warming.');
+  rig.back('The kiln is cold again.');
+  await rig.pass(8000);
+  assert.deepEqual(rig.told(), [], 'a newer unmarked fact on its thing takes its place');
+  // The fern's text arrives in the quiet after his words, and he stops the front before that quiet is long enough.
+  await rig.say('well');
+  rig.back('TELL(fern): The fern is dry.');
+  await rig.pass(1200);
+  await rig.say('stop', '略过');
+  await rig.pass(20000);
+  assert.deepEqual(rig.told(), [], 'he stopped the front');
+  rig.back('TELL(door): The door is shut.', {minutesAgo: 2});
+  await rig.pass(8000);
+  assert.deepEqual(rig.told(), [], 'older than a minute');
+  rig.back('TELL(gate): The gate is open.');
+  await rig.pass(8000);
+  assert.deepEqual(rig.told(), ['The gate is open.']);
+});
+
+test('a marked text the front skips counts as told, and one that waits when he ends the talk stays unsaid', async () => {
+  const messages = [];
+  const store = storage();
+  const rig = await talkRig(messages, {store});
+  await rig.say('hello');
+  rig.back('TELL: The kiln is hot.');
+  await rig.pass(6000);
+  frontTurn(rig, ['略过']);
+  await rig.say('well');
+  await rig.pass(10000);
+  assert.equal(rig.told().length, 1);
+  rig.back('TELL: The door is shut.');
+  await rig.pass(1200);
+  rig.client.stop();
+  await settle();
+  const next = await talkRig(messages, {store});
+  await next.say('hello');
+  await next.pass(10000);
+  assert.deepEqual(next.told(), []);
 });
 
 test('the opening note goes once for a new talk, not at a reconnect, in the same talk, or over his speech', async () => {

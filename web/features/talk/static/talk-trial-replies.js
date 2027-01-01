@@ -7,9 +7,11 @@
 // the newest talk line of the session is another one, another browser has talked since, and every text before that line
 // counts as told.
 //
-// An answer to a line of his is told for ten minutes and any other marked text for twelve hours. The newest answer to
-// him goes first, then the others oldest first. A later text on the same thing replaces the earlier.
+// A marked text is news: it is told within a minute of its arrival or not at all, and it stays on the page of facts
+// (talk/facts.rs). A later text of the back that names the same thing, marked or not, takes its place. The newest
+// answer to him goes first, then the others oldest first.
 const TALK_REPLY_LIMIT = 60;
+const TALK_REPLY_FRESH_MS = 60000;
 const TALK_TRIAL_TELL = /^\s*TELL(?:\s*[(（]([^)）]*)[)）])?\s*[:：]\s*/;
 
 function talkToldIds(storage, key) {
@@ -67,6 +69,7 @@ function createTalkReplies(deps, sessionId) {
   const sending = new Set();
   // Marked texts up to this event index were told by an earlier talk in another browser; null before the first poll.
   let elsewhere = null;
+  const opened = Date.now();
 
   function markTold(index) {
     queue = queue.filter((item) => item.index !== index);
@@ -82,16 +85,20 @@ function createTalkReplies(deps, sessionId) {
     // A running turn's message takes the index of each tool call or thought that joins it; its timestamp stays.
     const index = message.timestamp || message.event_index;
     const mark = TALK_TRIAL_TELL.exec(text);
+    const words = text.slice(mark?.[0].length ?? 0).trim();
+    const thing = mark?.[1]?.trim();
+    for (const item of queue.filter((earlier) => earlier.index !== index && earlier.event < message.event_index
+        && earlier.thing && (earlier.thing === thing || words.includes(earlier.thing)))) {
+      markTold(item.index);
+    }
     if (!mark || known.has(index)) return;
     known.add(index);
-    const words = text.slice(mark[0].length).trim();
     if (!words || words === '-') return;
     if (message.event_index <= elsewhere) return markTold(index);
-    const thing = mark[1]?.trim();
-    if (thing) {
-      for (const item of queue.filter((earlier) => earlier.thing === thing)) markTold(item.index);
-    }
-    queue.push({index, text: words, thing, him, at: Date.parse(message.timestamp)});
+    // A running turn's timestamp is its start, so a text of a turn of this talk is as old as its first sight.
+    const written = Date.parse(message.timestamp);
+    const at = written < opened ? written : Date.now();
+    queue.push({index, event: message.event_index, text: words, thing, him, at});
   }
 
   return {
@@ -122,9 +129,13 @@ function createTalkReplies(deps, sessionId) {
         last = null;
       }
     },
+    // Gives up every text still waiting: he stopped the front or ended the talk.
+    drop() {
+      for (const item of [...queue]) markTold(item.index);
+    },
     // The text to tell next, `{index, text, him}`, or null.
     next() {
-      queue = queue.filter((item) => !(Date.now() - item.at > (item.him ? 10 : 12 * 60) * 60000));
+      queue = queue.filter((item) => !(Date.now() - item.at > TALK_REPLY_FRESH_MS));
       return queue.findLast((item) => item.him) ?? queue[0] ?? null;
     },
     told: markTold,

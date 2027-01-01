@@ -198,10 +198,19 @@ function createTalkTrialClient(deps, sessionId) {
     telling = null;
   }
 
-  // Closes the gate's turn.
+  // Closes the gate's turn. A turn the front skips ends what it was about: a marked text it has told him already, or,
+  // after words of his, every text that waits (he told it to stop, or he is talking to someone else).
   function endGate() {
     const content = gate.hasContent();
-    if (gate.end() || content) answered = true;
+    const owed = transcribed && !answered;
+    const skipped = gate.end();
+    if (skipped && telling) {
+      replies.told(telling.index);
+      telling = null;
+    } else if (skipped && owed) {
+      replies.drop();
+    }
+    if (skipped || content) answered = true;
   }
 
   function showSaid(words) {
@@ -629,6 +638,7 @@ function createTalkTrialClient(deps, sessionId) {
     speechHold = null;
     turnOpen = false;
     gate.reset();
+    replies.drop();
     deps.mic.stop();
     stopPlayback();
     finishHeard();

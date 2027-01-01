@@ -130,7 +130,8 @@ before(async () => {
   await serve();
   base = `http://127.0.0.1:${server.address().port}`;
   profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-ask-chrome-'));
-  chrome = await launchChrome(profileDir, '1280,900');
+  const {INPUT_BROWSER_ARGS} = await import('../../dev/improve/ux-input-profile.mjs');
+  chrome = await launchChrome(profileDir, '1280,900', INPUT_BROWSER_ARGS);
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
   const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
   const {sessionId} = await chrome.cdp.send('Target.attachToTarget', {targetId, flatten: true});

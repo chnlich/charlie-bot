@@ -90,19 +90,19 @@ mod tests {
   #[test]
   fn a_waiting_read_holds_nothing_on_a_term_that_a_glossed_run_of_the_item_ends_with() {
     let item = json!({
-      "text": "测试作业往生产实验日志流写数据的口子：修复测速脚本里清凭证那段代码的PR草稿已备好，在草稿卡（发出前给你看的待发卡片）上点发送，就以你的名义开到团队共用分支。",
-      "context": "开：PR供人评审，合并后用golden eval测速脚本（大家做速度对比用的那套脚本）跑的代理测试启动时查到凭证就退出，合并仍由你来点。不开：我们自己的会话照样在作业里自己清凭证，别人用这个脚本时口子还在。两次独立评审都干净。现在问是因为草稿刚备好，以你名义开PR要你点。",
+      "text": "布展进度：介绍汇总脚本如何绘图的展板草稿已备好，请在预览区（展板缩略图）里选一种底色。",
+      "context": "蓝色：适合白墙，展览中用paper kite汇总脚本（统计每天参观人数的程序）跑的同步任务每天生成一张彩色图表。白色：适合木墙，图表可以直接打印。现在选好底色，明天就能挂上展板。",
     });
     let listing_both =
-      ask_rounds::holds(&item, "CODES: 测速脚本, 代理测试\nHOW: no change", &[], false)
+      ask_rounds::holds(&item, "CODES: 汇总脚本, 同步任务\nHOW: no change", &[], false)
         .expect("the answer reads");
     let listing_unglossed_only =
-      ask_rounds::holds(&item, "CODES: 代理测试\nHOW: no change", &[], false)
+      ask_rounds::holds(&item, "CODES: 同步任务\nHOW: no change", &[], false)
         .expect("the answer reads");
 
     assert_eq!(listing_both.len(), 1, "{listing_both:?}");
     assert!(
-      listing_both[0].ends_with(": 代理测试 stands without a gloss or a readable name"),
+      listing_both[0].ends_with(": 同步任务 stands without a gloss or a readable name"),
       "{listing_both:?}"
     );
     assert_eq!(listing_both, listing_unglossed_only);

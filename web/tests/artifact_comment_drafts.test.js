@@ -6,7 +6,7 @@ const {
 } = require('./artifact_comments_dom_stub');
 
 const {loadArtifactCommentsContext} = require('./artifact_comments_vm_context');
-const {HEADING_11_12, REC_TEXT, Q1_TEXT, Q2_TEXT, makeFork, makeForkPage} = require('./artifact_fork_fixture');
+const {HEADING, REC_TEXT, Q1_TEXT, Q2_TEXT, makeFork, makeForkPage} = require('./artifact_fork_fixture');
 const {SESSIONS_ROOT} = require('./lib/sandbox_globals');
 const {createStorage} = require('./lib/dom_vm');
 const {jsonResponse} = require('./lib/fetch_mock');
@@ -386,7 +386,7 @@ test('send puts shortcut entries ahead of block comments and keeps their order',
 
 // ---------------------------------------------------------------------------
 // occurrence: the draft's own-row index among the page's same-quote rows.
-// The fork fixture mirrors the 11-12 briefing page, where a draft on fork 2's
+// The fork fixture mirrors a briefing page, where a draft on fork 2's
 // rec line used to re-anchor to fork 1.
 // ---------------------------------------------------------------------------
 
@@ -411,7 +411,7 @@ test('a draft on a row whose quote repeats stores the words before it; a unique 
   const {window} = loadScript({bodyChildren: page.children, fetch: sessionFetch(true)});
   const serialize = window.__cbcSerializeDraft;
   const repeated = {kind: 'block', el: page.fork2.rec, quote: REC_TEXT, context: 'ctx', comment: 'cm'};
-  const unique = {kind: 'block', el: page.heading, quote: HEADING_11_12, context: '', comment: 'cm'};
+  const unique = {kind: 'block', el: page.heading, quote: HEADING, context: '', comment: 'cm'};
   const [stored, plain] = serialize([repeated, unique]);
   assert.equal(stored.before, page.fork2.q.textContent.slice(-32), 'the words before the row');
   assert.equal(stored.occurrence, 1);
@@ -445,7 +445,7 @@ test('a stored draft with a before attaches to the one row whose quote and befor
 
 test('a draft with a before and several matching rows takes the row at its stored occurrence', () => {
   const page = {
-    heading: blockOf(HEADING_11_12, 'H2'),
+    heading: blockOf(HEADING, 'H2'),
     fork1: makeFork('1', SAME_QUESTION),
     fork2: makeFork('2', SAME_QUESTION),
   };
@@ -461,7 +461,7 @@ test('a draft with a before and several matching rows takes the row at its store
 
 test('a draft with a before stays unattached when its stored occurrence row is not a match', () => {
   const page = {
-    heading: blockOf(HEADING_11_12, 'H2'),
+    heading: blockOf(HEADING, 'H2'),
     fork1: makeFork('1', SAME_QUESTION),
     fork2: makeFork('2', OTHER_QUESTION),
     fork3: makeFork('3', SAME_QUESTION),
@@ -522,7 +522,7 @@ test('a draft on a repeated row restores to its own row after one item is insert
   const shiftedSecond = makeFork('3', Q2_TEXT);
   loadScript({
     storage: first.storage,
-    bodyChildren: [blockOf(HEADING_11_12, 'H2'), inserted.fork, shiftedFirst.fork, shiftedSecond.fork],
+    bodyChildren: [blockOf(HEADING, 'H2'), inserted.fork, shiftedFirst.fork, shiftedSecond.fork],
     fetch: sessionFetch(true),
   });
   assert.equal(shiftedSecond.rec.classList.contains('__cbc-marked'), true,

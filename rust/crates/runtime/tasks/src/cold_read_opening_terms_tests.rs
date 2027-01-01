@@ -747,8 +747,9 @@ fn a_fork_label_without_a_gloss_is_defined_by_its_option_line_in_each_repeat() {
 // A file path is an address, not a term: no part of a path is a candidate at its place. A name that also stands in
 // plain text is judged there, at its first use outside every path.
 
-/// The flip A sentence: its directory and file names sit in a path, and only `bot` stands in plain text.
-const PATH_SENTENCE: &str = "我们这边已经把你本人加进飞书允许名单（只有你能召唤 bot；备份在 ~/scripts/20261215_feishu_allowed/config.yaml.bak）。";
+/// Only `bot` stands outside the path.
+const PATH_SENTENCE: &str =
+  "书展日程已经排好（由 bot 每天提醒；配置在 ~/scripts/example/config.yaml.bak）。";
 
 #[test]
 fn a_name_inside_a_file_path_is_no_candidate_and_the_plain_word_beside_it_is() {

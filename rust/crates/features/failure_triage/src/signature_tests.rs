@@ -59,7 +59,7 @@ fn a_missing_yaml_frontmatter_skill_load_error_keeps_its_own_signature() {
     &[],
     None,
     "Reading additional input from stdin...\n\
-     2026-10-19T06:09:24.154864Z ERROR codex_core::session::session: failed to load skill \
+     2025-02-03T04:05:06.123456Z ERROR codex_core::session::session: failed to load skill \
      /home/synthetic/.charliebot/skills/example-skill/SKILL.md: missing YAML frontmatter delimited by ---",
     None,
     None,

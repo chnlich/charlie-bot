@@ -435,13 +435,14 @@ mod tests {
     RepoRoot::new(Some(path.as_os_str().to_os_string())).expect("repo root is valid")
   }
 
-  const PLAN_OPENING: &str = "现行长期变更单只覆盖 A–D；可成交评测需要同批快照，所以在 D 读回后增加 E，并请用户批准完整修订单。";
+  const PLAN_OPENING: &str =
+    "阳台上的薄荷把小花盆挤满了；周末换一个深盆，再把旁边的罗勒分株，请挑一个摆放位置。";
 
   fn plan_page(opening: &str) -> String {
     format!(
       r#"<html><body><h1>计划</h1><section class="plan-section"><h2><span class="n">1</span> Problem / Goal</h2>
 <p>{opening}</p></section><section class="plan-section"><h2><span class="n">2</span> 方案</h2>
-<p>后文解释：同批快照是两张状态表。</p></section></body></html>"#
+<p>后文解释：深盆是三十厘米高的陶盆。</p></section></body></html>"#
     )
   }
 
@@ -504,7 +505,7 @@ mod tests {
 
   #[test]
   fn an_unexplained_opening_names_each_term_in_the_refusal() {
-    let terms = ["长期变更单".to_string(), "同批快照".to_string()];
+    let terms = ["深盆".to_string(), "分株".to_string()];
     let verdict =
       OpeningVerdict { failed: terms.to_vec(), agent_work: Vec::new(), coined: Vec::new() };
     let lines = refusal_lines("plan_01.html", &verdict);

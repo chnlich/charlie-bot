@@ -872,36 +872,36 @@ mod tests {
     assert!(reason.contains("omits precedent(s) T1"), "{reason}");
   }
 
-  /// Session 5b2e37ae, 12-08: check 9553ed74 completed with fork E as `mismatch`, its same spec was delegated again
-  /// and withheld, then check 96421612 completed with fork E as `confirmed`. The hand-written spec lists fork E as
-  /// `[E]`, the page's own ordinal. The verdict lines are the recorded ones: an anchor needs no `;`.
+  /// A check of a page whose fork the spec lists as `[E]`, the page's own ordinal: the first check completed with
+  /// fork E as `mismatch`, its same spec was delegated again and withheld, then a second check completed with fork E
+  /// as `confirmed`. An anchor in a verdict line needs no `;`.
   #[test]
-  fn the_recorded_check_listing_a_page_ordinal_passes_after_a_withheld_repeat() {
+  fn a_check_listing_a_page_ordinal_passes_after_a_withheld_repeat() {
     let home = Home::new();
-    home.rows(&[active_row("T1746")]);
-    let question = "要不要把 9 次断开发给 Google 问？";
+    home.rows(&[active_row("T3101")]);
+    let question = "要不要把示例问题发给服务商？";
     let page = home.page(
       SESSION,
-      "debug_gemini_neon_408_v1.html",
-      "<p>Pick, as T1746（1-1：test row）decided.</p>",
+      "debug_sample_batch_v1.html",
+      "<p>Pick, as T3101（1-1：test row）decided.</p>",
       &[question],
     );
     let fork_e = format!("[E] {question}");
     let mismatch = format!(
-      "mismatch | {fork_e} | omitted-taste; T1746 | a precedent applies\nRESULT: 1 mismatch (0 approval)"
+      "mismatch | {fork_e} | omitted-taste; T3101 | a precedent applies\nRESULT: 1 mismatch (0 approval)"
     );
-    let anchor = "stays-with-user T1470 T1746 T1903 T1921 T1914 T1507 T1509 T1560 T710";
+    let anchor = "stays-with-user T3102 T3101 T3103 T3104 T3105 T3106 T3107 T3108 T3109";
     let confirmed =
       format!("confirmed | {fork_e} | {anchor} | the send stays with the user\nRESULT: clean");
     home.events(
       SESSION,
       &[
-        delegation_listing("9553", &page, &[fork_e.as_str()]),
-        report("9553", "completed", &mismatch),
-        delegation_listing("9553", &page, &[fork_e.as_str()]),
-        report("9553", "blocked", "launch withheld: task 9553 is completed"),
-        delegation_listing("96421612", &page, &[fork_e.as_str()]),
-        report("96421612", "completed", &confirmed),
+        delegation_listing("d1", &page, &[fork_e.as_str()]),
+        report("d1", "completed", &mismatch),
+        delegation_listing("d1", &page, &[fork_e.as_str()]),
+        report("d1", "blocked", "launch withheld: task d1 is completed"),
+        delegation_listing("d2", &page, &[fork_e.as_str()]),
+        report("d2", "completed", &confirmed),
       ],
     );
 
@@ -911,16 +911,16 @@ mod tests {
   #[test]
   fn a_withheld_repeat_logged_after_a_newer_completed_check_does_not_shadow_it() {
     let home = Home::new();
-    home.rows(&[active_row("T1746")]);
+    home.rows(&[active_row("T3101")]);
     let page = home.page(
       SESSION,
       "plan_export_v1.html",
-      "<p>Pick, as T1746（1-1：test row）decided.</p>",
+      "<p>Pick, as T3101（1-1：test row）decided.</p>",
       &["Which store?"],
     );
-    let settled = "mismatch | [F1] Which store? | settled-by-taste; T1746 | a row answers it\nRESULT: 1 mismatch (0 approval)";
+    let settled = "mismatch | [F1] Which store? | settled-by-taste; T3101 | a row answers it\nRESULT: 1 mismatch (0 approval)";
     let confirmed =
-      "confirmed | [F1] Which store? | stays-with-user; T1746 | a boundary applies\nRESULT: clean";
+      "confirmed | [F1] Which store? | stays-with-user; T3101 | a boundary applies\nRESULT: clean";
     home.events(
       SESSION,
       &[

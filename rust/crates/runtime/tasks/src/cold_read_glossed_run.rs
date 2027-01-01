@@ -63,42 +63,42 @@ fn is_word_char(c: char) -> bool {
 mod tests {
   use super::ends_a_glossed_run;
 
-  const ITEM_TEXT: &str = "修复测速脚本里清凭证那段代码的PR草稿已备好";
+  const ITEM_TEXT: &str = "介绍汇总脚本如何绘图的展板草稿已备好";
   const CONTEXT: &str =
-    "合并后用golden eval测速脚本（大家做速度对比用的那套脚本）跑的代理测试启动时查到凭证就退出";
+    "展览中用paper kite汇总脚本（统计每天参观人数的程序）跑的同步任务每天生成一张彩色图表";
 
   #[test]
   fn a_term_that_ends_a_glossed_run_is_explained_wherever_the_gloss_stands() {
-    assert!(ends_a_glossed_run("测速脚本", &[ITEM_TEXT, CONTEXT]));
-    assert!(ends_a_glossed_run("测速脚本", &["测速脚本（大家做速度对比用的那套脚本）"]));
+    assert!(ends_a_glossed_run("汇总脚本", &[ITEM_TEXT, CONTEXT]));
+    assert!(ends_a_glossed_run("汇总脚本", &["汇总脚本（统计每天参观人数的程序）"]));
   }
 
   #[test]
   fn a_term_earlier_in_a_glossed_run_or_in_a_later_run_is_not_explained() {
-    let sentence = "合并后用golden eval测速脚本（大家做速度对比用的那套脚本）跑的代理测试启动时查到凭证就退出（见下）";
+    let sentence = "展览中用paper kite汇总脚本（统计每天参观人数的程序）跑的同步任务每天生成一张彩色图表（见下）";
 
-    assert!(ends_a_glossed_run("测速脚本", &[sentence]));
-    assert!(!ends_a_glossed_run("代理测试", &[sentence]));
-    assert!(!ends_a_glossed_run("golden eval", &[sentence]));
+    assert!(ends_a_glossed_run("汇总脚本", &[sentence]));
+    assert!(!ends_a_glossed_run("同步任务", &[sentence]));
+    assert!(!ends_a_glossed_run("paper kite", &[sentence]));
   }
 
   #[test]
   fn a_run_that_contains_a_term_but_does_not_end_with_it_explains_nothing() {
-    assert!(!ends_a_glossed_run("测速脚本", &["修复测速脚本里清凭证的PR草稿（已备好）"]));
+    assert!(!ends_a_glossed_run("汇总脚本", &["介绍汇总脚本如何配色的展板草稿（已备好）"]));
   }
 
   #[test]
   fn a_run_without_a_gloss_or_with_a_blank_one_explains_nothing() {
-    assert!(!ends_a_glossed_run("测速脚本", &["合并后用golden eval测速脚本跑的代理测试"]));
-    assert!(!ends_a_glossed_run("测速脚本", &["合并后用golden eval测速脚本（ ）跑的代理测试"]));
+    assert!(!ends_a_glossed_run("汇总脚本", &["展览中用paper kite汇总脚本跑的同步任务"]));
+    assert!(!ends_a_glossed_run("汇总脚本", &["展览中用paper kite汇总脚本（ ）跑的同步任务"]));
   }
 
   #[test]
   fn a_gloss_of_another_term_and_a_coined_label_without_a_gloss_explain_nothing() {
-    assert!(!ends_a_glossed_run("代理测试", &[CONTEXT]));
+    assert!(!ends_a_glossed_run("同步任务", &[CONTEXT]));
     assert!(!ends_a_glossed_run(
-      "代理测试",
-      &["代理测试 golden eval测速脚本（大家做速度对比用的那套脚本）"]
+      "同步任务",
+      &["同步任务 paper kite汇总脚本（统计每天参观人数的程序）"]
     ));
     assert!(!ends_a_glossed_run("F12", &["复测用 F12 的结果，见上一轮"]));
   }

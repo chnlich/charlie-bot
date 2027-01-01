@@ -215,6 +215,7 @@ async fn launched_token(fixture: &Fixture) -> String {
     result_ref: None,
     claimed_at: None,
     held_since: None,
+    extra: Map::new(),
   };
   let guard = fixture.features.store.control_lock().await;
   fixture

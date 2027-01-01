@@ -310,6 +310,7 @@ fn run(id: &str, inputs: &[&str], pid: Option<u32>) -> RunRecord {
     result_ref: None,
     claimed_at: None,
     held_since: None,
+    extra: Map::new(),
   }
 }
 

@@ -807,6 +807,7 @@ fn queued_run(session_id: &str, run_id: &str) -> RunRecord {
     result_ref: None,
     claimed_at: None,
     held_since: None,
+    extra: Map::new(),
   }
 }
 
@@ -3265,6 +3266,7 @@ async fn register_agent_run(features: &FeatureContext, session_id: &str) -> Stri
     result_ref: None,
     claimed_at: None,
     held_since: None,
+    extra: Map::new(),
   };
   let guard = features.store.control_lock().await;
   features

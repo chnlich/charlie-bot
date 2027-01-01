@@ -585,6 +585,7 @@ pub(crate) mod tests {
       result_ref: None,
       claimed_at: None,
       held_since: None,
+      extra: Map::new(),
     };
     let guard = features.store.control_lock().await;
     features

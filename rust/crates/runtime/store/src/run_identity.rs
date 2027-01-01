@@ -106,6 +106,8 @@ fn run_metadata_error(path: &Path, error: impl Display) -> StoreError {
 
 #[cfg(test)]
 mod tests {
+  use serde_json::Map;
+
   use super::*;
 
   fn run(pid: Option<u32>, pid_start: Option<&str>) -> RunRecord {
@@ -142,6 +144,7 @@ mod tests {
       result_ref: None,
       claimed_at: None,
       held_since: None,
+      extra: Map::new(),
     }
   }
 

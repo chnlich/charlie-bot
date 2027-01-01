@@ -148,6 +148,7 @@ pub(crate) async fn register_iteration_run(
     result_ref: None,
     claimed_at: None,
     held_since: None,
+    extra: Map::new(),
   };
   {
     let guard = tree.control_lock().await;

@@ -267,6 +267,7 @@ pub fn run_record(session_id: &str, run_id: &str, kind: RunKind) -> RunRecord {
     result_ref: None,
     claimed_at: None,
     held_since: None,
+    extra: Map::new(),
   }
 }
 

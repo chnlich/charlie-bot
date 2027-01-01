@@ -910,6 +910,7 @@ async fn delegate_bound_round(
     result_ref: None,
     claimed_at: None,
     held_since: None,
+    extra: Map::new(),
   };
   let task_spec_text = crate::execution::canonical_task_spec_text(Some(&round.task_spec))
     .map_err(|error| DelegateError::Internal(error.to_string()))?;
@@ -1084,6 +1085,7 @@ async fn delegate_task_tree(
       result_ref: None,
       claimed_at: None,
       held_since: None,
+      extra: Map::new(),
     };
     let task_spec_text = crate::execution::canonical_task_spec_text(Some(task_spec))
       .map_err(|error| DelegateError::Internal(error.to_string()))?;
@@ -1926,6 +1928,7 @@ mod tests {
       result_ref: None,
       claimed_at: None,
       held_since: None,
+      extra: Map::new(),
     };
     let guard = features.store.control_lock().await;
     features

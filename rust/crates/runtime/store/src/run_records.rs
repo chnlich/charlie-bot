@@ -979,6 +979,7 @@ impl Store {
       result_ref: None,
       claimed_at: None,
       held_since: None,
+      extra: Map::new(),
     };
     self.register_run_locked(guard, session_id, run, task_spec_text).await
   }
@@ -1818,7 +1819,7 @@ mod tests {
   }
 
   #[test]
-  fn run_record_ignores_extra_fields_and_keeps_field_order() {
+  fn run_record_keeps_field_order_and_the_fields_it_does_not_know() {
     let record = RunRecord {
       charliebot_home: None,
       id: "run-a".to_string(),
@@ -1852,6 +1853,7 @@ mod tests {
       result_ref: None,
       claimed_at: None,
       held_since: None,
+      extra: Map::new(),
     };
     let value = serde_json::to_value(&record).unwrap();
     let rendered = text_repr::model_json_dumps(&value, &RUN_MODEL_JSON);
@@ -1890,13 +1892,15 @@ mod tests {
     assert!(rendered.starts_with(
       "{\n  \"id\": \"run-a\",\n  \"session_id\": \"session-a\",\n  \"kind\": \"work\""
     ));
-    // A field a newer release wrote reads as absent, so a rolled-back server keeps every run's record.
+    // A field a newer release wrote is kept in `extra`, so a rolled-back server keeps every run's record.
+    let mut kept = record.clone();
+    kept.extra.insert("extra".to_string(), json!(true));
     assert_eq!(
       serde_json::from_str::<RunRecord>(
         &rendered.replace("\"result_ref\": null", "\"result_ref\": null,\n  \"extra\": true")
       )
       .unwrap(),
-      record
+      kept
     );
   }
 
@@ -1935,6 +1939,7 @@ mod tests {
       result_ref: None,
       claimed_at: None,
       held_since: None,
+      extra: Map::new(),
     };
     let boundary = (record.started_at.unwrap(), "run-a".to_string());
     let ascending = run_cursor(&record, RunOrder::Ascending);

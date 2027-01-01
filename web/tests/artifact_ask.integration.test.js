@@ -32,7 +32,7 @@ const LONG_LOOKUPS = [...SHORT_LOOKUPS, {text: 'searching the code'}, {text: 're
   {text: 'linear BAKE-482'}, {text: 'reading chocolate_cake_ingredients.js'}];
 
 // The stub's answers: what a read of a question returns, the ids it knows, and the questions it was asked.
-const stub = {read: null, forgotten: new Set(), asked: [], broken: null};
+const stub = {read: null, forgotten: new Set(), asked: [], broken: null, records: []};
 let server = null;
 let base = null;
 let chrome = null;
@@ -71,6 +71,7 @@ function serve() {
       });
       return;
     }
+    if (pathname === ASK_PATH) return json(res, 200, {records: stub.records});
     if (pathname.startsWith(`${ASK_PATH}/`)) {
       if (stub.forgotten.has(pathname.split('/').pop())) return json(res, 404, {detail: 'no such question'});
       return json(res, 200, stub.read);
@@ -251,6 +252,51 @@ test('an older tab restores one answer without exposing lookup commands', async 
   await page.evaluate('document.querySelector(".__cbc-more").click()');
   assert.doesNotMatch(await page.evaluate(NOTE), /milk-fraction|cake-demo/);
   assert.equal(await page.evaluate('document.querySelectorAll(".__cbc-answer").length'), 1);
+});
+
+test('kept answers join the tab\'s conversation once, and a forgotten question takes its kept answer', async () => {
+  await page.evaluate('sessionStorage.clear()');
+  const record = (question, answered_at) => ({page: 'artifacts/recipes.html', quote: PASSAGE, context: '食谱里的用量',
+    occurrence: 0, question, answer: `${question}的回答`, seconds: 3, lookups: [], answered_at});
+  const shown = () => page.evaluate('[...document.querySelectorAll(".__cbc-question")].map((q) => q.textContent)');
+  const first = record('谁写的？', '2025-04-03T12:00:00Z');
+  stub.records = [first];
+  await load();
+  await waitFor(`(${MARK}) === "Answer ready"`, 'the mark of a kept answer');
+  await page.evaluate(OPEN);
+  await waitFor(`(${NOTE}) !== ""`, 'the kept answer');
+  assert.equal(await page.evaluate(NOTE), '3 s · 0 lookups · Apr 3, 2025');
+
+  const second = record('单位呢？', new Date().toISOString());
+  const {question, answer, seconds, lookups, answered_at} = second;
+  stub.read = {state: 'done', question, answer, seconds, lookups, answered_at};
+  await page.evaluate(ask(question));
+  await waitFor('document.querySelectorAll(".__cbc-answer").length === 2', 'the follow-up');
+  assert.deepEqual(stub.earlier, [{question: first.question, answer: first.answer}]);
+  stub.records = [first, second];
+  await load();
+  await sleep(200);
+  await page.evaluate(OPEN);
+  assert.deepEqual(await shown(), [first.question, second.question]);
+
+  // The server forgot the running question after it kept the answer: the page shows that answer and asks no more.
+  const count = stub.asked.length;
+  stub.forgotten.add(`q${count + 1}`);
+  stub.records = [first, second, record('糖呢？', new Date(Date.now() + 1000).toISOString())];
+  await page.evaluate(ask('糖呢？'));
+  await waitFor('document.querySelectorAll(".__cbc-answer").length === 3', 'the kept answer of a forgotten question');
+  assert.deepEqual(await shown(), [first.question, second.question, '糖呢？']);
+  assert.equal(stub.asked.length, count + 1);
+
+  // A repeated question lost in a restart still needs an answer of its own.
+  stub.forgotten.add(`q${count + 2}`);
+  stub.read = {state: 'done', seconds: 1, answer: '另有一种换算方法。', lookups: []};
+  await page.evaluate(ask(second.question));
+  await waitFor('document.querySelectorAll(".__cbc-answer").length === 4', 'the repeated question');
+  assert.deepEqual(stub.asked.slice(count + 1), [second.question, second.question]);
+  stub.records = [];
+  await page.evaluate('sessionStorage.clear()');
+  await load();
 });
 
 test('a short side rail still scrolls to its buttons beside a conversation', async () => {

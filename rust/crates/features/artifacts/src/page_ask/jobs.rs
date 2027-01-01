@@ -1,11 +1,11 @@
-//! The page questions in flight and their answers, in memory alone: a server that ends forgets them, and the page asks
-//! again. A finished question is kept for [`MAX_AGE`]; past [`MAX_JOBS`] the oldest finished one goes first.
+//! The page questions in flight and their ends, in memory alone: a server that ends forgets them, and the page asks
+//! again. The answers that outlive it are in [`super::record`]. A finished question is kept here for [`MAX_AGE`]; past [`MAX_JOBS`] the oldest finished one goes first.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 const MAX_AGE: Duration = Duration::from_secs(60 * 60);
@@ -14,7 +14,7 @@ const MAX_JOBS: usize = 100;
 const MAX_RUNNING: usize = 8;
 
 /// One lookup that a run made, as the note under its answer shows it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Lookup {
   pub text: String,
   /// The file-server link of a file that was read.
@@ -25,9 +25,19 @@ pub(crate) struct Lookup {
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub(crate) enum State {
-  Working { step: Option<String> },
-  Done { answer: String, lookups: Vec<Lookup> },
-  Failed { error: String },
+  Working {
+    step: Option<String>,
+  },
+  Done {
+    answer: String,
+    lookups: Vec<Lookup>,
+    /// The time of the kept record; none when the record could not be written.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answered_at: Option<String>,
+  },
+  Failed {
+    error: String,
+  },
 }
 
 struct Job {
@@ -78,9 +88,14 @@ impl Jobs {
     }
   }
 
-  pub(crate) fn end(&self, id: &str, state: State) {
+  /// The seconds the running question `id` has taken.
+  pub(crate) fn seconds(&self, id: &str) -> u64 {
+    self.lock().get(id).map_or(0, |job| job.started.elapsed().as_secs())
+  }
+
+  pub(crate) fn end(&self, id: &str, took: u64, state: State) {
     if let Some(job) = self.lock().get_mut(id) {
-      job.took = Some(job.started.elapsed().as_secs());
+      job.took = Some(took);
       job.state = state;
     }
   }

@@ -99,8 +99,13 @@ function loadArtifactCommentsContext(opts = {}) {
     Node: opts.nodePreceding
         ? {DOCUMENT_POSITION_FOLLOWING: 4, DOCUMENT_POSITION_PRECEDING: 2}
         : {DOCUMENT_POSITION_FOLLOWING: 4},
-    fetch: opts.fetch || function () {
-      throw new Error('fetch should not run while loading artifact-comments.js');
+    // Every page reads its kept Ask now answers once it is on screen; the stub's server keeps none.
+    fetch: function (url, init) {
+      if (String(url).startsWith('/api/artifacts/page-ask?')) {
+        return Promise.resolve({ok: true, status: 200, json: () => Promise.resolve({records: []})});
+      }
+      if (!opts.fetch) throw new Error('fetch should not run while loading artifact-comments.js');
+      return opts.fetch(url, init);
     },
     crypto: {randomUUID: () => `artifact-comment-request-${++requestSequence}`},
     TextEncoder,

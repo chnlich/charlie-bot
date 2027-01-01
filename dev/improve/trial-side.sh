@@ -50,12 +50,14 @@
 # A serve-trial side whose command names perf-side.sh is a page-load/perf measurement side. Before the side takes the
 # bench lock, writes its side record or starts any trial, server or browser work, the preload-pair dry run included,
 # it reads the second field of the local host's /proc/loadavg, the five-minute load average, through
-# dev/improve/side-capacity.sh. At 10.00 or higher the side exits 10: stderr carries `capacity-skip`, the host's
-# hostname, the measured load5, the fixed threshold 10 and that the measurement side was not started, and no lock,
-# record, trial, server or browser work starts. A load that cannot be read or parsed exits 3 as a preflight failure,
-# distinct from the capacity skip. The threshold is 10 for every direction; no setting names it. Both exits come
-# before the side record, so no record holds them. Below 10 the side proceeds unchanged, and a serve side that is no
-# perf measurement never reads the load.
+# dev/improve/side-capacity.sh. At 10.00 or higher the side waits there, reading the load again every 15 s, and goes
+# on at the first reading under 10. After IMPROVE_TRIAL_LOAD_WAIT_SECONDS (default 900) of waiting the side exits 10:
+# stderr carries `capacity-skip`, the host's hostname, the last load5, the fixed threshold 10, that the measurement side
+# was not started and the seconds waited. A load that cannot be read or parsed exits 3 as a preflight failure, distinct
+# from the capacity skip. A signal during the wait ends the side with 128 plus its number. The threshold is 10 for
+# every direction; no setting names it. A waiting side holds no bench lock, and these exits come before the side
+# record, so no record holds them and no trial, server or browser work starts. Below 10 the side proceeds at once, and
+# a serve side that is no perf measurement never reads the load.
 #
 # IMPROVE_TRIAL_USE_LOCK chooses whether the side holds the host's bench lock around its command. 1, the default,
 # holds the lock: the side waits at most IMPROVE_TRIAL_LOCK_WAIT_SECONDS (default 900, the round's 15 minutes) for
@@ -104,7 +106,8 @@ source "$SCRIPT_DIR/trial-serve-units.sh"
 source "$SCRIPT_DIR/side-env.sh"
 source "$SCRIPT_DIR/target-cache.sh"
 source "$SCRIPT_DIR/side-capacity.sh"
-# The variables let the lock test shorten the wait and switch the lock; a round leaves them unset.
+# The variables let the tests shorten the two waits and switch the lock; a round leaves the waits unset.
+readonly IMPROVE_TRIAL_LOAD_WAIT_SECONDS=${IMPROVE_TRIAL_LOAD_WAIT_SECONDS:-900}
 readonly IMPROVE_TRIAL_LOCK_WAIT_SECONDS=${IMPROVE_TRIAL_LOCK_WAIT_SECONDS:-900}
 readonly IMPROVE_TRIAL_USE_LOCK=${IMPROVE_TRIAL_USE_LOCK-1}
 # A stop waits this long for the trial's processes to end after its signal, then SIGKILLs them. The stop test shortens
@@ -145,6 +148,11 @@ readonly TRIAL_GROUP_LAUNCH='set -m; "${@:2}" & printf "%s\n" "$!" >"$1"; set +m
 if [[ ! $IMPROVE_TRIAL_LOCK_WAIT_SECONDS =~ ^[1-9][0-9]*$ ]]; then
   printf 'improve trial side: IMPROVE_TRIAL_LOCK_WAIT_SECONDS must be a positive number of seconds, got %s\n' \
     "$IMPROVE_TRIAL_LOCK_WAIT_SECONDS" >&2
+  exit 2
+fi
+if [[ ! $IMPROVE_TRIAL_LOAD_WAIT_SECONDS =~ ^[1-9][0-9]*$ ]]; then
+  printf 'improve trial side: IMPROVE_TRIAL_LOAD_WAIT_SECONDS must be a positive number of seconds, got %s\n' \
+    "$IMPROVE_TRIAL_LOAD_WAIT_SECONDS" >&2
   exit 2
 fi
 if [[ ! $IMPROVE_TRIAL_STOP_WAIT_SECONDS =~ ^[1-9][0-9]*$ ]]; then
@@ -235,9 +243,10 @@ side_parse_serve "$@"
 
 # A serve-trial side whose command names perf-side.sh is a page-load/perf measurement. Its capacity gate runs before
 # the preload dry run, the bench lock, the side record and any trial, server or browser work: at a load5 of 10.00 or
-# more the side exits 10 as a capacity skip, and a load that cannot be read exits 3 (dev/improve/side-capacity.sh).
+# more the side waits for a lower one and exits 10 as a capacity skip when the wait runs out, and a load that cannot be
+# read exits 3 (dev/improve/side-capacity.sh).
 if [[ -n $SIDE_COMMIT ]] && side_runs_perf_side "$@"; then
-  side_capacity_gate
+  side_capacity_gate "$IMPROVE_TRIAL_LOAD_WAIT_SECONDS"
 fi
 
 # side_preload_pair_row <args...>: print the row that a preload-pair side measures, and succeed, when the command is

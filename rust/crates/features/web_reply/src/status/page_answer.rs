@@ -18,6 +18,7 @@ use charliebot_core::waiting_kind::TAKEOFF;
 use charliebot_core::{page_answer_message, paths};
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::PageAnswerClose;
+use charliebot_store::StoreError;
 use futures_util::future::BoxFuture;
 
 use super::confirmation::notify_pages;
@@ -45,7 +46,7 @@ pub(crate) async fn answered_items(
     .store
     .get_session(session_id)
     .await?
-    .ok_or_else(|| anyhow::anyhow!("session {session_id} not found"))?;
+    .ok_or_else(|| anyhow::anyhow!("{}", StoreError::session_not_found(session_id)))?;
   let Some(status) = stored_status(&meta).map_err(into_anyhow)? else {
     return Ok(Vec::new());
   };
@@ -87,7 +88,7 @@ async fn takeoff_pages(
     .store
     .get_session(session_id)
     .await?
-    .ok_or_else(|| anyhow::anyhow!("session {session_id} not found"))?;
+    .ok_or_else(|| anyhow::anyhow!("{}", StoreError::session_not_found(session_id)))?;
   let Some(status) = stored_status(&meta).map_err(into_anyhow)? else {
     return Ok(Vec::new());
   };

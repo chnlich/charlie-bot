@@ -3209,6 +3209,16 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
 /// whole: a phrase splits on no separator that the name rules could match.
 const PHRASE_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "task {session_id} not found",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::StoreError::task_not_found`.",
+  },
+  OwnerRow {
+    name: "session {session_id} not found",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::StoreError::session_not_found`.",
+  },
+  OwnerRow {
     name: "%Y-%m-%d %H:%M %Z",
     owner: "infra/core",
     hint: "Use `charliebot_core::instance_zone::stamp` or `stamp_text`.",

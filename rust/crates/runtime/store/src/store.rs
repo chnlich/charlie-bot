@@ -1160,7 +1160,7 @@ impl Store {
         Ok(not_earlier)
       })
       .await?
-      .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))?;
+      .ok_or_else(|| StoreError::task_not_found(session_id))?;
     Ok(())
   }
 

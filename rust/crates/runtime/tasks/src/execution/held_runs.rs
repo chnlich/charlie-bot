@@ -499,7 +499,7 @@ impl TaskExecutionAdapter {
       .features
       .store
       .get_session_cached_or_read_sync(session_id)?
-      .ok_or_else(|| StoreError::not_found(format!("task {session_id} not found")))?;
+      .ok_or_else(|| StoreError::task_not_found(session_id))?;
     Ok(is_repo_less_script_run(&meta, run))
   }
 

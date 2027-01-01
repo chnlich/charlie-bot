@@ -49,6 +49,18 @@ impl StoreError {
     Self::NotFound(detail.into())
   }
 
+  /// The not-found error for a task id that has no task. Its detail is the one wording that every
+  /// caller answers with.
+  pub fn task_not_found(session_id: impl Display) -> Self {
+    Self::not_found(format!("task {session_id} not found"))
+  }
+
+  /// The not-found error for a session id that has no session, worded for every caller like
+  /// [`Self::task_not_found`].
+  pub fn session_not_found(session_id: impl Display) -> Self {
+    Self::not_found(format!("session {session_id} not found"))
+  }
+
   /// Construct a client-visible invalid-request error.
   pub fn invalid(detail: impl Into<String>) -> Self {
     Self::Invalid(detail.into())

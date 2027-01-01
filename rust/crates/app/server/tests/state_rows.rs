@@ -77,8 +77,16 @@ fn runs_when(server: &Server, id: &str, done: impl Fn(&[Value]) -> bool) -> Vec<
   }
 }
 
+/// Whether `run` was stopped before its launch: its stop request is durable and it never recorded a
+/// process. Dispatch skips such a queued run and the launch decision withholds it, so its `ended_at`
+/// stays empty for good.
+fn stopped_before_launch(run: &Value) -> bool {
+  run["state"] == "stopped" && run["pid"].is_null() && run["started_at"].is_null()
+}
+
 fn ended(runs: &[Value]) -> bool {
-  !runs.is_empty() && runs.iter().all(|run| !run["ended_at"].is_null())
+  !runs.is_empty()
+    && runs.iter().all(|run| !run["ended_at"].is_null() || stopped_before_launch(run))
 }
 
 /// The changes of one session's life: create, rename, star, move, send, run start and end, fork, permanent delete,
@@ -682,9 +690,9 @@ fn a_full_disk_does_not_slow_the_server_and_rows_catch_up() {
       start.elapsed()
     );
   }
-  // The database's writes hit the limit and the once-per-fault path reports it. The report's marker does not stay:
-  // this home's owner DM cannot be delivered, so the unsent report clears it again; the log line is the durable
-  // sign of the one report.
+  // The database's writes hit the limit and the fault path reports it. A commit that still fits applies, and an
+  // applied write re-arms the once-per-fault report, so the log can hold more than one `state_db_fault` line;
+  // any one is the durable sign the fault reached the report path.
   let deadline = Instant::now() + Duration::from_secs(15);
   loop {
     let reports = fs::read_to_string(&log)
@@ -692,7 +700,7 @@ fn a_full_disk_does_not_slow_the_server_and_rows_catch_up() {
       .lines()
       .filter(|line| line.contains("state_db_fault"))
       .count();
-    if reports == 1 {
+    if reports >= 1 {
       break;
     }
     let sizes = ["state.sqlite3", "state.sqlite3-wal", "state.sqlite3-shm"]

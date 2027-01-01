@@ -82,7 +82,7 @@ use recovery_support::{
 };
 use serde_json::{Map, Value, json};
 use serde_yaml::Mapping;
-use tempfile::{Builder, TempDir};
+use tempfile::TempDir;
 use time::{Duration as TimeDuration, OffsetDateTime};
 use tokio::sync::Notify;
 use uuid::Uuid;
@@ -1543,14 +1543,6 @@ const LOW_FLOOR_GIB: i64 = 1_000_000_000;
 /// tests counts each start at this size.
 const START_RESERVE_GIB: f64 = 0.5;
 
-/// The free GiB of the test home's filesystem. The multi-run tests split it into floors.
-fn free_gib(stack: &Stack) -> anyhow::Result<f64> {
-  let stat = nix::sys::statvfs::statvfs(stack.home.path())?;
-  let free = stat.blocks_available() as f64 * stat.fragment_size() as f64 / 1024f64.powi(3);
-  anyhow::ensure!(free >= 4.0, "the test disk needs 4 GiB free, has {free:.1}");
-  Ok(free)
-}
-
 /// The first hold time of a held run, the instant its wait for the parent's report is measured from.
 fn held_since(stack: &Stack, session_id: &str, run_id: &str) -> anyhow::Result<UtcDateTime> {
   stack
@@ -2168,8 +2160,8 @@ async fn disk_headroom_held_run_starts_once_when_space_returns_before_a_restart(
   Ok(())
 }
 
-/// Ten held runs and six GiB above a ten GiB floor, enough for twelve starts at 0.5 GiB each: one pass starts as many
-/// held runs as the reserves allow, which is all ten.
+/// Ten held runs under a fixed 16 GiB disk reading above a 10 GiB floor, six GiB of headroom that covers twelve starts
+/// at 0.5 GiB each: one pass starts as many held runs as the reserves allow, which is all ten.
 #[tokio::test]
 #[ignore = "integration"]
 async fn disk_headroom_pass_starts_every_held_run_when_space_covers_them() -> anyhow::Result<()> {
@@ -2177,11 +2169,7 @@ async fn disk_headroom_pass_starts_every_held_run_when_space_covers_them() -> an
     (0..10).map(|index| result_script(&format!("work {index}"))).collect::<Vec<_>>();
   script_entries.extend((0..10).map(|_| result_script("report consumed")));
   let scripts = Scripts::new(script_entries);
-  let test_binary = std::env::current_exe()?;
-  let target_dir = test_binary.parent().context("the test binary has a target directory")?;
-  let home = Arc::new(Builder::new().prefix("worker-run-disk-home-").tempdir_in(target_dir)?);
-  let stack = Stack::start_on_home_with_min_free_disk_gib(
-    home,
+  let stack = Stack::start_with_min_free_disk_gib(
     vec![scripts.option(BACKEND_ID, BACKEND_TYPE)],
     vec![BACKEND_ID.to_string()],
     LOW_FLOOR_GIB,
@@ -2192,20 +2180,13 @@ async fn disk_headroom_pass_starts_every_held_run_when_space_covers_them() -> an
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
   let held = hold_worker_runs(&stack, &manager.id, 10).await?;
 
-  let free = free_gib(&stack)?;
-  let floor = free.floor() as i64 - 6;
-  anyhow::ensure!(floor >= 10, "the test disk needs at least 16 GiB free, has {free:.1}");
-  stack.set_min_free_disk_gib(floor)?;
+  stack.set_free_disk_gib(16.0);
+  stack.set_min_free_disk_gib(10)?;
   stack.adapter.start_held_runs(UtcDateTime::now()).await?;
   process_guard.track_all()?;
   settle_held_queue(&stack, &held).await?;
-  let headroom = free - floor as f64;
-  let allowed = ((headroom / START_RESERVE_GIB).floor() as usize).min(held.len());
   let started = started_by_pass(&stack, &held).iter().filter(|left| **left).count();
-  anyhow::ensure!(
-    started == allowed && started > 1,
-    "one pass starts {allowed} held runs with {headroom:.2} GiB above the floor, started {started}"
-  );
+  assert_eq!(started, held.len(), "the pass starts every held run the reading covers");
   for (worker_id, run_id) in &held {
     assert_eq!(stack.wait_terminal(worker_id, run_id).await?, RunOutcomeKind::Success);
     assert_eq!(builds_of_run(&stack, &scripts, worker_id, run_id), 1, "{run_id} starts once");
@@ -2214,8 +2195,8 @@ async fn disk_headroom_pass_starts_every_held_run_when_space_covers_them() -> an
   Ok(())
 }
 
-/// Forty held runs and room for one to two GiB above the floor, enough for two or three starts at 0.5 GiB each: one
-/// pass starts the oldest by `held_since` and leaves the newer runs held.
+/// Forty held runs under a fixed 12 GiB disk reading above a 10 GiB floor, two GiB of headroom that covers four starts
+/// at 0.5 GiB each: one pass starts the oldest by `held_since` and leaves the newer runs held.
 #[tokio::test]
 #[ignore = "integration"]
 async fn disk_headroom_pass_starts_held_runs_oldest_first_and_leaves_the_newest_held()
@@ -2251,10 +2232,8 @@ async fn disk_headroom_pass_starts_held_runs_oldest_first_and_leaves_the_newest_
     "the holds are stamped in creation order, so the held_since order is the hold order"
   );
 
-  let free = free_gib(&stack)?;
-  let floor = free.floor() as i64 - 1;
-  anyhow::ensure!(floor >= 10, "the test disk needs at least 11 GiB free, has {free:.1}");
-  stack.set_min_free_disk_gib(floor)?;
+  stack.set_free_disk_gib(12.0);
+  stack.set_min_free_disk_gib(10)?;
   stack.adapter.start_held_runs(UtcDateTime::now()).await?;
   process_guard.track_all()?;
   // Each run the pass starts is admitted again by its own launch, after the pass. Those admissions settle before the
@@ -2265,18 +2244,10 @@ async fn disk_headroom_pass_starts_held_runs_oldest_first_and_leaves_the_newest_
   // the headroom refuses, so the runs that left are the oldest ones.
   let left = started_by_pass(&stack, &held);
   let started = left.iter().filter(|left| **left).count();
+  assert_eq!(started, 4, "the fixed reading covers four starts at 0.5 GiB each");
   assert!(
     left.iter().take(started).all(|left| *left),
     "a newer held run left the queue while an older one stayed held: {left:?}"
-  );
-  let headroom = free - floor as f64;
-  anyhow::ensure!(
-    started as f64 * START_RESERVE_GIB <= headroom,
-    "{started} starts reserve more than the {headroom:.2} GiB above the floor, admissions included"
-  );
-  assert!(
-    (2..HELD).contains(&started),
-    "one pass starts more than one and not all held runs, started {started}"
   );
 
   // Each started run has passed its launch's disk check before the floor goes back: a launch that is still dispatching
@@ -2328,6 +2299,7 @@ async fn a_new_launch_starts_after_older_held_runs_without_waiting_for_timer() -
     .node("newer", Some(&manager.id), TaskProfile::Worker, Some(spec("do the work", None)))
     .await?;
 
+  stack.set_free_disk_gib(10.0);
   stack.set_min_free_disk_gib(1)?;
   stack
     .dispatch
@@ -2720,6 +2692,7 @@ async fn a_launch_that_never_spawns_stalls_neither_the_held_pass_nor_a_new_launc
 
   // Space returns. The held pass moves past the stuck launch after its bound, while the launch still hangs, and the
   // other held runs start.
+  stack.set_free_disk_gib(10.0);
   stack.set_min_free_disk_gib(1)?;
   stack.adapter.set_held_dispatch_wait(Duration::from_millis(20));
   tokio::time::timeout(TEST_DEADLINE, stack.adapter.start_held_runs(UtcDateTime::now()))
@@ -2784,6 +2757,7 @@ async fn a_held_run_declined_for_its_busy_session_holds_back_no_other_session() 
     1,
   )
   .await?;
+  stack.set_free_disk_gib(10.0);
   let process_guard = StackProcessGuard::new(&stack);
   stack.write_access_key()?;
   let manager = stack.node("root", None, TaskProfile::Manager, None).await?;
@@ -2920,8 +2894,8 @@ async fn a_held_run_declined_for_a_process_its_session_starts_mid_dispatch_holds
     live: synthetic_run(&busy.id, "run-live", RunKind::Work),
     fired: AtomicBool::new(false),
   })));
-  let floor = free_gib(&stack)?.floor() as i64 - 1;
-  stack.set_min_free_disk_gib(floor)?;
+  stack.set_free_disk_gib(12.0);
+  stack.set_min_free_disk_gib(10)?;
   stack
     .dispatch
     .admit_input(&other.id, event_types::USER, "Start the task.", "user", json!({}))

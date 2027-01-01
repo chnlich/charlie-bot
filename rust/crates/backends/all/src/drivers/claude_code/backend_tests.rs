@@ -482,7 +482,7 @@ async fn a_lookup_run_env_holds_the_search_bounds_a_normal_run_env_does_not() {
     prompt: "prompt",
     system: "system",
     secret_files: &[],
-    on_call: Arc::new(|_| {}),
+    on_step: Arc::new(|_| {}),
   };
   let _ = backend.lookup(&base_env, request).unwrap().await;
 

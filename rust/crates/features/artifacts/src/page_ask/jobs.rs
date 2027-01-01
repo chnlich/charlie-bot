@@ -27,6 +27,9 @@ pub(crate) struct Lookup {
 pub(crate) enum State {
   Working {
     step: Option<String>,
+    /// The newest text that the run's agent has written, as the box may show it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    so_far: Option<String>,
   },
   Done {
     answer: String,
@@ -77,14 +80,25 @@ impl Jobs {
     let id = Uuid::new_v4().to_string();
     jobs.insert(
       id.clone(),
-      Job { started: Instant::now(), took: None, state: State::Working { step: None } },
+      Job {
+        started: Instant::now(),
+        took: None,
+        state: State::Working { step: None, so_far: None },
+      },
     );
     Some(id)
   }
 
   pub(crate) fn step(&self, id: &str, step: String) {
-    if let Some(job) = self.lock().get_mut(id) {
-      job.state = State::Working { step: Some(step) };
+    if let Some(Job { state: State::Working { step: present, .. }, .. }) = self.lock().get_mut(id) {
+      *present = Some(step);
+    }
+  }
+
+  /// Replaces the running question's text so far; `None` takes it away.
+  pub(crate) fn so_far(&self, id: &str, text: Option<String>) {
+    if let Some(Job { state: State::Working { so_far, .. }, .. }) = self.lock().get_mut(id) {
+      *so_far = text;
     }
   }
 

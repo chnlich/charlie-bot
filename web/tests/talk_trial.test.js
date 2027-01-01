@@ -28,8 +28,16 @@ const json = (body, status = 200) => ({ok: status < 400, status, json: async () 
 const settle = async () => {
   for (let i = 0; i < 8; i++) await new Promise((resolve) => setImmediate(resolve));
 };
-// 100 ms of a level, at 16 kHz.
-const chunk = (level) => new Float32Array(1600).map((_, i) => (i % 2 ? level : -level));
+// 100 ms of a level, at 16 kHz. Cached so repeated simulated speech does not allocate and fill thousands of arrays.
+const CHUNKS = new Map();
+const chunk = (level) => {
+  let samples = CHUNKS.get(level);
+  if (!samples) {
+    samples = new Float32Array(1600).map((_, i) => (i % 2 ? level : -level));
+    CHUNKS.set(level, samples);
+  }
+  return samples;
+};
 // 100 ms of a 900 Hz square tone at a level: the fake voice's words, where `chunk` reads as a noise burst.
 const tone = (level) => new Float32Array(1600).map((_, i) => (Math.sin(2 * Math.PI * 900 * i / 16000) >= 0 ? level : -level));
 
@@ -819,7 +827,7 @@ const heardFromHim = async (rig) => {
 };
 
 test('a turn of the front that says it skips, or acts out a direction, is not played, shown or posted', async () => {
-  const forms = ['略过。', '略过 ---', '（略过）', '«略过»', '*(静音)*', '（没有说话）', '（保持安静）', '……（保持安静，等他把话说完）',
+  const forms = ['闭麦。', '略过。', '略过 ---', '（略过）', '«略过»', '*(静音)*', '（没有说话）', '（保持安静）', '……（保持安静，等他把话说完）',
     '\u200b\u200b', '略过 --- The user is speaking to someone else', '略過。'];
   // One talk takes every form in turn; simulated speech costs the most here, so he speaks only around them.
   const posted = [];
@@ -882,14 +890,20 @@ async function talkRig(messages = [], options = {}) {
       await rig.tick();
     }
   };
+  // Advances quiet time in one step when no intermediate tick matters (the idle silence frame fires every 40 s, so
+  // keep each step below that when silence frames are checked).
+  rig.skip = async (ms) => {
+    rig.hearAt(0.002, rig.clock.t + ms);
+    await rig.tick();
+  };
   rig.sound = () => frontTurn(rig, ['said.']);
-  rig.say = async (words) => {
+  rig.say = async (words, answer = 'sure.') => {
     rig.hear(0.2, 6);
     rig.hear(0.002, 6);
     rig.serve({inputTranscription: {text: words}});
-    frontTurn(rig, ['sure.']);
+    frontTurn(rig, [answer]);
     // The answer is held until the quiet after his line has lasted.
-    await rig.pass(1000);
+    await rig.skip(1000);
   };
   rig.back = (text, {minutesAgo = 0, asked} = {}) => {
     const add = (message) => messages.push({...message, event_index: messages.length + 1,
@@ -963,7 +977,7 @@ test('an unmarked text is never handed to the front; a marked one once, and not 
   assert.deepEqual(next.told(), []);
 });
 
-for (const cause of ['the socket drops', 'the service times out', 'a noise and his words take its place', 'the front skips it']) {
+for (const cause of ['the socket drops', 'the service times out', 'a noise and his words take its place', 'the front ends it without a word']) {
   test(`a text whose sound never began is handed over again when ${cause}`, async () => {
     const rig = await talkRig();
     await rig.say('hello');
@@ -976,8 +990,8 @@ for (const cause of ['the socket drops', 'the service times out', 'a noise and h
       rig.emit({setupComplete: {}});
     } else if (cause === 'the service times out') {
       await rig.pass(7000);
-    } else if (cause === 'the front skips it') {
-      frontTurn(rig, ['略过']);
+    } else if (cause === 'the front ends it without a word') {
+      rig.serve({turnComplete: true});
       await rig.pass(20000);
       assert.equal(rig.told().length, 1, 'not again before he says something');
       await rig.say('well');
@@ -1013,6 +1027,158 @@ test('the newest answer to him goes first and soon, a later text on one thing re
     await rig.pass(6000);
   }
   assert.deepEqual(rig.told(), ['The door is shut.', 'The fern is watered.', 'A parcel came.', 'The kiln is hot.']);
+});
+
+test('a marked text is not told as written once a newer fact names its thing, he stopped the front or it aged', async () => {
+  const rig = await talkRig();
+  await rig.say('hello');
+  rig.back('TELL(kiln): The kiln is warming.');
+  rig.back('The kiln is cold again.');
+  await rig.pass(8000);
+  assert.deepEqual(rig.told(), [], 'a newer unmarked fact on its thing takes its place');
+  // The fern's text arrives in the quiet after his words, and he stops the front before that quiet is long enough.
+  await rig.say('well');
+  rig.back('TELL(fern): The fern is dry.');
+  await rig.pass(1200);
+  await rig.say('stop', '闭麦。');
+  await rig.pass(20000);
+  assert.deepEqual(rig.told(), [], 'he stopped the front');
+  rig.back('TELL(door): The door is shut.', {minutesAgo: 11});
+  await rig.pass(8000);
+  assert.deepEqual(rig.told(), [], 'older than ten minutes');
+  rig.back('TELL(gate): The gate is open.');
+  await rig.pass(8000);
+  assert.deepEqual(rig.told(), ['The gate is open.']);
+});
+
+test('a marked text the front skips counts as told, and one that waits when he ends the talk stays unsaid', async () => {
+  const messages = [];
+  const store = storage();
+  const rig = await talkRig(messages, {store});
+  await rig.say('hello');
+  rig.back('TELL: The kiln is hot.');
+  await rig.pass(6000);
+  frontTurn(rig, ['略过']);
+  await rig.say('well');
+  await rig.pass(10000);
+  assert.equal(rig.told().length, 1);
+  rig.back('TELL: The door is shut.');
+  await rig.pass(1200);
+  rig.client.stop();
+  await settle();
+  const next = await talkRig(messages, {store});
+  await next.say('hello');
+  await next.pass(10000);
+  assert.deepEqual(next.told(), []);
+});
+
+// 90 s of lines to a passenger, each of which the front skips, with pauses shorter than the quiet that news waits for.
+// Each line spans ~30 s (a brief dip resets `loudSince` before jumping to the end of the utterance), so 3 lines span 90 s.
+async function sideTalk(rig) {
+  for (let i = 0; i < 3; i++) {
+    rig.hear(0.2, 1);
+    rig.hearAt(0.002, rig.clock.t + 300);
+    rig.hearAt(0.2, rig.clock.t + 29000);
+    rig.hearAt(0.002, rig.clock.t + 500);
+    rig.serve({inputTranscription: {text: 'shall we stop for lunch'}});
+    frontTurn(rig, ['略过']);
+    await rig.skip(1000);
+  }
+}
+
+test('a result that came during 90 s of side talk is told after it, once, after the quiet that news waits for', async () => {
+  const rig = await talkRig();
+  await rig.say('how is the kiln');
+  await rig.say('mind the step', '略过');
+  // An answer to him, which goes soon after his own lines, and 90 s old by now.
+  rig.back('TELL(kiln): The kiln is hot.', {asked: 'the kiln?', minutesAgo: 1.5});
+  await rig.skip(1200);
+  assert.deepEqual(rig.told(), [], 'not sooner than other news after words to a passenger');
+  await sideTalk(rig);
+  assert.deepEqual(rig.told(), []);
+  await rig.skip(5000);
+  rig.sound();
+  await rig.skip(20000);
+  assert.deepEqual(rig.told(), ['The kiln is hot.']);
+});
+
+test('an answer to him goes after the short quiet again once the front has replied to later words of his', async () => {
+  const rig = await talkRig();
+  await rig.say('mind the step', '略过');
+  await rig.say('how is the kiln');
+  rig.back('TELL(kiln): The kiln is hot.', {asked: 'the kiln?'});
+  await rig.skip(1200);
+  await rig.skip(1000);
+  assert.deepEqual(rig.told(), ['The kiln is hot.']);
+});
+
+test('a result that waited at a stop stays unsaid through later talk', async () => {
+  const rig = await talkRig();
+  await rig.say('hello');
+  rig.back('TELL(kiln): The kiln is hot.');
+  await rig.skip(1200);
+  await rig.say('enough', '闭麦');
+  await sideTalk(rig);
+  await rig.say('well');
+  await rig.skip(10000);
+  assert.deepEqual(rig.told(), []);
+});
+
+// The end of the stop's turn is held while he speaks on, or has not arrived yet. One test each keeps both quick.
+for (const [closed, when] of [[true, 'is held'], [false, 'has not arrived']]) {
+  test(`a stop counts when he speaks on while its turn's end ${when}`, async () => {
+    const rig = await talkRig();
+    await rig.say('hello');
+    rig.back('TELL(kiln): The kiln is hot.');
+    await rig.skip(1200);
+    rig.hear(0.2, 6);
+    rig.hear(0.002, 7);
+    rig.serve({inputTranscription: {text: 'enough'}});
+    rig.serve({outputTranscription: {text: '闭麦'}});
+    if (closed) rig.serve({turnComplete: true});
+    rig.hear(0.2, 6);
+    if (!closed) {
+      rig.serve({interrupted: true});
+      rig.serve({turnComplete: true});
+    }
+    rig.hear(0.002, 7);
+    rig.serve({inputTranscription: {text: 'shall we eat'}});
+    frontTurn(rig, ['略过']);
+    await rig.skip(20000);
+    assert.deepEqual(rig.told(), []);
+  });
+}
+
+test('a result that a later text overtook during side talk is told only in its newer state', async () => {
+  const rig = await talkRig();
+  await rig.say('hello');
+  rig.back('TELL(kiln): The kiln is warming.');
+  await rig.skip(1200);
+  await rig.say('mind the step', '略过');
+  rig.back('TELL(kiln): The kiln is hot.');
+  await rig.skip(1000);
+  await sideTalk(rig);
+  await rig.skip(5000);
+  rig.sound();
+  await rig.skip(20000);
+  assert.deepEqual(rig.told(), ['The kiln is hot.']);
+});
+
+test('two results that waited through side talk are told apart, once each', async () => {
+  const rig = await talkRig();
+  await rig.say('hello');
+  await rig.say('mind the step', '略过');
+  rig.back('TELL(kiln): The kiln is hot.');
+  rig.back('TELL(door): The door is shut.');
+  await rig.pass(6000);
+  assert.deepEqual(rig.told(), ['The kiln is hot.']);
+  rig.sound();
+  await rig.pass(2000);
+  assert.deepEqual(rig.told(), ['The kiln is hot.'], 'a pause to speak in');
+  await rig.pass(6000);
+  rig.sound();
+  await rig.pass(20000);
+  assert.deepEqual(rig.told(), ['The kiln is hot.', 'The door is shut.']);
 });
 
 test('the opening note goes once for a new talk, not at a reconnect, in the same talk, or over his speech', async () => {

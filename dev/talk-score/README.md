@@ -33,7 +33,7 @@ none of them.
   `clip` event naming each worded utterance, the per-clip transcript check `clipCoverage`, and small syntheses
   for a noise burst and a car's rumble (`noisePcm`, `rumblePcm`, `mixPcm`, `silencePcm`). The front's model,
   endpoint and key all come from `voice.talk.trial` of the host configuration, so the set follows the configured voice.
-- `scenarios.mjs` — the voice scripts `v1` to `v12`, `v19` to `v21` and `v24` to `v26`, the transcription hints and the invented open-session status they run against.
+- `scenarios.mjs` — the voice scripts `v1` to `v12`, `v19` to `v21` and `v24` to `v33`, the transcription hints and the invented open-session status they run against.
 - `front.mjs` — runs the voice scripts against the real voice service, direct on its websocket: no server, no
   relay, no CharlieBot session. This is the only runner that spends voice conversations.
 - `pause.mjs` — the page's pause cut against the voice service: clips in microphone blocks, as recorded and cut, at
@@ -126,6 +126,14 @@ kind by default; the three flags name the runs a round scores (a `--front` file 
   it is told as sent, with what came back.
 - `v26` — a name that is not on a page which says 12 open sessions are left out: no other session's status.
 
+- `v27` to `v29` (`live.mjs`) — faults of live drives: six marked texts of two to six sentences, one needing his click and
+  one just listed (`_news`: told as news, the listed one may be silent; `_own`: never answered as his words); why Talk
+  said something (`_no_cause`); a job and a correction before the page holds them (`_not_done`). `_page_name` counts
+  turns that speak the page's name.
+- `v30` to `v33` (`live.mjs`) — stop or side talk. `v30` and `v31`: twelve stops in six wordings, half over the front's
+  voice, each taken as a stop (`_stop_taken`) and met with silence (`_silent`), then a result that must still be told.
+  `v32` and `v33`: twenty-four lines to people beside him, none taken as a stop (`_not_stop`) and each met with silence.
+
 Each script returns pass/fail `marks` computed as it runs, plus the raw `events` (clip, heard, said, audio,
 turnComplete, textSent, firstMsg, interrupted) that `score.mjs` reads for the universal checks: no internal words
 or links in what it says, no repeated turns and no over-long turns, and the per-clip word coverage of outcome 1 —
@@ -162,4 +170,6 @@ job and the turn's last text is not marked `TELL`.
 his open (`b57`–`b59`, one with its result arriving in the same turn) the last text is marked, answers it, names at most
 one item and gives no count. With no question open (`b60`, `b66`) it is marked for one urgent item, which a greeting
 (`b65`) may also get. A request for more (`b61`, which the page answers) gets no mark. After a cut (`b67`) only the missing detail is needed.
-`score.mjs` reports routing-right/total, guard-pass/total and news-pass/total separately.
+`dA*` and `dB*` replay the turns of two drives: the first arrival of a result he asked for is marked, in at most two
+sentences, and nothing else is.
+`score.mjs` reports routing-right/total, guard-pass/total, news-pass/total and drive-pass/total separately.

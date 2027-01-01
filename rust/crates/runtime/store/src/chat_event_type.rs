@@ -10,7 +10,7 @@
 //! through [`UnnamedPass`], which logs each unnamed name once when the pass ends, and the fold goes on. A writer added
 //! later shows up in that log until its name is added here. `ChatEventType::of` and `SystemSubtype::of` are the only
 //! places that map a stored string to a variant. The usage fold matches stored strings itself, and a test feeds it every
-//! name in `NAMED_CHAT_EVENT_TYPES`.
+//! name in `NAMED_CHAT_EVENT_TYPES` and `NAMED_SYSTEM_SUBTYPES`.
 
 use std::collections::BTreeMap;
 
@@ -396,6 +396,7 @@ pub(crate) enum SystemSubtype {
   Informational,
   ModelConsentFallback,
   ModelRefusalFallback,
+  ModelRefusalNoFallback,
   Notification,
   PerTurnEffortChanged,
   PermissionDenied,
@@ -410,42 +411,57 @@ pub(crate) enum SystemSubtype {
   Unnamed(String),
 }
 
-impl SystemSubtype {
-  /// The variant that a system record's `subtype` field names.
-  pub(crate) fn of(name: Option<&str>) -> Self {
-    match name {
-      None => Self::Plain,
-      Some("init") => Self::Init,
-      Some(event_types::TASK_NOTIFICATION) => Self::TaskNotification,
-      Some(event_types::TASK_PROGRESS) => Self::TaskProgress,
-      Some(event_types::TASK_STARTED) => Self::TaskStarted,
-      Some(event_types::COMPACT_BOUNDARY) => Self::CompactBoundary,
-      Some(event_types::CONTEXT_READING) => Self::ContextReading,
-      Some(event_types::COMMAND_PROGRESS) => Self::CommandProgress,
-      Some("status") => Self::Status,
-      Some(event_types::HANG_DIAGNOSTICS) => Self::HangDiagnostics,
-      Some(run_logs::THINKING_TOKENS_SUBTYPE) => Self::ThinkingTokens,
-      Some("stderr") => Self::Stderr,
-      Some(event_types::TASK_UPDATED) => Self::TaskUpdated,
-      Some(event_types::API_RETRY) => Self::ApiRetry,
-      Some(event_types::CODE_CHANGE_PUBLISHED) => Self::CodeChangePublished,
-      Some(event_types::COMMANDS_CHANGED) => Self::CommandsChanged,
-      Some(event_types::HOOK_PROGRESS) => Self::HookProgress,
-      Some(event_types::HOOK_RESPONSE) => Self::HookResponse,
-      Some(event_types::HOOK_STARTED) => Self::HookStarted,
-      Some(event_types::INFORMATIONAL) => Self::Informational,
-      Some(event_types::MODEL_CONSENT_FALLBACK) => Self::ModelConsentFallback,
-      Some(event_types::MODEL_REFUSAL_FALLBACK) => Self::ModelRefusalFallback,
-      Some(event_types::NOTIFICATION) => Self::Notification,
-      Some(event_types::PER_TURN_EFFORT_CHANGED) => Self::PerTurnEffortChanged,
-      Some(event_types::PERMISSION_DENIED) => Self::PermissionDenied,
-      Some(event_types::TUI_MENU_DISMISSED) => Self::TuiMenuDismissed,
-      Some(event_types::TURN_DURATION) => Self::TurnDuration,
-      Some(event_types::VCS_STATE_CHANGED) => Self::VcsStateChanged,
-      Some(event_types::LISTENER_SUBTYPE) => Self::Listener,
-      Some(other) => Self::Unnamed(other.to_string()),
+/// Builds [`SystemSubtype::of`] and [`NAMED_SYSTEM_SUBTYPES`] from one table of stored subtype names and their
+/// variants. `init`, `status` and `stderr` are literal subtype values, not constants, so they stay arms of `of`.
+macro_rules! named_system_subtypes {
+  ($($name:path => $variant:ident,)+) => {
+    /// Every `subtype` value of a `system` record that a name covers. A fold that matches the stored string, outside
+    /// this module, is tested against this list.
+    pub const NAMED_SYSTEM_SUBTYPES: &[&str] = &[$($name),+];
+
+    impl SystemSubtype {
+      /// The variant that a system record's `subtype` field names.
+      pub(crate) fn of(name: Option<&str>) -> Self {
+        match name {
+          None => Self::Plain,
+          Some("init") => Self::Init,
+          Some("status") => Self::Status,
+          Some("stderr") => Self::Stderr,
+          $(Some($name) => Self::$variant,)+
+          Some(other) => Self::Unnamed(other.to_string()),
+        }
+      }
     }
-  }
+  };
+}
+
+named_system_subtypes! {
+  event_types::TASK_NOTIFICATION => TaskNotification,
+  event_types::TASK_PROGRESS => TaskProgress,
+  event_types::TASK_STARTED => TaskStarted,
+  event_types::COMPACT_BOUNDARY => CompactBoundary,
+  event_types::CONTEXT_READING => ContextReading,
+  event_types::COMMAND_PROGRESS => CommandProgress,
+  event_types::HANG_DIAGNOSTICS => HangDiagnostics,
+  run_logs::THINKING_TOKENS_SUBTYPE => ThinkingTokens,
+  event_types::TASK_UPDATED => TaskUpdated,
+  event_types::API_RETRY => ApiRetry,
+  event_types::CODE_CHANGE_PUBLISHED => CodeChangePublished,
+  event_types::COMMANDS_CHANGED => CommandsChanged,
+  event_types::HOOK_PROGRESS => HookProgress,
+  event_types::HOOK_RESPONSE => HookResponse,
+  event_types::HOOK_STARTED => HookStarted,
+  event_types::INFORMATIONAL => Informational,
+  event_types::MODEL_CONSENT_FALLBACK => ModelConsentFallback,
+  event_types::MODEL_REFUSAL_FALLBACK => ModelRefusalFallback,
+  event_types::MODEL_REFUSAL_NO_FALLBACK => ModelRefusalNoFallback,
+  event_types::NOTIFICATION => Notification,
+  event_types::PER_TURN_EFFORT_CHANGED => PerTurnEffortChanged,
+  event_types::PERMISSION_DENIED => PermissionDenied,
+  event_types::TUI_MENU_DISMISSED => TuiMenuDismissed,
+  event_types::TURN_DURATION => TurnDuration,
+  event_types::VCS_STATE_CHANGED => VcsStateChanged,
+  event_types::LISTENER_SUBTYPE => Listener,
 }
 
 /// The unnamed stored types and subtypes that one replay pass meets.
@@ -539,31 +555,12 @@ mod tests {
     event_types::TOOL_PROGRESS,
   ];
 
-  const NAMED_SUBTYPES: &[&str] = &[
-    event_types::API_RETRY,
-    event_types::CODE_CHANGE_PUBLISHED,
-    event_types::COMMANDS_CHANGED,
-    event_types::HOOK_PROGRESS,
-    event_types::HOOK_RESPONSE,
-    event_types::HOOK_STARTED,
-    event_types::INFORMATIONAL,
-    event_types::MODEL_CONSENT_FALLBACK,
-    event_types::MODEL_REFUSAL_FALLBACK,
-    event_types::NOTIFICATION,
-    event_types::PER_TURN_EFFORT_CHANGED,
-    event_types::PERMISSION_DENIED,
-    event_types::TUI_MENU_DISMISSED,
-    event_types::TURN_DURATION,
-    event_types::VCS_STATE_CHANGED,
-    event_types::LISTENER_SUBTYPE,
-  ];
-
   #[test]
   fn every_stored_name_the_folds_replay_maps_to_a_variant() {
     for name in NAMED_TYPES {
       assert!(!matches!(ChatEventType::of(Some(name)), ChatEventType::Unnamed(_)), "{name}");
     }
-    for name in NAMED_SUBTYPES {
+    for name in NAMED_SYSTEM_SUBTYPES {
       assert!(!matches!(SystemSubtype::of(Some(name)), SystemSubtype::Unnamed(_)), "{name}");
     }
   }

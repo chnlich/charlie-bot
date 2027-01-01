@@ -28,7 +28,16 @@ use tokio::sync::watch::{self, Receiver, Sender};
 
 mod delivery_event;
 mod input_write;
+mod owed_initial;
 mod system_input;
+
+/// The writes a restarted codec found the agent never received, in send order.
+pub struct OwedInitial {
+  /// The encoded `session/set_model` or `session/set_config_option` line, or `None` when the setup was answered.
+  pub setup: Option<Vec<u8>>,
+  /// The framed initial prompt, written as the session's first `session/prompt`.
+  pub prompt: String,
+}
 
 /// The `backend_kwargs` key that turns the live user-input path on for one Run. The backend's
 /// `midturn_launch_kwargs` writes it, and the task dispatcher reads it before binding the process, so both match this
@@ -94,6 +103,12 @@ pub trait MidturnCodec: Send {
   /// input. A codec that owes none keeps the default.
   fn take_system_input(&mut self) -> anyhow::Result<Option<EncodedInput>> {
     Ok(None)
+  }
+
+  /// The writes a restart found the agent never received, in send order, or `None` when the turn's first prompt was
+  /// written or the codec cannot prove it was not. A codec that resumes from its output's answers keeps the default.
+  fn take_owed_initial(&mut self) -> Option<OwedInitial> {
+    None
   }
 
   /// The end of the wait that holds the next system input back. `take_system_input` gives nothing, and no user input
@@ -351,6 +366,7 @@ impl DeliveryState {
     writer.exited = Some(exited);
     writer.stdin = Some(stdin);
     self.initial_written.0.send_replace(true);
+    self.write_owed_initial(&mut writer).await?;
     self.write_system_inputs(&mut writer).await
   }
 

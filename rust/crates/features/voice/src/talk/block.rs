@@ -110,12 +110,14 @@ mod tests {
     TalkSettings::try_from(raw)
   }
 
-  const TRIAL: &str = "trial:\n  session: s-1\n  model: m\n  endpoint: wss://synthetic.invalid/live\n  credential: gemini.api_key\n";
+  const TRIAL: &str = "trial:\n  session: s-1\n  model: m\n  endpoint: wss://synthetic.invalid/live\n  credential: gemini.api_key\n  enable_speaker_gate: true\n";
 
   #[test]
   fn each_missing_trial_field_fails_the_parse_and_names_it() {
     let whole = parse(TRIAL).expect("the trial parses");
-    assert_eq!(whole.trial.expect("trial").session, "s-1");
+    let trial = whole.trial.expect("trial");
+    assert_eq!(trial.session, "s-1");
+    assert!(trial.enable_speaker_gate);
     for field in ["session", "model", "endpoint", "credential"] {
       let without: String = TRIAL
         .lines()

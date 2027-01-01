@@ -71,6 +71,13 @@ pub(super) fn absolute(word: &str, dir: &str) -> Option<String> {
   expanded.starts_with('/').then(|| tmp_env::normalize(&expanded))
 }
 
+/// Expand home before folding parent components. An unresolved variable keeps the
+/// unknown directory that the shell walker uses.
+pub(super) fn cd_target(target: Option<&str>, dir: &str) -> String {
+  let target = paths::expanduser(target.unwrap_or("~"));
+  tmp_env::cd_target(Some(&target), dir)
+}
+
 /// The absolute path that a repository variable's value names in `dir`, with `.` and `..` folded. The value keeps its
 /// bytes, so a path that is not UTF-8 is not changed. `None` when the value is empty.
 pub(super) fn repository_path(value: OsString, dir: &str) -> Option<PathBuf> {
@@ -163,8 +170,7 @@ fn runs_in(
       .iter()
       .map(|stage| expand_all(stage, &value))
       .collect::<Result<Vec<_>, _>>()?;
-    let command_dir =
-      chdir.iter().fold(here.clone(), |dir, target| tmp_env::cd_target(Some(target), &dir));
+    let command_dir = chdir.iter().fold(here.clone(), |dir, target| cd_target(Some(target), &dir));
     let compile_run = under_compile_run
       || invocation.stages.iter().any(|stage| {
         stage.first().is_some_and(|word| base_name(word) == BINARY_NAME)
@@ -183,7 +189,7 @@ fn runs_in(
       found.extend(runs_in(&nested, &command_dir, process_env, compile_run)?);
     }
     if argv.first().is_some_and(|first| base_name(first) == "cd") {
-      *dir = tmp_env::cd_target(argv.get(1).map(String::as_str), &here);
+      *dir = cd_target(argv.get(1).map(String::as_str), &here);
     }
     found.push(Run { env, argv, dir: command_dir, stages, compile_run });
     Ok(ControlFlow::Continue(()))

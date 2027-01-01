@@ -116,6 +116,42 @@ fn only_a_change_of_a_shipped_file_starts_a_switch() {
 
 #[ignore = "integration"]
 #[test]
+fn a_green_commit_survives_more_than_a_page_of_newer_runs() {
+  let mut world = World::new();
+  let green = world.land_green("fix(x): one", "rust/a.rs");
+  // Newer successful runs of an excluded commit push the target onto the second page; red ones fill no page.
+  let excluded = world.land("fix(x): two", "rust/b.rs");
+  for conclusion in ["success", "failure"] {
+    for _ in 0..101 {
+      world.checks(&excluded, conclusion);
+    }
+  }
+  let follower = world.start("f", &["--exclude-from", &excluded]);
+  follower.says(PASSED);
+  follower.terminate();
+  assert_eq!(follower.end().0, 0);
+  assert_eq!(world.calls("release"), [green]);
+}
+
+#[ignore = "integration"]
+#[test]
+fn a_cancelled_run_preserves_a_build_on_the_second_jobs_page() {
+  let mut world = World::new();
+  world.env.remove("CHARLIEBOT_RELEASE_FOLLOW_POLL_S");
+  let green = world.land_green("fix(x): one", "rust/a.rs");
+  world.checks(&green, "cancelled");
+  let newer = world.land_green("fix(x): two", "rust/b.rs");
+  world.checks(&newer, "failure");
+  world.set("jobs_first", &"test\tsuccess\n".repeat(100));
+  let follower = world.start("f", &[]);
+  follower.says(PASSED);
+  follower.terminate();
+  assert_eq!(follower.end().0, 0);
+  assert_eq!(world.calls("release"), [green]);
+}
+
+#[ignore = "integration"]
+#[test]
 fn a_newer_red_commit_does_not_hide_an_older_green_one() {
   let mut world = World::new();
   let green = world.land_green("fix(x): one", "rust/a.rs");
@@ -517,7 +553,7 @@ fn intermittent_read_failures_across_the_min_gap_do_not_exit_5() {
   let mut gaps = follower.output().matches("waits: the min-gap").count();
   // A short gh outage, then a short git fetch outage, each followed by a pass whose reads succeed.
   world.set("gh_down", "");
-  until("a failing gh read", || follower.output().matches("gh run list failed").count() > 0);
+  until("a failing gh read", || follower.output().matches("gh api ci.yml runs failed").count() > 0);
   thread::sleep(Duration::from_millis(1900));
   fs::remove_file(world.state.join("gh_down")).expect("restore gh");
   until("the next min-gap pass", || follower.output().matches("waits: the min-gap").count() > gaps);
@@ -567,7 +603,7 @@ fn a_short_read_failure_keeps_the_target_wait_count() {
   // About 3 s of the 8 s budget go before the read failure starts.
   thread::sleep(Duration::from_secs(3));
   world.set("gh_down", "");
-  follower.says("gh run list failed");
+  follower.says("gh api ci.yml runs failed");
   thread::sleep(Duration::from_secs(2));
   let newer = world.land_green("fix(x): newer", "rust/b.rs");
   fs::remove_file(world.state.join("gh_down")).expect("restore gh");
@@ -593,7 +629,7 @@ fn a_short_read_failure_keeps_the_busy_stretch() {
   // About 3 s of the 8 s busy budget go before the read failure starts.
   thread::sleep(Duration::from_secs(3));
   world.set("gh_down", "");
-  follower.says("gh run list failed");
+  follower.says("gh api ci.yml runs failed");
   thread::sleep(Duration::from_secs(2));
   fs::remove_file(world.state.join("gh_down")).expect("restore gh");
   let recovered = Instant::now();

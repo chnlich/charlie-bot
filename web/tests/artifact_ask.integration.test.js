@@ -21,6 +21,7 @@ const WEB_DIR = path.join(__dirname, '..');
 const SHOTS_DIR = process.env.CHARLIEBOT_ASK_SHOTS;
 const PAGE_PATH = '/sessions/owner-session/artifacts/recipes.html';
 const ASK_PATH = '/api/artifacts/page-ask';
+const NEXT_VERSION_PATH = '/sessions/owner-session/artifacts/recipes_v2.html';
 const PASSAGE = '食谱站的面包页和蛋糕页共用一个用量格式化函数。比如半杯牛奶，编辑只要填入数字和单位，两个页面都会显示成「½ 杯牛奶」。';
 const ANSWER = '林小麦在 2025-04-03 给面包页加了这个函数（[提交 8ad47cf]'
   + '(https://code.example.org/flour/recipes/commit/8ad47cf)）。她把蛋糕页也接上后，周青梨对照两页的配料表，'
@@ -34,7 +35,8 @@ const LONG_LOOKUPS = [...SHORT_LOOKUPS, {text: 'searching the code'}, {text: 're
 
 // The stub's answers: what a read of a question returns, the ids it knows, and the questions it was asked.
 // `reads` answers one id apart from `read`, and `refusal` refuses the next question as a full server does.
-const stub = {read: null, reads: {}, forgotten: new Set(), asked: [], broken: null, records: [], refusal: null, sent: []};
+const stub = {read: null, reads: {}, forgotten: new Set(), asked: [], broken: null, records: [], open: [], refusal: null,
+  sent: [], down: null, edit: (html) => html};
 let server = null;
 let base = null;
 let chrome = null;
@@ -78,7 +80,7 @@ function serve() {
       });
       return;
     }
-    if (pathname === ASK_PATH) return json(res, 200, {records: stub.records});
+    if (pathname === ASK_PATH) return json(res, 200, {records: stub.records, open: stub.open});
     if (req.method === 'POST' && pathname.endsWith('/message')) {
       let body = '';
       req.on('data', (chunk) => { body += chunk; });
@@ -89,11 +91,16 @@ function serve() {
       return;
     }
     if (pathname.startsWith(`${ASK_PATH}/`)) {
+      // A server out of reach: `refused` drops the connection, `silent` never replies, as a lost network does.
+      if (stub.down === 'refused') return req.socket.destroy();
+      if (stub.down === 'silent') return;
       const id = pathname.split('/').pop();
       if (stub.forgotten.has(id)) return json(res, 404, {detail: 'no such question'});
       return json(res, 200, stub.reads[id] ?? stub.read);
     }
-    if (pathname === PAGE_PATH) return send(res, 200, 'text/html; charset=utf-8', html);
+    if (pathname === PAGE_PATH || pathname === NEXT_VERSION_PATH) {
+      return send(res, 200, 'text/html; charset=utf-8', stub.edit(html));
+    }
     if (pathname === '/api/artifacts/page-answers') return json(res, 200, {answers: {}});
     if (pathname.startsWith('/api/sessions/')) return json(res, 200, {name: 'Owner session'});
     if (stub.broken && pathname.endsWith(stub.broken)) {
@@ -134,8 +141,8 @@ const click = (label) => `[...document.querySelectorAll(".__cbc-popover button")
 const ask = (question) => `(() => { document.querySelector(".__cbc-popover textarea").value = `
   + `${JSON.stringify(question)}; ${click('Ask now')}; })()`;
 
-async function load() {
-  await page.send('Page.navigate', {url: `${base}${PAGE_PATH}`});
+async function load(pagePath = PAGE_PATH) {
+  await page.send('Page.navigate', {url: `${base}${pagePath}`});
   await waitFor('!!window.__cbcArtifactParts?.makeAskButton && !!document.querySelector(".__cbc-tray")', 'the page',
     10000);
 }
@@ -559,7 +566,7 @@ async function askOn(selector) {
 async function waitForAnswers(ids) {
   await waitFor(`(() => {
     const marks = [...document.querySelectorAll('.__cbc-ask-mark')];
-    return marks.length === ${ids.length} && marks.every((mark) => mark.getAttribute('aria-label') === 'Answer ready');
+    return marks.length === ${ids.length} && marks.every((mark) => mark.dataset.label === 'Answer ready');
   })()`, 'the answers', 10000);
   await sleep(200);
 }
@@ -694,7 +701,7 @@ const ICONS = `(() => {
     const passage = icon.parentElement;
     const x = (box.left + box.right) / 2;
     const y = (box.top + box.bottom) / 2;
-    return {id: passage.id, width: box.width, label: icon.getAttribute('aria-label'),
+    return {id: passage.id, width: box.width, label: icon.dataset.label,
       crossed: lines.filter((line) => crosses(box, line)).length,
       others: icons.filter((other) => other !== icon && crosses(box, other.getBoundingClientRect())).length,
       // Clipped parts of an icon, and parts under something else, do not take a tap.
@@ -903,6 +910,8 @@ test('a second question starts while the first runs, and each takes its own answ
   assert.equal(await page.evaluate(`${ASK_BUTTON}.disabled`), false);
   await page.evaluate(`(() => { const button = ${ASK_BUTTON}; button.click(); button.click(); })()`);
   await waitFor(`(${TURNS}).every((turn) => turn[1].startsWith("Looking it up"))`, 'both progress lines');
+  // A line shows before its question reaches the server.
+  for (const end = Date.now() + 3000; stub.asked.length < count + 2 && Date.now() < end;) await sleep(2);
   assert.deepEqual(stub.asked.slice(count), ['饼干页用这个函数了吗？', '我是问饼干页现在这一版']);
   assert.deepEqual(stub.earlier.map((turn) => turn.question), ['饼干页用这个函数了吗？']);
   assert.match(stub.earlier[0].answer, /No answer yet/);
@@ -1128,6 +1137,42 @@ test('a comment added under an answer takes that question and answer to the chat
   await load();
 });
 
+test('a page that changes before its first frame raises no script error', async () => {
+  await resize({width: 1920, height: 955, touch: false});
+  // Frames come 600 ms late, as on a busy load, while the page keeps changing.
+  const {identifier} = await page.send('Page.addScriptToEvaluateOnNewDocument', {source: `(() => {
+    const frame = window.requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = (run) => frame(() => window.setTimeout(() => run(performance.now()), 600));
+    window.__errors = [];
+    window.addEventListener('error', (event) => window.__errors.push(event.message));
+    let changes = 0;
+    window.setInterval(() => document.body?.setAttribute('data-change', String(changes += 1)), 30);
+  })()`});
+  await load();
+  await waitFor('!!window.__cbcArtifactParts.commentState.bodyPlace', 'the first placement');
+  await sleep(200);
+  await page.evaluate('document.getElementById("passage").click()');
+  await saveProofScreenshot(page);
+  assert.deepEqual(await page.evaluate('window.__errors'), []);
+  assert.equal(await page.evaluate(`!!${FIELD}`), true);
+  await page.send('Page.removeScriptToEvaluateOnNewDocument', {identifier});
+  await page.evaluate('sessionStorage.clear()');
+  await resize({width: 1280, height: 900, touch: false});
+  await load();
+});
+
+const CHANGED = text('.__cbc-changed');
+const OPEN_CHANGED = 'document.querySelector(".__cbc-changed").click()';
+const REWORDED = PASSAGE.replace('半杯', '一杯');
+const keptRecord = (fields) => ({page: 'artifacts/recipes.html', quote: PASSAGE, context: '食谱里的用量', occurrence: 0,
+  question: '谁写的？', answer: '林小麦写的。', seconds: 3, lookups: [], answered_at: '2025-04-03T12:00:00Z', ...fields});
+
+async function freshPage(records, edit = (html) => html, pagePath = PAGE_PATH) {
+  Object.assign(stub, {records, edit, reads: {}});
+  await page.evaluate('sessionStorage.clear()');
+  await load(pagePath);
+}
+
 test('the states of the box and the marks at each window size', {skip: !SHOTS_DIR}, async () => {
   const sizes = JSON.parse(fs.readFileSync(path.join(WEB_DIR, '..', 'dev', 'window-sizes.json'), 'utf8'));
   const done = (lookups) => ({state: 'done', seconds: 16, answer: ANSWER.split('<img')[0], lookups});
@@ -1195,6 +1240,35 @@ test('the states of the box and the marks at each window size', {skip: !SHOTS_DI
       }
     }
   }
+  // The line and the box of answers whose passage changed. The line moves no shortcut button sideways or narrows it.
+  const shortcuts = () => page.evaluate('[...document.querySelectorAll(".__cbc-shortcut")].map((button) => '
+    + '{ const box = button.getBoundingClientRect(); return [box.left, box.width, box.bottom].map(Math.round).join(); })');
+  const answer = ANSWER.split('<img')[0];
+  const records = ['谁写的？', '哪天合进主分支的？', '饼干页用上了吗？'].map((question, i) => keptRecord({question,
+    answer: answer.repeat(2), lookups: LONG_LOOKUPS, answered_at: `2025-04-0${i + 3}T12:00:00Z`}));
+  for (const size of sizes) {
+    await resize(size);
+    await freshPage([]);
+    const plain = await shortcuts();
+    await freshPage(records, (html) => html.replace(PASSAGE, REWORDED));
+    await waitFor(`(${CHANGED}) === "3 answers on text that changed"`, 'the line');
+    await sleep(200);
+    assert.deepEqual(await shortcuts(), plain, `${size.width}: the shortcut buttons`);
+    const shoot = async (name) => {
+      const {data} = await page.send('Page.captureScreenshot', {format: 'png'});
+      fs.writeFileSync(path.join(SHOTS_DIR, `${name}-${size.width}x${size.height}.png`), Buffer.from(data, 'base64'));
+    };
+    await shoot('changed-line');
+    await page.evaluate(OPEN_CHANGED);
+    await waitFor('document.querySelectorAll(".__cbc-answer").length === 3', 'the box');
+    await sleep(200);
+    assert.ok(await page.evaluate(`(() => {
+      const box = document.querySelector(".__cbc-popover").getBoundingClientRect();
+      return box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight;
+    })()`), `${size.width}: the box`);
+    await shoot('changed-box');
+  }
+  Object.assign(stub, {records: [], edit: (html) => html});
 });
 
 test('after an answer the keys ask a follow-up, the code copies, long lists are whole and a phone drops its keyboard',
@@ -1529,4 +1603,237 @@ test('one button counts the answers out of sight, and a passage that comes into 
   assert.equal(await page.evaluate(NOTICE), null);
   await page.evaluate('sessionStorage.clear()');
   await load();
+});
+
+test('answers, a running question and a draft outlive a passage that was reworded or deleted', async () => {
+  await resize({width: 1280, height: 900, touch: false});
+  const changes = {reworded: (html) => html.replace(PASSAGE, REWORDED),
+    deleted: (html) => html.replace(`<p id="passage">${PASSAGE}</p>`, '')};
+  for (const [what, edit] of Object.entries(changes)) {
+    await freshPage([]);
+    stub.read = {state: 'done', seconds: 3, answer: '林小麦写的。', lookups: []};
+    await page.evaluate(OPEN);
+    await page.evaluate(ask('谁写的？'));
+    await waitFor('!!document.querySelector(".__cbc-answer")', 'the first answer');
+    stub.read = {state: 'working', seconds: 9, step: 'searching the code'};
+    await page.evaluate(ask('哪天写的？'));
+    await page.evaluate(`${FIELD}.value = "单位呢"; ${FIELD}.dispatchEvent(new Event("input"))`);
+
+    stub.edit = edit;
+    await load();
+    await waitFor(`(${CHANGED}) !== ""`, `${what}: the line`);
+    assert.equal(await page.evaluate(CHANGED), '2 answers on text that changed', what);
+    assert.equal(await page.evaluate('document.querySelectorAll(".__cbc-ask-mark").length'), 0, what);
+    await page.evaluate(OPEN_CHANGED);
+    await waitFor('!!document.querySelector(".__cbc-answer") && !!document.querySelector(".__cbc-progress")', what);
+    const shown = await page.evaluate('document.querySelector(".__cbc-popover").innerText');
+    assert.ok(shown.includes('The text has changed since this question. It was:') && shown.includes(PASSAGE), shown);
+    assert.deepEqual(await page.evaluate('[...document.querySelectorAll(".__cbc-popover button")]'
+      + '.map((button) => button.textContent)'), ['Close'], what);
+    assert.equal(await page.evaluate(`!!${FIELD}`), false, what);
+    await saveProofScreenshot(page);
+    stub.read = {state: 'done', seconds: 16, answer: '四月三日。', lookups: []};
+    await waitFor(`document.querySelectorAll(".__cbc-answer").length === 2`, `${what}: the running question's answer`);
+    await page.evaluate('document.querySelector(".__cbc-popover").dispatchEvent('
+      + 'new KeyboardEvent("keydown", {key: "Escape", bubbles: true}))');
+    assert.equal(await page.evaluate('!!document.querySelector(".__cbc-popover")'), false, what);
+
+    // The text comes back, and the questions and the draft with it.
+    stub.edit = (html) => html;
+    await load();
+    assert.equal(await page.evaluate(CHANGED), '', what);
+    await page.evaluate(OPEN);
+    assert.equal(await page.evaluate(FIELD_VALUE), '单位呢', what);
+    await waitFor('document.querySelectorAll(".__cbc-answer").length === 2', `${what}: back on the passage`);
+  }
+});
+
+test('an answer of an older version stands on the same text, and else in the box', async () => {
+  const older = [keptRecord({page: 'artifacts/recipes_v1.html'})];
+  await freshPage(older, undefined, NEXT_VERSION_PATH);
+  await waitFor(`(${MARK}) === "Answer ready"`, 'the mark on the new version');
+  assert.equal(await page.evaluate(CHANGED), '', 'with every passage in place, nothing new is drawn');
+  await page.evaluate(OPEN);
+  await waitFor(`(${NOTE}) !== ""`, 'the older answer');
+  assert.equal(await page.evaluate(NOTE), '3 s · 0 lookups · Apr 3, 2025 · from v1');
+
+  await freshPage(older, (html) => html.replace(PASSAGE, REWORDED), NEXT_VERSION_PATH);
+  await waitFor(`(${CHANGED}) === "1 answer on text that changed"`, 'the line on the new version');
+  await page.evaluate(OPEN_CHANGED);
+  await waitFor(`(${NOTE}).endsWith("from v1")`, 'the older answer in the box');
+});
+
+test('a passage that now stands twice takes its answers on the first, and the mark names them', async () => {
+  const records = [keptRecord({}), keptRecord({question: '哪天写的？', answered_at: '2025-04-04T12:00:00Z'})];
+  await freshPage(records, (html) => html.replace(`<p id="passage">${PASSAGE}</p>`,
+    `<p id="passage">${PASSAGE}</p><p id="copy">${PASSAGE}</p>`));
+  await waitFor(`(${MARK}) === "Answer ready"`, 'the mark');
+  assert.deepEqual(await page.evaluate('[...document.querySelectorAll(".__cbc-ask-mark")].map((mark) => '
+    + '[mark.parentElement.id, mark.title, mark.getAttribute("aria-label")])'),
+  [['passage', 'Answer ready · 2 questions, latest: 哪天写的？', 'Answer ready · 2 questions, latest: 哪天写的？']]);
+  assert.equal(await page.evaluate(CHANGED), '');
+  Object.assign(stub, {records: [], edit: (html) => html});
+});
+
+// A question as the server's list holds it for a tab that did not ask it.
+const listed = (id, question, state) => ({id, quote: PASSAGE, context: '食谱里的用量', occurrence: 0, question,
+  asked_ago: 20, seconds: 9, ...state});
+const LOOKING = 'Looking it up, 9 s · searching the code';
+const VISIBLE = 'document.dispatchEvent(new Event("visibilitychange"))';
+
+async function fresh() {
+  Object.assign(stub, {read: working('searching the code'), reads: {}, records: [], open: [], down: null,
+    edit: (html) => html});
+  stub.forgotten.clear();
+  await resize({width: 1280, height: 900, touch: false});
+  // The page being left still polls, and would write its questions back before the next one loads.
+  await page.evaluate('Storage.prototype.setItem = () => {}; sessionStorage.clear()');
+  await load();
+  // The page reads the server's list once it is on screen: a test changes the list after that read.
+  await sleep(200);
+}
+
+// Waits for `expression`, takes the proof picture either way, then asserts it.
+async function pictured(expression, what, limit) {
+  await waitFor(expression, what, limit).catch(() => {});
+  await saveProofScreenshot(page);
+  assert.ok(await page.evaluate(expression), what);
+}
+
+test('two tabs show a question asked in one of them once each, before and after its answer', async () => {
+  await fresh();
+  const first = page;
+  const {Page} = await import('../../dev/poor-network/chrome.mjs');
+  const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
+  const {sessionId} = await chrome.cdp.send('Target.attachToTarget', {targetId, flatten: true});
+  const second = new Page(chrome.cdp, sessionId, targetId);
+  const use = async (tab) => {
+    page = tab;
+    await tab.send('Page.bringToFront');
+  };
+  try {
+    await second.send('Page.enable');
+    await second.send('Runtime.enable');
+    await use(second);
+    await load();
+    await use(first);
+    const id = `q${stub.asked.length + 1}`;
+    await page.evaluate(OPEN);
+    await page.evaluate(ask('谁写的？'));
+    stub.open = [listed(id, '谁写的？', working('searching the code'))];
+    await use(second);
+    await page.evaluate(VISIBLE);
+    await pictured(`(${MARK}) === "Looking it up"`, 'the mark in the second tab');
+    await page.evaluate(OPEN);
+    await waitFor(`(${NOTE}) === ${JSON.stringify(LOOKING)}`, 'the progress line in the second tab');
+    assert.deepEqual(await page.evaluate(TURNS), [['谁写的？', LOOKING]]);
+
+    const answered_at = new Date().toISOString();
+    stub.read = {...done('林小麦写的。'), answered_at};
+    stub.open = [];
+    stub.records = [{quote: PASSAGE, context: '食谱里的用量', occurrence: 0, question: '谁写的？', answer: '林小麦写的。',
+      seconds: 3, lookups: [], answered_at}];
+    for (const tab of [first, second]) {
+      await use(tab);
+      await page.evaluate(VISIBLE);
+      await waitFor('!!document.querySelector(".__cbc-answer")', 'the answer');
+      await sleep(100);
+      assert.deepEqual(await page.evaluate(TURNS), [['谁写的？', '林小麦写的。']]);
+    }
+    for (const tab of [first, second]) {
+      await use(tab);
+      await load();
+      await page.evaluate(OPEN);
+      await waitFor('!!document.querySelector(".__cbc-answer")', 'the answer after a reload');
+      await sleep(100);
+      assert.deepEqual(await page.evaluate(TURNS), [['谁写的？', '林小麦写的。']]);
+    }
+  } finally {
+    await use(first);
+    await chrome.cdp.send('Target.closeTarget', {targetId});
+    await page.evaluate('sessionStorage.clear()');
+  }
+});
+
+test('a tab that stayed open shows an answer that came meanwhile when it is looked at again', async () => {
+  await fresh();
+  stub.records = [{quote: PASSAGE, context: '食谱里的用量', occurrence: 0, question: '单位呢？', answer: '沿用原单位。',
+    seconds: 3, lookups: [], answered_at: new Date().toISOString()}];
+  await page.evaluate(VISIBLE);
+  await pictured(`(${MARK}) === "Answer ready"`, 'the mark with no reload');
+});
+
+test('a question that failed while the page was closed is shown with Retry, once it is asked again not', async () => {
+  await fresh();
+  const old = listed('gone', '面粉呢？', {state: 'failed', error: 'the model did not answer'});
+  stub.open = [old];
+  await load();
+  await pictured(`(${MARK}) === "No answer"`, 'the mark of the failed question');
+  await page.evaluate(OPEN);
+  assert.deepEqual(await page.evaluate(TURNS), [['面粉呢？', 'No answer: the model did not answer Retry']]);
+  const count = stub.asked.length;
+  await page.evaluate('document.querySelector(".__cbc-failure button").click()');
+  await waitFor(`(${NOTE}) === ${JSON.stringify(LOOKING)}`, 'the retry');
+  await page.evaluate(VISIBLE);
+  await sleep(100);
+  assert.deepEqual(await page.evaluate(TURNS), [['面粉呢？', LOOKING]]);
+  assert.equal(stub.asked.length, count + 1);
+});
+
+test('the progress line says when the server cannot be reached, until a read works again', async () => {
+  await fresh();
+  await page.evaluate(OPEN);
+  await page.evaluate(ask('要多久？'));
+  await waitFor(`(${NOTE}) === ${JSON.stringify(LOOKING)}`, 'the progress line');
+  const lost = '(' + NOTE + ') === "Cannot reach the server. Trying again."';
+  for (const down of ['refused', 'silent']) {
+    stub.down = down;
+    const limit = 10000;
+    if (down === 'refused') await pictured(lost, down, limit);
+    else await waitFor(lost, down, limit);
+    stub.down = null;
+    await waitFor(`(${NOTE}) === ${JSON.stringify(LOOKING)}`, `the line after ${down}`, limit);
+  }
+  stub.read = done('二十分钟。');
+  await waitFor('!!document.querySelector(".__cbc-answer")', 'the answer');
+});
+
+test('a second server restart is said as such, and another tab\'s new run is taken over', async () => {
+  await fresh();
+  const count = stub.asked.length;
+  stub.forgotten.add(`q${count + 1}`).add(`q${count + 2}`);
+  await page.evaluate(OPEN);
+  await page.evaluate(ask('要多久？'));
+  await pictured('!!document.querySelector(".__cbc-failure")', 'the failure');
+  assert.deepEqual(await page.evaluate(TURNS),
+    [['要多久？', 'No answer: the server restarted before this was answered Retry']]);
+
+  // After a restart, a question that another tab has asked again is not asked a second time.
+  await fresh();
+  const asked = stub.asked.length;
+  await page.evaluate(OPEN);
+  await page.evaluate(ask('几个人吃？'));
+  await waitFor(`(${NOTE}) === ${JSON.stringify(LOOKING)}`, 'the progress line');
+  stub.open = [listed('theirs', '几个人吃？', working('searching the code'))];
+  stub.reads = {theirs: done('四个人。')};
+  stub.forgotten.add(`q${asked + 1}`);
+  await waitFor('!!document.querySelector(".__cbc-answer")', 'the other run\'s answer');
+  assert.deepEqual(await page.evaluate(TURNS), [['几个人吃？', '四个人。']]);
+  assert.equal(stub.asked.length, asked + 1);
+  await fresh();
+});
+
+test('a running question on text that changed is listed in the read-only box', async () => {
+  await fresh();
+  stub.open = [listed('moved', '哪天写的？', working('searching the code'))];
+  stub.reads = {moved: working('searching the code')};
+  stub.edit = (html) => html.replace(PASSAGE, REWORDED);
+  await load();
+  await waitFor(`(${CHANGED}) === "1 answer on text that changed"`, 'the line');
+  await page.evaluate(OPEN_CHANGED);
+  await waitFor(`(${NOTE}) === ${JSON.stringify(LOOKING)}`, 'the progress line in the box');
+  stub.reads = {moved: done('四月三日。')};
+  await waitFor('!!document.querySelector(".__cbc-answer")', 'its answer');
+  stub.edit = (html) => html;
+  await page.evaluate('sessionStorage.clear()');
 });

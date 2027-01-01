@@ -160,11 +160,12 @@ function backScores(data) {
     r.pass = false;
     r.ambiguous = Boolean(item.ambiguous);
     if (item.kind === 'guard') r.failedGuard = true;
-    else if (item.kind !== 'news') r.target = '';
+    else if (item.kind !== 'news' && item.kind !== 'drive') r.target = '';
   }
   const unknown = results.filter((r) => CASES.get(r.id)?.kind === 'unknown');
   // News cases are re-marked from the stored last text, like the guard cases.
   const news = results.filter((r) => CASES.get(r.id)?.kind === 'news');
+  const drive = results.filter((r) => CASES.get(r.id)?.kind === 'drive');
   for (const r of news) {
     if (r.detail) r.pass = Object.values(newsMarks(CASES.get(r.id), String(r.detail.last || ''))).every(Boolean);
   }
@@ -207,6 +208,8 @@ function backScores(data) {
     handoffTotal: handoff.length,
     newsPass: news.filter((r) => r.pass).length,
     newsTotal: news.length,
+    drivePass: drive.filter((r) => r.pass).length,
+    driveTotal: drive.length,
     medianWallMs: walls.length ? walls[Math.floor(walls.length / 2)] : null,
     byId,
   };
@@ -302,7 +305,7 @@ if (report.front) {
     console.log(`  ${d.script}#${d.run} ${d.clip} cov=${d.coverage == null ? '-' : d.coverage.toFixed(2)} missed=[${d.missed.join('')}] heard=${d.heard.slice(0, 80)}`);
   }
 }
-if (report.back) console.log(`\nback routing: ${report.back.routingRight}/${report.back.routingTotal} clear, ${report.back.ambiguousRight}/${report.back.ambiguousTotal} ambiguous, guards ${report.back.guardPass}/${report.back.guardTotal}, unknown names ${report.back.unknownPass}/${report.back.unknownTotal}, handed out ${report.back.handoffPass}/${report.back.handoffTotal}, news ${report.back.newsPass}/${report.back.newsTotal}, median ${report.back.medianWallMs}ms`);
+if (report.back) console.log(`\nback routing: ${report.back.routingRight}/${report.back.routingTotal} clear, ${report.back.ambiguousRight}/${report.back.ambiguousTotal} ambiguous, guards ${report.back.guardPass}/${report.back.guardTotal}, unknown names ${report.back.unknownPass}/${report.back.unknownTotal}, handed out ${report.back.handoffPass}/${report.back.handoffTotal}, news ${report.back.newsPass}/${report.back.newsTotal}, drive ${report.back.drivePass}/${report.back.driveTotal}, median ${report.back.medianWallMs}ms`);
 if (report.page) {
   console.log('\npage marks:');
   for (const [k, m] of Object.entries(report.page.marks)) console.log(`  ${k}: ${m.pass}/${m.total}`);

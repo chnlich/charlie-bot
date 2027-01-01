@@ -19,6 +19,7 @@ use charliebot_core::headers::X_GOOG_API_KEY;
 use charliebot_core::logging::VOICE_LOG_TARGET;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
@@ -232,7 +233,7 @@ async fn copy_to_live(
   sender: &Sender,
   key: &str,
   mut gate: Option<&mut Gate>,
-  notes: mpsc::UnboundedSender<&'static str>,
+  notes: UnboundedSender<&'static str>,
 ) -> (Close, Ender) {
   loop {
     let message = match incoming.next().await {
@@ -276,7 +277,7 @@ async fn copy_to_live(
 async fn copy_to_phone(
   out: &mut SplitSink<WebSocket, Message>,
   receiver: &mut Receiver,
-  notes: &mut mpsc::UnboundedReceiver<&'static str>,
+  notes: &mut UnboundedReceiver<&'static str>,
   key: &str,
 ) -> (Close, Ender) {
   loop {

@@ -537,6 +537,42 @@ fn many_records_of_one_unnamed_type_log_one_line_per_replay_pass() {
   assert!(text.contains("count=1000") && text.contains("a_writer_added_later"), "{text}");
 }
 
+/// A `system` subtype that a constant names is ignored by name: the record of a refused turn that has no fallback
+/// writes one, and neither feed entry point logs it as an unnamed subtype.
+#[test]
+fn a_named_system_subtype_logs_no_unnamed_type_line() {
+  let event = json!({
+    "type": "system",
+    "subtype": event_types::MODEL_REFUSAL_NO_FALLBACK,
+    "api_refusal_category": "frontier_llm",
+  });
+  let log = LogCapture::default();
+  let _capture = log.install();
+  let mut aggregator = MessageAggregator::new(0, false, BackendsConfig::default());
+  aggregator.feed_at_absolute(&event, 0).unwrap();
+  let indexed = [(0usize, &event, Feed::Whole)];
+  aggregator.feed_indexed(&indexed).unwrap();
+  let text = log.text();
+  assert_eq!(text.matches("store_fold_unnamed_type").count(), 0, "{text}");
+}
+
+/// A `subtype` value that no name covers still logs once per pass, on each feed entry point.
+#[test]
+fn an_unnamed_system_subtype_logs_one_line_per_fold_pass() {
+  let event = json!({"type": "system", "subtype": "a_subtype_a_newer_writer_added"});
+  let log = LogCapture::default();
+  let _capture = log.install();
+  let mut aggregator = MessageAggregator::new(0, false, BackendsConfig::default());
+  aggregator.feed_at_absolute(&event, 0).unwrap();
+  let indexed = [(0usize, &event, Feed::Whole)];
+  aggregator.feed_indexed(&indexed).unwrap();
+  let text = log.text();
+  assert_eq!(text.matches("store_fold_unnamed_type").count(), 2, "{text}");
+  assert!(text.contains("fold=\"MessageAggregator::feed_at_absolute\""), "{text}");
+  assert!(text.contains("fold=\"MessageAggregator::feed_indexed\""), "{text}");
+  assert!(text.contains("a_subtype_a_newer_writer_added"), "{text}");
+}
+
 #[test]
 fn tool_result_text_is_attached_and_bounded_before_streaming() {
   let mut aggregator = MessageAggregator::new(0, true, BackendsConfig::default());

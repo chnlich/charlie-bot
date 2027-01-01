@@ -10,6 +10,7 @@ use crate::store::test_support::{
   make_test_store_with_runtime, open_test_store, pool_failover_backends,
 };
 use crate::streaming::Subscription;
+use charliebot_core::test_support::LogCapture;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn aggregator_seed_history_load_runs_on_the_blocking_pool() {
@@ -37,6 +38,37 @@ async fn aggregator_seed_history_load_runs_on_the_blocking_pool() {
     reads + 1,
     "a cached aggregator does not read history again"
   );
+}
+
+/// The history replay names a `system` subtype the way the live feeds do: a subtype that a constant names logs
+/// nothing, and an invented one still logs once for the pass.
+#[tokio::test]
+async fn a_named_system_subtype_replays_without_an_unnamed_type_line() {
+  let log = LogCapture::default();
+  let _capture = log.install();
+  let (_home, store) = make_test_store();
+  write_test_session(&store, "named-subtype");
+  store
+    .append_chat_event(
+      "named-subtype",
+      json!({"type": "system", "subtype": event_types::MODEL_REFUSAL_NO_FALLBACK}),
+    )
+    .await
+    .unwrap();
+  store.prime_aggregator("named-subtype").await.unwrap();
+  write_test_session(&store, "invented-subtype");
+  store
+    .append_chat_event(
+      "invented-subtype",
+      json!({"type": "system", "subtype": "a_subtype_a_newer_writer_added"}),
+    )
+    .await
+    .unwrap();
+  store.prime_aggregator("invented-subtype").await.unwrap();
+  let text = log.text();
+  assert_eq!(text.matches("store_fold_unnamed_type").count(), 1, "{text}");
+  assert!(text.contains("fold=\"session_history_replay\""), "{text}");
+  assert!(text.contains("a_subtype_a_newer_writer_added"), "{text}");
 }
 
 /// A held prime builds no aggregator and reads no history, so its announce skips the session. A task that the held

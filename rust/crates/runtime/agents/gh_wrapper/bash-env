@@ -1,0 +1,63 @@
+# bash-env - the agent shell PATH repair, sourced through BASH_ENV.
+#
+# agent_environment puts the guard directories first on every agent PATH, and
+# foreground-call repairs the PATH of each command a backend's shell tool runs
+# (gh_wrapper::repair_command_path). A backend can still start a login shell
+# inside a command, and the login shell's profile prepends its own bin
+# directories again. Bash sources this file through BASH_ENV after the profile
+# files of a non-interactive shell, so the repair runs last and wins. The
+# profile's conditional prepends skip the directories the repaired PATH already
+# carries; this file covers the ones that do not check.
+#
+# Only a login shell runs the profile, so only a login shell is repaired. Every
+# other bash keeps its PATH: a directory that a script, a test harness or an
+# activated environment put first for its child scripts stays first. An
+# interactive shell never reads BASH_ENV, so `bash -ic` and `bash -ilc` inside
+# a command are not repaired: an open gap that nothing on the host closes.
+#
+# The repair is the one repair_command_path makes: the entries before the gh
+# wrapper's directory, up to the last one that holds another gh, move to the
+# end. An entry with no gh behind it keeps its place, such as a backend's own
+# rm guard. It changes only PATH and leaves no variables
+# behind. It is safe under `set -u` and `set -e`: every expansion is guarded
+# and the file ends in `:`.
+
+# The directory of the agent gh wrapper, when the launch recorded its script.
+case ${CHARLIEBOT_GH_WRAPPER-} in
+  */*) _charliebot_gw_dir=${CHARLIEBOT_GH_WRAPPER%/*} ;;
+  *) _charliebot_gw_dir= ;;
+esac
+
+if shopt -q login_shell && [ -n "$_charliebot_gw_dir" ] && [ -n "${PATH-}" ]; then
+  # ":PATH:" makes the first and last entries colon-delimited like the rest,
+  # so empty entries (which name the current directory) survive the move.
+  _charliebot_p=:$PATH:
+  case $_charliebot_p in
+    *:"$_charliebot_gw_dir":*)
+      _charliebot_before=${_charliebot_p%%":$_charliebot_gw_dir:"*}
+      _charliebot_after=${_charliebot_p#*:"$_charliebot_gw_dir":}
+      _charliebot_after=${_charliebot_after%:}
+      # Split the entries before the wrapper at the last one that holds a gh.
+      _charliebot_list=${_charliebot_before:+${_charliebot_before#:}:}
+      _charliebot_moved=
+      _charliebot_kept=
+      while [ -n "$_charliebot_list" ]; do
+        _charliebot_e=${_charliebot_list%%:*}
+        _charliebot_list=${_charliebot_list#*:}
+        _charliebot_kept=$_charliebot_kept:$_charliebot_e
+        if [ -f "${_charliebot_e:-.}/gh" ] && [ -x "${_charliebot_e:-.}/gh" ]; then
+          _charliebot_moved=$_charliebot_moved$_charliebot_kept
+          _charliebot_kept=
+        fi
+      done
+      if [ -n "$_charliebot_moved" ]; then
+        PATH="${_charliebot_kept:+${_charliebot_kept#:}:}$_charliebot_gw_dir${_charliebot_after:+:$_charliebot_after}$_charliebot_moved"
+        export PATH
+      fi
+      ;;
+  esac
+fi
+
+unset _charliebot_gw_dir _charliebot_p _charliebot_before _charliebot_after
+unset _charliebot_list _charliebot_moved _charliebot_kept _charliebot_e
+:

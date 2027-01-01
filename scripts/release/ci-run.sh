@@ -23,6 +23,11 @@
 # release-build job concluded success — and any other conclusion refuses with the run's conclusion and URL. When the
 # judged run succeeded but no run's release-build job concluded success, the gate refuses too.
 
+ci_build_green() {
+  gh run view "$2" --repo "$1" --json jobs \
+    --jq '[.jobs[] | select(.conclusion == "success") | .name] | index("release-build") != null'
+}
+
 ci_run_gate() {
   local repo=$1 commit=$2 runs deadline
   local id status conclusion green
@@ -61,8 +66,7 @@ ci_run_gate() {
       # concluded success.
       while IFS=$'\t' read -r id status conclusion; do
         [ "$conclusion" = "success" ] || continue
-        green="$(gh run view "$id" --repo "$repo" --json jobs \
-          --jq '[.jobs[] | select(.conclusion == "success") | .name] | index("release-build") != null')" \
+        green="$(ci_build_green "$repo" "$id")" \
           || return 3
         [ "$green" = true ] || continue
         printf '%s' "$id"

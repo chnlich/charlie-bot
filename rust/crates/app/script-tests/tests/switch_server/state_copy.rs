@@ -9,7 +9,9 @@
 //! stub it, as they stub the switch's other commands.
 
 use std::fs;
+use std::path::PathBuf;
 
+use rusqlite::Connection;
 use serde_json::json;
 
 use super::delegation::SPAWN_ERROR;
@@ -49,7 +51,7 @@ fn state_copy_cli(world: &World, sha: &str) {
 }
 
 /// The file the stub's call records land in, set on the world's environment so every switch run inherits it.
-fn call_record(world: &mut World) -> std::path::PathBuf {
+fn call_record(world: &mut World) -> PathBuf {
   let calls = world.root().join("state-copy-calls.log");
   world.env.insert("FAKE_STATE_COPY_CALLS".to_string(), calls.display().to_string());
   calls
@@ -58,8 +60,7 @@ fn call_record(world: &mut World) -> std::path::PathBuf {
 /// The home's state database at `user_version` `version`, as a release that writes it leaves it. The gate reads
 /// only the version, so the file keeps the default journal mode.
 fn state_database_at(world: &World, version: u32) {
-  let conn =
-    rusqlite::Connection::open(world.home.join("state.sqlite3")).expect("the state database");
+  let conn = Connection::open(world.home.join("state.sqlite3")).expect("the state database");
   conn.execute_batch("CREATE TABLE t (id INTEGER PRIMARY KEY)").expect("a table");
   conn.pragma_update(None, "user_version", version).expect("the version");
 }
@@ -221,7 +222,7 @@ fn state_copy_failure_in_a_switch_back_keeps_the_new_release_serving() {
   assert!(world.serves_release(&new_sha), "{report}");
   assert_eq!(
     fs::read_link(world.releases.join("current")).expect("current"),
-    std::path::PathBuf::from(&new_sha)
+    PathBuf::from(&new_sha)
   );
   assert!(
     last_log_line(&report)

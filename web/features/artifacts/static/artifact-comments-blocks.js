@@ -5,7 +5,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       commentState, GLOBAL_PREFIX, artifactPath, isLayerNode, isCommentableBlock, ENTRY_KIND, rowForDraft,
       resolveTargetSessionId, NO_SESSION_MESSAGE, sessionLabelOf, RAIL_SIDE_MIN_WIDTH, RAIL_WIDTH,
       TRIGGER_STRIP, RAIL_PADDING, GUTTER_GAP, stackCards, isShortcutKind, clearDraft, QUOTE_CLOSERS,
-      NOT_A_QUESTION_ANSWER_PREFIX, UI_CLASS, CONVERSATION_WIDTH
+      NOT_A_QUESTION_ANSWER_PREFIX, UI_CLASS, CONVERSATION_WIDTH, objectKind, isShown, isSealed, quoteOf, holdsQuote
     } = window.__cbcArtifactParts;
     function sectionTitle(block) {
       var tag = (block.tagName || '').toLowerCase();
@@ -106,6 +106,11 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var blocks = [];
       function walk(el) {
         if (isLayerNode(el)) return;
+        if (objectKind(el)) {
+          if (isShown(el)) blocks.push(el);
+          return;
+        }
+        if (isSealed(el)) return;
         if (isCommentableBlock(el)) blocks.push(el);
         if (el.children) {
           for (var i = 0; i < el.children.length; i++) {
@@ -130,7 +135,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var index = 0;
       for (var i = 0; i < rows.length; i++) {
         if (rows[i] === el) return index;
-        if (cleanText(rows[i], 400) === quote) index++;
+        if (holdsQuote(rows[i], quote)) index++;
       }
       return 0;
     }
@@ -179,10 +184,11 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     function occurrenceSuffix(entry) {
       if (!entry.el || entry.quote === '') return '';
       var rows = collectCommentableBlocks();
+      var quote = quoteOf(entry.el);
       var k = 0;
       var m = 0;
       for (var i = 0; i < rows.length; i++) {
-        if (cleanText(rows[i], 400) !== entry.quote) continue;
+        if (quoteOf(rows[i]) !== quote) continue;
         if (contextFor(rows[i]) !== entry.context) continue;
         m++;
         if (rows[i] === entry.el) k = m;
@@ -249,7 +255,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     // the part of it that the strip covers. A body the page centres (its left margin is auto) may move to 0, as it
     // always has. Any other body keeps at least its own left margin, or its left edge when that is smaller, and
     // narrows instead of moving further. With no reserved margin (the bottom strip) on a hovering device, the
-    // trigger's room is the body's own right padding, at least TRIGGER_STRIP wide.
+    // trigger's room is the body's own right padding, at least TRIGGER_STRIP wide. The right margin is the reserved
+    // strip, or with none the body's own.
     function placeBody(reserved, triggerRoom) {
       var root = document.documentElement;
       var body = document.body;
@@ -258,6 +265,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var ownStyle = window.getComputedStyle(body);
       var ownMargin = parseFloat(ownStyle.marginLeft);
       var ownPadRight = parseFloat(ownStyle.paddingRight);
+      var marginRight = reserved || parseFloat(ownStyle.marginRight);
       root.classList.add(GLOBAL_PREFIX + '-place-body');
       root.style.setProperty('--cbc-body-ml', 'auto');
       root.style.setProperty('--cbc-body-mr', 'auto');
@@ -265,10 +273,10 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var overlap = Math.max(0, own.right - (window.innerWidth - reserved));
       var floor = centred ? 0 : Math.min(ownMargin, own.left);
       root.style.setProperty('--cbc-body-ml', Math.max(floor, ownMargin - overlap) + 'px');
-      root.style.setProperty('--cbc-body-mr', reserved + 'px');
+      root.style.setProperty('--cbc-body-mr', marginRight + 'px');
       var padRight = triggerRoom ? Math.max(ownPadRight, TRIGGER_STRIP) : ownPadRight;
       root.style.setProperty('--cbc-body-pr', padRight + 'px');
-      commentState.bodyPlace = {reserved: reserved, padRight: padRight};
+      commentState.bodyPlace = {reserved: reserved, marginRight: marginRight, padRight: padRight};
     }
 
     // Where the reserved strip can be the body's right padding instead of its right margin, make it so: the content box
@@ -280,7 +288,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var body = document.body;
       var place = commentState.bodyPlace;
       commentState.bodyStretch = 0;
-      root.style.setProperty('--cbc-body-mr', place.reserved + 'px');
+      root.style.setProperty('--cbc-body-mr', place.marginRight + 'px');
       root.style.setProperty('--cbc-body-pr', place.padRight + 'px');
       var style = window.getComputedStyle(body);
       var htmlStyle = window.getComputedStyle(root);
@@ -300,7 +308,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       // A body with a width of its own would give the padding out of its content.
       if (!(Math.abs(body.getBoundingClientRect().left - left) < 0.5 &&
             Math.abs(body.clientWidth - width - place.reserved) < 0.5)) {
-        root.style.setProperty('--cbc-body-mr', place.reserved + 'px');
+        root.style.setProperty('--cbc-body-mr', place.marginRight + 'px');
         root.style.setProperty('--cbc-body-pr', place.padRight + 'px');
         return null;
       }
@@ -383,9 +391,9 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
 
     // The side rail takes the strip reserved beside the body's content. With a conversation open it also takes what
     // draws nothing at the right of that content, so its box can reach its full width. The page itself does not change.
-    // The content is measured once for each change.
+    // The content is measured once for each change. A call before the first placement does nothing: placeRail() fits.
     function fitRail() {
-      if (!commentState.dock) return;
+      if (!commentState.dock || !commentState.bodyPlace) return;
       var open = conversationOpen();
       if (!railIsSide()) {
         commentState.dock.style.maxWidth = '';
@@ -801,7 +809,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
 
     Object.assign(window.__cbcArtifactParts, {
       buildBatchMessage, resolveEntryDraft, serializeDraft, saveDraft, fitColumn, reanchorPending, closePopover,
-      selectedWordsIn,
+      selectedWordsIn, collapseText,
       setPopoverError, contextFor, trayStatusOf, railIsSide, placeRail, setRailHeight, setGutterBottom,
       measureCards, layoutColumn, unmarkBlockIfUnused, batchOrder, dropSent, endWithPeriod, pickEntryOf,
       pickEntryWith, notAQuestionAnswerOf, pickEntry, exchangeOf, optionIndexOf, answerIsNotAQuestion, pageForkRecords,

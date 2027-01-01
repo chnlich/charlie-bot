@@ -5,15 +5,13 @@
 
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use charliebot_core::paths;
 use charliebot_core::run_token::RUN_TOKEN_ENV;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-const CWD: &str = "/home/synthetic/worktree";
 /// A `host_auth:` section whose readback is an ssh call to a Tailscale check-mode host with no open master, which fails
 /// rule R1h at the full load.
 const HOST_AUTH_R1H: &str = r#"host_auth:
@@ -37,6 +35,7 @@ fn home_with(config: &str) -> TempDir {
 fn full_load_error(home: &Path) -> String {
   let output = Command::new(env!("CARGO_BIN_EXE_charliebot"))
     .args(["config", "get", "host_auth"])
+    .env("HOME", home)
     .env("CHARLIEBOT_HOME", home)
     .output()
     .expect("the charliebot binary runs");
@@ -51,10 +50,17 @@ fn full_load_error(home: &Path) -> String {
 
 /// The reason the hook refuses `command` under `home`, or `None` when the hook lets it run.
 fn hook_reason(home: &Path, command: &str) -> Option<String> {
+  hook_reason_from(home, command, home)
+}
+
+fn hook_reason_from(home: &Path, command: &str, guard_dir: &Path) -> Option<String> {
   let event =
-    json!({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": CWD}).to_string();
+    json!({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": home}).to_string();
   let mut child = Command::new(env!("CARGO_BIN_EXE_charliebot"))
     .args(["scan-guard"])
+    .current_dir(guard_dir)
+    .env("HOME", home)
+    .env_remove("UNSET_CHECKOUT")
     .env("CHARLIEBOT_HOME", home)
     .env_remove(RUN_TOKEN_ENV)
     .stdin(Stdio::piped())
@@ -76,6 +82,41 @@ fn hook_reason(home: &Path, command: &str) -> Option<String> {
   let decision: Value = serde_json::from_slice(&output.stdout).expect("the decision is JSON");
   let reason = &decision["hookSpecificOutput"]["permissionDecisionReason"];
   Some(reason.as_str().expect("the decision has a reason").to_string())
+}
+
+/// A home with no build hosts that holds a CharlieBot checkout at `checkout`.
+fn home_with_checkout() -> (TempDir, PathBuf) {
+  let home = home_with("{}");
+  let root = home.path().join("checkout");
+  let script = root.join(charliebot_tasks::land::SELECTED_INTEGRATION_SCRIPT);
+  fs::create_dir_all(script.parent().unwrap()).unwrap();
+  fs::write(script, "").unwrap();
+  fs::create_dir_all(root.join(".git")).unwrap();
+  fs::create_dir_all(root.join("rust")).unwrap();
+  (home, root)
+}
+
+#[test]
+fn home_relative_compiles_follow_the_input_directory_from_any_guard_directory() {
+  let (home, root) = home_with_checkout();
+  let command = "cd ~/checkout/rust && cargo test --workspace";
+  for dir in [Path::new("/"), &root, &root.join("rust")] {
+    assert!(hook_reason_from(home.path(), command, dir).is_some(), "{dir:?}");
+  }
+}
+
+#[test]
+fn unknown_directories_never_resolve_against_the_guard_directory() {
+  let (home, root) = home_with_checkout();
+  // A guard started in the checkout is where its own directory could leak into a verdict.
+  for command in [
+    "cd ~ && cargo test --workspace",
+    "cd - && cargo test --workspace",
+    "cd $UNSET_CHECKOUT && cargo test --workspace",
+    "cargo test --workspace",
+  ] {
+    assert!(hook_reason_from(home.path(), command, &root).is_none(), "{command}");
+  }
 }
 
 #[test]
@@ -106,7 +147,7 @@ fn the_worktree_root_is_read_from_the_paths_section_alone() {
 #[test]
 fn an_omitted_paths_section_names_the_default_worktree_root() {
   let home = home_with("");
-  let default_root = paths::expanduser("~/worktrees");
+  let default_root = home.path().join("worktrees").display().to_string();
   let reason = hook_reason(home.path(), "git worktree add /synthetic/elsewhere/wt")
     .expect("a worktree outside the default root is refused");
   assert!(reason.contains(&default_root), "{reason}");

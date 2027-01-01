@@ -144,6 +144,9 @@ When `error` says that main's runs have not finished, end the run blocked with t
 `Something went wrong while executing your query`, a dropped connection, or a timeout), the approved head holds no change \
 this review must make: run `charliebot land` again and act on its state; a call that finds the commit on main \
 reports `landed`. \
+When `error` refuses only the title, the body or a flag of this call, and true text made from files that already exist \
+meets the rule, correct it and call `charliebot land` again. When the rule needs a new screenshot, a new demo or a \
+changed commit, end the run blocked and name it. \
 Any other `landing-error` names its cause in `error`: end the run blocked and name it. On `review-needed` \
 from this run's own `charliebot land`, the head holds a change that this review did not read, \
 such as a repair this run committed or a resolved conflict: end the run and name the state, since the server queues a \

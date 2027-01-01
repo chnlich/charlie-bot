@@ -1,4 +1,5 @@
 use std::fmt::Write;
+use std::fs::Permissions;
 use std::io::{self, BufRead, BufReader, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::OwnedFd;
@@ -8,12 +9,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use charliebot_core::inherited_listener::USE_INHERITED_LISTENER_ENV;
 use charliebot_core::{event_types, logline};
 use charliebot_session_api::api::WEB_PROTOCOL;
 use charliebot_shell_harness::{copy_file, write_executable};
+use charliebot_store::Store;
 use charliebot_store::layout::is_fact_checkpoint_file_name;
 use charliebot_store::v1_session_conversion::V1_SESSION_CONVERSION_GUIDANCE;
 use nix::sched::{CpuSet, sched_getaffinity, sched_setaffinity};
@@ -1134,7 +1136,7 @@ fn state_faults_leave_http_available_and_trigger_one_report_attempt() {
     let db = home.join("state.sqlite3");
     if directory {
       std::fs::create_dir(&db).unwrap();
-      std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o555)).unwrap();
+      std::fs::set_permissions(&db, Permissions::from_mode(0o555)).unwrap();
     } else {
       std::fs::write(&db, b"garbage").unwrap();
     }
@@ -1181,8 +1183,7 @@ fn state_faults_leave_http_available_and_trigger_one_report_attempt() {
 fn check_import(home: &Path) {
   let hooks = charliebot_wiring::hooks().unwrap();
   let config = hooks.load_config(home).unwrap();
-  let store =
-    charliebot_store::Store::new(config, hooks.metadata_slots(), hooks.store_hooks()).unwrap();
+  let store = Store::new(config, hooks.metadata_slots(), hooks.store_hooks()).unwrap();
   let started = Instant::now();
   assert!(store.check_state().unwrap());
   println!("check {:?}", started.elapsed());
@@ -1202,7 +1203,7 @@ fn state_import_recovers_from_ten_kills() {
       assert!(Instant::now() < deadline);
       thread::sleep(Duration::from_millis(1));
     }
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+    let nanos = SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
     thread::sleep(Duration::from_millis(nanos.subsec_nanos() as u64 % 25));
     send_signal(&server, Signal::SIGKILL);
     assert_eq!(server.0.wait().unwrap().signal(), Some(Signal::SIGKILL as i32));

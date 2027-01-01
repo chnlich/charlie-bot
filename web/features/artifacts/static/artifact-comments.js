@@ -330,8 +330,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         // styles. box-sizing is pinned to the border-box the layer's sizes are written for.
         '.' + UI_CLASS + ',.' + UI_CLASS + ' *{all:revert;box-sizing:border-box}' +
         '.' + GLOBAL_PREFIX + '-hover' + passageOutline +
-        '.' + GLOBAL_PREFIX + '-trigger{position:fixed;z-index:2147483645;width:34px;height:34px;border-radius:999px;border:1px solid rgba(88,166,255,.75);background:#0d1117;color:#e6edf3;display:none;align-items:center;justify-content:center;font-size:16px;line-height:1;box-shadow:0 8px 24px rgba(0,0,0,.35);cursor:pointer;padding:0}' +
-        '.' + GLOBAL_PREFIX + '-trigger:hover{background:#1c2230;border-color:#58a6ff}' +
+        '.' + GLOBAL_PREFIX + '-trigger,.' + GLOBAL_PREFIX + '-selection-trigger{position:fixed;z-index:2147483645;width:34px;height:34px;border-radius:999px;border:1px solid rgba(88,166,255,.75);background:#0d1117;color:#e6edf3;display:none;align-items:center;justify-content:center;font-size:16px;line-height:1;box-shadow:0 8px 24px rgba(0,0,0,.35);cursor:pointer;padding:0}' +
+        '.' + GLOBAL_PREFIX + '-trigger:hover,.' + GLOBAL_PREFIX + '-selection-trigger:hover{background:#1c2230;border-color:#58a6ff}' +
         '.' + GLOBAL_PREFIX + '-popover{background:#161b22;color:#e6edf3;border:1px solid #2d3340;border-radius:8px;box-shadow:0 18px 50px rgba(0,0,0,.45);padding:10px;outline:none;font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}' +
         '.' + GLOBAL_PREFIX + '-popover textarea{width:100%;min-height:140px;resize:vertical;background:#0d1117;color:#e6edf3;border:1px solid #2d3340;border-radius:6px;padding:7px 8px;font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;outline:none}' +
         '.' + GLOBAL_PREFIX + '-popover textarea:focus{border-color:#58a6ff;box-shadow:0 0 0 2px rgba(88,166,255,.18)}' +
@@ -348,6 +348,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         // field under 16 px gets the focus. Under a screen keyboard the answer leaves the taller controls their room:
         // 180 px of the bottom strip's 60vh hold all of the strip but the answer.
         '@media (hover:none){' +
+          '.' + GLOBAL_PREFIX + '-selection-trigger{width:40px;height:40px}' +
           '.' + GLOBAL_PREFIX + '-popover textarea{font-size:16px}' +
           '.' + GLOBAL_PREFIX + '-actions{gap:10px}' +
           '.' + GLOBAL_PREFIX + '-actions button{min-height:40px;padding:0 14px;font-size:14px}' +
@@ -397,8 +398,10 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         // Beside the side rail the mark takes no room in its line: its chip hangs from an empty box, where
         // artifact-comments-marks.js puts it.
         '@media (min-width:' + RAIL_SIDE_MIN_WIDTH + 'px){' +
-          ':has(> .' + GLOBAL_PREFIX + '-ask-mark:is(:hover,:focus))' + passageOutline +
+          ':has(> .' + GLOBAL_PREFIX + '-ask-mark:not([data-object]):is(:hover,:focus)),' +
+            ':has(+ .' + GLOBAL_PREFIX + '-ask-mark[data-object]:is(:hover,:focus))' + passageOutline +
           '.' + GLOBAL_PREFIX + '-ask-mark{position:relative;width:0;height:0;margin:0;padding:0;background:none}' +
+          '.' + GLOBAL_PREFIX + '-ask-mark[data-object]{position:absolute}' +
           '.' + GLOBAL_PREFIX + '-ask-mark>span{position:absolute;z-index:2147483645;white-space:nowrap;' +
             'border-radius:999px;padding:1px 9px;line-height:16px;background:#1f6feb}' +
           '.' + GLOBAL_PREFIX + '-ask-mark:focus-visible>span{outline:2px solid #58a6ff;outline-offset:1px}}' +
@@ -406,7 +409,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         // the icon that showMark draws for its state. The passage takes position:relative with no specificity, so a
         // passage that the page positions keeps that.
         '@media not all and (min-width:' + RAIL_SIDE_MIN_WIDTH + 'px){' +
-          ':where(:has(> .' + GLOBAL_PREFIX + '-ask-mark)){position:relative}' +
+          ':where(:has(> .' + GLOBAL_PREFIX + '-ask-mark:not([data-object]))){position:relative}' +
           '.' + GLOBAL_PREFIX + '-ask-mark{position:absolute;top:0;right:0;z-index:1;width:18px;height:18px;margin:0;' +
             'padding:0;border-radius:50%;font:700 12px/18px sans-serif;text-align:center}' +
           '.' + GLOBAL_PREFIX + '-ask-mark[data-flow]{position:static;display:inline-block;margin-left:4px;' +
@@ -566,7 +569,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     function rowsHolding(quote, rows) {
       var held = [];
       for (var i = 0; i < rows.length; i++) {
-        if (cleanText(rows[i], 400) === quote) held.push(rows[i]);
+        if (window.__cbcArtifactParts.holdsQuote(rows[i], quote)) held.push(rows[i]);
       }
       return held;
     }
@@ -623,7 +626,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     }
 
     function isCommentableBlock(el) {
-      if (el.nodeType !== 1 || !isBlockLevel(el)) return false;
+      if (el.nodeType !== 1 || !isBlockLevel(el) || window.__cbcArtifactParts.isHeadingNumber(el)) return false;
       if (hasOwnText(el)) return true;
       if (!isTextBearing(el)) return false;
       var tagName = el.tagName;
@@ -641,7 +644,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
 
     function findBlock(target) {
       if (isLayerNode(target)) return null;
-      var el = target;
+      var el = window.__cbcArtifactParts.passageStart(target);
+      if (window.__cbcArtifactParts.objectKind(el)) return el;
       while (el && el !== document.body) {
         if (isCommentableBlock(el)) return el;
         el = el.parentElement;
@@ -718,7 +722,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       UI_CLASS, SHORTCUTS, NO_SESSION_MESSAGE, ENTRY_KIND, isCommentableBlock, rowForDraft, sessionLabelOf,
       targetSessionSuffix, RAIL_SIDE_MIN_WIDTH, RAIL_WIDTH, RAIL_PADDING, CONVERSATION_WIDTH, GUTTER_MIN_BAND, isShortcutKind,
       QUOTE_CLOSERS, NOT_A_QUESTION_ANSWER_PREFIX, NOT_A_QUESTION_LABEL, NOT_A_QUESTION_REC_LABEL,
-      PICK_PAGE_PATTERN
+      PICK_PAGE_PATTERN, hasOwnText
     };
 })();
 }

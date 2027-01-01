@@ -411,10 +411,10 @@ pub struct RoutingConfig {
 
 mod option;
 pub use option::{
-  BACKENDS_CALLS_KEY, BACKENDS_KEY, BACKENDS_OPTIONS_KEY, BACKENDS_POOLS_KEY, BACKENDS_ROUTING_KEY,
-  BackendOption, CREDENTIAL_KEY, OPTION_BILLING_KEY, OPTION_ID_KEY, OPTION_LABEL_KEY,
-  OPTION_MODEL_KEY, OPTION_PROMPT_OVERLAY_KEY, OPTION_TYPE_KEY, OPTION_VISIBLE_KEY,
-  POOL_MEMBERS_KEY, PoolBilling, SESSION_CALL_TARGET,
+  BACKENDS_CALLS_KEY, BACKENDS_FIELD_NAMES, BACKENDS_KEY, BACKENDS_OPTIONS_KEY, BACKENDS_POOLS_KEY,
+  BACKENDS_ROUTING_KEY, BackendOption, CREDENTIAL_KEY, OPTION_BILLING_KEY, OPTION_ID_KEY,
+  OPTION_LABEL_KEY, OPTION_MODEL_KEY, OPTION_PROMPT_OVERLAY_KEY, OPTION_SHARED_FIELD_NAMES,
+  OPTION_TYPE_KEY, OPTION_VISIBLE_KEY, POOL_MEMBERS_KEY, PoolBilling, SESSION_CALL_TARGET,
 };
 mod pool;
 pub use pool::{PoolConfig, PoolMember};
@@ -1327,10 +1327,7 @@ fn parse_backends(
     }
   };
   for key in mapping.keys() {
-    if !matches!(
-      key.as_str(),
-      Some(k) if k == BACKENDS_ROUTING_KEY || k == BACKENDS_OPTIONS_KEY || k == BACKENDS_POOLS_KEY || k == BACKENDS_CALLS_KEY
-    ) {
+    if !key.as_str().is_some_and(|name| BACKENDS_FIELD_NAMES.contains(&name)) {
       let shown = key.as_str().map_or_else(|| yaml_key_repr(key), str::to_string);
       return Err(ConfigError(format!(
         "{config_path}: invalid config key {BACKENDS_KEY}.{shown}: unknown field"
@@ -1612,20 +1609,7 @@ fn parse_option(
   };
   let type_fields: Mapping = entry
     .iter()
-    .filter(|(key, _)| {
-      !matches!(
-        key.as_str(),
-        Some(
-          OPTION_ID_KEY
-            | OPTION_LABEL_KEY
-            | OPTION_MODEL_KEY
-            | OPTION_TYPE_KEY
-            | OPTION_PROMPT_OVERLAY_KEY
-            | OPTION_BILLING_KEY
-            | OPTION_VISIBLE_KEY
-        )
-      )
-    })
+    .filter(|(key, _)| !key.as_str().is_some_and(|name| OPTION_SHARED_FIELD_NAMES.contains(&name)))
     .map(|(key, value)| (key.clone(), value.clone()))
     .collect();
   Ok(BackendOption {

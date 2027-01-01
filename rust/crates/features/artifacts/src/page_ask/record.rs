@@ -10,8 +10,6 @@ use charliebot_core::{fsutil, ndjson};
 use charliebot_store::layout;
 use serde::{Deserialize, Serialize};
 
-use super::jobs::Lookup;
-
 const FILE_NAME: &str = "page_asks.jsonl";
 /// The file holds the operator's questions.
 const FILE_MODE: u32 = 0o600;
@@ -22,6 +20,15 @@ pub(super) struct PageRecords {
   file: PathBuf,
   /// The page's path inside its session directory, so a record outlives a move of the profile home.
   page: String,
+}
+
+/// One lookup that a run made, as the note under its answer shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Lookup {
+  pub text: String,
+  /// The file-server link of a file that was read.
+  #[serde(skip_serializing_if = "Option::is_none")]
+  pub href: Option<String>,
 }
 
 /// The passage a question is about, as the page finds it again.
@@ -75,7 +82,8 @@ impl PageRecords {
     Ok(())
   }
 
-  /// The page's records in the order they were written. A line that does not read is skipped with a log entry.
+  /// The records of the page and of its older versions, in the order they were written. A line that does not read is
+  /// skipped with a log entry.
   pub(super) fn read(&self) -> io::Result<Vec<Record>> {
     let bytes = match fs::read(&self.file) {
       Ok(bytes) => bytes,
@@ -86,7 +94,9 @@ impl PageRecords {
     for (index, line) in bytes.split(|byte| *byte == b'\n').enumerate() {
       let Some(text) = ndjson::line_text(line) else { continue };
       match serde_json::from_str::<Record>(&text) {
-        Ok(record) if record.page == self.page => records.push(record),
+        Ok(record) if record.page == self.page || is_older_version(&record.page, &self.page) => {
+          records.push(record);
+        }
         Ok(_) => {}
         Err(error) => tracing::warn!(
           file = %self.file.display(), line = index + 1, error = %error, "page_ask_record_unreadable"
@@ -95,4 +105,18 @@ impl PageRecords {
     }
     Ok(records)
   }
+}
+
+/// Whether `other` is `<slug>_v<m>.html` beside `page`, a `<slug>_v<n>.html` with m < n.
+fn is_older_version(other: &str, page: &str) -> bool {
+  match (version(other), version(page)) {
+    (Some((other_stem, m)), Some((stem, n))) => other_stem == stem && m < n,
+    _ => false,
+  }
+}
+
+/// The path up to `_v<n>.html`, its directory included, and n.
+fn version(page: &str) -> Option<(&str, u64)> {
+  let (stem, number) = page.strip_suffix(".html")?.rsplit_once("_v")?;
+  Some((stem, number.parse().ok()?))
 }

@@ -1,8 +1,8 @@
 //! Refuses to publish a file that carries this host's credentials.
 //!
 //! A secret value is one that `charliebot_core::secret_mask` masks: its key name marks a secret and it has 16
-//! characters or more. Other entries (folder and client ids, model names, descriptions) and shorter values are
-//! ordinary text that a clean page can hold.
+//! characters or more. A token of a well-known shape is refused the same way. Other entries (folder and client
+//! ids, model names, descriptions) and shorter values are ordinary text that a clean page can hold.
 
 use std::fs;
 use std::path::Path;

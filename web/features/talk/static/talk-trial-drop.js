@@ -1,7 +1,7 @@
 // Which turns of the front the talk drops, and the gate that decides it before the turn's first sound. The voice
 // model cannot stay silent: told to, it says so aloud. So its rules (prompts/talk_front.md) have it say 「略过」 for
-// words that are not for it, and the page drops that turn: no sound, no line, nothing posted. It also speaks stage
-// directions now and then, and those turns are dropped the same way.
+// words that are not for it and 「闭麦」 when he tells it to stop, and the page drops that turn: no sound, no line,
+// nothing posted. It also speaks stage directions now and then, and those turns are dropped the same way.
 //
 // Forms the rule was made for: 「略过。」, 「略过 ---」, 「（略过）」, 「«略过»」, 「略过 --- The user is speaking to
 // someone else」, 「*(静音)*」, 「（没有说话）」, 「（保持安静）」, 「……（保持安静，等他把话说完）」, a transcript of
@@ -11,7 +11,8 @@
 const TALK_TRIAL_DROP_LEAD = /^[\s\p{P}\p{S}\p{Cf}]*/u;
 // A bracket or an asterisk in that lead opens a stage direction.
 const TALK_TRIAL_STAGE_OPENER = /[（(【[［｛{〔*＊]/;
-const TALK_TRIAL_SKIP_WORDS = ['略过', '略過'];
+const TALK_TRIAL_STOP_WORDS = ['闭麦', '閉麥'];
+const TALK_TRIAL_SKIP_WORDS = ['略过', '略過', ...TALK_TRIAL_STOP_WORDS];
 // Audio with no transcript yet is held this long. The page looks at most 100 ms apart, so it plays within 300 ms.
 const TALK_TRIAL_WORDS_WAIT_MS = 200;
 
@@ -29,6 +30,12 @@ function talkTrialEndVerdict(words, hasAudio) {
   if (talkTrialVerdict(words) === 'drop') return 'drop';
   if (!hasAudio) return words ? 'drop' : 'play';
   return words && !words.replace(/[\s\p{Cf}]/gu, '') ? 'drop' : 'play';
+}
+
+// Whether a dropped turn says that he told the front to stop.
+function talkTrialStops(words) {
+  const rest = words.slice(words.match(TALK_TRIAL_DROP_LEAD)[0].length);
+  return TALK_TRIAL_STOP_WORDS.some((stop) => rest.startsWith(stop));
 }
 
 // One gate serves a talk, a turn of the front at a time. `audio(data)` and `words(text)` take the turn's frames and
@@ -88,15 +95,17 @@ function createTalkTrialGate({now, play, show, stop}) {
     mute() {
       turn.held = [];
     },
+    // The open turn's transcript as far as it has arrived.
+    said: () => turn.words,
     // An empty end can belong to the telling that the person interrupted.
     hasContent: () => turn.hasAudio || Boolean(turn.words),
-    // Closes the turn and answers whether it was dropped.
+    // Closes the turn and answers false for one that passed, 'stop' for a stop and 'skip' for any other dropped one.
     end() {
       if (!turn.dropped) {
         if (talkTrialEndVerdict(turn.words, turn.hasAudio) === 'drop') drop();
         else if (turn.hasAudio) pass(true);
       }
-      const {dropped} = turn;
+      const dropped = turn.dropped && (talkTrialStops(turn.words) ? 'stop' : 'skip');
       reset();
       return dropped;
     },

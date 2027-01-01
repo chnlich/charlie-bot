@@ -29,9 +29,12 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
+use crate::acp::owed_initial::Owed;
 pub use crate::acp::recovery::Continuation;
 use crate::acp::recovery::{CONTINUE_PROMPT, Recovery};
 use crate::acp::replayed_session;
+use crate::acp::request::SessionSetup;
+pub use crate::acp::request::{INITIALIZE_ID, SESSION_ID, SESSION_SETUP_ID, line_bytes};
 use crate::acp::sentence::first_sentence_complete;
 use crate::acp::{
   is_unknown_model_error, model_catalog_unavailable_message, session_loaded_models, session_update,
@@ -44,17 +47,11 @@ use charliebot_services::acp_update::{
   AGENT_MESSAGE_CHUNK, TOOL_CALL, TOOL_CALL_UPDATE, chunk_text, update_kind,
 };
 use charliebot_services::acp_usage::{FIRST_PROMPT_ID, Usage};
-use charliebot_services::midturn_delivery::{EncodedInput, MidturnCodec, MidturnSignal, Observed};
+use charliebot_services::midturn_delivery::{
+  EncodedInput, MidturnCodec, MidturnSignal, Observed, OwedInitial,
+};
 use charliebot_store::run_records::RAW_LOG_NAME;
 use serde_json::{Value, json};
-
-/// The request id of `initialize`, the first line the handshake writes.
-pub const INITIALIZE_ID: u64 = 1;
-/// The request id of `session/load` or `session/new`.
-pub const SESSION_ID: u64 = 2;
-/// The request id of the session's setup request (`session/set_model` or an agent-specific option), written when the
-/// handshake selects it.
-pub const SESSION_SETUP_ID: u64 = 3;
 
 /// The stream a chunk belongs to.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -155,6 +152,7 @@ pub struct AcpCodec {
   usage: Usage,
   ended: bool,
   dialect: Option<Box<dyn AcpDialect>>,
+  owed: Owed,
 }
 
 impl AcpCodec {
@@ -183,7 +181,13 @@ impl AcpCodec {
       usage: Usage::default(),
       ended: false,
       dialect,
+      owed: Owed::default(),
     }
+  }
+
+  /// The session's setup request, which a resume sends again when the output holds no answer to the handshake's.
+  pub fn set_session_setup(&mut self, setup: SessionSetup) {
+    self.owed.setup = Some(setup);
   }
 
   /// The `session/prompt` line of one prompt id.
@@ -545,6 +549,10 @@ impl MidturnCodec for AcpCodec {
     Ok(Some(EncodedInput { key: id.to_string(), line }))
   }
 
+  fn take_owed_initial(&mut self) -> Option<OwedInitial> {
+    self.owed.pending.take()
+  }
+
   fn restore_system_input(&mut self, key: &str) -> anyhow::Result<()> {
     let id = key
       .parse::<u64>()
@@ -587,6 +595,11 @@ impl MidturnCodec for AcpCodec {
       })
       .collect::<anyhow::Result<Vec<_>>>()?;
     let Some(&initial) = ids.first() else {
+      self.owed.find(transport_dir, &output, &self.session)?;
+      // The session response before the cursor ends the replayed history, else the resent prompt goes unheard.
+      for raw in read_output_before(&raw_log, cursor)? {
+        self.process(&raw, false);
+      }
       return Ok(());
     };
     if initial != FIRST_PROMPT_ID {
@@ -620,13 +633,6 @@ fn error_event(error: &Value) -> Value {
     None => message.to_string(),
   };
   make_error_event(&message)
-}
-
-/// One JSON-RPC line, newline terminated.
-pub fn line_bytes(value: &Value) -> Vec<u8> {
-  let mut line = value.to_string().into_bytes();
-  line.push(b'\n');
-  line
 }
 
 /// The JSON objects of the complete lines of `path` before byte `cursor`. A missing file has none, and a line that is

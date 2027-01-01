@@ -32,12 +32,13 @@ function loadArtifactCommentsContext(opts = {}) {
     },
     setTimeout() {},
     clearTimeout() {},
-    // A test sets marginLeftPx or paddingRightPx to the value the page's own CSS gives the element; the fake has
+    // A test sets marginLeftPx, marginRightPx or paddingRightPx to the value the page's own CSS gives the element; the fake has
     // no auto margins.
     getComputedStyle(el) {
       return {
         display: el.display || 'block',
         marginLeft: el.marginLeftPx || '0px',
+        marginRight: el.marginRightPx || '0px',
         paddingRight: el.paddingRightPx || '0px',
       };
     },
@@ -72,6 +73,7 @@ function loadArtifactCommentsContext(opts = {}) {
     documentElement,
     head,
     body,
+    images: [],
     createElement() {
       return makeElement();
     },
@@ -102,7 +104,7 @@ function loadArtifactCommentsContext(opts = {}) {
     // Every page reads its kept Ask now answers once it is on screen; the stub's server keeps none.
     fetch: function (url, init) {
       if (String(url).startsWith('/api/artifacts/page-ask?')) {
-        return Promise.resolve({ok: true, status: 200, json: () => Promise.resolve({records: []})});
+        return Promise.resolve({ok: true, status: 200, json: () => Promise.resolve({records: [], open: []})});
       }
       if (!opts.fetch) throw new Error('fetch should not run while loading artifact-comments.js');
       return opts.fetch(url, init);

@@ -364,6 +364,10 @@ mod tests {
     cfg.accounts.antigravity[0].config_dir = cfg_home.path().to_path_buf();
     let provider = provider();
     if spent {
+      use super::super::usage_quota::AntigravityUsageSource;
+      use charliebot_services::usage::UsageSourceImpl;
+      let source = AntigravityUsageSource::new(host(), provider.states.clone());
+      let accounts = source.quota_accounts(&cfg).unwrap();
       let mut buckets = Vec::new();
       for option in &cfg.backends.options {
         let login = logins::option_login(&cfg, option, &logins::default_home(&host())).unwrap();
@@ -372,17 +376,17 @@ mod tests {
           std::fs::write(login.token_path(), "").unwrap();
         }
         let utilization = if login.is_default() { 100.0 } else { 10.0 };
-        let reading = ModelReading {
-          group: "pro".into(),
-          windows: vec![
-            json!({"utilization": utilization, "window_minutes": 300, "resets_at": "2026-12-04T12:00:00Z"}),
-          ],
-          sampled: at("2026-12-04T09:59:00Z"),
-        };
-        provider
-          .states
-          .state(&login)
-          .install_reading(Map::new(), HashMap::from([(option.model.clone(), reading)]));
+        let entry = json!({
+          "fetched_at": "2026-12-04T09:59:00Z",
+          "windows": [{"window_name": "7d Gemini Models", "window_minutes": 10080,
+            "utilization": utilization, "resets_at": "2026-12-08T12:00:00Z"}]
+        });
+        accounts
+          .iter()
+          .find(|account| account.label() == login.label)
+          .unwrap()
+          .restore(entry.as_object().unwrap())
+          .unwrap();
         buckets.push(provider.quota_buckets(&cfg, option, Some(&login.label)).unwrap());
       }
       assert_ne!(buckets[0], buckets[1]);

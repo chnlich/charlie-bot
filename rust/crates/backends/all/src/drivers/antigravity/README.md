@@ -23,5 +23,9 @@ makes the poll fail with the model named in the account error, and any post-succ
 reading as a status row until the next success. Member readings use only the last successful CLI response and the
 shared quota rule; member selection does not spawn the CLI.
 
+On restart, the panel shows each login’s saved windows immediately. Before the first selection, CharlieBot matches
+models to saved group names and uses the original sample time. A model with no unique match has no reading until a
+successful poll replaces the saved readings. The usual reset rules apply throughout.
+
 When `agy` refuses a turn because quota ran out, CharlieBot holds that login's model group until the reset
 stated in the refusal. If the refusal gives no reset time, the default hold is 30 minutes.

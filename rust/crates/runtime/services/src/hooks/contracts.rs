@@ -472,6 +472,11 @@ pub trait AgentBackend: Send {
   fn session_store(&self) -> anyhow::Result<Option<PathBuf>> {
     Ok(None)
   }
+  /// The span that ends a `RawLog` turn whose model has not answered at all, when the backend's raw log marks the
+  /// model's first answer. It applies to the turn this process launches, not to one a restart takes over. `None` keeps every turn on `TURN_SILENCE_LIMIT` alone.
+  fn no_output_silence_limit(&self) -> Option<Duration> {
+    None
+  }
   /// The model string written in a new session-store row, used to identify a first `FinalStdout` session before its
   /// native id is available. The default is `None`: the backend does not create rows in such a store.
   fn session_store_model(&self) -> Option<&str> {

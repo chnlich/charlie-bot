@@ -40,6 +40,20 @@ pub const BACKENDS_ROUTING_KEY: &str = "routing";
 pub const BACKENDS_OPTIONS_KEY: &str = "options";
 pub const BACKENDS_POOLS_KEY: &str = "pools";
 pub const BACKENDS_CALLS_KEY: &str = "calls";
+/// The keys of `backends`; `parse_backends` refuses any other.
+pub const BACKENDS_FIELD_NAMES: &[&str] =
+  &[BACKENDS_ROUTING_KEY, BACKENDS_OPTIONS_KEY, BACKENDS_POOLS_KEY, BACKENDS_CALLS_KEY];
+/// The keys `parse_option` reads itself on every `backends.options` entry; every other key goes to the entry's backend
+/// type.
+pub const OPTION_SHARED_FIELD_NAMES: &[&str] = &[
+  OPTION_ID_KEY,
+  OPTION_LABEL_KEY,
+  OPTION_MODEL_KEY,
+  OPTION_TYPE_KEY,
+  OPTION_PROMPT_OVERLAY_KEY,
+  OPTION_BILLING_KEY,
+  OPTION_VISIBLE_KEY,
+];
 
 /// The `credential` key of a `backends.options[]` entry: the `credentials.yaml` section whose `api_key` authenticates
 /// the entry. The option schemas and the CLI's readers import this name instead of each spelling it.

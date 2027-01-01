@@ -74,3 +74,33 @@ fn an_unlisted_type_beside_listener_shapes_still_logs_once() {
   assert_eq!(text.matches("store_fold_unnamed_type").count(), 1, "{text}");
   assert!(text.contains("a_type_a_newer_writer_added"), "{text}");
 }
+
+/// A `system` subtype that a constant names carries no usage figure: the record of a refused turn that has no
+/// fallback folds without an unnamed-type line.
+#[test]
+fn a_named_system_subtype_folds_without_an_unnamed_type_line() {
+  let events = vec![
+    json!({"type": "result", "total_cost_usd": 0.25}),
+    json!({"type": event_types::SYSTEM, "subtype": event_types::MODEL_REFUSAL_NO_FALLBACK}),
+  ];
+  let log = LogCapture::default();
+  let _capture = log.install();
+  fold_usage(&event_refs(&events), RunKind::Work, &RuntimeHooks::new(), None).unwrap();
+  let text = log.text();
+  assert_eq!(text.matches("store_fold_unnamed_type").count(), 0, "{text}");
+}
+
+/// A `subtype` value that no name covers still logs once for the pass.
+#[test]
+fn an_unnamed_system_subtype_still_logs_one_line() {
+  let events = vec![json!({
+    "type": event_types::SYSTEM,
+    "subtype": "a_subtype_a_newer_writer_added",
+  })];
+  let log = LogCapture::default();
+  let _capture = log.install();
+  fold_usage(&event_refs(&events), RunKind::Work, &RuntimeHooks::new(), None).unwrap();
+  let text = log.text();
+  assert_eq!(text.matches("store_fold_unnamed_type").count(), 1, "{text}");
+  assert!(text.contains("a_subtype_a_newer_writer_added"), "{text}");
+}

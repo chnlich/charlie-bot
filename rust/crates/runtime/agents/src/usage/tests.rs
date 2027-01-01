@@ -15,7 +15,7 @@ use charliebot_backends::drivers::codex::CodexHost;
 use charliebot_core::hot_reload::HotReload;
 use charliebot_services::backend::{ContextLimits, Env};
 use charliebot_store::metadata::TaskProfile;
-use charliebot_store::{NAMED_CHAT_EVENT_TYPES, Store};
+use charliebot_store::{NAMED_CHAT_EVENT_TYPES, NAMED_SYSTEM_SUBTYPES, Store};
 
 use super::*;
 use charliebot_services::{HookError, RuntimeHooks};
@@ -307,28 +307,11 @@ fn a_session_marker_is_skipped_but_untyped_and_malformed_types_still_log() {
 
 #[test]
 fn the_stored_names_the_writers_emit_log_nothing_in_the_usage_fold() {
-  let subtypes = [
-    event_types::API_RETRY,
-    event_types::CODE_CHANGE_PUBLISHED,
-    event_types::COMMANDS_CHANGED,
-    event_types::HOOK_PROGRESS,
-    event_types::HOOK_RESPONSE,
-    event_types::HOOK_STARTED,
-    event_types::INFORMATIONAL,
-    event_types::LISTENER_SUBTYPE,
-    event_types::MODEL_CONSENT_FALLBACK,
-    event_types::MODEL_REFUSAL_FALLBACK,
-    event_types::NOTIFICATION,
-    event_types::PER_TURN_EFFORT_CHANGED,
-    event_types::PERMISSION_DENIED,
-    event_types::TUI_MENU_DISMISSED,
-    event_types::TURN_DURATION,
-    event_types::VCS_STATE_CHANGED,
-  ];
   let mut records: Vec<Value> =
     NAMED_CHAT_EVENT_TYPES.iter().map(|name| json!({"type": name, "id": name})).collect();
-  records
-    .extend(subtypes.iter().map(|name| json!({"type": "system", "subtype": name, "id": name})));
+  records.extend(
+    NAMED_SYSTEM_SUBTYPES.iter().map(|name| json!({"type": "system", "subtype": name, "id": name})),
+  );
   let log = LogCapture::default();
   let _capture = log.install();
   fold_usage(&event_refs(&records), RunKind::Work, &registry(), None).unwrap();

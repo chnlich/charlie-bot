@@ -164,9 +164,18 @@ pub fn check_view_sessions(
   match view.session()? {
     Some(session) => check_session_view(view, &session, source, known),
     None if view.not_found => {
+      // A `/sessions/<id>/...` value shows which session the line meant.
+      let id = view
+        .value
+        .strip_prefix("/sessions/")
+        .and_then(|rest| rest.split(['/', '?']).next())
+        .filter(|id| is_session_id(id))
+        .unwrap_or("<id>");
       bail!(
         "the View line `{view}` carries the `{NOT_FOUND_VIEW_PREFIX}` marker, which names a `/?session=<id>` or \
-         `/sessions/<id>/events` view"
+         `/sessions/<id>/events` view. For a page of a session that {source} does not know, write \
+         `{NOT_FOUND_VIEW_PREFIX} /?session={id}` in its place; for a page that needs no such session, write \
+         `{VIEW_PREFIX} <path-and-query>` without the marker"
       )
     }
     None => Ok(()),
@@ -282,6 +291,16 @@ mod tests {
       &unknown_session_server,
     )
     .expect("a marked events view names a session the server does not know");
+  }
+
+  #[test]
+  fn the_refusal_of_a_marked_view_of_another_form_writes_a_line_that_passes() {
+    let marked = line("View (not-found): /sessions/owner-session/artifacts/page.html");
+    let refusal = check_view_resolves(&marked, &unknown_session_server).unwrap_err().to_string();
+    let replacement = "View (not-found): /?session=owner-session";
+    assert!(refusal.contains(&format!("write `{replacement}`")), "{refusal}");
+    check_view_resolves(&line(replacement), &unknown_session_server)
+      .expect("the named line passes");
   }
 
   #[test]

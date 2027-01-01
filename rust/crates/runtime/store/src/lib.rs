@@ -98,6 +98,7 @@ mod metadata_lock;
 mod model_switch_events;
 mod narrowed;
 mod ndjson;
+mod newest_backends;
 mod non_finite_constants;
 mod page_links;
 mod parallel_run_scan;
@@ -209,7 +210,9 @@ pub use aggregator_hold::hold_aggregator_builds;
 pub use archive_cursor::ArchiveCursor;
 /// The state database's file name, for a crate that names it in a message and uses no database.
 pub use charliebot_state_db::FILE_NAME as STATE_DB_FILE_NAME;
-pub use chat_event_type::{NAMED_CHAT_EVENT_TYPES, UnnamedPass, is_untyped_session_marker};
+pub use chat_event_type::{
+  NAMED_CHAT_EVENT_TYPES, NAMED_SYSTEM_SUBTYPES, UnnamedPass, is_untyped_session_marker,
+};
 pub use compact::CompactValue;
 pub use control::{ControlGuard, LockWait, LockWaits};
 pub use cron_binding::enabled_bound_sessions;

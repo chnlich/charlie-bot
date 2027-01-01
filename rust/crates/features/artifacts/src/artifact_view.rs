@@ -320,12 +320,15 @@ fn inject_artifact_ui(
     "fork-counts",
     "copy-control",
     "artifact-comments",
+    "artifact-comments-objects",
     "artifact-comments-blocks",
     "artifact-linked-section",
     "artifact-comments-tray",
     "artifact-comments-notice",
     "artifact-comments-ask",
+    "artifact-comments-changed",
     "artifact-comments-marks",
+    "artifact-comments-selection",
     "artifact-comments-install",
   ] {
     tags.push(file(&format!("features/artifacts/{name}.js"), artifact_version));

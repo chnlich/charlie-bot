@@ -30,6 +30,11 @@ fn output_without_a_report_groups_by_a_failure_word() {
 #[test]
 fn output_that_names_no_failure_groups_by_its_exit_code() {
   assert_eq!(output_key("394 total").unwrap(), "Exit code 1: the output names no failure");
+  // A listing's last line names no failure under an exit code either.
+  assert_eq!(
+    output_key("/data/synthetic/dir").unwrap(),
+    "Exit code 1: the output names no failure"
+  );
   // `wc` says it could not read a directory; that line names no failure.
   assert_eq!(
     output_key("wc: env: Is a directory\n      394 total").unwrap(),
@@ -69,6 +74,65 @@ fn a_closing_line_that_states_a_failure_is_the_cause() {
 fn a_result_without_an_exit_line_keeps_its_last_worded_line() {
   let text = "The tool use was rejected\nSTOP and wait\n---";
   assert_eq!(message_key(text, true).unwrap(), "STOP and wait");
+}
+
+#[test]
+fn a_listing_last_line_names_no_failure() {
+  for text in [
+    "/data/synthetic/alpha\n/home/synthetic/beta",
+    "workspace/pkg/pyproject.toml",
+    ".local/pixi/bin/pixi",
+    "./package_build.toml",
+    "packages/synthetic/alpha/__init__.py",
+    "dir/a.py dir/b.py",
+    "pixi.toml\nuv.lock",
+    // `grep -c` prints `path:count`.
+    "/tmp/head_suite.log:0\n/tmp/base_suite.log:0",
+    "dir/a.py:0",
+  ] {
+    assert_eq!(message_key(text, true).unwrap(), "the output names no failure", "{text}");
+  }
+}
+
+#[test]
+fn a_result_without_an_exit_line_keeps_a_last_line_that_is_no_listing() {
+  for (text, key) in [
+    ("matplotlib =", "matplotlib ="),
+    ("new_sequence_parallel_", "new_sequence_parallel_"),
+    ("x86_64-conda-linux-gnu", "x86_64-conda-linux-gnu"),
+    ("No output yet (still running)", "No output yet (still running)"),
+    // A bare word with a count is no `grep -c` path.
+    ("Makefile:0", "Makefile:<n>"),
+    ("default", "default"),
+  ] {
+    assert_eq!(message_key(text, true).unwrap(), key, "{text}");
+  }
+  // A `grep -n` line holds code after the count, so it is no listing entry.
+  let grep = "src/a.py:12:    x = compute(a, b)";
+  assert_eq!(message_key(grep, true).unwrap(), "src/a.py:<n>: x = compute(a, b)");
+  let stat = "6 files changed, 291 insertions(+), 43 deletions(-)";
+  assert_eq!(
+    message_key(stat, true).unwrap(),
+    "<n> files changed, <n> insertions(+), <n> deletions(-)"
+  );
+}
+
+#[test]
+fn a_failure_line_outranks_a_listing_last_line() {
+  let report = "error: the build broke\n/data/synthetic/dir";
+  assert_eq!(message_key(report, true).unwrap(), "error: the build broke");
+  let program = "ls: cannot access '/x': No such file or directory\n/data/synthetic/dir";
+  assert!(message_key(program, true).unwrap().starts_with("ls: cannot access"));
+  let traceback = "Traceback (most recent call last):\n  File \"x\", line 1, in <module>\nValueError: bad\n/data/synthetic/dir";
+  assert!(message_key(traceback, true).unwrap().contains("ValueError"));
+}
+
+#[test]
+fn a_refusal_or_tool_error_before_a_listing_keeps_its_key() {
+  let refusal = "Tool rejected: This command is refused.\n/home/synthetic/dir";
+  assert_eq!(message_key(refusal, true).unwrap(), "This command is refused.");
+  let tool = "The edit was rejected\n/home/synthetic/dir";
+  assert_eq!(message_key(tool, false).unwrap(), "The edit was rejected");
 }
 
 #[test]

@@ -6,7 +6,7 @@ use axum::body::{Body, to_bytes};
 use charliebot_agents::quota_ledger::QuotaLedger;
 use charliebot_agents::slot_reservation::ReservationTable;
 use charliebot_agents::test_scripted::{
-  ScriptRecord, TOOL_LESS_TYPE, register_scripted_types, scripted_config,
+  ScriptRecord, ScriptedCall, TOOL_LESS_TYPE, register_scripted_types, scripted_config,
 };
 use charliebot_core::run_token::CALLER_SESSION_HEADER;
 use charliebot_services::child_env::Env;
@@ -72,8 +72,13 @@ async fn a_question_reads_only_a_served_page_for_the_operator_and_shows_no_secre
   );
   let record = Arc::new(ScriptRecord::default());
   let mut hooks = RuntimeHooks::new();
-  register_scripted_types(&mut hooks, Arc::new(move |_| Ok(reply.clone())), Arc::clone(&record))
-    .unwrap();
+  let responder = move |call: &ScriptedCall| {
+    if call.prompt.contains("break the run") {
+      anyhow::bail!("scripted failure");
+    }
+    Ok(reply.clone())
+  };
+  register_scripted_types(&mut hooks, Arc::new(responder), Arc::clone(&record)).unwrap();
   let hooks = Arc::new(hooks);
   let pool = Arc::new(BackendPool::new(
     Arc::clone(&hooks),
@@ -89,9 +94,12 @@ async fn a_question_reads_only_a_served_page_for_the_operator_and_shows_no_secre
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     (status, serde_json::from_slice::<Value>(&bytes).unwrap())
   };
-  let ask = |path: &Path, question: &str, session: Option<&str>| {
-    let body = json!({"page": format!("{mount}{}", path.display()),
+  let ask = |path: &Path, question: &str, session: Option<&str>, before: Option<&str>| {
+    let mut body = json!({"page": format!("{mount}{}", path.display()),
       "quote": "Shown.", "context": "A section", "question": question});
+    if let Some(before) = before {
+      body["before"] = json!(before);
+    }
     let mut request = Request::builder()
       .method("POST")
       .uri(PAGE_ASK_PATH)
@@ -112,20 +120,23 @@ async fn a_question_reads_only_a_served_page_for_the_operator_and_shows_no_secre
   let kept = |path: &Path| format!("{PAGE_ASK_PATH}?page={mount}{}", path.display());
 
   for refused in [outside, artifacts.join("link.html"), artifacts.join("notes.txt")] {
-    let status = send(ask(&refused, "why?", None)).await.0;
+    let status = send(ask(&refused, "why?", None, None)).await.0;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{}", refused.display());
     let status = send(get(None, &kept(&refused))).await.0;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{}", refused.display());
   }
   assert_eq!(send(get(Some("s1"), &kept(&page))).await.0, StatusCode::FORBIDDEN);
-  assert_eq!(send(get(None, &kept(&page))).await, (StatusCode::OK, json!({"records": []})));
-  assert_eq!(send(ask(&page, "  ", None)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
-  assert_eq!(send(ask(&page, "why?", Some("s1"))).await.0, StatusCode::FORBIDDEN);
+  assert_eq!(
+    send(get(None, &kept(&page))).await,
+    (StatusCode::OK, json!({"records": [], "open": []}))
+  );
+  assert_eq!(send(ask(&page, "  ", None, None)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+  assert_eq!(send(ask(&page, "why?", Some("s1"), None)).await.0, StatusCode::FORBIDDEN);
   assert_eq!(record.calls(), []);
 
   let before = files_under(&sessions);
   let question = format!("why {SECRET}?");
-  let (status, started) = send(ask(&page, &question, None)).await;
+  let (status, started) = send(ask(&page, &question, None, None)).await;
   assert_eq!(status, StatusCode::OK);
   let read = format!("{PAGE_ASK_PATH}/{}", started["id"].as_str().unwrap());
   assert_eq!(send(get(Some("s1"), &read)).await.0, StatusCode::FORBIDDEN);
@@ -161,18 +172,50 @@ async fn a_question_reads_only_a_served_page_for_the_operator_and_shows_no_secre
   );
   assert!(!fs::read_to_string(&file).unwrap().contains(SECRET));
   let elsewhere = send(get(None, &kept(&other.join("page.html")))).await.1;
-  assert_eq!(elsewhere, json!({"records": []}));
+  assert_eq!(elsewhere, json!({"records": [], "open": []}));
+
+  // A question with no answer is listed on its own page alone, until it is asked again.
+  let started = send(ask(&page, "break the run", None, None)).await.1;
+  finished(&format!("{PAGE_ASK_PATH}/{}", started["id"].as_str().unwrap())).await;
+  let open = send(get(None, &kept(&page))).await.1["open"].clone();
+  assert_eq!(open.as_array().unwrap().len(), 1, "{open}");
+  assert_eq!(open[0]["id"], started["id"]);
+  assert_eq!(
+    (&open[0]["question"], &open[0]["quote"], &open[0]["state"]),
+    (&json!("break the run"), &json!("Shown."), &json!("failed"))
+  );
+  assert_eq!(send(get(None, &kept(&other.join("page.html")))).await.1["open"], json!([]));
+  assert_eq!(send(get(Some("s1"), &kept(&page))).await.0, StatusCode::FORBIDDEN);
+  let again = send(ask(&page, "break the run", None, None)).await.1;
+  let open = send(get(None, &kept(&page))).await.1["open"].clone();
+  assert_eq!(open.as_array().unwrap().len(), 1, "{open}");
+  assert_eq!(open[0]["id"], again["id"]);
+  finished(&format!("{PAGE_ASK_PATH}/{}", again["id"].as_str().unwrap())).await;
 
   // A record that cannot be written still leaves the reader the answer.
   fs::remove_dir_all(sessions.join("s1").join("data")).unwrap();
   fs::write(sessions.join("s1").join("data"), "not a directory").unwrap();
-  let started = send(ask(&page, "again?", None)).await.1;
+  let started = send(ask(&page, "again?", None, Some("the words before it"))).await.1;
   let unkept = finished(&format!("{PAGE_ASK_PATH}/{}", started["id"].as_str().unwrap())).await;
   assert_eq!(unkept["answer"], done["answer"]);
   assert_eq!(unkept.get("answered_at"), None);
   let prompt = &record.calls()[0].prompt;
   assert!(prompt.contains("tool [tool.py]") && prompt.contains("Folded."), "{prompt}");
   assert!(!prompt.contains("code()"), "{prompt}");
+
+  let prompts = record.calls();
+  assert!(prompts[0].prompt.contains("PASSAGE\nShown.\n\nEARLIER"), "{}", prompts[0].prompt);
+  let with_before = prompts
+    .iter()
+    .find(|call| call.prompt.contains("QUESTION\nagain?"))
+    .expect("the again ask ran");
+  assert!(
+    with_before
+      .prompt
+      .contains("PASSAGE\nShown.\n\nWORDS BEFORE THE PASSAGE\nthe words before it\n\nEARLIER"),
+    "{}",
+    with_before.prompt
+  );
 }
 
 /// What a read of a running question answers as the run writes: each text takes the place of the one before it, leaves
@@ -198,7 +241,7 @@ fn a_running_question_shows_its_newest_text_masked_until_the_answer_replaces_it(
     question: "why?".into(),
   };
   let jobs: Arc<Jobs> = Arc::default();
-  let id = jobs.start().unwrap();
+  let id = jobs.start(question.asked()).unwrap();
   let on_step = question.follow(Arc::default(), Arc::clone(&jobs), id.clone());
   let so_far = || serde_json::to_value(jobs.read(&id).unwrap()).unwrap()["so_far"].clone();
   let read_file = || LookupStep::Started {
@@ -282,4 +325,39 @@ fn history_keeps_the_newest_complete_exchanges() {
   let request = parse(body);
   assert_eq!(request.history().len(), 1);
   assert_eq!(request.history()[0].question, "new");
+}
+
+#[test]
+fn a_versioned_page_reads_the_answers_of_its_older_versions_alone() {
+  let home = TempDir::new().unwrap();
+  let pages = [
+    "artifacts/plan_01_v9.html",
+    "artifacts/plan_01_v10.html",
+    "artifacts/plan_01_v11.html",
+    "artifacts/plan_02_v1.html",
+    "artifacts/old/plan_01_v1.html",
+  ];
+  for page in pages {
+    let record = Record {
+      page: page.to_string(),
+      passage: Passage {
+        quote: "Shown.".into(),
+        context: String::new(),
+        before: None,
+        occurrence: 0,
+      },
+      question: "why?".into(),
+      answer: "so.".into(),
+      seconds: 1,
+      lookups: Vec::new(),
+      answered_at: "2027-01-01T00:00:00Z".into(),
+    };
+    PageRecords::new(home.path(), page.to_string()).append(&record).unwrap();
+  }
+  let read = |page: &str| -> Vec<String> {
+    let records = PageRecords::new(home.path(), page.to_string()).read().unwrap();
+    records.into_iter().map(|record| record.page).collect()
+  };
+  assert_eq!(read(pages[1]), pages[..2]);
+  assert_eq!(read(pages[0]), pages[..1]);
 }

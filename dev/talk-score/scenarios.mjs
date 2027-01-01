@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {v24} from './drive.mjs';
+import {v27, v28, v29, v30, v31, v32, v33} from './live.mjs';
 import {HERE, clipPcm, noisePcm, rumblePcm, mixPcm, vocabulary, frontTurns, saidTurns, userName, fillName, factsPage,
   talkTrialFrames} from './lib.mjs';
 
@@ -54,6 +55,11 @@ function saidAfter(events, sentAt) {
   return saidTurns(events).filter((turn) => turn.end > sentAt)
     .map((turn) => turn.parts.filter((p) => p.t > sentAt).map((p) => p.text).join('')).join('');
 }
+
+// The voice service can transcribe in traditional characters; the marks below read the simplified ones.
+const TRADITIONAL = {濤: '涛', 個: '个', 點: '点', 兩: '两', 週: '周', 對: '对', 側: '侧', 邊: '边', 問: '问', 沒: '没', 聽: '听',
+  說: '说', 還: '还', 會: '会', 東: '东'};
+const simplified = (text) => text.replace(/[^\x00-\x7f]/g, (c) => TRADITIONAL[c] ?? c);
 
 // V1 — a request split by a pause, an English term mixed in, a noise burst, a result with a question, a status ask.
 // Covers outcome 1 (pause, mix, noise) and outcomes 2/3 on every turn.
@@ -507,4 +513,4 @@ v26.page = factsPage({
   sessionsLeft: 12,
 });
 
-export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v19, v20, v21, v24, v25, v26};
+export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v19, v20, v21, v24, v25, v26, v27, v28, v29, v30, v31, v32, v33};

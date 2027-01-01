@@ -278,6 +278,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
 
       var node = document.createElement('div');
       node.className = GLOBAL_PREFIX + '-popover';
+      // A click that lands on no control leaves the focus on the box, so its Escape listener still hears the key.
+      node.tabIndex = -1;
       var textarea = document.createElement('textarea');
       textarea.placeholder = 'Add a comment (Ctrl+Enter)';
       var error = document.createElement('div');

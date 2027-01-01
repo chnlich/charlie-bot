@@ -706,3 +706,55 @@ test('a growing bottom strip keeps a visible passage and leaves a reader who scr
     assert.equal(await page.evaluate('document.body.scrollTop'), scroll);
   }
 });
+
+test('Escape closes the box after a click on its answer or its edge', async () => {
+  await resize({width: 1920, height: 955, touch: false});
+  await page.evaluate('sessionStorage.clear()');
+  await load();
+  stub.read = {state: 'done', seconds: 3, answer: 'The editor picks the unit of each amount.', lookups: []};
+  await page.evaluate(OPEN);
+  await page.evaluate(ask('Who picks the unit?'));
+  await waitFor('!!document.querySelector(".__cbc-answer")', 'the answer');
+  await sleep(200);
+  const mouse = async ({x, y}, clickCount) => {
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await page.send('Input.dispatchMouseEvent', {type, x, y, button: 'left', clickCount});
+    }
+  };
+  const at = (selector, dx, dy) => page.evaluate(`(() => {
+    const rect = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+    return {x: rect.left + ${dx}, y: rect.top + ${dy}};
+  })()`);
+  const press = async (key, code) => {
+    for (const type of ['rawKeyDown', 'keyUp']) {
+      await page.send('Input.dispatchKeyEvent', {type, key, code: key, windowsVirtualKeyCode: code});
+    }
+  };
+  const clicks = [
+    ['the answer text', '.__cbc-answer p', 20, 8, [1]],
+    ['a double click on a word', '.__cbc-answer p', 40, 8, [1, 2]],
+    ['the box edge', '.__cbc-popover', 4, 60, [1]],
+  ];
+  let pictured = false;
+  for (const [what, selector, dx, dy, counts] of clicks) {
+    await page.evaluate(OPEN);
+    await waitFor('!!document.querySelector(".__cbc-answer p")', 'the answer');
+    await sleep(200);
+    await page.evaluate('getSelection().removeAllRanges()');
+    const point = await at(selector, dx, dy);
+    for (const count of counts) await mouse(point, count);
+    const selected = await page.evaluate('String(getSelection())');
+    assert.equal(selected !== '', counts.length === 2, `${what} selects`);
+    // A key that is not Escape would draw a focus ring, and must leave the selection alone.
+    await press('Shift', 16);
+    assert.equal(await page.evaluate('getComputedStyle(document.querySelector(".__cbc-popover")).outlineStyle'),
+      'none', what);
+    assert.equal(await page.evaluate('String(getSelection())'), selected, what);
+    await press('Escape', 27);
+    if (!pictured) await saveProofScreenshot(page);
+    pictured = true;
+    assert.equal(await page.evaluate('!!document.querySelector(".__cbc-popover")'), false, what);
+  }
+  await page.evaluate('sessionStorage.clear()');
+  await load();
+});

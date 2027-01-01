@@ -54,6 +54,15 @@ const AWS_PREFIX: &str = "IQoJb3JpZ2lu";
 /// The longest literal, which bounds the tail a split prefix can hold.
 const MAX_PREFIX: usize = 12;
 
+/// The stream bytes a read hands to the next for the boundary rule, oldest first. The longest
+/// escape the rule reads ends in a CSI final byte — a written `\u001b`, `[`, up to
+/// [`CSI_PARAMS`] parameter bytes and the final — so [`LEFT_BYTES`] holds it with room, and the
+/// context stays bounded.
+pub(crate) const LEFT_BYTES: usize = 48;
+
+/// The most parameter and intermediate bytes one CSI scan steps over on its way to `ESC [`.
+const CSI_PARAMS: usize = 32;
+
 static PREFIXES: LazyLock<AhoCorasick> = LazyLock::new(|| {
   AhoCorasick::new(PREFIX_LITERALS).expect("the shape prefixes are valid patterns")
 });
@@ -75,11 +84,12 @@ enum Verdict {
   Match(usize, &'static str),
 }
 
-/// Scan `bytes` for token shapes. `left` is the byte before `bytes[0]` in the stream, or `None`
-/// at its start; `end` says the stream is complete. Returns the closed matches and the index
-/// where the still-open tail begins (`bytes.len()` when nothing is held).
-pub(crate) fn scan(bytes: &[u8], left: Option<u8>, end: bool) -> (Vec<ShapeMatch>, usize) {
-  let mut ctx = Ctx { bytes, eof: end, origin: 0, table: None };
+/// Scan `bytes` for token shapes. `left` is the stream bytes before `bytes[0]`, at most
+/// [`LEFT_BYTES`] of them, which the boundary rule reads; `end` says the stream is complete.
+/// Returns the closed matches and the index where the still-open tail begins (`bytes.len()`
+/// when nothing is held).
+pub(crate) fn scan(bytes: &[u8], left: &[u8], end: bool) -> (Vec<ShapeMatch>, usize) {
+  let mut ctx = Ctx { bytes, eof: end, origin: 0, table: None, runs: [None; 6] };
   let mut matches = Vec::new();
   let mut resume = 0;
   let mut hold = bytes.len();
@@ -90,8 +100,7 @@ pub(crate) fn scan(bytes: &[u8], left: Option<u8>, end: bool) -> (Vec<ShapeMatch
     }
     // A prefix inside a longer word of the shape's own characters is part of that word, not
     // a token.
-    let prev = if start == 0 { left } else { Some(bytes[start - 1]) };
-    if prev.is_some_and(word_byte(PREFIX_LITERALS[found.pattern().as_usize()])) {
+    if word_continues(left, bytes, start, PREFIX_LITERALS[found.pattern().as_usize()]) {
       continue;
     }
     ctx.origin = start;
@@ -122,8 +131,7 @@ pub(crate) fn scan(bytes: &[u8], left: Option<u8>, end: bool) -> (Vec<ShapeMatch
       else {
         continue;
       };
-      let prev = if k == bytes.len() { left } else { Some(bytes[bytes.len() - k - 1]) };
-      if prev.is_some_and(word_byte(PREFIX_LITERALS[id])) {
+      if word_continues(left, bytes, bytes.len() - k, PREFIX_LITERALS[id]) {
         continue;
       }
       prefix_hold = bytes.len() - k;
@@ -133,10 +141,106 @@ pub(crate) fn scan(bytes: &[u8], left: Option<u8>, end: bool) -> (Vec<ShapeMatch
   (matches, hold.min(prefix_hold))
 }
 
+/// The byte at stream position `at`: `bytes[at]` for `at >= 0`, and `left`'s tail — the stream
+/// bytes before `bytes[0]`, at most [`LEFT_BYTES`] of them — for `at < 0`.
+fn stream_byte(left: &[u8], bytes: &[u8], at: isize) -> Option<u8> {
+  if at >= 0 {
+    bytes.get(at as usize).copied()
+  } else {
+    let back = (-at) as usize;
+    (back <= left.len()).then(|| left[left.len() - back])
+  }
+}
+
+/// The boundary context after `released` stream bytes: the last [`LEFT_BYTES`] bytes before the
+/// new window, oldest first. `left` is the previous context.
+pub(crate) fn context(left: &[u8], released: &[u8]) -> Vec<u8> {
+  if released.len() >= LEFT_BYTES {
+    return released[released.len() - LEFT_BYTES..].to_vec();
+  }
+  let mut kept = Vec::with_capacity(LEFT_BYTES);
+  let from_old = LEFT_BYTES - released.len();
+  kept.extend_from_slice(&left[left.len().saturating_sub(from_old)..]);
+  kept.extend_from_slice(released);
+  kept
+}
+
+/// Whether a shape start at `start` continues a word of the literal's own characters: the byte
+/// before it is one and does not end an escape sequence. An escape sequence is a boundary, not
+/// part of a word, so a token after `\n` or an ANSI color code still masks.
+fn word_continues(left: &[u8], bytes: &[u8], start: usize, literal: &str) -> bool {
+  let prev = start as isize - 1;
+  stream_byte(left, bytes, prev)
+    .is_some_and(|b| word_byte(literal).matches(b) && !escape_ends_at(left, bytes, prev))
+}
+
+/// Whether the byte at stream position `pos` is the last byte of an escape sequence: a written
+/// `\n`-style escape, `\xHH`, `\uHHHH`, a `%XX` percent escape, or a CSI sequence
+/// `ESC [ <params> <letter>` whose ESC is raw or written. The backslash of a written escape
+/// may itself be escaped any number of times — a log inside a log — which the one-byte lookback
+/// covers without counting.
+fn escape_ends_at(left: &[u8], bytes: &[u8], pos: isize) -> bool {
+  let Some(b) = stream_byte(left, bytes, pos) else {
+    return false;
+  };
+  let at = |back: isize| stream_byte(left, bytes, pos - back);
+  if matches!(b, b'n' | b't' | b'r' | b'b' | b'f' | b'v' | b'0') && at(1) == Some(b'\\') {
+    return true;
+  }
+  if b.is_ascii_hexdigit() {
+    let hex = |back: isize| at(back).is_some_and(|h| h.is_ascii_hexdigit());
+    // `\xHH`
+    if hex(1) && at(2) == Some(b'x') && at(3) == Some(b'\\') {
+      return true;
+    }
+    // `\uHHHH`
+    if hex(1) && hex(2) && hex(3) && at(4) == Some(b'u') && at(5) == Some(b'\\') {
+      return true;
+    }
+    // `%XX`
+    if hex(1) && at(2) == Some(b'%') {
+      return true;
+    }
+  }
+  csi_ends_at(left, bytes, pos, b)
+}
+
+/// Whether `b` at `pos` is the final byte of a CSI sequence: parameter and intermediate bytes
+/// back to `ESC [`, the ESC raw or in its written `\u001b`, `\x1b` or `\033` form.
+fn csi_ends_at(left: &[u8], bytes: &[u8], pos: isize, b: u8) -> bool {
+  if !(0x40..=0x7e).contains(&b) {
+    return false;
+  }
+  let mut at = pos - 1;
+  for _ in 0..CSI_PARAMS {
+    match stream_byte(left, bytes, at) {
+      Some(b'[') => return esc_before(left, bytes, at - 1),
+      Some(byte) if (0x20..=0x3f).contains(&byte) => at -= 1,
+      _ => return false,
+    }
+  }
+  false
+}
+
+/// Whether an ESC byte — raw `0x1b` or the written `\u001b`, `\x1b` or `\033` — ends at `pos`,
+/// the byte before a CSI `[`.
+fn esc_before(left: &[u8], bytes: &[u8], pos: isize) -> bool {
+  if stream_byte(left, bytes, pos) == Some(0x1b) {
+    return true;
+  }
+  [b"\\u001b".as_slice(), b"\\x1b".as_slice(), b"\\033".as_slice()].iter().any(|written| {
+    let len = written.len() as isize;
+    (0..len).all(|k| {
+      stream_byte(left, bytes, pos - k)
+        .is_some_and(|got| got.eq_ignore_ascii_case(&written[(len - 1 - k) as usize]))
+    })
+  })
+}
+
 /// The byte class that makes a hit part of a longer word of the shape's own characters: the
 /// token shapes use base64url, the AWS session token standard base64, which adds `+` and `/`.
-fn word_byte(literal: &str) -> fn(u8) -> bool {
-  if literal == AWS_PREFIX { is_aws } else { is_b64url }
+fn word_byte(literal: &str) -> Class {
+  if literal == AWS_PREFIX { Class::Aws } else { Class::B64Url }
 }
 
 fn verify(ctx: &mut Ctx, start: usize) -> Verdict {
@@ -149,17 +253,47 @@ fn verify(ctx: &mut Ctx, start: usize) -> Verdict {
     [b'd', b'a', b'p', b'i', ..] => dapi(ctx, start),
     [b'g', b'h', b's', b'_', ..] => match ghs(ctx, start) {
       // `ghs_<36+>` is the classic form; only the `_<jwt>` body is the App form.
-      Verdict::Dead => gh_classic(ctx, start, 4, is_alnum, MIN_GH_BODY, GITHUB_MASK),
+      Verdict::Dead => gh_classic(ctx, start, 4, Class::Alnum, MIN_GH_BODY, GITHUB_MASK),
       verdict => verdict,
     },
     [b'g', b'h', b'p' | b'o' | b'u' | b'r', b'_', ..] => {
-      gh_classic(ctx, start, 4, is_alnum, MIN_GH_BODY, GITHUB_MASK)
+      gh_classic(ctx, start, 4, Class::Alnum, MIN_GH_BODY, GITHUB_MASK)
     }
     [b'g', b'i', b't', b'h', b'u', b'b', b'_', b'p', b'a', b't', b'_', ..] => {
-      gh_classic(ctx, start, 11, is_pat, MIN_GITHUB_PAT_BODY, GITHUB_MASK)
+      gh_classic(ctx, start, 11, Class::Pat, MIN_GITHUB_PAT_BODY, GITHUB_MASK)
     }
     [b'y', b'a', b'2', b'9', b'.', ..] => ya29(ctx, start),
     _ => Verdict::Dead,
+  }
+}
+
+/// The byte classes a shape's body run scans; each verifier names its own.
+#[derive(Clone, Copy)]
+enum Class {
+  /// `A-Za-z0-9_-`: JWT parts, and the word class of every shape but the AWS token's.
+  B64Url,
+  /// `A-Za-z0-9+/`: the AWS session token's body, padding aside.
+  Aws,
+  /// `0-9a-f`: the `dapi` hex body.
+  Hex,
+  /// `A-Za-z0-9`: the `gh*` bodies and the `ghs_` app id.
+  Alnum,
+  /// `A-Za-z0-9_`: the `github_pat_` body.
+  Pat,
+  /// `A-Za-z0-9_.-`: the `ya29.` tail, which may itself hold dots.
+  Ya29,
+}
+
+impl Class {
+  fn matches(self, b: u8) -> bool {
+    match self {
+      Self::B64Url => b.is_ascii_alphanumeric() || b == b'-' || b == b'_',
+      Self::Aws => b.is_ascii_alphanumeric() || b == b'+' || b == b'/',
+      Self::Hex => b.is_ascii_digit() || (b'a'..=b'f').contains(&b),
+      Self::Alnum => b.is_ascii_alphanumeric(),
+      Self::Pat => b.is_ascii_alphanumeric() || b == b'_',
+      Self::Ya29 => b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'),
+    }
   }
 }
 
@@ -180,7 +314,7 @@ fn compact(ctx: &mut Ctx, start: usize, jwt_only: bool) -> Verdict {
   if p2 >= len {
     return ctx.unresolved();
   }
-  let e2 = if is_b64url(b[p2]) { ctx.b64_end(p2) } else { p2 };
+  let e2 = if Class::B64Url.matches(b[p2]) { ctx.b64_end(p2) } else { p2 };
   if e2 == len {
     return ctx.unresolved();
   }
@@ -193,7 +327,7 @@ fn compact(ctx: &mut Ctx, start: usize, jwt_only: bool) -> Verdict {
   if p3 >= len {
     return ctx.unresolved();
   }
-  if !is_b64url(b[p3]) {
+  if !Class::B64Url.matches(b[p3]) {
     return Verdict::Dead;
   }
   let e3 = ctx.b64_end(p3);
@@ -234,7 +368,7 @@ fn jwe_rest(ctx: &mut Ctx, p4: usize) -> Verdict {
   if p4 >= len {
     return ctx.unresolved();
   }
-  if !is_b64url(b[p4]) {
+  if !Class::B64Url.matches(b[p4]) {
     return Verdict::Dead;
   }
   let e4 = ctx.b64_end(p4);
@@ -248,7 +382,7 @@ fn jwe_rest(ctx: &mut Ctx, p4: usize) -> Verdict {
   if p5 >= len {
     return ctx.unresolved();
   }
-  if !is_b64url(b[p5]) {
+  if !Class::B64Url.matches(b[p5]) {
     return Verdict::Dead;
   }
   let e5 = ctx.b64_end(p5);
@@ -271,7 +405,7 @@ fn dapi(ctx: &mut Ctx, start: usize) -> Verdict {
   let b = ctx.bytes;
   let len = b.len();
   let h0 = start + 4;
-  let he = run_end(b, h0, is_hex);
+  let he = ctx.run_end(h0, Class::Hex);
   let run = he - h0;
   if run < DATABRICKS_HEX {
     return if he == len { ctx.unresolved() } else { Verdict::Dead };
@@ -308,7 +442,7 @@ fn ghs(ctx: &mut Ctx, start: usize) -> Verdict {
   let b = ctx.bytes;
   let len = b.len();
   let a0 = start + 4;
-  let ae = run_end(b, a0, is_alnum);
+  let ae = ctx.run_end(a0, Class::Alnum);
   if ae == a0 {
     return Verdict::Dead;
   }
@@ -337,13 +471,13 @@ fn gh_classic(
   ctx: &mut Ctx,
   start: usize,
   off: usize,
-  class: fn(u8) -> bool,
+  class: Class,
   min: usize,
   mask: &'static str,
 ) -> Verdict {
   let b = ctx.bytes;
   let b0 = start + off;
-  let be = run_end(b, b0, class);
+  let be = ctx.run_end(b0, class);
   let run = be - b0;
   if be == b.len() {
     return if run >= min { ctx.boundary(be, mask) } else { ctx.unresolved() };
@@ -356,17 +490,21 @@ fn ya29(ctx: &mut Ctx, start: usize) -> Verdict {
   let b = ctx.bytes;
   let len = b.len();
   let t0 = start + 5;
-  let te = run_end(b, t0, is_ya29);
+  let te = ctx.run_end(t0, Class::Ya29);
   let mut end = te;
   while end > t0 && b[end - 1] == b'.' {
     end -= 1;
   }
   if te == len {
-    return if end - t0 >= MIN_YA29_TAIL {
-      ctx.boundary(end, GOOGLE_MASK)
-    } else {
-      ctx.unresolved()
-    };
+    if end - t0 < MIN_YA29_TAIL {
+      return ctx.unresolved();
+    }
+    // Only trailing periods pass the bound: the token is within it, so it is masked now rather
+    // than released, and the periods are not held.
+    if end - start <= MAX_TOKEN_BYTES && te - start > MAX_TOKEN_BYTES {
+      return Verdict::Match(end, GOOGLE_MASK);
+    }
+    return ctx.boundary(end, GOOGLE_MASK);
   }
   if end - t0 >= MIN_YA29_TAIL { Verdict::Match(end, GOOGLE_MASK) } else { Verdict::Dead }
 }
@@ -378,7 +516,7 @@ fn aws(ctx: &mut Ctx, start: usize) -> Verdict {
   let b = ctx.bytes;
   let len = b.len();
   let t0 = start + AWS_PREFIX.len();
-  let te = run_end(b, t0, is_aws);
+  let te = ctx.run_end(t0, Class::Aws);
   if te - t0 < MIN_AWS_BODY {
     return if te == len { ctx.unresolved() } else { Verdict::Dead };
   }
@@ -405,13 +543,17 @@ struct Ctx<'a> {
   origin: usize,
   /// `Some` once built: `table[i]` is the end of the base64url run at `i`.
   table: Option<Vec<u32>>,
+  /// The last run answer per class: `(query position, run end)`. The candidates of one class
+  /// arrive in order, so one slot each keeps every byte scanned once.
+  runs: [Option<(usize, usize)>; 6],
 }
 
 impl Ctx<'_> {
   /// The shape did not resolve inside the window: hold it while a token of normal length can
-  /// still complete, else let it go.
+  /// still complete, else let it go. A candidate of exactly [`MAX_TOKEN_BYTES`] may still be a
+  /// whole token, so only a longer one is dead.
   fn unresolved(&self) -> Verdict {
-    if self.eof || self.bytes.len() - self.origin >= MAX_TOKEN_BYTES {
+    if self.eof || self.bytes.len() - self.origin > MAX_TOKEN_BYTES {
       Verdict::Dead
     } else {
       Verdict::Hold
@@ -423,6 +565,23 @@ impl Ctx<'_> {
     if self.eof { Verdict::Match(end, mask) } else { self.unresolved() }
   }
 
+  /// The end of the `class` run starting at `i` (`i` may sit inside a run). The last answer per
+  /// class answers a repeated start inside a known run in one lookup.
+  fn run_end(&mut self, i: usize, class: Class) -> usize {
+    if let Some((from, end)) = self.runs[class as usize]
+      && from <= i
+      && i <= end
+    {
+      return end;
+    }
+    let mut j = i;
+    while j < self.bytes.len() && class.matches(self.bytes[j]) {
+      j += 1;
+    }
+    self.runs[class as usize] = Some((i, j));
+    j
+  }
+
   /// The end of the base64url run starting at `i` (`i` indexes a base64url byte, or the run is
   /// empty). With a run table it is one lookup; without, a scan bounded by the token limit.
   fn b64_end(&mut self, i: usize) -> usize {
@@ -431,7 +590,7 @@ impl Ctx<'_> {
         let mut table = vec![0u32; self.bytes.len() + 1];
         table[self.bytes.len()] = self.bytes.len() as u32;
         for j in (0..self.bytes.len()).rev() {
-          table[j] = if is_b64url(self.bytes[j]) { table[j + 1] } else { j as u32 };
+          table[j] = if Class::B64Url.matches(self.bytes[j]) { table[j + 1] } else { j as u32 };
         }
         self.table = Some(table);
       }
@@ -439,43 +598,11 @@ impl Ctx<'_> {
     }
     let limit = (self.origin + MAX_TOKEN_BYTES).min(self.bytes.len());
     let mut j = i;
-    while j < limit && is_b64url(self.bytes[j]) {
+    while j < limit && Class::B64Url.matches(self.bytes[j]) {
       j += 1;
     }
     j
   }
-}
-
-fn run_end(bytes: &[u8], mut i: usize, class: fn(u8) -> bool) -> usize {
-  while i < bytes.len() && class(bytes[i]) {
-    i += 1;
-  }
-  i
-}
-
-fn is_b64url(b: u8) -> bool {
-  b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
-}
-
-/// Standard base64 without padding: the AWS session token's body alphabet.
-fn is_aws(b: u8) -> bool {
-  b.is_ascii_alphanumeric() || b == b'+' || b == b'/'
-}
-
-fn is_hex(b: u8) -> bool {
-  b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
-}
-
-fn is_alnum(b: u8) -> bool {
-  b.is_ascii_alphanumeric()
-}
-
-fn is_pat(b: u8) -> bool {
-  is_alnum(b) || b == b'_'
-}
-
-fn is_ya29(b: u8) -> bool {
-  is_b64url(b) || b == b'.'
 }
 
 /// `ch` repeated `n` times: the measured forms below are built from repeated characters.
@@ -517,6 +644,35 @@ pub(crate) fn forms() -> Vec<(&'static str, String)> {
   ]
 }
 
+/// The escape forms the boundary rule covers, as the text that can precede a token: the
+/// written escapes (`\n` and kin, `\xHH`, `\uHHHH`, the backslash itself escaped once or
+/// more), terminal color and erase sequences in their raw and written ESC forms, and
+/// percent escapes.
+#[cfg(test)]
+pub(crate) fn escape_forms() -> Vec<(&'static str, String)> {
+  vec![
+    ("\\n", "\\n".to_string()),
+    ("\\t", "\\t".to_string()),
+    ("\\r", "\\r".to_string()),
+    ("\\b", "\\b".to_string()),
+    ("\\f", "\\f".to_string()),
+    ("\\v", "\\v".to_string()),
+    ("\\0", "\\0".to_string()),
+    ("\\xHH", "\\x20".to_string()),
+    ("\\uHHHH", "\\u0020".to_string()),
+    ("escaped-backslash-n", "\\\\n".to_string()),
+    ("escaped-backslash-x", "\\\\x20".to_string()),
+    ("raw-esc-sgr", "\u{1b}[32m".to_string()),
+    ("raw-esc-erase", "\u{1b}[2K".to_string()),
+    ("u001b-sgr", "\\u001b[32m".to_string()),
+    ("x1b-sgr", "\\x1b[32m".to_string()),
+    ("033-sgr", "\\033[32m".to_string()),
+    ("escaped-backslash-u001b", "\\\\u001b[32m".to_string()),
+    ("percent-20", "%20".to_string()),
+    ("percent-3d", "%3D".to_string()),
+  ]
+}
+
 #[cfg(test)]
 mod tests {
   use super::*;
@@ -525,7 +681,7 @@ mod tests {
   fn each_form_matches_once_with_its_mask() {
     for (name, token) in forms() {
       let text = format!("before {token} after");
-      let (matches, hold) = scan(text.as_bytes(), None, true);
+      let (matches, hold) = scan(text.as_bytes(), &[], true);
       assert_eq!(matches.len(), 1, "{name}");
       assert_eq!(hold, text.len(), "{name}");
       let found = &matches[0];
@@ -571,7 +727,7 @@ mod tests {
       aws_alone,
       presigned,
     ] {
-      let (matches, _) = scan(text.as_bytes(), None, true);
+      let (matches, _) = scan(text.as_bytes(), &[], true);
       assert!(matches.is_empty(), "{text}");
     }
   }
@@ -580,12 +736,12 @@ mod tests {
   fn the_payloads_inner_eyj_does_not_split_the_match_and_two_tokens_each_match() {
     // The JWT's second part starts with `eyJ` too; the whole token is still one match.
     let jwt = forms()[0].1.clone();
-    let (matches, _) = scan(jwt.as_bytes(), None, true);
+    let (matches, _) = scan(jwt.as_bytes(), &[], true);
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0].end - matches[0].start, jwt.len());
     // Two tokens with a delimiter between them each match.
     let pair = format!("{jwt} {}", forms()[2].1);
-    let (matches, _) = scan(pair.as_bytes(), None, true);
+    let (matches, _) = scan(pair.as_bytes(), &[], true);
     assert_eq!(matches.len(), 2);
   }
 
@@ -593,16 +749,16 @@ mod tests {
   fn an_open_candidate_holds_the_tail_and_a_dead_one_releases() {
     let jwt = &forms()[0].1;
     // A prefix of the token holds from its start.
-    let (matches, hold) = scan(&jwt.as_bytes()[..80], None, false);
+    let (matches, hold) = scan(&jwt.as_bytes()[..80], &[], false);
     assert!(matches.is_empty());
     assert_eq!(hold, 0);
     // Ordinary text holds nothing.
     let text = b"a prompt line without a token\n";
-    let (matches, hold) = scan(text, None, false);
+    let (matches, hold) = scan(text, &[], false);
     assert!(matches.is_empty());
     assert_eq!(hold, text.len());
     // At the end an unresolved candidate is dead and the tail is free.
-    let (matches, hold) = scan(&jwt.as_bytes()[..80], None, true);
+    let (matches, hold) = scan(&jwt.as_bytes()[..80], &[], true);
     assert!(matches.is_empty());
     assert_eq!(hold, 80);
   }
@@ -614,9 +770,98 @@ mod tests {
     let jwt = forms()[0].1.clone();
     let signed = jwt.replacen(&run('c', 342), &format!("{}ya29.", run('c', 338)), 1);
     let window = format!("pre {signed}").into_bytes();
-    let (matches, hold) = scan(&window, None, false);
+    let (matches, hold) = scan(&window, &[], false);
     assert_eq!(matches.len(), 1);
     assert_eq!(hold, window.len());
     assert!(hold >= matches[0].end);
+  }
+
+  #[test]
+  fn a_shape_start_after_an_escape_sequence_is_a_boundary() {
+    for (escape_name, escape) in escape_forms() {
+      for (shape, token) in forms() {
+        let text = format!("pre {escape}{token} post");
+        let (matches, hold) = scan(text.as_bytes(), &[], true);
+        assert_eq!(matches.len(), 1, "{escape_name} {shape}");
+        assert_eq!(hold, text.len(), "{escape_name} {shape}");
+        let found = &matches[0];
+        assert_eq!(found.start, "pre ".len() + escape.len(), "{escape_name} {shape}");
+        assert_eq!(&text[found.start..found.end], token, "{escape_name} {shape}");
+      }
+    }
+  }
+
+  #[test]
+  fn a_shape_start_inside_a_plain_word_or_an_incomplete_escape_stays_unmatched() {
+    let (_, jwt) = forms()[0].clone();
+    for prefix in [
+      "a", "0", "_", "-",       // plain word bytes of the JWT's class
+      "xn",      // `\n` without its backslash
+      "%2G",     // not two hex digits
+      "x[32m",   // CSI parameters with no ESC[
+      "x\\u001", // an incomplete `\u` escape
+      "x\\u00",  // two hex digits is still incomplete
+    ] {
+      let text = format!("{prefix}{jwt}");
+      let (matches, _) = scan(text.as_bytes(), &[], true);
+      assert!(matches.is_empty(), "{prefix}");
+    }
+    // `-` and `_` are not AWS word bytes, so they already bound an AWS token.
+    let (_, aws) = forms()[10].clone();
+    for prefix in ["-", "_"] {
+      let text = format!("{prefix}{aws}");
+      let (matches, _) = scan(text.as_bytes(), &[], true);
+      assert_eq!(matches.len(), 1, "{prefix}");
+    }
+  }
+
+  #[test]
+  fn a_token_of_exactly_8kib_held_at_a_read_boundary_still_masks() {
+    // `gho_` plus 8188 alphanumerics is exactly MAX_TOKEN_BYTES.
+    let token = format!("gho_{}", run('a', MAX_TOKEN_BYTES - 4));
+    assert_eq!(token.len(), MAX_TOKEN_BYTES);
+    // The window ends on the token's last byte and the stream goes on: the candidate is held,
+    // not released, because the token may still be exactly 8 KiB.
+    let (matches, hold) = scan(token.as_bytes(), &[], false);
+    assert!(matches.is_empty());
+    assert_eq!(hold, 0);
+    // The next read resolves it: the space ends the run and the whole token matches.
+    let mut window = token.into_bytes();
+    window.extend_from_slice(b" after");
+    let (matches, hold) = scan(&window, &[], true);
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].end - matches[0].start, MAX_TOKEN_BYTES);
+    assert_eq!(hold, window.len());
+    // One byte more passes the bound: an unclosed run is not held, and one that closes inside
+    // the window is still masked.
+    let mut over = format!("gho_{}", run('a', MAX_TOKEN_BYTES - 3)).into_bytes();
+    let (matches, hold) = scan(&over, &[], false);
+    assert!(matches.is_empty());
+    assert_eq!(hold, over.len());
+    over.push(b' ');
+    let (matches, _) = scan(&over, &[], false);
+    assert_eq!(matches.len(), 1);
+  }
+
+  #[test]
+  fn an_8kib_token_before_a_period_at_a_read_boundary_is_masked() {
+    let token = format!("ya29.{}", run('a', MAX_TOKEN_BYTES - 5));
+    let window = format!("{token}.").into_bytes();
+    let (matches, hold) = scan(&window, &[], false);
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].end, MAX_TOKEN_BYTES);
+    assert_eq!(hold, window.len());
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn scan_time_of_repeated_shape_starts() {
+    use std::time::Instant;
+    for unit in ["ya29.", "github_pat_", "IQoJb3JpZ2lu", "eyJ", "dapi", "ghp_", "ghs_"] {
+      let input = unit.repeat(64 * 1024 / unit.len());
+      let start = Instant::now();
+      let _ = scan(input.as_bytes(), &[], false);
+      eprintln!("{unit}\t{:?}", start.elapsed());
+    }
   }
 }

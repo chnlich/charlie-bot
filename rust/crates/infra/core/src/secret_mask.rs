@@ -143,7 +143,7 @@ impl SecretMask {
       .as_ref()
       .and_then(|matcher| matcher.find(bytes))
       .map(|found| (found.start(), found.pattern().as_usize()));
-    let (shape_matches, _) = shapes::scan(bytes, None, true);
+    let (shape_matches, _) = shapes::scan(bytes, &[], true);
     let shape = shape_matches.first().map(|found| (found.start, found.mask));
     let found = match (stored, shape) {
       (Some((stored_at, index)), Some((shape_at, mask))) => {
@@ -164,7 +164,7 @@ impl SecretMask {
   pub fn mask_bytes(&self, bytes: &[u8]) -> Option<Vec<u8>> {
     let mut pending = bytes.to_vec();
     let mut output = Vec::with_capacity(bytes.len());
-    let mut left = None;
+    let mut left = Vec::new();
     let masked = self.drain(&mut pending, true, &mut left, &mut output);
     masked.then_some(output)
   }
@@ -176,16 +176,16 @@ impl SecretMask {
 
   /// Move the masked form of a stream's `pending` bytes into `output` and say whether a value was
   /// masked. Until `end`, a tail that could be the start of a value or a token stays in `pending`,
-  /// so one split between two reads is still masked. `left` carries the byte before `pending[0]`
-  /// in the stream: a token shape does not start inside a longer word of token characters.
+  /// so one split between two reads is still masked. `left` carries the stream bytes before
+  /// `pending[0]` that the boundary rule reads, at most `shapes::LEFT_BYTES` of them.
   pub fn drain(
     &self,
     pending: &mut Vec<u8>,
     end: bool,
-    left: &mut Option<u8>,
+    left: &mut Vec<u8>,
     output: &mut Vec<u8>,
   ) -> bool {
-    let (shape_matches, shape_hold) = shapes::scan(pending, *left, end);
+    let (shape_matches, shape_hold) = shapes::scan(pending, left, end);
     let stored_hold = if end { pending.len() } else { self.unfinished_at(pending) };
     let mut hold = stored_hold.min(shape_hold);
     // A closed shape match that reaches into the held tail holds the window back to its start:
@@ -243,9 +243,10 @@ impl SecretMask {
     }
     let released = hold.max(at);
     output.extend_from_slice(&pending[at..released]);
-    let new_left = if released > 0 { Some(pending[released - 1]) } else { *left };
+    if released > 0 {
+      *left = shapes::context(left, &pending[..released]);
+    }
     pending.drain(..released);
-    *left = new_left;
     masked
   }
 
@@ -339,7 +340,7 @@ mod tests {
     let mask = mask();
     let input = format!("\u{1}x {ALPHA} synthetic-al");
     for split in 0..input.len() {
-      let (mut pending, mut output, mut left) = (Vec::new(), Vec::new(), None);
+      let (mut pending, mut output, mut left) = (Vec::new(), Vec::new(), Vec::new());
       for (chunk, end) in [(&input.as_bytes()[..split], false), (&input.as_bytes()[split..], true)]
       {
         pending.extend_from_slice(chunk);
@@ -388,7 +389,7 @@ mod tests {
 
   /// `input` through `drain` in two reads split at `split`, the second ending the stream.
   fn streamed(mask: &SecretMask, input: &str, split: usize) -> String {
-    let (mut pending, mut output, mut left) = (Vec::new(), Vec::new(), None);
+    let (mut pending, mut output, mut left) = (Vec::new(), Vec::new(), Vec::new());
     for (chunk, end) in [(&input.as_bytes()[..split], false), (&input.as_bytes()[split..], true)] {
       pending.extend_from_slice(chunk);
       mask.drain(&mut pending, end, &mut left, &mut output);
@@ -424,6 +425,53 @@ mod tests {
   }
 
   #[test]
+  // Every escape form times every shape times every split passes the unit time limit.
+  #[ignore = "integration"]
+  fn a_shape_after_an_escape_is_masked_like_the_unsplit_input_at_every_split() {
+    let mask = shape_mask();
+    for (escape_name, escape) in shapes::escape_forms() {
+      for (shape_name, token) in shapes::forms() {
+        // The work grows with the square of the length, so the two long runs are cut short,
+        // as in the every-byte split test above.
+        let token = token
+          .replace(&shapes::run('b', 811), &shapes::run('b', 64))
+          .replace(&shapes::run('f', 1914), &shapes::run('f', 64));
+        let input = format!("pre {escape}{token} post");
+        let expected =
+          mask.mask_bytes(input.as_bytes()).unwrap_or_else(|| panic!("{escape_name} {shape_name}"));
+        assert!(
+          expected.windows(token.len()).all(|window| window != token.as_bytes()),
+          "{escape_name} {shape_name}"
+        );
+        for split in 0..=input.len() {
+          assert_eq!(
+            streamed(&mask, &input, split).as_bytes(),
+            expected,
+            "{escape_name} {shape_name} split at {split}"
+          );
+        }
+      }
+    }
+  }
+
+  #[test]
+  fn a_token_of_exactly_8kib_at_a_read_boundary_is_masked() {
+    let mask = shape_mask();
+    // `gho_` plus 8188 alphanumerics is exactly 8 KiB.
+    let token = format!("gho_{}", shapes::run('a', 8 * 1024 - 4));
+    for tail in ["", " after"] {
+      let input = format!("pre {token}{tail}");
+      // The first read ends on the token's last byte.
+      let split = "pre ".len() + token.len();
+      assert_eq!(
+        streamed(&mask, &input, split),
+        format!("pre <masked: GitHub token>{tail}"),
+        "tail {tail:?}"
+      );
+    }
+  }
+
+  #[test]
   fn near_miss_tokens_stay_byte_identical() {
     let mask = shape_mask();
     let run = shapes::run;
@@ -445,6 +493,13 @@ mod tests {
         run('a', 50),
         run('b', 300),
       ),
+      // Escape lookalikes before a whole token: `\n` without its backslash, bad percent
+      // hex, CSI parameters with no ESC, and an incomplete `\u` escape all leave the token
+      // inside a plain word.
+      format!("xn{jwt}"),
+      format!("%2G{jwt}"),
+      format!("x[32m{jwt}"),
+      format!("x\\u001{jwt}"),
     ] {
       assert_eq!(mask.mask_str(&text), None, "{text}");
     }
@@ -453,7 +508,7 @@ mod tests {
   #[test]
   fn a_possible_token_start_is_held_until_the_stream_ends() {
     let mask = shape_mask();
-    let (mut pending, mut output, mut left) = (Vec::new(), Vec::new(), None);
+    let (mut pending, mut output, mut left) = (Vec::new(), Vec::new(), Vec::new());
     pending.extend_from_slice(b"got dapi");
     mask.drain(&mut pending, false, &mut left, &mut output);
     assert_eq!(output, b"got ");
@@ -462,11 +517,34 @@ mod tests {
     assert_eq!(output, b"got dapi");
     assert!(pending.is_empty());
     // A line with no token start is not delayed.
-    let (mut pending, mut output, mut left) = (Vec::new(), Vec::new(), None);
+    let (mut pending, mut output, mut left) = (Vec::new(), Vec::new(), Vec::new());
     pending.extend_from_slice(b"a prompt line\n");
     mask.drain(&mut pending, false, &mut left, &mut output);
     assert_eq!(output, b"a prompt line\n");
     assert!(pending.is_empty());
+  }
+
+  #[test]
+  #[ignore = "integration"]
+  fn drain_time_of_50mb_log_text() {
+    use std::time::Instant;
+    let mask = shape_mask();
+    let line = b"2027-01-01T00:00:00Z info worker done in 12ms\n";
+    let chunk = line.repeat(1024); // 36 KiB of ordinary log text
+    let mut pending = Vec::new();
+    let mut output = Vec::new();
+    let mut left = Vec::new();
+    let start = Instant::now();
+    let mut sent = 0usize;
+    while sent < 50 * 1024 * 1024 {
+      let take = (50 * 1024 * 1024 - sent).min(chunk.len());
+      pending.extend_from_slice(&chunk[..take]);
+      sent += take;
+      mask.drain(&mut pending, false, &mut left, &mut output);
+      output.clear();
+    }
+    mask.drain(&mut pending, true, &mut left, &mut output);
+    eprintln!("50 MiB drain\t{:?}", start.elapsed());
   }
 
   #[test]

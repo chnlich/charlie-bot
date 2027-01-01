@@ -26,8 +26,8 @@ struct Stream {
   reader: Option<PipeReader>,
   target: RawFd,
   pending: Vec<u8>,
-  /// The byte before `pending[0]` in the stream, which a token shape's boundary reads.
-  left: Option<u8>,
+  /// The stream bytes before `pending[0]` that the boundary rule reads, at most `LEFT_BYTES` of them.
+  left: Vec<u8>,
 }
 
 impl Stream {
@@ -35,7 +35,7 @@ impl Stream {
   fn open(target: RawFd, attach: impl FnOnce(PipeWriter) -> io::Result<()>) -> io::Result<Self> {
     let (reader, writer) = io::pipe()?;
     attach(writer)?;
-    Ok(Self { reader: Some(reader), target, pending: Vec::new(), left: None })
+    Ok(Self { reader: Some(reader), target, pending: Vec::new(), left: Vec::new() })
   }
 
   /// Read once and write what the mask releases; the byte count, 0 at the end of the stream. A target that no longer

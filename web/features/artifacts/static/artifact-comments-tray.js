@@ -4,7 +4,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       resolveTargetSessionId, sessionNameCache, sessionNameRequests, fetchSessionName, commentState,
       serverSessionId, fallbackSessionLabel, GLOBAL_PREFIX, cancelHide, scheduleHide, injectRoot, TRIGGER_STRIP,
       TRIGGER_SIZE, clamp, clearHover, UI_CLASS, SHORTCUTS, NO_SESSION_MESSAGE, saveDraft, artifactPath,
-      closePopover, setPopoverError, ENTRY_KIND, cleanText, contextFor, targetSessionSuffix, trayStatusOf,
+      closePopover, setPopoverError, ENTRY_KIND, cleanText, RAIL_PADDING, selectedWordsIn,
+      contextFor, targetSessionSuffix, trayStatusOf,
       railIsSide, placeRail, setRailHeight, setGutterBottom, GUTTER_GAP, GUTTER_MIN_BAND, measureCards,
       readCardGeometry, layoutColumn, unmarkBlockIfUnused, clearDraft, batchOrder, buildBatchMessage, dropSent, endWithPeriod,
       pickEntryOf, pickEntryWith, notAQuestionAnswerOf, pickEntry, optionIndexOf, answerIsNotAQuestion, deviceHovers,
@@ -179,7 +180,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       commentState.trigger.addEventListener('click', function(event) {
         event.preventDefault();
         event.stopPropagation();
-        if (commentState.hovered) openPopover(commentState.hovered);
+        var block = commentState.hovered;
+        if (block) openPopover(block, selectedWordsIn(block));
       });
       commentState.trigger.addEventListener('mouseenter', cancelHide);
       commentState.trigger.addEventListener('mouseleave', function() {
@@ -225,7 +227,10 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       commentState.gutter.className = GLOBAL_PREFIX + '-gutter';
       commentState.gutter.style.display = 'none';
       injectRoot(commentState.gutter);
-      new ResizeObserver(railSizeChanged).observe(commentState.dockStack);
+      // The popover margin changes the observed stack itself. Apply it outside the observer delivery.
+      new ResizeObserver(function() {
+        window.requestAnimationFrame(railSizeChanged);
+      }).observe(commentState.dockStack);
       return commentState.dockStack;
     }
 
@@ -235,7 +240,29 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       ensureDock().appendChild(node);
       return node;
     }
-    function openPopover(block) {
+    // In the side rail the box stands level with its passage: a bottom margin lifts it off the controls below it. The
+    // passage's place is read once, so an answer that grows keeps the box's top, and the cards above keep their room.
+    function liftPopover() {
+      var node = commentState.popover;
+      if (!node) return;
+      node.style.marginBottom = '';
+      var thread = node.querySelector('.' + GLOBAL_PREFIX + '-thread');
+      if (thread) thread.style.maxHeight = '';
+      if (!railIsSide()) return;
+      var cards = 0;
+      commentState.anchoredCards.forEach(function(anchored) { cards += anchored.card.offsetHeight + GUTTER_GAP; });
+      var ceiling = cards ? Math.max(cards, GUTTER_MIN_BAND + GUTTER_GAP) : RAIL_PADDING;
+      // Let the answer scroll before the cards need to scroll. Keep the tray fallback on short screens.
+      if (thread && cards) {
+        var controls = commentState.dockStack.getBoundingClientRect().height - thread.getBoundingClientRect().height;
+        var available = window.innerHeight - RAIL_PADDING - controls - ceiling;
+        if (available >= GUTTER_MIN_BAND) thread.style.maxHeight = 'min(58vh, ' + available + 'px)';
+      }
+      var lift = node.getBoundingClientRect().top - Math.max(ceiling, node.cbcPassageTop);
+      if (lift > 0) node.style.marginBottom = lift + 'px';
+    }
+
+    function openPopover(block, words) {
       cancelHide();
       closePopover();
       if (commentState.hovered && commentState.hovered !== block) clearHover();
@@ -295,8 +322,12 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
 
       injectInDock(node);
       commentState.popover = node;
-      node.cbcShowAsk();
+      node.cbcPassageTop = block.getBoundingClientRect().top;
+      node.cbcShowAsk(words);
+      liftPopover();
+      if (!railIsSide()) setRailHeight(false);
       textarea.focus();
+      if (words) textarea.setSelectionRange(textarea.value.length, textarea.value.length);
     }
 
     function submitComment(block, textarea) {
@@ -435,7 +466,10 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       commentState.reflowScheduled = false;
       var side = placeRail();
       if (side) presentGutter();
-      else presentList();
+      else {
+        presentList();
+        liftPopover();
+      }
       setRailHeight(side);
       keepLinkedSection();
       // The trigger keeps its block's place once the rail has moved the page's edge.
@@ -446,6 +480,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     // a textarea is dragged taller. Only the geometry follows here, so the controls and any open edit stay as they are.
     function railSizeChanged() {
       var side = railIsSide();
+      liftPopover();
       setRailHeight(side);
       if (side) {
         setGutterBottom();
@@ -481,6 +516,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
           commentState.trayList.appendChild(card);
         }
       }
+      liftPopover();
       // Only now is the column's bottom final: unanchored comments (every shortcut button makes one) live in the
       // stack's own list.
       setGutterBottom();

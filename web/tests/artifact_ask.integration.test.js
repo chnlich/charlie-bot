@@ -257,7 +257,7 @@ test('a short side rail still scrolls to its buttons beside a conversation', asy
   await resize({width: 1440, height: 700, touch: false});
   await page.evaluate('sessionStorage.clear()');
   await load();
-  for (let i = 0; i < 3; i += 1) {
+  for (let i = 0; i < 6; i += 1) {
     await page.evaluate(OPEN);
     await page.evaluate(`document.querySelector(".__cbc-popover textarea").value = "补充配料示例 ${i}"`);
     await page.evaluate(click('Add'));
@@ -274,8 +274,9 @@ test('a short side rail still scrolls to its buttons beside a conversation', asy
     const boxShown = box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight;
     const dock = document.querySelector(".__cbc-dock");
     dock.scrollTop = dock.scrollHeight;
-    return {width: box.width, boxShown, lastButtonsShown: rect(".__cbc-shortcuts").bottom <= innerHeight};
-  })()`), {width: 440, boxShown: true, lastButtonsShown: true});
+    const fitsRail = box.left >= rect("body").right && box.width <= 440;
+    return {fitsRail, boxShown, lastButtonsShown: rect(".__cbc-shortcuts").bottom <= innerHeight};
+  })()`), {fitsRail: true, boxShown: true, lastButtonsShown: true});
   await page.evaluate('sessionStorage.clear()');
   await resize({width: 1280, height: 900, touch: false});
   await load();
@@ -354,5 +355,67 @@ test('the states of the box and the marks at each window size', {skip: !SHOTS_DI
         await waitFor(`!!document.querySelector(".__cbc-answer") || (${MARK}) === "Answer ready"`, 'poll finished');
       }
     }
+  }
+});
+
+test('a partial selection appends once to the draft beside its passage', async () => {
+  await resize({width: 1920, height: 955, touch: false});
+  await page.evaluate('sessionStorage.clear()');
+  await load();
+  const select = (start, end, outside) => page.evaluate(`(() => {
+    const p = document.querySelector('#passage');
+    const last = ${outside ? 'p.nextElementSibling' : 'p'};
+    getSelection().setBaseAndExtent(p.firstChild, ${start}, last.firstChild, ${end});
+    window.__cbcArtifactParts.setHovered(p);
+    document.querySelector('.__cbc-trigger').click();
+    const field = document.activeElement;
+    return [field.value, field.selectionStart, field.selectionEnd];
+  })()`);
+  await page.evaluate('passage.style.marginTop="1000px"; passage.style.marginBottom="2000px";'
+    + ' passage.scrollIntoView(); document.body.scrollTop += 10');
+  const draft = 'Draft';
+  await page.evaluate(OPEN);
+  await page.evaluate(`document.activeElement.value = "${draft}";`
+    + " document.activeElement.dispatchEvent(new Event('input'))");
+  const close = () => page.evaluate('window.__cbcArtifactParts.closePopover()');
+  await close();
+  const result = await select(2, 7, false);
+  await saveProofScreenshot(page);
+  const value = draft + '\n“' + PASSAGE.slice(2, 7) + '” ';
+  const expected = [value, value.length, value.length];
+  assert.deepEqual(result, expected);
+  const top = 'document.querySelector(".__cbc-popover").getBoundingClientRect().top';
+  assert.equal(await page.evaluate(top), 12);
+  await page.evaluate('document.body.scrollTop -= 300');
+  await sleep(80);
+  assert.equal(await page.evaluate(top), 12);
+  for (const args of [[2, 7, false], [0, PASSAGE.length, false], [1, 3, true]]) {
+    await close();
+    assert.deepEqual(await select(...args), expected);
+  }
+  await page.evaluate(click('Add'));
+  assert.equal(await page.evaluate('window.__cbcArtifactParts.commentState.pending.at(-1).comment'), value.trim());
+});
+
+test('a growing bottom strip keeps a visible passage and leaves a reader who scrolled away alone', async () => {
+  await resize({width: 411, height: 830, touch: true});
+  await page.evaluate('sessionStorage.clear()');
+  await load();
+  await page.evaluate('passage.style.marginTop="1200px"; passage.style.marginBottom="2200px";'
+    + ' passage.scrollIntoView(); document.body.scrollTop -= 420');
+  await page.evaluate(OPEN);
+  const grow = (height) => page.evaluate(
+    `document.querySelector(".__cbc-popover textarea").style.height = "${height}px"`);
+  await grow(300);
+  await sleep(150);
+  await saveProofScreenshot(page);
+  assert.ok(await page.evaluate(
+    'passage.getBoundingClientRect().bottom <= document.body.getBoundingClientRect().bottom + 1'));
+  for (const offset of [500, -900]) {
+    const scroll = await page.evaluate(
+      `passage.scrollIntoView(); document.body.scrollTop += ${offset}; document.body.scrollTop`);
+    await grow(offset > 0 ? 340 : 380);
+    await sleep(150);
+    assert.equal(await page.evaluate('document.body.scrollTop'), scroll);
   }
 });

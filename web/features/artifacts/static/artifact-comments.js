@@ -340,7 +340,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         '.' + GLOBAL_PREFIX + '-dock-side:has(.' + GLOBAL_PREFIX + '-conversation) .' + GLOBAL_PREFIX + '-stack>*{' +
           'width:' + (RAIL_WIDTH - 2 * RAIL_PADDING) + 'px;align-self:flex-end}' +
         '.' + GLOBAL_PREFIX + '-dock-side .' + GLOBAL_PREFIX + '-stack>.' + GLOBAL_PREFIX + '-conversation' +
-          '.' + GLOBAL_PREFIX + '-popover{width:440px}' +
+          '.' + GLOBAL_PREFIX + '-popover{width:100%}' +
         '.' + GLOBAL_PREFIX + '-question{background:#21262d;padding:5px 8px;border-radius:6px;' +
           'font-weight:600;white-space:pre-wrap;margin-bottom:6px}' +
         '.' + GLOBAL_PREFIX + '-failure{color:#ffa198;margin-bottom:8px}' +

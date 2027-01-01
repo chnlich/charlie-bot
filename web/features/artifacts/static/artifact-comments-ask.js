@@ -312,13 +312,17 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         saveText();
       };
       // The box calls this once its parts are in place: its error line then holds the box's own message.
-      node.cbcShowAsk = function() {
+      node.cbcShowAsk = function(words) {
         here.standing = {text: errorLine.textContent, display: errorLine.style.display};
         box = here;
         var ask = askOf(block);
-        if (!ask) return;
-        textarea.value = ask.draft || '';
-        if (ask.state) show(ask);
+        textarea.value = ask && ask.draft || '';
+        var quoted = '“' + words + '”';
+        if (words && !textarea.value.includes(quoted)) {
+          textarea.value += (textarea.value ? '\n' : '') + quoted + ' ';
+          saveText();
+        }
+        if (ask && ask.state) show(ask);
       };
       node.cbcOnClose = function() {
         box = null;

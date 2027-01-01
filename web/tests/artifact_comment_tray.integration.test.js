@@ -722,8 +722,7 @@ const MARK_THIRD = `(() => {
 })()`;
 
 // The boxes the comment layer draws, as the page shows them: width and height, and where each box sits. The trigger
-// sits against the block it is shown for and a card against its anchor. The popover, the tray and the shortcut buttons
-// sit in the fixed dock, so their viewport positions do not depend on the page's content.
+// and side popover follow the block. The bottom strip and its controls stay fixed in the viewport.
 const readLayerBoxes = (blockSelector, anchorSelector) => {
   const box = (el) => el.getBoundingClientRect();
   const size = (el) => ({w: Math.round(box(el).width), h: Math.round(box(el).height)});
@@ -746,7 +745,8 @@ const readLayerBoxes = (blockSelector, anchorSelector) => {
     trigger: trigger ? followingY(trigger, block) : null,
     card: inColumn ? followingY(card, anchor) : place(card),
     tray: place(document.querySelector('.__cbc-tray')),
-    popover: popover ? place(popover) : null,
+    popover: popover && popover.closest('.__cbc-dock-side') ? followingY(popover, block)
+      : popover ? place(popover) : null,
     shortcuts: Array.from(document.querySelectorAll('.__cbc-shortcut')).map(size),
     icons: Array.from(document.querySelectorAll('.__cbc-ui svg')).map(size),
     // Each shape of a rendered icon. An icon inside a hidden control (display: none) has no box on any page, so it is

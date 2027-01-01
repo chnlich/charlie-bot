@@ -5,11 +5,11 @@
 //! Start holds the router until its approval or the router's flow limit, and a link probe until its start timeout. The
 //! answer gives the latest time each Start can end, and tells the user to click Start again from the original tab.
 
-use axum::body::Body;
 use axum::response::Response;
+use charliebot_compat::responses;
 use charliebot_core::config::BrowserLoginConfig;
 use charliebot_html::{EscapeContext, escape};
-use http::{StatusCode, header};
+use http::StatusCode;
 use time::{Duration, OffsetDateTime};
 
 use crate::browser_login::{self, Phase, START_TIMEOUT_SEC};
@@ -88,11 +88,9 @@ fn holds_router(phase: Phase) -> bool {
 
 /// The 409 response of a refused Start, with the holders that the refusal names.
 pub fn response(holders: &[Holder]) -> Response {
-  Response::builder()
-    .status(StatusCode::CONFLICT)
-    .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-    .body(Body::from(page(holders)))
-    .expect("the conflict page builds")
+  let mut response = responses::html(page(holders));
+  *response.status_mut() = StatusCode::CONFLICT;
+  response
 }
 
 /// The 409 body: the router's sentence, then the holders, or the sentence for a server that runs no holder.

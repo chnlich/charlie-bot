@@ -3204,6 +3204,11 @@ const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
 /// whole: a phrase splits on no separator that the name rules could match.
 const PHRASE_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "text/html; charset=utf-8",
+    owner: "infra/compat",
+    hint: "Build the response with `charliebot_compat::responses::html`, and set its status when it is not 200.",
+  },
+  OwnerRow {
     name: "not selectable",
     owner: "runtime/agents",
     hint: "Use `charliebot_agents::provider_refusal::NOT_SELECTABLE`.",

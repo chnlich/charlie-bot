@@ -5243,6 +5243,7 @@ fn capture_runs_directly_on_a_host_without_the_cli() {
   let mut env = sandbox.env();
   env.remove("REMOTE_RUN_EXEC");
   env.remove("README_CAPTURE_CHROME");
+  env.remove("CHARLIEBOT_TEST_CHROME_BIN");
   // A build host has no charliebot CLI on PATH: the stub directory and the system directories only.
   env.insert("PATH".to_string(), format!("{}:/usr/bin:/bin", sandbox.bin().display()));
   let run = run_capture(&env);

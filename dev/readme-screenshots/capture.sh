@@ -8,7 +8,10 @@
 # browser lives there too. The script starts a server, so AGENTS.md "Live Verification" applies: on a
 # host with the charliebot CLI it runs only inside the runner's execution environment — remote-exec
 # exports REMOTE_RUN_EXEC=1 into every command it runs — and a direct run refuses before any build or
-# server start. A build host has no CLI and runs the script directly. Steps, in order:
+# server start. A build host has no CLI and runs the script directly. The trial needs `charlie-code` on the
+# build host's PATH; when the runner's first host lacks it, name one that has it:
+#   REMOTE_RUN_BUILD_HOST=<alias> ENABLE_BUILD_HOST_FAILOVER=0 dev/remote-run/run.sh dev/readme-screenshots/capture.sh
+# Steps, in order:
 #
 #   1. build rust/target/release/{charliebot,charliebot-server,mock-home} when they are missing;
 #   2. write the fabricated session home with `mock-home generate` (240 sessions, view shape, seed 1, English
@@ -17,14 +20,16 @@
 #      own home and a port from the trial range; the live server's port and home stay untouched — and
 #      hand the served command to this script's --inner mode, which fabricates the plan pages, waiting
 #      items and session statuses through the trial server's own API and CLI, then
-#      photographs the four views with the node driver this script writes into its scratch;
+#      photographs the four views with the node driver this script writes into its scratch, which paints a
+#      made-up account quota and context reading over the empty ones the trial server shows;
 #   4. overwrite docs/assets/readme/ui-chat-desktop.png, ui-status-desktop.png, ui-plans-desktop.png
 #      and ui-chat-mobile.png, and print each file's sha256.
 #
 # Viewports: desktop 2100x1560 (the size of the screenshots this replaces); phone 390x844.
 #
-# The browser binary resolves in this order: $README_CAPTURE_CHROME, then google-chrome,
-# chromium-browser, chromium. A candidate counts only when `--version` prints a version line.
+# The browser binary is $README_CAPTURE_CHROME when set. Otherwise it is the first of $CHARLIEBOT_TEST_CHROME_BIN
+# (remote-run sets it to the build host's Playwright Chromium), google-chrome, chromium-browser, chromium. A candidate
+# counts only when `--version` prints a version line.
 #
 # The DevTools-over-pipe driver duplicates the connection class of dev/poor-network/chrome.mjs
 # without its shaping proxy, which a plain http trial server does not need.
@@ -49,6 +54,7 @@ resolve_chrome() {
   if [[ -n ${README_CAPTURE_CHROME:-} ]]; then
     candidates+=("$README_CAPTURE_CHROME")
   else
+    [[ -z ${CHARLIEBOT_TEST_CHROME_BIN:-} ]] || candidates+=("$CHARLIEBOT_TEST_CHROME_BIN")
     candidates+=(google-chrome chromium-browser chromium)
   fi
   local candidate resolved
@@ -384,10 +390,24 @@ async function waitTruthy(page, expression, label, timeoutMs = 10000) {
   throw new Error(\`the page never reached: \${label}\`);
 }
 
+// The trial server has no provider login and the mock sessions carry no token counts, so the account quota strip
+// would read "no data" and the context meter "unknown / unknown". The page's own renderers paint made-up readings
+// over both just before the picture.
+const DEMO_READINGS = \`(() => {
+  renderExtUsage({
+    providers: {'claude:main': {provider: 'claude', provider_label: 'Claude', account: 'main', windows: [],
+      fetched_at: new Date().toISOString()}},
+    quota: {percent: 72, tone: 'ok', next: {at_ms: Date.now() + 3 * 3600 * 1000, who: ['main']}, unread: []},
+  });
+  renderUsageFromData({context_tokens: 84000, context_full: 200000, context_compact_at: 160000, total_cost_usd: null});
+})()\`;
+
 async function shoot(browser, name, prepare) {
   const page = await openPage(browser);
   try {
     await prepare(page);
+    await evaluate(page, DEMO_READINGS);
+    await sleep(300);
     const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
     const file = path.join(outDir, name);
     fs.writeFileSync(file, Buffer.from(data, 'base64'));

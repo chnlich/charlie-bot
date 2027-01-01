@@ -4,7 +4,7 @@
 //! the run. The output the stream did not show is shared among the calls: each call's share follows its own prompt
 //! length when it is priced.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, anyhow, bail};
 use charliebot_core::event_types::{
@@ -133,7 +133,7 @@ pub(crate) fn message_count(objects: &[Value]) -> Option<i64> {
     .map(|line| &line["message"])
     .filter(|message| message["model"] != SYNTHETIC_MODEL)
     .filter_map(|message| message["id"].as_str().filter(|id| !id.is_empty()))
-    .collect::<std::collections::HashSet<_>>();
+    .collect::<HashSet<_>>();
   (!ids.is_empty()).then_some(ids.len() as i64)
 }
 

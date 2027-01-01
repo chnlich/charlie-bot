@@ -1,15 +1,18 @@
 //! The `backup:` section's rules and the exclusion list a snapshot uses.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use charliebot_core::config::SectionValue;
 use charliebot_state_db::{OpenOptions, SessionRow, StateDb};
+use rusqlite::Connection;
 use serde_yaml::Value;
 
 use crate::backup::config::{BackupConfig, NAME, ResticAuth, ResticSettings, section};
+use crate::backup::sqlite::Database;
 use crate::backup::{SelectedPath, exclude_patterns};
 
 fn parse(yaml: &str) -> BackupConfig {
@@ -174,10 +177,8 @@ fn a_linked_usage_directory_leaves_external_files_untouched() {
   let home = tempfile::tempdir().unwrap();
   let outside = tempfile::tempdir().unwrap();
   std::os::unix::fs::symlink(outside.path(), home.path().join("usage")).unwrap();
-  let db = super::sqlite::Database::new(
-    "the usage ledger",
-    charliebot_core::home::default_ledger_path(home.path()),
-  );
+  let db =
+    Database::new("the usage ledger", charliebot_core::home::default_ledger_path(home.path()));
   let staged = db.staged_path();
   std::fs::write(&staged, b"external").unwrap();
 
@@ -208,7 +209,7 @@ fn a_state_database_copy_holds_no_write_longer_than_a_commit() {
           let elapsed = started.elapsed();
           longest = longest.max(elapsed);
           let pause = Duration::from_millis(20).saturating_sub(elapsed);
-          if done.recv_timeout(pause) != Err(mpsc::RecvTimeoutError::Timeout) {
+          if done.recv_timeout(pause) != Err(RecvTimeoutError::Timeout) {
             break;
           }
         }
@@ -227,7 +228,7 @@ fn a_state_database_copy_holds_no_write_longer_than_a_commit() {
   let home = tempfile::tempdir().unwrap();
   let live = home.path().join(charliebot_state_db::FILE_NAME);
   let db = StateDb::open(&live, OpenOptions::default()).unwrap();
-  let conn = rusqlite::Connection::open(&live).unwrap();
+  let conn = Connection::open(&live).unwrap();
   conn
     .execute_batch(
       "CREATE TABLE padding AS
@@ -236,7 +237,7 @@ fn a_state_database_copy_holds_no_write_longer_than_a_commit() {
     )
     .unwrap();
   drop(conn);
-  let database = super::sqlite::Database::new("the state database", live);
+  let database = Database::new("the state database", live);
   let (copy_elapsed, with_copy) = measure(&db, || assert!(database.stage().unwrap()));
   let size_mb = std::fs::metadata(database.staged_path()).unwrap().len() / 1_000_000;
   database.cleanup().unwrap();

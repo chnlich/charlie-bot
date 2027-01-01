@@ -11,6 +11,7 @@
 use std::cmp::Reverse;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Bytes;
@@ -159,7 +160,7 @@ async fn create(State(state): State<SudoApiState>, headers: HeaderMap, body: Byt
     Ok(record) => record,
     Err(detail) => return refused(StatusCode::BAD_REQUEST, &detail),
   };
-  let limit = std::time::Duration::from_secs(15);
+  let limit = Duration::from_secs(15);
   record.passwordless = match tokio::time::timeout(limit, (state.probe)(&record.host)).await {
     Ok(Ok(Some(0))) => true,
     Ok(Ok(Some(1))) => false,

@@ -217,6 +217,9 @@ impl Store {
     if temp_dir.exists() {
       fs::remove_dir_all(temp_dir).map_err(|error| path_error(temp_dir, error))?;
     }
+    if operation.is_ok() {
+      self.note_state_session(&meta.id);
+    }
     operation
   }
 

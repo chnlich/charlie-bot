@@ -149,6 +149,8 @@ mod session_take_over_tests;
 mod settled_runs;
 pub mod sidebar_state;
 pub mod sqlite_copy;
+mod state_live;
+mod state_notes;
 mod state_sync;
 mod status_facts;
 mod status_tree;

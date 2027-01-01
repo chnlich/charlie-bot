@@ -306,6 +306,7 @@ impl Store {
     // The count moves after the offset update too, as the cache clear used to announce. A memo stamped between the
     // rewrite and this update read the new log with the old offset, so it must not survive the recycle.
     self.note_history_change();
+    self.note_state_session(session_id);
     offset_updated?;
     if let Some(previous_live_events) = previous_live_events {
       self.rebase_status_facts_after_archive(

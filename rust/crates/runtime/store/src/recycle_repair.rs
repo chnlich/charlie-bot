@@ -106,6 +106,7 @@ impl Store {
             Ok(true)
           });
         self.note_history_change();
+        self.note_state_session(session_id);
         updated?;
         Ok(old_cache)
       })

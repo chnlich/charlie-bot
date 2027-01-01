@@ -109,7 +109,8 @@ Add the schedule above. The [backup handler](../rust/crates/features/cron/src/ba
 runs retention after the snapshot. It includes memory history and excludes `credentials.yaml`, `credentials/`
 and Git directories under `sessions/` and `state/`. Keep a separate way to recover credentials.
 
-Leave twice the usage ledger’s size free on its filesystem for a consistent copy. If that copy
+Leave twice the size of each database (the usage ledger and `state.sqlite3`) free on its filesystem
+for a consistent copy. If a copy
 fails, the rest of the snapshot can still succeed. The job reports failure, names the omission
 and attempts to notify the host owner. Check the report before choosing a snapshot.
 
@@ -119,7 +120,8 @@ To recover the latest snapshot, create an empty directory and use its path as th
 charliebot backup restore --snapshot latest --target /path/to/empty-directory
 ```
 
-Repeat `--path` to select parts of the profile, for example `--path usage` for the ledger.
+Repeat `--path` to select parts of the profile, for example `--path usage` for the usage ledger or
+`--path state.sqlite3` for the state database.
 
 ## Disk cleanup
 

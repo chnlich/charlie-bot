@@ -155,6 +155,7 @@ impl Store {
       let appended = self.append_syncs.append(&path, || append_event_unsynced(&path, event));
       // The count moves after every attempt: an append whose sync fails can still have written its line.
       self.note_history_change();
+      self.note_state_session(session_id);
       let (line_bytes, ticket) = appended?;
       self.record_appended_line_count(&path, before, line_bytes)?;
       let mut compact = ChatEvent::from_value(event);

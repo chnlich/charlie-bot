@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::thread::Builder;
+use std::time::{Duration, Instant};
 
 use charliebot_core::control_hold::check_disk_wait;
 use charliebot_core::fsutil;
@@ -23,6 +24,7 @@ use charliebot_core::logging::STORE_LOG_TARGET;
 use charliebot_core::off_worker::off_worker;
 
 use crate::lock::lock;
+use crate::state_notes::StateLive;
 #[cfg(any(test, feature = "write-faults"))]
 use crate::write_fault_types::{Write, WriteFaults};
 use crate::{StoreResult, read_set};
@@ -38,6 +40,7 @@ struct FileSync {
   write: StdMutex<()>,
   state: StdMutex<FileSyncState>,
   failures: Arc<AtomicU64>,
+  state_live: Option<Arc<StateLive>>,
   #[cfg(any(test, feature = "write-faults"))]
   faults: Option<Arc<WriteFaults>>,
   #[cfg(test)]
@@ -63,6 +66,8 @@ struct FileSyncState {
 pub(crate) struct AppendSyncs {
   files: StdMutex<HashMap<PathBuf, Arc<FileSync>>>,
   failures: Arc<AtomicU64>,
+  /// Told of each rollback, since a state row may hold what the rollback cut. `None` only in this module's tests.
+  state_live: Option<Arc<StateLive>>,
   #[cfg(any(test, feature = "write-faults"))]
   faults: StdMutex<Option<Arc<WriteFaults>>>,
 }
@@ -73,6 +78,10 @@ pub(crate) struct SyncTicket {
 }
 
 impl AppendSyncs {
+  pub(crate) fn new(state_live: Arc<StateLive>) -> Self {
+    Self { state_live: Some(state_live), ..Self::default() }
+  }
+
   /// Run `write`, which appends one line to `path` without syncing it, and return its byte count with the ticket of
   /// the line's durability.
   pub(crate) fn append(
@@ -88,6 +97,7 @@ impl AppendSyncs {
           write: StdMutex::new(()),
           state: StdMutex::new(FileSyncState::default()),
           failures: Arc::clone(&self.failures),
+          state_live: self.state_live.clone(),
           #[cfg(any(test, feature = "write-faults"))]
           faults: lock(&self.faults, "append sync faults").clone(),
           #[cfg(test)]
@@ -255,7 +265,19 @@ impl FileSync {
         state.running = std::mem::take(&mut state.pending);
         (file_len(&self.path), state.rewrites)
       };
-      match self.flush() {
+      let started = Instant::now();
+      let flushed = self.flush();
+      // `slow_state_commit` is the database's line of the same form, so the two can be counted against each other.
+      let elapsed = started.elapsed();
+      if elapsed >= Duration::from_secs(1) {
+        tracing::warn!(
+          target: STORE_LOG_TARGET,
+          elapsed_ms = elapsed.as_millis(),
+          path = %self.path.display(),
+          "slow_chat_log_sync"
+        );
+      }
+      match flushed {
         Ok(()) => {
           let mut state = lock(&self.state, "append sync state");
           if state.rewrites == rewrites {
@@ -293,6 +315,9 @@ impl FileSync {
     self.failures.fetch_add(1, Ordering::Release);
     let mut batch = std::mem::take(&mut state.running);
     batch.append(&mut state.pending);
+    if let Some(live) = &self.state_live {
+      live.note_rolled_back(&self.path);
+    }
     state.draining = false;
     for sender in batch {
       let _ = sender.send(outcome.clone());

@@ -1484,6 +1484,7 @@ impl Store {
       fsutil::atomic_write_text(&path, &text).map_err(|error| path_error(&path, error))?;
       Ok(text)
     })?;
+    self.note_state_run(session_id, &run.id);
     // The listing keeps what a read of the file gives.
     let record = serde_json::from_str(&text).expect("a written run record parses");
     self.held_run_lists.write(session_id, record, || self.session_records_gen.bump(session_id));

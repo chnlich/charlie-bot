@@ -83,6 +83,7 @@ use charliebot_services::service_names::{
 use charliebot_services::startup_timing::StartupClock;
 use charliebot_services::templating::Templating;
 use charliebot_services::{FeatureContext, RuntimeHooks, RuntimeServices, StartupStop};
+use charliebot_store::Store;
 use nix::sys::signal::{SigHandler, Signal};
 use tokio::runtime::Builder;
 use tokio::signal::unix::{SignalKind, signal};
@@ -477,6 +478,7 @@ async fn run(
         return finish_stop(
           &mut lifespan,
           &mut writer_fence,
+          &state.features.store,
           Instant::now(),
           deadline,
           StopReason::BindFailure,
@@ -531,6 +533,7 @@ async fn run(
   runtime_lag_probe::start(runtime_lag_probe_log);
 
   let state_features = Arc::clone(&state.features);
+  let store = Arc::clone(&state.features.store);
   let service =
     ServiceExt::<Request>::into_make_service_with_connect_info::<ConnectionInfo>(app::build(state));
   let (stop_sender, stop_receiver) = tokio::sync::oneshot::channel::<()>();
@@ -554,6 +557,7 @@ async fn run(
   finish_stop(
     &mut lifespan,
     &mut writer_fence,
+    &store,
     Instant::now(),
     request.deadline,
     StopReason::Signal(request.signal),
@@ -564,6 +568,7 @@ async fn run(
 async fn finish_stop(
   lifespan: &mut Lifespan,
   writer_fence: &mut HomeWriterFence,
+  store: &Arc<Store>,
   shutdown_started: Instant,
   deadline: tokio::time::Instant,
   reason: StopReason,
@@ -571,7 +576,14 @@ async fn finish_stop(
   let mut closes = None;
   for action in stop_sequence(reason) {
     match action {
-      StopAction::Shutdown => closes = Some(stop_lifespan(lifespan, deadline).await),
+      StopAction::Shutdown => {
+        closes = Some(stop_lifespan(lifespan, deadline).await);
+        // After the services, which can still write records while they stop.
+        let store = Arc::clone(store);
+        if let Err(error) = tokio::task::spawn_blocking(move || store.stop_state_live()).await {
+          tracing::error!(%error, "state_live_stop_failed");
+        }
+      }
       StopAction::ReleaseWriterFence => writer_fence.release(),
       StopAction::LogShutdown => {
         log_shutdown(

@@ -12,6 +12,7 @@ use std::time::Instant;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::fsutil;
 use charliebot_core::metadata_slot::{METADATA_FILE_NAME, MetadataFile, MetadataSlot};
+use charliebot_state_db::StateDb;
 use serde_json::{Map, Value};
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -44,6 +45,7 @@ use crate::run_record::RunRecord;
 use crate::scan_flight::ScanFlights;
 use crate::scan_memo::ScanMemo;
 use crate::session_records_gen::SessionRecordsGen;
+use crate::state_notes::StateLive;
 use crate::streaming::StreamingManager;
 #[cfg(test)]
 use crate::task_tree_state::IdentityHook;
@@ -563,6 +565,12 @@ pub struct Store {
   pub(crate) use_parallel_run_scan: bool,
   /// Whether an append whose event no one reads skips the log's line count ([`crate::unindexed_append`]).
   pub(crate) use_unindexed_appends: bool,
+  /// The live state writer's notes and its fault record ([`crate::state_live`]).
+  pub(crate) state_live: Arc<StateLive>,
+  /// The shared `state.sqlite3` write handle, opened on first use by the import or a live write.
+  pub(crate) state_db_slot: StdMutex<Option<Arc<StateDb>>>,
+  /// The sessions a live write touched, so the import's finish check exempts them from its loss count.
+  pub(crate) state_live_written: Arc<StdMutex<BTreeSet<String>>>,
   /// The last tree page computed, kept while the index build, the run-record generation and every history it read
   /// still hold.
   pub(crate) tree_page_memo: StdMutex<Option<CachedTreePage>>,
@@ -608,7 +616,8 @@ impl Store {
     validate_slots(&slots)?;
     let new_session_backend = cfg.backends.new_session_backend();
     let store_id = Uuid::new_v4();
-    let append_syncs = Arc::new(AppendSyncs::default());
+    let state_live = Arc::new(StateLive::new(&cfg.charliebot_home));
+    let append_syncs = Arc::new(AppendSyncs::new(Arc::clone(&state_live)));
     let control = ControlLock::new(store_id, Arc::clone(&append_syncs));
     let store = Self {
       cfg,
@@ -719,6 +728,9 @@ impl Store {
       use_checkpoint_typed_reads: true,
       use_parallel_run_scan: true,
       use_unindexed_appends: true,
+      state_live,
+      state_db_slot: StdMutex::new(None),
+      state_live_written: Arc::new(StdMutex::new(BTreeSet::new())),
       tree_page_memo: StdMutex::new(None),
       #[cfg(any(test, feature = "write-faults"))]
       write_faults: Arc::default(),
@@ -1021,6 +1033,7 @@ impl Store {
       .map_err(|error| crate::path_error(&path, error))?;
     let parsed =
       Arc::new(SessionMetadata::from_json(&serialized, Some(&path.display().to_string()))?);
+    self.note_state_session(&meta.id);
     let signature = settled_signature(&path);
     self.write_listing_entry(&meta.id, true, |cache| {
       cache.insert(
@@ -1458,6 +1471,7 @@ impl Store {
     .await;
     // A removal that stops partway has still changed the run records, so the barrier runs before its error returns.
     self.held_run_lists.drop_list(session_id, || self.session_records_gen.bump(session_id));
+    self.note_state_session(session_id);
     removal
       .map_err(|error| crate::path_error(&session_dir, error))?
       .map_err(|error| crate::path_error(&session_dir, error))?;

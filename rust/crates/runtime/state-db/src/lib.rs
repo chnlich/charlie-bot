@@ -18,6 +18,7 @@
 //!   nanoseconds, and whether its copy is still due.
 
 mod db;
+mod digest;
 mod error;
 mod mark;
 mod reader;
@@ -26,6 +27,7 @@ mod schema;
 mod writer;
 
 pub use db::{OpenOptions, StateDb};
+pub use digest::rows_digest;
 pub use error::{Error, Result};
 pub use mark::FileMark;
 pub use reader::StateReader;

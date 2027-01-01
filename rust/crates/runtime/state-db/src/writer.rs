@@ -12,11 +12,13 @@
 //! [`Error::WriterStopped`](crate::Error::WriterStopped), so no caller waits for ever.
 
 use std::any::Any;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::thread::{Builder, JoinHandle};
+use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 
@@ -61,20 +63,31 @@ pub struct Tx<'a> {
 }
 
 impl Tx<'_> {
-  /// Publish version one only if this transaction sees the expected sessions, runs and open tasks.
-  pub fn finish_import(&self, expected: [usize; 3]) -> Result<()> {
-    let actual = self.conn.query_row(
-      "SELECT count(*), (SELECT count(*) FROM run), count(*) FILTER (WHERE state='open')
-       FROM session",
-      [],
-      |row| Ok([row.get::<_, i64>(0)?, row.get(1)?, row.get(2)?]),
-    )?;
-    if actual != expected.map(|v| v as i64) {
-      return Err(Error::failure(format!(
-        "state counts {actual:?} differ from files {expected:?}"
-      )));
+  /// Publish version one only when every expected session's stored rows still hold the content the file walk
+  /// verified. `expected` maps a session id to [`crate::rows_digest`] of the rows the walk found for it, and
+  /// `live_written` names the sessions a live writer committed since the walk began: a difference there is the
+  /// live writer's newer snapshot, not a loss. The answer is the ids whose rows match neither, empty when every
+  /// session verifies; only then does `user_version` rise to 1.
+  pub fn finish_import(
+    &self,
+    expected: &BTreeMap<String, u128>,
+    live_written: &BTreeSet<String>,
+  ) -> Result<Vec<String>> {
+    let mut lost = Vec::new();
+    for (id, digest) in expected {
+      let session = self.get_session(id)?;
+      let runs = self.session_runs(id)?;
+      if crate::digest::rows_digest(session.as_ref(), &runs) != *digest
+        && !live_written.contains(id)
+      {
+        lost.push(id.clone());
+      }
     }
-    self.set_user_version(1)
+    if !lost.is_empty() {
+      return Ok(lost);
+    }
+    self.set_user_version(1)?;
+    Ok(lost)
   }
 
   pub fn delete_run(&self, session_id: &str, id: &str) -> Result<()> {
@@ -213,6 +226,8 @@ struct Answer {
 /// Run `batch` under one commit and answer every job. The answers go out only after the commit is decided, so a
 /// caller's value always means its work is durable.
 fn run_group(conn: &Connection, shared: &Arc<Shared>, batch: Vec<Job>) {
+  let started = Instant::now();
+  let jobs = batch.len();
   let mut answers: Vec<Answer> = Vec::with_capacity(batch.len());
   let mut group_error = conn.execute_batch("BEGIN IMMEDIATE").err();
   let begun = group_error.is_none();
@@ -268,6 +283,16 @@ fn run_group(conn: &Connection, shared: &Arc<Shared>, batch: Vec<Job>) {
         }
       }
     }
+  }
+  // The same line form the chat-log sync's slow flush leaves, so the two counts compare.
+  let elapsed = started.elapsed();
+  if elapsed >= Duration::from_secs(1) {
+    tracing::warn!(
+      target: charliebot_core::logging::STORE_LOG_TARGET,
+      elapsed_ms = elapsed.as_millis(),
+      jobs,
+      "slow_state_commit"
+    );
   }
 }
 

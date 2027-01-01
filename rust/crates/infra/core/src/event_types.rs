@@ -514,6 +514,7 @@ pub const HOOK_STARTED: &str = "hook_started";
 pub const INFORMATIONAL: &str = "informational";
 pub const MODEL_CONSENT_FALLBACK: &str = "model_consent_fallback";
 pub const MODEL_REFUSAL_FALLBACK: &str = "model_refusal_fallback";
+pub const MODEL_REFUSAL_NO_FALLBACK: &str = "model_refusal_no_fallback";
 pub const NOTIFICATION: &str = "notification";
 pub const PER_TURN_EFFORT_CHANGED: &str = "per_turn_effort_changed";
 pub const PERMISSION_DENIED: &str = "permission_denied";

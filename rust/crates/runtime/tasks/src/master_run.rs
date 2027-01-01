@@ -36,6 +36,7 @@ use crate::master_state::{ContextStateFn, RunTracking, SessionCallbacks, WorkIte
 use crate::midturn_delivery::FreshTranslate;
 use crate::native_session;
 use crate::rate_wait;
+use crate::refusal_retry::{self, RefusalRetry};
 use crate::refused_turn;
 use crate::run_error;
 use crate::run_support::{
@@ -47,6 +48,7 @@ use stop_return::hold_back_run;
 pub(crate) use stop_return::{TurnCancelled, TurnLetGo, is_stop_return};
 
 mod live_record;
+mod refusal;
 mod stop_return;
 mod turn_launch;
 mod watchdog;
@@ -571,6 +573,10 @@ struct TurnProcess<'a> {
   failure_account_label: Option<String>,
   /// The detector of the running process's events, fresh for each process the launch loop builds.
   notices: Option<Box<dyn FallbackDetector>>,
+  /// The refusal-retry state of this turn's refusal episode; disabled on backends without the loop.
+  refusal: RefusalRetry,
+  /// The session id the running attempt's events last reported, which the refusal decision resumes or forks.
+  attempt_session_id: Option<String>,
 }
 
 impl TurnProcess<'_> {
@@ -581,12 +587,16 @@ impl TurnProcess<'_> {
     event: Value,
     watch: Option<&mut (dyn LaunchWatch + '_)>,
   ) -> anyhow::Result<()> {
+    self.refusal.observe(&event);
     let failure_message = charliebot_agents::runs::failure_message(&event);
     crate::midturn_delivery::record_ack(
       &mut self.item.user_event_ids,
       &self.item.task_run.run_id,
       &event,
     )?;
+    if self.refusal.supported() && refusal_retry::refusal_error_result(&event) {
+      return self.hold_refusal_error(attempt, runner, &event, watch).await;
+    }
     if attempt.observe_stream_event(&event, failure_message.is_some()) {
       return TurnAttemptRetry::observe_watch(runner, watch, &event).await;
     }
@@ -615,6 +625,7 @@ impl TurnProcess<'_> {
   }
 
   async fn emit_turn_event(&mut self, event: Value) -> anyhow::Result<()> {
+    refusal_retry::note_attempt_session(&mut self.attempt_session_id, &event);
     let session_id = self.item.session_metadata().id;
     if let Some(notice) = self.notices.as_mut().and_then(|detector| detector.observe(&event)) {
       (self.item.callbacks.persist_and_broadcast)(session_id.clone(), notice).await?;
@@ -672,6 +683,7 @@ impl RunProcess for TurnProcess<'_> {
   ) -> BoxFuture<'a, anyhow::Result<ProcessResult>> {
     Box::pin(async move {
       let mut watch = watch;
+      let (mut launch, base_prompt) = self.arm_refusal_retry(launch)?;
       loop {
         let metadata = self.item.session_metadata();
         self.relay_count.store(relays, Ordering::Release);
@@ -682,6 +694,10 @@ impl RunProcess for TurnProcess<'_> {
         if self.was_built {
           self.record_persisted.store(false, Ordering::Release);
         }
+        // A refusal the last attempt ended on, live or recovered from the dead process's logs, decides the next
+        // launch here: retry on the configured model, fork and rewrite, fall back by category, or end the turn.
+        self.plan_refusal_launch(&mut launch, &base_prompt).await?;
+        // Read after the refusal block: a pending retry's rewritten prompt lives on the launch now.
         let process_prompt = launch
           .prompt
           .clone()
@@ -715,13 +731,13 @@ impl RunProcess for TurnProcess<'_> {
             process_prompt.chars().count(),
             resume_id.is_some_and(|id| !id.is_empty()),
             &self.cwd,
-            launch,
+            &launch,
           );
         }
         self.live.account_label = launch.account_label.clone();
         self.live.record();
         let (extra_flags, resume_session_id) =
-          build_extra_flags(&self.features, &self.option, launch, self.item)?;
+          build_extra_flags(&self.features, &self.option, &launch, self.item)?;
         let mut launch_args = LaunchArgs {
           extra_flags,
           buffer_limit: Some(subprocess_buffer_bytes(&self.item.cfg)?),
@@ -849,6 +865,11 @@ impl RunProcess for TurnProcess<'_> {
           let _ = covered;
           return Err(TurnCancelled.into());
         }
+        // A refused attempt's error events stay held: the refusal decision at the loop's top either retries,
+        // falls back, or ends the turn on the refusal's own report.
+        if self.note_refused_attempt(attempt.attempt_output) {
+          continue;
+        }
         let retry_step = attempt.take_process_retry_step(
           &outcome,
           &self.option.backend_type,
@@ -861,6 +882,7 @@ impl RunProcess for TurnProcess<'_> {
           if launch.resume_id.is_none() {
             *self.cc_session_id.lock().expect("native session id mutex is not poisoned") = None;
           }
+          self.attempt_session_id = None;
           if *self.item.cancel.borrow() {
             *self.cancelled.lock().expect("cancel state mutex is not poisoned") = Some(false);
             return Err(TurnCancelled.into());
@@ -912,7 +934,8 @@ impl RunProcess for SurvivorProcess<'_> {
     watch: Option<&'a mut dyn LaunchWatch>,
     relays: usize,
   ) -> BoxFuture<'a, anyhow::Result<ProcessResult>> {
-    if relays > 0 {
+    // A recovered refusal decision still owes the dead attempt's retry or fallback: run it as a turn.
+    if relays > 0 || self.turn.refusal.attempt_refused() {
       return self.turn.run(launch, watch, relays);
     }
     Box::pin(async move {
@@ -978,7 +1001,11 @@ pub(crate) async fn run_cc(
     cwd.clone(),
     held_native_id.clone(),
   )?;
-  let env = build_master_env(item);
+  let mut env = build_master_env(item);
+  // Only this turn's processes carry the refusal fallback switch; one-shots, lookups and idle compactions of the
+  // same backend keep the CLI's own behavior.
+  let refusal_supported = lifecycle.supports_refusal_retry(&option);
+  refusal_retry::insert_process_env(Some(lifecycle.as_ref()), Some(&option), &mut env);
   let tracker = Arc::new(Mutex::new(RunTimingTracker::new(
     &metadata.id,
     &option.backend_type,
@@ -1013,6 +1040,8 @@ pub(crate) async fn run_cc(
     quota_resets_at: None,
     failure_account_label: None,
     notices: None,
+    refusal: RefusalRetry::new(refusal_supported),
+    attempt_session_id: None,
   };
   let _on_relay = {
     let relay_count = Arc::clone(&relay_count);
@@ -1046,11 +1075,11 @@ pub(crate) async fn run_cc(
       charliebot_services::midturn_delivery::release_run(&process.item.task_run.run_id);
       let covered = cancelled.lock().expect("cancel state mutex is not poisoned").unwrap_or(false);
       tracing::warn!(target: "charliebot_tasks", session = %session_id, action = if covered { "let_go" } else { "terminate" }, "master_cc_cancelled");
-    } else if let Some(refusal) = error.downcast_ref::<LaunchRefused>() {
-      tracing::error!(target: "charliebot_tasks", session = %session_id, error = %refusal, failure = ?refusal.failure, "master_cc_launch_refused");
-      error_msg = Some(refusal.to_string());
-      failure = Some(refusal.failure);
-      refusal_resets_at = refusal.resets_at.map(UtcDateTime::into_inner);
+    } else if let Some(launch_refused) = error.downcast_ref::<LaunchRefused>() {
+      tracing::error!(target: "charliebot_tasks", session = %session_id, error = %launch_refused, failure = ?launch_refused.failure, "master_cc_launch_refused");
+      error_msg = Some(launch_refused.to_string());
+      failure = Some(launch_refused.failure);
+      refusal_resets_at = launch_refused.resets_at.map(UtcDateTime::into_inner);
     } else if is_launch_stopped(&error)
       || is_stopped_stdin_write(&error, || {
         process
@@ -1577,7 +1606,11 @@ pub(crate) async fn resume_cc(
         )?
       };
       let lifecycle = features.hooks.lifecycle_for(&option.backend_type)?;
-      let env = build_master_env(item);
+      let mut env = build_master_env(item);
+      refusal_retry::insert_process_env(Some(lifecycle.as_ref()), Some(&option), &mut env);
+      // The dead process's rotated raw logs rebuild the refusal episode it died inside, so the survivor's first
+      // decision matches the one the dead process would have made.
+      let recovered = refusal_retry::recover_for(lifecycle.as_ref(), &option, &log_dir)?;
       let live = LiveRecord::new(&tracking, item, &option, &callback_cc_session_id)?;
       let mut survivor = SurvivorProcess {
         observed: stream_events.lock().expect("resume event mutex is not poisoned").clone(),
@@ -1606,6 +1639,8 @@ pub(crate) async fn resume_cc(
           quota_resets_at: None,
           failure_account_label: None,
           notices: None,
+          refusal: RefusalRetry::resume(lifecycle.supports_refusal_retry(&option), &recovered),
+          attempt_session_id: recovered.dead_session_id,
         },
       };
       let launches = launch_loop::run_launches(
@@ -1622,7 +1657,9 @@ pub(crate) async fn resume_cc(
       match launches {
         Ok(count) => {
           relays = count;
-          if count > 0 {
+          // A refusal retry runs inside the survivor's own loop, so it counts no relay; its built process still
+          // decides the turn's outcome over the dead process's recorded one.
+          if count > 0 || survivor.turn.was_built {
             exit_code = survivor.turn.last_exit_code.unwrap_or(1);
             error_msg = None;
             if exit_code != 0 {
@@ -1658,11 +1695,11 @@ pub(crate) async fn resume_cc(
             let_go = covered;
             error_msg = None;
             exit_code = 1;
-          } else if let Some(refusal) = error.downcast_ref::<LaunchRefused>() {
-            tracing::error!(target: "charliebot_tasks", session = %metadata.id, error = %refusal, failure = ?refusal.failure, "master_cc_resume_launch_refused");
-            error_msg = Some(refusal.to_string());
-            failure = Some(refusal.failure);
-            refusal_resets_at = refusal.resets_at.map(UtcDateTime::into_inner);
+          } else if let Some(launch_refused) = error.downcast_ref::<LaunchRefused>() {
+            tracing::error!(target: "charliebot_tasks", session = %metadata.id, error = %launch_refused, failure = ?launch_refused.failure, "master_cc_resume_launch_refused");
+            error_msg = Some(launch_refused.to_string());
+            failure = Some(launch_refused.failure);
+            refusal_resets_at = launch_refused.resets_at.map(UtcDateTime::into_inner);
           } else if is_launch_stopped(&error) {
             tracing::info!(target: "charliebot_tasks", session = %metadata.id, error = %error, "master_cc_resume_launch_stopped");
           } else {
@@ -1733,162 +1770,8 @@ pub(crate) async fn resume_cc(
 #[cfg(test)]
 mod side_fork_tests;
 #[cfg(test)]
+mod tests;
+#[cfg(test)]
 mod turn_launch_tests;
 #[cfg(test)]
 mod unresolved_turn_tests;
-#[cfg(test)]
-mod tests {
-  use charliebot_backends::drivers::claude_code::claude_accounts;
-  use charliebot_backends::drivers::claude_code::claude_idle_run::{self, IdleProcessIdentity};
-  use charliebot_backends::drivers::claude_code::claude_lifecycle::ClaudeCodeLifecycle;
-  use charliebot_services::backend::BackendLifecycle;
-  use charliebot_store::metadata::TaskProfile;
-
-  use super::*;
-  use crate::test_fixtures;
-
-  const CC_SESSION_ID: &str = "11111111-2222-3333-4444-555555555555";
-
-  #[tokio::test]
-  async fn turn_context_state_reads_the_current_shared_metadata() {
-    let session_meta = Arc::new(Mutex::new(SessionMetadata::new(
-      "synthetic-session",
-      "Synthetic",
-      TaskProfile::Manager,
-    )));
-    let read: crate::master_queue::ContextStateFn = Arc::new(|_, meta| {
-      Box::pin(async move {
-        let tokens = (meta.backend == "synthetic-updated-backend").then_some(17);
-        Ok((tokens, None))
-      })
-    });
-    let context_state =
-      turn_context_state(Some(read), "synthetic-session".to_string(), Arc::clone(&session_meta));
-
-    session_meta.lock().unwrap().backend = "synthetic-updated-backend".to_string();
-
-    assert_eq!(context_state().await.unwrap(), (Some(17), None));
-  }
-
-  #[test]
-  fn a_vertex_policy_refusal_turn_reports_its_own_error_not_an_authentication_failure() {
-    let refusal = "Failed to authenticate. API Error: 403 litellm.BadRequestError: Vertex_ai_betaException \
-                   BadRequestError - Request rejected in accordance with our terms of use and policies.";
-    let (message, failure) =
-      charliebot_agents::policy_refusal::report_exit_error(Some(refusal.to_string()), None);
-    let mut extras = Map::new();
-    add_auto_failure_extras(message.as_deref(), failure, None, &mut extras);
-    assert_eq!(extras[FINISH_FAILURE_REASON], json!("access_refused"));
-    assert_eq!(extras[FINISH_POLICY_REFUSED], json!(true));
-    assert!(
-      !extras[FINISH_ERROR_MESSAGE].to_string().contains("Failed to authenticate"),
-      "{extras:?}"
-    );
-  }
-
-  #[tokio::test]
-  async fn idle_argv_matches_the_master_turn_except_for_wait_guard_and_json_mode() {
-    let root = tempfile::tempdir().unwrap();
-    let account_dir = root.path().join("account-a");
-    test_fixtures::write_login(&account_dir);
-    test_fixtures::write_transcript(&account_dir, CC_SESSION_ID);
-    let tasks = test_fixtures::claude_tasks(
-      &root.path().join("home"),
-      &test_fixtures::claude_config(Some(account_dir.as_path())),
-    );
-    let features = &tasks.features;
-    let queue = Arc::clone(&tasks.queue);
-    let meta = test_fixtures::manager_session(
-      features,
-      "idle_argv_matches_the_master_turn_except_for_wait_guard_and_json_mode",
-      "fable",
-      Some("acct-a"),
-      CC_SESSION_ID,
-    )
-    .await;
-    let cfg = features.config.get().unwrap();
-    let option = cfg.get_backend_option("fable").unwrap().clone();
-    let item = test_fixtures::work_item(&queue, features, meta.clone());
-    let ctx = turn_launch_context(
-      Arc::clone(&queue) as Arc<dyn RunTracking>,
-      &item,
-      option.clone(),
-      root.path().join("session"),
-      Some(CC_SESSION_ID.to_string()),
-    )
-    .unwrap();
-
-    // The master turn path, as TurnProcess::run builds one process of a turn.
-    let lifecycle = ClaudeCodeLifecycle::new();
-    lifecycle.bind_pool(Arc::clone(&tasks.pool)).unwrap();
-    let launch = lifecycle.place(&ctx).await.unwrap();
-    let (extra_flags, resume_session_id) =
-      build_extra_flags(features, &option, &launch, &item).unwrap();
-    let launch_args = LaunchArgs {
-      extra_flags,
-      buffer_limit: Some(subprocess_buffer_bytes(&cfg).unwrap()),
-      instructions_content: item.task_instructions.clone(),
-      instructions_file: None,
-      resume_session_id,
-      log_dir: Some(root.path().join("run")),
-      cgroup_session_id: Some(meta.id.clone()),
-      remote_launch: None,
-      backend_kwargs: launch
-        .backend_kwargs
-        .iter()
-        .filter(|(key, _)| key.as_str() != "extra_flags")
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect(),
-      manager_turn: false,
-    };
-    let turn =
-      backend_types::build_backend(Arc::clone(&features.hooks), &option, &cfg, launch_args)
-        .unwrap();
-    let expected = turn.backend.build_command(&item.user_content).unwrap();
-
-    // The idle path, as the trigger path builds its process for the same account.
-    let account =
-      claude_accounts::account_by_label(&cfg, launch.account_label.as_deref()).unwrap().unwrap();
-    let identity = IdleProcessIdentity {
-      session_id: meta.id.clone(),
-      cc_session_id: CC_SESSION_ID.to_string(),
-      run_kind: RunKind::ManagerTurn,
-    };
-    let (argv, _env) = claude_idle_run::build_idle_process(
-      Arc::clone(&features.hooks),
-      &cfg,
-      &option,
-      &account,
-      identity,
-      &Env::new(),
-    )
-    .unwrap();
-
-    let settings_index = expected.iter().position(|value| value == "--settings").unwrap();
-    let turn_settings: Value = serde_json::from_str(&expected[settings_index + 1]).unwrap();
-    let idle_settings: Value = serde_json::from_str(&argv[settings_index + 1]).unwrap();
-    assert!(turn_settings.pointer("/hooks/PreToolUse").is_some());
-    assert_eq!(
-      idle_settings.pointer("/hooks/PreToolUse"),
-      Some(&serde_json::json!([{
-        "matcher": "Bash",
-        "hooks": [{"type": "command", "command": "charliebot foreground-cap"}]
-      }])),
-      "the idle process carries the foreground cap and no guard"
-    );
-
-    let mut comparable_expected = expected.clone();
-    comparable_expected[settings_index + 1] = idle_settings.to_string();
-    let format_index =
-      comparable_expected.iter().position(|value| value == "--input-format").unwrap();
-    assert_eq!(
-      &expected[format_index..format_index + 3],
-      &["--input-format", "stream-json", "--replay-user-messages"]
-    );
-    assert!(!argv.iter().any(|value| value == "--input-format"));
-    assert_eq!(
-      argv,
-      [&comparable_expected[..format_index], &comparable_expected[format_index + 3..]].concat()
-    );
-  }
-}

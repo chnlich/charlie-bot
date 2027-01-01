@@ -57,11 +57,13 @@ use crate::backend_retry::RetryCounters;
 use crate::completion::TaskCompletion;
 use crate::midturn_delivery::FreshTranslate;
 use crate::rate_wait::{self, Target};
+use crate::refusal_retry::{self, RefusalRetry};
 use crate::run_support::{
   StreamEvent, extra_flags_of, read_stderr_tail, stream_event_channel, subprocess_buffer_bytes,
 };
 
 mod live_input;
+mod refusal;
 mod turns;
 mod watchdog;
 
@@ -217,6 +219,8 @@ pub struct Worker {
   completion: Arc<TaskCompletion>,
   /// The prompt that a turn-end continuation sends: the next launch takes it, and a launch's own prompt wins.
   turn_prompt: Mutex<Option<String>>,
+  /// The refusal-retry state of the current turn's episode, shared by the event stream and the process runner.
+  refusal: tokio::sync::Mutex<RefusalRetry>,
 }
 
 /// What the last process of a run left behind, which the terminal events read.
@@ -231,6 +235,7 @@ impl Worker {
   pub fn new(features: Arc<FeatureContext>, spec: WorkerSpec) -> anyhow::Result<Self> {
     let data_dir =
       spec.events_log.parent().context("the events log path has no directory")?.to_path_buf();
+    let refusal_supported = refusal_retry::supported(&features.hooks, spec.backend_option.as_ref());
     Ok(Self {
       features,
       cfg: spec.cfg,
@@ -258,6 +263,7 @@ impl Worker {
       last: Mutex::new(None),
       completion: spec.completion,
       turn_prompt: Mutex::new(None),
+      refusal: tokio::sync::Mutex::new(RefusalRetry::new(refusal_supported)),
     })
   }
 
@@ -312,7 +318,7 @@ impl Worker {
         };
         process.run(&launch, None, 0).await?;
       }
-      Some(option) => self.run_turns(&mut process, &sink, option).await?,
+      Some(option) => self.run_turns(&mut process, &sink, option, None).await?,
     }
     let last = self
       .last
@@ -395,11 +401,17 @@ impl Worker {
       follow: Some(follow),
       spawn: WorkerProcess::new(self, Arc::clone(&sink)),
     };
+    // The dead process's rotated raw logs rebuild the refusal episode it died inside, so the first turn's first
+    // decision matches the one the dead process would have made.
+    let recovered = self.recovered_refusal().await?;
     match self.backend_option.as_ref() {
       Some(option) if self.held_native_id.is_some() && self.improve_host().is_none() => {
-        self.run_turns(&mut process, &sink, option).await?
+        self.run_turns(&mut process, &sink, option, recovered).await?
       }
       _ => {
+        if let Some(recovered) = &recovered {
+          self.seed_recovered(recovered).await;
+        }
         let launch = Launch {
           backend_kwargs: Map::new(),
           resume_id: None,
@@ -472,6 +484,7 @@ impl Worker {
       }
       translator(raw)
     };
+    let refusal_state = &self.refusal;
     let mut handle_follow_event = |event| {
       let sink = Arc::clone(sink);
       let failure = Arc::clone(&failure);
@@ -489,6 +502,11 @@ impl Worker {
           {
             return Ok(());
           }
+        }
+        // The followed process's refusal signals feed the same watch a spawned attempt's do; its errored result is
+        // held back so the refusal decision, not the member-failure sort, records how the attempt ended.
+        if refusal_retry::observe_event(refusal_state, &event).await {
+          return Ok(());
         }
         let mut watch = watch.lock().await;
         let mut notices = notices.lock().await;
@@ -888,6 +906,12 @@ impl Worker {
         }
         Some(stream_event) = receiver.recv() => {
           let StreamEvent { event, acknowledged } = stream_event;
+          // A refusal's errored result is held back: persisting it would end the run as a quota or member
+          // failure before the refusal decision at the attempt's end retries, falls back, or reports the refusal.
+          if refusal_retry::observe_event(&self.refusal, &event).await {
+            let _ = acknowledged.send(Ok(()));
+            continue;
+          }
           let result = async {
             let terminate_now = handle_event(
               sink,
@@ -1050,8 +1074,11 @@ impl RunProcess for WorkerProcess<'_> {
     Box::pin(async move {
       let mut watch = watch;
       let mut launch = launch.clone();
-      let env = self.worker.process_env()?;
+      let (env, lifecycle, base_prompt) = self.arm_refusal_retry(&mut launch).await?;
       loop {
+        // A refusal the last attempt ended on, live or recovered from the dead process's logs, decides the next
+        // launch here: retry on the configured model, fork and rewrite, fall back by category, or end the run.
+        self.plan_refusal_launch(&mut launch, lifecycle.as_deref(), &base_prompt).await?;
         backend_retry::reset_worker_attempt(
           &self.sink.produced_output,
           &self.sink.failure_messages,
@@ -1071,6 +1098,11 @@ impl RunProcess for WorkerProcess<'_> {
           }
           other => other,
         };
+        // A refused attempt's exit is not the run's end: the loop's top decides the retry, the fork, the
+        // fallback, or the refusal's own report.
+        if result.is_ok() && self.refusal_ended().await {
+          continue;
+        }
         let Err(error) = result else { return result };
         let error = keyed_run_failure(error, self.worker.improve_host().is_some());
         let Some(quota) = error.downcast_ref::<QuotaExhaustedError>() else { return Err(error) };
@@ -1159,6 +1191,14 @@ impl RunProcess for ResumeProcess<'_> {
             .worker
             .follow_resumed(&self.sink, follow, watch, launch.account_label.as_deref())
             .await;
+          // The dead process's refusal decision is still owed: the spawn runner plans it on the recovered state
+          // instead of reporting the recorded refusal outcome. The follow's watch is spent; the retry needs none.
+          // The followed process's own output joins the dead scan's in the attempt's output flag.
+          if result.is_ok()
+            && self.worker.refusal_owed(self.sink.produced_output.load(Ordering::Acquire)).await
+          {
+            return self.spawn.run(launch, None, relays).await;
+          }
           let Err(mut error) = result else { return result };
           if let Some(quota) = error.downcast_mut::<QuotaExhaustedError>() {
             let built = self.worker.build_resumed_backend()?;
@@ -1602,78 +1642,6 @@ impl Worker {
 }
 
 #[cfg(test)]
-mod run_log_tests {
-  use super::*;
-
-  #[test]
-  fn run_event_writer_omits_only_thinking_token_events() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("events.jsonl");
-    let mut file = File::create(&path).unwrap();
-    let thinking = json!({"type": "system", "subtype": "thinking_tokens", "estimated_tokens": 1});
-    let assistant = json!({"type": "assistant", "subtype": "thinking_tokens"});
-    let other_system = json!({"type": "system", "subtype": "compact_boundary"});
-
-    append_run_event(&mut file, &path, &thinking).unwrap();
-    append_run_event(&mut file, &path, &assistant).unwrap();
-    append_run_event(&mut file, &path, &other_system).unwrap();
-
-    let mut expected = event_line(&assistant);
-    expected.extend(event_line(&other_system));
-    assert_eq!(fs::read(path).unwrap(), expected);
-    assert_eq!(
-      thinking["subtype"], "thinking_tokens",
-      "the stored-line filter does not mutate forwarded events"
-    );
-  }
-}
-
+mod improve_exit_tests;
 #[cfg(test)]
-mod improve_exit_tests {
-  use super::*;
-
-  #[test]
-  fn a_marked_exit_eight_on_a_remote_launch_maps_to_token_short() {
-    let stderr = "improve launch: token-short: access token life is short";
-    let failure = improve_token_short_failure(8, stderr, true)
-      .expect("the launcher refusal maps to a member failure");
-
-    assert_eq!(failure.failure(), MemberFailure::TokenShort);
-    assert_eq!(failure.resets_at, None);
-    assert_eq!(failure.to_string(), stderr);
-  }
-
-  #[test]
-  fn an_unmarked_exit_eight_or_a_local_exit_does_not_map_to_token_short() {
-    assert!(improve_token_short_failure(8, "agent finished with exit code 8", true).is_none());
-    assert!(
-      improve_token_short_failure(8, "improve launch: token-short: short", false).is_none(),
-      "a local agent does not use the improve launcher's exit contract"
-    );
-    assert!(
-      improve_token_short_failure(1, "improve launch: token-short: short", true).is_none(),
-      "the stderr marker cannot override another exit code"
-    );
-  }
-
-  #[test]
-  fn a_keyed_access_refusal_is_a_token_shortage_and_the_other_classes_keep_theirs() {
-    let text = "Failed to authenticate: OAuth token revoked.";
-    let failure_of = |error: anyhow::Error| {
-      let quota =
-        error.downcast_ref::<QuotaExhaustedError>().expect("the run ends in a member failure");
-      (quota.failure(), quota.resets_at, quota.to_string())
-    };
-
-    let keyed = keyed_run_failure(QuotaExhaustedError::refused(text).into(), true);
-    assert_eq!(failure_of(keyed), (MemberFailure::TokenShort, None, text.to_string()));
-    let unkeyed = keyed_run_failure(QuotaExhaustedError::refused(text).into(), false);
-    assert_eq!(failure_of(unkeyed).0, MemberFailure::AccessRefused);
-    let quota = keyed_run_failure(QuotaExhaustedError::new("quota spent", None).into(), true);
-    assert_eq!(
-      failure_of(quota).0,
-      MemberFailure::Quota,
-      "a keyed spent quota keeps its quota class"
-    );
-  }
-}
+mod run_log_tests;

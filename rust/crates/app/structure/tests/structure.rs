@@ -4467,6 +4467,14 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
     file: "rust/crates/runtime/tasks/src/delivery_mode_merge.rs",
     reason: "The Chinese route verbs and negations in a task spec, which the merge-script check reads; no browser shows them.",
   },
+  UiTextExemption {
+    file: "rust/crates/runtime/tasks/src/refusal_retry/mod.rs",
+    reason: "The continuation prompt a refused run's fallback attempt sends; the agent backend's model reads it, and no page shows it.",
+  },
+  UiTextExemption {
+    file: "rust/crates/runtime/tasks/src/refusal_retry/rewrite.rs",
+    reason: "The Chinese words the retry's prompt rewrite substitutes in a refused attempt's prompt; the model reads the result, and no page shows it.",
+  },
 ];
 
 /// One line of a surface that holds a Han, kana or Hangul letter.

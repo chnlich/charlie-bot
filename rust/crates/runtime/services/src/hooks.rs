@@ -5,6 +5,7 @@ mod bound_tasks;
 mod config_document;
 mod contracts;
 mod draft_ops;
+mod free_contracts;
 mod handler_sessions;
 mod idle;
 mod registration;

@@ -11,6 +11,7 @@ use super::contracts::{
   StatusHoldsFn, SudoIsPendingFn, TemplateGlobalScope, UsageResolverConstructor, WebSocketRequest,
   WorktreeRemovalFn,
 };
+pub use super::free_contracts::*;
 use crate::account_usage::AccountProvider;
 use crate::auto_reply::AutomaticState;
 use crate::child_env::Env;
@@ -46,7 +47,6 @@ use futures_util::future::{BoxFuture, Shared};
 use serde_json::{Map, Value};
 use std::any::Any;
 use std::collections::HashSet;
-use std::fmt::{Display, Formatter};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -128,9 +128,6 @@ pub trait DraftOps: Send + Sync {
 pub trait AutoReplyStatus: Send + Sync {
   fn automatic(&self, features: &FeatureContext, session: &str) -> anyhow::Result<AutomaticState>;
 }
-
-pub type StoredInputHook =
-  Arc<dyn Fn(charliebot_store::ChatEvent) -> BoxFuture<'static, ()> + Send + Sync>;
 
 /// The hooks the static wiring fills at startup. The server shares it read-only (`Arc<RuntimeHooks>`).
 pub struct RuntimeHooks {
@@ -493,7 +490,6 @@ pub type LoginWaitsFn =
 /// (`bound_next_fire`). It reads no session history, so the caller checks that a named session is open.
 pub type BoundNextFireFn = fn(&Arc<FeatureContext>, UtcDateTime) -> anyhow::Result<HashSet<String>>;
 
-pub type ArmIdleFn = Arc<dyn Fn(String) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
 pub type IdleDueFn = fn(&Arc<FeatureContext>, &str, UtcDateTime) -> anyhow::Result<bool>;
 
 /// The reader of the sessions' news (`session_news`): the features, the session that reads, and the time its replies
@@ -508,13 +504,6 @@ pub type SessionNewsFn = Arc<
 /// The reader of the sessions that enabled scheduled tasks bind to one named handler (`handler_sessions`). A feature
 /// reads each such session's log without reading the cron files itself.
 pub type HandlerSessionsFn = fn(&FeatureContext, &str) -> anyhow::Result<Vec<String>>;
-
-/// One enabled scheduled task and the session it binds.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BoundTask {
-  pub task: String,
-  pub session_id: String,
-}
 
 /// The reader of every enabled scheduled task that binds a session (`bound_tasks`). A task whose file is broken is
 /// left out.
@@ -642,41 +631,6 @@ pub type UserDmFn =
 /// The sender of a DM to the host owner (`slack.owner_dm`).
 pub type OwnerDmFn =
   for<'a> fn(&'a FeatureContext, &'a str) -> BoxFuture<'a, anyhow::Result<String>>;
-
-/// The `backend_kwargs` key that carries a lifecycle's extra CLI flags. The Claude lifecycle writes it, and the task
-/// layer and the Claude factory read it, so they match this name instead of spelling it.
-pub const EXTRA_FLAGS_BACKEND_KWARG: &str = "extra_flags";
-
-/// The `backend_kwargs` key that carries a Claude account's launch object, with its label and config directory. The
-/// Claude lifecycle and the idle-compaction build write it, and the Claude factory reads the directory from it. The
-/// session-metadata field that keeps the account label is `CLAUDE_ACCOUNT_FIELD`, a separate key with the same spelling.
-pub const CLAUDE_ACCOUNT_KWARG: &str = "claude_account";
-
-/// The least access-token life, in seconds, that a keyed round's login must have to start. The server selects the
-/// Claude login with it, and the launcher reads it from `IMPROVE_TOKEN_MIN_SECONDS` for its own check. A round that
-/// outlives its token, or whose token the login loses mid-round, ends as a token shortage: the pool's next member runs
-/// the round, and no member is recorded out.
-pub const IMPROVE_TOKEN_MIN_SECONDS: u64 = 14_400;
-
-/// The exit code of the improve launcher when the round's login has less access-token life than
-/// [`IMPROVE_TOKEN_MIN_SECONDS`]. The round starts nothing, and the run moves to another member.
-pub const IMPROVE_TOKEN_SHORT_EXIT: i32 = 8;
-
-/// The instructions file an agent backend auto-detects in its session cwd. Codex, OpenCode and Charlie Code share
-/// this name.
-pub const AGENTS_INSTRUCTIONS_FILE_NAME: &str = "AGENTS.md";
-
-/// The instructions file Claude Code auto-detects. Codex reads it as its project-doc fallback when a worktree holds
-/// no `AGENTS.md`.
-pub const CLAUDE_INSTRUCTIONS_FILE_NAME: &str = "CLAUDE.md";
-
-impl Display for LaunchRefused {
-  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-    f.write_str(&self.message)
-  }
-}
-
-impl std::error::Error for LaunchRefused {}
 
 /// What the runtime gives a backend's idle-compaction hook after a round (`claude_idle_compaction.arm`).
 pub struct IdleArmContext<'a> {
@@ -897,6 +851,44 @@ pub trait BackendLifecycle: Send + Sync {
     Ok(true)
   }
 
+  /// Whether `option`'s model takes the refusal-retry loop: its turn and worker processes carry
+  /// [`BackendLifecycle::refusal_retry_env`], and a refusal in their event stream drives the retry and the
+  /// category fallback. One-shots, lookups and idle compactions of the same type keep the backend's own behavior.
+  fn supports_refusal_retry(&self, _option: &BackendOption) -> bool {
+    false
+  }
+
+  /// The environment pair a refusal-retry process carries, set only while [`BackendLifecycle::supports_refusal_retry`]
+  /// answers true. `None` for a type with no such mode.
+  fn refusal_retry_env(&self) -> Option<(&'static str, &'static str)> {
+    None
+  }
+
+  /// The model a refusal of `category` continues on. `event_model` is the substitute the refusal event itself
+  /// names and wins when present; `None` when neither the event nor the category names a target.
+  fn refusal_fallback_model(
+    &self,
+    _option: &BackendOption,
+    _event_model: Option<&str>,
+    _category: Option<&str>,
+  ) -> Option<String> {
+    None
+  }
+
+  /// The session id of a transcript fork that keeps the conversation before `refused_user_uuid` under a fresh id,
+  /// or `None` when the transcript has no clean predecessor to keep. `backend_kwargs` are the refused launch's own,
+  /// so a pooled login's config dir resolves the same way the launch did.
+  fn refusal_fork<'a>(
+    &'a self,
+    _cfg: &'a CharlieBotConfig,
+    _option: &'a BackendOption,
+    _backend_kwargs: &'a Map<String, Value>,
+    _session_id: &'a str,
+    _refused_user_uuid: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<Option<String>>> {
+    Box::pin(async { Ok(None) })
+  }
+
   /// The serve transport of this type's processes, when they answer each turn over a local protocol
   /// (`TransportKind::Serve`). The default is `None`: the processes write a raw log or their final stdout.
   fn serve_transport(&self) -> Option<Arc<dyn ServeTransport>> {
@@ -913,16 +905,6 @@ pub type RouterBuilder = Arc<dyn Fn(&Arc<FeatureContext>) -> Router + Send + Syn
 /// One WebSocket handler. The gate supplies the same feature context used to build package routers.
 pub type WebSocketHandler =
   fn(Arc<FeatureContext>, WebSocketRequest) -> BoxFuture<'static, Response>;
-
-/// What the server checks before it calls a WebSocket handler.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WebSocketAdmission {
-  /// The server's own `Origin`, when sent, and the access key as the `token` query parameter.
-  AccessKey,
-  /// A browser extension's `Origin` alone. The handler admits the peer by the first message, so no credential is part
-  /// of the URL.
-  Extension,
-}
 
 /// One registered router.
 pub struct RouterRegistration {
@@ -961,10 +943,6 @@ pub trait FileView: Send + Sync {
 /// A startup check (`wiring.register_startup_check`) runs once before the server serves. It reads the registry, so it
 /// can resolve the usage sources and backend attributions the packages registered. It fails with its message.
 pub type StartupCheckFn = fn(&RuntimeHooks, &CharlieBotConfig) -> Result<(), String>;
-
-/// A config notice: one line for the operator about a config that loads and needs an edit, or `None`. The server
-/// start and `--check-config` print it.
-pub type ConfigNoticeFn = fn(&CharlieBotConfig) -> Option<String>;
 
 /// A scheduled handler (`scheduled_handlers.register_handler`): a cron task with `handler: <name>` awaits it with the
 /// task's `handler_args` (an empty map when the task sets none). The `Ok` string is the fire's summary; an empty summary

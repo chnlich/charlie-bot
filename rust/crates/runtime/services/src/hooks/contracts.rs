@@ -523,6 +523,14 @@ pub struct LaunchRefused {
   pub resets_at: Option<UtcDateTime>,
 }
 
+impl Display for LaunchRefused {
+  fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    f.write_str(&self.message)
+  }
+}
+
+impl std::error::Error for LaunchRefused {}
+
 /// Which run a launch belongs to: a master turn or a task run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LaunchKind {

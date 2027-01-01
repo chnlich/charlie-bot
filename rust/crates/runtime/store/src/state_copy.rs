@@ -17,7 +17,8 @@ use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_state_db::{FileMark, StateDb};
 
 use crate::Store;
-use crate::state_sync::{Opener, Rows};
+use crate::state_messages::stamp_message_sig;
+use crate::state_sync::{Opener, Rows, write_message_diff};
 
 /// The `user_version` at which the database decides and rows owe their file copies.
 const OWED_COPIES_VERSION: u32 = 2;
@@ -253,10 +254,11 @@ impl Store {
       .ok_or_else(|| anyhow::anyhow!("{} vanished right after its write", path.display()))
   }
 
-  /// The session's rows as its files state them now — the import's own read.
+  /// The session's rows as its files state them now — the import's own read, message rows included:
+  /// the kept files' derivation lands whole.
   fn file_rows_now(&self, id: &str) -> Result<Rows> {
     let marks = self.state_marks(id)?;
-    self.file_rows(id, &marks)
+    self.file_rows(id, &marks, true)
   }
 
   /// Land one decided copy step: settle the mark, count the write, or take the session's rows from the files.
@@ -322,6 +324,10 @@ impl Store {
           tx.upsert_run(row)?;
         }
       }
+      // The message rows have no file copy of their own: the kept files' derivation lands whole.
+      let stored_messages = tx.session_messages(&id)?;
+      write_message_diff(tx, &id, &stored_messages, &rows.messages)?;
+      stamp_message_sig(tx, &id)?;
       Ok(())
     })?;
     Ok(())

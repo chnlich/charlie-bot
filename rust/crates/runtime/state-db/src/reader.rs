@@ -11,7 +11,7 @@ use std::time::Duration;
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 
 use crate::error::{Error, Result};
-use crate::rows::{self, RunRow, SessionRow};
+use crate::rows::{self, MessageRow, RunRow, SessionRow};
 use crate::writer::user_version as conn_user_version;
 
 /// How many read-only connections the pool holds. Reads are cheap and short; a few connections cover concurrent
@@ -32,21 +32,41 @@ struct ReaderPool {
   conns: Vec<Mutex<Connection>>,
   /// Round-robin start for picking a connection.
   next: AtomicUsize,
+  /// The session column list the file's schema answers: the current one, or the legacy list that reads
+  /// `msg_sig` as NULL on a file a write open has not migrated yet.
+  session_columns: &'static str,
+  /// Whether the file has the `message` table; a pre-message file answers no message rows.
+  has_messages: bool,
 }
 
 impl StateReader {
-  /// Read both tables at one point in time, even if a batch commits between the two queries.
-  pub fn session_snapshot(&self, id: &str) -> Result<(Option<SessionRow>, Vec<RunRow>)> {
+  /// Read the session and run tables at one point in time, even if a batch commits between the
+  /// queries. `with_messages` adds the message rows to the same snapshot; a caller that never reads
+  /// them — the live writer — passes false and pays nothing for the table.
+  pub fn session_snapshot(
+    &self,
+    id: &str,
+    with_messages: bool,
+  ) -> Result<(Option<SessionRow>, Vec<RunRow>, Vec<MessageRow>)> {
     let mut conn = self.conn();
     let tx = conn.transaction()?;
-    let snapshot = (rows::get_session(&tx, id)?, rows::session_runs(&tx, id)?);
+    let snapshot = (
+      rows::get_session_cols(&tx, id, self.pool.session_columns)?,
+      rows::session_runs(&tx, id)?,
+      if with_messages { self.session_messages_on(&tx, id)? } else { Vec::new() },
+    );
     tx.commit()?;
     Ok(snapshot)
   }
 
   pub fn session_ids(&self) -> Result<Vec<String>> {
     let conn = self.conn();
-    let mut stmt = conn.prepare("SELECT id FROM session UNION SELECT session_id FROM run")?;
+    let union = if self.pool.has_messages {
+      "SELECT id FROM session UNION SELECT session_id FROM run UNION SELECT session_id FROM message"
+    } else {
+      "SELECT id FROM session UNION SELECT session_id FROM run"
+    };
+    let mut stmt = conn.prepare(union)?;
     Ok(stmt.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
   }
   pub fn unended_runs(&self) -> Result<Vec<crate::RunRow>> {
@@ -70,11 +90,21 @@ impl StateReader {
       // connection before serving.
       quick_check(&conns[0], path)?;
     }
+    // A file a write open has not migrated yet answers the legacy session columns and no message rows; the
+    // read-only open cannot migrate it, so the pool reads what the file's schema holds.
+    let session_columns = if has_column(&conns[0], "session", "msg_sig")? {
+      crate::schema::SESSION_COLUMNS
+    } else {
+      crate::schema::SESSION_COLUMNS_LEGACY
+    };
+    let has_messages = has_table(&conns[0], "message")?;
     Ok(Self {
       pool: Arc::new(ReaderPool {
         path: path.to_path_buf(),
         conns: conns.into_iter().map(Mutex::new).collect(),
         next: AtomicUsize::new(0),
+        session_columns,
+        has_messages,
       }),
     })
   }
@@ -87,13 +117,24 @@ impl StateReader {
   /// The session row `id`, or `None`.
   pub fn get_session(&self, id: &str) -> Result<Option<SessionRow>> {
     let conn = self.conn();
-    rows::get_session(&conn, id)
+    rows::get_session_cols(&conn, id, self.pool.session_columns)
   }
 
   /// The children of the session `task_parent_id`.
   pub fn session_children(&self, task_parent_id: &str) -> Result<Vec<SessionRow>> {
     let conn = self.conn();
-    rows::session_children(&conn, task_parent_id)
+    rows::session_children_cols(&conn, task_parent_id, self.pool.session_columns)
+  }
+
+  /// The message rows of session `session_id` in commit order; empty on a file without the table.
+  pub fn session_messages(&self, session_id: &str) -> Result<Vec<MessageRow>> {
+    let conn = self.conn();
+    self.session_messages_on(&conn, session_id)
+  }
+
+  /// [`StateReader::session_messages`] on an already-open connection.
+  fn session_messages_on(&self, conn: &Connection, session_id: &str) -> Result<Vec<MessageRow>> {
+    if self.pool.has_messages { rows::session_messages(conn, session_id) } else { Ok(Vec::new()) }
   }
 
   /// The run row `run_id` of session `session_id`, or `None`.
@@ -144,6 +185,20 @@ impl Debug for StateReader {
   fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
     f.debug_struct("StateReader").field("path", &self.pool.path).finish_non_exhaustive()
   }
+}
+
+/// Whether `table` has a column named `name`, answered from `pragma_table_xinfo`.
+fn has_column(conn: &Connection, table: &str, name: &str) -> Result<bool> {
+  let mut statement =
+    conn.prepare(&format!("SELECT 1 FROM pragma_table_xinfo('{table}') WHERE name = '{name}'"))?;
+  Ok(statement.exists([])?)
+}
+
+/// Whether `name` names a table in the database.
+fn has_table(conn: &Connection, name: &str) -> Result<bool> {
+  let mut statement =
+    conn.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?;
+  Ok(statement.exists([name])?)
 }
 
 /// One read-only connection on `path`.

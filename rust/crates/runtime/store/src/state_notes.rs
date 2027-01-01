@@ -1,8 +1,8 @@
 //! What the live state writer ([`crate::state_live`]) holds in memory: the notes of changed sessions and runs, and
 //! the fault record. It knows nothing of the store, so the modules that write files can take notes.
 
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,14 +45,6 @@ impl RunNote {
   /// A note that is due now, with no backoff behind it.
   fn due() -> Self {
     Self { not_before: Instant::now(), backoff: Duration::ZERO, unreadable: None }
-  }
-
-  /// Whether the unreadable record's file changed or went since it was read.
-  fn file_changed(&self) -> bool {
-    self
-      .unreadable
-      .as_ref()
-      .is_some_and(|(path, mark)| FileMark::of(path).is_ok_and(|now| now != Some(*mark)))
   }
 }
 
@@ -250,11 +242,37 @@ impl StateLive {
 
   /// The next notes that are due, or `None` once the stop asked for the rest and got it. A note's session part and
   /// each of its runs come due on their own holds: a session note whose files keep moving, or a run whose record
-  /// cannot be read, waits alone. An unreadable
-  /// record's note is also due once its file changes.
+  /// cannot be read, waits alone. An unreadable record's note is also due once its file changes; the file look runs
+  /// outside the notes lock, so a stat never holds a note call.
   pub(crate) fn take(&self) -> Option<BTreeMap<String, SessionNote>> {
-    let mut notes = lock(&self.notes, "state live notes");
     loop {
+      // The held unreadable records whose files are looked at: only a hold that is not already due needs the look.
+      let look = {
+        let mut notes = lock(&self.notes, "state live notes");
+        if notes.stopping {
+          let rest = std::mem::take(&mut notes.pending);
+          return (!rest.is_empty()).then_some(rest);
+        }
+        let now = Instant::now();
+        let mut look = Vec::new();
+        for (id, note) in notes.pending.iter() {
+          for (run, hold) in note.runs.iter() {
+            if hold.not_before > now
+              && let Some((path, mark)) = &hold.unreadable
+            {
+              look.push((id.clone(), run.clone(), path.clone(), *mark));
+            }
+          }
+        }
+        look
+      };
+      let mut changed: HashMap<String, HashSet<String>> = HashMap::new();
+      for (id, run, path, mark) in look {
+        if FileMark::of(&path).is_ok_and(|now| now != Some(mark)) {
+          changed.entry(id).or_default().insert(run);
+        }
+      }
+      let mut notes = lock(&self.notes, "state live notes");
       if notes.stopping {
         let rest = std::mem::take(&mut notes.pending);
         return (!rest.is_empty()).then_some(rest);
@@ -272,11 +290,16 @@ impl StateLive {
         {
           wake_at = Some(wake_at.map_or(at, |earliest| earliest.min(at)));
         }
+        let changed_runs = changed.get(id.as_str());
         let mut due_runs = BTreeMap::new();
         let due: Vec<String> = note
           .runs
           .iter()
-          .filter(|(_, hold)| hold.not_before <= now || hold.file_changed())
+          .filter(|(run, hold)| {
+            hold.not_before <= now
+              || (hold.unreadable.is_some()
+                && changed_runs.is_some_and(|runs| runs.contains(run.as_str())))
+          })
           .map(|(run, _)| run.clone())
           .collect();
         for run in due {
@@ -299,10 +322,6 @@ impl StateLive {
           note.session = false;
           note.whole = false;
           note.not_before = None;
-          if note.whole {
-            // A whole pass reads every run record, so the run holds are covered by it.
-            note.runs.clear();
-          }
         }
         taken.runs = due_runs;
         batch.insert(id.clone(), taken);

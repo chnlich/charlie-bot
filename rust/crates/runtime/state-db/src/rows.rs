@@ -10,8 +10,9 @@ use crate::error::{Error, Result};
 use crate::mark::FileMark;
 use crate::schema;
 
-/// One session row. `id`, `doc`, `facts` and the three marks are stored; the rest are generated columns that SQLite
-/// computes from `doc` and `facts`. Writes use only the stored fields and ignore the generated ones.
+/// One session row. `id`, `doc`, `facts`, the three marks and `msg_sig` are stored; the rest are generated
+/// columns that SQLite computes from `doc` and `facts`. Writes use only the stored fields and ignore the
+/// generated ones.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionRow {
   /// The session id, the row's key.
@@ -26,6 +27,9 @@ pub struct SessionRow {
   pub log_sig: Option<FileMark>,
   /// The copy mark of the directory that holds the session's runs.
   pub runs_sig: Option<FileMark>,
+  /// The mark of every file the message rows derive from, as one opaque text: it differs whenever a message
+  /// row could differ, so a stored row whose `msg_sig` lags owes a re-derivation.
+  pub msg_sig: Option<String>,
   /// Generated from `doc.task_parent_id`: the task-tree parent.
   pub task_parent_id: Option<String>,
   /// Generated from `doc.status`: `active` or `archived`.
@@ -66,6 +70,7 @@ impl SessionRow {
       meta_sig: None,
       log_sig: None,
       runs_sig: None,
+      msg_sig: None,
       task_parent_id: None,
       status: None,
       profile: None,
@@ -133,17 +138,81 @@ impl RunRow {
   }
 }
 
+/// One message row: a user input, a report, a request or a lifecycle fact of the session's chat log, mirrored
+/// beside the file. Every column is stored; `session_id` and `id` are the key. `text` stays empty while the
+/// chat file holds the line — `digest` carries what a replay compares.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MessageRow {
+  /// The session the message belongs to; with `id` it is the row's key.
+  pub session_id: String,
+  /// The chat event's id.
+  pub id: String,
+  /// The message's place in the log's commit order.
+  pub seq: i64,
+  /// What the message is: `user`, `agent`, `trigger`, `report`, `stop`, `close_request`, `close`, `reopen`,
+  /// `input_ack`, `listener_moved`, `task_created`, `prompt_changed`, `outside_reply`, or the event's own type.
+  pub kind: String,
+  /// The request id the event carries, when it has one.
+  pub request_id: Option<String>,
+  /// `waiting`, `done` or `passed_over` for an input; `done` for every other kind.
+  pub state: String,
+  /// The run the row belongs to: an input's holder, a stop's target, a close request's owner.
+  pub run_id: Option<String>,
+  /// The run an `input_delivered` line handed the input to.
+  pub delivered_run: Option<String>,
+  /// The input's `no_wake` flag: it starts no turn.
+  pub no_wake: Option<bool>,
+  /// The chat place the message sits at, for a move or a release.
+  pub place: Option<String>,
+  /// The message text; empty while the chat file holds the line.
+  pub text: String,
+  /// The hash of the type, content and extra fields a request replay compares.
+  pub digest: String,
+  /// The event's remaining fields as JSON, with its time and actor.
+  pub data: String,
+}
+
+impl MessageRow {
+  /// A row ready to write: `session_id` and `id` given, every other field empty.
+  pub fn new(session_id: impl Into<String>, id: impl Into<String>) -> Self {
+    Self {
+      session_id: session_id.into(),
+      id: id.into(),
+      seq: 0,
+      kind: String::new(),
+      request_id: None,
+      state: String::new(),
+      run_id: None,
+      delivered_run: None,
+      no_wake: None,
+      place: None,
+      text: String::new(),
+      digest: String::new(),
+      data: String::new(),
+    }
+  }
+}
+
 /// Insert or replace the session row `row`, naming only its stored columns.
 pub(crate) fn upsert_session(conn: &Connection, row: &SessionRow) -> Result<()> {
   conn
     .prepare_cached(
-      "INSERT INTO session (id, doc, facts, meta_sig, log_sig, runs_sig) \
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+      "INSERT INTO session (id, doc, facts, meta_sig, log_sig, runs_sig, msg_sig) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
      ON CONFLICT(id) DO UPDATE SET \
        doc = excluded.doc, facts = excluded.facts, \
-       meta_sig = excluded.meta_sig, log_sig = excluded.log_sig, runs_sig = excluded.runs_sig",
+       meta_sig = excluded.meta_sig, log_sig = excluded.log_sig, runs_sig = excluded.runs_sig, \
+       msg_sig = excluded.msg_sig",
     )?
-    .execute(params![row.id, row.doc, row.facts, row.meta_sig, row.log_sig, row.runs_sig])?;
+    .execute(params![
+      row.id,
+      row.doc,
+      row.facts,
+      row.meta_sig,
+      row.log_sig,
+      row.runs_sig,
+      row.msg_sig
+    ])?;
   Ok(())
 }
 
@@ -158,6 +227,53 @@ pub(crate) fn upsert_run(conn: &Connection, row: &RunRow) -> Result<()> {
     )?
     .execute(params![row.id, row.session_id, row.doc, row.facts, row.file_sig])?;
   Ok(())
+}
+
+/// Insert or replace the message row `row`, naming every stored column.
+pub(crate) fn upsert_message(conn: &Connection, row: &MessageRow) -> Result<()> {
+  conn
+    .prepare_cached(
+      "INSERT INTO message (session_id, id, seq, kind, request_id, state, run_id, delivered_run, \
+       no_wake, place, text, digest, data) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
+     ON CONFLICT(session_id, id) DO UPDATE SET \
+       seq = excluded.seq, kind = excluded.kind, request_id = excluded.request_id, \
+       state = excluded.state, run_id = excluded.run_id, delivered_run = excluded.delivered_run, \
+       no_wake = excluded.no_wake, place = excluded.place, text = excluded.text, \
+       digest = excluded.digest, data = excluded.data",
+    )?
+    .execute(params![
+      row.session_id,
+      row.id,
+      row.seq,
+      row.kind,
+      row.request_id,
+      row.state,
+      row.run_id,
+      row.delivered_run,
+      row.no_wake,
+      row.place,
+      row.text,
+      row.digest,
+      row.data
+    ])?;
+  Ok(())
+}
+
+/// Remove the message row `id` of session `session_id`; the caller's derived set no longer holds it.
+pub(crate) fn delete_message(conn: &Connection, session_id: &str, id: &str) -> Result<()> {
+  conn.execute("DELETE FROM message WHERE session_id = ? AND id = ?", params![session_id, id])?;
+  Ok(())
+}
+
+/// The message rows of session `session_id` in commit order.
+pub(crate) fn session_messages(conn: &Connection, session_id: &str) -> Result<Vec<MessageRow>> {
+  query_rows(conn, &session_messages_sql(), params![session_id], message_from_row)
+}
+
+/// `SELECT` of a session's messages in commit order, served by the primary key's leading column.
+pub(crate) fn session_messages_sql() -> String {
+  format!("SELECT {} FROM message WHERE session_id = ? ORDER BY seq, id", schema::MESSAGE_COLUMNS)
 }
 
 /// Settle the session row `id`'s `meta_sig` — the copy mark of its `metadata.json` — to `mark` when the column
@@ -193,8 +309,18 @@ pub(crate) fn settle_run_file(
 
 /// The session row `id`, or `None`.
 pub(crate) fn get_session(conn: &Connection, id: &str) -> Result<Option<SessionRow>> {
+  get_session_cols(conn, id, schema::SESSION_COLUMNS)
+}
+
+/// The session row `id` under the column list `columns` answers — the current schema's, or the legacy one a
+/// read-only open of a pre-message file must use.
+pub(crate) fn get_session_cols(
+  conn: &Connection,
+  id: &str,
+  columns: &str,
+) -> Result<Option<SessionRow>> {
   conn
-    .prepare_cached(&get_session_sql())?
+    .prepare_cached(&format!("SELECT {columns} FROM session WHERE id = ?"))?
     .query_row(params![id], session_from_row)
     .optional()
     .map_err(Error::from)
@@ -203,7 +329,21 @@ pub(crate) fn get_session(conn: &Connection, id: &str) -> Result<Option<SessionR
 /// The children of the session `task_parent_id`, by creation time then id. This query is served by the
 /// `session_children` index on `task_parent_id`.
 pub(crate) fn session_children(conn: &Connection, task_parent_id: &str) -> Result<Vec<SessionRow>> {
-  query_rows(conn, &session_children_sql(), params![task_parent_id], session_from_row)
+  session_children_cols(conn, task_parent_id, schema::SESSION_COLUMNS)
+}
+
+/// [`session_children`] under the column list `columns`.
+pub(crate) fn session_children_cols(
+  conn: &Connection,
+  task_parent_id: &str,
+  columns: &str,
+) -> Result<Vec<SessionRow>> {
+  query_rows(
+    conn,
+    &format!("SELECT {columns} FROM session WHERE task_parent_id = ? ORDER BY created_at, id"),
+    params![task_parent_id],
+    session_from_row,
+  )
 }
 
 /// The run row `run_id` of session `session_id`, or `None`.
@@ -224,19 +364,6 @@ pub(crate) fn session_runs(conn: &Connection, session_id: &str) -> Result<Vec<Ru
 /// This query is served by the `run_unended` partial index on `session_id WHERE outcome IS NULL`.
 pub(crate) fn session_unended_runs(conn: &Connection, session_id: &str) -> Result<Vec<RunRow>> {
   query_rows(conn, &session_unended_runs_sql(), params![session_id], run_from_row)
-}
-
-/// `SELECT` of one session row by id.
-pub(crate) fn get_session_sql() -> String {
-  format!("SELECT {} FROM session WHERE id = ?", schema::SESSION_COLUMNS)
-}
-
-/// `SELECT` of the children of a session, served by the `session_children` index.
-pub(crate) fn session_children_sql() -> String {
-  format!(
-    "SELECT {} FROM session WHERE task_parent_id = ? ORDER BY created_at, id",
-    schema::SESSION_COLUMNS
-  )
 }
 
 /// `SELECT` of one run row by id and session.
@@ -298,6 +425,7 @@ fn session_from_row(row: &Row<'_>) -> rusqlite::Result<SessionRow> {
     origin_session_id: row.get(17).unwrap_or_default(),
     created_by_session_id: row.get(18).unwrap_or_default(),
     state: row.get(19).unwrap_or_default(),
+    msg_sig: row.get(20).unwrap_or_default(),
   })
 }
 
@@ -313,6 +441,24 @@ fn run_from_row(row: &Row<'_>) -> rusqlite::Result<RunRow> {
     retry_of_run_id: row.get(7).unwrap_or_default(),
     outcome: row.get(8).unwrap_or_default(),
     finish_seq: row.get(9).unwrap_or_default(),
+  })
+}
+
+fn message_from_row(row: &Row<'_>) -> rusqlite::Result<MessageRow> {
+  Ok(MessageRow {
+    session_id: row.get(0).unwrap_or_default(),
+    id: row.get(1).unwrap_or_default(),
+    seq: row.get(2).unwrap_or_default(),
+    kind: row.get(3).unwrap_or_default(),
+    request_id: row.get(4).unwrap_or_default(),
+    state: row.get(5).unwrap_or_default(),
+    run_id: row.get(6).unwrap_or_default(),
+    delivered_run: row.get(7).unwrap_or_default(),
+    no_wake: row.get(8).unwrap_or_default(),
+    place: row.get(9).unwrap_or_default(),
+    text: row.get(10).unwrap_or_default(),
+    digest: row.get(11).unwrap_or_default(),
+    data: row.get(12).unwrap_or_default(),
   })
 }
 
@@ -459,9 +605,17 @@ mod tests {
   fn the_named_queries_use_their_indexes() {
     let conn = conn();
     for (name, sql, index) in [
-      ("children", session_children_sql(), "session_children"),
+      (
+        "children",
+        format!(
+          "SELECT {} FROM session WHERE task_parent_id = ? ORDER BY created_at, id",
+          schema::SESSION_COLUMNS
+        ),
+        "session_children",
+      ),
       ("runs", session_runs_sql(), "run_session"),
       ("unended", session_unended_runs_sql(), "run_unended"),
+      ("messages", session_messages_sql(), "sqlite_autoindex_message_1"),
     ] {
       let plan: Vec<String> = conn
         .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))

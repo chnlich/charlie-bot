@@ -154,6 +154,7 @@ mod state_copy;
 mod state_live;
 #[cfg(test)]
 mod state_live_tests;
+mod state_messages;
 mod state_notes;
 mod state_sync;
 mod status_facts;
@@ -240,6 +241,7 @@ pub use run_records::{
 pub use scan_memo::FactFilter;
 pub use scanned_facts::ScannedLiveFacts;
 pub use state_copy::StateCopyOutcome;
+pub use state_messages::run_holds_inputs;
 pub use store::{
   AccountLabelKeeper, AnchorFieldReconciler, HistoryWork, SequenceArchiveHook,
   SequenceBindingMover, SequenceListingFields, Store, StoreHookFuture, StoreHooks,

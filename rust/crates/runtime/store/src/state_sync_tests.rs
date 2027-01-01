@@ -78,7 +78,7 @@ fn a_live_rename_during_startup_keeps_the_offline_run_repair() -> Result<()> {
   let mut batch = vec![Update {
     id: "s".into(),
     previous: Rows { session: db.reader().get_session("s")?, ..Rows::default() },
-    current: store.file_rows("s", &store.state_marks("s")?)?,
+    current: store.file_rows("s", &store.state_marks("s")?, true)?,
   }];
   fs::write(store.metadata_path("s"), r#"{"name":"after","profile":"manager"}"#)?;
   let mut renamed = db.reader().get_session("s")?.unwrap();
@@ -103,7 +103,7 @@ fn a_delete_before_the_first_insert_cannot_leave_a_session_behind() -> Result<()
   let mut batch = vec![Update {
     id: "s".into(),
     previous: Rows::default(),
-    current: store.file_rows("s", &store.state_marks("s")?)?,
+    current: store.file_rows("s", &store.state_marks("s")?, true)?,
   }];
   fs::remove_dir_all(store.session_dir("s"))?;
   store.flush_state(&db, &mut batch)?;
@@ -438,5 +438,502 @@ fn a_failed_comparison_open_leaves_a_later_live_damage_to_the_next_start() -> Re
   assert_eq!(store.state_db_version()?, Some(1));
   let mut rebuilds = store.take_state_rebuild_receiver().expect("the rebuild channel");
   assert!(rebuilds.blocking_recv().expect("the rebuild report").contains("damaged"));
+  Ok(())
+}
+
+/// Write session `id`'s files as a settled server leaves them: the metadata doc, one chat event
+/// per line, and each run's record doc.
+fn seed_message_session(
+  store: &Store,
+  id: &str,
+  doc: &str,
+  events: &[&str],
+  runs: &[(&str, &str)],
+) -> Result<()> {
+  fs::create_dir_all(store.chat_events_path(id).parent().unwrap())?;
+  fs::write(store.metadata_path(id), doc)?;
+  fs::write(store.chat_events_path(id), format!("{}\n", events.join("\n")))?;
+  for (run, doc) in runs {
+    let path = store.run_metadata_path(id, run);
+    fs::create_dir_all(path.parent().unwrap())?;
+    fs::write(path, doc)?;
+  }
+  Ok(())
+}
+
+/// The session's message rows by event id.
+fn message_map(reader: &StateReader, id: &str) -> BTreeMap<String, MessageRow> {
+  reader
+    .session_messages(id)
+    .expect("the message rows read")
+    .into_iter()
+    .map(|row| (row.id.clone(), row))
+    .collect()
+}
+
+#[test]
+fn message_rows_state_the_log() -> Result<()> {
+  let (home, store) = make_test_store();
+  seed_message_session(
+    &store,
+    "s",
+    r#"{"name":"synthetic","profile":"manager"}"#,
+    &[
+      r#"{"id":"tc","type":"task_created","actor":"user","timestamp":"2020-01-01T00:00:00Z"}"#,
+      r#"{"id":"m1","type":"user","content":"first","actor":"user","timestamp":"2020-01-01T00:00:01Z","request_id":"send-1"}"#,
+      r#"{"id":"m2","type":"user","content":"second","actor":"user","timestamp":"2020-01-01T00:00:02Z","no_wake":true}"#,
+      r#"{"id":"halt","type":"run_stop_requested","run_id":"B","request_id":"stop-b","timestamp":"2020-01-01T00:00:03Z"}"#,
+      r#"{"id":"rf","type":"run_finished","run_id":"A","outcome":"success","input_event_ids":["m1"],"timestamp":"2020-01-01T00:01:00Z"}"#,
+    ],
+    &[
+      (
+        "A",
+        r#"{"id":"A","session_id":"s","input_event_ids":["m1"],"pid":100,"started_at":"2020-01-01T00:00:30Z","ended_at":"2020-01-01T00:01:00Z"}"#,
+      ),
+      (
+        "B",
+        r#"{"id":"B","session_id":"s","input_event_ids":["m2"],"retry_of_run_id":"A","claimed_at":"2020-01-01T00:00:20Z"}"#,
+      ),
+    ],
+  )?;
+  store.sync_state(|| false)?;
+  let reader = StateReader::open(home.path().join("state.sqlite3"))?;
+  let rows = reader.session_messages("s")?;
+  let by_id = message_map(&reader, "s");
+  // The task fact and the run's own finish are no message and no request: neither gets a row.
+  assert!(!by_id.contains_key("tc"), "{by_id:?}");
+  assert!(!by_id.contains_key("rf"), "{by_id:?}");
+  assert_eq!(rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["m1", "m2", "halt"]);
+  // m1: A's success confirmed it, and A still holds it, so the row is done and names A.
+  let m1 = &by_id["m1"];
+  assert_eq!(m1.seq, 1);
+  assert_eq!((m1.kind.as_str(), m1.state.as_str()), ("user", "done"));
+  assert_eq!(m1.run_id.as_deref(), Some("A"));
+  assert_eq!(m1.request_id.as_deref(), Some("send-1"));
+  assert_eq!(m1.no_wake, None);
+  assert!(m1.text.is_empty());
+  assert!(!m1.digest.is_empty() && !m1.data.is_empty(), "{m1:?}");
+  // m2: still a candidate and unconfirmed, so waiting; B claimed it but its stop before launch
+  // released it, so no run holds it and the row is the pending read's answer.
+  let m2 = &by_id["m2"];
+  assert_eq!((m2.kind.as_str(), m2.state.as_str()), ("user", "waiting"));
+  assert_eq!(m2.run_id, None);
+  assert_eq!(m2.no_wake, Some(true));
+  // The stop request is a row of its own, done, naming its run and request.
+  let halt = &by_id["halt"];
+  assert_eq!((halt.kind.as_str(), halt.state.as_str()), ("stop", "done"));
+  assert_eq!(halt.run_id.as_deref(), Some("B"));
+  assert_eq!(halt.request_id.as_deref(), Some("stop-b"));
+  assert!(store.check_state()?);
+  Ok(())
+}
+
+/// Run A fails with a message, its retry B takes it, and B is stopped before its launch: A still
+/// holds the message, so the row names A and the message does not return to waiting-unheld.
+#[test]
+fn a_failed_run_keeps_its_claim_and_the_stopped_retry_names_it() -> Result<()> {
+  let (home, store) = make_test_store();
+  seed_message_session(
+    &store,
+    "s",
+    r#"{"name":"synthetic","profile":"manager"}"#,
+    &[
+      r#"{"id":"tc","type":"task_created","actor":"user","timestamp":"2020-01-01T00:00:00Z"}"#,
+      r#"{"id":"m1","type":"user","content":"the message","actor":"user","timestamp":"2020-01-01T00:00:01Z"}"#,
+      r#"{"id":"rf-a","type":"run_finished","run_id":"A","outcome":"failed","input_event_ids":["m1"],"timestamp":"2020-01-01T00:01:00Z"}"#,
+      r#"{"id":"stop-b","type":"run_stop_requested","run_id":"B","request_id":"halt-b","timestamp":"2020-01-01T00:02:00Z"}"#,
+    ],
+    &[
+      (
+        "A",
+        r#"{"id":"A","session_id":"s","input_event_ids":["m1"],"pid":100,"started_at":"2020-01-01T00:00:30Z","ended_at":"2020-01-01T00:01:00Z"}"#,
+      ),
+      (
+        "B",
+        r#"{"id":"B","session_id":"s","input_event_ids":["m1"],"retry_of_run_id":"A","claimed_at":"2020-01-01T00:01:30Z"}"#,
+      ),
+    ],
+  )?;
+  store.sync_state(|| false)?;
+  let reader = StateReader::open(home.path().join("state.sqlite3"))?;
+  let m1 = message_map(&reader, "s").remove("m1").expect("the message's row");
+  // The failure confirmed nothing, so the message still waits; A's claim outlives B's release.
+  assert_eq!((m1.state.as_str(), m1.run_id.as_deref()), ("waiting", Some("A")), "{m1:?}");
+  assert!(store.check_state()?);
+  Ok(())
+}
+
+/// A run stopped before its launch releases the message it claimed: with no other holder the row
+/// is waiting and names no run — the pending read's answer.
+#[test]
+fn a_stop_before_launch_releases_its_message() -> Result<()> {
+  let (home, store) = make_test_store();
+  seed_message_session(
+    &store,
+    "s",
+    r#"{"name":"synthetic","profile":"manager"}"#,
+    &[
+      r#"{"id":"tc","type":"task_created","actor":"user","timestamp":"2020-01-01T00:00:00Z"}"#,
+      r#"{"id":"m1","type":"user","content":"the message","actor":"user","timestamp":"2020-01-01T00:00:01Z"}"#,
+      r#"{"id":"stop-c","type":"run_stop_requested","run_id":"C","request_id":"halt-c","timestamp":"2020-01-01T00:00:02Z"}"#,
+    ],
+    &[(
+      "C",
+      r#"{"id":"C","session_id":"s","input_event_ids":["m1"],"claimed_at":"2020-01-01T00:00:01Z"}"#,
+    )],
+  )?;
+  store.sync_state(|| false)?;
+  let reader = StateReader::open(home.path().join("state.sqlite3"))?;
+  let m1 = message_map(&reader, "s").remove("m1").expect("the message's row");
+  assert_eq!((m1.state.as_str(), m1.run_id.as_deref()), ("waiting", None), "{m1:?}");
+  assert!(store.check_state()?);
+  Ok(())
+}
+
+/// A close passes every waiting message over and a message that arrives while the task is closed
+/// starts passed over; a reopen admits the next ones again.
+#[test]
+fn a_close_passes_waiting_messages_over_and_a_reopen_takes_new_ones() -> Result<()> {
+  let (home, store) = make_test_store();
+  seed_message_session(
+    &store,
+    "s",
+    r#"{"name":"synthetic","profile":"manager"}"#,
+    &[
+      r#"{"id":"tc","type":"task_created","actor":"user","timestamp":"2020-01-01T00:00:00Z"}"#,
+      r#"{"id":"m1","type":"user","content":"before","actor":"user","timestamp":"2020-01-01T00:00:01Z"}"#,
+      r#"{"id":"close","type":"task_closed","outcome":"completed","request_id":"close-1","timestamp":"2020-01-01T00:00:02Z"}"#,
+      r#"{"id":"m2","type":"user","content":"while closed","actor":"user","timestamp":"2020-01-01T00:00:03Z"}"#,
+      r#"{"id":"reopen","type":"task_reopened","request_id":"reopen-1","timestamp":"2020-01-01T00:00:04Z"}"#,
+      r#"{"id":"m3","type":"user","content":"after","actor":"user","timestamp":"2020-01-01T00:00:05Z"}"#,
+    ],
+    &[],
+  )?;
+  store.sync_state(|| false)?;
+  let reader = StateReader::open(home.path().join("state.sqlite3"))?;
+  let rows = message_map(&reader, "s");
+  for id in ["m1", "m2"] {
+    assert_eq!(rows[id].state, "passed_over", "{id}: {:?}", rows[id]);
+  }
+  assert_eq!(rows["m3"].state, "waiting", "{:?}", rows["m3"]);
+  assert_eq!((rows["close"].kind.as_str(), rows["close"].state.as_str()), ("close", "done"));
+  assert_eq!(
+    (rows["reopen"].kind.as_str(), rows["reopen"].request_id.as_deref()),
+    ("reopen", Some("reopen-1"))
+  );
+  assert!(store.check_state()?);
+  Ok(())
+}
+
+/// A deleted session's message rows go with it, and the check finds nothing.
+#[test]
+fn message_rows_follow_a_session_delete() -> Result<()> {
+  let (home, store) = make_test_store();
+  seed_message_session(
+    &store,
+    "s",
+    r#"{"name":"synthetic","profile":"manager"}"#,
+    &[
+      r#"{"id":"tc","type":"task_created","actor":"user","timestamp":"2020-01-01T00:00:00Z"}"#,
+      r#"{"id":"m1","type":"user","content":"the message","actor":"user","timestamp":"2020-01-01T00:00:01Z"}"#,
+    ],
+    &[],
+  )?;
+  store.sync_state(|| false)?;
+  let reader = StateReader::open(home.path().join("state.sqlite3"))?;
+  assert!(!reader.session_messages("s")?.is_empty());
+  fs::remove_dir_all(store.session_dir("s"))?;
+  store.sync_state(|| false)?;
+  assert!(reader.session_messages("s")?.is_empty());
+  assert!(store.check_state()?);
+  Ok(())
+}
+
+/// A database written before message rows existed fills them per session: the sessions whose
+/// `msg_sig` does not match owe a derivation, and a later start finishes what an earlier one began.
+#[test]
+fn a_version_one_database_gains_message_rows_per_session() -> Result<()> {
+  let (home, store) = make_test_store();
+  for id in ["owed", "kept"] {
+    seed_message_session(
+      &store,
+      id,
+      r#"{"name":"synthetic","profile":"manager"}"#,
+      &[
+        r#"{"id":"tc","type":"task_created","actor":"user","timestamp":"2020-01-01T00:00:00Z"}"#,
+        &format!(
+          r#"{{"id":"m-{id}","type":"user","content":"the message","actor":"user","timestamp":"2020-01-01T00:00:01Z"}}"#
+        ),
+      ],
+      &[],
+    )?;
+  }
+  store.sync_state(|| false)?;
+  // What a version-1 file looks like after the schema step: the mark column exists but is empty and
+  // the message table holds nothing.
+  let (kept_sig, kept_rows) = {
+    let reader = StateReader::open(home.path().join("state.sqlite3"))?;
+    (reader.get_session("kept")?.and_then(|row| row.msg_sig), reader.session_messages("kept")?)
+  };
+  {
+    let conn = rusqlite::Connection::open(home.path().join("state.sqlite3"))?;
+    conn.execute("UPDATE session SET msg_sig = NULL", [])?;
+    conn.execute("DELETE FROM message", [])?;
+  }
+  // A first start fills one session before it is cut; the next start owes only the other.
+  let db = store.state_db()?;
+  db.write(move |tx| {
+    let mut session = tx.get_session("kept")?.expect("the session's row");
+    session.msg_sig = kept_sig;
+    tx.upsert_session(&session)?;
+    for row in &kept_rows {
+      tx.upsert_message(row)?;
+    }
+    Ok(())
+  })?;
+  store.sync_state(|| false)?;
+  let reader = StateReader::open(home.path().join("state.sqlite3"))?;
+  for id in ["owed", "kept"] {
+    assert_eq!(reader.session_messages(id)?.len(), 1, "{id}");
+  }
+  assert!(store.check_state()?);
+  Ok(())
+}
+
+/// A first import cut before its finish leaves complete sessions behind: the next start verifies
+/// their stored message rows with the rest and completes the import.
+#[test]
+fn an_import_cut_after_message_rows_landed_completes_at_the_next_start() -> Result<()> {
+  let (home, store) = make_test_store();
+  seed_message_session(
+    &store,
+    "s",
+    r#"{"name":"synthetic","profile":"manager"}"#,
+    &[
+      r#"{"id":"tc","type":"task_created","actor":"user","timestamp":"2020-01-01T00:00:00Z"}"#,
+      r#"{"id":"m1","type":"user","content":"the message","actor":"user","timestamp":"2020-01-01T00:00:01Z"}"#,
+    ],
+    &[],
+  )?;
+  store.sync_state(|| false)?;
+  rusqlite::Connection::open(home.path().join("state.sqlite3"))?
+    .execute_batch("PRAGMA user_version = 0")?;
+  store.sync_state(|| false)?;
+  assert_eq!(store.state_db_version()?, Some(1));
+  assert!(store.check_state()?);
+  Ok(())
+}
+
+/// An older release that knows session and run rows but not message rows rewrites the session's
+/// marks and adds a run claim; the newer release's next comparison restores the message rows.
+#[test]
+fn an_older_release_write_is_repaired_by_the_next_comparison() -> Result<()> {
+  let (home, store) = make_test_store();
+  seed_message_session(
+    &store,
+    "s",
+    r#"{"name":"synthetic","profile":"manager"}"#,
+    &[
+      r#"{"id":"tc","type":"task_created","actor":"user","timestamp":"2020-01-01T00:00:00Z"}"#,
+      r#"{"id":"m1","type":"user","content":"the message","actor":"user","timestamp":"2020-01-01T00:00:01Z"}"#,
+    ],
+    &[],
+  )?;
+  store.sync_state(|| false)?;
+  // The older release's world: a run claims the waiting message and a second message arrives; its
+  // writer settles the session's and run's marks but knows nothing of `msg_sig` or `message`.
+  fs::write(
+    store.chat_events_path("s"),
+    concat!(
+      r#"{"id":"tc","type":"task_created","actor":"user","timestamp":"2020-01-01T00:00:00Z"}"#,
+      "\n",
+      r#"{"id":"m1","type":"user","content":"the message","actor":"user","timestamp":"2020-01-01T00:00:01Z"}"#,
+      "\n",
+      r#"{"id":"m2","type":"user","content":"the next","actor":"user","timestamp":"2020-01-01T00:00:02Z"}"#,
+      "\n"
+    ),
+  )?;
+  let run = store.run_metadata_path("s", "R");
+  fs::create_dir_all(run.parent().unwrap())?;
+  fs::write(
+    &run,
+    r#"{"id":"R","session_id":"s","input_event_ids":["m1"],"pid":50,"started_at":"2020-01-01T00:00:30Z"}"#,
+  )?;
+  {
+    let marks = store.state_marks("s")?;
+    let conn = rusqlite::Connection::open(home.path().join("state.sqlite3"))?;
+    conn.execute(
+      "UPDATE session SET meta_sig = ?1, log_sig = ?2, runs_sig = ?3 WHERE id = 's'",
+      rusqlite::params![
+        marks.meta.map(|m| m.to_string()),
+        marks.log.map(|m| m.to_string()),
+        marks.dir.map(|m| m.to_string()),
+      ],
+    )?;
+    conn.execute(
+      "INSERT INTO run (id, session_id, doc, facts, file_sig) VALUES ('R', 's', ?1, '{}', ?2) \
+       ON CONFLICT(id, session_id) DO UPDATE SET doc = excluded.doc, facts = excluded.facts, file_sig = excluded.file_sig",
+      rusqlite::params![
+        r#"{"id":"R","session_id":"s","input_event_ids":["m1"],"pid":50,"started_at":"2020-01-01T00:00:30Z"}"#,
+        marks.runs.get("R").map(|m| m.to_string()),
+      ],
+    )?;
+  }
+  // The message rows still show the older release's world: `msg_sig` lags, so the next comparison
+  // owes the session a derivation and `state check` says so rather than failing.
+  let reader = StateReader::open(home.path().join("state.sqlite3"))?;
+  let report = store.walk_state(&reader, None, || false)?;
+  assert!(report.differences.is_empty(), "{:?}", report.differences);
+  assert!(
+    report.pending.iter().any(|line| line.contains("messages incomplete")),
+    "{:?}",
+    report.pending
+  );
+  store.sync_state(|| false)?;
+  let rows = message_map(&reader, "s");
+  assert_eq!(rows["m1"].run_id.as_deref(), Some("R"), "{:?}", rows["m1"]);
+  assert_eq!(rows["m1"].state, "waiting", "{:?}", rows["m1"]);
+  assert_eq!(rows["m2"].state, "waiting", "{:?}", rows["m2"]);
+  assert!(store.check_state()?);
+  Ok(())
+}
+
+/// A message row the database lost is a difference `state check` names on a `message ` line.
+#[test]
+fn a_planted_message_fault_is_named_by_the_check() -> Result<()> {
+  let (home, store) = make_test_store();
+  seed_message_session(
+    &store,
+    "s",
+    r#"{"name":"synthetic","profile":"manager"}"#,
+    &[
+      r#"{"id":"tc","type":"task_created","actor":"user","timestamp":"2020-01-01T00:00:00Z"}"#,
+      r#"{"id":"m1","type":"user","content":"the message","actor":"user","timestamp":"2020-01-01T00:00:01Z"}"#,
+    ],
+    &[],
+  )?;
+  store.sync_state(|| false)?;
+  let db = store.state_db()?;
+  db.write(|tx| tx.delete_message("s", "m1"))?;
+  let reader = StateReader::open(home.path().join("state.sqlite3"))?;
+  let report = store.walk_state(&reader, None, || false)?;
+  assert!(
+    report.differences.iter().any(|line| line.starts_with("message m1 ")),
+    "{:?}",
+    report.differences
+  );
+  assert!(!store.check_state()?);
+  Ok(())
+}
+
+/// A line the log gained with no commit of the session's marks owes the rows; it is no difference.
+#[test]
+fn a_message_the_marks_do_not_cover_is_owed() -> Result<()> {
+  let (home, store) = make_test_store();
+  seed_message_session(
+    &store,
+    "s",
+    r#"{"name":"synthetic","profile":"manager"}"#,
+    &[r#"{"id":"tc","type":"task_created","actor":"user","timestamp":"2020-01-01T00:00:00Z"}"#],
+    &[],
+  )?;
+  store.sync_state(|| false)?;
+  let mut log = fs::read_to_string(store.chat_events_path("s"))?;
+  log.push_str(
+    r#"{"id":"m1","type":"user","content":"new","actor":"user","timestamp":"2020-01-01T00:00:01Z"}"#,
+  );
+  log.push('\n');
+  fs::write(store.chat_events_path("s"), log)?;
+  let reader = StateReader::open(home.path().join("state.sqlite3"))?;
+  let report = store.walk_state(&reader, None, || false)?;
+  assert_eq!(report.pending, ["session s messages incomplete"]);
+  assert!(report.differences.is_empty(), "{:?}", report.differences);
+  Ok(())
+}
+
+/// A launch withheld for good keeps its inputs claimed, the way the pending read answers: the stop
+/// request that settles the withhold names the run, so its message row stays held by it.
+#[test]
+fn a_withheld_launch_keeps_its_message() -> Result<()> {
+  let (home, store) = make_test_store();
+  seed_message_session(
+    &store,
+    "s",
+    r#"{"name":"synthetic","profile":"manager"}"#,
+    &[
+      r#"{"id":"tc","type":"task_created","actor":"user","timestamp":"2020-01-01T00:00:00Z"}"#,
+      r#"{"id":"m1","type":"user","content":"the message","actor":"user","timestamp":"2020-01-01T00:00:01Z"}"#,
+      r#"{"id":"wh","type":"run_launch_withheld","run_id":"W","reason":"closed task","timestamp":"2020-01-01T00:00:02Z"}"#,
+      r#"{"id":"stop-w","type":"run_stop_requested","run_id":"W","request_id":"launch-withheld:W","timestamp":"2020-01-01T00:00:03Z"}"#,
+    ],
+    &[(
+      "W",
+      r#"{"id":"W","session_id":"s","input_event_ids":["m1"],"claimed_at":"2020-01-01T00:00:01Z"}"#,
+    )],
+  )?;
+  store.sync_state(|| false)?;
+  let reader = StateReader::open(home.path().join("state.sqlite3"))?;
+  let rows = message_map(&reader, "s");
+  let m1 = &rows["m1"];
+  assert_eq!((m1.state.as_str(), m1.run_id.as_deref()), ("waiting", Some("W")), "{m1:?}");
+  let stop = &rows["stop-w"];
+  assert_eq!(
+    (stop.kind.as_str(), stop.request_id.as_deref(), stop.run_id.as_deref()),
+    ("stop", Some("launch-withheld:W"), Some("W")),
+    "{stop:?}"
+  );
+  assert!(store.check_state()?);
+  Ok(())
+}
+
+/// A clone's start is a request row like any other the log carried.
+#[test]
+fn a_clone_start_is_a_row() -> Result<()> {
+  let (home, store) = make_test_store();
+  seed_message_session(
+    &store,
+    "s",
+    r#"{"name":"synthetic","profile":"manager"}"#,
+    &[
+      r#"{"id":"tc","type":"task_created","actor":"user","timestamp":"2020-01-01T00:00:00Z"}"#,
+      r#"{"id":"cl","type":"clone_start","request_id":"clone-req","parent_session_id":"p","timestamp":"2020-01-01T00:00:01Z"}"#,
+    ],
+    &[],
+  )?;
+  store.sync_state(|| false)?;
+  let reader = StateReader::open(home.path().join("state.sqlite3"))?;
+  let cl = message_map(&reader, "s").remove("cl").expect("the clone's row");
+  assert_eq!(
+    (cl.kind.as_str(), cl.state.as_str(), cl.request_id.as_deref()),
+    ("clone_start", "done", Some("clone-req")),
+    "{cl:?}"
+  );
+  assert!(store.check_state()?);
+  Ok(())
+}
+
+/// Two events that share a request id each get a row; the digest tells their content apart.
+#[test]
+fn a_repeated_request_id_gives_each_event_a_row() -> Result<()> {
+  let (home, store) = make_test_store();
+  seed_message_session(
+    &store,
+    "s",
+    r#"{"name":"synthetic","profile":"manager"}"#,
+    &[
+      r#"{"id":"tc","type":"task_created","actor":"user","timestamp":"2020-01-01T00:00:00Z"}"#,
+      r#"{"id":"m1","type":"user","content":"one","actor":"user","request_id":"dup","timestamp":"2020-01-01T00:00:01Z"}"#,
+      r#"{"id":"m2","type":"user","content":"two","actor":"user","request_id":"dup","timestamp":"2020-01-01T00:00:02Z"}"#,
+    ],
+    &[],
+  )?;
+  store.sync_state(|| false)?;
+  let reader = StateReader::open(home.path().join("state.sqlite3"))?;
+  let rows = message_map(&reader, "s");
+  for id in ["m1", "m2"] {
+    assert_eq!(rows[id].request_id.as_deref(), Some("dup"), "{id}: {:?}", rows[id]);
+  }
+  assert_ne!(rows["m1"].digest, rows["m2"].digest);
+  assert!(store.check_state()?);
   Ok(())
 }

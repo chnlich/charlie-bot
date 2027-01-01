@@ -3541,7 +3541,7 @@ fn observe_run_facts(
 /// Whether `event` is an input a turn consumes. A turn-end check shows its reason in the session. Its continuation
 /// carries the same reason to the agent, so that display is no input. A message carrying `TURN_HOOKS_ID` names the
 /// check result it shows.
-fn admits_input(event: &ChatEvent) -> bool {
+pub(crate) fn admits_input(event: &ChatEvent) -> bool {
   match ChatEventType::of(event.get("type").and_then(CompactValue::as_str)) {
     ChatEventType::DiscordReply => false,
     ChatEventType::SlackReply => false,

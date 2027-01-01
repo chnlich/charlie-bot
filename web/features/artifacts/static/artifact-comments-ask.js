@@ -104,8 +104,9 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var label = {working: 'Looking it up', done: 'Answer ready', failed: 'No answer'}[ask.state];
       mark.setAttribute('data-label', label);
       mark.firstChild.setAttribute('data-label', label);
-      window.__cbcArtifactParts.setIcon(mark.firstChild,
-        {working: 'more', done: 'done', failed: 'waiting-on-you'}[ask.state], 12);
+      var {setIcon} = window.__cbcArtifactParts;
+      if (ask.state === 'working') setIcon(mark.firstChild, 'more', 12);
+      else setIcon(mark.firstChild, ask.state === 'done' ? 'done' : 'waiting-on-you', 12);
       mark.setAttribute('aria-label', label);
       if (mark.parentNode !== ask.block) ask.block.appendChild(mark);
       window.__cbcArtifactParts.scheduleMarks();

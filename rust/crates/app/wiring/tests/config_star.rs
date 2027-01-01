@@ -9,7 +9,9 @@ use std::sync::Arc;
 use charliebot_artifacts::cli::publish::check_publish_config;
 use charliebot_config_star::{Kind, MessageDescriptor};
 use charliebot_core::config::source::{read_config_document, set_config_star_evaluator};
-use charliebot_core::config::{CharlieBotConfig, ConfigError, ConfigSchema, load_config};
+use charliebot_core::config::{
+  CallClass, CharlieBotConfig, ConfigError, ConfigSchema, load_config,
+};
 use charliebot_core::home_init::init_charliebot_home;
 use charliebot_core::hot_reload::HotReload;
 use charliebot_services::RuntimeHooks;
@@ -265,6 +267,35 @@ fn a_home_with_only_config_star_gains_no_config_yaml() {
   init_charliebot_home(&load_core(&home).unwrap(), &repo).unwrap();
   assert!(!home.join("config.yaml").exists());
   assert!(home.join("credentials.yaml").exists());
+}
+
+/// The repository root, where `configs/` lives.
+fn repo_root() -> &'static Path {
+  Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).expect("the crate lies under the repo")
+}
+
+/// The starter config `setup` seeds resolves each call class a fresh instance's ordinary work answers through —
+/// the one-shot checks of `cold_read` and `probe`, and the plan-close read of `judge` — to members the file itself
+/// lists as options.
+#[test]
+fn the_example_config_resolves_the_calls_a_fresh_instance_answers_through() {
+  let registry = registry();
+  let example = fs::read_to_string(repo_root().join("configs/config.example.yaml"))
+    .expect("the example config is read");
+  let home = tempfile::tempdir().unwrap();
+  let cfg = load(&registry, home.path(), "config.yaml", &example).unwrap();
+  for class in [CallClass::ColdRead, CallClass::Probe, CallClass::Judge] {
+    let (_target, members) = charliebot_agents::call_resolve::call_target_members(&cfg, class)
+      .unwrap_or_else(|error| panic!("backends.calls.{}: {error}", class.key()));
+    assert!(!members.is_empty(), "backends.calls.{} names no member", class.key());
+    for member in members {
+      assert!(
+        cfg.get_backend_option(&member).is_some(),
+        "backends.calls.{} member '{member}' is not a backends.options id",
+        class.key()
+      );
+    }
+  }
 }
 
 #[test]

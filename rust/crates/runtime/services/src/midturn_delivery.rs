@@ -49,6 +49,11 @@ pub const BACKEND_KWARG: &str = "midturn_delivery";
 /// this name instead of spelling it.
 pub const RUN_ID_KWARG: &str = "midturn_run_id";
 
+/// The `backend_kwargs` key that marks a Run on its own session: no other pool member can take its input, so its
+/// rate-limit waits take the longer bounds. The task dispatcher writes it and the backend reads it, so both match this
+/// name instead of spelling it.
+pub const RATE_LIMIT_WAITS_ALONE_KWARG: &str = "rate_limit_waits_alone";
+
 /// Whether the spawned child has exited, read by the mid-turn delivery path before it writes.
 pub type ExitedProbe = Arc<dyn Fn() -> bool + Send + Sync>;
 

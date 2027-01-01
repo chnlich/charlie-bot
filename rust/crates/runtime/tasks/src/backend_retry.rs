@@ -6,6 +6,11 @@
 //! once when another pool member can take the input. A manager turn switches members only on a failure that records its
 //! member out, so it reruns any other temporary failure on the same backend, in a pool too. Neither caller reruns an
 //! attempt that failed temporarily after it produced output.
+//!
+//! A worker, review or verify run whose pool has no other member — `waits_alone` — also waits a rate limit out in its
+//! own session under the longer bounds: a stated reset of up to `provider_refusal::MAX_WAIT_ALONE` and up to
+//! `provider_refusal::MAX_WAITS_ALONE` waits in a row. Every other run keeps the shorter bounds, since a session's next
+//! message or a pool member's takeover waits behind the turn.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -21,6 +26,7 @@ use charliebot_core::model_id::SYNTHETIC_MODEL;
 use charliebot_services::backend::{CLAUDE_SESSION_ID_FIELD, LaunchWatch};
 use charliebot_services::hooks::FeatureContext;
 use charliebot_store::metadata::{SessionMetadata, ThreadMetadata};
+use charliebot_store::run_records::RunKind;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
@@ -342,6 +348,21 @@ fn worker_has_other_member(
   };
   let meta = meta.lock().expect("the session metadata mutex is not poisoned").clone();
   has_other_failover_member(cfg, &meta, review, option_id)
+}
+
+/// Whether a run of `run_kind` on `option_id` waits a rate limit out on its own session: its pool has no other member
+/// that could take its input. A manager turn never does — its session's next message waits behind the turn. A run
+/// without session metadata has no pool to fail over from, so it waits alone too.
+pub(crate) fn waits_alone(
+  cfg: &CharlieBotConfig,
+  meta: Option<&Mutex<SessionMetadata>>,
+  run_kind: RunKind,
+  option_id: &str,
+) -> anyhow::Result<bool> {
+  if run_kind == RunKind::ManagerTurn {
+    return Ok(false);
+  }
+  Ok(!worker_has_other_member(cfg, meta, run_kind == RunKind::Review, Some(option_id))?)
 }
 
 /// Whether a worker run's temporary failure should rerun on `option_id`, returning the `backend_type` notice label.

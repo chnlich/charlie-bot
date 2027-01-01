@@ -1990,6 +1990,29 @@ fn devin_setup(root: &Root, fake_bin: &Path) -> anyhow::Result<Setup> {
   Setup::new(root, registry, &config)
 }
 
+/// A Setup whose registry serves the fake devin as `devin` and `devin2`, the two members of the pool `devins`.
+fn devin_pool_setup(root: &Root, fake_bin: &Path) -> anyhow::Result<Setup> {
+  test_final_stdout::use_final_stdout_supervisor(fake_program_bin());
+  DEVIN_HOST.with(|cell| {
+    *cell.borrow_mut() = Some(CliHost { path: fake_bin.display().to_string(), home: root.home() })
+  });
+  let mut registry = RuntimeHooks::new();
+  charliebot_tasks::test_support::empty_memory::register(&mut registry)?;
+  charliebot_agents::model_pool::register(&mut registry)?;
+  registry.install_package("test.devin", register_test_devin)?;
+  // The other member runs under a login of its own: a refusal holds its login's quota.
+  let other = format!(
+    "{}      data_home: {}\n",
+    option_yaml("devin2", "devin", None),
+    root.path().join("devin2-login").display()
+  );
+  let first = format!("{}      billing: payg\n", option_yaml("devin", "devin", None));
+  let options = [first, format!("{other}      billing: payg\n")];
+  let mut config = config_text(root, &[], &options)?;
+  config.push_str("  pools:\n    - {id: devins, label: devins, members: [devin, devin2]}\n");
+  Setup::new(root, registry, &config)
+}
+
 /// A devin run that recovery follows again, whose log then delivers a rate limit, holds its model until the stated
 /// reset.
 #[tokio::test]
@@ -2079,25 +2102,7 @@ async fn a_devin_run_with_used_up_waits_fails_over_to_the_next_member() -> anyho
   let fake_bin = root.path().join("fake-bin");
   stage_fake_devin(&fake_bin)?;
   stage_devin_response(&fake_bin, 1, "", 0, true)?;
-  test_final_stdout::use_final_stdout_supervisor(fake_program_bin());
-  DEVIN_HOST.with(|cell| {
-    *cell.borrow_mut() = Some(CliHost { path: fake_bin.display().to_string(), home: root.home() })
-  });
-  let mut registry = RuntimeHooks::new();
-  charliebot_tasks::test_support::empty_memory::register(&mut registry)?;
-  charliebot_agents::model_pool::register(&mut registry)?;
-  registry.install_package("test.devin", register_test_devin)?;
-  // The other member runs under a login of its own: a refusal holds its login's quota.
-  let other = format!(
-    "{}      data_home: {}\n",
-    option_yaml("devin2", "devin", None),
-    root.path().join("devin2-login").display()
-  );
-  let first = format!("{}      billing: payg\n", option_yaml("devin", "devin", None));
-  let options = [first, format!("{other}      billing: payg\n")];
-  let mut config = config_text(&root, &[], &options)?;
-  config.push_str("  pools:\n    - {id: devins, label: devins, members: [devin, devin2]}\n");
-  let setup = Setup::new(&root, registry, &config)?;
+  let setup = devin_pool_setup(&root, &fake_bin)?;
   let store = &setup.features.store;
   let session_id = store
     .create_task(
@@ -2186,31 +2191,33 @@ fn devin_prompt_count(fake_bin: &Path) -> anyhow::Result<usize> {
   Ok(requests.lines().filter(|line| line.contains("\"session/prompt\"")).count())
 }
 
-/// A worker run waits out three refusals in a row on one process and conversation, then ends well.
+/// A worker run on its own waits out up to twelve refusals in a row on one process and conversation, then ends well.
 #[tokio::test(start_paused = true)]
 #[ignore = "integration"]
 async fn a_devin_worker_waits_out_the_request_limit_in_its_own_session() -> anyhow::Result<()> {
-  let root = Root::new()?;
-  let fake_bin = root.path().join("fake-bin");
-  stage_fake_devin(&fake_bin)?;
-  stage_refused_prompts(&fake_bin, DEVIN_REQUEST_LIMIT, 3)?;
-  let setup = devin_setup(&root, &fake_bin)?;
-  let task_worker = setup.worker(setup.spec(&root, Some("devin"), None)?)?;
+  for refusals in [4, 12] {
+    let root = Root::new()?;
+    let fake_bin = root.path().join("fake-bin");
+    stage_fake_devin(&fake_bin)?;
+    stage_refused_prompts(&fake_bin, DEVIN_REQUEST_LIMIT, refusals)?;
+    let setup = devin_setup(&root, &fake_bin)?;
+    let task_worker = setup.worker(setup.spec(&root, Some("devin"), None)?)?;
 
-  assert_eq!(task_worker.run().await?, 0);
-  assert_eq!(devin_call_count(&fake_bin)?, "1");
-  assert_eq!(devin_prompt_count(&fake_bin)?, 4);
+    assert_eq!(task_worker.run().await?, 0);
+    assert_eq!(devin_call_count(&fake_bin)?, "1");
+    assert_eq!(devin_prompt_count(&fake_bin)?, refusals + 1);
+  }
   Ok(())
 }
 
-/// The fourth refusal in a row ends the run with the agent's error, and no new conversation starts.
+/// The thirteenth refusal in a row ends the run with the agent's error, and no new conversation starts.
 #[tokio::test(start_paused = true)]
 #[ignore = "integration"]
 async fn a_devin_worker_fails_once_its_waits_are_used_up() -> anyhow::Result<()> {
   let root = Root::new()?;
   let fake_bin = root.path().join("fake-bin");
   stage_fake_devin(&fake_bin)?;
-  stage_refused_prompts(&fake_bin, DEVIN_REQUEST_LIMIT, 4)?;
+  stage_refused_prompts(&fake_bin, DEVIN_REQUEST_LIMIT, 13)?;
   let setup = devin_setup(&root, &fake_bin)?;
   let task_worker = setup.worker(setup.spec(&root, Some("devin"), None)?)?;
 
@@ -2219,7 +2226,39 @@ async fn a_devin_worker_fails_once_its_waits_are_used_up() -> anyhow::Result<()>
   assert!(error.downcast_ref::<QuotaExhaustedError>().is_some(), "{error}");
   assert!(error.to_string().contains("Reached request rate limit"), "{error}");
   assert_eq!(devin_call_count(&fake_bin)?, "1");
-  assert_eq!(devin_prompt_count(&fake_bin)?, 4);
+  assert_eq!(devin_prompt_count(&fake_bin)?, 13);
+  Ok(())
+}
+
+/// A free model's reset 31 minutes away is waited out by a worker on its own, in one process, and ends well. With
+/// another pool member the refusal ends the turn at once, so that member can take over.
+#[tokio::test(start_paused = true)]
+#[ignore = "integration"]
+async fn a_devin_worker_waits_a_far_free_model_reset_only_on_its_own() -> anyhow::Result<()> {
+  let refusal = DEVIN_INCIDENT.replace("22 seconds", "31 minutes");
+  for pooled in [false, true] {
+    let root = Root::new()?;
+    let fake_bin = root.path().join("fake-bin");
+    stage_fake_devin(&fake_bin)?;
+    stage_refused_prompts(&fake_bin, &refusal, 1)?;
+    let setup =
+      if pooled { devin_pool_setup(&root, &fake_bin)? } else { devin_setup(&root, &fake_bin)? };
+    let mut spec = setup.spec(&root, Some("devin"), None)?;
+    if pooled {
+      spec.session_meta.as_mut().context("the spec has session metadata")?.backend =
+        "devins".to_string();
+    }
+    let outcome = setup.worker(spec)?.run().await;
+
+    assert_eq!(devin_call_count(&fake_bin)?, "1");
+    if pooled {
+      assert!(outcome.is_err(), "{outcome:?}");
+      assert_eq!(devin_prompt_count(&fake_bin)?, 1);
+    } else {
+      assert_eq!(outcome?, 0);
+      assert_eq!(devin_prompt_count(&fake_bin)?, 2);
+    }
+  }
   Ok(())
 }
 

@@ -25,12 +25,22 @@ static ABSOLUTE_RESET_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// How many automatic retries one input gets, so an input runs at most four times. An in-session wait for a rate limit
-/// counts its waits in a row against the same number.
+/// counts its waits in a row against the same number, except a run on its own, which counts them against
+/// [`MAX_WAITS_ALONE`].
 pub const MAX_AUTOMATIC_RETRIES: usize = 3;
+/// The most rate-limit waits in a row a run on its own takes before the next refusal ends its turn. A run on its own
+/// has no other pool member that could take its input, so its session keeps the conversation through a long streak of
+/// refusals; an answered prompt or inference starts the count again, as for every run.
+pub const MAX_WAITS_ALONE: usize = 12;
 /// The longest stated reset that a caller waits out. A session's next message waits behind the retry, so a longer
 /// reset takes the failure path. A waiting turn writes no output, so this wait plus a driver's margin
-/// must stay below `TURN_SILENCE_LIMIT` (`transport/silence.rs`), or the silence check ends the turn.
+/// must stay below `TURN_SILENCE_LIMIT` (`transport/silence.rs`), or the silence check ends the turn. A run on its own
+/// waits out [`MAX_WAIT_ALONE`] instead: no other pool member can take its input, so it holds the conversation until
+/// the free model's hourly reset.
 pub const MAX_WAIT: Duration = Duration::from_secs(5 * 60);
+/// The longest stated reset a run on its own waits out in its session. With the driver's jitter of up to a minute the
+/// wait stays below `TURN_SILENCE_LIMIT` (`transport/silence.rs`).
+pub const MAX_WAIT_ALONE: Duration = Duration::from_secs(55 * 60);
 
 const BUDGET_EXCEEDED_PATTERN: &str = "budget has been exceeded";
 /// The gateway's spent user budget, `ExceededBudget: ... over budget`, which can arrive with status 400 or 422.

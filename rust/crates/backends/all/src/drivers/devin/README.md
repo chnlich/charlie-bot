@@ -25,14 +25,19 @@ mode, and sends each mid-turn message as another `session/prompt` on the same pi
 the launch and [acp.rs](acp.rs) reads the Devin forms the standard ACP codec does not).
 
 [acp.rs](acp.rs) continues a retryable empty response once per turn on the same session and process. It can also
-wait out retryable request limits and near resets of a free model. The log records the limit and wait end, which
+wait out retryable request limits and resets of a free model. The log records the limit and wait end, which
 survives a restart. The free model cools until reset so new runs leave it alone.
 [ACP recovery](../../../../../runtime/agents/src/acp/recovery.rs) limits consecutive waits using the bounds in
 [provider_refusal.rs](../../../../../runtime/agents/src/provider_refusal.rs).
 
+A worker, review or verify run whose pool has no other member waits alone: its launch carries
+`rate_limit_waits_alone`, and the dialect then waits a free-model reset of up to `MAX_WAIT_ALONE` (55 minutes, plus
+the jitter, inside `TURN_SILENCE_LIMIT`) and up to `MAX_WAITS_ALONE` waits in a row for both limits together. A run
+with another pool member, a manager turn, and every other launch keep the shorter bounds.
+
 A request or free-model limit that the run waited out (`waited_in_run`, [devin_cli.rs](devin_cli.rs)) gets no second
-wait. For another retryable reset within those bounds, a manager can wait and resume; a worker waits only if no other
-pool member can take the input ([backend_retry.rs](../../../../../runtime/tasks/src/backend_retry.rs)).
+wait. For another retryable reset within the run's bounds, a manager can wait and resume; a worker waits only if no
+other pool member can take the input ([backend_retry.rs](../../../../../runtime/tasks/src/backend_retry.rs)).
 The wait limit does not shorten the cooldown.
 
 ### The print-mode capture

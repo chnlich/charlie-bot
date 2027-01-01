@@ -17,7 +17,6 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 use crate::event_builders::make_system_message_event;
-use crate::provider_refusal::MAX_AUTOMATIC_RETRIES;
 
 /// The prompt text that continues a session.
 pub(crate) const CONTINUE_PROMPT: &str = "continue";
@@ -27,8 +26,9 @@ pub(crate) const CONTINUE_PROMPT: &str = "continue";
 pub enum Continuation {
   /// At once, for the first such rejection of a turn.
   Once,
-  /// At `until`, for at most `MAX_AUTOMATIC_RETRIES` rejections in a row. `limit` names the refusing limit in the
-  /// run's log, and `cools_until` is when the member recovers, for a limit that keeps other runs off it until then.
+  /// At `until`, for at most the wait bound the codec's dialect sets, rejections in a row. `limit` names the refusing
+  /// limit in the run's log, and `cools_until` is when the member recovers, for a limit that keeps other runs off it
+  /// until then.
   Wait { limit: &'static str, until: SystemTime, cools_until: Option<SystemTime> },
 }
 
@@ -81,14 +81,16 @@ impl Recovery {
     Ok(())
   }
 
-  /// Reads the rejection `error` of request `id` in `session`. `continuation_of` is the dialect's answer for a rejection
-  /// at a time, with a random part. `None` when the rejection ends its prompt; otherwise the run's log line of a
-  /// continuation that this rejection starts, or no line when another one covers it.
+  /// Reads the rejection `error` of request `id` in `session`. `max_waits` is the most waits in a row the session
+  /// takes, which the dialect sets. `continuation_of` is the dialect's answer for a rejection at a time, with a random
+  /// part. `None` when the rejection ends its prompt; otherwise the run's log line of a continuation that this
+  /// rejection starts, or no line when another one covers it.
   pub(crate) fn reject(
     &mut self,
     session: &Option<String>,
     id: u64,
     error: &Value,
+    max_waits: usize,
     continuation_of: impl FnOnce(SystemTime, f64) -> Option<Continuation>,
   ) -> Option<Option<Value>> {
     let now = match &self.replayed {
@@ -96,13 +98,18 @@ impl Recovery {
       _ => SystemTime::now(),
     };
     let continuation = continuation_of(now, draw(session, id))?;
-    let taken = self.take_over(id, continuation)?;
+    let taken = self.take_over(id, continuation, max_waits)?;
     Some((taken == Taken::Started).then(|| continuation_event(continuation, error)))
   }
 
   /// Takes over the recoverable rejection of request `rejected`, or returns `None` when it ends its prompt. A restarted
   /// codec that already holds the written continuation of a rejection owes nothing when it reads the rejection again.
-  fn take_over(&mut self, rejected: u64, continuation: Continuation) -> Option<Taken> {
+  fn take_over(
+    &mut self,
+    rejected: u64,
+    continuation: Continuation,
+    max_waits: usize,
+  ) -> Option<Taken> {
     let written = self.restored.range(rejected + 1..).next().copied();
     let until = match continuation {
       Continuation::Once => {
@@ -119,7 +126,7 @@ impl Recovery {
         if self.wait.is_some() || written.is_some_and(|id| self.counted.contains(&id)) {
           return Some(Taken::Covered);
         }
-        if self.waits == MAX_AUTOMATIC_RETRIES {
+        if self.waits >= max_waits {
           return None;
         }
         self.waits += 1;

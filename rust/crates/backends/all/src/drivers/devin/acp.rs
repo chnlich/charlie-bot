@@ -30,7 +30,10 @@ use std::time::{Duration, SystemTime};
 use charliebot_agents::acp::codec::{AcpDialect, Continuation, DialectOutput};
 use charliebot_agents::acp::{tool_call_input, tool_call_raw_output};
 use charliebot_agents::foreground::{call_line_hex, decode_hex};
-use charliebot_agents::provider_refusal::{MAX_WAIT, stated_reset};
+use charliebot_agents::provider_refusal::{
+  MAX_AUTOMATIC_RETRIES, MAX_WAIT, MAX_WAIT_ALONE, MAX_WAITS_ALONE, stated_reset,
+};
+use charliebot_agents::transport::silence::TURN_SILENCE_LIMIT;
 use charliebot_core::event_types;
 use charliebot_services::acp_update::{TOOL_CALL, TOOL_CALL_UPDATE, USAGE_UPDATE, update_kind};
 use charliebot_services::acp_usage::{InferenceUpdates, Usage};
@@ -64,11 +67,20 @@ pub struct DevinDialect {
   tools: HashMap<String, ToolCall>,
   /// The signature of the latest `usage_update` counted or skipped: the second row of a pair repeats it.
   updates: InferenceUpdates,
+  /// Whether the run waits a rate limit out on its own session: no other pool member can take its input, so the
+  /// free model's longer resets and longer streaks of refusals are waited out too.
+  alone: bool,
 }
 
 impl DevinDialect {
   pub fn new() -> Self {
-    Self { tools: HashMap::new(), updates: InferenceUpdates::default() }
+    Self { tools: HashMap::new(), updates: InferenceUpdates::default(), alone: false }
+  }
+
+  /// The dialect of a run on its own session, whose rate-limit waits take the longer bounds.
+  pub fn waits_alone(mut self, alone: bool) -> Self {
+    self.alone = alone;
+    self
   }
 }
 
@@ -93,8 +105,9 @@ impl AcpDialect for DevinDialect {
 
   /// A turn the model ended without a response keeps its session, which takes `continue` at once. A rate limit keeps
   /// it too, and takes `continue` after a wait: a random time of 1 minute to `MAX_WAIT` for the request limit, and the
-  /// stated reset plus up to a minute for a free model's limit whose reset is within `MAX_WAIT`. The structured error
-  /// data decides; the JSON-RPC code differs between CLI builds.
+  /// stated reset plus up to a minute for a free model's limit whose reset is within the run's bound — `MAX_WAIT`, or
+  /// `MAX_WAIT_ALONE` for a run on its own session. The structured error data decides; the JSON-RPC code differs
+  /// between CLI builds.
   fn continuation(&self, error: &Value, now: SystemTime, draw: f64) -> Option<Continuation> {
     let data = error.get("data")?;
     if data.get("cognition.ai/retryable").and_then(Value::as_bool) != Some(true) {
@@ -111,7 +124,8 @@ impl AcpDialect for DevinDialect {
         }),
         RateLimit::FreeModel => {
           let reset = stated_reset(message, OffsetDateTime::from(now))?;
-          (reset.after <= MAX_WAIT).then(|| Continuation::Wait {
+          let bound = if self.alone { MAX_WAIT_ALONE } else { MAX_WAIT };
+          (reset.after <= bound).then(|| Continuation::Wait {
             limit: "free model rate limit",
             until: now + reset.after + FREE_MODEL_JITTER.mul_f64(draw),
             cools_until: Some(reset.resets_at.into()),
@@ -121,12 +135,23 @@ impl AcpDialect for DevinDialect {
       _ => None,
     }
   }
+
+  /// A run on its own session waits a longer streak of rate-limit refusals in a row.
+  fn max_waits(&self) -> usize {
+    if self.alone { MAX_WAITS_ALONE } else { MAX_AUTOMATIC_RETRIES }
+  }
 }
 
 /// The shortest wait after the request rate limit: refused requests stay in the limit's 60-second window.
 const REQUEST_WAIT_MIN: Duration = Duration::from_secs(60);
 /// The longest random time added to a free model's stated reset, so that runs do not all return at once.
 const FREE_MODEL_JITTER: Duration = Duration::from_secs(60);
+
+// A run on its own waits out the longest reset plus its jitter, and that wait must end before the silence check does.
+const _: () = assert!(
+  MAX_WAIT_ALONE.as_secs() + FREE_MODEL_JITTER.as_secs() < TURN_SILENCE_LIMIT.as_secs(),
+  "a run on its own must finish its longest rate-limit wait inside TURN_SILENCE_LIMIT"
+);
 
 /// The rate limits that a run waits out on its own session.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -712,6 +737,21 @@ mod tests {
     assert_eq!(wait(&free_limit("1 hour 6 minutes"), 0.5), None);
   }
 
+  /// The dialect of a run on its own waits resets of up to 55 minutes; every other run keeps 5 minutes.
+  #[test]
+  fn a_run_on_its_own_waits_a_far_reset() {
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let waits = |alone, reset: &str| {
+      let dialect = DevinDialect::new().waits_alone(alone);
+      dialect.continuation(&free_limit(reset), now, 0.5).is_some()
+    };
+    assert!(waits(true, "31 minutes"));
+    assert!(waits(true, "55 minutes"));
+    assert!(!waits(true, "56 minutes"));
+    assert!(!waits(true, "1 hour 6 minutes"));
+    assert!(!waits(false, "31 minutes"));
+  }
+
   #[test]
   fn an_empty_response_to_another_prompt_cannot_shorten_a_wait() {
     let mut codec = prompted();
@@ -792,6 +832,21 @@ mod tests {
     }
   }
 
+  /// A codec rebuilt during a 31-minute wait of a run on its own sends `continue` once.
+  #[test]
+  fn a_restarted_codec_of_a_run_on_its_own_continues_once_after_a_long_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let refusal = json!({"jsonrpc": "2.0", "id": 4, "error": free_limit("31 minutes")});
+    std::fs::write(dir.path().join(RAW_LOG_NAME), format!("{refusal}\n")).unwrap();
+    let session: SharedSession = Arc::new(Mutex::new(Some("session-1".to_string())));
+    let dialect = DevinDialect::new().waits_alone(true);
+    let mut codec = AcpCodec::with_dialect(session, Some(Box::new(dialect)));
+    codec.resume(&["4".to_string()], dir.path(), 0).unwrap();
+    codec.observe(&refusal).unwrap();
+    resume_after_wait(&mut codec);
+    assert!(codec.take_system_input().unwrap().is_none());
+  }
+
   /// A writer that keeps each line it is given.
   #[derive(Clone, Default)]
   struct Lines(Arc<Mutex<Vec<u8>>>);
@@ -828,12 +883,24 @@ mod tests {
     }
   }
 
-  /// A message offered during a wait goes out once, after the continuation; a process that exited takes neither.
+  /// A message offered during a wait goes out once, after the continuation; a process that exited takes neither. A run
+  /// on its own waiting out a free model's 31 minutes behaves the same.
   #[tokio::test(start_paused = true)]
   async fn a_wait_holds_a_message_until_it_ends_and_an_exited_process_takes_nothing() {
-    for exits in [false, true] {
+    for (exits, alone) in [(false, false), (true, false), (false, true), (true, true)] {
       let dir = tempfile::tempdir().unwrap();
-      let state = DeliveryState::new("run-wait", Box::new(prompted_codec()));
+      let mut codec = prompted_codec();
+      let mut refusal = request_limit(4);
+      let mut wait = MAX_WAIT;
+      if alone {
+        let session: SharedSession = Arc::new(Mutex::new(Some("session-1".to_string())));
+        let dialect = DevinDialect::new().waits_alone(true);
+        codec = AcpCodec::with_dialect(session, Some(Box::new(dialect)));
+        codec.observe(&json!({"id": 2, "result": {"sessionId": "session-1"}})).unwrap();
+        refusal["error"] = free_limit("31 minutes");
+        wait = Duration::from_secs(32 * 60);
+      }
+      let state = DeliveryState::new("run-wait", Box::new(codec));
       state.set_run_dir(dir.path()).unwrap();
       let lines = Lines::default();
       let exited = Arc::new(AtomicBool::new(false));
@@ -846,7 +913,7 @@ mod tests {
         )
         .await
         .unwrap();
-      state.observe(&request_limit(4)).unwrap();
+      state.observe(&refusal).unwrap();
       state.settle_turn().await.unwrap();
 
       let message = vec![("m1".to_string(), "also this".to_string())];
@@ -854,7 +921,7 @@ mod tests {
       assert!(state.offer(message).await.unwrap().is_empty());
       assert_eq!(lines.prompts(), ["task"]);
       exited.store(exits, Ordering::SeqCst);
-      tokio::time::sleep(MAX_WAIT + Duration::from_secs(1)).await;
+      tokio::time::sleep(wait + Duration::from_secs(1)).await;
 
       let expected: &[&str] = if exits { &["task"] } else { &["task", "continue", "also this"] };
       assert_eq!(lines.prompts(), expected);

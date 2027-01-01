@@ -26,7 +26,9 @@ use charliebot_core::str_methods;
 use charliebot_services::backend::{
   Env, FinalStdoutOutcome, LaunchArgs, RetryAfter, Translate, TransportKind,
 };
-use charliebot_services::midturn_delivery::{DeliveryState, ExitedProbe, RUN_ID_KWARG};
+use charliebot_services::midturn_delivery::{
+  DeliveryState, ExitedProbe, RATE_LIMIT_WAITS_ALONE_KWARG, RUN_ID_KWARG,
+};
 use charliebot_store::devin_store;
 use futures_util::future::BoxFuture;
 use regex::Regex;
@@ -78,6 +80,9 @@ pub struct DevinBackend {
   /// of the old driver still finishes; every other launch runs `devin acp`.
   capture: bool,
   midturn_run_id: Option<String>,
+  /// Whether the run waits a rate limit out on its own session: no other pool member can take its input, so the
+  /// longer bounds of `provider_refusal::MAX_WAIT_ALONE` and `MAX_WAITS_ALONE` apply.
+  waits_alone: bool,
   session: SharedSession,
   midturn: Arc<DeliveryState>,
 }
@@ -97,6 +102,11 @@ impl DevinBackend {
       Some(Value::String(run_id)) => Some(run_id.clone()).filter(|run_id| !run_id.is_empty()),
       Some(_) => bail!("{RUN_ID_KWARG} must be a string"),
     };
+    let waits_alone = match launch.backend_kwargs.get(RATE_LIMIT_WAITS_ALONE_KWARG) {
+      None | Some(Value::Null) => false,
+      Some(Value::Bool(alone)) => *alone,
+      Some(_) => bail!("{RATE_LIMIT_WAITS_ALONE_KWARG} must be a boolean"),
+    };
     let session_database = match &data_home {
       Some(dir) => Ok(devin_store::database_in(dir)),
       None => devin_session_database(),
@@ -105,8 +115,10 @@ impl DevinBackend {
     // A resumed turn loads the session it names, and the load answer need not repeat that id, so the session starts as it.
     let session: SharedSession = Arc::new(Mutex::new(resume_session_id.clone()));
     let run_id = midturn_run_id.as_deref().unwrap_or_default();
-    let mut codec =
-      AcpCodec::with_dialect(Arc::clone(&session), Some(Box::new(DevinDialect::new())));
+    let mut codec = AcpCodec::with_dialect(
+      Arc::clone(&session),
+      Some(Box::new(DevinDialect::new().waits_alone(waits_alone))),
+    );
     // The same setup the handshake sends: a restart that finds its answer never came sends it again.
     codec.set_session_setup(SessionSetup::SetConfigOption {
       config_id: BYPASS_CONFIG_ID.to_string(),
@@ -128,6 +140,7 @@ impl DevinBackend {
       data_home,
       capture,
       midturn_run_id,
+      waits_alone,
       session,
       midturn,
     })
@@ -212,7 +225,7 @@ impl DevinBackend {
 
 impl CliDriver for DevinBackend {
   fn retry_after(&self, error_text: &str) -> Option<RetryAfter> {
-    retry_after_error(error_text)
+    retry_after_error_at(error_text, OffsetDateTime::now_utc(), self.waits_alone)
   }
 
   /// The command of one turn. Every turn writes the per-launch config, from the user's Devin config and the
@@ -358,20 +371,27 @@ fn nonzero_exit_message(stderr: &str, exit_code: i32) -> String {
   }
 }
 
+#[cfg(test)]
 fn retry_after_error(error_text: &str) -> Option<RetryAfter> {
-  retry_after_error_at(error_text, OffsetDateTime::now_utc())
+  retry_after_error_at(error_text, OffsetDateTime::now_utc(), false)
 }
 
-fn retry_after_error_at(error_text: &str, now: OffsetDateTime) -> Option<RetryAfter> {
+fn retry_after_error_at(
+  error_text: &str,
+  now: OffsetDateTime,
+  waits_alone: bool,
+) -> Option<RetryAfter> {
   if !RETRYABLE_ERROR_KEY.is_match(error_text) {
     return None;
   }
   let reset = provider_refusal::stated_reset(error_text, now)?;
   // The dialect waits these out on the run's session, so the refusal reaches a caller only once its waits are used up.
+  let bound =
+    if waits_alone { provider_refusal::MAX_WAIT_ALONE } else { provider_refusal::MAX_WAIT };
   let waited_in_run = UNAVAILABLE_ERROR_KIND.is_match(error_text)
     && match RateLimit::of(error_text) {
       Some(RateLimit::Request) => true,
-      Some(RateLimit::FreeModel) => reset.after <= provider_refusal::MAX_WAIT,
+      Some(RateLimit::FreeModel) => reset.after <= bound,
       None => false,
     };
   Some(RetryAfter { after: reset.after, resets_at: reset.resets_at, waited_in_run })

@@ -25,6 +25,10 @@ const SOURCE_PATH = '/absolute_filepath/srv/recipes/amounts.yaml';
 const SOURCE_LINES = Array.from({length: 200}, (_, i) => `cup_${i + 1}: ${'spoon '.repeat(i % 9 === 0 ? 30 : 1)}`);
 // The page the file server builds for `?view=lines`, from the template that it includes.
 const LINES_TEMPLATE = path.join(WEB_DIR, '..', 'rust', 'crates', 'features', 'files', 'src', 'lines_page.html');
+// An HTML page of sources, one sentence to a screenful and more apart.
+const NOTES_PATH = '/absolute_filepath/srv/recipes/notes.html';
+const NOTES = ['Whisk the batter until smooth.', 'Sift the flour, then add the sugar.',
+  'Use a self-raising flour for scones.', '蛋糕出炉以后，要放在架子上晾凉。'];
 const NEXT_VERSION_PATH = '/sessions/owner-session/artifacts/recipes_v2.html';
 const PASSAGE = '食谱站的面包页和蛋糕页共用一个用量格式化函数。比如半杯牛奶，编辑只要填入数字和单位，两个页面都会显示成「½ 杯牛奶」。';
 const ANSWER = '林小麦在 2025-04-03 给面包页加了这个函数（[提交 8ad47cf]'
@@ -90,6 +94,12 @@ function serve() {
       const lines = SOURCE_LINES.map((line, i) => `<div id="L${i + 1}">${line}</div>`).join('');
       return send(res, 200, 'text/html; charset=utf-8', fs.readFileSync(LINES_TEMPLATE, 'utf8')
         .replaceAll('{{name}}', 'amounts.yaml').replace('{{href}}', SOURCE_PATH).replace('{{lines}}', lines));
+    }
+    if (pathname === NOTES_PATH) {
+      const filler = '<p>spoon</p>'.repeat(80);
+      return send(res, 200, 'text/html; charset=utf-8', '<!DOCTYPE html><html><head><meta charset="utf-8">'
+        + '<meta name="viewport" content="width=device-width"></head><body>'
+        + NOTES.map((note, i) => `${filler}<p id="note${i}">${note}</p>`).join('') + filler + '</body></html>');
     }
     if (req.method === 'POST' && pathname.endsWith('/message')) {
       let body = '';
@@ -1867,10 +1877,10 @@ test('a running question on text that changed is listed in the read-only box', a
   await page.evaluate('sessionStorage.clear()');
 });
 
-// Clicks or taps the answer's source link and returns the tab that it opens.
-async function openSource(touch) {
+// Clicks or taps a source link of the answer and returns the tab that it opens.
+async function openSource(touch, sourcePath = SOURCE_PATH, index = 0) {
   const {x, y} = await page.evaluate(`(() => {
-    const link = document.querySelector(".__cbc-answer a");
+    const link = document.querySelectorAll(".__cbc-answer a")[${index}];
     link.scrollIntoView({block: "center"});
     const rect = link.getClientRects()[0];
     return {x: rect.left + rect.width / 2, y: rect.top + rect.height / 2};
@@ -1886,7 +1896,7 @@ async function openSource(touch) {
   let target;
   for (const end = Date.now() + 5000; !target && Date.now() < end; await sleep(20)) {
     const {targetInfos} = await chrome.cdp.send('Target.getTargets');
-    target = targetInfos.find((info) => info.type === 'page' && info.url.includes(SOURCE_PATH));
+    target = targetInfos.find((info) => info.type === 'page' && info.url.includes(sourcePath));
   }
   assert.ok(target, 'the link opens a tab');
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
@@ -1937,6 +1947,59 @@ test('a source link of an answer opens the file at its line, in sight and highli
     }
     assert.equal(await page.evaluate('document.querySelector(".__cbc-answer-note a").getAttribute("href")'),
       `${SOURCE_PATH}?view=lines`);
+  }
+  stub.records = [];
+});
+
+test('a source link of an answer opens an HTML page at the sentence that its words name', async () => {
+  // Each sentence's words as an answer writes them: plain, then encoded.
+  const written = [
+    [0, 'batter until smooth'], [0, 'batter%20until%20smooth'],
+    [1, 'flour, then add'], [1, 'flour%2C%20then%20add'],
+    [2, 'self-raising flour'], [2, 'self%2Draising%20flour'],
+    [3, '要放在架子上晾凉'], [3, encodeURIComponent('要放在架子上晾凉')],
+  ];
+  const answer = written.map(([, words], i) => `[来源${i}](${NOTES_PATH}#:~:text=${words})`).join('，')
+    + `，[整页](${NOTES_PATH}#L12)。`;
+  await page.evaluate('sessionStorage.clear()');
+  stub.records = [{quote: PASSAGE, context: '食谱里的用量', occurrence: 0, question: '步骤在哪？', answer, seconds: 3,
+    lookups: [], answered_at: '2025-04-03T12:00:00Z'}];
+  const inSight = (tab, note) => tab.evaluate(`(() => {
+    const rect = document.getElementById("note${note}")?.getBoundingClientRect();
+    return !!rect && rect.top >= 0 && rect.bottom <= innerHeight;
+  })()`);
+  const shows = async (tab, note, what) => {
+    await tab.send('Page.bringToFront');
+    for (const end = Date.now() + 5000; !(await inSight(tab, note)); await sleep(20)) {
+      assert.ok(Date.now() < end, `${what}: the sentence is in sight`);
+    }
+  };
+  for (const size of [{width: 1920, height: 955, touch: false}, {width: 411, height: 830, touch: true}]) {
+    await resize(size);
+    await load();
+    await waitFor(`(${MARK}) === "Answer ready"`, 'the kept answer');
+    await page.evaluate(OPEN);
+    await waitFor(`document.querySelectorAll(".__cbc-answer a").length === ${written.length + 1}`, 'the links');
+    const hrefs = await page.evaluate('[...document.querySelectorAll(".__cbc-answer a")]'
+      + '.map((link) => link.getAttribute("href"))');
+    assert.equal(hrefs.at(-1), NOTES_PATH);
+    for (const [index, [note, words]] of written.entries()) {
+      await page.send('Page.bringToFront');
+      const tab = await openSource(size.touch, NOTES_PATH, index);
+      try {
+        await tab.send('Page.enable');
+        await shows(tab, note, `${words}, clicked`);
+        await tab.send('Emulation.setDeviceMetricsOverride',
+          {width: size.width, height: size.height, deviceScaleFactor: 1, mobile: false});
+        // The click opens a window of the browser's own size: load the box's address afresh in the size under test.
+        await tab.send('Page.navigate', {url: 'about:blank'});
+        await tab.send('Page.navigate', {url: `${base}${hrefs[index]}`});
+        await shows(tab, note, `${words} at ${size.width}`);
+        if (index === 0 && !size.touch) await saveProofScreenshot(tab);
+      } finally {
+        await chrome.cdp.send('Target.closeTarget', {targetId: tab.targetId});
+      }
+    }
   }
   stub.records = [];
 });

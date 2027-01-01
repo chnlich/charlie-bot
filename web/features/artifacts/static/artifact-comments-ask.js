@@ -56,8 +56,19 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     // A failed load stays failed until the page is reloaded: a second run of the files that did load leaves a `marked`
     // that no longer escapes tags.
     function loadRenderer() {
-      if (!renderer) renderer = Promise.all(RENDERER_FILES.map(loadScript));
+      if (!renderer) renderer = Promise.all(RENDERER_FILES.map(loadScript)).then(linkSourceWords);
       return renderer;
+    }
+
+    // Markdown ends a link's address at a space, and a source link to an HTML page can carry words with spaces: such a
+    // link is read whole, with any pairs of parentheses in its words.
+    function linkSourceWords() {
+      var link = /^\[((?:\\.|[^\[\]\\\n])*)\]\((\/absolute_filepath\/[^\s()#]*\.x?html?#:~:text=(?:[^()\n]|\([^()\n]*\))*)\)/i;
+      marked.use({extensions: [{name: 'sourceWords', level: 'inline', tokenizer: function(src) {
+        var found = link.exec(src);
+        if (!found) return undefined;
+        return {type: 'link', raw: found[0], href: found[2], text: found[1], tokens: this.lexer.inlineTokens(found[1])};
+      }}]});
     }
 
     // Fetches the renderer while a question is out, so a slow link does not add its download after the answer.
@@ -158,16 +169,35 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       window.__cbcArtifactParts.scheduleMarks();
     }
 
-    // Where a source link of an answer leads: a file of this server that is no HTML page opens as its numbered lines,
-    // at the first line of the link's range.
+    // The words of a text fragment, as the answer wrote them plain or encoded, with every character encoded that the
+    // fragment reads as syntax or an address cannot hold. A `%` that starts no encoded character stands for itself.
+    function fragmentWords(written) {
+      var words = written.replace(/(%[0-9a-f]{2})+/gi, function(run) {
+        try {
+          return decodeURIComponent(run);
+        } catch (error) {
+          return run;
+        }
+      });
+      return encodeURIComponent(words).replace(/-/g, '%2D');
+    }
+
+    // Where a source link of an answer leads. An HTML page opens at the link's words, or at its top for a line number.
+    // Any other file of this server opens as its numbered lines, at the first line of the link's range.
     function sourceHref(href) {
       if (!URL.canParse(href, window.location.href)) return href;
       var url = new URL(href, window.location.href);
-      if (url.origin !== window.location.origin || !url.pathname.startsWith('/absolute_filepath/') ||
-          /\.(x?html?)$/i.test(url.pathname)) return href;
-      url.searchParams.set('view', 'lines');
+      if (url.origin !== window.location.origin || !url.pathname.startsWith('/absolute_filepath/')) return href;
       var line = /^#L(\d+)/.exec(url.hash);
-      if (line) url.hash = 'L' + line[1];
+      if (/\.x?html?$/i.test(url.pathname)) {
+        var words = /^#:~:text=(.+)/.exec(url.hash);
+        if (words) url.hash = ':~:text=' + fragmentWords(words[1]);
+        else if (line) url.hash = '';
+        else return href;
+      } else {
+        url.searchParams.set('view', 'lines');
+        if (line) url.hash = 'L' + line[1];
+      }
       return url.pathname + url.search + url.hash;
     }
 

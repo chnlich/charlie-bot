@@ -1,3 +1,7 @@
+use std::sync::Mutex;
+
+use axum::body::Body;
+use axum::http::Request;
 use charliebot_agents::test_scripted::{
   ScriptRecord, TOOL_CAPABLE_TYPE, TOOL_LESS_TYPE, register_scripted_types, scripted_config,
 };
@@ -5,18 +9,20 @@ use charliebot_services::test_home::features_with_config;
 use charliebot_store::{
   CreateTask, StoreResult, TaskCaller, metadata::TaskProfile, session_channel,
 };
+use charliebot_tasks::dispatch::DispatchExecutor;
 use charliebot_tasks::test_support::task_runtime_over;
 use serde_json::Value;
 
 use futures_util::future::BoxFuture;
+use tokio::sync::Notify;
 use tower::ServiceExt;
 
 use super::*;
 
 #[derive(Default)]
-struct Agent(tokio::sync::Notify);
+struct Agent(Notify);
 
-impl charliebot_tasks::dispatch::DispatchExecutor for Agent {
+impl DispatchExecutor for Agent {
   fn launch<'a>(
     &'a self,
     _: &'a str,
@@ -106,7 +112,7 @@ async fn check_send(backend: Option<&str>) {
   register(&mut hooks, &runtime).unwrap();
   // The model answers only after the send is checked. The bound ends a run whose send waited for it.
   let (release, held) = std::sync::mpsc::channel::<()>();
-  let held = std::sync::Mutex::new(held);
+  let held = Mutex::new(held);
   register_scripted_types(
     &mut hooks,
     Arc::new(move |_| {
@@ -158,9 +164,9 @@ async fn check_send(backend: Option<&str>) {
   let router = charliebot_tasks::routes::routes(&tasks);
   tokio::time::timeout(Duration::from_secs(3), async {
     for _ in 0..2 {
-      let post = axum::http::Request::post(format!("/api/chat/{id}/message"))
+      let post = Request::post(format!("/api/chat/{id}/message"))
         .header("Content-Type", "application/json")
-        .body(axum::body::Body::from(r#"{"content":"Which test fail?","request_id":"post"}"#))
+        .body(Body::from(r#"{"content":"Which test fail?","request_id":"post"}"#))
         .unwrap();
       let response = router.clone().oneshot(post).await.unwrap();
       assert_eq!(response.status(), StatusCode::ACCEPTED);

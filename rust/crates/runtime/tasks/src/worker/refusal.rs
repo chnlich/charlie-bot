@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 
 use charliebot_services::backend::{BackendLifecycle, CLAUDE_SESSION_ID_FIELD, Env, Launch};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::{Worker, WorkerProcess};
 use crate::backend_retry;
@@ -132,7 +133,7 @@ impl WorkerProcess<'_> {
           launch
             .backend_kwargs
             .entry(CLAUDE_SESSION_ID_FIELD.to_string())
-            .or_insert_with(|| json!(uuid::Uuid::new_v4().to_string()));
+            .or_insert_with(|| json!(Uuid::new_v4().to_string()));
           backend_retry::rotate_preassigned_session_id(
             &mut launch.backend_kwargs,
             &self.worker.features,

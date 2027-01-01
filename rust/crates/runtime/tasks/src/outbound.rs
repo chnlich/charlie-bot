@@ -1,6 +1,7 @@
 //! Check public GitHub pushes and classified gh writes with the embedded landing scanner.
 
 use std::collections::HashSet;
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -58,13 +59,11 @@ async fn repo_visibility(home: &Path, owner_repo: &str) -> Visibility {
     return Visibility::Public;
   }
   let read = async {
-    let lock = std::fs::File::open(home).ok()?;
+    let lock = File::open(home).ok()?;
     loop {
       match lock.try_lock() {
         Ok(()) => break,
-        Err(std::fs::TryLockError::WouldBlock) => {
-          tokio::time::sleep(Duration::from_millis(10)).await
-        }
+        Err(TryLockError::WouldBlock) => tokio::time::sleep(Duration::from_millis(10)).await,
         Err(_) => return None,
       }
     }

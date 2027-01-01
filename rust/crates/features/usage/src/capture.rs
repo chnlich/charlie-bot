@@ -48,7 +48,7 @@ use crate::run_stamp::{RunStamp, archived};
 const CLC_MASTER_ACCOUNT: &str = "clc-master";
 /// The charlie-code CLI's cache-hit count in a result's usage, a part of its input count.
 const CACHED_TOKENS: &str = "cached_tokens";
-const THREAD_MARKERS: [&[u8]; 2] = [b"\"type\": \"result\"", b"\"session_id\""];
+const THREAD_MARKERS: [&[u8]; 3] = [b"\"assistant\"", b"\"type\": \"result\"", b"\"session_id\""];
 const MASTER_MARKERS: [&[u8]; 2] = [b"\"type\": \"context\"", b"\"type\": \"result\""];
 /// The log event for a run that a capture could not read. The capture goes on to the other runs.
 const RUN_CAPTURE_FAILED_EVENT: &str = "usage_run_capture_failed";
@@ -159,7 +159,7 @@ pub fn capture_charliebot(
       continue;
     }
     let records = match kind {
-      CharlieLogKind::Thread => thread_records(&path, config, registry, &mut live)?,
+      CharlieLogKind::Thread => thread_records(&path, config, registry, &mut live, true)?,
       CharlieLogKind::Master => master_records(&path, config, registry)?,
     };
     written += ledger.record_stored_file(host, path_text, &signature, &records, &clock_stamp())?;
@@ -500,6 +500,7 @@ fn thread_records(
   config: &CharlieBotConfig,
   registry: &RuntimeHooks,
   live: &mut LiveSessions,
+  require_1h_split: bool,
 ) -> anyhow::Result<Vec<StoredRecord>> {
   let Some(metadata) = thread_metadata(path)? else {
     return Ok(Vec::new());
@@ -513,10 +514,17 @@ fn thread_records(
   let lines = ndjson::parse_marker_lines(path, &THREAD_MARKERS)?;
   let mut results = Vec::new();
   let mut ids = HashSet::new();
-  for line in &lines {
+  let mut start = 0;
+  for (index, line) in lines.iter().enumerate() {
     let object = as_object(line, "thread event")?;
     if is_type(object, RESULT) {
-      results.push(object);
+      let calls = if source.name == charliebot_services::usage::CLAUDE_CODE_SOURCE {
+        crate::run_calls::message_count(&lines[start..index])
+      } else {
+        None
+      };
+      results.push((object, calls));
+      start = index + 1;
     } else if let Some(session) = session_text(object, "session_id") {
       ids.insert(session);
     }
@@ -530,16 +538,20 @@ fn thread_records(
   let thread = &parts[parts.len() - 3];
   let mut records = Vec::with_capacity(results.len());
   let indexed_results = results.into_iter().enumerate();
-  for (index, result) in indexed_results {
+  for (index, (result, calls)) in indexed_results {
     let usage = usage_object(result.get("usage"))?;
     let (in_fresh, cache_write, cache_read, output, in_unsplit) = verdict_counts(usage, verdict)?;
     let record_id = format!("{THREAD_PREFIX}{session}/{thread}/{index}");
-    let cache_write_1h = cache_write_1h_of_counts(usage, cache_write, &record_id)?;
+    let cache_write_1h = match cache_write_1h_of_counts(usage, cache_write, &record_id) {
+      Err(error) if require_1h_split => return Err(error),
+      split => split.unwrap_or(None),
+    };
     let ts = text_value(result, "timestamp")?;
     let (in_fresh, cache_write) = split_captured(&model, &ts, in_fresh, cache_write, cache_read)
       .with_context(|| record_id.clone())?;
     let sessions = if verdict == Verdict::Native { Vec::new() } else { sorted_ids(&ids) };
     records.push(StoredRecord {
+      calls,
       record_id,
       kind: if verdict == Verdict::Native { RecordKind::Native } else { RecordKind::Fallback },
       source: CHARLIE_BOT_SOURCE.to_string(),
@@ -615,6 +627,7 @@ fn master_records(
     split_captured(&model, &ts, input.sub(cached, "master cached tokens")?, Count::Int(0), cached)
       .with_context(|| format!("{MASTER_PREFIX}{session}/{started}"))?;
   Ok(vec![StoredRecord {
+    calls: result_calls(&lines),
     record_id: format!("{MASTER_PREFIX}{session}/{started}"),
     kind: RecordKind::Native,
     source: CHARLIE_BOT_SOURCE.to_string(),
@@ -629,6 +642,14 @@ fn master_records(
     in_unsplit: Count::Int(0),
     sessions: Vec::new(),
   }])
+}
+
+fn result_calls(objects: &[Value]) -> Option<i64> {
+  let mut results = objects.iter().filter(|line| line["type"] == RESULT).peekable();
+  results.peek()?;
+  results.try_fold(0_i64, |sum, line| {
+    sum.checked_add(line.pointer("/usage/n_calls")?.as_i64().filter(|n| *n >= 0)?)
+  })
 }
 
 fn run_record(
@@ -646,13 +667,15 @@ fn run_record(
     return Ok(None);
   };
   // Only a fallback run writes cache tokens; the other verdicts carry a zero cache-write count.
+  let mut calls = None;
   let mut cache_write_1h: Option<i64> = Some(0);
   let (in_fresh, cache_write, cache_read, output, kind, sessions) =
-    if let Some((input, write, read, output)) = crate::acp_capture::run_counts(
+    if let Some((input, write, read, output, inferences)) = crate::acp_capture::run_counts(
       path,
       objects,
       source.name == charliebot_services::usage::DEVIN_SOURCE,
     )? {
+      calls = inferences;
       let ids = run_session_ids(objects, metadata)?;
       if !admitted(verdict, source, &ids, live, config)? {
         return Ok(None);
@@ -661,6 +684,14 @@ fn run_record(
       let sessions = if verdict == Verdict::Native { Vec::new() } else { sorted_ids(&ids) };
       (input, write, read, output, kind, sessions)
     } else {
+      if verdict != Verdict::CodexRule {
+        let whole = crate::run_parts::whole_run(path, objects, &run_markers())?;
+        calls = if source.name == charliebot_services::usage::CLAUDE_CODE_SOURCE {
+          crate::run_calls::message_count(&whole)
+        } else {
+          result_calls(&whole)
+        };
+      }
       match verdict {
         Verdict::Native => {
           let Some(result) = last_result(objects)? else {
@@ -716,6 +747,7 @@ fn run_record(
     };
   let model = thread_row_model(metadata, config, registry, backend)?;
   Ok(Some(StoredRecord {
+    calls,
     record_id: format!("{RUN_PREFIX}{id}"),
     kind,
     source: CHARLIE_BOT_SOURCE.to_string(),
@@ -857,6 +889,10 @@ fn turn_sums(objects: &[Value]) -> anyhow::Result<Option<(Count, Count, Count)>>
   }
   Ok(seen.then_some(totals))
 }
+
+#[path = "backfill_calls.rs"]
+mod backfill_calls;
+pub use backfill_calls::backfill_calls;
 
 #[cfg(test)]
 #[path = "capture_tests.rs"]

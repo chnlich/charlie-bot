@@ -106,6 +106,7 @@ pub(crate) fn split_calls<'a>(
     .map(|(index, call)| -> anyhow::Result<StoredRecord> {
       let extra = if index == last { last_extra } else { 0 };
       Ok(StoredRecord {
+        calls: None,
         record_id: format!("{CALL_PREFIX}{}/{}", run.run_id, call.id),
         kind: RecordKind::Fallback,
         source: CHARLIE_BOT_SOURCE.to_string(),
@@ -123,6 +124,17 @@ pub(crate) fn split_calls<'a>(
     })
     .collect::<anyhow::Result<Vec<_>>>()?;
   Ok(Some(records))
+}
+
+pub(crate) fn message_count(objects: &[Value]) -> Option<i64> {
+  let ids = objects
+    .iter()
+    .filter(|line| line["type"] == "assistant")
+    .map(|line| &line["message"])
+    .filter(|message| message["model"] != SYNTHETIC_MODEL)
+    .filter_map(|message| message["id"].as_str().filter(|id| !id.is_empty()))
+    .collect::<std::collections::HashSet<_>>();
+  (!ids.is_empty()).then_some(ids.len() as i64)
 }
 
 /// The run's assistant messages in first-seen order of their ids, each id once. A message with no usage, no id, no

@@ -292,6 +292,7 @@ fn row(source: &str, model: &str, tokens: [i64; 5], accounts: Vec<LedgerAccount>
   // A row with no accounts is one account that holds all its tokens, so its requests price as the row's.
   let accounts = if accounts.is_empty() {
     vec![LedgerAccount {
+      unknown_runs: 0,
       name: "main".to_string(),
       calls: 1,
       in_fresh: count(in_fresh),
@@ -330,6 +331,7 @@ fn with_fallback(mut row: LedgerRow, output: i64) -> LedgerRow {
 
 fn account(name: &str, calls: i64, output: i64, total: i64) -> LedgerAccount {
   LedgerAccount {
+    unknown_runs: 0,
     name: name.to_string(),
     calls,
     in_fresh: Count::Int(total - output),
@@ -1491,6 +1493,21 @@ fn the_stored_snapshot_renders_the_page_a_computation_renders() {
   let (stored, source) = build();
   assert_eq!(source, SnapshotSource::Stored);
   assert_eq!(stored, computed);
+
+  let before = ledger.read_page(this_week, &host).unwrap();
+  ledger.connection().execute("UPDATE usage SET calls=9 WHERE record_id='run:whole'", []).unwrap();
+  let (changed, source) = build();
+  assert_eq!(source, SnapshotSource::Computed);
+  assert_ne!(changed["ctx"]["week"]["calls"], stored["ctx"]["week"]["calls"]);
+  let after = ledger.read_page(this_week, &host).unwrap();
+  assert_eq!(before.usd, after.usd);
+  assert_eq!(before.curves, after.curves);
+  assert_eq!(before.to_date_rows, after.to_date_rows);
+  let calls = |rows: &[LedgerRow]| rows.iter().map(|row| row.calls).sum::<i64>();
+  assert_eq!(calls(&after.rows) - calls(&before.rows), 8);
+  assert_eq!(calls(&after.week_rows) - calls(&before.week_rows), 8);
+  capture_usage(&mut ledger, &host, &config.sessions_dir(), &config, &features.hooks).unwrap();
+  assert_eq!(build(), (changed, SnapshotSource::Stored));
 
   add_records(home.path(), "/logs/new.jsonl", "sig-new", &[priced("claude:new", "o3", &current)]);
   assert_eq!(build().1, SnapshotSource::Computed, "a new row drops the stored snapshot");

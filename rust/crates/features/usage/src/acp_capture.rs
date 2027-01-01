@@ -13,13 +13,14 @@ use serde_json::Value;
 use crate::count::Count;
 use crate::ndjson;
 
-type Counts = (Count, Count, Count, Count);
+type Counts = (Count, Count, Count, Count, Option<i64>);
 
 fn counts(objects: &[Value], per_inference: bool) -> Option<Counts> {
   let mut updates = InferenceUpdates::default();
   let mut usage = Usage::default();
   let mut seen = HashSet::new();
   let mut has_usage = false;
+  let mut calls = 0;
   for raw in objects {
     if raw.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
       continue;
@@ -31,6 +32,7 @@ fn counts(objects: &[Value], per_inference: bool) -> Option<Counts> {
       {
         delta.input -= delta.cache_read;
         usage.add(&delta);
+        calls += 1;
         has_usage = true;
       }
       continue;
@@ -46,6 +48,7 @@ fn counts(objects: &[Value], per_inference: bool) -> Option<Counts> {
     Count::Int(usage.cache_creation),
     Count::Int(usage.cache_read),
     Count::Int(usage.output),
+    per_inference.then_some(calls),
   ))
 }
 
@@ -55,6 +58,7 @@ fn add_counts(left: Counts, right: Counts) -> anyhow::Result<Counts> {
     left.1.add(right.1, "ACP cache writes")?,
     left.2.add(right.2, "ACP cache reads")?,
     left.3.add(right.3, "ACP output tokens")?,
+    left.4.zip(right.4).map(|(a, b)| a + b),
   ))
 }
 
@@ -106,7 +110,7 @@ mod tests {
     ];
     assert_eq!(
       counts(&responses, false),
-      Some((Count::Int(17), Count::Int(3), Count::Int(20), Count::Int(7)))
+      Some((Count::Int(17), Count::Int(3), Count::Int(20), Count::Int(7), None))
     );
   }
 
@@ -120,14 +124,14 @@ mod tests {
     let pair = vec![row.clone(), row.clone()];
     assert_eq!(
       run_counts(&path, &pair, true).unwrap(),
-      Some((Count::Int(391), Count::Int(0), Count::Int(177408), Count::Int(596)))
+      Some((Count::Int(391), Count::Int(0), Count::Int(177408), Count::Int(596), Some(1)))
     );
     std::fs::write(path.with_file_name("agent.raw.ndjson.1"), format!("{row}\n{row}\n")).unwrap();
     let mut live = pair;
     live.push(json!({"jsonrpc":"2.0","id":4,"result":{"usage":{"outputTokens":596}}}));
     assert_eq!(
       run_counts(&path, &live, true).unwrap(),
-      Some((Count::Int(782), Count::Int(0), Count::Int(354816), Count::Int(1192)))
+      Some((Count::Int(782), Count::Int(0), Count::Int(354816), Count::Int(1192), Some(2)))
     );
     assert_eq!(run_counts(&path, &live, false).unwrap().unwrap().3, Count::Int(596));
   }

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::sql::{self, CHUNK_BITS};
 
 /// The format of a stored chunk. A change to `CountedRow` or to what the chunk query selects takes a new one.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 const VERSION_KEY: &str = "price_chunk_version";
 
 /// One counted row, as the figures read it. Of `record_id` only what the figures use is held: the id of a run row, the
@@ -28,6 +28,7 @@ pub(crate) struct CountedRow {
   pub(crate) cache_read: i64,
   pub(crate) in_unsplit: i64,
   pub(crate) output: i64,
+  pub(crate) calls: Option<i64>,
 }
 
 impl CountedRow {
@@ -45,6 +46,7 @@ impl CountedRow {
       self.cache_read,
       self.in_unsplit,
       self.output,
+      self.calls,
     )
   }
 }
@@ -85,6 +87,7 @@ fn from_table(conn: &Connection, chunk: i64) -> anyhow::Result<Vec<CountedRow>> 
       cache_read: row.get(8)?,
       in_unsplit: row.get(9)?,
       output: row.get(10)?,
+      calls: row.get(11)?,
     })
   })?;
   rows.collect::<rusqlite::Result<_>>().map_err(Into::into)

@@ -410,17 +410,13 @@ OpenAI whole-run rows: {{ u.tiered_whole.rows }} rows, {{ u.tiered_whole.usd }};
 
   <h2><span class="n">6</span>Methodology</h2>
   <ul>
-    <li><b>Sources:</b> the local-log sources ({{ ctx.usage_sources|join(', ') }}) feed a
-      per-call ledger (<code>usage/ledger.sqlite3</code> under this profile&rsquo;s charliebot home): every
-      capture &mdash; a usage-ledger cron handler or a <code>charliebot usage ledger capture</code> run &mdash;
-      upserts one record per API call into it (deduped on the CLI&rsquo;s own message id), and this page
-      reads its rows from that ledger alone, as of the last capture; loading the page captures nothing.
-      No vendor usage API is called, and ledger rows are never deleted,
-      so the numbers stop shrinking when the source logs they were parsed from are pruned. CLC and
-      Antigravity and Devin usage and the fallback records come from CharlieBot&rsquo;s own logs; a fallback record
-      counts only when the
-      CLI&rsquo;s own log holds no record of the same session, so a sub-row marked (fallback) is a lower
-      bound.</li>
+    <li><b>Sources:</b> {{ ctx.usage_sources|join(', ') }} feed the local ledger
+      (<code>usage/ledger.sqlite3</code> in this profile). Each capture stores one row per call or one row
+      for a whole run. The page reads the last capture. Loading it makes no vendor API requests.
+      A fallback row counts only when the CLI log has no record of the same session.</li>
+    <li><b>API calls:</b> One call is one model inference. We count inference updates, reported call counts
+      or distinct assistant message IDs. Codex runs, OpenCode threads, Antigravity token summaries and older
+      CLC and Devin logs can lack a count. Each run without a count contributes one call and ≥ marks the lower bound.</li>
     <li><b>Last week and time zone:</b> last week is the calendar week <code>[Monday 00:00, next Monday 00:00)</code>
       in {{ zone }}, the week before the one the page was rendered in. This week to date is
       <code>[Monday 00:00, last capture)</code> in the same zone, so it reads only what the ledger holds. Every date and
@@ -529,11 +525,23 @@ const sourceCell = slot => {
   box.append(sw, el('span', null, sourceName(slot)));
   return box;
 };
+const callCount = r => (r.unknown_runs ? '≥' : '') + fmt(r.calls);
+function explainCalls(tbody, rows) {
+  const unknown = rows.filter(r => r.unknown_runs);
+  const count = unknown.reduce((sum, r) => sum + r.unknown_runs, 0);
+  if (!count) return;
+  const models = unknown.map(r => r.model + ' ' + fmt(r.unknown_runs)).join(', ');
+  const reason = count === 1 ? 'run counts as one call because its log does' :
+    'runs count as one call each, because their logs do';
+  tbody.closest('table').after(el('p', 'foot', '≥ API calls: ' + fmt(count) + ' ' + reason +
+    ' not give the number (' + models + ').'));
+}
 // The per-source rows of a model: the source with its colour, then the given fields of its segment.
 const sourceTable = (segments, columns) => table('data stack', ['Source', ...columns.map(([label]) => label)],
-  segments.map(s => [sourceCell(s.slot), ...columns.map(([, field]) => fmt(s[field]))]));
+  segments.map(s => [sourceCell(s.slot),
+    ...columns.map(([, field]) => field === 'calls' ? callCount(s) : fmt(s[field]))]));
 const accountTable = accounts => table('data stack', ['Account', 'API calls', 'Output', 'Total'],
-  accounts.map(a => [a.name, fmt(a.calls), fmt(a.output), fmt(a.total)]));
+  accounts.map(a => [a.name, callCount(a), fmt(a.output), fmt(a.total)]));
 
 // A toggle button opens its detail row (or its accounts table). A model row's button shows the disclosure chevron,
 // which turns open while the row is open; the accounts button is labelled. The button carries the state for
@@ -661,7 +669,7 @@ function tip(ev, r) {
   add('cache write', fmt(r.cache_write));
   add('fresh input', fmt(r.in_fresh));
   add('unsplit input', fmt(r.in_unsplit));
-  add('API calls', fmt(r.calls));
+  add('API calls', callCount(r));
   if (r.fallback_output > 0) add('lower bound', 'output ≥ ' + fmt(r.fallback_output));
   TIP.append(t, tb);
   TIP.style.opacity = '1';
@@ -686,7 +694,7 @@ function weekTable(tableId, rows) {
     // A model with no priceable USD figure states its reason and adds nothing to the sum.
     row.append(modelCell(r, button),
       td('Platform', r.segments.map(s => sourceName(s.slot)).join(', '), 'l'),
-      td('API calls', fmt(r.calls)),
+      td('API calls', callCount(r)),
       td('Output', fmt(r.output)),
       td('Total', fmt(r.total)),
       td('Share of week', share(r.total, weekTotal)),
@@ -704,10 +712,12 @@ function weekTable(tableId, rows) {
     usd += r.usd ?? 0;
   }
   const sum = el('tr', 'sum');
-  sum.append(td('Model', 'Sum (' + rows.length + ' models)'), td('Platform', '', 'l'), td('API calls', fmt(calls)),
+  sum.append(td('Model', 'Sum (' + rows.length + ' models)'), td('Platform', '', 'l'),
+    td('API calls', callCount({calls, unknown_runs: rows.some(r => r.unknown_runs)})),
     td('Output', fmt(output)), td('Total', fmt(weekTotal)), td('Share of week', '100.0%'),
     td('API list-price equivalent', usdText(usd)));
   tbody.append(sum);
+  explainCalls(tbody, rows);
 }
 
 // All time: a model's row opens onto its per-source values, and its accounts open from there.
@@ -743,6 +753,7 @@ function allTimeTable() {
   const sum = el('tr', 'sum');
   sum.append(td('Model', 'Sum (' + DATA.rows.length + ' models)'), td('Output', fmt(output)), td('Total', fmt(total)), td('Window', '', 'win'));
   tbody.append(sum);
+  explainCalls(tbody, DATA.rows);
 }
 
 // The chip row's "Details" fold, opened by the same toggle the tables use.

@@ -268,7 +268,7 @@ pub(crate) fn token_usage_context(
     "out_exact": group_thousands(tot.output),
     "per_src": per_src,
     "usage_sources": cards.iter().map(|card| card.name).collect::<Vec<_>>(),
-    "tot_calls": group_thousands(Count::Int(tot.calls)),
+    "tot_calls": tot.calls_text(),
     "week": week_context(read, &week_tot, &previous, &tot, week_merged.len(), week_top, &usd_weeks)?,
     "to_date": to_date_context(read, to_date_merged.len())?,
     "first": first_screen_context(read, &week_tot, &previous, &to_date_merged)?,
@@ -329,7 +329,7 @@ fn week_context(
   Ok(json!({
     "label": read.week.label()?,
     "models": models,
-    "calls": group_thousands(Count::Int(week_tot.calls)),
+    "calls": week_tot.calls_text(),
     "total": compact(week_tot.total),
     "total_exact": group_thousands(week_tot.total),
     "output": compact(week_tot.output),
@@ -477,9 +477,15 @@ struct Totals {
   output: Count,
   total: Count,
   calls: i64,
+  lower_bound: bool,
 }
 
 impl Totals {
+  fn calls_text(&self) -> String {
+    let prefix = if self.lower_bound { "≥" } else { "" };
+    format!("{prefix}{}", group_thousands(Count::Int(self.calls)))
+  }
+
   fn of(rows: &[LedgerRow]) -> anyhow::Result<Totals> {
     let mut tot = Totals::default();
     for row in rows {
@@ -490,6 +496,7 @@ impl Totals {
       tot.output = tot.output.add(row.output, "page total output")?;
       tot.total = tot.total.add(row.total, "page total total")?;
       tot.calls += row.calls;
+      tot.lower_bound |= row.accounts.iter().any(|a| a.unknown_runs > 0);
     }
     Ok(tot)
   }

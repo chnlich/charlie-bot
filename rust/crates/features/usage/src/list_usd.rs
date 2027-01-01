@@ -96,11 +96,23 @@ impl Unlisted {
 /// The figures of one window, keyed by source, then model, then account, and the rows listed apart from its total.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct UsdMap {
+  adjustments: HashMap<(String, String, String), (i64, i64)>,
   models: HashMap<String, HashMap<String, HashMap<String, UsdFigure>>>,
   pub(crate) unlisted: Unlisted,
 }
 
 impl UsdMap {
+  /// Removes and returns what the whole-run rows of `source`, `model` and `account` add to the row count: the extra
+  /// calls, and the runs with no call count.
+  pub(crate) fn take_call_adjustment(
+    &mut self,
+    source: &str,
+    model: &str,
+    account: &str,
+  ) -> Option<(i64, i64)> {
+    self.adjustments.remove(&(source.to_string(), model.to_string(), account.to_string()))
+  }
+
   /// The figure of `source`, `model` and `account` in this window, or `None` when the window holds no row of them.
   pub(crate) fn figure(&self, source: &str, model: &str, account: &str) -> Option<&UsdFigure> {
     self.models.get(source)?.get(model)?.get(account)
@@ -309,6 +321,14 @@ pub(crate) fn price_page(
       if !bounds.holds(&counted.ts) {
         continue;
       }
+      if !counted.record_id.is_empty() {
+        let key = (counted.source.clone(), counted.model.clone(), counted.account.clone());
+        let (extra, unknown) = map.adjustments.entry(key).or_default();
+        match counted.calls {
+          Some(n) => *extra += n - 1,
+          None => *unknown += 1,
+        }
+      }
       match &placed {
         Placed::Total(request) => {
           UsdMap::add(map.slot(&counted.source, &counted.model, &counted.account), request);
@@ -350,6 +370,7 @@ mod tests {
 
   fn row(record_id: &str, model: &str) -> CountedRow {
     CountedRow {
+      calls: None,
       record_id: record_id.to_string(),
       source: "Claude Code".to_string(),
       model: model.to_string(),

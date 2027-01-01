@@ -23,6 +23,7 @@ use charliebot_core::model_name::{canonical_model, model_leaf};
 pub(crate) struct PageRow {
   pub model: String,
   pub calls: i64,
+  pub unknown_runs: i64,
   pub in_fresh: Count,
   pub cache_write: Count,
   pub cache_read: Count,
@@ -40,6 +41,7 @@ pub(crate) struct PageRow {
 pub(crate) struct PageAccount {
   pub name: String,
   pub calls: i64,
+  pub unknown_runs: i64,
   pub output: Count,
   pub total: Count,
 }
@@ -56,6 +58,7 @@ impl PageRow {
     json!({
       "model": self.model,
       "calls": self.calls,
+      "unknown_runs": self.unknown_runs,
       "in_fresh": count_json(self.in_fresh),
       (SNAPSHOT_CACHE_WRITE_TOKENS): count_json(self.cache_write),
       (SNAPSHOT_CACHE_READ_TOKENS): count_json(self.cache_read),
@@ -72,7 +75,13 @@ impl PageRow {
 
 impl PageAccount {
   fn to_json(&self) -> Value {
-    json!({"name": self.name, "calls": self.calls, "output": count_json(self.output), "total": count_json(self.total)})
+    json!({
+      "name": self.name,
+      "calls": self.calls,
+      "unknown_runs": self.unknown_runs,
+      "output": count_json(self.output),
+      "total": count_json(self.total),
+    })
   }
 }
 
@@ -81,6 +90,7 @@ impl Segment {
     json!({
       "slot": self.slot,
       "calls": self.tally.calls,
+      "unknown_runs": self.tally.unknown_runs,
       "in_fresh": count_json(self.tally.in_fresh),
       (SNAPSHOT_CACHE_WRITE_TOKENS): count_json(self.tally.cache_write),
       (SNAPSHOT_CACHE_READ_TOKENS): count_json(self.tally.cache_read),
@@ -95,6 +105,7 @@ impl Segment {
 #[derive(Default)]
 pub(crate) struct Tally {
   pub calls: i64,
+  pub unknown_runs: i64,
   pub in_fresh: Count,
   pub cache_write: Count,
   pub cache_read: Count,
@@ -106,6 +117,7 @@ pub(crate) struct Tally {
 impl Tally {
   fn add(&mut self, account: &LedgerAccount) -> anyhow::Result<()> {
     self.calls += account.calls;
+    self.unknown_runs += account.unknown_runs;
     self.in_fresh = self.in_fresh.add(account.in_fresh, "page tally in-fresh")?;
     self.cache_write = self.cache_write.add(account.cache_write, "page tally cache-write")?;
     self.cache_read = self.cache_read.add(account.cache_read, "page tally cache-read")?;
@@ -182,6 +194,7 @@ fn merge_group(
   let spelling = first_max_by(parts, |part| part.total).expect("a group holds at least one part");
   Ok(PageRow {
     model: model_leaf(&spelling.model).to_string(),
+    unknown_runs: ranked.iter().map(|(_, t)| t.unknown_runs).sum(),
     calls: parts.iter().map(|part| part.calls).sum(),
     in_fresh: sum_counts(parts.iter().map(|part| &part.in_fresh), "page row in-fresh")?,
     cache_write: sum_counts(parts.iter().map(|part| &part.cache_write), "page row cache-write")?,
@@ -199,6 +212,7 @@ fn merge_group(
       .map(|((source, name, fallback), tally)| PageAccount {
         name: format!("{source} · {name}{}", if fallback { " (fallback)" } else { "" }),
         calls: tally.calls,
+        unknown_runs: tally.unknown_runs,
         output: tally.output,
         total: tally.total,
       })

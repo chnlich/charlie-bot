@@ -6,19 +6,20 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
+use charliebot_core::event_types;
 use charliebot_state_db::{
-  FILE_NAME, FileMark, RunRow, SessionRow, StateDb, StateReader, rows_digest,
+  FILE_NAME, FileMark, MessageRow, RunRow, SessionRow, StateDb, StateReader, rows_digest,
 };
 use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 use crate::lock::lock;
+use crate::state_messages::{self, message_sig, stamp_message_sig};
 use crate::{
-  Store, event_types::FileIdentity, layout, metadata::SessionMetadata, run_facts::RunFacts,
-  task_tree::TaskFacts,
+  FileIdentity, Store, layout, metadata::SessionMetadata, run_facts::RunFacts, task_tree::TaskFacts,
 };
 
-#[derive(Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct Marks {
   pub(crate) meta: Option<FileMark>,
   pub(crate) log: Option<FileMark>,
@@ -29,6 +30,7 @@ pub(crate) struct Marks {
 pub(crate) struct Rows {
   pub(crate) session: Option<SessionRow>,
   pub(crate) runs: BTreeMap<String, RunRow>,
+  pub(crate) messages: BTreeMap<String, MessageRow>,
 }
 
 fn directories(path: &Path) -> Result<BTreeSet<String>> {
@@ -74,7 +76,9 @@ impl Store {
     Ok(marks)
   }
 
-  pub(crate) fn file_rows(&self, id: &str, marks: &Marks) -> Result<Rows> {
+  /// The rows the session's files state. `with_messages` derives the message rows too; a caller that
+  /// only needs the session and run rows — or whose stored `msg_sig` already matches — passes false.
+  pub(crate) fn file_rows(&self, id: &str, marks: &Marks, with_messages: bool) -> Result<Rows> {
     if marks.meta.is_none() {
       return Ok(Rows::default());
     }
@@ -96,10 +100,16 @@ impl Store {
       None => Default::default(),
     };
     let task = node.task()?;
-    Ok(Rows {
-      session: Some(session_row(id, doc, task, marks)),
-      runs: self.run_rows(id, marks, task, &runs)?,
-    })
+    let run_rows = self.run_rows(id, marks, task, &runs)?;
+    let messages = if with_messages {
+      let records = state_messages::records_of(&run_rows);
+      state_messages::message_rows(id, task, &runs, &records)?
+    } else {
+      BTreeMap::new()
+    };
+    let mut session = session_row(id, doc, task, marks);
+    session.msg_sig = Some(message_sig(&session, run_rows.values()));
+    Ok(Rows { session: Some(session), runs: run_rows, messages })
   }
 
   pub(crate) fn run_rows(
@@ -170,26 +180,38 @@ pub(crate) fn session_row(id: &str, doc: String, task: &TaskFacts, marks: &Marks
 }
 
 impl Rows {
+  /// Whether the rows are complete for the files `m` marks: `msg_sig` matches the marks the rows
+  /// hold, and those are the files' marks.
   fn agrees(&self, m: &Marks) -> bool {
-    self
-      .session
-      .as_ref()
-      .is_some_and(|s| s.meta_sig == m.meta && s.log_sig == m.log && s.runs_sig == m.dir)
-      && self.runs.len() == m.runs.len()
+    self.session.as_ref().is_some_and(|s| {
+      s.meta_sig == m.meta
+        && s.log_sig == m.log
+        && s.runs_sig == m.dir
+        && s.msg_sig == Some(message_sig(s, self.runs.values()))
+    }) && self.runs.len() == m.runs.len()
       && self.runs.iter().all(|(id, r)| r.file_sig.as_ref() == m.runs.get(id))
   }
 
-  fn counts(&self) -> [usize; 3] {
+  fn counts(&self) -> [usize; 4] {
     [
       usize::from(self.session.is_some()),
       self.runs.len(),
       usize::from(self.session.as_ref().is_some_and(|s| {
         serde_json::from_str::<Value>(&s.facts).is_ok_and(|v| v["state"] == "open")
       })),
+      self.messages.len(),
     ]
   }
 
-  fn compare(&self, id: &str, file: &Rows, lines: &mut Vec<String>) {
+  /// `complete` is [`Rows::agrees`] for the marks `file` was read at.
+  fn compare(
+    &self,
+    id: &str,
+    file: &Rows,
+    complete: bool,
+    lines: &mut Vec<String>,
+    pending: &mut Vec<String>,
+  ) {
     compare(
       &format!("session {id}"),
       self.session.as_ref().map(|s| (&s.doc, &s.facts)),
@@ -204,7 +226,87 @@ impl Rows {
         lines,
       );
     }
+    // Rows that lag the files owe a re-derivation, not a difference: the next full pass fills them.
+    // The live writer commits no marks for a line that changes no `doc` or `facts`, so `msg_sig`
+    // alone does not show that a new message is missing.
+    if self.session.is_some() && !complete {
+      pending.push(format!("session {id} messages incomplete"));
+      return;
+    }
+    for message in self.messages.keys().chain(file.messages.keys()).collect::<BTreeSet<_>>() {
+      compare_message(
+        &format!("message {message}"),
+        self.messages.get(message),
+        file.messages.get(message),
+        lines,
+      );
+    }
   }
+}
+
+/// One message difference per changed column, on lines that start with `message `.
+fn compare_message(
+  label: &str,
+  row: Option<&MessageRow>,
+  file: Option<&MessageRow>,
+  lines: &mut Vec<String>,
+) {
+  let (Some(row), Some(file)) = (row, file) else {
+    if row.is_some() != file.is_some() {
+      lines.push(format!("{label} row={} file={}", row.is_some(), file.is_some()));
+    }
+    return;
+  };
+  let fields: [(&str, String, String); 11] = [
+    ("seq", row.seq.to_string(), file.seq.to_string()),
+    ("kind", row.kind.clone(), file.kind.clone()),
+    (event_types::REQUEST_ID, opt(&row.request_id), opt(&file.request_id)),
+    ("state", row.state.clone(), file.state.clone()),
+    (event_types::RUN_ID, opt(&row.run_id), opt(&file.run_id)),
+    ("delivered_run", opt(&row.delivered_run), opt(&file.delivered_run)),
+    (
+      event_types::NO_WAKE,
+      opt(&row.no_wake.map(|flag| flag.to_string())),
+      opt(&file.no_wake.map(|flag| flag.to_string())),
+    ),
+    ("place", opt(&row.place), opt(&file.place)),
+    ("text", row.text.clone(), file.text.clone()),
+    ("digest", row.digest.clone(), file.digest.clone()),
+    ("data", row.data.clone(), file.data.clone()),
+  ];
+  for (name, row_value, file_value) in fields {
+    if row_value != file_value {
+      lines.push(format!("{label} {name} row={row_value:?} file={file_value:?}"));
+    }
+  }
+}
+
+fn opt(value: &Option<String>) -> String {
+  value.clone().unwrap_or_else(|| "-".to_string())
+}
+
+/// Write the message rows `current` changes against the stored `previous`, upserting each row that
+/// differs and deleting each the derivation no longer holds. The import's flush and `state copy`'s
+/// kept-file re-import share it, so a session's message rows land the same way everywhere.
+pub(crate) fn write_message_diff(
+  tx: &mut charliebot_state_db::Tx<'_>,
+  session_id: &str,
+  previous: &[MessageRow],
+  current: &BTreeMap<String, MessageRow>,
+) -> charliebot_state_db::Result<()> {
+  let previous_by_id: BTreeMap<&str, &MessageRow> =
+    previous.iter().map(|message| (message.id.as_str(), message)).collect();
+  for (id, row) in current {
+    if previous_by_id.get(id.as_str()).copied() != Some(row) {
+      tx.upsert_message(row)?;
+    }
+  }
+  for old in previous {
+    if !current.contains_key(old.id.as_str()) {
+      tx.delete_message(session_id, &old.id)?;
+    }
+  }
+  Ok(())
 }
 type Document<'a> = (&'a String, &'a String);
 fn compare(label: &str, row: Option<Document>, file: Option<Document>, lines: &mut Vec<String>) {
@@ -303,9 +405,11 @@ fn flush(db: &StateDb, batch: &mut Vec<Update>) -> Result<Vec<(String, Option<Ro
   let written = db.write(move |tx| {
     let mut written = Vec::new();
     for Update { id, previous, current } in updates {
-      // A live writer that committed since the scan owns the newer snapshot.
+      // A live writer that committed since the scan owns the newer snapshot. It writes no message
+      // rows, so the stored set cannot have moved; only this walk and `state copy` write them.
       let stored = tx.get_session(&id)?;
       let runs = tx.session_runs(&id)?;
+      let stored_messages = tx.session_messages(&id)?;
       if stored != previous.session
         || runs.len() != previous.runs.len()
         || runs.iter().any(|run| previous.runs.get(&run.id) != Some(run))
@@ -327,6 +431,8 @@ fn flush(db: &StateDb, batch: &mut Vec<Update>) -> Result<Vec<(String, Option<Ro
       for run in current.runs.values() {
         tx.upsert_run(run)?;
       }
+      write_message_diff(tx, &id, &stored_messages, &current.messages)?;
+      stamp_message_sig(tx, &id)?;
       written.push((id, Some(current)));
     }
     Ok(written)
@@ -513,11 +619,16 @@ impl Store {
     for line in &report.differences {
       println!("{line}");
     }
+    for line in &report.pending {
+      println!("{line}");
+    }
     println!(
-      "sessions={} runs={} open={} differences={}",
+      "sessions={} runs={} open={} messages={} waiting={} differences={}",
       report.sessions,
       report.runs,
       report.open,
+      report.messages,
+      report.pending.len(),
       report.differences.len()
     );
     Ok(report.differences.is_empty())
@@ -555,7 +666,8 @@ impl Store {
     let active: BTreeSet<_> = reader.unended_runs()?.into_iter().map(|r| r.session_id).collect();
     let mut batch = Vec::new();
     let mut lines = Vec::new();
-    let mut counts = [0; 3];
+    let mut pending = Vec::new();
+    let mut counts = [0; 4];
     // The finish check verifies each session's stored rows against the digest of what this walk found, so a
     // session a live writer touched mid-walk is exempt rather than counted as lost.
     let collect_expected = db.is_some() && version == 0;
@@ -571,20 +683,32 @@ impl Store {
       let mut old = Rows::default();
       let mut tries = 0;
       let mut moving = false;
+      let mut complete = false;
       let result = loop {
         if stop() {
           return Ok(WalkReport::default());
         }
         let before = self.state_marks(id);
-        let (session, runs) = reader.session_snapshot(id)?;
+        let (session, runs, _) = reader.session_snapshot(id, false)?;
         old.session = session;
         old.runs = runs.into_iter().map(|r| (r.id.clone(), r)).collect();
         let before = match before {
           Ok(m) => m,
           Err(e) => break Err(e),
         };
-        let unchanged = db.is_some() && old.agrees(&before);
-        let rows = if unchanged { Ok(None) } else { self.file_rows(id, &before).map(Some) };
+        complete = old.agrees(&before);
+        // A complete session's stored message rows are read where a check compares them, and where an
+        // unfinished import digests them: its finish compares that digest with every stored row.
+        if complete && (db.is_none() || collect_expected) {
+          old.messages =
+            reader.session_messages(id)?.into_iter().map(|m| (m.id.clone(), m)).collect();
+        }
+        // The start fills and repairs each session whose rows do not agree with its files.
+        let rows = if db.is_some() && complete {
+          Ok(None)
+        } else {
+          self.file_rows(id, &before, db.is_some() || complete).map(Some)
+        };
         match self.state_marks(id) {
           Ok(after) if after != before => {
             tries += 1;
@@ -624,7 +748,10 @@ impl Store {
       }
       if collect_expected {
         let found = rows.as_ref().unwrap_or(&old);
-        expected.insert(id.clone(), rows_digest(found.session.as_ref(), found.runs.values()));
+        expected.insert(
+          id.clone(),
+          rows_digest(found.session.as_ref(), found.runs.values(), found.messages.values()),
+        );
       }
       if let Some(rows) = rows {
         if let Some(db) = db {
@@ -633,12 +760,12 @@ impl Store {
             self.flush_state(db, &mut batch)?;
           }
         } else if !unreadable {
-          old.compare(id, &rows, &mut lines);
+          old.compare(id, &rows, complete, &mut lines, &mut pending);
         }
       }
     }
-    let [sessions, runs, open] = counts;
-    let report = WalkReport { sessions, runs, open, differences: lines };
+    let [sessions, runs, open, messages] = counts;
+    let report = WalkReport { sessions, runs, open, messages, differences: lines, pending };
     if let Some(db) = db {
       self.flush_state(db, &mut batch)?;
       if stop() {
@@ -668,13 +795,16 @@ impl Store {
   }
 }
 
-/// What one walk counted and, for a check, every difference it found.
+/// What one walk counted and, for a check, every difference it found and every session whose message
+/// rows still owe a derivation.
 #[derive(Default)]
 struct WalkReport {
   sessions: usize,
   runs: usize,
   open: usize,
+  messages: usize,
   differences: Vec<String>,
+  pending: Vec<String>,
 }
 
 #[cfg(test)]

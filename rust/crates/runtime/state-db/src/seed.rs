@@ -232,7 +232,10 @@ mod tests {
     row
   }
 
-  /// A database holding `sessions` (and `runs`), `user_version` settled to 1, closed again.
+  /// A database holding `sessions` (and `runs`), `user_version` settled to 1, closed again. The write-ahead
+  /// log is emptied before the file is handed over: the read pool's read-only connections pin it and cannot
+  /// checkpoint it away on close, so without this step the log keeps good copies of every page and a damage
+  /// written to the main file reads as intact.
   fn build_db(dir: &Path, sessions: &[SessionRow], runs: &[RunRow]) -> PathBuf {
     let path = dir.join("state.sqlite3");
     let db = StateDb::open(&path, OpenOptions::default()).unwrap();
@@ -250,7 +253,17 @@ mod tests {
     })
     .unwrap();
     db.close().unwrap();
+    drop(db);
+    empty_log(&path);
     path
+  }
+
+  /// Fold the write-ahead log into the main file and truncate it, so the file alone holds every row.
+  fn empty_log(path: &Path) {
+    let conn = Connection::open(path).unwrap();
+    let busy: i64 =
+      conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0)).unwrap();
+    assert_eq!(busy, 0, "the checkpoint could not empty the log");
   }
 
   fn collect(
@@ -467,7 +480,7 @@ mod tests {
     let dir = tempfile::tempdir().unwrap();
     let path = build_db(dir.path(), &[session_row("s1", "open")], &[]);
     let conn = Connection::open(&path).unwrap();
-    conn.execute("ALTER TABLE session ADD COLUMN msg_sig TEXT", []).unwrap();
+    conn.execute("ALTER TABLE session ADD COLUMN unplanned_column TEXT", []).unwrap();
     drop(conn);
     assert_eq!(collect(&path, true).unwrap().len(), 1);
   }

@@ -195,7 +195,8 @@ fn open_write_connection(path: &Path, preserve_user_version: bool) -> Result<Con
   // other write, and a failure leaves the file as it was found.
   conn.execute_batch("BEGIN IMMEDIATE").map_err(|error| open_error(path, error))?;
   let applied = settle_user_version(&conn, preserve_user_version)
-    .and_then(|()| conn.execute_batch(&schema::schema_sql()));
+    .and_then(|()| conn.execute_batch(&schema::schema_sql()))
+    .and_then(|()| schema::migrate(&conn).map(|_| ()));
   match applied {
     Ok(()) => conn.execute_batch("COMMIT").map_err(|error| open_error(path, error))?,
     Err(error) => {

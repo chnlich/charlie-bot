@@ -1935,6 +1935,53 @@ async fn pending_inputs_read_run_stop_facts_from_the_shared_fold() {
   assert_eq!(pending[1]["id"], "free");
 }
 
+#[tokio::test]
+async fn pending_inputs_keep_a_withheld_runs_claim() {
+  let (_home, handles) = feature_context();
+  let features = Arc::clone(&handles.features);
+  // The withhold's durable stop request names the run it settles; the claim rule keeps its inputs.
+  features
+    .store
+    .append_chat_event(
+      "worker",
+      json!({
+        "type": "run_stop_requested",
+        "run_id": "withheld",
+        "request_id": charliebot_store::launch_withheld_stop_request_id("withheld"),
+      }),
+    )
+    .await
+    .unwrap();
+  let facts = TaskFacts {
+    task_state: "open".to_string(),
+    run_outcomes: Default::default(),
+    run_outcome_string_none_ids: Default::default(),
+    run_finish_positions: Default::default(),
+    confirmed_input_ids: Default::default(),
+    input_candidates: vec![Arc::new(json!({"id": "held"}).into())].into(),
+    imported_pending_ids: HashSet::new(),
+    boundary_index: Some(0),
+    boundary_open: true,
+    close_events: Vec::new(),
+    close_requests: Vec::new(),
+    page_handed_over: false,
+    user_spoke_after_page: false,
+    close_request_ids: Default::default(),
+    first_close_by_request: Default::default(),
+    delivered_reports: Default::default(),
+    linked_pages: Default::default(),
+    clicked: Vec::new(),
+    model_switches: Vec::new(),
+    events_by_id: Default::default(),
+    covered: 0,
+  };
+  let run_facts = features.store.run_facts("worker").unwrap();
+  let pending =
+    pending_input_events(&facts, &[run("withheld", &["held"], None)], &run_facts, "worker")
+      .unwrap();
+  assert!(pending.is_empty(), "{pending:?}");
+}
+
 #[test]
 fn pending_inputs_remove_confirmed_and_claimed_ids() {
   let mut facts = TaskFacts {

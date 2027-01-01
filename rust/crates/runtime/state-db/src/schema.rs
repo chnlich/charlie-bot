@@ -62,7 +62,8 @@ CREATE TABLE IF NOT EXISTS session (
   subtree_prompt_ref TEXT GENERATED ALWAYS AS ({}) VIRTUAL,
   origin_session_id TEXT GENERATED ALWAYS AS ({}) VIRTUAL,
   created_by_session_id TEXT GENERATED ALWAYS AS ({}) VIRTUAL,
-  state TEXT GENERATED ALWAYS AS (json_extract(facts, '$.state')) VIRTUAL
+  state TEXT GENERATED ALWAYS AS (json_extract(facts, '$.state')) VIRTUAL,
+  msg_sig TEXT
 );
 CREATE INDEX IF NOT EXISTS session_children ON session(task_parent_id) WHERE task_parent_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS run (
@@ -82,6 +83,23 @@ CREATE INDEX IF NOT EXISTS run_session ON run(session_id);
 CREATE INDEX IF NOT EXISTS run_unended ON run(session_id) WHERE outcome IS NULL;
 CREATE INDEX IF NOT EXISTS session_doc_due ON session(id) WHERE meta_sig LIKE 'due:%';
 CREATE INDEX IF NOT EXISTS run_doc_due ON run(session_id, id) WHERE file_sig LIKE 'due:%';
+CREATE TABLE IF NOT EXISTS message (
+  session_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  request_id TEXT,
+  state TEXT NOT NULL,
+  run_id TEXT,
+  delivered_run TEXT,
+  no_wake INTEGER,
+  place TEXT,
+  text TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  data TEXT NOT NULL,
+  PRIMARY KEY (session_id, id)
+);
+CREATE INDEX IF NOT EXISTS message_waiting ON message(session_id, seq) WHERE state = 'waiting';
 ",
     doc_extract(TASK_PARENT_ID_FIELD),
     doc_extract("status"),
@@ -103,16 +121,42 @@ CREATE INDEX IF NOT EXISTS run_doc_due ON run(session_id, id) WHERE file_sig LIK
 }
 
 /// Every column a session read returns, in the order [`crate::rows::session_from_row`] maps them: the stored
-/// columns, then the generated ones.
+/// columns, then the generated ones, then `msg_sig` — declared last so a version-1 file's `ALTER TABLE` lands it
+/// in the same position.
 pub(crate) const SESSION_COLUMNS: &str = "\
 id, doc, facts, meta_sig, log_sig, runs_sig, \
 task_parent_id, status, profile, \"group\", starred, updated_at, created_at, scheduled_task, \
 parent_session_id, successor_session_id, subtree_prompt_ref, origin_session_id, \
-created_by_session_id, state";
+created_by_session_id, state, msg_sig";
+
+/// The session read of a file written before `msg_sig` and `message` existed: the same column count, with the
+/// mark answered as NULL. A read-only open cannot migrate the file, so its queries use this list.
+pub(crate) const SESSION_COLUMNS_LEGACY: &str = "\
+id, doc, facts, meta_sig, log_sig, runs_sig, \
+task_parent_id, status, profile, \"group\", starred, updated_at, created_at, scheduled_task, \
+parent_session_id, successor_session_id, subtree_prompt_ref, origin_session_id, \
+created_by_session_id, state, NULL AS msg_sig";
 
 /// Every column a run read returns, in the order [`crate::rows::run_from_row`] maps them.
 pub(crate) const RUN_COLUMNS: &str = "\
 id, session_id, doc, facts, file_sig, pid, started_at, retry_of_run_id, outcome, finish_seq";
+
+/// Every column a message read returns, in the order [`crate::rows::message_from_row`] maps them: all stored.
+pub(crate) const MESSAGE_COLUMNS: &str = "\
+session_id, id, seq, kind, request_id, state, run_id, delivered_run, no_wake, place, text, digest, data";
+
+/// Bring a file written before message rows existed up to this schema. `CREATE TABLE IF NOT EXISTS` covers the
+/// `message` table; `msg_sig` joins `session` through `ALTER TABLE`, which appends it last — the same position the
+/// fresh `CREATE TABLE` declares. Answers whether the file already had it.
+pub(crate) fn migrate(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
+  let has_msg_sig = conn
+    .prepare("SELECT 1 FROM pragma_table_xinfo('session') WHERE name = 'msg_sig'")?
+    .exists([])?;
+  if !has_msg_sig {
+    conn.execute_batch("ALTER TABLE session ADD COLUMN msg_sig TEXT")?;
+  }
+  Ok(!has_msg_sig)
+}
 
 #[cfg(test)]
 mod tests {
@@ -122,7 +166,9 @@ mod tests {
   fn the_stored_columns_are_in_the_read_order() {
     let conn = rusqlite::Connection::open_in_memory().unwrap();
     conn.execute_batch(&schema_sql()).unwrap();
-    for (table, columns) in [("session", SESSION_COLUMNS), ("run", RUN_COLUMNS)] {
+    for (table, columns) in
+      [("session", SESSION_COLUMNS), ("run", RUN_COLUMNS), ("message", MESSAGE_COLUMNS)]
+    {
       // table_xinfo, not table_info: the virtual generated columns are hidden from table_info.
       let names = conn
         .prepare(&format!("PRAGMA table_xinfo({table})"))
@@ -135,5 +181,27 @@ mod tests {
         columns.split(", ").map(|column| column.trim_matches('"')).collect();
       assert_eq!(names, expected, "{table}'s columns drifted from the read order");
     }
+  }
+
+  #[test]
+  fn a_version_one_file_gains_msg_sig_where_a_fresh_file_declares_it() {
+    // A file written before message rows: the session table without `msg_sig` and no `message` table.
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn
+      .execute_batch(
+        "CREATE TABLE session (id TEXT PRIMARY KEY, doc TEXT NOT NULL, facts TEXT NOT NULL, \
+         meta_sig TEXT, log_sig TEXT, runs_sig TEXT, state TEXT)",
+      )
+      .unwrap();
+    assert!(migrate(&conn).unwrap());
+    let names = conn
+      .prepare("PRAGMA table_xinfo(session)")
+      .unwrap()
+      .query_map([], |row| row.get::<_, String>(1))
+      .unwrap()
+      .collect::<rusqlite::Result<Vec<_>>>()
+      .unwrap();
+    assert_eq!(names.last().map(String::as_str), Some("msg_sig"), "{names:?}");
+    assert!(!migrate(&conn).unwrap(), "the second migrate is a no-op");
   }
 }

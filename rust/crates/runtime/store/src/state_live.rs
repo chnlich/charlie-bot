@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use charliebot_state_db::{FILE_NAME, FileMark, RunRow, SessionRow, StateDb, Tx};
+use charliebot_state_db::{FILE_NAME, FileMark, MessageRow, RunRow, SessionRow, StateDb, Tx};
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -229,18 +229,25 @@ impl Store {
     }
   }
 
-  /// Bring the session's row, and the facts of its run rows, up to its files. A session with no row yet is read
-  /// whole. A read error reads as the session's absence, as the import's does.
+  /// Bring the session's row and the facts of its run rows up to its files. A session with no row
+  /// yet is read whole. A read error reads as the session's absence, as the import's does. The pass
+  /// writes no message rows: `msg_sig` stays as stored, so a mark it moves leaves the session's
+  /// message rows owed to the next full pass.
   fn live_session_once(&self, id: &str, whole: bool) -> Result<LivePass> {
     let Some(db) = self.live_db() else { return Ok(LivePass::Refused) };
-    let previous = match db.reader().session_snapshot(id) {
+    let previous = match db.reader().session_snapshot(id, false) {
       Ok(previous) => previous,
       Err(error) => return Ok(self.live_read_fault(&error)),
     };
     let stored = !whole && previous.0.is_some();
     let read_marks = || if stored { self.session_state_marks(id) } else { self.state_marks(id) };
     let before = read_marks()?;
-    let rows = match self.live_rows(id, &before, stored.then_some(previous.1.as_slice())) {
+    let rows = match self.live_rows(
+      id,
+      &before,
+      previous.0.as_ref(),
+      stored.then_some(previous.1.as_slice()),
+    ) {
       Ok(rows) => rows,
       Err(error) => {
         tracing::warn!(session_id = id, error = %error, "state_record_unreadable");
@@ -274,7 +281,15 @@ impl Store {
 
   /// The session's rows as its files state them now, with the chat facts from the fold the server holds. For a
   /// session that has a row, each stored run keeps its record's text and mark and takes the current facts.
-  fn live_rows(&self, id: &str, marks: &Marks, previous: Option<&[RunRow]>) -> Result<Rows> {
+  /// `session` is the stored session row, whose `msg_sig` the fresh row keeps: the live writer derives no
+  /// message rows, so a mark it moves leaves them owed.
+  fn live_rows(
+    &self,
+    id: &str,
+    marks: &Marks,
+    session: Option<&SessionRow>,
+    previous: Option<&[RunRow]>,
+  ) -> Result<Rows> {
     if marks.meta.is_none() {
       return Ok(Rows::default());
     }
@@ -294,7 +309,9 @@ impl Store {
         })
         .collect(),
     };
-    Ok(Rows { session: Some(session_row(id, doc, task, marks)), runs })
+    let mut row = session_row(id, doc, task, marks);
+    row.msg_sig = session.and_then(|stored| stored.msg_sig.clone());
+    Ok(Rows { session: Some(row), runs, messages: BTreeMap::new() })
   }
 
   /// Bring one run's row up to its record. A session with no row yet takes the session pass, which reads it whole.
@@ -331,6 +348,8 @@ impl Store {
     if run_content_same(previous.as_ref(), current.as_ref()) {
       return Ok(LivePass::Done);
     }
+    // The run's record feeds the claim rule. Writing the run row moves its mark, which leaves the
+    // session's message rows owed until the next full pass derives them.
     let (id, run) = (id.to_string(), run.to_string());
     let live_written = Arc::clone(&self.state_live_written);
     Ok(
@@ -375,9 +394,13 @@ impl Store {
   }
 }
 
-/// Whether the stored rows already hold the session row's and every run row's `doc` and `facts`. The marks are
-/// not compared: they catch up with the next real change, so a chat line that changes neither causes no commit.
-fn same_content(previous: &(Option<SessionRow>, Vec<RunRow>), current: &Rows) -> bool {
+/// Whether the stored rows already hold the session row's and every run row's `doc` and `facts`. The
+/// marks are not compared: they catch up with the next real change, so a chat line that changes
+/// neither causes no commit.
+fn same_content(
+  previous: &(Option<SessionRow>, Vec<RunRow>, Vec<MessageRow>),
+  current: &Rows,
+) -> bool {
   let session_same = match (&previous.0, &current.session) {
     (None, None) => true,
     (Some(stored), Some(fresh)) => stored.doc == fresh.doc && stored.facts == fresh.facts,
@@ -419,7 +442,7 @@ enum LiveWrite {
 fn apply_session(
   tx: &mut Tx<'_>,
   id: &str,
-  previous: (Option<SessionRow>, Vec<RunRow>),
+  previous: (Option<SessionRow>, Vec<RunRow>, Vec<MessageRow>),
   current: Rows,
   live_written: &Arc<StdMutex<BTreeSet<String>>>,
 ) -> charliebot_state_db::Result<LiveWrite> {
@@ -430,6 +453,7 @@ fn apply_session(
     return Ok(LiveWrite::Skipped);
   }
   let Some(session) = current.session else {
+    // A deleted session takes its message rows with it.
     tx.delete_session(id)?;
     return Ok(LiveWrite::Applied);
   };
@@ -460,7 +484,8 @@ fn apply_session(
   Ok(LiveWrite::Applied)
 }
 
-/// Write the run's row when the stored one still equals `previous`.
+/// Write the run's row when the stored one still equals `previous`. The run's mark moves, which owes
+/// the session's message rows to the next full pass.
 fn apply_run(
   tx: &mut Tx<'_>,
   id: &str,

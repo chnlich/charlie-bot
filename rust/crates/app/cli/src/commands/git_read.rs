@@ -16,8 +16,8 @@ use std::process::{Command, Output};
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::config::CREDENTIALS_FILENAME;
 use charliebot_core::git::{
-  GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF, GIT_PROGRAM, common_dir_args, git_dir_args,
-  top_level_args,
+  GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF, GIT_PROGRAM, GIT_TERMINAL_PROMPT_ENV,
+  GIT_TERMINAL_PROMPT_OFF, common_dir_args, git_dir_args, top_level_args,
 };
 use charliebot_core::ssh::ssh_dir;
 
@@ -117,7 +117,7 @@ fn git_command(git: &Path, repository: &Path) -> Command {
     .env("GIT_CONFIG_GLOBAL", "/dev/null")
     .env(GIT_OPTIONAL_LOCKS_ENV, GIT_OPTIONAL_LOCKS_OFF)
     .env("GIT_NO_LAZY_FETCH", "1")
-    .env("GIT_TERMINAL_PROMPT", "0")
+    .env(GIT_TERMINAL_PROMPT_ENV, GIT_TERMINAL_PROMPT_OFF)
     .args(["--no-pager", "--no-optional-locks"])
     .args([OsStr::new("-C"), repository.as_os_str()]);
   command

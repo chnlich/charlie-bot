@@ -77,6 +77,7 @@ pub fn register_all() -> Result<Wired, HookError> {
     charliebot_host_auth::register(hooks, &late.tasks)
   })?;
   package(hooks_ref, "features.diff_view", charliebot_diff_view::register)?;
+  package(hooks_ref, "features.english", |hooks| charliebot_english::register(hooks, &late.tasks))?;
   package(hooks_ref, "features.side_question", |hooks| {
     charliebot_side_question::register(hooks, &late.tasks)
   })?;

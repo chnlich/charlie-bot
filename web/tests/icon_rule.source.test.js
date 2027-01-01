@@ -268,6 +268,20 @@ const EXCEPTIONS = [
   ...byFile('rust/crates/features/usage/src/page_memo.rs', [
     ['week: "2026-11-02 → 2026-11-08".to_string(),', PROSE_REASON],
   ]),
+  ...byFile('rust/crates/features/english/src/input.rs', [
+    ['let marker = if diff {', CHAT_TEXT_REASON],
+    ['entry.split_once("\\n   ↳ ")', CHAT_TEXT_REASON],
+    ['answer.strip_prefix("Reply\\n   ↳ ")', CHAT_TEXT_REASON],
+  ]),
+  ...byFile('rust/crates/features/english/src/tests.rs', [
+    ['let diff = "[Diff comments', CHAT_TEXT_REASON],
+    ['let picks = "[Artifact comments', CHAT_TEXT_REASON],
+    ['let click = "[Status', CHAT_TEXT_REASON],
+    ['2. ▸ A long quote', CHAT_TEXT_REASON],
+    ['2. ▸ \\"Page size\\"', CHAT_TEXT_REASON],
+    ['{click}Update', CHAT_TEXT_REASON],
+    ['{click}Reply', CHAT_TEXT_REASON],
+  ]),
   ...byFile('rust/crates/features/github/src/verdict_words_tests.rs', [
     ['1. ▸ Q1\\n   ↳ approve with the comment', CHAT_TEXT_REASON],
   ]),

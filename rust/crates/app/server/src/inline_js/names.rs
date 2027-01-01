@@ -91,6 +91,7 @@ pub const COMPRESSED: &[&str] = &[
   "chat_threads/listener-ui.js",
   "chat_threads/listeners.js",
   "chat_threads/threads-filter.js",
+  "english/lines.js",
   "diag/client-events.js",
   "diff_comments.js",
   "diff_comments_editor.js",

@@ -477,6 +477,8 @@ pub enum CallClass {
   /// The model or pool that names a manager session after its round finishes. Unset, the session keeps the name it was
   /// created with, and the log records `autonamer_skipped`.
   Autoname,
+  /// Set this to show an English suggestion under each eligible web message.
+  English,
   /// The model or pool that the failure-triage judge runs on. Unset, failure triage refuses to run and names
   /// `backends.calls.triage`.
   Triage,
@@ -496,7 +498,7 @@ pub enum CallClass {
 
 impl CallClass {
   /// Every call class, in the order the `backends.calls` table lists them.
-  pub const ALL: [CallClass; 14] = [
+  pub const ALL: [CallClass; 15] = [
     CallClass::Worker,
     CallClass::Improve,
     CallClass::Verify,
@@ -504,6 +506,7 @@ impl CallClass {
     CallClass::ColdRead,
     CallClass::Probe,
     CallClass::Autoname,
+    CallClass::English,
     CallClass::Triage,
     CallClass::Thread,
     CallClass::NewSession,
@@ -523,6 +526,7 @@ impl CallClass {
       CallClass::ColdRead => "cold_read",
       CallClass::Probe => "probe",
       CallClass::Autoname => "autoname",
+      CallClass::English => "english",
       CallClass::Triage => "triage",
       CallClass::Thread => "thread",
       CallClass::NewSession => "new_session",

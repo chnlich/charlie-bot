@@ -366,6 +366,11 @@ impl Dispatcher {
       finish()?
     };
     on_admitted();
+    for hook in &self.features.hooks.stored_input_hooks {
+      let hook = Arc::clone(hook);
+      let input = event.clone();
+      tokio::spawn(async move { hook(input).await });
+    }
     closed_items.notify(&self.features, session_id).await;
     for (node_id, reopened, reopen_epoch) in restore_announcements {
       live_append::announce_without_cold_build(&self.store, &node_id, &reopened, reopen_epoch)

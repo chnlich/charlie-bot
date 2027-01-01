@@ -1,0 +1,20 @@
+{% if english_enabled() %}
+<style>
+  #messages [data-message-role="user"]:has(> .english-line) { flex-direction: column; align-items: flex-end; }
+  .english-line {
+    margin-top: 4px;
+    padding: 0;
+    background: transparent;
+    color: #94a3b8;
+    font-size: 13px;
+    line-height: 20px;
+    text-align: right;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+  .english-line strong { color: #e2e8f0; font-weight: 700; }
+  .english-line[aria-expanded="true"] span { display: block; }
+  .english-line[aria-expanded="false"] span { display: none; }
+</style>
+<script>{% include 'english/lines.js' %}</script>
+{% endif %}

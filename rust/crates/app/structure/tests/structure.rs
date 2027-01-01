@@ -4325,6 +4325,10 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
     reason: "The language name a user reads on the row of a page whose title is Chinese, beside EN on the others.",
   },
   UiTextExemption {
+    file: "rust/crates/features/english/src/english_line_prompt.md",
+    reason: "The Chinese example of a noted reading, which the English-line model reads.",
+  },
+  UiTextExemption {
     file: "rust/crates/features/voice/src/talk/trial.rs",
     reason: "The headings and the unnamed user's word in the voice front's instruction, which the front model reads.",
   },

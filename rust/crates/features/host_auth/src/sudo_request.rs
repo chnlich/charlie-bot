@@ -48,6 +48,8 @@ impl Status {
 /// One persisted request, the JSON file `<home>/host_auth_requests/<id>.json`. It never holds the password.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SudoRecord {
+  #[serde(default)]
+  pub passwordless: bool,
   pub id: String,
   pub session_id: String,
   pub host: String,
@@ -156,6 +158,7 @@ pub fn new_record(
     ));
   }
   Ok(SudoRecord {
+    passwordless: false,
     id,
     session_id: request.session_id,
     sha256: fingerprint(&request.host, &request.command, timeout_sec),

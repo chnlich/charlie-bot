@@ -317,6 +317,9 @@ function startServer(rows, checkMs, {dropChecks = false, refusals = {}, sudo = [
     }
     // An approved command that has ended, and failed, by the time the page reads the list again.
     if (req.method === 'POST' && url.pathname === `/api/host-auth/sudo-requests/${SUDO_PENDING.id}/approve`) {
+      let body = '';
+      req.on('data', chunk => { body += chunk; });
+      req.on('end', () => { state.approval = JSON.parse(body); });
       state.sudo = [{...SUDO_PENDING, status: 'failed', exit_code: 1, output_summary: 'wrong password'}];
       reply(res, 202, 'application/json', JSON.stringify({...SUDO_PENDING, status: 'running'}));
       return;
@@ -970,6 +973,18 @@ test('a load-time check that the network drops shows its fetch error in the erro
 });
 
 // The finished card moves into the history disclosure, so a closed one would hide how the approved command ended.
+test('a passwordless sudo request needs only operator approval', async () => {
+  await withChrome(async (chrome, fixture) => {
+    const page = await openPage(chrome.cdp, fixture.url, {width: 1280, height: 900});
+    await until(async () => page.evaluate(`Boolean(document.querySelector('#sudo-list form'))`), 'the request');
+    await saveProofScreenshot(page);
+    assert.equal(await page.evaluate(`document.querySelectorAll('#sudo-list input').length`), 0);
+    await page.evaluate(`document.querySelector('#sudo-list button[type="submit"]').click()`);
+    await until(async () => Boolean(fixture.state.approval), 'the approval');
+    assert.deepEqual(fixture.state.approval, {password: '', expected_sha256: SUDO_PENDING.sha256});
+  }, {rows: [], sudo: [{...SUDO_PENDING, passwordless: true}]});
+});
+
 test('an approved sudo request that ends shows its result', async () => {
   await withChrome(async (chrome, fixture) => {
     const page = await openPage(chrome.cdp, fixture.url, {width: 1280, height: 900});
@@ -978,6 +993,7 @@ test('an approved sudo request that ends shows its result', async () => {
     assert.equal(await page.evaluate(`document.querySelector('#sudo-list pre.cmd').textContent`), SUDO_PENDING.command);
     await page.evaluate(`(() => {
       const form = document.querySelector('#sudo-list form');
+      if (!form.elements.password.required) throw new Error('missing password constraint');
       form.elements.password.value = 'secret';
       form.querySelector('button[type="submit"]').click();
     })()`);

@@ -480,13 +480,54 @@ async fn an_approval_runs_detached_writes_done_and_wakes_the_session_once() {
   );
 }
 
+fn test_routes(fixture: &Fixture, run: RunFn) -> Router {
+  routes_with_runner(&fixture.features, &fixture.tasks.dispatch, run, needs_password)
+}
+
+fn needs_password(_: &str) -> BoxFuture<'_, anyhow::Result<Option<i32>>> {
+  async { Ok(Some(1)) }.boxed()
+}
+
+#[tokio::test]
+async fn a_required_password_or_failed_probe_keeps_the_request_pending_until_input() {
+  let _slot_lock = crate::test_support::round_slot_lock().lock().await;
+  let probes: [ProbeFn; 3] = [
+    needs_password,
+    |_| async { anyhow::bail!("offline") }.boxed(),
+    |_| std::future::pending().boxed(),
+  ];
+  for probe in probes {
+    let fixture = fixture().await;
+    let _home_env = use_home(fixture.home.path());
+    let router = routes_with_runner(&fixture.features, &fixture.tasks.dispatch, recorded, probe);
+    let create = api_request(Method::POST, REQUESTS_PATH, create_payload(&fixture.session), None);
+    tokio::time::pause();
+    let (status, value) = response_value(router.clone().oneshot(create).await.unwrap()).await;
+    tokio::time::resume();
+    assert_eq!(status, StatusCode::CREATED);
+    let id = value["id"].as_str().unwrap();
+    let path = format!("{REQUESTS_PATH}/{id}/approve");
+    for (password, expected) in [("", StatusCode::BAD_REQUEST), ("pw", StatusCode::ACCEPTED)] {
+      assert_eq!(status_of(&fixture, id), Status::Pending);
+      let body = json!({"password": password, "expected_sha256": value["sha256"]});
+      let request = api_request(Method::POST, &path, body, None);
+      assert_eq!(router.clone().oneshot(request).await.unwrap().status(), expected);
+    }
+    assert_eq!(settled(&fixture, id).await.status, Status::Done);
+    assert_eq!(recorded_runs(id), 1);
+  }
+}
+
 #[tokio::test]
 async fn the_http_routes_enforce_run_token_scope_and_create_contract() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
   let fixture = fixture().await;
   let _home_env = use_home(fixture.home.path());
   let token = launched_token(&fixture).await;
-  let router = routes(&fixture.features, &fixture.tasks.dispatch);
+  let router = routes_with_runner(&fixture.features, &fixture.tasks.dispatch, recorded, |host| {
+    assert_eq!(host, HOST);
+    async { Ok(Some(0)) }.boxed()
+  });
 
   let created = router
     .clone()
@@ -513,9 +554,13 @@ async fn the_http_routes_enforce_run_token_scope_and_create_contract() {
   let stored =
     store::read(fixture.home.path(), id).expect("the record reads").expect("the request exists");
   assert!(stored.expires_at.is_none());
+  assert!(stored.passwordless);
+  let mut legacy = serde_json::to_value(&stored).unwrap();
+  legacy.as_object_mut().unwrap().remove("passwordless");
+  assert!(!serde_json::from_value::<SudoRecord>(legacy).unwrap().passwordless);
 
   // The run's token, and the access key from a process of the session: neither one acts for another session or decides.
-  let approval = json!({"password": "ignored", "expected_sha256": value["sha256"]});
+  let approval = json!({"password": "", "expected_sha256": value["sha256"]});
   for (method, path, payload) in [
     (Method::POST, REQUESTS_PATH.to_string(), create_payload("another-session")),
     (Method::GET, format!("{REQUESTS_PATH}?session_id=another-session"), json!({})),
@@ -533,6 +578,16 @@ async fn the_http_routes_enforce_run_token_scope_and_create_contract() {
   }
   assert_eq!(status_of(&fixture, id), Status::Pending);
 
+  for password in ["\n", "\r", "\0", ""] {
+    let body = json!({"password": password, "expected_sha256": value["sha256"]});
+    let request = api_request(Method::POST, &format!("{REQUESTS_PATH}/{id}/approve"), body, None);
+    let response = router.clone().oneshot(request).await.unwrap();
+    let expected = if password.is_empty() { StatusCode::ACCEPTED } else { StatusCode::BAD_REQUEST };
+    assert_eq!(response.status(), expected);
+  }
+  assert_eq!(settled(&fixture, id).await.status, Status::Done);
+  assert_eq!(recorded_runs(id), 1);
+
   let unknown = router
     .oneshot(api_request(Method::POST, REQUESTS_PATH, create_payload("unknown-session"), None))
     .await
@@ -545,7 +600,7 @@ async fn an_empty_default_whitelist_refuses_an_http_create() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
   let fixture = fixture_with_whitelist(false).await;
   let _home_env = use_home(fixture.home.path());
-  let response = routes(&fixture.features, &fixture.tasks.dispatch)
+  let response = test_routes(&fixture, recorded)
     .oneshot(api_request(Method::POST, REQUESTS_PATH, create_payload(&fixture.session), None))
     .await
     .expect("create route answers");
@@ -559,7 +614,7 @@ async fn the_http_create_validates_timeout_and_change_ticket() {
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
   let fixture = fixture().await;
   let _home_env = use_home(fixture.home.path());
-  let router = routes(&fixture.features, &fixture.tasks.dispatch);
+  let router = test_routes(&fixture, recorded);
 
   for timeout_sec in [0, SUDO_MAX_TIMEOUT_SEC + 1] {
     let mut payload = create_payload(&fixture.session);
@@ -607,7 +662,7 @@ async fn a_pending_request_older_than_a_day_stays_pending_in_the_listing() {
   let legacy =
     pending_at(&fixture, 2, Some(rfc3339(timestamps::utc_now() - time::Duration::hours(1))));
 
-  let response = routes(&fixture.features, &fixture.tasks.dispatch)
+  let response = test_routes(&fixture, recorded)
     .oneshot(api_request(Method::GET, REQUESTS_PATH, json!({}), None))
     .await
     .expect("list route answers");
@@ -636,7 +691,7 @@ async fn an_old_pending_request_still_approves_and_wakes_its_session_once() {
   let old =
     pending_at(&fixture, 25, Some(rfc3339(timestamps::utc_now() - time::Duration::hours(1))));
 
-  let response = routes_with_runner(&fixture.features, &fixture.tasks.dispatch, finished_ok)
+  let response = test_routes(&fixture, finished_ok)
     .oneshot(api_request(
       Method::POST,
       &format!("{REQUESTS_PATH}/{}/approve", old.id),
@@ -668,7 +723,7 @@ async fn an_old_pending_request_still_rejects_and_wakes_its_session_once() {
   let old =
     pending_at(&fixture, 25, Some(rfc3339(timestamps::utc_now() - time::Duration::hours(1))));
 
-  let response = routes(&fixture.features, &fixture.tasks.dispatch)
+  let response = test_routes(&fixture, recorded)
     .oneshot(api_request(
       Method::POST,
       &format!("{REQUESTS_PATH}/{}/reject", old.id),
@@ -696,7 +751,7 @@ async fn a_legacy_expired_record_stays_in_history_and_is_not_pending() {
   legacy.finished_at = Some(rfc3339(now - time::Duration::hours(1)));
   store::write(fixture.home.path(), &legacy).expect("the legacy record writes");
 
-  let response = routes(&fixture.features, &fixture.tasks.dispatch)
+  let response = test_routes(&fixture, recorded)
     .oneshot(api_request(Method::GET, REQUESTS_PATH, json!({}), None))
     .await
     .expect("list route answers");
@@ -718,16 +773,15 @@ async fn a_dropped_http_response_does_not_cancel_the_running_executor() {
   let fixture = fixture().await;
   let _home_env = use_home(fixture.home.path());
   let record = pending(&fixture);
-  let response =
-    routes_with_runner(&fixture.features, &fixture.tasks.dispatch, held_verbatim_success)
-      .oneshot(api_request(
-        Method::POST,
-        &format!("{REQUESTS_PATH}/{}/approve", record.id),
-        json!({"password": "  preserve  ", "expected_sha256": record.sha256}),
-        None,
-      ))
-      .await
-      .expect("approve route answers");
+  let response = test_routes(&fixture, held_verbatim_success)
+    .oneshot(api_request(
+      Method::POST,
+      &format!("{REQUESTS_PATH}/{}/approve", record.id),
+      json!({"password": "  preserve  ", "expected_sha256": record.sha256}),
+      None,
+    ))
+    .await
+    .expect("approve route answers");
   let (status, value) = response_value(response).await;
   assert_eq!(status, StatusCode::ACCEPTED);
   assert_eq!(value["status"], "running");
@@ -762,8 +816,7 @@ async fn concurrent_http_approvals_return_one_202_and_one_409() {
   let fixture = fixture().await;
   let _home_env = use_home(fixture.home.path());
   let record = pending(&fixture);
-  let router =
-    routes_with_runner(&fixture.features, &fixture.tasks.dispatch, held_verbatim_success);
+  let router = test_routes(&fixture, held_verbatim_success);
   let approve = || {
     api_request(
       Method::POST,
@@ -833,7 +886,7 @@ async fn a_request_that_changed_after_the_page_showed_it_stays_pending_and_runs_
   let _slot_lock = crate::test_support::round_slot_lock().lock().await;
   let fixture = fixture().await;
   let _home_env = use_home(fixture.home.path());
-  let router = routes_with_runner(&fixture.features, &fixture.tasks.dispatch, recorded);
+  let router = test_routes(&fixture, recorded);
   for (field, value) in [
     ("command", json!("swapoff --all")),
     ("host", json!("host-b")),

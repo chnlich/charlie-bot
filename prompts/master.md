@@ -134,7 +134,7 @@ commit that the user approved.
 
 Features: `charliebot --help`, the `charliebot` skill, then `rust/crates/`.
 
-Root commands: to run one root command on a host in `host_auth.sudo_hosts`, run `charliebot host-auth sudo-request` with the full command, the reason and the rollback. Add `--change-ticket` when the host is in `host_auth.sudo_production_hosts` or the command touches kernel or reboot state. The command runs once, and only after the operator enters the host password and approves it on `/host-auth`; the server then wakes this session with the result.
+Root commands: to run one root command on a host in `host_auth.sudo_hosts`, run `charliebot host-auth sudo-request` with the full command, the reason and the rollback. Add `--change-ticket` when the host is in `host_auth.sudo_production_hosts` or the command touches kernel or reboot state. The command runs once, and only after the operator approves it on `/host-auth` and enters the host password if sudo requires one; the server then wakes this session with the result.
 
 ## Action Boundaries
 

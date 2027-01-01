@@ -1,7 +1,7 @@
 //! The `sudo` executor: one command, run once, with the password written only after the prompt asks for it.
 //!
 //! The password lives in a `ZeroizingBytes`. The child's stderr is read in raw chunks, never by line, because both
-//! `sudo` builds print the prompt without a trailing newline. The password goes to stdin only after the sentinel
+//! `sudo` builds print the prompt without a trailing newline. A nonempty password goes to stdin only after the sentinel
 //! `__CHARLIEBOT_SUDO_PROMPT__` appears in that output, and stdin closes right after the write. A child that exits or
 //! times out before the prompt never receives the password.
 //!
@@ -125,30 +125,48 @@ pub fn invocation(
   command: &str,
   timeout_sec: u64,
 ) -> (String, Vec<String>) {
+  sudo_invocation(host, local_host, command, timeout_sec, false)
+}
+
+fn probe_invocation(host: &str, local_host: &str) -> (String, Vec<String>) {
+  sudo_invocation(host, local_host, "true", 10, true)
+}
+
+fn sudo_invocation(
+  host: &str,
+  local_host: &str,
+  command: &str,
+  timeout_sec: u64,
+  noninteractive: bool,
+) -> (String, Vec<String>) {
   let timed = format!("{timeout_sec}s");
+  let chain = ["--", TIMEOUT_BIN, "--kill-after=5s", &timed, SHELL, "-c"];
   if host == local_host {
-    let args = [
-      "-k",
-      "-S",
-      "-p",
-      PROMPT_SENTINEL,
-      "--",
-      TIMEOUT_BIN,
-      "--kill-after=5s",
-      &timed,
-      SHELL,
-      "-c",
-      command,
-    ];
-    return (LOCAL_SUDO.to_string(), args.iter().map(|arg| arg.to_string()).collect());
+    let mut args =
+      if noninteractive { vec!["-k", "-n"] } else { vec!["-k", "-S", "-p", PROMPT_SENTINEL] };
+    args.extend(chain);
+    args.push(command);
+    return (LOCAL_SUDO.to_string(), args.into_iter().map(String::from).collect());
   }
-  let remote = format!(
-    "sudo -k -S -p '{PROMPT_SENTINEL}' -- {TIMEOUT_BIN} --kill-after=5s {timed} {SHELL} -c {}",
-    shell_word::quoted(command)
-  );
+  let options =
+    if noninteractive { "-n".to_string() } else { format!("-S -p '{PROMPT_SENTINEL}'") };
+  let remote = format!("sudo -k {options} {} {}", chain.join(" "), shell_word::quoted(command));
   let connect_timeout = ssh::connect_timeout_option();
   let args = ["-T", "-o", ssh::BATCH_MODE_OPTION, "-o", &connect_timeout, "--", host, &remote];
   (SSH.to_string(), args.iter().map(|arg| arg.to_string()).collect())
+}
+
+pub async fn probe(host: &str) -> anyhow::Result<Option<i32>> {
+  let (program, args) = probe_invocation(host, &local_hostname()?);
+  let status = Command::new(program)
+    .args(args)
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .kill_on_drop(true)
+    .status()
+    .await?;
+  Ok(status.code())
 }
 
 /// The name of this host as a sudo request names it.
@@ -250,6 +268,10 @@ async fn pump_stderr(
       contains(&prompt_prefix, PROMPT_SENTINEL.as_bytes())
     };
     if prompt_seen && let (Some(mut pipe), Some(secret)) = (stdin.take(), password.take()) {
+      if secret.as_bytes().is_empty() {
+        drop(pipe);
+        anyhow::bail!("sudo asked for a password. File the request again.");
+      }
       pipe.write_all(secret.as_bytes()).await.context("writing the password to the child")?;
       pipe.write_all(b"\n").await.context("writing the password terminator to the child")?;
       pipe.flush().await.context("flushing the password to the child")?;
@@ -298,6 +320,21 @@ mod tests {
   use std::path::{Path, PathBuf};
 
   use super::*;
+
+  #[test]
+  fn the_probe_runs_only_true_without_cached_credentials() {
+    let (program, args) = probe_invocation("local", "local");
+    assert_eq!(program, LOCAL_SUDO);
+    assert_eq!(args.join(" "), "-k -n -- /usr/bin/timeout --kill-after=5s 10s /bin/sh -c true");
+    let (program, args) = probe_invocation("remote", "local");
+    assert_eq!(program, SSH);
+    assert!(args.contains(&ssh::BATCH_MODE_OPTION.to_string()));
+    assert_eq!(args[args.len() - 2], "remote");
+    assert_eq!(
+      args.last().unwrap(),
+      "sudo -k -n -- /usr/bin/timeout --kill-after=5s 10s /bin/sh -c 'true'"
+    );
+  }
 
   #[test]
   fn the_local_host_calls_sudo_directly_with_the_inner_timeout() {
@@ -386,6 +423,21 @@ mod tests {
   async fn run_stub(script: &Path, password: &[u8], timeout_sec: u64) -> anyhow::Result<Outcome> {
     let args = [script.to_str().unwrap().to_string()];
     run("/bin/sh", &args, ZeroizingBytes::new(password.to_vec()), timeout_sec).await
+  }
+
+  #[tokio::test]
+  async fn an_unexpected_prompt_gets_eof_without_a_blank_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("prompt");
+    let count = dir.path().join("count");
+    fs::write(
+      &script,
+      format!("printf '%s' '{PROMPT_SENTINEL}' >&2\nwc -c > '{}'", count.display()),
+    )
+    .unwrap();
+    let result = run_stub(&script, b"", 5).await;
+    assert_eq!(fs::read_to_string(count).unwrap().trim(), "0");
+    assert!(result.is_err());
   }
 
   #[tokio::test]

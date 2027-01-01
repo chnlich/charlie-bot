@@ -144,7 +144,7 @@
   tbody tr:is([data-state="needs_user"]:not(:where([data-on-demand])), [data-state="broken"], [data-soon])
     + tr[data-on-demand]:not([data-state="broken"]) { border-top:1px solid var(--bd) }
   /* The sudo section sits above the host table. Each request is a card: its command in full, its facts, and the
-     operator's password field with the approve and reject controls. */
+     operator's password field or password notice with the approve and reject controls. */
   /* The empty state and the history share the heading's line; request cards take the full width. */
   #sudo-requests { display:flex; flex-wrap:wrap; align-items:center; column-gap:16px; margin:0 0 10px }
   #sudo-requests h2 { font-size:15px; font-weight:620; margin:0; padding:0; border:0 }
@@ -171,6 +171,7 @@
   .facts-list dt { color:var(--mut); font-weight:620 }
   .facts-list dd { margin:0; overflow-wrap:anywhere }
   form.sudo-approve { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin:0 }
+  form.sudo-approve .nopass { font-size:13px; color:var(--tx); overflow-wrap:anywhere }
   form.sudo-approve input { font:inherit; font-size:13px; padding:6px 8px; max-width:100%; background:var(--panel2);
     color:var(--tx); border:1px solid var(--bd); border-radius:6px }
   form.sudo-approve .btn[type="submit"] { background:var(--ok) }
@@ -178,7 +179,7 @@
   form.sudo-approve .ferr { flex-basis:100%; color:var(--bad); font-size:12px }
   /* Phone width cannot hold the field and both buttons in one row. The field takes its own row, so Reject stays
      beside Approve. */
-  @media (max-width: 480px) { form.sudo-approve input { flex-basis:100% } }
+  @media (max-width: 480px) { form.sudo-approve input, form.sudo-approve .nopass { flex-basis:100% } }
   .sudo .running { font-size:12.5px; color:var(--acc); font-weight:620 }
   .sudo-empty { color:var(--mut); font-size:12.5px; margin:0 }
   details.history { background:var(--panel); border:1px solid var(--bd); border-radius:12px; padding:0 12px; margin:0 }
@@ -574,29 +575,34 @@
       });
   }
 
-  // The operator's decision: the password field (never trimmed, cleared on submit), Approve & Run, and Reject.
+  // The operator's decision: the password field when needed, Approve & Run, and Reject.
   function sudoDecision(record) {
     const form = element("form", "sudo-approve");
     form.dataset.approve = record.id;
-    const password = element("input");
-    password.type = "password";
-    password.name = "password";
-    password.autocomplete = "off";
-    password.required = true;
-    password.setAttribute("aria-label", `Password for ${record.host}`);
-    password.placeholder = `Password for ${record.host}`;
-    // The field is wide enough for the whole placeholder.
-    password.size = password.placeholder.length + 4;
+    const password = record.passwordless ? null : element("input");
+    if (password) {
+      password.type = "password";
+      password.name = "password";
+      password.autocomplete = "off";
+      password.required = true;
+      password.setAttribute("aria-label", `Password for ${record.host}`);
+      password.placeholder = `Password for ${record.host}`;
+      // The field is wide enough for the whole placeholder.
+      password.size = password.placeholder.length + 4;
+      form.append(password);
+    } else {
+      form.append(element("span", "nopass", `No password needed: sudo on ${record.host} asks for none.`));
+    }
     const approve = element("button", "btn", "Approve & Run");
     approve.type = "submit";
     const reject = element("button", "btn secondary", "Reject");
     reject.type = "button";
     const error = element("div", "ferr");
-    form.append(password, approve, reject, error);
+    form.append(approve, reject, error);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      const secret = password.value;
-      password.value = "";
+      const secret = password?.value ?? "";
+      if (password) password.value = "";
       hold(approve, [approve, reject], "Approving.", error, () => request(`${SUDO_LIST_URL}/${record.id}/approve`, {
         method: "POST",
         headers: { "content-type": "application/json" },

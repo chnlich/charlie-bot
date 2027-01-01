@@ -56,13 +56,16 @@ pub type RunFn = fn(SudoRecord, ZeroizingBytes) -> BoxFuture<'static, anyhow::Re
 
 /// The sudo routes, registered with the application feature context as shared state.
 pub fn routes(features: &Arc<FeatureContext>, dispatch: &Arc<Dispatcher>) -> Router {
-  routes_with_runner(features, dispatch, run_sudo)
+  routes_with_runner(features, dispatch, run_sudo, |host| Box::pin(sudo_exec::probe(host)))
 }
+
+type ProbeFn = fn(&str) -> BoxFuture<'_, anyhow::Result<Option<i32>>>;
 
 fn routes_with_runner(
   features: &Arc<FeatureContext>,
   dispatch: &Arc<Dispatcher>,
   run: RunFn,
+  probe: ProbeFn,
 ) -> Router {
   Router::new()
     .route(REQUESTS_PATH, refuse_other_methods(axum::routing::get(list).post(create), "GET, POST"))
@@ -72,6 +75,7 @@ fn routes_with_runner(
       features: Arc::clone(features),
       dispatch: Arc::clone(dispatch),
       run,
+      probe,
     })
 }
 
@@ -93,6 +97,7 @@ struct SudoApiState {
   features: Arc<FeatureContext>,
   dispatch: Arc<Dispatcher>,
   run: RunFn,
+  probe: ProbeFn,
 }
 
 fn home() -> anyhow::Result<PathBuf> {
@@ -150,9 +155,18 @@ async fn create(State(state): State<SudoApiState>, headers: HeaderMap, body: Byt
     Ok(settings) => settings,
     Err(error) => return failure(error),
   };
-  let record = match new_record(request, &settings, timestamps::utc_now(), new_id()) {
+  let mut record = match new_record(request, &settings, timestamps::utc_now(), new_id()) {
     Ok(record) => record,
     Err(detail) => return refused(StatusCode::BAD_REQUEST, &detail),
+  };
+  let limit = std::time::Duration::from_secs(15);
+  record.passwordless = match tokio::time::timeout(limit, (state.probe)(&record.host)).await {
+    Ok(Ok(Some(0))) => true,
+    Ok(Ok(Some(1))) => false,
+    result => {
+      tracing::warn!(host = %record.host, ?result, "sudo_probe_failed");
+      false
+    }
   };
   if let Err(error) = home().and_then(|home| store::write(&home, &record)) {
     return failure(error);
@@ -280,15 +294,11 @@ async fn approve(
       return refused(StatusCode::BAD_REQUEST, &format!("the request body is invalid: {error}"));
     }
   };
-  if body.password.as_bytes().is_empty()
-    || body.password.as_bytes().contains(&b'\n')
+  if body.password.as_bytes().contains(&b'\n')
     || body.password.as_bytes().contains(&b'\r')
     || body.password.as_bytes().contains(&0)
   {
-    return refused(
-      StatusCode::BAD_REQUEST,
-      "the password is empty or holds a line break or a NUL byte",
-    );
+    return refused(StatusCode::BAD_REQUEST, "the password holds a line break or a NUL byte");
   }
   let home = match request_home(&id) {
     Ok(home) => home,
@@ -338,6 +348,9 @@ async fn start_execution(
       StatusCode::CONFLICT,
       "the command no longer matches the fingerprint that was shown",
     )));
+  }
+  if password.as_bytes().is_empty() && !record.passwordless {
+    return Ok(Err(refused(StatusCode::BAD_REQUEST, "the password is empty")));
   }
   let now = timestamps::utc_now();
   record.status = Status::Running;

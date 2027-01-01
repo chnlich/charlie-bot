@@ -112,6 +112,7 @@ mod tests {
   fn record(id: &str) -> SudoRecord {
     let now = rfc3339(OffsetDateTime::now_utc());
     SudoRecord {
+      passwordless: false,
       id: id.to_string(),
       session_id: "s1".to_string(),
       host: "host-a".to_string(),

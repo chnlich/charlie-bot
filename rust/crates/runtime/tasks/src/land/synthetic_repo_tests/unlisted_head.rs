@@ -2,6 +2,8 @@
 //! is read, a pull request merges with no check wait, and a landing records `landed-no-ci`.
 
 use super::*;
+use crate::land::head_gate::PrHeadGate;
+use crate::land::main_verdict::Watch;
 
 /// A task on a repository whose default branch declares a pull_request workflow and holds no required-checks list: its
 /// landing context, its clone and the head sha.
@@ -24,8 +26,8 @@ fn workflow_run(name: &str, conclusion: Option<&str>, id: i64) -> ObservedRun {
 }
 
 /// The watch of a head judged from now, with the synthetic cadence and a bound of ten minutes.
-fn fresh_watch(since: &str) -> main_verdict::Watch<'_> {
-  main_verdict::Watch { since, cadence: CADENCE, limit_secs: 600 }
+fn fresh_watch(since: &str) -> Watch<'_> {
+  Watch { since, cadence: CADENCE, limit_secs: 600 }
 }
 
 /// A pull request whose head holds no required list merges with no check read: its failing check is never read, so it
@@ -41,10 +43,7 @@ async fn a_pr_head_without_the_required_list_merges_with_no_check_read() {
   let gate = head_gate::judge_pr_head(&remote, &ctx, &sha, fresh_watch(&since))
     .await
     .expect("the gate judges the head");
-  assert!(
-    matches!(gate, head_gate::PrHeadGate::NotHeld),
-    "a head without the list is not held by the gate"
-  );
+  assert!(matches!(gate, PrHeadGate::NotHeld), "a head without the list is not held by the gate");
   assert_eq!(remote.reads_of(&sha), 0, "no check of the head is read");
 }
 

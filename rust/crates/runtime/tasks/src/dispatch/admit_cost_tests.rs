@@ -34,7 +34,7 @@ async fn a_send_to_a_receiver_with_archives_loads_no_history() {
   )
   .await
   .id;
-  let dispatcher = TaskCompletion::with_dispatcher(std::sync::Arc::clone(&features)).1;
+  let dispatcher = TaskCompletion::with_dispatcher(Arc::clone(&features)).1;
   let send = async |request_id: &str| {
     dispatcher
       .admit_session_message(&target, "synthetic send", SENDER, request(request_id))
@@ -109,8 +109,8 @@ async fn a_send_during_a_whole_log_load_does_not_hold_up_the_next_write() {
     ids.push(meta.id);
   }
   let (target, other) = (ids[0].clone(), ids[1].clone());
-  let store = std::sync::Arc::clone(&features.store);
-  let dispatcher = TaskCompletion::with_dispatcher(std::sync::Arc::clone(&features)).1;
+  let store = Arc::clone(&features.store);
+  let dispatcher = TaskCompletion::with_dispatcher(Arc::clone(&features)).1;
   store.clear_chat_events_cache(&target);
   let (entered_tx, entered) = mpsc::channel();
   let (release, released) = mpsc::channel::<()>();

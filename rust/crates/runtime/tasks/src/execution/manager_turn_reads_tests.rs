@@ -1,6 +1,9 @@
 //! The run records that a continued manager turn reads.
 
 use std::fs;
+use std::fs::File;
+use std::time::Duration;
+use std::time::SystemTime;
 
 use charliebot_core::config::BackendOption;
 use charliebot_store::metadata::UtcDateTime;
@@ -38,8 +41,8 @@ async fn a_continued_manager_turn_reads_only_the_newest_of_many_past_runs() {
     visible: true,
   };
   let past = UtcDateTime::parse("2025-01-01T00:00:00Z").unwrap();
-  let written = std::time::SystemTime::UNIX_EPOCH
-    + std::time::Duration::from_secs(past.into_inner().unix_timestamp() as u64);
+  let written =
+    SystemTime::UNIX_EPOCH + Duration::from_secs(past.into_inner().unix_timestamp() as u64);
   let guard = features.store.control_lock().await;
   for index in 0..40 {
     let id = format!("past-run-{index}");
@@ -48,7 +51,7 @@ async fn a_continued_manager_turn_reads_only_the_newest_of_many_past_runs() {
     run.ended_at = Some(past);
     features.store.register_run_locked(&guard, &meta.id, run, None).await.unwrap();
     let path = features.store.run_metadata_path(&meta.id, &id);
-    fs::File::options().write(true).open(path).unwrap().set_modified(written).unwrap();
+    File::options().write(true).open(path).unwrap().set_modified(written).unwrap();
   }
   guard.release().await.unwrap();
   for index in 0..40 {

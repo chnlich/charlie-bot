@@ -54,24 +54,28 @@ pub(crate) fn check(home: &Path, request: &Request) -> Result<(), CliExit> {
   )))
 }
 
-fn values<'a>(
+pub(super) fn values<'a>(
   parameters: &'a [(String, Value)],
   name: &'static str,
 ) -> impl Iterator<Item = &'a Value> {
   parameters.iter().filter(move |(key, _)| key == name).map(|(_, value)| value)
 }
 
+/// Whether the post replies in a thread.
+pub(super) fn in_thread(parameters: &[(String, Value)]) -> bool {
+  values(parameters, "thread_ts")
+    .any(|ts| ts.is_number() || ts.as_str().is_some_and(|ts| !ts.is_empty()))
+}
+
 /// Whether the post starts a conversation other people read.
 fn starts_shared(parameters: &[(String, Value)]) -> bool {
-  let in_thread = values(parameters, "thread_ts")
-    .any(|ts| ts.is_number() || ts.as_str().is_some_and(|ts| !ts.is_empty()));
-  !in_thread
+  !in_thread(parameters)
     && values(parameters, "channel").any(|channel| !channel.as_str().is_some_and(is_one_person))
 }
 
 /// The parameters of the URL query and of the body, under the body's content type. A body with no content type is a JSON
 /// object when it opens with `{`, else a form.
-fn parameters(request: &Request) -> Result<Vec<(String, Value)>, CliExit> {
+pub(super) fn parameters(request: &Request) -> Result<Vec<(String, Value)>, CliExit> {
   let url =
     Url::parse(request.url()).map_err(|error| CliExit::usage(format!("invalid URL: {error}")))?;
   let mut parameters: Vec<(String, Value)> = url

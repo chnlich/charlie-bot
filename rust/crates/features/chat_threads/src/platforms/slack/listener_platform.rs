@@ -28,14 +28,28 @@ pub(crate) fn operator_ids(features: &FeatureContext) -> Result<Vec<String>> {
   Ok(config.section::<SlackConfig>(NAME).allowed_user_ids.clone())
 }
 
-/// The channel and, for a thread link, the thread's root timestamp, of a Slack message or channel link:
-/// `https://<workspace>.slack.com/archives/<channel>[/p<digits>][?thread_ts=<ts>]`. The `thread_ts` query names the
-/// root of a reply's thread; the `p` segment names the message itself.
+/// What a Slack message or channel link names: the channel, the message of the `p` segment, and the thread root of the
+/// `thread_ts` query.
+pub(crate) struct ArchiveLink {
+  pub(crate) channel: String,
+  pub(crate) message_ts: Option<String>,
+  pub(crate) thread_ts: Option<String>,
+}
+
+/// The channel and, for a thread link, the thread's root timestamp. A reply's `thread_ts` query names the root; without
+/// it the message itself is the root.
 fn parse_link(link: &str) -> Option<(String, Option<String>)> {
+  let link = parse_archive_link(link)?;
+  Some((link.channel, link.thread_ts.or(link.message_ts)))
+}
+
+/// `https://<workspace>.slack.com/archives/<channel>[/p<digits>][?thread_ts=<ts>]`, or the same on `slack.com`, which is
+/// the base of a link built without the workspace's name.
+pub(crate) fn parse_archive_link(link: &str) -> Option<ArchiveLink> {
   let link = link.trim();
   let rest = link.strip_prefix("https://").or_else(|| link.strip_prefix("http://"))?;
   let (host, path) = rest.split_once('/')?;
-  if !host.ends_with(".slack.com") {
+  if host != "slack.com" && !host.ends_with(".slack.com") {
     return None;
   }
   let (path, query) = path.split_once('?').unwrap_or((path, ""));
@@ -55,12 +69,9 @@ fn parse_link(link: &str) -> Option<(String, Option<String>)> {
       Some(format!("{}.{}", &digits[..10], &digits[10..]))
     }
   };
-  let thread_ts = query
-    .split('&')
-    .find_map(|pair| pair.strip_prefix("thread_ts="))
-    .map(str::to_string)
-    .or(message);
-  Some((channel.to_string(), thread_ts))
+  let thread_ts =
+    query.split('&').find_map(|pair| pair.strip_prefix("thread_ts=")).map(str::to_string);
+  Some(ArchiveLink { channel: channel.to_string(), message_ts: message, thread_ts })
 }
 
 /// Read the place from Slack: the workspace id from `auth.test`, the conversation's name, and the newest message in the

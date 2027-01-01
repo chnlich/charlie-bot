@@ -534,6 +534,15 @@ impl SlackClient {
     }
   }
 
+  /// The `channel` object that `conversations.info` answers the bot.
+  pub(crate) async fn channel_info(&self, channel: &str) -> Result<Value> {
+    let mut url = Url::parse(&format!("{}{CONVERSATIONS_INFO}", self.api_base))?;
+    url.query_pairs_mut().append_pair(CHANNEL, channel);
+    let response = self.request_url(Method::GET, url.as_str(), &self.bot_token).send().await?;
+    let mut payload = checked_payload(response, CONVERSATIONS_INFO).await?;
+    Ok(payload["channel"].take())
+  }
+
   /// Uploads one picture through Slack's external upload flow and returns the file id that `complete_upload` shares. The
   /// bot asks for an upload URL, the picture's bytes go to that URL, and the bot's token is not sent with the bytes.
   pub(crate) async fn upload_file(&self, path: &Path) -> Result<String> {
@@ -720,10 +729,28 @@ fn payload_text<'a>(payload: &'a Value, field: &str) -> Result<&'a str> {
 pub(crate) async fn checked_payload(response: Response, method: &str) -> Result<Value> {
   let payload = response_json(response).await?;
   if !payload.get("ok").is_some_and(text_repr::is_truthy) {
-    bail!("{method} failed: {}", text_repr::value_str(&payload));
+    let code = payload.get("error").and_then(Value::as_str).unwrap_or_default().to_string();
+    let detail = format!("{method} failed: {}", text_repr::value_str(&payload));
+    return Err(SlackRefusal { code, detail }.into());
   }
   Ok(payload)
 }
+
+/// A Web API answer with `ok: false`: `code` is its `error` field, by which a caller tells a lasting refusal from a
+/// passing one.
+#[derive(Debug)]
+pub(crate) struct SlackRefusal {
+  pub(crate) code: String,
+  detail: String,
+}
+
+impl std::fmt::Display for SlackRefusal {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.write_str(&self.detail)
+  }
+}
+
+impl std::error::Error for SlackRefusal {}
 
 async fn response_json(response: Response) -> Result<Value> {
   let response = response.error_for_status()?;

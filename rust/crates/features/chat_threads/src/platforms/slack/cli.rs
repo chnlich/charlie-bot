@@ -1,4 +1,4 @@
-//! The `slack` verbs: `reply`, `ack`, `request`, `download`, and `draft`.
+//! The `slack` verbs: `reply`, `ack`, `request`, `wait-answer`, `download`, and `draft`.
 //!
 //! `reply` posts the file's text to the session's thread and prints the server's readback; a session that listens to
 //! several places or a whole channel names the one to reply to with `--thread`. Each `--image` picture uploads before
@@ -25,7 +25,7 @@ use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::args as cli_args;
 use charliebot_cli_common::channel_verb::ReplyArgs;
 use charliebot_cli_common::client;
-use charliebot_cli_common::credentials::{unavailable, unreadable};
+use charliebot_cli_common::credentials::unavailable;
 use charliebot_cli_common::draft::DraftAction;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_cli_common::fields::SESSION_ID;
@@ -34,7 +34,7 @@ use charliebot_cli_common::json_out;
 use charliebot_cli_common::listen::{self, ListenArgs};
 use charliebot_cli_common::request::{self, Hosts, Request, RequestArgs};
 use charliebot_cli_common::{headers, resolve};
-use charliebot_core::{config, credentials, home, paths};
+use charliebot_core::{home, paths};
 use charliebot_tasks::cold_read_draft_card::{self, DraftRefs};
 use clap::{Args, Parser, Subcommand};
 use reqwest::Url;
@@ -49,9 +49,11 @@ use crate::platforms::slack::download;
 use crate::platforms::slack::draft_answers::answers_of;
 use crate::platforms::slack::draft_recipients;
 use crate::platforms::slack::draft_target;
+use crate::platforms::slack::listen_hint;
 use crate::platforms::slack::post_mention;
 use crate::platforms::slack::slack_client::{USER, bot_marker};
 use crate::platforms::slack::token::{self, TokenKind};
+use crate::platforms::slack::wait_answer::{self, WaitAnswerArgs};
 use crate::thread_entry::MESSAGE_IDS;
 use crate::thread_reply_cli;
 
@@ -76,6 +78,7 @@ enum SlackCommand {
   ///
   /// With `--token bot`, a `chat.postMessage` that starts a conversation other people read must mention the operator.
   Request(RequestCommand),
+  WaitAnswer(WaitAnswerArgs),
   /// Download a Slack-hosted file, such as a message's `url_private`, to a local path
   Download(DownloadCommand),
   /// Register a message in the operator's name; `[AI auto reply]` names the message it answers with `--answers`, or
@@ -185,6 +188,7 @@ pub fn main(args: &[OsString], host: &LazyHost) -> Result<(), CliExit> {
       listen::listen(slack_config::NAME, &args.link, args.move_place, args.session.as_deref())
     }
     SlackCommand::Request(args) => run_request(&args),
+    SlackCommand::WaitAnswer(args) => wait_answer::command(&args),
     SlackCommand::Download(args) => run_download(&args),
     SlackCommand::Draft(DraftCommand { action: Some(action), .. }) => {
       charliebot_cli_common::draft::run(&action)
@@ -254,7 +258,7 @@ pub(super) fn run_request_at(
   let kind = token_kind(&args.token);
   // Before the token read: a URL outside `hosts` stops here.
   let request = args.request.prepare(hosts)?;
-  let token = cli_token(home_dir, kind)?;
+  let token = token::cli_token(home_dir, kind)?;
   let body = execute_request(home_dir, &args.request, request, kind, &token, from_session)?;
   request::write_stdout(&label_thread_replies(home_dir, &args.request.url, body)?)
 }
@@ -306,9 +310,14 @@ fn execute_request(
       dm_post_guard::admit(home_dir, &args.url, &request, token)?;
     }
   }
+  let opens = from_session && kind == TokenKind::Bot && listen_hint::opens_conversation(&request);
+  let url = request.url().to_string();
   let response = request::send(&request.bearer(token), &[token])?;
   if !(200..300).contains(&response.status) || slack_error(&response.body) {
     return Err(request::http_failure(response.status, &response.body, &[token]));
+  }
+  if opens && let Some(hint) = listen_hint::hint(&url, &response.body, token) {
+    eprintln!("{hint}");
   }
   Ok(request::redact_bytes(&response.body, &[token]))
 }
@@ -323,26 +332,13 @@ fn run_download(args: &DownloadCommand) -> Result<(), CliExit> {
 fn run_download_at(home_dir: &Path, args: &DownloadCommand) -> Result<(), CliExit> {
   let kind = token_kind(&args.token);
   token::admit_download(kind, &args.url)?;
-  let token = cli_token(home_dir, kind)?;
+  let token = token::cli_token(home_dir, kind)?;
   let bytes = download::download(&args.url, &args.output, kind, &token)?;
   print!(
     "{}",
     json_out::render(&json!({"path": paths::display(&args.output), "bytes": bytes}), None)
   );
   Ok(())
-}
-
-/// The token of `kind`, or the refusal that says why the verb cannot use it.
-fn cli_token(home_dir: &Path, kind: TokenKind) -> Result<String, CliExit> {
-  let path = home_dir.join(config::CREDENTIALS_FILENAME);
-  let failure = || unavailable(slack_config::NAME, kind.key(), Some(&path));
-  let loaded = credentials::load_credentials(home_dir).map_err(|_| failure())?;
-  loaded.get(slack_config::NAME, kind.key()).map_err(|error| unreadable(&error))?;
-  let token = slack_config::require_credential(&loaded, kind.key()).map_err(|_| failure())?;
-  if token.trim().is_empty() {
-    return Err(failure());
-  }
-  Ok(token)
 }
 
 fn token_kind(name: &str) -> TokenKind {
@@ -395,6 +391,7 @@ fn ack(args: &AckArgs) -> Result<(), CliExit> {
 
 #[cfg(test)]
 mod tests {
+  use charliebot_core::config;
   use std::io::{Read, Write};
   use std::net::{SocketAddr, TcpListener, TcpStream};
   use std::sync::mpsc::{Receiver, TryRecvError};

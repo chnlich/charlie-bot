@@ -6,6 +6,7 @@
 //! feature that drafts reaches the package only through the `DraftOps` service that the hooks registry holds, so no
 //! feature group depends on the drafts package.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use charliebot_core::config::CharlieBotConfig;
@@ -13,6 +14,7 @@ use charliebot_core::credentials::Credentials;
 use charliebot_core::hot_reload::HotReload;
 use charliebot_core::reply_to::ReplyTo;
 use charliebot_core::utc_datetime::UtcDateTime;
+use charliebot_store::Store;
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
@@ -182,6 +184,20 @@ pub trait DraftPlatform: Send + Sync {
 
   /// The send of `body` exactly as registered. A transport failure after the request was sent reports `Unknown`; a
   /// platform error response reports `Rejected`.
+  /// The one line that tells the session `session_id` whether a session waits for an answer to the message just sent at
+  /// `url`, and how to wait when none does. `None` when there is nothing to say. It bounds its own reads, and a read
+  /// that fails still answers without one.
+  fn reply_line<'a>(
+    &'a self,
+    _home: &'a Path,
+    _store: &'a Store,
+    _session_id: &'a str,
+    _target: &'a Value,
+    _url: &'a str,
+  ) -> BoxFuture<'a, Option<String>> {
+    Box::pin(async { None })
+  }
+
   fn send<'a>(
     &'a self,
     target: &'a Value,
@@ -298,7 +314,8 @@ pub enum Verdict {
 #[derive(Debug)]
 pub enum SendOutcome {
   /// `draft_sent` is logged for the draft: it went out now, or the platform already held it.
-  Sent(DraftSent),
+  /// With the platform's [`DraftPlatform::reply_line`] for a send that a caller asked for.
+  Sent(DraftSent, Option<String>),
   /// A check held the draft. Nothing was posted and nothing was logged.
   Held(Held),
 }

@@ -17,7 +17,7 @@ use axum::http::{Request, StatusCode};
 use axum::response::Response;
 use charliebot_agents::backend_pool::BackendPool;
 use charliebot_cli_common::draft::{
-  ASKED_PATH, READ_PATH, REGISTER_PATH, SEND_PATH, WITHDRAW_PATH,
+  ASKED_PATH, READ_PATH, REGISTER_PATH, REPLY_LINE, SEND_PATH, WITHDRAW_PATH,
 };
 use charliebot_compat::extract::{self, ValidatedJson};
 use charliebot_compat::responses;
@@ -173,8 +173,12 @@ async fn send(
   };
   let origin = Origin::Caller { caller: &caller, answers: answers.as_deref() };
   match send_draft(&features, &state.dispatch, &state.pool, &session_id, &draft_id, origin).await {
-    Ok(SendOutcome::Sent(sent)) => {
-      responses::json(StatusCode::OK, &json!({(log::SENDER): sent.sender, (log::URL): sent.url}))
+    Ok(SendOutcome::Sent(sent, line)) => {
+      let mut answer = json!({(log::SENDER): sent.sender, (log::URL): sent.url});
+      if let Some(line) = line {
+        answer[REPLY_LINE] = json!(line);
+      }
+      responses::json(StatusCode::OK, &answer)
     }
     Ok(SendOutcome::Held(held)) => held_response(held),
     Err(error) => error_response(error),
@@ -516,9 +520,14 @@ pub(crate) mod tests {
       answer(service(&tasks).oneshot(send_request(&session, &draft_id, None)).await.unwrap()).await;
 
     assert_eq!(status, StatusCode::OK);
+    let line = format!("reply line for {session}");
     assert_eq!(
       value,
-      json!({"sender": "U0SYNTHETIC", "url": "https://chat.example/archives/C1/p1"})
+      json!({
+        "sender": "U0SYNTHETIC",
+        "url": "https://chat.example/archives/C1/p1",
+        "reply_line": line,
+      })
     );
     let calls = platform.calls();
     assert_eq!(calls.len(), 1);
@@ -531,6 +540,7 @@ pub(crate) mod tests {
     assert_eq!(sent["sha256"], sha256_hex(body));
     assert_eq!(sent["sender"], "U0SYNTHETIC");
     assert_eq!(sent["url"], "https://chat.example/archives/C1/p1");
+    assert!(sent["content"].as_str().unwrap().ends_with(&format!("\n{line}")), "{sent}");
   }
 
   #[tokio::test]
@@ -631,6 +641,7 @@ pub(crate) mod tests {
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(value["url"], "https://chat.example/archives/C1/p1");
+    assert_eq!(value["reply_line"], format!("reply line for {session}"));
     let calls = platform.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].body, body, "the platform receives the registered body byte for byte");

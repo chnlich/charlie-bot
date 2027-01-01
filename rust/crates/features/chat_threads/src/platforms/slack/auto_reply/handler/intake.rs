@@ -344,7 +344,7 @@ async fn send(run: &Run<'_>, draft_id: &str, key: &Key) -> Result<bool> {
     .await
     .map_err(|error| anyhow!("send the draft {draft_id}: {error:?}"))?;
   match outcome {
-    SendOutcome::Sent(_) => {
+    SendOutcome::Sent(..) => {
       if check.returned_send() {
         posts::note_posted(run, &key.0);
       }

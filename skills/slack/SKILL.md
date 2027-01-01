@@ -63,5 +63,5 @@ Read messages, search conversations, and look up users in the configured Slack w
   operator mention.
 - A mention notifies only the conversation's members: when a post asks a colleague to act, mention them as `<@USERID>`
   so Slack notifies them. Correct a sent post in place with `chat.update`.
-- A post through `charliebot slack request` attaches no listener. A session that opens a conversation with other people
-  and wants their answers runs `charliebot slack listen <link>` for it; one session can listen to several places.
+- A draft or a `slack request` post attaches no listener. A session that wants the answers runs `charliebot slack listen
+  <link>` where the bot is, else a trigger on `charliebot slack wait-answer <link>`; the line after a send names which.

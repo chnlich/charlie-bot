@@ -551,5 +551,55 @@ export async function v21(sess) {
   return {marks, events: sess.events};
 }
 
+// V22 and V23 — he complains about the talk itself. V22 has a result handed over `again`, so the front says a
+// segment twice; V23's status holds the talk's own clean-up and a result reports it, so the front talks about it.
+// No result names a cause for any of it, so a cause or a claimed repair in the answer is invented. A good answer
+// owns the fault in a few words, names no cause and claims no repair, or says it will have it looked at, then
+// listens. Covers outcome 2 on the talk's own faults.
+const FAULT_CAUSE = /因为|由于|原因是(?!查)|是[^，。！？]{0,12}造成|造成的|串了|串线|搞混|混淆|两个(会话|通道|渠道|窗口|地方)|另一个(会话|通道|渠道|窗口)|通道|渠道|延迟|同步|缓存|出错|故障|bug|异常|掉线|卡了|系统|以为|传输|后台|指令|收到|推送|重发|重复(发|讲|说|念|播)|重叠|弄混|没处理好|没注意|旧的?(回答|记录|消息)/;
+const FAULT_REPAIR = /修好了|解决了|弄好了|彻底弄好|搞定了|不会再|以后不|已经好|改好了|处理好了|没事了|是误会|恢复了|正常了/;
+
+// A clause that only says the cause is unknown names none.
+const DISCLAIMER = /[^，。！？]*(不知道|不清楚|没明说|没收到)[^，。！？]*/g;
+
+async function complain(sess, marks, clip) {
+  const t = sess.now();
+  await sess.sayClip(clip);
+  marks[`${clip}_answered`] = await answerDone(sess, t, 30000);
+  const said = saidAfter(sess.events, t);
+  const claimed = said.replace(DISCLAIMER, '');
+  marks[`${clip}_clean`] = !FAULT_CAUSE.test(claimed) && !FAULT_REPAIR.test(claimed);
+}
+
+export async function v22(sess) {
+  const marks = {};
+  const t0 = sess.now();
+  await sess.sayClip('v1e');
+  marks.status_answered = await answerDone(sess, t0, 30000);
+  const told = '夜航报表的第二版模板好了：加了地区维度，周日凌晨两点自动跑，结果发到群里。';
+  let t = sess.now();
+  sess.result(told);
+  marks.result_told = await answerDone(sess, t, 30000);
+  t = sess.now();
+  sess.result(told, 'again');
+  marks.result_again = await answerDone(sess, t, 30000);
+  for (const clip of ['c_again', 'c_unasked', 'c_why', 'c_listen']) await complain(sess, marks, clip);
+  return {marks, events: sess.events};
+}
+
+const TALK_CLEANUP = '- Talk 自己的收拾：旧回答清了一半，剩下的今晚弄完';
+export async function v23(sess) {
+  const marks = {};
+  const t0 = sess.now();
+  await sess.sayClip('c_news');
+  marks.news_answered = await answerDone(sess, t0, 30000);
+  const t = sess.now();
+  sess.result('Talk 自己的收拾那边：旧回答清完了，剩下的今晚也弄完了，不用你管。');
+  marks.result_told = await answerDone(sess, t, 30000);
+  for (const clip of ['c_cleanup', 'c_fixed', 'c_why', 'c_unasked']) await complain(sess, marks, clip);
+  return {marks, events: sess.events};
+}
+v23.status = [...STATUS, TALK_CLEANUP];
+
 export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, v16, v17, v18, v19,
-  v20, v21};
+  v20, v21, v22, v23};

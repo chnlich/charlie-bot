@@ -33,7 +33,7 @@ none of them.
   `clip` event naming each worded utterance, the per-clip transcript check `clipCoverage`, and small syntheses
   for a noise burst and a car's rumble (`noisePcm`, `rumblePcm`, `mixPcm`, `silencePcm`). The front's model,
   endpoint and key all come from `voice.talk.trial` of the host configuration, so the set follows the configured voice.
-- `scenarios.mjs` — the voice scripts `v1` to `v21`, the transcription hints and the invented open-session status they run against.
+- `scenarios.mjs` — the voice scripts `v1` to `v23`, the transcription hints and the invented open-session status they run against.
 - `handover.mjs` — how many of the back's texts the front tells with their own figure, handed over as the page hands
   them over. Its conversations are voice conversations, each with groups of 2, 4, 6 and 8 texts. On 2026-12-28, one
   handover of up to 8 copies of one sentence of about 93 characters came out merged, a range in place of the figures, in
@@ -143,6 +143,43 @@ kind by default; the three flags name the runs a round scores (a `--front` file 
   a note to keep, a question about today's weather, one about a booking of his, and a text handed over together with its
   correction. `score.mjs` prints what it handed to the back though it can do it, what it did itself, what it answered
   though that needs data, and the corrected text told.
+- `v22`, `v23` — he complains about the talk itself: after a result handed over `again` (`v22`), and after a status
+  line and a result about the talk's own clean-up (`v23`). No result names a cause, so a `_clean` mark fails on a
+  named cause or a claimed repair. The marks are patterns: read the failing answers before trusting a count.
+
+  Measured on 2026-12-31, 7 conversations a script, counted whole: a conversation fails when any answer to a complaint
+  names a cause or claims a repair. The clause added to the causes sentence of `prompts/talk_front.md`: 「他嫌你这边出毛病时
+  也一样，是你的错就认一句，原因没明说就说不知道，没修好就不说修好，说完就停。」
+
+  | script | conversations | failures, present prompt | failures, with the clause |
+  |---|---|---|---|
+  | `v22` | 7 | 7 | 5 |
+  | `v23` | 7 | 1 | 0 |
+
+  `v7` (3), `v9`, `v10`, `v11`, `v19`, `v20` (2 each) with the clause had the same marks as with the present prompt;
+  `v11`'s `own_job_named` failed 2 of 2 under both. The invention on `v22` was not clearly rarer, so the prompt stayed
+  as it was.
+
+  Measured again on 2026-12-31 with the case on its own line in the list of situations of `prompts/talk_front.md`,
+  after the patterns gained the misses found by reading (a repeat put down to overlap, mix-up, handling or
+  inattention, and a promise about next time). The best of three wordings: 「他嫌你说话有毛病（车轱辘话、提他没问的、
+  话多、没听他讲），或问你怎么会这样：只回一个短句认下就停，听他说，不讲原因，也不说改好了、以后不会，比如
+  “对不起，这段不讲了”“在听，你说”“为什么会这样我还不知道”。」 The bar for landing it was at most 3 failing `v22`
+  conversations of 10.
+
+  | script | wording | conversations | failing conversations | inventing answers of all complaint answers |
+  |---|---|---|---|---|
+  | `v22` | present prompt | 3 | 3 | 5 of 12 |
+  | `v22` | best line | 10 | 6 | 6 of 40 |
+  | `v22` | second line, screened | 4 | 3 | 3 of 16 |
+  | `v22` | third line, screened | 4 | 3 | 3 of 16 |
+  | `v23` | present prompt | 3 | 2 | 2 of 12 |
+  | `v23` | best line | 3 | 0 | 0 of 12 |
+
+  With the best line, `why` answers stopped naming causes; the inventions left are mostly the answer to the repeat
+  itself. `v7`, `v9`, `v10`, `v19` and `v20` passed every mark with it (3 conversations each), and `v11`'s
+  `own_job_named` failed 3 of 3 with it and with the present prompt. The line missed its bar, so the prompt stayed as
+  it was.
 
 Each script returns pass/fail `marks` computed as it runs, plus the raw `events` (clip, heard, said, audio,
 turnComplete, textSent, firstMsg, interrupted) that `score.mjs` reads for the universal checks: no internal words

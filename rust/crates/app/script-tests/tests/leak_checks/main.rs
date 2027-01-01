@@ -4579,6 +4579,69 @@ fn the_pre_push_hook_skips_published_main_commits_after_rebase_and_checks_new_on
   assert!(!ls_remote(&env, &clone).contains("new-topic"));
 }
 
+/// The hook's published-refs decision compares the fetch URL and the push URL as repositories, not as text:
+/// `https://host/owner/repo`, `ssh://user@host/owner/repo` and `user@host:owner/repo` of one repository count
+/// origin's refs as published, and another repository does not. The hook runs directly with the push URL git
+/// passes, because a push to a made-up ssh URL cannot connect.
+#[test]
+#[ignore = "integration"]
+fn the_pre_push_hook_counts_origin_refs_for_one_repository_across_url_forms() {
+  let sandbox = Sandbox::new();
+  let (env, _gh_log, _home) = post(&sandbox);
+  let clone = push_repo(&sandbox, &env);
+
+  // A commit whose message carries the local pattern term, published on origin/main before the hook is
+  // installed, so the remote already holds the text.
+  git(&env, &clone, &["switch", "-q", "main"]);
+  std::fs::write(clone.join("main-move.txt"), "main move\n").unwrap();
+  git(&env, &clone, &["add", "main-move.txt"]);
+  git(&env, &clone, &["commit", "-q", "-m", &format!("main move {PATTERN_TERM}")]);
+  git(&env, &clone, &["push", "-q", "origin", "main"]);
+  let clone = hook_clone(clone, &env);
+
+  // A new branch on the moved origin/main adds one clean commit; its history holds the published commit.
+  git(&env, &clone, &["switch", "-q", "-c", "new-topic", "origin/main"]);
+  std::fs::write(clone.join("clean.txt"), "clean\n").unwrap();
+  git(&env, &clone, &["add", "clean.txt"]);
+  git(&env, &clone, &["commit", "-q", "-m", "clean topic change"]);
+  let tip = git(&env, &clone, &["rev-parse", "HEAD"]);
+  git(&env, &clone, &["config", "remote.origin.url", "https://example.com/fictional/repo"]);
+
+  let zeros = "0".repeat(40);
+  let input = format!("refs/heads/new-topic {tip} refs/heads/new-topic {zeros}\n");
+  let hook = clone.join("dev/git-hooks/pre-push");
+  let printed_no_url = |run: &Run| {
+    assert!(
+      !run.stdout.contains("example.com") && !run.stderr.contains("example.com"),
+      "no URL is printed: {}",
+      run.describe()
+    );
+  };
+
+  // An ssh push URL of the same repository: origin's refs count as published, so only the clean commit
+  // is scanned and the push passes.
+  let mut same = harness::command("bash", &env);
+  same.arg(&hook).args(["origin", "git@example.com:fictional/repo.git"]);
+  let passed = run_with_stdin(&mut same, &clone, &input);
+  assert_eq!(passed.code, 0, "same repository: {}", passed.describe());
+  printed_no_url(&passed);
+
+  // An https push URL of the same repository written with a `.git` suffix passes the same way.
+  let mut same_https = harness::command("bash", &env);
+  same_https.arg(&hook).args(["origin", "https://example.com/fictional/repo.git"]);
+  let passed = run_with_stdin(&mut same_https, &clone, &input);
+  assert_eq!(passed.code, 0, "same repository, https push: {}", passed.describe());
+  printed_no_url(&passed);
+
+  // An ssh push URL of another repository keeps the whole history scanned, so the published commit's
+  // message refuses the push.
+  let mut other_repo = harness::command("bash", &env);
+  other_repo.arg(&hook).args(["origin", "git@example.com:fictional/other.git"]);
+  let refused = run_with_stdin(&mut other_repo, &clone, &input);
+  assert_ne!(refused.code, 0, "another repository: {}", refused.describe());
+  printed_no_url(&refused);
+}
+
 // -- github-post.sh push and the required pattern file --
 
 #[test]

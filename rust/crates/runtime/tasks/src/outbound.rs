@@ -21,6 +21,13 @@ pub fn github_owner_repo(url: &str) -> Option<String> {
   owner_repo_parts(&repo).map(|(owner, name)| format!("{owner}/{name}"))
 }
 
+/// Whether a remote URL and a push destination's `owner/repo` name one GitHub repository, so the remote's
+/// tracking refs say what the destination already holds. GitHub owner and repository names compare without
+/// case, as `same_repo` in the gh wrapper and `withheld` in `direct_landing` treat them.
+fn same_github_repo(url: &str, owner_repo: &str) -> bool {
+  github_owner_repo(url).is_some_and(|repo| repo.eq_ignore_ascii_case(owner_repo))
+}
+
 fn owner_repo_parts(owner_repo: &str) -> Option<(&str, &str)> {
   let (owner, repo) = owner_repo.split_once('/')?;
   let name_ok = |name: &str| {
@@ -308,7 +315,7 @@ async fn pushed_shas(
     "git remote",
   )
   .await;
-  if ok && github_owner_repo(url.trim()).as_deref() == Some(owner_repo) {
+  if ok && same_github_repo(url.trim(), owner_repo) {
     args.push("--remotes=origin");
   }
   let (ok, out, err) =

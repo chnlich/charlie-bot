@@ -38,10 +38,64 @@ doc_list="$tmp_dir/doc.list"
 serial=0
 index=0
 
-# A separate push URL can publish commits that only the fetch remote holds.
+# remote_repo_key <url>: print the "host<TAB>path" key of a remote URL in one of the forms
+# `https://host/path`, `ssh://[user@]host[:port]/path` and `[user@]host:path` — the host without its user,
+# lowercased, and the path without a leading slash, a trailing slash or a trailing `.git`. Any other form,
+# a local path included, fails: the caller then compares the URLs as text. The key never reaches a message,
+# so a URL that holds a token stays unprinted.
+remote_repo_key() {
+  local url=$1 rest authority path host head scheme
+  case $url in
+    *://*)
+      scheme=${url%%://*}
+      scheme=$(printf '%s' "$scheme" | tr '[:upper:]' '[:lower:]')
+      case $scheme in
+        https | ssh) ;;
+        *) return 1 ;;
+      esac
+      rest=${url#*://}
+      [[ $rest == */* ]] || return 1
+      authority=${rest%%/*}
+      path=${rest#*/}
+      host=${authority##*@}
+      ;;
+    *:*)
+      # The scp form counts only with no slash before the first colon, as git reads it; a local path such as
+      # /srv/git:repo fails here and compares as text.
+      head=${url%%:*}
+      [[ -n $head && $head != */* ]] || return 1
+      host=${head##*@}
+      path=${url#*:}
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+  [[ -n $host && -n $path ]] || return 1
+  path=${path#/}
+  path=${path%/}
+  path=${path%.git}
+  [[ -n $path ]] || return 1
+  host=$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')
+  printf '%s\t%s\n' "$host" "$path"
+}
+
+# same_remote_repo <url-a> <url-b>: whether two remote URLs name one repository. Two URLs of the parsed
+# forms compare by host and path; any other pair — a local path included — compares as text, as before.
+same_remote_repo() {
+  local key_a key_b
+  if key_a=$(remote_repo_key "$1") && key_b=$(remote_repo_key "$2"); then
+    [[ $key_a == "$key_b" ]]
+  else
+    [[ $1 == "$2" ]]
+  fi
+}
+
+# A separate push URL can publish commits that only the fetch remote holds: the remote's refs count as
+# published only when the fetch URL and the push URL name one repository.
 published=()
 if [[ -n ${1:-} && -n ${2:-} ]] && fetch_url=$(git remote get-url -- "$1" 2>/dev/null) &&
-  [[ $fetch_url == "$2" ]]; then
+  same_remote_repo "$fetch_url" "$2"; then
   published=("--remotes=$1")
 fi
 

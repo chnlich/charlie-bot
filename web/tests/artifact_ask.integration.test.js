@@ -39,6 +39,13 @@ let chrome = null;
 let page = null;
 let profileDir = null;
 
+// An artifact page gets only the icons that the server names for it, so the page here gets the same ones.
+const VIEW = fs.readFileSync(path.join(WEB_DIR, '..', 'rust', 'crates', 'features', 'artifacts', 'src',
+  'artifact_view.rs'), 'utf8');
+const PAGE_ICONS = [...VIEW.match(/\.script\(Some\(&\[([^\]]*)\]/)[1].matchAll(/"([\w-]+)"/g)].map((match) => match[1]);
+const KEEP_PAGE_ICONS = 'window.CB_ICON_TABLE = Object.fromEntries(Object.entries(window.CB_ICON_TABLE)'
+  + `.filter(([key]) => ${JSON.stringify(PAGE_ICONS)}.includes(key)));`;
+
 function pageHtml() {
   const scripts = ['/static/js/icons.js', '/static/js/chat/pending-send.js', '/static/js/comment_post.js',
     '/static/js/reply_shortcuts.js', '/static/features/artifacts/fork-counts.js',
@@ -48,7 +55,7 @@ function pageHtml() {
     + '<h2>食谱里的用量</h2><p>这页介绍食谱站怎样把配料表里的小数换成常见的分数。</p>'
     + `<p id="passage">${PASSAGE}</p><p>下一步是让饼干页也用这个函数。</p>`
     + '<script>window.__cbcServerSessionId="owner-session";</script>'
-    + `<script>${iconTableScript()}</script>`
+    + `<script>${iconTableScript()}${KEEP_PAGE_ICONS}</script>`
     + scripts.map((src) => `<script src="${src}"></script>`).join('') + '</body></html>';
 }
 

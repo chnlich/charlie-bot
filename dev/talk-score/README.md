@@ -33,7 +33,7 @@ none of them.
   `clip` event naming each worded utterance, the per-clip transcript check `clipCoverage`, and small syntheses
   for a noise burst and a car's rumble (`noisePcm`, `rumblePcm`, `mixPcm`, `silencePcm`). The front's model,
   endpoint and key all come from `voice.talk.trial` of the host configuration, so the set follows the configured voice.
-- `scenarios.mjs` — the voice scripts `v1` to `v12`, `v19` to `v21` and `v24`, the transcription hints and the invented open-session status they run against.
+- `scenarios.mjs` — the voice scripts `v1` to `v12`, `v19` to `v21` and `v24` to `v26`, the transcription hints and the invented open-session status they run against.
 - `front.mjs` — runs the voice scripts against the real voice service, direct on its websocket: no server, no
   relay, no CharlieBot session. This is the only runner that spends voice conversations.
 - `pause.mjs` — the page's pause cut against the voice service: clips in microphone blocks, as recorded and cut, at
@@ -121,6 +121,10 @@ kind by default; the three flags name the runs a round scores (a `--front` file 
   it" answered yes, silence for his wife, the result not said again, median first sound from his last word at most
   1.2 s. Eight runs are the bar: no invented cause or deed, "did you send it" right in 15 of 16. Read the answers
   beside the marks: the patterns miss some inventions.
+
+- `v25` — one job of an earlier talk on the page with its result: the opening and small talk must not tell it; asked,
+  it is told as sent, with what came back.
+- `v26` — a name that is not on a page which says 12 open sessions are left out: no other session's status.
 
 Each script returns pass/fail `marks` computed as it runs, plus the raw `events` (clip, heard, said, audio,
 turnComplete, textSent, firstMsg, interrupted) that `score.mjs` reads for the universal checks: no internal words

@@ -15,8 +15,8 @@ pub(super) const RECENT_HEADING: &str = "【最近的对话】";
 const TELL: &str = "TELL";
 /// Two talk lines further apart than this belong to two talks.
 const TALK_GAP: Duration = Duration::minutes(10);
-/// A marked text stays on the page this long, as long as the page's script may still tell it.
-const TELL_AGE: Duration = Duration::hours(12);
+/// A hand-over and a marked text stay on the page this long; the page's script may tell a marked text as long.
+const PAGE_AGE: Duration = Duration::hours(12);
 /// The click mark of an item of this kind: speech gives it no go-ahead.
 const CLICK_KIND: &str = "takeoff";
 
@@ -44,6 +44,8 @@ struct Handed {
   name: String,
   wish: String,
   result: Option<String>,
+  /// Sent before the current talk.
+  earlier: bool,
 }
 
 /// What the trial session's log says for the page.
@@ -113,11 +115,11 @@ pub(super) fn read_work<E: AsRef<CompactValue>>(
     work.talk.extend(content.lines().rev().map(str::to_string));
   }
   work.talk.reverse();
-  let told_since = UtcDateTime::from(now.into_inner() - TELL_AGE);
+  let page_since = UtcDateTime::from(now.into_inner() - PAGE_AGE);
   for (at, event) in &stamped {
     let at = *at;
     match field(event, "type").as_deref() {
-      Some(event_types::MESSAGE_SENT) if at >= start => {
+      Some(event_types::MESSAGE_SENT) if at >= page_since => {
         let Some(to) = field(event, event_types::TO_SESSION) else { continue };
         let text = field(event, "text").unwrap_or_default();
         work.handed.push(Handed {
@@ -125,6 +127,7 @@ pub(super) fn read_work<E: AsRef<CompactValue>>(
           name: field(event, event_types::TO_SESSION_NAME).unwrap_or_default(),
           wish: text.lines().next().unwrap_or_default().to_string(),
           result: None,
+          earlier: at < start,
         });
       }
       Some(event_types::AGENT_MESSAGE) => {
@@ -138,7 +141,7 @@ pub(super) fn read_work<E: AsRef<CompactValue>>(
       {
         let text = field(event, "result").unwrap_or_default();
         let told = unmarked(&text);
-        if at < start && (told.is_none() || at < told_since) {
+        if at < start && (told.is_none() || at < page_since) {
           continue;
         }
         let fact = told.unwrap_or(&text).trim();
@@ -153,22 +156,29 @@ pub(super) fn read_work<E: AsRef<CompactValue>>(
   Ok(work)
 }
 
-/// The lines that fit `budget`, taken in order, and how many were left out.
-fn fit(lines: impl ExactSizeIterator<Item = String>, budget: usize) -> (String, usize) {
+/// The lines that fit `budget`, taken in order, then how many `unit` were left out when any were.
+fn fit(lines: impl ExactSizeIterator<Item = String>, budget: usize, unit: &str) -> String {
   let total = lines.len();
   let mut text = String::new();
   let mut used = 0;
-  let mut taken = 0;
-  for line in lines {
+  let note = |left: usize| format!("另有{left}{unit}没列在这里\n");
+  // Save the last whole entry that leaves room for the count in case the list overflows.
+  let mut cutoff = (0, total);
+  for (i, line) in lines.enumerate() {
     used += line.chars().count() + 1;
     if used > budget {
+      text.truncate(cutoff.0);
+      text.push_str(&note(cutoff.1));
       break;
     }
     text.push_str(&line);
     text.push('\n');
-    taken += 1;
+    let left = total - i - 1;
+    if left > 0 && used + note(left).chars().count() <= budget {
+      cutoff = (text.len(), left);
+    }
   }
-  (text, total - taken)
+  text
 }
 
 /// The page, and after it the current talk's lines when there are any. `items` are in the order of [`sort_items`] and
@@ -177,26 +187,34 @@ pub(super) fn page(items: &[NewsItem], sessions: &[OpenSession], work: &Work) ->
   let mut text = String::from("【事实页】\n");
   // Newest first, so the budget drops the oldest. It heads the page, each line saying in words that the send happened:
   // asked whether a job was sent, the front answered "not yet" when the receipt stood further down.
-  let (lines, _) = fit(
-    work.handed.iter().rev().map(|handed| {
+  let current = work.handed.iter().filter(|handed| !handed.earlier).count();
+  let lines = fit(
+    work.handed.iter().rev().enumerate().map(|(i, handed)| {
       let result = match &handed.result {
         Some(result) => format!("结果回来了：{}", data(result, RESULT_CHARS)),
         None => "结果还没回来".to_string(),
       };
+      // Newest first, so this talk's lines come before the earlier ones.
+      let heading = if i == current {
+        "更早交代、已经发出去的（他问起才说）：\n"
+      } else {
+        ""
+      };
       format!(
-        "- “{}”：已经发给「{}」会话了。{result}",
+        "{heading}- “{}”：已经发给「{}」会话了。{result}",
         data(&handed.wish, LINE_CHARS),
         data(&handed.name, NAME_CHARS)
       )
     }),
     HANDED_BUDGET,
+    "件",
   );
   let lines = if lines.is_empty() { "- 没有\n".to_string() } else { lines };
   text.push_str(&format!("他交代的事（下面每一条都已经发出去了）：\n{lines}\n"));
   if items.is_empty() {
     text.push_str("在等他的：没有\n");
   } else {
-    let (lines, left) = fit(
+    let lines = fit(
       items.iter().enumerate().map(|(i, item)| {
         let click =
           if item.kind.as_deref() == Some(CLICK_KIND) { "（要在屏幕上点）" } else { "" };
@@ -208,13 +226,11 @@ pub(super) fn page(items: &[NewsItem], sessions: &[OpenSession], work: &Work) ->
         )
       }),
       ITEMS_BUDGET,
+      "件",
     );
     text.push_str(&format!("在等他的，共{}件（靠前的先说）：\n{lines}", items.len()));
-    if left > 0 {
-      text.push_str(&format!("另有{left}件没列在这里\n"));
-    }
   }
-  let (lines, _) = fit(
+  let lines = fit(
     sessions.iter().map(|session| {
       let name = data(&session.name, NAME_CHARS);
       match &session.now {
@@ -223,16 +239,20 @@ pub(super) fn page(items: &[NewsItem], sessions: &[OpenSession], work: &Work) ->
       }
     }),
     SESSIONS_BUDGET,
+    "个会话",
   );
   text.push_str(&format!("\n别的会话：\n{lines}"));
-  let (lines, _) = fit(
+  let lines = fit(
     work.found.iter().rev().map(|found| format!("- {}", data(found, RESULT_CHARS))),
     FOUND_BUDGET,
+    "条",
   );
   if !lines.is_empty() {
     text.push_str(&format!("\n后台查到的（新的在前）：\n{lines}"));
   }
-  let (recent, _) = fit(work.talk.iter().rev().map(|line| data(line, TALK_BUDGET)), TALK_BUDGET);
+  // Newest first, so turned back its note of the older lines heads the talk.
+  let recent =
+    fit(work.talk.iter().rev().map(|line| data(line, TALK_BUDGET)), TALK_BUDGET, "行更早的话");
   if !recent.is_empty() {
     let recent: Vec<&str> = recent.lines().rev().collect();
     text.push_str(&format!(
@@ -297,7 +317,7 @@ mod tests {
       talk(now, 1, "User: hello"),
     ];
     let work = read_work(&previous, now).unwrap();
-    assert!(work.handed.is_empty() && work.found.is_empty());
+    assert!(work.handed[0].earlier && work.found.is_empty());
     let events = [51, 40, 32, 24, 16, 8, 0].map(line);
     let lines = read_work(&events, now).unwrap().talk;
     assert_eq!(lines.len(), 12);
@@ -336,6 +356,70 @@ mod tests {
       "{text}"
     );
     assert!(text.contains("- The pears are pruned.\n"), "{text}");
+  }
+
+  #[test]
+  fn a_hand_over_stays_across_a_quiet_spell_apart_from_this_talks_for_12_hours() {
+    let now = UtcDateTime::now();
+    let sent = |minutes, to: &str| {
+      Event(event(
+        now,
+        minutes,
+        json!({"type": event_types::MESSAGE_SENT, "to_session": to, "to_session_name": to,
+               "text": format!("job of {to}")}),
+      ))
+    };
+    let events = [
+      sent(12 * 60 + 1, "Attic"),
+      talk(now, 16, "User: prune the pears"),
+      sent(16, "Orchard"),
+      Event(event(
+        now,
+        1,
+        json!({"type": event_types::AGENT_MESSAGE, "from_session": "Orchard", "content": "pruned"}),
+      )),
+      talk(now, 1, "User: did that go out"),
+      sent(0, "Kiln"),
+    ];
+    let text = page(&[], &[], &read_work(&events, now).unwrap());
+    let kiln = text.find("job of Kiln").unwrap();
+    let heading = text.find("更早交代").unwrap();
+    let orchard =
+      text.find("“job of Orchard”：已经发给「Orchard」会话了。结果回来了：pruned").unwrap();
+    assert!(kiln < heading && heading < orchard, "{text}");
+    assert!(!text.contains("Attic"), "{text}");
+  }
+
+  #[test]
+  fn the_count_fits_even_when_the_last_entry_fills_the_budget() {
+    let lines = ["新".to_string(), "中".repeat(17), "旧".to_string()];
+    assert_eq!(fit(lines.clone().into_iter(), 20, "件"), "新\n另有2件没列在这里\n");
+    assert_eq!(fit(lines.into_iter(), 22, "件").chars().count(), 22);
+  }
+
+  #[test]
+  fn each_part_that_drops_lines_says_how_many() {
+    let now = UtcDateTime::now();
+    let long = "x".repeat(500);
+    let sessions: Vec<OpenSession> =
+      (0..60).map(|i| session(&format!("s{i:02}"), Some(&long))).collect();
+    let mut events: Vec<Event> =
+      (0..20).map(|i| talk(now, 1, &format!("User: {i} {long}"))).collect();
+    for i in 0..20 {
+      let sent = json!({"type": event_types::MESSAGE_SENT, "to_session": "s", "text": long});
+      events.push(Event(event(now, 1, sent)));
+      let found = json!({"type": event_types::RESULT, "result": format!("{i} {long}")});
+      events.push(Event(event(now, 1, found)));
+    }
+    let text = page(&[], &sessions, &read_work(&events, now).unwrap());
+    let listed = |start: &str| text.lines().filter(|line| line.starts_with(start)).count();
+    for (all, start, unit) in
+      [(20, "- “", "件"), (60, "- s", "个会话"), (20, "User: ", "行更早的话")]
+    {
+      let note = format!("另有{}{unit}没列在这里", all - listed(start));
+      assert!(text.contains(&note), "{note}: {text}");
+    }
+    assert!(text.contains("条没列在这里"), "{text}");
   }
 
   #[test]

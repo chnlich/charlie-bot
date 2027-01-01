@@ -27,8 +27,7 @@
   const floating = createTalkTrialWindow(() => {
     if (!client) return;
     resume = true;
-    end();
-    talkFallingNotes();
+    endUnasked();
   });
   // Set while Android's microphone opens ahead of the talk: a second tap then starts nothing.
   let opensMic = false;
@@ -116,6 +115,12 @@
     showState('idle', 'Not listening');
   }
 
+  // The talk ends and he did not tap End, nor leave its screen by a tap of his own: he may not be looking.
+  function endUnasked() {
+    end();
+    talkNotes(TALK_ENDED_NOTES);
+  }
+
   function micUnavailable(error) {
     report(error);
     notice(`The microphone is not available: ${error.message}`);
@@ -165,11 +170,15 @@
     mic = talkTrialMicWatch(
       (onEnded) => talkMic(navigator.mediaDevices, () => new AudioContext(), talkTrialCapture, onEnded), {
         lost: () => {
-          talkFallingNotes();
+          talkNotes(TALK_MIC_LOST_NOTES);
+          paintWindow();
+        },
+        back: () => {
+          talkNotes(TALK_MIC_BACK_NOTES);
           paintWindow();
         },
         failed: (error) => {
-          end();
+          endUnasked();
           micUnavailable(error);
         },
       });
@@ -191,6 +200,7 @@
         setRunning(false);
         showState('idle', 'Not listening');
         notice(reason);
+        talkNotes(TALK_ENDED_NOTES);
       },
     }, SESSION);
     setRunning(true);
@@ -243,7 +253,7 @@
     if (document.visibilityState === 'visible') mic?.shown();
     if (document.visibilityState === 'hidden' && client && !floating.isOpen()) {
       resume = true;
-      end();
+      endUnasked();
     } else if (document.visibilityState === 'visible' && resume) {
       resume = false;
       if (visible) start().catch(report);

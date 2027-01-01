@@ -113,11 +113,16 @@ function createTalkTrialWindow(onClosedHidden) {
   };
 }
 
-// Two short falling notes: the talk can no longer hear the person.
-function talkFallingNotes() {
+// Notes from an output of their own, which plays when the talk's output is gone. Two falling: the microphone is lost and
+// the page still tries to get it back; two rising: it is back. Three falling: the talk ended without his End tap.
+const TALK_MIC_LOST_NOTES = [880, 587];
+const TALK_MIC_BACK_NOTES = [587, 880];
+const TALK_ENDED_NOTES = [880, 698, 587];
+
+function talkNotes(pitches) {
   const context = new AudioContext();
   context.resume().catch((error) => console.warn('talk: the notes did not play', error));
-  [880, 587].forEach((pitch, i) => {
+  pitches.forEach((pitch, i) => {
     const tone = context.createOscillator();
     const gain = context.createGain();
     gain.gain.value = 0.3;
@@ -126,14 +131,14 @@ function talkFallingNotes() {
     const at = context.currentTime + i * 0.2;
     tone.start(at);
     tone.stop(at + 0.16);
-    if (i === 1) tone.onended = () => context.close();
+    if (i === pitches.length - 1) tone.onended = () => context.close();
   });
 }
 
 // The talk's microphone, opened again when it is lost. `openMic(onEnded)` answers a talkMic that calls `onEnded` when
-// its track ends. `lost()` runs once when the microphone gives the page nothing while it is hidden, and `failed(error)`
-// when it cannot be opened again with the page in front.
-function talkTrialMicWatch(openMic, {lost, failed}) {
+// its track ends. `lost()` runs once when the microphone gives the page nothing while it is hidden, `back()` when it gives
+// sound again, and `failed(error)` when it cannot be opened again with the page in front.
+function talkTrialMicWatch(openMic, {lost, back, failed}) {
   let running = false;
   let onChunk = null;
   let deaf = false;
@@ -152,7 +157,10 @@ function talkTrialMicWatch(openMic, {lost, failed}) {
   function take(samples, rate, recordedAt) {
     if (samples.some((value) => value !== 0)) {
       zeros = 0;
-      deaf = false;
+      if (deaf) {
+        deaf = false;
+        back();
+      }
     } else if (document.visibilityState === 'hidden') {
       zeros += samples.length;
       // The stream stays open: Android gives the sound back to it when the reason for the silence ends.

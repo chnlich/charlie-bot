@@ -1,5 +1,5 @@
 //! A question about a passage of an artifact page, answered by a read-only agent: `POST /api/artifacts/page-ask` starts
-//! it and returns its id, `GET /api/artifacts/page-ask/{id}` reads its present step or its answer, and
+//! it and returns its id, `GET /api/artifacts/page-ask/{id}` reads its present step and text so far, or its answer, and
 //! `GET /api/artifacts/page-ask?page=<link>` lists the page's answered questions. All answer the operator alone.
 //!
 //! The server reads the page file itself, under the rule of the page view. One lookup run of the class `cold_read` gets
@@ -31,7 +31,7 @@ use charliebot_core::config::{CREDENTIALS_FILENAME, CallClass, CharlieBotConfig}
 use charliebot_core::home::{CHARLIEBOT_HOME_ENV, CREDENTIALS_FILE};
 use charliebot_core::paths::realpath;
 use charliebot_core::secret_mask::{SecretMask, load_listed};
-use charliebot_services::backend::{Env, LookupCall, LookupRequest};
+use charliebot_services::backend::{Env, LookupRequest, LookupStep};
 use charliebot_services::{FeatureContext, caller};
 use charliebot_tasks::cold_read;
 use charliebot_tasks::prompts::prompt_doc_path;
@@ -323,33 +323,14 @@ impl Question {
     let secret_files = secret_files(&self.cfg);
     let made: Arc<Mutex<Made>> = Arc::default();
     let request = || {
-      // A later member starts over, so its note lists its own lookups.
+      // A later member starts over, so its note lists its own lookups and the box drops the earlier member's text.
       *made.lock().expect("the lookup list is not poisoned") = Default::default();
-      let (made, jobs, id, page) =
-        (Arc::clone(&made), Arc::clone(&state.jobs), id.to_string(), self.page.clone());
-      let on_call = move |step: LookupCall| {
-        let mut made = made.lock().expect("the lookup list is not poisoned");
-        match step {
-          LookupCall::Started { id: call, tool, input } => {
-            if let Some(lookup) = words::lookup(&tool, &input, &page) {
-              jobs.step(&id, lookup.text.clone());
-              made.running.insert(call, lookup);
-            }
-          }
-          LookupCall::Ended { id: call, refused } => {
-            if let Some(lookup) = made.running.remove(&call)
-              && !refused
-            {
-              made.lookups.push(lookup);
-            }
-          }
-        }
-      };
+      state.jobs.so_far(id, None);
       LookupRequest {
         prompt: &self.prompt,
         system: &self.system,
         secret_files: &secret_files,
-        on_call: Arc::new(on_call),
+        on_step: self.follow(Arc::clone(&made), Arc::clone(&state.jobs), id.to_string()),
       }
     };
     let answer = lookup_text(&call, request).await;
@@ -365,6 +346,38 @@ impl Question {
     }
   }
 
+  /// What the run's steps change: the calls in `made`, and what a read of the job `id` answers while it runs.
+  fn follow(
+    &self,
+    made: Arc<Mutex<Made>>,
+    jobs: Arc<Jobs>,
+    id: String,
+  ) -> Arc<dyn Fn(LookupStep) + Send + Sync> {
+    let (cfg, page) = (Arc::clone(&self.cfg), self.page.clone());
+    Arc::new(move |step| {
+      let mut made = made.lock().expect("the lookup list is not poisoned");
+      match step {
+        LookupStep::Started { id: call, tool, input } => {
+          if let Some(lookup) = words::lookup(&tool, &input, &page) {
+            jobs.step(&id, lookup.text.clone());
+            made.running.insert(call, lookup);
+          }
+        }
+        LookupStep::Ended { id: call, refused } => {
+          if let Some(lookup) = made.running.remove(&call)
+            && !refused
+          {
+            made.lookups.push(lookup);
+          }
+        }
+        LookupStep::Wrote(text) => {
+          let shown = secret_mask(&cfg).map(|mask| masked(&mask, words::safe_links(&text)));
+          jobs.so_far(&id, shown);
+        }
+      }
+    })
+  }
+
   fn env(&self, state: &RouteState) -> Env {
     let mut env = state.features.services.agent_base.values.clone();
     env.insert(
@@ -376,24 +389,33 @@ impl Question {
 
   /// The finished answer as the box may show it: dead links as plain text, stored secrets masked.
   fn shown(&self, answer: &str, lookups: Vec<Lookup>) -> Result<Shown, &'static str> {
-    let mask = match SecretMask::load(&self.cfg.charliebot_home) {
-      Ok(mask) => mask,
-      Err(error) => {
-        tracing::warn!(error = %error, "page_ask_mask_failed");
-        return Err("the stored secrets could not be read to hide them");
-      }
+    let Some(mask) = secret_mask(&self.cfg) else {
+      return Err("the stored secrets could not be read to hide them");
     };
-    let masked = |text: String| mask.mask_str(&text).unwrap_or(text);
     let lookups = lookups
       .into_iter()
-      .map(|lookup| Lookup { text: masked(lookup.text), href: lookup.href.map(masked) })
+      .map(|lookup| Lookup {
+        text: masked(&mask, lookup.text),
+        href: lookup.href.map(|href| masked(&mask, href)),
+      })
       .collect();
     Ok(Shown {
-      answer: masked(words::safe_links(answer)),
+      answer: masked(&mask, words::safe_links(answer)),
       lookups,
-      question: masked(self.question.clone()),
+      question: masked(&mask, self.question.clone()),
     })
   }
+}
+
+/// The mask of the stored secrets, or `None`, and then no text of a run may leave the server.
+fn secret_mask(cfg: &CharlieBotConfig) -> Option<SecretMask> {
+  SecretMask::load(&cfg.charliebot_home)
+    .inspect_err(|error| tracing::warn!(error = %error, "page_ask_mask_failed"))
+    .ok()
+}
+
+fn masked(mask: &SecretMask, text: String) -> String {
+  mask.mask_str(&text).unwrap_or(text)
 }
 
 static ANCHOR: LazyLock<Regex> = LazyLock::new(|| {

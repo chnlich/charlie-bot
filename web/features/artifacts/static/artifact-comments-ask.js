@@ -1,5 +1,5 @@
 // The comment box's "Ask now": the server's read-only agent looks up what the answer needs, and the box shows its
-// present step, then the answer and what it read. A question outlives its box and its page load: the tab keeps it
+// present step and the newest text it has written, then the answer and what it read. A question outlives its box and its page load: the tab keeps it
 // beside the comment drafts, the server keeps each answer for every tab and device, and a passage whose box is closed
 // carries a mark that opens it again.
 if (!framed || _hasPanelReviewMarker(window.location.hash)) {
@@ -20,7 +20,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     var renderer = null;
     // The fields of one question and its end. An entry holds its newest turn in them and the older ones in `history`.
     // `answered_at` is the time of the server's record of an answer, and tells a turn apart from another.
-    var TURN_FIELDS = ['question', 'id', 'state', 'seconds', 'step', 'asked', 'answer', 'lookups', 'error',
+    // `so_far` is the text of a working question. The tab does not keep it: a read of the question brings it.
+    var TURN_FIELDS = ['question', 'id', 'state', 'seconds', 'step', 'so_far', 'asked', 'answer', 'lookups', 'error',
       'answered_at', 'resent'];
     // One entry per passage with a question: {where, block, question, context, quote, id, state, ...}.
     var asks = [];
@@ -64,6 +65,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var kept = asks.filter(ask => ask.state || ask.draft).map(function(ask) {
         var entry = Object.assign({}, ask);
         delete entry.block;
+        delete entry.so_far;
         return entry;
       });
       try {
@@ -209,58 +211,127 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       thread.cbcHoldPlace = hold;
     }
 
+    function progress(turn) {
+      return (turn.so_far ? 'So far, still checking, ' : 'Looking it up, ') + turn.seconds + ' s' +
+        (turn.step ? ' · ' + turn.step : '');
+    }
+
+    function answerBlock(markdown) {
+      var answer = element('div', GLOBAL_PREFIX + '-answer');
+      answer.appendChild(answerNodes(markdown));
+      return answer;
+    }
+
+    function scrollToQuestion(thread, question) {
+      thread.style.paddingBottom = '';
+      thread.scrollTop = question.offsetTop;
+      thread.cbcKeepPlace();
+    }
+
+    // Changes the working turn under its question. A thread that shows the question where the box put it stays there; a
+    // reader who scrolled keeps the scroll position, over blank room when the turn became shorter.
+    function changeTurn(thread, question, change) {
+      var top = thread.scrollTop;
+      var put = Math.min(question.offsetTop, thread.scrollHeight - thread.clientHeight);
+      change();
+      if (Math.abs(top - put) <= 1) return scrollToQuestion(thread, question);
+      thread.style.paddingBottom = '';
+      thread.scrollTop = top;
+      if (top - thread.scrollTop >= 1) {
+        thread.style.paddingBottom = (top - thread.scrollTop) + 'px';
+        thread.scrollTop = top;
+      }
+      thread.cbcKeepPlace();
+    }
+
+    // Draws a finished turn in `slot`; `drawn` changes the thread with it.
+    function drawEnd(here, slot, turn, drawn) {
+      if (turn.state === 'failed') {
+        var failure = element('div', GLOBAL_PREFIX + '-failure', 'No answer: ' + turn.error + ' ');
+        var retry = element('button', GLOBAL_PREFIX + '-more', 'Retry');
+        retry.type = 'button';
+        retry.disabled = here.button.disabled;
+        retry.onclick = function() { start(here.block, turn.question); };
+        failure.appendChild(retry);
+        drawn(function() { slot.replaceChildren(failure); });
+        return;
+      }
+      loadRenderer().then(function() {
+        if (!slot.isConnected) return;
+        drawn(function() { slot.replaceChildren(answerBlock(turn.answer), answeredNote(turn)); });
+      }).catch(function(error) {
+        if (slot.isConnected) setPopoverError(here.node, 'No answer: ' + error.message + '; reload the page.');
+      });
+    }
+
+    // Brings the working turn that the thread shows up to `ask`: its line, a new text, or its end.
+    function showLive(here, ask) {
+      var live = here.live;
+      var change = function(apply) { changeTurn(here.thread, live.question, apply); };
+      if (ask.state !== 'working') {
+        here.live = null;
+        here.thread.querySelectorAll('.' + GLOBAL_PREFIX + '-failure button').forEach(function(retry) {
+          retry.disabled = false;
+        });
+        drawEnd(here, live.slot, ask, function(apply) {
+          change(function() {
+            apply();
+            live.line.remove();
+          });
+        });
+        return;
+      }
+      live.line.textContent = progress(ask);
+      var text = ask.so_far;
+      if (text === live.text) return;
+      live.text = text;
+      if (!text) {
+        change(function() { live.slot.replaceChildren(); });
+        return;
+      }
+      // A renderer that did not load is reported with the answer.
+      loadRenderer().then(function() {
+        if (live.slot.isConnected && here.live === live && live.text === text) {
+          change(function() { live.slot.replaceChildren(answerBlock(text)); });
+        }
+      }).catch(function() {});
+    }
+
     function showInBox(ask) {
       var here = box;
       var thread = here.thread;
       if (!thread.parentNode) here.node.insertBefore(thread, here.textarea);
       var busy = ask.state === 'working';
       here.button.disabled = busy;
-      if (here.current === ask && busy) {
-        thread.lastChild.textContent = progress(ask);
+      var earlier = ask.history || [];
+      if (here.live && here.live.ask === ask && here.live.earlier === earlier.length) {
+        showLive(here, ask);
         return;
       }
-      here.current = ask;
+      here.live = null;
       here.node.classList.add(GLOBAL_PREFIX + '-conversation');
       here.cancel.textContent = 'Close';
       here.textarea.placeholder = 'Ask a follow-up or add a comment';
       thread.replaceChildren();
-      function progress(turn) {
-        return 'Looking it up, ' + turn.seconds + ' s' + (turn.step ? ' · ' + turn.step : '');
-      }
       var newest;
-      (ask.history || []).concat(ask).forEach(function(turn) {
+      var scroll = function() { scrollToQuestion(thread, newest); };
+      earlier.concat(ask).forEach(function(turn) {
         newest = element('div', GLOBAL_PREFIX + '-question', turn.question);
-        thread.appendChild(newest);
+        var slot = element('div', '');
+        thread.append(newest, slot);
         if (turn.state === 'working') {
-          thread.appendChild(element('div', GLOBAL_PREFIX + '-answer-note', progress(turn)));
-        } else if (turn.state === 'failed') {
-          var failure = element('div', GLOBAL_PREFIX + '-failure', 'No answer: ' + turn.error + ' ');
-          var retry = element('button', GLOBAL_PREFIX + '-more', 'Retry');
-          retry.type = 'button';
-          retry.disabled = busy;
-          retry.onclick = function() { start(here.block, turn.question); };
-          failure.appendChild(retry);
-          thread.appendChild(failure);
+          var line = element('div', GLOBAL_PREFIX + '-answer-note ' + GLOBAL_PREFIX + '-progress');
+          thread.appendChild(line);
+          here.live = {ask, earlier: earlier.length, question: newest, slot, line};
         } else {
-          var slot = element('div', '');
-          thread.appendChild(slot);
-          loadRenderer().then(function() {
-            if (!slot.isConnected) return;
-            var answer = element('div', GLOBAL_PREFIX + '-answer');
-            answer.appendChild(answerNodes(turn.answer));
-            slot.append(answer, answeredNote(turn));
+          drawEnd(here, slot, turn, function(apply) {
+            apply();
             scroll();
-          }).catch(function(error) {
-            if (slot.isConnected) setPopoverError(here.node, 'No answer: ' + error.message + '; reload the page.');
           });
         }
       });
-      function scroll() {
-        thread.style.paddingBottom = '';
-        thread.scrollTop = newest.offsetTop;
-        thread.cbcKeepPlace();
-      }
       scroll();
+      if (here.live) showLive(here, ask);
     }
 
     function show(ask) {
@@ -269,6 +340,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     }
 
     function end(ask, fields) {
+      delete ask.so_far;
       Object.assign(ask, fields);
       save();
       show(ask);
@@ -356,7 +428,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
           asks.push(ask);
         }
         adopt(ask, own.map(keptTurn));
-        if (box && box.block === block) box.current = null;
+        if (box && box.block === block) box.live = null;
         show(ask);
       });
       if (byBlock.size) preloadRenderer();
@@ -370,6 +442,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var again = function() { window.setTimeout(function() { poll(ask, earlier); }, POLL_MS); };
       var step = ask.id
         ? call(PAGE_ASK_PATH + '/' + encodeURIComponent(ask.id)).then(function(body) {
+          // A reply with no `so_far` takes the text away.
+          delete ask.so_far;
           Object.assign(ask, body);
           // The page's records may have brought this answer in first.
           if (ask.answered_at) ask.history = ask.history.filter(turn => turn.answered_at !== ask.answered_at);
@@ -401,6 +475,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
               TURN_FIELDS.forEach(function(field) { delete ask[field]; });
               adopt(ask, [keptTurn(record)]);
             } else {
+              delete ask.so_far;
               ask.id = null;
               ask.resent = true;
               poll(ask);

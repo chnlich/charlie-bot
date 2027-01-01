@@ -369,15 +369,16 @@ pub struct LookupRequest<'a> {
   pub system: &'a str,
   /// The files that hold credentials on this host, which the run must not read.
   pub secret_files: &'a [PathBuf],
-  /// Called for each tool call of the run, in order.
-  pub on_call: Arc<dyn Fn(LookupCall) + Send + Sync>,
+  /// Called for each step of the run, in order.
+  pub on_step: Arc<dyn Fn(LookupStep) + Send + Sync>,
 }
 
-/// One step of a lookup run's tool calls.
-#[derive(Debug)]
-pub enum LookupCall {
+/// One step of a lookup run before its answer: a tool call's start or end, or a text that the agent wrote on the way.
+/// A text is as the model wrote it: whoever shows it masks it first.
+pub enum LookupStep {
   Started { id: String, tool: String, input: Value },
   Ended { id: String, refused: bool },
+  Wrote(String),
 }
 
 /// How the runner reads a process's output.

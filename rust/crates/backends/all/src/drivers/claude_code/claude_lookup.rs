@@ -26,7 +26,7 @@ use charliebot_core::home::CREDENTIALS_FILE;
 use charliebot_core::proc_status;
 use charliebot_core::run_token::RUN_TOKEN_ENV;
 use charliebot_core::ssh::ssh_dir;
-use charliebot_services::backend::{Env, LookupCall, LookupRequest};
+use charliebot_services::backend::{Env, LookupRequest, LookupStep};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
@@ -178,12 +178,14 @@ fn lookup_argv(
   command
 }
 
-/// Reports the tool calls of one `stream-json` line and returns the line's event when it is the run's result.
+/// Reports the tool calls and the agent's texts of one `stream-json` line and returns the line's event when it is the run's result.
 fn read_line(line: &str, request: &LookupRequest<'_>) -> Option<Value> {
   let mut event: Value = serde_json::from_str(line).ok()?;
   if event["type"] == "result" {
     return Some(event);
   }
+  // A `user` event also carries text blocks, which the agent did not write.
+  let from_agent = event["type"] == "assistant";
   // Some events carry `message` as a plain string.
   let Some(Value::Array(blocks)) = event.pointer_mut(MESSAGE_CONTENT_POINTER).map(Value::take)
   else {
@@ -191,19 +193,23 @@ fn read_line(line: &str, request: &LookupRequest<'_>) -> Option<Value> {
   };
   for mut block in blocks {
     let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
-    let call = match block["type"].as_str() {
-      Some("tool_use") => LookupCall::Started {
+    let step = match block["type"].as_str() {
+      Some("text") if from_agent => match text(&block["text"]).trim() {
+        "" => continue,
+        written => LookupStep::Wrote(written.to_string()),
+      },
+      Some("tool_use") => LookupStep::Started {
         id: text(&block["id"]),
         tool: text(&block["name"]),
         input: block["input"].take(),
       },
-      Some("tool_result") => LookupCall::Ended {
+      Some("tool_result") => LookupStep::Ended {
         id: text(&block[TOOL_USE_ID]),
         refused: block[IS_ERROR] == Value::Bool(true),
       },
       _ => continue,
     };
-    (request.on_call)(call);
+    (request.on_step)(step);
   }
   None
 }
@@ -273,5 +279,54 @@ impl ClaudeCodeBackend {
         bail!("claude CLI failed (exit {exit_code}): {}", String::from_utf8_lossy(&errors).trim())
       }
     }
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use std::sync::{Arc, Mutex};
+
+  use super::*;
+
+  #[test]
+  fn a_recorded_stream_gives_the_agents_texts_between_its_tool_calls_and_then_the_result() {
+    let assistant =
+      |block: Value| json!({"type": "assistant", "message": {"content": [block]}}).to_string();
+    let user = |block: Value| json!({"type": "user", "message": {"content": [block]}}).to_string();
+    let call = json!({"type": "tool_use", "id": "t1", "name": "Read", "input": {}});
+    let ended = json!({"type": "tool_result", "tool_use_id": "t1", "content": "flour"});
+    let lines = [
+      json!({"type": "system", "message": "started"}).to_string(),
+      assistant(json!({"type": "text", "text": "The switch is off by default.\n"})),
+      assistant(call.clone()),
+      user(ended.clone()),
+      user(json!({"type": "text", "text": "not the agent's words"})),
+      assistant(json!({"type": "text", "text": " "})),
+      assistant(json!({"type": "text", "text": "The run leaves it off."})),
+      assistant(call),
+      user(ended),
+      json!({"type": "result", "result": "It is off.", "is_error": false}).to_string(),
+    ];
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let record = Arc::clone(&seen);
+    let request = LookupRequest {
+      prompt: "",
+      system: "",
+      secret_files: &[],
+      on_step: Arc::new(move |step| {
+        record.lock().unwrap().push(match step {
+          LookupStep::Started { .. } => "start".to_string(),
+          LookupStep::Ended { .. } => "end".to_string(),
+          LookupStep::Wrote(text) => text,
+        });
+      }),
+    };
+    let results: Vec<Value> = lines.iter().filter_map(|line| read_line(line, &request)).collect();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["result"], "It is off.");
+    assert_eq!(
+      *seen.lock().unwrap(),
+      ["The switch is off by default.", "start", "end", "The run leaves it off.", "start", "end"]
+    );
   }
 }

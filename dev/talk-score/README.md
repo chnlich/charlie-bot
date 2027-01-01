@@ -178,5 +178,7 @@ inside a longer remark or made clear only by earlier lines. `b34`, `b44`–`b45`
 one sentence that names the job.
 `b57`–`b61` are news cases: the server's message of 35 invented waiting items lands. With a question of his
 open (`b57`–`b59`, one with its result arriving in the same turn) the last text answers it, names at most one item and
-gives no count of the rest; with no question open (`b60`), or when he asks for the rest (`b61`), it tells up to three.
+gives no count of the rest. With no question open (`b60`, `b66`) it names one item and counts the rest. When he
+asks for more (`b61`) it gives up to three. A greeting (`b65`) gets silence. After a cut (`b67`) only the missing
+detail is needed.
 `score.mjs` reports routing-right/total, guard-pass/total and news-pass/total separately.

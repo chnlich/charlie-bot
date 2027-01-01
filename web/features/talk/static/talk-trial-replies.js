@@ -5,8 +5,8 @@
 // from it. When the newest talk line of the session is another one, another browser has talked since, and every answer
 // before that line counts as told.
 //
-// The browser keeps the answers handed to the front and not yet told too. One that is handed over a second time, in
-// this talk or a later one, was cut off before the listener had it.
+// At opening, answers to him expire after ten minutes and news after twelve hours. Words addressed to the front
+// retire the whole audible handover and the answers already waiting when he finished speaking. Unplayed news stays.
 //
 // An answer to a line of his is told before every other waiting text: the server's news and other sessions' messages
 // wait until his answers are told.
@@ -78,6 +78,7 @@ function talkAnswerGroups() {
 function createTalkReplies(deps, sessionId) {
   const key = `charliebot-talk-trial-told-${sessionId}`;
   const told = talkToldIds(deps.storage, key);
+  const openedAt = Date.now();
   const known = new Set(told);
   const queue = [];
   let floor = null;
@@ -117,7 +118,8 @@ function createTalkReplies(deps, sessionId) {
     if (!text || text === '-' || known.has(index)) return;
     known.add(index);
     // Recorded, so it stays told after this browser's own line becomes the newest.
-    if (message.event_index <= elsewhere) {
+    const age = openedAt - Date.parse(message.timestamp);
+    if (message.event_index <= elsewhere || age > (him ? 10 : 12 * 60) * 60000) {
       told.add(index);
       save(key, told);
       return;
@@ -175,7 +177,7 @@ function createTalkReplies(deps, sessionId) {
       handed.add(index);
       save(handedKey, handed);
     },
-    // Persist only after playback. A reload must recover anything still in the queue.
+    waitingAnswers: () => queue.filter((item) => item.him),
     told(index) {
       const at = queue.findIndex((item) => item.index === index);
       if (at < 0) return;

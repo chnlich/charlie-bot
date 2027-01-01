@@ -16,10 +16,11 @@ use charliebot_core::event_types;
 use charliebot_core::logging::VOICE_LOG_TARGET;
 use charliebot_services::{FeatureContext, WebSocketRequest};
 use charliebot_store::CompactValue;
-use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile};
+use charliebot_store::metadata::{SessionMetadata, SessionStatus, TaskProfile, UtcDateTime};
 use charliebot_tasks::prompts::prompt_doc_path;
 use futures_util::future::BoxFuture;
 use serde_json::{Value, json};
+use time::Duration;
 
 use super::block::TrialSettings;
 use super::live_relay::{RELAY_LIFETIME, bridge, open_relay};
@@ -148,14 +149,25 @@ fn open_sessions(
 /// The talk's lines, oldest first: the lines of the trial session's `input_mode: talk` messages.
 fn recent_talk(features: &FeatureContext, session: &str) -> anyhow::Result<Vec<String>> {
   let (events, _, _) = features.store.load_chat_events_tail(session, TALK_EVENTS)?;
+  continuous_talk(&events, UtcDateTime::now())
+}
+
+fn continuous_talk(events: &[CompactValue], mut later: UtcDateTime) -> anyhow::Result<Vec<String>> {
   let mut lines = Vec::new();
-  for event in &events {
+  for event in events.iter().rev() {
     let field = |name: &str| event.get(name).and_then(CompactValue::as_str);
     if field("type") != Some(event_types::USER) || field(event_types::INPUT_MODE) != Some("talk") {
       continue;
     }
-    lines.extend(field("content").unwrap_or_default().lines().map(str::to_string));
+    let Some(timestamp) = field("timestamp") else { break };
+    let at = UtcDateTime::parse(timestamp)?;
+    if later.into_inner() - at.into_inner() > Duration::minutes(10) {
+      break;
+    }
+    later = at;
+    lines.extend(field("content").unwrap_or_default().lines().rev().map(str::to_string));
   }
+  lines.reverse();
   Ok(lines)
 }
 
@@ -230,6 +242,24 @@ fn relay_target(features: &FeatureContext) -> Result<Option<(String, String)>, S
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn recent_talk_ends_at_the_first_long_gap() {
+    let now = UtcDateTime::now();
+    let line = |minutes| {
+      let at = UtcDateTime::from(now.into_inner() - Duration::minutes(minutes));
+      CompactValue::from(json!({
+        "type": event_types::USER, "input_mode": "talk", "timestamp": at.to_str(),
+        "content": format!("User: {minutes}\nVoice: ready")
+      }))
+    };
+    assert!(continuous_talk(&[line(11)], now).unwrap().is_empty());
+    let events = [51, 40, 32, 24, 16, 8, 0].map(line);
+    let lines = continuous_talk(&events, now).unwrap();
+    assert_eq!(lines.len(), 12);
+    assert_eq!(lines[0], "User: 40");
+    assert_eq!(lines[11], "Voice: ready");
+  }
 
   fn session(name: &str, now: Option<&str>) -> OpenSession {
     OpenSession { name: name.to_string(), now: now.map(str::to_string) }

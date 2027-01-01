@@ -88,6 +88,8 @@ function createTalkTrialGate({now, play, show, stop}) {
     mute() {
       turn.held = [];
     },
+    // An empty end can belong to the telling that the person interrupted.
+    hasContent: () => turn.hasAudio || Boolean(turn.words),
     // Closes the turn and answers whether it was dropped.
     end() {
       if (!turn.dropped) {

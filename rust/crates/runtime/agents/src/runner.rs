@@ -241,6 +241,7 @@ impl AgentRunner {
     backend.prepare_transport(&log_dir)?;
     let midturn_state = backend.midturn_state();
     let input_fifo = backend.input_is_fifo();
+    let no_output_limit = backend.no_output_silence_limit();
     if let Some(state) = &midturn_state {
       state.set_run_dir(&log_dir)?;
       state.resume(&log_dir, 0)?;
@@ -470,6 +471,7 @@ impl AgentRunner {
       &cursor_path,
       request.post_result_timeout,
       buffer_limit,
+      no_output_limit,
       &mut translate,
       &mut handle_event,
       is_alive,

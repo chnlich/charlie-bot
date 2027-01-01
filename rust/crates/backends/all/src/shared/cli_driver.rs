@@ -82,6 +82,12 @@ pub trait CliDriver: Send {
     Ok(None)
   }
 
+  /// The span that ends a `RawLog` turn whose model has not answered at all, when the driver's raw log marks the
+  /// model's first answer.
+  fn no_output_silence_limit(&self) -> Option<Duration> {
+    None
+  }
+
   /// The model string written in a new session-store row, or `None` when the driver creates no such row.
   fn session_store_model(&self) -> Option<&str> {
     None
@@ -201,6 +207,10 @@ impl<D: CliDriver> AgentBackend for CliBackend<D> {
 
   fn session_store(&self) -> anyhow::Result<Option<PathBuf>> {
     self.driver.session_store()
+  }
+
+  fn no_output_silence_limit(&self) -> Option<Duration> {
+    self.driver.no_output_silence_limit()
   }
 
   fn session_store_model(&self) -> Option<&str> {

@@ -10,6 +10,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, bail};
 use charliebot_agents::acp::codec::{AcpCodec, SharedSession};
@@ -104,10 +105,14 @@ impl DevinBackend {
     // A resumed turn loads the session it names, and the load answer need not repeat that id, so the session starts as it.
     let session: SharedSession = Arc::new(Mutex::new(resume_session_id.clone()));
     let run_id = midturn_run_id.as_deref().unwrap_or_default();
-    let midturn = DeliveryState::new(
-      run_id,
-      Box::new(AcpCodec::with_dialect(Arc::clone(&session), Some(Box::new(DevinDialect::new())))),
-    );
+    let mut codec =
+      AcpCodec::with_dialect(Arc::clone(&session), Some(Box::new(DevinDialect::new())));
+    // The same setup the handshake sends: a restart that finds its answer never came sends it again.
+    codec.set_session_setup(SessionSetup::SetConfigOption {
+      config_id: BYPASS_CONFIG_ID.to_string(),
+      value: json!(BYPASS_CONFIG_VALUE),
+    });
+    let midturn = DeliveryState::new(run_id, Box::new(codec));
     let capture = launch.log_dir.as_deref().is_some_and(final_stdout::is_capture);
     Ok(Self {
       devin_bin,
@@ -252,6 +257,12 @@ impl CliDriver for DevinBackend {
 
   fn session_store_model(&self) -> Option<&str> {
     Some(&self.model)
+  }
+
+  /// An ACP turn's raw log marks the model's first answer, so a turn that never gets one ends at the no-output
+  /// limit. A captured print-mode run keeps the session-store rule.
+  fn no_output_silence_limit(&self) -> Option<Duration> {
+    (!self.capture).then_some(charliebot_agents::transport::silence::TURN_NO_OUTPUT_LIMIT)
   }
 
   /// The process of a login with a `data_home` reads and writes that login's data directory. The host's own login adds

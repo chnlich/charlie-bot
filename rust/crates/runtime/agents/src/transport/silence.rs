@@ -8,6 +8,11 @@
 //!   Replayed history does not move it.
 //! - FinalStdout turns (Devin): the latest step-boundary row of the turn's session in the session store.
 //!
+//! A backend whose raw log marks the model's first answer can add `TURN_NO_OUTPUT_LIMIT`: while the log holds no
+//! model output at all, the turn ends that long after its start instead of `TURN_SILENCE_LIMIT` after its last
+//! progress. The first answer — a prompt response, a content update or an agent request — moves the turn to the
+//! long rule for good. A turn that a restarted server takes over keeps the long rule.
+//!
 //! Process liveness, background heartbeats and queued input are not progress. The judgment measures from the run's
 //! start time, so a reattached run is charged the silence that already passed on disk.
 
@@ -15,27 +20,38 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt::{self, Display, Formatter};
+use std::fs::File;
 use std::future::Future;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use charliebot_core::logging::AGENTS_LOG_TARGET;
 use charliebot_core::timefmt::unix_seconds;
+use charliebot_services::acp_update::update_kind;
+use charliebot_services::acp_usage::response_id;
 use charliebot_services::backend::{ServeTransport, TransportKind};
 use nix::sys::signal::Signal;
 use rusqlite::{Connection, OpenFlags};
+use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::identity::ProcessIdentity;
 use super::kill::GroupOwner;
+use crate::acp::codec::SESSION_ID;
 
 /// The silence that ends a turn: sixty minutes without progress.
 pub const TURN_SILENCE_LIMIT: Duration = Duration::from_secs(60 * 60);
+
+/// The span that ends a turn whose model has not answered at all: twenty minutes from the turn's start. A turn that
+/// has produced any model output keeps `TURN_SILENCE_LIMIT`.
+pub const TURN_NO_OUTPUT_LIMIT: Duration = Duration::from_secs(20 * 60);
 
 #[cfg(any(test, feature = "test-support"))]
 static TEST_SILENCE_LIMITS: OnceLock<Mutex<HashMap<PathBuf, Duration>>> = OnceLock::new();
@@ -354,12 +370,28 @@ pub fn turn_watch(spec: TurnWatchSpec<'_>) -> Result<Option<Arc<SilenceWatch>>> 
   Ok(Some(Arc::new(SilenceWatch::new(source, started_at, silence_limit(raw_log)))))
 }
 
-/// The silence rule of a turn whose progress is its raw log: a RawLog or Serve turn.
+/// The silence rule of a RawLog or Serve turn.
 pub fn raw_log_watch(raw_log: &Path, started_at: SystemTime) -> Arc<SilenceWatch> {
   Arc::new(SilenceWatch::new(
     ProgressSource::RawLog(raw_log.to_path_buf()),
     started_at,
     silence_limit(raw_log),
+  ))
+}
+
+/// The silence rule of an ACP turn: `no_output_limit` from the turn's start while its raw log shows no model output,
+/// the ordinary silence limit once the model has answered.
+pub fn acp_raw_log_watch(
+  raw_log: &Path,
+  started_at: SystemTime,
+  no_output_limit: Duration,
+) -> Arc<SilenceWatch> {
+  Arc::new(SilenceWatch::new_with_no_output(
+    ProgressSource::RawLog(raw_log.to_path_buf()),
+    started_at,
+    silence_limit(raw_log),
+    no_output_limit,
+    raw_log,
   ))
 }
 
@@ -511,11 +543,102 @@ impl SilenceEnd {
   }
 }
 
+/// The `session/update` kinds that carry no model output: session state the handshake and the agent's own notices
+/// report. Every other kind — the chunks, the tool calls, the plan, the usage rows and any kind a newer agent adds —
+/// counts as the model at work, so an unrecognized kind keeps the long rule rather than ending a working turn.
+const NON_OUTPUT_UPDATES: &[&str] = &[
+  "config_option_update",
+  "current_mode_update",
+  "session_info_update",
+  "available_commands_update",
+  "user_message_chunk",
+];
+
+/// Whether one raw-log line proves the model answered: a response to a prompt request (a refusal included), a
+/// `session/update` of a kind that is not session state, or a request the agent makes of the client. Handshake
+/// answers, agent notices and session state do not.
+fn acp_model_output(line: &[u8]) -> bool {
+  let Ok(raw) = serde_json::from_slice::<Value>(line) else { return false };
+  if response_id(&raw).is_some() {
+    return true;
+  }
+  let Some(method) = raw.get("method").and_then(Value::as_str) else { return false };
+  if method == "session/update" {
+    return match raw.pointer("/params/update").and_then(update_kind) {
+      Some(kind) => !NON_OUTPUT_UPDATES.contains(&kind),
+      None => true,
+    };
+  }
+  raw.get("id").is_some()
+}
+
+/// Whether one raw-log line answers the session request. The history that `session/load` replays comes before that
+/// answer, so nothing up to it is this turn's output.
+fn answers_session_request(line: &[u8]) -> bool {
+  serde_json::from_slice::<Value>(line).is_ok_and(|raw| {
+    raw.get("id").and_then(Value::as_u64) == Some(SESSION_ID) && raw.get("method").is_none()
+  })
+}
+
+/// Whether a raw log holds a line that proves the model answered. Only bytes appended since the last scan are read,
+/// so a judgment costs the size of the newest output; the first answer latches for the watch's life.
+struct ModelOutputProbe {
+  path: PathBuf,
+  offset: Mutex<u64>,
+  session_answered: AtomicBool,
+  seen: AtomicBool,
+}
+
+impl ModelOutputProbe {
+  fn new(path: PathBuf) -> Self {
+    Self {
+      path,
+      offset: Mutex::new(0),
+      session_answered: AtomicBool::new(false),
+      seen: AtomicBool::new(false),
+    }
+  }
+
+  /// Whether the log holds a model-output line. A trailing partial line waits for its newline.
+  fn seen(&self) -> Result<bool> {
+    if self.seen.load(Ordering::Acquire) {
+      return Ok(true);
+    }
+    let mut file = File::open(&self.path)
+      .with_context(|| format!("reading the agent output {}", self.path.display()))?;
+    let offset = *self.offset.lock().expect("model output probe mutex is not poisoned");
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = Vec::new();
+    file
+      .read_to_end(&mut bytes)
+      .with_context(|| format!("reading the agent output {}", self.path.display()))?;
+    let complete = bytes.iter().rposition(|byte| *byte == b'\n').map_or(0, |end| end + 1);
+    for line in bytes[..complete].split(|byte| *byte == b'\n') {
+      if !self.session_answered.load(Ordering::Acquire) {
+        self.session_answered.store(answers_session_request(line), Ordering::Release);
+      } else if acp_model_output(line) {
+        self.seen.store(true, Ordering::Release);
+      }
+    }
+    *self.offset.lock().expect("model output probe mutex is not poisoned") =
+      offset + complete as u64;
+    Ok(self.seen.load(Ordering::Acquire))
+  }
+}
+
+/// The shorter rule of a turn whose model has not answered: `limit` from the turn's start while `probe`'s raw log
+/// shows no model output.
+struct NoOutputRule {
+  limit: Duration,
+  probe: ModelOutputProbe,
+}
+
 /// The silence rule of one turn, judged against its progress source.
 pub struct SilenceWatch {
   source: ProgressSource,
   started_at: SystemTime,
   limit: Duration,
+  no_output: Option<NoOutputRule>,
   end: SilenceEnd,
   last_judged: Mutex<Option<Instant>>,
 }
@@ -523,7 +646,32 @@ pub struct SilenceWatch {
 impl SilenceWatch {
   /// The rule for a turn started at `started_at` whose progress is read from `source`.
   pub fn new(source: ProgressSource, started_at: SystemTime, limit: Duration) -> Self {
-    Self { source, started_at, limit, end: SilenceEnd::default(), last_judged: Mutex::new(None) }
+    Self {
+      source,
+      started_at,
+      limit,
+      no_output: None,
+      end: SilenceEnd::default(),
+      last_judged: Mutex::new(None),
+    }
+  }
+
+  /// The rule of a turn whose raw log marks model output: `no_output_limit` from `started_at` while `raw_log` holds
+  /// no answer, `limit` of silence once it does.
+  pub fn new_with_no_output(
+    source: ProgressSource,
+    started_at: SystemTime,
+    limit: Duration,
+    no_output_limit: Duration,
+    raw_log: &Path,
+  ) -> Self {
+    Self {
+      no_output: Some(NoOutputRule {
+        limit: no_output_limit,
+        probe: ModelOutputProbe::new(raw_log.to_path_buf()),
+      }),
+      ..Self::new(source, started_at, limit)
+    }
   }
 
   /// The ending that this rule has set for the turn, if any.
@@ -619,9 +767,22 @@ impl SilenceWatch {
   /// clock reading it is judged against. A failed read ends the turn with the read's error, because the rule then
   /// cannot tell whether the turn is making progress.
   fn limit_message(&self, clock: impl FnOnce() -> SystemTime) -> Result<Option<String>> {
+    let model_answered = self.no_output.as_ref().map_or(Ok(true), |rule| rule.probe.seen())?;
     let last =
       self.source.last_progress()?.map_or(self.started_at, |time| time.max(self.started_at));
     let now = clock();
+    if let Some(rule) = &self.no_output
+      && !model_answered
+    {
+      let waited =
+        now.duration_since(self.started_at).context("system clock precedes the turn start")?;
+      if waited >= rule.limit {
+        return Ok(Some(format!(
+          "agent turn ended at the no-output limit: the model never answered for {} s",
+          waited.as_secs()
+        )));
+      }
+    }
     let silent =
       now.duration_since(last).context("system clock precedes the last progress time")?;
     if silent < self.limit {

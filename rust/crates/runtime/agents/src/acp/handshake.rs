@@ -11,9 +11,9 @@ use charliebot_services::midturn_delivery::ExitedProbe;
 use serde_json::{Value, json};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
-use crate::acp::codec::{
-  INITIALIZE_ID, SESSION_ID, SESSION_SETUP_ID, SharedSession, line_bytes, read_output_before,
-};
+use crate::acp::codec::{SharedSession, read_output_before};
+pub use crate::acp::request::SessionSetup;
+use crate::acp::request::{INITIALIZE_ID, SESSION_ID, SESSION_SETUP_ID, request_line};
 use crate::acp::{
   is_unknown_model_error, model_catalog_unavailable_message, session_loaded_models,
 };
@@ -25,29 +25,6 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 pub enum SessionStart {
   Load(String),
   New,
-}
-
-/// The request the handshake writes after the session answers, when the session needs one set up.
-pub enum SessionSetup {
-  /// `session/set_model` with `modelId`, for an agent that selects its model per session.
-  SetModel { model: String },
-  /// `session/set_config_option` with `configId` and `value`, for an agent that exposes session options instead.
-  SetConfigOption { config_id: String, value: Value },
-}
-
-impl SessionSetup {
-  /// The request's method and params, once the session id is known.
-  fn request(&self, session_id: &str) -> (&'static str, Value) {
-    match self {
-      Self::SetModel { model } => {
-        ("session/set_model", json!({"sessionId": session_id, "modelId": model}))
-      }
-      Self::SetConfigOption { config_id, value } => (
-        "session/set_config_option",
-        json!({"sessionId": session_id, "configId": config_id, "value": value}),
-      ),
-    }
-  }
 }
 
 /// The handshake's parameters: the session, the working directory the session runs in, and the setup the session
@@ -117,9 +94,8 @@ async fn write_request(
   method: &str,
   params: Value,
 ) -> anyhow::Result<()> {
-  let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
   stdin
-    .write_all(&line_bytes(&request))
+    .write_all(&request_line(id, method, params))
     .await
     .with_context(|| format!("writing {method} to ACP agent"))?;
   stdin.flush().await.with_context(|| format!("flushing {method} to ACP agent"))?;

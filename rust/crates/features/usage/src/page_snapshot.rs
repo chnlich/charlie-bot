@@ -29,7 +29,7 @@ use crate::sql::{self, PAGE_SNAPSHOT_KEY};
 
 /// The format tag of the stored value. A change to the stored fields, or to how a figure is computed from the rows,
 /// takes a new tag, so a value an earlier build stored is computed again.
-const FORMAT: &str = "7";
+const FORMAT: &str = "8";
 
 static PRICES: LazyLock<String> = LazyLock::new(|| sha256_hex(&list_price::table_text()));
 

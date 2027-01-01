@@ -648,11 +648,11 @@ fn capture_charliebot_threads_masters_and_runs_together() {
 
   let master_events = concat!(
     "{\"type\": \"context\", \"model\": \"vendor/native-model\"}\n",
-    "{\"type\": \"result\", \"usage\": {\"input_tokens\": 20, \"cached_tokens\": 4, \"output_tokens\": 7}}\n",
+    "{\"type\": \"result\", \"usage\": {\"n_calls\": 8, \"input_tokens\": 20, \"cached_tokens\": 4, \"output_tokens\": 7}}\n",
   );
   write_master(&home, "master-session", "2026-09-01T00:00:00Z", master_events.as_bytes());
 
-  let native_run = "{\"type\": \"result\", \"usage\": {\"input_tokens\": 18, \"cached_tokens\": 4, \"output_tokens\": 7}}\n";
+  let native_run = "{\"type\": \"result\", \"usage\": {\"n_calls\": 6, \"input_tokens\": 18, \"cached_tokens\": 4, \"output_tokens\": 7}}\n";
   write_run(
     &home,
     "run-session",
@@ -666,6 +666,12 @@ fn capture_charliebot_threads_masters_and_runs_together() {
   let mut ledger = UsageLedger::open(dir.path().join("ledger.sqlite3")).unwrap();
   let counts = capture_round(&mut ledger, &config, &registry);
   assert_eq!(count_of(&counts, "charlie-bot"), 3);
+  let week = crate::calendar::Week::last_before("2026-11-03T20:00:00Z".parse().unwrap()).unwrap();
+  let fresh = ledger.read_page(week, HOST).unwrap();
+  assert_eq!(fresh.rows.iter().map(|r| r.calls).sum::<i64>(), 15);
+  ledger.connection().execute("UPDATE usage SET calls=NULL", []).unwrap();
+  super::backfill_calls(&ledger, &config, &registry).unwrap();
+  assert_eq!(ledger.read_page(week, HOST).unwrap().rows, fresh.rows);
   let mut statement =
     ledger.connection().prepare("SELECT record_id FROM usage ORDER BY record_id").unwrap();
   let record_ids = statement
@@ -3782,4 +3788,108 @@ fn the_phase_record_counts_the_listing_stats_and_disk_bytes() {
   // One stat finds the plain log; the missing one is looked for in both its forms.
   assert_eq!(record["run_listing_stat_calls"], "3");
   assert!(record["run_listing_read_bytes"].parse::<u64>().is_ok());
+}
+
+#[test]
+fn rotated_inferences_reach_the_page_and_backfill_once() {
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = fixture_with(&home, &option("devin-test", "devin", "model-a"));
+  let update = |n| {
+    json!({"jsonrpc":"2.0","method":"session/update","params":{"update":{
+    "sessionUpdate":"usage_update","_meta":{"cognition.ai/inputTokens":n,"cognition.ai/outputTokens":2}}}})
+  };
+  let log = format!("{}\n{}\n{}\n", update(20), update(30), update(30));
+  let raw = write_run(&home, "s1", "r1", "devin-test", Some("model-a"), None, log.as_bytes());
+  fs::write(raw.with_file_name("agent.raw.ndjson.1"), format!("{}\n", update(10))).unwrap();
+  let mut ledger = UsageLedger::in_memory().unwrap();
+  capture_round(&mut ledger, &config, &registry);
+  let week = crate::calendar::Week::last_before("2026-11-03T20:00:00Z".parse().unwrap()).unwrap();
+  let fresh = ledger.read_page(week, HOST).unwrap();
+  assert_eq!(fresh.rows[0].calls, 3);
+  let db = ledger.connection();
+  db.execute("UPDATE usage SET calls=NULL", []).unwrap();
+  assert_eq!(ledger.read_page(week, HOST).unwrap().rows[0].accounts[0].unknown_runs, 1);
+  let before = ledger.read_page(week, HOST).unwrap();
+  assert_eq!(before.usd, fresh.usd);
+  assert_eq!(before.curves, fresh.curves);
+  for expected in [1, 0] {
+    let report = super::backfill_calls(&ledger, &config, &registry).unwrap();
+    let totals = &serde_json::to_value(report).unwrap()["devin-test"];
+    assert_eq!(totals, &json!({"filled":expected, "calls":3*expected, "left_null":0}));
+    let restored = ledger.read_page(week, HOST).unwrap();
+    assert_eq!(restored.rows, fresh.rows);
+    assert_eq!(restored.usd, fresh.usd);
+    assert_eq!(restored.curves, fresh.curves);
+  }
+  ledger.connection().execute("UPDATE usage SET calls=NULL,output=9", []).unwrap();
+  for _ in 0..2 {
+    let report = super::backfill_calls(&ledger, &config, &registry).unwrap();
+    assert_eq!(serde_json::to_value(report).unwrap()["devin-test"]["left_null"], 1);
+    assert_eq!(ledger.read_page(week, HOST).unwrap().rows[0].accounts[0].unknown_runs, 1);
+    if raw.exists() {
+      fs::remove_file(&raw).unwrap();
+    }
+  }
+}
+
+#[test]
+fn only_claude_threads_count_distinct_assistant_ids_per_result() {
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = fixture_with(&home, &option("opencode-test", "opencode", "model-b"));
+  let event = |id, model| json!({"type":"assistant","message":{"id":id,"model":model,"usage":{"input_tokens":1}}});
+  let a = event("a", "model-a");
+  let b = event("b", "model-a");
+  let synthetic = event("c", charliebot_core::model_id::SYNTHETIC_MODEL);
+  let result = result_line(TS_A, 20, 0, 4, 2);
+  let log = format!("{a}\n{b}\n{a}\n{synthetic}\n{result}{a}\n{result}{}", session_line("sample"));
+  for account in ["claude-main", "opencode-test", "codex-main"] {
+    write_thread(&home, "s", account, Some((account, None)), log.as_bytes());
+  }
+  let mut ledger = UsageLedger::in_memory().unwrap();
+  capture_round(&mut ledger, &config, &registry);
+  let week = crate::calendar::Week::last_before("2026-11-03T20:00:00Z".parse().unwrap()).unwrap();
+  let page = ledger.read_page(week, HOST).unwrap();
+  assert_eq!(page.rows.len(), 3);
+  for account in page.rows.iter().flat_map(|r| &r.accounts) {
+    let expected = if account.name == "claude-main" { (3, 0) } else { (2, 2) };
+    assert_eq!((account.calls, account.unknown_runs), expected);
+  }
+}
+
+#[test]
+fn backfill_goes_on_past_a_log_that_does_not_read() {
+  let dir = tempfile::tempdir().unwrap();
+  let home = dir.path().join("home");
+  let (config, registry) = fixture_with(&home, &option("opencode-test", "opencode", "model-b"));
+  let log = format!("{}{}", result_line(TS_A, 20, 0, 4, 2), session_line("sample"));
+  // Sorted by path, the log that breaks comes before the one that stays good.
+  let broken =
+    write_thread(&home, "a", "opencode-test", Some(("opencode-test", None)), log.as_bytes());
+  let event =
+    json!({"type":"assistant","message":{"id":"m","model":"model-a","usage":{"input_tokens":1}}});
+  let good = format!("{event}\n{log}");
+  let claude =
+    write_thread(&home, "b", "claude-main", Some(("claude-main", None)), good.as_bytes());
+  let mut ledger = UsageLedger::in_memory().unwrap();
+  capture_round(&mut ledger, &config, &registry);
+  ledger.connection().execute("UPDATE usage SET calls=NULL", []).unwrap();
+  fs::write(broken, "{\"type\": \"result\", \"usage\": 5}\n").unwrap();
+  // Older Claude Code logs hold a 1-hour split that does not add up to their cache writes.
+  let text = fs::read_to_string(&claude).unwrap();
+  let split =
+    "\"cache_creation\": {\"ephemeral_5m_input_tokens\": 9, \"ephemeral_1h_input_tokens\": 9}, ";
+  fs::write(
+    &claude,
+    text.replace(
+      "\"usage\": {\"input_tokens\": 20",
+      &format!("\"usage\": {{{split}\"input_tokens\": 20"),
+    ),
+  )
+  .unwrap();
+  let report =
+    serde_json::to_value(super::backfill_calls(&ledger, &config, &registry).unwrap()).unwrap();
+  assert_eq!(report["claude-main"], json!({"filled":1, "calls":1, "left_null":0}));
+  assert_eq!(report["opencode-test"], json!({"filled":0, "calls":0, "left_null":1}));
 }

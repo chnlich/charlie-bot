@@ -214,15 +214,15 @@ pub const AGG_SUM_TRIGGER_NAMES: [&str; 5] = [
 /// `UPSERT_USAGE_SQL`, on the same parameters, because an `UPDATE` rewrites every index entry whose columns it assigns,
 /// unchanged ones too.
 pub const RESEEN_USAGE_SQL: &str = r#"
-UPDATE usage SET origin = ?14, captured_at = ?15
+UPDATE usage SET origin = ?14, captured_at = ?15, calls = ?16
 WHERE record_id = ?1 AND (kind, source, model, account, host, ts, in_fresh, cache_write, cache_write_1h, cache_read,
                           in_unsplit, output) IS (?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
 "#;
 
 pub const UPSERT_USAGE_SQL: &str = r#"
 INSERT INTO usage (record_id, kind, source, model, account, host, ts,
-                   in_fresh, cache_write, cache_write_1h, cache_read, in_unsplit, output, origin, captured_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   in_fresh, cache_write, cache_write_1h, cache_read, in_unsplit, output, origin, captured_at, calls)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(record_id) DO UPDATE SET
   kind = excluded.kind,
   source = excluded.source,
@@ -236,6 +236,7 @@ ON CONFLICT(record_id) DO UPDATE SET
   cache_read = excluded.cache_read,
   in_unsplit = excluded.in_unsplit,
   output = excluded.output,
+  calls = excluded.calls,
   origin = excluded.origin,
   captured_at = excluded.captured_at
 "#;
@@ -268,7 +269,7 @@ pub fn priced_rows_sql() -> String {
      WHEN u.record_id GLOB '{THREAD_PREFIX}*' THEN '{THREAD_PREFIX}' \
      WHEN u.record_id GLOB '{MASTER_PREFIX}*' THEN '{MASTER_PREFIX}' ELSE '' END, \
      u.source, u.model, u.account, substr(u.ts, 1, 19), u.in_fresh, u.cache_write, u.cache_write_1h, u.cache_read, u.in_unsplit, \
-     u.output FROM usage u WHERE u.rowid >= ?1 AND u.rowid < ?2 AND {COUNTED_ROW} ORDER BY u.rowid"
+     u.output, u.calls FROM usage u WHERE u.rowid >= ?1 AND u.rowid < ?2 AND {COUNTED_ROW} ORDER BY u.rowid"
   )
 }
 
@@ -315,7 +316,7 @@ pub(crate) fn price_chunk_trigger_sql() -> String {
     ))
   };
   let of_record = |name: &str| rows_of(&format!("usage u WHERE u.record_id = {name}.record_id"));
-  [
+  let mut triggers = [
     ("usage", "INSERT", String::new(), vec![row("new")]),
     ("usage", "UPDATE", format!("WHEN {changed} "), vec![row("old"), row("new")]),
     ("usage", "DELETE", String::new(), vec![row("old")]),
@@ -333,7 +334,15 @@ pub(crate) fn price_chunk_trigger_sql() -> String {
       event.to_lowercase()
     )
   })
-  .concat()
+  .concat();
+  // Existing ledgers keep their original UPDATE trigger. Invalidate a changed call count there too.
+  triggers.push_str(&format!(
+    "CREATE TRIGGER IF NOT EXISTS price_chunk_after_calls AFTER UPDATE OF calls ON usage
+     WHEN old.calls IS NOT new.calls BEGIN
+       DELETE FROM price_chunk WHERE chunk = new.rowid >> {CHUNK_BITS};
+     END;"
+  ));
+  triggers
 }
 
 /// The counted rows of the window `?1 <= ts < ?2` (UTC text), grouped as `model_rows_sql` groups them. A week carries

@@ -29,6 +29,7 @@ const TREND_EARLIER_WEEKS: usize = 5;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LedgerAccount {
+  pub unknown_runs: i64,
   pub name: String,
   pub calls: i64,
   pub in_fresh: Count,
@@ -84,6 +85,7 @@ pub struct LedgerRow {
 /// them, which `UsageRecord`'s integer and text fields cannot hold.
 #[derive(Clone, Debug)]
 pub struct StoredRecord {
+  pub calls: Option<i64>,
   pub record_id: String,
   pub kind: RecordKind,
   pub source: String,
@@ -103,6 +105,7 @@ pub struct StoredRecord {
 impl From<&UsageRecord> for StoredRecord {
   fn from(record: &UsageRecord) -> Self {
     Self {
+      calls: None,
       record_id: record.record_id.clone(),
       kind: record.kind,
       source: record.source.clone(),
@@ -282,6 +285,7 @@ impl UsageLedger {
       .with_context(|| format!("creating ledger schema at {}", path.display()))?;
     let mut ledger = Self { path, conn };
     ledger.add_cache_write_1h_column()?;
+    ledger.add_calls_column()?;
     ledger.refresh_agg_triggers()?;
     // After the column migration, which can rebuild the usage table and drop its triggers with it.
     ledger.conn.execute_batch(&sql::snapshot_trigger_sql())?;
@@ -488,6 +492,7 @@ impl UsageLedger {
         record.output,
         path,
         captured_at,
+        record.calls,
       ];
       if self.conn.prepare_cached(sql::RESEEN_USAGE_SQL)?.execute(values)? == 0 {
         self.conn.prepare_cached(sql::UPSERT_USAGE_SQL)?.execute(values)?;
@@ -592,7 +597,7 @@ impl UsageLedger {
     let as_of = last_capture.map(calendar::instant_of).transpose()?;
     let to_date = this_week.to_date(as_of);
     let mut curves = as_of.map(Builder::ending).transpose()?;
-    let (usd, rows_priced) =
+    let (mut usd, rows_priced) =
       list_usd::price_page(&self.conn, &week, &previous, &to_date, curves.as_mut())?;
     let mut earlier = previous;
     let mut earlier_outputs = Vec::with_capacity(TREND_EARLIER_WEEKS);
@@ -603,13 +608,17 @@ impl UsageLedger {
     earlier_outputs.reverse();
     let same_span_output = self.window_output(aggregate_serves, to_date.same_span_before()?)?;
     Ok(PageSnapshot {
-      rows,
+      rows: usd.all.apply_calls(rows),
       native_starts,
       week,
-      week_rows: rows_from_accs(self.week_accs(aggregate_serves, week)?)?.0,
-      previous_week_rows: rows_from_accs(self.week_accs(aggregate_serves, previous)?)?.0,
+      week_rows: usd.week.apply_calls(rows_from_accs(self.week_accs(aggregate_serves, week)?)?.0),
+      previous_week_rows: usd
+        .previous
+        .apply_calls(rows_from_accs(self.week_accs(aggregate_serves, previous)?)?.0),
       to_date,
-      to_date_rows: rows_from_accs(self.week_accs(aggregate_serves, to_date)?)?.0,
+      to_date_rows: usd
+        .to_date
+        .apply_calls(rows_from_accs(self.week_accs(aggregate_serves, to_date)?)?.0),
       earlier_outputs,
       same_span_output,
       last_capture,
@@ -951,6 +960,7 @@ fn rows_from_accs(accs: Accs) -> anyhow::Result<(Vec<LedgerRow>, BTreeMap<String
     let mut accounts = Vec::with_capacity(acc.accounts.len());
     for (name, sums) in acc.accounts {
       accounts.push(LedgerAccount {
+        unknown_runs: 0,
         name,
         calls: sums.calls,
         in_fresh: sums.in_fresh,

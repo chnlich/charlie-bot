@@ -74,6 +74,11 @@ enum LedgerVerb {
     #[arg(long)]
     ledger: Option<PathBuf>,
   },
+  /// Fill missing model call counts from whole-run logs
+  BackfillCalls {
+    #[arg(long)]
+    ledger: Option<PathBuf>,
+  },
   /// Fill the 1-hour cache-write split of Claude transcript rows from their transcripts
   #[command(name = "backfill-1h")]
   Backfill1h {
@@ -111,6 +116,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     LedgerVerb::Capture { ledger, .. }
     | LedgerVerb::RebuildRuns { ledger, .. }
     | LedgerVerb::RestoreRuns { ledger }
+    | LedgerVerb::BackfillCalls { ledger }
     | LedgerVerb::Backfill1h { ledger } => {
       ledger.clone().unwrap_or_else(|| default_ledger_path(&cfg.charliebot_home))
     }
@@ -142,6 +148,11 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     LedgerVerb::RestoreRuns { .. } => {
       let restored = restore_runs(&ledger).map_err(CliExit::error_chain)?;
       json!({"ledger": path.display().to_string(), "restored": restored})
+    }
+    LedgerVerb::BackfillCalls { .. } => {
+      let accounts = charliebot_usage_page::capture::backfill_calls(&ledger, &cfg, &registry)
+        .map_err(CliExit::error_chain)?;
+      json!({"accounts": accounts})
     }
     LedgerVerb::Backfill1h { .. } => {
       let report = backfill_cache_write_1h(&ledger, &registry).map_err(CliExit::error_chain)?;

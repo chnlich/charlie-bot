@@ -100,7 +100,7 @@ fn a_column_main_made_not_null_is_rebuilt_nullable_and_keeps_its_rows() {
   assert_ne!(main_schema, sql::SCHEMA);
   raw.execute_batch(&main_schema).unwrap();
   write_raw_usage(&raw, &record("rec-old", RecordKind::Native, &["sess-a"]));
-  let before = sql_rows(&raw, "SELECT * FROM usage ORDER BY record_id");
+  let before = sql_rows(&raw, "SELECT *, NULL FROM usage ORDER BY record_id");
   drop(raw);
 
   let mut ledger = UsageLedger::open(&path).unwrap();

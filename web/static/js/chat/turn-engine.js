@@ -413,8 +413,13 @@
     // Returns whether the list holds the message under its previous id.
     rekeyMessage(previous, current) {
       const entry = this.entries.find((candidate) => candidate.msg.id === previous.id);
+      const firstIndex = Boolean(entry) && entry.msg.event_index == null && current.event_index != null;
       if (entry) {
         entry.msg.id = current.id;
+        if (current.event_index != null) {
+          entry.msg.event_index = current.event_index;
+          if (entry.node) entry.node.dataset.eventIndex = String(current.event_index);
+        }
         if (entry.node && previous.id !== current.id) entry.node.dataset.messageId = current.id;
       }
       const previousKey = this.messageKey(previous);
@@ -422,7 +427,25 @@
       if (previousKey !== null && currentKey !== null && this.messageRecords.delete(previousKey)) {
         this.messageRecords.add(currentKey);
       }
+      if (firstIndex) this.drawEarlierRowsAbove(entry);
       return entry !== undefined;
+    }
+
+    // A send is drawn at its press, so a row the server logged before it can arrive below it (a replay after a
+    // reconnect does this). Once the echo gives the send its index, those rows move above it, in their own order. A
+    // row with no index is still pending and stays.
+    drawEarlierRowsAbove(sent) {
+      const at = this.entries.indexOf(sent);
+      const tail = this.entries.slice(at);
+      const earlier = tail.filter((entry) => entry.msg.event_index < sent.msg.event_index
+        && entry.msg.event_index != null);
+      if (!earlier.length) return;
+      this.entries.splice(at, tail.length, ...earlier, ...tail.filter((entry) => !earlier.includes(entry)));
+      // The turns whose members the move changes have stale measured heights.
+      this.measuredFolded.clear();
+      this.measuredOpen.clear();
+      this.rederiveSegments();
+      this.reproject('replace');
     }
 
     // ---- height model -------------------------------------------------------

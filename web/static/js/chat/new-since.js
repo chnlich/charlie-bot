@@ -60,7 +60,7 @@ function isOpenNewRow(msg, {lastSeenSeq, openEnd}) {
 }
 
 // Whether a row ends the nothing-new line: the reader's own message or a counted reply that arrived during the visit.
-// delivery_status is set on this page's own sends alone, which carry no index until the server's copy replaces them.
+// delivery_status is set on this page's own sends alone, which carry no index until the echo arrives.
 // visitFrom is the index the open's first paint left next.
 function endsNothingNew(msg, visitFrom) {
   if (msg.role !== 'user' && !isNewRow(msg)) return false;

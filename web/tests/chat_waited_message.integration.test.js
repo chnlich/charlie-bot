@@ -7,7 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {after, before, test} = require('node:test');
 
-const {answerChatRequest, createChatStore, openChatPage} = require('./chat_page.fixture');
+const {acceptChatPost, answerChatRequest, createChatStore, openChatPage} = require('./chat_page.fixture');
 const {launchChrome, saveProofScreenshot, stopChrome} = require('./lib/browser_driver');
 const {until} = require('./session_page_fixture');
 
@@ -42,7 +42,15 @@ store.messages = FIRST_SCREEN;
 before(async () => {
   profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'waited-message-'));
   chrome = await launchChrome(profileDir);
-  server = http.createServer((req, res) => {
+  server = http.createServer(async (req, res) => {
+    if (req.method === 'POST' && req.url === `/api/chat/${store.sessionId}/message`) {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      acceptChatPost(store, JSON.parse(body));
+      res.writeHead(202, {'Content-Type': 'application/json'});
+      res.end('{}');
+      return;
+    }
     if (answerChatRequest(req, res, store)) return;
     res.writeHead(404);
     res.end();
@@ -115,3 +123,70 @@ test('a message that waits while the page is open gets its mark from the live fr
     assert.match((await marksInBothViews(page, 'live')).live ?? '', CLOCK);
   });
 });
+
+const MESSAGE_ORDER = `[...document.querySelectorAll('#messages [data-message-id]')]
+  .map(node => node.dataset.messageId)`;
+
+async function userOrders(page, count) {
+  const orders = {};
+  for (const view of ['foryou', 'everything']) {
+    await page.evaluate(`${ENGINE}.setView('${view}')`);
+    await until(() => page.evaluate(`${MESSAGE_ORDER}.length >= ${count}`), `user messages in ${view}`);
+    orders[view] = await page.evaluate(MESSAGE_ORDER);
+  }
+  return orders;
+}
+
+for (const feed of [
+  ['a', 'b', '!b'],
+  ['a', 'b', '!b', 'c', '!c'],
+  ['a', 'b', 'c', '!b', '!c'],
+  // `<id>` after '<' was pressed before a step that the server logged first, as a replay after a reconnect delivers it.
+  ['<a', '<b', '!b'],
+]) {
+  test(`own sends keep their loaded order through ${feed.join(' ')}`, async () => {
+    store.messages = [];
+    try {
+      await withPage(async (page) => {
+        const frame = (message, type = 'message') =>
+          page.evaluate(`handleWSEvent(${JSON.stringify({type, message})})`);
+        const sends = new Map();
+        let index = 0;
+        for (const action of feed) {
+          if (action.startsWith('!')) {
+            const ask = sends.get(action.slice(1));
+            const step = row('assistant', 'step-' + ask.id, index++, '01');
+            store.messages.push(step);
+            await frame(step);
+            await frame(sends.get('a'));
+            ask.received_index = index++;
+            await frame(ask, 'message_update');
+            continue;
+          }
+          const late = action.startsWith('<');
+          const id = late ? action.slice(1) : action;
+          const size = store.messages.length;
+          await page.evaluate(`document.getElementById('msg-input').value = 'Question ${id}';
+            document.getElementById('send-btn').click();`);
+          await until(() => store.messages.length > size, 'the message POST');
+          const ask = store.messages.at(-1);
+          if (late) {
+            const step = row('assistant', 'before-' + id, index++, '01');
+            store.messages.splice(-1, 0, step);
+            await frame(step);
+          }
+          Object.assign(ask, {id, event_index: index++, timestamp: at(2, '00')});
+          sends.set(id, ask);
+          await frame(ask);
+        }
+        const live = await userOrders(page, sends.size);
+        await saveProofScreenshot(page);
+        await withPage(async (loaded) => {
+          assert.deepEqual(live, await userOrders(loaded, sends.size));
+        });
+      });
+    } finally {
+      store.messages = FIRST_SCREEN;
+    }
+  });
+}

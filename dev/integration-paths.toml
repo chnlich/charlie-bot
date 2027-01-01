@@ -166,6 +166,10 @@ paths = ["scripts/sync-skills.sh", "scripts/preflight-charlie-code.sh", "scripts
 rust = "binary_id(charliebot-script-tests::setup_scripts)"
 
 [[entry]]
+paths = ["dev/install-cargo-nextest.sh", "rust/crates/app/script-tests/tests/install_scripts/**"]
+rust = "binary_id(charliebot-script-tests::install_scripts)"
+
+[[entry]]
 paths = ["scripts/migrate-home-paths.sh", "rust/crates/app/script-tests/tests/migrate_home_paths/**"]
 rust = "binary_id(charliebot-script-tests::migrate_home_paths)"
 

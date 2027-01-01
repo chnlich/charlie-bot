@@ -42,6 +42,14 @@ whose claims are not patterns. The server merges the routers after its own route
 Keep claims in sync with the routes so the trailing-slash redirect recognizes them
 ([routes/mod.rs](../rust/crates/app/server/src/routes/mod.rs)).
 
+### Stored-input hooks
+
+Each hook in `stored_input_hooks` gets the event of each new input that the task dispatcher stores (`admit_input` in
+[dispatch.rs](../rust/crates/runtime/tasks/src/dispatch.rs)), whatever its type or sender, so filter in the hook.
+A replayed request does not run it again. Each call runs in its own task, and the send does not wait for it.
+Do not rely on a call finishing before the send is answered or the agent starts, or on calls finishing in input
+order. Nothing reruns a call that a restart cut off. The hook returns no error, so log failures inside it.
+
 ### WebSocket routes
 
 `websocket` registers an authenticated route, and `*` matches one non-empty path segment. `extension_websocket` registers

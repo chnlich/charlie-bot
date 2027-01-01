@@ -19,6 +19,7 @@ use charliebot_store::v1_session_conversion::V1_SESSION_CONVERSION_GUIDANCE;
 use nix::sched::{CpuSet, sched_getaffinity, sched_setaffinity};
 use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
+use rusqlite::{Connection, OpenFlags};
 
 const RECOVERY_GATE_ENV: &str = "CHARLIEBOT_TEST_TASK_RECOVERY_DELAY_MS";
 const RECOVERY_GATE_MS: &str = "30000";
@@ -1114,6 +1115,14 @@ fn spawned_pid(lines: &[String]) -> i32 {
   *spawned_pids(lines).first().expect("the live run spawned")
 }
 
+/// Whether `name` is the set-aside state database file: `state.sqlite3.` and a UTC stamp.
+fn is_set_aside_state_db(name: &str) -> bool {
+  let Some(stamp) = name.strip_prefix("state.sqlite3.") else { return false };
+  stamp.len() == 16
+    && stamp.ends_with('Z')
+    && stamp.as_bytes()[..15].iter().all(|byte| byte.is_ascii_digit() || *byte == b'T')
+}
+
 #[test]
 #[ignore = "integration"]
 fn state_faults_leave_http_available_and_trigger_one_report_attempt() {
@@ -1130,21 +1139,41 @@ fn state_faults_leave_http_available_and_trigger_one_report_attempt() {
       std::fs::write(&db, b"garbage").unwrap();
     }
     let (mut server, rx) = start_server_on_handed_listener(root.path(), &home, listener);
-    let mut lines = wait_for_events(
-      &mut server,
-      &rx,
-      &["server_ready", "state_sync_failed", "state_sync_report_failed"],
-      Duration::from_secs(30),
-    );
+    // A directory where the database belongs fails the open and takes the fault report; the file's
+    // bytes are damage the start sets aside and rebuilds, and that rebuild reports on its own channel.
+    let events: &[&str] = if directory {
+      &["server_ready", "state_sync_failed", "state_sync_report_failed"]
+    } else {
+      &["server_ready", "state_sync_complete", "state_db_rebuild_report_failed"]
+    };
+    let mut lines = wait_for_events(&mut server, &rx, events, Duration::from_secs(30));
     assert!(first_status_line(port).starts_with("HTTP/1.1 "));
     send_signal(&server, Signal::SIGTERM);
     wait_for_exit(&mut server, &rx, &mut lines, BOOT_STOP_TIMEOUT);
     drain_logs(&rx, &mut lines);
-    assert_eq!(lines.iter().filter(|line| is_event(line, "state_sync_report_failed")).count(), 1);
+    let reports = |event: &str| lines.iter().filter(|line| is_event(line, event)).count();
+    if directory {
+      assert_eq!(reports("state_sync_report_failed"), 1);
+    } else {
+      assert_eq!(reports("state_db_rebuild_report_failed"), 1);
+      assert_eq!(reports("state_sync_report_failed"), 0);
+    }
     if directory {
       assert!(db.is_dir());
     } else {
-      assert_eq!(std::fs::read(db).unwrap(), b"garbage");
+      // The damaged file moved aside whole; the database at its name is the rebuild's.
+      let aside = std::fs::read_dir(&home)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .find(|name| is_set_aside_state_db(name))
+        .expect("the damaged database was set aside");
+      assert_eq!(std::fs::read(home.join(aside)).unwrap(), b"garbage");
+      let rebuilt = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .expect("the rebuilt state database opens");
+      let check: String =
+        rebuilt.query_row("PRAGMA quick_check", [], |row| row.get(0)).expect("quick_check answers");
+      assert_eq!(check, "ok", "the rebuilt state database is intact");
     }
   }
 }

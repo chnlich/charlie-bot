@@ -1366,6 +1366,27 @@ test('submitSessionActionModal sends backend and event_index for message-level c
   });
 });
 
+test('the session action dialog sends one request until that request is answered', async () => {
+  const elements = buildSessionActionElements();
+  const {context, fetchRequests} = buildContext({
+    ACTIVE_BACKEND_ID: 'codex-o3',
+    BACKEND_OPTIONS: {'codex-o3': 'Codex'},
+    elements,
+  });
+  const confirm = elements.get('session-action-modal-confirm');
+
+  context.forkSession('session-a', 12);
+  const first = context.submitSessionActionModal();
+  assert.equal(confirm.disabled, true);
+  context.closeSessionActionModal();
+  context.forkSession('session-a', 12);
+  assert.equal(confirm.disabled, true);
+  const second = context.submitSessionActionModal();
+  await Promise.all([first, second]);
+
+  assert.equal(fetchRequests.length, 1);
+});
+
 test('switchBackend updates the active backend badge in place on success', async () => {
   const {context, elements} = buildContext({
     ACTIVE_BACKEND_ID: 'claude-opus-4.6',

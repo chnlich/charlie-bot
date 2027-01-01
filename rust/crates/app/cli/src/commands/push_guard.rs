@@ -1,4 +1,4 @@
-//! `push-guard`: the internal subcommand of the Git hook wrappers that a repository work run receives.
+//! `push-guard`: the internal subcommand of the Git hooks that agent runs receive.
 //!
 //! Git runs the `pre-push` wrapper with `<remote-name> <remote-url>` and one `<local-ref> <local-sha> <remote-ref>
 //! <remote-sha>` line per pushed ref on stdin. The guard identifies its run from `CHARLIEBOT_RUN_TOKEN`, refuses a
@@ -9,6 +9,10 @@
 //! `push-guard --hook <name> [args...]` is the commit hooks' entry. The run identity decides first whether the commit
 //! is allowed: a script-run task creates no commits, except in the profile's memory repository. An allowed commit runs
 //! the repository's own hook with Git's arguments, environment and stdio, and the entry returns the hook's exit code.
+//!
+//! `push-guard <profile-home> <remote-name> <remote-url>` is the `pre-push` of every run that is not a
+//! repository work run (`outbound_hooks_env`). It reads no run identity and refuses no ref: it makes the outbound check
+//! and runs the repository's own hook.
 
 use std::ffi::OsString;
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
@@ -45,6 +49,15 @@ fn execute(args: &[OsString]) -> anyhow::Result<i32> {
   if args.first().is_some_and(|arg| arg == "--hook") {
     return forward_entry(&args[1..]);
   }
+  if let [home, remote_name, remote_url] = args {
+    return scan_and_forward(
+      Path::new(home),
+      &hook_directory()?,
+      &remote_name.to_string_lossy(),
+      &remote_url.to_string_lossy(),
+      &read_push_input()?,
+    );
+  }
   let (remote_name, remote_url) = match args {
     [remote_name, remote_url] => {
       (remote_name.to_string_lossy().into_owned(), remote_url.to_string_lossy().into_owned())
@@ -54,14 +67,10 @@ fn execute(args: &[OsString]) -> anyhow::Result<i32> {
       return Ok(2);
     }
   };
-  let mut input = Vec::new();
-  std::io::stdin()
-    .read_to_end(&mut input)
-    .map_err(|error| anyhow::anyhow!("reading the pre-push input: {error}"))?;
+  let input = read_push_input()?;
   let home = charliebot_home()?;
   let caller = verified_caller(&home)?;
-  let repo = std::env::current_dir()
-    .map_err(|error| anyhow::anyhow!("reading the hook's directory: {error}"))?;
+  let repo = hook_directory()?;
   let landing_queue =
     std::env::var(LAND_QUEUE_PUSH_ENV).is_ok_and(|value| value == LAND_QUEUE_PUSH_SET);
   let direct_land_repos = || -> anyhow::Result<Option<Vec<String>>> {
@@ -79,20 +88,43 @@ fn execute(args: &[OsString]) -> anyhow::Result<i32> {
     eprintln!("{refusal}");
     return Ok(1);
   }
-  let own_hook = forward_target(&home, PRE_PUSH_HOOK)?;
+  scan_and_forward(&home, &repo, &remote_name, &remote_url, &input)
+}
+
+fn read_push_input() -> anyhow::Result<Vec<u8>> {
+  let mut input = Vec::new();
+  std::io::stdin()
+    .read_to_end(&mut input)
+    .map_err(|error| anyhow::anyhow!("reading the pre-push input: {error}"))?;
+  Ok(input)
+}
+
+fn hook_directory() -> anyhow::Result<PathBuf> {
+  std::env::current_dir().map_err(|error| anyhow::anyhow!("reading the hook's directory: {error}"))
+}
+
+/// Make the outbound check of an allowed push, then run the repository's own `pre-push` hook.
+fn scan_and_forward(
+  home: &Path,
+  repo: &Path,
+  remote_name: &str,
+  remote_url: &str,
+  input: &[u8],
+) -> anyhow::Result<i32> {
+  let own_hook = forward_target(home, PRE_PUSH_HOOK)?;
   // The outbound check scans the commits this push publishes when the remote is a public GitHub repository. A
   // repository whose own hook runs the shared scan — charlie-bot's pre-push — is scanned once, by that hook.
-  if let Some(owner_repo) = outbound::github_owner_repo(&remote_url)
+  if let Some(owner_repo) = outbound::github_owner_repo(remote_url)
     && !own_hook.as_deref().is_some_and(outbound::hook_scans_outbound)
   {
     let runtime = Builder::new_current_thread().enable_all().build()?;
-    if let Err(error) = runtime.block_on(outbound::check_push(&home, &repo, &input, &owner_repo)) {
+    if let Err(error) = runtime.block_on(outbound::check_push(home, repo, input, &owner_repo)) {
       eprintln!("{error:#}");
       eprintln!("push-guard: nothing was pushed");
       return Ok(1);
     }
   }
-  forward_resolved(&home, own_hook.as_deref(), &remote_name, &remote_url, &input)
+  forward_resolved(home, own_hook.as_deref(), remote_name, remote_url, input)
 }
 
 /// `push-guard --hook <name> [args...]`: refuse the commit the run's identity forbids, or forward Git's call to the

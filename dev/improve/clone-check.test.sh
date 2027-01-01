@@ -114,6 +114,18 @@ check_unset_hooks_path_is_set_by_the_sync() {
   expect_exit 0 "" check_clone
 }
 
+# An agent run names its hooks path at system level, which is not the clone's own setting.
+check_a_system_hooks_path_is_not_the_clones() {
+  setup_stale_clone system-hooks
+  git -C "$ROUND_ROOT/charlie-bot" config --unset core.hooksPath
+  printf '[core]\n\thooksPath = /synthetic/run-hooks\n' >"$TMP_ROOT/system-gitconfig"
+  (
+    export GIT_CONFIG_NOSYSTEM=0 GIT_CONFIG_SYSTEM="$TMP_ROOT/system-gitconfig"
+    expect_exit 0 "" sync_clone
+    assert_equal "core.hooksPath" "$(git -C "$ROUND_ROOT/charlie-bot" config --local --get core.hooksPath)" "dev/git-hooks"
+  )
+}
+
 check_wrong_hooks_path_exits_4() {
   local head
   setup_stale_clone hooks-path
@@ -303,6 +315,7 @@ check_lock_held_by_live_git_fails_the_sync() {
 
 check_stale_clone_passes_after_sync
 check_unset_hooks_path_is_set_by_the_sync
+check_a_system_hooks_path_is_not_the_clones
 check_wrong_hooks_path_exits_4
 check_foreign_origin_exits_4
 check_uncommitted_work_is_stashed_by_the_sync

@@ -7,8 +7,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use charliebot_core::run_token::{self, RUN_TOKEN_ENV, RunTokenClaims};
+use charliebot_services::backend::Env;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, TaskSpec, TaskType};
 use charliebot_tasks::land_queue::TURN_REF;
+use charliebot_tasks::outbound_hooks_env;
 use charliebot_tasks::push_guard_env::{
   HOOKS_DIR, LAND_QUEUE_PUSH_ENV, LAND_QUEUE_PUSH_SET, write_hooks,
 };
@@ -1218,4 +1220,141 @@ fn outbound_update_skips_commits_the_destination_holds() {
 
   assert!(output.status.success(), "{}", stderr(&output));
   assert!(!stderr(&output).contains("quillstone"), "{}", stderr(&output));
+}
+
+/// The push of a run that is not a repository work run: a fresh clone whose `origin` is a github.com SSH URL, which a
+/// stand-in `ssh` serves from the venue's bare origin, with the environment of a run that has the outbound check.
+struct Clone {
+  venue: Venue,
+  dir: PathBuf,
+  env: Env,
+}
+
+impl Clone {
+  fn new() -> Clone {
+    let venue = Venue::new();
+    let dir = venue.root.path().join("clone");
+    git(venue.root.path(), &["clone", "-q", venue.origin.to_str().unwrap(), "clone"]);
+    git(&dir, &["config", "user.name", "Synthetic"]);
+    git(&dir, &["config", "user.email", "synthetic@example.test"]);
+    git(&dir, &["remote", "set-url", "origin", "git@github.com:example/repo.git"]);
+    let bin = venue.home.join("bin");
+    write_executable(&bin.join("gh"), "#!/bin/sh\necho public\n");
+    write_executable(
+      &bin.join("ssh"),
+      &format!(
+        "#!/bin/sh\nfor last; do :; done\nexec ${{last%% *}} '{}'\n",
+        venue.origin.display()
+      ),
+    );
+    fs::write(venue.home.join("skills_leak_patterns.local.txt"), "quillstone\n").unwrap();
+    let mut env = Env::new();
+    outbound_hooks_env::apply(&mut env, &venue.home, Path::new(env!("CARGO_BIN_EXE_charliebot")))
+      .expect("the environment builds");
+    Clone { venue, dir, env }
+  }
+
+  fn git(&self, args: &[&str]) -> Output {
+    Command::new("git")
+      .arg("-C")
+      .arg(&self.dir)
+      .args(args)
+      .envs(&self.env)
+      .env("CHARLIEBOT_HOME", &self.venue.home)
+      .env("HOME", &self.venue.home)
+      .env("GIT_CONFIG_GLOBAL", "/dev/null")
+      .env_remove("GIT_CONFIG_COUNT")
+      .env_remove("GIT_CONFIG_NOSYSTEM")
+      .env_remove("EXTRA_PATTERNS_FILE")
+      .env_remove("CHARLIEBOT_GH_APP_TOKEN_CMD")
+      .env("GH_TOKEN", SECRET)
+      .env("GIT_SSH_COMMAND", self.venue.home.join("bin/ssh"))
+      .env("GIT_SSH_VARIANT", "simple")
+      .env("PATH", format!("{}:/usr/bin:/bin", self.venue.home.join("bin").display()))
+      .output()
+      .expect("git runs")
+  }
+
+  fn commit(&self, body: &str) {
+    fs::write(self.dir.join("body"), body).unwrap();
+    assert!(self.git(&["add", "body"]).status.success());
+    let output = self.git(&["commit", "-qm", "sample"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+  }
+}
+
+const SECRET: &str = "synthetic-credential-0123456789abcdef";
+
+#[test]
+#[ignore = "integration"]
+fn a_run_without_the_work_wrapper_has_its_public_push_checked() {
+  let clone = Clone::new();
+  let main = clone.venue.origin_ref("main");
+
+  clone.commit(SECRET);
+  let output = clone.git(&["push", "-q", "origin", "HEAD:refs/heads/sample"]);
+  assert!(!output.status.success());
+  assert!(stderr(&output).contains("GH_TOKEN"), "{}", stderr(&output));
+  assert!(!stderr(&output).contains(SECRET));
+  assert_eq!(clone.venue.origin_ref("sample"), None);
+  assert_eq!(clone.venue.origin_ref("main"), main);
+
+  assert!(clone.git(&["reset", "-q", "--hard", "origin/main"]).status.success());
+  clone.commit("quillstone");
+  let output = clone.git(&["push", "-q", "origin", "HEAD:refs/heads/sample"]);
+  assert!(output.status.success(), "{}", stderr(&output));
+  assert!(stderr(&output).contains("quillstone"), "{}", stderr(&output));
+
+  assert!(clone.git(&["reset", "-q", "--hard", "origin/main"]).status.success());
+  clone.commit("plain");
+  assert!(clone.git(&["notes", "--ref=review", "add", "-m", "plain", "HEAD"]).status.success());
+  let output = clone.git(&["push", "-q", "origin", "HEAD:refs/heads/main", "refs/notes/review"]);
+  assert!(output.status.success(), "{}", stderr(&output));
+  assert_eq!(stderr(&output), "");
+  assert!(clone.venue.origin_ref("main") != main);
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_repository_keeps_its_own_hooks_in_a_checked_run() {
+  let clone = Clone::new();
+  let ran = clone.venue.root.path().join("ran");
+  let record = |name: &str| format!("#!/bin/sh\necho {name} >> {}\n", ran.display());
+  write_executable(&clone.dir.join(".git/hooks/post-checkout"), &record("default-checkout"));
+  write_executable(&clone.dir.join(".git/hooks/pre-push"), &record("default-push"));
+  assert!(clone.git(&["checkout", "-q", "-b", "side"]).status.success());
+  let output = clone.git(&["push", "-q", "origin", "side"]);
+  assert!(output.status.success(), "{}", stderr(&output));
+  assert_eq!(fs::read_to_string(&ran).unwrap(), "default-checkout\ndefault-push\n");
+
+  fs::remove_file(&ran).unwrap();
+  write_executable(&clone.dir.join("own-hooks/post-checkout"), &record("own-checkout"));
+  assert!(clone.git(&["config", "core.hooksPath", "own-hooks"]).status.success());
+  assert!(clone.git(&["checkout", "-q", "main"]).status.success());
+  assert_eq!(fs::read_to_string(&ran).unwrap(), "own-checkout\n");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_checked_run_preserves_push_to_checkout_and_the_default_update() {
+  let clone = Clone::new();
+  let target = clone.venue.root.path().join("target");
+  let path = target.to_str().unwrap();
+  git(&clone.dir, &["clone", "-q", ".", path]);
+  git(&target, &["config", "receive.denyCurrentBranch", "updateInstead"]);
+  clone.commit("first");
+  let push = || clone.git(&["push", "-q", path, "HEAD:main"]);
+  let output = push();
+  assert!(output.status.success(), "{}", stderr(&output));
+  assert_eq!(fs::read_to_string(target.join("body")).unwrap(), "first");
+
+  clone.commit("second");
+  fs::write(target.join("body"), "local").unwrap();
+  assert!(!push().status.success());
+  assert_eq!(fs::read_to_string(target.join("body")).unwrap(), "local");
+  let hook = target.join(".git/hooks/push-to-checkout");
+  write_executable(&hook, "#!/bin/sh\necho veto >&2\nexit 1\n");
+  let output = push();
+  assert!(!output.status.success());
+  assert!(stderr(&output).contains("veto"), "{}", stderr(&output));
 }

@@ -114,7 +114,7 @@ fn a_delegated_cold_read_notes_two_source_checks_only_for_a_sitrep_debug_or_expl
   let cold_read_line = "cold read started: session sess run run\n";
   let noted = concat!(
     "cold read started: session sess run run\n",
-    "source check: this page takes two runs of one task spec at the same time (skill file-server, Source Check)\n"
+    "source check: this page takes two runs of one task spec at the same time, each with --task-type verify and the default backend (skill file-server, Source Check)\n"
   );
   for genre in Genre::ALL {
     let expected = match genre {

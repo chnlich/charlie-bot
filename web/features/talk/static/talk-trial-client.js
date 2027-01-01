@@ -17,8 +17,8 @@ const TALK_TRIAL_BACK_NOTES = [440, 660];
 const TALK_TRIAL_NOTE_MS = 120;
 // How often the server is asked to send the trial session what is new in the other sessions.
 const TALK_TRIAL_LOOK_MS = 15000;
-// Frames kept while no socket is ready: about a minute of speech.
-const TALK_TRIAL_HELD_FRAMES = 700;
+// The audio kept while no socket is ready.
+const TALK_TRIAL_HELD_MS = 60000;
 // The front's turn counts as over this long after its last audio or words when no turn end arrives.
 const TALK_TRIAL_TURN_QUIET_MS = 8000;
 // Microphone blocks older than this are not waited for any more: the microphone has stalled.
@@ -34,6 +34,15 @@ const TALK_TRIAL_FIRST_MSG_MS = 1000;
 // The service closes a session it gets no frame from for 120 s, and socket pings do not count. A ready socket with
 // nothing sent for this long gets a frame of silence.
 const TALK_TRIAL_IDLE_MS = 40000;
+
+// Adds `frame` to `frames`, and drops the oldest ones beyond TALK_TRIAL_HELD_MS of audio.
+function talkTrialKeep(frames, frame) {
+  // The list carries its total, so a frame costs the same however long the speech is.
+  frames.ms ??= frames.reduce((total, kept) => total + talkTrialFrames.audioMs(kept), 0);
+  frames.push(frame);
+  frames.ms += talkTrialFrames.audioMs(frame);
+  while (frames.ms > TALK_TRIAL_HELD_MS) frames.ms -= talkTrialFrames.audioMs(frames.shift());
+}
 
 // `deps`: fetchFn, openSocket(url), relayUrl(path), mic, playback, storage, now(), sleep(ms), random(),
 // report(error), ui {showState(key, line), line(speaker, text, id), notice(text), looked(data)}, ended(reason).
@@ -148,8 +157,7 @@ function createTalkTrialClient(deps, sessionId) {
       }
       return;
     }
-    held.push(frame);
-    if (held.length > TALK_TRIAL_HELD_FRAMES) held.shift();
+    talkTrialKeep(held, frame);
   }
 
   // Sends the speech the hold kept, in order and at once. An end mark inside it arms the next wait, so a pause
@@ -508,12 +516,14 @@ function createTalkTrialClient(deps, sessionId) {
     lastModelAt = deps.now();
   }
 
-  // `recordedAt` is absent from a capture that delivers each block as it is recorded.
-  function onChunk(samples, rate, recordedAt = deps.now()) {
+  // `capturedAt` is the block's end as the audio worklet tells it. It is absent from the capture on the page's main
+  // thread, which delivers each block as it is recorded.
+  function onChunk(samples, rate, capturedAt) {
     if (!running) return;
+    const recordedAt = capturedAt ?? deps.now();
     heardTo = recordedAt;
     const audio = talkResample(samples, rate, TALK_MIC_RATE);
-    const {event, lead, loudAt} = ears.feed(audio, recordedAt);
+    const {event, lead, loudAt, holdMs} = ears.feed(audio, recordedAt, capturedAt !== undefined);
     micDelivers = true;
     if (event === 'start') {
       // The person speaks over the front: it stops now, without waiting for the service to say so.
@@ -553,7 +563,7 @@ function createTalkTrialClient(deps, sessionId) {
       utterance = null;
       lastWordsAt = recordedAt;
       quietFrom = loudAt;
-      releaseAt = loudAt + TALK_TRIAL_HOLD_MS;
+      releaseAt = loudAt + holdMs;
       if (droppedSpeech) {
         releaseSpeechHold();
         if (!beforeSpeech.owed) discardAnswer();
@@ -582,8 +592,7 @@ function createTalkTrialClient(deps, sessionId) {
   function sendAudio(chunk) {
     if (silenced) return;
     const frame = talkTrialFrames.audio(talkFloatToPcm16Base64(chunk));
-    utterance.push(frame);
-    if (utterance.length > TALK_TRIAL_HELD_FRAMES) utterance.shift();
+    talkTrialKeep(utterance, frame);
     send(frame);
   }
 

@@ -4,14 +4,20 @@ use std::sync::mpsc;
 use super::*;
 use crate::talk::speaker;
 
-/// Answers the scores in order, and `None` once they run out.
+/// Answers the scores of the decisions in order, and `None` once they run out. The early question, on
+/// [`speaker::MIN_SPEECH`] exactly, gets `early`.
+#[derive(Default)]
 struct Scores {
   answers: Mutex<Vec<Option<f32>>>,
   asked: AtomicUsize,
+  early: Option<f32>,
 }
 
 impl Scorer for Scores {
-  fn score(&self, _: &[f32]) -> Option<f32> {
+  fn score(&self, speech: &[f32]) -> Option<f32> {
+    if speech.len() == speaker::MIN_SPEECH {
+      return self.early;
+    }
     self.asked.fetch_add(1, Ordering::SeqCst);
     let mut answers = self.answers.lock().unwrap();
     if answers.is_empty() { None } else { answers.remove(0) }
@@ -22,8 +28,7 @@ const PERSON: Option<f32> = Some(0.8);
 const OTHER: Option<f32> = Some(0.05);
 
 fn gate(answers: &[Option<f32>]) -> Gate {
-  let scores = Scores { answers: Mutex::new(answers.to_vec()), asked: AtomicUsize::new(0) };
-  Gate::new(Arc::new(scores), Arc::default())
+  Gate::new(scorer(answers), Arc::default())
 }
 
 fn text(value: &serde_json::Value) -> Message {
@@ -116,7 +121,16 @@ async fn a_slow_scorer_passes_and_a_panicking_one_too() {
     let talk: Arc<Mutex<TalkState>> = Arc::default();
     talk.lock().unwrap().matched = true;
     let mut gate = Gate::new(Arc::new(scorer), talk);
-    let (said, ()) = tokio::join!(say(&mut gate, 20), tokio::time::advance(SCORE_BOUND * 2));
+    let saying = say(&mut gate, 20);
+    tokio::pin!(saying);
+    // Both the early question and the decision wait out the bound.
+    let said = loop {
+      tokio::select! {
+        biased;
+        said = &mut saying => break said,
+        () = tokio::time::advance(SCORE_BOUND * 2) => {}
+      }
+    };
     assert_eq!(said, (frames(20), false));
   }
   drop(release);
@@ -144,7 +158,7 @@ async fn cut_off(gate: &mut Gate, tenths: usize) -> bool {
 }
 
 fn scorer(answers: &[Option<f32>]) -> Arc<Scores> {
-  Arc::new(Scores { answers: Mutex::new(answers.to_vec()), asked: AtomicUsize::new(0) })
+  Arc::new(Scores { answers: Mutex::new(answers.to_vec()), ..Scores::default() })
 }
 
 #[tokio::test]
@@ -193,4 +207,53 @@ async fn a_frame_that_is_no_speech_passes_during_a_dropped_utterance() {
   gate.take(mark("activityStart")).await;
   let instruction = text(&serde_json::json!({"clientContent": {"turns": []}}));
   assert_eq!(gate.take(instruction.clone()).await.send, [instruction]);
+}
+
+/// Feeds an utterance of `tenths` to a gate of a talk with a match, and answers how many tenths of audio had arrived
+/// when the gate first sent or dropped anything (`None`: at the end mark), with what it sent and dropped.
+async fn decided_at(
+  early: Option<f32>,
+  answer: Option<f32>,
+  tenths: usize,
+) -> (Option<usize>, Vec<Message>, bool) {
+  let scores = Scores { answers: Mutex::new(vec![answer]), early, ..Scores::default() };
+  let talk: Arc<Mutex<TalkState>> = Arc::default();
+  talk.lock().unwrap().matched = true;
+  let mut gate = Gate::new(Arc::new(scores), talk);
+  let (mut at, mut sent, mut dropped) = (None, Vec::new(), false);
+  for (number, frame) in frames(tenths).into_iter().enumerate() {
+    let step = gate.take(frame).await;
+    if at.is_none() && (step.dropped || !step.send.is_empty()) && number <= tenths {
+      at = Some(number);
+    }
+    sent.extend(step.send);
+    dropped |= step.dropped;
+  }
+  (at, sent, dropped)
+}
+
+#[tokio::test]
+async fn a_clear_match_goes_after_one_second_of_speech_and_a_middling_or_low_one_waits() {
+  let sure = Some(speaker::SURE);
+  assert_eq!(decided_at(sure, OTHER, 20).await, (Some(10), frames(20), false));
+  let middling = Some((speaker::SURE + speaker::THRESHOLD) / 2.0);
+  assert_eq!(decided_at(middling, PERSON, 20).await, (Some(15), frames(20), false));
+  assert_eq!(decided_at(OTHER, PERSON, 20).await, (Some(15), frames(20), false));
+  assert_eq!(decided_at(OTHER, OTHER, 20).await, (Some(15), Vec::new(), true));
+  assert_eq!(decided_at(None, OTHER, 20).await, (Some(15), Vec::new(), true));
+}
+
+#[test]
+fn speech_heard_in_parts_is_the_speech_of_the_whole() {
+  let samples: Vec<f32> = (0..speaker::RATE as usize * 3)
+    .map(|i| {
+      if (i / 5000) % 3 == 0 { 0.0 } else { (i as f32 * 0.3).sin() * (i % 9000) as f32 / 9000.0 }
+    })
+    .collect();
+  let mut heard = speaker::Heard::default();
+  for (part, length) in samples.chunks(341).zip((1..).map(|n| n * 341)) {
+    heard.push(part);
+    assert_eq!(heard.speech_len(), speaker::speech(&samples[..length.min(samples.len())]).len());
+  }
+  assert_eq!(heard.speech(), speaker::speech(&samples));
 }

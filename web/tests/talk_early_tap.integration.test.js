@@ -574,21 +574,22 @@ const RECORD_MIC = `(() => {
     return source;
   };
 })(); true`;
-// Each utterance sent to the front as, per audio frame, the starts in the delivered audio whose 4096 samples make
+// Each utterance sent to the front as, per audio frame, the starts in the delivered audio whose capture block of samples makes
 // exactly that frame; `loud` holds the starts whose samples carry tone.
 const SENT_AGAINST_MIC = `(() => {
   const {rate, quanta} = window.__mic;
+  const size = TALK_CAPTURE_BLOCK;
   const first = quanta[0].frame;
   const delivered = new Float32Array(quanta.at(-1).frame - first + 128);
   for (const {frame, samples} of quanta) delivered.set(samples, frame - first);
   const starts = new Map();
   const loud = [];
-  for (let at = 0; at + 4096 <= delivered.length; at += 128) {
-    const block = delivered.subarray(at, at + 4096);
+  for (let at = 0; at + size <= delivered.length; at += 128) {
+    const block = delivered.subarray(at, at + size);
     const frame = talkFloatToPcm16Base64(talkResample(block, rate, TALK_MIC_RATE));
     if (!starts.has(frame)) starts.set(frame, []);
     starts.get(frame).push(at);
-    if (Math.hypot(...block) / 64 > 0.01) loud.push(at);
+    if (Math.hypot(...block) / Math.sqrt(size) > 0.01) loud.push(at);
   }
   const utterances = [];
   for (const {realtimeInput} of window.__fake.sent) {
@@ -596,7 +597,7 @@ const SENT_AGAINST_MIC = `(() => {
     const data = realtimeInput?.audio?.data;
     if (data) utterances.at(-1).push(starts.get(data) ?? []);
   }
-  return {rate, loud, toneSamples: delivered.filter((x) => Math.abs(x) > 0.01).length, utterances};
+  return {rate, size, loud, toneSamples: delivered.filter((x) => Math.abs(x) > 0.01).length, utterances};
 })()`;
 
 // Both halves whole, once and in order, and no front audio before the words ended. The front's frames are compared
@@ -605,23 +606,23 @@ const SENT_AGAINST_MIC = `(() => {
 async function assertHeardWhole(page, end, label) {
   await until(() => page.evaluate(`window.__fake.playedAt.length > 0`), 'the answer', 20000);
   assert.ok((await page.evaluate('window.__fake.playedAt'))[0] > end, `no front audio before the words ended (${label})`);
-  const {rate, loud, toneSamples, utterances} = await page.evaluate(SENT_AGAINST_MIC);
+  const {rate, size, loud, toneSamples, utterances} = await page.evaluate(SENT_AGAINST_MIC);
   assert.ok(toneSamples > 1.1 * rate, `the microphone delivered both halves: ${toneSamples / rate} s (${label})`);
-  // The page cuts its blocks of 4096 samples from one point; a tone block matches at one start only and gives it.
+  // The page cuts its capture blocks from one point; a tone block matches at one start only and gives it.
   const unique = utterances.flat().find((at) => at.length === 1 && loud.includes(at[0]));
   assert.ok(unique, `a tone frame of the delivered audio reached the front (${label})`);
-  const phase = unique[0] % 4096;
+  const phase = unique[0] % size;
   const sent = [];
   for (const [n, frames] of utterances.entries()) {
     const anchor = frames.findIndex((at) => at.length === 1);
     assert.ok(anchor >= 0, `utterance ${n} carries delivered audio (${label})`);
-    const from = frames[anchor][0] - anchor * 4096;
+    const from = frames[anchor][0] - anchor * size;
     frames.forEach((at, i) => {
-      assert.ok(at.includes(from + i * 4096), `utterance ${n} frame ${i} is not the next delivered block (${label})`);
-      sent.push(from + i * 4096);
+      assert.ok(at.includes(from + i * size), `utterance ${n} frame ${i} is not the next delivered block (${label})`);
+      sent.push(from + i * size);
     });
   }
-  const tone = loud.filter((at) => at % 4096 === phase);
+  const tone = loud.filter((at) => at % size === phase);
   assert.deepEqual(sent.filter((at) => tone.includes(at)), tone, `every tone block once and in order (${label})`);
 }
 

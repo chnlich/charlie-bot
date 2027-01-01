@@ -8,6 +8,9 @@ const TALK_TRIAL_RECENT = '【最近的对话】';
 
 const talkTrialFrames = {
   audio: (pcm16Base64) => JSON.stringify({realtimeInput: {audio: {data: pcm16Base64, mimeType: 'audio/pcm;rate=16000'}}}),
+  // The length of the audio an audio frame holds, and 0 for a mark: base64 has four characters for three bytes, and
+  // 16 kHz PCM16 has 32 bytes a millisecond.
+  audioMs: (frame) => Math.max(0, frame.length - talkTrialAudioChars) * 3 / 4 / 32,
   // 0.1 s of silence, which keeps a quiet session open.
   silence: () => talkTrialFrames.audio(talkFloatToPcm16Base64(new Float32Array(TALK_MIC_RATE / 10))),
   activityStart: () => JSON.stringify({realtimeInput: {activityStart: {}}}),
@@ -18,6 +21,9 @@ const talkTrialFrames = {
   // Replaces the front's instruction while it speaks or listens: no sound comes of it, and its next answer reads it.
   instruction: (text) => JSON.stringify({contextUpdate: {systemInstruction: {parts: [{text}]}}}),
 };
+
+// The characters of an audio frame around its data.
+const talkTrialAudioChars = talkTrialFrames.audio('').length;
 
 // One server frame as the events the page acts on, with the frame itself: `events` is empty for a frame the page
 // does not use. The frame lets the client tell a service-content message from the rest.

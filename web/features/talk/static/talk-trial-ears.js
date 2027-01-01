@@ -5,9 +5,21 @@
 
 // Speech ends after this much quiet. It is short, so the service starts on its answer early.
 const TALK_TRIAL_END_MS = 400;
-// The front's answer is heard once the recorded quiet has lasted this long: a pause of 1.2 s inside a sentence, plus one
-// microphone chunk. A person who goes on sooner never hears it.
-const TALK_TRIAL_HOLD_MS = 1350;
+// The front's answer is heard once the recorded quiet has lasted this long. A person who goes on sooner never hears it.
+// The shorter hold applies only in a quiet place, with the audio worklet's short blocks.
+const TALK_TRIAL_HOLD_MS = 1200;
+// Otherwise (a noise floor above TALK_TRIAL_QUIET_FLOOR or still unknown, or no audio worklet) this one applies, since
+// noise hides the soft edges of words. Offline, on synthetic speech in car noise from -60 to -30 dBFS, no more sentences
+// with a pause are cut in two at any level than with a 1350 ms hold on 4096-sample blocks. In worklet blocks, 1350 ms
+// cut more of them from -45 to -35 dBFS.
+const TALK_TRIAL_NOISY_HOLD_MS = 1380;
+// The noise floor, as a root-mean-square level, above which the place is noisy: -55 dBFS.
+const TALK_TRIAL_QUIET_FLOOR = 10 ** (-55 / 20);
+// Over the front, the microphone is judged on stretches that last at least this long, whatever the capture's block: a
+// shorter stretch would catch the dips inside a syllable and break the run.
+const TALK_TRIAL_JUDGED_MS = 80;
+// Of the older audio that goes with speech over the front, what lies this close to a loud chunk goes out as recorded.
+const TALK_TRIAL_NEAR_MS = 80;
 // Speech over the front must last this long, unbroken, to stop it.
 const TALK_TRIAL_BARGE_MS = 400;
 // The echo is taken to reach the microphone at most this far below the level the speaker plays: 0.14 is -17 dB.
@@ -45,12 +57,15 @@ function createTalkEars(output) {
   let runLast = 0;
   // Whether the current speech began over the front; then the echo gate also judges its end.
   let overFront = false;
+  // The chunks over the front that do not yet make a stretch to judge.
+  let pending = [];
 
-  // `over` says the chunk was loud enough to count as speech over the front.
-  function keep(samples, ms, at, rms, over) {
-    recent.push({samples, ms, at, rms, over});
+  // A chunk's `rms` and `over` are those of the stretch it was judged in; `over` says the stretch was loud enough to
+  // count as speech over the front.
+  function keep(chunk) {
+    recent.push(chunk);
     const kept = TALK_TRIAL_OPENER_MS + TALK_TRIAL_BARGE_MS + TALK_TRIAL_LEAD_MS + 200;
-    while (recent.length && at - recent[0].at > kept) recent.shift();
+    while (recent.length && chunk.at - recent[0].at > kept) recent.shift();
   }
 
   function since(atMs) {
@@ -71,9 +86,11 @@ function createTalkEars(output) {
       if (loud(chunk)) from = chunk.at - chunk.ms;
     }
     const lead = [];
-    recent.forEach((chunk, i) => {
+    const near = (chunk) => recent.some((other) => loud(other)
+      && other.at > chunk.at - chunk.ms - TALK_TRIAL_NEAR_MS && other.at - other.ms < chunk.at + TALK_TRIAL_NEAR_MS);
+    recent.forEach((chunk) => {
       if (chunk.at < from - TALK_TRIAL_LEAD_MS) return;
-      const asRecorded = chunk.at >= runStart - TALK_TRIAL_LEAD_MS || [i - 1, i, i + 1].some((k) => loud(recent[k]));
+      const asRecorded = chunk.at >= runStart - TALK_TRIAL_LEAD_MS || near(chunk);
       lead.push(asRecorded ? chunk.samples : new Float32Array(chunk.samples.length));
     });
     return lead;
@@ -83,13 +100,37 @@ function createTalkEars(output) {
     speaking: () => speaking,
     // Takes one chunk of 16 kHz samples whose recording ended at `nowMs`. Returns {event, lead}: `event` is 'start', 'end'
     // or null; on 'start', `lead` holds the chunks to send first, this one included; on 'end', `loudAt` is when the
-    // speech was last loud.
-    feed(samples, nowMs) {
+    // speech was last loud and `holdMs` how much quiet from then on the front's answer waits for. `worklet` says the
+    // chunk is a block of the audio worklet.
+    feed(samples, nowMs, worklet) {
+      const hold = () => {
+        const floor = detector.noiseFloor();
+        const quiet = worklet && floor !== null && floor <= TALK_TRIAL_QUIET_FLOOR;
+        return quiet ? TALK_TRIAL_HOLD_MS : TALK_TRIAL_NOISY_HOLD_MS;
+      };
       const ms = samples.length / TALK_MIC_RATE * 1000;
-      const rms = talkRms(samples);
-      const echo = output(nowMs - ms - TALK_TRIAL_ECHO_TAIL_MS, nowMs);
+      const chunk = {samples, ms, at: nowMs, rms: talkRms(samples), over: false};
+      // How long the stretch that ends with this chunk has lasted.
+      const lasted = pending.reduce((total, part) => total + part.ms, ms);
+      const echo = output(nowMs - lasted - TALK_TRIAL_ECHO_TAIL_MS, nowMs);
       const threshold = echo === null ? null : Math.max(echo * TALK_TRIAL_ECHO_GAIN, TALK_TRIAL_MIN_RMS);
-      keep(samples, ms, nowMs, rms, threshold !== null && rms >= threshold);
+      // The detector judges every chunk; the echo gate, which judges while the front is heard, whole stretches.
+      const gated = threshold !== null && !(speaking && !overFront);
+      let rms = chunk.rms;
+      if (gated) {
+        pending.push(chunk);
+        if (lasted < TALK_TRIAL_JUDGED_MS) return {event: null, lead: []};
+        rms = Math.sqrt(pending.reduce((total, part) => total + part.rms ** 2 * part.ms, 0) / lasted);
+        for (const part of pending) {
+          part.rms = rms;
+          part.over = rms >= threshold;
+          keep(part);
+        }
+      } else {
+        pending.forEach(keep);
+        keep(chunk);
+      }
+      pending = [];
       // The front has been told to stop. Once its echo is gone, the detector takes the speech over, since it knows the
       // room's noise: a car's is louder than the least level of speech over the front.
       if (overFront && threshold === null) {
@@ -100,7 +141,7 @@ function createTalkEars(output) {
       if (speaking && !overFront) {
         const event = detector.feed(samples, nowMs) === 'end' ? 'end' : null;
         if (event === 'end') speaking = false;
-        return {event, lead: [], loudAt: detector.lastLoudAt()};
+        return {event, lead: [], loudAt: detector.lastLoudAt(), holdMs: event && hold()};
       }
       if (speaking) {
         if (rms >= threshold) runLast = nowMs;
@@ -108,7 +149,7 @@ function createTalkEars(output) {
           speaking = false;
           overFront = false;
           runStart = null;
-          return {event: 'end', lead: [], loudAt: runLast};
+          return {event: 'end', lead: [], loudAt: runLast, holdMs: hold()};
         }
         return {event: null, lead: []};
       }
@@ -119,7 +160,7 @@ function createTalkEars(output) {
         return {event: 'start', lead: since(nowMs - ms - TALK_TRIAL_LEAD_MS)};
       }
       if (rms >= threshold) {
-        if (runStart === null) runStart = nowMs - ms;
+        if (runStart === null) runStart = nowMs - lasted;
         runLast = nowMs;
       } else {
         runStart = null;
@@ -135,6 +176,7 @@ function createTalkEars(output) {
       runStart = null;
       runLast = 0;
       recent = [];
+      pending = [];
     },
   };
 }

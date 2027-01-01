@@ -20,6 +20,9 @@ pub(super) const RATE: u32 = 16_000;
 pub(super) const DIMENSIONS: usize = 192;
 /// A score below this is another voice. At 0.25 the model rejects the person in 1.8% of utterances of 1 s.
 pub(super) const THRESHOLD: f32 = 0.25;
+/// A score on [`MIN_SPEECH`] of speech from here on is clearly the person: the gate lets the utterance go without
+/// waiting for more speech. At this bar other voices passed no more often than with [`THRESHOLD`] on more speech.
+pub(super) const SURE: f32 = 0.30;
 /// The model cannot tell voices apart under this much speech.
 pub(super) const MIN_SPEECH: usize = RATE as usize;
 const MODEL_SHA256: &str = "53cab20ba8f2eb2f6e2d89ecc18e88ef3222169b61b4419cbc13666744a4574b";
@@ -42,40 +45,92 @@ pub(super) fn model_path(home: &Path) -> PathBuf {
   home.join("models").join(MODEL_FILE)
 }
 
+/// Audio that arrives in parts, and the speech in it. Each window's level is measured once. [`Heard::speech_len`] still
+/// walks all the levels on each call, because the bar for speech rises with the loudest window.
+#[derive(Default)]
+pub(super) struct Heard {
+  samples: Vec<f32>,
+  /// The level of each full window of `samples`.
+  levels: Vec<f32>,
+  filter: HighPass,
+}
+
+/// A first-order high pass at 300 Hz.
+#[derive(Default, Clone, Copy)]
+struct HighPass {
+  input: f32,
+  output: f32,
+}
+
+impl HighPass {
+  /// The level of `window` above 300 Hz.
+  fn level(&mut self, window: &[f32]) -> f32 {
+    let keep = (-std::f32::consts::TAU * 300.0 / RATE as f32).exp();
+    let mut power = 0.0;
+    for &sample in window {
+      self.output = keep * (self.output + sample - self.input);
+      self.input = sample;
+      power += self.output * self.output;
+    }
+    (power / window.len() as f32).sqrt()
+  }
+}
+
+impl Heard {
+  pub(super) fn push(&mut self, more: &[f32]) {
+    self.samples.extend_from_slice(more);
+    while let Some(window) = self.samples.as_chunks::<VOICE_WINDOW>().0.get(self.levels.len()) {
+      let level = self.filter.level(window);
+      self.levels.push(level);
+    }
+  }
+
+  pub(super) fn samples(&self) -> &[f32] {
+    &self.samples
+  }
+
+  /// The windows that are speech: those loud enough, with the short pauses between them.
+  fn spoken(&self) -> Vec<&[f32]> {
+    let tail = &self.samples[self.levels.len() * VOICE_WINDOW..];
+    let tail_level = (!tail.is_empty()).then(|| {
+      let mut filter = self.filter;
+      filter.level(tail)
+    });
+    let levels = || self.levels.iter().copied().chain(tail_level);
+    let floor = levels().fold(0.0f32, f32::max) * VOICE_SHARE;
+    let floor = floor.max(VOICE_FLOOR);
+    let mut spoken = Vec::new();
+    let (mut quiet, mut loud_seen) = (Vec::new(), false);
+    for (window, level) in self.samples.chunks(VOICE_WINDOW).zip(levels()) {
+      if level < floor {
+        quiet.push(window);
+        continue;
+      }
+      if loud_seen && quiet.len() <= PAUSE_WINDOWS {
+        spoken.append(&mut quiet);
+      }
+      quiet.clear();
+      loud_seen = true;
+      spoken.push(window);
+    }
+    spoken
+  }
+
+  /// The samples [`Heard::speech`] holds.
+  pub(super) fn speech_len(&self) -> usize {
+    self.spoken().iter().map(|window| window.len()).sum()
+  }
+
+  pub(super) fn speech(&self) -> Vec<f32> {
+    self.spoken().concat()
+  }
+}
+
 /// The speech of `samples`: its 20 ms windows that are loud enough, with the short pauses between them.
 pub(super) fn speech(samples: &[f32]) -> Vec<f32> {
-  // A first-order high pass at 300 Hz.
-  let keep = (-std::f32::consts::TAU * 300.0 / RATE as f32).exp();
-  let (mut input, mut output) = (0.0, 0.0);
-  let levels: Vec<f32> = samples
-    .chunks(VOICE_WINDOW)
-    .map(|window| {
-      let mut power = 0.0;
-      for &sample in window {
-        output = keep * (output + sample - input);
-        input = sample;
-        power += output * output;
-      }
-      (power / window.len() as f32).sqrt()
-    })
-    .collect();
-  let floor = levels.iter().fold(0.0f32, |a, &b| a.max(b)) * VOICE_SHARE;
-  let floor = floor.max(VOICE_FLOOR);
-  let mut speech = Vec::new();
-  let (mut quiet, mut loud_seen) = (Vec::new(), false);
-  for (window, level) in samples.chunks(VOICE_WINDOW).zip(levels) {
-    if level < floor {
-      quiet.push(window);
-      continue;
-    }
-    if loud_seen && quiet.len() <= PAUSE_WINDOWS {
-      quiet.iter().for_each(|pause| speech.extend_from_slice(pause));
-    }
-    quiet.clear();
-    loud_seen = true;
-    speech.extend_from_slice(window);
-  }
-  speech
+  let mut heard = Heard::default();
+  heard.push(samples);
+  heard.speech()
 }
 
 pub(super) struct Model {

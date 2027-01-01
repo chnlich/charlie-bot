@@ -1,7 +1,8 @@
 //! The speaker gate of one talk (`voice.talk.trial.enable_speaker_gate`): the relay gives it the page's frames, and it
 //! answers what goes to the voice service. An utterance runs from the page's start mark to its end mark. Once the
 //! talk has a match, the gate holds an utterance until [`DECIDE`] of speech or the end mark, then sends all of it or
-//! none of it.
+//! none of it. An utterance whose first [`speaker::MIN_SPEECH`] scores [`speaker::SURE`] or more goes at once; no
+//! utterance is dropped on so little.
 //!
 //! What the gate knows of a talk ([`TalkState`]) outlives the talk's relays, and with it a digest of the last dropped
 //! audio: a page that lost its connection before it heard of the drop sends that utterance again, and the gate drops it
@@ -136,7 +137,9 @@ fn samples_of(data: &str) -> Vec<f32> {
 struct Utterance {
   /// The frames not yet sent, or `None` once the utterance streams.
   held: Option<Vec<Message>>,
-  samples: Vec<f32>,
+  heard: speaker::Heard,
+  /// The gate has asked whether the utterance is clearly the person's.
+  asked_early: bool,
   scored: bool,
   dropped: bool,
 }
@@ -202,7 +205,9 @@ impl Gate {
       step.send.push(message);
       None
     };
-    self.utterance = Some(Utterance { held, samples: Vec::new(), scored: false, dropped: false });
+    let heard = speaker::Heard::default();
+    self.utterance =
+      Some(Utterance { held, heard, asked_early: false, scored: false, dropped: false });
     step
   }
 
@@ -223,11 +228,14 @@ impl Gate {
     if utterance.scored {
       return step;
     }
-    utterance.samples.extend(samples_of(data));
+    utterance.heard.push(&samples_of(data));
     let held = utterance.held.is_some();
-    let speech = speaker::speech(&utterance.samples);
-    if speech.len() >= DECIDE || (held && utterance.samples.len() >= HOLD_LIMIT) {
+    let speech = utterance.heard.speech_len();
+    if speech >= DECIDE || (held && utterance.heard.samples().len() >= HOLD_LIMIT) {
+      let speech = utterance.heard.speech();
       self.decide(speech, &mut step).await;
+    } else if held && !utterance.asked_early && speech >= speaker::MIN_SPEECH {
+      self.pass_if_sure(&mut step).await;
     }
     step
   }
@@ -247,19 +255,42 @@ impl Gate {
       None => step.send.push(message),
     }
     if !utterance.scored {
-      let speech = speaker::speech(&utterance.samples);
+      let speech = utterance.heard.speech();
       self.decide(speech, &mut step).await;
     }
     self.utterance = None;
     step
   }
 
+  /// Sends a held utterance whose first [`speaker::MIN_SPEECH`] is clearly the person's. Any other waits for
+  /// [`Gate::decide`].
+  async fn pass_if_sure(&mut self, step: &mut Step) {
+    let Some(utterance) = self.utterance.as_mut() else { return };
+    utterance.asked_early = true;
+    // The first utterance of a relay may be the dropped one sent again, which only `decide` can tell.
+    if self.first && self.talk.lock().expect("the talk state lock").dropped.is_some() {
+      return;
+    }
+    let mut speech = utterance.heard.speech();
+    speech.truncate(speaker::MIN_SPEECH);
+    let scorer = self.scorer.clone();
+    let score = waited(tokio::task::spawn_blocking(move || scorer.score(&speech))).await.flatten();
+    if score.is_none_or(|score| score < speaker::SURE) {
+      return;
+    }
+    utterance.scored = true;
+    self.first = false;
+    let mut state = self.talk.lock().expect("the talk state lock");
+    state.dropped = None;
+    state.apply(score);
+    step.send.extend(utterance.held.take().unwrap_or_default());
+  }
+
   /// Scores the utterance on `speech`. A held utterance is then sent or dropped.
   async fn decide(&mut self, mut speech: Vec<f32>, step: &mut Step) {
     let Some(utterance) = self.utterance.as_mut() else { return };
     utterance.scored = true;
-    let samples = std::mem::take(&mut utterance.samples);
-    let digest = utterance.held.is_some().then(|| digest_of(&samples));
+    let digest = utterance.held.is_some().then(|| digest_of(utterance.heard.samples()));
     let first = std::mem::replace(&mut self.first, false);
     if first && digest.is_some() && self.talk.lock().expect("the talk state lock").dropped == digest
     {

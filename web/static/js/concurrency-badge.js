@@ -17,6 +17,12 @@
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const CHART_HEIGHT = 150;
   const PANEL_EDGE_MARGIN = 8;
+  // Per range, the span of the moving average that the chart's line draws, and that span's name.
+  const AVERAGES = {
+    '24h': {seconds: 30 * 60, name: '30-min'},
+    '7d': {seconds: 2 * 60 * 60, name: '2-hour'},
+    all: {seconds: 24 * 60 * 60, name: '1-day'},
+  };
 
   let range = '7d';
   let pollTimer = null;
@@ -228,7 +234,7 @@
         if (seq !== requestSeq) return;
         setStatus('');
         renderPeak(history.peak);
-        drawChart(history.points || [], history.peak != null);
+        drawChart(history.points || [], history.peak != null, history.bucket_seconds);
       })
       .catch((error) => {
         if (seq !== requestSeq) return;
@@ -252,7 +258,27 @@
     return 'No agent ran in the recorded period.';
   }
 
-  function drawChart(data, hasRun) {
+  // The key that names the line and the shade. An empty text hides it.
+  function renderKey(text) {
+    const key = byId('concurrency-key');
+    if (!key) return;
+    key.textContent = text;
+    key.hidden = !text;
+  }
+
+  // Each point's mean over `size` neighbouring points, centred on it. Near an end of the series the window slides
+  // inward and keeps its length, so the ends average as many points as the middle does.
+  function movingAverage(values, size) {
+    const window = Math.min(size, values.length);
+    const sums = [0];
+    values.forEach((value) => sums.push(sums[sums.length - 1] + value));
+    return values.map((_, index) => {
+      const start = Math.max(0, Math.min(values.length - window, index - Math.floor(window / 2)));
+      return (sums[start + window] - sums[start]) / window;
+    });
+  }
+
+  function drawChart(data, hasRun, bucketSeconds) {
     const container = byId('concurrency-chart');
     if (!container) return;
     points = data;
@@ -261,6 +287,7 @@
     // plot's 150 px floor leaves the box. The panel then ends under the note instead of holding a blank
     // box, which at a phone's width covers the page's first card.
     container.classList.toggle('cb-chart-empty', !points.length || !hasRun);
+    renderKey(points.length && hasRun ? `Line: ${AVERAGES[range].name} average · Shade: peaks` : '');
     if (!points.length) {
       container.innerHTML = '<p class="cb-empty">No run records yet.</p>';
       return;
@@ -280,8 +307,13 @@
     const step = points.length > 1 ? (width - 2) / (points.length - 1) : 0;
     const xAt = (index) => 1 + index * step;
     const yAt = (value) => plotBottom - (plotBottom - plotTop) * (value / maximum);
-    const segments = points.map((point, index) => `${index === 0 ? 'M' : 'L'}${xAt(index).toFixed(1)},${yAt(point.running).toFixed(1)}`);
-    const area = `${segments.join('')}L${xAt(points.length - 1).toFixed(1)},${plotBottom}L1,${plotBottom}Z`;
+    const pathThrough = (values) => values
+      .map((value, index) => `${index === 0 ? 'M' : 'L'}${xAt(index).toFixed(1)},${yAt(value).toFixed(1)}`)
+      .join('');
+    const running = points.map((point) => point.running);
+    const averages = movingAverage(running, Math.round(AVERAGES[range].seconds / bucketSeconds));
+    const averagePath = pathThrough(averages);
+    const area = `${pathThrough(running)}L${xAt(points.length - 1).toFixed(1)},${plotBottom}L1,${plotBottom}Z`;
     const first = points[0].t;
     const last = points[points.length - 1].t;
     const axisTop = `<line class="cb-grid" x1="1" y1="${yAt(maximum)}" x2="${width - 1}" y2="${yAt(maximum)}"></line>`
@@ -294,22 +326,22 @@
         <text class="cb-axis" x="1" y="${height - 4}">${dayLabel(first)}</text>
         <text class="cb-axis" x="${width - 1}" y="${height - 4}" text-anchor="end">${dayLabel(last)}</text>
         <path class="cb-area" d="${area}"></path>
-        <path class="cb-line" d="${segments.join('')}"></path>
+        <path class="cb-line" d="${averagePath}"></path>
         <line class="cb-cursor" x1="0" y1="${plotTop}" x2="0" y2="${plotBottom}" visibility="hidden"></line>
         <circle class="cb-dot-mark" cx="0" cy="0" r="3" visibility="hidden"></circle>
       </svg>
       <div class="cb-ptip" hidden></div>`;
-    layout = {width, height, plotTop, plotBottom, step, xAt, yAt, box: container, svg: container.querySelector('svg')};
+    layout = {width, step, xAt, yAt, averages, averageName: AVERAGES[range].name, box: container};
   }
 
   function showPointTip(clientX) {
     if (!layout || !points.length) return;
     const rect = layout.box.getBoundingClientRect();
     const offset = clientX - rect.left;
-    const index = Math.max(0, Math.min(points.length - 1, Math.round(offset / (layout.step || 1))));
+    const index = Math.max(0, Math.min(points.length - 1, Math.round((offset - 1) / (layout.step || 1))));
     const point = points[index];
     const x = layout.xAt(index);
-    const y = layout.yAt(point.running);
+    const y = layout.yAt(layout.averages[index]);
     const cursor = layout.box.querySelector('.cb-cursor');
     const mark = layout.box.querySelector('.cb-dot-mark');
     const tip = layout.box.querySelector('.cb-ptip');
@@ -320,12 +352,14 @@
     mark.setAttribute('cx', x.toFixed(1));
     mark.setAttribute('cy', y.toFixed(1));
     mark.setAttribute('visibility', 'visible');
-    tip.textContent = `${instantLabel(point.t)} · ${point.running} running (${point.manager} manager · ${point.worker} worker)`;
+    tip.textContent = `${instantLabel(point.t)} · peak ${point.running} (${point.manager} manager · ${point.worker} worker)\n`
+      + `${layout.averageName} average of peaks: ${layout.averages[index].toFixed(1)}`;
     tip.hidden = false;
     // Keep the whole label inside the chart, so the panel's right edge never clips it.
     const half = tip.offsetWidth / 2;
     tip.style.left = `${Math.max(half + 2, Math.min(layout.width - half - 2, x)).toFixed(1)}px`;
-    tip.style.top = `${Math.max(28, y).toFixed(1)}px`;
+    // The label stands 1.3 of its own height above `top` (.cb-ptip), so this floor keeps it under the chart's top edge.
+    tip.style.top = `${Math.max(tip.offsetHeight * 1.3, y).toFixed(1)}px`;
   }
 
   document.addEventListener('click', (event) => {

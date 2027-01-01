@@ -41,7 +41,10 @@
         </div>
         <button type="button" id="concurrency-close" class="cb-close" aria-label="Close">{{ icon('close', 16) }}</button>
       </div>
-      <p id="concurrency-peak" class="cb-peak"></p>
+      <div class="cb-summary">
+        <p id="concurrency-peak" class="cb-peak"></p>
+        <span id="concurrency-key" class="cb-key" hidden></span>
+      </div>
       <div id="concurrency-chart" class="cb-chart"></div>
       <p id="concurrency-status" class="cb-status" hidden></p>
     </div>

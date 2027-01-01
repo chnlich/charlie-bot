@@ -15,9 +15,10 @@
 //!     listing, one stat and one typed read per file).
 
 use std::convert::Infallible;
-use std::fs;
+use std::fs::{self, File};
 use std::os::fd::AsFd;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::Context as _;
@@ -27,6 +28,7 @@ use charliebot_state_db::{
 };
 use charliebot_store::metadata::{SessionMetadata, read_session_metadata};
 use nix::fcntl::{PosixFadviseAdvice, posix_fadvise};
+use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 
 /// The corpus size when no size lists are given: the live counts rounded.
@@ -77,14 +79,14 @@ fn generate(
   let sessions_dir = dir.join("sessions");
   fs::create_dir_all(&sessions_dir)?;
   let db_path = dir.join("state.sqlite3");
-  let session_sizes = std::sync::Arc::new(session_sizes);
-  let run_sizes = std::sync::Arc::new(run_sizes);
+  let session_sizes = Arc::new(session_sizes);
+  let run_sizes = Arc::new(run_sizes);
   let db = StateDb::open(&db_path, OpenOptions::default())?;
   let mut first = 0;
   while first < sessions {
     let last = (first + GENERATE_BATCH).min(sessions);
-    let ss = std::sync::Arc::clone(&session_sizes);
-    let rs = std::sync::Arc::clone(&run_sizes);
+    let ss = Arc::clone(&session_sizes);
+    let rs = Arc::clone(&run_sizes);
     db.write(move |tx| {
       for i in first..last {
         let id = session_id(i);
@@ -116,12 +118,12 @@ fn generate(
   drop(db);
   // One clean file for the measurement: fold the WAL back and drop the side files.
   {
-    let conn = rusqlite::Connection::open(&db_path).context("reopen the generated database")?;
+    let conn = Connection::open(&db_path).context("reopen the generated database")?;
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").context("checkpoint")?;
   }
   // The `metadata.json` files the file-side pass reads; each is the row's `doc` byte for byte.
   let metas = (0..sessions).collect::<Vec<_>>();
-  let ss = std::sync::Arc::clone(&session_sizes);
+  let ss = Arc::clone(&session_sizes);
   let written = parallel_walk::map(&metas, |&i| -> std::io::Result<()> {
     let id = session_id(i);
     let dir = sessions_dir.join(&id);
@@ -307,7 +309,7 @@ fn session_dir_names(sessions_dir: &Path) -> std::io::Result<Vec<String>> {
 }
 
 fn drop_file_cache(path: &Path) {
-  if let Ok(file) = fs::File::open(path) {
+  if let Ok(file) = File::open(path) {
     let _ = posix_fadvise(file.as_fd(), 0, 0, PosixFadviseAdvice::POSIX_FADV_DONTNEED);
   }
 }

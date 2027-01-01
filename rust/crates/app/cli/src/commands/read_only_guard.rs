@@ -62,6 +62,8 @@ fn run(lookups: bool, input: &mut impl Read, output: &mut impl Write) -> Result<
 
 #[cfg(test)]
 mod tests {
+  use std::path::Path;
+
   use serde_json::json;
 
   use super::*;
@@ -100,7 +102,7 @@ mod tests {
     let store = charliebot_core::config::sessions_dir_in(
       &charliebot_core::home::charliebot_home_dir().expect("the test home resolves"),
     );
-    let call = |path: &std::path::Path| {
+    let call = |path: &Path| {
       json!({
         "tool_name": "Grep",
         "tool_input": {"pattern": "needle", "path": path},

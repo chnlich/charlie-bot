@@ -987,7 +987,7 @@ mod tests {
   #[test]
   fn bounded_lookup_cases_hold_no_scan_form() {
     let commands: [&str; 5] = [
-      "charliebot session tree --root 28f1df1f --include-archived --limit 500",
+      "charliebot session tree --root 7d3e5a19 --include-archived --limit 500",
       r"rg -l -F X ~/.charliebot/sessions -g 'chat_events*.jsonl'",
       r"rg -l -F X ~/.charliebot/sessions -g '*.md'",
       "find / -maxdepth 4 -name X",
@@ -1322,7 +1322,7 @@ mod tests {
   #[test]
   fn allowed_command_prints_nothing() {
     let (result, output) = run_input(&hook_input(
-      "charliebot session tree --root 28f1df1f --include-archived --limit 500",
+      "charliebot session tree --root 7d3e5a19 --include-archived --limit 500",
     ));
     result.unwrap();
     assert!(output.is_empty());

@@ -1861,53 +1861,54 @@ mod tests {
   }
 
   #[test]
-  fn replay_fixtures_match_table_in_section_4_2() {
+  fn mixed_reads_respect_approval_exemptions_and_the_output_limit() {
     let temp_session = tempfile::tempdir().unwrap();
     let session_path = temp_session.path();
     let artifacts_dir = session_path.join("artifacts");
     std::fs::create_dir_all(&artifacts_dir).unwrap();
-    let plan_02 = artifacts_dir.join("plan_02_v4.html");
-    std::fs::write(&plan_02, "plan content").unwrap();
-    let und_file = artifacts_dir.join("understanding_reset_aware_lb_v1.html");
-    std::fs::write(&und_file, "understanding content").unwrap();
+    let plan_file = artifacts_dir.join("plan_07_v3.html");
+    std::fs::write(&plan_file, "plan content").unwrap();
+    let und_file = artifacts_dir.join("understanding_05_v2.html");
+    std::fs::write(&und_file, "notes content").unwrap();
 
-    let specs_dir = session_path.join("specs").join("v6");
+    let specs_dir = session_path.join("specs").join("v3");
     std::fs::create_dir_all(&specs_dir).unwrap();
 
     let cwd_str = session_path.to_str().unwrap();
 
-    // R10: f3286173
-    // `sed -n '249,269p;331,354p' artifacts/plan_02_v4.html | head -c 12000`
-    let r10_cmd = "sed -n '249,269p;331,354p' artifacts/plan_02_v4.html | head -c 12000";
-    assert_eq!(bash_class(r10_cmd, Some(cwd_str)), Some("approval_object"));
+    // row-11: 9c4e1b02
+    // `sed -n '152,172p;408,431p' artifacts/plan_07_v3.html | head -c 12000`
+    let r11_cmd = "sed -n '152,172p;408,431p' artifacts/plan_07_v3.html | head -c 12000";
+    assert_eq!(bash_class(r11_cmd, Some(cwd_str)), Some("approval_object"));
 
-    // R55: 5d3fbd02 raw material
-    let r55_cmd = "ls ~/scripts/20261109_quota_reset_replay/; wc -c ~/scripts/report.md; grep -n '^#' ~/scripts/report.md";
-    assert_eq!(bash_class(r55_cmd, Some(cwd_str)), None);
+    // row-27: 8d31c7e4 raw material
+    let r27_cmd = "ls ~/scripts/20270314_batch_export_replay/; wc -c ~/scripts/digest.md; grep -n '^#' ~/scripts/digest.md";
+    assert_eq!(bash_class(r27_cmd, Some(cwd_str)), None);
 
-    // 0ad72837: mixed command with existing specs/v6
-    let cmd_0ad72837 = "wc -c artifacts/understanding_reset_aware_lb_v1.html; ls specs/v6; grep -c LESSONS LESSONS.md";
-    assert_eq!(bash_class(cmd_0ad72837, Some(cwd_str)), None);
+    // row-56: 2f9a04bd mixed command with existing specs/v3
+    let r56_cmd =
+      "wc -c artifacts/understanding_05_v2.html; ls specs/v3; grep -c LESSONS LESSONS.md";
+    assert_eq!(bash_class(r56_cmd, Some(cwd_str)), None);
 
-    // Full hook event execution for R10, R55, and 0ad72837
+    // Full hook event execution for row-11, row-27, and row-56
     let home = RunHome::new();
 
-    // R10 passes because it is exempt (approval_object), at any size
+    // row-11 passes because it is exempt (approval_object), at any size
     let (res, out) =
-      run_event_with_flags(&home, &bash_event_with_cwd(r10_cmd, "x".repeat(4_610), cwd_str), true);
+      run_event_with_flags(&home, &bash_event_with_cwd(r11_cmd, "x".repeat(5_238), cwd_str), true);
     res.unwrap();
-    assert!(out.is_empty(), "R10 is exempt and passes unwithheld");
+    assert!(out.is_empty(), "row-11 is exempt and passes unwithheld");
 
-    // R55: 1,487 characters are within the limit, so it passes
+    // row-27: 1,936 characters are within the limit, so it passes
     let (res, out) =
-      run_event_with_flags(&home, &bash_event_with_cwd(r55_cmd, "x".repeat(1_487), cwd_str), true);
+      run_event_with_flags(&home, &bash_event_with_cwd(r27_cmd, "x".repeat(1_936), cwd_str), true);
     res.unwrap();
-    assert!(out.is_empty(), "R55 is within the limit and passes unwithheld");
+    assert!(out.is_empty(), "row-27 is within the limit and passes unwithheld");
 
-    // 0ad72837: 12,001 characters are over the limit -> withheld
+    // row-56: 12,001 characters are over the limit -> withheld
     let (res, out) = run_event_with_flags(
       &home,
-      &bash_event_with_cwd(cmd_0ad72837, "x".repeat(OUTPUT_LIMIT_CHARS + 1), cwd_str),
+      &bash_event_with_cwd(r56_cmd, "x".repeat(OUTPUT_LIMIT_CHARS + 1), cwd_str),
       true,
     );
     res.unwrap();

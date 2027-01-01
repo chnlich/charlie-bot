@@ -66,10 +66,10 @@ pub fn declared_window_by_run_kind(run_kind: RunKind) -> u64 {
 
 /// Whether a run of this kind on this model writes its prompt cache for five minutes instead of the hour that Claude
 /// Code asks for on a subscription login. A five-minute write costs 1.25x the input price and an hour's costs 2x, but a
-/// run that pauses longer than the lifetime writes its context again. Over each run's real gaps between calls from
-/// 2026-12-22 to 2026-12-28, rewrites included, five minutes saved about USD 532 of 2,964 on Opus work runs and USD 161
-/// of 514 on conditions checks. It cost more on review runs (resumed after their cache expired), Sonnet work runs (which
-/// wait on long commands) and manager turns. A gateway or API-key run gets five minutes either way.
+/// run that pauses longer than the lifetime writes its context again. Measured over each run's gaps between calls,
+/// rewrites included, five minutes cost about 18 percent less on Opus work runs and about 31 percent less on condition
+/// checks. It cost more on review runs (resumed after their cache expired), Sonnet work runs (which wait on long
+/// commands) and manager turns. A gateway or API-key run gets five minutes either way.
 pub(crate) fn use_short_cache(
   run_kind: RunKind,
   model: Option<&str>,

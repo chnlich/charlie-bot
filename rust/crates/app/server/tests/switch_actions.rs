@@ -32,7 +32,7 @@ const THINKING_BACKEND: &str = "codex-synthetic";
 const VOICE_BACKEND: &str = "gemini";
 /// The sentence the stand-in model answers with, and the transcription the stand-in voice provider gives.
 const ANSWER: &str = "HELLO";
-const TRANSCRIPT: &str = "the quick brown fox jumps over the lazy dog";
+const TRANSCRIPT: &str = "This is a made-up voice sample for the release switch check.";
 
 /// How the stand-in model answers a turn.
 #[derive(Clone, Copy)]

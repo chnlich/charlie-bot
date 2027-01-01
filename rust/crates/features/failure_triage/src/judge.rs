@@ -442,13 +442,13 @@ mod tests {
 
   #[test]
   fn a_citation_may_omit_a_leading_date_and_backticks() {
-    let candidate = "2026-09-09 — `charliebot delegate` rejects a local base branch that is ahead of its remote; pin \
-                     the base with the full commit sha (session 67af29dd)";
+    let candidate = "2027-02-11 — `kestrel paint` prints a blank tile when the palette is empty; choose a color \
+                     from the swatch book (session 4f9a2c71)";
     let answer = serde_json::json!({
       "why": "it matches",
       "verdict": "known_pattern",
-      "lessons_ref": "charliebot delegate rejects a local base branch that is ahead of its remote; pin the base with \
-                      the full commit sha (session 67af29dd)",
+      "lessons_ref": "kestrel paint prints a blank tile when the palette is empty; choose a color \
+                      from the swatch book (session 4f9a2c71)",
       "fix_scope": "",
     })
     .to_string();
@@ -458,12 +458,12 @@ mod tests {
 
   #[test]
   fn a_citation_may_omit_a_leading_date_and_session_prefix() {
-    let candidate = "2026-10-22 (session 28f1df1f-b557-5c1f-b4a3-d5fd12fccc50) — Seven parallel DeepSeek Flash \
-                     audits over the flash service's concurrency cap";
+    let candidate = "2027-03-02 (session aa6f50c2-f832-4131-b7ff-19d35a46cc77) — Nine missing Kestrel sprites \
+                     after the atlas rotated";
     let answer = serde_json::json!({
       "why": "it matches",
       "verdict": "known_pattern",
-      "lessons_ref": "Seven parallel DeepSeek Flash audits over the flash service's concurrency cap",
+      "lessons_ref": "Nine missing Kestrel sprites after the atlas rotated",
       "fix_scope": "",
     })
     .to_string();

@@ -197,9 +197,8 @@ export async function seedForYouTargets(api, sessions) {
   return { large, typical };
 }
 
-// Creates and seeds the sparse target: a session of its own whose only For-you row is its marker, the 8dcbbccc shape
-// (a few For-you rows in a long log). The bench creates it after it counts its view, since the view counts the bench's
-// sessions and this one is not among them.
+// Seed a long log whose only For-you row is its marker. Create the session after counting the bench view so the
+// extra session stays out of that count.
 export async function seedSparseTarget(api, backendId) {
   const tag = randomTag();
   const session = await api.createSession(`pn-${tag}-sparse`, backendId);

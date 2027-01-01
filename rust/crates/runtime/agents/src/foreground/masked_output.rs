@@ -1,5 +1,6 @@
 //! Runs a call's command with its stdout and stderr relayed through the secret mask, so the agent CLI never reads a
-//! stored value: not for the model, the run log or its own transcript, whether the command succeeds or fails.
+//! stored value or a token shape: not for the model, the run log or its own transcript, whether the command succeeds
+//! or fails.
 //!
 //! The relay streams. A stream that is a terminal is left as it is, because a pipe would change what the command does;
 //! a post-tool hook is what masks it. Stdout and stderr that are one file share one pipe, which keeps their order.
@@ -25,6 +26,8 @@ struct Stream {
   reader: Option<PipeReader>,
   target: RawFd,
   pending: Vec<u8>,
+  /// The byte before `pending[0]` in the stream, which a token shape's boundary reads.
+  left: Option<u8>,
 }
 
 impl Stream {
@@ -32,7 +35,7 @@ impl Stream {
   fn open(target: RawFd, attach: impl FnOnce(PipeWriter) -> io::Result<()>) -> io::Result<Self> {
     let (reader, writer) = io::pipe()?;
     attach(writer)?;
-    Ok(Self { reader: Some(reader), target, pending: Vec::new() })
+    Ok(Self { reader: Some(reader), target, pending: Vec::new(), left: None })
   }
 
   /// Read once and write what the mask releases; the byte count, 0 at the end of the stream. A target that no longer
@@ -49,7 +52,7 @@ impl Stream {
     };
     self.pending.extend_from_slice(&chunk[..count]);
     let mut output = Vec::new();
-    mask.drain(&mut self.pending, count == 0, &mut output);
+    mask.drain(&mut self.pending, count == 0, &mut self.left, &mut output);
     if write_all(self.target, &output).is_err() || count == 0 {
       self.reader = None;
     }
@@ -113,24 +116,22 @@ pub(super) fn run_masked(
   spawn: impl FnOnce(&mut Command) -> io::Result<Child>,
 ) -> io::Result<ExitStatus> {
   let mut streams = Vec::new();
-  if !mask.is_empty() {
-    let [stdout, stderr] = targets;
-    let shared = !is_terminal(stdout) && same_file(stdout, stderr)?;
-    if !is_terminal(stdout) {
-      streams.push(Stream::open(stdout, |writer| {
-        if shared {
-          command.stderr(Stdio::from(writer.try_clone()?));
-        }
-        command.stdout(Stdio::from(writer));
-        Ok(())
-      })?);
-    }
-    if !shared && !is_terminal(stderr) {
-      streams.push(Stream::open(stderr, |writer| {
-        command.stderr(Stdio::from(writer));
-        Ok(())
-      })?);
-    }
+  let [stdout, stderr] = targets;
+  let shared = !is_terminal(stdout) && same_file(stdout, stderr)?;
+  if !is_terminal(stdout) {
+    streams.push(Stream::open(stdout, |writer| {
+      if shared {
+        command.stderr(Stdio::from(writer.try_clone()?));
+      }
+      command.stdout(Stdio::from(writer));
+      Ok(())
+    })?);
+  }
+  if !shared && !is_terminal(stderr) {
+    streams.push(Stream::open(stderr, |writer| {
+      command.stderr(Stdio::from(writer));
+      Ok(())
+    })?);
   }
   let mut child = spawn(&mut command)?;
   // The command holds the write ends; a pipe ends only when they are closed.

@@ -166,6 +166,34 @@ fn run_call(session: &TestSession, command: &str) -> Output {
     .expect("the charliebot binary runs")
 }
 
+/// `run_call` under a profile home and extra environment, so a test controls the mask's sources.
+fn run_call_home(
+  session: &TestSession,
+  command: &str,
+  home: &Path,
+  envs: &[(&str, &str)],
+) -> Output {
+  let mut call = Command::new(env!("CARGO_BIN_EXE_charliebot"));
+  call
+    .args([
+      "foreground-call",
+      "--cmd-hex",
+      &encode_hex(command),
+      "--deadline-secs",
+      DEADLINE_SECS,
+      "--stop-secs",
+      STOP_SECS,
+    ])
+    .env(SESSION_CGROUP_ENV, &session.dir)
+    .env("DBUS_SESSION_BUS_ADDRESS", "disabled:")
+    .env("XDG_RUNTIME_DIR", &session.runtime)
+    .env("CHARLIEBOT_HOME", home);
+  for (name, value) in envs {
+    call.env(name, value);
+  }
+  call.output().expect("the charliebot binary runs")
+}
+
 fn stdout(output: &Output) -> String {
   String::from_utf8_lossy(&output.stdout).into_owned()
 }
@@ -703,6 +731,77 @@ fn a_call_outside_a_run_without_the_wrapper_variable_runs() {
     .expect("the charliebot binary runs");
   assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
   assert_eq!(stdout(&output), "ok\n");
+}
+
+/// A command's output is masked by token shape with no credentials file: a JSON answer's
+/// `access_token` becomes one mask text and the JSON around it is unchanged.
+#[test]
+#[ignore = "integration"]
+fn a_token_shaped_value_in_a_commands_output_is_masked() {
+  let session = TestSession::new("token-mask");
+  let home = tempfile::tempdir().unwrap();
+  let run = |ch: char, n: usize| std::iter::repeat_n(ch, n).collect::<String>();
+  let jwt = format!("eyJ{}.eyJ{}.{}", run('a', 57), run('b', 811), run('c', 342));
+  let command = format!("printf '%s' '{{\"access_token\":\"{jwt}\",\"note\":\"ok\"}}'");
+  let output = run_call_home(&session, &command, home.path(), &[]);
+  assert_eq!(
+    stdout(&output),
+    "{\"access_token\":\"<masked: JWT>\",\"note\":\"ok\"}",
+    "stderr: {}",
+    stderr(&output)
+  );
+}
+
+/// The run's own token is masked by value while the session id stays readable.
+#[test]
+#[ignore = "integration"]
+fn the_run_token_is_masked_and_the_session_id_stays_readable() {
+  let session = TestSession::new("run-token-mask");
+  let home = tempfile::tempdir().unwrap();
+  let token = "synthetic-run-token-0123456789abcdef";
+  let session_id = "6f1c2d3e-0000-4000-8000-000000000000";
+  // A call that carries a run token must also carry the agent gh wrapper, ahead of any other `gh`.
+  let wrapper_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime/agents/gh_wrapper");
+  let wrapper = wrapper_dir.join("gh").display().to_string();
+  let path = format!("{}:{}", wrapper_dir.display(), std::env::var("PATH").unwrap());
+  let output = run_call_home(
+    &session,
+    "echo \"$CHARLIEBOT_RUN_TOKEN $CHARLIEBOT_SESSION_ID\"",
+    home.path(),
+    &[
+      ("CHARLIEBOT_RUN_TOKEN", token),
+      ("CHARLIEBOT_SESSION_ID", session_id),
+      (charliebot_agents::gh_wrapper::WRAPPER_PATH_VAR, &wrapper),
+      ("PATH", &path),
+    ],
+  );
+  assert_eq!(
+    stdout(&output),
+    format!("<masked: run token> {session_id}\n"),
+    "stderr: {}",
+    stderr(&output)
+  );
+}
+
+/// An AWS session token in a command's JSON output is masked by shape; the access key id and
+/// the expiration stay readable.
+#[test]
+#[ignore = "integration"]
+fn an_aws_session_token_in_a_commands_output_is_masked() {
+  let session = TestSession::new("aws-token-mask");
+  let home = tempfile::tempdir().unwrap();
+  let run = |ch: char, n: usize| std::iter::repeat_n(ch, n).collect::<String>();
+  let token = format!("IQoJb3JpZ2lu{}{}{}==", run('a', 80), run('+', 60), run('/', 70));
+  let command = format!(
+    "printf '%s' '{{\"AccessKeyId\":\"ASIAIOSFODNN7EXAMPLE\",\"SessionToken\":\"{token}\",\"Expiration\":\"2027-01-01T00:00:00Z\"}}'"
+  );
+  let output = run_call_home(&session, &command, home.path(), &[]);
+  assert_eq!(
+    stdout(&output),
+    "{\"AccessKeyId\":\"ASIAIOSFODNN7EXAMPLE\",\"SessionToken\":\"<masked: AWS session token>\",\"Expiration\":\"2027-01-01T00:00:00Z\"}",
+    "stderr: {}",
+    stderr(&output)
+  );
 }
 
 /// The head and the body of the one HTTP request that `stream` carries.

@@ -1,11 +1,11 @@
-//! `charliebot secret-mask`: the post-tool hook that masks the stored secret values in a tool's output
+//! `charliebot secret-mask`: the post-tool hook that masks the secret values and token shapes in a tool's output
 //! (`charliebot_core::secret_mask`). A shell command's output is already masked by the call entry; this hook covers the
 //! file reads and the other tools.
 //!
 //! It answers three shapes. Claude Code takes the response in its own shape as `updatedToolOutput`, which also reaches
 //! its run log and transcript, and names the file that holds a long output. Devin (`--devin`) takes one string. agy,
-//! whose event carries `toolCall`, takes `overwriteResult`. An output without a stored value gets no answer (agy: an
-//! empty object). A successful call alone can be changed: Claude Code ignores a replacement for a failed one.
+//! whose event carries `toolCall`, takes `overwriteResult`. An output without a value or a token gets no answer (agy:
+//! an empty object). A successful call alone can be changed: Claude Code ignores a replacement for a failed one.
 
 use std::ffi::OsString;
 use std::fs::Permissions;
@@ -48,10 +48,8 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     .map_err(|error| CliExit::usage(format!("could not resolve the CharlieBot home: {error}")))?;
   let (mask, fault) = SecretMask::load_partial(&home);
   if let Some(error) = fault {
-    // With a value to mask, the answer matters more than the status: a failed hook's answer is dropped.
-    if mask.is_empty() {
-      return Err(CliExit::usage(error.to_string()));
-    }
+    // The token shapes mask whatever the broken source cannot load, so the answer always matters
+    // more than the status: a failed hook's answer is dropped.
     eprintln!("secret-mask: {error}");
   }
   report_uncovered(SECRET_MASK_SUBCOMMAND, &mask);
@@ -99,9 +97,6 @@ pub fn report_uncovered(command: &str, mask: &SecretMask) {
 /// Mask the event's `tool_response` in place, and the file that Claude Code saved a long output to when the response
 /// names one. Whether the response changed.
 pub fn mask_tool_response(mask: &SecretMask, event: &mut Value) -> Result<bool, CliExit> {
-  if mask.is_empty() {
-    return Ok(false);
-  }
   let Some(response) = event.get_mut(RESPONSE_FIELD) else {
     return Ok(false);
   };
@@ -275,5 +270,70 @@ mod tests {
       answer(&mask, &agy, false),
       Some(json!({"overwriteResult": format!("1: {ALPHA_MASK}")}))
     );
+  }
+
+  /// The token forms and the mask text each becomes, built from repeated characters.
+  fn token_forms() -> Vec<(String, &'static str)> {
+    let run = |ch: char, n: usize| std::iter::repeat_n(ch, n).collect::<String>();
+    let jwt = format!("eyJ{}.eyJ{}.{}", run('a', 57), run('b', 811), run('c', 342));
+    let jwe = format!(
+      "eyJ{}.eyJ{}.{iv}.{ct}.{tag}",
+      run('a', 173),
+      run('d', 19),
+      iv = run('e', 16),
+      ct = run('f', 1914),
+      tag = run('g', 22),
+    );
+    vec![
+      (jwt.clone(), "<masked: JWT>"),
+      (jwe, "<masked: JWE>"),
+      (format!("dapi{}-1", run('0', 8) + run('a', 24).as_str()), "<masked: Databricks token>"),
+      (
+        format!("github_pat_{}", run('a', 40) + run('_', 20).as_str() + run('b', 22).as_str()),
+        "<masked: GitHub token>",
+      ),
+      (format!("ghp_{}", run('a', 20) + run('B', 16).as_str()), "<masked: GitHub token>"),
+      (format!("gho_{}", run('c', 36)), "<masked: GitHub token>"),
+      (format!("ghu_{}", run('d', 36)), "<masked: GitHub token>"),
+      (format!("ghr_{}", run('e', 36)), "<masked: GitHub token>"),
+      (format!("ghs_1234567890_{jwt}"), "<masked: GitHub token>"),
+      (
+        format!("ya29.{}.{}.{}", run('a', 20), run('b', 20), run('c', 20)),
+        "<masked: Google OAuth token>",
+      ),
+      (
+        format!("IQoJb3JpZ2lu{}{}{}==", run('a', 80), run('+', 60), run('/', 70)),
+        "<masked: AWS session token>",
+      ),
+    ]
+  }
+
+  #[test]
+  fn each_token_shape_is_masked_in_the_claude_devin_and_agy_answers() {
+    let home = tempfile::tempdir().unwrap();
+    // No credentials.yaml: the shapes need no stored value.
+    let mask = SecretMask::load(home.path()).unwrap();
+    for (token, text) in token_forms() {
+      let output = format!("got {token} end");
+      let masked = format!("got {text} end");
+      let bash = post("Bash", json!({"stdout": output, "stderr": "", "interrupted": false}));
+      assert_eq!(
+        answer(&mask, &bash, false).unwrap()["hookSpecificOutput"]["updatedToolOutput"]["stdout"],
+        json!(masked),
+        "claude {text}"
+      );
+      let devin = post("exec", json!({"success": true, "output": output, "error": null}));
+      assert_eq!(
+        answer(&mask, &devin, true).unwrap()["hookSpecificOutput"]["updatedToolOutput"],
+        json!(masked),
+        "devin {text}"
+      );
+      let agy = json!({"toolCall": {"name": "run"}, "result": output, "error": ""});
+      assert_eq!(
+        answer(&mask, &agy, false),
+        Some(json!({"overwriteResult": masked})),
+        "agy {text}"
+      );
+    }
   }
 }

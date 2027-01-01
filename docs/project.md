@@ -211,7 +211,7 @@ The profile uses Starlark in `config.star` when present and otherwise `config.ya
 - Keep `slack.bot_token` raw for server-down alerts. A raw `charliebot.access_key` keeps login available during a vault outage.
 - Use raw entries for trial or improve tools that copy credentials to another profile or host. Replace references before rolling back to a version without reference support.
 
-**Masking.** Agent tool output masks stored secrets: values under credential keys ending in `key`, `token`, `secret` or `password`, and secrets from the extra files below. Every masked value must be at least 16 characters long, so shorter ones stay readable. Split or encoded values can escape masking (`rust/crates/infra/core/src/secret_mask.rs`).
+**Masking.** Agent tool output masks stored secrets: values under credential keys ending in `key`, `token`, `secret` or `password`, the run's own `CHARLIEBOT_RUN_TOKEN`, and secrets from the extra files below. Every masked value must be at least 16 characters long, so shorter ones stay readable. It also masks tokens by shape — JWTs, JWEs, Databricks, GitHub, Google `ya29.` and AWS session tokens — which need no stored value (`rust/crates/infra/core/src/secret_mask.rs`). Split or encoded values can escape masking.
 
 List extra sources in `paths.secret_files`. Supported forms include JSON and `KEY=value` with those key endings, netrc passwords, private key body lines and single-line values. Short key lines can remain visible. Check reported paths for unreadable or unsupported files (`rust/crates/infra/core/src/secret_mask/files.rs`).
 

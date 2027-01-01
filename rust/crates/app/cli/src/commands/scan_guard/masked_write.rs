@@ -1,11 +1,11 @@
-//! Refuses a write that adds the mask text of a stored secret (`charliebot_core::secret_mask`) to an existing file. An
-//! agent reads `<masked: credentials.yaml section.key>` where the file holds the value, so writing that view back
-//! replaces the value with the mask text.
+//! Refuses a write that adds the mask text of a stored secret or a token shape (`charliebot_core::secret_mask`)
+//! to an existing file. An agent reads `<masked: credentials.yaml section.key>` where the file holds the value, so
+//! writing that view back replaces the value with the mask text.
 //!
 //! A write adds a mask text when its new content holds more occurrences of it than the content it replaces. Every loss
 //! of a masked value raises that count, and a document that already quotes the mask text stays editable. The counted
-//! texts are the mask texts of the values the profile masks now. For the profile's own `credentials.yaml`, every text
-//! of the mask's form counts, so a file that does not parse is guarded too.
+//! texts are the mask texts of the values the profile masks now and of the token shapes. For the profile's own
+//! `credentials.yaml`, every text of the mask's form counts, so a file that does not parse is guarded too.
 //!
 //! A shell command's output is masked after the command ends, so a command moves a mask text into a file only when its
 //! own text holds it. Its write targets come from the `metadata_write` traversal.

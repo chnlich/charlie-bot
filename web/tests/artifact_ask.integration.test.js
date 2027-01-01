@@ -18,17 +18,18 @@ const {launchChrome, saveProofScreenshot, stopChrome} = require('./lib/browser_d
 
 const WEB_DIR = path.join(__dirname, '..');
 const SHOTS_DIR = process.env.CHARLIEBOT_ASK_SHOTS;
-const PAGE_PATH = '/sessions/owner-session/artifacts/report.html';
+const PAGE_PATH = '/sessions/owner-session/artifacts/recipes.html';
 const ASK_PATH = '/api/artifacts/page-ask';
-const PASSAGE = '这种写法已经有人在用：部件模型的训练作业共用一个函数，配置作为参数传进去。所以新的作业类型不用加新功能，只加种类这一段。';
-const ANSWER = '是 Bowen Example 写的，2026-12-07 随部件模型第一阶段的训练改动加进来（[提交 2b6d5e6]'
-  + '(https://github.com/example/synthetic/commit/2b6d5e6)）。主分支上这个文件的历史只显示 Antonio Example，那是 '
-  + 'Antonio 12-14 把整条分支合进主分支（[PR #12](https://github.com/example/synthetic/pull/12)），函数不是 Antonio '
-  + '写的。<img src=x onerror="window.__ran=1"><script>window.__ran=1</script> ![pixel][r]\n\n[r]: /pixel.png';
-const FILE = {text: 'reading shared.star', href: '/absolute_filepath/srv/repo/jobs/shared.star'};
-const SHORT_LOOKUPS = [FILE, {text: 'reading the history of shared.star'}];
+const PASSAGE = '食谱站的面包页和蛋糕页共用一个用量格式化函数。比如半杯牛奶，编辑只要填入数字和单位，两个页面都会显示成「½ 杯牛奶」。';
+const ANSWER = '林小麦在 2025-04-03 给面包页加了这个函数（[提交 8ad47cf]'
+  + '(https://code.example.org/flour/recipes/commit/8ad47cf)）。她把蛋糕页也接上后，周青梨对照两页的配料表，'
+  + '确认半杯牛奶的写法一致，才在 04-09 把这条分支合进主分支'
+  + '（[PR #47](https://code.example.org/flour/recipes/pull/47)）。'
+  + '<img src=x onerror="window.__ran=1"><script>window.__ran=1</script> ![pixel][r]\n\n[r]: /pixel.png';
+const FILE = {text: 'reading amounts.js', href: '/absolute_filepath/srv/recipes/lib/amounts.js'};
+const SHORT_LOOKUPS = [FILE, {text: 'reading the history of amounts.js'}];
 const LONG_LOOKUPS = [...SHORT_LOOKUPS, {text: 'searching the code'}, {text: 'reading the session’s messages'},
-  {text: 'linear ABC-123'}, {text: 'reading train_job_long_stage_one_eval.star'}];
+  {text: 'linear BAKE-482'}, {text: 'reading chocolate_cake_ingredients.js'}];
 
 // The stub's answers: what a read of a question returns, the ids it knows, and the questions it was asked.
 const stub = {read: null, forgotten: new Set(), asked: [], broken: null};
@@ -44,8 +45,8 @@ function pageHtml() {
     ...ARTIFACT_COMMENTS_PARTS.map((name) => `/static/features/artifacts/${name}`)];
   return '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
     + '<style>body{font:16px/1.7 sans-serif;margin:0 auto;max-width:720px;padding:16px}</style></head><body>'
-    + '<h2>训练作业的写法</h2><p>这页说明部件模型的训练作业现在怎么写，以及新类型要改哪里。</p>'
-    + `<p id="passage">${PASSAGE}</p><p>下一步是把评测作业也换成同一个函数。</p>`
+    + '<h2>食谱里的用量</h2><p>这页介绍食谱站怎样把配料表里的小数换成常见的分数。</p>'
+    + `<p id="passage">${PASSAGE}</p><p>下一步是让饼干页也用这个函数。</p>`
     + '<script>window.__cbcServerSessionId="owner-session";</script>'
     + `<script>${iconTableScript()}</script>`
     + scripts.map((src) => `<script src="${src}"></script>`).join('') + '</body></html>';
@@ -149,34 +150,34 @@ after(() => {
 });
 
 test('a question outlives its closed box and ends in an answer that lists its lookups', async () => {
-  stub.read = {state: 'working', seconds: 9, step: 'reading the history of shared.star'};
+  stub.read = {state: 'working', seconds: 9, step: 'reading the history of amounts.js'};
   await page.evaluate(OPEN);
-  await page.evaluate(ask('谁做的？'));
+  await page.evaluate(ask('谁写了这个函数？'));
   await waitFor(`(${NOTE}).includes("reading") || (${ERROR}) !== ""`, 'the present step', 500).catch(() => {});
   await saveProofScreenshot(page);
   assert.equal(await page.evaluate('document.activeElement.value'), '');
-  assert.equal(await page.evaluate(NOTE), 'Looking it up, 9 s · reading the history of shared.star');
+  assert.equal(await page.evaluate(NOTE), 'Looking it up, 9 s · reading the history of amounts.js');
 
-  await page.evaluate('document.activeElement.value = "Next"; document.activeElement.dispatchEvent(new Event("input"))');
+  await page.evaluate('document.activeElement.value = "单位呢？"; document.activeElement.dispatchEvent(new Event("input"))');
   await page.evaluate(click('Close'));
   assert.equal(await page.evaluate(MARK), 'Looking it up');
   stub.read = {state: 'done', seconds: 16, answer: ANSWER, lookups: LONG_LOOKUPS};
   await waitFor(`(${MARK}) === "Answer ready"`, 'the ready mark');
   await page.evaluate('document.querySelector("#passage > .__cbc-ask-mark").click()');
-  await waitFor(`(${text('.__cbc-answer')}).includes("Bowen")`, 'the answer');
-  assert.equal(await page.evaluate('document.querySelector(".__cbc-popover textarea").value'), 'Next');
+  await waitFor(`(${text('.__cbc-answer')}).includes("林小麦")`, 'the answer');
+  assert.equal(await page.evaluate('document.querySelector(".__cbc-popover textarea").value'), '单位呢？');
   assert.equal(await page.evaluate(MARK), '');
   assert.equal(await page.evaluate('!!window.__ran || !!document.querySelector(".__cbc-answer img, '
     + '.__cbc-answer script")'), false, 'the answer\'s HTML stays text');
   const shown = () => page.evaluate('document.querySelector(".__cbc-answer-note").innerText');
   assert.match(await shown(), /6 lookups/);
   await page.evaluate('document.querySelector(".__cbc-more").click()');
-  assert.match(await shown(), /train_job_long_stage_one_eval\.star/);
+  assert.match(await shown(), /chocolate_cake_ingredients\.js/);
   assert.equal(await page.evaluate('document.querySelector(".__cbc-answer-note a").pathname'), FILE.href);
-  stub.read = {state: 'done', seconds: 3, answer: 'A second answer', lookups: []};
-  await page.evaluate(ask('Why?'));
+  stub.read = {state: 'done', seconds: 3, answer: '单位沿用编辑填的写法。', lookups: []};
+  await page.evaluate(ask('单位怎么处理？'));
   await waitFor('document.querySelectorAll(".__cbc-answer").length === 2', 'both answers');
-  assert.deepEqual(stub.earlier, [{question: '谁做的？', answer: ANSWER}]);
+  assert.deepEqual(stub.earlier, [{question: '谁写了这个函数？', answer: ANSWER}]);
   assert.equal(await page.evaluate('document.activeElement.value'), '');
 });
 
@@ -184,27 +185,27 @@ test('retry preserves unsent text across passages and reload', async () => {
   stub.read = {state: 'failed', seconds: 300, error: 'it ran for 5 minutes without finishing'};
   await page.evaluate(ask(''));
   assert.equal(await page.evaluate(ERROR), 'Type a question, then Ask now.');
-  await page.evaluate(ask('第二个问题'));
+  await page.evaluate(ask('面粉也能用吗？'));
   await waitFor('!!document.querySelector(".__cbc-failure")', 'failure');
   const field = 'document.querySelector(".__cbc-popover textarea")';
-  await page.evaluate(`${field}.value = "draft"; ${field}.dispatchEvent(new Event("input"))`);
-  stub.read = {state: 'done', seconds: 3, answer: 'A fresh answer', lookups: []};
+  await page.evaluate(`${field}.value = "糖呢？"; ${field}.dispatchEvent(new Event("input"))`);
+  stub.read = {state: 'done', seconds: 3, answer: '可以，面粉也按同样的规则显示。', lookups: []};
   await page.evaluate(click('Retry'));
   await waitFor('document.querySelectorAll(".__cbc-answer").length === 3', 'retry');
-  assert.equal(stub.asked.at(-1), '第二个问题');
+  assert.equal(stub.asked.at(-1), '面粉也能用吗？');
   const escape = composing => `${field}.dispatchEvent(new KeyboardEvent("keydown",
     {key:"Escape", bubbles:true, isComposing:${composing}}))`;
   await page.evaluate(escape(true));
-  assert.equal(await page.evaluate(`${field}.value`), 'draft');
+  assert.equal(await page.evaluate(`${field}.value`), '糖呢？');
   await page.evaluate('window.__cbcArtifactParts.openPopover(document.querySelector("#passage + p"))');
   assert.equal(await page.evaluate(`${field}.value`), '');
   await page.evaluate(OPEN);
-  assert.equal(await page.evaluate(`${field}.value`), 'draft');
+  assert.equal(await page.evaluate(`${field}.value`), '糖呢？');
   await page.evaluate(escape(false));
   assert.equal(await page.evaluate(`!!${field}`), false);
   await load();
   await page.evaluate(OPEN);
-  assert.equal(await page.evaluate(`${field}.value`), 'draft');
+  assert.equal(await page.evaluate(`${field}.value`), '糖呢？');
   await page.evaluate(click('Add'));
   await page.evaluate(OPEN);
   assert.equal(await page.evaluate(`${field}.value`), '');
@@ -215,10 +216,10 @@ test('unsent text on a passage with no question survives a reload', async () => 
   const other = 'window.__cbcArtifactParts.openPopover(document.querySelector("#passage + p"))';
   const field = 'document.querySelector(".__cbc-popover textarea")';
   await page.evaluate(other);
-  await page.evaluate(`${field}.value = "half typed"; ${field}.dispatchEvent(new Event("input"))`);
+  await page.evaluate(`${field}.value = "饼干页何时"; ${field}.dispatchEvent(new Event("input"))`);
   await load();
   await page.evaluate(other);
-  assert.equal(await page.evaluate(`${field}.value`), 'half typed');
+  assert.equal(await page.evaluate(`${field}.value`), '饼干页何时');
   await page.evaluate(`${field}.value = ""; ${field}.dispatchEvent(new Event("input"))`);
   await page.evaluate(click('Cancel'));
 });
@@ -226,12 +227,12 @@ test('unsent text on a passage with no question survives a reload', async () => 
 test('a forgotten question is asked once more, and a reload keeps the answer', async () => {
   const before_ = stub.asked.length;
   stub.forgotten.add(`q${before_ + 1}`);
-  stub.read = {state: 'done', seconds: 5, answer: '重新问到了。', lookups: SHORT_LOOKUPS};
+  stub.read = {state: 'done', seconds: 5, answer: '面包页先用上了。', lookups: SHORT_LOOKUPS};
   await page.evaluate(OPEN);
-  await page.evaluate(ask('服务器换版本'));
+  await page.evaluate(ask('哪页先用上了？'));
   await page.evaluate(click('Close'));
   await waitFor(`(${MARK}) === "Answer ready"`, 'the answer after the second ask');
-  assert.deepEqual(stub.asked.slice(before_), ['服务器换版本', '服务器换版本']);
+  assert.deepEqual(stub.asked.slice(before_), ['哪页先用上了？', '哪页先用上了？']);
   await load();
   assert.equal(await page.evaluate(MARK), 'Answer ready');
 });
@@ -241,14 +242,14 @@ test('an older tab restores one answer without exposing lookup commands', async 
     const key = Object.keys(sessionStorage).find(key => key.startsWith("cbc-ask:"));
     const [entry] = JSON.parse(sessionStorage[key]);
     delete entry.history;
-    entry.lookups = [{text:"search “secret-pattern” in jobs"}, {text:"session dialog --session fake-id"}];
+    entry.lookups = [{text:"search “milk-fraction” in recipes"}, {text:"session dialog --session cake-demo"}];
     sessionStorage[key] = JSON.stringify([entry]);
   })()`);
   await load();
   await page.evaluate(OPEN);
   await waitFor('!!document.querySelector(".__cbc-more")', 'saved answer');
   await page.evaluate('document.querySelector(".__cbc-more").click()');
-  assert.doesNotMatch(await page.evaluate(NOTE), /secret-pattern|fake-id/);
+  assert.doesNotMatch(await page.evaluate(NOTE), /milk-fraction|cake-demo/);
   assert.equal(await page.evaluate('document.querySelectorAll(".__cbc-answer").length'), 1);
 });
 
@@ -258,12 +259,12 @@ test('a short side rail still scrolls to its buttons beside a conversation', asy
   await load();
   for (let i = 0; i < 3; i += 1) {
     await page.evaluate(OPEN);
-    await page.evaluate(`document.querySelector(".__cbc-popover textarea").value = "reword ${i}"`);
+    await page.evaluate(`document.querySelector(".__cbc-popover textarea").value = "补充配料示例 ${i}"`);
     await page.evaluate(click('Add'));
   }
-  stub.read = {state: 'done', seconds: 3, answer: 'The ferry stops twice. '.repeat(60), lookups: []};
+  stub.read = {state: 'done', seconds: 3, answer: '单位沿用配料表里的写法。'.repeat(60), lookups: []};
   await page.evaluate(OPEN);
-  await page.evaluate(ask('Why?'));
+  await page.evaluate(ask('单位怎么处理？'));
   await waitFor('!!document.querySelector(".__cbc-answer")', 'the answer');
   // The box leaves no column for the pending cards, so the tray takes their list.
   await waitFor('!!document.querySelector(".__cbc-tray .__cbc-tray-item")', 'the list in the tray');
@@ -289,7 +290,7 @@ test('a renderer file that fails once shows the error, not the answer', async ()
   stub.broken = 'highlight-11.9.0.min.js';
   stub.read = {state: 'done', seconds: 3, answer: ANSWER, lookups: []};
   await page.evaluate(OPEN);
-  await page.evaluate(ask('渲染器'));
+  await page.evaluate(ask('谁合并了分支？'));
   await waitFor(`(${ERROR}) !== "" || !!document.querySelector(".__cbc-answer")`, 'the failed load');
   assert.match(await page.evaluate(ERROR), /highlight-11\.9\.0\.min\.js did not load/);
   assert.equal(await page.evaluate('!!document.querySelector(".__cbc-answer")'), false);
@@ -300,7 +301,7 @@ test('the states of the box and the marks at each window size', {skip: !SHOTS_DI
   const sizes = JSON.parse(fs.readFileSync(path.join(WEB_DIR, '..', 'dev', 'window-sizes.json'), 'utf8'));
   const done = (lookups) => ({state: 'done', seconds: 16, answer: ANSWER.split('<img')[0], lookups});
   const states = {
-    working: [{state: 'working', seconds: 9, step: 'reading the history of shared.star'},
+    working: [{state: 'working', seconds: 9, step: 'reading the history of amounts.js'},
       `(${NOTE}).startsWith("Looking it up")`],
     'answer-short': [done(SHORT_LOOKUPS), `(${NOTE}).startsWith("16 s")`],
     'answer-long': [done(LONG_LOOKUPS), `(${NOTE}).startsWith("16 s")`],
@@ -316,17 +317,17 @@ test('the states of the box and the marks at each window size', {skip: !SHOTS_DI
       stub.read = read;
       await load();
       await page.evaluate(OPEN);
-      await page.evaluate(ask('谁做的？'));
+      await page.evaluate(ask('谁写了这个函数？'));
       if (name.startsWith('mark')) await page.evaluate(click('Close'));
       await waitFor(ready, name, 10000);
       if (name.startsWith('answer')) {
         stub.read = {...done(LONG_LOOKUPS), answer: name === 'answer-long'
-          ? 'The route includes two stops before the ferry returns to the harbor. '.repeat(15)
-          : 'The change was reviewed before the release.'};
-        await page.evaluate(ask('What happened next?'));
+          ? '编辑打开饼干页的预览，对照面包页检查了牛奶、面粉和糖的用量。'.repeat(15)
+          : '编辑接着预览了饼干页。'};
+        await page.evaluate(ask('编辑接着做了什么？'));
         await waitFor('document.querySelectorAll(".__cbc-answer").length === 2', 'two answers');
         assert.equal(await page.evaluate('document.querySelectorAll(".__cbc-question")[1].textContent'),
-          'What happened next?');
+          '编辑接着做了什么？');
         assert.equal(await page.evaluate('document.activeElement.value'), '');
       }
       await sleep(200);

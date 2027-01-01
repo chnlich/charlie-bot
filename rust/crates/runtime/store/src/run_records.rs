@@ -50,6 +50,7 @@ pub use charliebot_core::run_kind::RunKind;
 
 mod finish;
 mod newest_runs;
+pub(crate) use newest_runs::NewestBackends;
 mod outside_stop;
 mod stop_requests;
 
@@ -1486,8 +1487,10 @@ impl Store {
     })?;
     self.note_state_run(session_id, &run.id);
     // The listing keeps what a read of the file gives.
-    let record = serde_json::from_str(&text).expect("a written run record parses");
+    let record: RunRecord = serde_json::from_str(&text).expect("a written run record parses");
+    let written = record.clone();
     self.held_run_lists.write(session_id, record, || self.session_records_gen.bump(session_id));
+    self.newest_backends.wrote(session_id, &written);
     // History checks the global generation first, so publish it after the session is stale.
     self.records_generation.fetch_add(1, Ordering::Release);
     Ok(())

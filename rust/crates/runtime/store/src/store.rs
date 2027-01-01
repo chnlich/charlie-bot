@@ -27,6 +27,7 @@ use crate::event_state::EventReadCaches;
 use crate::event_types::SharedChatEvent;
 use crate::held_inputs::HeldInputs;
 use crate::held_run_lists::HeldRunLists;
+use crate::run_records::NewestBackends;
 use crate::hold_timing::FactsMutex;
 use crate::hooks::{EventRenderers, RuntimeEventHooks};
 use crate::layout;
@@ -485,6 +486,7 @@ pub struct Store {
   #[cfg(any(test, feature = "test-hooks"))]
   pub(crate) control_lock_run_read_sessions: StdMutex<Vec<String>>,
   pub(crate) held_run_lists: HeldRunLists,
+  pub(crate) newest_backends: NewestBackends,
   /// The log bytes [`Store::load_window_facts_sync`] has walked.
   pub(crate) window_read_bytes: AtomicU64,
   /// What features keep per session in memory ([`Store::session_slot`]).
@@ -676,6 +678,7 @@ impl Store {
       #[cfg(any(test, feature = "test-hooks"))]
       control_lock_run_read_sessions: StdMutex::new(Vec::new()),
       held_run_lists: Default::default(),
+      newest_backends: Default::default(),
       window_read_bytes: AtomicU64::new(0),
       session_slots: Default::default(),
       unsettled_runs: Default::default(),
@@ -902,6 +905,7 @@ impl Store {
       cache.remove(session_id);
     });
     self.held_run_lists.drop_list(session_id, || self.session_records_gen.bump(session_id));
+    self.newest_backends.forget(session_id);
     self.activity_cache.lock().expect("activity cache mutex is not poisoned").remove(session_id);
   }
 
@@ -1471,6 +1475,7 @@ impl Store {
     .await;
     // A removal that stops partway has still changed the run records, so the barrier runs before its error returns.
     self.held_run_lists.drop_list(session_id, || self.session_records_gen.bump(session_id));
+    self.newest_backends.forget(session_id);
     self.note_state_session(session_id);
     removal
       .map_err(|error| crate::path_error(&session_dir, error))?

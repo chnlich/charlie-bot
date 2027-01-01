@@ -283,6 +283,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     installStyles();
     if (window.__cbcScriptsOff === true) installScriptsOffLine();
     installListeners();
+    window.__cbcArtifactParts.installSelectionButton();
     installShortcuts();
     installPicks();
     installBatchTray();

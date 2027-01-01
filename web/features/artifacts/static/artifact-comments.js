@@ -330,8 +330,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         // styles. box-sizing is pinned to the border-box the layer's sizes are written for.
         '.' + UI_CLASS + ',.' + UI_CLASS + ' *{all:revert;box-sizing:border-box}' +
         '.' + GLOBAL_PREFIX + '-hover' + passageOutline +
-        '.' + GLOBAL_PREFIX + '-trigger{position:fixed;z-index:2147483645;width:34px;height:34px;border-radius:999px;border:1px solid rgba(88,166,255,.75);background:#0d1117;color:#e6edf3;display:none;align-items:center;justify-content:center;font-size:16px;line-height:1;box-shadow:0 8px 24px rgba(0,0,0,.35);cursor:pointer;padding:0}' +
-        '.' + GLOBAL_PREFIX + '-trigger:hover{background:#1c2230;border-color:#58a6ff}' +
+        '.' + GLOBAL_PREFIX + '-trigger,.' + GLOBAL_PREFIX + '-selection-trigger{position:fixed;z-index:2147483645;width:34px;height:34px;border-radius:999px;border:1px solid rgba(88,166,255,.75);background:#0d1117;color:#e6edf3;display:none;align-items:center;justify-content:center;font-size:16px;line-height:1;box-shadow:0 8px 24px rgba(0,0,0,.35);cursor:pointer;padding:0}' +
+        '.' + GLOBAL_PREFIX + '-trigger:hover,.' + GLOBAL_PREFIX + '-selection-trigger:hover{background:#1c2230;border-color:#58a6ff}' +
         '.' + GLOBAL_PREFIX + '-popover{background:#161b22;color:#e6edf3;border:1px solid #2d3340;border-radius:8px;box-shadow:0 18px 50px rgba(0,0,0,.45);padding:10px;outline:none;font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}' +
         '.' + GLOBAL_PREFIX + '-popover textarea{width:100%;min-height:140px;resize:vertical;background:#0d1117;color:#e6edf3;border:1px solid #2d3340;border-radius:6px;padding:7px 8px;font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;outline:none}' +
         '.' + GLOBAL_PREFIX + '-popover textarea:focus{border-color:#58a6ff;box-shadow:0 0 0 2px rgba(88,166,255,.18)}' +
@@ -348,6 +348,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         // field under 16 px gets the focus. Under a screen keyboard the answer leaves the taller controls their room:
         // 180 px of the bottom strip's 60vh hold all of the strip but the answer.
         '@media (hover:none){' +
+          '.' + GLOBAL_PREFIX + '-selection-trigger{width:40px;height:40px}' +
           '.' + GLOBAL_PREFIX + '-popover textarea{font-size:16px}' +
           '.' + GLOBAL_PREFIX + '-actions{gap:10px}' +
           '.' + GLOBAL_PREFIX + '-actions button{min-height:40px;padding:0 14px;font-size:14px}' +

@@ -801,7 +801,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
 
     Object.assign(window.__cbcArtifactParts, {
       buildBatchMessage, resolveEntryDraft, serializeDraft, saveDraft, fitColumn, reanchorPending, closePopover,
-      selectedWordsIn,
+      selectedWordsIn, collapseText,
       setPopoverError, contextFor, trayStatusOf, railIsSide, placeRail, setRailHeight, setGutterBottom,
       measureCards, layoutColumn, unmarkBlockIfUnused, batchOrder, dropSent, endWithPeriod, pickEntryOf,
       pickEntryWith, notAQuestionAnswerOf, pickEntry, exchangeOf, optionIndexOf, answerIsNotAQuestion, pageForkRecords,

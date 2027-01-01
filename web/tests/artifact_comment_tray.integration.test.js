@@ -12,6 +12,7 @@
 // its own CSS puts it, and its right edge clear of the rail, at each size, through resizes and the bottom strip's list.
 // The presses go through pointerClick (web/tests/lib/hit_test.js): a cover of the element refuses the press and names
 // the covering element. Below 1360 px the tray is the bottom strip and its list folds, so the test opens the list first.
+// Selected words get a comment button beside them, and a press opens the box with those words.
 // Two more checks run the same plan page under HOSTILE_PAGE_CSS, bare-element rules the layer must not follow:
 // - the trigger, the popover, a card, the tray and the shortcut buttons keep the boxes they have on the same page
 //   without those rules, and every shape of an icon is drawn with and without them;
@@ -28,7 +29,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const {iconTableScript, readStatic, ARTIFACT_COMMENTS_PARTS} = require('./lib/static_sources');
-const {launchChrome, stopChrome} = require('./lib/browser_driver');
+const {launchChrome, saveProofScreenshot, stopChrome} = require('./lib/browser_driver');
 const {assertControlsReceivePointer, pointerClick} = require('./lib/hit_test');
 
 const WEB_DIR = path.join(__dirname, '..');
@@ -837,5 +838,71 @@ for (const size of WINDOW_SIZES) {
       assert.equal(chart.width, Math.max(640, chart.figure),
         `the page's rule sizes the chart with ${withLayer ? 'the layer' : 'no layer'}`);
     }
+  });
+}
+
+// Selects the middle words of anchor A, as a finger or a drag leaves them, and returns the words.
+const SELECT_WORDS = `(() => {
+  const text = document.querySelector('[data-test-anchor="A"]').firstChild;
+  const range = document.createRange();
+  range.setStart(text, 4);
+  range.setEnd(text, 16);
+  getSelection().removeAllRanges();
+  getSelection().addRange(range);
+  return range.toString().replace(/\\s+/g, ' ').trim();
+})()`;
+const SELECTION_BUTTON_SHOWN = '!!document.querySelector(".__cbc-selection-trigger")?.getClientRects().length';
+// Where the button stands against the selected words.
+const SELECTION_BUTTON_PLACE = `(() => {
+  const button = document.querySelector('.__cbc-selection-trigger');
+  const box = button.getBoundingClientRect();
+  const rects = Array.from(getSelection().getRangeAt(0).getClientRects());
+  const end = rects[rects.length - 1];
+  return {
+    size: box.width,
+    name: button.getAttribute('aria-label'),
+    inside: box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight,
+    covers: rects.some((r) => box.left < r.right && box.right > r.left && box.top < r.bottom && box.bottom > r.top),
+    below: box.top - end.bottom,
+    aside: Math.abs(box.left + box.width / 2 - end.right),
+  };
+})()`;
+// A selection from one passage into the next.
+const SELECT_TWO_PASSAGES = `(() => {
+  const a = document.querySelector('[data-test-anchor="A"]').firstChild;
+  const b = document.querySelector('[data-test-anchor="B"]').firstChild;
+  getSelection().setBaseAndExtent(a, 4, b, 6);
+})()`;
+// Longer than the button's wait for a selection to settle.
+const SETTLED_MS = 500;
+
+for (const size of WINDOW_SIZES.filter((s) => ['1920x955', '859x826', '411x830'].includes(`${s.width}x${s.height}`))) {
+  const touch = Boolean(size.touch);
+  test(`selected words get a comment button beside them at ${size.width}x${size.height}`, async () => {
+    await withPlanPage(size, async (page) => {
+      assert.equal(await page.evaluate(MARK_ANCHORS), true, 'the template has long body paragraphs');
+      await scrollAnchorToTop(page, 'A');
+      const words = await page.evaluate(SELECT_WORDS);
+      await waitFor(page, SELECTION_BUTTON_SHOWN, 'the button beside the words');
+      await saveProofScreenshot(page);
+      const place = await page.evaluate(SELECTION_BUTTON_PLACE);
+      assert.equal(place.name, 'Comment on the selected words');
+      assert.ok(place.inside && !place.covers, `the button covers no word: ${JSON.stringify(place)}`);
+      assert.ok(place.below > 0 && place.below <= 40 && place.aside <= 40, `beside the end: ${JSON.stringify(place)}`);
+      if (touch) assert.ok(place.size >= 40 && place.below >= 24, `clear of the handle: ${JSON.stringify(place)}`);
+
+      await page.evaluate(SELECT_TWO_PASSAGES);
+      await sleep(SETTLED_MS);
+      assert.equal(await page.evaluate(SELECTION_BUTTON_SHOWN), false, 'two passages get no button');
+
+      await page.evaluate(SELECT_WORDS);
+      await waitFor(page, SELECTION_BUTTON_SHOWN, 'the button to come back');
+      // A tap can clear the selection before its click arrives.
+      if (touch) await page.evaluate('getSelection().removeAllRanges()');
+      await pointerClick(page, '.__cbc-selection-trigger', {touch});
+      await waitFor(page, 'document.querySelector(".__cbc-popover textarea") !== null', 'the box to open');
+      assert.equal(await page.evaluate('document.querySelector(".__cbc-popover textarea").value'), `“${words}” `);
+      assert.equal(await page.evaluate(SELECTION_BUTTON_SHOWN), false, 'the open box has the button gone');
+    }, {hovers: !touch});
   });
 }

@@ -326,6 +326,7 @@ fn inject_artifact_ui(
     "artifact-comments-notice",
     "artifact-comments-ask",
     "artifact-comments-marks",
+    "artifact-comments-selection",
     "artifact-comments-install",
   ] {
     tags.push(file(&format!("features/artifacts/{name}.js"), artifact_version));

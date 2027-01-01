@@ -1,8 +1,8 @@
 //! The codex usage resolver (`CodexUsageResolver`): one session's context reading from its rollout.
 //!
-//! The registry's resolver trait takes the session's metadata and events only. The rollout home comes from the
-//! codex package's registered host. The config and store values the resolver reads come from [`UsageHost`],
-//! retained by the resolver constructed for the usage owner.
+//! The registry's resolver trait takes the session's id and metadata only. The rollout home comes
+//! from the codex package's registered host. The config and store values the resolver reads come
+//! from [`UsageHost`], retained by the resolver constructed for the usage owner.
 
 use std::collections::HashMap;
 use std::fs;
@@ -18,7 +18,6 @@ use charliebot_core::event_types::EventFields;
 use charliebot_core::hot_reload::HotReload;
 use charliebot_core::timefmt;
 use charliebot_services::backend::{UsageResolver, UsageResolverHost};
-use charliebot_store::SharedChatEvent;
 use charliebot_store::Store;
 use charliebot_store::metadata::SessionMetadata;
 use serde_json::{Map, Value, json};
@@ -114,12 +113,9 @@ impl CodexUsageResolver {
     &self,
     session_id: &str,
     meta: &SessionMetadata,
-    events: &[SharedChatEvent],
   ) -> anyhow::Result<Option<Map<String, Value>>> {
     let host = self.host.as_ref();
-    let Some(thread_id) =
-      self.thread_id(host, session_id, meta.cc_session_id.as_deref(), events)?
-    else {
+    let Some(thread_id) = self.thread_id(host, session_id, meta.cc_session_id.as_deref())? else {
       return Ok(None);
     };
     let Some(native) = self.load_usage(&thread_id)? else {
@@ -137,19 +133,16 @@ impl CodexUsageResolver {
     ])))
   }
 
-  /// The codex thread id of a session: the persisted one, else the first event's, else the chat-events file's.
+  /// The codex thread id of a session: the persisted one, else the first one the chat-events file
+  /// names.
   fn thread_id(
     &self,
     host: &dyn CodexSessionHost,
     session_id: &str,
     persisted: Option<&str>,
-    events: &[SharedChatEvent],
   ) -> anyhow::Result<Option<String>> {
     if let Some(id) = persisted.filter(|id| !id.is_empty()) {
       return Ok(Some(id.to_string()));
-    }
-    if let Some(id) = events.iter().find_map(|event| translated_session_id(event.as_ref())) {
-      return Ok(Some(id));
     }
     Ok(charliebot_store::chat_events::find_in_log(
       &host.chat_events_path(session_id),
@@ -222,9 +215,8 @@ impl UsageResolver for CodexUsageResolver {
     &self,
     session_id: &str,
     meta: &SessionMetadata,
-    events: &[SharedChatEvent],
   ) -> anyhow::Result<Option<Map<String, Value>>> {
-    self.resolve_with_host(session_id, meta, events)
+    self.resolve_with_host(session_id, meta)
   }
 }
 

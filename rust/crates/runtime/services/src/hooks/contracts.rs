@@ -9,9 +9,9 @@ use crate::route_claims::RouteClaims;
 use axum::extract::ws::WebSocketUpgrade;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
 use charliebot_core::hot_reload::HotReload;
+use charliebot_store::Store;
 use charliebot_store::metadata::{SessionMetadata, TaskSpec, UtcDateTime};
 use charliebot_store::run_records::RunKind;
-use charliebot_store::{SharedChatEvent, Store};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 use serde_yaml::Mapping;
@@ -291,14 +291,15 @@ pub(crate) struct BackendReadingLimitsRegistration {
   pub limits: BackendReadingLimitsFn,
 }
 
-/// The reader of one backend type's usage from its session events (`register_usage_resolver`). A resolver returns the
-/// usage object for the session, or `None`.
+/// The reader of one backend type's usage from the backend's own records
+/// (`register_usage_resolver`). A resolver returns the usage object for the session, or `None`. It
+/// takes no session events: loading them reads the whole log, so a resolver that needs an event
+/// searches the log itself.
 pub trait UsageResolver: Send + Sync {
   fn resolve(
     &self,
     session_id: &str,
     meta: &SessionMetadata,
-    events: &[SharedChatEvent],
   ) -> anyhow::Result<Option<Map<String, Value>>>;
 }
 

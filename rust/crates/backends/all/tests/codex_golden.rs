@@ -672,15 +672,13 @@ fn check_resolve(fx: &Fixture, cases: &[Value], python: &Value, failures: &mut V
     let mut meta = SessionMetadata::new("synthetic-session", "synthetic", TaskProfile::Manager);
     meta.backend = text(&case["backend"]).to_string();
     meta.cc_session_id = opt_text(&case["cc_session_id"]);
-    let events = case["events"]
-      .as_array()
-      .unwrap()
-      .iter()
-      .cloned()
-      .map(|event| Arc::new(event.into()))
-      .collect::<Vec<_>>();
+    let events = case["events"].as_array().unwrap();
+    if !events.is_empty() {
+      let log = fx.chat_root.join(text(&case["session_id"])).join("chat_events.jsonl");
+      write_text(&log, &lines_text(events));
+    }
     let usage = CodexUsageResolver::new(fx.codex_home(), Arc::clone(&host))
-      .resolve(text(&case["session_id"]), &meta, &events)
+      .resolve(text(&case["session_id"]), &meta)
       .unwrap();
     let rust = json!({"id": case["id"], "usage": usage.map(Value::Object)});
     expect_eq(failures, &format!("resolve {}", text(&case["id"])), &rust, python_case);

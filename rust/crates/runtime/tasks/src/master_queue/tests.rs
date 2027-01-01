@@ -16,9 +16,7 @@ use charliebot_services::test_home::features_with_config;
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::TaskProfile;
 use charliebot_store::run_records::{RunKind, run_record_text};
-use charliebot_store::{
-  CreateTask, SIDEBAR_CHANNEL, SharedChatEvent, Store, TaskCaller, session_channel,
-};
+use charliebot_store::{CreateTask, SIDEBAR_CHANNEL, Store, TaskCaller, session_channel};
 use serde_json::{Map, json};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -42,7 +40,6 @@ impl UsageResolver for SyntheticUsageResolver {
     &self,
     _session_id: &str,
     _meta: &SessionMetadata,
-    _events: &[SharedChatEvent],
   ) -> anyhow::Result<Option<Map<String, Value>>> {
     Ok(Some(Map::from_iter([("context_tokens".to_string(), json!(321))])))
   }

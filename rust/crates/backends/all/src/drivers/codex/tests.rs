@@ -131,7 +131,7 @@ fn registered_usage_resolver_reads_the_synthetic_host_codex_home() {
   let mut meta = SessionMetadata::new("synthetic-session", "Synthetic", TaskProfile::Manager);
   meta.cc_session_id = Some(thread_id);
 
-  let usage = resolver.resolve("synthetic-session", &meta, &[]).unwrap().unwrap();
+  let usage = resolver.resolve("synthetic-session", &meta).unwrap().unwrap();
   assert_eq!(usage["context_tokens"], json!(321));
   assert_eq!(usage["context_full"], json!(12345));
 }

@@ -586,8 +586,7 @@ impl SessionUsage {
   }
 
   /// Whether this owner holds the session's fold. With it, the fold reads the log's appended bytes
-  /// alone, and without it the whole log. A backend usage resolver reads the session's events
-  /// beside the fold, kept or not.
+  /// alone, and without it the whole log.
   pub fn has_kept_fold(&self, session_id: &str) -> bool {
     let memo = self.facts_memo.lock().expect("usage facts memo mutex is not poisoned");
     memo.iter().any(|entry| entry.session_id == session_id)
@@ -622,10 +621,11 @@ impl SessionUsage {
 
   /// The context state read from the live log's tail, or `None` when the session needs the whole fold.
   ///
-  /// Both numbers come from the log's end: the last reading event and the compaction records after it fix the
-  /// context tokens, and the newest timestamped assistant or result fixes the request time. The walk stops once it
-  /// holds both, so a large log costs the tail's bytes, not the log's. A backend usage resolver reads every event,
-  /// and a warm event cache already folds from memory, so those sessions keep the whole fold.
+  /// Both numbers come from the log's end: the last reading event and the compaction records after
+  /// it fix the context tokens, and the newest timestamped assistant or result fixes the request
+  /// time. The walk stops once it holds both, so a large log costs the tail's bytes, not the log's.
+  /// A backend with a usage resolver reads its context from its own records, so its sessions keep
+  /// the whole fold, as do sessions whose events are cached.
   fn context_state_from_tail(
     &self,
     session_id: &str,
@@ -666,9 +666,8 @@ impl SessionUsage {
     self.log_cost_error_once(session_id, &fold);
     if let Some(resolver) = self.usage_resolver(&meta.backend)? {
       let _lap = Lap::start(|p| &mut p.live_usage_resolver);
-      let events = self.store.load_chat_events_shared_sync(session_id)?;
       if let Some(mut usage) = resolver
-        .resolve(session_id, meta, events.as_slice())
+        .resolve(session_id, meta)
         .map_err(|error| StoreError::new(format!("usage resolver failed: {error:#}")))?
       {
         // The resolver reads the context. The session cost is the fold's, whatever the backend.

@@ -874,7 +874,7 @@ test('a finding so far shows above the line, and the draft, focus and scroll sta
 });
 
 // A second run of the renderer files would show the answer's own HTML as markup.
-test('a renderer file that fails once shows the error, not the answer', async () => {
+test('a failed renderer load keeps the whole answer as text', async () => {
   await page.send('Network.enable');
   await page.send('Network.setCacheDisabled', {cacheDisabled: true});
   await page.evaluate('sessionStorage.clear()');
@@ -883,10 +883,28 @@ test('a renderer file that fails once shows the error, not the answer', async ()
   stub.read = {state: 'done', seconds: 3, answer: ANSWER, lookups: []};
   await page.evaluate(OPEN);
   await page.evaluate(ask('谁合并了分支？'));
-  await waitFor(`(${ERROR}) !== "" || !!document.querySelector(".__cbc-answer")`, 'the failed load');
-  assert.match(await page.evaluate(ERROR), /highlight-11\.9\.0\.min\.js did not load/);
-  assert.equal(await page.evaluate('!!document.querySelector(".__cbc-answer")'), false);
+  await waitFor(`(${ERROR}) !== "" || !!document.querySelector(".__cbc-plain-note")`, 'the failed load');
+  await saveProofScreenshot(page);
   await page.send('Network.setCacheDisabled', {cacheDisabled: false});
+  assert.equal(await page.evaluate(text('.__cbc-answer')), ANSWER);
+  assert.equal(await page.evaluate('!!window.__ran || !!document.querySelector(".__cbc-answer *")'), false);
+  assert.match(await page.evaluate(text('.__cbc-plain-note')), /plain text/i);
+  assert.doesNotMatch(await page.evaluate(text('.__cbc-popover')), /No answer/);
+});
+
+test('a missing disclosure icon leaves formatted text and working lookups', async () => {
+  await freshPage([]);
+  await page.evaluate('delete window.CB_ICON_TABLE.disclosure');
+  stub.read = {...done(ANSWER), lookups: LONG_LOOKUPS};
+  await page.evaluate(OPEN);
+  await page.evaluate(ask('谁合并了分支？'));
+  await waitFor(`(${ERROR}) !== "" || !!document.querySelector(".__cbc-answer a")`, 'formatted answer');
+  await saveProofScreenshot(page);
+  assert.match(await page.evaluate(text('.__cbc-answer a')), /8ad47cf/);
+  assert.match(await page.evaluate(NOTE), /^3 s · 6 lookups/);
+  assert.equal(await page.evaluate('!!document.querySelector(".__cbc-more svg")'), false);
+  await page.evaluate('document.querySelector(".__cbc-more").click()');
+  assert.ok(await page.evaluate('document.querySelector(".__cbc-answer-note a").offsetHeight > 0'));
 });
 
 // The thread as the reader sees it: each question with what stands under it.
@@ -1249,6 +1267,7 @@ test('the states of the box and the marks at each window size', {skip: !SHOTS_DI
   for (const size of sizes) {
     await resize(size);
     await freshPage([]);
+    await waitFor('!!document.querySelector(".__cbc-dock-side, .__cbc-dock-bottom")', 'shortcut placement');
     const plain = await shortcuts();
     await freshPage(records, (html) => html.replace(PASSAGE, REWORDED));
     await waitFor(`(${CHANGED}) === "3 answers on text that changed"`, 'the line');

@@ -46,6 +46,14 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       return heading ? heading + ' \u203A ' + question : question;
     }
 
+    function selectedWordsIn(block) {
+      var selection = window.getSelection();
+      if (!selection || selection.rangeCount !== 1 || selection.isCollapsed) return '';
+      if (!block.contains(selection.getRangeAt(0).commonAncestorContainer)) return '';
+      var words = collapseText(selection.toString());
+      return words === collapseText(block.textContent) ? '' : words;
+    }
+
     function closePopover() {
       var closed = commentState.popover;
       if (closed && closed.parentNode) closed.parentNode.removeChild(closed);
@@ -252,6 +260,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       commentState.dock.classList.toggle(GLOBAL_PREFIX + '-dock-bottom', !side);
       document.documentElement.style.setProperty('--cbc-rail-w', (side ? RAIL_WIDTH : 0) + 'px');
       placeBody(side ? RAIL_WIDTH + (hovers ? TRIGGER_STRIP : 0) : 0, !side && hovers);
+      commentState.dock.style.maxWidth = side ? (window.innerWidth - document.body.getBoundingClientRect().right) + 'px'
+                                         : '';
       if (side) {
         commentState.gutter.style.left = (window.innerWidth - RAIL_WIDTH + RAIL_PADDING) + 'px';
         commentState.gutter.style.width = (RAIL_WIDTH - 2 * RAIL_PADDING) + 'px';
@@ -261,9 +271,19 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     // The bottom strip's height (the --cbc-rail-h property) is its controls' height, read once they are placed.
     // The layout height, not offsetHeight: that rounds to whole pixels, and the body would then end a fraction of a
     // pixel under the strip's top edge. A side rail has no strip, so the body keeps its full height.
+    // A strip that grows over the open box's passage scrolls the page, so the passage stays in view.
     function setRailHeight(side) {
+      var passage = commentState.popover && !side ? commentState.hovered : null;
+      var rect = passage && passage.getBoundingClientRect();
+      var body = document.body;
+      var before = body.getBoundingClientRect();
       document.documentElement.style.setProperty('--cbc-rail-h',
         (side ? 0 : commentState.dock.getBoundingClientRect().height) + 'px');
+      if (!rect || rect.bottom <= before.top || rect.bottom > before.bottom + 1) return;
+      var after = body.getBoundingClientRect();
+      if (after.bottom < before.bottom && rect.bottom > after.bottom) {
+        body.scrollTop += Math.min(rect.bottom - after.bottom, Math.max(0, rect.top - after.top));
+      }
     }
     // The column stops one gap above the controls. Read once the stack holds its final content.
     function setGutterBottom() {
@@ -627,6 +647,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
 
     Object.assign(window.__cbcArtifactParts, {
       buildBatchMessage, resolveEntryDraft, serializeDraft, saveDraft, fitColumn, reanchorPending, closePopover,
+      selectedWordsIn,
       setPopoverError, contextFor, trayStatusOf, railIsSide, placeRail, setRailHeight, setGutterBottom,
       measureCards, layoutColumn, unmarkBlockIfUnused, batchOrder, dropSent, endWithPeriod, pickEntryOf,
       pickEntryWith, notAQuestionAnswerOf, pickEntry, optionIndexOf, answerIsNotAQuestion, pageForkRecords,

@@ -135,8 +135,9 @@ async fn notify_read_failure(
   }
 }
 
-/// The owner DM for a summon or follow handler that failed for a listed sender. The DM names the check, the event's
-/// channel and thread, the sender and the error. An event without a channel or thread ts names it as "unavailable".
+/// The owner DM for a summon or follow handler that failed, whoever sent the event, operator or not.
+/// The DM names the check, the event's channel and thread, the sender and the error. An event without
+/// a channel or thread ts names it as "unavailable".
 pub(crate) async fn notify_handler_failure(
   features: &FeatureContext,
   check: &str,

@@ -18,8 +18,8 @@ ended, and otherwise the cancel answers 409 with the reason and the trigger stay
 When the end of a timed `--cmd` command fails (its ssh or local check fails, or its output is not one of the outcomes),
 the trigger is saved cancelled and its waiter is aborted, all of the trigger's ends are still attempted, and the cancel
 answers 409 with a statement that names the host and PID that may still run (`CommandEndFailed`). A repeat cancel of
-the cancelled trigger retries the end of its timed commands: it answers 200 when it ended one, and 409 `already
-cancelled` when none was left running. A repeat cancel does not retry the untimed refusal. A worker's session close
+the cancelled trigger retries the end of its timed commands only: it answers 200 when it ended one, and 409 `already
+cancelled` when none was left running. A worker's session close
 keeps its close and lists each failed end in `failures`, with the cancelled triggers in `cancelled_triggers`.
 
 ## Stored records

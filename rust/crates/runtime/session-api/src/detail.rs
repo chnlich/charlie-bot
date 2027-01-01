@@ -824,8 +824,7 @@ fn pending_input_events(
   }
   let mut claimed = HashSet::new();
   for run in runs {
-    let launched = run.pid.is_some() || run_facts.terminal_outcome(&run.id)?.is_some();
-    if !launched && run_facts.stop_requested(&run.id, None) {
+    if !charliebot_store::run_holds_inputs(run, run_facts)? {
       continue;
     }
     claimed.extend(run.input_event_ids.iter().cloned());

@@ -223,6 +223,25 @@ impl PrefixIndex {
     found
   }
 
+  /// Each covered line decoded in order and handed over; the decoded value drops with the visit, so a walk of the
+  /// whole prefix stays bounded. A line the decoder refuses is skipped, as the index build skips it.
+  pub(crate) fn for_each(&self, mut visit: impl FnMut(CompactValue)) {
+    let bytes = &self.bytes[self.lines_start..self.lines_end];
+    let keys = ParseKeys::default();
+    let mut start = 0;
+    for boundary in memchr::memchr_iter(b'\n', bytes) {
+      if let Some(event) = (self.decode)(&bytes[start..boundary], &keys) {
+        visit(event);
+      }
+      start = boundary + 1;
+    }
+    if start < bytes.len()
+      && let Some(event) = (self.decode)(&bytes[start..], &keys)
+    {
+      visit(event);
+    }
+  }
+
   /// The byte offset of one table entry's line in the checkpoint's ordered lines.
   fn line_offset(&self, entry: usize) -> usize {
     let at = self.table_start + entry * ENTRY_BYTES;
@@ -337,6 +356,30 @@ impl EventIdIndex {
 
   pub fn values(&self) -> impl Iterator<Item = &SharedChatEvent> {
     self.prefix_events().iter().chain(self.ordered.iter())
+  }
+
+  /// Each indexed event in history order, exactly the sequence [`Self::values`] yields. A prefix that was never
+  /// materialized is walked line by line — each line decoded, handed over and dropped — so the walk's memory stays
+  /// bounded; a prefix already parsed is used as it is. The appended tail follows the prefix.
+  pub(crate) fn for_each(&self, mut visit: impl FnMut(&ChatEvent)) {
+    if let Some(prefix) = self.prefix.as_ref() {
+      if self.materialized.get().is_some() {
+        for event in self.prefix_events() {
+          visit(event.as_ref());
+        }
+      } else {
+        let mut seen = HashSet::new();
+        prefix.for_each(|event| {
+          let Some(id) = event.get("id").and_then(CompactValue::as_str) else { return };
+          if seen.insert(id.to_string()) {
+            visit(&event);
+          }
+        });
+      }
+    }
+    for event in &self.ordered {
+      visit(event.as_ref());
+    }
   }
 
   /// The checkpoint's covered events in insertion order, parsed on the first reference-based read.

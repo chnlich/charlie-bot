@@ -979,7 +979,11 @@ fn the_state_database_rides_the_snapshot_as_one_consistent_copy() {
     .collect::<rusqlite::Result<Vec<_>>>()
     .unwrap();
   tables.sort();
-  assert_eq!(tables, ["run", "session"], "the restored database holds this version's tables");
+  assert_eq!(
+    tables,
+    ["message", "run", "session"],
+    "the restored database holds this version's tables"
+  );
   let seed_rows: i64 = conn
     .query_row("SELECT COUNT(*) FROM session WHERE id GLOB 'seed-*'", [], |row| row.get(0))
     .unwrap();

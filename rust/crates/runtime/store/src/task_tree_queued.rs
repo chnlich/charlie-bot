@@ -7,7 +7,6 @@ use charliebot_core::event_types;
 
 use crate::compact::CompactValue;
 use crate::event_types::SharedChatEvent;
-use crate::run_facts::launch_withheld_stop_request_id;
 use crate::run_records::{RunKind, RunRecord};
 use crate::task_tree::NodeReads;
 use crate::task_tree_state::TASK_ANCESTOR_HOP_LIMIT;
@@ -112,9 +111,7 @@ impl Store {
     let runs = &state.runs;
     let mut claimed = HashSet::new();
     for run in self.list_run_records_sync(session_id)? {
-      let launched = run.pid.is_some() || runs.terminal_outcome(&run.id)?.is_some();
-      let withheld = runs.stop_requested(&run.id, Some(&launch_withheld_stop_request_id(&run.id)));
-      if !launched && !withheld && runs.stop_requested(&run.id, None) {
+      if !crate::run_holds_inputs(&run, runs)? {
         continue;
       }
       claimed.extend(run.input_event_ids.iter().cloned());

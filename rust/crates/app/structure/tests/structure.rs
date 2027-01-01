@@ -2340,6 +2340,11 @@ const PATH_ARGUMENT_OWNER_TABLE: &[OwnerRow] = &[
 /// their owner, so a raw field name cannot return unnoticed.
 const EXACT_LITERAL_OWNER_TABLE: &[OwnerRow] = &[
   OwnerRow {
+    name: "{platform}:{id}",
+    owner: "runtime/store",
+    hint: "Use `charliebot_store::mention_names::mention_key`.",
+  },
+  OwnerRow {
     name: "foreground-call",
     owner: "runtime/agents",
     hint: "Use `FOREGROUND_CALL_SUBCOMMAND` or `FOREGROUND_CALL_COMMAND` in `charliebot_agents::hook_commands`.",

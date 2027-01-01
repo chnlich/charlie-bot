@@ -184,6 +184,9 @@ async function shoot(browser, name, prepare) {
       await waitTruthy(page, "document.querySelector('[data-tree-children=$MAIN]')?.offsetHeight > 0", 'team tree');
     }
     await evaluate(page, DEMO_READINGS);
+    await waitTruthy(page, \`Array.from(document.querySelectorAll(
+      "[data-tree-toggle], [data-sgroup-toggle-key] svg"
+    )).every(arrow => arrow.getAnimations().length === 0)\`, "sidebar arrows at rest");
     const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
     const file = path.join(outDir, name);
     fs.writeFileSync(file, Buffer.from(data, 'base64'));

@@ -400,6 +400,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       window.setTimeout(function() {
         commentState.fitScheduled = false;
         fitRail();
+        window.__cbcArtifactParts.scheduleMarks();
       }, 100);
     }
 

@@ -79,24 +79,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       return asks.find(function(ask) { return ask.block === block; });
     }
 
-    // A full line can leave the button over the next table cell. Keep it in the rail when it cannot fit.
     var marks = new WeakMap();
-    function placeMark(block, mark) {
-      if (mark.parentNode !== block) block.appendChild(mark);
-      if (!window.__cbcArtifactParts.railIsSide()) return;
-      var button = mark.firstChild.getBoundingClientRect();
-      var bounds = block.getBoundingClientRect();
-      if (button.right > bounds.right || button.left < bounds.left || button.top >= bounds.bottom) {
-        window.__cbcArtifactParts.injectInDock(mark);
-      }
-    }
-
-    function placeMarks() {
-      asks.forEach(function(ask) {
-        var mark = marks.get(ask.block);
-        if (mark) placeMark(ask.block, mark);
-      });
-    }
 
     function showMark(ask) {
       if (!ask.block || !ask.state) return;
@@ -104,6 +87,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       if (box && box.block === ask.block) {
         if (mark) mark.remove();
         marks.delete(ask.block);
+        window.__cbcArtifactParts.scheduleMarks();
         return;
       }
       if (!mark) {
@@ -121,7 +105,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       mark.setAttribute('data-label', label);
       mark.firstChild.setAttribute('data-label', label);
       mark.setAttribute('aria-label', label);
-      placeMark(ask.block, mark);
+      if (mark.parentNode !== ask.block) ask.block.appendChild(mark);
+      window.__cbcArtifactParts.scheduleMarks();
     }
 
     // The answer's markdown as nodes, each image as a link: an image would fetch its address as soon as it shows. A
@@ -645,7 +630,6 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       });
     }
 
-    window.__cbcArtifactParts.placeMarks = placeMarks;
     window.__cbcArtifactParts.makeAskButton = makeAskButton;
     window.__cbcArtifactParts.restoreAsks = restoreAsks;
   })();

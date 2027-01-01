@@ -454,6 +454,7 @@ test('no text of the page moves or rewraps while a conversation opens, grows and
   await page.evaluate(ask('用量怎么写？'));
   await page.evaluate(click('Close'));
   await waitFor(`!!${short}.querySelector(".__cbc-ask-mark")`, 'the mark beside the heading');
+  await sleep(100);
   const gap = `${short}.querySelector(".__cbc-ask-mark>span").getBoundingClientRect().top`
     + ` - ${short}.getBoundingClientRect().top`;
   const held = await page.evaluate(gap);
@@ -465,18 +466,166 @@ test('no text of the page moves or rewraps while a conversation opens, grows and
   const cell = 'document.querySelector("td")';
   await page.evaluate(`${cell}.style.textAlign = "right"`);
   const closed = await page.evaluate(TEXT_LAYOUT);
-  const count = await page.evaluate('document.querySelectorAll(".__cbc-stack > .__cbc-ask-mark").length');
   await page.evaluate(`window.__cbcArtifactParts.openPopover(${cell})`);
   await page.evaluate(ask('杯是多少毫升？'));
   await page.evaluate(click('Close'));
-  const button = 'document.querySelectorAll(".__cbc-stack > .__cbc-ask-mark")[' + count + ']';
+  const button = `${cell}.querySelector(".__cbc-ask-mark")`;
   await waitFor(`!!${button}`, 'the mark beside the full cell');
-  assert.ok(await page.evaluate(`${button}.getBoundingClientRect().left >=
-    document.querySelector("table").getBoundingClientRect().right`));
   await sleep(200);
+  assert.ok(await page.evaluate(`${button}.firstChild.getBoundingClientRect().left >=
+    document.querySelector("table").getBoundingClientRect().right`));
   assert.deepEqual(await page.evaluate(TEXT_LAYOUT), closed);
   await page.evaluate(`${button}.click()`);
   assert.equal(await page.evaluate(text('.__cbc-question')), '杯是多少毫升？');
+  await page.evaluate('sessionStorage.clear()');
+  await resize({width: 1280, height: 900, touch: false});
+  await load();
+});
+
+// A made-up page whose passages leave no room, some room or much room for a mark on their last line.
+const FULL = '把烤盘放在中层，上下火一百八十度，烤到表面金黄再取出晾凉。';
+const MARKED = ['#narrow', '#full', '#brief', '#left', '#right', '#item'];
+// A passage whose last line has no room for a mark in any font: its text is a block on the line, nearly as wide.
+const filled = (words) => `<span style="display:inline-block;width:calc(100% - 20px)">${words}</span>`;
+const MARKS_PAGE = '<table style="table-layout:fixed;width:100%;border-collapse:collapse;font:14px/1.4 sans-serif"'
+  + ' border="1"><col style="width:12em"><col style="width:12em"><col>'
+  + `<tr><td id="narrow">${filled('高筋面粉过筛两次再加水和匀然后盖上湿布醒一刻')}</td><td></td><td>${FULL}</td></tr>`
+  + '<tr><td id="left">黄油软化</td><td id="right">鸡蛋取出</td><td></td></tr></table>'
+  + `<p id="full">${filled(FULL.repeat(8))}</p><p id="brief">出炉后撒糖粉。</p><ul><li id="item">${FULL.repeat(6)}</li></ul>`;
+
+// Each chip's box with its passage's, and what the chip crosses: lines of text, other chips, cards and buttons.
+const CHIPS = `(() => {
+  const box = (rect) => ({left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom});
+  const crosses = (a, b) => a.left < b.right - 0.5 && a.right > b.left + 0.5 && a.top < b.bottom - 0.5
+    && a.bottom > b.top + 0.5;
+  const drawn = [];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.parentElement.closest('.__cbc-ui,script,style') || !node.textContent.trim()) continue;
+    range.selectNodeContents(node);
+    drawn.push(...[...range.getClientRects()].map((rect) => ({what: node.textContent.slice(0, 12), ...box(rect)})));
+  }
+  for (const node of document.querySelectorAll('.__cbc-dock button,.__cbc-popover,.__cbc-gutter>*,.__cbc-tray')) {
+    const rect = node.getBoundingClientRect();
+    if (rect.width && rect.height) drawn.push({what: node.className, ...box(rect)});
+  }
+  // A mark outside its passage, such as one in the rail, has no passage to be level with.
+  const chips = [...document.querySelectorAll('.__cbc-ask-mark>span')].map((chip) => ({
+    id: chip.closest('[id]')?.id || 'no passage', ...box(chip.getBoundingClientRect()),
+    passage: box((chip.closest('[id]') || chip).getBoundingClientRect()),
+    fixed: getComputedStyle(chip).position === 'fixed'}));
+  // How far a chip on its line stands from the middle of the text that ends before it.
+  for (const chip of chips.filter((chip) => !chip.fixed)) {
+    const middle = (chip.top + chip.bottom) / 2;
+    const lines = drawn.filter((line) => line.right <= chip.left && line.top < middle && line.bottom > middle)
+      .map((line) => Math.abs((line.top + line.bottom) / 2 - middle));
+    chip.offLine = lines.length ? Math.min(...lines) : null;
+  }
+  return chips.map((chip) => ({...chip, crossed: [
+    ...drawn.filter((other) => crosses(chip, other)).map((other) => other.what),
+    ...chips.filter((other) => other.id !== chip.id && crosses(chip, other)).map((other) => other.id)]}));
+})()`;
+
+async function askOn(selector) {
+  await page.evaluate(`window.__cbcArtifactParts.openPopover(document.querySelector("${selector}"))`);
+  await page.evaluate(ask('要多久？'));
+  await page.evaluate(click('Close'));
+}
+
+// A chip right of its passage is level with it: its middle is within the passage's height, or within two chips of it.
+function assertChips(chips, ids, what) {
+  assert.deepEqual(chips.map((chip) => `#${chip.id}`).sort(), [...ids].sort(), what);
+  for (const chip of chips) {
+    assert.deepEqual(chip.crossed, [], `${what}: the mark of #${chip.id} crosses something`);
+    if (!chip.fixed) assert.ok(chip.offLine !== null && chip.offLine <= 1, `${what}: #${chip.id} off its line`);
+    // The recorded case leaves its line; a short last line keeps its mark.
+    if (chip.id === 'narrow' || (chip.id === 'full' && what.includes('centred'))) assert.equal(chip.fixed, true, `${what}: #${chip.id}`);
+    if (['brief', 'left', 'right'].includes(chip.id)) assert.equal(chip.fixed, false, `${what}: #${chip.id}`);
+    const middle = (chip.top + chip.bottom) / 2;
+    assert.ok(middle >= chip.passage.top - 44 && middle <= chip.passage.bottom + 44,
+      `${what}: the mark of #${chip.id} is level with its passage: ${JSON.stringify(chip)}`);
+  }
+}
+
+test('each mark stands beside its passage and covers nothing', async () => {
+  stub.read = {state: 'done', seconds: 3, answer: '大约二十分钟。', lookups: []};
+  const columns = {centred: 'max-width:1000px;margin:0 auto', wide: 'max-width:none;margin:0'};
+  for (const width of [1920, 1360, 1500, 2560, 3840]) {
+    for (const [kind, css] of Object.entries(columns)) {
+      const what = `${width} px, ${kind} column`;
+      await resize({width, height: width === 1360 ? 768 : width === 1500 ? 900 : 955, touch: false});
+      await page.evaluate('sessionStorage.clear()');
+      await load();
+      await page.evaluate(`(() => {
+        document.body.style.cssText = ${JSON.stringify(`${css};padding:16px`)};
+        document.body.querySelectorAll(":scope > h2, :scope > p").forEach((node) => node.remove());
+        document.body.insertAdjacentHTML("afterbegin", ${JSON.stringify(MARKS_PAGE + '<div style="height:1200px"></div>')});
+        window.dispatchEvent(new Event('resize'));
+      })()`);
+      await sleep(100);
+      for (const selector of MARKED) await askOn(selector);
+      await sleep(100);
+      const chips = await page.evaluate(CHIPS);
+      // The recorded case: a narrow cell and a paragraph whose last line is full, in a column with blank space.
+      if (width === 1920 && kind === 'centred') await saveProofScreenshot(page);
+      assertChips(chips, MARKED, what);
+      await page.evaluate('document.body.scrollTop = 40');
+      await sleep(100);
+      assertChips(await page.evaluate(CHIPS), MARKED, `${what}, scrolled`);
+    }
+  }
+  // A waiting comment and an open box stand in the marks' way.
+  for (const width of [1360, 1920]) {
+    await resize({width, height: 955, touch: false});
+    await page.evaluate('window.__cbcArtifactParts.openPopover(document.querySelector("#brief"))');
+    await page.evaluate(`(() => { document.querySelector(".__cbc-popover textarea").value = "加一句"; ${
+      click('Add')}; })()`);
+    await page.evaluate('window.__cbcArtifactParts.openPopover(document.querySelector("#item"))');
+    await sleep(100);
+    for (const chip of await page.evaluate(CHIPS)) {
+      assert.deepEqual(chip.crossed, [], `${width} px with a card and a box: the mark of #${chip.id}`);
+    }
+    await page.evaluate(click('Close'));
+  }
+  // The pointer or the keyboard on a mark outlines its passage.
+  const outlined = 'getComputedStyle(document.querySelector("#full")).outlineStyle === "solid"';
+  const mark = 'document.querySelector("#full > .__cbc-ask-mark")';
+  await page.evaluate(mark + '.focus()');
+  assert.equal(await page.evaluate(outlined), true);
+  await page.evaluate(mark + '.dispatchEvent(new MouseEvent("mouseleave"))');
+  assert.equal(await page.evaluate(outlined), true);
+  await page.evaluate(mark + '.blur()');
+  assert.equal(await page.evaluate(outlined), false);
+  await resize({width: 954, height: 730, touch: true});
+  await page.evaluate(mark + '.focus()');
+  assert.equal(await page.evaluate(outlined), false);
+  await page.evaluate('sessionStorage.clear()');
+  await resize({width: 1280, height: 900, touch: false});
+  await load();
+});
+
+test('the mark of a cell in a table that scrolls sideways stays in sight', async () => {
+  stub.read = {state: 'done', seconds: 3, answer: '大约二十分钟。', lookups: []};
+  await resize({width: 1920, height: 955, touch: false});
+  await page.evaluate('sessionStorage.clear()');
+  await load();
+  await page.evaluate(`(() => {
+    const cells = '<td style="white-space:nowrap">烤到表面金黄再取出晾凉</td>'.repeat(16);
+    document.body.insertAdjacentHTML('afterbegin', '<div id="scroller" style="overflow-x:auto">'
+      + '<table border="1"><tr><td id="first" style="white-space:nowrap">面粉</td>' + cells + '</tr></table></div>');
+    window.dispatchEvent(new Event('resize'));
+  })()`);
+  await sleep(100);
+  await askOn('#first');
+  await sleep(100);
+  const chip = await page.evaluate(`(() => {
+    const box = document.querySelector('#first .__cbc-ask-mark>span').getBoundingClientRect();
+    const frame = document.querySelector('#scroller').getBoundingClientRect();
+    return {left: box.left, right: box.right, frame: frame.right, window: innerWidth,
+      off: Math.abs(box.top + box.bottom - frame.top - frame.bottom) / 2};
+  })()`);
+  assert.ok(chip.left >= chip.frame && chip.right <= chip.window && chip.off < 30, JSON.stringify(chip));
   await page.evaluate('sessionStorage.clear()');
   await resize({width: 1280, height: 900, touch: false});
   await load();

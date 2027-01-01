@@ -5,7 +5,7 @@
 if (!framed || _hasPanelReviewMarker(window.location.hash)) {
   (function() {
     const {GLOBAL_PREFIX, UI_CLASS, artifactPath, quoteOf, cleanText, hangMark, contextFor, setPopoverError, ENTRY_KIND,
-      serializeDraft, rowForDraft, collectCommentableBlocks} = window.__cbcArtifactParts;
+      serializeDraft, rowForDraft, rowsHolding, collectCommentableBlocks} = window.__cbcArtifactParts;
     var PAGE_ASK_PATH = '/api/artifacts/page-ask';
     var STORE_KEY = 'cbc-ask:' + artifactPath;
     var POLL_MS = 1000;
@@ -27,7 +27,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     // One entry per passage with a question or a draft: {where, block, context, quote, draft, turns}. The turns stand in
     // the order asked, and several can run at once. A turn with an `id` was asked in this tab; one without it is a copy
     // of the server's record. A turn stands by `place`, else `asked`: a retry's `asked` is the start of its own run, and
-    // its `place` is that of the failed turn it replaced.
+    // its `place` is that of the failed turn it replaced. A turn with `from` is the answer on that older version of the
+    // page. An entry whose passage the page does not hold has no `block`: artifact-comments-changed.js shows its turns.
     var asks = [];
     // The open box, while it shows one passage.
     var box = null;
@@ -91,6 +92,30 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
 
     var marks = new WeakMap();
 
+    var order = (a, b) => (a.place || a.asked) - (b.place || b.asked);
+
+    // The passages with questions that the page no longer holds, one for each text, each with its turns oldest first.
+    function gonePassages() {
+      var byQuote = new Map();
+      asks.forEach(function(ask) {
+        if (ask.block || !ask.turns.length) return;
+        if (!byQuote.has(ask.quote)) byQuote.set(ask.quote, []);
+        byQuote.get(ask.quote).push(...ask.turns);
+      });
+      var passages = Array.from(byQuote, ([quote, turns]) => ({quote, turns: turns.sort(order)}));
+      return passages.sort((a, b) => order(a.turns[0], b.turns[0]));
+    }
+
+    function showGone() {
+      window.__cbcArtifactParts.showChanged(gonePassages());
+    }
+
+    // The row of a passage among `held`, the rows with its text: the one that its `before` and `occurrence` name, else
+    // the first. A passage whose text no row has is on no row.
+    function rowOfPassage(where, held) {
+      return held.length ? rowForDraft(where, held) || held[0] : null;
+    }
+
     function showMark(ask) {
       if (!ask.block || !ask.turns.length) return;
       var mark = marks.get(ask.block);
@@ -113,12 +138,16 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       // The label is drawn by the style sheet, so it adds no text to the passage that comments quote.
       var state = ['working', 'done', 'failed'].find(wanted => ask.turns.some(turn => turn.state === wanted));
       var label = {working: 'Looking it up', done: 'Answer ready', failed: 'No answer'}[state];
+      var count = ask.turns.length;
+      var name = label + ' · ' + (count === 1 ? '1 question: ' : count + ' questions, latest: ') +
+        ask.turns.at(-1).question;
       mark.setAttribute('data-label', label);
       mark.firstChild.setAttribute('data-label', label);
       var {setIcon} = window.__cbcArtifactParts;
       if (state === 'working') setIcon(mark.firstChild, 'more', 12);
       else setIcon(mark.firstChild, state === 'done' ? 'done' : 'waiting-on-you', 12);
-      mark.setAttribute('aria-label', label);
+      mark.setAttribute('aria-label', name);
+      mark.title = name;
       hangMark(ask.block, mark);
       window.__cbcArtifactParts.scheduleMarks();
     }
@@ -157,6 +186,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var label = ask.seconds + ' s · ' + count + (count === 1 ? ' lookup' : ' lookups');
       var day = ask.answered_at ? ' · ' + new Date(ask.answered_at).toLocaleDateString('en-US',
         {year: 'numeric', month: 'short', day: 'numeric'}) : '';
+      if (ask.from !== undefined) day += ' · from v' + ask.from;
       if (!count) {
         note.textContent = label + day;
         return note;
@@ -285,10 +315,12 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     function drawEnd(here, slot, turn, drawn) {
       if (turn.state === 'failed') {
         var failure = element('div', GLOBAL_PREFIX + '-failure', 'No answer: ' + turn.error + ' ');
-        var retry = element('button', GLOBAL_PREFIX + '-more', 'Retry');
-        retry.type = 'button';
-        retry.onclick = function() { start(here.block, turn.question, turn); };
-        failure.appendChild(retry);
+        if (!here.readOnly) {
+          var retry = element('button', GLOBAL_PREFIX + '-more', 'Retry');
+          retry.type = 'button';
+          retry.onclick = function() { start(here.block, turn.question, turn); };
+          failure.appendChild(retry);
+        }
         drawn(function() { slot.replaceChildren(failure); });
         return;
       }
@@ -315,7 +347,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     function showRow(here, turn, row) {
       if (row.ended) return;
       var change = function(apply) {
-        changeThread(here.thread, row.fresh || row.node === here.thread.lastChild, apply);
+        // The read-only box holds several passages: it keeps the reader's place and follows no question.
+        changeThread(here.thread, !here.readOnly && (row.fresh || row.node === here.thread.lastChild), apply);
       };
       if (turn.state !== 'working') {
         row.ended = true;
@@ -375,13 +408,14 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     }
 
     function show(ask) {
+      if (!ask.block) return showGone();
       if (box && box.block === ask.block) showInBox(ask);
       showMark(ask);
     }
 
     // A turn has just ended.
     function arrived(ask, turn) {
-      if (!watched.has(turn)) return;
+      if (!watched.has(turn) || !ask.block) return;
       var boxOpen = !!box && box.block === ask.block;
       window.__cbcArtifactParts.noticeAnswer(ask.block, turn.state === 'failed', boxOpen);
     }
@@ -420,10 +454,26 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       });
     }
 
+    // The n of a page `<slug>_v<n>.html`, or null.
+    function versionOf(path) {
+      var found = /_v(\d+)\.html$/.exec(path || '');
+      return found && Number(found[1]);
+    }
+
+    // The version of a record of an older page, or null for a record of this one. The server returns no newer one.
+    function olderVersion(record) {
+      var own = versionOf(artifactPath);
+      var its = versionOf(record.page);
+      return own !== null && its !== null && its < own ? its : null;
+    }
+
     function keptTurn(record) {
       var {question, answer, seconds, lookups, answered_at} = record;
-      return {question, answer, seconds, lookups, answered_at, state: 'done',
+      var turn = {question, answer, seconds, lookups, answered_at, state: 'done',
         asked: Date.parse(answered_at) - seconds * 1000};
+      var from = olderVersion(record);
+      if (from !== null) turn.from = from;
+      return turn;
     }
 
     // Puts kept turns into an entry's conversation in the order asked, each once.
@@ -441,22 +491,22 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
           ask.turns.push(record);
         }
       }
-      ask.turns.sort((a, b) => (a.place || a.asked) - (b.place || b.asked));
+      ask.turns.sort(order);
     }
 
     // The kept answer to the working `turn`, when the server wrote it before it forgot the question. Another question of
     // this tab does not have it. The minute covers a browser clock that runs ahead of the server's.
     function keptAnswerOf(ask, turn, records, earlier) {
       return records.find(function(record) {
-        return record.quote === ask.where.quote && record.before === ask.where.before &&
+        return olderVersion(record) === null && record.quote === ask.where.quote && record.before === ask.where.before &&
           record.occurrence === ask.where.occurrence && record.question === turn.question &&
           !earlier.has(record.answered_at) && Date.parse(record.answered_at) >= turn.asked - 60000 &&
           !ask.turns.some(other => other.id && other.answered_at === record.answered_at);
       });
     }
 
-    // The marks and conversations of the answers that the server keeps for the page. A passage that the page no longer
-    // holds takes none.
+    // The marks and conversations of the answers that the server keeps for the page. Those of a passage that the page
+    // no longer holds go to the read-only box.
     function showKept(records) {
       if (!records.length) return;
       var rows = collectCommentableBlocks();
@@ -470,17 +520,18 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         });
       });
       var placed = new Map();
-      var byBlock = new Map();
+      // The records of each row, and of each text that no row holds.
+      var byPlace = new Map();
       records.forEach(function(record) {
         var key = JSON.stringify([record.quote, record.before, record.occurrence]);
-        if (!placed.has(key)) placed.set(key, rowForDraft(record, byQuote.get(record.quote) || []));
-        var block = placed.get(key);
-        if (!block) return;
-        if (!byBlock.has(block)) byBlock.set(block, []);
-        byBlock.get(block).push(record);
+        if (!placed.has(key)) placed.set(key, rowOfPassage(record, byQuote.get(record.quote) || []));
+        var place = placed.get(key) || record.quote;
+        if (!byPlace.has(place)) byPlace.set(place, []);
+        byPlace.get(place).push(record);
       });
-      byBlock.forEach(function(own, block) {
-        var ask = askOf(block);
+      byPlace.forEach(function(own, place) {
+        var block = typeof place === 'string' ? null : place;
+        var ask = block ? askOf(block) : asks.find(other => !other.block && other.quote === place);
         if (!ask) {
           var {quote, context, before, occurrence} = own[0];
           ask = {where: {quote, context, before, occurrence}, block, quote, context, turns: []};
@@ -489,7 +540,21 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         adopt(ask, own.map(keptTurn));
         show(ask);
       });
-      if (byBlock.size) preloadRenderer();
+      preloadRenderer();
+    }
+
+    // A page's own scripts can write its text after this script has run: a passage gets a second look once the page
+    // has loaded.
+    function placeGone() {
+      var rows = collectCommentableBlocks();
+      asks.forEach(function(ask) {
+        if (ask.block) return;
+        var block = rowOfPassage(ask.where, rowsHolding(ask.quote, rows));
+        if (!block || askOf(block)) return;
+        ask.block = block;
+        showMark(ask);
+      });
+      showGone();
     }
 
     // One step of a working question: start it when the server holds none, else read it. A server that no longer
@@ -692,6 +757,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     // failed read of either leaves the page with the other.
     function restoreAsks(onceShown) {
       restoreTabAsks();
+      if (document.readyState !== 'complete') window.addEventListener('load', placeGone, {once: true});
       onceShown(function() {
         fetchRecords().then(showKept).catch(function(error) {
           console.error('Ask now could not show the kept answers:', error);
@@ -708,21 +774,35 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         return;
       }
       var rows = collectCommentableBlocks();
+      var restored = new Set();
       kept.forEach(function(stored) {
-        var block = rowForDraft(stored.where, rows);
-        if (!block) return;
+        var block = rowOfPassage(stored.where, rowsHolding(stored.where.quote, rows));
         var {where, quote, context, draft, history, ...newest} = stored;
-        var ask = {where, block, quote, context, draft, turns: history || []};
-        asks.push(ask);
-        // A draft on a passage with no question yet: nothing to mark or poll.
-        if (!newest.state) return;
-        // A tab of an older page kept one turn with no `history`, and each lookup's command.
-        if (!history) {
-          newest.step = null;
-          if (newest.lookups) newest.lookups = newest.lookups.map(restoreLookup);
+        var turns = history || [];
+        // A draft on a passage with no question yet has no turn.
+        if (newest.state) {
+          // A tab of an older page kept one turn with no `history`, and each lookup's command.
+          if (!history) {
+            newest.step = null;
+            if (newest.lookups) newest.lookups = newest.lookups.map(restoreLookup);
+          }
+          turns.push(newest);
         }
-        ask.turns.push(newest);
-        showMark(ask);
+        // Two entries can now stand on one row, which holds one.
+        var ask = block && askOf(block);
+        if (ask) {
+          ask.turns.push(...turns);
+          ask.turns.sort(order);
+          ask.draft = [ask.draft, draft].filter(Boolean).join('\n');
+        } else {
+          ask = {where, block, quote, context, draft, turns};
+          asks.push(ask);
+        }
+        restored.add(ask);
+      });
+      restored.forEach(function(ask) {
+        if (!ask.turns.length) return;
+        show(ask);
         if (ask.turns.some(turn => turn.state !== 'failed')) preloadRenderer();
         ask.turns.forEach(function(turn) { poll(ask, turn); });
       });
@@ -731,5 +811,6 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     window.__cbcArtifactParts.makeAskButton = makeAskButton;
     window.__cbcArtifactParts.exchangeAnsweredAt = exchangeAnsweredAt;
     window.__cbcArtifactParts.restoreAsks = restoreAsks;
+    window.__cbcArtifactParts.askRows = {holdPlace, makeRow, showRow, changeThread};
   })();
 }

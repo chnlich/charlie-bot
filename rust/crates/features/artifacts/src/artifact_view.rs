@@ -326,6 +326,7 @@ fn inject_artifact_ui(
     "artifact-comments-tray",
     "artifact-comments-notice",
     "artifact-comments-ask",
+    "artifact-comments-changed",
     "artifact-comments-marks",
     "artifact-comments-selection",
     "artifact-comments-install",

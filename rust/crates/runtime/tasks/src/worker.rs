@@ -36,9 +36,9 @@ use charliebot_core::event_types as ET;
 use charliebot_core::text_repr::{self, JsonStyle};
 use charliebot_core::timefmt;
 use charliebot_services::backend::{
-  BackendLifecycle, EXTRA_FLAGS_BACKEND_KWARG, Env, FallbackDetector, IMPROVE_TOKEN_SHORT_EXIT,
-  Launch, LaunchArgs, LaunchContext, LaunchKind, LaunchWatch, RemoteLaunch, RetryAfter,
-  ServeTransport,
+  BackendLifecycle, CLAUDE_SESSION_ID_FIELD, EXTRA_FLAGS_BACKEND_KWARG, Env, FallbackDetector,
+  IMPROVE_TOKEN_SHORT_EXIT, Launch, LaunchArgs, LaunchContext, LaunchKind, LaunchWatch,
+  RemoteLaunch, RetryAfter, ServeTransport,
 };
 use charliebot_services::midturn_delivery::DeliveryState;
 use charliebot_store::metadata::{EXIT_CODE_FIELD, SessionMetadata, ThreadMetadata};
@@ -57,6 +57,7 @@ use crate::backend_retry::RetryCounters;
 use crate::completion::TaskCompletion;
 use crate::midturn_delivery::FreshTranslate;
 use crate::rate_wait::{self, Target};
+use crate::refusal_retry::{self, PendingLaunch, RefusalRetry};
 use crate::run_support::{
   StreamEvent, extra_flags_of, read_stderr_tail, stream_event_channel, subprocess_buffer_bytes,
 };
@@ -217,6 +218,10 @@ pub struct Worker {
   completion: Arc<TaskCompletion>,
   /// The prompt that a turn-end continuation sends: the next launch takes it, and a launch's own prompt wins.
   turn_prompt: Mutex<Option<String>>,
+  /// Whether the run's backend takes the refusal-retry loop, decided once at construction.
+  refusal_supported: bool,
+  /// The refusal-retry state of the current turn's episode, shared by the event stream and the process runner.
+  refusal: tokio::sync::Mutex<RefusalRetry>,
 }
 
 /// What the last process of a run left behind, which the terminal events read.
@@ -231,6 +236,13 @@ impl Worker {
   pub fn new(features: Arc<FeatureContext>, spec: WorkerSpec) -> anyhow::Result<Self> {
     let data_dir =
       spec.events_log.parent().context("the events log path has no directory")?.to_path_buf();
+    let refusal_supported = match &spec.backend_option {
+      Some(option) => features
+        .hooks
+        .lifecycle_for(&option.backend_type)
+        .is_ok_and(|lifecycle| lifecycle.supports_refusal_retry(option)),
+      None => false,
+    };
     Ok(Self {
       features,
       cfg: spec.cfg,
@@ -258,6 +270,8 @@ impl Worker {
       last: Mutex::new(None),
       completion: spec.completion,
       turn_prompt: Mutex::new(None),
+      refusal_supported,
+      refusal: tokio::sync::Mutex::new(RefusalRetry::new(refusal_supported)),
     })
   }
 
@@ -312,7 +326,7 @@ impl Worker {
         };
         process.run(&launch, None, 0).await?;
       }
-      Some(option) => self.run_turns(&mut process, &sink, option).await?,
+      Some(option) => self.run_turns(&mut process, &sink, option, None).await?,
     }
     let last = self
       .last
@@ -395,11 +409,30 @@ impl Worker {
       follow: Some(follow),
       spawn: WorkerProcess::new(self, Arc::clone(&sink)),
     };
+    // The dead process's rotated raw logs rebuild the refusal episode it died inside, so the first turn's first
+    // decision matches the one the dead process would have made.
+    let recovered = if self.refusal_supported {
+      self
+        .backend_option
+        .as_ref()
+        .map(|option| refusal_retry::recover(&self.data_dir, &option.model))
+        .transpose()?
+    } else {
+      None
+    };
     match self.backend_option.as_ref() {
       Some(option) if self.held_native_id.is_some() && self.improve_host().is_none() => {
-        self.run_turns(&mut process, &sink, option).await?
+        self.run_turns(&mut process, &sink, option, recovered).await?
       }
       _ => {
+        if let Some(recovered) = recovered {
+          *self.refusal.lock().await = RefusalRetry::recovered(
+            recovered.state,
+            recovered.pre_fork_session_id,
+            recovered.refused_now.then_some(recovered.dead_refusal).flatten(),
+            recovered.attempt_output,
+          );
+        }
         let launch = Launch {
           backend_kwargs: Map::new(),
           resume_id: None,
@@ -472,6 +505,7 @@ impl Worker {
       }
       translator(raw)
     };
+    let refusal_state = &self.refusal;
     let mut handle_follow_event = |event| {
       let sink = Arc::clone(sink);
       let failure = Arc::clone(&failure);
@@ -487,6 +521,15 @@ impl Worker {
             .await
             .map_err(|error| std::io::Error::other(error.to_string()))?
           {
+            return Ok(());
+          }
+        }
+        // The followed process's refusal signals feed the same watch a spawned attempt's do; its errored result is
+        // held back so the refusal decision, not the member-failure sort, records how the attempt ended.
+        {
+          let mut retry = refusal_state.lock().await;
+          retry.observe(&event);
+          if retry.supported() && refusal_retry::refusal_error_result(&event) {
             return Ok(());
           }
         }
@@ -751,6 +794,12 @@ impl Worker {
     Ok(self.features.hooks.lifecycle_for(&option.backend_type)?.fallback_detector(option))
   }
 
+  /// The lifecycle of the run's backend option, when the run has one.
+  fn lifecycle(&self) -> anyhow::Result<Option<Arc<dyn BackendLifecycle>>> {
+    let Some(option) = &self.backend_option else { return Ok(None) };
+    Ok(Some(self.features.hooks.lifecycle_for(&option.backend_type)?))
+  }
+
   /// The backend of one process (`Worker._build_backend`). A launcher build fails loudly. A translate-only build falls
   /// back to the binary-free translate backend when the backend cannot be constructed.
   fn build_backend(&self, launch: Option<&Launch>, launcher: bool) -> anyhow::Result<BuiltBackend> {
@@ -888,6 +937,17 @@ impl Worker {
         }
         Some(stream_event) = receiver.recv() => {
           let StreamEvent { event, acknowledged } = stream_event;
+          // A refusal's errored result is held back: persisting it would end the run as a quota or member
+          // failure before the refusal decision at the attempt's end retries, falls back, or reports the refusal.
+          let held = {
+            let mut retry = self.refusal.lock().await;
+            retry.observe(&event);
+            retry.supported() && refusal_retry::refusal_error_result(&event)
+          };
+          if held {
+            let _ = acknowledged.send(Ok(()));
+            continue;
+          }
           let result = async {
             let terminate_now = handle_event(
               sink,
@@ -1050,8 +1110,94 @@ impl RunProcess for WorkerProcess<'_> {
     Box::pin(async move {
       let mut watch = watch;
       let mut launch = launch.clone();
-      let env = self.worker.process_env()?;
+      let mut env = self.worker.process_env()?;
+      let lifecycle = self.worker.lifecycle()?;
+      // Only this run's processes carry the refusal fallback switch; one-shots, lookups and idle compactions of
+      // the same backend keep the CLI's own behavior.
+      if self.worker.refusal_supported
+        && let Some(lifecycle) = lifecycle.as_ref()
+        && let Some((name, value)) = lifecycle.refusal_retry_env()
+      {
+        env.insert(name.to_string(), value.to_string());
+      }
+      // A fallback model decided before a relay or a re-attach keeps its `--model` flag on the fresh launch.
+      self.worker.refusal.lock().await.apply_fallback_flag(&mut launch);
+      // The prompt the run's own launch carries, before any refusal retry rewrites it.
+      let base_prompt = launch
+        .prompt
+        .clone()
+        .or_else(|| {
+          self.worker.turn_prompt.lock().expect("turn prompt mutex is not poisoned").clone()
+        })
+        .unwrap_or_else(|| self.worker.task_description.clone());
       loop {
+        // A refusal the last attempt ended on, live or recovered from the dead process's logs, decides the next
+        // launch here: retry on the configured model, fork and rewrite, fall back by category, or end the run.
+        {
+          let mut retry = self.worker.refusal.lock().await;
+          if retry.attempt_refused() {
+            let Some(option) = self.worker.backend_option.as_ref() else {
+              return Err(anyhow::anyhow!("a refusal retry without a backend option"));
+            };
+            let Some(lifecycle) = lifecycle.as_ref() else {
+              return Err(anyhow::anyhow!("a refusal retry without a backend lifecycle"));
+            };
+            let session_id = launch
+              .resume_id
+              .clone()
+              .or_else(|| {
+                launch
+                  .backend_kwargs
+                  .get(CLAUDE_SESSION_ID_FIELD)
+                  .and_then(Value::as_str)
+                  .map(str::to_string)
+              })
+              .or_else(|| self.worker.thread_native_id(lifecycle.as_ref()))
+              .or_else(|| self.worker.held_native_id.clone());
+            let pending = retry
+              .plan_next(
+                lifecycle.as_ref(),
+                &self.worker.cfg,
+                option,
+                &launch.backend_kwargs,
+                session_id.as_deref(),
+                &base_prompt,
+              )
+              .await?;
+            match &pending {
+              PendingLaunch::Terminal { message } => {
+                return Err(anyhow::anyhow!(message.clone()));
+              }
+              PendingLaunch::Launch { resume_id, fresh, notice, model, .. } => {
+                let progress_model = model.as_deref().unwrap_or(option.model.as_str());
+                let event = retry.progress_event(notice, Some(progress_model));
+                self.sink.persist_and_broadcast(event).await?;
+                RefusalRetry::apply_pending(&mut launch, &pending);
+                retry.apply_fallback_flag(&mut launch);
+                retry.begin_attempt();
+                if *fresh {
+                  // The fork found no clean predecessor: the fresh conversation takes a new preassigned id, so
+                  // the refused session's id never names it. The first retry already moved the preassigned id
+                  // into `resume_id`, so the kwarg may be gone; the rotation needs one to replace.
+                  launch
+                    .backend_kwargs
+                    .entry(CLAUDE_SESSION_ID_FIELD.to_string())
+                    .or_insert_with(|| json!(uuid::Uuid::new_v4().to_string()));
+                  backend_retry::rotate_preassigned_session_id(
+                    &mut launch.backend_kwargs,
+                    &self.worker.features,
+                    Some(option.backend_type.as_str()),
+                    &self.worker.thread,
+                  )?;
+                } else if let Some(resume_id) = resume_id {
+                  let mut thread =
+                    self.worker.thread.lock().expect("thread metadata mutex is not poisoned");
+                  lifecycle.assign_thread_native_id(&mut thread, Some(resume_id.as_str()));
+                }
+              }
+            }
+          }
+        }
         backend_retry::reset_worker_attempt(
           &self.sink.produced_output,
           &self.sink.failure_messages,
@@ -1071,6 +1217,15 @@ impl RunProcess for WorkerProcess<'_> {
           }
           other => other,
         };
+        // A refused attempt's exit is not the run's end: the loop's top decides the retry, the fork, the
+        // fallback, or the refusal's own report.
+        if result.is_ok() {
+          let mut retry = self.worker.refusal.lock().await;
+          if retry.attempt_refused() {
+            retry.note_attempt_output(self.sink.produced_output.load(Ordering::Acquire));
+            continue;
+          }
+        }
         let Err(error) = result else { return result };
         let error = keyed_run_failure(error, self.worker.improve_host().is_some());
         let Some(quota) = error.downcast_ref::<QuotaExhaustedError>() else { return Err(error) };
@@ -1159,6 +1314,18 @@ impl RunProcess for ResumeProcess<'_> {
             .worker
             .follow_resumed(&self.sink, follow, watch, launch.account_label.as_deref())
             .await;
+          // The dead process's refusal decision is still owed: the spawn runner plans it on the recovered state
+          // instead of reporting the recorded refusal outcome. The follow's watch is spent; the retry needs none.
+          // The followed process's own output joins the dead scan's in the attempt's output flag.
+          if result.is_ok() && self.worker.refusal.lock().await.attempt_refused() {
+            self
+              .worker
+              .refusal
+              .lock()
+              .await
+              .note_attempt_output(self.sink.produced_output.load(Ordering::Acquire));
+            return self.spawn.run(launch, None, relays).await;
+          }
           let Err(mut error) = result else { return result };
           if let Some(quota) = error.downcast_mut::<QuotaExhaustedError>() {
             let built = self.worker.build_resumed_backend()?;

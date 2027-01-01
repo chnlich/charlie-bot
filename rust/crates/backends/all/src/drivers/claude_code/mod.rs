@@ -34,6 +34,7 @@ mod login_windows;
 pub mod master_cc_relay;
 pub mod midturn_delivery;
 pub mod options;
+pub mod refusal_fork;
 pub mod renewal_locks;
 pub mod setup_check;
 #[cfg(any(test, feature = "test-support"))]

@@ -114,6 +114,7 @@ mod rate_wait;
 pub mod reader_vocabulary;
 pub mod recovery;
 mod recovery_refusal;
+mod refusal_retry;
 mod refused_turn;
 mod reopen_catch_up;
 pub mod reply_deadline;

@@ -33,7 +33,7 @@ use super::token_renewal::{self, CliRenewal};
 use super::{
   EXCLUDE_DYNAMIC_SECTIONS_FLAG, claude_account_session, claude_accounts, claude_metadata,
   claude_pinned, claude_relay, fallback_notice::ClaudeFallbackDetector, login_dirs,
-  master_cc_relay, midturn_delivery,
+  master_cc_relay, midturn_delivery, refusal_fork,
 };
 use crate::shared::options as shared_options;
 
@@ -148,6 +148,40 @@ impl BackendLifecycle for ClaudeCliLifecycle {
   fn fallback_detector(&self, option: &BackendOption) -> Option<Box<dyn FallbackDetector>> {
     ClaudeFallbackDetector::new(option)
       .map(|detector| Box::new(detector) as Box<dyn FallbackDetector>)
+  }
+
+  fn supports_refusal_retry(&self, option: &BackendOption) -> bool {
+    refusal_fork::supports_model(&option.model)
+  }
+
+  fn refusal_retry_env(&self) -> Option<(&'static str, &'static str)> {
+    Some((refusal_fork::DISABLE_REFUSAL_FALLBACK_ENV, "1"))
+  }
+
+  fn refusal_fallback_model(
+    &self,
+    _option: &BackendOption,
+    event_model: Option<&str>,
+    category: Option<&str>,
+  ) -> Option<String> {
+    event_model.map(str::to_string).or_else(|| refusal_fork::category_fallback_model(category))
+  }
+
+  fn refusal_fork<'a>(
+    &'a self,
+    cfg: &'a CharlieBotConfig,
+    option: &'a BackendOption,
+    backend_kwargs: &'a Map<String, Value>,
+    session_id: &'a str,
+    refused_user_uuid: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<Option<String>>> {
+    Box::pin(refusal_fork::fork_for_launch(
+      cfg,
+      option,
+      backend_kwargs,
+      session_id,
+      refused_user_uuid,
+    ))
   }
 
   fn disarm_idle_compaction(&self, session_id: &str) {
@@ -693,6 +727,34 @@ impl BackendLifecycle for ClaudeCodeLifecycle {
 
   fn fallback_detector(&self, option: &BackendOption) -> Option<Box<dyn FallbackDetector>> {
     self.no_pool.fallback_detector(option)
+  }
+
+  fn supports_refusal_retry(&self, option: &BackendOption) -> bool {
+    self.no_pool.supports_refusal_retry(option)
+  }
+
+  fn refusal_retry_env(&self) -> Option<(&'static str, &'static str)> {
+    self.no_pool.refusal_retry_env()
+  }
+
+  fn refusal_fallback_model(
+    &self,
+    option: &BackendOption,
+    event_model: Option<&str>,
+    category: Option<&str>,
+  ) -> Option<String> {
+    self.no_pool.refusal_fallback_model(option, event_model, category)
+  }
+
+  fn refusal_fork<'a>(
+    &'a self,
+    cfg: &'a CharlieBotConfig,
+    option: &'a BackendOption,
+    backend_kwargs: &'a Map<String, Value>,
+    session_id: &'a str,
+    refused_user_uuid: &'a str,
+  ) -> BoxFuture<'a, anyhow::Result<Option<String>>> {
+    self.no_pool.refusal_fork(cfg, option, backend_kwargs, session_id, refused_user_uuid)
   }
 
   fn account_source(&self) -> &'static str {

@@ -36,6 +36,7 @@ use crate::master_state::{ContextStateFn, RunTracking, SessionCallbacks, WorkIte
 use crate::midturn_delivery::FreshTranslate;
 use crate::native_session;
 use crate::rate_wait;
+use crate::refusal_retry::{self, PendingLaunch, RefusalRetry};
 use crate::refused_turn;
 use crate::run_error;
 use crate::run_support::{
@@ -571,6 +572,10 @@ struct TurnProcess<'a> {
   failure_account_label: Option<String>,
   /// The detector of the running process's events, fresh for each process the launch loop builds.
   notices: Option<Box<dyn FallbackDetector>>,
+  /// The refusal-retry state of this turn's refusal episode; disabled on backends without the loop.
+  refusal: RefusalRetry,
+  /// The session id the running attempt's events last reported, which the refusal decision resumes or forks.
+  attempt_session_id: Option<String>,
 }
 
 impl TurnProcess<'_> {
@@ -581,12 +586,20 @@ impl TurnProcess<'_> {
     event: Value,
     watch: Option<&mut (dyn LaunchWatch + '_)>,
   ) -> anyhow::Result<()> {
+    self.refusal.observe(&event);
     let failure_message = charliebot_agents::runs::failure_message(&event);
     crate::midturn_delivery::record_ack(
       &mut self.item.user_event_ids,
       &self.item.task_run.run_id,
       &event,
     )?;
+    // A refusal's errored result is held with the attempt's other held errors: the refusal decision at the
+    // attempt's end retries, falls back, or ends the turn on the refusal's own report, and it must not read as a
+    // quota or temporary failure first.
+    if self.refusal.supported() && refusal_retry::refusal_error_result(&event) {
+      attempt.held_api_error_events.push(event.clone());
+      return TurnAttemptRetry::observe_watch(runner, watch, &event).await;
+    }
     if attempt.observe_stream_event(&event, failure_message.is_some()) {
       return TurnAttemptRetry::observe_watch(runner, watch, &event).await;
     }
@@ -615,6 +628,9 @@ impl TurnProcess<'_> {
   }
 
   async fn emit_turn_event(&mut self, event: Value) -> anyhow::Result<()> {
+    if let Some(id) = event.get("session_id").and_then(Value::as_str).filter(|id| !id.is_empty()) {
+      self.attempt_session_id = Some(id.to_string());
+    }
     let session_id = self.item.session_metadata().id;
     if let Some(notice) = self.notices.as_mut().and_then(|detector| detector.observe(&event)) {
       (self.item.callbacks.persist_and_broadcast)(session_id.clone(), notice).await?;
@@ -672,6 +688,20 @@ impl RunProcess for TurnProcess<'_> {
   ) -> BoxFuture<'a, anyhow::Result<ProcessResult>> {
     Box::pin(async move {
       let mut watch = watch;
+      let mut launch = launch.clone();
+      let lifecycle = self.features.hooks.lifecycle_for(&self.option.backend_type)?;
+      if self.refusal.supported()
+        && let Some((name, value)) = lifecycle.refusal_retry_env()
+      {
+        self.env.insert(name.to_string(), value.to_string());
+      }
+      // The prompt the run's own launch carries, before any refusal retry rewrites it.
+      let base_prompt = launch
+        .prompt
+        .clone()
+        .or_else(|| self.continuation.clone())
+        .unwrap_or_else(|| self.item.user_content.clone());
+      self.attempt_session_id = None;
       loop {
         let metadata = self.item.session_metadata();
         self.relay_count.store(relays, Ordering::Release);
@@ -682,6 +712,59 @@ impl RunProcess for TurnProcess<'_> {
         if self.was_built {
           self.record_persisted.store(false, Ordering::Release);
         }
+        // A refusal the last attempt ended on, live or recovered from the dead process's logs, decides the next
+        // launch here: retry on the configured model, fork and rewrite, fall back by category, or end the turn.
+        if self.refusal.attempt_refused() {
+          let session_id = self.attempt_session_id.clone().or_else(|| {
+            self.cc_session_id.lock().expect("native session id mutex is not poisoned").clone()
+          });
+          let pending = self
+            .refusal
+            .plan_next(
+              lifecycle.as_ref(),
+              &self.item.cfg,
+              &self.option,
+              &launch.backend_kwargs,
+              session_id.as_deref(),
+              &base_prompt,
+            )
+            .await?;
+          match &pending {
+            PendingLaunch::Terminal { message } => {
+              self.error_event_messages.push(message.clone());
+              return Err(anyhow!(message.clone()));
+            }
+            PendingLaunch::Launch { resume_id, fresh, notice, model, .. } => {
+              let progress_model = model.as_deref().unwrap_or(self.option.model.as_str());
+              (self.item.callbacks.persist_and_broadcast)(
+                metadata.id.clone(),
+                self.refusal.progress_event(notice, Some(progress_model)),
+              )
+              .await?;
+              RefusalRetry::apply_pending(&mut launch, &pending);
+              self.refusal.apply_fallback_flag(&mut launch);
+              // The conversation id follows the attempt that will answer: the fork's id, the pre-fork id the
+              // frontier fallback returns to, or nothing while a fresh session's id is still unknown.
+              let next_native = if *fresh {
+                None
+              } else {
+                resume_id.clone().or_else(|| {
+                  self
+                    .cc_session_id
+                    .lock()
+                    .expect("native session id mutex is not poisoned")
+                    .clone()
+                })
+              };
+              *self.cc_session_id.lock().expect("native session id mutex is not poisoned") =
+                next_native;
+              self.refusal.begin_attempt();
+              self.attempt_session_id = None;
+              self.tracker.lock().expect("run timing mutex is not poisoned").reset_attempt();
+            }
+          }
+        }
+        // Read after the refusal block: a pending retry's rewritten prompt lives on the launch now.
         let process_prompt = launch
           .prompt
           .clone()
@@ -715,13 +798,13 @@ impl RunProcess for TurnProcess<'_> {
             process_prompt.chars().count(),
             resume_id.is_some_and(|id| !id.is_empty()),
             &self.cwd,
-            launch,
+            &launch,
           );
         }
         self.live.account_label = launch.account_label.clone();
         self.live.record();
         let (extra_flags, resume_session_id) =
-          build_extra_flags(&self.features, &self.option, launch, self.item)?;
+          build_extra_flags(&self.features, &self.option, &launch, self.item)?;
         let mut launch_args = LaunchArgs {
           extra_flags,
           buffer_limit: Some(subprocess_buffer_bytes(&self.item.cfg)?),
@@ -849,6 +932,12 @@ impl RunProcess for TurnProcess<'_> {
           let _ = covered;
           return Err(TurnCancelled.into());
         }
+        // A refused attempt's error events stay held: the refusal decision at the loop's top either retries,
+        // falls back, or ends the turn on the refusal's own report.
+        if self.refusal.attempt_refused() {
+          self.refusal.note_attempt_output(attempt.attempt_output);
+          continue;
+        }
         let retry_step = attempt.take_process_retry_step(
           &outcome,
           &self.option.backend_type,
@@ -861,6 +950,7 @@ impl RunProcess for TurnProcess<'_> {
           if launch.resume_id.is_none() {
             *self.cc_session_id.lock().expect("native session id mutex is not poisoned") = None;
           }
+          self.attempt_session_id = None;
           if *self.item.cancel.borrow() {
             *self.cancelled.lock().expect("cancel state mutex is not poisoned") = Some(false);
             return Err(TurnCancelled.into());
@@ -912,7 +1002,9 @@ impl RunProcess for SurvivorProcess<'_> {
     watch: Option<&'a mut dyn LaunchWatch>,
     relays: usize,
   ) -> BoxFuture<'a, anyhow::Result<ProcessResult>> {
-    if relays > 0 {
+    // A recovered refusal decision still owes the dead attempt's retry or fallback: the survivor runs it as a
+    // turn instead of answering with the recorded refusal outcome.
+    if relays > 0 || self.turn.refusal.attempt_refused() {
       return self.turn.run(launch, watch, relays);
     }
     Box::pin(async move {
@@ -978,7 +1070,13 @@ pub(crate) async fn run_cc(
     cwd.clone(),
     held_native_id.clone(),
   )?;
-  let env = build_master_env(item);
+  let mut env = build_master_env(item);
+  // Only this turn's processes carry the refusal fallback switch; one-shots, lookups and idle compactions of the
+  // same backend keep the CLI's own behavior.
+  let refusal_supported = lifecycle.supports_refusal_retry(&option);
+  if refusal_supported && let Some((name, value)) = lifecycle.refusal_retry_env() {
+    env.insert(name.to_string(), value.to_string());
+  }
   let tracker = Arc::new(Mutex::new(RunTimingTracker::new(
     &metadata.id,
     &option.backend_type,
@@ -1013,6 +1111,8 @@ pub(crate) async fn run_cc(
     quota_resets_at: None,
     failure_account_label: None,
     notices: None,
+    refusal: RefusalRetry::new(refusal_supported),
+    attempt_session_id: None,
   };
   let _on_relay = {
     let relay_count = Arc::clone(&relay_count);
@@ -1577,7 +1677,18 @@ pub(crate) async fn resume_cc(
         )?
       };
       let lifecycle = features.hooks.lifecycle_for(&option.backend_type)?;
-      let env = build_master_env(item);
+      let refusal_supported = lifecycle.supports_refusal_retry(&option);
+      let mut env = build_master_env(item);
+      if refusal_supported && let Some((name, value)) = lifecycle.refusal_retry_env() {
+        env.insert(name.to_string(), value.to_string());
+      }
+      // The dead process's rotated raw logs rebuild the refusal episode it died inside, so the survivor's first
+      // decision matches the one the dead process would have made.
+      let recovered = if refusal_supported {
+        refusal_retry::recover(&log_dir, &option.model)?
+      } else {
+        refusal_retry::RecoveredRefusal::default()
+      };
       let live = LiveRecord::new(&tracking, item, &option, &callback_cc_session_id)?;
       let mut survivor = SurvivorProcess {
         observed: stream_events.lock().expect("resume event mutex is not poisoned").clone(),
@@ -1606,6 +1717,17 @@ pub(crate) async fn resume_cc(
           quota_resets_at: None,
           failure_account_label: None,
           notices: None,
+          refusal: if refusal_supported {
+            RefusalRetry::recovered(
+              recovered.state,
+              recovered.pre_fork_session_id,
+              recovered.refused_now.then_some(recovered.dead_refusal).flatten(),
+              recovered.attempt_output,
+            )
+          } else {
+            RefusalRetry::new(false)
+          },
+          attempt_session_id: recovered.dead_session_id,
         },
       };
       let launches = launch_loop::run_launches(
@@ -1622,7 +1744,9 @@ pub(crate) async fn resume_cc(
       match launches {
         Ok(count) => {
           relays = count;
-          if count > 0 {
+          // A refusal retry runs inside the survivor's own loop, so it counts no relay; its built process still
+          // decides the turn's outcome over the dead process's recorded one.
+          if count > 0 || survivor.turn.was_built {
             exit_code = survivor.turn.last_exit_code.unwrap_or(1);
             error_msg = None;
             if exit_code != 0 {

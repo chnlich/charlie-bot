@@ -6,6 +6,7 @@ use charliebot_core::event_types;
 use charliebot_services::session_news::NewsItem;
 use charliebot_store::CompactValue;
 use charliebot_store::metadata::UtcDateTime;
+use std::cmp::Reverse;
 use time::Duration;
 
 /// The heading of the recent talk, which follows the page. The page's script keeps that part as the socket's setup had
@@ -82,7 +83,7 @@ fn unmarked(text: &str) -> Option<&str> {
 /// the newest `since` first, an item without a time last.
 pub(super) fn sort_items(items: &mut [NewsItem], trial_session: &str) {
   // Stable, so items of one time keep the reader's order. `None` is the least time, so reversed it is last.
-  items.sort_by_key(|item| (item.session_id != trial_session, std::cmp::Reverse(item.since)));
+  items.sort_by_key(|item| (item.session_id != trial_session, Reverse(item.since)));
 }
 
 /// What `events`, the trial session's log oldest first, holds for the page at `now`.

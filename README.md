@@ -125,6 +125,12 @@ For updates, see [Running CharlieBot](docs/operations.md#update-a-running-server
 | Improve in rounds | Use `charliebot improve start` to repeat changes and checks. |
 | Connect tools | Work with GitHub, Linear, Google, web search, voice input and a shared Chrome window. |
 
+A cron task that names the `job_notices` handler passes a training job's failure or idle alert from a Slack
+channel to the session that submitted the job, found in the run logs of the last 48 hours. Its `handler_args` are
+`channel` (channel id), `bot` (the alert bot's user or bot id), `account` (the login that a post without a mention
+names) and `person` (that account's Slack user id). The bot of `slack.bot_token` must be in the channel. A post
+without a mention whose job no session can take gets one thread reply that mentions `person`.
+
 ## Documentation
 
 - [How it works](docs/project.md) covers roles, review, memory, agent configuration and repository layout.

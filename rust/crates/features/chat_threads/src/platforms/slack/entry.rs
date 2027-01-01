@@ -1,5 +1,6 @@
 //! The Slack package's registrations: the service and its routes, the draft platform, the config section, the thread
-//! fields of a session, the turn contribution and the DMs to a user and to the host owner.
+//! fields of a session, the turn contribution, the scheduled handler of training job alerts, and the DMs to a user and
+//! to the host owner.
 
 use std::sync::Arc;
 
@@ -64,6 +65,7 @@ pub(crate) fn register_with_owner_dm(
   )?;
   registry
     .turn_contribution(config::NAME, Arc::new(ChannelTurn::<SlackDriver>::new(handles.clone())))?;
+  crate::platforms::slack::job_notices::register(registry, handles)?;
   registry.user_dm(post_user_dm)?;
   registry.owner_dm(owner_dm)
 }

@@ -1,7 +1,8 @@
 //! What the live state writer ([`crate::state_live`]) holds in memory: the notes of changed sessions and runs, and
 //! the fault record. It knows nothing of the store, so the modules that write files can take notes.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,6 +10,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
+use charliebot_state_db::FileMark;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::lock::lock;
@@ -16,13 +18,52 @@ use crate::lock::lock;
 /// The fault marker's name in the home's `state` directory: its presence means the current fault was reported.
 const FAULT_MARKER: &str = "state_db_fault";
 
-/// The notes one session owes the database: its session row and run facts, and the records of the named runs.
+/// The first wait before a run whose record could not be read is tried again.
+const RUN_BACKOFF_FIRST: Duration = Duration::from_secs(30);
+/// The longest wait between tries of such a run.
+const RUN_BACKOFF_MAX: Duration = Duration::from_secs(600);
+/// How often a held unreadable record's file is looked at, without reading it: a repair made outside the server
+/// sends no note. Unit tests look far more often, so a test of such a repair does not wait out a second.
+const RUN_FILE_POLL: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 1000 });
+
+/// One run's held note: when it may be tried again, and the wait its last unreadable failure used. A run that went
+/// back on a flat delay keeps `backoff` at zero, so its first unreadable failure starts the growth.
+#[derive(Clone)]
+pub(crate) struct RunNote {
+  pub(crate) not_before: Instant,
+  backoff: Duration,
+  /// The unreadable record's path and the mark it had when read: another mark makes the note due at once.
+  unreadable: Option<(PathBuf, FileMark)>,
+}
+
+impl RunNote {
+  /// Whether no unreadable failure stands behind this note since the run's file last changed.
+  pub(crate) fn first_failure(&self) -> bool {
+    self.backoff.is_zero()
+  }
+
+  /// A note that is due now, with no backoff behind it.
+  fn due() -> Self {
+    Self { not_before: Instant::now(), backoff: Duration::ZERO, unreadable: None }
+  }
+
+  /// Whether the unreadable record's file changed or went since it was read.
+  fn file_changed(&self) -> bool {
+    self
+      .unreadable
+      .as_ref()
+      .is_some_and(|(path, mark)| FileMark::of(path).is_ok_and(|now| now != Some(*mark)))
+  }
+}
+
+/// The notes one session owes the database: its session row and run facts, and the records of the named runs. The
+/// session part and each run come due on their own holds, so a run that went back holds up nothing else.
 #[derive(Default)]
 pub(crate) struct SessionNote {
   pub(crate) session: bool,
   pub(crate) whole: bool,
-  pub(crate) runs: BTreeSet<String>,
-  /// A note that went back waits until then.
+  pub(crate) runs: BTreeMap<String, RunNote>,
+  /// A session-level note that went back waits until then.
   not_before: Option<Instant>,
 }
 
@@ -158,10 +199,11 @@ impl StateLive {
     }
   }
 
-  /// Note that run `run`'s record of session `id` changed.
+  /// Note that run `run`'s record of session `id` changed. A held note for the run comes due again: a repaired
+  /// record is read on the next pass, not after its backoff.
   pub(crate) fn note_run(&self, id: &str, run: &str) {
     self.note(id, |note| {
-      note.runs.insert(run.to_string());
+      note.runs.insert(run.to_string(), RunNote::due());
     });
   }
 
@@ -171,7 +213,10 @@ impl StateLive {
     self.wake.notify_all();
   }
 
-  /// The next notes that are due, or `None` once the stop asked for the rest and got it.
+  /// The next notes that are due, or `None` once the stop asked for the rest and got it. A note's session part and
+  /// each of its runs come due on their own holds: a session note whose files keep moving, or a run whose record
+  /// cannot be read, waits alone. An unreadable
+  /// record's note is also due once its file changes.
   pub(crate) fn take(&self) -> Option<BTreeMap<String, SessionNote>> {
     let mut notes = lock(&self.notes, "state live notes");
     loop {
@@ -180,18 +225,67 @@ impl StateLive {
         return (!rest.is_empty()).then_some(rest);
       }
       let now = Instant::now();
-      let due = |note: &SessionNote| note.not_before.is_none_or(|at| at <= now);
-      if notes.pending.values().any(due) {
-        let (batch, later) =
-          std::mem::take(&mut notes.pending).into_iter().partition(|(_, note)| due(note));
-        notes.pending = later;
+      let mut batch = BTreeMap::new();
+      let mut drained = Vec::new();
+      let mut wake_at: Option<Instant> = None;
+      for (id, note) in notes.pending.iter_mut() {
+        let session_due =
+          (note.session || note.whole) && note.not_before.is_none_or(|at| at <= now);
+        if (note.session || note.whole)
+          && !session_due
+          && let Some(at) = note.not_before
+        {
+          wake_at = Some(wake_at.map_or(at, |earliest| earliest.min(at)));
+        }
+        let mut due_runs = BTreeMap::new();
+        let due: Vec<String> = note
+          .runs
+          .iter()
+          .filter(|(_, hold)| hold.not_before <= now || hold.file_changed())
+          .map(|(run, _)| run.clone())
+          .collect();
+        for run in due {
+          due_runs.insert(run.clone(), note.runs.remove(&run).expect("a due run is held"));
+        }
+        for hold in note.runs.values() {
+          let at = match hold.unreadable {
+            Some(_) => hold.not_before.min(now + RUN_FILE_POLL),
+            None => hold.not_before,
+          };
+          wake_at = Some(wake_at.map_or(at, |earliest| earliest.min(at)));
+        }
+        if !session_due && due_runs.is_empty() {
+          continue;
+        }
+        let mut taken = SessionNote::default();
+        if session_due {
+          taken.session = note.session;
+          taken.whole = note.whole;
+          note.session = false;
+          note.whole = false;
+          note.not_before = None;
+          if note.whole {
+            // A whole pass reads every run record, so the run holds are covered by it.
+            note.runs.clear();
+          }
+        }
+        taken.runs = due_runs;
+        batch.insert(id.clone(), taken);
+        if !note.session && !note.whole && note.runs.is_empty() {
+          drained.push(id.clone());
+        }
+      }
+      for id in drained {
+        notes.pending.remove(&id);
+      }
+      if !batch.is_empty() {
         return Some(batch);
       }
-      notes = match notes.pending.values().filter_map(|note| note.not_before).min() {
+      notes = match wake_at {
         Some(at) => {
           self
             .wake
-            .wait_timeout(notes, at - now)
+            .wait_timeout(notes, at.saturating_duration_since(now))
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .0
         }
@@ -200,21 +294,61 @@ impl StateLive {
     }
   }
 
-  /// Put a note back, to be tried again after `delay`. `false` once the server is stopping: nothing waits then.
+  /// Put a note back, to be tried again after `delay`. A run's hold keeps its own wait, so it delays no other run of
+  /// the session. `false` once the server is stopping: nothing waits then.
   pub(crate) fn put_back(&self, id: &str, run: Option<&str>, whole: bool, delay: Duration) {
     let mut notes = lock(&self.notes, "state live notes");
     if notes.stopping {
       return;
     }
     let note = notes.pending.entry(id.to_string()).or_default();
-    note.whole |= whole;
     match run {
       Some(run) => {
-        note.runs.insert(run.to_string());
+        let hold = note.runs.entry(run.to_string()).or_insert_with(RunNote::due);
+        hold.not_before = Instant::now() + delay;
       }
-      None => note.session = true,
+      None => {
+        note.whole |= whole;
+        note.session = true;
+        note.not_before = Some(Instant::now() + delay);
+      }
     }
-    note.not_before = Some(Instant::now() + delay);
+  }
+
+  /// Put a run note back after its record could not be read: the wait doubles each failure, up to ten minutes, so a
+  /// damaged record costs one read per wait until its file changes. `taken` is the note [`StateLive::take`] handed
+  /// out, which carries the last wait. A note made since then reports a newer file and stays due.
+  pub(crate) fn put_back_run_backoff(
+    &self,
+    id: &str,
+    run: &str,
+    taken: &RunNote,
+    unreadable: (PathBuf, FileMark),
+  ) {
+    let mut notes = lock(&self.notes, "state live notes");
+    if notes.stopping {
+      return;
+    }
+    let note = notes.pending.entry(id.to_string()).or_default();
+    if let Entry::Vacant(slot) = note.runs.entry(run.to_string()) {
+      let backoff = if taken.first_failure() {
+        RUN_BACKOFF_FIRST
+      } else {
+        taken.backoff.saturating_mul(2).min(RUN_BACKOFF_MAX)
+      };
+      let not_before = Instant::now() + backoff;
+      slot.insert(RunNote { not_before, backoff, unreadable: Some(unreadable) });
+    }
+  }
+
+  /// When the held note of run `run` of session `id` may run again, for tests.
+  #[cfg(test)]
+  pub(crate) fn held_run_not_before(&self, id: &str, run: &str) -> Option<Instant> {
+    lock(&self.notes, "state live notes")
+      .pending
+      .get(id)
+      .and_then(|note| note.runs.get(run))
+      .map(|hold| hold.not_before)
   }
 }
 
@@ -244,5 +378,80 @@ mod tests {
     restarted.ok();
     let marker = charliebot_core::home::state_dir(home.path()).join(FAULT_MARKER);
     assert!(!marker.exists());
+  }
+
+  /// The wait an unreadable run record's note is held for, as the notes report it now.
+  fn held_wait(live: &StateLive, id: &str, run: &str) -> Duration {
+    live
+      .held_run_not_before(id, run)
+      .expect("the run's note is held")
+      .saturating_duration_since(Instant::now())
+  }
+
+  #[test]
+  fn an_unreadable_run_backs_off_to_ten_minutes_and_a_change_resets_it() {
+    let home = tempfile::tempdir().unwrap();
+    let live = StateLive::new(home.path());
+    live.note_run("s", "run-1");
+    // Each failure puts back the note that was taken: 30 s, then doubling to the ten-minute cap.
+    let record = home.path().join("record.json");
+    fs::write(&record, "{").unwrap();
+    let unreadable =
+      (record.clone(), FileMark::of(&record).unwrap().expect("the record has a mark"));
+    let mut taken = live.take().expect("the note is due")["s"].runs["run-1"].clone();
+    for expected in [30, 60, 120, 240, 480, 600, 600] {
+      live.put_back_run_backoff("s", "run-1", &taken, unreadable.clone());
+      let wait = held_wait(&live, "s", "run-1");
+      assert!(
+        wait > Duration::from_secs(expected - 1) && wait <= Duration::from_secs(expected),
+        "the wait after each failure: {wait:?}, expected about {expected} s"
+      );
+      // Take the held note as its wait running out would.
+      let mut notes = lock(&live.notes, "state live notes");
+      taken = notes.pending.get_mut("s").unwrap().runs.remove("run-1").unwrap();
+    }
+    // A rewrite that sends no note makes the held note due too.
+    live.put_back_run_backoff("s", "run-1", &taken, unreadable.clone());
+    fs::write(&record, "{}").unwrap();
+    taken = live.take().expect("the changed file is due")["s"].runs["run-1"].clone();
+    // A change to the record's file notes the run due at once, whatever the backoff reached.
+    live.note_run("s", "run-1");
+    let batch = live.take().expect("the due note is taken");
+    let note = &batch["s"];
+    assert!(note.runs["run-1"].first_failure(), "the changed run is due and starts over");
+    // A change noted while the failing read ran stays due.
+    live.note_run("s", "run-1");
+    live.put_back_run_backoff("s", "run-1", &taken, unreadable.clone());
+    assert!(held_wait(&live, "s", "run-1").is_zero(), "the newer note is not held back");
+  }
+
+  #[test]
+  fn a_held_run_does_not_hold_up_the_session_or_sibling_runs() {
+    let home = tempfile::tempdir().unwrap();
+    let live = StateLive::new(home.path());
+    live.note_run("s", "run-1");
+    live.note_run("s", "run-2");
+    live.note_session("s");
+    let batch = live.take().expect("the notes are due");
+    let note = &batch["s"];
+    assert!(note.session, "the session part is due");
+    assert_eq!(note.runs.len(), 2, "both runs are due");
+    let first = note.runs["run-1"].clone();
+    // run-1's record cannot be read and goes back; run-2's pass and the session part still run.
+    let record = home.path().join("record.json");
+    fs::write(&record, "{").unwrap();
+    let mark = FileMark::of(&record).unwrap().expect("the record has a mark");
+    live.put_back_run_backoff("s", "run-1", &first, (record, mark));
+    live.note_run("s", "run-2");
+    live.note_session("s");
+    let batch = live.take().expect("the sibling notes are due");
+    let note = &batch["s"];
+    assert!(note.session, "the session part is not held by run-1");
+    assert!(note.runs.contains_key("run-2"), "run-2 is not held by run-1");
+    assert!(!note.runs.contains_key("run-1"), "run-1 waits out its backoff");
+    // The held run's own wait is the only thing left.
+    live.stop();
+    let rest = live.take().expect("the stop drains the held note");
+    assert!(rest["s"].runs.contains_key("run-1"), "the held run drains at stop");
   }
 }

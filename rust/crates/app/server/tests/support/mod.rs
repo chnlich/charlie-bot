@@ -6,6 +6,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::os::fd::OwnedFd;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -88,6 +89,46 @@ impl Server {
     env: &[(&str, &str)],
     config: impl FnOnce(u16) -> String,
   ) -> Self {
+    Self::start_with_file_size_limit(root, home, log, server_bin, repo_root, env, config, None)
+  }
+
+  /// [`Server::start_with_config`] with the child's file-size limit set to `limit` bytes, for a check that fills the
+  /// disk the server writes on. The limit is set inside the child, so it never reaches this test process.
+  #[allow(clippy::too_many_arguments)]
+  pub fn start_with_config_and_file_size_limit(
+    root: &Path,
+    home: &Path,
+    log: &Path,
+    server_bin: &Path,
+    repo_root: &Path,
+    env: &[(&str, &str)],
+    config: impl FnOnce(u16) -> String,
+    limit: u64,
+  ) -> Self {
+    Self::start_with_file_size_limit(
+      root,
+      home,
+      log,
+      server_bin,
+      repo_root,
+      env,
+      config,
+      Some(limit),
+    )
+  }
+
+  /// [`Server::start_with_config`] with `limit` applied to the child's `RLIMIT_FSIZE` when given.
+  #[allow(clippy::too_many_arguments)]
+  fn start_with_file_size_limit(
+    root: &Path,
+    home: &Path,
+    log: &Path,
+    server_bin: &Path,
+    repo_root: &Path,
+    env: &[(&str, &str)],
+    config: impl FnOnce(u16) -> String,
+    limit: Option<u64>,
+  ) -> Self {
     // The server serves the listener this test binds, so the port is held from the pick until the server takes it.
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a loopback port is free");
     let port = listener.local_addr().expect("the listener has an address").port();
@@ -109,10 +150,47 @@ impl Server {
       .stdin(Stdio::from(OwnedFd::from(listener)))
       .stdout(Stdio::from(log_file.try_clone().expect("the server log handle")))
       .stderr(Stdio::from(log_file));
+    if let Some(limit) = limit {
+      // A write past the limit fails with EFBIG instead of killing the server with SIGXFSZ. `pre_exec` runs between
+      // fork and exec, where only async-signal-safe calls are allowed: `signal`, `getrlimit` and `setrlimit` are.
+      // SAFETY: the hook calls only async-signal-safe libc functions on the child's own limit, before exec. `signal`
+      // takes two constants and no pointer; `getrlimit` writes one `rlimit` into the initialized local `current`;
+      // `setrlimit` only reads the live local `limit`.
+      unsafe {
+        command.pre_exec(move || {
+          let previous = libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+          if previous == libc::SIG_ERR {
+            return Err(std::io::Error::last_os_error());
+          }
+          let mut current = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+          if libc::getrlimit(libc::RLIMIT_FSIZE, &mut current) != 0 {
+            return Err(std::io::Error::last_os_error());
+          }
+          let limit = libc::rlimit { rlim_cur: limit, rlim_max: current.rlim_max };
+          if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
+            return Err(std::io::Error::last_os_error());
+          }
+          Ok(())
+        });
+      }
+    }
     let child = command.spawn().expect("the server process starts");
     let mut server = Self { child, port, log: log.to_path_buf() };
     server.wait_until_ready(log);
     server
+  }
+
+  /// The server process's id, for a check that changes its limits from outside.
+  pub fn pid(&self) -> u32 {
+    self.child.id()
+  }
+
+  /// Ends the server process with SIGKILL and reaps it, as a crash does. The port it served frees with it.
+  pub fn sigkill(&mut self) {
+    if self.child.try_wait().expect("the server status can be read").is_none() {
+      self.child.kill().expect("the server takes SIGKILL");
+    }
+    self.child.wait().expect("the killed server is reaped");
   }
 
   pub fn port(&self) -> u16 {

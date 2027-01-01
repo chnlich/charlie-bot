@@ -1390,6 +1390,7 @@ dependencies = [
  "oxc_span",
  "percent-encoding",
  "regex",
+ "rusqlite",
  "serde_json",
  "serde_yaml",
  "sha2",

@@ -85,6 +85,8 @@ tungstenite.workspace = true
 tempfile.workspace = true
 # The page-encoding test decodes the zstd form the page memo serves.
 zstd.workspace = true
+# The state-row tests open the state database to hold its write lock and to read what the server wrote.
+rusqlite.workspace = true
 # The route-level and page-encoding tests decode the brotli form the transport and the page memo serve.
 brotli.workspace = true
 # The drain test runs on paused time, so it waits no real time.

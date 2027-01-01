@@ -151,6 +151,8 @@ pub mod sidebar_state;
 pub mod sqlite_copy;
 mod state_copy;
 mod state_live;
+#[cfg(test)]
+mod state_live_tests;
 mod state_notes;
 mod state_sync;
 mod status_facts;

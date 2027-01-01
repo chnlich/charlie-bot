@@ -7,11 +7,11 @@
 // the newest talk line of the session is another one, another browser has talked since, and every text before that line
 // counts as told.
 //
-// A marked text is news: it is told within a minute of its arrival or not at all, and it stays on the page of facts
+// A marked text is news: it is told within ten minutes of its arrival or not at all, and it stays on the page of facts
 // (talk/facts.rs). A later text of the back that names the same thing, marked or not, takes its place. The newest
 // answer to him goes first, then the others oldest first.
 const TALK_REPLY_LIMIT = 60;
-const TALK_REPLY_FRESH_MS = 60000;
+const TALK_REPLY_FRESH_MS = 600000;
 const TALK_TRIAL_TELL = /^\s*TELL(?:\s*[(（]([^)）]*)[)）])?\s*[:：]\s*/;
 
 function talkToldIds(storage, key) {
@@ -129,7 +129,7 @@ function createTalkReplies(deps, sessionId) {
         last = null;
       }
     },
-    // Gives up every text still waiting: he stopped the front or ended the talk.
+    // Gives up every text still waiting: he told the front to stop or ended the talk.
     drop() {
       for (const item of [...queue]) markTold(item.index);
     },

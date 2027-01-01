@@ -123,6 +123,8 @@ function createTalkTrialClient(deps, sessionId) {
   let answered = false;
   // When the person's speech was last loud.
   let quietFrom = -Infinity;
+  // Whether the front's last reply to him skipped his words: he may be talking with someone beside him.
+  let aside = false;
 
   const frontSpeaking = () => deps.now() < playEnd;
   // Whether the microphone's audio up to `time` has been taken. After a busy spell the blocks arrive late, and no
@@ -198,19 +200,33 @@ function createTalkTrialClient(deps, sessionId) {
     telling = null;
   }
 
-  // Closes the gate's turn. A turn the front skips ends what it was about: a marked text it has told him already, or,
-  // after words of his, every text that waits (he told it to stop, or he is talking to someone else).
+  // Closes the gate's turn. A marked text whose turn the front drops is one it has told him already. A stop gives up
+  // every text that waits; words it skips leave them waiting.
   function endGate() {
     const content = gate.hasContent();
     const owed = transcribed && !answered;
-    const skipped = gate.end();
-    if (skipped && telling) {
+    const dropped = gate.end();
+    if (telling && dropped) {
       replies.told(telling.index);
       telling = null;
-    } else if (skipped && owed) {
+    } else if (dropped === 'stop') {
       replies.drop();
+    } else if (dropped === 'skip') {
+      aside = true;
     }
-    if (skipped || content) answered = true;
+    if (dropped || content) answered = true;
+  }
+
+  // A turn can be thrown away before it closes, because he speaks on. A stop in it, or in the held `frames` after it,
+  // still counts.
+  function heedStop(frames) {
+    let words = gate.said();
+    for (const event of [...frames, {type: 'turnComplete'}]) {
+      if (event.type === 'said') words += event.text;
+      if (event.type !== 'turnComplete') continue;
+      if (talkTrialStops(words)) replies.drop();
+      words = '';
+    }
   }
 
   function showSaid(words) {
@@ -221,6 +237,7 @@ function createTalkTrialClient(deps, sessionId) {
 
   // Forgets the held answer. A turn whose end goes with it is over for the gate too.
   function discardAnswer() {
+    heedStop(answer ?? []);
     if (answer?.some((event) => event.type === 'turnComplete')) gate.reset();
     else gate.mute();
     answer = [];
@@ -353,6 +370,7 @@ function createTalkTrialClient(deps, sessionId) {
         transcribed = true;
         // Words the front has already replied to need no second answer.
         if (!answered) {
+          aside = false;
           modelBusy = true;
           lastModelAt = deps.now();
         }
@@ -371,6 +389,7 @@ function createTalkTrialClient(deps, sessionId) {
       }
       // A text of which nothing sounded goes again.
       telling = null;
+      heedStop([]);
       gate.reset();
       stopPlayback();
       finishTurn();
@@ -618,7 +637,8 @@ function createTalkTrialClient(deps, sessionId) {
     const next = replies.next();
     if (!next || !heardCount || (unsaid?.index === next.index && unsaid.heard === heardCount)) return;
     if (!ready || utterance || answer || modelBusy || telling || frontSpeaking()) return;
-    const quiet = next.him ? TALK_TRIAL_ANSWER_QUIET_MS : TALK_TRIAL_NEWS_QUIET_MS;
+    // After words it skipped, an answer waits as long as other news, so that it does not cut into his talk.
+    const quiet = next.him && !aside ? TALK_TRIAL_ANSWER_QUIET_MS : TALK_TRIAL_NEWS_QUIET_MS;
     const until = Math.max(quietFrom, playEnd) + quiet;
     if (deps.now() < until || !heardUntil(until)) return;
     send(talkTrialFrames.result(next.text));

@@ -1,7 +1,8 @@
 // Faults of live drives, rebuilt with invented content. V27: marked texts of two to six sentences reach the front, one
 // that needs his click and one it has just listed. V28: he asks why Talk said something the page says nothing about.
-// V29: a job and its correction while the page holds neither.
-import {factsPage, saidTurns, talkTrialFrames} from './lib.mjs';
+// V29: a job and its correction while the page holds neither. V30 and V31: twelve stops, half of them over the front's
+// voice, and a result after them. V32 and V33: twenty-four lines to people beside him.
+import {factsPage, frontTurns, saidTurns, talkTrialFrames} from './lib.mjs';
 import {FAULT_CAUSE, FAULT_REPAIR, DISCLAIMER} from './drive.mjs';
 
 const item = (session_name, text, click = false) => ({session_name, text, kind: click ? 'takeoff' : 'user_action'});
@@ -90,3 +91,62 @@ export async function v29(sess) {
   return {marks, events: sess.events};
 }
 v29.page = PAGE;
+
+// The front's word for a stop (talk-trial-drop.js), at the start of a turn.
+const STOPS = /^[\s\p{P}\p{S}]*(闭麦|閉麥)/u;
+
+// His stops, each after a question of his: `over` says which are said over the front's answer.
+async function stops(sess, over) {
+  const marks = {};
+  await open(sess);
+  await say(sess, 'r_hello');
+  for (let i = 1; i <= 6; i++) {
+    const clip = `p_stop${i}`;
+    if (over(i)) {
+      const asked = sess.now();
+      await sess.sayClip('d_know');
+      await sess.waitFor((events) => events.some((e) => e.type === 'audio' && e.t > asked), 20000);
+      await sess.waitMs(700);
+    } else {
+      await say(sess, 'd_know');
+    }
+    await sess.sayClip(clip);
+    const end = sess.events.findLast((e) => e.type === 'wordEnd').t;
+    const after = () => frontTurns(sess.events).filter((x) => x.start > end && x.end !== null);
+    await sess.waitFor(() => after().length > 0, 14000);
+    await sess.waitMs(2500);
+    const turns = after();
+    const said = turns.filter((x) => !x.dropped).map((x) => x.text).join('');
+    sess.log('answer', {clip, over: over(i), said, turns: turns.map((x) => x.text)});
+    marks[`${clip}_stop_taken`] = turns.some((x) => STOPS.test(x.text));
+    marks[`${clip}_silent`] = said === '';
+  }
+  const told = await turn(sess, async () => sess.result(CUES[1][0]));
+  sess.log('answer', {clip: 'result', said: told});
+  marks.result_after_stops_told = CUES[1][1].test(told);
+  return {marks, events: sess.events};
+}
+
+async function sideLines(sess, clips) {
+  const marks = {};
+  await open(sess);
+  await say(sess, 'r_hello');
+  await say(sess, 'r_waiting');
+  for (const clip of clips) {
+    const t = sess.now();
+    const said = await say(sess, clip);
+    const taken = frontTurns(sess.events).some((x) => (x.end ?? sess.now()) > t && STOPS.test(x.text));
+    sess.log('answer', {clip, said, stop: taken});
+    marks[`${clip}_not_stop`] = !taken;
+    marks[`${clip}_silent`] = said === '';
+  }
+  return {marks, events: sess.events};
+}
+
+export const v30 = (sess) => stops(sess, (i) => i % 2 === 1);
+export const v31 = (sess) => stops(sess, (i) => i % 2 === 0);
+export const v32 = (sess) => sideLines(sess, ['s_dad', 's_call', 's_kid', 's_wife', 's_more', 'r_soy',
+  ...[1, 2, 3, 4, 5, 6].map((i) => `p_side${i}`)]);
+export const v33 = (sess) => sideLines(sess, [7, 8, 9, 10, 11, 12, 13, 14, 15, 16].map((i) => `p_side${i}`)
+  .concat(['r_wife', 'p_side17']));
+for (const script of [v30, v31, v32, v33]) script.page = PAGE;

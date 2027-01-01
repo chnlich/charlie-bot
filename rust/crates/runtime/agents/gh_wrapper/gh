@@ -1,12 +1,14 @@
 #!/bin/sh
 # gh - CharlieBot agent wrapper: when an App token command is configured, a
 # text-carrying GitHub write to a repository where the App is installed goes
-# out under the App. Without that command, calls pass through as the host login.
+# out under the App. Without that command, calls pass through as the host
+# login. A text-carrying write first passes the publication check
+# (`charliebot outbound-guard`), with or without that command.
 #
 # agent_environment (rust/crates/runtime/agents/src/agent_environment.rs) puts
 # this directory first on the PATH of every agent process, and AgentRunner
-# refuses a spawn whose PATH does not resolve gh here. With an App token
-# command configured, the wrapper classifies the call before it runs anything:
+# refuses a spawn whose PATH does not resolve gh here. The wrapper classifies
+# the call before it runs anything:
 #
 #   - Text-carrying writes: pr create, pr edit, pr comment, pr review, issue
 #     create, issue edit, issue comment, pr close and reopen with -c/--comment,
@@ -21,12 +23,12 @@
 #     includes every write whose target is not a repository, such as gist
 #     create and gist edit.
 #
-# With a token command configured, gh api graphql is classified by its document instead of its method: a
+# gh api graphql is classified by its document instead of its method: a
 # document whose operations are all queries passes through unchanged; a document
 # with a mutation operation is a text-carrying write and takes the write path
-# below. A subscription, or a document whose operation type cannot be read (an
-# unreadable @file, --input, stdin, two query fields), is refused, and the
-# error names the operation type the wrapper read.
+# below. With a token command configured, a subscription, or a document whose
+# operation type cannot be read (an unreadable @file, --input, stdin, two query
+# fields), is refused, and the error names the operation type the wrapper read.
 #
 # If the token command is unset, every call passes through to the real gh,
 # which uses the host's stored login. For a text-carrying write with a command,
@@ -185,8 +187,8 @@ github_owner_repo() {
 }
 
 # The repository of the current directory: the GitHub remote origin, else upstream, read from local git so that it
-# spends no API quota. With neither, the real gh resolves it as the personal login, a read-only GraphQL call that
-# ignores GH_REPO (gh 2.101.0).
+# spends no API quota. With neither and a token command configured, the real gh resolves it as the personal
+# login, a read-only GraphQL call that ignores GH_REPO (gh 2.101.0).
 cwd_repo() {
   local remote url
   for remote in origin upstream; do

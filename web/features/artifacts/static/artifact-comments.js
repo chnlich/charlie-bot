@@ -369,7 +369,16 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         '.' + GLOBAL_PREFIX + '-answer ul,.' + GLOBAL_PREFIX + '-answer ol{padding-left:18px}' +
         '.' + GLOBAL_PREFIX + '-answer a{color:#58a6ff}' +
         '.' + GLOBAL_PREFIX + '-answer pre{white-space:pre-wrap}' +
-        '.' + GLOBAL_PREFIX + '-answer .code-header{display:none}' +
+        // The Copy button stands beside its code, so it covers none of it.
+        '.' + GLOBAL_PREFIX + '-answer .code-block{display:flex;align-items:flex-start;gap:8px}' +
+        '.' + GLOBAL_PREFIX + '-answer .code-block>pre{flex:1;min-width:0}' +
+        '.' + GLOBAL_PREFIX + '-answer .code-header{order:1}' +
+        '.' + GLOBAL_PREFIX + '-copy{border:1px solid #2d3340;border-radius:6px;padding:2px 9px;background:#1c2230;' +
+          'color:#e6edf3;font:12px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;' +
+          'cursor:pointer}' +
+        // The margin keeps the button clear of the thread's scrollbar, which a phone draws over the content.
+        '@media (hover:none){.' + GLOBAL_PREFIX + '-copy{' +
+          'min-height:40px;margin-right:8px;padding:0 14px;font-size:14px}}' +
         '.' + GLOBAL_PREFIX + '-answer-note{color:#8b949e;font-size:12px;margin-bottom:8px}' +
         // A finding so far can be taller than the thread: the line that says its run goes on stays in sight, within its
         // turn, so the lines of several runs do not lie on each other.

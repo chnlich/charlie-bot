@@ -135,6 +135,18 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         link.rel = 'noopener noreferrer';
         image.replaceWith(link);
       });
+      // The renderer's header calls the chat page's inline handlers: the layer puts its own button in it.
+      holder.content.querySelectorAll('.code-block > .code-header').forEach(function(header) {
+        var copy = element('button', GLOBAL_PREFIX + '-copy', 'Copy');
+        copy.type = 'button';
+        copy.addEventListener('click', function() { copyCode(copy); });
+        header.replaceChildren(copy);
+      });
+      // A list's numbers hang in its left padding, which grows with the digits of the longest.
+      holder.content.querySelectorAll('ol').forEach(function(list) {
+        var digits = String(list.start + list.children.length - 1).length;
+        list.style.paddingLeft = 'max(18px, ' + (digits + 2) + 'ch)';
+      });
       return holder.content;
     }
 
@@ -338,7 +350,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       if (!thread.parentNode) here.node.insertBefore(thread, here.textarea);
       here.node.classList.add(GLOBAL_PREFIX + '-conversation');
       here.cancel.textContent = 'Close';
-      here.textarea.placeholder = 'Ask a follow-up or add a comment';
+      here.textarea.placeholder = window.__cbcArtifactParts.deviceHovers()
+        ? 'Ask a follow-up (Ctrl+Enter) or add a comment' : 'Ask a follow-up or add a comment';
       here.rows.forEach(function(row, turn) {
         if (ask.turns.includes(turn)) return;
         changeThread(thread, false, function() { row.node.remove(); });
@@ -585,7 +598,10 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         ask.turns.push(turn);
       }
       restoreStanding(box);
-      box.textarea.focus();
+      // A device with no hover has a screen keyboard, which would cover the answer: the box takes the focus, and its
+      // Escape listener still hears the key.
+      if (window.__cbcArtifactParts.deviceHovers()) box.textarea.focus();
+      else box.node.focus({preventScroll: true});
       watch(turn);
       save();
       show(ask);

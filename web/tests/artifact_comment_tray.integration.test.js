@@ -717,7 +717,7 @@ const MARK_THIRD = `(() => {
   const paragraphs = Array.from(document.querySelectorAll('p')).filter((p) =>
     !p.closest('.fork, .__cbc-ui') && p.textContent.trim().length > 40 && p.getClientRects().length > 0);
   if (paragraphs.length < 4) return false;
-  paragraphs[3].setAttribute('data-test-third', '');
+  paragraphs[3].setAttribute('data-test-anchor', 'C');
   return true;
 })()`;
 
@@ -785,7 +785,7 @@ async function layerBoxes(page, size) {
   const touch = Boolean(size.touch);
   const side = size.width >= RAIL_SIDE_MIN_WIDTH;
   const anchorA = '[data-test-anchor="A"]';
-  const blockC = '[data-test-third]';
+  const blockC = '[data-test-anchor="C"]';
   assert.equal(await page.evaluate(MARK_ANCHORS), true, 'the template has long body paragraphs');
   assert.equal(await page.evaluate(MARK_THIRD), true, 'the template has a third long body paragraph');
   // A touch window's bottom sheet covers the lower part of the viewport, so each anchor is pressed from the top band.
@@ -801,11 +801,9 @@ async function layerBoxes(page, size) {
   // A device that does not hover shows no trigger, so a touch window reads the trigger's box as it is.
   if (!touch) await waitFor(page, TRIGGER_SHOWN, 'the trigger to show for block C');
   const shown = await page.evaluate(layerBoxesCall(blockC, anchorA));
-  // A touch window's bottom sheet covers the lower part of the viewport, so block C is pressed from the top band.
-  if (touch) {
-    await page.evaluate('document.querySelector("[data-test-third]").scrollIntoView({block: "start"})');
-    await sleep(FRAME_WAIT_MS);
-  }
+  // Leave room below C for the side popover and above it for both cards. On touch, keep C above the sheet.
+  await page.evaluate(`(${SCROLL_ANCHOR_TO_TOP})('C', ${touch ? 0 : 360})`);
+  await sleep(FRAME_WAIT_MS);
   await pointerClick(page, blockC, {touch});
   await waitFor(page, 'document.querySelector(".__cbc-popover") !== null', 'the popover to open');
   const opened = await page.evaluate(layerBoxesCall(blockC, anchorA));

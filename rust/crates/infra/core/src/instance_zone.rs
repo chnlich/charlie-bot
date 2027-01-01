@@ -88,6 +88,11 @@ pub fn zone() -> Result<TimeZone, ZoneError> {
 pub fn stamp_text(unix_seconds: i64) -> Result<String, ZoneError> {
   let moment = Timestamp::from_second(unix_seconds)
     .map_err(|error| ZoneError(format!("{unix_seconds} is not an instant: {error}")))?;
+  stamp(moment)
+}
+
+/// The instant in the instance zone, to the minute, with the zone abbreviation.
+pub fn stamp(moment: Timestamp) -> Result<String, ZoneError> {
   Ok(moment.to_zoned(zone()?).strftime("%Y-%m-%d %H:%M %Z").to_string())
 }
 

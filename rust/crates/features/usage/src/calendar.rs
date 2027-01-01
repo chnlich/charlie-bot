@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 
 use charliebot_core::instance_zone::zone;
 
-pub use charliebot_core::instance_zone::day_text_of_stamp as day_of_ts;
+pub use charliebot_core::instance_zone::{day_text_of_stamp as day_of_ts, stamp};
 
 /// A calendar week: `[start, end)`, both ends at 00:00 on `monday` in the instance zone. The one exception is
 /// `to_date`, whose end is the ledger's last capture instant.
@@ -86,11 +86,6 @@ impl Week {
 /// The instant of a stored capture stamp, to the nanosecond.
 pub fn instant_of(moment: OffsetDateTime) -> anyhow::Result<Timestamp> {
   Ok(Timestamp::from_nanosecond(moment.unix_timestamp_nanos())?)
-}
-
-/// `%Y-%m-%d %H:%M %Z` of an instant in instance time, marked with the zone's abbreviation.
-pub fn stamp(moment: Timestamp) -> anyhow::Result<String> {
-  Ok(moment.to_zoned(zone()?).strftime("%Y-%m-%d %H:%M %Z").to_string())
 }
 
 #[cfg(test)]

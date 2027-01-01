@@ -142,6 +142,22 @@ function populateSessionActionBackendSelect(selectedBackendId) {
   }
 }
 
+// The actions whose request has no answer yet. A dialog for one of them shows its busy label and sends nothing, also
+// when it was closed and opened again.
+const pendingSessionActions = new Set();
+
+function sessionActionKey({action, sessionId, eventIndex}) {
+  return JSON.stringify([action, sessionId, eventIndex]);
+}
+
+function paintSessionActionConfirm() {
+  const confirmEl = document.getElementById('session-action-modal-confirm');
+  if (!confirmEl || !sessionActionModalState) return;
+  const busy = pendingSessionActions.has(sessionActionKey(sessionActionModalState));
+  confirmEl.disabled = busy;
+  confirmEl.textContent = busy ? sessionActionModalState.busyLabel : sessionActionModalState.confirmLabel;
+}
+
 // The backend-choice modal of a session action. With onConfirm null, the confirm
 // POSTs /api/sessions/<id>/<action> and opens the session it creates. A package
 // passes onConfirm(backend) for an action that stays on this session.
@@ -152,20 +168,20 @@ function openSessionActionModal({
   title,
   bodyText,
   confirmLabel,
+  busyLabel,
   failureLabel,
   onConfirm,
 }) {
   const overlay = document.getElementById('session-action-modal-overlay');
   const titleEl = document.getElementById('session-action-modal-title');
   const bodyEl = document.getElementById('session-action-modal-body');
-  const confirmEl = document.getElementById('session-action-modal-confirm');
 
-  sessionActionModalState = {action, sessionId, eventIndex, failureLabel, onConfirm};
+  sessionActionModalState = {action, sessionId, eventIndex, confirmLabel, busyLabel, failureLabel, onConfirm};
   populateSessionActionBackendSelect(getActiveBackendId());
 
   if (titleEl) titleEl.textContent = title;
   if (bodyEl) bodyEl.textContent = bodyText;
-  if (confirmEl) confirmEl.textContent = confirmLabel;
+  paintSessionActionConfirm();
   if (overlay) {
     overlay.classList.remove('hidden');
     overlay.classList.add('flex');
@@ -185,9 +201,13 @@ async function submitSessionActionModal() {
   if (!sessionActionModalState) return;
 
   const {action, sessionId, eventIndex, failureLabel, onConfirm} = sessionActionModalState;
+  const key = sessionActionKey(sessionActionModalState);
+  if (pendingSessionActions.has(key)) return;
   const backendSelect = document.getElementById('session-action-backend');
   const backend = backendSelect ? backendSelect.value : getActiveBackendId();
 
+  pendingSessionActions.add(key);
+  paintSessionActionConfirm();
   try {
     if (onConfirm) {
       // A package's action stays on this session: its handler runs the request
@@ -208,6 +228,9 @@ async function submitSessionActionModal() {
   } catch (err) {
     console.error(failureLabel + ' failed:', err);
     alert(failureLabel + ' failed: ' + err.message);
+  } finally {
+    pendingSessionActions.delete(key);
+    paintSessionActionConfirm();
   }
 }
 
@@ -222,6 +245,7 @@ function forkSession(sessionId, eventIndex) {
       ? 'Create a new session from this response boundary and choose the backend for the clone.'
       : 'Create a full clone of this session and choose the backend for the clone.',
     confirmLabel: 'Clone',
+    busyLabel: 'Cloning.',
     failureLabel: 'Clone',
     onConfirm: null,
   });
@@ -235,6 +259,7 @@ function eloneSession(sessionId, eventIndex) {
     title: 'Elon-e Session',
     bodyText: 'Start a fresh takeover session from this point. Warning: the current session will be archived.',
     confirmLabel: 'Elon-e',
+    busyLabel: 'Starting.',
     failureLabel: 'Elon-e',
     onConfirm: null,
   });

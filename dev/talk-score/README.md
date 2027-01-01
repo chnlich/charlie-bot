@@ -178,8 +178,10 @@ kind by default; the three flags name the runs a round scores (a `--front` file 
 
   With the best line, `why` answers stopped naming causes; the inventions left are mostly the answer to the repeat
   itself. `v7`, `v9`, `v10`, `v19` and `v20` passed every mark with it (3 conversations each), and `v11`'s
-  `own_job_named` failed 3 of 3 with it and with the present prompt. The line missed its bar, so the prompt stayed as
-  it was.
+  `own_job_named` failed 3 of 3 with it and with the present prompt. The line missed its bar of 3 failing `v22`
+  conversations of 10 — 6 of 10 failed — and landed all the same as a partial gain: inventing answers fell from
+  5 of 12 to 6 of 40, no other scenario was worse, and five replays on the live page without it had at least
+  one invention each.
 
 Each script returns pass/fail `marks` computed as it runs, plus the raw `events` (clip, heard, said, audio,
 turnComplete, textSent, firstMsg, interrupted) that `score.mjs` reads for the universal checks: no internal words

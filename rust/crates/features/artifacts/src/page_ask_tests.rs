@@ -94,9 +94,12 @@ async fn a_question_reads_only_a_served_page_for_the_operator_and_shows_no_secre
     let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     (status, serde_json::from_slice::<Value>(&bytes).unwrap())
   };
-  let ask = |path: &Path, question: &str, session: Option<&str>| {
-    let body = json!({"page": format!("{mount}{}", path.display()),
+  let ask = |path: &Path, question: &str, session: Option<&str>, before: Option<&str>| {
+    let mut body = json!({"page": format!("{mount}{}", path.display()),
       "quote": "Shown.", "context": "A section", "question": question});
+    if let Some(before) = before {
+      body["before"] = json!(before);
+    }
     let mut request = Request::builder()
       .method("POST")
       .uri(PAGE_ASK_PATH)
@@ -117,7 +120,7 @@ async fn a_question_reads_only_a_served_page_for_the_operator_and_shows_no_secre
   let kept = |path: &Path| format!("{PAGE_ASK_PATH}?page={mount}{}", path.display());
 
   for refused in [outside, artifacts.join("link.html"), artifacts.join("notes.txt")] {
-    let status = send(ask(&refused, "why?", None)).await.0;
+    let status = send(ask(&refused, "why?", None, None)).await.0;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{}", refused.display());
     let status = send(get(None, &kept(&refused))).await.0;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{}", refused.display());
@@ -127,13 +130,13 @@ async fn a_question_reads_only_a_served_page_for_the_operator_and_shows_no_secre
     send(get(None, &kept(&page))).await,
     (StatusCode::OK, json!({"records": [], "open": []}))
   );
-  assert_eq!(send(ask(&page, "  ", None)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
-  assert_eq!(send(ask(&page, "why?", Some("s1"))).await.0, StatusCode::FORBIDDEN);
+  assert_eq!(send(ask(&page, "  ", None, None)).await.0, StatusCode::UNPROCESSABLE_ENTITY);
+  assert_eq!(send(ask(&page, "why?", Some("s1"), None)).await.0, StatusCode::FORBIDDEN);
   assert_eq!(record.calls(), []);
 
   let before = files_under(&sessions);
   let question = format!("why {SECRET}?");
-  let (status, started) = send(ask(&page, &question, None)).await;
+  let (status, started) = send(ask(&page, &question, None, None)).await;
   assert_eq!(status, StatusCode::OK);
   let read = format!("{PAGE_ASK_PATH}/{}", started["id"].as_str().unwrap());
   assert_eq!(send(get(Some("s1"), &read)).await.0, StatusCode::FORBIDDEN);
@@ -172,7 +175,7 @@ async fn a_question_reads_only_a_served_page_for_the_operator_and_shows_no_secre
   assert_eq!(elsewhere, json!({"records": [], "open": []}));
 
   // A question with no answer is listed on its own page alone, until it is asked again.
-  let started = send(ask(&page, "break the run", None)).await.1;
+  let started = send(ask(&page, "break the run", None, None)).await.1;
   finished(&format!("{PAGE_ASK_PATH}/{}", started["id"].as_str().unwrap())).await;
   let open = send(get(None, &kept(&page))).await.1["open"].clone();
   assert_eq!(open.as_array().unwrap().len(), 1, "{open}");
@@ -183,7 +186,7 @@ async fn a_question_reads_only_a_served_page_for_the_operator_and_shows_no_secre
   );
   assert_eq!(send(get(None, &kept(&other.join("page.html")))).await.1["open"], json!([]));
   assert_eq!(send(get(Some("s1"), &kept(&page))).await.0, StatusCode::FORBIDDEN);
-  let again = send(ask(&page, "break the run", None)).await.1;
+  let again = send(ask(&page, "break the run", None, None)).await.1;
   let open = send(get(None, &kept(&page))).await.1["open"].clone();
   assert_eq!(open.as_array().unwrap().len(), 1, "{open}");
   assert_eq!(open[0]["id"], again["id"]);
@@ -192,13 +195,27 @@ async fn a_question_reads_only_a_served_page_for_the_operator_and_shows_no_secre
   // A record that cannot be written still leaves the reader the answer.
   fs::remove_dir_all(sessions.join("s1").join("data")).unwrap();
   fs::write(sessions.join("s1").join("data"), "not a directory").unwrap();
-  let started = send(ask(&page, "again?", None)).await.1;
+  let started = send(ask(&page, "again?", None, Some("the words before it"))).await.1;
   let unkept = finished(&format!("{PAGE_ASK_PATH}/{}", started["id"].as_str().unwrap())).await;
   assert_eq!(unkept["answer"], done["answer"]);
   assert_eq!(unkept.get("answered_at"), None);
   let prompt = &record.calls()[0].prompt;
   assert!(prompt.contains("tool [tool.py]") && prompt.contains("Folded."), "{prompt}");
   assert!(!prompt.contains("code()"), "{prompt}");
+
+  let prompts = record.calls();
+  assert!(prompts[0].prompt.contains("PASSAGE\nShown.\n\nEARLIER"), "{}", prompts[0].prompt);
+  let with_before = prompts
+    .iter()
+    .find(|call| call.prompt.contains("QUESTION\nagain?"))
+    .expect("the again ask ran");
+  assert!(
+    with_before
+      .prompt
+      .contains("PASSAGE\nShown.\n\nWORDS BEFORE THE PASSAGE\nthe words before it\n\nEARLIER"),
+    "{}",
+    with_before.prompt
+  );
 }
 
 /// What a read of a running question answers as the run writes: each text takes the place of the one before it, leaves

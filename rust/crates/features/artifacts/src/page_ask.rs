@@ -254,8 +254,12 @@ async fn prepare(state: &RouteState, body: AskBody) -> anyhow::Result<Option<Que
   let prompt_path = prompt_doc_path(PROMPT_FILE);
   let system = read_prompt_text(&state.features.services.repo_root, &prompt_path)
     .map_err(|error| anyhow::anyhow!("reading {prompt_path}: {error:?}"))?;
+  let before = body
+    .before
+    .as_deref()
+    .map_or_else(String::new, |before| format!("\n\nWORDS BEFORE THE PASSAGE\n{before}"));
   let prompt = format!(
-    "PAGE PATH\n{}\n\nPAGE TEXT\n{text}\n\nSECTION\n{}\n\nPASSAGE\n{}\n\nEARLIER\n{}\n\nQUESTION\n{}",
+    "PAGE PATH\n{}\n\nPAGE TEXT\n{text}\n\nSECTION\n{}\n\nPASSAGE\n{}{before}\n\nEARLIER\n{}\n\nQUESTION\n{}",
     page.display(),
     body.context,
     body.quote,

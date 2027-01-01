@@ -1370,7 +1370,10 @@ pub(crate) async fn resume_cc(
   let stream_session_id = session_id.clone();
   let stream_backend_id = option.id.clone();
   let translate_transport = serve_transport.clone();
-  let mut notices = features.hooks.lifecycle_for(&option.backend_type)?.fallback_detector(&option);
+  let lifecycle = features.hooks.lifecycle_for(&option.backend_type)?;
+  let mut notices = lifecycle.fallback_detector(&option);
+  let follow_refusal = refusal_retry::follow_watch(lifecycle.as_ref(), &option);
+  let refusal_state = &follow_refusal;
   let mut translate_follow = move |raw| {
     if let Some(transport) = &translate_transport {
       transport.reject_event(&raw)?;
@@ -1401,6 +1404,11 @@ pub(crate) async fn resume_cc(
         {
           return Ok(());
         }
+      }
+      // The followed process's errored refusal result is held back: persisting it would record a member
+      // failure before the survivor's scan and refusal retry decide how the attempt ended.
+      if refusal_retry::observe_event(refusal_state, &event).await {
+        return Ok(());
       }
       if let Some(notice) = notice {
         (callbacks.persist_and_broadcast)(session_id.clone(), notice)
@@ -1605,7 +1613,6 @@ pub(crate) async fn resume_cc(
           held_native_id.clone(),
         )?
       };
-      let lifecycle = features.hooks.lifecycle_for(&option.backend_type)?;
       let mut env = build_master_env(item);
       refusal_retry::insert_process_env(Some(lifecycle.as_ref()), Some(&option), &mut env);
       // The dead process's rotated raw logs rebuild the refusal episode it died inside, so the survivor's first

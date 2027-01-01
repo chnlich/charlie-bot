@@ -646,6 +646,69 @@ async fn a_reattached_live_worker_refusal_retries_after_the_follow() -> anyhow::
   Ok(())
 }
 
+/// A manager turn's live re-attached process that refuses while the follow tails it holds the errored
+/// result back, and the survivor's refusal retry launches when the process ends.
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_reattached_live_manager_turn_refusal_retries_after_the_follow() -> anyhow::Result<()> {
+  let guard = ProcessGroupGuard::new();
+  let scripts = Scripts::new(vec![guarded(result_script("the turn recovered"))]);
+  let stack = refusal_stack(&scripts).await?;
+  let manager = stack.node_on("mgr", None, TaskProfile::Manager, None, REFUSAL_BACKEND).await?;
+  let admitted = stack
+    .dispatch
+    .admit_input(&manager.id, event_types::USER, "run the turn", "user", json!({}))
+    .await?;
+  let input_id = admitted["id"].as_str().context("the admitted input has an id")?.to_string();
+  stack
+    .register_with_task_spec(
+      RunRecord {
+        backend: Some(REFUSAL_BACKEND.to_string()),
+        model: Some(format!("{REFUSAL_BACKEND}-model")),
+        input_event_ids: vec![input_id],
+        ..synthetic_run(&manager.id, "run-turn", RunKind::ManagerTurn)
+      },
+      "synthetic manager turn",
+    )
+    .await?;
+  // The dead scan sees a clean attempt; the live process appends the refusal while followed.
+  let run_dir = stack.store().run_dir(&manager.id, "run-turn");
+  std::fs::create_dir_all(&run_dir)?;
+  let init = format!("{}\n", dead_init_event("native-mgr", "refusal-opt-model"));
+  std::fs::write(run_dir.join(RAW_LOG_NAME), &init)?;
+  std::fs::write(run_dir.join(CURSOR_NAME), init.len().to_string())?;
+
+  let raw = run_dir.join(RAW_LOG_NAME);
+  let lines = refusal_events("native-mgr", "frontier_llm", "uuid-live")
+    .iter()
+    .map(|event| charliebot_core::shell_word::quoted(&event.to_string()))
+    .collect::<Vec<_>>()
+    .join(" ");
+  let child = Command::new("/bin/sh")
+    .args(["-c", &format!("sleep 0.3; printf '%s\\n' {lines} >> '{}'", raw.display())])
+    .process_group(0)
+    .spawn()
+    .context("spawning the live stand-in process")?;
+  guard.track(child.id());
+  let pid_start = identity::pin_process_identity(child.id())
+    .pid_start
+    .context("the live stand-in process has a stat line")?;
+  stack.launch(&manager.id, "run-turn", child.id(), &pid_start).await?;
+
+  stack.node_pass(&manager.id).await?;
+  assert_eq!(stack.wait_terminal(&manager.id, "run-turn").await?, RunOutcomeKind::Success);
+
+  let builds = scripts.builds();
+  assert_eq!(builds.len(), 1, "the followed refusal launched exactly the retry");
+  assert_eq!(builds[0].launch.extra_flags, ["--resume", "native-mgr"]);
+  assert!(builds[0].prompt_contains("[Context: Legitimate software and 3D engineering task"));
+  assert!(
+    stack.run_event_values(&manager.id)?.iter().all(|event| event["is_error"] != true),
+    "the followed refusal's errored result is held"
+  );
+  Ok(())
+}
+
 /// A manager turn whose process died inside a refusal episode re-attaches through `resume_cc`: the
 /// survivor delegates to the turn loop, which plans the retry on the recovered state.
 #[tokio::test]

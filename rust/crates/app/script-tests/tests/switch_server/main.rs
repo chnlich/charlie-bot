@@ -26,6 +26,7 @@ mod shared_world;
 mod skills;
 #[path = "../common/star.rs"]
 mod star;
+mod state_copy;
 mod world;
 
 use std::collections::BTreeSet;
@@ -1659,6 +1660,7 @@ fn switch_from_export(world: &World, input: &Path) -> Run {
     "switch/model-verdict.sh",
     "switch/check-session.sh",
     "switch/back-run.sh",
+    "switch/state-copy.sh",
     "switch/pane-lookup.sh",
     "switch/disk.sh",
     "switch/parallel.sh",

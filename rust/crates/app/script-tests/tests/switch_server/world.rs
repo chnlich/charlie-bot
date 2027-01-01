@@ -230,6 +230,7 @@ impl World {
     fs::create_dir(scripts.join("switch")).expect("the switch scripts directory");
     copy_repo_file("scripts/switch/target-tree.sh", &scripts.join("switch/target-tree.sh"));
     copy_repo_file("scripts/switch/back-run.sh", &scripts.join("switch/back-run.sh"));
+    copy_repo_file("scripts/switch/state-copy.sh", &scripts.join("switch/state-copy.sh"));
     copy_repo_file("scripts/switch/pane-lookup.sh", &scripts.join("switch/pane-lookup.sh"));
     copy_repo_file("scripts/switch/disk.sh", &scripts.join("switch/disk.sh"));
     copy_repo_file("scripts/switch/parallel.sh", &scripts.join("switch/parallel.sh"));

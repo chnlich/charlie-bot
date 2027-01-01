@@ -25,6 +25,7 @@ mod prior_record;
 mod probe_backend;
 mod process;
 mod scan;
+mod state_decides;
 mod switch_config;
 
 use std::ffi::OsString;
@@ -70,6 +71,7 @@ pub fn main(args: &[OsString]) -> Result<(), CliExit> {
     "config-view" => switch_config::view(rest),
     "delegation-remove" => delegation_removal::remove(rest),
     "probe-backend" => probe_backend::main(rest),
+    "state-decides" => state_decides::main(rest),
     "prewarm-checkpoints" => prewarm::main(rest),
     "hold-listener" => listener_holder::hold(rest),
     "take-listener" => listener_holder::take(rest),

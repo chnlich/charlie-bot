@@ -1,214 +1,181 @@
 # CharlieBot Project Specification
 
-CharlieBot is a highly autonomous agent team that runs on your own machine. You give it a goal. Leads plan and split the work, workers carry it out in parallel, and independent reviewers check it and repair each blocking defect. The team lands the result and reports back. Scheduled tasks also find work on their own. You step in at three points: confirm how the team read your goal, handle the few steps that are hard to undo or that only you can do, and look at the result. The team does everything else on its own. For each choice it makes for you, it names the choice and stops.
+CharlieBot is a highly autonomous agent team that runs on your own machine. You give it a goal. Leads plan and split the work, workers carry it out in parallel, and independent reviewers check the work and repair blocking defects on code changes made through the default task type. The team lands the result and reports back. Scheduled tasks also find work on their own. You step in at three points: confirm how the team read your goal, handle the few steps that are hard to undo or that only you can do, and look at the result. The team does everything else on its own. For each choice it makes for you, it names the choice and what it rests on.
 
-This file describes how the parts fit together. Each detail is owned by the file or code named beside it; follow the link for the detail itself.
+This file describes how the parts fit together. Repository paths start at the root unless a section gives a shorter base path.
 
 ## 1. Objectives
 
-- The user gives a goal. The team turns it into work: leads plan and split it, workers implement it in isolated git worktrees, reviewers check and land it, and the team reports back.
-- Leads nest. A lead delegates to workers and to other leads, and a scheduled task starts a lead without a message from the user.
+- The user gives a goal. The team turns it into work: leads plan and split it, workers implement it in isolated git worktrees, reviewers check and land default implementation tasks, and the team reports back.
+- Leads nest. A lead delegates to workers and to other leads, and a scheduled task can start a lead without a message from the user.
 - The user takes part at three points (section 5): confirming the reading of a goal, approving the few high-consequence steps, and reviewing the result.
 - A profile runs on one host. Several profiles can run side by side, each with its own port (section 3.1).
 
 ## 2. Technical Stack
 
-- **Server and CLI**: Rust in `rust/crates/`, built on axum and tokio. The server is `charliebot-server` (`rust/crates/app/server/src/main.rs`). The CLI is the `charliebot` binary (`rust/crates/app/cli/src/main.rs`).
-- **Agent backends**: one driver per backend type under `rust/crates/backends/all/src/drivers/` (section 9).
-- **Frontend**: vanilla JavaScript, served by the server's static mounts (`rust/crates/infra/compat/src/static_files.rs`). Tailwind CSS is built at build time only (`dev/build-css.sh`).
-- **Storage**: JSON for state and run data. Starlark (`config.star`) or YAML (`config.yaml`) for configuration, YAML for secrets (`credentials.yaml`). The memory store is a local git repository.
-- **Chat platforms**: Slack, Discord and Feishu. See [docs/chat-platforms.md](chat-platforms.md).
+The Rust server uses axum and Tokio. Its entry point is `rust/crates/app/server/src/main.rs`, and the CLI starts in `rust/crates/app/cli/src/main.rs`. The server hosts the JavaScript frontend (`rust/crates/infra/compat/src/static_files.rs`). `dev/build-css.sh` builds the Tailwind stylesheet.
+
+Backend drivers connect the team to agent tools (section 9). [Chat platforms](chat-platforms.md) explains how Slack, Discord and Feishu threads reach sessions.
 
 ## 3. Home Directory and Repository Layout
 
 ### 3.1 Profile Home
 
-`$CHARLIEBOT_HOME` holds one profile's config, credentials, memory and sessions. Unset, it is `~/.charliebot`. A set value must be an absolute path or start with `~`; a relative path is rejected. The path is resolved once, in `rust/crates/infra/core/src/home.rs`. The first run seeds a new profile through `rust/crates/infra/core/src/home_init.rs`. Several profiles can run side by side on one host, each with its own `server.port` in its own host configuration (`configs/config.example.yaml`).
+`$CHARLIEBOT_HOME` holds one profile's config, credentials, memory and sessions. Unset, it is `~/.charliebot`. A set value must be an absolute path or start with `~`; a relative path is rejected. See `rust/crates/infra/core/src/home.rs` for path rules and `rust/crates/infra/core/src/home_init.rs` for initialization. Give each profile a distinct `server.port`.
 
-```text
-$CHARLIEBOT_HOME/
-├── config.star            # Host configuration (or config.yaml): server, paths, backends, ...
-├── credentials.yaml       # Secrets, as section -> key
-├── memory/                # Memory store, a local git repository
-│   ├── entries/<topic>/<slug>.md   # Admitted entries, one fact per file
-│   └── staging/                    # Candidate entries, not yet admitted
-├── disk-sweep/            # Records of the disk sweep's deletions
-└── sessions/<session_id>/
-    ├── metadata.json
-    └── data/
-        ├── runs/<run_id>/          # metadata.json, task_spec.md, events.jsonl, agent logs, conclusion.md
-        ├── master_runs/            # Manager turns
-        └── chat_events.jsonl       # Full session events
-```
+Under the profile, `sessions/<session_id>/data/` holds the conversation and its subdirectory `runs/<run_id>/` holds evidence for one run. Use `charliebot session conclusion` to read a saved result even after log removal. See `rust/crates/runtime/store/src/layout.rs` and `rust/crates/runtime/store/src/run_conclusion.rs`.
 
-The session and run layout is defined in `rust/crates/runtime/store/src/layout.rs`. A run directory holds the CLI's raw stream (`agent.raw.ndjson`), its stderr (`agent.stderr.log`), and the translated events (`events.jsonl`). When the run ends it keeps `conclusion.md`, the text `charliebot session conclusion` prints for the run (empty when it has none), so the conclusion stays readable after the events log is deleted. The file names are constants in `rust/crates/runtime/store/src/run_logs.rs` and `rust/crates/runtime/store/src/run_conclusion.rs`. The `run_log_compaction` cron handler replaces the logs with `.zst` files once the run's end is at least 24 hours old.
+Keep the required `run_log_compaction` handler scheduled. It compresses logs to Zstandard once a run has been over for 24 hours (`rust/crates/features/cron/src/run_log_compaction.rs`).
 
 ### 3.2 Worktrees
 
-Each work run gets a worktree under `paths.worktree_dir` (default `~/worktrees`). The directory name is the task branch name with `/` replaced by `-`. For example, branch `charliebot/task-{ts}-{id}` uses directory `charliebot-task-{ts}-{id}`. The executor removes the worktree once its task delivers. A failed, blocked or unproven task keeps it, and `keep_worktree` pins it.
+Set `paths.workspace_dirs` to the roots where CharlieBot looks for repositories and `paths.worktree_dir` to the location for isolated task checkouts (default `~/worktrees`). See `rust/crates/infra/core/src/config.rs`.
 
-`paths.workspace_dirs` lists the directories the server scans for git projects. The diff page's repository picker lists the projects it finds.
+A task can keep its checkout across work and review. Automatic cleanup targets completed tasks, leaving blocked or failed work available for investigation. Set `keep_worktree` to retain a checkout after delivery (`rust/crates/runtime/tasks/src/execution.rs`).
 
 ### 3.3 Repository Layout
 
-The root of this repository holds these main entries. [README.md](../README.md) describes each one.
-
-- `rust/` owns the server and CLI crates.
-- `web/` owns the frontend.
-- `prompts/` owns the agent prompts and page templates.
-- `skills/` owns the repo-shared agent skills.
-- `configs/` owns the example configuration and the default cron tasks.
-- `hooks/` owns the list of checks that run at the end of a turn.
-- `dev/` owns the maintenance tools, checks and harnesses.
-- `scripts/` owns the operator scripts.
-- `docs/` owns this file and the design documents.
+[README.md](../README.md) maps the repository. The application lives in `rust/` and `web/`. For the instructions agents receive, start in `prompts/` and `skills/`. Operators use `configs/` and `scripts/`, while repository maintenance tools live in `dev/`.
 
 ## 4. Roles and the Task Tree
 
 ### 4.1 Roles
 
-| Role | What it does | Where it is defined |
-|------|--------------|---------------------|
-| **Lead** | Plans a goal, splits it, and delegates the parts. Any layer of the tree can be a lead, including a session that a scheduled task starts. | `TaskProfile::Manager` in `rust/crates/runtime/store/src/metadata.rs`; `prompts/master.md`, `prompts/task_manager.md` |
-| **Worker** | Implements one task in its own git worktree on its own branch, commits, and exits. It does not rebase, merge or remove its worktree. | `TaskProfile::Worker`; `prompts/worker.md`; `rust/crates/runtime/tasks/src/worker.rs` |
-| **Reviewer** | Runs on the same task after a successful work run. It checks the diff and repairs a blocking defect or resolves a rebase conflict with a commit; every other finding goes into its report. It lands the branch with `charliebot land` only when the head holds no unreviewed change; a head with a repair or a resolved conflict gets a new independent review first while the chain has a fix round left, and the head the last review leaves past the limit lands as usual. A resolved conflict uses a conflict round, not a fix round, and always gets its review. It prefers a selectable backend that the work's session has not used. | A review run (`RunKind::Review` in `rust/crates/infra/core/src/run_kind.rs`); `rust/crates/runtime/tasks/src/review.rs`; `rust/crates/runtime/tasks/src/review_text.rs` |
-| **Improve loop** | Runs change, run and verify iterations on a task until it stops, through `charliebot improve start`. | `rust/crates/features/improve/`; `charliebot improve` in `rust/crates/app/cli/src/main.rs` |
-| **Scheduled task** | Starts work on a schedule. Its prompt source is one of a prompt file, a handler, or an ordered list of worker steps (`steps`). | `configs/cron.default.yaml`; `rust/crates/features/cron/src/config.rs` |
-| **Proactive agent** | Not a default task. `prompts/cron/proactive_agent/prompt.md` is sent as a fire's input when a host cron file sets `mode: master` and names it as its `prompt_file`. | `prompts/cron/proactive_agent/prompt.md`; `rust/crates/features/cron/src/loader.rs` (resolves `prompt_file`) |
-| **Tenx project** | Not a default task. `dev/cron/tenx_project/prompt.md` is sent as a fire's input when a host cron file sets `mode: master` and names it as its `prompt_file`. | `dev/cron/tenx_project/prompt.md`; `rust/crates/features/cron/src/loader.rs` (resolves `prompt_file`) |
+A **lead** owns a goal and delegates parts to workers or other leads (`prompts/master.md`, `prompts/task_manager.md`). A **worker** carries out one task and commits repository changes on its task branch (`prompts/worker.md`).
+
+Only the default task type, `implement`, gets an independent **reviewer** after successful work. The reviewer checks the change, commits repairs for blocking defects or conflict resolutions, reports other findings and handles delivery. See `rust/crates/runtime/tasks/src/spawner_prompt.rs` and `rust/crates/runtime/tasks/src/review_text.rs`.
+
+A lead can start an improvement loop with `charliebot improve start` to repeat changes and verification (`rust/crates/features/improve/src/api.rs`). Scheduled work can use a prompt file, a handler or ordered worker `steps` (`rust/crates/features/cron/src/config.rs`). To send a prompt directly to a lead, set `mode: master` and `prompt_file` in the host schedule. Optional examples include `prompts/cron/proactive_agent/prompt.md` and `dev/cron/tenx_project/prompt.md`.
 
 ### 4.2 Sessions and Task Tree
 
-A session is a node in the task tree. A session can be the root of a goal, a child that a lead delegated, or a scheduled task's session. Each task has runs. The run kinds are `manager_turn`, `work`, `review`, `iteration` and `scheduled_step` (`rust/crates/infra/core/src/run_kind.rs`). `charliebot session tree` prints the tree.
+A session holds the conversation for one node in the tree. A user or schedule can start a root session. Delegation adds a child, and a child's report goes back to its parent. Use `charliebot session tree` to see the relationships.
 
-A project is a session that holds a project brief, and its tree; skill `project` states how it runs. Default tasks follow the instance time zone set in the host configuration, which defaults to the host zone. At 09:00 each day, `project-wake` tells each project lead what stood still in its project.
+A run is one execution within that history. Work and review share a task, so a reader can trace a result back to the original request. `rust/crates/infra/core/src/run_kind.rs` defines the run kinds, including the conditions check that evaluates a finished `script-run` against its listed tests.
 
-The older `ThreadMetadata` in `rust/crates/runtime/store/src/metadata.rs` is legacy. Worker state lives in the task tree.
+A project groups a session with a project brief and its descendants (`skills/project/SKILL.md`). The default `project-wake` schedule alerts leads to work stalled for a day at 09:00 in the instance time zone, which defaults to the host zone (`configs/cron.default.yaml`, `rust/crates/features/web_reply/src/project_wake.rs`).
 
 ### 4.3 Git Isolation and Landing
 
-- Each work run commits to its own branch, `charliebot/task-{ts}-{id}`, in its own worktree.
-- `charliebot land` (`rust/crates/app/cli/src/commands/land.rs`, with the landing logic in `rust/crates/runtime/tasks/src/land.rs`) waits for the head's checks of the unmarked lines of `dev/required-checks.txt`, and of each `release-only` job that runs on pull_request and `needs` only those (the unit-test time recheck jobs, whose skip passes), before it queues the write, with no queue entry and no turn, when the CI gate applies (the base is the default branch, declares a pull_request workflow, and the head holds `dev/required-checks.txt`; any other landing records `landed-no-ci`). While no commit of main's last 10 has concluded its runs, a failure waits for the first that has. A failure that the newest concluded main commit also has does not count, and neither does one that the head's base commit has once its pending runs conclude; any other failure ends the landing `ci-failed` before the queue, and a check whose newest run is skipped with no newer run ends it `ci-timeout`, except a push run that GitHub replaced before it started, whose check takes the verdict of the first later main commit whose run was not replaced, once that run concludes (`rust/crates/runtime/tasks/src/land/head_gate.rs`, `rust/crates/runtime/tasks/src/land/replaced.rs`). A job that GitHub cancelled from outside is rerun once by the landing, and a job cancelled again after that rerun ends it `ci-timeout`. Holding the turn, it then rebases the reviewed branch onto the base branch and writes it with one push, and records `landed` — `landed-no-ci` when the gate does not hold the head — as soon as the push returns; main's own CI is `scripts/release.sh`'s gate, not the landing's. If the rebase conflicts, `charliebot land` aborts it, records `rebase-conflict` with the conflicting paths and base commit in `error`, and writes nothing; the task's review run resolves them as a conflict round, counted apart from the fix rounds, and a chain's third conflict records `landing-error` (`rust/crates/runtime/tasks/src/land/rebase_conflict.rs`). A change that the rebase leaves with no commit is already on the base, which the landing record names. A repo review run's landing accepts a head that moved past its review only when its tree is the clean rebase of the reviewed change: `git merge-tree` merges the reviewed change onto the head's base, and the head's tree must equal that merge (`rust/crates/runtime/tasks/src/land/review_rebase.rs`). Any other moved head records `review-needed` (exit 10), and the server queues a new independent review of it (`rust/crates/runtime/tasks/src/execution/review_spawn.rs`), up to the fix-round limit; a moved head past the limit lands as usual.
-- The push guard admits a work run's push only to its own task branch, as a fast-forward or under its force-push grant (which never covers the default branch of a repository that a set `github.direct_land_repos` does not list), and a quick-edit run's landing queue refs under the queue's marker. It refuses every other push (`rust/crates/runtime/tasks/src/push_guard.rs`).
-- A work run cannot land its own branch. Its `charliebot land` call is refused (`rust/crates/runtime/tasks/src/landing_caller.rs`).
-- Dispatch refuses a base branch that `github.retired_branches` lists for the repository and names its replacement (`rust/crates/runtime/tasks/src/retired_branches.rs`).
-- Dispatch also runs the launch's base branch and landing base reads, and refuses a base the launch would refuse. A read that fails or takes over 20 s lets the dispatch go on (`rust/crates/runtime/tasks/src/base_branch_check.rs`).
-- When the config sets `github.direct_land_repos`, a task lands on a base branch only in a listed repository; dispatch writes `## Delivery` `- branch` into the spec of any other (`rust/crates/runtime/tasks/src/direct_landing.rs`).
-- A task whose spec has a `## Delivery` section with `- branch` does not land. The reviewed branch is published, the landing records `approved-not-landed`, and nothing is written to the base (`rust/crates/runtime/tasks/src/delivery_mode.rs`, `rust/crates/runtime/tasks/src/branch_delivery.rs`).
-- The reviewer's instructions forbid pushing the base branch with `git` by hand (`LAND_STEP` in `rust/crates/runtime/tasks/src/review_text.rs`).
+A task branch lets workers change the same repository in parallel without moving the base under each other. The files below are relative to `rust/crates/runtime/tasks/src/` unless otherwise indicated.
+
+**Choose the destination.** Dispatch rejects bases retired by `github.retired_branches` and names the replacement (`retired_branches.rs`). If a base check fails to read the repository or takes over 20 seconds, launch still checks the base (`base_branch_check.rs`).
+
+Use `- branch` under `## Delivery` in the task spec to publish the approved branch and leave the base untouched. Setting `github.direct_land_repos` makes that delivery mode automatic outside the listed repositories (`direct_landing.rs`, `branch_delivery.rs`).
+
+**Keep work separate from landing.** An implementation worker can push its own task branch to origin when the spec requires it. Force pushes require a grant and a lease, and a grant cannot override the direct landing restriction on the default branch. The push rules for other task types, including queue pushes for quick edits, live in `push_guard.rs`. A work run cannot land its own implementation (`landing_caller.rs`).
+
+**Review the change.** A clean rebase preserves approval. Other changes to the reviewed head normally require another independent review. After two fix rounds, the head the last reviewer leaves can land even if its latest change has had no further review. A resolved rebase conflict always gets a review and uses a separate allowance of two conflict rounds. A third conflict stops landing. See `land/record.rs`, `land/review_rebase.rs` and `land/rebase_conflict.rs`.
+
+**Check the head before queueing.** The CI gate applies when the base is the default branch, that branch declares a pull request workflow and the proposed head contains the repository's `dev/required-checks.txt` (`land/applicability.rs`). Without the list, `charliebot land` records a successful base update as `landed-no-ci`, and `charliebot land queue pr-merge` merges without waiting for checks.
+
+Unmarked checks are required. A `release-only` job that also runs on pull requests and depends only on required jobs can count as a follow-up check, where a conditional skip passes. A failure shared with the head’s base or the newest main commit with concluded runs can pass. The comparison looks back up to ten main commits (`land/main_verdict.rs`). An externally cancelled job can get one automatic rerun. Missing results can stop delivery even when no test failed. See `land/head_gate.rs` for verdicts, cancellation retries and timeouts.
+
+**Update the base.** The reviewer uses `charliebot land`. The queue serializes base updates so the change can be rebased onto the latest base before publication. A conflict leaves the base untouched (`land.rs`). Release checks on main are separate (section 14).
 
 ## 5. Approvals and Where the User Steps In
 
-The approval rules are owned by `prompts/master.md` (Action Boundaries and E2E Handover) and by `skills/plan-approval/SKILL.md`. This section names the parts that a contributor needs to know.
+**Confirm the goal.** The understanding page explains how the lead interpreted the request. It waits for its named approver, the user or a parent lead, when the estimate exceeds about eight worker hours or the result reaches other people. A required tracking issue decision can hold even smaller tasks. Otherwise the lead proceeds and reports which interpretation it chose wherever readings differed (`skills/plan-approval/SKILL.md`).
 
-- **Confirm the reading.** An understanding page waits for its approver only when the estimated work exceeds about one worker-day (8 hours of worker time) or its result reaches other people. A host rule that requires a tracking issue makes the page wait for that answer whatever the size. Below the threshold, the line proceeds on its recommended reading and lists each place where another reading would change the result (`skills/plan-approval/SKILL.md`).
-- **High-consequence steps wait for the user.** They are deleting unbacked-up data, an irreversible external transmission, a message in the user's name that reaches other people, any other step that affects other people (even with a local credential), spending beyond the budget or displacing others' queued cluster work, widening agent authority, merging into a shared main branch, and any step that an active rule names for the user's approval (`prompts/master.md`, Action Boundaries).
-- **E2E handover.** A real user message that hands one goal to the agent tree approves that goal's high-consequence steps in advance, until delivery or a withdrawal (`prompts/master.md`, E2E Handover).
-- **Reversible steps proceed.** For each choice the team makes for the user on a step it can undo alone, the reply, page or report names the choice and what it rests on, and ends the account at its outcome: the user raises any change (`prompts/master.md`, Action Boundaries).
-- **Waiting on you.** The Status view of each session lists the items that wait for the user. Each item is one of `takeoff`, `user_action`, `review` or `read` (`prompts/master.md`, Status Block). A `user_action` item is an action or fact only the user has, such as a browser login; a `read` item is a page or document the session handed the user to read.
-- **Draft cards.** A drafted message or a GitHub pull request or comment waits on its card. The server sends it only through the card's approval endpoint, `POST /api/sessions/{session_id}/drafts/{draft_id}/send` (`rust/crates/features/drafts/src/api.rs`).
+**Approve consequential steps.** The user decides on deletion of unbacked-up data, irreversible transmissions, actions affecting others, spending beyond budget, displacing queued cluster work, widening agent authority and any step reserved by an active rule. Merging into a shared main branch needs approval unless the pull request meets a direct-merge condition recorded in memory. The team handles other steps it can undo alone (`prompts/master.md`, Action Boundaries).
+
+**Hand over a goal.** An explicit end-to-end handover covers the goal's interpretation and high-consequence steps throughout its subtree until delivery or withdrawal. A request for an end-to-end test alone leaves approvals in place. The rules for messages in the user's name still apply (`prompts/master.md`, E2E Handover).
+
+**Send on the user's behalf.** Slack messages and GitHub comments in the user's name normally wait for a click on a draft card. Eligible `[AI auto reply]` messages can go out directly. A review verdict can also go out on the user's own explicit request. A new GitHub pull request opens without a draft-card click. See External System Writes in `prompts/master.md` for the conditions.
+
+**Waiting on you** in Status identifies approvals (`takeoff`), actions or facts only the user can supply (`user_action`), finished work to judge (`review`) and material to read (`read`). See Status Block in `prompts/master.md`.
 
 ## 6. Delegation, Review and Reports
 
-The lead delegates a task, a worker runs it, a reviewer lands it, and the result reaches the parent.
+The lead gives the worker a goal, boundaries and acceptance criteria in a task spec. For repository work, `charliebot delegate --repo <path> --base-branch <branch> --task-spec-file <file>` creates the child (`rust/crates/app/cli/src/commands/delegate.rs`). See `charliebot delegate --help` for task types.
 
-1. **Delegate.** The lead runs `charliebot delegate --repo <path> --base-branch <branch> --task-spec-file <file>` (`rust/crates/app/cli/src/commands/delegate.rs`). The CLI posts to `/api/internal/delegate`. `delegate_task_tree` (`rust/crates/runtime/tasks/src/routes.rs`) creates the child task and its first work run, and `execute_run` (`rust/crates/runtime/tasks/src/execution/launch.rs`) launches it.
-2. **Work.** The worker runs in its worktree and is told not to rebase, merge or remove the worktree. Its events go to `events.jsonl` and out over the session WebSocket.
-3. **Review.** When the work run succeeds, `maybe_spawn_review` (`rust/crates/runtime/tasks/src/execution/after_run.rs`) starts a review run on the same task. `select_reviewer_backend` (`rust/crates/runtime/tasks/src/review.rs`) picks the reviewer backend. The reviewer reviews `git diff <base>...<branch>`, commits only to repair a blocking defect or to resolve a rebase conflict, reports every other finding, and lands the branch only when the head holds no unreviewed change. A head with a repair or a resolved conflict gets a new independent review first.
-4. **Retry.** If a reviewer fails, the next selectable backend retries it. Failed reviewers stay excluded for that work run.
-5. **Report.** A child's report reaches its parent node through `deliver_child_report` (`rust/crates/runtime/tasks/src/dispatch.rs`). The parent then decides the next step and reports to its own user. `trigger_master` (`rust/crates/runtime/tasks/src/master_trigger.rs`) is the separate path that wakes a chat-thread session.
-6. **Worktree.** The executor removes the worktree once the task delivers (`rust/crates/runtime/tasks/src/execution.rs`).
+For an implementation, the reviewer prefers an available backend unused by the work session. A failed reviewer is excluded from retries for that work run (`rust/crates/runtime/tasks/src/review.rs`). Section 4.3 covers delivery.
+
+The parent receives the child's report and decides what remains (`rust/crates/runtime/tasks/src/dispatch.rs`). The team's report names each choice it made for the user and its basis, including applicable earlier answers or choice precedents (`prompts/master.md`, Action Boundaries).
 
 ## 7. Plans
 
-For a large task, the lead drafts the plan before it builds.
+The understanding page settles what to build. The plan describes how to build it. Each lead approves its own plan after verification (`skills/plan-approval/SKILL.md`). Delegation and improvement require an open manager session with open ancestors (`rust/crates/runtime/store/src/task_tree.rs`).
 
-- The lead writes the plan as an HTML artifact, using `prompts/plan_template.html`, and runs `charliebot plan present --file <artifact> --title <title>`. `charliebot plan amend --file <artifact> --note <why>` adds a version. `charliebot plan approve` records the approval on the latest version. `charliebot plan close --plan N --as superseded|abandoned|completed` ends the lineage. The plan logic lives in `rust/crates/features/artifacts/src/plans.rs` and `rust/crates/features/artifacts/src/plan_verbs.rs`.
-- The web Plans panel shows each version, a diff against the one before, and block-anchored comments (`web/features/artifacts/static/plan-panel.js`).
-- Each line approves its own plan after verify. The runtime gate in `rust/crates/runtime/store/src/task_tree.rs` (`check_task_authorization`, `runtime_gate`) admits `/delegate` and `/improve` only from an open manager whose ancestors are all open.
+Use `prompts/plan_template.html` for the plan. The `charliebot plan` commands `present`, `amend`, `approve` and `close` manage its versions and outcome (`rust/crates/features/artifacts/src/plan_verbs.rs`). The Plans panel shows changes between versions and comments on individual blocks (`web/features/artifacts/static/plan-panel.js`).
 
 ## 8. Memory and Knowledge
 
 ### 8.1 Memory Store
 
-The memory store is a local git repository at `$CHARLIEBOT_HOME/memory/`. `ensure_store` in `rust/crates/features/memory/src/memory.rs` creates it on first use. Each entry is one fact in `entries/<topic>/<slug>.md`, with its scope, topic and audience in front matter. The `topics` file holds the controlled topic list.
-
-- `charliebot memory add` stages a candidate in `staging/`; it does not write `entries/`.
-- The daily memory-curation run lands its reviewed proposal into `entries/`. A session can also commit a change that the user approves (`skills/llm-context-guideline/SKILL.md`).
-- `charliebot memory query` searches entries during a session.
+The local Git repository at `$CHARLIEBOT_HOME/memory/` holds durable facts. Use `charliebot memory query` for lookup and `charliebot memory add` to propose a fact in `staging/`. The default daily curator reviews proposals for `entries/<topic>/<slug>.md`. A session can also commit a user-approved change. See `rust/crates/features/memory/src/memory.rs` and `skills/llm-context-guideline/SKILL.md`.
 
 ### 8.2 Taste Index
 
-`charliebot taste` records the user's choice precedents. The turn context reads them as the taste scope (`SCOPE_TASTE` in `rust/crates/runtime/services/src/turn.rs`).
+Use `charliebot taste query --domain <domain>` to read the user's choices in comparable situations (`rust/crates/features/taste/src/cli/mod.rs`).
 
 ### 8.3 Context
 
-When a session nears its context window, the runtime auto-compacts it. The `compaction` call class names the option that runs the compaction call (section 9.2). The `cc-claude` and `cc-anthropic-compatible` option types take a `context_window` key that sets the auto-compact window for their runs (`rust/crates/backends/all/src/drivers/claude_code/README.md`). Worker tasks scope their files through the task spec.
+The task spec identifies the sources a worker needs. Compaction makes room for further turns in long conversations. The Claude Code driver's `context_window` sets the automatic compaction window (minimum 100000). It is optional for `cc-claude` and required for `cc-anthropic-compatible`. See `rust/crates/backends/all/src/drivers/claude_code/README.md` for defaults and section 9.2 for routing.
 
 ## 9. Backends, Pools and Call Classes
 
 ### 9.1 Backends
 
-`backends.options` in the host configuration lists the options. Each option's `type` is one of these names: `cc-claude`, `cc-anthropic-compatible`, `cc-openai-compatible`, `charlie-code`, `codex`, `devin`, `gemini`, `opencode` and `antigravity`. Each name belongs to a driver under `rust/crates/backends/all/src/drivers/`. The names that more than one crate spells are in `rust/crates/infra/core/src/backend_types.rs`. The `AgentBackend` trait (`translate` and its other methods) is in `rust/crates/runtime/services/src/hooks/contracts.rs`.
-
-The current option list is in `configs/config.example.yaml` and in each deployment's own host configuration. Read those files for the list, not this document.
+A backend option describes how to run an agent. Its `type` selects a driver under `rust/crates/backends/all/src/drivers/`. Start with `configs/config.example.yaml`. The server needs at least one entry in `backends.options` and a target for `backends.calls.new_session` (`rust/crates/infra/core/src/config.rs`).
 
 ### 9.2 Pools and Call Classes
 
-- `backends.pools` groups options into pools. `rust/crates/runtime/agents/src/slot_selector.rs` selects a member.
-  - Members are distinct, each with `billing: subscription` or `billing: payg`.
-  - A call tries healthy subscriptions, near-full subscriptions, the first selectable pay-as-you-go slot in list
-    order, then overflow subscriptions.
-  - A session on a `payg` member returns at a turn start to a `payg` member listed earlier that differs from it only in
-    `credential`, once that member is selectable.
-  - In the best available subscription tier, logins across members rank by weekly score.
-- `backends.calls` names the option or pool that each call class runs on. The call classes are `worker`, `improve`, `verify`, `review`, `cold_read`, `probe`, `autoname`, `triage`, `thread`, `new_session`, `improve_review`, `compaction`, `web_search` and `judge` (`rust/crates/infra/core/src/config.rs`).
-- A call class with no setting refuses to run and names its key.
-- A member that runs out of quota cools until its stated reset, or, when the error states none, for 2 hours after a spent gateway budget and 30 minutes after any other error. The state is kept in `state/quota_ledger.json`. The quota panel keeps the last reading of each account in `state/quota_readings.json`, so a restart shows the readings at once. A turn that hits the limit continues on the next member under a switch note (`rust/crates/runtime/tasks/src/handoff.rs`).
-- `charliebot backend resolve --call <class>` prints the option the server picks. `charliebot backend run` runs one option once in the current directory (`rust/crates/runtime/agents/src/call_resolve.rs`, `rust/crates/runtime/agents/src/backend_run.rs`).
+A call class describes the job, such as work or review. Use `backends.calls` to route it to an option, a pool or the caller's own backend (`session`) where supported. The optional `compaction` and `web_search` calls each need a single compatible option and are off when unset. See `rust/crates/infra/core/src/config.rs` for the classes and allowed targets.
+
+Group options in `backends.pools`. Each member option needs `billing: subscription` or `billing: payg`. Healthy subscriptions take priority over near-full ones, with weekly scores ranking logins within a tier. Pay-as-you-go options run in list order ahead of overflow subscriptions. A session can return to an earlier available pay-as-you-go option differing only in `credential`. See `rust/crates/runtime/agents/src/slot_selector.rs` and `rust/crates/runtime/agents/src/model_pool.rs`.
+
+A pool can continue a turn on another member when quota runs out (`rust/crates/runtime/tasks/src/handoff.rs`). Without a stated reset, the default cooldown is two hours for an exhausted gateway budget and 30 minutes for ordinary quota exhaustion (`rust/crates/runtime/agents/src/quota_ledger.rs`). The quota panel retains readings across restarts (`rust/crates/features/usage/src/quota_store.rs`).
+
+Use `charliebot backend resolve --call <class>` to inspect the selection and `charliebot backend run` to try an option in the current directory (`rust/crates/runtime/agents/src/call_resolve.rs`, `rust/crates/runtime/agents/src/backend_run.rs`).
 
 ## 10. Worker Instructions
 
-Each run writes its managed instructions to `harness_instructions.md` in its run directory (`HARNESS_INSTRUCTIONS_NAME` in `rust/crates/runtime/tasks/src/worker.rs`). The text holds the worker's role rules from `prompts/worker.md`, the review rules from `rust/crates/runtime/tasks/src/review_text.rs` for a reviewer, and the memory block. The worktree itself is never written, so the repository's own guide files stay in effect. Each backend passes the file on every launch, including resumed runs, through the mechanism its CLI offers. A manager turn is the one path that writes an instructions file into a working directory (`CLAUDE.md` or `AGENTS.md`).
+Managed worker instructions live in `harness_instructions.md` beside the run logs, leaving the checkout's own guide files in effect (`rust/crates/runtime/tasks/src/worker.rs`). For role and task rules see `prompts/worker.md`, `rust/crates/runtime/tasks/src/spawner_prompt.rs` and `rust/crates/runtime/tasks/src/review_text.rs`.
 
 ## 11. Communication and Streaming
 
-- **WebSockets** carry live events: `/ws/sessions/{session_id}` for session events, `/ws/terminal` for the web terminal, and `/ws/voice/{session_id}` for voice previews. The browser does not read SSE. Historical logs load over HTTP GET.
-- **Persistence.** Run state is written to disk as it changes, so a manager can resume after a restart.
-- **Streams.** A Claude Code worker runs with `--output-format stream-json --verbose`, and its raw stream goes to `agent.raw.ndjson`. Each backend's `translate` method turns the native stream into the events in `events.jsonl`.
-- **Frames.** `socket_frames` in `rust/crates/runtime/store/src/streaming.rs` shapes the copy that goes to the page. `data/chat_events.jsonl` keeps the full events.
+Backend drivers translate native output into events the web client can display across backends. Run logs preserve raw output, stderr and translated events for diagnosis (`rust/crates/runtime/store/src/run_logs.rs`).
+
+The session WebSocket carries live updates. The stored conversation in `data/chat_events.jsonl` lets a reader return to earlier turns. See `rust/crates/runtime/store/src/streaming.rs` for the events sent to the page and `rust/crates/runtime/store/src/layout.rs` for the files.
 
 ## 12. User Interface
 
-- **Sidebar.** Sessions are grouped, can be filtered, and can be starred, archived and forked. Each row shows its state, including running, queued, unread, pending trigger, pending plan and Waiting on you (`web/static/js/sidebar/`).
-- **Session views.** For you shows the replies addressed to the user. Everything shows the full transcript. Status shows the Goal, Remaining, Now and Waiting on you fields (`web/templates/index.html`).
-- **Tabs.** Terminal, Plans and Chat.
-- **Trace.** The Perfetto trace view is in `web/features/trace/templates/perfetto.html`.
-- **Voice.** Push-to-talk records locally and transcribes online through the selected backend: `gemini`, `muse` or `openai_realtime`. The configuration is in `voice.backends.<id>` (`rust/crates/features/voice/src/config.rs`). The transcript shows first, then goes to the master with the voice note (`rust/crates/features/voice/src/turn.rs`).
+Use the sidebar to filter, star or archive sessions (`web/static/js/sidebar/`). Within a session, **For you** focuses on replies to the user, **Everything** shows the conversation in detail, and **Status** shows progress and decisions waiting on the user (`web/templates/index.html`).
+
+- **Side questions** use a fork of the conversation so a question can be answered separately (`rust/crates/features/side_question/src/ask.rs`).
+- **Terminal** and **Plans** are available alongside chat. The trace viewer uses Perfetto (`web/features/trace/templates/perfetto.html`).
+- **Voice** sends push-to-talk recordings for transcription through a configured `voice.backends.<id>` (`rust/crates/features/voice/src/config.rs`). Set `voice.talk.trial` for a live Talk session. The server relays one conversation at a time and keeps the key on the server (`rust/crates/features/voice/src/talk/live_relay.rs`).
+- **Files** can be browsed by absolute path through `/absolute_filepath/`. Consider the server user's file permissions when granting access to the interface (`rust/crates/features/files/src/api.rs`).
+- **Shared browser** pairs a Chrome extension at `/browser/connect` for commands from `charliebot browser` (`rust/crates/features/browser/src/entry.rs`).
+- **Slack auto-reply** shows answered and held messages at `/slack-auto-reply?session=<id>` for review and correction (`rust/crates/features/slack_auto_reply/src/routes.rs`).
 
 ## 13. Configuration and Secrets
 
-- The host configuration (`config.star`, else `config.yaml`; "Host configuration" in `skills/charliebot/SKILL.md`) holds the settings in sections. `configs/config.example.yaml` is the example file for those sections.
-- `credentials.yaml` holds the secrets as section -> key, such as the API keys.
-- A value that starts with `op://` is a 1Password reference; every other value is the secret itself (`rust/crates/infra/core/src/credentials.rs`). The server runs `op read` for each reference at start and when the file changes, tries failed ones again every 5 minutes, and keeps the values in memory only. Commands get them from the server over the socket `run/credentials.sock`, which only the server's user can open. A reference that cannot be read is an error that names the entry; it is never read as unset. After a new token, a connected Slack, Discord or Feishu listener needs a server restart.
-- To set it up: install `op` on the server's `PATH`, make a 1Password vault for CharlieBot alone, give a service account read access to that vault and no other, and put its token in `onepassword.service_account_token`.
-- Keep these entries raw: tokens that CharlieBot rewrites (`feishu.user_access_token`, `feishu.refresh_token`, a Google account's `refresh_token` that `exchange-code` writes), and `slack.bot_token` where the server-down alert is on, since it posts while no server can fetch. Keeping `charliebot.access_key` raw is advised: while 1Password is unreachable a referenced key refuses every login.
-- The trial and improve-round tools that copy a credential into another home or host stop when that entry is a reference.
-- Before a switch to a release without this feature, replace each `op://` value with its raw value.
-- Agent tool output shows `<masked: credentials.yaml section.key>` in place of each value under a key ending in `key`, `token`, `secret` or `password` that has 16 characters or more (`rust/crates/infra/core/src/secret_mask.rs`).
-- `paths.secret_files` in the host configuration lists further files, whose secrets show as `<masked: PATH#ENTRY>` under the same length rule; the short last body line of a private key may stay readable. The file's form decides its secrets: JSON and `KEY=value` files give the values of keys with those endings, netrc its passwords, a PEM or OpenSSH private key each body line, and any other one-line file the line. A file that is missing, unreadable or of another form is reported by path, and the other sources stay masked (`rust/crates/infra/core/src/secret_mask/files.rs`).
-- `charliebot secret run --env NAME=SECRET -- PROGRAM` starts the program with the value in `NAME`, so the caller names a secret without reading it. `SECRET` is `section.key` of `credentials.yaml` or `PATH#ENTRY` as the mask text writes it (`PATH#private-key` is the whole key file).
-- The mask matches the stored text: a value that is split or encoded is not masked.
-- `charliebot scan-guard` refuses a write that adds such a mask text to an existing file, so writing a masked read back cannot replace the stored value; agy's writes do not pass the guard (`rust/crates/app/cli/src/commands/scan_guard/masked_write.rs`).
-- `charliebot.access_key` in `credentials.yaml` is the key that the web login asks for. The server also signs run tokens with it (`rust/crates/infra/core/src/run_token.rs`). The example file is `configs/credentials.example.yaml`.
+The profile uses Starlark in `config.star` when present and otherwise `config.yaml`. See `configs/config.example.yaml` for examples and `rust/crates/infra/config-star/proto/config.proto` for Starlark settings. Keep secrets in `credentials.yaml` by section and key, with permissions set to `0600` (`configs/credentials.example.yaml`). The web login and run token signing use `charliebot.access_key` (`rust/crates/infra/core/src/run_token.rs`).
+
+**1Password.** Install `op` on the server's `PATH`. Give a service account read access to a vault made for CharlieBot alone, with no access to any other, and store its raw token in `onepassword.service_account_token`. Use `op://` references for entries the server can resolve. The server keeps resolved values in memory and refreshes them on startup and file changes and retries failed reads every five minutes. Commands obtain resolved values through the profile's `run/credentials.sock` (`rust/crates/infra/core/src/credentials/store.rs`). Restart the server after rotating tokens for connected chat listeners.
+
+- Keep tokens that CharlieBot rewrites raw, including `feishu.user_access_token`, `feishu.refresh_token` and Google refresh tokens written by `exchange-code`.
+- Keep `slack.bot_token` raw for server-down alerts. A raw `charliebot.access_key` keeps login available during a vault outage.
+- Use raw entries for trial or improve tools that copy credentials to another profile or host. Replace references before rolling back to a version without reference support.
+
+**Masking.** Agent tool output masks stored secrets: values under credential keys ending in `key`, `token`, `secret` or `password`, and secrets from the extra files below. Every masked value must be at least 16 characters long, so shorter ones stay readable. Split or encoded values can escape masking (`rust/crates/infra/core/src/secret_mask.rs`).
+
+List extra sources in `paths.secret_files`. Supported forms include JSON and `KEY=value` with those key endings, netrc passwords, private key body lines and single-line values. Short key lines can remain visible. Check reported paths for unreadable or unsupported files (`rust/crates/infra/core/src/secret_mask/files.rs`).
+
+Use `charliebot secret run --env NAME=SECRET -- PROGRAM` to pass a value without displaying it. Use `section.key` or the mask's `PATH#ENTRY` for `SECRET`, including `PATH#private-key` for a whole key (`rust/crates/app/cli/src/commands/secret.rs`). The scan guard blocks writes that add mask markers to existing files. This protection depends on the tool invoking the guard and does not cover `agy` writes (`rust/crates/app/cli/src/commands/scan_guard/masked_write.rs`).
+
+**Storage maintenance**
+
 - The backup section names the restic repository (`backup.repository`) and either its password file (`backup.password_file`) or, for an empty-password repository, `backup.insecure_no_password: true` (`rust/crates/features/cron/src/backup/config.rs`).
-- The disk sweep names its standing classes under `disk_sweep.classes` (`rust/crates/features/disk_sweep/src/config.rs`).
+- When setting `disk_sweep.classes`, include `disk_sweep.protected` and `disk_sweep.run_deadline_seconds` (`rust/crates/features/disk_sweep/src/config.rs`).
 
 ## 14. Development
 
 - **Style.** Follow [AGENTS.md](../AGENTS.md): Google style with 2-space indentation, Rust at 100 columns, and other code at 120 columns.
 - **Build and test.** [rust/README.md](../rust/README.md) describes the Rust workspace. `dev/remote-run/README.md` describes the build hosts. The web tests are `node --test` from `web/`.
-- **Checks.** CI runs the jobs that `.github/workflows/ci.yml` defines. `dev/required-checks.txt` lists the required ones: `charliebot land` waits for its unmarked lines, and for each `release-only` job that runs on pull_request and `needs` only those (a skip of such a job passes), before queueing, and `scripts/release.sh` requires every line, `release-only` ones included, on the `main` commit. A repository opts in to the CI gate by holding `dev/required-checks.txt` at its head; section 4.3 names the other conditions. For a head the gate holds, `charliebot land` and `charliebot land queue pr-merge` wait for and judge the checks of the unmarked lines. A head without the list is not held by the CI gate: `charliebot land` records `landed-no-ci`, and `charliebot land queue pr-merge` merges with no check wait. `dev/check-pre-land.sh` runs the static checks that CI runs before any build, then `cargo fmt --check` and the structure tests, which `charliebot land` runs before it writes the base branch.
+- **Checks.** See `.github/workflows/ci.yml` for CI jobs and `dev/check-pre-land.sh` for local landing checks. Section 4.3 covers pull requests. For release, `scripts/release.sh` requires the full `dev/required-checks.txt` list on main, including `release-only` jobs.
 
 ## 15. Where to Look
 
@@ -223,6 +190,7 @@ Each run writes its managed instructions to `harness_instructions.md` in its run
 | Scheduled tasks and backup | `rust/crates/features/cron/src/` |
 | Disk sweep | `rust/crates/features/disk_sweep/src/` |
 | Drafts | `rust/crates/features/drafts/src/` |
+| Voice, shared browser and file server | `rust/crates/features/voice/`, `rust/crates/features/browser/`, `rust/crates/features/files/` |
 | Web UI | `web/` |
 | Store API | [docs/store-api.md](store-api.md) |
 | Networking | [docs/networking.md](networking.md) |

@@ -1,10 +1,10 @@
 # CharlieBot
 
-CharlieBot is a highly autonomous agent team that runs on your own machine. You give it a goal. Leads plan and split the work, workers carry it out in parallel, and independent reviewers check it and repair each blocking defect. The team lands the result and reports back. Scheduled tasks also find work on their own. You step in at three points: confirm how the team read your goal, handle the few steps that are hard to undo or that only you can do, and look at the result. The team does everything else on its own. For each choice it makes for you, it reports the change and how to undo it.
+CharlieBot is a highly autonomous agent team that runs on your own machine. You give it a goal. Leads plan and split the work, workers carry it out in parallel, and independent reviewers check it and repair each blocking defect. The team lands the result and reports back. Scheduled tasks also find work on their own. You step in at three points: confirm how the team read your goal, handle the few steps that are hard to undo or that only you can do, and look at the result. The team does everything else on its own. For each choice it makes for you, it names the choice and what it rests on.
 
 ## How it works
 
-Every conversation is a session, and sessions form a tree. A session that plans and delegates is a lead. A lead delegates to workers and to other leads, so the tree nests as deep as the work needs. Each worker runs in its own git worktree on its own branch. When a worker succeeds, an independent reviewer runs on the same task: it checks the diff, commits only to repair a blocking defect or to resolve a rebase conflict, reports every other finding, and runs `charliebot land`. That call waits for the head's checks, rebases the branch onto the base branch, and writes it there. A head that holds a repair or a resolved conflict gets a new independent review first, so only a head with no unreviewed change lands. A scheduled task can start the same kind of work without a message from you.
+Every conversation is a session, and sessions form a tree. A session that plans and delegates is a lead. A lead delegates to workers and to other leads, so the tree nests as deep as the work needs. A worker with a repository runs in its own git worktree, and one that changes code commits to its own branch. When the worker of an `implement` task (the default type) succeeds, an independent reviewer runs on the same task: it checks the diff, commits only to repair a blocking defect or to resolve a rebase conflict, reports every other finding, and runs `charliebot land`. That call waits for the head's checks, rebases the branch onto the base branch, and writes it there. A head that holds a repair or a resolved conflict gets a new independent review first. Fix rounds are limited, and past the limit the head lands as it stands. The other task types get no reviewer (`charliebot delegate --help`). A scheduled task can start the same kind of work without a message from you.
 
 The team asks you to confirm its reading of a goal only when the work is large (about one worker-day) or its result reaches other people. A host rule that requires a tracking issue makes the team ask for that answer whatever the size. A goal you hand over in one message can also carry approval for its high-consequence steps, until it is delivered or you withdraw it. See [Where you step in](#where-you-step-in).
 
@@ -19,9 +19,9 @@ flowchart TB
     nested -- "delegates" --> w2["Worker in its own git worktree"]
     cron -- "starts work" --> lead2["Lead session"]
     lead2 -- "delegates" --> w3["Worker in its own git worktree"]
-    w1 -- "result" --> rev["Reviewer checks, lands; a fix gets a new review"]
+    w1 -- "result" --> rev["Reviewer checks, lands; fixes get limited re-review"]
     w2 -- "result" --> rev
-    w3 -- "result" --> rev2["Reviewer checks, lands; a fix gets a new review"]
+    w3 -- "result" --> rev2["Reviewer checks, lands; fixes get limited re-review"]
     rev -- "charliebot land" --> base[("Base branch")]
     rev2 -- "charliebot land" --> base
   end
@@ -29,7 +29,7 @@ flowchart TB
   you -- "1 give a goal and confirm the reading" --> lead
   lead -. "2 asks you only for the few steps hard to undo or only you can do" .-> you
   base -- "3 look at the result" --> you
-  lead -. "reports each choice it makes for you, with how to undo it" .-> you
+  lead -. "names each choice it makes for you and what it rests on" .-> you
 ```
 
 The figure shows the three points where you step in, numbered 1, 2 and 3. Everything between them runs on the team's own reading of the goal.
@@ -39,17 +39,17 @@ The figure shows the three points where you step in, numbered 1, 2 and 3. Everyt
 - **Confirm the reading.** When the work is large or its result reaches other people, the team writes an understanding page that states its reading and the steps it will take. You confirm it, or correct it, before the work builds on it. Below that threshold the team proceeds on its recommended reading and lists each place where you could choose otherwise.
 - **Handle the few steps that are hard to undo or that only you can do.** The team does not take these steps without you:
   - deleting data that has no backup, or sending data out in a way that cannot be undone;
-  - sending a message in your name to other people;
+  - sending a message in your name to other people, except an `[AI auto reply]` message that the team may send on its own;
   - any other step that affects other people, even with a credential the team holds;
   - spending beyond your budget, or displacing other people's queued cluster work;
   - widening agent authority: a credential, a standing approval, or a rule that sets which steps need approval;
   - merging into a shared main branch, unless memory grants direct merge for that repository;
   - a step only you can take: a browser login, a sudo password on `/host-auth`, an approval in another system, a credential the team does not hold, or information only you hold;
   - any other step that an active rule names for your approval.
-- **Hand over one goal end to end.** A real message that hands one goal to the team approves in advance that goal's high-consequence steps. A message in your name still waits for you to send it. A withdrawal, in any words, ends the handover for the whole goal.
+- **Hand over one goal end to end.** A real message that hands one goal to the team approves in advance that goal's high-consequence steps. It does not change which messages in your name wait for you to send them. A withdrawal, in any words, ends the handover for the whole goal.
 - **Look at the result.** You review what the team delivered. The Status view lists each item that is waiting on you.
 
-Every other reversible step proceeds at once. For each choice the team makes for you, the reply or report states the change and how to undo it.
+Every other reversible step proceeds at once. For each choice the team makes for you, the reply or report names the choice and what it rests on, and ends the account at its outcome.
 
 Approval rules live in [prompts/master.md](prompts/master.md) (Action Boundaries and E2E Handover) and [skills/plan-approval/SKILL.md](skills/plan-approval/SKILL.md).
 
@@ -67,7 +67,7 @@ Approval rules live in [prompts/master.md](prompts/master.md) (Action Boundaries
 ### Scheduled work
 
 - Cron tasks run a prompt file, a handler, or an ordered chain of worker steps (`steps`). `POST /api/cron/tasks/{name}/run` fires one now.
-- A new instance starts with the default tasks in `configs/cron.default.yaml`: `memory-curator` (daily at 06:27), `usage-ledger` (hourly), `run_log_compaction` (hourly at :20), `taste-extract` (daily at 05:47), `disk-cleanup` (daily at 03:10), `project-wake` (daily at 09:00), and `host-auth-login-check` (daily at 09:00, once `host_auth.browser_logins` names a login). The server and `charliebot setup` write each missing task file into `config.d/cron.d/` and leave existing files as they are, so an instance seeded from an older default keeps its `proactive-agent` file. A default task whose backend ids the host config lacks is skipped with a warning until the config holds them. Default tasks follow `timezone` of the host configuration (`config.star` or `config.yaml`; see "Host configuration" in `skills/charliebot/SKILL.md`), which defaults to the host zone. A task with `timezone: local` always follows the host zone. An instance that an older version seeded still holds `config.d/cron.d/storage-cool.yaml`; delete that file, because the `cool_storage` handler it names no longer exists and each of its fires fails. `disk-cleanup` removes only the `disk_sweep` classes that the host config's `disk_sweep.classes` names; a host configuration with no `disk_sweep` section runs it and it removes nothing, so an existing instance needs that section (see `configs/config.example.yaml`) before disk-cleanup deletes anything.
+- A new instance starts with the default tasks in `configs/cron.default.yaml`: `memory-curator` (daily at 06:27), `usage-ledger` (hourly), `run_log_compaction` (hourly at :20), `taste-extract` (daily at 05:47), `disk-cleanup` (daily at 03:10), `project-wake` (daily at 09:00), and `host-auth-login-check` (daily at 09:00, once `host_auth.browser_logins` names a login). The server and `charliebot setup` write each missing task file into `config.d/cron.d/` and leave existing files as they are, so an instance seeded from an older default keeps its `proactive-agent` file. A default task whose backend ids the host config lacks is skipped with a warning until the config holds them. Default tasks follow `timezone` of the host configuration (`config.star` or `config.yaml`; see "Host configuration" in `skills/charliebot/SKILL.md`), which defaults to the host zone. A task with `timezone: local` always follows the host zone. An instance that an older version seeded still holds `config.d/cron.d/storage-cool.yaml`; delete that file, because the `cool_storage` handler it names no longer exists and each of its fires fails. `disk-cleanup` removes only the `disk_sweep` classes that the host config's `disk_sweep.classes` names; a host configuration with no `disk_sweep` section runs it and it removes only old release logs, so an existing instance needs that section (see `configs/config.example.yaml`) before disk-cleanup deletes session or run files.
 - `prompts/cron/proactive_agent/prompt.md` is not a default task. To run it, add a host cron file with a `cron` expression, `mode: master`, and `prompt_file: prompts/cron/proactive_agent/prompt.md`. The prompt finds its work through the instance's `okr` skill, credentials and memory, and reports its goals as an unread source when the instance has no `okr` skill.
 - `dev/cron/tenx_project/prompt.md` is not a default task either. To run it, add a host cron file with a `cron` expression, `mode: master`, and `prompt_file: dev/cron/tenx_project/prompt.md`. Each fire starts at most one project, in its own child session under the task.
 
@@ -81,9 +81,11 @@ Approval rules live in [prompts/master.md](prompts/master.md) (Action Boundaries
 
 - Streaming chat over WebSockets. The sessions sidebar has groups and filters, and sessions can be starred, archived and forked.
 - Per-session views: For you shows the replies addressed to you, Everything shows the full transcript, and Status shows the session's Goal, Remaining, Now and Waiting on you items.
+- A side-question pane beside the chat asks one question about the session's work; the answer shows its text and token use, and nothing is stored.
 - Plans panel with a version switcher and block-anchored comments; HTML artifact viewer; GitHub-style diff viewer.
+- A file browser at `/absolute_filepath/` serves directory listings and files on the host.
 - Perfetto trace viewer and a built-in web terminal backed by tmux.
-- Voice input through online transcription (Gemini, Muse or OpenAI Realtime-compatible backends).
+- Voice input through online transcription (Gemini, Muse or OpenAI Realtime-compatible backends); a Talk tab opens a live voice session when `voice.talk.trial` is configured.
 - Usage panels for external provider quotas and per-session context usage.
 - Host login panel (`/host-auth`) for browser logins to hosts and for sudo approvals.
 - Access-key authentication.
@@ -91,20 +93,22 @@ Approval rules live in [prompts/master.md](prompts/master.md) (Action Boundaries
 ### Chat platforms
 
 - Slack, Discord and Feishu summon entrypoints on a shared thread core. See [docs/chat-platforms.md](docs/chat-platforms.md) and [docs/discord.md](docs/discord.md).
+- Slack auto-reply: a `slack_auto_reply` cron task has the bound session answer or hold Slack messages; `/slack-auto-reply?session=<id>` lists them for your review, and `slack.auto_send_places` names where a reply goes out without your click.
 
 ### Integrations
 
 - Web search for agents at `POST /api/web-search/mcp`, an MCP endpoint that grounds searches and resolves redirects to their real URLs.
-- Draft cards: a message, or a GitHub pull request, comment or review verdict, that the team drafts waits on its card. The server sends it only through the card's approval endpoint. A verdict waits for your click, or goes out on your own words in the chat.
+- Draft cards: a message, or a GitHub pull request, comment or review verdict, that the team drafts in your name waits on its card, except that a message or comment marked `[AI auto reply]` may go out without your click ([prompts/master.md](prompts/master.md), External System Writes). The server sends a draft only through the card's approval endpoint. A verdict waits for your click, or goes out on your own words in the chat.
 - `charliebot linear` sends one GraphQL request to Linear with the stored credential; `linear read` sends queries only.
 - `charliebot google` sends authenticated Google requests for a configured account.
 - code-server proxying for browser VS Code.
+- A shared browser: `/browser/connect` pairs a Chrome extension with the agent, which then drives sites in your browser through `charliebot browser`.
 - An Anthropic Messages-compatible endpoint, `POST /api/anthropic-proxy/openai-compatible/{backend_id}/v1/messages`, that fronts OpenAI-compatible backends.
 
 ### Operations
 
 - Scheduled home backup to the restic repository set in `backup.repository`, with a retention pass after each snapshot. The snapshot holds the memory store with its git history and leaves out `.git` below `sessions/` and `state/`. In place of the live usage ledger files it holds a copy taken at one point in time; the copy needs free space of twice the ledger's size on the home's disk, and a run that cannot make it backs up the rest. A scheduled run that saves a snapshot with a part missing fails, says that the snapshot was saved, names what is missing, and messages the host owner as any failed backup does.
-- Disk sweep: the `disk_sweep` handler removes only the standing classes that `disk_sweep.classes` names. Each path is checked for process use and sockets before it is deleted, and an idle-aged path is rechecked against its age; `run_files` ages from its session's close, read once per run, and removes the pre-land check's checkout (`pre-land-tree`) of a closed or archived session without waiting for `days`. Each path gets one record in `$CHARLIEBOT_HOME/disk-sweep/`. The `run_files` class deletes only through the session path removal hook, so a configuration that enables it fails until the hook is registered. `closed_transcripts`, `rebuildable` and `publish` delete through the sweep's own removal, with the same process check. `publish` removes the entries of the publish roots idle for `days` (default 60) and never the `index.html` at a root. A Devin CLI directory (`<data home>/devin/cli`) listed in the roots of `transcripts` or `closed_transcripts` has its conversations deleted by `devin rm`, so `devin` must be on the server's `PATH`; the database file keeps its size and reuses the freed pages.
+- Disk sweep: the `disk_sweep` handler removes the standing classes that `disk_sweep.classes` names; on an installed release it also sweeps old release logs unless the section names `release_logs` or protects them. Each path is checked for process use and sockets before it is deleted, and an idle-aged path is rechecked against its age; `run_files` ages from its session's close, read once per run, and removes the pre-land check's checkout (`pre-land-tree`) of a closed or archived session without waiting for `days`. Each path gets one record in `$CHARLIEBOT_HOME/disk-sweep/`. The `run_files` class deletes only through the session path removal hook, so a configuration that enables it fails until the hook is registered. `closed_transcripts`, `rebuildable` and `publish` delete through the sweep's own removal, with the same process check. `publish` removes the entries of the publish roots idle for `days` (default 60) and never the `index.html` at a root. A Devin CLI directory (`<data home>/devin/cli`) listed in the roots of `transcripts` or `closed_transcripts` has its conversations deleted by `devin rm`, so `devin` must be on the server's `PATH`; the database file keeps its size and reuses the freed pages.
 - Run-log compaction: run logs past a set age are stored compressed in place.
 
 ## Screenshots
@@ -219,10 +223,11 @@ release. By workflow:
 
 **Other integrations**
 
-- `charliebot github draft` — prepare a pull request, an issue comment or a review verdict (`--review approve|request-changes --commit SHA`) as a draft card; it goes out only through the card's approval endpoint, and `--asked-by EVENT` sends a verdict that you gave in the chat
+- `charliebot github` — `draft` prepares a pull request, an issue comment or a review verdict (`--review approve|request-changes --commit SHA`) as a draft card that goes out only through the card's approval endpoint (an `[AI auto reply]` comment may go without your click), and `--asked-by EVENT` sends a verdict that you gave in the chat; `listen` has the session follow a pull request
 - `charliebot google` — send one authenticated Google request, list the account table, and run the consent steps
 - `charliebot linear` — send one GraphQL request to Linear (`request`), or a query that cannot write (`read`)
 - `charliebot voice` — transcribe an audio clip through the online transcription backend
+- `charliebot browser` — drive a site in the shared Chrome window: open it, read it, click, type, and wait for you
 - `charliebot git-read` — read a repository (log, show, blame, diff, grep, ls-tree), writing no file and starting no other program
 
 **Operations**
@@ -235,8 +240,8 @@ release. By workflow:
 - `charliebot gc-trash` — inspect and purge the quarantined worktree trash
 - `charliebot backup restore` — restore one snapshot of the profile home into an empty directory; repeatable `--path` limits the restore to home-relative files and directories (`--path usage` brings back the usage ledger)
 
-`charliebot --help` lists every subcommand the binary carries, including the internal hooks and
-script helpers this page leaves out.
+`charliebot --help` also lists hooks and script helpers that this page leaves
+out.
 
 ## Repository layout
 

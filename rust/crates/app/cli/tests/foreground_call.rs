@@ -804,6 +804,134 @@ fn an_aws_session_token_in_a_commands_output_is_masked() {
   );
 }
 
+/// A shape's mask text, built at run time so this file holds no mask text literal.
+fn mask_text(shape: &str) -> String {
+  format!("<masked: {shape}>")
+}
+
+/// The escape forms a token can directly follow, as the command's output carries them: the
+/// written escapes (`\n` and kin, `\xHH`, `\uHHHH`, the backslash itself escaped), terminal
+/// color and erase sequences as the raw ESC byte and in their written forms, and percent
+/// escapes.
+fn escape_forms() -> Vec<String> {
+  vec![
+    "\\n".to_string(),
+    "\\t".to_string(),
+    "\\r".to_string(),
+    "\\b".to_string(),
+    "\\f".to_string(),
+    "\\v".to_string(),
+    "\\0".to_string(),
+    "\\x20".to_string(),
+    "\\u0020".to_string(),
+    "\\\\n".to_string(),
+    "\\\\x20".to_string(),
+    "\u{1b}[32m".to_string(),
+    "\u{1b}[2K".to_string(),
+    "\\u001b[32m".to_string(),
+    "\\x1b[32m".to_string(),
+    "\\033[32m".to_string(),
+    "\\\\u001b[32m".to_string(),
+    "%20".to_string(),
+    "%3D".to_string(),
+  ]
+}
+
+/// The measured token forms, built from repeated characters, and the mask text each becomes.
+fn token_forms() -> Vec<(String, String)> {
+  let run = |ch: char, n: usize| std::iter::repeat_n(ch, n).collect::<String>();
+  let jwt = format!("eyJ{}.eyJ{}.{}", run('a', 57), run('b', 811), run('c', 342));
+  let jwe = format!(
+    "eyJ{}.eyJ{}.{iv}.{ct}.{tag}",
+    run('a', 173),
+    run('d', 19),
+    iv = run('e', 16),
+    ct = run('f', 1914),
+    tag = run('g', 22),
+  );
+  vec![
+    (jwt.clone(), mask_text("JWT")),
+    (jwe, mask_text("JWE")),
+    (format!("dapi{}-1", run('0', 8) + run('a', 24).as_str()), mask_text("Databricks token")),
+    (
+      format!("github_pat_{}", run('a', 40) + run('_', 20).as_str() + run('b', 22).as_str()),
+      mask_text("GitHub token"),
+    ),
+    (format!("ghp_{}", run('a', 20) + run('B', 16).as_str()), mask_text("GitHub token")),
+    (format!("gho_{}", run('c', 36)), mask_text("GitHub token")),
+    (format!("ghu_{}", run('d', 36)), mask_text("GitHub token")),
+    (format!("ghr_{}", run('e', 36)), mask_text("GitHub token")),
+    (format!("ghs_1234567890_{jwt}"), mask_text("GitHub token")),
+    (
+      format!("ya29.{}.{}.{}", run('a', 20), run('b', 20), run('c', 20)),
+      mask_text("Google OAuth token"),
+    ),
+    (
+      format!("IQoJb3JpZ2lu{}{}{}==", run('a', 80), run('+', 60), run('/', 70)),
+      mask_text("AWS session token"),
+    ),
+  ]
+}
+
+/// A token that directly follows an escape sequence is masked like one after a space, and the
+/// escape text itself reaches the agent unchanged.
+#[test]
+#[ignore = "integration"]
+fn a_token_after_an_escape_sequence_is_masked_and_the_escape_stays() {
+  let session = TestSession::new("escape-mask");
+  let home = tempfile::tempdir().unwrap();
+  // One call per escape form: the command line's hex encoding stays under the argument limit.
+  for escape in escape_forms() {
+    let mut printed = String::new();
+    let mut expected = String::new();
+    for (token, mask) in token_forms() {
+      printed.push_str(&format!("pre {escape}{token} post\n"));
+      expected.push_str(&format!("pre {escape}{mask} post\n"));
+    }
+    let command = format!("printf '%s' '{printed}'");
+    let output = run_call_home(&session, &command, home.path(), &[]);
+    assert_eq!(stdout(&output), expected, "escape {escape:?} stderr: {}", stderr(&output));
+  }
+}
+
+/// A complete token of exactly 8 KiB is masked when its last byte ends a read, whether the
+/// stream ends there or more text follows.
+#[test]
+#[ignore = "integration"]
+fn a_token_of_exactly_8kib_at_a_read_boundary_is_masked() {
+  let session = TestSession::new("token-8kib");
+  let home = tempfile::tempdir().unwrap();
+  let token = format!("gho_{}", "a".repeat(8 * 1024 - 4));
+  // The stream ends on the token's last byte.
+  let output = run_call_home(&session, &format!("printf '%s' 'pre {token}'"), home.path(), &[]);
+  assert_eq!(
+    stdout(&output),
+    format!("pre {}", mask_text("GitHub token")),
+    "stderr: {}",
+    stderr(&output)
+  );
+  // The token's last byte ends a pipe read and more text follows. The generated padding plus
+  // the token is exactly the pipe's 64 KiB capacity, and the sleep lets the relay block on the
+  // empty pipe, so the first read ends on the token's last byte. The padding is spaces: a
+  // word byte before the token would make it part of a longer word, not a token.
+  let pad = " ".repeat(64 * 1024 - token.len());
+  let output = run_call_home(
+    &session,
+    &format!(
+      "sleep 0.2; head -c {} /dev/zero | tr '\\000' ' '; printf '%s' '{token} after'",
+      64 * 1024 - token.len()
+    ),
+    home.path(),
+    &[],
+  );
+  assert_eq!(
+    stdout(&output),
+    format!("{pad}{} after", mask_text("GitHub token")),
+    "stderr: {}",
+    stderr(&output)
+  );
+}
+
 /// The head and the body of the one HTTP request that `stream` carries.
 fn read_request(stream: &mut TcpStream) -> String {
   let mut reader = BufReader::new(stream.try_clone().unwrap());

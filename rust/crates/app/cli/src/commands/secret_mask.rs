@@ -272,6 +272,34 @@ mod tests {
     );
   }
 
+  /// The escape forms a token can directly follow, as the output text carries them: the
+  /// written escapes (`\n` and kin, `\xHH`, `\uHHHH`, the backslash itself escaped), terminal
+  /// color and erase sequences as the raw ESC byte and in their written forms, and percent
+  /// escapes.
+  fn escape_forms() -> Vec<String> {
+    vec![
+      "\\n".to_string(),
+      "\\t".to_string(),
+      "\\r".to_string(),
+      "\\b".to_string(),
+      "\\f".to_string(),
+      "\\v".to_string(),
+      "\\0".to_string(),
+      "\\x20".to_string(),
+      "\\u0020".to_string(),
+      "\\\\n".to_string(),
+      "\\\\x20".to_string(),
+      "\u{1b}[32m".to_string(),
+      "\u{1b}[2K".to_string(),
+      "\\u001b[32m".to_string(),
+      "\\x1b[32m".to_string(),
+      "\\033[32m".to_string(),
+      "\\\\u001b[32m".to_string(),
+      "%20".to_string(),
+      "%3D".to_string(),
+    ]
+  }
+
   /// The token forms and the mask text each becomes, built from repeated characters.
   fn token_forms() -> Vec<(String, &'static str)> {
     let run = |ch: char, n: usize| std::iter::repeat_n(ch, n).collect::<String>();
@@ -334,6 +362,39 @@ mod tests {
         Some(json!({"overwriteResult": masked})),
         "agy {text}"
       );
+    }
+  }
+
+  /// Each escape form before each token shape: the hook masks the token and leaves the escape
+  /// text itself unchanged, in the Claude, Devin and agy answers.
+  #[test]
+  fn each_escape_form_before_a_token_shape_is_masked_in_the_answers() {
+    let home = tempfile::tempdir().unwrap();
+    // No credentials.yaml: the shapes need no stored value.
+    let mask = SecretMask::load(home.path()).unwrap();
+    for escape in escape_forms() {
+      for (token, text) in token_forms() {
+        let output = format!("got {escape}{token} end");
+        let masked = format!("got {escape}{text} end");
+        let bash = post("Bash", json!({"stdout": output, "stderr": "", "interrupted": false}));
+        assert_eq!(
+          answer(&mask, &bash, false).unwrap()["hookSpecificOutput"]["updatedToolOutput"]["stdout"],
+          json!(masked),
+          "claude {escape} {text}"
+        );
+        let devin = post("exec", json!({"success": true, "output": output, "error": null}));
+        assert_eq!(
+          answer(&mask, &devin, true).unwrap()["hookSpecificOutput"]["updatedToolOutput"],
+          json!(masked),
+          "devin {escape} {text}"
+        );
+        let agy = json!({"toolCall": {"name": "run"}, "result": output, "error": ""});
+        assert_eq!(
+          answer(&mask, &agy, false),
+          Some(json!({"overwriteResult": masked})),
+          "agy {escape} {text}"
+        );
+      }
     }
   }
 }

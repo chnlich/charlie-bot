@@ -4,9 +4,14 @@
 
 pub(crate) mod block;
 mod facts;
+mod gate;
 mod live_relay;
 pub(crate) mod look;
+mod profile;
 mod settings;
+mod speaker;
 pub(crate) mod trial;
+
+pub(crate) use profile::ProfileKeeper;
 
 pub(crate) use settings::{check_talk_credential, old_keys_notice, talk_trial_global, trial_of};

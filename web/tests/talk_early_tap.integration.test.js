@@ -699,6 +699,43 @@ test('a noise during the hold costs the answer nothing: it plays and shows whole
   }
 });
 
+test('after a dropped utterance the page goes on listening, and the next utterance is answered', async () => {
+  await withTrialPage(SIZES[0], {}, async (page) => {
+    await tapSelector(page, '#btn-talk', false);
+    await assertTrialListening(page);
+    // The detector learns the quiet room first.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await page.evaluate(`window.__fake.front.dropNext = true; true`);
+    await page.evaluate(sayTwoHalves(0));
+    await until(() => page.evaluate(`window.__fake.front.dropNext === false`), 'the dropped utterance', 15000);
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    assert.equal(await page.evaluate(TRIAL_STATE), 'listening');
+    assert.equal(await page.evaluate(`window.__fake.playedAt.length`), 0, 'no answer to the dropped one');
+    await page.evaluate(sayTwoHalves(0));
+    await until(() => page.evaluate(`${VOICE_LINES}.length >= 2`), 'the answer to the person', 15000);
+    assert.deepEqual(await page.evaluate(VOICE_LINES), ['User: part1', 'Voice: answer1']);
+    await saveProofScreenshot(page);
+  });
+});
+
+test('an utterance dropped just before the connection is lost is not sent again after the reconnect', async () => {
+  await withTrialPage(SIZES[0], {}, async (page) => {
+    await tapSelector(page, '#btn-talk', false);
+    await assertTrialListening(page);
+    // The detector learns the quiet room first.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    // The third audio frame of the utterance.
+    await page.evaluate(`window.__fake.front.dropAndLose = 3; true`);
+    await page.evaluate(sayTwoHalves(0));
+    await until(() => page.evaluate(`window.__fake.sockets === 2`), 'the reconnect', 15000);
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    assert.deepEqual(await page.evaluate(`window.__fake.socket.frames.filter((frame) => frame.realtimeInput)`), []);
+    await page.evaluate(sayTwoHalves(0));
+    await until(() => page.evaluate(`${VOICE_LINES}.length >= 2`), 'the answer to the person', 15000);
+    assert.deepEqual(await page.evaluate(VOICE_LINES), ['User: part1', 'Voice: answer1']);
+  });
+});
+
 test('a browser that refuses the capture worklet still talks', async () => {
   await withTrialPage(SIZES[0], {}, async (page) => {
     await page.evaluate(`AudioWorklet.prototype.addModule = async () => { throw new Error('refused'); }; true`);

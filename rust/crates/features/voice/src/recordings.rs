@@ -14,6 +14,9 @@
 //! a home builds that index with one probe per session. [`with_run_stem`] names its session in the index, so a
 //! recording this server stores appears on the next request.
 
+mod wavs;
+pub(crate) use wavs::{RecordedWav, recorded_wavs};
+
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::fs::File;
@@ -463,12 +466,8 @@ fn voice_entry_exists(sessions: &File, session_id: &str) -> io::Result<bool> {
   }
 }
 
-/// The most recent recordings across every session directory, newest first, one row per run.
-///
-/// Each request reads the `voice/` directory of the sessions the session index names, so a request enumerates no
-/// session that holds no recording. A session without one is skipped, and any other read failure fails the
-/// request. The duration and the levels of each row come from its WAV, through [`cached_wav_facts`].
-pub(crate) fn list_recordings(cfg: &CharlieBotConfig, limit: usize) -> io::Result<Vec<Value>> {
+/// Every recording's (stamp, session, stem), newest first.
+fn newest_stems(cfg: &CharlieBotConfig) -> io::Result<Vec<(String, String, String)>> {
   let sessions_dir = cfg.sessions_dir();
   let mut stems: Vec<(String, String, String)> = Vec::new();
   // The store owns the "no sessions directory is an empty store" convention, and so does this list.
@@ -507,6 +506,17 @@ pub(crate) fn list_recordings(cfg: &CharlieBotConfig, limit: usize) -> io::Resul
   });
   // A stem the run's `.wav` and `.json` both carry is one row.
   stems.dedup();
+  Ok(stems)
+}
+
+/// The most recent recordings across every session directory, newest first, one row per run.
+///
+/// Each request reads the `voice/` directory of the sessions the session index names, so a request enumerates no
+/// session that holds no recording. A session without one is skipped, and any other read failure fails the
+/// request. The duration and the levels of each row come from its WAV, through [`cached_wav_facts`].
+pub(crate) fn list_recordings(cfg: &CharlieBotConfig, limit: usize) -> io::Result<Vec<Value>> {
+  let sessions_dir = cfg.sessions_dir();
+  let mut stems = newest_stems(cfg)?;
   stems.truncate(limit);
   parallel_walk::map(&stems, |(_, session_id, stem)| recording_row(&sessions_dir, session_id, stem))
     .into_iter()

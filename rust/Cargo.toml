@@ -136,6 +136,7 @@ sha1 = "0.10"
 # The asm backends: SHA-256 intrinsics on aarch64 behind a runtime check with the soft path as fallback, and sha2-asm
 # on an x86_64 CPU without SHA-NI. The digest is the same either way; the request path's entity tag hashes a page's
 # compressed body on every first open.
+sherpa-onnx = "=2.0.4"
 sha2 = { version = "0.10", features = ["asm"] }
 subtle = "2"
 symphonia = { version = "0.6", default-features = false, features = ["aac", "isomp4", "mkv", "mp3", "ogg", "pcm", "vorbis", "wav"] }

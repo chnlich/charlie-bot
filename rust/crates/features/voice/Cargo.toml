@@ -22,6 +22,8 @@ rubato.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 serde_yaml.workspace = true
+sha2.workspace = true
+sherpa-onnx.workspace = true
 symphonia.workspace = true
 time.workspace = true
 tokio.workspace = true
@@ -31,7 +33,6 @@ unsafe-libopus.workspace = true
 [dev-dependencies]
 charliebot-config-star.workspace = true
 charliebot-core = { workspace = true, features = ["test-support"] }
-sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite.workspace = true

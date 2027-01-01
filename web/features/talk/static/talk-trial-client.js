@@ -54,6 +54,8 @@ function createTalkTrialClient(deps, sessionId) {
   let ready = false;
   let running = false;
   let attempt = 0;
+  // This talk's name to the relay, the same over its reconnects.
+  const talkName = talkRequestId(deps.random);
   // The instruction the socket holds: its page of facts, and the recent talk its setup carried, which stays as it was.
   let facts = '';
   let recent = '';
@@ -68,6 +70,12 @@ function createTalkTrialClient(deps, sessionId) {
   // Frames waiting for a ready socket, and the frames of the utterance in progress, sent again after a drop.
   let held = [];
   let utterance = null;
+  // What the newest utterance's start found, for the relay may drop it: whether an answer was owed, and where the
+  // speech before it stood. `droppedSpeech` says the relay dropped the utterance while it still goes on.
+  let beforeSpeech = {owed: false, transcribed: false, answered: false};
+  let droppedSpeech = false;
+  // The connection was lost during a dropped utterance: nothing more of it is sent.
+  let silenced = false;
   // The speech after an end mark waits for the service's first message about the ended speech: {until, frames}
   // while it waits, null otherwise. Each end mark the socket takes arms the next wait.
   let speechHold = null;
@@ -267,6 +275,28 @@ function createTalkTrialClient(deps, sessionId) {
     playEnd = Math.min(playEnd, now);
   }
 
+  // The service never got the ended sound, so no answer to it is coming: an answer owed before it is still owed.
+  function forgetSpeech() {
+    unclear = false;
+    ({owed: modelBusy, transcribed, answered} = beforeSpeech);
+    lastModelAt = deps.now();
+  }
+
+  // The relay dropped an utterance. The speech hold runs after an end mark, so with it the ended utterance is meant;
+  // without it, the one still going on.
+  function dropSpeech() {
+    // The service got nothing for a while, so a silence frame is due.
+    sentAt = -Infinity;
+    if (speechHold) {
+      releaseSpeechHold();
+      if (!utterance) forgetSpeech();
+    } else if (utterance) {
+      droppedSpeech = true;
+    } else {
+      forgetSpeech();
+    }
+  }
+
   // New words discard the held frames. The verdict decides which queued answers survive.
   function dropAnswer() {
     discardAnswer();
@@ -337,6 +367,8 @@ function createTalkTrialClient(deps, sessionId) {
       finishTurn();
     } else if (event.type === 'turnComplete') {
       finishTurn();
+    } else if (event.type === 'dropped') {
+      dropSpeech();
     } else if (event.type === 'reconnect') {
       socket.close(1000);
     } else if (event.type === 'error') {
@@ -357,6 +389,7 @@ function createTalkTrialClient(deps, sessionId) {
       [facts, recent] = splitInstruction(setup);
       factsAt = deps.now();
       url = deps.relayUrl(opened.url);
+      url += `${url.includes('?') ? '&' : '?'}talk=${talkName}`;
     } catch (error) {
       deps.report(error);
       return retry(error.message);
@@ -396,9 +429,12 @@ function createTalkTrialClient(deps, sessionId) {
       // included, stays held.
       if (wasReady) {
         lostAt = deps.now();
+        silenced = Boolean(utterance) && droppedSpeech;
         held = speechHold && speechHold.frames.length ? [...speechHold.frames]
-          : utterance ? [talkTrialFrames.activityStart(), ...utterance] : [];
+          : utterance && !silenced ? [talkTrialFrames.activityStart(), ...utterance] : [];
         speechHold = null;
+        // The answer owed before the speech went with the socket.
+        beforeSpeech.owed = false;
       }
       turnOpen = false;
       retry(close.reason || 'the connection dropped');
@@ -460,7 +496,10 @@ function createTalkTrialClient(deps, sessionId) {
         finishSaid();
       }
       // A slow answer may still be owed after the hold ran out with nothing to pass on.
-      if (answer || telling || (modelBusy && !played)) {
+      beforeSpeech = {owed: Boolean(answer || telling || (modelBusy && !played)), transcribed, answered};
+      droppedSpeech = false;
+      silenced = false;
+      if (beforeSpeech.owed) {
         // The frames of an owed answer are kept until the service judges whether the sound held words.
         answer ??= [];
         unclear = true;
@@ -482,15 +521,22 @@ function createTalkTrialClient(deps, sessionId) {
     if (utterance) sendSpeech(audio);
     if (event === 'end') {
       for (const block of pause.end()) sendAudio(block);
-      send(talkTrialFrames.activityEnd());
+      if (!silenced) send(talkTrialFrames.activityEnd());
       utterance = null;
       lastWordsAt = recordedAt;
       quietFrom = loudAt;
+      releaseAt = loudAt + TALK_TRIAL_HOLD_MS;
+      if (droppedSpeech) {
+        releaseSpeechHold();
+        if (!beforeSpeech.owed) discardAnswer();
+        forgetSpeech();
+        release();
+        return;
+      }
       // The ended sound's verdict may still be on its way; quiet that outlasts it proves a noise, which keeps
       // every held frame. With no answer owed before the speech, what arrived during it answers nothing.
       if (unclear) unclearUntil = deps.now() + TALK_TRIAL_UNCLEAR_MS;
       else discardAnswer();
-      releaseAt = loudAt + TALK_TRIAL_HOLD_MS;
       played = false;
       // The front now owes an answer; a back result sent before it starts would cut it off.
       modelBusy = true;
@@ -506,6 +552,7 @@ function createTalkTrialClient(deps, sessionId) {
   }
 
   function sendAudio(chunk) {
+    if (silenced) return;
     const frame = talkTrialFrames.audio(talkFloatToPcm16Base64(chunk));
     utterance.push(frame);
     if (utterance.length > TALK_TRIAL_HELD_FRAMES) utterance.shift();

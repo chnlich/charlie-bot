@@ -1,9 +1,8 @@
 //! The step ticket: what lets a `wait` read the word of its one step after the run that asked has ended. It carries the
 //! site, the step and an expiry, signed with the access key, so the server stores nothing for it.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use charliebot_core::run_token::{b64url_decode, b64url_encode};
+use charliebot_core::timefmt::unix_now;
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 
@@ -22,17 +21,13 @@ struct Step {
   expires: u64,
 }
 
-fn now() -> u64 {
-  SystemTime::now().duration_since(UNIX_EPOCH).expect("the clock is past 1970").as_secs()
-}
-
 fn signature(key: &str, payload: &str) -> String {
   code::sign(key, format!("{SIGNED_TEXT}{payload}").as_bytes())
 }
 
 /// A ticket for the step `step` of `site`, good for 24 hours.
 pub(crate) fn issue(key: &str, site: &str, step: &str) -> String {
-  issue_until(key, site, step, now() + LIFE_SECONDS)
+  issue_until(key, site, step, unix_now() + LIFE_SECONDS)
 }
 
 fn issue_until(key: &str, site: &str, step: &str, expires: u64) -> String {
@@ -49,7 +44,7 @@ pub(crate) fn step(ticket: &str, key: &str, site: &str) -> Option<String> {
     return None;
   }
   let claims: Step = serde_json::from_slice(&b64url_decode(payload).ok()?).ok()?;
-  (claims.site == site && now() < claims.expires).then_some(claims.step)
+  (claims.site == site && unix_now() < claims.expires).then_some(claims.step)
 }
 
 #[cfg(test)]
@@ -63,7 +58,7 @@ mod tests {
     assert_eq!(step(&ticket, "k-1", "shop"), Some("one".to_string()));
     assert_eq!(step(&ticket, "k-1", "bank"), None);
     assert_eq!(step(&ticket, "k-2", "shop"), None);
-    assert_eq!(step(&issue_until("k-1", "shop", "one", now()), "k-1", "shop"), None);
+    assert_eq!(step(&issue_until("k-1", "shop", "one", unix_now()), "k-1", "shop"), None);
     let (_, signed) = ticket.split_once('.').expect("two parts");
     let other = issue("k-1", "shop", "two");
     let (payload, _) = other.split_once('.').expect("two parts");

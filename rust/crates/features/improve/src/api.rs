@@ -2,7 +2,6 @@
 
 use std::fmt::Display;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::Body;
@@ -15,6 +14,7 @@ use charliebot_compat::responses;
 use charliebot_compat::routing::post_only;
 use charliebot_core::config::{CallClass, CallTarget, CharlieBotConfig};
 use charliebot_core::repo_root::RepoRoot;
+use charliebot_core::timefmt::unix_now;
 use charliebot_services::caller;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::sequence::SequenceTree;
@@ -163,8 +163,7 @@ async fn start_improve_sequence(
   let (resolved_backend, resolved_model) = loop_backend(&cfg, &meta, req.backend.as_deref())
     .map_err(|error| Box::new(bad_request(error)))?;
 
-  let work_branch =
-    req.work_branch.clone().unwrap_or_else(|| format!("improve/{}", unix_seconds()));
+  let work_branch = req.work_branch.clone().unwrap_or_else(|| format!("improve/{}", unix_now()));
   let reservation = Reservation {
     goal: &req.goal,
     work_branch: &work_branch,
@@ -294,13 +293,6 @@ fn fail_reserved_loop(
   state.status = LoopStatus::Failed;
   command::save_loop_state(cfg, session_id, &state)?;
   command::clear_active_loop_lock(cfg, session_id)
-}
-
-fn unix_seconds() -> u64 {
-  SystemTime::now()
-    .duration_since(UNIX_EPOCH)
-    .expect("the system clock is after the Unix epoch")
-    .as_secs()
 }
 
 async fn stop_improve(

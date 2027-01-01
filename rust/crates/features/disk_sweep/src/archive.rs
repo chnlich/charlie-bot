@@ -1,11 +1,11 @@
 use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
 use charliebot_core::fsutil;
 use charliebot_core::git::TRACKED_PATCH_NAME;
+use charliebot_core::timefmt::unix_now;
 use tar::{Builder, EntryType, Header};
 
 use crate::git;
@@ -30,12 +30,7 @@ pub(crate) fn archive_worktree(
     patch_header.set_entry_type(EntryType::Regular);
     patch_header.set_size(patch.len() as u64);
     patch_header.set_mode(0o644);
-    patch_header.set_mtime(
-      SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .context("system time is before the Unix epoch")?
-        .as_secs(),
-    );
+    patch_header.set_mtime(unix_now());
     patch_header.set_cksum();
     builder
       .append_data(&mut patch_header, TRACKED_PATCH_NAME, patch.as_slice())

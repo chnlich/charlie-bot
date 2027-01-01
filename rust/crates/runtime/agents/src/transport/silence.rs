@@ -24,6 +24,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use charliebot_core::logging::AGENTS_LOG_TARGET;
+use charliebot_core::timefmt::unix_seconds;
 use charliebot_services::backend::{ServeTransport, TransportKind};
 use nix::sys::signal::Signal;
 use rusqlite::{Connection, OpenFlags};
@@ -223,12 +224,7 @@ fn existing_devin_sessions(
   run_started_at: SystemTime,
 ) -> Result<HashSet<String>> {
   let Some(connection) = open_session_store(database)? else { return Ok(HashSet::new()) };
-  let started_seconds = run_started_at
-    .duration_since(UNIX_EPOCH)
-    .context("run start time precedes the Unix epoch")?
-    .as_secs();
-  let started_seconds =
-    i64::try_from(started_seconds).context("run start time exceeds Devin's timestamp range")?;
+  let started_seconds = unix_seconds(run_started_at);
   let mut statement = connection
     .prepare(
       "SELECT id FROM sessions WHERE working_directory = ?1 AND model = ?2 AND created_at >= ?3",
@@ -280,13 +276,7 @@ fn find_new_devin_session(
   connection: &Connection,
   new_session: &NewDevinSession,
 ) -> Result<Option<String>> {
-  let started_seconds = new_session
-    .run_started_at
-    .duration_since(UNIX_EPOCH)
-    .context("run start time precedes the Unix epoch")?
-    .as_secs();
-  let started_seconds =
-    i64::try_from(started_seconds).context("run start time exceeds Devin's timestamp range")?;
+  let started_seconds = unix_seconds(new_session.run_started_at);
   let mut statement = connection
     .prepare(
       "SELECT id FROM sessions WHERE working_directory = ?1 AND model = ?2 AND created_at >= ?3 \

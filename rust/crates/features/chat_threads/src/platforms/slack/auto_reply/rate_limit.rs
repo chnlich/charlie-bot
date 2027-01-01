@@ -4,10 +4,11 @@
 
 #[cfg(test)]
 use std::cell::RefCell;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 use charliebot_core::github_rest::{RATE_LIMIT_REMAINING_HEADER, RATE_LIMIT_RESET_HEADER};
+use charliebot_core::timefmt::unix_now;
 use http::{HeaderMap, StatusCode};
 
 /// The longest total wait one GitHub read spends on rate limits. A message whose wait is longer is
@@ -18,7 +19,7 @@ pub const RATE_LIMIT_WAIT_BOUND: Duration = Duration::from_secs(120);
 /// `retry-after` seconds, or else the time to `x-ratelimit-reset` once `x-ratelimit-remaining` is
 /// 0. It is at least one second, so a refusal never spins.
 pub fn wait_asked(status: StatusCode, headers: &HeaderMap) -> Option<Duration> {
-  wait_from(status, headers, now_epoch())
+  wait_from(status, headers, unix_now())
 }
 
 /// Adds the `asked` wait to the `spent` wait of one read, and sleeps for it. A wait past the bound
@@ -73,10 +74,6 @@ fn wait_from(status: StatusCode, headers: &HeaderMap, now: u64) -> Option<Durati
 
 fn number(headers: &HeaderMap, name: &str) -> Option<u64> {
   headers.get(name)?.to_str().ok()?.trim().parse().ok()
-}
-
-fn now_epoch() -> u64 {
-  SystemTime::now().duration_since(UNIX_EPOCH).expect("the clock is after the Unix epoch").as_secs()
 }
 
 #[cfg(test)]

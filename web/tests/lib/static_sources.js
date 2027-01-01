@@ -59,7 +59,7 @@ function readVoiceInputStatic() {
 const ARTIFACT_COMMENTS_PARTS = [
   'artifact-comments.js', 'artifact-comments-objects.js', 'artifact-comments-blocks.js', 'artifact-linked-section.js',
   'artifact-comments-tray.js', 'artifact-comments-notice.js', 'artifact-comments-ask.js', 'artifact-comments-marks.js',
-  'artifact-comments-selection.js', 'artifact-comments-install.js',
+  'artifact-comments-changed.js', 'artifact-comments-selection.js', 'artifact-comments-install.js',
 ];
 function readArtifactCommentsParts() {
   return ARTIFACT_COMMENTS_PARTS.map((name) => ({name, source: readPackageStatic('features', 'artifacts', name)}));

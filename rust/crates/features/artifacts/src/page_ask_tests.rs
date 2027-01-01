@@ -283,3 +283,38 @@ fn history_keeps_the_newest_complete_exchanges() {
   assert_eq!(request.history().len(), 1);
   assert_eq!(request.history()[0].question, "new");
 }
+
+#[test]
+fn a_versioned_page_reads_the_answers_of_its_older_versions_alone() {
+  let home = TempDir::new().unwrap();
+  let pages = [
+    "artifacts/plan_01_v9.html",
+    "artifacts/plan_01_v10.html",
+    "artifacts/plan_01_v11.html",
+    "artifacts/plan_02_v1.html",
+    "artifacts/old/plan_01_v1.html",
+  ];
+  for page in pages {
+    let record = Record {
+      page: page.to_string(),
+      passage: Passage {
+        quote: "Shown.".into(),
+        context: String::new(),
+        before: None,
+        occurrence: 0,
+      },
+      question: "why?".into(),
+      answer: "so.".into(),
+      seconds: 1,
+      lookups: Vec::new(),
+      answered_at: "2027-01-01T00:00:00Z".into(),
+    };
+    PageRecords::new(home.path(), page.to_string()).append(&record).unwrap();
+  }
+  let read = |page: &str| -> Vec<String> {
+    let records = PageRecords::new(home.path(), page.to_string()).read().unwrap();
+    records.into_iter().map(|record| record.page).collect()
+  };
+  assert_eq!(read(pages[1]), pages[..2]);
+  assert_eq!(read(pages[0]), pages[..1]);
+}

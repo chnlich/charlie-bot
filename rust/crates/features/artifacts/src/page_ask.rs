@@ -1,6 +1,7 @@
 //! A question about a passage of an artifact page, answered by a read-only agent: `POST /api/artifacts/page-ask` starts
 //! it and returns its id, `GET /api/artifacts/page-ask/{id}` reads its present step and text so far, or its answer, and
-//! `GET /api/artifacts/page-ask?page=<link>` lists the page's answered questions. All answer the operator alone.
+//! `GET /api/artifacts/page-ask?page=<link>` lists the answered questions of the page and of its older versions. All
+//! answer the operator alone.
 //!
 //! The server reads the page file itself, under the rule of the page view. One lookup run of the class `cold_read` gets
 //! the page's path and text, the section, the passage and the question; it reads what the answer needs and can change
@@ -165,7 +166,7 @@ async fn page_answer(
   }
 }
 
-/// `{"records": [...]}`: the answered questions kept for the page that `page` links to.
+/// `{"records": [...]}`: the answered questions kept for the page that `page` links to and for its older versions.
 async fn page_records(
   _: Operator,
   State(state): State<RouteState>,

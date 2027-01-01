@@ -131,9 +131,28 @@ async fn a_question_reads_only_a_served_page_for_the_operator_and_shows_no_secre
     json!(format!("{live} gone old run key <masked: credentials.yaml synthetic.api_key>"))
   );
   // The refused call of the run is not listed.
-  assert_eq!(done["lookups"], json!([{"text": "git log tool.py"}, {"text": "linear AB-12"}]));
+  assert_eq!(
+    done["lookups"],
+    json!([{"text": "reading the history of tool.py"}, {"text": "linear AB-12"}])
+  );
   assert_eq!(files_under(&sessions), before);
   let prompt = &record.calls()[0].prompt;
   assert!(prompt.contains("tool [tool.py]") && prompt.contains("Folded."), "{prompt}");
   assert!(!prompt.contains("code()"), "{prompt}");
+}
+
+#[test]
+fn history_keeps_the_newest_complete_exchanges() {
+  let mut body = json!({"page":"p","quote":"q","context":"c","question":"why?"});
+  let parse = |value| serde_json::from_value::<AskBody>(value).unwrap();
+  assert!(parse(body.clone()).history().is_empty());
+  body["earlier"] = json!([]);
+  assert!(parse(body.clone()).history().is_empty());
+  body["earlier"] = json!([
+    {"question":"old","answer":"x".repeat(32768)},
+    {"question":"new","answer":"yes"}
+  ]);
+  let request = parse(body);
+  assert_eq!(request.history().len(), 1);
+  assert_eq!(request.history()[0].question, "new");
 }

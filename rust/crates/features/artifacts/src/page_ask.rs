@@ -88,6 +88,30 @@ struct AskBody {
   quote: String,
   context: String,
   question: String,
+  #[serde(default)]
+  earlier: Vec<Exchange>,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+struct Exchange {
+  question: String,
+  answer: String,
+}
+
+impl AskBody {
+  fn history(&self) -> &[Exchange] {
+    let mut remaining = 32 * 1024;
+    let mut start = self.earlier.len();
+    for turn in self.earlier.iter().rev().take(32) {
+      let size = turn.question.len() + turn.answer.len();
+      if size > remaining {
+        break;
+      }
+      remaining -= size;
+      start -= 1;
+    }
+    &self.earlier[start..]
+  }
 }
 
 /// `{"id": "<id>"}` of a started question. An empty question and a page that the page view does not serve are refused
@@ -158,10 +182,11 @@ async fn prepare(state: &RouteState, body: AskBody) -> anyhow::Result<Option<Que
   let system = read_prompt_text(&state.features.services.repo_root, &prompt_path)
     .map_err(|error| anyhow::anyhow!("reading {prompt_path}: {error:?}"))?;
   let prompt = format!(
-    "PAGE PATH\n{}\n\nPAGE TEXT\n{text}\n\nSECTION\n{}\n\nPASSAGE\n{}\n\nQUESTION\n{}",
+    "PAGE PATH\n{}\n\nPAGE TEXT\n{text}\n\nSECTION\n{}\n\nPASSAGE\n{}\n\nEARLIER\n{}\n\nQUESTION\n{}",
     page.display(),
     body.context,
     body.quote,
+    serde_json::to_string(body.history())?,
     body.question.trim()
   );
   Ok(Some(Question { cfg, page, prompt, system }))
@@ -210,14 +235,13 @@ impl Question {
         match step {
           LookupCall::Started { id: call, tool, input } => {
             if let Some(lookup) = words::lookup(&tool, &input, &page) {
-              jobs.step(&id, words::step(&tool, &lookup));
+              jobs.step(&id, lookup.text.clone());
               made.running.insert(call, lookup);
             }
           }
           LookupCall::Ended { id: call, refused } => {
             if let Some(lookup) = made.running.remove(&call)
               && !refused
-              && !made.lookups.contains(&lookup)
             {
               made.lookups.push(lookup);
             }

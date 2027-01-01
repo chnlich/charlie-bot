@@ -32,7 +32,6 @@ fn cut(text: String) -> String {
   }
 }
 
-/// `charliebot git-read <repository> log -- a/b.py` reads as `git log b.py`; a URL as its last segment.
 fn command_words(command: &str) -> String {
   // The query is long and quoted: name the issues it asks for.
   if command.contains("charliebot linear read") {
@@ -47,21 +46,18 @@ fn command_words(command: &str) -> String {
   }
   let words: Vec<&str> =
     command.split_whitespace().map(|word| word.trim_matches(['\'', '"'])).collect();
-  if let [BINARY_NAME, "git-read", repository, subcommand, rest @ ..] = words.as_slice() {
-    let subject =
-      rest.iter().rev().find(|word| !word.starts_with('-') && word.contains(['/', '.']));
-    let subject = subject.map_or_else(|| name_of(repository), |word| name_of(word));
-    return cut(format!("git {subcommand} {subject}"));
+  match words.as_slice() {
+    [BINARY_NAME, "session", "dialog", ..] => "reading the session’s messages".into(),
+    [BINARY_NAME, "git-read", _, "grep", ..] => "searching the code".into(),
+    [BINARY_NAME, "git-read", _, _, rest @ ..] => {
+      if let Some(path) = rest.windows(2).find(|pair| pair[0] == "--").map(|pair| pair[1]) {
+        return format!("reading the history of {}", name_of(path));
+      }
+      "reading the commit history".into()
+    }
+    [charliebot_core::gh::GH_PROGRAM, "pr", ..] => "reading pull requests".into(),
+    _ => "checking a source".into(),
   }
-  let rest = words.strip_prefix(&[BINARY_NAME][..]).unwrap_or(&words[..]);
-  let shown: Vec<&str> = rest
-    .iter()
-    .map(|word| match word.starts_with("https://") {
-      true => name_of(word.split('?').next().unwrap_or(word)),
-      false => word,
-    })
-    .collect();
-  cut(shown.join(" "))
 }
 
 /// The lookup that one tool call makes, or `None` for a read of the page itself.
@@ -72,22 +68,13 @@ pub(super) fn lookup(tool: &str, input: &Value, page: &Path) -> Option<Lookup> {
     READ_TOOL => {
       let path = field(TOOL_INPUT_FILE_PATH);
       (Path::new(path) != page).then(|| Lookup {
-        text: name_of(path).to_string(),
+        text: format!("reading {}", name_of(path)),
         href: Some(format!("{}{}", file_urls::FILE_SERVER_MOUNT, encode_path(path))),
       })
     }
-    GREP_TOOL => plain(cut(format!("search “{}” in {}", field("pattern"), name_of(field("path"))))),
-    GLOB_TOOL => plain(cut(format!("list {}", field("pattern")))),
+    GREP_TOOL | GLOB_TOOL => plain("searching the code".into()),
     SHELL_TOOL => plain(command_words(field("command"))),
-    other => plain(other.to_string()),
-  }
-}
-
-/// The step shown while the call runs.
-pub(super) fn step(tool: &str, lookup: &Lookup) -> String {
-  match tool {
-    READ_TOOL => format!("read {}", lookup.text),
-    _ => lookup.text.clone(),
+    _ => plain("checking a source".into()),
   }
 }
 

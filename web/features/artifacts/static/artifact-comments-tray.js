@@ -261,12 +261,18 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
 
       actions.appendChild(cancelBtn);
       actions.appendChild(addBtn);
-      actions.appendChild(window.__cbcArtifactParts.makeAskButton(node, block, textarea, error));
+      actions.appendChild(window.__cbcArtifactParts.makeAskButton(node, block, textarea, error, cancelBtn));
       node.appendChild(textarea);
       node.appendChild(error);
       node.appendChild(actions);
       node.addEventListener('mousedown', function(event) { event.stopPropagation(); });
       node.addEventListener('mouseenter', cancelHide);
+      node.addEventListener('keydown', function(event) {
+        if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
+          event.preventDefault();
+          cancelBtn.click();
+        }
+      });
       textarea.addEventListener('keydown', function(event) {
         if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !addBtn.disabled) {
           event.preventDefault();
@@ -306,6 +312,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         context: contextFor(block),
         comment: comment,
       });
+      commentState.popover.clearText();
       block.classList.add(GLOBAL_PREFIX + '-marked');
       closePopover();
       clearHover();
@@ -656,7 +663,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
 
     Object.assign(window.__cbcArtifactParts, {
       buildTrayItem, installShortcuts, setHovered, openPopover, positionTrigger, scheduleReflow,
-      scheduleTrayMode, makeIconSlot, refreshTray, restPicksAsRecommended, resetPending, sendBatch,
+      scheduleTrayMode, makeIconSlot, setIcon, refreshTray, restPicksAsRecommended, resetPending, sendBatch,
       injectInDock, togglePick, toggleNotAQuestion
     });
 })();

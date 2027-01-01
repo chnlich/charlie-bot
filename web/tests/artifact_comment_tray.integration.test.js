@@ -85,6 +85,14 @@ const BODY_PAGES = [
   {kind: 'padded', path: PAGE_PATH, css: ''},
 ];
 
+// Pages whose body has a right margin of its own: the browser's default, a wider one, a set width and a centred column.
+const MARGIN_PAGES = [
+  {kind: 'default-margin', css: 'body { margin: 8px; padding: 0; }', marginRight: '8px'},
+  {kind: 'own-margin', css: 'body { margin: 12px 24px; padding: 0; }', marginRight: '24px'},
+  {kind: 'set-width', css: 'body { margin: 8px; padding: 0; width: 320px; }', marginRight: '8px'},
+  {kind: 'capped', css: `body { margin: 8px auto; padding: 0; max-width: ${CENTRED_WIDTH}px; }`},
+].map((spec) => ({...spec, path: `/sessions/${OWNER}/artifacts/plan_margin_${spec.kind}.html`}));
+
 // The server: the template with the script tags the server injects into an artifact page, the page's API and the
 // static scripts. A message post is recorded, so a test can show that it sent nothing. `pageCss` goes into the page's
 // head as the page's own rules. `withLayer` false leaves out the comment layer's scripts, so a test reads the page alone.
@@ -106,7 +114,7 @@ function serve(sent, {pageCss, withLayer}) {
     ...(withLayer ? ARTIFACT_COMMENTS_PARTS.map((name) => `<script src="/static/features/artifacts/${name}"></script>`) : []),
   ].join('\n');
   const page = template.replace('</body>', `${tags}\n</body>`);
-  const pages = new Map(BODY_PAGES.map((spec) => [spec.path,
+  const pages = new Map([...BODY_PAGES, ...MARGIN_PAGES].map((spec) => [spec.path,
     spec.css ? page.replace('</head>', `<style>${spec.css}</style>\n</head>`) : page]));
   const statics = {
     '/static/js/icons.js': path.join(WEB_DIR, 'static', 'js', 'icons.js'),
@@ -620,6 +628,38 @@ for (const spec of BODY_PAGES) {
       }, {pagePath: spec.path});
     });
   }
+}
+
+// The bottom strip reserves no column, so the body keeps the right margin its own CSS gives it; the side rail's strip
+// takes that margin's place. Neither makes the body wider than the window.
+const RIGHT_SIDE = `(() => {
+  const body = document.body;
+  return {margin: getComputedStyle(body).marginRight, gap: innerWidth - body.getBoundingClientRect().right,
+    column: ${COLUMN_RIGHT}, innerWidth, sideways: body.scrollWidth - body.clientWidth};
+})()`;
+
+for (const size of WINDOW_SIZES.filter((s) => ['1920x955', '859x826', '954x730', '411x830']
+  .includes(`${s.width}x${s.height}`))) {
+  const label = `${size.width}x${size.height}${size.touch ? ' (touch)' : ''}`;
+  test(`a body's own right margin stays under the comment layer at ${label}`, async () => {
+    for (const spec of MARGIN_PAGES) {
+      const read = (withLayer) => withPlanPage(size, async (page) => {
+        await sleep(FRAME_WAIT_MS);
+        if (withLayer && spec.kind === 'default-margin') await saveProofScreenshot(page);
+        return page.evaluate(RIGHT_SIDE);
+      }, {pagePath: spec.path, withLayer});
+      const got = await read(true);
+      const what = `${spec.kind} at ${label}: ${JSON.stringify(got)}`;
+      // The template's own wide content can scroll a narrow body sideways without the layer too.
+      assert.ok(got.gap >= -0.5 && (got.sideways <= 0 || (await read(false)).sideways > 0),
+        `the layer adds no sideways overflow, ${what}`);
+      if (size.width >= RAIL_SIDE_MIN_WIDTH) {
+        assert.ok(got.column <= got.innerWidth - RAIL_WIDTH + 0.5, `the text clears the rail, ${what}`);
+      } else if (spec.marginRight) {
+        assert.equal(got.margin, spec.marginRight, `the body keeps its own right margin, ${what}`);
+      }
+    }
+  });
 }
 
 // The side rail starts at 1360 px, where the text keeps 1000 px beside it. Below that the bottom strip takes over:

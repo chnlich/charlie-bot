@@ -258,15 +258,21 @@ fn asset_versions(features: &FeatureContext) -> ViewResult<(String, String)> {
   Ok((comment_version, artifact_version))
 }
 
-/// The icon table for the artifact controls covers three groups. Comments use `comment` and `close`.
-/// Picks use `done` and `send`, and the compact tray's Show list / Hide list control uses `expand-down` and
-/// `expand-up`.
 fn artifact_icon_script(features: &FeatureContext) -> ViewResult<String> {
   let templating = &features.services.templating;
   let icons =
     templating.icons().map_err(|error| internal_error("ValueError", error.to_string()))?;
   icons
-    .script(Some(&["comment", "close", "done", "send", "expand-down", "expand-up"]))
+    .script(Some(&[
+      "comment",
+      "close",
+      "done",
+      "send",
+      "expand-down",
+      "expand-up",
+      "disclosure",
+      "disclosure-open",
+    ]))
     .map_err(|error| internal_error("ValueError", error.to_string()))
 }
 
@@ -397,6 +403,42 @@ mod tests {
     uri: &str,
   ) -> Result<Option<Response>, Box<Response>> {
     ArtifactView.view(features, &request(uri), path).await.map_err(Box::new)
+  }
+
+  #[test]
+  fn comment_icons_are_in_the_artifact_table() {
+    let (_home, features) = features();
+    let script = artifact_icon_script(&features).unwrap();
+    let table: serde_json::Value = serde_json::from_str(
+      script.strip_prefix("window.CB_ICON_TABLE = ").unwrap().trim_end_matches(";\n"),
+    )
+    .unwrap();
+    let dir = crate::test_support::repo_root().join("web/features/artifacts/static");
+    let call = regex::Regex::new(r"\b(?:setIcon\s*\([^,]+,|cbIcon\s*\()([^,)]*)").unwrap();
+    let literal = regex::Regex::new(r#"^['"]([^'"]+)['"]$"#).unwrap();
+    let mut used = std::collections::BTreeSet::new();
+    for entry in fs::read_dir(dir).unwrap() {
+      let path = entry.unwrap().path();
+      let name = path.file_name().unwrap().to_str().unwrap();
+      if !name.starts_with("artifact-comments") || !name.ends_with(".js") {
+        continue;
+      }
+      let source = fs::read_to_string(&path).unwrap();
+      for args in call.captures_iter(&source) {
+        let key = args[1].trim();
+        if key == "meaning" {
+          continue;
+        }
+        let choices = key.split_once('?').map_or(key, |(_, choices)| choices);
+        for choice in choices.split(':').map(str::trim).filter(|s| *s != "null") {
+          let key = literal.captures(choice).unwrap_or_else(|| panic!("{name}: {choice}"));
+          used.insert(key[1].to_owned());
+        }
+      }
+    }
+    assert!(!used.is_empty());
+    used.retain(|key| table.get(key).is_none());
+    assert!(used.is_empty(), "missing artifact icons: {used:?}");
   }
 
   #[test]

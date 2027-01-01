@@ -936,6 +936,66 @@ check_read_attempt || exit 1
 
 #[test]
 #[ignore = "integration"]
+fn test_check_read_attempt_gives_the_model_verdict_when_the_wait_ends_in_the_run_read() {
+  // The wait can end while the run list is read: the listing's request is unanswered at the deadline,
+  // so check_read_run reports 2. With a spent run already known that end is the same model verdict as
+  // the wait's end between reads; with none, or on a read that failed another way, the read's own
+  // result stands. The clock and the answers are the test's.
+  let sandbox = Sandbox::new();
+  let mut command = harness::command("bash", &sandbox.env());
+  command
+    .args([
+      "-c",
+      r#"source "$1" rust "$2" || exit
+HELPER_BIN=$3 HOME_DIR=$4 WORK=$4 CHECK_SESSION=child CHECK_LABEL=delegation
+CHECK_START=0 CHECK_END=100 CHECK_PRIOR_RUN=""
+now=0 served=0 good=0 bad=000 page=""
+check_clock() { echo "$now"; }
+check_sleep() { now=$((now + 60)); }
+run_error() { echo "Your AI credits balance is too low to continue."; }
+api() {
+  served=$((served + 1))
+  if [ "$served" -le "$good" ]; then
+    API_STATUS=200
+    printf '%s' "$page" > "$WORK/body"
+  else
+    API_STATUS=$bad API_CURL_EXIT=28 API_CURL_ERROR=timeout
+    [ "$bad" = 000 ] || printf '%s' '{"detail":"boom"}' > "$WORK/body"
+  fi
+}
+attempt() {
+  local label=$1
+  served=0 now=0
+  CHECK_RUN="" CHECK_STATE="" CHECK_MODEL_ERROR=0 CHECK_ERROR=""
+  check_read_attempt
+  echo "$label: status=$? model=$CHECK_MODEL_ERROR error=$CHECK_ERROR"
+}
+page='{"items":[{"id":"r1","state":"failed"}]}'
+good=1 bad=000; attempt quota-read
+good=0 bad=000; attempt hang-no-spent
+good=1 bad=500; attempt error-after-spent"#,
+      "bash",
+    ])
+    .arg(repo_switch())
+    .arg(step_target_sha())
+    .arg(fake_charliebot())
+    .arg(sandbox.dir("work"));
+  let run = harness::run(&mut command);
+
+  assert_eq!(run.code, 0, "{}", run.describe());
+  assert!(
+    run.stdout.contains(
+      "quota-read: status=1 model=1 error=model quota exhausted, no replacement run within the wait"
+    ),
+    "{}",
+    run.describe()
+  );
+  assert!(run.stdout.contains("hang-no-spent: status=2 model=0"), "{}", run.describe());
+  assert!(run.stdout.contains("error-after-spent: status=1 model=0"), "{}", run.describe());
+}
+
+#[test]
+#[ignore = "integration"]
 fn a_delegate_request_refused_for_spent_quota_keeps_the_back_run() {
   let sandbox = Sandbox::new();
   let mut command = harness::command("bash", &sandbox.env());

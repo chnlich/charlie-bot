@@ -381,6 +381,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
           'background:#1f6feb;color:#fff;font:12px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,' +
           'sans-serif;vertical-align:baseline;cursor:pointer}' +
         '.' + GLOBAL_PREFIX + '-ask-mark>span::before{content:attr(data-label)}' +
+        '.' + GLOBAL_PREFIX + '-ask-mark>span>svg{display:none}' +
         // Beside the side rail the mark takes no room in its line: its chip hangs from an empty box, where
         // artifact-comments-marks.js puts it.
         '@media (min-width:' + RAIL_SIDE_MIN_WIDTH + 'px){' +
@@ -389,6 +390,20 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
           '.' + GLOBAL_PREFIX + '-ask-mark>span{position:absolute;z-index:2147483645;white-space:nowrap;' +
             'border-radius:999px;padding:1px 9px;line-height:16px;background:#1f6feb}' +
           '.' + GLOBAL_PREFIX + '-ask-mark:focus-visible>span{outline:2px solid #58a6ff;outline-offset:1px}}' +
+        // In a narrower window the mark is a round icon, placed by the same script: it takes room only with data-flow. Its sign is
+        // the icon that showMark draws for its state. The passage takes position:relative with no specificity, so a
+        // passage that the page positions keeps that.
+        '@media not all and (min-width:' + RAIL_SIDE_MIN_WIDTH + 'px){' +
+          ':where(:has(> .' + GLOBAL_PREFIX + '-ask-mark)){position:relative}' +
+          '.' + GLOBAL_PREFIX + '-ask-mark{position:absolute;top:0;right:0;z-index:1;width:18px;height:18px;margin:0;' +
+            'padding:0;border-radius:50%;font:700 12px/18px sans-serif;text-align:center}' +
+          '.' + GLOBAL_PREFIX + '-ask-mark[data-flow]{position:static;display:inline-block;margin-left:4px;' +
+            'vertical-align:middle}' +
+          '.' + GLOBAL_PREFIX + '-ask-mark>span{display:flex;align-items:center;justify-content:center;' +
+            'width:18px;height:18px}' +
+          '.' + GLOBAL_PREFIX + '-ask-mark>span::before{content:none}' +
+          '.' + GLOBAL_PREFIX + '-ask-mark>span>svg{display:block}' +
+          '.' + GLOBAL_PREFIX + '-ask-mark[data-label="No answer"]{background:#cf222e}}' +
         // The page's own body scrolls, so the rail is never over the content: the body's height is the custom property
         // setRailHeight writes. Its horizontal margins and its right padding are the properties placeBody writes, and
         // they apply only while the root carries the place-body class, so the page's own box can be measured. The

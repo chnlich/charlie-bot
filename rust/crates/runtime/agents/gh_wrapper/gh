@@ -7,8 +7,16 @@
 #
 # agent_environment (rust/crates/runtime/agents/src/agent_environment.rs) puts
 # this directory first on the PATH of every agent process, and AgentRunner
-# refuses a spawn whose PATH does not resolve gh here. The wrapper classifies
-# the call before it runs anything:
+# refuses a spawn whose PATH does not resolve gh here. A backend's shell tool
+# can still hand each command an environment the spawn check never saw — a
+# Devin command's shell carries ~/.local/bin ahead of the guard directories,
+# whatever the shell files say — so foreground-call repairs each command's
+# PATH before its shell runs and hands bash the directory's bash-env file
+# through BASH_ENV, which repeats the repair inside each non-interactive login
+# shell the command starts. Bash reads BASH_ENV only in a non-interactive
+# shell, so an interactive shell inside a command (`bash -ic`, `bash -ilc`) is
+# not repaired: an open gap that nothing on the host closes. The wrapper
+# classifies the call before it runs anything:
 #
 #   - Text-carrying writes: pr create, pr edit, pr comment, pr review, issue
 #     create, issue edit, issue comment, pr close and reopen with -c/--comment,
@@ -31,7 +39,10 @@
 # fields), is refused, and the error names the operation type the wrapper read.
 #
 # If the token command is unset, every call passes through to the real gh,
-# which uses the host's stored login. For a text-carrying write with a command,
+# which uses the host's stored login — except a text-carrying write on a host
+# whose configuration names github.app_token_command: the environment lost the
+# variable, so the write is refused rather than going out as the host login.
+# For a text-carrying write with a command,
 # the target repository is -R/--repo when given,
 # otherwise the repository gh resolves from the current directory; gh api
 # takes the repos/<owner>/<repo>/ prefix of its path, with {owner} and {repo}
@@ -236,6 +247,25 @@ refuse_identity() {
 # Refuse a review verdict. $1 names what the call does.
 refuse_verdict() {
   printf 'gh-wrapper: refusing %s: a review verdict is the operator'"'"'s decision, so it waits for their click, or goes out on their own words that --asked-by EVENT names. Register its card: charliebot github draft --repo OWNER/REPO --number N --review approve|request-changes --commit SHA [--file FILE] [--asked-by EVENT]\n' "$1" >&2
+  exit 1
+}
+
+# Whether the host configuration names an App token command: the same
+# `charliebot config get github` the server reads, with the command's field
+# non-empty. A section or a field the command cannot read counts as unnamed,
+# so a host without the configuration keeps the pass-through.
+host_names_app_token_command() {
+  command -v charliebot >/dev/null 2>&1 || return 1
+  host_github_config=$(charliebot config get github 2>/dev/null) || return 1
+  printf '%s' "$host_github_config" | jq -r '.app_token_command // empty' 2>/dev/null | grep -q .
+}
+
+# Refuse a text-carrying write whose token command the environment lost: the
+# host configuration names one, so the write would go out as the host's
+# personal login past the publication check's token route.
+refuse_lost_token_command() {
+  printf '%s\n' \
+    'gh-wrapper: refusing this write: the host config names github.app_token_command but CHARLIEBOT_GH_APP_TOKEN_CMD is not set here, so it would go out as the host login; run it where the agent environment sets the variable' >&2
   exit 1
 }
 
@@ -1333,6 +1363,9 @@ if [ "$is_text" -eq 1 ] && [ -n "$outbound_dir" ]; then
 fi
 
 if [ -z "$TOKEN_CMD" ]; then
+  if [ "$is_text" -eq 1 ] && host_names_app_token_command; then
+    refuse_lost_token_command
+  fi
   run_gh "$@"
 fi
 

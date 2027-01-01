@@ -630,6 +630,81 @@ fn a_guard_start_failure_is_reported_to_the_server() {
   assert!(request.contains("did not start, so the command did not run"), "request: {request}");
 }
 
+/// A run token whose payload names `session_id` and `run_id`, unsigned: the call entry reads the payload without
+/// checking its signature, which is all the backend name needs.
+fn run_token(session_id: &str, run_id: &str) -> String {
+  let payload = format!(r#"{{"session_id":"{session_id}","run_id":"{run_id}","agent":"test"}}"#);
+  format!("{}.unsigned", charliebot_core::run_token::b64url_encode(payload.as_bytes()))
+}
+
+/// Inside an agent run — the run token is there — a call whose environment lost the wrapper variable is refused
+/// before its cgroup or guard exist, naming the backend the run record holds, and its command never runs.
+#[test]
+#[ignore = "integration"]
+fn a_run_call_without_the_wrapper_variable_is_refused_naming_the_backend() {
+  let scratch = tempfile::tempdir().unwrap();
+  let home = scratch.path().join("home");
+  let session_id = "session-no-wrapper";
+  let run_id = "run-no-wrapper";
+  let run_dir = home.join("sessions").join(session_id).join("data/runs").join(run_id);
+  fs::create_dir_all(&run_dir).unwrap();
+  fs::write(run_dir.join("metadata.json"), r#"{"backend":"synthetic-backend"}"#).unwrap();
+  let marker = scratch.path().join("ran");
+  let output = Command::new(env!("CARGO_BIN_EXE_charliebot"))
+    .args([
+      "foreground-call",
+      "--cmd-hex",
+      &encode_hex(&format!("touch {}", marker.display())),
+      "--deadline-secs",
+      DEADLINE_SECS,
+      "--stop-secs",
+      STOP_SECS,
+    ])
+    .env("CHARLIEBOT_HOME", &home)
+    .env("CHARLIEBOT_RUN_TOKEN", run_token(session_id, run_id))
+    .env_remove(charliebot_agents::gh_wrapper::WRAPPER_PATH_VAR)
+    .env_remove(SESSION_CGROUP_ENV)
+    .env_remove("CHARLIEBOT_SESSION_ID")
+    .output()
+    .expect("the charliebot binary runs");
+  assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+  let stderr = stderr(&output);
+  assert!(stderr.contains("foreground refused"), "{stderr}");
+  assert!(stderr.contains(charliebot_agents::gh_wrapper::WRAPPER_PATH_VAR), "{stderr}");
+  assert!(stderr.contains("synthetic-backend"), "{stderr}");
+  assert!(!marker.exists(), "the refused call's command ran");
+}
+
+/// Outside an agent run the same missing wrapper variable keeps today's pass-through: the command runs with the
+/// environment it was given.
+#[test]
+#[ignore = "integration"]
+fn a_call_outside_a_run_without_the_wrapper_variable_runs() {
+  let session = TestSession::new("no-wrapper-outside");
+  let scratch = tempfile::tempdir().unwrap();
+  let output = Command::new(env!("CARGO_BIN_EXE_charliebot"))
+    .args([
+      "foreground-call",
+      "--cmd-hex",
+      &encode_hex("echo ok"),
+      "--deadline-secs",
+      DEADLINE_SECS,
+      "--stop-secs",
+      STOP_SECS,
+    ])
+    .env(SESSION_CGROUP_ENV, &session.dir)
+    .env("DBUS_SESSION_BUS_ADDRESS", "disabled:")
+    .env("XDG_RUNTIME_DIR", &session.runtime)
+    .env("CHARLIEBOT_HOME", scratch.path())
+    .env_remove(charliebot_agents::gh_wrapper::WRAPPER_PATH_VAR)
+    .env_remove("CHARLIEBOT_RUN_TOKEN")
+    .env_remove("CHARLIEBOT_SESSION_ID")
+    .output()
+    .expect("the charliebot binary runs");
+  assert_eq!(output.status.code(), Some(0), "stderr: {}", stderr(&output));
+  assert_eq!(stdout(&output), "ok\n");
+}
+
 /// The head and the body of the one HTTP request that `stream` carries.
 fn read_request(stream: &mut TcpStream) -> String {
   let mut reader = BufReader::new(stream.try_clone().unwrap());

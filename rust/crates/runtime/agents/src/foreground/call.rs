@@ -3,7 +3,12 @@
 //!
 //! The entry stays in its parent cgroup and moves only its child into the call cgroup, so a `cgroup.kill` at the
 //! deadline ends the command and leaves the entry alive to report it. The guard starts before the command, and a
-//! command that cannot be placed under a guard never runs.
+//! command that cannot be placed under a guard never runs. Before the shell starts, the entry repairs the
+//! command's PATH so the agent guard directories lead again and requires `gh` to resolve to the wrapper
+//! ([`gh_wrapper::repair_command_path`]); a backend whose shell tool cannot be repaired is refused here, and the
+//! `BASH_ENV` file of the wrapper directory repeats the repair inside each non-interactive login bash the command
+//! starts. Bash reads `BASH_ENV` only in a non-interactive shell, so `bash -ic` and `bash -ilc` inside a command
+//! are not repaired: an open gap that nothing on the host closes.
 
 use std::ffi::{CStr, CString};
 use std::fmt::{self, Display, Formatter};
@@ -18,10 +23,18 @@ use std::time::{Duration, Instant};
 use charliebot_core::cgroup::{
   PROCS_FILE_NAME, agents_slice_dir, session_cgroup_path, system_cgroup_base_dir,
 };
+use charliebot_core::config::sessions_dir_in;
+use charliebot_core::event_types;
+use charliebot_core::home;
 use charliebot_core::proc_status;
 use charliebot_core::random::random_hex;
+use charliebot_core::run_token::{RUN_TOKEN_ENV, b64url_decode};
 use charliebot_core::secret_mask::SecretMask;
 use charliebot_core::systemd::{CONTROL_BINARY, RUN_BINARY};
+use charliebot_services::backend::Env;
+use charliebot_store::layout;
+
+use crate::gh_wrapper;
 
 use super::deadline::{DEADLINE_EXIT_CODE, deadline_error_text};
 use super::exit_notes::{EXIT_NOTES_ENV, ExitNotes};
@@ -82,6 +95,9 @@ pub fn run_call(spec: &CallSpec) -> io::Result<i32> {
   // The clock starts before the guard does: the guard's deadline then never falls before this call's, so a signalled
   // exit past the deadline below is the guard's doing.
   let started = Instant::now();
+  // The command's environment resolves before the call's cgroup or guard exist: one the repair cannot fix refuses
+  // the call and starts nothing.
+  let env = command_env()?;
   let id = call_id()?;
   let call_dir = spec.parent.join(format!("{CALL_DIR_PREFIX}{id}"));
   let unit = format!("{GUARD_UNIT_PREFIX}{id}");
@@ -97,7 +113,7 @@ pub fn run_call(spec: &CallSpec) -> io::Result<i32> {
     });
   }
   let mut notes = ExitNotes::open(&id).ok();
-  let status = match run_in_call(&spec.command, &call_dir, &spec.mask, notes.as_ref()) {
+  let status = match run_in_call(&spec.command, &call_dir, &spec.mask, notes.as_ref(), &env) {
     Ok(status) => status,
     Err(error) => {
       finish_idle(&unit, &call_dir)?;
@@ -214,17 +230,141 @@ fn start_guard(spec: &CallSpec, unit: &str, call_dir: &Path) -> io::Result<()> {
   )))
 }
 
+/// The PATH the command's shell starts with. The spawn check verified the agent process's environment once;
+/// a backend's shell tool can hand each command a different one — a Devin command's shell carries `~/.local/bin`
+/// ahead of the guard directories whatever the shell files say — so
+/// [`gh_wrapper::repair_command_path`] rotates the guard directories back to the front and requires `gh` to
+/// resolve to the wrapper again, and a failure refuses the call before its shell runs. A launch without the
+/// wrapper contract keeps its PATH; inside an agent run the contract is mandatory, and its absence refuses the
+/// call.
+fn command_path() -> io::Result<Option<String>> {
+  let wrapper = std::env::var_os(gh_wrapper::WRAPPER_PATH_VAR)
+    .map(|value| {
+      value.into_string().map_err(|_| {
+        io::Error::other(format!("{} is not valid UTF-8", gh_wrapper::WRAPPER_PATH_VAR))
+      })
+    })
+    .transpose()?
+    .filter(|value| !value.is_empty());
+  let Some(wrapper) = wrapper else {
+    return without_wrapper_contract();
+  };
+  let path =
+    std::env::var_os("PATH").and_then(|value| value.into_string().ok()).ok_or_else(|| {
+      io::Error::other(format!(
+        "the {} backend's shell tool has no usable PATH; the agent gh wrapper is at {wrapper}",
+        backend_name()
+      ))
+    })?;
+  let mut env = Env::from([
+    ("PATH".to_string(), path),
+    (gh_wrapper::WRAPPER_PATH_VAR.to_string(), wrapper.clone()),
+  ]);
+  gh_wrapper::repair_command_path(&mut env).map_err(|error| {
+    io::Error::other(format!("the {} backend's shell tool: {error:#}", backend_name()))
+  })?;
+  Ok(env.get("PATH").cloned())
+}
+
+/// The PATH of a call whose environment names no agent gh wrapper. Inside an agent run — the run token is there —
+/// the launch contract is mandatory: a missing `CHARLIEBOT_GH_WRAPPER` means the shell tool's environment lost
+/// the wrapper setup, and the call is refused before its shell runs, naming the backend. Outside an agent run the
+/// launch carries no wrapper contract and keeps its PATH.
+fn without_wrapper_contract() -> io::Result<Option<String>> {
+  if in_agent_run() {
+    return Err(io::Error::other(format!(
+      "the {} backend's shell tool environment has no {}, so gh cannot be required to resolve to the agent gh \
+       wrapper; the command does not run",
+      backend_name(),
+      gh_wrapper::WRAPPER_PATH_VAR
+    )));
+  }
+  Ok(None)
+}
+
+/// Whether this call runs inside an agent run: the run token the run's environment carries is present.
+fn in_agent_run() -> bool {
+  std::env::var_os(RUN_TOKEN_ENV).is_some_and(|value| !value.is_empty())
+}
+
+/// The shell environment one call's command starts with: the repaired PATH and the `BASH_ENV` file.
+struct CommandEnv {
+  path: Option<String>,
+  bash_env: Option<PathBuf>,
+}
+
+/// Resolve the command's environment. [`run_call`] asks for it before the call's cgroup or guard exist, so a
+/// refusal starts nothing.
+fn command_env() -> io::Result<CommandEnv> {
+  Ok(CommandEnv { path: command_path()?, bash_env: agent_bash_env() })
+}
+
+/// The `BASH_ENV` file of this launch's wrapper directory, when the checkout carries it. Every non-interactive
+/// bash the command starts sources it; in a login shell, after the login files, it repeats the PATH repair.
+fn agent_bash_env() -> Option<PathBuf> {
+  let wrapper = std::env::var(gh_wrapper::WRAPPER_PATH_VAR).ok()?;
+  gh_wrapper::bash_env_script(&wrapper)
+}
+
+/// The backend member name this call's run records, for the refusal a failed shell-environment check reports:
+/// the run record's `backend`, found through the run token's session and run ids, else the session record's
+/// `pool_member`, else the word "agent".
+fn backend_name() -> String {
+  if let Some((session_id, run_id)) = run_claims()
+    && let Some(home) = home::charliebot_home_dir().ok()
+  {
+    let session_dir = sessions_dir_in(&home).join(session_id);
+    if let Some(name) =
+      json_field(&layout::run_metadata_path(&layout::run_dir(&session_dir, &run_id)), "backend")
+    {
+      return name;
+    }
+    let session_record = layout::metadata_path(&session_dir);
+    if let Some(name) =
+      json_field(&session_record, "pool_member").or_else(|| json_field(&session_record, "backend"))
+    {
+      return name;
+    }
+  }
+  "agent".to_string()
+}
+
+/// The session and run ids the run token's payload binds, read without checking its signature: the name only
+/// decorates a refusal, and a forged token misnames it at worst.
+fn run_claims() -> Option<(String, String)> {
+  let token = std::env::var(RUN_TOKEN_ENV).ok()?;
+  let payload = token.split('.').next()?;
+  let claims: serde_json::Value = serde_json::from_slice(&b64url_decode(payload).ok()?).ok()?;
+  Some((
+    claims.get("session_id")?.as_str()?.to_string(),
+    claims.get(event_types::RUN_ID)?.as_str()?.to_string(),
+  ))
+}
+
+/// The string field `field` of the JSON record at `path`.
+fn json_field(path: &Path, field: &str) -> Option<String> {
+  let record: serde_json::Value = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
+  record.get(field)?.as_str().map(str::to_string)
+}
+
 /// Run `command` as `bash -c` with the child moved into the call cgroup before its exec.
 fn run_in_call(
   command: &str,
   call_dir: &Path,
   mask: &SecretMask,
   notes: Option<&ExitNotes>,
+  env: &CommandEnv,
 ) -> io::Result<ExitStatus> {
   let procs = CString::new(call_dir.join(PROCS_FILE_NAME).as_os_str().as_bytes())
     .map_err(|error| io::Error::other(format!("call cgroup path has a NUL byte: {error}")))?;
   let mut child = Command::new("/bin/bash");
   child.arg("-c").arg(command);
+  if let Some(path) = &env.path {
+    child.env("PATH", path);
+  }
+  if let Some(bash_env) = &env.bash_env {
+    child.env("BASH_ENV", bash_env);
+  }
   if let Some(notes) = notes {
     child.env(EXIT_NOTES_ENV, notes.env_value());
   } else {

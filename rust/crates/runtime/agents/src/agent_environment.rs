@@ -40,7 +40,9 @@ pub fn confine_git_to_home(env: &mut Env, cfg: &CharlieBotConfig) {
 }
 
 /// Rewrite a supplied server environment with the agent `gh` wrapper, the agent `ssh` guard and the running server's
-/// directory first on agent PATH, in that order.
+/// directory first on agent PATH, in that order. This is the spawn-time order; a backend's shell tool can hand each
+/// command a different environment afterwards, which `foreground-call` repairs per command
+/// (`gh_wrapper::repair_command_path`).
 pub fn agent_environment(
   inherited: &Env,
   server_bin_dir: &Path,

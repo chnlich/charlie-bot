@@ -212,7 +212,7 @@ impl TaskExecutionAdapter {
       .await
       .map_err(|error| StoreError::invalid(format!("{error:#}")))?;
     let mut own_member = None;
-    let fallback = match route {
+    match route {
       Some(Route::Wait(wait)) => {
         self
           .begin_wait(session_id, &wait)
@@ -220,17 +220,12 @@ impl TaskExecutionAdapter {
           .map_err(|error| StoreError::new(format!("{error:#}")))?;
         return Ok(None);
       }
-      Some(Route::Fallback(fallback)) => {
-        self.end_wait(session_id);
-        Some(fallback)
-      }
       Some(Route::Own(member)) => {
         self.end_wait(session_id);
         own_member = member;
-        None
       }
-      None => None,
-    };
+      None => {}
+    }
     lap("route");
     let mut scheduled = None;
     let mut member_event: Option<ChatEvent> = None;
@@ -253,7 +248,7 @@ impl TaskExecutionAdapter {
     lap("parent_reports");
     // A turn start may leave the session's login on an old usage reading, so that login is read again first, outside
     // the lock. A failure here leaves the stored reading, and the turn start below reports what is wrong with it.
-    if fallback.is_none() && own_member.is_none() {
+    if own_member.is_none() {
       let read = async {
         let cfg = self.features.config.get()?;
         let meta = self.features.store.load_task_meta(session_id).await?;
@@ -331,15 +326,7 @@ impl TaskExecutionAdapter {
           let cfg =
             self.features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
           let recorded = run.backend.as_deref().unwrap_or_default();
-          if let Some(fallback) = &fallback {
-            self.features.store.set_queued_run_backend_locked(
-              &guard,
-              session_id,
-              &run.id,
-              &fallback.member,
-              &fallback.model,
-            )?;
-          } else if let Some(own) = &own_member {
+          if let Some(own) = &own_member {
             self.features.store.set_queued_run_backend_locked(
               &guard,
               session_id,
@@ -360,7 +347,8 @@ impl TaskExecutionAdapter {
               recorded,
             )
           {
-            // The queued run was routed to the default pool before the own backend recovered.
+            // A queued run recorded before this routing existed can name a backend outside the own pool; it
+            // re-resolves onto the own backend now.
             match model_pool::start_turn(
               &self.features,
               &self.pool,
@@ -407,30 +395,25 @@ impl TaskExecutionAdapter {
           continue;
         }
         let cfg = self.features.config.get().map_err(|error| StoreError::new(error.to_string()))?;
-        // Turn start runs before the run is built, so the run records the member this turn runs on. A turn on the
-        // default pool leaves the session's own member as it is.
-        let (change, exhausted) = match &fallback {
-          Some(_) => (None, None),
-          None => match model_pool::start_turn(
-            &self.features,
-            &self.pool,
-            &cfg,
-            &mut meta,
-            self.quota_now(),
-          )
-          .await
-          .map_err(|error| StoreError::invalid(error.to_string()))?
-          {
-            TurnStart::Kept => (None, None),
-            TurnStart::Changed(change) => (Some(change), None),
-            TurnStart::Exhausted(message) => (None, Some(message)),
-          },
+        // Turn start runs before the run is built, so the run records the member this turn runs on.
+        let (change, exhausted) = match model_pool::start_turn(
+          &self.features,
+          &self.pool,
+          &cfg,
+          &mut meta,
+          self.quota_now(),
+        )
+        .await
+        .map_err(|error| StoreError::invalid(error.to_string()))?
+        {
+          TurnStart::Kept => (None, None),
+          TurnStart::Changed(change) => (Some(change), None),
+          TurnStart::Exhausted(message) => (None, Some(message)),
         };
         lap("member");
-        let (backend, model) = match (&fallback, &exhausted) {
-          (Some(fallback), _) => (fallback.member.clone(), Some(fallback.model.clone())),
-          (None, Some(_)) => (String::new(), None),
-          (None, None) => spawner_backends::resolve_session_default_backend_model(&cfg, &meta)
+        let (backend, model) = match &exhausted {
+          Some(_) => (String::new(), None),
+          None => spawner_backends::resolve_session_default_backend_model(&cfg, &meta)
             .map_err(|error| StoreError::invalid(error.to_string()))?,
         };
         run_id = predicted;
@@ -537,15 +520,6 @@ impl TaskExecutionAdapter {
       self.note_own_backend(session_id, TurnState::Runs).await;
     }
     lap("record");
-    if let Some(fallback) = &fallback
-      && let Some((_, scheduled_run)) = &scheduled
-    {
-      let meta = self.features.store.load_task_meta(session_id).await?;
-      self
-        .announce_fallback(&meta, scheduled_run, fallback)
-        .await
-        .map_err(|error| StoreError::new(format!("{error:#}")))?;
-    }
     if let Some((run_id, message, single_model_worker)) = exhausted_turn {
       // The turn ends with this one error and its input is consumed: the retry the user would resend has no member
       // to run on either. The run lands terminal first, so no reader mistakes it for one waiting to launch.

@@ -7,7 +7,6 @@ use super::manager_continuation;
 use super::model::*;
 use super::outside_stop;
 use super::process_identity;
-use super::quota_fallback::FallbackPrompt;
 use super::reopen;
 use super::support::*;
 use super::wake::*;
@@ -110,9 +109,8 @@ impl TaskExecutionAdapter {
     .text;
     timer.step("on_demand_context");
     let mut prompt = content;
-    let FallbackPrompt { model_note, switched } =
-      self.fallback_prompt(&wake_meta, run, &option.id)?;
-    timer.step("fallback_prompt");
+    let switched = self.outside_switch(cfg, &wake_meta, run, &option.id)?;
+    timer.step("outside_switch");
     // A turn that continues its conversation carries no handoff: the conversation already holds that work.
     if let Some((previous, reason)) = switched.filter(|_| fresh_native) {
       let source = if run.retry_of_run_id.is_some() {
@@ -166,9 +164,6 @@ impl TaskExecutionAdapter {
       let note =
         manager_continuation::instructions_changed_note(previous_run, &wake_meta, run_id, snapshot);
       prompt = format!("{note}\n\n{prompt}");
-    }
-    if let Some(model_note) = model_note {
-      prompt = format!("{model_note}\n\n{prompt}");
     }
     if !on_demand.is_empty() {
       prompt = format!("{prompt}\n\n{on_demand}");

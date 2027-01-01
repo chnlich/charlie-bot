@@ -309,11 +309,11 @@ impl TaskExecutionAdapter {
   ///
   /// Every such end records its failed slot. A pool-id session first takes the one member-switch path
   /// (`auto_switch::switch_member`), and the retry run on the next member reuses the failed turn's input. When the
-  /// session's backend has no member left, the inputs run on the default manager pool, or wait for the earliest
-  /// recovery (`quota_fallback`). Two ends run nothing again: one that leaves the failed backend selectable, and a
-  /// policy refusal after which every backend has refused these inputs. Such an end posts the error, tells the parent
-  /// of a launched run (`refused_turn`), and reports the turn's scheduled-trigger inputs to their owner
-  /// (`report_lost_trigger`).
+  /// session's own backend has no member left, the inputs wait for the earliest recovery on it
+  /// (`quota_fallback`). Two ends run nothing again: one that leaves the failed backend selectable, and a
+  /// policy refusal after which every member of the own backend has refused these inputs. Such an end posts the
+  /// error, tells the parent of a launched run (`refused_turn`), and reports the turn's scheduled-trigger inputs to
+  /// their owner (`report_lost_trigger`).
   pub(super) async fn auto_quota_failover(
     &self,
     meta: &SessionMetadata,
@@ -344,7 +344,7 @@ impl TaskExecutionAdapter {
     }
     let cfg = self.features.config.get()?;
     let own = model_pool::session_backend_id_or_default(&cfg, meta)?;
-    // A pool session first moves to the next member of its own pool; a turn already on the default pool does not.
+    // A pool session first moves to the next member of its own pool.
     let on_own_pool = cfg.backends.pool(&own).is_some()
       && run.backend.as_deref().is_none_or(|backend| quota_fallback::is_own(&cfg, &own, backend));
     let refused = self.policy_refused_backends(&meta.id, run_id)?;
@@ -387,9 +387,9 @@ impl TaskExecutionAdapter {
     self.report_lost_trigger(&meta.id, run_id, &failure.message).await
   }
 
-  /// Run the inputs of a manager run that ended on a member failure again: on the default pool or the recovered own
-  /// backend now, or as a queued retry that waits. Returns false when the own backend that failed stays selectable, and
-  /// when every backend has refused the inputs on policy (`refused`).
+  /// Run the inputs of a manager run that ended on a member failure again: on the recovered own backend now, or as a
+  /// queued retry that waits for it. Returns false when the own backend that failed stays selectable, and when every
+  /// member of the own backend has refused the inputs on policy (`refused`).
   async fn continue_elsewhere(
     &self,
     meta: &SessionMetadata,
@@ -397,10 +397,10 @@ impl TaskExecutionAdapter {
     refused: &[String],
   ) -> anyhow::Result<bool> {
     let cfg = self.features.config.get()?;
-    if self.every_backend_refused(&cfg, meta, refused).await? {
+    if self.every_backend_refused(&cfg, meta, refused)? {
       return Ok(false);
     }
-    let route = self.manager_route(&cfg, meta, run.backend.as_deref(), refused).await?;
+    let route = self.manager_route(&cfg, meta, refused).await?;
     let own = model_pool::session_backend_id_or_default(&cfg, meta)?;
     let failed_on_own =
       run.backend.as_deref().is_none_or(|backend| quota_fallback::is_own(&cfg, &own, backend));
@@ -411,7 +411,6 @@ impl TaskExecutionAdapter {
       }
       Route::Own(Some(own)) if run.backend.as_ref() == Some(&own.member) => return Ok(false),
       Route::Own(Some(own)) => Some(own.member.clone()),
-      Route::Fallback(fallback) => Some(fallback.member.clone()),
       Route::Wait(_) => None,
     };
     let retry = crate::task_sessions::create_retry(
@@ -426,10 +425,6 @@ impl TaskExecutionAdapter {
     .await?;
     match route {
       Route::Wait(wait) => self.begin_wait(&meta.id, &wait).await?,
-      Route::Fallback(fallback) => {
-        self.announce_fallback(meta, &retry.id, &fallback).await?;
-        self.launch(&meta.id, &retry.id)?;
-      }
       Route::Own(_) => self.launch(&meta.id, &retry.id)?,
     }
     Ok(true)

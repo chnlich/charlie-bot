@@ -1,15 +1,15 @@
-//! The backend a manager turn runs on while its session's own backend has no selectable member.
+//! Where a manager turn runs, and the wait while its session's own backend has no selectable member.
 //!
-//! A turn tries the session's own backend first. When it has no selectable member, for any reason, the turn runs on a
-//! member of the default manager pool (`backends.calls.new_session`). When that is out too, or is the own backend, no
-//! input is consumed: the input stays pending (a launched run's inputs stay on a queued retry run), and a timer held in
-//! memory dispatches the session at the earliest recovery, or after the default cooldown when no skip states one. A new
-//! input, a backend change and a server start decide again from the current state. The session's `backend` value never
-//! changes.
+//! A manager turn runs only on the session's own backend: the model or pool the session is bound to. When that backend
+//! has no selectable member, for any reason, no input is consumed: the input stays pending (a launched run's inputs
+//! stay on a queued retry run), and a timer held in memory dispatches the session at the earliest recovery, or after
+//! the default cooldown when no skip states one. A new input, a backend change and a server start decide again from
+//! the current state. The session's `backend` value never changes, and the default manager pool
+//! (`backends.calls.new_session`) is never borrowed.
 //!
 //! A policy refusal is also a refusal of those inputs: the backend that refused them does not run them again, also after
-//! its cooldown. They move to a member of the own pool, then to the default pool, and wait for one that is only out for
-//! now. When every member of both has refused them, they do not run again (`failover`). The refusals are read from the
+//! its cooldown. They move to another member of the own pool, and wait for one that is only out for now. When every
+//! member of the own backend has refused them, they do not run again (`failover`). The refusals are read from the
 //! run's chain of failover retries, so a later input starts with none.
 
 use std::sync::Arc;
@@ -28,7 +28,7 @@ use serde_json::json;
 
 use super::model::TaskExecutionAdapter;
 use super::support::previous_launched_manager_run;
-use crate::{master_run, spawner_backends};
+use crate::master_run;
 
 /// The longest one timer sleep, so a wait of days survives a wall-clock step.
 const MAX_WAIT_SLEEP: Duration = Duration::from_secs(60);
@@ -39,8 +39,6 @@ pub(super) enum Route {
   /// On the session's own backend: it has a selectable member. After a policy refusal of these inputs, the member is
   /// stated, because the turn start does not know which members refused them.
   Own(Option<OwnMember>),
-  /// On `member` of the default manager pool, because the own backend has no selectable member.
-  Fallback(Fallback),
   /// On nothing until `Wait::at`.
   Wait(Wait),
 }
@@ -52,19 +50,9 @@ pub(super) struct OwnMember {
 }
 
 #[derive(Debug)]
-pub(super) struct Fallback {
-  pub(super) member: String,
-  pub(super) model: String,
-  own: String,
-  answering: String,
-  outage: Outage,
-}
-
-#[derive(Debug)]
 pub(super) struct Wait {
   pub(super) at: UtcDateTime,
   own: (String, Outage),
-  default: Option<(String, Outage)>,
 }
 
 /// Why a backend has no selectable member, from the skip that recovers first.
@@ -97,27 +85,9 @@ impl Cause {
   }
 }
 
-impl Outage {
-  /// The words after `is`, with the recovery time of a spent quota.
-  fn state(self) -> String {
-    match (self.cause, self.until) {
-      (Cause::Quota, Some(until)) => format!("out of quota until {}", time_text(until)),
-      _ => self.cause.words().to_string(),
-    }
-  }
-}
-
-/// What a manager turn's prompt states and carries about a switch between the own backend and the default pool.
-pub(super) struct FallbackPrompt {
-  /// The line that says which model is out and which runs, for a turn on the default pool.
-  pub(super) model_note: Option<String>,
-  /// The previous turn's run, with the reason this turn starts on another backend, when the switch hands off.
-  pub(super) switched: Option<(RunRecord, String)>,
-}
-
 /// What a turn can do with the backends it asked.
 pub(super) enum TurnState {
-  /// The turn runs: on the own backend, or on the default pool when the own backend has no selectable member.
+  /// The turn runs on its own backend.
   Runs,
   /// No backend can run the turn. The session tries again at `resume_at`, and `waiting` sessions wait for a model.
   Waits { resume_at: UtcDateTime, waiting: usize },
@@ -140,11 +110,6 @@ fn members(cfg: &CharlieBotConfig, backend_id: &str) -> Vec<String> {
     || vec![backend_id.to_string()],
     |pool| pool.members.iter().map(|member| member.backend.clone()).collect(),
   )
-}
-
-/// The default manager pool, when it is not the session's own backend.
-fn default_pool(cfg: &CharlieBotConfig, own: &str) -> Option<String> {
-  cfg.backends.new_session_backend().filter(|default| *default != own)
 }
 
 /// Whether `refused` holds every member of `backend_id` outside `left_out`.
@@ -230,43 +195,35 @@ impl TaskExecutionAdapter {
     Ok(refused)
   }
 
-  /// Whether no backend is left for inputs that `refused` backends refused on policy: every member of the own backend
-  /// and of the default pool is one of them.
-  pub(super) async fn every_backend_refused(
+  /// Whether every member of the own backend refused the inputs on policy, so nothing can run them again.
+  pub(super) fn every_backend_refused(
     &self,
     cfg: &CharlieBotConfig,
     meta: &SessionMetadata,
     refused: &[String],
   ) -> anyhow::Result<bool> {
     let own = model_pool::session_backend_id_or_default(cfg, meta)?;
-    if !all_refused(cfg, &own, refused, &[]) {
-      return Ok(false);
-    }
-    let Some(default) = default_pool(cfg, &own) else { return Ok(true) };
-    let excluded = spawner_backends::switch_exclusions(cfg, &self.features.store, meta).await?;
-    Ok(all_refused(cfg, &default, refused, &excluded))
+    Ok(all_refused(cfg, &own, refused, &[]))
   }
 
-  /// Route one manager turn of `meta`. `failed` names a member that just ended on a member failure, which the default
-  /// pool does not take again. `refused` are the backends that refused the turn's inputs on policy.
+  /// Route one manager turn of `meta`. `refused` are the backends that refused the turn's inputs on policy.
   ///
-  /// Report missing logins even when the default pool can take the turn.
+  /// Report a missing login even when another backend could take the turn.
   pub(super) async fn manager_route(
     &self,
     cfg: &CharlieBotConfig,
     meta: &SessionMetadata,
-    failed: Option<&str>,
     refused: &[String],
   ) -> anyhow::Result<Route> {
     let own = model_pool::session_backend_id_or_default(cfg, meta)?;
     let now = self.quota_now();
-    let mut ctx = model_pool::session_selection(meta, now).excluding(refused);
-    let hold_key = charliebot_agents::slot_reservation::session_hold_key(&meta.id);
+    let ctx = model_pool::session_selection(meta, now).excluding(refused);
     let own_selection = if refused.is_empty() {
       self.pool.selector(cfg).peek(&own, &ctx)?
     } else {
       let mut own_ctx = ctx.clone();
-      own_ctx.pending_hold_key = Some(hold_key.clone());
+      own_ctx.pending_hold_key =
+        Some(charliebot_agents::slot_reservation::session_hold_key(&meta.id));
       self.pool.selector(cfg).select(&own, &own_ctx)?
     };
     if let Some(choice) = &own_selection.choice {
@@ -288,47 +245,9 @@ impl TaskExecutionAdapter {
     let own_label = label(cfg, &own);
     // A skip that states no recovery is read again after the default cooldown.
     let unstated = UtcDateTime::from(now.into_inner() + DEFAULT_COOLDOWN);
-    // An own backend that refused these inputs has no recovery to wait for.
-    let own_at = (own_outage.cause != Cause::Policy).then(|| own_outage.until.unwrap_or(unstated));
-    let Some(default) = default_pool(cfg, &own) else {
-      let at = own_at.unwrap_or(unstated);
-      self.note_backends(now, &[(&own, &own_selection)], self.wait_state(&meta.id, at)).await;
-      return Ok(Route::Wait(Wait { at, own: (own_label, own_outage), default: None }));
-    };
-    let excluded = spawner_backends::switch_exclusions(cfg, &self.features.store, meta).await?;
-    ctx = ctx.excluding(&excluded);
-    // The default pool's outage is read without the failed member excluded, so it states why that member is out.
-    let unexcluded = ctx.clone();
-    ctx.excluded_options.extend(failed.map(str::to_string));
-    ctx.pending_hold_key = Some(hold_key);
-    let selection = self.pool.selector(cfg).select(&default, &ctx)?;
-    if let Some(choice) = &selection.choice {
-      let model =
-        choice.option.required_model("manager fallback").map_err(|error| anyhow!(error))?;
-      let asked = [(own.as_str(), &own_selection), (&default, &selection)];
-      self.note_backends(now, &asked, TurnState::Runs).await;
-      return Ok(Route::Fallback(Fallback {
-        answering: label(cfg, &choice.option.id),
-        member: choice.option.id.clone(),
-        model,
-        own: own_label,
-        outage: own_outage,
-      }));
-    }
-    let selection = self.pool.selector(cfg).peek(&default, &unexcluded)?;
-    let default_outage = if all_refused(cfg, &default, refused, &excluded) {
-      Outage { cause: Cause::Policy, until: None }
-    } else {
-      outage_of(&selection.skipped)
-    };
-    let at = [default_outage.until, own_at].into_iter().flatten().min().unwrap_or(unstated);
-    let asked = [(own.as_str(), &own_selection), (&default, &selection)];
-    self.note_backends(now, &asked, self.wait_state(&meta.id, at)).await;
-    Ok(Route::Wait(Wait {
-      at,
-      own: (own_label, own_outage),
-      default: Some((label(cfg, &default), default_outage)),
-    }))
+    let at = own_outage.until.unwrap_or(unstated);
+    self.note_backends(now, &[(&own, &own_selection)], self.wait_state(&meta.id, at)).await;
+    Ok(Route::Wait(Wait { at, own: (own_label, own_outage) }))
   }
 
   /// The state of a session that waits until `resume_at`, with every session that waits now.
@@ -393,7 +312,12 @@ impl TaskExecutionAdapter {
       Some(run_id) => self.policy_refused_backends(session_id, run_id)?,
       None => Vec::new(),
     };
-    Ok(Some(self.manager_route(&cfg, &meta, None, &refused).await?))
+    if self.every_backend_refused(&cfg, &meta, &refused)? {
+      // Every member of the own backend refused these inputs on policy: no route runs or waits them. The
+      // dispatch proceeds, and the run ends on the refusal like any other member failure.
+      return Ok(None);
+    }
+    Ok(Some(self.manager_route(&cfg, &meta, &refused).await?))
   }
 
   /// The last manager turn before `run_id` that answered. A failed turn on the own backend leaves the answering
@@ -414,62 +338,11 @@ impl TaskExecutionAdapter {
     Ok(answered)
   }
 
-  /// Write the fallback notice for a turn that starts on the default pool, once per change of the answering backend.
-  pub(super) async fn announce_fallback(
-    &self,
-    meta: &SessionMetadata,
-    run_id: &str,
-    fallback: &Fallback,
-  ) -> anyhow::Result<()> {
-    let cfg = self.features.config.get()?;
-    let own = model_pool::session_backend_id_or_default(&cfg, meta)?;
-    let previous = self.last_answered_run(&meta.id, run_id)?;
-    let same_answer = previous.and_then(|run| run.backend).is_some_and(|backend| {
-      !is_own(&cfg, &own, &backend) && label(&cfg, &backend) == fallback.answering
-    });
-    if same_answer {
-      return Ok(());
-    }
-    let until = match fallback.outage {
-      Outage { cause: Cause::Quota, until: Some(_) } => "until then",
-      _ => "until it is back",
-    };
-    let content = format!(
-      "{} is {}. {} answers {until}.",
-      fallback.own,
-      fallback.outage.state(),
-      fallback.answering
-    );
-    self
-      .features
-      .store
-      .persist_and_broadcast(
-        &meta.id,
-        json!({
-          "type": event_types::MODEL_FALLBACK_NOTICE,
-          "content": content,
-          event_types::CONFIGURED_MODEL: fallback.own,
-          event_types::SERVED_MODELS: [&fallback.answering],
-        }),
-      )
-      .await?;
-    Ok(())
-  }
-
   /// Start the wait: write its line and arm the timer that dispatches the session at `wait.at`. A wait for the same
   /// reason as the last waiting line, with no turn answered since, writes no second line.
   pub(super) async fn begin_wait(&self, session_id: &str, wait: &Wait) -> anyhow::Result<()> {
     let (own, own_outage) = &wait.own;
-    let reason = match &wait.default {
-      Some((default, outage)) if outage.cause == own_outage.cause => {
-        format!("{own} and {default} are {}", outage.cause.words())
-      }
-      Some((default, outage)) => {
-        format!("{own} is {} and {default} is {}", own_outage.cause.words(), outage.cause.words())
-      }
-      None => format!("{own} is {}", own_outage.cause.words()),
-    };
-    let lead = format!("{reason}. This message waits and runs at ");
+    let lead = format!("{own} is {}. This message waits and runs at ", own_outage.cause.words());
     if !self.has_waiting_line(session_id, &lead)? {
       self
         .features
@@ -567,47 +440,28 @@ impl TaskExecutionAdapter {
     }
   }
 
-  /// The prompt additions of a turn on `option_id`.
-  pub(super) fn fallback_prompt(
+  /// The previous launched manager run and the reason this turn starts on another backend than it, when the switch
+  /// crosses the own backend's boundary: a run that answered on a backend outside the own pool hands its context to
+  /// the first turn back inside it. A move between members of the own pool is the pool's own switch record instead.
+  pub(super) fn outside_switch(
     &self,
+    cfg: &CharlieBotConfig,
     meta: &SessionMetadata,
     run: &RunRecord,
     option_id: &str,
-  ) -> anyhow::Result<FallbackPrompt> {
-    let cfg = self.features.config.get()?;
-    let own = model_pool::session_backend_id_or_default(&cfg, meta)?;
-    let on_default = !is_own(&cfg, &own, option_id);
-    let note = if on_default {
-      let ctx = model_pool::session_selection(meta, self.quota_now());
-      let refused = self.policy_refused_backends(&meta.id, &run.id)?;
-      let state = if all_refused(&cfg, &own, &refused, &[]) {
-        Cause::Policy.words().to_string()
-      } else {
-        let selection = self.pool.selector(&cfg).peek(&own, &ctx)?;
-        match selection.choice {
-          Some(_) => "not answering".to_string(),
-          None => outage_of(&selection.skipped).state(),
-        }
-      };
-      Some(format!(
-        "[{} is {state}. This turn runs on {}, not on {}.]",
-        label(&cfg, &own),
-        label(&cfg, option_id),
-        label(&cfg, &own)
-      ))
-    } else {
-      None
+  ) -> anyhow::Result<Option<(RunRecord, String)>> {
+    let own = model_pool::session_backend_id_or_default(cfg, meta)?;
+    let Some(previous) = previous_launched_manager_run(&self.features, &meta.id, &run.id)? else {
+      return Ok(None);
     };
-    let previous = previous_launched_manager_run(&self.features, &meta.id, &run.id)?;
-    let switched = previous.and_then(|previous| {
-      let from = previous.backend.clone().filter(|from| !from.is_empty())?;
-      let from_default = !is_own(&cfg, &own, &from);
-      (from != option_id && (on_default || from_default)).then(|| {
-        let reason =
-          format!("this turn switched from {} to {}", label(&cfg, &from), label(&cfg, option_id));
-        (previous, reason)
-      })
-    });
-    Ok(FallbackPrompt { model_note: note, switched })
+    let Some(from) = previous.backend.clone().filter(|from| !from.is_empty()) else {
+      return Ok(None);
+    };
+    if from == option_id || is_own(cfg, &own, &from) {
+      return Ok(None);
+    }
+    let reason =
+      format!("this turn switched from {} to {}", label(cfg, &from), label(cfg, option_id));
+    Ok(Some((previous, reason)))
   }
 }

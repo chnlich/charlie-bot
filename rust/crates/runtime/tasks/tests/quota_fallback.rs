@@ -1,6 +1,7 @@
-//! A manager session whose own backend is out of quota still handles every input: it runs on the default manager pool,
-//! or waits for the earliest recovery and runs once. A policy refusal moves the input on the same way, and ends it
-//! once no backend is left that has not refused it.
+//! A manager session runs only on its own backend — the model or pool it is bound to — and never borrows the default
+//! manager pool. While the own backend has no selectable member the input waits in place: one waiting line names the
+//! own backend and its recovery, and the pending input runs once when it recovers. A policy refusal moves the input
+//! to another member of the own pool, or ends it once every member has refused it.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,24 +16,26 @@ use charliebot_services::account_usage::{
 use charliebot_services::backend::Env;
 use charliebot_services::{HookError, RuntimeHooks};
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
-use charliebot_store::run_records::LAUNCH_TEXT_FILENAME;
 use charliebot_store::run_records::{self, RunRecord};
 use charliebot_store::{CreateTask, StoreResult, TaskCaller, control_events};
 use charliebot_tasks::test_support::recovery_support::{
-  BACKEND_TYPE, Stack, script_option, settle_until,
+  BACKEND_TYPE, Scripts, Stack, script_option, settle_until,
 };
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
 use uuid::Uuid;
 
-/// The default manager pool: `backends.calls.new_session` names it.
+/// The default manager pool: `backends.calls.new_session` names it. No manager route may run on it.
 const DEFAULT: &str = "default-model";
 /// The session's own model.
 const OWN: &str = "own-model";
+/// A second member of the own pool.
+const OWN2: &str = "own-model-2";
 /// An own pool of two members.
 const OWN_POOL: &str = "own-pool";
 const RESET: &str = "2999-01-02T03:00:00Z";
 const AFTER_RESET: &str = "2999-01-02T03:01:00Z";
+const LATER_RESET: &str = "2999-01-03T03:00:00Z";
 
 fn answer(text: &str) -> String {
   let events = [
@@ -56,31 +59,34 @@ fn policy_refusal() -> String {
   format!("cat <<'CB_EVENTS'\n{event}\nCB_EVENTS\nexit 1\n")
 }
 
-fn options_with(default_script: &str, own_script: &str) -> Vec<BackendOption> {
-  vec![script_option(DEFAULT, default_script), script_option(OWN, own_script)]
+fn options3(default_script: &str, own_script: &str, own2_script: &str) -> Vec<BackendOption> {
+  vec![
+    script_option(DEFAULT, default_script),
+    script_option(OWN, own_script),
+    script_option(OWN2, own2_script),
+  ]
 }
 
-fn options(own_script: &str) -> Vec<BackendOption> {
-  options_with(&answer("default answered"), own_script)
+fn options_with(default_script: &str, own_script: &str) -> Vec<BackendOption> {
+  options3(default_script, own_script, &answer("own2 answered"))
 }
 
 fn own_pool() -> PoolConfig {
   PoolConfig {
     id: OWN_POOL.to_string(),
     label: "Own pool".to_string(),
-    members: vec![PoolMember { backend: OWN.to_string() }],
+    members: vec![
+      PoolMember { backend: OWN.to_string() },
+      PoolMember { backend: OWN2.to_string() },
+    ],
     visible: true,
   }
 }
 
 /// The default manager pool is the declared pool's first member, `DEFAULT`.
 async fn stack(own_script: &str) -> anyhow::Result<Stack> {
-  stack_with(&answer("default answered"), own_script).await
-}
-
-async fn stack_with(default_script: &str, own_script: &str) -> anyhow::Result<Stack> {
   let stack = Stack::start_with_auto(
-    options_with(default_script, own_script),
+    options_with(&answer("default answered"), own_script),
     vec![DEFAULT.to_string()],
     own_pool(),
   )
@@ -159,6 +165,33 @@ async fn settle(stack: &Stack, session_id: &str, count: usize) -> anyhow::Result
   }
 }
 
+/// `settle` for the alert stories: a failover retry that waits for its backend's recovery has no process and no
+/// start, so it counts as settled while it waits.
+async fn settle_play(
+  stack: &Stack,
+  session_id: &str,
+  count: usize,
+) -> anyhow::Result<Vec<RunRecord>> {
+  let deadline = Instant::now() + Duration::from_secs(120);
+  loop {
+    let events = stack.run_events(session_id)?;
+    let runs = stack.run_records(session_id)?;
+    let outcomes = runs
+      .iter()
+      .map(|run| run_records::terminal_outcome(&events, &run.id))
+      .collect::<StoreResult<Vec<_>>>()?;
+    let done = runs.iter().zip(&outcomes).all(|(run, outcome)| {
+      outcome.is_some()
+        || (run.retry_of_run_id.is_some() && run.pid.is_none() && run.started_at.is_none())
+    });
+    if done && runs.len() >= count {
+      return Ok(runs);
+    }
+    anyhow::ensure!(Instant::now() < deadline, "runs did not settle: {runs:?}");
+    tokio::time::sleep(Duration::from_millis(2)).await;
+  }
+}
+
 fn events_of(stack: &Stack, session_id: &str, kind: &str) -> anyhow::Result<Vec<Value>> {
   Ok(
     stack.run_event_values(session_id)?.into_iter().filter(|event| event["type"] == kind).collect(),
@@ -187,90 +220,68 @@ fn backends(runs: &[RunRecord]) -> Vec<&str> {
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_model_out_of_quota_answers_each_input_on_the_default_pool_and_returns()
+async fn a_model_out_of_quota_waits_for_its_own_recovery_and_never_borrows_the_default_pool()
 -> anyhow::Result<()> {
   let stack = stack(&answer("own answered")).await?;
   let session = manager(&stack, OWN).await?;
   put_out(&stack, OWN, RESET)?;
 
-  admit(&stack, &session.id, event_types::SCHEDULED_TRIGGER, "scheduled check").await?;
-  settle(&stack, &session.id, 1).await?;
-  admit(&stack, &session.id, event_types::USER, "and a message").await?;
-  let runs = settle(&stack, &session.id, 2).await?;
-
-  assert_eq!(backends(&runs), [DEFAULT, DEFAULT]);
-  assert!(stack.dispatch.pending_inputs(&session.id)?.is_empty());
-  let said = lines(&stack, &session.id)?;
-  assert_eq!(said.len(), 1, "one line per change of the answering backend: {said:?}");
-  assert!(said[0].starts_with(&format!("{OWN} is out of quota until 2999-01-02")), "{said:?}");
-  let notice = events_of(&stack, &session.id, event_types::MODEL_FALLBACK_NOTICE)?.remove(0);
-  let own = notice[event_types::CONFIGURED_MODEL].as_str().expect("the notice names the model");
-  let answering = notice[event_types::SERVED_MODELS][0].as_str().expect("and the one answering");
-  assert!(said[0].starts_with(&format!("{own} is ")), "{said:?}");
-  assert!(said[0].contains(&format!(". {answering} answers ")), "{said:?}");
-  assert!(events_of(&stack, &session.id, event_types::ASSISTANT_ERROR)?.is_empty());
-  let prompt = std::fs::read_to_string(
-    stack.store().run_dir(&session.id, &runs[0].id).join(LAUNCH_TEXT_FILENAME),
-  )?;
-  assert!(prompt.contains(&format!("This turn runs on {DEFAULT}, not on {OWN}")), "{prompt}");
-
-  stack.adapter.set_quota_clock_for_test(UtcDateTime::parse(AFTER_RESET)?);
-  admit(&stack, &session.id, event_types::USER, "after the reset").await?;
-  let runs = settle(&stack, &session.id, 3).await?;
-  let latest = runs.iter().max_by_key(|run| run.started_at).expect("a run");
-  assert_eq!(latest.backend.as_deref(), Some(OWN));
-  Ok(())
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn a_model_whose_access_is_refused_answers_on_the_default_pool() -> anyhow::Result<()> {
-  let stack = stack(&answer("own answered")).await?;
-  let session = manager(&stack, OWN).await?;
-  put_out_for(&stack, OWN, CooldownReason::AccessRefused, RESET)?;
   admit(&stack, &session.id, event_types::USER, "fix it").await?;
-  let runs = settle(&stack, &session.id, 1).await?;
-  assert_eq!(backends(&runs), [DEFAULT]);
+
+  // The input stays pending: no run starts, and the one waiting line names only the own model.
+  assert!(stack.run_records(&session.id)?.is_empty());
+  assert_eq!(stack.dispatch.pending_inputs(&session.id)?.len(), 1);
   let said = lines(&stack, &session.id)?;
-  assert!(said[0].contains("is unavailable (login or access refused)"), "{said:?}");
+  assert_eq!(said.len(), 1, "{said:?}");
+  assert!(said[0].contains(OWN), "{said:?}");
+  assert!(!said[0].contains(DEFAULT), "{said:?}");
+  assert!(said[0].contains("2999-01-02 03:00 UTC"), "{said:?}");
+
+  // The recovery runs the pending input once, on the own model.
+  stack.adapter.set_quota_clock_for_test(UtcDateTime::parse(AFTER_RESET)?);
+  stack.dispatch.dispatch_pending(&session.id).await?;
+  let runs = settle(&stack, &session.id, 1).await?;
+  assert_eq!(backends(&runs), [OWN]);
+  assert!(stack.dispatch.pending_inputs(&session.id)?.is_empty());
+  assert!(events_of(&stack, &session.id, event_types::ASSISTANT_ERROR)?.is_empty());
   Ok(())
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_pool_with_every_member_out_runs_on_the_default_pool() -> anyhow::Result<()> {
+async fn a_pool_with_every_member_out_waits_for_its_earliest_recovery() -> anyhow::Result<()> {
   let stack = stack(&answer("own answered")).await?;
   let session = manager(&stack, OWN_POOL).await?;
   put_out(&stack, OWN, RESET)?;
+  put_out(&stack, OWN2, LATER_RESET)?;
+
   admit(&stack, &session.id, event_types::USER, "fix it").await?;
+
+  // The wait reads only the own pool: it ends at the earliest member recovery and names no other backend.
+  assert!(stack.run_records(&session.id)?.is_empty());
+  assert_eq!(stack.dispatch.pending_inputs(&session.id)?.len(), 1);
+  let said = lines(&stack, &session.id)?;
+  assert_eq!(said.len(), 1, "{said:?}");
+  assert!(said[0].contains("Own pool"), "{said:?}");
+  assert!(!said[0].contains(DEFAULT), "{said:?}");
+  assert!(said[0].contains("2999-01-02 03:00 UTC"), "{said:?}");
+
+  // At the earliest recovery only the first member is back, so the input runs on it.
+  stack.adapter.set_quota_clock_for_test(UtcDateTime::parse(AFTER_RESET)?);
+  stack.dispatch.dispatch_pending(&session.id).await?;
   let runs = settle(&stack, &session.id, 1).await?;
-  assert_eq!(backends(&runs), [DEFAULT]);
+  assert_eq!(backends(&runs), [OWN]);
+  assert!(stack.dispatch.pending_inputs(&session.id)?.is_empty());
   Ok(())
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_quota_end_mid_run_runs_the_same_inputs_once_on_the_default_pool() -> anyhow::Result<()> {
-  let stack = stack(&spent_quota()).await?;
-  let session = manager(&stack, OWN).await?;
-  admit(&stack, &session.id, event_types::USER, "fix it").await?;
-  let runs = settle(&stack, &session.id, 2).await?;
-
-  assert_eq!(runs.len(), 2);
-  let (original, retry) = original_and_retry(&runs);
-  assert_eq!([original.backend.as_deref(), retry.backend.as_deref()], [Some(OWN), Some(DEFAULT)]);
-  assert_eq!(original.input_event_ids, retry.input_event_ids);
-  let errors = events_of(&stack, &session.id, event_types::ASSISTANT_ERROR)?;
-  assert!(errors.is_empty(), "{errors:?} {runs:?}");
-  assert_eq!(lines(&stack, &session.id)?.len(), 1);
-  Ok(())
-}
-
-#[tokio::test]
-#[ignore = "integration"]
-async fn with_both_out_the_input_waits_survives_a_restart_and_runs_once() -> anyhow::Result<()> {
-  wait_through_restart(event_types::USER).await?;
-  wait_through_restart(event_types::SCHEDULED_TRIGGER).await
+async fn with_the_own_backend_out_the_input_waits_survives_a_restart_and_runs_once()
+-> anyhow::Result<()> {
+  wait_through_restart(event_types::USER, OWN).await?;
+  wait_through_restart(event_types::SCHEDULED_TRIGGER, OWN).await?;
+  wait_through_restart(event_types::USER, OWN_POOL).await
 }
 
 async fn admit_project_wake(stack: &Stack, id: &str) -> anyhow::Result<()> {
@@ -287,11 +298,13 @@ async fn admit_project_wake(stack: &Stack, id: &str) -> anyhow::Result<()> {
   Ok(())
 }
 
-async fn wait_through_restart(kind: &str) -> anyhow::Result<()> {
+async fn wait_through_restart(kind: &str, backend: &str) -> anyhow::Result<()> {
   let stack = stack(&answer("own answered")).await?;
-  let session = manager(&stack, OWN).await?;
+  let session = manager(&stack, backend).await?;
   put_out(&stack, OWN, RESET)?;
-  put_out(&stack, DEFAULT, "2999-01-03T03:00:00Z")?;
+  put_out(&stack, OWN2, LATER_RESET)?;
+  // The default pool is out earlier still: the wait reads only the own backend.
+  put_out(&stack, DEFAULT, "2999-01-01T03:00:00Z")?;
 
   if kind == event_types::USER {
     admit(&stack, &session.id, kind, "wait for it").await?;
@@ -303,12 +316,12 @@ async fn wait_through_restart(kind: &str) -> anyhow::Result<()> {
   assert_eq!(stack.dispatch.pending_inputs(&session.id)?.len(), 1);
   let said = lines(&stack, &session.id)?;
   assert_eq!(said.len(), 1, "{said:?}");
-  assert!(said[0].contains(&format!("{OWN} and {DEFAULT} are out of quota")), "{said:?}");
-  assert!(said[0].contains("runs at 2999-01-02 03:00 UTC"), "{said:?}");
+  assert!(said[0].contains("2999-01-02 03:00 UTC"), "{said:?}");
+  assert!(!said[0].contains(DEFAULT), "{said:?}");
 
   let next = Stack::start_on_home_with_auto(
     stack.home.clone(),
-    options(&answer("own answered")),
+    options_with(&answer("default answered"), &answer("own answered")),
     vec![DEFAULT.to_string()],
     own_pool(),
   )
@@ -324,7 +337,8 @@ async fn wait_through_restart(kind: &str) -> anyhow::Result<()> {
 
   next.adapter.set_quota_clock_for_test(UtcDateTime::parse(AFTER_RESET)?);
   let runs = settle(&next, &session.id, 1).await?;
-  assert_eq!(backends(&runs), [OWN]);
+  let backend = runs[0].backend.as_deref().expect("the run names a backend");
+  assert!(backend == OWN || backend == OWN2, "the run stays in the own pool: {backend}");
   settle_until(|| Ok(next.dispatch.pending_inputs(&session.id)?.is_empty())).await?;
   assert_eq!(next.run_records(&session.id)?.len(), 1);
   Ok(())
@@ -332,43 +346,103 @@ async fn wait_through_restart(kind: &str) -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_launched_run_that_must_wait_runs_its_inputs_again_at_the_recovery() -> anyhow::Result<()>
+async fn a_quota_end_mid_run_queues_a_retry_that_waits_for_the_own_recovery() -> anyhow::Result<()>
 {
-  let stack = stack(&spent_quota()).await?;
+  let scripts = Scripts::new(vec![spent_quota(), answer("own answered")]);
+  let options = vec![
+    script_option(DEFAULT, &answer("default answered")),
+    scripts.option(OWN, BACKEND_TYPE),
+    script_option(OWN2, &answer("own2 answered")),
+  ];
+  let stack = Stack::start_with_auto(options, vec![DEFAULT.to_string()], own_pool()).await?;
+  stack.write_access_key()?;
   let session = manager(&stack, OWN).await?;
-  put_out(&stack, DEFAULT, "2999-01-03T03:00:00Z")?;
   admit(&stack, &session.id, event_types::USER, "fix it").await?;
   settle_until(|| Ok(stack.run_records(&session.id)?.len() == 2)).await?;
 
   let runs = stack.run_records(&session.id)?;
   let (original, retry) = original_and_retry(&runs);
+  assert_eq!([original.backend.as_deref(), retry.backend.as_deref()], [Some(OWN), Some(OWN)]);
   assert_eq!(original.input_event_ids, retry.input_event_ids);
   assert!(retry.pid.is_none(), "the retry waits: {runs:?}");
+  assert!(retry.started_at.is_none(), "the retry never launched: {runs:?}");
   assert!(events_of(&stack, &session.id, event_types::ASSISTANT_ERROR)?.is_empty());
-  assert_eq!(lines(&stack, &session.id)?.len(), 1);
+  let said = lines(&stack, &session.id)?;
+  assert_eq!(said.len(), 1, "{said:?}");
+  assert!(said[0].contains(OWN), "{said:?}");
+  assert!(!said[0].contains(DEFAULT), "{said:?}");
+
+  // The recovery runs the same inputs once, on the own model.
+  stack.adapter.set_quota_clock_for_test(UtcDateTime::parse(AFTER_RESET)?);
+  stack.dispatch.dispatch_pending(&session.id).await?;
+  let runs = settle(&stack, &session.id, 2).await?;
+  assert_eq!(backends(&runs), [OWN, OWN]);
+  assert!(stack.dispatch.pending_inputs(&session.id)?.is_empty());
   Ok(())
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_failing_default_member_leaves_one_waiting_line_that_states_the_quota()
--> anyhow::Result<()> {
-  let stack = stack_with(&spent_quota(), &spent_quota()).await?;
-  let session = manager(&stack, OWN).await?;
-  put_out(&stack, OWN, RESET)?;
+async fn a_pool_quota_end_mid_run_waits_for_a_member_of_the_same_pool() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![spent_quota(), answer("own answered")]);
+  let options = vec![
+    script_option(DEFAULT, &answer("default answered")),
+    scripts.option(OWN, BACKEND_TYPE),
+    script_option(OWN2, &answer("own2 answered")),
+  ];
+  let stack = Stack::start_with_auto(options, vec![DEFAULT.to_string()], own_pool()).await?;
+  stack.write_access_key()?;
+  let session = manager(&stack, OWN_POOL).await?;
+  put_out(&stack, OWN2, LATER_RESET)?;
   admit(&stack, &session.id, event_types::USER, "fix it").await?;
   settle_until(|| Ok(stack.run_records(&session.id)?.len() == 2)).await?;
 
-  let said = lines(&stack, &session.id)?;
-  let waiting: Vec<&String> = said.iter().filter(|line| line.contains("waits")).collect();
-  assert_eq!(waiting.len(), 1, "{said:?}");
-  assert!(waiting[0].starts_with(&format!("{OWN} and {DEFAULT} are out of quota.")), "{said:?}");
+  // The first member failed and the second is out: the retry waits on the own pool, never on the default pool.
+  let runs = stack.run_records(&session.id)?;
+  let (original, retry) = original_and_retry(&runs);
+  assert_eq!(original.backend.as_deref(), Some(OWN));
+  assert!(retry.pid.is_none() && retry.started_at.is_none(), "the retry waits: {runs:?}");
+  assert!(events_of(&stack, &session.id, event_types::ASSISTANT_ERROR)?.is_empty());
+
+  // Once the failed member's cooldown ends it takes the inputs again; the out member stays out.
+  stack.adapter.set_quota_clock_for_test(UtcDateTime::parse(AFTER_RESET)?);
+  stack.dispatch.dispatch_pending(&session.id).await?;
+  let runs = settle(&stack, &session.id, 2).await?;
+  let (original, retry) = original_and_retry(&runs);
+  assert_eq!([original.backend.as_deref(), retry.backend.as_deref()], [Some(OWN), Some(OWN)]);
+  assert_eq!(original.input_event_ids, retry.input_event_ids);
+  assert!(stack.dispatch.pending_inputs(&session.id)?.is_empty());
   Ok(())
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_request_both_refuse_on_policy_ends_each_input_once_and_tells_the_parent()
+async fn a_model_whose_access_is_refused_waits_for_its_own_recovery() -> anyhow::Result<()> {
+  let stack = stack(&answer("own answered")).await?;
+  let session = manager(&stack, OWN).await?;
+  put_out_for(&stack, OWN, CooldownReason::AccessRefused, RESET)?;
+
+  admit(&stack, &session.id, event_types::USER, "fix it").await?;
+
+  assert!(stack.run_records(&session.id)?.is_empty());
+  assert_eq!(stack.dispatch.pending_inputs(&session.id)?.len(), 1);
+  let said = lines(&stack, &session.id)?;
+  assert_eq!(said.len(), 1, "{said:?}");
+  assert!(said[0].contains(OWN), "{said:?}");
+  assert!(said[0].contains("unavailable (login or access refused)"), "{said:?}");
+  assert!(!said[0].contains(DEFAULT), "{said:?}");
+
+  stack.adapter.set_quota_clock_for_test(UtcDateTime::parse(AFTER_RESET)?);
+  stack.dispatch.dispatch_pending(&session.id).await?;
+  let runs = settle(&stack, &session.id, 1).await?;
+  assert_eq!(backends(&runs), [OWN]);
+  assert!(stack.dispatch.pending_inputs(&session.id)?.is_empty());
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_request_the_own_model_refuses_on_policy_ends_each_input_once_and_tells_the_parent()
 -> anyhow::Result<()> {
   const PARENT: &str = "parent-model";
   let mut options = options_with(&policy_refusal(), &policy_refusal());
@@ -399,35 +473,46 @@ async fn a_request_both_refuse_on_policy_ends_each_input_once_and_tells_the_pare
 
   admit(&stack, &session.id, event_types::USER, "fix it").await?;
   settle_until(|| Ok(notices()? == 1)).await?;
-  stack.adapter.set_quota_clock_for_test(UtcDateTime::parse(AFTER_RESET)?);
-  stack.dispatch.dispatch_pending(&session.id).await?;
 
-  let runs = settle(&stack, &session.id, 2).await?;
-  assert_eq!(runs.len(), 2, "{runs:?}");
-  let (original, retry) = original_and_retry(&runs);
-  assert_eq!([original.backend.as_deref(), retry.backend.as_deref()], [Some(OWN), Some(DEFAULT)]);
+  // The refusal ends the turn: one run on the own model, one error, one parent notice, no retry, no default pool.
+  let runs = settle(&stack, &session.id, 1).await?;
+  assert_eq!(runs.len(), 1, "{runs:?}");
+  assert_eq!(backends(&runs), [OWN]);
   assert!(stack.dispatch.pending_inputs(&session.id)?.is_empty());
   assert_eq!(events_of(&stack, &session.id, event_types::ASSISTANT_ERROR)?.len(), 1);
   assert_eq!(notices()?, 1);
 
-  // A later input is tried on each backend again.
+  // Once the refused model's cooldown ends, the next input is tried on it again and ends the same way.
+  stack.pool.ledger().clear(&QuotaBucketKey::Option { option_id: OWN.to_string() })?;
   admit(&stack, &session.id, event_types::USER, "another request").await?;
   settle_until(|| Ok(notices()? == 2)).await?;
-  assert_eq!(settle(&stack, &session.id, 4).await?.len(), 4);
+  let runs = settle(&stack, &session.id, 2).await?;
+  assert_eq!(runs.len(), 2, "{runs:?}");
+  assert!(runs.iter().all(|run| run.backend.as_deref() == Some(OWN)), "{runs:?}");
+  assert_eq!(events_of(&stack, &session.id, event_types::ASSISTANT_ERROR)?.len(), 2);
+  assert_eq!(notices()?, 2);
   Ok(())
 }
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_policy_refusal_the_default_pool_answers_posts_no_error() -> anyhow::Result<()> {
-  let stack = stack(&policy_refusal()).await?;
-  let session = manager(&stack, OWN).await?;
+async fn a_policy_refusal_moves_the_turn_to_another_member_of_the_own_pool() -> anyhow::Result<()> {
+  let own_scripts = Scripts::new(vec![policy_refusal()]);
+  let own2_scripts = Scripts::new(vec![answer("own2 answered")]);
+  let options = vec![
+    script_option(DEFAULT, &answer("default answered")),
+    own_scripts.option(OWN, BACKEND_TYPE),
+    own2_scripts.option(OWN2, BACKEND_TYPE),
+  ];
+  let stack = Stack::start_with_auto(options, vec![DEFAULT.to_string()], own_pool()).await?;
+  stack.write_access_key()?;
+  let session = manager(&stack, OWN_POOL).await?;
+
   admit(&stack, &session.id, event_types::USER, "fix it").await?;
   let runs = settle(&stack, &session.id, 2).await?;
 
-  assert_eq!(runs.len(), 2);
   let (original, retry) = original_and_retry(&runs);
-  assert_eq!([original.backend.as_deref(), retry.backend.as_deref()], [Some(OWN), Some(DEFAULT)]);
+  assert_eq!([original.backend.as_deref(), retry.backend.as_deref()], [Some(OWN), Some(OWN2)]);
   assert!(stack.dispatch.pending_inputs(&session.id)?.is_empty());
   assert!(events_of(&stack, &session.id, event_types::ASSISTANT_ERROR)?.is_empty());
   Ok(())
@@ -435,25 +520,73 @@ async fn a_policy_refusal_the_default_pool_answers_posts_no_error() -> anyhow::R
 
 #[tokio::test]
 #[ignore = "integration"]
-async fn a_policy_refusal_waits_for_the_default_pool_and_leaves_the_refusing_model()
+async fn a_policy_refusal_waits_for_a_member_of_the_same_pool_that_is_only_out_for_now()
 -> anyhow::Result<()> {
-  let stack = stack(&policy_refusal()).await?;
-  let session = manager(&stack, OWN).await?;
-  put_out(&stack, DEFAULT, RESET)?;
-  admit(&stack, &session.id, event_types::USER, "fix it").await?;
-  settle_until(|| Ok(!lines(&stack, &session.id)?.is_empty())).await?;
-  let said = lines(&stack, &session.id)?;
-  assert!(said[0].contains("request refused on policy"), "{said:?}");
-  assert!(said[0].contains("runs at 2999-01-02 03:00 UTC"), "{said:?}");
+  let own_scripts = Scripts::new(vec![policy_refusal()]);
+  let own2_scripts = Scripts::new(vec![answer("own2 answered")]);
+  let options = vec![
+    script_option(DEFAULT, &answer("default answered")),
+    own_scripts.option(OWN, BACKEND_TYPE),
+    own2_scripts.option(OWN2, BACKEND_TYPE),
+  ];
+  let stack = Stack::start_with_auto(options, vec![DEFAULT.to_string()], own_pool()).await?;
+  stack.write_access_key()?;
+  let session = manager(&stack, OWN_POOL).await?;
+  put_out(&stack, OWN2, RESET)?;
 
-  // The refusing model's own cooldown has passed by now too.
-  stack.adapter.set_quota_clock_for_test(UtcDateTime::parse(AFTER_RESET)?);
-  let runs = settle(&stack, &session.id, 2).await?;
-  settle_until(|| Ok(stack.dispatch.pending_inputs(&session.id)?.is_empty())).await?;
-  assert_eq!(runs.len(), 2);
+  admit(&stack, &session.id, event_types::USER, "fix it").await?;
+  settle_until(|| Ok(stack.run_records(&session.id)?.len() == 2)).await?;
+
+  // The refusing member stays left and the other member's quota is the wait's recovery.
+  let runs = stack.run_records(&session.id)?;
   let (original, retry) = original_and_retry(&runs);
-  assert_eq!([original.backend.as_deref(), retry.backend.as_deref()], [Some(OWN), Some(DEFAULT)]);
+  assert_eq!(original.backend.as_deref(), Some(OWN));
+  assert!(retry.pid.is_none() && retry.started_at.is_none(), "the retry waits: {runs:?}");
+  let said = lines(&stack, &session.id)?;
+  assert_eq!(said.len(), 1, "{said:?}");
+  assert!(said[0].contains("Own pool"), "{said:?}");
+  assert!(said[0].contains("2999-01-02 03:00 UTC"), "{said:?}");
+  assert!(!said[0].contains(DEFAULT), "{said:?}");
+
+  // At the recovery the inputs run on the member that has not refused them, never on the refuser again.
+  stack.adapter.set_quota_clock_for_test(UtcDateTime::parse(AFTER_RESET)?);
+  stack.dispatch.dispatch_pending(&session.id).await?;
+  let runs = settle(&stack, &session.id, 2).await?;
+  let (original, retry) = original_and_retry(&runs);
+  assert_eq!([original.backend.as_deref(), retry.backend.as_deref()], [Some(OWN), Some(OWN2)]);
+  assert_eq!(original.input_event_ids, retry.input_event_ids);
+  assert_eq!(runs.len(), 2, "no run returns to the refusing member: {runs:?}");
+  assert!(stack.dispatch.pending_inputs(&session.id)?.is_empty());
   assert!(events_of(&stack, &session.id, event_types::ASSISTANT_ERROR)?.is_empty());
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_policy_refusal_on_every_member_of_the_own_pool_ends_the_input_with_the_error()
+-> anyhow::Result<()> {
+  let own_scripts = Scripts::new(vec![policy_refusal()]);
+  let own2_scripts = Scripts::new(vec![policy_refusal()]);
+  let options = vec![
+    script_option(DEFAULT, &answer("default answered")),
+    own_scripts.option(OWN, BACKEND_TYPE),
+    own2_scripts.option(OWN2, BACKEND_TYPE),
+  ];
+  let stack = Stack::start_with_auto(options, vec![DEFAULT.to_string()], own_pool()).await?;
+  stack.write_access_key()?;
+  let session = manager(&stack, OWN_POOL).await?;
+
+  admit(&stack, &session.id, event_types::USER, "fix it").await?;
+  let runs = settle(&stack, &session.id, 2).await?;
+  settle_until(|| Ok(events_of(&stack, &session.id, event_types::ASSISTANT_ERROR)?.len() == 1))
+    .await?;
+
+  // Each member refused once; nothing waits and nothing borrows the default pool.
+  assert_eq!(runs.len(), 2, "{runs:?}");
+  let mut backends = backends(&runs);
+  backends.sort_unstable();
+  assert_eq!(backends, [OWN, OWN2]);
+  assert!(stack.dispatch.pending_inputs(&session.id)?.is_empty());
   Ok(())
 }
 
@@ -554,6 +687,10 @@ async fn alert_stack(home: Arc<TempDir>) -> anyhow::Result<Stack> {
   Ok(stack)
 }
 
+fn options(own_script: &str) -> Vec<BackendOption> {
+  options_with(&answer("default answered"), own_script)
+}
+
 /// One turn of a story: the words that hold during it, the backend its new session asks, the backends of its runs in
 /// name order, and how many messages the owner has after it. A word is a file of the home, or it names what `play`
 /// does before the turn.
@@ -591,7 +728,7 @@ async fn play(turns: &[AlertTurn]) -> anyhow::Result<String> {
     let profile = if holds("worker") { TaskProfile::Worker } else { TaskProfile::Manager };
     let id = stack.node_on(&format!("turn-{turn}"), None, profile, None, backend).await?.id;
     admit(&stack, &id, event_types::USER, "answer").await?;
-    let runs = settle(&stack, &id, ran.len()).await?;
+    let runs = settle_play(&stack, &id, ran.len()).await?;
     let mut backends = backends(&runs);
     backends.sort_unstable();
     assert_eq!(backends, *ran, "turn {turn}");
@@ -608,12 +745,12 @@ async fn the_owner_gets_one_message_for_each_loss_of_a_login_or_of_all_quota() -
   let stories: [(&str, &str, &[AlertTurn]); 8] = [
     (
       "one message for every session and across a restart, and one for the loss after a recovery",
-      DEFAULT,
+      "login \"own-model\"",
       &[
-        ("", OWN, &[DEFAULT], 1),
-        ("restart", OWN, &[DEFAULT], 1),
+        ("", OWN, &[], 1),
+        ("restart", OWN, &[], 1),
         ("signed-in", OWN, &[OWN], 1),
-        ("", OWN, &[DEFAULT], 2),
+        ("", OWN, &[], 2),
       ],
     ),
     (
@@ -624,41 +761,35 @@ async fn the_owner_gets_one_message_for_each_loss_of_a_login_or_of_all_quota() -
     (
       "another model on the login shows that it recovered",
       "login \"own-model\"",
-      &[("", OWN, &[DEFAULT], 1), ("signed-in", SIBLING, &[SIBLING], 1), ("", OWN, &[DEFAULT], 2)],
+      &[("", OWN, &[], 1), ("signed-in", SIBLING, &[SIBLING], 1), ("", OWN, &[], 2)],
     ),
     (
       "a refused login recovers with an answer, and the end of its cooldown is none",
       "login \"own-model\"",
       &[
-        ("signed-in refused", OWN, &[DEFAULT, OWN], 1),
-        ("signed-in refused", OWN, &[DEFAULT, OWN], 1),
+        ("signed-in refused", OWN, &[OWN, OWN], 1),
+        ("signed-in refused", OWN, &[OWN, OWN], 1),
         ("signed-in", OWN, &[OWN], 1),
-        ("signed-in refused", OWN, &[DEFAULT, OWN], 2),
+        ("signed-in refused", OWN, &[OWN, OWN], 2),
       ],
     ),
     (
       "a login whose usage cannot be read is lost too",
       "login \"own-model\"",
-      &[("signed-in unreadable", OWN, &[DEFAULT], 1)],
+      &[("signed-in unreadable", OWN, &[], 1)],
     ),
     (
       "a failed send is tried again after ten minutes",
       "login \"own-model\"",
-      &[
-        ("send-fails", OWN, &[DEFAULT], 0),
-        ("", OWN, &[DEFAULT], 0),
-        ("", OWN, &[DEFAULT], 1),
-        ("", OWN, &[DEFAULT], 1),
-      ],
+      &[("send-fails", OWN, &[], 0), ("", OWN, &[], 0), ("", OWN, &[], 1), ("", OWN, &[], 1)],
     ),
     (
-      "only the end of every model's quota is reported, with the first reset",
+      "only the own backend's quota end is reported, with its first reset",
       "2999-01-02 03:00 UTC",
       &[
-        ("signed-in own-spent", OWN, &[DEFAULT], 0),
         ("signed-in own-spent default-spent", OWN, &[], 1),
         ("signed-in own-spent default-spent", OWN, &[], 1),
-        ("signed-in own-spent", OWN, &[DEFAULT], 1),
+        ("signed-in", OWN, &[OWN], 1),
         ("signed-in own-spent default-spent", OWN, &[], 2),
       ],
     ),

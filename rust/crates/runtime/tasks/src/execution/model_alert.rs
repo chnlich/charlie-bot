@@ -46,8 +46,8 @@ struct AlertRecord {
 }
 
 impl TaskExecutionAdapter {
-  /// Note what the backends of one route or turn start answered at `now`, the own backend first: send the owner one
-  /// message for each cause that is out and not recorded, and drop the recorded causes that recovered.
+  /// Note what the asked backend answered at `now`: send the owner one message for each cause that is out and not
+  /// recorded, and drop the recorded causes that recovered.
   pub(super) async fn note_backends(
     &self,
     now: UtcDateTime,
@@ -145,8 +145,8 @@ fn mark_sent(cfg: &CharlieBotConfig, active: &mut [AlertRecord], sent: &Alert, a
 fn causes(cfg: &CharlieBotConfig, asked: &[Asked<'_>], state: &TurnState) -> Vec<(Alert, String)> {
   // The words that tell the owner what the turn does now.
   let turn = match state {
-    TurnState::Runs => asked.get(1).map_or_else(String::new, |(default, _)| {
-      format!("This turn runs on {}.", label(cfg, default))
+    TurnState::Runs => asked.first().map_or_else(String::new, |(backend, _)| {
+      format!("This turn runs on {}.", label(cfg, backend))
     }),
     TurnState::Waits { resume_at, waiting } => {
       let sessions = match waiting {

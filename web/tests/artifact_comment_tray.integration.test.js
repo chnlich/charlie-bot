@@ -550,10 +550,14 @@ test('at 411x830 the folded strip covers at most 10% of the height, before and a
 const RAIL_WIDTH = 320;
 const TRIGGER_STRIP = 40;
 
+// The right edge of the body's text column. Beside the side rail the body's right padding can hold the rail's strip.
+const COLUMN_RIGHT = `(document.body.getBoundingClientRect().left + document.body.clientLeft + document.body.clientWidth
+  - parseFloat(getComputedStyle(document.body).paddingRight))`;
+
 // The body's rendered edges at the window's current size, read once.
 const BODY_EDGES = `(() => {
   const rect = document.body.getBoundingClientRect();
-  return {left: rect.left, right: rect.right, innerWidth: window.innerWidth,
+  return {left: rect.left, right: ${COLUMN_RIGHT}, innerWidth: window.innerWidth,
     hovers: window.matchMedia('(hover: hover)').matches};
 })()`;
 
@@ -571,7 +575,7 @@ function expectedBody(kind, {innerWidth, hovers}) {
   return {left: Math.max(0, Math.min(centred, limit - CENTRED_WIDTH)), limit};
 }
 
-// Waits until the body sits where its page's rule puts it at the window's size and its right edge clears the rail. The
+// Waits until the body sits where its page's rule puts it at the window's size and its text column clears the rail. The
 // layer places the body on the next frame after a resize, so the check polls; a body that never settles fails by name.
 async function waitForBodyPlaced(page, kind, what) {
   const deadline = Date.now() + WAIT_MS;
@@ -585,7 +589,7 @@ async function waitForBodyPlaced(page, kind, what) {
   } while (Date.now() < deadline);
   assert.equal(edges.left, want.left, `${what}: the body's left edge at ${edges.innerWidth} px`);
   assert.ok(edges.right <= want.limit + 0.5,
-    `${what}: the body's right edge (${edges.right}) clears the rail, which starts at ${want.limit}`);
+    `${what}: the text column's right edge (${edges.right}) clears the rail, which starts at ${want.limit}`);
 }
 
 // Each page's body keeps the place its own CSS gives it at every window size, through a resize to each other size and
@@ -629,6 +633,7 @@ test('at 964 px with hover the bottom strip fills the width, and the threshold h
         side: dock.classList.contains('__cbc-dock-side'),
         bottom: dock.classList.contains('__cbc-dock-bottom'),
         right: rect.right,
+        columnRight: ${COLUMN_RIGHT},
         innerWidth: window.innerWidth,
         padRight: parseFloat(getComputedStyle(document.body).paddingRight),
       };
@@ -668,8 +673,8 @@ test('at 964 px with hover the bottom strip fills the width, and the threshold h
     await waitFor(page, 'document.querySelectorAll(".__cbc-gutter .__cbc-tray-item").length === 1',
       'the anchored card in the column at 1360 px');
     const side = await page.evaluate(railState);
-    assert.equal(side.right, 1360 - RAIL_WIDTH - TRIGGER_STRIP,
-      'the side rail keeps its 360 px reservation at 1360 px');
+    assert.ok(side.columnRight <= 1360 - RAIL_WIDTH - TRIGGER_STRIP,
+      `the side rail keeps its 360 px reservation at 1360 px: the text column ends at ${side.columnRight}`);
     assert.equal(await page.evaluate(`${DRAFT_ENTRIES}.length`), 1, 'the draft survives 1360 px');
 
     await resize(964);

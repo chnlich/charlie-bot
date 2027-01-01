@@ -202,7 +202,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var page = document.body.getBoundingClientRect();
       var stripLeft;
       if (railIsSide()) {
-        stripLeft = page.right;
+        stripLeft = page.right - commentState.bodyStretch;
       } else {
         var body = document.body;
         stripLeft = page.left + body.clientLeft + body.clientWidth - TRIGGER_STRIP;
@@ -471,6 +471,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     function reflowGutter() {
       commentState.reflowScheduled = false;
       var side = placeRail();
+      window.__cbcArtifactParts.placeMarks();
       if (side) presentGutter();
       else {
         presentList();

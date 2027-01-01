@@ -116,6 +116,9 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     cardHeights: null,
     reflowScheduled: false,
     fitScheduled: false,
+    // The place placeBody gave the body, and how far its border box then reaches past its content's strip.
+    bodyPlace: null,
+    bodyStretch: 0,
     // The right edge of what the page draws (artifact-comments-blocks.js); null until measured after a change.
     contentRight: null,
     trayModeScheduled: false,
@@ -364,7 +367,16 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         '.' + GLOBAL_PREFIX + '-ask-mark{display:inline-block;margin-left:6px;border:0;border-radius:999px;padding:1px 9px;' +
           'background:#1f6feb;color:#fff;font:12px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,' +
           'sans-serif;vertical-align:baseline;cursor:pointer}' +
-        '.' + GLOBAL_PREFIX + '-ask-mark::before{content:attr(data-label)}' +
+        '.' + GLOBAL_PREFIX + '-ask-mark>span::before{content:attr(data-label)}' +
+        // Beside the side rail the mark takes no room in its line: its chip hangs from an empty box. The box is
+        // positioned, so the chip scrolls with its passage. A mark moved to the rail is an ordinary button.
+        '@media (min-width:' + RAIL_SIDE_MIN_WIDTH + 'px){' +
+          '.' + GLOBAL_PREFIX + '-ask-mark{position:relative;width:0;height:0;margin:0;padding:0;background:none}' +
+          '.' + GLOBAL_PREFIX + '-ask-mark>span{position:absolute;left:6px;bottom:-4px;white-space:nowrap;' +
+            'border-radius:999px;padding:1px 9px;background:#1f6feb}' +
+          '.' + GLOBAL_PREFIX + '-stack>.' + GLOBAL_PREFIX + '-ask-mark{position:static;width:auto;height:auto;' +
+            'align-self:flex-end;padding:1px 9px;background:#1f6feb}' +
+          '.' + GLOBAL_PREFIX + '-stack>.' + GLOBAL_PREFIX + '-ask-mark>span{position:static;padding:0}}' +
         // The page's own body scrolls, so the rail is never over the content: the body's height is the custom property
         // setRailHeight writes. Its horizontal margins and its right padding are the properties placeBody writes, and
         // they apply only while the root carries the place-body class, so the page's own box can be measured. The

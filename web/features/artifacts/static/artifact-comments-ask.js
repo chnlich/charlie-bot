@@ -77,26 +77,49 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       return asks.find(function(ask) { return ask.block === block; });
     }
 
+    // A full line can leave the button over the next table cell. Keep it in the rail when it cannot fit.
+    var marks = new WeakMap();
+    function placeMark(block, mark) {
+      if (mark.parentNode !== block) block.appendChild(mark);
+      if (!window.__cbcArtifactParts.railIsSide()) return;
+      var button = mark.firstChild.getBoundingClientRect();
+      var bounds = block.getBoundingClientRect();
+      if (button.right > bounds.right || button.left < bounds.left || button.top >= bounds.bottom) {
+        window.__cbcArtifactParts.injectInDock(mark);
+      }
+    }
+
+    function placeMarks() {
+      asks.forEach(function(ask) {
+        var mark = marks.get(ask.block);
+        if (mark) placeMark(ask.block, mark);
+      });
+    }
+
     function showMark(ask) {
       if (!ask.block || !ask.state) return;
-      var mark = ask.block.querySelector(':scope > .' + GLOBAL_PREFIX + '-ask-mark');
+      var mark = marks.get(ask.block);
       if (box && box.block === ask.block) {
         if (mark) mark.remove();
+        marks.delete(ask.block);
         return;
       }
       if (!mark) {
         mark = element('button', UI_CLASS + ' ' + GLOBAL_PREFIX + '-ask-mark');
         mark.type = 'button';
+        mark.appendChild(element('span', ''));
         mark.addEventListener('click', function(event) {
           event.stopPropagation();
           window.__cbcArtifactParts.openPopover(ask.block);
         });
-        ask.block.appendChild(mark);
+        marks.set(ask.block, mark);
       }
       // The label is drawn by the style sheet, so it adds no text to the passage that comments quote.
       var label = {working: 'Looking it up', done: 'Answer ready', failed: 'No answer'}[ask.state];
       mark.setAttribute('data-label', label);
+      mark.firstChild.setAttribute('data-label', label);
       mark.setAttribute('aria-label', label);
+      placeMark(ask.block, mark);
     }
 
     // The answer's markdown as nodes, each image as a link: an image would fetch its address as soon as it shows. A
@@ -547,6 +570,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       });
     }
 
+    window.__cbcArtifactParts.placeMarks = placeMarks;
     window.__cbcArtifactParts.makeAskButton = makeAskButton;
     window.__cbcArtifactParts.restoreAsks = restoreAsks;
   })();

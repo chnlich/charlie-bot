@@ -5,8 +5,8 @@
 # revert.
 #
 # The contracts, each stated across the rule files:
-# - the lead owns the judgment and conclusions of an understanding page or a plan; a worker carries the reading
-#   and the independent verification, and only a writing worker that host rules designate drafts the final prose;
+# - the lead authors the judgment, conclusions and text of an understanding page or a plan; a worker carries the
+#   reading and the independent verification, never the writing;
 # - a task that hits the understanding row of the Artifact Genres table gets its page before dispatch, at any size and
 #   from any origin: below the reading threshold the page is short and does not wait, with no independent reader round
 #   before dispatch;
@@ -65,12 +65,9 @@ check_root() {  # <root>
   local cron=prompts/cron/proactive_agent/prompt.md approval=skills/plan-approval/SKILL.md
   local improve=skills/improve-goal/SKILL.md
 
-  # Contract 1: the lead owns the judgment and conclusions of understanding pages and plans; workers carry the
-  # reading and the independent verification, and only a writing worker that host rules designate drafts the prose.
+  # Contract 1: the lead authors understanding pages and plans; workers carry reading and verification only.
   require "${text[$master]}" "$master" \
-    "the judgment and conclusions of an understanding page or a plan are the lead's own, never a worker's" || status=1
-  require "${text[$master]}" "$master" \
-    'writing worker that host rules designate drafts the final prose' || status=1
+    "the judgment, conclusions and text of an understanding page or a plan are the lead's own, never a worker's" || status=1
   forbid "${text[$master]}" "$master" 'large-material pages go to workers' || status=1
   require "${text[$master]}" "$master" \
     'Hand other large reading to a repo-less worker, which returns its conclusions' || status=1
@@ -131,8 +128,7 @@ running line included: work that hits the understanding row gets its page before
     "A spec's choices are precedent-checked while the spec is written" || status=1
 
   if (( status != 0 )); then
-    printf 'Rule: the lead owns the judgment and conclusions of its understanding pages and plans, only a\n' >&2
-    printf 'host-designated writing worker drafts the final prose, understanding-scale work always gets a page,\n' >&2
+    printf 'Rule: the lead authors its understanding pages and plans, understanding-scale work always gets a page,\n' >&2
     printf 'and each choice inside a delegation spec is precedent-checked while the spec is written.\n' >&2
   fi
   return "$status"
@@ -172,12 +168,6 @@ self_test() {
   sed -i "/never a worker's/d" "$master"
   expect 'pages and plans authored by a worker fail' "$self_test_dir" 1 \
     'prompts/master.md: lacks the rule `the judgment' || status=1
-  restore
-
-  # Contract 1 reverted: the writing-worker exception leaves.
-  sed -i '/designate drafts the final prose/d' "$master"
-  expect 'an authorship rule with no writing-worker exception fails' "$self_test_dir" 1 \
-    'writing worker that host rules designate' || status=1
   restore
 
   # Contract 1 reverted: the understanding section stops citing the authorship rule.

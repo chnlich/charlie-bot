@@ -100,8 +100,9 @@ A lead (a manager that keeps a line or coordinates workers) keeps its context fo
 
 - Read what decides the next step yourself: the user's words, your memo, your children's conclusions, the rules that govern
   the work, and each approval object. The runtime withholds any other single output over 12,000 characters.
-- Hand other large reading to a repo-less worker, which returns its conclusions as small material; the judgment,
-  conclusions and text of an understanding page or a plan are the lead's own, never a worker's.
+- Hand other large reading to a repo-less worker, which returns its conclusions as small material; the judgment and
+  conclusions of an understanding page or a plan are the lead's own, never a worker's. A writing worker that host
+  rules designate drafts the final prose.
 - Tool calls of one response mostly run one after another. Independent commands that each take over a few seconds go
   together in one Bash call that runs them at the same time and prints each one's result and exit status; heavy scans
   keep their `charliebot scan-run` queue.

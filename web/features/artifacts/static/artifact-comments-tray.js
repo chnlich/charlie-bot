@@ -197,6 +197,11 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     function positionTrigger(block) {
       // A device that does not hover has no strip for the trigger, so it shows none there.
       if (!deviceHovers()) return;
+      // The button beside selected words is the one comment button while it stands (artifact-comments-selection.js).
+      if (window.__cbcArtifactParts.selectionButtonShown()) {
+        if (commentState.trigger) commentState.trigger.style.display = 'none';
+        return;
+      }
       var btn = ensureTrigger();
       var rect = block.getBoundingClientRect();
       var page = document.body.getBoundingClientRect();
@@ -271,6 +276,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     function openPopover(block, words) {
       cancelHide();
       closePopover();
+      window.__cbcArtifactParts.dropSelectionButton();
       if (commentState.hovered && commentState.hovered !== block) clearHover();
       if (commentState.trigger) commentState.trigger.style.display = 'none';
       commentState.hovered = block;

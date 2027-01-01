@@ -577,6 +577,7 @@ impl MessageAggregator {
       | SystemSubtype::Informational
       | SystemSubtype::ModelConsentFallback
       | SystemSubtype::ModelRefusalFallback
+      | SystemSubtype::ModelRefusalNoFallback
       | SystemSubtype::Notification
       | SystemSubtype::PerTurnEffortChanged
       | SystemSubtype::PermissionDenied
@@ -753,6 +754,7 @@ impl MessageAggregator {
       | SystemSubtype::Informational
       | SystemSubtype::ModelConsentFallback
       | SystemSubtype::ModelRefusalFallback
+      | SystemSubtype::ModelRefusalNoFallback
       | SystemSubtype::Notification
       | SystemSubtype::PerTurnEffortChanged
       | SystemSubtype::PermissionDenied

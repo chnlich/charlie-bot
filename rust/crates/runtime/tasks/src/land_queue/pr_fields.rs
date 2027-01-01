@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use charliebot_core::github_rest::pull_path;
+use charliebot_core::github_rest::{self, pull_path};
 use serde_json::Value;
 
 use crate::github_api::{GhOutput, RestOutcome, rest_get, run_gh};
@@ -67,7 +67,7 @@ fn pr_read(repo: &str, pr: u64) -> String {
 
 /// The head sha of PR `pr` on `repo`, as GitHub reports it.
 pub async fn pr_head(worktree: &Path, repo: &str, pr: u64) -> anyhow::Result<String> {
-  match pr_field(worktree, repo, pr, "/head/sha").await? {
+  match pr_field(worktree, repo, pr, github_rest::PULL_HEAD_SHA_POINTER).await? {
     Value::String(head) if !head.is_empty() => Ok(head),
     _ => anyhow::bail!("GitHub reported no head sha for PR {pr} of {repo}"),
   }

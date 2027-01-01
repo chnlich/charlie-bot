@@ -1,7 +1,7 @@
 //! GitHub's addresses and REST API: the web host, the API base, the media types and headers that
-//! each call sends, the rate-limit headers of a reply, and the pull-request and issue-comment
-//! request paths. The GitHub feature, the Slack auto-reply reader, the landing and the lookup-run
-//! guard all read them from here.
+//! each call sends, the rate-limit headers of a reply, the pull-request and issue-comment request
+//! paths, and where a pull-request reply holds its head commit. The GitHub feature, the Slack
+//! auto-reply reader, the landing and the lookup-run guard all read them from here.
 
 use std::fmt::Display;
 
@@ -46,6 +46,10 @@ pub fn pull_path(repo: &str, number: impl Display) -> String {
 pub fn issue_comments_path(repo: &str, number: impl Display) -> String {
   format!("repos/{repo}/issues/{number}/comments")
 }
+
+/// The JSON pointer to the head commit's full id in the reply of one pull request, and in each row
+/// of a pull-request list.
+pub const PULL_HEAD_SHA_POINTER: &str = "/head/sha";
 
 /// The reply header that counts the requests left in the primary rate limit. A header name matches in any case.
 pub const RATE_LIMIT_REMAINING_HEADER: &str = "x-ratelimit-remaining";

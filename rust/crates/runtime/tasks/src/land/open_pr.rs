@@ -1,4 +1,5 @@
 use anyhow::Context;
+use charliebot_core::github_rest;
 use serde_json::Value;
 
 /// One open PR of the task branch.
@@ -27,7 +28,7 @@ pub(super) fn parse_open_pr(pr: &Value) -> anyhow::Result<OpenPr> {
   };
   Ok(OpenPr {
     number,
-    head_sha: field("a head sha", pr.pointer("/head/sha"))?,
+    head_sha: field("a head sha", pr.pointer(github_rest::PULL_HEAD_SHA_POINTER))?,
     url: field("a url", pr.get("html_url"))?,
     title: field("a title", pr.get("title"))?,
     body,

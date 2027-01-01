@@ -7,7 +7,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use charliebot_core::github_rest::pull_path;
+use charliebot_core::github_rest::{self, pull_path};
 use serde_json::Value;
 
 use super::github_retry;
@@ -71,7 +71,7 @@ where
   }
   if read["merged"] == Value::Bool(true) {
     anyhow::ensure!(
-      read["head"]["sha"] == sha,
+      read.pointer(github_rest::PULL_HEAD_SHA_POINTER).and_then(Value::as_str) == Some(sha),
       "PR {pr} of {repo} was merged at another head than {sha}"
     );
     let merged = read["merge_commit_sha"].as_str();

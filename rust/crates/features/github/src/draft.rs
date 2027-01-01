@@ -142,7 +142,7 @@ impl GithubDraftPlatform {
     let pull = self.read(&path, token).await?;
     let state = pull["state"].as_str().ok_or_else(|| format!("GET {path}: no state"))?;
     let head = pull
-      .pointer("/head/sha")
+      .pointer(github_rest::PULL_HEAD_SHA_POINTER)
       .and_then(Value::as_str)
       .ok_or_else(|| format!("GET {path}: no head"))?;
     let head_moved = !head.eq_ignore_ascii_case(commit);

@@ -430,14 +430,14 @@ fn a_memory_title_claims_no_word_another_source_owns_nor_a_shared_organization_p
       "The Acme WFH policy: canonical Feishu page",
       "Policy body.",
     ),
-    memory_view("training-cop", "slack-linear-wiring", "Ops alert: Linear wiring", "Wiring body."),
+    memory_view("sample-topic", "slack-linear-wiring", "Ops alert: Linear wiring", "Wiring body."),
   ]);
   let policy = ["memory:personal-assistant/remote-wfh-policy"];
-  let wiring = ["memory:training-cop/slack-linear-wiring"];
+  let wiring = ["memory:sample-topic/slack-linear-wiring"];
   // The entries keep the identifiers that they own: the `WFH` acronym, their topics and their full slugs.
   assert_eq!(matched_keys(&catalog, "check the wfh rules"), policy);
   assert_eq!(matched_keys(&catalog, "remote-wfh-policy"), policy);
-  assert_eq!(matched_keys(&catalog, "training-cop status"), wiring);
+  assert_eq!(matched_keys(&catalog, "sample-topic status"), wiring);
   assert_eq!(matched_keys(&catalog, "slack-linear-wiring"), wiring);
   // Another source owns `Feishu` and `Linear`, so only that source matches them, and `Acme` is a prefix that two
   // repositories share, so no entry matches it.

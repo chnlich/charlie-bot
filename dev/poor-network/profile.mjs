@@ -159,13 +159,11 @@ export const OPEN = Object.freeze({
   interferenceReruns: 3,
 });
 
-// Chao's devices, from the live server log's page loads (2026-11-06 03:40Z to 08:40Z). A page load's CPU tail is its
-// DOMContentLoaded minus its responseEnd: the time after the document's last byte, which is parsing and running the
-// blocking scripts and styles. The raw DOMContentLoaded includes the document's transfer, and the live link carried
-// that transfer about ten times faster than the modeled link, so the raw value is not compared. The device with
-// enough loads is the one with cause "open" loads, and the other device has none.
+// The CPU tail runs from responseEnd to DOMContentLoaded. It includes parsing and running blocking scripts and
+// styles after the document's last byte. The live link carried the document about ten times faster than the modeled
+// link, so the comparison excludes transfer time. Only one client had loads with cause "open".
 export const LIVE_CPU_TAIL = Object.freeze({
-  device: '100.84.122.38',
+  device: '100.64.0.8',
   loads: 13,
   medianMs: 297,
 });

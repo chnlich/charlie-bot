@@ -206,8 +206,7 @@ mod tests {
     let _capture = install_events(Arc::new(Capture(Arc::clone(&events))));
     let app = app();
 
-    for forwarded in
-      [Some("100.84.122.38"), Some("100.84.122.38, 10.1.2.3"), Some(" 100.84.122.38 "), None]
+    for forwarded in [Some("100.64.0.8"), Some("100.64.0.8, 10.1.2.3"), Some(" 100.64.0.8 "), None]
     {
       let response = app.clone().oneshot(request(forwarded)).await.expect("the route answers");
       assert_eq!(response.status(), StatusCode::OK, "{forwarded:?}");
@@ -216,7 +215,7 @@ mod tests {
 
     let events = events.lock().unwrap();
     assert_eq!(events.len(), 4);
-    let forwarded = ["100.84.122.38", "100.84.122.38", "100.84.122.38", "-"];
+    let forwarded = ["100.64.0.8", "100.64.0.8", "100.64.0.8", "-"];
     let pairs = events.iter().zip(forwarded);
     for (event, forwarded) in pairs {
       assert_eq!(field(event, "forwarded_for"), forwarded, "event: {event:?}");

@@ -1,7 +1,10 @@
-// Where an Ask now mark's chip stands beside the side rail. The mark itself is an empty box at the end of its passage,
-// so it takes no room and the page's text stays put. Its chip stands on that line when it covers nothing there, and
-// else in the blank space right of the passage, level with it. A chip right of its passage is fixed to the window, so
-// it makes no scroll area, and a scroll places it again.
+// Where an Ask now mark stands. It takes no room in its passage, so the page's text stays put.
+// Beside the side rail the mark is an empty box at the end of its passage. Its chip stands on that line when it covers
+// nothing there, and else in the blank space right of the passage, level with it. A chip right of its passage is fixed to
+// the window, so it makes no scroll area, and a scroll places it again.
+// In narrower windows the mark is a round icon positioned inside its passage, so it scrolls with it: on a table cell's
+// top right corner, on another passage right of its first line. It moves to the nearest blank spot when that place would
+// cover text, be cut off or make a scroll area.
 if (!framed || _hasPanelReviewMarker(window.location.hash)) {
   (function() {
     const {commentState, GLOBAL_PREFIX, UI_CLASS, TRIGGER_STRIP, railIsSide, deviceHovers} = window.__cbcArtifactParts;
@@ -144,12 +147,126 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       return !block.checkVisibility({visibilityProperty: true});
     }
 
+    // Moves a positioned element to a place in the window, whatever box it is positioned against.
+    function moveTo(node, left, top) {
+      node.style.left = left + 'px';
+      node.style.top = top + 'px';
+      var got = node.getBoundingClientRect();
+      node.style.left = (2 * left - got.left) + 'px';
+      node.style.top = (2 * top - got.top) + 'px';
+    }
+
+    // The boxes that scroll or clip around the icon of `block`, the block included: each cuts off an icon positioned
+    // inside the passage that reaches past it.
+    function clippingFrames(block, shift) {
+      var frames = [];
+      for (var node = block; node && node !== document.body; node = node.parentElement) {
+        if (window.getComputedStyle(node).overflowX === 'visible') continue;
+        var frame = node.getBoundingClientRect();
+        var x = frame.left + node.clientLeft;
+        var y = frame.top + node.clientTop + shift;
+        frames.push({left: x, right: x + node.clientWidth, top: y, bottom: y + node.clientHeight});
+      }
+      return frames;
+    }
+
+    // Where the icon of a passage at `rect` can stand: inside the page's own box, and at most half over the side of a
+    // frame that shows the passage. A passage scrolled sideways out of a frame keeps its icon inside its own edges, so
+    // the icon adds nothing to scroll to.
+    function iconBounds(rect, size, frames) {
+      var body = document.body;
+      var page = body.getBoundingClientRect();
+      var left = page.left + body.clientLeft;
+      var bounds = {left: left, right: left + body.clientWidth, top: page.top, bottom: Infinity};
+      if (rect.left >= bounds.right) bounds.right = rect.right;
+      frames.forEach(function(frame) {
+        var across = rect.left < frame.right && rect.right > frame.left;
+        bounds.left = Math.max(bounds.left, across ? frame.left - size / 2 : rect.left);
+        bounds.right = Math.min(bounds.right, across ? frame.right + size / 2 : rect.right);
+      });
+      return bounds;
+    }
+
+    // The place for an icon of `size` nearest `at` that crosses nothing in `boxes`, inside `bounds` and level with
+    // `rect`. A sideways step costs half as much as a vertical one. With no blank spot the icon keeps `at`.
+    function blankSpot(at, size, rect, bounds, boxes) {
+      var near = boxes.filter(function(box) {
+        return box.bottom > rect.top - 3 * size && box.top < rect.bottom + 3 * size &&
+          box.right > bounds.left && box.left < bounds.right;
+      });
+      function within(value, low, high) { return Math.max(low, Math.min(value, high)); }
+      var lefts = [at.left];
+      var tops = [at.top];
+      near.forEach(function(box) {
+        lefts.push(box.right + 1, box.left - size - 1);
+        tops.push(box.bottom + 1, box.top - size - 1);
+      });
+      var best = null;
+      var cost = Infinity;
+      tops.forEach(function(top) {
+        top = within(top, bounds.top, bounds.bottom - size);
+        if (top + size / 2 < rect.top - size || top + size / 2 > rect.bottom + size) return;
+        lefts.forEach(function(left) {
+          left = within(left, bounds.left, bounds.right - size);
+          var own = 2 * Math.abs(top - at.top) + Math.abs(left - at.left);
+          if (own < cost && !hits({left: left, right: left + size, top: top, bottom: top + size}, near).length) {
+            best = {left: left, top: top};
+            cost = own;
+          }
+        });
+      });
+      return best || {left: within(at.left, bounds.left, bounds.right - size),
+        top: within(at.top, bounds.top, bounds.bottom - size)};
+    }
+
+    function placeIcons(marks, shift) {
+      var taken = pageBoxes.slice();
+      marks.forEach(function(mark) {
+        var block = mark.parentElement;
+        var size = mark.getBoundingClientRect().width;
+        if (!size) return;
+        var rect = boxOf(block.getBoundingClientRect(), shift);
+        var at;
+        if (block.matches('td,th')) {
+          at = {left: rect.right - size / 2, top: rect.top - size / 2};
+        } else {
+          var first = pageBoxes.filter(function(box) {
+            return box.left >= rect.left - 1 && box.right <= rect.right + 1 && box.top >= rect.top - 1 &&
+              box.bottom <= rect.bottom + 1;
+          }).sort(function(a, b) { return a.top - b.top; })[0];
+          at = {left: rect.right + 2, top: first ? (first.top + first.bottom - size) / 2 : rect.top};
+        }
+        var frames = clippingFrames(block, shift);
+        var spot = blankSpot(at, size, rect, iconBounds(rect, size, frames), taken);
+        var box = {left: spot.left, right: spot.left + size, top: spot.top, bottom: spot.top + size};
+        taken.push(box);
+        // An icon that a frame would cut off is fixed to the window instead, and a scroll places it again.
+        var cut = frames.some(function(frame) {
+          return rect.left < frame.right && rect.right > frame.left && (box.left < frame.left ||
+            box.right > frame.right || box.top < frame.top || box.bottom > frame.bottom);
+        });
+        if (cut) {
+          mark.style.position = 'fixed';
+          var page = document.body.getBoundingClientRect();
+          if (outOfSight(block) || box.top - shift < page.top - size || box.bottom - shift > page.bottom) {
+            mark.style.visibility = 'hidden';
+          }
+        }
+        mark.style.right = 'auto';
+        moveTo(mark, spot.left, spot.top - shift);
+      });
+    }
+
     function place(scrolled) {
       var marks = Array.from(document.body.querySelectorAll('.' + GLOBAL_PREFIX + '-ask-mark'));
-      marks.forEach(function(mark) { mark.firstChild.removeAttribute('style'); });
-      if (!marks.length || !railIsSide()) return;
+      marks.forEach(function(mark) {
+        mark.removeAttribute('style');
+        mark.firstChild.removeAttribute('style');
+      });
+      if (!marks.length) return;
       if (!scrolled || !pageBoxes) pageBoxes = readPageBoxes();
       var shift = document.body.scrollTop;
+      if (!railIsSide()) return placeIcons(marks, shift);
       var taken = pageBoxes.concat(layerBoxes());
       var limit = document.documentElement.clientWidth - 4 -
         (commentState.bodyStretch ? document.body.offsetWidth - document.body.clientWidth : 0);
@@ -184,12 +301,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         }
         taken.push({left: spot.left, right: spot.left + own.width, top: spot.top, bottom: spot.top + own.height});
         chip.style.position = 'fixed';
-        chip.style.left = spot.left + 'px';
-        chip.style.top = (spot.top - shift) + 'px';
         // A transformed ancestor makes the chip fixed to itself, not to the window.
-        var got = chip.getBoundingClientRect();
-        chip.style.left = (2 * spot.left - got.left) + 'px';
-        chip.style.top = (2 * (spot.top - shift) - got.top) + 'px';
+        moveTo(chip, spot.left, spot.top - shift);
       });
     }
 

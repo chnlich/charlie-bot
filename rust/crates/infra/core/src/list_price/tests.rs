@@ -239,7 +239,7 @@ fn every_ledger_spelling_has_a_row_and_prices_a_call() {
     "claude-opus-5-5-medium",
     "claude-opus-5-5-high",
     "gemini-4-neon-low",
-    "Kimi-K3 (amd-kimi-k3)",
+    "Kimi-K3 (lab-demo-01)",
     "agy-antigravity",
     "space-bunny-free",
     "longcat-2.5-preview-free",
@@ -320,7 +320,7 @@ fn the_ledger_spelling_decides_which_use_is_converted() {
   assert!(is_converted("glm-5.3-flash-free"));
   assert!(!is_converted("glm-5.3-flash") && !is_converted("kimi-k3"));
   // The provider suffix does not hide self-hosted weights.
-  assert!(is_converted("Kimi-K3 (amd-kimi-k3)"));
+  assert!(is_converted("Kimi-K3 (lab-demo-01)"));
   // Every effort spelling of the Devin tiers that the paid plans run free counts as converted; bare `swe-2` stays
   // paid.
   for base in ["swe-2", "swe-2-1", "swe-2-flash"] {

@@ -145,7 +145,7 @@ fn a_run_record_error_that_names_a_cause_ranks_ahead_of_a_progress_line_on_stder
   });
   fs::write(run_dir.join("metadata.json"), record.to_string()).unwrap();
   let stderr = concat!(
-    "inflight-files: skipped draft pull request #<n> on branch charliebot/task-1794922401-<hex> ",
+    "inflight-files: skipped draft pull request #<n> on branch charliebot/task-1222222401-<hex> ",
     "(last updated <ts>): its files make no claim\n",
     "Terminated\n",
     "improve launch: exited 143 during the round start\n",
@@ -214,7 +214,7 @@ fn a_record_error_names_its_refusal_line_not_the_progress_line_above_it() {
   );
 }
 
-/// Run f03dd1df whose record error is the last 500 characters of a stderr that holds progress lines alone. The cut
+/// The record keeps the last 500 characters of a stderr containing only progress lines. The cut
 /// falls inside an `inflight-files:` line, so the record's first line keeps only the end of that line; it is still
 /// progress, and no cause remains.
 #[test]
@@ -225,8 +225,8 @@ fn a_record_error_of_only_progress_lines_names_no_cause() {
   let stderr = concat!(
     "improve launch: review backend claude-code-gemini-flash (cc-anthropic-compatible)\n",
     "origin/main fetched 2026-12-18T06:18:58Z into refs/improve/inflight/improve_code_style_ at 61e0eb4f\n",
-    "inflight-files: skipped draft pull request #4799 on branch charliebot/task-1794922401-7fcdd60a ",
-    "(last updated 2026-11-17T13:34:20Z): its files make no claim\n",
+    "inflight-files: skipped draft pull request #2200 on branch charliebot/task-1222222401-a1b2c3d4 ",
+    "(last updated 2008-08-10T12:00:00Z): its files make no claim\n",
     "inflight-files: dropped the claim of branch charliebot/task-1797956641-5fafaa17 ",
     "(merged pull request #1234 at 2026-12-22T01:02:03Z): no commit of the branch is later than the merge\n",
     "improve runner: the launch directory /home/synthetic/improve/launch/round-1 is kept: ",
@@ -263,8 +263,8 @@ fn a_sentence_before_the_cut_progress_lines_is_the_signature() {
   let stderr = concat!(
     "improve launch: review backend claude-code-gemini-flash (cc-anthropic-compatible)\n",
     "origin/main fetched 2026-12-18T06:18:58Z into refs/improve/inflight/improve_code_style_ at 61e0eb4f\n",
-    "inflight-files: skipped draft pull request #4799 on branch charliebot/task-1794922401-7fcdd60a ",
-    "(last updated 2026-11-17T13:34:20Z): its files make no claim\n",
+    "inflight-files: skipped draft pull request #2200 on branch charliebot/task-1222222401-a1b2c3d4 ",
+    "(last updated 2008-08-10T12:00:00Z): its files make no claim\n",
     "inflight-files: dropped the claim of branch charliebot/task-1797956641-5fafaa17 ",
     "(merged pull request #1234 at 2026-12-22T01:02:03Z): no commit of the branch is later than the merge\n",
     "improve runner: the launch directory /home/synthetic/improve/launch/round-1 is kept: ",
@@ -312,8 +312,8 @@ fn a_record_error_that_is_the_cut_end_of_a_failure_line_keeps_it_as_its_cause() 
     "improve launch: review backend claude-code-gemini-flash (cc-anthropic-compatible)",
     "origin/main fetched 2026-12-18T06:18:58Z into refs/improve/inflight/improve_code_style_ at 61e0eb4f",
     failure,
-    "inflight-files: skipped draft pull request #4799 on branch charliebot/task-1794922401-7fcdd60a (last \
-     updated 2026-11-17T13:34:20Z): its files make no claim",
+    "inflight-files: skipped draft pull request #2200 on branch charliebot/task-1222222401-a1b2c3d4 (last \
+     updated 2008-08-10T12:00:00Z): its files make no claim",
     "inflight-files: dropped the claim of worktree /home/synthetic/.charliebot/worktrees/charliebot-task-\
      1797956641-5fafaa17 (branch charliebot/task-1797956641-5fafaa17; the worktree stays on disk): no task \
      record names it",
@@ -337,9 +337,8 @@ fn a_record_error_that_is_the_cut_end_of_a_failure_line_keeps_it_as_its_cause() 
   assert!(!signatures[0].signature.contains("cut-marker"), "{signatures:?}");
 }
 
-/// Run 9f8f55d0 of a round that ended with exit 5. Its record error is the round's several lines, and its one error event
-/// mirrors its stderr tail. Its progress lines carry a 401 inside a task id and a worktree word, and the round-end exit
-/// line names the run.
+/// The record and event mirror stderr. The exit names the run even when progress lines
+/// mention a worktree and a task ID containing 401.
 #[test]
 fn a_round_end_exit_names_a_run_whose_error_mirrors_its_progress_lines() {
   let (_root, home, log_dir) = store_root();
@@ -348,7 +347,7 @@ fn a_round_end_exit_names_a_run_whose_error_mirrors_its_progress_lines() {
   let progress = concat!(
     "improve launch: review backend <name> (<kind>)\n",
     "origin/main fetched <ts> into refs/improve/inflight/improve_code_style_ at <hex>\n",
-    "inflight-files: skipped draft pull request #<n> on branch charliebot/task-1794922401-<hex> ",
+    "inflight-files: skipped draft pull request #<n> on branch charliebot/task-1222222401-<hex> ",
     "(last updated <ts>): its files make no claim\n",
     "inflight-files: dropped the claim of worktree <path> (branch fix/<name>; the worktree stays on disk): ",
     "no task record names it\n",
@@ -380,24 +379,22 @@ fn a_round_end_exit_names_a_run_whose_error_mirrors_its_progress_lines() {
   );
 }
 
-/// Run ea49abd9 of the 2026-12-31 scan: the runner refused the round because its evidence directory already exists,
-/// and the launch then reported its exit. The record's error is the stderr tail's last characters, cut inside the
-/// fetch line. The refusal is a failure line, so the run row names it ahead of the launch's exit, with the directory
-/// normalized.
+/// The record starts inside a fetch line. The run signature keeps the refusal before the exit
+/// and normalizes its path.
 #[test]
 fn a_runner_refusal_names_its_reason_in_the_run_signature() {
   let (_root, home, log_dir) = store_root();
-  let run_dir = home.join("sessions").join("triage").join("data").join("runs").join("run-h");
+  let run_dir = home.join("sessions").join("triage").join("data").join("runs").join("run-z");
   fs::create_dir_all(&run_dir).unwrap();
   let stderr = concat!(
-    "improve launch: review backend claude-opus-dataset (cc-claude)\n",
-    "origin/main fetched 2026-12-31T07:47:19Z into refs/improve/inflight/improve_decoupling_ at ",
-    "c5592c96d0bf0c839230bae77c2271b9b0c4c6e2\n",
-    "inflight-files: skipped draft pull request #4799 on branch charliebot/task-1794922401-7fcdd60a ",
-    "(last updated 2026-11-17T13:34:20Z): its files make no claim\n",
-    "Running as unit: improve-decoupling.scope; invocation ID: 4e2f306bce9e49a988975c4b4c1e2cb2\n",
-    "improve runner: the round's evidence directory already exists: ",
-    "/home/synthetic/improve/decoupling/evidence/20261231T0747Z\n",
+    "improve launch: review backend sample-blue-monitor (cc-sample)\n",
+    "origin/main fetched 2009-02-10T10:02:10Z into refs/improve/inflight/improve_papertrail_ at ",
+    "abcd1234abcd1234abcd1234abcd1234abcd1234\n",
+    "inflight-files: skipped draft pull request #2200 on branch charliebot/task-1222222401-a1b2c3d4 ",
+    "(last updated 2008-08-10T12:00:00Z): its files make no claim\n",
+    "Running as unit: improve-papertrail.scope; invocation ID: 0123456789abcdef0123456789abcdef\n",
+    "improve runner: the round's snapshot directory already exists: ",
+    "/home/synthetic/improve/papertrail/snapshot/20090210T1002Z\n",
     "improve launch: exited 1 during the round end\n",
   );
   let trimmed = stderr.trim_end();
@@ -405,11 +402,11 @@ fn a_runner_refusal_names_its_reason_in_the_run_signature() {
   assert!(error.starts_with("refs/improve/inflight/"), "{error}");
   let events_path = run_dir.join("events.jsonl");
   let record = serde_json::json!({
-    "id": "run-h",
+    "id": "run-z",
     "kind": "work",
-    "backend": "claude-sonnet-5-low-ext-5",
+    "backend": "sample-worker-2-mid-lab-8",
     "exit_code": 1,
-    "ended_at": "2026-12-31T07:47:56.068021Z",
+    "ended_at": "2009-02-10T10:02:50.100000Z",
     "error": error,
     "events_ref": events_path.to_string_lossy(),
   });
@@ -417,11 +414,11 @@ fn a_runner_refusal_names_its_reason_in_the_run_signature() {
   let event = serde_json::json!({"type": "error", "content": trimmed});
   fs::write(&events_path, format!("{event}\n")).unwrap();
   fs::write(run_dir.join("agent.stderr.log"), stderr).unwrap();
-  let signatures = scan(&home, &log_dir, "2026-12-31T00:00:00Z", "2027-01-01T00:00:00Z");
+  let signatures = scan(&home, &log_dir, "2009-02-10T00:00:00Z", "2009-02-11T00:00:00Z");
   assert_eq!(signatures.len(), 1, "{signatures:?}");
   assert_eq!(
     signatures[0].signature,
-    "run:work:1:improve runner: the round's evidence directory already exists: <path> improve launch: exited <n> during the round end",
+    "run:work:1:improve runner: the round's snapshot directory already exists: <path> improve launch: exited <n> during the round end",
     "{signatures:?}"
   );
 }

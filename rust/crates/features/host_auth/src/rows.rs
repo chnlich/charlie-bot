@@ -361,8 +361,8 @@ pub fn row(
 /// is the newest recorded approval among the check-mode logins of `logins` with the same lifetime, its own included.
 /// Any other login has its own.
 ///
-/// Observed on 2026-12-29: after an approval on one check-mode host, a new connection to another host under the same
-/// check rule worked without an approval of its own. The config names no check rule, so an equal lifetime stands for it.
+/// Hosts under one check rule share approval. The config omits rule names, so equal
+/// lifetimes stand in for a shared rule.
 fn approval_of(
   state: &State,
   logins: &[BrowserLoginConfig],

@@ -315,6 +315,7 @@ impl UsageFold {
         | event_types::LISTENER_SUBTYPE
         | event_types::MODEL_CONSENT_FALLBACK
         | event_types::MODEL_REFUSAL_FALLBACK
+        | event_types::MODEL_REFUSAL_NO_FALLBACK
         | event_types::NOTIFICATION
         | event_types::PER_TURN_EFFORT_CHANGED
         | event_types::PERMISSION_DENIED

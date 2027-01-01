@@ -101,6 +101,7 @@ pub mod native_session;
 mod no_work;
 pub mod on_demand_context;
 pub mod outbound;
+pub mod outbound_hooks_env;
 pub mod page_read;
 pub mod plan_close_check;
 pub mod plan_close_gate;

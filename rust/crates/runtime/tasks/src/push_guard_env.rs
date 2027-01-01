@@ -1,9 +1,12 @@
-//! The Git hook wrappers that every repository work run receives.
+//! The Git hooks an agent run receives: the wrappers of a repository work run, described here, and for every other run
+//! the outbound check of `outbound_hooks_env`. `apply` chooses between them.
 //!
 //! The wrappers live under the profile home, so no repository's `.git/config` or `.git/hooks` changes. A work run's
 //! child environment names their directory through `core.hooksPath` in `GIT_CONFIG_*`, which Git applies to that
-//! process tree only. A review run and a manager turn keep their environment unchanged: their scripts compare the
-//! repository's hook path and push `refs/notes/review` through hooks that the wrapper must not intercept.
+//! process tree only, with precedence over the repository's own configuration. A review run, a manager turn and every
+//! other run that is not a repository work run receive the outbound check instead, below the repository's own
+//! configuration: their scripts compare the repository's hook path and push `refs/notes/review`, which the work-run
+//! rule must not judge.
 //!
 //! `pre-push` runs the push decision. `pre-commit` and `commit-msg` run the commit decision, which refuses a script-run
 //! task's commits, and otherwise forward to the repository's own hooks, so a work run's commits keep the repository's
@@ -22,6 +25,8 @@ use charliebot_core::running_release::BINARY_NAME;
 use charliebot_core::shell_word;
 use charliebot_services::backend::Env;
 use charliebot_store::run_records::{RunKind, RunRecord};
+
+use crate::outbound_hooks_env;
 
 /// The wrapper's directory under the profile home.
 pub const HOOKS_DIR: &str = "run/push-guard-hooks";
@@ -43,8 +48,9 @@ pub const FORWARD_HOOKS: [&str; 2] = [PRE_COMMIT_HOOK, COMMIT_MSG_HOOK];
 /// Every hook the wrapper directory holds: the push guard's `pre-push` and each forwarded commit hook.
 const WRAPPER_HOOKS: [&str; 3] = [PRE_PUSH_HOOK, PRE_COMMIT_HOOK, COMMIT_MSG_HOOK];
 
-/// Add the wrapper's `core.hooksPath` entry to `env` when `run` is a repository work run. `inherited_count` is the
-/// number of `GIT_CONFIG_*` entries the child environment already carries, so the new entry extends them.
+/// Add to `env` the Git hooks of `run`: the wrapper's `core.hooksPath` entry for a repository work run, and the
+/// outbound check for every other run. `inherited_count` is the number of `GIT_CONFIG_*` entries the child environment
+/// already carries, so the wrapper's entry extends them.
 pub(crate) fn apply(
   env: &mut Env,
   home: &Path,
@@ -52,7 +58,7 @@ pub(crate) fn apply(
   inherited_count: usize,
 ) -> anyhow::Result<()> {
   if run.kind != RunKind::Work || run.repo_path.as_deref().is_none_or(str::is_empty) {
-    return Ok(());
+    return outbound_hooks_env::apply(env, home, &cli_path()?);
   }
   let hooks_dir = home.join(HOOKS_DIR);
   write_hooks(&hooks_dir, &cli_path()?)?;
@@ -172,18 +178,15 @@ mod tests {
   }
 
   #[test]
-  fn a_work_run_without_a_repository_and_every_other_kind_keep_their_environment() {
+  fn every_other_run_receives_the_outbound_check_and_no_command_scope_entry() {
     let home = tempfile::tempdir().unwrap();
-    for (kind, repo_path) in [
-      ("work", None),
-      ("review", Some("/synthetic/repo")),
-      ("manager_turn", Some("/synthetic/repo")),
-      ("iteration", Some("/synthetic/repo")),
-      ("scheduled_step", Some("/synthetic/repo")),
-    ] {
+    let others = RunKind::ALL.into_iter().filter(|kind| *kind != RunKind::Work);
+    let kinds = others.map(|kind| (kind, Some("/synthetic/repo"))).chain([(RunKind::Work, None)]);
+    for (kind, repo_path) in kinds {
+      let kind = serde_json::to_value(kind).unwrap();
       let mut env = Env::new();
-      apply(&mut env, home.path(), &run(kind, repo_path), 0).unwrap();
-      assert!(env.is_empty(), "{kind} gained {env:?}");
+      apply(&mut env, home.path(), &run(kind.as_str().unwrap(), repo_path), 0).unwrap();
+      assert_eq!(env.keys().collect::<Vec<_>>(), [outbound_hooks_env::CONFIG_SYSTEM], "{kind}");
     }
     assert!(!home.path().join(HOOKS_DIR).exists());
   }

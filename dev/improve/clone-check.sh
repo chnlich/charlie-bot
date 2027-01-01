@@ -26,7 +26,7 @@ check_clone_identity() {
   local clone="$ROUND_ROOT/charlie-bot"
   local hooks origin
   [[ -d $clone ]] || fail 4 "the direction clone is missing: $clone"
-  hooks=$(git -C "$clone" config --get core.hooksPath 2>/dev/null) || hooks=
+  hooks=$(git -C "$clone" config --local --includes --get core.hooksPath 2>/dev/null) || hooks=
   # An absolute path to a runner checkout's hooks is accepted too, so a clone from any layout runs them.
   [[ -z $hooks || $hooks == dev/git-hooks || $hooks == */dev/git-hooks ]] \
     || fail 4 "the direction clone does not set core.hooksPath to dev/git-hooks: $clone"
@@ -125,7 +125,7 @@ sync_clone() {
 # by check_clone_identity before the sync, so this writes only into the clone that is this protocol's.
 set_clone_hooks() {
   local clone="$ROUND_ROOT/charlie-bot"
-  if [[ -z $(git -C "$clone" config --get core.hooksPath 2>/dev/null) ]]; then
+  if [[ -z $(git -C "$clone" config --local --includes --get core.hooksPath 2>/dev/null) ]]; then
     git -C "$clone" config core.hooksPath dev/git-hooks \
       || fail 1 "cannot set core.hooksPath of the direction clone: $clone"
   fi

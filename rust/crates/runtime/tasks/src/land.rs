@@ -374,13 +374,13 @@ pub(crate) fn added_text(patch: &str) -> String {
   text
 }
 
-/// When the checkout pins `core.hooksPath`, every commit and push of this repository runs its hooks — a stale
+/// When the checkout's own configuration pins `core.hooksPath`, every commit and push of this repository runs its hooks — a stale
 /// directory or a missing hook would skip them silently, so the landing verifies the configured directory before
 /// trusting the push. An unset `core.hooksPath` is not an error: a checkout without hooks pins nothing.
 async fn check_hooks_path(repo_path: &Path) -> anyhow::Result<()> {
   let (ok, configured, _) = git::git_stdout(
     repo_path,
-    &["config", "--get", "core.hooksPath"],
+    &["config", "--local", "--includes", "--get", "core.hooksPath"],
     GIT_READ_TIMEOUT,
     "git config",
   )

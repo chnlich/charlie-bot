@@ -78,6 +78,8 @@ function renderListenerParts(...names) {
 const HEADER_PART = 'chat_threads/page_header_scripts.html';
 const LISTENER_HEADER_PARTS = fs.existsSync(path.join(FEATURE_TEMPLATE_ROOTS[1], HEADER_PART))
   ? renderListenerParts(HEADER_PART) : '';
+// The pill's stylesheet, which the page links from its head.
+const LISTENER_STYLE = renderListenerParts('chat_threads/page_head.html');
 const LISTENER_PAGE_PARTS = renderListenerParts('chat_threads/page_modals.html', 'chat_threads/page_scripts.html');
 
 // The page's constants carry the session's bootstrap. Its session object takes the listener, which the header pill
@@ -114,11 +116,11 @@ const BOOTSTRAP_USAGE = {context_tokens: 286000, context_full: 433000, context_c
 
 // Answers the chat page with the listener in its bootstrap, the session read the listener's refresh makes, and the
 // page's files through the chat page fixture.
-function answer(req, res) {
+function answer(req, res, {title = SESSION_NAME, listeners = [LISTENER]} = {}) {
   const url = new URL(req.url, 'http://127.0.0.1');
   if (url.pathname === `/api/sessions/${SESSION_ID}`) {
     res.writeHead(200, {'Content-Type': 'application/json'});
-    res.end(JSON.stringify({id: SESSION_ID, name: SESSION_NAME, listeners: [LISTENER], archived: false,
+    res.end(JSON.stringify({id: SESSION_ID, name: title, listeners, archived: false,
       status: 'active'}));
     return;
   }
@@ -153,7 +155,7 @@ function answer(req, res) {
           `const SESSION_BOOTSTRAP = {"usage":${JSON.stringify(BOOTSTRAP_USAGE)},`
           + `"session":{"listener":${JSON.stringify(LISTENER)},"archived":false,"id":`)
           .replace('</body>', `${LISTENER_PAGE_PARTS}\n</body>`)
-          .replace('<header data-session-header', () => `${LISTENER_HEADER_PARTS}\n<header data-session-header`);
+          .replace('<header data-session-header', () => `${LISTENER_STYLE}${LISTENER_HEADER_PARTS}\n<header data-session-header`);
       }
       res.writeHead(status, headers);
       res.end(out);
@@ -330,7 +332,7 @@ const DESKTOP_CASES = [
 // The desktop page of one case, in the chunks the server sends: up to the header, then up to each start tag between
 // the header and the tab column, then up to that column, then the rest.
 function desktopPage({title, listeners, backends = SWITCHABLE_BACKENDS}) {
-  const html = chatPageHtml(STORE, {tab_buttons: TAB_BUTTONS, header_scripts: LISTENER_HEADER_PARTS,
+  const html = chatPageHtml(STORE, {tab_buttons: TAB_BUTTONS, header_scripts: LISTENER_STYLE + LISTENER_HEADER_PARTS,
     scripts: LISTENER_PAGE_PARTS + OPENERS});
   const out = inlinePageScripts(html)
     .replace('<div id="sidebar" style="display:none"></div>', '')
@@ -472,6 +474,86 @@ for (const scenario of DESKTOP_CASES) {
     });
   }
 }
+
+// A title and a thread listener's place name that cannot both show whole beside the header's other controls.
+const CROWDED = {
+  title: '1234: 并行排查修复 example-research 仓库里的缺陷并补齐回归测试',
+  listeners: [{platform: 'slack', place: 'T1-C2', scope: 'thread',
+    label: 'Slack #mpdm-alpha--bravo--charlie--delta--echo-1 thread 1700000000.000100'},
+    {platform: 'slack', place: 'T1-C3', scope: 'channel', label: 'Slack #updates'}],
+  backends: ['claude-sonnet-4.6-on-the-second-subscription-account-at-high-reasoning-effort', 'claude-opus-4.6'],
+};
+
+// The widths of the title and of the pill's parts, and the header items that overlap or leave the header.
+function measureHeader() {
+  const header = document.querySelector('main > header');
+  const cut = (el) => el.scrollWidth - el.clientWidth;
+  const pill = header.querySelector('.listener-pill');
+  const pillBox = pill.getBoundingClientRect();
+  const parts = [...pill.children];
+  const items = [...header.querySelectorAll(':scope > *')].filter((el) => el.getClientRects().length)
+    .map((el) => ({id: el.id || el.className, box: el.getBoundingClientRect()}));
+  const right = header.getBoundingClientRect().right;
+  const clashes = items.filter(({box}) => box.right > right + 0.5).map(({id}) => `${id} leaves the header`);
+  for (const [i, a] of items.entries()) {
+    for (const b of items.slice(i + 1)) {
+      if (a.box.left < b.box.right - 0.5 && b.box.left < a.box.right - 0.5
+          && a.box.top < b.box.bottom - 0.5 && b.box.top < a.box.bottom - 0.5) clashes.push(`${a.id} on ${b.id}`);
+    }
+  }
+  return {
+    more: pill.querySelector('.lp-more')?.textContent,
+    titleCut: cut(document.getElementById('header-session-name')),
+    labelCut: cut(pill.querySelector('.lp-label')),
+    chromeCut: parts.filter((el) => !el.classList.contains('lp-label'))
+      .filter((el) => el.getBoundingClientRect().right > pillBox.right + 0.5 || cut(el) > 0)
+      .map((el) => el.getAttribute('class')),
+    clashes,
+  };
+}
+
+test('a crowded header cuts the listener\'s place name before the session title', async () => {
+  const html = desktopPage(CROWDED).join('');
+  const crowded = http.createServer((req, res) => {
+    if (new URL(req.url, 'http://127.0.0.1').pathname !== '/') return answer(req, res, CROWDED);
+    res.writeHead(200, {'Content-Type': 'text/html; charset=utf-8'});
+    res.end(html);
+  });
+  await new Promise((resolve) => crowded.listen(0, '127.0.0.1', resolve));
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'header-crowded-'));
+  const chrome = await launchChrome(profileDir, '1920,955');
+  try {
+    const {Page} = await import('../../dev/poor-network/chrome.mjs');
+    const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
+    const {sessionId} = await chrome.cdp.send('Target.attachToTarget', {targetId, flatten: true});
+    const page = new Page(chrome.cdp, sessionId, targetId);
+    await page.send('Page.enable');
+    await page.send('Runtime.enable');
+    const measured = {};
+    for (const {width, height} of DESKTOP_SIZES) {
+      await page.send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: false});
+      await page.send('Page.navigate', {url: `http://127.0.0.1:${crowded.address().port}/?session=${SESSION_ID}`});
+      await until(() => page.evaluate('document.readyState === "complete" && innerWidth === ' + width
+        + ' && !!document.querySelector("#header-session-platform .listener-pill")'), 'the pill to show');
+      measured[width] = await page.evaluate(`(${measureHeader.toString()})()`);
+      if (width === 1920) await saveProofScreenshot(page);
+    }
+    for (const [width, {titleCut, chromeCut, clashes}] of Object.entries(measured)) {
+      assert.equal(titleCut, 0, `the title shows whole at ${width}: ${JSON.stringify(measured)}`);
+      assert.deepEqual(chromeCut, [], `the pill keeps all but the name whole at ${width}`);
+      assert.deepEqual(clashes, [], `no header item overlaps another at ${width}`);
+    }
+    assert.equal(measured[1920].more, '+1');
+    assert.equal(measured[2560].labelCut, 0, 'the place name fits at 2560');
+    assert.ok(measured[1920].labelCut > 0, `the place name gives way at 1920: ${JSON.stringify(measured)}`);
+    assert.equal(measured[3840].labelCut, 0, 'the place name shows whole where there is room');
+  } finally {
+    await stopChrome(chrome);
+    fs.rmSync(profileDir, {recursive: true, force: true});
+    crowded.closeAllConnections();
+    crowded.close();
+  }
+});
 
 test('a header whose paint script fails still shows its tabs', async () => {
   const chunks = desktopPage(DESKTOP_CASES[0]);

@@ -2,7 +2,7 @@
    A pill and a line show the scope words, then the place's name in one line: only the name ends in an ellipsis, with the
    full label on hover. */
 
-/* The header pill. It takes the place after the title, and the title keeps its room beside it. */
+/* The header pill. It takes the place after the title; the title keeps its room beside it (the header rules below). */
 .listener-pill {
   display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; min-width: 0; max-width: 380px;
   height: 26px; padding: 0 9px; border-radius: 7px; cursor: pointer; font-family: inherit; font-size: 12px;
@@ -21,6 +21,24 @@
 .lp-pause { display: inline-flex; align-items: center; flex-shrink: 0; color: #64748b; }
 @media (min-width: 769px) and (max-width: 964px) {
   .listener-pill { max-width: 230px; }
+}
+/* The room of a header with a pill goes to the title first, then to the place's name, then to the backend switch
+   (styles.css): the grow factors are that order. The pill's slot starts at the width of the pill without the name, so
+   the scope words, the badge and the counts stay whole. The grid gives that width: a flex pill's min-content counts
+   the whole name, and a grid pill's counts none of it. Up to 964px the header is the compact grid (chat-page.css), which
+   shows the slot only in its details drawer. */
+@media (min-width: 965px) {
+  main > header > #header-session-platform:not(.hidden):has(> .listener-pill) {
+    display: flex; flex: 1000 0 min-content; max-width: max-content;
+  }
+  #header-session-platform > .listener-pill { display: inline-grid; grid-auto-flow: column; flex: 1 1 auto; max-width: none; }
+  main > header:has(> #header-session-platform > .listener-pill) > #backend-badge { flex-grow: 1; }
+}
+/* Where the title starts from 15rem (styles.css), it grows to its own width before the others take any room. */
+@media (min-width: 1920px) {
+  main > header:has(> #header-session-platform > .listener-pill) > .flex-1.min-w-0 {
+    flex-grow: 1000000; max-width: max-content;
+  }
 }
 @media (max-width: 768px) {
   .listener-pill { max-width: calc(100vw - 68px); }

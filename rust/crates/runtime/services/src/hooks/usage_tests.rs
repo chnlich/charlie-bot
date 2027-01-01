@@ -1,10 +1,11 @@
 use crate::usage::{QuotaAccount, UsageSource};
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
+use serde_yaml::Mapping;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::RuntimeHooks;
-use crate::usage::{NativeCacheRead, UsageOps, UsageSourceImpl};
+use crate::usage::{NativeCacheRead, NativeInput, NativeScope, UsageOps, UsageSourceImpl};
 
 struct QuotaSource {
   error: Option<&'static str>,
@@ -31,8 +32,8 @@ fn source(name: &'static str, error: Option<&'static str>, calls: Arc<AtomicUsiz
     id_prefixes: &[],
     ids_by_config: false,
     run_logs_only: false,
-    native_input: crate::usage::NativeInput::Inclusive,
-    native_scope: crate::usage::NativeScope::PerRun,
+    native_input: NativeInput::Inclusive,
+    native_scope: NativeScope::PerRun,
     native_cache_read: NativeCacheRead::CachedTokens,
     implementation: Some(Arc::new(QuotaSource { error, calls })),
   }
@@ -47,7 +48,7 @@ fn option_of_type(backend_type: &str) -> BackendOption {
     prompt_overlay: None,
     billing: None,
     backend_type: backend_type.to_string(),
-    type_fields: serde_yaml::Mapping::new(),
+    type_fields: Mapping::new(),
     visible: true,
   }
 }

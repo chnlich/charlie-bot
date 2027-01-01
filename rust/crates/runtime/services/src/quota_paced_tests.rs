@@ -1,3 +1,4 @@
+use charliebot_core::accounts::ClaudeAccount;
 use charliebot_core::test_support::synthetic_config;
 use serde_json::json;
 use time::Duration;
@@ -31,10 +32,7 @@ fn pace(logins: &[Vec<Value>], age: Duration) -> QuotaPace {
   let mut readings = Map::new();
   for (index, windows) in logins.iter().enumerate() {
     let label = format!("login-{index}");
-    cfg.accounts.claude.push(charliebot_core::accounts::ClaudeAccount {
-      label: label.clone(),
-      config_dir: String::new(),
-    });
+    cfg.accounts.claude.push(ClaudeAccount { label: label.clone(), config_dir: String::new() });
     readings.insert(
       format!("claude:{label}"),
       json!({"fetched_at": at(-age), "windows": windows.clone()}),

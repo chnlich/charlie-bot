@@ -4,11 +4,11 @@
 //! `runtime_hooks` re-exports.
 
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_store::ChatEvent;
 use futures_util::future::BoxFuture;
 use std::sync::Arc;
 
-pub type StoredInputHook =
-  Arc<dyn Fn(charliebot_store::ChatEvent) -> BoxFuture<'static, ()> + Send + Sync>;
+pub type StoredInputHook = Arc<dyn Fn(ChatEvent) -> BoxFuture<'static, ()> + Send + Sync>;
 
 pub type ArmIdleFn = Arc<dyn Fn(String) -> BoxFuture<'static, anyhow::Result<()>> + Send + Sync>;
 

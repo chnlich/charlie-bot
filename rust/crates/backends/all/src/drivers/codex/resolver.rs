@@ -1,8 +1,8 @@
 //! The codex usage resolver (`CodexUsageResolver`): one session's context reading from its rollout.
 //!
-//! The registry's resolver trait takes the session's id and metadata only. The rollout home comes from the
-//! codex package's registered host. The config and store values the resolver reads come from [`UsageHost`],
-//! retained by the resolver constructed for the usage owner.
+//! The registry's resolver trait takes the session's id and metadata only. The rollout home comes
+//! from the codex package's registered host. The config and store values the resolver reads come
+//! from [`UsageHost`], retained by the resolver constructed for the usage owner.
 
 use std::collections::HashMap;
 use std::fs;
@@ -133,7 +133,8 @@ impl CodexUsageResolver {
     ])))
   }
 
-  /// The codex thread id of a session: the persisted one, else the first one the chat-events file names.
+  /// The codex thread id of a session: the persisted one, else the first one the chat-events file
+  /// names.
   fn thread_id(
     &self,
     host: &dyn CodexSessionHost,

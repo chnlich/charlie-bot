@@ -621,11 +621,11 @@ impl SessionUsage {
 
   /// The context state read from the live log's tail, or `None` when the session needs the whole fold.
   ///
-  /// Both numbers come from the log's end: the last reading event and the compaction records after it fix the
-  /// context tokens, and the newest timestamped assistant or result fixes the request time. The walk stops once it
-  /// holds both, so a large log costs the tail's bytes, not the log's. A backend with a usage resolver reads its
-  /// context from its own records, and a warm event cache already folds from memory, so those sessions keep the
-  /// whole fold.
+  /// Both numbers come from the log's end: the last reading event and the compaction records after
+  /// it fix the context tokens, and the newest timestamped assistant or result fixes the request
+  /// time. The walk stops once it holds both, so a large log costs the tail's bytes, not the log's.
+  /// A backend with a usage resolver reads its context from its own records, and a warm event cache
+  /// already folds from memory, so those sessions keep the whole fold.
   fn context_state_from_tail(
     &self,
     session_id: &str,

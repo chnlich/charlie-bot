@@ -291,9 +291,10 @@ pub(crate) struct BackendReadingLimitsRegistration {
   pub limits: BackendReadingLimitsFn,
 }
 
-/// The reader of one backend type's usage from the backend's own records (`register_usage_resolver`). A resolver
-/// returns the usage object for the session, or `None`. It takes no session events: loading them reads the whole log, so
-/// a resolver that needs an event searches the log itself.
+/// The reader of one backend type's usage from the backend's own records
+/// (`register_usage_resolver`). A resolver returns the usage object for the session, or `None`. It
+/// takes no session events: loading them reads the whole log, so a resolver that needs an event
+/// searches the log itself.
 pub trait UsageResolver: Send + Sync {
   fn resolve(
     &self,

@@ -28,6 +28,7 @@ const LOCK = path.join(path.dirname(IMPROVE_DIR), 'poor-network', 'lock.sh');
 const LOCK_FILE = 'pn-runs/.bench.lock';
 const REAL_GREP = execFileSync('bash', ['-c', 'command -v grep'], { encoding: 'utf8' }).trim();
 const REAL_CAT = execFileSync('bash', ['-c', 'command -v cat'], { encoding: 'utf8' }).trim();
+const REAL_SLEEP = execFileSync('bash', ['-c', 'command -v sleep'], { encoding: 'utf8' }).trim();
 
 function scratch(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -931,6 +932,24 @@ function perfMeasurementSide(dir, home, loadavg, trialBody, commandArgs, extraEn
   };
 }
 
+// A `sleep` stub for the gate's 15 s pause: it appends the pause to the log, writes the next load into the fixture and
+// returns at once, so a case runs the wait without waiting. Every other sleep is the real one.
+function stubLoadPause(dir, side, nextLoadavg) {
+  const binDir = path.join(dir, 'loadavg-bin');
+  const log = path.join(dir, 'load-pauses');
+  fs.writeFileSync(path.join(binDir, 'sleep'), [
+    '#!/usr/bin/env bash',
+    'if [[ $1 == 15 ]]; then',
+    `  echo "$1" >>${JSON.stringify(log)}`,
+    `  printf '%s\\n' ${JSON.stringify(nextLoadavg)} >${JSON.stringify(path.join(dir, 'loadavg'))}`,
+    '  exit 0',
+    'fi',
+    `exec ${JSON.stringify(REAL_SLEEP)} "$@"`,
+    '',
+  ].join('\n'), { mode: 0o755 });
+  return log;
+}
+
 // A side the capacity gate refused leaves nothing behind: no evidence directory or record, no bench lock file, no
 // marker root, no trial pid file and no trial tree or temp root.
 function assertGateStartedNothing(side) {
@@ -943,14 +962,14 @@ function assertGateStartedNothing(side) {
   }
 }
 
-test('a perf measurement side at load5 10.00 or more exits 10 as a capacity skip and starts nothing', () => {
+test('a perf measurement side at load5 10.00 or more exits 10 through the whole wait exits 10 and starts nothing', () => {
   const home = scratch('trial-side-home-');
   const dir = scratch('trial-side-run-');
   try {
     for (const loadavg of ['0.50 10.00 0.40 1/2 345\n', '0.50 12.34 0.40 1/2 345\n']) {
       // The preload-pair arguments put the setup dry run, which starts Chrome, on the path the gate must precede.
       const side = perfMeasurementSide(dir, home, loadavg, TRIAL_STUB,
-        ['--preload-pair', '--only-row', 'chat-repeat', 'label']);
+        ['--preload-pair', '--only-row', 'chat-repeat', 'label'], { IMPROVE_TRIAL_LOAD_WAIT_SECONDS: '1' });
       const run = spawnSync('bash', side.args, { env: side.env, encoding: 'utf8', timeout: 30000 });
       const load5 = loadavg.split(' ')[1];
       assert.equal(run.status, 10, run.stderr);
@@ -958,10 +977,54 @@ test('a perf measurement side at load5 10.00 or more exits 10 as a capacity skip
       assert.ok(run.stderr.includes(os.hostname()), run.stderr);
       assert.ok(run.stderr.includes(`load5 ${load5}`), run.stderr);
       assert.match(run.stderr, /threshold 10/);
-      assert.match(run.stderr, /measurement side was not started/);
+      assert.match(run.stderr, /measurement side was not started; waited \d+ s/);
+      assert.match(run.stderr, /load wait ended after \d+ s/);
       assert.doesNotMatch(run.stderr, /setup check|setup dry run/, run.stderr);
       assertGateStartedNothing(side);
     }
+  } finally {
+    cleanupTest({ roots: [home, dir] });
+  }
+});
+
+test('a perf measurement side waits while load5 is high and runs once it falls below 10', () => {
+  const home = scratch('trial-side-home-');
+  const dir = scratch('trial-side-run-');
+  try {
+    const side = perfMeasurementSide(dir, home, '0.50 11.07 0.75 2/345 6789\n', TREE_STUB, ['label'],
+      { STUB_QUICK: '1' });
+    const pauses = stubLoadPause(dir, side, '0.50 9.50 0.75 2/345 6789');
+    const run = spawnSync('bash', side.args, { env: side.env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(fs.readFileSync(pauses, 'utf8'), '15\n');
+    assert.match(run.stderr, /load wait ended after \d+ s; last load5 9\.50/);
+    assert.doesNotMatch(run.stderr, /capacity-skip/);
+    assert.ok(sideRecordLines(side.evidence).includes('exit_status=0'));
+  } finally {
+    cleanupTest({ roots: [home, dir] });
+  }
+});
+
+test('a SIGTERM while a perf side waits for the load ends it with no lock, record or trial', async () => {
+  const home = scratch('trial-side-home-');
+  const dir = scratch('trial-side-run-');
+  try {
+    const side = perfMeasurementSide(dir, home, '0.50 11.07 0.75 2/345 6789\n', TRIAL_STUB, ['label']);
+    const child = spawn('bash', side.args, { env: side.env, stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.setEncoding('utf8');
+    // `close` also waits for stderr's last holder, so a sleep that outlived the side would fail the time bound.
+    const closed = new Promise((resolve) => child.on('close', (code) => resolve(code)));
+    await new Promise((resolve) => child.stderr.on('data', (data) => {
+      stderr += data;
+      if (stderr.includes('waiting up to 900 s')) resolve();
+    }));
+    const signalled = Date.now();
+    child.kill('SIGTERM');
+    assert.equal(await closed, 143, stderr);
+    assert.ok(Date.now() - signalled < 10000, 'the stopped side did not end at once');
+    assert.match(stderr, /stopped by TERM after \d+ s of waiting/);
+    assertGateStartedNothing(side);
   } finally {
     cleanupTest({ roots: [home, dir] });
   }

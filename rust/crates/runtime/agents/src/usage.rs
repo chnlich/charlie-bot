@@ -663,6 +663,10 @@ impl SessionUsage {
     session_id: &str,
     meta: &SessionMetadata,
   ) -> StoreResult<(Value, UsageFold)> {
+    // The window is read before the fold is kept. A bootstrap reads the window as soon as it finds a
+    // kept fold, and a pool session's first read walks its run records.
+    let window_option =
+      request_probe::timed(|p| &mut p.live_usage_window, || self.window_option(meta))?;
     let fold = request_probe::timed(|p| &mut p.live_usage_fold, || self.fold_cached(session_id))?;
     self.log_cost_error_once(session_id, &fold);
     if let Some(resolver) = self.usage_resolver(&meta.backend)? {
@@ -676,8 +680,6 @@ impl SessionUsage {
         return Ok((Value::Object(usage), fold));
       }
     }
-    let window_option =
-      request_probe::timed(|p| &mut p.live_usage_window, || self.window_option(meta))?;
     let usage = fold.resolve(&self.registry, usage_run_kind(meta), window_option.as_ref())?;
     Ok((Value::Object(usage), fold))
   }

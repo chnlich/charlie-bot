@@ -80,6 +80,7 @@ pub mod runtime_signal;
 pub mod secret_mask;
 pub mod served_tree;
 pub mod server_flags;
+pub mod session_fields;
 pub mod session_memo;
 pub mod shell_word;
 pub mod slack_permalink;

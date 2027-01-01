@@ -47,6 +47,7 @@ members = [
     "crates/features/web_search",
     "crates/runtime/backend_check",
     "crates/runtime/store",
+    "crates/runtime/state-db",
     "crates/runtime/services",
     "crates/runtime/session-api",
     "crates/runtime/triggers",
@@ -194,6 +195,7 @@ charliebot-wiring = { path = "crates/app/wiring" }
 charliebot-html = { path = "crates/infra/html" }
 charliebot-services = { path = "crates/runtime/services" }
 charliebot-store = { path = "crates/runtime/store" }
+charliebot-state-db = { path = "crates/runtime/state-db" }
 charliebot-session-api = { path = "crates/runtime/session-api" }
 charliebot-shell-harness = { path = "crates/infra/shell-harness" }
 charliebot-side-question = { path = "crates/features/side_question" }

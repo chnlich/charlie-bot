@@ -1,6 +1,9 @@
 //! Session and thread metadata models with the stored key ordering, and the `metadata.json` file rules every
 //! reader and writer of the file kind shares.
 
+pub use charliebot_core::session_fields::{
+  PARENT_SESSION_ID, SCHEDULED_TASK, SUCCESSOR_SESSION_ID, TASK_PARENT_ID_FIELD,
+};
 use std::collections::HashSet;
 use std::fmt::{self, Display, Formatter};
 use std::io::ErrorKind;
@@ -52,8 +55,6 @@ pub const SCHEDULE_TASK: &str = "schedule_task";
 /// row fields read these names from here.
 pub const SCHEDULE_FIELDS: [&str; 5] =
   [SCHEDULE_CRON, SCHEDULE_ENABLED, SCHEDULE_NEXT_RUN, SCHEDULE_TIMEZONE, SCHEDULE_ALLOW_FAILURE];
-/// The cron slot's field naming the task bound to the session's schedule.
-pub const SCHEDULED_TASK: &str = "scheduled_task";
 /// The cron slot's field holding each bound task's schedule state, keyed by task name. Its value is an object whose
 /// entry for a task holds that task's `LAST_SCHEDULED_RUN`, `LAST_SCHEDULED_CRON` and `LAST_RUN_STATUS`, so every task
 /// bound to a session keeps its own entry.
@@ -126,15 +127,6 @@ pub const NEXT_TRIGGER_AT: &str = "next_trigger_at";
 pub const ARCHIVE_OFFSET: &str = "archive_offset";
 /// The session-metadata field holding each rated round's feedback, keyed by the rated event's id.
 pub const ROUND_RATINGS: &str = "round_ratings";
-/// The session-metadata field holding the parent session's id. The delegate route's response carries the same name,
-/// so it is spelled once, here.
-pub const PARENT_SESSION_ID: &str = "parent_session_id";
-/// The session-metadata field holding the id of the session that took over this one's work. The Discord, Feishu and
-/// Slack packages place their metadata fields after it, so it is spelled once, here.
-pub const SUCCESSOR_SESSION_ID: &str = "successor_session_id";
-/// The session-metadata field holding the id of the session that delegated this task. The create and patch requests
-/// and the reparent control event carry the same name, so it is spelled once, here.
-pub const TASK_PARENT_ID_FIELD: &str = "task_parent_id";
 /// The task-spec field saying whether the run keeps its worktree after it ends. The delegate request and the stored
 /// thread record carry the same name, so it is spelled once, here.
 pub const KEEP_WORKTREE_FIELD: &str = "keep_worktree";

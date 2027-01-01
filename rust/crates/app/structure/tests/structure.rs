@@ -37,7 +37,8 @@ const CHAT_CHANNELS: [&str; 4] = ["slack", "discord", "feishu", "github"];
 ///
 /// A runtime crate depends only on its own layer or a lower layer. The table must cover every runtime crate and name
 /// no missing one.
-const RUNTIME_LAYERS: [(&str, usize); 8] = [
+const RUNTIME_LAYERS: [(&str, usize); 9] = [
+  ("state-db", 1),
   ("store", 1),
   ("services", 2),
   ("user_text_checks", 3),
@@ -1067,9 +1068,8 @@ const OWNER_TABLE: &[OwnerRow] = &[
   },
   OwnerRow {
     name: "retry_of_run_id",
-    owner: "runtime/store",
-    hint: "Use `charliebot_store::run_records::RETRY_OF_RUN_ID_FIELD`; the run metadata file names a retry's run \
-           under it.",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::session_fields::RETRY_OF_RUN_ID_FIELD`.",
   },
   OwnerRow {
     name: "review_of_run_id",
@@ -1792,8 +1792,8 @@ const OWNER_TABLE: &[OwnerRow] = &[
   },
   OwnerRow {
     name: "scheduled_task",
-    owner: "runtime/store",
-    hint: "Use `charliebot_store::metadata::SCHEDULED_TASK`.",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::session_fields::SCHEDULED_TASK`.",
   },
   OwnerRow {
     name: "last_scheduled_run",
@@ -1872,18 +1872,18 @@ const OWNER_TABLE: &[OwnerRow] = &[
   },
   OwnerRow {
     name: "parent_session_id",
-    owner: "runtime/store",
-    hint: "Use `charliebot_store::metadata::PARENT_SESSION_ID`.",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::session_fields::PARENT_SESSION_ID`.",
   },
   OwnerRow {
     name: "successor_session_id",
-    owner: "runtime/store",
-    hint: "Use `charliebot_store::metadata::SUCCESSOR_SESSION_ID`.",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::session_fields::SUCCESSOR_SESSION_ID`.",
   },
   OwnerRow {
     name: "task_parent_id",
-    owner: "runtime/store",
-    hint: "Use `charliebot_store::metadata::TASK_PARENT_ID_FIELD`.",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::session_fields::TASK_PARENT_ID_FIELD`.",
   },
   OwnerRow {
     name: "has_pending_trigger",
@@ -4947,6 +4947,7 @@ fn the_checks_find_each_break() {
   assert_eq!(
     stale_layer_failures(&groups),
     vec![
+      "state-db: names no runtime module; remove it from the layer table.".to_string(),
       "user_text_checks: names no runtime module; remove it from the layer table.".to_string(),
       "session-api: names no runtime module; remove it from the layer table.".to_string(),
     ],

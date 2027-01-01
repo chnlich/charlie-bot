@@ -1506,6 +1506,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "charliebot-state-db"
+version = "0.1.0"
+dependencies = [
+ "charliebot-core",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "charliebot-store"
 version = "0.1.0"
 dependencies = [

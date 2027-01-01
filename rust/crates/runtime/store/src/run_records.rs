@@ -1,6 +1,7 @@
 //! Persisted run records and their chat-log facts.
 
 use charliebot_core::off_worker::off_worker;
+pub use charliebot_core::session_fields::RETRY_OF_RUN_ID_FIELD;
 use std::collections::{HashMap, HashSet};
 use std::fmt::{self, Display, Formatter};
 use std::fs::{self, DirEntry};
@@ -87,9 +88,6 @@ pub const STARTED_AT_FIELD: &str = "started_at";
 /// The run metadata file's field naming the run's end time, null until the run ends. A reader of the file, such as
 /// the switch helper's live-run scan, takes the name from here.
 pub const ENDED_AT_FIELD: &str = "ended_at";
-/// The run metadata file's field naming the run that a retry run re-runs. The switch helper's successor scan and the
-/// mock home's seeded runs take the name from here.
-pub const RETRY_OF_RUN_ID_FIELD: &str = "retry_of_run_id";
 /// The exit codes a process ends with when SIGTERM stops it: 143 when the agent exits on the
 /// signal, -15 when the signal kills it.
 pub const SIGTERM_EXIT_CODES: [i32; 2] = [143, -15];

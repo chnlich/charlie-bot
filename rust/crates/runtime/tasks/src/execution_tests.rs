@@ -3,7 +3,13 @@ use super::{
   native_continuation_matches, nearest_existing_ancestor,
 };
 use charliebot_core::config::BackendOption;
+use charliebot_store::metadata::SessionMetadata;
 use charliebot_store::{StoreError, control_events};
+use serde_json::Value;
+use std::sync::Arc;
+use tempfile::TempDir;
+
+use crate::task_runtime::TaskRuntime;
 
 #[test]
 fn out_of_space_errors_are_found_through_context_and_cause() {
@@ -466,12 +472,7 @@ fn failover_retry_id_is_the_stored_id_of_the_failover_request() {
 /// A manager session whose `run-switch` run directory exists, and the pending intent of a turn-start switch on it.
 async fn turn_start_switch_fixture(
   request_id: &str,
-) -> (
-  tempfile::TempDir,
-  std::sync::Arc<crate::task_runtime::TaskRuntime>,
-  charliebot_store::metadata::SessionMetadata,
-  serde_json::Value,
-) {
+) -> (TempDir, Arc<TaskRuntime>, SessionMetadata, Value) {
   use charliebot_core::event_types;
   use serde_json::json;
 

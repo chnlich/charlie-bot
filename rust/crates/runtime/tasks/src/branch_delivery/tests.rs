@@ -3,8 +3,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
+use tempfile::TempDir;
 
 use super::*;
+use crate::land::LandState;
+use crate::land_queue::merge::QueueWait;
 
 const BRANCH: &str = "feature";
 
@@ -18,7 +21,7 @@ fn commit(repo: &Path, file: &str, content: &str) -> String {
 /// One venue: a bare origin that holds `main`, a checkout on the task branch with one commit past `main`, a profile
 /// home whose credentials hold `secret`, and the task's session directory.
 struct Venue {
-  _root: tempfile::TempDir,
+  _root: TempDir,
   origin: PathBuf,
   repo: PathBuf,
   home: PathBuf,
@@ -62,7 +65,7 @@ impl Venue {
       branch_name: BRANCH.to_string(),
       session_dir: self.session_dir.clone(),
       queue_program: PathBuf::from("charliebot"),
-      queue_wait: crate::land_queue::merge::QueueWait::WAKE,
+      queue_wait: QueueWait::WAKE,
       session_cgroup: crate::land_queue::wake_cgroup::test_config(self._root.path()),
     }
   }
@@ -121,10 +124,7 @@ async fn publishing_pushes_the_task_branch_records_the_approval_and_leaves_the_b
     Some(record.clone())
   );
   assert!(!land::is_landed(&record.state), "an approval is not a landing");
-  assert_eq!(
-    land::LandState::try_from(record.state.as_str()).expect("the state parses").exit_code(),
-    0
-  );
+  assert_eq!(LandState::try_from(record.state.as_str()).expect("the state parses").exit_code(), 0);
 
   // The completion side reads git and the record only, so a second read, as a restart's replay makes, agrees.
   for _ in 0..2 {

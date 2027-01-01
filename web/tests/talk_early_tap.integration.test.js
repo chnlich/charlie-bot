@@ -144,7 +144,7 @@ const RECORD_ORDER = `if (location.href.startsWith('http')) {
 
 // A page on the served document at one size, with the voice fakes in place before its scripts run. `sessions` is the
 // sessions whose events the fake answers; the reads of any other session pass through to the server.
-async function openPage(chrome, base, size, {url, sessions = [], userAgent = null} = {}) {
+async function openPage(chrome, base, size, {url, sessions = [], userAgent = null, seed: extra = ''} = {}) {
   const {Page} = await import('../../dev/poor-network/chrome.mjs');
   const {targetId} = await chrome.cdp.send('Target.createTarget', {url: 'about:blank'});
   const {sessionId: cdpSession} = await chrome.cdp.send('Target.attachToTarget', {targetId, flatten: true});
@@ -157,7 +157,7 @@ async function openPage(chrome, base, size, {url, sessions = [], userAgent = nul
   const seed = `if (location.href.startsWith('http')) {
     window.__fake.sessions = ${JSON.stringify(sessions)};
   }`;
-  await page.send('Page.addScriptToEvaluateOnNewDocument', {source: FAKE_VOICE + seed});
+  await page.send('Page.addScriptToEvaluateOnNewDocument', {source: FAKE_VOICE + seed + extra});
   if (userAgent) {
     await page.send('Emulation.setUserAgentOverride', {userAgent});
     await page.send('Page.addScriptToEvaluateOnNewDocument', {source: RECORD_ORDER});
@@ -235,14 +235,14 @@ after(() => {
 const TRIAL_STATE = `document.getElementById('talk-trial')?.dataset.key`;
 
 // A page on an ordinary session. `run(page, server)` gets it before any tap.
-async function withTrialPage(size, {address = `/?session=${SESSION_ID}`, userAgent, ...serverOptions}, run) {
+async function withTrialPage(size, {address = `/?session=${SESSION_ID}`, userAgent, seed, ...serverOptions}, run) {
   const server = await startServer({parts: renderTalkParts(), ...serverOptions});
   // A server left listening keeps the test file's process alive after its last test, so a failure to open the page
   // closes it too.
   let targetId = null;
   try {
     const opened = await openPage(chrome, server.base, size,
-      {url: server.base + address, userAgent,
+      {url: server.base + address, userAgent, seed,
         sessions: [{id: TRIAL_SESSION, name: 'Trial', unread: false, messages: []}]});
     targetId = opened.targetId;
     const {page} = opened;
@@ -751,4 +751,132 @@ test('the front\'s own audio in the microphone at -20, -30 and -45 dB starts no 
         `window.__fake.sent.filter((frame) => frame.realtimeInput?.activityStart).length`), 1, `${echoDb} dB`);
     });
   }
+});
+
+
+// A picture-in-picture window the test can refuse, close and watch, and a page it can hide. `__order` takes the
+// request beside RECORD_ORDER's microphone and context entries.
+const FAKE_WINDOW = `if (location.href.startsWith('http')) {
+  const fake = window.__window = {element: null, requests: 0, refuse: false};
+  Object.defineProperty(document, 'pictureInPictureEnabled', {get: () => true});
+  HTMLVideoElement.prototype.requestPictureInPicture = function () {
+    fake.requests += 1;
+    window.__order?.push('window');
+    if (fake.refuse || !navigator.userActivation.isActive) {
+      return Promise.reject(new DOMException('the synthetic window is refused', 'NotAllowedError'));
+    }
+    fake.element = this;
+    return Promise.resolve({});
+  };
+  document.exitPictureInPicture = () => {
+    const video = fake.element;
+    fake.element = null;
+    video.dispatchEvent(new Event('leavepictureinpicture'));
+    return Promise.resolve();
+  };
+  fake.see = (state) => {
+    Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => state});
+    document.dispatchEvent(new Event('visibilitychange'));
+    return true;
+  };
+}`;
+
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const RUNNING = `document.getElementById('talk-trial').classList.contains('running')`;
+const LIVE_TRACKS = `window.__fake.micStreams.flatMap((s) => s.getTracks()).filter((t) => t.readyState === 'live').length`;
+
+// An Android phone's talk, listening, with a tone in its microphone, its notes and polls counted.
+async function withAndroidTalk({refuse = false} = {}, run) {
+  const size = SIZES[1];
+  await withTrialPage(size, {userAgent: ANDROID, seed: FAKE_WINDOW}, async (page) => {
+    await page.evaluate(`window.__window.refuse = ${refuse}; true`);
+    await tapSelector(page, '#btn-talk', size.touch);
+    await until(() => page.evaluate(`${TRIAL_STATE} === 'listening'`), 'the talk to listen', 60000);
+    await page.evaluate(`(() => {
+      window.__fake.micGain.value = 0.3;
+      window.__notes = 0;
+      const notes = window.talkFallingNotes;
+      window.talkFallingNotes = () => { window.__notes += 1; notes(); };
+      window.__polls = 0;
+      const faked = window.fetch;
+      window.fetch = (path, init) => {
+        if (String(path).includes('/events')) window.__polls += 1;
+        return faked(path, init);
+      };
+      return true;
+    })()`);
+    await run(page, size);
+  });
+}
+
+test('with the window open a hidden page keeps its talk, and stopping the talk closes the window', async () => {
+  await withAndroidTalk({}, async (page, size) => {
+    const order = await page.evaluate('window.__order');
+    assert.ok(order.indexOf('window') < order.indexOf('mic'), `the window is asked for first: ${order}`);
+    await until(() => page.evaluate('window.__window.element !== null'), 'the window to open');
+    // Quiet, then speech that starts behind the other app: its blocks go to the front.
+    await page.evaluate('window.__fake.micGain.value = 0.001; true');
+    await pause(2000);
+    await page.evaluate(`window.__window.see('hidden')`);
+    const counts = () => page.evaluate('[window.__fake.sent.length, window.__polls]');
+    const [sent, polls] = await counts();
+    await page.evaluate('window.__fake.micGain.value = 0.3; true');
+    await until(async () => {
+      const now = await counts();
+      return now[0] > sent + 5 && now[1] > polls + 1;
+    }, 'microphone blocks and polls behind another app', 15000);
+    assert.equal(await page.evaluate(RUNNING), true, 'the talk goes on');
+    assert.equal(await page.evaluate('window.__fake.socket.readyState'), 1, 'the connection stays');
+    await page.evaluate(`window.__window.see('visible')`);
+    await tapSelector(page, '#talk-trial-toggle', size.touch);
+    await until(() => page.evaluate(`!${RUNNING} && window.__window.element === null`), 'the window to close');
+    assert.equal(await page.evaluate(LIVE_TRACKS), 0, 'no microphone stays open');
+    assert.equal(await page.evaluate('window.__notes'), 0);
+  });
+});
+
+test('closing the window ends the talk once when the page is hidden, and not when it is in front', async () => {
+  await withAndroidTalk({}, async (page) => {
+    await until(() => page.evaluate('window.__window.element !== null'), 'the window to open');
+    await page.evaluate('document.exitPictureInPicture(); true');
+    await pause(1500);
+    assert.equal(await page.evaluate(RUNNING), true, 'closed in front: the talk goes on');
+  });
+  await withAndroidTalk({}, async (page) => {
+    await until(() => page.evaluate('window.__window.element !== null'), 'the window to open');
+    await page.evaluate(`window.__window.see('hidden') && (document.exitPictureInPicture(), true)`);
+    await until(() => page.evaluate(`!${RUNNING}`), 'the talk to end', 15000);
+    await until(() => page.evaluate('window.__fake.socket.readyState === 3'), 'the connection to close');
+    await pause(500);
+    assert.equal(await page.evaluate('window.__notes'), 1, 'one pair of falling notes');
+    assert.equal(await page.evaluate(LIVE_TRACKS), 0, 'no microphone stays open');
+  });
+});
+
+test('a refused window leaves a hidden page ending its talk as a desktop one does', async () => {
+  await withAndroidTalk({refuse: true}, async (page) => {
+    await page.evaluate(`window.__window.see('hidden')`);
+    await until(() => page.evaluate(`!${RUNNING}`), 'the talk to end');
+    assert.equal(await page.evaluate(LIVE_TRACKS), 0, 'no microphone stays open');
+    await page.evaluate(`window.__window.see('visible')`);
+    await until(() => page.evaluate(`${TRIAL_STATE} === 'listening'`), 'the talk to start again', 30000);
+  });
+});
+
+test('an ended or silenced microphone is opened again', async () => {
+  await withAndroidTalk({}, async (page) => {
+    await until(() => page.evaluate('window.__window.element !== null'), 'the window to open');
+    const streams = () => page.evaluate('window.__fake.micStreams.length');
+    const before = await streams();
+    await page.evaluate(`window.__fake.micStreams.at(-1).getTracks()[0].dispatchEvent(new Event('ended')); true`);
+    await until(async () => await streams() === before + 1, 'another microphone');
+    assert.equal(await page.evaluate(RUNNING), true);
+    // The fake microphone gives zeros at no gain.
+    await page.evaluate(`window.__fake.micGain.value = 0; window.__window.see('hidden')`);
+    await until(() => page.evaluate('window.__notes === 1'), 'the notes for a silent microphone', 15000);
+    await page.evaluate(`window.__window.see('visible')`);
+    await until(async () => await streams() === before + 2, 'the microphone after the silent one');
+    assert.equal(await page.evaluate(RUNNING), true);
+    assert.equal(await page.evaluate(LIVE_TRACKS), 1, 'one microphone is open');
+  });
 });

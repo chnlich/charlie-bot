@@ -225,8 +225,9 @@ async function talkOpenMicFirst(mediaDevices) {
 
 // The microphone with echo cancellation requested. `onChunk(samples, rate)` gets each block of samples the browser
 // captures. A browser that refuses the request makes `start` reject with the browser's error. `prepare(context)`, when
-// given, answers the capture to use in place of talkScriptCapture, before the microphone opens.
-function talkMic(mediaDevices, audioContextFactory, prepare = null) {
+// given, answers the capture to use in place of talkScriptCapture, before the microphone opens. `onEnded()`, when given,
+// runs when the browser or the system ends the open track.
+function talkMic(mediaDevices, audioContextFactory, prepare = null, onEnded = null) {
   let stream = null;
   let context = null;
   let detach = null;
@@ -268,6 +269,7 @@ function talkMic(mediaDevices, audioContextFactory, prepare = null) {
           return;
         }
         stream = opened;
+        if (onEnded) for (const track of stream.getTracks()) track.addEventListener('ended', onEnded);
         resume();
         const source = context.createMediaStreamSource(stream);
         detach = attach(context, source, onChunk);

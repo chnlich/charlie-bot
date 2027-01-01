@@ -24,6 +24,7 @@ const TALK_SCRIPTS = [
   'talk-trial-client.js',
   'talk-trial-follow.js',
   'talk-trial-side.js',
+  'talk-trial-window.js',
   'talk-trial-page.js',
 ];
 const TRIAL = 'session-trial';
@@ -463,6 +464,7 @@ function loadAdapter({sessionId = TRIAL, url = '/?session=' + TRIAL} = {}) {
     document,
     location,
     history,
+    navigator: {userAgent: ''},
     SESSION_ID: sessionId,
     TALK_TRIAL_SESSION: TRIAL,
     loadPageStyles: () => Promise.resolve(),
@@ -475,7 +477,7 @@ function loadAdapter({sessionId = TRIAL, url = '/?session=' + TRIAL} = {}) {
   context.window = context;
   context.globalThis = context;
   vm.createContext(context);
-  for (const name of ['talk-address.js', 'talk-trial-page.js']) {
+  for (const name of ['talk-address.js', 'talk-trial-window.js', 'talk-trial-page.js']) {
     vm.runInContext(readPackageStatic('features', 'talk', name), context, {filename: name});
   }
   return {context, document, elements, location, tab: tabs[0], switches};

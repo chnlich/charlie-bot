@@ -205,7 +205,8 @@ function talkPageDom() {
 }
 
 test('the talk package registers its tab', () => {
-  const {tabs} = loadPackageScripts('talk', ['talk-trial-page.js'], {
+  const {tabs} = loadPackageScripts('talk', ['talk-trial-window.js', 'talk-trial-page.js'], {
+    navigator: {userAgent: ''},
     ...talkPageDom(),
     loadPageStyles: () => Promise.resolve(),
   });

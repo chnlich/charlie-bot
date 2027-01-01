@@ -152,3 +152,21 @@ body:has(#concurrency-panel:not([hidden])) #ext-usage-toggle { display: none; }
 .quota-fill.quota-warn { background: #b45309; }
 .quota-fill.quota-critical { background: #b91c1c; }
 .quota-pct, .quota-at { position: relative; padding: 0 6px; white-space: nowrap; }
+
+#ext-usage-strip [data-key]:has(.quota-groups) { align-items: flex-start; }
+#ext-usage-strip [data-key]:has(.quota-groups) > :not(.provider-pill) { line-height: 20px; }
+#ext-usage-strip [data-key] .quota-groups {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 16px;
+  min-width: 0;
+  flex: 1 1 20rem;
+}
+#ext-usage-strip [data-key] .quota-group {
+  min-height: 20px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+#ext-usage-strip [data-key] .quota-group .w-24 { flex: 0 1 4rem; min-width: 1.25rem; }
+#ext-usage-strip .quota-left { color: #94a3b8; }
+#ext-usage-strip .quota-left:empty { display: none; }

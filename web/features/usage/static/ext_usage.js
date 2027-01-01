@@ -58,7 +58,10 @@ function _sampledAtMs(providerData) {
 
 function _windowLabel(win) {
   if (typeof win.window_name === 'string' && win.window_name !== '') return win.window_name;
-  const windowMinutes = win.window_minutes;
+  return _windowLength(win.window_minutes);
+}
+
+function _windowLength(windowMinutes) {
   if (!Number.isFinite(windowMinutes) || windowMinutes <= 0) return '?';
   if (windowMinutes % 1440 === 0) return (windowMinutes / 1440) + 'd';
   if (windowMinutes % 60 === 0) return (windowMinutes / 60) + 'h';
@@ -213,18 +216,87 @@ function _bucketFieldPrefix(displayLabel) {
   return displayLabel.slice(0, -1).toLowerCase().replace(/[^a-z0-9]+/g, '-');
 }
 
-function _buildBucket(row, win, providerData) {
+function _windowGroups(windows) {
+  const groups = new Map();
+  for (const win of windows) {
+    const length = _windowLength(win.window_minutes);
+    if (length === '?' || typeof win.window_name !== 'string' || !win.window_name.startsWith(length + ' ')) return null;
+    const name = win.window_name.slice(length.length + 1).trim();
+    if (!name) return null;
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(win);
+  }
+  return groups;
+}
+
+function _tightestWindow(windows) {
+  const pct = win => _isExpiredReading(win) || !Number.isFinite(win.utilization)
+    ? -Infinity : Math.round(win.utilization);
+  const reset = win => Number.isFinite(_parseTimestampMs(win.resets_at)) ? _parseTimestampMs(win.resets_at) : -Infinity;
+  return windows.reduce((best, win) => {
+    if (pct(win) === pct(best)) return reset(win) > reset(best) ? win : best;
+    return pct(win) > pct(best) ? win : best;
+  });
+}
+
+function _groupReset(win) {
+  const at = _parseTimestampMs(win.resets_at);
+  if (_isExpiredReading(win) || !Number.isFinite(at)) return '';
+  if (win.window_minutes < 1440) return 'until ' + _formatLocalHM(at);
+  return _formatCountdown(win).replace('reset overdue', 'overdue');
+}
+
+function _buildGroupedBuckets(row, groups, providerData) {
+  const box = _el('span', 'quota-groups');
+  box.setAttribute('role', 'img');
+  row.appendChild(box);
+  const readings = [];
+  for (const [name, windows] of groups) {
+    const shown = _tightestWindow(windows);
+    const refs = _buildBucket(box, shown, providerData, name);
+    readings.push({name, windows, shown, refs});
+  }
+  return () => {
+    const statements = readings.map(({name, windows, shown, refs}) => {
+      _paintBucket(refs, shown, providerData);
+      const details = windows.map(win => {
+        const reset = _groupReset(win);
+        const expired = _isExpiredReading(win);
+        const pct = Number.isFinite(win.utilization) ? Math.round(win.utilization) + '%' : 'unknown';
+        const value = expired ? 'reading expired' : pct;
+        const selected = win === shown;
+        if (selected && !refs.soonEl) {
+          const left = expired ? 'expired' : reset.replace(/^resets in /, '');
+          refs.leftEl.textContent = left ? '· ' + left : '';
+        }
+        return _windowLength(win.window_minutes) + ' ' + value + (reset ? ', ' + reset : '')
+          + (selected && windows.length > 1 ? ' (shown)' : '');
+      });
+      return name + ': ' + details.join('; ');
+    });
+    box.title = statements.join('. ') + '.';
+    box.setAttribute('aria-label', box.title);
+  };
+}
+
+function _buildBucket(row, win, providerData, groupName) {
   const label = _windowLabel(win);
   const scopeLabel = win.scope_label;
   const scoped = typeof scopeLabel === 'string' && scopeLabel !== '';
   const displayLabel = label + (scoped ? ' ' + scopeLabel : '') + ':';
-  const fieldPrefix = _bucketFieldPrefix(displayLabel);
+  const fieldPrefix = (groupName ? 'group-' : '') + _bucketFieldPrefix(displayLabel);
   const group = _el('div', 'flex items-center gap-1.5');
   const lbl = _el('span', '');
   if (typeof win.window_name === 'string' && win.window_name !== '') {
     lbl.setAttribute('data-window-name', win.window_name);
   }
-  lbl.textContent = displayLabel;
+  if (groupName) {
+    group.classList.add('quota-group');
+    lbl.className = 'text-slate-300';
+    lbl.textContent = / models$/i.test(groupName) ? groupName.slice(0, -7).replace(/ and /g, '/') : groupName;
+  } else {
+    lbl.textContent = displayLabel;
+  }
   group.appendChild(lbl);
   const barWrap = _el('div', 'w-24 h-1.5 bg-slate-700 rounded-full overflow-hidden');
   const bar = _el('div', PROGRESS_BAR_FILL_CLASS);
@@ -235,7 +307,7 @@ function _buildBucket(row, win, providerData) {
   pctEl.setAttribute('data-field', fieldPrefix + '-pct');
   group.appendChild(pctEl);
   let resetEl = null;
-  if (!scoped) {
+  if (!scoped && !groupName) {
     resetEl = _el('span', 'text-slate-500');
     resetEl.setAttribute('data-field', fieldPrefix + '-reset');
     group.appendChild(resetEl);
@@ -243,16 +315,18 @@ function _buildBucket(row, win, providerData) {
   // A window about to reset shows a countdown chip after its reading. The field name avoids the "-reset" suffix,
   // which the narrow layout hides, so the countdown stays on small screens.
   let soonEl = null;
-  if (win.bar_tone === 'imminent_reset') {
+  let leftEl = null;
+  if (win.bar_tone === 'imminent_reset' && (!groupName || (_groupReset(win) && Number.isFinite(win.utilization)))) {
     soonEl = _el('span', 'reset-soon-chip');
     soonEl.setAttribute('data-field', fieldPrefix + '-soon');
     group.appendChild(soonEl);
+  } else if (groupName) {
+    leftEl = _el('span', 'quota-left');
+    group.appendChild(leftEl);
   }
   row.appendChild(group);
 
-  const refs = {bar: bar, pctEl: pctEl, resetEl: resetEl, soonEl: soonEl};
-  _paintBucket(refs, win, providerData);
-  return refs;
+  return {bar, pctEl, resetEl, soonEl, leftEl};
 }
 
 // The words a row uses for its plan: "plan <name>" when the provider named one,
@@ -410,14 +484,19 @@ function _buildRow(key, providerData) {
   const windows = Array.isArray(providerData.windows) ? providerData.windows : [];
   const creditsMetered = !!providerData.credits && providerData.credits.unlimited === false;
   const buckets = [];
+  const groups = _windowGroups(windows);
   const noCap = windows.length === 0 && !creditsMetered;
   if (windows.length === 0) {
     if (noCap) _buildNoCapMarker(row, providerData.plan_type);
+  } else if (groups) {
+    buckets.push(_buildGroupedBuckets(row, groups, providerData));
   } else {
     for (const win of windows) {
-      buckets.push({win: win, refs: _buildBucket(row, win, providerData)});
+      const refs = _buildBucket(row, win, providerData);
+      buckets.push(() => _paintBucket(refs, win, providerData));
     }
   }
+  for (const paint of buckets) paint();
   if (creditsMetered) {
     _buildCreditsGroup(row, providerData.credits);
   }
@@ -775,9 +854,7 @@ registerWsMessageHandler('ext_usage', renderExtUsage, {advancesCursor: true, sid
 // reading that follows it.
 function _refreshResetTimers() {
   for (const entry of _extUsageRows) {
-    for (const bucket of entry.buckets) {
-      _paintBucket(bucket.refs, bucket.win, entry.providerData);
-    }
+    for (const paint of entry.buckets) paint();
     if (entry.asOfEl) {
       entry.asOfEl.textContent = _asOfLabel(entry.providerData);
     }

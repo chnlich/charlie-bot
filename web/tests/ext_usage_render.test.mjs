@@ -1152,3 +1152,51 @@ test('each bar tone paints its own fill and percentage text', () => {
     assert.ok(_field(row, '5h-pct').classList.contains(textClass), key + ' text is ' + textClass);
   }
 });
+
+test('group readings show the highest rounded use and describe every window on refresh', () => {
+  const {context, strip} = loadExtUsageScript();
+  let now = Date.UTC(2026, 1, 2, 12);
+  context.Date = class extends Date {
+    static now() { return now; }
+  };
+  const reset = (delay) => new Date(now + delay).toISOString();
+  const clock = context._formatLocalHM(now + HOUR);
+  const short = (pct, extra) => ({
+    window_name: '5h A and B models', window_minutes: 300, utilization: pct, bar_tone: 'ok', ...extra,
+  });
+  const long = (pct, extra) => ({
+    window_name: '7d A and B models', window_minutes: 10080, utilization: pct, bar_tone: 'ok', ...extra,
+  });
+  function render(windows) {
+    context.renderExtUsage({providers: {sample: _codexPayload({windows})}});
+    return _walk(_rowByKey(strip, 'sample'), _byAttr('role', 'img'));
+  }
+  function check(box, readings, statement) {
+    assert.ok(box);
+    assert.deepEqual(box.children.map(group => group.children.map(el => el.textContent).filter(Boolean)), readings);
+    assert.equal(box.title, statement);
+    assert.equal(box.getAttribute('aria-label'), statement);
+  }
+  check(render([short(30), long(40)]), [['A/B', '40%']], 'A and B models: 5h 30%; 7d 40% (shown).');
+  check(render([short(100, {resets_at: reset(HOUR)}), long(99.8, {resets_at: reset(DAY)})]),
+    [['A/B', '100%', '· 1d 0h']],
+    'A and B models: 5h 100%, until ' + clock + '; 7d 100%, resets in 1d 0h (shown).');
+  check(render([long(0), short(0, {resets_at: reset(HOUR)})]), [['A/B', '0%', '· until ' + clock]],
+    'A and B models: 7d 0%; 5h 0%, until ' + clock + ' (shown).');
+  const expired = long(99, {expired: true});
+  check(render([expired, short(12)]), [['A/B', '12%']],
+    'A and B models: 7d reading expired; 5h 12% (shown).');
+  check(render([expired]), [['A/B', '—', '· expired']], 'A and B models: 7d reading expired.');
+  check(render([long(null)]), [['A/B', '?']], 'A and B models: 7d unknown.');
+  const box = render([long(null), short(80, {bar_tone: 'imminent_reset', resets_at: reset(40 * MINUTE)}),
+    long(20, {window_name: '7d Series 1', resets_at: reset(43 * MINUTE)})]);
+  const prefix = 'A and B models: 7d unknown; 5h 80%, until ' + context._formatLocalHM(now + 40 * MINUTE)
+    + ' (shown). Series 1: 7d 20%, resets in ';
+  check(box, [['A/B', '80%', 'resets 40m'], ['Series 1', '20%', '· 43m']], prefix + '43m.');
+  now += MINUTE;
+  context._refreshResetTimers();
+  check(box, [['A/B', '80%', 'resets 39m'], ['Series 1', '20%', '· 42m']], prefix + '42m.');
+  for (const window_name of ['7d', '7d ', '1mo', '5h Other']) {
+    assert.equal(render([short(30), long(40, {window_name})]), null);
+  }
+});

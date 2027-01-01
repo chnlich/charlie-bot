@@ -233,7 +233,8 @@ test('a marked answer is told at its mark, before its turn closes and before lat
 
 test('a told answer stays told while later work moves its message in a running turn', async () => {
   const store = storage();
-  const at = (index) => ({...answered('the answer', index), timestamp: '2026-12-25T06:30:13.000001+00:00'});
+  const timestamp = new Date().toISOString();
+  const at = (index) => ({...answered('the answer', index), timestamp});
   let messages = [talk(19), at(24)];
   const deps = {fetchFn: async () => json({messages, has_more: false}), storage: store};
   const first = load().createTalkReplies(deps, 's');
@@ -501,8 +502,9 @@ test('the front\'s answer stays one line when the person\'s line ends while it s
   const shown = new Map();
   let socket = null;
   let onChunk = null;
+  const store = storage();
   const client = context.createTalkTrialClient({
-    storage: storage(),
+    storage: store,
     fetchFn: async (path) => json(path.startsWith('/api/voice') ? {url: '/ws/talk/trial', setup: {setup: {}}}
       : {messages: [], has_more: false}),
     openSocket: () => (socket = {send() {}, close() {}}),
@@ -699,8 +701,9 @@ function trialRig(messages = [], {voice, posted = [], userName} = {}) {
   const voices = [];
   let socket = null;
   let onChunk = null;
+  const store = storage();
   const client = context.createTalkTrialClient({
-    storage: storage(),
+    storage: store,
     fetchFn: async (path, init) => {
       if (path.startsWith('/api/chat')) posted.push(JSON.parse(init.body).content);
       return json(path.startsWith('/api/voice') ? {url: '/ws/talk/trial', setup: {setup: {}}, user_name: userName}
@@ -733,7 +736,7 @@ function trialRig(messages = [], {voice, posted = [], userName} = {}) {
     for (const frame of socket.voice.poll(clock.t)) socket.onmessage({data: JSON.stringify(frame)});
   };
   return {
-    clock, context, played, shown, results, sockets, voices, client,
+    clock, context, played, shown, results, sockets, voices, client, store,
     pcm: (level) => context.talkFloatToPcm16Base64(chunk(level)),
     audio: (data) => ({modelTurn: {parts: [{inlineData: {data}}]}}),
     serve: (content) => socket.onmessage({data: JSON.stringify({serverContent: content})}),
@@ -1119,7 +1122,7 @@ function sharedSession() {
   const messages = [];
   const add = (message) => messages.push({...message, event_index: messages.length + 1});
   const answer = (text) => add({role: 'assistant', content: text, answer: text, timestamp: `t${messages.length + 1}`});
-  async function talk(store, {hear = true} = {}) {
+  async function talk(store, {hear = true, cutFirst = false} = {}) {
     const clock = {t: 0};
     const said = [];
     const pending = [];
@@ -1154,6 +1157,17 @@ function sharedSession() {
       clock.t += 1000;
       await client.tick();
       await settle();
+      if (cutFirst && pending.length) {
+        const serve = (serverContent) => socket.onmessage({data: JSON.stringify({serverContent})});
+        said.push(...pending.splice(0));
+        serve({modelTurn: {parts: [{inlineData: {data: 'AAA='}}]}, outputTranscription: {text: 'starting'}});
+        serve({interrupted: true});
+        serve({turnComplete: true});
+        serve({inputTranscription: {text: 'different topic'}});
+        serve({modelTurn: {parts: [{inlineData: {data: 'AAA='}}]},
+          outputTranscription: {text: 'sure.'}, turnComplete: true});
+        break;
+      }
       while (hear && pending.length) {
         const text = pending.shift();
         said.push(text);
@@ -1168,6 +1182,16 @@ function sharedSession() {
   }
   return {answer, talk, add};
 }
+
+test('a cut handover stays told on reload and in another browser', async () => {
+  const session = sharedSession();
+  const desk = storage();
+  session.answer('width');
+  session.answer('height');
+  assert.deepEqual(await session.talk(desk, {cutFirst: true}), ['width', 'height']);
+  assert.deepEqual(await session.talk(desk), []);
+  assert.deepEqual(await session.talk(storage()), []);
+});
 
 test('another browser says only the answers that no talk has said yet', async () => {
   const session = sharedSession();
@@ -1632,21 +1656,55 @@ test('ordinary results that hold the words of a correction go two at a time', as
   assert.deepEqual(handed, [texts.slice(0, 2), texts.slice(2)]);
 });
 
-test('a first handover he breaks into is told again, and the waiting correction after it', async () => {
-  const {rig, handed, pass, add, say} = await handoverRig();
-  add(news(), answered('call volume'), answered('the run finished'), answered('更正：media volume'), separator());
-  await pass(1500);
-  rig.serve(rig.audio(rig.pcm(0.1)));
-  rig.serve({outputTranscription: {text: 'first, '}});
-  await pass(500);
+test('opening expires old answers and news and keeps recent news once', async () => {
+  const ago = (minutes) => new Date(Date.now() - minutes * 60000).toISOString();
+  const messages = [said(1, 'User: which gate'), {...answered('west', 2), timestamp: ago(8640)}, separator(3),
+    news(4), {...answered('rain', 5), timestamp: ago(8641)}, {...answered('wind', 6), timestamp: ago(60)},
+    separator(7), said(8, 'User: which floor'), {...answered('upper', 9), timestamp: ago(11)}];
+  const store = storage();
+  store.setItem('charliebot-talk-trial-line-s', 'local');
+  messages[7].request_id = 'local';
+  const open = () => load().createTalkReplies({storage: store, fetchFn: async () => json({messages})}, 's');
+  const first = open();
+  await first.poll();
+  assert.deepEqual(tellAll(first), ['wind']);
+  const next = open();
+  await next.poll();
+  assert.equal(next.next(), null);
+  assert.equal(JSON.parse(store.getItem('charliebot-talk-trial-told-s')).length, 4);
+});
+
+function interrupt(rig, words) {
+  rig.serve({...rig.audio(rig.pcm(0.1)), outputTranscription: {text: 'first, '}});
   rig.serve({interrupted: true});
   rig.serve({turnComplete: true});
+  if (words) rig.serve({inputTranscription: {text: words}});
+}
+
+test('a spoken interruption retires the whole handover and keeps waiting news', async () => {
+  const {rig, handed, pass, add} = await handoverRig();
+  add(news(), answered('one'), answered('two'), answered('correction'), separator());
   await pass(1500);
+  interrupt(rig, 'change topic');
+  await pass(1500);
+  assert.equal(handed.length, 1);
+  frontTurn(rig, ['sure']);
+  await pass(45000);
+  assert.deepEqual(handed, [['one', 'two'], ['correction']]);
+});
+
+test('new words retire waiting answers but keep both answers that arrive later', async () => {
+  const {rig, handed, pass, add, say} = await handoverRig();
+  add(said(0, 'User: size'), answered('small'), separator());
+  await pass(1000);
+  await heardFromHim(rig);
+  add(said(0, 'User: width'), answered('narrow'), separator(),
+    said(0, 'User: height'), answered('short'), separator());
+  await pass(1000);
+  frontTurn(rig, ['sure']);
+  await pass(2000);
   await say();
-  await say();
-  await pass(5000);
-  const first = ['call volume', 'the run finished'];
-  assert.deepEqual(handed, [first, first, ['更正：media volume']]);
+  assert.deepEqual(handed, [['narrow', 'short']]);
 });
 
 test('a handover that fails twice gives up its oldest text only', async () => {
@@ -1660,18 +1718,98 @@ test('a handover that fails twice gives up its oldest text only', async () => {
   assert.deepEqual(handed, [['one', 'two'], ['one', 'two'], ['two', 'three'], ['two', 'three']]);
 });
 
-test('a handover that is cut again and again gives up one text for two cuts of it as the oldest', async () => {
-  const {rig, handed, pass, add} = await handoverRig();
-  add(news(), answered('one'), answered('two'), answered('three'), separator());
-  await pass(1500);
-  for (let i = 0; i < 3; i++) {
-    rig.serve(rig.audio(rig.pcm(0.1)));
-    rig.serve({outputTranscription: {text: 'first, '}});
+test('four spoken interruptions never repeat either answer', async () => {
+  const {rig, handed, add} = await handoverRig();
+  // One quiet block a tick: simulated speech is most of a test's time.
+  const wait = async (ms) => {
+    for (let left = ms; left > 0; left -= 500) {
+      rig.hearAt(0.002, rig.clock.t + 500);
+      await rig.tick();
+    }
+  };
+  const expected = [];
+  for (let i = 0; i < 4; i++) {
+    const pair = [`width ${i}`, `height ${i}`];
+    expected.push(pair);
+    for (const text of pair) add(said(0, 'User: measure'), answered(text), separator());
+    await wait(2000);
+    rig.serve({...rig.audio(rig.pcm(0.1)), outputTranscription: {text: 'width, '}});
+    rig.hear(0.2, 6);
     rig.serve({interrupted: true});
     rig.serve({turnComplete: true});
-    await pass(2000);
+    rig.hear(0.002, 6);
+    rig.serve({inputTranscription: {text: 'next'}});
+    frontTurn(rig, ['sure']);
+    await wait(2500);
   }
-  assert.deepEqual(handed, [['one', 'two'], ['one', 'two'], ['two', 'three'], ['two', 'three']]);
+  assert.deepEqual(handed, expected);
+});
+
+test('noise and a skip verdict each recover the cut and waiting answers', async () => {
+  for (const words of ['', 'aside']) {
+    const {rig, handed, pass, add} = await handoverRig();
+    add(said(0, 'User: measure'), answered('width'), separator(),
+      said(0, 'User: depth'), answered('depth'), separator(), said(0, 'User: height'), answered('height'), separator());
+    await pass(1500);
+    interrupt(rig, words);
+    if (words) {
+      rig.serve({turnComplete: true});
+      await pass(1000);
+      assert.equal(handed.length, 1);
+      frontTurn(rig, ['略', '过']);
+    }
+    await pass(2000);
+    frontTurn(rig, ['done.']);
+    await pass(1500);
+    assert.deepEqual(handed, [['width', 'depth'], ['width', 'depth'], ['height']]);
+  }
+});
+
+test('a noise cuts one handover twice at most', async () => {
+  const {rig, handed, pass, add} = await handoverRig();
+  add(said(0, 'User: measure'), answered('width'), separator());
+  await pass(1500);
+  for (let i = 0; i < 3; i++) {
+    interrupt(rig, '');
+    await pass(3000);
+  }
+  assert.deepEqual(handed, [['width'], ['width']]);
+});
+
+test('words whose verdict never comes still retire the cut text when the socket drops or the talk stops', async () => {
+  for (const end of [(rig) => rig.sockets.at(-1).onclose({reason: ''}), (rig) => rig.client.stop()]) {
+    const {rig, pass, add} = await handoverRig();
+    add(said(0, 'User: measure'), answered('width'), separator());
+    await pass(1500);
+    interrupt(rig, 'change topic');
+    end(rig);
+    assert.equal(JSON.parse(rig.store.getItem('charliebot-talk-trial-told-s')).length, 1);
+  }
+});
+
+test('a late piece of the transcription retires no answer that became ready after the words', async () => {
+  const {rig, handed, pass, add} = await handoverRig();
+  await heardFromHim(rig);
+  const long = rig.context.talkFloatToPcm16Base64(new Float32Array(72000).fill(0.05));
+  rig.serve({...rig.audio(long), outputTranscription: {text: 'sure.'}, turnComplete: true});
+  add(said(0, 'User: width'), answered('narrow'), separator());
+  await pass(1500);
+  rig.serve({inputTranscription: {text: ' please'}});
+  await pass(12000);
+  assert.deepEqual(handed, [['narrow']]);
+});
+
+test('words that arrive after the skip verdict retire nothing', async () => {
+  const {rig, handed, pass, add} = await handoverRig();
+  add(said(0, 'User: measure'), answered('width'), separator());
+  await pass(1500);
+  interrupt(rig, '');
+  rig.hear(0.2, 6);
+  rig.hear(0.002, 30);
+  frontTurn(rig, ['略', '过']);
+  rig.serve({inputTranscription: {text: 'aside'}});
+  await pass(3000);
+  assert.deepEqual(handed, [['width'], ['width']]);
 });
 
 test('answers and news go in separate handovers, and a long queue in order, each after the last is told', async () => {

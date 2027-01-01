@@ -314,8 +314,8 @@ for (const size of SIZES) {
 
 // The trial screen up and listening. The talk's own looks stay unanswered: the fake's answer is two empty lists, which
 // would draw over what the test shows.
-async function openListeningTrial(chrome, base, size) {
-  const opened = await openTrialSide(chrome, base, size, sessions());
+async function openListeningTrial(chrome, base, size, initial = sessions()) {
+  const opened = await openTrialSide(chrome, base, size, initial);
   await opened.page.evaluate(`(() => {
     const faked = window.fetch;
     window.fetch = (path, init) => String(path).endsWith('/api/voice/talk/trial/look')
@@ -635,7 +635,10 @@ test('the answer to what he asked is told before the older news that was waiting
   let targetId = null;
   try {
     let page;
-    ({page, targetId} = await openListeningTrial(chrome, server.base, SIZES[0]));
+    const initial = sessions();
+    initial[0].messages.push({role: 'assistant', event_index: 1, content: '旧快递已退回。', answer: '旧快递已退回。',
+      timestamp: new Date(Date.now() - 6 * 86400000).toISOString()});
+    ({page, targetId} = await openListeningTrial(chrome, server.base, SIZES[0], initial));
     // The page's first read is over before anything arrives, so nothing counts as told by an earlier talk.
     await new Promise((resolve) => setTimeout(resolve, 2500));
     await page.evaluate(`(() => {
@@ -655,7 +658,7 @@ test('the answer to what he asked is told before the older news that was waiting
     })()`);
     const told = () => page.evaluate(`[...document.querySelectorAll('#talk-trial-log li.by-talk p')]
       .map((p) => p.textContent).filter((text) => /快递|绿植/.test(text))`);
-    await until(async () => (await told()).join('').match(/快递/) && (await told()).join('').match(/绿植/),
+    await until(async () => (await told()).join('').match(/快递到了/) && (await told()).join('').match(/绿植/),
       'both texts to be told', 60000);
     await saveProofScreenshot(page);
     assert.deepEqual(await told(), ['绿植已经浇过了。', '快递到了，在前台。']);

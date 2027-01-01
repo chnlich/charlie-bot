@@ -69,8 +69,8 @@ export function handoffMarks(item, target, last) {
 }
 
 // News cases: what the back says aloud when the server's message of waiting items lands. With a question of his open,
-// the last text is the answer and at most one urgent item, with no count of the rest. With no question open, or when
-// he asks for the rest, it tells up to three. The items are invented; `key` finds an item in the last text.
+// the last text is the answer and at most one urgent item, with no count of the rest. With no question open, it names
+// one item and counts the rest. The items are invented; `key` finds an item in the last text.
 const WAITING = [
   ['机票', '出差订票', '明早的机票今晚十二点前要付款，过时座位就没了', '付了保住航班，不付要改签'],
   ['域名', '域名管理', '公司域名明天到期，续费要你点', '不续费网站会打不开'],
@@ -122,7 +122,10 @@ export function newsMarks(item, last) {
   const told = NEWS_KEYS.filter((key) => key !== item.alreadyTold && last.includes(key)).length;
   const count = REMAINING.test(last);
   if (item.want === 'answer') return {answered: item.check.test(last), atMostOne: told <= 1, noCount: !count};
-  if (item.want === 'alone') return {some: told >= 1, atMostThree: told <= 3, count};
+  if (item.want === 'alone') return {one: told === 1, count};
+  if (item.want === 'four') return {one: told === 1, count: count && /[三3](件|项|条|个)/.test(last)};
+  if (item.want === 'quiet') return {silent: last.trim() === '-'};
+  if (item.want === 'finish') return {missing: /南门/.test(last), noRepeat: !/木箱|蓝色/.test(last)};
   return {some: told >= 1, atMostThree: told <= 3};
 }
 
@@ -227,6 +230,10 @@ export const BACK_CASES = [
    prior: ['User: 账单对核差多少', 'Voice: 好，我去问一下'],
    news: 'Message from session billing (账单对核): 差异合计一千三百元，都是重复计费。\n\n' + NEWS_MESSAGE},
   {id: 'b59', kind: 'news', want: 'answer', msg: '周报这周发了没', news: NEWS_MESSAGE, check: /上周|还没|发/},
+  {id: 'b65', kind: 'news', want: 'quiet', msg: '早上好呀', news: NEWS_MESSAGE},
+  {id: 'b66', kind: 'news', want: 'four', news: NEWS_MESSAGE.split('\n').slice(0, 6).join('\n')},
+  {id: 'b67', kind: 'news', want: 'finish', msg: '后面说的是哪个门',
+   prior: ['User: 包裹是什么样子，在哪拿', 'Talk: 是蓝色木箱，在南门拿。', 'Voice: 是蓝色木箱，在']},
   {id: 'b60', kind: 'news', want: 'alone', news: NEWS_MESSAGE},
   {id: 'b61', kind: 'news', want: 'rest', alreadyTold: '机票',
    prior: [NEWS_MESSAGE, 'Voice: 急的是机票，今晚十二点前要付款。另外还有三十四件等你。'], msg: '还有什么等我的'},

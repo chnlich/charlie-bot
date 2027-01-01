@@ -19,7 +19,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use crate::lock::lock;
 use crate::metadata::SessionMetadata;
 use crate::state_notes::RunNote;
-use crate::state_sync::{Marks, Rows, run_facts, run_row, session_row};
+use crate::state_sync::{Marks, Opener, Rows, run_facts, run_row, session_row, state_db_damage};
 use crate::{Store, layout};
 
 /// How many times a session whose files keep moving is read before its note goes back for a later drain.
@@ -83,6 +83,11 @@ impl Store {
   /// The operator-report channel's receiving end, taken once by the server's owner-DM drain.
   pub fn take_state_fault_receiver(&self) -> Option<UnboundedReceiver<String>> {
     self.state_live.faults.take_receiver()
+  }
+
+  /// The rebuild report channel's receiving end, taken once by the server's owner-DM drain.
+  pub fn take_state_rebuild_receiver(&self) -> Option<UnboundedReceiver<String>> {
+    self.state_live.rebuilds.take_receiver()
   }
 
   /// Start the live writer thread. It turns notes into row writes until [`Store::stop_state_live`].
@@ -172,12 +177,20 @@ impl Store {
     self.state_live.put_back(id, run, whole, delay);
   }
 
-  /// The database handle, or `None` with the fault reported.
+  /// The database handle, or `None` with the fault reported. A damage verdict that the open may not rebuild
+  /// ([`Store::state_db_open`]) stops writes.
   fn live_db(&self) -> Option<Arc<StateDb>> {
-    match self.state_db() {
+    match self.state_db_open(Opener::LiveWriter) {
       Ok(db) => Some(db),
       Err(error) => {
-        self.note_state_fault(format!("{FILE_NAME} could not be opened: {error:#}"));
+        if state_db_damage(&error) {
+          self.state_live.halt_db();
+          self.note_state_fault(format!(
+            "{FILE_NAME} is damaged ({error:#}); writes to it stopped and the next server start rebuilds it"
+          ));
+        } else {
+          self.note_state_fault(format!("{FILE_NAME} could not be opened: {error:#}"));
+        }
         None
       }
     }

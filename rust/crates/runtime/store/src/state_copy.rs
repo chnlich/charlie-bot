@@ -17,7 +17,7 @@ use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_state_db::{FileMark, StateDb};
 
 use crate::Store;
-use crate::state_sync::Rows;
+use crate::state_sync::{Opener, Rows};
 
 /// The `user_version` at which the database decides and rows owe their file copies.
 const OWED_COPIES_VERSION: u32 = 2;
@@ -97,7 +97,7 @@ impl Store {
     }
     // `state copy` preserves the version that owes the copies and never rebuilds: a damaged file fails the
     // command and stays for the server's next start.
-    let db = self.state_db_open(false, true)?;
+    let db = self.state_db_open(Opener::Copy)?;
     let mut out = StateCopyOutcome::default();
     self.keep_gone_sessions(&db, &owed_sessions, &owed_runs, &mut out)?;
     // Session documents first: a kept file takes the whole session's rows from disk, and that read must see the
@@ -604,6 +604,27 @@ mod tests {
     let outcome = outcome?;
     assert_eq!((outcome.copied, outcome.kept_files, outcome.failed), (0, 0, 1), "{outcome:?}");
     assert!(sig_of(&store, "s", None)?.unwrap().copy_due);
+    Ok(())
+  }
+
+  #[test]
+  fn session_dir_gone_counts_only_a_missing_path_or_a_non_directory() -> Result<()> {
+    let (_home, store) = make_test_store();
+    let dir = store.session_dir("s");
+    assert!(store.session_dir_gone("s")?);
+    fs::create_dir_all(&dir)?;
+    assert!(!store.session_dir_gone("s")?);
+    fs::remove_dir(&dir)?;
+    fs::write(&dir, "x")?;
+    assert!(store.session_dir_gone("s")?);
+    let target = dir.with_file_name("elsewhere");
+    fs::create_dir_all(&target)?;
+    fs::remove_file(&dir)?;
+    std::os::unix::fs::symlink(&target, &dir)?;
+    assert!(!store.session_dir_gone("s")?);
+    fs::remove_file(&dir)?;
+    std::os::unix::fs::symlink(dir.with_file_name("nowhere"), &dir)?;
+    assert!(store.session_dir_gone("s")?);
     Ok(())
   }
 

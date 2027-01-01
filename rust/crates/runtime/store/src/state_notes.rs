@@ -127,25 +127,50 @@ struct Notes {
   stopping: bool,
 }
 
-/// What a damaged-file rebuild set aside, kept for the report the finished import sends.
-pub(crate) struct StateDbRebuild {
-  /// What SQLite's open or quick_check said was wrong with the file.
-  pub(crate) damaged: String,
-  /// The set-aside main file: `state.sqlite3.<utc stamp>` beside the live name.
-  pub(crate) aside: PathBuf,
+/// The operator-report side of a damaged-file rebuild: the channel the server drains into an owner DM. One
+/// message per rebuild, sent when the damaged file is set aside — before the import fills the new one — so it
+/// shares nothing with the fault record: a standing fault neither hides it nor is hidden by it, and it needs no
+/// stored state to survive a stop between the set-aside and the import's end.
+pub(crate) struct StateRebuilds {
+  reporter: StdMutex<Option<UnboundedSender<String>>>,
+  receiver: StdMutex<Option<UnboundedReceiver<String>>>,
 }
 
-/// The live writer's in-memory side: the pending notes, the database halt and the fault record. A note call is a
-/// map insert under a lock the database work never holds, and a condvar wake.
+impl StateRebuilds {
+  fn new() -> Self {
+    let (sender, receiver) = unbounded_channel();
+    Self { reporter: StdMutex::new(Some(sender)), receiver: StdMutex::new(Some(receiver)) }
+  }
+
+  /// Send the rebuild's one operator message. It is never suppressed and suppresses nothing.
+  pub(crate) fn report(&self, text: String) {
+    tracing::warn!(report = %text, "state_db_rebuild");
+    if let Some(sender) = lock(&self.reporter, "state rebuild reporter").as_ref() {
+      let _ = sender.send(text);
+    }
+  }
+
+  /// The report channel's receiving end, for the server's owner-DM drain. `None` when already taken.
+  pub(crate) fn take_receiver(&self) -> Option<UnboundedReceiver<String>> {
+    lock(&self.receiver, "state rebuild receiver").take()
+  }
+}
+
+/// The live writer's in-memory side: the pending notes, the database halt, the fault record and the rebuild
+/// report. A note call is a map insert under a lock the database work never holds, and a condvar wake.
 pub(crate) struct StateLive {
   notes: StdMutex<Notes>,
   wake: Condvar,
   /// Closed by the thread when it ends.
   pub(crate) ended: StdMutex<Option<Receiver<()>>>,
   pub(crate) faults: Arc<StateFaults>,
+  /// The damaged-file rebuild's operator message, sent as the file is set aside.
+  pub(crate) rebuilds: StateRebuilds,
   /// Set when the database file itself is found damaged: no further writes are attempted until the next start's
   /// rebuild.
   db_halted: AtomicBool,
+  /// Set once the startup comparison has tried its open: no import follows a later live writer's open.
+  comparison_tried: AtomicBool,
 }
 
 impl StateLive {
@@ -155,8 +180,18 @@ impl StateLive {
       wake: Condvar::new(),
       ended: StdMutex::new(None),
       faults: Arc::new(StateFaults::new(home)),
+      rebuilds: StateRebuilds::new(),
       db_halted: AtomicBool::new(false),
+      comparison_tried: AtomicBool::new(false),
     }
+  }
+
+  pub(crate) fn comparison_tried(&self) -> bool {
+    self.comparison_tried.load(Ordering::Relaxed)
+  }
+
+  pub(crate) fn set_comparison_tried(&self) {
+    self.comparison_tried.store(true, Ordering::Relaxed);
   }
 
   /// Whether a damage verdict has stopped every further write to the database file.

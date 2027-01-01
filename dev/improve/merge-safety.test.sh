@@ -207,5 +207,104 @@ grep -qF 'PR 5 is CLOSED, not open: nothing was merged.' "$TMP_ROOT/err" \
   || fail_case "the refusal does not name the state"
 sent_merge && fail_case "a merge request was sent"
 
+# case 14: a committed local-only claim merge-tested from a subdirectory of the clone, its objects absent from the
+# clone so only the pack carries them. The claim check runs wherever pr-merge runs, so its pack import must not
+# depend on the caller's directory: the claim that merges clean passes, and no .git appears in the subdirectory.
+case_name='a committed local-only claim merge-tested from a subdirectory passes and leaves no .git there'
+new_world
+claim_commit_fresh "$CLAIMANT" seed.txt 1 "claimant edit"
+pr_head seed.txt 10 "topic edit"
+claim_line seed.txt "$CLAIMANT" local-only "$CLAIM_TIP"
+set_pr "$HEAD_SHA" '[{"filename":"seed.txt"}]'
+mkdir -p "$WORK/sub"
+run_merge "$WORK/sub"
+(( got == 0 )) || fail_case "exit $got, want 0"
+grep -qF "claim passed: path seed.txt, claimed by $CLAIMANT" "$TMP_ROOT/err" \
+  || fail_case "the passed claim is not named"
+[[ ! -e $WORK/sub/.git ]] || fail_case "the claim check left a .git in the subdirectory"
+sent_merge || fail_case "no merge request was sent"
+
+# case 15: the same subdirectory run with a claimant whose local commit conflicts with the PR on the same line. The
+# claim refuses and names the conflict.
+case_name='a committed local-only claim that conflicts, merge-tested from a subdirectory, refuses by name'
+new_world
+claim_commit_fresh "$CLAIMANT" seed.txt 5 "claimant edit"
+pr_head seed.txt 5 "topic edit"
+claim_line seed.txt "$CLAIMANT" local-only "$CLAIM_TIP"
+set_pr "$HEAD_SHA" '[{"filename":"seed.txt"}]'
+mkdir -p "$WORK/sub"
+run_merge "$WORK/sub"
+(( got == 2 )) || fail_case "exit $got, want 2"
+grep -qF "claimed path seed.txt, claimed by $CLAIMANT: the merge conflicts with its change" "$TMP_ROOT/err" \
+  || fail_case "the refusal does not name the conflict with the claimant"
+[[ ! -e $WORK/sub/.git ]] || fail_case "the claim check left a .git in the subdirectory"
+sent_merge && fail_case "a merge request was sent"
+
+# case 16: a claim whose work origin carries, read from the claimant branch on origin, conflicts with the PR on the
+# same line. merge-tree prints the conflicted paths relative to the caller's directory, so the claim check must run
+# it at the clone's top: the claim refuses and names the conflict.
+case_name='an origin claim that conflicts, merge-tested from a subdirectory, refuses by name'
+new_world
+git -C "$WORK" switch -q -C "$CLAIMANT" "$BASE_SHA"
+edit_line "$WORK/seed.txt" 5 "claimant edit"
+git -C "$WORK" add -- seed.txt
+git -C "$WORK" "${GIT_TEST[@]}" commit -q -m "claimant edits seed.txt"
+git -C "$WORK" push -q origin "$CLAIMANT"
+pr_head seed.txt 5 "topic edit"
+claim_line seed.txt "$CLAIMANT"
+set_pr "$HEAD_SHA" '[{"filename":"seed.txt"}]'
+mkdir -p "$WORK/sub"
+run_merge "$WORK/sub"
+(( got == 2 )) || fail_case "exit $got, want 2"
+grep -qF "claimed path seed.txt, claimed by $CLAIMANT: the merge conflicts with its change" "$TMP_ROOT/err" \
+  || fail_case "the refusal does not name the conflict with the claimant"
+sent_merge && fail_case "a merge request was sent"
+
+# case 17: a committed local-only claim whose merge with origin/main already conflicts on seed.txt in one region,
+# while the round's merge adds a second region. The claimant edits lines 5 and 10 before main lands its own edit of
+# line 5; the round, based on that main, edits line 10. The claim refuses and names the added region.
+case_name='a local-only claim whose round merge adds a second conflict region refuses from a subdirectory'
+new_world
+claim_commit_fresh "$CLAIMANT" seed.txt 5 "claimant five" 10 "claimant ten"
+land_on_main seed.txt 5 "main five"
+git -C "$WORK" fetch -q origin
+git -C "$WORK" switch -q -C "$HEAD_BRANCH" origin/main
+edit_line "$WORK/seed.txt" 10 "topic ten"
+git -C "$WORK" add -- seed.txt
+git -C "$WORK" "${GIT_TEST[@]}" commit -q -m "pull request edits seed.txt"
+HEAD_SHA=$(git -C "$WORK" rev-parse --verify HEAD^{commit})
+claim_line seed.txt "$CLAIMANT" local-only "$CLAIM_TIP"
+set_pr "$HEAD_SHA" '[{"filename":"seed.txt"}]'
+mkdir -p "$WORK/sub"
+run_merge "$WORK/sub"
+(( got == 2 )) || fail_case "exit $got, want 2"
+grep -qF "claimed path seed.txt, claimed by $CLAIMANT: the merge conflicts with its change in a region" \
+  "$TMP_ROOT/err" || fail_case "the refusal does not name the added region"
+[[ ! -e $WORK/sub/.git ]] || fail_case "the claim check left a .git in the subdirectory"
+sent_merge && fail_case "a merge request was sent"
+
+# case 18: the same claim, and the round edits seed.txt outside the claimant's conflict regions, so the round's
+# merge has no region that origin/main's merge lacks. The claim passes, named stale against origin/main.
+case_name='a local-only claim whose round merge adds no conflict region passes as stale from a subdirectory'
+new_world
+claim_commit_fresh "$CLAIMANT" seed.txt 5 "claimant five" 10 "claimant ten"
+land_on_main seed.txt 5 "main five"
+git -C "$WORK" fetch -q origin
+git -C "$WORK" switch -q -C "$HEAD_BRANCH" origin/main
+edit_line "$WORK/seed.txt" 1 "topic one"
+git -C "$WORK" add -- seed.txt
+git -C "$WORK" "${GIT_TEST[@]}" commit -q -m "pull request edits seed.txt"
+HEAD_SHA=$(git -C "$WORK" rev-parse --verify HEAD^{commit})
+claim_line seed.txt "$CLAIMANT" local-only "$CLAIM_TIP"
+set_pr "$HEAD_SHA" '[{"filename":"seed.txt"}]'
+mkdir -p "$WORK/sub"
+run_merge "$WORK/sub"
+(( got == 0 )) || fail_case "exit $got, want 0"
+grep -qF "claim passed: path seed.txt, claimed by $CLAIMANT: stale against origin/main" "$TMP_ROOT/err" \
+  || fail_case "the pass does not name the claim stale against origin/main"
+[[ ! -e $WORK/sub/.git ]] || fail_case "the claim check left a .git in the subdirectory"
+sent_merge || fail_case "no merge request was sent"
+
 printf 'PASS merge-safety: the main-movement gate with its rename, fetch and head refusals, '
-printf 'the stale-marker claim check, and the open-state refusal before the merge request\n'
+printf 'the stale-marker claim check, the open-state refusal before the merge request, and the claim check '
+printf 'from a subdirectory of the clone\n'

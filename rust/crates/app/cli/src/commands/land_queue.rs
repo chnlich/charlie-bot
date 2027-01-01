@@ -30,6 +30,7 @@ use charliebot_cli_common::resolve;
 use charliebot_core::cgroup::SessionCgroupConfig;
 use charliebot_core::config;
 use charliebot_core::running_release::BINARY_NAME;
+use charliebot_core::timefmt::unix_seconds;
 use charliebot_tasks::land::{LandState, QueueEnd};
 use charliebot_tasks::land_queue::merge::{Acquired, GitHubDraftState, MergeGate};
 use charliebot_tasks::land_queue::reexec::ReleaseReplaced;
@@ -140,13 +141,7 @@ fn list(args: &[OsString]) -> Result<(), CliExit> {
   let view = runtime()?
     .block_on(site.read())
     .map_err(|error| CliExit::error(format!("reading the landing queue failed: {error:#}")))?;
-  let now = i64::try_from(
-    SystemTime::now()
-      .duration_since(std::time::UNIX_EPOCH)
-      .map_err(|error| CliExit::error(error.to_string()))?
-      .as_secs(),
-  )
-  .map_err(|error| CliExit::error(error.to_string()))?;
+  let now = unix_seconds(SystemTime::now());
   if let Some(turn) = &view.turn {
     println!(
       "turn {}: held by {}, heartbeat {}s old",

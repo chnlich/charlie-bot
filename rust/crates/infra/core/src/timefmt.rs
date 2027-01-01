@@ -107,6 +107,11 @@ pub fn file_time_ns(seconds: i64, nanoseconds: i64) -> i128 {
   i128::from(seconds) * 1_000_000_000 + i128::from(nanoseconds)
 }
 
+/// Whole seconds from the epoch to now. Panics on a clock set before 1970.
+pub fn unix_now() -> u64 {
+  SystemTime::now().duration_since(UNIX_EPOCH).expect("the clock is past 1970").as_secs()
+}
+
 /// Whole seconds of `instant` since the epoch, floored.
 pub fn unix_seconds(instant: SystemTime) -> i64 {
   match instant.duration_since(UNIX_EPOCH) {

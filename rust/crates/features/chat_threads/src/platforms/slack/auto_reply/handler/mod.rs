@@ -24,10 +24,11 @@ mod unread;
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use anyhow::Result;
 use charliebot_core::config::CharlieBotConfig;
+use charliebot_core::timefmt::unix_seconds;
 use charliebot_services::AutoReplyStatus;
 use charliebot_services::auto_reply::AutomaticState;
 use charliebot_services::{FeatureContext, HookError, Late, RuntimeHooks};
@@ -57,7 +58,7 @@ pub fn register(registry: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Resul
 /// The cron handler. Returns the run's news: one line per action, including interim posts, or an empty string when it wrote
 /// nothing, which the scheduler then leaves out of the session log.
 pub async fn run(features: &Arc<FeatureContext>, tasks: &TaskRuntime) -> Result<String> {
-  run_at(features, tasks, SlackTs::from_secs(unix_now()?)).await
+  run_at(features, tasks, SlackTs::from_secs(unix_seconds(SystemTime::now()))).await
 }
 
 /// One run at the clock `now`: the same as [`run`], with the clock given by the caller.
@@ -147,9 +148,4 @@ impl AutoReplyStatus for Status {
     let cfg = features.config.get()?;
     Ok(AutomaticState { enabled, places: config::auto_send_places(&cfg) })
   }
-}
-
-fn unix_now() -> Result<i64> {
-  let secs = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-  Ok(i64::try_from(secs)?)
 }

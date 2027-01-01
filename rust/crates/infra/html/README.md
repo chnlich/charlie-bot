@@ -1,5 +1,7 @@
-# charliebot-html
+# `charliebot-html`
 
-`charliebot-html` provides the HTML helpers used by artifact checks and plan diffs. Its library exposes the HTML tokenizer, named and numeric character-reference decoding, HTML escaping, and the `folds_at_open` page-open fold predicate that the artifact check and the cold-read visible-text extract share.
+The HTML tokenizer, the character references and the page-structure rules that artifact checks and page reads build on.
+[lib.rs](src/lib.rs) lists the exports.
 
-The tokenizer records handler arguments, Unicode line and column, UTF-8 byte offset, and raw start-tag text. Its `convert_charrefs` argument selects whether character references resolve into text or arrive as separate events. The entity table in `src/html5_entities.json` holds the HTML5 named references.
+`folds_at_open` decides whether an element is folded when a page opens. The artifact check and the cold-read
+visible-text extract both call it, so they agree on what a reader sees first; change the rule there, not in a caller.

@@ -1,24 +1,13 @@
 # `charliebot-cron`
 
-Scheduled cron tasks in `config.d/cron.d`. The crate owns the five `/api/cron/tasks` routes, cron task loading and
-validation, the 60-second scheduler, scheduled handlers, task bindings and sequence recovery. The step-boundary
-waiters in `boundary.rs` are the leaf module the scheduler and the sequence controller share. `host_gate.rs` holds the
-host gate of a fire whose task names an `improve_host`, and the Waiting on you items that the gate's hosts
-derive.
+Scheduled tasks in `config.d/cron.d`: their `/api/cron/tasks` routes, loading and validation, the scheduler, the
+scheduled handlers, the binding of a task to its session, and the recovery of a task's step sequence.
+[entry.rs](src/entry.rs) registers each part, so start there.
 
-## Public API
-
-- `register`, which adds the routes, the `cron` turn contribution, the session metadata slot, the startup backend
-  reference check, the scheduler service, the sequence owner and the derived Waiting on you reader
-- `GET /api/cron/tasks`, `PUT /api/cron/tasks/{name}`, `POST /api/cron/tasks`, `POST /api/cron/tasks/{name}/run`
-  and `DELETE /api/cron/tasks/{name}`
-- `config::StepConfig`, `config::ScheduledTaskConfig`, `config::ScheduledTaskError`,
-  `config::validate_task`, and `config::task_from_value`
-- `seed::SeedReport`, `seed::seed_default_cron_tasks` and `seed::setup_step`
-- the `scheduler` service and its 60-second tick, which wakes on the minute grid; each due fire writes one outcome line
-  to the server log, and a late fire's line and session message name its delay and cause (`fire_log.rs`,
-  `fire_timing.rs`, and the prompt-fire admission in `scheduler/admission.rs`)
-- the notice of a task file that stops loading (`scheduler/broken_files.rs`), and the record of a handler run that a
-  crash cut off (`scheduler/cut_runs.rs`)
-- the cron sequence binding, the stale-anchor wake duties, the weekly chat-history recycle and the recovery hooks
-- the scheduled handler registration and lookup
+- The scheduler ticks once a minute, and every due fire that a tick decides writes one outcome line to the server
+  log   ([fire_timing.rs](src/fire_timing.rs) owns the tick and the causes of a late fire,
+  [fire_log.rs](src/fire_log.rs) the line).
+- A task that names an `improve_host` is held while that host awaits the user's approval, and the hold shows as a Waiting
+  on you item ([host_gate.rs](src/host_gate.rs)).
+- `boundary.rs` is the leaf module that the scheduler and the sequence controller share, which keeps the module graph free
+  of a cycle.

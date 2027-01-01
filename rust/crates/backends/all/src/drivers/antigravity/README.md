@@ -9,12 +9,8 @@ An `antigravity` option runs on the default `~/.gemini` login unless its `accoun
 entry. That entry's `config_dir` is the login's gemini dir: the spawn adds `--gemini-dir <dir>` and
 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, so the login's OAuth token stays a file under `<dir>/antigravity-cli/` and the
 foreground-cap hook is ensured in `<dir>/config/hooks.json`. The label `main` and the dir `~/.gemini` are reserved for
-the default login, which takes no flag and no env.
-
-## Public API
-
-- `charliebot_backends::drivers::antigravity::{register, USAGE_SOURCE}` and the `factory` module. The `antigravity_cli`,
-  `logins` and `options` modules are private. The lifecycle is `charliebot_backends::shared::gated_run_lifecycle`.
+the default login, which takes no flag and no env. The lifecycle is the shared
+`charliebot_backends::shared::gated_run_lifecycle`.
 
 ## Subscription quota
 

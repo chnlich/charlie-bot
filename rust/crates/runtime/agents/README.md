@@ -1,67 +1,30 @@
 # charliebot-agents
 
-This crate owns the process transport below the agent backends and the launch machinery they build on. Raw-log children write to inherited append files, and a follower checkpoints processed lines so either server can resume the same run.
+This crate owns the process transport below the agent backends and the launch machinery they build on: spawning,
+following the output, cgroups and kill, backend pools and quota cooling, the agent environment, and the ACP client.
+[lib.rs](src/lib.rs) lists the modules.
 
-## Public API
+Raw-log children write to inherited append files, and a follower checkpoints processed lines, so a restarted server
+can resume the same run ([transport](src/transport/mod.rs)).
 
-- `transport` and its `cgroup`, `cursor`, `follow`, `identity`, `kill`, `recovery`, `rotation`, and `spawn` modules
-- `cgroup::SessionCgroup`, its fields, `SessionCgroup::classify_exit`
-- `cgroup::SessionCgroupConfig` and its `from_config` and `disabled` constructors
-- `charliebot_core::cgroup::system_cgroup_base_dir`, `session_cgroup_name`, `session_cgroup_path`
-- `cgroup::ensure_session_cgroup`, `read_memory_events`, `classify_cgroup_exit`, `prepare_session_cgroup`
-- `cgroup::move_process_to_cgroup` (writes `cgroup.procs` and `/proc/<pid>/oom_score_adj`; creates a session cgroup
-  that the startup sweep removed, then attaches)
-- `cgroup::sweep_stale_session_cgroups`, `log_session_cgroup_startup`
-- `cursor::read_raw_cursor`, `CURSOR_FIELD_BYTES`
-- `cursor::RawCursorWriter`, `RawCursorWriter::new`, `write`, and `close`
-- `follow::DEFAULT_BUFFER_LIMIT`, `TAIL_POLL_INTERVAL`, `tail_follow_events_with_silence`, `FollowSummary`, and its fields
-- `follow::tail_follow_events`
-- `identity::ProcessIdentity` and its fields, `pin_process_identity`
-- `identity::is_run_alive`, `identity::is_same_process`
-- `identity::ProcessStat` and its fields, `read_pid_stat`, `read_host_boot_time`
-- `kill::KILL_ESCALATION_GRACE`, `KILL_ESCALATION_POLL`
-- `kill::kill_process_group`, `kill_owned_group_escalating`
-- `kill::terminate_child`
-- `kill::detach`
-- `recovery::TypeLineFilter`, `TypeLineFilter::new`
-- `recovery::parse_raw_lines`, `project_raw_events`, `result_exit_code`
-- `recovery::project_raw_file`, `scan_result_exit`, `raw_completion_time`
-- `rotation::rotate_stale_transport`
-- `spawn::SpawnSpec`, its fields, and `SpawnSpec::new`
-- `spawn::RawStdin`, `SpawnedChild`, and its fields
-- `spawn::ChildStdin`, `SpawnSetup`, and `spawn_with_setup`. Parent-side setup sets nice to 10; child-side turn-tree setup raises nice by 10.
-- `spawn::spawn_raw_log`, `spawn_one_shot`. Parent-death children use a process-lifetime spawner thread; children without that signal use Tokio's blocking pool.
-- `spawn::pin_identity_and_on_spawn`
-- `spawn::parse_backend_line`
-- `spawn::STDERR_TAIL_BYTES`
-- `AgentBaseEnvironment` and its `values` field
-- `agent_environment`, `agent_environment::agent_base_environment`, and the root `build_backend` export
-- `backend_pool::{QUOTA_ERROR_PATTERNS, is_quota_error, BackendPool}`
-- `quota_ledger::{QuotaLedger, CooldownReason, LedgerEntry, DEFAULT_COOLDOWN}`
-- `slot_selector::{SlotSelector, SelectionContext, Selection}`
-- `backend_pool::register`
-- `backend_pool::METADATA_OWNER`
-- `register`, which installs `agent_environment::session_cgroup_step` before recovery
-- `agent_one_shot_text` runs a tool-capable request with a timeout and a startup stop signal.
-- `BuiltBackend` and its `backend` and `launch` fields; `backend_types::build_backend`, root `build_backend`, `build_translate_fallback`
-- `launch_loop::SESSION_ID_ENV`, `ProcessResult`, `RunProcess`, `run_launches`, `child_env`
-- `event_builders` and its `make_text_event`, `make_error_event`, `make_master_done_event`, `make_result_event`, `make_tool_use_event`, `make_tool_result_event`, `make_context_reading_event`, `make_compact_boundary_event`, `make_context_compacted_event`, and `make_context_compact_failed_event`
-- `runs::clean_control_characters`, `runs::select_error_hint`, and `runs::run_alive_probe`
-- `runner::{DEFAULT_POST_RESULT_TIMEOUT, DEFAULT_CLEANUP_TIMEOUT, OnSpawnFn, EventFn}`
-- `runner::capture_process_diagnostics`
-- `RunRequest`, its fields, `RunRequest::new`, and `RunRequest::gate_child_until_on_spawn`
-- `RunOutcome` and its fields, including post-result hang diagnostics
-- `AgentRunner`, `AgentRunner::new`, `run`, `terminate`, and `detach`
-- `cli_base::{LOCAL_NO_PROXY_ENTRIES, SKIP_PERMISSIONS_FLAG, IMAGE_EXTENSIONS, image_mime, CliHost, resolve_binary, prepend_path_dir, merge_local_no_proxy, apply_proxy_env, strip_google_api_keys, framed_prompt, str_field, required_str, int_field}`
-- `one_shot_text` (the dispatcher; the tool-capable fallback is `agent_one_shot_text`)
-- `RunRequest.uploaded_files` and `RunOutcome` for a run with no process; the manager turn passes the item's uploads
-- `runner::AgentRunner::exit_code` and the final-stdout run (`TransportKind::FinalStdout`)
+A child with a parent-death signal is spawned from one thread that lives as long as the process, because
+`PR_SET_PDEATHSIG` follows the thread that created the child ([spawn.rs](src/transport/spawn.rs), which also states how
+each spawn setup sets nice).
+
+`register` installs the session cgroup step before recovery ([entry.rs](src/entry.rs)).
 
 ## Tests
 
-The crate tests process transport with `/bin/sh`, `/bin/sleep`, and synthetic NDJSON. Fake agent programs are not written as executables. Cargo builds `src/bin/fake_program.rs` once, and each fake is a symlink named for its role (`claude`, `gemini`, `charlie-code`, `agy`) that points at that binary, next to a `probe.json` listing the role's steps. The helper reads its role from `argv[0]`, so a bare name resolves on `PATH`. The `cli_backends_golden` test links fake `gemini` and `charlie-code` programs in a temporary directory. The tests of the backend crate under `rust/crates/backends/all` link the same helper, which they find in the target directory that holds their test binary. None starts an agent CLI or server.
+The crate tests process transport with `/bin/sh`, `/bin/sleep` and synthetic NDJSON. Fake agent programs are not written
+as executables: Cargo builds `src/bin/fake_program.rs` once, and each fake is a symlink named for its role that points at
+that binary. The tests of the backend crate under `rust/crates/backends/all` link the same helper. No test starts an
+agent CLI or server.
 
 ## Backend crates
 
 The agent backends are one crate, `charliebot-backends` under `rust/crates/backends/all`, with one driver per backend
 type under `src/drivers/<name>`. Cargo and the structure test hold the backend group boundaries around that crate.
+
+To add a backend type, write its driver there, list it in `drivers/mod.rs`, give it a `register` that adds the type to
+the hooks, and add its
+package to `register_all` in the [wiring crate](../../app/wiring/src/entry.rs).

@@ -9,7 +9,7 @@ the server's `charliebot-web` MCP tool instead, which `features/web_search` serv
 
 ## Configuration
 
-A lookup run (`claude_lookup.rs`) answers a page question: one headless run that can read and can change nothing. Its
+[options.rs](options.rs) holds the option keys. A lookup run (`claude_lookup.rs`) answers a page question: one headless run that can read and can change nothing. Its
 transcript is kept, so the usage source counts it.
 
 Claude Code's own subagents stay off: every run kind, one-shot run and compaction disallows the `Agent` tool.
@@ -17,8 +17,9 @@ A review run also disallows `Read` of
 image and PDF files (`review_non_text_read_rules`) when its option sets `enable_review_image_reads: false`: such a Read
 returns a non-text content block, and an endpoint that rejects those blocks needs a review request that carries text
 only. The `enable_review_image_reads` key is declared by the `cc-anthropic-compatible` and `cc-openai-compatible`
-options and defaults to true; a `cc-claude` option has none, since Anthropic's own API takes image blocks. The server
-re-reads its configuration file for each run, so an edit reaches the next run without a restart.
+options and defaults to true; a `cc-claude` option has none, since Anthropic's own API takes image blocks.
+A change to `config.star` reaches runs without a restart once the server accepts it. Until then it keeps the previous
+configuration ([config_watch](../../../../../app/server/src/config_watch/mod.rs)).
 
 Each `cc-claude` option runs only on the login its `account: <label>` names, one of the labels in `accounts.claude`; a
 pool of such options chooses between logins. An entry without `account`, while logins are listed, loads as one hidden
@@ -26,28 +27,10 @@ option per login (`<id>-<label>`) plus a pool under the entry's id (`charliebot_
 `account_expansion`). The config check refuses an unknown label (naming the option id and the label) and an `account`
 while no login is listed.
 
-A `cc-claude` option may set `context_window` (an integer of at least 100000) to replace the declared auto-compact
-window (433000) in the launch environment of its own runs, for every run kind, in the reading limits behind its usage
-panel, and in the compaction calls of its sessions. An option without the key keeps the existing default or
+[claude_launch.rs](claude_launch.rs) declares the default auto-compact window (433000) and the reserves used by
+[claude_code.rs](claude_code.rs) to compute the usage panel’s reading limits. A `cc-claude` option may set
+`context_window` (an integer of at least 100000) for its launches, panel readings and compaction calls.
+An option without the key keeps the existing default or
 host-exported window. The `cc-anthropic-compatible` type requires the same key; both types use `options::context_window`
 for validation and refuse invalid values with an error naming the option. Claude Code clamps a value below 100K to 100K
 with a warning, so CharlieBot refuses it at config load.
-
-## Public API
-
-| Rust item |
-| --- |
-| `charliebot_backends::drivers::claude_code` and `charliebot_backends::drivers::claude_code::register` |
-| `ClaudeCodeBackend`, `ClaudeCodeBackend::build_command`, and its `AgentBackend` methods |
-| `HEADLESS_DISALLOWED_TOOLS`, `DISALLOWED_TOOLS_FLAG`, `INSTRUCTIONS_WRITTEN_EVENT` |
-| `claude_child_env`, `claude_reading_limits`, `claude_reading_limits_from`, and `fallback_notice::ClaudeFallbackDetector` |
-| `claude_launch::{AUTO_COMPACT_WINDOW_ENV, AUTOCOMPACT_PCT_OVERRIDE_ENV, MAX_CONTEXT_TOKENS_ENV, SIMPLE_SYSTEM_PROMPT_ENV, AUTO_COMPACT_DEFAULT, COMPACT_OUTPUT_RESERVE, COMPACT_CONTEXT_RESERVE, DISABLE_CONNECTOR_SETTINGS_KEY, FAST_MODE_SETTINGS_KEY, HEADLESS_FORWARDED_ENV, headless_claude_env, insert_request_env}` |
-| `EXCLUDE_DYNAMIC_SECTIONS_FLAG`, `claude_lifecycle::ClaudeCliLifecycle`, `ClaudeCodeLifecycle`, `ClaudeCodeLifecycle::new`, and `Default` |
-| `event_types::CLAUDE_ACCOUNT_LOGIN_REQUIRED` |
-| `ClaudeCodeFactory` and its `BackendFactory::build` implementation |
-| `options::option_model` |
-| `options::{context_window, MIN_CONTEXT_WINDOW}` and `claude_option_reading_limits` |
-| `login_dirs::{CLAUDE_CONFIG_DIR_ENV, default_claude_dir, claude_config_dir, config_dir_path}` |
-| `claude_code::one_shot_text` implementation, and `charliebot_backends::drivers::claude_code::one_shot_env_from` |
-| `charliebot_backends::drivers::claude_code::AnthropicEndpointBackend`, `AnthropicEndpointBackend::new`, and its `AgentBackend` methods |
-| `charliebot_backends::drivers::claude_code::claude_model_env` |

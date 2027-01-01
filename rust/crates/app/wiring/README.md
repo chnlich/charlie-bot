@@ -4,16 +4,10 @@ The composition root both binaries share. It owns the runtime registrations and 
 the server's order. The server binary and the CLI binary both register the packages through this crate, so a
 package added here reaches both and the two lists cannot drift.
 
-## Public API
+To add a package, add its `package(...)` call to `register_all` in [entry.rs](src/entry.rs); its place in that list is
+its registration order. The server keeps the late cells of `register_all` and fills them with `build_objects`; a CLI
+command that needs only the hooks calls `hooks`.
 
-| Rust item | Role |
-| --- | --- |
-| `register_all` and `hooks` | the composition root both binaries share |
-| `helper_entry::run` | the argv entries a binary serves before it registers, the OpenCode relay among them |
-
-The registration order lives in [entry.rs](src/entry.rs). The server uses `register_all` to retain the late cells
-that `build_objects` fills. CLI callers that need only the hooks use `hooks`.
-
-`helper_entry` owns the argv check both binaries make before registration. The OpenCode backend spawns its relay as a
-child of `std::env::current_exe()`, so the server and the CLI both re-enter themselves through `--opencode-relay`; the
-check lives here, and neither binary names the backend crate that spawns it.
+A binary calls `helper_entry::run` before it registers anything. A package that starts the running executable again as
+its helper, such as the OpenCode relay, gets its argument check in [helper_entry.rs](src/helper_entry.rs), so neither
+binary names the crate that starts the helper.

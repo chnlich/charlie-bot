@@ -4,7 +4,7 @@
 //! [`ProfileKeeper`] looks at the switch every [`TICK`]: with the gate on it makes the profile, and again at most once
 //! a day when newer recordings exist; with the gate off it deletes the file.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -15,6 +15,7 @@ use charliebot_core::fsutil;
 use charliebot_core::logging::VOICE_LOG_TARGET;
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
 use futures_util::future::BoxFuture;
+use tokio::task::AbortHandle;
 
 use super::speaker::{self, DIMENSIONS, Voice};
 use super::trial_of;
@@ -93,7 +94,7 @@ struct Taken {
 /// The speech a profile is made of, from `recordings`, newest first: a share for every named microphone, then the
 /// newest of the other days, and more of the same days only when those are too few.
 fn choose(recordings: &[RecordedWav], speech_of: impl Fn(&Path) -> Option<Vec<f32>>) -> Vec<Taken> {
-  let microphones: std::collections::BTreeSet<&str> =
+  let microphones: BTreeSet<&str> =
     recordings.iter().filter_map(|r| r.microphone.as_deref()).collect();
   let share = PER_MICROPHONE.min(TARGET / microphones.len().max(1));
   let mut taken: Vec<Option<Taken>> = recordings.iter().map(|_| None).collect();
@@ -208,7 +209,7 @@ fn keep(cfg: &CharlieBotConfig, tried: &mut Option<SystemTime>) -> anyhow::Resul
 
 #[derive(Default)]
 pub(crate) struct ProfileKeeper {
-  task: Mutex<Option<tokio::task::AbortHandle>>,
+  task: Mutex<Option<AbortHandle>>,
 }
 
 impl Service for ProfileKeeper {

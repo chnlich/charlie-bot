@@ -30,6 +30,7 @@ use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 
 use crate::error_page;
 use crate::error_page::Refusal;
+use crate::lines;
 use crate::listing::{self, FailureKind, ListingError};
 use crate::mount::MOUNT;
 
@@ -77,8 +78,11 @@ async fn answer(features: &FeatureContext, parts: &Parts, path: &str) -> Respons
   }
   let templating = Arc::clone(&features.services.templating);
   let (path, method, headers) = (path.to_string(), parts.method.clone(), parts.headers.clone());
+  let lines_view =
+    parts.uri.query().is_some_and(|query| query.split('&').any(|p| p == "view=lines"));
   tokio::task::spawn_blocking(move || {
-    let response = answer_from_disk(&path, &method, &headers, || listing_icons(&templating));
+    let response =
+      answer_from_disk(&path, lines_view, &method, &headers, || listing_icons(&templating));
     with_script_policy(response, &paths::realpath(&FsPath::new("/").join(&path)))
   })
   .await
@@ -145,6 +149,7 @@ fn listing_icons(templating: &Templating) -> Result<Arc<Icons>, String> {
 /// the path, or the 500 that the route raises for it.
 fn answer_from_disk(
   path: &str,
+  lines_view: bool,
   method: &Method,
   headers: &HeaderMap,
   load_icons: impl FnOnce() -> Result<Arc<Icons>, String>,
@@ -158,9 +163,14 @@ fn answer_from_disk(
     Ok(None) => {}
     // A missing path is 404 unless the compaction stored a run log here as `<name>.zst`.
     Err(ListingError::Missing) => {
-      return answer_compressed_run_log(&fs_path, method)
-        .map(revalidated)
-        .unwrap_or_else(|| error_page::refusal(Refusal::Missing, &display, &url_prefix));
+      return answer_compressed_run_log(
+        &fs_path,
+        lines_view.then_some(&url_prefix),
+        method,
+        headers,
+      )
+      .map(revalidated)
+      .unwrap_or_else(|| error_page::refusal(Refusal::Missing, &display, &url_prefix));
     }
     Err(ListingError::PermissionDenied) => return denied(&fs_path, &display, &url_prefix),
     Err(ListingError::Failed { kind, detail }) => {
@@ -175,8 +185,25 @@ fn answer_from_disk(
       error_page::refusal(Refusal::NotRegularFile, &display, &url_prefix)
     }
     // The open tells whether the server process may read the file, before the static answer opens it for its own read.
-    Ok(_) => match File::open(&fs_path) {
-      Ok(_) => revalidated(answer_file(&fs_path, method, headers)),
+    Ok(metadata) => match File::open(&fs_path) {
+      Ok(_) => {
+        let view = if lines_view && metadata.len() <= lines::MAX_BYTES {
+          match lines::read_bounded(&fs_path) {
+            Ok(bytes) => bytes.and_then(|bytes| {
+              lines::answer(&fs_path, &url_prefix, &bytes, &MIME_TYPES, method, headers)
+            }),
+            Err(error) => {
+              return responses::internal_error(
+                FailureKind::OSError.as_str(),
+                format!("{display}: {error}"),
+              );
+            }
+          }
+        } else {
+          None
+        };
+        revalidated(view.unwrap_or_else(|| answer_file(&fs_path, method, headers)))
+      }
       Err(error) if error.kind() == ErrorKind::PermissionDenied => {
         denied(&fs_path, &display, &url_prefix)
       }
@@ -232,12 +259,22 @@ fn revalidated(mut response: Response) -> Response {
 }
 
 /// A run log whose plain file the compaction replaced with `<name>.zst`: the decompressed bytes answer the plain
-/// path an evidence link names. Any other missing path, and an unreadable or empty log, answers `None` for the 404.
-fn answer_compressed_run_log(fs_path: &FsPath, method: &Method) -> Option<Response> {
+/// path an evidence link names, as their numbered lines when `view_url` names the request path. Any other missing path, and an unreadable or empty log, answers `None` for the 404.
+fn answer_compressed_run_log(
+  fs_path: &FsPath,
+  view_url: Option<&String>,
+  method: &Method,
+  headers: &HeaderMap,
+) -> Option<Response> {
   if !run_logs::is_run_log_name(fs_path.file_name()?.to_str()?) {
     return None;
   }
   let bytes = run_logs::read_bytes(fs_path).ok().flatten()?;
+  if let Some(view) =
+    view_url.and_then(|url| lines::answer(fs_path, url, &bytes, &MIME_TYPES, method, headers))
+  {
+    return Some(view);
+  }
   let guessed = MIME_TYPES.guess_type(&paths::display(fs_path)).unwrap_or(TEXT_PLAIN);
   let content_type = mimetypes::with_utf8_charset(guessed);
   let size = bytes.len() as u64;
@@ -415,6 +452,8 @@ mod tests {
     assert_eq!((status, body.as_str()), (StatusCode::OK, content));
     let head = answer(&features, &parts(Method::HEAD, &[]), &path).await;
     assert_eq!(head.status(), StatusCode::OK);
+    let view = answer_text(&features, &view_parts(Method::GET, &[]), &path).await;
+    assert!(view.1.contains(r#"<div id="L2">"#), "{}", view.1);
   }
 
   /// A compressed file that is not a run log keeps the 404 its missing plain path answers.
@@ -521,6 +560,70 @@ mod tests {
     )
     .await;
     assert_eq!((status, body.as_str()), (StatusCode::OK, "plain bytes"));
+  }
+
+  fn view_parts(method: Method, headers: &[(&str, &str)]) -> Parts {
+    let mut parts = parts(method, headers);
+    parts.uri = "/?view=lines".parse().expect("the URI parses");
+    parts
+  }
+
+  #[tokio::test]
+  async fn the_lines_view_numbers_a_text_file_and_escapes_its_text_and_name() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let name = r#"a "quoted" <img src=x>'.yaml"#;
+    fs::write(dir.path().join(name), "size: 4\r\n\n</div><script>x()</script> & done\n")
+      .expect("the file writes");
+    let (_home, features) = test_features(RuntimeHooks::new());
+    let path = below(&dir, name);
+    let response = answer(&features, &view_parts(Method::GET, &[]), &path).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "text/html; charset=utf-8");
+    let policy = response.headers()[header::CONTENT_SECURITY_POLICY].to_str().expect("ASCII");
+    assert!(policy.starts_with("default-src 'none';") && !policy.contains("script"), "{policy}");
+    assert_eq!(cache_control(&response), Some("no-cache"));
+    let tag = etag_of(&response);
+    let body = to_bytes(response.into_body(), usize::MAX).await.expect("the body reads");
+    let page = String::from_utf8_lossy(&body);
+    assert!(
+      page.contains(r#"<div id="L1">size: 4</div><div id="L2"></div><div id="L3">&lt;/div&gt;"#)
+    );
+    assert!(!page.contains("<script") && !page.contains("<img"), "{page}");
+    assert!(page.contains("&quot;quoted&quot; &lt;img"), "{page}");
+
+    let again =
+      answer(&features, &view_parts(Method::GET, &[("if-none-match", tag.as_str())]), &path).await;
+    assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(cache_control(&again), Some("no-cache"));
+    let plain = answer_text(&features, &parts(Method::GET, &[]), &path).await;
+    assert!(plain.1.starts_with("size: 4\r\n"), "{}", plain.1);
+  }
+
+  /// A file with no lines view, a directory and a refused path answer the same with and without the parameter.
+  #[tokio::test]
+  async fn the_lines_view_leaves_other_paths_their_answer() {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let too_long = vec![b'a'; usize::try_from(lines::MAX_BYTES).expect("the limit fits") + 1];
+    let files: [(&str, &[u8]); 5] = [
+      ("blob.bin", b"\xff\xfe\x00"),
+      ("nul.txt", b"a\0b"),
+      ("page.html", b"<p>page</p>"),
+      ("long.txt", &too_long),
+      ("locked.txt", b"secret"),
+    ];
+    for (name, bytes) in files {
+      fs::write(dir.path().join(name), bytes).expect("the file writes");
+    }
+    let locked = dir.path().join("locked.txt");
+    fs::set_permissions(&locked, Permissions::from_mode(0o000)).expect("the mode sets");
+    let (_home, features) = test_features(RuntimeHooks::new());
+    for name in files.map(|(name, _)| name).into_iter().chain(["", "gone.txt"]) {
+      let path = below(&dir, name);
+      let plain = answer_text(&features, &parts(Method::GET, &[]), &path).await;
+      let viewed = answer_text(&features, &view_parts(Method::GET, &[]), &path).await;
+      assert!(plain == viewed, "{name}: {} and {}", plain.0, viewed.0);
+    }
+    fs::set_permissions(&locked, Permissions::from_mode(0o644)).expect("the mode restores");
   }
 
   fn cache_control(response: &Response) -> Option<&str> {

@@ -158,6 +158,19 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       window.__cbcArtifactParts.scheduleMarks();
     }
 
+    // Where a source link of an answer leads: a file of this server that is no HTML page opens as its numbered lines,
+    // at the first line of the link's range.
+    function sourceHref(href) {
+      if (!URL.canParse(href, window.location.href)) return href;
+      var url = new URL(href, window.location.href);
+      if (url.origin !== window.location.origin || !url.pathname.startsWith('/absolute_filepath/') ||
+          /\.(x?html?)$/i.test(url.pathname)) return href;
+      url.searchParams.set('view', 'lines');
+      var line = /^#L(\d+)/.exec(url.hash);
+      if (line) url.hash = 'L' + line[1];
+      return url.pathname + url.search + url.hash;
+    }
+
     // The answer's markdown as nodes, each image as a link: an image would fetch its address as soon as it shows. A
     // template's content fetches nothing.
     function answerNodes(markdown) {
@@ -169,6 +182,9 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
         image.replaceWith(link);
+      });
+      holder.content.querySelectorAll('a[href]').forEach(function(link) {
+        link.setAttribute('href', sourceHref(link.getAttribute('href')));
       });
       // The renderer's header calls the chat page's inline handlers: the layer puts its own button in it.
       holder.content.querySelectorAll('.code-block > .code-header').forEach(function(header) {
@@ -225,7 +241,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         var row = element('div', '');
         var item = element(lookup.href ? 'a' : 'span', '', lookup.text);
         if (lookup.href) {
-          item.href = lookup.href;
+          item.href = sourceHref(lookup.href);
           item.target = '_blank';
           item.rel = 'noopener noreferrer';
         }

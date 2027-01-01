@@ -1152,6 +1152,7 @@ name = "charliebot-files"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "bytes",
  "charliebot-compat",
  "charliebot-core",
  "charliebot-html",

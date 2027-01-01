@@ -21,6 +21,10 @@ const WEB_DIR = path.join(__dirname, '..');
 const SHOTS_DIR = process.env.CHARLIEBOT_ASK_SHOTS;
 const PAGE_PATH = '/sessions/owner-session/artifacts/recipes.html';
 const ASK_PATH = '/api/artifacts/page-ask';
+const SOURCE_PATH = '/absolute_filepath/srv/recipes/amounts.yaml';
+const SOURCE_LINES = Array.from({length: 200}, (_, i) => `cup_${i + 1}: ${'spoon '.repeat(i % 9 === 0 ? 30 : 1)}`);
+// The page the file server builds for `?view=lines`, from the template that it includes.
+const LINES_TEMPLATE = path.join(WEB_DIR, '..', 'rust', 'crates', 'features', 'files', 'src', 'lines_page.html');
 const NEXT_VERSION_PATH = '/sessions/owner-session/artifacts/recipes_v2.html';
 const PASSAGE = '食谱站的面包页和蛋糕页共用一个用量格式化函数。比如半杯牛奶，编辑只要填入数字和单位，两个页面都会显示成「½ 杯牛奶」。';
 const ANSWER = '林小麦在 2025-04-03 给面包页加了这个函数（[提交 8ad47cf]'
@@ -81,6 +85,12 @@ function serve() {
       return;
     }
     if (pathname === ASK_PATH) return json(res, 200, {records: stub.records, open: stub.open});
+    if (pathname === SOURCE_PATH) {
+      if (!req.url.endsWith('?view=lines')) return send(res, 200, 'text/plain', SOURCE_LINES.join('\n'));
+      const lines = SOURCE_LINES.map((line, i) => `<div id="L${i + 1}">${line}</div>`).join('');
+      return send(res, 200, 'text/html; charset=utf-8', fs.readFileSync(LINES_TEMPLATE, 'utf8')
+        .replaceAll('{{name}}', 'amounts.yaml').replace('{{href}}', SOURCE_PATH).replace('{{lines}}', lines));
+    }
     if (req.method === 'POST' && pathname.endsWith('/message')) {
       let body = '';
       req.on('data', (chunk) => { body += chunk; });
@@ -1855,4 +1865,78 @@ test('a running question on text that changed is listed in the read-only box', a
   await waitFor('!!document.querySelector(".__cbc-answer")', 'its answer');
   stub.edit = (html) => html;
   await page.evaluate('sessionStorage.clear()');
+});
+
+// Clicks or taps the answer's source link and returns the tab that it opens.
+async function openSource(touch) {
+  const {x, y} = await page.evaluate(`(() => {
+    const link = document.querySelector(".__cbc-answer a");
+    link.scrollIntoView({block: "center"});
+    const rect = link.getClientRects()[0];
+    return {x: rect.left + rect.width / 2, y: rect.top + rect.height / 2};
+  })()`);
+  if (touch) {
+    await page.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x, y}]});
+    await page.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
+  } else {
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await page.send('Input.dispatchMouseEvent', {type, x, y, button: 'left', clickCount: 1});
+    }
+  }
+  let target;
+  for (const end = Date.now() + 5000; !target && Date.now() < end; await sleep(20)) {
+    const {targetInfos} = await chrome.cdp.send('Target.getTargets');
+    target = targetInfos.find((info) => info.type === 'page' && info.url.includes(SOURCE_PATH));
+  }
+  assert.ok(target, 'the link opens a tab');
+  const {Page} = await import('../../dev/poor-network/chrome.mjs');
+  const {targetId} = target;
+  const {sessionId} = await chrome.cdp.send('Target.attachToTarget', {targetId, flatten: true});
+  return new Page(chrome.cdp, sessionId, targetId);
+}
+
+test('a source link of an answer opens the file at its line, in sight and highlighted', async () => {
+  const answer = `一杯是 240 毫升（[amounts.yaml](${SOURCE_PATH}#L120-L124)）。`;
+  await page.evaluate('sessionStorage.clear()');
+  stub.records = [{quote: PASSAGE, context: '食谱里的用量', occurrence: 0, question: '一杯是多少？', answer, seconds: 3,
+    lookups: [{text: 'reading amounts.yaml', href: SOURCE_PATH}], answered_at: '2025-04-03T12:00:00Z'}];
+  for (const size of [{width: 1920, height: 955, touch: false}, {width: 411, height: 830, touch: true}]) {
+    await resize(size);
+    await load();
+    await waitFor(`(${MARK}) === "Answer ready"`, 'the kept answer');
+    await page.evaluate(OPEN);
+    await waitFor('!!document.querySelector(".__cbc-answer a")', 'the link');
+    const tab = await openSource(size.touch);
+    try {
+      await tab.send('Emulation.setDeviceMetricsOverride',
+        {width: size.width, height: size.height, deviceScaleFactor: 1, mobile: false});
+      // The tab first loads in a window of the browser's own size: load the address afresh in the size under test.
+      const address = await tab.evaluate('location.href');
+      await tab.send('Page.enable');
+      for (const url of ['about:blank', address]) {
+        await tab.send('Page.navigate', {url});
+        for (const end = Date.now() + 5000; Date.now() < end; await sleep(20)) {
+          if (await tab.evaluate(`location.href === ${JSON.stringify(url)} && document.readyState === "complete"`)) break;
+        }
+      }
+      await sleep(100);
+      if (!size.touch) await saveProofScreenshot(tab);
+      const shown = await tab.evaluate(`(() => {
+        const line = document.getElementById("L120");
+        if (!line) return {url: location.pathname + location.search + location.hash};
+        const rect = line.getBoundingClientRect();
+        return {url: location.pathname + location.search + location.hash, text: line.textContent.split(":")[0],
+          inSight: rect.top >= 0 && rect.bottom <= innerHeight,
+          highlighted: getComputedStyle(line).backgroundColor !== getComputedStyle(line.previousSibling).backgroundColor,
+          sideways: document.documentElement.scrollWidth > innerWidth};
+      })()`);
+      assert.deepEqual(shown, {url: `${SOURCE_PATH}?view=lines#L120`, text: 'cup_120', inSight: true,
+        highlighted: true, sideways: false});
+    } finally {
+      await chrome.cdp.send('Target.closeTarget', {targetId: tab.targetId});
+    }
+    assert.equal(await page.evaluate('document.querySelector(".__cbc-answer-note a").getAttribute("href")'),
+      `${SOURCE_PATH}?view=lines`);
+  }
+  stub.records = [];
 });

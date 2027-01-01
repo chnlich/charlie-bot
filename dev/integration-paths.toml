@@ -18,6 +18,7 @@ paths = [
   "prompts/slack_auto_reply_classify.md",
   "prompts/slack_auto_reply_write.md",
   "rust/crates/features/english/src/english_line_prompt.md",
+  "rust/crates/features/files/src/lines_page.html",
   "prompts/explain_template.html",
   "prompts/debug_template.html",
   "prompts/sitrep_template.html",

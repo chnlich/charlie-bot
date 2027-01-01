@@ -149,6 +149,7 @@ mod session_take_over_tests;
 mod settled_runs;
 pub mod sidebar_state;
 pub mod sqlite_copy;
+mod state_copy;
 mod state_live;
 mod state_notes;
 mod state_sync;
@@ -233,6 +234,7 @@ pub use run_records::{
 };
 pub use scan_memo::FactFilter;
 pub use scanned_facts::ScannedLiveFacts;
+pub use state_copy::StateCopyOutcome;
 pub use store::{
   AccountLabelKeeper, AnchorFieldReconciler, HistoryWork, SequenceArchiveHook,
   SequenceBindingMover, SequenceListingFields, Store, StoreHookFuture, StoreHooks,

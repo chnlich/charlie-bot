@@ -86,14 +86,25 @@ struct Notes {
   stopping: bool,
 }
 
-/// The live writer's in-memory side: the pending notes and the fault record. A note call is a map insert under a
-/// lock the database work never holds, and a condvar wake.
+/// What a damaged-file rebuild set aside, kept for the report the finished import sends.
+pub(crate) struct StateDbRebuild {
+  /// What SQLite's open or quick_check said was wrong with the file.
+  pub(crate) damaged: String,
+  /// The set-aside main file: `state.sqlite3.<utc stamp>` beside the live name.
+  pub(crate) aside: PathBuf,
+}
+
+/// The live writer's in-memory side: the pending notes, the database halt and the fault record. A note call is a
+/// map insert under a lock the database work never holds, and a condvar wake.
 pub(crate) struct StateLive {
   notes: StdMutex<Notes>,
   wake: Condvar,
   /// Closed by the thread when it ends.
   pub(crate) ended: StdMutex<Option<Receiver<()>>>,
   pub(crate) faults: Arc<StateFaults>,
+  /// Set when the database file itself is found damaged: no further writes are attempted until the next start's
+  /// rebuild.
+  db_halted: AtomicBool,
 }
 
 impl StateLive {
@@ -103,7 +114,26 @@ impl StateLive {
       wake: Condvar::new(),
       ended: StdMutex::new(None),
       faults: Arc::new(StateFaults::new(home)),
+      db_halted: AtomicBool::new(false),
     }
+  }
+
+  /// Whether a damage verdict has stopped every further write to the database file.
+  pub(crate) fn db_halted(&self) -> bool {
+    self.db_halted.load(Ordering::Relaxed)
+  }
+
+  /// Stop every further write to the database file until the next start's rebuild. The caller reports the fault.
+  pub(crate) fn halt_db(&self) {
+    self.db_halted.store(true, Ordering::Relaxed);
+  }
+
+  /// A detached write job's failure: damage halts further writes to the file; every failure is reported once.
+  pub(crate) fn detached_error(&self, error: charliebot_state_db::Error) {
+    if error.is_damage() {
+      self.halt_db();
+    }
+    self.faults.fault(format!("{} write failed: {error}", charliebot_state_db::FILE_NAME));
   }
 
   fn note(&self, id: &str, add: impl FnOnce(&mut SessionNote)) {

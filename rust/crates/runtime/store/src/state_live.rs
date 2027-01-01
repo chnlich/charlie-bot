@@ -148,7 +148,14 @@ impl Store {
   }
 
   fn live_read_fault(&self, error: &charliebot_state_db::Error) -> LivePass {
-    self.note_state_fault(format!("{FILE_NAME} could not be read: {error}"));
+    if error.is_damage() {
+      self.state_live.halt_db();
+      self.note_state_fault(format!(
+        "{FILE_NAME} is damaged ({error}); writes to it stopped and the next server start rebuilds it"
+      ));
+    } else {
+      self.note_state_fault(format!("{FILE_NAME} could not be read: {error}"));
+    }
     LivePass::Refused
   }
 
@@ -160,7 +167,14 @@ impl Store {
       }
       Ok(LiveWrite::Skipped) => LivePass::Moved,
       Err(error) => {
-        self.note_state_fault(format!("{FILE_NAME} write failed: {error}"));
+        if error.is_damage() {
+          self.state_live.halt_db();
+          self.note_state_fault(format!(
+            "{FILE_NAME} is damaged ({error}); writes to it stopped and the next server start rebuilds it"
+          ));
+        } else {
+          self.note_state_fault(format!("{FILE_NAME} write failed: {error}"));
+        }
         LivePass::Refused
       }
     }

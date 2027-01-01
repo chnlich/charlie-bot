@@ -27,6 +27,7 @@ pub mod git_dirs;
 pub mod github_rest;
 pub mod headers;
 pub mod home;
+pub mod home_fence;
 pub mod home_init;
 pub mod hooks;
 pub mod host_pressure;

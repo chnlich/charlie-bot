@@ -80,6 +80,8 @@ CREATE TABLE IF NOT EXISTS run (
 );
 CREATE INDEX IF NOT EXISTS run_session ON run(session_id);
 CREATE INDEX IF NOT EXISTS run_unended ON run(session_id) WHERE outcome IS NULL;
+CREATE INDEX IF NOT EXISTS session_doc_due ON session(id) WHERE meta_sig LIKE 'due:%';
+CREATE INDEX IF NOT EXISTS run_doc_due ON run(session_id, id) WHERE file_sig LIKE 'due:%';
 ",
     doc_extract(TASK_PARENT_ID_FIELD),
     doc_extract("status"),

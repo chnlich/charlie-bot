@@ -33,11 +33,19 @@ impl Database {
     self.live.with_extension("backup.sqlite3")
   }
 
-  /// The restic patterns that leave the live file and its WAL sidecars out of the snapshot. The staged copy's
-  /// name does not match them.
+  /// The restic patterns that leave the live file, its WAL sidecars and any stamped set-aside copies of a
+  /// rebuilt database (`<live>.<UTC stamp>` and its sidecars) out of the snapshot. The staged copy's name does
+  /// not match them.
   pub fn live_file_patterns(&self) -> Vec<String> {
     let live = self.live.to_string_lossy().into_owned();
-    vec![live.clone(), format!("{live}-wal"), format!("{live}-shm")]
+    vec![
+      live.clone(),
+      format!("{live}-wal"),
+      format!("{live}-shm"),
+      format!("{live}.[0-9]*"),
+      format!("{live}-wal.[0-9]*"),
+      format!("{live}-shm.[0-9]*"),
+    ]
   }
 
   /// Writes the staged copy of the live database for the snapshot to read, and answers `true`. `false` when the

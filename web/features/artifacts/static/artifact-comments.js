@@ -359,7 +359,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         '.' + GLOBAL_PREFIX + '-answer-note{color:#8b949e;font-size:12px;margin-bottom:8px}' +
         // A finding so far can be taller than the thread: the line that says the run goes on stays in sight.
         '.' + GLOBAL_PREFIX + '-thread>.' + GLOBAL_PREFIX + '-progress{position:sticky;bottom:0;' +
-          'background:#161b22;margin:0;padding-bottom:8px}' +
+          'background:#161b22;box-shadow:0 8px 0 #161b22;margin:0;padding:4px 0 8px}' +
         '.' + GLOBAL_PREFIX + '-conversation textarea{min-height:44px;height:44px;max-height:18vh}' +
         '.' + GLOBAL_PREFIX + '-answer-note a{color:#58a6ff}' +
         '.' + GLOBAL_PREFIX + '-more{border:0;padding:0;background:none;color:#58a6ff;font:inherit;cursor:pointer}' +

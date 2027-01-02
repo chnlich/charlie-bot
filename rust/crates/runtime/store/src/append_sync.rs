@@ -289,6 +289,23 @@ impl AppendSyncs {
     draining.unwrap_or_else(|| file_len(path))
   }
 
+  /// Wait until every line appended so far has a sync result, as [`AppendSyncs::settle`] does for one path but for
+  /// every file. A file whose sync a test gate holds is skipped: its settle step cannot exist yet, and the test
+  /// that holds the gate owns that wait. For the test drain.
+  #[cfg(any(test, feature = "test-hooks"))]
+  pub(crate) fn settle_pending(&self) {
+    let files: Vec<Arc<FileSync>> =
+      lock(&self.files, "append sync registry").values().cloned().collect();
+    for file in files {
+      if file.gate_held() {
+        continue;
+      }
+      if let Some(ticket) = file_barrier(&file, true) {
+        let _ = off_worker(|| ticket.wait());
+      }
+    }
+  }
+
   /// The number of rollbacks a failed fsync has caused.
   pub(crate) fn failures(&self) -> u64 {
     self.failures.load(Ordering::Acquire)
@@ -329,6 +346,17 @@ fn file_barrier(file: &Arc<FileSync>, all: bool) -> Option<SyncTicket> {
 }
 
 impl FileSync {
+  /// Whether a test gate holds this file's syncs closed.
+  #[cfg(all(any(test, feature = "test-hooks"), any(test, feature = "write-faults")))]
+  fn gate_held(&self) -> bool {
+    self.faults.as_ref().is_some_and(|faults| faults.sync_gate_holds(&self.path))
+  }
+
+  #[cfg(all(any(test, feature = "test-hooks"), not(any(test, feature = "write-faults"))))]
+  fn gate_held(&self) -> bool {
+    false
+  }
+
   /// One fsync of the file. It covers every line written before it, in or out of this registry.
   fn flush(&self) -> io::Result<()> {
     #[cfg(test)]

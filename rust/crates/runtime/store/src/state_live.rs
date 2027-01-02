@@ -636,6 +636,11 @@ impl Store {
       if db.write(|_| Ok(())).is_err() {
         return;
       }
+      // A log sync still running hands its settle step over when it ends, so the check below counts it only
+      // after the syncs that are not held by a test gate have run. With the switch off no sync makes a step.
+      if self.owed.enabled() {
+        self.append_syncs.settle_pending();
+      }
       if !self.state_live.has_notes() && !self.owed.has_steps() {
         return;
       }

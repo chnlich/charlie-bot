@@ -5,7 +5,8 @@
 //!
 //! A settle step is gathered for up to [`GATHER`], then all that wait go to the database writer as one job. The job
 //! of a log is queued only after its session's event-cache lock was free once, so the lines job of every line below
-//! the synced length is ahead of it in the queue.
+//! the synced length is ahead of it in the queue. The step of a document is queued only while no write of it stands
+//! between its file and its job, so the job of every write whose file the sync read is ahead of it too.
 
 use std::collections::BTreeMap;
 use std::fs::{File, Metadata};
@@ -82,10 +83,30 @@ struct LogStep {
 struct Pending {
   logs: BTreeMap<String, (LogStep, PathBuf)>,
   docs: BTreeMap<DocKey, (String, FileMark)>,
+  /// How many writes of each document have yet to queue their job.
+  writing: BTreeMap<DocKey, usize>,
   orders: BTreeMap<String, AppendOrder>,
   epoch: u64,
   thread: Option<JoinHandle<()>>,
   stopping: bool,
+}
+
+/// Held by a document write from before it hands its file to the background sync until its job is queued.
+pub(crate) struct DocWriting {
+  owed: Arc<Owed>,
+  key: DocKey,
+}
+
+impl Drop for DocWriting {
+  fn drop(&mut self) {
+    let mut pending = lock(&self.owed.pending, "owed steps");
+    if let Some(writes) = pending.writing.get_mut(&self.key) {
+      *writes -= 1;
+      if *writes == 0 {
+        pending.writing.remove(&self.key);
+      }
+    }
+  }
 }
 
 /// The switch and the settle steps that wait.
@@ -139,6 +160,15 @@ impl Owed {
       .and_modify(|(held, _)| *held = LogStep { epoch: held.epoch, ..step })
       .or_insert((step, path));
     self.start(pending);
+  }
+
+  /// Keep the settle step of `key` waiting while the returned value lives; `None` with the switch off.
+  pub(crate) fn writing(self: &Arc<Self>, key: &DocKey) -> Option<DocWriting> {
+    if !self.enabled() {
+      return None;
+    }
+    *lock(&self.pending, "owed steps").writing.entry(key.clone()).or_default() += 1;
+    Some(DocWriting { owed: Arc::clone(self), key: key.clone() })
   }
 
   /// The observer a document write hands to the background sync.
@@ -235,7 +265,9 @@ impl Owed {
       }
       logs.push((id, step, path));
     }
-    let docs = std::mem::take(&mut pending.docs);
+    let Pending { docs, writing, .. } = &mut *pending;
+    // The step of a document whose write has yet to queue its job waits for a later flush.
+    let docs = docs.extract_if(.., |key, _| !writing.contains_key(key)).collect();
     // Queued under the steps' lock, so a rewrite's step never passes one read before it.
     self.submit(logs, docs);
   }
@@ -375,18 +407,20 @@ fn settle_log(tx: &mut Tx<'_>, id: &str, step: LogStep) -> charliebot_state_db::
   Ok(true)
 }
 
-/// Settle a due mark when the synced text is the row's document.
+/// Move the row's mark to the synced one when the synced text is the row's document and the mark is due, or older:
+/// the same text written again and synced later.
 fn settle_doc(
   tx: &mut Tx<'_>,
   key: &DocKey,
   text: &str,
   mark: FileMark,
 ) -> charliebot_state_db::Result<()> {
-  let due = |sig: Option<FileMark>| sig.is_some_and(|sig| sig.copy_due);
+  let behind =
+    |sig: Option<FileMark>| sig.is_some_and(|sig| sig.copy_due || sig.mtime_ns < mark.mtime_ns);
   match key {
     DocKey::Meta(id) => {
       let Some(mut session) = counted_read(tx.get_session(id))? else { return Ok(()) };
-      if due(session.meta_sig) && session.doc == text {
+      if behind(session.meta_sig) && session.doc == text {
         let old = mark_part("meta:", &session.meta_sig);
         swap_mark(&mut session, old, mark_part("meta:", &Some(mark)));
         session.meta_sig = Some(mark);
@@ -395,7 +429,7 @@ fn settle_doc(
     }
     DocKey::Run(id, run) => {
       let Some(mut row) = counted_read(tx.get_run(id, run))? else { return Ok(()) };
-      if due(row.file_sig) && row.doc == text {
+      if behind(row.file_sig) && row.doc == text {
         let old = run_mark_part(run, &row.file_sig);
         row.file_sig = Some(mark);
         counted_write(tx.upsert_run(&row))?;

@@ -85,6 +85,14 @@ pub fn hold_append_syncs(store: &Store, path: &Path) -> SyncHold {
   SyncHold(gate)
 }
 
+/// Hold every later record and metadata write after it handed its file to the background sync and before it queues its
+/// job. [`SyncHold::reached`] tells that a write waits there.
+pub fn hold_doc_jobs(store: &Store) -> SyncHold {
+  let gate = Arc::<SyncGate>::default();
+  store.write_faults.gate_doc_jobs(Arc::clone(&gate));
+  SyncHold(gate)
+}
+
 /// How many waits for the disk are queued behind the sync of `path` that is under way: each comes from a task that
 /// gave the control lock up.
 pub fn queued_sync_waits(store: &Store, path: &Path) -> usize {

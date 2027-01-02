@@ -1500,13 +1500,15 @@ impl Store {
   pub(crate) fn write_run_record(&self, session_id: &str, run: &RunRecord) -> StoreResult<()> {
     require_session_match(session_id, run)?;
     let path = self.run_metadata_path(session_id, &run.id);
+    let key = DocKey::Run(session_id.to_string(), run.id.clone());
+    // Held until the record job is queued below.
+    let _writing = self.owed.writing(&key);
     let text = off_worker(|| -> StoreResult<String> {
       #[cfg(any(test, feature = "write-faults"))]
       self.fail_run_record_write(run, &path)?;
       let parent = path.parent().expect("run metadata path has a parent");
       fs::create_dir_all(parent).map_err(|error| path_error(parent, error))?;
       let text = run_record_text(run);
-      let key = DocKey::Run(session_id.to_string(), run.id.clone());
       fsutil::atomic_write_text_observed(&path, &text, self.owed.doc_observer(key))
         .map_err(|error| path_error(&path, error))?;
       Ok(text)

@@ -2,6 +2,8 @@
 
 use std::fs;
 use std::fs::File;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
 
 use charliebot_core::fsutil::{hold_background_syncs, skip_merge_wait, wait_for_background_syncs};
 use charliebot_state_db::{FileMark, StateReader};
@@ -14,7 +16,7 @@ use crate::chat_history_append::Stamp;
 use crate::state_messages::work;
 use crate::store::test_support::{make_test_store, write_manager_session};
 use crate::test_doubles::blank_run_record;
-use crate::write_faults::{SyncHold, enable_database_authority, hold_append_syncs};
+use crate::write_faults::{SyncHold, enable_database_authority, hold_append_syncs, hold_doc_jobs};
 
 const SESSION: &str = "s";
 
@@ -167,6 +169,138 @@ fn a_late_sync_of_an_older_record_leaves_the_mark_due() {
   wait_for_background_syncs();
   store.drain_state_notes_through(&store);
   assert_eq!(Some(mark()), FileMark::of(&path).unwrap());
+}
+
+/// The two documents whose marks a settle step moves.
+#[derive(Clone, Copy, Debug)]
+enum Doc {
+  Run,
+  Meta,
+}
+
+const DOCS: [Doc; 2] = [Doc::Run, Doc::Meta];
+
+impl Doc {
+  fn path(self, store: &Store) -> PathBuf {
+    match self {
+      Self::Run => store.run_metadata_path(SESSION, "r0"),
+      Self::Meta => store.metadata_path(SESSION),
+    }
+  }
+
+  /// Write the document; equal `text` gives equal bytes.
+  fn write(self, store: &Store, text: &str) {
+    match self {
+      Self::Run => {
+        let mut record = blank_run_record(SESSION, "r0");
+        record.backend = Some(text.to_string());
+        store.write_run_record(SESSION, &record).unwrap();
+      }
+      Self::Meta => {
+        let mut meta = store.read_metadata_fresh(SESSION).unwrap().unwrap();
+        meta.name = text.to_string();
+        store.save_metadata_locked(&mut meta, true).unwrap();
+      }
+    }
+  }
+
+  /// [`Doc::write`] with the file's time set `second`s into a past minute, so that two writes never share a mark.
+  fn write_at(self, store: &Store, text: &str, second: u64) {
+    self.write(store, text);
+    let file = File::options().write(true).open(self.path(store)).unwrap();
+    file
+      .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000 + second))
+      .unwrap();
+  }
+
+  /// What the sync thread does once the file it opened is on disk, with the settle step queued at once.
+  fn synced(self, store: &Store, file: &File) {
+    let key = match self {
+      Self::Run => DocKey::Run(SESSION.into(), "r0".into()),
+      Self::Meta => DocKey::Meta(SESSION.into()),
+    };
+    let observer = store.owed.doc_observer(key).unwrap();
+    observer(&self.path(store), file, &file.metadata().unwrap());
+    store.owed.flush();
+  }
+}
+
+/// Let every held and waiting sync run, then require every mark to equal its file and nothing to be due.
+fn assert_marks_follow(store: &Store, doc: Doc, case: &str) {
+  wait_for_background_syncs();
+  store.drain_state_notes_through(store);
+  assert_eq!(store.unsettled_for_test(SESSION), Vec::<String>::new(), "{doc:?} {case}");
+}
+
+/// The sync of the first of two writes of one text settles the row to the first file's mark; the sync of the second
+/// moves it on.
+#[test]
+fn the_same_text_written_twice_ends_with_the_newer_mark() {
+  for doc in DOCS {
+    let (_home, store) = deciding(0, 1);
+    let held = hold_background_syncs();
+    doc.write_at(&store, "a", 1);
+    let first = File::open(doc.path(&store)).unwrap();
+    doc.write_at(&store, "a", 2);
+    doc.synced(&store, &first);
+    drop(held);
+    assert_marks_follow(&store, doc, "same text");
+  }
+}
+
+/// A sync that ends before its write has queued its job leaves the settle step for after that job, for a new text and
+/// for the row's own text.
+#[test]
+fn a_sync_that_ends_before_its_job_still_settles_the_mark() {
+  for doc in DOCS {
+    let (_home, store) = deciding(0, 1);
+    doc.write(&store, "a");
+    assert_marks_follow(&store, doc, "first write");
+    for text in ["b", "b"] {
+      let gate = hold_doc_jobs(&store);
+      std::thread::scope(|scope| {
+        scope.spawn(|| doc.write(&store, text));
+        while !gate.reached() {
+          std::thread::yield_now();
+        }
+        wait_for_background_syncs();
+        store.owed.flush();
+        drop(gate);
+      });
+      assert_marks_follow(&store, doc, text);
+    }
+  }
+}
+
+/// A, B, A with the sync of each of the first two writes absent, ended before the next write or ended after it, and the
+/// first one's also ended after both later writes, which leaves the one sync thread no turn for the second. The last
+/// write's sync is the sync thread's own.
+#[test]
+fn a_text_written_back_ends_with_the_last_files_mark_in_every_sync_order() {
+  for doc in DOCS {
+    let (_home, store) = deciding(0, 1);
+    let mut second = 0;
+    for (a, b) in (0..3).flat_map(|a| (0..3).map(move |b| (a, b))).chain([(3, 0)]) {
+      let held = hold_background_syncs();
+      let mut late = None;
+      for (write, (text, sync)) in [("a", a), ("b", b), ("a", 0)].into_iter().enumerate() {
+        second += 1;
+        doc.write_at(&store, text, second);
+        if let Some((_, file)) = late.take_if(|(due, _)| *due == write) {
+          doc.synced(&store, &file);
+        }
+        let open = || File::open(doc.path(&store)).unwrap();
+        match sync {
+          1 => doc.synced(&store, &open()),
+          // The write after which this sync ends.
+          2 | 3 => late = Some((write + sync - 1, open())),
+          _ => {}
+        }
+      }
+      drop(held);
+      assert_marks_follow(&store, doc, &format!("syncs {a} {b}"));
+    }
+  }
 }
 
 #[test]

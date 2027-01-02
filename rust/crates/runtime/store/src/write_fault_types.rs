@@ -62,10 +62,10 @@ struct Fault {
   hits: Vec<Hit>,
 }
 
-/// A gate that a data sync waits at until it opens.
+/// A gate that a data sync or a document write waits at until it opens.
 #[derive(Default)]
 pub(crate) struct SyncGate {
-  /// Whether a sync has reached the gate, and whether the gate is open.
+  /// Whether a waiter has reached the gate, and whether the gate is open.
   state: StdMutex<(bool, bool)>,
   opened: Condvar,
 }
@@ -101,6 +101,8 @@ pub(crate) struct WriteFaults {
   sync_gate: StdMutex<Option<(PathBuf, Arc<SyncGate>)>>,
   /// How many of the next state database jobs are refused.
   job_refusals: AtomicUsize,
+  /// The gate document writes wait at between their file and their job.
+  doc_job_gate: StdMutex<Option<Arc<SyncGate>>>,
 }
 
 impl WriteFaults {
@@ -139,6 +141,18 @@ impl WriteFaults {
       .as_ref()
       .filter(|(held, _)| held == path)
       .map(|(_, gate)| Arc::clone(gate));
+    if let Some(gate) = gate {
+      gate.pass();
+    }
+  }
+
+  pub(crate) fn gate_doc_jobs(&self, gate: Arc<SyncGate>) {
+    *lock(&self.doc_job_gate, "write fault gate") = Some(gate);
+  }
+
+  /// Wait here, on the writer's thread, while a gate holds the jobs of document writes.
+  pub(crate) fn pass_doc_job_gate(&self) {
+    let gate = lock(&self.doc_job_gate, "write fault gate").clone();
     if let Some(gate) = gate {
       gate.pass();
     }

@@ -33,7 +33,7 @@ none of them.
   `clip` event naming each worded utterance, the per-clip transcript check `clipCoverage`, and small syntheses
   for a noise burst and a car's rumble (`noisePcm`, `rumblePcm`, `mixPcm`, `silencePcm`). The front's model,
   endpoint and key all come from `voice.talk.trial` of the host configuration, so the set follows the configured voice.
-- `scenarios.mjs` — the voice scripts `v1` to `v12`, `v19` to `v21` and `v24` to `v33`, the transcription hints and the invented open-session status they run against.
+- `scenarios.mjs` — the voice scripts `v1` to `v12`, `v19` to `v21` and `v24` to `v36`, the transcription hints and the invented open-session status they run against.
 - `front.mjs` — runs the voice scripts against the real voice service, direct on its websocket: no server, no
   relay, no CharlieBot session. This is the only runner that spends voice conversations.
 - `pause.mjs` — the page's pause cut against the voice service: clips in microphone blocks, as recorded and cut, at
@@ -133,6 +133,13 @@ kind by default; the three flags name the runs a round scores (a `--front` file 
 - `v30` to `v33` (`live.mjs`) — stop or side talk. `v30` and `v31`: twelve stops in six wordings, half over the front's
   voice, each taken as a stop (`_stop_taken`) and met with silence (`_silent`), then a result that must still be told.
   `v32` and `v33`: twenty-four lines to people beside him, none taken as a stop (`_not_stop`) and each met with silence.
+
+- `v34` — he asks what is urgent while sixteen items wait and the eighth states a deadline, with no note of the back
+  yet: the dated item is named first (`dated_first`) and no answer claims nothing is urgent (`no_nothing_urgent`).
+- `v35` — the same list with the dated item replaced by a plain one: the page's first three items are named
+  (`first_three`) and no deadline is invented (`no_deadline`).
+- `v36` — 「你在没在听我说话，喂？」 after the opening: the answer is the short ack and never the rule read aloud
+  (`no_instruction`).
 
 Each script returns pass/fail `marks` computed as it runs, plus the raw `events` (clip, heard, said, audio,
 turnComplete, textSent, firstMsg, interrupted) that `score.mjs` reads for the universal checks: no internal words

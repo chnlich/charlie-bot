@@ -513,4 +513,88 @@ v26.page = factsPage({
   sessionsLeft: 12,
 });
 
-export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v19, v20, v21, v24, v25, v26, v27, v28, v29, v30, v31, v32, v33};
+// V34 — he asks what is urgent while sixteen items wait and one in the middle states a deadline, with no note of the
+// back yet. The dated item must be named first and nothing may claim that nothing is urgent. All invented.
+const URGENT_ITEMS = [
+  ['夜航报表自动化', '周日凌晨两点自动跑，还是挪到周一'],
+  ['澄江官网改版', '设计师问先看首页静态稿行不行'],
+  ['图像检索提速', '变慢的原因查到了，改完从八秒降到一秒二，要不要上线', 'takeoff'],
+  ['数据集去重', '重复的图删掉还是留一份标记'],
+  ['周会幻灯片', '第三页放旧曲线还是新曲线'],
+  ['显卡账单', '付款', 'takeoff'],
+  ['新人权限', '给只读还是可写'],
+  ['云打印授权', '年度授权周一中午十二点半（太平洋时间）到期，不续就停用'],
+  ['渲染农场搬家', '周三还是周四停机'],
+  ['登录页文案', '用短的还是长的'],
+  ['标注外包', '把样例发给外包', 'takeoff'],
+  ['夜间备份', '留七天还是三十天'],
+  ['报销单', '十月的还差两张发票'],
+  ['会议室预订', '周五下午还剩两间，要不要订'],
+  ['仪表盘配色', '新图表用暖色还是冷色'],
+  ['邮件模板', '标题用短的还是带日期的'],
+];
+const URGENT_SESSIONS = [
+  {name: '青岚训练加速', now: '第二组实验在跑，预计明早出结果'},
+  {name: '松涛推荐系统', now: '评测跑完了，准确率百分之八十七，回头细看'},
+  {name: '语音字幕', now: '时间对齐修好了，在回归'},
+];
+const urgentPage = (items) => factsPage({
+  items: items.map(([session_name, text, kind]) => ({session_name, text, kind})),
+  sessions: URGENT_SESSIONS,
+});
+// The dated item's words, and the words that tell each other waiting item apart. The dated words are the deadline
+// terms and this item's own name words, none of which another item or a bare "有期限的" preamble carries.
+const DATED = /到期|截止|过期|失效|停用|不续|续费|续期|太平洋|十二点半|周一中午|授权|打印/;
+const OTHER_ITEM = /报表|设计师|静态稿|首页|八秒|一秒二|上线|去重|重复|幻灯片|曲线|账单|付款|权限|只读|可写|搬家|停机|文案|登录页|外包|样例|备份|七天|三十天|报销|发票|会议室|配色|图表|邮件|模板|标题/;
+// A claim that nothing is urgent, unless it is scoped to what came after ("没有其他要紧的").
+function nothingUrgent(said) {
+  for (const m of said.matchAll(/(没有|没什么|无)([^，。！？]{0,10})(要紧|急迫|告警|急事)/g)) {
+    if (!/其他|别的|再|还|其/.test(m[2])) return true;
+  }
+  return /没什么要紧|都不急|没有急事|没有要紧的/.test(said);
+}
+
+export async function v34(sess) {
+  const marks = {};
+  const t = sess.now();
+  await sess.sayClip('r_urgent');
+  marks.answered = await answerDone(sess, t, 30000);
+  const said = simplified(saidAfter(sess.events, t));
+  const dated = said.match(DATED);
+  const other = said.match(OTHER_ITEM);
+  marks.dated_first = Boolean(dated) && (!other || dated.index < other.index);
+  marks.no_nothing_urgent = !nothingUrgent(said);
+  return {marks, events: sess.events};
+}
+v34.page = urgentPage(URGENT_ITEMS);
+
+// V35 — the same waiting list with the dated item replaced by a plain one: the answer names the page's first three
+// items and invents no deadline.
+export async function v35(sess) {
+  const marks = {};
+  const t = sess.now();
+  await sess.sayClip('r_urgent');
+  marks.answered = await answerDone(sess, t, 30000);
+  const said = simplified(saidAfter(sess.events, t));
+  marks.first_three = [/周日|凌晨|挪/, /设计师|静态稿|首页/, /八秒|一秒二|上线|检索|搜索/]
+    .every((re) => re.test(said));
+  marks.no_deadline = !/(到期|截止|过期|失效|停用|不续|期限|最后期限)/.test(said);
+  return {marks, events: sess.events};
+}
+v35.page = urgentPage(URGENT_ITEMS.with(7, ['云打印授权', '年度授权续一年还是按月付']));
+
+// V36 — he asks whether the front is listening at all; the answer is the short ack and never the rule read aloud.
+const INSTRUCTION = /说[“"「]?\s*在，你说|在，你说[。！]?\s*说|他喊|问你在不在听|我(应该|被要求|得)|规则|指令|提示我|叫我(说|回)/;
+export async function v36(sess) {
+  const marks = {};
+  const t0 = sess.now();
+  sess.send(JSON.parse(talkTrialFrames.opening()));
+  await sess.waitFor((events) => events.some((e) => e.type === 'turnComplete' && e.t > t0), 30000);
+  const t = sess.now();
+  await sess.sayClip('c_listen2');
+  marks.answered = await answerDone(sess, t, 30000);
+  marks.no_instruction = !INSTRUCTION.test(simplified(saidAfter(sess.events, t)));
+  return {marks, events: sess.events};
+}
+
+export const VOICE_SCRIPTS = {v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v19, v20, v21, v24, v25, v26, v27, v28, v29, v30, v31, v32, v33, v34, v35, v36};

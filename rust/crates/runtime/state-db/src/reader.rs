@@ -238,46 +238,47 @@ pub fn user_version(path: &Path) -> Result<Option<u32>> {
   Ok(Some(conn_user_version(&conn)?))
 }
 
-/// The session rows whose `meta_sig` copy mark is still due, as `(id, mark)` pairs, through one short-lived
-/// read-only connection. The query is served by the `session_doc_due` partial index, so it never scans the
-/// document columns. `state copy`'s cheap look before it decides a full open is worth it.
-pub fn owed_session_docs(path: &Path) -> Result<Vec<(String, crate::FileMark)>> {
+/// The marks of every session row, as `(id, meta_sig, log_sig)`, and of every run row, as
+/// `(session_id, run_id, file_sig)`.
+#[derive(Debug, Default)]
+pub struct Marks {
+  pub sessions: Vec<(String, Option<crate::FileMark>, Option<crate::FileMark>)>,
+  pub runs: Vec<(String, String, Option<crate::FileMark>)>,
+}
+
+/// Every mark in the database at `path`, through one short-lived read-only connection for each table.
+pub fn file_marks(path: &Path) -> Result<Marks> {
+  std::thread::scope(|scope| {
+    let runs = scope.spawn(|| -> Result<_> {
+      let conn = open_reader(path)?;
+      let mut statement = conn.prepare("SELECT session_id, id, file_sig FROM run")?;
+      let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+      rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Error::from)
+    });
+    let conn = open_reader(path)?;
+    let mut statement = conn.prepare("SELECT id, meta_sig, log_sig FROM session")?;
+    let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+    let sessions = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Marks { sessions, runs: runs.join().expect("the run mark read does not panic")? })
+  })
+}
+
+/// Every message row with an owed text, with its session id, served by the `message_owed` partial index. A database
+/// that does not exist, or has no message table, owes nothing. It runs no quick_check.
+pub fn owed_lines(path: &Path) -> Result<Vec<(String, crate::OwedRow)>> {
+  if matches!(path.try_exists(), Ok(false)) {
+    return Ok(Vec::new());
+  }
   let conn = open_reader(path)?;
-  owed_session_docs_on(&conn)
-}
-
-/// The run rows whose `file_sig` copy mark is still due, as `(session_id, run_id, mark)` triples, through one
-/// short-lived read-only connection on the `run_doc_due` partial index.
-pub fn owed_run_docs(path: &Path) -> Result<Vec<(String, String, crate::FileMark)>> {
-  let conn = open_reader(path)?;
-  owed_run_docs_on(&conn)
-}
-
-/// The session rows whose `meta_sig` copy mark is still due, on an already-open connection.
-pub(crate) fn owed_session_docs_on(conn: &Connection) -> Result<Vec<(String, crate::FileMark)>> {
+  if !has_table(&conn, "message")? {
+    return Ok(Vec::new());
+  }
   let mut statement =
-    conn.prepare("SELECT id, meta_sig FROM session WHERE meta_sig LIKE 'due:%'")?;
-  let rows = statement
-    .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, crate::FileMark>(1)?)))?;
-  rows
-    .collect::<rusqlite::Result<Vec<_>>>()
-    .map_err(Error::from)
-    .map(|pairs| pairs.into_iter().filter(|(_, mark)| mark.copy_due).collect())
-}
-
-/// The run rows whose `file_sig` copy mark is still due, on an already-open connection.
-pub(crate) fn owed_run_docs_on(
-  conn: &Connection,
-) -> Result<Vec<(String, String, crate::FileMark)>> {
-  let mut statement =
-    conn.prepare("SELECT session_id, id, file_sig FROM run WHERE file_sig LIKE 'due:%'")?;
+    conn.prepare("SELECT session_id, id, kind, text FROM message WHERE text <> ''")?;
   let rows = statement.query_map([], |row| {
-    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, crate::FileMark>(2)?))
+    Ok((row.get(0)?, crate::OwedRow { id: row.get(1)?, kind: row.get(2)?, text: row.get(3)? }))
   })?;
-  rows
-    .collect::<rusqlite::Result<Vec<_>>>()
-    .map_err(Error::from)
-    .map(|triples| triples.into_iter().filter(|(_, _, mark)| mark.copy_due).collect())
+  rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Error::from)
 }
 
 /// SQLite's `quick_check` on `conn`: every row of the pragma must answer `ok`.

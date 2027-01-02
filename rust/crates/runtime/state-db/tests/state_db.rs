@@ -12,8 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use charliebot_state_db::{
-  Error, FileMark, OpenOptions, RunRow, SessionRow, StateDb, StateReader, USER_VERSION,
-  owed_run_docs, owed_session_docs, user_version,
+  Error, OpenOptions, RunRow, SessionRow, StateDb, StateReader, USER_VERSION, user_version,
 };
 
 fn temp_db(name: &str) -> (tempfile::TempDir, PathBuf) {
@@ -593,74 +592,6 @@ fn sigkill_during_commits_loses_nothing_answered() {
     db.close().unwrap();
   }
   assert!(total_acks > 0, "no commit was ever answered");
-}
-
-// ---- owed copy marks ----
-
-#[test]
-fn owed_marks_are_found_without_a_scan_and_settle_by_their_expected_value() {
-  let (_dir, path) = temp_db("state.sqlite3");
-  let db = open(&path);
-  db.write(|tx| {
-    tx.upsert_session(&SessionRow::new("s1", r#"{"id":"s1"}"#, "{}"))?;
-    tx.upsert_session(&SessionRow::new("s2", r#"{"id":"s2"}"#, "{}"))?;
-    tx.upsert_run(&RunRow::new("r1", "s1", r#"{"id":"r1"}"#, "{}"))?;
-    tx.upsert_run(&RunRow::new("r2", "s1", r#"{"id":"r2"}"#, "{}"))?;
-    Ok(())
-  })
-  .unwrap();
-  // The marks a later version's commit leaves, set by hand: two owed, one agreed, one absent.
-  {
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    conn
-      .execute_batch(
-        "UPDATE session SET meta_sig = 'due:11:22' WHERE id = 's1';
-         UPDATE session SET meta_sig = '33:44' WHERE id = 's2';
-         UPDATE run SET file_sig = 'due:55:66' WHERE id = 'r1' AND session_id = 's1';
-         UPDATE run SET file_sig = '77:88' WHERE id = 'r2' AND session_id = 's1';",
-      )
-      .unwrap();
-  }
-  assert_eq!(owed_session_docs(&path).unwrap(), vec![("s1".to_string(), FileMark::due(11, 22))]);
-  assert_eq!(
-    owed_run_docs(&path).unwrap(),
-    vec![("s1".to_string(), "r1".to_string(), FileMark::due(55, 66))]
-  );
-  // The owed lookups read the partial indexes, never the document columns.
-  {
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    for sql in [
-      "SELECT id, meta_sig FROM session WHERE meta_sig LIKE 'due:%'",
-      "SELECT session_id, id, file_sig FROM run WHERE file_sig LIKE 'due:%'",
-    ] {
-      let plan: Vec<String> = conn
-        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
-        .unwrap()
-        .query_map([], |row| row.get::<_, String>(3))
-        .unwrap()
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .unwrap();
-      assert!(plan.iter().any(|line| line.contains("_doc_due")), "{sql}: {plan:?}");
-    }
-  }
-  // A settle lands only while the column still holds the expected mark.
-  assert!(
-    db.write(|tx| tx.settle_session_meta("s1", FileMark::due(11, 22), FileMark::agreed(99, 100)))
-      .unwrap()
-  );
-  assert!(
-    !db
-      .write(|tx| tx.settle_session_meta("s1", FileMark::due(11, 22), FileMark::agreed(1, 1)))
-      .unwrap(),
-    "a moved mark keeps its own"
-  );
-  assert!(
-    db.write(|tx| tx.settle_run_file("s1", "r1", FileMark::due(55, 66), FileMark::agreed(7, 8)))
-      .unwrap()
-  );
-  assert!(owed_session_docs(&path).unwrap().is_empty());
-  assert!(owed_run_docs(&path).unwrap().is_empty());
-  db.close().unwrap();
 }
 
 #[test]

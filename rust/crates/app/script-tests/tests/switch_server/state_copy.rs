@@ -34,7 +34,7 @@ if [ "$1" = state ] && [ "$2" = copy ]; then
     cat "$dir/.state-copy-fail"
     exit 1
   fi
-  echo "copied=0 kept_files=0"
+  echo "copied=0 lines_restored=0 lines_removed=0"
   exit 0
 fi
 exec "$real" "$@"

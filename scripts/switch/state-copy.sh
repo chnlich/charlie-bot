@@ -1,11 +1,11 @@
-# The file copies the state database still owes, written before a switch moves the clone and `current`.
+# The session files, brought to what the state database committed before a switch moves the clone and `current`.
 # scripts/switch-server.sh sources this file and calls owed_state_copies from switch_move, after the serving
 # server stops and before anything else moves. state_copy_failed and served_restart are its failure path, and
 # state_copy_note names the copies that could not be written for the switch's last line. Sourcing defines
 # functions only.
 #
-# `charliebot state copy` of the release `current` names does the writing: it exits 0 when nothing is owed or
-# everything owed is written, and 1 with one line for each copy it could not write. With no database, or one whose
+# `charliebot state copy` of the release `current` names does the writing: it exits 0 when the files agree with the
+# database or every session is repaired, and 1 with one line for each session it could not repair. With no database, or one whose
 # user_version is below 2, it changes nothing. The step runs only when `current` and the target name different
 # releases — a start of the same release owes nothing — and only from a serving release whose `charliebot` has the
 # command: a release that lacks it predates the database-decides change, so with it the files decide and the step

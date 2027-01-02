@@ -1,12 +1,12 @@
 //! File snapshots shared by the startup import and the read-only audit.
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use charliebot_core::event_types;
+use charliebot_core::{event_types, fsutil};
 use charliebot_state_db::{
   FILE_NAME, FileMark, MessageRow, RunRow, SessionRow, StateDb, StateReader, rows_digest,
 };
@@ -51,6 +51,16 @@ fn directories(path: &Path) -> Result<BTreeSet<String>> {
     }
   }
   Ok(ids)
+}
+
+/// Sync every directory from the one that holds `path` up to `top`, so that the entry of `path` is on disk.
+pub(crate) fn sync_directories(path: &Path, top: &Path) -> Result<()> {
+  for directory in path.ancestors().skip(1).take_while(|directory| directory.starts_with(top)) {
+    File::open(directory)
+      .and_then(|file| file.sync_all())
+      .with_context(|| format!("syncing {}", directory.display()))?;
+  }
+  Ok(())
 }
 
 /// How often the walk reads a session whose files move under the read.
@@ -180,7 +190,8 @@ pub(crate) fn keep_owed_marks<'a>(
     }
   }
   let Some(session) = rows.session.as_mut() else { return };
-  session.log_sig = previous.and_then(|row| row.log_sig);
+  // A row that names no length yet takes the log's mark, which the caller has synced.
+  session.log_sig = previous.and_then(|row| row.log_sig).or(session.log_sig);
   if let Some(mark) = previous.and_then(|row| row.meta_sig).filter(|mark| mark.copy_due) {
     session.meta_sig = Some(mark);
   }
@@ -680,6 +691,23 @@ impl Store {
     Ok(report.differences.is_empty())
   }
 
+  /// Before a row first names a length of its log: put the log on disk. A log can hold lines that no job owed, as a
+  /// new session's creation fact does.
+  pub(crate) fn sync_unagreed_log(
+    &self,
+    id: &str,
+    previous: Option<&SessionRow>,
+    rows: &Rows,
+  ) -> Result<()> {
+    let unagreed = previous.is_none_or(|row| row.log_sig.is_none());
+    if unagreed && rows.session.as_ref().is_some_and(|row| row.log_sig.is_some()) {
+      let path = self.chat_events_path(id);
+      fsutil::sync_data(&path)?;
+      sync_directories(&path, &self.cfg.sessions_dir())?;
+    }
+    Ok(())
+  }
+
   fn flush_state(&self, db: &StateDb, batch: &mut Vec<Update>) -> Result<()> {
     // A live delete can find no row before the first insert. Check the files again after commit
     // so even a live pass that needed no database write supersedes the queued snapshot.
@@ -799,6 +827,7 @@ impl Store {
         && db.is_some()
         && let Some(rows) = rows.as_mut()
       {
+        self.sync_unagreed_log(id, old.session.as_ref(), rows)?;
         keep_owed_marks(
           old.session.as_ref(),
           |run| old.runs.get(run).and_then(|row| row.file_sig),

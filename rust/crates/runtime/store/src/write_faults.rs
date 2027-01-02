@@ -57,6 +57,17 @@ pub fn refuse_state_jobs(store: &Store, jobs: usize) {
   store.write_faults.refuse_jobs(jobs);
 }
 
+/// Cut the next state repair on `store` after its `step`th write, counted from 1: it fails there, as a server that
+/// dies does. `0` cuts none.
+pub fn cut_state_repair(store: &Store, step: usize) {
+  store.write_faults.set_repair_cut(step);
+}
+
+/// Whether the cut that [`cut_state_repair`] set has happened.
+pub fn state_repair_was_cut(store: &Store) -> bool {
+  store.write_faults.repair_was_cut()
+}
+
 /// Make every later run-record write on `store` take `delay` longer, as a write on a stalled disk does.
 pub fn slow_run_record_writes(store: &Store, delay: Duration) {
   store.write_faults.set_run_record_delay(delay);
@@ -121,6 +132,21 @@ pub fn inject_append_sync_fault(
 }
 
 impl Store {
+  /// Turn the database's authority on when `CHARLIEBOT_TEST_DATABASE_DECIDES` is `1`: the way a test starts a server
+  /// binary with the switch on. A build without `write-faults` does not have this function's body.
+  pub(crate) fn test_database_authority(&self) -> StoreResult<()> {
+    match std::env::var("CHARLIEBOT_TEST_DATABASE_DECIDES").as_deref() {
+      Ok("1") => self.owed.enable(),
+      Ok("0") | Err(std::env::VarError::NotPresent) => {}
+      value => {
+        return Err(crate::StoreError::new(format!(
+          "CHARLIEBOT_TEST_DATABASE_DECIDES is neither 0 nor 1: {value:?}"
+        )));
+      }
+    }
+    Ok(())
+  }
+
   /// Fail a chat-event append that an installed fault matches, before the event log is touched.
   pub(crate) fn fail_chat_append(
     &self,

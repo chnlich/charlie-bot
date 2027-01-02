@@ -34,7 +34,7 @@ pub use digest::rows_digest;
 pub use error::{Error, Result};
 pub use mark::FileMark;
 pub use owed::OwedRow;
-pub use reader::{StateReader, owed_run_docs, owed_session_docs, user_version};
+pub use reader::{Marks, StateReader, file_marks, owed_lines, user_version};
 pub use rows::{MessageRow, RunRow, SessionRow};
 pub use schema::{OWED_ONLY_KIND, USER_VERSION};
 pub use seed::{SeedError, SessionSeed, stream_sessions};

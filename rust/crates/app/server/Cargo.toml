@@ -78,6 +78,8 @@ charliebot-core = { workspace = true, features = ["test-support"] }
 # The minified inline script check builds its home with the mock home generator.
 charliebot-mock-home.workspace = true
 charliebot-shell-harness.workspace = true
+# The state-row tests start the server binary with the database deciding, through the store's test switch.
+charliebot-store = { workspace = true, features = ["write-faults"] }
 # The gzip tests decode the server's gzip answers; no server module outside `#[cfg(test)]` names flate2.
 flate2.workspace = true
 # The switch-actions check stands in for the voice provider with a WebSocket server.

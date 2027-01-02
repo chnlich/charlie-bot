@@ -402,6 +402,13 @@ async fn run(
   // Before anything reads or appends a history. No request is served yet, so nothing waits on the repair's reads.
   store.repair_cut_recycles().await;
   clock.segment("recycle_repair");
+  // While the database decides, the session files come to what it committed before anything reads them.
+  if let Err(error) = store.repair_state_at_start() {
+    writer_fence.release();
+    tracing::error!(error = %format!("{error:#}"), "state_repair_failed");
+    return ExitCode::from(EXIT_STARTUP);
+  }
+  clock.segment("state_repair");
   if startup_stop.is_cancelled() {
     return finish_boot_stop(None, Some(&mut writer_fence), signal_receiver).await;
   }

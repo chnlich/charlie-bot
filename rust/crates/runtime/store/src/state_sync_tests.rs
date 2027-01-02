@@ -938,3 +938,59 @@ fn a_repeated_request_id_gives_each_event_a_row() -> Result<()> {
   assert!(store.check_state()?);
   Ok(())
 }
+
+/// A database whose `msg_sig` is an older version's owes the session one more derivation: the rows
+/// the older writer stored for chat content — which the scan never derives — go, and a second start
+/// derives nothing.
+#[test]
+fn an_m2_signature_owes_a_derivation_that_drops_surplus_rows() -> Result<()> {
+  let (home, store) = make_test_store();
+  seed_message_session(
+    &store,
+    "s",
+    r#"{"name":"synthetic","profile":"manager"}"#,
+    &[
+      r#"{"id":"tc","type":"task_created","actor":"user","timestamp":"2020-01-01T00:00:00Z"}"#,
+      r#"{"id":"a1","type":"assistant","content":"made up","request_id":"req_a1","timestamp":"2020-01-01T00:00:01Z"}"#,
+      r#"{"id":"m1","type":"user","content":"the message","actor":"user","timestamp":"2020-01-01T00:00:02Z"}"#,
+    ],
+    &[],
+  )?;
+  store.sync_state(|| false)?;
+  // The older release's world: an `m2` signature over the same position and marks, and the
+  // assistant's row its live writer stored.
+  {
+    let reader = StateReader::open(home.path().join("state.sqlite3"))?;
+    let session = reader.get_session("s")?.expect("the session's row");
+    let sig = session.msg_sig.as_deref().expect("a signature");
+    let (_, rest) = sig.split_once(':').expect("a versioned signature");
+    let m2 = format!("m2:{rest}");
+    let mut row = MessageRow::new("s", "a1");
+    row.seq = 1;
+    row.kind = "assistant".to_string();
+    row.request_id = Some("req_a1".to_string());
+    row.state = "done".to_string();
+    row.digest = "stale".to_string();
+    row.data = "{}".to_string();
+    let db = store.state_db()?;
+    db.write(move |tx| {
+      let mut session = tx.get_session("s")?.expect("the session's row");
+      session.msg_sig = Some(m2);
+      tx.upsert_session(&session)?;
+      tx.upsert_message(&row)?;
+      Ok(())
+    })?;
+  }
+  store.sync_state(|| false)?;
+  let reader = StateReader::open(home.path().join("state.sqlite3"))?;
+  let rows = message_map(&reader, "s");
+  assert!(!rows.contains_key("a1"), "{rows:?}");
+  assert!(rows.contains_key("m1"), "{rows:?}");
+  assert!(store.check_state()?);
+  // The repair stamped a fitting signature: the next start derives nothing.
+  crate::state_messages::work::take();
+  store.sync_state(|| false)?;
+  assert_eq!(crate::state_messages::work::take().rows_built, 0);
+  assert!(store.check_state()?);
+  Ok(())
+}

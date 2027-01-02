@@ -66,6 +66,14 @@ pub(crate) const CHAT_CONTENT_TYPES: [&str; 8] = [
   event_types::MASTER_DONE,
 ];
 
+/// Whether a line of `event_type` is chat content: a [`CHAT_CONTENT_TYPES`] type, or `user` whose
+/// `content` is not a string (`content_is_str` says whether it is). The scan keeps only a stand-in
+/// of such a line, and the message rows give it no row, whatever other fields it carries, so a
+/// full event and its stand-in answer alike.
+pub(crate) fn is_chat_content(event_type: &str, content_is_str: bool) -> bool {
+  CHAT_CONTENT_TYPES.contains(&event_type) || (event_type == event_types::USER && !content_is_str)
+}
+
 impl FoldBooking {
   /// Adds this fold to the full-fold and folded-event counters.
   fn book(self, full_folds: &AtomicU64, folded_events: &AtomicU64) {
@@ -744,11 +752,10 @@ struct LineHead {
 
 impl LineHead {
   fn stands_in(&self) -> bool {
-    match self.event_type.as_deref() {
-      Some(event_types::USER) => !self.content_is_str,
-      Some(event_type) => CHAT_CONTENT_TYPES.contains(&event_type),
-      None => false,
-    }
+    self
+      .event_type
+      .as_deref()
+      .is_some_and(|event_type| is_chat_content(event_type, self.content_is_str))
   }
 
   fn stand_in(self, keys: &ParseKeys) -> CompactValue {

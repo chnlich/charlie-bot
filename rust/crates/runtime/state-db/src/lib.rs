@@ -26,7 +26,6 @@ mod owed;
 mod reader;
 mod rows;
 mod schema;
-mod seed;
 mod writer;
 
 pub use db::{OpenOptions, StateDb};
@@ -37,7 +36,6 @@ pub use owed::OwedRow;
 pub use reader::{Marks, StateReader, file_marks, owed_lines, user_version};
 pub use rows::{MessageRow, RunRow, SessionRow};
 pub use schema::{OWED_ONLY_KIND, USER_VERSION};
-pub use seed::{SeedError, SessionSeed, stream_sessions};
 pub use writer::Tx;
 
 /// The database file's name under `$CHARLIEBOT_HOME`.

@@ -48,7 +48,6 @@ use crate::path_error;
 use crate::request_probe::{self, Lap, PageCompute};
 use crate::run_facts::{CachedRunFacts, RunFacts};
 use crate::run_records::{HostBoot, RunDisplayState, RunOutcomeKind, RunRecord};
-use crate::state_seed::SeedRows;
 use crate::task_reparent;
 #[cfg(test)]
 pub(crate) use crate::task_tree_create::is_markdown_heading;
@@ -381,7 +380,7 @@ impl<'a> NodeReads<'a> {
       return Ok(state.clone());
     }
     let identity = self.identity(session_id)?;
-    let state = self.store.task_state_at(session_id, identity, true, None)?;
+    let state = self.store.task_state_at(session_id, identity, true)?;
     self.states.insert(session_id.to_string(), state.clone());
     Ok(state)
   }
@@ -1058,7 +1057,7 @@ impl Store {
   /// every archive file. Where one of the three fails, the two can disagree.
   pub fn task_state_fast(&self, session_id: &str) -> StoreResult<TaskState> {
     let identity = self.history_identity(session_id)?;
-    self.task_state_at(session_id, identity, false, None)
+    self.task_state_at(session_id, identity, false)
   }
 
   /// State for a task-tree index, using the sealed recovery fold before opening the bounded history tail.
@@ -1066,18 +1065,7 @@ impl Store {
   /// This avoids re-reading a node's tail when task recovery just folded the same `(inode, size, mtime)` file.
   pub fn task_state_for_tree_index(&self, session_id: &str) -> StoreResult<TaskState> {
     let identity = self.history_identity(session_id)?;
-    self.task_state_at(session_id, identity, true, None)
-  }
-
-  /// [`Store::task_state_for_tree_index`] for the first build of a process, which takes a state the process does not
-  /// hold from `seed`'s row when that row still matches the files.
-  pub(crate) fn task_state_for_first_index(
-    &self,
-    meta: &SessionMetadata,
-    seed: &SeedRows,
-  ) -> StoreResult<TaskState> {
-    let identity = self.history_identity(&meta.id)?;
-    self.task_state_at(&meta.id, identity, true, Some((seed, meta.archive_offset)))
+    self.task_state_at(session_id, identity, true)
   }
 
   /// The task state at one history identity, memoized by that identity.
@@ -1086,7 +1074,6 @@ impl Store {
     session_id: &str,
     identity: Option<FileIdentity>,
     use_sealed_recovery_state: bool,
-    seed: Option<(&SeedRows, i64)>,
   ) -> StoreResult<TaskState> {
     let _step = self.hold_step(Step::FactsFold);
     if let Some(cached) = self
@@ -1133,7 +1120,7 @@ impl Store {
       }
     }
 
-    self.task_state_on_miss(session_id, identity, seed)
+    self.task_state_on_miss(session_id, identity)
   }
 
   /// The task state of the history at `identity`: its newest lifecycle fact, or open when it holds none. The result
@@ -2743,18 +2730,13 @@ pub(crate) fn build_tree_index_until(
     structural_lines: HashMap::new(),
   };
   let states_started = Instant::now();
-  let metas = index.metas.values().map(AsRef::as_ref).collect();
-  let seed = store.take_state_seed();
-  let Some((states, threads)) =
-    crate::tree_index_states::read_until(store, metas, seed.as_ref(), should_stop)?
+  let ids = index.metas.values().map(|meta| meta.id.as_str()).collect();
+  let Some((states, threads)) = crate::tree_index_states::read_until(store, ids, should_stop)?
   else {
     return Ok(None);
   };
   times.task_state = states_started.elapsed();
   times.state_threads = threads;
-  if let Some(seed) = seed {
-    seed.log(states.len(), times.task_state);
-  }
 
   // Resolve each ancestor once, using the same state that goes into its structural line.
   let archived_started = Instant::now();

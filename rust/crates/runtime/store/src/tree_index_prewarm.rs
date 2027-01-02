@@ -17,7 +17,6 @@ use crate::{StoreError, StoreResult};
 impl Store {
   /// Build the index on a thread of its own.
   pub fn spawn_tree_index_prewarm(self: &Arc<Self>) -> io::Result<()> {
-    self.arm_state_seed();
     let store = Arc::clone(self);
     Builder::new().name("task-tree-index-prewarm".to_string()).spawn(move || {
       if let Err(error) = store.tree_index() {

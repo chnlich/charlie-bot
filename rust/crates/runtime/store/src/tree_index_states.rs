@@ -6,8 +6,6 @@ use std::sync::Mutex;
 use charliebot_core::parallel_walk;
 use charliebot_core::thread_usage::ThreadUsage;
 
-use crate::metadata::SessionMetadata;
-use crate::state_seed::SeedRows;
 use crate::task_tree_state::TaskState;
 use crate::{Store, StoreResult};
 
@@ -16,8 +14,7 @@ pub(crate) type ReadStates<'a> = (HashMap<&'a str, TaskState>, Vec<ThreadUsage>)
 
 pub(crate) fn read_until<'a>(
   store: &Store,
-  metas: Vec<&'a SessionMetadata>,
-  seed: Option<&SeedRows>,
+  ids: Vec<&'a str>,
   should_stop: &mut (impl FnMut() -> bool + Send),
 ) -> StoreResult<Option<ReadStates<'a>>> {
   let gate = Mutex::new(should_stop);
@@ -27,16 +24,15 @@ pub(crate) fn read_until<'a>(
     let usage = ThreadUsage::of(work);
     threads.lock().expect("tree index usage mutex is not poisoned").push(usage);
   };
-  let Some(states) = parallel_walk::map_until_around(&metas, &stop, &measured, |meta| match seed {
-    Some(seed) => store.task_state_for_first_index(meta, seed),
-    None => store.task_state_for_tree_index(&meta.id),
+  let Some(states) = parallel_walk::map_until_around(&ids, &stop, &measured, |id| {
+    store.task_state_for_tree_index(id)
   }) else {
     return Ok(None);
   };
-  let states = metas
+  let states = ids
     .into_iter()
     .zip(states)
-    .map(|(meta, state)| state.map(|value| (meta.id.as_str(), value)))
+    .map(|(id, state)| state.map(|value| (id, value)))
     .collect::<StoreResult<HashMap<_, _>>>()?;
   Ok(Some((states, threads.into_inner().expect("tree index usage mutex is not poisoned"))))
 }

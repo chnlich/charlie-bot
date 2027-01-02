@@ -3118,7 +3118,7 @@ fn probe_answers(store: &Store, session_id: &str, sealed: bool) -> (String, Task
   let identity = NodeReads::new(store).identity(session_id).unwrap();
   let activity = store.task_tree_activity(session_id).unwrap();
   let runs = store.run_facts_at(session_id, identity).unwrap();
-  let state = store.task_state_at(session_id, identity, sealed, None).unwrap();
+  let state = store.task_state_at(session_id, identity, sealed).unwrap();
   (format!("{:?} {:?} {state:?}", runs.outcomes, runs.stop_requests), activity)
 }
 

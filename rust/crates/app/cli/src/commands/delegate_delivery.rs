@@ -80,7 +80,8 @@ pub(super) fn delivery_line(
 pub(super) const WHEN_HELP_TEXT: &str = "\
 Start later (--when <CMD>):
 
-  Runs every check above now, then starts CMD detached, watched as `session trigger --cmd` does, up to seven days.
+  Runs every check above now and checks quota at the start, then starts CMD detached, watched as
+  `session trigger --cmd` does, up to seven days.
   CMD exits 0: the task starts as this session's child without a wake, and the session gets a message that names it.
   The request id is the one a plain delegate call uses, so one task text starts once: when an open or completed child
   already holds it, nothing starts and the message names that child; a child that ended otherwise wakes the session.

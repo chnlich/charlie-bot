@@ -277,14 +277,18 @@ pub fn may_run_without_image_reads(
   let backend_id = delegation_backend_id(cfg, requested_backend, role, session)?;
   let selector = pool.selector(cfg);
   for member in selection_pool_for_id(cfg, &backend_id)?.members {
-    let option = cfg.get_backend_option(&member.backend).ok_or_else(|| {
-      value_error(format!("'{}' names no backends.options entry", member.backend))
-    })?;
+    let option = resolve_option(cfg, &member.backend)?;
     if !selector.reads_images(option)? {
       return Ok(true);
     }
   }
   Ok(false)
+}
+
+fn resolve_option<'a>(cfg: &'a CharlieBotConfig, id: &str) -> anyhow::Result<&'a BackendOption> {
+  cfg
+    .get_backend_option(id)
+    .ok_or_else(|| value_error(format!("'{id}' names no backends.options entry")))
 }
 
 /// The backends of one delegation: the child session's backend and the backend its work run launches on. A pool keeps
@@ -398,6 +402,38 @@ pub async fn resolve_requested_subagent_backend_model(
   let session_backend =
     if cfg.backends.pool(&backend_id).is_some() { backend_id } else { member.id.clone() };
   Ok(SubagentBackend { session_backend, run_backend: member.id, model: Some(model) })
+}
+
+/// The registration check of a delegation that starts later: `requested_backend` has a member that the start can take,
+/// now or once its quota hold or cooldown ends. The start selects the member.
+pub async fn check_deferred_subagent_backend(
+  cfg: &CharlieBotConfig,
+  store: &Store,
+  session_id: &str,
+  requested_backend: &str,
+  role: SubagentRole,
+  pool: &BackendPool,
+  needs_images: bool,
+) -> anyhow::Result<()> {
+  let meta = store.require_session(session_id).await?;
+  let excluded = verify_exclusion(cfg, store, &meta, role)?;
+  let selector = pool.selector(cfg);
+  let backend_id = delegation_backend_id(cfg, Some(requested_backend), role, || Ok(meta))?;
+  let base = SelectionContext::new(UtcDateTime::now()).with_image_reads(needs_images);
+  let selection = selector.peek(&backend_id, &base.clone().excluding(&excluded))?;
+  if let Some(choice) = selection.choice {
+    choice.option.required_model("backend").map_err(value_error)?;
+    return Ok(());
+  }
+  let waiting = selection.skipped.iter().filter(|skip| skip.passes_with_time()).collect::<Vec<_>>();
+  if waiting.is_empty() {
+    return Err(value_error(selector.exhausted_message(&backend_id, &base)?));
+  }
+  for skip in waiting {
+    let option = resolve_option(cfg, &skip.slot.option_id)?;
+    option.required_model("backend").map_err(value_error)?;
+  }
+  Ok(())
 }
 
 /// Resolve a verify or cold-read checker for the call class `class`, excluding the session's current backend.

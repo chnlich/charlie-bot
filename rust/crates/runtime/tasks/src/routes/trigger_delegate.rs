@@ -127,8 +127,8 @@ async fn refusal_of(response: Response) -> TriggerStartError {
   }
 }
 
-/// The server's delegate checks on a body that session `session_id` asks a trigger to store. A refusal is the
-/// response the delegate route would answer.
+/// The server's delegate checks on a body that session `session_id` asks a trigger to store, with quota left to the
+/// start. A refusal is the response the delegate route would answer.
 pub async fn check_stored_delegate(
   runtime: &TaskRuntime,
   session_id: &str,
@@ -181,14 +181,13 @@ pub async fn check_stored_delegate(
     Err(response) => return Err(refused(refusal_of(*response).await)),
   };
   if let Some(backend) = request.backend.as_deref() {
-    crate::spawner_backends::resolve_requested_subagent_backend_model(
+    crate::spawner_backends::check_deferred_subagent_backend(
       &checked.cfg,
       &features.store,
       session_id,
-      Some(backend),
+      backend,
       request.task_type.into(),
       &runtime.pool,
-      None,
       request.needs_images,
     )
     .await

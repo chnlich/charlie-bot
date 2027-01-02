@@ -4,6 +4,8 @@
 use charliebot_core::slot::Slot;
 use charliebot_core::utc_datetime::UtcDateTime;
 
+use crate::quota_ledger::CooldownReason;
+
 /// A slot the selection did not take, with the reason and the moment it recovers, when it states one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Skip {
@@ -15,6 +17,13 @@ pub struct Skip {
   pub code: &'static str,
   /// The moment the slot is expected to be usable again, when the reason states one.
   pub recovers_at: Option<UtcDateTime>,
+}
+
+impl Skip {
+  /// Whether the slot is out only until time passes: a spent quota or a cooling provider error.
+  pub fn passes_with_time(&self) -> bool {
+    CooldownReason::from_event_reason(self.code).is_some()
+  }
 }
 
 /// The skip record of `slot` for `reason`, coded `code`, recovering at `recovers_at` when the reason states one.

@@ -332,6 +332,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         '.' + GLOBAL_PREFIX + '-hover' + passageOutline +
         '.' + GLOBAL_PREFIX + '-trigger,.' + GLOBAL_PREFIX + '-selection-trigger{position:fixed;z-index:2147483645;width:34px;height:34px;border-radius:999px;border:1px solid rgba(88,166,255,.75);background:#0d1117;color:#e6edf3;display:none;align-items:center;justify-content:center;font-size:16px;line-height:1;box-shadow:0 8px 24px rgba(0,0,0,.35);cursor:pointer;padding:0}' +
         '.' + GLOBAL_PREFIX + '-trigger:hover,.' + GLOBAL_PREFIX + '-selection-trigger:hover{background:#1c2230;border-color:#58a6ff}' +
+        // Over the box too: the words can stand in an answer.
+        '.' + GLOBAL_PREFIX + '-selection-trigger{z-index:2147483647}' +
         '.' + GLOBAL_PREFIX + '-popover{background:#161b22;color:#e6edf3;border:1px solid #2d3340;border-radius:8px;box-shadow:0 18px 50px rgba(0,0,0,.45);padding:10px;outline:none;font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}' +
         '.' + GLOBAL_PREFIX + '-popover textarea{width:100%;min-height:140px;resize:vertical;background:#0d1117;color:#e6edf3;border:1px solid #2d3340;border-radius:6px;padding:7px 8px;font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;outline:none}' +
         '.' + GLOBAL_PREFIX + '-popover textarea:focus{border-color:#58a6ff;box-shadow:0 0 0 2px rgba(88,166,255,.18)}' +

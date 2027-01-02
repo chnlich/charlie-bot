@@ -887,6 +887,18 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         textarea.value = '';
         saveText();
       };
+      function addQuote(words) {
+        var quoted = '“' + words + '”';
+        if (textarea.value.includes(quoted)) return;
+        textarea.value += (textarea.value ? '\n' : '') + quoted + ' ';
+        saveText();
+      }
+      // Words that the reader selected in an answer of this box.
+      node.cbcQuote = function(words) {
+        addQuote(words);
+        textarea.focus();
+        textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+      };
       // The box calls this once its parts are in place: its error line then holds the box's own message.
       node.cbcShowAsk = function(words) {
         here.standing = {text: errorLine.textContent, display: errorLine.style.display};
@@ -894,11 +906,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         window.__cbcArtifactParts.forgetNotice(block);
         var ask = askOf(block);
         textarea.value = ask && ask.draft || '';
-        var quoted = '“' + words + '”';
-        if (words && !textarea.value.includes(quoted)) {
-          textarea.value += (textarea.value ? '\n' : '') + quoted + ' ';
-          saveText();
-        }
+        if (words) addQuote(words);
         if (ask && ask.turns.length) show(ask);
         draftsChanged();
       };

@@ -306,7 +306,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       // A click that lands on no control leaves the focus on the box, so its Escape listener still hears the key.
       node.tabIndex = -1;
       var textarea = document.createElement('textarea');
-      textarea.placeholder = 'Add a comment (Ctrl+Enter)';
+      textarea.placeholder = window.__cbcArtifactParts.deviceHovers()
+        ? 'Ask a question, or add a comment (Ctrl+Enter)' : 'Ask a question, or add a comment';
       var error = document.createElement('div');
       error.className = GLOBAL_PREFIX + '-error';
       var actions = document.createElement('div');

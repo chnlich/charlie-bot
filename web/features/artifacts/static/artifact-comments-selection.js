@@ -1,6 +1,7 @@
 // The comment button beside selected words. A selection in one passage or more that has settled gets a button next to
 // its end; a press opens the box of the first of these passages with those words, and for several passages with the
-// words of the first and the last. While the button stands, the page shows no button at its edge.
+// words of the first and the last. While the button stands, the page shows no button at its edge. Words selected inside
+// one answer of the open box get the same button, and a press quotes them into the box's text field.
 if (!framed || _hasPanelReviewMarker(window.location.hash)) {
   (function() {
     const {
@@ -21,19 +22,20 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     var END_CHARS = 20;
     var FORM_FIELDS = 'input,textarea,select,button,[contenteditable]:not([contenteditable="false"])';
 
-    // {block, range, first, words} of the settled selection, or null. `range` is the last selected text.
+    // The settled selection, or null: {range, first, words} with `block`, the passage of selected page words, or with
+    // `answer`, the answer of the open box that holds the words. `range` is the last selected text, `first` the first.
     var held = null;
     var button = null;
     var timer = null;
     var mouseDown = false;
 
-    // The selected part of each text node that holds selected characters, outside the comment layer.
-    function selectedParts(range) {
+    // The selected part of each text node that holds selected characters, without the nodes whose element `skipped` names.
+    function selectedParts(range, skipped) {
       var root = range.commonAncestorContainer;
       var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       var parts = [];
       for (var node = root.nodeType === 3 ? root : walker.nextNode(); node; node = walker.nextNode()) {
-        if (!range.intersectsNode(node) || isLayerNode(node.parentElement)) continue;
+        if (!range.intersectsNode(node) || skipped(node.parentElement)) continue;
         var start = node === range.startContainer ? range.startOffset : 0;
         var end = node === range.endContainer ? range.endOffset : node.length;
         if (!node.data.slice(start, end).trim()) continue;
@@ -80,12 +82,37 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       return chars.slice(0, END_CHARS).join('') + '…' + chars.slice(-END_CHARS).join('');
     }
 
-    // The settled selection when it has words in a passage and touches no form field, else null.
+    function answerOf(part) {
+      return part.node.parentElement.closest('.' + GLOBAL_PREFIX + '-answer');
+    }
+
+    // For a selection whose first or last words stand in an answer: the words when one answer of a box with a text field
+    // holds all of them, else null. Undefined for any other selection. A button's label, as of Copy, is not a word of
+    // the answer.
+    function readAnswer(range) {
+      var parts = selectedParts(range, function(el) { return el.closest('button'); });
+      if (!parts.length) return undefined;
+      var answer = answerOf(parts[0]);
+      if (!answer && !answerOf(parts[parts.length - 1])) return undefined;
+      // The box of answers on changed text has no text field.
+      var box = commentState.popover;
+      if (!box || !box.cbcQuote || !box.contains(answer) || !parts.every(function(part) {
+        return answerOf(part) === answer;
+      })) return null;
+      return {answer: answer, first: rangeOf(parts[0]), range: rangeOf(parts[parts.length - 1]),
+        words: shortened(wordsOf(parts))};
+    }
+
+    // The settled selection when it has words in one answer, or has words in a passage and touches no form field, else
+    // null.
     function readSelection() {
       var selection = window.getSelection();
       if (!selection || selection.rangeCount !== 1 || selection.isCollapsed) return null;
+      // Before the focus test: the box's text field can keep the focus while words of an answer are selected.
+      var quoted = readAnswer(selection.getRangeAt(0));
+      if (quoted !== undefined) return quoted;
       if (document.activeElement && document.activeElement.matches(FORM_FIELDS)) return null;
-      var parts = selectedParts(selection.getRangeAt(0));
+      var parts = selectedParts(selection.getRangeAt(0), isLayerNode);
       // The passages that hold selected words, in page order, each with its parts of them.
       var passages = new Map();
       var outside = false;
@@ -118,12 +145,12 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       button.type = 'button';
       button.className = GLOBAL_PREFIX + '-selection-trigger';
       setIcon(button, 'comment', 16);
-      button.title = 'Comment on the selected words';
-      button.setAttribute('aria-label', 'Comment on the selected words');
       // A mouse press would otherwise clear the selection.
       button.addEventListener('mousedown', function(event) { event.preventDefault(); });
       button.addEventListener('click', function() {
-        if (held) openPopover(held.block, held.words);
+        if (!held) return;
+        if (held.block) openPopover(held.block, held.words);
+        else if (commentState.popover) commentState.popover.cbcQuote(held.words);
       });
       injectRoot(button);
       return button;
@@ -139,13 +166,33 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var page = body.getBoundingClientRect();
       var viewTop = Math.max(page.top, 0);
       var viewBottom = Math.min(page.top + body.clientTop + body.clientHeight, window.innerHeight);
+      var right = Math.min(page.left + body.clientLeft + body.clientWidth, window.innerWidth);
+      // The words of an answer are in view inside its thread, and their button may stand anywhere in the window.
+      var seenTop = viewTop;
+      var seenBottom = viewBottom;
+      if (held.answer) {
+        // A redraw can take the answer out of the box.
+        if (!held.answer.isConnected) {
+          hide();
+          return;
+        }
+        var thread = held.answer.closest('.' + GLOBAL_PREFIX + '-thread').getBoundingClientRect();
+        seenTop = Math.max(thread.top, 0);
+        seenBottom = Math.min(thread.bottom, window.innerHeight);
+        viewTop = 0;
+        viewBottom = window.innerHeight;
+        right = window.innerWidth;
+      }
       var end = rects[rects.length - 1];
-      if (!end || !firstRects.length || end.bottom <= viewTop || end.top >= viewBottom ||
+      if (!end || !firstRects.length || end.bottom <= seenTop || end.top >= seenBottom ||
           end.right <= 0 || end.right >= window.innerWidth) {
         hide();
         return;
       }
       var btn = ensureButton();
+      var label = held.answer ? 'Ask about the selected words' : 'Comment on the selected words';
+      btn.title = label;
+      btn.setAttribute('aria-label', label);
       btn.style.display = 'flex';
       var size = btn.offsetWidth;
       var hovers = deviceHovers();
@@ -155,7 +202,6 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         hide();
         return;
       }
-      var right = Math.min(page.left + body.clientLeft + body.clientWidth, window.innerWidth);
       btn.style.left = clamp(hovers ? end.right : end.right - size / 2, EDGE, right - size - EDGE) + 'px';
       btn.style.top = top + 'px';
       if (commentState.trigger) commentState.trigger.style.display = 'none';

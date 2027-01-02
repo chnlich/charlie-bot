@@ -1332,7 +1332,8 @@ test('after an answer the keys ask a follow-up, the code copies, long lists are 
           + ' query === "(hover: hover)" ? {matches: true} : real(query); })()');
       }
       await page.evaluate(OPEN);
-      assert.equal(await page.evaluate(`${FIELD}.placeholder`), 'Add a comment (Ctrl+Enter)');
+      assert.equal(await page.evaluate(`${FIELD}.placeholder`),
+        touch ? 'Ask a question, or add a comment' : 'Ask a question, or add a comment (Ctrl+Enter)');
       await type('先记一条');
       await page.evaluate(keys);
       assert.equal(await pending(), 1, 'the keys add a comment to a box with no question');
@@ -2360,3 +2361,35 @@ test('a pasted file is said not to be added, until the next typing', async () =>
   await resize({width: 1280, height: 900, touch: false});
   await load();
 });
+
+test('words selected in an answer are quoted into the field of the same box, and the question gets no button',
+  async () => {
+    const answer = '先做冷藏发酵，酵母慢慢产气。';
+    await openBox({width: 1920, height: 955, touch: false}, '能放一夜吗？', answer);
+    await waitFor('!!document.querySelector(".__cbc-answer p")', 'the formatted answer');
+    await page.evaluate('document.querySelector(".__cbc-popover").dataset.same = "1"');
+    const button = 'document.querySelector(".__cbc-selection-trigger")';
+    const shown = `!!${button} && ${button}.style.display === "flex"`;
+    const select = (selector, start, end) => page.evaluate(`(() => {
+      const node = document.querySelector(${JSON.stringify(selector)}).firstChild;
+      getSelection().setBaseAndExtent(node, ${start}, node, ${end});
+    })()`);
+    const quote = async (words) => {
+      const start = answer.indexOf(words);
+      await select('.__cbc-answer p', start, start + words.length);
+      await waitFor(shown, 'the button of the answer\'s words', 1500);
+      await page.evaluate(`${button}.click()`);
+      return page.evaluate(`[${FIELD_VALUE}, ${FIELD}.selectionStart]`);
+    };
+    const first = '“冷藏发酵” ';
+    assert.deepEqual(await quote('冷藏发酵'), [first, first.length]);
+    await saveProofScreenshot(page);
+    assert.equal(await page.evaluate('document.querySelector(".__cbc-popover").dataset.same'), '1');
+    const both = `${first}\n“酵母慢慢产气” `;
+    assert.deepEqual(await quote('酵母慢慢产气'), [both, both.length]);
+    assert.deepEqual(await quote('酵母慢慢产气'), [both, both.length], 'a quote the field holds is not added twice');
+    await page.evaluate(`${FIELD}.blur()`);
+    await select('.__cbc-question', 0, 3);
+    await sleep(400);
+    assert.equal(await page.evaluate(shown), false);
+  });

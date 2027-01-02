@@ -386,7 +386,31 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         '.' + GLOBAL_PREFIX + '-turn>.' + GLOBAL_PREFIX + '-progress{position:sticky;bottom:0;' +
           'background:#161b22;margin:0;padding:4px 0 8px}' +
         '.' + GLOBAL_PREFIX + '-turn:last-child>.' + GLOBAL_PREFIX + '-progress{box-shadow:0 8px 0 #161b22}' +
-        '.' + GLOBAL_PREFIX + '-conversation textarea{min-height:44px;height:44px;max-height:18vh}' +
+        // The text field grows with its text, then scrolls. A browser without field-sizing shows the default two rows.
+        '.' + GLOBAL_PREFIX + '-popover textarea{field-sizing:content;max-height:50vh}' +
+        '.' + GLOBAL_PREFIX + '-popover.' + GLOBAL_PREFIX + '-conversation textarea{min-height:44px;max-height:30vh}' +
+        '@media (hover:none){.' + GLOBAL_PREFIX + '-popover.' + GLOBAL_PREFIX + '-conversation textarea{' +
+          'max-height:18vh}}' +
+        // The bottom strip of a low window holds a new box's grown field with the buttons under it.
+        '.' + GLOBAL_PREFIX + '-dock-bottom:has(.' + GLOBAL_PREFIX + '-popover:not(.' + GLOBAL_PREFIX +
+          '-conversation)){max-height:max(60vh,calc(50vh + 130px))}' +
+        // A long question scrolls, so the start of its answer stays in sight.
+        '.' + GLOBAL_PREFIX + '-turn>.' + GLOBAL_PREFIX + '-question{max-height:calc(4.5lh + 10px);overflow:auto}' +
+        // A low, wide window (a zoomed page): the thread stands beside the text field and its buttons, and the page's
+        // shortcut buttons make room while a box is open.
+        '@media (min-width:700px) and (max-height:700px){' +
+          '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-popover textarea{min-height:64px}' +
+          '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-conversation{display:grid;' +
+            'grid-template-columns:minmax(0,1fr) 300px;grid-template-rows:1fr auto auto;column-gap:12px}' +
+          '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-conversation>*{grid-column:2}' +
+          // No control stands under the thread here, so a touch device needs no room taken from it.
+          '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-conversation>.' + GLOBAL_PREFIX + '-thread{' +
+            'grid-area:1/1/4/2;margin:0;max-height:38vh}' +
+          // The box of answers on changed text has no text field: its button keeps its own height.
+          '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-conversation>.' + GLOBAL_PREFIX + '-actions{' +
+            'align-self:end}' +
+          '.' + GLOBAL_PREFIX + '-dock-bottom:has(.' + GLOBAL_PREFIX + '-popover) .' + GLOBAL_PREFIX +
+            '-shortcuts{display:none}}' +
         '.' + GLOBAL_PREFIX + '-answer-note a{color:#58a6ff}' +
         '.' + GLOBAL_PREFIX + '-more{border:0;padding:0;background:none;color:#58a6ff;font:inherit;cursor:pointer}' +
         // The mark of a passage whose question's box is closed.

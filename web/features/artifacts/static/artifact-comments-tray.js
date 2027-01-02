@@ -281,8 +281,9 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var cards = 0;
       commentState.anchoredCards.forEach(function(anchored) { cards += anchored.card.offsetHeight + GUTTER_GAP; });
       var ceiling = cards ? Math.max(cards, GUTTER_MIN_BAND + GUTTER_GAP) : RAIL_PADDING;
-      // Let the answer scroll before the cards need to scroll. Keep the tray fallback on short screens.
-      if (thread && cards) {
+      // Let the answer scroll before the cards need to scroll, or a grown text field pushes the controls below the
+      // window. Keep the tray fallback on short screens.
+      if (thread) {
         var controls = commentState.dockStack.getBoundingClientRect().height - thread.getBoundingClientRect().height;
         var available = window.innerHeight - RAIL_PADDING - controls - ceiling;
         if (available >= GUTTER_MIN_BAND) thread.style.maxHeight = 'min(58vh, ' + available + 'px)';
@@ -338,6 +339,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       });
       textarea.addEventListener('keydown', function(event) {
         if (!(event.ctrlKey || event.metaKey) || event.key !== 'Enter') return;
+        // An input method's composition still holds letters that are not text yet.
+        if (event.isComposing || event.keyCode === 229) return;
         event.preventDefault();
         // In a box that shows a conversation the keys ask a follow-up.
         if (node.classList.contains(GLOBAL_PREFIX + '-conversation')) askBtn.click();
@@ -363,7 +366,14 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       node.cbcShowAsk(words);
       liftPopover();
       if (!railIsSide()) setRailHeight(false);
-      textarea.focus();
+      // A conversation opens to be read: on a device with no hover the text field's focus would raise the screen
+      // keyboard over it.
+      if (!words && node.classList.contains(GLOBAL_PREFIX + '-conversation')
+          && !window.__cbcArtifactParts.deviceHovers()) {
+        node.focus({preventScroll: true});
+      } else {
+        textarea.focus();
+      }
       if (words) textarea.setSelectionRange(textarea.value.length, textarea.value.length);
     }
 

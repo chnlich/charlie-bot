@@ -120,7 +120,7 @@ impl StateDb {
   where
     F: FnOnce(&mut Tx<'_>) -> Result<()> + Send + 'static,
   {
-    self.submit_or(job, || {})
+    self.submit_then(job, |_| {})
   }
 
   /// [`StateDb::submit`] for a caller that must hear of lost work: `undone` runs on the writer thread when the
@@ -129,8 +129,22 @@ impl StateDb {
   where
     F: FnOnce(&mut Tx<'_>) -> Result<()> + Send + 'static,
   {
+    self.submit_then(job, move |committed| {
+      if !committed {
+        undone();
+      }
+    })
+  }
+
+  /// [`StateDb::submit`] for a caller that counts its jobs: `decided` runs on the writer thread once the job's group is
+  /// decided, with `true` only after the `COMMIT` that holds the job's work returned. A job that is never decided, as
+  /// when this call fails or the writer stops, drops `decided` without a call.
+  pub fn submit_then<F>(&self, job: F, decided: impl FnOnce(bool) + Send + 'static) -> Result<()>
+  where
+    F: FnOnce(&mut Tx<'_>) -> Result<()> + Send + 'static,
+  {
     let work = move |tx: &mut Tx<'_>| job(tx).map(|()| Box::new(()) as Box<dyn Any + Send>);
-    self.enqueue(Job { work: Box::new(work), reply: Reply::Detached(Box::new(undone)) })
+    self.enqueue(Job { work: Box::new(work), reply: Reply::Detached(Box::new(decided)) })
   }
 
   /// Put `job` on the writer's queue, or fail when the writer is closed or stopped.

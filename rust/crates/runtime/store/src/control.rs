@@ -15,6 +15,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::append_sync::{AppendSyncs, SyncTicket};
+use crate::commit_count::Since;
 use crate::hold_timing::HoldSteps;
 use crate::lock_order::{Held, LockOrder, Rank};
 use crate::{StoreError, StoreResult};
@@ -43,9 +44,9 @@ pub struct ControlGuard {
   steps: Arc<HoldSteps>,
   slow_limit: Duration,
   syncs: Arc<AppendSyncs>,
-  /// [`AppendSyncs::failures`] when the lock was taken: a later count means a line this holder may have read is gone.
-  /// A holder in a read set counts from that set's start ([`ControlGuard::failures_before`]).
-  failures_at_take: u64,
+  /// What was lost when the lock was taken: a later loss means a line this holder may have read is gone. A holder in a
+  /// read set counts from that set's start ([`ControlGuard::since`]).
+  at_take: Since,
   /// Set by `release`, which then owns the durability wait in `drop`'s place.
   released: bool,
   /// The entry that lock order checks read.
@@ -99,51 +100,42 @@ impl LockWaits {
 type Holder = Arc<AtomicCell<Option<&'static Location<'static>>>>;
 
 impl ControlGuard {
-  /// Release the control lock, then wait until every line appended before the release is on disk, or inside
-  /// `Store::narrowed` every such line of the logs that the operation touched.
+  /// Release the control lock, then wait until what this operation rests on is on disk. While the files decide, that is
+  /// every line appended before the release, or inside `Store::narrowed` every such line of the logs that the operation
+  /// touched. While the database decides, it is every write job queued before the release
+  /// ([`AppendSyncs::wait_answer`]) and the chat content among those lines.
   ///
-  /// The wait covers this holder's appends and those of earlier holders, whose facts this holder may have decided on.
+  /// The wait covers this holder's writes and those of earlier holders, whose facts this holder may have decided on.
   /// It and the barrier that starts it run after the lock is free: a barrier waits out the write under way on each file,
-  /// which may be an append that runs without this lock and stalls. So the wait can also cover lines that were appended
-  /// after the release, at most one sync more for each file. A success that follows this call rests on durable facts; a
-  /// failed fsync reaches the caller as an error. A guard dropped without `release` waits the same way in `drop`, which
-  /// can only log a failure.
+  /// which may be an append that runs without this lock and stalls. So the wait can also cover writes made after the
+  /// release, at most one sync more for each file. A success that follows this call rests on durable facts; a failed
+  /// fsync or a refused job reaches the caller as an error. A guard dropped without `release` waits the same way in
+  /// `drop`, which can only log a failure.
   pub async fn release(mut self) -> StoreResult<()> {
     self.released = true;
-    let (syncs, failures_before) = (Arc::clone(&self.syncs), self.failures_before());
+    let (syncs, since) = (Arc::clone(&self.syncs), self.since());
     drop(self);
-    off_worker(|| wait_durable(&syncs, failures_before, &syncs.barrier()))
+    off_worker(|| wait_durable(&syncs, since))
   }
 
-  /// Fail when a rollback has taken a line that this operation may have read. A holder calls it before a write that
-  /// stores a decision for a later operation to act on, which the failing `release` would come too late to stop.
-  #[track_caller]
+  /// Fail when a rollback or a refused job has taken a line that this operation may have read. A holder calls it before
+  /// a write that stores a decision for a later operation to act on, which the failing `release` would come too late to
+  /// stop. It waits for nothing.
   pub fn check_reads(&self) -> StoreResult<()> {
-    wait_durable(&self.syncs, self.failures_before(), &[])
+    self.syncs.check_lost(self.since()).map_err(StoreError::new)
   }
 
-  /// The rollback count that this holder's reads began at.
-  fn failures_before(&self) -> u64 {
-    crate::read_set::failures_at_start().unwrap_or(self.failures_at_take)
+  /// What was lost before this holder's reads began.
+  fn since(&self) -> Since {
+    crate::read_set::since_start().unwrap_or(self.at_take)
   }
 }
 
 #[track_caller]
-fn wait_durable(
-  syncs: &AppendSyncs,
-  failures_before: u64,
-  barrier: &[SyncTicket],
-) -> StoreResult<()> {
-  let mut failure = None;
-  for ticket in barrier {
-    if let Err(error) = ticket.wait() {
-      failure.get_or_insert(error.to_string());
-    }
-  }
-  if syncs.failures() != failures_before {
-    failure.get_or_insert_with(|| "an append sync failed during the operation".to_string());
-  }
-  failure.map_or(Ok(()), |message| Err(StoreError::new(message)))
+fn wait_durable(syncs: &AppendSyncs, since: Since) -> StoreResult<()> {
+  let barrier: Vec<SyncTicket> = syncs.barrier();
+  let waited = syncs.wait_answer(&barrier, Some(since.refused));
+  waited.and_then(|()| syncs.check_lost(since)).map_err(StoreError::new)
 }
 
 impl Drop for ControlGuard {
@@ -159,8 +151,7 @@ impl Drop for ControlGuard {
     drop(self.held.take());
     drop(self.guard.take());
     if !self.released
-      && let Err(error) =
-        off_worker(|| wait_durable(&self.syncs, self.failures_before(), &self.syncs.barrier()))
+      && let Err(error) = off_worker(|| wait_durable(&self.syncs, self.since()))
     {
       tracing::error!(
         target: STORE_LOG_TARGET,
@@ -346,7 +337,7 @@ impl ControlLock {
         memory_stalled_at_take: Resource::Memory.stalled(),
         steps,
         slow_limit,
-        failures_at_take: syncs.failures(),
+        at_take: syncs.since(),
         syncs,
         released: false,
         held: Some(order.hold_control(caller)),

@@ -1057,12 +1057,15 @@ impl Store {
   ///
   /// The run then has no process, so the next boot launches it instead of draining a process that never ran.
   pub async fn clear_launch(&self, session_id: &str, run_id: &str) -> StoreResult<RunRecord> {
-    let _run = self.run_lock(session_id, run_id).await;
+    let since = self.refusals();
+    let run_lock = self.run_lock(session_id, run_id).await;
     let mut run = require_run(self, session_id, run_id)?;
     run.pid = None;
     run.pid_start = None;
     self.write_run_record(session_id, &run)?;
+    drop(run_lock);
     self.mark_sidebar_dirty(session_id);
+    self.wait_written(since)?;
     Ok(run)
   }
 
@@ -1073,7 +1076,8 @@ impl Store {
     run_id: &str,
     fields: Map<String, Value>,
   ) -> StoreResult<RunRecord> {
-    let _run = self.run_lock(session_id, run_id).await;
+    let since = self.refusals();
+    let run_lock = self.run_lock(session_id, run_id).await;
     let mut run = require_run(self, session_id, run_id)?;
     for (field, value) in fields {
       if !matches!(
@@ -1117,6 +1121,8 @@ impl Store {
       }
     }
     self.write_run_record(session_id, &run)?;
+    drop(run_lock);
+    self.wait_written(since)?;
     Ok(run)
   }
 
@@ -1124,7 +1130,8 @@ impl Store {
   /// lock; one that did not gets it here only while it is free.
   ///
   /// The fact is appended under `guard`, which this releases: the record and the kept conclusion are written once the
-  /// fact is on disk, with only the run lock held, and a failed fsync leaves the record with no end. In between, the
+  /// fact is on disk, with only the run lock held, and a failed fsync leaves the record with no end. While the database
+  /// decides, "on disk" is the commit of the fact's job, and a refused job leaves the record with no end. In between, the
   /// fact is visible while the record has no end ([`Store::run_finishing`]).
   pub async fn record_finish_locked(
     &self,
@@ -1134,7 +1141,8 @@ impl Store {
     outcome: RunOutcome,
   ) -> StoreResult<RunRecord> {
     self.require_control_guard(&guard)?;
-    let _run = self.run_lock_under_control(&guard, session_id, run_id)?;
+    let since = self.refusals();
+    let run_lock = self.run_lock_under_control(&guard, session_id, run_id)?;
     let node_state = self.node_state(session_id)?;
     let run_facts = &node_state.runs;
     let mut run = require_run(self, session_id, run_id)?;
@@ -1165,6 +1173,8 @@ impl Store {
       if newly_ended {
         self.keep_run_conclusion(session_id, run_id)?;
       }
+      drop(run_lock);
+      self.wait_written(since)?;
       return Ok(run);
     }
 
@@ -1198,7 +1208,11 @@ impl Store {
     run.input_event_ids = input_event_ids;
     self.write_run_record(session_id, &run)?;
     self.keep_run_conclusion(session_id, run_id)?;
+    drop(run_lock);
     self.mark_sidebar_dirty(session_id);
+    // The record was written after the release, so it has a wait of its own. A caller that took the run lock itself
+    // ([`Store::record_finish`]) still holds it here, as over the release.
+    self.wait_written(since)?;
     Ok(run)
   }
 
@@ -1299,13 +1313,15 @@ impl Store {
   /// Stamp the moment a queued run is first held for disk headroom. A run already stamped keeps its first moment, so a
   /// restart that holds it again leaves its wait where it was.
   pub async fn record_held_since(&self, session_id: &str, run_id: &str) -> StoreResult<()> {
-    let _run = self.run_lock(session_id, run_id).await;
+    let since = self.refusals();
+    let run_lock = self.run_lock(session_id, run_id).await;
     let mut run = require_run(self, session_id, run_id)?;
     if run.held_since.is_none() {
       run.held_since = Some(UtcDateTime::now());
       self.write_run_record(session_id, &run)?;
     }
-    Ok(())
+    drop(run_lock);
+    self.wait_written(since)
   }
 
   /// Whether the session's run carries a durable stop request, whatever its process state.
@@ -1402,8 +1418,11 @@ impl Store {
     session_id: &str,
     run_id: &str,
   ) -> StoreResult<StopResult> {
+    // The answer may rest on a fact whose commit another operation still waits for.
+    let since = self.refusals();
     let run = require_run(self, session_id, run_id)?;
     let facts = self.node_state(session_id)?;
+    self.wait_written(since)?;
     if let Some(outcome) = facts.runs.terminal_outcome(run_id)? {
       return Ok(StopResult {
         run_id: run_id.to_string(),

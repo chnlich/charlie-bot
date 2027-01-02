@@ -5,6 +5,10 @@
 //! every write to the file made before it, so one sync confirms a whole batch, and a file's tickets answer in the order
 //! their lines were written.
 //!
+//! While the database decides ([`crate::state_owed`]), a fact line is owed: its answer rests on the commit of its job
+//! ([`crate::commit_count`]) and no longer on this fsync, which only chat content still waits for.
+//! [`AppendSyncs::wait_answer`] is the one place that decides what an answer waits for.
+//!
 //! A failed fsync rolls the file back to its last durable length and fails every ticket of that file, so no later
 //! writer reads an unconfirmed line as a fact. [`AppendSyncs::failures`] counts those rollbacks: a lock holder that
 //! read a line before the rollback learns of it from the count, and the store drops its caches of the lines.
@@ -24,6 +28,7 @@ use charliebot_core::logging::STORE_LOG_TARGET;
 use charliebot_core::off_worker::off_worker;
 use charliebot_state_db::FileMark;
 
+use crate::commit_count::{Commits, Since};
 use crate::lock::lock;
 use crate::state_notes::StateLive;
 #[cfg(any(test, feature = "write-faults"))]
@@ -67,6 +72,10 @@ struct FileSyncState {
   pending: Vec<Sender<SyncOutcome>>,
   /// A line that the database owes is among those the next fsync covers.
   pending_owed: bool,
+  /// A line that the database does not owe is among those the next fsync covers.
+  pending_unowed: bool,
+  /// The same for the fsync under way.
+  running_unowed: bool,
   /// The waits that the fsync under way answers. It covers every line that was registered when it began.
   running: Vec<Sender<SyncOutcome>>,
   /// A drain thread is running and will answer `pending`.
@@ -82,6 +91,7 @@ struct FileSyncState {
 pub(crate) struct AppendSyncs {
   files: StdMutex<HashMap<PathBuf, Arc<FileSync>>>,
   failures: Arc<AtomicU64>,
+  pub(crate) commits: Arc<Commits>,
   /// Told of each rollback, since a state row may hold what the rollback cut. `None` only in this module's tests.
   state_live: Option<Arc<StateLive>>,
   owed: Option<Arc<dyn SyncListener>>,
@@ -92,6 +102,9 @@ pub(crate) struct AppendSyncs {
 /// The durability wait of one appended line, or of every line pending when a barrier was taken.
 pub(crate) struct SyncTicket {
   receiver: Receiver<SyncOutcome>,
+  /// Set when the database owes the ticket's line, so its answer waits for the commit in this ticket's place: the
+  /// refusals there were before the line's job was queued.
+  owed: Option<usize>,
 }
 
 impl AppendSyncs {
@@ -132,6 +145,7 @@ impl AppendSyncs {
       let mut state = lock(&file.state, "append sync state");
       state.pending.push(sender);
       state.pending_owed |= owed;
+      state.pending_unowed |= !owed;
       if state.draining {
         false
       } else {
@@ -151,11 +165,13 @@ impl AppendSyncs {
         file.roll_back(&io::Error::new(error.kind(), format!("no append sync thread: {error}")));
       }
     }
-    Ok((bytes, SyncTicket { receiver }))
+    let owed = owed.then(|| self.commits.refusals());
+    Ok((bytes, SyncTicket { receiver, owed }))
   }
 
-  /// Tickets that resolve once every line appended before this call is on disk, or inside `Store::narrowed` every
-  /// such line of the logs that the task touched. It waits out the write under way on each of those files, so a caller
+  /// Tickets that resolve once every line appended before this call that the database does not owe is on disk, or
+  /// inside `Store::narrowed` every such line of the logs that the task touched. While the files decide that is every
+  /// line. It waits out the write under way on each of those files, so a caller
   /// frees the control lock first.
   pub(crate) fn barrier(&self) -> Vec<SyncTicket> {
     // The registry lock is dropped first: a file's ticket waits out an append that is writing it.
@@ -166,7 +182,7 @@ impl AppendSyncs {
         None => files.values().cloned().collect(),
       }
     };
-    files.iter().filter_map(file_barrier).collect()
+    files.iter().filter_map(|file| file_barrier(file, false)).collect()
   }
 
   /// The ticket that resolves once every line appended to `path` so far has a sync result, or none when the file
@@ -174,7 +190,7 @@ impl AppendSyncs {
   /// content can land on the new file.
   pub(crate) fn pending_for(&self, path: &Path) -> Option<SyncTicket> {
     let file = lock(&self.files, "append sync registry").get(path).cloned()?;
-    file_barrier(&file)
+    file_barrier(&file, true)
   }
 
   /// `path`'s file was replaced under its appends' exclusion: the new file's `len` bytes are the durable baseline a
@@ -189,6 +205,52 @@ impl AppendSyncs {
     if let Some(owed) = &self.owed {
       Arc::clone(owed).log_rewritten(path);
     }
+  }
+
+  pub(crate) fn since(&self) -> Since {
+    Since { rollbacks: self.failures(), refused: self.commits.refusals() }
+  }
+
+  /// The one decision of what an answer waits for: the fsyncs of `tickets`, and with `jobs` the commit of every job
+  /// queued by now, which fails on a refusal after that count. A release and a dropped guard pass the barrier and their
+  /// holder's [`Since`]; an append passes its own ticket, whose line rests on the commit instead when it is owed.
+  ///
+  /// While the files decide, a success rests on the fsyncs. While the database decides, it rests on the commits, and on
+  /// an fsync only for chat content, which has no job. The commit wait covers the whole queue, also for a holder inside
+  /// `Store::narrowed`, whose file barrier is limited to the logs it touched. It blocks: async callers run it inside
+  /// `off_worker`.
+  #[track_caller]
+  pub(crate) fn wait_answer(
+    &self,
+    tickets: &[SyncTicket],
+    jobs: Option<usize>,
+  ) -> Result<(), String> {
+    let mut failure = None;
+    let mut since = jobs;
+    for ticket in tickets {
+      if let Some(owed) = ticket.owed {
+        since = Some(since.map_or(owed, |since| since.min(owed)));
+      } else if let Err(error) = ticket.wait() {
+        failure.get_or_insert(error.to_string());
+      }
+    }
+    if let Some(since) = since
+      && let Err(error) = self.commits.wait(since)
+    {
+      failure.get_or_insert(error);
+    }
+    failure.map_or(Ok(()), Err)
+  }
+
+  /// Fail when a line that an operation begun at `since` may have read is gone, from a rollback or a refused job.
+  pub(crate) fn check_lost(&self, since: Since) -> Result<(), String> {
+    if self.failures() != since.rollbacks {
+      return Err("an append sync failed during the operation".to_string());
+    }
+    if self.commits.refusals() != since.refused {
+      return Err("the state database refused a write during the operation".to_string());
+    }
+    Ok(())
   }
 
   /// Run `hook` on the drain thread just before the next fsync of `path`, which has to have appended once.
@@ -248,21 +310,22 @@ fn file_len(path: &Path) -> u64 {
   std::fs::metadata(path).map_or(0, |metadata| metadata.len())
 }
 
-/// A ticket for `file`'s unconfirmed lines, when it has any: the fsync under way answers it when no line was appended
-/// since that fsync began, else the next one does.
-fn file_barrier(file: &Arc<FileSync>) -> Option<SyncTicket> {
+/// A ticket for `file`'s unconfirmed lines that the database does not owe, or with `all` for every unconfirmed line,
+/// when it has any: the fsync under way answers it when no such line was appended since that fsync began, else the next
+/// one does.
+fn file_barrier(file: &Arc<FileSync>, all: bool) -> Option<SyncTicket> {
   // Every written line is registered once this lock is free.
   let _write = lock(&file.write, "append sync write");
   let mut state = lock(&file.state, "append sync state");
   let (sender, receiver) = channel();
-  if !state.pending.is_empty() {
+  if !state.pending.is_empty() && (all || state.pending_unowed) {
     state.pending.push(sender);
-  } else if !state.running.is_empty() {
+  } else if !state.running.is_empty() && (all || state.running_unowed) {
     state.running.push(sender);
   } else {
     return None;
   }
-  Some(SyncTicket { receiver })
+  Some(SyncTicket { receiver, owed: None })
 }
 
 impl FileSync {
@@ -297,6 +360,7 @@ impl FileSync {
           return;
         }
         state.running = std::mem::take(&mut state.pending);
+        state.running_unowed = std::mem::take(&mut state.pending_unowed);
         // The mark is read here, where no append is writing, so its size and time are those of the synced length.
         let mark = std::mem::take(&mut state.pending_owed)
           .then(|| FileMark::of(&self.path).ok().flatten())
@@ -356,6 +420,7 @@ impl FileSync {
     self.failures.fetch_add(1, Ordering::Release);
     let mut batch = std::mem::take(&mut state.running);
     batch.append(&mut state.pending);
+    state.pending_unowed = false;
     if let Some(live) = &self.state_live {
       live.note_rolled_back(&self.path);
     }

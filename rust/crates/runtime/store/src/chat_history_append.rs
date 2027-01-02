@@ -73,7 +73,8 @@ impl Store {
   }
 
   /// Append one event, injecting its id and an ISO 8601 timestamp when absent. The event's data sync runs after the
-  /// write; the call returns once that sync completed, so an acknowledged append is durable.
+  /// write, and the call returns once the line is durable: after that sync, or for a fact line while the database
+  /// decides after the commit of its job.
   pub async fn append_chat_event(
     &self,
     session_id: &str,
@@ -87,7 +88,7 @@ impl Store {
   }
 
   /// Append one event while the caller holds the tree-wide control lock. The call returns before the line is on disk,
-  /// so the lock is not held across the fsync; the caller releases the guard with [`ControlGuard::release`] before it
+  /// so the lock is not held across the fsync or the commit; the caller releases the guard with [`ControlGuard::release`] before it
   /// reports success.
   pub fn append_chat_event_locked(
     &self,
@@ -124,9 +125,27 @@ impl Store {
     Ok(appended.map(|(event, _)| event))
   }
 
-  /// Wait for a deferred append's data sync off the async workers, as the write's own sync used to run.
+  /// Wait off the async workers until a deferred append's line is durable ([`AppendSyncs::wait_answer`]).
+  ///
+  /// [`AppendSyncs::wait_answer`]: crate::append_sync::AppendSyncs::wait_answer
   pub(crate) fn wait_append_sync(&self, ticket: SyncTicket) -> StoreResult<()> {
-    off_worker(|| ticket.wait()).map_err(|error| StoreError::new(error.to_string()))
+    off_worker(|| self.append_syncs.wait_answer(&[ticket], None)).map_err(StoreError::new)
+  }
+
+  /// The refusals there are now, which an operation takes before its writes for [`Store::wait_written`].
+  pub(crate) fn refusals(&self) -> usize {
+    self.append_syncs.commits.refusals()
+  }
+
+  /// The wait of an operation whose run-record or metadata writes, or whose reads of them, no release covers: it calls
+  /// this after it freed its locks, and answers only then. While the files decide, such a write rests on its
+  /// background sync and this returns at once. A task that holds the control lock does not wait here: its release does.
+  pub(crate) fn wait_written(&self, since: usize) -> StoreResult<()> {
+    if !self.owed.enabled() || self.control.order().holds_control() {
+      return Ok(());
+    }
+    let since = crate::read_set::since_start().map_or(since, |start| start.refused);
+    off_worker(|| self.append_syncs.wait_answer(&[], Some(since))).map_err(StoreError::new)
   }
 
   /// Append under the session's event-cache lock, after `admit` approves the history under that same lock. The line's

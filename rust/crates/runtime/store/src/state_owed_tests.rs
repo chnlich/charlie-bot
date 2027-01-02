@@ -257,3 +257,6 @@ async fn a_lines_job_and_its_settle_step_work_the_same_at_any_size() {
   }
   assert_eq!(measured[0], measured[1]);
 }
+
+#[path = "commit_wait_tests.rs"]
+mod commit_wait;

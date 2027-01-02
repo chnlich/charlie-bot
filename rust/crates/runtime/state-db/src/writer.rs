@@ -45,9 +45,9 @@ pub(crate) struct Job {
 pub(crate) enum Reply {
   /// A [`crate::StateDb::write`] caller waits on this channel for the value, sent after the commit.
   Wait(Sender<Outcome>),
-  /// A [`crate::StateDb::submit`] caller waits for nothing; a failure goes to the function given at the open, after
-  /// the caller's own function for a job whose work did not commit.
-  Detached(Box<dyn FnOnce() + Send>),
+  /// A [`crate::StateDb::submit`] caller waits for nothing. The caller's own function hears whether the job's work
+  /// committed; a failure then goes to the function given at the open.
+  Detached(Box<dyn FnOnce(bool) + Send>),
 }
 
 /// The state every writer-side piece shares: the detached-failure function and the commit count.
@@ -320,9 +320,9 @@ fn run_group(conn: &Connection, shared: &Arc<Shared>, batch: Vec<Job>) {
       Reply::Wait(sender) => {
         let _ = sender.send(answer.result);
       }
-      Reply::Detached(undone) => {
+      Reply::Detached(decided) => {
+        decided(answer.result.is_ok());
         if let Err(error) = answer.result {
-          undone();
           report(shared, error);
         }
       }
@@ -429,12 +429,12 @@ mod tests {
     let (undone_tx, undone_rx) = channel();
     let third = Job {
       work: Box::new(|_| Ok(Box::new(()))),
-      reply: Reply::Detached(Box::new(move || undone_tx.send(()).unwrap())),
+      reply: Reply::Detached(Box::new(move |committed| undone_tx.send(committed).unwrap())),
     };
     run_group(&conn, &shared, vec![first, second, third]);
     assert!(first_rx.recv().unwrap().is_err());
     assert!(second_rx.recv().unwrap().is_err());
-    undone_rx.try_recv().unwrap();
+    assert!(!undone_rx.try_recv().unwrap());
     assert!(rows::get_session(&conn, "s1").unwrap().is_none());
   }
 }

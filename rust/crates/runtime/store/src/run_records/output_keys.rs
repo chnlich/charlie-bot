@@ -12,7 +12,8 @@ impl Store {
     run_id: &str,
     keys: Vec<String>,
   ) -> StoreResult<()> {
-    let _run = self.run_lock(session_id, run_id).await;
+    let since = self.refusals();
+    let run_lock = self.run_lock(session_id, run_id).await;
     let mut run = require_run(self, session_id, run_id)?;
     let held = run.output_keys.len();
     for key in keys {
@@ -23,6 +24,7 @@ impl Store {
     if run.output_keys.len() > held {
       self.write_run_record(session_id, &run)?;
     }
-    Ok(())
+    drop(run_lock);
+    self.wait_written(since)
   }
 }

@@ -52,6 +52,11 @@ pub fn enable_database_authority(store: &Store) {
   store.owed.enable();
 }
 
+/// Make the writer refuse the jobs of the next `jobs` writes of `store`, as a commit that fails does.
+pub fn refuse_state_jobs(store: &Store, jobs: usize) {
+  store.write_faults.refuse_jobs(jobs);
+}
+
 /// Make every later run-record write on `store` take `delay` longer, as a write on a stalled disk does.
 pub fn slow_run_record_writes(store: &Store, delay: Duration) {
   store.write_faults.set_run_record_delay(delay);

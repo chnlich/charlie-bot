@@ -24,6 +24,7 @@ pub mod checkpoint_versions;
 #[cfg(test)]
 mod checkpoint_versions_tests;
 mod checkpoint_write;
+mod commit_count;
 pub mod compact;
 mod control;
 pub mod control_events;

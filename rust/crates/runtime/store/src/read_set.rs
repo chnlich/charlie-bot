@@ -6,19 +6,21 @@
 //! another session's lines, notes it here. A read on another thread is not noted: an operation that decides on one
 //! stays outside `Store::narrowed`.
 //!
-//! The read set also holds the rollback count of the moment it began, before its first read. Its releases compare with
-//! that count, so a line that was read before the lock and rolled back before the take fails the operation too.
+//! The read set also holds the losses (rollbacks and refused jobs) of the moment it began, before its first read. Its
+//! releases compare with them, so a line that was read before the lock and lost before the take fails the operation
+//! too.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 
+use crate::commit_count::Since;
 use crate::lock::lock;
 
 #[derive(Clone)]
 struct Reads {
-  /// The rollback count when the operation began, or `None` once it has ended.
-  failures_at_start: Option<u64>,
+  /// What was lost when the operation began, or `None` once it has ended.
+  since_start: Option<Since>,
   /// The logs noted so far. The empty path stands for every log.
   logs: HashSet<PathBuf>,
 }
@@ -34,11 +36,11 @@ fn current() -> ReadSet {
   READS.try_with(Clone::clone).ok().flatten()
 }
 
-/// Run `work` in the task's read set, which begins here at `failures` rollbacks when the task has none
+/// Run `work` in the task's read set, which begins here at the losses `since` when the task has none
 /// (`Store::narrowed`).
-pub(crate) fn scope<F: Future>(failures: u64, work: F) -> impl Future<Output = F::Output> + use<F> {
+pub(crate) fn scope<F: Future>(since: Since, work: F) -> impl Future<Output = F::Output> + use<F> {
   let reads = current().unwrap_or_else(|| {
-    Arc::new(StdMutex::new(Reads { failures_at_start: Some(failures), logs: HashSet::new() }))
+    Arc::new(StdMutex::new(Reads { since_start: Some(since), logs: HashSet::new() }))
   });
   READS.scope(Some(reads), work)
 }
@@ -51,11 +53,11 @@ pub fn inherit<F: Future>(work: F) -> impl Future<Output = F::Output> {
 }
 
 /// The operation of this task is over, as when its agent has started: its later releases wait for every log and count
-/// rollbacks from the moment the lock is taken.
+/// losses from the moment the lock is taken.
 pub fn end() {
   if let Some(reads) = current() {
     let mut reads = lock(&reads, "read set");
-    reads.failures_at_start = None;
+    reads.since_start = None;
     reads.logs.insert(PathBuf::new());
   }
 }
@@ -87,6 +89,6 @@ pub(crate) fn touched() -> Option<HashSet<PathBuf>> {
   (!reads.logs.contains(Path::new(""))).then(|| reads.logs.clone())
 }
 
-pub(crate) fn failures_at_start() -> Option<u64> {
-  current().and_then(|reads| lock(&reads, "read set").failures_at_start)
+pub(crate) fn since_start() -> Option<Since> {
+  current().and_then(|reads| lock(&reads, "read set").since_start)
 }

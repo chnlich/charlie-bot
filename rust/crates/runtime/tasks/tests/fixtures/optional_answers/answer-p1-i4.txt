@@ -1,3 +1,0 @@
-**Optional or default-proceed phrases:** None.
-
-**Launch window:** Both options are acceptable, and the context recommends **tonight at 22:00**. The context does not say what happens if no reply is received.

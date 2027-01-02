@@ -1,9 +1,0 @@
-voice-check.wav: a computer-generated voice clip for the ready-actions voice check.
-
-Generator: piper-tts 1.9.3, offline, local ONNX voice en_US-lessac-medium
-(length_scale 1.2), 16 kHz mono 16-bit PCM WAV, about 3.4 s.
-
-Sentence: "This is a made-up voice sample for the release switch check."
-
-The transcription check needs a non-empty transcript; this clip was verified
-against the configured transcription backend and answers with its sentence.

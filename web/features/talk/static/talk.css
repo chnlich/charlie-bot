@@ -1,3 +1,0 @@
-/* The talk tab's panel, scoped to #tab-talk so nothing here reaches the chat column, the header or the sidebar. Its
-   screen is styled by talk-trial.css. */
-#tab-talk [hidden] { display: none !important; }

@@ -166,13 +166,11 @@ async fn answer(
   if value.get("skip").is_some() {
     return Err("skip");
   }
-  let field = |key: &str| {
-    value[key]
-      .as_str()
-      .map(str::trim)
-      .filter(|s| !s.is_empty() && !s.contains(['\r', '\n']))
-      .map(str::to_owned)
-      .ok_or("invalid")
-  };
+  let field =
+    |key: &str| value[key].as_str().map(one_line).filter(|s| !s.is_empty()).ok_or("invalid");
   Ok(Line { event_id: event_id.to_owned(), en: field("en")?, why: field("why")? })
+}
+
+fn one_line(text: &str) -> String {
+  text.split_whitespace().collect::<Vec<_>>().join(" ")
 }

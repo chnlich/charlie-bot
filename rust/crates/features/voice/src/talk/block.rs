@@ -34,6 +34,54 @@ pub(crate) struct TrialSettings {
   pub(crate) credential: CredentialRef,
   /// Whether another voice's utterances are kept from the service (`gate`). Off when not set.
   pub(crate) enable_speaker_gate: bool,
+  /// The text model that says whom an utterance is for, after another voice spoke (`judge`). Off when not set.
+  pub(crate) judge: Option<JudgeSettings>,
+}
+
+/// The `voice.talk.trial.judge` block once it is whole. Its calls carry the trial's credential.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct JudgeSettings {
+  pub(crate) model: String,
+  /// The full URL of an OpenAI chat-completions route.
+  pub(crate) endpoint: String,
+  /// Whether a dropped utterance is transcribed and its words are given to the judge. Off when not set.
+  pub(crate) enable_passenger_words: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawJudgeSettings {
+  #[serde(default)]
+  model: Option<Value>,
+  #[serde(default)]
+  endpoint: Option<Value>,
+  #[serde(default)]
+  enable_passenger_words: bool,
+}
+
+/// The non-empty string that `voice.talk.trial.<name>` holds.
+fn field(name: &str, value: Option<Value>) -> Result<String, String> {
+  match value {
+    None => Err(format!("voice.talk.trial.{name} is not set in config.yaml")),
+    Some(Value::String(text)) if !text.trim().is_empty() => Ok(text.trim().to_string()),
+    Some(_) => Err(format!("voice.talk.trial.{name} must be a non-empty string")),
+  }
+}
+
+impl TryFrom<RawJudgeSettings> for JudgeSettings {
+  type Error = String;
+
+  fn try_from(raw: RawJudgeSettings) -> Result<Self, String> {
+    let model = field("judge.model", raw.model)?;
+    let endpoint = field("judge.endpoint", raw.endpoint)?;
+    if !endpoint.starts_with("https://") {
+      return Err(format!(
+        "voice.talk.trial.judge.endpoint must be an https:// URL, got {}",
+        text_repr::str_repr(&endpoint)
+      ));
+    }
+    Ok(Self { model, endpoint, enable_passenger_words: raw.enable_passenger_words })
+  }
 }
 
 /// The `voice.talk.trial` block as the file writes it.
@@ -50,17 +98,14 @@ struct RawTrialSettings {
   credential: Option<Value>,
   #[serde(default)]
   enable_speaker_gate: bool,
+  #[serde(default)]
+  judge: Option<RawJudgeSettings>,
 }
 
 impl TryFrom<RawTrialSettings> for TrialSettings {
   type Error = String;
 
   fn try_from(raw: RawTrialSettings) -> Result<Self, String> {
-    let field = |name: &str, value: Option<Value>| match value {
-      None => Err(format!("voice.talk.trial.{name} is not set in config.yaml")),
-      Some(Value::String(text)) if !text.trim().is_empty() => Ok(text.trim().to_string()),
-      Some(_) => Err(format!("voice.talk.trial.{name} must be a non-empty string")),
-    };
     let session = field("session", raw.session)?;
     let model = field("model", raw.model)?;
     let endpoint = field("endpoint", raw.endpoint)?;
@@ -77,7 +122,9 @@ impl TryFrom<RawTrialSettings> for TrialSettings {
         text_repr::str_repr(&credential)
       )
     })?;
-    Ok(Self { session, model, endpoint, credential, enable_speaker_gate: raw.enable_speaker_gate })
+    let judge = raw.judge.map(JudgeSettings::try_from).transpose()?;
+    let enable_speaker_gate = raw.enable_speaker_gate;
+    Ok(Self { session, model, endpoint, credential, enable_speaker_gate, judge })
   }
 }
 

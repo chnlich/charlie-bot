@@ -5,6 +5,7 @@
 pub(crate) mod block;
 mod facts;
 mod gate;
+pub(crate) mod judge;
 mod live_relay;
 pub(crate) mod look;
 mod profile;
@@ -14,4 +15,5 @@ pub(crate) mod trial;
 
 pub(crate) use profile::ProfileKeeper;
 
+pub(crate) use settings::judge_without_gate_notice;
 pub(crate) use settings::{check_talk_credential, old_keys_notice, talk_trial_global, trial_of};

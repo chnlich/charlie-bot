@@ -16,12 +16,13 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use charliebot_compat::ws_client::Message;
 use charliebot_core::logging::VOICE_LOG_TARGET;
+use futures_util::future::BoxFuture;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use sha2::{Digest, Sha256};
@@ -38,12 +39,24 @@ const HOLD_LIMIT: usize = speaker::RATE as usize * 6;
 /// The longest a score may take. A later one counts as no score.
 const SCORE_BOUND: Duration = Duration::from_millis(300);
 const DROPS_TO_OPEN: u32 = 3;
+/// How long a dropped utterance's words are kept for the judge.
+pub(super) const PASSENGER_KEPT: Duration = Duration::from_secs(20);
+/// The most bytes of a dropped utterance that are transcribed: 30 s of 16 kHz PCM16.
+const PASSENGER_BYTES: usize = speaker::RATE as usize * 2 * 30;
+/// The longest a transcription of a dropped utterance may take.
+const TRANSCRIBE_BOUND: Duration = Duration::from_secs(10);
 /// What the relay sends the page for a dropped utterance.
 pub(super) const DROPPED_FRAME: &str = r#"{"talkRelay":{"dropped":true}}"#;
 
 /// Scores speech against the person's voice, or `None` when it cannot tell. It may block.
 pub(super) trait Scorer: Send + Sync {
   fn score(&self, speech: &[f32]) -> Option<f32>;
+}
+
+/// Writes down the words of 16 kHz PCM16 speech. With passenger words on, the gate hands it each dropped utterance, for
+/// the judge (`judge`), and keeps the text in memory alone, at most [`PASSENGER_KEPT`].
+pub(super) trait Transcriber: Send + Sync {
+  fn transcribe(&self, pcm: Vec<u8>) -> BoxFuture<'static, Result<String, String>>;
 }
 
 /// The host's model and the person's profile.
@@ -73,6 +86,18 @@ pub(super) struct TalkState {
   dropped_in_row: u32,
   /// The audio the last dropped utterance was judged on, until another utterance is judged.
   dropped: Option<AudioDigest>,
+  passengers: Vec<Passenger>,
+  passenger_count: u64,
+}
+
+/// One dropped utterance's words.
+struct Passenger {
+  id: u64,
+  ended: Instant,
+  /// `None` until the transcription has answered.
+  words: Option<String>,
+  /// The page's utterance whose judge has had it.
+  judged: Option<u64>,
 }
 
 type AudioDigest = [u8; 32];
@@ -88,6 +113,21 @@ impl TalkState {
     self.matched && !self.open
   }
 
+  /// The words of the dropped utterances for the judge of the page's utterance `utterance`, which may be asked again
+  /// as the person goes on. What the judge of an earlier utterance has had is gone.
+  pub(super) fn passenger_words(&mut self, utterance: u64) -> Option<String> {
+    self.passengers.retain(|passenger| {
+      passenger.ended.elapsed() < PASSENGER_KEPT
+        && passenger.judged.is_none_or(|judged| judged == utterance)
+    });
+    let mut words = Vec::new();
+    for passenger in &mut self.passengers {
+      passenger.judged = Some(utterance);
+      words.extend(passenger.words.as_deref());
+    }
+    (!words.is_empty()).then(|| words.join(" "))
+  }
+
   fn apply(&mut self, score: Option<f32>) {
     if score.is_some_and(|score| score >= speaker::THRESHOLD) {
       self.matched = true;
@@ -97,10 +137,18 @@ impl TalkState {
   }
 }
 
+type NamedTalk = (String, Arc<Mutex<TalkState>>);
+static LAST_TALK: Mutex<Option<NamedTalk>> = Mutex::new(None);
+
+/// The state of the talk the page names `talk`, if it is the one kept.
+pub(super) fn known_talk(talk: &str) -> Option<Arc<Mutex<TalkState>>> {
+  let last = LAST_TALK.lock().expect("the talk state lock");
+  last.as_ref().filter(|(name, _)| name == talk).map(|(_, state)| state.clone())
+}
+
 /// The state of the talk the page names `talk`. The server relays one talk at a time, so one is kept.
 pub(super) fn talk_state(talk: &str) -> Arc<Mutex<TalkState>> {
-  static LAST: Mutex<Option<(String, Arc<Mutex<TalkState>>)>> = Mutex::new(None);
-  let mut last = LAST.lock().expect("the talk state lock");
+  let mut last = LAST_TALK.lock().expect("the talk state lock");
   match last.as_ref() {
     Some((name, state)) if name == talk && !talk.is_empty() => state.clone(),
     _ => {
@@ -144,6 +192,18 @@ struct Utterance {
   asked_early: bool,
   scored: bool,
   dropped: bool,
+  /// The utterance's audio, kept only while it may be dropped and passenger words are on.
+  pcm: Option<Vec<u8>>,
+}
+
+impl Utterance {
+  fn keep_pcm(&mut self, data: &str) {
+    if let Some(pcm) = self.pcm.as_mut()
+      && pcm.len() < PASSENGER_BYTES
+    {
+      pcm.extend(BASE64.decode(data).unwrap_or_default());
+    }
+  }
 }
 
 /// What one frame of the page's gives.
@@ -164,11 +224,48 @@ pub(super) struct Gate {
   /// The scoring of an utterance that already went to the service. It writes its match to the talk itself, so the match
   /// stays when this relay ends first.
   pending: Option<JoinHandle<()>>,
+  /// Set exactly when passenger words are on: no dropped audio leaves the host without it.
+  words: Option<Arc<dyn Transcriber>>,
 }
 
 impl Gate {
   pub(super) fn new(scorer: Arc<dyn Scorer>, talk: Arc<Mutex<TalkState>>) -> Self {
-    Self { scorer, talk, utterance: None, first: true, pending: None }
+    Self { scorer, talk, utterance: None, first: true, pending: None, words: None }
+  }
+
+  pub(super) fn with_passenger_words(mut self, words: Option<Arc<dyn Transcriber>>) -> Self {
+    self.words = words;
+    self
+  }
+
+  /// Transcribes a dropped utterance that has ended, and forgets its words after [`PASSENGER_KEPT`].
+  fn transcribe_dropped(&self, pcm: Vec<u8>) {
+    let Some(words) = self.words.clone() else { return };
+    let id = {
+      let mut state = self.state();
+      state.passenger_count += 1;
+      let id = state.passenger_count;
+      state.passengers.push(Passenger { id, ended: Instant::now(), words: None, judged: None });
+      id
+    };
+    let talk = self.talk.clone();
+    tokio::spawn(async move {
+      let expires = tokio::time::Instant::now() + PASSENGER_KEPT;
+      match timeout(TRANSCRIBE_BOUND, words.transcribe(pcm)).await {
+        Ok(Ok(text)) => {
+          let mut state = talk.lock().expect("the talk state lock");
+          if let Some(passenger) = state.passengers.iter_mut().find(|passenger| passenger.id == id)
+          {
+            passenger.words = Some(text);
+          }
+        }
+        // The error may quote the service, which may quote the words.
+        Ok(Err(_)) => tracing::warn!(target: VOICE_LOG_TARGET, "talk_passenger_words_failed"),
+        Err(_) => tracing::warn!(target: VOICE_LOG_TARGET, "talk_passenger_words_slow"),
+      }
+      tokio::time::sleep_until(expires).await;
+      talk.lock().expect("the talk state lock").passengers.retain(|passenger| passenger.id != id);
+    });
   }
 
   fn state(&self) -> MutexGuard<'_, TalkState> {
@@ -208,8 +305,9 @@ impl Gate {
       None
     };
     let heard = speaker::Heard::default();
+    let pcm = (hold && self.words.is_some()).then(Vec::new);
     self.utterance =
-      Some(Utterance { held, heard, asked_early: false, scored: false, dropped: false });
+      Some(Utterance { held, heard, asked_early: false, scored: false, dropped: false, pcm });
     step
   }
 
@@ -220,6 +318,7 @@ impl Gate {
       step.send.push(message);
       return step;
     };
+    utterance.keep_pcm(data);
     if utterance.dropped {
       return step;
     }
@@ -249,7 +348,7 @@ impl Gate {
       return step;
     };
     if utterance.dropped {
-      self.utterance = None;
+      self.finish();
       return step;
     }
     match utterance.held.as_mut() {
@@ -260,8 +359,15 @@ impl Gate {
       let speech = utterance.heard.speech();
       self.decide(speech, &mut step).await;
     }
-    self.utterance = None;
+    self.finish();
     step
+  }
+
+  /// The utterance has ended.
+  fn finish(&mut self) {
+    if let Some(Utterance { dropped: true, pcm: Some(pcm), .. }) = self.utterance.take() {
+      self.transcribe_dropped(pcm);
+    }
   }
 
   /// Sends a held utterance whose first [`speaker::MIN_SPEECH`] is clearly the person's. Any other waits for
@@ -281,6 +387,7 @@ impl Gate {
       return;
     }
     utterance.scored = true;
+    utterance.pcm = None;
     self.first = false;
     let mut state = self.talk.lock().expect("the talk state lock");
     state.dropped = None;
@@ -337,6 +444,7 @@ impl Gate {
       }
       _ => {
         state.apply(score);
+        utterance.pcm = None;
         step.send.extend(utterance.held.take().unwrap_or_default());
       }
     }

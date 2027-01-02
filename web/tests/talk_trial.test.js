@@ -8,6 +8,7 @@ const {readPackageStatic} = require('./lib/static_sources');
 const {createTalkVoice} = require('./lib/talk_voice');
 
 const MODULES = ['talk-api.js', 'talk-audio.js', 'talk-trial-ears.js', 'talk-trial-pause.js', 'talk-trial-frames.js', 'talk-trial-drop.js',
+  'talk-trial-judge.js',
   'talk-trial-outbox.js',
   'talk-trial-replies.js', 'talk-trial-client.js'];
 
@@ -302,7 +303,7 @@ const SAME_TALK = 'rules\n\n【最近的对话】\nUser: hi';
 // A trial client with fakes for the hold tests: the clock, the played audio, the shown lines, the socket. With
 // `voice` — a createTalkVoice result or a factory for one per socket — the fake voice takes what the page sends
 // and `deliver` hands the page what it emits.
-function trialRig(messages = [], {voice, posted = [], page = {text: SAME_TALK}, store = storage()} = {}) {
+function trialRig(messages = [], {voice, posted = [], page = {text: SAME_TALK}, store = storage(), judge} = {}) {
   const context = load();
   const results = [];
   const clock = {t: 0};
@@ -316,8 +317,9 @@ function trialRig(messages = [], {voice, posted = [], page = {text: SAME_TALK}, 
     storage: store,
     fetchFn: async (path, init) => {
       if (path.startsWith('/api/chat')) posted.push(JSON.parse(init.body).content);
+      if (path.endsWith('/judge')) return judge(JSON.parse(init.body));
       return json(path.startsWith('/api/voice')
-        ? {url: '/ws/talk/trial', setup: {setup: {systemInstruction: {parts: [{text: page.text}]}}}}
+        ? {url: '/ws/talk/trial', setup: {setup: {systemInstruction: {parts: [{text: page.text}]}}}, judge: Boolean(judge)}
         : {messages: [...messages], has_more: false});
     },
     openSocket: () => {
@@ -1341,3 +1343,149 @@ async function resultAfterDrop(during) {
 test('after an utterance dropped while spoken a waiting result is handed over unanswered', () => resultAfterDrop(true));
 
 test('after an utterance dropped at its end a waiting result is handed over unanswered', () => resultAfterDrop(false));
+
+// A talk with a judge that answers `reply(question)`. `passenger()` is an utterance the relay drops, and `driver(words)`
+// one that the front hears and answers at once.
+function judgedRig(reply, messages = []) {
+  const asked = [];
+  const posted = [];
+  const rig = trialRig(messages, {posted, judge: async (question) => {
+    asked.push(question);
+    return reply(question, asked.length);
+  }});
+  const speak = () => {
+    rig.hear(0.3, 5);
+    rig.hear(0.002, 8);
+  };
+  const passenger = async () => {
+    speak();
+    rig.emit({talkRelay: {dropped: true}});
+    await rig.tick();
+  };
+  const driver = async (words) => {
+    speak();
+    rig.serve({inputTranscription: {text: words}});
+    rig.serve(rig.audio(rig.pcm(0.1)));
+    rig.serve({outputTranscription: {text: 'an answer.'}});
+    rig.serve({turnComplete: true});
+    await settle();
+  };
+  const quiet = async (ms) => {
+    for (let at = 0; at < ms; at += 100) {
+      rig.hear(0.002, 1);
+      await rig.tick();
+    }
+  };
+  const start = async () => {
+    await rig.start();
+    rig.hear(0.002, 20);
+  };
+  return {rig, asked, posted, start, passenger, driver, quiet};
+}
+
+const verdict = (word) => json({verdict: word});
+
+test('a reply to the passenger judged other makes no sound, and a waiting text is told later', async () => {
+  const messages = [];
+  const talk = judgedRig(() => verdict('other'), messages);
+  await talk.start();
+  await talk.passenger();
+  messages.push(assistant('TELL: result-text', 2), separator(3));
+  await talk.driver('no thanks');
+  await talk.quiet(1500);
+  assert.equal(talk.rig.played.length, 0);
+  assert.equal(talk.asked.length, 1);
+  assert.equal(talk.asked[0].words, 'no thanks');
+  await talk.quiet(6000);
+  assert.equal(talk.rig.results.length, 1, 'the text that waited goes to the front');
+  assert.ok(talk.posted.join('\n').includes('User?: no thanks'), talk.posted.join('\n'));
+});
+
+async function judgeFallback(reply) {
+  const talk = judgedRig(reply);
+  await talk.start();
+  await talk.passenger();
+  await talk.driver('do it');
+  // The answer could sound 1.38 s after the last loud sample, 0.8 s of which the utterance's end has passed.
+  await talk.quiet(600 + 1000 + 100);
+  assert.equal(talk.rig.played.length, 1);
+}
+
+test('a judge that fails leads to the answer, at most 1 s late', () => judgeFallback(() => { throw new Error('lost'); }));
+
+test('a judge that answers 429 leads to the answer, at most 1 s late', () => judgeFallback(() => json({error: 'limit'}, 429)));
+
+test('a judge that is late leads to the answer, at most 1 s late', () => judgeFallback(() => new Promise(() => {})));
+
+test('an utterance with no dropped one in the last 20 s makes no call and waits no longer', async () => {
+  const talk = judgedRig(() => verdict('other'));
+  await talk.start();
+  await talk.driver('do it');
+  await talk.quiet(700);
+  assert.equal(talk.rig.played.length, 1);
+  await talk.passenger();
+  await talk.quiet(21000);
+  await talk.driver('do it again');
+  await talk.quiet(700);
+  assert.equal(talk.rig.played.length, 2);
+  assert.equal(talk.asked.length, 0);
+});
+
+test('an early verdict is thrown away when the driver goes on, and the whole utterance is judged again', async () => {
+  const talk = judgedRig((question, call) => verdict(call === 1 ? 'other' : 'talk'));
+  await talk.start();
+  await talk.passenger();
+  await talk.driver('sure,');
+  await talk.driver(' and send it');
+  await talk.quiet(1500);
+  assert.equal(talk.asked.at(-1).words, 'sure, and send it');
+  assert.equal(talk.asked.at(-1).utterance, talk.asked[0].utterance);
+  assert.equal(talk.rig.played.length, 1);
+});
+
+test('a reply right after the passenger is judged, though the person spoke to the talk before', async () => {
+  const talk = judgedRig(() => verdict('talk'));
+  await talk.start();
+  await talk.driver('do it');
+  await talk.quiet(1500);
+  await talk.passenger();
+  await talk.driver('no thanks');
+  assert.equal(talk.asked.length, 1);
+  assert.equal(talk.asked[0].words, 'no thanks');
+});
+
+test('a skip holds though the tail of an earlier turn comes first, and a later text is still heard', async () => {
+  const messages = [];
+  const talk = judgedRig(() => verdict('other'), messages);
+  await talk.start();
+  await talk.passenger();
+  talk.rig.hear(0.3, 5);
+  talk.rig.hear(0.002, 8);
+  talk.rig.serve({inputTranscription: {text: 'no thanks'}});
+  talk.rig.serve({turnComplete: true});
+  await settle();
+  await talk.quiet(1000);
+  talk.rig.serve(talk.rig.audio(talk.rig.pcm(0.1)));
+  talk.rig.serve({outputTranscription: {text: 'an answer.'}});
+  talk.rig.serve({turnComplete: true});
+  assert.equal(talk.rig.played.length, 0);
+  messages.push(assistant('TELL: result-text', 2), separator(3));
+  await talk.quiet(6000);
+  talk.rig.serve(talk.rig.audio(talk.rig.pcm(0.1)));
+  talk.rig.serve({outputTranscription: {text: 'the result.'}});
+  assert.equal(talk.rig.played.length, 1);
+});
+
+test('a covered sound that brings no words and no audio does not keep a waiting text back', async () => {
+  const messages = [];
+  const talk = judgedRig(() => verdict('talk'), messages);
+  await talk.start();
+  await talk.driver('do it');
+  await talk.quiet(1500);
+  await talk.passenger();
+  talk.rig.hear(0.3, 5);
+  talk.rig.hear(0.002, 8);
+  messages.push(assistant('TELL: result-text', 2), separator(3));
+  await talk.quiet(15000);
+  assert.ok(talk.rig.results.length > 0, 'the waiting text reaches the front');
+});

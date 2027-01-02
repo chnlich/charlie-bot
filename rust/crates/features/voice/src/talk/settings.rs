@@ -15,7 +15,15 @@ pub(crate) fn check_talk_credential(
   _registry: &RuntimeHooks,
   cfg: &CharlieBotConfig,
 ) -> Result<(), String> {
-  let Some(TrialSettings { credential, .. }) = trial_of(cfg) else { return Ok(()) };
+  let Some(TrialSettings { credential, judge, .. }) = trial_of(cfg) else { return Ok(()) };
+  if judge.is_some_and(|judge| judge.enable_passenger_words) {
+    let voice = cfg.section::<VoiceSettings>(VOICE_SECTION_KEY);
+    voice.default_backend_id().and_then(|id| voice.backend(id)).map_err(|error| {
+      format!(
+        "voice.talk.trial.judge.enable_passenger_words needs the default voice backend: {error}"
+      )
+    })?;
+  }
   // The form alone: a config check asks for no value.
   let credentials =
     load_credentials_form(&cfg.charliebot_home).map_err(|error| error.to_string())?;
@@ -29,6 +37,17 @@ pub(crate) fn check_talk_credential(
     ));
   }
   Ok(())
+}
+
+/// One line that says the judge block does nothing, or `None` when it works or is absent.
+pub(crate) fn judge_without_gate_notice(cfg: &CharlieBotConfig) -> Option<String> {
+  let trial = trial_of(cfg)?;
+  (trial.judge.is_some() && !trial.enable_speaker_gate).then(|| {
+    format!(
+      "{}: voice.talk.trial.judge is off: it needs voice.talk.trial.enable_speaker_gate",
+      cfg.config_file_name()
+    )
+  })
 }
 
 /// One line that names the keys of `voice.talk` to remove, or `None` when the block holds `trial` alone.

@@ -19,6 +19,7 @@ pub fn register(registry: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Resul
   let tasks = tasks.clone();
   registry
     .router(move |features| talk::look::routes(features, tasks.clone()), talk::look::matches)?;
+  registry.router(talk::judge::routes, talk::judge::matches)?;
   registry.websocket("/ws/voice/*", relay::handler)?;
   registry.websocket(talk::trial::TRIAL_RELAY_PATH, talk::trial::relay_handler)?;
   registry.turn_contribution("voice", Arc::new(VoiceTurnContribution))?;
@@ -28,6 +29,7 @@ pub fn register(registry: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Resul
   registry.config_section(config::section())?;
   registry.credential_check("voice_talk", talk::check_talk_credential)?;
   registry.config_notice("voice_talk", talk::old_keys_notice)?;
+  registry.config_notice("voice_talk_judge", talk::judge_without_gate_notice)?;
   registry.template_global_stable("talk_trial", talk::talk_trial_global)?;
   registry.home_card(HomeCard {
     name: "Recent recordings",

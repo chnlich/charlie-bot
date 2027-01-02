@@ -24,10 +24,12 @@ use serde_json::{Value, json};
 
 use super::block::TrialSettings;
 use super::facts::{self, OpenSession};
-use super::gate::{Gate, HostScorer, talk_state};
+use super::gate::{Gate, HostScorer, Transcriber, talk_state};
+use super::judge::passenger_transcriber;
 use super::live_relay::{RELAY_LIFETIME, bridge, open_relay};
 use super::settings::trial_of;
 use crate::config::{VOICE_SECTION_KEY, VoiceSettings};
+use crate::recording::OnlineBackendFactory;
 use crate::transcription::gemini_transcription_hints;
 
 /// The path the page opens the trial's relay at.
@@ -130,7 +132,9 @@ async fn open(features: &Arc<FeatureContext>, trial: &TrialSettings) -> anyhow::
   let text = instruction(&rules, cfg.ui.user_name.as_deref(), &page);
   let voice = cfg.section::<VoiceSettings>(VOICE_SECTION_KEY);
   let setup = setup_frame(&trial.model, &text, voice);
-  Ok(json!({"url": TRIAL_RELAY_PATH, "setup": setup}))
+  // The page holds answers for the judge's verdicts only when a judge can give them.
+  let judge = trial.judge.is_some() && trial.enable_speaker_gate;
+  Ok(json!({"url": TRIAL_RELAY_PATH, "setup": setup, "judge": judge}))
 }
 
 pub(crate) async fn create_session(State(features): State<Arc<FeatureContext>>) -> Response {
@@ -161,7 +165,7 @@ pub(crate) fn relay_handler(
   Box::pin(async move {
     let talk = talk_of(&request.query).to_string();
     let target = relay_target(&features);
-    let (url, key, gate_home) = match target {
+    let (url, key, gate_parts) = match target {
       Ok(Some(target)) => target,
       Ok(None) => return StatusCode::NOT_FOUND.into_response(),
       Err(message) => {
@@ -169,26 +173,36 @@ pub(crate) fn relay_handler(
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
       }
     };
-    let gate = gate_home.map(|home| Gate::new(Arc::new(HostScorer { home }), talk_state(&talk)));
+    let gate = gate_parts.map(|(home, words)| {
+      Gate::new(Arc::new(HostScorer { home }), talk_state(&talk)).with_passenger_words(words)
+    });
     request.upgrade.max_message_size(16 * 1024 * 1024).on_upgrade(move |socket| async move {
       bridge(socket, &url, &key, open_relay(), RELAY_LIFETIME, gate).await
     })
   })
 }
 
-/// The service's URL, the key and, with the speaker gate on, the home that holds its model and profile; `None` without
-/// the block.
+/// With the speaker gate on: the home that holds its model and profile, and what transcribes a dropped utterance.
+type GateParts = (PathBuf, Option<Arc<dyn Transcriber>>);
+
+/// The service's URL, the key and the gate's parts; `None` without the block.
 fn relay_target(
   features: &FeatureContext,
-) -> Result<Option<(String, String, Option<PathBuf>)>, String> {
+) -> Result<Option<(String, String, Option<GateParts>)>, String> {
   let Some(trial) = trial_settings(features)? else { return Ok(None) };
   let credentials = features.credentials.get().map_err(|error| error.to_string())?;
   let key = credentials
     .require(&trial.credential.section, &trial.credential.field)
     .map_err(|error| error.to_string())?;
   let cfg = features.config.get().map_err(|error| error.to_string())?;
-  let gate_home = trial.enable_speaker_gate.then(|| cfg.charliebot_home.clone());
-  Ok(Some((trial.endpoint, key, gate_home)))
+  let voice = cfg.section::<VoiceSettings>(VOICE_SECTION_KEY);
+  let gate = if trial.enable_speaker_gate {
+    let words = passenger_transcriber(&trial, &OnlineBackendFactory, voice, &credentials)?;
+    Some((cfg.charliebot_home.clone(), words))
+  } else {
+    None
+  };
+  Ok(Some((trial.endpoint, key, gate)))
 }
 
 #[cfg(test)]

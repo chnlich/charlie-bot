@@ -4384,6 +4384,10 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
     reason: "The unnamed user's word in the voice front's instruction, which the front model reads.",
   },
   UiTextExemption {
+    file: "rust/crates/features/voice/src/talk/judge.rs",
+    reason: "The labels of the talk's lines in the question, which the judge model reads beside its Chinese rules.",
+  },
+  UiTextExemption {
     file: "rust/crates/features/voice/src/talk/facts.rs",
     reason: "The headings and fixed words of the page of facts, which the front model reads beside its Chinese rules.",
   },

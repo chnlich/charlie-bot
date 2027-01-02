@@ -45,6 +45,54 @@ async fn model(status: u16, answer: &'static str) -> (JudgeSettings, Arc<std::sy
   (settings(endpoint, true).judge.unwrap(), asked)
 }
 
+/// Answers `replies` in arrival order and keeps every request it saw.
+async fn scripted(
+  replies: [(u16, &'static str); 2],
+) -> (JudgeSettings, Arc<std::sync::Mutex<Vec<String>>>) {
+  let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+  let log = Arc::clone(&seen);
+  let app = Router::new().route(
+    "/v1/chat/completions",
+    post(move |body: String| async move {
+      let mut log = log.lock().unwrap();
+      log.push(body);
+      let (status, answer) = replies[(log.len() - 1).min(1)];
+      let reply = json!({"choices": [{"message": {"content": answer}}]});
+      (StatusCode::from_u16(status).unwrap(), reply.to_string())
+    }),
+  );
+  let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+  let endpoint = format!("http://{}/v1/chat/completions", listener.local_addr().unwrap());
+  tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+  (settings(endpoint, true).judge.unwrap(), seen)
+}
+
+/// Races stand-in calls on the paused clock: the n-th call sent ends after `steps[n]`'s milliseconds with its result.
+/// Answers what [`first_verdict`] answered, the calls sent and the time it took. A third call panics.
+async fn race(
+  steps: [(u64, Result<bool, &'static str>); 2],
+) -> ((Result<bool, String>, bool), usize, Duration) {
+  let sent = AtomicUsize::new(0);
+  let asked = tokio::time::Instant::now();
+  let out = first_verdict(|| {
+    let (ms, result) = steps[sent.fetch_add(1, Ordering::SeqCst)];
+    async move {
+      tokio::time::sleep(Duration::from_millis(ms)).await;
+      result.map_err(str::to_string)
+    }
+  })
+  .await;
+  (out, sent.load(Ordering::SeqCst), asked.elapsed())
+}
+
+/// `elapsed` is `ms`, within the timer's granularity.
+fn took(elapsed: Duration, ms: u64) -> bool {
+  (Duration::from_millis(ms)..Duration::from_millis(ms + 5)).contains(&elapsed)
+}
+
+/// A call that never ends.
+const NEVER: u64 = 3_600_000;
+
 fn settings(endpoint: String, enable_passenger_words: bool) -> TrialSettings {
   TrialSettings {
     session: "s".into(),
@@ -76,7 +124,7 @@ async fn a_reply_is_other_only_on_the_models_word_and_every_failure_answers_the_
   let log = LogCapture::default();
   let _capture = log.install();
   let (other, _) = model(200, "OTHER").await;
-  assert_eq!(judge_question(&other, "k", "r", &question("t")).await, (true, None));
+  assert_eq!(judge_question(&other, "k", "r", &question("t")).await, (true, None, false));
   for (status, answer, reason) in [
     (401, "OTHER", "http_401"),
     (429, "OTHER", "http_429"),
@@ -85,10 +133,69 @@ async fn a_reply_is_other_only_on_the_models_word_and_every_failure_answers_the_
   ] {
     let (judge, _) = model(status, answer).await;
     let fell = judge_question(&judge, "k", "r", &question("t")).await;
-    assert_eq!(fell, (false, Some(reason.to_string())));
+    assert_eq!(fell, (false, Some(reason.to_string()), true));
   }
   let gone = settings("http://127.0.0.1:1/none".into(), false).judge.unwrap();
-  assert_eq!(judge_question(&gone, "k", "r", &question("t")).await, (false, Some("error".into())));
+  assert_eq!(
+    judge_question(&gone, "k", "r", &question("t")).await,
+    (false, Some("error".into()), true)
+  );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_first_call_is_joined_by_a_second_whose_verdict_comes_first() {
+  for first in [2_000, NEVER] {
+    let (out, sent, elapsed) = race([(first, Ok(true)), (0, Ok(false))]).await;
+    assert_eq!((out, sent), ((Ok(false), true), 2));
+    assert!(took(elapsed, 800), "{elapsed:?}");
+  }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_first_call_that_fails_sends_the_second_at_once() {
+  let (out, sent, elapsed) = race([(100, Err("no_verdict")), (100, Ok(true))]).await;
+  assert_eq!((out, sent), ((Ok(true), true), 2));
+  assert!(took(elapsed, 200), "{elapsed:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_quick_first_call_sends_no_second() {
+  let (out, sent, elapsed) = race([(700, Ok(true)), (0, Ok(false))]).await;
+  assert_eq!((out, sent), ((Ok(true), false), 1));
+  assert!(took(elapsed, 700), "{elapsed:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_calls_that_never_answer_end_at_the_bound() {
+  let (out, sent, elapsed) = race([(NEVER, Ok(true)), (NEVER, Ok(true))]).await;
+  assert_eq!((out, sent), ((Err("timeout".to_string()), true), 2));
+  assert!(took(elapsed, 2_500), "{elapsed:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_first_call_ending_after_the_second_went_out_sends_nothing_more() {
+  let (out, sent, elapsed) = race([(900, Err("http_500")), (1_000, Ok(true))]).await;
+  assert_eq!((out, sent), ((Ok(true), true), 2));
+  assert!(took(elapsed, 1_800), "{elapsed:?}");
+}
+
+#[tokio::test]
+async fn the_second_call_over_http_is_the_same_call() {
+  let (judge, seen) = scripted([(500, "OTHER"), (200, "OTHER")]).await;
+  assert_eq!(judge_question(&judge, "k", "r", &question("t")).await, (true, None, true));
+  let seen = seen.lock().unwrap();
+  assert_eq!(seen.len(), 2);
+  assert_eq!(seen[0], seen[1]);
+}
+
+#[tokio::test]
+async fn two_failed_calls_answer_the_driver_with_the_last_reason() {
+  let (judge, seen) = scripted([(500, "OTHER"), (200, "hm")]).await;
+  assert_eq!(
+    judge_question(&judge, "k", "r", &question("t")).await,
+    (false, Some("no_verdict".into()), true)
+  );
+  assert_eq!(seen.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]

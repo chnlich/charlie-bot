@@ -5,9 +5,9 @@
 
 use std::borrow::Cow;
 use std::fs::File;
-use std::io;
 use std::os::unix::fs::FileExt;
 
+use anyhow::Result;
 use jiff::{SignedDuration, Timestamp};
 use memchr::memrchr;
 use serde::Deserialize;
@@ -43,24 +43,35 @@ pub(crate) struct Walk {
 
 /// Gives `take` each complete line before offset `end` of `file`, last line first, back to the start of the part that
 /// can hold an answer sent at or after `changed`. A line still being written at `end` is left out.
+///
+/// A walk that wants to read past offset `pause` asks `floor_of` how far back it may go: the offset
+/// of a line start at or before `pause`, or 0 for the whole file. A walk that takes every line down
+/// to that floor answers `since` as [`Timestamp::MIN`] and `start` as the floor.
 pub(crate) fn walk_back(
   file: &File,
   end: u64,
   changed: Timestamp,
+  pause: u64,
+  floor_of: impl FnOnce() -> Result<u64>,
   mut take: impl FnMut(&[u8]),
-) -> io::Result<Walk> {
+) -> Result<Walk> {
   let old = changed.checked_sub(LATE_APPEND).unwrap_or(Timestamp::MIN);
   let mut walk = Walk { start: end, end, since: changed, read: 0 };
   let mut buffer = Vec::new();
   // The file offset of `buffer[0]`; the buffer ends where the last line taken starts.
   let mut base = end;
   let mut old_lines = 0;
+  let mut floor = pause;
+  let mut floor_of = Some(floor_of);
   while old_lines < OLD_LINES {
     let newline = buffer.len().checked_sub(1).and_then(|last| memrchr(b'\n', &buffer[..last]));
     let at = match newline {
       Some(newline) => newline + 1,
-      None if base > 0 => {
-        let more = CHUNK.max(buffer.len()).min(usize::try_from(base).unwrap_or(usize::MAX));
+      None if base > floor => {
+        // A read that a floor cut short is filled up by the next one, so a walk without a
+        // checkpoint reads whole chunks.
+        let whole = CHUNK.max(buffer.len()) - walk.read as usize % CHUNK;
+        let more = whole.min(usize::try_from(base - floor).unwrap_or(usize::MAX));
         base -= more as u64;
         let mut grown = vec![0; more + buffer.len()];
         file.read_exact_at(&mut grown[..more], base)?;
@@ -69,7 +80,12 @@ pub(crate) fn walk_back(
         walk.read += more as u64;
         continue;
       }
+      None if base > 0 && floor_of.is_some() => {
+        floor = floor_of.take().map_or(Ok(0), |floor_of| floor_of())?;
+        continue;
+      }
       None if buffer.is_empty() => {
+        // The walk took every line back to the floor.
         walk.since = Timestamp::MIN;
         break;
       }

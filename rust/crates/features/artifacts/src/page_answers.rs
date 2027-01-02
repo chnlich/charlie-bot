@@ -3,10 +3,13 @@
 //! because the session that received an answer need not be the page's owner. A message older than the page file's last
 //! change answered another version of the page and counts for nothing.
 //!
-//! The server serves the page without this read, and the page asks for its answers afterwards. An in-memory index
-//! holds, for each log read so far, the page answers of the part that was needed: the end of the log back to the page's
-//! change (`log_back`). A request for an older page reads the missing part before it, and every request reads only the
-//! lines a log gained since. A log that was last written before the page is never opened.
+//! The server serves the page without this read, and the page asks for its answers afterwards. An
+//! in-memory index holds, for each log read so far, the page answers of the part that was needed:
+//! the end of the log back to the page's change (`log_back`). A request for an older page reads the
+//! missing part before it, and every request reads only the lines a log gained since. A log that
+//! was last written before the page is never opened. A walk that would go far back in a live log
+//! takes the older lines from the session's fact checkpoint, which keeps every message the user
+//! typed in a small part of the log's bytes.
 //!
 //! A log that vanishes between the listing and its read is left out: a session directory that is still being made
 //! is listed under its staging name and then renamed.
@@ -17,6 +20,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, ErrorKind, Seek, SeekFrom};
+use std::ops::Range;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
@@ -30,12 +34,17 @@ use axum::extract::{RawQuery, State};
 use axum::response::Response;
 use charliebot_compat::urlquote::query_value;
 use charliebot_compat::{file_urls, responses, routing};
-use charliebot_core::{event_types, io_ledger, page_answer_message, paths};
+use charliebot_core::{
+  event_types,
+  fsutil::{self, FileBytes},
+  io_ledger, page_answer_message, paths,
+};
 use charliebot_services::FeatureContext;
-use charliebot_store::chat_events;
+use charliebot_store::{StoreResult, chat_events, layout};
 use http::StatusCode;
 use jiff::Timestamp;
 use memchr::memmem::Finder;
+use memchr::{memchr, memrchr};
 use serde_json::{Value, json};
 
 use crate::artifact_view::artifact_session_id;
@@ -47,6 +56,25 @@ const READ_THREADS: usize = 4;
 /// A read of at most this many bytes takes no turn, so a request with little left to read never queues behind the
 /// large reads of another.
 const SMALL_READ: u64 = 4 << 20;
+/// The bytes a walk reads from a live log's end before it asks for a checkpoint. It takes one whose
+/// lines are shorter than the part of the log that they stand in for.
+const WALK_BEFORE_CHECKPOINT: u64 = 64 << 10;
+
+/// [`charliebot_store::Store::kept_history`]: the checkpoint of a session id, given the bytes of
+/// its live log.
+type Checkpoints<'a> = &'a (dyn Fn(&str, &[u8]) -> StoreResult<Option<History>> + Sync);
+
+/// A checkpoint, the range of its event lines and the bytes of the live log they cover.
+type History = (FileBytes, Range<usize>, usize);
+
+/// The older part of a log as its session's checkpoint gives it.
+struct Kept {
+  /// The offset of the line where the walk hands over.
+  floor: u64,
+  checkpoint: FileBytes,
+  /// The range of the event lines in `checkpoint`.
+  lines: Range<usize>,
+}
 
 /// The option picks of one stored message.
 struct Message {
@@ -132,6 +160,7 @@ impl PageAnswers {
   /// The last answer to each question of `page` among the messages sent since the page file last changed.
   fn last_answers(
     &self,
+    checkpoints: Checkpoints<'_>,
     sessions_dir: &Path,
     page: &Path,
   ) -> anyhow::Result<BTreeMap<String, String>> {
@@ -158,7 +187,7 @@ impl PageAnswers {
         })
         .collect()
     };
-    self.read_behind(&mut slots, changed)?;
+    self.read_behind(checkpoints, &mut slots, changed)?;
     let mut last: BTreeMap<String, (Timestamp, String)> = BTreeMap::new();
     for (_, slot, _) in &slots {
       let log = slot.log();
@@ -179,6 +208,7 @@ impl PageAnswers {
   /// Reads each log of which the index does not hold everything up to its length and back to `changed`.
   fn read_behind(
     &self,
+    checkpoints: Checkpoints<'_>,
     slots: &mut [(PathBuf, Arc<Slot>, u64)],
     changed: Timestamp,
   ) -> anyhow::Result<()> {
@@ -196,7 +226,9 @@ impl PageAnswers {
           scope.spawn(move || {
             io_ledger::inherit(category, || {
               chunk.iter_mut().try_for_each(|(path, slot, len)| {
-                if !self.read_back(path, slot, *len, changed)? || !self.read_on(path, slot, *len)? {
+                if !self.read_back(checkpoints, path, slot, *len, changed)?
+                  || !self.read_on(path, slot, *len)?
+                {
                   // Drop cached answers for this request without disturbing concurrent readers.
                   *slot = Arc::default();
                 }
@@ -214,6 +246,7 @@ impl PageAnswers {
   /// first read and from the start of the held part after that. False when the log has vanished.
   fn read_back(
     &self,
+    checkpoints: Checkpoints<'_>,
     path: &Path,
     slot: &Slot,
     len: u64,
@@ -233,12 +266,30 @@ impl PageAnswers {
     let Some(file) = open_log(path)? else { return Ok(false) };
     let header = Finder::new(page_answer_message::HEADER_PREFIX);
     let mut messages = Vec::new();
-    let Walk { start, end, since, read } = log_back::walk_back(&file, end, changed, |line| {
-      messages.extend(message_in(path, &header, line));
-    })
-    .with_context(|| format!("could not read {}", path.display()))?;
+    let pause = end.saturating_sub(WALK_BEFORE_CHECKPOINT);
+    let mut kept = None;
+    let floor_of = || {
+      kept = kept_of(checkpoints, path, pause)?;
+      Ok(kept.as_ref().map_or(0, |kept| kept.floor))
+    };
+    let Walk { mut start, end, since, read } =
+      log_back::walk_back(&file, end, changed, pause, floor_of, |line| {
+        messages.extend(message_in(path, &header, line));
+      })
+      .with_context(|| format!("could not read {}", path.display()))?;
     self.count_read(read);
     messages.reverse();
+    if let Some(kept) = kept
+      && start == kept.floor
+      && since == Timestamp::MIN
+    {
+      let lines = &kept.checkpoint[kept.lines];
+      let mut older = messages_in(path, &header, lines);
+      older.append(&mut messages);
+      messages = older;
+      start = 0;
+      self.count_read(lines.len() as u64);
+    }
     let mut held = slot.log();
     match held.as_mut() {
       Some(log) => {
@@ -295,6 +346,50 @@ fn open_log(path: &Path) -> anyhow::Result<Option<File>> {
     Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     file => file.map(Some).with_context(|| format!("could not open {}", path.display())),
   }
+}
+
+/// The checkpoint's stand-in for the older part of the log at `path`, handing over within the part
+/// the checkpoint covers and at or before offset `pause`. An archive file has none.
+fn kept_of(checkpoints: Checkpoints<'_>, path: &Path, pause: u64) -> anyhow::Result<Option<Kept>> {
+  let Some(session_dir) = path.parent().and_then(Path::parent) else { return Ok(None) };
+  if layout::chat_events_path(session_dir) != path {
+    return Ok(None);
+  }
+  let Some(session_id) = session_dir.file_name().and_then(|name| name.to_str()) else {
+    return Ok(None);
+  };
+  let live = match fsutil::read_or_map_file(path) {
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+    live => live.with_context(|| format!("could not read {}", path.display()))?,
+  };
+  let Some(live) = live else { return Ok(None) };
+  // The checkpoint only shortens the walk. A session whose lookup fails is walked whole.
+  let history = checkpoints(session_id, &live).unwrap_or_else(|error| {
+    tracing::warn!(session_id, %error, "page_answers_checkpoint_unusable");
+    None
+  });
+  Ok(history.and_then(|(checkpoint, lines, live_offset)| {
+    let limit = live_offset.min(pause as usize).min(live.len());
+    let floor = memrchr(b'\n', &live[..limit]).map_or(0, |newline| newline + 1);
+    // A checkpoint also holds the archived events, so it can be longer than a short log.
+    (lines.len() < floor).then_some(Kept { floor: floor as u64, checkpoint, lines })
+  }))
+}
+
+/// The page answers that the lines hold, in their order. Only a line that holds the header is
+/// decoded.
+fn messages_in(path: &Path, header: &Finder<'_>, lines: &[u8]) -> Vec<Message> {
+  let mut messages = Vec::new();
+  let mut done = 0;
+  for at in header.find_iter(lines) {
+    if at < done {
+      continue;
+    }
+    let start = memrchr(b'\n', &lines[..at]).map_or(0, |newline| newline + 1);
+    done = memchr(b'\n', &lines[at..]).map_or(lines.len(), |newline| at + newline);
+    messages.extend(message_in(path, header, &lines[start..done]));
+  }
+  messages
 }
 
 /// The page answers that the log line holds.
@@ -383,14 +478,18 @@ async fn page_answers(State(state): State<Routes>, RawQuery(query): RawQuery) ->
     }
   };
   let sessions_dir = config.sessions_dir();
+  let store = Arc::clone(&state.features.store);
   let read = tokio::task::spawn_blocking(move || {
     let Ok(Some(path)) = file_urls::host_file(link.as_deref()) else { return Ok(None) };
     let page = paths::realpath(&path);
     if artifact_session_id(&sessions_dir, &page).is_none() || !page.is_file() {
       return Ok(None);
     }
-    io_ledger::measured("page_answers", || state.answers.last_answers(&sessions_dir, &page))
-      .map(Some)
+    let checkpoints = |session_id: &str, live: &[u8]| store.kept_history(session_id, live);
+    io_ledger::measured("page_answers", || {
+      state.answers.last_answers(&checkpoints, &sessions_dir, &page)
+    })
+    .map(Some)
   })
   .await
   .map_err(anyhow::Error::from)

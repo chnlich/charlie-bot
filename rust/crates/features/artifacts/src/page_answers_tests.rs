@@ -6,6 +6,8 @@ use std::time::{Duration, SystemTime};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use charliebot_store::StoreError;
+
 use super::*;
 
 struct Home {
@@ -74,8 +76,13 @@ impl Home {
   }
 }
 
+fn no_checkpoint(_: &str, _: &[u8]) -> StoreResult<Option<History>> {
+  Ok(None)
+}
+
 fn answers_of(index: &PageAnswers, home: &Home, page: &Path) -> Vec<(String, String)> {
-  index.last_answers(&home.sessions(), page).expect("the answers read").into_iter().collect()
+  let read = index.last_answers(&no_checkpoint, &home.sessions(), page);
+  read.expect("the answers read").into_iter().collect()
 }
 
 /// The bytes that `ask` made `index` read.
@@ -240,7 +247,9 @@ fn a_log_that_vanishes_between_the_listing_and_its_read_is_skipped() {
   let gone = home.sessions().join(".task-x.tmp/data/chat_events.jsonl");
   let mut slots = [(gone, Arc::new(Slot::default()), 1)];
 
-  PageAnswers::default().read_behind(&mut slots, changed).expect("a vanished log fails nothing");
+  PageAnswers::default()
+    .read_behind(&no_checkpoint, &mut slots, changed)
+    .expect("a vanished log fails nothing");
   assert_eq!(answers_of(&PageAnswers::default(), &home, &page), pairs(&[("Q1", "kept")]));
 }
 
@@ -272,7 +281,36 @@ fn a_vanished_log_does_not_contribute_cached_answers_during_a_refresh() {
   let mut slots = [(path.clone(), cached.clone(), len)];
   fs::remove_file(path).unwrap();
   let changed = Timestamp::from_second(1_767_312_000).unwrap();
-  index.read_behind(&mut slots, changed).unwrap();
+  index.read_behind(&no_checkpoint, &mut slots, changed).unwrap();
   assert!(slots[0].1.log().is_none());
   assert!(cached.log().is_some());
+}
+
+#[test]
+fn a_long_walk_takes_the_older_messages_from_the_checkpoint_and_loses_none() {
+  let home = Home::new();
+  let page = home.page("plan_a.html");
+  home.send("a", AFTER, &page, &[("Q1", "first"), ("Q2", "covered")]);
+  let first = fs::read(home.log("a")).expect("the log reads");
+  home.fill("a", AFTER, 512, 1 << 14);
+  let covered = fs::metadata(home.log("a")).expect("the log is there").len() as usize;
+  home.send("a", AFTER, &page, &[("Q1", "past the checkpoint")]);
+  // The checkpoint keeps the user's messages of the covered part, not its other lines' content.
+  let kept =
+    move |_: &str, _: &[u8]| Ok(Some((FileBytes::Read(first.clone()), 0..first.len(), covered)));
+
+  let index = PageAnswers::default();
+  let mut answers = Vec::new();
+  let read = bytes_read_by(&index, || {
+    let read = index.last_answers(&kept, &home.sessions(), &page);
+    answers = read.expect("the answers read").into_iter().collect();
+  });
+  assert_eq!(answers, pairs(&[("Q1", "past the checkpoint"), ("Q2", "covered")]));
+  assert_eq!(answers, answers_of(&PageAnswers::default(), &home, &page));
+  assert!(read < WALK_BEFORE_CHECKPOINT + MIB, "{read} bytes read");
+
+  // A lookup that fails leaves the log walked whole.
+  let broken = |_: &str, _: &[u8]| Err(StoreError::new("unreadable"));
+  let read = PageAnswers::default().last_answers(&broken, &home.sessions(), &page);
+  assert_eq!(read.expect("the answers read").into_iter().collect::<Vec<_>>(), answers);
 }

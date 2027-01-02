@@ -87,6 +87,9 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         else if (open > 0 || (status && !idleStatus)) mode = 'empty';
         else mode = 'hidden';
       }
+      // A page with no open question and nothing to send has a tray only for the result of the last send, which
+      // stands alone, on the side rail too.
+      if (commentState.picks.length === 0 && sendCount() === 0) mode = 'empty';
       commentState.tray.setAttribute('data-cbc-mode', mode);
       commentState.tray.setAttribute('data-cbc-open', String(open));
       var notPicked = mode === 'collapsed' && open > 0 ? ' \u00B7 ' + open + ' not picked' : '';
@@ -297,9 +300,18 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       if (lift > 0) node.style.marginBottom = lift + 'px';
     }
 
+    // A send that succeeded says so until the reader opens the next box. A line that reports an error stays.
+    function dropSentLine() {
+      var sent = commentState.trayNotice?.sent;
+      if (!sent || sent.dispatchError) return;
+      commentState.trayNotice = null;
+      refreshTray();
+    }
+
     function openPopover(block, words) {
       cancelHide();
       closePopover();
+      dropSentLine();
       window.__cbcArtifactParts.dropSelectionButton();
       if (commentState.hovered && commentState.hovered !== block) clearHover();
       if (commentState.trigger) commentState.trigger.style.display = 'none';
@@ -537,7 +549,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       if (!commentState.tray) return;
       var idle = commentState.trayStage === 'editing';
       var open = unpickedCount();
-      commentState.tray.style.display = commentState.pending.length > 0 || commentState.picks.length > 0 ? 'flex' : 'none';
+      commentState.tray.style.display = commentState.pending.length > 0 || commentState.picks.length > 0 ||
+        commentState.trayNotice?.sent ? 'flex' : 'none';
       commentState.trayPickRow.style.display = commentState.picks.length > 0 && open > 0 ? 'flex' : 'none';
       var forkCounts = window.CbcForkCounts.countForks(document);
       commentState.trayPickLabel.textContent = 'No pick on ' + open + ' of ' + commentState.picks.length + ' open questions · ' +
@@ -797,7 +810,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     Object.assign(window.__cbcArtifactParts, {
       buildTrayItem, installShortcuts, setHovered, openPopover, positionTrigger, scheduleReflow,
       scheduleTrayMode, makeIconSlot, setIcon, refreshTray, restPicksAsRecommended, resetPending, sendBatch,
-      injectInDock, togglePick, toggleNotAQuestion, syncOpenText, placePopover
+      injectInDock, togglePick, toggleNotAQuestion, syncOpenText, placePopover, dropSentLine
     });
 })();
 }

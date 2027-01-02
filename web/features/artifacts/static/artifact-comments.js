@@ -372,6 +372,10 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
           GLOBAL_PREFIX + '-answer pre{margin:0 0 6px}' +
         '.' + GLOBAL_PREFIX + '-answer ul,.' + GLOBAL_PREFIX + '-answer ol{padding-left:18px}' +
         '.' + GLOBAL_PREFIX + '-answer a{color:#58a6ff}' +
+        // A table wider than the answer scrolls inside itself, so its names and short headers stay whole.
+        '.' + GLOBAL_PREFIX + '-answer table{display:block;overflow-x:auto;border-collapse:collapse}' +
+        '.' + GLOBAL_PREFIX + '-answer th,.' + GLOBAL_PREFIX + '-answer td{overflow-wrap:normal;min-width:6.5em;' +
+          'padding:3px 8px;border:1px solid #2d3340;text-align:left;vertical-align:top}' +
         '.' + GLOBAL_PREFIX + '-answer pre{white-space:pre-wrap}' +
         // The Copy button stands beside its code, so it covers none of it.
         '.' + GLOBAL_PREFIX + '-answer .code-block{display:flex;align-items:flex-start;gap:8px}' +
@@ -414,6 +418,15 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
             'align-self:end}' +
           '.' + GLOBAL_PREFIX + '-dock-bottom:has(.' + GLOBAL_PREFIX + '-popover) .' + GLOBAL_PREFIX +
             '-shortcuts{display:none}}' +
+        // A low, narrow window (the chat's panel on a phone, or under its keyboard): the answer keeps some lines,
+        // at the cost of the shortcut buttons, a long question's height and the page above the strip.
+        '@media (max-width:699px) and (max-height:520px){' +
+          '.' + GLOBAL_PREFIX + '-dock-bottom:has(.' + GLOBAL_PREFIX + '-popover) .' + GLOBAL_PREFIX +
+            '-shortcuts{display:none}' +
+          '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-conversation>.' + GLOBAL_PREFIX + '-thread{' +
+            'max-height:clamp(64px,calc(100vh - 210px),38vh)}' +
+          '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-turn>.' + GLOBAL_PREFIX + '-question{' +
+            'max-height:calc(1.5lh + 10px)}}' +
         '.' + GLOBAL_PREFIX + '-answer-note a{color:#58a6ff}' +
         '.' + GLOBAL_PREFIX + '-more{border:0;padding:0;background:none;color:#58a6ff;font:inherit;cursor:pointer}' +
         // The mark of a passage whose question's box is closed.
@@ -551,9 +564,9 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray[data-cbc-mode="expanded"] .' + GLOBAL_PREFIX + '-tray-expand{display:inline-block;order:0}' +
         '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray[data-cbc-mode="expanded"] .' + GLOBAL_PREFIX + '-tray-actions{display:flex;flex:1 1 100%;justify-content:flex-end;gap:7px}' +
         '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray[data-cbc-mode="expanded"] .' + GLOBAL_PREFIX + '-tray-send{order:0}' +
-        '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray[data-cbc-mode="empty"] .' + GLOBAL_PREFIX + '-tray-header,.' +
-          GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray[data-cbc-mode="empty"] .' + GLOBAL_PREFIX + '-tray-list,.' +
-          GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray[data-cbc-mode="empty"] .' + GLOBAL_PREFIX + '-tray-actions{display:none!important}' +
+        '.' + GLOBAL_PREFIX + '-tray[data-cbc-mode="empty"] .' + GLOBAL_PREFIX + '-tray-header,.' +
+          GLOBAL_PREFIX + '-tray[data-cbc-mode="empty"] .' + GLOBAL_PREFIX + '-tray-list,.' +
+          GLOBAL_PREFIX + '-tray[data-cbc-mode="empty"] .' + GLOBAL_PREFIX + '-tray-actions{display:none!important}' +
         '.' + GLOBAL_PREFIX + '-dock-bottom .' + GLOBAL_PREFIX + '-tray[data-cbc-mode="hidden"]{display:none!important}' +
         // No open question: neither the "No pick on 0 of N" line nor Rest as recommended shows, at every width.
         '.' + GLOBAL_PREFIX + '-tray[data-cbc-open="0"] .' + GLOBAL_PREFIX + '-tray-picks{display:none!important}' +

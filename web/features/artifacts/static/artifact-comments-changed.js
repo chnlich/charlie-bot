@@ -85,6 +85,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       closePopover();
       clearHover();
       window.__cbcArtifactParts.dropSelectionButton();
+      window.__cbcArtifactParts.dropSentLine();
       var node = element('div', GLOBAL_PREFIX + '-popover ' + GLOBAL_PREFIX + '-conversation');
       node.tabIndex = -1;
       var thread = element('div', GLOBAL_PREFIX + '-thread');

@@ -221,6 +221,23 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       return url.pathname + url.search + url.hash;
     }
 
+    function keepHyphenNamesWhole(cell) {
+      var walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+      var texts = [];
+      while (walker.nextNode()) texts.push(walker.currentNode);
+      texts.forEach(function(text) {
+        // The split keeps each name at an odd index.
+        var parts = text.data.split(/([\w./:]+(?:-[\w./:]+)+)/);
+        if (parts.length === 1) return;
+        text.replaceWith(...parts.map(function(part, i) {
+          if (i % 2 === 0) return part;
+          var name = element('span', '', part);
+          name.style.whiteSpace = 'nowrap';
+          return name;
+        }));
+      });
+    }
+
     // The answer's markdown as nodes, each image as a link: an image would fetch its address as soon as it shows. A
     // template's content fetches nothing.
     function answerNodes(markdown) {
@@ -236,6 +253,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       holder.content.querySelectorAll('a[href]').forEach(function(link) {
         link.setAttribute('href', sourceHref(link.getAttribute('href')));
       });
+      // A browser breaks a line after a hyphen, which would cut a name in a narrow table cell.
+      holder.content.querySelectorAll('th, td').forEach(keepHyphenNamesWhole);
       // The renderer's header calls the chat page's inline handlers: the layer puts its own button in it.
       holder.content.querySelectorAll('.code-block > .code-header').forEach(function(header) {
         var copy = element('button', GLOBAL_PREFIX + '-copy', 'Copy');
@@ -891,11 +910,11 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         var quoted = '“' + words + '”';
         if (textarea.value.includes(quoted)) return;
         textarea.value += (textarea.value ? '\n' : '') + quoted + ' ';
-        saveText();
       }
       // Words that the reader selected in an answer of this box.
       node.cbcQuote = function(words) {
         addQuote(words);
+        saveText();
         textarea.focus();
         textarea.setSelectionRange(textarea.value.length, textarea.value.length);
       };
@@ -906,6 +925,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         window.__cbcArtifactParts.forgetNotice(block);
         var ask = askOf(block);
         textarea.value = ask && ask.draft || '';
+        // Words that the box brings by itself are no text of the reader: nothing is kept until they type.
         if (words) addQuote(words);
         if (ask && ask.turns.length) show(ask);
         draftsChanged();

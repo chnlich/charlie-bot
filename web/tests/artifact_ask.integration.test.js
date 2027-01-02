@@ -46,7 +46,7 @@ const LONG_LOOKUPS = [...SHORT_LOOKUPS, {text: 'searching the code'}, {text: 're
 // The stub's answers: what a read of a question returns, the ids it knows, and the questions it was asked.
 // `reads` answers one id apart from `read`, and `refusal` refuses the next question as a full server does.
 const stub = {read: null, reads: {}, forgotten: new Set(), asked: [], broken: null, records: [], open: [], refusal: null,
-  sent: [], down: null, edit: (html) => html};
+  sent: [], reply: {status: 'accepted'}, down: null, edit: (html) => html};
 let server = null;
 let base = null;
 let chrome = null;
@@ -109,7 +109,7 @@ function serve() {
       req.on('data', (chunk) => { body += chunk; });
       req.on('end', () => {
         stub.sent.push(JSON.parse(body).content);
-        json(res, 202, {status: 'accepted'});
+        json(res, 202, stub.reply);
       });
       return;
     }
@@ -1384,12 +1384,14 @@ test('after an answer the keys ask a follow-up, the code copies, long lists are 
 // buttons are in the window.
 const SIZES = `(() => {
   const box = document.querySelector('.__cbc-popover').getBoundingClientRect();
-  const row = document.querySelector('.__cbc-shortcuts').getBoundingClientRect();
+  const row = document.querySelector('.__cbc-shortcuts');
+  // A low narrow window takes the shortcut buttons away while the box is open.
+  const floor = row.getClientRects().length ? row.getBoundingClientRect().top : innerHeight;
   const buttons = [...document.querySelectorAll('.__cbc-actions button')].map((b) => b.getBoundingClientRect());
   return {height: Math.min(...buttons.map((b) => b.height)),
     gap: Math.min(...buttons.slice(1).map((b, i) => b.left - buttons[i].right)),
     font: getComputedStyle(document.querySelector('.__cbc-popover textarea')).fontSize,
-    inWindow: box.top >= 0 && box.bottom <= row.top + 1 && buttons.every((b) => b.bottom <= innerHeight)};
+    inWindow: box.top >= 0 && box.bottom <= floor + 1 && buttons.every((b) => b.bottom <= innerHeight)};
 })()`;
 
 test('a touch device gets a box with buttons and a field of touch size, and a mouse keeps its look', async () => {
@@ -1448,9 +1450,11 @@ test('a partial selection appends once to the draft beside its passage', async (
   await page.evaluate('document.body.scrollTop -= 300');
   await sleep(80);
   assert.equal(await page.evaluate(top), 12);
-  for (const args of [[2, 7, false], [0, PASSAGE.length, false], [1, 3, true]]) {
+  // The words that the box brought are no draft: each opening starts from the reader's own text.
+  for (const [args, want] of [[[0, PASSAGE.length, false], [draft, draft.length, draft.length]],
+    [[1, 3, true], [draft, draft.length, draft.length]], [[2, 7, false], expected]]) {
     await close();
-    assert.deepEqual(await select(...args), expected);
+    assert.deepEqual(await select(...args), want);
   }
   await page.evaluate(click('Add'));
   assert.equal(await page.evaluate('window.__cbcArtifactParts.commentState.pending.at(-1).comment'), value.trim());
@@ -2465,3 +2469,123 @@ test('the viewport tag asks for a layout that shrinks with the keyboard, and the
     assert.ok(parts.length >= 5 && parts.every((box) => box.top >= 0 && box.bottom <= 500), JSON.stringify(parts));
     stub.edit = (html) => html;
   });
+
+const PLAIN_DESKTOP = {width: 1920, height: 955, touch: false};
+
+async function freshAt(size) {
+  await resize(size);
+  await page.evaluate('sessionStorage.clear()');
+  await load();
+}
+
+const SHOWN = (selector) => `(() => { const node = document.querySelector(${JSON.stringify(selector)});`
+  + ' return !!node && node.getClientRects().length > 0; })()';
+const TRAY_PARTS = () => Promise.all(['.__cbc-tray-status', '.__cbc-tray-header', '.__cbc-tray-clear',
+  '.__cbc-tray-send'].map((selector) => page.evaluate(SHOWN(selector))));
+
+async function addAndSend() {
+  await page.evaluate(OPEN);
+  await page.evaluate(`${FIELD}.value = "Less sugar?"; ${click('Add')}`);
+  await page.evaluate('document.querySelector(".__cbc-tray-send").click()');
+  await waitFor(`(${text('.__cbc-tray-status')}).startsWith("Sent 1")`, 'the result of the send');
+  await frames();
+}
+
+test('a page with no option question shows the result of Send alone, until the next box opens', async () => {
+  for (const size of [PLAIN_DESKTOP, PHONE]) {
+    await freshAt(size);
+    await addAndSend();
+    if (size.width === 411) await saveProofScreenshot(page);
+    assert.deepEqual(await TRAY_PARTS(), [true, false, false, false], `${size.width} px`);
+    await page.evaluate(OPEN);
+    assert.equal(await page.evaluate(SHOWN('.__cbc-tray')), false, `${size.width} px with the next box`);
+  }
+  stub.reply = {status: 'accepted', dispatch_error: 'run already active'};
+  await freshAt(PLAIN_DESKTOP);
+  await addAndSend();
+  await page.evaluate(OPEN);
+  assert.deepEqual(await TRAY_PARTS(), [true, false, false, false]);
+  assert.match(await page.evaluate(text('.__cbc-tray-status')), /did not start a run: run already active/);
+  stub.reply = {status: 'accepted'};
+});
+
+test('a low narrow window shows a line of the answer, the whole box and the asked passage', async () => {
+  stub.read = {state: 'done', seconds: 3, answer: 'One line of the answer.\n\n'.repeat(20), lookups: []};
+  for (const [width, height] of [[504, 291], [411, 346]]) {
+    await freshAt({width, height, touch: true});
+    await page.evaluate(OPEN);
+    await page.evaluate(ask('How long does the dough keep in the fridge, and does the crumb change? '.repeat(3)));
+    await waitFor('!!document.querySelector(".__cbc-answer")', 'the answer');
+    await settle();
+    if (width === 411) await saveProofScreenshot(page);
+    const got = await page.evaluate(`(() => {
+      const rect = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const answer = rect('.__cbc-answer p'), thread = rect('.__cbc-thread'), box = rect('.__cbc-popover');
+      const controls = [...document.querySelectorAll('.__cbc-popover textarea, .__cbc-actions button')]
+        .map((node) => node.getBoundingClientRect());
+      return {line: Math.min(answer.bottom, thread.bottom) - Math.max(answer.top, thread.top),
+        inside: [box, ...controls].every((r) => r.top >= 0 && r.bottom <= innerHeight),
+        shortcuts: document.querySelector('.__cbc-shortcuts').getClientRects().length};
+    })()`);
+    const what = `${width}x${height}: ${JSON.stringify(got)}`;
+    assert.ok(got.line >= 18 && got.inside && got.shortcuts === 0, what);
+    const seen = await page.evaluate('(() => { const p = passage.getBoundingClientRect(),'
+      + ' area = document.body.getBoundingClientRect(); return {p: [p.top, p.bottom], area: [area.top, area.bottom]}; })()');
+    assert.ok(seen.p[0] >= seen.area[0] - 1 && seen.p[0] < seen.area[1] - 20, `${what} ${JSON.stringify(seen)}`);
+  }
+});
+
+const selectWordsAndOpen = () => page.evaluate(`(() => {
+  getSelection().setBaseAndExtent(passage.firstChild, 2, passage.firstChild, 7);
+  window.__cbcArtifactParts.setHovered(passage);
+  document.querySelector('.__cbc-trigger').click();
+  return ${FIELD_VALUE};
+})()`);
+
+test('words that the box brings by itself are no draft until the reader types', async () => {
+  await freshAt(PLAIN_DESKTOP);
+  const quoted = `“${PASSAGE.slice(2, 7)}” `;
+  assert.equal(await selectWordsAndOpen(), quoted);
+  await page.evaluate(click('Cancel'));
+  await frames();
+  await saveProofScreenshot(page);
+  assert.equal(await page.evaluate(SHOWN('.__cbc-unadded')), false);
+  await page.evaluate(OPEN);
+  assert.equal(await page.evaluate(FIELD_VALUE), '');
+  await page.evaluate(click('Cancel'));
+  await selectWordsAndOpen();
+  await page.evaluate(`${FIELD}.value += "why"; ${FIELD}.dispatchEvent(new Event("input"))`);
+  await page.evaluate(click('Cancel'));
+  await waitFor(SHOWN('.__cbc-unadded'), 'the line of text not added');
+  await page.evaluate(OPEN);
+  assert.equal(await page.evaluate(FIELD_VALUE), `${quoted}why`);
+});
+
+const TABLE = '| Setting | Meaning | Old | New | Owner |\n|---|---|---|---|---|\n'
+  + '| learning_rate_schedule | how the learning rate changes over the whole run | linear-warmup-then-constant '
+  + '| cosine_with_minimum_rate | training group |\n';
+
+test('a wide table in an answer scrolls inside itself and keeps names and headers whole', async () => {
+  stub.read = {state: 'done', seconds: 3, answer: TABLE, lookups: []};
+  await freshAt(PHONE);
+  await page.evaluate(OPEN);
+  await page.evaluate(ask('What changed?'));
+  await waitFor('!!document.querySelector(".__cbc-answer table")', 'the table');
+  await settle();
+  await saveProofScreenshot(page);
+  const got = await page.evaluate(`(() => {
+    const table = document.querySelector('.__cbc-answer table'), thread = document.querySelector('.__cbc-thread');
+    const lines = (node) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size;
+    };
+    const whole = [...table.querySelectorAll('th'), ...[...table.querySelectorAll('td')].filter((c) => /[-_]/.test(
+      c.textContent))];
+    return {broken: whole.filter((cell) => lines(cell) !== 1).map((cell) => cell.textContent),
+      table: table.scrollWidth - table.clientWidth, thread: thread.scrollWidth - thread.clientWidth};
+  })()`);
+  assert.deepEqual(got.broken, []);
+  assert.ok(got.table > 0 && got.thread <= 0, JSON.stringify(got));
+  stub.read = null;
+});

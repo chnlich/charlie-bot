@@ -106,8 +106,10 @@ pub struct ReviewScope<'a> {
 /// Select a reviewer using `backends.calls.review`, or the worker session's route when that call target is unset or
 /// names `session`.
 ///
-/// A first review prefers a pool member from another model family that the worker session has not used; without one, the
-/// usual selection below decides.
+/// A first review on a pool target takes the first of these that has a selectable member: a member of another model
+/// family paid by subscription and in the healthy tier; a member of another model of the author's family — logins
+/// and effort levels of a model are one model — on the same terms; a member of another model family on any billing.
+/// Without one, the usual selection below decides.
 /// A second review takes another model first: a member of the review target on a model that neither the author nor a
 /// review of an earlier round used (logins and effort levels of a model are one model), which is paid by subscription,
 /// reads images and is in the healthy tier with the reservations counted.
@@ -181,42 +183,29 @@ pub fn select_reviewer_backend(
   Ok(ReviewerBackendDecision::Unavailable { reason })
 }
 
-/// Prefer another family on the first review and an unused model on later rounds.
+/// Prefer, on a first review of a pool target, a subscription member of another model family, then of another model
+/// of the author's family, each in the healthy tier, then any member of another family; on a later round, a model
+/// neither the author nor an earlier review used, paid by subscription and in the healthy tier.
 fn other_model_reviewer(
   cfg: &CharlieBotConfig,
   selector: &SlotSelector<'_>,
   target: ReviewTarget<'_>,
   scope: &ReviewScope<'_>,
 ) -> anyhow::Result<Option<BackendOption>> {
-  let &ReviewScope {
-    worker_backend,
-    worker_model,
-    tried_backends,
-    used_backends,
-    earlier_review_models,
-    ..
-  } = scope;
+  let &ReviewScope { worker_backend, worker_model, tried_backends, earlier_review_models, .. } =
+    scope;
   let author_model = worker_model
     .or_else(|| cfg.get_backend_option(worker_backend).map(|option| option.model.as_str()))
     .and_then(model_key);
   let Some(author_model) = author_model else { return Ok(None) };
   // Model diversity is a preference. Only the usual selection can exhaust the members.
-  let mut excluded = tried_backends.to_vec();
   if earlier_review_models.is_empty() {
     if !target.ids().iter().any(|id| cfg.backends.pool(id).is_some()) {
       return Ok(None);
     }
-    let family = review_family(author_model);
-    excluded.extend(used_backends.iter().cloned());
-    excluded.extend(target.members(cfg).into_iter().filter(|member| {
-      member == worker_backend
-        || cfg
-          .get_backend_option(member)
-          .and_then(|option| model_key(&option.model))
-          .is_none_or(|model| review_family(model) == family)
-    }));
-    return target.select(selector, &excluded);
+    return first_review_member(cfg, selector, target, scope, author_model);
   }
+  let mut excluded = tried_backends.to_vec();
   let mut used_models =
     earlier_review_models.iter().filter_map(|model| model_key(model)).collect::<HashSet<_>>();
   used_models.insert(author_model);
@@ -226,6 +215,65 @@ fn other_model_reviewer(
       .and_then(|option| model_key(&option.model))
       .is_none_or(|model| used_models.contains(model))
   }));
+  healthy_subscription_choice(selector, target, &excluded)
+}
+
+/// The member a first review of a pool target prefers: a member of another model family paid by subscription and in
+/// the healthy tier, then a member of another model of the author's family on the same terms, then a member of
+/// another model family on any billing. `None` leaves the choice to the usual selection. Every step keeps the first
+/// review's filters: the member reads images, did not already fail this review, and is not a backend the worker
+/// session used.
+fn first_review_member(
+  cfg: &CharlieBotConfig,
+  selector: &SlotSelector<'_>,
+  target: ReviewTarget<'_>,
+  scope: &ReviewScope<'_>,
+  author_model: &str,
+) -> anyhow::Result<Option<BackendOption>> {
+  let &ReviewScope { worker_backend, tried_backends, used_backends, .. } = scope;
+  let family = review_family(author_model);
+  // A member's model comparison form; `None` leaves it out of every step, as the first review always did.
+  let keyed = target
+    .members(cfg)
+    .into_iter()
+    .map(|member| {
+      let model = cfg.get_backend_option(&member).and_then(|option| model_key(&option.model));
+      (member, model)
+    })
+    .collect::<Vec<_>>();
+  let excluded = |keep: &dyn Fn(Option<&str>) -> bool| {
+    let mut excluded = tried_backends.to_vec();
+    excluded.extend(used_backends.iter().cloned());
+    excluded.extend(
+      keyed
+        .iter()
+        .filter(|(member, model)| member.as_str() == worker_backend || !keep(*model))
+        .map(|(member, _)| member.clone()),
+    );
+    excluded
+  };
+  let another_family =
+    |model: Option<&str>| model.is_some_and(|model| review_family(model) != family);
+  let another_model = |model: Option<&str>| {
+    model.is_some_and(|model| review_family(model) == family && model != author_model)
+  };
+  if let Some(option) = healthy_subscription_choice(selector, target, &excluded(&another_family))? {
+    return Ok(Some(option));
+  }
+  if let Some(option) = healthy_subscription_choice(selector, target, &excluded(&another_model))? {
+    return Ok(Some(option));
+  }
+  target.select(selector, &excluded(&another_family))
+}
+
+/// The first choice `target` selects under `excluded` that is paid by subscription and in the healthy tier, or `None`
+/// when the selection offers no such member. A choice that fails the test is left out and the selection runs again.
+fn healthy_subscription_choice(
+  selector: &SlotSelector<'_>,
+  target: ReviewTarget<'_>,
+  excluded: &[String],
+) -> anyhow::Result<Option<BackendOption>> {
+  let mut excluded = excluded.to_vec();
   loop {
     let ctx = reviewer_context(&excluded);
     let choice = match target {
@@ -449,17 +497,18 @@ pub(crate) fn read_worker_error_file(worker_log_path: &Path) -> anyhow::Result<O
 
 #[cfg(test)]
 mod tests {
+  use std::collections::HashMap;
   use std::sync::Arc;
 
   use charliebot_agents::backend_pool::BackendPool;
   use charliebot_agents::quota_ledger::QuotaLedger;
   use charliebot_agents::slot_reservation::ReservationTable;
   use charliebot_core::slot::QuotaBucketKey;
+  use charliebot_services::RuntimeHooks;
   use charliebot_services::account_usage::{
     AccountProvider, AccountUsageReading, ProviderAccount, QuotaWindowReading, option_bucket,
   };
   use charliebot_services::backend::{BackendTraits, Env, ResumeStyle, ReviewImageReads};
-  use charliebot_services::{HookError, RuntimeHooks};
 
   use super::*;
   use crate::test_support::recovery_support::scripted_type;
@@ -516,8 +565,63 @@ mod tests {
     }
   }
 
-  fn register<const FILL: u8>(registry: &mut RuntimeHooks) -> Result<(), HookError> {
-    let traits = BackendTraits {
+  /// One login per option. `spent` maps an option id to its weekly utilization in percent; every other option reads
+  /// an empty week.
+  struct SpentReadings {
+    spent: HashMap<String, u8>,
+  }
+
+  impl AccountProvider for SpentReadings {
+    fn provider_id(&self) -> &'static str {
+      "fake"
+    }
+
+    fn accounts_for_option(
+      &self,
+      _cfg: &CharlieBotConfig,
+      _option: &BackendOption,
+    ) -> anyhow::Result<Vec<ProviderAccount>> {
+      Ok(vec![ProviderAccount { label: "main".to_string(), config_dir: None }])
+    }
+
+    fn quota_buckets(
+      &self,
+      _cfg: &CharlieBotConfig,
+      option: &BackendOption,
+      _label: Option<&str>,
+    ) -> anyhow::Result<Vec<QuotaBucketKey>> {
+      Ok(option_bucket(option))
+    }
+
+    fn read_usage(
+      &self,
+      _cfg: &CharlieBotConfig,
+      option: &BackendOption,
+      _label: &str,
+      _now: UtcDateTime,
+    ) -> anyhow::Result<Option<AccountUsageReading>> {
+      let used = self.spent.get(&option.id).map_or(0.0, |fill| f64::from(*fill) / 100.0);
+      Ok(Some(AccountUsageReading {
+        sampled_at: None,
+        windows: vec![QuotaWindowReading {
+          utilization: used,
+          resets_at: Some(UtcDateTime::parse("2099-01-01T00:00:00Z")?),
+          window_minutes: Some(10080),
+          scope: "*".to_string(),
+        }],
+        last_event_at: None,
+        credentials_present: true,
+        token_ttl_seconds: None,
+      }))
+    }
+
+    fn account_env(&self, _cfg: &CharlieBotConfig, _label: &str) -> anyhow::Result<Env> {
+      Ok(Env::new())
+    }
+  }
+
+  fn fake_traits() -> BackendTraits {
+    BackendTraits {
       resume: ResumeStyle::CliFlag,
       restart_reattach: false,
       preassigned_session_id: false,
@@ -527,9 +631,7 @@ mod tests {
       resume_reloads_instructions: true,
       worker_resume_reloads_instructions: false,
       review_image_reads: ReviewImageReads::ReadTool { per_option: false },
-    };
-    registry.backend_type(scripted_type("fake", traits, None))?;
-    registry.account_provider("fake", Arc::new(Readings::<FILL>))
+    }
   }
 
   /// The reviewer that the pool of `a1`, `a2`, `a3` (model `m-a`), `b` (model `m-b`) and `c` (model `m-c`) gives a review of a run of
@@ -576,11 +678,26 @@ mod tests {
     tried: &[&str],
     earlier: &[&str],
   ) -> anyhow::Result<ReviewerBackendDecision> {
+    decision_with_provider(config, writer, session_used, tried, earlier, Arc::new(Readings::<FILL>))
+  }
+
+  /// `review_decision_after_use` with the account provider `provider` in place of `Readings`.
+  fn decision_with_provider(
+    config: String,
+    writer: &str,
+    session_used: &[&str],
+    tried: &[&str],
+    earlier: &[&str],
+    provider: Arc<dyn AccountProvider>,
+  ) -> anyhow::Result<ReviewerBackendDecision> {
     let home = tempfile::tempdir()?;
     std::fs::write(home.path().join("config.yaml"), config)?;
     std::fs::write(home.path().join("credentials.yaml"), "charliebot: {}\n")?;
     let mut registry = RuntimeHooks::new();
-    registry.install_package("test.review", register::<FILL>)?;
+    registry.install_package("test.review", move |registry| {
+      registry.backend_type(scripted_type("fake", fake_traits(), None))?;
+      registry.account_provider("fake", provider)
+    })?;
     let cfg = registry.load_config(home.path())?;
     let registry = Arc::new(registry);
     let pool = BackendPool::new(
@@ -652,10 +769,86 @@ mod tests {
   }
 
   #[test]
-  fn a_first_review_and_a_second_without_an_unused_model_choose_as_usual() -> anyhow::Result<()> {
+  fn a_first_review_without_another_family_takes_a_healthy_subscription_member_of_another_model()
+  -> anyhow::Result<()> {
+    // Every member shares the author's family `m`; `b` is another model, paid by subscription and healthy, so it
+    // wins over the pay-as-you-go `c` and the usual ranking that would put an `a` option ahead.
+    assert_eq!(reviewer::<50>("subscription", "payg", &[], &[])?, "b");
+    Ok(())
+  }
+
+  #[test]
+  fn a_second_review_without_an_unused_model_chooses_as_usual() -> anyhow::Result<()> {
     // `b` is half spent, so the usual ranking puts an `a` option ahead of it.
-    assert!(reviewer::<50>("subscription", "payg", &[], &[])?.starts_with('a'));
     assert!(reviewer::<50>("subscription", "payg", &["a2"], &["m-b"])?.starts_with('a'));
+    Ok(())
+  }
+
+  /// The reviewer that a first review of a run on `writer` takes from a pool of Sonnet and Astra subscriptions and a
+  /// pay-as-you-go Gemini, where `spent` maps an option id to its weekly utilization in percent.
+  fn subscription_pool_reviewer(writer: &str, spent: &[(&str, u8)]) -> anyhow::Result<String> {
+    let config = "backends:
+  options:
+    - {id: opus, label: Opus, type: fake, model: 'claude-opus-5-6', billing: subscription}
+    - {id: sonnet, label: Sonnet, type: fake, model: 'claude-sonnet-5-6', billing: subscription}
+    - {id: sonnet-low, label: Sonnet low, type: fake, model: 'claude-sonnet-5-6', billing: subscription}
+    - {id: astra, label: Astra, type: fake, model: 'gpt-6.3-astra', billing: subscription}
+    - {id: gemini, label: Gemini, type: fake, model: 'gemini-4-hydrogen', billing: payg}
+  pools:
+    - {id: p, label: P, members: [sonnet, sonnet-low, astra, gemini]}
+  calls:
+    review: p
+";
+    let spent = spent.iter().map(|(id, fill)| (id.to_string(), *fill)).collect();
+    let decision = decision_with_provider(
+      config.to_string(),
+      writer,
+      &[],
+      &[],
+      &[],
+      Arc::new(SpentReadings { spent }),
+    )?;
+    let ReviewerBackendDecision::Selected((backend, _, _)) = decision else {
+      anyhow::bail!("no reviewer: {decision:?}")
+    };
+    Ok(backend)
+  }
+
+  #[test]
+  fn a_first_review_takes_a_subscription_member_of_another_family() -> anyhow::Result<()> {
+    assert_eq!(subscription_pool_reviewer("opus", &[])?, "astra");
+    Ok(())
+  }
+
+  #[test]
+  fn a_first_review_takes_a_subscription_member_of_another_model_when_the_other_family_is_spent()
+  -> anyhow::Result<()> {
+    // With Astra out of quota the only other-family member that reads images is the pay-as-you-go Gemini; the
+    // Sonnet subscriptions of the author's family serve the review instead.
+    assert_eq!(subscription_pool_reviewer("opus", &[("astra", 100)])?, "sonnet");
+    Ok(())
+  }
+
+  #[test]
+  fn a_first_review_of_a_sonnet_author_takes_the_pay_as_you_go_member_when_astra_is_spent()
+  -> anyhow::Result<()> {
+    // Sonnet's own model is no other model, so no subscription member qualifies and the usual pick serves.
+    assert_eq!(subscription_pool_reviewer("sonnet", &[("astra", 100)])?, "gemini");
+    Ok(())
+  }
+
+  #[test]
+  fn a_first_review_takes_the_pay_as_you_go_member_when_no_subscription_member_is_healthy()
+  -> anyhow::Result<()> {
+    for fill in [95, 100] {
+      assert_eq!(
+        subscription_pool_reviewer(
+          "opus",
+          &[("astra", 100), ("sonnet", fill), ("sonnet-low", fill)],
+        )?,
+        "gemini"
+      );
+    }
     Ok(())
   }
 }

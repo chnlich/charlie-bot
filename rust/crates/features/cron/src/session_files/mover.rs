@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use charliebot_core::config::{CharlieBotConfig, SESSIONS_DIR_NAME};
 use charliebot_core::deadline::{Clock, Deadline, SystemClock};
 use charliebot_core::home::RUN_STATE_DIR_NAME;
 use charliebot_core::switch_sign;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use nix::fcntl::{Flock, FlockArg};
 
 use super::config::{NAME, SessionFilesConfig, SessionFilesSettings};
@@ -67,9 +67,10 @@ pub(super) fn lock(home: &Path) -> Result<Flock<File>> {
 fn lower_io_priority() -> Result<()> {
   #[cfg(target_os = "linux")]
   {
+    use std::process::Command;
+
     let thread = nix::unistd::gettid().to_string();
-    let status =
-      std::process::Command::new("ionice").args(["-c", "2", "-n", "7", "-p", &thread]).status()?;
+    let status = Command::new("ionice").args(["-c", "2", "-n", "7", "-p", &thread]).status()?;
     if !status.success() {
       bail!("ionice could not lower the priority of the session-files run");
     }
@@ -177,7 +178,7 @@ fn move_sessions(
   discard_copy(&scratch)?;
   let repository = Repository::open(restic)?;
   let floor = settings.free_space_floor_gb.saturating_mul(GB);
-  let stays = chrono::Duration::days(i64::try_from(settings.days_copy_stays)?);
+  let stays = Duration::days(i64::try_from(settings.days_copy_stays)?);
   // The old copies end before the switch sign is taken: a stopped prune loses nothing, and its length has no bound.
   let mut totals = Totals { expired: repository.expire(now - stays)?, ..Totals::default() };
   // A release switch and a disk sweep wait while this is held, from the reference search to the end of the run.
@@ -265,7 +266,7 @@ impl Move<'_> {
   fn note(&self, files: &[&Movable]) -> Result<()> {
     let path = self.session.dir.join(MOVED_FILE_NAME);
     let bytes: u64 = files.iter().map(|file| file.size).sum();
-    let ends = self.now + chrono::Duration::days(i64::try_from(self.settings.days_copy_stays)?);
+    let ends = self.now + Duration::days(i64::try_from(self.settings.days_copy_stays)?);
     let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
     let heading = if file.metadata()?.len() == 0 { "# Moved files\n" } else { "" };
     write!(
@@ -385,7 +386,7 @@ fn read_full(source: &mut dyn Read, buffer: &mut [u8]) -> io::Result<usize> {
     match source.read(&mut buffer[filled..]) {
       Ok(0) => break,
       Ok(read) => filled += read,
-      Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+      Err(error) if error.kind() == ErrorKind::Interrupted => {}
       Err(error) => return Err(error),
     }
   }

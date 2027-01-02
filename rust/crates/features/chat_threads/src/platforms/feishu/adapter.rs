@@ -35,7 +35,7 @@ use tokio::sync::OnceCell;
 use crate::platforms::feishu::api_base::api_base_of;
 use crate::platforms::feishu::client::{FeishuAPIError, FeishuClient, Page, path_segment};
 use crate::platforms::feishu::config::FeishuConfig;
-use crate::platforms::feishu::event::{self, Message};
+use crate::platforms::feishu::event::{self, Mention, Message};
 use crate::platforms::feishu::fields::{
   CHAT_ID, CREATE_TIME, LANGUAGE_TEXT, MESSAGE_ID, MESSAGE_TYPE, ROOT_ID, SENDER, SENDER_TYPE,
   TENANT_KEY, THREAD_ID,
@@ -377,11 +377,7 @@ pub fn thread_message(item: &Value) -> anyhow::Result<ThreadMessage> {
 /// What a person wrote in a message, without mentions: a text message's `text`, and for a rich-text or card message the
 /// strings of its titles and text elements. Code blocks, keys and ids are no prose, and neither is the content of any
 /// other message type, which need not be JSON (a merged forward's is a fixed sentence).
-fn prose_of(
-  message_type: &str,
-  content: &str,
-  mentions: &[event::Mention],
-) -> anyhow::Result<String> {
+fn prose_of(message_type: &str, content: &str, mentions: &[Mention]) -> anyhow::Result<String> {
   fn collect(value: &Value, out: &mut String) {
     match value {
       Value::Array(items) => items.iter().for_each(|item| collect(item, out)),

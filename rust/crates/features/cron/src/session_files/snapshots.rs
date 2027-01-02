@@ -2,8 +2,8 @@
 //! list and forget snapshots.
 
 use std::ffi::OsString;
-use std::fs::File;
-use std::io::{self, Write};
+use std::fs::{DirBuilder, File, Permissions};
+use std::io::{self, ErrorKind, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -120,7 +120,7 @@ impl Repository {
     let copy = scratch.join(COPY_DIR_NAME);
     let result = (|| {
       std::fs::create_dir_all(scratch)
-        .and_then(|()| std::fs::DirBuilder::new().mode(0o700).create(&copy))
+        .and_then(|()| DirBuilder::new().mode(0o700).create(&copy))
         .with_context(|| format!("creating {}", copy.display()))?;
       // restic applies the saved directory modes below its target, so the private directory is one level above it.
       let target = copy.join("tree");
@@ -197,7 +197,7 @@ fn regular_files(target: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
     let entries = match std::fs::read_dir(&dir) {
       Ok(entries) => entries,
       // An include that selects nothing leaves no target.
-      Err(error) if error.kind() == io::ErrorKind::NotFound && rel_dir.as_os_str().is_empty() => {
+      Err(error) if error.kind() == ErrorKind::NotFound && rel_dir.as_os_str().is_empty() => {
         continue;
       }
       Err(error) => return Err(error).with_context(listing),
@@ -228,7 +228,7 @@ pub(super) fn discard_copy(scratch: &Path) -> Result<()> {
       if !std::fs::symlink_metadata(&dir)?.is_dir() {
         continue;
       }
-      std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+      std::fs::set_permissions(&dir, Permissions::from_mode(0o700))?;
       for entry in std::fs::read_dir(&dir)? {
         let entry = entry?;
         if entry.file_type()?.is_dir() {
@@ -239,7 +239,7 @@ pub(super) fn discard_copy(scratch: &Path) -> Result<()> {
     std::fs::remove_dir_all(&copy)
   })();
   match removed {
-    Err(error) if error.kind() != io::ErrorKind::NotFound => {
+    Err(error) if error.kind() != ErrorKind::NotFound => {
       Err(error).with_context(|| format!("removing {}", copy.display()))
     }
     _ => Ok(()),

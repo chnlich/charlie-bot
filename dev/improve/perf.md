@@ -21,6 +21,7 @@ Rank topics by the user's wait in seconds: page topics use the page-load interva
 slow-network transfer time. Byte-class and ratio-class scenarios in the poor-network bench do not rank. The bench's
 verdict decides whether a round whose change can affect one of those scenarios takes it as a topic.
 The poor-network rule sits in its own section, `## Poor-network scenarios`.
+Before you choose a topic, read section Outcome of skill `improve-worker`. It sets the limit calculation and the order of repairs.
 
 A topic whose target is the first screen (first paint or first message) needs a first-paint metric, which the bench
 does not have. Skip such a topic in a round until a kit change adds that metric.

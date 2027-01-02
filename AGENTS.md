@@ -6,6 +6,7 @@
 - `scripts/` holds what a CharlieBot operator runs on their own host; repo maintenance tools and the improve and development cron prompts
   live in `dev/`.
 - Keep key files small (`dev/check-key-file-growth.sh`).
+- Before work whose goal is speed, latency, throughput or resource use, read section Outcome of skill `improve-worker`.
 
 ### Web UI
 

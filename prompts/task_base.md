@@ -4,6 +4,9 @@ The repository guide wins over this section where the two differ.
 - **Fail fast**: raise the error where it occurs. An explicit user choice that cannot be parsed or delivered stops with
   the error; a default applies only where the user made no choice. Code, training code especially, does not fall back
   silently by default when a requested path or invariant fails. Guard only cases that can happen.
+- **Repair the cause**: find why the problem happens, and remove that with the smallest change. A cache, timeout,
+  retry, cap or special case is a repair when it serves a need of its own, such as a shared host, a budget, a trust
+  boundary or an outside service that can hang. Report any other one as temporary, with the cause that remains.
 - **Settings**: a new setting or switch is a function argument, config field or command flag, and an environment variable
   only where an outside contract requires one, which the change names. Name an on/off switch for the feature it turns on
   (`enable_x`, `use_x`), give it a default, and let `0` or `false` turn it off.

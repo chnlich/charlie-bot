@@ -2,6 +2,7 @@
 //! list and forget snapshots.
 
 use std::ffi::OsString;
+use std::fs::File;
 use std::io::{Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ use std::process::{Command, Stdio};
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
+use tar::{Archive, Header};
 
 use crate::backup::config::ResticSettings;
 use crate::backup::{RETRY_LOCK, checked, restic_program};
@@ -66,7 +68,7 @@ impl Repository {
       bytes.extend_from_slice(path.as_os_str().as_bytes());
       bytes.push(0);
     }
-    std::fs::File::create(&names)
+    File::create(&names)
       .and_then(|mut file| file.write_all(&bytes))
       .with_context(|| format!("writing {}", names.display()))?;
     let mut command = self.command();
@@ -92,7 +94,7 @@ impl Repository {
   pub(super) fn dump(
     &self,
     snapshot: &str,
-    mut visit: impl FnMut(PathBuf, &tar::Header, &mut dyn Read) -> Result<()>,
+    mut visit: impl FnMut(PathBuf, &Header, &mut dyn Read) -> Result<()>,
   ) -> Result<()> {
     let mut command = self.command();
     command.args(["dump", "--archive", "tar", snapshot, "/"]);
@@ -105,7 +107,7 @@ impl Repository {
       stderr.read_to_string(&mut text).map(|_| text)
     });
     let read = (|| -> Result<()> {
-      let mut archive = tar::Archive::new(stdout);
+      let mut archive = Archive::new(stdout);
       for entry in archive.entries().context("reading the restic dump")? {
         let mut entry = entry.context("reading the restic dump")?;
         if !entry.header().entry_type().is_file() && !entry.header().entry_type().is_gnu_sparse() {

@@ -129,6 +129,23 @@ fn a_line_appended_during_a_sync_stays_owed_after_its_settle_step() {
   assert_settles(&store, next, vec![second]);
 }
 
+/// A lines job that falls back owes the session's derived columns to the pass its note asks for. The row says so
+/// durably — no `msg_sig` — so the start's walk derives them again even when the pass never ran, as a kill leaves it.
+#[test]
+fn a_fallback_marks_the_session_for_the_walk_to_derive() {
+  let (_home, store) = deciding(1, 0);
+  // The pass never runs: its note waits, as a kill would leave it.
+  let ticket =
+    append(&store, json!({"type": "task_closed", "actor": "system", "outcome": "completed"}));
+  ticket.wait().unwrap();
+  store.owed.flush();
+  store.state_db().unwrap().write(|_| Ok(())).unwrap();
+  // The rows still hold the state from before the boundary; the walk owes them the derivation.
+  assert!(!store.check_state().unwrap());
+  store.sync_state(|| false).unwrap();
+  assert!(store.check_state().unwrap());
+}
+
 #[test]
 fn an_append_with_no_cached_events_or_no_session_row_is_owed() {
   let (_home, store) = deciding(1, 0);

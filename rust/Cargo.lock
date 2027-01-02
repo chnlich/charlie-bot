@@ -1414,6 +1414,7 @@ dependencies = [
  "charliebot-services",
  "charliebot-session-api",
  "charliebot-shell-harness",
+ "charliebot-state-db",
  "charliebot-store",
  "charliebot-tasks",
  "charliebot-wiring",

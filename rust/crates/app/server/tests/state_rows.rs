@@ -5,9 +5,9 @@
 #[allow(dead_code)] // Each check uses part of the shared server module.
 mod support;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -756,13 +756,15 @@ fn try_port(port: u16, method: &str, path: &str, body: Option<&Value>) -> Option
 type Pool = Mutex<Vec<String>>;
 
 /// One step of the mixed load: create, send, rename, archive and unarchive, delete, stop a live run, or cancel, on
-/// the port the current server holds. Every step tolerates the server being down.
+/// the port the current server holds. Every step tolerates the server being down. `deletes` allows the delete step:
+/// while the database decides a session delete is not yet a job, so that mode deletes no session.
 fn load_step(
   port: &AtomicUsize,
   pool: &Pool,
   seq: &AtomicUsize,
   accepted: &Accepted,
   stops: &AtomicUsize,
+  deletes: bool,
 ) {
   let port = port.load(Ordering::Relaxed) as u16;
   let n = seq.fetch_add(1, Ordering::Relaxed);
@@ -826,12 +828,14 @@ fn load_step(
       }
     }
     4 => {
-      let id = pool.lock().expect("the pool").first().cloned();
-      if let Some(id) = id {
-        let deleted =
-          try_port(port, "DELETE", &format!("/api/sessions/{id}/permanent"), Some(&json!({})));
-        if deleted.is_some_and(|(status, _)| status < 300) {
-          pool.lock().expect("the pool").retain(|kept| kept != &id);
+      if deletes {
+        let id = pool.lock().expect("the pool").first().cloned();
+        if let Some(id) = id {
+          let deleted =
+            try_port(port, "DELETE", &format!("/api/sessions/{id}/permanent"), Some(&json!({})));
+          if deleted.is_some_and(|(status, _)| status < 300) {
+            pool.lock().expect("the pool").retain(|kept| kept != &id);
+          }
         }
       }
     }
@@ -945,6 +949,28 @@ fn kill_after_session_delete(server: &mut Server, mock: &MockHome) -> bool {
   live
 }
 
+/// Kill the server right after a send is accepted: its line and job are committed, its sync may not be. While the
+/// database decides a session delete is not yet a job, so a kill right after one would bring the session back; this
+/// named point stands in its place. Returns whether a live agent met the kill.
+fn kill_after_accepted_send(server: &mut Server, mock: &MockHome, accepted: &Accepted) -> bool {
+  let id = create(server, &json!({"name": "kill send"}));
+  let sent = call(
+    server,
+    "POST",
+    &format!("/api/chat/{id}/message"),
+    &json!({"content": "a made-up request", "request_id": "kill-send"}),
+  );
+  if let Some(input_event_id) = sent["input_event_id"].as_str() {
+    accepted
+      .lock()
+      .expect("the accepted log")
+      .push(AcceptedSend { session: id, input_event_id: input_event_id.to_string() });
+  }
+  let live = live_agents(mock) > 0;
+  server.sigkill();
+  live
+}
+
 /// Renames session `id` in its file while no server runs, as a write whose row the kill lost. No load touches the
 /// session, so only the next start's walk can bring its row up to date.
 fn rename_on_disk(home: &Path, id: &str, name: &str) {
@@ -955,28 +981,214 @@ fn rename_on_disk(home: &Path, id: &str, name: &str) {
   fs::write(&path, meta.to_string()).expect("the session file is written");
 }
 
+/// Leave a due document as it is, empty it, or give it an older text it had; `docs` remembers the texts it had.
+fn cut_doc(path: &Path, rng: &mut Rng, docs: &mut HashMap<PathBuf, Vec<Vec<u8>>>) {
+  let Ok(bytes) = fs::read(path) else { return };
+  let history = docs.entry(path.to_path_buf()).or_default();
+  if history.last() != Some(&bytes) {
+    history.push(bytes.clone());
+  }
+  match rng.below(3) {
+    0 => {}
+    1 => fs::write(path, b"").expect("the document is emptied"),
+    _ => {
+      let older: Vec<&Vec<u8>> = history.iter().filter(|text| **text != bytes).collect();
+      if !older.is_empty()
+        && let Some(text) = older.get(rng.below(older.len() as u64) as usize)
+      {
+        fs::write(path, text).expect("the document gets an older text");
+      }
+    }
+  }
+}
+
+/// What a power loss can leave of the home's files, read from the killed server's last commit: a session log cut at
+/// a random byte at or after the offset of its first owed entry — never before what a commit agreed on, and now and
+/// then ending in a run of zero bytes — and a document whose copy is due left, emptied, or given an older text.
+/// Answers whether a cut removed at least one owed line. `docs` remembers the texts the due documents had.
+fn power_cut(home: &Path, rng: &mut Rng, docs: &mut HashMap<PathBuf, Vec<Vec<u8>>>) -> bool {
+  let database = home.join("state.sqlite3");
+  // The owed entries of each session, as the byte spans of the log lines they hold.
+  let mut owed: BTreeMap<String, Vec<(u64, u64)>> = BTreeMap::new();
+  for (session, row) in
+    charliebot_state_db::owed_lines(&database).expect("the killed database's owed rows read")
+  {
+    for entry in row.text.split('\n') {
+      let Some((offset, line)) = entry.split_once(' ') else { continue };
+      let Ok(offset) = offset.parse::<u64>() else { continue };
+      owed.entry(session.clone()).or_default().push((offset, offset + line.len() as u64 + 1));
+    }
+  }
+  let marks = charliebot_state_db::file_marks(&database).expect("the killed database's marks read");
+  let mut removed = false;
+  for (id, _, log_sig) in &marks.sessions {
+    let Some(entries) = owed.get(id) else { continue };
+    let agreed = log_sig.map_or(0, |mark| mark.size);
+    let low = entries.iter().map(|(offset, _)| *offset).min().unwrap_or(0).max(agreed);
+    let path = home.join("sessions").join(id).join("data/chat_events.jsonl");
+    let Ok(meta) = fs::metadata(&path) else { continue };
+    let len = meta.len();
+    if low >= len {
+      continue;
+    }
+    let cut = low + rng.below(len - low + 1);
+    let mut file = fs::OpenOptions::new().write(true).open(&path).expect("the log opens");
+    file.set_len(cut).expect("the log is cut");
+    if rng.below(4) == 0 {
+      file.seek(SeekFrom::End(0)).expect("the cut end seeks");
+      let zeros = vec![0u8; 1 + rng.below(64) as usize];
+      file.write_all(&zeros).expect("the zero run is written");
+    }
+    drop(file);
+    removed |= entries.iter().any(|(_, end)| *end > cut);
+  }
+  for (id, meta_sig, _) in &marks.sessions {
+    if meta_sig.is_some_and(|mark| mark.copy_due) {
+      cut_doc(&home.join("sessions").join(id).join("metadata.json"), rng, docs);
+    }
+  }
+  for (session, run, file_sig) in &marks.runs {
+    if file_sig.is_some_and(|mark| mark.copy_due) {
+      cut_doc(
+        &home.join("sessions").join(session).join("data/runs").join(run).join("metadata.json"),
+        rng,
+        docs,
+      );
+    }
+  }
+  removed
+}
+
+/// Every send the server answered with a success stands exactly once in its session's chat log.
+fn assert_accepted_inputs_once(home: &Path, accepted: &Accepted) {
+  let mut by_session = BTreeMap::<String, HashSet<String>>::new();
+  for send in accepted.lock().expect("the accepted log").iter() {
+    by_session.entry(send.session.clone()).or_default().insert(send.input_event_id.clone());
+  }
+  for (session, ids) in by_session {
+    let path = home.join("sessions").join(&session).join("data/chat_events.jsonl");
+    let text = fs::read_to_string(&path).expect("the chat log of an accepted session");
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for line in text.lines() {
+      let Ok(event) = serde_json::from_str::<Value>(line) else { continue };
+      if let Some(id) = event["id"].as_str() {
+        *seen.entry(id.to_string()).or_default() += 1;
+      }
+    }
+    for id in ids {
+      let count = seen.get(&id).copied().unwrap_or(0);
+      assert_eq!(count, 1, "the accepted input {id} of {session} stands {count} times");
+    }
+  }
+}
+
+/// The checks after each start while the database decides: the repair ran with no failed session and no damage
+/// report, every accepted send stands exactly once, the outside rename was undone because the row wins, and
+/// `state check` exits 0 — the same bar [`after_start`] holds for the files.
+fn after_start_deciding(home: &Path, seed: u64, log: &Path, accepted: &Accepted, idle: &str) {
+  await_state_sync(log);
+  let text = fs::read_to_string(log).expect("the server log reads");
+  let repair = text
+    .lines()
+    .find(|line| line.contains("state_repair_complete"))
+    .unwrap_or_else(|| panic!("seed {seed}: no state_repair_complete in {}", log.display()));
+  let failed = repair
+    .split_whitespace()
+    .find_map(|word| word.strip_prefix("failed="))
+    .and_then(|count| count.parse::<usize>().ok())
+    .unwrap_or_else(|| panic!("seed {seed}: no failed count in {repair}"));
+  assert_eq!(failed, 0, "seed {seed}: {repair}");
+  assert!(
+    !text.contains("state_repair_damaged_log") && !text.contains("state_db_rebuild"),
+    "seed {seed}: a damage report in {}",
+    log.display()
+  );
+  assert_accepted_inputs_once(home, accepted);
+  let meta: Value = serde_json::from_str(
+    &fs::read_to_string(home.join("sessions").join(idle).join("metadata.json"))
+      .expect("the idle session's metadata reads"),
+  )
+  .expect("the idle metadata is JSON");
+  assert_eq!(meta["name"].as_str(), Some("idle"), "seed {seed}: the row did not win the rename");
+  let deadline = Instant::now() + Duration::from_secs(20);
+  loop {
+    let output = state_check(home);
+    if output.status.success() {
+      return;
+    }
+    assert!(
+      Instant::now() < deadline,
+      "seed {seed}: state check after a start: {}{}",
+      String::from_utf8_lossy(&output.stdout),
+      String::from_utf8_lossy(&output.stderr)
+    );
+    thread::sleep(Duration::from_millis(100));
+  }
+}
+
+/// The env that turns the database's authority on for a test server (`user_version` 2 decides).
+const DB_DECIDES: &[(&str, &str)] = &[("CHARLIEBOT_TEST_DATABASE_DECIDES", "1")];
+
 /// A server under a mixed load is SIGKILLed at seeded-random moments and started again; `state check` exits 0 after
 /// every start. `CHARLIEBOT_STATE_KILL_ROUNDS` raises the rounds (30 or more for the long measurement) and
 /// `CHARLIEBOT_STATE_KILL_SEED` fixes the seed; a failure prints the seed and the check's differences.
 #[test]
 #[ignore = "integration"]
 fn a_killed_server_leaves_rows_that_check_clean() {
+  kill_test(false)
+}
+
+/// The same kill test with the database deciding (`user_version` 2): before about half the restarts the home gets
+/// what a power loss can leave — a log cut inside its owed span, a due document left, emptied or given an older
+/// text — and the start's repair brings the files back to the committed rows. Two differences from the files'
+/// mode: an outside file edit is undone by the next start because the row wins, and no session is deleted — a
+/// session delete is not yet a job, so a kill right after one would bring it back; the second named kill point is
+/// right after an accepted send instead.
+#[test]
+#[ignore = "integration"]
+fn a_killed_server_leaves_rows_that_check_clean_with_the_database_deciding() {
+  kill_test(true)
+}
+
+/// The kill test's body, shared by its two modes: `deciding` runs every server with the database's authority on at
+/// `user_version` 2, cuts the home like a power loss before about half the restarts, and holds the stronger checks.
+fn kill_test(deciding: bool) {
   let seed = kill_seed();
   let rounds = std::env::var("CHARLIEBOT_STATE_KILL_ROUNDS")
     .ok()
     .and_then(|value| value.parse().ok())
     .unwrap_or(KILL_ROUNDS);
-  eprintln!("state kill test: {rounds} rounds, seed {seed}");
+  eprintln!(
+    "state kill test{}: {rounds} rounds, seed {seed}",
+    if deciding { " (database deciding)" } else { "" }
+  );
   let mut rng = Rng(seed | 1);
   let mock = mock_home();
+  // While the database decides, server-0 only warms the database at `user_version` 1 — its one change is `idle` —
+  // then the version rises to 2 and every later server runs with the switch on. The files' mode keeps server-0 as
+  // round 0's server.
   let mut server = start_code_server(&mock, "server-0.log", &[]);
   let idle = create(&server, &json!({"name": "idle"}));
+  let mut next_log = 1;
+  if deciding {
+    await_state_sync(&mock.root.path().join("server-0.log"));
+    server.sigkill();
+    drop(server);
+    Connection::open(mock.home.join("state.sqlite3"))
+      .expect("the state database opens")
+      .pragma_update(None, "user_version", 2)
+      .expect("the version is set");
+    server = start_code_server(&mock, "server-1.log", DB_DECIDES);
+    next_log = 2;
+  }
   let port = Arc::new(AtomicUsize::new(usize::from(server.port())));
   let stop = Arc::new(AtomicBool::new(false));
   let pool = Arc::new(Pool::new(Vec::new()));
   let seq = Arc::new(AtomicUsize::new(0));
   let accepted = Arc::new(Accepted::default());
   let stops = Arc::new(AtomicUsize::new(0));
+  // The same load in both modes; the deciding mode deletes no session.
+  let deletes = !deciding;
   let load = {
     let (port, stop, pool, seq, accepted, stops) = (
       Arc::clone(&port),
@@ -989,18 +1201,22 @@ fn a_killed_server_leaves_rows_that_check_clean() {
     thread::spawn(move || {
       let mut failures = 0u32;
       while !stop.load(Ordering::Relaxed) {
-        load_step(&port, &pool, &seq, &accepted, &stops);
+        load_step(&port, &pool, &seq, &accepted, &stops, deletes);
         // A killed server answers nothing until the next start; wait out the gap instead of spinning.
         failures = if port.load(Ordering::Relaxed) == 0 { failures + 1 } else { 0 };
         thread::sleep(Duration::from_millis(if failures > 0 { 200 } else { 20 }));
       }
     })
   };
+  // The texts the due documents had, for the power cut's older-text choice.
+  let mut doc_texts: HashMap<PathBuf, Vec<Vec<u8>>> = HashMap::new();
+  let (mut power_cuts, mut owed_cuts) = (0usize, 0usize);
   let mut live_kills = 0usize;
   for round in 0..rounds {
     // The first two kills land on the two named points; the rest pick a random moment in the load.
     let met_live = match round {
       0 => kill_after_run_registered(&mut server, &mock, &accepted),
+      1 if deciding => kill_after_accepted_send(&mut server, &mock, &accepted),
       1 => kill_after_session_delete(&mut server, &mock),
       _ => {
         thread::sleep(Duration::from_millis(rng.below(900)));
@@ -1013,10 +1229,21 @@ fn a_killed_server_leaves_rows_that_check_clean() {
     drop(server);
     port.store(0, Ordering::Relaxed);
     rename_on_disk(&mock.home, &idle, &format!("idle {round}"));
-    let log = format!("server-{}.log", round + 1);
-    server = start_code_server(&mock, &log, &[]);
+    // About half the restarts find the home as a power loss left it.
+    if deciding && rng.below(2) == 0 {
+      power_cuts += 1;
+      owed_cuts += usize::from(power_cut(&mock.home, &mut rng, &mut doc_texts));
+    }
+    let log = format!("server-{next_log}.log");
+    next_log += 1;
+    server = start_code_server(&mock, &log, if deciding { DB_DECIDES } else { &[] });
     port.store(usize::from(server.port()), Ordering::Relaxed);
-    after_start(&mock.home, seed, &mock.root.path().join(&log));
+    let log_path = mock.root.path().join(&log);
+    if deciding {
+      after_start_deciding(&mock.home, seed, &log_path, &accepted, &idle);
+    } else {
+      after_start(&mock.home, seed, &log_path);
+    }
   }
   stop.store(true, Ordering::Relaxed);
   load.join().expect("the load thread ends");
@@ -1062,14 +1289,20 @@ fn a_killed_server_leaves_rows_that_check_clean() {
   assert!(live_kills > 0, "seed {seed}: no kill met a live agent");
   let stops_sent = stops.load(Ordering::Relaxed);
   eprintln!(
-    "state kill test: {rounds} rounds, seed {seed}: {live_kills} kills met a live agent; \
+    "state kill test{}: {rounds} rounds, seed {seed}: {live_kills} kills met a live agent; \
      {total} runs: {} succeeded, {} failed, {} interrupted, {} stopped; \
      {stops_sent} live-run stops sent; \
-     {waiting} inputs waiting, {held} held, {done} done, {sealed} sealed",
+     {waiting} inputs waiting, {held} held, {done} done, {sealed} sealed{}",
+    if deciding { " (database deciding)" } else { "" },
     count("success"),
     count("failed"),
     count("interrupted"),
     count("stopped"),
+    if deciding {
+      format!("; {power_cuts} power cuts, {owed_cuts} removed at least one owed line")
+    } else {
+      String::new()
+    },
   );
 }
 

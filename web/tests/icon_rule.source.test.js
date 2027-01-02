@@ -35,6 +35,7 @@ const TEST_DATA_REASON = 'test data for text escaping: the character under test,
 const PROSE_REASON = 'an ellipsis or arrow inside a sentence or a label: text, not an icon';
 const HEADING_FIXTURE_REASON = 'page heading test data: an SVG title the heading code must skip, not an icon';
 const TAB_TITLE_REASON = 'the ✓ before a tab\'s title: a title holds text only';
+const ALERT_POST_REASON = 'the ⚠ that starts an alert post read from a chat channel: matched text, not drawn as an icon';
 const TELEGRAM_ALERT_REASON = 'a cron load-failure alert sent to Telegram: notification text, not drawn as an icon';
 
 function byFile(file, rows) {
@@ -44,6 +45,9 @@ function byFile(file, rows) {
 // Each exception excuses one line: the file, the exact text the line contains, and the reason. A finding is excused
 // only when its file and its line both match an entry, so a new icon-like line in a listed file still fails.
 const EXCEPTIONS = [
+  ...byFile('rust/crates/features/chat_threads/src/platforms/slack/job_notices/post.rs', [
+    ['head.starts_with(\'⚠\')', ALERT_POST_REASON],
+  ]),
   ...byFile('web/templates/index.html', [
     ['id="model-switch-arrow">→</span>', PROSE_REASON],
     ['<div><b id="model-switch-panel-old"></b> → <b id="model-switch-', PROSE_REASON],

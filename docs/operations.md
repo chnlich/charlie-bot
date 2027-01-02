@@ -93,6 +93,13 @@ host zone. Set a task’s `timezone: local` to follow the host even if the profi
 If a default needs backend IDs absent from your configuration, startup warns and skips
 that file. Add the missing options and restart. See [task seeding](../rust/crates/features/cron/src/seed.rs).
 
+The opt-in `session_files` handler moves the work files of sessions closed a configured number
+of days to an encrypted restic copy. Conversations, run records, artifacts, uploads, secrets and
+files that an open session names or a page links stay. To use it, set the `session_files` config
+section and add a scheduled task with `handler: session_files`; no default task runs it.
+[Storage maintenance](project.md#13-configuration-and-secrets) has the settings and the
+`session-files` commands.
+
 On upgrades, remove an obsolete `storage-cool.yaml` that calls the retired `cool_storage`
 handler. An older `proactive-agent` file can still run. For optional schedules, use
 `mode: master` with a `cron` expression and one of these paths as `prompt_file`.
@@ -112,7 +119,10 @@ and Git directories under `sessions/` and `state/`. Keep a separate way to recov
 Leave twice the size of each database (the usage ledger and `state.sqlite3`) free on its filesystem
 for a consistent copy. If a copy
 fails, the rest of the snapshot can still succeed. The job reports failure, names the omission
-and attempts to notify the host owner. Check the report before choosing a snapshot.
+and attempts to notify the host owner. When restic cannot read some source files, the snapshot is
+saved without them and retention still runs, but the job fails naming the unreadable paths; make
+those paths readable and run the job again, since that snapshot lacks them. Check the report
+before choosing a snapshot.
 
 To recover the latest snapshot, create an empty directory and use its path as the target.
 
@@ -168,9 +178,10 @@ compresses eligible logs in place with Zstandard 24 hours after a run ends. Use
 ### Training job alerts
 
 A scheduled task with the [`job_notices` handler](../rust/crates/features/chat_threads/src/platforms/slack/job_notices/mod.rs)
-reads a Slack channel and wakes the session that submitted a training job's alert, or the fallback session
-when no session can take it. Set `slack.bot_token`, put that bot in the channel with permission to read its
-history, and add `config.d/cron.d/job-notices.yaml` with your own IDs.
+reads a Slack channel and wakes the session that submitted a training job's alert — the worker's parent when
+the worker has ended — or the fallback session when no session can take it. Set `slack.bot_token`, put that
+bot in the channel with permission to read its history, and add `config.d/cron.d/job-notices.yaml` with your
+own IDs.
 
 ```yaml
 cron: "*/5 * * * *"
@@ -190,8 +201,12 @@ summaries, one-job warning lines (idle GPUs, waste with a kill time, low efficie
 same shape), and stop notices or stop lists that carry a reason. The first run starts at the present and
 skips older posts. The submitting session is found by `Run ID: <cluster>-<id>` or
 `run <cluster>-<id> is in your queue` in run logs written since 48 hours before the oldest alert in the batch.
-The handler wakes the sole matching session if it can still take a turn. A job with no session, several
-sessions, or a session that cannot take a turn goes to the fallback session once per post, with the reason
+A job no run names is then searched in the sessions' launch and trigger records written in the 48 hours up to
+the post: a launch's command or a trigger's message names the job by its run id, or by its job-file name when
+no record in the window carries the run id. The handler wakes the sole matching session if it can still take
+a turn; a job whose only session is an ended worker goes to the worker's parent when the parent can take a
+turn. A job with no session, several sessions, or a session that cannot take a turn — an ended worker whose
+parent cannot take one included — goes to the fallback session once per post, with the reason
 and the candidate sessions when there are several; the jobs a failure post counts but does not list go there
 too. The handler posts nothing itself: when the fallback session cannot take a turn the run fails and the
 position holds, so the next run retries the post.
@@ -210,7 +225,7 @@ For example, `host-auth sudo-request` registers a request for that session at `/
 
 | Use | Commands under `charliebot` |
 | --- | --- |
-| Assign and deliver | `delegate` creates a task. The reviewer uses `land` for [delivery](project.md#43-git-isolation-and-landing). |
+| Assign and deliver | `delegate` creates a task; `delegate --when <CMD>` starts it when the command exits 0. The reviewer uses `land` for [delivery](project.md#43-git-isolation-and-landing). |
 | Repeat work | `improve start` begins a loop. `improve stop` ends it after the current iteration. |
 | Manage sessions | `session` shows the tree, sends messages, retries or cancels work and archives sessions. |
 | Wait for work | `session trigger` watches local or remote processes, Slurm jobs, logins or a pull request’s tests, or launches a command with `--cmd`. Inspect `session pending-triggers` or use `session trigger cancel`. |
@@ -224,4 +239,4 @@ For example, `host-auth sudo-request` registers a request for that session at `/
 | Check routing | `backend resolve` shows the target for a call. `backend run` tries an option. |
 | Diagnose failures | `host-auth` manages sudo requests. `triage scan` groups failures by signature. |
 | Track token use | `usage capture` records this host’s usage logs and `usage scan` looks for waste. `usage rebuild-runs` splits Claude Code run records into per-call rows and `usage restore-runs` undoes it. `usage backfill-calls` and `usage backfill-1h` fill missing model call counts and 1-hour cache-write splits. |
-| Manage storage | `disk-sweep list` and `closed-task-roots` inspect candidates. `gc-trash` manages quarantined worktrees. `backup restore` recovers files. `state check` audits the state database against the session files; run it to verify they agree. `state copy` writes back the file copies a newer release's database owes, for a return to files. `switch-server.sh` runs it; by hand, run it after stopping the server and before starting the older release. |
+| Manage storage | `disk-sweep list` and `closed-task-roots` inspect candidates. `gc-trash` manages quarantined worktrees. `backup restore` recovers files. `session-files list` previews the move of long-closed sessions' work files and `session-files restore` brings them back. `state check` audits the state database against the session files; run it to verify they agree. `state copy` writes back the file copies a newer release's database owes, for a return to files. `switch-server.sh` runs it; by hand, run it after stopping the server and before starting the older release. |

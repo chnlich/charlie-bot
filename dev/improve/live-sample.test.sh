@@ -337,6 +337,56 @@ expected=$(printf '%s\t%s' "$ID_A" "$PUBLIC_URL/?session=$ID_A")
 check "block scan: finds the human message across blocks, stops at an older event" \
   [ "$(<"$payload/live-sample-select.tsv")" = "$expected" ]
 
+# A user event whose request_id starts with a switch check's prefix is no human message. One root holds two sessions
+# whose only user events carry the two prefixes: neither is eligible, so the selection is empty.
+switch_root=$TMP_ROOT/switch-checks/sessions
+mkdir -p "$switch_root/$ID_A/data" "$switch_root/$ID_B/data"
+cat >"$switch_root/$ID_A/metadata.json" <<EOF
+{"id":"$ID_A","name":"switch probes","status":"active","updated_at":"2026-12-12T11:45:00.000000Z"}
+EOF
+cat >"$switch_root/$ID_B/metadata.json" <<EOF
+{"id":"$ID_B","name":"switch chat checks","status":"active","updated_at":"2026-12-12T11:45:00.000000Z"}
+EOF
+printf '%s\n' \
+  '{"id":"p1","type":"user","timestamp":"2026-12-12T11:00:00.000000+00:00","content":"probe","request_id":"switch-server-probe:'"$ID_A"'"}' \
+  '{"id":"p2","type":"run_finished","timestamp":"2026-12-12T11:05:00.000000+00:00","outcome":"success"}' \
+  '{"id":"p3","type":"user","timestamp":"2026-12-12T11:30:00.000000+00:00","content":"probe","request_id":"switch-server-probe:'"$ID_A"':again"}' \
+  >"$switch_root/$ID_A/data/chat_events.jsonl"
+printf '%s\n' \
+  '{"id":"c1","type":"user","timestamp":"2026-12-12T11:10:00.000000+00:00","content":"check","request_id":"switch-chat-check:'"$ID_B"'"}' \
+  '{"id":"c2","type":"run_finished","timestamp":"2026-12-12T11:15:00.000000+00:00","outcome":"success"}' \
+  >"$switch_root/$ID_B/data/chat_events.jsonl"
+payload=$(mktemp -d "$TMP_ROOT/payload.XXXXXX")
+run_select "$payload" "$switch_root" ENABLE_LIVE_SAMPLE=1 LIVE_SAMPLE_NOW_EPOCH="$NOW_12"
+check "switch checks only: status 0" [ "$RUN_STATUS" -eq 0 ]
+check "switch checks only: writes empty selection" bash -c '[[ -f $1 && ! -s $1 ]]' _ "$payload/live-sample-select.tsv"
+
+# A person's message before newer switch checks keeps the session eligible, ordered by the person's message: the
+# scan passes over the checks, selects the session, and its row carries the person's message time.
+mixed_root=$TMP_ROOT/switch-mixed/sessions
+mkdir -p "$mixed_root/$ID_C/data"
+cat >"$mixed_root/$ID_C/metadata.json" <<EOF
+{"id":"$ID_C","name":"person then checks","status":"active","updated_at":"2026-12-12T11:55:00.000000Z"}
+EOF
+printf '%s\n' \
+  '{"id":"m1","type":"user","timestamp":"2026-12-12T11:00:00.000000+00:00","content":"operator message"}' \
+  '{"id":"m2","type":"run_finished","timestamp":"2026-12-12T11:20:00.000000+00:00","outcome":"success"}' \
+  '{"id":"m3","type":"user","timestamp":"2026-12-12T11:50:00.000000+00:00","content":"probe","request_id":"switch-server-probe:'"$ID_C"':mark"}' \
+  '{"id":"m4","type":"user","timestamp":"2026-12-12T11:55:00.000000+00:00","content":"check","request_id":"switch-chat-check:'"$ID_C"':mark"}' \
+  >"$mixed_root/$ID_C/data/chat_events.jsonl"
+payload=$(mktemp -d "$TMP_ROOT/payload.XXXXXX")
+run_select "$payload" "$mixed_root" ENABLE_LIVE_SAMPLE=1 LIVE_SAMPLE_NOW_EPOCH="$NOW_12"
+mixed_expected=$(printf '%s\t%s' "$ID_C" "$PUBLIC_URL/?session=$ID_C")
+check "person message before switch checks: selects the session" \
+  [ "$(<"$payload/live-sample-select.tsv")" = "$mixed_expected" ]
+human_epoch=$(date -u -d 2026-12-12T11:00:00Z +%s)
+scan_status=0
+scan_rows=$(node "$SCRIPT_DIR/live-sample-select.mjs" "$mixed_root" "$((NOW_12 - 86400))" \
+  "$(( $(date +%s) + 600 ))" 262144) || scan_status=$?
+check "person message before switch checks: scan status 0" [ "$scan_status" -eq 0 ]
+check "person message before switch checks: the row carries the person's message time" \
+  [ "$scan_rows" = "$human_epoch"$'\t'"$ID_C" ]
+
 # A checkout reached through a symlink selects the same rows, and an empty record is skipped.
 ln -s "$(dirname "$MODULE")" "$TMP_ROOT/linked-improve"
 mkdir -p "$scan_root/empty-record"

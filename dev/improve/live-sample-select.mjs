@@ -7,8 +7,9 @@
 // scan of its data/chat_events.jsonl finds a human message inside it. The scan reads each file's tail in doubling
 // spans, as the shell version did: the first read is the last block of bytes, a read with no decision doubles the
 // span, and a span that starts inside a line drops that partial first line. A line is decisive when it is a human
-// message (type "user" with string content) or its timestamp is older than the cutoff; the newest decisive line
-// decides, and an older decisive line ends the file's scan.
+// message (type "user" with string content whose request_id starts with neither switch-check prefix) or its
+// timestamp is older than the cutoff; the newest decisive line decides, and an older decisive line ends the file's
+// scan.
 //
 // Exit status 3 means the deadline passed; the caller prints the bound's reason. Any other failure prints its
 // reason on stderr and exits 1.
@@ -19,6 +20,12 @@ import { fileURLToPath } from 'node:url';
 
 // The old verdict of a decisive line whose timestamp is older than the cutoff: the scan stops with no human message.
 const OLD = 'old';
+
+// The request_id prefixes of the release switch's own checks, owned by SWITCH_PROBE_REQUEST_PREFIX and
+// SWITCH_CHAT_CHECK_REQUEST_PREFIX in rust/crates/infra/core/src/event_types.rs; this script runs in a kit without a
+// Rust build, so it holds the strings.
+const SWITCH_PROBE_REQUEST_PREFIX = 'switch-server-probe:';
+const SWITCH_CHAT_CHECK_REQUEST_PREFIX = 'switch-chat-check:';
 
 // jq's `sub("(\\.[0-9]+)?(Z|\\+00:00)$"; "Z")`: Oniguruma's $ also matches before a newline, so the lookahead
 // covers a trailing newline the way the shell pattern did.
@@ -58,6 +65,16 @@ function isoEpoch(text) {
   date.setUTCHours(hour, minute, second, 0);
   const ms = date.getTime();
   return Number.isNaN(ms) ? null : ms / 1000;
+}
+
+// Whether a request_id marks a message of the release switch's own checks rather than a person's: it starts with one
+// of the two check prefixes. An absent or non-string request_id is no check.
+function isSwitchCheckRequestId(requestId) {
+  return (
+    typeof requestId === 'string' &&
+    (requestId.startsWith(SWITCH_PROBE_REQUEST_PREFIX) ||
+      requestId.startsWith(SWITCH_CHAT_CHECK_REQUEST_PREFIX))
+  );
 }
 
 // The epoch seconds of a chat_events.jsonl event's timestamp, or null where jq's object construction errors: a
@@ -100,7 +117,10 @@ function scanTail(fd, size, n, file, cutoff) {
     }
     const timestamp = eventEpoch(event);
     if (timestamp === null) fail(`live-sample-select: cannot read ${file}`);
-    const human = event.type === 'user' && typeof event.content === 'string';
+    const human =
+      event.type === 'user' &&
+      typeof event.content === 'string' &&
+      !isSwitchCheckRequestId(event.request_id);
     if (human || timestamp < cutoff) return timestamp < cutoff ? OLD : timestamp;
   }
   return null;

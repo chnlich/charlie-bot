@@ -19,13 +19,13 @@ use charliebot_core::paths;
 use walkdir::WalkDir;
 
 use super::age::{Scan, Step, TreeScan};
-use super::deadline::Deadline;
 use super::observed;
 use super::roots::{expanded, root_is_present};
 use super::types::{Candidate, ClassScan, Inputs};
 use super::{age, guards, keys};
 use crate::config::{ClassConfig, ClassName, Marker};
 use crate::git::{decode_error, run_git};
+use charliebot_core::deadline::Deadline;
 
 /// The candidates of the class: each marked directory whose guards pass, whose tree is unchanged past the age line,
 /// and which is not a clone that git cannot prove rebuildable.

@@ -41,7 +41,7 @@ pub async fn upload_file(
   let filename = file.filename.as_str();
   let filename_for_path = if filename.is_empty() { "upload" } else { filename };
   let basename = Path::new(filename_for_path).file_name().unwrap_or_else(|| OsStr::new(""));
-  let uploads_dir = config.sessions_dir().join(&session_id).join("uploads");
+  let uploads_dir = charliebot_store::layout::uploads_dir(&config.sessions_dir().join(&session_id));
   if let Err(error) = tokio::fs::create_dir_all(&uploads_dir).await {
     return responses::internal_error("OSError", error.to_string());
   }

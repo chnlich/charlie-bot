@@ -487,7 +487,7 @@ fn test_a_backup_started_after_the_switch_refuses_the_stop() {
 #[test]
 #[ignore = "integration"]
 fn test_a_forget_started_after_the_switch_refuses_the_stop() {
-  refuses_the_stop_for_a_restic_started_after_the_switch("forget --prune");
+  refuses_the_stop_for_a_restic_started_after_the_switch("forget --keep-daily 3 --prune");
 }
 
 /// A forget whose environment names no CHARLIEBOT_HOME is the default home's, $HOME/.charliebot.

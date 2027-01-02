@@ -1,0 +1,309 @@
+//! The move against a synthetic home. The cases that run `restic` are integration tests.
+
+use std::collections::{BTreeMap, HashSet};
+use std::ffi::OsStr;
+use std::fs;
+use std::io::Cursor;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use charliebot_core::config::{CharlieBotConfig, ConfigSchema, load_config};
+use charliebot_core::deadline::{Deadline, StepClock, SystemClock};
+use chrono::Utc;
+use tempfile::TempDir;
+
+use super::mover::{self, Totals, remove_compared, same_content};
+use super::select::KeptReason;
+use super::snapshots::{Repository, TAG};
+use super::{load_settings, restore};
+
+const CLOSED_AT: &str = "2020-01-01T00:00:00+00:00";
+
+struct Fixture {
+  root: TempDir,
+  cfg: CharlieBotConfig,
+}
+
+impl Fixture {
+  fn new(floor_gb: u64) -> Fixture {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let repository = root.path().join("repo");
+    fs::create_dir_all(home.join("sessions")).unwrap();
+    fs::write(root.path().join("key"), "synthetic-password\n").unwrap();
+    fs::write(
+      home.join("config.yaml"),
+      format!(
+        "backup:\n  password_file: {}\nsession_files:\n  repository: {}\n  days_after_close: 7\n  days_copy_stays: \
+         90\n  free_space_floor_gb: {floor_gb}\n",
+        root.path().join("key").display(),
+        repository.display()
+      ),
+    )
+    .unwrap();
+    let schema = ConfigSchema {
+      sections: vec![crate::backup::config::section(), super::config::section()],
+      backend_types: Vec::new(),
+    };
+    let cfg = load_config(&home, &schema).unwrap();
+    Fixture { root, cfg }
+  }
+
+  fn init_repository(&self) {
+    let status = Command::new("restic")
+      .arg("--repo")
+      .arg(self.root.path().join("repo"))
+      .arg("--password-file")
+      .arg(self.root.path().join("key"))
+      .arg("init")
+      .status()
+      .unwrap();
+    assert!(status.success());
+  }
+
+  fn session(&self, id: &str) -> PathBuf {
+    self.cfg.charliebot_home.join("sessions").join(id)
+  }
+
+  fn write(&self, id: &str, rel: impl AsRef<Path>, bytes: &[u8]) -> PathBuf {
+    let path = self.session(id).join(rel);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, bytes).unwrap();
+    path
+  }
+
+  fn close(&self, id: &str) {
+    let line = format!("{{\"type\":\"task_closed\",\"timestamp\":\"{CLOSED_AT}\"}}\n");
+    self.write(id, "data/chat_events.jsonl", line.as_bytes());
+  }
+
+  fn run(&self) -> anyhow::Result<String> {
+    mover::run(&self.cfg, Utc::now())
+  }
+
+  /// The moved files of the next plan, relative to their sessions.
+  fn planned(&self) -> (Vec<String>, BTreeMap<String, KeptReason>) {
+    let (settings, _) = load_settings(&self.cfg).unwrap();
+    let deadline = Deadline::start(std::sync::Arc::new(SystemClock), None);
+    let plan = mover::plan(&self.cfg, &settings, Utc::now(), &deadline).unwrap();
+    let mut moved = Vec::new();
+    let mut kept = BTreeMap::new();
+    for session in plan.sessions {
+      moved.extend(session.files.iter().map(|file| file.rel.display().to_string()));
+      kept.extend(session.kept.iter().map(|file| (file.rel.display().to_string(), file.reason)));
+    }
+    (moved, kept)
+  }
+}
+
+fn contents(session: &Path) -> BTreeMap<PathBuf, (Vec<u8>, u32)> {
+  let mut found = BTreeMap::new();
+  let mut pending = vec![session.to_path_buf()];
+  while let Some(dir) = pending.pop() {
+    for entry in fs::read_dir(dir).unwrap() {
+      let entry = entry.unwrap();
+      if entry.file_type().unwrap().is_dir() {
+        pending.push(entry.path());
+      } else if entry.file_type().unwrap().is_file() && entry.file_name() != "moved_files.md" {
+        let mode = entry.metadata().unwrap().permissions().mode() & 0o7777;
+        found.insert(entry.path(), (fs::read(entry.path()).unwrap(), mode));
+      }
+    }
+  }
+  found
+}
+
+#[test]
+fn only_the_named_and_linked_files_and_the_product_files_stay() {
+  let fixture = Fixture::new(0);
+  fixture.close("closed-1");
+  for rel in [
+    "work/harness/run.py",
+    "work/harness/out 1.log",
+    "work/other.bin",
+    "work/harness-old/x",
+    "work/linked.csv",
+    "work/by-home.txt",
+    "artifacts/page.html",
+    "data/runs/r1/note",
+    "data/cold_read_kept/page.json",
+    "data/scratch/tmp.bin",
+    "specs/task.md",
+    ".claude/token",
+    "work/credentials.yaml.bak",
+  ] {
+    fixture.write("closed-1", rel, b"x");
+  }
+  fixture.write(
+    "closed-1",
+    "data/runs/r1/metadata.json",
+    br#"{"ended_at":"2020-01-01T00:00:00Z"}"#,
+  );
+  std::os::unix::fs::symlink("other.bin", fixture.session("closed-1").join("work/link")).unwrap();
+  let closed = fixture.session("closed-1");
+  fixture.write(
+    "open-1",
+    "specs/replay.md",
+    format!(
+      "Read {}/work/harness. Also $CHARLIEBOT_HOME/sessions/closed-1/work/by-home.txt\n",
+      closed.display()
+    )
+    .as_bytes(),
+  );
+  fixture.write(
+    "open-1",
+    "artifacts/p.html",
+    b"<a href=\"../../closed-1/work/linked.csv\">data</a>",
+  );
+
+  let (moved, kept) = fixture.planned();
+  assert_eq!(moved, ["data/scratch/tmp.bin", "work/harness-old/x", "work/other.bin"]);
+  assert_eq!(kept["work/harness/run.py"], KeptReason::NamedByOpenSession);
+  assert_eq!(kept["work/harness/out 1.log"], KeptReason::NamedByOpenSession);
+  assert_eq!(kept["work/by-home.txt"], KeptReason::NamedByOpenSession);
+  assert_eq!(kept["work/linked.csv"], KeptReason::LinkedByPage);
+  assert_eq!(kept[".claude/token"], KeptReason::Secret);
+  assert_eq!(kept["work/credentials.yaml.bak"], KeptReason::Secret);
+  assert_eq!(kept["work/link"], KeptReason::NotRegular);
+  assert_eq!(kept["specs/task.md"], KeptReason::Product);
+  assert_eq!(kept["data/cold_read_kept/page.json"], KeptReason::Product);
+}
+
+#[test]
+fn a_session_with_a_live_run_or_a_recent_line_or_a_reopen_does_not_qualify() {
+  let fixture = Fixture::new(0);
+  for id in ["live", "recent", "reopened"] {
+    fixture.close(id);
+    fixture.write(id, "work/a", b"x");
+  }
+  fixture.write("live", "data/runs/r1/metadata.json", br#"{"ended_at":null}"#);
+  let recent = format!(
+    "{{\"type\":\"task_closed\",\"timestamp\":\"{CLOSED_AT}\"}}\n{{\"type\":\"note\",\"timestamp\":\"{}\"}}\n",
+    Utc::now().to_rfc3339()
+  );
+  fixture.write("recent", "data/chat_events.jsonl", recent.as_bytes());
+  let reopened = format!(
+    "{{\"type\":\"task_closed\",\"timestamp\":\"{CLOSED_AT}\"}}\n{{\"type\":\"task_reopened\",\"timestamp\":\"{CLOSED_AT}\"}}\n"
+  );
+  fixture.write("reopened", "data/chat_events.jsonl", reopened.as_bytes());
+  assert!(fixture.planned().0.is_empty());
+}
+
+#[test]
+fn a_search_that_passes_the_deadline_fails() {
+  let fixture = Fixture::new(0);
+  fixture.close("closed-1");
+  fixture.write("closed-1", "work/a", b"x");
+  let (settings, _) = load_settings(&fixture.cfg).unwrap();
+  let deadline = Deadline::start(StepClock::new(Duration::from_secs(1)), Some(2));
+  let error = mover::plan(&fixture.cfg, &settings, Utc::now(), &deadline).unwrap_err();
+  assert!(error.to_string().contains("incomplete"), "{error:#}");
+}
+
+#[test]
+fn one_unequal_or_changed_file_keeps_every_file_of_the_session() {
+  let fixture = Fixture::new(0);
+  fixture.close("closed-1");
+  let first = fixture.write("closed-1", "work/a", b"aaaa");
+  let second = fixture.write("closed-1", "work/b", b"bbbb");
+  assert!(same_content(&first, &mut Cursor::new(b"aaaa")).unwrap());
+  for copy in [&b"aaab"[..], b"aaa", b"aaaaa"] {
+    assert!(!same_content(&first, &mut Cursor::new(copy)).unwrap());
+  }
+  let (settings, _) = load_settings(&fixture.cfg).unwrap();
+  let deadline = Deadline::start(std::sync::Arc::new(SystemClock), None);
+  let plan = mover::plan(&fixture.cfg, &settings, Utc::now(), &deadline).unwrap();
+  let session = &plan.sessions[0];
+  let paths = [first.clone(), second.clone()];
+  let mut totals = Totals::default();
+  let one_equal = HashSet::from([first.clone()]);
+  assert!(remove_compared(session, &paths, &one_equal, &mut totals, |_| Ok(())).is_err());
+  assert!(first.exists() && second.exists());
+  fs::write(&second, b"changed").unwrap();
+  let both = HashSet::from([first.clone(), second.clone()]);
+  assert!(remove_compared(session, &paths, &both, &mut totals, |_| Ok(())).is_err());
+  assert!(first.exists() && second.exists());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_moved_session_comes_back_equal_also_after_an_interrupted_move() {
+  let fixture = Fixture::new(0);
+  fixture.init_repository();
+  fixture.close("closed-1");
+  fixture.write("closed-1", "work/empty", b"");
+  fixture.write("closed-1", OsStr::from_bytes(b"work/odd \xff [1]*?"), b"odd");
+  fixture.write("closed-1", "work/deep/nested/file", &[7; 3_000_000]);
+  let sparse = fixture.write("closed-1", "work/sparse", b"");
+  fs::File::options().write(true).open(&sparse).unwrap().set_len(1 << 22).unwrap();
+  let script = fixture.write("closed-1", "work/run.sh", b"#!/bin/sh\n");
+  fs::set_permissions(&script, fs::Permissions::from_mode(0o750)).unwrap();
+  let session = fixture.session("closed-1");
+  let before = contents(&session);
+
+  // A move that was saved and stopped in the middle of its removals: one file is already gone.
+  let (_, restic) = load_settings(&fixture.cfg).unwrap();
+  let repository = Repository::open(restic).unwrap();
+  let scratch = fixture.root.path().join("scratch");
+  repository.save(std::slice::from_ref(&script), &scratch, "closed-1").unwrap();
+  fs::remove_file(&script).unwrap();
+
+  let summary = fixture.run().unwrap();
+  assert!(summary.contains("sessions=1 files=4"), "{summary}");
+  assert!(!session.join("work").exists());
+  assert!(
+    fs::read_to_string(session.join("moved_files.md"))
+      .unwrap()
+      .contains("restore --session closed-1")
+  );
+
+  let restored = restore(&fixture.cfg, "closed-1", None).unwrap();
+  assert!(restored.starts_with("restored=5 "), "{restored}");
+  assert_eq!(contents(&session), before);
+
+  fs::write(&script, b"edited").unwrap();
+  assert!(restore(&fixture.cfg, "closed-1", Some(Path::new("work/run.sh"))).is_err());
+  assert_eq!(fs::read(&script).unwrap(), b"edited");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_floor_above_the_free_space_moves_nothing() {
+  let fixture = Fixture::new(u64::MAX / 2_000_000_000);
+  fixture.init_repository();
+  fixture.close("closed-1");
+  let file = fixture.write("closed-1", "work/a", b"x");
+  let error = fixture.run().unwrap_err();
+  assert!(error.to_string().starts_with("stopped: "), "{error:#}");
+  assert!(file.exists());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_copy_ends_by_its_own_age_although_it_is_the_only_one_of_its_session() {
+  let fixture = Fixture::new(0);
+  fixture.init_repository();
+  let file = fixture.write("closed-1", "work/a", b"x");
+  for (age, id) in [(91, "old"), (89, "young")] {
+    let time = (Utc::now() - chrono::Duration::days(age)).format("%Y-%m-%d %H:%M:%S").to_string();
+    let status = Command::new("restic")
+      .env("TZ", "UTC")
+      .arg("--repo")
+      .arg(fixture.root.path().join("repo"))
+      .arg("--password-file")
+      .arg(fixture.root.path().join("key"))
+      .args(["backup", "--time", &time, "--tag", TAG, "--tag", &format!("session:{id}")])
+      .arg(&file)
+      .status()
+      .unwrap();
+    assert!(status.success());
+  }
+  let (_, restic) = load_settings(&fixture.cfg).unwrap();
+  let repository = Repository::open(restic).unwrap();
+  assert_eq!(repository.expire(Utc::now() - chrono::Duration::days(90)).unwrap(), 1);
+  assert_eq!(repository.snapshots(&[TAG]).unwrap().len(), 1);
+  assert_eq!(repository.snapshots(&["session:young"]).unwrap().len(), 1);
+}

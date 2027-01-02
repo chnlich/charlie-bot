@@ -142,6 +142,7 @@ mod sealed_node_state;
 mod session_events;
 pub mod session_fork;
 pub mod session_history;
+pub mod session_lifecycle;
 mod session_records_gen;
 #[cfg(test)]
 mod session_records_gen_tests;

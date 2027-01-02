@@ -51,6 +51,8 @@ message Config {
   SessionArchive session_archive = 24;
   // The archive policy of chat-thread sessions.
   ChatThreads chat_threads = 25;
+  // The move of closed sessions' files to a second host.
+  SessionFiles session_files = 26;
 }
 
 message Server {
@@ -391,6 +393,17 @@ message Backup {
   string password_file = 2;
   // Whether the repository has no password.
   bool insecure_no_password = 3;
+}
+
+message SessionFiles {
+  // The restic repository of moved files.
+  string repository = 1;
+  // The days after a session's close before its files move.
+  uint64 days_after_close = 2;
+  // The days a moved copy stays.
+  uint64 days_copy_stays = 3;
+  // The floor of free space, in GB, on the repository's filesystem.
+  uint64 free_space_floor_gb = 4;
 }
 
 message DiskSweep {

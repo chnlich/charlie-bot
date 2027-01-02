@@ -1,14 +1,12 @@
-//! The run deadline: the time a disk-sweep run may take from its start, read through an injected clock.
+//! The run deadline: the time a scheduled run may take from its start, read through an injected clock.
 //!
-//! The handler starts the budget before its scan. A run checks it at each path boundary; once it has passed, the run
-//! stops there, and the paths it has not reached are recorded as not run.
+//! A run checks it at each unit boundary; once it has passed, the run stops there and reports what it did not reach.
 
 use std::sync::Arc;
-#[cfg(test)]
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-/// The monotonic clock a deadline reads. The handler passes the system clock; a test passes its own.
+/// The monotonic clock a deadline reads. The run passes the system clock; a test passes its own.
 pub trait Clock: Send + Sync {
   fn now(&self) -> Instant;
 }
@@ -23,8 +21,7 @@ impl Clock for SystemClock {
   }
 }
 
-/// A run's budget, started when the run started. The limit is the configured `run_deadline_seconds`. It is `None` only
-/// when no standing class is configured, and then a run reaches no path boundary at which to check it.
+/// A run's budget, started when the run started.
 #[derive(Clone)]
 pub struct Deadline {
   clock: Arc<dyn Clock>,
@@ -57,21 +54,19 @@ impl Deadline {
 }
 
 /// A clock that moves forward by `step` on every read, so a test reaches its deadline at a chosen read.
-#[cfg(test)]
-pub(crate) struct StepClock {
+#[derive(Debug)]
+pub struct StepClock {
   start: Instant,
   step: Duration,
   reads: AtomicU32,
 }
 
-#[cfg(test)]
 impl StepClock {
-  pub(crate) fn new(step: Duration) -> Arc<Self> {
+  pub fn new(step: Duration) -> Arc<Self> {
     Arc::new(Self { start: Instant::now(), step, reads: AtomicU32::new(0) })
   }
 }
 
-#[cfg(test)]
 impl Clock for StepClock {
   fn now(&self) -> Instant {
     let reads = self.reads.fetch_add(1, Ordering::SeqCst);

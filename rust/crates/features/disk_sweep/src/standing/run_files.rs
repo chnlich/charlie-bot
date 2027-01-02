@@ -26,12 +26,12 @@ use chrono::{DateTime, TimeDelta, Utc};
 
 use super::age::{Scan, TreeScan};
 use super::closed;
-use super::deadline::Deadline;
 use super::roots::{Vanished, children_of};
 use super::types::{Candidate, ClassScan, Inputs};
 use super::{guards, keys};
 use crate::config::{ClassConfig, ClassName};
 use crate::realpath_memo::RealpathMemo;
+use charliebot_core::deadline::Deadline;
 
 /// The run files a closed or archived session keeps: the run record, the report and findings the review path reads, and
 /// the kept conclusion. The names of the last three are the store's run-conclusion constants.

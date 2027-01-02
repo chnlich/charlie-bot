@@ -17,8 +17,8 @@ use walkdir::WalkDir;
 use super::{SweepAction, SweepMode, SweepReport, SweepRoots, SweepRow, run_sweep};
 use crate::config::{ClassConfig, ClassName, DiskSweepConfig};
 use crate::standing::HostServices;
-use crate::standing::deadline::{Deadline, StepClock};
 use crate::standing::tests::{make_tree, never_expires};
+use charliebot_core::deadline::{Deadline, StepClock};
 
 /// The fixture's roots. Its config names the `task_worktrees` class on, so the worktree tests run their class; no
 /// standing class is named. Its host services are empty under `base`, so the sweep reads no unit or crontab of

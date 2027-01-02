@@ -19,7 +19,6 @@ use walkdir::WalkDir;
 
 use super::age::{self, Scan, TreeScan};
 use super::closed::ClosedSessions;
-use super::deadline::Deadline;
 use super::devin;
 use super::guard_records::GuardRecords;
 use super::kept::{Guard, Kept};
@@ -27,6 +26,7 @@ use super::roots::expanded;
 use super::types::{Candidate, ClassScan, Inputs, Judge};
 use super::{guards, keys, references, resume_guard};
 use crate::config::{ClassConfig, ClassName};
+use charliebot_core::deadline::Deadline;
 
 /// The three file layouts a transcript root may hold, told apart by the root's own path. A Devin root is not one of
 /// them: `devin::is_root` tells it first.

@@ -50,6 +50,7 @@ pub mod seed;
 mod sequence_controller;
 #[cfg(test)]
 mod sequence_report_wake_tests;
+pub mod session_files;
 mod session_input;
 mod slot_validation;
 mod steps;

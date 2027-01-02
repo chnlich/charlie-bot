@@ -21,7 +21,6 @@ use crate::mention_index::MentionIndex;
 use crate::process::UnreadableProcesses;
 use crate::realpath_memo::RealpathMemo;
 use crate::sign;
-use crate::standing::deadline::Deadline;
 use crate::standing::observed;
 use crate::standing::records::{self, PathOutcome, PathResult};
 use crate::standing::summary;
@@ -29,6 +28,7 @@ use crate::standing::{
   ApplyContext, ClassSelection, HostServices, Inputs, Scan, SessionFilesReport, TreeScan,
 };
 use crate::{archive, git, process, references, standing};
+use charliebot_core::deadline::Deadline;
 
 const CLOSED_WORKTREE_DAYS: i64 = 3;
 const KEPT_WORKTREE_DAYS: i64 = 14;

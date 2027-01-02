@@ -20,12 +20,12 @@ use chrono::{DateTime, Utc};
 
 use super::age;
 use super::closed::ClosedSessions;
-use super::deadline::Deadline;
 use super::kept::{Guard, Kept};
 use super::resume_guard::{self, Ids};
 use super::types::{Candidate, Judge, SkippedRoot};
 use super::{guards, records::PathResult};
 use crate::config::ClassName;
+use charliebot_core::deadline::Deadline;
 
 /// How long one `devin rm` may run before it is killed. SQLite rolls back a delete that was cut.
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(60);

@@ -18,13 +18,13 @@ use charliebot_core::home::release_logs_dir;
 use charliebot_core::paths;
 
 use super::age::{self, Scan, TreeScan};
-use super::deadline::Deadline;
 use super::observed;
 use super::roots::{Child, Vanished, children_of, expanded};
 use super::types::{Candidate, ClassScan, Inputs};
 use super::{guards, keys};
 use crate::config::{ClassConfig, ClassName};
 use crate::realpath_memo::RealpathMemo;
+use charliebot_core::deadline::Deadline;
 
 const CLASS: ClassName = ClassName::ReleaseLogs;
 

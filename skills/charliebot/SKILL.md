@@ -127,6 +127,10 @@ A script-run spec carries `## Test Conditions`: one line per result condition wi
   `task_worktrees` class of `disk_sweep`, when the host config enables it, removes a closed task's worktree after a
   grace period.
 - `charliebot gc-trash --yes` empties only `worktrees/.trash`; `charliebot disk-sweep list` removes nothing.
+- The cron handler `session_files` (not a default task; config section `session_files`) moves the files that a session
+  closed days ago keeps for itself to its own restic repository and removes each local file only after an equal
+  comparison; `moved_files.md` in the session names what moved. `charliebot session-files list` is read-only;
+  `charliebot session-files restore --session <id>` brings files back while the copy lasts.
 - On a short disk only a repo-less `script-run` task still starts, so a disk cleanup goes to one.
 - Any disk cleanup keeps every path that a live process uses, every listening socket with its parent directories, and
   every path that the host config, a cron file, a pending trigger, a systemd unit or a crontab names.

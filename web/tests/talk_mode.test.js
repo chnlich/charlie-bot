@@ -18,6 +18,7 @@ const TALK_SCRIPTS = [
   'talk-trial-pause.js',
   'talk-trial-frames.js',
   'talk-trial-drop.js',
+  'talk-trial-judge.js',
   'talk-trial-outbox.js',
   'talk-trial-replies.js',
   'talk-trial-client.js',

@@ -140,6 +140,11 @@ options = [
         "endpoint": "wss://trial.example",
         "credential": "synthetic.api_key",
         "enable_speaker_gate": True,
+        "judge": {
+          "model": "synthetic-model",
+          "endpoint": "https://judge.example/v1/chat/completions",
+          "enable_passenger_words": True,
+        },
       },
     },
   },

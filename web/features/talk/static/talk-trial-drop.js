@@ -91,6 +91,8 @@ function createTalkTrialGate({now, play, show, stop}) {
       if (!turn.open && !turn.dropped && !turn.words && turn.hasAudio
         && now() - turn.heldSince >= TALK_TRIAL_WORDS_WAIT_MS) pass(false);
     },
+    // The turn answers words that were not for the front (talk-trial-judge.js): it ends as a skipped one.
+    skip: drop,
     // Forgets the held audio: the person spoke over it. The turn's verdict stays.
     mute() {
       turn.held = [];

@@ -265,6 +265,14 @@ message Voice {
     // The credentials.yaml value, written section.field.
     string credential = 4 [(buf.validate.field).required = true];
   }
+  message Judge {
+    // The text model that says whom an utterance is for.
+    string model = 1 [(buf.validate.field).required = true];
+    // The full URL of an OpenAI chat-completions route. Its calls carry the trial's credential.
+    string endpoint = 2 [(buf.validate.field).required = true];
+    // Whether another voice's utterance is transcribed and given to the judge. Off when not set.
+    bool enable_passenger_words = 3;
+  }
   message Trial {
     // The session that tries the model.
     string session = 1 [(buf.validate.field).required = true];
@@ -276,6 +284,8 @@ message Voice {
     string credential = 4 [(buf.validate.field).required = true];
     // Whether another voice's utterances are kept from the service. Off when not set.
     bool enable_speaker_gate = 5;
+    // Judges the utterance that follows another voice's. Needs the speaker gate. Off when not set.
+    Judge judge = 6;
   }
   message Talk {
     // Unread; they still parse so that old configs load.

@@ -6,6 +6,8 @@ use std::time::{Duration, SystemTime};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use charliebot_store::StoreError;
+
 use super::*;
 
 struct Home {
@@ -308,4 +310,10 @@ fn a_long_walk_takes_the_older_messages_from_the_checkpoint_and_loses_none() {
   assert_eq!(answers, pairs(&[("Q1", "past the checkpoint"), ("Q2", "covered")]));
   assert_eq!(answers, answers_of(&PageAnswers::default(), &home, &page));
   assert!(read < WALK_BEFORE_CHECKPOINT + MIB, "{read} bytes read");
+
+  // A lookup that fails leaves the log walked whole.
+  let broken =
+    |_: &str, _: &[u8], _: &mut dyn FnMut(&[u8], usize)| Err(StoreError::new("unreadable"));
+  let read = PageAnswers::default().last_answers(&broken, &home.sessions(), &page);
+  assert_eq!(read.expect("the answers read").into_iter().collect::<Vec<_>>(), answers);
 }

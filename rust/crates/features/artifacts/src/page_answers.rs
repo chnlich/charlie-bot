@@ -363,12 +363,16 @@ fn kept_of(
   };
   let Some(live) = live else { return Ok(None) };
   let mut kept = None;
-  checkpoints(session_id, &live, &mut |lines, live_offset| {
+  // The checkpoint only shortens the walk. A session whose checkpoint cannot be looked up is walked whole.
+  let looked_up = checkpoints(session_id, &live, &mut |lines, live_offset| {
     let limit = live_offset.min(pause as usize).min(live.len());
     let floor = memrchr(b'\n', &live[..limit]).map_or(0, |newline| newline + 1) as u64;
     kept =
       Some(Kept { floor, messages: messages_in(path, header, lines), bytes: lines.len() as u64 });
-  })?;
+  });
+  if let Err(error) = looked_up {
+    tracing::warn!(session_id, %error, "page_answers_checkpoint_unusable");
+  }
   Ok(kept)
 }
 

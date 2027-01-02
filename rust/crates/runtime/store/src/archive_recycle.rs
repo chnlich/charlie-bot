@@ -615,6 +615,91 @@ mod tests {
     }
   }
 
+  /// With the database deciding, a recycle that dies after its rewrite, before its rows are committed, is repaired
+  /// from the archive with no report.
+  #[tokio::test]
+  async fn a_recycle_cut_before_its_rows_commit_is_repaired_with_no_report() {
+    let home = tempfile::tempdir().unwrap();
+    let store = seed_died(home.path());
+    store.sync_state(|| false).unwrap();
+    let database = home.path().join("state.sqlite3");
+    // The rows as they were before the recycle.
+    let before = home.path().join("before.sqlite3");
+    let connection = rusqlite::Connection::open(&database).unwrap();
+    connection.execute("VACUUM INTO ?1", [before.to_str().unwrap()]).unwrap();
+    drop(connection);
+    dies_at(&store, RecycleStep::AfterLiveRewrite, false, |_| {});
+    drop(store);
+    for suffix in ["-wal", "-shm"] {
+      let _ = std::fs::remove_file(home.path().join(format!("state.sqlite3{suffix}")));
+    }
+    std::fs::rename(&before, &database).unwrap();
+    rusqlite::Connection::open(&database).unwrap().pragma_update(None, "user_version", 2).unwrap();
+
+    let after = make_store(home.path());
+    crate::write_faults::enable_database_authority(&after);
+    let mut reports = after.take_state_rebuild_receiver().unwrap();
+    after.repair_cut_recycles().await;
+    after.repair_state_at_start().unwrap();
+    assert!(reports.try_recv().is_err());
+    assert_whole(&after, &["old-created", "old-closed", "kept"], "cut before the commit");
+    after.sync_state(|| false).unwrap();
+    assert!(after.check_state().unwrap());
+  }
+
+  /// With the database deciding, a power loss during a recycle can also take a committed metadata edit that no sync had
+  /// covered: the start keeps the row's text.
+  #[tokio::test]
+  async fn a_start_keeps_a_committed_metadata_edit_that_a_cut_recycle_would_write_over() {
+    let home = tempfile::tempdir().unwrap();
+    let store = seed_died(home.path());
+    store.sync_state(|| false).unwrap();
+    dies_at(&store, RecycleStep::AfterArchiveRename, false, |_| {});
+    drop(store);
+    let connection = rusqlite::Connection::open(home.path().join("state.sqlite3")).unwrap();
+    connection.pragma_update(None, "user_version", 2).unwrap();
+    // The row holds an edit that the file lost.
+    let edit = "UPDATE session SET doc = replace(doc, 'recycle fixture', 'renamed'), meta_sig = 'due:' || meta_sig";
+    assert_eq!(connection.execute(edit, []).unwrap(), 1);
+    drop(connection);
+
+    let after = make_store(home.path());
+    crate::write_faults::enable_database_authority(&after);
+    after.repair_cut_recycles().await;
+    after.repair_state_at_start().unwrap();
+    assert_eq!(after.read_metadata_fresh("died").unwrap().unwrap().name, "renamed");
+    assert_whole(&after, &["old-created", "old-closed", "kept"], "metadata edit");
+  }
+
+  /// With the database deciding, a power loss during a recycle can take a committed line that no sync had covered: the
+  /// recycle's repair leaves its owed entry for the state repair, which brings the line back.
+  #[tokio::test]
+  async fn a_start_brings_back_an_owed_line_after_it_rewrites_a_cut_recycle() {
+    let home = tempfile::tempdir().unwrap();
+    let store = seed_died(home.path());
+    store.sync_state(|| false).unwrap();
+    let size = std::fs::metadata(store.chat_events_path("died")).unwrap().len();
+    dies_at(&store, RecycleStep::AfterArchiveRename, false, |_| {});
+    drop(store);
+    let line = r#"{"id":"lost","type":"user","actor":"user","content":"made up","timestamp":"2025-02-05T00:00:00Z"}"#;
+    let connection = rusqlite::Connection::open(home.path().join("state.sqlite3")).unwrap();
+    connection.pragma_update(None, "user_version", 2).unwrap();
+    connection
+      .execute(
+        "INSERT INTO message (session_id, id, seq, kind, state, text, digest, data) \
+         VALUES ('died', 'lost', 0, ?1, '', ?2, '', '')",
+        [charliebot_state_db::OWED_ONLY_KIND, &format!("{size} {line}")],
+      )
+      .unwrap();
+    drop(connection);
+
+    let after = make_store(home.path());
+    crate::write_faults::enable_database_authority(&after);
+    after.repair_cut_recycles().await;
+    after.repair_state_at_start().unwrap();
+    assert_whole(&after, &["old-created", "old-closed", "kept", "lost"], "owed line");
+  }
+
   /// A line appended while the files were staged is in the new live log only unsynced, so a power loss can cut it.
   #[tokio::test]
   async fn a_power_loss_keeps_a_line_appended_while_the_recycle_prepared() {

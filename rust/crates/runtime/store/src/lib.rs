@@ -163,6 +163,9 @@ mod state_notes;
 mod state_owed;
 #[cfg(any(test, feature = "test-hooks"))]
 mod state_owed_hooks;
+mod state_repair;
+#[cfg(test)]
+mod state_repair_tests;
 mod state_seed;
 mod state_sync;
 mod status_facts;

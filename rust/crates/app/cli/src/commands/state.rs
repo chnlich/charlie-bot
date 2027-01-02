@@ -17,7 +17,7 @@ struct State {
 enum Action {
   /// Compare all sessions and runs. For large homes use charliebot scan-run -- charliebot state check.
   Check,
-  /// Write every file copy the state database still owes into its session file.
+  /// Bring the session files to what the state database committed, while it decides.
   Copy,
 }
 
@@ -39,9 +39,9 @@ pub fn main(argv: &[OsString]) -> Result<(), CliExit> {
   Ok(())
 }
 
-/// `state copy`: a home whose database is missing, below the owed-copies version, or holding no due mark
-/// changes nothing; otherwise the home's writer fence is held while the copies land — a server holding it
-/// refuses the command — and a copy that cannot be written fails it after the rest are done.
+/// `state copy`: a home whose database is missing, below the version at which it decides, or whose files agree with it
+/// changes nothing; otherwise the home's writer fence is held while the repair runs — a server holding it refuses the
+/// command — and a session that cannot be repaired fails it after the rest are done.
 fn copy(store: &Store, home: &Path) -> Result<(), CliExit> {
   if !store.state_copy_applies().map_err(CliExit::error_chain)?
     || !store.state_copies_owed().map_err(CliExit::error_chain)?
@@ -59,7 +59,10 @@ fn finish_copy(outcome: &StateCopyOutcome) -> Result<(), CliExit> {
   for line in &outcome.lines {
     println!("{line}");
   }
-  println!("copied={} kept_files={}", outcome.copied, outcome.kept_files);
+  println!(
+    "copied={} lines_restored={} lines_removed={}",
+    outcome.copied, outcome.restored, outcome.removed
+  );
   if outcome.failed > 0 {
     std::process::exit(1);
   }

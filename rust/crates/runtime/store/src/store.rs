@@ -764,6 +764,14 @@ impl Store {
     }
   }
 
+  /// Apply the switches that a test hands a server binary. A build without `write-faults` has none: this does
+  /// nothing there.
+  pub fn apply_test_switches(&self) -> StoreResult<()> {
+    #[cfg(any(test, feature = "write-faults"))]
+    self.test_database_authority()?;
+    Ok(())
+  }
+
   /// The session directory for `session_id`.
   pub fn session_dir(&self, session_id: &str) -> PathBuf {
     self.cfg.sessions_dir().join(session_id)

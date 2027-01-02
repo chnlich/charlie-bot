@@ -23,7 +23,6 @@ use std::time::{Duration, Instant};
 use rusqlite::Connection;
 
 use crate::error::{Error, Result};
-use crate::mark::FileMark;
 use crate::rows::{self, MessageRow, RunRow, SessionRow};
 use crate::schema::{self, MAX_BATCH};
 
@@ -112,25 +111,6 @@ impl Tx<'_> {
   /// Insert or replace the run row `row` in this transaction.
   pub fn upsert_run(&self, row: &RunRow) -> Result<()> {
     rows::upsert_run(self.conn, row)
-  }
-
-  /// Settle the session row `id`'s `meta_sig` copy mark to `mark` when the column still holds `expected` —
-  /// `state copy`'s mark update after it wrote the row's `doc` into `metadata.json`, guarded so a mark that moved
-  /// since the copy's scan keeps its own. Answers whether the settle landed.
-  pub fn settle_session_meta(&self, id: &str, expected: FileMark, mark: FileMark) -> Result<bool> {
-    rows::settle_session_meta(self.conn, id, expected, mark)
-  }
-
-  /// Settle the run row `run_id` of session `session_id`'s `file_sig` copy mark to `mark` when the column still
-  /// holds `expected`, under [`Tx::settle_session_meta`]'s rule.
-  pub fn settle_run_file(
-    &self,
-    session_id: &str,
-    run_id: &str,
-    expected: FileMark,
-    mark: FileMark,
-  ) -> Result<bool> {
-    rows::settle_run_file(self.conn, session_id, run_id, expected, mark)
   }
 
   /// The session row `id`, or `None`.

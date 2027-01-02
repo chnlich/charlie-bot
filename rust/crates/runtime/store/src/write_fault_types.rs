@@ -1,7 +1,7 @@
 //! Fault-injection state used by the test-only write seam.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -103,6 +103,9 @@ pub(crate) struct WriteFaults {
   job_refusals: AtomicUsize,
   /// The gate document writes wait at between their file and their job.
   doc_job_gate: StdMutex<Option<Arc<SyncGate>>>,
+  /// The writes of a state repair left until the one it is cut after; 0 cuts none.
+  repair_cut: AtomicUsize,
+  repair_was_cut: AtomicBool,
 }
 
 impl WriteFaults {
@@ -121,6 +124,25 @@ impl WriteFaults {
   pub(crate) fn take_job_refusal(&self) -> bool {
     let one_less = |left: usize| left.checked_sub(1);
     self.job_refusals.try_update(Ordering::SeqCst, Ordering::SeqCst, one_less).is_ok()
+  }
+
+  pub(crate) fn set_repair_cut(&self, step: usize) {
+    self.repair_cut.store(step, Ordering::Relaxed);
+  }
+
+  /// Whether the repair is cut after the write it has just made.
+  pub(crate) fn cut_repair(&self) -> bool {
+    let cut =
+      self.repair_cut.try_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1))
+        == Ok(1);
+    if cut {
+      self.repair_was_cut.store(true, Ordering::Relaxed);
+    }
+    cut
+  }
+
+  pub(crate) fn repair_was_cut(&self) -> bool {
+    self.repair_was_cut.load(Ordering::Relaxed)
   }
 
   pub(crate) fn set_run_record_delay(&self, delay: Duration) {

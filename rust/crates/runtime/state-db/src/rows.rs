@@ -312,38 +312,6 @@ pub(crate) fn session_messages_sql() -> String {
   )
 }
 
-/// Settle the session row `id`'s `meta_sig` — the copy mark of its `metadata.json` — to `mark` when the column
-/// still holds `expected`. Answers whether the settle landed; a row whose mark moved keeps its own.
-pub(crate) fn settle_session_meta(
-  conn: &Connection,
-  id: &str,
-  expected: FileMark,
-  mark: FileMark,
-) -> Result<bool> {
-  let changed = conn.execute(
-    "UPDATE session SET meta_sig = ?3 WHERE id = ?1 AND meta_sig = ?2",
-    params![id, expected, mark],
-  )?;
-  Ok(changed > 0)
-}
-
-/// Settle the run row `run_id` of session `session_id`'s `file_sig` — the copy mark of its record — to `mark`
-/// when the column still holds `expected`. Answers whether the settle landed.
-pub(crate) fn settle_run_file(
-  conn: &Connection,
-  session_id: &str,
-  run_id: &str,
-  expected: FileMark,
-  mark: FileMark,
-) -> Result<bool> {
-  let changed = conn.execute(
-    "UPDATE run SET file_sig = ?4 WHERE session_id = ?1 AND id = ?2 AND file_sig = ?3",
-    params![session_id, run_id, expected, mark],
-  )?;
-  Ok(changed > 0)
-}
-
-/// The session row `id`, or `None`.
 pub(crate) fn get_session(conn: &Connection, id: &str) -> Result<Option<SessionRow>> {
   get_session_cols(conn, id, schema::SESSION_COLUMNS)
 }

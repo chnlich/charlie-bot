@@ -1073,6 +1073,37 @@ fn a_killed_server_leaves_rows_that_check_clean() {
   );
 }
 
+/// A test server started with the database deciding repairs its session files before it serves: a fact line that no
+/// commit holds is gone.
+#[test]
+#[ignore = "integration"]
+fn a_start_with_the_database_deciding_removes_an_uncommitted_line() {
+  let mock = mock_home();
+  let mut server = start_code_server(&mock, "server-0.log", &[]);
+  await_state_sync(&mock.root.path().join("server-0.log"));
+  let id = create(&server, &json!({"name": "repaired"}));
+  assert_rows_follow(&mock.home);
+  server.sigkill();
+  drop(server);
+  Connection::open(mock.home.join("state.sqlite3"))
+    .expect("the state database opens")
+    .pragma_update(None, "user_version", 2)
+    .expect("the version is set");
+  let log = mock.home.join("sessions").join(&id).join("data/chat_events.jsonl");
+  let committed = fs::read_to_string(&log).expect("the log reads");
+  let uncommitted = r#"{"id":"never","type":"user","actor":"user","content":"made up"}"#;
+  fs::write(&log, format!("{committed}{uncommitted}\n")).expect("the log is written");
+
+  let server =
+    start_code_server(&mock, "server-1.log", &[("CHARLIEBOT_TEST_DATABASE_DECIDES", "1")]);
+  let lines = fs::read_to_string(mock.root.path().join("server-1.log")).expect("the server log");
+  assert!(lines.contains("state_repair_complete"), "{lines}");
+  // The server may have appended its own lines since.
+  let now = fs::read_to_string(&log).expect("the log reads");
+  assert!(now.starts_with(&committed) && !now.contains(uncommitted), "{now}");
+  drop(server);
+}
+
 /// With the state database's write lock held by another process past the server's busy wait, sends, launches and
 /// closes succeed as fast as with a working database, and the rows catch up once the lock goes.
 #[test]

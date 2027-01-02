@@ -302,6 +302,7 @@ impl Store {
       let runs = &previous.1;
       let stored_run =
         |run: &str| runs.iter().find(|row| row.id == run).and_then(|row| row.file_sig);
+      self.sync_unagreed_log(id, previous.0.as_ref(), &rows)?;
       keep_owed_marks(previous.0.as_ref(), stored_run, &mut rows);
     }
     #[cfg(test)]

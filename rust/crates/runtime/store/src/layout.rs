@@ -15,6 +15,7 @@ pub const MASTER_RUNS_DIR_NAME: &str = "master_runs";
 pub const THREADS_DIR_NAME: &str = "threads";
 pub const RUNS_DIR_NAME: &str = "runs";
 pub const TRIGGERS_DIR_NAME: &str = "triggers";
+pub const LAUNCHES_DIR_NAME: &str = "launches";
 pub const ARCHIVES_DIR_NAME: &str = "archives";
 /// The directory of the session's artifact pages, beside its `data` directory.
 pub const ARTIFACTS_DIR_NAME: &str = "artifacts";
@@ -137,4 +138,9 @@ pub fn threads_dir(session_dir: &Path) -> PathBuf {
 /// The directory of the session's delayed triggers.
 pub fn triggers_dir(session_dir: &Path) -> PathBuf {
   session_dir.join(TRIGGERS_DIR_NAME)
+}
+
+/// The directory of the session's `--cmd` launch records: one `<launch_id>/metadata.json` per launch.
+pub fn launches_dir(session_dir: &Path) -> PathBuf {
+  session_dir.join(LAUNCHES_DIR_NAME)
 }

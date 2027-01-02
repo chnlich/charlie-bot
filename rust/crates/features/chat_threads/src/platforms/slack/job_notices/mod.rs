@@ -23,7 +23,7 @@ use charliebot_core::fsutil;
 use charliebot_services::{FeatureContext, HookError, Late, RuntimeHooks};
 use charliebot_session_api::Handles;
 use charliebot_store::StoreError;
-use charliebot_store::metadata::SessionStatus;
+use charliebot_store::metadata::{SessionStatus, TaskProfile};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -88,6 +88,12 @@ struct Seen {
   alert: Option<Ready>,
 }
 
+/// A job bound for one session's wake, and the ended worker it reached the session through, if any.
+struct Wake<'a> {
+  job: &'a Job,
+  via: Option<String>,
+}
+
 async fn run(
   features: Arc<FeatureContext>,
   handles: &Handles,
@@ -108,7 +114,7 @@ async fn run(
     }
   };
   let client = SlackClient::from_features(&features)?;
-  let seen = read_channel(&client, &settings, &position, now).await?;
+  let mut seen = read_channel(&client, &settings, &position, now).await?;
 
   let jobs: Vec<Job> = seen
     .iter()
@@ -124,14 +130,77 @@ async fn run(
     None => Default::default(),
   };
 
+  // A job the submit output left open may still be named by a session's launch or trigger records.
+  // A warning's name sits in its thread replies: read them only for a post that has an open job without one.
+  let mut any_open = false;
+  for message in seen.iter_mut() {
+    let Some(alert) = message.alert.as_mut() else { continue };
+    let mut nameless_open = false;
+    for job in &alert.jobs {
+      if !found.contains_key(&lookup::key(job)) {
+        any_open = true;
+        nameless_open |= job.name.is_none();
+      }
+    }
+    if !nameless_open {
+      continue;
+    }
+    let replies = client.get_thread_replies(&settings.channel, &alert.ts).await?;
+    for (id, name) in post::reply_names(&replies, &settings.bot) {
+      for job in alert.jobs.iter_mut() {
+        if job.name.is_none() && job.id == id && !found.contains_key(&lookup::key(job)) {
+          job.name = Some(name.clone());
+        }
+      }
+    }
+  }
+
+  // One record scan covers every post's open jobs; each post keeps only the hits inside its own window.
+  let hits = if any_open {
+    let open: Vec<Job> = seen
+      .iter()
+      .filter_map(|message| message.alert.as_ref())
+      .flat_map(|alert| alert.jobs.iter())
+      .filter(|job| !found.contains_key(&lookup::key(job)))
+      .cloned()
+      .collect();
+    let alerts: Vec<&Ready> = seen.iter().filter_map(|message| message.alert.as_ref()).collect();
+    let (Some(first), Some(last)) = (alerts.first(), alerts.last()) else {
+      return Err(anyhow!("an open job without an alert post"));
+    };
+    let since = posted_at(&first.ts)?.checked_sub(LOOKBACK).unwrap_or(UNIX_EPOCH);
+    let until = posted_at(&last.ts)?;
+    let sessions_dir = config.sessions_dir();
+    tokio::task::spawn_blocking(move || lookup::record_hits(&sessions_dir, &open, since, until))
+      .await??
+  } else {
+    Default::default()
+  };
+  let mut recorded_maps = Vec::with_capacity(seen.len());
+  for message in &seen {
+    let Some(alert) = &message.alert else {
+      recorded_maps.push(HashMap::new());
+      continue;
+    };
+    let until = posted_at(&alert.ts)?;
+    let since = until.checked_sub(LOOKBACK).unwrap_or(UNIX_EPOCH);
+    let keys: BTreeSet<String> = alert
+      .jobs
+      .iter()
+      .filter(|job| !found.contains_key(&lookup::key(job)))
+      .map(lookup::key)
+      .collect();
+    recorded_maps.push(lookup::recorded(&hits, &keys, since, until));
+  }
+
   let mut lines = Vec::new();
   let mut unsaved = None;
-  for Seen { ts, alert } in seen {
+  for (Seen { ts, alert }, recorded) in seen.into_iter().zip(recorded_maps) {
     let Some(alert) = alert else {
       unsaved = Some(ts);
       continue;
     };
-    lines.extend(handle(&features, handles, &client, &settings, alert, &found).await?);
+    lines.extend(handle(&features, handles, &client, &settings, alert, &found, &recorded).await?);
     store_position(&state_path, &settings.channel, &ts)?;
     unsaved = None;
   }
@@ -187,23 +256,39 @@ async fn handle(
   settings: &Settings,
   alert: Ready,
   found: &HashMap<String, BTreeSet<String>>,
+  recorded: &HashMap<String, BTreeSet<String>>,
 ) -> Result<Vec<String>> {
-  let mut wakes: BTreeMap<&str, Vec<&Job>> = BTreeMap::new();
+  let mut wakes: BTreeMap<String, Vec<Wake>> = BTreeMap::new();
   let mut unrouted: Vec<(&Job, String)> = Vec::new();
   for job in &alert.jobs {
-    let sessions = found.get(&lookup::key(job));
+    let key = lookup::key(job);
+    let from_log = found.get(&key);
+    let sessions = from_log.or_else(|| recorded.get(&key));
     match sessions.map(|sessions| sessions.iter().collect::<Vec<_>>()).as_deref() {
       Some([session]) => match unavailable(features, session).await? {
-        Some(reason) => unrouted.push((job, format!("{reason}: {session}"))),
-        None => wakes.entry(session).or_default().push(job),
+        None => wakes.entry(session.to_string()).or_default().push(Wake { job, via: None }),
+        Some(reason) => match ended_worker_parent(features, session).await? {
+          Some(parent) => match unavailable(features, &parent).await? {
+            None => {
+              wakes.entry(parent).or_default().push(Wake { job, via: Some(session.to_string()) })
+            }
+            Some(why) => unrouted.push((
+              job,
+              format!("{reason}: {session}; its parent {parent} cannot take a turn ({why})"),
+            )),
+          },
+          None => unrouted.push((job, format!("{reason}: {session}"))),
+        },
       },
-      Some(many) => unrouted.push((
-        job,
-        format!(
-          "several sessions submitted it: {}",
-          many.iter().map(|session| session.as_str()).collect::<Vec<_>>().join(", ")
-        ),
-      )),
+      Some(many) => {
+        let sessions = many.iter().map(|session| session.as_str()).collect::<Vec<_>>().join(", ");
+        let reason = if from_log.is_some() {
+          format!("several sessions submitted it: {sessions}")
+        } else {
+          format!("several sessions' records name it: {sessions}")
+        };
+        unrouted.push((job, reason));
+      }
       None => unrouted.push((job, "no session submitted it".to_string())),
     }
   }
@@ -217,23 +302,31 @@ async fn handle(
   let posted = posted_line(posted_at(&alert.ts)?);
   if let Some(link) = &link {
     for (session, jobs) in wakes {
-      if let Some(reason) = unavailable(features, session).await? {
-        unrouted.extend(jobs.into_iter().map(|job| (job, format!("{reason}: {session}"))));
+      if let Some(reason) = unavailable(features, &session).await? {
+        unrouted.extend(jobs.into_iter().map(|wake| (wake.job, format!("{reason}: {session}"))));
         continue;
       }
       let input_id = format!("job-notice:{}:{}", settings.channel, alert.ts);
+      let wake_jobs = jobs.iter().map(|wake| wake.job).collect::<Vec<_>>();
       let woken = handles
         .triggers
-        .admit_wake(session, &input_id, &wake_text(&alert.text, &posted, link, &jobs))
+        .admit_wake(&session, &input_id, &wake_text(&alert.text, &posted, link, &wake_jobs))
         .await?;
       // Dispatch can retain the input as history if the task closed during admission.
-      let reason =
-        if woken { unavailable(features, session).await? } else { Some("its session is archived") };
-      for job in jobs {
+      let reason = if woken {
+        unavailable(features, &session).await?
+      } else {
+        Some("its session is archived")
+      };
+      for wake in jobs {
         if let Some(reason) = reason {
-          unrouted.push((job, format!("{reason}: {session}")));
+          unrouted.push((wake.job, format!("{reason}: {session}")));
         } else {
-          outcomes.push((job.label(), format!("woke session {session}")));
+          let outcome = match &wake.via {
+            Some(worker) => format!("woke session {session} (parent of ended worker {worker})"),
+            None => format!("woke session {session}"),
+          };
+          outcomes.push((wake.job.label(), outcome));
         }
       }
     }
@@ -279,6 +372,27 @@ async fn handle(
       })
       .collect(),
   )
+}
+
+/// The parent of `session_id` when it is a worker whose task has ended, else None. An ended worker cannot
+/// take a turn; the job goes to the manager that ran it.
+async fn ended_worker_parent(
+  features: &FeatureContext,
+  session_id: &str,
+) -> Result<Option<String>> {
+  let meta = match features.store.load_task_meta(session_id).await {
+    Ok(meta) => meta,
+    Err(StoreError::NotFound(_)) => return Ok(None),
+    Err(error) => return Err(error.into()),
+  };
+  if meta.profile != TaskProfile::Worker {
+    return Ok(None);
+  }
+  // An open worker is blocked for another reason, such as a closed ancestor; it has not ended.
+  if meta.status != SessionStatus::Archived && features.store.task_state(session_id)? == "open" {
+    return Ok(None);
+  }
+  Ok(meta.task_parent_id)
 }
 
 /// Why `session_id` cannot take a turn, or None when it can.

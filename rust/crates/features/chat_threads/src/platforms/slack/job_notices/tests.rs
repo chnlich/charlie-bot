@@ -12,8 +12,9 @@ use charliebot_core::event_types;
 use charliebot_store::CreateTask;
 use charliebot_store::TaskCaller;
 use charliebot_store::layout;
-use charliebot_store::metadata::TaskProfile;
+use charliebot_store::metadata::{TaskProfile, TaskSpec};
 use charliebot_tasks::completion::ArchiveAuthority;
+use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::Barrier;
@@ -203,6 +204,67 @@ impl World {
     fs::write(run.join("agent.raw.ndjson"), lines).unwrap();
     let chat_log = layout::chat_events_path(&dir);
     assert!(chat_log.is_file() || fs::write(chat_log, "").is_ok());
+  }
+
+  /// The `*Job:*` card a warning's thread reply carries, as the alert bot posts it.
+  fn job_card(&self, ts: &str, id: &str, name: &str) {
+    let text = format!("*Job:* `{id}` {name} · L1 · 1 GPUs");
+    let reply = json!({"user": BOT, "attachments": [{"blocks": [{"text": {"text": text}}]}]});
+    self.slack.lock().unwrap().replies.insert(ts.to_string(), vec![reply]);
+  }
+
+  /// A launch record of the session whose recorded command is `cmd`, written at `at`.
+  fn launch(&self, session_id: &str, tag: &str, at: SystemTime, cmd: &str) {
+    let dir = self
+      .home
+      .features
+      .config
+      .get()
+      .unwrap()
+      .sessions_dir()
+      .join(session_id)
+      .join("launches")
+      .join(tag);
+    fs::create_dir_all(&dir).unwrap();
+    let record = json!({
+      "launch_id": tag, "session_id": session_id, "host": "test", "pid": 1, "cwd": "~",
+      "cmd": cmd, "started_at": rfc3339(at), "log": "/x/log", "exit_file": "/x/exit",
+    });
+    fs::write(dir.join("metadata.json"), record.to_string()).unwrap();
+  }
+
+  /// A trigger record of the session whose wake message is `message`, written at `at`.
+  fn trigger(&self, session_id: &str, tag: &str, at: SystemTime, message: &str, ended: bool) {
+    let dir =
+      self.home.features.config.get().unwrap().sessions_dir().join(session_id).join("triggers");
+    let dir = if ended { dir.join("ended") } else { dir };
+    fs::create_dir_all(&dir).unwrap();
+    let record = json!({
+      "id": tag, "session_id": session_id, "fire_at": rfc3339(at), "message": message,
+      "created_at": rfc3339(at), "status": "pending", "fired_at": null, "watch_targets": [],
+    });
+    fs::write(dir.join(format!("{tag}.json")), record.to_string()).unwrap();
+  }
+
+  /// A worker session under the manager `parent`.
+  async fn worker(&self, session_id: &str, parent: &str) {
+    let request = CreateTask {
+      request_id: format!("session-{session_id}"),
+      task_parent_id: Some(parent.to_string()),
+      profile: TaskProfile::Worker,
+      task: Some(TaskSpec { goal: "the worker's task".to_string(), ..TaskSpec::default() }),
+      name: Some(format!("session {session_id}")),
+      backend: Some("synthetic-slack".to_string()),
+      group: None,
+      session_id: Some(session_id.to_string()),
+    };
+    self
+      .home
+      .features
+      .store
+      .create_task(request, TaskCaller::System, Map::new())
+      .await
+      .expect("the worker session is created");
   }
 
   /// The contents of the wakes stored in the session.
@@ -499,4 +561,163 @@ async fn a_failure_post_waits_for_its_job_list() {
   world.slack.lock().unwrap().replies.insert(ts, list);
   world.fire(soon).await.unwrap();
   assert_eq!(world.wakes("trainer").len(), 1);
+}
+
+fn rfc3339(at: SystemTime) -> String {
+  DateTime::<Utc>::from(at).to_rfc3339()
+}
+
+/// A record time before every post the world makes: the posts sit about ten minutes in the past.
+fn before_posts() -> SystemTime {
+  SystemTime::now() - Duration::from_secs(700)
+}
+
+#[tokio::test]
+async fn launch_and_trigger_records_name_the_session_the_submit_output_missed() {
+  let mut world = World::new().await;
+  // 7001: no run log names it; a trigger record names the run id.
+  world.home.plain_session("watcher").await;
+  world.trigger("watcher", "t1", before_posts(), "watch east-k8s-7001 ended", true);
+  // 7002: a launch record names the job file; the warning's thread names the job.
+  world.home.plain_session("runner").await;
+  world.launch("runner", "l1", before_posts(), "bash $F/run.sh stars/train-x.star");
+  world.idle("7001", ACCOUNT);
+  let ts = world.idle("7002", ACCOUNT);
+  world.job_card(&ts, "7002", "train-x");
+  world.fire_now().await.unwrap();
+  assert_eq!(world.wakes("watcher").len(), 1);
+  assert!(world.wakes("watcher")[0].contains("#7001 on east-k8s"));
+  assert_eq!(world.wakes("runner").len(), 1);
+  assert!(world.wakes("runner")[0].contains("#7002 on east-k8s"));
+  assert!(world.wakes(FALLBACK).is_empty());
+  assert!(world.sent().is_empty());
+}
+
+#[tokio::test]
+async fn two_sessions_whose_records_name_the_job_send_it_to_the_fallback() {
+  let mut world = World::new().await;
+  for session in ["one", "two"] {
+    world.home.plain_session(session).await;
+    world.launch(session, "l1", before_posts(), "bash stars/train-x.star");
+  }
+  let ts = world.idle("7002", ACCOUNT);
+  world.job_card(&ts, "7002", "train-x");
+  world.fire_now().await.unwrap();
+  let fallback = world.wakes(FALLBACK);
+  assert_eq!(fallback.len(), 1);
+  assert!(fallback[0].contains("several sessions' records name it"), "{}", fallback[0]);
+  assert!(fallback[0].contains("one") && fallback[0].contains("two"), "{}", fallback[0]);
+  for session in ["one", "two"] {
+    assert!(world.wakes(session).is_empty(), "{session}");
+  }
+  assert!(world.sent().is_empty());
+}
+
+#[tokio::test]
+async fn a_record_written_after_the_alert_is_ignored() {
+  let mut world = World::new().await;
+  world.home.plain_session("late").await;
+  // The record's own time is after the post's, though its file is new.
+  world.launch(
+    "late",
+    "l1",
+    SystemTime::now() - Duration::from_secs(60),
+    "bash stars/train-x.star",
+  );
+  let ts = world.idle("7002", ACCOUNT);
+  world.job_card(&ts, "7002", "train-x");
+  world.fire_now().await.unwrap();
+  assert!(world.wakes("late").is_empty());
+  let fallback = world.wakes(FALLBACK);
+  assert_eq!(fallback.len(), 1);
+  assert!(fallback[0].contains("no session submitted it"), "{}", fallback[0]);
+  assert!(world.sent().is_empty());
+}
+
+#[tokio::test]
+async fn an_ended_worker_sends_the_job_to_its_open_parent() {
+  let mut world = World::new().await;
+  world.home.plain_session("manager").await;
+  world.worker("worker1", "manager").await;
+  world.worker("worker2", "manager").await;
+  world.home.plain_session("other-manager").await;
+  world.worker("worker3", "other-manager").await;
+  world.launch("worker1", "l1", before_posts(), "bash stars/train-x.star");
+  world.launch("worker2", "l1", before_posts(), "bash stars/train-y.star");
+  world.launch("worker3", "l1", before_posts(), "bash stars/train-z.star");
+  let store = &world.home.features.store;
+  for (worker, outcome) in [("worker1", "completed"), ("worker2", "completed")] {
+    store
+      .persist_and_broadcast(
+        worker,
+        json!({"id": format!("close-{worker}"), "type": "task_closed", "outcome": outcome}),
+      )
+      .await
+      .unwrap();
+  }
+  let ts1 = world.idle("7001", ACCOUNT);
+  world.job_card(&ts1, "7001", "train-x");
+  let ts2 = world.idle("7002", ACCOUNT);
+  world.job_card(&ts2, "7002", "train-y");
+  // worker3 still runs: it takes the wake itself.
+  let ts3 = world.idle("7003", ACCOUNT);
+  world.job_card(&ts3, "7003", "train-z");
+  world.fire_now().await.unwrap();
+  // worker1 and worker2 ended: their open parent takes each job in its own post's wake.
+  let manager = world.wakes("manager");
+  assert_eq!(manager.len(), 2, "{manager:?}");
+  assert!(manager[0].contains("#7001 on east-k8s"), "{}", manager[0]);
+  assert!(manager[1].contains("#7002 on east-k8s"), "{}", manager[1]);
+  // worker3 is open: the wake path accepts a running worker.
+  assert_eq!(world.wakes("worker3").len(), 1);
+  assert!(world.wakes("worker3")[0].contains("#7003 on east-k8s"));
+  assert!(world.wakes("other-manager").is_empty());
+  for worker in ["worker1", "worker2"] {
+    assert!(world.wakes(worker).is_empty(), "{worker}");
+  }
+  assert!(world.wakes(FALLBACK).is_empty());
+  assert!(world.sent().is_empty());
+}
+
+#[tokio::test]
+async fn an_ended_worker_with_a_closed_parent_goes_to_the_fallback() {
+  let mut world = World::new().await;
+  world.home.plain_session("manager").await;
+  world.worker("worker1", "manager").await;
+  world.launch("worker1", "l1", before_posts(), "bash stars/train-x.star");
+  let store = &world.home.features.store;
+  for session in ["worker1", "manager"] {
+    store
+      .persist_and_broadcast(
+        session,
+        json!({"id": format!("close-{session}"), "type": "task_closed", "outcome": "completed"}),
+      )
+      .await
+      .unwrap();
+  }
+  let ts = world.idle("7001", ACCOUNT);
+  world.job_card(&ts, "7001", "train-x");
+  world.fire_now().await.unwrap();
+  assert!(world.wakes("worker1").is_empty());
+  assert!(world.wakes("manager").is_empty());
+  let fallback = world.wakes(FALLBACK);
+  assert_eq!(fallback.len(), 1);
+  assert!(fallback[0].contains("its session is closed"), "{}", fallback[0]);
+  assert!(fallback[0].contains("worker1") && fallback[0].contains("manager"), "{}", fallback[0]);
+  assert!(world.sent().is_empty());
+}
+
+#[tokio::test]
+async fn a_record_with_the_run_id_outranks_one_with_only_the_job_name() {
+  let mut world = World::new().await;
+  world.home.plain_session("by-id").await;
+  world.home.plain_session("by-name").await;
+  world.trigger("by-id", "t1", before_posts(), "watch east-k8s-7002 ended", false);
+  world.launch("by-name", "l1", before_posts(), "bash stars/train-x.star");
+  let ts = world.idle("7002", ACCOUNT);
+  world.job_card(&ts, "7002", "train-x");
+  world.fire_now().await.unwrap();
+  assert_eq!(world.wakes("by-id").len(), 1);
+  assert!(world.wakes("by-name").is_empty());
+  assert!(world.wakes(FALLBACK).is_empty());
 }

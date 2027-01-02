@@ -10,9 +10,10 @@ use serde_json::Value;
 /// The part of a field that ends the parts of a one-line alert.
 const SEPARATOR: &str = " · ";
 
-/// A job line in the thread of a failure alert: ``• *cluster* `#id` name — …``.
+/// A job line in the thread of a failure alert: ``• *cluster* `#id` name — …``. The name is optional: a line
+/// that does not carry it still names the job.
 static JOB_LINE: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"• \*([A-Za-z0-9_-]+)\* `#([A-Za-z0-9_-]+)`[^\n]*")
+  Regex::new(r"• \*([A-Za-z0-9_-]+)\* `#([A-Za-z0-9_-]+)`(?: (\S+) — )?[^\n]*")
     .expect("the job line pattern is valid")
 });
 static FAILED_HEAD: LazyLock<Regex> = LazyLock::new(|| {
@@ -57,12 +58,20 @@ static STAR_NAME: LazyLock<Regex> =
 /// `` `<text>` `` inside a stop's job label.
 static BACKTICK: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"`([^`\n]+)`").expect("the quoted pattern is valid"));
+/// The `*Job:*` card a warning's thread reply carries: ``*Job:* `id` name · …``.
+static JOB_FIELD: LazyLock<Regex> = LazyLock::new(|| {
+  Regex::new(r"\*Job:\*\s*`([^`\n]+)`\s+([^·\n]+?)\s*(?:·|\n|$)")
+    .expect("the job field pattern is valid")
+});
 
 /// A job an alert names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Job {
   pub(super) cluster: String,
   pub(super) id: String,
+  /// The job file's name, such as `train-x` for `stars/train-x.star`. `None` when the post does not
+  /// carry it: a warning keeps it in a thread reply that the handler reads only when it needs it.
+  pub(super) name: Option<String>,
   /// The alert's own words about the job: a warning's rule and deadline, a stop list's line, a failure
   /// alert's line. Empty for a stop notice, whose post already says it all.
   pub(super) line: String,
@@ -120,6 +129,7 @@ pub(super) fn read_alert(message: &Value, bot: &str, account: &str, person: &str
       let job = Job {
         cluster: cluster.clone(),
         id: stop_job_id(&found[1]),
+        name: stop_job_name(&found[1]),
         line: line.strip_prefix("• ").unwrap_or(line).to_string(),
       };
       if !jobs.iter().any(|seen| seen.cluster == job.cluster && seen.id == job.id) {
@@ -136,6 +146,7 @@ pub(super) fn read_alert(message: &Value, bot: &str, account: &str, person: &str
     let job = Job {
       cluster: found[1].to_string(),
       id: stop_job_id(&found[3]),
+      name: stop_job_name(&found[3]),
       line: text
         .lines()
         .last()
@@ -157,7 +168,7 @@ pub(super) fn read_alert(message: &Value, bot: &str, account: &str, person: &str
   }
   let cluster = parts[1].trim_matches('*').to_string();
   let id = parts[2].strip_prefix("`#")?.strip_suffix('`')?.to_string();
-  Some(Kind::Jobs(vec![Job { cluster, id, line: parts[4..].join(SEPARATOR) }]))
+  Some(Kind::Jobs(vec![Job { cluster, id, name: None, line: parts[4..].join(SEPARATOR) }]))
 }
 
 /// The id a stop's job is found by: its envelope number, else the name or quoted text of its label.
@@ -173,6 +184,17 @@ fn stop_job_id(label: &str) -> String {
   label.trim().to_string()
 }
 
+/// The job-file name a stop's label carries: its `*name*` or `` `name` ``, when it has one. A label that names
+/// the job only by its envelope number gives None.
+fn stop_job_name(label: &str) -> Option<String> {
+  for pattern in [&*STAR_NAME, &*BACKTICK] {
+    if let Some(found) = pattern.captures(label) {
+      return Some(found[1].to_string());
+    }
+  }
+  None
+}
+
 /// The jobs that the alert bot's replies list, each once, in their order. The lines sit in blocks or attachments, so
 /// every string of a reply is read.
 pub(super) fn listed_jobs(replies: &[Value], bot: &str) -> Vec<Job> {
@@ -185,12 +207,33 @@ pub(super) fn listed_jobs(replies: &[Value], bot: &str) -> Vec<Job> {
       for found in JOB_LINE.captures_iter(text) {
         let (cluster, id) = (found[1].to_string(), found[2].to_string());
         if !jobs.iter().any(|job| job.cluster == cluster && job.id == id) {
-          jobs.push(Job { cluster, id, line: found[0].to_string() });
+          let name = found.get(3).map(|name| name.as_str().to_string());
+          jobs.push(Job { cluster, id, name, line: found[0].to_string() });
         }
       }
     });
   }
   jobs
+}
+
+/// The `(id, name)` pairs the alert bot's `*Job:*` cards name in a post's replies, from the bot's replies
+/// only. A warning's own text does not carry the job's name; its thread does.
+pub(super) fn reply_names(replies: &[Value], bot: &str) -> Vec<(String, String)> {
+  let mut names: Vec<(String, String)> = Vec::new();
+  let from_bot = |reply: &&Value| {
+    [USER, BOT_ID].iter().any(|name| reply.get(*name).and_then(Value::as_str) == Some(bot))
+  };
+  for reply in replies.iter().filter(from_bot) {
+    each_string(reply, &mut |text| {
+      for found in JOB_FIELD.captures_iter(text) {
+        let pair = (found[1].to_string(), found[2].trim().to_string());
+        if !names.contains(&pair) {
+          names.push(pair);
+        }
+      }
+    });
+  }
+  names
 }
 
 fn each_string(value: &Value, read: &mut impl FnMut(&str)) {

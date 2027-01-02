@@ -685,11 +685,11 @@ fn launch_watch(launch: &Launch) -> WatchSpec {
 }
 
 fn launch_dir(sessions_dir: &Path, session_id: &str, launch_id: &str) -> PathBuf {
-  sessions_dir.join(session_id).join("launches").join(launch_id)
+  charliebot_store::layout::launches_dir(&sessions_dir.join(session_id)).join(launch_id)
 }
 
-/// The launch record's file name in a launch directory. The launch record is the CLI's own file kind: only this
-/// command writes it, and no server module reads it. Its name is the metadata file name the core owns.
+/// The launch record's file name in a launch directory. Only this command writes the record; the
+/// `job_notices` handler reads it to find a job's session. Its name is the metadata file name the core owns.
 const LAUNCH_RECORD_FILE_NAME: &str = charliebot_core::metadata_slot::METADATA_FILE_NAME;
 
 /// The launch record's path in one launch directory.

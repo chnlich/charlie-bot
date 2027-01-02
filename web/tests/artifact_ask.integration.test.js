@@ -2194,3 +2194,169 @@ test('a line break inside one of two passages reads as a space, and text the pag
   const [value] = await selectAndOpen(html, ['#a', 0], ['#b', 5]);
   assert.equal(value, '“揉十分钟 再醒发一次” “烤四十分钟” ');
 });
+
+// Opens the passage's box on a page with no kept question; with `question`, asks it and waits for `answer`.
+async function openBox(size, question, answer = '单位沿用配料表里的写法。') {
+  await resize(size);
+  stub.read = {state: 'done', seconds: 3, answer, lookups: []};
+  await freshPage([]);
+  await page.evaluate(OPEN);
+  if (!question) return;
+  await page.evaluate(ask(question));
+  await waitFor('!!document.querySelector(".__cbc-answer")', 'the answer');
+}
+
+const rectOf = (selector) => `document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect().toJSON()`;
+const HEIGHT = `${FIELD}.offsetHeight`;
+const typeInField = (value) => `(() => { const field = ${FIELD}; field.value = ${JSON.stringify(value)}; `
+  + 'field.dispatchEvent(new Event("input", {bubbles: true})); })()';
+const frames = () => sleep(100);
+
+test('a low, wide window has the thread beside the text field and no shortcut buttons while a box is open', async () => {
+  for (const [width, height] of [[1280, 637], [960, 477]]) {
+    await openBox({width, height, touch: false});
+    assert.equal(await page.evaluate(HEIGHT), 64, 'the field of a new box');
+    await openBox({width, height, touch: false}, '单位怎么处理？', '单位沿用配料表里的写法。\n\n'.repeat(12));
+    await frames();
+    if (width === 960) await saveProofScreenshot(page);
+    const thread = await page.evaluate(rectOf('.__cbc-thread'));
+    const field = await page.evaluate(rectOf('.__cbc-popover textarea'));
+    const buttons = await page.evaluate(rectOf('.__cbc-popover .__cbc-actions'));
+    assert.ok(thread.right <= field.left && thread.right <= buttons.left, 'the thread stands at the left');
+    assert.ok(field.width < 320 && field.top >= 0 && buttons.bottom <= height, JSON.stringify({field, buttons}));
+    assert.equal(await page.evaluate(`${rectOf('.__cbc-shortcuts')}.height`), 0);
+    await page.evaluate(click('Close'));
+    await frames();
+    assert.ok(await page.evaluate(`${rectOf('.__cbc-shortcuts')}.height`) > 0, 'the shortcut buttons come back');
+  }
+});
+
+test('a long draft in a new box of a low window keeps the buttons inside the window', async () => {
+  for (const [width, height, touch] of [[960, 477, false], [830, 411, true], [411, 830, true]]) {
+    await openBox({width, height, touch});
+    await page.evaluate(typeInField('很长的一行\n'.repeat(60)));
+    await frames();
+    const buttons = await page.evaluate(rectOf('.__cbc-popover .__cbc-actions'));
+    assert.ok(buttons.bottom <= height, `${width}x${height}: ${buttons.bottom}`);
+  }
+});
+
+test('the answer to a very long question is in sight when it arrives', async () => {
+  const long = Array.from({length: 30}, (_, i) => `第 ${i + 1} 次的面团发得慢，室温大概十八度。`).join('\n');
+  for (const size of [{width: 1280, height: 900, touch: false}, {width: 411, height: 830, touch: true}]) {
+    await openBox(size, long);
+    await frames();
+    if (size.touch) await saveProofScreenshot(page);
+    const thread = await page.evaluate(rectOf('.__cbc-thread'));
+    const question = await page.evaluate(rectOf('.__cbc-question'));
+    const answer = await page.evaluate(rectOf('.__cbc-answer'));
+    assert.ok(answer.top + 18 <= thread.bottom, `${size.width}: ${answer.top} under ${thread.bottom}`);
+    assert.ok(question.height < 100, `${question.height}`);
+    assert.equal(await page.evaluate('(() => { const q = document.querySelector(".__cbc-question");'
+      + ' return q.scrollHeight > q.clientHeight && getComputedStyle(q).overflowY; })()'), 'auto');
+  }
+});
+
+test('Ctrl+Enter during an input method\'s composition neither asks nor comments', async () => {
+  const press = async () => {
+    for (const type of ['rawKeyDown', 'keyUp']) {
+      await page.send('Input.dispatchKeyEvent', {type, key: 'Enter', code: 'Enter', modifiers: 2,
+        windowsVirtualKeyCode: 13});
+    }
+    await frames();
+  };
+  const compose = async () => {
+    await page.evaluate(`${FIELD}.focus()`);
+    await page.send('Input.imeSetComposition', {text: 'zhe yang', selectionStart: 8, selectionEnd: 8});
+    await press();
+  };
+  const pending = () => page.evaluate('window.__cbcArtifactParts.commentState.pending.length');
+
+  for (const question of [undefined, '单位呢？']) {
+    await openBox({width: 1280, height: 900, touch: false}, question);
+    const asked = stub.asked.length;
+    await compose();
+    if (question) await saveProofScreenshot(page);
+    assert.equal(stub.asked.length, asked, 'no question');
+    assert.equal(await pending(), 0, 'no comment');
+    assert.equal(await page.evaluate(FIELD_VALUE), 'zhe yang', 'the box stays');
+    await page.send('Input.insertText', {text: '这样'});
+    await press();
+    assert.equal(question ? stub.asked.length - asked : await pending(), 1, 'the keys work after the composition');
+  }
+});
+
+test('the text field grows with its text up to a limit and goes back when emptied', async () => {
+  const long = '很长的一行\n'.repeat(60);
+  for (const [size, question, share] of [
+    [{width: 1920, height: 955, touch: false}, undefined, 0.5],
+    [{width: 1920, height: 955, touch: false}, '单位呢？', 0.3],
+    [{width: 411, height: 830, touch: true}, '单位呢？', 0.18],
+  ]) {
+    await openBox(size, question);
+    await frames();
+    const first = await page.evaluate(HEIGHT);
+    assert.equal(first, question ? 44 : 140);
+    const top = await page.evaluate(`${rectOf('.__cbc-popover')}.top`);
+    await page.evaluate(typeInField('很长的一行\n'.repeat(5)));
+    await frames();
+    if (question && !size.touch) {
+      await saveProofScreenshot(page);
+      assert.ok(await page.evaluate(HEIGHT) > first, 'the field grows');
+      assert.ok(Math.abs(await page.evaluate(`${rectOf('.__cbc-popover')}.top`) - top) <= 1,
+        'the box stays level with its passage');
+    }
+    await page.evaluate(typeInField(long));
+    await frames();
+    const grown = await page.evaluate(HEIGHT);
+    assert.ok(Math.abs(grown - size.height * share) <= 1, `${grown} for ${size.height * share}`);
+    assert.ok(await page.evaluate(`${FIELD}.scrollHeight > ${FIELD}.clientHeight`), 'then it scrolls');
+    await page.evaluate(typeInField(''));
+    await frames();
+    assert.equal(await page.evaluate(HEIGHT), first);
+  }
+});
+
+test('a long draft under a long answer leaves the tray in the window', async () => {
+  await openBox({width: 1920, height: 955, touch: false}, '单位呢？', '单位沿用配料表里的写法。\n\n'.repeat(40));
+  await page.evaluate(typeInField('很长的一行\n'.repeat(60)));
+  await frames();
+  assert.ok(await page.evaluate(`${rectOf('.__cbc-tray')}.bottom <= innerHeight`), 'the tray stays in the window');
+});
+
+test('with no hover, a box opened on a conversation leaves the text field without the focus', async () => {
+  const focused = () => page.evaluate('document.activeElement.tagName');
+  for (const touch of [true, false]) {
+    await openBox({width: 411, height: 830, touch});
+    assert.equal(await focused(), 'TEXTAREA', 'a new box');
+    await page.evaluate(ask('单位呢？'));
+    await waitFor('!!document.querySelector(".__cbc-answer")', 'the answer');
+    await page.evaluate(click('Close'));
+    await page.evaluate(OPEN);
+    if (touch) await saveProofScreenshot(page);
+    assert.equal(await focused(), touch ? 'DIV' : 'TEXTAREA');
+    await page.evaluate(click('Close'));
+    await page.evaluate('window.__cbcArtifactParts.openPopover(document.getElementById("passage"), "半杯")');
+    assert.equal(await focused(), 'TEXTAREA', 'a box that a selection opens');
+  }
+});
+
+test('a pasted file is said not to be added, until the next typing', async () => {
+  const paste = (type, words) => page.evaluate(`(() => { const data = new DataTransfer();`
+    + ` data.items.add(new File([new Uint8Array(9)], "a", {type: ${JSON.stringify(type)}}));`
+    + (words ? ` data.setData("text/plain", ${JSON.stringify(words)});` : '')
+    + ` ${FIELD}.dispatchEvent(new ClipboardEvent("paste", {clipboardData: data, bubbles: true})); })()`);
+  await openBox({width: 1280, height: 900, touch: false});
+  await paste('image/png', 'words');
+  assert.equal(await page.evaluate(ERROR), '');
+  await paste('image/png');
+  await saveProofScreenshot(page);
+  assert.equal(await page.evaluate(ERROR), 'Only text can be sent here. The picture was not added.');
+  await page.evaluate(typeInField('这块为什么是黑的？'));
+  assert.equal(await page.evaluate(ERROR), '');
+  await paste('application/pdf');
+  assert.equal(await page.evaluate(ERROR), 'Only text can be sent here. The file was not added.');
+  await page.evaluate('sessionStorage.clear()');
+  await resize({width: 1280, height: 900, touch: false});
+  await load();
+});

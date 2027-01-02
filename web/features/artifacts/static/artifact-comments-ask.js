@@ -24,6 +24,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     // What a question still running has as its answer in the `earlier` exchanges of a later one.
     var NO_ANSWER_YET = '(No answer yet: this question is still being looked up.)';
     var EMPTY_QUESTION = 'Type a question, then Ask now.';
+    var PICTURE_NOT_ADDED = 'Only text can be sent here. The picture was not added.';
+    var FILE_NOT_ADDED = 'Only text can be sent here. The file was not added.';
     // A turn is one question of a passage and its end. Its `answered_at` is the time of the server's record of the
     // answer, and tells a turn apart from another. Its `so_far` is the text of a working question. The tab does not keep
     // it: a read of the question brings it.
@@ -872,8 +874,14 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         draftsChanged();
       }
       textarea.addEventListener('input', function() {
-        if (errorLine.textContent === EMPTY_QUESTION) restoreStanding(here);
+        if ([EMPTY_QUESTION, PICTURE_NOT_ADDED, FILE_NOT_ADDED].includes(errorLine.textContent)) restoreStanding(here);
         saveText();
+      });
+      textarea.addEventListener('paste', function(event) {
+        var data = event.clipboardData;
+        if (!data || !data.files.length || data.getData('text/plain')) return;
+        var picture = Array.from(data.files).every(file => file.type.startsWith('image/'));
+        setPopoverError(node, picture ? PICTURE_NOT_ADDED : FILE_NOT_ADDED);
       });
       node.clearText = function() {
         textarea.value = '';

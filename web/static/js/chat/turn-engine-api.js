@@ -93,8 +93,7 @@
     // or the empty-state row, the shown rows, and the stream holder (hidden: the
     // streaming output sits in it, off the list). A worker session's For you
     // holds its one summary card and no empty-state row; the rows the rules show
-    // there follow it (the refused sends' rows, for-you.js). Each reply of a
-    // finished round carries the round's button group in its bubble's time row.
+    // there follow it (the refused sends' rows, for-you.js).
     syncForYouChildren() {
       const children = [];
       const worker = registered.forYouRules.isWorker();
@@ -121,14 +120,10 @@
       // older pages remain, and the pagination sentinel alone reports the reading.
       const unread = !worker && !shown.length && this.newSince.hasMoreOlder;
       if (!worker && !shown.length && !unread) children.push(this.forYouEmptyNode());
-      const roundEnds = registered.forYouRules.roundButtonRows(all);
       for (const entry of shown) {
         if (!worker && entry === newSince.anchor) children.push(this.newSinceNode(newSince));
         children.push(this.forYouEntryNode(entry));
         Chat.AlsoIn.attach(entry, postsOf.get(entry), this.sessionId);
-        const roundEnd = roundEnds.get(entry);
-        if (!roundEnd) continue;
-        this.attachRoundButtons(entry, roundEnd);
       }
       if (newSince.kind === 'line' && !unread) children.push(this.newSinceNode(newSince));
       children.push(this.forYouHolderNode());
@@ -138,23 +133,10 @@
         if (this.onForYouFirstRow) this.onForYouFirstRow();
       }
     },
-    // Hangs the round's button group on the reply bubble's time row. The
-    // attach recomputes from the reply and the round-end event on every
-    // projection. The group is rebuilt from the current rating state;
-    // the page's group stays when its markup is the same.
-    attachRoundButtons(entry, roundEnd) {
-      if (!entry.node) return;
-      const timeRow = entry.node.querySelector('.bubble-time-row');
-      if (!timeRow) return;
-      const group = Chat.buildRoundButtonGroup(this.sessionId, roundEnd);
-      Chat.repaintRoundButtons(group);
-      const stale = timeRow.querySelector('.round-buttons');
-      if (stale && stale.dataset.roundId === group.dataset.roundId && stale.innerHTML === group.innerHTML) return;
-      if (stale) stale.remove();
-      timeRow.appendChild(group);
-    },
     forYouEntryNode(entry) {
+      // A node already built missed the ratings set while another view held the list.
       if (!entry.ready) this.renderAtom(entry, true);
+      else Chat.repaintRoundButtons(entry.node);
       return entry.node;
     },
     forYouEmptyNode() {

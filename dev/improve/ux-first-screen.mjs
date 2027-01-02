@@ -64,8 +64,8 @@ const NEWEST_BEFORE = Number.MAX_SAFE_INTEGER;
 const RELAY_TEXT = 'ux first-screen check: one newer event for the stored copy';
 // The run states that a run in flight holds; a run in any other state has ended.
 const IN_FLIGHT = new Set(['queued', 'running']);
-// The round's marker is a separator whose kind is not run_end: the page hangs the round's button group on it
-// (for-you.js gives no group to a run_end round), so a run_end separator is not the marker.
+// The round's marker is a separator whose kind is not run_end: Everything hangs the round's button group on it, and a
+// run_end separator carries none, so a run_end separator is not the marker.
 const SEPARATOR_ROLE = 'separator';
 const RUN_END_KIND = 'run_end';
 // The catch-up marker: the attribute that the page sets on the chat list when catch-up ends, with the value that means
@@ -107,7 +107,7 @@ function recorder(boundMs, marker) {
   const carriesMessage = (el) => el.matches(NODES) || el.querySelector(NODES) !== null;
   // The keys of the rewritten nodes a run event names, for a reader who checks that they are the same nodes.
   const REWRITE_KEYS_KEPT = 5;
-  // A round-button group carries the event index of the round end it belongs to.
+  // A round-button group carries the event index of the event it acts on: a reply, or a round end.
   const ROUND_GROUP = '[data-round-event-index]';
   const at = () => Math.round(performance.now() * 10) / 10;
   const list = () => document.getElementById('messages');

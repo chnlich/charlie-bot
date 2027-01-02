@@ -87,17 +87,10 @@
     return msg.id != null && msg.id !== '' && Boolean(msg.role);
   }
 
-  // The placement rule for the round buttons: the view placing a node decides
-  // whether it carries its round's group. Everything strips the group a
-  // For-you placement hung on the shared reply node, so a round keeps the one
-  // group its separator hosts. The separator's own group sits on the
-  // separator node, never inside a reply's bubble, and is never stripped.
+  // The buttons that open a folded post belong to For you alone, so Everything takes them off the shared reply node.
   function stripForYouAdditions(entry) {
     if (!entry.node) return;
     Chat.AlsoIn.strip(entry);
-    const timeRow = entry.node.querySelector('.bubble-time-row');
-    const group = timeRow && timeRow.querySelector('.round-buttons');
-    if (group) group.remove();
   }
 
   function contentChars(entry) {
@@ -187,8 +180,7 @@
       this.forYouHolder = null;
       // The For-you rows before the first screen (the bootstrap's older_for_you), oldest first. They sit outside
       // `entries`: Everything projects the store alone, so these rows never show there. For you shows them above the
-      // store's rows until an older page brings the same message into the store (prependMessages). A head reply
-      // carries its round end as a separator row after it, so its round's button groups pair as the store's do.
+      // store's rows until an older page brings the same message into the store (prependMessages).
       this.forYouHead = [];
       // The first For-you row this view paints calls the mount's onForYouFirstRow once; null when no caller asks.
       this.onForYouFirstRow = null;

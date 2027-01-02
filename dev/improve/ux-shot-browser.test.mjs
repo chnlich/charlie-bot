@@ -247,7 +247,7 @@ const FIRST_SCREEN_FIXTURES = {
     row.replaceWith(row.cloneNode(true));
   }, 500);`),
   // Row 20 already holds a round-button group at paint; 500 ms later it replaces the group with an identical one, as
-  // attachRoundButtons does on every projection.
+  // a For-you projection that rebuilds a group would.
   '/rerender-with-round-group': fixturePage(`${NEVER_SHOWN_LINE}<div id="messages" style="height:200px;overflow:auto">`
     + `${identifiedRowsOf(1, 19)}`
     + '<div data-message-id="message-20">row 20'
@@ -265,8 +265,7 @@ const FIRST_SCREEN_FIXTURES = {
     document.querySelector('[data-message-id="message-20"]').insertAdjacentHTML('beforeend',
       '<div class="round-buttons" data-round-event-index="124">Buttons</div>');
   }, 500);`),
-  // Attaches a round-button group, event 124, to row 20 500 ms after the paint, as the For-you projection attaches a
-  // round's button group to the round's last reply. The list gets no other change.
+  // Attaches a round-button group, event 124, to row 20 500 ms after the paint. The list gets no other change.
   '/round-attach': fixturePage(`${NEVER_SHOWN_LINE}<div id="messages" style="height:200px;overflow:auto">`
     + `${identifiedRowsOf(1, 20)}</div>`, `setTimeout(() => {
     document.querySelector('[data-message-id="message-20"]').insertAdjacentHTML('beforeend',

@@ -3,7 +3,6 @@
   const isErrorRow = Chat.isErrorRow;
   const threadReplyOf = Chat.threadReplyOf;
   const summonPlatformOf = Chat.summonPlatformOf;
-  const SEPARATOR_ROLE = Chat.SEPARATOR_ROLE;
 
 // ---------------------------------------------------------------------------
 // The For-you view: the session page's reading layer for web and worker sessions.
@@ -88,12 +87,6 @@ function isRefusedSendRow(msg) {
   return msg.refused_send === true;
 }
 
-// An agent reply: a web reply, or the reply a chat thread received, a legacy line included. The roles come from
-// FOR_YOU_RULE, and threadReplyOf reads the legacy line.
-function isAgentReply(msg) {
-  return FOR_YOU_RULE.reply_roles.includes(msg.role) || SHOWN_KINDS.legacy_thread_reply(msg);
-}
-
 // Every kind of row a manager's For you shows, by name. chat_round_buttons.integration.test.js walks these names, and
 // each one must be listed there as an agent reply or as another row.
 const SHOWN_KINDS = {
@@ -157,28 +150,6 @@ function items(entries) {
       || isRefusedSendRow(entry.msg));
   }
   return settleRefusals(ordered.filter((entry) => showsInForYou(entry.msg)), ordered);
-}
-
-// The round-end message of every agent reply in a completed round, keyed by the
-// reply's entry: each of those replies carries the round's button group in its
-// bubble. The entries are the head rows followed by the store's rows, in order.
-// A round still running has no end event, so its replies carry no group. A
-// run-end round is nobody's to rate, so its replies carry none either.
-function roundButtonRows(entries) {
-  const rows = new Map();
-  if (isWorker()) return rows;
-
-  let replies = [];
-  entries.forEach((entry) => {
-    const msg = entry.msg;
-    if (isAgentReply(msg)) replies.push(entry);
-    if (msg.role !== SEPARATOR_ROLE) return;
-    if (msg.kind !== 'run_end' && msg.id && msg.event_index != null) {
-      replies.forEach((reply) => rows.set(reply, msg));
-    }
-    replies = [];
-  });
-  return rows;
 }
 
 // The row an empty For you shows, built once per session. A session with no message at all has nothing
@@ -320,7 +291,6 @@ const ForYou = {
   setSession,
   items,
   SHOWN_KINDS,
-  roundButtonRows,
   isWorker,
   registerSummaryCardRenderer,
   replaceSummaryCardRenderer,

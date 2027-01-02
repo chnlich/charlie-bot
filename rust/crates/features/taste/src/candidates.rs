@@ -272,15 +272,16 @@ fn scan_chat_log(
       }
       _ => None,
     };
-    if let Some(text) = reply {
-      previous_web_reply = Some(text.to_string());
-      scan.web_replies.push((event_time(&event, &location)?, text.to_string()));
-      continue;
-    }
+    // A rating names a reply event, or the round end event of a rating stored on a separator.
     if let Some(event_id) = event.get("id").and_then(Value::as_str)
       && let Some(&position) = rated.get(event_id)
     {
       scan.ratings[position].index = index;
+    }
+    if let Some(text) = reply {
+      previous_web_reply = Some(text.to_string());
+      scan.web_replies.push((event_time(&event, &location)?, text.to_string()));
+      continue;
     }
     let Some(text) = event_types::operator_message_text(&event) else {
       continue;
@@ -687,6 +688,23 @@ mod fixture_tests {
     let options = notes[0].trade_off_options.as_ref().unwrap();
     assert!(options.iter().any(|line| line.contains("「MVP only」")), "{options:?}");
     assert!(options.iter().any(|line| line.contains("「All of it」")), "{options:?}");
+  }
+
+  /// A rating stored on a reply marks the first message after that reply. The fixture's `m1` rating covers the other
+  /// stored form, a round end.
+  #[test]
+  fn a_thumbs_down_on_a_reply_marks_the_message_after_it() {
+    let (_temp, sessions) = fixture();
+    fs::write(
+      sessions.join(SESSION).join("metadata.json"),
+      r#"{"profile": "manager", "round_ratings": {"w1": "thumbs_down"}}"#,
+    )
+    .unwrap();
+    let downvotes: BTreeSet<CandidateSource> =
+      [CandidateSource::DownvoteReplies].into_iter().collect();
+    let candidates = collect(&sessions, since(), &downvotes, &read_plans).unwrap();
+    let texts: Vec<&str> = candidates.iter().map(|candidate| candidate.text.as_str()).collect();
+    assert_eq!(texts, ["ordinary message"]);
   }
 
   #[test]

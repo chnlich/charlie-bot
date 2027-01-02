@@ -4,7 +4,7 @@
 // ---------------------------------------------------------------------------
 // "Also in <Platform>": For you folds a chat post that repeats a web reply of its round into that reply.
 //
-// A round is the rows between two separators, as for the round buttons. A post (a thread reply, a legacy
+// A round is the rows between two separators. A post (a thread reply, a legacy
 // `Posted to <Platform>:` line included) repeats a web reply when both link the same page of this server, or when at
 // least half of the post's distinct 4-character pieces of visible text are in the reply. A folded post gets no row:
 // the reply's time row carries a button that opens the post inside the reply's bubble. Everything never shows any of
@@ -144,6 +144,8 @@
     Chat.postProcessRenderedMessages(holder);
     const timeRow = holder.querySelector('.bubble-time-row');
     const bubble = timeRow.parentElement;
+    // The web reply that holds this post has the buttons; the header takes the time alone.
+    timeRow.querySelector('.round-buttons')?.remove();
     bubble.firstElementChild.append(...timeRow.childNodes);
     timeRow.remove();
     const section = document.createElement('div');

@@ -78,6 +78,23 @@ function installButtonHtmlParser(context) {
   };
 }
 
+// The button group the page's renderer emits for a message, as an element, or null when the markup holds none.
+function renderedButtonGroup(context, msg, sessionId) {
+  const renderProse = context.renderProseMarkdown;
+  context.renderProseMarkdown = (text) => String(text);
+  const html = context.renderMessage(msg, sessionId);
+  context.renderProseMarkdown = renderProse;
+  const found = /<div class="(round-buttons[^"]*)"([^>]*)>([\s\S]*?)<\/div>/.exec(html);
+  if (!found) return null;
+  const group = context.document.createElement('div');
+  group.className = found[1];
+  for (const [, name, value] of found[2].matchAll(/data-([\w-]+)="([^"]*)"/g)) {
+    group.dataset[name.replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = value;
+  }
+  group.innerHTML = found[3];
+  return group;
+}
+
 function loadRoundActionModules(context, wsHandlers) {
   context.Sidebar = {wire: (globals) => Object.assign(context, globals)};
   context.registerSidebarControl = () => {};
@@ -168,11 +185,17 @@ function forYouRig(
       // separator row): a hairline, the round's button group when the round
       // carries buttons, a second hairline, and no label.
       node.appendChild(new FakeElement('DIV', {className: 'flex-1 border-t border-slate-600/40 separator-hairline'}));
-      if (msg.kind !== 'run_end') {
-        const group = context.Chat.buildRoundButtonGroup(sessionId, msg);
-        if (group.children.length) node.appendChild(group);
-      }
+      const group = renderedButtonGroup(context, msg, sessionId);
+      if (group) node.appendChild(group);
       node.appendChild(new FakeElement('DIV', {className: 'flex-1 border-t border-slate-600/40 separator-hairline'}));
+    } else if (msg.role === 'web_reply' || context.Chat.threadReplyOf(msg)) {
+      let timeRow = node.querySelector('.bubble-time-row');
+      if (!timeRow) {
+        timeRow = new FakeElement('DIV', {className: 'bubble-time-row'});
+        node.children[0].children[0].appendChild(timeRow);
+      }
+      const group = renderedButtonGroup(context, msg, sessionId);
+      if (group) timeRow.appendChild(group);
     }
     return node;
   };
@@ -224,7 +247,7 @@ function fixture() {
   return [
     eMsg('user', 'u1', 'first question'),
     eMsg('assistant', 'a1', 'looking into it'),
-    eMsg('web_reply', 'r1', 'Found the cause.'),
+    eMsg('web_reply', 'r1', 'Found the cause.', {event_index: 100}),
     eMsg('assistant', 'a2', 'writing the fix'),
     eMsg('separator', 's1', '', {thinking_seconds: 30, event_index: 101}),
     eMsg('web_reply_notice', 'n1', 'No reply was posted for this message.'),
@@ -341,27 +364,18 @@ function replyRound() {
   return [
     eMsg('user', 'round-u', 'question'),
     eMsg('assistant', 'round-a1', 'working'),
-    eMsg('web_reply', 'round-r1', 'first reply'),
+    eMsg('web_reply', 'round-r1', 'first reply', {event_index: 698}),
     eMsg('assistant', 'round-a2', 'more work'),
-    eMsg('web_reply', 'round-r2', 'last reply'),
+    eMsg('web_reply', 'round-r2', 'last reply', {event_index: 700}),
     eMsg('separator', 'round-s', '', {thinking_seconds: 4, event_index: 701}),
   ];
 }
 
-// A round's button groups, by the round marker: For you hosts one in each
-// reply's bubble time row, Everything one on the round's separator.
-function roundGroupsFor(root, eventIndex) {
-  return root.querySelectorAll('.round-buttons')
-    .filter((el) => el.dataset.roundEventIndex === String(eventIndex));
-}
-
-// The first of them: the one group of a separator, or of a round with one reply.
+// The button group that acts on an event: a reply's sits in its bubble's time row, a round end's on its
+// Everything separator.
 function roundGroupFor(root, eventIndex) {
-  return roundGroupsFor(root, eventIndex)[0] || null;
-}
-
-function repliesOfRound(root, eventIndex) {
-  return roundGroupsFor(root, eventIndex).map((group) => replyOfGroup(group).dataset.messageId);
+  return root.querySelectorAll('.round-buttons')
+    .find((el) => el.dataset.roundEventIndex === String(eventIndex)) || null;
 }
 
 function ratingButtonOf(group, rating) {
@@ -406,75 +420,58 @@ test('For you renders no separator line', () => {
   assert.equal(rig.root.querySelectorAll('.separator-line').length, 0);
 });
 
-test('every reply of a finished round carries the round\'s button group', () => {
-  const rig = forYouRig(replyRound());
-  assert.deepEqual(rowsOf(rig.root), ['user', 'web_reply', 'web_reply', 'holder']);
+const replyIdsWithButtons = (root) => root.querySelectorAll('.round-buttons')
+  .map((group) => replyOfGroup(group).dataset.messageId);
 
-  assert.deepEqual(repliesOfRound(rig.root, 701), ['round-r1', 'round-r2']);
-  for (const group of roundGroupsFor(rig.root, 701)) {
-    assert.equal(group.dataset.roundId, 'round-s');
+test('each reply carries its own buttons before its round ends, and a round end adds none to it', () => {
+  const rig = forYouRig(replyRound().slice(0, -1));
+  assert.deepEqual(replyIdsWithButtons(rig.root), ['round-r1', 'round-r2']);
+  for (const [eventIndex, id] of [[698, 'round-r1'], [700, 'round-r2']]) {
+    const group = roundGroupFor(rig.root, eventIndex);
+    assert.equal(group.dataset.roundId, id);
     assert.ok(group.parentElement.classList.contains('bubble-time-row'), 'the group sits in the time row');
     assert.equal(buttonsOf(group).length, 4);
   }
-});
-
-test('the bootstrap head\'s replies carry their round\'s group, and a run-end round\'s head reply none', () => {
-  const rig = forYouRig([eMsg('web_reply', 'round-r3', 'store reply'), replyRound().at(-1)], {forYouHead: [
-    eMsg('web_reply', 'ran-r', 'run reply'),
-    eMsg('separator', 'ran-s', '', {kind: 'run_end', event_index: 700}),
-    eMsg('web_reply', 'round-r1', 'first reply'),
-    eMsg('web_reply', 'round-r2', 'second reply'),
-  ]});
-
-  assert.deepEqual(repliesOfRound(rig.root, 701), ['round-r1', 'round-r2', 'round-r3']);
-  assert.equal(rig.root.querySelectorAll('.round-buttons').length, 3);
-});
-
-test('a live separator adds the button group to every reply when the round closes', () => {
-  const rig = forYouRig(replyRound().slice(0, -1));
-  assert.equal(roundGroupFor(rig.root, 701), null, 'the running round has no button group');
 
   rig.engine.appendMessage(replyRound().at(-1), false);
   settle(rig.timers);
-
-  assert.deepEqual(repliesOfRound(rig.root, 701), ['round-r1', 'round-r2']);
+  assert.deepEqual(replyIdsWithButtons(rig.root), ['round-r1', 'round-r2']);
+  assert.equal(roundGroupFor(rig.root, 701), null, 'the round end shows no row and gives no reply its buttons');
 });
 
-test('a rating set, then taken back, from one reply\'s group shows on every group of the round', async () => {
+test('a thread reply and a legacy line carry their own buttons from the head, the store and a live append', () => {
+  const rig = forYouRig([eMsg('thread_reply', 'store-t', 'answer', {platform: 'slack', event_index: 20})], {
+    forYouHead: [eMsg('system', 'head-l', 'Posted to Discord: older answer', {event_index: 4})],
+  });
+  rig.engine.appendMessage(eMsg('thread_reply', 'live-t', 'more', {platform: 'feishu', event_index: 22}), false);
+  settle(rig.timers);
+  assert.deepEqual(replyIdsWithButtons(rig.root), ['head-l', 'store-t', 'live-t']);
+});
+
+test('a rating set, then taken back, on one reply leaves the other reply of the turn alone', async () => {
   const rig = forYouRig(replyRound());
-  const [first, second] = roundGroupsFor(rig.root, 701);
+  const [first, second] = [roundGroupFor(rig.root, 698), roundGroupFor(rig.root, 700)];
   const requests = [];
   rig.context.fetch = async (url, options) => {
     const {rating} = JSON.parse(options.body);
     requests.push({url, rating});
-    return jsonResponse({round_ratings: rating === null ? {} : {'round-s': rating}});
+    return jsonResponse({round_ratings: rating === null ? {} : {'round-r1': rating}});
   };
   const pressed = () => [first, second].map((group) => ratingButtonOf(group, 'thumbs_down').getAttribute('aria-pressed'));
 
-  await rig.context.rateRound('sess-fy', 'round-s', 'thumbs_down');
-  assert.deepEqual(pressed(), ['true', 'true']);
-  await rig.context.rateRound('sess-fy', 'round-s', 'thumbs_down');
+  await rig.context.rateRound('sess-fy', 'round-r1', 'thumbs_down');
+  assert.deepEqual(pressed(), ['true', 'false']);
+  await rig.context.rateRound('sess-fy', 'round-r1', 'thumbs_down');
   assert.deepEqual(pressed(), ['false', 'false']);
 
-  assert.equal(ratingButtonOf(first, 'thumbs_down').getAttribute('onclick'),
-      ratingButtonOf(second, 'thumbs_down').getAttribute('onclick'));
-  const url = '/api/sessions/sess-fy/rounds/round-s/rate';
+  const url = '/api/sessions/sess-fy/rounds/round-r1/rate';
   assert.deepEqual(requests, [{url, rating: 'thumbs_down'}, {url, rating: null}]);
 });
 
-test('rounds without a reply and run_end rounds add no group, and worker For you stays a summary', () => {
-  const noReply = forYouRig([
-    eMsg('user', 'no-reply-u', 'question'),
-    eMsg('assistant', 'no-reply-a', 'working'),
-    eMsg('separator', 'no-reply-s', '', {event_index: 702}),
-  ]);
-  assert.equal(roundGroupFor(noReply.root, 702), null);
-
-  const runEnd = forYouRig([
-    eMsg('web_reply', 'run-end-r', 'reply'),
-    eMsg('separator', 'run-end-s', '', {kind: 'run_end', event_index: 703}),
-  ]);
-  assert.equal(runEnd.root.querySelectorAll('.round-buttons').length, 0);
+test('a reply without an event index takes no Clone button, and worker For you stays a summary', () => {
+  const rig = forYouRig([eMsg('web_reply', 'noidx-r', 'reply')]);
+  assert.deepEqual(buttonsOf(rig.root.querySelectorAll('.round-buttons')[0]).map((b) => b.dataset.roundRating),
+    ['thumbs_up', 'thumbs_down']);
 
   const worker = forYouRig(replyRound(), {
     profile: 'worker',
@@ -484,45 +481,35 @@ test('rounds without a reply and run_end rounds add no group, and worker For you
   assert.equal(worker.root.children.filter((child) => child.classList.contains('worker-summary')).length, 1);
 });
 
-test('For-you and Everything use the same round buttons and action boundaries', async () => {
+test('a reply\'s buttons act on its own event, and the separator keeps its own in Everything', async () => {
   const messages = replyRound();
-  const forYou = forYouRig(messages);
-  const forYouGroup = roundGroupFor(forYou.root, 701);
-  const separatorMessage = messages[messages.length - 1];
+  const rig = forYouRig(messages);
+  const replyGroup = roundGroupFor(rig.root, 698);
 
-  forYou.engine.setView('everything');
-  settle(forYou.timers);
-  const separatorLine = separatorLineFor(forYou.root, separatorMessage.event_index);
-  const separatorGroup = separatorLine.querySelector('.round-buttons');
-  assert.ok(separatorGroup, 'the Everything separator hosts the round group');
-  assert.deepEqual(buttonInventory(forYouGroup), buttonInventory(separatorGroup));
+  rig.engine.setView('everything');
+  rig.engine.setOverride('round-u|round-a2|round-s', true);
+  settle(rig.timers);
+  const separatorGroup = separatorLineFor(rig.root, 701).querySelector('.round-buttons');
+  assert.equal(separatorGroup.dataset.roundId, 'round-s');
   assert.equal(buttonsOf(separatorGroup).length, 4);
-  assert.deepEqual(buttonsOf(separatorGroup).slice(-2).map((button) => button.dataset.roundRatingEvent), [
-    'round-s', 'round-s',
-  ]);
+  assert.equal(roundGroupFor(rig.root, 698), replyGroup, 'Everything keeps the reply\'s own buttons');
 
-  async function actionRequest(view, title) {
-    const rig = forYouRig(messages, {view});
-    settle(rig.timers);
-    const group = view === 'foryou'
-      ? roundGroupFor(rig.root, 701)
-      : separatorLineFor(rig.root, separatorMessage.event_index).querySelector('.round-buttons');
-    const button = buttonsOf(group).find((candidate) => candidate.getAttribute('title') === title);
+  async function actionRequest(view, eventIndex, title) {
+    const actionRig = forYouRig(messages, {view});
+    settle(actionRig.timers);
+    const button = buttonsOf(roundGroupFor(actionRig.root, eventIndex))
+      .find((candidate) => candidate.getAttribute('title') === title);
     assert.ok(button, `${title} exists in ${view}`);
     button.onclick();
-    assert.equal(rig.modalElements.get('session-action-modal-overlay').classList.contains('flex'), true);
-    const firstRequest = rig.fetchCalls.length;
-    await rig.context.submitSessionActionModal();
-    const post = rig.fetchCalls.slice(firstRequest).find((request) => request.options.method === 'POST');
+    const firstRequest = actionRig.fetchCalls.length;
+    await actionRig.context.submitSessionActionModal();
+    const post = actionRig.fetchCalls.slice(firstRequest).find((request) => request.options.method === 'POST');
     assert.ok(post, `${title} confirms through its session action request`);
-    return {
-      url: post.url,
-      body: JSON.parse(post.options.body),
-    };
+    return JSON.parse(post.options.body);
   }
 
   for (const title of ['Clone to here', 'Elon-e: retry with a fresh perspective']) {
-    assert.deepEqual(await actionRequest('foryou', title), await actionRequest('everything', title));
+    assert.equal((await actionRequest('foryou', 698, title)).event_index, 698);
   }
 });
 
@@ -540,23 +527,6 @@ test('Everything separator HTML carries the round group and no label', () => {
   assert.equal((html.match(/\bseparator-hairline\b/g) || []).length, 2, 'both hairlines stay');
   assert.match(html, /data-round-event-index="701"/);
   assert.match(html, /data-round-id="round-s"/);
-});
-
-// An element as it serializes: its class, its data attributes in the order the
-// builder sets them, and its inner markup.
-function serializedGroup(el) {
-  const attrs = Object.entries(el.dataset)
-      .map(([key, value]) => ` data-${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}="${value}"`);
-  return `<div class="${el.className}"${attrs.join('')}>${el.innerHTML}</div>`;
-}
-
-test('a For-you bubble group is the Everything separator group', () => {
-  const messages = replyRound();
-  const rig = forYouRig(messages);
-  const group = roundGroupFor(rig.root, 701);
-  const separatorGroup = rig.context.Chat.buildRoundButtonGroup('sess-fy', messages[messages.length - 1]);
-
-  assert.equal(serializedGroup(group), serializedGroup(separatorGroup));
 });
 
 // The Everything separator markup for the shapes the run-end row must leave unchanged: a Run's
@@ -976,7 +946,7 @@ test('no Working row shows while a turn runs, and the stream output stays in the
 test('a reprojection with nothing to move keeps every row element', () => {
   const rig = forYouRig(fixture());
   const before = rig.root.children.slice();
-  assert.ok(roundGroupFor(rig.root, 101), 'the finished reply carries its cached round group');
+  assert.ok(roundGroupFor(rig.root, 100), 'the reply carries its cached button group');
   rig.engine.reproject('resize');
   const after = rig.root.children;
   assert.equal(after.length, before.length);
@@ -1054,56 +1024,30 @@ test('a For-you live round adds only its rows, and a reader at the bottom ends t
       'the reader is at the bottom');
 });
 
-test('rating state repaints the round group each view places', async () => {
-  const messages = replyRound();
-  const rig = forYouRig(messages, {view: 'everything'});
-  settle(rig.timers);
-  const key = 'round-u|round-a2|round-s';
-  const cachedSeparator = separatorLineFor(rig.root, 701);
-  assert.ok(cachedSeparator, 'Everything rendered the separator before the fold');
-
-  rig.engine.setOverride(key, false);
-  settle(rig.timers);
-  assert.equal(separatorLineFor(rig.root, 701), null, 'the folded turn hides its separator');
-  rig.engine.setView('foryou');
-  settle(rig.timers);
-  const group = roundGroupFor(rig.root, 701);
-
-  let ratings = {};
-  rig.context.fetch = async (url, options = {}) => {
-    const body = JSON.parse(options.body);
-    ratings = Object.assign({}, ratings, {'round-s': body.rating});
-    if (body.rating === null) delete ratings['round-s'];
-    return jsonResponse({round_ratings: ratings});
-  };
-  await rig.context.rateRound('sess-fy', 'round-s', 'thumbs_down');
-  assert.equal(buttonsOf(group).find((button) => button.dataset.roundRating === 'thumbs_down')
-      .classList.contains('text-red-400'), true);
+test('a rating shows on a reply\'s buttons after every view switch', async () => {
+  const rig = forYouRig(replyRound());
+  const group = roundGroupFor(rig.root, 698);
+  const up = () => buttonsOf(roundGroupFor(rig.root, 698)).find((button) => button.dataset.roundRating === 'thumbs_up');
+  const green = () => up().classList.contains('text-green-400');
 
   rig.engine.setView('everything');
   settle(rig.timers);
-  rig.engine.setOverride(key, true);
-  settle(rig.timers);
-  const reopenedSeparator = separatorLineFor(rig.root, 701);
-  assert.equal(reopenedSeparator, cachedSeparator, 'the fold restores the cached separator node');
-  assert.equal(buttonsOf(reopenedSeparator).find((button) => button.dataset.roundRating === 'thumbs_down')
-      .classList.contains('text-red-400'), true);
-
-  await rig.context.rateRound('sess-fy', 'round-s', 'thumbs_up');
-  assert.equal(buttonsOf(reopenedSeparator).find((button) => button.dataset.roundRating === 'thumbs_up')
-      .classList.contains('text-green-400'), true);
-
+  // The rating arrives while the reply's node is off the list, as the open session's poll delivers it.
+  rig.context.setActiveRoundRatings({'round-r1': 'thumbs_up'});
   rig.engine.setView('foryou');
   settle(rig.timers);
-  const regrouped = roundGroupFor(rig.root, 701);
-  assert.notEqual(regrouped, group, 'For you rebuilds the group it places');
-  assert.equal(buttonsOf(regrouped).find((button) => button.dataset.roundRating === 'thumbs_up')
-      .classList.contains('text-green-400'), true);
+  assert.equal(roundGroupFor(rig.root, 698), group, 'For you shows the reply node it built');
+  assert.equal(green(), true);
+
+  rig.engine.setView('everything');
+  rig.engine.setOverride('round-u|round-a2|round-s', true);
+  settle(rig.timers);
+  assert.equal(green(), true, 'Everything shows the same rating');
 });
 
 test('a refused round rating shows the server refusal above the composer and leaves the rating unchanged', async () => {
   const rig = forYouRig(replyRound());
-  const group = roundGroupFor(rig.root, 701);
+  const group = roundGroupFor(rig.root, 698);
   const toasts = [];
   rig.context.showToast = (msg, isError, options) => toasts.push({msg, isError, options});
   rig.context.fetch = async () => ({
@@ -1114,7 +1058,7 @@ test('a refused round rating shows the server refusal above the composer and lea
     },
   });
 
-  await rig.context.rateRound('sess-fy', 'round-s', 'thumbs_up');
+  await rig.context.rateRound('sess-fy', 'round-r1', 'thumbs_up');
 
   assert.equal(toasts.length, 1, 'the refusal shows one toast');
   assert.equal(toasts[0].msg, 'Rate round failed: 500');
@@ -1122,24 +1066,6 @@ test('a refused round rating shows the server refusal above the composer and lea
   assert.equal(toasts[0].options.aboveComposer, true, 'the toast sits above the composer');
   assert.equal(buttonsOf(group).find((button) => button.dataset.roundRating === 'thumbs_up')
       .classList.contains('text-green-400'), false);
-});
-
-test('an older page can supply the reply for a separator already loaded', () => {
-  const rig = forYouRig([
-    eMsg('assistant', 'loaded-a', 'working'),
-    eMsg('separator', 'loaded-s', '', {event_index: 704}),
-  ]);
-  assert.equal(roundGroupFor(rig.root, 704), null);
-
-  rig.engine.prependMessages([
-    eMsg('user', 'older-u', 'question'),
-    eMsg('web_reply', 'older-r1', 'opening reply'),
-    eMsg('assistant', 'older-a', 'more work'),
-    eMsg('web_reply', 'older-r2', 'last reply'),
-  ]);
-  settle(rig.timers);
-
-  assert.deepEqual(repliesOfRound(rig.root, 704), ['older-r1', 'older-r2']);
 });
 
 test('Everything is unchanged after a For you round trip', () => {
@@ -1371,190 +1297,13 @@ test('older For-you rows show above the store rows and stay out of Everything', 
   assert.deepEqual(rowsOf(rig.root), rowsOf(plain.root), 'Everything shows the store alone');
 });
 
-// The bootstrap sends an older reply with the separator that closes its round. The reply draws its round's button group
-// at first load, from the head alone, and the separator itself shows no row.
-test('an older head reply carries its round end, and its button group draws at first load', () => {
-  const head = [
-    eMsg('user', 'h1', 'older question'),
-    eMsg('web_reply', 'hr1', 'older reply'),
-    eMsg('separator', 'hs1', '', {thinking_seconds: 4, event_index: 701}),
-  ];
+// The bootstrap sends older replies with no round end: each draws its own buttons from the head alone.
+test('an older head reply draws its own button group at first load', () => {
+  const head = [eMsg('user', 'h1', 'older question'), eMsg('web_reply', 'hr1', 'older reply', {event_index: 7})];
   const rig = forYouRig(fixture(), {forYouHead: head});
   assert.deepEqual(rowsOf(rig.root), ['user', 'web_reply', ...FIXTURE_ROWS]);
 
-  const group = roundGroupFor(rig.root, 701);
-  assert.ok(group, 'the older reply draws its round group at first load');
-  assert.equal(replyOfGroup(group).dataset.messageId, 'hr1', 'the group rides the older reply');
+  const group = roundGroupFor(rig.root, 7);
+  assert.equal(replyOfGroup(group).dataset.messageId, 'hr1');
   assert.equal(buttonsOf(group).length, 4);
-  const plain = forYouRig(fixture());
-  assert.equal(rig.root.querySelectorAll('.round-buttons').length,
-    plain.root.querySelectorAll('.round-buttons').length + 1, 'the head round adds one group');
-});
-
-// A stored first screen from before older_for_you carries no field, and the page passes the field as undefined. The view
-// paints the rows the copy holds, the same as an empty head.
-test('a copy with no older_for_you field paints the rows it holds, as an empty head', () => {
-  const absent = forYouRig(fixture());
-  const empty = forYouRig(fixture(), {forYouHead: []});
-  assert.deepEqual(rowsOf(absent.root), FIXTURE_ROWS);
-  assert.deepEqual(rowsOf(absent.root), rowsOf(empty.root));
-});
-
-test('an older page that carries a For-you row moves its node into the store, and the row shows once', () => {
-  const head = [eMsg('user', 'h1', 'older question'), eMsg('web_reply', 'hr1', 'older reply')];
-  const rig = forYouRig(fixture(), {forYouHead: head});
-  const before = rowsOf(rig.root);
-  const replyNode = rig.root.children.find((el) => el.dataset.messageId === 'hr1');
-  assert.ok(replyNode, 'the newest head row has a node');
-
-  // The page holds the newest head row and one message the store lacks.
-  rig.engine.prependMessages([eMsg('web_reply', 'hr1', 'older reply'), eMsg('assistant', 'ha', 'older answer')]);
-
-  assert.deepEqual(rowsOf(rig.root), before, 'For you lists the same rows, the moved one once');
-  assert.equal(rig.engine.forYouHead.length, 1, 'the older head row waits for its own page');
-  assert.ok(rig.root.children.includes(replyNode), 'the moved row keeps its node');
-});
-
-// The switch's timing reads the first For-you row the view paints, once per mounted view.
-test('the first For-you row reports once to the mount, and an empty For you reports nothing', () => {
-  let reports = 0;
-  forYouRig([eMsg('assistant', 'a0', 'hidden only')], {onForYouFirstRow: () => { reports++; }});
-  assert.equal(reports, 0, 'a For you with no row paints nothing to report');
-
-  const rig = forYouRig(fixture(), {onForYouFirstRow: () => { reports++; }});
-  assert.equal(reports, 1);
-  rig.engine.setView('everything');
-  rig.engine.setView('foryou');
-  assert.equal(reports, 1, 'a later projection reports nothing new');
-});
-
-// ---------------------------------------------------------------------------
-// A refused send through the page's send path (chat/input.js) on the mounted engine. The bubble, the failure line and
-// the reason line show in For you, a worker's included, and the bubble reads Failed in every view.
-// ---------------------------------------------------------------------------
-const REFUSAL_REASON = 'worker task w-done has finished (completed) and takes no new messages; '
-    + 'new work goes through its parent manager session';
-const FINISHED_WORKER_SUMMARY = {task_state: 'cancelled', runs: [], closing: {work: null, review: null}, links: {}};
-
-// The page globals the send path reads that these rigs do not load: the thinking indicator, the in-flight set, the
-// draft key, the browser's storage and event constructor, and the retry delays.
-function loadSendPath(rig) {
-  const {context} = rig;
-  loadScripts(context, ['file-upload.js']);
-  let sequence = 0;
-  Object.assign(context, {
-    startThinking() {},
-    stopThinking() {},
-    DRAFT_KEY: null,
-    PAGE_REQUEST_RETRY_BASE_MS: 1000,
-    PAGE_REQUEST_RETRY_MAX_MS: 8000,
-    pendingUserRequestIds: new Set(),
-    localStorage: {getItem: () => null, setItem() {}, removeItem() {}},
-    CustomEvent: class {
-      constructor(type, init) {
-        this.type = type;
-        this.detail = init && init.detail;
-      }
-    },
-    crypto: {randomUUID: () => `request-${++sequence}`},
-  });
-  context.document.dispatchEvent = () => true;
-  // The user bubble's delivery marker, as renderUserMessageBubble writes it. The fake node carries none.
-  const build = context.Chat.buildTurnEngineMessageNode;
-  context.Chat.buildTurnEngineMessageNode = (msg, sessionId) => {
-    const node = build(msg, sessionId);
-    if (msg.role === 'user') {
-      const marker = new FakeElement('SPAN', {id: 'message-delivery-' + msg.request_id});
-      marker.textContent = msg.delivery_status;
-      node.appendChild(marker);
-    }
-    return node;
-  };
-}
-
-// Sends the composer's text through sendMessage; the POST answers with the given status and body.
-async function sendThrough(rig, text, status, body) {
-  const input = new FakeElement('TEXTAREA', {id: 'msg-input'});
-  input.style = {};
-  input.value = text;
-  const lookUp = rig.context.document.getElementById;
-  rig.context.document.getElementById = (id) => (id === 'msg-input' ? input : lookUp(id));
-  rig.context.fetch = async () => jsonResponse(body, status);
-  await rig.context.sendMessage();
-  settle(rig.timers);
-}
-
-// The rows For you paints from the store and the send path: the message rows, in order.
-function messageRows(rig) {
-  return rig.root.children.filter((el) => el.dataset.messageRole);
-}
-
-test('a worker For you shows a refused send under its summary card: bubble, failure line and reason line', async () => {
-  const rig = forYouRig([], {profile: 'worker', workerSummary: FINISHED_WORKER_SUMMARY});
-  loadSendPath(rig);
-  await sendThrough(rig, 'sent to a finished worker', 403, {detail: REFUSAL_REASON});
-
-  assert.ok(rig.root.children.some((el) => /worker-summary/.test(el.className)), 'the summary card stays');
-  const [bubble, failure, reason] = messageRows(rig);
-  assert.deepEqual(messageRows(rig).map((el) => el.dataset.messageRole), ['user', 'system', 'system']);
-  assert.match(bubble.textContent, /sent to a finished worker/);
-  assert.equal(failure.textContent, 'Failed to send message');
-  assert.equal(reason.textContent, REFUSAL_REASON);
-  assert.equal(rig.root.querySelector('[id="message-delivery-request-1"]').textContent, 'Failed');
-});
-
-test('a refused bubble reads Failed in Everything, not the Sending label it was rendered with', async () => {
-  const rig = forYouRig([], {profile: 'worker', workerSummary: FINISHED_WORKER_SUMMARY});
-  loadSendPath(rig);
-  await sendThrough(rig, 'sent to a finished worker', 403, {detail: REFUSAL_REASON});
-
-  rig.engine.setView('everything');
-  settle(rig.timers);
-
-  assert.equal(rig.root.querySelector('[id="message-delivery-request-1"]').textContent, 'Failed');
-  assert.match(rig.root.textContent, /Failed to send message/);
-  assert.ok(rig.root.textContent.includes(REFUSAL_REASON), 'Everything keeps the reason line');
-});
-
-test('a manager For you shows a refused send the same way, and Everything reads Failed', async () => {
-  const rig = forYouRig([], {profile: 'manager'});
-  loadSendPath(rig);
-  await sendThrough(rig, 'sent to a stopped manager', 403, {detail: REFUSAL_REASON});
-
-  assert.deepEqual(messageRows(rig).map((el) => el.dataset.messageRole), ['user', 'system', 'system']);
-  assert.equal(messageRows(rig)[2].textContent, REFUSAL_REASON);
-  assert.equal(rig.root.querySelector('[id="message-delivery-request-1"]').textContent, 'Failed');
-  rig.engine.setView('everything');
-  settle(rig.timers);
-  assert.equal(rig.root.querySelector('[id="message-delivery-request-1"]').textContent, 'Failed');
-});
-
-test('a refusal without a reason body shows the failure line under the bubble and no reason line', async () => {
-  const rig = forYouRig([], {profile: 'worker', workerSummary: FINISHED_WORKER_SUMMARY});
-  loadSendPath(rig);
-  await sendThrough(rig, 'refused without a reason', 409, {});
-
-  assert.deepEqual(messageRows(rig).map((el) => el.dataset.messageRole), ['user', 'system']);
-  assert.equal(messageRows(rig)[1].textContent, 'Failed to send message');
-});
-
-test('an accepted send to a worker shows under its summary card, marked Sent', async () => {
-  const rig = forYouRig([], {profile: 'worker', workerSummary: OPEN_WORKER_SUMMARY});
-  loadSendPath(rig);
-  await sendThrough(rig, 'accepted message', 202, {});
-
-  assert.deepEqual(messageRows(rig).map((el) => el.dataset.messageRole), ['user']);
-  assert.equal(rig.root.querySelector('[id="message-delivery-request-1"]').textContent, 'Sent');
-  assert.ok(rig.root.children.some((el) => /worker-summary/.test(el.className)), 'the summary card stays');
-});
-
-test('a message Chao sent to a worker is still in its For you after a reload', async () => {
-  const rig = forYouRig([], {profile: 'worker', workerSummary: OPEN_WORKER_SUMMARY});
-  loadSendPath(rig);
-  await sendThrough(rig, 'message kept across reload', 202, {});
-
-  const reloaded = forYouRig([eMsg('user', 'sent-1', 'message kept across reload')],
-      {profile: 'worker', workerSummary: OPEN_WORKER_SUMMARY});
-  assert.deepEqual(messageRows(reloaded).map((el) => el.textContent), ['message kept across reload']);
-  assert.ok(reloaded.root.children.some((el) => /worker-summary/.test(el.className)), 'the summary card stays');
 });

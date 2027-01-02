@@ -1,10 +1,11 @@
-//! The `job_notices` scheduled handler: hands a training job's failure or idle alert in a Slack channel to the session
-//! that submitted the job. A task file that names the handler turns it on, and its `handler_args` are the whole
-//! configuration.
+//! The `job_notices` scheduled handler: hands a training job's alert in a Slack channel to the session
+//! that submitted the job, or to the fallback session when no session can take it. A task file that names
+//! the handler turns it on, and its `handler_args` are the whole configuration.
 //!
-//! Each fire reads the channel from the stored position. A post is finished when each of its jobs woke its session or
-//! was reported in the post's thread, and only then the position moves past it. A repeat of a half-finished post adds
-//! nothing: a wake has a fixed input id, and a reply that already sits in the thread is not sent again.
+//! Each fire reads the channel from the stored position. A post is finished when each of its jobs woke its
+//! session or the fallback session, and only then the position moves past it. A repeat of a half-finished
+//! post adds nothing: a wake has a fixed input id. The handler reads Slack and wakes sessions; it posts
+//! nothing itself.
 
 mod lookup;
 mod post;
@@ -17,16 +18,17 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use charliebot_core::fsutil;
 use charliebot_services::{FeatureContext, HookError, Late, RuntimeHooks};
 use charliebot_session_api::Handles;
 use charliebot_store::StoreError;
 use charliebot_store::metadata::SessionStatus;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use self::post::{Alert, Job, Kind};
+use self::post::{Job, Kind};
 use crate::platforms::slack::slack_client::SlackClient;
 
 const HANDLER: &str = "job_notices";
@@ -58,8 +60,10 @@ struct Settings {
   bot: String,
   /// The login that a post with its notification switched off names.
   account: String,
-  /// The Slack user id of the person behind the account: posts that notify mention it, and replies mention it.
+  /// The Slack user id of the person behind the account: a post that mentions it is a post that names it.
   person: String,
+  /// The session that takes the jobs no submitting session can take, once per post.
+  fallback: String,
 }
 
 /// The stored position: the newest post of `channel` that is finished.
@@ -73,22 +77,15 @@ struct Position {
 struct Ready {
   ts: String,
   text: String,
-  muted: bool,
   jobs: Vec<Job>,
   /// The jobs a failure post counts and its thread does not list.
   unlisted: usize,
-  replies: Vec<Value>,
 }
 
 /// One message of the channel history, in posting order.
 struct Seen {
   ts: String,
   alert: Option<Ready>,
-}
-
-/// Why a job whose logs name `count` sessions, other than exactly one, has no session to take it.
-fn refusal_text(count: usize) -> &'static str {
-  if count == 0 { "no session submitted it" } else { "several sessions submitted it" }
 }
 
 async fn run(
@@ -158,14 +155,13 @@ async fn read_channel(
   for message in messages {
     let ts =
       message.get("ts").and_then(Value::as_str).context("a history message has no ts")?.to_string();
-    let Some(Alert { kind, muted }) =
-      post::read_alert(&message, &settings.bot, &settings.account, &settings.person)
+    let Some(kind) = post::read_alert(&message, &settings.bot, &settings.account, &settings.person)
     else {
       seen.push(Seen { ts, alert: None });
       continue;
     };
-    let (jobs, unlisted, replies) = match kind {
-      Kind::Idle(job) => (vec![job], 0, None),
+    let (jobs, unlisted) = match kind {
+      Kind::Jobs(jobs) => (jobs, 0),
       Kind::Failed(count) => {
         let replies = client.get_thread_replies(&settings.channel, &ts).await?;
         let jobs = post::listed_jobs(&replies, &settings.bot);
@@ -173,20 +169,17 @@ async fn read_channel(
         if unlisted > 0 && now.duration_since(posted_at(&ts)?).unwrap_or_default() < LIST_WAIT {
           break;
         }
-        (jobs, unlisted, Some(replies))
+        (jobs, unlisted)
       }
     };
     let text = message.get("text").and_then(Value::as_str).unwrap_or_default().to_string();
-    let replies = replies.unwrap_or_default();
-    seen.push(Seen {
-      ts: ts.clone(),
-      alert: Some(Ready { ts, text, muted, jobs, unlisted, replies }),
-    });
+    seen.push(Seen { ts: ts.clone(), alert: Some(Ready { ts, text, jobs, unlisted }) });
   }
   Ok(seen)
 }
 
-/// Wakes the sessions of one post and reports the rest in its thread. Returns one log line for each job.
+/// Wakes the sessions of one post, and the fallback session for the jobs none could take. Returns one
+/// log line for each job. An error leaves the position before this post, so the next fire repeats it.
 async fn handle(
   features: &FeatureContext,
   handles: &Handles,
@@ -196,37 +189,49 @@ async fn handle(
   found: &HashMap<String, BTreeSet<String>>,
 ) -> Result<Vec<String>> {
   let mut wakes: BTreeMap<&str, Vec<&Job>> = BTreeMap::new();
-  let mut unrouted: Vec<(&Job, &'static str)> = Vec::new();
+  let mut unrouted: Vec<(&Job, String)> = Vec::new();
   for job in &alert.jobs {
     let sessions = found.get(&lookup::key(job));
     match sessions.map(|sessions| sessions.iter().collect::<Vec<_>>()).as_deref() {
       Some([session]) => match unavailable(features, session).await? {
-        Some(reason) => unrouted.push((job, reason)),
+        Some(reason) => unrouted.push((job, format!("{reason}: {session}"))),
         None => wakes.entry(session).or_default().push(job),
       },
-      other => unrouted.push((job, refusal_text(other.map_or(0, <[_]>::len)))),
+      Some(many) => unrouted.push((
+        job,
+        format!(
+          "several sessions submitted it: {}",
+          many.iter().map(|session| session.as_str()).collect::<Vec<_>>().join(", ")
+        ),
+      )),
+      None => unrouted.push((job, "no session submitted it".to_string())),
     }
   }
 
   let mut outcomes = Vec::new();
-  if !wakes.is_empty() {
-    let link = client.get_permalink(&settings.channel, &alert.ts).await?;
+  let link = if !wakes.is_empty() || !unrouted.is_empty() || alert.unlisted > 0 {
+    Some(client.get_permalink(&settings.channel, &alert.ts).await?)
+  } else {
+    None
+  };
+  let posted = posted_line(posted_at(&alert.ts)?);
+  if let Some(link) = &link {
     for (session, jobs) in wakes {
       if let Some(reason) = unavailable(features, session).await? {
-        unrouted.extend(jobs.into_iter().map(|job| (job, reason)));
+        unrouted.extend(jobs.into_iter().map(|job| (job, format!("{reason}: {session}"))));
         continue;
       }
       let input_id = format!("job-notice:{}:{}", settings.channel, alert.ts);
       let woken = handles
         .triggers
-        .admit_wake(session, &input_id, &wake_text(&alert.text, &link, &jobs))
+        .admit_wake(session, &input_id, &wake_text(&alert.text, &posted, link, &jobs))
         .await?;
       // Dispatch can retain the input as history if the task closed during admission.
       let reason =
         if woken { unavailable(features, session).await? } else { Some("its session is archived") };
       for job in jobs {
         if let Some(reason) = reason {
-          unrouted.push((job, reason));
+          unrouted.push((job, format!("{reason}: {session}")));
         } else {
           outcomes.push((job.label(), format!("woke session {session}")));
         }
@@ -234,20 +239,37 @@ async fn handle(
     }
   }
 
-  let mut reasons: Vec<String> =
-    unrouted.iter().map(|(job, reason)| format!("job {}: {reason}", job.label())).collect();
-  if alert.unlisted > 0 {
-    reasons.push(format!("{} job(s) are not listed in the thread", alert.unlisted));
+  if !unrouted.is_empty() || alert.unlisted > 0 {
+    let fallback = settings.fallback.as_str();
+    if let Some(reason) = unavailable(features, fallback).await? {
+      return Err(anyhow!(
+        "the job_notices fallback session {fallback} cannot take a turn: {reason}"
+      ));
+    }
+    let input_id = format!("job-notice:{}:{}:fallback", settings.channel, alert.ts);
+    let link = link.as_deref().unwrap_or_default();
+    let text = fallback_text(&alert.text, &posted, link, &unrouted, alert.unlisted);
+    let woken = handles
+      .triggers
+      .admit_wake(fallback, &input_id, &text)
+      .await
+      .with_context(|| format!("wake the job_notices fallback session {fallback}"))?;
+    // Dispatch can retain the input as history if the task closed during admission.
+    let blocked =
+      if woken { unavailable(features, fallback).await? } else { Some("its session is archived") };
+    if let Some(reason) = blocked {
+      return Err(anyhow!(
+        "the job_notices fallback session {fallback} cannot take a turn: {reason}"
+      ));
+    }
+    let outcome = format!("woke fallback session {fallback}");
+    outcomes
+      .extend(unrouted.iter().map(|(job, reason)| (job.label(), format!("{reason}, {outcome}"))));
+    if alert.unlisted > 0 {
+      outcomes.push((format!("{} unlisted", alert.unlisted), outcome));
+    }
   }
-  let told = if alert.muted { "told in the thread" } else { "left to the post's mention" };
-  if alert.muted && !reasons.is_empty() {
-    let reply = format!("<@{}> {}", settings.person, reasons.join("; "));
-    post_once(client, settings, &alert, &reply).await?;
-  }
-  outcomes.extend(unrouted.iter().map(|(job, reason)| (job.label(), format!("{reason}, {told}"))));
-  if alert.unlisted > 0 {
-    outcomes.push((format!("{} unlisted", alert.unlisted), told.to_string()));
-  }
+
   Ok(
     outcomes
       .into_iter()
@@ -279,9 +301,18 @@ async fn unavailable(features: &FeatureContext, session_id: &str) -> Result<Opti
   })
 }
 
-fn wake_text(post: &str, link: &str, jobs: &[&Job]) -> String {
+/// When the post was made. The clock times in a post carry no zone, so a woken session counts the time
+/// left before a cancel from this one.
+fn posted_line(posted: SystemTime) -> String {
+  format!(
+    "Posted: {} (a clock time in the post is in the alert bot's time zone)",
+    DateTime::<Utc>::from(posted).format("%Y-%m-%d %H:%M UTC")
+  )
+}
+
+fn wake_text(post: &str, posted: &str, link: &str, jobs: &[&Job]) -> String {
   let mut text = format!(
-    "job-notice: a training alert names a job that this session submitted.\nPost: {post}\nLink: {link}"
+    "job-notice: a training alert names a job that this session submitted.\nPost: {post}\n{posted}\nLink: {link}"
   );
   for job in jobs {
     let detail = if job.line.is_empty() { String::new() } else { format!(" ({})", job.line) };
@@ -292,31 +323,25 @@ fn wake_text(post: &str, link: &str, jobs: &[&Job]) -> String {
   text
 }
 
-/// Posts `reply` in the alert's thread unless a reply with this post's key is there already: an earlier fire may have
-/// posted it and then failed.
-async fn post_once(
-  client: &SlackClient,
-  settings: &Settings,
-  alert: &Ready,
-  reply: &str,
-) -> Result<()> {
-  // An idle post's thread was not read yet.
-  let read;
-  let replies = if alert.replies.is_empty() {
-    read = client.get_thread_replies(&settings.channel, &alert.ts).await?;
-    &read
-  } else {
-    &alert.replies
-  };
-  let key = format!("job-notice:{}:{}", settings.channel, alert.ts);
-  if replies.iter().any(|message| {
-    message.pointer("/metadata/event_payload/key").and_then(Value::as_str) == Some(&key)
-  }) {
-    return Ok(());
+fn fallback_text(
+  post: &str,
+  posted: &str,
+  link: &str,
+  unrouted: &[(&Job, String)],
+  unlisted: usize,
+) -> String {
+  let mut text = format!(
+    "job-notice: a training alert names jobs that no session could take.\nPost: {post}\n{posted}\nLink: {link}"
+  );
+  for (job, reason) in unrouted {
+    text.push_str(&format!("\nJob: {} ({reason})", job.label()));
   }
-  // No session posts this reply, so no listened place skips it as its own.
-  client.post_message(&settings.channel, reply, Some(alert.ts.as_str()), &key, "").await?;
-  Ok(())
+  if unlisted > 0 {
+    text.push_str(&format!("\n{unlisted} job(s) are not listed in the post's thread"));
+  }
+  text
+    .push_str("\nFind out why, act within your own goal, and leave the result in your own record.");
+  text
 }
 
 fn posted_at(ts: &str) -> Result<SystemTime> {

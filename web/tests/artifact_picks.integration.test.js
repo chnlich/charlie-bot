@@ -101,10 +101,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // 'answer' replies at once, 'hold' keeps each reply in postControl.held until the test calls it, and 'down' drops
 // the connection. postControl.attempts counts the posts that arrive. `stored` is the answers the server holds for the
 // page, which the page asks for once it is first on screen. With `holdAnswers`, each of those reads waits in that array
-// for the test to call it with a status.
+// for the test to call it with a status; `holdNames` does the same for each session fetch.
 function serve(sent, sourcePath, reply = {status: 202, body: {status: 'accepted'}}, pagePath = PAGE_PATH,
   sessionDetail = {name: 'Viewing session'}, postControl = {mode: 'answer', attempts: 0, held: []},
-  stored = {}, holdAnswers = null) {
+  stored = {}, holdAnswers = null, holdNames = null) {
   const template = fs.readFileSync(sourcePath, 'utf8');
   const tags = `<script>window.__cbcServerSessionId=${JSON.stringify(OWNER)};</script>\n` +
     `<script>${iconTableScript()}</script>\n` +
@@ -175,8 +175,12 @@ function serve(sent, sourcePath, reply = {status: 202, body: {status: 'accepted'
     }
     // The tray names its target session; a name the server does not answer would fall back to the page owner.
     if (req.method === 'GET' && url.pathname.startsWith('/api/sessions/')) {
-      res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
-      res.end(JSON.stringify(sessionDetail));
+      const answer = (status) => {
+        res.writeHead(status, {'Content-Type': 'application/json; charset=utf-8'});
+        res.end(JSON.stringify(sessionDetail));
+      };
+      if (holdNames) holdNames.push(answer);
+      else answer(200);
       return;
     }
     if (req.method === 'GET' && statics[url.pathname]) {
@@ -254,11 +258,12 @@ async function withPlanPage(check, {
   postControl,
   stored,
   holdAnswers,
+  holdNames,
   inBackground = false,
 } = {}) {
   const sent = [];
   const {server, base, chatStore} = await serve(sent, source, reply, pagePath, sessionDetail, postControl, stored,
-    holdAnswers);
+    holdAnswers, holdNames);
   const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'artifact-picks-chrome-'));
   let chrome = null;
   try {
@@ -744,8 +749,8 @@ for (const {label, viewport} of [
       const ratio = await page.evaluate(TRAY_HEIGHT_RATIO);
       assert.ok(ratio <= 0.12, `the folded tray covers ${(ratio * 100).toFixed(1)}% of the window, at most 12%`);
       assert.equal(await page.evaluate(TRAY_SEND_TEXT), 'Send 3', 'the one line names the count, not a repeated target');
-      assert.ok((await page.evaluate(TRAY_HEADER_TEXT)).includes('Viewing session'),
-        'the one line names the target session');
+      await until(async () => (await page.evaluate(TRAY_HEADER_TEXT)).includes('Viewing session'),
+        'the target session name on the one line');
 
       await pointerClick(page, '.__cbc-tray-expand');
       await sleep(FRAME_WAIT_MS);
@@ -787,12 +792,66 @@ test('with nothing pending the Plans tab at 390 px shows only the one-line quest
 
 test('the header names the target session by its readable name with nothing pending', async () => {
   await withTwoQuestionPage(async (page) => {
-    await sleep(FRAME_WAIT_MS);
     assert.equal(await page.evaluate(TRAY_ITEMS), 0, 'nothing is pending');
-    const header = await page.evaluate(TRAY_HEADER_TEXT);
-    assert.ok(header.includes('Viewing session'), 'the header names the session, not a bare id: ' + header);
-    assert.equal(header.includes(VIEWER.slice(0, 8)), false, 'the bare id is not shown');
+    await until(async () => (await page.evaluate(TRAY_HEADER_TEXT)).includes('Viewing session'),
+      'the session name in the header');
+    assert.equal((await page.evaluate(TRAY_HEADER_TEXT)).includes(VIEWER.slice(0, 8)), false, 'the bare id is not shown');
   }, {viewport: {width: 1536, height: 900, scale: 1}});
+});
+
+// Longer than the side rail holds on one line.
+const LONG_NAME = 'Viewing session with a name that is far too long for one line of the side rail';
+// The places of the tray and of what stands in it. Send grows leftward on the side rail, so its place is its right edge.
+const TRAY_PLACES = `['.__cbc-tray', '.__cbc-tray-header', '.__cbc-tray-list', '.__cbc-tray-clear', '.__cbc-tray-send',
+  '.__cbc-tray-expand'].map((selector) => {
+    const r = document.querySelector(selector).getBoundingClientRect();
+    return [selector, selector === '.__cbc-tray-send' ? 0 : r.left, r.top, r.right, r.bottom];
+  })`;
+
+// Serves the page with the session fetch held, picks one option, and hands over once the request is waiting.
+async function withNameHeld(check, viewport) {
+  const held = [];
+  await withTwoQuestionPage(async (page) => {
+    await pointerClickEl(page, FIRST_PICK);
+    await sleep(FRAME_WAIT_MS);
+    await until(() => held.length > 0, 'the held session request');
+    await check(page, (status) => held[0](status));
+  }, {viewport, holdNames: held, sessionDetail: {name: LONG_NAME}});
+}
+
+for (const viewport of [{width: 1920, height: 955}, {width: 859, height: 826, touch: true}]) {
+  test(`no session id shows while the name loads, and its arrival moves nothing at ${viewport.width}px`, async () => {
+    await withNameHeld(async (page, answer) => {
+      const side = viewport.width > 1360;
+      await saveProofScreenshot(page);
+      assert.equal(await page.evaluate(TRAY_SEND_TEXT), 'Send 1');
+      assert.equal(await page.evaluate(TRAY_HEADER_TEXT), 'Pending (1)' + (side ? '' : ' · 1 not picked'));
+      const before = await page.evaluate(TRAY_PLACES);
+      answer(200);
+      await until(async () => (await page.evaluate(TRAY_HEADER_TEXT)).includes(LONG_NAME), 'the name in the header');
+      assert.equal(await page.evaluate(TRAY_SEND_TEXT), side ? `Send 1 → ${LONG_NAME}` : 'Send 1');
+      assert.deepEqual(await page.evaluate(TRAY_PLACES), before);
+    }, viewport);
+  });
+}
+
+test('a failed session name request shows the short id', async () => {
+  await withNameHeld(async (page, answer) => {
+    answer(500);
+    const arrow = ` → ${VIEWER.slice(0, 8)}`;
+    await until(async () => (await page.evaluate(TRAY_HEADER_TEXT)).endsWith(arrow), 'the short id in the header');
+    assert.equal(await page.evaluate(TRAY_SEND_TEXT), `Send 1${arrow}`);
+  }, {width: 1920, height: 955});
+});
+
+test('a send result names no session until the name arrives', async () => {
+  await withNameHeld(async (page, answer) => {
+    const status = 'document.querySelector(".__cbc-tray-status").textContent';
+    await pointerClick(page, '.__cbc-tray-send');
+    await until(async () => (await page.evaluate(status)) === 'Sent 1.', 'the result without a target');
+    answer(200);
+    await until(async () => (await page.evaluate(status)) === `Sent 1 to ${LONG_NAME}.`, 'the result with the name');
+  }, {width: 1920, height: 955});
 });
 
 test('an oversized batch posts as one normal request', async () => {

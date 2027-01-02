@@ -70,6 +70,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     // re-runs this without rebuilding the pick buttons or the list.
     function syncTrayMode() {
       if (!commentState.tray) return;
+      // Every paint that names the target asks for its name, so a label left empty is one with a request under way.
+      if (commentState.pending.length > 0 || commentState.picks.length > 0) ensureTargetSessionName();
       var targetSuffix = targetSessionSuffix();
       var idle = commentState.trayStage === 'editing';
       var status = trayStatusOf();
@@ -89,6 +91,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       commentState.tray.setAttribute('data-cbc-open', String(open));
       var notPicked = mode === 'collapsed' && open > 0 ? ' \u00B7 ' + open + ' not picked' : '';
       commentState.trayHeader.textContent = 'Pending (' + commentState.pending.length + ')' + notPicked + targetSuffix;
+      // The side rail cuts a long name short; the tooltip holds it whole.
+      commentState.trayHeader.title = commentState.trayHeader.textContent;
       commentState.traySendBtn.textContent = idle ? 'Send ' + sendCount() + (bottom ? '' : targetSuffix) : 'Sending';
       // With no entry there is no list to show.
       commentState.trayExpandButton.style.display = commentState.pending.length > 0 ? '' : 'none';
@@ -164,6 +168,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       fetchSessionName(requestedId).then(function() {
         if (resolveTargetSessionId() === requestedId) refreshTray();
       }).catch(function(err) {
+        // A send result can still name this session, so the failure is recorded before any fallback.
+        sessionNameCache[requestedId] = fallbackSessionLabel(requestedId);
         // The 404-driven fallback reassignment (sessionId = serverSessionId) is
         // the base case for standalone mode and when the live accessor is
         // unavailable. When framed and the parent supplies a truthy live
@@ -179,7 +185,6 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
           return;
         }
         console.error('Artifact comment session name fetch failed:', err);
-        sessionNameCache[requestedId] = fallbackSessionLabel(requestedId);
         if (resolveTargetSessionId() === requestedId) refreshTray();
       });
     }
@@ -529,8 +534,6 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     }
     function refreshTray() {
       if (!commentState.tray) return;
-      // The header names the target by its readable name whenever the tray shows it, also with nothing pending.
-      if ((commentState.pending.length > 0 || commentState.picks.length > 0) && resolveTargetSessionId()) ensureTargetSessionName();
       var idle = commentState.trayStage === 'editing';
       var open = unpickedCount();
       commentState.tray.style.display = commentState.pending.length > 0 || commentState.picks.length > 0 ? 'flex' : 'none';

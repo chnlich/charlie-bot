@@ -271,8 +271,9 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       return commentState.sessionId;
     }
 
+    // Empty while the name is on its way. A failed request caches the short id, so the label then shows it.
     function sessionLabelOf(id) {
-      return sessionNameCache[id] || fallbackSessionLabel(id);
+      return sessionNameCache[id] || '';
     }
 
     function targetSessionLabel() {
@@ -491,6 +492,12 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         '.' + GLOBAL_PREFIX + '-card-hover{outline:3px solid rgba(255,196,0,.9)!important;outline-offset:3px!important;box-shadow:0 0 0 5px rgba(255,196,0,.18)!important}' +
         '.' + GLOBAL_PREFIX + '-tray{background:#161b22;color:#e6edf3;border:1px solid #2d3340;border-radius:8px;box-shadow:0 18px 50px rgba(0,0,0,.45);padding:10px;font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;display:none;flex-direction:column;gap:8px}' +
         '.' + GLOBAL_PREFIX + '-tray-header{font-weight:600;font-size:12px;color:#8b949e}' +
+        // The side rail's header and Send button stay one line, and Send grows leftward into free room: the name
+        // that arrives after the first paint moves no control.
+        '.' + GLOBAL_PREFIX + '-dock-side .' + GLOBAL_PREFIX + '-tray-header,.' + GLOBAL_PREFIX + '-dock-side .' +
+          GLOBAL_PREFIX + '-tray-send{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
+        '.' + GLOBAL_PREFIX + '-dock-side .' + GLOBAL_PREFIX + '-tray-header{flex:none}' +
+        '.' + GLOBAL_PREFIX + '-dock-side .' + GLOBAL_PREFIX + '-tray-clear{margin-right:auto;flex:none}' +
         '.' + GLOBAL_PREFIX + '-tray-list{max-height:320px;overflow:auto;display:flex;flex-direction:column;gap:6px}' +
         '.' + GLOBAL_PREFIX + '-tray-item{background:#0d1117;border:1px solid #2d3340;border-radius:6px;padding:7px;min-height:0;flex-shrink:0}' +
         '.' + GLOBAL_PREFIX + '-tray-item-main{display:flex;align-items:flex-start;gap:7px;min-width:0}' +

@@ -222,13 +222,17 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       }
       return buildClickMessage(header, clickEntries);
     }
+    function toSession(id) {
+      var label = sessionLabelOf(id);
+      return label ? ' to ' + label : '';
+    }
     // The tray's one status line: why Send cannot send and what to do, what the send in flight is doing, what the
     // last send did, or that the earlier answers are still being read. Null when Send is ready with none of these.
     function trayStatusOf() {
       if (!resolveTargetSessionId()) return {text: NO_SESSION_MESSAGE, error: true};
       if (commentState.trayStage === 'sending') {
         return {
-          text: 'Sending to ' + sessionLabelOf(commentState.sendTarget) +
+          text: 'Sending' + toSession(commentState.sendTarget) +
             '. A lost connection or a server restart is retried until the server answers.',
           error: false,
         };
@@ -237,14 +241,14 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         // A send result names its target by the readable name, read now, so a name that arrives after the send
         // click still replaces the bare id.
         if (commentState.trayNotice.sent) {
-          var label = sessionLabelOf(commentState.trayNotice.sent.target);
+          var to = toSession(commentState.trayNotice.sent.target);
           return commentState.trayNotice.sent.dispatchError
             ? {
-              text: 'Sent ' + commentState.trayNotice.sent.count + ' to ' + label + ', but the session did not start a run: ' +
+              text: 'Sent ' + commentState.trayNotice.sent.count + to + ', but the session did not start a run: ' +
                 commentState.trayNotice.sent.dispatchError,
               error: true,
             }
-            : {text: 'Sent ' + commentState.trayNotice.sent.count + ' to ' + label + '.', error: false};
+            : {text: 'Sent ' + commentState.trayNotice.sent.count + to + '.', error: false};
         }
         return commentState.trayNotice;
       }

@@ -39,6 +39,10 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     var box = null;
     // The questions whose run this page load saw going. Only their answers give a notice.
     var watched = new WeakSet();
+    // The answers that came during this page load and that no box has shown.
+    var unseen = new WeakSet();
+    // Set by the first read of the server: what that read brings was kept from an earlier visit.
+    var serverRead = false;
 
     function loadScript(file) {
       return new Promise(function(resolve, reject) {
@@ -424,6 +428,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         drawn(function() { slot.replaceChildren(failure); });
         return;
       }
+      unseen.delete(turn);
       drawAnswer(slot, turn.answer, drawn, turn);
     }
 
@@ -512,6 +517,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
 
     function watch(turn) {
       watched.add(turn);
+      unseen.add(turn);
       window.__cbcArtifactParts.expectAnswer();
     }
 
@@ -577,6 +583,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
             Date.parse(record.answered_at) >= turn.asked - 60000)) {
           ask.deferred.push(record);
         } else {
+          if (serverRead) unseen.add(record);
           ask.turns.push(record);
         }
       }
@@ -674,7 +681,10 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     }
 
     function readServer() {
-      fetchPage().then(showServer).catch(function(error) {
+      fetchPage().then(function(body) {
+        showServer(body);
+        serverRead = true;
+      }).catch(function(error) {
         console.error('Ask now could not show the page\'s questions:', error);
       });
     }
@@ -820,11 +830,29 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       poll(ask, turn);
     }
 
-    // The question and answer of the turn answered at `answeredAt`, or null when the tab no longer holds it.
+    // The `answered_at` of the answer that a comment on `block` takes along, or null. First the newest one that the
+    // block's own box shows (`rows`). Else, inside an open question of the page, the newest one of its other passages
+    // that the reader has seen or that an earlier visit kept.
+    function answeredAtFor(block, rows) {
+      var ask = askOf(block);
+      var own = ask && ask.turns.findLast(turn => turn.state === 'done' &&
+        rows.get(turn)?.slot.querySelector('.' + GLOBAL_PREFIX + '-answer'));
+      if (own) return own.answered_at || null;
+      var record = window.__cbcArtifactParts.pageForkRecords().find(other => other.fork.contains(block));
+      if (!record) return null;
+      var times = asks.filter(other => other.block && other.block !== block && record.fork.contains(other.block))
+        .flatMap(other => other.turns)
+        .filter(turn => turn.state === 'done' && turn.answered_at && !unseen.has(turn))
+        .map(turn => turn.answered_at);
+      return times.sort((a, b) => Date.parse(a) - Date.parse(b)).pop() || null;
+    }
+
+    // The question and answer of the turn answered at `answeredAt`, with the passage it was asked on, or null when the
+    // tab no longer holds it.
     function exchangeAnsweredAt(answeredAt) {
       for (var ask of asks) {
         var turn = ask.turns.find(other => other.answered_at === answeredAt);
-        if (turn) return {question: turn.question, answer: turn.answer};
+        if (turn) return {question: turn.question, answer: turn.answer, block: ask.block, quote: ask.quote};
       }
       return null;
     }
@@ -864,12 +892,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         if (ask && ask.turns.length) show(ask);
         draftsChanged();
       };
-      // The `answered_at` of the newest finished question whose answer the box shows, or null.
       node.cbcAnsweredAt = function() {
-        var ask = askOf(block);
-        var turn = ask && ask.turns.findLast(other => other.state === 'done' &&
-          here.rows.get(other)?.slot.querySelector('.' + GLOBAL_PREFIX + '-answer'));
-        return turn ? turn.answered_at : null;
+        return answeredAtFor(block, here.rows);
       };
       node.cbcOnClose = function() {
         box = null;

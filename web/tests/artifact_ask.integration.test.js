@@ -30,6 +30,8 @@ const NOTES_PATH = '/absolute_filepath/srv/recipes/notes.html';
 const NOTES = ['Whisk the batter until smooth.', 'Sift the flour, then add the sugar.',
   'Use a self-raising flour for scones.', '蛋糕出炉以后，要放在架子上晾凉。'];
 const NEXT_VERSION_PATH = '/sessions/owner-session/artifacts/recipes_v2.html';
+// A page whose name gets option buttons.
+const FORK_PATH = '/sessions/owner-session/artifacts/waiting_bread.html';
 const PASSAGE = '食谱站的面包页和蛋糕页共用一个用量格式化函数。比如半杯牛奶，编辑只要填入数字和单位，两个页面都会显示成「½ 杯牛奶」。';
 const ANSWER = '林小麦在 2025-04-03 给面包页加了这个函数（[提交 8ad47cf]'
   + '(https://code.example.org/flour/recipes/commit/8ad47cf)）。她把蛋糕页也接上后，周青梨对照两页的配料表，'
@@ -118,7 +120,7 @@ function serve() {
       if (stub.forgotten.has(id)) return json(res, 404, {detail: 'no such question'});
       return json(res, 200, stub.reads[id] ?? stub.read);
     }
-    if (pathname === PAGE_PATH || pathname === NEXT_VERSION_PATH) {
+    if ([PAGE_PATH, NEXT_VERSION_PATH, FORK_PATH].includes(pathname)) {
       return send(res, 200, 'text/html; charset=utf-8', stub.edit(html));
     }
     if (pathname === '/api/artifacts/page-answers') return json(res, 200, {answers: {}});
@@ -2002,4 +2004,106 @@ test('a source link of an answer opens an HTML page at the sentence that its wor
     }
   }
   stub.records = [];
+});
+
+const FLOUR = {
+  strong: '「高筋粉」：发得高，口感有嚼劲，要多揉十分钟。',
+  whole: '「全麦粉」：麦香浓，要多加一点水，醒发也慢一些。',
+  steam: '「蒸汽」：表皮脆，要在烤盘里加一杯热水。',
+  dry: '「不加」：省事，表皮软一些。',
+};
+const FORKS = '<div class="fork"><p class="q"><span class="fn">1</span> 面包用哪种面粉？</p><ul>'
+  + `<li id="strong">${FLOUR.strong}</li><li id="whole">${FLOUR.whole}</li></ul></div>`
+  + '<div class="fork"><p class="q"><span class="fn">2</span> 烤的时候加蒸汽吗？</p><ul>'
+  + `<li id="steam">${FLOUR.steam}</li><li id="dry">${FLOUR.dry}</li></ul></div>`;
+
+test('a comment on one option takes the answer seen on another option of the same question', async () => {
+  // An earlier test leaves a question that the server still lists.
+  stub.open = [];
+  stub.edit = (html) => html.replace('<script>window.__cbcServerSessionId', `${FORKS}<script>window.__cbcServerSessionId`);
+  const open = (id) => page.evaluate(`window.__cbcArtifactParts.openPopover(document.getElementById("${id}"))`);
+  const close = () => page.evaluate(click('Close'));
+  let asked = 0;
+  const answer = async (id, question) => {
+    stub.read = {state: 'done', seconds: 3, answer: `${question}的回答`, lookups: [],
+      answered_at: new Date(Date.UTC(2025, 3, 3, 12, 0, ++asked)).toISOString()};
+    await open(id);
+    await page.evaluate(ask(question));
+    await waitFor(`[...document.querySelectorAll(".__cbc-answer")].some((n) => n.textContent.trim() === "${question}的回答")`,
+      question);
+    await close();
+  };
+  // Adds a comment in the box of `id` and returns the line that its entry in the list shows, or ''.
+  const comment = async (id, words) => {
+    await open(id);
+    await page.evaluate(`${FIELD}.value = ${JSON.stringify(words)}; ${click('Add')}`);
+    // A folded list draws no entries.
+    await page.evaluate('document.querySelector(".__cbc-tray-expand[aria-expanded=false]")?.click()');
+    const item = '[...document.querySelectorAll(".__cbc-tray-item")]'
+      + `.find((node) => node.textContent.includes(${JSON.stringify(words)}))`;
+    // The side layout draws a card a frame after the press.
+    await waitFor(`!!${item}`, words);
+    return page.evaluate(`${item}.querySelector(".__cbc-tray-tie-text")?.textContent || ""`);
+  };
+  const send = async () => {
+    stub.sent.length = 0;
+    await page.evaluate('document.querySelector(".__cbc-tray-send").click()');
+    const deadline = Date.now() + 3000;
+    while (!stub.sent.length && Date.now() < deadline) await sleep(5);
+    return stub.sent[0];
+  };
+  const withWhole = 'With the answer on 「全麦粉」 to “换成它呢？”';
+
+  for (const size of [{width: 1920, height: 955, touch: false}, {width: 411, height: 830, touch: true}]) {
+    await resize(size);
+    await freshPage([], stub.edit, FORK_PATH);
+    await answer('whole', '换成它呢？');
+    await page.evaluate('[...document.querySelectorAll(".__cbc-picks button")]'
+      + '.find((button) => button.textContent === "高筋粉").click()');
+    const line = await comment('strong', '按你说的做');
+    if (!size.touch) await saveProofScreenshot(page);
+    assert.equal(line, withWhole, `${size.width}`);
+    const sent = await send();
+    assert.ok(sent.includes(`I asked this on the page, about "${FLOUR.whole}":\n`), sent);
+    assert.match(sent, /> 换成它呢？[\s\S]*> 换成它呢？的回答[\s\S]*↳ 按你说的做/);
+
+    await freshPage([], stub.edit, FORK_PATH);
+    await answer('whole', '换成它呢？');
+    assert.equal(await comment('strong', '按你说的做'), withWhole);
+    await page.evaluate('document.querySelector(".__cbc-tray-untie").click()');
+    const untied = await send();
+    assert.ok(!untied.includes('I asked this') && !untied.includes('换成它呢'), untied);
+  }
+
+  await resize({width: 1920, height: 955, touch: false});
+  await freshPage([], stub.edit, FORK_PATH);
+  await answer('whole', '换成它呢？');
+  await answer('strong', '要揉多久？');
+  assert.equal(await comment('steam', '另一题'), '');
+  assert.equal(await comment('passage', '题外'), '');
+  // The passage's own answer stays first, also when another passage has a newer one.
+  assert.equal(await comment('whole', '就它'), 'With the answer to “换成它呢？”');
+
+  // An answer that arrived while its box was closed counts once the reader has opened it.
+  stub.read = {state: 'working', seconds: 1, step: null};
+  await open('dry');
+  await page.evaluate(ask('省掉行吗？'));
+  await close();
+  stub.read = {state: 'done', seconds: 3, answer: '行。', lookups: [], answered_at: '2025-04-03T13:00:00.000Z'};
+  await waitFor(`(() => document.querySelector("#dry .__cbc-ask-mark")?.dataset.label === "Answer ready")()`,
+    'the answer');
+  assert.equal(await comment('steam', '还没看'), '');
+  await open('dry');
+  await close();
+  assert.equal(await comment('steam', '看过了'), 'With the answer on 「不加」 to “省掉行吗？”');
+
+  // An answer kept from an earlier visit counts at once, on a passage that is no option line too.
+  const title = '面包用哪种面粉？';
+  await freshPage([keptRecord({page: 'artifacts/waiting_bread.html', quote: `1 ${title}`, question: '题目呢？'})], stub.edit,
+    FORK_PATH);
+  await waitFor(`(${MARK}) === "Answer ready"`, 'the kept answer');
+  assert.equal(await comment('strong', '照旧'), `With the answer on 「1 ${title}」 to “题目呢？”`);
+  Object.assign(stub, {records: [], edit: (html) => html});
+  await page.evaluate('sessionStorage.clear()');
+  await load();
 });

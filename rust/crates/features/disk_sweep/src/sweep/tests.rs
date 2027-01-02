@@ -1404,3 +1404,18 @@ async fn test_a_config_with_no_class_runs_nothing_and_leaves_closed_worktrees_al
   assert!(worktree.is_dir());
   assert!(crate::entry::handler_result(&report).is_ok(), "an empty run succeeds");
 }
+
+/// The sign the release switch reads: an apply run leaves the home's `run/disk-sweep.lock`, and a list run creates
+/// none. The file stays after the run; only its held lock is the sign.
+#[tokio::test]
+async fn test_only_an_apply_run_touches_the_sweep_sign() {
+  let root = tempdir().unwrap();
+  let roots = fixture(root.path());
+  let sign = crate::sign::lock_path(&roots.charliebot_home);
+
+  run(&roots, SweepMode::List, utc("2026-05-20T00:00:00Z")).await;
+  assert!(!sign.exists(), "a list run takes no sign");
+
+  run(&roots, SweepMode::Apply, utc("2026-05-20T00:00:00Z")).await;
+  assert!(sign.is_file(), "an apply run leaves the sign file");
+}

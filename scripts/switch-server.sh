@@ -61,8 +61,9 @@
 # The `.runs` file holds every run live when the old server stops: the first read writes it, and a second read right
 # before SIGTERM appends the runs that started since (`record_live_runs`). A refusal by the second read stops nothing.
 # The last checks before the old server stops look for a live backup of the home, in its `backup` or its `forget --prune`
-# step (scripts/switch/backup-alive.sh), and read the server's log for an open voice call, both of which the stop would
-# cut: the switch then refuses with exit 1 and nothing stopped, without waiting. A switch back and the stop of an unready replacement skip both checks.
+# step, for a disk sweep holding its sign lock, and for an open voice call in the server's log, all of which the stop
+# would cut (scripts/switch/backup-alive.sh, scripts/switch/talk-open.sh): the switch then refuses with exit 1 and
+# nothing stopped, without waiting. A switch back and the stop of an unready replacement skip these checks.
 # Check B (no concurrent release or switch) is the host release lock. The switch takes it in run_detached before the
 # preflight, and scripts/release.sh takes it before its first stage, so a second release or switch exits at once while
 # one holds the lock. The preflight therefore scans no processes.
@@ -259,7 +260,7 @@ fi
 . "$SCRIPT_DIR/switch/missing-settings.sh" || exit 1
 # The open-voice-call read that refuses a stop.
 . "$SCRIPT_DIR/switch/talk-open.sh" || exit 1
-# The live-backup read that refuses a stop.
+# The live-backup and disk-sweep reads that refuse a stop.
 . "$SCRIPT_DIR/switch/backup-alive.sh" || exit 1
 # The skill sync a switch that leaves a release serving runs once the new server answers.
 . "$SCRIPT_DIR/switch/skill-sync.sh"
@@ -1195,6 +1196,10 @@ stop_old() {
   # A restart cuts a running backup, and the next start runs it again beside the first one's restic.
   if [ "$OLD_STOPPED" = 0 ] && [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ] && backup_alive "$HOME_DIR"; then
     fail "$BACKUP_REFUSAL"
+  fi
+  # A restart cuts a disk sweep's deletes; the sweep holds its sign lock until its last one.
+  if [ "$OLD_STOPPED" = 0 ] && [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ] && sweep_alive "$HOME_DIR"; then
+    fail "$SWEEP_REFUSAL"
   fi
   # A restart cuts a voice call. This read stays the last check before the stop, so put nothing slow after it.
   if [ "$OLD_STOPPED" = 0 ] && [ "${CHARLIEBOT_SWITCH_BACK_RUN:-0}" != 1 ] \

@@ -20,6 +20,7 @@ use crate::git::WorktreeInspection;
 use crate::mention_index::MentionIndex;
 use crate::process::UnreadableProcesses;
 use crate::realpath_memo::RealpathMemo;
+use crate::sign;
 use crate::standing::deadline::Deadline;
 use crate::standing::observed;
 use crate::standing::records::{self, PathOutcome, PathResult};
@@ -331,7 +332,9 @@ impl SweepReport {
   }
 }
 
-/// One sweep of the supplied roots at the supplied time, in the supplied [`SweepMode`].
+/// One sweep of the supplied roots at the supplied time, in the supplied [`SweepMode`]. An apply run holds the home's
+/// sweep sign (`crate::sign`) from before its scan to after its last removal, so the release switch can tell the
+/// sweep runs; a list run takes no sign.
 ///
 /// `deadline` is the run's budget, started by the caller before the scan. `remove_worktree` performs each worktree
 /// removal the sweep decides, and the task runtime registers it in the registry. `session_remove` removes each path of
@@ -346,6 +349,12 @@ pub async fn run_sweep(
   remove_worktree: WorktreeRemovalFn,
   session_remove: Option<SessionPathRemovalFn>,
 ) -> Result<SweepReport> {
+  // An apply run holds the home's sweep sign from before its scan to after its last removal, so the release switch
+  // scripts can tell the sweep runs; a list run takes no sign.
+  let _sign = match mode {
+    SweepMode::Apply => Some(sign::hold(&roots.charliebot_home).await?),
+    SweepMode::List => None,
+  };
   let scan_roots = roots.clone();
   let scan_deadline = deadline.clone();
   let scanned = on_blocking(move || scan(scan_roots, now, &scan_deadline, session_remove)).await?;

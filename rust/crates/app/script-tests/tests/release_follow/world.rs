@@ -193,8 +193,6 @@ impl World {
       // The host's own load and the clock never hold a test.
       ("CHARLIEBOT_RELEASE_FOLLOW_LOAD_MAX", "100000".to_string()),
       ("CHARLIEBOT_RELEASE_FOLLOW_IO_MAX", "101".to_string()),
-      ("CHARLIEBOT_RELEASE_FOLLOW_QUIET_START", "0".to_string()),
-      ("CHARLIEBOT_RELEASE_FOLLOW_QUIET_END", "0".to_string()),
       // The host's free disk never holds a test.
       ("CHARLIEBOT_RELEASE_FOLLOW_DISK_MIN_GIB", "0".to_string()),
     ] {

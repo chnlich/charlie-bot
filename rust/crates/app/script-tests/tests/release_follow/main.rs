@@ -7,6 +7,8 @@ mod embedded;
 #[path = "../common/world.rs"]
 #[allow(dead_code)] // The follower needs the git helpers, not the hash.
 mod shared_world;
+#[path = "../common/sweep.rs"]
+mod sweep;
 mod world;
 
 use std::fs;
@@ -19,6 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use backup::FakeBackup;
 use nix::errno::Errno;
 use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify};
+use sweep::FakeSweep;
 use world::{World, until};
 
 const PASSED: &str = "post-switch checks passed";
@@ -47,14 +50,6 @@ const GATE_REFUSAL: &str = "\
 2026-01-01 00:15:10.000 switch: preflight failed: the root disk read stayed above 40 MB/s within 900s; the heaviest readers are the lines above
 initiator: session s1 switch_rc=1
 ";
-
-/// The UTC HHMM `in_quiet_window` reads, `offset_s` from now.
-fn hhmm(offset_s: i64) -> u32 {
-  let epoch =
-    SystemTime::now().duration_since(UNIX_EPOCH).expect("the clock").as_secs() as i64 + offset_s;
-  let secs = epoch.rem_euclid(86400);
-  (secs / 3600 * 100 + secs % 3600 / 60) as u32
-}
 
 /// The `switch_*.log` name timestamp `secs_ago` back, as gap_remaining parses it.
 fn switch_stamp(secs_ago: i64) -> String {
@@ -403,28 +398,6 @@ fn a_wait_past_its_budget_exits_5() {
   );
   assert_eq!(code, 5, "{last}");
   assert!(last.contains("busy host"), "{last}");
-}
-
-#[ignore = "integration"]
-#[test]
-fn planned_waits_count_toward_no_wait_budget() {
-  // The daily window holds the target; the everything-else budget of 1 s does not apply to it, and the switch
-  // goes through once the window ends.
-  let mut world = World::new();
-  world.land_green("fix(x): one", "rust/a.rs");
-  // A window that holds now and ends within about 75 s; near midnight the end wraps, so hold to 24:00 instead.
-  let now = hhmm(0);
-  let end = hhmm(75);
-  let (start, end) = if end > now { (0, end) } else { (2358, 2400) };
-  world.env.insert("CHARLIEBOT_RELEASE_FOLLOW_QUIET_START".to_string(), start.to_string());
-  world.env.insert("CHARLIEBOT_RELEASE_FOLLOW_QUIET_END".to_string(), end.to_string());
-  world.env.insert(BUDGET.0.to_string(), BUDGET.1.to_string());
-  let follower = world.start("f", &[]);
-  follower.says("the daily window");
-  follower.says_within(PASSED, 100);
-  follower.terminate();
-  assert_eq!(follower.end().0, 0);
-  assert_eq!(world.switches().len(), 1);
 }
 
 #[ignore = "integration"]
@@ -1301,4 +1274,42 @@ fn holds_the_switch_until_it_ends(start: impl Fn(&Path) -> FakeBackup) {
   follower.terminate();
   assert_eq!(follower.end().0, 0);
   assert_eq!(world.switches(), [format!("rust {newer}")]);
+}
+
+#[ignore = "integration"]
+#[test]
+fn a_running_disk_sweep_holds_the_switch_and_not_the_install() {
+  let mut world = World::new();
+  let home = PathBuf::from(&world.env["CHARLIEBOT_HOME"]);
+  // Another home's held sign holds nothing for this one.
+  let _other = FakeSweep::start(&world.sandbox.dir("other-home"));
+  let sweep = FakeSweep::start(&home);
+  world.land_green("fix(x): one", "rust/a.rs");
+  let follower = world.start("f", &[]);
+  follower.says("the disk sweep of this home is running");
+  let newer = world.land_green("fix(x): two", "rust/b.rs");
+  until("the newer install", || world.calls("release").contains(&newer));
+  assert!(world.switches().is_empty());
+  // The sweep's holder dies, as a killed server's does: the kernel drops the sign and the switch goes through.
+  drop(sweep);
+  follower.says(PASSED);
+  follower.terminate();
+  assert_eq!(follower.end().0, 0);
+  assert_eq!(world.switches(), [format!("rust {newer}")]);
+}
+
+#[ignore = "integration"]
+#[test]
+fn an_unlocked_sweep_sign_file_holds_nothing() {
+  let mut world = World::new();
+  let home = PathBuf::from(&world.env["CHARLIEBOT_HOME"]);
+  // A sign file whose lock nobody holds, as a finished sweep leaves it, is no sign of a running sweep.
+  fs::create_dir_all(home.join("run")).expect("the run directory");
+  fs::write(home.join("run/disk-sweep.lock"), "").expect("the sign file");
+  world.land_green("fix(x): one", "rust/a.rs");
+  let follower = world.start("f", &[]);
+  follower.says(PASSED);
+  follower.terminate();
+  assert_eq!(follower.end().0, 0);
+  assert_eq!(world.switches().len(), 1);
 }

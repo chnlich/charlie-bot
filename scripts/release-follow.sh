@@ -39,7 +39,8 @@
 #     neither cannot show one;
 #   - the profile backup of this home runs, as a live restic process of its `backup` or its `forget --prune` step
 #     (scripts/switch/backup-alive.sh): a busy host that holds only the switch, so the target still installs;
-#   - it is 11:10Z to 11:50Z;
+#   - a disk sweep of this home runs, its flock on run/disk-sweep.lock held for the sweep (scripts/switch/backup-alive.sh):
+#     a busy host that holds only the switch, so the target still installs;
 #   - the 5-minute render-error window of the previous switch is still open and the min-gap holds nothing: the next
 #     target is already chosen and installed; only its switch waits;
 #   - the filesystem of the releases directory has under DISK_MIN_GIB (12) GiB free: before an install and before
@@ -52,11 +53,12 @@
 # and reads each one after it: a loop `interrupted` by the restart, or `running` under a process other than the
 # new server's, is a failed check.
 #
-# A switch that refuses because the root disk stayed busy, a voice call is open or the backup runs is a busy host, not a
-# failure. That holds only when switch-server.sh exits 1, the old release is still current and answers, and the switch's
-# own log lines say that it refused before any stop. For a voice call the last line is
+# A switch that refuses because the root disk stayed busy, a voice call is open, the backup or a disk sweep runs is a
+# busy host, not a failure. That holds only when switch-server.sh exits 1, the old release is still current and
+# answers, and the switch's own log lines say that it refused before any stop. For a voice call the last line is
 # `preflight failed: a voice call is open`, and the next pass waits while the call runs; for the backup it is
-# `preflight failed: the backup of this home is running`, and the switch waits while the backup runs. For the disk, the lines say
+# `preflight failed: the backup of this home is running`, and for the sweep `preflight failed: the disk sweep of this
+# home is running`, and the switch waits while the job runs. For the disk, the lines say
 # that its disk wait ran out, and the last line must report the preflight gate's `the root disk read stayed
 # above ...` or the `disk check failed before the stop` of the final sample or of a prewarm still cut after its
 # repeated passes. Older releases wrote `preflight passed`
@@ -66,7 +68,7 @@
 # and a quiet host between two refusals does not restart that count. It counts as no switch for --min-gap, and no
 # check after a switch runs for it. Every other exit 1, 2 or 3 stops the follower.
 #
-# Waits come in four kinds. Planned waits — the min-gap, the daily window and the render window — count toward
+# Waits come in four kinds. Planned waits — the min-gap and the render window — count toward
 # no limit and never move another count. A busy host or an open voice conversation exits 5 after BUSY_S (6 h) in
 # one stretch, and prints one line with the reason once the stretch passes 30 minutes. Everything else — the host
 # release lock, free disk space, install failures that may clear, installs each overtaken by a newer target before
@@ -115,8 +117,8 @@
 # Environment: CHARLIEBOT_HOME, CHARLIEBOT_RELEASES_DIR, CHARLIEBOT_LOG_DIR and CHARLIEBOT_RELEASE_LOG_DIR as
 # scripts/home-paths.sh names them. CHARLIEBOT_REPO_ROOT is the runtime clone; unset, it is the working directory of
 # the process that listens on the server's port. CHARLIEBOT_RELEASE_FOLLOW_POLL_S (60), _WAIT_S (1800), _BUSY_S
-# (21600), _BUSY_NOTE_S (1800), _RENDER_S (300), _LOAD_MAX (80), _IO_MAX (25), _DISK_MIN_GIB (12), _QUIET_START and
-# _QUIET_END (HHMM) set the cadence and bounds.
+# (21600), _BUSY_NOTE_S (1800), _RENDER_S (300), _LOAD_MAX (80), _IO_MAX (25), _DISK_MIN_GIB (12) set the cadence and
+# bounds.
 set -uo pipefail
 umask 077
 export GIT_OPTIONAL_LOCKS=0
@@ -206,8 +208,6 @@ RENDER_WINDOW_S="${CHARLIEBOT_RELEASE_FOLLOW_RENDER_S:-300}"
 LOAD_MAX="${CHARLIEBOT_RELEASE_FOLLOW_LOAD_MAX:-80}"
 IO_MAX="${CHARLIEBOT_RELEASE_FOLLOW_IO_MAX:-25}"
 DISK_MIN_GIB="${CHARLIEBOT_RELEASE_FOLLOW_DISK_MIN_GIB:-12}"
-QUIET_START="${CHARLIEBOT_RELEASE_FOLLOW_QUIET_START:-1110}"
-QUIET_END="${CHARLIEBOT_RELEASE_FOLLOW_QUIET_END:-1150}"
 SWITCH_TIMEOUT_S=3600
 RELEASE_TIMEOUT_S=7200
 
@@ -442,12 +442,6 @@ disk_hold() {
   echo "free disk space under ${DISK_MIN_GIB} GiB on $RELEASES_DIR ($(awk -v k="$avail" 'BEGIN {printf "%.1f", k / 1048576}') GiB free)"
 }
 
-in_quiet_window() {
-  local now
-  now=$((10#$(date -u +%H%M)))
-  [ "$now" -ge "$((10#$QUIET_START))" ] && [ "$now" -lt "$((10#$QUIET_END))" ]
-}
-
 installed() { [ -f "$RELEASES_DIR/$1/charliebot-server" ]; }
 
 gap_remaining() {
@@ -525,9 +519,9 @@ install_release() {
 }
 
 # host_refusal: prints what refused when the switch log shows a refusal that waiting cures, made before any stop: an
-# open voice call, a running backup, or a root disk that stayed busy (from the disk check before the stop or from the preflight's disk
-# gate). Only lines with the switch's own stamp and prefix are read, so text that another tool prints into the log
-# cannot pass for it.
+# open voice call, a running backup or disk sweep, or a root disk that stayed busy (from the disk check before the
+# stop or from the preflight's disk gate). Only lines with the switch's own stamp and prefix are read, so text that
+# another tool prints into the log cannot pass for it.
 host_refusal() {
   local lines last
   [ -f "$SWITCH_LOG" ] || return 1
@@ -538,6 +532,8 @@ host_refusal() {
     echo "$TALK_CALL_REFUSAL"
   elif [[ $last == *" switch: preflight failed: $BACKUP_REFUSAL" ]]; then
     echo "$BACKUP_REFUSAL"
+  elif [[ $last == *" switch: preflight failed: $SWEEP_REFUSAL" ]]; then
+    echo "$SWEEP_REFUSAL"
   elif { [[ $last == *" switch: preflight failed: disk check failed before the stop" ]] \
     || [[ $last == *" switch: preflight failed: the root disk read stayed above "* \
       && $last == *" MB/s within "*"s; the heaviest readers are the lines above" ]]; } \
@@ -734,12 +730,12 @@ if [ "$DRY_RUN" = 1 ]; then
   fi
   echo "target: $TARGET"
   holds=$(host_holds)
-  ! in_quiet_window || holds+=$'\n'"the daily window $QUIET_START-$QUIET_END Z"
   [ -z "$ROLLBACK" ] || { echo "would stop: Rollback-step $ROLLBACK"; exit 0; }
   gap=$(gap_remaining)
   if (( gap > 0 )); then holds+=$'\n'"minimum gap before switching"; fi
   if disk_reason=$(disk_hold); then holds+=$'\n'"$disk_reason"; fi
   ! backup_alive "$HOME_DIR" || holds+=$'\n'"$BACKUP_REFUSAL"
+  ! sweep_alive "$HOME_DIR" || holds+=$'\n'"$SWEEP_REFUSAL"
   holds=$(grep . <<< "$holds" | paste -sd';' -)
   if [ -n "$holds" ]; then
     echo "would wait: $holds"
@@ -897,10 +893,6 @@ while :; do
   fi
   [ -z "$ROLLBACK" ] || finish 3 "cannot switch to $TARGET: Rollback-step $ROLLBACK"
   # Planned waits come before the busy check, so their time never counts as a busy hold.
-  if in_quiet_window; then
-    planned_wait "target $TARGET waits: the daily window"
-    continue
-  fi
   # The min-gap also holds the install: a release installed now would be overtaken before the gap ends.
   planned="" gap=$(gap_remaining)
   if (( gap > 0 )); then
@@ -914,10 +906,14 @@ while :; do
     continue
   fi
   holds=$(host_holds)
-  # The backup holds only the switch: an uninstalled target installs meanwhile. A target installed during the backup
-  # had no chance to switch, so a newer one does not count it as overtaken.
+  # The backup and a running sweep hold only the switch: an uninstalled target installs meanwhile. A target installed
+  # during one had no chance to switch, so a newer one does not count it as overtaken.
   if installed "$TARGET" && backup_alive "$HOME_DIR"; then
     holds+=$'\n'"$BACKUP_REFUSAL"
+    REFUSED=1 PENDING=""
+  fi
+  if installed "$TARGET" && sweep_alive "$HOME_DIR"; then
+    holds+=$'\n'"$SWEEP_REFUSAL"
     REFUSED=1 PENDING=""
   fi
   holds=$(grep . <<< "$holds" | paste -sd';' -)

@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::backup::FakeBackup;
+use super::sweep::FakeSweep;
 use super::world::{self, World};
 use super::{drain_line, resume_line};
 
@@ -516,6 +517,28 @@ fn test_a_forget_without_charliebot_home_holds_only_the_default_home() {
   assert!(!alive(&other_home));
 }
 
+/// The probe runs inside the switch and the follower, so it leaves their stderr open for what they report later.
+#[test]
+#[ignore = "integration"]
+fn test_the_sweep_probe_keeps_the_callers_stderr() {
+  let world = World::new();
+  let scripts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../scripts");
+  let probe = || {
+    let run = world.disk_command(&format!(
+      ". {} && {{ sweep_alive {}; echo after-probe >&2; }}",
+      world::quote(&scripts.join("switch/backup-alive.sh")),
+      world::quote(&world.home),
+    ));
+    assert!(run.stderr.contains("after-probe"), "{}", run.describe());
+  };
+
+  let sweep = FakeSweep::start(&world.home);
+  probe();
+  // The sign file stays once its holder is gone, and the probe of the free file keeps stderr too.
+  drop(sweep);
+  probe();
+}
+
 fn refuses_the_stop_for_a_restic_started_after_the_switch(arguments: &str) {
   let mut world = World::new();
   world.seed_live_run("run-first", Some("claude-opus"));
@@ -546,15 +569,42 @@ trap 'kill "$BACKUP_PID"; kill -0 "$LISTENER_PID" && echo "old server alive"; ki
   assert_eq!(follower_reads(&world, &log_path), "the backup of this home is running", "{log}");
 }
 
+/// A disk sweep holds its sign for its whole run, so a switch that starts while one runs refuses before the stop.
 #[test]
 #[ignore = "integration"]
-fn test_a_switch_back_does_not_wait_for_high_pressure_an_open_call_or_a_backup() {
+fn test_a_running_disk_sweep_refuses_the_stop() {
+  let mut world = World::new();
+  world.seed_live_run("run-first", Some("claude-opus"));
+  let gap_record = world.stage_live_run("run-gap", Some("claude-opus"));
+  write_io_pressure(&world, 10);
+  let _sweep = FakeSweep::start(&world.home);
+  world.disk_stub =
+    r#"trap 'kill -0 "$LISTENER_PID" && echo "old server alive"; kill "$LISTENER_PID"' EXIT
+disk_read_rate_mb() { echo 3; }
+"#
+    .to_string();
+
+  let run = world.switch_forward_with_disk_run("run-gap", &gap_record, "");
+
+  assert_eq!(run.code, 1, "{}", world.report(&run));
+  let log_path = world.logs.join("switch_test.log");
+  let log = fs::read_to_string(&log_path).expect("the switch's log");
+  assert!(log.contains("old server alive"), "{log}");
+  assert!(!log.contains("stopping the old server"), "{log}");
+  assert!(!log.contains("switch: preflight passed: "), "{log}");
+  assert_eq!(follower_reads(&world, &log_path), "the disk sweep of this home is running", "{log}");
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_a_switch_back_does_not_wait_for_high_pressure_an_open_call_a_backup_or_a_sweep() {
   let mut world = World::new();
   world.seed_live_run("run-first", Some("claude-opus"));
   let gap_record = world.stage_live_run("run-gap", Some("claude-opus"));
   write_io_pressure(&world, 90);
   write_server_log(&world, "x talk_relay_opened\n");
   let _backup = FakeBackup::start(Path::new(&world.env["CHARLIEBOT_HOME"]));
+  let _sweep = FakeSweep::start(&world.home);
   world.env.insert("CHARLIEBOT_SWITCH_BACK_RUN".to_string(), "1".to_string());
   let launch = format!("{}\n", resume_line("run-first"));
 

@@ -27,6 +27,8 @@ mod skills;
 #[path = "../common/star.rs"]
 mod star;
 mod state_copy;
+#[path = "../common/sweep.rs"]
+mod sweep;
 mod world;
 
 use std::collections::BTreeSet;

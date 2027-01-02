@@ -2,6 +2,7 @@
 //! and trigger records. Both searches are bounded by time: only sessions whose chat log, run logs, or record
 //! directories were written at or after `since` are read.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::ErrorKind;
@@ -18,6 +19,7 @@ use charliebot_store::run_records::read_run_record_file;
 use charliebot_store::trigger_files;
 use chrono::{DateTime, Utc};
 use regex::bytes::Regex;
+use serde_json::Value;
 
 use super::post::Job;
 use super::submit_output;
@@ -260,7 +262,7 @@ impl RecordScan {
     if !any.is_match(&bytes) {
       return;
     }
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+    let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
       tracing::warn!(record = %path.display(), "job_notice_record_unreadable");
       return;
     };
@@ -334,7 +336,7 @@ fn alternation(literals: &BTreeSet<String>) -> Option<Regex> {
     return None;
   }
   let mut sorted: Vec<&String> = literals.iter().collect();
-  sorted.sort_by_key(|literal| std::cmp::Reverse(literal.len()));
+  sorted.sort_by_key(|literal| Reverse(literal.len()));
   let pattern = sorted.iter().map(|literal| regex::escape(literal)).collect::<Vec<_>>().join("|");
   Regex::new(&format!("({pattern})")).ok()
 }

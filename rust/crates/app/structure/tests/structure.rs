@@ -3298,6 +3298,16 @@ const PHRASE_OWNER_TABLE: &[OwnerRow] = &[
     hint: "Use `charliebot_core::page_answer_message::HEADER_PREFIX`.",
   },
   OwnerRow {
+    name: "[Diff comments",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::click_headers::DIFF_COMMENTS_PREFIX`.",
+  },
+  OwnerRow {
+    name: "[Status · Waiting on you]",
+    owner: "infra/core",
+    hint: "Use `charliebot_core::click_headers::STATUS_CLICK`.",
+  },
+  OwnerRow {
     name: "[AI auto reply]",
     owner: "infra/core",
     hint: "Use `charliebot_core::event_types::AI_AUTO_REPLY_PREFIX`.",

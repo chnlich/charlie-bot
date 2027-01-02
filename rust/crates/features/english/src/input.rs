@@ -1,8 +1,7 @@
-use charliebot_core::event_types;
+use charliebot_core::click_headers::{DIFF_COMMENTS_PREFIX, STATUS_CLICK};
+use charliebot_core::{event_types, page_answer_message};
 use charliebot_store::ChatEvent;
 use charliebot_store::control_events::{ACTOR_FIELD, ACTOR_USER};
-
-const STATUS: &str = "[Status · Waiting on you]";
 
 fn typed(event: &ChatEvent) -> bool {
   let field = |key| event.get(key).and_then(ChatEvent::as_str);
@@ -50,9 +49,10 @@ pub fn message(event: &ChatEvent) -> Option<String> {
 }
 
 fn extract(text: &str) -> (String, String) {
-  let status = text.lines().next() == Some(STATUS);
-  let diff = text.starts_with("[Diff comments · ");
-  if !diff && !status && !text.starts_with("[Artifact comments · ") {
+  let status = text.lines().next() == Some(STATUS_CLICK);
+  let headed = |prefix| text.strip_prefix(prefix).is_some_and(|rest: &str| rest.starts_with(" · "));
+  let diff = headed(DIFF_COMMENTS_PREFIX);
+  if !diff && !status && !headed(page_answer_message::HEADER_PREFIX) {
     return (text.to_owned(), text.to_owned());
   }
   let mut own = Vec::new();

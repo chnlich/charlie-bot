@@ -363,7 +363,7 @@ fn kept_of(
   };
   let Some(live) = live else { return Ok(None) };
   let mut kept = None;
-  // The checkpoint only shortens the walk. A session whose checkpoint cannot be looked up is walked whole.
+  // The checkpoint only shortens the walk. A session whose lookup fails is walked whole.
   let looked_up = checkpoints(session_id, &live, &mut |lines, live_offset| {
     let limit = live_offset.min(pause as usize).min(live.len());
     let floor = memrchr(b'\n', &live[..limit]).map_or(0, |newline| newline + 1) as u64;

@@ -11,7 +11,9 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use charliebot_core::proc_identity::{PID_START_FIELD, read_pid_stat};
 use charliebot_core::run_token::{self, RunTokenClaims};
+use charliebot_core::slot::Slot;
 use charliebot_services::caller_identity::CallerIdentity;
+use charliebot_services::option_model::ENABLE_REVIEW_IMAGE_READS_KEY;
 use charliebot_store::RunKind;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::TaskProfile;
@@ -166,6 +168,30 @@ impl Home {
       .collect()
   }
 
+  /// Spends the quota of option `id`.
+  fn spend_quota(&self, id: &str) {
+    self
+      .stack
+      .pool
+      .record_member_failure(
+        &self.stack.cfg,
+        id,
+        event_types::QUOTA_REASON_QUOTA_ERROR,
+        "spent",
+        None,
+      )
+      .unwrap();
+  }
+
+  /// Ends every hold on option `id`.
+  fn return_quota(&self, id: &str) {
+    let selector = self.stack.pool.selector(&self.stack.cfg);
+    let slot = Slot { option_id: id.to_string(), account_label: None };
+    for bucket in selector.buckets(&slot).unwrap() {
+      selector.ledger().clear(&bucket).unwrap();
+    }
+  }
+
   /// A further registration of the same task text.
   async fn refused_registration(&self) -> (StatusCode, Value) {
     let (mut child, exit_file) = command(self.dir.path(), "30", 7);
@@ -228,6 +254,52 @@ async fn another_exit_the_time_limit_and_a_refused_start_wake_with_the_reason() 
   refused.stack.replace_config(cfg).unwrap();
   refused.settled(&id).await;
   refused.assert_not_started("was not started");
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_wait_on_a_backend_out_of_quota_is_stored_and_quota_is_judged_at_the_start() {
+  for returns in [true, false] {
+    let home = home().await.unwrap();
+    home.spend_quota(BACKEND_ID);
+    let mut delegate = body(&home.root);
+    delegate["backend"] = json!("pool");
+    let id = home.register("2", 0, 60, delegate).await;
+    if returns {
+      home.return_quota(BACKEND_ID);
+    }
+    home.settled(&id).await;
+
+    if returns {
+      home.assert_started();
+    } else {
+      home.assert_not_started("no selectable member");
+    }
+  }
+}
+
+#[tokio::test]
+#[ignore = "integration"]
+async fn a_backend_that_can_never_take_the_task_is_refused_at_registration() {
+  let home = home().await.unwrap();
+  let mut cfg = (*home.stack.cfg).clone();
+  for option in &mut cfg.backends.options {
+    option.type_fields.insert(ENABLE_REVIEW_IMAGE_READS_KEY.into(), false.into());
+  }
+  home.stack.replace_config(cfg).unwrap();
+
+  for (backend, needs_images) in [("unknown", false), ("pool", true)] {
+    let (mut child, exit_file) = command(home.dir.path(), "30", 0);
+    let mut delegate = body(&home.root);
+    delegate["backend"] = json!(backend);
+    delegate["needs_images"] = json!(needs_images);
+    let request = home.request(child.id(), &exit_file, 60, delegate);
+    let (status, answer) = home.post(Some(token(&home.root, MANAGER_RUN)), request).await;
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{backend}: {answer}");
+  }
+  assert!(home.manager.list_triggers(&home.root).await.unwrap().is_empty());
 }
 
 #[tokio::test]

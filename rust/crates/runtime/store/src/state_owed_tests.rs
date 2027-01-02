@@ -385,6 +385,8 @@ async fn a_lines_job_and_its_settle_step_work_the_same_at_any_size() {
       )
       .await
       .unwrap();
+    // The answer rests on the commit; the settle step exists only once the log's sync has run.
+    store.append_syncs.settle(&store.chat_events_path(SESSION));
     store.owed.flush();
     measured.push(take());
     assert_eq!(store.unsettled_for_test(SESSION), Vec::<String>::new());

@@ -83,6 +83,12 @@ impl SyncGate {
     lock(&self.state, "sync gate").0
   }
 
+  /// Whether the gate was opened, which a dropped hold does for good.
+  #[cfg(any(test, feature = "test-hooks"))]
+  pub(crate) fn is_open(&self) -> bool {
+    lock(&self.state, "sync gate").1
+  }
+
   pub(crate) fn open(&self) {
     lock(&self.state, "sync gate").1 = true;
     self.opened.notify_all();
@@ -166,6 +172,14 @@ impl WriteFaults {
     if let Some(gate) = gate {
       gate.pass();
     }
+  }
+
+  /// Whether a gate holds the data syncs of `path` and has not opened: a test that installed it owns their wait.
+  #[cfg(any(test, feature = "test-hooks"))]
+  pub(crate) fn sync_gate_holds(&self, path: &Path) -> bool {
+    lock(&self.sync_gate, "write fault gate")
+      .as_ref()
+      .is_some_and(|(held, gate)| held == path && !gate.is_open())
   }
 
   pub(crate) fn gate_doc_jobs(&self, gate: Arc<SyncGate>) {

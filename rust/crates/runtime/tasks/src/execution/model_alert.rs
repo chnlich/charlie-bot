@@ -143,11 +143,10 @@ fn mark_sent(cfg: &CharlieBotConfig, active: &mut [AlertRecord], sent: &Alert, a
 /// The causes that are out now, each with the message that states it. A quota cause needs the turn to run nowhere,
 /// with every member of every backend that was asked out of quota.
 fn causes(cfg: &CharlieBotConfig, asked: &[Asked<'_>], state: &TurnState) -> Vec<(Alert, String)> {
-  // The words that tell the owner what the turn does now.
+  // The words that tell the owner what the turn does now. A running turn names no backend: an alert is built for
+  // a backend whose selection took nothing, so claiming the turn runs on it would be wrong.
   let turn = match state {
-    TurnState::Runs => asked.first().map_or_else(String::new, |(backend, _)| {
-      format!("This turn runs on {}.", label(cfg, backend))
-    }),
+    TurnState::Runs => String::new(),
     TurnState::Waits { resume_at, waiting } => {
       let sessions = match waiting {
         1 => "1 session waits".to_string(),
@@ -157,6 +156,8 @@ fn causes(cfg: &CharlieBotConfig, asked: &[Asked<'_>], state: &TurnState) -> Vec
     }
     TurnState::Failed => "The session does not start.".to_string(),
   };
+  // The sentence joins the alert's text with one space; empty adds none.
+  let turn = if turn.is_empty() { turn } else { format!(" {turn}") };
   let page = match cfg.server.public_url.as_deref() {
     Some(url) => format!(" ({}/host-auth)", url.trim_end_matches('/')),
     None => String::new(),
@@ -171,7 +172,7 @@ fn causes(cfg: &CharlieBotConfig, asked: &[Asked<'_>], state: &TurnState) -> Vec
         None => "the model".to_string(),
       };
       let text = format!(
-        "CharlieBot: a session cannot start on {label}: {login} {reason}. {turn} \
+        "CharlieBot: a session cannot start on {label}: {login} {reason}.{turn} \
          Log in again on the /host-auth page{page}."
       );
       causes.push((Alert::Access { slot: skip.slot.clone(), reason: skip.code.to_string() }, text));
@@ -198,7 +199,7 @@ fn causes(cfg: &CharlieBotConfig, asked: &[Asked<'_>], state: &TurnState) -> Vec
       |at| format!("Wait until {} for the first available model.", time_text(at)),
     );
     let text =
-      format!("CharlieBot: a session cannot start: {pools} {verb} out of quota. {recovery} {turn}");
+      format!("CharlieBot: a session cannot start: {pools} {verb} out of quota. {recovery}{turn}");
     causes.push((Alert::Quota { pool: pool.to_string() }, text));
   }
   causes
@@ -271,6 +272,26 @@ mod tests {
     assert!(!active[0].told);
     mark_sent(&cfg, &mut active, &sent, second);
     assert!(active[0].told);
+    Ok(())
+  }
+
+  #[test]
+  fn a_running_turn_names_no_backend_in_the_alert() -> anyhow::Result<()> {
+    let cfg = synthetic_config("/synthetic/home");
+    let skip = Skip {
+      slot: Slot { option_id: "own-model".to_string(), account_label: Some("login-a".to_string()) },
+      reason: "credentials absent".to_string(),
+      code: REASON_CREDENTIALS_ABSENT,
+      recovers_at: None,
+    };
+    let selection = Selection { choice: None, skipped: vec![skip] };
+    let asked: [Asked<'_>; 1] = [("own-model", &selection)];
+    let found = causes(&cfg, &asked, &TurnState::Runs);
+    assert_eq!(found.len(), 1);
+    let text = &found[0].1;
+    assert!(text.contains("cannot start"), "{text}");
+    assert!(!text.contains("This turn runs on"), "{text}");
+    assert!(!text.contains("  "), "{text}");
     Ok(())
   }
 }

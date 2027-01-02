@@ -339,16 +339,10 @@ impl TaskExecutionAdapter {
                 .await
                 .map_err(|error| StoreError::new(format!("{error:#}")))?;
             }
-          } else if !recorded.is_empty()
-            && !quota_fallback::is_own(
-              &cfg,
-              &model_pool::session_backend_id_or_default(&cfg, &meta)
-                .map_err(|error| StoreError::invalid(error.to_string()))?,
-              recorded,
-            )
-          {
-            // A queued run recorded before this routing existed can name a backend outside the own pool; it
-            // re-resolves onto the own backend now.
+          } else if self.queued_backend_stale(&cfg, &meta, recorded)? {
+            // The recorded backend can name the member that failed while the session waited for a
+            // recovery, a backend from before this routing existed, or nothing: turn start resolves
+            // the member the turn runs on now.
             match model_pool::start_turn(
               &self.features,
               &self.pool,

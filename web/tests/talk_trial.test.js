@@ -303,8 +303,8 @@ const SAME_TALK = 'rules\n\n【最近的对话】\nUser: hi';
 // A trial client with fakes for the hold tests: the clock, the played audio, the shown lines, the socket. With
 // `voice` — a createTalkVoice result or a factory for one per socket — the fake voice takes what the page sends
 // and `deliver` hands the page what it emits.
-function trialRig(messages = [], {voice, posted = [], page = {text: SAME_TALK}, store = storage(), judge} = {}) {
-  const context = load();
+function trialRig(messages = [],
+    {voice, posted = [], page = {text: SAME_TALK}, store = storage(), judge, context = load()} = {}) {
   const results = [];
   const clock = {t: 0};
   const played = [];
@@ -1489,3 +1489,296 @@ test('a covered sound that brings no words and no audio does not keep a waiting 
   await talk.quiet(15000);
   assert.ok(talk.rig.results.length > 0, 'the waiting text reaches the front');
 });
+
+// The four orders below start from the same talk: another voice is dropped, and the person answers it.
+test('a sound without words does not keep a held answer waiting for the judge', async () => {
+  const talk = judgedRig(() => new Promise(() => {}));
+  await talk.start();
+  await talk.driver('do it');
+  await talk.passenger();
+  talk.rig.hear(0.3, 5);
+  talk.rig.hear(0.002, 8);
+  // The rest of the hold, and the judge's whole second.
+  await talk.quiet(600 + 1000 + 100);
+  assert.equal(talk.rig.played.length, 1);
+});
+
+for (const [after, moment] of [[2, 'while the reply goes on'], [5, 'after the reply ended']]) {
+  test(`a reply is judged when the notice of the other voice arrives ${moment}`, async () => {
+    const talk = judgedRig(() => verdict('other'));
+    await talk.start();
+    talk.rig.hear(0.3, 5);
+    talk.rig.hear(0.002, 8);
+    talk.rig.hear(0.3, 5);
+    if (after === 5) talk.rig.hear(0.002, 8);
+    talk.rig.emit({talkRelay: {dropped: true}});
+    if (after !== 5) talk.rig.hear(0.002, 8);
+    talk.rig.serve({inputTranscription: {text: 'no thanks'}});
+    talk.rig.serve(talk.rig.audio(talk.rig.pcm(0.1)));
+    talk.rig.serve({outputTranscription: {text: 'an answer.'}});
+    talk.rig.serve({turnComplete: true});
+    await settle();
+    await talk.quiet(1500);
+    assert.equal(talk.asked.length, 1);
+    assert.equal(talk.rig.played.length, 0);
+  });
+}
+
+// The verdict is in before the reply has brought any words, and another sound starts before the reply ends.
+for (const [early, what] of [[false, 'its sound has begun'], [true, 'nothing of it has arrived']]) {
+  test(`a skipped reply stays silent when another sound starts and ${what}`, async () => {
+    const talk = judgedRig(() => verdict('other'));
+    await talk.start();
+    await talk.passenger();
+    talk.rig.hear(0.3, 5);
+    talk.rig.hear(0.002, 8);
+    talk.rig.serve({inputTranscription: {text: 'no thanks'}});
+    await settle();
+    const audio = () => talk.rig.serve(talk.rig.audio(talk.rig.pcm(0.1)));
+    if (!early) audio();
+    await talk.quiet(1500);
+    talk.rig.hear(0.3, 5);
+    audio();
+    talk.rig.serve({outputTranscription: {text: 'an answer.'}});
+    talk.rig.serve({turnComplete: true});
+    talk.rig.hear(0.002, 8);
+    // Past the hold and the judge's whole second, when a held reply would sound.
+    await talk.quiet(3000);
+    assert.equal(talk.rig.played.length, 0);
+  });
+}
+
+test('a verdict that arrives while another voice is heard counts', async () => {
+  let answer;
+  const talk = judgedRig(() => new Promise((resolve) => { answer = resolve; }));
+  await talk.start();
+  await talk.passenger();
+  await talk.driver('no thanks');
+  talk.rig.hear(0.3, 5);
+  answer(verdict('other'));
+  await settle();
+  talk.rig.hear(0.002, 8);
+  talk.rig.emit({talkRelay: {dropped: true}});
+  await talk.quiet(3000);
+  assert.equal(talk.asked.length, 1);
+  assert.equal(talk.rig.played.length, 0);
+});
+
+// A repeatable random source (mulberry32).
+function seeded(seed) {
+  let state = seed;
+  return () => {
+    state = state + 0x6D2B79F5 | 0;
+    let mixed = Math.imul(state ^ state >>> 15, 1 | state);
+    mixed ^= mixed + Math.imul(mixed ^ mixed >>> 7, 61 | mixed);
+    return ((mixed ^ mixed >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+// Watches the judge from outside: how long it made a held answer wait, and which reply it called off.
+function watchJudge(context, clock, {onForget, onSkip}) {
+  const create = context.createTalkTrialJudge;
+  context.createTalkTrialJudge = (...args) => {
+    const judge = create(...args);
+    let audioAt = null;
+    let releaseAt = null;
+    let over = true;
+    const forget = () => {
+      audioAt = null;
+      releaseAt = null;
+      onForget();
+    };
+    return {...judge,
+      start(goesOn, at) {
+        if (!goesOn || over) forget();
+        over = false;
+        judge.start(goesOn, at);
+      },
+      audio() {
+        audioAt ??= clock.t;
+        judge.audio();
+      },
+      discardAudio() {
+        forget();
+        judge.discardAudio();
+      },
+      ruling(at, arrived) {
+        // The first release with audio to play: a later sound moves the page's release, not the judge's second.
+        if (audioAt !== null) releaseAt ??= at;
+        const ruling = judge.ruling(at, arrived);
+        if (ruling === 'wait' && audioAt !== null) {
+          assert.ok(clock.t < Math.max(releaseAt, audioAt) + 1000, `held past the limit at ${clock.t}`);
+        }
+        over = ruling !== 'wait';
+        if (ruling === 'skip') onSkip();
+        return ruling;
+      },
+    };
+  };
+}
+
+// One random order of what a talk with another voice in it can bring, then a plain request of the person's. The relay
+// tells of a dropped sound before the page's hold runs out and before the service answers anything sent after it.
+async function randomOrder(context, createJudge, seed) {
+  const random = seeded(seed);
+  const pick = (choices) => choices[Math.floor(random() * choices.length)];
+  const pendingVerdicts = [];
+  const posted = [];
+  const said = [];
+  // The replies the service still owes, the one it is sending, and those the page called off.
+  const owed = [];
+  let reply = null;
+  let replies = 0;
+  const heldReplies = new Set();
+  const calledOff = new Set();
+  context.createTalkTrialJudge = createJudge;
+  let rig = null;
+  watchJudge(context, {get t() { return rig.clock.t; }}, {
+    onForget: () => heldReplies.clear(),
+    onSkip: () => {
+      for (const id of heldReplies) calledOff.add(id);
+    },
+  });
+  rig = trialRig([], {context, posted, judge: () => new Promise((resolve) => pendingVerdicts.push(resolve))});
+  await rig.start();
+  rig.hear(0.002, 20);
+
+  // The sound at the microphone, and whether the notice of a dropped one is on its way.
+  let sound = null;
+  let notice = false;
+  let heardUpTo = 0;
+  const checkPlayed = () => {
+    for (const data of rig.played.slice(heardUpTo)) {
+      const id = Buffer.from(data, 'base64').readUInt16LE(0);
+      assert.ok(!calledOff.has(id), `reply ${id} was skipped and sounded`);
+    }
+    heardUpTo = rig.played.length;
+  };
+  const dropped = () => {
+    rig.emit({talkRelay: {dropped: true}});
+    notice = false;
+  };
+  const begin = async (kind) => {
+    // Another voice reaches the relay live, so that the relay can drop it.
+    if (kind === 'passenger') {
+      for (let i = 0; i < 3; i++) {
+        rig.clock.t += 1000;
+        await rig.tick();
+      }
+    }
+    sound = {kind, told: false};
+    rig.hear(0.3, 5);
+  };
+  const end = () => {
+    rig.hear(0.002, 9);
+    if (sound.kind === 'passenger' && !sound.told) notice = true;
+    if (sound.kind === 'driver') owed.push(`w${said.length + owed.length} `);
+    sound = null;
+  };
+  const words = () => {
+    const word = owed.shift();
+    said.push(word);
+    rig.serve({inputTranscription: {text: word}});
+    replies += 1;
+    reply ??= {id: replies, sent: 0};
+  };
+  const speak = (kind) => {
+    if (!reply) return;
+    heldReplies.add(reply.id);
+    if (kind === 'said') return rig.serve({outputTranscription: {text: 'reply. '}});
+    const data = Buffer.alloc(4);
+    data.writeUInt16LE(reply.id);
+    reply.sent += 1;
+    rig.serve(rig.audio(data.toString('base64')));
+  };
+  const complete = () => {
+    if (!reply) return;
+    rig.serve({turnComplete: true});
+    reply = null;
+  };
+  const judged = async (word) => {
+    pendingVerdicts.shift()?.(verdict(word));
+    await settle();
+  };
+  const quiet = async (chunks) => {
+    for (let i = 0; i < chunks; i++) {
+      rig.hear(0.002, 1);
+      if (!notice) await rig.client.tick();
+      checkPlayed();
+    }
+    await settle();
+  };
+
+  for (let step = 0; step < 30; step++) {
+    const steps = [];
+    if (sound) {
+      steps.push('end', 'end');
+      if (sound.kind === 'passenger' && !sound.told && !notice) steps.push('droppedNow');
+    } else {
+      steps.push('driver', 'driver', 'noise', 'quiet', 'quiet', 'quiet');
+      if (!notice) steps.push('passenger', 'passenger');
+    }
+    if (notice) steps.push('dropped', 'dropped', 'dropped');
+    else if (owed.length) steps.push('words', 'words', 'words');
+    if (reply) steps.push('audio', 'audio', 'said', 'complete');
+    if (pendingVerdicts.length) steps.push('other', 'talk');
+    const next = pick(steps);
+    if (next === 'end') end();
+    else if (next === 'driver' || next === 'noise' || next === 'passenger') await begin(next);
+    else if (next === 'droppedNow') {
+      rig.hear(0.3, 10);
+      await rig.tick();
+      dropped();
+      sound.told = true;
+    } else if (next === 'quiet') await quiet(1 + Math.floor(random() * 12));
+    else if (next === 'dropped') dropped();
+    else if (next === 'words') words();
+    else if (next === 'audio' || next === 'said') speak(next);
+    else if (next === 'complete') complete();
+    else await judged(next);
+    checkPlayed();
+  }
+
+  if (sound) end();
+  if (notice) dropped();
+  while (owed.length) words();
+  complete();
+  await quiet(20);
+  // Past the longest a turn of the front is waited for.
+  rig.clock.t += 9000;
+  await quiet(20);
+  // The person's own request: its reply sounds within the hold and the judge's second.
+  await begin('driver');
+  end();
+  words();
+  speak('audio');
+  const last = reply.id;
+  complete();
+  await quiet(25);
+  assert.ok(rig.played.some((data) => Buffer.from(data, 'base64').readUInt16LE(0) === last),
+    'the last request was not answered');
+  await quiet(22);
+  const lines = posted.join('\n');
+  for (const word of said) assert.match(lines, new RegExp(`${word.trim()}\\b`), `the person's ${word} was lost`);
+  rig.client.stop();
+}
+
+// 500 orders, in runs short enough for one test each.
+for (let first = 0; first < 500; first += 5) {
+  test(`random orders ${first} to ${first + 4} keep the limit, the silence and the person's words`, async () => {
+    const context = load();
+    context.console = {warn: () => {}};
+    // No one reads the microphone's audio here, and working on its samples is most of an order's time: the chunks are
+    // square waves already at the service's rate, so one sample gives the level.
+    context.talkFloatToPcm16Base64 = () => 'AAAA';
+    context.talkRms = (samples) => Math.abs(samples[0] ?? 0);
+    context.talkResample = (samples) => samples;
+    const createJudge = context.createTalkTrialJudge;
+    for (let seed = first; seed < first + 5; seed++) {
+      await randomOrder(context, createJudge, seed).catch((error) => {
+        error.message = `seed ${seed}: ${error.message}`;
+        throw error;
+      });
+    }
+  });
+}

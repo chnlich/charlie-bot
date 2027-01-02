@@ -74,8 +74,9 @@ function createTalkTrialGate({now, play, show, stop}) {
 
   return {
     audio(data) {
-      if (turn.dropped) return;
+      // A dropped turn's audio counts too: the turn must stay dropped while more of it arrives.
       turn.hasAudio = true;
+      if (turn.dropped) return;
       turn.heldSince ??= now();
       if (turn.open) return play(data);
       turn.held.push(data);

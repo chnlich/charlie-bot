@@ -67,8 +67,10 @@ function createTalkTrialClient(deps, sessionId) {
   const talkName = talkRequestId(deps.random);
   // Says whether the held answer answers words for the front, after another voice spoke.
   const judge = createTalkTrialJudge(deps, talkName, () => release());
-  // When the newest end mark was, for the relay may drop the utterance it ended.
+  // When the newest utterance ended, for the relay may drop it.
   let endedAt = null;
+  // When the utterances ended whose end marks the socket has not taken yet, oldest first.
+  const markEnds = [];
   // Whether the front's turns answer words that were judged to be for someone else: until the person speaks again or a
   // text goes to the front, each of them is skipped.
   let skipping = false;
@@ -160,7 +162,7 @@ function createTalkTrialClient(deps, sessionId) {
       socket.send(frame);
       sentAt = deps.now();
       if (frame === talkTrialFrames.activityEnd()) {
-        speechHold = {until: deps.now() + TALK_TRIAL_FIRST_MSG_MS, frames: []};
+        speechHold = {until: deps.now() + TALK_TRIAL_FIRST_MSG_MS, frames: [], endOf: markEnds.shift()};
       }
       return;
     }
@@ -321,7 +323,6 @@ function createTalkTrialClient(deps, sessionId) {
   // The service never got the ended sound, so no answer to it is coming: an answer owed before it is still owed.
   function forgetSpeech() {
     unclear = false;
-    judge.restore(beforeSpeech.judged);
     ({owed: modelBusy, transcribed, answered} = beforeSpeech);
     lastModelAt = deps.now();
   }
@@ -332,7 +333,8 @@ function createTalkTrialClient(deps, sessionId) {
     // The service got nothing for a while, so a silence frame is due.
     sentAt = -Infinity;
     if (speechHold) {
-      judge.dropped(endedAt);
+      // The speech it holds may have ended too, so the dropped utterance is the one whose mark armed it.
+      judge.dropped(speechHold.endOf);
       releaseSpeechHold();
       if (!utterance) forgetSpeech();
     } else if (utterance) {
@@ -356,7 +358,7 @@ function createTalkTrialClient(deps, sessionId) {
   function release() {
     if (unclear && deps.now() > unclearUntil) unclear = false;
     if (!answer || utterance || unclear || !heardUntil(releaseAt)) return;
-    const ruling = judge.ruling(releaseAt);
+    const ruling = judge.ruling(releaseAt, answer.some((event) => event.type !== 'turnComplete'));
     if (ruling === 'wait') return;
     skipping = ruling === 'skip';
     const frames = answer;
@@ -475,7 +477,8 @@ function createTalkTrialClient(deps, sessionId) {
       ready = false;
       modelBusy = false;
       // An answer that waits only for its verdict answers him: the connection that carried it is gone.
-      const waiting = close.reason !== TALK_TRIAL_REPLACED && !utterance && judge.pending() ? answer : null;
+      const waiting = close.reason !== TALK_TRIAL_REPLACED && !utterance && judge.pending() && !judge.aside()
+        ? answer : null;
       answer = null;
       judge.close();
       skipping = false;
@@ -567,11 +570,9 @@ function createTalkTrialClient(deps, sessionId) {
       }
       // A slow answer may still be owed after the hold ran out with nothing to pass on.
       const owed = Boolean(answer || telling || (modelBusy && !played));
-      // A skip whose turn brought nothing must not skip the answer to what he says now.
-      if (skipping && !gate.hasContent()) gate.reset();
       skipping = false;
-      beforeSpeech = {owed, transcribed, answered,
-        judged: judge.start(owed, recordedAt)};
+      beforeSpeech = {owed, transcribed, answered};
+      judge.start(owed, recordedAt);
       droppedSpeech = false;
       silenced = false;
       if (beforeSpeech.owed) {
@@ -596,13 +597,17 @@ function createTalkTrialClient(deps, sessionId) {
     if (utterance) sendSpeech(audio);
     if (event === 'end') {
       for (const block of pause.end()) sendAudio(block);
-      if (!silenced) send(talkTrialFrames.activityEnd());
+      if (!silenced) {
+        markEnds.push(recordedAt);
+        send(talkTrialFrames.activityEnd());
+      }
       utterance = null;
       lastWordsAt = recordedAt;
       endedAt = recordedAt;
       quietFrom = loudAt;
       releaseAt = loudAt + holdMs;
       if (droppedSpeech) {
+        judge.end(recordedAt);
         judge.dropped(recordedAt);
         releaseSpeechHold();
         if (!beforeSpeech.owed) discardAnswer();
@@ -614,7 +619,7 @@ function createTalkTrialClient(deps, sessionId) {
       // every held frame. With no answer owed before the speech, what arrived during it answers nothing.
       if (unclear) unclearUntil = deps.now() + TALK_TRIAL_UNCLEAR_MS;
       else discardAnswer();
-      judge.end();
+      judge.end(recordedAt);
       played = false;
       // The front now owes an answer; a back result sent before it starts would cut it off.
       modelBusy = true;

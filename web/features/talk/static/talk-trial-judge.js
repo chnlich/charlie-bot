@@ -17,98 +17,136 @@ function createTalkTrialJudge(deps, talkName, decided) {
   let drops = [];
   const lines = [];
   let count = 0;
-  // The newest utterance: `words` are all of it, `fresh` those since the person last began to speak, `asked` the call
-  // whose verdict counts, and `audioAt` when the front's answer to it first sounded.
-  let turn = null;
+  // The answer the page holds or waits for. `parts` are the sounds it answers, oldest first: {id, startedAt, endedAt,
+  // words}. A verdict belongs to the question asked, and the wait is counted from the held answer's first audio, so a
+  // sound that adds no words changes neither.
+  let parts = [];
+  let asked = null;
+  let audioAt = null;
+  let deadline = null;
+  let ruled = false;
+  let skipped = false;
 
-  // The seconds from the passenger's words to the utterance, or null when it is not judged.
-  function since(of) {
-    if (!on || !of) return null;
-    const ms = of.startedAt - Math.max(...drops.filter((end) => end <= of.startedAt));
+  // The seconds from the passenger's words to `startedAt`, or null when speech from then on is not judged.
+  function since(startedAt) {
+    if (!on) return null;
+    const ms = startedAt - Math.max(...drops.filter((end) => end <= startedAt));
     return ms <= TALK_TRIAL_JUDGE_COVER_MS ? Math.round(ms / 100) / 10 : null;
   }
 
-  const pending = () => Boolean(turn) && !turn.ruled && since(turn) !== null;
+  // The utterance to judge: the newest sound with words, and those before it with no other voice between them. Null
+  // while no words have arrived.
+  function question() {
+    const last = parts.findLastIndex((part) => part.words.trim());
+    if (last < 0) return null;
+    let first = last;
+    while (first > 0 && !drops.some((end) => end > parts[first - 1].startedAt && end <= parts[first].startedAt)) first--;
+    const words = parts.slice(first, last + 1).map((part) => part.words).join('');
+    return {id: parts[first].id, startedAt: parts[first].startedAt, words};
+  }
+
+  // The verdict on the utterance as it stands, or null.
+  function verdict() {
+    const of = question();
+    return of && asked?.id === of.id && asked.words === of.words ? asked.verdict : null;
+  }
+
+  function pending() {
+    if (ruled || !parts.length) return false;
+    return since((question() ?? parts.at(-1)).startedAt) !== null;
+  }
 
   function ask() {
-    const of = turn;
-    if (!pending() || !of.words.trim()) return;
-    const call = {};
-    of.asked = call;
-    of.verdict = null;
-    const body = {talk: talkName, utterance: of.id, since: since(of), words: of.words, history: lines};
+    const of = question();
+    // Nothing is asked while the person is still speaking.
+    if (!pending() || !of || parts.at(-1).endedAt === null) return;
+    if (asked?.id === of.id && asked.words === of.words) return;
+    const call = {id: of.id, words: of.words, verdict: null};
+    asked = call;
+    const body = {talk: talkName, utterance: of.id, since: since(of.startedAt), words: of.words, history: lines};
     talkRequestJson(deps.fetchFn, '/api/voice/talk/trial/judge',
       {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})
       .then((data) => data.verdict, (error) => {
         console.warn('talk: no verdict', error);
         return 'talk';
       })
-      .then((verdict) => {
-        // The person has gone on since, or the answer no longer waits.
-        if (of !== turn || of.asked !== call || of.ruled) return;
-        of.verdict = verdict;
+      .then((answer) => {
+        // The words have changed since, or the answer no longer waits.
+        if (asked !== call || ruled) return;
+        call.verdict = answer;
         decided();
       });
+  }
+
+  function discardAudio() {
+    audioAt = null;
+    deadline = null;
   }
 
   return {
     enable(judged) {
       on = Boolean(judged);
     },
+    // The relay dropped the sound that ended at `endedAt`: another voice. Words that arrived during it were of the
+    // sound before.
     dropped(endedAt) {
       drops = [...drops, endedAt].slice(-4);
+      const at = parts.findIndex((part) => part.endedAt === endedAt);
+      if (at < 0) return;
+      const [gone] = parts.splice(at, 1);
+      if (at > 0) parts[at - 1].words += gone.words;
     },
-    // The person begins to speak. `goesOn` says the front still owes an answer to what they said before. Answers the
-    // utterance as it stood, for `restore`.
+    // The person begins to speak. `goesOn` says the front still owes an answer to what they said before.
     start(goesOn, startedAt) {
-      const before = turn;
-      // Words after another voice are a new utterance, though the page still holds what came before that voice.
-      turn = goesOn && before && !before.ruled && !drops.some((end) => end > before.startedAt)
-        ? {...before, ended: false, fresh: '', verdict: null, asked: null}
-        : {id: ++count, startedAt, words: '', fresh: '', ended: false, ruled: false, verdict: null, asked: null,
-          audioAt: null};
-      return before;
+      if (!goesOn || ruled) {
+        parts = [];
+        asked = null;
+        ruled = false;
+        skipped = false;
+        discardAudio();
+      }
+      parts.push({id: ++count, startedAt, endedAt: null, words: ''});
     },
-    // The relay dropped what they began: it was not them.
-    restore(before) {
-      turn = before;
+    end(endedAt) {
+      const part = parts.at(-1);
+      if (!part) return;
+      part.endedAt = endedAt;
+      ask();
     },
-    end() {
-      if (!turn) return;
-      turn.ended = true;
-      if (turn.fresh.trim()) ask();
-    },
-    // Words of the utterance. Words after its end replace the question already asked.
+    // The service transcribes a sound after its end: words that arrive during one are of the sound before.
     heard(text) {
-      if (!turn || turn.ruled) return;
-      turn.words += text;
-      turn.fresh += text;
-      if (turn.ended && text.trim()) ask();
+      const part = parts.findLast((sound) => sound.endedAt !== null) ?? parts.at(-1);
+      if (!part || ruled) return;
+      part.words += text;
+      if (text.trim()) ask();
     },
     audio() {
-      if (turn) turn.audioAt ??= deps.now();
+      audioAt ??= deps.now();
     },
     // The held answer was thrown away.
-    discardAudio() {
-      if (turn) turn.audioAt = null;
-    },
-    // For a held answer whose quiet ended at `releaseAt`: 'wait', 'play' or 'skip'.
-    ruling(releaseAt) {
-      if (!pending()) return 'play';
-      if (!turn.asked) ask();
-      const late = turn.audioAt !== null
-        && deps.now() >= Math.max(releaseAt, turn.audioAt) + TALK_TRIAL_JUDGE_BOUND_MS;
-      if (!turn.verdict && !late) return 'wait';
-      if (!turn.verdict) console.warn(`talk: no verdict in time${turn.words.trim() ? '' : ', no words'}`);
-      turn.ruled = true;
-      return turn.verdict === 'other' ? 'skip' : 'play';
+    discardAudio,
+    // For a held answer whose quiet ended at `releaseAt`: 'wait', 'play' or 'skip'. `arrived` says the answer has
+    // brought audio or words; until then there is nothing to skip, and a skip would miss it.
+    ruling(releaseAt, arrived) {
+      if (!pending()) return skipped ? 'skip' : 'play';
+      ask();
+      // Set once: a later sound moves `releaseAt`, and must not start the wait again.
+      if (audioAt !== null) deadline ??= Math.max(releaseAt, audioAt) + TALK_TRIAL_JUDGE_BOUND_MS;
+      const found = verdict();
+      const late = deadline !== null && deps.now() >= deadline;
+      if (found ? found === 'other' && !arrived : !late) return 'wait';
+      if (!found) console.warn(`talk: no verdict in time${question() ? '' : ', no words'}`);
+      ruled = true;
+      skipped = found === 'other';
+      return skipped ? 'skip' : 'play';
     },
     pending,
-    // Whether the newest utterance was judged to be for someone else.
-    aside: () => Boolean(turn?.ruled) && turn.verdict === 'other',
-    // The held answer is gone with its socket or its talk.
+    // Whether the utterance was judged to be for someone else.
+    aside: () => skipped || verdict() === 'other',
+    // The held answer is gone with its socket or its talk, or it brought nothing in time.
     close() {
-      if (turn) turn.ruled = true;
+      skipped ||= verdict() === 'other';
+      ruled = true;
     },
     // One finished line of the talk: 'driver' or 'talk'.
     line(speaker, text) {

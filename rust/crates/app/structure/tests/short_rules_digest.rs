@@ -15,7 +15,7 @@ const COMPARED_FULL_FILES: [(&str, &str, &str, &str); 2] = [
     "prompts/task_base.md",
     "prompts/task_base_short.md",
     include_str!("../../../../../prompts/task_base.md"),
-    "e07acfd844f2c1ac174260b703a926c84b177ca32ca89ad99c8623d8be8d8cf0",
+    "8f3388924689e4688e484b30e4dbe565edf04325b5d7fb219b0023c6e2b42087",
   ),
 ];
 

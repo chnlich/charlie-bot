@@ -2,6 +2,7 @@
 ## Coding Principles
 The repository guide wins over this section where the two differ.
 - Raise errors where they occur. An explicit user choice that cannot be parsed or delivered stops with the error; a default applies only where the user made no choice. Code, training code especially, does not fall back silently by default when a requested path or invariant fails.
+- Repair the cause: find why the problem happens, and remove that with the smallest change. A cache, timeout, retry, cap or special case is a repair when it serves a need of its own, such as a shared host, a budget, a trust boundary or an outside service that can hang. Report any other one as temporary, with the cause that remains.
 - Delete superseded code and outputs, except numbered artifacts, which keep distinct experiment legs. Before a product's first release, or where the instance's user is the only user, ship the new form alone; elsewhere keep what other users rely on unless the task says otherwise.
 - Use the repository's environment, and report a toolchain missing from its manifest. Submit, deploy and recover through the repository's entry point, and report a manual sequence that you repeat.
 

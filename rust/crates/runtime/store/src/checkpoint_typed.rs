@@ -26,6 +26,27 @@ use crate::{
 const HEAD_BYTES: usize = 256;
 
 impl Store {
+  /// Gives `take` the event lines of the session's checkpoint and the bytes of the live log they cover, when a
+  /// checkpoint covers `live`, the bytes of that log. The lines are the archived events, then the live log's. A `user`
+  /// line whose content is a string is there whole.
+  pub fn with_kept_history(
+    &self,
+    session_id: &str,
+    live: &[u8],
+    take: &mut dyn FnMut(&[u8], usize),
+  ) -> StoreResult<()> {
+    if !self.use_checkpoint_typed_reads {
+      return Ok(());
+    }
+    let Some(bytes) = self.checkpoint_bytes(session_id) else { return Ok(()) };
+    let Some((checkpoint, _, lines)) = FactCheckpoint::sections(&bytes) else { return Ok(()) };
+    let archived = self.read_archive_offset(session_id)?;
+    if checkpoint.covers(live, archived, &self.archive_marks(session_id)?) {
+      take(&bytes[lines], checkpoint.log.offset as usize);
+    }
+    Ok(())
+  }
+
   /// The events of `types` that pass `filter` in the archived history, and with `with_live` also the live log, in log
   /// order, or `None` when the
   /// checkpoint cannot give them as a scan of the files would: the read wants only archived events and the history has

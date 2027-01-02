@@ -19,7 +19,7 @@ use super::config::{NAME, SessionFilesConfig, SessionFilesSettings};
 use super::free_space::free_bytes;
 use super::references::keep_referenced;
 use super::select::{self, Movable, Plan, PlannedSession};
-use super::snapshots::Repository;
+use super::snapshots::{Repository, discard_copy};
 use crate::backup::config::{BackupConfig, ResticSettings};
 
 /// The longest one run goes on, from when it holds the switch sign, before it stops at the next session. A release
@@ -44,6 +44,12 @@ pub fn load_settings(cfg: &CharlieBotConfig) -> Result<(SessionFilesSettings, Re
   backup.repository = Some(settings.repository.clone());
   let restic = backup.settings(&cfg.charliebot_home)?;
   Ok((settings, restic))
+}
+
+/// The directory for the file list and the fetched copy of the move and the restore, under the home's run state. It is
+/// on the file system of the sessions.
+pub(super) fn scratch_dir(home: &Path) -> PathBuf {
+  home.join(RUN_STATE_DIR_NAME).join(RECORDS_DIR_NAME)
 }
 
 /// The flock that keeps one move or restore of this home at a time.
@@ -167,6 +173,8 @@ fn move_sessions(
   let home = &cfg.charliebot_home;
   let _lock = lock(home)?;
   lower_io_priority()?;
+  let scratch = scratch_dir(home);
+  discard_copy(&scratch)?;
   let repository = Repository::open(restic)?;
   let floor = settings.free_space_floor_gb.saturating_mul(GB);
   let stays = chrono::Duration::days(i64::try_from(settings.days_copy_stays)?);
@@ -179,7 +187,7 @@ fn move_sessions(
   totals
     .problems
     .extend(plan.unread.iter().map(|(id, error)| format!("session {id} was not read: {error}")));
-  let scratch = home.join(RUN_STATE_DIR_NAME).join(RECORDS_DIR_NAME);
+  let mut records = Records { dir: home.join(RECORDS_DIR_NAME), now, file: None };
   let mut free = None;
   for (index, session) in plan.sessions.iter().enumerate() {
     for kept in &session.kept {
@@ -219,9 +227,7 @@ fn move_sessions(
     if let Err(error) = one.run(&mut totals) {
       totals.problems.push(format!("session {}: {error:#}", session.id));
     }
-  }
-  if !totals.records.is_empty() {
-    write_records(&home.join(RECORDS_DIR_NAME), now, &totals.records)?;
+    records.append(&mut totals.records)?;
   }
   let summary = totals.summary(free.or_else(|| free_bytes(&settings.repository).ok()));
   if totals.problems.is_empty() {
@@ -245,7 +251,7 @@ impl Move<'_> {
     let paths: Vec<PathBuf> =
       session.files.iter().map(|file| session.dir.join(&file.rel)).collect();
     let snapshot = self.repository.save(&paths, self.scratch, &session.id)?;
-    let equal = self.compare(&snapshot, &paths)?;
+    let equal = compare(self.repository, &snapshot, self.scratch, &paths)?;
     let all: Vec<&Movable> = session.files.iter().collect();
     // The session's state is read again, from its whole chat log, directly before the removal.
     if !select::qualifies(&session.dir, cutoff(self.now, self.settings.days_after_close), true)? {
@@ -253,19 +259,6 @@ impl Move<'_> {
       return Ok(());
     }
     remove_compared(session, &paths, &equal, totals, |files| self.note(files))
-  }
-
-  /// The local paths whose bytes equal the snapshot's, from a dump that finished.
-  fn compare(&self, snapshot: &str, paths: &[PathBuf]) -> Result<HashSet<PathBuf>> {
-    let wanted: HashSet<&PathBuf> = paths.iter().collect();
-    let mut equal = HashSet::new();
-    self.repository.dump(snapshot, |path, _, copy| {
-      if wanted.contains(&path) && same_content(&path, copy)? {
-        equal.insert(path);
-      }
-      Ok(())
-    })?;
-    Ok(equal)
   }
 
   /// Adds this move to the session's note of moved files, before the first removal.
@@ -287,6 +280,29 @@ impl Move<'_> {
     .with_context(|| format!("writing {}", path.display()))?;
     file.sync_all().with_context(|| format!("writing {}", path.display()))
   }
+}
+
+/// The local paths whose bytes equal the snapshot's, from a fetch that finished.
+pub(super) fn compare(
+  repository: &Repository,
+  snapshot: &str,
+  scratch: &Path,
+  paths: &[PathBuf],
+) -> Result<HashSet<PathBuf>> {
+  let wanted: HashSet<&PathBuf> = paths.iter().collect();
+  repository.with_copy(snapshot, None, scratch, |copies| {
+    let mut equal = HashSet::new();
+    for (path, copy) in copies {
+      if wanted.contains(path) && same_content(path, &mut open_copy(copy)?)? {
+        equal.insert(path.clone());
+      }
+    }
+    Ok(equal)
+  })
+}
+
+pub(super) fn open_copy(copy: &Path) -> Result<File> {
+  File::open(copy).with_context(|| format!("opening the fetched copy {}", copy.display()))
 }
 
 /// Removes the session's files, each one only when it compared equal and has not changed since it was listed. One that
@@ -352,7 +368,7 @@ pub(super) fn same_content(path: &Path, copy: &mut dyn Read) -> Result<bool> {
   let mut ours = vec![0; 1 << 16];
   let mut theirs = vec![0; 1 << 16];
   loop {
-    let read = read_full(copy, &mut theirs).context("reading the restic dump")?;
+    let read = read_full(copy, &mut theirs).context("reading the fetched copy")?;
     let Ok(ours_read) = read_full(&mut local, &mut ours) else { return Ok(false) };
     if ours[..ours_read] != theirs[..read] {
       return Ok(false);
@@ -397,15 +413,38 @@ fn remove_empty_dirs(session: &Path, removed: &[&Movable]) {
   }
 }
 
-fn write_records(dir: &Path, now: DateTime<Utc>, lines: &[String]) -> Result<()> {
-  fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-  let path = dir.join(format!("{}.tsv", now.format("%Y%m%dT%H%M%SZ")));
-  let mut file = OpenOptions::new()
-    .write(true)
-    .create_new(true)
-    .open(&path)
-    .with_context(|| format!("creating {}", path.display()))?;
-  file
-    .write_all((lines.join("\n") + "\n").as_bytes())
-    .with_context(|| format!("writing {}", path.display()))
+/// The record file of one run, written session by session, so a run that is cut leaves what it moved.
+struct Records {
+  dir: PathBuf,
+  now: DateTime<Utc>,
+  file: Option<File>,
+}
+
+impl Records {
+  /// Writes `lines` out and empties it. The first lines create the file.
+  fn append(&mut self, lines: &mut Vec<String>) -> Result<()> {
+    if lines.is_empty() {
+      return Ok(());
+    }
+    let path = self.dir.join(format!("{}.tsv", self.now.format("%Y%m%dT%H%M%SZ")));
+    let file = match &mut self.file {
+      Some(file) => file,
+      empty => {
+        fs::create_dir_all(&self.dir)
+          .with_context(|| format!("creating {}", self.dir.display()))?;
+        let file = OpenOptions::new()
+          .write(true)
+          .create_new(true)
+          .open(&path)
+          .with_context(|| format!("creating {}", path.display()))?;
+        empty.insert(file)
+      }
+    };
+    file
+      .write_all((lines.join("\n") + "\n").as_bytes())
+      .and_then(|()| file.sync_data())
+      .with_context(|| format!("writing {}", path.display()))?;
+    lines.clear();
+    Ok(())
+  }
 }

@@ -6,6 +6,7 @@ use std::fs;
 use std::io::Cursor;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -19,9 +20,9 @@ use chrono::Utc;
 use nix::fcntl::{Flock, FlockArg};
 use tempfile::TempDir;
 
-use super::mover::{self, Totals, remove_compared, same_content};
+use super::mover::{self, Totals, compare, remove_compared, same_content};
 use super::select::KeptReason;
-use super::snapshots::{Repository, TAG};
+use super::snapshots::{CUT_AT_RESTIC_START, RESTIC_STARTS, Repository, TAG};
 use super::{load_settings, restore};
 
 const CLOSED_AT: &str = "2020-01-01T00:00:00+00:00";
@@ -289,6 +290,18 @@ fn a_moved_session_comes_back_equal_also_after_an_interrupted_move() {
       .contains("restore --session closed-1")
   );
 
+  // A path selects that file or folder only, also with the characters of a pattern or bytes outside UTF-8.
+  for (only, count) in
+    [(OsStr::from_bytes(b"work/odd \xff [1]*?"), 1), (OsStr::new("work/deep"), 1)]
+  {
+    let restored = restore(&fixture.cfg, "closed-1", Some(Path::new(only))).unwrap();
+    assert!(restored.starts_with(&format!("restored={count} ")), "{restored}");
+    assert!(!sparse.exists());
+    fs::remove_file(session.join(only))
+      .or_else(|_| fs::remove_dir_all(session.join(only)))
+      .unwrap();
+  }
+
   let restored = restore(&fixture.cfg, "closed-1", None).unwrap();
   assert!(restored.starts_with("restored=5 "), "{restored}");
   assert_eq!(contents(&session), before);
@@ -332,6 +345,80 @@ fn a_run_at_its_bound_reports_what_is_left_and_the_switch_waits_while_it_runs() 
     assert!(summary.contains("sessions=1 files=1"), "{summary}");
   });
   assert!(!fixture.session("closed-2").join("work/a").exists());
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_changed_or_missing_copy_or_a_restic_error_leaves_no_file_equal_and_no_scratch_copy() {
+  let fixture = Fixture::new(0);
+  fixture.init_repository();
+  let changed = fixture.write("closed-1", "work/changed", b"aaaa");
+  let missing = fixture.write("closed-1", "work/missing", b"bbbb");
+  // A directory without write permission comes back with that mode and must still be removable.
+  let locked = fixture.write("closed-1", "work/locked/a", b"cccc");
+  let locked_dir = locked.parent().unwrap();
+  fs::set_permissions(locked_dir, fs::Permissions::from_mode(0o500)).unwrap();
+  let (_, restic) = load_settings(&fixture.cfg).unwrap();
+  let repository = Repository::open(restic).unwrap();
+  let scratch = mover::scratch_dir(&fixture.cfg.charliebot_home);
+  let snapshot = repository.save(&[changed.clone(), locked.clone()], &scratch, "closed-1").unwrap();
+  fs::write(&changed, b"aaab").unwrap();
+  let paths = [changed, missing, locked.clone()];
+  let equal = compare(&repository, &snapshot, &scratch, &paths).unwrap();
+  assert_eq!(equal, HashSet::from([locked.clone()]));
+  assert!(!scratch.join("copy").exists());
+  assert!(compare(&repository, "0000000000", &scratch, &paths).is_err());
+  assert!(!scratch.join("copy").exists());
+  fs::set_permissions(locked_dir, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+#[ignore = "integration"]
+fn the_restic_processes_of_a_move_and_a_restore_do_not_grow_with_the_files() {
+  let starts = |files: usize| {
+    let fixture = Fixture::new(0);
+    fixture.init_repository();
+    fixture.close("closed-1");
+    for index in 0..files {
+      fixture.write("closed-1", format!("work/{index}"), index.to_string().as_bytes());
+    }
+    RESTIC_STARTS.set(0);
+    let summary = fixture.run().unwrap();
+    assert!(summary.contains(&format!("sessions=1 files={files} ")), "{summary}");
+    let restored = restore(&fixture.cfg, "closed-1", None).unwrap();
+    assert!(restored.starts_with(&format!("restored={files} ")), "{restored}");
+    RESTIC_STARTS.get()
+  };
+  assert_eq!(starts(3), starts(3000));
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_cut_run_leaves_the_records_of_its_finished_sessions_and_the_next_run_its_scratch_removed() {
+  let fixture = Fixture::new(0);
+  fixture.init_repository();
+  for id in ["closed-1", "closed-2", "closed-3"] {
+    fixture.close(id);
+    fixture.write(id, "work/a", b"x");
+  }
+  // The listing of old copies, then a save and a fetch per session: the sixth start is the third session's save.
+  CUT_AT_RESTIC_START.set(6);
+  assert!(std::panic::catch_unwind(AssertUnwindSafe(|| fixture.run())).is_err());
+  CUT_AT_RESTIC_START.set(0);
+  let home = &fixture.cfg.charliebot_home;
+  let record = fs::read_dir(home.join("session-files")).unwrap().next().unwrap().unwrap();
+  let lines = fs::read_to_string(record.path()).unwrap();
+  assert_eq!(lines.lines().count(), 2, "{lines}");
+  assert!(lines.contains("closed-1\t") && lines.contains("closed-2\t"), "{lines}");
+
+  let left = mover::scratch_dir(home).join("copy");
+  fs::create_dir_all(left.join("tree")).unwrap();
+  std::os::unix::fs::symlink(fixture.session("closed-3"), left.join("tree/link")).unwrap();
+  // A second run in the same second would ask for the same record name.
+  mover::run(&fixture.cfg, Utc::now() + chrono::Duration::seconds(1), Arc::new(SystemClock))
+    .unwrap();
+  assert!(!left.exists());
+  assert!(fixture.session("closed-3").join("data/chat_events.jsonl").exists());
 }
 
 #[test]

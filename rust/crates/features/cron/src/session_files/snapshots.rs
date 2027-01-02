@@ -1,23 +1,38 @@
-//! The restic steps of the move, each at the lowest best-effort priority: save a file list, stream a snapshot back,
+//! The restic steps of the move, each at the lowest best-effort priority: save a file list, fetch a snapshot back,
 //! list and forget snapshots.
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::{self, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use tar::{Archive, Header};
 
 use crate::backup::config::ResticSettings;
 use crate::backup::{RETRY_LOCK, checked, restic_program};
 
 /// The tag every snapshot of the move carries.
 pub(super) const TAG: &str = "session-files";
+/// The directory in the scratch directory that holds the fetched copy.
+const COPY_DIR_NAME: &str = "copy";
+
+#[cfg(test)]
+thread_local! {
+  /// The restic processes this thread started for the move's repository, and the one at which a test cuts the run.
+  pub(super) static RESTIC_STARTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+  pub(super) static CUT_AT_RESTIC_START: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn count_restic_start() {
+  RESTIC_STARTS.set(RESTIC_STARTS.get() + 1);
+  assert_ne!(RESTIC_STARTS.get(), CUT_AT_RESTIC_START.get(), "the run is cut here");
+}
 
 /// The tag that names a snapshot's session.
 pub(super) fn session_tag(id: &str) -> String {
@@ -47,6 +62,8 @@ impl Repository {
   }
 
   fn command(&self) -> Command {
+    #[cfg(test)]
+    count_restic_start();
     let restic = self.settings.command(&self.program);
     let mut command = Command::new("nice");
     command.args(["-n", "19"]);
@@ -89,52 +106,36 @@ impl Repository {
       .ok_or_else(|| anyhow!("restic backup reported no snapshot"))
   }
 
-  /// Streams the snapshot as a tar archive and gives each regular file's absolute path and content to `visit`. An
-  /// error of restic or of the stream fails the call, whatever `visit` saw before it.
-  pub(super) fn dump(
+  /// Fetches the snapshot, or only the file or folder `include` of it, into `scratch` and gives `visit` each regular
+  /// file as its original absolute path and the path of its copy. `visit` runs only after restic succeeded, and the
+  /// copy is removed before the call returns.
+  pub(super) fn with_copy<T>(
     &self,
     snapshot: &str,
-    mut visit: impl FnMut(PathBuf, &Header, &mut dyn Read) -> Result<()>,
-  ) -> Result<()> {
-    let mut command = self.command();
-    command.args(["dump", "--archive", "tar", snapshot, "/"]);
-    command.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = command.spawn().context("running restic dump")?;
-    let stdout = child.stdout.take().expect("stdout is piped");
-    let mut stderr = child.stderr.take().expect("stderr is piped");
-    let reasons = std::thread::spawn(move || {
-      let mut text = String::new();
-      stderr.read_to_string(&mut text).map(|_| text)
-    });
-    let read = (|| -> Result<()> {
-      let mut archive = Archive::new(stdout);
-      for entry in archive.entries().context("reading the restic dump")? {
-        let mut entry = entry.context("reading the restic dump")?;
-        if !entry.header().entry_type().is_file() && !entry.header().entry_type().is_gnu_sparse() {
-          continue;
-        }
-        let mut name = entry.path_bytes().into_owned();
-        if !name.starts_with(b"/") {
-          name.insert(0, b'/');
-        }
-        let header = entry.header().clone();
-        visit(PathBuf::from(OsString::from_vec(name)), &header, &mut entry)?;
+    include: Option<&Path>,
+    scratch: &Path,
+    visit: impl FnOnce(&[(PathBuf, PathBuf)]) -> Result<T>,
+  ) -> Result<T> {
+    discard_copy(scratch)?;
+    let copy = scratch.join(COPY_DIR_NAME);
+    let result = (|| {
+      std::fs::create_dir_all(scratch)
+        .and_then(|()| std::fs::DirBuilder::new().mode(0o700).create(&copy))
+        .with_context(|| format!("creating {}", copy.display()))?;
+      // restic applies the saved directory modes below its target, so the private directory is one level above it.
+      let target = copy.join("tree");
+      let mut command = self.command();
+      command.args(["restore", snapshot, "--target"]).arg(&target);
+      if let Some(include) = include {
+        command.arg("--include").arg(literal_pattern(include));
       }
-      // The archive ends before the stream does; drain it so restic can finish.
-      std::io::copy(&mut archive.into_inner(), &mut std::io::sink())?;
-      Ok(())
+      checked(command.output().context("running restic restore")?, "restic restore")?;
+      visit(&regular_files(&target)?)
     })();
-    if read.is_err() {
-      // The stream is abandoned; the error below is the one to report.
-      let _ = child.kill();
-    }
-    let status = child.wait().context("waiting for restic dump")?;
-    let reason = reasons.join().expect("the stderr reader does not panic").unwrap_or_default();
-    read?;
-    if !status.success() {
-      bail!("restic dump failed: {}", reason.trim());
-    }
-    Ok(())
+    let discarded = discard_copy(scratch);
+    let value = result?;
+    discarded?;
+    Ok(value)
   }
 
   /// The move's snapshots that carry every one of `tags`.
@@ -170,5 +171,77 @@ impl Repository {
       checked(command.output().context("running restic forget")?, "restic forget")?;
     }
     Ok(old.len())
+  }
+}
+
+/// `path` as a restic pattern that matches only that path.
+fn literal_pattern(path: &Path) -> OsString {
+  let mut pattern = Vec::new();
+  for &byte in path.as_os_str().as_bytes() {
+    if matches!(byte, b'\\' | b'*' | b'?' | b'[') {
+      pattern.push(b'\\');
+    }
+    pattern.push(byte);
+  }
+  OsString::from_vec(pattern)
+}
+
+/// The regular files below `target`, each as the absolute path it was saved from and its path below `target`. No
+/// symbolic link is followed.
+fn regular_files(target: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
+  let mut files = Vec::new();
+  let mut pending = vec![PathBuf::new()];
+  while let Some(rel_dir) = pending.pop() {
+    let dir = target.join(&rel_dir);
+    let listing = || format!("reading {}", dir.display());
+    let entries = match std::fs::read_dir(&dir) {
+      Ok(entries) => entries,
+      // An include that selects nothing leaves no target.
+      Err(error) if error.kind() == io::ErrorKind::NotFound && rel_dir.as_os_str().is_empty() => {
+        continue;
+      }
+      Err(error) => return Err(error).with_context(listing),
+    };
+    for entry in entries {
+      let entry = entry.with_context(listing)?;
+      let rel = rel_dir.join(entry.file_name());
+      let kind = entry.file_type().with_context(listing)?;
+      if kind.is_dir() {
+        pending.push(rel);
+      } else if kind.is_file() {
+        files.push((Path::new("/").join(&rel), target.join(&rel)));
+      }
+    }
+  }
+  files.sort();
+  Ok(files)
+}
+
+/// Removes the fetched copy in `scratch`, also one that a killed run left. The caller holds the session-files lock.
+pub(super) fn discard_copy(scratch: &Path) -> Result<()> {
+  let copy = scratch.join(COPY_DIR_NAME);
+  let removed = (|| -> io::Result<()> {
+    // A restored directory has its saved mode, which may forbid removing what it holds. Only real directories are
+    // opened up; a symbolic link is removed as a link.
+    let mut pending = vec![copy.clone()];
+    while let Some(dir) = pending.pop() {
+      if !std::fs::symlink_metadata(&dir)?.is_dir() {
+        continue;
+      }
+      std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+      for entry in std::fs::read_dir(&dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+          pending.push(entry.path());
+        }
+      }
+    }
+    std::fs::remove_dir_all(&copy)
+  })();
+  match removed {
+    Err(error) if error.kind() != io::ErrorKind::NotFound => {
+      Err(error).with_context(|| format!("removing {}", copy.display()))
+    }
+    _ => Ok(()),
   }
 }

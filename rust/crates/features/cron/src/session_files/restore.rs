@@ -2,18 +2,14 @@
 
 use std::cmp::Reverse;
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions, Permissions};
-use std::io::{self, Read};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::fs;
+use std::path::{Component, Path};
 
 use anyhow::{Context, Result, bail};
 use charliebot_core::config::{CharlieBotConfig, SESSIONS_DIR_NAME};
-use tar::Header;
 
-use super::mover::{load_settings, lock, same_content};
-use super::snapshots::{Repository, TAG, session_tag};
+use super::mover::{load_settings, lock, open_copy, same_content, scratch_dir};
+use super::snapshots::{Repository, TAG, discard_copy, session_tag};
 
 /// Restores the moved files of `session`, or only the file or folder `only` (relative to the session directory). Each
 /// file comes from the newest copy that holds it. Returns the summary.
@@ -28,6 +24,8 @@ pub fn restore(cfg: &CharlieBotConfig, session: &str, only: Option<&Path>) -> Re
   }
   let (_, restic) = load_settings(cfg)?;
   let _lock = lock(&cfg.charliebot_home)?;
+  let scratch = scratch_dir(&cfg.charliebot_home);
+  discard_copy(&scratch)?;
   let repository = Repository::open(restic)?;
   let dir = cfg.charliebot_home.join(SESSIONS_DIR_NAME).join(session);
   let mut snapshots = repository.snapshots(&[TAG, &session_tag(session)])?;
@@ -36,22 +34,25 @@ pub fn restore(cfg: &CharlieBotConfig, session: &str, only: Option<&Path>) -> Re
   let mut restored = 0;
   let mut present = 0;
   let mut differing = Vec::new();
+  let include = only.map(|only| dir.join(only));
   for snapshot in &snapshots {
-    repository.dump(&snapshot.id, |path, header, copy| {
-      let Ok(rel) = path.strip_prefix(&dir) else { return Ok(()) };
-      if only.is_some_and(|only| !rel.starts_with(only)) || !seen.insert(rel.to_path_buf()) {
-        return Ok(());
-      }
-      refuse_links(&dir, rel)?;
-      if fs::symlink_metadata(&path).is_ok() {
-        if same_content(&path, copy)? {
-          present += 1;
-        } else {
-          differing.push(path.clone());
+    repository.with_copy(&snapshot.id, include.as_deref(), &scratch, |copies| {
+      for (path, copy) in copies {
+        let Ok(rel) = path.strip_prefix(&dir) else { continue };
+        if only.is_some_and(|only| !rel.starts_with(only)) || !seen.insert(rel.to_path_buf()) {
+          continue;
         }
-      } else {
-        write_new(&path, header, copy)?;
-        restored += 1;
+        refuse_links(&dir, rel)?;
+        if fs::symlink_metadata(path).is_ok() {
+          if same_content(path, &mut open_copy(copy)?)? {
+            present += 1;
+          } else {
+            differing.push(path.clone());
+          }
+        } else {
+          put_new(copy, path)?;
+          restored += 1;
+        }
       }
       Ok(())
     })?;
@@ -80,21 +81,12 @@ fn refuse_links(session: &Path, rel: &Path) -> Result<()> {
   Ok(())
 }
 
-/// Writes `copy` to a temporary file beside `path` and links it into place, which fails when `path` exists.
-fn write_new(path: &Path, header: &Header, copy: &mut dyn Read) -> Result<()> {
+/// Links the fetched `copy`, with its mode and times, into place, which fails when `path` exists.
+fn put_new(copy: &Path, path: &Path) -> Result<()> {
   let parent = path.parent().context("a restored file has a parent directory")?;
   fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-  let temporary: PathBuf = parent.join(format!(".restore-{}", std::process::id()));
-  let written = (|| -> Result<()> {
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
-    io::copy(copy, &mut file)?;
-    file.set_permissions(Permissions::from_mode(header.mode()? & 0o7777))?;
-    file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(header.mtime()?))?;
-    file.sync_all()?;
-    fs::hard_link(&temporary, path)?;
-    Ok(())
-  })();
-  let removed = fs::remove_file(&temporary);
-  written.with_context(|| format!("restoring {}", path.display()))?;
-  removed.with_context(|| format!("removing {}", temporary.display()))
+  open_copy(copy)?
+    .sync_all()
+    .and_then(|()| fs::hard_link(copy, path))
+    .with_context(|| format!("restoring {}", path.display()))
 }

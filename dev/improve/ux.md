@@ -153,7 +153,9 @@ without writing it. The note holds the standing checklist, the Reported candidat
 Each round checks every row of the standing checklist (rows SC-n) on the shared mock home, at the sizes in
 `dev/window-sizes.json`. A row that fails and names `ux` as its fix party is a defect that the round
 fixes. A fix to such a row that changes how a page looks follows the rule in Appearance fixes above. A row that names a
-session is checked and reported, and the round does not fix it.
+session is checked and reported, and the round does not fix it. A row that names a test file has the round run it
+under `timeout 780`, the limit `.github/workflows/ci.yml` gives the same file. A run that reaches the limit is a hung
+test: the report names the file.
 
 ### Live samples
 

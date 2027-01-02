@@ -1881,12 +1881,26 @@ test('a running question on text that changed is listed in the read-only box', a
 
 // Clicks or taps a source link of the answer and returns the tab that it opens.
 async function openSource(touch, sourcePath = SOURCE_PATH, index = 0) {
-  const {x, y} = await page.evaluate(`(() => {
+  await page.send('Page.bringToFront');
+  // The box can move after its links are drawn: the click waits for a point that has held the link for three frames.
+  const {x, y} = await page.evaluate(`new Promise((resolve, reject) => {
     const link = document.querySelectorAll(".__cbc-answer a")[${index}];
-    link.scrollIntoView({block: "center"});
-    const rect = link.getClientRects()[0];
-    return {x: rect.left + rect.width / 2, y: rect.top + rect.height / 2};
-  })()`);
+    const end = performance.now() + 2000;
+    let last = "";
+    let still = 0;
+    const look = () => {
+      link.scrollIntoView({block: "center"});
+      const rect = link.getClientRects()[0];
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      still = last === x + "," + y && document.elementFromPoint(x, y)?.closest("a") === link ? still + 1 : 0;
+      last = x + "," + y;
+      if (still === 3) resolve({x, y});
+      else if (performance.now() > end) reject(new Error("the link does not stand still at " + last));
+      else requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+  })`);
   if (touch) {
     await page.send('Input.dispatchTouchEvent', {type: 'touchStart', touchPoints: [{x, y}]});
     await page.send('Input.dispatchTouchEvent', {type: 'touchEnd', touchPoints: []});
@@ -1906,6 +1920,31 @@ async function openSource(touch, sourcePath = SOURCE_PATH, index = 0) {
   const {sessionId} = await chrome.cdp.send('Target.attachToTarget', {targetId, flatten: true});
   return new Page(chrome.cdp, sessionId, targetId);
 }
+
+test('the links of an answer stand where they stay as soon as they are drawn', async () => {
+  // The address makes the plain text, which the box shows first, much taller than the formatted answer.
+  const answer = `见[用量表](${SOURCE_PATH}?${'spoon'.repeat(120)})。`;
+  await page.evaluate('sessionStorage.clear()');
+  stub.records = [{quote: PASSAGE, context: '食谱里的用量', occurrence: 0, question: '一杯是多少？', answer, seconds: 3,
+    lookups: [], answered_at: '2025-04-03T12:00:00Z'}];
+  await resize({width: 1920, height: 955, touch: false});
+  await load();
+  await waitFor(`(${MARK}) === "Answer ready"`, 'the kept answer');
+  const {drawn, later} = await page.evaluate(`new Promise((resolve) => {
+    const place = () => Math.round(document.querySelector(".__cbc-answer a").getBoundingClientRect().top);
+    new MutationObserver((records, observer) => {
+      if (!document.querySelector(".__cbc-answer a")) return;
+      observer.disconnect();
+      const drawn = place();
+      let frames = 0;
+      const wait = () => (++frames < 10 ? requestAnimationFrame(wait) : resolve({drawn, later: place()}));
+      requestAnimationFrame(wait);
+    }).observe(document.documentElement, {subtree: true, childList: true});
+    ${OPEN};
+  })`);
+  assert.equal(drawn, later);
+  stub.records = [];
+});
 
 test('a source link of an answer opens the file at its line, in sight and highlighted', async () => {
   const answer = `一杯是 240 毫升（[amounts.yaml](${SOURCE_PATH}#L120-L124)）。`;
@@ -1986,7 +2025,6 @@ test('a source link of an answer opens an HTML page at the sentence that its wor
       + '.map((link) => link.getAttribute("href"))');
     assert.equal(hrefs.at(-1), NOTES_PATH);
     for (const [index, [note, words]] of written.entries()) {
-      await page.send('Page.bringToFront');
       const tab = await openSource(size.touch, NOTES_PATH, index);
       try {
         await tab.send('Page.enable');

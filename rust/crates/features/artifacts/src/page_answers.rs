@@ -54,8 +54,8 @@ const SMALL_READ: u64 = 4 << 20;
 /// log, so a walk that goes further back costs less through it than through the log.
 const WALK_BEFORE_CHECKPOINT: u64 = 64 << 10;
 
-/// [`charliebot_store::Store::with_kept_history`]: gives the last argument the checkpoint lines of a session id and the
-/// bytes of its live log that they cover.
+/// [`charliebot_store::Store::with_kept_history`]: gives the last argument the checkpoint lines of
+/// a session id and the bytes of its live log that they cover.
 type Checkpoints<'a> =
   &'a (dyn Fn(&str, &[u8], &mut dyn FnMut(&[u8], usize)) -> StoreResult<()> + Sync);
 
@@ -340,8 +340,8 @@ fn open_log(path: &Path) -> anyhow::Result<Option<File>> {
   }
 }
 
-/// The checkpoint's stand-in for the older part of the log at `path`, handing over within the part the checkpoint
-/// covers and at or before offset `pause`. An archive file has none.
+/// The checkpoint's stand-in for the older part of the log at `path`, handing over within the part
+/// the checkpoint covers and at or before offset `pause`. An archive file has none.
 fn kept_of(
   checkpoints: Checkpoints<'_>,
   path: &Path,
@@ -370,7 +370,8 @@ fn kept_of(
   Ok(kept)
 }
 
-/// The page answers that the lines hold, in their order. Only a line that holds the header is decoded.
+/// The page answers that the lines hold, in their order. Only a line that holds the header is
+/// decoded.
 fn messages_in(path: &Path, header: &Finder<'_>, lines: &[u8]) -> Vec<Message> {
   let mut messages = Vec::new();
   let mut done = 0;

@@ -26,9 +26,9 @@ use crate::{
 const HEAD_BYTES: usize = 256;
 
 impl Store {
-  /// Gives `take` the event lines of the session's checkpoint and the bytes of the live log they cover, when a
-  /// checkpoint covers `live`, the bytes of that log. The lines are the archived events, then the live log's. A `user`
-  /// line whose content is a string is there whole.
+  /// Gives `take` the event lines of the session's checkpoint and the bytes of the live log they
+  /// cover, when a checkpoint covers `live`, the bytes of that log. The lines are the archived
+  /// events, then the live log's. A `user` line whose content is a string is there whole.
   pub fn with_kept_history(
     &self,
     session_id: &str,

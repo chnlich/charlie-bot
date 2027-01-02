@@ -2393,3 +2393,28 @@ test('words selected in an answer are quoted into the field of the same box, and
     await sleep(400);
     assert.equal(await page.evaluate(shown), false);
   });
+
+test('the viewport tag asks for a layout that shrinks with the keyboard, and the box fits the lower window',
+  async () => {
+    const tag = '<meta name="viewport" content="width=device-width">';
+    const content = () => page.evaluate('document.querySelector("meta[name=viewport]")?.content ?? null');
+    await resize({width: 411, height: 830, touch: true});
+    await freshPage([], (html) => html.replace(tag,
+      '<meta name="viewport" content="width=device-width, interactive-widget=resizes-visual">'));
+    assert.equal(await content(), 'width=device-width, interactive-widget=resizes-visual');
+    await freshPage([], (html) => html.replace(tag, ''));
+    assert.equal(await content(), null);
+
+    await freshPage([]);
+    await page.evaluate(OPEN);
+    // A desktop browser has no screen keyboard: the window is made lower by the height of one.
+    await resize({width: 411, height: 500, touch: true});
+    await frames();
+    await saveProofScreenshot(page);
+    assert.equal(await content(), 'width=device-width, interactive-widget=resizes-content');
+    const parts = await page.evaluate('[".__cbc-popover", ".__cbc-popover textarea", ".__cbc-popover button"]'
+      + '.flatMap((selector) => [...document.querySelectorAll(selector)])'
+      + '.map((node) => node.getBoundingClientRect().toJSON()).filter((box) => box.height > 0)');
+    assert.ok(parts.length >= 5 && parts.every((box) => box.top >= 0 && box.bottom <= 500), JSON.stringify(parts));
+    stub.edit = (html) => html;
+  });

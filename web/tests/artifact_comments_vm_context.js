@@ -88,6 +88,9 @@ function loadArtifactCommentsContext(opts = {}) {
     querySelectorAll(selector) {
       return body.querySelectorAll(selector);
     },
+    querySelector(selector) {
+      return body.querySelectorAll(selector)[0] || null;
+    },
   };
 
   const context = {

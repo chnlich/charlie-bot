@@ -284,6 +284,12 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     window.__cbcReanchor = reanchorPending;
 
     installStyles();
+    // A phone's screen keyboard covers what is fixed to the window's bottom, the comment box included, unless the
+    // page asks the browser to shrink its layout with the keyboard.
+    var viewport = document.querySelector('meta[name="viewport"]');
+    if (viewport && !/interactive-widget/i.test(viewport.content)) {
+      viewport.content += ', interactive-widget=resizes-content';
+    }
     if (window.__cbcScriptsOff === true) installScriptsOffLine();
     installListeners();
     window.__cbcArtifactParts.installSelectionButton();

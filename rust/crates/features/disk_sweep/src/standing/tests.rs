@@ -17,7 +17,6 @@ use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
 
 use super::apply::Removal;
-use super::deadline::{Deadline, StepClock};
 use super::guard_records::GuardRecords;
 use super::records::{PathOutcome, PathResult};
 use super::session_files::FILE_BYTE_LIMIT;
@@ -28,6 +27,7 @@ use super::{
 };
 use crate::config::{ClassName, DiskSweepConfig};
 use crate::process::{Unreadable, UnreadableProcesses};
+use charliebot_core::deadline::{Deadline, StepClock};
 
 fn fixed_now() -> DateTime<Utc> {
   DateTime::parse_from_rfc3339("2026-12-04T12:00:00Z").unwrap().with_timezone(&Utc)

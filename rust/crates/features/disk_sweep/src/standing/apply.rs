@@ -22,7 +22,6 @@ use walkdir::WalkDir;
 use charliebot_services::session_path_removal::{SessionPathRemoval, SessionPathRemovalFn};
 
 use super::age::{Scan, TreeScan};
-use super::deadline::Deadline;
 use super::devin::{self, Owners};
 use super::priority::{self, Planned};
 use super::process_snapshot::ProcessSnapshot;
@@ -37,6 +36,7 @@ use crate::config::ClassName;
 use crate::freed::Ledger;
 use crate::process::UnreadableProcesses;
 use crate::realpath_memo::RealpathMemo;
+use charliebot_core::deadline::Deadline;
 
 /// What the delete stage reads besides the selection: the time the age lines are measured at, the protected paths, the
 /// process table, the run deadline, the profile home, the effective uid of the sweep, and the hook that removes a `run_files` path.

@@ -27,7 +27,7 @@ use serde_json::Value;
 
 /// The subcommand vocabulary, sorted: every registered command with a
 /// caller. A caller-less name is an unknown name here.
-const COMMANDS: [&str; 52] = [
+const COMMANDS: [&str; 53] = [
   "artifact",
   "backend",
   "backup",
@@ -70,6 +70,7 @@ const COMMANDS: [&str; 52] = [
   "secret",
   SECRET_MASK_SUBCOMMAND,
   "session",
+  "session-files",
   "setup",
   "slack",
   "state",
@@ -213,6 +214,7 @@ fn run_subcommand(subcommand: &str, args: &[OsString], host: &LazyHost) -> Resul
     "screenshots" => commands::screenshots::main(args),
     "secret" => commands::secret::main(args),
     SECRET_MASK_SUBCOMMAND => commands::secret_mask::main(args),
+    "session-files" => commands::session_files::main(args, host),
     "session" => commands::session::main(args),
     "setup" => commands::setup::main(args),
     "slack" => charliebot_chat_threads::platforms::slack::cli::main(args, host),

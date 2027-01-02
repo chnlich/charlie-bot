@@ -19,13 +19,13 @@ use chrono::{DateTime, Utc};
 use walkdir::WalkDir;
 
 use super::age::{self, Scan, Step, TreeScan};
-use super::deadline::Deadline;
 use super::kept::{Guard, Kept};
 use super::roots::{Vanished, children_of, expanded, root_is_present};
 use super::types::{Candidate, ClassScan, Inputs, SkippedRoot};
 use super::{guards, keys, uv_lock};
 use crate::config::{ClassConfig, ClassName};
 use crate::git::{decode_error, run_git};
+use charliebot_core::deadline::Deadline;
 
 const PIXI_LOCK_NAME: &str = "pixi.lock";
 /// The build output directory names a root's workspace trees hold.

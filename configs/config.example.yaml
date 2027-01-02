@@ -336,6 +336,15 @@ publish:
 # of active records, keeps every task_worktrees and publish path that any string
 # value in a record names; a failing command or non-array output fails the whole sweep
 # before it removes anything.
+# The daily move of closed sessions' files to a second host (cron handler `session_files`; not a default task).
+# Every key is required. Create the repository with `restic init`; it must not be the backup's. The password is the
+# backup section's.
+# session_files:
+#   repository: sftp:backup-host:/srv/charliebot-session-files
+#   days_after_close: 7
+#   days_copy_stays: 90
+#   free_space_floor_gb: 200
+
 disk_sweep:
   run_deadline_seconds: 2400
   protected: []

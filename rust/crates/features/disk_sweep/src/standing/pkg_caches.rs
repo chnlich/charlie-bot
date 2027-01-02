@@ -17,11 +17,11 @@ use charliebot_core::paths;
 use walkdir::WalkDir;
 
 use super::age::{Scan, Step, TreeScan};
-use super::deadline::Deadline;
 use super::roots::{expanded, root_is_present};
 use super::types::{Candidate, ClassScan};
 use super::{age, guards, keys};
 use crate::config::{ClassConfig, ClassName};
+use charliebot_core::deadline::Deadline;
 
 const CLASS: ClassName = ClassName::PkgCaches;
 

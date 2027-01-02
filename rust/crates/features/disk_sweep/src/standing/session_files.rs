@@ -22,11 +22,11 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use super::closed::ClosedSessions;
-use super::deadline::Deadline;
 use super::references::expand_home_refs;
 use super::resume_guard::session_object;
 use super::types::Candidate;
 use crate::mention_index::MentionIndex;
+use charliebot_core::deadline::Deadline;
 
 const USED_WITHIN_DAYS: u64 = 14;
 /// The largest file the guard reads. A larger one is reported and not read.

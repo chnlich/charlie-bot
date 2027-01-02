@@ -17,9 +17,10 @@ use crate::turn::CronTurnContribution;
 use crate::{api, host_gate, loader, rounds, scheduler, trigger_retry};
 
 /// The feature registration: scheduled-task routes, metadata, the scheduler service over the task objects, the sequence
-/// owner, the backup handler, the run-log compaction handler and the remote-tree sweep handler.
+/// owner, the backup and session-file handlers, the run-log compaction handler and the remote-tree sweep handler.
 pub fn register(hooks: &mut RuntimeHooks, tasks: &Late<TaskRuntime>) -> Result<(), HookError> {
   crate::backup::register(hooks)?;
+  crate::session_files::register(hooks)?;
   let scheduler = LateScheduler::new(tasks.clone());
   let router_scheduler = scheduler.clone();
   hooks.router_patterns(move |_| api::routes(&router_scheduler.get()), api::ROUTE_PATTERNS)?;

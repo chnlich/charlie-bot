@@ -17,6 +17,8 @@ pub const RUNS_DIR_NAME: &str = "runs";
 pub const TRIGGERS_DIR_NAME: &str = "triggers";
 pub const LAUNCHES_DIR_NAME: &str = "launches";
 pub const ARCHIVES_DIR_NAME: &str = "archives";
+/// The directory of the session's kept cold reads, under its `data` directory.
+pub const KEPT_READS_DIR_NAME: &str = "cold_read_kept";
 /// The directory of the session's artifact pages, beside its `data` directory.
 pub const ARTIFACTS_DIR_NAME: &str = "artifacts";
 pub const CHAT_EVENTS_FILE_NAME: &str = "chat_events.jsonl";
@@ -143,4 +145,92 @@ pub fn triggers_dir(session_dir: &Path) -> PathBuf {
 /// The directory of the session's `--cmd` launch records: one `<launch_id>/metadata.json` per launch.
 pub fn launches_dir(session_dir: &Path) -> PathBuf {
   session_dir.join(LAUNCHES_DIR_NAME)
+}
+
+/// The directory of a session's uploaded files.
+pub const UPLOADS_DIR_NAME: &str = "uploads";
+
+/// The directory of a session's voice recordings.
+pub const VOICE_DIR_NAME: &str = "voice";
+
+/// The directory of an improve run's loops inside its session directory.
+pub const LOOPS_DIR_NAME: &str = "loops";
+
+/// The directory of a session's task spec revisions, written by the CLI's read budget command.
+pub const SPECS_DIR_NAME: &str = "specs";
+
+/// The directory of the session's uploaded files.
+pub fn uploads_dir(session_dir: &Path) -> PathBuf {
+  session_dir.join(UPLOADS_DIR_NAME)
+}
+
+/// The directory of the session's voice recordings.
+pub fn voice_dir(session_dir: &Path) -> PathBuf {
+  session_dir.join(VOICE_DIR_NAME)
+}
+
+/// The directory of an improve run's loops inside its session directory.
+pub fn loops_dir(session_dir: &Path) -> PathBuf {
+  session_dir.join(LOOPS_DIR_NAME)
+}
+
+/// The directory of a session's task spec revisions.
+pub fn specs_dir(session_dir: &Path) -> PathBuf {
+  session_dir.join(SPECS_DIR_NAME)
+}
+
+/// The directories directly under a session directory that the server or the CLI reads or writes. `data` is not among
+/// them: only its files and [`PRODUCT_DATA_DIRS`] are the product's.
+pub const PRODUCT_TOP_DIRS: [&str; 9] = [
+  ARTIFACTS_DIR_NAME,
+  THREADS_DIR_NAME,
+  TRIGGERS_DIR_NAME,
+  LAUNCHES_DIR_NAME,
+  UPLOADS_DIR_NAME,
+  VOICE_DIR_NAME,
+  LOOPS_DIR_NAME,
+  SPECS_DIR_NAME,
+  PRE_LAND_TREE_DIR_NAME,
+];
+
+/// The directories under a session's `data` directory that the product reads or writes.
+pub const PRODUCT_DATA_DIRS: [&str; 4] =
+  [RUNS_DIR_NAME, MASTER_RUNS_DIR_NAME, ARCHIVES_DIR_NAME, KEPT_READS_DIR_NAME];
+
+/// Whether the product owns the file at `parts`, the names from the session directory down to the file: a file at the
+/// top of the session, a file directly in `data`, and everything under [`PRODUCT_TOP_DIRS`] and [`PRODUCT_DATA_DIRS`].
+pub fn is_product_file(parts: &[&std::ffi::OsStr]) -> bool {
+  let named = |names: &[&str], part: &std::ffi::OsStr| {
+    names.iter().any(|name| part == std::ffi::OsStr::new(name))
+  };
+  match parts {
+    [] | [_] => true,
+    [first, rest @ ..] if *first == std::ffi::OsStr::new(DATA_DIR_NAME) => {
+      rest.len() == 1 || named(&PRODUCT_DATA_DIRS, rest[0])
+    }
+    [first, ..] => named(&PRODUCT_TOP_DIRS, first),
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::{DATA_DIR_NAME, PRODUCT_DATA_DIRS, PRODUCT_TOP_DIRS};
+
+  /// A new directory constant must be placed in a product list, or session files under it would move away.
+  #[test]
+  fn every_directory_constant_is_in_a_product_list() {
+    let source = include_str!("layout.rs");
+    for line in source
+      .lines()
+      .filter(|line| line.starts_with("pub const ") && line.contains("_DIR_NAME: &str"))
+    {
+      let name = line.split('"').nth(1).expect("a directory constant is a literal");
+      assert!(
+        name == DATA_DIR_NAME
+          || PRODUCT_TOP_DIRS.contains(&name)
+          || PRODUCT_DATA_DIRS.contains(&name),
+        "{name} is in no product list"
+      );
+    }
+  }
 }

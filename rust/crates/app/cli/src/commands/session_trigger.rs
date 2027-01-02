@@ -685,7 +685,7 @@ fn launch_watch(launch: &Launch) -> WatchSpec {
 }
 
 fn launch_dir(sessions_dir: &Path, session_id: &str, launch_id: &str) -> PathBuf {
-  charliebot_store::layout::launches_dir(&sessions_dir.join(session_id)).join(launch_id)
+  layout::launches_dir(&sessions_dir.join(session_id)).join(launch_id)
 }
 
 /// The launch record's file name in a launch directory. Only this command writes the record; the

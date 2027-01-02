@@ -107,7 +107,7 @@ pub fn loops_dir_in(home: &Path, session_id: &str) -> PathBuf {
 /// The loops directory under one session directory. Readers that walk session directories call this instead of
 /// joining the `loops` name themselves.
 pub fn loops_dir_of(session_dir: &Path) -> PathBuf {
-  session_dir.join("loops")
+  charliebot_store::layout::loops_dir(session_dir)
 }
 
 /// The active-lock path of one session.

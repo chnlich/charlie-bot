@@ -51,7 +51,7 @@ pub const RETENTION_ARGS: &[&str] =
 
 /// The `--retry-lock` value every lock-taking step of a backup uses: a live lock is waited on for at most this
 /// long before the step fails with restic's reason.
-const RETRY_LOCK: &str = "1h";
+pub(crate) const RETRY_LOCK: &str = "1h";
 
 /// The snapshot's exclusions, as restic patterns. A pattern without a slash matches that name at any depth, so the
 /// secrets file and its copies, `.claude`, bytecode and caches are left out wherever they sit. `.git` is left out only below
@@ -332,7 +332,11 @@ impl ResticSettings {
 
   /// `restic cat config` as the repository check. `retry_lock` is the `--retry-lock` value: a backup's check waits
   /// on a live lock, restore's passes `None` and fails on a locked repository as before.
-  fn check_repository(&self, program: &Path, retry_lock: Option<&str>) -> anyhow::Result<()> {
+  pub(crate) fn check_repository(
+    &self,
+    program: &Path,
+    retry_lock: Option<&str>,
+  ) -> anyhow::Result<()> {
     let mut command = self.command(program);
     if let Some(wait) = retry_lock {
       command.arg("--retry-lock").arg(wait);
@@ -348,7 +352,7 @@ impl ResticSettings {
   }
 
   /// `restic unlock` without `--remove-all`: it removes the locks of dead processes and leaves a live one's.
-  fn unlock(&self, program: &Path) -> anyhow::Result<()> {
+  pub(crate) fn unlock(&self, program: &Path) -> anyhow::Result<()> {
     let output = self
       .command(program)
       .arg("unlock")
@@ -359,7 +363,7 @@ impl ResticSettings {
   }
 
   /// A restic command against the configured repository, authenticated as [`ResticAuth`] says.
-  fn command(&self, program: &Path) -> Command {
+  pub(crate) fn command(&self, program: &Path) -> Command {
     let mut command = Command::new(program);
     command.arg("--repo").arg(&self.repository);
     match &self.auth {
@@ -443,7 +447,7 @@ fn escape_include_pattern(name: &str) -> String {
 }
 
 /// The output of a restic call, or the reason restic gave for failing.
-fn checked(output: Output, action: &str) -> anyhow::Result<Output> {
+pub(crate) fn checked(output: Output, action: &str) -> anyhow::Result<Output> {
   if output.status.success() {
     return Ok(output);
   }

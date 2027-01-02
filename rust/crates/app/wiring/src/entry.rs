@@ -176,7 +176,7 @@ mod tests {
   use std::fs;
 
   use super::*;
-  use charliebot_disk_sweep::standing::deadline::{Deadline, SystemClock};
+  use charliebot_core::deadline::{Deadline, SystemClock};
   use charliebot_disk_sweep::sweep::{SweepMode, SweepRoots, run_sweep};
   use charliebot_usage_page::ledger::{UsageLedger, default_ledger_path};
   use chrono::Utc;

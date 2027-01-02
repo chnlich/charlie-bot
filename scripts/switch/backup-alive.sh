@@ -23,7 +23,10 @@ restic_env_home() {
   printf '%s\n' "${charliebot_home:-$user_home/.charliebot}"
 }
 
-# backup_alive HOME: a `restic ... backup HOME` or a `restic ... forget` of HOME is alive, the two long steps that
+# The session-file move (rust/crates/features/cron/src/session_files) runs restic too and holds no switch: a stopped
+# save, dump or prune loses nothing, because a local file goes only after a finished comparison.
+#
+# backup_alive HOME: a `restic ... backup HOME` or a `restic ... forget --keep-daily ...` of HOME is alive, the two long steps that
 # rust/crates/features/cron/src/backup.rs runs in that order. No state covers the short time between them: a follower
 # that goes on there reaches the check directly before the stop, which sees the forget.
 backup_alive() {
@@ -35,8 +38,12 @@ backup_alive() {
     [[ "${argv[0]-}" =~ (^|/)restic$ ]] || continue
     for ((i = 1; i < ${#argv[@]}; i++)); do
       case "${argv[i]}" in
-        backup) [ "$(readlink -f "${argv[i + 1]-}")" != "$home" ] || return 0 ;;
-        forget) [ "$(readlink -f "$(restic_env_home "$pid")")" != "$home" ] || return 0 ;;
+        backup) [ "$(readlink -f -- "${argv[i + 1]-}")" != "$home" ] || return 0 ;;
+        # Only the backup's retention pass names --keep-daily. Every other forget leaves the switch free.
+        forget)
+          [[ " ${argv[*]} " == *" --keep-daily "* ]] || continue
+          [ "$(readlink -f "$(restic_env_home "$pid")")" != "$home" ] || return 0
+          ;;
       esac
     done
   done

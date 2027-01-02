@@ -7,7 +7,7 @@ use std::sync::Arc;
 use charliebot_agents::cli_host::LazyHost;
 use charliebot_cli_common::args::with_infer_long_args;
 use charliebot_cli_common::exit::CliExit;
-use charliebot_disk_sweep::standing::deadline::{Deadline, SystemClock};
+use charliebot_core::deadline::{Deadline, SystemClock};
 use charliebot_disk_sweep::sweep::{SweepMode, SweepRoots, run_sweep};
 use charliebot_disk_sweep::{UnreadableProcesses, withheld_lines};
 use chrono::Utc;

@@ -25,7 +25,7 @@ pub(crate) fn recorded_wavs(cfg: &CharlieBotConfig, limit: usize) -> io::Result<
     if wavs.len() == limit {
       break;
     }
-    let stem_path = sessions_dir.join(session_id).join("voice").join(stem);
+    let stem_path = charliebot_store::layout::voice_dir(&sessions_dir.join(session_id)).join(stem);
     let path = with_kind(&stem_path, "wav");
     if !path.try_exists()? {
       continue;

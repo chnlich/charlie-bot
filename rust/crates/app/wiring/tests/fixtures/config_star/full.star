@@ -181,6 +181,12 @@ options = [
   "feishu": {"allowed_users": {"ou_synthetic": "Morgan"}},
   "discord": {"allowed_users": {"1": "Morgan"}},
   "backup": {"repository": "/synthetic/backup", "password_file": "/synthetic/password", "insecure_no_password": False},
+  "session_files": {
+    "repository": "sftp:backup-host:/synthetic/moved",
+    "days_after_close": 7,
+    "days_copy_stays": 90,
+    "free_space_floor_gb": 200,
+  },
   "disk_sweep": {
     "reference_command": "printf '[]'",
     "protected": ["/synthetic/kept"],

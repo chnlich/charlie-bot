@@ -30,9 +30,6 @@ pub(super) struct ProbeResult {
   pub(super) page_sha256: String,
 }
 
-/// The name, under a session's data directory, of the directory that holds its kept reads.
-const KEPT_READS_DIR: &str = "cold_read_kept";
-
 /// A kept read. Its page is the file's name, the page's sha256, so the file holds no page field.
 #[derive(Serialize, Deserialize)]
 struct KeptRead {
@@ -145,7 +142,7 @@ fn holding_session(home: &Path, artifact: &Path) -> Result<Option<String>, CliEx
 /// The kept read's file: the page's sha256 under the holding session's data directory.
 fn kept_path(home: &Path, session_id: &str, page_sha256: &str) -> PathBuf {
   layout::data_dir(&sessions_dir_in(home).join(session_id))
-    .join(KEPT_READS_DIR)
+    .join(layout::KEPT_READS_DIR_NAME)
     .join(format!("{page_sha256}.json"))
 }
 

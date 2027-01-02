@@ -18,6 +18,7 @@ pub mod continued_text;
 pub mod control_hold;
 pub mod credentials;
 pub mod cron_handler;
+pub mod deadline;
 pub mod env_switch;
 pub mod event_types;
 pub mod fsutil;

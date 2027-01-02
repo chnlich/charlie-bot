@@ -21,7 +21,6 @@ mod age;
 mod apply;
 mod closed;
 mod cover;
-pub mod deadline;
 mod devin;
 mod evidence;
 mod guard_records;
@@ -67,7 +66,7 @@ pub(crate) use closed::latest_closed_at;
 pub use in_use::split_in_use;
 
 use crate::config::{ClassConfig, ClassName, DiskSweepConfig};
-use deadline::Deadline;
+use charliebot_core::deadline::Deadline;
 use guard_records::GuardRecords;
 pub use kept::{Guard, Kept};
 use roots::{Child, Vanished, children_of, expanded};

@@ -21,12 +21,12 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind};
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Condvar, LazyLock, Mutex, MutexGuard, Once};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Once};
 use std::thread::{self, Builder};
 use std::time::{Duration, SystemTime};
 
@@ -78,6 +78,10 @@ fn unsupported(errno: Errno) -> bool {
   matches!(errno, Errno::EINVAL | Errno::ENOSYS | Errno::EOPNOTSUPP)
 }
 
+/// What a writer asks to be told once the sync of its file has returned: the path, the open file that was synced
+/// (readable, at its start) and its metadata from before the sync. It runs on the sync thread.
+pub type SyncObserver = Arc<dyn Fn(&Path, &File, &Metadata) + Send + Sync>;
+
 /// The writes of one file that wait for their sync.
 struct Unsynced {
   /// The last queued content, synced when the file has left its path: the descriptor follows a move. None when the
@@ -85,6 +89,8 @@ struct Unsynced {
   newest: Option<Descriptor>,
   /// The siblings that hold replaced content.
   old: Vec<PathBuf>,
+  /// The newest observer a writer of the file gave.
+  observer: Option<SyncObserver>,
 }
 
 #[derive(Default)]
@@ -116,6 +122,7 @@ pub(crate) fn swap_in(
   path: &Path,
   newest: File,
   waits_at: Position,
+  observer: Option<SyncObserver>,
 ) -> io::Result<()> {
   loop {
     match fs::symlink_metadata(path) {
@@ -124,13 +131,17 @@ pub(crate) fn swap_in(
           write_step("exchange");
           #[cfg(feature = "test-support")]
           EXCHANGES.fetch_add(1, Ordering::SeqCst);
-          enqueue(path, Some(sibling.to_path_buf()), newest);
+          enqueue(path, Some(sibling.to_path_buf()), newest, observer);
           return Ok(());
         }
         Err(errno) if unsupported(errno) => {
           check_disk_wait_at(waits_at);
           fs::rename(sibling, path)?;
           write_step("rename-over");
+          // A plain rename syncs nothing before it returns, so an observer still needs the background sync.
+          if observer.is_some() {
+            enqueue(path, None, newest, observer);
+          }
           return Ok(());
         }
         // The target is gone since the check: the write is of a new file.
@@ -157,7 +168,7 @@ pub(crate) fn swap_in(
       Err(errno) => return Err(errno.into()),
     }
   }
-  enqueue(path, None, newest);
+  enqueue(path, None, newest, observer);
   Ok(())
 }
 
@@ -175,7 +186,7 @@ fn exchange(sibling: &Path, path: &Path) -> Result<(), Errno> {
   renameat2(AT_FDCWD, sibling, AT_FDCWD, path, RenameFlags::RENAME_EXCHANGE)
 }
 
-fn enqueue(path: &Path, old: Option<PathBuf>, newest: File) {
+fn enqueue(path: &Path, old: Option<PathBuf>, newest: File, observer: Option<SyncObserver>) {
   static THREAD: Once = Once::new();
   THREAD.call_once(|| {
     Builder::new()
@@ -184,11 +195,15 @@ fn enqueue(path: &Path, old: Option<PathBuf>, newest: File) {
       .expect("the replaced-file sync thread starts");
   });
   let mut queue = queue();
-  let mut replaced = queue.files.remove(path).map_or_else(Vec::new, |unsynced| unsynced.old);
+  let (mut replaced, earlier) = queue
+    .files
+    .remove(path)
+    .map_or_else(|| (Vec::new(), None), |unsynced| (unsynced.old, unsynced.observer));
   replaced.extend(old);
   // The removed entry has given its descriptor back, so a file that is replaced again keeps one.
   let newest = Descriptor::claim(newest);
-  queue.files.insert(path.to_path_buf(), Unsynced { newest, old: replaced });
+  let observer = observer.or(earlier);
+  queue.files.insert(path.to_path_buf(), Unsynced { newest, old: replaced, observer });
   QUEUED.notify_one();
 }
 
@@ -223,7 +238,7 @@ fn merge_wait() -> Duration {
 fn sync_then_delete(batch: HashMap<PathBuf, Unsynced>) {
   #[cfg(feature = "test-support")]
   let _gate = hold_background_syncs();
-  for (path, Unsynced { newest, old }) in batch {
+  for (path, Unsynced { newest, old, observer }) in batch {
     if STOPPED.load(Ordering::SeqCst) {
       return;
     }
@@ -262,6 +277,10 @@ fn sync_then_delete(batch: HashMap<PathBuf, Unsynced>) {
     #[cfg(feature = "test-support")]
     SYNCS.fetch_add(1, Ordering::SeqCst);
     write_step("synced");
+    // A file that has left its path takes its document with it, so only the file at the path is reported.
+    if let (Some(observer), Ok(current)) = (&observer, &current) {
+      observer(&path, current, &metadata);
+    }
     #[cfg(feature = "test-support")]
     if !old.is_empty() {
       REPLACED_SYNCS.fetch_add(1, Ordering::SeqCst);
@@ -670,7 +689,10 @@ mod tests {
       let old = directory.path().join(format!(".{name}.{:032}.tmp", 1));
       fs::write(&old, name).expect("the replaced content is written");
       let newest = File::create(&path).expect("the new content is written");
-      batch.insert(path.clone(), Unsynced { newest: Descriptor::claim(newest), old: vec![old] });
+      batch.insert(
+        path.clone(),
+        Unsynced { newest: Descriptor::claim(newest), old: vec![old], observer: None },
+      );
       path
     };
     let failing = entry("failing");
@@ -693,7 +715,7 @@ mod tests {
       let old = directory.path().join(format!(".{name}.{:032}.tmp", 1));
       fs::write(&old, name).expect("the replaced content is written");
       fs::write(&path, "new").expect("the new content is written");
-      batch.insert(path, Unsynced { newest: None, old: vec![old] });
+      batch.insert(path, Unsynced { newest: None, old: vec![old], observer: None });
     }
     let file = |name: &str| directory.path().join(name);
     fs::write(file("newer"), "newer").expect("the newer content is written");

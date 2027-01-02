@@ -47,6 +47,7 @@ use crate::scan_flight::ScanFlights;
 use crate::scan_memo::ScanMemo;
 use crate::session_records_gen::SessionRecordsGen;
 use crate::state_notes::StateLive;
+use crate::state_owed::{DocKey, Owed};
 use crate::streaming::StreamingManager;
 #[cfg(test)]
 use crate::task_tree_state::IdentityHook;
@@ -573,7 +574,9 @@ pub struct Store {
   pub(crate) state_db_slot: StdMutex<Option<Arc<StateDb>>>,
   /// The slot's handle again, for the write funnels to queue jobs on. The open holds the slot's lock across its
   /// disk work; nothing holds this one across any, so a writer waits here for another writer's queueing at most.
-  pub(crate) state_queue: StdMutex<Option<Arc<StateDb>>>,
+  pub(crate) state_queue: Arc<StdMutex<Option<Arc<StateDb>>>>,
+  /// Whether the database decides, and the settle steps of what it owes ([`crate::state_owed`]).
+  pub(crate) owed: Arc<Owed>,
   /// The sessions a live write touched, so the import's finish check exempts them from its loss count.
   pub(crate) state_live_written: Arc<StdMutex<BTreeSet<String>>>,
   /// The last tree page computed, kept while the index build, the run-record generation and every history it read
@@ -622,7 +625,10 @@ impl Store {
     let new_session_backend = cfg.backends.new_session_backend();
     let store_id = Uuid::new_v4();
     let state_live = Arc::new(StateLive::new(&cfg.charliebot_home));
-    let append_syncs = Arc::new(AppendSyncs::new(Arc::clone(&state_live)));
+    let state_queue = Arc::new(StdMutex::new(None));
+    let owed = Owed::new(Arc::clone(&state_queue), Arc::clone(&state_live));
+    let append_syncs =
+      Arc::new(AppendSyncs::new(Arc::clone(&state_live), Arc::<Owed>::clone(&owed)));
     let control = ControlLock::new(store_id, Arc::clone(&append_syncs));
     let store = Self {
       cfg,
@@ -736,7 +742,8 @@ impl Store {
       use_unindexed_appends: true,
       state_live,
       state_db_slot: StdMutex::new(None),
-      state_queue: StdMutex::new(None),
+      state_queue,
+      owed,
       state_live_written: Arc::new(StdMutex::new(BTreeSet::new())),
       tree_page_memo: StdMutex::new(None),
       #[cfg(any(test, feature = "write-faults"))]
@@ -745,6 +752,14 @@ impl Store {
     #[cfg(any(test, feature = "write-faults"))]
     store.append_syncs.set_faults(Arc::clone(&store.write_faults));
     Ok(store)
+  }
+
+  /// The mark a document's job carries, or `None` when the write leaves a note instead.
+  pub(crate) fn file_mark_for_job(&self, path: &Path) -> Option<FileMark> {
+    match FileMark::of(path) {
+      Ok(Some(mark)) => Some(mark),
+      _ => self.owed.enabled().then(|| FileMark::due(0, 0)),
+    }
   }
 
   /// The session directory for `session_id`.
@@ -1037,13 +1052,15 @@ impl Store {
     let parent = path.parent().expect("metadata file path has a parent");
     fs::create_dir_all(parent).map_err(|error| crate::path_error(parent, error))?;
     let serialized = meta.to_json_string(&self.slots, true);
-    fsutil::atomic_write_text(&path, &serialized)
+    let observer = self.owed.doc_observer(DocKey::Meta(meta.id.clone()));
+    fsutil::atomic_write_text_observed(&path, &serialized, observer)
       .map_err(|error| crate::path_error(&path, error))?;
     let parsed =
       Arc::new(SessionMetadata::from_json(&serialized, Some(&path.display().to_string()))?);
     // The metadata job queues under the caller's lock, before it is freed; a mark the file cannot
     // give keeps the note.
-    if let Ok(Some(mark)) = FileMark::of(&path) {
+    // While the database decides, the job owes the document and needs no mark of the file.
+    if let Some(mark) = self.file_mark_for_job(&path) {
       self.queue_state_meta(&meta.id, serialized.clone(), mark);
     } else {
       self.note_state_session(&meta.id);

@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::append_sync::SyncTicket;
 use crate::chat_event_type::ChatEventType;
+use crate::chat_event_type::is_chat_content;
 use crate::chat_events::append_event_unsynced;
 use crate::compact::CompactValue;
 use crate::control::ControlGuard;
@@ -19,10 +20,22 @@ use crate::history_version::ChatHistoryVersion;
 use crate::hold_timing::Step;
 use crate::lock::lock;
 use crate::metadata::UtcDateTime;
+use crate::ndjson;
 use crate::read_memos::{
   FileSignature, StampedSignature, ends_with_newline, file_signature, stamped_file_signature,
 };
+use crate::state_owed::OwedLine;
 use crate::{Store, StoreError, StoreResult};
+
+/// The id of an appended event that is a fact line, and `None` for chat content.
+fn fact_line_id(event: &Value) -> Option<String> {
+  let kind = event.get("type").and_then(Value::as_str).unwrap_or_default();
+  if is_chat_content(kind, event.get("content").is_some_and(Value::is_string)) {
+    return None;
+  }
+  let id = &event["id"];
+  Some(id.as_str().map_or_else(|| id.to_string(), str::to_string))
+}
 
 pub(crate) enum Stamp<'a> {
   Now,
@@ -150,9 +163,30 @@ impl Store {
       #[cfg(any(test, feature = "write-faults"))]
       self.fail_chat_append(session_id, event, &path)?;
       let before = file_signature(&path)?.map(|(_, signature)| signature);
+      let owed_id = self.owed.enabled().then(|| fact_line_id(event)).flatten();
+      if owed_id.is_some() {
+        let order = Arc::clone(&cache_entry);
+        let wait = move || drop(lock(&order, "session event cache mutex"));
+        self.owed.note_order(session_id, Arc::new(wait));
+      }
       // The write runs under the session's event-cache lock and the file's sync write lock, so tickets on this path
       // are in file order. Its fsync defers to the returned ticket.
-      let appended = self.append_syncs.append(&path, || append_event_unsynced(&path, event));
+      let mut owed = None;
+      let appended = self.append_syncs.append(&path, owed_id.is_some(), || {
+        // Read before the write: nothing may fail between a written line and its sync's registration.
+        let start = match owed_id {
+          Some(_) => file_signature(&path)?.map_or(0, |(_, signature)| signature.size),
+          None => 0,
+        };
+        let bytes = append_event_unsynced(&path, event)?;
+        if let Some(id) = owed_id {
+          let line = ndjson::encode_line(event);
+          // `bytes` counts one newline more when the log ended inside a line.
+          let offset = start + (bytes - line.len()) as u64;
+          owed = Some(OwedLine::new(id, offset, line.trim_end_matches('\n')));
+        }
+        Ok(bytes)
+      });
       // The count moves after every attempt: an append whose sync fails can still have written its line, so the
       // failure keeps the note the state rows always had.
       self.note_history_change();
@@ -163,9 +197,12 @@ impl Store {
           return Err(error);
         }
       };
-      self
-        .record_appended_line_count(&path, before, line_bytes)
-        .inspect_err(|_| self.note_state_session(session_id))?;
+      self.record_appended_line_count(&path, before, line_bytes).inspect_err(|_| {
+        self.note_state_session(session_id);
+        if let Some(owed) = owed.take() {
+          self.queue_state_owed(session_id, owed);
+        }
+      })?;
       let mut compact = ChatEvent::from_value(event);
       let mut cached_events = None;
       if let Some(cached) = cache.as_mut() {
@@ -187,6 +224,7 @@ impl Store {
           cached.generation,
           &cached.identity,
           &cached.events,
+          owed.take(),
         );
         cached_events = Some(cached.events.len());
         // The returned event carries the stamp the announce paths read; only the cached copy stays unstamped.
@@ -196,6 +234,9 @@ impl Store {
       }
       if cached_events.is_none() {
         self.note_state_session(session_id);
+        if let Some(owed) = owed {
+          self.queue_state_owed(session_id, owed);
+        }
       }
       if let Some(events) = cached_events {
         self.cached_events_changed(session_id, events);

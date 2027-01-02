@@ -1,4 +1,4 @@
-//! The schema of this version: the two tables, their generated columns, the three indexes, and the named queries
+//! The schema of this version: its tables, their generated columns, the indexes, and the named queries
 //! each index serves.
 //!
 //! `doc` holds the exact bytes of the file a row copies (`metadata.json` for a session, the run record for a
@@ -28,6 +28,9 @@ use charliebot_core::session_fields::{
 /// complete; a higher number belongs to a later version, which a write open resets to this one so the later version
 /// re-imports when it returns. The number only rises through [`crate::Tx::set_user_version`].
 pub const USER_VERSION: u32 = 1;
+
+/// The `kind` of a message row that holds an owed line and no message.
+pub const OWED_ONLY_KIND: &str = "owed_only";
 
 /// The most write jobs one commit joins.
 pub const MAX_BATCH: usize = 64;
@@ -100,6 +103,7 @@ CREATE TABLE IF NOT EXISTS message (
   PRIMARY KEY (session_id, id)
 );
 CREATE INDEX IF NOT EXISTS message_waiting ON message(session_id, seq) WHERE state = 'waiting';
+CREATE INDEX IF NOT EXISTS message_owed ON message(session_id, id) WHERE text <> '';
 ",
     doc_extract(TASK_PARENT_ID_FIELD),
     doc_extract("status"),

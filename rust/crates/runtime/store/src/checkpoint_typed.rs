@@ -12,8 +12,9 @@ use charliebot_core::event_types::{USER, is_real_user_message};
 use charliebot_core::fsutil;
 use memchr::memchr_iter;
 
+use crate::chat_event_type::CHAT_CONTENT_TYPES;
 use crate::fact_checkpoint::{FactCheckpoint, STAND_IN_TAG, TYPE_ONLY_TAG};
-use crate::fact_scan::{CHAT_CONTENT_TYPES, checkpoint_line, read_log};
+use crate::fact_scan::{checkpoint_line, read_log};
 use crate::file_scan::type_head_verdict;
 use crate::scan_memo::FactFilter;
 use crate::typed_reads::{TypedCapture, has_type, scan_typed_lines};

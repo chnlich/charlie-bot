@@ -45,6 +45,13 @@ pub fn inject_run_record_write_fault(
   store.write_faults.install(Target::RunRecord { only_finished }, times, errno)
 }
 
+/// Let the database decide, as it does at `user_version` 2: appends, record writes and metadata writes then owe
+/// their content in the database until its file is synced, and the database's open keeps a `user_version` of 2. Call
+/// it before the first write.
+pub fn enable_database_authority(store: &Store) {
+  store.owed.enable();
+}
+
 /// Make every later run-record write on `store` take `delay` longer, as a write on a stalled disk does.
 pub fn slow_run_record_writes(store: &Store, delay: Duration) {
   store.write_faults.set_run_record_delay(delay);

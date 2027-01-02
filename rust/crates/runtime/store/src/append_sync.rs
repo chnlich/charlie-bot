@@ -22,12 +22,24 @@ use charliebot_core::control_hold::check_disk_wait;
 use charliebot_core::fsutil;
 use charliebot_core::logging::STORE_LOG_TARGET;
 use charliebot_core::off_worker::off_worker;
+use charliebot_state_db::FileMark;
 
 use crate::lock::lock;
 use crate::state_notes::StateLive;
 #[cfg(any(test, feature = "write-faults"))]
 use crate::write_fault_types::{Write, WriteFaults};
 use crate::{StoreResult, read_set};
+
+/// What is told which bytes of a log are on disk. Both calls come under the file's own locks, so neither may wait
+/// for one of them.
+pub(crate) trait SyncListener: Send + Sync {
+  /// A sync covered the first `synced` bytes of the log at `path`, whose mark at that length is `mark`, and an owed
+  /// line among them.
+  fn log_synced(self: Arc<Self>, path: &Path, synced: u64, mark: FileMark);
+
+  /// The log at `path` was rewritten under its appends' exclusion and stands synced.
+  fn log_rewritten(self: Arc<Self>, path: &Path);
+}
 
 /// The fsync outcome one drain shares with every ticket it covers.
 type SyncOutcome = Result<(), Arc<io::Error>>;
@@ -41,6 +53,8 @@ struct FileSync {
   state: StdMutex<FileSyncState>,
   failures: Arc<AtomicU64>,
   state_live: Option<Arc<StateLive>>,
+  /// Takes the settle step of each sync that covered an owed line.
+  owed: Option<Arc<dyn SyncListener>>,
   #[cfg(any(test, feature = "write-faults"))]
   faults: Option<Arc<WriteFaults>>,
   #[cfg(test)]
@@ -51,6 +65,8 @@ struct FileSync {
 struct FileSyncState {
   /// The waits that the next fsync answers.
   pending: Vec<Sender<SyncOutcome>>,
+  /// A line that the database owes is among those the next fsync covers.
+  pending_owed: bool,
   /// The waits that the fsync under way answers. It covers every line that was registered when it began.
   running: Vec<Sender<SyncOutcome>>,
   /// A drain thread is running and will answer `pending`.
@@ -68,6 +84,7 @@ pub(crate) struct AppendSyncs {
   failures: Arc<AtomicU64>,
   /// Told of each rollback, since a state row may hold what the rollback cut. `None` only in this module's tests.
   state_live: Option<Arc<StateLive>>,
+  owed: Option<Arc<dyn SyncListener>>,
   #[cfg(any(test, feature = "write-faults"))]
   faults: StdMutex<Option<Arc<WriteFaults>>>,
 }
@@ -78,15 +95,16 @@ pub(crate) struct SyncTicket {
 }
 
 impl AppendSyncs {
-  pub(crate) fn new(state_live: Arc<StateLive>) -> Self {
-    Self { state_live: Some(state_live), ..Self::default() }
+  pub(crate) fn new(state_live: Arc<StateLive>, owed: Arc<dyn SyncListener>) -> Self {
+    Self { state_live: Some(state_live), owed: Some(owed), ..Self::default() }
   }
 
   /// Run `write`, which appends one line to `path` without syncing it, and return its byte count with the ticket of
-  /// the line's durability.
+  /// the line's durability. `owed` says the database holds the line until that sync.
   pub(crate) fn append(
     &self,
     path: &Path,
+    owed: bool,
     write: impl FnOnce() -> StoreResult<usize>,
   ) -> StoreResult<(usize, SyncTicket)> {
     let file = {
@@ -98,6 +116,7 @@ impl AppendSyncs {
           state: StdMutex::new(FileSyncState::default()),
           failures: Arc::clone(&self.failures),
           state_live: self.state_live.clone(),
+          owed: self.owed.clone(),
           #[cfg(any(test, feature = "write-faults"))]
           faults: lock(&self.faults, "append sync faults").clone(),
           #[cfg(test)]
@@ -112,6 +131,7 @@ impl AppendSyncs {
     let spawn = {
       let mut state = lock(&file.state, "append sync state");
       state.pending.push(sender);
+      state.pending_owed |= owed;
       if state.draining {
         false
       } else {
@@ -160,12 +180,15 @@ impl AppendSyncs {
   /// `path`'s file was replaced under its appends' exclusion: the new file's `len` bytes are the durable baseline a
   /// later rollback keeps. Without this a rollback would truncate the rewritten file to the old file's length.
   pub(crate) fn note_rewritten(&self, path: &Path, len: u64) {
-    let Some(file) = lock(&self.files, "append sync registry").get(path).cloned() else {
-      return;
-    };
-    let mut state = lock(&file.state, "append sync state");
-    state.durable_len = len;
-    state.rewrites += 1;
+    let file = lock(&self.files, "append sync registry").get(path).cloned();
+    if let Some(file) = file {
+      let mut state = lock(&file.state, "append sync state");
+      state.durable_len = len;
+      state.rewrites += 1;
+    }
+    if let Some(owed) = &self.owed {
+      Arc::clone(owed).log_rewritten(path);
+    }
   }
 
   /// Run `hook` on the drain thread just before the next fsync of `path`, which has to have appended once.
@@ -191,6 +214,17 @@ impl AppendSyncs {
       let state = lock(&file.state, "append sync state");
       state.pending.len() + state.running.len()
     })
+  }
+
+  /// The length of `path` up to which every line is on disk.
+  #[cfg(any(test, feature = "test-hooks"))]
+  pub(crate) fn synced_len(&self, path: &Path) -> u64 {
+    let file = lock(&self.files, "append sync registry").get(path).cloned();
+    let draining = file.and_then(|file| {
+      let state = lock(&file.state, "append sync state");
+      state.draining.then_some(state.durable_len)
+    });
+    draining.unwrap_or_else(|| file_len(path))
   }
 
   /// The number of rollbacks a failed fsync has caused.
@@ -255,7 +289,7 @@ impl FileSync {
   /// wait works on every runtime, a single-threaded one and a synchronous `Drop` included.
   fn drain(&self) {
     loop {
-      let (len, rewrites) = {
+      let (len, rewrites, mark) = {
         let _write = lock(&self.write, "append sync write");
         let mut state = lock(&self.state, "append sync state");
         if state.pending.is_empty() {
@@ -263,7 +297,11 @@ impl FileSync {
           return;
         }
         state.running = std::mem::take(&mut state.pending);
-        (file_len(&self.path), state.rewrites)
+        // The mark is read here, where no append is writing, so its size and time are those of the synced length.
+        let mark = std::mem::take(&mut state.pending_owed)
+          .then(|| FileMark::of(&self.path).ok().flatten())
+          .flatten();
+        (mark.map_or_else(|| file_len(&self.path), |mark| mark.size), state.rewrites, mark)
       };
       let started = Instant::now();
       let flushed = self.flush();
@@ -282,6 +320,9 @@ impl FileSync {
           let mut state = lock(&self.state, "append sync state");
           if state.rewrites == rewrites {
             state.durable_len = len;
+            if let (Some(owed), Some(mark)) = (&self.owed, mark) {
+              Arc::clone(owed).log_synced(&self.path, len, mark);
+            }
           }
           let batch = std::mem::take(&mut state.running);
           drop(state);
@@ -496,7 +537,7 @@ mod tests {
     let gate = StdArc::<SyncGate>::default();
     faults.gate_syncs(&path, StdArc::clone(&gate));
     let write = || Ok(fsutil::append_line_unsynced(&path, b"line\n", 0o666).unwrap());
-    let appended = syncs.append(&path, write).unwrap().1;
+    let appended = syncs.append(&path, false, write).unwrap().1;
     while !gate.reached() {
       std::thread::yield_now();
     }
@@ -518,7 +559,7 @@ mod tests {
     syncs.set_faults(StdArc::clone(&faults));
     let append = |line: &[u8]| {
       let write = || Ok(fsutil::append_line_unsynced(&path, line, 0o666).unwrap());
-      syncs.append(&path, write).unwrap().1
+      syncs.append(&path, false, write).unwrap().1
     };
     let (entered_tx, entered_rx) = channel();
     let (resume_tx, resume_rx) = channel::<()>();

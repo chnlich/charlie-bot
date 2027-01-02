@@ -17,15 +17,19 @@ use serde_json::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::lock::lock;
+use crate::message_sig::{
+  MessagePosition, MessageSig, marks_hash, message_sig_text, parse_message_sig, run_mark_part,
+};
 use crate::metadata::SessionMetadata;
 use crate::run_facts::RunFacts;
 use crate::run_record::RunRecord;
 use crate::state_messages::{
-  self, MessagePosition, MessageSig, StoredMessages, changed_message_rows, holder_key, marks_hash,
-  message_sig_text, newest_holder, parse_message_sig, run_holds_inputs, run_mark_part,
+  self, StoredMessages, changed_message_rows, holder_key, newest_holder, run_holds_inputs,
 };
 use crate::state_notes::{RunNote, SessionNote};
-use crate::state_sync::{Marks, Opener, Rows, run_facts, run_row, session_row, state_db_damage};
+use crate::state_sync::{
+  Marks, Opener, Rows, keep_owed_marks, run_facts, run_row, session_row, state_db_damage,
+};
 use crate::task_tree::NodeState;
 use crate::{Store, layout};
 
@@ -134,6 +138,8 @@ impl Store {
       // The thread sends nothing: the channel closes when it ends.
       let _ = end.recv_timeout(LIVE_DRAIN);
     }
+    // After the notes, whose pass makes any row a settle step still waits for.
+    self.owed.stop();
     lock(&self.state_queue, "state database queue").take();
     // A held lock means an open is still waiting on the database; the process exit closes it.
     if let Ok(mut slot) = self.state_db_slot.try_lock() {
@@ -250,7 +256,9 @@ impl Store {
       Ok(previous) => previous,
       Err(error) => return Ok(self.live_read_fault(&error)),
     };
-    let stored = !whole && previous.0.is_some();
+    let decides = self.owed.enabled();
+    // A row made for an owed document alone has no `msg_sig` and no run rows beside it.
+    let stored = !whole && previous.0.as_ref().is_some_and(|row| !decides || row.msg_sig.is_some());
     let read_marks = || if stored { self.session_state_marks(id) } else { self.state_marks(id) };
     let before = read_marks()?;
     let (mut rows, state) =
@@ -258,6 +266,10 @@ impl Store {
         Ok(read) => read,
         Err(error) => {
           tracing::warn!(session_id = id, error = %error, "state_record_unreadable");
+          // Owed rows are not deleted for a file that cannot be read.
+          if decides {
+            return Ok(LivePass::Done);
+          }
           (Rows::default(), None)
         }
       };
@@ -285,6 +297,12 @@ impl Store {
       if let Some(session) = rows.session.as_mut() {
         session.msg_sig = Some(message_sig_text(&position, marks));
       }
+    }
+    if decides {
+      let runs = &previous.1;
+      let stored_run =
+        |run: &str| runs.iter().find(|row| row.id == run).and_then(|row| row.file_sig);
+      keep_owed_marks(previous.0.as_ref(), stored_run, &mut rows);
     }
     #[cfg(test)]
     messages.count();
@@ -448,7 +466,13 @@ impl Store {
           before.run.context("an unreadable run record has a mark")?,
         ));
       }
-      LiveRun::Row(row) => Some(*row),
+      LiveRun::Row(mut row) => {
+        let due = previous.as_ref().and_then(|row| row.file_sig).filter(|mark| mark.copy_due);
+        if due.is_some() {
+          row.file_sig = due;
+        }
+        Some(*row)
+      }
     };
     if self.run_state_marks(id, run)? != before {
       return Ok(LivePass::Moved);
@@ -604,10 +628,15 @@ impl Store {
         writer.write_state_batch(batch);
       }
       let Some(db) = self.live_db() else { return };
+      // The barrier before the flush opens the queue's way for a step that a job handed back.
       if db.write(|_| Ok(())).is_err() {
         return;
       }
-      if !self.state_live.has_notes() {
+      self.owed.flush();
+      if db.write(|_| Ok(())).is_err() {
+        return;
+      }
+      if !self.state_live.has_notes() && !self.owed.has_steps() {
         return;
       }
     }
@@ -687,8 +716,11 @@ impl MessageWrites {
   /// The writes that turn `stored` into `derived`, for a session derived whole.
   fn diff(stored: Vec<MessageRow>, mut derived: BTreeMap<String, MessageRow>) -> Self {
     let mut delete = Vec::new();
-    for old in stored {
+    for mut old in stored {
+      // An owed text is the settle step's to empty, and no derivation states it.
+      let owed = !std::mem::take(&mut old.text).is_empty();
       match derived.get(&old.id) {
+        None if owed => {}
         None => delete.push(old.id),
         Some(fresh) if *fresh == old => {
           derived.remove(&old.id);

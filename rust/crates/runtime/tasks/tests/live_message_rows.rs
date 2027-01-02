@@ -6,12 +6,15 @@ mod dispatch_support;
 
 use std::fs;
 use std::sync::Arc;
+use std::time::Duration;
 
 use charliebot_core::event_types;
+use charliebot_core::fsutil::{skip_merge_wait, wait_for_background_syncs};
 use charliebot_store::control_events::build_control_event;
 use charliebot_store::metadata::TaskProfile;
 use charliebot_store::run_records::{RunOutcome, RunOutcomeKind};
 use charliebot_store::test_doubles::InertHooks;
+use charliebot_store::write_faults::{enable_database_authority, hold_append_syncs};
 use charliebot_store::{CompactValue, EmptyRuntimeEventHooks, Store, StoreHooks};
 use dispatch_support::{Harness, new_run};
 use serde_json::{Value, json};
@@ -377,6 +380,78 @@ async fn live_rows_follow_many_random_histories() {
     let seed = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
     run_history(seed, 150, false).await;
     run_history(seed, 60, true).await;
+  }
+}
+
+/// A random history with the database deciding and every sync of the log held until the step waits for it. At random
+/// waits, the owed rows are exactly the fact lines that a power cut would take; after each step, everything is
+/// settled and the rows equal the files.
+async fn run_owed_history(seed: u64, steps: usize) {
+  skip_merge_wait();
+  let mut history = History::new(seed).await;
+  let session = history.session.clone();
+  let store = Arc::clone(&history.harness.store);
+  let drain = {
+    let session = session.clone();
+    move |harness: &Harness| {
+      if !harness.store.holds_cached_history(&session) {
+        let _ = harness.store.load_chat_events_sync(&session);
+      }
+      harness.store.drain_state_notes_through(&harness.store);
+    }
+  };
+  store.sync_state(|| false).expect("the state import runs");
+  drain(&history.harness);
+  enable_database_authority(&store);
+  let path = store.chat_events_path(&session);
+  let mut checks = Rng(seed.rotate_left(17) | 1);
+  let mut cut_lines = 0;
+  for step in 0..steps {
+    let mut hold = hold_append_syncs(&store, &path);
+    let drain_in_step = drain.clone();
+    let running = tokio::spawn(async move {
+      history.step(&drain_in_step).await;
+      history
+    });
+    while !running.is_finished() {
+      tokio::time::sleep(Duration::from_millis(1)).await;
+      if !hold.reached() {
+        continue;
+      }
+      if checks.below(2) == 0 {
+        let (owed, cut) = store.owed_against_cut_for_test(&session);
+        assert_eq!(owed, cut, "seed {seed} step {step}");
+        cut_lines += cut.len();
+      }
+      // The new gate stands before the old one opens.
+      let next = hold_append_syncs(&store, &path);
+      drop(std::mem::replace(&mut hold, next));
+    }
+    history = running.await.expect("the step ends");
+    drop(hold);
+    wait_for_background_syncs();
+    drain(&history.harness);
+    // A last fact line, so the log's mark has to equal the file.
+    history.send().await;
+    wait_for_background_syncs();
+    drain(&history.harness);
+    assert_eq!(store.unsettled_for_test(&session), Vec::<String>::new(), "seed {seed} step {step}");
+    history.assert_rows_follow(&store, seed, step);
+    assert!(store.check_state().expect("the rows compare"), "seed {seed} step {step}");
+  }
+  assert!(cut_lines > 0, "seed {seed}: no check met an unsynced fact line");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn owed_rows_follow_a_random_history_under_held_syncs() {
+  run_owed_history(0x5eed_1234, 5).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration"]
+async fn owed_rows_follow_many_random_histories() {
+  for seed in 1..=20_u64 {
+    run_owed_history(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15), 100).await;
   }
 }
 

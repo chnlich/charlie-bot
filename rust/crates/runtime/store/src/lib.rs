@@ -92,6 +92,7 @@ mod log_prefix;
 pub mod mention_names;
 mod mention_names_memo;
 pub mod message_events;
+mod message_sig;
 pub mod message_utils;
 pub mod metadata;
 mod metadata_lock;
@@ -158,6 +159,9 @@ mod state_live;
 mod state_live_tests;
 mod state_messages;
 mod state_notes;
+mod state_owed;
+#[cfg(any(test, feature = "test-hooks"))]
+mod state_owed_hooks;
 mod state_sync;
 mod status_facts;
 mod status_tree;

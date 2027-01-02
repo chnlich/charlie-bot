@@ -17,7 +17,6 @@ use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_core::proc_identity;
 use charliebot_core::run_token;
 use charliebot_core::text_repr::{self, JsonStyle};
-use charliebot_state_db::FileMark;
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
@@ -28,6 +27,7 @@ use crate::chat_event_type::ChatEventType;
 use crate::compact::CompactValue;
 use crate::pickups;
 pub use crate::run_record::run_sort_key;
+use crate::state_owed::DocKey;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -1485,12 +1485,14 @@ impl Store {
       let parent = path.parent().expect("run metadata path has a parent");
       fs::create_dir_all(parent).map_err(|error| path_error(parent, error))?;
       let text = run_record_text(run);
-      fsutil::atomic_write_text(&path, &text).map_err(|error| path_error(&path, error))?;
+      let key = DocKey::Run(session_id.to_string(), run.id.clone());
+      fsutil::atomic_write_text_observed(&path, &text, self.owed.doc_observer(key))
+        .map_err(|error| path_error(&path, error))?;
       Ok(text)
     })?;
     // The record job queues under the caller's lock, before it is freed; a mark the file cannot give
     // keeps the note.
-    if let Ok(Some(mark)) = FileMark::of(&path) {
+    if let Some(mark) = self.file_mark_for_job(&path) {
       self.queue_state_run(session_id, &run.id, text.clone(), mark);
     } else {
       self.note_state_run(session_id, &run.id);

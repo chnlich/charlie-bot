@@ -34,9 +34,9 @@ mod worker_follow;
 
 use quota_fallback::{Route, TurnState};
 
-pub use disk::{FreeDiskProbe, free_disk_gib, is_out_of_space_error};
 #[cfg(test)]
-use disk::{free_disk_gib_from_statvfs, nearest_existing_ancestor};
+use disk::nearest_existing_ancestor;
+pub use disk::{FreeDiskProbe, free_disk_gib, is_out_of_space_error};
 pub use launch_types::LaunchSettlement;
 pub(crate) use outside_stop::replayed_reboot_cut;
 pub use wake::{apply_sequence_wake_duties, native_continuation_matches};

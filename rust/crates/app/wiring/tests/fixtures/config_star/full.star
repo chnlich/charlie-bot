@@ -144,6 +144,7 @@ options = [
           "model": "synthetic-model",
           "endpoint": "https://judge.example/v1/chat/completions",
           "enable_passenger_words": True,
+          "litellm_tags": "synthetic-tag",
         },
       },
     },

@@ -31,8 +31,8 @@ pub(crate) const JUDGE_PATH: &str = "/api/voice/talk/trial/judge";
 const RULES: &str = "talk_judge.md";
 /// The page waits 1.0 s from the moment the answer could sound, which may be a while after the call starts.
 const CALL_BOUND: Duration = Duration::from_millis(2_500);
-/// The judge answers one word, so it gets the least thought.
-const REASONING_EFFORT: &str = "minimal";
+/// The judge answers one word; `low` was the fastest effort whose verdicts held.
+const REASONING_EFFORT: &str = "low";
 const MAX_TOKENS: u32 = 200;
 
 struct Passengers {
@@ -125,14 +125,12 @@ async fn ask(judge: &JudgeSettings, key: &str, rules: &str, content: &str) -> Re
   });
   let call = async {
     let client = http_client::shared_client().map_err(|_| "error")?;
-    let response = client
-      .post(&judge.endpoint)
-      .bearer_auth(key)
-      .header("content-type", APPLICATION_JSON)
-      .body(body.to_string())
-      .send()
-      .await
-      .map_err(|_| "error")?;
+    let mut request =
+      client.post(&judge.endpoint).bearer_auth(key).header("content-type", APPLICATION_JSON);
+    if let Some(tags) = judge.litellm_tags.as_deref() {
+      request = request.header("x-litellm-tags", tags);
+    }
+    let response = request.body(body.to_string()).send().await.map_err(|_| "error")?;
     if !response.status().is_success() {
       return Ok(Err(format!("http_{}", response.status().as_u16())));
     }

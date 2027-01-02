@@ -1,5 +1,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use axum::http::HeaderMap;
 use axum::routing::post;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -13,17 +14,27 @@ use crate::talk::gate::{Gate, Scorer, talk_state};
 use crate::talk::speaker;
 use crate::transcription::{BackendEntry, CredentialRef, protocol_spec};
 
+/// What the fake model was asked: the request body and its headers.
+#[derive(Default)]
+struct Seen {
+  body: String,
+  headers: Vec<(String, String)>,
+}
+
 /// Serves one fixed reply and counts what it is asked.
-async fn model(
-  status: u16,
-  answer: &'static str,
-) -> (JudgeSettings, Arc<std::sync::Mutex<String>>) {
-  let asked = Arc::new(std::sync::Mutex::new(String::new()));
+async fn model(status: u16, answer: &'static str) -> (JudgeSettings, Arc<std::sync::Mutex<Seen>>) {
+  let asked = Arc::new(std::sync::Mutex::new(Seen::default()));
   let seen = asked.clone();
   let app = Router::new().route(
     "/v1/chat/completions",
-    post(move |body: String| async move {
-      *seen.lock().unwrap() = body;
+    post(move |headers: HeaderMap, body: String| async move {
+      *seen.lock().unwrap() = Seen {
+        body,
+        headers: headers
+          .iter()
+          .map(|(name, value)| (name.to_string(), value.to_str().unwrap_or_default().to_string()))
+          .collect(),
+      };
       let reply = json!({"choices": [{"message": {"content": answer}}]});
       (StatusCode::from_u16(status).unwrap(), reply.to_string())
     }),
@@ -41,7 +52,12 @@ fn settings(endpoint: String, enable_passenger_words: bool) -> TrialSettings {
     endpoint: "wss://synthetic.invalid/live".into(),
     credential: CredentialRef::parse("synthetic.api_key").unwrap(),
     enable_speaker_gate: true,
-    judge: Some(JudgeSettings { model: "judge".into(), endpoint, enable_passenger_words }),
+    judge: Some(JudgeSettings {
+      model: "judge".into(),
+      endpoint,
+      enable_passenger_words,
+      litellm_tags: None,
+    }),
   }
 }
 
@@ -61,15 +77,37 @@ async fn a_reply_is_other_only_on_the_models_word_and_every_failure_answers_the_
   let _capture = log.install();
   let (other, _) = model(200, "OTHER").await;
   assert_eq!(judge_question(&other, "k", "r", &question("t")).await, (true, None));
-  for (status, answer, reason) in
-    [(429, "OTHER", "http_429"), (500, "OTHER", "http_500"), (200, "hm", "no_verdict")]
-  {
+  for (status, answer, reason) in [
+    (401, "OTHER", "http_401"),
+    (429, "OTHER", "http_429"),
+    (500, "OTHER", "http_500"),
+    (200, "hm", "no_verdict"),
+  ] {
     let (judge, _) = model(status, answer).await;
     let fell = judge_question(&judge, "k", "r", &question("t")).await;
     assert_eq!(fell, (false, Some(reason.to_string())));
   }
   let gone = settings("http://127.0.0.1:1/none".into(), false).judge.unwrap();
   assert_eq!(judge_question(&gone, "k", "r", &question("t")).await, (false, Some("error".into())));
+}
+
+#[tokio::test]
+async fn the_litellm_tags_field_sends_its_header_only_when_set() {
+  let tags = |seen: &Seen| {
+    seen
+      .headers
+      .iter()
+      .find(|(name, _)| name.eq_ignore_ascii_case("x-litellm-tags"))
+      .map(|(_, value)| value.clone())
+  };
+  let (judge, asked) = model(200, "TALK").await;
+  judge_question(&judge, "k", "r", &question("t")).await;
+  assert_eq!(tags(&asked.lock().unwrap()), None);
+
+  let mut tagged = judge.clone();
+  tagged.litellm_tags = Some("first-party".into());
+  judge_question(&tagged, "k", "r", &question("t")).await;
+  assert_eq!(tags(&asked.lock().unwrap()).as_deref(), Some("first-party"));
 }
 
 /// Counts the audio it is handed.
@@ -151,7 +189,7 @@ async fn a_dropped_utterance(talk: &str, enable_passenger_words: bool) -> (usize
   let (mut judge, asked) = model(200, "OTHER").await;
   judge.enable_passenger_words = enable_passenger_words;
   judge_question(&judge, "k", "r", &question(talk)).await;
-  let read = asked.lock().unwrap().clone();
+  let read = asked.lock().unwrap().body.clone();
   (bytes.load(Ordering::SeqCst), read)
 }
 

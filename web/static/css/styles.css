@@ -255,7 +255,7 @@
   padding-top: 0;
   padding-bottom: 0;
 }
-/* A For-you reply's time row holds the round's five buttons beside its time. At a 390 px width the bubble's content
+/* A reply's time row holds its buttons beside its time. At a 390 px width the bubble's content
    box is 238 px and the button group is 144 px (24 px buttons with a 6 px gap), so a time up to 94 px wide stays on
    one line beside it: "Jan 28, 9:36 AM" (79 px). A time that names its year, "Oct 30, 2025, 5:30 AM" (112 px), does
    not fit beside the group. Its text stays on one line and the group wraps under it, at the right edge. The buttons
@@ -267,7 +267,7 @@
 }
 /* A For-you web reply that holds a chat post (chat/for-you-also.js): the "Also in <Platform>" buttons sit beside the
    time, and an opened post stands below the time row. The row wraps at every width, so two platforms' buttons never
-   push the round's buttons out of the bubble. */
+   push the reply's buttons out of the bubble. */
 .bubble-time-row:has(> .also-in) { flex-wrap: wrap; gap: 0.25rem 0.75rem; }
 .bubble-time-row:has(> .also-in) > span { white-space: nowrap; }
 .bubble-time-row > .also-in { display: flex; flex-wrap: wrap; column-gap: 0.75rem; min-width: 0; margin-right: auto; }

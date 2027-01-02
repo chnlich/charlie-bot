@@ -34,10 +34,10 @@ function roundButtonsHtml(sessionId, msg) {
   return buttons;
 }
 
-// One round's button group: the five round buttons plus the round marker — the
-// end event's index and the round id. The Everything separator (renderMessage)
-// and the For-you bubbles (turn-engine.js) host the same group. The
-// tests find a round's groups on the page through the marker.
+// A button group: the Clone, Elon-e and rating buttons plus the marker of the
+// event they act on — its index and its id. Each agent reply bubble holds the
+// group of its own event, and the Everything separator holds its round end's.
+// The tests find the groups on the page through the marker.
 const ROUND_GROUP_CLASS = 'round-buttons flex items-center gap-3';
 
 function roundButtonGroupHtml(sessionId, msg) {
@@ -47,17 +47,6 @@ function roundButtonGroupHtml(sessionId, msg) {
     ? ' data-round-event-index="' + escapeHtmlAttr(msg.event_index) + '"' : '';
   const roundIdAttr = msg.id != null ? ' data-round-id="' + escapeHtmlAttr(msg.id) + '"' : '';
   return '<div class="' + ROUND_GROUP_CLASS + '"' + eventIndexAttr + roundIdAttr + '>' + buttons + '</div>';
-}
-
-// The group as an element, for the views that place nodes (turn-engine.js): the
-// For-you projection appends a fresh group to each of the round's reply bubbles.
-function buildRoundButtonGroup(sessionId, msg) {
-  const group = document.createElement('div');
-  group.className = ROUND_GROUP_CLASS;
-  if (msg.event_index != null) group.dataset.roundEventIndex = String(msg.event_index);
-  if (msg.id != null) group.dataset.roundId = String(msg.id);
-  group.innerHTML = roundButtonsHtml(sessionId, msg);
-  return group;
 }
 
 // The round separator's row class.
@@ -451,14 +440,14 @@ function renderMessage(msg, sessionId) {
     return '<div class="text-[10px] ' + cls + ' mt-1">' + formatBubbleTime(msg.timestamp) + '</div>';
   }
 
-  // An agent reply bubble's time row: time on the left, the round's button
-  // group on the right once the For-you projection hangs it there. The
-  // bubble-time-row class is the projection's hook into the row.
+  // An agent reply bubble's time row: time on the left, the reply's own button
+  // group on the right. It renders even when the reply carries no timestamp.
+  // The bubble-time-row class is the hook of the "Also in" buttons.
   function replyTimeRow() {
     const time = msg.timestamp
       ? '<span>' + formatBubbleTime(msg.timestamp) + '</span>' : '';
     return '<div class="text-[10px] ' + BUBBLE_TIME_CLASS + ' mt-1 flex items-center justify-between bubble-time-row">'
-      + time + '</div>';
+      + time + roundButtonGroupHtml(sessionId, msg) + '</div>';
   }
 
   if (msg.role === 'user') {
@@ -666,9 +655,7 @@ function renderMessage(msg, sessionId) {
   }
   if (msg.role === 'web_reply') {
     // The agent's message to the user: an agent-side bubble with the markdown
-    // body. The bubble's time row is the flex line the For-you projection
-    // hangs the round's button group on (time left, buttons right). It renders
-    // even when the reply carries no timestamp.
+    // body.
     const threadPlatform = globalThis.getDisplayedSessionPlatform();
     const replyHeader = threadPlatform !== null
       ? '<div class="flex items-center gap-2 text-[10px] font-semibold tracking-wider text-slate-400 mb-1">'
@@ -798,7 +785,6 @@ const CHAT_ONLY = {
   replaceMessageRoleRenderer,
   openMessageWrapper,
   registerSeparatorButton,
-  buildRoundButtonGroup,
   repaintRoundButtons,
   registerDeliveryLink,
   relabelDelegateCards,

@@ -1,12 +1,11 @@
-//! The For-you rules: the roles the For-you layer shows, which rows are agent replies, the thread rows a chat thread
+//! The For-you rules: the roles the For-you layer shows, the thread rows a chat thread
 //! adds, the error-row test, the page's `FOR_YOU_RULE`, and the older rows a session bootstrap carries before its first screen. The web reply dialog,
 //! the page and the bootstrap read this one module. The page reads the rule's `thread` entry for the same thread rows
 //! the bootstrap carries, so a row shows on first paint and on a live update by one definition.
 
 use charliebot_core::event_types::{
   AGENT_MESSAGE, ARRIVAL_PLATFORM_KEYS, CONFIGURED_MODEL, MODEL_FALLBACK_NOTICE, NUDGE_OF,
-  SEPARATOR_ROLE, SERVED_MODELS, THREAD_PLATFORM_KEYS, THREAD_REPLY_ROLE, USER, WEB_REPLY,
-  WEB_REPLY_NOTICE,
+  SERVED_MODELS, THREAD_PLATFORM_KEYS, THREAD_REPLY_ROLE, USER, WEB_REPLY, WEB_REPLY_NOTICE,
 };
 use serde_json::{Value, json};
 
@@ -15,9 +14,6 @@ use crate::{Store, StoreResult, run_logs};
 /// The reply layer's roles: the user's messages, the agent's web replies and the notices that answer them. The web
 /// reply dialog reads these alone.
 pub const REPLY_ROLES: [&str; 3] = [USER, WEB_REPLY, WEB_REPLY_NOTICE];
-/// The roles of an agent reply: the web reply and the reply a chat thread of any platform received. A legacy thread
-/// reply line is one too ([`is_agent_reply_row`]). The page hangs a finished round's buttons on each agent reply.
-pub const AGENT_REPLY_ROLES: [&str; 2] = [WEB_REPLY, THREAD_REPLY_ROLE];
 /// The card rendered from a draft_registered event.
 pub const DRAFT_ROLE: &str = "draft";
 /// The roles the page's For-you layer shows: the reply layer, the thread replies, the draft card and the model
@@ -31,8 +27,7 @@ pub const ERROR_PREFIX: &str = "Error: ";
 /// The text a legacy thread reply line starts with, before its platform label and `: `. Older history holds these as
 /// system lines; they read as thread replies, so no history is rewritten.
 pub const LEGACY_THREAD_PREFIX: &str = "Posted to ";
-/// The most For-you rows one bootstrap carries before its first screen. The round-end separators that follow the kept
-/// replies do not count against it.
+/// The most For-you rows one bootstrap carries before its first screen.
 pub const FOR_YOU_MAX_ROWS: usize = 10;
 /// The most rendered event lines one bootstrap's scan reads back from its first screen. A progress line renders no row,
 /// so it does not count here.
@@ -48,12 +43,6 @@ pub const FOR_YOU_MAX_JSON_BYTES: usize = 16 * 1024;
 /// Whether a message is a reply-layer row: its role is one of [`REPLY_ROLES`].
 pub fn is_reply_row(message: &Value) -> bool {
   message["role"].as_str().is_some_and(|role| REPLY_ROLES.contains(&role))
-}
-
-/// Whether a message is an agent reply: its role is one of [`AGENT_REPLY_ROLES`], or it is a legacy thread reply.
-pub fn is_agent_reply_row(message: &Value) -> bool {
-  message["role"].as_str().is_some_and(|role| AGENT_REPLY_ROLES.contains(&role))
-    || is_legacy_thread_reply(message)
 }
 
 /// Whether a message is an error row: a system message whose text starts with [`ERROR_PREFIX`].
@@ -119,13 +108,12 @@ pub(crate) fn legacy_thread_reply(text: &str) -> Option<(&'static str, &str)> {
   Some((platform, reply))
 }
 
-/// The page's `FOR_YOU_RULE`: the roles the page shows, the agent reply roles, the error-row test, and the data of the thread rows. The page
+/// The page's `FOR_YOU_RULE`: the roles the page shows, the error-row test, and the data of the thread rows. The page
 /// reads the thread entry for its platform list, its legacy prefix, its summon role and its nudge key, so the page's
 /// filter and [`is_thread_row`] read the same values. `web/tests/for_you_rule.json` holds this object for the JS tests.
 pub fn page_rule() -> Value {
   json!({
     "roles": FOR_YOU_ROLES,
-    "reply_roles": AGENT_REPLY_ROLES,
     "error": {"role": SYSTEM_ROLE, "prefix": ERROR_PREFIX},
     "thread": {
       "reply_role": THREAD_REPLY_ROLE,
@@ -138,31 +126,23 @@ pub fn page_rule() -> Value {
 }
 
 impl Store {
-  /// The For-you rows before the event index `before`, oldest first. A round's newest kept agent reply is followed by the
-  /// separator that closes the round, a run end included, when the scan reads one: the page hangs that round's buttons
-  /// on its replies, and a run end tells it which replies take none.
+  /// The For-you rows before the event index `before`, oldest first.
   ///
   /// The scan walks back from `before` in windows of event lines, archived lines included, and keeps the newest
   /// For-you rows (see [`is_for_you_row`]). A progress line (a thinking-token event) renders no row, so it counts only
   /// against [`FOR_YOU_SCAN_MAX_READ_LINES`]; every other line counts against both bounds. The scan stops at
-  /// [`FOR_YOU_MAX_ROWS`] rows, at either bound, or when the next row, with its round end, would take the JSON past
+  /// [`FOR_YOU_MAX_ROWS`] rows, at either bound, or when the next row would take the JSON past
   /// [`FOR_YOU_MAX_JSON_BYTES`]. The newest row is always kept.
-  ///
-  /// The walk runs newest first, so the separator it reads last before an agent reply is the first one after that reply in
-  /// time. A separator is never a row of its own: it counts only against the JSON bound.
   pub fn for_you_rows_before(&self, session_id: &str, before: usize) -> StoreResult<Vec<Value>> {
     let mut newest_first: Vec<Value> = Vec::new();
-    let mut rows = 0;
     let mut json_bytes = 2; // The array's opening and closing brackets.
     let mut end = before;
     let mut rendered = 0;
     let mut read = 0;
-    // The first separator after the newest agent reply the walk has not yet reached, if no other one lies between.
-    let mut after_reply: Option<Value> = None;
     'scan: while end > 0
       && rendered < FOR_YOU_SCAN_MAX_LINES
       && read < FOR_YOU_SCAN_MAX_READ_LINES
-      && rows < FOR_YOU_MAX_ROWS
+      && newest_first.len() < FOR_YOU_MAX_ROWS
     {
       // The window takes no more lines than either bound still allows, so its rendered lines stay within the first.
       let lines = FOR_YOU_SCAN_WINDOW_LINES
@@ -177,25 +157,16 @@ impl Store {
       read += lines;
       let newest_messages = self.events_to_messages_at(&events, start)?.into_iter().rev();
       for message in newest_messages {
-        if message["role"].as_str() == Some(SEPARATOR_ROLE) {
-          after_reply = Some(message);
-          continue;
-        }
         if !is_for_you_row(&message) {
           continue;
         }
-        let round_end = if is_agent_reply_row(&message) { after_reply.take() } else { None };
-        // Newest first, so the round end precedes its reply, as it does in the array it joins.
-        let kept: Vec<Value> = round_end.into_iter().chain(std::iter::once(message)).collect();
-        let commas = if newest_first.is_empty() { kept.len() - 1 } else { kept.len() };
-        let added_bytes = kept.iter().map(|value| value.to_string().len()).sum::<usize>() + commas;
+        let added_bytes = message.to_string().len() + usize::from(!newest_first.is_empty());
         if !newest_first.is_empty() && json_bytes + added_bytes > FOR_YOU_MAX_JSON_BYTES {
           break 'scan;
         }
         json_bytes += added_bytes;
-        newest_first.extend(kept);
-        rows += 1;
-        if rows == FOR_YOU_MAX_ROWS {
+        newest_first.push(message);
+        if newest_first.len() == FOR_YOU_MAX_ROWS {
           break 'scan;
         }
       }
@@ -393,60 +364,31 @@ mod tests {
     assert_eq!(rows[0]["draft_id"], "d1");
   }
 
-  /// A kept reply carries the separator that closes its round, in the shape the store renders for it. A run end is
-  /// sent too, so the page does not count its round's replies into the next round. A round that has not closed carries
-  /// no separator.
+  /// A round end is no For-you row: each reply carries its own buttons, so the older rows hold no separator of either
+  /// kind.
   #[tokio::test]
-  async fn each_kept_reply_carries_the_round_end_that_closes_its_round() {
+  async fn the_older_rows_hold_no_round_end() {
     let (_home, store) = make_test_store_with_runtime(Arc::new(ThreadRenderHook));
-    write_manager_session(&store, "rated-rounds");
-    let base = store.get_chat_event_count_sync("rated-rounds").unwrap();
+    write_manager_session(&store, "no-round-ends");
+    let base = store.get_chat_event_count_sync("no-round-ends").unwrap();
     let events = [
       json!({"type": USER, "content": "first question"}),
       json!({"type": WEB_REPLY, "content": "first answer"}),
       json!({"type": MASTER_DONE}),
-      json!({"type": USER, "content": "second question"}),
-      json!({"type": WEB_REPLY, "content": "second answer"}),
-      json!({"type": RUN_END}),
-      json!({"type": USER, "content": "third question"}),
-      json!({"type": WEB_REPLY, "content": "third answer"}),
-    ];
-    let count = events.len();
-    for event in events {
-      store.append_chat_event("rated-rounds", event).await.unwrap();
-    }
-
-    let rows = store.for_you_rows_before("rated-rounds", base + count).unwrap();
-    let roles: Vec<&str> = rows.iter().map(|row| row["role"].as_str().unwrap()).collect();
-    assert_eq!(
-      roles,
-      [USER, WEB_REPLY, SEPARATOR_ROLE, USER, WEB_REPLY, SEPARATOR_ROLE, USER, WEB_REPLY]
-    );
-    assert!(!rows[2]["id"].as_str().unwrap_or("").is_empty(), "the round end carries its event id");
-    assert!(rows[2]["event_index"].is_number(), "the round end carries its event index");
-    assert!(rows[2].get("kind").is_none(), "a master_done round end carries no run kind");
-    assert_eq!(rows[5]["kind"], RUN_END);
-  }
-
-  #[tokio::test]
-  async fn a_kept_thread_reply_and_a_legacy_line_carry_their_round_end() {
-    let (_home, store) = make_test_store_with_runtime(Arc::new(ThreadRenderHook));
-    write_manager_session(&store, "thread-rounds");
-    let base = store.get_chat_event_count_sync("thread-rounds").unwrap();
-    let events = [
       json!({"type": "test_thread_reply", "content": "thread answer"}),
-      json!({"type": MASTER_DONE}),
+      json!({"type": RUN_END}),
       json!({"type": "test_legacy_discord_reply", "content": "old answer"}),
       json!({"type": MASTER_DONE}),
     ];
     let count = events.len();
     for event in events {
-      store.append_chat_event("thread-rounds", event).await.unwrap();
+      store.append_chat_event("no-round-ends", event).await.unwrap();
     }
 
-    let rows = store.for_you_rows_before("thread-rounds", base + count).unwrap();
+    let rows = store.for_you_rows_before("no-round-ends", base + count).unwrap();
     let roles: Vec<&str> = rows.iter().map(|row| row["role"].as_str().unwrap()).collect();
-    assert_eq!(roles, [THREAD_REPLY_ROLE, SEPARATOR_ROLE, SYSTEM_ROLE, SEPARATOR_ROLE]);
+    assert_eq!(roles, [USER, WEB_REPLY, THREAD_REPLY_ROLE, SYSTEM_ROLE]);
+    assert!(rows.iter().all(is_for_you_row));
   }
 
   /// Writes `lines` into the session's live log in one write. A fixture of thousands of lines is too slow to append one

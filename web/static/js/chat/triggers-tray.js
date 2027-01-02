@@ -156,7 +156,8 @@
     return html + chevronSvg(false, 'ml-auto sm:ml-0') + '</div>';
   }
 
-  // The expanded header keeps its count and its chevron inside the card, which clips overflow: a long fire time wraps.
+  // The expanded header keeps its count and its chevron inside the card, which clips overflow: the fire time and the
+  // relative time each wrap as one unit.
   // Below sm: the header has no room for the relative time beside them, so only the fire time shows, as in the
   // collapsed row.
   function trayExpandedHtml() {
@@ -168,8 +169,8 @@
       + bellSvg()
       + '<span class="text-amber-300 font-medium whitespace-nowrap">' + escapeHtml(pendingTriggerCountLabel(trayTriggers.length)) + '</span>'
       + '<span class="text-slate-500 min-w-0">· next '
-      + '<span class="text-slate-200">' + escapeHtml(nextFireTime(new Date(next.fire_at))) + '</span>'
-      + '<span class="hidden sm:inline"> ' + relTimeSpan(next.fire_at) + '</span></span>'
+      + '<span class="text-slate-200 whitespace-nowrap">' + escapeHtml(nextFireTime(new Date(next.fire_at))) + '</span>'
+      + ' <span class="hidden sm:inline whitespace-nowrap">' + relTimeSpan(next.fire_at) + '</span></span>'
       + chevronSvg(true)
       + '</div>'
       + '<div class="max-h-48 overflow-y-auto">' + rows + '</div>'

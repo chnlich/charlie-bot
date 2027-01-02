@@ -517,18 +517,25 @@ fn settled_runs(server: &Server, home: &Path) -> Vec<(String, Vec<Value>)> {
   }
 }
 
-/// What a session's chat log says about its inputs: every event id, the ids a success or an ack confirmed, and
-/// whether the task currently stands closed.
+/// What a session's chat log says about its inputs: every event id, the ids a success or an ack confirmed, the ids a
+/// close followed, and whether the task currently stands closed.
 struct SessionLog {
   event_ids: HashSet<String>,
   confirmed: HashSet<String>,
+  /// A close drops the pending inputs for good: a reopen does not bring them back.
+  sealed: HashSet<String>,
   closed: bool,
 }
 
 fn session_log(home: &Path, id: &str) -> Option<SessionLog> {
   let text =
     fs::read_to_string(home.join("sessions").join(id).join("data/chat_events.jsonl")).ok()?;
-  let mut log = SessionLog { event_ids: HashSet::new(), confirmed: HashSet::new(), closed: false };
+  let mut log = SessionLog {
+    event_ids: HashSet::new(),
+    confirmed: HashSet::new(),
+    sealed: HashSet::new(),
+    closed: false,
+  };
   for line in text.lines() {
     let Ok(event) = serde_json::from_str::<Value>(line) else { continue };
     if let Some(event_id) = event["id"].as_str() {
@@ -537,6 +544,7 @@ fn session_log(home: &Path, id: &str) -> Option<SessionLog> {
     let kind = event["type"].as_str().unwrap_or("");
     if kind == event_types::TASK_CLOSED {
       log.closed = true;
+      log.sealed.clone_from(&log.event_ids);
     } else if kind == event_types::TASK_REOPENED || kind == event_types::CLONE_START {
       log.closed = false;
     } else if kind == event_types::RUN_FINISHED
@@ -585,7 +593,6 @@ type Accepted = Mutex<Vec<AcceptedSend>>;
 fn check_accepted_inputs(
   server: &Server,
   home: &Path,
-  settled: &[(String, Vec<Value>)],
   accepted: &Accepted,
 ) -> (usize, usize, usize, usize) {
   let mut by_session = BTreeMap::<String, Vec<String>>::new();
@@ -597,16 +604,15 @@ fn check_accepted_inputs(
     if !home.join("sessions").join(&session).is_dir() {
       continue;
     }
-    let log = session_log(home, &session).expect("the chat log of an accepted session");
-    let mut claimed = HashSet::new();
-    if let Some((_, runs)) = settled.iter().find(|(id, _)| id == &session) {
-      for run in runs {
-        if let Some(input_ids) = run["input_event_ids"].as_array() {
-          claimed.extend(input_ids.iter().filter_map(Value::as_str).map(str::to_string));
-        }
-      }
-    }
+    // A message moves from pending to a run to a confirmation in the log, so reading in that order cannot miss one
+    // that moves between two reads.
     let pending = pending_input_ids(server, &session);
+    let claimed: HashSet<String> = all_runs(server, &session)
+      .iter()
+      .flat_map(|run| run["input_event_ids"].as_array().into_iter().flatten())
+      .filter_map(|id| id.as_str().map(str::to_string))
+      .collect();
+    let log = session_log(home, &session).expect("the chat log of an accepted session");
     for id in ids {
       assert!(
         log.event_ids.contains(&id),
@@ -618,7 +624,7 @@ fn check_accepted_inputs(
         waiting += 1;
       } else if claimed.contains(&id) {
         held += 1;
-      } else if log.closed {
+      } else if log.closed || log.sealed.contains(&id) {
         sealed += 1;
       } else {
         panic!("the accepted input {id} of open session {session} waits nowhere");
@@ -1018,8 +1024,7 @@ fn a_killed_server_leaves_rows_that_check_clean() {
   // The last start's recovery and dispatch settle every run and input: each run reaches one final state, and each
   // accepted message waits, is held by a run, is done, or stands sealed in a task that closed.
   let settled = settled_runs(&server, &mock.home);
-  let (waiting, held, done, sealed) =
-    check_accepted_inputs(&server, &mock.home, &settled, &accepted);
+  let (waiting, held, done, sealed) = check_accepted_inputs(&server, &mock.home, &accepted);
   assert_no_launch_failures(mock.root.path());
   // A run's final state lands before its process is reaped, and a successor can launch in the gap, so the
   // stand-in's last second can outlive the records. A gate a killed server left stopped stays stopped until a

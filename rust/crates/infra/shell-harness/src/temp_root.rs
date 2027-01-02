@@ -15,6 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use charliebot_core::proc_identity::{self, PidStatError};
+use charliebot_core::tempdir::remove_dir_all_retrying;
 use tempfile::Builder;
 
 /// The environment switch that keeps the temporary roots of a failed test for inspection. `1` keeps them; any other
@@ -168,20 +169,10 @@ fn finish_root(path: &Path, panicking: bool, keep: bool) {
   }
 }
 
-/// Removes `path` and everything in it. A process that the test killed may still be writing into the root, and a
-/// removal that races with it fails with ENOTEMPTY until that process ends. So the removal retries for up to
-/// `ROOT_REMOVE_TIMEOUT`, and the last error is returned when the root still stands. A root that is already gone counts
-/// as removed.
+/// Removes `path` and everything in it. A process that the test killed may still be writing into the root, so the
+/// removal has up to `ROOT_REMOVE_TIMEOUT` to get past those writes.
 fn remove_root(path: &Path) -> io::Result<()> {
-  let deadline = Instant::now() + ROOT_REMOVE_TIMEOUT;
-  loop {
-    match fs::remove_dir_all(path) {
-      Ok(()) => return Ok(()),
-      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-      Err(error) if Instant::now() >= deadline => return Err(error),
-      Err(_) => thread::sleep(Duration::from_millis(20)),
-    }
-  }
+  remove_dir_all_retrying(path, Instant::now() + ROOT_REMOVE_TIMEOUT)
 }
 
 #[cfg(test)]

@@ -15,6 +15,7 @@ use charliebot_core::proc_identity::is_ended_state;
 use charliebot_core::process_home;
 use charliebot_core::process_signal;
 use charliebot_core::str_methods;
+use charliebot_core::tempdir::remove_dir_all_retrying;
 use charliebot_core::text_repr;
 use charliebot_services::FeatureContext;
 use charliebot_services::hooks::{Phase, Service, ServiceContext};
@@ -484,11 +485,9 @@ impl WarmRenderer {
       process.wait().context("could not wait for the headless renderer browser")?;
     }
     if let Some(user_data_dir) = self.user_data_dir.take() {
-      let path = user_data_dir.path().to_path_buf();
-      end_renderer_processes(&path)?;
-      user_data_dir.close().with_context(|| {
-        format!("could not remove headless renderer profile {}", path.display())
-      })?;
+      let deadline = Instant::now() + HEADLESS_TEARDOWN_WAIT;
+      end_renderer_processes(user_data_dir.path(), deadline)?;
+      remove_renderer_profile(&user_data_dir.keep(), deadline)?;
     }
     self.stderr_path = None;
     self.session = None;
@@ -662,18 +661,16 @@ fn end_orphaned_renderers_from(scan: &ProcessScan, home: &Path) -> anyhow::Resul
 
 /// Ends every process whose command line names `profile`, waits for those processes, and removes the profile.
 fn end_orphaned_renderer(profile: &Path) -> anyhow::Result<()> {
-  end_renderer_processes(profile)?;
-  match fs::remove_dir_all(profile) {
-    Ok(()) => {}
-    Err(error) if error.kind() == ErrorKind::NotFound => {
-      tracing::debug!(path = %profile.display(), "headless_renderer_profile_already_removed");
-    }
-    Err(error) => {
-      return Err(error)
-        .with_context(|| format!("could not remove renderer profile {}", profile.display()));
-    }
-  }
-  Ok(())
+  let deadline = Instant::now() + HEADLESS_TEARDOWN_WAIT;
+  end_renderer_processes(profile, deadline)?;
+  remove_renderer_profile(profile, deadline)
+}
+
+/// Removes the profile of an ended renderer. A child of the browser that was exiting during the last process scan has no
+/// command line to match, and can still be creating a file there.
+fn remove_renderer_profile(profile: &Path, deadline: Instant) -> anyhow::Result<()> {
+  remove_dir_all_retrying(profile, deadline)
+    .with_context(|| format!("could not remove headless renderer profile {}", profile.display()))
 }
 
 /// Tests for the renderer close. The hook they set runs once, between the scan of a profile's renderer processes and
@@ -692,8 +689,8 @@ mod after_scan_hook;
 #[cfg(test)]
 use after_scan_hook::run_test_after_scan;
 
-fn end_renderer_processes(profile: &Path) -> anyhow::Result<()> {
-  let deadline = Instant::now() + HEADLESS_TEARDOWN_WAIT;
+/// Kills the processes that name `profile` until a scan finds none, or fails at `deadline`.
+fn end_renderer_processes(profile: &Path, deadline: Instant) -> anyhow::Result<()> {
   let mut crashpad_pids: HashMap<u32, u64> = HashMap::new();
   loop {
     let scan = read_process_scan()?;

@@ -8,6 +8,8 @@ use std::io::{self, ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::random::fill_random;
 
@@ -39,6 +41,30 @@ impl Drop for TempDir {
   fn drop(&mut self) {
     if let Err(error) = fs::remove_dir_all(&self.path) {
       tracing::warn!(path = %self.path.display(), error = %error, "temporary_directory_cleanup_failed");
+    }
+  }
+}
+
+/// Removes `path` and everything in it, while another process may still be writing there. A file created during the
+/// removal makes it fail with "directory not empty", so that failure is tried again until `deadline`, and the last one
+/// is returned when the directory still stands. Any other failure is returned at once. A directory that is already gone
+/// counts as removed.
+pub fn remove_dir_all_retrying(path: &Path, deadline: Instant) -> io::Result<()> {
+  retry_not_empty(deadline, || fs::remove_dir_all(path))
+}
+
+fn retry_not_empty(
+  deadline: Instant,
+  mut remove: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
+  loop {
+    match remove() {
+      Ok(()) => return Ok(()),
+      Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+      Err(error) if error.kind() == ErrorKind::DirectoryNotEmpty && Instant::now() < deadline => {
+        thread::sleep(Duration::from_millis(20));
+      }
+      Err(error) => return Err(error),
     }
   }
 }
@@ -254,6 +280,27 @@ mod tests {
   use super::*;
   use std::os::unix::fs::PermissionsExt;
   use std::process::Command;
+
+  #[test]
+  fn a_removal_is_tried_again_only_while_the_directory_is_not_empty_and_only_to_the_deadline() {
+    let run = |kinds: &[ErrorKind], limit: Duration| {
+      let mut calls = 0;
+      let outcome = retry_not_empty(Instant::now() + limit, || {
+        let kind = kinds[calls.min(kinds.len() - 1)];
+        calls += 1;
+        Err(kind.into())
+      });
+      (outcome.map_err(|error| error.kind()), calls)
+    };
+    let long = Duration::from_secs(60);
+    let gone = [ErrorKind::DirectoryNotEmpty, ErrorKind::NotFound];
+    assert_eq!(run(&gone, long), (Ok(()), 2));
+    let refused = [ErrorKind::PermissionDenied];
+    assert_eq!(run(&refused, long), (Err(ErrorKind::PermissionDenied), 1));
+    let (outcome, calls) = run(&[ErrorKind::DirectoryNotEmpty], Duration::from_millis(50));
+    assert_eq!(outcome, Err(ErrorKind::DirectoryNotEmpty));
+    assert!(calls > 1, "the removal was tried again before the deadline: {calls}");
+  }
 
   #[test]
   fn candidate_environment_variables_win_in_order() {

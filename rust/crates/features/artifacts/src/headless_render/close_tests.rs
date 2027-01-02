@@ -2,6 +2,9 @@
 //! the kill of their matches.
 
 use std::fmt::Debug;
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tracing::field::{Field, Visit};
@@ -189,4 +192,57 @@ fn close_still_kills_a_process_that_names_the_profile() {
     Some(libc::SIGKILL),
     "the close kills the process that names the profile"
   );
+}
+
+/// A renderer that holds `profile` and no browser, so its close only ends processes that name the profile and removes it.
+fn renderer_holding(profile: TempDir) -> WarmRenderer {
+  let mut renderer = WarmRenderer::new(PathBuf::from("unused-chrome"));
+  renderer.user_data_dir = Some(profile);
+  renderer
+}
+
+/// The writers are threads, which no process scan finds, as it does not find an exiting child of the browser.
+#[test]
+fn close_removes_a_profile_that_is_written_during_its_removal() {
+  let profile = Builder::new().prefix(RENDERER_TEMP_PREFIX).tempdir().expect("the profile exists");
+  let path = profile.path().to_path_buf();
+  let writing = AtomicBool::new(true);
+  thread::scope(|scope| {
+    for writer in 0..4 {
+      let (path, writing) = (&path, &writing);
+      scope.spawn(move || {
+        let end = Instant::now() + Duration::from_millis(30);
+        let mut file = 0;
+        while writing.load(Ordering::Relaxed) && Instant::now() < end {
+          // Fails once the profile is gone, which is the close's success.
+          let _ = fs::write(path.join(format!("{writer}-{file}")), "");
+          file += 1;
+        }
+      });
+    }
+    while fs::read_dir(&path).expect("the profile lists").count() < 20 {
+      thread::yield_now();
+    }
+    let closed = renderer_holding(profile).close();
+    writing.store(false, Ordering::Relaxed);
+    closed.expect("the close outlasts the writers");
+  });
+  assert!(!path.exists(), "the profile is removed: {}", path.display());
+}
+
+#[test]
+fn close_reports_a_profile_that_cannot_be_removed_with_its_path() {
+  let profile = Builder::new().prefix(RENDERER_TEMP_PREFIX).tempdir().expect("the profile exists");
+  let path = profile.path().to_path_buf();
+  let locked = path.join("locked");
+  fs::create_dir(&locked).expect("the locked directory is created");
+  fs::write(locked.join("file"), "").expect("the locked file is written");
+  fs::set_permissions(&locked, Permissions::from_mode(0o500)).expect("the directory locks");
+
+  let closed = renderer_holding(profile).close();
+
+  fs::set_permissions(&locked, Permissions::from_mode(0o700)).expect("the directory unlocks");
+  fs::remove_dir_all(&path).expect("the profile is removed");
+  let error = format!("{:#}", closed.expect_err("the close cannot remove the profile"));
+  assert!(error.contains(&path.display().to_string()), "{error}");
 }

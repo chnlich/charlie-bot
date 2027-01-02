@@ -17,6 +17,7 @@ fn fable() -> BackendOption {
     backend_type: "cc-claude".to_string(),
     type_fields: Default::default(),
     visible: true,
+    manager_turns_only: false,
   }
 }
 

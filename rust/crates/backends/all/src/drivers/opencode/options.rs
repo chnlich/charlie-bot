@@ -189,6 +189,7 @@ mod tests {
       backend_type: "codex".to_string(),
       type_fields: Mapping::new(),
       visible: true,
+      manager_turns_only: false,
     };
     assert_eq!(
       model_overrides_config(&[other.clone(), option("oc", "provider/org/model", "{}")]).unwrap(),

@@ -28,6 +28,7 @@ options = [
     headers = {"x-synthetic": "1"},
     extra_body = {"tag": "synthetic"},
     side_question_minutes = 10,
+    manager_turns_only = True,
   ),
   option(
     "codex-one",

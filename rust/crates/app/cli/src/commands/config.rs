@@ -236,6 +236,10 @@ fn option_json(option: &BackendOption, registry: &RuntimeHooks) -> Result<Value,
     option.billing.map_or(Value::Null, |billing| json!(billing.key())),
   );
   object.insert(config::OPTION_TYPE_KEY.to_string(), Value::String(option.backend_type.clone()));
+  object.insert(
+    config::OPTION_MANAGER_TURNS_ONLY_KEY.to_string(),
+    Value::Bool(option.manager_turns_only),
+  );
   for field in schema {
     let value = match option.type_fields.get(field.name) {
       Some(raw) => option_field_json(raw, field.kind)?,

@@ -16,7 +16,7 @@ use charliebot_core::metadata_slot::{MetadataFile, MetadataSlot, SlotField};
 use charliebot_core::slot::Slot;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::{HookError, RuntimeHooks};
-use charliebot_store::metadata::{SessionMetadata, UtcDateTime};
+use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use serde_json::{Map, Value, json};
 use time::Duration;
 
@@ -39,12 +39,18 @@ pub const POOL_MEMBER_FIELD: &str = "pool_member";
 /// The reason a first member assignment logs. It changes no member, so it names no switch reason.
 pub const FIRST_ASSIGNMENT_REASON: &str = "first_assignment";
 
+/// The selection that looks at a session's members as the session's own turns do: a manager session's turns may run on
+/// `manager_turns_only` options, and no other session's may.
+pub fn session_look(meta: &SessionMetadata, now: UtcDateTime) -> SelectionContext {
+  SelectionContext::new(now).admitting_manager_turns_only(meta.profile == TaskProfile::Manager)
+}
+
 /// The selection a session's member choice reads. A keyed improve round takes only the logins whose access-token life
 /// clears the round's floor and only members whose backend type has a member kind the launcher accepts, so its turn
 /// start and its retries choose a member the launcher runs.
 pub fn session_selection(meta: &SessionMetadata, now: UtcDateTime) -> SelectionContext {
   let keyed = meta.improve_host().is_some();
-  SelectionContext::new(now)
+  session_look(meta, now)
     .with_keyed(keyed)
     .with_member_kind(keyed)
     .with_image_reads(meta.needs_images())

@@ -1007,6 +1007,7 @@ pub(super) mod tests {
           backend_type: "synthetic".to_string(),
           type_fields: Default::default(),
           visible: true,
+          manager_turns_only: false,
         }],
         pools: vec![PoolConfig {
           id: "auto".to_string(),

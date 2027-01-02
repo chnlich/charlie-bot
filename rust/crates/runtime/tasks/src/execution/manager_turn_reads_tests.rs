@@ -39,6 +39,7 @@ async fn a_continued_manager_turn_reads_only_the_newest_of_many_past_runs() {
     backend_type: "cc-claude".to_string(),
     type_fields: Default::default(),
     visible: true,
+    manager_turns_only: false,
   };
   let past = UtcDateTime::parse("2025-01-01T00:00:00Z").unwrap();
   let written =

@@ -83,6 +83,7 @@ fn agy_option_with_id(id: &str, model: &str) -> BackendOption {
     backend_type: "antigravity".to_string(),
     type_fields: Mapping::new(),
     visible: true,
+    manager_turns_only: false,
   }
 }
 
@@ -1456,6 +1457,7 @@ async fn a_devin_turn_stores_the_sentence_and_the_command_while_unfinished() -> 
     backend_type: "devin".to_string(),
     type_fields: Mapping::new(),
     visible: true,
+    manager_turns_only: false,
   };
   let stack =
     AcpStack::assemble_with_backends(Arc::clone(&home), bin_dir, vec![option], calls, Vec::new())
@@ -1560,6 +1562,7 @@ async fn a_resumed_devin_worker_run_records_the_conversation_it_loaded() -> anyh
     backend_type: "devin".to_string(),
     type_fields: Mapping::from_iter([("data_home".into(), data_home.display().to_string().into())]),
     visible: true,
+    manager_turns_only: false,
   };
   let stack =
     AcpStack::assemble_with_backends(Arc::clone(&home), bin_dir, vec![option], calls, Vec::new())

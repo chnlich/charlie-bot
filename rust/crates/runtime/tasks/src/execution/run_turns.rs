@@ -982,6 +982,7 @@ mod tests {
       backend_type: "cc-claude".to_string(),
       type_fields: Default::default(),
       visible: true,
+      manager_turns_only: false,
     };
     let config = features.config.get().unwrap();
     let before: HistoryWork = features.store.history_work();

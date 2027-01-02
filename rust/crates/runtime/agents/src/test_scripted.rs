@@ -97,6 +97,7 @@ pub fn scripted_config(
         backend_type: (*backend_type).to_string(),
         type_fields: Default::default(),
         visible: true,
+        manager_turns_only: false,
       })
       .collect(),
     pools: pools

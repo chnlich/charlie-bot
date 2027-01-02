@@ -630,6 +630,80 @@ mod tests {
     }
   }
 
+  #[tokio::test]
+  async fn a_delegation_and_a_verify_fallback_never_take_a_manager_only_option() {
+    use charliebot_store::{CreateTask, Store, TaskCaller};
+    use serde_json::Map;
+
+    let home = tempfile::tempdir().unwrap();
+    let mut cfg = test_config();
+    cfg.charliebot_home = home.path().to_path_buf();
+    let mut team = cfg.backends.options[0].clone();
+    team.id = "team-key".to_string();
+    cfg.backends.options[0].manager_turns_only = true;
+    cfg.backends.options.push(team);
+    for (id, members) in [(POOL_ID, vec!["synthetic", "team-key"]), ("solo", vec!["synthetic"])] {
+      cfg.backends.pools.push(PoolConfig {
+        id: id.to_string(),
+        label: id.to_string(),
+        members: members.iter().map(|id| PoolMember { backend: (*id).to_string() }).collect(),
+        visible: true,
+      });
+    }
+    cfg.backends.options.iter_mut().for_each(|option| option.billing = Some(PoolBilling::Payg));
+    let registry = Arc::new(RuntimeHooks::new());
+    let store = Store::new(cfg.clone(), registry.metadata_slots(), registry.store_hooks()).unwrap();
+    let pool = BackendPool::new(
+      Arc::clone(&registry),
+      Arc::new(QuotaLedger::open(home.path())),
+      Arc::new(ReservationTable::new(true)),
+    );
+    let session = store
+      .create_task(
+        CreateTask {
+          request_id: "manager-only".to_string(),
+          task_parent_id: None,
+          profile: TaskProfile::Manager,
+          task: None,
+          name: Some("Manager only".to_string()),
+          backend: Some("synthetic".to_string()),
+          group: None,
+          session_id: None,
+        },
+        TaskCaller::System,
+        Map::new(),
+      )
+      .await
+      .unwrap();
+    let delegate = async |backend: &str| {
+      resolve_requested_subagent_backend_model(
+        &cfg,
+        &store,
+        &session.id,
+        Some(backend),
+        SubagentRole::Improve,
+        &pool,
+        None,
+        false,
+      )
+      .await
+    };
+
+    assert_eq!(delegate(POOL_ID).await.unwrap().run_backend, "team-key");
+    let refusal = "only manager turns may use it; 'team-key' runs the same model";
+    for backend in ["solo", "synthetic"] {
+      let error = delegate(backend).await.unwrap_err().to_string();
+      assert!(error.contains(refusal), "{backend}: {error}");
+    }
+    // With no verify target, the checker would take the manager's own backend without a selection.
+    let error =
+      select_verify_backend(&cfg, &store, &session.id, CallClass::Verify, &[], &pool, false)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(refusal), "{error}");
+  }
+
   fn pool_config() -> CharlieBotConfig {
     let mut cfg = test_config();
     cfg.backends.pools.push(PoolConfig {
@@ -696,6 +770,7 @@ mod tests {
           backend_type: "synthetic".to_string(),
           type_fields: Default::default(),
           visible: true,
+          manager_turns_only: false,
         }],
       },
       ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },

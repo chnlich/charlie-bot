@@ -61,6 +61,7 @@ fn option(case: &Value) -> BackendOption {
     backend_type: "cc-claude".to_string(),
     type_fields,
     visible: true,
+    manager_turns_only: false,
   }
 }
 

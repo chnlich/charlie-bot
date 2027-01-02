@@ -574,6 +574,7 @@ async fn run_delegation(
       .backends
       .options
       .iter()
+      .filter(|option| !option.manager_turns_only)
       .map(|option| option.id.as_str())
       .chain(cfg.backends.pools.iter().map(|pool| pool.id.as_str()))
       .filter(|id| avoided.as_deref() != Some(*id))

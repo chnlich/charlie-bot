@@ -32,6 +32,10 @@ pub const OPTION_BILLING_KEY: &str = "billing";
 /// The `visible` key of a `backends.options[]` entry: whether the web pickers list the entry, true by default.
 pub const OPTION_VISIBLE_KEY: &str = "visible";
 
+/// The `manager_turns_only` key of a `backends.options[]` entry: whether only a manager session's turns may run on the
+/// entry, false by default.
+pub const OPTION_MANAGER_TURNS_ONLY_KEY: &str = "manager_turns_only";
+
 /// The `members` key of a `backends.pools[]` entry.
 pub const POOL_MEMBERS_KEY: &str = "members";
 
@@ -53,6 +57,7 @@ pub const OPTION_SHARED_FIELD_NAMES: &[&str] = &[
   OPTION_PROMPT_OVERLAY_KEY,
   OPTION_BILLING_KEY,
   OPTION_VISIBLE_KEY,
+  OPTION_MANAGER_TURNS_ONLY_KEY,
 ];
 
 /// The `credential` key of a `backends.options[]` entry: the `credentials.yaml` section whose `api_key` authenticates
@@ -84,6 +89,8 @@ pub struct BackendOption {
   /// label everywhere a label renders and still serves pool membership, `backends.calls` targets and
   /// the switch route; only what a picker offers changes.
   pub visible: bool,
+  /// Whether only a manager session's turns may run on the entry (`manager_turns_only: true`). Every other run skips it.
+  pub manager_turns_only: bool,
 }
 
 impl BackendOption {
@@ -126,6 +133,9 @@ impl BackendOption {
       record.insert(OPTION_BILLING_KEY.into(), billing.key().into());
     }
     record.insert(OPTION_VISIBLE_KEY.into(), self.visible.into());
+    if self.manager_turns_only {
+      record.insert(OPTION_MANAGER_TURNS_ONLY_KEY.into(), true.into());
+    }
     for (key, value) in &self.type_fields {
       record.insert(key.clone(), value.clone());
     }

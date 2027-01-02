@@ -179,6 +179,9 @@ message Option {
   // On cc-anthropic-compatible and cc-openai-compatible: a side question may start within this many minutes after the
   // conversation's last request. An entry without it takes no side question.
   int64 side_question_minutes = 27 [(buf.validate.field).int64.gte = 1];
+  // Only a manager session's turns may run on the entry. Delegated, review, verify, one-shot and scheduled runs skip it,
+  // in a pool and by its own id.
+  bool manager_turns_only = 28;
 }
 
 message Account {

@@ -69,6 +69,9 @@ pub const NEEDS_IMAGE_READS: &str = "run requires image reads";
 /// requires one.
 pub const REASON_NO_MEMBER_KIND: &str = "no_member_kind";
 
+/// The reason code of an option that only a manager session's turns may run on.
+pub const REASON_MANAGER_TURNS_ONLY: &str = "manager_turns_only";
+
 /// What one selection reads: the moment, and which slots the caller leaves out or prefers.
 #[derive(Clone, Debug)]
 pub struct SelectionContext {
@@ -95,6 +98,9 @@ pub struct SelectionContext {
   /// When set, a member whose backend type has no member kind the improve launcher accepts is left out: the check a
   /// keyed improve round's member selection and the `improve_review` resolution share.
   pub require_member_kind: bool,
+  /// When set, an option with `manager_turns_only` is a candidate. Only a manager session's turn, and the login choice
+  /// within an option a run already has, set it, so every other selection leaves such options out.
+  pub admit_manager_turns_only: bool,
 }
 
 impl SelectionContext {
@@ -111,6 +117,7 @@ impl SelectionContext {
       pending_hold_key: None,
       require_image_reads: false,
       require_member_kind: false,
+      admit_manager_turns_only: false,
     }
   }
 
@@ -130,6 +137,12 @@ impl SelectionContext {
   /// when `required` is set.
   pub fn with_member_kind(mut self, required: bool) -> Self {
     self.require_member_kind = required;
+    self
+  }
+
+  /// The selection that also takes `manager_turns_only` options when `admit` is set.
+  pub fn admitting_manager_turns_only(mut self, admit: bool) -> Self {
+    self.admit_manager_turns_only = admit;
     self
   }
 
@@ -683,6 +696,29 @@ impl<'a> SlotSelector<'a> {
     Ok((buckets, reading))
   }
 
+  /// The skip reason of a `manager_turns_only` option. It names an option of the same model that this selection may
+  /// take, when the config has one.
+  fn manager_turns_only_reason(
+    &self,
+    option: &BackendOption,
+    ctx: &SelectionContext,
+  ) -> anyhow::Result<String> {
+    let mut reason = "only manager turns may use it".to_string();
+    for other in &self.cfg.backends.options {
+      if other.manager_turns_only
+        || option.model.is_empty()
+        || other.model != option.model
+        || ctx.excluded_options.contains(&other.id)
+        || (ctx.require_image_reads && !self.reads_images(other)?)
+      {
+        continue;
+      }
+      reason.push_str(&format!("; '{}' runs the same model", other.id));
+      break;
+    }
+    Ok(reason)
+  }
+
   /// Keep the slot when every filter passes, or name the reason it is left out.
   fn screen(
     &self,
@@ -696,6 +732,10 @@ impl<'a> SlotSelector<'a> {
     }
     if ctx.require_image_reads && !self.reads_images(option)? {
       return Ok(Err(left_out(&slot, NEEDS_IMAGE_READS, REASON_NO_IMAGE_READS, None)));
+    }
+    if option.manager_turns_only && !ctx.admit_manager_turns_only {
+      let reason = self.manager_turns_only_reason(option, ctx)?;
+      return Ok(Err(left_out(&slot, &reason, REASON_MANAGER_TURNS_ONLY, None)));
     }
     let provider = self.provider_of(option);
     let (buckets, reading) = match self.account_reads(option, &slot, now) {

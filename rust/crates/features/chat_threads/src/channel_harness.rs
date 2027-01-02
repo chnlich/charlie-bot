@@ -111,6 +111,7 @@ fn fixture_backend(config: &mut CharlieBotConfig, backend: &'static str, route: 
     backend_type: "synthetic".to_string(),
     type_fields: Default::default(),
     visible: true,
+    manager_turns_only: false,
   });
   if route {
     config.backends.calls =

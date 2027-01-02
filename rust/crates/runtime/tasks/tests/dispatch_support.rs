@@ -587,6 +587,7 @@ pub fn config(home: &Path) -> CharlieBotConfig {
         backend_type: "codex".to_string(),
         type_fields: Mapping::new(),
         visible: true,
+        manager_turns_only: false,
       }],
     },
     ui: UiConfig { home_services: Vec::new(), user_name: None, known_terms: Vec::new() },

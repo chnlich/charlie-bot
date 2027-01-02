@@ -593,6 +593,7 @@ mod tests {
         backend_type: "codex".to_string(),
         type_fields: Mapping::new(),
         visible: true,
+        manager_turns_only: false,
       })
       .collect();
     let pools = vec![PoolConfig {

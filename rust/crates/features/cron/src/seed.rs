@@ -293,6 +293,7 @@ mod tests {
         backend_type: "synthetic".to_string(),
         type_fields: Default::default(),
         visible: true,
+        manager_turns_only: false,
       });
     }
     cfg
@@ -576,6 +577,7 @@ mod tests {
         backend_type: "synthetic".to_string(),
         type_fields: Default::default(),
         visible: true,
+        manager_turns_only: false,
       });
       let report = seed_default_cron_tasks(&configured, &checkout_at(repo.path()), false)
         .expect("the later seed");

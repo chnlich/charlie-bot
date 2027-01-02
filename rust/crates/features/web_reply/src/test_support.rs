@@ -479,6 +479,7 @@ impl Home {
       backend_type: "synthetic".to_string(),
       type_fields: Default::default(),
       visible: true,
+      manager_turns_only: false,
     });
     if let Some((pool_id, pool_label, member_id, member_label)) = pool {
       loaded.backends.options.push(BackendOption {
@@ -490,6 +491,7 @@ impl Home {
         backend_type: "synthetic".to_string(),
         type_fields: Default::default(),
         visible: true,
+        manager_turns_only: false,
       });
       loaded.backends.pools.push(PoolConfig {
         id: pool_id.to_string(),

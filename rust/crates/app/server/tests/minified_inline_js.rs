@@ -279,6 +279,7 @@ fn seed_unfired_tasks(home: &Path, repo_root: &Path, now: SystemTime) {
       backend_type: "synthetic".to_owned(),
       type_fields: Default::default(),
       visible: true,
+      manager_turns_only: false,
     });
   }
   let repo = RepoRoot::new(Some(repo_root.as_os_str().to_owned())).expect("the checkout is a repo");

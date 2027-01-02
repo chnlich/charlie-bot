@@ -384,6 +384,13 @@ pub fn select_checker_backend(
   let caller = class.key();
   let base = SelectionContext::new(UtcDateTime::now()).with_image_reads(needs_images);
   let worker_fallback = || -> anyhow::Result<_> {
+    // The fallback takes the caller's backend without a selection, so the check of a manager-only option is here.
+    if cfg.get_backend_option(worker_backend).is_some_and(|option| option.manager_turns_only) {
+      if tried_backends.is_empty() {
+        anyhow::bail!(selector.exhausted_message(worker_backend, &base)?);
+      }
+      return Ok(None);
+    }
     if needs_images && selector.peek(worker_backend, &base)?.choice.is_none() {
       return Ok(None);
     }

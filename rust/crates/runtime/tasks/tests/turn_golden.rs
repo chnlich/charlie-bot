@@ -392,6 +392,7 @@ fn devin_option() -> BackendOption {
     backend_type: "devin".to_string(),
     type_fields: Mapping::new(),
     visible: true,
+    manager_turns_only: false,
   }
 }
 
@@ -533,6 +534,7 @@ fn backend_option_for(
     backend_type: backend_type.to_string(),
     type_fields,
     visible: true,
+    manager_turns_only: false,
   }
 }
 

@@ -524,6 +524,7 @@ mod tests {
       backend_type: "synthetic".into(),
       type_fields: Default::default(),
       visible: true,
+      manager_turns_only: false,
     };
     let message = reason_of(&run_failure(&option, "session-1", "the backend exited with code 1"));
     let (_, printed) = message

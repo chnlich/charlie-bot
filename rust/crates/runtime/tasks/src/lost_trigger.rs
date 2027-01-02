@@ -45,7 +45,7 @@ impl TaskExecutionAdapter {
     }
     let cfg = self.features.config.get()?;
     let meta = self.features.store.load_task_meta(session_id).await?;
-    let resets_at = pool_recovery::earliest_recovery(&self.pool, &cfg, &meta.backend)?;
+    let resets_at = pool_recovery::earliest_recovery(&self.pool, &cfg, &meta)?;
     on_lost(
       &self.features,
       LostTurn {

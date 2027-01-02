@@ -1494,6 +1494,11 @@ const LEFT_SIZES = [
 const OPTION_LINE = (fork) => `${PICKABLE_FORKS}[${fork}].querySelectorAll("li")[1]`;
 const BOX_VALUE = 'document.querySelector(".__cbc-popover textarea")?.value';
 const NOT_ADDED = '(document.querySelector(".__cbc-unadded") || {}).textContent || ""';
+// The dock takes its side or bottom place on its first animation frame. Until then it stands at the end of the page.
+// No frame is painted that way, so only a script can read the line there, and a press waits for the place.
+const NOT_ADDED_PLACED = '!!document.querySelector(".__cbc-dock-side .__cbc-unadded, .__cbc-dock-bottom .__cbc-unadded")';
+const LATE_FRAMES = 'const frame = window.requestAnimationFrame.bind(window);' +
+  'window.requestAnimationFrame = (run) => setTimeout(() => frame(run), 500);';
 
 // Opens the box of an option line and types into it, as a reader does.
 async function typeOnOption(page, fork, words) {
@@ -1535,8 +1540,12 @@ test('text left on a closed box is named by a line that opens it, and Send leave
       await until(() => sent.length === 1, 'the send');
       assert.equal(sent[0].body.content.includes('wait for the numbers'), false);
 
-      await page.evaluate('location.reload()');
-      await until(async () => (await page.evaluate(NOT_ADDED).catch(() => '')) !== '', 'the line after a reload');
+      // Late frames after the reload: the line is in the DOM before the dock has its place.
+      await page.send('Page.addScriptToEvaluateOnNewDocument', {source: LATE_FRAMES});
+      // The mark tells the old document, which still shows the line, from the reloaded one.
+      await page.evaluate('window.beforeReload = true; location.reload()');
+      await until(() => page.evaluate(`!window.beforeReload && ${NOT_ADDED_PLACED}`).catch(() => false),
+        'the line after a reload');
       await pointerClick(page, '.__cbc-unadded');
       assert.equal(await page.evaluate(BOX_VALUE), 'wait for the numbers');
       assert.equal(await page.evaluate(NOT_ADDED), '');

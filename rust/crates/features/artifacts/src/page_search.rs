@@ -1,22 +1,23 @@
 //! `GET /api/artifacts/pages?q=`: the delivered pages that match a query, for the composer's page picker.
 //!
-//! A search lists every HTML file under the `artifacts` directories of the sessions the store names
-//! ([`Store::artifact_page_sessions`]), matches and orders them by heading, file name, date and session name, and
-//! only then asks the store which of the rows that can enter the answer their sessions delivered
-//! ([`Store::linked_pages`]). Headings and session names are kept in memory and read again when their file changes.
-//! A query with words reads them for every page; the list before typing only for its rows. A read-ahead fills both
-//! after the first session list, then runs the list before typing once, so the store holds those
-//! sessions' links. Nothing is stored.
+//! A search asks the store for the sessions that can hold pages ([`Store::artifact_page_sessions`]), then for each
+//! session's delivered page links ([`Store::linked_pages`]), and resolves those links under the session's
+//! `artifacts` directory without following a symlink, so a search opens only pages their own session delivered.
+//! Matches and order come from heading, file name, date and session name; headings and session names are kept in
+//! memory and read again when their file changes. A query with words reads them for every page; the list before
+//! typing only for its rows. A read-ahead fills both after the first session list, then runs the list before
+//! typing once, so the store holds those sessions' links. A request whose client went away cancels the blocking
+//! search. Nothing is stored.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, File, Metadata};
 use std::io::{self, ErrorKind, Read};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread::Builder;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use axum::Router;
 use axum::extract::{RawQuery, State};
@@ -102,9 +103,9 @@ pub(crate) fn routes(features: &Arc<FeatureContext>, search: &Arc<PageSearch>) -
   Router::new().route(PAGE_SEARCH_PATH, get_only(search_pages)).with_state(state)
 }
 
-/// Reads every page's heading and session name after the first session list, so the first search with words finds them
-/// in memory, then asks for the list before typing, so the first opening finds its sessions' links in the store. It
-/// holds no lock of the search that a search waits on.
+/// Reads every delivered page's heading and session name after the first session list, so the first search with
+/// words finds them in memory, then asks for the list before typing, so the first opening finds its sessions' links
+/// in the store. It holds no lock of the search that a search waits on.
 pub(crate) struct ReadAhead(pub(crate) Arc<PageSearch>);
 
 impl Service for ReadAhead {
@@ -145,11 +146,23 @@ impl Service for ReadAhead {
   }
 }
 
+/// Flips the search's cancellation flag when the handler's future ends, so the blocking search of a request whose
+/// client went away stops instead of running to completion.
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+  fn drop(&mut self) {
+    self.0.store(true, Ordering::Relaxed);
+  }
+}
+
 async fn search_pages(State(state): State<Routes>, RawQuery(query): RawQuery) -> Response {
   let terms = query.and_then(|query| query_value(&query, "q")).unwrap_or_default();
   let search = Arc::clone(&state.search);
   let store = Arc::clone(&state.features.store);
-  match tokio::task::spawn_blocking(move || search.run(&store, &terms)).await {
+  let cancelled = Arc::new(AtomicBool::new(false));
+  let _cancel = CancelOnDrop(Arc::clone(&cancelled));
+  match tokio::task::spawn_blocking(move || search.run(&store, &terms, &cancelled)).await {
     Ok(Ok(rows)) => match serde_json::to_value(rows) {
       Ok(body) => responses::fast_json(StatusCode::OK, &body),
       Err(error) => responses::internal_error("ValueError", error.to_string()),
@@ -171,25 +184,46 @@ impl PageSearch {
   /// At most `ROW_LIMIT` delivered pages that hold every term of `query`. Pages with a newer delivered version come
   /// last; within that, a match in title and date comes before one that needs the file name, then before one that
   /// needs the session name; then the newest first.
-  pub(crate) fn run(&self, store: &Store, query: &str) -> io::Result<Vec<PageRow>> {
+  pub(crate) fn run(
+    &self,
+    store: &Store,
+    query: &str,
+    cancelled: &AtomicBool,
+  ) -> io::Result<Vec<PageRow>> {
+    if is_cancelled(cancelled) {
+      return Err(cancelled_error());
+    }
     let sessions_dir = store.config().sessions_dir();
     let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    let sessions = self.pages(store, &sessions_dir, SCAN_THREADS)?;
-    self.rows(store, &sessions_dir, sessions, &terms, SCAN_THREADS)
+    let sessions = self.pages(store, &sessions_dir, SCAN_THREADS, cancelled)?;
+    self.rows(store, &sessions_dir, sessions, &terms, SCAN_THREADS, cancelled)
   }
 
-  /// The artifact pages of the sessions the store's index names, listed fresh on every search.
+  /// The delivered pages of the sessions the store's index names, listed fresh on every search: each session's
+  /// delivered links resolve under its `artifacts` directory, so a search opens no other file.
   fn pages(
     &self,
     store: &Store,
     sessions_dir: &Path,
     threads: usize,
+    cancelled: &AtomicBool,
   ) -> io::Result<Vec<Vec<Page>>> {
     let sessions = store.artifact_page_sessions().map_err(io::Error::other)?;
-    in_parallel(&sessions, threads, |session| {
-      let mut pages = Vec::new();
+    in_parallel(&sessions, threads, cancelled, |session| {
+      let links = store.linked_pages(session).map_err(io::Error::other)?;
       let root = artifacts_dir(&sessions_dir.join(&**session));
-      collect(session, &root, &root, &mut pages)?;
+      let mut pages = Vec::with_capacity(links.len());
+      let mut seen = HashSet::with_capacity(links.len());
+      for relative in links.iter() {
+        if is_cancelled(cancelled) {
+          return Err(cancelled_error());
+        }
+        let Some(page) = delivered_page(session, &root, relative)? else { continue };
+        // Two spellings of one link resolve to one file; the directory walk listed it once.
+        if seen.insert(page.relative.clone()) {
+          pages.push(page);
+        }
+      }
       Ok(pages)
     })
   }
@@ -202,11 +236,15 @@ impl PageSearch {
     sessions: Vec<Vec<Page>>,
     terms: &[String],
     threads: usize,
+    cancelled: &AtomicBool,
   ) -> io::Result<Vec<PageRow>> {
     let mut sessions = sessions;
     if !terms.is_empty() {
-      let _indexing = self.indexing.lock().expect("the index lock is not poisoned");
-      sessions = self.with_texts(sessions_dir, sessions, threads)?;
+      let _indexing = self.indexing_lock(cancelled)?;
+      sessions = self.with_texts(sessions_dir, sessions, threads, cancelled)?;
+    }
+    if is_cancelled(cancelled) {
+      return Err(cancelled_error());
     }
     let pages: Vec<Page> = sessions.into_iter().flatten().collect();
     let mut candidates = matches(&pages, terms)?;
@@ -214,14 +252,30 @@ impl PageSearch {
       let page = &pages[candidate.page];
       (candidate.rank, Reverse(page.stamp.0), &page.path)
     });
-    self.delivered_rows(store, sessions_dir, &pages, &candidates, threads)
+    self.delivered_rows(store, sessions_dir, &pages, &candidates, threads, cancelled)
+  }
+
+  /// The index lock for a search, or the cancelled error when its request ends while it waits. The wait polls so
+  /// a cancelled search never queues behind the index build another search runs.
+  fn indexing_lock(&self, cancelled: &AtomicBool) -> io::Result<MutexGuard<'_, ()>> {
+    loop {
+      if is_cancelled(cancelled) {
+        return Err(cancelled_error());
+      }
+      match self.indexing.try_lock() {
+        Ok(guard) => return Ok(guard),
+        Err(TryLockError::Poisoned(poisoned)) => return Ok(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
+      }
+    }
   }
 
   fn read_ahead(&self, store: &Store) -> io::Result<()> {
+    let cancelled = AtomicBool::new(false);
     let sessions_dir = store.config().sessions_dir();
-    let sessions = self.pages(store, &sessions_dir, READ_AHEAD_THREADS)?;
-    let sessions = self.with_texts(&sessions_dir, sessions, READ_AHEAD_THREADS)?;
-    self.rows(store, &sessions_dir, sessions, &[], READ_AHEAD_THREADS)?;
+    let sessions = self.pages(store, &sessions_dir, READ_AHEAD_THREADS, &cancelled)?;
+    let sessions = self.with_texts(&sessions_dir, sessions, READ_AHEAD_THREADS, &cancelled)?;
+    self.rows(store, &sessions_dir, sessions, &[], READ_AHEAD_THREADS, &cancelled)?;
     Ok(())
   }
 
@@ -231,11 +285,20 @@ impl PageSearch {
     sessions_dir: &Path,
     sessions: Vec<Vec<Page>>,
     threads: usize,
+    cancelled: &AtomicBool,
   ) -> io::Result<Vec<Vec<Page>>> {
-    let texts = in_parallel(&sessions, threads, |pages| {
+    let texts = in_parallel(&sessions, threads, cancelled, |pages| {
       let Some(first) = pages.first() else { return Ok(Vec::new()) };
       let session_name = self.session_name(&sessions_dir.join(&*first.session))?;
-      pages.iter().map(|page| self.texts(page, &session_name)).collect::<io::Result<Vec<_>>>()
+      pages
+        .iter()
+        .map(|page| {
+          if is_cancelled(cancelled) {
+            return Err(cancelled_error());
+          }
+          self.texts(page, &session_name)
+        })
+        .collect::<io::Result<Vec<_>>>()
     })?;
     Ok(
       sessions
@@ -282,6 +345,7 @@ impl PageSearch {
     pages: &[Page],
     candidates: &[Candidate],
     threads: usize,
+    cancelled: &AtomicBool,
   ) -> io::Result<Vec<PageRow>> {
     let mut versions = HashMap::<(&str, String), Vec<(u32, &str)>>::new();
     for page in pages {
@@ -293,6 +357,9 @@ impl PageSearch {
     let mut older = Vec::new();
     let mut next = 0;
     while current.len() < ROW_LIMIT && next < candidates.len() {
+      if is_cancelled(cancelled) {
+        return Err(cancelled_error());
+      }
       let batch = &candidates[next..candidates.len().min(next + ROW_LIMIT - current.len())];
       next += batch.len();
       let mut wanted: Vec<&str> =
@@ -300,7 +367,7 @@ impl PageSearch {
       wanted.sort_unstable();
       wanted.dedup();
       wanted.retain(|session| !delivered.contains_key(session));
-      let found = in_parallel(&wanted, threads, |session| {
+      let found = in_parallel(&wanted, threads, cancelled, |session| {
         store.linked_pages(session).map_err(io::Error::other)
       })?;
       delivered.extend(wanted.into_iter().zip(found));
@@ -311,7 +378,7 @@ impl PageSearch {
           delivered[&*page.session].contains(&page.relative)
         })
         .collect();
-      let texts = in_parallel(&listed, threads, |candidate| {
+      let texts = in_parallel(&listed, threads, cancelled, |candidate| {
         let page = &pages[candidate.page];
         match &page.texts {
           Some(texts) => Ok(Some(texts.clone())),
@@ -342,38 +409,69 @@ impl PageSearch {
   }
 }
 
-/// Adds the pages under `directory`. A symlink is not followed, so no file outside `root` is listed.
-fn collect(
-  session: &Arc<str>,
-  root: &Path,
-  directory: &Path,
-  pages: &mut Vec<Page>,
-) -> io::Result<()> {
-  let entries = match fs::read_dir(directory) {
-    Ok(entries) => entries,
-    // A session without artifacts, or a plain file among the sessions.
-    Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-      return Ok(());
-    }
-    Err(error) => return Err(error),
-  };
-  for entry in entries {
-    let entry = entry?;
-    let path = entry.path();
-    let kind = entry.file_type()?;
-    if kind.is_dir() {
-      collect(session, root, &path, pages)?;
-      continue;
-    }
-    let relative = path.strip_prefix(root).ok().and_then(Path::to_str);
-    let Some(relative) = relative.filter(|name| kind.is_file() && name.ends_with(".html")) else {
-      continue;
-    };
-    let Some(stamp) = stamp_of(entry.metadata())? else { continue };
-    let relative = relative.to_owned();
-    pages.push(Page { session: Arc::clone(session), relative, path, stamp, texts: None });
+/// The page a delivered link names under the session's `artifacts` directory, or `None` when the link does not
+/// resolve to a real page file inside it. Each component is checked without following a symlink, so a link cannot
+/// name a file outside the directory or through a link of its own.
+fn delivered_page(session: &Arc<str>, root: &Path, relative: &str) -> io::Result<Option<Page>> {
+  let link = Path::new(relative);
+  let plain = relative.ends_with(".html")
+    && link.components().all(|component| matches!(component, Component::Normal(_)));
+  if !plain {
+    return Ok(None);
   }
-  Ok(())
+  let mut path = root.to_path_buf();
+  let parts: Vec<Component> = link.components().collect();
+  for (index, component) in parts.iter().enumerate() {
+    path.push(component.as_os_str());
+    let metadata = match fs::symlink_metadata(&path) {
+      Ok(metadata) => metadata,
+      // A name the file system cannot hold lists nothing, as a walked directory never produced it.
+      Err(error)
+        if matches!(
+          error.kind(),
+          ErrorKind::NotFound
+            | ErrorKind::NotADirectory
+            | ErrorKind::InvalidInput
+            | ErrorKind::InvalidFilename
+        ) =>
+      {
+        return Ok(None);
+      }
+      Err(error) => return Err(error),
+    };
+    if metadata.file_type().is_symlink() {
+      return Ok(None);
+    }
+    if index + 1 == parts.len() {
+      if !metadata.is_file() {
+        return Ok(None);
+      }
+      let name = path.strip_prefix(root).ok().and_then(Path::to_str);
+      let Some(name) = name else { return Ok(None) };
+      let stamp = (metadata.modified()?, metadata.len());
+      return Ok(Some(Page {
+        session: Arc::clone(session),
+        relative: name.to_owned(),
+        path,
+        stamp,
+        texts: None,
+      }));
+    }
+    if !metadata.is_dir() {
+      return Ok(None);
+    }
+  }
+  Ok(None)
+}
+
+/// Whether the request that asked for the search ended before its answer was sent.
+fn is_cancelled(cancelled: &AtomicBool) -> bool {
+  cancelled.load(Ordering::Relaxed)
+}
+
+/// The error a cancelled search returns; its request is gone, so no answer reads it.
+fn cancelled_error() -> io::Error {
+  io::Error::new(ErrorKind::Interrupted, "the page search was cancelled")
 }
 
 /// The stamp a file's metadata gives, or `None` when the file is gone.
@@ -451,10 +549,12 @@ impl Memo {
 }
 
 /// `work` over `items` on up to `threads` threads, with the results in the items' order. Each thread takes the next
-/// item when it finishes one, so one slow read does not hold back the items behind it.
+/// item when it finishes one, so one slow read does not hold back the items behind it. A cancelled search stops
+/// pulling items and fails.
 fn in_parallel<T: Sync, R: Send>(
   items: &[T],
   threads: usize,
+  cancelled: &AtomicBool,
   work: impl Fn(&T) -> io::Result<R> + Sync,
 ) -> io::Result<Vec<R>> {
   let next = AtomicUsize::new(0);
@@ -462,6 +562,9 @@ fn in_parallel<T: Sync, R: Send>(
   let worker = || {
     let mut done = Vec::new();
     loop {
+      if is_cancelled(cancelled) {
+        return Err(cancelled_error());
+      }
       let index = next.fetch_add(1, Ordering::Relaxed);
       let Some(item) = items.get(index) else { return Ok::<_, io::Error>(done) };
       done.push((index, work(item)?));

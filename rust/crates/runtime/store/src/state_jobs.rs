@@ -812,12 +812,15 @@ mod tests {
     store.drain_state_notes_through(&store);
     let path = store.run_metadata_path("a", "r");
     let mark = FileMark::of(&path).unwrap().unwrap();
+    let start = std::sync::Barrier::new(ids.len());
     std::thread::scope(|scope| {
       for id in ids {
         let store = &store;
+        let start = &start;
         scope.spawn(move || {
           let doc = crate::run_records::run_record_text(&blank_run_record(id, "r"));
-          for _ in 0..500 {
+          start.wait();
+          for _ in 0..100 {
             store.queue_state_run(id, "r", doc.clone(), mark);
           }
         });

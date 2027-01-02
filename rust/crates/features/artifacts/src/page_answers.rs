@@ -20,6 +20,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, ErrorKind, Seek, SeekFrom};
+use std::ops::Range;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
@@ -33,7 +34,11 @@ use axum::extract::{RawQuery, State};
 use axum::response::Response;
 use charliebot_compat::urlquote::query_value;
 use charliebot_compat::{file_urls, responses, routing};
-use charliebot_core::{event_types, fsutil, io_ledger, page_answer_message, paths};
+use charliebot_core::{
+  event_types,
+  fsutil::{self, FileBytes},
+  io_ledger, page_answer_message, paths,
+};
 use charliebot_services::FeatureContext;
 use charliebot_store::{StoreResult, chat_events, layout};
 use http::StatusCode;
@@ -51,24 +56,24 @@ const READ_THREADS: usize = 4;
 /// A read of at most this many bytes takes no turn, so a request with little left to read never queues behind the
 /// large reads of another.
 const SMALL_READ: u64 = 4 << 20;
-/// The bytes a walk reads from a live log's end before it asks for a checkpoint. A checkpoint is a
-/// few percent of its log, so a walk that goes further back costs less through it than through the
-/// log.
+/// The bytes a walk reads from a live log's end before it asks for a checkpoint. It takes one whose
+/// lines are shorter than the part of the log that they stand in for.
 const WALK_BEFORE_CHECKPOINT: u64 = 64 << 10;
 
-/// [`charliebot_store::Store::with_kept_history`]: gives the last argument the checkpoint lines of
-/// a session id and the bytes of its live log that they cover.
-type Checkpoints<'a> =
-  &'a (dyn Fn(&str, &[u8], &mut dyn FnMut(&[u8], usize)) -> StoreResult<()> + Sync);
+/// [`charliebot_store::Store::kept_history`]: the checkpoint of a session id, given the bytes of its
+/// live log.
+type Checkpoints<'a> = &'a (dyn Fn(&str, &[u8]) -> StoreResult<Option<History>> + Sync);
+
+/// A checkpoint, the range of its event lines and the bytes of the live log they cover.
+type History = (FileBytes, Range<usize>, usize);
 
 /// The older part of a log as its session's checkpoint gives it.
 struct Kept {
   /// The offset of the line where the walk hands over.
   floor: u64,
-  /// The page answers of the checkpoint's lines.
-  messages: Vec<Message>,
-  /// The bytes of those lines.
-  bytes: u64,
+  checkpoint: FileBytes,
+  /// The range of the event lines in `checkpoint`.
+  lines: Range<usize>,
 }
 
 /// The option picks of one stored message.
@@ -264,7 +269,7 @@ impl PageAnswers {
     let pause = end.saturating_sub(WALK_BEFORE_CHECKPOINT);
     let mut kept = None;
     let floor_of = || {
-      kept = kept_of(checkpoints, path, &header, pause)?;
+      kept = kept_of(checkpoints, path, pause)?;
       Ok(kept.as_ref().map_or(0, |kept| kept.floor))
     };
     let Walk { mut start, end, since, read } =
@@ -274,15 +279,16 @@ impl PageAnswers {
       .with_context(|| format!("could not read {}", path.display()))?;
     self.count_read(read);
     messages.reverse();
-    if let Some(mut kept) = kept
-      && kept.floor > 0
+    if let Some(kept) = kept
       && start == kept.floor
       && since == Timestamp::MIN
     {
-      kept.messages.append(&mut messages);
-      messages = kept.messages;
+      let lines = &kept.checkpoint[kept.lines];
+      let mut older = messages_in(path, &header, lines);
+      older.append(&mut messages);
+      messages = older;
       start = 0;
-      self.count_read(kept.bytes);
+      self.count_read(lines.len() as u64);
     }
     let mut held = slot.log();
     match held.as_mut() {
@@ -344,12 +350,7 @@ fn open_log(path: &Path) -> anyhow::Result<Option<File>> {
 
 /// The checkpoint's stand-in for the older part of the log at `path`, handing over within the part
 /// the checkpoint covers and at or before offset `pause`. An archive file has none.
-fn kept_of(
-  checkpoints: Checkpoints<'_>,
-  path: &Path,
-  header: &Finder<'_>,
-  pause: u64,
-) -> anyhow::Result<Option<Kept>> {
+fn kept_of(checkpoints: Checkpoints<'_>, path: &Path, pause: u64) -> anyhow::Result<Option<Kept>> {
   let Some(session_dir) = path.parent().and_then(Path::parent) else { return Ok(None) };
   if layout::chat_events_path(session_dir) != path {
     return Ok(None);
@@ -362,18 +363,17 @@ fn kept_of(
     live => live.with_context(|| format!("could not read {}", path.display()))?,
   };
   let Some(live) = live else { return Ok(None) };
-  let mut kept = None;
   // The checkpoint only shortens the walk. A session whose lookup fails is walked whole.
-  let looked_up = checkpoints(session_id, &live, &mut |lines, live_offset| {
-    let limit = live_offset.min(pause as usize).min(live.len());
-    let floor = memrchr(b'\n', &live[..limit]).map_or(0, |newline| newline + 1) as u64;
-    kept =
-      Some(Kept { floor, messages: messages_in(path, header, lines), bytes: lines.len() as u64 });
-  });
-  if let Err(error) = looked_up {
+  let history = checkpoints(session_id, &live).unwrap_or_else(|error| {
     tracing::warn!(session_id, %error, "page_answers_checkpoint_unusable");
-  }
-  Ok(kept)
+    None
+  });
+  Ok(history.and_then(|(checkpoint, lines, live_offset)| {
+    let limit = live_offset.min(pause as usize).min(live.len());
+    let floor = memrchr(b'\n', &live[..limit]).map_or(0, |newline| newline + 1);
+    // A checkpoint also holds the archived events, so it can be longer than a short log.
+    (lines.len() < floor).then_some(Kept { floor: floor as u64, checkpoint, lines })
+  }))
 }
 
 /// The page answers that the lines hold, in their order. Only a line that holds the header is
@@ -485,9 +485,7 @@ async fn page_answers(State(state): State<Routes>, RawQuery(query): RawQuery) ->
     if artifact_session_id(&sessions_dir, &page).is_none() || !page.is_file() {
       return Ok(None);
     }
-    let checkpoints = |session_id: &str, live: &[u8], take: &mut dyn FnMut(&[u8], usize)| {
-      store.with_kept_history(session_id, live, take)
-    };
+    let checkpoints = |session_id: &str, live: &[u8]| store.kept_history(session_id, live);
     io_ledger::measured("page_answers", || {
       state.answers.last_answers(&checkpoints, &sessions_dir, &page)
     })

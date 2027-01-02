@@ -76,8 +76,8 @@ impl Home {
   }
 }
 
-fn no_checkpoint(_: &str, _: &[u8], _: &mut dyn FnMut(&[u8], usize)) -> StoreResult<()> {
-  Ok(())
+fn no_checkpoint(_: &str, _: &[u8]) -> StoreResult<Option<History>> {
+  Ok(None)
 }
 
 fn answers_of(index: &PageAnswers, home: &Home, page: &Path) -> Vec<(String, String)> {
@@ -296,10 +296,8 @@ fn a_long_walk_takes_the_older_messages_from_the_checkpoint_and_loses_none() {
   let covered = fs::metadata(home.log("a")).expect("the log is there").len() as usize;
   home.send("a", AFTER, &page, &[("Q1", "past the checkpoint")]);
   // The checkpoint keeps the user's messages of the covered part, not its other lines' content.
-  let kept = move |_: &str, _: &[u8], take: &mut dyn FnMut(&[u8], usize)| {
-    take(&first, covered);
-    Ok(())
-  };
+  let kept =
+    move |_: &str, _: &[u8]| Ok(Some((FileBytes::Read(first.clone()), 0..first.len(), covered)));
 
   let index = PageAnswers::default();
   let mut answers = Vec::new();
@@ -312,8 +310,7 @@ fn a_long_walk_takes_the_older_messages_from_the_checkpoint_and_loses_none() {
   assert!(read < WALK_BEFORE_CHECKPOINT + MIB, "{read} bytes read");
 
   // A lookup that fails leaves the log walked whole.
-  let broken =
-    |_: &str, _: &[u8], _: &mut dyn FnMut(&[u8], usize)| Err(StoreError::new("unreadable"));
+  let broken = |_: &str, _: &[u8]| Err(StoreError::new("unreadable"));
   let read = PageAnswers::default().last_answers(&broken, &home.sessions(), &page);
   assert_eq!(read.expect("the answers read").into_iter().collect::<Vec<_>>(), answers);
 }

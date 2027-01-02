@@ -756,6 +756,8 @@ impl Store {
 
   /// The mark a document's job carries, or `None` when the write leaves a note instead.
   pub(crate) fn file_mark_for_job(&self, path: &Path) -> Option<FileMark> {
+    #[cfg(any(test, feature = "write-faults"))]
+    self.write_faults.pass_doc_job_gate();
     match FileMark::of(path) {
       Ok(Some(mark)) => Some(mark),
       _ => self.owed.enabled().then(|| FileMark::due(0, 0)),
@@ -1057,7 +1059,9 @@ impl Store {
     let parent = path.parent().expect("metadata file path has a parent");
     fs::create_dir_all(parent).map_err(|error| crate::path_error(parent, error))?;
     let serialized = meta.to_json_string(&self.slots, true);
-    let observer = self.owed.doc_observer(DocKey::Meta(meta.id.clone()));
+    let key = DocKey::Meta(meta.id.clone());
+    let _writing = self.owed.writing(&key);
+    let observer = self.owed.doc_observer(key);
     fsutil::atomic_write_text_observed(&path, &serialized, observer)
       .map_err(|error| crate::path_error(&path, error))?;
     let parsed =

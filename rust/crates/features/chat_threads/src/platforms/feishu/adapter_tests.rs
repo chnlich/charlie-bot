@@ -462,3 +462,15 @@ fn a_deleted_history_item_is_not_a_thread_message() {
     live_thread_message(&thread_item("om_live", "1700000000001", "kept")).unwrap().unwrap();
   assert_eq!(live.text, "kept");
 }
+
+#[test]
+fn a_merged_forward_with_plain_text_content_is_a_thread_message_without_prose() {
+  let mut item = thread_item("om_forward", "1700000000000", "");
+  item["msg_type"] = json!("merge_forward");
+  item["body"]["content"] = json!("Merged and Forwarded Message");
+
+  let message = thread_message(&item).unwrap();
+
+  assert_eq!(message.text, "Merged and Forwarded Message");
+  assert_eq!(message.metadata.unwrap()[LANGUAGE_TEXT], "");
+}

@@ -24,6 +24,7 @@ use super::step_times::StepTimes;
 use super::thread_reply::{chat_target_key, recorded_findings_for, target_key};
 use crate::listener::operator_dm::{self, StartedPlace};
 use crate::listener::reply::{self, ReplyTarget};
+use crate::listener::reply_language;
 use crate::reply_event::{MESSAGE_ID, operator_only_note, stored_receipt};
 use crate::session_line::LinkForm;
 use crate::session_lock::session_lock_for;
@@ -36,7 +37,8 @@ use crate::thread_entry::{pictures, repeat_key, session_root};
 use crate::thread_event::REPLY_THREAD;
 
 /// One reply request: the session that posts, its text, and the caller's context. `request_id` makes a retry of the same
-/// send replay the first one; `agent_session` is the calling agent's own session, None for another caller.
+/// send replay the first one; `agent_session` is the calling agent's own session, None for another caller;
+/// `keep_language` is the caller's reason for posting the text past the reply-language check.
 #[derive(Clone, Copy)]
 pub struct Request<'a> {
   pub session_id: &'a str,
@@ -44,6 +46,7 @@ pub struct Request<'a> {
   pub request_id: Option<&'a str>,
   pub run_started_at: Option<&'a str>,
   pub agent_session: Option<&'a str>,
+  pub keep_language: Option<&'a str>,
 }
 
 /// Where a reply goes: the thread that the caller's `--thread` and the session's places choose, or a new message in the
@@ -85,7 +88,8 @@ async fn send(
   started: &mut Option<StartedPlace>,
   lock_ms: u128,
 ) -> Result<Value, ThreadReplyError> {
-  let Request { session_id, text, request_id, run_started_at, agent_session } = request;
+  let Request { session_id, text, request_id, run_started_at, agent_session, keep_language } =
+    request;
   let locked = Instant::now();
   let mut steps = StepTimes::start();
   let features = &handles.features;
@@ -109,6 +113,12 @@ async fn send(
   };
   if str_methods::strip(text).is_empty() {
     return Err(ThreadReplyError::refused(StatusCode::UNPROCESSABLE_ENTITY, "Reply text is empty"));
+  }
+  if keep_language.is_some_and(|reason| str_methods::strip(reason).is_empty()) {
+    return Err(ThreadReplyError::refused(
+      StatusCode::UNPROCESSABLE_ENTITY,
+      "Keep-language reason is empty",
+    ));
   }
   let post_request_id = request_id.map(str::to_string).unwrap_or_else(|| {
     format!("operator-reply:{}", charliebot_store::control_events::new_request_id())
@@ -251,6 +261,19 @@ async fn send(
     .await?
   };
   steps.mark("judge");
+  // A post that opens a new conversation has no thread language to follow, and `--keep-language` posts as written.
+  if !opens && keep_language.is_none() {
+    reply_language::hold(
+      adapter,
+      handles,
+      session_id,
+      &reply_target,
+      summon.as_deref(),
+      &thread_messages,
+      text,
+    )
+    .await?;
+  }
   let root_posted = opens
     || session_root::retries_opening(
       adapter.as_ref(),
@@ -306,6 +329,9 @@ async fn send(
   // The store appends to its cached event list in place. Release the Arc before the same write.
   drop(chat_events);
   let mut payload = json!({"chars": chars, "chunks": bodies.len(), (REPLY_THREAD): posted_thread});
+  if let Some(reason) = keep_language {
+    payload["keep_language"] = json!(reason);
+  }
   if !thread_reply_findings.is_empty() {
     payload["findings"] = json!(thread_reply_findings);
   }

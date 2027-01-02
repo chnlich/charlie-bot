@@ -37,8 +37,8 @@ use crate::platforms::feishu::client::{FeishuAPIError, FeishuClient, Page, path_
 use crate::platforms::feishu::config::FeishuConfig;
 use crate::platforms::feishu::event::{self, Message};
 use crate::platforms::feishu::fields::{
-  CHAT_ID, CREATE_TIME, MESSAGE_ID, MESSAGE_TYPE, ROOT_ID, SENDER, SENDER_TYPE, TENANT_KEY,
-  THREAD_ID,
+  CHAT_ID, CREATE_TIME, LANGUAGE_TEXT, MESSAGE_ID, MESSAGE_TYPE, ROOT_ID, SENDER, SENDER_TYPE,
+  TENANT_KEY, THREAD_ID,
 };
 use crate::platforms::feishu::members::{self, GroupDirectory, LabelContext};
 use crate::platforms::feishu::mentions;
@@ -343,13 +343,18 @@ pub fn thread_message(item: &Value) -> anyhow::Result<ThreadMessage> {
     .map(|value| value.as_str().context("a message thread_id is not a string"))
     .transpose()?;
   let deleted = item.get("deleted").and_then(Value::as_bool).unwrap_or(false);
-  let text = if deleted {
-    String::new()
+  let (text, prose) = if deleted {
+    (String::new(), String::new())
   } else {
     let message_type = message_type_of(item)?;
     let content = item.get("body").and_then(|body| body.get("content")).and_then(Value::as_str);
     let content = content.with_context(|| format!("message {message_id} has no body content"))?;
-    event::render_text(message_type, content, &event::mentions_of(item)?)?
+    let mentions = event::mentions_of(item)?;
+    (
+      event::render_text(message_type, content, &mentions)?,
+      prose_of(message_type, content, &mentions)
+        .with_context(|| format!("message {message_id} has unreadable content"))?,
+    )
   };
   let is_user = sender_type == "user";
   Ok(ThreadMessage {
@@ -363,9 +368,48 @@ pub fn thread_message(item: &Value) -> anyhow::Result<ThreadMessage> {
       (MESSAGE_TYPE): message_type_of(item)?,
       (CHAT_ID): item.get(CHAT_ID).and_then(Value::as_str),
       (THREAD_ID): thread_id,
+      (LANGUAGE_TEXT): prose,
     })),
     bot_id: (sender_type == "app").then_some(sender_id.clone()),
   })
+}
+
+/// What a person wrote in a message, without mentions: a text message's `text`, and for a rich-text or card message the
+/// strings of its titles and text elements. Code blocks, keys and ids are no prose, and neither is the content of any
+/// other message type, which need not be JSON (a merged forward's is a fixed sentence).
+fn prose_of(
+  message_type: &str,
+  content: &str,
+  mentions: &[event::Mention],
+) -> anyhow::Result<String> {
+  fn collect(value: &Value, out: &mut String) {
+    match value {
+      Value::Array(items) => items.iter().for_each(|item| collect(item, out)),
+      Value::Object(object) if object.get("tag").and_then(Value::as_str) != Some("code_block") => {
+        for (key, value) in object {
+          match value.as_str() {
+            Some(text) if matches!(key.as_str(), "title" | "text" | "content") => {
+              out.push_str(text);
+              out.push('\n');
+            }
+            _ => collect(value, out),
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+  let mut prose = String::new();
+  if !matches!(message_type, "text" | "post" | "interactive") {
+    return Ok(prose);
+  }
+  collect(&serde_json::from_str(content)?, &mut prose);
+  if message_type == "text" {
+    for mention in mentions {
+      prose = prose.replace(&mention.key, " ");
+    }
+  }
+  Ok(prose)
 }
 
 /// A live Feishu history item as a thread message. Deletion tombstones are no longer messages the listener can take.
@@ -386,6 +430,27 @@ impl ThreadAdapter for FeishuThreadAdapter {
   fn own_post_session(&self, message: &ThreadMessage) -> Result<Option<String>, ThreadReplyError> {
     let message_id = message_id_of(&message.id).map_err(ThreadReplyError::failure)?;
     own_post::posted_session(&self.bot.handles.features, &FEISHU, message_id)
+  }
+
+  fn language_text<'a>(&self, message: &'a ThreadMessage) -> &'a str {
+    message
+      .metadata
+      .as_ref()
+      .and_then(|metadata| metadata.get(LANGUAGE_TEXT))
+      .and_then(Value::as_str)
+      .expect("thread_message writes every Feishu message's prose")
+  }
+
+  /// Whether `message` is the bot's own, by its app id: an app post whose sender id is this app's. This identifies a
+  /// post that predates the session record `own_post_session` reads.
+  fn is_bot_post<'a>(
+    &'a self,
+    message: &'a ThreadMessage,
+  ) -> BoxFuture<'a, Result<bool, ThreadReplyError>> {
+    Box::pin(async move {
+      let app_id = self.bot.app_id().map_err(ThreadReplyError::failure)?;
+      Ok(message.bot_id.as_deref() == Some(app_id.as_str()))
+    })
   }
 
   /// A person's name from the group's member list, the operator alias, or the open id; the bot's name on its own

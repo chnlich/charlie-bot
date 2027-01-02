@@ -81,7 +81,10 @@ fn answered_message_id(
 }
 
 /// The thread id of a reply target's origin.
-fn thread_id_of(platform: &ThreadPlatform, origin: &Value) -> Result<String, ThreadReplyError> {
+pub(crate) fn thread_id_of(
+  platform: &ThreadPlatform,
+  origin: &Value,
+) -> Result<String, ThreadReplyError> {
   (platform.listener.thread_of)(origin).ok_or_else(|| {
     ThreadReplyError::failure(format!("the {} origin carries no thread id", platform.name))
   })
@@ -211,7 +214,7 @@ fn named_refusal(code: &str, status: StatusCode, message: &str) -> ThreadReplyEr
 /// The record names `thread_id`, the thread the refused reply was going to; For you pairs a later reply with it.
 /// A reply that answers a summon also gives the record the summon's refusal request id, which `refused_reply` reads.
 /// Nothing reaches the thread. A record that fails to persist fails the call.
-async fn record_refusal(
+pub(crate) async fn record_refusal(
   features: &FeatureContext,
   platform: &ThreadPlatform,
   session_id: &str,

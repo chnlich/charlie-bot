@@ -115,7 +115,7 @@ impl Bot {
 
   /// The readback the CLI prints from posting `text` to the session's Discord thread (`post_reply`).
   pub async fn post_reply(&self, session_id: &str, text: &str) -> Result<Value, ThreadReplyError> {
-    self.post_reply_with_caller_context(session_id, text, None, None, None, None).await
+    self.post_reply_with_caller_context(session_id, text, None, None, None, None, None).await
   }
 }
 

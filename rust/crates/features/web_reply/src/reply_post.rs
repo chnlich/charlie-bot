@@ -137,7 +137,7 @@ async fn post_phases(
     timing.replayed();
     return Ok(web_reply_receipt(existing));
   }
-  if keep_language.is_none() && language_check_holds(snapshot.received_user_texts.as_deref(), text)?
+  if keep_language.is_none() && language_check_holds(snapshot.received_user_texts.as_deref(), text)
   {
     wording.push(reply_holds::LANGUAGE_FINDING.to_string());
   }

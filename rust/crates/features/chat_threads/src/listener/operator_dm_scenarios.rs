@@ -101,6 +101,7 @@ pub(crate) async fn send_with<F: DmFixture>(
     None,
     options.pictures,
     options.agent_session,
+    None,
   )
   .await
 }

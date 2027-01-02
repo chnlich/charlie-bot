@@ -1478,6 +1478,7 @@ async fn one_request_id_posts_once_in_each_discord_thread_it_is_sent_to() {
         Some("reply-run"),
         None,
         None,
+        None,
       )
       .await
       .unwrap()
@@ -1501,4 +1502,63 @@ async fn one_request_id_posts_once_in_each_discord_thread_it_is_sent_to() {
 
   let threads: Vec<String> = home.fake().posts.iter().map(|post| post.0.clone()).collect();
   assert_eq!(threads, [THREAD, OTHER]);
+}
+
+/// A reply whose language differs from the thread's is held (422 `wrong_language`) and posts nothing; the same reply
+/// with `keep_language` posts, its reason on the stored event.
+#[tokio::test]
+async fn a_reply_in_another_language_is_held_and_keep_language_posts() {
+  let home = Home::new(true).await;
+  home
+    .fake()
+    .channel_objects
+    .insert(PARENT.to_string(), json!({"id": PARENT, "type": 0, "name": "general"}));
+  let sid = summon_session_id(GUILD, THREAD);
+  home.thread_session(&sid, origin(THREAD), Some("900000000000000041")).await;
+  let summon = json!({
+    "type": event_types::AGENT_MESSAGE,
+    "content": DISCORD.summon_line,
+    "discord": {"guild_id": GUILD, "channel_id": THREAD, "thread_id": THREAD, "mention_id": MENTION},
+  });
+  crate::test_support::store_claimed_summon(&home.features, &sid, summon, "summon-run").await;
+  home.fake().channels.insert(
+    THREAD.to_string(),
+    vec![
+      summon_message(),
+      thread_message(
+        "900000000000000041",
+        ALLOWED_USER,
+        false,
+        "please check the deploy status for me",
+      ),
+    ],
+  );
+  let bot = Bot::new(Arc::clone(&home.handles), home.api.clone());
+  let reply = "部署已经完成，所有检查都通过了，请查收。";
+
+  let held = bot
+    .post_reply_with_caller_context(&sid, reply, None, None, None, None, None)
+    .await
+    .unwrap_err();
+  assert_eq!(held.status.as_u16(), 422);
+  let crate::thread_entry::ThreadDetail::Structured(detail) = &held.detail else {
+    panic!("the hold names its code: {held}")
+  };
+  assert_eq!(detail["error"], "wrong_language");
+  assert_eq!(detail["expected"], "en");
+  assert!(home.fake().posts.is_empty(), "no reply reaches Discord");
+
+  bot
+    .post_reply_with_caller_context(
+      &sid,
+      reply,
+      None,
+      None,
+      None,
+      None,
+      Some("the operator reads both languages"),
+    )
+    .await
+    .expect("--keep-language posts the reply as written");
+  assert_eq!(home.fake().posts.len(), 1);
 }

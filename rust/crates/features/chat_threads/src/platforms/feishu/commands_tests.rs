@@ -550,7 +550,7 @@ async fn a_refused_reply_is_released_by_the_read_and_the_resend_posts() {
   };
 
   let refused = bot
-    .post_reply_with_caller_context(&session_id, "the answer", None, None, None, None)
+    .post_reply_with_caller_context(&session_id, "the answer", None, None, None, None, None)
     .await
     .unwrap_err();
   assert_eq!(refused.status, StatusCode::PRECONDITION_FAILED);
@@ -560,10 +560,153 @@ async fn a_refused_reply_is_released_by_the_read_and_the_resend_posts() {
   assert_eq!(readback["more_unread"], 0);
 
   bot
-    .post_reply_with_caller_context(&session_id, "the answer", None, None, None, None)
+    .post_reply_with_caller_context(&session_id, "the answer", None, None, None, None, None)
     .await
     .unwrap();
   assert!(posted(&stub), "the resend posts after the read");
+}
+
+/// A reply whose language differs from the thread's is held (422 `wrong_language`) and posts nothing; the same reply
+/// with `keep_language` posts.
+#[tokio::test]
+async fn a_reply_in_another_language_is_held_and_keep_language_posts() {
+  let home = Home::new();
+  let session_id =
+    home.thread_session(SESSION_ID, origin(), Some("1700000001000-om_english")).await;
+  home.store_summon(&session_id, CHAT_ID, "om_summon", "1699999998000-om_summon").await;
+  let english = message(
+    "om_english",
+    "1700000001000",
+    CHAT_ID,
+    Some("omt_summon"),
+    Some("om_summon"),
+    "please check the deploy status for me",
+  );
+  let stub = serve(move |request: &Recorded| {
+    if request.method == "POST" && request.target.ends_with("/reply") {
+      Answer::json(json!({"code": 0, "data": {"message_id": "om_posted"}}))
+    } else if request.target.starts_with("/open-apis/im/v1/messages/om_summon") {
+      response_items(vec![message(
+        "om_summon",
+        "1699999998000",
+        CHAT_ID,
+        Some("omt_summon"),
+        None,
+        "summon",
+      )])
+    } else if request.target.contains("/members") {
+      Answer::json(
+        json!({"code": 0, "data": {"items": [{"member_id": USER_ID}], "has_more": false}}),
+      )
+    } else {
+      list(vec![english.clone()], false, None)
+    }
+  })
+  .await;
+  let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
+  let reply = "部署已经完成，所有检查都通过了，请查收。";
+  let posted = |stub: &Stub| {
+    stub
+      .requests
+      .lock()
+      .expect("the request log is not poisoned")
+      .iter()
+      .any(|request| request.method == "POST" && request.target.ends_with("/reply"))
+  };
+
+  let held = bot
+    .post_reply_with_caller_context(&session_id, reply, None, None, None, None, None)
+    .await
+    .unwrap_err();
+  assert_eq!(held.status, StatusCode::UNPROCESSABLE_ENTITY);
+  let ThreadDetail::Structured(detail) = &held.detail else {
+    panic!("the hold names its code: {held}")
+  };
+  assert_eq!(detail["error"], "wrong_language");
+  assert_eq!(detail["expected"], "en");
+  assert!(!posted(&stub), "a held reply posts nothing");
+
+  bot
+    .post_reply_with_caller_context(
+      &session_id,
+      reply,
+      None,
+      None,
+      None,
+      None,
+      Some("the operator reads both languages"),
+    )
+    .await
+    .expect("--keep-language posts the reply as written");
+  assert!(posted(&stub), "the kept reply posts");
+}
+
+/// A rich-text question sets the reply's language by its text elements: the JSON around them and the mention of a
+/// Chinese-named bot count for nothing, so a Chinese reply posts and an English one is held.
+#[tokio::test]
+async fn a_rich_text_question_sets_the_reply_language_by_its_prose() {
+  let home = Home::new();
+  let session_id = home.thread_session(SESSION_ID, origin(), Some("1700000001000-om_rich")).await;
+  home.store_summon(&session_id, CHAT_ID, "om_summon", "1699999998000-om_summon").await;
+  let mut rich =
+    message("om_rich", "1700000001000", CHAT_ID, Some("omt_summon"), Some("om_summon"), "");
+  rich["msg_type"] = json!("post");
+  rich["body"]["content"] = json!(
+    json!({"title": "", "content": [[
+      {"tag": "at", "user_id": "@_user_1", "user_name": "测试机器人助手"},
+      {"tag": "text", "text": "帮我看一下部署有没有完成"},
+    ]]})
+    .to_string()
+  );
+  let mut bare =
+    message("om_summon", "1699999998000", CHAT_ID, Some("omt_summon"), None, "@_user_1");
+  bare["mentions"] = json!([{"key": "@_user_1", "id": "ou_bot", "name": "测试机器人助手"}]);
+  let stub = serve(move |request: &Recorded| {
+    if request.method == "POST" && request.target.ends_with("/reply") {
+      Answer::json(json!({"code": 0, "data": {"message_id": "om_posted"}}))
+    } else if request.target.starts_with("/open-apis/im/v1/messages/om_summon") {
+      response_items(vec![bare.clone()])
+    } else if request.target.contains("/members") {
+      Answer::json(
+        json!({"code": 0, "data": {"items": [{"member_id": USER_ID}], "has_more": false}}),
+      )
+    } else {
+      list(vec![rich.clone()], false, None)
+    }
+  })
+  .await;
+  let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
+
+  let held = bot
+    .post_reply_with_caller_context(
+      &session_id,
+      "The deploy finished an hour ago and every check passed.",
+      None,
+      None,
+      None,
+      None,
+      None,
+    )
+    .await
+    .unwrap_err();
+  let ThreadDetail::Structured(detail) = &held.detail else {
+    panic!("the hold names its code: {held}")
+  };
+  assert_eq!(detail["expected"], "zh");
+  assert_eq!(detail["basis"], "message");
+
+  bot
+    .post_reply_with_caller_context(
+      &session_id,
+      "部署已经完成，所有检查都通过了，请查收。",
+      None,
+      None,
+      None,
+      None,
+      None,
+    )
+    .await
+    .expect("a Chinese reply follows the Chinese rich-text question");
 }
 
 /// A top-level summon's first reply passes the gate. Its topic has no thread until the reply creates one, so the thread
@@ -599,7 +742,7 @@ async fn a_top_level_summons_first_reply_passes_the_gate() {
   let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
 
   bot
-    .post_reply_with_caller_context(&session_id, "the answer", None, None, None, None)
+    .post_reply_with_caller_context(&session_id, "the answer", None, None, None, None, None)
     .await
     .expect("the first reply to a top-level summon passes the gate");
 
@@ -636,7 +779,7 @@ async fn an_answered_summon_missing_from_the_topic_read_is_refused_by_name() {
   let bot = Bot::new(Arc::clone(&home.handles), stub.base_url.clone());
 
   let refused = bot
-    .post_reply_with_caller_context(&session_id, "the answer", None, None, None, None)
+    .post_reply_with_caller_context(&session_id, "the answer", None, None, None, None, None)
     .await
     .unwrap_err();
 
@@ -710,6 +853,7 @@ async fn one_request_id_posts_once_in_each_feishu_topic_it_is_sent_to() {
         "the answer",
         Some(thread),
         Some("reply-run"),
+        None,
         None,
         None,
       )

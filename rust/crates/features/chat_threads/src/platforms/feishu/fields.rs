@@ -23,6 +23,8 @@ pub const SENDER: &str = "sender";
 pub const SENDER_TYPE: &str = "sender_type";
 /// A thread message's type, carried in its metadata from the message list's `msg_type` to the readback.
 pub const MESSAGE_TYPE: &str = "message_type";
+/// The prose of a thread message, carried in its metadata for the reply-language check.
+pub const LANGUAGE_TEXT: &str = "language_text";
 /// A message's creation time, in milliseconds as Feishu writes it.
 pub const CREATE_TIME: &str = "create_time";
 /// The read view's self mark: `true` on a message this bot's own app posted. Other messages carry no mark.

@@ -36,7 +36,7 @@ fn list(items: Vec<Value>) -> Answer {
   Answer::json(json!({"code": 0, "data": {"items": items, "has_more": false}}))
 }
 
-/// A read of a thread that holds the root, the bot's own post, another bot's post and a person's post. The stub
+/// A read of a thread that holds the root, another bot's post, a person's post and the bot's own post. The stub
 /// answers the bot-info call with `bot_status` and `bot_body`, and the thread list with those four messages.
 async fn read_a_thread_with_bot_info(bot_status: u16, bot_body: Value) -> Value {
   let home = Home::new();
@@ -44,9 +44,9 @@ async fn read_a_thread_with_bot_info(bot_status: u16, bot_body: Value) -> Value 
   let session_id = home.thread_session(SESSION_ID, origin(), Some(read_point)).await;
   let items = vec![
     message("om_plain", "1700000000000", "user", USER_ID),
-    message("om_own", "1700000000001", "app", OWN_APP_ID),
     message("om_other", "1700000000002", "app", OTHER_APP_ID),
     message("om_person", "1700000000003", "user", USER_ID),
+    message("om_own", "1700000000004", "app", OWN_APP_ID),
   ];
   let stub = serve(move |request| {
     if request.target.starts_with(BOT_INFO_PATH) {

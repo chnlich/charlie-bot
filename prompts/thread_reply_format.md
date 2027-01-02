@@ -25,9 +25,12 @@ file holds there too.
 
 ## Language
 
-Answer in the language of the message the reply answers. A message with no language of its own (a bare mention, link or
-number) follows the thread's latest human message, else English. A linked page uses the same language. This rule holds for
-every summoner, the operator included; the summon line and this contract set no reply language.
+Answer in the language of the message the reply answers. A message with no language of its own (a bare mention, link,
+number or emoji), and a post that answers no new message, follows the thread's latest message that has one, bot posts
+such as alerts included, else English. A linked page uses the same language. A direct message that a session starts to
+the operator uses the language the operator types in that session's own chat, else English. This rule holds for every
+summoner, the operator included, and ahead of a general language preference in resident memory; the summon line and this
+contract set no reply language.
 
 ## Delivery
 

@@ -97,6 +97,7 @@ async fn two_pictures_upload_before_the_text_and_share_into_the_reply_thread_aft
     None,
     &[first, second],
     None,
+    None,
   )
   .await
   .expect("the reply posts with its pictures");
@@ -161,6 +162,7 @@ async fn a_picture_that_slack_refuses_to_take_posts_no_text() {
     None,
     None,
     &[picture],
+    None,
     None,
   )
   .await
@@ -267,6 +269,7 @@ async fn a_refused_share_leaves_no_text_and_a_retry_posts_one_text_with_its_pict
     None,
     pictures,
     None,
+    None,
   )
   .await
   .unwrap_err();
@@ -293,6 +296,7 @@ async fn a_refused_share_leaves_no_text_and_a_retry_posts_one_text_with_its_pict
     Some(REQUEST_ID),
     None,
     pictures,
+    None,
     None,
   )
   .await
@@ -326,6 +330,7 @@ async fn a_second_reply_after_a_reply_with_pictures_passes_the_stale_check() {
     None,
     &[picture],
     None,
+    None,
   )
   .await
   .expect("the reply with its picture posts");
@@ -340,6 +345,7 @@ async fn a_second_reply_after_a_reply_with_pictures_passes_the_stale_check() {
     None,
     None,
     &[],
+    None,
     None,
   )
   .await
@@ -370,6 +376,7 @@ async fn a_text_that_slack_will_not_take_back_is_named_as_staying_in_the_thread(
     Some(REQUEST_ID),
     None,
     &[picture],
+    None,
     None,
   )
   .await
@@ -409,6 +416,7 @@ async fn a_text_chunk_that_slack_refuses_takes_back_the_chunks_posted_before_it(
     Some(REQUEST_ID),
     None,
     &[picture],
+    None,
     None,
   )
   .await
@@ -454,6 +462,7 @@ async fn a_thread_read_that_fails_during_a_chunk_takes_back_the_chunks_posted_be
     Some(REQUEST_ID),
     None,
     &[picture],
+    None,
     None,
   )
   .await

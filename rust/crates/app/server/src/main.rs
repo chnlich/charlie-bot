@@ -397,6 +397,8 @@ async fn run(
     }
   };
   clock.segment("store");
+  // Beside the steps below: the first index build takes the task states from these rows.
+  store.start_state_seed();
   // Before anything reads or appends a history. No request is served yet, so nothing waits on the repair's reads.
   store.repair_cut_recycles().await;
   clock.segment("recycle_repair");

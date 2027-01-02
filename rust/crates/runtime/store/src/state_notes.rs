@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex as StdMutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use charliebot_state_db::FileMark;
+use charliebot_state_db::{FileMark, SessionSeed};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::lock::lock;
@@ -148,6 +149,30 @@ impl StateRebuilds {
   }
 }
 
+/// The load's answer: every row or why there is none, and how long it took.
+pub(crate) type SeedLoad = (Result<HashMap<String, SessionSeed>, String>, Duration);
+
+/// The rows the first index build may take its task states from ([`crate::state_seed`]).
+#[derive(Default)]
+pub(crate) struct StateSeed {
+  pub(crate) pending: StdMutex<Option<PendingSeed>>,
+  pub(crate) used: StdMutex<SeedUse>,
+}
+
+pub(crate) struct PendingSeed {
+  pub(crate) load: JoinHandle<SeedLoad>,
+  /// Recovery has finished, so the next index build may use the rows.
+  pub(crate) armed: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct SeedUse {
+  /// The database was found damaged: no row may answer any more.
+  pub(crate) condemned: bool,
+  /// The sessions whose cached state came from a row.
+  pub(crate) sessions: HashSet<String>,
+}
+
 /// The live writer's in-memory side: the pending notes, the database halt, the fault record and the rebuild
 /// report. A note call is a map insert under a lock the database work never holds, and a condvar wake.
 pub(crate) struct StateLive {
@@ -158,6 +183,7 @@ pub(crate) struct StateLive {
   pub(crate) faults: Arc<StateFaults>,
   /// The damaged-file rebuild's operator message, sent as the file is set aside.
   pub(crate) rebuilds: StateRebuilds,
+  pub(crate) seed: StateSeed,
   /// Set when the database file itself is found damaged: no further writes are attempted until the next start's
   /// rebuild.
   db_halted: AtomicBool,
@@ -173,6 +199,7 @@ impl StateLive {
       ended: StdMutex::new(None),
       faults: Arc::new(StateFaults::new(home)),
       rebuilds: StateRebuilds::new(),
+      seed: StateSeed::default(),
       db_halted: AtomicBool::new(false),
       comparison_tried: AtomicBool::new(false),
     }

@@ -556,6 +556,7 @@ impl Store {
     let opened = match StateDb::open(&path, options()) {
       Ok(db) => Ok(db),
       Err(error) if rebuild_damaged && error.is_damage() => {
+        self.discard_seeded_states();
         let aside = self.set_aside_damaged_state_db()?;
         // The operator hears as the file is set aside, not when the import ends: a stop or a failed import
         // between the two still leaves the message sent. It shares nothing with the fault record.
@@ -642,6 +643,7 @@ impl Store {
       Err(error) => {
         if state_db_damage(error) {
           self.state_live.halt_db();
+          self.discard_seeded_states();
           self.note_state_fault(format!(
             "state.sqlite3 is damaged ({error:#}); writes to it stopped and the next server start rebuilds it"
           ));

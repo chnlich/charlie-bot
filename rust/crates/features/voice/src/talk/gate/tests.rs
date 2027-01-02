@@ -148,6 +148,29 @@ async fn three_drops_in_a_row_open_the_gate_and_a_match_between_them_does_not() 
   assert_eq!(say(&mut gate, 20).await, (frames(20), false), "the gate stays open");
 }
 
+#[tokio::test]
+async fn a_match_while_the_gate_is_open_closes_it_again() {
+  let mut gate = gate(&[PERSON, OTHER, OTHER, OTHER, PERSON, OTHER]);
+  say(&mut gate, 20).await;
+  for _ in 0..3 {
+    assert!(say(&mut gate, 20).await.1, "another voice drops");
+  }
+  assert_eq!(say(&mut gate, 20).await, (frames(20), false), "the person's voice passes");
+  assert!(say(&mut gate, 20).await.1, "the gate drops the next other voice");
+}
+
+#[tokio::test]
+async fn an_open_gate_passes_until_a_match() {
+  let mut gate = gate(&[PERSON, OTHER, OTHER, OTHER, OTHER, OTHER]);
+  say(&mut gate, 20).await;
+  for _ in 0..3 {
+    assert!(say(&mut gate, 20).await.1);
+  }
+  for _ in 0..2 {
+    assert_eq!(say(&mut gate, 20).await, (frames(20), false), "no match has come");
+  }
+}
+
 /// The frames of an utterance whose connection is lost before its end mark.
 async fn cut_off(gate: &mut Gate, tenths: usize) -> bool {
   let mut dropped = false;

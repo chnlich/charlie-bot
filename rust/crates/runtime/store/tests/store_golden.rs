@@ -136,11 +136,12 @@ async fn store_operations_write_identical_files_and_read_each_others_output() {
         }
         "persist_native_anchor_provenance" => {
           rust_store
-            .persist_native_anchor_provenance(
+            .record_native_anchor_with_reset(
               SESSION_ID,
               "new-prompt-hash",
               "new-backend",
               Some("new-model"),
+              false,
             )
             .await
             .unwrap();

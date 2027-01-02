@@ -1146,28 +1146,7 @@ impl Store {
     Ok(saved.and_then(|meta| meta.native_backend))
   }
 
-  /// Persist provenance for the held native conversation.
-  pub async fn persist_native_anchor_provenance(
-    &self,
-    session_id: &str,
-    prompt_hash: &str,
-    native_backend: &str,
-    model: Option<&str>,
-  ) -> StoreResult<()> {
-    let since = self.refusals();
-    {
-      let _guard = self.lock_for(session_id).await;
-      self.persist_native_anchor_provenance_locked(
-        session_id,
-        prompt_hash,
-        native_backend,
-        model,
-      )?;
-    }
-    self.wait_written(since)
-  }
-
-  /// [`Store::persist_native_anchor_provenance`] for a caller that holds the session's metadata lock.
+  /// Persist provenance for the held native conversation, for a caller that holds the session's metadata lock.
   pub(crate) fn persist_native_anchor_provenance_locked(
     &self,
     session_id: &str,

@@ -70,11 +70,12 @@ async fn a_continued_manager_turn_reads_only_the_newest_of_many_past_runs() {
   let snapshot = PromptSnapshot::default();
   features
     .store
-    .persist_native_anchor_provenance(
+    .record_native_anchor_with_reset(
       &meta.id,
       &snapshot.prompt_hash(),
       &option.id,
       Some(&option.model),
+      false,
     )
     .await
     .unwrap();

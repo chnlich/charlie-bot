@@ -19,6 +19,7 @@ use crate::StoreResult;
 use crate::compact::CompactValue;
 use crate::control_events::REQUEST_EVENT_CORE_FIELDS;
 use crate::event_types::{ChatEvent, SharedChatEvent};
+use crate::fact_scan::is_chat_content;
 use crate::metadata::UtcDateTime;
 use crate::run_facts::{RunFacts, launch_withheld_stop_request_id};
 use crate::run_record::RunRecord;
@@ -74,6 +75,11 @@ pub(crate) fn message_row_static(
 ) -> Option<(MessageRow, bool)> {
   let id = event.get("id").and_then(CompactValue::as_str)?;
   let event_type = event.get("type").and_then(CompactValue::as_str)?;
+  // Chat content is no row, whatever fields it carries: the fact scan keeps only its `id` and
+  // `type`, so the full event and its stand-in must give the same answer.
+  if is_chat_content(event_type, event.get("content").is_some_and(CompactValue::is_string)) {
+    return None;
+  }
   let input = admits_input(event);
   let request_id = event.get(event_types::REQUEST_ID).and_then(CompactValue::as_str);
   // Inputs and request events are rows; a stop request is one even when it carries no request id.
@@ -479,11 +485,11 @@ pub(crate) struct MessageSig {
   pub marks: u64,
 }
 
-/// Parse a `msg_sig` of this version's form `m2:<lines>:<events>:<last id hash>:<marks hash>`.
-/// `None` for the `m1` text and anything else, which owes a whole derivation.
+/// Parse a `msg_sig` of this version's form `m3:<lines>:<events>:<last id hash>:<marks hash>`.
+/// `None` for an older version's text and anything else, which owes a whole derivation.
 pub(crate) fn parse_message_sig(text: &str) -> Option<MessageSig> {
   let mut parts = text.split(':');
-  if parts.next()? != "m2" {
+  if parts.next()? != "m3" {
     return None;
   }
   let position = MessagePosition {
@@ -498,9 +504,10 @@ pub(crate) fn parse_message_sig(text: &str) -> Option<MessageSig> {
   Some(MessageSig { position, marks })
 }
 
-/// The `msg_sig` text of `position` written under `marks`.
+/// The `msg_sig` text of `position` written under `marks`. The leading `m3` versions the
+/// derivation: a change to what the rows hold bumps it and re-derives every session once.
 pub(crate) fn message_sig_text(position: &MessagePosition, marks: u64) -> String {
-  format!("m2:{}:{}:{:016x}:{:016x}", position.lines, position.events, position.last, marks)
+  format!("m3:{}:{}:{:016x}:{:016x}", position.lines, position.events, position.last, marks)
 }
 
 /// One mark's share of [`marks_hash`]: a hash of its tag and text, so each mark replaces its own.

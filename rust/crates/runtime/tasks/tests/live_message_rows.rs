@@ -142,9 +142,39 @@ impl History {
     let _ = self.harness.dispatcher.finish_run(&self.session, run, outcome).await;
   }
 
+  /// Chat content a real log holds: every type the fact scan keeps as a stand-in, and a `user`
+  /// line whose content is not a string. Each carries a `request_id`, which the full event would
+  /// turn into a message row were the rule not shared with the scan.
+  async fn chat(&mut self) {
+    const KINDS: [&str; 9] = [
+      event_types::ASSISTANT,
+      event_types::SYSTEM,
+      event_types::RESULT,
+      event_types::TOOL_USE,
+      event_types::TOOL_RESULT,
+      event_types::THINKING,
+      event_types::RATE_LIMIT_EVENT,
+      event_types::MASTER_DONE,
+      event_types::USER,
+    ];
+    for _ in 0..1 + self.rng.below(3) {
+      let kind = KINDS[self.rng.below(KINDS.len())];
+      let id = self.fresh_id("chat");
+      let request_id = format!("req_{id}");
+      let content = if kind == event_types::USER {
+        json!([{"type": "text", "text": "made up"}])
+      } else {
+        json!("made up")
+      };
+      self
+        .append(json!({"id": id, "type": kind, "content": content, "request_id": request_id}))
+        .await;
+    }
+  }
+
   /// One random step. `drain` runs the live writer, for the steps that need it between two writes.
   async fn step(&mut self, drain: &impl Fn(&Harness)) {
-    let choice = self.rng.below(20);
+    let choice = self.rng.below(26);
     match choice {
       0..=3 => self.send().await,
       4 => {
@@ -238,6 +268,7 @@ impl History {
           self.append(copy).await;
         }
       }
+      19..=24 => self.chat().await,
       _ => {
         // A rolled back append followed by another one.
         let path = self.harness.store.chat_events_path(&self.session);
@@ -249,12 +280,14 @@ impl History {
             "content": "a made-up line that the disk loses"}))
           .await;
         drain(&self.harness);
+        // Evict while the file still matches the cache: an eviction seals the folded facts under the
+        // file's identity at that moment.
+        self.harness.store.evict_recovery_history(&self.session);
         fs::OpenOptions::new()
           .write(true)
           .open(&path)
           .and_then(|file| file.set_len(before))
           .expect("the log truncates");
-        self.harness.store.evict_recovery_history(&self.session);
         self.send().await;
       }
     }
@@ -298,10 +331,20 @@ impl History {
 /// Run `steps` random steps of one history. With `drop_fold`, a second store with no fold writes each drain.
 async fn run_history(seed: u64, steps: usize, drop_fold: bool) {
   let mut history = History::new(seed).await;
+  let session = history.session.clone();
   let drain = move |harness: &Harness| {
+    // The writer's event cache is warm, as a serving store's is: its passes fold the full events
+    // while the file derivation still sees the scan's stand-ins.
     if drop_fold {
-      harness.store.drain_state_notes_through(&fresh_store(harness));
+      let writer = fresh_store(harness);
+      if !writer.holds_cached_history(&session) {
+        let _ = writer.load_chat_events_sync(&session);
+      }
+      harness.store.drain_state_notes_through(&writer);
     } else {
+      if !harness.store.holds_cached_history(&session) {
+        let _ = harness.store.load_chat_events_sync(&session);
+      }
       harness.store.drain_state_notes_through(&harness.store);
     }
   };
@@ -335,4 +378,49 @@ async fn live_rows_follow_many_random_histories() {
     run_history(seed, 150, false).await;
     run_history(seed, 60, true).await;
   }
+}
+
+/// The chat-content lines a real log holds: every type the fact scan keeps as a stand-in, each
+/// with a `request_id`, and a `user` line whose content is a list. The live writer folds the full
+/// events on a warm cache and the file derivation sees their stand-ins; neither gives them a row.
+#[tokio::test]
+async fn chat_content_lines_get_no_message_row() {
+  let seed = 0x5eed_4321;
+  let mut history = History::new(seed).await;
+  let drain = |harness: &Harness| harness.store.drain_state_notes_through(&harness.store);
+  drain(&history.harness);
+  for kind in [
+    event_types::ASSISTANT,
+    event_types::SYSTEM,
+    event_types::RESULT,
+    event_types::TOOL_USE,
+    event_types::TOOL_RESULT,
+    event_types::THINKING,
+    event_types::RATE_LIMIT_EVENT,
+    event_types::MASTER_DONE,
+  ] {
+    let id = history.fresh_id("chat");
+    let request_id = format!("req_{id}");
+    history
+      .append(json!({"id": id, "type": kind, "content": "made up", "request_id": request_id}))
+      .await;
+  }
+  let id = history.fresh_id("chat");
+  let request_id = format!("req_{id}");
+  history
+    .append(json!({
+      "id": id,
+      "type": "user",
+      "content": [{"type": "text", "text": "made up"}],
+      "request_id": request_id,
+    }))
+    .await;
+  history.send().await;
+  // A serving store's event cache is warm: the live passes fold the full events while the file
+  // derivation sees the scan's stand-ins.
+  history.harness.store.load_chat_events_sync(&history.session).unwrap();
+  drain(&history.harness);
+  let (stored, _, _) = history.harness.store.message_rows_for_test(&history.session).unwrap();
+  assert!(stored.iter().all(|row| !row.contains("chat-")), "{stored:?}");
+  history.assert_rows_follow(&history.harness.store, seed, 0);
 }

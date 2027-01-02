@@ -5850,6 +5850,7 @@ fn refused_option(id: &str) -> BackendOption {
     backend_type: id.to_string(),
     type_fields: Mapping::new(),
     visible: true,
+    manager_turns_only: false,
   }
 }
 
@@ -6674,6 +6675,7 @@ fn devin_option() -> BackendOption {
     backend_type: "devin".to_string(),
     type_fields: Mapping::new(),
     visible: true,
+    manager_turns_only: false,
   }
 }
 

@@ -346,6 +346,7 @@ fn feature_context_at(
       backend_type: backend_type.to_string(),
       type_fields: type_fields.clone(),
       visible: true,
+      manager_turns_only: false,
     });
   }
   let (pools, calls) = declared_pools(entries.iter().map(|(id, _, _)| id.to_string()).collect());

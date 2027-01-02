@@ -132,5 +132,6 @@ fn backend_option(backend_type: &str) -> BackendOption {
     backend_type: backend_type.to_string(),
     type_fields: option_fields(backend_type),
     visible: true,
+    manager_turns_only: false,
   }
 }

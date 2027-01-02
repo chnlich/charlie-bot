@@ -413,8 +413,9 @@ mod option;
 pub use option::{
   BACKENDS_CALLS_KEY, BACKENDS_FIELD_NAMES, BACKENDS_KEY, BACKENDS_OPTIONS_KEY, BACKENDS_POOLS_KEY,
   BACKENDS_ROUTING_KEY, BackendOption, CREDENTIAL_KEY, OPTION_BILLING_KEY, OPTION_ID_KEY,
-  OPTION_LABEL_KEY, OPTION_MODEL_KEY, OPTION_PROMPT_OVERLAY_KEY, OPTION_SHARED_FIELD_NAMES,
-  OPTION_TYPE_KEY, OPTION_VISIBLE_KEY, POOL_MEMBERS_KEY, PoolBilling, SESSION_CALL_TARGET,
+  OPTION_LABEL_KEY, OPTION_MANAGER_TURNS_ONLY_KEY, OPTION_MODEL_KEY, OPTION_PROMPT_OVERLAY_KEY,
+  OPTION_SHARED_FIELD_NAMES, OPTION_TYPE_KEY, OPTION_VISIBLE_KEY, POOL_MEMBERS_KEY, PoolBilling,
+  SESSION_CALL_TARGET,
 };
 mod pool;
 pub use pool::{PoolConfig, PoolMember};
@@ -1597,16 +1598,16 @@ fn parse_option(
       value.clone(),
     )?),
   };
-  let visible = match entry.get(OPTION_VISIBLE_KEY) {
-    None | Some(Value::Null) => true,
-    Some(Value::Bool(flag)) => *flag,
-    Some(other) => {
-      return Err(ConfigError(format!(
-        "{location}.{OPTION_VISIBLE_KEY}: expected a boolean, got {}",
-        yaml_value_kind(other)
-      )));
-    }
+  let boolean = |key: &str, default: bool| match entry.get(key) {
+    None | Some(Value::Null) => Ok(default),
+    Some(Value::Bool(flag)) => Ok(*flag),
+    Some(other) => Err(ConfigError(format!(
+      "{location}.{key}: expected a boolean, got {}",
+      yaml_value_kind(other)
+    ))),
   };
+  let visible = boolean(OPTION_VISIBLE_KEY, true)?;
+  let manager_turns_only = boolean(OPTION_MANAGER_TURNS_ONLY_KEY, false)?;
   let type_fields: Mapping = entry
     .iter()
     .filter(|(key, _)| !key.as_str().is_some_and(|name| OPTION_SHARED_FIELD_NAMES.contains(&name)))
@@ -1621,6 +1622,7 @@ fn parse_option(
     backend_type,
     type_fields,
     visible,
+    manager_turns_only,
   })
 }
 
@@ -1796,6 +1798,7 @@ mod tests {
       backend_type: "opencode".to_string(),
       type_fields: Mapping::new(),
       visible: true,
+      manager_turns_only: false,
     };
     assert_eq!(
       option.required_model("backend").unwrap_err(),
@@ -1861,6 +1864,17 @@ voice: {}
       ]
     );
     assert!(cfg.backends.picker_visible("claude-fable") && cfg.backends.picker_visible("pool"));
+  }
+
+  #[test]
+  fn a_manager_turns_only_value_that_is_not_a_boolean_names_the_option_and_the_field() {
+    let home =
+      home_with(&VISIBILITY.replace("      visible: false", "      manager_turns_only: certainly"));
+    let error = load(&home).unwrap_err().to_string();
+    assert!(
+      error.contains("manager_turns_only: expected a boolean") && error.contains("claude-fable"),
+      "{error}"
+    );
   }
 
   #[test]

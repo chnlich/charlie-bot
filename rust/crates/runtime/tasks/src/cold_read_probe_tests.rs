@@ -259,6 +259,7 @@ fn probe_cfg(ids: [&str; 2]) -> CharlieBotConfig {
       backend_type: "failing-probe".to_string(),
       type_fields: Mapping::new(),
       visible: true,
+      manager_turns_only: false,
     })
     .collect();
   CharlieBotConfig {

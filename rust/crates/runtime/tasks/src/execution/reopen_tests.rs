@@ -63,6 +63,7 @@ fn option_of(backend_type: &str, id: &str, model: &str) -> BackendOption {
     backend_type: backend_type.to_string(),
     type_fields: Default::default(),
     visible: true,
+    manager_turns_only: false,
   }
 }
 

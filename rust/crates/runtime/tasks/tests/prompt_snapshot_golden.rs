@@ -226,6 +226,7 @@ fn block_order(role: &Role) -> Vec<String> {
     backend_type: "synthetic".to_string(),
     type_fields: Mapping::new(),
     visible: true,
+    manager_turns_only: false,
   };
   let (overlay, _declared) = resolve_launch_overlay(&option);
   let chain: Vec<ChainLink> = role

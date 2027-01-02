@@ -346,15 +346,13 @@ pub fn relay_cap_refusal(
   }
   let exhausted = decision == RELAY_REJECTED && destination.is_none();
   let selector = pool.selector(cfg);
-  let detail = selector.exhausted_message(&option.id, &SelectionContext::new(now))?;
+  // The run already has `option`: these reads are of its logins.
+  let logins = SelectionContext::new(now).admitting_manager_turns_only(true);
+  let detail = selector.exhausted_message(&option.id, &logins)?;
   Ok(Some(LaunchRefused {
     message: relay_limit_message(cap, &detail),
     failure: if exhausted { MemberFailure::Quota } else { MemberFailure::Other },
-    resets_at: if exhausted {
-      selector.cooling_until(&option.id, &SelectionContext::new(now))?
-    } else {
-      None
-    },
+    resets_at: if exhausted { selector.cooling_until(&option.id, &logins)? } else { None },
   }))
 }
 

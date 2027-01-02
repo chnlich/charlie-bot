@@ -598,6 +598,7 @@ fn the_provider_reads_a_logins_usage_on_demand_with_one_request() {
     backend_type: "cc-claude".to_string(),
     type_fields: Default::default(),
     visible: true,
+    manager_turns_only: false,
   };
   let stored = provider.read_usage(&cfg, &option, "invite-1", UtcDateTime::now()).unwrap().unwrap();
   let used = stored.windows.iter().map(|window| window.utilization).collect::<Vec<_>>();

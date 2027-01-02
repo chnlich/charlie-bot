@@ -945,8 +945,7 @@ pub(crate) async fn run_cc(
   let option = match resolve_run_option(item) {
     Ok(option) => option,
     Err(error) => {
-      let message =
-        unresolved::turn_message(&item.callbacks.pool, &item.cfg, &metadata.backend, &error)?;
+      let message = unresolved::turn_message(&item.callbacks.pool, &item.cfg, &metadata, &error)?;
       tracing::error!(
         target: "charliebot_tasks",
         session = %metadata.id,

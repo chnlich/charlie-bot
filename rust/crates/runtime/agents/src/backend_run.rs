@@ -365,6 +365,7 @@ mod tests {
       backend_type: type_names::CC_CLAUDE.into(),
       type_fields: Default::default(),
       visible: true,
+      manager_turns_only: false,
     };
     let start = RunStart::New(identity);
     let (sid, launch) = launch_for_option(&base, &start, Some("/tmp/acct"));
@@ -438,6 +439,7 @@ mod tests {
       backend_type: backend_type.into(),
       type_fields: Default::default(),
       visible: true,
+      manager_turns_only: false,
     }
   }
 

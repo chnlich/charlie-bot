@@ -99,6 +99,7 @@ fn backend_option(prompt_overlay: Option<&str>) -> BackendOption {
     backend_type: "codex".to_string(),
     type_fields: Mapping::new(),
     visible: true,
+    manager_turns_only: false,
   }
 }
 

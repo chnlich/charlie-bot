@@ -85,6 +85,7 @@ fn endpoint_backend(type_fields: &str) -> Box<dyn AgentBackend> {
     backend_type: TYPE_NAME.to_string(),
     type_fields: serde_yaml::from_str(type_fields).unwrap(),
     visible: true,
+    manager_turns_only: false,
   };
   let home = tempfile::tempdir().unwrap();
   let cfg = RuntimeHooks::new().load_config(home.path()).unwrap();

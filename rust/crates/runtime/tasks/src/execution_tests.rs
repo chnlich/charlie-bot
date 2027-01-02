@@ -67,6 +67,7 @@ fn manager_native_continuation_requires_anchor_backend_and_model_match() {
     backend_type: "synthetic".to_string(),
     type_fields: Default::default(),
     visible: true,
+    manager_turns_only: false,
   };
   // Entries that differ from `option` in one thing each, and one that differs only in what keeps the conversation.
   let entry = |id: &str, fields: &[(&str, &str)]| {
@@ -346,6 +347,7 @@ async fn launch_history_helpers_reuse_one_facts_fold_and_shared_event_list() {
     backend_type: "cc-claude".to_string(),
     type_fields: Default::default(),
     visible: true,
+    manager_turns_only: false,
   };
   let snapshot = PromptSnapshot::default();
   let before: HistoryWork = features.store.history_work();

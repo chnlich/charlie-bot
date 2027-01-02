@@ -1404,6 +1404,7 @@ async fn a_finished_manager_turn_persists_its_observation_before_master_done_and
     backend_type: "synthetic".to_string(),
     type_fields: Mapping::new(),
     visible: true,
+    manager_turns_only: false,
   };
   let on_finish = adapter.manager_finish_recorder(
     &task,
@@ -1478,6 +1479,7 @@ async fn a_turn_end_that_lands_while_the_recorder_waits_is_not_written_twice() {
     backend_type: "synthetic".to_string(),
     type_fields: Mapping::new(),
     visible: true,
+    manager_turns_only: false,
   };
   let on_finish = adapter.manager_finish_recorder(
     &task,

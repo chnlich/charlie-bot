@@ -108,6 +108,7 @@ pub(crate) fn pool_failover_backends() -> BackendsConfig {
     backend_type: "synthetic".to_string(),
     type_fields: Default::default(),
     visible: true,
+    manager_turns_only: false,
   };
   BackendsConfig {
     entries: Default::default(),

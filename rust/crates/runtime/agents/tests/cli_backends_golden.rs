@@ -559,6 +559,7 @@ fn option_of(case: &Value) -> BackendOption {
     )
     .unwrap(),
     visible: true,
+    manager_turns_only: false,
   }
 }
 

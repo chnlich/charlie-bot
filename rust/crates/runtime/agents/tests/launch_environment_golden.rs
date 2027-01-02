@@ -248,6 +248,7 @@ fn backend_option(backend_type: &str) -> BackendOption {
     backend_type: backend_type.to_string(),
     type_fields: Mapping::new(),
     visible: true,
+    manager_turns_only: false,
   }
 }
 

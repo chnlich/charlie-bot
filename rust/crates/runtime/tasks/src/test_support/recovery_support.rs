@@ -186,6 +186,7 @@ impl Scripts {
       backend_type: backend_type.to_string(),
       type_fields,
       visible: true,
+      manager_turns_only: false,
     }
   }
 
@@ -438,6 +439,7 @@ pub fn script_option(id: &str, script: &str) -> BackendOption {
     backend_type: BACKEND_TYPE.to_string(),
     type_fields,
     visible: true,
+    manager_turns_only: false,
   }
 }
 

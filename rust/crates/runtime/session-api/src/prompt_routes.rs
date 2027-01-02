@@ -7,7 +7,6 @@ use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use charliebot_agents::slot_selector::SelectionContext;
 use charliebot_compat::responses;
 use charliebot_compat::routing::get_only;
 use charliebot_core::run_kind::RunKind;
@@ -82,9 +81,10 @@ async fn effective_prompt(
   let backend_id =
     match charliebot_agents::model_pool::turn_member(&handles.0.tasks.pool, &cfg, &preview_meta) {
       Ok(Some(backend_id)) => backend_id,
-      Ok(None) => match selector
-        .exhausted_message(&preview_meta.backend, &SelectionContext::new(UtcDateTime::now()))
-      {
+      Ok(None) => match selector.exhausted_message(
+        &preview_meta.backend,
+        &charliebot_agents::model_pool::session_look(&preview_meta, UtcDateTime::now()),
+      ) {
         Ok(message) => {
           return responses::http_exception_with_detail(StatusCode::BAD_REQUEST, &message);
         }

@@ -948,6 +948,7 @@ fn a_pooled_quota_failover_names_the_pool_members_and_keeps_each_raw_id() {
     backend_type: "synthetic".to_string(),
     type_fields: Default::default(),
     visible: true,
+    manager_turns_only: false,
   };
   let backends = BackendsConfig {
     entries: Default::default(),

@@ -556,6 +556,7 @@ impl Home {
       backend_type: "synthetic".to_string(),
       type_fields: Default::default(),
       visible: true,
+      manager_turns_only: false,
     });
     loaded.backends.pools.push(PoolConfig {
       id: "pool".to_string(),
@@ -572,6 +573,7 @@ impl Home {
       backend_type: "synthetic".to_string(),
       type_fields: Default::default(),
       visible: true,
+      manager_turns_only: false,
     });
     loaded.backends.routing = command.map(|command| RoutingConfig { command });
     if new_session {

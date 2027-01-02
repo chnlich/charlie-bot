@@ -64,6 +64,7 @@ fn context_features(home: &Path) -> Arc<FeatureContext> {
     backend_type: "synthetic_usage".to_string(),
     type_fields: Mapping::new(),
     visible: true,
+    manager_turns_only: false,
   });
   crate::test_fixtures::write_checkout(home);
   features_with_config(home, home, Env::new(), config, registry)

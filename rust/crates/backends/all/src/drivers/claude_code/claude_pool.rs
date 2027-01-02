@@ -97,7 +97,9 @@ pub fn place(
   request: &PlaceRequest<'_>,
 ) -> anyhow::Result<Result<Placement, Exhaustion>> {
   let selector = pool.selector(cfg);
-  let mut ctx = SelectionContext::new(request.now).with_keyed(request.keyed);
+  // The run already has `option`: this selection places it on a login.
+  let mut ctx =
+    SelectionContext::new(request.now).with_keyed(request.keyed).admitting_manager_turns_only(true);
   ctx.excluded_slots = request.excluded.clone();
   ctx.require_measured = request.require_measured;
   ctx.pending_hold_key = request.pending_hold_key.clone();
@@ -134,7 +136,9 @@ pub fn place(
     }
     None => {
       // A used set can leave the placement empty while non-overage logins remain. That ends no member availability.
-      let mut judged = SelectionContext::new(request.now).with_keyed(request.keyed);
+      let mut judged = SelectionContext::new(request.now)
+        .with_keyed(request.keyed)
+        .admitting_manager_turns_only(true);
       judged.require_measured = request.require_measured;
       judged.same_option = request.same_option.then(|| option.id.clone());
       let judged_selection = selector.peek(&option.id, &judged)?;
@@ -328,7 +332,7 @@ fn destination_tier(
   ignore_reservations: bool,
   require_measured: bool,
 ) -> anyhow::Result<Option<Tier>> {
-  let mut ctx = SelectionContext::new(now);
+  let mut ctx = SelectionContext::new(now).admitting_manager_turns_only(true);
   ctx.same_option = Some(option.id.clone());
   ctx.excluded_slots = used.iter().map(|label| login_slot(option, label)).collect();
   ctx.ignore_reservations = ignore_reservations;
@@ -360,7 +364,7 @@ pub fn login_recovery(
   label: &str,
   now: UtcDateTime,
 ) -> anyhow::Result<Option<UtcDateTime>> {
-  let mut ctx = SelectionContext::new(now);
+  let mut ctx = SelectionContext::new(now).admitting_manager_turns_only(true);
   ctx.same_option = Some(option.id.clone());
   ctx.excluded_slots = others_than(cfg, option, label)?;
   let selection = pool.selector(cfg).peek(&option.id, &ctx)?;
@@ -383,7 +387,7 @@ fn selectable(
   current: &str,
   now: UtcDateTime,
 ) -> anyhow::Result<bool> {
-  let mut ctx = SelectionContext::new(now);
+  let mut ctx = SelectionContext::new(now).admitting_manager_turns_only(true);
   ctx.same_option = Some(option.id.clone());
   ctx.excluded_slots = others_than(cfg, option, current)?;
   let choice = pool.selector(cfg).peek(&option.id, &ctx)?.choice;

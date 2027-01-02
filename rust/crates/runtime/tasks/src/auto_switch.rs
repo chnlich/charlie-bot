@@ -15,7 +15,7 @@ use charliebot_agents::quota_ledger::{
   CooldownReason, REASON_TOKEN_SHORT, switch_cause, switch_recovery_label,
 };
 use charliebot_agents::slot_reservation::session_hold_key;
-use charliebot_agents::slot_selector::{SelectionContext, SwitchMode, format_minutes, log_switch};
+use charliebot_agents::slot_selector::{SwitchMode, format_minutes, log_switch};
 use charliebot_core::slot::Slot;
 use charliebot_services::hooks::FeatureContext;
 use charliebot_services::sequence::QuotaFailure;
@@ -59,7 +59,7 @@ pub async fn switch_member(
   // A member with a login that can still run is not out: the failed login holds its own rejection, so the member keeps
   // its place. The selector records no option row for an account-backed member.
   let own_login_runs = selector
-    .peek(from, &SelectionContext::new(now))?
+    .peek(from, &model_pool::session_look(session, now))?
     .choice
     .is_some_and(|choice| choice.slot.account_label.is_some());
   let held = match failure.reason.as_deref() {
@@ -70,7 +70,7 @@ pub async fn switch_member(
       // login rejections already hold; a member with no login keeps the default cooldown.
       let resets_at = match failure.resets_at {
         Some(at) => Some(at),
-        None => selector.cooling_until(from, &SelectionContext::new(now))?,
+        None => selector.cooling_until(from, &model_pool::session_look(session, now))?,
       };
       selector
         .record_failure(&member_slot, None, reason, &failure.message, resets_at, now)?

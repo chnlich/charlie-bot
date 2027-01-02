@@ -160,6 +160,7 @@ mod tests {
       backend_type: "cc-claude".to_string(),
       type_fields: Mapping::new(),
       visible: true,
+      manager_turns_only: false,
     }
   }
 

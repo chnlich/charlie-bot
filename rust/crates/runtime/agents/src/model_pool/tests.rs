@@ -2,7 +2,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use charliebot_core::config::{BackendOption, CharlieBotConfig, ConfigSchema, load_config};
+use charliebot_core::config::{
+  BackendOption, CallTarget, CharlieBotConfig, ConfigSchema, load_config,
+};
 use charliebot_core::event_types::{
   self, QUOTA_REASON_NEAR_EXHAUSTION, QUOTA_REASON_QUOTA_ERROR, QUOTA_REASON_SUBSCRIPTION_RESET,
 };
@@ -773,5 +775,102 @@ async fn a_move_off_an_old_reading_is_decided_on_one_fresh_read_of_the_login() {
       (member.to_string(), reads),
       "stored {stored} read {age}s ago"
     );
+  }
+}
+
+/// A manager-only first key and a second key of the same model, in one pool, and the first key alone in another.
+const MANAGER_KEY_CONFIG: &str = "\
+backends:
+  options:
+    - {id: own-key, label: O, type: synthetic, model: m-p, billing: payg, credential: first, manager_turns_only: true}
+    - {id: team-key, label: T, type: synthetic, model: m-p, billing: payg, credential: second}
+  pools:
+    - {id: keys, label: Keys, members: [own-key, team-key]}
+    - {id: solo, label: Solo, members: [own-key]}
+";
+
+fn worker_session(backend: &str, member: Option<&str>) -> SessionMetadata {
+  let mut meta = session(backend, member);
+  meta.profile = TaskProfile::Worker;
+  meta
+}
+
+#[test]
+fn a_manager_turn_takes_a_manager_only_member_moves_off_it_and_returns() {
+  let fixture = Fixture::build(MANAGER_KEY_CONFIG, RuntimeHooks::new());
+  let selector = fixture.selector();
+  let (member, _) = moved(turn(&selector, &fixture.cfg, &session("keys", None), true).unwrap());
+  assert_eq!(member, "own-key");
+  let (member, _) = moved(turn(&selector, &fixture.cfg, &session("solo", None), true).unwrap());
+  assert_eq!(member, "own-key");
+
+  fixture.hold_out("own-key", "2026-12-04T05:00:00Z");
+  let decide = |meta: &SessionMetadata, now: &str| {
+    moved(decide_turn(&selector, &fixture.cfg, meta, at(now), true).unwrap()).0
+  };
+  assert_eq!(decide(&session("keys", Some("own-key")), NOW), "team-key");
+  assert_eq!(decide(&session("keys", Some("team-key")), "2026-12-04T05:00:00Z"), "own-key");
+}
+
+#[test]
+fn a_worker_run_skips_a_manager_only_option_by_pool_and_by_id() {
+  let fixture = Fixture::build(MANAGER_KEY_CONFIG, RuntimeHooks::new());
+  let selector = fixture.selector();
+  let (member, _) =
+    moved(turn(&selector, &fixture.cfg, &worker_session("keys", None), true).unwrap());
+  assert_eq!(member, "team-key");
+
+  for (backend, line) in [
+    (
+      "solo",
+      "- own-key (pay-as-you-go): only manager turns may use it; 'team-key' runs the same model",
+    ),
+    ("own-key", "- own-key: only manager turns may use it; 'team-key' runs the same model"),
+  ] {
+    let decision = turn(&selector, &fixture.cfg, &worker_session(backend, None), true).unwrap();
+    let TurnDecision::Exhausted(message) = decision else {
+      panic!("{backend}: expected a refusal, got {decision:?}")
+    };
+    assert!(message.contains(line), "{message}");
+  }
+
+  // The second key is spent: the worker does not move to the first.
+  fixture.hold_out("team-key", "2026-12-04T05:00:00Z");
+  let decision =
+    turn(&selector, &fixture.cfg, &worker_session("keys", Some("team-key")), true).unwrap();
+  assert!(matches!(decision, TurnDecision::Exhausted(_)), "{decision:?}");
+}
+
+#[test]
+fn a_one_shot_call_skips_a_manager_only_option() {
+  let fixture = Fixture::build(MANAGER_KEY_CONFIG, RuntimeHooks::new());
+  let pool = Arc::new(BackendPool::new(
+    Arc::clone(&fixture.registry),
+    Arc::clone(&fixture.ledger),
+    Arc::clone(&fixture.reservations),
+  ));
+  let members = |id: &str| {
+    let target = CallTarget::Backend(id.to_string());
+    crate::backend_pool::one_shot_members(&fixture.cfg, Arc::clone(&pool), "triage", Some(&target))
+      .map(|choice| choice.map(|choice| choice.option.id).map_err(|error| error.to_string()))
+      .collect::<Vec<_>>()
+  };
+  assert_eq!(members("keys"), vec![Ok("team-key".to_string())]);
+  let solo = members("solo");
+  assert!(
+    matches!(solo.as_slice(), [Err(message)] if message.contains("only manager turns may use it")),
+    "{solo:?}"
+  );
+}
+
+#[test]
+fn an_option_without_the_field_takes_every_run() {
+  let config = MANAGER_KEY_CONFIG.replace(", manager_turns_only: true", "");
+  let fixture = Fixture::build(&config, RuntimeHooks::new());
+  let selector = fixture.selector();
+  for backend in ["keys", "solo", "own-key"] {
+    let (member, _) =
+      moved(turn(&selector, &fixture.cfg, &worker_session(backend, None), true).unwrap());
+    assert_eq!(member, "own-key", "{backend}");
   }
 }

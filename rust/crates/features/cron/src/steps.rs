@@ -222,4 +222,17 @@ mod tests {
     assert!(exhaustion(model).contains("- synthetic: quota_error"));
     assert!(exhaustion(pool).contains("- synthetic (subscription): quota_error"));
   }
+
+  #[test]
+  fn a_scheduled_step_is_refused_on_a_manager_only_option() {
+    let (_home, tasks) = feature_context();
+    let mut cfg = (*tasks.features.config.get().unwrap()).clone();
+    cfg.backends.options.iter_mut().for_each(|option| option.manager_turns_only = true);
+    match select_step_member(&tasks.pool, &cfg, "pool", &[], false).unwrap() {
+      StepMember::Exhausted(message) => {
+        assert!(message.contains("only manager turns may use it"), "{message}");
+      }
+      StepMember::Selected(option) => panic!("expected a refusal, got {}", option.id),
+    }
+  }
 }

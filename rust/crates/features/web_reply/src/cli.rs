@@ -4,7 +4,7 @@
 //! `status set` runs the fork assertions and the page gate on each unread item's linked page, and refuses an unread item whose `text`
 //! or `context` reads as optional or as proceeding by default. It then cold-reads a changed Now line and each unread
 //! Waiting on you item, then cold-reads the kept items and the Remaining list against the turn's record before it
-//! stores anything. The Now read also quotes each report claim in the Now line, and the claim is checked against this
+//! stores anything; the Now read runs at the same time as the others (`status_reads`). The Now read also quotes each report claim in the Now line, and the claim is checked against this
 //! session's report sources (`now_claim`). Each probe goes to a selected light backend, and each
 //! answer is recorded with one `cold-read-check` event named by its registry row. When a page fails
 //! them, an item reads as optional, Now has findings, a report claim has no source, or any item,
@@ -24,34 +24,24 @@ use charliebot_cli_common::json_out;
 use charliebot_cli_common::resolve::{self, SESSION_HELP};
 use charliebot_cli_common::response::field;
 use charliebot_compat::file_urls;
-use charliebot_core::config::CallClass;
 use charliebot_core::event_types;
 use charliebot_core::str_methods::splitlines;
 use charliebot_core::text_repr;
-use charliebot_tasks::cold_read_probe::{block_on, read_probe, read_until_answer};
-use charliebot_tasks::session_turn::TURN_TEXT_FIELD;
-use charliebot_tasks::{
-  cold_read, cold_read_advice, cold_read_boundaries, cold_read_optional, cold_read_shorthand,
-  reader_vocabulary, reply_deadline,
-};
+use charliebot_tasks::cold_read_probe::{block_on, read_until_answer};
+use charliebot_tasks::{cold_read_advice, cold_read_optional, reply_deadline};
 use clap::{Args, Parser, Subcommand};
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use crate::ask_rounds;
-use crate::cli_requests::{ColdReadCheck, SessionOnly, SessionText};
-use crate::cold_read_record;
-use crate::draft_card_read;
+use crate::cli_requests::{SessionOnly, SessionText};
 use crate::now_claim;
-use crate::now_rounds::{self, NowCheck, NowOutcome};
+use crate::now_rounds;
 use crate::opening_gate;
 use crate::reach::{self, DIGEST_FIELD};
-use crate::remaining_rounds;
 use crate::reply_verb::{self, HttpCalls, Outcome};
-use crate::route_paths::{
-  COLD_READ_CHECK_PATH, DIALOG_PATH, STATUS_CONFIRM_PATH, STATUS_PATH, STATUS_UNREAD_PATH,
-};
+use crate::route_paths::{DIALOG_PATH, STATUS_CONFIRM_PATH, STATUS_PATH, STATUS_UNREAD_PATH};
 use crate::status::archived;
 use crate::status_holds;
+use crate::status_reads::{self, Reads, status_read};
 use crate::status_record::{
   GOAL_FIELD, KEEP_IMPROVING, NOW_FIELD, QUOTA_PACED, REMAINING_FIELD, UPDATED_AT_FIELD,
   WAITING_FIELD,
@@ -230,11 +220,6 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
   let unread = list(field(&unread_result, "unread")?)?;
   let settle = unread_result.get("settle").and_then(Value::as_array).cloned().unwrap_or_default();
   let remaining = unread_result.get(REMAINING_FIELD).and_then(Value::as_array).cloned();
-  let previous_remaining =
-    unread_result.get("previous_remaining").and_then(Value::as_array).cloned();
-  let turn_text =
-    unread_result.get(TURN_TEXT_FIELD).and_then(Value::as_str).unwrap_or_default().to_string();
-  let goal = unread_result.get("goal").and_then(Value::as_str);
   let requested_now = requested_now(&text)?;
   let submitted_pages = waiting_page_links(&text)?;
   // One read serves the Now check and the taste gate; `null` when the set needs neither.
@@ -263,203 +248,37 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
     gate_optional_items(host, unread)?;
     opening_gate::gate(host, &session_id, unread, unread_result.get("opening_held_reads"))?;
   }
-  let now_check = match now_to_check {
-    Some(now) => match now_rounds::check_now(host, &session_id, &now, &unread_result)? {
-      NowOutcome::Checked(check) => check,
-      NowOutcome::Unanswered(attempts) => {
-        for (backend, error) in &attempts {
-          eprintln!("attempt {backend} failed: {error}");
-        }
-        if attempts.is_empty() {
-          eprintln!("No light backend was available for the Now line.");
-        }
-        std::process::exit(1);
-      }
-    },
-    None => NowCheck::default(),
-  };
-  let mut ask_holds = Vec::new();
-  let mut remaining_holds = Vec::new();
-  if !unread.is_empty() {
-    let (system_prompt, questions) = cold_read::row(cold_read::ASK)
-      .expect("the ask row is registered")
-      .prompt_pair(&host.repo_root)
-      .map_err(CliExit::error_chain)?;
-    let boundaries = cold_read_boundaries::action_boundaries_block(&host.repo_root)
-      .map_err(CliExit::error_chain)?;
-    let vocabulary = reader_vocabulary::load(
-      &host.repo_root,
-      host.cfg.ui.user_name.as_deref(),
-      &host.cfg.ui.known_terms,
-    )
-    .map_err(CliExit::error_chain)?;
-    for item in unread {
-      let link = item.get("link").and_then(Value::as_str);
-      let linked_page = match file_urls::host_file(link).map_err(CliExit::error)? {
-        None => None,
-        Some(path) => Some(draft_card_read::with_messages(&files::read_text_mode(&path)?)?),
-      };
-      let rule = cold_read_shorthand::item_rule(host, item).map_err(CliExit::error_chain)?;
-      let probe_prompt = cold_read::ask_probe_input(
-        item,
-        linked_page.as_deref(),
-        &vocabulary.opening_block,
-        &rule,
-        &boundaries,
-        &questions,
-      )
-      .map_err(CliExit::error_chain)?;
-      let codes_capped = unread_result
-        .get("codes_capped_links")
-        .and_then(Value::as_array)
-        .is_some_and(|links| links.contains(item.get("link").unwrap_or(&Value::Null)));
-      let probe = read_probe(host, CallClass::ColdRead, &probe_prompt, &system_prompt, |answer| {
-        ask_rounds::holds(item, answer, &vocabulary.known_terms, codes_capped)
-      })
-      .map_err(CliExit::error_chain)?;
-      let Some(backend) = probe.backend_id else {
-        for (backend, error) in &probe.attempts {
-          eprintln!("attempt {backend} failed: {error}");
-        }
-        if probe.attempts.is_empty() {
-          eprintln!("No light backend was available for this item.");
-        }
-        std::process::exit(1);
-      };
-      let answer =
-        probe.answer.expect("a successful ask probe has the answering backend's response");
-      ask_holds.extend(
-        ask_rounds::holds(item, &answer, &vocabulary.known_terms, codes_capped)
-          .map_err(CliExit::error_chain)?,
-      );
-      let check = ColdReadCheck {
-        session_id: &session_id,
-        name: cold_read::ASK,
-        text: None,
-        item: Some(item),
-        backend: &backend,
-        findings: None,
-        answer: Some(&answer),
-      };
-      client::post_typed::<_, Value>(COLD_READ_CHECK_PATH, &check, None, &[])?;
-      println!(
-        "Waiting on you: {}\nBackend: {backend}\n{answer}\n",
-        text_repr::value_str(field(item, "text")?)
-      );
-    }
-  }
-
-  if !settle.is_empty() {
-    let (system_prompt, questions) = cold_read::row(cold_read::SETTLE)
-      .expect("the settle row is registered")
-      .prompt_pair(&host.repo_root)
-      .map_err(CliExit::error_chain)?;
-    let probe_prompt = match &remaining {
-      Some(remaining_list) => {
-        let (_, remaining_questions) = cold_read::row(cold_read::REMAINING)
-          .expect("the remaining row is registered")
-          .prompt_pair(&host.repo_root)
-          .map_err(CliExit::error_chain)?;
-        cold_read::settle_probe_input_with_remaining(
-          &Value::Array(settle.clone()),
-          &turn_text,
-          &json!(remaining_list),
-          previous_remaining.as_ref().map(|previous| json!(previous)).as_ref(),
-          &remaining_read_waiting(&text, &session_id)?,
-          &questions,
-          &remaining_questions,
-          goal,
-        )
-      }
-      None => cold_read::settle_probe_input(&Value::Array(settle.clone()), &turn_text, &questions),
-    };
-    // The read that also covers the Remaining list is one call. It contains the settle check, so it runs on that
-    // check's class.
-    let probe = match &remaining {
-      Some(_) => remaining_rounds::read_remaining_probe(
-        host,
-        CallClass::ColdRead,
-        &probe_prompt,
-        &system_prompt,
-      ),
-      None => {
-        block_on(cold_read::run_probe(host, CallClass::ColdRead, &probe_prompt, &system_prompt))
-      }
-    }
-    .map_err(CliExit::error_chain)?;
-    let Some(backend) = probe.backend_id else {
-      for (backend, error) in &probe.attempts {
-        eprintln!("attempt {backend} failed: {error}");
-      }
-      if probe.attempts.is_empty() {
-        eprintln!("No light backend was available for the kept items.");
-      }
-      std::process::exit(1);
-    };
-    let answer =
-      probe.answer.expect("a successful settle probe has the answering backend's response");
-    for item in &settle {
-      let check = ColdReadCheck {
-        session_id: &session_id,
-        name: cold_read::SETTLE,
-        text: None,
-        item: Some(item),
-        backend: &backend,
-        findings: None,
-        answer: Some(&answer),
-      };
-      client::post_typed::<_, Value>(COLD_READ_CHECK_PATH, &check, None, &[])?;
-    }
-    if let Some(remaining_list) = &remaining {
-      remaining_holds =
-        post_remaining_check(&session_id, &backend, &answer, remaining_list, &previous_remaining)?;
-    }
-    if remaining.is_some() {
-      println!("Kept Waiting on you and Remaining:\nBackend: {backend}\n{answer}\n");
-    } else {
-      println!("Kept Waiting on you:\nBackend: {backend}\n{answer}\n");
-    }
-  } else if let Some(remaining_list) = &remaining {
-    let (system_prompt, questions) = cold_read::row(cold_read::REMAINING)
-      .expect("the remaining row is registered")
-      .prompt_pair(&host.repo_root)
-      .map_err(CliExit::error_chain)?;
-    let probe_prompt = cold_read::remaining_probe_input(
-      &json!(remaining_list),
-      previous_remaining.as_ref().map(|previous| json!(previous)).as_ref(),
-      &remaining_read_waiting(&text, &session_id)?,
-      &turn_text,
-      &questions,
-      goal,
-    );
-    let probe =
-      remaining_rounds::read_remaining_probe(host, CallClass::Probe, &probe_prompt, &system_prompt)
-        .map_err(CliExit::error_chain)?;
-    let Some(backend) = probe.backend_id else {
-      for (backend, error) in &probe.attempts {
-        eprintln!("attempt {backend} failed: {error}");
-      }
-      if probe.attempts.is_empty() {
-        eprintln!("No light backend was available for the Remaining list.");
-      }
-      std::process::exit(1);
-    };
-    let answer =
-      probe.answer.expect("a successful remaining probe has the answering backend's response");
-    remaining_holds =
-      post_remaining_check(&session_id, &backend, &answer, remaining_list, &previous_remaining)?;
-    println!("Remaining:\nBackend: {backend}\n{answer}\n");
+  let Reads { now_check, later, mut failures } = status_reads::run(
+    host,
+    &session_id,
+    &text,
+    now_to_check.as_deref(),
+    &unread_result,
+    unread,
+    &settle,
+    remaining.as_deref(),
+  );
+  for answer in &later.answers {
+    println!("{answer}");
   }
 
   // A check holds the set only through a line it prints, so a read that finds nothing cannot hold it.
-  let holds = status_holds::hold_lines(&now_check.reading.findings, &ask_holds, &remaining_holds);
+  let holds =
+    status_holds::hold_lines(&now_check.reading.findings, &later.ask_holds, &later.remaining_holds);
   for hold in &holds {
     println!("{hold}");
   }
   for finding in &now_check.listed {
     println!("{}", now_rounds::listed_line(finding));
   }
-  let claims_have_source = now_claim::check_claims(&session_id, &now_check.reading.claims)?;
+  let claims_have_source = now_claim::check_claims(&session_id, &now_check.reading.claims)
+    .unwrap_or_else(|error| {
+      failures.push(error.into());
+      false
+    });
+  if !failures.is_empty() {
+    return Err(status_reads::report(failures));
+  }
   if status_holds::stores(&holds, claims_have_source) {
     let result: Value = client::post_typed(STATUS_PATH, &request, None, &[])?;
     verify_status_readback(&session_id, &result)?;
@@ -467,38 +286,10 @@ fn status_set(args: &StatusSetArgs, lazy_host: &LazyHost) -> Result<(), CliExit>
     return Ok(());
   }
   println!("Nothing was stored.");
-  if let Some(hint) = status_holds::gloss_hint(&now_check.reading.findings, &ask_holds) {
+  if let Some(hint) = status_holds::gloss_hint(&now_check.reading.findings, &later.ask_holds) {
     println!("{hint}");
   }
   std::process::exit(HELD_EXIT_CODE);
-}
-
-/// Records the Remaining cold read through `/api/internal/web/cold-read-check`. The `text` it sends names the lists
-/// the probe read, so the stored record shows what the answer judged. Returns the hold lines the server answers with,
-/// which are the lines of the findings it recorded.
-fn post_remaining_check(
-  session_id: &str,
-  backend: &str,
-  answer: &str,
-  remaining: &[Value],
-  previous: &Option<Vec<Value>>,
-) -> Result<Vec<String>, CliExit> {
-  let text = cold_read_record::remaining_read_text(remaining, previous.as_deref());
-  let check = ColdReadCheck {
-    session_id,
-    name: cold_read::REMAINING,
-    text: Some(&text),
-    item: None,
-    backend,
-    findings: None,
-    answer: Some(answer),
-  };
-  let mut recorded: Value = client::post_typed(COLD_READ_CHECK_PATH, &check, None, &[])?;
-  serde_json::from_value(recorded[remaining_rounds::HOLDS_FIELD].take()).map_err(|error| {
-    CliExit::error_chain(anyhow::anyhow!(
-      "the server's answer to the Remaining read carries no hold lines: {error}"
-    ))
-  })
 }
 
 /// The taste gate of a status: the submitted `waiting` pages that `waiting_refusal` selects run the pre-delivery gate
@@ -613,32 +404,6 @@ fn status_show(args: &SessionArgs) -> Result<(), CliExit> {
   let result = status_read(&session_id)?;
   println!("{}", render_status(&result)?);
   Ok(())
-}
-
-/// The status response the `show` and `set` verbs read.
-fn status_read(session_id: &str) -> Result<Value, CliExit> {
-  client::get(STATUS_PATH, Some(vec![("session_id".to_string(), session_id.to_string())]))
-}
-
-/// The Waiting on you items a Remaining read judges: the set file's `waiting` when the file names one, else the stored
-/// status's list.
-fn remaining_read_waiting(text: &str, session_id: &str) -> Result<Value, CliExit> {
-  let set: Value = serde_json::from_str(text).map_err(|error| CliExit::error(error.to_string()))?;
-  let stored = status_read(session_id)?;
-  waiting_for_read(&set, field(&stored, event_types::WEB_STATUS)?)
-}
-
-/// The waiting items for a Remaining read, given the set file and the stored status (`null` when none is stored). The
-/// set file's `waiting` takes precedence when it names a list, as `unread_waiting` applies it. A `null` names no list,
-/// so the stored list applies.
-fn waiting_for_read(set: &Value, stored: &Value) -> Result<Value, CliExit> {
-  if let Some(waiting) = set.get(WAITING_FIELD).filter(|waiting| !waiting.is_null()) {
-    return Ok(waiting.clone());
-  }
-  if stored.is_null() {
-    return Ok(json!([]));
-  }
-  Ok(field(stored, WAITING_FIELD)?.clone())
 }
 
 /// The non-empty Now value named by a status file, or no Now check for a missing or empty value.
@@ -837,9 +602,8 @@ mod tests {
   use charliebot_store::Store;
   use serde_json::{Value, json};
 
-  use super::{
-    render_status, requested_now, should_cold_read_now, waiting_for_read, waiting_page_links,
-  };
+  use super::{render_status, requested_now, should_cold_read_now, waiting_page_links};
+  use crate::status_reads::waiting_for_read;
   use crate::taste_delivery::{check_taste_pages, waiting_refusal};
 
   /// The gate's stand-in judge. It refuses every page, or with `bare_id_only` only a page whose text holds the bare id

@@ -55,6 +55,7 @@ pub mod status;
 pub mod status_age;
 mod status_holds;
 mod status_patch;
+mod status_reads;
 mod status_record;
 mod status_set_readback;
 mod task_conditions_rounds;

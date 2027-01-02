@@ -5,8 +5,8 @@
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-use super::stub::start_stub;
-use super::support::{CHECKOUT, Sandbox, reader_command as web, run};
+use super::stub::{RecordedRequest, start_stub};
+use super::support::{CHECKOUT, Finished, Sandbox, reader_command as web, run};
 
 /// Write a config whose pool `pool_id` holds `members`, each a `cc-claude` option, with every call routed through it.
 fn configure_pool(sandbox: &Sandbox, port: u16, pool_id: &str, members: &[&str]) {
@@ -189,6 +189,149 @@ fn test_the_cli_status_set_prints_each_backend_error_and_records_no_failed_item(
   assert!(attempts[0].starts_with("attempt claude-a failed"), "{}", finished.stderr);
   assert!(attempts[1].starts_with("attempt claude-b failed"), "{}", finished.stderr);
   assert_eq!(stub.routes(), ["POST /api/internal/web/status/unread"]);
+}
+
+/// What one read of `run_two_reads` does: the lines its stub model prints, or `None` for a model that fails.
+type ModelAnswer = Option<&'static [&'static str]>;
+
+const NOW_FINDING: ModelAnswer = Some(&["(1) none.", "(2) \"QX-7\"", "(3) none.", "(4) none."]);
+const REMAINING_FAILING_ITEM: ModelAnswer =
+  Some(&["No.", "OWNERSHIP: item 1: the parent takes the next step."]);
+
+/// Run a `status set` that needs both a Now read and a Remaining read. Each read's stub model marks its start and answers
+/// only once the other read has started, so the two reads of a sequential set both fail.
+fn run_two_reads(now: ModelAnswer, remaining: ModelAnswer) -> (Finished, Vec<RecordedRequest>) {
+  let sandbox = Sandbox::new();
+  // The later requests of the two branches arrive in either order, so one body answers each of them.
+  let later = json!({"status": 200, "body": {
+    "web_status": {"now": "Old step", "waiting": []}, "descendants": [], "children": [], "derived_waiting": [],
+    "holds": ["FAIL Remaining: the server's finding"]
+  }});
+  let stub = start_stub(&[
+    json!({"status": 200, "body": {
+      "unread": [], "now_round": {"held_reads": 0, "replay": null}, "remaining": ["Draft the index"], "turn_text": ""
+    }}),
+    later.clone(),
+    later.clone(),
+    later.clone(),
+    later,
+  ]);
+  sandbox.configure(stub.port, "");
+  configure_pool(&sandbox, stub.port, "pool", &["claude-light"]);
+  let root = sandbox.root().display().to_string();
+  let read = |this: &str, other: &str, answer: ModelAnswer| {
+    let reply = match answer {
+      Some(lines) => {
+        let lines: Vec<String> = lines.iter().map(|line| format!("'{line}'")).collect();
+        format!("printf '%s\\n' {}", lines.join(" "))
+      }
+      None => format!("echo {this}-down >&2; exit 1"),
+    };
+    format!(
+      ": > '{root}/{this}'; i=0; while [ ! -e '{root}/{other}' ]; do i=$((i+1)); [ $i -le 100 ] || \
+       {{ echo alone >&2; exit 1; }}; /bin/sleep 0.05; done; {reply}"
+    )
+  };
+  sandbox.write_executable(
+    "bin/claude",
+    &format!(
+      "#!/bin/sh\ncase \"$(/bin/cat)\" in\n*'Draft the index'*) {} ;;\n*) {} ;;\nesac\n",
+      read("remaining", "now", remaining),
+      read("now", "remaining", now)
+    ),
+  );
+  let status = write_session_file(
+    &sandbox,
+    "status.json",
+    r#"{"now": "Reading QX-7", "remaining": ["Draft the index"]}"#,
+  );
+
+  let finished = run(&mut web(
+    &sandbox,
+    &["web", "status", "set", "--file", status.to_str().expect("a UTF-8 path"), "--session", "abc"],
+  ));
+  (finished, stub.sent())
+}
+
+/// The names of the check records the set stored, sorted. No request may store the status.
+fn stored_checks(sent: &[RecordedRequest]) -> Vec<String> {
+  let stores_status = |request: &RecordedRequest| {
+    request.method == "POST" && request.path == "/api/internal/web/status"
+  };
+  assert!(!sent.iter().any(stores_status), "{sent:?}");
+  let mut names: Vec<String> = sent
+    .iter()
+    .filter(|request| request.path == "/api/internal/web/cold-read-check")
+    .map(|request| request.body["name"].as_str().expect("a record name").to_string())
+    .collect();
+  names.sort();
+  names
+}
+
+/// Assert that `text` holds the `parts` in order.
+fn assert_in_order(text: &str, parts: &[&str]) {
+  let mut rest = text;
+  for part in parts {
+    let at =
+      rest.find(part).unwrap_or_else(|| panic!("{part:?} is missing or out of order in:\n{text}"));
+    rest = &rest[at + part.len()..];
+  }
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_the_cli_status_set_runs_the_now_and_remaining_reads_together() {
+  let (finished, sent) = run_two_reads(NOW_FINDING, REMAINING_FAILING_ITEM);
+
+  assert_eq!(finished.code, 3, "{}{}", finished.stdout, finished.stderr);
+  assert_eq!(stored_checks(&sent), ["now", "remaining"]);
+  assert_in_order(
+    &finished.stdout,
+    &[
+      "Remaining:\nBackend: claude-light",
+      "QX-7",
+      "FAIL Remaining: the server's finding",
+      "Nothing was stored.",
+    ],
+  );
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_the_cli_status_set_prints_a_held_remaining_read_when_the_now_read_gets_no_answer() {
+  let (finished, sent) = run_two_reads(None, REMAINING_FAILING_ITEM);
+
+  assert_eq!(finished.code, 1, "{}{}", finished.stdout, finished.stderr);
+  assert_eq!(stored_checks(&sent), ["remaining"]);
+  assert_in_order(
+    &finished.stdout,
+    &["Remaining:\nBackend: claude-light", "FAIL Remaining: the server's finding"],
+  );
+  assert!(finished.stderr.starts_with("attempt claude-light failed"), "{}", finished.stderr);
+  assert!(finished.stderr.contains("now-down"), "{}", finished.stderr);
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_the_cli_status_set_prints_the_now_findings_when_the_remaining_read_gets_no_answer() {
+  let (finished, sent) = run_two_reads(NOW_FINDING, None);
+
+  assert_eq!(finished.code, 1, "{}{}", finished.stdout, finished.stderr);
+  assert_eq!(stored_checks(&sent), ["now"]);
+  assert!(finished.stdout.contains("QX-7"), "{}", finished.stdout);
+  assert!(!finished.stdout.contains("Remaining:"), "{}", finished.stdout);
+  assert!(finished.stderr.contains("remaining-down"), "{}", finished.stderr);
+}
+
+#[test]
+#[ignore = "integration"]
+fn test_the_cli_status_set_prints_both_failures_when_neither_read_gets_an_answer() {
+  let (finished, sent) = run_two_reads(None, None);
+
+  assert_eq!(finished.code, 1, "{}{}", finished.stdout, finished.stderr);
+  assert_eq!(stored_checks(&sent), Vec::<String>::new());
+  assert!(finished.stdout.is_empty(), "{}", finished.stdout);
+  assert_in_order(&finished.stderr, &["now-down", "remaining-down"]);
 }
 
 /// The reader's one question is which sentences differ from the turn record. A reply that states no source and asks for

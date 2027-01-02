@@ -4,10 +4,11 @@
 # the launch payload: rows of `<session id><TAB><page URL>`. With the switch off it reads nothing and writes nothing.
 #
 # Eligible: a session whose metadata.json has updated_at within the last 24 hours and whose data/chat_events.jsonl has a
-# human message in that window. A human message is an event of type user whose content is a string. live-sample-select.mjs
-# reads every candidate in one process: it parses the records, then scans each chat_events.jsonl backward (256 KiB
-# first, the span doubling while no decision is found), which stops at the first human message or at the first event
-# older than the window. A directory without metadata.json is no session and is skipped.
+# human message in that window. A human message is an event of type user whose content is a string and whose request_id
+# starts with neither switch-server-probe: nor switch-chat-check:, the release switch's own checks.
+# live-sample-select.mjs reads every candidate in one process: it parses the records, then scans each chat_events.jsonl
+# backward (256 KiB first, the span doubling while no decision is found), which stops at the first human message or at
+# the first event older than the window. A directory without metadata.json is no session and is skipped.
 #
 # Order: by the latest human message, newest first. With N eligible sessions and H the UTC hour of the launch, the round
 # samples the positions H mod N and (H+1) mod N (one position when N is 1). Each selected session gives its session page,

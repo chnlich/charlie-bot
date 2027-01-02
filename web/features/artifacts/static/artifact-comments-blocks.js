@@ -449,19 +449,43 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     // The bottom strip's height (the --cbc-rail-h property) is its controls' height, read once they are placed.
     // The layout height, not offsetHeight: that rounds to whole pixels, and the body would then end a fraction of a
     // pixel under the strip's top edge. A side rail has no strip, so the body keeps its full height.
-    // A strip that grows over the open box's passage scrolls the page, so the passage stays in view.
+    // The open box's passage stays in sight above the strip: when the box opens, and when the strip's height or the
+    // window's size changes (a phone's keyboard, a folding phone).
     function setRailHeight(side) {
-      var passage = commentState.popover && !side ? commentState.hovered : null;
-      var rect = passage && passage.getBoundingClientRect();
-      var body = document.body;
-      var before = body.getBoundingClientRect();
       document.documentElement.style.setProperty('--cbc-rail-h',
         (side ? 0 : commentState.dock.getBoundingClientRect().height) + 'px');
-      if (!rect || rect.bottom <= before.top || rect.bottom > before.bottom + 1) return;
-      var after = body.getBoundingClientRect();
-      if (after.bottom < before.bottom && rect.bottom > after.bottom) {
-        body.scrollTop += Math.min(rect.bottom - after.bottom, Math.max(0, rect.top - after.top));
+      areaSize = areaSizeNow();
+      var box = commentState.popover;
+      if (side || !box || !box.cbcPassage || box.cbcPassageAway) return;
+      var offset = passageOffset(box.cbcPassage);
+      if (offset) document.body.scrollTop += offset;
+    }
+    // The size of the area the page's body has, as setRailHeight last saw it.
+    var areaSize = '';
+    function areaSizeNow() {
+      var area = document.body.getBoundingClientRect();
+      return area.width + 'x' + area.height;
+    }
+    // How far the body has to scroll to show the passage, 0 when it is in sight: whole, or for a passage taller than
+    // the area, filling at least half of it.
+    function passageOffset(passage) {
+      var area = document.body.getBoundingClientRect();
+      var rect = passage.getBoundingClientRect();
+      // A passage that the page folded away or removed has no place to scroll to.
+      if (!rect.height) return 0;
+      if (rect.height > area.height) {
+        if (Math.min(rect.bottom, area.bottom) - Math.max(rect.top, area.top) >= area.height / 2) return 0;
+        return rect.top > area.top ? rect.top - area.top : rect.bottom - area.bottom;
       }
+      if (rect.bottom > area.bottom + 1) return rect.bottom - area.bottom;
+      return rect.top < area.top - 1 ? rect.top - area.top : 0;
+    }
+    // The body scrolled. A reader who scrolls the passage away keeps that place until they bring it back. A scroll that
+    // comes with a new size of the area is forced by that size, and is not the reader's.
+    function notePassageSeen() {
+      var box = commentState.popover;
+      if (!box || !box.cbcPassage || areaSizeNow() !== areaSize) return;
+      box.cbcPassageAway = passageOffset(box.cbcPassage) !== 0;
     }
     // The column stops one gap above the controls. Read once the stack holds its final content.
     function setGutterBottom() {
@@ -826,7 +850,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     Object.assign(window.__cbcArtifactParts, {
       buildBatchMessage, resolveEntryDraft, serializeDraft, saveDraft, fitColumn, reanchorPending, closePopover, openBoxText,
       selectedWordsIn, collapseText,
-      setPopoverError, contextFor, trayStatusOf, railIsSide, placeRail, setRailHeight, setGutterBottom,
+      setPopoverError, contextFor, trayStatusOf, railIsSide, placeRail, setRailHeight, notePassageSeen, setGutterBottom,
       measureCards, layoutColumn, unmarkBlockIfUnused, batchOrder, dropSent, endWithPeriod, pickEntryOf,
       pickEntryWith, notAQuestionAnswerOf, pickEntry, exchangeOf, optionIndexOf, answerIsNotAQuestion, pageForkRecords,
       deviceHovers, readCardGeometry, applyStoredAnswers, collectCommentableBlocks, fitRail, pageChanged

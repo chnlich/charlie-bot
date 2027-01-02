@@ -40,6 +40,14 @@ wait. For another retryable reset within the run's bounds, a manager can wait an
 other pool member can take the input ([backend_retry.rs](../../../../../runtime/tasks/src/backend_retry.rs)).
 The wait limit does not shorten the cooldown.
 
+A turn also ends on silence. While its raw log shows no model output — no prompt response, content update
+or agent request — a fresh ACP turn ends 20 minutes after its start, and the run fails with
+`agent turn ended at the no-output limit: the model never answered for N s`. The first model output moves the
+turn to the 60-minute silence limit for good; a turn a restarted server takes over, a captured print-mode run
+and every other backend keep the 60-minute rule alone. The launch keeps the framed prompt in the run's log
+directory, so a restarted server that finds an empty input log writes the session setup, when the agent never
+answered it, and the prompt again rather than leaving the agent waiting.
+
 ### The print-mode capture
 
 A run directory holding `final_stdout.context.json` belongs to a pre-ACP process, and keeps the `--print`/`--export` path

@@ -31,7 +31,14 @@ The shared listener and reply code reach a platform through its `ChannelDriver` 
   - 502 `thread_read_failed`: the thread cannot be read;
   - 412 `stale_thread`: the session has unread messages it would take, including stored messages no turn has claimed. For a channel thread without a read point, only messages since attachment or move count (`rust/crates/features/chat_threads/src/listener/reply_list.rs`). The refusal lists them; acknowledging them (`charliebot slack ack --message-id`, or `charliebot discord read` / `charliebot feishu read`) releases it. An acknowledgement that names an unknown id, or skips an older listed one, is refused with 422;
   - 403 `operator_absent`: no listed account passes the presence check. Slack and Feishu check membership, and Discord checks permission to view the parent channel (`rust/crates/features/chat_threads/src/platforms/discord/presence.rs`). The operator's own direct-message place always passes;
-  - 409 `answered_message_missing`: the message being answered is not in the thread, for example because it was deleted.
+  - 409 `answered_message_missing`: the message being answered is not in the thread, for example because it was deleted;
+  - 422 `wrong_language`: a reply into an existing thread whose language differs from the one the thread sets posts
+    nothing (`rust/crates/features/chat_threads/src/listener/reply_language.rs`). The person's messages since the
+    bot's own last post decide the language first, then the thread's messages that are not the bot's own (alerts
+    and other bots included), then the bot's own posts, and English when nothing sets one; two languages among the
+    deciding messages leave the reply's language open, and a reply too short or mixed to show a language posts as
+    written. The refusal names the expected language and what set it; write the reply in that language, or pass
+    `--keep-language "<reason>"` to post it as written.
 - **Reply**: the text posts into the thread, split at the platform's per-message limit. A failed thread post gets two retries before a 502. Repeating a keyed request to the same target reuses the recorded reply (`rust/crates/features/chat_threads/src/thread_entry/delivery.rs` and `repeat_key.rs` in that directory).
   - Publish files with `charliebot publish` for other readers. A file-server link passes the audience check only in the operator's DM or a Slack conversation whose member list contains nobody outside the allow list and the bot. A disallowed link rejects the whole reply with 422. Missing files fail even in a DM, and linked pages still need to pass the page checks (`rust/crates/features/chat_threads/src/thread_entry/file_links.rs`).
   - Slack replies take `--image` pictures. If a picture or a later part of such a reply fails, CharlieBot tries to retract the posts. If it removes a new DM root, the next reply starts a new DM (`rust/crates/features/chat_threads/src/thread_entry/pictures.rs`). A reply without pictures keeps the parts already posted.

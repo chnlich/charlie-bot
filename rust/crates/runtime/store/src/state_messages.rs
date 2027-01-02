@@ -101,7 +101,7 @@ pub(crate) fn message_row_static(
 
 /// The `state` a row's facts give it: `done` for a confirmed or non-input event, `waiting` for a
 /// candidate the boundary still admits, `passed_over` for the rest.
-fn row_state(
+pub(crate) fn row_state(
   input: bool,
   id: &str,
   confirmed: &imbl::HashSet<String>,
@@ -118,7 +118,7 @@ fn row_state(
 
 /// The run a non-input row belongs to: a stop's target, a close request's owner, or the `run_id`
 /// field another request carries. An input's run is its holder's, which the facts decide.
-fn event_run_id(event: &CompactValue, event_type: &str) -> Option<String> {
+pub(crate) fn event_run_id(event: &CompactValue, event_type: &str) -> Option<String> {
   let run = if event_type == event_types::TASK_CLOSE_REQUESTED {
     event
       .get(event_types::OWNER_RUN_ID)
@@ -511,7 +511,7 @@ pub(crate) fn message_sig_text(position: &MessagePosition, marks: u64) -> String
 }
 
 /// One mark's share of [`marks_hash`]: a hash of its tag and text, so each mark replaces its own.
-fn mark_part(tag: &str, mark: &Option<FileMark>) -> u64 {
+pub(crate) fn mark_part(tag: &str, mark: &Option<FileMark>) -> u64 {
   let text = mark.map_or_else(|| "-".to_string(), |mark| mark.to_string());
   u64::from_str_radix(&sha256_hex(&format!("{tag}{text}"))[..16], 16).unwrap_or(0)
 }

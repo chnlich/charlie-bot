@@ -134,6 +134,7 @@ impl Store {
       // The thread sends nothing: the channel closes when it ends.
       let _ = end.recv_timeout(LIVE_DRAIN);
     }
+    lock(&self.state_queue, "state database queue").take();
     // A held lock means an open is still waiting on the database; the process exit closes it.
     if let Ok(mut slot) = self.state_db_slot.try_lock() {
       slot.take();
@@ -593,11 +594,22 @@ impl Store {
 /// thread, and the rows are read back as text.
 #[cfg(any(test, feature = "test-hooks"))]
 impl Store {
-  /// Write every note this store holds, through `writer`, which may be a second store over the same home.
+  /// Write every note this store holds, through `writer`, which may be a second store over the same home, and
+  /// wait until the jobs the funnels queued have committed: a barrier write answers only after the jobs ahead
+  /// of it do, and a job that fell back to a note is drained by the next round.
   pub fn drain_state_notes_through(&self, writer: &Store) {
-    while self.state_live.has_notes() {
-      let Some(batch) = self.state_live.take() else { return };
-      writer.write_state_batch(batch);
+    loop {
+      while self.state_live.has_notes() {
+        let Some(batch) = self.state_live.take() else { return };
+        writer.write_state_batch(batch);
+      }
+      let Some(db) = self.live_db() else { return };
+      if db.write(|_| Ok(())).is_err() {
+        return;
+      }
+      if !self.state_live.has_notes() {
+        return;
+      }
     }
   }
 

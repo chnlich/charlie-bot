@@ -17,6 +17,7 @@ use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_core::proc_identity;
 use charliebot_core::run_token;
 use charliebot_core::text_repr::{self, JsonStyle};
+use charliebot_state_db::FileMark;
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
@@ -1487,7 +1488,13 @@ impl Store {
       fsutil::atomic_write_text(&path, &text).map_err(|error| path_error(&path, error))?;
       Ok(text)
     })?;
-    self.note_state_run(session_id, &run.id);
+    // The record job queues under the caller's lock, before it is freed; a mark the file cannot give
+    // keeps the note.
+    if let Ok(Some(mark)) = FileMark::of(&path) {
+      self.queue_state_run(session_id, &run.id, text.clone(), mark);
+    } else {
+      self.note_state_run(session_id, &run.id);
+    }
     // The listing keeps what a read of the file gives.
     let record: RunRecord = serde_json::from_str(&text).expect("a written run record parses");
     let written = record.clone();

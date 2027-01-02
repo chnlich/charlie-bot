@@ -12,7 +12,7 @@ use std::time::Instant;
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::fsutil;
 use charliebot_core::metadata_slot::{METADATA_FILE_NAME, MetadataFile, MetadataSlot};
-use charliebot_state_db::StateDb;
+use charliebot_state_db::{FileMark, StateDb};
 use serde_json::{Map, Value};
 use tokio::sync::Mutex;
 use uuid::Uuid;
@@ -571,6 +571,9 @@ pub struct Store {
   pub(crate) state_live: Arc<StateLive>,
   /// The shared `state.sqlite3` write handle, opened on first use by the import or a live write.
   pub(crate) state_db_slot: StdMutex<Option<Arc<StateDb>>>,
+  /// The slot's handle again, for the write funnels to queue jobs on. The open holds the slot's lock across its
+  /// disk work; nothing holds this one across any, so a writer waits here for another writer's queueing at most.
+  pub(crate) state_queue: StdMutex<Option<Arc<StateDb>>>,
   /// The sessions a live write touched, so the import's finish check exempts them from its loss count.
   pub(crate) state_live_written: Arc<StdMutex<BTreeSet<String>>>,
   /// The last tree page computed, kept while the index build, the run-record generation and every history it read
@@ -733,6 +736,7 @@ impl Store {
       use_unindexed_appends: true,
       state_live,
       state_db_slot: StdMutex::new(None),
+      state_queue: StdMutex::new(None),
       state_live_written: Arc::new(StdMutex::new(BTreeSet::new())),
       tree_page_memo: StdMutex::new(None),
       #[cfg(any(test, feature = "write-faults"))]
@@ -1037,7 +1041,13 @@ impl Store {
       .map_err(|error| crate::path_error(&path, error))?;
     let parsed =
       Arc::new(SessionMetadata::from_json(&serialized, Some(&path.display().to_string()))?);
-    self.note_state_session(&meta.id);
+    // The metadata job queues under the caller's lock, before it is freed; a mark the file cannot
+    // give keeps the note.
+    if let Ok(Some(mark)) = FileMark::of(&path) {
+      self.queue_state_meta(&meta.id, serialized.clone(), mark);
+    } else {
+      self.note_state_session(&meta.id);
+    }
     let signature = settled_signature(&path);
     self.write_listing_entry(&meta.id, true, |cache| {
       cache.insert(

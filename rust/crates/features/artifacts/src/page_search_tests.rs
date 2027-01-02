@@ -1,5 +1,6 @@
 use std::fs::{self, File};
 use std::io::Write;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -91,7 +92,8 @@ impl Home {
   }
 
   fn titles(&self, search: &PageSearch, query: &str) -> Vec<String> {
-    let rows = search.run(&self.features.store, query).expect("the search runs");
+    let rows =
+      search.run(&self.features.store, query, &AtomicBool::new(false)).expect("the search runs");
     rows.into_iter().map(|row| row.title).collect()
   }
 }
@@ -130,7 +132,8 @@ fn a_delivered_newer_version_marks_the_old_one_and_a_language_variant_does_not()
   home.deliver("one", "report_v1.html");
   home.deliver("one", "report_zh_v3.html");
   let older = |search: &PageSearch| -> Vec<(String, bool)> {
-    let rows = search.run(&home.features.store, "").expect("the search runs");
+    let rows =
+      search.run(&home.features.store, "", &AtomicBool::new(false)).expect("the search runs");
     rows.into_iter().map(|row| (row.title, row.older)).collect()
   };
   let search = PageSearch::default();
@@ -269,7 +272,7 @@ fn list_every_page(sessions_dir: &Path) -> Vec<Vec<Page>> {
       sessions.push(Arc::<str>::from(name));
     }
   }
-  in_parallel(&sessions, SCAN_THREADS, |session| {
+  in_parallel(&sessions, SCAN_THREADS, &AtomicBool::new(false), |session| {
     let mut pages = Vec::new();
     let root = artifacts_dir(&sessions_dir.join(&**session));
     collect(session, &root, &root, &mut pages)?;
@@ -278,19 +281,57 @@ fn list_every_page(sessions_dir: &Path) -> Vec<Vec<Page>> {
   .expect("the pages list")
 }
 
+/// Adds the pages under `directory`. A symlink is not followed, so no file outside `root` is listed. The search
+/// resolved delivered links instead of walking; this stays as the parity reference.
+fn collect(
+  session: &Arc<str>,
+  root: &Path,
+  directory: &Path,
+  pages: &mut Vec<Page>,
+) -> io::Result<()> {
+  let entries = match fs::read_dir(directory) {
+    Ok(entries) => entries,
+    // A session without artifacts, or a plain file among the sessions.
+    Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+      return Ok(());
+    }
+    Err(error) => return Err(error),
+  };
+  for entry in entries {
+    let entry = entry?;
+    let path = entry.path();
+    let kind = entry.file_type()?;
+    if kind.is_dir() {
+      collect(session, root, &path, pages)?;
+      continue;
+    }
+    let relative = path.strip_prefix(root).ok().and_then(Path::to_str);
+    let Some(relative) = relative.filter(|name| kind.is_file() && name.ends_with(".html")) else {
+      continue;
+    };
+    let Some(stamp) = stamp_of(entry.metadata())? else { continue };
+    let relative = relative.to_owned();
+    pages.push(Page { session: Arc::clone(session), relative, path, stamp, texts: None });
+  }
+  Ok(())
+}
+
 /// The answer over the store's session index equals the answer over the full listing, row for row, for every query.
 fn same_answer(home: &Home, search: &PageSearch, queries: &[&str]) {
   let store = &home.features.store;
   let sessions_dir = store.config().sessions_dir();
+  let cancelled = AtomicBool::new(false);
   for query in queries {
     let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let old = list_every_page(&sessions_dir);
-    let new = search.pages(store, &sessions_dir, SCAN_THREADS).expect("the index lists");
+    let new =
+      search.pages(store, &sessions_dir, SCAN_THREADS, &cancelled).expect("the index lists");
     let expected = search
-      .rows(store, &sessions_dir, old, &terms, SCAN_THREADS)
+      .rows(store, &sessions_dir, old, &terms, SCAN_THREADS, &cancelled)
       .expect("the full listing answers");
-    let actual =
-      search.rows(store, &sessions_dir, new, &terms, SCAN_THREADS).expect("the index answers");
+    let actual = search
+      .rows(store, &sessions_dir, new, &terms, SCAN_THREADS, &cancelled)
+      .expect("the index answers");
     assert_eq!(actual, expected, "query {query:?}");
   }
 }
@@ -365,4 +406,126 @@ async fn the_store_index_lists_the_same_answer_as_the_full_walk() {
   home.deliver_appended("pi", "web_status", "pi", "pi_page.html").await;
 
   same_answer(&home, &search, &queries);
+}
+
+#[test]
+fn a_search_and_the_read_ahead_open_only_the_delivered_pages() {
+  let home = Home::new();
+  let search = PageSearch::default();
+  home.page("one", "kept.html", "<h1>Kept Page</h1>", 2);
+  home.deliver("one", "kept.html");
+  let artifacts = home.session_dir("one").join("artifacts");
+
+  // A walk of `artifacts` fails on the unreadable directory and opens the unreadable page; the delivered-page
+  // lookup touches neither.
+  let blocked = artifacts.join("blocked");
+  fs::create_dir(&blocked).expect("the unreadable directory is created");
+  fs::write(blocked.join("hidden.html"), "<h1>Hidden</h1>").expect("the file is written");
+  fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000)).expect("the mode is set");
+  let unreadable = artifacts.join("unreadable.html");
+  fs::write(&unreadable, "<h1>Unreadable</h1>").expect("the file is written");
+  fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).expect("the mode is set");
+  for index in 0..24 {
+    let branch = artifacts.join(format!("branch{index}"));
+    fs::create_dir(&branch).expect("the branch is created");
+    for file in 0..4 {
+      fs::write(branch.join(format!("buried{file}.html")), "<h1>Buried</h1>")
+        .expect("the file is written");
+    }
+  }
+
+  let found = home.titles(&search, "kept");
+  let all = home.titles(&search, "");
+  search.read_ahead(&home.features.store).expect("the read-ahead runs");
+  fs::set_permissions(&blocked, fs::Permissions::from_mode(0o755)).expect("the mode is restored");
+  assert_eq!(found, ["Kept Page"]);
+  assert_eq!(all, ["Kept Page"]);
+}
+
+#[test]
+fn unsafe_delivered_links_are_skipped_without_being_read() {
+  let home = Home::new();
+  let search = PageSearch::default();
+  home.page("one", "real.html", "<h1>Real Page</h1>", 5);
+  home.page("one", "nested/ok.html", "<h1>Nested Page</h1>", 4);
+  home.deliver("one", "real.html");
+  home.deliver("one", "nested/ok.html");
+  let session = home.session_dir("one");
+  let artifacts = session.join("artifacts");
+
+  // Each unsafe link names a file that exists but refuses to be read, so a search that resolved it would fail.
+  let outside = session.join("outside.html");
+  fs::write(&outside, "<h1>Outside</h1>").expect("the outside file is written");
+  fs::set_permissions(&outside, fs::Permissions::from_mode(0o000)).expect("the mode is set");
+  home.link("one", "web_reply", "one", "../outside.html");
+
+  let outside_dir = session.join("outside_dir");
+  fs::create_dir(&outside_dir).expect("the outside directory is created");
+  let hidden = outside_dir.join("inner.html");
+  fs::write(&hidden, "<h1>Hidden</h1>").expect("the hidden file is written");
+  fs::set_permissions(&hidden, fs::Permissions::from_mode(0o000)).expect("the mode is set");
+  symlink("../outside_dir", artifacts.join("linked_dir")).expect("the directory link is made");
+  home.link("one", "web_reply", "one", "linked_dir/inner.html");
+
+  symlink("../outside.html", artifacts.join("linked.html")).expect("the file link is made");
+  home.link("one", "web_reply", "one", "linked.html");
+
+  assert_eq!(home.titles(&search, ""), ["Real Page", "Nested Page"]);
+  assert_eq!(home.titles(&search, "outside"), Vec::<String>::new());
+}
+
+#[test]
+fn a_cancelled_search_returns_the_cancel_error() {
+  let home = Home::new();
+  home.page("one", "a.html", "<h1>Kept</h1>", 1);
+  home.deliver("one", "a.html");
+  let error = PageSearch::default()
+    .run(&home.features.store, "", &AtomicBool::new(true))
+    .expect_err("the search was cancelled");
+  assert_eq!(error.kind(), ErrorKind::Interrupted);
+}
+
+#[test]
+fn a_cancelled_search_stops_pulling_work() {
+  let cancelled = AtomicBool::new(false);
+  let done = AtomicUsize::new(0);
+  let items: Vec<u16> = (0..512).collect();
+  std::thread::scope(|scope| {
+    let _flipper = scope.spawn(|| {
+      while done.load(Ordering::Relaxed) == 0 {
+        std::thread::yield_now();
+      }
+      cancelled.store(true, Ordering::Relaxed);
+    });
+    let result = in_parallel(&items, SCAN_THREADS, &cancelled, |item| {
+      done.fetch_add(1, Ordering::Relaxed);
+      std::thread::sleep(Duration::from_millis(2));
+      Ok(*item)
+    });
+    let error = result.expect_err("the search was cancelled");
+    assert_eq!(error.kind(), ErrorKind::Interrupted);
+    assert!(done.load(Ordering::Relaxed) < items.len(), "the search ran to the end");
+  });
+}
+
+#[test]
+fn a_cancelled_search_does_not_queue_behind_the_index() {
+  let home = Home::new();
+  let search = PageSearch::default();
+  home.page("one", "a.html", "<h1>Kept</h1>", 1);
+  home.deliver("one", "a.html");
+  let _held = search.indexing.lock().expect("the index lock is taken");
+
+  let error =
+    search.indexing_lock(&AtomicBool::new(true)).map(|_| ()).expect_err("the wait was cancelled");
+  assert_eq!(error.kind(), ErrorKind::Interrupted);
+
+  let cancelled = AtomicBool::new(false);
+  std::thread::scope(|scope| {
+    let waiter = scope.spawn(|| search.indexing_lock(&cancelled).err().map(|error| error.kind()));
+    std::thread::sleep(Duration::from_millis(20));
+    cancelled.store(true, Ordering::Relaxed);
+    let kind = waiter.join().expect("the waiter thread").expect("the wait was cancelled");
+    assert_eq!(kind, ErrorKind::Interrupted);
+  });
 }

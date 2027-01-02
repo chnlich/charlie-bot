@@ -18,8 +18,13 @@ A change to a web page takes its screenshots and serve trial from landing.md's W
 ## Topics
 
 Rank topics by the user's wait in seconds: page topics use the page-load interval, and GET-route topics use
-slow-network transfer time. Byte-class and ratio-class scenarios in the poor-network bench do not rank. The bench's
-verdict decides whether a round whose change can affect one of those scenarios takes it as a topic.
+the time that the live server's request log shows for requests of the user's pages. The session that starts
+the round reads that log and gives the reading in the round's note, because the round's own host has no live
+server. A route without a live reading ranks by slow-network transfer time. A round whose route topic comes
+from a live reading states that reading beside its mock-home timing in the report. When the mock home does
+not show the wait, the report says so, and the round does not count a faster mock-home time as the repair.
+Byte-class and ratio-class scenarios in the poor-network bench do not rank. The bench's verdict decides
+whether a round whose change can affect one of those scenarios takes it as a topic.
 The poor-network rule sits in its own section, `## Poor-network scenarios`.
 Before you choose a topic, read section Outcome of skill `improve-worker`. It sets the limit calculation and the order of repairs.
 

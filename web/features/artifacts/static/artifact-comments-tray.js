@@ -782,7 +782,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     Object.assign(window.__cbcArtifactParts, {
       buildTrayItem, installShortcuts, setHovered, openPopover, positionTrigger, scheduleReflow,
       scheduleTrayMode, makeIconSlot, setIcon, refreshTray, restPicksAsRecommended, resetPending, sendBatch,
-      injectInDock, togglePick, toggleNotAQuestion, syncOpenText
+      injectInDock, togglePick, toggleNotAQuestion, syncOpenText, placePopover
     });
 })();
 }

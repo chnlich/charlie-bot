@@ -405,6 +405,8 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var put = thread.lastChild && Math.min(newest().offsetTop, thread.scrollHeight - thread.clientHeight);
       thread.cbcKeepPlace();
       change();
+      // The rail's size observer places the box a frame later: until then a box that changed height stands elsewhere.
+      if (thread.closest('.' + GLOBAL_PREFIX + '-popover')) window.__cbcArtifactParts.placePopover();
       if (follow && Math.abs(top - put) <= 1) return scrollToQuestion(thread, newest());
       thread.style.paddingBottom = '';
       thread.scrollTop = top;

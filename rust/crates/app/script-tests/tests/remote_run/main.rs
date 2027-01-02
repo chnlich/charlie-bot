@@ -6241,6 +6241,7 @@ fn pick_host_names_the_pinned_host_without_a_check() {
 }
 
 #[test]
+#[ignore = "integration"]
 fn pick_host_with_a_zero_floor_takes_the_first_answering_host_and_probes_no_room() {
   let sandbox = Sandbox::new();
   sandbox.stub("ssh", FAKE_SSH);

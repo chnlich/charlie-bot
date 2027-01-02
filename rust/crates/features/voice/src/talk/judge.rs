@@ -1,8 +1,10 @@
 //! `POST /api/voice/talk/trial/judge`: whom the driver's utterance is for, after another voice spoke
 //! (`voice.talk.trial.judge`). The page asks while it holds the front's answer (talk-trial-judge.js), and a small text
 //! model answers by the rules of `prompts/talk_judge.md`. Every doubt is the talk's: an error, a refusal, a slow or
-//! empty answer. The log holds the verdict, its time and why it fell back, and no words. With passenger words on, the
-//! relay's gate transcribes the dropped utterance through [`passenger_transcriber`] and the judge reads its text.
+//! empty answer. A first call with no verdict after 800 ms gets one identical second call; the first verdict wins and
+//! both calls share the bound. The log holds the verdict, its time, whether a second call went out and why it fell
+//! back, and no words. With passenger words on, the relay's gate transcribes the dropped utterance through
+//! [`passenger_transcriber`] and the judge reads its text.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -18,6 +20,7 @@ use charliebot_core::logging::VOICE_LOG_TARGET;
 use charliebot_services::FeatureContext;
 use charliebot_tasks::prompts::prompt_doc_path;
 use futures_util::future::BoxFuture;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -31,6 +34,10 @@ pub(crate) const JUDGE_PATH: &str = "/api/voice/talk/trial/judge";
 const RULES: &str = "talk_judge.md";
 /// The page waits 1.0 s from the moment the answer could sound, which may be a while after the call starts.
 const CALL_BOUND: Duration = Duration::from_millis(2_500);
+/// A first call with no verdict after this gets one identical second call beside it.
+const SECOND_CALL_AFTER: Duration = Duration::from_millis(800);
+/// The most calls one question sends.
+const MAX_CALLS: usize = 2;
 /// The judge answers one word; `low` was the fastest effort whose verdicts held.
 const REASONING_EFFORT: &str = "low";
 const MAX_TOKENS: u32 = 200;
@@ -115,7 +122,12 @@ fn verdict_of(answer: &str) -> Option<bool> {
 }
 
 /// One call to the judge's model: `true` for another person, or why there is no verdict.
-async fn ask(judge: &JudgeSettings, key: &str, rules: &str, content: &str) -> Result<bool, String> {
+async fn call(
+  judge: &JudgeSettings,
+  key: &str,
+  rules: &str,
+  content: &str,
+) -> Result<bool, String> {
   let body = json!({
     "model": judge.model,
     "messages": [{"role": "system", "content": rules}, {"role": "user", "content": content}],
@@ -123,46 +135,97 @@ async fn ask(judge: &JudgeSettings, key: &str, rules: &str, content: &str) -> Re
     "temperature": 0,
     "reasoning_effort": REASONING_EFFORT,
   });
-  let call = async {
-    let client = http_client::shared_client().map_err(|_| "error")?;
-    let mut request =
-      client.post(&judge.endpoint).bearer_auth(key).header("content-type", APPLICATION_JSON);
-    if let Some(tags) = judge.litellm_tags.as_deref() {
-      request = request.header("x-litellm-tags", tags);
+  let client = http_client::shared_client().map_err(|_| "error".to_string())?;
+  let mut request =
+    client.post(&judge.endpoint).bearer_auth(key).header("content-type", APPLICATION_JSON);
+  if let Some(tags) = judge.litellm_tags.as_deref() {
+    request = request.header("x-litellm-tags", tags);
+  }
+  let response = request.body(body.to_string()).send().await.map_err(|_| "error".to_string())?;
+  if !response.status().is_success() {
+    return Err(format!("http_{}", response.status().as_u16()));
+  }
+  let text = response.text().await.map_err(|_| "error".to_string())?;
+  let reply: Value = serde_json::from_str(&text).map_err(|_| "error".to_string())?;
+  let answer = reply["choices"][0]["message"]["content"].as_str().unwrap_or_default();
+  verdict_of(answer).ok_or_else(|| "no_verdict".to_string())
+}
+
+/// What the race saw: a call's answer, the moment for the next call, or the bound.
+enum Event {
+  Answer(Result<bool, String>),
+  Next,
+  Bound,
+}
+
+/// A question's verdict, and whether a second call went out.
+async fn ask(
+  judge: &JudgeSettings,
+  key: &str,
+  rules: &str,
+  content: &str,
+) -> (Result<bool, String>, bool) {
+  first_verdict(|| call(judge, key, rules, content)).await
+}
+
+/// The verdict of one `call`, and whether a second one went out. The first call answers, or the second identical call
+/// when the first has no verdict within [`SECOND_CALL_AFTER`] or ends without one sooner; the first verdict wins and
+/// [`CALL_BOUND`] covers both calls together.
+async fn first_verdict<F, Fut>(call: F) -> (Result<bool, String>, bool)
+where
+  F: Fn() -> Fut,
+  Fut: Future<Output = Result<bool, String>>,
+{
+  let mut calls = FuturesUnordered::new();
+  calls.push(call());
+  let mut sent = 1;
+  let retry = tokio::time::sleep(SECOND_CALL_AFTER);
+  let bound = tokio::time::sleep(CALL_BOUND);
+  tokio::pin!(retry);
+  tokio::pin!(bound);
+  loop {
+    let event = tokio::select! {
+      out = calls.next(), if !calls.is_empty() => Event::Answer(out.expect("a call is pending")),
+      _ = &mut retry, if sent == 1 => Event::Next,
+      _ = &mut bound => Event::Bound,
+    };
+    match event {
+      Event::Answer(Ok(verdict)) => return (Ok(verdict), sent > 1),
+      Event::Answer(Err(reason)) => {
+        if sent < MAX_CALLS {
+          calls.push(call());
+          sent += 1;
+        } else if calls.is_empty() {
+          return (Err(reason), sent > 1);
+        }
+      }
+      Event::Next => {
+        calls.push(call());
+        sent += 1;
+      }
+      Event::Bound => return (Err("timeout".to_string()), sent > 1),
     }
-    let response = request.body(body.to_string()).send().await.map_err(|_| "error")?;
-    if !response.status().is_success() {
-      return Ok(Err(format!("http_{}", response.status().as_u16())));
-    }
-    let text = response.text().await.map_err(|_| "error")?;
-    let reply: Value = serde_json::from_str(&text).map_err(|_| "error")?;
-    let answer = reply["choices"][0]["message"]["content"].as_str().unwrap_or_default();
-    Ok::<_, &str>(verdict_of(answer).ok_or_else(|| "no_verdict".to_string()))
-  };
-  match tokio::time::timeout(CALL_BOUND, call).await {
-    Ok(Ok(verdict)) => verdict,
-    Ok(Err(reason)) => Err(reason.to_string()),
-    Err(_) => Err("timeout".to_string()),
   }
 }
 
-/// The verdict and, when it is a fallback, why.
+/// The verdict and, when it is a fallback, why; and whether a second call went out.
 async fn judge_question(
   judge: &JudgeSettings,
   key: &str,
   rules: &str,
   question: &Question,
-) -> (bool, Option<String>) {
+) -> (bool, Option<String>, bool) {
   if question.words.trim().is_empty() {
-    return (false, Some("empty_words".to_string()));
+    return (false, Some("empty_words".to_string()), false);
   }
   let passenger =
     judge.enable_passenger_words.then(|| known_talk(&question.talk)).flatten().and_then(|talk| {
       talk.lock().expect("the talk state lock").passenger_words(question.utterance)
     });
-  match ask(judge, key, rules, &content(question, passenger.as_deref())).await {
-    Ok(other) => (other, None),
-    Err(reason) => (false, Some(reason)),
+  let (answer, second) = ask(judge, key, rules, &content(question, passenger.as_deref())).await;
+  match answer {
+    Ok(other) => (other, None, second),
+    Err(reason) => (false, Some(reason), second),
   }
 }
 
@@ -196,10 +259,10 @@ async fn post_judge(
     }
   };
   let asked = Instant::now();
-  let (other, fallback) = judge_question(&judge, &key, rules.trim_end(), &question).await;
+  let (other, fallback, second) = judge_question(&judge, &key, rules.trim_end(), &question).await;
   let verdict = if other { "other" } else { "talk" };
   let ms = asked.elapsed().as_millis() as u64;
-  tracing::info!(target: VOICE_LOG_TARGET, verdict, ms, fallback = fallback.as_deref(), "talk_judge");
+  tracing::info!(target: VOICE_LOG_TARGET, verdict, ms, fallback = fallback.as_deref(), second, "talk_judge");
   responses::fast_json(StatusCode::OK, &json!({"verdict": verdict, "fallback": fallback}))
 }
 

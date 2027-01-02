@@ -1,7 +1,7 @@
 use charliebot_core::click_headers::{DIFF_COMMENTS_PREFIX, STATUS_CLICK};
 use charliebot_core::{event_types, page_answer_message};
 use charliebot_store::ChatEvent;
-use charliebot_store::control_events::{ACTOR_FIELD, ACTOR_USER};
+use charliebot_store::control_events::{ACTOR_FIELD, ACTOR_USER, SOURCE_SESSION_ID_FIELD};
 
 fn typed(event: &ChatEvent) -> bool {
   let field = |key| event.get(key).and_then(ChatEvent::as_str);
@@ -10,6 +10,18 @@ fn typed(event: &ChatEvent) -> bool {
     && field(event_types::REQUEST_ID).is_some()
     && field(event_types::INPUT_MODE) != Some("talk")
     && field(event_types::FROM_SESSION).is_none()
+    && !switch_check(event)
+}
+
+fn switch_check(event: &ChatEvent) -> bool {
+  let field = |key| event.get(key).and_then(ChatEvent::as_str);
+  let (Some(id), Some(session)) = (field(event_types::REQUEST_ID), field(SOURCE_SESSION_ID_FIELD))
+  else {
+    return false;
+  };
+  [event_types::SWITCH_PROBE_REQUEST_PREFIX, event_types::SWITCH_CHAT_CHECK_REQUEST_PREFIX]
+    .iter()
+    .any(|prefix| event_types::is_switch_check_request(id, prefix, session))
 }
 
 pub fn dialog(event: &ChatEvent) -> Option<String> {

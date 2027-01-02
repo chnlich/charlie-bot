@@ -84,6 +84,7 @@ function serve() {
           stub.refusal = null;
           return json(res, 429, {detail});
         }
+        stub.quote = JSON.parse(body).quote;
         stub.earlier = JSON.parse(body).earlier;
         stub.asked.push(JSON.parse(body).question);
         json(res, 200, {id: `q${stub.asked.length}`});
@@ -2144,4 +2145,52 @@ test('a comment on one option takes the answer seen on another option of the sam
   Object.assign(stub, {records: [], edit: (html) => html});
   await page.evaluate('sessionStorage.clear()');
   await load();
+});
+
+// Loads the page with `html` added to it, selects from `from` to `to` (each a selector and a child index path with an
+// offset), and presses the button of the selection. Returns the text field's value and the caret.
+async function selectAndOpen(html, from, to) {
+  await resize({width: 1920, height: 955, touch: false});
+  await page.evaluate('sessionStorage.clear()');
+  await load();
+  await page.evaluate(`document.body.insertAdjacentHTML("beforeend", ${JSON.stringify(html)})`);
+  const point = ([selector, offset]) => `document.querySelector(${JSON.stringify(selector)}).firstChild, ${offset}`;
+  await page.evaluate(`getSelection().setBaseAndExtent(${point(from)}, ${point(to)})`);
+  const button = 'document.querySelector(".__cbc-selection-trigger")';
+  await waitFor(`!!${button} && ${button}.style.display === "flex"`, 'the button of the selection');
+  await page.evaluate(`${button}.click()`);
+  return page.evaluate(`[${FIELD_VALUE}, ${FIELD}.selectionStart]`);
+}
+
+test('a selection over two list items quotes both, shortens long ones and asks from the first', async () => {
+  const first = '面'.repeat(25) + '粉'.repeat(25);
+  const html = `<ul><li id="a">${first}</li><li id="b">全麦粉更香，水要多加。</li></ul>`;
+  const quoted = `“${'面'.repeat(20)}…${'粉'.repeat(20)}” “全麦粉更香” `;
+  // The drag runs upwards, from the later passage to the earlier one.
+  assert.deepEqual(await selectAndOpen(html, ['#b', 5], ['#a', 0]), [quoted, quoted.length]);
+  stub.read = {state: 'done', seconds: 3, answer: '高筋粉。', lookups: []};
+  await page.evaluate(`(() => { ${FIELD}.value += "哪种发得高？"; ${click('Ask now')}; })()`);
+  await waitFor('!!document.querySelector(".__cbc-answer")', 'the answer');
+  assert.equal(stub.asked.at(-1), `${quoted}哪种发得高？`);
+  assert.equal(stub.quote, first);
+});
+
+test('a selection over three passages quotes the first and the last, without text of no passage', async () => {
+  const html = '<table><tr><td id="a">一炉</td><td>两炉</td><td id="c">三炉</td></tr></table>';
+  const [value] = await selectAndOpen(html, ['#a', 0], ['#c', 2]);
+  assert.equal(value, '“一炉” … “三炉” ');
+});
+
+test('a triple click counts as one passage', async () => {
+  const html = '<p id="a">高筋粉发得高。</p><p id="b">全麦粉更香。</p>';
+  const [value] = await selectAndOpen(html, ['#a', 0], ['#b', 0]);
+  assert.equal(value, '');
+  assert.equal(await page.evaluate('window.__cbcArtifactParts.commentState.hovered.id'), 'a');
+});
+
+test('a line break inside one of two passages reads as a space, and text the page hides is left out', async () => {
+  const html = '<ul><li id="a">揉十分钟<br><span>再醒发</span><span style="display:none">旧稿</span><b>一次</b></li>'
+    + '<li id="b">烤四十分钟</li></ul>';
+  const [value] = await selectAndOpen(html, ['#a', 0], ['#b', 5]);
+  assert.equal(value, '“揉十分钟 再醒发一次” “烤四十分钟” ');
 });

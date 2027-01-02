@@ -1,5 +1,6 @@
-// The comment button beside selected words. A selection inside one passage that has settled gets a button next to its
-// end; a press opens the passage's box with those words. While it stands, the page shows no button at its edge.
+// The comment button beside selected words. A selection in one passage or more that has settled gets a button next to
+// its end; a press opens the box of the first of these passages with those words, and for several passages with the
+// words of the first and the last. While the button stands, the page shows no button at its edge.
 if (!framed || _hasPanelReviewMarker(window.location.hash)) {
   (function() {
     const {
@@ -15,9 +16,12 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     var HANDLE_GAP = 32;
     var MENU_GAP = 56;
     var EDGE = 8;
+    // In a selection over several passages, a passage's words longer than twice this keep only this many characters of
+    // each end: the thread shows about four and a half lines of a question, and what the reader typed must stay in sight.
+    var END_CHARS = 20;
     var FORM_FIELDS = 'input,textarea,select,button,[contenteditable]:not([contenteditable="false"])';
 
-    // {block, range, first, words} of the settled selection, or null. `range` ends with the last selected text.
+    // {block, range, first, words} of the settled selection, or null. `range` is the last selected text.
     var held = null;
     var button = null;
     var timer = null;
@@ -32,7 +36,10 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         if (!range.intersectsNode(node) || isLayerNode(node.parentElement)) continue;
         var start = node === range.startContainer ? range.startOffset : 0;
         var end = node === range.endContainer ? range.endOffset : node.length;
-        if (node.data.slice(start, end).trim()) parts.push({node: node, start: start, end: end});
+        if (!node.data.slice(start, end).trim()) continue;
+        var part = {node: node, start: start, end: end};
+        // Text that the page does not show is not among the selected words.
+        if (rangeOf(part).getClientRects().length) parts.push(part);
       }
       return parts;
     }
@@ -44,23 +51,65 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       return range;
     }
 
-    // The settled selection when all its words are in one passage and none in a form field, else null.
+    // The closest element around a text node that starts a line or a cell of its own.
+    function lineOf(node) {
+      var el = node.parentElement;
+      while (el.parentElement && /^(inline|contents)/.test(window.getComputedStyle(el).display)) el = el.parentElement;
+      return el;
+    }
+
+    function lineBreakBetween(before, after) {
+      if (lineOf(before) !== lineOf(after)) return true;
+      var gap = document.createRange();
+      gap.setStart(before, before.length);
+      gap.setEnd(after, 0);
+      return Boolean(gap.cloneContents().querySelector('br'));
+    }
+
+    // The selected words of one passage's parts, with a space where the page breaks between two of them.
+    function wordsOf(parts) {
+      return collapseText(parts.map(function(part, i) {
+        var space = i && lineBreakBetween(parts[i - 1].node, part.node) ? ' ' : '';
+        return space + part.node.data.slice(part.start, part.end);
+      }).join(''));
+    }
+
+    function shortened(words) {
+      var chars = Array.from(words);
+      if (chars.length <= 2 * END_CHARS) return words;
+      return chars.slice(0, END_CHARS).join('') + '…' + chars.slice(-END_CHARS).join('');
+    }
+
+    // The settled selection when it has words in a passage and touches no form field, else null.
     function readSelection() {
       var selection = window.getSelection();
       if (!selection || selection.rangeCount !== 1 || selection.isCollapsed) return null;
       if (document.activeElement && document.activeElement.matches(FORM_FIELDS)) return null;
       var parts = selectedParts(selection.getRangeAt(0));
-      var block = null;
+      // The passages that hold selected words, in page order, each with its parts of them.
+      var passages = new Map();
+      var outside = false;
       for (var i = 0; i < parts.length; i++) {
         var parent = parts[i].node.parentElement;
-        var own = parent.closest(FORM_FIELDS) ? null : findBlock(parent);
-        if (!own || (block && own !== block)) return null;
-        block = own;
+        if (parent.closest(FORM_FIELDS)) return null;
+        var own = findBlock(parent);
+        if (!own) outside = true;
+        else if (passages.has(own)) passages.get(own).push(parts[i]);
+        else passages.set(own, [parts[i]]);
       }
-      if (!block) return null;
-      var words = collapseText(selection.toString());
-      return {block: block, first: rangeOf(parts[0]), range: rangeOf(parts[parts.length - 1]),
-        words: words === collapseText(block.textContent) ? '' : words};
+      // Text of no passage stops the button only beside fewer than two passages.
+      if (!passages.size || (outside && passages.size < 2)) return null;
+      var block = passages.keys().next().value;
+      var words;
+      if (passages.size > 1) {
+        var held = Array.from(passages.values(), function(own) { return shortened(wordsOf(own)); });
+        // The box puts the outer quotation marks around these.
+        words = held[0] + (held.length > 2 ? '” … “' : '” “') + held[held.length - 1];
+      } else {
+        words = collapseText(selection.toString());
+        if (words === collapseText(block.textContent)) words = '';
+      }
+      return {block: block, first: rangeOf(parts[0]), range: rangeOf(parts[parts.length - 1]), words: words};
     }
 
     function ensureButton() {

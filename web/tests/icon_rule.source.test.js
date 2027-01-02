@@ -462,6 +462,10 @@ const EXCEPTIONS = [
     ['return heading ? heading + \' \\u203A \' + question : question;', BREADCRUMB_REASON],
     ['? context + \' \\u203A "\' + quote + \'"\'', BREADCRUMB_REASON],
   ]),
+  ...byFile('web/features/artifacts/static/artifact-comments-selection.js', [
+    ['chars.slice(0, END_CHARS).join(\'\') + \'…\' + chars.slice(-END_CHARS)', PROSE_REASON],
+    ['words = held[0] + (held.length > 2 ? \'” … “\' : \'” “\')', PROSE_REASON],
+  ]),
   ...byFile('web/features/artifacts/static/plan-panel.js', [
     ['uestion.length > 40 ? question.slice(0, 40) + \'\\u2026\' : question;', PROSE_REASON],
   ]),

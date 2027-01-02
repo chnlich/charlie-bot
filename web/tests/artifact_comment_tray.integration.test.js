@@ -907,15 +907,6 @@ const SELECTION_BUTTON_PLACE = `(() => {
     aside: Math.abs(box.left + box.width / 2 - end.right),
   };
 })()`;
-// A selection from one passage into the next.
-const SELECT_TWO_PASSAGES = `(() => {
-  const a = document.querySelector('[data-test-anchor="A"]').firstChild;
-  const b = document.querySelector('[data-test-anchor="B"]').firstChild;
-  getSelection().setBaseAndExtent(a, 4, b, 6);
-})()`;
-// Longer than the button's wait for a selection to settle.
-const SETTLED_MS = 500;
-
 for (const size of WINDOW_SIZES.filter((s) => ['1920x955', '859x826', '411x830'].includes(`${s.width}x${s.height}`))) {
   const touch = Boolean(size.touch);
   test(`selected words get a comment button beside them at ${size.width}x${size.height}`, async () => {
@@ -931,12 +922,6 @@ for (const size of WINDOW_SIZES.filter((s) => ['1920x955', '859x826', '411x830']
       assert.ok(place.below > 0 && place.below <= 40 && place.aside <= 40, `beside the end: ${JSON.stringify(place)}`);
       if (touch) assert.ok(place.size >= 40 && place.below >= 24, `clear of the handle: ${JSON.stringify(place)}`);
 
-      await page.evaluate(SELECT_TWO_PASSAGES);
-      await sleep(SETTLED_MS);
-      assert.equal(await page.evaluate(SELECTION_BUTTON_SHOWN), false, 'two passages get no button');
-
-      await page.evaluate(SELECT_WORDS);
-      await waitFor(page, SELECTION_BUTTON_SHOWN, 'the button to come back');
       // A tap can clear the selection before its click arrives.
       if (touch) await page.evaluate('getSelection().removeAllRanges()');
       await pointerClick(page, '.__cbc-selection-trigger', {touch});

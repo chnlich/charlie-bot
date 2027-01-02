@@ -17,6 +17,7 @@ use charliebot_core::env_switch;
 use crate::event_types::FileIdentity;
 use crate::read_memos::ends_with_newline;
 use crate::request_probe;
+use crate::state_seed::SeedRows;
 use crate::task_tree_state::{CachedTaskStateTail, TaskState};
 use crate::{Store, StoreResult};
 
@@ -36,9 +37,15 @@ impl Store {
     &self,
     session_id: &str,
     identity: Option<FileIdentity>,
+    seed: Option<(&SeedRows, i64)>,
   ) -> StoreResult<TaskState> {
     if let Some((state, archive_digest)) = self.unarchived_boot_verdict(session_id, identity) {
       self.cache_task_state_tail(session_id, identity, Some(archive_digest), &state);
+      return Ok(state);
+    }
+    if let Some((seed, archive_offset)) = seed
+      && let Some(state) = self.seeded_task_state(seed, session_id, identity, archive_offset)?
+    {
       return Ok(state);
     }
     if !incremental_tail_enabled() {

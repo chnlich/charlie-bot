@@ -72,6 +72,14 @@ impl LockOrder {
     Held { order: Arc::clone(self), owner, rank, run, _control: control }
   }
 
+  /// Whether the current task holds the control lock.
+  pub(crate) fn holds_control(&self) -> bool {
+    self
+      .held()
+      .get(&Owner::current())
+      .is_some_and(|locks| locks.iter().any(|lock| lock.rank == Rank::Control))
+  }
+
   pub(crate) fn holds_run(&self, key: &RunKey) -> bool {
     self
       .held()

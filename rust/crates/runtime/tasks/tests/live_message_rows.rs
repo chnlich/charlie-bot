@@ -282,6 +282,9 @@ impl History {
           .append(json!({"id": lost, "type": "user", "actor": "user",
             "content": "a made-up line that the disk loses"}))
           .await;
+        // While the database decides, that append answers at its commit. Chat content waits for the fsync, which covers
+        // the line too, so the loss below is of a settled line and not a power cut of an owed one.
+        self.append(json!({"type": "assistant", "content": "made up"})).await;
         drain(&self.harness);
         // Evict while the file still matches the cache: an eviction seals the folded facts under the
         // file's identity at that moment.
@@ -433,6 +436,8 @@ async fn run_owed_history(seed: u64, steps: usize) {
     drain(&history.harness);
     // A last fact line, so the log's mark has to equal the file.
     history.send().await;
+    // The send answers at its commit. Chat content waits for the log's fsync, which is what settles the send.
+    history.append(json!({"type": "assistant", "content": "made up"})).await;
     wait_for_background_syncs();
     drain(&history.harness);
     assert_eq!(store.unsettled_for_test(&session), Vec::<String>::new(), "seed {seed} step {step}");

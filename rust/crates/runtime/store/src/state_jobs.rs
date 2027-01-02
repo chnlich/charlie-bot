@@ -204,7 +204,8 @@ fn bounded_holder(
 }
 
 impl Store {
-  /// Hand `job` to the state database's writer without waiting. `note` records what the job writes for
+  /// Hand `job` to the state database's writer without waiting. While the database decides, the job is counted, so the
+  /// answers that rest on it wait for its commit ([`crate::commit_count`]). `note` records what the job writes for
   /// the background pass: it runs when the job cannot serve the change, when its work does not commit,
   /// and here when no open handle takes the job — the database is not open yet, writes are halted, or
   /// the queue is gone.
@@ -215,6 +216,10 @@ impl Store {
     note: impl Fn(&StateLive) + Send + Sync + 'static,
   ) {
     let note = Arc::new(note);
+    // A job that is not queued, or not decided, drops its ticket, which counts it as refused.
+    let ticket = self.owed.enabled().then(|| self.append_syncs.commits.ticket());
+    #[cfg(any(test, feature = "write-faults"))]
+    let refuse = self.write_faults.take_job_refusal();
     let queued = !self.state_live.db_halted() && {
       lock(&self.state_queue, "state database queue").as_ref().is_some_and(|db| {
         let (state_live, fallback) = (Arc::clone(&self.state_live), Arc::clone(&note));
@@ -223,6 +228,10 @@ impl Store {
         let work = move |tx: &mut Tx<'_>| {
           // As the pass does: the import's finish check exempts a session written behind its walk.
           lock(&live_written, "state live writes").insert(written);
+          #[cfg(any(test, feature = "write-faults"))]
+          if refuse {
+            return Err(charliebot_state_db::Error::failure("an injected job refusal"));
+          }
           match job(tx) {
             Ok(()) => Ok(()),
             Err(JobFail::Fallback) => {
@@ -233,7 +242,15 @@ impl Store {
           }
         };
         let (state_live, undone) = (Arc::clone(&self.state_live), Arc::clone(&note));
-        db.submit_or(work, move || undone(&state_live)).is_ok()
+        db.submit_then(work, move |committed| {
+          if !committed {
+            undone(&state_live);
+          }
+          if let Some(ticket) = ticket {
+            ticket.finish(committed);
+          }
+        })
+        .is_ok()
       })
     };
     if !queued {

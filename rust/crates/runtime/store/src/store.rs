@@ -37,8 +37,8 @@ use crate::lock::lock;
 use crate::lock_order::KeyedLocks;
 use crate::mention_names_memo::MentionNamesMemo;
 use crate::metadata::{
-  HAS_UNREAD, MetadataReadError, RoundRating, SESSION_DECLARED_FIELDS, SessionMetadata,
-  SessionStatus, THREAD_DECLARED_FIELDS, UtcDateTime,
+  MetadataReadError, RoundRating, SESSION_DECLARED_FIELDS, SessionMetadata, SessionStatus,
+  THREAD_DECLARED_FIELDS, UtcDateTime,
 };
 use crate::newest_backends::NewestBackends;
 use crate::run_facts::RunFactsMemo;
@@ -1017,8 +1017,13 @@ impl Store {
   where
     F: FnOnce(&mut SessionMetadata) -> StoreResult<bool>,
   {
-    let _guard = self.lock_for(session_id).await;
-    self.mutate_fresh_locked(session_id, anchor_write, always_write, mutate)
+    let since = self.refusals();
+    let saved = {
+      let _guard = self.lock_for(session_id).await;
+      self.mutate_fresh_locked(session_id, anchor_write, always_write, mutate)?
+    };
+    self.wait_written(since)?;
+    Ok(saved)
   }
 
   /// [`Store::mutate_fresh`] for a caller that already holds the session's metadata lock.
@@ -1137,8 +1142,17 @@ impl Store {
     native_backend: &str,
     model: Option<&str>,
   ) -> StoreResult<()> {
-    let _guard = self.lock_for(session_id).await;
-    self.persist_native_anchor_provenance_locked(session_id, prompt_hash, native_backend, model)
+    let since = self.refusals();
+    {
+      let _guard = self.lock_for(session_id).await;
+      self.persist_native_anchor_provenance_locked(
+        session_id,
+        prompt_hash,
+        native_backend,
+        model,
+      )?;
+    }
+    self.wait_written(since)
   }
 
   /// [`Store::persist_native_anchor_provenance`] for a caller that holds the session's metadata lock.
@@ -1160,8 +1174,12 @@ impl Store {
 
   /// Clear the held conversation id and its start timestamp.
   pub async fn clear_cc_session_anchor(&self, session_id: &str) -> StoreResult<()> {
-    let _guard = self.lock_for(session_id).await;
-    self.clear_cc_session_anchor_locked(session_id)
+    let since = self.refusals();
+    {
+      let _guard = self.lock_for(session_id).await;
+      self.clear_cc_session_anchor_locked(session_id)?;
+    }
+    self.wait_written(since)
   }
 
   /// [`Store::clear_cc_session_anchor`] for a caller that holds the session's metadata lock.
@@ -1462,6 +1480,7 @@ impl Store {
     new_name: Option<&str>,
     updated_at: Option<UtcDateTime>,
   ) -> StoreResult<usize> {
+    let since = self.refusals();
     let sessions = self.load_session_metas(None)?;
     let mut count = 0;
     for snapshot in sessions {
@@ -1478,6 +1497,7 @@ impl Store {
       self.save_metadata_locked(&mut fresh, false)?;
       count += 1;
     }
+    self.wait_written(since)?;
     Ok(count)
   }
 
@@ -1593,28 +1613,6 @@ impl Store {
         updated_at,
       )
       .await
-  }
-
-  /// Mark a session unread without changing its activity timestamp, and notify the sidebar only when the flag flips.
-  pub async fn mark_unread(&self, session_id: &str) -> StoreResult<Option<SessionMetadata>> {
-    let meta = {
-      let _guard = self.lock_for(session_id).await;
-      let Some(mut meta) = self.read_metadata_fresh(session_id)? else { return Ok(None) };
-      if meta.has_unread {
-        return Ok(Some(meta));
-      }
-      meta.has_unread = true;
-      self.save_metadata_locked(&mut meta, false)?;
-      self.invalidate_tree_index_session(session_id);
-      self.read_metadata_fresh(session_id)?
-    };
-    let Some(meta) = meta else { return Ok(None) };
-    let mut fields = Map::new();
-    fields.insert(HAS_UNREAD.to_string(), Value::Bool(true));
-    self
-      .broadcast_sidebar(session_id, charliebot_core::event_types::UNREAD_CHANGED, fields)
-      .await?;
-    Ok(Some(meta))
   }
 
   /// Acquire the process-wide, non-reentrant task-tree control lock. Every session shares it, so a holder that reads a

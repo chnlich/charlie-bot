@@ -1,7 +1,7 @@
 //! Fault-injection state used by the test-only write seam.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -99,6 +99,8 @@ pub(crate) struct WriteFaults {
   run_record_delay: StdMutex<Duration>,
   /// The log whose data syncs wait for their gate.
   sync_gate: StdMutex<Option<(PathBuf, Arc<SyncGate>)>>,
+  /// How many of the next state database jobs are refused.
+  job_refusals: AtomicUsize,
 }
 
 impl WriteFaults {
@@ -107,6 +109,16 @@ impl WriteFaults {
     let fault = Fault { id, target, errno, remaining: times, hits: Vec::new() };
     lock(&self.faults, "write fault list").push(fault);
     WriteFault { faults: Arc::clone(self), id }
+  }
+
+  pub(crate) fn refuse_jobs(&self, jobs: usize) {
+    self.job_refusals.store(jobs, Ordering::SeqCst);
+  }
+
+  /// Whether the job being queued is one to refuse.
+  pub(crate) fn take_job_refusal(&self) -> bool {
+    let one_less = |left: usize| left.checked_sub(1);
+    self.job_refusals.try_update(Ordering::SeqCst, Ordering::SeqCst, one_less).is_ok()
   }
 
   pub(crate) fn set_run_record_delay(&self, delay: Duration) {

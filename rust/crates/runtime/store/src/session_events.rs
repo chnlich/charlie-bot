@@ -417,6 +417,34 @@ impl Store {
     async_lock_for(&self.recycle_locks, session_id).lock_owned().await
   }
 
+  /// Mark a session unread without changing its activity timestamp, and notify the sidebar only when the flag flips.
+  pub async fn mark_unread(&self, session_id: &str) -> StoreResult<Option<SessionMetadata>> {
+    let since = self.refusals();
+    let (meta, flipped) = {
+      let _guard = self.lock_for(session_id).await;
+      let Some(mut meta) = self.read_metadata_fresh(session_id)? else { return Ok(None) };
+      if meta.has_unread {
+        (Some(meta), false)
+      } else {
+        meta.has_unread = true;
+        self.save_metadata_locked(&mut meta, false)?;
+        self.invalidate_tree_index_session(session_id);
+        (self.read_metadata_fresh(session_id)?, true)
+      }
+    };
+    self.wait_written(since)?;
+    if !flipped {
+      return Ok(meta);
+    }
+    let Some(meta) = meta else { return Ok(None) };
+    let mut fields = Map::new();
+    fields.insert(HAS_UNREAD.to_string(), Value::Bool(true));
+    self
+      .broadcast_sidebar(session_id, charliebot_core::event_types::UNREAD_CHANGED, fields)
+      .await?;
+    Ok(Some(meta))
+  }
+
   /// Clear the unread flag and advance the session's seen position, without changing activity time. The sidebar is
   /// notified only when the unread flag flips. `seen_seq` is the event index of the newest chat event the page had
   /// rendered at the read; the stored position only moves forward, so a lower report keeps it. A report that changes
@@ -426,19 +454,22 @@ impl Store {
     session_id: &str,
     seen_seq: Option<u64>,
   ) -> StoreResult<Option<SessionMetadata>> {
+    let since = self.refusals();
     let (meta, cleared_unread) = {
       let _guard = self.lock_for(session_id).await;
       let Some(mut meta) = self.read_metadata_fresh(session_id)? else { return Ok(None) };
       let cleared_unread = std::mem::take(&mut meta.has_unread);
       let newest_seen = meta.last_seen_seq.max(seen_seq);
       if !cleared_unread && newest_seen == meta.last_seen_seq {
-        return Ok(Some(meta));
+        (Some(meta), false)
+      } else {
+        meta.last_seen_seq = newest_seen;
+        self.save_metadata_locked(&mut meta, false)?;
+        self.invalidate_tree_index_session(session_id);
+        (self.read_metadata_fresh(session_id)?, cleared_unread)
       }
-      meta.last_seen_seq = newest_seen;
-      self.save_metadata_locked(&mut meta, false)?;
-      self.invalidate_tree_index_session(session_id);
-      (self.read_metadata_fresh(session_id)?, cleared_unread)
     };
+    self.wait_written(since)?;
     let Some(meta) = meta else { return Ok(None) };
     if cleared_unread {
       let mut fields = Map::new();
@@ -455,19 +486,25 @@ impl Store {
   /// or clears content the owed-read rule still holds. A view within a minute of the stored one writes nothing:
   /// the quiet fold's day-scale clock cannot tell the two apart, and a switch pair would otherwise write twice.
   pub async fn record_viewed(&self, session_id: &str) -> StoreResult<Option<SessionMetadata>> {
-    let _guard = self.lock_for(session_id).await;
-    let Some(mut meta) = self.read_metadata_fresh(session_id)? else { return Ok(None) };
-    let now = UtcDateTime::now();
-    let recent = meta.last_viewed_at.is_some_and(|seen| {
-      (now.into_inner().unix_timestamp() - seen.into_inner().unix_timestamp()).abs() < 60
-    });
-    if recent {
-      return Ok(Some(meta));
-    }
-    meta.last_viewed_at = Some(now);
-    self.save_metadata_locked(&mut meta, false)?;
-    self.refresh_tree_index_input(session_id)?;
-    self.read_metadata_fresh(session_id)
+    let since = self.refusals();
+    let viewed = {
+      let _guard = self.lock_for(session_id).await;
+      let Some(mut meta) = self.read_metadata_fresh(session_id)? else { return Ok(None) };
+      let now = UtcDateTime::now();
+      let recent = meta.last_viewed_at.is_some_and(|seen| {
+        (now.into_inner().unix_timestamp() - seen.into_inner().unix_timestamp()).abs() < 60
+      });
+      if recent {
+        Some(meta)
+      } else {
+        meta.last_viewed_at = Some(now);
+        self.save_metadata_locked(&mut meta, false)?;
+        self.refresh_tree_index_input(session_id)?;
+        self.read_metadata_fresh(session_id)?
+      }
+    };
+    self.wait_written(since)?;
+    Ok(viewed)
   }
 }
 

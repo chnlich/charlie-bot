@@ -6,9 +6,10 @@ use crate::read_set;
 use crate::task_tree_state::TreeIndex;
 
 impl Store {
-  /// Run `work` with its releases waiting only for the logs it touched, and failing on every rollback since this call.
+  /// Run `work` with its releases waiting only for the logs it touched, and failing on every rollback and refused job since this
+  /// call. The wait for the database's commits covers every queued job, not only those of the touched sessions.
   pub fn narrowed<F: Future>(&self, work: F) -> impl Future<Output = F::Output> + use<F> {
-    read_set::scope(self.append_syncs.failures(), work)
+    read_set::scope(self.append_syncs.since(), work)
   }
 
   /// The index build's archive verdict of a node. It states the histories of the node and its ancestors, so their logs

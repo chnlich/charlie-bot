@@ -1705,6 +1705,7 @@ impl Store {
     model: Option<&str>,
     reset_anchor: bool,
   ) -> StoreResult<()> {
+    let since = self.refusals();
     // The session's metadata lock spans both writes, so no metadata write lands between them.
     let guard = self.lock_for(session_id).await;
     self.persist_native_anchor_provenance_locked(session_id, prompt_hash, backend, model)?;
@@ -1718,7 +1719,7 @@ impl Store {
     }
     drop(guard);
     self.refresh_tree_index_input(session_id)?;
-    Ok(())
+    self.wait_written(since)
   }
 
   /// Store a prompt body once by its SHA-256 reference.

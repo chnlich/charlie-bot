@@ -1,7 +1,8 @@
 //! Brings moved files back to their places. An existing file that differs is never written over.
 
+use std::cmp::Reverse;
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, OpenOptions, Permissions};
 use std::io::{self, Read};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
@@ -9,6 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use charliebot_core::config::{CharlieBotConfig, SESSIONS_DIR_NAME};
+use tar::Header;
 
 use super::mover::{load_settings, lock, same_content};
 use super::snapshots::{Repository, TAG, session_tag};
@@ -29,7 +31,7 @@ pub fn restore(cfg: &CharlieBotConfig, session: &str, only: Option<&Path>) -> Re
   let repository = Repository::open(restic)?;
   let dir = cfg.charliebot_home.join(SESSIONS_DIR_NAME).join(session);
   let mut snapshots = repository.snapshots(&[TAG, &session_tag(session)])?;
-  snapshots.sort_by_key(|snapshot| std::cmp::Reverse(snapshot.time));
+  snapshots.sort_by_key(|snapshot| Reverse(snapshot.time));
   let mut seen = HashSet::new();
   let mut restored = 0;
   let mut present = 0;
@@ -79,14 +81,14 @@ fn refuse_links(session: &Path, rel: &Path) -> Result<()> {
 }
 
 /// Writes `copy` to a temporary file beside `path` and links it into place, which fails when `path` exists.
-fn write_new(path: &Path, header: &tar::Header, copy: &mut dyn Read) -> Result<()> {
+fn write_new(path: &Path, header: &Header, copy: &mut dyn Read) -> Result<()> {
   let parent = path.parent().context("a restored file has a parent directory")?;
   fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
   let temporary: PathBuf = parent.join(format!(".restore-{}", std::process::id()));
   let written = (|| -> Result<()> {
     let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
     io::copy(copy, &mut file)?;
-    file.set_permissions(fs::Permissions::from_mode(header.mode()? & 0o7777))?;
+    file.set_permissions(Permissions::from_mode(header.mode()? & 0o7777))?;
     file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(header.mtime()?))?;
     file.sync_all()?;
     fs::hard_link(&temporary, path)?;

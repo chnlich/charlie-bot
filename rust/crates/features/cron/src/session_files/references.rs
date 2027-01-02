@@ -3,8 +3,9 @@
 //! deadline, fails the whole search, so nothing moves.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, ErrorKind, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
@@ -118,7 +119,7 @@ fn roots(home: &Path, user_home: &Path) -> Vec<Vec<u8>> {
 fn present<T>(result: io::Result<T>, path: &Path) -> Result<Option<T>> {
   match result {
     Ok(value) => Ok(Some(value)),
-    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+    Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
     Err(error) => {
       Err(error).with_context(|| format!("reference search incomplete: reading {}", path.display()))
     }
@@ -157,7 +158,7 @@ impl Search {
     }
     let decoded: Vec<u8> = percent_decode(link).collect();
     let mut resolved = page_dir.to_path_buf();
-    for component in Path::new(std::ffi::OsStr::from_bytes(&decoded)).components() {
+    for component in Path::new(OsStr::from_bytes(&decoded)).components() {
       match component {
         Component::ParentDir => {
           resolved.pop();

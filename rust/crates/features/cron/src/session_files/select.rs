@@ -1,8 +1,8 @@
 //! Which sessions qualify for the move and which of their files may leave.
 
 use std::ffi::OsStr;
-use std::fs;
-use std::io;
+use std::fs::{self, Metadata};
+use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -127,7 +127,7 @@ fn has_live_run(session: &Path) -> Result<bool> {
   let runs = layout::runs_dir(session);
   let entries = match fs::read_dir(&runs) {
     Ok(entries) => entries,
-    Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+    Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
     Err(error) => return Err(error).with_context(|| format!("reading {}", runs.display())),
   };
   for entry in entries {
@@ -136,9 +136,7 @@ fn has_live_run(session: &Path) -> Result<bool> {
     );
     let record = match read_run_metadata(&path) {
       Ok(record) => record,
-      Err(error)
-        if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) =>
-      {
+      Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
         continue;
       }
       Err(error) => bail!("reading {}: {error:?}", path.display()),
@@ -190,7 +188,7 @@ pub(super) fn walk(session: &Path) -> Result<(Vec<Movable>, Vec<Kept>)> {
   Ok((files, kept))
 }
 
-pub(super) fn mtime_ns(metadata: &fs::Metadata) -> i128 {
+pub(super) fn mtime_ns(metadata: &Metadata) -> i128 {
   i128::from(metadata.mtime()) * 1_000_000_000 + i128::from(metadata.mtime_nsec())
 }
 

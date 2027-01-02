@@ -7,8 +7,10 @@ use anyhow::{Context, Result};
 use charliebot_cli_common::credentials::unavailable;
 use charliebot_cli_common::exit::CliExit;
 use charliebot_core::{home, slack_permalink};
+use chrono::Utc;
 use clap::Args;
 use serde_json::Value;
+use tokio::runtime::Builder;
 use tokio::time::Instant;
 
 use crate::listener::policy::is_new_message_subtype;
@@ -62,7 +64,7 @@ pub(super) fn command(args: &WaitAnswerArgs) -> Result<(), CliExit> {
   let home_dir = home::charliebot_home_dir()
     .map_err(|_| unavailable(config::NAME, TokenKind::User.key(), None))?;
   let user_token = cli_token(&home_dir, TokenKind::User)?;
-  let runtime = tokio::runtime::Builder::new_current_thread()
+  let runtime = Builder::new_current_thread()
     .enable_all()
     .build()
     .map_err(|error| CliExit::error(error.to_string()))?;
@@ -119,7 +121,7 @@ async fn read_answer(reader: &SlackReader, asked: &Asked) -> Result<Option<Strin
   let direct = is_direct(&reader.channel(&asked.channel).await?);
   let mut messages = reader.thread(&asked.channel, asked.root).await?;
   if direct {
-    let latest = SlackTs::from_secs(chrono::Utc::now().timestamp() + 86_400);
+    let latest = SlackTs::from_secs(Utc::now().timestamp() + 86_400);
     messages.extend(reader.history(&asked.channel, asked.sent, latest).await?);
   }
   let mut first: Option<(SlackTs, &Value)> = None;

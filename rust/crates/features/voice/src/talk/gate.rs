@@ -10,8 +10,9 @@
 //!
 //! Every doubt passes the utterance as the person's: under 1 s of speech, no profile, no model, an error, a slow
 //! scorer. The person is never shut out: the gate holds nothing before an utterance of the talk has matched, and it
-//! opens for the rest of the talk after [`DROPS_TO_OPEN`] drops with no match between them. Of a dropped utterance
-//! the gate logs the score alone, and keeps beside it only that digest, in memory.
+//! opens after [`DROPS_TO_OPEN`] drops with no match between them. While open it drops nothing, and the next match
+//! closes it again. Of a dropped utterance the gate logs the score alone, and keeps beside it only that digest, in
+//! memory.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -90,6 +91,7 @@ impl TalkState {
   fn apply(&mut self, score: Option<f32>) {
     if score.is_some_and(|score| score >= speaker::THRESHOLD) {
       self.matched = true;
+      self.open = false;
       self.dropped_in_row = 0;
     }
   }

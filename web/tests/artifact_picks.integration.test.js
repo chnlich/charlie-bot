@@ -1482,3 +1482,79 @@ test('a chat tab that renders the session while the plan page retries leaves the
     }
   }, {postControl});
 });
+
+// ---- Text that a press of Send would leave out ----
+
+const LEFT_SIZES = [
+  {width: 1920, height: 955, touch: false},
+  {width: 859, height: 826, touch: true},
+  {width: 411, height: 830, touch: true},
+];
+// The option lines of the two questions: a press on one opens its box.
+const OPTION_LINE = (fork) => `${PICKABLE_FORKS}[${fork}].querySelectorAll("li")[1]`;
+const BOX_VALUE = 'document.querySelector(".__cbc-popover textarea")?.value';
+const NOT_ADDED = '(document.querySelector(".__cbc-unadded") || {}).textContent || ""';
+
+// Opens the box of an option line and types into it, as a reader does.
+async function typeOnOption(page, fork, words) {
+  await pointerClickEl(page, OPTION_LINE(fork));
+  await page.send('Input.insertText', {text: words});
+  await sleep(FRAME_WAIT_MS);
+}
+
+test('Send takes the text in the open box, and its number counts that text while it is typed', async () => {
+  for (const viewport of LEFT_SIZES) {
+    await withTwoQuestionPage(async (page, sent) => {
+      await pointerClickEl(page, FIRST_PICK);
+      await typeOnOption(page, 1, '   ');
+      assert.match(await page.evaluate(TRAY_SEND_TEXT), /^Send 1/, 'blanks count as no text');
+      await page.send('Input.insertText', {text: 'take this one'});
+      await sleep(FRAME_WAIT_MS);
+      if (viewport === LEFT_SIZES[0]) await saveProofScreenshot(page);
+      assert.match(await page.evaluate(TRAY_SEND_TEXT), /^Send 2/, `${viewport.width}: the typed text counts`);
+
+      await pointerClick(page, '.__cbc-tray-send');
+      await until(() => sent.length === 1, 'the send');
+      assert.match(sent[0].body.content, /\(2\)[\s\S]*take this one/, `${viewport.width}: both entries go out`);
+      assert.equal(await page.evaluate('!!document.querySelector(".__cbc-popover")'), false, 'the box closes');
+    }, {viewport});
+  }
+});
+
+test('text left on a closed box is named by a line that opens it, and Send leaves it', async () => {
+  for (const viewport of LEFT_SIZES) {
+    await withTwoQuestionPage(async (page, sent) => {
+      await pointerClickEl(page, FIRST_PICK);
+      await typeOnOption(page, 0, 'wait for the numbers');
+      assert.equal(await page.evaluate(NOT_ADDED), '', 'the open box\'s own text does not count');
+      await pointerClickEl(page, OPTION_LINE(1));
+      await sleep(FRAME_WAIT_MS);
+      assert.equal(await page.evaluate(NOT_ADDED), 'Text on 1 passage is not added', `${viewport.width}`);
+
+      await pointerClick(page, '.__cbc-tray-send');
+      await until(() => sent.length === 1, 'the send');
+      assert.equal(sent[0].body.content.includes('wait for the numbers'), false);
+
+      await page.evaluate('location.reload()');
+      await until(async () => (await page.evaluate(NOT_ADDED).catch(() => '')) !== '', 'the line after a reload');
+      await pointerClick(page, '.__cbc-unadded');
+      assert.equal(await page.evaluate(BOX_VALUE), 'wait for the numbers');
+      assert.equal(await page.evaluate(NOT_ADDED), '');
+    }, {viewport});
+  }
+});
+
+test('the folded line names the questions without a pick', async () => {
+  for (const viewport of LEFT_SIZES) {
+    await withTwoQuestionPage(async (page) => {
+      await pointerClickEl(page, FIRST_PICK);
+      await sleep(FRAME_WAIT_MS);
+      const header = await page.evaluate(TRAY_HEADER_TEXT);
+      const folded = viewport.width < 1360;
+      assert.equal(header.startsWith('Pending (1) · 1 not picked → '), folded, `${viewport.width}: ${header}`);
+      await pointerClickEl(page, `${PICKABLE_FORKS}[1].querySelector(".__cbc-pick")`);
+      await sleep(FRAME_WAIT_MS);
+      assert.equal((await page.evaluate(TRAY_HEADER_TEXT)).includes('not picked'), false, 'none is left');
+    }, {viewport});
+  }
+});

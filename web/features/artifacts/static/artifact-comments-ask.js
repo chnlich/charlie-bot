@@ -127,6 +127,20 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       window.__cbcArtifactParts.showChanged(gonePassages());
     }
 
+    // Names the passages, in page order, whose closed box holds text that was neither added nor asked.
+    function showUnadded() {
+      var blocks = asks.filter(ask => ask.block?.isConnected && ask.draft?.trim() && ask.block !== box?.block)
+        .map(ask => ask.block);
+      blocks.sort((a, b) => a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+      window.__cbcArtifactParts.showNotAdded(blocks);
+    }
+
+    // A passage's text changed, or its box opened or closed: Send and the line of text not added follow.
+    function draftsChanged() {
+      window.__cbcArtifactParts.syncOpenText();
+      showUnadded();
+    }
+
     // The row of a passage among `held`, the rows with its text: the one that its `before` and `occurrence` name, else
     // the first. A passage whose text no row has is on no row.
     function rowOfPassage(where, held) {
@@ -656,6 +670,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         showMark(ask);
       });
       showGone();
+      showUnadded();
     }
 
     function readServer() {
@@ -824,6 +839,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       function saveText() {
         entryFor(block).draft = textarea.value;
         save();
+        draftsChanged();
       }
       textarea.addEventListener('input', function() {
         if (errorLine.textContent === EMPTY_QUESTION) restoreStanding(here);
@@ -846,6 +862,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
           saveText();
         }
         if (ask && ask.turns.length) show(ask);
+        draftsChanged();
       };
       // The `answered_at` of the newest finished question whose answer the box shows, or null.
       node.cbcAnsweredAt = function() {
@@ -858,6 +875,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         box = null;
         var ask = askOf(block);
         if (ask) showMark(ask);
+        draftsChanged();
       };
       button.addEventListener('click', function() {
         var question = textarea.value.trim();
@@ -936,6 +954,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         if (ask.turns.some(turn => turn.state !== 'failed')) preloadRenderer();
         ask.turns.forEach(function(turn) { poll(ask, turn); });
       });
+      showUnadded();
     }
 
     window.__cbcArtifactParts.makeAskButton = makeAskButton;

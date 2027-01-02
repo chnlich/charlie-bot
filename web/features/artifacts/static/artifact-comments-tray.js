@@ -9,7 +9,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       railIsSide, placeRail, setRailHeight, setGutterBottom, GUTTER_GAP, GUTTER_MIN_BAND, measureCards,
       readCardGeometry, layoutColumn, unmarkBlockIfUnused, clearDraft, batchOrder, buildBatchMessage, dropSent, endWithPeriod,
       pickEntryOf, pickEntryWith, notAQuestionAnswerOf, pickEntry, optionIndexOf, answerIsNotAQuestion, deviceHovers,
-      keepLinkedSection, fitRail, exchangeOf
+      keepLinkedSection, fitRail, exchangeOf, openBoxText
     } = window.__cbcArtifactParts;
     // The questions with neither a pending pick nor an answer that landed.
     function unpickedRecords() {
@@ -22,6 +22,10 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
 
     function unpickedRecommendedCount() {
       return unpickedRecords().filter(function(record) { return record.rec !== -1; }).length;
+    }
+    // The entries that a press of Send posts: the pending ones and the open box's text.
+    function sendCount() {
+      return commentState.pending.length + (openBoxText() ? 1 : 0);
     }
     // A pick that landed refreshes the Status view of the chat page this artifact sits in. The chat
     // page's refresh does nothing when no Status view is open.
@@ -72,19 +76,22 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       var bottom = !railIsSide();
       var open = unpickedCount();
       var expanded = bottom && commentState.pending.length > 0 && commentState.trayListExpanded;
-      // The bottom sheet folds to one line: the pending count, the target, Send and the Show list control. With no
-      // entry it is the open-question line, a send notice, or (with neither) hidden.
+      // The bottom sheet folds to one line: the pending count, the questions without a pick, the target, Send and the
+      // Show list control. With nothing to send it is the open-question line, a send notice, or (with neither) hidden.
       var idleStatus = Boolean(status) && status.text.indexOf('Nothing to send') === 0;
       var mode = '';
       if (bottom) {
-        if (commentState.pending.length > 0) mode = expanded ? 'expanded' : 'collapsed';
+        if (sendCount() > 0) mode = expanded ? 'expanded' : 'collapsed';
         else if (open > 0 || (status && !idleStatus)) mode = 'empty';
         else mode = 'hidden';
       }
       commentState.tray.setAttribute('data-cbc-mode', mode);
       commentState.tray.setAttribute('data-cbc-open', String(open));
-      commentState.trayHeader.textContent = 'Pending (' + commentState.pending.length + ')' + targetSuffix;
-      commentState.traySendBtn.textContent = idle ? 'Send ' + commentState.pending.length + (bottom ? '' : targetSuffix) : 'Sending';
+      var notPicked = mode === 'collapsed' && open > 0 ? ' \u00B7 ' + open + ' not picked' : '';
+      commentState.trayHeader.textContent = 'Pending (' + commentState.pending.length + ')' + notPicked + targetSuffix;
+      commentState.traySendBtn.textContent = idle ? 'Send ' + sendCount() + (bottom ? '' : targetSuffix) : 'Sending';
+      // With no entry there is no list to show.
+      commentState.trayExpandButton.style.display = commentState.pending.length > 0 ? '' : 'none';
       commentState.trayExpandText.textContent = expanded ? 'Hide list' : 'Show list';
       setIcon(commentState.trayExpandIcon, expanded ? 'expand-up' : 'expand-down', 12);
       commentState.trayExpandButton.setAttribute('aria-expanded', String(expanded));
@@ -92,6 +99,17 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       // The empty bottom sheet's one line is the open-question line; the idle "Nothing to send" would repeat it.
       commentState.trayStatus.style.display = status && !(bottom && mode === 'empty' && idleStatus) ? 'block' : 'none';
       commentState.trayStatus.classList.toggle(GLOBAL_PREFIX + '-tray-status-error', Boolean(status && status.error));
+    }
+
+    function syncSendButton() {
+      commentState.traySendBtn.disabled = commentState.trayStage !== 'editing' || !resolveTargetSessionId() ||
+        sendCount() === 0;
+    }
+    // The open box's text changed, or the box opened or closed.
+    function syncOpenText() {
+      if (!commentState.tray) return;
+      syncSendButton();
+      syncTrayMode();
     }
 
     function scheduleTrayMode() {
@@ -309,6 +327,9 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       node.appendChild(actions);
       node.addEventListener('mousedown', function(event) { event.stopPropagation(); });
       node.addEventListener('mouseenter', cancelHide);
+      // What Send reads from the box, and the press of Add that it makes (sendBatch).
+      node.cbcText = function() { return textarea.value.trim(); };
+      node.cbcAdd = function() { submitComment(block, textarea); };
       node.addEventListener('keydown', function(event) {
         if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
           event.preventDefault();
@@ -497,7 +518,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         forkCounts.resolved + ' resolved';
       commentState.trayRestButton.disabled = !idle || unpickedRecommendedCount() === 0;
       commentState.trayClearBtn.disabled = !idle;
-      commentState.traySendBtn.disabled = !idle || !resolveTargetSessionId() || commentState.pending.length === 0;
+      syncSendButton();
       syncTrayMode();
       renderPicks();
       scheduleReflow();
@@ -701,13 +722,14 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         refreshTray();
       });
     }
-    // The one send of the tray: every pending entry, picks and comments, goes as one message to the comment target at
+    // The one send of the tray: the open box's text is added first, then every pending entry, picks and comments, goes as one message to the comment target at
     // once. The target is the one the click names, archived or not: the server admits the message to that session and
     // reopens it, as it does for a typed message. While the post is in flight Send stays disabled; entries that land
     // leave the list. Every outcome sets the tray's status line.
     function sendBatch() {
       var target = resolveTargetSessionId();
-      if (!target || commentState.pending.length === 0 || commentState.trayStage !== 'editing') return;
+      if (!target || sendCount() === 0 || commentState.trayStage !== 'editing') return;
+      if (openBoxText()) commentState.popover.cbcAdd();
       var batch = batchOrder(commentState.pending);
       startSend(target, batch, buildBatchMessage(batch), batch.length);
     }
@@ -749,7 +771,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     Object.assign(window.__cbcArtifactParts, {
       buildTrayItem, installShortcuts, setHovered, openPopover, positionTrigger, scheduleReflow,
       scheduleTrayMode, makeIconSlot, setIcon, refreshTray, restPicksAsRecommended, resetPending, sendBatch,
-      injectInDock, togglePick, toggleNotAQuestion
+      injectInDock, togglePick, toggleNotAQuestion, syncOpenText
     });
 })();
 }

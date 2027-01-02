@@ -62,6 +62,11 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       if (closed && closed.cbcOnClose) closed.cbcOnClose();
     }
 
+    // The text that the open box would add, or ''. Send takes it as Add does.
+    function openBoxText() {
+      return commentState.popover?.cbcText?.() || '';
+    }
+
     function setPopoverError(node, message) {
       var error = node.querySelector('.' + GLOBAL_PREFIX + '-error');
       error.textContent = message;
@@ -237,7 +242,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         return commentState.trayNotice;
       }
       if (commentState.answersLookupDue) return {text: 'Looking up the answers you sent earlier...', error: false};
-      if (commentState.pending.length === 0) {
+      if (commentState.pending.length === 0 && !openBoxText()) {
         return {text: 'Nothing to send. Pick an option or write a comment, then press Send.', error: false};
       }
       return null;
@@ -808,7 +813,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
     }
 
     Object.assign(window.__cbcArtifactParts, {
-      buildBatchMessage, resolveEntryDraft, serializeDraft, saveDraft, fitColumn, reanchorPending, closePopover,
+      buildBatchMessage, resolveEntryDraft, serializeDraft, saveDraft, fitColumn, reanchorPending, closePopover, openBoxText,
       selectedWordsIn, collapseText,
       setPopoverError, contextFor, trayStatusOf, railIsSide, placeRail, setRailHeight, setGutterBottom,
       measureCards, layoutColumn, unmarkBlockIfUnused, batchOrder, dropSent, endWithPeriod, pickEntryOf,

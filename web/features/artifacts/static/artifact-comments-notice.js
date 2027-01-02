@@ -190,6 +190,6 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       button.style.bottom = (bottom + own.top - top) + 'px';
     }
 
-    Object.assign(window.__cbcArtifactParts, {expectAnswer, noticeAnswer, forgetNotice});
+    Object.assign(window.__cbcArtifactParts, {expectAnswer, noticeAnswer, forgetNotice, goToPassage: goTo});
   })();
 }

@@ -1,13 +1,18 @@
-// The Ask now questions whose passage the page no longer holds: one button of the rail counts their answers, and it
-// opens a read-only box with each old passage, its questions and their answers. artifact-comments-ask.js names those
-// passages and draws each question.
+// The rail's two lines above the shortcut buttons, each a button, and what a press opens. One counts the answers of Ask
+// now questions whose passage the page no longer holds: it opens a read-only box with each old passage, its questions
+// and their answers. The other counts the passages with text that is not added: it goes to the first. The passages of
+// both come from artifact-comments-ask.js, which also draws each question.
 if (!framed || _hasPanelReviewMarker(window.location.hash)) {
   (function() {
     const {commentState, GLOBAL_PREFIX, UI_CLASS, askRows, clearHover, closePopover, injectInDock, railIsSide,
       setRailHeight} = window.__cbcArtifactParts;
     var CLASS = GLOBAL_PREFIX + '-changed';
+    var LINE = GLOBAL_PREFIX + '-rail-line';
     var passages = [];
     var button = null;
+    // The passages with text that is not added, in page order, and their line.
+    var unadded = [];
+    var unaddedLine = null;
     // The open box: its thread, and the nodes of each passage and question in it.
     var here = null;
     var styled = false;
@@ -23,7 +28,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       if (styled) return;
       styled = true;
       // The rule outranks the one that gives each control of a widened side rail its width.
-      var own = '.' + GLOBAL_PREFIX + '-dock .' + GLOBAL_PREFIX + '-stack>.' + UI_CLASS + '.' + CLASS;
+      var own = '.' + GLOBAL_PREFIX + '-dock .' + GLOBAL_PREFIX + '-stack>.' + UI_CLASS + '.' + LINE;
       var style = document.createElement('style');
       style.textContent =
         own + '{width:auto;align-self:flex-end;border:1px solid #2d3340;border-radius:8px;padding:7px 12px;' +
@@ -44,26 +49,36 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       passages.forEach(function(passage) {
         count += passage.turns.filter(turn => turn.state !== 'failed').length;
       });
-      if (count) showButton(count);
-      else if (button) {
-        button.remove();
-        button = null;
-      }
+      button = setLine(button, CLASS,
+        count ? count + (count === 1 ? ' answer' : ' answers') + ' on text that changed' : '', openBox);
       if (here) sync();
     }
 
-    function showButton(count) {
-      installStyle();
-      if (!button) {
-        button = element('button', CLASS);
-        button.type = 'button';
-        button.addEventListener('click', openBox);
-        injectInDock(button);
-        // The stack runs bottom to top, so the next node stands above.
-        commentState.dockStack.querySelector(':scope > .' + GLOBAL_PREFIX + '-shortcuts').after(button);
+    function showNotAdded(blocks) {
+      unadded = blocks;
+      var count = unadded.length;
+      unaddedLine = setLine(unaddedLine, GLOBAL_PREFIX + '-unadded',
+        count ? 'Text on ' + count + (count === 1 ? ' passage' : ' passages') + ' is not added' : '',
+        function() { window.__cbcArtifactParts.goToPassage(unadded[0]); });
+    }
+
+    // A line stands while it has a label. Returns the line, or null.
+    function setLine(line, className, label, onPress) {
+      if (!label) {
+        if (line) line.remove();
+        return null;
       }
-      var label = count + (count === 1 ? ' answer' : ' answers') + ' on text that changed';
-      if (button.textContent !== label) button.textContent = label;
+      installStyle();
+      if (!line) {
+        line = element('button', LINE + ' ' + className);
+        line.type = 'button';
+        line.addEventListener('click', onPress);
+        injectInDock(line);
+        // The stack runs bottom to top, so the next node stands above.
+        commentState.dockStack.querySelector(':scope > .' + GLOBAL_PREFIX + '-shortcuts').after(line);
+      }
+      if (line.textContent !== label) line.textContent = label;
+      return line;
     }
 
     function openBox() {
@@ -139,6 +154,6 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       });
     }
 
-    window.__cbcArtifactParts.showChanged = showChanged;
+    Object.assign(window.__cbcArtifactParts, {showChanged, showNotAdded});
   })();
 }

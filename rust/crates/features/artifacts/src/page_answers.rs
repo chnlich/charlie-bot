@@ -60,8 +60,8 @@ const SMALL_READ: u64 = 4 << 20;
 /// lines are shorter than the part of the log that they stand in for.
 const WALK_BEFORE_CHECKPOINT: u64 = 64 << 10;
 
-/// [`charliebot_store::Store::kept_history`]: the checkpoint of a session id, given the bytes of its
-/// live log.
+/// [`charliebot_store::Store::kept_history`]: the checkpoint of a session id, given the bytes of
+/// its live log.
 type Checkpoints<'a> = &'a (dyn Fn(&str, &[u8]) -> StoreResult<Option<History>> + Sync);
 
 /// A checkpoint, the range of its event lines and the bytes of the live log they cover.

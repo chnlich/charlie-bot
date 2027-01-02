@@ -15,6 +15,7 @@ use crate::transport::kill::GroupOwner;
 use crate::transport::silence::{SilenceWatch, SilentTurnError, TurnWatchSpec};
 use crate::transport::{follow, silence};
 use charliebot_services::backend::{AgentBackend, ServeTransport, TransportKind};
+use charliebot_services::output_keys::KeyRecorder;
 use charliebot_store::run_records::RAW_LOG_NAME;
 
 pub(super) async fn supervise_serve_turn<F, T, C>(
@@ -58,6 +59,7 @@ pub(super) async fn follow_raw_log<T, H, Fut, L>(
   active: &Arc<ActiveProcess>,
   raw_path: &Path,
   cursor_path: &Path,
+  recorder: Option<&KeyRecorder>,
   post_result_timeout: Duration,
   buffer_limit: usize,
   no_output_limit: Option<Duration>,
@@ -82,6 +84,7 @@ where
     Some(Arc::clone(&watch)),
     || is_alive() && !terminated.load(Ordering::Acquire),
     Some(cursor_path),
+    recorder,
     0,
     post_result_timeout,
     buffer_limit,

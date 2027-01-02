@@ -648,6 +648,7 @@ async fn follow_from_cursor(
     },
     is_alive,
     Some(&cursor_path),
+    None,
     cursor,
     Duration::from_secs(1),
     follow::DEFAULT_BUFFER_LIMIT,

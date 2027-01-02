@@ -1275,6 +1275,7 @@ pub fn synthetic_run(session_id: &str, run_id: &str, kind: RunKind) -> RunRecord
     result_ref: None,
     claimed_at: None,
     held_since: None,
+    output_keys: Vec::new(),
     extra: Map::new(),
   }
 }

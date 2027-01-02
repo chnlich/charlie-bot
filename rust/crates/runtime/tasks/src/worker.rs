@@ -528,6 +528,7 @@ impl Worker {
         move || alive() && !follow_stopped_after_turn.load(Ordering::Acquire)
       },
       Some(&cursor_path),
+      self.features.key_recorder(&self.session_id, &self.thread_id).as_ref(),
       cursor_offset,
       self.post_result_timeout,
       buffer_limit,
@@ -871,6 +872,7 @@ impl Worker {
     request.post_result_timeout = self.post_result_timeout;
     request.cleanup_timeout = self.cleanup_timeout;
     request.on_event = on_event;
+    request.recorder = self.features.key_recorder(&self.session_id, &self.thread_id);
     request.gate_child_until_on_spawn();
     request.spawn_lock = watch.as_deref().and_then(LaunchWatch::spawn_lock);
     request.refuse_start_after(self.features.services.startup_stop.clone());

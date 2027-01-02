@@ -2916,6 +2916,7 @@ async fn agent_run_caller_cannot_retry_or_cancel_another_run() -> anyhow::Result
     result_ref: None,
     claimed_at: None,
     held_since: None,
+    output_keys: Vec::new(),
     extra: Map::new(),
   };
   let guard = features.store.control_lock().await;
@@ -3014,6 +3015,7 @@ async fn retry_record_reuses_the_request_and_preserves_the_manager_input_batch()
     result_ref: None,
     claimed_at: None,
     held_since: None,
+    output_keys: Vec::new(),
     extra: Map::new(),
   };
   let guard = features.store.control_lock().await;
@@ -3804,6 +3806,7 @@ async fn assert_task_run_shutdown_shape(
         result_ref: None,
         claimed_at: None,
         held_since: None,
+        output_keys: Vec::new(),
         extra: Map::new(),
       },
       None,

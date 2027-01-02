@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use charliebot_core::event_types;
+use charliebot_services::output_keys::KeyRecorder;
 use memchr::memchr_iter;
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -67,7 +68,8 @@ pub struct FollowSummary {
   pub saw_result: bool,
 }
 
-/// Follow a raw log from `start_offset`, processing each event before its line cursor advances.
+/// Follow a raw log from `start_offset`, processing each event before its line cursor advances. `recorder` reads each
+/// complete line first, so the cursor never passes a line it has not recorded.
 #[allow(clippy::too_many_arguments)]
 pub async fn tail_follow_events<T, H, Fut, L>(
   raw_path: &Path,
@@ -75,6 +77,7 @@ pub async fn tail_follow_events<T, H, Fut, L>(
   mut handle_event: H,
   mut is_alive: L,
   cursor_path: Option<&Path>,
+  recorder: Option<&KeyRecorder>,
   start_offset: u64,
   post_result_timeout: Duration,
   buffer_limit: usize,
@@ -139,11 +142,11 @@ where
               "backend_line_over_limit"
             );
           } else if !oversized_line {
-            let parsed = if partial_line.is_empty() {
-              spawn::parse_backend_line(segment)
-            } else {
-              spawn::parse_backend_line(&partial_line)
-            };
+            let line = if partial_line.is_empty() { segment } else { &partial_line };
+            if let Some(recorder) = recorder {
+              recorder.observe(line).await;
+            }
+            let parsed = spawn::parse_backend_line(line);
             if let Some(event) = parsed {
               let event_mtime = event_file_metadata(&file)?.modified().ok();
               for mut translated in translate(event)? {
@@ -245,6 +248,7 @@ pub async fn tail_follow_events_with_silence<T, H, Fut, L>(
   watch: Option<Arc<SilenceWatch>>,
   is_alive: L,
   cursor_path: Option<&Path>,
+  recorder: Option<&KeyRecorder>,
   start_offset: u64,
   post_result_timeout: Duration,
   buffer_limit: usize,
@@ -264,6 +268,7 @@ where
       &mut *handle_event,
       silence::judged_alive(watch.clone(), &is_alive),
       cursor_path,
+      recorder,
       offset,
       post_result_timeout,
       buffer_limit,
@@ -396,6 +401,7 @@ mod tests {
       },
       || false,
       cursor,
+      None,
       start_offset,
       Duration::from_secs(30),
       DEFAULT_BUFFER_LIMIT,
@@ -457,6 +463,7 @@ mod tests {
           alive_for_probe.load(Ordering::SeqCst)
         },
         None,
+        None,
         0,
         Duration::from_secs(1),
         DEFAULT_BUFFER_LIMIT,
@@ -514,6 +521,7 @@ mod tests {
           },
           || false,
           Some(&cursor_for_follow),
+          None,
           0,
           Duration::from_secs(1),
           DEFAULT_BUFFER_LIMIT,
@@ -544,6 +552,7 @@ mod tests {
       |_| async { Ok(()) },
       || false,
       None,
+      None,
       0,
       Duration::ZERO,
       DEFAULT_BUFFER_LIMIT,
@@ -561,6 +570,7 @@ mod tests {
       |event| Ok(vec![event]),
       |_| async { Ok(()) },
       move || checks.fetch_add(1, Ordering::SeqCst) == 0,
+      None,
       None,
       0,
       Duration::ZERO,
@@ -590,6 +600,7 @@ mod tests {
       },
       || false,
       Some(&cursor),
+      None,
       0,
       Duration::from_secs(1),
       20,
@@ -614,6 +625,7 @@ mod tests {
       |_| async { Ok(()) },
       || false,
       Some(&cursor),
+      None,
       0,
       Duration::from_secs(1),
       8,
@@ -635,6 +647,7 @@ mod tests {
       |event| Ok(vec![event]),
       |_| async { Ok(()) },
       || true,
+      None,
       None,
       0,
       Duration::from_millis(5),
@@ -676,6 +689,7 @@ mod tests {
       },
       move || !done.load(Ordering::SeqCst),
       None,
+      None,
       0,
       Duration::from_millis(5),
       DEFAULT_BUFFER_LIMIT,
@@ -705,6 +719,7 @@ mod tests {
       |_| async { Err(io::Error::other(EventEndedRun)) },
       || false,
       Some(&cursor),
+      None,
       0,
       Duration::from_secs(1),
       DEFAULT_BUFFER_LIMIT,
@@ -728,6 +743,7 @@ mod tests {
       |_| async { Err(io::Error::other("events log write failed")) },
       || false,
       Some(&cursor),
+      None,
       0,
       Duration::from_secs(1),
       DEFAULT_BUFFER_LIMIT,
@@ -752,6 +768,7 @@ mod tests {
       |_| async { Err(io::Error::other(EventEndedRun)) },
       || false,
       Some(&cursor),
+      None,
       0,
       Duration::from_secs(1),
       DEFAULT_BUFFER_LIMIT,
@@ -774,6 +791,7 @@ mod tests {
       |_| async { Ok(()) },
       || false,
       Some(&cursor),
+      None,
       0,
       Duration::from_secs(1),
       DEFAULT_BUFFER_LIMIT,
@@ -803,6 +821,7 @@ mod tests {
         async { Ok(()) }
       },
       || false,
+      None,
       None,
       0,
       Duration::from_secs(1),

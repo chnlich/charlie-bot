@@ -51,6 +51,7 @@ pub use charliebot_core::run_kind::RunKind;
 
 mod finish;
 mod newest_runs;
+mod output_keys;
 mod outside_stop;
 mod stop_requests;
 
@@ -979,6 +980,7 @@ impl Store {
       result_ref: None,
       claimed_at: None,
       held_since: None,
+      output_keys: Vec::new(),
       extra: Map::new(),
     };
     self.register_run_locked(guard, session_id, run, task_spec_text).await
@@ -1862,6 +1864,7 @@ mod tests {
       result_ref: None,
       claimed_at: None,
       held_since: None,
+      output_keys: Vec::new(),
       extra: Map::new(),
     };
     let value = serde_json::to_value(&record).unwrap();
@@ -1948,6 +1951,7 @@ mod tests {
       result_ref: None,
       claimed_at: None,
       held_since: None,
+      output_keys: Vec::new(),
       extra: Map::new(),
     };
     let boundary = (record.started_at.unwrap(), "run-a".to_string());

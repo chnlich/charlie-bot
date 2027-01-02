@@ -29,6 +29,7 @@ http.workspace = true
 indexmap.workspace = true
 percent-encoding.workspace = true
 prost.workspace = true
+memchr.workspace = true
 regex.workspace = true
 reqwest = { workspace = true, features = ["stream"] }
 serde.workspace = true

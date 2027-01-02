@@ -111,6 +111,7 @@ async fn rust_follow(
     },
     || stop_after > 0 && events_for_liveness.lock().unwrap().len() < stop_after,
     Some(cursor),
+    None,
     start_offset,
     Duration::from_secs(10),
     DEFAULT_BUFFER_LIMIT,

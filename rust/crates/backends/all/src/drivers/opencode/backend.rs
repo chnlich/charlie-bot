@@ -528,6 +528,7 @@ async fn run_turn_body(
     },
     move || alive.borrow().is_none(),
     Some(&args.raw_cursor),
+    args.recorder.as_ref(),
     0,
     args.post_result_timeout,
     args.buffer_limit,

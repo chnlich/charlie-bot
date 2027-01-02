@@ -286,6 +286,10 @@ const EXCEPTIONS = [
     ['{click}Update', CHAT_TEXT_REASON],
     ['{click}Reply', CHAT_TEXT_REASON],
   ]),
+  ...byFile('web/static/js/chat/attachments.js', [
+    ['const STATUS_CLICK = new RegExp(', CHAT_TEXT_REASON],
+    ["+ '(\\n   ↳ ", CHAT_TEXT_REASON],
+  ]),
   ...byFile('rust/crates/features/github/src/verdict_words_tests.rs', [
     ['1. ▸ Q1\\n   ↳ approve with the comment', CHAT_TEXT_REASON],
   ]),

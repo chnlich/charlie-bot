@@ -103,6 +103,42 @@ function userTextBodyHtml(text) {
   return html;
 }
 
+// The message a Status button posts (status-shortcuts.js, referenceFor and buildClickMessage): the header, a reference
+// line that carries internal ids and a machine time, then the answer lines. Only the bubble rewrites the reference
+// line; the stored text stays as sent. The blank line after the header is optional, as the server reads both forms.
+const STATUS_CLICK = new RegExp('^(\\[Status · Waiting on you\\]\n\n?1\\. ▸ )'
+  + '(?:Waiting on you · session [^\\s]+ · (?:item ([0-9a-f]{16}) · since [^\\s]+|(whole list))|Status · session [^\\s]+)'
+  + '(\n   ↳ [^\n]*(?:\n   [^\n]*)*)$');
+// The text of each Waiting on you item the Status read has shown this page, by item id. An id is derived from the
+// item's content, so an entry stays right after the item leaves the list.
+const statusItemTexts = new Map();
+const STATUS_ITEM_UNNAMED = 'one item';
+
+// The bubble's HTML for a Status click, or null for any other text.
+function statusClickHtml(text) {
+  const match = STATUS_CLICK.exec(text);
+  if (!match) return null;
+  const [, head, itemId, wholeList, answers] = match;
+  let target = 'Status';
+  if (itemId) {
+    target = 'Waiting on you · <span data-status-item="' + itemId + '">'
+      + escapeHtml(statusItemTexts.get(itemId) ?? STATUS_ITEM_UNNAMED) + '</span>';
+  } else if (wholeList) {
+    target = 'Waiting on you · whole list';
+  }
+  return escapeHtml(head) + target + escapeHtml(answers);
+}
+
+// The Status read lands after the transcript is drawn, so the bubbles already on the page take the name then.
+document.addEventListener('charliebot:status-items', (event) => {
+  for (const item of event.detail) {
+    statusItemTexts.set(item.item_id, item.text);
+    for (const node of document.querySelectorAll('[data-status-item="' + CSS.escape(item.item_id) + '"]')) {
+      if (node.textContent !== item.text) node.textContent = item.text;
+    }
+  }
+});
+
 // A user text folds by its rendered height. The clamp (styles.css, .user-msg-clamp) shows its first ten lines while
 // data-folded is "true", and the one control shows whenever the clamp hides some of the text. The control opens the
 // clamp and folds it again, the way the child report's control does. Every text starts clamped and undecided, and
@@ -203,7 +239,9 @@ function renderUserMessageBubble(content, inputMode, timestamp, uploadedFiles, r
     ? '<div class="text-[10px] mt-1"><span id="message-delivery-' + escapeHtmlAttr(requestId)
       + '" class="text-slate-100">' + escapeHtml(deliveryStatus) + '</span></div>'
     : '';
-  const textHtml = normalized.content ? renderUserTextHtml(userTextBodyHtml(normalized.content)) : '';
+  const textHtml = normalized.content
+    ? renderUserTextHtml(statusClickHtml(normalized.content) ?? userTextBodyHtml(normalized.content))
+    : '';
   const attachmentsHtml = renderUserAttachments(normalized.uploadedFiles, Boolean(textHtml));
   return userBubbleHtml((inputModeBadges.has(inputMode)
       ? '<span class="text-xs text-blue-200 block mb-1">' + inputModeBadges.get(inputMode) + '</span>'

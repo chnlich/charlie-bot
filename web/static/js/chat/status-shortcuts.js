@@ -355,6 +355,8 @@
     const own = new Set(status.waiting.map((item) => item.item_id));
     const listed = new Set([...own, ...descendants.flatMap((child) => child.waiting.map((item) => item.item_id))]);
     shown.set(sessionId, {own, listed, now: status.now});
+    // The chat bubbles name a clicked item by this text (chat/attachments.js).
+    document.dispatchEvent(new CustomEvent('charliebot:status-items', {detail: status.waiting}));
     for (const [key, mark] of sentMarks) {
       if (mark.sessionId !== sessionId) continue;
       const left = [...mark.snapshot.listed].some((id) => !listed.has(id));

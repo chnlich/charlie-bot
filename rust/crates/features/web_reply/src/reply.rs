@@ -9,6 +9,7 @@ use axum::http::StatusCode;
 use charliebot_compat::file_urls::{self, FileLink, ScanContext};
 use charliebot_core::paths;
 use charliebot_core::regex_classes::compile_automata_regex;
+use charliebot_core::reply::han_and_latin;
 use charliebot_core::str_methods;
 use charliebot_services::FeatureContext;
 #[cfg(test)]
@@ -17,7 +18,7 @@ use charliebot_store::for_you;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile};
 use charliebot_store::{SESSION_NOT_FOUND_DETAIL, SharedChatEvent, Store};
 use charliebot_tasks::cold_read;
-use regex::{Captures, Regex};
+use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::cold_read_record::{self, CheckRecord};
@@ -68,17 +69,8 @@ const LANGUAGE_CHECK_MIN_USER_HAN: usize = 5;
 /// The language check holds a reply whose Han share, Han / (Han + Latin letters), is below this.
 const LANGUAGE_CHECK_MAX_REPLY_HAN_SHARE: f64 = 0.05;
 
-static CODE_FENCE_RE: LazyLock<Regex> = LazyLock::new(|| compile_automata_regex(r"(?s)```.*?```"));
-static INLINE_CODE_RE: LazyLock<Regex> = LazyLock::new(|| compile_automata_regex(r"`[^`]*`"));
-static URL_RE: LazyLock<Regex> = LazyLock::new(|| compile_automata_regex(r"\(?https?://\S+\)?"));
-static PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
-  Regex::new(r"(^|[^\p{L}\p{N}_])([~/][\p{L}\p{N}_./-]+)")
-    .expect("the hard-coded path regex is valid")
-});
 static MARKDOWN_LINK_RE: LazyLock<Regex> =
   LazyLock::new(|| compile_automata_regex(r"\[([^\]]*)\]\([^)]*\)"));
-static HAN_RE: LazyLock<Regex> = LazyLock::new(|| compile_automata_regex(r"[㐀-䶿一-鿿]"));
-static LATIN_RE: LazyLock<Regex> = LazyLock::new(|| compile_automata_regex(r"[A-Za-z]"));
 
 /// True for a manager session, whether or not a chat thread is bound to it.
 pub use charliebot_services::midturn_delivery::is_manager_session;
@@ -115,39 +107,18 @@ pub async fn load_events(
   Ok(loaded?)
 }
 
-/// The Han and Latin-letter counts of `text`, with fenced code, inline code, URLs and paths left out.
-fn han_and_latin(text: &str) -> anyhow::Result<(usize, usize)> {
-  let mut body = text.to_owned();
-  for pattern in [&*CODE_FENCE_RE, &*INLINE_CODE_RE, &*URL_RE] {
-    body = pattern.replace_all(&body, " ").into_owned();
-  }
-  body = PATH_RE
-    .replace_all(&body, |captures: &Captures<'_>| {
-      format!(
-        "{} ",
-        captures.get(1).expect("the path regex captures its preceding character").as_str()
-      )
-    })
-    .into_owned();
-  Ok((count_matches(&HAN_RE, &body), count_matches(&LATIN_RE, &body)))
-}
-
-fn count_matches(pattern: &Regex, text: &str) -> usize {
-  pattern.find_iter(text).count()
-}
-
 /// Whether the language check holds `reply` after the answered user messages' text `user_text`, where None means no
-/// answered user message (`language_check_holds`). A reply with no Han and no Latin letters is not held.
-pub(crate) fn language_check_holds(user_text: Option<&str>, reply: &str) -> anyhow::Result<bool> {
+/// answered user message. A reply with no Han and no Latin letters is not held.
+pub(crate) fn language_check_holds(user_text: Option<&str>, reply: &str) -> bool {
   let Some(user_text) = user_text else {
-    return Ok(false);
+    return false;
   };
-  if han_and_latin(user_text)?.0 < LANGUAGE_CHECK_MIN_USER_HAN {
-    return Ok(false);
+  if han_and_latin(user_text).0 < LANGUAGE_CHECK_MIN_USER_HAN {
+    return false;
   }
-  let (reply_han, reply_latin) = han_and_latin(reply)?;
+  let (reply_han, reply_latin) = han_and_latin(reply);
   let letters = reply_han + reply_latin;
-  Ok(letters > 0 && (reply_han as f64) / (letters as f64) < LANGUAGE_CHECK_MAX_REPLY_HAN_SHARE)
+  letters > 0 && (reply_han as f64) / (letters as f64) < LANGUAGE_CHECK_MAX_REPLY_HAN_SHARE
 }
 
 /// The paths that resolve the file links of a web message in `session_id`: this server's port, the CharlieBot home, the
@@ -963,7 +934,7 @@ mod tests {
   #[test]
   fn english_terms_inside_chinese_user_messages_still_trigger_the_language_hold() {
     for message in [MANY_TERMS_MESSAGE, ARTIFACT_COMMENT_MESSAGE] {
-      assert!(language_check_holds(Some(message), ENGLISH_REPLY).unwrap(), "message {message:?}");
+      assert!(language_check_holds(Some(message), ENGLISH_REPLY), "message {message:?}");
     }
   }
 
@@ -986,7 +957,7 @@ mod tests {
 
   #[test]
   fn fenced_code_with_many_names_does_not_trigger_the_language_hold() {
-    assert!(!language_check_holds(Some(CHINESE_MESSAGE), CODE_HEAVY_REPLY).unwrap());
+    assert!(!language_check_holds(Some(CHINESE_MESSAGE), CODE_HEAVY_REPLY));
   }
 
   #[tokio::test]
@@ -1054,7 +1025,7 @@ mod tests {
     for marker in ["ⓐ", "\u{0345}"] {
       let reply = format!("好。/{marker}ChatPanelStatusToggleWithLongName");
 
-      assert!(language_check_holds(Some(CHINESE_MESSAGE), &reply).unwrap(), "reply {reply:?}");
+      assert!(language_check_holds(Some(CHINESE_MESSAGE), &reply), "reply {reply:?}");
     }
   }
 }

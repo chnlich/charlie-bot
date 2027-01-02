@@ -18,6 +18,8 @@ use charliebot_tasks::reply_deadline;
 use charliebot_tasks::session_turn::TURN_TEXT_FIELD;
 use serde_json::{Value, json};
 
+use crate::listener::reply_language;
+
 /// The `reply` verb of a chat channel. The field `place` names the thread or group that the reply goes to, for the check
 /// and for the post; the field `post_only` goes to the post alone.
 pub(crate) fn post_reply(
@@ -37,6 +39,9 @@ pub(crate) fn post_reply(
   let mut posted = check.clone();
   if let Some((field, value)) = post_only {
     posted[field] = value;
+  }
+  if let Some(reason) = &reply.keep_language {
+    posted["keep_language"] = json!(reason);
   }
   let readback = run_reply(
     &session_id,
@@ -94,7 +99,16 @@ fn run_reply(
       return Err(CliExit::contract(json!({"error": "thread reply held"}), HELD_EXIT_CODE));
     }
   }
-  post(reply.0, reply.1)
+  // The reply-language hold exits like the cold-read hold: the agent revises and submits again.
+  match post(reply.0, reply.1) {
+    Err(exit) if is_language_hold(&exit) => Err(CliExit::contract(exit.body, HELD_EXIT_CODE)),
+    result => result,
+  }
+}
+
+/// Whether a rejected reply post is the reply-language hold: the server's structured detail names it.
+fn is_language_hold(exit: &CliExit) -> bool {
+  exit.body["error"]["error"].as_str() == Some(reply_language::WRONG_LANGUAGE)
 }
 
 /// The model read of `text` against the turn record the check returned, or the reason that no verdict came.

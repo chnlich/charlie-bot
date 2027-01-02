@@ -259,8 +259,14 @@ impl Group {
     text: &str,
     request_id: Option<&str>,
   ) -> Result<Value, ThreadReplyError> {
-    let request =
-      Request { session_id: SESSION, text, request_id, run_started_at: None, agent_session: None };
+    let request = Request {
+      session_id: SESSION,
+      text,
+      request_id,
+      run_started_at: None,
+      agent_session: None,
+      keep_language: None,
+    };
     self.bot().post_new_message_with_caller_context(request, chat).await
   }
 
@@ -345,7 +351,10 @@ impl Group {
 
   /// A reply of `SESSION` below the root `root`.
   async fn answer(&self, root: &str, text: &str) -> Result<Value, ThreadReplyError> {
-    self.bot().post_reply_with_caller_context(SESSION, text, Some(root), None, None, None).await
+    self
+      .bot()
+      .post_reply_with_caller_context(SESSION, text, Some(root), None, None, None, None)
+      .await
   }
 }
 
@@ -489,6 +498,7 @@ async fn another_sessions_agent_may_not_post_to_a_group() {
     request_id: None,
     run_started_at: None,
     agent_session: Some("s-other-agent"),
+    keep_language: None,
   };
 
   let refused = group.bot().post_new_message_with_caller_context(request, GROUP).await.unwrap_err();

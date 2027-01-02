@@ -44,6 +44,7 @@ async fn post_text(
     None,
     &[],
     None,
+    None,
   )
   .await
 }

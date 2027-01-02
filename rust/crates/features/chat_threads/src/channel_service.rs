@@ -196,7 +196,9 @@ pub trait ReplyBot: Clone + Send + Sync + 'static {
   }
 
   /// Post `text` into the session's thread, bound to the verified caller's run request, and return the readback the CLI
-  /// prints. `agent_session` is the calling agent's own session, None for another caller.
+  /// prints. `agent_session` is the calling agent's own session, None for another caller; `keep_language` is the
+  /// caller's reason for posting the text past the reply-language check.
+  #[allow(clippy::too_many_arguments)]
   fn post_reply_with_caller_context(
     &self,
     session_id: &str,
@@ -205,6 +207,7 @@ pub trait ReplyBot: Clone + Send + Sync + 'static {
     request_id: Option<&str>,
     run_started_at: Option<&str>,
     agent_session: Option<&str>,
+    keep_language: Option<&str>,
   ) -> impl Future<Output = Result<Value, ThreadReplyError>> + Send {
     async move {
       let readback = thread_entry::post_reply_to_thread(
@@ -217,6 +220,7 @@ pub trait ReplyBot: Clone + Send + Sync + 'static {
         run_started_at,
         &[],
         agent_session,
+        keep_language,
       )
       .await?;
       self.after_reply(session_id, thread).await?;
@@ -255,7 +259,9 @@ fn refuse_chat<B: ReplyBot>(chat: Option<&str>) -> Option<Response> {
 pub(crate) async fn post_reply<B: ReplyBot>(
   State(bot): State<B>,
   headers: HeaderMap,
-  ValidatedJson(ReplyBody { session_id, text, thread, chat }): ValidatedJson<ReplyBody>,
+  ValidatedJson(ReplyBody { session_id, text, thread, chat, keep_language }): ValidatedJson<
+    ReplyBody,
+  >,
 ) -> Response {
   if let Some(response) = refuse_chat::<B>(chat.as_deref()) {
     return response;
@@ -272,6 +278,7 @@ pub(crate) async fn post_reply<B: ReplyBot>(
     request_id: request_id.as_deref(),
     run_started_at: run_started_at.as_deref(),
     agent_session: identity.session_id(),
+    keep_language: keep_language.as_deref(),
   };
   reply_response(match (chat.as_deref(), thread.as_deref()) {
     (Some(chat), None) => bot.post_new_message_with_caller_context(request, chat).await,
@@ -285,6 +292,7 @@ pub(crate) async fn post_reply<B: ReplyBot>(
           request.request_id,
           request.run_started_at,
           request.agent_session,
+          request.keep_language,
         )
         .await
     }
@@ -301,7 +309,7 @@ fn chat_and_thread() -> ThreadReplyError {
 pub(crate) async fn check_reply<B: ReplyBot>(
   State(bot): State<B>,
   headers: HeaderMap,
-  ValidatedJson(ReplyBody { session_id, text, thread, chat }): ValidatedJson<ReplyBody>,
+  ValidatedJson(ReplyBody { session_id, text, thread, chat, .. }): ValidatedJson<ReplyBody>,
 ) -> Response {
   if let Some(response) = refuse_chat::<B>(chat.as_deref()) {
     return response;

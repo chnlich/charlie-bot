@@ -292,7 +292,7 @@ async fn the_session_an_answer_starts_replies_in_the_chain() {
 
   let bot = fixture.bot();
   bot
-    .post_reply_with_caller_context(&session, "done", None, None, None, None)
+    .post_reply_with_caller_context(&session, "done", None, None, None, None, None)
     .await
     .expect("the reply posts");
 }

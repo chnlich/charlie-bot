@@ -58,6 +58,7 @@ pub async fn post_reply_with_request_id(
     started_at,
     &[],
     agent,
+    None,
   )
   .await
 }

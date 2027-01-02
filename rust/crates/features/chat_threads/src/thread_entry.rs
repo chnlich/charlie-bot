@@ -430,8 +430,9 @@ async fn chosen_session(
 /// Refusals: 404 unknown session, 409 no platform thread, 422 blank text, 422 a file-server link the place's members
 /// can read (`assert_no_file_server_links`), and the gate's refusals of `reply::judge_reply`: 412 unread messages in
 /// the thread, 403 `operator_absent`, 409 `answered_message_missing`, 502 `thread_read_failed`. Each gate refusal is
-/// recorded on the session and posts nothing. 502 also when a chunk exhausted its retries or a picture did not share
-/// (nothing is persisted then, and a reply with pictures takes its posts back).
+/// recorded on the session and posts nothing. The reply-language hold of `listener::reply_language` refuses 422
+/// `wrong_language` the same way, and an empty `--keep-language` reason refuses 422. 502 also when a chunk exhausted
+/// its retries or a picture did not share (nothing is persisted then, and a reply with pictures takes its posts back).
 #[allow(clippy::too_many_arguments)]
 pub async fn post_reply_to_thread(
   adapter: &Arc<dyn ThreadAdapter>,
@@ -443,8 +444,10 @@ pub async fn post_reply_to_thread(
   run_started_at: Option<&str>,
   pictures: &[PathBuf],
   agent_session: Option<&str>,
+  keep_language: Option<&str>,
 ) -> Result<Value, ThreadReplyError> {
-  let request = Request { session_id, text, request_id, run_started_at, agent_session };
+  let request =
+    Request { session_id, text, request_id, run_started_at, agent_session, keep_language };
   reply_send::post(adapter, handles, request, Destination::Thread(thread), pictures).await
 }
 

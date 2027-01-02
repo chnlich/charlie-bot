@@ -100,3 +100,39 @@ fn a_finding_or_a_read_without_a_verdict_is_recorded_and_posts_nothing() {
     assert_eq!(requests[1], (COLD_READ_CHECK_PATH.to_string(), record));
   }
 }
+
+/// The reply-language hold: the post's rejection names `wrong_language`, and the submission exits 3 with the server's
+/// reason, like the cold-read hold.
+#[test]
+fn a_language_hold_exits_3_with_the_servers_reason() {
+  let detail = json!({
+    "error": "wrong_language",
+    "message": "the reply is in Chinese but the thread expects English: the new messages set it",
+    "expected": "en",
+    "basis": "message",
+    "reply": "zh",
+  });
+  let rejected =
+    CliExit::contract(json!({"error": detail, "code": "server_error", "effect": "none"}), 1);
+  let requests = RefCell::new(Vec::new());
+  let outcome = run_reply(
+    "session",
+    "5 tests failed.",
+    ("check", json!({"read_required": false})),
+    ("post", json!({"request": "post"})),
+    |endpoint, body| {
+      requests.borrow_mut().push((endpoint.to_string(), body));
+      if endpoint == "post" { Err(rejected.clone()) } else { Ok(json!({"read_required": false})) }
+    },
+    |_, _| panic!("a check that asks for no read starts no reader"),
+  );
+
+  let held = outcome.unwrap_err();
+  assert_eq!(held.code, 3);
+  assert_eq!(held.body["error"]["error"], "wrong_language");
+  assert_eq!(
+    held.body["error"]["message"],
+    "the reply is in Chinese but the thread expects English: the new messages set it"
+  );
+  assert_eq!(requests.borrow().len(), 2, "the check ran and the post was attempted");
+}

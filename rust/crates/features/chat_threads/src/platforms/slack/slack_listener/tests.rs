@@ -645,6 +645,7 @@ async fn reply_gate_refuses_the_stale_thread_and_records_only_the_refusal() {
     None,
     &[],
     None,
+    None,
   )
   .await
   .unwrap_err();
@@ -714,6 +715,7 @@ async fn operator_summons_in_an_outsiders_thread_and_the_reply_posts() {
     None,
     None,
     &[],
+    None,
     None,
   )
   .await

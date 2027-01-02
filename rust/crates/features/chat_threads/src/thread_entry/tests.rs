@@ -2268,6 +2268,7 @@ async fn a_whole_channel_reply_naming_a_message_in_a_thread_an_outsider_started_
     None,
     &[],
     None,
+    None,
   )
   .await
   .expect("the reply naming the message posts");
@@ -2307,6 +2308,7 @@ async fn a_whole_channel_reply_is_refused_when_the_operator_is_absent() {
     Some("reply-run"),
     None,
     &[],
+    None,
     None,
   )
   .await

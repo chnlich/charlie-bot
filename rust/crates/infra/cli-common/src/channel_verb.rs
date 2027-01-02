@@ -25,8 +25,9 @@ pub const READ_LIMIT_MAX: i64 = 100;
 pub const READ_LIMIT_DEFAULT: i64 = 50;
 
 /// The reply request body that a chat channel's internal reply and reply-check routes read: the calling session's id,
-/// the reply text, an optional channel-listener thread or an optional group to open a new message in, and no other
-/// field. A channel whose replies open no group message refuses `chat`.
+/// the reply text, an optional channel-listener thread or an optional group to open a new message in, the optional
+/// reason for posting the text past the reply-language check, and no other field. A channel whose replies open no
+/// group message refuses `chat`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReplyBody {
@@ -36,9 +37,12 @@ pub struct ReplyBody {
   pub thread: Option<String>,
   #[serde(default, deserialize_with = "charliebot_compat::extract::non_null")]
   pub chat: Option<String>,
+  #[serde(default, deserialize_with = "charliebot_compat::extract::non_null")]
+  pub keep_language: Option<String>,
 }
 
-/// The reply verb's arguments: the file that holds the text, and the session.
+/// The reply verb's arguments: the file that holds the text, the session, and the reason for posting the text past
+/// the reply-language check.
 #[derive(Args)]
 pub struct ReplyArgs {
   /// File holding the reply text. `-` reads stdin.
@@ -47,6 +51,9 @@ pub struct ReplyArgs {
   /// Session ID (optional). Taken from the CHARLIEBOT_SESSION_ID the server writes into the master environment.
   #[arg(long)]
   pub session: Option<String>,
+  /// Post the reply as written and record REASON; skips the reply-language check
+  #[arg(long, value_name = "REASON")]
+  pub keep_language: Option<String>,
 }
 
 /// The read of one thread: refuse a page size outside the bounds, then post the resolved `session_id`, the `limit`,

@@ -133,6 +133,12 @@ pub trait ThreadAdapter: Send + Sync {
   /// mark is another person's or another bot's post. A failed read of the record fails.
   fn own_post_session(&self, message: &ThreadMessage) -> Result<Option<String>, ThreadReplyError>;
 
+  /// The text of `message` that the reply-language check reads. A platform whose `text` holds more than what was
+  /// written, such as rendered mention names or a message's raw JSON, overrides this.
+  fn language_text<'a>(&self, message: &'a ThreadMessage) -> &'a str {
+    &message.text
+  }
+
   /// Whether `message` is a post of the bot itself, by the bot's user or bot id. This identifies a post that predates the
   /// session record `own_post_session` reads. A platform that cannot tell its bot's posts by identity answers false.
   fn is_bot_post<'a>(

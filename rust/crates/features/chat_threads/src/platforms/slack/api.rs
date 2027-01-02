@@ -60,7 +60,8 @@ pub(crate) const THREAD: &str = "thread";
 pub(crate) const PICTURES: &str = "pictures";
 
 /// The reply body. `thread` may be null, as a reply to a whole channel without a thread names none. `pictures` names
-/// the absolute paths of the pictures to attach, and may be empty.
+/// the absolute paths of the pictures to attach, and may be empty. `keep_language` is the caller's reason for posting
+/// the text past the reply-language check.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReplyBody {
@@ -69,6 +70,7 @@ struct ReplyBody {
   thread: Option<String>,
   #[serde(default)]
   pictures: Vec<PathBuf>,
+  keep_language: Option<String>,
 }
 
 /// The ack body: the ids the session has read (`message_ids`), and the thread they are read in (`thread`), which a
@@ -95,7 +97,7 @@ async fn reply(State(route): State<SessionRouteState>, request: Request<Body>) -
       return responses::internal_error(responses::CONFIG_ERROR_CLASS, error.to_string());
     }
   };
-  let ValidatedJson(ReplyBody { session_id, text, thread, pictures }) =
+  let ValidatedJson(ReplyBody { session_id, text, thread, pictures, keep_language }) =
     match ValidatedJson::from_json(json) {
       Ok(body) => body,
       Err(response) => return *response,
@@ -119,6 +121,7 @@ async fn reply(State(route): State<SessionRouteState>, request: Request<Body>) -
     run_started_at.as_deref(),
     &pictures,
     identity.session_id(),
+    keep_language.as_deref(),
   )
   .await;
   answer(result)
@@ -454,6 +457,176 @@ mod tests {
     assert!(api.posts().is_empty(), "no reply reaches Slack");
   }
 
+  /// A listened Slack thread the session has read through `latest`: the root, the summon it answers, and the messages
+  /// a reply is judged on.
+  async fn read_thread(
+    home: &Home,
+    messages: Vec<Value>,
+    latest: &str,
+  ) -> (String, FakeApi, Arc<dyn ThreadAdapter>) {
+    let session = home.thread_session("synthetic-slack-session", THREAD).await;
+    home.listen_thread(&session.id, THREAD, Some(latest)).await;
+    home.store_summon(&session.id, THREAD, THREAD, "U_ALLOWED").await;
+    let api = FakeApi::start(&[]).await;
+    api.set_thread_messages(messages);
+    let adapter: Arc<dyn ThreadAdapter> = Arc::new(SlackThreadAdapter::with_client(
+      Arc::clone(&home.features),
+      Arc::clone(&api.client),
+    ));
+    (session.id, api, adapter)
+  }
+
+  /// The English thread a reply is held on: two of the operator's messages, read through the newer one.
+  async fn english_thread(home: &Home) -> (String, FakeApi, Arc<dyn ThreadAdapter>) {
+    read_thread(
+      home,
+      vec![
+        json!({"user": "U_ALLOWED", "ts": THREAD, "text": "can you check the deploy status"}),
+        json!({"user": "U_ALLOWED", "ts": "1700000000.000110", "text": "the staging deploy finished an hour ago"}),
+      ],
+      "1700000000.000110",
+    )
+    .await
+  }
+
+  #[tokio::test]
+  async fn a_reply_in_another_language_is_held_and_posts_nothing() {
+    let home = Home::new();
+    let (session_id, api, adapter) = english_thread(&home).await;
+
+    let held = crate::thread_entry::post_reply_to_thread(
+      &adapter,
+      &home.handles,
+      &session_id,
+      "部署已经完成，所有检查都通过了，请查收。",
+      None,
+      None,
+      None,
+      &[],
+      None,
+      None,
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(held.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let ThreadDetail::Structured(detail) = &held.detail else {
+      panic!("the hold names its code: {held}")
+    };
+    assert_eq!(detail["error"], "wrong_language");
+    assert_eq!(detail["expected"], "en");
+    assert_eq!(detail["basis"], "message");
+    assert_eq!(detail["reply"], "zh");
+    assert!(
+      detail["message"].as_str().is_some_and(|message| message.contains("expects English")),
+      "{held}"
+    );
+    assert!(api.posts().is_empty(), "no reply reaches Slack");
+    let events = home.events(&session_id);
+    assert!(
+      events.iter().any(|event| {
+        event["type"] == charliebot_core::event_types::ASSISTANT_ERROR
+          && event["content"].as_str().is_some_and(|text| text.contains("wrong_language"))
+      }),
+      "the hold is recorded on the session: {events:?}"
+    );
+  }
+
+  #[tokio::test]
+  async fn a_reply_in_the_threads_language_posts_and_keep_language_posts_as_written() {
+    let home = Home::new();
+    let (session_id, api, adapter) = english_thread(&home).await;
+    let send = |text: &'static str, keep_language: Option<&'static str>| {
+      crate::thread_entry::post_reply_to_thread(
+        &adapter,
+        &home.handles,
+        &session_id,
+        text,
+        None,
+        None,
+        None,
+        &[],
+        None,
+        keep_language,
+      )
+    };
+
+    send("The staging deploy finished an hour ago and every check passed.", None)
+      .await
+      .expect("a reply in the thread's language posts");
+    assert_eq!(api.posts().len(), 1);
+
+    send("部署已经完成，所有检查都通过了，请查收。", Some("the operator reads both languages"))
+      .await
+      .expect("--keep-language posts the reply as written");
+    assert_eq!(api.posts().len(), 2);
+    let kept = home
+      .events(&session_id)
+      .into_iter()
+      .find(|event| {
+        event["type"] == SLACK.reply_event_type
+          && event["content"] == "部署已经完成，所有检查都通过了，请查收。"
+      })
+      .expect("the kept reply is stored");
+    assert_eq!(
+      kept[SLACK.reply_event_type]["keep_language"],
+      json!("the operator reads both languages")
+    );
+  }
+
+  #[tokio::test]
+  async fn an_empty_keep_language_reason_is_refused_and_posts_nothing() {
+    let home = Home::new();
+    let (session_id, api, adapter) = english_thread(&home).await;
+
+    let refused = crate::thread_entry::post_reply_to_thread(
+      &adapter,
+      &home.handles,
+      &session_id,
+      "部署已经完成，所有检查都通过了，请查收。",
+      None,
+      None,
+      None,
+      &[],
+      None,
+      Some("  "),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(refused.to_string().contains("Keep-language reason is empty"), "{refused}");
+    assert!(api.posts().is_empty());
+  }
+
+  #[tokio::test]
+  async fn a_reply_that_opens_a_conversation_is_not_language_checked() {
+    let home = Home::new();
+    let session = home.plain_session("synthetic-slack-session").await;
+    let api = FakeApi::start(&[]).await;
+    let adapter: Arc<dyn ThreadAdapter> = Arc::new(SlackThreadAdapter::with_client(
+      Arc::clone(&home.features),
+      Arc::clone(&api.client),
+    ));
+
+    crate::thread_entry::post_reply_to_thread(
+      &adapter,
+      &home.handles,
+      &session.id,
+      "部署已经完成，所有检查都通过了，请查收。",
+      None,
+      None,
+      None,
+      &[],
+      None,
+      None,
+    )
+    .await
+    .expect("a new conversation has no thread language to follow");
+
+    assert_eq!(api.posts().len(), 1, "the opening post reaches Slack");
+  }
+
   #[tokio::test]
   async fn a_follow_up_stored_and_unclaimed_is_released_by_its_ack_and_keeps_its_wake() {
     let home = Home::new();
@@ -522,6 +695,7 @@ mod tests {
         None,
         &[],
         None,
+        None,
       )
       .await
       .unwrap()
@@ -570,6 +744,7 @@ mod tests {
         Some(request_id),
         None,
         &[],
+        None,
         None,
       )
       .await

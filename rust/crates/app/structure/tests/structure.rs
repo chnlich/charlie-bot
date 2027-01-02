@@ -4464,7 +4464,7 @@ const UI_TEXT_EXEMPTIONS: &[UiTextExemption] = &[
     reason: "The Discord thread contract a model reads on each turn; its Chinese text is the instruction.",
   },
   UiTextExemption {
-    file: "rust/crates/features/web_reply/src/reply.rs",
+    file: "rust/crates/infra/core/src/reply.rs",
     reason: "The Han-character pattern that detects Chinese in reply text a user or a model writes.",
   },
   UiTextExemption {

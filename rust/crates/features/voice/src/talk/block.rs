@@ -46,6 +46,8 @@ pub(crate) struct JudgeSettings {
   pub(crate) endpoint: String,
   /// Whether a dropped utterance is transcribed and its words are given to the judge. Off when not set.
   pub(crate) enable_passenger_words: bool,
+  /// The value sent as the `x-litellm-tags` request header; `None` sends no such header.
+  pub(crate) litellm_tags: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -57,6 +59,8 @@ struct RawJudgeSettings {
   endpoint: Option<Value>,
   #[serde(default)]
   enable_passenger_words: bool,
+  #[serde(default)]
+  litellm_tags: Option<Value>,
 }
 
 /// The non-empty string that `voice.talk.trial.<name>` holds.
@@ -80,7 +84,17 @@ impl TryFrom<RawJudgeSettings> for JudgeSettings {
         text_repr::str_repr(&endpoint)
       ));
     }
-    Ok(Self { model, endpoint, enable_passenger_words: raw.enable_passenger_words })
+    let litellm_tags = match raw.litellm_tags {
+      None => None,
+      Some(Value::String(tags)) => {
+        let tags = tags.trim().to_string();
+        (!tags.is_empty()).then_some(tags)
+      }
+      Some(_) => {
+        return Err("voice.talk.trial.judge.litellm_tags must be a string".to_string());
+      }
+    };
+    Ok(Self { model, endpoint, enable_passenger_words: raw.enable_passenger_words, litellm_tags })
   }
 }
 
@@ -176,5 +190,25 @@ mod tests {
     }
     let error = parse(&TRIAL.replace("wss://", "https://")).expect_err("https is not a socket URL");
     assert!(error.starts_with("voice.talk.trial.endpoint must be a wss:// URL"), "{error}");
+  }
+
+  #[test]
+  fn the_judges_optional_tags_load_and_a_blank_one_is_unset() {
+    let judge = |extra: &str| {
+      let block = format!(
+        "{TRIAL}  judge:\n    model: judge-model\n    endpoint: https://judge.example/v1/chat/completions\n{extra}"
+      );
+      parse(&block).expect("the trial parses").trial.expect("trial").judge.expect("judge")
+    };
+    assert_eq!(judge("").litellm_tags, None);
+    assert_eq!(
+      judge("    litellm_tags: first-party\n").litellm_tags.as_deref(),
+      Some("first-party")
+    );
+    assert_eq!(judge("    litellm_tags: \"  \"\n").litellm_tags, None);
+    parse(&format!(
+      "{TRIAL}  judge:\n    model: judge-model\n    endpoint: https://judge.example/v1/chat/completions\n    litellm_tags: 42\n"
+    ))
+    .expect_err("a non-string tags value fails the parse");
   }
 }

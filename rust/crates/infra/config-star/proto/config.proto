@@ -272,6 +272,8 @@ message Voice {
     string endpoint = 2 [(buf.validate.field).required = true];
     // Whether another voice's utterance is transcribed and given to the judge. Off when not set.
     bool enable_passenger_words = 3;
+    // The value sent as the x-litellm-tags request header. Unset sends no such header.
+    string litellm_tags = 4;
   }
   message Trial {
     // The session that tries the model.

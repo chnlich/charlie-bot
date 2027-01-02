@@ -17,6 +17,7 @@ use nix::unistd::SysconfVar;
 use uuid::Uuid;
 
 use crate::control_hold::{self, check_disk_wait, check_disk_wait_at};
+pub use crate::replace::SyncObserver;
 use crate::replace::{self, remove_sibling, write_step};
 #[cfg(feature = "test-support")]
 pub use crate::replace::{
@@ -66,13 +67,23 @@ impl Drop for StagedFile {
 /// loss costs nothing. A file with another reader takes [`atomic_write_text_renamed`].
 #[track_caller]
 pub fn atomic_write_text(path: &Path, text: &str) -> std::io::Result<()> {
+  atomic_write_text_observed(path, text, None)
+}
+
+/// [`atomic_write_text`] that tells `observer` once the background sync of the file has returned.
+#[track_caller]
+pub fn atomic_write_text_observed(
+  path: &Path,
+  text: &str,
+  observer: Option<SyncObserver>,
+) -> std::io::Result<()> {
   let waits_at = Location::caller();
   let temporary = sibling_of(path);
   let result = (|| {
     let mut file = File::create(&temporary)?;
     file.write_all(text.as_bytes())?;
     write_step("written");
-    replace::swap_in(&temporary, path, file, waits_at)
+    replace::swap_in(&temporary, path, file, waits_at, observer)
   })();
   if result.is_err() {
     remove_sibling(&temporary);
@@ -170,7 +181,7 @@ pub fn atomic_write_stream_exchanged<E: From<std::io::Error>>(
     write(&mut stream)?;
     let file = stream.into_inner().map_err(IntoInnerError::into_error)?;
     write_step("written");
-    replace::swap_in(&temporary, path, file, waits_at)?;
+    replace::swap_in(&temporary, path, file, waits_at, None)?;
     Ok(())
   })();
   if result.is_err() {

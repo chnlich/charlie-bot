@@ -12,48 +12,21 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use charliebot_core::event_types;
 use charliebot_core::text_repr::{JINJA_TOJSON, json_dumps, sha256_hex};
-use charliebot_state_db::{FileMark, MessageRow, RunRow, SessionRow, Tx};
+use charliebot_state_db::{MessageRow, RunRow, Tx};
 use serde_json::{Map, Value, json};
 
 use crate::StoreResult;
+use crate::chat_event_type::is_chat_content;
 use crate::compact::CompactValue;
 use crate::control_events::REQUEST_EVENT_CORE_FIELDS;
 use crate::event_types::{ChatEvent, SharedChatEvent};
-use crate::fact_scan::is_chat_content;
+use crate::message_sig::{MessagePosition, marks_hash, message_sig_text};
 use crate::metadata::UtcDateTime;
 use crate::run_facts::{RunFacts, launch_withheld_stop_request_id};
 use crate::run_record::RunRecord;
 use crate::run_records::RunOutcomeKind;
 use crate::task_tree::{admits_input, imported_pending_input_ids};
 use crate::task_tree_state::{TaskFacts, event_id_hash};
-
-/// What one thread's live passes handled, so a test can show that it does not grow with old messages.
-#[cfg(test)]
-pub(crate) mod work {
-  use std::cell::Cell;
-
-  #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-  pub(crate) struct Work {
-    pub rows_read: usize,
-    pub rows_built: usize,
-    pub rows_written: usize,
-    pub lines_decoded: usize,
-  }
-
-  thread_local!(static WORK: Cell<Work> = Cell::new(Work::default()));
-
-  pub(crate) fn add(change: impl FnOnce(&mut Work)) {
-    WORK.with(|cell| {
-      let mut work = cell.get();
-      change(&mut work);
-      cell.set(work);
-    });
-  }
-
-  pub(crate) fn take() -> Work {
-    WORK.with(Cell::take)
-  }
-}
 
 /// Whether `run` still holds the inputs bound to its record: it launched, ended, was withheld for
 /// good, or was never asked to stop. A stop before launch, other than the withheld one, releases them.
@@ -449,19 +422,6 @@ pub(crate) fn changed_message_rows(
   Ok(rows)
 }
 
-/// Where a session's message rows stand in its history: the fold's covered lines, the indexed
-/// events and the last indexed id's hash. `msg_sig` carries it, so a live change names the rows it
-/// moved without re-deriving the session.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct MessagePosition {
-  /// The fold's `covered`: every parsed event line, indexed or not.
-  pub lines: usize,
-  /// The indexed events: the unique string ids, first occurrences.
-  pub events: usize,
-  /// `event_id_hash` of the last indexed event's id; 0 when the index is empty.
-  pub last: u64,
-}
-
 impl MessagePosition {
   /// The position of `task`'s fold.
   pub(crate) fn of(task: &TaskFacts) -> Self {
@@ -476,62 +436,6 @@ impl MessagePosition {
 /// The position hash of one indexed event's id.
 pub(crate) fn event_hash(event: &ChatEvent) -> u64 {
   event.get("id").and_then(CompactValue::as_str).map_or(0, event_id_hash)
-}
-
-/// A stored `msg_sig`: the position the rows cover and the hash of the marks they were written under.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct MessageSig {
-  pub position: MessagePosition,
-  pub marks: u64,
-}
-
-/// Parse a `msg_sig` of this version's form `m3:<lines>:<events>:<last id hash>:<marks hash>`.
-/// `None` for an older version's text and anything else, which owes a whole derivation.
-pub(crate) fn parse_message_sig(text: &str) -> Option<MessageSig> {
-  let mut parts = text.split(':');
-  if parts.next()? != "m3" {
-    return None;
-  }
-  let position = MessagePosition {
-    lines: parts.next()?.parse().ok()?,
-    events: parts.next()?.parse().ok()?,
-    last: u64::from_str_radix(parts.next()?, 16).ok()?,
-  };
-  let marks = u64::from_str_radix(parts.next()?, 16).ok()?;
-  if parts.next().is_some() {
-    return None;
-  }
-  Some(MessageSig { position, marks })
-}
-
-/// The `msg_sig` text of `position` written under `marks`. The leading `m3` versions the
-/// derivation: a change to what the rows hold bumps it and re-derives every session once.
-pub(crate) fn message_sig_text(position: &MessagePosition, marks: u64) -> String {
-  format!("m3:{}:{}:{:016x}:{:016x}", position.lines, position.events, position.last, marks)
-}
-
-/// One mark's share of [`marks_hash`]: a hash of its tag and text, so each mark replaces its own.
-pub(crate) fn mark_part(tag: &str, mark: &Option<FileMark>) -> u64 {
-  let text = mark.map_or_else(|| "-".to_string(), |mark| mark.to_string());
-  u64::from_str_radix(&sha256_hex(&format!("{tag}{text}"))[..16], 16).unwrap_or(0)
-}
-
-/// One run's share of [`marks_hash`], replaceable on its own: a run pass swaps it when the run's
-/// mark moves, without reading the session's other marks.
-pub(crate) fn run_mark_part(run_id: &str, mark: &Option<FileMark>) -> u64 {
-  mark_part(&format!("run:{run_id}="), mark)
-}
-
-/// The hash of every mark the message rows derive from: the session row's three and each run row's,
-/// XORed so one mark's share is replaced without reading the others.
-pub(crate) fn marks_hash(session: &SessionRow, runs: &[RunRow]) -> u64 {
-  let mut hash = mark_part("meta:", &session.meta_sig)
-    ^ mark_part("log:", &session.log_sig)
-    ^ mark_part("runs:", &session.runs_sig);
-  for run in runs {
-    hash ^= run_mark_part(&run.id, &run.file_sig);
-  }
-  hash
 }
 
 /// Store the `msg_sig` of the session's rows as this transaction holds them, stamped at `position`;
@@ -609,4 +513,32 @@ fn event_data(event: &CompactValue) -> String {
     fields.remove("content");
   }
   json_dumps(&value, &JINJA_TOJSON)
+}
+
+/// What one thread's live passes handled, so a test can show that it does not grow with old messages.
+#[cfg(test)]
+pub(crate) mod work {
+  use std::cell::Cell;
+
+  #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+  pub(crate) struct Work {
+    pub rows_read: usize,
+    pub rows_built: usize,
+    pub rows_written: usize,
+    pub lines_decoded: usize,
+  }
+
+  thread_local!(static WORK: Cell<Work> = Cell::new(Work::default()));
+
+  pub(crate) fn add(change: impl FnOnce(&mut Work)) {
+    WORK.with(|cell| {
+      let mut work = cell.get();
+      change(&mut work);
+      cell.set(work);
+    });
+  }
+
+  pub(crate) fn take() -> Work {
+    WORK.with(Cell::take)
+  }
 }

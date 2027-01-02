@@ -17,7 +17,8 @@ use charliebot_core::metadata_slot::METADATA_FILE_NAME;
 use charliebot_state_db::{FileMark, StateDb};
 
 use crate::Store;
-use crate::state_messages::{parse_message_sig, stamp_message_sig};
+use crate::message_sig::parse_message_sig;
+use crate::state_messages::stamp_message_sig;
 use crate::state_sync::{Opener, Rows, write_message_diff};
 
 /// The `user_version` at which the database decides and rows owe their file copies.

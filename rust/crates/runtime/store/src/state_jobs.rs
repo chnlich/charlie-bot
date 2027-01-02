@@ -4,29 +4,33 @@
 //! its cost does not grow with the session's runs or messages. Anything a job cannot serve bounded
 //! — no stored row, a position that does not fit, a boundary change, a holder that needs the whole
 //! run set — leaves a note instead, as does a job whose work does not commit, and the background pass
-//! brings the rows up to the files.
+//! brings the rows up to the files. While the database decides ([`crate::state_owed`]), a job first writes what the
+//! disk may still lose, and that write commits whatever the rest of the job falls back on.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
 use charliebot_core::event_types;
-use charliebot_state_db::{FileMark, MessageRow, Tx};
+use charliebot_state_db::{FileMark, MessageRow, RunRow, SessionRow, Tx};
 
 use crate::Store;
 use crate::chat_event_type::ChatEventType;
+use crate::chat_event_type::is_chat_content;
 use crate::compact::CompactValue;
 use crate::event_types::SharedChatEvent;
-use crate::fact_scan::is_chat_content;
 use crate::lock::lock;
+use crate::message_sig::{
+  MessagePosition, mark_part, message_sig_text, parse_message_sig, run_mark_part,
+};
 use crate::run_facts::RunFacts;
 use crate::run_record::RunRecord;
 use crate::run_records::RunOutcomeKind;
 use crate::state_messages::{
-  HolderKey, MessagePosition, event_hash, event_run_id, holder_key, mark_part, message_row_static,
-  message_sig_text, parse_message_sig, row_state, run_holds_inputs, run_mark_part,
+  HolderKey, event_hash, event_run_id, holder_key, message_row_static, row_state, run_holds_inputs,
 };
 use crate::state_notes::StateLive;
+use crate::state_owed::{OwedLine, counted_read, counted_write, due_mark};
 use crate::state_sync::{run_facts, session_facts};
 use crate::task_tree::{NodeState, admits_input};
 use crate::task_tree_state::NodeFactsKey;
@@ -60,22 +64,6 @@ impl From<charliebot_state_db::Error> for JobFail {
 }
 
 type JobResult = Result<(), JobFail>;
-
-/// Count one stored row the job read, for the work measure; a no-op outside tests.
-#[inline]
-fn counted_read<T>(result: charliebot_state_db::Result<T>) -> charliebot_state_db::Result<T> {
-  #[cfg(test)]
-  crate::state_messages::work::add(|work| work.rows_read += 1);
-  result
-}
-
-/// Count one row the job writes, for the work measure; a no-op outside tests.
-#[inline]
-fn counted_write<T>(result: charliebot_state_db::Result<T>) -> charliebot_state_db::Result<T> {
-  #[cfg(test)]
-  crate::state_messages::work::add(|work| work.rows_written += 1);
-  result
-}
 
 /// The `facts` JSON one run row stores, folded back to the single run's [`RunFacts`]: the record job
 /// reads hold-status from it, since every query [`run_holds_inputs`] makes names this run alone.
@@ -256,7 +244,8 @@ impl Store {
   /// Queue the lines job of one appended line: the folded node state that includes it and the mark
   /// of the log at `path`. Chat content queues nothing: the next fact line's job covers it. A session
   /// whose fold cannot answer warm, or whose log gives no mark, leaves the note the append always
-  /// wrote.
+  /// wrote. An `owed` line, given only while the database decides, is written by the job in every case.
+  #[allow(clippy::too_many_arguments)]
   pub(crate) fn queue_state_lines(
     &self,
     session_id: &str,
@@ -265,6 +254,7 @@ impl Store {
     generation: u64,
     list_identity: &Arc<()>,
     live: &Arc<Vec<SharedChatEvent>>,
+    owed: Option<OwedLine>,
   ) {
     let kind = line.get("type").and_then(CompactValue::as_str).unwrap_or_default();
     if is_chat_content(kind, line.get("content").is_some_and(CompactValue::is_string)) {
@@ -273,12 +263,31 @@ impl Store {
     let folded = self.fold_warm_node_state(session_id, generation, list_identity, live);
     let (Some(state), Ok(Some(mark))) = (folded, FileMark::of(path)) else {
       self.note_state_session(session_id);
+      if let Some(owed) = owed {
+        self.queue_state_owed(session_id, owed);
+      }
       return;
     };
     let (id, noted) = (session_id.to_string(), session_id.to_string());
+    let decides = self.owed.enabled();
     self.queue_state_job(
       session_id,
-      move |tx| lines_job(tx, &id, &state, mark),
+      move |tx| {
+        if let Some(owed) = &owed {
+          add_owed(tx, &id, owed)?;
+        }
+        lines_job(tx, &id, &state, mark, decides)
+      },
+      move |state_live| state_live.note_session(&noted),
+    );
+  }
+
+  /// Queue the job of an owed line whose append has nothing else to write.
+  pub(crate) fn queue_state_owed(&self, session_id: &str, owed: OwedLine) {
+    let (id, noted) = (session_id.to_string(), session_id.to_string());
+    self.queue_state_job(
+      session_id,
+      move |tx| add_owed(tx, &id, &owed),
       move |state_live| state_live.note_session(&noted),
     );
   }
@@ -293,19 +302,29 @@ impl Store {
   ) {
     let (id, run) = (session_id.to_string(), run_id.to_string());
     let (noted_id, noted_run) = (id.clone(), run.clone());
+    let decides = self.owed.enabled();
     self.queue_state_job(
       session_id,
-      move |tx| run_job(tx, &id, &run, &doc, mark),
-      move |state_live| state_live.note_run(&noted_id, &noted_run),
+      move |tx| run_job(tx, &id, &run, &doc, mark, decides),
+      move |state_live| {
+        // While the database decides, the job has written the new record into the row, so a run pass would find
+        // nothing changed and leave the holders: the session is derived whole.
+        if decides {
+          state_live.note_whole(&noted_id);
+        } else {
+          state_live.note_run(&noted_id, &noted_run);
+        }
+      },
     );
   }
 
   /// Queue the metadata job of one `save_metadata_locked`: the document and its mark.
   pub(crate) fn queue_state_meta(&self, session_id: &str, doc: String, mark: FileMark) {
     let (id, noted) = (session_id.to_string(), session_id.to_string());
+    let decides = self.owed.enabled();
     self.queue_state_job(
       session_id,
-      move |tx| meta_job(tx, &id, &doc, mark),
+      move |tx| meta_job(tx, &id, &doc, mark, decides),
       move |state_live| state_live.note_session(&noted),
     );
   }
@@ -349,9 +368,22 @@ impl Store {
   }
 }
 
+/// Write the owed entry of one line.
+fn add_owed(tx: &mut Tx<'_>, id: &str, owed: &OwedLine) -> JobResult {
+  counted_write(tx.add_owed_line(id, &owed.id, owed.entry()))?;
+  Ok(())
+}
+
 /// The lines job inside its transaction: `session.facts`, the log's mark, the `run.facts` of the runs
-/// the new events name, the message rows they move, and the `msg_sig` position and marks.
-fn lines_job(tx: &mut Tx<'_>, id: &str, state: &NodeState, mark: FileMark) -> JobResult {
+/// the new events name, the message rows they move, and the `msg_sig` position and marks. When the
+/// database `decides`, the log's mark stays for the settle step.
+fn lines_job(
+  tx: &mut Tx<'_>,
+  id: &str,
+  state: &NodeState,
+  mark: FileMark,
+  decides: bool,
+) -> JobResult {
   let Some(mut session) = counted_read(tx.get_session(id))? else {
     return Err(JobFail::Fallback);
   };
@@ -491,9 +523,12 @@ fn lines_job(tx: &mut Tx<'_>, id: &str, state: &NodeState, mark: FileMark) -> Jo
 
   // The session row: facts and the log's mark always move with a fact line; the signature's marks
   // exchange the log's share and its position moves to the snapshot's.
-  let marks = sig.marks ^ mark_part("log:", &session.log_sig) ^ mark_part("log:", &Some(mark));
+  let mut marks = sig.marks;
   session.facts = session_facts(task);
-  session.log_sig = Some(mark);
+  if !decides {
+    marks ^= mark_part("log:", &session.log_sig) ^ mark_part("log:", &Some(mark));
+    session.log_sig = Some(mark);
+  }
   session.msg_sig = Some(message_sig_text(&position, marks));
   counted_write(tx.upsert_session(&session))?;
   for row in &upserts {
@@ -505,18 +540,35 @@ fn lines_job(tx: &mut Tx<'_>, id: &str, state: &NodeState, mark: FileMark) -> Jo
 /// The record job inside its transaction: `run.doc` and its mark, and the holder of the inputs the
 /// stored and the new record name. A case that needs the whole run set leaves a run note, whose pass
 /// derives exactly this.
-fn run_job(tx: &mut Tx<'_>, id: &str, run: &str, doc: &str, mark: FileMark) -> JobResult {
-  let Some(mut session) = counted_read(tx.get_session(id))? else {
-    return Err(JobFail::Fallback);
+fn run_job(
+  tx: &mut Tx<'_>,
+  id: &str,
+  run: &str,
+  doc: &str,
+  mark: FileMark,
+  decides: bool,
+) -> JobResult {
+  let session = counted_read(tx.get_session(id))?;
+  let stored = counted_read(tx.get_run(id, run))?;
+  let old_record = stored.as_ref().and_then(|row| serde_json::from_str::<RunRecord>(&row.doc).ok());
+  let old_file_sig = stored.as_ref().map(|row| row.file_sig);
+  let (mut row, mark) = if decides {
+    // The document is owed before anything that can fall back.
+    let mut row = stored.unwrap_or_else(|| RunRow::new(run, id, doc, "{}"));
+    let due = due_mark(row.file_sig);
+    row.doc = doc.to_string();
+    row.file_sig = Some(due);
+    counted_write(tx.upsert_run(&row))?;
+    (row, due)
+  } else {
+    (stored.ok_or(JobFail::Fallback)?, mark)
   };
-  let Some(mut row) = counted_read(tx.get_run(id, run))? else {
+  let Some(mut session) = session else {
     return Err(JobFail::Fallback);
   };
   let Ok(new_record) = serde_json::from_str::<RunRecord>(doc) else {
     return Err(JobFail::Fallback);
   };
-  let old_record = serde_json::from_str::<RunRecord>(&row.doc).ok();
-  let old_file_sig = row.file_sig;
   let facts = stored_run_facts(&row.facts, run);
 
   let mut inputs: BTreeSet<String> = BTreeSet::new();
@@ -565,13 +617,18 @@ fn run_job(tx: &mut Tx<'_>, id: &str, run: &str, doc: &str, mark: FileMark) -> J
     }
   }
 
+  // Already written above when the database decides.
   if row.doc != doc || row.file_sig != Some(mark) {
     row.doc = doc.to_string();
     row.file_sig = Some(mark);
     counted_write(tx.upsert_run(&row))?;
   }
   if let Some(mut sig) = session.msg_sig.as_deref().and_then(parse_message_sig) {
-    sig.marks ^= run_mark_part(run, &old_file_sig) ^ run_mark_part(run, &Some(mark));
+    // A run with no row had no share in the hash.
+    if let Some(old_file_sig) = old_file_sig {
+      sig.marks ^= run_mark_part(run, &old_file_sig);
+    }
+    sig.marks ^= run_mark_part(run, &Some(mark));
     let text = message_sig_text(&sig.position, sig.marks);
     if session.msg_sig.as_deref() != Some(text.as_str()) {
       session.msg_sig = Some(text);
@@ -585,11 +642,19 @@ fn run_job(tx: &mut Tx<'_>, id: &str, run: &str, doc: &str, mark: FileMark) -> J
 }
 
 /// The metadata job inside its transaction: `session.doc` and its mark.
-fn meta_job(tx: &mut Tx<'_>, id: &str, doc: &str, mark: FileMark) -> JobResult {
-  let Some(mut session) = counted_read(tx.get_session(id))? else {
+fn meta_job(tx: &mut Tx<'_>, id: &str, doc: &str, mark: FileMark, decides: bool) -> JobResult {
+  let stored = counted_read(tx.get_session(id))?;
+  crate::metadata::SessionMetadata::from_json(doc, Some(id)).map_err(|_| JobFail::Fallback)?;
+  let Some(mut session) = stored else {
+    if decides {
+      // A row for the owed document alone. It has no `msg_sig`, so the pass reads the session whole.
+      let mut row = SessionRow::new(id, doc, "{}");
+      row.meta_sig = Some(due_mark(None));
+      counted_write(tx.upsert_session(&row))?;
+    }
     return Err(JobFail::Fallback);
   };
-  crate::metadata::SessionMetadata::from_json(doc, Some(id)).map_err(|_| JobFail::Fallback)?;
+  let mark = if decides { due_mark(session.meta_sig) } else { mark };
   if session.doc == doc && session.meta_sig == Some(mark) {
     return Ok(());
   }
@@ -764,7 +829,7 @@ mod tests {
     for (state, mark) in snapshots.into_iter().rev() {
       store.queue_state_job(
         SESSION,
-        move |tx| super::lines_job(tx, SESSION, &state, mark),
+        move |tx| super::lines_job(tx, SESSION, &state, mark, false),
         |state_live| state_live.note_session(SESSION),
       );
     }

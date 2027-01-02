@@ -14,9 +14,8 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 
 use crate::lock::lock;
-use crate::state_messages::{
-  self, MessagePosition, marks_hash, message_sig_text, parse_message_sig,
-};
+use crate::message_sig::{MessagePosition, marks_hash, message_sig_text, parse_message_sig};
+use crate::state_messages::{self};
 use crate::{
   FileIdentity, Store, layout, metadata::SessionMetadata, run_facts::RunFacts, task_tree::TaskFacts,
 };
@@ -168,6 +167,29 @@ pub(crate) fn run_row(
   row
 }
 
+/// Give the rows that a background write derived from the files the marks that only a settle step may move: the
+/// log's mark, and each due mark. `previous` are the stored rows.
+pub(crate) fn keep_owed_marks<'a>(
+  previous: Option<&SessionRow>,
+  previous_run: impl Fn(&str) -> Option<FileMark> + 'a,
+  rows: &mut Rows,
+) {
+  for (id, run) in &mut rows.runs {
+    if let Some(mark) = previous_run(id).filter(|mark| mark.copy_due) {
+      run.file_sig = Some(mark);
+    }
+  }
+  let Some(session) = rows.session.as_mut() else { return };
+  session.log_sig = previous.and_then(|row| row.log_sig);
+  if let Some(mark) = previous.and_then(|row| row.meta_sig).filter(|mark| mark.copy_due) {
+    session.meta_sig = Some(mark);
+  }
+  if let Some(sig) = session.msg_sig.as_deref().and_then(parse_message_sig) {
+    let runs: Vec<_> = rows.runs.values().cloned().collect();
+    session.msg_sig = Some(message_sig_text(&sig.position, marks_hash(session, &runs)));
+  }
+}
+
 /// The `facts` text a session row stores: the task state and the two flags a lines job rewrites.
 pub(crate) fn session_facts(task: &TaskFacts) -> String {
   let mut facts = json!({"state":task.task_state});
@@ -272,12 +294,15 @@ fn compare_message(
   lines: &mut Vec<String>,
 ) {
   let (Some(row), Some(file)) = (row, file) else {
-    if row.is_some() != file.is_some() {
+    // A row that the files no longer state and that still owes its line is no difference.
+    let owed = file.is_none() && row.is_some_and(|row| !row.text.is_empty());
+    if row.is_some() != file.is_some() && !owed {
       lines.push(format!("{label} row={} file={}", row.is_some(), file.is_some()));
     }
     return;
   };
-  let fields: [(&str, String, String); 11] = [
+  // `text` is what the log can still lose, which no file states.
+  let fields: [(&str, String, String); 10] = [
     ("seq", row.seq.to_string(), file.seq.to_string()),
     ("kind", row.kind.clone(), file.kind.clone()),
     (event_types::REQUEST_ID, opt(&row.request_id), opt(&file.request_id)),
@@ -290,7 +315,6 @@ fn compare_message(
       opt(&file.no_wake.map(|flag| flag.to_string())),
     ),
     ("place", opt(&row.place), opt(&file.place)),
-    ("text", row.text.clone(), file.text.clone()),
     ("digest", row.digest.clone(), file.digest.clone()),
     ("data", row.data.clone(), file.data.clone()),
   ];
@@ -322,7 +346,7 @@ pub(crate) fn write_message_diff(
     }
   }
   for old in previous {
-    if !current.contains_key(old.id.as_str()) {
+    if !current.contains_key(old.id.as_str()) && old.text.is_empty() {
       tx.delete_message(session_id, &old.id)?;
     }
   }
@@ -519,7 +543,7 @@ impl Store {
       Opener::LiveWriter => !self.state_live.comparison_tried(),
       Opener::Copy => false,
     };
-    let preserve_user_version = opener == Opener::Copy;
+    let preserve_user_version = opener == Opener::Copy || self.owed.enabled();
     let state_live = Arc::clone(&self.state_live);
     let options = || {
       let state_live = Arc::clone(&state_live);
@@ -753,7 +777,7 @@ impl Store {
         }
         continue;
       }
-      let (rows, unreadable) = match result {
+      let (mut rows, unreadable) = match result {
         Ok(rows) => (rows, false),
         Err(e) => {
           if db.is_some() {
@@ -764,6 +788,21 @@ impl Store {
           (Some(Rows::default()), true)
         }
       };
+      let decides = self.owed.enabled();
+      if decides && unreadable && db.is_some() {
+        // Owed rows are not deleted for a file that cannot be read.
+        rows = None;
+      }
+      if decides
+        && db.is_some()
+        && let Some(rows) = rows.as_mut()
+      {
+        keep_owed_marks(
+          old.session.as_ref(),
+          |run| old.runs.get(run).and_then(|row| row.file_sig),
+          rows,
+        );
+      }
       for (total, n) in counts.iter_mut().zip(rows.as_ref().unwrap_or(&old).counts()) {
         *total += n;
       }

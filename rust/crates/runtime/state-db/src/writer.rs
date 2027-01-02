@@ -61,7 +61,7 @@ pub(crate) struct Shared {
 /// The transaction a write job runs in: the writer's connection inside the job's savepoint of the group's commit.
 /// Its methods run this crate's statements and nothing else, so callers never see SQL.
 pub struct Tx<'a> {
-  conn: &'a Connection,
+  pub(crate) conn: &'a Connection,
 }
 
 impl Tx<'_> {

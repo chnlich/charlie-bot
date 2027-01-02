@@ -54,8 +54,12 @@ impl FileMark {
       Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
       Err(error) => return Err(error.into()),
     };
-    let mtime_ns = mtime_ns(metadata.modified()?);
-    Ok(Some(Self::agreed(metadata.len(), mtime_ns)))
+    Ok(Some(Self::from_metadata(&metadata)?))
+  }
+
+  /// The agreed mark of a file with `metadata`.
+  pub fn from_metadata(metadata: &fs::Metadata) -> Result<Self> {
+    Ok(Self::agreed(metadata.len(), mtime_ns(metadata.modified()?)))
   }
 }
 

@@ -557,7 +557,7 @@ mod tests {
           went_on.store(true, Ordering::SeqCst);
           Ok(charliebot_core::fsutil::append_line_unsynced(&path, b"line\n", 0o666).unwrap())
         };
-        syncs.append(&path, write).unwrap();
+        syncs.append(&path, false, write).unwrap();
       }
     });
     entered_rx.recv().unwrap();

@@ -139,8 +139,8 @@ impl RunRow {
 }
 
 /// One message row: a user input, a report, a request or a lifecycle fact of the session's chat log, mirrored
-/// beside the file. Every column is stored; `session_id` and `id` are the key. `text` stays empty while the
-/// chat file holds the line — `digest` carries what a replay compares.
+/// beside the file. Every column is stored; `session_id` and `id` are the key. `text` holds the lines with this id
+/// that the chat log can still lose, and is empty otherwise — `digest` carries what a replay compares.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MessageRow {
   /// The session the message belongs to; with `id` it is the row's key.
@@ -164,7 +164,7 @@ pub struct MessageRow {
   pub no_wake: Option<bool>,
   /// The chat place the message sits at, for a move or a release.
   pub place: Option<String>,
-  /// The message text; empty while the chat file holds the line.
+  /// The owed lines of this id; empty once the log's sync covers them.
   pub text: String,
   /// The hash of the type, content and extra fields a request replay compares.
   pub digest: String,
@@ -229,7 +229,8 @@ pub(crate) fn upsert_run(conn: &Connection, row: &RunRow) -> Result<()> {
   Ok(())
 }
 
-/// Insert or replace the message row `row`, naming every stored column.
+/// Insert or replace the message row `row`, naming every stored column. A row that exists keeps its `text`: only
+/// [`crate::Tx::add_owed_line`] and [`crate::Tx::set_owed_text`] change an owed text.
 pub(crate) fn upsert_message(conn: &Connection, row: &MessageRow) -> Result<()> {
   conn
     .prepare_cached(
@@ -239,7 +240,7 @@ pub(crate) fn upsert_message(conn: &Connection, row: &MessageRow) -> Result<()> 
      ON CONFLICT(session_id, id) DO UPDATE SET \
        seq = excluded.seq, kind = excluded.kind, request_id = excluded.request_id, \
        state = excluded.state, run_id = excluded.run_id, delivered_run = excluded.delivered_run, \
-       no_wake = excluded.no_wake, place = excluded.place, text = excluded.text, \
+       no_wake = excluded.no_wake, place = excluded.place, \
        digest = excluded.digest, data = excluded.data",
     )?
     .execute(params![
@@ -279,8 +280,9 @@ pub(crate) fn get_message(
 ) -> Result<Option<MessageRow>> {
   conn
     .prepare_cached(&format!(
-      "SELECT {} FROM message WHERE session_id = ? AND id = ?",
-      schema::MESSAGE_COLUMNS
+      "SELECT {} FROM message WHERE session_id = ? AND id = ? AND kind <> '{}'",
+      schema::MESSAGE_COLUMNS,
+      schema::OWED_ONLY_KIND
     ))?
     .query_row(params![session_id, id], message_from_row)
     .optional()
@@ -303,7 +305,11 @@ pub(crate) fn waiting_messages(conn: &Connection, session_id: &str) -> Result<Ve
 
 /// `SELECT` of a session's messages in commit order, served by the primary key's leading column.
 pub(crate) fn session_messages_sql() -> String {
-  format!("SELECT {} FROM message WHERE session_id = ? ORDER BY seq, id", schema::MESSAGE_COLUMNS)
+  format!(
+    "SELECT {} FROM message WHERE session_id = ? AND kind <> '{}' ORDER BY seq, id",
+    schema::MESSAGE_COLUMNS,
+    schema::OWED_ONLY_KIND
+  )
 }
 
 /// Settle the session row `id`'s `meta_sig` — the copy mark of its `metadata.json` — to `mark` when the column

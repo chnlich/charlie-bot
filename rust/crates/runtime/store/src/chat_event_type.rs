@@ -20,6 +20,26 @@ use charliebot_core::text_repr::is_truthy;
 
 use crate::run_logs;
 
+/// The event types that carry chat content: the facts fold reads only their `id` and `type`.
+pub(crate) const CHAT_CONTENT_TYPES: [&str; 8] = [
+  event_types::ASSISTANT,
+  event_types::SYSTEM,
+  event_types::RESULT,
+  event_types::TOOL_USE,
+  event_types::TOOL_RESULT,
+  event_types::THINKING,
+  event_types::RATE_LIMIT_EVENT,
+  event_types::MASTER_DONE,
+];
+
+/// Whether a line of `event_type` is chat content: a [`CHAT_CONTENT_TYPES`] type, or `user` whose
+/// `content` is not a string (`content_is_str` says whether it is). The scan keeps only a stand-in
+/// of such a line, and the message rows give it no row, whatever other fields it carries, so a
+/// full event and its stand-in answer alike.
+pub(crate) fn is_chat_content(event_type: &str, content_is_str: bool) -> bool {
+  CHAT_CONTENT_TYPES.contains(&event_type) || (event_type == event_types::USER && !content_is_str)
+}
+
 /// Whether a record is a legacy session marker with no event type.
 pub fn is_untyped_session_marker<E: EventFields>(event: &E) -> bool {
   event.field("type").is_none_or(E::is_null) && event.field("session_id").is_some_and(is_truthy)

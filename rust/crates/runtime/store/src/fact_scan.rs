@@ -3,7 +3,7 @@
 //!
 //! Chat content is nearly all of a long log's bytes, and the facts fold reads none of it. The scan parses each line
 //! with serde_json's own grammar, so it keeps and drops exactly the lines a full read keeps and drops. A line of a
-//! chat-content type becomes a stand-in event. Those types are listed in [`CHAT_CONTENT_TYPES`]. A `user` line whose
+//! chat-content type becomes a stand-in event. Those types are listed in [`crate::chat_event_type::CHAT_CONTENT_TYPES`]. A `user` line whose
 //! `content` is not a string also becomes one. The stand-in holds only the line's string `id` and `type`. Every other
 //! line is built in full. The fold reads nothing but `id` and `type` from a chat-content line. So the stand-in list
 //! folds to the full list's facts, and each event keeps its position.
@@ -25,12 +25,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use charliebot_core::event_types;
 use charliebot_core::fsutil;
 use charliebot_core::fsutil::FileBytes;
 use charliebot_core::logging::STORE_LOG_TARGET;
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
+use crate::chat_event_type::is_chat_content;
 use crate::checkpoint_extend::Extension;
 use crate::compact::{CompactValue, KeySource, ObjectEntry, ParseKeys};
 use crate::control_events::REPORT_TO_FIELD;
@@ -53,26 +53,6 @@ use crate::task_tree_state::{
   NodeStateKey, SealedPromptChanges,
 };
 use crate::{Store, StoreError, StoreResult};
-
-/// The event types that carry chat content: the facts fold reads only their `id` and `type`.
-pub(crate) const CHAT_CONTENT_TYPES: [&str; 8] = [
-  event_types::ASSISTANT,
-  event_types::SYSTEM,
-  event_types::RESULT,
-  event_types::TOOL_USE,
-  event_types::TOOL_RESULT,
-  event_types::THINKING,
-  event_types::RATE_LIMIT_EVENT,
-  event_types::MASTER_DONE,
-];
-
-/// Whether a line of `event_type` is chat content: a [`CHAT_CONTENT_TYPES`] type, or `user` whose
-/// `content` is not a string (`content_is_str` says whether it is). The scan keeps only a stand-in
-/// of such a line, and the message rows give it no row, whatever other fields it carries, so a
-/// full event and its stand-in answer alike.
-pub(crate) fn is_chat_content(event_type: &str, content_is_str: bool) -> bool {
-  CHAT_CONTENT_TYPES.contains(&event_type) || (event_type == event_types::USER && !content_is_str)
-}
 
 impl FoldBooking {
   /// Adds this fold to the full-fold and folded-event counters.

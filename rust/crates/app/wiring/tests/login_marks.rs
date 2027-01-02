@@ -116,6 +116,8 @@ impl Server {
   fn watch(&self, session_id: &str, minute: u32) {
     let at = |text: &str| UtcDateTime::parse(text).expect("the fixture time parses");
     let trigger = PendingTrigger {
+      delegate: None,
+      delegate_claimed_at: None,
       id: format!("watch-{session_id}"),
       session_id: session_id.to_string(),
       fire_at: at("2100-01-01T00:00:00Z"),

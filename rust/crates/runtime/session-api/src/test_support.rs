@@ -493,6 +493,7 @@ pub(crate) fn stack_handles(
     Arc::clone(&features.hooks),
   ));
   let triggers = Arc::new(TriggerManager::new(Arc::clone(features), Arc::clone(&tasks.dispatch)));
+  triggers.bind_delegate_runtime(tasks);
   Arc::new(Handles { features: Arc::clone(features), tasks: Arc::clone(tasks), triggers, usage })
 }
 

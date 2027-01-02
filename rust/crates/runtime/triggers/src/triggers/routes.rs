@@ -18,6 +18,7 @@ use charliebot_store::SESSION_NOT_FOUND_DETAIL;
 use charliebot_store::trigger_files::{FIRE_AT_FIELD, TriggerStatus, WatchTarget};
 use serde_json::{Map, Value, json};
 
+use super::delegate_start::ClaimedStart;
 use super::launch_end::{CommandEndFailed, CommandUnverified};
 use super::model::{
   CANCEL_TRIGGER_PATH, SCHEDULE_TRIGGER_PATH, ScheduleTriggerRequest, TRIGGER_ID_FIELD,
@@ -53,9 +54,10 @@ pub(super) async fn schedule_trigger(
     Ok(json) => json,
     Err(response) => return *response,
   };
-  if let Err(refusal) = caller::resolve_caller(&parts.headers, &features) {
-    return refusal;
-  }
+  let caller = match caller::resolve_caller(&parts.headers, &features) {
+    Ok(caller) => caller,
+    Err(refusal) => return refusal,
+  };
   let ValidatedJson(request) = match ValidatedJson::<ScheduleTriggerRequest>::from_json(json) {
     Ok(request) => request,
     Err(response) => return *response,
@@ -105,10 +107,16 @@ pub(super) async fn schedule_trigger(
     }
   }
 
+  if let Some(delegate) = &request.delegate
+    && let Err(refusal) = state.0.refuse_delegate(&caller, &request, delegate).await
+  {
+    return *refusal;
+  }
+
   let manager = Arc::clone(&state.0);
   let mut watch_probe = Map::new();
   let trigger = match manager
-    .create_trigger(
+    .create_trigger_with_delegate(
       &request.session_id,
       request.delay_seconds,
       &request.message,
@@ -116,6 +124,7 @@ pub(super) async fn schedule_trigger(
       Some(&mut watch_probe),
       None,
       true,
+      request.delegate.clone(),
     )
     .await
   {
@@ -194,6 +203,9 @@ pub(super) async fn cancel_trigger_route(
 /// The answer for a cancel that the store failed: an unknown trigger is a 404, a `--cmd` command that cannot be
 /// verified or could not be ended is a 409 whose detail names it, and any other failure a 500.
 pub(super) fn cancel_failure(error: anyhow::Error) -> Response {
+  if let Some(claimed) = error.downcast_ref::<ClaimedStart>() {
+    return responses::json(StatusCode::CONFLICT, &json!({ "detail": claimed.to_string() }));
+  }
   if let Some(unverified) = error.downcast_ref::<CommandUnverified>() {
     return responses::json(StatusCode::CONFLICT, &json!({ "detail": unverified.refusal() }));
   }

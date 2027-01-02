@@ -7109,6 +7109,8 @@ fn write_target_trigger(
     TriggerStatus::Fired => Some(UtcDateTime::parse("2026-11-19T09:30:00Z")?),
   };
   let trigger = PendingTrigger {
+    delegate: None,
+    delegate_claimed_at: None,
     id: "target-trigger".to_string(),
     session_id: session_id.to_string(),
     fire_at: UtcDateTime::parse("2026-11-19T10:22:23Z")?,
@@ -7860,6 +7862,8 @@ async fn a_missing_output_is_handed_back_only_when_no_trigger_is_pending() -> an
       .node("w", Some(&manager.id), TaskProfile::Worker, Some(spec_declaring(&output)))
       .await?;
     let mut trigger = PendingTrigger {
+      delegate: None,
+      delegate_claimed_at: None,
       id: trigger_files::fresh_uuid(),
       session_id: worker.id.clone(),
       fire_at: UtcDateTime::parse("2099-01-01T00:00:00+00:00")?,

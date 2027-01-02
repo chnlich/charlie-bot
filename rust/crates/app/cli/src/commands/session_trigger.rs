@@ -205,6 +205,8 @@ struct Args {
   cmd: Option<String>,
   host: Option<String>,
   cwd: Option<String>,
+  /// The delegate body of `delegate --when`, sent with the registration.
+  delegate: Option<Value>,
 }
 
 impl Args {
@@ -217,6 +219,7 @@ impl Args {
       cmd: matches.get_one::<String>("cmd").cloned(),
       host: matches.get_one::<String>("host").cloned(),
       cwd: matches.get_one::<String>("cwd").cloned(),
+      delegate: None,
     }
   }
 }
@@ -322,7 +325,8 @@ registration stays, so the wake still comes.
 
 The contract for CMD: CMD may outlive the run that registers it. Once that run has ended, the server refuses a CharlieBot
 API call that CMD makes with the run token, with `run token does not reference an active run`. So CMD writes its result
-to a file and exits; the trigger wakes the session, and the woken run reads the file and makes the call.
+to a file and exits; the trigger wakes the session, and the woken run reads the file and makes the call. To start a
+written task once CMD exits 0 without a wake, use `charliebot delegate --when CMD`.
 
 On a `keep_improving` line a CMD that is one `sleep` and nothing else is refused: register a plain delay (--max-wait
 without --cmd), and use the time before it for other work.";
@@ -396,6 +400,32 @@ pub fn run(matches: &ArgMatches) -> Result<(), CliExit> {
   }
 }
 
+/// The registration of `delegate --when`: CMD starts and is watched as `--cmd` does it, up to the watch limit, and the
+/// server stores `delegate` to start when CMD exits 0.
+pub fn register_when(session_id: &str, cmd: &str, delegate: Value) -> Result<(), CliExit> {
+  base_url::refuse_in_round()?;
+  let sessions_dir = config::sessions_dir_in(&charliebot_home_or_exit()?);
+  if is_one_sleep(cmd) {
+    refuse_sleep_on_marked_line(&sessions_dir, session_id)?;
+  }
+  let summary = text_repr::one_line_text(cmd);
+  let mut message = format!("delegate --when: {summary}");
+  if let Some((end, _)) = message.char_indices().nth(triggers::MAX_TRIGGER_MESSAGE_CHARS - 1) {
+    message.truncate(end);
+  }
+  let args = Args {
+    session: None,
+    max_wait: triggers::MAX_WATCH_WAIT_SECONDS,
+    message,
+    watch: None,
+    cmd: Some(cmd.to_string()),
+    host: None,
+    cwd: None,
+    delegate: Some(delegate),
+  };
+  start_and_register(&sessions_dir, session_id, &args, cmd)
+}
+
 /// Whether `cmd` is one `sleep` command and nothing else.
 fn is_one_sleep(cmd: &str) -> bool {
   let Ok(parsed) = lex(cmd, 1, Bodies::Data) else {
@@ -444,6 +474,7 @@ fn register_watch(sessions_dir: &Path, session_id: &str, args: &Args) -> Result<
     delay_seconds: args.max_wait,
     message: &args.message,
     watch_targets: args.watch.as_ref().map(|watch| watch.iter().map(WatchSpec::to_json).collect()),
+    delegate: None,
   };
   let key =
     TriggerKey { session_id: session_id.to_string(), message: args.message.clone(), watch_targets };
@@ -639,6 +670,7 @@ fn register_held(
     delay_seconds: args.max_wait,
     message: &args.message,
     watch_targets: Some(vec![launch_target(launch)]),
+    delegate: args.delegate.as_ref(),
   };
   let result = post_registration(&request, &key, sessions_dir)
     .map_err(|failure| CliExit::contract(failure.body, EXIT_VERIFY_REJECTED))?;

@@ -61,6 +61,8 @@ mod tests {
     status: TriggerStatus,
   ) -> PendingTrigger {
     PendingTrigger {
+      delegate: None,
+      delegate_claimed_at: None,
       id: trigger_files::fresh_uuid(),
       session_id: session_id.to_string(),
       fire_at: UtcDateTime::parse(fire_at).unwrap(),

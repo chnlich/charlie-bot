@@ -1130,6 +1130,8 @@ async fn a_title_row_has_the_same_marks_in_both_search_answers() {
   )
   .await;
   let trigger = PendingTrigger {
+    delegate: None,
+    delegate_claimed_at: None,
     id: "zqx-marks-trigger".to_string(),
     session_id: active.id.clone(),
     fire_at: UtcDateTime::parse("2026-12-18T12:00:00Z").unwrap(),

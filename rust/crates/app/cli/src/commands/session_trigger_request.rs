@@ -14,6 +14,8 @@ pub struct TriggerRequest<'a> {
   pub delay_seconds: i64,
   pub message: &'a str,
   pub watch_targets: Option<Vec<Value>>,
+  /// The delegate body of `delegate --when`, which the server starts when the watched command exits 0.
+  pub delegate: Option<&'a Value>,
 }
 
 impl Serialize for TriggerRequest<'_> {
@@ -23,6 +25,7 @@ impl Serialize for TriggerRequest<'_> {
     map.serialize_entry(DELAY_SECONDS_FIELD, &self.delay_seconds)?;
     map.serialize_entry("message", self.message)?;
     entry_if_some(&mut map, WATCH_TARGETS_FIELD, &self.watch_targets)?;
+    entry_if_some(&mut map, "delegate", &self.delegate)?;
     map.end()
   }
 }
@@ -40,6 +43,7 @@ mod tests {
       delay_seconds: 60,
       message: "m",
       watch_targets: Some(vec![json!({ "kind": "local_pid" })]),
+      delegate: None,
     })
     .unwrap();
     let keys: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();

@@ -413,6 +413,8 @@ mod tests {
     let directory = home.features.store.session_dir(session_id).join("triggers");
     fs::create_dir_all(&directory).expect("the triggers directory");
     let record = PendingTrigger {
+      delegate: None,
+      delegate_claimed_at: None,
       id: trigger_id.to_string(),
       session_id: session_id.to_string(),
       fire_at: UtcDateTime::now(),

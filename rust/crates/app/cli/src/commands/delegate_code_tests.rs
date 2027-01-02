@@ -4,6 +4,17 @@
 use super::lint_task_spec_code;
 
 #[test]
+fn when_is_refused_with_the_flags_its_start_cannot_carry() {
+  use clap::CommandFactory;
+  use clap::error::ErrorKind;
+  for flag in [["--force-push-branch", "b"], ["--bound-task", "t"]] {
+    let argv = ["charliebot delegate", "--when", "true", flag[0], flag[1]];
+    let error = super::DelegateCli::command().try_get_matches_from(argv).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ArgumentConflict, "{flag:?}");
+  }
+}
+
+#[test]
 fn a_backslash_inside_an_inline_span_is_literal() {
   for content in
     ["Use `\\` for continuation and `x`.", "`C:\\` and `<<\\EOF` keep their backslashes."]

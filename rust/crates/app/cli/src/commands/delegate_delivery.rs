@@ -75,3 +75,26 @@ pub(super) fn delivery_line(
   };
   format!("delivery: the review run lands on the landing base of {base}, because {why}")
 }
+
+/// The `--help` section of `delegate --when`.
+pub(super) const WHEN_HELP_TEXT: &str = "\
+Start later (--when <CMD>):
+
+  Runs every check above now, then starts CMD detached, watched as `session trigger --cmd` does, up to seven days.
+  CMD exits 0: the task starts as this session's child without a wake, and the session gets a message that names it.
+  The request id is the one a plain delegate call uses, so one task text starts once: when an open or completed child
+  already holds it, nothing starts and the message names that child; a child that ended otherwise wakes the session.
+  A second run takes its own --request-id. Registration is refused when such a child exists already.
+  Any other end (another exit, the time limit, a refused start): no task, and the session wakes with the reason.
+  Withdraw it with `charliebot session trigger cancel <trigger_id>` before CMD ends.
+  Refused with --bound-task and --force-push-branch, and from any run but a manager's.";
+
+/// Register a `delegate --when` trigger from the serialized request.
+pub(super) fn register_when(
+  session_id: &str,
+  cmd: &str,
+  request: &crate::commands::delegate_request::SpawnRequest<'_>,
+) -> Result<(), CliExit> {
+  let body = serde_json::to_value(request).map_err(|error| CliExit::error(error.to_string()))?;
+  crate::commands::session_trigger::register_when(session_id, cmd, body)
+}

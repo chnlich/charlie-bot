@@ -64,6 +64,58 @@ impl RenewalState {
   }
 }
 
+/// What the cancel of a trigger found in its file.
+pub(super) enum CancelRecord {
+  Cancelled,
+  /// The trigger's delegate start was claimed, so nothing is changed.
+  Claimed,
+  NotPending,
+}
+
+impl RenewalState {
+  /// Claims the delegate start of the pending trigger at `path`, in one step with the cancel below. Returns the claimed
+  /// record, or `None` for a trigger that is gone or no longer pending. A repeat returns the record already claimed.
+  pub(super) fn claim_delegate(
+    &self,
+    path: &Path,
+    session_dir: &Path,
+  ) -> anyhow::Result<Option<PendingTrigger>> {
+    let _guard = self.record_lock.lock().expect("trigger record lock is not poisoned");
+    let mut stored = match trigger_files::read_trigger(path) {
+      Ok(stored) => stored,
+      Err(error) if is_not_found(&error) => return Ok(None),
+      Err(error) => return Err(error),
+    };
+    if stored.status != TriggerStatus::Pending {
+      return Ok(None);
+    }
+    if stored.delegate_claimed_at.is_none() {
+      stored.delegate_claimed_at = Some(UtcDateTime::now());
+      trigger_files::write_trigger(session_dir, &stored)?;
+    }
+    Ok(Some(stored))
+  }
+
+  /// Saves the pending trigger at `path` as cancelled, unless its delegate start was claimed.
+  pub(super) fn cancel_unclaimed(
+    &self,
+    path: &Path,
+    session_dir: &Path,
+  ) -> anyhow::Result<CancelRecord> {
+    let _guard = self.record_lock.lock().expect("trigger record lock is not poisoned");
+    let mut stored = trigger_files::read_trigger(path)?;
+    if stored.status != TriggerStatus::Pending {
+      return Ok(CancelRecord::NotPending);
+    }
+    if stored.delegate_claimed_at.is_some() {
+      return Ok(CancelRecord::Claimed);
+    }
+    stored.status = TriggerStatus::Cancelled;
+    trigger_files::write_trigger(session_dir, &stored)?;
+    Ok(CancelRecord::Cancelled)
+  }
+}
+
 /// Whether a trigger-file read failed because the file is gone.
 pub(super) fn is_not_found(error: &anyhow::Error) -> bool {
   error.downcast_ref::<io::Error>().is_some_and(|io_error| io_error.kind() == ErrorKind::NotFound)

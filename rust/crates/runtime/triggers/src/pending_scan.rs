@@ -125,6 +125,8 @@ mod tests {
 
   fn pending_trigger(session_id: &str) -> PendingTrigger {
     PendingTrigger {
+      delegate: None,
+      delegate_claimed_at: None,
       id: "synthetic-trigger".to_string(),
       session_id: session_id.to_string(),
       fire_at: UtcDateTime::now(),

@@ -441,6 +441,8 @@ fn pending_trigger(
   targets: Vec<WatchTarget>,
 ) -> PendingTrigger {
   PendingTrigger {
+    delegate: None,
+    delegate_claimed_at: None,
     id: id.to_string(),
     session_id: session_id.to_string(),
     fire_at,

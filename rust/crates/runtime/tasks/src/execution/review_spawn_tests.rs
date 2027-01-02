@@ -142,6 +142,8 @@ impl Fixture {
   /// Leaves one pending trigger in the work session, as a review that schedules a wake does.
   fn park_trigger(&self) {
     let trigger = PendingTrigger {
+      delegate: None,
+      delegate_claimed_at: None,
       id: "trigger-review-wake".to_string(),
       session_id: self.meta.id.clone(),
       fire_at: UtcDateTime::parse("2026-12-17T20:00:00Z").unwrap(),

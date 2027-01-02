@@ -2263,6 +2263,8 @@ pub(super) fn trigger_record(
   created_at: &str,
 ) -> PendingTrigger {
   PendingTrigger {
+    delegate: None,
+    delegate_claimed_at: None,
     id: id.to_string(),
     session_id: TRIGGER_SESSION_ID.to_string(),
     fire_at: UtcDateTime::parse(fire_at).unwrap(),

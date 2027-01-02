@@ -466,6 +466,8 @@ mod tests {
       ("already fired", Vec::new(), TriggerStatus::Fired),
     ] {
       let trigger = PendingTrigger {
+        delegate: None,
+        delegate_claimed_at: None,
         id: id.replace(' ', "-"),
         session_id: parent.id.clone(),
         fire_at: UtcDateTime::now(),

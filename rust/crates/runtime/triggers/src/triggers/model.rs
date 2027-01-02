@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::ExitStatus;
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
 use std::time::Duration;
 
 use charliebot_compat::extract;
@@ -14,7 +14,9 @@ use charliebot_services::hooks::FeatureContext;
 use charliebot_store::metadata::UtcDateTime;
 use charliebot_store::trigger_files::{GithubRef, PendingTrigger, WatchTarget};
 use charliebot_tasks::dispatch::Dispatcher;
+use charliebot_tasks::task_runtime::TaskRuntime;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use time::OffsetDateTime;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
@@ -190,6 +192,9 @@ pub struct ScheduleTriggerRequest {
   /// Targets that must all finish before the trigger fires.
   #[serde(default)]
   pub watch_targets: Option<Vec<WatchTarget>>,
+  /// The delegate request body to start when the watched commands exit 0, for `delegate --when`.
+  #[serde(default)]
+  pub delegate: Option<Value>,
 }
 
 /// A trigger creation refusal, with the status the schedule route answers for it.
@@ -236,6 +241,8 @@ pub struct TriggerManager {
   pub(super) renewal: RenewalState,
   /// The GitHub reader of the `github_tests` watches, and what each one last read.
   pub(super) github: GithubWatches,
+  /// The task objects that start a stored delegation, bound once at boot.
+  pub(super) delegate_runtime: OnceLock<Weak<TaskRuntime>>,
 }
 
 #[derive(Clone)]

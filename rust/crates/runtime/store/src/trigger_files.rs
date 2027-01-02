@@ -579,6 +579,15 @@ pub struct PendingTrigger {
   /// never renewed keeps the key out of its file.
   #[serde(default, skip_serializing_if = "Vec::is_empty")]
   pub renewed_at: Vec<UtcDateTime>,
+  /// The delegate request body the trigger starts as its session's agent when the watched command exits 0, or `None`
+  /// for a trigger that only wakes. A release that does not know the field reads the file and fires the wake, which
+  /// starts nothing.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub delegate: Option<serde_json::Value>,
+  /// The UTC time the trigger's delegate start was claimed. The claim and a cancel share the record lock, so a
+  /// claimed start is never cancelled halfway; a trigger that was never claimed keeps the key out of its file.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub delegate_claimed_at: Option<UtcDateTime>,
 }
 
 /// The trigger UUID of a record that carries none, as the record's model default does.
@@ -661,6 +670,8 @@ mod tests {
   fn write_trigger_and_read_trigger_round_trip_the_record() {
     let root = tempfile::tempdir().unwrap();
     let trigger = PendingTrigger {
+      delegate: None,
+      delegate_claimed_at: None,
       id: "4f8a54e4-0996-4f9c-9cfc-61da5cda0413".to_string(),
       session_id: "session".to_string(),
       fire_at: UtcDateTime::parse("2026-10-29T01:01:08.835152Z").unwrap(),

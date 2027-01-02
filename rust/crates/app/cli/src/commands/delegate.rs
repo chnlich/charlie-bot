@@ -15,7 +15,8 @@ use charliebot_cli_common::resolve::{self, SESSION_HELP};
 use charliebot_core::config::CharlieBotConfig;
 use charliebot_core::event_types;
 use charliebot_store::metadata::{
-  REQUESTER_WORDS_HEADING, TaskSpec, TaskType as StoreTaskType, requester_words_heading_line,
+  FORCE_PUSH_BRANCH_FIELD, REQUESTER_WORDS_HEADING, TaskSpec, TaskType as StoreTaskType,
+  requester_words_heading_line,
 };
 use charliebot_store::requester_quotes::{
   RequesterKind, parse_requester_quote, quote_in_events, session_chat_events,
@@ -94,6 +95,8 @@ Bound task (--bound-task <name>):
   - --task-spec-file, --keep-worktree, --task-type, --repo, --base-branch, --backend, --needs-images, --request-id
   The server answers 409 while a round of the task is in flight or the host awaits login approval.
 
+{when_help}
+
 Force push (--force-push-branch <branch>):
 
   Lets each work run of this task force-push the one named branch to origin under a lease: a force push is accepted
@@ -153,11 +156,12 @@ Backend selection (--backend):
     accepted_forms = charliebot_tasks::expected_outputs::ACCEPTED_FORMS,
     test_conditions = delegate_test_conditions::HELP_TEXT,
     dispatch_read = delegate_dispatch_read::HELP_TEXT,
-    demo_forms = charliebot_tasks::web_demo_spec::DEMO_FORMS
+    demo_forms = charliebot_tasks::web_demo_spec::DEMO_FORMS,
+    when_help = delegate_delivery::WHEN_HELP_TEXT,
   )
 }
 
-const LONG_OPTIONS: [&str; 12] = [
+const LONG_OPTIONS: [&str; 13] = [
   "session",
   "repo",
   "task-spec-file",
@@ -170,6 +174,7 @@ const LONG_OPTIONS: [&str; 12] = [
   "bound-task",
   "note",
   "force-push-branch",
+  "when",
 ];
 
 const TASK_SPEC_REQUIRED_HEADINGS: [&str; 5] =
@@ -250,6 +255,13 @@ struct DelegateCli {
             Refused for the default branch of a repository outside github.direct_land_repos, when set"
   )]
   force_push_branch: Option<String>,
+  #[arg(
+    long,
+    value_name = "CMD",
+    conflicts_with_all = [task_routes::DELEGATE_BOUND_TASK_FIELD, FORCE_PUSH_BRANCH_FIELD],
+    help = "Start the task when CMD exits 0, without a wake (rules in the epilog)"
+  )]
+  when: Option<String>,
 }
 
 pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
@@ -413,6 +425,10 @@ pub fn main(args: &[OsString], lazy_host: &LazyHost) -> Result<(), CliExit> {
     request_id: cli.request_id.as_deref(),
     force_push_branch: cli.force_push_branch.as_deref(),
   };
+
+  if let Some(cmd) = cli.when.as_deref() {
+    return delegate_delivery::register_when(&session_id, cmd, &request);
+  }
 
   let readback_session = session_id.clone();
   let readback_description = task_spec.clone();

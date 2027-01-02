@@ -1631,3 +1631,45 @@ fn test_remote_cmd_longer_than_the_launch_timeout_registers_and_watches_its_end(
   assert_eq!(wait_for_exit_code_within(&remote_dir.join("exit"), Duration::from_secs(60)), "0");
   assert!(fs::read_to_string(remote_dir.join("log")).expect("the log reads").contains("done"));
 }
+
+#[test]
+#[ignore = "integration"]
+fn test_delegate_when_registers_the_delegation_on_the_started_command() {
+  let sandbox = Sandbox::new();
+  let stub = StubApi::start(registering(sandbox.home.clone()));
+  sandbox.write_config(stub.port);
+  let spec = sandbox.home.join("spec.md");
+  fs::write(
+    &spec,
+    "## Goal\n\nCheck the thing.\n\n## Source Files\n\n- (none)\n\n## Required Behavior\n\nDone.\n\n\
+     ## Expected Outputs\n\n- (none)\n\n## Acceptance Tests\n\nDone.\n",
+  )
+  .expect("the spec is written");
+
+  let run = sandbox.run_cli_with(
+    &["delegate"],
+    &[
+      "--when",
+      "exit 0",
+      "--task-type",
+      "quick-edit",
+      "--task-spec-file",
+      spec.to_str().expect("a UTF-8 path"),
+    ],
+    &[
+      ("CHARLIEBOT_HOME", sandbox.home.as_os_str()),
+      ("HOME", sandbox.root.path().as_os_str()),
+      ("CHARLIEBOT_SESSION_ID", OsStr::new("s1")),
+      ("CHARLIEBOT_SESSION_CGROUP", sandbox.session_cgroup.as_os_str()),
+    ],
+  );
+
+  assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
+  let meta = only_launch_record(&sandbox);
+  let _group = GroupGuard(pid_of(&meta));
+  let bodies = stub.bodies();
+  assert_eq!(bodies.len(), 1, "one registration and no delegate call");
+  assert_eq!(bodies[0]["watch_targets"][0]["exit_file"], meta["exit_file"]);
+  assert_eq!(bodies[0]["delegate"]["session_id"], "s1");
+  assert_eq!(bodies[0]["delegate"]["task_type"], "quick-edit");
+}

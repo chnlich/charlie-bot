@@ -700,6 +700,8 @@ fn write_worker_run(
 /// Leaves a pending trigger in the session directory, which keeps the worker's task waiting on a wake.
 fn write_pending_trigger(features: &FeatureContext, session_id: &str) {
   let trigger = PendingTrigger {
+    delegate: None,
+    delegate_claimed_at: None,
     id: "7f0c6b2a-3d1e-4c5b-9a8f-2e1d0c9b8a71".to_string(),
     session_id: session_id.to_string(),
     fire_at: UtcDateTime::from(UtcDateTime::now().into_inner() + time::Duration::hours(2)),

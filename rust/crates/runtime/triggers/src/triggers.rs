@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, anyhow};
@@ -31,6 +31,7 @@ use crate::held_session::{self, HeldSessions, PRODUCTION_TIMING};
 use crate::trigger_index::{self, TriggerIndex};
 use crate::trigger_list;
 
+mod delegate_start;
 mod fire_log;
 mod github_state;
 mod github_watch;
@@ -51,6 +52,7 @@ pub(crate) mod wake_retry;
 pub(crate) mod walk_retry;
 mod watch_renewal;
 mod watch_targets;
+pub use delegate_start::ClaimedStart;
 use fire_log::log_remote_fired;
 use github_state::GithubWatches;
 use launch_end::{CommandEndFailed, CommandUnverified, timed_command_ends};
@@ -58,7 +60,7 @@ use local_verify::verify_local_pids;
 pub use login_watch::LOGIN_WATCH_SOURCE;
 pub use model::*;
 use probe::{held_ssh_argv, pid_probe_command, pidfd_available, program_available};
-use renewal_record::{RenewalState, is_not_found};
+use renewal_record::{CancelRecord, RenewalState, is_not_found};
 pub use routes::{TriggerRouteState, routes};
 use session_scan::{log_slow_trigger_recovery, read_session_triggers};
 use target_labels::slurm_label;
@@ -169,11 +171,11 @@ impl TriggerManager {
         login_poll: login_watch::LOGIN_WATCH_POLL,
       },
       renewal: RenewalState::new(),
+      delegate_runtime: OnceLock::new(),
     }
   }
 
-  /// One trigger created: remote targets verified, the session limit enforced, the record
-  /// persisted, and its waiter started.
+  /// [`TriggerManager::create_trigger_with_delegate`] for a trigger that only wakes.
   #[allow(clippy::too_many_arguments)]
   pub async fn create_trigger(
     self: &Arc<Self>,
@@ -184,6 +186,34 @@ impl TriggerManager {
     probe_out: Option<&mut Map<String, Value>>,
     created_at: Option<UtcDateTime>,
     enforce_pending_limit: bool,
+  ) -> Result<PendingTrigger, TriggerCreateError> {
+    self
+      .create_trigger_with_delegate(
+        session_id,
+        delay_seconds,
+        message,
+        watch_targets,
+        probe_out,
+        created_at,
+        enforce_pending_limit,
+        None,
+      )
+      .await
+  }
+
+  /// One trigger created: remote targets verified, the session limit enforced, the record
+  /// persisted, and its waiter started. `delegate` is the delegate body the trigger starts when its command exits 0.
+  #[allow(clippy::too_many_arguments)]
+  pub async fn create_trigger_with_delegate(
+    self: &Arc<Self>,
+    session_id: &str,
+    delay_seconds: i64,
+    message: &str,
+    watch_targets: Option<Vec<WatchTarget>>,
+    probe_out: Option<&mut Map<String, Value>>,
+    created_at: Option<UtcDateTime>,
+    enforce_pending_limit: bool,
+    delegate: Option<Value>,
   ) -> Result<PendingTrigger, TriggerCreateError> {
     let targets = watch_targets.unwrap_or_default();
     let dormancy = self.dormancy_reason(session_id).await.map_err(TriggerCreateError::Failure)?;
@@ -262,6 +292,8 @@ impl TriggerManager {
     }
 
     let trigger = PendingTrigger {
+      delegate,
+      delegate_claimed_at: None,
       id: trigger_id,
       session_id: session_id.to_string(),
       fire_at,
@@ -415,10 +447,16 @@ impl TriggerManager {
       }
       TriggerStatus::Pending => {}
     }
+    if trigger.delegate_claimed_at.is_some() {
+      return Err(ClaimedStart(trigger_id.to_string()).into());
+    }
     // Checked before any state change, so a refused cancel leaves the trigger pending.
     let ends = self.command_ends(&trigger).await?;
-    trigger.status = TriggerStatus::Cancelled;
-    self.save_trigger(&trigger).await?;
+    match self.cancel_record(&trigger).await? {
+      CancelRecord::Cancelled => trigger.status = TriggerStatus::Cancelled,
+      CancelRecord::Claimed => return Err(ClaimedStart(trigger_id.to_string()).into()),
+      CancelRecord::NotPending => return Ok(false),
+    }
     self.github.forget(trigger_id);
     if let Some(task) =
       self.tasks.lock().expect("trigger task map is not poisoned").remove(trigger_id)
@@ -605,6 +643,15 @@ impl TriggerManager {
     tokio::task::spawn_blocking(move || renewal.write_trigger(&session_dir, &trigger))
       .await
       .expect("trigger publish task completes")
+  }
+
+  async fn cancel_record(&self, trigger: &PendingTrigger) -> anyhow::Result<CancelRecord> {
+    let path = self.trigger_path(&trigger.session_id, &trigger.id);
+    let session_dir = self.features.store.session_dir(&trigger.session_id);
+    let renewal = self.renewal.clone();
+    tokio::task::spawn_blocking(move || renewal.cancel_unclaimed(&path, &session_dir))
+      .await
+      .context("trigger cancel task failed")?
   }
 
   async fn reload_pending(

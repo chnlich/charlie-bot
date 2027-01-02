@@ -1141,6 +1141,8 @@ fn trigger(
     TriggerStatus::Cancelled => unreachable!("the shape writes pending and fired triggers"),
   };
   PendingTrigger {
+    delegate: None,
+    delegate_claimed_at: None,
     id: plan_id(rng),
     session_id: session_id.to_string(),
     fire_at: utc(fire_at),

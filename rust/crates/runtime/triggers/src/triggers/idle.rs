@@ -100,6 +100,8 @@ impl TriggerManager {
     .await??;
     let created_at = UtcDateTime::now();
     let trigger = PendingTrigger {
+      delegate: None,
+      delegate_claimed_at: None,
       id,
       session_id: session.to_owned(),
       created_at,

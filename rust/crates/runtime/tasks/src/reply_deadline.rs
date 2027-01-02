@@ -373,6 +373,8 @@ mod tests {
     let session_dir = config::sessions_dir_in(home.path()).join("session");
     std::fs::create_dir_all(&session_dir).unwrap();
     let trigger = PendingTrigger {
+      delegate: None,
+      delegate_claimed_at: None,
       id: trigger_files::fresh_uuid(),
       session_id: "session".to_string(),
       fire_at: UtcDateTime::parse("2026-12-24T00:00:00Z").unwrap(),

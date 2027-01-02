@@ -267,6 +267,8 @@ async fn unfinished_subtree_work_defers_every_due_ttl_archive() {
   let h = Harness::new(60);
   let pending_trigger = h.create_ttl("ttl-pending-trigger", hours_ago(2)).await;
   let trigger = PendingTrigger {
+    delegate: None,
+    delegate_claimed_at: None,
     id: trigger_files::fresh_uuid(),
     session_id: pending_trigger.id.clone(),
     fire_at: UtcDateTime::now(),
@@ -1105,6 +1107,8 @@ async fn a_plan_beside_another_hold_wakes_nobody() {
   let triggered = h.create_ttl("ttl-plan-trigger", hours_ago(2)).await;
   write_plan(&h, &triggered.id, true, false);
   let trigger = PendingTrigger {
+    delegate: None,
+    delegate_claimed_at: None,
     id: trigger_files::fresh_uuid(),
     session_id: triggered.id.clone(),
     fire_at: UtcDateTime::now(),
@@ -1201,6 +1205,8 @@ async fn a_remaining_item_beside_a_plan_shares_one_wake_and_beside_other_holds_g
   let triggered = h.create_ttl("ttl-remaining-trigger", hours_ago(2)).await;
   store_status(&h, &triggered.id, false, &["Publish the valve report"]).await;
   let trigger = PendingTrigger {
+    delegate: None,
+    delegate_claimed_at: None,
     id: trigger_files::fresh_uuid(),
     session_id: triggered.id.clone(),
     fire_at: UtcDateTime::now(),

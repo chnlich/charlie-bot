@@ -613,6 +613,8 @@ mod tests {
   fn arm_trigger(home: &Home, session: &str, created_at: &str) {
     let at = UtcDateTime::parse(created_at).unwrap();
     let trigger = PendingTrigger {
+      delegate: None,
+      delegate_claimed_at: None,
       id: "trigger-1".to_string(),
       session_id: session.to_string(),
       fire_at: at,

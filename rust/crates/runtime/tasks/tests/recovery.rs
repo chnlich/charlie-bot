@@ -5274,6 +5274,8 @@ fn write_pending_trigger(
   fire_at: &str,
 ) -> anyhow::Result<PendingTrigger> {
   let trigger = PendingTrigger {
+    delegate: None,
+    delegate_claimed_at: None,
     id: trigger_files::fresh_uuid(),
     session_id: session_id.to_string(),
     fire_at: UtcDateTime::parse(fire_at)?,
@@ -5292,6 +5294,8 @@ fn write_pending_trigger(
 /// Mark `trigger` fired, as its wake does, so a pause that reads pending triggers no longer holds.
 fn fire_trigger(stack: &Stack, session_id: &str, trigger: &PendingTrigger) -> anyhow::Result<()> {
   let fired = PendingTrigger {
+    delegate: None,
+    delegate_claimed_at: None,
     status: TriggerStatus::Fired,
     fired_at: Some(UtcDateTime::now()),
     ..trigger.clone()

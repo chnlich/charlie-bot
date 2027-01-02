@@ -3832,6 +3832,8 @@ async fn automatic_completion_of_a_closed_task_refuses_without_building_the_task
 /// One pending trigger of `session_id`, created at 09:22:23 and due an hour later.
 fn write_pending_trigger(h: &CompletionHarness, session_id: &str, label: &str) {
   let trigger = PendingTrigger {
+    delegate: None,
+    delegate_claimed_at: None,
     id: trigger_files::fresh_uuid(),
     session_id: session_id.to_string(),
     fire_at: UtcDateTime::parse("2026-11-19T10:22:23.055346Z").unwrap(),

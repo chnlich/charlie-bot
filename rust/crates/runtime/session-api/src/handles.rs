@@ -21,6 +21,7 @@ pub fn build_handles(features: Arc<FeatureContext>, pool: Arc<BackendPool>) -> A
   ));
   let tasks = Arc::new(TaskRuntime::build(Arc::clone(&features), pool, Arc::clone(&usage)));
   let triggers = Arc::new(TriggerManager::new(Arc::clone(&features), Arc::clone(&tasks.dispatch)));
+  triggers.bind_delegate_runtime(&tasks);
   tasks.completion.set_trigger_owner(Arc::clone(&triggers) as Arc<dyn PendingTriggerCancel>);
   Arc::new(Handles { features, tasks, triggers, usage })
 }

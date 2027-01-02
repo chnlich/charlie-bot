@@ -118,6 +118,11 @@ impl TriggerManager {
     if trigger.id.starts_with(charliebot_store::trigger_files::IDLE_CHECK_PREFIX) {
       return self.wait_for_idle(trigger).await;
     }
+    // A claimed delegate start is finished without a second wait: its command has ended.
+    if trigger.delegate_claimed_at.is_some() {
+      let Some(mut claimed) = self.reload_pending(&trigger).await? else { return Ok(()) };
+      return self.start_claimed_delegate(&mut claimed, None).await;
+    }
     let outcome = tokio::select! {
       biased;
       dormant = self.watch_dormancy(&trigger.session_id) => {
@@ -150,6 +155,20 @@ impl TriggerManager {
     if let Some(reason) = self.dormancy_reason(&fresh.session_id).await? {
       self.cancel_undeliverable(&mut fresh, reason).await?;
       return Ok(());
+    }
+    if fresh.delegate.is_some() {
+      if outcome.reason == WaitReason::Completed {
+        let path = self.trigger_path(&fresh.session_id, &fresh.id);
+        let session_dir = self.features.store.session_dir(&fresh.session_id);
+        let renewal = self.renewal.clone();
+        let claimed =
+          tokio::task::spawn_blocking(move || renewal.claim_delegate(&path, &session_dir))
+            .await
+            .context("trigger claim task failed")??;
+        let Some(mut claimed) = claimed else { return Ok(()) };
+        return self.start_claimed_delegate(&mut claimed, Some(message)).await;
+      }
+      message.push_str(" The delegated task was not started.");
     }
     // Only a trigger with remote targets gains the end fields. A local or pure-delay trigger keeps its plain line.
     let fire_log = has_remote_target(&fresh.watch_targets)

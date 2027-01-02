@@ -216,8 +216,9 @@ impl Store {
     note: impl Fn(&StateLive) + Send + Sync + 'static,
   ) {
     let note = Arc::new(note);
+    let decides = self.owed.enabled();
     // A job that is not queued, or not decided, drops its ticket, which counts it as refused.
-    let ticket = self.owed.enabled().then(|| self.append_syncs.commits.ticket());
+    let ticket = decides.then(|| self.append_syncs.commits.ticket());
     #[cfg(any(test, feature = "write-faults"))]
     let refuse = self.write_faults.take_job_refusal();
     let queued = !self.state_live.db_halted() && {
@@ -227,7 +228,7 @@ impl Store {
           (Arc::clone(&self.state_live_written), session_id.to_string());
         let work = move |tx: &mut Tx<'_>| {
           // As the pass does: the import's finish check exempts a session written behind its walk.
-          lock(&live_written, "state live writes").insert(written);
+          lock(&live_written, "state live writes").insert(written.clone());
           #[cfg(any(test, feature = "write-faults"))]
           if refuse {
             return Err(charliebot_state_db::Error::failure("an injected job refusal"));
@@ -235,6 +236,9 @@ impl Store {
           match job(tx) {
             Ok(()) => Ok(()),
             Err(JobFail::Fallback) => {
+              if decides {
+                underive(tx, &written)?;
+              }
               fallback(&state_live);
               Ok(())
             }
@@ -388,6 +392,19 @@ impl Store {
 /// Write the owed entry of one line.
 fn add_owed(tx: &mut Tx<'_>, id: &str, owed: &OwedLine) -> JobResult {
   counted_write(tx.add_owed_line(id, &owed.id, owed.entry()))?;
+  Ok(())
+}
+
+/// A job that could not serve its change bounded leaves the session's derived columns to the pass the note asks
+/// for. While the database decides the row says so durably — no `msg_sig` — so a kill before the pass cannot leave
+/// marks that agree while the facts and messages behind them lag. The pass reads the session whole without one.
+fn underive(tx: &mut Tx<'_>, id: &str) -> charliebot_state_db::Result<()> {
+  if let Some(mut session) = counted_read(tx.get_session(id))?
+    && session.msg_sig.is_some()
+  {
+    session.msg_sig = None;
+    counted_write(tx.upsert_session(&session))?;
+  }
   Ok(())
 }
 

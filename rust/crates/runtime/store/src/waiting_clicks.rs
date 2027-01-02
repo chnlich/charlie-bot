@@ -2,6 +2,7 @@
 //! pressed: the first `↳` line directly below the click's `▸` line. The task fold keeps one click record per item, and
 //! an append reads the same lines to mark the session's sidebar row for a fresh probe.
 
+use charliebot_core::click_headers::STATUS_CLICK;
 use charliebot_core::event_types;
 use serde_json::{Value, json};
 
@@ -19,8 +20,6 @@ const REPLY_LABEL: &str = "Reply";
 /// The label of the record a complete page answer writes for each item it closes. It closes its item as a reply click
 /// does: the item stays closed until its text, context or link changes and gives it a new id.
 const ANSWER_LABEL: &str = "Answer";
-/// The header line of a status click message.
-const HEADER: &str = "[Status · Waiting on you]";
 /// The mark that opens an answer line below a click line.
 const ANSWER_MARK: &str = "↳";
 /// The most click records one session keeps; the newest ones stay.
@@ -131,7 +130,7 @@ pub(crate) fn status_waiting_clicks(
 /// `session_id`, in message order. Any other text names none.
 pub fn clicked_items<'a>(content: &'a str, session_id: &str) -> Vec<(String, &'a str)> {
   let mut lines = content.lines();
-  if lines.next() != Some(HEADER) {
+  if lines.next() != Some(STATUS_CLICK) {
     return Vec::new();
   }
   let mut clicks = Vec::new();

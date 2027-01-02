@@ -3,12 +3,13 @@
 //! because the session that received an answer need not be the page's owner. A message older than the page file's last
 //! change answered another version of the page and counts for nothing.
 //!
-//! The server serves the page without this read, and the page asks for its answers afterwards. An in-memory index
-//! holds, for each log read so far, the page answers of the part that was needed: the end of the log back to the page's
-//! change (`log_back`). A request for an older page reads the missing part before it, and every request reads only the
-//! lines a log gained since. A log that was last written before the page is never opened. A walk that would go far back
-//! in a live log takes the older lines from the session's fact checkpoint, which keeps every message the user typed in
-//! a small part of the log's bytes.
+//! The server serves the page without this read, and the page asks for its answers afterwards. An
+//! in-memory index holds, for each log read so far, the page answers of the part that was needed:
+//! the end of the log back to the page's change (`log_back`). A request for an older page reads the
+//! missing part before it, and every request reads only the lines a log gained since. A log that
+//! was last written before the page is never opened. A walk that would go far back in a live log
+//! takes the older lines from the session's fact checkpoint, which keeps every message the user
+//! typed in a small part of the log's bytes.
 //!
 //! A log that vanishes between the listing and its read is left out: a session directory that is still being made
 //! is listed under its staging name and then renamed.
@@ -50,8 +51,9 @@ const READ_THREADS: usize = 4;
 /// A read of at most this many bytes takes no turn, so a request with little left to read never queues behind the
 /// large reads of another.
 const SMALL_READ: u64 = 4 << 20;
-/// The bytes a walk reads from a live log's end before it asks for a checkpoint. A checkpoint is a few percent of its
-/// log, so a walk that goes further back costs less through it than through the log.
+/// The bytes a walk reads from a live log's end before it asks for a checkpoint. A checkpoint is a
+/// few percent of its log, so a walk that goes further back costs less through it than through the
+/// log.
 const WALK_BEFORE_CHECKPOINT: u64 = 64 << 10;
 
 /// [`charliebot_store::Store::with_kept_history`]: gives the last argument the checkpoint lines of

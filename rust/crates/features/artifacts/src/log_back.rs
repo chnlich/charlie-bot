@@ -44,9 +44,9 @@ pub(crate) struct Walk {
 /// Gives `take` each complete line before offset `end` of `file`, last line first, back to the start of the part that
 /// can hold an answer sent at or after `changed`. A line still being written at `end` is left out.
 ///
-/// A walk that wants to read past offset `pause` asks `floor_of` how far back it may go: the offset of a line start at
-/// or before `pause`, or 0 for the whole file. A walk that takes every line down to that floor answers `since` as
-/// [`Timestamp::MIN`] and `start` as the floor.
+/// A walk that wants to read past offset `pause` asks `floor_of` how far back it may go: the offset
+/// of a line start at or before `pause`, or 0 for the whole file. A walk that takes every line down
+/// to that floor answers `since` as [`Timestamp::MIN`] and `start` as the floor.
 pub(crate) fn walk_back(
   file: &File,
   end: u64,
@@ -68,7 +68,8 @@ pub(crate) fn walk_back(
     let at = match newline {
       Some(newline) => newline + 1,
       None if base > floor => {
-        // A read that a floor cut short is filled up by the next one, so a walk without a checkpoint reads whole chunks.
+        // A read that a floor cut short is filled up by the next one, so a walk without a
+        // checkpoint reads whole chunks.
         let whole = CHUNK.max(buffer.len()) - walk.read as usize % CHUNK;
         let more = whole.min(usize::try_from(base - floor).unwrap_or(usize::MAX));
         base -= more as u64;

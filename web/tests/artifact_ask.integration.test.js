@@ -1479,6 +1479,53 @@ test('a growing bottom strip keeps a visible passage and leaves a reader who scr
   }
 });
 
+const PHONE = {width: 411, height: 830, touch: true};
+const passageInSight = () => page.evaluate('(() => { const p = passage.getBoundingClientRect(),'
+  + ' area = document.body.getBoundingClientRect();'
+  + ' return p.top >= area.top - 1 && p.bottom <= area.bottom + 1; })()');
+const settle = async () => {
+  await frames();
+  await sleep(150);
+};
+// Opens a box on the passage, which stood `top` px below the top of a window of `size`.
+async function openBoxAt(size, top) {
+  await resize(size);
+  await page.evaluate('sessionStorage.clear()');
+  await load();
+  await page.evaluate('passage.style.marginTop="1200px"; passage.style.marginBottom="2200px";'
+    + ` passage.scrollIntoView(); document.body.scrollTop -= ${top}`);
+  await page.evaluate(OPEN);
+  await settle();
+}
+
+test('a window that gets lower under an open box keeps the passage in sight', async () => {
+  await openBoxAt(PHONE, 380);
+  await resize({...PHONE, height: 500});
+  await settle();
+  await saveProofScreenshot(page);
+  assert.ok(await passageInSight());
+});
+
+test('a passage that the bottom strip cuts comes whole when its box opens', async () => {
+  await openBoxAt(PHONE, 760);
+  await saveProofScreenshot(page);
+  assert.ok(await passageInSight());
+});
+
+test('a folded phone keeps the passage in sight, and a reader who scrolled away keeps their place', async () => {
+  await openBoxAt({width: 859, height: 826, touch: true}, 420);
+  await resize(PHONE);
+  await settle();
+  await saveProofScreenshot(page);
+  assert.ok(await passageInSight());
+  await page.evaluate('document.body.scrollTop += 900');
+  await settle();
+  const scroll = await page.evaluate('document.body.scrollTop');
+  await resize({...PHONE, height: 500});
+  await settle();
+  assert.equal(await page.evaluate('document.body.scrollTop'), scroll);
+});
+
 test('Escape closes the box after a click on its answer or its edge', async () => {
   await resize({width: 1920, height: 955, touch: false});
   await page.evaluate('sessionStorage.clear()');

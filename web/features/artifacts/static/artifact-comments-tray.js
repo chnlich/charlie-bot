@@ -368,6 +368,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
 
       injectInDock(node);
       commentState.popover = node;
+      node.cbcPassage = block;
       node.cbcPassageTop = block.getBoundingClientRect().top;
       node.cbcShowAsk(words);
       liftPopover();

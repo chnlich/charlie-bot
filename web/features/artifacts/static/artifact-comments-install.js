@@ -250,6 +250,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
         if (commentState.hovered && !commentState.popover) positionTrigger(commentState.hovered);
       });
       window.addEventListener('scroll', reposition, true);
+      document.body.addEventListener('scroll', window.__cbcArtifactParts.notePassageSeen);
       window.addEventListener('resize', reposition);
       window.addEventListener('resize', scheduleReflow);
       window.addEventListener('resize', scheduleTrayMode);

@@ -97,6 +97,10 @@ pub struct RunRecord {
   pub events_ref: Option<String>,
   #[serde(default)]
   pub result_ref: Option<String>,
+  /// The keys that the registered reader of run output (`Store::record_output_keys`) found in this run's raw
+  /// output. Left out of runs whose output named none.
+  #[serde(default, skip_serializing_if = "Vec::is_empty")]
+  pub output_keys: Vec<String>,
   /// The home path of the server that created the run, the path its processes name in `CHARLIEBOT_HOME`. A copied
   /// session store keeps it, so the server of another home leaves the run alone at boot (`launched_under_other_home`).
   /// Left out of records written before the field existed; those belong to the home that reads them.

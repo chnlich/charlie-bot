@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use charliebot_agents::transport::cgroup::SessionCgroupConfig;
+use charliebot_agents::transport::cursor;
 use charliebot_agents::transport::identity;
 use charliebot_agents::transport::turn_weight;
 use charliebot_core::event_types;
@@ -29,7 +30,9 @@ use charliebot_services::hooks::ReattachHold;
 use charliebot_services::sequence::{SequenceController, StoreSequenceTree};
 use charliebot_store::boot_proof::{BootProof, SkipProofRow, SkipProofSource};
 use charliebot_store::metadata::{SessionMetadata, TaskType, UtcDateTime};
-use charliebot_store::run_records::{RunKind, RunOutcomeKind, RunRecord};
+use charliebot_store::run_records::{
+  CURSOR_NAME, RAW_LOG_NAME, RunKind, RunOutcomeKind, RunRecord,
+};
 use charliebot_store::{PromptScope, Store, StoreError};
 use futures_util::future::BoxFuture;
 
@@ -873,6 +876,24 @@ async fn reconcile_node_state(
     }
     guard.release().await?;
     steps.end("ensure_prompt_changed_fact");
+  }
+
+  // A step below can end a run that nothing follows again (a recorded stop, a refused resume). What the run wrote
+  // while no server followed it is recorded here; a follow reads the same lines again and adds nothing.
+  for run in &run_records {
+    if driven(run)
+      || run.pid.is_none()
+      || store.skip_foreign_run(session_id, run)?
+      || runs.terminal_outcome(&run.id)?.is_some()
+    {
+      continue;
+    }
+    if let Some(recorder) = features.key_recorder(session_id, &run.id) {
+      let run_dir = store.run_dir(session_id, &run.id);
+      let offset = cursor::read_raw_cursor(&run_dir.join(CURSOR_NAME));
+      recorder.catch_up(&run_dir.join(RAW_LOG_NAME), offset).await;
+      steps.end("record_output_keys");
+    }
   }
 
   // --- 1. stop requests take precedence over any launch or follow ---------

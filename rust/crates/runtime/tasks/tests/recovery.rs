@@ -187,9 +187,10 @@ async fn final_stdout_recovery_delivers_live_and_dead_runs_and_parent_reports() 
       let guard = ProcessGroupGuard::new();
       let mut option = script_option("capture", "exit 0");
       option.type_fields.insert("final_stdout".into(), true.into());
-      let stack = Stack::start_with(
+      let stack = Stack::start_with_package(
         vec![script_option(BACKEND_ID, &recovery_support::result_script("report noted")), option],
         vec![BACKEND_ID.to_string()],
+        SUBMIT_READER,
       )
       .await?;
       stack.write_access_key()?;
@@ -230,6 +231,7 @@ async fn final_stdout_recovery_delivers_live_and_dead_runs_and_parent_reports() 
       child.wait()?;
       let run = stack.store().read_run_sync(&node.id, "captured")?.unwrap();
       assert_eq!(run.exit_code, Some(0));
+      assert_eq!(run.output_keys, ["captured-answer"]);
       if let Some(completed) = completed {
         assert_eq!(
           run.ended_at.unwrap().into_inner().unix_timestamp_nanos() / 1_000,
@@ -286,6 +288,125 @@ async fn final_stdout_stop_of_an_adopted_run_ends_its_process() -> anyhow::Resul
   settle_until(|| Ok(identity::read_pid_stat(agent_pid).is_none_or(|stat| stat.has_ended())))
     .await?;
   assert_eq!(stack.wait_terminal(&node.id, "captured").await?, RunOutcomeKind::Interrupted);
+  Ok(())
+}
+
+/// A reader of synthetic submit lines: each `submitted:<key>` names a key, and the captured answer names one too.
+fn submitted_keys(line: &[u8]) -> Vec<String> {
+  let line = String::from_utf8_lossy(line);
+  let mut keys: Vec<String> = line
+    .split("submitted:")
+    .skip(1)
+    .filter_map(|rest| rest.split(['"', '\\']).next())
+    .map(str::to_string)
+    .collect();
+  if line.contains("captured answer") {
+    keys.push("captured-answer".to_string());
+  }
+  keys
+}
+
+const SUBMIT_READER: recovery_support::PackageRegistration =
+  ("tests.submit_reader", |registry| registry.output_keys(submitted_keys));
+
+fn submit_line(key: &str) -> String {
+  json!({"type": "assistant", "message": {"role": "assistant",
+    "content": [{"type": "text", "text": format!("submitted:{key}")}]}})
+  .to_string()
+}
+
+fn output_keys(stack: &Stack, session_id: &str, run_id: &str) -> anyhow::Result<Vec<String>> {
+  Ok(stack.store().read_run_sync(session_id, run_id)?.context("the run is recorded")?.output_keys)
+}
+
+/// A manager turn and a worker run record the keys their output names: as the server launches and follows them, as a
+/// restarted server follows a live process, as it drains a process that ended unseen, and before it ends a run on a
+/// recorded stop.
+#[tokio::test]
+#[ignore = "integration"]
+async fn output_keys_are_recorded_in_manager_turns_and_worker_runs() -> anyhow::Result<()> {
+  let log = LogCapture::default();
+  let _capture = log.install();
+  let guard = ProcessGroupGuard::new();
+  let result = json!({"type": event_types::RESULT, "subtype": "success", "result": "done"});
+  let script = format!("printf '%s\\n' '{}' '{result}'", submit_line("launched-1"));
+  let stack = Stack::start_with_package(
+    vec![script_option(BACKEND_ID, &script)],
+    vec![BACKEND_ID.to_string()],
+    SUBMIT_READER,
+  )
+  .await?;
+  stack.write_access_key()?;
+  for (name, profile, kind) in [
+    ("worker", TaskProfile::Worker, RunKind::Work),
+    ("manager", TaskProfile::Manager, RunKind::ManagerTurn),
+  ] {
+    let spec = (profile == TaskProfile::Worker).then(script_run_spec);
+    let launched = stack.node(&format!("{name}-launched"), None, profile, spec.clone()).await?;
+    // A manager turn launches from its pending input, a worker run from its queued record.
+    if profile == TaskProfile::Manager {
+      stack
+        .dispatch
+        .admit_input(&launched.id, event_types::USER, "Start.", "user", json!({}))
+        .await?;
+    } else {
+      stack.queue_run(&launched.id, "run-a", kind).await?;
+      stack.claim(&launched.id, "run-a").await?;
+    }
+    stack.boot().await?;
+    settle_until(|| {
+      Ok(
+        stack.store().list_run_records_sync(&launched.id)?.iter().any(|run| run.ended_at.is_some()),
+      )
+    })
+    .await
+    .with_context(|| format!("{name} launched: {}", log.text()))?;
+    let runs = stack.store().list_run_records_sync(&launched.id)?;
+    assert_eq!(runs[0].output_keys, ["launched-1"], "{name}");
+
+    for (case, live, stopped) in
+      [("live", true, false), ("ended", false, false), ("stopped", true, true)]
+    {
+      let node = stack.node(&format!("{name}-{case}"), None, profile, spec.clone()).await?;
+      stack.queue_run(&node.id, "run-a", kind).await?;
+      let run_dir = stack.store().run_dir(&node.id, "run-a");
+      std::fs::create_dir_all(&run_dir)?;
+      // The first line's key is on the record already, as when the server stopped before its cursor write.
+      let output = format!("{}\n{}\n{result}\n", submit_line("seen-1"), submit_line("down-2"));
+      std::fs::write(run_dir.join(RAW_LOG_NAME), output)?;
+      stack.store().record_output_keys(&node.id, "run-a", vec!["seen-1".to_string()]).await?;
+      let mut process = Command::new("/bin/sleep")
+        .arg("30")
+        .env(CHARLIEBOT_HOME_ENV, stack.home.path())
+        .process_group(0)
+        .spawn()?;
+      guard.track(process.id());
+      let pid_start =
+        identity::pin_process_identity(process.id()).pid_start.context("a live process")?;
+      stack.launch(&node.id, "run-a", process.id(), &pid_start).await?;
+      if !live {
+        process.kill()?;
+        process.wait()?;
+      }
+      if stopped {
+        let lock = stack.store().control_lock().await;
+        stack.store().append_stop_request_locked(&lock, &node.id, "run-a", "stop-1").await?;
+      }
+      stack.node_pass(&node.id).await?;
+      if live && !stopped {
+        settle_until(|| Ok(output_keys(&stack, &node.id, "run-a")?.len() == 2))
+          .await
+          .with_context(|| format!("{name} {case} keys: {}", log.text()))?;
+        process.kill()?;
+      }
+      process.wait()?;
+      stack
+        .wait_terminal(&node.id, "run-a")
+        .await
+        .with_context(|| format!("{name} {case}: {}", log.text()))?;
+      assert_eq!(output_keys(&stack, &node.id, "run-a")?, ["seen-1", "down-2"], "{name} {case}");
+    }
+  }
   Ok(())
 }
 

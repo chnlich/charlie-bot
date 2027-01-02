@@ -5,6 +5,7 @@ use crate::child_env::Env;
 use crate::hooks::RuntimeHooks;
 use crate::member_failure::MemberFailure;
 use crate::midturn_delivery::{DeliveryState, ExitedProbe};
+use crate::output_keys::KeyRecorder;
 use crate::route_claims::RouteClaims;
 use axum::extract::ws::WebSocketUpgrade;
 use charliebot_core::config::{BackendOption, CharlieBotConfig};
@@ -829,6 +830,8 @@ pub struct ServeTurnArgs {
   /// The turn process's exit: `None` while it runs, then its exit code or the error that ended it.
   pub exit: Receiver<Option<Result<i32, String>>>,
   pub on_event: EmitFn,
+  /// The recorder of the run's output, which the turn's follow of `raw_log` hands each line.
+  pub recorder: Option<KeyRecorder>,
 }
 
 /// The exit code that a serve turn chose, when it chose one.

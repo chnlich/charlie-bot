@@ -180,6 +180,7 @@ pub fn blank_run_record(session_id: &str, run_id: &str) -> RunRecord {
     result_ref: None,
     claimed_at: None,
     held_since: None,
+    output_keys: Vec::new(),
     extra: Map::new(),
   }
 }

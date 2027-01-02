@@ -9,6 +9,7 @@
 
 mod lookup;
 mod post;
+mod submit_output;
 #[cfg(test)]
 mod tests;
 
@@ -44,6 +45,7 @@ pub(crate) fn register(
   handles: &Late<Handles>,
 ) -> Result<(), HookError> {
   let handles = handles.clone();
+  registry.output_keys(submit_output::job_keys)?;
   registry.scheduled_handler(HANDLER, move |features, args| {
     let handles = handles.get();
     Box::pin(async move { run(features, &handles, args, SystemTime::now()).await })

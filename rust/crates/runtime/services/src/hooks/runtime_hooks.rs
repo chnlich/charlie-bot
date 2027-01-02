@@ -20,6 +20,7 @@ use crate::held_run_hooks::HeldRunsReader;
 use crate::host_row::{AttentionRow, Finding, HostLoginRow, LoginWait, RowState};
 use crate::lost_turn::LostTurn;
 use crate::memory_hooks::MemoryEntriesReader;
+use crate::output_keys::{KeyRecorder, OutputKeysFn};
 use crate::page_gate::PageGateFn;
 use crate::runtime_services::RuntimeServices;
 use crate::sequence::SequenceController;
@@ -74,6 +75,12 @@ impl FeatureContext {
     services: RuntimeServices,
   ) -> Self {
     Self { config, credentials, store, hooks, services }
+  }
+
+  /// The recorder of run `run_id`'s output, or `None` when no feature registered a reader of it.
+  pub fn key_recorder(&self, session_id: &str, run_id: &str) -> Option<KeyRecorder> {
+    let read_keys = self.hooks.output_keys_reader()?;
+    Some(KeyRecorder::new(read_keys, Arc::clone(&self.store), session_id, run_id))
   }
 }
 
@@ -239,6 +246,7 @@ pub struct RuntimeHooks {
   /// The one page-genre reader, which `features/artifacts` registers.
   pub(crate) page_genre: HookTable<PageGenreFn>,
   /// The one runner that DMs a user, which `features/chat_threads` (the Slack platform) registers.
+  pub(crate) output_keys: HookTable<OutputKeysFn>,
   pub(crate) user_dm: HookTable<UserDmFn>,
   /// The one runner that DMs the host owner, which `features/chat_threads` (the Slack platform) registers.
   pub(crate) owner_dm: HookTable<OwnerDmFn>,

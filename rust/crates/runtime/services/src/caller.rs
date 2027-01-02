@@ -170,6 +170,7 @@ mod tests {
       result_ref: None,
       claimed_at: None,
       held_since: None,
+      output_keys: Vec::new(),
       extra: Map::new(),
     }
   }

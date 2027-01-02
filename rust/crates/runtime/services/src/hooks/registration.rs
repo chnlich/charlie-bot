@@ -17,6 +17,7 @@ use super::runtime_hooks::{
 };
 use crate::child_env::Env;
 use crate::draft::DraftPlatformFactory;
+use crate::output_keys::OutputKeysFn;
 use crate::page_gate::PageGateFn;
 use crate::route_claims::RouteClaims;
 use crate::sequence::{SequenceBinding, SequenceController};
@@ -529,6 +530,16 @@ impl RuntimeHooks {
       .next()
       .copied()
       .ok_or_else(|| anyhow::anyhow!("the static wiring registers no page gate"))
+  }
+
+  /// The registration of the one reader of the keys that a run's output names.
+  pub fn output_keys(&mut self, read: OutputKeysFn) -> Result<(), HookError> {
+    self.output_keys.insert_single("output_keys", read)
+  }
+
+  /// The registered reader of run output keys, or `None` when no package registers one.
+  pub fn output_keys_reader(&self) -> Option<OutputKeysFn> {
+    self.output_keys.values().next().copied()
   }
 
   /// The registration of the user DM hook.

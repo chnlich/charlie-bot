@@ -123,6 +123,7 @@ impl RuntimeHooks {
       page_forks: HookTable::new("page forks reader"),
       page_answer_close: HookTable::new("page answer close"),
       page_genre: HookTable::new("page genre reader"),
+      output_keys: HookTable::new("output keys"),
       user_dm: HookTable::new("user dm"),
       owner_dm: HookTable::new("owner dm"),
       worktree_removals: HookTable::new("worktree removal"),

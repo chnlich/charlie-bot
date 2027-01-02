@@ -17,6 +17,7 @@ use charliebot_services::backend::{
   AgentBackend, Env, ExitedProbe, IMPROVE_TOKEN_MIN_SECONDS, LaunchArgs, RetryAfter,
   ServeTransport, ServeTurnArgs, TransportKind,
 };
+use charliebot_services::output_keys::KeyRecorder;
 use charliebot_services::{RuntimeHooks, StartupStop};
 use charliebot_store::run_logs::AGENT_STDOUT_LOG_NAME;
 use charliebot_store::run_records::{RAW_LOG_NAME, STDERR_LOG_NAME};
@@ -84,6 +85,8 @@ pub struct RunRequest {
   /// The server stop that holds this launch back; `check_start` refuses the process start once it has begun.
   pub(crate) start_stop: Option<StartupStop>,
   pub on_event: EventFn,
+  /// The recorder of the run's output; `None` for a process that has no run record.
+  pub recorder: Option<KeyRecorder>,
   pub post_result_timeout: Duration,
   pub cleanup_timeout: Duration,
 }
@@ -113,6 +116,7 @@ impl RunRequest {
       child_waits_for_spawn_callback: false,
       start_stop: None,
       on_event: Arc::new(|_| Box::pin(async { Ok(()) })),
+      recorder: None,
       post_result_timeout: DEFAULT_POST_RESULT_TIMEOUT,
       cleanup_timeout: DEFAULT_CLEANUP_TIMEOUT,
     }
@@ -469,6 +473,7 @@ impl AgentRunner {
       &active,
       &raw_path,
       &cursor_path,
+      request.recorder.as_ref(),
       request.post_result_timeout,
       buffer_limit,
       no_output_limit,
@@ -656,6 +661,7 @@ impl AgentRunner {
         cgroup_path: cgroup.as_ref().map(|state| state.path.clone()),
         exit: active.exit.clone(),
         on_event: request.on_event.clone(),
+        recorder: request.recorder.clone(),
       }),
       &raw_path,
       &active,
@@ -805,6 +811,7 @@ impl AgentRunner {
       },
       || false,
       Some(&cursor_path),
+      request.recorder.as_ref(),
       0,
       request.post_result_timeout,
       usize::MAX,

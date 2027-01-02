@@ -637,6 +637,7 @@ async fn agent_token(features: &FeatureContext, session_id: &str) -> String {
     result_ref: None,
     claimed_at: None,
     held_since: None,
+    output_keys: Vec::new(),
     extra: Map::new(),
   };
   let guard = features.store.control_lock().await;

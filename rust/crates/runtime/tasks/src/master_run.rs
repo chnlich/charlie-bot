@@ -773,6 +773,7 @@ impl RunProcess for TurnProcess<'_> {
         request.uploaded_files = self.item.uploaded_files.clone().unwrap_or_default();
         request.session_id = Some(task_session_id);
         request.on_event = on_event;
+        request.recorder = self.features.key_recorder(&session_id, &self.item.task_run.run_id);
         request.gate_child_until_on_spawn();
         request.spawn_lock = watch.as_deref().and_then(LaunchWatch::spawn_lock);
         request.refuse_start_after(self.features.services.startup_stop.clone());
@@ -1415,6 +1416,7 @@ pub(crate) async fn resume_cc(
       follow_is_alive() && !*cancel.borrow() && !follow_stopped_after_turn.load(Ordering::Acquire)
     },
     Some(&cursor_path),
+    features.key_recorder(&session_id, &resume_run_id).as_ref(),
     cursor_read,
     POST_RESULT_TIMEOUT,
     buffer_limit,

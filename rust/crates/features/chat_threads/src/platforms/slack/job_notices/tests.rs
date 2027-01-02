@@ -2,24 +2,28 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Query, State};
 use axum::routing::{get, post};
 use axum::{Json, Router, serve};
+use charliebot_agents::transport::follow::{DEFAULT_BUFFER_LIMIT, tail_follow_events};
 use charliebot_core::event_types;
 use charliebot_store::CreateTask;
 use charliebot_store::TaskCaller;
 use charliebot_store::layout;
 use charliebot_store::metadata::{TaskProfile, TaskSpec};
+use charliebot_store::run_records::{RAW_LOG_NAME, RunOutcome, RunOutcomeKind};
+use charliebot_store::write_faults::inject_run_record_write_fault;
 use charliebot_tasks::completion::ArchiveAuthority;
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::Barrier;
 
-use super::{STATE_FILE, run};
+use super::{STATE_FILE, run, submit_output};
 use crate::channel_harness::{ChannelHome, HomeSpec};
 use crate::platforms::slack::{config, entry};
 
@@ -192,18 +196,55 @@ impl World {
   /// A manager session whose run log holds the submit output of each of `jobs`.
   async fn submitter(&self, session_id: &str, jobs: &[&str]) {
     self.home.plain_session(session_id).await;
-    self.submits(session_id, jobs);
+    self.submits(session_id, jobs).await;
   }
 
-  fn submits(&self, session_id: &str, jobs: &[&str]) {
-    let dir = self.home.features.config.get().unwrap().sessions_dir().join(session_id);
-    let run = layout::run_dir(&dir, "run-1");
-    fs::create_dir_all(&run).unwrap();
-    let lines: String =
+  async fn submits(&self, session_id: &str, jobs: &[&str]) {
+    let output: String =
       jobs.iter().map(|id| format!("{{\"content\":\"Run ID: east-k8s-{id}\\n\"}}\n")).collect();
-    fs::write(run.join("agent.raw.ndjson"), lines).unwrap();
+    let raw = self.run_output(session_id, &output).await;
+    self.follow(session_id, &raw).await;
+    let done = RunOutcome::new(RunOutcomeKind::Success);
+    self.home.features.store.record_finish(session_id, "run-1", done).await.unwrap();
+  }
+
+  /// The raw log of the session's run `run-1`, holding `output`.
+  async fn run_output(&self, session_id: &str, output: &str) -> PathBuf {
+    let store = &self.home.features.store;
+    let record = serde_json::from_value(json!({"id": "run-1", "session_id": session_id})).unwrap();
+    let guard = store.control_lock().await;
+    store.register_run_locked(&guard, session_id, record, None).await.unwrap();
+    drop(guard);
+    let raw = store.run_dir(session_id, "run-1").join(RAW_LOG_NAME);
+    fs::write(&raw, output).unwrap();
+    let dir = self.home.features.config.get().unwrap().sessions_dir().join(session_id);
     let chat_log = layout::chat_events_path(&dir);
     assert!(chat_log.is_file() || fs::write(chat_log, "").is_ok());
+    raw
+  }
+
+  /// The server's follow of the run's raw log, from its start.
+  async fn follow(&self, session_id: &str, raw: &Path) {
+    let recorder = self.home.features.key_recorder(session_id, "run-1");
+    tail_follow_events(
+      raw,
+      |event| Ok(vec![event]),
+      |_| async { Ok(()) },
+      || false,
+      None,
+      recorder.as_ref(),
+      0,
+      Duration::from_secs(30),
+      DEFAULT_BUFFER_LIMIT,
+      Duration::from_millis(1),
+    )
+    .await
+    .unwrap();
+  }
+
+  fn output_keys(&self, session_id: &str) -> Vec<String> {
+    let run = self.home.features.store.read_run_sync(session_id, "run-1").unwrap();
+    run.unwrap().output_keys
   }
 
   /// The `*Job:*` card a warning's thread reply carries, as the alert bot posts it.
@@ -368,7 +409,7 @@ async fn posts_no_session_can_take_wake_the_fallback_once_each() {
     session_id: Some("child".to_string()),
   };
   world.home.features.store.create_task(child, TaskCaller::System, Map::new()).await.unwrap();
-  world.submits("child", &["7003"]);
+  world.submits("child", &["7003"]).await;
   // Several sessions submitted it.
   world.submitter("one", &["7004"]).await;
   world.submitter("two", &["7004"]).await;
@@ -575,7 +616,7 @@ fn before_posts() -> SystemTime {
 #[tokio::test]
 async fn launch_and_trigger_records_name_the_session_the_submit_output_missed() {
   let mut world = World::new().await;
-  // 7001: no run log names it; a trigger record names the run id.
+  // 7001: no run record names it; a trigger record names the run id.
   world.home.plain_session("watcher").await;
   world.trigger("watcher", "t1", before_posts(), "watch east-k8s-7001 ended", true);
   // 7002: a launch record names the job file; the warning's thread names the job.
@@ -720,4 +761,54 @@ async fn a_record_with_the_run_id_outranks_one_with_only_the_job_name() {
   assert_eq!(world.wakes("by-id").len(), 1);
   assert!(world.wakes("by-name").is_empty());
   assert!(world.wakes(FALLBACK).is_empty());
+}
+
+#[test]
+fn each_raw_output_format_gives_the_printed_job_keys() {
+  let keys = |line: &str| submit_output::job_keys(line.as_bytes());
+  for line in [
+    // A CLI's tool result, a relayed server event and an ACP update each carry the output as a JSON string.
+    r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"Run ID: east-k8s-12\nQueued"}]}}"#,
+    r#"{"type":"session.next.tool.success","data":{"content":[{"text":"Run ID: east-k8s-12"}]}}"#,
+    r#"{"method":"session/update","params":{"update":{"rawOutput":"run east-k8s-12 is in your queue."}}}"#,
+    "Run ID: east-k8s-12",
+  ] {
+    assert_eq!(keys(line), ["east-k8s-12"], "{line}");
+  }
+  assert!(keys(r#"{"content":"Run ID: pending"}"#).is_empty());
+  assert!(submit_output::names("east-k8s-12-0", "east-k8s-12"));
+  assert!(!submit_output::names("east-k8s-123", "east-k8s-12"));
+}
+
+#[tokio::test]
+async fn a_submit_split_over_two_reads_is_recorded_once_across_a_replay() {
+  let world = World::new().await;
+  world.home.plain_session("trainer").await;
+  // The follow reads 64 KiB at a time: the printed key straddles the first boundary.
+  let output = format!("{{\"content\":\"{}Run ID: east-k8s-7001\"}}\n", "x".repeat(64 * 1024 - 22));
+  let raw = world.run_output("trainer", &output).await;
+  world.follow("trainer", &raw).await;
+  assert_eq!(world.output_keys("trainer"), ["east-k8s-7001"]);
+
+  // A server that stopped before its cursor write reads the line again.
+  let writes = inject_run_record_write_fault(&world.home.features.store, false, 1, 28);
+  world.follow("trainer", &raw).await;
+  assert_eq!(world.output_keys("trainer"), ["east-k8s-7001"]);
+  drop(writes);
+}
+
+#[tokio::test]
+async fn a_failed_record_write_leaves_the_follow_running() {
+  let world = World::new().await;
+  world.home.plain_session("trainer").await;
+  let raw = world
+    .run_output(
+      "trainer",
+      "{\"content\":\"Run ID: east-k8s-7001\"}\n{\"content\":\"Run ID: east-k8s-7002\"}\n",
+    )
+    .await;
+  let fault = inject_run_record_write_fault(&world.home.features.store, false, 1, 28);
+  world.follow("trainer", &raw).await;
+  drop(fault);
+  assert_eq!(world.output_keys("trainer"), ["east-k8s-7002"]);
 }

@@ -395,6 +395,7 @@ async fn a_restart_between_a_prompt_fire_and_its_slot_write_with_a_finished_turn
     result_ref: None,
     claimed_at: None,
     held_since: None,
+    output_keys: Vec::new(),
     extra: Map::new(),
   };
   {

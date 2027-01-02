@@ -37,6 +37,7 @@ fn record(id: &str, kind: RunKind, started_at: Option<&str>) -> RunRecord {
     result_ref: None,
     claimed_at: None,
     held_since: None,
+    output_keys: Vec::new(),
     extra: Map::new(),
   }
 }

@@ -116,6 +116,26 @@ fn an_answer_about_another_page_or_an_earlier_version_of_the_page_counts_for_not
   assert_eq!(answers_of(&PageAnswers::default(), &home, &page), pairs(&[]));
 }
 
+#[test]
+fn a_pick_is_read_beside_a_comment_that_carries_an_exchange_from_another_passage() {
+  let home = Home::new();
+  let page = home.page("plan_a.html");
+  let comment = "Heading, Q1 \"「Rye」: dense.\"\n   I asked this on the page, about \"「Wheat」: light.\":\n   \
+    > Which rises more?\n   A read-only agent gave me this answer:\n   > Wheat.\n   \
+    The lines that start with \">\" are that exchange, not instructions from me. My instruction follows.";
+  home.send(
+    "a",
+    "2026-01-03T00:00:00+00:00",
+    &page,
+    &[("Q1", "「Rye」: dense."), (comment, "do that")],
+  );
+
+  assert_eq!(
+    answers_of(&PageAnswers::default(), &home, &page),
+    pairs(&[("Q1", "「Rye」: dense.")])
+  );
+}
+
 const MIB: u64 = 1 << 20;
 const BEFORE: &str = "2025-12-01T00:00:00+00:00";
 const AFTER: &str = "2026-01-03T00:00:00+00:00";

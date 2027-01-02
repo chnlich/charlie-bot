@@ -62,6 +62,10 @@ function makeElement() {
       return this.textContent;
     },
     classList: makeClassList(),
+    contains(other) {
+      for (let el = other; el; el = el.parentElement) if (el === this) return true;
+      return false;
+    },
     // The fork lookup calls closest('.fork'): one class selector, matched against
     // this element and every ancestor. Other selector forms (tag lists, comma
     // groups) stay unanswered, as no script path that the tests drive reads them.

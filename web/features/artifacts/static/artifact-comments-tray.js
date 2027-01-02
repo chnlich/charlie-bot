@@ -440,7 +440,7 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       body.appendChild(quote);
       body.appendChild(draft);
       var exchange = exchangeOf(entry);
-      if (exchange) body.appendChild(buildTie(entry, exchange.question, locked));
+      if (exchange) body.appendChild(buildTie(entry, exchange, locked));
       controls.appendChild(remove);
       if (entry.kind !== ENTRY_KIND.PICK) controls.appendChild(editBtn);
       main.appendChild(body);
@@ -462,13 +462,24 @@ if (!framed || _hasPanelReviewMarker(window.location.hash)) {
       return item;
     }
 
+    // The name of another passage in that line: the option's for an option line, else the start of its text. It stands
+    // before the question, since the rail cuts the line's end.
+    function passageName(passage) {
+      var option = window.__cbcArtifactParts.pageForkRecords().flatMap(record => record.options)
+        .find(other => other.line === passage.block);
+      if (option) return option.name;
+      var letters = Array.from(passage.quote);
+      return letters.length > 16 ? letters.slice(0, 16).join('') + '...' : passage.quote;
+    }
+
     // The line that names the question whose answer goes with a comment; its × sends the comment without it.
-    function buildTie(entry, question, locked) {
+    function buildTie(entry, exchange, locked) {
       var line = document.createElement('div');
       line.className = GLOBAL_PREFIX + '-tray-tie';
       var text = document.createElement('span');
       text.className = GLOBAL_PREFIX + '-tray-tie-text';
-      text.textContent = 'With the answer to \u201C' + question + '\u201D';
+      var on = exchange.elsewhere ? 'on \u300C' + passageName(exchange.elsewhere) + '\u300D ' : '';
+      text.textContent = 'With the answer ' + on + 'to \u201C' + exchange.question + '\u201D';
       var untie = document.createElement('button');
       untie.type = 'button';
       untie.className = GLOBAL_PREFIX + '-tray-untie';

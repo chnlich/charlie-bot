@@ -417,6 +417,42 @@ async fn a_pool_quota_end_mid_run_waits_for_a_member_of_the_same_pool() -> anyho
 
 #[tokio::test]
 #[ignore = "integration"]
+async fn a_pool_retry_runs_on_the_member_that_recovers_first() -> anyhow::Result<()> {
+  let scripts = Scripts::new(vec![spent_quota(), answer("own answered")]);
+  let options = vec![
+    script_option(DEFAULT, &answer("default answered")),
+    scripts.option(OWN, BACKEND_TYPE),
+    script_option(OWN2, &answer("own2 answered")),
+  ];
+  let stack = Stack::start_with_auto(options, vec![DEFAULT.to_string()], own_pool()).await?;
+  stack.write_access_key()?;
+  let session = manager(&stack, OWN_POOL).await?;
+  put_out(&stack, OWN2, RESET)?;
+  admit(&stack, &session.id, event_types::USER, "fix it").await?;
+  settle_until(|| Ok(stack.run_records(&session.id)?.len() == 2)).await?;
+
+  // The failed member's own cooldown ends before the other member's, so the retry waits on the pool's
+  // earliest recovery. Extend the failed member's outage past it: at the wake only the other member is back.
+  put_out(&stack, OWN, LATER_RESET)?;
+  stack.adapter.set_quota_clock_for_test(UtcDateTime::parse(AFTER_RESET)?);
+  stack.dispatch.dispatch_pending(&session.id).await?;
+  let runs = settle(&stack, &session.id, 2).await?;
+  let (original, retry) = original_and_retry(&runs);
+  assert_eq!(
+    [original.backend.as_deref(), retry.backend.as_deref()],
+    [Some(OWN), Some(OWN2)],
+    "{runs:?}"
+  );
+  assert_eq!(original.input_event_ids, retry.input_event_ids);
+  let switches = events_of(&stack, &session.id, event_types::QUOTA_FAILOVER)?;
+  assert_eq!(switches.len(), 1, "{switches:?}");
+  assert_eq!([switches[0]["from"].as_str(), switches[0]["to"].as_str()], [Some(OWN), Some(OWN2)]);
+  assert!(stack.dispatch.pending_inputs(&session.id)?.is_empty());
+  Ok(())
+}
+
+#[tokio::test]
+#[ignore = "integration"]
 async fn a_model_whose_access_is_refused_waits_for_its_own_recovery() -> anyhow::Result<()> {
   let stack = stack(&answer("own answered")).await?;
   let session = manager(&stack, OWN).await?;

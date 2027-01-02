@@ -24,6 +24,7 @@ use charliebot_core::event_types;
 use charliebot_store::compact::CompactValue;
 use charliebot_store::metadata::{SessionMetadata, TaskProfile, UtcDateTime};
 use charliebot_store::run_records::{RunKind, RunOutcomeKind, RunRecord};
+use charliebot_store::{StoreError, StoreResult};
 use serde_json::json;
 
 use super::model::TaskExecutionAdapter;
@@ -112,17 +113,9 @@ fn members(cfg: &CharlieBotConfig, backend_id: &str) -> Vec<String> {
   )
 }
 
-/// Whether `refused` holds every member of `backend_id` outside `left_out`.
-fn all_refused(
-  cfg: &CharlieBotConfig,
-  backend_id: &str,
-  refused: &[String],
-  left_out: &[String],
-) -> bool {
-  !refused.is_empty()
-    && members(cfg, backend_id)
-      .iter()
-      .all(|member| refused.contains(member) || left_out.contains(member))
+/// Whether `refused` holds every member of `backend_id`.
+fn all_refused(cfg: &CharlieBotConfig, backend_id: &str, refused: &[String]) -> bool {
+  !refused.is_empty() && members(cfg, backend_id).iter().all(|member| refused.contains(member))
 }
 
 /// The label of a backend as the page shows it: a pool's label, or one option's.
@@ -203,7 +196,34 @@ impl TaskExecutionAdapter {
     refused: &[String],
   ) -> anyhow::Result<bool> {
     let own = model_pool::session_backend_id_or_default(cfg, meta)?;
-    Ok(all_refused(cfg, &own, refused, &[]))
+    Ok(all_refused(cfg, &own, refused))
+  }
+
+  /// Whether the backend a queued manager run recorded can no longer serve its turn: it names nothing, a
+  /// backend outside the session's own, or an own member whose slots all skip now — the member that failed
+  /// while the session waited for a recovery. A recorded member that still selects keeps its run.
+  pub(super) fn queued_backend_stale(
+    &self,
+    cfg: &CharlieBotConfig,
+    meta: &SessionMetadata,
+    recorded: &str,
+  ) -> StoreResult<bool> {
+    if recorded.is_empty() {
+      return Ok(true);
+    }
+    let own = model_pool::session_backend_id_or_default(cfg, meta)
+      .map_err(|error| StoreError::invalid(error.to_string()))?;
+    if !is_own(cfg, &own, recorded) {
+      return Ok(true);
+    }
+    let mut ctx = model_pool::session_selection(meta, self.quota_now());
+    ctx.ignore_reservations = true;
+    let selection = self
+      .pool
+      .selector(cfg)
+      .peek(recorded, &ctx)
+      .map_err(|error| StoreError::new(format!("{error:#}")))?;
+    Ok(selection.choice.is_none())
   }
 
   /// Route one manager turn of `meta`. `refused` are the backends that refused the turn's inputs on policy.
@@ -237,7 +257,7 @@ impl TaskExecutionAdapter {
       self.note_backends(now, &[(&own, &own_selection)], TurnState::Runs).await;
       return Ok(Route::Own(member));
     }
-    let own_outage = if all_refused(cfg, &own, refused, &[]) {
+    let own_outage = if all_refused(cfg, &own, refused) {
       Outage { cause: Cause::Policy, until: None }
     } else {
       outage_of(&own_selection.skipped)

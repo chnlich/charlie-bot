@@ -2,6 +2,7 @@
 
 use anyhow::{Context, anyhow};
 use charliebot_core::config::{CharlieBotConfig, REPO_LESS_SCRIPT_RUN_MIN_FREE_GIB};
+use charliebot_core::fsutil;
 use charliebot_store::metadata::{SessionMetadata, TaskType};
 use charliebot_store::run_records::{RunKind, RunRecord};
 use charliebot_store::{StoreError, StoreResult};
@@ -45,9 +46,9 @@ pub fn is_out_of_space_error(error: &(dyn Error + 'static)) -> bool {
 /// Free GiB on the filesystem containing `path`, probing its nearest existing ancestor.
 pub fn free_disk_gib(path: &Path) -> anyhow::Result<f64> {
   let probe = nearest_existing_ancestor(path)?;
-  let stat = nix::sys::statvfs::statvfs(probe.as_os_str())
+  let free = fsutil::free_bytes(probe)
     .with_context(|| format!("reading disk space at {}", probe.display()))?;
-  Ok(free_disk_gib_from_statvfs(stat.blocks_available(), stat.fragment_size()))
+  Ok(free as f64 / 1024.0_f64.powi(3))
 }
 
 /// What the headroom check refuses: the first path that lacks room, its free GiB, and the free GiB one start
@@ -144,13 +145,6 @@ pub(super) fn nearest_existing_ancestor(path: &Path) -> anyhow::Result<&Path> {
     probe = parent;
   }
   Ok(probe)
-}
-
-pub(super) fn free_disk_gib_from_statvfs(
-  available_blocks: libc::fsblkcnt_t,
-  fragment_size: libc::c_ulong,
-) -> f64 {
-  (available_blocks as f64 * fragment_size as f64) / (1024.0_f64.powi(3))
 }
 
 #[cfg(test)]

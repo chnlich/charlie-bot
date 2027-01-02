@@ -1,17 +1,16 @@
 //! The free space of the filesystem that holds the repository: over ssh for an `sftp:` repository, locally for a path.
 
+use std::path::Path;
 use std::process::Command;
 
 use anyhow::{Context, Result, anyhow, bail};
-use charliebot_core::{shell_word, ssh};
+use charliebot_core::{fsutil, shell_word, ssh};
 
 /// The bytes free to this user where `repository` lives. A repository of another kind has no readable floor.
 pub(super) fn free_bytes(repository: &str) -> Result<u64> {
   if repository.starts_with('/') {
-    let stat = nix::sys::statvfs::statvfs(repository)
-      .context("the free space at the repository cannot be read")?;
-    #[allow(clippy::useless_conversion)]
-    return Ok(u64::from(stat.blocks_available()) * u64::from(stat.fragment_size()));
+    return fsutil::free_bytes(Path::new(repository))
+      .context("the free space at the repository cannot be read");
   }
   let Some(rest) = repository.strip_prefix("sftp:") else {
     bail!(

@@ -1,6 +1,6 @@
 use super::{
-  TaskExecutionAdapter, free_disk_gib, free_disk_gib_from_statvfs, is_out_of_space_error,
-  native_continuation_matches, nearest_existing_ancestor,
+  TaskExecutionAdapter, free_disk_gib, is_out_of_space_error, native_continuation_matches,
+  nearest_existing_ancestor,
 };
 use charliebot_core::config::BackendOption;
 use charliebot_store::metadata::SessionMetadata;
@@ -40,11 +40,6 @@ fn nearest_existing_ancestor_returns_the_closest_existing_path() {
   std::fs::create_dir(&ancestor).expect("the test ancestor is created");
   let missing = ancestor.join("not-created").join("worktree");
   assert_eq!(nearest_existing_ancestor(&missing).unwrap(), ancestor.as_path());
-}
-
-#[test]
-fn free_disk_gib_arithmetic_uses_available_blocks_and_fragment_size() {
-  assert_eq!(free_disk_gib_from_statvfs(4, 1024 * 1024 * 1024), 4.0);
 }
 
 #[test]

@@ -1,5 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, Receiver};
+
+use serde_json::Value;
 
 use super::*;
 use crate::talk::speaker;
@@ -31,7 +33,7 @@ fn gate(answers: &[Option<f32>]) -> Gate {
   Gate::new(scorer(answers), Arc::default())
 }
 
-fn text(value: &serde_json::Value) -> Message {
+fn text(value: &Value) -> Message {
   Message::Text(value.to_string())
 }
 
@@ -109,7 +111,7 @@ async fn a_missing_model_or_profile_passes_everything() {
 // test moves the clock past the bound itself.
 #[tokio::test(start_paused = true)]
 async fn a_slow_scorer_passes_and_a_panicking_one_too() {
-  struct Bad(Option<Mutex<mpsc::Receiver<()>>>);
+  struct Bad(Option<Mutex<Receiver<()>>>);
   impl Scorer for Bad {
     fn score(&self, _: &[f32]) -> Option<f32> {
       let _ = self.0.as_ref().expect("the scorer fails").lock().unwrap().recv();
@@ -273,7 +275,7 @@ fn speech_heard_in_parts_is_the_speech_of_the_whole() {
       if (i / 5000) % 3 == 0 { 0.0 } else { (i as f32 * 0.3).sin() * (i % 9000) as f32 / 9000.0 }
     })
     .collect();
-  let mut heard = speaker::Heard::default();
+  let mut heard = Heard::default();
   for (part, length) in samples.chunks(341).zip((1..).map(|n| n * 341)) {
     heard.push(part);
     assert_eq!(heard.speech_len(), speaker::speech(&samples[..length.min(samples.len())]).len());

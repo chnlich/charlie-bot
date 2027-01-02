@@ -261,7 +261,10 @@ impl Service for ProfileKeeper {
 
 #[cfg(test)]
 mod tests {
+  use std::cell::RefCell;
   use std::os::unix::fs::PermissionsExt;
+
+  use charliebot_services::RuntimeHooks;
 
   use super::*;
 
@@ -278,7 +281,7 @@ mod tests {
     let mode = std::fs::metadata(path(home.path())).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
     assert_eq!(read(home.path()).unwrap(), Some(voice(3)));
-    let mut registry = charliebot_services::RuntimeHooks::new();
+    let mut registry = RuntimeHooks::new();
     registry.install_package("features.voice", crate::entry::register_alone).unwrap();
     let cfg = registry.load_config(home.path()).unwrap();
     keep(&cfg, &mut None).unwrap();
@@ -304,7 +307,7 @@ mod tests {
       (0..20).map(|i| recording("d3", Some("desk"), i)).collect();
     recordings.extend((0..20).map(|i| recording("d2", None, i)));
     recordings.push(recording("d1", Some("phone"), 0));
-    let seen = std::cell::RefCell::new(Vec::new());
+    let seen = RefCell::new(Vec::new());
     let taken = choose(&recordings, |path| {
       seen.borrow_mut().push(path.display().to_string());
       Some(vec![0.0; PER_RECORDING])

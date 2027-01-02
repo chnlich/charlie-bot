@@ -29,6 +29,7 @@ use sha2::{Digest, Sha256};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
+use super::speaker::Heard;
 use super::{profile, speaker};
 use crate::resample::s16_le_to_f32;
 
@@ -187,7 +188,7 @@ fn samples_of(data: &str) -> Vec<f32> {
 struct Utterance {
   /// The frames not yet sent, or `None` once the utterance streams.
   held: Option<Vec<Message>>,
-  heard: speaker::Heard,
+  heard: Heard,
   /// The gate has asked whether the utterance is clearly the person's.
   asked_early: bool,
   scored: bool,
@@ -304,7 +305,7 @@ impl Gate {
       step.send.push(message);
       None
     };
-    let heard = speaker::Heard::default();
+    let heard = Heard::default();
     let pcm = (hold && self.words.is_some()).then(Vec::new);
     self.utterance =
       Some(Utterance { held, heard, asked_early: false, scored: false, dropped: false, pcm });

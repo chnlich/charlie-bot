@@ -4,7 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use charliebot_core::config::CharlieBotConfig;
-use charliebot_core::{event_types, fsutil, paths, proc_identity};
+use charliebot_core::{event_types, fsutil, paths, proc_identity, switch_sign};
 use charliebot_services::session_path_removal::SessionPathRemovalFn;
 use charliebot_services::worktree_removal::{WorktreeRemoval, WorktreeRemovalFn};
 use charliebot_store::layout;
@@ -20,7 +20,6 @@ use crate::git::WorktreeInspection;
 use crate::mention_index::MentionIndex;
 use crate::process::UnreadableProcesses;
 use crate::realpath_memo::RealpathMemo;
-use crate::sign;
 use crate::standing::observed;
 use crate::standing::records::{self, PathOutcome, PathResult};
 use crate::standing::summary;
@@ -333,10 +332,11 @@ impl SweepReport {
 }
 
 /// One sweep of the supplied roots at the supplied time, in the supplied [`SweepMode`]. An apply run holds the home's
-/// sweep sign (`crate::sign`) from before its scan to after its last removal, so the release switch can tell the
+/// sweep sign (`charliebot_core::switch_sign`) from before its scan to after its last removal, so the release switch can tell the
 /// sweep runs; a list run takes no sign.
 ///
-/// `deadline` is the run's budget, started by the caller before the scan. `remove_worktree` performs each worktree
+/// `deadline` is the run's budget, started by the caller before the scan; an apply run restarts it once it holds the
+/// sign, so a wait for a session-file move uses none of it. `remove_worktree` performs each worktree
 /// removal the sweep decides, and the task runtime registers it in the registry. `session_remove` removes each path of
 /// the `run_files` class, and is `None` when the runtime registers no such hook: a selection that enables `run_files`
 /// then fails the run before the scan. A run stopped by its deadline or by a failed guard read returns a report with
@@ -345,14 +345,20 @@ pub async fn run_sweep(
   roots: SweepRoots,
   mode: SweepMode,
   now: DateTime<Utc>,
-  deadline: Deadline,
+  mut deadline: Deadline,
   remove_worktree: WorktreeRemovalFn,
   session_remove: Option<SessionPathRemovalFn>,
 ) -> Result<SweepReport> {
-  // An apply run holds the home's sweep sign from before its scan to after its last removal, so the release switch
+  // An apply run holds the home's switch sign from before its scan to after its last removal, so the release switch
   // scripts can tell the sweep runs; a list run takes no sign.
   let _sign = match mode {
-    SweepMode::Apply => Some(sign::hold(&roots.charliebot_home).await?),
+    SweepMode::Apply => {
+      let home = roots.charliebot_home.clone();
+      let hold = move || switch_sign::hold(&home).context("taking the switch sign");
+      let sign = on_blocking(hold).await?;
+      deadline.restart();
+      Some(sign)
+    }
     SweepMode::List => None,
   };
   let scan_roots = roots.clone();

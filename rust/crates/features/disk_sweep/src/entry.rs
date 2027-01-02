@@ -2,7 +2,6 @@
 //! sweep.
 
 use std::sync::Arc;
-use std::time::Instant;
 
 use charliebot_services::FeatureContext;
 use charliebot_services::{HookError, RuntimeHooks};
@@ -30,11 +29,9 @@ fn run_handler(
   _args: Map<String, Value>,
 ) -> BoxFuture<'static, anyhow::Result<String>> {
   async move {
-    let started = Instant::now();
     let cfg = context.config.get()?;
     let roots = SweepRoots::from_config(&cfg);
-    let deadline =
-      Deadline::start_at(Arc::new(SystemClock), started, roots.disk_sweep.run_deadline_seconds);
+    let deadline = Deadline::start(Arc::new(SystemClock), roots.disk_sweep.run_deadline_seconds);
     let remove_worktree = context.hooks.worktree_remover()?;
     let session_remove = context.hooks.session_path_remover();
     let report = sweep::run_sweep(

@@ -1286,7 +1286,7 @@ fn a_running_disk_sweep_holds_the_switch_and_not_the_install() {
   let sweep = FakeSweep::start(&home);
   world.land_green("fix(x): one", "rust/a.rs");
   let follower = world.start("f", &[]);
-  follower.says("the disk sweep of this home is running");
+  follower.says("the disk sweep or session-file move of this home is running");
   let newer = world.land_green("fix(x): two", "rust/b.rs");
   until("the newer install", || world.calls("release").contains(&newer));
   assert!(world.switches().is_empty());

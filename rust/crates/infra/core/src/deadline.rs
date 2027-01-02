@@ -41,6 +41,11 @@ impl Deadline {
     Self { clock, started, limit: limit_seconds.map(Duration::from_secs) }
   }
 
+  /// Starts the same budget again now, for a run that waited before its work could begin.
+  pub fn restart(&mut self) {
+    self.started = self.clock.now();
+  }
+
   /// Whether the budget has run out at the clock's current time.
   pub fn expired(&self) -> bool {
     self.limit.is_some_and(|limit| self.clock.now().duration_since(self.started) >= limit)

@@ -1,5 +1,5 @@
 //! A stand-in for a running disk sweep: a process holding the home's sweep sign lock, as an apply run of the
-//! `disk_sweep` handler takes it (rust/crates/features/disk_sweep/src/sign.rs).
+//! `disk_sweep` handler takes it (rust/crates/infra/core/src/switch_sign.rs).
 
 use std::path::Path;
 use std::process::{Child, Command, Stdio};

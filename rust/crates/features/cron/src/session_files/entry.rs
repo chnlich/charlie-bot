@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use charliebot_core::deadline::SystemClock;
 use charliebot_services::{FeatureContext, HookError, RuntimeHooks};
 use chrono::Utc;
 use futures_util::FutureExt;
@@ -29,7 +30,7 @@ fn run_handler(
     let (sender, receiver) = tokio::sync::oneshot::channel();
     std::thread::Builder::new().name("session-files".to_string()).spawn(move || {
       // The receiver is gone only when the server stops.
-      let _ = sender.send(mover::run(&cfg, Utc::now()));
+      let _ = sender.send(mover::run(&cfg, Utc::now(), Arc::new(SystemClock)));
     })?;
     receiver.await?
   }

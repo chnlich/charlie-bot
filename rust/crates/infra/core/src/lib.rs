@@ -92,6 +92,7 @@ pub mod ssh;
 pub mod step_laps;
 pub mod str_methods;
 pub mod subagent;
+pub mod switch_sign;
 pub mod systemd;
 pub mod tempdir;
 #[cfg(feature = "test-support")]

@@ -8,11 +8,15 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use charliebot_core::config::{CharlieBotConfig, ConfigSchema, load_config};
-use charliebot_core::deadline::{Deadline, StepClock, SystemClock};
+use charliebot_core::deadline::{Clock, Deadline, StepClock, SystemClock};
+use charliebot_core::switch_sign;
 use chrono::Utc;
+use nix::fcntl::{Flock, FlockArg};
 use tempfile::TempDir;
 
 use super::mover::{self, Totals, remove_compared, same_content};
@@ -81,7 +85,7 @@ impl Fixture {
   }
 
   fn run(&self) -> anyhow::Result<String> {
-    mover::run(&self.cfg, Utc::now())
+    mover::run(&self.cfg, Utc::now(), Arc::new(SystemClock))
   }
 
   /// The moved files of the next plan, relative to their sessions.
@@ -96,6 +100,31 @@ impl Fixture {
       kept.extend(session.kept.iter().map(|file| (file.rel.display().to_string(), file.reason)));
     }
     (moved, kept)
+  }
+}
+
+/// Whether the release switch would wait: its probe, a shared non-blocking lock of the sign, is refused.
+fn switch_waits(home: &Path) -> bool {
+  let file = fs::File::options().read(true).write(true).open(switch_sign::lock_path(home)).unwrap();
+  Flock::lock(file, FlockArg::LockSharedNonblock).is_err()
+}
+
+/// A clock that passes any bound once `moved` is gone, and notes a read at which the switch would not wait.
+struct BoundAfter {
+  home: PathBuf,
+  moved: PathBuf,
+  start: Instant,
+  unheld: AtomicBool,
+}
+
+impl Clock for BoundAfter {
+  fn now(&self) -> Instant {
+    // The first read starts the deadline, and every later one comes from the search or the moves.
+    if !switch_waits(&self.home) {
+      self.unheld.store(true, Ordering::SeqCst);
+    }
+    let late = if self.moved.exists() { 0 } else { 24 * 60 * 60 };
+    self.start + Duration::from_secs(late)
   }
 }
 
@@ -267,6 +296,42 @@ fn a_moved_session_comes_back_equal_also_after_an_interrupted_move() {
   fs::write(&script, b"edited").unwrap();
   assert!(restore(&fixture.cfg, "closed-1", Some(Path::new("work/run.sh"))).is_err());
   assert_eq!(fs::read(&script).unwrap(), b"edited");
+}
+
+#[test]
+#[ignore = "integration"]
+fn a_run_at_its_bound_reports_what_is_left_and_the_switch_waits_while_it_runs() {
+  let fixture = Fixture::new(0);
+  fixture.init_repository();
+  for id in ["closed-1", "closed-2"] {
+    fixture.close(id);
+    fixture.write(id, "work/a", b"xyz");
+  }
+  let home = &fixture.cfg.charliebot_home;
+  let clock = Arc::new(BoundAfter {
+    home: home.clone(),
+    moved: fixture.session("closed-1").join("work/a"),
+    start: Instant::now(),
+    unheld: AtomicBool::new(false),
+  });
+  let summary = mover::run(&fixture.cfg, Utc::now(), clock.clone()).unwrap();
+  assert!(summary.contains("sessions=1 files=1"), "{summary}");
+  assert!(summary.contains("sessions_left=1 bytes_left=3"), "{summary}");
+  assert!(!clock.unheld.load(Ordering::SeqCst), "the sign is held through search and moves");
+  assert!(!switch_waits(home), "the sign is free after the run");
+
+  // The next run waits for a sweep that holds the sign, then moves the rest.
+  let sweep = switch_sign::hold(home).unwrap();
+  std::thread::scope(|scope| {
+    let next = scope.spawn(|| fixture.run());
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!next.is_finished(), "the move waits for the sweep");
+    assert!(fixture.session("closed-2").join("work/a").exists());
+    drop(sweep);
+    let summary = next.join().unwrap().unwrap();
+    assert!(summary.contains("sessions=1 files=1"), "{summary}");
+  });
+  assert!(!fixture.session("closed-2").join("work/a").exists());
 }
 
 #[test]

@@ -592,7 +592,11 @@ disk_read_rate_mb() { echo 3; }
   assert!(log.contains("old server alive"), "{log}");
   assert!(!log.contains("stopping the old server"), "{log}");
   assert!(!log.contains("switch: preflight passed: "), "{log}");
-  assert_eq!(follower_reads(&world, &log_path), "the disk sweep of this home is running", "{log}");
+  assert_eq!(
+    follower_reads(&world, &log_path),
+    "the disk sweep or session-file move of this home is running",
+    "{log}"
+  );
 }
 
 #[test]

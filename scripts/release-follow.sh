@@ -39,8 +39,8 @@
 #     neither cannot show one;
 #   - the profile backup of this home runs, as a live restic process of its `backup` or its `forget --prune` step
 #     (scripts/switch/backup-alive.sh): a busy host that holds only the switch, so the target still installs;
-#   - a disk sweep of this home runs, its flock on run/disk-sweep.lock held for the sweep (scripts/switch/backup-alive.sh):
-#     a busy host that holds only the switch, so the target still installs;
+#   - a disk sweep or session-file move of this home runs, its flock on run/disk-sweep.lock held for the run
+#     (scripts/switch/backup-alive.sh): a busy host that holds only the switch, so the target still installs;
 #   - the 5-minute render-error window of the previous switch is still open and the min-gap holds nothing: the next
 #     target is already chosen and installed; only its switch waits;
 #   - the filesystem of the releases directory has under DISK_MIN_GIB (12) GiB free: before an install and before
@@ -53,12 +53,13 @@
 # and reads each one after it: a loop `interrupted` by the restart, or `running` under a process other than the
 # new server's, is a failed check.
 #
-# A switch that refuses because the root disk stayed busy, a voice call is open, the backup or a disk sweep runs is a
+# A switch that refuses because the root disk stayed busy, a voice call is open, the backup, a disk sweep or a
+# session-file move runs is a
 # busy host, not a failure. That holds only when switch-server.sh exits 1, the old release is still current and
 # answers, and the switch's own log lines say that it refused before any stop. For a voice call the last line is
 # `preflight failed: a voice call is open`, and the next pass waits while the call runs; for the backup it is
-# `preflight failed: the backup of this home is running`, and for the sweep `preflight failed: the disk sweep of this
-# home is running`, and the switch waits while the job runs. For the disk, the lines say
+# `preflight failed: the backup of this home is running`, and for the sweep or move `preflight failed: the disk sweep
+# or session-file move of this home is running`, and the switch waits while the job runs. For the disk, the lines say
 # that its disk wait ran out, and the last line must report the preflight gate's `the root disk read stayed
 # above ...` or the `disk check failed before the stop` of the final sample or of a prewarm still cut after its
 # repeated passes. Older releases wrote `preflight passed`
@@ -519,7 +520,7 @@ install_release() {
 }
 
 # host_refusal: prints what refused when the switch log shows a refusal that waiting cures, made before any stop: an
-# open voice call, a running backup or disk sweep, or a root disk that stayed busy (from the disk check before the
+# open voice call, a running backup, disk sweep or session-file move, or a root disk that stayed busy (from the disk check before the
 # stop or from the preflight's disk gate). Only lines with the switch's own stamp and prefix are read, so text that
 # another tool prints into the log cannot pass for it.
 host_refusal() {
@@ -906,7 +907,7 @@ while :; do
     continue
   fi
   holds=$(host_holds)
-  # The backup and a running sweep hold only the switch: an uninstalled target installs meanwhile. A target installed
+  # The backup and a running sweep or move hold only the switch: an uninstalled target installs meanwhile. A target installed
   # during one had no chance to switch, so a newer one does not count it as overtaken.
   if installed "$TARGET" && backup_alive "$HOME_DIR"; then
     holds+=$'\n'"$BACKUP_REFUSAL"

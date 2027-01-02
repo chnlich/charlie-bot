@@ -9,7 +9,6 @@ mod mention_index;
 mod process;
 mod realpath_memo;
 mod references;
-mod sign;
 pub mod standing;
 pub mod sweep;
 

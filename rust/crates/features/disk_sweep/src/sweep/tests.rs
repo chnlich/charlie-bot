@@ -4,7 +4,9 @@ use std::io::Read;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, SystemTime};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 use charliebot_services::worktree_removal::WorktreeRemoval;
 use chrono::{DateTime, Utc};
@@ -18,7 +20,7 @@ use super::{SweepAction, SweepMode, SweepReport, SweepRoots, SweepRow, run_sweep
 use crate::config::{ClassConfig, ClassName, DiskSweepConfig};
 use crate::standing::HostServices;
 use crate::standing::tests::{make_tree, never_expires};
-use charliebot_core::deadline::{Deadline, StepClock};
+use charliebot_core::deadline::{Clock, Deadline, StepClock};
 
 /// The fixture's roots. Its config names the `task_worktrees` class on, so the worktree tests run their class; no
 /// standing class is named. Its host services are empty under `base`, so the sweep reads no unit or crontab of
@@ -1376,6 +1378,44 @@ async fn test_a_deadline_passing_during_the_scan_removes_nothing_and_fails_the_h
   );
 }
 
+/// A clock that stands still until the test moves it.
+struct HandClock {
+  start: Instant,
+  seconds: AtomicU64,
+}
+
+impl Clock for HandClock {
+  fn now(&self) -> Instant {
+    self.start + Duration::from_secs(self.seconds.load(Ordering::SeqCst))
+  }
+}
+
+/// A sweep that waits for the sign, here longer than its whole budget, still has the budget when it gets it.
+#[tokio::test]
+async fn test_a_wait_for_the_sign_uses_none_of_the_run_deadline() {
+  let root = tempdir().unwrap();
+  let mut roots = fixture(root.path());
+  let tmp_root = root.path().join("tmp-root");
+  fs::create_dir_all(&tmp_root).unwrap();
+  roots.disk_sweep = serde_json::from_value(json!({
+    "classes": {"tmp": {"roots": [tmp_root.to_str().unwrap()], "unchanged_hours": 24}},
+    "protected": [],
+    "run_deadline_seconds": 60,
+  }))
+  .unwrap();
+  let clock = Arc::new(HandClock { start: Instant::now(), seconds: AtomicU64::new(0) });
+  let deadline = Deadline::start(clock.clone(), Some(60));
+  let held = charliebot_core::switch_sign::hold(&roots.charliebot_home).unwrap();
+
+  let now = utc("2026-05-20T00:00:00Z");
+  let sweep =
+    tokio::spawn(run_sweep(roots.clone(), SweepMode::Apply, now, deadline, remove_worktree, None));
+  clock.seconds.store(3600, Ordering::SeqCst);
+  drop(held);
+
+  assert_eq!(sweep.await.unwrap().unwrap().stopped, None);
+}
+
 /// A host whose `disk_sweep:` section names no class runs nothing: the apply run removes nothing, writes no record,
 /// and succeeds. A closed linked worktree stays, because the `task_worktrees` class is not configured.
 #[tokio::test]
@@ -1411,7 +1451,7 @@ async fn test_a_config_with_no_class_runs_nothing_and_leaves_closed_worktrees_al
 async fn test_only_an_apply_run_touches_the_sweep_sign() {
   let root = tempdir().unwrap();
   let roots = fixture(root.path());
-  let sign = crate::sign::lock_path(&roots.charliebot_home);
+  let sign = charliebot_core::switch_sign::lock_path(&roots.charliebot_home);
 
   run(&roots, SweepMode::List, utc("2026-05-20T00:00:00Z")).await;
   assert!(!sign.exists(), "a list run takes no sign");

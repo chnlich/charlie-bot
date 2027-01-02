@@ -9,8 +9,9 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use charliebot_core::config::{CharlieBotConfig, SESSIONS_DIR_NAME};
-use charliebot_core::deadline::{Deadline, SystemClock};
+use charliebot_core::deadline::{Clock, Deadline, SystemClock};
 use charliebot_core::home::RUN_STATE_DIR_NAME;
+use charliebot_core::switch_sign;
 use chrono::{DateTime, Utc};
 use nix::fcntl::{Flock, FlockArg};
 
@@ -21,8 +22,9 @@ use super::select::{self, Movable, Plan, PlannedSession};
 use super::snapshots::Repository;
 use crate::backup::config::{BackupConfig, ResticSettings};
 
-/// The longest one run goes on before it stops at the next session.
-const RUN_DEADLINE_SECONDS: u64 = 6 * 60 * 60;
+/// The longest one run goes on, from when it holds the switch sign, before it stops at the next session. A release
+/// switch waits that long, plus the one session in progress.
+const RUN_DEADLINE_SECONDS: u64 = 2400;
 /// The directory of the run records under the profile home.
 const RECORDS_DIR_NAME: &str = "session-files";
 /// The file in a session directory that says what moved.
@@ -107,6 +109,8 @@ pub(super) struct Totals {
   files: usize,
   bytes: u64,
   expired: usize,
+  sessions_left: usize,
+  bytes_left: u64,
   kept: BTreeMap<&'static str, u64>,
   problems: Vec<String>,
   records: Vec<String>,
@@ -126,22 +130,29 @@ impl Totals {
       self.kept.iter().map(|(reason, bytes)| format!("{reason}={bytes}")).collect::<Vec<_>>();
     let free = free.map_or_else(|| "unread".to_string(), |bytes| format!("{} GB", bytes / GB));
     format!(
-      "session-files: sessions={} files={} bytes_moved={} copies_ended={} free_at_repository={free}\nbytes kept: {}",
+      "session-files: sessions={} files={} bytes_moved={} copies_ended={} free_at_repository={free} sessions_left={} bytes_left={}\nbytes kept: {}",
       self.sessions,
       self.files,
       self.bytes,
       self.expired,
+      self.sessions_left,
+      self.bytes_left,
       kept.join(" ")
     )
   }
 }
 
-/// One run: the old copies end, then each qualifying session moves. The returned text is the run's totals; a run with a
-/// problem is an error whose first line names the first cause.
-pub(super) fn run(cfg: &CharlieBotConfig, now: DateTime<Utc>) -> Result<String> {
+/// One run: the old copies end, then each qualifying session moves until the bound on `clock` passes. The returned text
+/// is the run's totals; a run with a problem is an error whose first line names the first cause. A bound that passes
+/// after a session moved is no problem: the totals name what is left for the next run.
+pub(super) fn run(
+  cfg: &CharlieBotConfig,
+  now: DateTime<Utc>,
+  clock: Arc<dyn Clock>,
+) -> Result<String> {
   let (settings, restic) = load_settings(cfg)?;
   // A repository address may carry a credential, so no error names it.
-  move_sessions(cfg, now, &settings, restic)
+  move_sessions(cfg, now, clock, &settings, restic)
     .map_err(|error| format!("{error:#}").replace(&settings.repository, "[repository]"))
     .map_err(anyhow::Error::msg)
 }
@@ -149,24 +160,28 @@ pub(super) fn run(cfg: &CharlieBotConfig, now: DateTime<Utc>) -> Result<String> 
 fn move_sessions(
   cfg: &CharlieBotConfig,
   now: DateTime<Utc>,
+  clock: Arc<dyn Clock>,
   settings: &SessionFilesSettings,
   restic: ResticSettings,
 ) -> Result<String> {
-  let deadline = Deadline::start(Arc::new(SystemClock), Some(RUN_DEADLINE_SECONDS));
   let home = &cfg.charliebot_home;
   let _lock = lock(home)?;
   lower_io_priority()?;
   let repository = Repository::open(restic)?;
   let floor = settings.free_space_floor_gb.saturating_mul(GB);
   let stays = chrono::Duration::days(i64::try_from(settings.days_copy_stays)?);
+  // The old copies end before the switch sign is taken: a stopped prune loses nothing, and its length has no bound.
   let mut totals = Totals { expired: repository.expire(now - stays)?, ..Totals::default() };
+  // A release switch and a disk sweep wait while this is held, from the reference search to the end of the run.
+  let _sign = switch_sign::hold(home).context("taking the switch sign")?;
+  let deadline = Deadline::start(clock, Some(RUN_DEADLINE_SECONDS));
   let plan = plan(cfg, settings, now, &deadline)?;
   totals
     .problems
     .extend(plan.unread.iter().map(|(id, error)| format!("session {id} was not read: {error}")));
   let scratch = home.join(RUN_STATE_DIR_NAME).join(RECORDS_DIR_NAME);
   let mut free = None;
-  for session in &plan.sessions {
+  for (index, session) in plan.sessions.iter().enumerate() {
     for kept in &session.kept {
       *totals.kept.entry(kept.reason.as_str()).or_default() += kept.size;
     }
@@ -174,7 +189,14 @@ fn move_sessions(
       continue;
     }
     if deadline.expired() {
-      totals.problems.push(format!("stopped: {}", deadline.stop_reason()));
+      if totals.sessions == 0 {
+        totals.problems.push(format!("stopped: {}", deadline.stop_reason()));
+      } else {
+        for left in plan.sessions[index..].iter().filter(|left| !left.files.is_empty()) {
+          totals.sessions_left += 1;
+          totals.bytes_left += left.files.iter().map(|file| file.size).sum::<u64>();
+        }
+      }
       break;
     }
     match free_bytes(&settings.repository) {

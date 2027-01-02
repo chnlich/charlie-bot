@@ -120,8 +120,17 @@ impl StateDb {
   where
     F: FnOnce(&mut Tx<'_>) -> Result<()> + Send + 'static,
   {
+    self.submit_or(job, || {})
+  }
+
+  /// [`StateDb::submit`] for a caller that must hear of lost work: `undone` runs on the writer thread when the
+  /// job's work did not commit, whether the job failed or its group did before or after it ran.
+  pub fn submit_or<F>(&self, job: F, undone: impl FnOnce() + Send + 'static) -> Result<()>
+  where
+    F: FnOnce(&mut Tx<'_>) -> Result<()> + Send + 'static,
+  {
     let work = move |tx: &mut Tx<'_>| job(tx).map(|()| Box::new(()) as Box<dyn Any + Send>);
-    self.enqueue(Job { work: Box::new(work), reply: Reply::Detached })
+    self.enqueue(Job { work: Box::new(work), reply: Reply::Detached(Box::new(undone)) })
   }
 
   /// Put `job` on the writer's queue, or fail when the writer is closed or stopped.

@@ -168,7 +168,8 @@ pub(crate) fn run_row(
   row
 }
 
-pub(crate) fn session_row(id: &str, doc: String, task: &TaskFacts, marks: &Marks) -> SessionRow {
+/// The `facts` text a session row stores: the task state and the two flags a lines job rewrites.
+pub(crate) fn session_facts(task: &TaskFacts) -> String {
   let mut facts = json!({"state":task.task_state});
   if task.page_handed_over {
     facts["page_handed_over"] = json!(true);
@@ -176,7 +177,11 @@ pub(crate) fn session_row(id: &str, doc: String, task: &TaskFacts, marks: &Marks
   if task.user_spoke_after_page {
     facts["user_spoke_after_page"] = json!(true);
   }
-  let mut row = SessionRow::new(id, doc, facts.to_string());
+  facts.to_string()
+}
+
+pub(crate) fn session_row(id: &str, doc: String, task: &TaskFacts, marks: &Marks) -> SessionRow {
+  let mut row = SessionRow::new(id, doc, session_facts(task));
   row.meta_sig = marks.meta;
   row.log_sig = marks.log;
   row.runs_sig = marks.dir;
@@ -544,6 +549,7 @@ impl Store {
     };
     let db = Arc::new(opened?);
     *slot = Some(Arc::clone(&db));
+    *lock(&self.state_queue, "state database queue") = Some(Arc::clone(&db));
     Ok(db)
   }
 

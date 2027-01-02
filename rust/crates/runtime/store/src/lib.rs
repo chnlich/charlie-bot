@@ -151,6 +151,7 @@ mod settled_runs;
 pub mod sidebar_state;
 pub mod sqlite_copy;
 mod state_copy;
+mod state_jobs;
 mod state_live;
 #[cfg(test)]
 mod state_live_tests;

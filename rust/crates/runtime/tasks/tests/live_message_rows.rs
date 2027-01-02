@@ -380,6 +380,86 @@ async fn live_rows_follow_many_random_histories() {
   }
 }
 
+/// Line, record and metadata writes of one session from several threads, drained after every burst:
+/// the rows equal the files. With `drop_fold`, a second store with no fold writes the drains.
+async fn run_threaded_history(seed: u64, rounds: usize, drop_fold: bool) {
+  let history = History::new(seed).await;
+  let session = history.session.clone();
+  let store = Arc::clone(&history.harness.store);
+  store.sync_state(|| false).expect("the state import runs");
+  for round in 0..rounds {
+    let mut rng = Rng(seed ^ (round as u64 + 1));
+    let lines: Vec<_> = (0..2)
+      .map(|writer| {
+        let (store, session) = (Arc::clone(&store), session.clone());
+        let pause = rng.below(3);
+        tokio::spawn(async move {
+          for step in 0..4 {
+            let id = format!("m-{round}-{writer}-{step}");
+            let send = json!({"id": id, "type": "user", "actor": "user", "content": "made up"});
+            let _ = store.append_chat_event(&session, send).await;
+            if step == pause {
+              tokio::task::yield_now().await;
+              let delivered =
+                json!({"type": "input_delivered", "input_event_id": id, "run_id": "run-x"});
+              let _ = store.append_chat_event(&session, delivered).await;
+            }
+          }
+        })
+      })
+      .collect();
+    let records = {
+      let (store, dispatcher) = (Arc::clone(&store), Arc::clone(&history.harness.dispatcher));
+      let session = session.clone();
+      let bound = format!("m-{round}-0-{}", rng.below(4));
+      let succeeds = rng.below(2) == 0;
+      tokio::spawn(async move {
+        let run = format!("run-{round}");
+        let mut record = new_run(&session, &run);
+        record.input_event_ids = vec![bound.clone()];
+        {
+          let guard = store.control_lock().await;
+          let _ = store.register_run_locked(&guard, &session, record, None).await;
+        }
+        let _ = store.record_launch(&session, &run, 999_999, "synthetic").await;
+        let kind = if succeeds { RunOutcomeKind::Success } else { RunOutcomeKind::Failed };
+        let mut outcome = RunOutcome::new(kind);
+        outcome.input_event_ids = vec![bound];
+        let _ = dispatcher.finish_run(&session, &run, outcome).await;
+      })
+    };
+    let metadata = {
+      let (store, session) = (Arc::clone(&store), session.clone());
+      tokio::spawn(async move {
+        for step in 0..4 {
+          let _ = store.rename_session(&session, &format!("name-{round}-{step}")).await;
+        }
+      })
+    };
+    for task in lines.into_iter().chain([records, metadata]) {
+      task.await.expect("a writer finishes");
+    }
+    let writer = if drop_fold { Some(fresh_store(&history.harness)) } else { None };
+    let writer = writer.as_ref().unwrap_or(&store);
+    if !writer.holds_cached_history(&session) {
+      let _ = writer.load_chat_events_sync(&session);
+    }
+    store.drain_state_notes_through(writer);
+    history.assert_rows_follow(writer, seed, round);
+    assert!(writer.check_state().expect("the rows compare"), "seed {seed} round {round}");
+  }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "integration"]
+async fn live_rows_follow_writes_from_several_threads() {
+  for seed in 1..=10_u64 {
+    let seed = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    run_threaded_history(seed, 12, false).await;
+    run_threaded_history(seed, 6, true).await;
+  }
+}
+
 /// The chat-content lines a real log holds: every type the fact scan keeps as a stand-in, each
 /// with a `request_id`, and a `user` line whose content is a list. The live writer folds the full
 /// events on a warm cache and the file derivation sees their stand-ins; neither gives them a row.

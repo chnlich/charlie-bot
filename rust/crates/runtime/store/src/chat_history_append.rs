@@ -153,11 +153,19 @@ impl Store {
       // The write runs under the session's event-cache lock and the file's sync write lock, so tickets on this path
       // are in file order. Its fsync defers to the returned ticket.
       let appended = self.append_syncs.append(&path, || append_event_unsynced(&path, event));
-      // The count moves after every attempt: an append whose sync fails can still have written its line.
+      // The count moves after every attempt: an append whose sync fails can still have written its line, so the
+      // failure keeps the note the state rows always had.
       self.note_history_change();
-      self.note_state_session(session_id);
-      let (line_bytes, ticket) = appended?;
-      self.record_appended_line_count(&path, before, line_bytes)?;
+      let (line_bytes, ticket) = match appended {
+        Ok(appended) => appended,
+        Err(error) => {
+          self.note_state_session(session_id);
+          return Err(error);
+        }
+      };
+      self
+        .record_appended_line_count(&path, before, line_bytes)
+        .inspect_err(|_| self.note_state_session(session_id))?;
       let mut compact = ChatEvent::from_value(event);
       let mut cached_events = None;
       if let Some(cached) = cache.as_mut() {
@@ -171,11 +179,23 @@ impl Store {
           .run_facts_memo
           .lock_off_worker("run facts memo mutex")
           .refresh_events(&cached.identity, Arc::clone(&cached.events));
+        // The lines job queues under this lock, before it is freed.
+        self.queue_state_lines(
+          session_id,
+          &path,
+          &compact,
+          cached.generation,
+          &cached.identity,
+          &cached.events,
+        );
         cached_events = Some(cached.events.len());
         // The returned event carries the stamp the announce paths read; only the cached copy stays unstamped.
         let mut stamped = compact.clone();
         stamped.insert(charliebot_core::event_types::EVENT_INDEX, Value::from(index));
         compact = stamped;
+      }
+      if cached_events.is_none() {
+        self.note_state_session(session_id);
       }
       if let Some(events) = cached_events {
         self.cached_events_changed(session_id, events);
